@@ -3382,8 +3382,10 @@ cases. `pmi-prepared/` (27 MiB) holds signed raw-acquisition evidence and
 22,447 physical catalogue pairs for the fixed 3k measured EMA. Builders are
 `scripts/editsearch/c3_k5_scaffold.py`, `c3_k5_pmi.py`,
 `c3_formula_site_portfolio.py` and `c3_site_distance.py` in the same directory.
-The PMI scorer emits a separate experimental receipt and its copy-closed eligible
-catalogue. It is outside the production retriever release.
+The scorer's `pmi-ranks/` (700 KiB) contains 3,697 signed K4 rows and the
+copy-closed eligible catalogue. `neutral-pmi/` (996 KiB) holds the paired
+proposal, exact K25 and founder-distance ledgers. The partial-checkpoint
+receipts are experimental.
 [Corrected portfolio](experiments/2026-11-25_c3-iterate_k5-founder-continuation.md) ·
 [Partial PMI](experiments/2026-11-25_c3-iterate_k5-partial-pmi.md)
 

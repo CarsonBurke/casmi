@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: c3-iterate
 arm: k5-partial-pmi
-status: running
-result: unknown
+status: completed
+result: "Copy-closed 3k PMI changes 1,584 offered slots, giving 8/6 exact founder certificates vs 9/6 under catalogue order and identical 23/204, 3/534 K25 reach. GPU busy was 6%."
 topics: generation, c3-absent-truth, retrieval-recall, shortcut-leakage
 code: scripts/editsearch/c3_k5_pmi.py
 scratch: data/tmp/c3_k5_founders_20261125
@@ -26,3 +26,15 @@ Job 26277 passed the three admission fixtures and sealed 22,447 eligible physica
 After the score receipt seals, run the PMI prior-only nomination and late founder certificate audit under the same two-CPU, 3.8 GiB bound as the scaffold arm. Use the combined 820-second cap for nomination, held read and structural audit. The exact-path census adds an estimated 35–120 CPU-s (floor 20). No retries at a higher priority.
 
 The scoring lease remains queued behind protected higher-priority work at the CPU founder handoff. The dependent CPU replay waits for a successful 26278 terminal result and the signed ranks receipt. The prepared tape and adapter are available. The partial checkpoint's held retrieval, duty cycle and generated exact reach remain unmeasured.
+
+## 2026-11-25 · Fixed partial checkpoint scored
+
+Job 26278 completed 51 native batches and scored all 22,447 physical pairs with finite values. It sealed 3,697 K4 rank rows and a separate admitted catalogue used for fallback. The paired score itself took 62.24 wall-s. The wrapper took 75 s, used 79 CPU-s, and peaked at about 2.0 GiB anonymous and 3.1 GiB whole-process VRAM. The per-process GPU busy read was 6%, below the 80% target. Most lease time was outside device kernels despite raw evidence being prepacked. The held rank artifact is valid for this probe. This does not qualify the recipe's throughput or the partial checkpoint for production. CPU job 26294 started the matched prior-only replay from the signed score output and its copy-closed candidate table. [Rank receipt](../../data/tmp/c3_k5_founders_20261125/pmi-ranks/meta.json)
+
+## 2026-11-25 · Matched held nomination
+
+Job 26294 completed all 738 bags at 3,680 formula requests and 14,720 founder offers. PMI changed 1,584 ordered founder-key positions across 558 bags. Its signed exact outside-direct founder audit reaches eight z_np queries versus nine under corrected catalogue order, with one gain and two losses. Six z_other queries are witnessed in both arms. The result is below the registered +5-certificate gate.
+
+Generated output contains 11,478 rows, with one exact z_np structure already available in the raw direct catalogue lane and zero exact z_other structures. Both arms issue the identical K25 success set of 23/204 z_np and 3/534 z_other. There are zero K25 wins or drops and zero exact recoveries from an incumbent-wrong formula. Mean issued width is 16.52 and 16.46. The partial native likelihood is unqualified for this founder policy on the measured cohort. This is the fixed 3k EMA at K4 per fitted formula, with the explicit eligible-catalogue restriction and bounded two-hop generator.
+
+The nomination used 1,078.02 scoped CPU-s and 2.19 GiB peak anonymous. The distance audit took 33.34 CPU-s and 1.90 GiB anonymous. The full CPU wrapper completed in 606 seconds with zero VRAM. The [sealed ranks](../../data/tmp/c3_k5_founders_20261125/pmi-ranks/meta.json), [K25 read](../../data/tmp/c3_k5_founders_20261125/neutral-pmi/read/read.json) and [founder certificates](../../data/tmp/c3_k5_founders_20261125/neutral-pmi/distance/read.json) carry the exact lineage.
