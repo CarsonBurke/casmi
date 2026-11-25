@@ -3,7 +3,7 @@ date: 2026-11-25
 line: omni-np
 arm: capacity-at-dose
 status: running
-result: 25.88M wide precursor real-step profile passes 304 matched updates at 74.91 ms per steady update and 6.75 GiB external VRAM. Full fixed-dose fit and held comparison queued.
+result: 25.88M wide precursor completed 16,477 updates and 17,357,316 matched clean scans, with −.09042 fitted NLL per scan versus native and peak 6.77 GiB VRAM. Held ranks pending GPU admission.
 topics: omni, architecture, forward-model, training-recipe, eval-protocol, speed
 ---
 
@@ -38,3 +38,17 @@ MLQ admitted the permanent fit chain as `26223` and `26224`. [Fit request receip
 Native FP16 reference leases took 104.8 s including compilation for NP500 and 185.5 s for W1, at 9.38 and 6.16 GiB external VRAM. The wide FP16 reader doubles per-token and per-fragment width in several buffers and uses a different kernel schedule from BF16 training. Forecast 9.5–13.7 GiB device and 3.6–5.0 GiB host anon for NP500/H1, and 7.4–11.6 device and 3.8–5.4 host anon for W1/z_np (floors 8.8/3.0 and 7.0/3.1 respectively). Useful GPU-s forecasts are 90–215 and 170–310 (floors 73 and 145), plus one fresh graph family for each shape set. Declare 14.5/12.5 GiB device, 6.5/7 GiB host, four slots at priority 2 and 470/560 s. Native H1/z_np requires two fixed tables and existing kernels, expected 23–88 useful GPU-s (floor 19), 2.8–4.1 GiB anon (floor 2.2), 7.4–9.6 GiB device (floor 6.2), with caps 5.25/10.25 GiB, four slots and 285 s. These are first score measurements for these architectures on their paired tables. CPU admission plus checkpoint corpus-binding checks estimate 14–44 CPU-s (floor 9), 1–2 GiB anon (floor .9); cap 3.25 GiB and two slots. NP500/H1 reduction expects 5–20 CPU-s (floor 4) and .8–1.7 GiB anon (floor .65), W1/z_np 14–44 CPU-s (floor 9) and 1.6–3 GiB anon (floor 1.1). Caps 3.25/4.5 GiB with two/three slots and zero device.
 
 The held chain is native/wide admission `26225/26226`, native missing-table score `26227`, wide NP500/H1 and W1/z_np scores `26228/26229`, and CPU reductions `26230/26231`. The wide score jobs require terminal fit `26224` through the CPU check. [Held chain](../../data/tmp/omni_np_capacity_20261125/read-jobs.json) · [Launcher](../../data/tmp/omni_np_capacity_20261125/held-reads.sh)
+
+**During fitting.** Use existing logged training NLL only on identical step ranges and exact scan counts to see whether width changes fit of the likelihood at equal dose. Predict the wider model improves the late fitted likelihood. Archive repeats and route training make these descriptive in-sample numbers. The held trajectory has one eligible terminal read.
+
+### 2026-11-25 · First production slice
+
+`26223` completed updates 1–8,240 and saved a resumable cursor with the signed opportunity ledger. Scoped resources were 838.7 s wall, 792.3 CPU-s, 2.79 GiB anon and 6.73 GiB device. Shared lease process attribution was 57.1%. Aggregate fitted NLL across the last five exact aligned 100-update windows through update 8,204 is .09577 nats per scan lower for the wider arm. The fitted effect is consistent with width increasing the ability to model the training acquisitions. The complete held reads are still required. [Slice A](../../runs/omni/omni-np/wide-mle/slice-8240.json)
+
+### 2026-11-25 · Terminal matched-dose fit
+
+`26224` resumed the exact update 8,240 state and completed through 16,477. The jointly logged scan counts are identical to the baseline at 17,357,316. Wider NLL averages −.03941 nats across the complete fitted trajectory, versus +.05101 native, a gap of −.09042 at matched exposure and schedule. The two traces use their own weights during fitting. This quantity is an in-sample likelihood learning-curve aggregate. Seven exposure counts remain zero. The step-16,477 EMA is 98.8 MiB with SHA-256 `2657db9b0d5ec396727f61709449a7ea1671e9209a21071aa4bd6ee91c616b17`.
+
+Slice B used 794.0 s wall, 432.6 CPU-s, 2.88 GiB anon and 6.77 GiB device, with 57.0% sampled process attribution while sharing the card. The queue paused before slice B during host memory pressure. The original resume and score dependencies stayed intact. The experiment required neither a restaged tape nor a fit retry. [Terminal ancestry](../../runs/omni/omni-np/wide-mle/likelihood-ancestry.json) · [Slice B](../../runs/omni/omni-np/wide-mle/slice-16477.json)
+
+The native H1/z_np comparator declaration is tightened from 10.25 to 10.0 GiB. Its 9.38 GiB native NP500 reference and 9.6 GiB upper forecast fit the revised admission charge. The scheduler retains its original priority and dependencies.
