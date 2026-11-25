@@ -302,3 +302,15 @@ device. Replay the numerical-only diagnostic patch in an isolated
 checkout of the original `64265872` training revision. Keep the
 registered parity criteria, exact packed inputs and original treatment
 training snapshot. No need to rebuild or relax the signed plan.
+
+Parity replay 25842 passed in 41 lease-s on original-ABI snapshot
+`1aac80977d17`. For 258 live S2 cells the maximum total and weighted
+kinetic deviation was 1.91e−6. For 84 live S3 cells it was 9.54e−7.
+Both residual tensors and both first choices matched exactly. This
+quantifies the initial byte divergence as a negligible kinetic
+floating-point discrepancy on the observed batches. The repeat
+completed all 50 updates with zero gradient dropouts, 241.07 ms warm
+median, 10.6 GiB device and 4.1 GiB peak anon.
+
+Treatment fit 25843 admitted after 25842 and uses the same original
+`0c098e5b6772` training snapshot, controls and fixed schedule as 25732.
