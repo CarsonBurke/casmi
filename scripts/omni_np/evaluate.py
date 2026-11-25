@@ -442,7 +442,7 @@ def exact_frontier(rows: pl.DataFrame, store) -> pl.DataFrame:
             unresolved.append(tail)
     if unresolved:
         resolve(np.concatenate(unresolved))
-    return rows.with_columns(mkey=pl.Series(keys, dtype=pl.String))
+    return rows.with_columns(mkey=pl.Series(keys.tolist(), dtype=pl.String))
 
 
 def clean_z_read(args) -> tuple[dict, list[Path]]:

@@ -96,15 +96,17 @@ def test_exact_frontier_cutoff_preserves_truth_aliases_ties_and_scored_reach(mon
     ]
     db_scores = [scores, scores, [1.] * n, scores, scores]
     truth_scores = [0., 0., 1., 0., None]
-    data = []
-    exact = {}
+    # A real pack can start with a long run of unresolved null keys.
+    data = [(0, False, 5 * n + i, None, -1000.) for i in range(150)]
+    exact = {5 * n + i: f"{5 * n + i:014d}" for i in range(150)}
     for qid, (db_keys, db, truth) in enumerate(zip(keys, db_scores, truth_scores, strict=True)):
         data.append((qid, True, -1, truth_key, truth))
         for i, (key, score) in enumerate(zip(db_keys, db, strict=True)):
             row = qid * n + i
             exact[row] = key
             data.append((qid, False, row, None, score))
-    rows = pl.DataFrame(data, schema=["qid", "is_true", "isomer_row", "mkey", "omni_np"], orient="row")
+    rows = pl.DataFrame(data, schema=["qid", "is_true", "isomer_row", "mkey", "omni_np"],
+                         schema_overrides={"mkey": pl.String}, orient="row")
     queries = rows.select("qid").unique().sort("qid")
     seen = set()
     monkeypatch.setattr("scripts.omni_np.evaluate.grant", lambda: 1)
