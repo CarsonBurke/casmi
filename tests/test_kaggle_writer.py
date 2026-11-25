@@ -1274,6 +1274,45 @@ def test_a_failed_mirror_leaves_the_pipeline_no_catalogue_and_never_raises(boots
     assert "inverse catalogue mirror FAILED" in out and "mount gone" in out
 
 
+@pytest.mark.parametrize("mode", ["reduced", "different_input", "rerun"])
+def test_release_mirrors_only_the_test_rows_the_converter_reads(bootstrap, mirror_tree, monkeypatch, tmp_path, mode):
+    import numpy as np
+
+    assets, overlay, writer = (tmp_path / name for name in ("assets", "overlay", "writer"))
+    overlay.mkdir()
+    (bootstrap.TREE / "src").rename(overlay / "src")
+    (writer / "src").mkdir(parents=True)
+    digest = hashlib.sha256(mirror_tree.read_bytes()).hexdigest()
+    (writer / "casmi-writer.json").write_text(json.dumps({
+        "commit_queries": {"molecules": 1, "test_sha256": "other" if mode == "different_input" else digest},
+    }))
+    if mode == "rerun":
+        monkeypatch.setenv(bootstrap.RERUN, "Batch")
+    else:
+        monkeypatch.delenv(bootstrap.RERUN, raising=False)
+    conversion = []
+    checked = []
+    real_run = subprocess.run
+
+    def run(args, **kwargs):
+        if "casmi.data.test_set" in args:
+            conversion.append(pl.read_parquet(args[args.index("--src") + 1])["molecule_id"].to_list())
+        elif str(writer / "w1.py") in args:
+            mirror = Path(kwargs["env"]["CASMI_INVERSE_CATALOGUE"])
+            checked.extend(np.load(mirror / "spans.npy").tolist())
+        else:
+            return real_run(args, **kwargs)
+
+    monkeypatch.setattr(bootstrap.subprocess, "run", run)
+    monkeypatch.setattr(bootstrap, "secure", lambda *a: {"fell_back": []})
+    bootstrap._serve(mirror_tree, assets, overlay, writer, None, None, None, None, False, False, None,
+                     {"mode": "ranker"},
+                     {"CASMI_INVERSE_CATALOGUE": "/kaggle/input/catalogue", "CASMI_INVERSE_CATALOGUE_SHA256": "pin"},
+                     None)
+    assert conversion == ([["a", "a"]] if mode == "reduced" else [["a", "a", "b", "c", "d"]])
+    assert checked == ([[3, 8]] if mode == "reduced" else [[3, 8], [12, 13]])
+
+
 def test_without_a_pinned_inverse_catalogue_nothing_is_mirrored(bootstrap):
     assert bootstrap.start_mirror({}, Path("test.parquet"), bootstrap.TREE) == (None, {})
 

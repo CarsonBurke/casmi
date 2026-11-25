@@ -1024,10 +1024,11 @@ def _serve(test, assets, overlay, writer, check, archive, probe, token, marked, 
         # for it), then the guided seeds' (read hours later).
         if strays := unlocalized(TREE):
             stamp(f"MOUNT: {len(strays)} links into the mount under the tree, read behind the lane: {strays[:5]}")
-        mirroring, catalogue = start_mirror(catalogue_env, test, TREE)
-        isomers = mount_isomers(TREE, isomers_marker, after=mirroring)
         hardened = harden(test, TREE / "hardened/test.parquet")
-        run("casmi.data.test_set", "--src", commit_subset(header, hardened, rerun, check))
+        serving_test = commit_subset(header, hardened, rerun, check)
+        mirroring, catalogue = start_mirror(catalogue_env, serving_test, TREE)
+        isomers = mount_isomers(TREE, isomers_marker, after=mirroring)
+        run("casmi.data.test_set", "--src", serving_test)
         stamp("test set converted")
         mount_entropy_reference(w1_header, overlay, assets, TREE)
         if mirroring is not None:
