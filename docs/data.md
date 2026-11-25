@@ -2878,3 +2878,17 @@ The corrected artifacts are `fit-clean/` (two checkpoints, 0.7 MiB),
 `localization-audit.json` records parent-local exact action ranks.
 The learner and evaluator consume the sealed data; superseded early
 checkpoints are outside the final read.
+
+### Guarded C3 writer feedback
+
+`data/tmp/c3_iterate_20261124/v2-admission.json` binds the writer carrier-bank admission audit.
+`data/tmp/c3_iterate_20261124/lossless-sealed/{parents.parquet,parents.json,proximity.json}` binds the
+guarded lossless feedback pilot on the 738 clean-z and 500 np500 queries. The parquet holds up to
+one writer and one verifier parent per query and is keyed by (panel, qid, lane). It is built and
+read by `scripts/editsearch/c3_feedback.py` and consumes the signed C3 and score ledgers. The
+receipt and payload total about 150 KiB. [Protocol](experiments/2026-11-24_c3-iterate_guarded-feedback.md)
+
+`data/tmp/c3_iterate_20261124/measured-context/{context.npz,context.json}` binds all 738
+signed clean-z bags to the measured Iso-RAG context in the lossless writer's peak order.
+`scripts/editsearch/c3_feedback_context.py` prepares it and opens matched inputs for the three
+decode lanes. The fourth slot is reserved for feedback. The bundle is 25 MiB.

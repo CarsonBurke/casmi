@@ -124,11 +124,13 @@ def load_seed_pools(root: Path) -> SeedPools:
     return SeedPools(queries, seeds, guard_keys, guard_rows, audit)
 
 
-def audit_writer_analog(data: Path, pools: SeedPools) -> dict:
-    """Price the existing conditioned writer archives against the C3 physical embargo."""
+def audit_writer_analog(data: Path, pools: SeedPools, *, version: int = 1) -> dict:
+    """Check the writer's physical carrier bank and active slots against the signed C3 embargo."""
     run = data / "tmp/writer_analog_20261124"
-    store = run / "analog_store"
+    newer = version == 2
+    store = run / ("analog_store_v3" if newer else "analog_store")
     pack = data / "tmp/writer_lossless_20261123/wpack2_p128"
+    checkpoint = run / "runs" / ("analog_v2" if newer else "analog_s0") / "best.pt"
     molecules = pl.read_parquet(pack / "molecules.parquet", columns=["key"])
     spectra = pl.read_parquet(pack / "spectra.parquet", columns=["mol", "spec_id"])
     owner = np.load(pack / "s_mol.npy", mmap_mode="r")
@@ -139,9 +141,9 @@ def audit_writer_analog(data: Path, pools: SeedPools) -> dict:
     if (len(molecules) != len(clean_lib) or len(molecules) != len(length) or len(molecules) != len(train_neighbours)
             or len(spectra) != len(role) or not np.array_equal(owner, spectra["mol"].to_numpy())):
         raise ValueError("Writer-analog donor metadata uses a different pack row domain")
-    # ROLE_TRAIN is 1. The v1 carrier store uses equality to exclude multi-role scans.
+    # The carrier builder only uses scans whose role is exactly ROLE_TRAIN.
     key_held = molecules["key"].is_in(pools.guard_keys["mkey"].implode()).to_numpy()
-    blocked = ((role == 1) & np.isin(spectra["spec_id"].to_numpy(), pools.guard_rows) & clean_lib[owner])
+    blocked = (role == 1) & np.isin(spectra["spec_id"].to_numpy(), pools.guard_rows) & clean_lib[owner]
     blocked_owners = np.unique(owner[blocked])
     forbidden = key_held.copy()
     forbidden[blocked_owners] = True
@@ -152,36 +154,42 @@ def audit_writer_analog(data: Path, pools: SeedPools) -> dict:
         tainted = (forbidden[part.clip(min=0)] & (part >= 0)).any(axis=1)
         fit_lists_with_forbidden_donors += int((tainted & fit_molecules[start:start + len(part)]).sum())
     panels = {}
-    for panel in PANELS:
+    for panel in (*PANELS, "eval") if newer else PANELS:
         reference = store / "eval_analogs" / f"{panel}.parquet"
         refs = pl.read_parquet(reference, columns=["qid", "nb_mol"])
-        qids = pools.queries.filter(pl.col("panel") == panel)["qid"].sort()
-        if not refs["qid"].cast(qids.dtype).sort().equals(qids):
-            raise ValueError(f"Writer-analog contexts bind another {panel} query roster")
+        if panel in PANELS:
+            qids = pools.queries.filter(pl.col("panel") == panel)["qid"].sort()
+            if not refs["qid"].cast(qids.dtype).sort().equals(qids):
+                raise ValueError(f"Writer-analog contexts bind another {panel} query roster")
         tainted = []
         for qid, neighbours in refs.iter_rows():
             neighbours = np.asarray(neighbours, dtype=np.int64)
             neighbours = neighbours[neighbours >= 0]
-            # v1 decode fills four context slots with spellings of up to 128 tokens.
             offsets = neighbours[(length[neighbours] > 0) & (length[neighbours] <= 128)][:4]
             if forbidden[offsets].any():
                 tainted.append(qid)
-        archives = {mode: run / "stage2_c3" / f"analog_{mode}" / f"{panel}_w0p00.npz"
+        arms = run / ("stage2_v2_c3" if newer else "stage2_c3")
+        archives = {mode: arms / (mode if newer else f"analog_{mode}") / f"{panel}_w0p00.npz"
                     for mode in ("mixed", "none")}
         panels[panel] = {
             "archives": {mode: {"path": str(path), "present": path.is_file()} for mode, path in archives.items()},
             "donor_list": _binding(reference),
+            "queries": refs.height,
             "queries_with_forbidden_donor": sorted(tainted),
         }
+    static = ["clean_lib.npy", "cc_off.npy", "cc_mz.npy", "cc_w.npy"]
+    carrier_matches_v1 = ({name: receipt.file_digest(store / name) == receipt.file_digest(run / "analog_store" / name)
+                           for name in static} if newer else {})
     return {
         "admitted": False,
-        "reason": "The v1 donor bank includes C3-withheld reference scans.",
-        "checkpoint": str(run / "runs/analog_s0/best.pt"),
-        "decode_jobs": [24896, 24897],
+        "reason": "Carrier-bank admission cannot certify fit dependencies; C3-withheld scans are counted below.",
+        "checkpoint": _binding(checkpoint) if newer else str(checkpoint),
         "donor_store": str(store),
+        "carrier_matches_v1": carrier_matches_v1,
         "donor_reference_keys_held": int((clean_lib & key_held).sum()),
         "donor_reference_scans_held": int(blocked.sum()),
         "donor_owners_with_held_scans": len(blocked_owners),
+        "eligible_random_donors_with_held_scans": int((clean_lib & forbidden).sum()),
         "pack_train_lists_with_forbidden_donor": fit_lists_with_forbidden_donors,
         "donor_inputs": [_binding(path) for path in (
             *(pack / name for name in ("molecules.parquet", "spectra.parquet", "s_mol.npy", "s_role.npy")),
@@ -195,12 +203,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inputs", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--audit-writer-analog", type=Path, metavar="DATA", help="Audit the existing v1 donor archive.")
+    parser.add_argument("--audit-writer-analog", type=Path, metavar="DATA", help="Audit the existing writer-analog donor archive.")
+    parser.add_argument("--writer-analog-version", type=int, choices=(1, 2), default=1)
     args = parser.parse_args()
     pools = load_seed_pools(args.inputs)
     audit = pools.audit
     if args.audit_writer_analog is not None:
-        audit["writer_analog"] = audit_writer_analog(args.audit_writer_analog, pools)
+        audit["writer_analog"] = audit_writer_analog(args.audit_writer_analog, pools, version=args.writer_analog_version)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     receipt.write(args.out, audit)
 
