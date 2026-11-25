@@ -45,7 +45,7 @@ def qualify(release: Path, inputs: Path, table: Path, out: Path, queries: int, a
     manifest = release / "omni.json"
     header = json.loads(manifest.read_text())
     binding = header["isoformer"]
-    ckpt, backbone = release / binding["checkpoint"], release / header["ckpt"]
+    ckpt, backbone = release / binding["checkpoint"], release / binding.get("backbone", header["ckpt"])
     if (checkpoint_digest(ckpt)["sha256"] != binding["checkpoint_sha256"]
             or file_digest(backbone)["sha256"] != binding["backbone_sha256"]):
         raise ValueError("the profile must use the exact staged weights")

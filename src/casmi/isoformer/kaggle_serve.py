@@ -129,7 +129,10 @@ def run(pack: Path, proposals: Path, output: Path, release: Path, workers: int) 
     if (iso["format"] != "casmi.isoformer.shared.v1" or iso["precision"] != "fp16"
             or metadata["precision"] != "fp16"):
         raise ValueError("the IsoFormer release needs the pinned shared FP16 format")
-    checkpoint, backbone = release / iso["checkpoint"], release / metadata["ckpt"]
+    if iso.get("requires_library"):
+        raise ValueError("library-enabled IsoFormer needs signed live evidence")
+    checkpoint = release / iso["checkpoint"]
+    backbone = release / iso.get("backbone", metadata["ckpt"])
     if checkpoint_digest(checkpoint)["sha256"] != iso["checkpoint_sha256"]:
         raise ValueError("staged IsoFormer checkpoint digest mismatch")
     if file_digest(backbone)["sha256"] != iso["backbone_sha256"]:
