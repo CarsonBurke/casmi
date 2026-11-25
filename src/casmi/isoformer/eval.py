@@ -1139,6 +1139,83 @@ def report_w1(scores_path: Path, out_json: Path | None = None) -> None:
         out_json.write_text(json.dumps(rep, indent=2) + "\n")
 
 
+def report_h1(scores_path: Path, bags_dir: Path, out_json: Path | None = None) -> None:
+    """Report IsoFormer standalone performance on frozen `h1-k128` / `h1-full` (primary multi-formula + same_formula,
+    >=550 Da, minor adducts) against `omni_total`, `h1_release_stage2_2q`, and `stage2_score`."""
+    bags = pl.read_parquet(bags_dir / "bags.parquet")
+    lists = pl.read_parquet(bags_dir / "lists_s3.parquet")
+    base = pl.read_parquet(bags_dir / "baselines.parquet")
+    sc = pl.read_parquet(scores_path)
+
+    df = (
+        lists.select("bag_id", "qid", "ik14", "key", "is_true")
+        .join(base.select("bag_id", "ik14", "omni_total", "h1_release_stage2_2q", "stage2_score"), on=["bag_id", "ik14"], how="left")
+        .join(sc.select("bag_id", "ik14", "score", "r_iso"), on=["bag_id", "ik14"], how="left")
+        .join(bags.select("bag_id", "variant", "mass", "minor_adduct", "nn_tanimoto"), on="bag_id", how="left")
+    )
+
+    def _bag_rr(sub: pl.DataFrame, col: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        d = sub.sort("bag_id")
+        bids = d["bag_id"].to_numpy()
+        is_t = d["is_true"].to_numpy().astype(bool)
+        vals = np.nan_to_num(d[col].to_numpy().astype(np.float64), nan=-1e9)
+        keys = d["key"].to_numpy().astype(str)
+        starts = np.flatnonzero(np.r_[True, bids[1:] != bids[:-1]])
+        rr = np.nan_to_num(grouped_rr(starts, is_t, vals, keys=keys), nan=0.0)
+        rks = np.where(rr > 0, np.round(1.0 / np.maximum(rr, 1e-12)), 999.0)
+        return bids[starts], rr, rks
+
+    rep: dict = {}
+    for var in ("primary", "same_formula"):
+        sub = df.filter(pl.col("variant") == var)
+        if sub.height == 0:
+            continue
+        bids, rr_iso, rk_iso = _bag_rr(sub, "score")
+        _, rr_r, _ = _bag_rr(sub, "r_iso")
+        _, rr_omni, _ = _bag_rr(sub, "omni_total")
+        _, rr_rel, _ = _bag_rr(sub, "h1_release_stage2_2q")
+        _, rr_st2, _ = _bag_rr(sub, "stage2_score")
+        qdf = pl.DataFrame({
+            "bag_id": bids,
+            "rr_iso": rr_iso,
+            "rk_iso": rk_iso,
+            "rr_r": rr_r,
+            "rr_omni": rr_omni,
+            "rr_rel": rr_rel,
+            "rr_st2": rr_st2,
+        }).join(bags.select("bag_id", "mass", "minor_adduct", "nn_tanimoto"), on="bag_id", how="left")
+
+        def _blk(s: pl.DataFrame) -> dict:
+            if s.height == 0:
+                return {"n": 0}
+            a = s["rr_iso"].to_numpy()
+            return {
+                "n": len(a),
+                "iso_mrr25": round(float(a.mean()), 4),
+                "iso_top1": round(float((s["rk_iso"].to_numpy() == 1).mean()), 4),
+                "r_only_mrr25": round(float(s["rr_r"].to_numpy().mean()), 4),
+                "omni_total_mrr25": round(float(s["rr_omni"].to_numpy().mean()), 4),
+                "h1_rel_2q_mrr25": round(float(s["rr_rel"].to_numpy().mean()), 4),
+                "stage2_score_mrr25": round(float(s["rr_st2"].to_numpy().mean()), 4),
+                "delta_vs_omni": _paired_boot(a, s["rr_omni"].to_numpy()),
+                "delta_vs_rel2q": _paired_boot(a, s["rr_rel"].to_numpy()),
+                "delta_vs_stage2": _paired_boot(a, s["rr_st2"].to_numpy()),
+            }
+
+        rep[var] = {
+            "overall": _blk(qdf),
+            "mass_ge_550": _blk(qdf.filter(pl.col("mass") >= 550.0)),
+            "mass_lt_550": _blk(qdf.filter(pl.col("mass") < 550.0)),
+            "minor_adduct": _blk(qdf.filter(pl.col("minor_adduct").fill_null(False))),
+            "major_adduct": _blk(qdf.filter(~pl.col("minor_adduct").fill_null(False))),
+        }
+
+    print(json.dumps(rep, indent=2), flush=True)
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(json.dumps(rep, indent=2) + "\n")
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description="IsoFormer evaluation & reporting")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1173,6 +1250,11 @@ def main(argv: list[str] | None = None) -> None:
     wp = sub.add_parser("report-w1")
     wp.add_argument("--scores", required=True)
     wp.add_argument("--out-json", default="")
+
+    hp = sub.add_parser("report-h1")
+    hp.add_argument("--scores", required=True)
+    hp.add_argument("--bags-dir", default="data/tmp/iso_unified_20261124/eval/h1-k128")
+    hp.add_argument("--out-json", default="")
 
     bp = sub.add_parser("score-bags")
     bp.add_argument("--ckpt", required=True)
@@ -1231,6 +1313,12 @@ def main(argv: list[str] | None = None) -> None:
             Path(args.perm) if args.perm else None,
             Path(args.out_json) if args.out_json else None,
             Path(args.lists_audit) if args.lists_audit else None,
+        )
+    elif args.cmd == "report-h1":
+        report_h1(
+            Path(args.scores),
+            Path(args.bags_dir),
+            Path(args.out_json) if args.out_json else None,
         )
     else:
         report_w1(
