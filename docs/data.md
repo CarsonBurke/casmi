@@ -1383,6 +1383,16 @@ eval bank. It records batch tensor equality and timing for the ABLATIONS entry.
 
 `data/tmp/analog_ctx_20261124/fit/` stores one 69,496-byte run checkpoint and its fit receipt. `scores/` holds 2,054,243 neural candidate scores and control columns across the four frozen packs (44 MiB). `gate.json` and `peak-attribution.json` bind the guarded donor and baseline files and the score receipt. `scripts/analog_ctx/{report,attribution}.py` are the CPU readers. [Training record](experiments/2026-11-24_analog-ctx_listwise-fit.md) · [Held-out gate](experiments/2026-11-24_analog-ctx_held-out-gate.md) · [Peak attribution](experiments/2026-11-24_analog-ctx_peak-attribution.md)
 
+`data/tmp/iso_rag_20261124/c1-fit/` (2.3 MiB) and `c1-w1/` (668 KiB) hold candidate-conditioned
+C1 opportunity censuses for 20,658 strict Stage 3 fit and 2,750 W1 union bags. Each holds the audited
+`pairs.parquet` of native bag, candidate, query scan and reference row, physical containment witnesses,
+and a receipt binding the guard, roles and source slate. `scripts/iso_rag/c1_census.py` builds the
+diagnostic. Blind spectral retrieval must choose the actual reference roster. [Opportunity census](experiments/2026-11-24_iso-rag_c1-reference-coverage.md)
+
+`c1-w1-cross-adduct/` (880 KiB) holds the same W1 bag/candidate schema under a same-polarity,
+carrier-adjusted 20 mDa neutral-precursor comparison, with its freshly replayed containment
+copy ledger. [Cross-adduct census](experiments/2026-11-24_iso-rag_c1-cross-adduct-opportunity.md)
+
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
 
 - `store/k128/` (1.7 GB; `python -m casmi.libmatch.store`, `file_arrays` keyed on the library store's `mz.npy`):

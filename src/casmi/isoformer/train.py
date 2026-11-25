@@ -147,13 +147,16 @@ def _load_or_pack_plan(splits, cfg: TrainConfig):
     cache_path = Path(cfg.plan_cache) if cfg.plan_cache else None
     if cache_path is not None and cache_path.exists():
         ck = torch.load(cache_path, map_location="cpu", weights_only=False)
+        def _norm_p(p: str) -> str:
+            return str(Path(p).resolve()) if p else ""
+
         if (
             ck.get("epochs", 0) >= cfg.epochs
             and ck.get("max_units") == cfg.max_units
             and ck.get("rank_pairs") == cfg.rank_pairs
             and ck.get("seed") == cfg.seed
             and ck.get("rebalance", False) == cfg.rebalance
-            and ck.get("lists_path", "") == cfg.lists_path
+            and _norm_p(ck.get("lists_path", "")) == _norm_p(cfg.lists_path)
         ):
             print(f"Loaded cached unit plan ({cfg.epochs}/{ck['epochs']} epochs) from {cache_path}", flush=True)
             return ck["val_pack"], ck["train_epochs"][: cfg.epochs]
@@ -413,6 +416,8 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
     """Measure exact per-step latency, loader wait, peak VRAM, and peak host RSS on real kmine2 batches."""
     import resource
 
+    torch._dynamo.config.recompile_limit = 32
+    use_expandable_segments()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cuda":
         require_fp32_matmul(device)
@@ -425,16 +430,20 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
         lists_path=Path(cfg.lists_path) if cfg.lists_path else None,
         edges_path=Path(cfg.edges_path) if cfg.edges_path else None,
     )
-    us, shapes, bucket = pack_unit_batches(
-        splits.g_train,
-        splits.lists_train,
-        splits.ct,
-        epoch=0,
-        seed=cfg.seed,
-        max_units=cfg.max_units,
-        rank_pairs=cfg.rank_pairs,
-        rebalance=cfg.rebalance,
-    )
+    if cfg.plan_cache and Path(cfg.plan_cache).exists():
+        _, train_epochs = _load_or_pack_plan(splits, cfg)
+        us, shapes, bucket = train_epochs[0]
+    else:
+        us, shapes, bucket = pack_unit_batches(
+            splits.g_train,
+            splits.lists_train,
+            splits.ct,
+            epoch=0,
+            seed=cfg.seed,
+            max_units=cfg.max_units,
+            rank_pairs=cfg.rank_pairs,
+            rebalance=cfg.rebalance,
+        )
     print(f"Loaded kmine2 + packed {len(us)} units into {len(us.ends)} micro-batches in {time.perf_counter()-t0:.1f}s", flush=True)
     for bi, sh in enumerate(shapes):
         cnt = int((bucket == bi).sum())

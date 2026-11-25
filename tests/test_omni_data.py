@@ -889,7 +889,10 @@ def test_query_read_units_hold_each_query_whole_and_encode_its_cells(kg, queries
                                                  "uspectra": 2 * base.uspectra, "upeaks": 2 * base.upeaks,
                                                  "raw_peaks": True})
     raw = np.diff(ps.off).astype(np.int32) + 5
-    v = sh.views(odata.QueryReadCollator(store, ps, sh, raw)(rs, 0)["buf"].numpy())
+    collate = odata.QueryReadCollator(store, ps, sh, raw)
+    assert "slot_spec" not in collate(rs, 0)
+    batch = collate(rs, 0, include_physical_slots=True)
+    v = sh.views(batch["buf"].numpy())
     n = len(rs.i_mol)
     assert v["n"][1] == n and v["q_n"][:4].tolist() == [2, 3, 1, 1] and not v["q_n"][4:].any()
     assert not v["i_nll"].any() and (v["i_cell"][n:] == 4 * C).all()
@@ -905,6 +908,7 @@ def test_query_read_units_hold_each_query_whole_and_encode_its_cells(kg, queries
     if queries:
         assert v["n_omni"].tolist()[:2] == [3, 4] and v["q_query"][:4].tolist() == [0, 1, 1, 2]
         slot = v["i_spec"][:n]
+        np.testing.assert_array_equal(batch["slot_spec"][slot], rs.i_spec)
         q_of = rs.u_query[np.searchsorted(rs.item_off, np.arange(n), side="right") - 1]
         assert v["s_query"][slot].tolist() == q_of.tolist()
         np.testing.assert_array_equal(v["s_pmz"][slot], ps.precursor_mz[rs.i_spec])
