@@ -62,7 +62,7 @@ from casmi.omni.edit import EditHead
 from casmi.omni.emission import Emission, PairHead
 from casmi.omni.intensity import IntensityHead
 from casmi.omni.inverse import Inverse
-from casmi.omni.pathways import FragmentPathways
+from casmi.omni.pathways import FragmentEnergyPathways, FragmentPathways
 from casmi.omni.prior import Prior, ScalarPrior
 from casmi.omni.query import DOMAIN_UNKNOWN, Query
 from casmi.omni.readout import Readout
@@ -115,7 +115,7 @@ class OmniConfig:
     intensity_scale: float = 0.0  # conditional relative-intensity score from the existing kinetic edges
     bilateral_scale: float = 0.0  # divergence of conserved detected ion mass and linear retained intensities
     missing_peak_scale: float = 0.0  # penalty of a high-intensity predicted ion outside retained peak windows
-    fragment_pathways: str = ""  # "early" (per fragment) or "late" (pooled formula) conditional log weights
+    fragment_pathways: str = ""  # "early"/"late" fixed-state controls, "energy" trainable nodewise pooling
 
     def __post_init__(self):
         if isinstance(self.model, dict):  # a JSON round trip
@@ -150,9 +150,9 @@ class OmniConfig:
         if not 0 <= self.missing_peak_scale < float("inf") or (
                 self.missing_peak_scale and (not self.bilateral_scale or self.lattice)):
             raise ValueError("missing_peak_scale needs a positive bilateral_scale and materialized native ion rows")
-        if self.fragment_pathways not in ("", "early", "late") or (
+        if self.fragment_pathways not in ("", "early", "late", "energy") or (
                 self.fragment_pathways and (self.emission != "kinetics" or self.lattice)):
-            raise ValueError("early and late fragment pathways need native kinetic formula rows without a lattice")
+            raise ValueError("fragment pathways need native kinetic formula rows without a lattice")
         if self.prior == "head" and self.prior_hidden < 1:
             raise ValueError("the prior head needs prior_hidden > 0 (the mle arm is prior 'none')")
 
@@ -210,10 +210,13 @@ class OmniModel(nn.Module):
         if cfg.query and not kinetics:
             pair.drop_gate()  # Q's per-peak gate replaces it
         # The kinetics emission keeps its own per-peak gate (fwd-v2's config) only with Q off: Q's replaces it.
-        pathway = _fresh(cfg.fragment_pathways, FragmentPathways, d, cfg.adducts, cfg.fragment_pathways == "early")
+        pathway = _fresh(cfg.fragment_pathways in ("early", "late"), FragmentPathways,
+                         d, cfg.adducts, cfg.fragment_pathways == "early")
+        energy_pathway = _fresh(cfg.fragment_pathways == "energy", FragmentEnergyPathways, d, cfg.adducts)
         self.emission = (_fresh(True, Emission, cfg.adducts, cfg.lattice, cfg.readout or intensity,
                                 None if cfg.query else cfg.model, price=pathway, floor=cfg.floor,
-                                bilateral=bool(cfg.bilateral_scale), veto=bool(cfg.missing_peak_scale))
+                                bilateral=bool(cfg.bilateral_scale), veto=bool(cfg.missing_peak_scale),
+                                energy_pathways=energy_pathway)
                          if kinetics else pair)
         self.query = _fresh(cfg.query, Query, cfg.query_dim, cfg.query_layers, cfg.d_z,
                             cfg.d_q if cfg.readout or cfg.edit else 0, cfg.model.n_adducts, cfg.query_heads)

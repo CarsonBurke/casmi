@@ -37,7 +37,7 @@ from torch import nn
 from casmi.e2s.gpumatch import columns, count_edges, expand, item_table
 from casmi.e2s.kpack import PackedSpectra, RaggedCollator
 from casmi.forward.data import C13_SHIFT, I_H, I_O, ITEMS
-from casmi.forward.kinetics import ROW_TERMS, NormaliserRows
+from casmi.forward.kinetics import INVALID, N_ENERGIES, ROW_TERMS, NormaliserRows
 from casmi.forward.model import INDEX_FIELDS, ForwardConfig
 from casmi.omni.contracts import EdgeTable, OmniShape, QueryOut, StructureOut, lattice_index
 from casmi.omni.emission import Emission, merge_lattice
@@ -484,19 +484,37 @@ def test_the_emission_reports_how_deep_its_logits_and_gate_sit_in_their_caps(cas
     assert run(em, shape, v, batch, terms_of(shape), echo(em, batch, shape)).gate_cap is None
 
 
+def test_native_energy_prices_require_formula_rows(case):
+    em, shape, v, batch, _ = case
+    if shape.lattice:
+        batch = batch | merge_lattice(batch, v, shape, index_of(v, shape), sampled=False)
+    spec = em.spectrum_terms(batch, v, None)
+    priced = batch | {"row_price": torch.zeros(batch["row_spec"].numel(), N_ENERGIES)}
+    terms = terms_of(shape)
+    if shape.lattice:
+        with pytest.raises(ValueError, match="require native fragment formula rows"):
+            em.observe.row_logits(terms, spec, priced)
+    else:
+        want = em.observe.row_logits(terms, spec, batch)[1]
+        torch.testing.assert_close(em.observe.row_logits(terms, spec, priced)[1], want, rtol=0, atol=0)
+
+
 @pytest.mark.gpu
 @pytest.mark.parametrize(
     "price_width,price_shift",
-    [(0, 0.0), (ITEMS, 0.0), (ITEMS, 120.0), (1, 0.0), (1, 120.0)],
-    ids=["unpriced", "priced", "priced-past-overflow", "row-price", "row-price-past-overflow"],
+    [(0, 0.0), (ITEMS, 0.0), (ITEMS, 120.0), (1, 0.0), (1, 120.0),
+     (N_ENERGIES, 0.0), (N_ENERGIES, 120.0)],
+    ids=["unpriced", "priced", "priced-past-overflow", "row-price", "row-price-past-overflow",
+         "energy-price", "energy-price-past-overflow"],
 )
 def test_the_fused_row_path_is_the_dense_one(case, price_width, price_shift):
     """`casmi.kernels.kinetic_rows` against `casmi.forward.kinetics.Emission`'s dense row path, both on CUDA: the
     sorted sub-row logits, the largest |logit| before the cap, the valid logits' depth in it (`cap_stats`; row terms
     scaled so some pass the cap), and a random readout's gradient in the row terms and every acquisition term. With
     lattice rows, their item rows (a lattice row's plain items) without the sampled normaliser rows, which the fused
-    path does not take. Also compare random item or shared row prices and their gradients. A shared price is
-    checked against the same price expanded in all items. A shift by 120 makes unshifted exp() overflow float32."""
+    path does not take. Also compare random item, shared row and per-energy prices and their gradients. A shared
+    price is checked against the same price expanded in all items. A shift by 120 makes unshifted exp() overflow
+    float32."""
     from casmi.forward.model import CAP_STATS
 
     em, shape, v, batch, _ = case
@@ -506,8 +524,22 @@ def test_the_fused_row_path_is_the_dense_one(case, price_width, price_shift):
     if shape.lattice:
         gb = gb | merge_lattice(gb, gv, shape, index_of(gv, shape), sampled=False)
         assert "norm_spec" not in gb and bool(gb["row_lattice"].any())
+        if price_width == N_ENERGIES:
+            priced = gb | {"row_price": torch.full((gb["row_spec"].numel(), N_ENERGIES), price_shift, device=dev)}
+            spec = gem.spectrum_terms(gb, gv, None)
+            for gem.fused in (False, True):
+                with pytest.raises(ValueError, match="require native fragment formula rows"):
+                    gem.observe.row_logits(terms_of(shape).to(dev), spec, priced)
+            return
     with torch.no_grad():
         spec = gem.spectrum_terms(gb, gv, None)
+        if price_width == N_ENERGIES:
+            # Explicitly exercise stepped spectra and the unused node of a three-energy spectrum.
+            spec = spec._replace(u1=spec.u1.new_tensor([1.0, 0.7, 0.4, 0.2]).expand_as(spec.u1),
+                                 u2=spec.u2.new_tensor([0., 0.3, 0.6, 0.9]).expand_as(spec.u2))
+            log_pi = spec.log_pi.new_full(spec.log_pi.shape, -math.log(N_ENERGIES))
+            log_pi[::2] = log_pi.new_tensor([-math.log(N_ENERGIES - 1)] * (N_ENERGIES - 1) + [INVALID])
+            spec = spec._replace(log_pi=log_pi)
     up = torch.randn(3 * gb["row_spec"].shape[0], ITEMS, device=dev, generator=torch.Generator(dev).manual_seed(2))
     price = None
     if price_width:
@@ -531,6 +563,12 @@ def test_the_fused_row_path_is_the_dense_one(case, price_width, price_shift):
             got[fused, expanded] = {"logits": logits.detach(), "absmax": absmax, "cap": cap, "terms": t.grad} | {
                 k: x.grad for k, x in zip(sp._fields, sp, strict=True)} | ({"price": pr.grad} if pr is not None else {})
         eager = got[False, False]
+        if price_width == N_ENERGIES:
+            active = gb["spec_valid"][gb["row_spec"].long()]
+            inactive_last = gb["inst_spec"][gb["row_spec"].long()] % 2 == 0
+            assert eager["price"][active & inactive_last, -1].count_nonzero() == 0
+            assert eager["price"][active, :-1].abs().sum(0).min() > 0
+            assert eager["price"][active & ~inactive_last, -1].count_nonzero() > 0
         assert got[True, False]["cap"].dtype == torch.float64
         if scale > 1:  # the caps' counts see logits on both sides of the cap
             stats = dict(zip(CAP_STATS, eager["cap"].tolist(), strict=True))
@@ -543,7 +581,7 @@ def test_the_fused_row_path_is_the_dense_one(case, price_width, price_shift):
             if k not in ("absmax", "cap"):
                 assert torch.isfinite(ref).all(), k
             # A shared price accumulates the rounding across the row's item gradients.
-            atol = tol * math.sqrt(ITEMS) if price_width == 1 and k == "price" else tol
+            atol = tol * math.sqrt(ITEMS) if price_width in (1, N_ENERGIES) and k == "price" else tol
             for mode in modes[1:]:
                 torch.testing.assert_close(got[mode][k], ref, rtol=tol, atol=atol,
                                            msg=lambda m, k=k, s=scale: f"{k} x{s}: {m}")
@@ -551,12 +589,40 @@ def test_the_fused_row_path_is_the_dense_one(case, price_width, price_shift):
                 torch.testing.assert_close(got[True, False][k], got[True, True][k], rtol=1e-5, atol=atol)
 
 
+def test_physics_mask_only_changes_bilateral_and_veto(case):
+    em, shape, v, batch, _ = case
+    if shape.lattice:
+        batch = batch | merge_lattice(batch, v, shape, index_of(v, shape), sampled=True)
+    spec = em.spectrum_terms(batch, v, None)
+    gate = em.peak_gate(batch)[batch["peak_u"]]
+    measure = (em.offset_ppm, em.log_sigma_ppm, em.log_sigma_abs)
+    batch = batch | {"veto_cut": torch.zeros_like(batch["spec_valid"])}
+    truth = torch.arange(batch["spec_valid"].numel()) == 0
+    assert batch["spec_valid"][truth].all()
+    terms = terms_of(shape)
+
+    def observe(b):
+        return em.observe(terms, spec, gate, measure, b, shape.edges, 16, table=True, bilateral=True, veto=True)
+
+    all_inst = observe(batch)
+    truth_inst = observe(batch | {"physics_inst": truth})
+    for k in ("spec_ll", "table", "edges", "edge_overflow", "hit_overflow"):
+        torch.testing.assert_close(truth_inst[k], all_inst[k], atol=0, rtol=0)
+    for k in ("observed", "predicted"):
+        x = getattr(all_inst["bilateral"], k)
+        torch.testing.assert_close(getattr(truth_inst["bilateral"], k), torch.where(truth[batch["peak_spec"]], x, 0.))
+    for k in ("missing", "divergence"):
+        x = getattr(all_inst["bilateral"], k)
+        torch.testing.assert_close(getattr(truth_inst["bilateral"], k), torch.where(truth, x, 0.))
+    torch.testing.assert_close(truth_inst["bright_absence"], torch.where(truth, all_inst["bright_absence"], 0.))
+
+
 def test_the_energy_normaliser_is_the_float64_log_sum_exp_past_float32_s_range():
     """Logits around +200 and -200 (an unshifted exp() gives inf and 0 in float32): z is the float64 log-sum-exp
     over each instance's valid items, log FLOOR for an instance whose rows have none (instance 2) or that has no rows
     (instance 3), and the gradient is finite and the softmax's."""
     from casmi.forward.kinetics import energy_normaliser
-    from casmi.kernels.kinetic_rows import FLOOR
+    from casmi.kernels.kinetic_rows import FLOOR, _partition
 
     g = torch.Generator().manual_seed(0)
     n, K = 7, 4
@@ -573,6 +639,18 @@ def test_the_energy_normaliser_is_the_float64_log_sum_exp_past_float32_s_range()
     assert torch.isfinite(x.grad).all() and (x.grad[~valid] == 0).all() and (x.grad[5:] == 0).all()
     for s in (0, 1):  # per energy the softmax over the instance's valid items: sums to 1
         torch.testing.assert_close(x.grad[rs == s].sum((0, 1)), torch.ones(K))
+
+    # Reconstitute the node-price row layout from the independent dense logits.
+    masked = capped.masked_fill(~valid[..., None], -torch.inf)
+    row_max = masked.amax(1)
+    safe_row_max = torch.where(torch.isfinite(row_max), row_max, 0.)
+    row_sum = torch.exp(masked - safe_row_max[:, None, :]).sum(1)
+    node_z, has, top, scaled_total = _partition(torch.cat([row_max, row_sum], 1), rs, 4)
+    assert has[:2].all() and not has[2:].any()
+    torch.testing.assert_close(node_z, z, rtol=0, atol=1e-4)
+    # The saved factors retain softmax accuracy even when adding log(total) rounds the final log Z.
+    probs = torch.exp(masked - top[rs, None, :]) / scaled_total[rs, None, :]
+    torch.testing.assert_close(probs, x.grad, rtol=2e-6, atol=1e-7)
     nan = capped.clone()
     nan[0, valid[0].nonzero()[0, 0], 1] = torch.nan  # a NaN logit poisons its instance's z at its energy alone
     z = energy_normaliser(nan, valid, rs, 4)
@@ -619,12 +697,18 @@ def test_invalid_row_price_shapes_are_refused(case):
             em.observe.row_logits(terms, spec, batch | {"row_price": torch.zeros(price_shape)})
 
 
-def test_a_price_on_every_item_alike_cancels_however_large(case):
-    """+200 on every item of every row, item and normaliser rows alike: each energy's softmax and every normaliser
-    cancel it, so the likelihood and its gradient are the unpriced ones (unshifted, exp(230) overflows float32)."""
+@pytest.mark.parametrize("width", [ITEMS, N_ENERGIES], ids=["item-price", "energy-price"])
+def test_a_price_on_every_item_alike_cancels_however_large(case, width):
+    """The same positive price on every candidate row cancels per energy, including normaliser rows."""
     em, shape, v, batch, _ = case
     got = []
-    for pem in (em, priced(em, torch.full((table_rows(shape), ITEMS), 200.0))):
+    value = torch.linspace(120., 220., N_ENERGIES) if width == N_ENERGIES else torch.full((ITEMS,), 200.)
+    priced_emission = priced(em, value.expand(table_rows(shape), -1))
+    if shape.lattice and width == N_ENERGIES:
+        with pytest.raises(ValueError, match="require native fragment formula rows"):
+            run(priced_emission, shape, v, batch, terms_of(shape))
+        return
+    for pem in (em, priced_emission):
         terms = terms_of(shape)
         out = run(pem, shape, v, batch, terms)
         out.spec_ll.sum().backward()
