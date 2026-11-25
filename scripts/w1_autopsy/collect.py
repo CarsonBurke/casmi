@@ -63,6 +63,15 @@ def _effects(rows: pl.DataFrame, groups: dict, names: set[str]) -> dict:
     return out
 
 
+def _crossed(rows: pl.DataFrame, groups: dict, names: set[str]) -> list[dict]:
+    return [
+        {"pool": pool, "member": member, "role": case, **_effects(q, groups, names)}
+        for (pool, member, case), q in rows.with_columns(role()).partition_by(
+            "pool", "member", "role", as_dict=True, maintain_order=True,
+        ).items()
+    ]
+
+
 def run(stage: Path, fits: Path, out: Path, *, evaluation_stage: Path | None = None,
         partial: bool = False) -> None:
     with usage.Scope() as scope:
@@ -124,8 +133,10 @@ def run(stage: Path, fits: Path, out: Path, *, evaluation_stage: Path | None = N
         if len(per) != 2750:
             raise ValueError("a feature read lost W1 queries")
         strict = per.filter("guarded")
+        historical = per.filter("guarded_original")
         scopes = {
             "strict": strict,
+            "strict_historical": historical,
             "np_nonmember": strict.filter((pl.col("pool") == "np") & ~pl.col("member")),
             "pub_nonmember": strict.filter((pl.col("pool") == "pub") & ~pl.col("member")),
             "exact_channel_free": strict.filter(~pl.col("any_candidate_exact")),
@@ -137,15 +148,12 @@ def run(stage: Path, fits: Path, out: Path, *, evaluation_stage: Path | None = N
             scopes["pure_analog"] = strict.filter(~pl.col("any_candidate_identity_donor"))
         groups = seal["config"]["logical"]
         data = {n: _effects(q, groups, names) for n, q in scopes.items()}
-        cross = []
-        for (pool, member, r), q in strict.with_columns(role()).partition_by(
-                "pool", "member", "role", as_dict=True, maintain_order=True).items():
-            cross.append({"pool": pool, "member": member, "role": r, **_effects(q, groups, names)})
         out.mkdir(parents=True, exist_ok=True)
         queries = out / "per-query.parquet"
         per.write_parquet(queries)
         result = receipt.receipt(sources, {
-            "scopes": data, "cells": cross, "missing": missing, "resources": resources,
+            "scopes": data, "cells": _crossed(strict, groups, names),
+            "historical_cells": _crossed(historical, groups, names), "missing": missing, "resources": resources,
             "fits": sorted(names), "usage": scope.report(),
         })
         result["outputs"] = {queries.name: receipt.file_digest(queries)}

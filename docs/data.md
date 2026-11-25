@@ -182,13 +182,15 @@ The Stage 3 training builder `scripts/iso_unified/lists_s3.py` binds metric keys
 `data/tmp/w1_autopsy_20261125/` binds the 351,632 W1 K128 candidates to the
 archived `mk` rank matrix and 2,750 query bags. The 7.8 MiB `stage/` contains
 the immutable refit plan, exact physical ordinals, query ledger and V2 rank
-read. `stage-identity/` extends the read with matching keys from the signed
-R4 donor roster. `scripts/w1_autopsy/report.py` builds both without copying
+read. `stage-identity/` (7.8 MiB) extends the read with matching keys from the
+signed R4 donor roster. `stage-v3/` (7.9 MiB) adds the matched diagnostic V3
+score ranks. `scripts/w1_autopsy/report.py` builds these without copying
 structure, acquisition or feature tensors. `refits/` (213 MiB) holds one ordered K128
 score vector and fit receipt per 300-round family intervention, built by
 `scripts/w1_autopsy/refit.py`. `archive-check.json` proves direct replay of
 the three reused boosters. `scripts/w1_autopsy/collect.py` binds those inputs
-and writes the paired family and crossed-cell reads under `family/` (488 KiB).
+and writes `family/` (488 KiB) and the complete `family-complete/` (640 KiB)
+with the V3 read and both query guards.
 `pilot-threaded/` (18 MiB) and `pilot-read/` (196 KiB) keep the
 resource probes and interim receipt cited by the refit experiment.
 [Cell ledger](experiments/2026-11-25_w1-autopsy_cell-gap.md) ·

@@ -299,6 +299,10 @@ CPU-s and 3.56 GiB. No GPU was used for the autopsy.
    Flash-ranked shape and query donor-confidence summary. Validate
    the live producer, which cannot yet emit native signed Flash
    evidence for the enabled head.
+   The V3 R4 diagnostic already gained .03461 on 1,713
+   donor-key-disjoint bags, leaving .20644 to no-pop. Its
+   permutation failure leaves clean training and readout
+   admission as separate conditions for the Flash arm.
    [V4 Flash input and serving scope](2026-11-25_iso-rag_v4-flash-analog-readout.md)
 
 2. **Read independent fragment intensity and actual competitor density.**
@@ -330,8 +334,9 @@ CPU-s and 3.56 GiB. No GPU was used for the autopsy.
 
 4. **Make exact-reference evidence a separate C1 test.**
    On C1, exact-library-only .63959 substantially exceeds V2 R4
-   .43488. Retrieve independent references by candidate identity
-   within the allowed role and read high-resolution full and
+   .43488 and diagnostic V3 R4 .51647. Retrieve independent
+   references by candidate identity within the allowed role
+   and read high-resolution full and
    precursor-stripped entropy across compatible scans. V3 reads
    an exact branch on the signed prefix, while R25 widens the
    analog tail without authorizing exact matches there. Hold out
@@ -356,3 +361,28 @@ Keep route and catalogue priors in the separate calibrated decision
 layer. W1 cells choose what to test. The archived combiner's
 historical exposures and the intervention's fixed nomination
 prevent using these deltas as hidden-board gain estimates.
+
+### 2026-11-25 · Historical mask and V3 bridge
+
+Job 25997 published both exact V3 W1 score tapes. Attach their
+rank table only after equality with the frozen V2 ledger, and
+publish the same family interventions under the 2,740-bag
+historical and 2,736-bag broader copy screens. No new fits.
+V3 score interpretation follows its checkpoint-specific NP500
+permutation verdict and exact-donor role in the
+[paired cell result](2026-11-25_w1-autopsy_cell-gap.md).
+Forecast 5–25 CPU-s (floor 4) and .8–1.3 GiB anon (floor .6),
+two CPUs, 2.8 GiB cap, 110 s and zero GPU. The additional
+historical crossed cells reuse all candidate scores already in
+memory. The four mask changes should not move a family drop
+by more than .003 overall.
+
+CPU 26129 matched all 351,632 physical rows and all old ranks,
+then published the 13 crossed cells under each mask. It used
+5.89 in-scope CPU-s, 14 lease-s, and .83 GiB sampled anon. The
+largest overall drop change across masks is .00050. On the
+2,740-bag historical bridge the no-pop drop costs are .07418
+structure/slate, .01845 neighbor analog, .01404 Omni, .01351
+forward and .01034 inverse. The main ordering is stable.
+
+[Complete both-mask refit and V3 ledger](../../data/tmp/w1_autopsy_20261125/family-complete/read.json)

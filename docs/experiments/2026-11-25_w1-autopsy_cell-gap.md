@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: w1-autopsy
 arm: cell-gap
-status: running
-result: "V2 fixed K128 gap: raw LightGBM +.32719 and nopop +.28444 over no-RAG on 2,736. On 1,713 donor-key-disjoint bags R4 adds .00079 [−.00184,+.00328] and nopop leads by .24000. V3 W1 job 25997 is pending."
+status: completed
+result: "K128 V2 gap +.32719 raw and +.28444 nopop over no-RAG on 2,736. On 1,713 donor-key-disjoint bags R4 adds .00079 V2 versus .03461 [.02634,.04301] V3; nopop still leads V3 R4 by .20644. V3 fails permutation .1208 against .1100."
 topics: ranker-gbdt, eval-protocol, dev-panels, shortcut-leakage
 code: scripts/w1_autopsy/report.py
 scratch: data/tmp/w1_autopsy_20261125/
@@ -157,3 +157,58 @@ vs .58522, n=433). The NP nonmember slice shrinks to 23, so
 its .48080 vs .10428 is a conditional diagnostic.
 
 [Signed donor identity and V2 cell read](../../data/tmp/w1_autopsy_20261125/stage-identity/read.json)
+
+### 2026-11-25 · Fixed V3 W1 read and admission
+
+Job 25997 published both 351,632-row score tapes from the fixed
+9,576-update V3 checkpoint. CPU 26128 verified its physical
+candidates, acquisition roster, unchanged Omni V2 backbone,
+scoring settings and exact R4 sidecar. The read used 4.30
+in-scope CPU-s, nine lease-s and 1.32 GiB sampled anon.
+The separate true-permuted-proposal control 25996 fails the
+checkpoint gate at .1208 versus .1100, with median permuted
+`r_iso` rho .1473. Every V3 result below is diagnostic. The
+between-checkpoint comparison includes training changes besides
+the donor readout. The within-checkpoint R4 toggle fixes those
+changes and tests enabling the recorded sidecar.
+
+| V3 scope | N | No-RAG | R4 | R4 gain, paired 95% CI | No-pop lead over V3 R4 |
+| --- | ---: | ---: | ---: | --- | ---: |
+| Broader copy screen | 2,736 | .28911 | .41350 | +.12438 [+.11298,+.13586] | .16088 |
+| Historical screen | 2,740 | .28890 | .41328 | +.12438 [+.11227,+.13640] | .16064 |
+| Exact-channel-free bridge | 2,017 | .29362 | .33165 | +.03803 [+.02980,+.04677] | .20817 |
+| All candidate keys disjoint from donors | 1,713 | .28828 | .32289 | +.03461 [+.02634,+.04301] | .20644 |
+| C1 or all candidate keys donor-disjoint | 1,821 | .28689 | .34550 | +.05862 [+.04837,+.06896] | .19842 |
+| C2/C3 truth has an identity donor | 372 | .32268 | .90036 | +.57768 [+.53625,+.61894] | −.14576 |
+
+V3 increases R4 MRR by .03357 [.02282,.04406] above V2
+on donor-key-disjoint queries. The within-V3 R4 increment
+there is .05510 [.03629,.07395] on public-member C2/sk=F
+(n=422) and .03250 [.02117,.04399] on Enveda C2/sk=F (n=433).
+The 372 out-of-role truth identity donors account for .07854
+of the .12438 overall R4 increment. With every candidate key
+disjoint from its donor roster, the no-pop lead remains .20644
+[.18722,.22593]. The admitted V4 rank effect remains open.
+
+The following weighted shares sum to .20363 raw and .16088
+no-pop versus diagnostic V3 R4. The signed ledger also
+contains the no-RAG shares, totaling .32801 and .28526.
+
+| Pool | Member | Role | N | V3 no-RAG | V3 R4 | Full gap share | No-pop gap share |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| pub | no | C3 | 580 | .22312 | .35586 | +.01821 | +.01969 |
+| pub | yes | C1 | 133 | .23232 | .46227 | +.01001 | +.00907 |
+| e180 | no | C3 | 464 | .11938 | .13729 | +.00976 | +.00988 |
+| np | yes | C2/sk=T | 60 | .29384 | .91110 | −.00014 | −.00294 |
+| e180 | no | C2/sk=F | 536 | .56968 | .60770 | +.05701 | +.05031 |
+| pub | yes | C2/sk=F | 615 | .25500 | .31132 | +.09388 | +.06966 |
+| np | no | C3 | 97 | .32682 | .59518 | +.00239 | +.00135 |
+| pub | yes | C2/sk=T | 140 | .32327 | .92152 | −.00244 | −.00741 |
+| np | yes | C2/sk=F | 53 | .15009 | .17593 | +.01077 | +.00872 |
+| pub | no | C2/sk=F | 14 | .06269 | .06626 | +.00077 | +.00051 |
+| np | yes | C1 | 40 | .19181 | .67248 | +.00376 | +.00236 |
+| pub | no | C2/sk=T | 2 | .02778 | 1.00000 | −.00033 | −.00031 |
+| pub | no | C1 | 2 | 1.00000 | 1.00000 | .00000 | .00000 |
+
+[Signed matched V3 cell read](../../data/tmp/w1_autopsy_20261125/stage-v3/read.json) ·
+[V3 permutation gate](../../data/tmp/gemini_20261125/stage3_v3/eval/np500_true_perm_report.json)
