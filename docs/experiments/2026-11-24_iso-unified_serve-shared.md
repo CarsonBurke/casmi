@@ -2,10 +2,10 @@
 date: 2026-11-24
 line: iso-unified
 arm: serve-shared
-status: completed
+status: invalidated
 topics: kaggle-serving, speed, architecture, compute-infra
 code: src/casmi/isoformer/serve.py
-result: "NP500 K64 shared fp16 SM75-path read scored 24,787 rows/500 queries in 60.9 s on RTX 5090, native spot-check max |Δ| 8.36e−5, peak 9.38 GiB, lease busy 34%."
+result: "Retracted all ranking and serving qualification claims from 25253: the Stage 2 weights and both parity paths shared a formula-padding leak into molecule slot 0."
 ---
 
 ## 2026-11-24: serve-shared (iso-unified)
@@ -50,3 +50,13 @@ Job 25253 (snapshot `39ac40655967`, pinned 88f68dc7 with the disposable SM75 dis
 GPU busy missed the 80% goal. First-bucket startup accounted for 15.61 s across the measured head intervals, and loader waits accounted for 0.187 s. The CUDA event intervals include host enqueue gaps. This qualification used the SM75 attention branches on an RTX 5090. Physical T4 runtime and K128 memory and numeric parity remain unmeasured.
 
 The archived read (25120, 594c25ec, native bf16/FlexAttention and up to two units per batch) and the profiled read agree on 457/500 first choices. A descriptive join on the 24,787 shared nominees gives MRR@25 .7029 archived and .7619 profiled. This join jointly changes runtime revision, precision, attention dispatch and packing. The registered parity comparison is the same-precision, same-geometry three-bucket check above.
+
+## 2026-11-24 · Retract Stage 2 serving qualification
+
+The partner's placement controls on Step 10355 measured .8096 MRR@25 in the original K64 order, .3229 under spectrum permutation, and .6109 in the reordered K64+64-random control. The archived NP500 table puts the truth at position 0 for all 500 queries. `gpumatch` writes molecule index 0 into unused formula slots, and both readers previously let those slots enter molecule 0's RowContext attention. K64 versus K64+64-random changes both order and composition. The controls support the padding diagnosis alongside the explicit mask failure. [Stage 2 protocol](2026-11-24_gemini_isoformer-stage2-fragbind-rebal.md)
+
+Job 25253 used the withdrawn Step 3411 checkpoint. Its parity matched two affected implementations. Discard the ranking numbers and prior release qualification, including the archived-score comparison. Retain timings and telemetry only as historical measurements of the affected implementation. The local `serve/RETRACTED.json` binds the withdrawn score and profile bytes. The physical slate and original count pack remain valid inputs to a new read.
+
+Main revision 05d57bcb added an explicit live-formula mask to the native and shared heads. The serving adapter now takes the same count-derived mask directly from the packed batch, and blocks both the withdrawn checkpoint location and all five distinct checkpoint SHA-256 identities. The packed fixture forces formula padding and checks exact native/shared mask and score parity. A clean trained checkpoint and a fresh serving measurement are required for qualification.
+
+The Stage 3 warm-start entry point uses the same withdrawal check. CPU job 25310 passed all 29 focused IsoFormer tests, including the padded packed-batch comparison and rejection of copied revoked weights in serving and warm-start. The first test attempt exposed the existing CPU optimizer fixture's CUDA discovery, so the successful run explicitly hid CUDA.
