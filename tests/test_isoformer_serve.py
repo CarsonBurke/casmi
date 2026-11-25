@@ -49,7 +49,7 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
     rs.ends = np.array([1], np.int64)
     base = holding_shape(store, spectra, rs.i_mol, rs.i_spec)
     # Kinetic isotope rows can yield more matches than the fwd-v2 pair count on this fixture.
-    sh = OmniShape(**(asdict(base) | {"units": 1, "cands": cands, "queries": 1, "raw_peaks": True, "edges": 1024,
+    sh = OmniShape(**(asdict(base) | {"units": 2, "cands": cands, "queries": 1, "raw_peaks": True, "edges": 1024,
                                     "formulas": base.formulas + 8}))
     counts = np.diff(spectra.off).astype(np.int32)
     buf = QueryReadCollator(store, spectra, sh, counts)(rs, 0)["buf"]
@@ -67,6 +67,8 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
     iso = IsoFormer(cfg).eval()
     with torch.no_grad():
         iso.readout_head[-1].weight.fill_(0.01)
+        if list_head:
+            net.readout.lists.h[-1].weight.fill_(0.025)
         if stage3:
             iso.ev_proj[-1].weight[0, :].fill_(0.3)
     carrier = adduct_carrier_array(net)
@@ -81,11 +83,12 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
         evidence = pl.DataFrame({"qid": [1, 1], "ik14": ["b", "a"], "lib_sim_max": [None, 0.8]})
         meta = batch_metadata(candidate_metadata(rows, evidence, cfg.n_ev_channels), sh, *rs.cells_of(0))
         # Native score-bags uses arbitrary formula vocab IDs and finite channel cells.
-        values = torch.zeros((1, 3, 4))
+        values = torch.zeros((2, 3, 4))
         observed = torch.zeros_like(values, dtype=torch.bool)
         values[0, 0, 1] = 0.8
         observed[0, 0, 1] = True
-        bag = bag._replace(cand_formula_id=torch.tensor([[18, 15, -1]]), cand_ev=values, cand_ev_valid=observed)
+        bag = bag._replace(cand_formula_id=torch.tensor([[18, 15, -1], [-1, -1, -1]]),
+                           cand_ev=values, cand_ev_valid=observed)
     ref = iso(ref_bb, bag)
     native_omni = QueryRead(net, sh, 4)(v)
 
@@ -97,8 +100,11 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
         handles.append(module.register_forward_hook(called))
     try:
         actual = shared_backbone(net, v, sh, 4, torch.from_numpy(carrier))
-        iso_score = iso_head(iso, actual.backbone, v, sh, pre, meta)
-        pre_list_score, r_cell, r_list = _omni_batch(actual.omni, net, v, sh)
+        planned = precompute_peak_bag_cpu(buf, sh, p_max=cfg.p_max, s_max=cfg.s_max, compute_ann=True,
+                                          adduct_carrier=carrier, precompute_cell_slots=True)
+        iso_score = iso_head(iso, actual.backbone, v, sh, planned, meta,
+                             active_rows=torch.tensor([0]), edge_limit=int(actual.backbone.table.n))
+        pre_list_score, r_cell, r_list = _omni_batch(actual.omni, net, v, sh, unique_scans=True)
     finally:
         for handle in handles:
             handle.remove()
@@ -116,9 +122,9 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
     if stage3:
         torch.testing.assert_close(iso_score.z_absent, ref.z_absent, atol=0, rtol=0)
         z, prob = _iso_columns(iso_score, bag.cand_valid)[-2:]
-        expected = torch.sigmoid(ref.z_absent - torch.logsumexp(ref.score[:, :2], dim=-1))
-        torch.testing.assert_close(z, ref.z_absent.expand_as(z), atol=0, rtol=0)
-        torch.testing.assert_close(prob, expected.expand_as(prob), atol=0, rtol=0)
+        expected = torch.sigmoid(ref.z_absent[0] - torch.logsumexp(ref.score[0, :2], dim=-1))
+        torch.testing.assert_close(z[0], ref.z_absent[0].expand_as(z[0]), atol=0, rtol=0)
+        torch.testing.assert_close(prob[0], expected.expand_as(prob[0]), atol=0, rtol=0)
         no_ev = meta._replace(evidence=None, evidence_valid=None)
         fallback = iso_head(iso, actual.backbone, v, sh, pre, no_ev)
         native_missing = iso(ref_bb, bag._replace(cand_ev=None, cand_ev_valid=None))
@@ -130,6 +136,10 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
     assert r_list.isfinite().all()
     if not list_head:
         assert not r_list.count_nonzero()
+    else:
+        native_list = _omni_batch(actual.omni, net, v, sh)[2]
+        assert native_list.count_nonzero()
+        torch.testing.assert_close(r_list, native_list, atol=1e-6, rtol=1e-6)
 
 
 def test_serving_rejects_original_and_copied_stage2_weights_before_cuda(tmp_path, monkeypatch):

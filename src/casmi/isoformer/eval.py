@@ -125,6 +125,7 @@ def _pack_read_batches(
     eval_pairs: int = 1_500_000,
     max_inst: int = 4096,
     n_buckets: int = 3,
+    edge_counts: np.ndarray | None = None,
 ) -> tuple[tuple[OmniShape, ...], np.ndarray]:
     """Pack `QueryReadSet` units into batches of at most `max_units` and return tight bucketed `(shapes, bucket_id)`.
 
@@ -163,7 +164,9 @@ def _pack_read_batches(
     inst_starts = rs.item_off[starts]
     inst_ends = rs.item_off[rs.ends]
     all_peaks = ct.npk[rs.i_spec].astype(np.int64)
-    all_edges = ct.inst(rs.i_mol, rs.i_spec)[:, 4].astype(np.int64) if ct.keys is not None else (all_peaks * 16)
+    all_edges = edge_counts
+    if all_edges is None:
+        all_edges = ct.inst(rs.i_mol, rs.i_spec)[:, 4].astype(np.int64) if ct.keys is not None else all_peaks * 16
     all_forms = ct.formulas[rs.i_mol].astype(np.int64)
     all_frags = ct.frags[rs.i_mol].astype(np.int64)
 
