@@ -2,11 +2,11 @@
 date: 2026-11-24
 line: gemini
 arm: isoformer-stage2-fragbind-rebal
-status: planned
-result: unknown
+status: running
+result: "stage2-full (step3411/step10355) RETRACTED (P0 RowContextBlock formula_mol==0 padding leak: perm_mrr25=.3229, k64+64rnd=.6109 vs k64=.8096; clean unit-1 n=203 showed +.039 real gain at Ep1). Fixed on main (05d57bcb) + gemini-lead (ff078218); clean retrain stage2-clean running."
 topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, shortcut-leakage, speed
 code: src/casmi/isoformer/, scripts/gemini/build_stage2_lists.py, scripts/gemini/count_stage2_edges.py, tests/test_isoformer.py
-runs: runs/isoformer/stage2-full
+runs: runs/isoformer/stage2-clean (retracted: runs/isoformer/stage2-full)
 scratch: data/tmp/gemini_20261124/stage2/
 ---
 
@@ -83,3 +83,29 @@ All Stage 2 upgrades are gated by backward-compatible config flags and verified 
 5. **Falsifiers / pivot rules:**
    - If `seen_rival_audit(lists_s2)` exceeds `|0.12| SD` or `perm rho > 0.25`, the NP-dense `lists_s2` or `GraphAdapter` is leaking candidate identity -> tighten `l2_sp_weight` / `gauge_share` and check `lists_s2` calibration floor before scaling.
    - If Stage 2 fails to beat Stage 1B by `>= +.015` on `np500` after 2+ epochs, run a targeted ablation isolating `lists_s2+rebalance` vs `frag_atom_bind+row_context` vs `use_subformula_ann+cand_struct_bias` before Stage 3 (CLEAN_SERIES + GeMS transductive pseudo-labelling).
+
+### 2026-11-24 · P0 Retraction of `stage2-full` (`RowContextBlock` `formula_mol == 0` padding leak)
+
+All checkpoints under `runs/isoformer/stage2-full/` (`step3411`, `step5166`, `step6701`, `step10355`, trained across `mlq 25107/25148/25184`) are **RETRACTED and invalidated**:
+- **How our pre-registered controls caught it (`mlq 25256`):**
+  - `step10355` reported apparent `np500 k64 = .8096` and `k128 = .8139`, **but**:
+    - `table_perm` jumped to **`perm_mrr25 = .3229`** (`r_iso` perm `.3925`, Top-1 `26.6%` on random spectra; pos-0 truth mean `r_iso = +1.522` vs `-0.073` on pos>0; pos-0 non-truth `+1.071` vs `-0.05` on pos>=1).
+    - `k64+64rnd` (which sorted candidates by `kin2` rank instead of `table.parquet` row order) collapsed from `.8096` to **`.6109`** (`max |r64 - rrnd| = 14.264`).
+- **Root cause (confirmed by layer-by-layer bisect + `gpumatch._rows` inspection):**
+  - `gpumatch._rows` writes sentinel `formula_mol = 0` on ALL padded formula rows. `RowContextBlock` previously checked `(formula_mol >= 0) & (formula_mol < n_mols)`, pooling thousands of padding formula rows exclusively into `mol_idx == 0`.
+  - In training, `odata.Lists` placed truth at column 0 (`mol_idx == 0` in unit 0), letting `RowContextBlock` learn a spectrum-dependent shortcut on `mol_idx == 0` that survived donor-centring. In `eval.py --mode topk`, `np500/table/table.parquet` has `is_true == True` at row 0 (`500/500`), handing truth straight to `mol_idx == 0`!
+  - Notably, on clean unit-1 queries of `step3411` (`n=203`, which never touched `mol_idx == 0`), `omni-kin2 = .5990` vs clean Stage 2 Ep1 `= .6381` (`+.039` genuine spectral gain even while half-sabotaged).
+- **Fix & Hardening (`05d57bcb` on `main` + `ff078218` on `gemini-lead`, 40/40 tests passing):**
+  1. `gpumatch._rows` exposes `formula_valid = uvalid`; `backbone.py`, `serve.py`, and `RowContextBlock` mask out padded formula rows (with `(formula_vec > 0).any(-1)` fallback).
+  2. Per-unit random candidate-order shuffling in `UnitBatchDataset` (`train.py`, `shuffle_unit_stream_candidates`) AND per-bag random candidate-order shuffling in `build_stage3_pack` (`stage3_data.py`), eliminating column-0 truth alignment in training/val.
+  3. Deterministic candidate sorting (`["qid", "_rk", "ik14"]` / `["qid", "ik14"]`) in `eval.py` + hard `perm_mrr25 <= 0.11` gate in `report_np500`.
+  4. Checkpoint stamp `"row_context_format": 1` in `train.py` and `train_s3.py`.
+  5. End-to-end `gpumatch._rows` mol-swap equivariance unit test (`test_gpumatch_to_isoformer_mol_swap_equivariance`) + candidate-shuffle unit test (`test_shuffle_unit_stream_candidates_preserves_truth`).
+
+### 2026-11-24 · Clean Retrain Registration (`runs/isoformer/stage2-clean`)
+
+- **Config:** Exact Stage 2 recipe (`d_model=256, n_heads=8, cross_heads=8, graph_adapter_layers=2/ffn=4 + L2-SP 1e-2, frag_atom_bind, fixed row_context, anchor_bb_log_rho, use_subformula_ann, cand_struct_bias, hard_aux_weight=0.5, p_max=160, rebalance, compile`), 3 epochs (`10,355` opt steps) in 3 resumable 26-min slices (`--stop-after-sec 1560`, `--time-limit 29m`, `--memory-max 10.0G --vram 13.5 --cpus 4`, measured from `25184`: `5.3G` anon / `6.7G` RSS / `~12.5G` VRAM). Reuses `lists_s2.parquet`, `edges_s2.npz`, `plan_s2_e3_u2.pt`.
+- **Pre-registered Clean Gates (checked after Slice 1 AND at Epoch 3):**
+  - Hard leak/equivariance gate: **`perm_mrr25 <= 0.11`**, `median_rho_r_iso < 0.20`, and **`|k64 - k64+64rnd| < 0.005`**.
+  - Clean `np500 k64` MRR@25: **`.635+` at Epoch 1**, **`.650–.680` at Epoch 3** (`>= +.031` over Stage 1B `.6188`, `>= +.050` over `omni-kin2 .6002`), with `tan>=0.8 >= .490` and `heavy>=40 >= .645`.
+  - Clean W1 standalone & H1-k128 verified after Epoch 3 before promoting to Kaggle and Stage 3 warm-start.
