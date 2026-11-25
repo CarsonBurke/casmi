@@ -24,7 +24,8 @@ def test_gate_uses_full_denominator_and_rejects_changed_physical_rows():
     assert kaggle_beam.route(missing, slate, bags, 5).row(0) == (1, 7, .8)
 
 
-def test_shadow_uses_guarded_parents_and_preserves_physical_incumbent_prefix(monkeypatch):
+@pytest.mark.parametrize("derive_formula", [False, True])
+def test_shadow_uses_guarded_parents_and_preserves_physical_incumbent_prefix(monkeypatch, derive_formula):
     rows = pl.DataFrame({"qid": [3] * 128, "ik14": [f"drawing-{i}" for i in range(128)], "row": range(128),
                          "smiles": [f"s{i}" for i in range(128)], "formula": ["C2H6"] * 128})
     slate = rows.select(kaggle_beam.KEYS).with_row_index("nomination_rank", offset=1)
@@ -57,7 +58,17 @@ def test_shadow_uses_guarded_parents_and_preserves_physical_incumbent_prefix(mon
         return [BeamResult(True, 127, (Nominee("CCC", "Z" * 14, "bridge", 1.),))]
 
     monkeypatch.setattr(kaggle_beam, "nominate_batch", nominate)
-    gate, mixed = kaggle_beam.shadow(scores, slate, rows.lazy(), bags, founders.lazy(), Spectra(), budget_pct=5, workers=1)
+    incumbent = None
+    if derive_formula:
+        bags = bags.drop("formula")
+        incumbent = pl.DataFrame({
+            "qid": [3, 3, 3, 4],
+            "ik14": ["z-tied", "a-winner-outside-slate", "drawing-0", "other-query"],
+            "score": [5., 5., 4., 10.],
+            "formula": ["C4H10", "C3H8", "C2H6", "C5H12"],
+        }).lazy()
+    gate, mixed = kaggle_beam.shadow(scores, slate, rows.lazy(), bags, founders.lazy(), Spectra(),
+                                      budget_pct=5, workers=1, incumbent=incumbent)
     assert gate.select("qid", "formula", "spectra").rows() == [(3, "C3H8", [1, 0])]
     assert mixed.height == 128 and mixed["rank"].to_list() == list(range(1, 129))
     assert mixed["ik14"][:-1].to_list() == rows["ik14"][:-1].to_list()
@@ -65,6 +76,18 @@ def test_shadow_uses_guarded_parents_and_preserves_physical_incumbent_prefix(mon
         "qid": 3, "ik14": "Z" * 14, "rank": 128, "row": -1, "key": "Z" * 14,
         "smiles": "CCC", "formula": "C3H8", "generated": True,
     }
+
+
+def test_shadow_does_no_nomination_when_the_incumbent_winner_has_no_formula():
+    slate = pl.DataFrame({"qid": [1], "ik14": ["scored"], "nomination_rank": [1]})
+    scores = slate.select(kaggle_beam.KEYS).with_columns(p_absent=pl.lit(.9))
+    bags = pl.DataFrame({"qid": [1], "spectra": [[12, 15]]})
+    incumbent = pl.DataFrame({"qid": [1, 1], "ik14": ["missing", "scored"], "score": [2., 1.],
+                              "formula": [None, "C3H8"]})
+    gate, mixed = kaggle_beam.shadow(scores, slate, pl.LazyFrame(), bags, pl.LazyFrame(), None,
+                                      budget_pct=100, workers=1, incumbent=incumbent.lazy())
+    assert gate.select("qid", "formula", "spectra").rows() == [(1, None, [12, 15])]
+    assert mixed.is_empty()
 
 
 def test_shadow_refuses_same_path_with_changed_score_bytes(tmp_path, monkeypatch):
