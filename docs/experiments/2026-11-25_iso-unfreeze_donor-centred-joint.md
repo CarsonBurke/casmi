@@ -292,3 +292,13 @@ CPU 25806 passed 29 focused tests in 8.58 s at .70 GiB anonymous peak.
 The parity fixture excludes padded values and rejects a real live score
 shift. The existing native gradient fixture used 309 MB against its
 300 MB advisory limit.
+
+Parity job 25807 stopped at the signed shape ABI check before a model
+forward. Main added `OmniShape.matched_donors` after the fixed fit
+snapshot, so the newer process saw a different shape metadata field
+set on the cached objects. The dependency correctly kept study fit
+25808 unadmitted. The rejected attempt took six lease-s at .6 GiB
+device. Replay the numerical-only diagnostic patch in an isolated
+checkout of the original `64265872` training revision. Keep the
+registered parity criteria, exact packed inputs and original treatment
+training snapshot. No need to rebuild or relax the signed plan.
