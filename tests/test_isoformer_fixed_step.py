@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace as Value
 
 import numpy as np
@@ -67,9 +68,14 @@ def test_fixed_fit_saves_at_exact_budget_without_internal_selection(tmp_path, mo
     for name, replacement in patched.items():
         monkeypatch.setattr(train_s3, name, replacement)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-    config = train_s3.Stage3TrainConfig(run_dir=str(tmp_path), fixed_steps=2, epochs=1, l2_sp_weight=0.)
+    config = train_s3.Stage3TrainConfig(run_dir=str(tmp_path), fixed_steps=2, epochs=1, l2_sp_weight=0., log_every=2)
     train_s3.run_train_s3(config)
     final = load_checkpoint(tmp_path / "ema_fixed.pt")
     assert final["step"] == final["fixed_steps"] == 2
     assert final["val"] == {}
     assert not (tmp_path / "ema_best.pt").exists()
+    stats = json.loads((tmp_path / "log.jsonl").read_text())
+    assert stats["step"] == 2
+    assert stats["s2_ce"] == stats["s3_ce"] == .998
+    assert stats["abs_bce"] == stats["top1_p"] == stats["abs_acc"] == 0.
+    assert stats["grad_norm"] == 1.998
