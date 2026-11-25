@@ -3,7 +3,7 @@ date: 2026-11-24
 line: simdata
 arm: matched-forward-read
 status: running
-result: "Held H1, np500 and clean-z replays staged; np500 kinetics LL is .562717 MRR@25 versus M1 .552807. Fresh model reads queued."
+result: "Clean-z NP fidelity is .3281 cosine and .2955 entropy for rearrangement vs .3326 and .3026 for acquisition; held ranking pending."
 topics: forward-model, eval-protocol, np-chemistry, dev-panels, speed
 ---
 
@@ -70,3 +70,27 @@ Replacement reads in snapshot `1288a3620af9` are `24852` for H1, `24853`–`2485
 **Archived Omni comparison prediction.** The same np500 release has both M1 and kinetics channel caches. Expect kinetics raw likelihood to be at least as strong as M1 on the exact staged DB roster. Reuse the existing staged metric identities and archive score rows. The CPU-only comparison needs two vector lookups per scored row and two max-per-key grouped reads, with an expected cost under 10 CPU-s (minimum ~0.5 CPU-s), about 0.35 GiB anon peak (minimum ~0.1 GiB), zero GPU. This does not change the preregistered kinetics baseline.
 
 Both cached Omni likelihoods cover all 303,162 exact DB rows. Kinetics raw likelihood reaches .562717 MRR@25 and M1 raw likelihood .552807 on the same 500 bags. The kinetics baseline sets an absolute np500 requirement of at least .612717, or higher if fresh replay of the incumbent forward-v2 score establishes a higher requirement. [Kinetics receipt](../../data/tmp/verifier_20261122/np500/table/scores/kin2.json) · [M1 receipt](../../data/tmp/verifier_20261122/np500/table/scores/m1.json)
+
+Independent CPU reads from the complete compact ledgers reproduce H1 `fwd_ll` .162481 and `omni_ll` .156794 on all 154 queries, with both likelihoods present on all 76,600 keyable rows and 145 truth-present query bags. Clean-z splits into 171 z_np and 517 z_other; alternate archived keys differ on 24 and 12 of those rows, respectively.
+
+### 2026-11-24 · unify np500 incumbent and treatment replay
+
+`24814` stopped at the staged candidate table signature before uploading. Its acquisition and source hashes match, and its native candidate ledger addresses the same rows in the same order. The candidate digest still fails after selecting the physical columns. Leave that guard intact. Across all five signed compact packs, the sorted physical drawings, row IDs, exact metric identities, truth flags and Omni likelihoods equal the native roster on all 303,162 rows. Use only the compact packs for both new arms, fresh cuts-only, and the archived forward-v2 incumbent. The two older baselines run on the same batches with the same masses and acquisition conditions as the new arms. The legacy checkpoint remains the benchmark with its historical training population and has no new holdout claim.
+
+**Prediction before the replacement replay.** Keep the same ranking and fidelity forecasts and gate. Predict 24–40 useful GPU-s per shard, minimum 18–28 for its 106–152 batches, now with all four forward arms. One device-resident copy of each input shard and one shared batch reference are enough. A second 47.37 GB native transfer is eliminated. Forecast .025 CPU-h, minimum .005, host anon 3.3 GiB peak/1.1 GiB minimum, and device 12.8 GiB peak/7.2 GiB minimum. Retain the 4 GiB host and 16 GiB VRAM declarations, two CPUs, and allow fourteen-minute GPU leases. The earlier separate native replay charged four GPU lease seconds before its validation exit, with zero VRAM and 0.7 GiB anon.
+
+Unified np500 jobs `24863`–`24867` share snapshot `583a579867ca`. They replace the untouched `24853`–`24857` reads. H1 `24852` and clean-z `24858` are unchanged.
+
+### 2026-11-24 · clean-z replay and aggregation
+
+`24858` sealed all 2,173 truth-acquisition spectra. The GPU wrapper measured 97 s lease, 100 CPU-s, 2.4 GiB peak anon, 12.0 GiB VRAM, and 4% lease GPU busy. The clean-z slice is only two physical batches, so startup and compilation dominate. Run the clean-z aggregation independently while H1 and np500 wait. Expect less than 20 CPU-s including first JIT dispatch (minimum 2 CPU-s to read spectra and match the 688 owner views), peak 1.2 GiB anon/minimum .45 GiB, two CPUs, 3 GiB cap and zero GPU. Keep the previously registered held fidelity forecasts.
+
+`24874` aggregated 2,173 physical acquisitions over all 688 protected truth owners (CPU 2.88 s, .55 GiB peak anon). Owner-averaged cosine and entropy similarity for the top 128 emitted ions are:
+
+| Clean-z pool | n | Cuts-only cosine / entropy | Acquisition cosine / entropy | Rearrangement cosine / entropy |
+| --- | ---: | ---: | ---: | ---: |
+| All | 688 | .4359 / .3900 | .4341 / .3933 | .4292 / .3868 |
+| z_np | 171 | .3248 / .2854 | .3326 / .3026 | .3281 / .2955 |
+| z_other | 517 | .4727 / .4247 | .4677 / .4232 | .4626 / .4170 |
+
+Across all clean-z owners, rearrangement versus acquisition median cosine changes +.0032 (.4835 vs .4804) and median entropy −.0055 (.4161 vs .4216), below the preregistered +.02 and +.01 respectively. On z_np, mean cosine changes −.0045 and mean entropy −.0071 versus the matched acquisition arm. The natural-product gap to z_other persists for all arms. The internal likelihood gain is unaccompanied by a clean-z fidelity gain over the matched arm. This is a truth-only read bound to measured owners. [Clean-z read](../../data/tmp/simdata_20261124/clean-z-read.json)
