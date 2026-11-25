@@ -17,6 +17,8 @@ class _Store:
         self.adduct_id = np.zeros(len(self.mol_id), dtype=np.int64) if adduct is None else np.array(adduct)
         self.precursor_mz = np.full(len(self.mol_id), 200.0)
         self.high_res = np.ones(len(self.mol_id), dtype=bool)
+        self.meta = pl.DataFrame({"lib": [f"collection{value}" for value in libraries],
+                                  "mode": ["positive"] * len(owners)})
 
     def __len__(self):
         return len(self.mol_id)
@@ -87,3 +89,21 @@ def test_complete_copy_receipts_are_required_and_empty_lane_does_not_search(nati
         retrieve.retrieve_donors(bags, copies.head(3), *stores, allowed_rows=[0], exact_rows=[0])
     empty = retrieve.retrieve_donors(*native, allowed_rows=[], exact_rows=[])
     assert empty.is_empty() and "exact_eligible" in empty.columns
+
+
+def test_exact_lane_uses_collection_names_and_carrier_corrected_precursors(native, monkeypatch):
+    _, _, query, refs, *_ = native
+    refs.precursor_mz[7] = query.precursor_mz[0] + 21.98194
+    refs.lib_id[7] = query.lib_id[0]  # store-local integer codes collide
+
+    def search(queries, *_args, **_settings):
+        return pl.DataFrame({"qid": queries["qid"], "mol_id": [107] * queries.height,
+                             "sim": [.8] * queries.height, "lib_row": [7] * queries.height,
+                             "query_row": queries["spectra"].list.first()})
+
+    monkeypatch.setattr(retrieve, "search_analogs", search)
+    options = {"allowed_rows": [7], "exact_rows": [7]}
+    assert not retrieve.retrieve_donors(*native, **options)["exact_eligible"].any()
+    assert retrieve.retrieve_donors(*native, **options, cross_adduct=True)["exact_eligible"].all()
+    refs.meta = refs.meta.with_columns(mode=pl.lit("negative"))
+    assert not retrieve.retrieve_donors(*native, **options, cross_adduct=True)["exact_eligible"].any()

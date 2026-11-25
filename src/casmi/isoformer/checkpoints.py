@@ -1,8 +1,12 @@
-"""Checkpoint identities withdrawn after the Stage 2 formula-padding audit."""
+"""Withdrawal and compatibility checks for IsoFormer checkpoints."""
 
+from collections.abc import Mapping
 from pathlib import Path
 
+import torch
+
 from casmi import receipt
+from casmi.isoformer import backbone
 
 # Every distinct weight file from runs/isoformer/stage2-full. Checking the
 # bytes also catches renamed copies and weights staged in serving bundles.
@@ -24,3 +28,44 @@ def checkpoint_digest(path: Path) -> dict:
     if identity["sha256"] in RETRACTED_STAGE2:
         raise ValueError(f"{path}: retracted IsoFormer Stage 2 checkpoint (formula-padding leak)")
     return identity
+
+
+ROW_CONTEXT_FORMAT = 1
+
+
+def row_context_metadata(enabled: bool) -> dict[str, int]:
+    """Stamp training state only when the running extractor has the corrected row mask."""
+    if not enabled:
+        return {}
+    if getattr(backbone, "ROW_CONTEXT_FORMAT", None) != ROW_CONTEXT_FORMAT:
+        raise RuntimeError("IsoFormer row-context training requires the padding-safe backbone extractor")
+    return {"row_context_format": ROW_CONTEXT_FORMAT}
+
+
+def require_checkpoint(state: Mapping, path: Path) -> None:
+    """Reject pre-fix row-context weights, including renamed checkpoints and resumable state."""
+    config = state.get("model_config", {})
+    has_context = config.get("row_context", False) or any(
+        key.startswith("row_context.") for key in state.get("model", {})
+    )
+    if has_context:
+        version = state.get("row_context_format")
+        if type(version) is not int or version != ROW_CONTEXT_FORMAT:
+            raise ValueError(
+                f"{path}: IsoFormer row-context checkpoint predates the padding fix or has "
+                "an unsupported row-context format. Use weights trained with the corrected extractor."
+            )
+        row_context_metadata(True)
+
+
+def load_checkpoint(path: Path) -> dict:
+    state = torch.load(path, map_location="cpu", weights_only=False)
+    require_checkpoint(state, path)
+    return state
+
+
+def require_frozen_backbone(state: Mapping, path: Path) -> None:
+    """Reject trained overlays in entry points that use the base Omni as recorded."""
+    mode = state.get("train_config", {}).get("unfreeze_backbone_mode", "none")
+    if mode != "none" or state.get("backbone_state") is not None:
+        raise ValueError(f"{path}: this path requires a frozen Omni backbone without a trained overlay")

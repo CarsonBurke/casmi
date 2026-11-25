@@ -1,3 +1,4 @@
+import json
 import sys
 from dataclasses import fields, replace
 
@@ -10,6 +11,7 @@ from casmi.chem import ELEMENT_INDEX
 from casmi.e2s.kpack import PackedSpectra
 from casmi.isoformer.library_data import SPECTRA_INPUTS, LibrarySidecar
 from casmi.spectra import AdductVocab
+from scripts.iso_rag import pack
 from scripts.iso_rag.pack import FORMAT, STORE_FILES, TABLES, build_sidecar, main, write_sidecar
 
 
@@ -103,6 +105,28 @@ def test_empty_reference_slate_and_invalid_donor_binding(slate):
         build_sidecar(different_slots, candidates, drawings, donors, refs, packed, query, library)
 
 
+def test_candidate_empty_bag_keeps_denominator_without_requiring_packed_spectra(slate):
+    bags, candidates, drawings, donors, refs, _, _, library = slate
+    query = _Spectra([([50, 63, 90, 199], 200), ([80, 120], 200), ([64, 85, 120, 143], 200)], [9, 3, 16])
+    packed = PackedSpectra.build(query, ids=np.array([0, 1]))
+    baseline = build_sidecar(bags, candidates, drawings, donors, refs, packed, query, library)
+    added = pl.DataFrame({"bag_id": [17], "spectra": [[2]], "truth_formula": ["ignore"]}, schema=bags.schema)
+    full = pl.concat([bags, added])
+    extra_donor = donors.filter(bag_id=4).with_columns(bag_id=pl.lit(17, dtype=donors.schema["bag_id"]))
+    donors = pl.concat([donors, extra_donor])
+    result = build_sidecar(full, candidates, drawings, donors, refs, packed, query, library)
+    assert result.bag_ids.tolist() == [4, 7, 8, 17]
+    np.testing.assert_array_equal(result.donor[:-1], baseline.donor)
+    assert not result.donor[-1].any()
+    for field in ("candidate_keys", "scan_keys", "scan_sizes", "peak_keys", "peak", "peak_valid", "direct",
+                  "pair", "same_key"):
+        np.testing.assert_array_equal(getattr(result, field), getattr(baseline, field))
+
+    added_candidate = candidates.filter(bag_id=4).with_columns(bag_id=pl.lit(17, dtype=candidates.schema["bag_id"]))
+    with pytest.raises(ValueError, match="a spectrum PackedSpectra did not keep"):
+        build_sidecar(full, pl.concat([candidates, added_candidate]), drawings, donors, refs, packed, query, library)
+
+
 def _persist_spectrum_store(store, path):
     path.mkdir()
     mz = np.concatenate(store._peak_rows)
@@ -117,7 +141,8 @@ def _persist_spectrum_store(store, path):
     }).write_parquet(path / "meta.parquet")
 
 
-def test_signed_cli_publishes_reader_compatible_native_binding(slate, tmp_path, monkeypatch):
+@pytest.fixture
+def signed_slate(slate, tmp_path):
     *frames, packed, query, library = slate
     manifest = {"format": FORMAT, "tables": {}, "stores": {}}
     for (role, (name, _)), frame in zip(TABLES.items(), frames, strict=True):
@@ -131,13 +156,22 @@ def test_signed_cli_publishes_reader_compatible_native_binding(slate, tmp_path, 
     _persist_spectrum_store(library, paths["reference_store"])
     paths["graph"].mkdir()
     graph = paths["graph"] / "packed.json"
-    receipt.write(graph, {"rows_id": ""})
+    receipt.write(graph, {"rows_id": "ordered-graph-fixture"})
     for role, path in paths.items():
         names = {"packed": SPECTRA_INPUTS, "graph": ("packed.json",)}.get(role, STORE_FILES)
         manifest["stores"][role] = {"path": path.name, "files": {
             name: receipt.file_digest(path / name) for name in names
         }}
     spec = tmp_path / "input.json"
+    receipt.write(spec, manifest)
+    return spec, manifest, paths
+
+
+def test_signed_cli_publishes_reader_compatible_native_binding(signed_slate, tmp_path, monkeypatch):
+    spec, manifest, paths = signed_slate
+    graph = paths["graph"] / "packed.json"
+    receipt.write(graph, {"rows_id": ""})
+    manifest["stores"]["graph"]["files"]["packed.json"] = receipt.file_digest(graph)
     receipt.write(spec, manifest)
     out = tmp_path / "sidecar"
     monkeypatch.setattr(sys, "argv", ["pack.py", "--input", str(spec), "--out", str(out)])
@@ -152,8 +186,58 @@ def test_signed_cli_publishes_reader_compatible_native_binding(slate, tmp_path, 
     with pytest.raises(ValueError, match="does not bind native input.*packed.json"):
         LibrarySidecar.open(out, tmp_path, paths["packed"], paths["graph"])
     receipt.write(graph, {"rows_id": "ordered-graph-fixture"})
-    frames[1].reverse().write_parquet(tmp_path / "lists_s3.parquet")
+    candidates = tmp_path / "lists_s3.parquet"
+    pl.read_parquet(candidates).reverse().write_parquet(candidates)
     with pytest.raises(ValueError, match="signed manifest"):
         main()
     with pytest.raises(ValueError, match="does not bind native input"):
         LibrarySidecar.open(out, tmp_path, paths["packed"], paths["graph"])
+
+
+def test_shards_share_read_only_store_and_keep_blocked_fit_binding(signed_slate, tmp_path, monkeypatch):
+    spec, manifest, paths = signed_slate
+    blocked = tmp_path / "blocked-fit-bags.parquet"
+    pl.DataFrame({"bag_id": [44]}).write_parquet(blocked)
+    blocked_digest = receipt.file_digest(blocked)
+    manifest["blocked_fit_bags"] = {"path": blocked.name, "digest": blocked_digest}
+    receipt.write(spec, manifest)
+    alias = tmp_path / "alias-refs"
+    alias.symlink_to(paths["reference_store"], target_is_directory=True)
+    manifest["stores"]["reference_store"]["path"] = alias.name
+    other_spec = tmp_path / "other-input.json"
+    receipt.write(other_spec, manifest)
+    hashed, opened = [], []
+    real_digest, real_open = receipt.file_digest, pack.SpectrumStore
+
+    def digest(path):
+        hashed.append(path)
+        return real_digest(path)
+
+    def open_store(path):
+        opened.append(path)
+        return real_open(path)
+
+    monkeypatch.setattr(receipt, "file_digest", digest)
+    monkeypatch.setattr(pack, "SpectrumStore", open_store)
+    outputs = [tmp_path / f"shard-{i}" for i in range(4)]
+    monkeypatch.setattr(sys, "argv", ["pack.py", "--input", str(spec), "--out", str(outputs[0]),
+                                      "--input", str(other_spec), "--out", str(outputs[1])])
+    main()
+    assert opened == [paths["query_store"], paths["reference_store"]]
+    assert hashed.count(paths["reference_store"] / "mz.npy") == 1 and hashed.count(blocked) == 1
+    for out in outputs[:2]:
+        sidecar, stamps = out / "same_key.npy", out / "manifest.json"
+        assert np.load(sidecar).sum() == 1
+        assert json.loads(stamps.read_text())["inputs"][blocked.name] == blocked_digest
+
+    def publish_and_change(path, *args):
+        result = write_sidecar(path, *args)
+        (alias / "adducts.txt").write_text("[M-H]-")
+        return result
+
+    monkeypatch.setattr(pack, "write_sidecar", publish_and_change)
+    monkeypatch.setattr(sys, "argv", ["pack.py", "--input", str(spec), "--out", str(outputs[2]),
+                                      "--input", str(other_spec), "--out", str(outputs[3])])
+    with pytest.raises(ValueError, match="signed manifest.*adducts.txt"):
+        main()
+    assert outputs[2].is_dir() and not outputs[3].exists()
