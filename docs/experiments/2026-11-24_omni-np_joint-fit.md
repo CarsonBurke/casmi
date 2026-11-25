@@ -3,7 +3,7 @@ date: 2026-11-24
 line: omni-np
 arm: joint-fit
 status: running
-result: "First census verifies both 6,759-scan W1 rosters and zero clean-z fit owners under the base guard. Full signed fit and profile pending."
+result: "Sealed 86,543 fit owners and 248,678 rivals with zero audited overlap. Six planned epochs use 14.1–14.2% Enveda-180 acquisitions, 82.7–83.0% single-scan bags and 7.4–7.5% explicit NP rivals; GPU profile pending."
 topics: omni, np-chemistry, eval-protocol, metric-key, spectrum-density, domain-token, speed
 ---
 
@@ -72,3 +72,15 @@ The hard-rival projection also drops archived pooled nearest selections if any o
 **Sparse view and evaluator fixtures.** Verify the new repeat column leaves an original donor unit in place and adds only audited one-to-two-scan likelihood items. Check the evaluator fixtures for exact ties, missing cases, candidate-score coverage and matched panel metrics. Predict about 13 CPU-s, zero GPU-s, .8 GiB peak anon and .4 GiB minimum, with two slots and a 2.5 GiB cap. The plan uses at most 46 columns for the 40-rival projection and its six possible truth columns.
 
 CPU job `25104` passed all five selected sparse-view and fixed-panel fixtures (47 deselected). The whole command used .50 GiB peak anon. Together with `25083`, the tests verify the native schedule sizing, scorer compatibility, staged short windows, data-binding refusals and evaluator contracts.
+
+### 2026-11-24 · Rival projection measured
+
+Job `25102` sealed 248,678 independent rivals across 6,489 eligible groups. Of the 6,538 indexed groups, 3,755 have at least one catalogue NP rival and 49 lack a verified explicit rival. The unweighted list has 6.97% NP members, 12.25% measured keys and 75.20% candidate-level reuse from the older chemistry-selected list. All seven final overlap counters are zero, including held keys, held ancestry or group anchors, clean-z core/scaffold, unresolved producers and group truths. The builder rejected 324,757 old edited rows, 10,776 reach-derived database rows and 37,134 pooled-nearest candidates with an embargoed group anchor. The latter count exceeds the diagnostic forecast because it includes the full final blocked scope and the full shortlist projection. The exact-cut/scaffold stage cost .693 CPU-h, with 3.58 GiB anon and 4.75 GiB inclusive; all 154,367 selected appended drawings agreed with their independently keyed spelling. [Rival receipt](../../data/tmp/omni_np_20261124/rivals-v1/manifest.json)
+
+Assemble the measured positive and rival receipts and run the registered CPU pair plan. It verifies the two likelihood sizing draws and six exact training draws, reports realized acquisition and rival composition, and stages just the missing pair bins. Measure actual pair counts before the count lease. The name for the combined fit is `input-v1`, and for the staged geometry `geometry-v1`.
+
+### 2026-11-24 · Actual draws and geometry lease registration
+
+The sealed plan in `25117` keeps all 86,543 owners each epoch, with 104,733–105,014 truth acquisitions per pass. Enveda-180 is 14.13–14.21% of draws. Public NP members are 19.28–19.38% and public NP members ≥650 Da are 2.64–2.68%. Single-scan items are 82.69–83.01%. Of explicit non-truth rival/acquisition instances, 7.44–7.50% are NP and 13.06–13.11% are measured. These rates exclude the other independently supervised member truths that compete inside the unit (67,674–67,932 instances per epoch). The plan matches 3,450,007 of 3,862,251 required keys to the sealed base and stages only the other 412,244 in 237 pre-collated batches. CPU staging took 44.1 CPU-s at 1.39 GiB peak anon and wrote 858 MiB of buffer data. [Staged geometry](../../data/tmp/omni_np_20261124/geometry-v1/manifest.json)
+
+**Prediction before the count.** Count all 412,244 missing pairs with the native isotope-row matcher, without model weights. The 237 batches represent 236,247,863 fragment/peak budget pairs. The stage-2 lease counted 11,080 similar batches at 2.94 GiB device peak with about 4–5 s of per-job GPU activity extrapolated here. Forecast 4.3 GPU-s analytic minimum, 5–9 useful GPU-s and roughly 15–35 CPU-s including one graph compile and a sequential mmap read, with no catalogue gathers on the GPU lease. Expected peak anon around 1.5 GiB (minimum .65) and VRAM 2.8 GiB (minimum 1.1). Declare 3.25 GiB host, 3.6 GiB VRAM, two CPU slots, priority 2 and 2m20 limit. The final count must match the exact missing key roster and stay within the registered 32-hit cap. Merge the reused and new counts on CPU, then stage just the full-plan 50-step profile window under an independent CPU lease. For count merge and short-window prep budget .09 CPU-h minimum .02 CPU-h, zero GPU, expected anon 3 GiB (minimum 1 GiB), 6 GiB cap and four CPU slots.

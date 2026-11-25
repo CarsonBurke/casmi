@@ -88,6 +88,11 @@ from the earlier projections.
 `data/cache/rdkit-2026.03.3/exchange-cut-cores-v1/` (46 MiB after the positive fill) is the append-only
 canonical core ledger for distinct spellings that lack legacy reach-cut records. The guarded fit and rival
 builders share its values, including explicit unresolvable entries.
+`data/tmp/omni_np_20261124/rivals-v1/` (3.4 MiB) holds 248,678 audited real rival rows and their
+per-group composition, selected by `scripts/omni_np/rivals.py`. `input-v1/` links those candidates and the
+positive fit onto the unchanged shared kmine2 packed rows and carries the immutable fit recipe. The
+`geometry-v1/` derived layout holds 3,450,007 shared edge counts and the 858 MiB sequential
+buffers for 412,244 missing (drawing, spectrum) pairs, prepared by `scripts/omni_np/edges.py`.
 `data/tmp/omni_np_20261124/eval/np500-db/` (64 MiB) reuses the original right and permuted kinetic packs
 and subsets their geometry to 303,162 DB rows per view. `eval/h1/` (3.9 GiB) repacks 76,600 candidate rows
 for 154 fixed query bags. `scripts/omni_np/evaluate.py` builds both.
