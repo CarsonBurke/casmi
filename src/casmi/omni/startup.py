@@ -146,7 +146,11 @@ def package_source() -> dict[str, str]:
 def binding(cfg, setting_files: bool = True) -> dict:
     # Model and data files are immutable input snapshots. Inode and ctime also detect a replacement
     # or rewrite with matching size and mtime, without scanning multi-GB inputs inside a lease.
-    paths = [Path(cfg.groups), Path(cfg.sel), cfg.edges_path(), Path(cfg.fwd), *cfg.read_edges()]
+    paths = [Path(cfg.groups), cfg.edges_path(), Path(cfg.fwd)]
+    if getattr(cfg, "sealed_fit", ""):
+        paths += [Path(cfg.sel) / "s2.parquet", Path(cfg.sealed_fit)]
+    else:
+        paths += [Path(cfg.sel), *cfg.read_edges()]
     if cfg.mined:
         paths.append(Path(cfg.mined))
     if cfg.pin_shapes:
@@ -417,16 +421,17 @@ class Cache:
                                                         "source": _digest(source)})
                 stage.rename(path)
 
-    def save_steps(self, cursor: int, make_steps, cfg, plan, sized) -> Steps:
-        """Steps [cursor, steps) of `plan` stored once (`Steps`), from `make_steps()`: (step, bucket, nbytes,
+    def save_steps(self, cursor: int, make_steps, cfg, plan, sized, stop: int | None = None) -> Steps:
+        """Steps [cursor, stop) of `plan` stored once (`Steps`), from `make_steps()`: (step, bucket, nbytes,
         compressed buffer) in step order. A store that already holds them (one from this cursor, or an earlier one a
         resume reads on in) is opened, not packed again. `cfg` is the configuration the cache binds, `sized` the run's
-        (`OConfig.sized`, which `Steps.check` reads)."""
-        path = self.path / f"steps-{cursor}"
+        (`OConfig.sized`, which `Steps.check` reads). A short explicit stop stages a profile window on the full plan.
+        """
+        path = self.path / (f"steps-{cursor}" if stop is None else f"steps-{cursor}-{stop}")
         with locked(self.path / "steps.lock"):  # one packer a plan: the staging it finds is a dead one's
             try:
-                held = self.open_steps(cursor)
-                held.check(plan, sized)
+                held = self.open_steps(cursor, stop=stop)
+                held.check(plan, sized, stop=stop)
                 return held
             except FileNotFoundError:
                 pass
@@ -452,18 +457,20 @@ class Cache:
                     "plan_key": self.path.name, "first": cursor, "stop": cursor + len(steps), "codec": list(STEP_CODEC),
                     "identity": {name: file_identity(stage / name) for name in ("steps.bin", "index.npz")}})
                 stage.rename(path)
-            stored = self.open_steps(cursor)
-            stored.check(plan, sized)
+            stored = self.open_steps(cursor, stop=stop)
+            stored.check(plan, sized, stop=stop)
             return stored
 
-    def open_steps(self, cursor: int) -> Steps:
-        """The stored steps that start at or before `cursor` (the latest such store): a resume reads on in a store
-        staged for an earlier cursor."""
-        firsts = [int(p.name.removeprefix("steps-")) for p in self.path.glob("steps-*") if p.is_dir()]
-        if not (held := [f for f in firsts if f <= cursor]):
-            raise FileNotFoundError(f"no Omni step store in {self.path} starts at or before step {cursor}; "
-                                    "run prepare-startup for this cursor")
-        path = self.path / f"steps-{max(held)}"
+    def open_steps(self, cursor: int, *, stop: int | None = None) -> Steps:
+        """Read an exact profiling window if present, else a full store starting at or before the cursor."""
+        path = self.path / f"steps-{cursor}-{stop}"
+        if stop is None or not path.is_dir():
+            firsts = (p.name.removeprefix("steps-") for p in self.path.glob("steps-*") if p.is_dir())
+            held = [int(first) for first in firsts if first.isdecimal() and int(first) <= cursor]
+            if not held:
+                raise FileNotFoundError(f"no Omni step store in {self.path} starts at or before step {cursor}; "
+                                        "run prepare-startup for this cursor")
+            path = self.path / f"steps-{max(held)}"
         meta = json.loads((path / "manifest.json").read_text())
         if meta["plan_key"] != self.path.name or meta["codec"] != list(STEP_CODEC):
             raise ValueError(f"Omni step store {path} belongs to a different plan or codec")
@@ -549,13 +556,16 @@ class Steps:
     def __getstate__(self):  # a loader worker maps the file itself
         return self.__dict__ | {"_map": None}
 
-    def check(self, plan, cfg) -> None:
-        """Raises unless these are the plan's steps through the end, each stored for its phase's bucket (the cache key
-        binds the plan already: this guards the store's own index)."""
+    def check(self, plan, cfg, *, stop: int | None = None) -> None:
+        """The store's index must cover the requested steps and match the plan's buckets."""
+        required = cfg.steps if stop is None else stop
+        if not self.first < required <= self.stop <= cfg.steps or (stop is None and self.stop != cfg.steps):
+            raise ValueError(f"Omni step store {self.path} does not hold the plan's steps [{self.first}, {required})")
+        intervals = ((b, min(e, self.stop), with_rank) for _, b, e, with_rank in phases(cfg, self.first))
         want = [plan.comb_bucket[b:e] if with_rank else np.zeros(e - b, np.int64)
-                for _, b, e, with_rank in phases(cfg, self.first) if b < e]
-        if self.stop != cfg.steps or not np.array_equal(self.bucket, np.concatenate(want)):
-            raise ValueError(f"Omni step store {self.path} does not hold the plan's steps [{self.first}, {cfg.steps})")
+                for b, e, with_rank in intervals if b < e]
+        if not np.array_equal(self.bucket, np.concatenate(want)):
+            raise ValueError(f"Omni step store {self.path} is indexed by different plan buckets")
 
     def load(self, s: int, nbytes: int) -> torch.Tensor:
         """Step s's buffer, which must be `nbytes` long (its shape's)."""

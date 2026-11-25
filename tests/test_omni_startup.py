@@ -286,3 +286,21 @@ def test_the_read_precision_switch_binds_no_staged_input(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "exists", lambda self: True)
     a, b = (startup.binding(OConfig(fp32_reads=v)) for v in (False, True))
     assert "fp32_reads" not in a["config"] and a == b
+
+
+def test_short_staged_profile_window_keeps_the_full_plan(cache):
+    plan = _plan(0)
+    cfg = SimpleNamespace(steps=2, boundary=2, arm="full")
+    contents = np.asarray([12, 24, 36], np.uint8)
+    blob = startup.step_codec().compress(contents)
+
+    def first_step():
+        yield 0, 0, len(contents), blob
+
+    staged = cache.save_steps(0, first_step, None, plan, cfg, stop=1)
+    assert staged.stop == 1
+    assert np.array_equal(staged.load(0, len(contents)).numpy(), contents)
+    with pytest.raises(FileNotFoundError):
+        cache.open_steps(0)
+    with pytest.raises(ValueError, match="does not hold"):
+        staged.check(plan, cfg)
