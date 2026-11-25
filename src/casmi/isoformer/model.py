@@ -250,13 +250,16 @@ class GraphAdapter(nn.Module):
         return tot / max(n_el, 1)
 
     def _attention_bias(self, pair_code: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+        # Uses `bmm` (cuBLAS GEMM backward ~0.2ms) instead of `table[idx]` (3M-thread atomicAdd backward ~30ms!).
+        rows, L, _ = pair_code.shape
         spd, bond = pair_code // N_BOND_CODES, pair_code % N_BOND_CODES
         zero = self.virtual_bias.new_zeros(1, self.heads)
-        spd_table = torch.cat([self.spd_bias.weight, self.virtual_bias, zero], dim=0).to(dtype)
-        bond_table = torch.cat([self.bond_bias.weight, zero], dim=0).to(dtype)
+        table = torch.cat([self.spd_bias.weight, self.virtual_bias, zero, self.bond_bias.weight, zero])
+        codes = torch.arange(N_SPD_CODES + N_BOND_CODES, device=pair_code.device)[:, None, None]
         masked = spd == SPD_MASKED
-        spd_idx = torch.where(masked, SPD_SELF, spd).long()
-        bias = (spd_table[spd_idx] + bond_table[bond.long()]).permute(0, 3, 1, 2).contiguous()
+        spd = torch.where(masked, SPD_SELF, spd)
+        onehot = ((spd[:, None] == codes) | (bond[:, None] + N_SPD_CODES == codes)).to(dtype)
+        bias = torch.bmm(table.T.to(dtype).expand(rows, -1, -1), onehot.flatten(2)).view(rows, self.heads, L, L)
         return bias.masked_fill(masked[:, None], -torch.inf)
 
     def forward(self, tok_h: torch.Tensor, pair_code: torch.Tensor) -> torch.Tensor:
@@ -431,10 +434,10 @@ class RowContextBlock(nn.Module):
         sa = F.scaled_dot_product_attention(sq, sk, sv).transpose(1, 2).reshape(n_mols, K_c, d)
         slots = slots + self.slot_out(sa)
 
-        # 3. O(F * d) FiLM competition broadcast (zero (F, K_c, H, hd) allocation!)
+        # 3. O(F * d) FiLM competition broadcast via F.embedding (radix-sorted backward, zero atomic contention!)
         mol_add, mol_scale = self.slot_collapse(slots.reshape(n_mols, K_c * d)).chunk(2, dim=-1)  # (M, d) each
         fm_idx = torch.where(valid, formula_mol, 0)
-        ctx = mol_add[fm_idx] + torch.sigmoid(self.row_gate(h_norm)) * mol_scale[fm_idx]
+        ctx = F.embedding(fm_idx, mol_add) + torch.sigmoid(self.row_gate(h_norm)) * F.embedding(fm_idx, mol_scale)
 
         out = row_h + self.drop(self.out_proj(ctx)) * valid[:, None].to(row_h.dtype)
         out = out + self.drop(self.ffn(self.ln_f(out))) * valid[:, None].to(row_h.dtype)
@@ -647,6 +650,7 @@ class PeakAttnBlock(nn.Module):
         scan_bias: torch.Tensor,
         *,
         repeat_k: int = 1,
+        precomputed_attn_bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
         N, P, d = x.shape
         H, hd = self.heads, self.hd
@@ -659,7 +663,11 @@ class PeakAttnBlock(nn.Module):
             cos_r, sin_r = cos, sin
         q = rope.apply(q, cos_r, sin_r)
         k = rope.apply(k, cos_r, sin_r)
-        a = _peak_attention_with_scan_bias(q, k, v, valid, scan_idx, scan_bias, repeat_k=repeat_k)
+        if precomputed_attn_bias is not None and repeat_k == 1:
+            a = F.scaled_dot_product_attention(q, k, v, attn_mask=precomputed_attn_bias.to(q.dtype))
+            a = a * valid[:, None, :, None].to(a.dtype)
+        else:
+            a = _peak_attention_with_scan_bias(q, k, v, valid, scan_idx, scan_bias, repeat_k=repeat_k)
         x = x + self.drop(self.out(a.transpose(1, 2).reshape(N, P, d)))
         x = x + self.drop(self.ffn(self.ln2(x)))
         return x
@@ -963,14 +971,12 @@ class IsoFormer(nn.Module):
         self.output_layers: tuple[nn.Linear, ...] = tuple(out_layers)
 
     def compile_hot_blocks(self) -> None:
-        """Compile hot eager tensor blocks (`GraphAdapter`, `AxialLayer.ffn`, `RowContextBlock`, `q_blocks`, `post_cand`)
+        """Compile hot eager tensor blocks (`GraphAdapter`, `AxialLayer.ffn`, `RowContextBlock`, `post_cand`)
         with `dynamic=True` while keeping `_compiled_flex_peak` / `_compiled_flex_atom` / `_compiled_flex_cand` unnested."""
         if self.graph_adapter is not None:
             self.graph_adapter.compile(dynamic=True)
         if self.row_context is not None:
             self.row_context.compile(dynamic=True)
-        for blk in self.q_blocks:
-            blk.compile(dynamic=True)
         for layer in self.ax_layers:
             if layer.cand is not None and not self.cfg.cand_struct_bias:
                 layer.cand.compile(dynamic=True)
@@ -984,7 +990,7 @@ class IsoFormer(nn.Module):
             return None
         M = mol_tokens.shape[0]
         g_emb = F.normalize(self.cand_struct_proj(mol_tokens[:, 0, :]).float(), dim=-1)  # (M, 64)
-        c_emb = g_emb[cand_mol.clamp(0, M - 1)]  # (B_q, K, 64)
+        c_emb = F.embedding(cand_mol.clamp(0, M - 1), g_emb)  # (B_q, K, 64)
         sim = torch.bmm(c_emb, c_emb.transpose(-1, -2)).clamp(-1.0, 1.0)  # (B_q, K, K)
         K = sim.shape[1]
         eye = torch.eye(K, device=sim.device, dtype=torch.float32)[None, :, :].expand_as(sim)
@@ -1022,7 +1028,7 @@ class IsoFormer(nn.Module):
         n_tok = (bb.mol_atoms + 1).clamp(min=1)  # (M,)
         valid = offs < n_tok[:, None]  # (M, A_batch)
         idx = (bb.mol_tok[:, None] + offs).clamp(0, T - 1)
-        mol_tokens = tok_h[idx] * valid[:, :, None].to(tok_h.dtype)
+        mol_tokens = F.embedding(idx, tok_h) * valid[:, :, None].to(tok_h.dtype)
         return tok_h, mol_tokens, valid, n_tok.float()
 
     def _build_row_states(self, bb: BackboneOut, tok_adapt: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
@@ -1062,8 +1068,21 @@ class IsoFormer(nn.Module):
         scan_bias = self.scan_pair_mlp(pair_feat).permute(0, 3, 1, 2).contiguous()  # (B_q, H, S_bag, S_bag)
         cos, sin = self.rope.angles(bag.mz)
 
+        # Precompute `(B_q, H, P, P)` Q_bag attention bias ONCE before the q_blocks loop (instead of 3x inside!)
+        H_q = self.cfg.n_heads
+        S_b = scan_bias.shape[-1]
+        idx_i = bag.scan_idx[:, None, :, None].expand(B_q, H_q, P, P)
+        idx_j = bag.scan_idx[:, None, None, :].expand(B_q, H_q, P, P)
+        pair_idx = (idx_i * S_b + idx_j).reshape(B_q * H_q, P * P)
+        q_attn_bias = scan_bias.reshape(B_q * H_q, -1).gather(1, pair_idx).view(B_q, H_q, P, P)
+        eye_p = torch.eye(P, device=bag.mz.device, dtype=torch.bool)[None, None, :, :]
+        q_attn_bias = q_attn_bias.masked_fill(~(bag.valid[:, None, None, :] | eye_p), -1e9)
+
         for blk in self.q_blocks:
-            h = blk(h, self.rope, cos, sin, bag.valid, bag.scan_idx, scan_bias, repeat_k=1)
+            h = blk(
+                h, self.rope, cos, sin, bag.valid, bag.scan_idx, scan_bias,
+                repeat_k=1, precomputed_attn_bias=q_attn_bias,
+            )
         q_peak = self.q_ln(h) * bag.valid[:, :, None].to(h.dtype)
 
         # Query summary (mean over valid peaks) for rho_scan & w_ll
@@ -1152,7 +1171,7 @@ class IsoFormer(nn.Module):
         ip = bag.inst_peak
         ok = (ip >= 0) & (ip < P_inst) & bag.cand_valid[:, :, None] & bag.valid[:, None, :]
         ip_safe = torch.where(ok, ip, 0)
-        m_grid = self.edge_to_d(m_inst[ip_safe].to(q_peak.dtype)) * ok[..., None].to(q_peak.dtype)
+        m_grid = self.edge_to_d(F.embedding(ip_safe, m_inst.to(q_peak.dtype))) * ok[..., None].to(q_peak.dtype)
         has_grid = (rp.n_edges[ip_safe] > 0) & ok
         lm_grid = torch.where(has_grid, rp.log_mass[ip_safe], 0.0)
         ne_grid = torch.where(has_grid, rp.n_edges[ip_safe], 0.0)
@@ -1252,7 +1271,7 @@ class IsoFormer(nn.Module):
         if self.ann_proj is not None and bag.ann_table is not None and bag.cand_ann_idx is not None:
             ann_emb = self.ann_proj(_ann_table_to_features(bag.ann_table).to(cell.dtype))
             ann_idx = bag.cand_ann_idx.clamp(0, ann_emb.shape[0] - 1)
-            cell = cell + ann_emb[ann_idx] * ok[..., None].to(cell.dtype)
+            cell = cell + F.embedding(ann_idx, ann_emb) * ok[..., None].to(cell.dtype)
         if self.comp_proj is not None:
             comp = self._hard_ctx_competition(has_grid, lm_grid, bag.ctx_mask, ok)
             cell = cell + self.comp_proj(comp.to(cell.dtype))
