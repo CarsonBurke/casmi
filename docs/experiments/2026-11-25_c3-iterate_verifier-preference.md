@@ -128,3 +128,31 @@ fit. The [matched round controller](2026-11-25_c3-iterate_matched-rounds.md) now
 follows terminal job 25966 and checks the rebuilt fit and carrier digests before
 starting fit-only reward packing. The registered objectives, matched controls,
 profile gate, compute budgets and late-read rules still apply.
+
+### 2026-11-25 · Final release and fit/development copy closure
+
+Writer 25966 completed and the producer signed step 12,000. The preference
+stage now unions the older ISO-RAG containment copies with the exact V3
+copy components named in the writer fit guard. Recompute the held-root
+veto over the combined components before partitioning the fit and
+development queries. Carry that proof from the fit stage into reward
+attachment. This closes the fit/development transitive-copy gap.
+Keep the registered 512 bags, 24-candidate maximum and objective profile
+gates. Predict the extra guard still provides at least 512 informative
+bags. The required union is one connected-component read and one
+projection of the non-identity edges. Allow up to 20 more CPU-s and
+.5 GiB peak anonymous over the existing CPU estimate, within the same cap.
+
+CPU 26391 halted before staging. The signed writer release names the
+umbrella C3 manifest while the physical guards and ISO-RAG roster bind its
+nested panel receipt. Resolve and verify the nested receipt explicitly
+before applying the V3 closure, then retry the same CPU stage.
+
+CPU 26393 froze 512 distinct fit-derived bags, including 448 training
+and 64 development copy components, and 12,085 native candidate
+drawings. All bags have guarded donor context and no component crosses
+the split. It used 11 lease-s and 1.19 GB peak anonymous. CPU 26395
+built 31,756 distinct physical pairs with 1,340 acquisitions, and GPU
+26396 took the fit-only verifier reward stage.
+[Fit cohort](../../data/tmp/c3_iterate_20261125/dispatch/preference/cohort/fit-cohort.json)
+· [Verifier geometry](../../data/tmp/c3_iterate_20261125/dispatch/preference/verifier/stage.json).
