@@ -15,7 +15,8 @@ from scripts.omni_np.evaluate import (H1, H1_DOMINANT_ADDUCTS, ID, SIMDATA, froz
                                       h1_query_conditions, query_rr, score_path, summaries)
 
 
-def support(data: Path, members: Path, plan: Path) -> tuple[dict, list[Path]]:
+def support(data: Path, members: Path, plan: Path, *, expected_scans: int = 888_231,
+            expected_draws: int | None = 629_341) -> tuple[dict, list[Path]]:
     meta = data / "corpus/spectra_store/meta.parquet"
     structures = data / "corpus/structures.parquet"
     anchors = data / "e2s/isomers/anchors/own.npy"
@@ -33,7 +34,7 @@ def support(data: Path, members: Path, plan: Path) -> tuple[dict, list[Path]]:
     chemistry = chemistry.with_columns(np_member=(own >= 0) & ((catalogue[np.maximum(own, 0)] & (COCONUT | LOTUS)) != 0))
     photos = pl.read_parquet(meta, columns=["mol_id", "lib", "adduct", "domain", "n_peaks"]).with_row_index("spectra")
     scans = scans.join(photos, on=["mol_id", "spectra"], validate="1:1").join(chemistry, on="mol_id", validate="m:1")
-    if len(scans) != 888_231:
+    if len(scans) != expected_scans:
         raise ValueError("the independent training support no longer matches the sealed fit")
     scans = scans.with_columns(
         source=pl.when(pl.col("lib") == "enveda-180").then(pl.lit("e180"))
@@ -47,7 +48,7 @@ def support(data: Path, members: Path, plan: Path) -> tuple[dict, list[Path]]:
         bags = np.r_[np.diff(planned["nll.spec_off"]), np.diff(planned["rank.spec_off"])]
     samples = pl.DataFrame({"spectra": draws.astype(np.uint32), "bag_scans": np.repeat(bags, bags)})
     sampled = samples.join(scans, on="spectra", validate="m:1")
-    if len(sampled) != len(draws) or len(draws) != 629_341:
+    if len(sampled) != len(draws) or (expected_draws is not None and len(draws) != expected_draws):
         raise ValueError("fit plan draws differ from the signed scan roster")
     order = ["source", "mass_band", "minor"]
     counts = (scans.group_by(order).agg(physical=pl.len(), owners=pl.col("mol_id").n_unique())
@@ -57,18 +58,21 @@ def support(data: Path, members: Path, plan: Path) -> tuple[dict, list[Path]]:
     by_adduct = (sampled.group_by("source", "mass_band", "adduct").agg(draws=pl.len(), owners=pl.col("mol_id").n_unique())
                  .sort("source", "mass_band", "adduct"))
     return {"available_and_drawn": counts.to_dicts(), "adduct_draws": by_adduct.to_dicts(), "train_draws": len(draws),
-            "physical": len(scans), "singleton_bags": int((bags == 1).sum()), "bags": len(bags)}, [
+            "physical": len(scans), "singleton_bags": int((bags == 1).sum()),
+            "multiscan_bags_ge3": int((bags >= 3).sum()), "bags": len(bags)}, [
                 members, plan, meta, structures, anchors, flags,
             ]
 
 
-def h1(data: Path, pack: Path, checkpoint: Path) -> tuple[dict, list[Path]]:
+def h1(data: Path, pack: Path, checkpoint: Path, *, name: str = "omni-np", label: str = "v1") -> tuple[dict, list[Path]]:
     frozen, frozen_q = frozen_panel(data / SIMDATA / "h1-compact")
     candidates = pl.read_parquet(frozen).select(*ID, "smiles", "mkey", "is_true")
     archived = data / H1 / "stage2/3308800-0.parquet"
     old = pl.read_parquet(archived, columns=[*ID, "smiles", "formula", "query_mass", "omni_total", "omni_ll", "omni_r_cell"])
-    scores, binding = score_path(pack, "omni-np", checkpoint)
-    new = pl.read_parquet(scores, columns=[*ID, "score", "ll", "r_cell"]).rename({"score": "v1", "ll": "v1_ll", "r_cell": "v1_r"})
+    scores, binding = score_path(pack, name, checkpoint)
+    new = pl.read_parquet(scores, columns=[*ID, "score", "ll", "r_cell"]).rename(
+        {"score": label, "ll": f"{label}_ll", "r_cell": f"{label}_r"}
+    )
     rows = candidates.join(old, on=[*ID, "smiles"], validate="1:1").join(new, on=ID, validate="1:1")
     if len(rows) != len(candidates) or len(rows) != 76_600:
         raise ValueError("H1 score rows do not span the frozen physical slate")
@@ -81,8 +85,8 @@ def h1(data: Path, pack: Path, checkpoint: Path) -> tuple[dict, list[Path]]:
         for mass, heavy in (("heavy", True), ("light", False))
         for adduct, minor in (("minor", True), ("proton", False))
     }
-    cols = ("omni_total", "v1", "omni_ll", "v1_ll", "omni_r_cell", "v1_r")
-    comparisons = (("v1", "omni_total"), ("v1_ll", "omni_ll"), ("v1_r", "omni_r_cell"))
+    cols = ("omni_total", label, "omni_ll", f"{label}_ll", "omni_r_cell", f"{label}_r")
+    comparisons = ((label, "omni_total"), (f"{label}_ll", "omni_ll"), (f"{label}_r", "omni_r_cell"))
     right = rows.join(rows.filter("is_true").select("qid", "formula").unique(), on=["qid", "formula"], how="semi")
     return {label: summaries(query_rr(q, slate, cols), groups, cols, comparisons)
             for label, slate in (("full", rows), ("truth_formula", right))}, [
