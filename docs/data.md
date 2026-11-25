@@ -160,6 +160,18 @@ bindings (109.5 MiB) from `casmi.omni.evaluate` feed the fixed native, attributi
 in that experiment directory. The terminal EMA is a research artifact after the failed promotion gate.
 [V4 experiment](experiments/2026-11-25_omni-np_v4-two-stage.md)
 
+`runs/omni/omni-np/v5-{control,challengers}/` holds one 26.9 MiB terminal EMA per arm,
+plus fit receipts and logs from `scripts/omni_np/v5_readout.py`. Both reuse all 5,176
+signed joint updates; the two receipts verify 214 bit-identical frozen V4 tensors.
+`scripts/omni_np/v5_intensity.py` reuses the 3,072-update V4 positive tape and saves only
+the new head alongside the same inherited V4 tensors in its terminal EMA under
+`runs/omni/omni-np/v5-intensity/`. The registered score names are
+`omni-v5-control`, `omni-v5-challengers`, and `omni-v5-intensity` in the seven existing
+evaluation packs. `data/tmp/omni_np_v5_20261125/` holds the physical-rival and channel
+receipts from `scripts/omni_np/{v5_diagnose,v5_evaluate}.py`, and the held-read launcher
+and queue receipts. No new structure, fragment or acquisition store is built.
+[V5 experiment](experiments/2026-11-25_omni-np_v5-readout-intensity.md)
+
 `data/tmp/omni_np_kin2_gap_20261125/` (428 KiB) holds digest-bound training-exposure and paired rank
 receipts for the historical Kin2 lineage and sealed V1–V3. `scripts/omni_np/kin2_audit.py` replays the
 historical optimizer streams against their saved digests and projects the registered copy graph.

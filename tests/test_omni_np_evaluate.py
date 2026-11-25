@@ -2,7 +2,16 @@ import numpy as np
 import polars as pl
 import pytest
 
-from scripts.omni_np.evaluate import exact_frontier, h1_groups, h1_query_conditions, hit64, join_score, query_rr, spearman, summaries
+from scripts.omni_np.evaluate import (
+    exact_frontier,
+    h1_groups,
+    h1_query_conditions,
+    hit64,
+    join_score,
+    query_rr,
+    spearman,
+    summaries,
+)
 
 
 def test_duplicate_drawing_ties_and_missing_queries():
@@ -39,6 +48,18 @@ def test_exact_frontier_only_resolves_score_relevant_drawings(monkeypatch):
     assert exact_frontier(rows, Keys())["mkey"].to_list() == [
         "A" * 14, "C" * 14, None, None, "B" * 14, "C" * 14, None,
     ]
+    remembered = {7: "C" * 14}
+    new = rows.with_columns(paired=pl.Series([2., 1., 3., None, None, 4., None]))
+
+    class AdditionalKeys:
+        def metric_keys(self, ids, workers):
+            np.testing.assert_array_equal(ids, [8])
+            return np.array(["D" * 14])
+
+    assert exact_frontier(new, AdditionalKeys(), "paired", remembered)["mkey"].to_list() == [
+        "A" * 14, None, "D" * 14, None, "B" * 14, "C" * 14, None,
+    ]
+    assert remembered == {7: "C" * 14, 8: "D" * 14}
 
 
 def test_nomination_and_spearman_use_distinct_metric_identities():
