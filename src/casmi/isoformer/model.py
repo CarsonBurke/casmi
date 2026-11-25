@@ -1273,7 +1273,8 @@ class IsoFormer(nn.Module):
         return q_peak, q_summary, cos, sin, scan_bias, rho_all, w_ll
 
     def _stream_a_edges(
-        self, bb: BackboneOut, bag: PeakBag, q_peak: torch.Tensor, row_h: torch.Tensor
+        self, bb: BackboneOut, bag: PeakBag, q_peak: torch.Tensor, row_h: torch.Tensor,
+        edge_limit: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Reduce exact kinetic `EdgeTable` messages into `(B_q, K, P, d)` + `(explained, log_mass)` `(B_q, K, P)`.
 
@@ -1286,8 +1287,9 @@ class IsoFormer(nn.Module):
         T_rows = row_h.shape[0]
         B_q, K, P_bag = bag.inst_peak.shape
 
-        # Slice to real edges only (1-word host read; eliminates ~2M zero-padded edges!)
-        E_real = max(1, min(int(t.n.item()), t.peak.shape[0]))
+        # A counted serving batch supplies a checked upper bound from the host.
+        # The emitted count still masks unused rows inside the selected prefix.
+        E_real = max(1, min(int(t.n.item()) if edge_limit is None else edge_limit, t.peak.shape[0]))
         t_live = t._replace(
             peak=t.peak[:E_real],
             table_row=t.table_row[:E_real],
@@ -1474,6 +1476,7 @@ class IsoFormer(nn.Module):
     def forward(
         self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False,
         library_features: LibraryEvidence | None = None,
+        active_rows: torch.Tensor | None = None, edge_limit: int | None = None,
     ) -> IsoFormerOut:
         B_q, K, P = bag.inst_peak.shape
         dev = bag.mz.device
@@ -1482,9 +1485,12 @@ class IsoFormer(nn.Module):
 
         # Bit-exact active-query compaction: skip dead padding queries (`~u.member`) through Q_bag, Stream A/B,
         # Axial stack and Readout (~1.5x faster and ~1.5x lower VRAM with zero approximation!).
-        active_q = bag.cand_valid.any(dim=1) & bag.valid.any(dim=1)
-        if not active_q.all():
-            idx = torch.nonzero(active_q, as_tuple=False).squeeze(-1)
+        if active_rows is None:
+            active_q = bag.cand_valid.any(dim=1) & bag.valid.any(dim=1)
+            if not active_q.all():
+                active_rows = torch.nonzero(active_q, as_tuple=False).squeeze(-1)
+        if active_rows is not None and active_rows.numel() != B_q:
+            idx = active_rows
             if idx.numel() == 0:
                 z = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
                 w1 = torch.ones((B_q,), dtype=torch.float32, device=dev)
@@ -1502,7 +1508,8 @@ class IsoFormer(nn.Module):
             sub_library = None if library_features is None else LibraryEvidence(
                 *(field.index_select(0, idx) for field in library_features)
             )
-            sub_out = self._forward_active(bb, sub_bag, return_grounding=return_grounding, library_features=sub_library)
+            sub_out = self._forward_active(bb, sub_bag, return_grounding=return_grounding,
+                                           library_features=sub_library, edge_limit=edge_limit)
             score = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
             ll_w = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
             w_eff = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
@@ -1523,11 +1530,13 @@ class IsoFormer(nn.Module):
                 za[idx] = sub_out.z_absent.float()
             return IsoFormerOut(score, ll_w, w_eff, r_iso, w_ll, gr, za)
 
-        return self._forward_active(bb, bag, return_grounding=return_grounding, library_features=library_features)
+        return self._forward_active(bb, bag, return_grounding=return_grounding,
+                                    library_features=library_features, edge_limit=edge_limit)
 
     def _forward_active(
         self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False,
         library_features: LibraryEvidence | None = None,
+        edge_limit: int | None = None,
     ) -> IsoFormerOut:
         B_q, K, P = bag.inst_peak.shape
         d, H = self.cfg.d_model, self.cfg.n_heads
@@ -1541,7 +1550,7 @@ class IsoFormer(nn.Module):
 
         # 3. Dual-grounded (B_q, K, P, d) cell binding
         row_h = self._build_row_states(bb, tok_adapt, q_peak.dtype)
-        stream_a, has_grid, lm_grid, ok = self._stream_a_edges(bb, bag, q_peak, row_h)
+        stream_a, has_grid, lm_grid, ok = self._stream_a_edges(bb, bag, q_peak, row_h, edge_limit)
         stream_b = self.peak_atom(q_peak, mol_tokens, mol_valid, mol_n_tok, bag.cand_mol, bag.cand_valid)
 
         cell = self.cell_q(q_peak)[:, None, :, :] + stream_a + stream_b
