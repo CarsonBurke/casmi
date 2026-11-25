@@ -163,7 +163,7 @@ def _tiny_cfg(comparative: bool) -> IsoFormerConfig:
 
 @torch.no_grad()
 def test_library_fusion_preserves_old_checkpoint_and_compacts_evidence():
-    cfg = _tiny_cfg(comparative=True)
+    cfg = replace(_tiny_cfg(comparative=True), use_absent_head=True)
     legacy = IsoFormer(cfg).eval()
     _randomize_zero_inits(legacy)
     model = IsoFormer(replace(cfg, library_analog=True)).eval()
@@ -196,8 +196,10 @@ def test_library_fusion_preserves_old_checkpoint_and_compacts_evidence():
     measured = model(bb, bag, library_features=evidence)
     torch.testing.assert_close(measured.score[:2], reference.score[:2], atol=0, rtol=0)
     torch.testing.assert_close(measured.ll_weighted, reference.ll_weighted, atol=0, rtol=0)
+    torch.testing.assert_close(measured.z_absent[:2], reference.z_absent[:2], atol=0, rtol=0)
     assert torch.isfinite(measured.r_iso).all()
     assert not torch.equal(measured.r_iso[2], reference.r_iso[2])
+    assert not torch.equal(measured.z_absent[2], reference.z_absent[2])
 
 
 def _randomize_zero_inits(model: IsoFormer) -> None:
@@ -417,6 +419,7 @@ def test_full_ctx_selection_exact_coverage():
     """`_build_full_ctx_selection` must cover every ok row once as primary with exact top-32 anchors in every chunk."""
     import numpy as np
     import polars as pl
+
     from casmi.isoformer.eval import _build_full_ctx_selection
 
     # Query 0: 100 ok rows + 2 not-ok rows; Query 1: 20 ok rows (<=64 single chunk)
@@ -640,6 +643,7 @@ def test_stage2_equivariance_and_tail_decoy_immunity():
 def test_graph_adapter_bias_parity_and_l2sp():
     """Direct-index `_attention_bias` matches one-hot reference exactly, and `l2_sp_loss` tracks anchor drift."""
     from types import SimpleNamespace
+
     from casmi.forward.data import N_BOND_CODES, N_SPD_CODES, SPD_MASKED, SPD_SELF
     from casmi.isoformer.model import GraphAdapter
 
@@ -709,7 +713,9 @@ def test_hard_aux_loss_exact_c1_invariance():
 def test_adduct_carrier_array_is_1d_scalar_mass():
     """`adduct_carrier_array` must return 1D float64 scalar carrier masses compatible with `ion_deltas`."""
     from types import SimpleNamespace
+
     import numpy as np
+
     from casmi.inverse.annotate import ion_deltas
     from casmi.isoformer.data import adduct_carrier_array
 
@@ -767,6 +773,7 @@ def test_stage3_warmstart_parity_invariances_and_loss():
     3. `stage3_bag_loss` + `trunk_l2_sp_loss` + fp16/bf16 finite gradients across all Stage 3 heads.
     """
     from dataclasses import replace as dc_replace
+
     from casmi.isoformer.loss import stage3_bag_loss
     from casmi.isoformer.model import p_absent_from_scores
 
@@ -860,6 +867,7 @@ def test_stage3_warmstart_parity_invariances_and_loss():
 def test_stage3_audit_ev_channels_blocks_degenerate_lib():
     """`audit_ev_channels` must disable channels with 0% positive coverage (e.g. self-excluded `lib_sim_max`)."""
     import polars as pl
+
     from casmi.isoformer.stage3_data import audit_ev_channels
 
     df = pl.DataFrame({

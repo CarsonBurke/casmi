@@ -52,8 +52,15 @@ from casmi.isoformer.backbone import BackboneOut
 from casmi.isoformer.library import LibraryAnalogFusion, LibraryEvidence
 from casmi.kernels.frag_pool import fragment_pool
 from casmi.kernels.gather import gather, segment_pool
-from casmi.omni.query import PHASE_MASSES, phase_table, rotary_freqs, rotary_tables, rotate
-from casmi.omni.readout import DMZ_MAX, EDGE_SCALARS, ISO_ORDERS, LOG_SHARE_MIN, PEAK_SCALARS, responsibilities
+from casmi.omni.query import PHASE_MASSES, phase_table, rotary_freqs, rotary_tables
+from casmi.omni.readout import (
+    DMZ_MAX,
+    EDGE_SCALARS,
+    ISO_ORDERS,
+    LOG_SHARE_MIN,
+    PEAK_SCALARS,
+    responsibilities,
+)
 from casmi.spectra import MAX_CE_VALUES
 from casmi.transformer import ReLU2, TransformerBlock
 
@@ -976,7 +983,6 @@ class IsoFormer(nn.Module):
             nn.init.zeros_(self.ann_proj[-1].bias)
         self.cell_q = nn.Linear(d, d)
         self.cell_ln = nn.LayerNorm(d)
-        self.library = LibraryAnalogFusion(d, dropout=cfg.library_dropout) if cfg.library_analog else None
 
         # 5. Axial Comparative Stack
         use_sb = cfg.comparative and cfg.cand_struct_bias
@@ -1026,12 +1032,14 @@ class IsoFormer(nn.Module):
         if self.absent_head is not None:
             nn.init.zeros_(self.absent_head[-1].weight)
             nn.init.zeros_(self.absent_head[-1].bias)
+        self.library = LibraryAnalogFusion(d, dropout=cfg.library_dropout) if cfg.library_analog else None
 
         self._stage3_new_prefixes: tuple[str, ...] = (
             "same_formula_bias",
             "fit_summary_proj",
             "ev_proj",
             "absent_head",
+            "library.",
         )
         self._trunk_anchors: dict[str, str] = {}
 
@@ -1148,7 +1156,6 @@ class IsoFormer(nn.Module):
         if self.graph_adapter is not None:
             tok_h = self.graph_adapter(tok_h, bb.pair_code)
         T, d_mol = tok_h.shape
-        M = bb.mol_tok.shape[0]
         # Coarse A_batch bucketing (48 / 80 / 128+) avoids flex_attention Dynamo recompiles while never truncating 98-atom W1 mols!
         max_tok = (max_atoms_hint if max_atoms_hint is not None else int(bb.mol_atoms.max().item())) + 1
         if max_tok <= 48:

@@ -21,6 +21,7 @@ import numpy as np
 import polars as pl
 import torch
 
+from casmi import receipt
 from casmi.batchbuf import views
 from casmi.cache import release_random
 from casmi.cuda_graph import use_expandable_segments
@@ -38,7 +39,7 @@ from casmi.isoformer.data import (
     precompute_peak_bag_cpu,
     transfer_precomputed,
 )
-from casmi.isoformer.model import IsoFormer, IsoFormerConfig, p_absent_from_scores
+from casmi.isoformer.model import IsoFormer, IsoFormerConfig
 from casmi.metric import grouped_rr
 from casmi.omni import data as odata
 from casmi.omni import evaluate as oeval
@@ -557,6 +558,7 @@ def score_bags(
     max_units: int = 1,
     hits: int = 32,
     p_max_override: int = 0,
+    library_map: dict[str, Path] | None = None,
 ) -> None:
     """Score a frozen Stage 3 eval view (`bags.parquet` + `lists_s3.parquet`) emitting `(bag_id, qid, ik14, score, ..., z_absent, p_absent)`.
 
@@ -566,6 +568,8 @@ def score_bags(
     tail rows can NEVER displace global anchors across chunks.
     """
     from concurrent.futures import ThreadPoolExecutor
+
+    from casmi.isoformer.library_data import LibrarySidecar, move_library, project_library
 
     torch._dynamo.config.recompile_limit = 32
     use_expandable_segments()
@@ -577,6 +581,8 @@ def score_bags(
     bags_df = pl.read_parquet(bags_dir / "bags.parquet")
     lists_df = pl.read_parquet(bags_dir / "lists_s3.parquet").with_row_index("_row_id")
     model, mcfg, bb_path = load_isoformer(ckpt_path, device)
+    if library_map and (not mcfg.library_analog or mcfg.use_cand_ev):
+        raise ValueError("library sidecars require the peak-evidence model with scalar evidence disabled")
     if device.type == "cuda":
         model.compile_hot_blocks()
     backbone = load_frozen_omni(bb_path, device)
@@ -593,16 +599,26 @@ def score_bags(
     out_r = np.full(n_total, np.nan, dtype=np.float64)
     out_wll = np.full(n_total, np.nan, dtype=np.float64)
     bag_z_abs: dict[int, float] = {}
+    read_bindings = {"checkpoint": ckpt_path, "bags": bags_dir / "bags.parquet",
+                     "candidates": bags_dir / "lists_s3.parquet", "backbone": bb_path}
 
     sources = lists_df["source"].unique().to_list() if "source" in lists_df.columns else ["default"]
     for src in sources:
         tdir = table_map.get(src) or table_map.get("default")
         if tdir is None:
             raise ValueError(f"No table directory provided for source={src!r} (got keys {list(table_map)})")
+        read_bindings[f"{src}/table"] = tdir / "build.json"
         loaded = oeval.load_table(tdir)
         if isinstance(loaded, pl.DataFrame):
             raise ValueError(f"{tdir} has no scorable cells")
         _t, _cells_all, _q_tab, store, spectra, raw_peaks, _base = loaded
+        sidecar = None
+        if library_map:
+            sidecar_path = library_map.get(src) or library_map.get("default")
+            if sidecar_path is None:
+                raise ValueError(f"no library sidecar provided for source {src!r}")
+            sidecar = LibrarySidecar.open(sidecar_path, bags_dir, tdir / "spectra", tdir / "packed")
+            read_bindings[f"{src}/library"] = sidecar_path / "manifest.json"
         ep = tdir / "edges.npz"
         ct = CostTables(store, spectra, ep if ep.exists() else None)
 
@@ -693,9 +709,11 @@ def score_bags(
             flush=True,
         )
 
-        def _collate(bi: int) -> tuple[int, torch.Tensor, PrecomputedBagCPU]:
+        def _collate(bi: int, *, bucket=bucket, colls=colls, rs=rs, shapes=shapes,
+                     layouts=layouts, sidecar=sidecar, uq_bag_id=uq_bag_id):
             bk = int(bucket[bi])
-            buf_cpu = colls[bk](rs, bi)["buf"]
+            collated = colls[bk](rs, bi, include_physical_slots=sidecar is not None)
+            buf_cpu = collated["buf"]
             pre = precompute_peak_bag_cpu(
                 buf_cpu,
                 shapes[bk],
@@ -706,7 +724,10 @@ def score_bags(
                 adduct_carrier=carrier,
                 layout=layouts[bk],
             )
-            return bk, buf_cpu, pre
+            evidence = None if sidecar is None else project_library(
+                sidecar, rs, bi, uq_bag_id, collated["slot_spec"], pre,
+            )
+            return bk, buf_cpu, pre, evidence
 
         sel_orig = sel["orig_idx"].to_numpy()
         sel_pri = sel["is_primary"].to_numpy()
@@ -715,9 +736,10 @@ def score_bags(
         with ThreadPoolExecutor(max_workers=2) as pool_ex:
             futs = [pool_ex.submit(_collate, bi) for bi in range(min(4, n_batches))]
             for b in range(n_batches):
-                bk, buf_cpu, pre_cpu = futs.pop(0).result()
+                bk, buf_cpu, pre_cpu, evidence = futs.pop(0).result()
                 buf = buf_cpu.to(device, non_blocking=True)
                 pre = transfer_precomputed(pre_cpu, device)
+                evidence = move_library(evidence, device)
                 if b + 4 < n_batches:
                     futs.append(pool_ex.submit(_collate, b + 4))
                 sh = shapes[bk]
@@ -760,7 +782,7 @@ def score_bags(
                                 pinned[loc_u, :] = False
                                 pinned[loc_u, : min(ctx_k, cands)] = bag.cand_valid[loc_u, : min(ctx_k, cands)]
                         bag = bag._replace(ctx_mask=pinned)
-                    res = model(bb, bag)
+                    res = model(bb, bag, library_features=evidence)
 
                 s_flat = res.score.reshape(-1).cpu().numpy()
                 l_flat = res.ll_weighted.reshape(-1).cpu().numpy()
@@ -811,6 +833,11 @@ def score_bags(
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     final_df.write_parquet(out_path)
+    if mcfg.library_analog:
+        report = receipt.receipt(read_bindings, {"candidates": cands, "ctx_k": ctx_k, "p_max": eff_p_max,
+                                                 "hits": hits, "library_ablated": not bool(library_map)})
+        report["output"] = receipt.file_digest(out_path)
+        receipt.write(out_path.with_suffix(".receipt.json"), report)
     print(f"Wrote {out_path} ({final_df.height:,} rows, n_zabs={len(bag_z_abs)}) in {time.perf_counter()-t0:.1f}s", flush=True)
     if device.type == "cuda":
         del model, backbone
@@ -1185,6 +1212,8 @@ def main(argv: list[str] | None = None) -> None:
     bp.add_argument("--max-units", type=int, default=1)
     bp.add_argument("--hits", type=int, default=32)
     bp.add_argument("--p-max-eval", type=int, default=0)
+    bp.add_argument("--library-sidecar", action="append", default=[], metavar="SOURCE=DIR",
+                    help="signed peak-evidence sidecar for this source (omit to ablate retrieval)")
 
     args = p.parse_args(argv)
     if args.cmd == "score-table":
@@ -1212,6 +1241,12 @@ def main(argv: list[str] | None = None) -> None:
             for item in args.source_map.split(","):
                 k, v = item.split("=", 1)
                 tmap[k.strip()] = Path(v.strip())
+        library_map = {}
+        for item in args.library_sidecar:
+            source, separator, directory = item.partition("=")
+            if not separator or not source or not directory or source in library_map:
+                p.error("--library-sidecar requires a unique SOURCE=DIR")
+            library_map[source] = Path(directory)
         score_bags(
             Path(args.ckpt),
             Path(args.bags_dir),
@@ -1222,6 +1257,7 @@ def main(argv: list[str] | None = None) -> None:
             max_units=args.max_units,
             hits=args.hits,
             p_max_override=args.p_max_eval,
+            library_map=library_map,
         )
     elif args.cmd == "merge-w1":
         merge_w1(Path(args.w1), Path(args.w1_rest), Path(args.out))

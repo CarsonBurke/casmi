@@ -2,13 +2,36 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, fields
+from pathlib import Path
 
 import numpy as np
 import torch
 
+from casmi import receipt
+from casmi.e2s.kpack import rows_id
 from casmi.isoformer.data import PrecomputedBagCPU
 from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES, LibraryEvidence
+
+SPECTRA_INPUTS = tuple(f"{name}.npy" for name in (
+    "mz", "w", "off", "kept", "adduct_id", "charge", "carrier_mass", "precursor_mz", "lib_id", "domain_id",
+))
+
+
+def move_library(evidence, device):
+    return None if evidence is None else LibraryEvidence(*(x.to(device, non_blocking=True) for x in evidence))
+
+
+def project_library(sidecar, rs, batch, query_to_bag, slot_spec, pre):
+    """Translate QueryReadSet's compact units and columns to signed sidecar keys."""
+    a, e = rs.batch(batch)
+    bags = np.full(pre.bag_valid.shape[0], -1, dtype=np.int64)
+    bags[:e - a] = query_to_bag[rs.u_query[a:e]]
+    _, positions = rs.cells_of(batch)
+    candidates = np.full(len(bags) * rs.cands, -1, dtype=np.int64)
+    candidates[positions] = rs.row[rs.u_off[a]:rs.u_off[e]]
+    return sidecar.assemble(bags, candidates.reshape(len(bags), rs.cands), slot_spec, pre)
 
 
 def _check_keys(name: str, keys: np.ndarray, columns: int) -> None:
@@ -63,6 +86,29 @@ class LibrarySidecar:
     peak: np.ndarray           # [A, R, PEAK_FEATURES]
     peak_valid: np.ndarray     # [A, R]
     direct: np.ndarray         # [A, R]
+
+    @classmethod
+    def open(cls, path: Path, bags_dir: Path, spectra_dir: Path, graph_dir: Path) -> LibrarySidecar:
+        manifest = json.loads((path / "manifest.json").read_text())
+        if manifest["format"] != "iso-rag-sidecar-v1":
+            raise ValueError("unknown library sidecar format")
+        binding = {name: bags_dir / name for name in ("bags.parquet", "lists_s3.parquet")}
+        if not rows_id(graph_dir):
+            raise ValueError("library sidecar requires a native molecule row-order identifier")
+        binding["graph/packed.json"] = graph_dir / "packed.json"
+        binding.update({f"spectra/{name}": spectra_dir / name for name in SPECTRA_INPUTS})
+        if (spectra_dir / "packed.json").exists():
+            binding["spectra/packed.json"] = spectra_dir / "packed.json"
+        for role, source in binding.items():
+            if manifest["inputs"].get(role) != receipt.file_digest(source):
+                raise ValueError(f"library sidecar does not bind native input {source}")
+        arrays = {}
+        for field in fields(cls):
+            name = f"{field.name}.npy"
+            if manifest["outputs"].get(name) != receipt.file_digest(path / name):
+                raise ValueError(f"library sidecar array changed: {path / name}")
+            arrays[field.name] = np.load(path / name, mmap_mode="r", allow_pickle=False)
+        return cls(**arrays)
 
     def __post_init__(self):
         if self.bag_ids.ndim != 1 or self.donor.ndim != 3:

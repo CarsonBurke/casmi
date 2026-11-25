@@ -28,6 +28,7 @@ import torch
 from sklearn.metrics import roc_auc_score
 from torch.utils.data import DataLoader
 
+from casmi import receipt
 from casmi.batchbuf import views
 from casmi.checkpoint import save_atomic
 from casmi.compile_cache import grant
@@ -36,7 +37,6 @@ from casmi.device import require_fp32_matmul
 from casmi.forward.train import hidden_matrices
 from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
 from casmi.isoformer.data import (
-    KMINE2,
     KSEL,
     ROOT,
     PrecomputedBagCPU,
@@ -45,6 +45,7 @@ from casmi.isoformer.data import (
     load_kmine2_splits,
     transfer_precomputed,
 )
+from casmi.isoformer.library_data import LibrarySidecar
 from casmi.isoformer.loss import isoformer_loss, stage3_bag_loss
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig, p_absent_from_scores
 from casmi.isoformer.stage3_data import (
@@ -54,7 +55,6 @@ from casmi.isoformer.stage3_data import (
     transfer_s3_meta,
 )
 from casmi.isoformer.train import (
-    DEFAULT_CKPT,
     TrainConfig,
     UnitBatchDataset,
     _BatchPrefetcher,
@@ -129,6 +129,9 @@ class Stage3TrainConfig:
     use_cand_ev: bool = True
     use_fit_summary: bool = True
     use_absent_head: bool = True
+    library_sidecar: str = ""
+    library_dropout: float = 0.45
+    strict_split: bool = False
 
 
 class _S3Prefetcher:
@@ -170,6 +173,9 @@ class _S3Prefetcher:
             for t in item[3]:
                 if isinstance(t, torch.Tensor):
                     t.record_stream(cs)
+            if item[3].library_features is not None:
+                for t in item[3].library_features:
+                    t.record_stream(cs)
 
         for item in it:
             torch.cuda.current_stream(self.device).wait_stream(self.stream)
@@ -196,6 +202,8 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
             n_ev_channels=cfg.n_ev_channels,
             ev_dropout=cfg.ev_dropout,
             use_fit_summary=cfg.use_fit_summary,
+            library_analog=bool(cfg.library_sidecar),
+            library_dropout=cfg.library_dropout,
         )
         bb_path = Path(ck.get("backbone_ckpt", cfg.backbone_ckpt))
         if not bb_path.is_absolute():
@@ -236,6 +244,8 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         n_ev_channels=cfg.n_ev_channels,
         ev_dropout=cfg.ev_dropout,
         use_fit_summary=cfg.use_fit_summary,
+        library_analog=bool(cfg.library_sidecar),
+        library_dropout=cfg.library_dropout,
     )
     model = IsoFormer(mcfg).to(device)
     if model.graph_adapter is not None:
@@ -279,7 +289,7 @@ def evaluate_s3_val(
                 cand_ev=meta.cand_ev,
                 cand_ev_valid=meta.cand_ev_valid,
             )
-            out = model(bb, bag)
+            out = model(bb, bag, library_features=meta.library_features)
         assert out.z_absent is not None
         lo = stage3_bag_loss(
             out.score, out.z_absent, bag.cand_valid, meta.truth_idx, meta.bag_has_truth, meta.active,
@@ -385,6 +395,8 @@ def _make_s2_train_cfg(cfg: Stage3TrainConfig, mcfg: IsoFormerConfig, bb_path: P
 
 
 def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
+    if cfg.library_sidecar and cfg.use_cand_ev:
+        raise ValueError("turn off scalar evidence in both arms when testing the library sidecar")
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
     torch._dynamo.config.recompile_limit = 32
@@ -415,7 +427,16 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
         Path(cfg.s3_dir), splits.val_groups,
         cands=64, max_units=cfg.s3_max_units, n_ev_channels=cfg.n_ev_channels, seed=cfg.seed,
         require_sealed_edges=(profile_steps == 0),
+        require_inherited_val=cfg.strict_split or bool(cfg.library_sidecar),
     )
+    sidecar = None
+    library_receipt = None
+    if cfg.library_sidecar:
+        bags_dir = Path(cfg.s3_dir)
+        stores = json.loads((bags_dir / "manifest.json").read_text())["stores"]
+        sidecar_path = Path(cfg.library_sidecar)
+        sidecar = LibrarySidecar.open(sidecar_path, bags_dir, Path(stores["spectra"]), Path(stores["packed"]))
+        library_receipt = receipt.file_digest(sidecar_path / "manifest.json")
     print(
         f"Stage 3 loaded (comparative={mcfg.comparative}, strict_fresh={not bool(cfg.init_stage2)}, bb={bb_path.name}): "
         f"s3_store={len(s3_store.atom_off)-1:,} mols, s3_train={s3_tr_pack.n_bags} bags "
@@ -452,6 +473,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
     s3_val_ds = Stage3BagDataset(
         s3_store, s3_spectra, s3_val_pack, s3_raw_peaks,
         p_max=cfg.p_max, s_max=cfg.s_max, peak_dropout=0.0, compute_ann=mcfg.use_subformula_ann, adduct_carrier=carrier,
+        library_sidecar=sidecar,
     )
     s3_val_loader = DataLoader(s3_val_ds, batch_size=None, num_workers=min(2, workers), pin_memory=(device.type == "cuda"))
 
@@ -461,6 +483,10 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
     best_metric = float("inf")
     if cfg.resume and profile_steps == 0:
         rck = torch.load(Path(cfg.resume), map_location="cpu", weights_only=False)
+        if rck.get("library_receipt") != library_receipt:
+            raise ValueError("the library sidecar changed since the checkpoint was written")
+        if IsoFormerConfig(**rck["model_config"]) != mcfg:
+            raise ValueError("the IsoFormer model configuration changed since the checkpoint was written")
         model.load_state_dict(rck["model"])
         for o, osd in zip(opts, rck["optimizers"], strict=True):
             o.load_state_dict(osd)
@@ -483,6 +509,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             "train_config": asdict(cfg),
             "model_config": asdict(mcfg),
             "backbone_ckpt": str(bb_path),
+            "library_receipt": library_receipt,
             "model": ema_sd,
             "val": vm,
         }
@@ -501,6 +528,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
                 "optimizers": [o.state_dict() for o in opts],
                 "ema": ema.state_dict(),
                 "model_config": asdict(mcfg),
+                "library_receipt": library_receipt,
             },
             run_dir / "ckpt_last.pt",
         )
@@ -539,6 +567,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             s3_store, s3_spectra, s3_tr_pack, s3_raw_peaks,
             p_max=cfg.p_max, s_max=cfg.s_max, peak_dropout=cfg.peak_dropout, compute_ann=mcfg.use_subformula_ann,
             adduct_carrier=carrier, batch_order=s3_order,
+            library_sidecar=sidecar,
         )
         s2_loader = DataLoader(s2_ds, batch_size=None, num_workers=workers, prefetch_factor=3 if workers else None, pin_memory=(device.type == "cuda"))
         s3_loader = DataLoader(s3_ds, batch_size=None, num_workers=workers, prefetch_factor=3 if workers else None, pin_memory=(device.type == "cuda"))
@@ -588,7 +617,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
                     cand_ev=meta3.cand_ev,
                     cand_ev_valid=meta3.cand_ev_valid,
                 )
-                out3 = model(bb3, bag3)
+                out3 = model(bb3, bag3, library_features=meta3.library_features)
             assert out3.z_absent is not None
             lo3 = stage3_bag_loss(
                 out3.score, out3.z_absent, bag3.cand_valid, meta3.truth_idx, meta3.bag_has_truth, meta3.active,
@@ -721,6 +750,10 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--trunk-l2-sp-weight", type=float, default=1e-2)
         sp.add_argument("--absent-bce-weight", type=float, default=0.5)
         sp.add_argument("--ev-dropout", type=float, default=0.25)
+        sp.add_argument("--no-cand-ev", action="store_true")
+        sp.add_argument("--library-sidecar", default="")
+        sp.add_argument("--library-dropout", type=float, default=0.45)
+        sp.add_argument("--strict-split", action="store_true")
         sp.add_argument("--workers", type=int, default=2)
         sp.add_argument("--stop-after-sec", type=float, default=0.0)
         sp.add_argument("--resume", default="")
@@ -747,6 +780,10 @@ def main(argv: list[str] | None = None) -> None:
         trunk_l2_sp_weight=args.trunk_l2_sp_weight,
         absent_bce_weight=args.absent_bce_weight,
         ev_dropout=args.ev_dropout,
+        use_cand_ev=not args.no_cand_ev,
+        library_sidecar=args.library_sidecar,
+        library_dropout=args.library_dropout,
+        strict_split=args.strict_split,
         workers=args.workers,
         stop_after_sec=args.stop_after_sec,
         resume=args.resume,
