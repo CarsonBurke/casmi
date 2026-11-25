@@ -208,16 +208,16 @@ coverage read with no new shared structure or spectrum store.
 `runs/omni/omni-np/pathways-{early,late}/` stores the two 26.9 MiB terminal EMAs
 from `scripts/omni_np/v5_intensity.py --head {early,late}`, preserving the original V4 tensors
 and adding the 2,192 fitted pathway weights. The signed optimizer and scan-dose receipts accompany
-each model. The 104 KiB working prefix `data/tmp/omni_pathways_20261125/` holds profiles, queue
-receipts and the held launcher. The score names `omni-pathways-early` and `omni-pathways-late`
+each model. The 368 KiB prefix `data/tmp/omni_pathways_20261125/` holds profiles, queue receipts,
+held results, and the pathway and energy opportunity censuses. The score names `omni-pathways-early` and `omni-pathways-late`
 address the existing seven evaluation tables.
 [Conditional fragments](experiments/2026-11-25_omni-np_conditional-fragments.md)
 
 `runs/omni/omni-np/engine-a-bright/ema_15528.pt` (26.9 MiB) reuses frozen V4 with the
 conserved .5 linear-intensity coefficient and the fixed brightest-unmatched-ion veto.
 `scripts/omni_np/engine_a_arm.py --bright` signs the original tensor and score binding.
-The small `data/tmp/omni_bright_20261125/` working prefix holds the score launcher and
-queue receipts. The `omni-a-bright` score uses the same evaluation packs.
+The 140 KiB prefix `data/tmp/omni_bright_20261125/` holds the launcher, queue receipts,
+paired held results, and the exact-R diagnostic. The `omni-a-bright` score uses the same evaluation packs.
 [Bright ion absence](experiments/2026-11-25_omni-np_bright-absence.md)
 
 
