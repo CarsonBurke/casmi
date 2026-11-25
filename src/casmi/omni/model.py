@@ -112,6 +112,7 @@ class OmniConfig:
     inverse_heads: int = 4
     neutral_domain: bool = False
     intensity_scale: float = 0.0  # conditional relative-intensity score from the existing kinetic edges
+    bilateral_scale: float = 0.0  # divergence of conserved detected ion mass and linear retained intensities
 
     def __post_init__(self):
         if isinstance(self.model, dict):  # a JSON round trip
@@ -141,6 +142,8 @@ class OmniConfig:
             raise ValueError("R reads the kinetics emission's edge table: readout needs emission 'kinetics'")
         if not 0 <= self.intensity_scale < float("inf") or (self.intensity_scale and self.emission != "kinetics"):
             raise ValueError("intensity_scale must be finite and nonnegative, and needs kinetic edges")
+        if not 0 <= self.bilateral_scale < float("inf") or (self.bilateral_scale and self.emission != "kinetics"):
+            raise ValueError("bilateral_scale must be finite and nonnegative, and needs kinetic edges")
         if self.prior == "head" and self.prior_hidden < 1:
             raise ValueError("the prior head needs prior_hidden > 0 (the mle arm is prior 'none')")
 
@@ -151,13 +154,13 @@ class OmniConfig:
             "pair", False, False, False, False, "list") and self.prior != "scalar" and not self.neutral_domain
 
 
-def _fresh(on: bool, part, *args):
+def _fresh(on: bool, part, *args, **kwargs):
     """`part(*args)` built in a fork of the RNG (None if not `on`): it draws from the state it found and leaves it
     as it was, so no part's initialisation depends on which other parts exist."""
     if not on:
         return None
     with torch.random.fork_rng(devices=[]):
-        return part(*args)
+        return part(*args, **kwargs)
 
 
 # The losses a step may carry: every batch's NLL; a unit batch's matching (and the prior head's CE); an edit batch's
@@ -199,8 +202,8 @@ class OmniModel(nn.Module):
             pair.drop_gate()  # Q's per-peak gate replaces it
         # The kinetics emission keeps its own per-peak gate (fwd-v2's config) only with Q off: Q's replaces it.
         self.emission = (_fresh(True, Emission, cfg.adducts, cfg.lattice, cfg.readout or intensity,
-                                None if cfg.query else cfg.model,
-                                None, cfg.floor) if kinetics else pair)
+                                None if cfg.query else cfg.model, floor=cfg.floor, bilateral=bool(cfg.bilateral_scale))
+                         if kinetics else pair)
         self.query = _fresh(cfg.query, Query, cfg.query_dim, cfg.query_layers, cfg.d_z,
                             cfg.d_q if cfg.readout or cfg.edit else 0, cfg.model.n_adducts, cfg.query_heads)
         self.readout = _fresh(cfg.readout, Readout, cfg.d_row, cfg.d_q, cfg.readout_dim, cfg.readout_heads,
@@ -344,6 +347,8 @@ class OmniModel(nn.Module):
             readout = j if readout is None else readout + j
         if self.edit is not None:
             edit = self.edit(s, q, batch, edits(v, shape))
+        if e.bilateral is not None and not intensity_only:
+            e = e._replace(spec_ll=e.spec_ll - cfg.bilateral_scale * e.bilateral.divergence)
         if self.intensity is not None:
             mark = self.intensity(s.row_state, e.table, batch).score
             e = e._replace(spec_ll=mark if intensity_only else e.spec_ll + cfg.intensity_scale * mark)
