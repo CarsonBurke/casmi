@@ -194,3 +194,33 @@ Round-one pinned-input stalls totalled .060 s across the two panels. The score l
 22.8 s lease. Input starvation alone cannot explain 16.4% busy. Future inverse stages use a 7.5 GiB GPU
 and 5 GiB host declaration from the measured 5.73 GiB GPU and 2.19 GiB anon peaks; rounded capacity includes
 the uncharged mapped rows. This is a resource update without a change to inference or evidence.
+
+The first baseline lease (25005) exited before model load because its resumed pack symlink was relative
+to the wrong directory. Resolve the existing baseline pack to an absolute path and check its receipt before
+submission. The reused features and declared CPU/GPU budgets are unchanged, except the inverse declaration
+already revised from the measured round-one peak.
+
+Record an inverse-only issuance diagnostic on the same frozen rounds before adding the forward and writer
+heads. The score is switch joint alone. Preserve the final combined score as the gate. Expect ≤.10 z_np
+Reach@25 because round one supplied no new keys and the direct base's reach is .054 at K=40.
+Estimated CPU under 20 s (floor 5) and peak anon .7 GiB (floor .35), zero GPU.
+
+Read the first round and the matched baseline by switch joint alone as soon as both are sealed.
+This intermediate read uses the same comparison and metrics code, with only round-one edit rows. Forecast
+nonpositive z_np MRR change because it supplies no new truth, and a small gain on np500 if its new keys
+convert. Reuse the CPU pricing from the complete inverse-only read.
+
+### Round-one switch-only issuance
+
+The baseline replay succeeded in job 25015 at 5.91 GiB GPU peak and 20.5% busy. The exact key read
+(25018) used the common switch score for both slates. Reciprocal rank is in expectation over ties.
+
+| Panel | Reach@25, base → round 1 | Reach@100, base → round 1 | MRR@25, base → round 1 | Paired MRR change, 95% interval |
+|---|---:|---:|---:|---:|
+| z_np | .0539 → .0539 | .0539 → .0539 | .02008 → .01980 | −.00028 [−.00062, −.00002] |
+| z_other | .1011 → .1124 | .1086 → .1217 | .02960 → .03020 | +.00060 [−.00201, +.00376] |
+| np500 | .1980 → .2340 | .2140 → .2660 | .07572 → .08184 | +.00612 [−.00082, +.01412] |
+
+The 26 new np500 truths add +.01120 MRR; existing truths lose −.00507. Four exact new np500 keys
+came from delta-first donors in the retained slate, 20 from catalogue starts and two from writer starts.
+[First-round inverse metrics](../../data/tmp/c3_search_20261124/benchmark/read_inverse_round1/read.json).
