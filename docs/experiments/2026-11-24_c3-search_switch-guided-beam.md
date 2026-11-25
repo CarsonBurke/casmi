@@ -343,3 +343,31 @@ resident, 5.6 GiB anonymous, and 181,533 memory-high reclaim events. Switch to `
 so its bounded native batches read from the existing memory map and read-ahead, preserving the same
 graphs, cases and model. Expect 3–4.5 GiB anonymous (floor 1.2) and the same 12 GiB VRAM declaration;
 retain the 6 GiB host cap and original useful GPU estimates. Precomputed fragment rows remain shared.
+
+The streaming replay (25112) completed at 3.5 GiB anon, 5.7 GiB inclusive host peak, and 10.6 GiB VRAM
+within the same host cap. It measured 237 lease-s, 280 CPU-s, and 14% GPU busy. Read the registered Omni
+comparison independently on np500 using its completed score table. The fixed paired query set and all
+memberships are unchanged. Expect below 15 CPU-s (floor 4), .65 GiB peak anon (floor .30), zero GPU.
+
+### Guarded Omni + switch + writer PMI on np500
+
+Job 25138 read all 500 queries. The paired interval is against the base using the same three heads and
+fixed baseline normalization. Omni uses its spectral score with the separate structure prior omitted.
+This checkpoint has the list-dependent head disabled. The canonical writer read uses one spelling of
+each frozen drawing. The archived clean-z writer used tautomer-normalized drawings, so its nominal
+PMI values are a different scoring surface.
+
+| Arm | Reach@25 | Reach@100 | MRR@25 | Paired MRR change, 95% interval |
+|---|---:|---:|---:|---:|
+| Base | .206 | .214 | .10151 | — |
+| Round one | .236 | .266 | .10321 | +.00170 [−.00559, +.00952] |
+| Two-round beam | .228 | .286 | .10234 | +.00083 [−.01075, +.01341] |
+| Beam + guided | .232 | .286 | .09918 | −.00233 [−.01639, +.01223] |
+| Beam + guided + masked | .230 | .284 | .09888 | −.00263 [−.01689, +.01194] |
+
+The two-round beam adds 38 exact keys and +.01994 MRR from new truths; displaced incumbent hits cost
+−.01911. Guided and masked draws increase displacement. The point gain from round one alone is small,
+with a paired interval that includes zero. The Omni replay's major scope times were 66.2 s for edge
+counting, 91.6 s to build or prewarm graph shapes, and 64.7 s for the batched read.
+[Omni metrics](../../data/tmp/c3_search_20261124/benchmark/read_omni/read.json) ·
+[Streaming replay receipt](../../data/tmp/c3_search_20261124/benchmark/omni_np500.json).
