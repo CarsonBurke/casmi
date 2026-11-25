@@ -233,9 +233,8 @@ def _label_clean_aliases(rows: pl.DataFrame, queries: pl.DataFrame, store) -> pl
         exact = store.metric_keys(unique, grant()).astype(str)
         if (np.char.str_len(exact) != 14).any():
             raise ValueError("conditional clean-z alias has no exact metric key")
-        keys = wanted["mkey"].to_numpy().copy()
-        keys[maybe] = exact[inverse]
-        wanted = wanted.with_columns(pl.Series("mkey", keys, dtype=pl.String))
+        keys = wanted["mkey"].scatter(maybe, pl.Series(exact[inverse].tolist(), dtype=pl.String))
+        wanted = wanted.with_columns(keys)
     return _with_truth(wanted.drop("skeleton"), queries)
 
 
@@ -540,9 +539,8 @@ def _clean_keys(rows: pl.DataFrame, queries: pl.DataFrame, store) -> pl.DataFram
     exact = store.metric_keys(unique, grant()).astype(str)
     if (np.char.str_len(exact) != 14).any():
         raise ValueError("a rank-relevant conditional clean-z drawing has no exact metric key")
-    keys = rows["mkey"].to_numpy().copy()
-    keys[needed] = exact[inverse]
-    return _with_truth(rows.with_columns(pl.Series("mkey", keys, dtype=pl.String)), queries)
+    keys = rows["mkey"].scatter(needed, pl.Series(exact[inverse].tolist(), dtype=pl.String))
+    return _with_truth(rows.with_columns(keys), queries)
 
 
 def _paired_rows(prepared, part, name, scores) -> tuple[pl.DataFrame, list[dict]]:

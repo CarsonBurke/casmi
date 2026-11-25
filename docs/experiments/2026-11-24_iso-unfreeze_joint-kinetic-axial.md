@@ -380,3 +380,26 @@ Both remaining parts have capacity within the already measured input geometry.
 Tighten the remaining queued clean-z device declarations to 5.1 GiB and keep
 the 4 GiB host cap. The repeatable fit/profile and score wrappers now default to
 the measured declarations. No score inference or batch geometry changes.
+
+### 2026-11-25 · Clean-z nullable key correction
+
+All 14 clean-z native scores finished. CPU read 25616 failed while converting a
+mixed NumPy object array of resolved exact keys and unresolved null drawing keys
+back to a Polars string column. Update the exact-key frontier by scattering into
+the typed nullable string series. Keep the same four rank buffers, candidate
+keys, scoring receipts and denominator. Retry the signed read with 2.5 GiB cap,
+two CPUs and the original CPU work estimate. No additional GPU scoring.
+
+CPU 25619 completed on the same native score receipts in 11 lease-s and .64 GiB
+peak anon. All 8 focused held fixtures passed under CPU job 25620. The 688-query
+panel conditions on upstream truth insertion and fixed guarded post-cap nomination.
+Both arms score all 631 present truths. These ranks measure scoring under that
+candidate opportunity and do not estimate open-world proposal reach.
+
+| Conditional panel | n | Frozen | Top-GNN | Paired change [95% interval] |
+|---|---:|---:|---:|---:|
+| All | 688 | .70789 | .70871 | +.00082 [−.01246,+.01360] |
+| z_np | 171 | .51651 | .53089 | +.01438 [−.01599,+.04291] |
+| z_other | 517 | .77119 | .76752 | −.00367 [−.01705,+.01003] |
+
+[Signed conditional clean-z report](../../data/tmp/iso_unfreeze_20261124/scores/clean_z/read.json)
