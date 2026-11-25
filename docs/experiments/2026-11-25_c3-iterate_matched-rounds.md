@@ -221,3 +221,12 @@ The release now rejects the older donor receipt at admission. Run the
 existing CPU model preflight against the revised tape before any oracle
 dispatch, reusing the registered 75 s and 2 GiB bound.
 [Guarded context](../../data/tmp/c3_iterate_20261125/dispatch/guarded-context/context.json).
+
+CPU 26397 admitted the exact final writer and independent verifier with
+the V3-closed context. Run the originally registered equal-256-attempt
+supplied-formula comparison from this receipt. Use a separate
+`dispatch/held-v3/` binding and leave the full blind portfolio unchanged.
+The corrected context requires a fresh round-one draw tape. The
+original 9-minute decode and 14-minute scoring caps and all candidate,
+attempt, and late-read rules still apply.
+[Admission](../../data/tmp/c3_iterate_20261125/dispatch/guarded-context-admission.json).
