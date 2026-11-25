@@ -137,6 +137,7 @@ class PeakBag(NamedTuple):
     ann_table: torch.Tensor | None = None  # (N_ann, N_ANN + 2) int16 shared lookup table (NOT B_q-indexed!)
     cand_ann_idx: torch.Tensor | None = None  # (B_q, K_cand, P) int64 index into ann_table (0 = empty/pad)
     hard_cols: torch.Tensor | None = None  # (B_q, K_cand) bool unit-shared top-8 hardest rivals for aux loss
+    max_atoms: int | None = None  # precomputed CPU scalar max(mol_atoms) to avoid GPU->CPU .item() sync
 
 
 class IsoFormerOut(NamedTuple):
@@ -972,7 +973,7 @@ class IsoFormer(nn.Module):
         return self.adduct_emb(add) + self.pol_emb(polarity.clamp(0, 1)) + self.ce_mlp(_ce_features(ce, pmz))
 
     def _unpack_molecules(
-        self, bb: BackboneOut
+        self, bb: BackboneOut, max_atoms_hint: int | None = None
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Adapt frozen token states `O(M)` and gather `[glob, atom_1..atom_A]` padded to bucketed `A_batch`."""
         tok_h = bb.tok_h
@@ -981,7 +982,7 @@ class IsoFormer(nn.Module):
         T, d_mol = tok_h.shape
         M = bb.mol_tok.shape[0]
         # Coarse A_batch bucketing (48 / 80 / 128+) avoids flex_attention Dynamo recompiles while never truncating 98-atom W1 mols!
-        max_tok = int(bb.mol_atoms.max().item()) + 1
+        max_tok = (max_atoms_hint if max_atoms_hint is not None else int(bb.mol_atoms.max().item())) + 1
         if max_tok <= 48:
             A_batch = 48
         elif max_tok <= 80:
@@ -1175,10 +1176,10 @@ class IsoFormer(nn.Module):
                 w1 = torch.ones((B_q,), dtype=torch.float32, device=dev)
                 gr = torch.zeros((B_q, K, P), dtype=torch.float32, device=dev) if return_grounding else None
                 return IsoFormerOut(z, z, z, z, w1, gr)
-            # Slice ONLY B_q-indexed tensors; keep shared lookup table `ann_table` and `None` fields intact!
+            # Slice ONLY B_q-indexed tensors; keep shared lookup table `ann_table`, scalar `max_atoms`, and `None` fields intact!
             sub_fields = []
             for fname, t in zip(PeakBag._fields, bag, strict=True):
-                if t is None or fname == "ann_table":
+                if t is None or fname in ("ann_table", "max_atoms"):
                     sub_fields.append(t)
                 else:
                     sub_fields.append(t.index_select(0, idx))
@@ -1208,7 +1209,7 @@ class IsoFormer(nn.Module):
         dev = bag.mz.device
 
         # 1. O(M) Graph Adapter + dynamic molecule token unpacking + O(F) fragment-atom binding & row context
-        tok_adapt, mol_tokens, mol_valid, mol_n_tok = self._unpack_molecules(bb)
+        tok_adapt, mol_tokens, mol_valid, mol_n_tok = self._unpack_molecules(bb, max_atoms_hint=bag.max_atoms)
 
         # 2. Candidate-independent multi-scan Q_bag (100% formula-free!)
         q_peak, _q_sum, cos, sin, scan_bias, rho_all, w_ll = self._encode_query_bag(bag)

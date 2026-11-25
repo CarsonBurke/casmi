@@ -14,19 +14,74 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import polars as pl
 import torch
 
+from casmi.batchbuf import views
 from casmi.data.held_panels import SERIES, exclusion
 from casmi.e2s.kpack import PackedSpectra, PackedStore, canonical
 from casmi.e2s.ktrain import CostTables, Groups, KShape, held_groups, keys_of
+from casmi.forward.kinetics import adduct_tables
 from casmi.inverse.annotate import A_ERR, A_MATCHED, N_ANN, annotate, ion_deltas
 from casmi.isoformer.backbone import BackboneOut
 from casmi.isoformer.model import PeakBag
 from casmi.omni import data as odata
 from casmi.omni.contracts import OmniShape, Units, units as decode_units
+
+
+class PrecomputedBagCPU(NamedTuple):
+    """Peak-bag indices + optional subformula annotations precomputed on CPU inside DataLoader workers.
+
+    Eliminates 100% of GPU->CPU syncs, main-thread Python loops, and Numba `annotate` stalls during GPU steps.
+    """
+
+    bag_up: torch.Tensor
+    bag_valid: torch.Tensor
+    bag_scan_idx: torch.Tensor
+    bag_local_pos: torch.Tensor
+    bag_rank_frac: torch.Tensor
+    bag_log_rank: torch.Tensor
+    scan_slot: torch.Tensor
+    scan_valid: torch.Tensor
+    all_slot: torch.Tensor
+    all_valid: torch.Tensor
+    n_scans_total: torch.Tensor
+    n_inst: int
+    max_atoms: int
+    ann_table: torch.Tensor | None = None
+    cand_ann_idx: torch.Tensor | None = None
+
+
+def adduct_carrier_array(backbone) -> np.ndarray:
+    """Return static `(n_adducts,)` float64 carrier mass array (NaN where adduct has no carrier)."""
+    tabs = adduct_tables(backbone.cfg.adducts)
+    c_arr = tabs["carrier"].astype(np.float64).copy()
+    c_arr[~tabs["has_carrier"]] = float("nan")
+    return c_arr
+
+
+def transfer_precomputed(pre: PrecomputedBagCPU, device: torch.device) -> PrecomputedBagCPU:
+    """Asynchronously move all tensor fields of `PrecomputedBagCPU` to `device` (`non_blocking=True`)."""
+    return PrecomputedBagCPU(
+        bag_up=pre.bag_up.to(device, non_blocking=True),
+        bag_valid=pre.bag_valid.to(device, non_blocking=True),
+        bag_scan_idx=pre.bag_scan_idx.to(device, non_blocking=True),
+        bag_local_pos=pre.bag_local_pos.to(device, non_blocking=True),
+        bag_rank_frac=pre.bag_rank_frac.to(device, non_blocking=True),
+        bag_log_rank=pre.bag_log_rank.to(device, non_blocking=True),
+        scan_slot=pre.scan_slot.to(device, non_blocking=True),
+        scan_valid=pre.scan_valid.to(device, non_blocking=True),
+        all_slot=pre.all_slot.to(device, non_blocking=True),
+        all_valid=pre.all_valid.to(device, non_blocking=True),
+        n_scans_total=pre.n_scans_total.to(device, non_blocking=True),
+        n_inst=pre.n_inst,
+        max_atoms=pre.max_atoms,
+        ann_table=pre.ann_table.to(device, non_blocking=True) if pre.ann_table is not None else None,
+        cand_ann_idx=pre.cand_ann_idx.to(device, non_blocking=True) if pre.cand_ann_idx is not None else None,
+    )
 
 ROOT = Path(__file__).resolve().parents[3]
 KMINE2 = ROOT / "data/e2s/kmine2"
@@ -324,63 +379,50 @@ def pack_unit_batches(
     return us, tuple(shapes), remap
 
 
-def build_peak_bag(
-    v: dict[str, torch.Tensor],
-    bb: BackboneOut,
+def precompute_peak_bag_cpu(
+    buf_cpu: torch.Tensor,
     shape: OmniShape,
     *,
     p_max: int = 256,
     s_max: int = 12,
-    ctx_k: int = 32,
-    hard_k: int = 8,
     peak_dropout: float = 0.0,
     compute_ann: bool = False,
-) -> tuple[PeakBag, Units]:
-    """Assemble the dense multi-scan `PeakBag` `(B_q, K, P)` from a collated `OmniShape` batch on device.
-
-    - Selects up to `s_max` diverse scans per query for `Q_bag` peaks (keeping ALL scans in `all_scan_*` for
-      exact kinetic `spec_ll` aggregation!).
-    - Stratifies up to `p_max` peaks across the `<= s_max` selected scans (sorted by `(mz, scan_idx)`).
-    - Computes the unit-shared hard rival context `ctx_mask` = top-`ctx_k` candidates per unit by unit-max
-      frozen `omni-kin2` per-scan `ll` (100% shared across all `m` members of unit `u`, zero label leakage!).
-    """
-    dev = v["n"].device
+    adduct_carrier: np.ndarray | None = None,
+    layout: dict | None = None,
+) -> PrecomputedBagCPU:
+    """Compute all peak-bag indices and optional Numba subformula annotations 100% on CPU inside DataLoader workers."""
+    lay = layout if layout is not None else shape.layout()[0]
+    v = views(buf_cpu, lay)
     u = decode_units(v, shape)
     U, K_mem, C = shape.units, shape.members, shape.cands
     B_q = U * K_mem
 
-    # 1. Per-query spectrum slots: `s_query[slot]` maps each valid spectrum slot `0..Su-1` to query `0..nq-1`.
-    Su = shape.uspectra
-    npk = v["s_peaks"].long()
-    u_valid = bb.u_valid  # (Su,)
-    s_query = v["s_query"].long()  # (Su,)
-    q_query = u.query.reshape(B_q)  # (B_q,)
-    q_active = u.member.reshape(B_q)  # (B_q,)
+    n_mols = int(v["n"][0].item())
+    n_inst = int(v["n"][1].item())
+    m_atoms = v["m_atoms"].numpy()[: max(n_mols, 1)]
+    max_atoms = int(m_atoms.max()) if len(m_atoms) else 1
 
-    # Move small index metadata to CPU once (only ~20-100 slots per batch!) to build exact stratified peak indices
-    # cleanly without nested GPU loops, then gather all bulk features in one vectorized GPU pass.
-    u_valid_cpu = u_valid.cpu().numpy()
-    s_query_cpu = s_query.cpu().numpy()
-    npk_cpu = npk.cpu().numpy()
+    npk_cpu = v["s_peaks"].numpy().astype(np.int64, copy=False)
+    u_valid_cpu = npk_cpu > 0
+    s_query_cpu = v["s_query"].numpy().astype(np.int64, copy=False)
     s_start_cpu = np.r_[0, np.cumsum(npk_cpu[:-1])]
-    p_w_cpu = v["p_w"].cpu().numpy()
-    p_mz_cpu = v["p_mz"].cpu().numpy()
-    s_ce_cpu = v["s_ce"].cpu().numpy()
-    s_add_cpu = v["s_adduct"].cpu().numpy()
-    s_pol_cpu = (v["s_charge"].cpu().numpy() > 0).astype(np.int64)
-    q_query_cpu = q_query.cpu().numpy()
-    q_active_cpu = q_active.cpu().numpy()
+    p_w_cpu = v["p_w"].numpy()
+    p_mz_cpu = v["p_mz"].numpy()
+    s_ce_cpu = v["s_ce"].numpy()
+    s_add_cpu = v["s_adduct"].numpy()
+    s_chg_cpu = v["s_charge"].numpy()
+    s_pol_cpu = (s_chg_cpu > 0).astype(np.int64)
+    q_query_cpu = u.query.reshape(B_q).numpy()
+    q_active_cpu = u.member.reshape(B_q).numpy()
 
-    # Map query_id -> list of valid spectrum slot indices
     q_to_slots: dict[int, list[int]] = {}
     for s_idx in np.flatnonzero(u_valid_cpu):
         qid = int(s_query_cpu[s_idx])
         q_to_slots.setdefault(qid, []).append(int(s_idx))
 
-    # Build per-B_q lists of ALL slots and diverse `<= s_max` bag slots + stratified peaks
     all_slots_per_q: list[list[int]] = []
     bag_slots_per_q: list[list[int]] = []
-    bag_peaks_per_q: list[list[tuple[int, int, int]]] = []  # (up_idx, local_scan_idx, local_peak_pos)
+    bag_peaks_per_q: list[list[tuple[int, int, int]]] = []
     rng = np.random.default_rng() if peak_dropout > 0.0 else None
 
     for b in range(B_q):
@@ -394,7 +436,6 @@ def build_peak_bag(
         if len(slots) <= s_max:
             sel_slots = slots
         else:
-            # Diverse selection across (polarity, adduct, mean_ce) so veto scans are always kept
             keys = []
             for s in slots:
                 ce_row = s_ce_cpu[s]
@@ -406,7 +447,6 @@ def build_peak_bag(
             sel_slots = [keys[i][-1] for i in idx]
         bag_slots_per_q.append(sel_slots)
 
-        # Stratified peak selection across sel_slots up to p_max
         S_b = len(sel_slots)
         if S_b == 0:
             bag_peaks_per_q.append([])
@@ -439,19 +479,15 @@ def build_peak_bag(
             keep_mask = rng.random(len(chosen)) >= peak_dropout
             if keep_mask.sum() >= 4:
                 chosen = [c for c, km in zip(chosen, keep_mask, strict=True) if km]
-        # Deterministic sort by (mz, local_scan_idx)
         chosen.sort(key=lambda t: (float(p_mz_cpu[t[0]]), t[1]))
         bag_peaks_per_q.append(chosen)
 
-    # Coarse-bucketed dimensions (`P_bag` in at most 2 buckets, `S_bag` fixed at `s_max`) prevent Dynamo recompiles
-    # inside compiled `flex_attention` while keeping small-spectrum batches fast.
     max_p_raw = max((len(x) for x in bag_peaks_per_q), default=1)
     p_cap = max(16, ((p_max + 15) // 16) * 16)
     P_bag = min(64, p_cap) if max_p_raw <= 64 else p_cap
     S_bag = max(2, s_max)
     S_all = max(1, max((len(x) for x in all_slots_per_q), default=1))
 
-    # Build CPU index tensors and copy once to GPU
     bag_up = np.zeros((B_q, P_bag), dtype=np.int64)
     bag_valid = np.zeros((B_q, P_bag), dtype=bool)
     bag_scan_idx = np.zeros((B_q, P_bag), dtype=np.int64)
@@ -474,7 +510,6 @@ def build_peak_bag(
         for j, s in enumerate(bs):
             scan_slot[b, j] = s
             scan_valid[b, j] = True
-        # Within-scan intensity ranks for chosen peaks
         ranks_by_slot: dict[int, np.ndarray] = {}
         for s in bs:
             st, ln = int(s_start_cpu[s]), int(npk_cpu[s])
@@ -494,34 +529,307 @@ def build_peak_bag(
             bag_rank_frac[b, j] = rk / float(ln)
             bag_log_rank[b, j] = np.log1p(rk)
 
+    ann_table_t: torch.Tensor | None = None
+    cand_ann_idx_t: torch.Tensor | None = None
+    if compute_ann and adduct_carrier is not None:
+        nu = v["m_formulas"].numpy().astype(np.int64, copy=False)
+        f_all = v["formulas"].numpy()
+        M_cap = shape.mols
+        E_el = f_all.shape[1]
+        mol_fvec_cpu = np.zeros((M_cap, E_el), dtype=np.int16)
+        ustart = np.cumsum(nu) - nu
+        for m in range(min(n_mols, M_cap)):
+            cnt = int(nu[m])
+            if cnt > 0:
+                st = int(ustart[m])
+                mol_fvec_cpu[m] = f_all[st : st + cnt].max(axis=0)
+
+        cand_mol_cpu = u.mol[:, None, :].expand(U, K_mem, C).reshape(B_q, C).numpy()
+        cand_valid_cpu = u.live.reshape(B_q, C).numpy()
+        s_pmz_cpu = v["s_pmz"].numpy()
+        n_add = len(adduct_carrier)
+
+        ann_chunks: list[np.ndarray] = [np.zeros((1, N_ANN + 2), dtype=np.int16)]
+        cur_row = 1
+        cache: dict[tuple[bytes, int, int], np.ndarray] = {}
+        cand_ann_idx = np.zeros((B_q, C, P_bag), dtype=np.int64)
+        out_prec = np.zeros((1, N_ANN), dtype=np.int16)
+
+        for b in range(B_q):
+            if not bag_valid[b].any() or not cand_valid_cpu[b].any():
+                continue
+            vp = np.flatnonzero(bag_valid[b])
+            ls_arr = bag_scan_idx[b, vp]
+            uniq_ls = np.unique(ls_arr)
+            vc = np.flatnonzero(cand_valid_cpu[b])
+            f_groups: dict[bytes, tuple[np.ndarray, list[int]]] = {}
+            for c_idx in vc:
+                m_idx = int(cand_mol_cpu[b, c_idx])
+                if m_idx < 0 or m_idx >= M_cap:
+                    continue
+                fv = mol_fvec_cpu[m_idx]
+                fb = fv.tobytes()
+                if fb not in f_groups:
+                    f_groups[fb] = (fv, [int(c_idx)])
+                else:
+                    f_groups[fb][1].append(int(c_idx))
+
+            for fb, (fv, c_list) in f_groups.items():
+                fv64 = fv.astype(np.int64)
+                c_arr = np.asarray(c_list, dtype=np.int64)
+                for ls in uniq_ls:
+                    ls_i = int(ls)
+                    slot = int(scan_slot[b, ls_i])
+                    pos_in_bag = vp[ls_arr == ls_i]
+                    ckey = (fb, b, ls_i)
+                    if ckey not in cache:
+                        mzs = p_mz_cpu[bag_up[b, pos_in_bag]].astype(np.float64)
+                        add_id = int(s_add_cpu[slot])
+                        car = float(adduct_carrier[add_id]) if 0 <= add_id < n_add else float("nan")
+                        chg = 1 if int(s_chg_cpu[slot]) >= 0 else -1
+                        deltas = ion_deltas(chg, car)
+                        out_pk = np.zeros((len(pos_in_bag), N_ANN), dtype=np.int16)
+                        annotate(fv64, mzs, deltas, out_pk)
+                        out_prec.fill(0)
+                        annotate(fv64, np.array([float(s_pmz_cpu[slot])], dtype=np.float64), deltas, out_prec)
+                        block = np.empty((len(pos_in_bag), N_ANN + 2), dtype=np.int16)
+                        block[:, :N_ANN] = out_pk
+                        block[:, N_ANN] = out_prec[0, A_MATCHED]
+                        block[:, N_ANN + 1] = out_prec[0, A_ERR]
+                        ann_chunks.append(block)
+                        row_ids = np.arange(cur_row, cur_row + len(pos_in_bag), dtype=np.int64)
+                        cur_row += len(pos_in_bag)
+                        cache[ckey] = row_ids
+                    cand_ann_idx[b, c_arr[:, None], pos_in_bag[None, :]] = cache[ckey][None, :]
+
+        ann_table_t = torch.from_numpy(np.concatenate(ann_chunks, axis=0))
+        cand_ann_idx_t = torch.from_numpy(cand_ann_idx)
+
+    return PrecomputedBagCPU(
+        bag_up=torch.from_numpy(bag_up),
+        bag_valid=torch.from_numpy(bag_valid),
+        bag_scan_idx=torch.from_numpy(bag_scan_idx),
+        bag_local_pos=torch.from_numpy(bag_local_pos),
+        bag_rank_frac=torch.from_numpy(bag_rank_frac),
+        bag_log_rank=torch.from_numpy(bag_log_rank),
+        scan_slot=torch.from_numpy(scan_slot),
+        scan_valid=torch.from_numpy(scan_valid),
+        all_slot=torch.from_numpy(all_slot),
+        all_valid=torch.from_numpy(all_valid),
+        n_scans_total=torch.from_numpy(n_scans_total),
+        n_inst=n_inst,
+        max_atoms=max_atoms,
+        ann_table=ann_table_t,
+        cand_ann_idx=cand_ann_idx_t,
+    )
+
+
+def build_peak_bag(
+    v: dict[str, torch.Tensor],
+    bb: BackboneOut,
+    shape: OmniShape,
+    *,
+    p_max: int = 256,
+    s_max: int = 12,
+    ctx_k: int = 32,
+    hard_k: int = 8,
+    peak_dropout: float = 0.0,
+    compute_ann: bool = False,
+    pre: PrecomputedBagCPU | None = None,
+) -> tuple[PeakBag, Units]:
+    """Assemble the dense multi-scan `PeakBag` `(B_q, K, P)` from a collated `OmniShape` batch on device.
+
+    When `pre` (`PrecomputedBagCPU`, already moved to `dev` via `transfer_precomputed`) is provided, executes 100%
+    asynchronously on GPU with ZERO GPU->CPU syncs, ZERO Python loops, and ZERO main-thread Numba calls!
+    """
+    dev = v["n"].device
+    u = decode_units(v, shape)
+    U, K_mem, C = shape.units, shape.members, shape.cands
+    B_q = U * K_mem
+    Su = shape.uspectra
+    npk = v["s_peaks"].long()
+
+    if pre is not None:
+        # Fast 100% async GPU path (zero GPU->CPU syncs!)
+        bag_up_t = pre.bag_up
+        bag_valid_t = pre.bag_valid
+        bag_scan_idx_t = pre.bag_scan_idx
+        bag_local_pos_t = pre.bag_local_pos
+        bag_rank_frac_t = pre.bag_rank_frac
+        bag_log_rank_t = pre.bag_log_rank
+        scan_slot_t = pre.scan_slot
+        scan_valid_t = pre.scan_valid
+        all_slot_t = pre.all_slot
+        all_valid_t = pre.all_valid
+        n_scans_t = pre.n_scans_total
+        n_inst = pre.n_inst
+        max_atoms_hint: int | None = pre.max_atoms
+        P_bag = bag_up_t.shape[1]
+        S_all = all_slot_t.shape[1]
+        ann_table_t = pre.ann_table
+        cand_ann_idx_t = pre.cand_ann_idx
+    else:
+        max_atoms_hint = None
+        # Fallback synchronous path (unit tests or direct callers without DataLoader precompute)
+        u_valid = bb.u_valid  # (Su,)
+        s_query = v["s_query"].long()  # (Su,)
+        q_query = u.query.reshape(B_q)  # (B_q,)
+        q_active = u.member.reshape(B_q)  # (B_q,)
+
+        u_valid_cpu = u_valid.cpu().numpy()
+        s_query_cpu = s_query.cpu().numpy()
+        npk_cpu = npk.cpu().numpy()
+        s_start_cpu = np.r_[0, np.cumsum(npk_cpu[:-1])]
+        p_w_cpu = v["p_w"].cpu().numpy()
+        p_mz_cpu = v["p_mz"].cpu().numpy()
+        s_ce_cpu = v["s_ce"].cpu().numpy()
+        s_add_cpu = v["s_adduct"].cpu().numpy()
+        s_pol_cpu = (v["s_charge"].cpu().numpy() > 0).astype(np.int64)
+        q_query_cpu = q_query.cpu().numpy()
+        q_active_cpu = q_active.cpu().numpy()
+
+        q_to_slots: dict[int, list[int]] = {}
+        for s_idx in np.flatnonzero(u_valid_cpu):
+            qid = int(s_query_cpu[s_idx])
+            q_to_slots.setdefault(qid, []).append(int(s_idx))
+
+        all_slots_per_q: list[list[int]] = []
+        bag_slots_per_q: list[list[int]] = []
+        bag_peaks_per_q: list[list[tuple[int, int, int]]] = []
+        rng = np.random.default_rng() if peak_dropout > 0.0 else None
+
+        for b in range(B_q):
+            if not q_active_cpu[b]:
+                all_slots_per_q.append([])
+                bag_slots_per_q.append([])
+                bag_peaks_per_q.append([])
+                continue
+            slots = q_to_slots.get(int(q_query_cpu[b]), [])
+            all_slots_per_q.append(slots)
+            if len(slots) <= s_max:
+                sel_slots = slots
+            else:
+                keys = []
+                for s in slots:
+                    ce_row = s_ce_cpu[s]
+                    fin = ce_row[np.isfinite(ce_row)]
+                    mce = float(fin.mean()) if len(fin) else -1.0
+                    keys.append((int(s_pol_cpu[s]), int(s_add_cpu[s]), mce, -int(npk_cpu[s]), s))
+                keys.sort()
+                idx = np.linspace(0, len(keys) - 1, s_max).round().astype(int)
+                sel_slots = [keys[i][-1] for i in idx]
+            bag_slots_per_q.append(sel_slots)
+
+            S_b = len(sel_slots)
+            if S_b == 0:
+                bag_peaks_per_q.append([])
+                continue
+            total_p = sum(int(npk_cpu[s]) for s in sel_slots)
+            chosen: list[tuple[int, int, int]] = []
+            if total_p <= p_max:
+                for ls, s in enumerate(sel_slots):
+                    st, ln = int(s_start_cpu[s]), int(npk_cpu[s])
+                    for pos in range(ln):
+                        chosen.append((st + pos, ls, pos))
+            else:
+                quota = max(1, p_max // S_b)
+                rem: list[tuple[float, int, int, int]] = []
+                for ls, s in enumerate(sel_slots):
+                    st, ln = int(s_start_cpu[s]), int(npk_cpu[s])
+                    ws = p_w_cpu[st : st + ln]
+                    order = np.argsort(-ws, kind="stable")
+                    take = min(quota, ln)
+                    for pos in order[:take]:
+                        chosen.append((st + int(pos), ls, int(pos)))
+                    for pos in order[take:]:
+                        rem.append((-float(ws[pos]), st + int(pos), ls, int(pos)))
+                need = p_max - len(chosen)
+                if need > 0 and rem:
+                    rem.sort()
+                    for _, up, ls, pos in rem[:need]:
+                        chosen.append((up, ls, pos))
+            if rng is not None and len(chosen) > 8:
+                keep_mask = rng.random(len(chosen)) >= peak_dropout
+                if keep_mask.sum() >= 4:
+                    chosen = [c for c, km in zip(chosen, keep_mask, strict=True) if km]
+            chosen.sort(key=lambda t: (float(p_mz_cpu[t[0]]), t[1]))
+            bag_peaks_per_q.append(chosen)
+
+        max_p_raw = max((len(x) for x in bag_peaks_per_q), default=1)
+        p_cap = max(16, ((p_max + 15) // 16) * 16)
+        P_bag = min(64, p_cap) if max_p_raw <= 64 else p_cap
+        S_bag = max(2, s_max)
+        S_all = max(1, max((len(x) for x in all_slots_per_q), default=1))
+
+        bag_up = np.zeros((B_q, P_bag), dtype=np.int64)
+        bag_valid = np.zeros((B_q, P_bag), dtype=bool)
+        bag_scan_idx = np.zeros((B_q, P_bag), dtype=np.int64)
+        bag_local_pos = np.zeros((B_q, P_bag), dtype=np.int64)
+        bag_rank_frac = np.zeros((B_q, P_bag), dtype=np.float32)
+        bag_log_rank = np.zeros((B_q, P_bag), dtype=np.float32)
+        scan_slot = np.zeros((B_q, S_bag), dtype=np.int64)
+        scan_valid = np.zeros((B_q, S_bag), dtype=bool)
+        all_slot = np.zeros((B_q, S_all), dtype=np.int64)
+        all_valid = np.zeros((B_q, S_all), dtype=bool)
+        n_scans_total = np.zeros(B_q, dtype=np.float32)
+
+        for b in range(B_q):
+            all_s = all_slots_per_q[b]
+            n_scans_total[b] = float(len(all_s))
+            for j, s in enumerate(all_s):
+                all_slot[b, j] = s
+                all_valid[b, j] = True
+            bs = bag_slots_per_q[b]
+            for j, s in enumerate(bs):
+                scan_slot[b, j] = s
+                scan_valid[b, j] = True
+            ranks_by_slot: dict[int, np.ndarray] = {}
+            for s in bs:
+                st, ln = int(s_start_cpu[s]), int(npk_cpu[s])
+                ws = p_w_cpu[st : st + ln]
+                order = np.argsort(-ws, kind="stable")
+                rk = np.empty(ln, dtype=np.int64)
+                rk[order] = np.arange(ln)
+                ranks_by_slot[s] = rk
+            for j, (up, ls, pos) in enumerate(bag_peaks_per_q[b]):
+                s = bs[ls]
+                ln = max(1, int(npk_cpu[s]))
+                rk = int(ranks_by_slot[s][pos])
+                bag_up[b, j] = up
+                bag_valid[b, j] = True
+                bag_scan_idx[b, j] = ls
+                bag_local_pos[b, j] = pos
+                bag_rank_frac[b, j] = rk / float(ln)
+                bag_log_rank[b, j] = np.log1p(rk)
+
+        n_inst = int(v["n"][1].item())
+        bag_up_t = torch.from_numpy(bag_up).to(dev)
+        bag_valid_t = torch.from_numpy(bag_valid).to(dev)
+        bag_scan_idx_t = torch.from_numpy(bag_scan_idx).to(dev)
+        bag_local_pos_t = torch.from_numpy(bag_local_pos).to(dev)
+        bag_rank_frac_t = torch.from_numpy(bag_rank_frac).to(dev)
+        bag_log_rank_t = torch.from_numpy(bag_log_rank).to(dev)
+        scan_slot_t = torch.from_numpy(scan_slot).to(dev)
+        scan_valid_t = torch.from_numpy(scan_valid).to(dev)
+        all_slot_t = torch.from_numpy(all_slot).to(dev)
+        all_valid_t = torch.from_numpy(all_valid).to(dev)
+        n_scans_t = torch.from_numpy(n_scans_total).to(dev)
+        ann_table_t = None
+        cand_ann_idx_t = None
+
     # Map (cell, spectrum_slot) -> instance index (and instance peak start) on GPU
-    n_inst = int(v["n"][1].item())
     i_cell = v["i_cell"][:n_inst].long()
     i_spec = v["i_spec"][:n_inst].long()
     cells = shape.cells
     live_inst = i_cell < cells
 
-    # Build lookup table: (cells, Su) is tiny? Wait: cells <= 768, Su <= 64 -> 49k ints (200 KB)! Super fast!
     cell_slot_inst = torch.full((cells, Su), -1, dtype=torch.int64, device=dev)
     inst_ids = torch.arange(n_inst, device=dev)
     cell_slot_inst[i_cell[live_inst], i_spec[live_inst]] = inst_ids[live_inst]
 
-    # Instance peak starts: cumulative sum of peaks per instance
     inst_npk = torch.where(torch.arange(shape.spectra, device=dev) < n_inst, npk[bb.inst_spec], 0)
     inst_pstart = torch.cumsum(inst_npk, 0) - inst_npk  # (S,)
 
-    # Transfer compact bag indices to GPU
-    bag_up_t = torch.from_numpy(bag_up).to(dev)
-    bag_valid_t = torch.from_numpy(bag_valid).to(dev)
-    bag_scan_idx_t = torch.from_numpy(bag_scan_idx).to(dev)
-    bag_local_pos_t = torch.from_numpy(bag_local_pos).to(dev)
-    scan_slot_t = torch.from_numpy(scan_slot).to(dev)
-    scan_valid_t = torch.from_numpy(scan_valid).to(dev)
-    all_slot_t = torch.from_numpy(all_slot).to(dev)
-    all_valid_t = torch.from_numpy(all_valid).to(dev)
-    n_scans_t = torch.from_numpy(n_scans_total).to(dev)
-
-    # Gather inst_peak (B_q, C, P_bag) and all_scan_ll (B_q, C, S_all)
     cell_grid = torch.arange(B_q * C, device=dev).view(B_q, C)
     bag_slot_per_peak = scan_slot_t.gather(1, bag_scan_idx_t)  # (B_q, P_bag)
     inst_for_peak = cell_slot_inst[
@@ -541,9 +849,6 @@ def build_peak_bag(
     cand_mol = u.mol[:, None, :].expand(U, K_mem, C).reshape(B_q, C)
     cand_valid = u.live.reshape(B_q, C)
 
-    # Compute unit-shared hard rival context `ctx_mask`: top-`ctx_k` candidates per unit by unit-max per-scan
-    # frozen `omni-kin2` ll (100% shared across all m members of unit u -> exact donor-centring cancellation,
-    # zero label leak, exact train/eval match!).
     ll_mean_q = all_scan_ll.sum(dim=-1) / n_scans_t.clamp(min=1.0)[:, None]  # (B_q, C)
     ll_unit = ll_mean_q.view(U, K_mem, C)
     mem_mask = u.member[:, :, None] & u.live  # (U, K_mem, C)
@@ -564,23 +869,18 @@ def build_peak_bag(
     hard_u = hard_u & cols_live
     hard_cols = hard_u[:, None, :].expand(U, K_mem, C).reshape(B_q, C)
 
-    # Optional Stage 2 per-candidate subformula + neutral-loss + precursor mass-error annotations
-    ann_table_t: torch.Tensor | None = None
-    cand_ann_idx_t: torch.Tensor | None = None
-    if compute_ann and bb.mol_formula_vec is not None and bb.adduct_carrier is not None:
-        mol_fvec_cpu = bb.mol_formula_vec.cpu().numpy()  # (M, 16) int16
-        carrier_cpu = bb.adduct_carrier.cpu().numpy()  # (n_adducts,) float64
-        cand_mol_cpu = cand_mol.cpu().numpy()  # (B_q, C)
-        cand_valid_cpu = cand_valid.cpu().numpy()  # (B_q, C)
+    if pre is None and compute_ann and bb.mol_formula_vec is not None and bb.adduct_carrier is not None:
+        mol_fvec_cpu = bb.mol_formula_vec.cpu().numpy()
+        carrier_cpu = bb.adduct_carrier.cpu().numpy()
+        cand_mol_cpu = cand_mol.cpu().numpy()
+        cand_valid_cpu = cand_valid.cpu().numpy()
         s_add_cpu = v["s_adduct"].cpu().numpy()
         s_chg_cpu = v["s_charge"].cpu().numpy()
         s_pmz_cpu = v["s_pmz"].cpu().numpy()
         n_add = len(carrier_cpu)
 
-        # Row 0 is all-zero padding; each unique (formula_bytes, slot) appends its peaks' annotations
         ann_chunks: list[np.ndarray] = [np.zeros((1, N_ANN + 2), dtype=np.int16)]
         cur_row = 1
-        # Cache (formula_bytes, b, ls) -> start_row for peaks of query b in local scan ls
         cache: dict[tuple[bytes, int, int], np.ndarray] = {}
         cand_ann_idx = np.zeros((B_q, C, P_bag), dtype=np.int64)
         out_prec = np.zeros((1, N_ANN), dtype=np.int16)
@@ -588,11 +888,9 @@ def build_peak_bag(
         for b in range(B_q):
             if not bag_valid[b].any() or not cand_valid_cpu[b].any():
                 continue
-            # Group valid bag peak positions of query b by local scan index `ls`
             vp = np.flatnonzero(bag_valid[b])
             ls_arr = bag_scan_idx[b, vp]
             uniq_ls = np.unique(ls_arr)
-            # Group valid candidate columns of query b by their neutral formula bytes (1 group on kmine2/np500!)
             vc = np.flatnonzero(cand_valid_cpu[b])
             f_groups: dict[bytes, tuple[np.ndarray, list[int]]] = {}
             for c_idx in vc:
@@ -632,13 +930,11 @@ def build_peak_bag(
                         row_ids = np.arange(cur_row, cur_row + len(pos_in_bag), dtype=np.int64)
                         cur_row += len(pos_in_bag)
                         cache[ckey] = row_ids
-                    row_ids = cache[ckey]
-                    cand_ann_idx[b, c_arr[:, None], pos_in_bag[None, :]] = row_ids[None, :]
+                    cand_ann_idx[b, c_arr[:, None], pos_in_bag[None, :]] = cache[ckey][None, :]
 
         ann_table_t = torch.from_numpy(np.concatenate(ann_chunks, axis=0)).to(dev)
         cand_ann_idx_t = torch.from_numpy(cand_ann_idx).to(dev)
 
-    # Gather peak & scan physics tensors
     raw_pk = v["s_raw_peaks"].float() if "s_raw_peaks" in v else npk.float()
     s_pol = (v["s_charge"] > 0).long()
     peak_slot_t = bag_slot_per_peak
@@ -647,8 +943,8 @@ def build_peak_bag(
         mz=v["p_mz"][bag_up_t] * bag_valid_t.double(),
         pmz=v["s_pmz"][peak_slot_t].float(),
         w=v["p_w"][bag_up_t].float() * bag_valid_t.float(),
-        rank_frac=torch.from_numpy(bag_rank_frac).to(dev),
-        log_rank=torch.from_numpy(bag_log_rank).to(dev),
+        rank_frac=bag_rank_frac_t,
+        log_rank=bag_log_rank_t,
         raw_peaks=raw_pk[peak_slot_t],
         valid=bag_valid_t,
         scan_idx=bag_scan_idx_t,
@@ -680,5 +976,6 @@ def build_peak_bag(
         ann_table=ann_table_t,
         cand_ann_idx=cand_ann_idx_t,
         hard_cols=hard_cols,
+        max_atoms=max_atoms_hint,
     )
     return bag, u

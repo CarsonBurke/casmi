@@ -27,7 +27,18 @@ from casmi.cuda_graph import use_expandable_segments
 from casmi.device import require_fp32_matmul
 from casmi.forward.train import hidden_matrices
 from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
-from casmi.isoformer.data import KMINE2, KSEL, ROOT, build_peak_bag, load_kmine2_splits, pack_unit_batches
+from casmi.isoformer.data import (
+    KMINE2,
+    KSEL,
+    ROOT,
+    PrecomputedBagCPU,
+    adduct_carrier_array,
+    build_peak_bag,
+    load_kmine2_splits,
+    pack_unit_batches,
+    precompute_peak_bag_cpu,
+    transfer_precomputed,
+)
 from casmi.isoformer.loss import isoformer_loss
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig
 from casmi.omni import data as odata
@@ -191,7 +202,8 @@ def _load_or_pack_plan(splits, cfg: TrainConfig):
 
 
 class UnitBatchDataset(Dataset):
-    """Collates one packed `UnitStream` batch into its tight bucketed `OmniShape` via `OmniCollator` (solos=False)."""
+    """Collates one packed `UnitStream` batch into its tight bucketed `OmniShape` AND precomputes PeakBag + Numba
+    subformula annotations inside background DataLoader workers (zero main-thread CPU/sync stalls)."""
 
     def __init__(
         self,
@@ -205,7 +217,15 @@ class UnitBatchDataset(Dataset):
         raw_peaks: np.ndarray,
         seed: int = 0,
         batch_order: np.ndarray | None = None,
+        *,
+        p_max: int = 256,
+        s_max: int = 12,
+        peak_dropout: float = 0.0,
+        compute_ann: bool = False,
+        adduct_carrier: np.ndarray | None = None,
     ):
+        self.shapes = shapes
+        self.layouts = [sh.layout()[0] for sh in shapes]
         self.collators = [
             odata.OmniCollator(store, spectra, sh, g, lists, raw_peaks=raw_peaks, dropout=0.0, seed=seed)
             for sh in shapes
@@ -214,22 +234,78 @@ class UnitBatchDataset(Dataset):
         self.us = us
         self.order = np.arange(len(us.ends), dtype=np.int64) if batch_order is None else batch_order
         self.n = len(self.order)
+        self.p_max = p_max
+        self.s_max = s_max
+        self.peak_dropout = peak_dropout
+        self.compute_ann = compute_ann
+        self.adduct_carrier = adduct_carrier
 
     def __len__(self) -> int:
         return self.n
 
-    def __getitem__(self, idx: int) -> tuple[int, torch.Tensor]:
+    def __getitem__(self, idx: int) -> tuple[int, torch.Tensor, PrecomputedBagCPU]:
         b_idx = int(self.order[idx])
         b = int(self.bucket[b_idx])
-        res = self.collators[b](EMPTY_NLL, self.us.batch(b_idx), step=idx)
+        buf = self.collators[b](EMPTY_NLL, self.us.batch(b_idx), step=idx)["buf"]
+        pre = precompute_peak_bag_cpu(
+            buf,
+            self.shapes[b],
+            p_max=self.p_max,
+            s_max=self.s_max,
+            peak_dropout=self.peak_dropout,
+            compute_ann=self.compute_ann,
+            adduct_carrier=self.adduct_carrier,
+            layout=self.layouts[b],
+        )
         if (idx & 63) == 63:
             release_random()
-        return b, res["buf"]
+        return b, buf, pre
 
 
-def _buf_to_views(buf: torch.Tensor, shape: OmniShape, device: torch.device) -> dict[str, torch.Tensor]:
-    layout, _ = shape.layout()
-    dev_buf = buf.to(device, non_blocking=True)
+class _BatchPrefetcher:
+    """Overlaps pinned-host -> GPU async H2D transfers on a dedicated CUDA stream with the current step's compute."""
+
+    def __init__(self, loader, device: torch.device):
+        self.loader = loader
+        self.device = device
+        self.stream = torch.cuda.Stream(device=device) if device.type == "cuda" else None
+
+    def _to_device(self, item: tuple[int, torch.Tensor, PrecomputedBagCPU]):
+        b_id, buf, pre = item
+        return int(b_id), buf.to(self.device, non_blocking=True), transfer_precomputed(pre, self.device)
+
+    def __iter__(self):
+        it = iter(self.loader)
+        if self.stream is None:
+            for item in it:
+                yield self._to_device(item)
+            return
+        try:
+            first = next(it)
+        except StopIteration:
+            return
+        with torch.cuda.stream(self.stream):
+            nxt = self._to_device(first)
+        def _record(item):
+            cs = torch.cuda.current_stream(self.device)
+            item[1].record_stream(cs)
+            for t in item[2]:
+                if isinstance(t, torch.Tensor):
+                    t.record_stream(cs)
+
+        for item in it:
+            torch.cuda.current_stream(self.device).wait_stream(self.stream)
+            cur = nxt
+            _record(cur)
+            with torch.cuda.stream(self.stream):
+                nxt = self._to_device(item)
+            yield cur
+        torch.cuda.current_stream(self.device).wait_stream(self.stream)
+        _record(nxt)
+        yield nxt
+
+
+def _dev_buf_to_views(dev_buf: torch.Tensor, layout: dict) -> dict[str, torch.Tensor]:
     return views(dev_buf, layout)
 
 
@@ -244,11 +320,12 @@ def evaluate_val(
     gauge_weight: float,
 ) -> dict[str, float]:
     model.eval()
+    val_layouts = [sh.layout()[0] for sh in val_shapes]
     totals = {"ce": 0.0, "qce": 0.0, "raw_ce": 0.0, "gauge": 0.0, "gauge_spread": 0.0, "top1": 0.0, "raw_top1": 0.0, "units": 0.0}
     base_top1 = 0.0
-    for b_id, buf in val_loader:
-        val_shape = val_shapes[int(b_id)]
-        v = _buf_to_views(buf, val_shape, device)
+    for b_id, dev_buf, pre in _BatchPrefetcher(val_loader, device):
+        val_shape = val_shapes[b_id]
+        v = _dev_buf_to_views(dev_buf, val_layouts[b_id])
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
             bb = extract_backbone(backbone, v, val_shape, cfg.hits)
             bag, u = build_peak_bag(
@@ -261,6 +338,7 @@ def evaluate_val(
                 hard_k=cfg.hard_k,
                 peak_dropout=0.0,
                 compute_ann=cfg.use_subformula_ann,
+                pre=pre,
             )
             out = model(bb, bag)
         U, K, C = val_shape.units, val_shape.members, val_shape.cands
@@ -379,22 +457,41 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
     opts = make_optimizers(model, hidden_matrices(model), cfg, lr_scale=lr_scale)
 
     workers = min(cfg.workers, max(1, grant() - 1))
-    ds = UnitBatchDataset(splits.store, splits.spectra, shapes, bucket, splits.g_train, splits.lists_train, us, splits.raw_peaks, cfg.seed)
+    carrier = adduct_carrier_array(backbone) if cfg.use_subformula_ann else None
+    ds = UnitBatchDataset(
+        splits.store,
+        splits.spectra,
+        shapes,
+        bucket,
+        splits.g_train,
+        splits.lists_train,
+        us,
+        splits.raw_peaks,
+        cfg.seed,
+        p_max=cfg.p_max,
+        s_max=cfg.s_max,
+        peak_dropout=cfg.peak_dropout,
+        compute_ann=cfg.use_subformula_ann,
+        adduct_carrier=carrier,
+    )
     loader = DataLoader(ds, batch_size=None, num_workers=workers, prefetch_factor=4 if workers else None, pin_memory=(device.type == "cuda"))
+    layouts = [sh.layout()[0] for sh in shapes]
 
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
 
     step_ms: list[float] = []
+    wall_ms: list[float] = []
     bb_ms: list[float] = []
     fwd_ms: list[float] = []
     bwd_ms: list[float] = []
-    for idx, (b_id, buf) in enumerate(loader):
+    t_prev_end = time.perf_counter()
+    for idx, (b_id, dev_buf, pre) in enumerate(_BatchPrefetcher(loader, device)):
         if idx >= steps:
             break
-        shape = shapes[int(b_id)]
+        shape = shapes[b_id]
         t_start = time.perf_counter()
-        v = _buf_to_views(buf, shape, device)
+        v = _dev_buf_to_views(dev_buf, layouts[b_id])
         if device.type == "cuda":
             torch.cuda.synchronize()
         t_bb0 = time.perf_counter()
@@ -410,6 +507,7 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
                 hard_k=cfg.hard_k,
                 peak_dropout=cfg.peak_dropout,
                 compute_ann=cfg.use_subformula_ann,
+                pre=pre,
             )
         if device.type == "cuda":
             torch.cuda.synchronize()
@@ -441,9 +539,11 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
         t_end = time.perf_counter()
         if idx >= 5:  # exclude compile warmup steps
             step_ms.append((t_end - t_start) * 1000.0)
+            wall_ms.append((t_end - t_prev_end) * 1000.0)
             bb_ms.append((t_fwd0 - t_bb0) * 1000.0)
             fwd_ms.append((t_bwd0 - t_fwd0) * 1000.0)
             bwd_ms.append((t_end - t_bwd0) * 1000.0)
+        t_prev_end = t_end
         if idx in (0, 4, 9, steps - 1):
             vram = torch.cuda.max_memory_allocated(device) / (1024**3) if device.type == "cuda" else 0.0
             print(
@@ -456,12 +556,14 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
     peak_vram = torch.cuda.max_memory_allocated(device) / (1024**3) if device.type == "cuda" else 0.0
     peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024**2)
     med_ms = float(np.median(step_ms)) if step_ms else 0.0
-    est_epoch_min = (med_ms * len(us.ends) / 1000.0) / 60.0
+    med_wall_ms = float(np.median(wall_ms)) if wall_ms else 0.0
+    est_epoch_min = (med_wall_ms * len(us.ends) / 1000.0) / 60.0
     summary = {
         "comparative": cfg.comparative,
         "params": n_params,
         "micro_batches_per_epoch": len(us.ends),
         "median_step_ms": round(med_ms, 2),
+        "median_wall_ms": round(med_wall_ms, 2),
         "median_bb_ms": round(float(np.median(bb_ms)), 2) if bb_ms else 0.0,
         "median_fwd_ms": round(float(np.median(fwd_ms)), 2) if fwd_ms else 0.0,
         "median_bwd_ms": round(float(np.median(bwd_ms)), 2) if bwd_ms else 0.0,
@@ -530,8 +632,22 @@ def run_train(cfg: TrainConfig) -> None:
     )
 
     workers = min(cfg.workers, max(1, grant() - 1))
+    carrier = adduct_carrier_array(backbone) if cfg.use_subformula_ann else None
     val_ds = UnitBatchDataset(
-        splits.store, splits.spectra, val_shapes, val_bucket, splits.g_val, splits.lists_val, val_us, splits.raw_peaks, cfg.seed + 1000
+        splits.store,
+        splits.spectra,
+        val_shapes,
+        val_bucket,
+        splits.g_val,
+        splits.lists_val,
+        val_us,
+        splits.raw_peaks,
+        cfg.seed + 1000,
+        p_max=cfg.p_max,
+        s_max=cfg.s_max,
+        peak_dropout=0.0,
+        compute_ann=cfg.use_subformula_ann,
+        adduct_carrier=carrier,
     )
     val_loader = DataLoader(val_ds, batch_size=None, num_workers=min(2, workers), pin_memory=(device.type == "cuda"))
 
@@ -617,15 +733,29 @@ def run_train(cfg: TrainConfig) -> None:
             continue
         sub_order = order[skip:]
         ds = UnitBatchDataset(
-            splits.store, splits.spectra, shapes, bucket, splits.g_train, splits.lists_train, us, splits.raw_peaks,
-            cfg.seed + ep, batch_order=sub_order,
+            splits.store,
+            splits.spectra,
+            shapes,
+            bucket,
+            splits.g_train,
+            splits.lists_train,
+            us,
+            splits.raw_peaks,
+            cfg.seed + ep,
+            batch_order=sub_order,
+            p_max=cfg.p_max,
+            s_max=cfg.s_max,
+            peak_dropout=cfg.peak_dropout,
+            compute_ann=cfg.use_subformula_ann,
+            adduct_carrier=carrier,
         )
         loader = DataLoader(ds, batch_size=None, num_workers=workers, prefetch_factor=4 if workers else None, pin_memory=(device.type == "cuda"))
+        ep_layouts = [sh.layout()[0] for sh in shapes]
 
-        for local_i, (b_id, buf) in enumerate(loader):
+        for local_i, (b_id, dev_buf, pre) in enumerate(_BatchPrefetcher(loader, device)):
             cur_batch_idx = skip + local_i + 1
-            shape = shapes[int(b_id)]
-            v = _buf_to_views(buf, shape, device)
+            shape = shapes[b_id]
+            v = _dev_buf_to_views(dev_buf, ep_layouts[b_id])
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
                 bb = extract_backbone(backbone, v, shape, cfg.hits)
                 if cfg.assert_no_edge_overflow and bb.edge_overflow is not None and int(bb.edge_overflow.item()) > 0:
@@ -640,6 +770,7 @@ def run_train(cfg: TrainConfig) -> None:
                     hard_k=cfg.hard_k,
                     peak_dropout=cfg.peak_dropout,
                     compute_ann=cfg.use_subformula_ann,
+                    pre=pre,
                 )
                 out = model(bb, bag)
 

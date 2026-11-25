@@ -29,7 +29,15 @@ from casmi.device import require_fp32_matmul
 from casmi.e2s.kpack import canonical
 from casmi.e2s.ktrain import CostTables
 from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
-from casmi.isoformer.data import KMINE2, ROOT, build_peak_bag
+from casmi.isoformer.data import (
+    KMINE2,
+    ROOT,
+    PrecomputedBagCPU,
+    adduct_carrier_array,
+    build_peak_bag,
+    precompute_peak_bag_cpu,
+    transfer_precomputed,
+)
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig
 from casmi.metric import grouped_rr
 from casmi.omni import data as odata
@@ -413,16 +421,30 @@ def score_table(
     amp_dt = device_amp_dtype(device) if device.type == "cuda" else torch.float32
     n_batches = len(rs.ends)
 
-    # Prefetch CPU collation 4 batches ahead on 2 threads to overlap CPU packing with GPU scoring
-    def _collate(bi: int) -> tuple[int, torch.Tensor]:
+    # Prefetch CPU collation + PeakBag/Numba annotation 4 batches ahead on 2 threads to overlap CPU work with GPU scoring
+    carrier = adduct_carrier_array(backbone) if mcfg.use_subformula_ann else None
+
+    def _collate(bi: int) -> tuple[int, torch.Tensor, PrecomputedBagCPU]:
         bk = int(bucket[bi])
-        return bk, colls[bk](rs, bi)["buf"]
+        buf_cpu = colls[bk](rs, bi)["buf"]
+        pre = precompute_peak_bag_cpu(
+            buf_cpu,
+            shapes[bk],
+            p_max=mcfg.p_max,
+            s_max=mcfg.s_max,
+            peak_dropout=0.0,
+            compute_ann=mcfg.use_subformula_ann,
+            adduct_carrier=carrier,
+            layout=layouts[bk],
+        )
+        return bk, buf_cpu, pre
 
     with ThreadPoolExecutor(max_workers=2) as pool_ex:
         futs = [pool_ex.submit(_collate, bi) for bi in range(min(4, n_batches))]
         for b in range(n_batches):
-            bk, buf_cpu = futs.pop(0).result()
+            bk, buf_cpu, pre_cpu = futs.pop(0).result()
             buf = buf_cpu.to(device, non_blocking=True)
+            pre = transfer_precomputed(pre_cpu, device)
             if b + 4 < n_batches:
                 futs.append(pool_ex.submit(_collate, b + 4))
             sh = shapes[bk]
@@ -438,6 +460,7 @@ def score_table(
                     ctx_k=mcfg.ctx_k,
                     peak_dropout=0.0,
                     compute_ann=mcfg.use_subformula_ann,
+                    pre=pre,
                 )
                 res = model(bb, bag)
             cids, gpos = rs.cells_of(b)
