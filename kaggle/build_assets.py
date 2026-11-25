@@ -87,6 +87,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import importlib.util
 import io
 import json
@@ -98,6 +99,7 @@ import tarfile
 import tempfile
 import tomllib
 import uuid
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import unquote
@@ -1038,34 +1040,67 @@ def fetch_wheel(wheel: dict, cache: Path) -> Path:
     return target
 
 
-def stage_runtime(slug: str, data_root: Path | None = None) -> None:
+def gzip_tar(source: Path, destination: Path, receipt: dict) -> dict:
+    """Encode an existing plain tar once while checking the source digest and counting both byte lengths."""
+    raw, stored = hashlib.sha256(), hashlib.sha256()
+    compressor = zlib.compressobj(level=1, wbits=31)
+    n = 0
+    with source.open("rb") as inp, destination.open("wb") as out:
+        while chunk := inp.read(1 << 24):
+            n += len(chunk)
+            raw.update(chunk)
+            packed = compressor.compress(chunk)
+            stored.update(packed)
+            out.write(packed)
+        tail = compressor.flush()
+        stored.update(tail)
+        out.write(tail)
+    if raw.hexdigest() != receipt["sha256"] or n != receipt.get("bytes", n):
+        raise ValueError(f"{source}: SHA256 mismatch against the original tar receipt")
+    return {"codec": "gzip", "sha256": stored.hexdigest(), "bytes": destination.stat().st_size,
+            "expanded_bytes": n}
+
+
+def stage_runtime(slug: str, data_root: Path | None = None, site_from: Path | None = None) -> None:
     """Stage the torch runtime dataset `slug`: torch's closure as uv.lock pins it for the image (its CUDA 13
     libraries, triton, and the pure-Python rest), so a release serves under the torch dev measured rather than the
     image's own (2.10, whose Inductor fails omni's compiled edge count: ABLATIONS "e2e 22746").
 
     The wheels are installed here, once, into one site directory with its bytecode compiled for the image's Python,
-    and shipped as a plain tar (`RUNTIME_SITE`) that the kernel unpacks and puts first on the path: pip-installing
-    the wheels on Kaggle took 223 s of v7's run, unpacking the tar about 7 s locally against pip's 68.
+    and shipped as a gzip-compressed tar (`RUNTIME_SITE`) that the kernel puts first on the path. With
+    `site_from`, encode an existing verified plain site tar without reinstalling its wheels.
     `RUNTIME` names each package with its version. The wheels are kept under data/cache/kaggle-wheels."""
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("runtime slug must be a single dataset name other than assets")
     data = ROOT / "data" if data_root is None else data_root
     out = data / "kaggle" / slug
-    closure = runtime_closure()
-    wheels = [fetch_wheel(runtime_wheel(closure[name]), data / "cache/kaggle-wheels") for name in sorted(closure)]
+    if site_from is not None and out.resolve() == site_from.resolve():
+        raise ValueError("stage the compressed runtime under a new slug")
 
     def build(staging: Path) -> None:
-        with tempfile.TemporaryDirectory(dir=staging.parent, prefix=f".{slug}-site-") as tmp:
-            site = Path(tmp) / "site"
-            subprocess.run(["uv", "pip", "install", "--quiet", "--no-index", "--no-deps", "--compile-bytecode",
-                            "--python", RUNTIME_MARKERS["python_full_version"], "--target", str(site),
-                            *map(str, wheels)], check=True)
-            # Modes kept (triton's ptxas is executable) and mtimes (each .pyc is checked against its source's).
-            subprocess.run(["tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner", "-C", str(site),
-                            "-cf", str(staging / RUNTIME_SITE), "."], check=True)
-        _write_json(staging / RUNTIME, {"root": RUNTIME_ROOT, "markers": RUNTIME_MARKERS,
-                                        "packages": {n: closure[n]["version"] for n in sorted(closure)},
-                                        "site": RUNTIME_SITE})
+        if site_from is None:
+            closure = runtime_closure()
+            wheels = [fetch_wheel(runtime_wheel(closure[name]), data / "cache/kaggle-wheels") for name in sorted(closure)]
+            with tempfile.TemporaryDirectory(dir=staging.parent, prefix=f".{slug}-site-") as tmp:
+                site = Path(tmp) / "site"
+                subprocess.run(["uv", "pip", "install", "--quiet", "--no-index", "--no-deps", "--compile-bytecode",
+                                "--python", RUNTIME_MARKERS["python_full_version"], "--target", str(site),
+                                *map(str, wheels)], check=True)
+                # Keep modes (ptxas stays executable) and mtimes (each .pyc is checked against its source's).
+                subprocess.run(["tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner", "-C", str(site),
+                                "-I", "gzip -1", "-cf", str(staging / RUNTIME_SITE), "."], check=True)
+            header = {"root": RUNTIME_ROOT, "markers": RUNTIME_MARKERS,
+                      "packages": {n: closure[n]["version"] for n in sorted(closure)}, "site": RUNTIME_SITE}
+        else:
+            files = json.loads((site_from / RELEASE).read_text())["files"]
+            marker = site_from / RUNTIME
+            if file_digest(marker) != files.get(RUNTIME):
+                raise ValueError(f"{marker}: runtime marker does not match its release")
+            header = json.loads(marker.read_text())
+            if header.get("site") != RUNTIME_SITE or header.get("site_codec", "tar") != "tar":
+                raise ValueError(f"{site_from}: expected a staged plain site tar")
+            gzip_tar(site_from / RUNTIME_SITE, staging / RUNTIME_SITE, files[RUNTIME_SITE])
+        _write_json(staging / RUNTIME, {**header, "site_codec": "gzip"})
         _write_json(staging / "dataset-metadata.json",
                     {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
 
@@ -1108,11 +1143,11 @@ COMPILE_CACHE = "casmi-compile-cache.json"  # the kernel's harvest manifest (`ca
 def stage_compile_cache(slug: str, harvest: Path, data_root: Path | None = None) -> None:
     """Stage a commit run's harvested compile caches (its output's `compile-cache/`: `casmi_w1_writer
     .harvest_compile_caches`) as dataset `slug`, which a later run restores before its stages under the same runtime.
-    Refused unless every tar the manifest names is there with its digest, and nothing else is."""
+    Compress the native tar streams for transfer. The manifest keeps the actual tar sizes for restore admission."""
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("compile cache slug must be a single dataset name other than assets")
     manifest = json.loads((harvest / COMPILE_CACHE).read_text())
-    archives = {entry["archive"]: entry["sha256"] for entry in manifest["roots"].values()}
+    archives = {entry["archive"]: entry for entry in manifest["roots"].values()}
     if not archives:
         raise ValueError(f"{harvest} harvested no compile cache")
     if expanded := [n for n in archives if Path(n).suffix in {".tar", ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z"}]:
@@ -1120,13 +1155,13 @@ def stage_compile_cache(slug: str, harvest: Path, data_root: Path | None = None)
     present = {p.name for p in harvest.iterdir()} - {COMPILE_CACHE}
     if present != set(archives):
         raise ValueError(f"{harvest}: missing {sorted(set(archives) - present)}, unexpected {sorted(present - set(archives))}")
-    for name, digest in archives.items():
-        if file_digest(harvest / name)["sha256"] != digest:
-            raise ValueError(f"{harvest / name}: SHA256 mismatch against the harvest's manifest")
+    if any(Path(n).name != n or entry.get("codec", "tar") != "tar" for n, entry in archives.items()):
+        raise ValueError(f"{harvest}: expected plain tar files from a native harvest")
 
     def build(staging: Path) -> None:
-        for name in (*archives, COMPILE_CACHE):
-            subprocess.run(["cp", "--reflink=auto", str(harvest / name), str(staging / name)], check=True)
+        transfer = {n: gzip_tar(harvest / n, staging / n, entry) for n, entry in archives.items()}
+        roots = {name: {**entry, **transfer[entry["archive"]]} for name, entry in manifest["roots"].items()}
+        _write_json(staging / COMPILE_CACHE, {**manifest, "roots": roots})
         _write_json(staging / "dataset-metadata.json",
                     {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
 
@@ -1188,7 +1223,8 @@ def main() -> None:
     ap.add_argument("--full-stack", action="store_true", help="token probe: the release's whole stack ranks, not the inverse")
     ap.add_argument("--fallback-marker", metavar="SLUG",
                     help="stage the probe-only dataset that marks a hidden-rerun fallback in the score")
-    ap.add_argument("--runtime", metavar="SLUG", help="stage the torch runtime dataset: torch's locked closure as wheels")
+    ap.add_argument("--runtime", metavar="SLUG", help="stage the torch runtime dataset as one compressed site tar")
+    ap.add_argument("--runtime-site-from", type=Path, help="repack a staged plain site tar without installing wheels")
     ap.add_argument("--isomers", metavar="SLUG", help="stage the guided seeds' fingerprint catalogue (data/e2s/isomers)")
     ap.add_argument("--compile-cache", metavar="SLUG", help="stage a commit run's harvested compile caches (with --harvest)")
     ap.add_argument("--harvest", type=Path, help="compile cache: the run output's compile-cache directory")
@@ -1221,6 +1257,8 @@ def main() -> None:
         ap.error("--probe-release and --probe go together")
     if args.commit_queries is not None and not args.writer:
         ap.error("--commit-queries requires --writer")
+    if args.runtime_site_from is not None and args.runtime is None:
+        ap.error("--runtime-site-from requires --runtime")
     if args.probe_release and (args.writer or args.overlay):
         ap.error("a probe dataset is staged on its own")
     if args.data_root is not None and not (args.overlay or args.writer or args.probe_release or args.qualification
@@ -1248,7 +1286,7 @@ def main() -> None:
     if args.runtime:
         if args.writer or args.overlay or args.probe_release or args.qualification:
             ap.error("a runtime dataset is staged on its own")
-        stage_runtime(args.runtime, data_root=args.data_root)
+        stage_runtime(args.runtime, data_root=args.data_root, site_from=args.runtime_site_from)
         return
     if args.qualification:
         if args.spec is None or args.runner is None or args.bench is None:

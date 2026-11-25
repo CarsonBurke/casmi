@@ -1,5 +1,6 @@
 """The writer kernel's seam in a frozen release (`kaggle/writer/w1.py`), with stub packages for both source trees."""
 
+import gzip
 import hashlib
 import importlib.util
 import io
@@ -784,21 +785,36 @@ def site_tar(path: Path, files: dict[str, tuple[bytes, int]]) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_a_site_tar_is_unpacked_with_its_modes_and_hashed_in_the_same_read(bootstrap, tmp_path):
+@pytest.mark.parametrize("codec", ["tar", "gzip"])
+def test_a_site_tar_is_unpacked_with_its_modes_and_hashed_in_the_same_read(bootstrap, tmp_path, codec):
     archive = tmp_path / "torch-site.bin"
     digest = site_tar(archive, {"torch/__init__.py": (b"__version__ = '2.14.1'\n", 0o644),
                                 "triton/backends/nvidia/bin/ptxas": (b"#!/bin/sh\n", 0o755)})
+    if codec == "gzip":
+        archive.write_bytes(gzip.compress(archive.read_bytes()))
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     out = tmp_path / "site"
-    bootstrap.unpack(archive, digest, out)
+    bootstrap.unpack(archive, digest, out, codec)
     assert (out / "torch/__init__.py").read_bytes() == b"__version__ = '2.14.1'\n"
     assert os.access(out / "triton/backends/nvidia/bin/ptxas", os.X_OK)
 
 
-def test_a_site_tar_whose_digest_differs_leaves_nothing_unpacked(bootstrap, tmp_path):
+@pytest.mark.parametrize("codec", ["tar", "gzip"])
+def test_a_site_tar_whose_digest_differs_leaves_nothing_unpacked(bootstrap, tmp_path, codec):
     archive = tmp_path / "torch-site.bin"
     site_tar(archive, {"torch/__init__.py": (b"x = 1\n", 0o644)})
+    if codec == "gzip":
+        archive.write_bytes(gzip.compress(archive.read_bytes()))
     with pytest.raises(ValueError, match="SHA256 mismatch"):
-        bootstrap.unpack(archive, "0" * 64, tmp_path / "site")
+        bootstrap.unpack(archive, "0" * 64, tmp_path / "site", codec)
+    assert not (tmp_path / "site").exists()
+
+
+def test_a_broken_compressed_tar_is_removed_on_early_decoder_exit(bootstrap, tmp_path):
+    archive = tmp_path / "broken.bin"
+    archive.write_bytes(b"not gzip" + bytes(1 << 20))
+    with pytest.raises(ValueError, match="tar"):
+        bootstrap.unpack(archive, hashlib.sha256(archive.read_bytes()).hexdigest(), tmp_path / "site", "gzip")
     assert not (tmp_path / "site").exists()
 
 
@@ -817,22 +833,25 @@ def test_verify_leaves_a_streamed_file_to_its_reader_but_still_requires_it(boots
         bootstrap.verify(root, "torch runtime", streamed=frozenset({"torch-site.bin"}))
 
 
-def test_a_site_runtime_is_unpacked_under_the_tree_and_put_first_on_every_interpreters_path(bootstrap, runtime,
-                                                                                            monkeypatch, tmp_path):
+@pytest.mark.parametrize("codec", ["tar", "gzip"])
+def test_a_site_runtime_is_unpacked_under_the_tree_and_put_first_on_every_interpreters_path(
+        bootstrap, runtime, monkeypatch, tmp_path, codec):
     root, calls, _, verified = runtime
     digest = site_tar(root / "torch-site.bin", {"torch/__init__.py": (b"", 0o644)})
-    (root / bootstrap.RUNTIME).write_text(json.dumps({
-        "packages": {"torch": "2.14.1+cu130", "triton": "3.8.0", "sympy": "1.14.0"}, "site": "torch-site.bin"}))
+    header = {"packages": {"torch": "2.14.1+cu130", "triton": "3.8.0", "sympy": "1.14.0"}, "site": "torch-site.bin"}
+    if codec != "tar":
+        header["site_codec"] = codec
+    (root / bootstrap.RUNTIME).write_text(json.dumps(header))
     (root / "casmi-release.json").write_text(json.dumps({"files": {"torch-site.bin": {"sha256": digest}}}))
     monkeypatch.setattr(bootstrap, "verify", lambda root, what, streamed=frozenset(): verified.append((what, streamed)))
     unpacked = []
-    monkeypatch.setattr(bootstrap, "unpack", lambda archive, sha, out: unpacked.append((archive, sha, out)))
+    monkeypatch.setattr(bootstrap, "unpack", lambda *args: unpacked.append(args))
     purelib = tmp_path / "image-site-packages"
     purelib.mkdir()
     monkeypatch.setattr(bootstrap.sysconfig, "get_paths", lambda: {"purelib": str(purelib)})
     bootstrap.install_runtime()
     assert verified == [("torch runtime", frozenset({"torch-site.bin"}))]
-    assert unpacked == [(root / "torch-site.bin", digest, bootstrap.TREE / "site")]
+    assert unpacked == [(root / "torch-site.bin", digest, bootstrap.TREE / "site", codec)]
     assert (purelib / bootstrap.SITE_PTH).read_text() == f"import sys; sys.path.insert(0, {str(bootstrap.TREE / 'site')!r})\n"
     check, = calls  # no pip: the fresh interpreter's check alone
     assert "pip" not in check and set(json.loads(check[-1])) == {"torch", "triton", "sympy"}
@@ -1339,12 +1358,22 @@ def contents(root: Path) -> dict[str, bytes]:
     return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
-def attach_harvest(bootstrap, out: Path, corrupt: bool = False) -> Path:
+def attach_harvest(bootstrap, out: Path, corrupt: bool = False, compressed: bool = False) -> Path:
     """The harvest in `out` staged as a dataset, as `build_assets.py --compile-cache` stages it."""
     root = bootstrap.INPUT / "compile-cache"
     root.mkdir(parents=True)
     for p in out.iterdir():
         (root / p.name).write_bytes(p.read_bytes())
+    if compressed:
+        header = root / bootstrap.COMPILE_CACHE
+        manifest = json.loads(header.read_text())
+        for entry in manifest["roots"].values():
+            archive = root / entry["archive"]
+            data = gzip.compress(archive.read_bytes())
+            archive.write_bytes(data)
+            entry.update(codec="gzip", expanded_bytes=entry["bytes"], bytes=len(data),
+                         sha256=hashlib.sha256(data).hexdigest())
+        header.write_text(json.dumps(manifest))
     receipts = {p.name: {"sha256": hashlib.sha256(p.read_bytes()).hexdigest(), "bytes": p.stat().st_size}
                 for p in root.iterdir()}
     (root / "casmi-release.json").write_text(json.dumps({"files": receipts}))
@@ -1355,15 +1384,16 @@ def attach_harvest(bootstrap, out: Path, corrupt: bool = False) -> Path:
     return root
 
 
-def test_compile_caches_harvested_by_a_commit_run_are_restored_whole_into_a_cold_run(bootstrap, tmp_path, monkeypatch,
-                                                                                     capsys):
+@pytest.mark.parametrize("compressed", [False, True])
+def test_compile_caches_harvested_by_a_commit_run_are_restored_whole_into_a_cold_run(
+        bootstrap, tmp_path, monkeypatch, capsys, compressed):
     report, roots = compile_caches(bootstrap, tmp_path, monkeypatch)
     want = {n: {k: v for k, v in contents(r).items() if not k.endswith(".lock")} for n, r in roots.items()}
     out = bootstrap.WORK / bootstrap.COMPILE_OUT
     bootstrap.harvest_compile_caches(report, bootstrap.TREE, out)
     manifest = json.loads((out / bootstrap.COMPILE_CACHE).read_text())
     assert set(manifest["roots"]) == set(roots) and manifest["binding"] == bootstrap.compile_binding(report)
-    attach_harvest(bootstrap, out)
+    attach_harvest(bootstrap, out, compressed=compressed)
     for root in roots.values():
         subprocess.run(["rm", "-rf", str(root)], check=True)
     (tmp_path / "triton").mkdir()
@@ -1373,6 +1403,23 @@ def test_compile_caches_harvested_by_a_commit_run_are_restored_whole_into_a_cold
     assert not list(tmp_path.glob(".*.restoring")) and not list(bootstrap.TREE.glob("data/cache/.*.restoring"))
     log = capsys.readouterr().out
     assert "compile caches harvested" in log and "compile caches LOADED" in log
+
+
+def test_compressed_compile_cache_reserves_expanded_space(bootstrap, tmp_path, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    report, roots = compile_caches(bootstrap, tmp_path, monkeypatch)
+    out = bootstrap.WORK / bootstrap.COMPILE_OUT
+    bootstrap.harvest_compile_caches(report, bootstrap.TREE, out)
+    attached = attach_harvest(bootstrap, out, compressed=True)
+    entries = json.loads((attached / bootstrap.COMPILE_CACHE).read_text())["roots"].values()
+    transport = sum(entry["bytes"] for entry in entries)
+    assert transport < sum(entry["expanded_bytes"] for entry in entries)
+    monkeypatch.setattr(bootstrap.shutil, "disk_usage", lambda _: SimpleNamespace(free=(16 << 30) + transport))
+    unpacked = []
+    monkeypatch.setattr(bootstrap, "unpack", lambda *a: unpacked.append(a))
+    bootstrap.restore_compile_caches(report, bootstrap.TREE)
+    assert not unpacked and "compile caches NOT RESTORED" in capsys.readouterr().out
 
 
 def test_compile_caches_of_another_runtime_are_ignored(bootstrap, tmp_path, monkeypatch, capsys):

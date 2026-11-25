@@ -66,6 +66,16 @@ def matches_file(path: Path, receipt: dict) -> bool:
         return hashlib.file_digest(stream, "sha256").hexdigest() == receipt["sha256"]
 
 
+def replace_dataset(sources: list[str], prefix: str, slug: str) -> list[str]:
+    """Select a replacement for the one inherited dataset matched by prefix."""
+    if not slug:
+        return sources
+    matched = [s for s in sources if s.startswith(f"marvintmb/{prefix}")]
+    if len(matched) != 1:
+        raise ValueError(f"expected one dataset with prefix {prefix}: {matched}")
+    return [f"marvintmb/{slug}" if s == matched[0] else s for s in sources]
+
+
 def prefer_compact_morgan(sources: list[str], root: Path) -> list[str]:
     """Omit the default dense attachment only for a locally sealed, database-bound compact overlay.
 

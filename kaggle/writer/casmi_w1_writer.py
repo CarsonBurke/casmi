@@ -462,21 +462,27 @@ def token_env(marker: Path, header: dict) -> tuple[bool, dict[str, str]]:
     return stack == "full", env
 
 
-def unpack(archive: Path, sha256: str, out: Path) -> None:
-    """A tar `archive` unpacked into `out` by GNU tar (which keeps modes: triton's ptxas stays executable) and hashed
-    in the same read, so the file is read once. A digest that does not match leaves nothing unpacked."""
+def unpack(archive: Path, sha256: str, out: Path, codec: str = "tar") -> None:
+    """Unpack a plain or compressed tar in one input read, checking the stored bytes' digest and retaining modes."""
+    if codec not in ("tar", "gzip"):
+        raise ValueError(f"unknown archive codec {codec!r}")
     out.mkdir(parents=True)
     digest = hashlib.sha256()
-    with archive.open("rb") as stream, subprocess.Popen(["tar", "-x", "-C", str(out), "-f", "-"],
-                                                        stdin=subprocess.PIPE) as untar:
-        while chunk := stream.read(1 << 24):
-            digest.update(chunk)
-            untar.stdin.write(chunk)
-        untar.stdin.close()
-        code = untar.wait()
-    if code or digest.hexdigest() != sha256:
-        shutil.rmtree(out)
-        raise ValueError(f"{archive}: " + (f"tar exited {code}" if code else "SHA256 mismatch"))
+    command = ["tar", "-xz" if codec == "gzip" else "-x", "-C", str(out), "-f", "-"]
+    try:
+        with archive.open("rb") as stream, subprocess.Popen(command, stdin=subprocess.PIPE) as untar:
+            while chunk := stream.read(1 << 24):
+                digest.update(chunk)
+                untar.stdin.write(chunk)
+            untar.stdin.close()
+            code = untar.wait()
+        if code or digest.hexdigest() != sha256:
+            raise ValueError(f"{archive}: " + (f"tar exited {code}" if code else "SHA256 mismatch"))
+    except Exception as error:
+        shutil.rmtree(out, ignore_errors=True)
+        if isinstance(error, BrokenPipeError):
+            raise ValueError(f"{archive}: tar closed its input before the archive ended") from error
+        raise
 
 
 def copy_hashed(src: Path, dst: Path) -> str:
@@ -663,7 +669,7 @@ def install_runtime() -> dict:
     if (site := runtime.get("site")) is not None:
         verify(manifest.parent, "torch runtime", streamed=frozenset({site}))
         receipt = json.loads((manifest.parent / "casmi-release.json").read_text())["files"][site]
-        unpack(manifest.parent / site, receipt["sha256"], TREE / "site")
+        unpack(manifest.parent / site, receipt["sha256"], TREE / "site", runtime.get("site_codec", "tar"))
         pth = Path(sysconfig.get_paths()["purelib"]) / SITE_PTH
         pth.write_text(f"import sys; sys.path.insert(0, {str(TREE / 'site')!r})\n")
         stamp(f"torch runtime unpacked: {site} into {TREE / 'site'}, first on the path by {pth}")
@@ -800,12 +806,12 @@ def restore_compile_caches(report: dict | None, tree: Path) -> None:
         root = manifest.parent
         verify(root, "compile caches", streamed=frozenset(r["archive"] for r in header["roots"].values()))
         roots = compile_roots(report, tree)
-        need = sum(entry["bytes"] for entry in header["roots"].values())
+        need = sum(entry.get("expanded_bytes", entry["bytes"]) for entry in header["roots"].values())
         if (free := shutil.disk_usage(next(p for p in (tree, *tree.parents) if p.exists())).free) < need + (16 << 30):
             stamp(f"compile caches NOT RESTORED: {free / 2**30:.0f} GiB free for {need / 2**30:.1f} GiB; every "
                   "compile is built (as v7)")
             return
-        t0, total, skipped = time.monotonic(), 0, []
+        t0, total, expanded, skipped = time.monotonic(), 0, 0, []
         for name, entry in header["roots"].items():
             if name.startswith("tree/"):  # made by a stage, so not there yet
                 destination = tree / "data/cache" / name.removeprefix("tree/")
@@ -815,14 +821,16 @@ def restore_compile_caches(report: dict | None, tree: Path) -> None:
             staging = destination.with_name(f".{destination.name}.restoring")
             shutil.rmtree(staging, ignore_errors=True)
             staging.parent.mkdir(parents=True, exist_ok=True)
-            unpack(root / entry["archive"], entry["sha256"], staging)
+            unpack(root / entry["archive"], entry["sha256"], staging, entry.get("codec", "tar"))
             destination.mkdir(parents=True, exist_ok=True)
             merge(staging, destination)
             shutil.rmtree(staging)
             staging = None
             total += entry["bytes"]
+            expanded += entry.get("expanded_bytes", entry["bytes"])
         stamp(f"compile caches LOADED: {total / 1e6:.0f} MB in {time.monotonic() - t0:.0f} s "
-              f"({', '.join(n for n in header['roots'] if n not in skipped)}; no root here for {skipped}), harvested "
+              f"({expanded / 1e6:.0f} MB expanded tar; {', '.join(n for n in header['roots'] if n not in skipped)}; "
+              f"no root here for {skipped}), harvested "
               f"by kernel {header['kernel'][:8]}; a compile whose key they hold is read, not built")
     except Exception as error:  # noqa: BLE001 - a cache only saves time; the run compiles what it lacks
         if staging is not None:

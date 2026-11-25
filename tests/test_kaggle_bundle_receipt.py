@@ -139,6 +139,15 @@ def test_compact_morgan_replaces_only_a_verified_dense_default(receipt, tmp_path
     assert receipt.prefer_compact_morgan(sources, tmp_path) == (sources if fault else sources[:2] + sources[3:])
 
 
+def test_compressed_runtime_replaces_the_inherited_runtime_attachment(receipt):
+    sources = ["marvintmb/casmi-assets", "marvintmb/casmi-torch-site", "marvintmb/casmi-writer-c2"]
+    assert receipt.replace_dataset(sources, "casmi-torch", "") == sources
+    want = [*sources[:1], "marvintmb/casmi-torch-site-compressed", *sources[2:]]
+    assert receipt.replace_dataset(sources, "casmi-torch", "casmi-torch-site-compressed") == want
+    with pytest.raises(ValueError, match="expected one dataset"):
+        receipt.replace_dataset([*sources, "marvintmb/casmi-torch-legacy"], "casmi-torch", "casmi-torch-site-compressed")
+
+
 def test_a_run_that_leaves_an_answer_out_writes_no_receipt(receipt, tmp_path):
     ds = {"assets": dataset(tmp_path / "ds", "assets", "assets v1")}
     with pytest.raises(SystemExit, match="1 rows missing and 0 blank"):
