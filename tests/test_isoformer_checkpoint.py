@@ -1,0 +1,43 @@
+import pytest
+import torch
+
+from casmi.isoformer import backbone
+from casmi.isoformer.checkpoint import load_checkpoint, row_context_metadata
+from casmi.isoformer.eval import load_isoformer
+from casmi.isoformer.train import TrainConfig, run_train
+from casmi.isoformer.train_s3 import Stage3TrainConfig, _build_stage3_model, run_train_s3
+
+
+def test_archived_alias_is_rejected_by_scoring_warm_start_and_resume(tmp_path):
+    renamed = tmp_path / "apparently-clean.pt"
+    torch.save({"model_config": {"row_context": True}, "model": {}}, renamed)
+    device = torch.device("cpu")
+    for read in (
+        lambda: load_isoformer(renamed, device),
+        lambda: _build_stage3_model(Stage3TrainConfig(init_stage2=str(renamed)), device),
+        lambda: run_train(TrainConfig(row_context=True, resume=str(renamed))),
+        lambda: run_train_s3(Stage3TrainConfig(resume=str(renamed))),
+    ):
+        with pytest.raises(ValueError, match="predates the padding fix"):
+            read()
+
+
+def test_unversioned_state_with_row_context_parameters_is_rejected(tmp_path):
+    path = tmp_path / "checkpoint.pt"
+    torch.save({"model": {"row_context.out.weight": torch.zeros(1)}}, path)
+    with pytest.raises(ValueError, match="predates the padding fix"):
+        load_checkpoint(path)
+
+
+def test_corrected_checkpoint_and_stage1_remain_readable(tmp_path, monkeypatch):
+    path = tmp_path / "checkpoint.pt"
+    version = row_context_metadata(True)
+    assert version == {"row_context_format": 1}
+    torch.save({"model_config": {"row_context": True}, "model": {}, **version}, path)
+    assert load_checkpoint(path)["row_context_format"] == 1
+    monkeypatch.delattr(backbone, "ROW_CONTEXT_FORMAT")
+    with pytest.raises(RuntimeError, match="padding-safe backbone"):
+        load_checkpoint(path)
+    assert row_context_metadata(False) == {}
+    torch.save({"model": {}}, path)
+    assert load_checkpoint(path)["model"] == {}

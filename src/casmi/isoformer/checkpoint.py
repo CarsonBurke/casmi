@@ -20,12 +20,11 @@ def row_context_metadata(enabled: bool) -> dict[str, int]:
     return {"row_context_format": ROW_CONTEXT_FORMAT}
 
 
-def load_checkpoint(path: Path) -> dict:
+def require_checkpoint(state: dict, path: Path) -> None:
     """Reject pre-fix row-context weights, including renamed checkpoints and resumable state."""
-    state = torch.load(path, map_location="cpu", weights_only=False)
     config = state.get("model_config", {})
     has_context = config.get("row_context", False) or any(
-        key.startswith("row_context.") for key in state["model"]
+        key.startswith("row_context.") for key in state.get("model", {})
     )
     if has_context:
         version = state.get("row_context_format")
@@ -35,4 +34,9 @@ def load_checkpoint(path: Path) -> dict:
                 "an unsupported row-context format. Use weights trained with the corrected extractor."
             )
         row_context_metadata(True)
+
+
+def load_checkpoint(path: Path) -> dict:
+    state = torch.load(path, map_location="cpu", weights_only=False)
+    require_checkpoint(state, path)
     return state

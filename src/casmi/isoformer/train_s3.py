@@ -131,6 +131,7 @@ class Stage3TrainConfig:
     library_sidecar: str = ""
     library_dropout: float = 0.45
     strict_split: bool = False
+    fixed_steps: int = 0  # A predetermined update count with no model selection on internal packs.
 
 
 class _S3Prefetcher:
@@ -395,6 +396,10 @@ def _make_s2_train_cfg(cfg: Stage3TrainConfig, mcfg: IsoFormerConfig, bb_path: P
 
 
 def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
+    if cfg.fixed_steps < 0:
+        raise ValueError("the fixed update count must be nonnegative")
+    if cfg.fixed_steps and profile_steps:
+        raise ValueError("a throughput profile cannot issue a fixed-update checkpoint")
     if cfg.library_sidecar and cfg.use_cand_ev:
         raise ValueError("turn off scalar evidence in both arms when testing the library sidecar")
     rck = load_checkpoint(Path(cfg.resume)) if cfg.resume and profile_steps == 0 else None
@@ -429,7 +434,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
         Path(cfg.s3_dir), splits.val_groups,
         cands=64, max_units=cfg.s3_max_units, n_ev_channels=cfg.n_ev_channels, seed=cfg.seed,
         require_sealed_edges=(profile_steps == 0),
-        require_inherited_val=cfg.strict_split or bool(cfg.library_sidecar),
+        require_inherited_val=cfg.strict_split or bool(cfg.library_sidecar) or cfg.fixed_steps > 0,
     )
     sidecar = None
     library_receipt = None
@@ -459,7 +464,10 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
     opts = make_optimizers(model, hidden_matrices(model), cfg, lr_scale=lr_scale)
 
     steps_per_epoch = len(s3_tr_pack.rs.ends)
-    total_steps = max(1, steps_per_epoch * cfg.epochs)
+    budget = steps_per_epoch * cfg.epochs
+    if cfg.fixed_steps > budget:
+        raise ValueError(f"the fixed update count exceeds the {budget} planned updates")
+    total_steps = cfg.fixed_steps or max(1, budget)
     warmup_steps = max(10, int(total_steps * cfg.warmup_frac))
     val_every = cfg.val_every_steps or max(1, steps_per_epoch // 2)
     ema = EMA(list(model.parameters()), decay=ema_decay(cfg, steps_per_epoch))
@@ -467,17 +475,21 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
     workers = min(cfg.workers, max(1, (grant() - 1) // 2))
     carrier = adduct_carrier_array(backbone) if mcfg.use_subformula_ann else None
 
-    s2_val_ds = UnitBatchDataset(
-        splits.store, splits.spectra, val_shapes, val_bucket, splits.g_val, splits.lists_val, val_us, splits.raw_peaks,
-        cfg.seed + 1000, p_max=cfg.p_max, s_max=cfg.s_max, peak_dropout=0.0, compute_ann=mcfg.use_subformula_ann, adduct_carrier=carrier,
-    )
-    s2_val_loader = DataLoader(s2_val_ds, batch_size=None, num_workers=min(2, workers), pin_memory=(device.type == "cuda"))
-    s3_val_ds = Stage3BagDataset(
-        s3_store, s3_spectra, s3_val_pack, s3_raw_peaks,
-        p_max=cfg.p_max, s_max=cfg.s_max, peak_dropout=0.0, compute_ann=mcfg.use_subformula_ann, adduct_carrier=carrier,
-        library_sidecar=sidecar,
-    )
-    s3_val_loader = DataLoader(s3_val_ds, batch_size=None, num_workers=min(2, workers), pin_memory=(device.type == "cuda"))
+    if not cfg.fixed_steps:
+        s2_val_ds = UnitBatchDataset(
+            splits.store, splits.spectra, val_shapes, val_bucket, splits.g_val, splits.lists_val, val_us, splits.raw_peaks,
+            cfg.seed + 1000, p_max=cfg.p_max, s_max=cfg.s_max, peak_dropout=0.0, compute_ann=mcfg.use_subformula_ann,
+            adduct_carrier=carrier,
+        )
+        s2_val_loader = DataLoader(s2_val_ds, batch_size=None, num_workers=min(2, workers),
+                                   pin_memory=(device.type == "cuda"))
+        s3_val_ds = Stage3BagDataset(
+            s3_store, s3_spectra, s3_val_pack, s3_raw_peaks,
+            p_max=cfg.p_max, s_max=cfg.s_max, peak_dropout=0.0, compute_ann=mcfg.use_subformula_ann,
+            adduct_carrier=carrier, library_sidecar=sidecar,
+        )
+        s3_val_loader = DataLoader(s3_val_ds, batch_size=None, num_workers=min(2, workers),
+                                   pin_memory=(device.type == "cuda"))
 
     opt_step = 0
     start_epoch = 0
@@ -488,6 +500,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             raise ValueError("the library sidecar changed since the checkpoint was written")
         if IsoFormerConfig(**rck["model_config"]) != mcfg:
             raise ValueError("the IsoFormer model configuration changed since the checkpoint was written")
+        if rck.get("fixed_steps", 0) != cfg.fixed_steps:
+            raise ValueError("the predetermined update budget changed since the checkpoint was written")
         model.load_state_dict(rck["model"])
         for o, osd in zip(opts, rck["optimizers"], strict=True):
             o.load_state_dict(osd)
@@ -496,6 +510,14 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
         start_epoch = int(rck["epoch"])
         start_batch = int(rck.get("batch_idx", 0))
         best_metric = float(rck.get("best_metric", float("inf")))
+        if cfg.fixed_steps:
+            if opt_step > cfg.fixed_steps:
+                raise ValueError("checkpoint is beyond the predetermined update count")
+            if opt_step == cfg.fixed_steps:
+                return
+            torch.set_rng_state(rck["rng"])
+            if device.type == "cuda":
+                torch.cuda.set_rng_state(rck["gpu_rng"], device)
         print(f"Resumed Stage 3 from {cfg.resume}: step={opt_step}/{total_steps}, ep={start_epoch}, b={start_batch}", flush=True)
         del rck
 
@@ -513,14 +535,19 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             "model_config": asdict(mcfg),
             "backbone_ckpt": str(bb_path),
             "library_receipt": library_receipt,
+            "fixed_steps": cfg.fixed_steps,
             "model": ema_sd,
             "val": vm,
         }
         save_atomic(payload, run_dir / "ema_last.pt")
-        score_m = vm["s3_bag_ce"] + 0.5 * vm["val_ce"]
-        if score_m < best_metric:
-            best_metric = score_m
-            save_atomic(payload, run_dir / "ema_best.pt")
+        if cfg.fixed_steps:
+            if opt_step == cfg.fixed_steps:
+                save_atomic(payload, run_dir / "ema_fixed.pt")
+        else:
+            score_m = vm["s3_bag_ce"] + 0.5 * vm["val_ce"]
+            if score_m < best_metric:
+                best_metric = score_m
+                save_atomic(payload, run_dir / "ema_best.pt")
         save_atomic(
             {
                 **checkpoint_metadata,
@@ -533,6 +560,9 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
                 "ema": ema.state_dict(),
                 "model_config": asdict(mcfg),
                 "library_receipt": library_receipt,
+                "fixed_steps": cfg.fixed_steps,
+                "rng": torch.get_rng_state(),
+                "gpu_rng": torch.cuda.get_rng_state(device) if device.type == "cuda" else None,
             },
             run_dir / "ckpt_last.pt",
         )
@@ -540,7 +570,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
 
-    if profile_steps == 0 and opt_step == 0:
+    if profile_steps == 0 and opt_step == 0 and not cfg.fixed_steps:
         # Step-0 baseline val read (verifies exact Stage 2 parity + initial z_absent baseline!)
         with ema.applied():
             v2 = evaluate_val(backbone, model, s2_val_loader, val_shapes, s2_cfg, device, cfg.gauge_weight)
@@ -698,7 +728,14 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
                     f.write(json.dumps({"kind": "train", **rec}) + "\n")
                 acc = {"s2_ce": 0.0, "s3_ce": 0.0, "abs_bce": 0.0, "top1_p": 0.0, "abs_acc": 0.0, "cnt": 0}
 
-            if opt_step % val_every == 0:
+            if cfg.fixed_steps and opt_step == cfg.fixed_steps:
+                _save_all({}, ep, b_offset + loc_i + 1)
+                (run_dir / "result.json").write_text(json.dumps({
+                    "step": opt_step, "selection": "fixed_steps", "checkpoint": "ema_fixed.pt",
+                }, indent=2) + "\n")
+                return
+
+            if not cfg.fixed_steps and opt_step % val_every == 0:
                 with ema.applied():
                     v2m = evaluate_val(backbone, model, s2_val_loader, val_shapes, s2_cfg, device, cfg.gauge_weight)
                     v3m = evaluate_s3_val(backbone, model, s3_val_loader, s3_val_pack.shapes, cfg, device)
@@ -710,11 +747,13 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
 
             if cfg.stop_after_sec > 0 and (time.monotonic() - t_wall0) >= cfg.stop_after_sec:
                 print(f"Reached stop_after_sec={cfg.stop_after_sec:.0f}s at step {opt_step}; saving resumable checkpoint.", flush=True)
-                with ema.applied():
-                    v2m = evaluate_val(backbone, model, s2_val_loader, val_shapes, s2_cfg, device, cfg.gauge_weight)
-                    v3m = evaluate_s3_val(backbone, model, s3_val_loader, s3_val_pack.shapes, cfg, device)
-                vm = {**{k: round(float(v), 4) for k, v in v2m.items()}, **v3m}
-                print(f"step {opt_step} STOP EMA VAL: {json.dumps(vm)}", flush=True)
+                vm = {}
+                if not cfg.fixed_steps:
+                    with ema.applied():
+                        v2m = evaluate_val(backbone, model, s2_val_loader, val_shapes, s2_cfg, device, cfg.gauge_weight)
+                        v3m = evaluate_s3_val(backbone, model, s3_val_loader, s3_val_pack.shapes, cfg, device)
+                    vm = {**{k: round(float(v), 4) for k, v in v2m.items()}, **v3m}
+                    print(f"step {opt_step} STOP EMA VAL: {json.dumps(vm)}", flush=True)
                 _save_all(vm, ep, b_offset + loc_i + 1)
                 stop_now = True
                 break
@@ -722,6 +761,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             break
 
     if not stop_now and profile_steps == 0:
+        if cfg.fixed_steps:
+            raise RuntimeError("training exhausted its plan before the predetermined update count")
         with ema.applied():
             v2m = evaluate_val(backbone, model, s2_val_loader, val_shapes, s2_cfg, device, cfg.gauge_weight)
             v3m = evaluate_s3_val(backbone, model, s3_val_loader, s3_val_pack.shapes, cfg, device)
@@ -758,6 +799,7 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--library-sidecar", default="")
         sp.add_argument("--library-dropout", type=float, default=0.45)
         sp.add_argument("--strict-split", action="store_true")
+        sp.add_argument("--fixed-steps", type=int, default=0)
         sp.add_argument("--workers", type=int, default=2)
         sp.add_argument("--stop-after-sec", type=float, default=0.0)
         sp.add_argument("--resume", default="")
@@ -788,6 +830,7 @@ def main(argv: list[str] | None = None) -> None:
         library_sidecar=args.library_sidecar,
         library_dropout=args.library_dropout,
         strict_split=args.strict_split,
+        fixed_steps=args.fixed_steps,
         workers=args.workers,
         stop_after_sec=args.stop_after_sec,
         resume=args.resume,
