@@ -98,6 +98,9 @@ and subsets their geometry to 303,162 DB rows per view. `eval/h1/` (3.9 GiB) rep
 for 154 fixed query bags. Seven `eval/z-*/` packs (about 48 GiB) cover the fixed 688 clean-z query bags
 and 1,842,040 candidate drawings with a separate exact roster proof in `eval/clean-z-composed.json`.
 `scripts/omni_np/evaluate.py` builds these packs for the fixed Omni checkpoint read.
+`runs/omni/omni-np/sealed-v1/ema_3209.pt` (26.9 MiB) is the fixed final native Omni EMA.
+`data/tmp/omni_np_20261124/read/frozen-backbone.json` binds it to the zero-exposure fit and its tested
+IsoFormer frozen-load compatibility.
 [Fit registration](experiments/2026-11-24_omni-np_joint-fit.md) ·
 [Fixed panels](experiments/2026-11-24_omni-np_fixed-panels.md)
 
