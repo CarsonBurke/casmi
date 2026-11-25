@@ -102,8 +102,15 @@ def test_fit_contract_rejects_changed_model_evidence_or_warm_start(tmp_path):
     stage3, replay, rivals = (tmp_path / name for name in ("stage3", "replay", "rivals"))
     for directory in (stage3, replay, rivals):
         directory.mkdir()
+    replay_geometry = {}
+    for role, physical in (("members", "groups/members.parquet"), ("cands", "groups/cands.parquet"),
+                           ("s2", "s2.parquet"), ("spectra_offsets", "groups/spectra/off.npy")):
+        source = replay / physical
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text(role)
+        replay_geometry[role] = receipt.file_digest(source)
     prep = replay / "manifest.json"
-    receipt.write(prep, {"zero_exposure": True})
+    receipt.write(prep, {"zero_exposure": True, "training": replay_geometry})
     prep_binding = receipt.file_digest(prep)
     torch.save({"weights": "ema", "fit_binding": prep_binding}, base)
     donor_lists = rivals / "lists.parquet"
@@ -126,7 +133,8 @@ def test_fit_contract_rejects_changed_model_evidence_or_warm_start(tmp_path):
         torch.save({"step": 10, "backbone_ckpt": str(base),
                     "train_config": {"comparative": comparative, "run_dir": path.name, "init_stage2": init_stage2,
                                      "s3_dir": str(stage3), "groups": str(replay / "groups"),
-                                     "lists_s2_path": str(donor_lists), "edges_s2_path": str(donor_edges)},
+                                     "lists_s2_path": str(donor_lists), "edges_s2_path": str(donor_edges),
+                                     "sel": str(replay)},
                     "model_config": {"comparative": comparative, "cand_struct_bias": comparative,
                                      "use_absent_head": True, "p_max": p_max}}, path)
 

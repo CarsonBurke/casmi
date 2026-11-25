@@ -146,9 +146,14 @@ def fit_inputs(train: dict, backbone: Path) -> dict:
     signed(pack / "edges.npz", geometry["output"])
 
     inputs = roster["inputs"]
-    prep = signed(Path(train["groups"]).parent / "manifest.json", inputs["prepared"])
-    if not read(prep)["zero_exposure"]:
+    groups = Path(train["groups"])
+    prep = signed(groups.parent / "manifest.json", inputs["prepared"])
+    replay_info = read(prep)
+    if not replay_info["zero_exposure"]:
         raise ValueError("the donor replay pack is missing its joint exposure certificate")
+    for role, source in (("members", groups / "members.parquet"), ("cands", groups / "cands.parquet"),
+                         ("s2", Path(train["sel"]) / "s2.parquet"), ("spectra_offsets", groups / "spectra/off.npy")):
+        signed(source, replay_info["training"][role])
     rivals = Path(train["lists_s2_path"])
     rival_meta = read(signed(rivals.parent / "manifest.json", inputs["rivals"]))
     signed(rivals, rival_meta["outputs"]["lists.parquet"])

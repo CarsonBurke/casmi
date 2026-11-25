@@ -5,7 +5,7 @@ arm: held-slate
 status: completed
 topics: eval-protocol, dev-panels, metric-key, ranker-gbdt, decision-layer-2q
 code: scripts/iso_unified/evaluate.py
-result: Sealed W1 union-128, NP500 and H1 full/constrained panels. W1 e-m1 +2q .62934; NP500 K128 reach 480/500 and 475 verified ABSENT twins; H1 full reach 145/154.
+result: Sealed exact counted inputs for W1 union-128 and both NP500/H1 views. W1 e-m1 +2q .62934; NP500 K128 475 ABSENT twins; H1 full 145/154 truth reach.
 ---
 
 ## 2026-11-24: held-slate (iso-unified)
@@ -60,3 +60,5 @@ The follow-up CPU restaging also binds the external raw peak-count input when it
 Partner revision 5f351568 adds a fresh strict fit on the sealed Omni-NP backbone, separately trained comparative and per-candidate arms, and pinned nomination context for optional wider chunked inference. Their common backbone, checkpoint configuration, update count and physical inference settings are now verified by the A/B receipts. The capped comparison retains whole-bag context. Wider pinned-context results remain an approximation to that intervention.
 
 CPU 25259 passed 25 focused tests with one expected Stage 3 skip in the pre-partner tree and restaged all three W1/NP500 inputs under `scorer-input-v2/`. The model-facing W1 and capped NP500 views never exceed K128. Use `python -m scripts.iso_unified.score fit-contract --comparative <checkpoint> --independent <checkpoint> --out <fit.json>` to bind the actual common update count and model/training protocol before launching inference. Supply that output to both `score` calls.
+
+CPU 25281 sealed both H1 views using the H1 counts from Omni-NP job 25240. The K128 projection binds 38,540 candidate rows across 308 bag views to 255,562 exact keys. The full projection binds 140,119 rows across those views to 995,899 keys, with up to 500 candidates in one bag. Both use the same original 154 queries and retain a separate same-formula read. The two projections took .78 CPU-s and peaked at .68 GiB anon. [Counted K128 input](../../data/tmp/iso_unified_20261124/scorer-input-v2/h1-k128/evidence.json) · [Counted full input](../../data/tmp/iso_unified_20261124/scorer-input-v2/h1-full/evidence.json)
