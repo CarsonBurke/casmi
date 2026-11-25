@@ -93,3 +93,42 @@ parallel per-fold boosting without changing the training schedule.
 The plan uses the sealed original candidate ordinals from CPU 26040.
 
 [Input and selector plan](../../data/tmp/w1_autopsy_20261125/stage/plan.json)
+
+The exact aggregate reuses the signed per-query baseline, verifies
+each subset receipt and exports the common cell and family summaries.
+Estimate 6–55 CPU-s for the full rank aggregation (floor 3) and
+.65–1.5 GiB anon (floor .45), two CPUs, 2.8 GiB cap and 110 s.
+Focused report fixtures use the original test cap and verify that
+the crossed cells reconstruct the overall gap and standalone
+strength is distinct from a removal effect.
+
+Verify the three reused archive outputs against direct CPU prediction
+from their five actual boosters at round 300 on the signed K128
+ordinals before accepting the final family removals. This prediction-only
+cross-check uses 1,054,896 ordered rows, 300 iterations and no new
+fits. Estimate 4–35 CPU-s (floor 3), .7–1.2 GiB anon (floor .45),
+two CPUs, 2 GiB host and 80 s.
+
+### Reproduce the archived training thread count
+
+Jobs 26054 and 26059 passed the five targeted tests and the
+prediction-only archive check. The threaded fit 26046 matched the
+stored fold-0 scores but failed fold 1 at max absolute .035933
+after 95 lease-s. The original boosters declare one training thread
+per fold. The initial forward-only cost pilot 26044 used 401.08
+in-scope CPU-s and 1.03 GiB anon with three training threads.
+Keep its receipt for cost and rerun the arm under the matched
+setting. The wider pilot 26045 finished before cancellation and serves only as a cost reference.
+
+Match one LightGBM training thread per fold. Build the binned sets
+and instantiate each booster serially, then run independent
+single-thread folds concurrently, using at most five granted CPUs.
+This matches the original solver aggregation. Each active outcome
+still requires all five folds and 300 rounds. Repeat the full
+parity fit before admitting the suite. Use five CPUs for the
+parity/wide job, 4.5 GiB cap with 2.5–3.3 GiB expected anon
+(floor 1.25 for shared input, constructed bins and solver work)
+and 460 s attempt. Expected 645–1,000 CPU-s (floor 425).
+A fresh narrow forward fit uses the same one-thread solver,
+five CPUs, 2.7 GiB cap, 250 s and 190–470 CPU-s (floor 140).
+No GPU.

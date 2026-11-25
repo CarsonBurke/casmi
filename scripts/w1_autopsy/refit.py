@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -171,35 +172,43 @@ def _refit(
     training: lab.Training, matrix: dict[str, np.ndarray], rows: np.ndarray, columns: np.ndarray,
     features: tuple[str, ...], threads: int, reference_scores: np.ndarray | None,
 ) -> tuple[np.ndarray, list[dict]]:
-    params = _params(training, threads)
+    params = _params(training, 1)
     query = training.rows_full["qid"].to_numpy()[rows]
     assignments = training.fold_q[query]
     scores = np.full(len(rows), np.nan, dtype=np.float32)
-    stats = []
+    boosters, stats = [], []
+    # Model creation stays serial. The native learners only run concurrently after creation.
     for fold in range(lab.FOLDS):
         started = time.perf_counter()
         dataset, original, copied = _fold_dataset(
             training, matrix["X_train"], matrix["X_aug"], fold, list(features), columns, params,
         )
-        binned = time.perf_counter()
-        booster = lgb.Booster(params=params, train_set=dataset)
+        boosters.append(lgb.Booster(params=params, train_set=dataset))
+        stats.append({"fold": fold, "train_rows": original, "copy_rows": copied,
+                      "bin_s": time.perf_counter() - started})
+
+    def train(fold: int) -> dict:
+        booster = boosters[fold]
+        started = time.perf_counter()
         for _ in range(ROUNDS):
             booster.update()
         trained = time.perf_counter()
         pick = np.flatnonzero(assignments == fold)
         x_eval = matrix["X_full"][np.ix_(rows[pick], columns)]
-        scores[pick] = booster.predict(x_eval, raw_score=True, num_iteration=ROUNDS, num_threads=threads)
-        if reference_scores is not None and not np.allclose(scores[pick], reference_scores[pick], atol=2e-6, rtol=0.):
-            max_delta = np.abs(scores[pick].astype(np.float64) - reference_scores[pick]).max()
-            raise ValueError(f"round-{ROUNDS} numerical parity failed in held fold {fold}: max |delta|={max_delta:g}")
-        current = {"fold": fold, "train_rows": original, "copy_rows": copied, "held_rows": len(pick),
-                   "trees": booster.current_iteration(), "bin_s": binned - started, "train_s": trained - binned,
-                   "predict_s": time.perf_counter() - trained}
-        stats.append(current)
-        print(json.dumps(current), flush=True)
+        scores[pick] = booster.predict(x_eval, raw_score=True, num_iteration=ROUNDS, num_threads=1)
+        if reference_scores is not None:
+            max_delta = float(np.abs(scores[pick].astype(np.float64) - reference_scores[pick]).max())
+            if max_delta > 2e-6:
+                raise ValueError(f"round-{ROUNDS} numerical parity failed in held fold {fold}: max |delta|={max_delta:g}")
+        current = stats[fold] | {"held_rows": len(pick), "trees": booster.current_iteration(),
+                                 "train_s": trained - started, "predict_s": time.perf_counter() - trained}
         booster.free_dataset()
-        del x_eval, booster, dataset
-    return scores, stats
+        print(json.dumps(current), flush=True)
+        return current
+
+    with ThreadPoolExecutor(min(lab.FOLDS, threads)) as pool:
+        results = list(pool.map(train, range(lab.FOLDS)))
+    return scores, results
 
 
 def _stored(reference: Reference, rows: np.ndarray, parent_size: int) -> np.ndarray:
