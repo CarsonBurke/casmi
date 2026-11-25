@@ -93,7 +93,7 @@ def shared_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape
     batch, index = inputs[0]
     fmol = index["formula_mol"].long()
     fvec = batch["formula_vec"]
-    fvalid = (fvec > 0).any(dim=-1)
+    fvalid = index["formula_valid"].bool() if "formula_valid" in index else (fvec > 0).any(dim=-1)
     n_mols, n_elements = out.s.glob.size(0), fvec.size(1)
     valid = fvalid & (fmol >= 0) & (fmol < n_mols)
     # Mask padding values before reducing, avoiding dynamic indexing and host sync.

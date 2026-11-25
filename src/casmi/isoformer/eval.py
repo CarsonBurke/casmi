@@ -405,8 +405,10 @@ def score_table(
                 cands = 64
                 sel = _build_full_ctx_selection(df, ctx_k=32, cands=cands)
             elif mode == "topk":
-                sel = df.filter((pl.col("_rk") <= topk) & pl.col("ok")).with_columns(
-                    unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True)
+                sel = (
+                    df.filter((pl.col("_rk") <= topk) & pl.col("ok"))
+                    .sort(["qid", "_rk", "ik14"])
+                    .with_columns(unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True))
                 )
                 cands = topk
             else:
@@ -420,12 +422,16 @@ def score_table(
                     .filter(pl.col("_trk") <= extra_random)
                     .drop("_trk")
                 )
-                sel = pl.concat([top_part, tail_part]).sort(["qid", "_rk"]).with_columns(
+                sel = pl.concat([top_part, tail_part]).sort(["qid", "_rk", "ik14"]).with_columns(
                     unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True)
                 )
                 cands = topk + extra_random
     else:
-        sel = df.filter(pl.col("ok")).with_columns(unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True))
+        sel = (
+            df.filter(pl.col("ok"))
+            .sort(["qid", "ik14"])
+            .with_columns(unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True))
+        )
         cands = min(64, max(1, sel.group_by("unit_q").len()["len"].max() or 0))
 
     # Build QueryCells on `sel` (indexing rows of `sel` as cell ids 0..len(sel)-1).
@@ -1009,6 +1015,7 @@ def report_np500(
     perm_path: Path | None = None,
     out_json: Path | None = None,
     lists_audit_path: Path | None = None,
+    max_perm_mrr: float | None = 0.11,
 ) -> None:
     """Comprehensive report on `np500` (standalone, tan>=0.8, heavy>=40, perm control, seen-rival audit)."""
     from scipy.stats import spearmanr
@@ -1122,17 +1129,27 @@ def report_np500(
                 lp2 = np.max(x2[tr[ok]]) - np.log(np.sum(np.exp(x2)))
                 info_nats.append(float(lp1 - lp2))
         _, rr_perm, _ = _eval_rr_per_query(j, "perm_score")
+        perm_mrr = float(rr_perm.mean())
+        gate_lim = max_perm_mrr if (max_perm_mrr is not None and max_perm_mrr > 0.0) else None
+        gate_passed = True if gate_lim is None else bool(perm_mrr <= gate_lim)
         rep["perm_control"] = {
-            "perm_mrr25": round(float(rr_perm.mean()), 4),
+            "perm_mrr25": round(perm_mrr, 4),
             "median_rho_score": round(float(np.median(rhos_s)), 4) if rhos_s else None,
             "median_rho_r_iso": round(float(np.median(rhos_r)), 4) if rhos_r else None,
             "mean_info_nats_tau1": round(float(np.mean(info_nats)), 4) if info_nats else None,
+            "gate_max_mrr": gate_lim,
+            "gate_passed": gate_passed,
         }
 
     print(json.dumps(rep, indent=2), flush=True)
     if out_json is not None:
         out_json.parent.mkdir(parents=True, exist_ok=True)
         out_json.write_text(json.dumps(rep, indent=2) + "\n")
+    if "perm_control" in rep and not rep["perm_control"]["gate_passed"]:
+        raise RuntimeError(
+            f"PERM GATE FAILED: perm_mrr25={rep['perm_control']['perm_mrr25']:.4f} "
+            f"> max_perm_mrr={rep['perm_control']['gate_max_mrr']:.4f} (pos-0 or non-spectral leak suspected!)"
+        )
 
 
 def report_w1(scores_path: Path, out_json: Path | None = None) -> None:
@@ -1319,6 +1336,7 @@ def main(argv: list[str] | None = None) -> None:
     rp.add_argument("--perm", default="")
     rp.add_argument("--out-json", default="")
     rp.add_argument("--lists-audit", default="")
+    rp.add_argument("--max-perm-mrr", type=float, default=0.11, help="Hard perm-MRR gate (<=0 disables)")
 
     wp = sub.add_parser("report-w1")
     wp.add_argument("--scores", required=True)
@@ -1395,6 +1413,7 @@ def main(argv: list[str] | None = None) -> None:
             Path(args.perm) if args.perm else None,
             Path(args.out_json) if args.out_json else None,
             Path(args.lists_audit) if args.lists_audit else None,
+            max_perm_mrr=args.max_perm_mrr if args.max_perm_mrr > 0 else None,
         )
     elif args.cmd == "report-h1":
         report_h1(

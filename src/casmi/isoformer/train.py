@@ -204,6 +204,42 @@ def _load_or_pack_plan(splits, cfg: TrainConfig):
     return val_pack, train_epochs
 
 
+def shuffle_unit_stream_candidates(us: odata.UnitStream, rng: np.random.Generator) -> odata.UnitStream:
+    """Randomly permute candidate columns within each unit of `us` and remap `truth` accordingly.
+
+    Eliminates `odata.Lists` truth-at-column-0 ordering during training/validation so no block can learn
+    a position-0 or `mol_idx == 0` shortcut even in principle.
+    """
+    n_u = len(us)
+    if n_u == 0:
+        return us
+    new_col = us.col.copy()
+    new_truth = us.truth.copy()
+    for u in range(n_u):
+        c0, c1 = int(us.c_off[u]), int(us.c_off[u + 1])
+        n_c = c1 - c0
+        if n_c <= 1:
+            continue
+        perm = rng.permutation(n_c)
+        new_col[c0:c1] = us.col[c0:c1][perm]
+        inv = np.empty(n_c, dtype=np.int64)
+        inv[perm] = np.arange(n_c, dtype=np.int64)
+        m0, m1 = int(us.m_off[u]), int(us.m_off[u + 1])
+        new_truth[m0:m1] = inv[us.truth[m0:m1]]
+    return odata.UnitStream(
+        us.group,
+        us.m_off,
+        us.member,
+        new_truth,
+        us.deleted,
+        us.spec_off,
+        us.spec,
+        us.c_off,
+        new_col,
+        us.ends,
+    )
+
+
 class UnitBatchDataset(Dataset):
     """Collates one packed `UnitStream` batch into its tight bucketed `OmniShape` AND precomputes PeakBag + Numba
     subformula annotations inside background DataLoader workers (zero main-thread CPU/sync stalls)."""
@@ -226,6 +262,7 @@ class UnitBatchDataset(Dataset):
         peak_dropout: float = 0.0,
         compute_ann: bool = False,
         adduct_carrier: np.ndarray | None = None,
+        shuffle_cands: bool = True,
     ):
         self.shapes = shapes
         self.layouts = [sh.layout()[0] for sh in shapes]
@@ -237,6 +274,8 @@ class UnitBatchDataset(Dataset):
         self.us = us
         self.order = np.arange(len(us.ends), dtype=np.int64) if batch_order is None else batch_order
         self.n = len(self.order)
+        self.seed = seed
+        self.shuffle_cands = shuffle_cands
         self.p_max = p_max
         self.s_max = s_max
         self.peak_dropout = peak_dropout
@@ -249,7 +288,10 @@ class UnitBatchDataset(Dataset):
     def __getitem__(self, idx: int) -> tuple[int, torch.Tensor, PrecomputedBagCPU]:
         b_idx = int(self.order[idx])
         b = int(self.bucket[b_idx])
-        buf = self.collators[b](EMPTY_NLL, self.us.batch(b_idx), step=idx)["buf"]
+        us_b = self.us.batch(b_idx)
+        if self.shuffle_cands:
+            us_b = shuffle_unit_stream_candidates(us_b, np.random.default_rng((self.seed, idx, b_idx)))
+        buf = self.collators[b](EMPTY_NLL, us_b, step=idx)["buf"]
         pre = precompute_peak_bag_cpu(
             buf,
             self.shapes[b],
@@ -696,6 +738,7 @@ def run_train(cfg: TrainConfig) -> None:
             ema_sd = {k: v.detach().cpu() for k, v in model.state_dict().items()}
         ckpt_payload = {
             "step": opt_step,
+            "row_context_format": 1,
             "train_config": asdict(cfg),
             "model_config": asdict(mcfg),
             "backbone_ckpt": cfg.backbone_ckpt,
@@ -711,6 +754,7 @@ def run_train(cfg: TrainConfig) -> None:
         save_atomic(
             {
                 "step": opt_step,
+                "row_context_format": 1,
                 "epoch": ep_cur,
                 "batch_idx": b_cur,
                 "gauge_weight": gauge_weight,
