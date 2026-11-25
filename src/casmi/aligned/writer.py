@@ -196,6 +196,7 @@ class WriterConfig:
     lossless: bool = False  # lossless evidence encoder: 1 mDa Fourier, m/z RoPE, breakdown curves, isotope subformulas
     context: int = 0  # K retrieved spectral analogs (0: blind de novo; >0: ModiFinder + analog context encoder)
     context_layers: int = 2  # bidirectional encoder layers over each analog's header + SMILES tokens
+    parent_context: bool = False  # paired parent arms: only physical matches can alter query-peak memory
 
     @property
     def memory(self) -> int:
@@ -224,6 +225,8 @@ class Writer(nn.Module):
         c = self.config = config
         if c.d % c.heads:
             raise ValueError("model width must be divisible by attention heads")
+        if c.parent_context and c.context != 4:
+            raise ValueError("the paired parent writer requires four context slots")
         if (c.vocab, c.pad) != (len(vocab.tokens), vocab.pad):
             raise ValueError("config and vocabulary disagree")
         self.register_buffer("token_atoms", torch.as_tensor(vocab.atoms(), dtype=torch.float32), persistent=False)
@@ -448,9 +451,17 @@ class Writer(nn.Module):
 
         if c.context and p_analog is not None:
             pa = self.peak_analog_in(p_analog.float()) + self.peak_analog_slot.weight[None, None, :, :]
-            if c_present is not None:
-                pa = pa * c_present[:, None, :, None].to(pa.dtype)
-            pa_out = self.peak_analog_out(pa.sum(dim=2)).to(x.dtype)
+            if c.parent_context:
+                physical = (p_analog[..., 0] > 0) | (p_analog[..., 2] > 0)
+                if c_present is not None:
+                    physical = physical & c_present[:, None]
+                pa = pa * physical[..., None].to(pa.dtype)
+                pa_out = self.peak_analog_out(pa.sum(dim=2)).to(x.dtype)
+                pa_out = pa_out * physical.any(dim=2, keepdim=True).to(x.dtype)
+            else:
+                if c_present is not None:
+                    pa = pa * c_present[:, None, :, None].to(pa.dtype)
+                pa_out = self.peak_analog_out(pa.sum(dim=2)).to(x.dtype)
             if c_idx is not None:
                 pa_out = pa_out * peak[c_idx][..., None].to(x.dtype)
                 x = x.index_add(0, c_idx.long(), pa_out)
@@ -501,6 +512,11 @@ class Writer(nn.Module):
         sw_norm = sw.transpose(1, 2) / sw.sum(1).clamp(min=1e-6)[..., None]
         cons_pool = self.ctx_conserved(torch.bmm(dw_norm.to(memory_peaks.dtype), memory_peaks))
         shift_pool = self.ctx_shifted(torch.bmm(sw_norm.to(memory_peaks.dtype), memory_peaks))
+        if c.parent_context:
+            align = torch.stack([(dw > 0).any(dim=1), (sw > 0).any(dim=1)], dim=-1)
+            cons_pool = cons_pool * align[..., :1].to(cons_pool.dtype)
+            shift_pool = shift_pool * align[..., 1:].to(shift_pool.dtype)
+            c_feat = F.pad(torch.where(align, c_feat[..., 2:], 0), (2, 0))
 
         meta_in = torch.cat([count_features(delta_f), count_features(c_formula.float()), dm_feat, dm_sign, c_feat.float()], -1)
         hdr = self.ctx_meta(meta_in) + cons_pool + shift_pool + self.ctx_slot.weight[None, :, :]
