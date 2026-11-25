@@ -71,10 +71,8 @@ def _mass_windows(masses: pl.DataFrame, catalogue: pl.DataFrame) -> tuple[pl.Dat
     return formulae, selected
 
 
-def _clean_db(data: Path, queries: pl.DataFrame, panels: dict,
-              blocked: pl.Series) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
-    meta = (data / CORPUS_META).resolve()
-    require_digest(meta, panels["inputs"][str(meta)])
+def _guarded_catalogue(data: Path, blocked: pl.Series) -> tuple[pl.DataFrame, dict]:
+    """Open the sorted, exact-key-vetoed physical NP catalogue used by the blind formula selector."""
     source = data / CATALOGUE
     signed = read_json(source)
     store = data / ISOMERS / "meta.json"
@@ -91,6 +89,15 @@ def _clean_db(data: Path, queries: pl.DataFrame, panels: dict,
         raise ValueError("the guarded NP drawing table differs from its sorted neutral mass index")
     cat = (cat.rename({"metric_key": "mkey"}).filter(~pl.col("mkey").is_in(blocked.implode())
            & pl.col("mkey").str.contains(r"^[A-Z]{14}$") & pl.col("smiles").str.len_chars().gt(0)))
+    return cat, {"catalogue": receipt.file_digest(source), "catalogue_rows": signed["outputs"][path.name],
+                 "mass_index": signed["outputs"][mass_path.name], "isomer_build": signed["catalogue"]}
+
+
+def _clean_db(data: Path, queries: pl.DataFrame, panels: dict,
+              blocked: pl.Series) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
+    meta = (data / CORPUS_META).resolve()
+    require_digest(meta, panels["inputs"][str(meta)])
+    cat, proof = _guarded_catalogue(data, blocked)
     masses = _neutral_masses(queries, meta)
     formulae, donors = _mass_windows(masses, cat)
     issued = (queries.join(masses, on="qid", how="left", validate="1:1")
@@ -98,9 +105,7 @@ def _clean_db(data: Path, queries: pl.DataFrame, panels: dict,
                   formula_status=pl.when(pl.col("query_mass").is_null()).then(pl.lit("no_neutral_mass"))
                   .when(pl.col("formula").is_null()).then(pl.lit("no_clean_db_formula"))
                   .otherwise(pl.lit("mass_window"))))
-    return issued, donors, {"policy": FORMULA_POLICY, "ppm": PPM, "catalogue": receipt.file_digest(source),
-                            "catalogue_rows": signed["outputs"][path.name], "mass_index": signed["outputs"][mass_path.name],
-                            "isomer_build": signed["catalogue"], "precursors": panels["inputs"][str(meta)]}
+    return issued, donors, proof | {"policy": FORMULA_POLICY, "ppm": PPM, "precursors": panels["inputs"][str(meta)]}
 
 
 def _spectral_lanes(allowed: pl.DataFrame, queries: pl.DataFrame) -> pl.DataFrame:
