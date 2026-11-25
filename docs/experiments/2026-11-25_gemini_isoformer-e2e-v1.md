@@ -2,7 +2,7 @@
 date: 2026-11-25
 line: gemini
 arm: isoformer-e2e-v1
-status: planned
+status: running
 result: "unknown"
 topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, library-matching, shortcut-leakage, spectrum-density, forward-model, c3-absent-truth
 code: src/casmi/isoformer/frag_mask.py, src/casmi/isoformer/intensity.py, src/casmi/isoformer/library.py, src/casmi/isoformer/loss.py, src/casmi/isoformer/model.py, src/casmi/isoformer/train_s3.py, tests/test_isoformer_e2e.py
@@ -60,3 +60,13 @@ Compared head-to-head against Flagship frozen-Omni Stage 3 v4 (`runs/isoformer/s
 4. **Falsifiers:**
    - If `perm_mrr25 > 0.11` or `H1` regresses `> 0.005` vs v4, diagnose whether `backbone_lr_scale=0.25` was too aggressive vs `gen_loss_weight=0.15` (compare `ll_weighted`-only MRR & `perm` before/after E2E unfreezing!).
    - If 15-step profile shows `frag_atom_mask` FlexAttention backward adds `> 20 ms/step` atomic contention on `frag_in_bias`/`frag_loss_bias`, replace the 8 scalars with a fixed multi-head physics basis (`out_proj` learns head mixing with zero `score_mod` backward!).
+
+### 2026-11-25 · Measured 15-Step Profile (`mlq 26236`, commit `6fd04524`) & Fast `<= 14 min` Run Registration
+
+- **Measured Profile (`mlq 26236`, `exit 0`, 151 s wall including cold compile):**
+  - **All end-to-end gradient groups live and healthy (`zero: 0`):** `backbone=6.63`, `mol_gnn=3.33`, `emission=0.32`, `kinetic=3.68`; finite `s2_ce` (`1.77 -> 1.14`), `s3_ce` (`2.40 -> 0.89`), `abs_bce` (`0.67`).
+  - **Resource peaks (EVEN LEANER than frozen-Omni Stage 3 v4 `13.3 GiB`!):** **`peak_vram = 11.46 GiB alloc / 12.6 GiB total`**, **`anon peak = 4.4 GiB`** (`peak resident 4.7 GiB`), zero edge overflow!
+  - **Step timing:** S3-only odd step `214.5 ms`, S2+S3 even step `466–510 ms` -> `~350 ms/step` warm mean under `--s2-every 2` (median `425.2 ms` across steps 5–14).
+- **Fast `<= 14 min` Production Fit (`runs/isoformer/e2e-v1-omni-v4-fast1e`, `2,400` steps):**
+  - Sized strictly to the `<= 15 min` iteration budget (`2,400 * 0.35s = ~14.0 min` warm wall in ONE GPU job, `--time-limit 18m`), declaring `--memory-max 6.0G --vram 13.5 --cpus 4` from measured peaks (`4.4 GiB` anon, `12.6 GiB` VRAM).
+  - Chained immediately to full 4-panel + no-RAG + true `table_perm` evaluations (`score.sh` + `read.py`).
