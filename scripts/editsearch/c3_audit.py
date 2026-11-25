@@ -70,6 +70,16 @@ def _hit(menu: Menu, target_formula, target_skel, truth_key: str) -> bool:
     return False
 
 
+def _intermediates(forward: Menu, reverse: Menu) -> Iterator[Graph]:
+    for match in np.intersect1d(forward.keys, reverse.keys):
+        back_drawings = {to_smiles(reverse.graph(row)) for row in np.flatnonzero(reverse.keys == match)}
+        for row in np.flatnonzero(forward.keys == match):
+            graph = forward.graph(row)
+            drawn = to_smiles(graph)
+            if drawn is not None and drawn in back_drawings:
+                yield graph
+
+
 def _audit(task: tuple) -> tuple[list[dict], dict]:
     truth, rows = task
     target = parent_graph(truth["smiles"])
@@ -93,21 +103,11 @@ def _audit(task: tuple) -> tuple[list[dict], dict]:
         else:
             if source_formula not in reverse:
                 reverse[source_formula] = _options(target, source_formula, 2)
-            back = reverse[source_formula]
-            distance = 0
-            for match in np.intersect1d(forward.keys, back.keys):
-                back_drawings = {to_smiles(back.graph(r)) for r in np.flatnonzero(back.keys == match)}
-                for row in np.flatnonzero(forward.keys == match):
-                    graph = forward.graph(row)
-                    drawn = to_smiles(graph)
-                    if drawn is None or drawn not in back_drawings:
-                        continue
-                    # Confirm the legal second move from this actual forward intermediate.
-                    if _hit(_options(graph, target_formula, 1), target_formula, target_skel, truth["mkey"]):
-                        distance = 2
-                        break
-                if distance:
-                    break
+            # Confirm the legal second move from the actual forward intermediate.
+            distance = 2 if any(
+                _hit(_options(graph, target_formula, 1), target_formula, target_skel, truth["mkey"])
+                for graph in _intermediates(forward, reverse[source_formula])
+            ) else 0
         evaluated.append({"panel": truth["panel"], "qid": truth["qid"], "source": seed["source"],
                           "rank": seed["rank"], "seed_key": seed["mkey"], "distance": distance})
     return evaluated, usage.process()
