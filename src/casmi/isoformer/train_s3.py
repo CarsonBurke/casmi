@@ -472,6 +472,18 @@ def _s3_geometry(pack: Stage3Pack) -> dict:
     return {"sha256": hasher.hexdigest(), "shapes": [asdict(shape) for shape in pack.shapes]}
 
 
+def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
+    """Serialize Stage 3 optimizer config for signed resume receipts, preserving legacy equality only when semantics match."""
+    optimizer_config = _resume_config(cfg)
+    if not cfg.library_flash_analog:
+        del optimizer_config["library_flash_analog"]  # Legacy optimizer receipts omit the disabled flag.
+    if cfg.s3_r_only_weight == 0.0 and cfg.r_only_weight == 0.0:
+        optimizer_config.pop("s3_r_only_weight", None)
+    if cfg.truth_gauge_weight == 0.0:
+        optimizer_config.pop("truth_gauge_weight", None)
+    return optimizer_config
+
+
 def _joint_fit_binding(cfg: Stage3TrainConfig, train: Stage3Pack, val: Stage3Pack, sha: str | None,
                        exclusion: dict | None, library: dict | None, *,
                        raw_spectra_store: Path | None = None) -> dict | None:
@@ -513,13 +525,7 @@ def _joint_fit_binding(cfg: Stage3TrainConfig, train: Stage3Pack, val: Stage3Pac
             or stage_inputs["blocked_bags"] != exclusion
             or any(stage_inputs[role] != digests[name] for role, name in s2_inputs.items())):
         raise ValueError("the signed donor/S3 plan differs from its exact CPU coverage and packing receipt")
-    optimizer_config = _resume_config(cfg)
-    if not cfg.library_flash_analog:
-        del optimizer_config["library_flash_analog"]  # Legacy optimizer receipts omit the disabled flag.
-    if cfg.s3_r_only_weight == 0.0:
-        optimizer_config.pop("s3_r_only_weight", None)
-    if cfg.truth_gauge_weight == 0.0:
-        optimizer_config.pop("truth_gauge_weight", None)
+    optimizer_config = _stage3_optimizer_config(cfg)
     return {
         "format": "stage3-kinetic-axial-v1", "config": optimizer_config, "backbone_sha256": sha,
         "inputs": digests, "donor_witness": receipt.file_digest(witness),

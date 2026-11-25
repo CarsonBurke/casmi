@@ -174,3 +174,26 @@ def test_strict_resume_accepts_previous_disabled_defaults():
     assert not train._resume_binding_matches(
         signed | {"config": legacy}, signed | {"config": disabled | {"fit_exclusions": "new parquet"}},
     )
+
+
+def test_stage3_receipt_rejects_legacy_r_only_objective_change():
+    """Legacy signed receipts with r_only_weight > 0 applied it to S3 too, so resuming at s3_r_only_weight=0 must mismatch."""
+    # Disabled defaults (both 0.0) stay compatible with legacy receipts lacking the new keys
+    cfg_zero = train_s3.Stage3TrainConfig(r_only_weight=0.0, s3_r_only_weight=0.0, truth_gauge_weight=0.0)
+    opt_zero = train_s3._stage3_optimizer_config(cfg_zero)
+    assert "s3_r_only_weight" not in opt_zero
+    assert "truth_gauge_weight" not in opt_zero
+
+    # Nonzero r_only_weight keeps s3_r_only_weight=0.0 in the receipt so legacy checkpoints (which lacked the key
+    # and ran r_only_weight on S3) cannot compare equal and resume silently under a different S3 objective!
+    cfg_split = train_s3.Stage3TrainConfig(r_only_weight=0.5, s3_r_only_weight=0.0, truth_gauge_weight=0.0)
+    opt_split = train_s3._stage3_optimizer_config(cfg_split)
+    assert opt_split["s3_r_only_weight"] == 0.0
+    legacy_r_only = {k: v for k, v in opt_split.items() if k != "s3_r_only_weight"}
+    assert opt_split != legacy_r_only
+
+    # Nonzero truth_gauge_weight is always recorded in the receipt
+    cfg_tg = train_s3.Stage3TrainConfig(r_only_weight=0.5, s3_r_only_weight=0.0, truth_gauge_weight=0.25)
+    opt_tg = train_s3._stage3_optimizer_config(cfg_tg)
+    assert opt_tg["truth_gauge_weight"] == 0.25
+    assert opt_tg != opt_split
