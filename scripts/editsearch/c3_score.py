@@ -91,11 +91,11 @@ def omni(a) -> None:
             if panel != "np500":
                 continue
             qs = pl.DataFrame({"qid": list(bags), "spectra": list(bags.values())})
-            server = OmniServer(a.ckpt, spectra.path, amp=torch.float16, workers=2)
+            server = OmniServer(a.ckpt, spectra.path, amp=torch.float16, workers=2, table=False)
             values = server.score(rows, qs, a.out.parent / "omni_work")
             frame = values.select("qid", "ik14", omni=pl.col("score")).with_columns(panel=pl.lit(panel))
             _write(a.out, frame)
-            _score_receipt(a, a.ckpt, scope, [frame])
+            _score_receipt(a, a.ckpt, scope, [frame], records=server.last["records"], timing=server.last["seconds"])
             return
     raise ValueError("no np500 rows to score with guarded Omni")
 
