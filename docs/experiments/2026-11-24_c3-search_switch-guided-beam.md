@@ -267,3 +267,15 @@ row and construction of the sorted candidate map. Forecast .12–.22 CPU-h (floo
 (working minimum 1.0 GiB) and zero GPU. Use four CPU workers and preserve the shared fragment records.
 The two fixed score joins and paired bootstrap are expected under 20 CPU-s each (floor 5) with peak anon
 under .85 GiB (working minimum .35), zero GPU.
+
+The masked menu (25037) retained 15,737 candidates across 869 queries from 2,661 continued parents. Its
+nomination scope took 212 CPU-s and 2.15 GiB anon, versus the registered .05 CPU-h and 1.1 GiB estimates.
+The rewrite pack took 57 CPU-s and 2.69 GiB peak anon (25042). The inverse replay (25044) used 11.3 lease-s,
+5.38 GiB VRAM peak and 2.3% GPU busy. Final-slate preparation (25045) used 134 CPU-s and 1.07 GiB peak
+anonymous. It delivered 315,916 target-formula rows, all supported by the forward cache, and 313,867
+supported canonical spellings for 314,529 distinct drawings.
+
+Submit the forward, writer and np500 Omni verifiers as independent leases on the same sealed final slate.
+This arrangement lets controlled admission fit any eligible lease while an older, larger lease waits.
+The original candidate memberships, checkpoint digests, predictions and resource declarations hold.
+[Final CPU preparation receipt](../../data/tmp/c3_search_20261124/benchmark/final/prepare.json).
