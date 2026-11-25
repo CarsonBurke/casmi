@@ -104,7 +104,9 @@ def native_read(rows, queries, groups, arms, *, kin_channels=True):
     scores = tuple(f"{a}_{c}" for a in roles for c in ("score", "ll", "r"))
     comparisons = tuple((f"{a}_score", f"{b}_score") for a, b in pairings(arms) if b in roles)
     if "early" in arms:
-        comparisons += (("early_ll", "late_ll"), ("early_ll", "v4_ll"))
+        comparisons += (("early_ll", "v4_ll"),)
+    if arms == PATHWAY_ARMS:
+        comparisons += (("early_ll", "late_ll"),)
     ranks = query_rr(queries, rows.select("qid", "mkey", "is_true", *scores), scores)
     result = {"invariants": invariants, "cells": len(rows),
               "groups": summaries(ranks, groups, scores, comparisons),

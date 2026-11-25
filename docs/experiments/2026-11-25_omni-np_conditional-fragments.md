@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: omni-np
 arm: conditional-fragments
-status: running
-result: Fragment-first and formula-first finish the same 3,072 signed updates at −.007007 and −.005340 nats per scan. Matched held reads pending.
+status: completed
+result: Fragment-first misses the matched gate. Versus formula-first, NP500 −.00140, qualified W1 +.00042, H1 −.00102, z_np +.01305. Both lose .015–.020 joint MRR to V4 on the gate panels, with exact V4 R recovering most NP500 and W1 loss.
 topics: omni, architecture, forward-model, spectrum-density, training-recipe, eval-protocol, shortcut-leakage
 ---
 
@@ -58,3 +58,36 @@ CPU `26366` verified the registered NP500 and H1 physical CE input arrays in 7 w
 **Before counting exposure to known CE.** Reuse the fit's signed positive spectrum IDs and archived energy/adduct metadata. Count finite reported CE per acquisition draw by synthetic/public source and by the exact A/B boundary. Predict that reported CE is more complete in the fit than in the 36%-known NP500 bags and 0%-known H1 bags. Draw-level and bag-level availability are distinct denominators. Forecast 2–8 CPU-s (floor 1.2), .4–.9 GiB anon (floor .25), 1.75 GiB cap, one slot, zero GPU and 55s.
 
 CPU `26369` counted all 3,229,606 signed draws in .14 scoped CPU-s and .09 GiB sampled anon. Every synthetic E180 draw has at least one recorded CE value. Among 926,847 public draws, 659,470 have a finite CE and 267,377 lack it (28.85%). Overall 91.72% of the training draws have known CE. The A/B phases have nearly identical public availability. Energy input is much more widely available in the fit than on NP500 and H1, even with a stricter per-acquisition training denominator. A useful model for H1 must recover acquisition variation through a signal available when reported CE is absent. [Exact fit CE counts](../../data/tmp/omni_pathways_20261125/fit-ce.json) · [Builder](../../data/tmp/omni_pathways_20261125/fit-ce.py)
+
+**Before a fragment-first versus V4 interim read.** GPU `26348` is already producing the registered fragment-first tables. Formula-first `26350` remains behind protected higher-priority work. Use the identical native rows to read fragment-first versus original V4 as soon as the seven outputs finish, preserving the matched formula-first comparison as the decision. Expect a small movement in LL and less than .010 in joint score. Forecast 14–40 CPU-s (floor 8) and 1.7–3.6 GiB host (floor 1.1), cap 4.75 GiB, two slots, zero GPU and 145s. No additional GPU scoring is required for this read.
+
+CPU `26427` stopped because the reducer enabled the early/late LL contrast when only fragment-first was present. Guard the paired contrast on both arms and keep the early/V4 LL contrast when the control is absent. Retry the independent read against the same signed tables and original forecast. The scheduled paired readers already include both arms.
+
+CPU retry `26430` reached the z_np frontier, which invokes the bounded metric-key forkserver on newly relevant candidates. The scratch script lacked its main guard. Cancel the retry and guard the entry point before reopening the same input files. The scheduled paired reducers use the already guarded module entry point.
+
+### 2026-11-25 · Fragment-first versus original V4 interim read
+
+GPU `26348` scored all 2,340,768 cells in 540 wall-s, with 4.6 GiB peak anon, about 11.5 GiB device and 40% per-job busy over the contended lease. First graph setup was 101.9 s. CPU `26431` verified the independent held read in 16 wall-s at 1.82 GiB anon. Joint NP500 .58329 is −.01987 [−.03271,−.00824] from V4. Qualified W1 .31271 is −.01953 [−.02608,−.01313], H1 .16337 is −.01631 [−.03803,+.00226], and z_np .46130 is +.01754 [+.00038,+.03543]. Permutation MRR is .09618. NP500 and W1 LL-only decline by .01522 and .01878. The archived R weights are frozen and consume changed edge shares when E is repriced. The early/V4 read includes that transfer. The matched formula-first read determines the effect of pooling order at the same fit dose and objective.
+
+[Early/V4 comparison](../../data/tmp/omni_pathways_20261125/early-read.json) · [Builder](../../data/tmp/omni_pathways_20261125/early-read.py)
+
+**Before isolating propagation into R.** The fragment-first interim read shows lost LL-only and R-only rank. Keep the original archived V4 R on each physical candidate and recombine it with each fitted treatment's LL. Compare this post-read attribution with the actual joint results and LL-only ranks. This changes arithmetic on matched tables and makes no new model or deployment choice. Predict that pinning R recovers some joint MRR on NP500 and W1 and that some LL deficit remains. The [bright-arm exact-R diagnostic](2026-11-25_omni-np_bright-absence.md) needed 9 wall-s and 1.38 GiB anon for the same panels. Forecast 11–26 CPU-s (floor 8), 1.2–1.85 GiB anon (floor .9), 3 GiB cap, two slots, zero GPU and 95s.
+
+### 2026-11-25 · Matched held comparison misses the pathway gate
+
+| Panel | V4 joint MRR@25 | Formula-first | Fragment-first | Fragment-first minus formula-first [95%] |
+| --- | ---: | ---: | ---: | ---: |
+| NP500, 500 | .60316 | .58469 | .58329 | −.00140 [−.00765,+.00479] |
+| W1 copy-qualified, 2,726 | .33224 | .31229 | .31271 | +.00042 [−.00306,+.00394] |
+| H1, 154 | .17968 | .16439 | .16337 | −.00102 [−.01521,+.01380] |
+| Clean z_np, 171 | .44376 | .44825 | .46130 | +.01305 [−.00162,+.02979] |
+
+No registered gate panel gains .010. Both fit orders lose roughly .015–.020 joint MRR to V4 across the three gate panels. NP500 perm is .09618 fragment-first and .09700 formula-first, inside .11. Median right/wrong Spearman is .13208 and .13130, versus .11047 for V4. Likelihood-only fragment-first minus formula-first is +.00147 NP500, −.00113 qualified W1 and −.00148 H1. All per-candidate scan counts and their null masks match.
+
+On the 158 NP500 bags with multiple reported CE values, fragment-first advances +.00189 [−.00361,+.01001] over formula-first. The 320 bags without reported CE give −.00401 [−.01346,+.00413], and the 96 nearest-isomer bags at Tanimoto ≥.8 give −.00356 [−.01798,+.00858]. Qualified W1's 1,551 bags with multiple CE values show −.00029 [−.00436,+.00401]. Its 878 bags without reported CE show +.00279 [−.00470,+.01010]. The 34 H1 heavy/minor bags show −.00453 [−.01785,+.00393]. These cells show no consistent fragment-first advantage. H1 has no reported CE, and the energy bins use nominal values from their respective archives.
+
+**Fixed original R diagnostic.** Combining each fitted LL export with exactly the archived V4 R lifts fragment-first from .58329 to .60217 on NP500 and .31271 to .33166 on qualified W1, against V4 .60316 and .33224. The same substitution lifts formula-first to .59936 and .33182. With identical R, fragment-first minus formula-first is +.00282 [−.00123,+.00718] on NP500 and −.00016 [−.00152,+.00119] on W1. H1 remains .16305 fragment-first and .16594 formula-first under the substitution, compared with V4 .17968. The paired rank losses on NP500 and W1 arise mainly when frozen R consumes the repriced emissions. H1 also loses under the original R. A Q-off fit followed by Q-on serving and the formula-wide price restriction are limitations of this comparison. The result closes this matched frozen-backbone recipe at its registered dose.
+
+GPU `26350` finished in 501 wall-s at 4.3 GiB peak anon, 12.41 GiB peak device, and 41% per-job busy during concurrent work. Its 76.2 s graph setup covers all seven tables. The early held peak was 11.52 GiB. The common 11.5 GiB declaration underestimated both measured peaks, especially the formula-first run. A repeat of this grouping should budget from the 12.41 GiB peak. Card-wide utilization averaged 99.9% and 100.0% during sampled early and late held windows, with mean 280.8 W and 244.3 W. The signed paired reads used 1.02/2.12 GiB sampled anon and 4.04/12.86 scoped CPU-s on `26351`/`26352`. The exact-R reducer `26432` used 1.91 GiB anon and 4.94 CPU-s. Each GPU lease in this experiment stayed within 15 minutes.
+
+[NP500 and H1 paired read](../../data/tmp/omni_pathways_20261125/nph1.json) · [W1 and z_np paired read](../../data/tmp/omni_pathways_20261125/w1z.json) · [Exact-R analysis](../../data/tmp/omni_pathways_20261125/exact-r.json) · [Builder](../../data/tmp/omni_pathways_20261125/exact-r.py)
