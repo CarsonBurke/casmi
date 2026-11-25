@@ -1,0 +1,140 @@
+---
+date: 2026-11-24
+line: c3-evolve
+arm: fragment-complement-selection
+status: running
+result: "round 1 unranked direct + crossover 14/204 z_np, 88/534 z_other, 175/500 np500; previous complete beam 12/204, 78/534, 148/500; 109,683 nominations; guarded ranking in progress"
+topics: generation, editsearch-guided, c3-absent-truth, np-chemistry, shortcut-leakage
+---
+
+## 2026-11-24 · Formula-exact fragment complement selection
+
+The [previous beam](2026-11-24_c3-search_switch-guided-beam.md) retains only 12/204 z_np truths after
+nomination even though the exact two-edit plus direct audit supports 68. All 46 one-edit witness
+queries have an eligible parent, so a larger verifier cannot rescue that slate. The [old crossover
+census](2026-11-20_writer_absent-truth-system-reach-ceiling-independent.md) found .279 exact reach
+against .180 for direct writing across 1,424 queries. The [fixed donor-cap crossover
+read](2026-11-22_gen_crossover-read-at-donor-cap-512.md) gained .010 MRR from 35 new keys and lost
+.011 on incumbent keys. Its large batches of near-isomer decoys make reach alone insufficient.
+[Stage 2 registration](2026-11-24_gemini_isoformer-stage2-fragbind-rebal.md) motivates the independent
+np500 verifier. Its catalogue ranking and the C3 result measure different decisions.
+
+### Frozen panels and scores
+
+Reuse the signed C3 204 z_np, 534 z_other and 500 np500 bags at their observed formulas. Reuse the
+exact key, held-series and reference-copy vetoes, including the six quarantined acquisitions and the
+single empty bag retained in the denominator. The DB plus unguided writer slate is the normalization
+anchor. The direct control adds the sealed guided writer lane. The crossover arm adds to that same
+direct control. Compare it with the previous two-round beam plus guided/selected rewrite, with common
+verification, and record stage-wise nomination counts. The writer-analog donor archives may enter only
+if their fit, selection and physical donor scans satisfy this same embargo.
+
+On clean_z use the existing guarded switch joint, cuts-only forward and lossless writer PMI checkpoint
+bindings. On np500 substitute the frozen IsoFormer Stage 2 epoch-one score for switch. Fix its
+comparative context for every scored row to the same top-32 DB plus unguided writer anchors by the
+archived clean verifier. Standardize each of the three heads by the fixed query anchor's mean and
+standard deviation, and add them with equal weights. A held-out label does not select a scorer,
+weight, checkpoint, attachment, or continuation parent. Use the common heads when rescoring both
+the old and evolved candidate memberships.
+
+### Search and predictions before evaluation
+
+Enumerate reusable typed bridge fragments once for admitted unique parent drawings. Index by elemental
+counts and search exact complements lazily, using fragment mass evidence and parent rank to order legal
+two-parent joins and three-parent assemblies with a two-port middle fragment. Deduplicate end-of-round
+drawings by the exact metric-equivalence check. Allow at most 96 final nominations/query/round and
+24 seed draws/source with a broad donor pool in round one. In round two retain up to 12 guarded,
+Tanimoto-diverse high-scoring offspring and a smaller fixed seed pool to preserve exploration.
+Model scores are provenance-free. The proposer can use within-lane parent rank to spend candidates
+across chemically distinct donors. Read round one and both rounds at matched maximum budgets.
+
+Predict untruncated exact reach from the full evolved slate of .14–.24 on z_np, .20–.32 on z_other
+and .30–.46 on np500. The effect can be smaller than the old large-budget crossover result if the
+formula menu's attachment ambiguity dominates. Predict positive common-score MRR delta on np500
+and z_other, with a wide interval around a modest z_np effect. Report exact issued Reach@25/100,
+expected-tie MRR@25, paired intervals against direct and incumbent controls, and incumbent-displacement
+cost. Count the registered one-step witness queries whose truth was emitted by the new proposer.
+Promotion requires the brief's .15/.28/.35 Reach@25 targets and positive paired MRR at all panels.
+
+### Initial compute budget
+
+At most 118,848 nominations before equivalence per round, plus the fixed archived control. The
+structural minimum is one cache lookup or decomposition per distinct admitted parent, one formula index
+lookup per distinct emitted piece, and one drawing assembly per attempted nomination, with batches
+limited by matched complementary formulas. The first CPU arm expects .20–.60 CPU-h for caching,
+formula search, assembly and exact collisions (working floor .16 CPU-h) and 2.8 GiB peak anon (floor .9).
+The cost of elite keying and pair preparation is registered before their lease. No GPU during
+decomposition, structural search or metric-key certification.
+
+Reuse archived guarded scalar scores for unchanged drawings. Price GPU stages by the new
+candidate/acquisition rows and native batch shapes. The prior forward job spent 587 s over 315,916 rows
+on the generic reader, with 144 s memory-full. Avoid re-reading its archived candidates. IsoFormer
+replays must bind to the np500 rosters and process bounded fitted shards, with a measured per-shard
+memory and time declaration below the 20-minute hard cap.
+
+### Processed-copy and reference binding
+
+The conditioned writer's donor store excludes the 14,991 held identity keys. Its active donor archives
+contain at least one C3-blocked physical scan for two clean-z and four np500 questions, with 414 blocked
+scans across 161 otherwise admitted donor molecules in the backing store. The np500 conditioned decode
+archives also stop at their metadata. Use the sealed unguided and guided lossless draws and leave the
+conditioned checkpoint outside these runs until its fit and inference donor scans are certified.
+
+CPU reference binding validates the signed seed and acquisition files, reads the previous scalar score
+tables and freezes the direct, incumbent and fixed 32-anchor rosters. Forecast 12–25 CPU-s (floor 9 CPU-s
+for metadata and compact per-query joins), .85 GiB peak anonymous (floor .40), and zero GPU. The primary
+seed labelling and proposal paths do not read the truth table. Structural and ranking reads do so only
+after candidates have been sealed.
+
+### 2026-11-24 · Freeze the registered first round
+
+The completed seed audit gives five affected np500 donor lists. The reference job 25174 froze
+306,925 incumbent and direct rows with their original scalar scores and separate np500 anchors.
+It completed in 3 lease-s at .57 GiB peak anonymous memory. The guarded parent source pool includes
+exact-delta and unrestricted library hits plus signed DB and both lossless writer lanes. The new
+cache holds exact-drawing bridge records, including sparse bond orders, oriented fragment masks,
+attachment atoms, and compositions. See the [seed receipt](../../data/tmp/c3_evolve_20261124/seeds.json).
+
+Run full-population round one and the separately labelled structural comparison in the same CPU job.
+The labelled read costs under 25 CPU-s (floor 8 for column reads, exact candidate/truth alias checks,
+and paired query counts) with .95 GiB expected peak anonymous memory (floor .40). The first search
+remains at most 96 nominations per query. No GPU.
+
+### 2026-11-24 · First-round support and verifier admissions
+
+Job 25176 completed the full first round using 650 CPU-s and 2.23 GiB peak anonymous memory in the
+proposal scope. The bridge decomposition store occupies 30 MiB after this round. It emitted 109,683
+exact-formula candidates after identity deduplication. The two controls keep every query.
+
+| Panel | Direct | Previous complete beam | Direct + crossover round 1 | New exact keys | One-step witnesses emitted |
+|---|---:|---:|---:|---:|---:|
+| z_np | 11/204 | 12/204 | 14/204 | 3 | 2/46 |
+| z_other | 69/534 | 78/534 | 88/534 | 19 | 9/97 |
+| np500 | 110/500 | 148/500 | 175/500 | 65 | 48/216 |
+
+This is exact support before ranking. Median nominations are 90, 92, and 90 per query, respectively.
+Report the support independently of scorer outcomes. The z_np first-round improvement is two queries
+over the fully accumulated predecessor. The next round tests whether selective parents widen that gap.
+[Structural comparison](../../data/tmp/c3_evolve_20261124/support_round1/read.json).
+
+Use the new rows only for the pointwise scorers. The np500 fixed-context replay includes the original
+comparison rows and round-one offspring in the same preparation, with four query-wise balanced shards.
+Round two uses only new rows and the same baseline anchor members for IsoFormer. The program prices the
+following operations before submission. CPU preparation has zero GPU work.
+
+| Stage | Expected work and minimum | Expected peak anonymous and minimum | Device declaration |
+|---|---|---|---|
+| Stage binding, per round | 8–20 CPU-s, floor 5 | .8 GiB, floor .4 | CPU |
+| Writer/forward structure pack and inverse pair pack | 250–500 CPU-s combined, floor 160 | 3.4 GiB, floor 1.2 | CPU |
+| IsoFormer pack, per shard | 30–100 CPU-s, floor 20 | 2.8 GiB, floor 1.2 | CPU |
+| Switch scoring, clean_z per round | 12–28 useful GPU-s, floor 10, one native pair stream | 2.5 GiB, floor 1.4 | 7.5 GiB |
+| Guarded cut-forward, per round | 27–60 useful GPU-s, floor 20, new acquisition rows only | 3.0 GiB, floor 1.5 | 5 GiB |
+| Lossless writer, per round | 20–45 useful GPU-s, floor 15, canonical and formula-only passes | 2.0 GiB, floor 1.0 | 4 GiB |
+| Fixed-context IsoFormer, per shard | 22–58 useful GPU-s, floor 17 for kinetic counts and fitted 64-row reads | 4.2 GiB, floor 2.0 | 17 GiB |
+| Scorer joins and paired metrics, per read | 10–30 CPU-s, floor 8 | 1.0 GiB, floor .5 | CPU |
+| Elite keying and round two nomination | .20–.52 CPU-h, floor .15 | 3.2 GiB, floor 1.1 | CPU |
+
+The earlier 24,787-cell native IsoFormer read used 65.4 lease-s, with 15 GiB peak VRAM at two units.
+This replay uses one unit and fixed 32-anchor contexts. The first shard's lease includes kinetic count
+shape fitting and compilation. Use measured peak and timing before widening any declaration. Every
+GPU attempt is capped below twenty minutes and submitted at priority 2.

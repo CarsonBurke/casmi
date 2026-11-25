@@ -2677,3 +2677,18 @@ the 315,916-row sealed target-formula table, its writer spellings, score columns
 `benchmark/receipts/` preserves the CPU pack digests and GPU scope log after the transient inverse packs
 were reclaimed. `benchmark/read/` contains the shared guarded cut-forward, switch and writer read.
 `benchmark/read_omni/` contains the independent 500-query read using the guarded Omni checkpoint.
+
+### Formula-complement C3 crossover
+
+`data/cache/rdkit-*/c3-evolve-bridge-graphs-v1/` is a `casmi.cache.ValueStore` keyed by exact SMILES.
+Its nullable binary records contain neutral Kekulé sparse bonds, oriented bridge-side masks and
+elemental counts and small rooted fragment certificates. `casmi.absent.evolve.prepare_parents`
+extends the append-only store for the unique eligible parent drawings. The first 1,238-query pass
+left 30 MiB on disk. The decomposition excludes labelled truth structures from search inputs.
+
+`data/tmp/c3_evolve_20261124/` reuses the signed C3 panels and keeps the source certification,
+frozen 306,925-row direct/beam reference, previous guarded pointwise scores and the np500 baseline
+anchor IDs. `round1.parquet` holds 109,683 exact-formula offspring across the fixed queries, carrying
+the distinct donor keys. `support_round1/` holds exact per-query reach and links the earlier C3
+witness files. `stage*/` contains temporary verifier preparations and new score tables. The driver
+is `scripts/editsearch/c3_evolve_benchmark.sh`. [Protocol](experiments/2026-11-24_c3-evolve_fragment-complement-selection.md)
