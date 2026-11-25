@@ -1463,6 +1463,25 @@ The native Stage 3 score path consumes the sidecar and the signed
 input's native read table.
 [W1 input](experiments/2026-11-24_iso-rag_production-inputs.md) · [W1 sidecar](experiments/2026-11-24_iso-rag_native-sidecars.md#w1-sidecar-and-output-verification)
 
+`held-roster/` (1.9 MiB) freezes 358 selection and 358 calibration
+owners and their constructed present/ABSENT twins. `held-native/`
+(1.9 GiB) contains 42,223 native graph rows, 1,923 physical scans,
+86,733 candidate rows and 119,175 counted graph/acquisition keys.
+`held-reference/` (176 KiB) binds 2,860 guarded blind slots by owner.
+`held-library-input/` (96 KiB) binds those donors to the two native
+views. `held-sidecar/` (34 MiB) contains their 110,625 aligned peak
+positions with identity disabled. Builders are
+`scripts/iso_rag/{held_roster,held_geometry,held_donors,pack}.py`.
+Use `score-bags --bag-lane` and `scripts.iso_rag.held_read` for separate
+selection and absence calibration under the constructed pair protocol.
+[Native held record](experiments/2026-11-24_iso-rag_held-native.md)
+
+`shift-audit.json` (16 KiB) binds the signed production arrays to
+invariant, shifted-only and mixed-acquisition coverage across W1
+C2/C3, np500, clean-z and H1 mass bands. Build with
+`scripts/iso_rag/shift_audit.py`.
+[Shifted alignment audit](experiments/2026-11-24_iso-rag_shifted-support.md)
+
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
 
 - `store/k128/` (1.7 GB; `python -m casmi.libmatch.store`, `file_arrays` keyed on the library store's `mz.npy`):
