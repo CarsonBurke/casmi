@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: iso-unfreeze
 arm: joint-kinetic-axial
-status: running
-result: "NP500 matched MRR@25 .59479→.59630, Δ+.00152 [−.01776,+.02070], near-isomer Δ+.02655. Kinetic Δ+.01479 and residual Δ−.01071. Wrong-acquisition residual rho .397→.693. Both NP500 gates missed; other held reads pending."
+status: completed
+result: "Singleton joint fit misses promotion: np500 .59479→.59630 [Δ −.01776,+.02070], near-isomer Δ+.02655; kinetic Δ+.01479 and residual Δ−.01071. Wrong-acquisition residual rho .397→.693. Conditional clean-z Δ+.00082. Lead stopped pending H1 and W1 shards."
 topics: omni, architecture, training-recipe, shortcut-leakage, np-chemistry, eval-protocol
 code: scripts/iso_unfreeze/matched.sh
 ---
@@ -409,3 +409,20 @@ W1 fix completed both arms at a 4.3 GiB device peak. The first W1 rest scorer
 130 lease-s. Its partner uses the same inference geometry. The other rest
 part has fewer and smaller physical batches. Charge 9.5 GiB device on the
 remaining rest work and 5.5 GiB for future fix reads.
+
+W1 rest-00 top-GNN peaked at 7.5 GiB, supporting its 9.5 GiB admission.
+The smaller rest-01 frozen part measured 4.8 GiB. Lower the paired rest-01
+charge to 6.25 GiB with the same scoring geometry and host declaration.
+
+### 2026-11-25 · Decision and stop
+
+Reject promotion of the singleton fit. The registered NP500 gain and
+permutation gates both missed. The lead stopped the remaining held work
+after reviewing the total and channel reads. All 14 conditional clean-z
+leases and six W1 leases finished. Cancelled H1 25542–25545 and W1
+25560–25567 before start. The W1 outputs cover only the fix and two rest
+parts, so the full 2,750-query MRR and the 2,741-query qualified MRR
+remain unmeasured. H1 has no scored result. The
+[terminal job ledger](../../data/tmp/iso_unfreeze_20261124/held-jobs/retired.tsv)
+retains these states. The next experiment tests the same derivative path
+in the donor-centred co-trainer with an explicit residual objective.

@@ -21,7 +21,8 @@ case "$panel/$part" in
     np500/perm) prepared=np500; units=1; vram=19; memory=5.5G; limit=8m ;;
     h1/h1-*) prepared=h1-formula-sharded; units=2; vram=12.5; memory=4.5G; limit=9m ;;
     w1/w1-0*) prepared=w1-copy-sharded; units=4; vram=12; memory=5G; limit=5m ;;
-    w1/w1-rest-*) prepared=w1-copy-sharded; units=4; vram=9.5; memory=5G; limit=7m ;;
+    w1/w1-rest-00) prepared=w1-copy-sharded; units=4; vram=9.5; memory=5G; limit=7m ;;
+    w1/w1-rest-01) prepared=w1-copy-sharded; units=4; vram=6.25; memory=5G; limit=7m ;;
     w1/w1-fix) prepared=w1-copy-sharded; units=4; vram=5.5; memory=4.5G; limit=3m ;;
     clean_z/z-*) prepared=clean_z; units=2; vram=5.1; memory=4G; limit=3m ;;
     *) printf 'Unknown held part %s/%s\n' "$panel" "$part" >&2; exit 2 ;;
