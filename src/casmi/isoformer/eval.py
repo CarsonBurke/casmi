@@ -254,8 +254,12 @@ def score_table(
     cells = odata.QueryCells.of_terms(
         terms["sel_cell"].to_numpy(), terms["query"].to_numpy(), terms["row"].to_numpy(), terms["spectra"].to_numpy()
     )
+    # Keep eval VRAM bounded (<8 GiB): cap `max_units=1` and `eval_pairs=750_000` whenever `cands > 64` so
+    # `kinetics.py:edge_table` never balloons past the job's VRAM declaration on shared GPU runs.
+    eff_units = 1 if cands > 64 else max_units
+    eff_pairs = 750_000 if cands > 64 else 1_100_000
     rs = odata.QueryReadSet(table_dir.name, store, spectra, cells, cands=cands)
-    shape = _pack_read_batches(rs, ct, cands=cands, max_units=max_units)
+    shape = _pack_read_batches(rs, ct, cands=cands, max_units=eff_units, eval_pairs=eff_pairs)
     coll = odata.QueryReadCollator(store, spectra, shape, raw_peaks=raw_peaks)
 
     model, mcfg, bb_path = load_isoformer(ckpt_path, device)
@@ -327,6 +331,9 @@ def score_table(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     final_df.write_parquet(out_path)
     print(f"Wrote {out_path} ({final_df.height:,} rows) in {time.perf_counter()-t0:.1f}s", flush=True)
+    if device.type == "cuda":
+        del model, backbone
+        torch.cuda.empty_cache()
 
 
 def _eval_rr_per_query(df: pl.DataFrame, score_col: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
