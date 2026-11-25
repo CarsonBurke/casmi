@@ -471,7 +471,8 @@ def _s3_geometry(pack: Stage3Pack) -> dict:
 
 
 def _joint_fit_binding(cfg: Stage3TrainConfig, train: Stage3Pack, val: Stage3Pack, sha: str | None,
-                       exclusion: dict | None, library: dict | None) -> dict | None:
+                       exclusion: dict | None, library: dict | None, *,
+                       raw_spectra_store: Path | None = None) -> dict | None:
     if sha is None:
         return None
     s3 = Path(cfg.s3_dir)
@@ -493,6 +494,15 @@ def _joint_fit_binding(cfg: Stage3TrainConfig, train: Stage3Pack, val: Stage3Pac
     stage_cfg = staged["config"]
     stage_inputs = staged["inputs"]
     fit, development = _s3_geometry(train), _s3_geometry(val)
+    if "backbone_checkpoint" in stage_inputs:
+        from casmi.spectra import CORPUS
+
+        raw = CORPUS / "spectra_store" if raw_spectra_store is None else raw_spectra_store
+        if (stage_inputs["backbone_checkpoint"]["sha256"] != sha
+                or library not in (stage_inputs["fit_r4"], stage_inputs["fit_r25"])
+                or stage_inputs["raw_peak_offsets"] != receipt.file_digest(raw / "peak_off.npy")
+                or stage_inputs["spectra_offsets"] != receipt.file_digest(groups / "spectra/off.npy")):
+            raise ValueError("the backbone, Flash sidecar or spectra differ from the counted V4 fit")
     if (stage_cfg["donor_missing"] or stage_cfg["steps"] != cfg.fixed_steps
             or stage_cfg["s3_units"] != cfg.s3_max_units
             or stage_cfg["s3_inputs"] != stage3_binding(s3, s3 / "edges.npz")

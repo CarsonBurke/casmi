@@ -222,6 +222,7 @@ def load_stage3_splits(
     require_inherited_val: bool = False,
     blocked_bags: pl.Series | None = None,
     plan: Path | None = None,
+    extra_selection_keys: pl.Series | None = None,
     raw_spectra_store: Path | None = None,
 ) -> tuple[Stage3Pack, Stage3Pack, PackedStore, PackedSpectra, np.ndarray]:
     """Load `s3_dir/{manifest.json,bags.parquet,lists_s3.parquet,edges.npz}` opening the receipt's exact `stores.packed`
@@ -244,6 +245,8 @@ def load_stage3_splits(
     edges_p = s3_dir / "edges.npz"
     if require_sealed_edges and not edges_p.exists():
         raise FileNotFoundError(f"Missing sealed {edges_p} (wait for edge count seal before fitting)")
+    if extra_selection_keys is not None and (plan is not None or not require_inherited_val):
+        raise ValueError("extra selection keys require building an inherited Stage 3 split")
     raw_peaks = odata.store_peak_counts(spectra, raw_spectra_store)
     if plan is not None:
         tr_pack, val_pack = torch.load(plan, map_location="cpu", weights_only=False)
@@ -276,6 +279,8 @@ def load_stage3_splits(
         b_tr = bags.filter(~pl.col("group").is_in(list(v_grps)))
 
     selection_keys = b_val["truth_key"].unique() if require_inherited_val else None
+    if extra_selection_keys is not None:
+        selection_keys = pl.concat([selection_keys, extra_selection_keys]).unique()
     if blocked_bags is not None:
         blocked_bags = blocked_bags.cast(bags.schema["bag_id"], strict=True)
         if blocked_bags.null_count() or not blocked_bags.is_in(bags["bag_id"].implode()).all():

@@ -153,6 +153,11 @@ The exact-count staging buffers occupy 34.34 GB and are read by `scripts/omni_np
 `scripts/omni_np/run.py stage-fit`. The paired eligibility receipts and independent
 `joint-plan-audit.json` are required by `scripts/omni_np/fresh.py`. `final-read-after-recovery.sh`
 preserves the registered terminal score and signed read commands during the host GPU outage.
+`runs/omni/omni-np/v4-joint/` (245 MiB) keeps the native optimizer state and six fixed EMA publications.
+The final `ema_15528.pt` (26.9 MiB) has a verified IsoFormer freeze and holdout receipt in
+`data/tmp/omni_np_v4_20261125/frozen-backbone.json`. The seven `omni-v4-clean` score channels and
+bindings (109.5 MiB) from `casmi.omni.evaluate` feed the fixed native, attribution and nomination reads
+in that experiment directory. The terminal EMA is a research artifact after the failed promotion gate.
 [V4 experiment](experiments/2026-11-25_omni-np_v4-two-stage.md)
 
 `data/tmp/omni_np_kin2_gap_20261125/` (428 KiB) holds digest-bound training-exposure and paired rank
@@ -1698,6 +1703,23 @@ six exclusions as `v4-preflight/`. The W1 source receipt
 records which aligned Flash scores are available at the
 selected physical rows.
 [Flash readout record](experiments/2026-11-25_iso-rag_v4-flash-analog-readout.md)
+
+`data/tmp/iso_rag_20261125/v4-counted-donor-plan/` holds
+the shared Omni V4 Stage 3 optimizer input. Build it with
+`scripts.iso_rag.v4_counted_plan`. The native S2 and S3 plans
+are 29.1 and 119.4 MB. The projected R4 and R25 Flash fit views
+bring the tree to 2.1 GiB logical, with unchanged arrays shared
+by reflink. The planner partitions the native ordinary S2
+archive at the inherited 500 formula groups, removes training
+rivals that carry their corrected keys, and verifies exact edge
+counts across both epochs. The strict S3 packs and the two
+Flash fit views also withhold inherited validation identities.
+The receipt binds the 15,528-step Omni V4 backbone, the existing
+six fit exclusions, both projected Flash manifests and the two
+native plans. The consumer is signed `casmi.isoformer.train_s3`
+with 9,576 fixed updates. Independent selection and calibration
+still use the signed outer packs.
+[Counted plan record](experiments/2026-11-25_iso-rag_v4-counted-donor-plan.md)
 
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
