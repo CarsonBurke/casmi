@@ -2,9 +2,9 @@
 date: 2026-11-24
 line: spec2fp
 arm: formula-residual-reader
-status: planned
+status: completed
 topics: inverse, architecture, training-recipe, shortcut-leakage, eval-protocol
-result: unknown
+result: Held-out gate failed. H1 .0240 and np500 .2341 standalone, np500 fusion −.0028, fixed-formula association-shuffle loss .0094, W1 union-128 −11 truths.
 code: src/casmi/spec2fp/model.py
 ---
 
@@ -21,3 +21,7 @@ The [guarded population](2026-11-24_spec2fp_guarded-inputs.md) supplies measured
 **Predictions and gate.** Forecast H1 .17–.25 standalone, np500 .45–.61 and np500 fixed fusion change −.01 to +.035. Predict .05–.20 median within-query right/permuted Spearman and at least .05 MRR loss under the fixed-formula association intervention. Promote only at the brief's stronger gates: H1 ≥.25 and positive H1 fusion, np500 ≥.5977 and ≥+.02 fixed fusion with positive ≥.8 nearest-rival slice, positive W1 np and pub non-member moves and SetRank union-128 recall, and positive discrimination on clean_z/z_np. Report the fixed comparison scope and exact expected-tie RR@25.
 
 **Profile before fit.** Run 50 true listwise training updates on the staged BF16 model and its real input shapes, after recording compilation separately. Use fixed CUDA replay and measure whole-lease utilization separately from steady updates. At batch 256 × 96 peak tokens, the dense projection and MLP floor is about .39 TFLOP per training update before attention, bit heads, and contrastive targets. Forecast 1–5 GPU-s of warm updates in the 50-step study, with 2.7–4 GiB peak allocated device memory for resident input, activations and optimizer. Seal the realized host/VRAM declarations and attempt limit against the exact pack before submitting. The 80% busy and under-20-minute conditions apply to each full training lease.
+
+## 2026-11-24 · Registered read complete
+
+The [resident fit](2026-11-24_spec2fp_resident-fit.md) finished all 16,384 updates. The [held-out gates](2026-11-24_spec2fp_held-ranking-gates.md) establish that this checkpoint should stay experimental. Its spectral posterior improves proper internal bit loss and ranks full clean-z injected truth buckets above the tie control. H1 and np500 standalone discrimination, np500 fusion, spectrum-use checks and W1 nomination miss the promotion thresholds.
