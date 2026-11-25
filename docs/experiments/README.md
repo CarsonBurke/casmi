@@ -8,6 +8,7 @@ This index is generated from the headers by `python -m casmi.records index`; don
 
 | date | line | status | experiment | result | topics |
 |---|---|---|---|---|---|
+| 2026-11-25 | omni-np | running | [2026-11-25 · Acquisition-matched Omni donor supervision](2026-11-25_omni-np_v3-same-ion.md) | unknown | omni, instrument-shift, np-chemistry, eval-protocol, shortcut-leakage |
 | 2026-11-25 | iso-rag | completed | [H1 fragment evidence by mass and acquisition adduct](2026-11-25_iso-rag_h1-adduct-physics.md) | H1 Na/Cl fragment weight .3765/.4265 at p160; heavy truth-only support .0025 vs .0110 hard-rival-only; tighter exact mass fails to separate heavy isomers | formula-adduct, forward-model, omni, architecture, spectrum-density, instrument-shift, np-chemistry |
 | 2026-11-25 | iso-rag | completed | [Preserve curated drawings that change exact scoring identity](2026-11-25_iso-rag_catalogue-variant-preservation.md) | 805,663 COCONUT/ChEBI drawings indexed; all three audited z_np keys recover in full-source exact lookup; primary SHA preserved | data-sources, metric-key, retrieval-recall, c3-absent-truth |
 | 2026-11-25 | iso-kaggle | running | [2026-11-25: stage3-async-telemetry (iso-kaggle)](2026-11-25_iso-kaggle_stage3-async-telemetry.md) | "Stage 3 removes six scalar host reads per ordinary update. The fixed two-update checkpoint and rounded training telemetry match the fixture; six CPU tests passed. GPU throughput pending." | architecture, speed, compute-infra |

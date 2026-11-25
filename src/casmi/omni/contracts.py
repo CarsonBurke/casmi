@@ -166,10 +166,13 @@ class OmniShape(KShape):
     prior_inputs: bool = False
     edits: int = 0
     options: int = 0
+    matched_donors: bool = False  # the unit is an explicitly matched two-way rank comparison
 
     def __post_init__(self):
         if self.members < 1 or (self.members > 1 and not self.units):
             raise ValueError("members >= 1, and more than one only with units")
+        if self.matched_donors and (not self.units or min(self.members, self.cands) < 2):
+            raise ValueError("matched donors require a two-member candidate grid")
         if bool(self.edits) != bool(self.options):
             raise ValueError("edit pairs and options come together")
         if self.edits and not self.queries:
@@ -193,6 +196,8 @@ class OmniShape(KShape):
                 f["q_logw"] = (f32, (U * C,))
             if self.queries:
                 f["q_query"] = (i32, (U * K,))
+            if self.matched_donors:
+                f["q_matched"] = (u8, (U,))
         if self.queries or self.edits:
             f["n_omni"] = (i64, (4,))  # queries, units, edit pairs, options
         if self.queries:

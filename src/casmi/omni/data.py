@@ -214,6 +214,7 @@ class UnitStream:
     c_off: np.ndarray
     col: np.ndarray
     ends: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int64))
+    matched: np.ndarray | None = None
 
     def __len__(self) -> int:
         return len(self.group)
@@ -225,10 +226,21 @@ class UnitStream:
         sa, se = int(self.spec_off[ma]), int(self.spec_off[me])
         return UnitStream(self.group[a:e], self.m_off[a : e + 1] - ma, self.member[ma:me], self.truth[ma:me],
                           self.deleted[ma:me], self.spec_off[ma : me + 1] - sa, self.spec[sa:se],
-                          self.c_off[a : e + 1] - ca, self.col[ca:ce])
+                          self.c_off[a : e + 1] - ca, self.col[ca:ce],
+                          matched=self.matched[a:e] if self.matched is not None else None)
 
     def batch(self, b: int) -> UnitStream:
         return self.slice(int(self.ends[b - 1]) if b else 0, int(self.ends[b]))
+
+    def take(self, order: np.ndarray) -> UnitStream:
+        """Gather whole units in a chosen order before they are packed into steps."""
+        members, widths = ranges(self.m_off, order)
+        scans, lengths = ranges(self.spec_off, members)
+        cols, sizes = ranges(self.c_off, order)
+        csr = lambda counts: np.r_[0, np.cumsum(counts)].astype(np.int64)  # noqa: E731
+        return UnitStream(self.group[order], csr(widths), self.member[members], self.truth[members],
+                          self.deleted[members], csr(lengths), self.spec[scans], csr(sizes), self.col[cols],
+                          matched=self.matched[order] if self.matched is not None else None)
 
     @property
     def k(self) -> np.ndarray:
@@ -243,6 +255,8 @@ class UnitStream:
         for x in (self.group, self.m_off, self.member, self.truth, self.deleted, self.spec_off, self.spec,
                   self.c_off, self.col, self.ends):
             h.update(np.ascontiguousarray(x).tobytes())
+        if self.matched is not None:
+            h.update(np.ascontiguousarray(self.matched).tobytes())
         return h.hexdigest()[:16]
 
     @classmethod
@@ -255,8 +269,12 @@ class UnitStream:
             return np.concatenate(out).astype(np.int64)
 
         cat = lambda name: np.concatenate([getattr(p, name) for p in parts])  # noqa: E731
+        matched = None
+        if any(p.matched is not None for p in parts):
+            matched = np.concatenate([np.zeros(len(p), bool) if p.matched is None else p.matched for p in parts])
         return cls(cat("group"), cat_off([p.m_off for p in parts]), cat("member"), cat("truth"), cat("deleted"),
-                   cat_off([p.spec_off for p in parts]), cat("spec"), cat_off([p.c_off for p in parts]), cat("col"))
+                   cat_off([p.spec_off for p in parts]), cat("spec"), cat_off([p.c_off for p in parts]), cat("col"),
+                   matched=matched)
 
 
 def unit_instances(us: UnitStream, lists: Lists):
@@ -308,6 +326,7 @@ class UnitConfig:
     single_dataset: bool = False
     spectra_counts: tuple[float, ...] = ()
     coverage: str = ""  # optional lookup of physical public acquisition strata
+    donors: str = ""  # signed pairs of positive members with matched acquisitions
     # Q's layout: a step lays its spectra out per (query, spectrum) slot (`write_slots`), and the packer counts them so.
     queries: bool = False
 
@@ -370,6 +389,47 @@ def coverage_solo(g: Groups, members: np.ndarray, spec_off: np.ndarray,
             candidates = ids[ions == rng.choice(eligible)]
             next_spec[begin:end] = np.sort(rng.choice(candidates, end - begin, replace=False))
     return spec_off, next_spec
+
+
+@cache
+def donor_tape(path: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    with np.load(path, allow_pickle=False) as rows:
+        owner, scan, stratum, quota = (rows[name] for name in ("owner", "scan", "stratum", "quota"))
+    if (owner.ndim != 2 or owner.shape[-1] != 2 or scan.shape != owner.shape
+            or stratum.shape != (len(owner),) or quota.shape != (3,)
+            or (owner[:, 0] >= owner[:, 1]).any() or (scan < 0).any() or (quota <= 0).any()
+            or (stratum < 0).any() or (stratum >= len(quota)).any()):
+        raise ValueError("malformed matched donor roster")
+    return owner, scan, stratum, quota
+
+
+def matched_donors(g: Groups, lists: Lists, cfg: UnitConfig, epoch: int) -> UnitStream:
+    owner, scan, stratum, quota = donor_tape(cfg.donors)
+    rng = np.random.default_rng((cfg.seed, 8, epoch))
+    selected = []
+    for lane, limit in enumerate(quota):
+        candidates = np.flatnonzero(stratum == lane)
+        selected.append(rng.permutation(candidates)[:limit])
+    i = rng.permutation(np.concatenate(selected))
+    mol = owner[i]
+    members = np.searchsorted(g.mol_id, mol)
+    if np.any(members >= len(g.mol_id)) or not np.array_equal(g.mol_id[members], mol):
+        raise ValueError("matched donors address another owner roster")
+    if not eligible(g, cfg.unit_members)[members].all() or np.any(g.e180[members[:, 0]] != g.e180[members[:, 1]]):
+        raise ValueError("matched donors must be eligible positives of the same source class")
+    truth = np.flatnonzero(lists.kind == TRUTH)
+    positive = np.full(len(g.mol_id), -1, np.int64)
+    index = np.searchsorted(g.mol_id, lists.owner[truth])
+    present = (index < len(g.mol_id)) & (g.mol_id[np.minimum(index, len(g.mol_id) - 1)] == lists.owner[truth])
+    positive[index[present]] = truth[present]
+    col = positive[members]
+    keys = lists.key[col]
+    if (col < 0).any() or (keys < 0).any() or np.any(keys[:, 0] == keys[:, 1]):
+        raise ValueError("a matched donor is missing a distinct guarded truth column")
+    offsets = np.arange(0, 2 * len(i) + 1, 2, dtype=np.int64)
+    return UnitStream(g.group[members[:, 0]], offsets, members.ravel(), np.tile([0, 1], len(i)),
+                      np.zeros(2 * len(i), bool), np.arange(2 * len(i) + 1, dtype=np.int64),
+                      scan[i].ravel(), offsets, col.ravel(), matched=np.ones(len(i), bool))
 
 
 def unit_epoch(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, epoch: int) -> tuple[UnitStream, dict]:
@@ -543,9 +603,20 @@ def epoch_items(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, epoch
     us, counts = unit_epoch(g, lists, ct, ucfg, epoch)
     if not len(us):
         raise ValueError("no group has two eligible members: there are no units")
+    solo = solo_epoch(g, ucfg, us, epoch) if solos else None
+    if ucfg.donors:
+        pairs = matched_donors(g, lists, ucfg, epoch)
+        if len(pairs):
+            combined = UnitStream.concat([us, pairs])
+            added = np.zeros(len(combined), bool)
+            added[np.arange(len(pairs)) * len(combined) // len(pairs)] = True
+            order = np.empty(len(combined), np.int64)
+            order[added] = np.arange(len(us), len(combined))
+            order[~added] = np.arange(len(us))
+            us = combined.take(order)
+        counts = counts | {"matched_units": len(pairs), "units": len(us), "members": len(us.member)}
     out = {"units": us, "counts": counts, "solo": None, "is_solo": np.zeros(len(us), bool)}
     if solos:
-        solo = solo_epoch(g, ucfg, us, epoch)
         out["solo"], out["is_solo"] = solo, np.random.default_rng((ucfg.seed, 5, epoch)).permutation(
             np.r_[np.zeros(len(us), bool), np.ones(len(solo[0]), bool)])
         out["counts"] = counts | {"solos": len(solo[0]), "solo_spectra": int(solo[1][-1])}
@@ -765,7 +836,10 @@ def build_plan(cfg, g: Groups, ct: CostTables, lists: Lists | None = None,
     batch_sum = lambda x: np.where(per_batch > 0, np.add.reduceat(x, np.minimum(starts, len(x) - 1)), 0)  # noqa: E731
     terms = batch_sum(units.k)
     # A member's truth cell holds its spectra once each: the units' truth spectra a step.
-    truths = batch_sum(np.add.reduceat(np.diff(units.spec_off), units.m_off[:-1]))
+    truth_draws = np.add.reduceat(np.diff(units.spec_off), units.m_off[:-1])
+    if units.matched is not None:
+        truth_draws = np.where(units.matched, 0, truth_draws)
+    truths = batch_sum(truth_draws)
     solo_inst = np.diff(np.r_[0, nll.spec_off[nll.ends]])
     info["nll"]["spectra_per_batch"] = {"solo": float(solo_inst.mean()), "truth": float(truths.mean())}
     info["comb"] = {"chunks": caps.tolist(), "rows": rows, "steps": np.bincount(bucket, minlength=len(caps)).tolist(),
@@ -788,6 +862,8 @@ def build_plan(cfg, g: Groups, ct: CostTables, lists: Lists | None = None,
     plan.info["seconds"] = time.monotonic() - t0
     q_comb = size_class(int((np.diff(np.r_[0, nll.ends]) + terms).max()), SIZE_BITS["queries"])
     plan = _omni_shapes(plan, query, prior_inputs, drop, 0, q_comb, weighted=lists.weighted)
+    if ucfg.donors:
+        plan.comb_shapes = tuple(replace(s, matched_donors=True) for s in plan.comb_shapes)
     if cfg.pin_shapes:
         plan = pin_shapes(plan, need, load_shapes(Path(cfg.pin_shapes)), cfg.pin_shapes)
     return _with_negatives(plan, g, lists)
@@ -956,7 +1032,8 @@ def unit_config(cfg) -> UnitConfig:
     return UnitConfig(unit_members=cfg.unit_members, members=cfg.members, cands=cfg.cands,
                       rank_pairs=cfg.unit_pair_budget or cfg.rank_pairs, spectra_per_mol=cfg.unit_spectra or cfg.spectra_per_mol, delete_share=cfg.delete_share,
                       delete_near=cfg.delete_near, seed=cfg.seed, single_dataset=cfg.unit_dataset,
-                      spectra_counts=tuple(cfg.unit_spectra_counts), coverage=cfg.unit_coverage, queries=cfg.query)
+                      spectra_counts=tuple(cfg.unit_spectra_counts), coverage=cfg.unit_coverage,
+                      donors=getattr(cfg, "unit_donors", ""), queries=cfg.query)
 
 
 def step_counts(plan: OmniPlan, g: Groups, lists: Lists | None) -> dict[str, np.ndarray]:
@@ -1116,6 +1193,12 @@ class OmniCollator:
         v["q_n"][:nu] = n
         if "q_k" in v:
             v["q_k"][:nu] = k
+        if sh.matched_donors:
+            v["q_matched"][:] = 0
+            if us.matched is not None:
+                if ((k[us.matched] != 2) | (n[us.matched] != 2)).any():
+                    raise ValueError("matched donor units require two members and their two truth columns")
+                v["q_matched"][:nu] = us.matched
         # Column c's batch molecule: the first instance of (unit, member 0, c), member 0's spectra c-major.
         im = v["i_mol"][: nn_ + nr]
         k0 = np.diff(us.spec_off)[us.m_off[:-1]]

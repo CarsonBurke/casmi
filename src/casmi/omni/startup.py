@@ -214,7 +214,8 @@ def save_plan(plan: odata.OmniPlan, stage: Path) -> dict:
         stream = getattr(plan, name)
         record[name] = type(stream).__name__ if stream is not None else None
         if stream is not None:
-            arrays.update({f"{name}.{f.name}": getattr(stream, f.name) for f in fields(stream)})
+            arrays.update({f"{name}.{f.name}": getattr(stream, f.name) for f in fields(stream)
+                           if getattr(stream, f.name) is not None})
     for name in ("comb_bucket", "negatives"):
         if (array := getattr(plan, name)) is not None:
             arrays[name] = array
@@ -239,7 +240,8 @@ def load_plan(path: Path, meta: dict) -> odata.OmniPlan:
             if tag is None:
                 return None
             stream_type = kind[tag]
-            return stream_type(**{f.name: arrays[f"{name}.{f.name}"] for f in fields(stream_type)})
+            return stream_type(**{f.name: arrays[f"{name}.{f.name}"] for f in fields(stream_type)
+                                  if f.name != "matched" or f"{name}.matched" in arrays})
 
         return odata.OmniPlan(
             nll=stream("nll"), rank=stream("rank"),

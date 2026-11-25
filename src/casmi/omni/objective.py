@@ -145,6 +145,13 @@ def matching(sc: Scores, u: Units) -> dict[str, torch.Tensor]:
     return out if sc.r is None else out | gauge(sc.r, u)
 
 
+def matched_readout(r: torch.Tensor, u: Units, matched: torch.Tensor) -> torch.Tensor:
+    """Two member terms per explicitly matched pair, independent of its likelihood margin."""
+    cross = r[:, :2].gather(2, u.truth[:, None, :2].expand(-1, 2, -1))
+    margin = (cross[:, 0, 0] - cross[:, 0, 1]) + (cross[:, 1, 1] - cross[:, 1, 0])
+    return 2 * torch.where(matched, torch.nn.functional.softplus(-margin), 0).sum()
+
+
 def gauge(r: torch.Tensor, u: Units) -> dict[str, torch.Tensor]:
     """`matching`'s "gauge" and "gauge_spread" of R's logits r (U, K, C): sums over the units of k >= 2, each unit
     weighing k (its terms) times its mean over the list's columns, so the step's division by the term count makes

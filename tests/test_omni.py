@@ -376,6 +376,19 @@ def shifted(sc: Scores, u, rng) -> Scores:
     return Scores(sc.ll + (sc.w * f1 + g) * live, sc.w, None if sc.r is None else sc.r + f2 * live)
 
 
+def test_matched_readout_cancels_offsets_and_skips_ordinary_units():
+    u, scores, _ = grid(3)
+    matched = (torch.arange(len(u.k)) == 2)
+    value = objective.matched_readout(scores.r, u, matched)
+    row_bias = torch.arange(scores.r.shape[1])[None, :, None].to(scores.r)
+    column_bias = torch.arange(scores.r.shape[2])[None, None, :].to(scores.r)
+    moved = objective.matched_readout(scores.r + row_bias + column_bias, u, matched)
+    torch.testing.assert_close(value, moved)
+    value.backward()
+    assert torch.count_nonzero(scores.r.grad[~matched]) == 0
+    assert torch.count_nonzero(scores.r.grad[matched]) == 4
+
+
 @pytest.mark.parametrize("readout", [True, False])
 def test_any_f_of_c_leaves_both_matching_directions_unchanged(readout):
     """C1: structure-only terms (a per-spectrum f(c), entering ll weighted by each member's spectra; a per-cell f(c);
