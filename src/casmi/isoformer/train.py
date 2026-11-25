@@ -147,13 +147,16 @@ def _load_or_pack_plan(splits, cfg: TrainConfig):
     cache_path = Path(cfg.plan_cache) if cfg.plan_cache else None
     if cache_path is not None and cache_path.exists():
         ck = torch.load(cache_path, map_location="cpu", weights_only=False)
+        def _norm_p(p: str) -> str:
+            return str(Path(p).resolve()) if p else ""
+
         if (
             ck.get("epochs", 0) >= cfg.epochs
             and ck.get("max_units") == cfg.max_units
             and ck.get("rank_pairs") == cfg.rank_pairs
             and ck.get("seed") == cfg.seed
             and ck.get("rebalance", False) == cfg.rebalance
-            and ck.get("lists_path", "") == cfg.lists_path
+            and _norm_p(ck.get("lists_path", "")) == _norm_p(cfg.lists_path)
         ):
             print(f"Loaded cached unit plan ({cfg.epochs}/{ck['epochs']} epochs) from {cache_path}", flush=True)
             return ck["val_pack"], ck["train_epochs"][: cfg.epochs]
