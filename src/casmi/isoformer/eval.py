@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
@@ -29,8 +30,8 @@ from casmi.device import amp_dtype as device_amp_dtype
 from casmi.device import require_fp32_matmul
 from casmi.e2s.kpack import canonical
 from casmi.e2s.ktrain import CostTables
-from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
-from casmi.isoformer.checkpoint import load_checkpoint
+from casmi.isoformer.backbone import backbone_trainable_parameters, extract_backbone, load_frozen_omni
+from casmi.isoformer.checkpoints import load_checkpoint
 from casmi.isoformer.data import (
     KMINE2,
     ROOT,
@@ -45,21 +46,75 @@ from casmi.metric import grouped_rr
 from casmi.omni import data as odata
 from casmi.omni import evaluate as oeval
 from casmi.omni.contracts import OmniShape
+from casmi.omni.model import OmniModel
+from casmi.receipt import file_digest
 
 NP500 = ROOT / "data/tmp/verifier_20261122/np500"
 W1 = ROOT / "data/e2s/omni/w1"
+FIXED_CONTEXT_MODES = ("fixed-ctx", "fixed-formula-ctx")
 
 
-def load_isoformer(ckpt_path: Path, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig, Path]:
-    ck = load_checkpoint(ckpt_path)
+def _load_axial(ck: Mapping, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig]:
     mcfg = IsoFormerConfig(**ck["model_config"])
     model = IsoFormer(mcfg).to(device)
     model.load_state_dict(ck["model"])
     model.eval()
-    bb_path = Path(ck["backbone_ckpt"])
-    if not bb_path.is_absolute():
-        bb_path = ROOT / bb_path
-    return model, mcfg, bb_path
+    return model, mcfg
+
+
+def _backbone_path(ck: Mapping) -> Path:
+    return ROOT / Path(ck["backbone_ckpt"])
+
+
+def load_isoformer(ckpt_path: Path, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig, Path]:
+    """Load the axial model and its base checkpoint path for callers that only inspect the axial model."""
+    ck = load_checkpoint(ckpt_path)
+    model, cfg = _load_axial(ck, device)
+    return model, cfg, _backbone_path(ck)
+
+
+def load_scoring_models(
+    ckpt_path: Path,
+    device: torch.device,
+    *,
+    backbone_ckpt: Path | None = None,
+) -> tuple[IsoFormer, IsoFormerConfig, OmniModel]:
+    """Load the axial and kinetic weights as a matched pair, including the trained Omni overlay."""
+    ck = load_checkpoint(ckpt_path)
+    base_path = backbone_ckpt if backbone_ckpt is not None else _backbone_path(ck)
+    backbone = _load_scoring_backbone(ck, ckpt_path, base_path, device)
+    model, cfg = _load_axial(ck, device)
+    return model, cfg, backbone
+
+
+def _load_scoring_backbone(ck: Mapping, ckpt_path: Path, base_path: Path, device: torch.device) -> OmniModel:
+    mode = ck.get("train_config", {}).get("unfreeze_backbone_mode", "none")
+    overlay = ck.get("backbone_state")
+    digest = ck.get("backbone_sha256")
+    if mode != "none" and (not isinstance(overlay, Mapping) or not overlay or digest is None):
+        raise ValueError(f"{ckpt_path}: unfrozen checkpoint lacks its backbone overlay or base digest")
+    if mode == "none" and overlay is not None:
+        raise ValueError(f"{ckpt_path}: frozen checkpoint unexpectedly contains a backbone overlay")
+    if digest is not None and (not isinstance(digest, str) or file_digest(base_path)["sha256"] != digest):
+        raise ValueError(f"{ckpt_path}: backbone checkpoint digest differs from the trained base: {base_path}")
+
+    if overlay is None:
+        backbone = load_frozen_omni(base_path, device)
+    else:
+        backbone = load_frozen_omni(base_path, torch.device("cpu"))
+        params = dict(backbone_trainable_parameters(backbone, mode))
+        if params.keys() != overlay.keys():
+            raise ValueError(f"{ckpt_path}: backbone overlay has different parameter names from mode {mode}")
+        for name, param in params.items():
+            value = overlay[name]
+            if not isinstance(value, torch.Tensor) or value.shape != param.shape or value.dtype != param.dtype:
+                raise ValueError(f"{ckpt_path}: incompatible backbone overlay tensor for {name}")
+            if not torch.isfinite(value).all():
+                raise ValueError(f"{ckpt_path}: nonfinite backbone overlay tensor for {name}")
+            param.copy_(value)
+        backbone.to(device)
+
+    return backbone
 
 
 def _pack_read_batches(
@@ -212,8 +267,9 @@ def _pack_read_batches(
     return tuple(shapes), remap[bucket]
 
 
-def _build_full_ctx_selection(df: pl.DataFrame, ctx_k: int = 32, cands: int = 64) -> pl.DataFrame:
-    """Partition each `qid`'s `ok` rows into `<= cands`-wide chunks `[ctx (top ctx_k) + tail_chunk]`.
+def _build_full_ctx_selection(df: pl.DataFrame, ctx_k: int = 32, cands: int = 64,
+                              *, by_formula: bool = False) -> pl.DataFrame:
+    """Chunk scorable rows by query, or by query and formula, with repeated context.
 
     Returns a DataFrame with columns `(orig_idx, qid, row, unit_q, is_primary)` where:
     - Chunk 0 holds `[ctx + first (cands - ctx_k) tail]` with `is_primary = True` for all rows.
@@ -221,15 +277,21 @@ def _build_full_ctx_selection(df: pl.DataFrame, ctx_k: int = 32, cands: int = 64
     Every `ok` row has `is_primary == True` in exactly one chunk. If `ctx_anchor` is present, `_rk` must put
     exactly the frozen anchors first, and the returned selection marks them in every chunk.
     """
-    ok_df = df.filter(pl.col("ok")).sort(["qid", "_rk"])
+    group = ["qid", "formula"] if by_formula else ["qid"]
+    ok_df = df.filter(pl.col("ok")).sort(*group, "_rk")
     qids = ok_df["qid"].to_numpy()
     orig = ok_df["orig_idx"].to_numpy()
     rows = ok_df["row"].to_numpy()
     fixed = "ctx_anchor" in ok_df.columns
     anchor = ok_df["ctx_anchor"].to_numpy() if fixed else None
 
-    starts = np.flatnonzero(np.r_[True, qids[1:] != qids[:-1]])
-    ends = np.r_[starts[1:], len(qids)]
+    starts_mask = np.ones(len(qids), dtype=bool)
+    starts_mask[1:] = qids[1:] != qids[:-1]
+    if by_formula:
+        formulas = ok_df["formula"].to_numpy()
+        starts_mask[1:] |= formulas[1:] != formulas[:-1]
+    starts = np.flatnonzero(starts_mask)
+    ends = np.r_[starts[1:], len(qids)] if len(starts) else starts
 
     out_orig: list[np.ndarray] = []
     out_qid: list[np.ndarray] = []
@@ -294,20 +356,27 @@ def _build_full_ctx_selection(df: pl.DataFrame, ctx_k: int = 32, cands: int = 64
     return result.with_columns(ctx_anchor=pl.Series(np.concatenate(out_ctx))) if fixed else result
 
 
-def _select_fixed_context(df: pl.DataFrame, anchors: pl.DataFrame, ctx_k: int = 32, cands: int = 64) -> pl.DataFrame:
+def _select_fixed_context(df: pl.DataFrame, anchors: pl.DataFrame, ctx_k: int = 32, cands: int = 64,
+                          *, by_formula: bool = False) -> pl.DataFrame:
     """Order candidate groups around frozen, evidence-ranked anchors shared by every chunk."""
     keys = ["qid", "ik14"]
     if not 0 <= ctx_k < cands:
         raise ValueError("fixed context must leave room for candidate tails")
-    ranked = (anchors.filter(pl.col("score").is_finite())
-              .select(*keys, anchor_score="score")
-              .sort("qid", "anchor_score", "ik14", descending=[False, True, False])
-              .group_by("qid", maintain_order=True).head(ctx_k))
+    group = ["qid", "formula"] if by_formula else ["qid"]
+    ranked = anchors.filter(pl.col("score").is_finite()).select(*keys, anchor_score="score")
+    if by_formula:
+        if "formula" not in df or df["formula"].null_count():
+            raise ValueError("fixed formula context requires a formula on every candidate")
+        ranked = ranked.join(df.select(*keys, "formula"), on=keys, how="inner", validate="1:1")
+    order_by = [*group, "anchor_score", "ik14"]
+    descending = [False] * len(group) + [True, False]
+    ranked = (ranked.sort(order_by, descending=descending).group_by(group, maintain_order=True)
+              .head(ctx_k).select(*keys, "anchor_score"))
     order = (df.join(ranked, on=keys, how="left", validate="1:1")
-             .sort("qid", "anchor_score", "ik14", descending=[False, True, False], nulls_last=True)
+             .sort(order_by, descending=descending, nulls_last=True)
              .with_columns(ctx_anchor=pl.col("anchor_score").is_not_null())
              .with_row_index("_rk"))
-    return _build_full_ctx_selection(order, ctx_k=ctx_k, cands=cands)
+    return _build_full_ctx_selection(order, ctx_k=ctx_k, cands=cands, by_formula=by_formula)
 
 
 @torch.no_grad()
@@ -344,6 +413,8 @@ def score_table(
         raise ValueError(f"{table_dir} has no scorable cells")
     t, _cells_all, queries, store, spectra, raw_peaks, _base = loaded
     edges_path = table_dir / "edges.npz"
+    if mode in FIXED_CONTEXT_MODES and not edges_path.is_file():
+        raise FileNotFoundError(f"Missing {edges_path}")
     ct = CostTables(store, spectra, edges_path if edges_path.exists() else None)
 
     # Filter table rows according to pool & mode
@@ -351,12 +422,12 @@ def score_table(
     if pool and "pool" in df.columns:
         df = df.filter(pl.col("pool") == pool)
 
-    if mode == "fixed-ctx":
+    if mode in FIXED_CONTEXT_MODES:
         if proposal_path is None:
-            raise ValueError("--proposal is required for mode=fixed-ctx")
+            raise ValueError(f"--proposal is required for mode={mode}")
         cands = 64
         anchors = pl.read_parquet(proposal_path, columns=["qid", "ik14", "score"])
-        sel = _select_fixed_context(df, anchors, cands=cands)
+        sel = _select_fixed_context(df, anchors, cands=cands, by_formula=mode == "fixed-formula-ctx")
     elif mode in ("topk", "topk-plus-random", "full-ctx", "union-topk"):
         if proposal_path is None:
             raise ValueError(f"--proposal is required for mode={mode}")
@@ -461,10 +532,9 @@ def score_table(
     colls = [odata.QueryReadCollator(store, spectra, sh, raw_peaks=raw_peaks) for sh in shapes]
     layouts = [sh.layout()[0] for sh in shapes]
 
-    model, mcfg, bb_path = load_isoformer(ckpt_path, device)
+    model, mcfg, backbone = load_scoring_models(ckpt_path, device, backbone_ckpt=backbone_ckpt)
     if device.type == "cuda":
         model.compile_hot_blocks()
-    backbone = load_frozen_omni(backbone_ckpt or bb_path, device)
     b_summary = ", ".join(
         f"b{bi}:{int((bucket == bi).sum())} (inst={sh.spectra},e={sh.edges})" for bi, sh in enumerate(shapes)
     )
@@ -482,7 +552,7 @@ def score_table(
 
     amp_dt = device_amp_dtype(device) if device.type == "cuda" else torch.float32
     n_batches = len(rs.ends)
-    fixed_context = sel["ctx_anchor"].to_numpy() if mode == "fixed-ctx" else None
+    fixed_context = sel["ctx_anchor"].to_numpy() if mode in FIXED_CONTEXT_MODES else None
     overflow = torch.zeros((), dtype=torch.int64, device=device) if fixed_context is not None else None
 
     # Prefetch CPU collation + PeakBag/Numba annotation 4 batches ahead on 2 threads to overlap CPU work with GPU scoring
@@ -633,12 +703,15 @@ def score_bags(
 
     bags_df = pl.read_parquet(bags_dir / "bags.parquet")
     lists_df = pl.read_parquet(bags_dir / "lists_s3.parquet").with_row_index("_row_id")
-    model, mcfg, bb_path = load_isoformer(ckpt_path, device)
+    ck = load_checkpoint(ckpt_path)
+    bb_path = _backbone_path(ck)
+    model, mcfg = _load_axial(ck, device)
     if library_map and (not mcfg.library_analog or mcfg.use_cand_ev):
         raise ValueError("library sidecars require the peak-evidence model with scalar evidence disabled")
     if device.type == "cuda":
         model.compile_hot_blocks()
-    backbone = load_frozen_omni(bb_path, device)
+    backbone = _load_scoring_backbone(ck, ckpt_path, bb_path, device)
+    del ck
     amp_dt = device_amp_dtype(device) if device.type == "cuda" else torch.float32
     carrier = adduct_carrier_array(backbone) if mcfg.use_subformula_ann else None
     eff_p_max = p_max_override if p_max_override > 0 else mcfg.p_max
@@ -1316,9 +1389,11 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("--table", required=True)
     sp.add_argument("--out", required=True)
     sp.add_argument("--pool", default="")
-    sp.add_argument("--mode", choices=("full", "full-ctx", "fixed-ctx", "topk", "topk-plus-random", "union-topk"), default="full")
+    sp.add_argument("--mode", choices=("full", "full-ctx", *FIXED_CONTEXT_MODES, "topk", "topk-plus-random", "union-topk"),
+                    default="full")
     sp.add_argument("--proposal", default="")
     sp.add_argument("--partner-proposal", default="")
+    sp.add_argument("--backbone-ckpt", type=Path)
     sp.add_argument("--nomination", default="")
     sp.add_argument("--topk", type=int, default=64)
     sp.add_argument("--extra-random", type=int, default=0)
@@ -1379,6 +1454,7 @@ def main(argv: list[str] | None = None) -> None:
             hits=args.hits,
             p_max_override=args.p_max_eval,
             seed=args.seed,
+            backbone_ckpt=args.backbone_ckpt,
         )
     elif args.cmd == "score-bags":
         tmap: dict[str, Path] = {}

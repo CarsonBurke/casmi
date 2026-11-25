@@ -28,6 +28,7 @@ from casmi.device import cuda_autocast, require_fp32_matmul
 from casmi.e2s.kpack import PackedSpectra, PackedStore, rows_id
 from casmi.e2s.ktrain import CostTables
 from casmi.isoformer.backbone import BackboneOut, extract_backbone, load_frozen_omni
+from casmi.isoformer.checkpoints import checkpoint_digest
 from casmi.isoformer.data import (
     PrecomputedBagCPU,
     adduct_carrier_array,
@@ -93,7 +94,7 @@ def shared_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape
     batch, index = inputs[0]
     fmol = index["formula_mol"].long()
     fvec = batch["formula_vec"]
-    fvalid = index["formula_valid"].bool() if "formula_valid" in index else (fvec > 0).any(dim=-1)
+    fvalid = batch["formula_valid"].bool()
     n_mols, n_elements = out.s.glob.size(0), fvec.size(1)
     valid = fvalid & (fmol >= 0) & (fmol < n_mols)
     # Mask padding values before reducing, avoiding dynamic indexing and host sync.
@@ -290,6 +291,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     """
     if (guarded_evidence is None) != (guarded_evidence_sha is None):
         raise ValueError("candidate evidence requires both its directory and the trusted guard receipt SHA-256")
+    model_identity = checkpoint_digest(ckpt)
     use_expandable_segments()
     torch._dynamo.config.recompile_limit = 32
     dev = torch.device("cuda")
@@ -455,7 +457,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         "native_parity_wall_s": parity_wall_s,
         "allocated_bytes": torch.cuda.max_memory_allocated(), "reserved_bytes": torch.cuda.max_memory_reserved(),
         "parity": parity, "native_bucket_max_abs": checked_buckets,
-        "model": receipt.file_digest(ckpt), "backbone": receipt.file_digest(backbone),
+        "model": model_identity, "backbone": receipt.file_digest(backbone),
         "table_build": receipt.file_digest(table / "build.json"),
         "edge_count": receipt.file_digest(table / "count.json"),
         "slate": receipt.file_digest(slate) if slate else None,

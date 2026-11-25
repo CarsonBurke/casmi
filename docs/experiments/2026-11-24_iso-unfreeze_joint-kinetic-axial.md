@@ -1,0 +1,110 @@
+---
+date: 2026-11-24
+line: iso-unfreeze
+arm: joint-kinetic-axial
+status: stopped
+result: "Held exact support sealed at 482/500 np500, 145/154 H1, 2,032/2,750 W1 and 631/688 conditional clean-z. Upstream CUDA profiles were cancelled before admission, so the matched fit and MRR were not measured."
+topics: omni, architecture, training-recipe, shortcut-leakage, np-chemistry, eval-protocol
+code: scripts/iso_unfreeze/matched.sh
+---
+
+## 2026-11-24: joint-kinetic-axial (iso-unfreeze)
+
+Does differentiating the same comparative ranking loss through Omni-NP chemistry improve the
+separation of high-similarity isomers? The [matched profile](2026-11-24_iso-unfreeze_matched-bf16-profile.md)
+defines the source and device gate. Both arms start at the same fixed guarded Omni-NP EMA and
+seed-matched fresh axial parameters. Fit the same one-epoch 6,846-microbatch plan with equal gradient
+accumulation, schedule, listwise CE, adapter loss and input bags. The treatment unfreezes the last
+two molecule encoder blocks and kinetic heads, checkpointed at a .15 learning rate multiplier with
+.001 L2-SP. The control keeps the entire native backbone frozen. Read both final-step EMA state
+dictionaries after 3,423 updates. Use the internal 807 formula-disjoint bags for a diagnostic only.
+Suppress periodic selection reads and publish separate resumable checkpoints at optimizer boundaries.
+
+### Fixed decisions on evaluation
+
+Compare expected-tie MRR@25 by exact `metric_key` with the same native rows and context membership.
+Use all registered queries, with absent or unsupported truths contributing zero to the denominator.
+Report truth reach and candidate count independently of ranking. Bind the two fitted checkpoints,
+physical acquisitions and condition to each scored artifact and use paired query bootstrap intervals.
+The same guarded right-spectra candidate nomination feeds both np500 arms and the fixed permuted
+acquisition control. Candidate ordering, if needed for a 64/128 comparative context, is fixed by the
+same eligible external scores. Fix the top 32 context members within each query and formula by that
+order, then read every eligible candidate in bounded chunks. The two trained backbones do not pick
+their own context members. No provenance features enter the verification model.
+
+| Panel | Required read |
+|---|---|
+| np500, 500 | guarded right-spectra union-128, paired wrong-acquisition `rho_r_iso`, truth and candidate coverage, Tanimoto ≥.8 and heavy ≥40 slices |
+| H1, 154 | sealed same-formula native rows, expected-tie paired MRR and support |
+| W1, 2,750 | SetRank guarded union-128 with native source row and candidate context proofs |
+| clean_z, 688 | guarded Omni-NP top 128 from the existing truth-inserted known-formula conditional roster, with z_np and z_other reads |
+
+The 688 clean-z read uses the existing conditional source, then caps it without forcing a truth into
+the shortlist. Report upstream truth insertion, post-cap support and paired rank across the roster.
+The real C3 absence diagnostic stays in the generation records. Both training arms
+inherit the newer combined exact-key, series and acquisition-copy exclusions. Never initialize the
+axial model from the historical Stage 2 weights for this outer comparison.
+
+### Registered hypothesis and decision
+
+Predict an np500 paired improvement of +.02 to +.04, concentrated in near-isomer and heavy cases.
+Predict positive paired H1, W1 and clean-z effects with wider intervals. The fixed admission gate is
+at least +.02 np500 all-query MRR@25, clear gains on the registered slices and remaining panels,
+permutation residual Spearman below .15, and steady GPU busy at least 75%. The archive’s .7029 or
+.75–.82 ambitions describe the scale of the result. The matched stage-3 frozen control decides
+the unfreezing effect. The raw singleton loss has no donor-cancellation guarantee. If the
+permutation residual carries the new advantage, the A/B does not establish improved spectral inference.
+
+Fit and evaluation resource declarations follow the measured profile and signed panel preparation;
+no fit or held-scoring lease starts under this record until its numerical budget has been appended.
+
+### CPU held-panel preparation
+
+Bind the already available np500 and W1 controls now. On np500 nominate with guarded Omni-NP,
+the cuts-only simulator and the signed analog channel from the right acquisition only. Reuse exactly
+that union for the permutation. On W1 use the frozen SetRank guarded 351,632-slot union. Match
+physical row and exact key on all three native source stores, require identical query acquisitions,
+and require each real `(qid, formula)` context to stay in one source. Reuse the existing graph,
+spectrum and kinetic arrays by reference. Forecast 18–90 CPU-s each (floor 11 s for signed score joins,
+physical row projection and compact output), 1–2 GiB anonymous peak (floor .7 GiB), four CPU slots,
+3.5 GiB cap and zero GPU. Admit H1 and the clean-z top-128 stage after their guarded score and
+edge receipts are available, with the same limits per job.
+
+CPU jobs 25286, 25285 and 25288 finished in six lease-seconds each. The peak anonymous
+measurements were .77 GiB (np500), .59 GiB (W1) and .54 GiB (H1). The np500 cap issued 43,359
+identical drawing rows in both acquisition views. W1's three native sources project 245,454,
+100,107 and 6,071 rows. H1 retains 76,600 candidates. No chemical arrays were copied.
+
+Split W1 and H1 native projections into whole-query files with nominal 64,000-row caps. Balance
+candidate/acquisition work within each source, keeping physical candidates, proposal and full
+query denominators identical. The count-weighted projection costs under 20 CPU-s per panel (floor
+2 s for the parquet columns and the source-binding checks), under 1 GiB anonymous (floor .4 GiB),
+two CPU slots, 2 GiB cap and zero GPU. The old manifests record the initial independent seals.
+
+W1 job 25295 sealed seven parts, with 6,071–61,534 rows each. H1 job 25294 sealed two parts of
+38,492 and 38,108 rows. Each job finished in eight lease-seconds. Peak anonymous memory was
+.59 GiB for W1 and .51 GiB for H1. Keep the same fitted query bags and fixed proposal order.
+
+CPU job 25301 finished the clean-z selection in seven lease-seconds at .78 GiB peak anonymous. The
+held rosters have the following exact-key support before learned scoring.
+
+| Panel | Candidates | Queries with a truth in the prepared view |
+|---|---:|---:|
+| np500 | 43,359 in both acquisition conditions | 482/500 |
+| H1 | 76,600 | 145/154 |
+| W1 | 351,632 | 2,032/2,750 |
+| Conditional clean-z | 68,700 | 631/688 |
+
+The GPU profiles stopped before admission. Fit and rank comparisons remain unopened. All held
+manifests and their key labels are frozen and reusable. The final focused integration suites use
+existing CPU fixtures, cost under 25 CPU-s (floor 5), expect under 1.5 GiB anonymous memory (floor .5),
+and require zero GPU.
+
+Integration job 25302 passed all 46 focused tests in 9.50 seconds. It peaked at .81 GiB anonymous
+memory in the CPU lease. The existing optimizer fixture exceeded its advisory memory budget.
+
+After incorporating the mainline Stage 3 heads, library attention, and zero-padding correction,
+job 25309 passed 67 focused tests in 9.73 seconds at .90 GiB peak anonymous memory. This covers
+the frozen reader, differentiable extractor, Stage 3 trainer interfaces, library and serving code,
+both fixed-context modes, and the held adapter. The existing optimizer fixture used 315 MB against
+the 300 MB advisory budget.

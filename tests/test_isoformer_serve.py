@@ -16,6 +16,7 @@ from casmi.batchbuf import views
 from casmi.e2s.kpack import PackedSpectra
 from casmi.forward.model import ForwardConfig
 from casmi.isoformer.backbone import extract_backbone
+from casmi.isoformer.checkpoints import checkpoint_digest
 from casmi.isoformer.data import adduct_carrier_array, build_peak_bag, precompute_peak_bag_cpu
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig
 from casmi.isoformer.serve import (
@@ -25,6 +26,7 @@ from casmi.isoformer.serve import (
     candidate_metadata,
     iso_head,
     load_guarded_evidence,
+    score_packed,
     score_parity,
     select_slate,
     shared_backbone,
@@ -47,7 +49,8 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
     rs.ends = np.array([1], np.int64)
     base = holding_shape(store, spectra, rs.i_mol, rs.i_spec)
     # Kinetic isotope rows can yield more matches than the fwd-v2 pair count on this fixture.
-    sh = OmniShape(**(asdict(base) | {"units": 1, "cands": cands, "queries": 1, "raw_peaks": True, "edges": 1024}))
+    sh = OmniShape(**(asdict(base) | {"units": 1, "cands": cands, "queries": 1, "raw_peaks": True, "edges": 1024,
+                                    "formulas": base.formulas + 8}))
     counts = np.diff(spectra.off).astype(np.int32)
     buf = QueryReadCollator(store, spectra, sh, counts)(rs, 0)["buf"]
     v = views(buf, sh.layout()[0])
@@ -102,6 +105,10 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
 
     assert counts == [1, 1, 1]
     assert actual.backbone.table.n > 0
+    bb = actual.backbone
+    assert bb.formula_valid.sum() == v["m_formulas"].sum()
+    assert (~bb.formula_valid).any()
+    assert (bb.formula_mol[~bb.formula_valid] == 0).all()
     for name, a, b in zip(ref_bb._fields, actual.backbone, ref_bb, strict=True):
         torch.testing.assert_close(a, b, atol=0, rtol=0, equal_nan=True, msg=lambda msg, name=name: f"{name}: {msg}")
     for a, b in zip(iso_score[:5], ref[:5], strict=True):
@@ -123,6 +130,25 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
     assert r_list.isfinite().all()
     if not list_head:
         assert not r_list.count_nonzero()
+
+
+def test_serving_rejects_original_and_copied_stage2_weights_before_cuda(tmp_path, monkeypatch):
+    from casmi.isoformer.train_s3 import Stage3TrainConfig, _build_stage3_model
+
+    checkpoint = tmp_path / "release-other-name.pt"
+    checkpoint.write_bytes(b"stage2 weights")
+    identity = receipt.file_digest(checkpoint)
+    assert checkpoint_digest(checkpoint) == identity
+    monkeypatch.setattr("casmi.isoformer.checkpoints.RETRACTED_STAGE2", {identity["sha256"]})
+    table = tmp_path / "table"
+    output = tmp_path / "scores.parquet"
+    with pytest.raises(ValueError, match="retracted IsoFormer Stage 2"):
+        score_packed(checkpoint, table, output)
+    with pytest.raises(ValueError, match="retracted IsoFormer Stage 2"):
+        checkpoint_digest(tmp_path / "isoformer" / "stage2-full" / "ema_best.pt")
+    with pytest.raises(ValueError, match="retracted IsoFormer Stage 2"):
+        _build_stage3_model(Stage3TrainConfig(init_stage2=str(checkpoint)), torch.device("cpu"))
+    assert not output.exists()
 
 
 def test_slate_preserves_order_and_formula_units():

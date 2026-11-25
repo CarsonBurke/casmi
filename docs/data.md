@@ -115,7 +115,22 @@ The Stage 3 training builder `scripts/iso_unified/lists_s3.py` binds metric keys
 
 `w1-packed/` (13 GiB) projects 351,632 frozen union nominations into a single counted store through `scripts/iso_unified/pack_w1.py`. It preserves original acquisition IDs, maps every candidate to its source packed drawing, and reuses byte-identical graph aliases and existing edge counts. It supplies whole-query shared Omni/IsoFormer serving and matched Stage 3 evaluation. [Projection](experiments/2026-11-24_iso-unified_w1-packed.md)
 
-`serve/` (1.4 MiB) contains the frozen NP500 K64 physical nominee keys, the 24,787 joint scores from `casmi.isoformer.serve`, and the fp16 profile receipts for the local serving qualification. [Serving record](experiments/2026-11-24_iso-unified_serve-shared.md)
+`serve/` (1.4 MiB) contains the frozen NP500 K64 physical nominee keys and the original FP16 profile receipts. `RETRACTED.json` marks the 24,787 joint scores and the serving qualification as withdrawn after the Stage 2 padding audit. The sealed candidate keys can be reused for a fresh read. [Serving record](experiments/2026-11-24_iso-unified_serve-shared.md)
+
+### IsoFormer Stage 3 kinetic unfreezing
+
+`data/tmp/iso_unfreeze_20261124/projection.json` binds the strict S3 bags and measured member rows
+to 13,637 positive fit and 807 formula-disjoint development bags, with a 31-row development-key
+veto on fit rivals. `casmi.isoformer.stage3` builds the receipt and reads the original graph and
+spectrum stores. `one-epoch-plan.pt` (6.4 MiB) holds 6,846 fit and 404 development native batches, signed
+to the strict roster and its edge geometry. `scripts/iso_unfreeze/matched.sh` passes the same plan to the
+frozen and unfreeze arms. [Profile protocol](experiments/2026-11-24_iso-unfreeze_matched-bf16-profile.md)
+
+`held/` under the same experiment root stores the fixed np500, W1, H1 and clean-z candidate and
+acquisition joins built by `scripts/iso_unfreeze/held.py`. The native graph, spectra and kinetic
+geometry arrays are shared by reference. Large source tables use query-intact batches. The stage
+manifests bind the original candidate roster and each shard's physical list.
+[Matched fit and read protocol](experiments/2026-11-24_iso-unfreeze_joint-kinetic-axial.md)
 
 ## Guarded Spec2FP inputs
 

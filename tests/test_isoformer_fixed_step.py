@@ -5,7 +5,7 @@ import torch
 from torch import nn
 
 from casmi.isoformer import train_s3
-from casmi.isoformer.checkpoint import load_checkpoint
+from casmi.isoformer.checkpoints import load_checkpoint
 from casmi.isoformer.model import IsoFormerConfig
 
 

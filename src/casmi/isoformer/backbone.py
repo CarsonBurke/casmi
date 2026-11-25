@@ -1,4 +1,4 @@
-"""Frozen (or stage-2 unfrozen) omni-kin2 backbone extractor for IsoFormer.
+"""Single-pass Omni backbone extraction for IsoFormer.
 
 Runs `OmniModel` (`Structure`, `Query`, `Emission`) in a single pass with a lightweight forward hook on
 `structure.encoder.mol` so per-atom Graphormer states `atom_h` `(rows * L, d_model)` are captured with zero
@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 import torch
+from torch import nn
+from torch.utils.checkpoint import checkpoint as rematerialize
 
 from casmi.chem import ELEMENT_MASSES
 from casmi.e2s.gpumatch import expand
@@ -21,6 +23,7 @@ from casmi.omni.contracts import (
     SPECTRUM_INDEX,
     EdgeTable,
     OmniShape,
+    StructureOut,
     lattice_index,
     structure_index,
 )
@@ -29,6 +32,8 @@ from casmi.omni.model import OmniModel
 # The extractor supplies explicit formula validity, including molecule zero's
 # real rows. Keep this checkpoint contract tied to the padding-safe path.
 ROW_CONTEXT_FORMAT = 1
+
+BACKBONE_MODES = ("none", "heads", "top-gnn", "full")
 
 
 class BackboneOut(NamedTuple):
@@ -82,7 +87,45 @@ def load_frozen_omni(ckpt: Path, device: torch.device) -> OmniModel:
     return net
 
 
-@torch.no_grad()
+def backbone_trainable_parameters(net: OmniModel, mode: str) -> list[tuple[str, nn.Parameter]]:
+    """Select exactly the reachable native parameters opened by a training mode."""
+    if mode not in BACKBONE_MODES:
+        raise ValueError(f"backbone mode must be one of {BACKBONE_MODES}, got {mode!r}")
+    if mode == "none":
+        return []
+    if net.cfg.emission != "kinetics" or net.query is None or not net.emission.with_table:
+        raise ValueError("unfreezing requires Omni kinetics, query, and the native edge table")
+    structure = net.structure
+    encoder = structure.encoder
+    # Kinetics reads the row heads and acquisition/emission. Directed-cut features in the
+    # fragment encoder are the bond-cleavage contribution to each formula row.
+    modules = [structure.rows, structure.lattice, encoder.cut_mlp, encoder.bond_feat_emb, net.emission]
+    if mode == "top-gnn":
+        modules.extend((*encoder.mol.layers[-2:], encoder.mol.ln))
+    elif mode == "full":
+        modules = [structure, net.query, net.emission]
+    opened = {id(p) for module in modules if module is not None for p in module.parameters()}
+    # IsoFormer reads Q's gate, reliability and kinetic offsets. The native R-only
+    # peak-state projection never enters the extracted output.
+    if mode == "full" and net.query.state_out is not None:
+        opened.difference_update(id(p) for p in net.query.state_out.parameters())
+    return [(name, p) for name, p in net.named_parameters() if id(p) in opened]
+
+
+def configure_unfreeze(net: OmniModel, mode: str, *, checkpoint: bool = False) -> list[tuple[str, nn.Parameter]]:
+    """Open the requested parameter groups while keeping Omni's deterministic inference layers."""
+    active = backbone_trainable_parameters(net, mode)
+    opened = {id(p) for _, p in active}
+    net.eval()
+    for p in net.parameters():
+        p.requires_grad_(id(p) in opened)
+        if not p.requires_grad:
+            p.grad = None
+    net._iso_unfrozen = bool(active)
+    net._iso_rematerialize = checkpoint and bool(active)
+    return active
+
+
 def extract_backbone(
     net: OmniModel,
     v: dict[str, torch.Tensor],
@@ -91,7 +134,29 @@ def extract_backbone(
     *,
     read: bool = False,
 ) -> BackboneOut:
-    """Single-pass frozen extraction of Graphormer atom states, row states, kinetic spec_ll and EdgeTable."""
+    """Read atom and row states, kinetic likelihood, and matched edges from one native pass."""
+    trainable = torch.is_grad_enabled() and getattr(net, "_iso_unfrozen", False)
+    with torch.set_grad_enabled(trainable):
+        return _extract_backbone(net, v, shape, hits, read, trainable and net._iso_rematerialize)
+
+
+def _structure_with_atoms(net: OmniModel, batch: dict[str, torch.Tensor], v: dict[str, torch.Tensor],
+                          shape: OmniShape, s_index: dict[str, torch.Tensor]) -> tuple[StructureOut, torch.Tensor]:
+    captured: list[torch.Tensor] = []
+
+    def capture(_module, _args, output):
+        captured.append(output[0])
+
+    # Bind the hook to this call, including when checkpoint runs it again in backward.
+    with net.structure.encoder.mol.register_forward_hook(capture):
+        structure = net.structure(batch, v, shape, s_index)
+    if len(captured) != 1:
+        raise RuntimeError(f"Expected 1 MoleculeEncoder call, captured {len(captured)}")
+    return structure, captured[0]
+
+
+def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape, hits: int, read: bool,
+                      recompute: bool) -> BackboneOut:
     cfg = net.cfg
     v = net.spectral_views(v)
     b, x = expand(v, shape)
@@ -99,24 +164,17 @@ def extract_backbone(
     s_index = structure_index(x) | (lattice_index(v, shape) if cfg.lattice else {})
     q_index = {k: x[k] for k in SPECTRUM_INDEX}
 
-    captured: list[torch.Tensor] = []
-
-    def _capture_mol(_mod, _inp, output):
-        # MoleculeEncoder.forward returns (x_flat, glob) where x_flat is (rows * L, d_model)
-        captured.append(output[0])
-
-    handle = net.structure.encoder.mol.register_forward_hook(_capture_mol)
-    try:
-        s = net.structure(batch, v, shape, s_index)
-    finally:
-        handle.remove()
-
-    if len(captured) != 1:
-        raise RuntimeError(f"Expected 1 MoleculeEncoder call, captured {len(captured)}")
-    tok_h = captured[0]
-
+    if recompute:
+        s, tok_h = rematerialize(_structure_with_atoms, net, batch, v, shape, s_index, use_reentrant=False,
+                                 preserve_rng_state=False)
+    else:
+        s, tok_h = _structure_with_atoms(net, batch, v, shape, s_index)
     q = net.query(v, shape, q_index)
-    e = net.emission(s, q, batch, v, shape, s_index, shape.edges, hits, None, read=read)
+    emission_args = (s, q, batch, v, shape, s_index, shape.edges, hits, None)
+    if recompute:
+        e = rematerialize(net.emission, *emission_args, read=read, use_reentrant=False, preserve_rng_state=False)
+    else:
+        e = net.emission(*emission_args, read=read)
     if e.table is None or s.row_state is None:
         raise RuntimeError("Backbone omni model must have kinetics emission with edge table and row_state")
 
@@ -128,14 +186,8 @@ def extract_backbone(
     E_el = fvec.shape[1]
     mol_fvec = torch.zeros((M, E_el), dtype=torch.int16, device=fvec.device)
     valid_f = fvalid & (fmol >= 0) & (fmol < M)
-    if valid_f.any():
-        mol_fvec.scatter_reduce_(
-            0,
-            fmol[valid_f][:, None].expand(-1, E_el),
-            fvec[valid_f].to(torch.int16),
-            reduce="amax",
-            include_self=True,
-        )
+    mol_fvec.scatter_reduce_(0, fmol.clamp(0, M - 1)[:, None].expand(-1, E_el),
+                             torch.where(valid_f[:, None], fvec.to(torch.int16), 0), reduce="amax")
 
     # Cache 1D scalar adduct carrier masses on the network instance once (tiny float64 CPU tensor)
     carrier = getattr(net, "_iso_adduct_carrier", None)

@@ -173,7 +173,7 @@ def fit_contract(comparative: Path, independent: Path) -> dict:
     """Bind both saved training configurations and require one matched fit intervention."""
     import torch
 
-    from casmi.isoformer.checkpoint import require_checkpoint
+    from casmi.isoformer.checkpoints import require_checkpoint
 
     arms, normalized, checkpoints = {}, {}, {}
     frozen_backbone = None
@@ -206,7 +206,7 @@ def score(eval_pack: Path, inputs: Path, ckpt: Path, fit: Path, out: Path, arm: 
           cands: int, ctx_k: int, units: int, p_max: int, allow_approximate_chunks: bool = False) -> dict:
     import torch
 
-    from casmi.isoformer.checkpoint import require_checkpoint
+    from casmi.isoformer.checkpoints import require_checkpoint
     from casmi.isoformer.eval import ROOT, score_bags
 
     evidence = inputs / "evidence.json"

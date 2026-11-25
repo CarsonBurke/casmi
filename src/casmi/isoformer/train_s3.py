@@ -35,7 +35,7 @@ from casmi.cuda_graph import use_expandable_segments
 from casmi.device import require_fp32_matmul
 from casmi.forward.train import hidden_matrices
 from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
-from casmi.isoformer.checkpoint import load_checkpoint, row_context_metadata
+from casmi.isoformer.checkpoints import checkpoint_digest, load_checkpoint, row_context_metadata
 from casmi.isoformer.data import (
     KSEL,
     ROOT,
@@ -194,7 +194,9 @@ class _S3Prefetcher:
 def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig, Path, object]:
     """Build Stage 3 model + frozen backbone: either strict fresh fit from sealed `omni-np` OR warm-start from Stage 2."""
     if cfg.init_stage2:
-        ck = load_checkpoint(Path(cfg.init_stage2))
+        init_path = Path(cfg.init_stage2)
+        checkpoint_digest(init_path)
+        ck = load_checkpoint(init_path)
         base_cfg = IsoFormerConfig(**ck["model_config"])
         mcfg = replace(
             base_cfg,

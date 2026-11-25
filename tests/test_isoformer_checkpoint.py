@@ -3,7 +3,7 @@ import torch
 
 from casmi import receipt
 from casmi.isoformer import backbone
-from casmi.isoformer.checkpoint import load_checkpoint, row_context_metadata
+from casmi.isoformer.checkpoints import load_checkpoint, row_context_metadata
 from casmi.isoformer.eval import load_isoformer
 from casmi.isoformer.train import TrainConfig, run_train
 from casmi.isoformer.train_s3 import Stage3TrainConfig, _build_stage3_model, run_train_s3
