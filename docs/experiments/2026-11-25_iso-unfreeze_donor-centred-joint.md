@@ -227,3 +227,24 @@ collation, copies and optimizer dispatch). The 10.34 GiB measured process
 peak implies a 12.93 GiB charge. Declare 13 GiB device, 6 GiB host with
 4.0–4.8 GiB anon expected and a 2.6 GiB floor, four CPUs, priority 2.
 Use 24-minute resumable attempts with the 1,260 s stop guard.
+
+Frozen fit 25732 uses the same snapshot `0c098e5b6772`, consumed the
+signed plans and reached at least 250 updates with finite gradients.
+The treatment profile still awaits its own measured resource charge.
+
+### First held read admission
+
+After both fixed `ema_fixed.pt` files publish with identical roster,
+config and step witnesses, run the Stage 3 bag read on both right and
+wrong spectra. The previous native singleton compare scored this exact
+candidate roster in 66–129 lease-s with 10.34 GiB (right) and 15.3 GiB
+(wrong) process peaks. The extra Stage 3 absence route and formula planes
+are small relative to its kinetic row arrays. Forecast 58–125 useful
+GPU-s per view and arm (50 floor), 75–155 CPU-s (35 floor), 2.8–3.8 GiB
+host anon (1.1 floor), with device working-set floors 5.0 right and 8.0
+wrong. Use priority 2, three slots, 5.5 GiB host, 13.5 GiB device right
+and 19.5 GiB wrong, with an 8-minute attempt limit per part. The sealed
+rank read reuses the exact same-key expected ties and paired-family
+resampling. Forecast .001–.004 CPU-h (floor .0006), .7 GiB anon (floor
+.4), two slots, 2.5 GiB cap, zero GPU. Keep scores closed until the four
+right/wrong leases finish.
