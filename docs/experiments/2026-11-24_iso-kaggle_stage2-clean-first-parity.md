@@ -2,10 +2,10 @@
 date: 2026-11-24
 line: iso-kaggle
 arm: stage2-clean-first-parity
-status: running
+status: completed
 topics: kaggle-serving, eval-protocol, shortcut-leakage
 code: scripts/kaggle/isoformer_fp16_parity.py, kaggle/build_assets.py
-result: "First clean Stage 2 passed permuted NP500 MRR@25 .1082 and tail-decoy delta .0002. Visible-16 and NP500 K128 matched all score bits and ranks on 3,072 rows. Visible plain answers matched byte for byte. H1 retry pending."
+result: "First clean Stage 2 passed permuted NP500 MRR@25 .1082 and tail-decoy delta .0002. Visible-16, NP500 and H1 matched all FP16 score bits and ranks on 4,096 rows in 32 queries. Visible plain answers matched byte for byte. H1 peaked at 10.97 GiB on the 5090 SM75 path."
 ---
 
 ## 2026-11-24: stage2-clean-first-parity (iso-kaggle)
@@ -43,3 +43,7 @@ Reapply the two audited visible FP16 score receipts to the archived 500-row-per-
 Forecast 8–30 wall s, 8–36 CPU-s, .45–1.05 GiB RSS, zero VRAM and 0% GPU busy. The indexed joins and frozen metric-key deduplication across 16 shortlists require at least 3 CPU-s and .25 GiB resident including release imports. Use `cpujob` with two CPUs, 2 GiB and 65 s. Reuse the archived incumbent rows and existing qualified score tapes.
 
 CPU 25512 reproduced the incumbent plain CSV byte for byte from the archived writer input. The shared and native FP16 scores produced identical float64 reranked scores on all 8,000 writer input rows and byte-identical CSVs using the frozen metric-key deduplication. Both had 25 valid answers for all 16 queries. Answer membership and order each changed from incumbent on every query. The replay stopped at the writer input and the plain answer path. The foreground measured 2 wall s; mlq's sample at 1.02 s captured .91 CPU-s and .13 GiB RSS. The warm metric-key cache left a single deduplication work item in the replay. Zero MemoryHigh, VRAM and GPU busy. [Replay](../../data/tmp/iso_kaggle_20261124/replay-visible-answers.py) · [Receipt](../../data/tmp/iso_kaggle_20261124/first-clean-visible-answers.json)
+
+## 2026-11-25 · H1 passes with the larger allocator cap
+
+GPU 25472 matched all four score channels bit for bit and all physical ranks on 1,024 H1 rows, eight K128 queries with 5–19 scans. The shared call took 26.03 s and reserved 9.55 GiB in PyTorch, and the native read took 19.17 s and reserved 10.25 GiB. The 51.4 s attempt used 55.23 CPU-s, 2.77 GiB peak RSS (2.58 GiB anonymous), zero MemoryHigh and 10.97 GiB peak process VRAM. The wrapper attributed 31.9% GPU busy to this job; gpulog measured 35.9% over 50 sampled seconds. The three panels now cover 4,096 exact candidates in 32 queries on the 5090 dispatching the eager SM75 branch. A physical T4 throughput and memory check, writer scoring and draws, and the final serving checkpoint remain separate. [H1 receipt](../../data/tmp/iso_kaggle_20261124/first-clean-h1/parity.json)
