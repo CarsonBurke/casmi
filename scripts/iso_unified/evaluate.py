@@ -78,9 +78,16 @@ def read_oof(rows: pl.DataFrame, path: Path, name: str, out: str) -> pl.Series:
     return pl.Series(out, np.asarray(native[info["ladder"].index(300)], np.float64))
 
 
-def load_w1(data: Path) -> Panel:
+def load_w1(data: Path, nomination: tuple[Path, Path] | None = None) -> Panel:
     union = data / SET / "w1-union-top128-diagnostic.parquet"
     union_json = data / SET / "w1-union.json"
+    if nomination is not None:
+        alternate, alternate_json = nomination
+        seal = json.loads(alternate_json.read_text())
+        official = json.loads(union_json.read_text())
+        if seal["four"] != official["slate"]:
+            raise ValueError("the alternate W1 slate uses a different four-reader control")
+        union, union_json = alternate, alternate_json
     q_path = data / SET / "w1-current-queries.parquet"
     current_json = data / SET / "w1-current.json"
     meta = data / RANKER / "queries.parquet"
@@ -92,6 +99,8 @@ def load_w1(data: Path) -> Panel:
     # The archived release keyed its outputs by stem, while later writers used the filename.
     q_binding = current["outputs"].get(q_path.name) or current["outputs"][q_path.stem]
     q = pl.read_parquet(signed(q_path, q_binding))
+    if nomination is not None and seal["queries"] != q_binding:
+        raise ValueError("the alternate W1 slate uses a different acquisition ledger")
     for role, path in (("queries", src_q), ("query_meta", meta), ("rows", native)):
         signed(path, current["binding"]["inputs"][role])
     meta_q = pl.read_parquet(meta, columns=["qid", "truth_formula", "truth_key", "family", "pool", "cls", "member",
@@ -267,7 +276,7 @@ def build_bags(panel: Panel, secondary: str | None) -> tuple[pl.DataFrame, pl.Da
     return q, rows.with_columns(rank=pl.col("bag_id").cum_count().over("bag_id") - 1)
 
 
-def nearest_rivals(q: pl.DataFrame, rows: pl.DataFrame) -> pl.DataFrame:
+def nearest_rivals(q: pl.DataFrame, rows: pl.DataFrame, *, cache_only: bool = False) -> pl.DataFrame:
     """Reuse cached Morgan r2 bits, scoring one truth-to-rival comparison per physical row."""
     anchor = q.select("qid", "truth_key", "truth_smiles").with_row_index("anchor")
     rivals = (rows.filter("ok").select("qid", "key", "smiles", "formula").join(
@@ -277,7 +286,14 @@ def nearest_rivals(q: pl.DataFrame, rows: pl.DataFrame) -> pl.DataFrame:
         return q.with_columns(nn_tanimoto=pl.lit(None, pl.Float64), nn_same_formula=pl.lit(None, pl.Float64))
     cache = morgan_cache()
     drawings = pl.concat([anchor["truth_smiles"], rivals["smiles"]])
-    fp_rows = cache.rows(drawings, workers=grant())
+    if cache_only:
+        locations = drawings.to_frame("smiles").join(cache.found(drawings), on="smiles", how="left",
+                                                     validate="m:1", maintain_order="left")["row"]
+        if locations.null_count():
+            raise ValueError(f"{locations.null_count()} W1 fingerprint rows are absent from the read-only cache")
+        fp_rows = locations.to_numpy()
+    else:
+        fp_rows = cache.rows(drawings, workers=grant())
     idx, _, off = cache.arrays()
     truth = pack_morgan(idx, off, fp_rows[:len(anchor)])
     n, output = len(anchor), np.empty(len(rivals), dtype=np.float64)
@@ -311,13 +327,16 @@ def primary_reach(queries: pl.DataFrame, rows: pl.DataFrame) -> dict:
             "queries_with_rows": rows["qid"].n_unique(), "max_rows_per_query": rows.group_by("qid").len()["len"].max()}
 
 
-def prepare(data: Path, name: str, out: Path, limit: int | None = None) -> dict:
+def prepare(data: Path, name: str, out: Path, limit: int | None = None, *,
+            w1_nomination: tuple[Path, Path] | None = None) -> dict:
     load, meta = {
         "w1": (load_w1, Path("corpus/spectra_store/meta.parquet")),
         "np500": (load_np500, Path("bench/np-series/input-v1/input/spectra_store/meta.parquet")),
         "h1": (load_h1, H1 / "run/tree/data/test/spectra_store/meta.parquet"),
     }[name]
-    panel = load(data)
+    if w1_nomination is not None and name != "w1":
+        raise ValueError("an alternate W1 slate requires the W1 panel")
+    panel = load(data) if w1_nomination is None else load_w1(data, w1_nomination)
     panel.queries = acquisition_adducts(panel.queries, data / meta)
     panel.inputs["spectrum_metadata"] = data / meta
     source_rows = primary_reach(panel.queries, panel.rows)
@@ -330,7 +349,8 @@ def prepare(data: Path, name: str, out: Path, limit: int | None = None) -> dict:
         panel.rows = nominate(panel.rows, reader, limit)
     selected_rows = primary_reach(panel.queries, panel.rows)
     if name != "np500" or limit is not None:
-        panel.queries = nearest_rivals(panel.queries.drop("nn_tanimoto", strict=False), panel.rows)
+        panel.queries = nearest_rivals(panel.queries.drop("nn_tanimoto", strict=False), panel.rows,
+                                        cache_only=w1_nomination is not None)
     secondary = {"w1": None, "np500": "truth_masked", "h1": "same_formula"}[name]
     bags, rows = build_bags(panel, secondary)
     out.mkdir(parents=True, exist_ok=False)
@@ -343,7 +363,8 @@ def prepare(data: Path, name: str, out: Path, limit: int | None = None) -> dict:
         outputs[file] = receipt.file_digest(path)
     return {"format": 1, "panel": name, "outputs": outputs,
             "baseline_rankings": baseline_summary(bags, rows, panel.baselines),
-            "nomination": {"reader": reader, "limit": limit, "source": source_rows, "selected": selected_rows},
+            "nomination": {"reader": reader, "limit": limit, "source": source_rows, "selected": selected_rows,
+                           **({"archive": "five-reader K128"} if w1_nomination is not None else {})},
             "inputs": {k: receipt.file_digest(p) for k, p in panel.inputs.items()},
             "baselines": list(panel.baselines), "missing_baselines": panel.missing_baselines,
             "counts": {"bags": len(bags), "rows": len(rows), "queries": len(panel.queries)}}
