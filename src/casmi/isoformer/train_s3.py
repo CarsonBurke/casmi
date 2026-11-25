@@ -174,6 +174,9 @@ class Stage3TrainConfig:
     axial_peak_atom: bool = False
     frag_atom_bind: bool = True
     frag_atom_mask: bool = False
+    frag_atom_mask_soft: bool = False
+    spec_energy_physics: bool = False
+    ce_dropout: float = 0.0
     mol_contrastive: bool = False
     mol_contrastive_fp: bool = False
     fp_sidecar: str = ""
@@ -272,6 +275,9 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
             library_topology=cfg.library_topology,
             axial_peak_atom=cfg.axial_peak_atom or base_cfg.axial_peak_atom,
             frag_atom_mask=cfg.frag_atom_mask or base_cfg.frag_atom_mask,
+            frag_atom_mask_soft=cfg.frag_atom_mask_soft or base_cfg.frag_atom_mask_soft,
+            spec_energy_physics=cfg.spec_energy_physics or base_cfg.spec_energy_physics,
+            ce_dropout=cfg.ce_dropout or base_cfg.ce_dropout,
             mol_contrastive=cfg.mol_contrastive or base_cfg.mol_contrastive,
             mol_contrastive_fp=cfg.mol_contrastive_fp or base_cfg.mol_contrastive_fp,
             intensity_physics=cfg.intensity_physics or base_cfg.intensity_physics,
@@ -333,6 +339,9 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         library_topology=cfg.library_topology,
         axial_peak_atom=cfg.axial_peak_atom,
         frag_atom_mask=cfg.frag_atom_mask,
+        frag_atom_mask_soft=cfg.frag_atom_mask_soft,
+        spec_energy_physics=cfg.spec_energy_physics,
+        ce_dropout=cfg.ce_dropout,
         mol_contrastive=cfg.mol_contrastive,
         mol_contrastive_fp=cfg.mol_contrastive_fp,
         intensity_physics=cfg.intensity_physics,
@@ -541,6 +550,12 @@ def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
         optimizer_config.pop("frag_atom_bind", None)
     if not cfg.frag_atom_mask:
         optimizer_config.pop("frag_atom_mask", None)
+    if not cfg.frag_atom_mask_soft:
+        optimizer_config.pop("frag_atom_mask_soft", None)
+    if not cfg.spec_energy_physics:
+        optimizer_config.pop("spec_energy_physics", None)
+    if cfg.ce_dropout == 0.0:
+        optimizer_config.pop("ce_dropout", None)
     if not cfg.mol_contrastive:
         optimizer_config.pop("mol_contrastive", None)
     if not cfg.mol_contrastive_fp:
@@ -725,6 +740,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         raise ValueError("signed Stage 3 training requires an exact donor plan receipt and fixed update count")
     if cfg.backbone_lr_scale <= 0 or cfg.backbone_emission_lr_scale < 0 or cfg.backbone_l2_sp_weight < 0:
         raise ValueError("backbone LR scale must be positive and emission LR scale / L2-SP weight nonnegative")
+    if not (0.0 <= cfg.ce_dropout <= 1.0):
+        raise ValueError("ce_dropout must be in [0, 1]")
     rck = load_checkpoint(Path(cfg.resume)) if cfg.resume and profile_steps == 0 else None
     excluded = Path(cfg.fit_exclusions) if cfg.fit_exclusions else None
     exclusion_receipt = receipt.file_digest(excluded) if excluded is not None else None
@@ -767,6 +784,12 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         model_config.pop("conserved_peak_mass", None)
     if not mcfg.frag_atom_mask:
         model_config.pop("frag_atom_mask", None)
+    if not mcfg.frag_atom_mask_soft:
+        model_config.pop("frag_atom_mask_soft", None)
+    if not mcfg.spec_energy_physics:
+        model_config.pop("spec_energy_physics", None)
+    if mcfg.ce_dropout == 0.0:
+        model_config.pop("ce_dropout", None)
     if not mcfg.mol_contrastive:
         model_config.pop("mol_contrastive", None)
     if not mcfg.mol_contrastive_fp:
@@ -1311,6 +1334,12 @@ def main(argv: list[str] | None = None) -> None:
                         help="disable redundant FragAtomRowBinder second fragment_pool (recommended for E2E unfrozen trunk)")
         sp.add_argument("--frag-atom-mask", action="store_true",
                         help="enable exact fragment-ion vs neutral-loss atom membership bias in Stream B Peak->Atom attention")
+        sp.add_argument("--frag-atom-mask-soft", action="store_true",
+                        help="soft head bank: half free global (0/0), 1/4 ion (+1.5/-1.5), 1/4 loss (-1/+1.5)")
+        sp.add_argument("--spec-energy-physics", action="store_true",
+                        help="spectrum-inferred effective CE (f_prec, mean/std rel_mz, w_entropy) for missing-CE H1/NP500")
+        sp.add_argument("--ce-dropout", type=float, default=0.0,
+                        help="training query-level CE->NaN dropout probability (bridges 92%-CE train to 0%-CE H1)")
         sp.add_argument("--mol-contrastive", action="store_true",
                         help="enable cleavage-free donor-centred contrastive Spectrum<->Graph dual-encoder head")
         sp.add_argument("--mol-contrastive-fp", action="store_true",
@@ -1392,6 +1421,9 @@ def main(argv: list[str] | None = None) -> None:
         graph_adapter_layers=args.graph_adapter_layers,
         frag_atom_bind=not args.no_frag_atom_bind,
         frag_atom_mask=args.frag_atom_mask,
+        frag_atom_mask_soft=args.frag_atom_mask_soft,
+        spec_energy_physics=args.spec_energy_physics,
+        ce_dropout=args.ce_dropout,
         mol_contrastive=args.mol_contrastive,
         mol_contrastive_fp=args.mol_contrastive_fp,
         fp_sidecar=args.fp_sidecar,

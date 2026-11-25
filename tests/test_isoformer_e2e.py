@@ -404,3 +404,76 @@ def test_detach_ll_in_ce_and_differential_backbone_lr():
     assert opt_cfg["backbone_emission_lr_scale"] == 0.03
     opt_def = _stage3_optimizer_config(Stage3TrainConfig())
     assert "detach_ll_in_ce" not in opt_def and "backbone_emission_lr_scale" not in opt_def
+
+
+def test_spec_energy_physics_ce_dropout_and_soft_frag_mask():
+    """Verify SpecEnergyPhysics step-0 parity, live gradients under all-NaN CE (H1 regime), ce_dropout=1.0
+    exact parity with all-NaN CE, and frag_atom_mask_soft half-free-head initialization."""
+    from dataclasses import replace
+
+    from casmi.isoformer.train_s3 import Stage3TrainConfig, _stage3_optimizer_config
+
+    bb, bag = _toy_inputs(B_q=2, K=4, P=8, seed=91)
+    B_q, S_bag = bag.scan_valid.shape
+    S_all = bag.all_scan_valid.shape[1]
+    # Synthetic physical scan energies: scan 0 = low CE (high f_prec=0.8, high mean_rel_mz=0.95),
+    # scan 1 = high CE (low f_prec=0.05, low mean_rel_mz=0.35, higher entropy).
+    se = torch.zeros((B_q, S_bag, 4), dtype=torch.float32)
+    se[:, 0] = torch.tensor([0.80, 0.95, 0.10, 0.30])
+    if S_bag > 1:
+        se[:, 1] = torch.tensor([0.05, 0.35, 0.25, 0.85])
+    ase = torch.zeros((B_q, S_all, 4), dtype=torch.float32)
+    ase[:, : min(S_all, S_bag)] = se[:, : min(S_all, S_bag)]
+    bag_e = bag._replace(scan_energy=se, all_scan_energy=ase)
+
+    base_cfg = replace(_tiny_cfg(True), graph_adapter_layers=0, frag_atom_bind=False)
+    e_cfg = replace(base_cfg, spec_energy_physics=True, ce_dropout=1.0, frag_atom_mask=True, frag_atom_mask_soft=True)
+
+    torch.manual_seed(0)
+    m_base = IsoFormer(base_cfg)
+    torch.manual_seed(0)
+    m_e = IsoFormer(e_cfg)
+    # Verify half of PeakAtomCross heads are free global (0/0) under frag_atom_mask_soft=True
+    H = m_e.peak_atom.heads
+    assert (m_e.peak_atom.frag_in_bias[H // 2 :] == 0.0).all()
+    assert (m_e.peak_atom.frag_loss_bias[H // 2 :] == 0.0).all()
+    assert m_e.peak_atom.frag_in_bias[0].item() == 1.5
+
+    # Verify step-0 zero-init parity in eval mode (no ce_dropout, zero-init energy projections)
+    m_base.eval()
+    m_e.eval()
+    # Align shared weights (peak_atom frag_in/loss_bias only fires when frag_prob is passed; here frag_prob=None)
+    with torch.no_grad():
+        for k, v in m_base.state_dict().items():
+            if k in m_e.state_dict():
+                m_e.state_dict()[k].copy_(v)
+        o_base = m_base(bb, bag_e)
+        o_e = m_e(bb, bag_e)
+        assert torch.allclose(o_base.score, o_e.score, atol=1e-5)
+
+    # Verify ce_dropout=1.0 in train mode matches explicit all-NaN CE bit-identically (with dropout=0)
+    m_nodrop = IsoFormer(replace(e_cfg, dropout=0.0, ce_dropout=1.0))
+    _randomize_zero_inits(m_nodrop)
+    m_nodrop.train()
+    nan_bag = bag_e._replace(
+        ce=torch.full_like(bag_e.ce, float("nan")),
+        scan_ce=torch.full_like(bag_e.scan_ce, float("nan")),
+        all_scan_ce=torch.full_like(bag_e.all_scan_ce, float("nan")),
+    )
+    with torch.no_grad():
+        o_drop = m_nodrop(bb, bag_e)
+        o_nan = m_nodrop(bb, nan_bag)
+        assert torch.allclose(o_drop.score, o_nan.score, atol=1e-5)
+
+    # Verify live finite gradients flow into all 3 SpecEnergyPhysics projections under all-NaN CE (H1 regime!)
+    out_nan = m_nodrop(bb, nan_bag)
+    out_nan.score.square().mean().backward()
+    for mod_name in ("peak_energy_proj", "scan_pair_energy_mlp", "scan_tok_energy_proj"):
+        mod = getattr(m_nodrop, mod_name)
+        g = mod[-1].weight.grad
+        assert g is not None and torch.isfinite(g).all() and g.abs().sum() > 0, f"Dead grad in {mod_name}"
+
+    opt = _stage3_optimizer_config(Stage3TrainConfig(spec_energy_physics=True, ce_dropout=0.5, frag_atom_mask_soft=True))
+    assert opt["spec_energy_physics"] is True and opt["ce_dropout"] == 0.5 and opt["frag_atom_mask_soft"] is True
+    opt0 = _stage3_optimizer_config(Stage3TrainConfig())
+    assert "spec_energy_physics" not in opt0 and "ce_dropout" not in opt0 and "frag_atom_mask_soft" not in opt0

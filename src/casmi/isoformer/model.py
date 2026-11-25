@@ -127,9 +127,12 @@ class IsoFormerConfig:
     intensity_physics: bool = False  # exact continuous MS2 intensity residuals, distribution matching & competitor readout
     conserved_peak_mass: bool = False  # exact isotope-item conserved JSD & missing mass (`casmi.forward.peak_mass`)
     frag_atom_mask: bool = False  # exact fragment-ion vs neutral-loss atom membership bias in Stream B Peak->Atom attention
+    frag_atom_mask_soft: bool = False  # softer head bank: half free global (0/0), 1/4 ion (+1.5/-1.5), 1/4 loss (-1/+1.5)
     mol_contrastive: bool = False  # donor-centred contrastive Spectrum<->Graph dual-encoder head (zero MAX_K=3 cliff)
     mol_contrastive_fp: bool = False  # fuse 7,168-dim CountFP CSR tower into MolContrastiveHead z_mol
     detach_ll_in_ce: bool = False  # detach bb.spec_ll inside ll_weighted during training (blocks S2/S3 CE corruption of V4 ll)
+    spec_energy_physics: bool = False  # spectrum-inferred effective CE (f_prec, mean/std rel_mz, entropy) for missing-CE H1/NP500
+    ce_dropout: float = 0.0  # training query-level CE->NaN dropout probability (bridges 92%-CE train to 0%-CE H1 / 36%-CE NP500)
 
 
 class PeakBag(NamedTuple):
@@ -188,6 +191,9 @@ class PeakBag(NamedTuple):
     fp_idx: torch.Tensor | None = None  # (nnz,) int32/int64 CountFP feature indices in [0, 7168)
     fp_val: torch.Tensor | None = None  # (nnz,) uint8/float32 saturated counts
     fp_off: torch.Tensor | None = None  # (M + 1,) int64 CSR offsets
+    # Spectrum-inferred effective collision energy (B_q-indexed): [f_prec, mean_rel_mz, std_rel_mz, w_entropy]
+    scan_energy: torch.Tensor | None = None  # (B_q, S_bag, 4) float32
+    all_scan_energy: torch.Tensor | None = None  # (B_q, S_all, 4) float32
 
 
 class IsoFormerOut(NamedTuple):
@@ -930,7 +936,8 @@ class PeakAtomCross(nn.Module):
     """
 
     def __init__(
-        self, d_model: int, d_mol: int, heads: int, *, zero_init_lse: bool = False, frag_atom_mask: bool = False
+        self, d_model: int, d_mol: int, heads: int, *, zero_init_lse: bool = False,
+        frag_atom_mask: bool = False, frag_atom_mask_soft: bool = False,
     ):
         super().__init__()
         if d_model % heads != 0:
@@ -950,16 +957,20 @@ class PeakAtomCross(nn.Module):
             nn.init.zeros_(self.lse_proj.weight)
             nn.init.zeros_(self.lse_proj.bias)
         if frag_atom_mask:
-            # Multi-head physics head bank init (immediate fragment-ion vs neutral-loss specialization from step 1;
-            # `out_proj` is already zero-init!): [strict ion, soft ion, strict neutral-loss, free global].
             in_init = torch.zeros(heads)
             loss_init = torch.zeros(heads)
             q1 = max(1, heads // 4)
             q2 = max(q1, heads // 2)
             q3 = max(q2, (3 * heads) // 4)
-            in_init[:q1], loss_init[:q1] = 3.0, -3.0
-            in_init[q1:q2], loss_init[q1:q2] = 1.5, -0.5
-            in_init[q2:q3], loss_init[q2:q3] = -2.0, 3.0
+            if frag_atom_mask_soft:
+                # Soft head bank: 1/4 soft ion, 1/4 soft neutral-loss, 1/2 free global (protects heavy NPs)
+                in_init[:q1], loss_init[:q1] = 1.5, -1.5
+                in_init[q1:q2], loss_init[q1:q2] = -1.0, 1.5
+            else:
+                # Multi-head physics head bank init: [strict ion, soft ion, strict neutral-loss, free global]
+                in_init[:q1], loss_init[:q1] = 3.0, -3.0
+                in_init[q1:q2], loss_init[q1:q2] = 1.5, -0.5
+                in_init[q2:q3], loss_init[q2:q3] = -2.0, 3.0
             self.frag_in_bias = nn.Parameter(in_init)
             self.frag_loss_bias = nn.Parameter(loss_init)
         else:
@@ -1093,6 +1104,17 @@ class IsoFormer(nn.Module):
         self.scan_pair_mlp = nn.Sequential(
             nn.Linear(SCAN_PAIR_IN, 24), nn.GELU(), nn.Linear(24, H)
         )
+        if cfg.spec_energy_physics:
+            self.peak_energy_proj = nn.Sequential(nn.Linear(4, d // 2), nn.GELU(), nn.Linear(d // 2, d))
+            self.scan_pair_energy_mlp = nn.Sequential(nn.Linear(4, 16), nn.GELU(), nn.Linear(16, H))
+            self.scan_tok_energy_proj = nn.Sequential(nn.Linear(4, d // 2), nn.GELU(), nn.Linear(d // 2, d // 2))
+            for mod in (self.peak_energy_proj, self.scan_pair_energy_mlp, self.scan_tok_energy_proj):
+                nn.init.zeros_(mod[-1].weight)
+                nn.init.zeros_(mod[-1].bias)
+        else:
+            self.peak_energy_proj = None
+            self.scan_pair_energy_mlp = None
+            self.scan_tok_energy_proj = None
         self.rope = MassRoPE(H, d // H)
         self.q_blocks = nn.ModuleList(
             PeakAttnBlock(d, H, cfg.ffn_mult, cfg.dropout) for _ in range(cfg.q_layers)
@@ -1122,7 +1144,10 @@ class IsoFormer(nn.Module):
         self.comp_proj = nn.Linear(COMP_SCALARS, d, bias=False) if cfg.comparative else None
 
         # 4. Stream B: Peak->Atom cross-attention with size-normalised atom_lse + optional fragment-atom mask & subformula ann
-        self.peak_atom = PeakAtomCross(d, cfg.d_mol, cfg.cross_heads, frag_atom_mask=cfg.frag_atom_mask)
+        self.peak_atom = PeakAtomCross(
+            d, cfg.d_mol, cfg.cross_heads,
+            frag_atom_mask=cfg.frag_atom_mask, frag_atom_mask_soft=cfg.frag_atom_mask_soft,
+        )
         self.ann_proj = (
             nn.Sequential(nn.Linear(ANN_FEAT_DIM, d), nn.GELU(), nn.Linear(d, d))
             if cfg.use_subformula_ann
@@ -1432,11 +1457,31 @@ class IsoFormer(nn.Module):
             ],
             dim=-1,
         )
-        h = self.peak_in(raw_feat) + self._cond_embed(bag.adduct, bag.polarity, bag.ce, bag.pmz)
+        ce_pk = bag.ce
+        ce_sc = bag.scan_ce
+        ce_all = bag.all_scan_ce
+        if self.training and self.cfg.ce_dropout > 0.0:
+            drop_ce = torch.rand((B_q, 1, 1), device=bag.ce.device) < self.cfg.ce_dropout
+            ce_pk = torch.where(drop_ce, float("nan"), ce_pk)
+            ce_sc = torch.where(drop_ce, float("nan"), ce_sc)
+            ce_all = torch.where(drop_ce, float("nan"), ce_all)
+
+        h = self.peak_in(raw_feat) + self._cond_embed(bag.adduct, bag.polarity, ce_pk, bag.pmz)
+        if self.peak_energy_proj is not None and bag.scan_energy is not None:
+            pk_e = bag.scan_energy.gather(1, bag.scan_idx[..., None].expand(B_q, P, 4))
+            h = h + self.peak_energy_proj(pk_e.to(h.dtype))
         h = h * bag.valid[:, :, None].to(h.dtype)
 
-        pair_feat = _scan_pair_features(bag.scan_adduct, bag.scan_polarity, bag.scan_ce)
+        pair_feat = _scan_pair_features(bag.scan_adduct, bag.scan_polarity, ce_sc)
         scan_bias = self.scan_pair_mlp(pair_feat).permute(0, 3, 1, 2).contiguous()  # (B_q, H, S_bag, S_bag)
+        if self.scan_pair_energy_mlp is not None and bag.scan_energy is not None:
+            se = bag.scan_energy.float()
+            d_rmz = se[:, :, None, 1] - se[:, None, :, 1]
+            d_fprec = se[:, :, None, 0] - se[:, None, :, 0]
+            d_ent = se[:, :, None, 3] - se[:, None, :, 3]
+            both_v = (bag.scan_valid[:, :, None] & bag.scan_valid[:, None, :]).float()
+            ep_feat = torch.stack([d_rmz, d_rmz.abs(), d_fprec, d_ent], dim=-1) * both_v[..., None]
+            scan_bias = scan_bias + self.scan_pair_energy_mlp(ep_feat.to(h.dtype)).permute(0, 3, 1, 2).contiguous()
         cos, sin = self.rope.angles(bag.mz)
 
         # Precompute `(B_q, H, P, P)` Q_bag attention bias ONCE before the q_blocks loop (instead of 3x inside!)
@@ -1462,7 +1507,7 @@ class IsoFormer(nn.Module):
 
         # Candidate-independent scan weights & ll gate in exact fp32 (prevent bf16 quantisation & dtype mismatches)
         with torch.autocast(bag.mz.device.type, enabled=False):
-            all_cond = self._cond_embed(bag.all_scan_adduct, bag.all_scan_polarity, bag.all_scan_ce, bag.all_scan_pmz)
+            all_cond = self._cond_embed(bag.all_scan_adduct, bag.all_scan_polarity, ce_all, bag.all_scan_pmz)
             all_meta = torch.stack(
                 [
                     torch.log1p(bag.all_scan_raw_peaks.clamp(min=0.0)) / 5.0,
@@ -1471,6 +1516,8 @@ class IsoFormer(nn.Module):
                 dim=-1,
             )
             scan_tok = self.scan_tok_mlp(torch.cat([all_cond.float(), all_meta.float()], dim=-1))  # (B_q, S_all, d//2)
+            if self.scan_tok_energy_proj is not None and bag.all_scan_energy is not None:
+                scan_tok = scan_tok + self.scan_tok_energy_proj(bag.all_scan_energy.float())
             q_exp = q_summary[:, None, :].expand(-1, scan_tok.shape[1], -1)
             rho_logits = self.rho_head(torch.cat([scan_tok, q_exp], dim=-1)).squeeze(-1)  # (B_q, S_all)
             if self.cfg.anchor_bb_log_rho and bag.all_scan_bb_log_rho is not None:

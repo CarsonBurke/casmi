@@ -29,6 +29,7 @@ from casmi.forward.kinetics import adduct_tables
 from casmi.inverse.annotate import A_ERR, A_MATCHED, N_ANN, annotate, ion_deltas
 from casmi.isoformer.backbone import BackboneOut
 from casmi.isoformer.model import PeakBag
+from casmi.kernels.gather import segment_pool
 from casmi.omni import data as odata
 from casmi.omni.contracts import OmniShape, Units
 from casmi.omni.contracts import units as decode_units
@@ -989,6 +990,30 @@ def build_peak_bag(
     s_pol = (v["s_charge"] > 0).long()
     peak_slot_t = bag_slot_per_peak
     all_scan_bb_log_rho = bb.log_rho[all_slot_t] * all_valid_t.float()
+
+    # Vectorised spectrum-inferred effective collision energy per unique scan slot (formula-free, always available
+    # even when reported CE is NaN on 100% of H1 and 64% of NP500): [f_prec, mean_rel_mz, std_rel_mz, w_entropy].
+    with torch.autocast(dev.type, enabled=False):
+        up_v = bb.up_valid
+        up_s_clamped = bb.up_spec.clamp(0, Su - 1)
+        up_w = torch.where(up_v, v["p_w"].float().clamp(min=0.0), 0.0)
+        up_pmz = v["s_pmz"].float()[up_s_clamped].clamp(min=1.0)
+        up_mz = v["p_mz"].float()
+        rel_mz = (up_mz / up_pmz).clamp(0.0, 1.2)
+        is_prec = ((up_mz - up_pmz).abs() <= 1.5).float()
+        neg_wlogw = -up_w * torch.log(up_w.clamp(min=1e-8))
+        e_pack = torch.stack([up_w, up_w * is_prec, up_w * rel_mz, up_w * rel_mz.square(), neg_wlogw], dim=-1)
+        e_sums = segment_pool(e_pack, torch.where(up_v, up_s_clamped, Su), Su)
+        w_sum = e_sums[:, 0].clamp(min=1e-8)
+        f_prec = (e_sums[:, 1] / w_sum).clamp(0.0, 1.0)
+        mean_rmz = (e_sums[:, 2] / w_sum).clamp(0.0, 1.2)
+        std_rmz = torch.sqrt((e_sums[:, 3] / w_sum - mean_rmz.square()).clamp(min=0.0) + 1e-6)
+        h_raw = (e_sums[:, 4] / w_sum + torch.log(w_sum)).clamp(min=0.0)
+        w_ent = (h_raw / torch.log(npk.float().clamp(min=2.0))).clamp(0.0, 1.0)
+        slot_energy = torch.stack([f_prec, mean_rmz, std_rmz, w_ent], dim=-1) * bb.u_valid[:, None].float()
+        scan_energy_t = slot_energy[scan_slot_t] * scan_valid_t[..., None].float()
+        all_scan_energy_t = slot_energy[all_slot_t] * all_valid_t[..., None].float()
+
     bag = PeakBag(
         mz=v["p_mz"][bag_up_t] * bag_valid_t.double(),
         pmz=v["s_pmz"][peak_slot_t].float(),
@@ -1034,5 +1059,7 @@ def build_peak_bag(
         fp_idx=pre.fp_idx if pre is not None else None,
         fp_val=pre.fp_val if pre is not None else None,
         fp_off=pre.fp_off if pre is not None else None,
+        scan_energy=scan_energy_t,
+        all_scan_energy=all_scan_energy_t,
     )
     return bag, u
