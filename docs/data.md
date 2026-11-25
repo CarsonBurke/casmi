@@ -3205,3 +3205,12 @@ blind z_np mass-window structure nominees, the late exact support join and
 NP500 and z_np. `scripts/foundations/msg_audit.py` uses the existing
 metadata-only MSG structure ledger and sealed production query masses.
 [Result](experiments/2026-11-25_foundations_msg-structure-audit.md)
+
+`data/tmp/foundations_20261125/stage3-bag-capacity/` holds the Stage 3
+capacity and K16 prototype receipts. The final `native-geometry/`
+ledger (13 MiB) gives one selected pivot and native/full-catalogue
+formula capacity per corrected V4 key. It also has 128 native sample
+bags, 2,048 candidate rows and a signed count reuse/missing partition.
+`scripts/foundations/stage3_capacity.py` reads the existing V4 fit,
+rival and joint-geometry receipts without creating a new packed store.
+[Capacity read](experiments/2026-11-25_foundations_stage3-bag-capacity.md)
