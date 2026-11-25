@@ -123,6 +123,8 @@ def test_isoformer_archive_checks_the_enabled_readout_weights(builder, tmp_path)
     checkpoint = {"model_config": asdict(config), "model": state, "backbone_ckpt": "omni.pt"}
     torch.save(checkpoint, head)
     builder._check_omni_archive(archive, imports, head)
+    with pytest.raises(ValueError, match="beam shadow requires an ABSENT head"):
+        builder._check_omni_archive(archive, imports, head, beam_shadow=True)
 
     incomplete = {name: value for name, value in state.items() if not name.startswith("library_donor.")}
     torch.save(checkpoint | {"model": incomplete}, head)

@@ -3173,3 +3173,12 @@ existing score and structure archives without duplicating candidate tensors.
 reference. `scripts/editsearch/c3_w1_live_profile.py --served-only` and
 `scripts/editsearch/c3_w1_served_read.py` build the results.
 [Served founder experiment](experiments/2026-11-25_c3-iterate_w1-served-founders.md)
+
+`data/tmp/iso_kaggle_20261125/served-only-beam-rendezvous/cached/` (3.3 MiB)
+holds the archived-runtime replay of the same 137 W1 requests. `incumbent.parquet`
+projects the signed issued ranking to the gate and `spectral.parquet` points to
+the guarded treatment. `shadow/` contains the retained input manifest and 17,024
+mixed slot rows. The experiment's `replay.py` extracts the source and runs
+`casmi.absent.kaggle_beam --served-only` using the shared key cache. The release's
+shadow uses the same reader with the live incumbent and signed first-four donors.
+[Archive qualification](experiments/2026-11-25_iso-kaggle_served-only-beam-rendezvous.md)
