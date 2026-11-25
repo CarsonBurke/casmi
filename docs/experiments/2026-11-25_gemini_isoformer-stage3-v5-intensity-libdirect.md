@@ -2,11 +2,11 @@
 date: 2026-11-25
 line: gemini
 arm: isoformer-stage3-v5-intensity-libdirect
-status: planned
-result: "unknown"
+status: stopped
+result: "Superseded before training by IsoFormer-E2E (2026-11-25_gemini_isoformer-e2e-v1.md); IntensityPhysics + LibraryDonorReadout v5 merged to main (d8d54e6a) and carried straight into the end-to-end single-trunk IsoFormer-E2E architecture."
 topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, library-matching, shortcut-leakage, spectrum-density, forward-model, c3-absent-truth
 code: src/casmi/isoformer/intensity.py, src/casmi/isoformer/library.py, src/casmi/isoformer/loss.py, src/casmi/isoformer/model.py, src/casmi/isoformer/data.py, src/casmi/isoformer/backbone.py, src/casmi/isoformer/serve.py, src/casmi/isoformer/eval.py, src/casmi/isoformer/train_s3.py, tests/test_isoformer_v5.py
-runs: runs/isoformer/stage3-v5-omni-v4-intensity-libdirect
+runs: runs/isoformer/stage3-v5-omni-v4-fast1e
 scratch: data/tmp/gemini_20261125/stage3_v5/
 ---
 
@@ -40,15 +40,18 @@ Identical byte-for-byte to `data/tmp/iso_rag_20261125/v4-flash-flagship/fit.sh` 
 - **Backbone:** Frozen `Omni V4` (`runs/omni/omni-np/v4-joint/ema_15528.pt`, SHA `7660bfeccb70370476c9bdc0d5981cc9cd834995916d6bdedb14e337aa93f691`).
 - **Sealed Plans & Sidecar:** `data/tmp/iso_rag_20261125/v4-counted-donor-plan` (`layout.json` SHA `038c366c...`), `fit-r25` Flash sidecar, `blocked-fit-bags.parquet`, `lists-s3-strict`, `--epochs 2 --fixed-steps 9576 --p-max 160 --s2-max-units 2 --s3-max-units 4 --hits 32`.
 - **Base Flags:** `--library-separate-alignments --library-donor-readout --library-flash-analog --axial-peak-atom --library-dropout .20 --comparative 1 --r-only-weight .50 --s3-r-only-weight 0 --gauge-weight .20 --truth-gauge-weight .25 --absent-bce-weight .5 --strict-split --no-cand-ev`.
-- **Stage 3 v5 Treatment (ONLY delta vs v4):**
+- **Fast `<= 15 min` Iteration Schedule (User Priority Shift, `8362603c`):**
+  - Drop `--axial-peak-atom` (saves `+150–200 ms/step`), use `--s2-every 2` (runs donor-centred S2 + `truth_gauge` every 2nd step, cutting step wall time `~35–40%` while preserving `2,394` donor-centred S2 updates = `9,576` donor queries), and run a single complete 1-epoch budget (`--epochs 1 --fixed-steps 4788` = strict 0-missing-edge prefix of the sealed `v4-counted-donor-plan`, finishing in **one `<= 14 min` GPU job** vs Stage 3 v4's `85 min` 4-slice chain!).
+- **Stage 3 v5 Treatment:**
   - `--intensity-physics --int-aux-weight 0.25`: Continuous `I^0.5` + `I^1.0` peak-intensity physics (`PEAK_PHYS_DIM=12`, `CAND_DIST_DIM=33`, `ABSENT_DIST_DIM=20`), dual-scale `peak_readout`, full-spectrum ALL-scan `P_inst` distribution matching + `ll_veto`, and pure-spectral direct logit `s_int` supervised with decoupled-temperature CE (`intensity_aux_loss` on S3 present bags + donor-centred `isoformer_loss` with `truth_gauge` on S2 bags; zero `tok_h`/`glob`/formula-prior inputs).
   - `--library-direct-logit --lib-aux-weight 0.30`: Full `neighbor_analog` aggregates (`mc_w4`, `max_st`, `t1`, `tmax5`, query-wide leak-safe `s1_q`, `ctx_gap`, `ctx_fgap`), direct zero-prior gated scalar skip `r_lib = alpha_a(q)*s_analog + alpha_e(q)*s_exact`, post-dropout decoupled-temperature `library_aux_loss`, and C1-vs-C3 `absent_lib_head`.
+  - `--s3-ll-att-weight 0.50 --s3-ll-att-scale 0.30`: Soft `ll_weighted`-attenuated present-bag ranking CE (`CE(0.30*ll_weighted.detach() + r_iso, truth)`), keeping wrong-formula rivals dead (`-40*0.30 = -12` nats, zero NP-prior cheat!) while boosting close-isomer trunk gradients `5x–11x` at zero extra forward compute and preserving exact unattenuated `z_absent` calibration.
 
 ### Analytic Compute & Memory Minimums (Pre-Run Estimate)
 
 - Added parameters: `~135K` (`~0.7%` of `18.3M` IsoFormer).
 - Added compute: `segment_pool` over `P_inst` (`~20-40k` peaks) + `(B, K, P)` small `12->64->64` MLP + `(B, K, 33)` MLP + `(B, K, R)` `neighbor_analog` aggregates: analytic minimum `< 0.6 ms/step` on RTX 5090, `< 60 MB` extra activation VRAM (zero `(B, K, K, P)` tensors; `O(B*K*P*log K)` `searchsorted`).
-- Matched to Stage 3 v4 (`mlq 26137`, `9,576` steps across 4 resumable `28m` slices, `--stop-after-sec 1490`, measured ~`5.5–6.5 GiB` anon, ~`12–13.5 GiB` VRAM): predict `~440–500 ms/step` warm, `~70–85 min` total across 4 slices, peak anon `~5.5–6.8 GiB`, peak VRAM `~12.0–13.8 GiB`. Declare `--memory-max 8.0G --vram 14.5 --cpus 4` for the 15-step profile, then tighten declarations from measured peaks for the 4-slice training chain.
+- Without `--axial-peak-atom` and with `--s2-every 2`: predict `~165–190 ms/step` average (`~270 ms` on S2+S3 steps, `~135 ms` on S3-only steps -> `~13–14.5 min` total for all `4,788` steps in ONE single GPU job!), peak anon `~5.0–6.2 GiB`, peak VRAM `~10.5–12.5 GiB`. Declare `--memory-max 7.5G --vram 13.5 --cpus 4` for the 15-step profile (`6m` limit), then size the single `15m`–`16m` training run from measured peaks.
 
 ### Pre-Registered Predictions & Falsifiers
 

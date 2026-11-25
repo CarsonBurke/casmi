@@ -215,6 +215,9 @@ def stage3_bag_loss(
     absent_bce_weight: float = 0.5,
     r_iso: torch.Tensor | None = None,
     r_only_weight: float = 0.0,
+    ll_weighted: torch.Tensor | None = None,
+    ll_att_weight: float = 0.0,
+    ll_att_scale: float = 0.30,
 ) -> Stage3LossOut:
     """Unified Stage 3 `(K+1)`-way cross-entropy + explicit binary `P(ABSENT)` calibration loss.
 
@@ -257,6 +260,7 @@ def stage3_bag_loss(
     n_pres = has_t.float().sum()
     n_abs = is_abs.float().sum()
     r_only_rank_ce = None
+    ll_att_rank_ce = None
     if has_t.any():
         rank_ce_per = torch.nn.functional.cross_entropy(s_mask, truth_idx.clamp(0, K - 1), reduction="none")
         rank_ce = (rank_ce_per * has_t.float()).sum() / n_pres.clamp(min=1.0)
@@ -266,11 +270,19 @@ def stage3_bag_loss(
             r_mask = r_iso.float().masked_fill(~cand_valid, -1e9)
             r_ce_per = torch.nn.functional.cross_entropy(r_mask, truth_idx.clamp(0, K - 1), reduction="none")
             r_only_rank_ce = (r_ce_per * has_t.float()).sum() / n_pres.clamp(min=1.0)
+        if ll_weighted is not None and r_iso is not None and ll_att_weight > 0.0:
+            # Soft ll_weighted attenuation: wrong-formula rivals remain suppressed by `ll_att_scale * ll_weighted`
+            # (preventing NP structure-prior shortcuts), while close same-formula isomers receive strong trunk gradients!
+            att_logits = (ll_att_scale * ll_weighted.detach().float() + r_iso.float()).masked_fill(~cand_valid, -1e9)
+            att_ce_per = torch.nn.functional.cross_entropy(att_logits, truth_idx.clamp(0, K - 1), reduction="none")
+            ll_att_rank_ce = (att_ce_per * has_t.float()).sum() / n_pres.clamp(min=1.0)
     else:
         rank_ce = sf.new_zeros(())
         top1_pres = sf.new_zeros(())
         if r_iso is not None and r_only_weight > 0.0:
             r_only_rank_ce = sf.new_zeros(())
+        if ll_weighted is not None and r_iso is not None and ll_att_weight > 0.0:
+            ll_att_rank_ce = sf.new_zeros(())
 
     with torch.no_grad():
         p_abs = torch.sigmoid(logit_abs)
@@ -282,6 +294,8 @@ def stage3_bag_loss(
     total = bag_ce + absent_bce_weight * absent_bce
     if r_only_rank_ce is not None and r_only_weight > 0.0:
         total = total + r_only_weight * r_only_rank_ce
+    if ll_att_rank_ce is not None and ll_att_weight > 0.0:
+        total = total + ll_att_weight * ll_att_rank_ce
     return Stage3LossOut(
         total=total,
         bag_ce=bag_ce,
