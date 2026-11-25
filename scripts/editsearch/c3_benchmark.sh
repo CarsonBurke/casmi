@@ -171,9 +171,9 @@ if [[ -f "$output_root/rewrite_inv.parquet" ]]; then
 fi
 cpu final-slate 10m 5G -m scripts.editsearch.c3_score prepare --inputs "$input_root" \
     --rounds "${rounds[@]}" --out "$output_root/final"
-forward_job=$(gpu_submit final-forward 20m 6G 18 -m scripts.editsearch.c3_score forward --inputs "$input_root" \
+forward_job=$(gpu_submit final-forward 20m 6G 16 -m scripts.editsearch.c3_score forward --inputs "$input_root" \
     --prepared "$output_root/final" --ckpt "$forward_weights" --out "$output_root/forward.parquet")
-writer_job=$(gpu_submit final-writer 14m 5G 8 -m scripts.editsearch.c3_score writer --inputs "$input_root" \
+writer_job=$(gpu_submit final-writer 14m 4G 4 -m scripts.editsearch.c3_score writer --inputs "$input_root" \
     --prepared "$output_root/final" --run "$writer_run" --out "$output_root/writer.parquet")
 omni_job=$(gpu_submit final-omni-np500 14m 6G 18 -m scripts.editsearch.c3_score omni --inputs "$input_root" \
     --prepared "$output_root/final" --ckpt "$omni_weights" --out "$output_root/omni_np500.parquet")
