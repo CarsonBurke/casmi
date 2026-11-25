@@ -371,12 +371,13 @@ class OmniLoss(RaggedModel):
     `unit_nll`); qce (donor matching); edit_ce, edit_pairs (G); logit_absmax, logit_cap and gate_cap (where E reports them:
     `EmissionOut`) and `MATCH_INFO`."""
 
-    def __init__(self, net: OmniModel, shape: OmniShape, hits: int):
+    def __init__(self, net: OmniModel, shape: OmniShape, hits: int, donor_readout_weight: float = 0):
         super().__init__(net, shape, hits)
         _check(net.cfg, shape)
         if net.cfg.matching == "donor" and shape.units and shape.members < 2:
             raise ValueError("donor matching needs units of k >= 2 members: a members = 1 shape trains nothing")
         self.gate_detach = net.cfg.gate_detach and bool(shape.units)
+        self.donor_readout_weight = donor_readout_weight
 
     def _forward_tensor(self, v):
         net, sh = self.model, self.shape
@@ -401,9 +402,14 @@ class OmniLoss(RaggedModel):
         cell = v["i_cell"].long()
         slot = (cell // sh.cands).clamp(max=sh.units * sh.members - 1)
         truth = valid & (cell < sh.cells) & (cell % sh.cands == u.truth.view(-1)[slot])
+        if sh.matched_donors:
+            matched = v["q_matched"].bool()
+            truth = truth & ~matched[slot // sh.members]
         res |= {"unit_nll": objective.nll(spec_ll, truth), "n_unit_nll": truth.sum()}
         s = net.scores(out, v, sh)
         res |= objective.list_ce(s.raw, u) if net.cfg.matching == "list" else objective.matching(s, u)
+        if sh.matched_donors and self.donor_readout_weight:
+            res["ce"] = res["ce"] + self.donor_readout_weight * objective.matched_readout(s.r, u, matched)
         if net.prior is not None:
             res["prior_ce"] = objective.prior_ce(out.prior[u.mol], u)
         else:  # no prior head: nothing to train (`KStep` adds the key whenever "ce" is there)

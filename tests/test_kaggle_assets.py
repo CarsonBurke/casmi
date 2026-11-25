@@ -52,6 +52,50 @@ def test_isoformer_binding_requires_the_exact_shared_backbone(builder, tmp_path)
         builder.isoformer_binding(head, shared)
 
 
+def test_isoformer_release_binds_a_separate_backbone_and_gates_missing_library(builder, tmp_path, monkeypatch):
+    import polars as pl
+    import torch
+
+    from casmi.isoformer import kaggle_serve, serve
+
+    incumbent = tmp_path / "incumbent.pt"
+    backbone = tmp_path / builder.ISOFORMER_BACKBONE
+    head = tmp_path / builder.ISOFORMER_CHECKPOINT
+    omni = {"adducts": ["[M+H]+"], "emission": "kinetics"}
+    for path, weight in ((incumbent, 0.), (backbone, 1.)):
+        torch.save({"omni": omni, "model": {"weight": torch.tensor(weight)}}, path)
+    checkpoint = {"model_config": {"library_analog": True}, "model": {"weight": torch.ones(1)},
+                  "backbone_ckpt": str(backbone)}
+    torch.save(checkpoint, head)
+    binding = builder.isoformer_binding(head, backbone, incumbent=incumbent)
+    assert binding["backbone"] == backbone.name
+    assert binding["backbone_sha256"] == builder.file_digest(backbone)["sha256"]
+    assert binding["backbone_sha256"] != builder.file_digest(incumbent)["sha256"]
+    assert binding["requires_library"] is True
+    release = tmp_path / "omni.json"
+    release.write_text(json.dumps({"ckpt": incumbent.name, "precision": "fp16", "isoformer": binding}))
+    with pytest.raises(ValueError, match="signed live evidence"):
+        kaggle_serve.run(tmp_path, tmp_path / "absent.parquet", tmp_path / "score.parquet", tmp_path, 1)
+
+    checkpoint["model_config"] = {}
+    torch.save(checkpoint, head)
+    binding = builder.isoformer_binding(head, backbone, incumbent=incumbent)
+    release.write_text(json.dumps({"ckpt": incumbent.name, "precision": "fp16", "isoformer": binding}))
+    keys = pl.DataFrame({"qid": [1], "ik14": ["X"]})
+    keys.with_columns(ok=pl.lit(True)).write_parquet(tmp_path / "table.parquet")
+    proposals = tmp_path / "proposals.parquet"
+    keys.with_columns(*(pl.lit(1.).alias(name) for name in kaggle_serve.READERS), mkey=pl.lit("X")).write_parquet(proposals)
+    monkeypatch.setattr(kaggle_serve, "configure_fp16", lambda: None)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda: (7, 5))
+    monkeypatch.setattr(serve, "score_packed", lambda *_args, **kwargs: kwargs)
+    result = kaggle_serve.run(tmp_path, proposals, tmp_path / "score.parquet", tmp_path, 1)
+    assert result["backbone"] == backbone
+    assert result["backbone_sha"] == binding["backbone_sha256"]
+    torch.save({"omni": omni | {"adducts": ["[M+Na]+"]}}, incumbent)
+    with pytest.raises(ValueError, match="counted kinetic adduct vocabulary"):
+        builder.isoformer_binding(head, backbone, incumbent=incumbent)
+
+
 def test_isoformer_release_rejects_a_renamed_retracted_head(builder, tmp_path, monkeypatch):
     from casmi.isoformer import checkpoints
 
@@ -1294,3 +1338,32 @@ def test_a_harvest_that_is_not_its_manifests_is_refused(builder, tmp_path, extra
     with pytest.raises(ValueError, match=error):
         builder.stage_compile_cache("compile-cache", _harvest(tmp_path, extra, wrong), data_root=tmp_path)
     assert not (tmp_path / "kaggle/compile-cache").exists()
+
+
+def test_live_release_drawing_variants_follow_selected_primary(builder, tmp_path):
+    import polars as pl
+
+    from casmi import receipt
+    from casmi.data.catalogue_variants import FORMAT, publish
+
+    base, overlay = tmp_path / "base", tmp_path / "overlay"
+    database = "data/db/structures.parquet"
+    primary = base / database
+    primary.parent.mkdir(parents=True)
+    primary.write_bytes(b"original database")
+    variants = base / builder.VARIANT_DATA
+    frame = pl.DataFrame({
+        "source_ik14": ["PRIMARYKEYONLY"], "primary_smiles": ["CCO"], "smiles": ["CCCCCO"],
+        "formula": ["C5H12O"], "mono": [90.0],
+        "provenance": [[{"source": "coconut", "accession": "CNP1", "structure_id": "CNP1"}]],
+    })
+    publish(variants, frame, {
+        "inputs": {"database": receipt.file_digest(primary)},
+        "config": {"format": FORMAT, "scope": "complete"},
+    })
+    assert builder.require_variant_data([base]) == [builder.VARIANT_DATA]
+    replacement = overlay / database
+    replacement.parent.mkdir(parents=True)
+    replacement.write_bytes(b"replacement database")
+    with pytest.raises(ValueError, match="another catalogue"):
+        builder.require_variant_data([base, overlay])

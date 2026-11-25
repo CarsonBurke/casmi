@@ -56,7 +56,7 @@ def retrieved(monkeypatch):
                             "lib_mol_id": [5, 6], "train_ik14s": [["ACE"], ["PROP"]]})
     lib = pl.DataFrame({"qid": [0, 0, 1, 1], "smiles": [ACETONE, PROPANAL] * 2, "formula": ["C3H6O"] * 4,
                         "mono": [58.04] * 4, "lib_mol_id": [5, 6, 5, 6]}, schema_overrides={"qid": pl.UInt32})
-    monkeypatch.setattr(candidates, "retrieve", lambda *args: (db, lib))
+    monkeypatch.setattr(candidates, "retrieve", lambda *args, **kwargs: (db, lib))
     masses = pl.DataFrame({"qid": [0, 1], "query_mass": [58.04] * 2}, schema={"qid": pl.UInt32, "query_mass": pl.Float64})
     return masses, library
 

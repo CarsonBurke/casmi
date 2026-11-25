@@ -118,6 +118,7 @@ def resolve_drawings(rows: pl.DataFrame, workers: int, cache: MetricKeys) -> pl.
     keyed = pl.DataFrame({"smiles": smiles, "metric_key": keys}).with_columns(
         metric_key=pl.when(pl.col("metric_key") != "").then(pl.col("metric_key")),
     )
+    groups = ["qid", "source_ik14", "metric_key"] if "qid" in rows.columns else ["source_ik14", "metric_key"]
     return (
         rows.join(keyed, on="smiles", validate="m:1").join(
             keyed.rename({"smiles": "primary_smiles", "metric_key": "primary_metric_key"}),
@@ -127,12 +128,12 @@ def resolve_drawings(rows: pl.DataFrame, workers: int, cache: MetricKeys) -> pl.
             (pl.col("metric_key") != pl.col("primary_metric_key")).fill_null(True),
         )
         .sort("source_ik14", "smiles")
-        .group_by("source_ik14", "metric_key")
+        .group_by(groups)
         .agg(
-            pl.col("smiles", "formula", "mono", "primary_metric_key").first(),
+            pl.col("smiles", "formula", "mono", "primary_metric_key", "drawing_row").first(),
             provenance=pl.col("provenance").explode(empty_as_null=False).unique().sort(),
         )
-        .sort("mono", "source_ik14", "metric_key")
+        .sort([*groups[:-2], "mono", "source_ik14", "metric_key"])
     )
 
 
@@ -191,13 +192,14 @@ class DrawingVariants:
                 raise ValueError(f"{path} has drawing variant scope {config.get('scope')!r}, expected {scope!r}")
             if binding.get("inputs", {}).get("database") != receipt.file_digest(database):
                 raise ValueError("drawing variants were built from another catalogue database")
-            self._rows = pl.from_arrow(file.read())
+            self._rows = pl.from_arrow(file.read()).with_row_index("drawing_row")
         self._masses = self._rows["mono"].to_numpy()
         if (not self._rows["mono"].is_sorted() or not np.isfinite(self._masses).all()
                 or self._rows.select("source_ik14", "smiles").is_duplicated().any()
                 or self._rows.select("source_ik14", "primary_smiles").unique()["source_ik14"].is_duplicated().any()):
             raise ValueError(f"{path} has invalid mass or identity rows")
         self.binding = binding
+        self.database = database.resolve()
         self._key_cache = MetricKeys(cache_directory(data) / MetricKeys.NAME)
 
     def window(self, mass: float, ppm: float, *, workers: int = 1) -> pl.DataFrame:
@@ -207,3 +209,18 @@ class DrawingVariants:
         lo = np.searchsorted(self._masses, mass * (1 - ppm * 1e-6))
         hi = np.searchsorted(self._masses, mass * (1 + ppm * 1e-6), side="right")
         return resolve_drawings(self._rows.slice(int(lo), int(hi - lo)), workers, self._key_cache)
+
+    def windows(self, queries: pl.DataFrame, ppm: float, *, workers: int = 1) -> pl.DataFrame:
+        """Resolve all query windows together, reading each distinct drawing key once."""
+        masses = queries["query_mass"].to_numpy()
+        if (not np.isfinite(masses).all() or np.any(masses <= 0) or not np.isfinite(ppm) or ppm < 0
+                or queries["qid"].null_count() or queries["qid"].is_duplicated().any()):
+            raise ValueError("candidate windows need distinct qids, positive finite masses and nonnegative ppm")
+        lo = np.searchsorted(self._masses, masses * (1 - ppm * 1e-6))
+        hi = np.searchsorted(self._masses, masses * (1 + ppm * 1e-6), side="right")
+        counts = hi - lo
+        offsets = np.cumsum(counts) - counts
+        rows = np.repeat(lo - offsets, counts) + np.arange(int(counts.sum()))
+        query_rows = np.repeat(np.arange(len(masses)), counts)
+        pairs = self._rows[rows].with_columns(queries["qid"].gather(query_rows))
+        return resolve_drawings(pairs, workers, self._key_cache)

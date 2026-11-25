@@ -122,6 +122,15 @@ and the H1 native-channel and same-ion donor analysis from `scripts/omni_np/read
 [Fresh fit](experiments/2026-11-24_omni-np_v2-clean-restart.md) ·
 [Continuation](experiments/2026-11-24_omni-np_v2-continuation.md)
 
+`data/tmp/omni_np_v3_20261125/fit/` seals the same 86,543 owners with 887,937 allowed spectra and 294
+cumulative copy-veto scans. Its signed component map (14.2 MB) binds the physical donor acquisitions.
+`matched-donors-mode/pairs.npz` (2.16 MB) holds polarity-verified, same-formula, same-ion positive pairs,
+including 898 heavy/minor contexts, 60,229 other public contexts and 15,891 synthetic contexts. It is
+produced by `scripts/omni_np/donor_tape.py` and consumed by the native planner. The matched units use the
+rank loss only. [V3 registration](experiments/2026-11-25_omni-np_v3-same-ion.md)
+`geometry-mode/` holds exact counts for the V3 roster, with 107,199 keys counted and 3,999,561 reused.
+`startup-interleaved/` is its 3,154-step native archive with pairs spread throughout each epoch.
+
 ## Unified IsoFormer Stage 3 inputs
 
 The Stage 3 training builder `scripts/iso_unified/lists_s3.py` binds metric keys, physical scans, direct-parent edit products, precursor formula windows, ABSENT targets and nullable evidence. The series-qualified release under `data/tmp/iso_unified_20261124/lists-s3-strict/` has 20,658 bags, 861,758 candidate rows and 54,996 distinct scans. Its 40,893 direct-parent edits pass registered product-series checks. `scripts/iso_unified/switch_pack.py` adds 1.21 GB of physical extents under `switch-pack/` and preserves the original kmine2 row prefix through a reflink. `scripts/iso_unified/geometry.py` seals the 2,313,136 exact candidate–scan counts. The old `lists-s3/` ledger is invalid for training and supplies audit evidence and deterministic prefix count reuse. [Ancestor audit](experiments/2026-11-24_iso-unified_lists-s3-ancestry.md) · [Product series](experiments/2026-11-24_iso-unified_edit-series.md)
@@ -1560,6 +1569,15 @@ to the production sidecar. The builder reuses the shared
 `corpus_structure_info_v1` store (44 MiB after appending 845,042
 worktree descriptor rows, recorded in `catalogue-descriptor-reuse.json`).
 [Catalogue preservation record](experiments/2026-11-25_iso-rag_catalogue-variant-preservation.md)
+
+The live candidate CLI opens the matching catalogue companion and
+assigns a release-local physical drawing handle. The drawing's own
+provenance and exact key flow into the candidate ledger, and library
+matching for drawing variants uses exact identity.
+`data/tmp/iso_rag_20261125/variant-nomination/` (24 KiB) seals 26
+alternate candidates on the guarded 204-qid z_np production mass
+window replay. Build with `scripts.iso_rag.catalogue_variant_nomination`.
+[Variant nomination record](experiments/2026-11-25_iso-rag_catalogue-variant-nomination.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
 
