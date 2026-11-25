@@ -195,3 +195,36 @@ def test_analog_guided_decode_matches_teacher_forcing():
             done = done | (nxt == vocab.eos)
         assert torch.allclose(gws.score_cond, sc_ref, atol=1e-4)
         assert torch.allclose(gws.score_prior, sp_ref, atol=1e-4)
+
+
+
+def test_all_pad_context_equals_blind_bit_exact():
+    """An all-pad context row (`c_tok == pad`, `p_analog == 0`) must match `p_analog=None` (`blind`) bit-for-bit,
+    even after `peak_analog_out.bias` and `ctx_attn.out` become non-zero during training."""
+    model, vocab = _tiny_analog_writer(context=2)
+    cfg = model.config
+    # Populate non-zero weights/biases in both Channel A and Channel B to catch any unmasked bias leak!
+    torch.manual_seed(7)
+    with torch.no_grad():
+        model.peak_analog_out.weight.normal_(std=0.2)
+        model.peak_analog_out.bias.normal_(std=0.5)
+        for attn in model.ctx_attn:
+            attn.out.weight.normal_(std=0.2)
+            attn.out.bias.normal_(std=0.5)
+    formula, ev = _fake_evidence(cfg, 2)
+    tok = torch.full((2, 6), vocab.pad, dtype=torch.long)
+    tok[:, 0] = vocab.bos
+    tok[:, 1:4] = 3
+    tok[:, 4] = vocab.eos
+    ev_pad = {
+        **ev,
+        "c_idx": torch.arange(2, dtype=torch.long),
+        "c_tok": torch.full((2, cfg.context, 8), vocab.pad, dtype=torch.uint8),
+        "c_formula": torch.zeros(2, cfg.context, N_ELEMENTS, dtype=torch.int16),
+        "c_feat": torch.zeros(2, cfg.context, 4, dtype=torch.float32),
+        "p_analog": torch.zeros(2, cfg.peaks, cfg.context, 4, dtype=torch.float32),
+    }
+    with torch.no_grad():
+        out_blind = model(tok[:, :-1], formula, ev)
+        out_pad = model(tok[:, :-1], formula, ev_pad)
+    assert torch.equal(out_pad, out_blind), f"all-pad context leaked bias: max_abs={(out_pad - out_blind).abs().max().item()}"

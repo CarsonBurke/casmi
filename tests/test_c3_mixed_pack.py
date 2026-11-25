@@ -141,3 +141,22 @@ def test_historical_pmi_is_withheld_from_default_held_context(tmp_path):
     for arm in ("db", "mixed"):
         with pytest.raises(ValueError, match="exposed retriever"):
             open_context(tmp_path, tmp_path, arm)
+
+
+def test_admitted_pmi_lane_preserves_physical_rank_holes_and_vetoes():
+    from scripts.editsearch.c3_mixed_pack import native_pmi_lane
+
+    cat = pl.DataFrame({"isomer_row": [10, 12], "formula": ["C2H6O", "C2H6O"],
+                        "metric_key": ["A" * 14, "B" * 14], "smiles": ["COC", "CCO"], "flags": [1, 1]})
+    q = pl.DataFrame({"qid": [13], "pack_mol": [2], "formula": ["C2H6O"], "metric_key": ["C" * 14]})
+    ranks = cat.drop("flags").with_columns(qid=pl.lit(13, pl.Int64), slot=pl.Series([1, 3], dtype=pl.UInt8),
+                                           score=pl.Series([2.0, 1.0]))
+    empty = pl.Series([], dtype=pl.String)
+    found = native_pmi_lane(cat, q, empty, ranks)
+    assert found.select("slot", "isomer_row").rows() == [(1, 10), (3, 12)]
+    with pytest.raises(ValueError, match="exact-key guard"):
+        native_pmi_lane(cat, q, pl.Series(["A" * 14]), ranks)
+    with pytest.raises(ValueError, match="exact-key guard"):
+        native_pmi_lane(cat, q, empty, ranks.with_columns(smiles=pl.lit("CO")))
+    with pytest.raises(ValueError, match="exact-key guard"):
+        native_pmi_lane(cat, q.with_columns(metric_key=pl.lit("A" * 14)), empty, ranks)

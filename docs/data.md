@@ -3030,3 +3030,19 @@ carrier contributors and catalogue-row lineage. `scripts/editsearch/c3_mixed_pac
 slot tape and `casmi.aligned.parent_context.ParentFit` reads it for native writer batches.
 `held-pmi-closed/` (9.1 MiB) and `held-catalogue-order-closed/` (8.9 MiB) bind historical PMI diagnostics and guarded catalogue-order controls for the same 738 clean-z query bags. `scripts/editsearch/c3_mixed_held.py` builds and opens these
 parents alongside the existing lossless query evidence. [Pack record](experiments/2026-11-25_c3-iterate_mixed-parent-pack.md)
+
+`data/tmp/c3_parent_pmi_20261125/fit/` (5.8 MiB plus immutable links) is the measured-only
+native lossless PMI writer fit. It binds the owner/copy complement of 19,004 fit and local
+selection recipients and the outer C3 guard. The builder is
+`scripts/editsearch/c3_parent_pmi_fit.py`. `score-inputs/` (426 MiB) is the proposal-only
+native plate of 456,916 recipient and 9,222 held query-drawing pairs with unique canonical
+tokens and lossless physical acquisition features. `scripts/editsearch/c3_parent_pmi_score.py`
+builds it and projects the pinned final writer into exact catalogue ranks for the mixed writer.
+[PMI experiment](experiments/2026-11-25_c3-iterate_pmi-retriever.md)
+
+`data/tmp/c3_w1_inject_20261125/` holds the W1 control and bridge/edit replacement slates
+(`stage/`, 15 MiB), paired truth-support read (`support/`, 40 KiB) and shared counted geometry
+(`geometry/`, 397 MiB exclusive with the incumbent graph prefix reflinked). The builders are
+`scripts/editsearch/c3_w1_inject.py` and `scripts/editsearch/c3_w1_inject_score.py`. The latter
+consumes the signed geometry only with a checkpoint-specific Stage 3 permutation admission.
+[Injection experiment](experiments/2026-11-25_c3-iterate_w1-beam-injection.md)
