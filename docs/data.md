@@ -3359,6 +3359,12 @@ the fixed K25 guarded K1 slate with up to five distinct candidates from
 each fixed-menu site arm. The signed output and held read are built by
 `scripts/editsearch/c3_formula_site_archive.py`.
 [Fixed-width replay](experiments/2026-11-25_c3-iterate_formula-site-archive.md)
+`part{0,1,2,3}/`, `slate/` and `read/` under the same root hold about
+2.4 MiB of research ledgers for 738 queries. The manifest binds 3,680
+formula plans, the two-hop/bridge candidate geometry across three views,
+fixed K25 issues and held-only reach. Build and read with
+`scripts/editsearch/c3_formula_site_portfolio.py`.
+[Two-hop portfolio](experiments/2026-11-25_c3-iterate_formula-site-portfolio.md)
 
 `data/tmp/foundations_20261125/stage3-bag-capacity/` holds the Stage 3
 capacity and K16 prototype receipts. The final `native-geometry/`

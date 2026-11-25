@@ -250,8 +250,11 @@ class Geometry:
         self.record = record
 
     def score(self, donor: Donor, menu: list[Route], direct, shifted, ref_adduct: str):
-        record = self.record(donor.smiles)
         anchors = tuple(sorted({route.site.anchor for route in menu}))
+        return self.evidence(donor, anchors, direct, shifted, ref_adduct)
+
+    def evidence(self, donor: Donor, anchors: tuple[int, ...], direct, shifted, ref_adduct: str):
+        record = self.record(donor.smiles)
         right = null = np.zeros(len(record.graph))
         n_direct = len(direct)
         annotated = overflow = False

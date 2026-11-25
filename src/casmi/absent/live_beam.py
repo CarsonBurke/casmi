@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import islice, zip_longest
@@ -36,11 +36,13 @@ class BeamPolicy:
     founder_limit: int = _MAX_FOUNDERS
     complete_open: bool = False
     terminal_only: bool = False
+    open_reserve: int = 0
 
     def __post_init__(self) -> None:
         if (not 0 <= self.threshold <= 1 or not 1 <= self.width <= 128 or not 0 <= self.preserve <= self.width
                 or not 1 <= self.limit <= 25 or not 1 <= self.founder_limit <= _MAX_FOUNDERS
-                or (self.complete_open and self.terminal_only)):
+                or (self.complete_open and self.terminal_only)
+                or not 0 <= self.open_reserve <= self.limit or (self.open_reserve and not self.complete_open)):
             raise ValueError("invalid live beam threshold or budget")
 
     def trigger(self, p_absent: float | None) -> bool:
@@ -78,6 +80,7 @@ class BeamRequest:
     observations: Sequence[tuple[str, np.ndarray]]
     founders: Sequence[Parent]
     incumbent_keys: Sequence[str]
+    site_evidence: Mapping[str, np.ndarray] | None = None  # one value per atom in the packed founder graph
 
 
 @dataclass(slots=True)
@@ -188,15 +191,23 @@ def _prepare(request: BeamRequest, policy: BeamPolicy) -> BeamResult | _Draft:
             raise ValueError("founders must carry guarded exact keys and finite rank priors in [0, 1]")
         parents.setdefault(parent.key, parent)
     viable = [p for p in parents.values() if p.wire is not None]
+    evidence = request.site_evidence or {}
+    if evidence and set(evidence).difference(p.key for p in viable):
+        raise ValueError("site evidence must name viable founders within the beam budget")
     if not viable:
         return BeamResult(True, n)
     graphs = [_graph(p.wire) for p in viable]
     refs = np.asarray([fingerprint(g.element, g.hs, g.bonds) for g in graphs[:_GUIDES]], dtype=np.uint64).reshape(-1, FP_WORDS)
     no_sites = np.empty(0)
     closed, opened = [], []
-    for graph in graphs:
+    for parent, graph in zip(viable, graphs, strict=True):
+        sites = no_sites
+        if parent.key in evidence:
+            sites = np.asarray(evidence[parent.key])
+            if sites.shape != (len(graph),) or sites.dtype.kind != "f" or not np.isfinite(sites).all():
+                raise ValueError("site evidence requires one finite floating-point score per founder atom")
         terminals, continuations = [], []
-        for item in neighbours(graph, target, 1 if policy.terminal_only else 2, refs, no_sites, _CHILDREN):
+        for item in neighbours(graph, target, 1 if policy.terminal_only else 2, refs, sites, _CHILDREN):
             delta = subtract(target, graph_counts(item.graph))
             if delta == ZERO:
                 terminals.append(item)
@@ -214,14 +225,17 @@ def _prepare(request: BeamRequest, policy: BeamPolicy) -> BeamResult | _Draft:
     return _Draft(n, incumbent, capacity, set(parents), _rank(direct, bridges), continuation)
 
 
-def _complete(draft: _Draft) -> list[_Drawing]:
+def _complete(draft: _Draft, *, label: bool = False) -> list[_Drawing]:
     assert draft.continuation is not None
     opened, refs, target, seen = draft.continuation
     no_sites = np.empty(0)
     legs = [tuple(neighbours(item.graph, target, 1, refs, no_sites, _CHILDREN))
             for item in islice(_round_robin(opened), _OPEN)]
     terminal = (item for item in _round_robin(legs) if graph_counts(item.graph) == target)
-    return _draw(terminal, seen, _OPEN * _CHILDREN)
+    drawn = _draw(terminal, seen, _OPEN * _CHILDREN)
+    if label:
+        return [_Drawing(item.smiles, f"complete:{item.move}", item.proxy) for item in drawn]
+    return drawn
 
 
 def nominate_batch(requests: Sequence[BeamRequest], *, policy: BeamPolicy) -> list[BeamResult]:
@@ -231,10 +245,20 @@ def nominate_batch(requests: Sequence[BeamRequest], *, policy: BeamPolicy) -> li
     prepared = [_prepare(q, policy) for q in requests]
     drafts = [d for d in prepared if isinstance(d, _Draft)]
     prefixes = _key([(d.drawings, d.keys, policy.limit) for d in drafts])
-    extend = [(i, d) for i, d in enumerate(drafts) if d.continuation is not None and len(prefixes[i]) < policy.limit]
-    continuations = _key([(_complete(d), d.keys, policy.limit - len(prefixes[i])) for i, d in extend])
-    for (i, _), extra in zip(extend, continuations, strict=True):
-        prefixes[i].extend(extra)
+    extend = [(i, d) for i, d in enumerate(drafts)
+              if d.continuation is not None and (policy.open_reserve or len(prefixes[i]) < policy.limit)]
+    if policy.open_reserve:
+        # Keep the first-stage order and displace its tail only for usable new keys.
+        continuations = _key([(_complete(d, label=True), d.keys | d.incumbent,
+                               max(policy.open_reserve, policy.limit - len(prefixes[i])))
+                              for i, d in extend])
+        for (i, _), extra in zip(extend, continuations, strict=True):
+            del prefixes[i][policy.limit - len(extra):]
+            prefixes[i].extend(extra)
+    else:
+        continuations = _key([(_complete(d), d.keys, policy.limit - len(prefixes[i])) for i, d in extend])
+        for (i, _), extra in zip(extend, continuations, strict=True):
+            prefixes[i].extend(extra)
     finished = []
     for d, raw in zip(drafts, prefixes, strict=True):
         nominees = tuple(islice((item for item in raw if item.key not in d.incumbent), d.capacity))
