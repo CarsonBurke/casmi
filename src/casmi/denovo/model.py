@@ -112,11 +112,9 @@ def cached_cross_attention(q: torch.Tensor, cross: tuple[torch.Tensor, torch.Ten
 def prefix_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, prefix: PrefixCache) -> torch.Tensor:
     from torch.nn.attention.varlen import varlen_attn
 
-    batch, heads, length, dim = k.shape
+    length = k.shape[0] // q.shape[0]
     query = q[:, :, 0].to(k.dtype)
-    keys = k.transpose(1, 2).view(batch * length, heads, dim)
-    values = v.transpose(1, 2).view(batch * length, heads, dim)
-    result = varlen_attn(query, keys, values, prefix.query_starts, prefix.key_starts, 1, length,
+    result = varlen_attn(query, k, v, prefix.query_starts, prefix.key_starts, 1, length,
                          seqused_k=prefix.used, num_splits=1)
     return result[:, :, None]
 
@@ -160,13 +158,21 @@ class DecoderBlock(nn.Module):
         p = self.dropout if self.training else 0.0
         if cache is not None:
             pos = cache.position
-            cache.keys[layer].index_copy_(2, pos.reshape(1), k.to(cache.keys[layer].dtype))
-            cache.values[layer].index_copy_(2, pos.reshape(1), v)
-            k, v = cache.keys[layer], cache.values[layer]
+            keys, values = cache.keys[layer], cache.values[layer]
+            if cache.prefix is not None:
+                # Flat token-major storage is also the Flash input. Functionalization
+                # can make a mutated input contiguous, so do not rely on a transpose view.
+                rows = cache.prefix.key_starts[:-1].long() + pos
+                keys.index_copy_(0, rows, k[:, :, 0].to(keys.dtype))
+                values.index_copy_(0, rows, v[:, :, 0])
+                if layer == 0:
+                    used = torch.where(cache.prefix.finished, 1, pos.to(torch.int32) + 1)
+                    cache.prefix.used.copy_(used)
+            else:
+                keys.index_copy_(2, pos.reshape(1), k.to(keys.dtype))
+                values.index_copy_(2, pos.reshape(1), v)
+            k, v = keys, values
         if cache is not None and cache.prefix is not None:
-            if layer == 0:
-                used = torch.where(cache.prefix.finished, 1, cache.position.to(torch.int32) + 1)
-                cache.prefix.used.copy_(used)
             a = prefix_attention(q, k, v, cache.prefix)
         else:
             attention_mask = ((torch.arange(k.shape[2], device=k.device) <= cache.position)[None, None, None, :]

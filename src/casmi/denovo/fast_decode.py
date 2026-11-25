@@ -335,7 +335,7 @@ class GuidedDecodeWorkspace:
 
         def _self_cache(t: torch.Tensor) -> torch.Tensor:
             if live_prefix:
-                return t.new_zeros((batch, steps, heads, head_dim)).transpose(1, 2)
+                return t.new_zeros((batch * steps, heads, head_dim))
             return t.new_zeros(shape)
 
         self.cond_cache = DecodeCache(
