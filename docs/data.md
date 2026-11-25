@@ -153,6 +153,11 @@ The exact-count staging buffers occupy 34.34 GB and are read by `scripts/omni_np
 `scripts/omni_np/run.py stage-fit`. The paired eligibility receipts and independent
 `joint-plan-audit.json` are required by `scripts/omni_np/fresh.py`. `final-read-after-recovery.sh`
 preserves the registered terminal score and signed read commands during the host GPU outage.
+`runs/omni/omni-np/v4-joint/` (245 MiB) keeps the native optimizer state and six fixed EMA publications.
+The final `ema_15528.pt` (26.9 MiB) has a verified IsoFormer freeze and holdout receipt in
+`data/tmp/omni_np_v4_20261125/frozen-backbone.json`. The seven `omni-v4-clean` score channels and
+bindings (109.5 MiB) from `casmi.omni.evaluate` feed the fixed native, attribution and nomination reads
+in that experiment directory. The terminal EMA is a research artifact after the failed promotion gate.
 [V4 experiment](experiments/2026-11-25_omni-np_v4-two-stage.md)
 
 `data/tmp/omni_np_kin2_gap_20261125/` (428 KiB) holds digest-bound training-exposure and paired rank
