@@ -683,6 +683,43 @@ def test_adduct_carrier_array_is_1d_scalar_mass():
     assert deltas.shape == (2,) and np.isfinite(deltas).all()
 
 
+def test_stage2_fp16_no_overflow_and_sm75_fallback():
+    """Kaggle T4 (SM75 + fp16) safety: `_neg_mask` avoids fp16 `-1e9` overflow and dense SDPA fallback matches fp32."""
+    from casmi.isoformer.model import _can_flex, _neg_mask
+
+    assert _neg_mask(torch.float16) == -1e4
+    assert _neg_mask(torch.bfloat16) == -1e9
+    assert _neg_mask(torch.float32) == -1e9
+    assert not _can_flex(torch.zeros(1))
+
+    bb, bag = _toy_stage2_inputs(B_q=3, K=8, P=10)
+    # Include a dead query and padded molecules to catch any all-masked softmax NaN under fp16
+    cv = bag.cand_valid.clone()
+    vl = bag.valid.clone()
+    cv[2] = False
+    vl[2] = False
+    bag = bag._replace(cand_valid=cv, valid=vl)
+
+    model = IsoFormer(_tiny_stage2_cfg()).eval()
+    _randomize_zero_inits(model)
+
+    with torch.no_grad():
+        out_fp32 = model(bb, bag)
+        with torch.autocast("cpu", dtype=torch.float16):
+            out_fp16 = model(bb, bag)
+
+    for a, b in (
+        (out_fp32.score, out_fp16.score),
+        (out_fp32.r_iso, out_fp16.r_iso),
+        (out_fp32.ll_weighted, out_fp16.ll_weighted),
+        (out_fp32.w_ll, out_fp16.w_ll),
+    ):
+        assert b.dtype == torch.float32 and torch.isfinite(b).all()
+        assert torch.allclose(a, b, atol=5e-2, rtol=5e-2)
+    assert (out_fp16.score[2] == 0.0).all()
+
+
+
 
 
 

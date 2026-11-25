@@ -288,6 +288,7 @@ def score_table(
     extra_random: int = 0,
     max_units: int = 2,
     hits: int = 32,
+    p_max_override: int = 0,
     seed: int = 0,
 ) -> None:
     """Score a packed omni table (`np500/table`, `np500/table_perm`, `data/e2s/omni/w1`, or `w1-rest`)."""
@@ -436,6 +437,7 @@ def score_table(
 
     # Prefetch CPU collation + PeakBag/Numba annotation 4 batches ahead on 2 threads to overlap CPU work with GPU scoring
     carrier = adduct_carrier_array(backbone) if mcfg.use_subformula_ann else None
+    eff_p_max = p_max_override if p_max_override > 0 else mcfg.p_max
 
     def _collate(bi: int) -> tuple[int, torch.Tensor, PrecomputedBagCPU]:
         bk = int(bucket[bi])
@@ -443,7 +445,7 @@ def score_table(
         pre = precompute_peak_bag_cpu(
             buf_cpu,
             shapes[bk],
-            p_max=mcfg.p_max,
+            p_max=eff_p_max,
             s_max=mcfg.s_max,
             peak_dropout=0.0,
             compute_ann=mcfg.use_subformula_ann,
@@ -468,7 +470,7 @@ def score_table(
                     v,
                     bb,
                     sh,
-                    p_max=mcfg.p_max,
+                    p_max=eff_p_max,
                     s_max=mcfg.s_max,
                     ctx_k=mcfg.ctx_k,
                     peak_dropout=0.0,
@@ -877,6 +879,7 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("--extra-random", type=int, default=0)
     sp.add_argument("--max-units", type=int, default=2)
     sp.add_argument("--hits", type=int, default=32)
+    sp.add_argument("--p-max-eval", type=int, default=0)
     sp.add_argument("--seed", type=int, default=0)
 
     mp = sub.add_parser("merge-w1")
@@ -909,6 +912,7 @@ def main(argv: list[str] | None = None) -> None:
             extra_random=args.extra_random,
             max_units=args.max_units,
             hits=args.hits,
+            p_max_override=args.p_max_eval,
             seed=args.seed,
         )
     elif args.cmd == "merge-w1":

@@ -519,6 +519,18 @@ class MassRoPE(nn.Module):
         return (xf * cos + swapped * sin).to(x.dtype)
 
 
+def _can_flex(x: torch.Tensor) -> bool:
+    """FlexAttention requires CUDA SM80+ (Ampere/Hopper/Blackwell); SM75 (Kaggle T4) uses exact SDPA fallback."""
+    if not x.is_cuda:
+        return False
+    return torch.cuda.get_device_capability(x.device)[0] >= 8
+
+
+def _neg_mask(dtype: torch.dtype) -> float:
+    """Safe large negative mask value that never overflows fp16 (max 65504) while remaining exact in fp32/bf16."""
+    return -1e4 if dtype == torch.float16 else -1e9
+
+
 @torch.compile(dynamic=True)
 def _compiled_flex_peak(
     q: torch.Tensor,
@@ -597,26 +609,25 @@ def _peak_attention_with_scan_bias(
     """
     N, H, P, hd = q.shape
     B_q = valid.shape[0]
-    if q.is_cuda and P >= 16 and repeat_k > 1:
+    if _can_flex(q) and P >= 16 and repeat_k > 1:
         q_of_b = torch.arange(N, device=q.device, dtype=torch.int32) // repeat_k
         out = _compiled_flex_peak(q, k, v, valid, scan_idx, scan_bias.detach(), q_of_b)
         v_mask = valid.repeat_interleave(repeat_k, dim=0)
         return out * v_mask[:, None, :, None].to(out.dtype)
 
-    # Exact dense SDPA (Q_bag with repeat_k == 1, CPU unit tests, or P < 16)
+    # Exact dense SDPA (Q_bag with repeat_k == 1, CPU unit tests, SM75 T4 fallback, or P < 16)
     idx_i = scan_idx[:, None, :, None].expand(B_q, H, P, P)
     idx_j = scan_idx[:, None, None, :].expand(B_q, H, P, P)
-    # Gather scan_bias[b, h, scan_idx[b, i], scan_idx[b, j]]
     flat_sb = scan_bias.reshape(B_q * H, -1)
     S = scan_bias.shape[-1]
     pair_idx = (idx_i * S + idx_j).reshape(B_q * H, P * P)
-    bias = flat_sb.gather(1, pair_idx).view(B_q, H, P, P)
+    bias = flat_sb.gather(1, pair_idx).view(B_q, H, P, P).to(q.dtype)
     eye = torch.eye(P, device=q.device, dtype=torch.bool)[None, None, :, :]
     allowed = valid[:, None, None, :] | eye
-    bias = bias.masked_fill(~allowed, -1e9)
+    bias = bias.masked_fill(~allowed, _neg_mask(q.dtype))
     if repeat_k > 1:
         bias = bias.repeat_interleave(repeat_k, dim=0)
-    out = F.scaled_dot_product_attention(q, k, v, attn_mask=bias.to(q.dtype))
+    out = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
     v_mask = valid.repeat_interleave(repeat_k, dim=0) if repeat_k > 1 else valid
     return out * v_mask[:, None, :, None].to(out.dtype)
 
@@ -719,11 +730,11 @@ class CandComparativeBlock(nn.Module):
         eye = torch.eye(K, device=x.device, dtype=torch.bool)[None, :, :]
         kv_ok = (ctx_mask & cand_valid)[:, None, :] | eye  # (B_q, K, K)
 
-        if has_p and struct_bias is not None and x.is_cuda and K >= 16:
+        if has_p and struct_bias is not None and _can_flex(x) and K >= 16:
             q_of_b = torch.arange(B_q * P, device=x.device, dtype=torch.int32) // P
             a = _compiled_flex_cand(q, k, v, kv_ok, struct_bias.detach(), q_of_b)
         elif struct_bias is not None:
-            bias = struct_bias.to(q.dtype).masked_fill(~kv_ok[:, None, :, :], -1e9)
+            bias = struct_bias.to(q.dtype).masked_fill(~kv_ok[:, None, :, :], _neg_mask(q.dtype))
             attn_mask = bias.repeat_interleave(P, dim=0) if has_p else bias
             a = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
         else:
@@ -835,7 +846,7 @@ class PeakAtomCross(nn.Module):
         av_c = mol_valid.index_select(0, cm)  # (B_q * K, A)
         n_tok_c = mol_n_tokens.index_select(0, cm).clamp(min=1.0)  # (B_q * K,)
 
-        if q_c.is_cuda and P >= 16 and A >= 16:
+        if _can_flex(q_c) and P >= 16 and A >= 16:
             # Compiled FlexAttention gives fused O(1)-memory cross-attn AND exact per-head LSE!
             out, lse = _compiled_flex_atom(q_c, k_c, v_c, av_c)
             # lse: (B_q * K, H, P) float32 -> size-normalise by log(n_atoms + 1)
@@ -843,17 +854,18 @@ class PeakAtomCross(nn.Module):
             lse_feat = lse_norm.permute(0, 2, 1).view(B_q, K, P, H)
             h_atom = out.transpose(1, 2).reshape(B_q, K, P, d)
         else:
-            # Exact dense path (CPU unit tests or tiny P/A)
-            scale = 1.0 / math.sqrt(hd)
-            logits = torch.matmul(q_c.float(), k_c.float().transpose(-1, -2)) * scale  # (N, H, P, A)
-            keep = av_c[:, None, None, :] | (torch.arange(A, device=q.device)[None, None, None, :] == 0)
-            logits = logits.masked_fill(~keep, -1e9)
-            lse = torch.logsumexp(logits, dim=-1)  # (N, H, P)
-            attn = torch.softmax(logits, dim=-1).to(v_c.dtype)
-            out = torch.matmul(attn, v_c)
-            lse_norm = (lse - torch.log(n_tok_c)[:, None, None]).clamp(-10.0, 10.0)
-            lse_feat = lse_norm.permute(0, 2, 1).view(B_q, K, P, H)
-            h_atom = out.transpose(1, 2).reshape(B_q, K, P, d)
+            # Exact dense path (SM75 T4 fallback, CPU unit tests, or tiny P/A); keep logits/LSE in fp32 under fp16 autocast
+            with torch.autocast(q.device.type, enabled=False):
+                scale = 1.0 / math.sqrt(hd)
+                logits = torch.matmul(q_c.float(), k_c.float().transpose(-1, -2)) * scale  # (N, H, P, A)
+                keep = av_c[:, None, None, :] | (torch.arange(A, device=q.device)[None, None, None, :] == 0)
+                logits = logits.masked_fill(~keep, -1e9)
+                lse = torch.logsumexp(logits, dim=-1)  # (N, H, P)
+                attn = torch.softmax(logits, dim=-1)
+                out = torch.matmul(attn, v_c.float()).to(q_c.dtype)
+                lse_norm = (lse - torch.log(n_tok_c)[:, None, None]).clamp(-10.0, 10.0)
+                lse_feat = lse_norm.permute(0, 2, 1).view(B_q, K, P, H)
+                h_atom = out.transpose(1, 2).reshape(B_q, K, P, d)
 
         combined = self.out_proj(h_atom) + self.lse_proj(lse_feat.to(h_atom.dtype))
         return combined * cand_valid[:, :, None, None].to(h_atom.dtype)
@@ -1074,9 +1086,9 @@ class IsoFormer(nn.Module):
         idx_i = bag.scan_idx[:, None, :, None].expand(B_q, H_q, P, P)
         idx_j = bag.scan_idx[:, None, None, :].expand(B_q, H_q, P, P)
         pair_idx = (idx_i * S_b + idx_j).reshape(B_q * H_q, P * P)
-        q_attn_bias = scan_bias.reshape(B_q * H_q, -1).gather(1, pair_idx).view(B_q, H_q, P, P)
+        q_attn_bias = scan_bias.reshape(B_q * H_q, -1).gather(1, pair_idx).view(B_q, H_q, P, P).to(h.dtype)
         eye_p = torch.eye(P, device=bag.mz.device, dtype=torch.bool)[None, None, :, :]
-        q_attn_bias = q_attn_bias.masked_fill(~(bag.valid[:, None, None, :] | eye_p), -1e9)
+        q_attn_bias = q_attn_bias.masked_fill(~(bag.valid[:, None, None, :] | eye_p), _neg_mask(h.dtype))
 
         for blk in self.q_blocks:
             h = blk(
