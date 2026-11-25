@@ -69,6 +69,7 @@ import hashlib
 import json
 import time
 from dataclasses import asdict, dataclass, field, replace
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -306,6 +307,7 @@ class UnitConfig:
     seed: int = 0
     single_dataset: bool = False
     spectra_counts: tuple[float, ...] = ()
+    coverage: str = ""  # optional lookup of physical public acquisition strata
     # Q's layout: a step lays its spectra out per (query, spectrum) slot (`write_slots`), and the packer counts them so.
     queries: bool = False
 
@@ -325,6 +327,51 @@ def eligible(g: Groups, members: str) -> np.ndarray:
     return ok & g.is_r if members == "r" else ok
 
 
+@cache
+def coverage_arrays(path: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    with np.load(path, allow_pickle=False) as f:
+        tier, adduct, preferred, cumulative = (f[name] for name in ("tier", "adduct", "minor", "cumulative"))
+    if cumulative.shape != (3, 3) or np.any(np.diff(cumulative, axis=1) < 0) or not ((0 <= cumulative) & (cumulative <= 1)).all():
+        raise ValueError("coverage requires three cumulative probabilities over one to four scans")
+    if len(tier) == 0 or int(tier.min()) < 0 or int(tier.max()) >= len(cumulative):
+        raise ValueError("coverage owner tiers must index the public scan policies")
+    if len(adduct) == 0 or adduct.min() < 0 or adduct.max() >= len(preferred):
+        raise ValueError("coverage scans do not use the bound adduct vocabulary")
+    return tier, adduct, preferred, cumulative
+
+
+def coverage_sizes(g: Groups, members: np.ndarray, want: np.ndarray, path: str,
+                   rng: np.random.Generator) -> np.ndarray:
+    """Use explicit public bag sizes while keeping the original synthetic draw."""
+    tier, _, _, cumulative = coverage_arrays(path)
+    public = ~g.e180[members]
+    chosen = members[public]
+    thresholds = cumulative[tier[g.mol_id[chosen]]]
+    sizes = 1 + (rng.random(len(chosen))[:, None] >= thresholds).sum(axis=1)
+    want = want.copy()
+    want[public] = sizes
+    return want
+
+
+def coverage_solo(g: Groups, members: np.ndarray, spec_off: np.ndarray,
+                  spec: np.ndarray, path: str, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
+    """On a fixed share of heavy solo items, prefer measured scans of one minor adduct."""
+    tier, adduct, minor, _ = coverage_arrays(path)
+    target = np.flatnonzero((tier[g.mol_id[members]] > 0) & ~g.e180[members] & (rng.random(len(members)) < .6))
+    next_spec = spec.copy()
+    for i in target:
+        m = members[i]
+        ids = g.spec[g.spec_off[m]:g.spec_off[m + 1]]
+        ions = adduct[ids]
+        counts = np.bincount(ions, minlength=len(minor))
+        begin, end = spec_off[i:i + 2]
+        eligible = np.flatnonzero(minor & (counts >= end - begin))
+        if len(eligible):
+            candidates = ids[ions == rng.choice(eligible)]
+            next_spec[begin:end] = np.sort(rng.choice(candidates, end - begin, replace=False))
+    return spec_off, next_spec
+
+
 def unit_epoch(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, epoch: int) -> tuple[UnitStream, dict]:
     """One epoch of units: every list group with at least two eligible members once, in a random order, with its
     deletions and spectra drawn from (seed, 3, epoch) (rung 1's streams are 0 and 1, rung 2's dropout bits 2).
@@ -339,7 +386,7 @@ def unit_epoch(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, epoch:
     by_src = np.split(np.flatnonzero(ok)[np.argsort(src[ok], kind="stable")], np.cumsum(per_src)[:-1])
     nspec = np.diff(g.spec_off)
     frags = ct.frags
-    out = {k: [] for k in ("group", "k", "member", "truth", "deleted", "n", "col", "kspec")}
+    out = {k: [] for k in ("group", "k", "member", "truth", "deleted", "n", "col", "kspec", "spec_cap")}
     counts = {"units": 0, "members": 0, "deleted": 0, "near_rows_deleted": 0, "metric_dups_dropped": 0,
               "members_dropped_budget": 0, "groups_dropped_budget": 0, "cols_cut": 0, "members_dropped_dataset": 0}
     if split == 2:  # members whose group has two or more but whose class in it has one
@@ -394,11 +441,16 @@ def unit_epoch(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, epoch:
         for name, x in (("group", [grp]), ("k", [k]), ("member", mem), ("truth", truth), ("deleted", deleted),
                         ("n", [len(cols)]), ("col", cols), ("kspec", kspec)):
             out[name].append(np.asarray(x))
+        if ucfg.coverage:
+            out["spec_cap"].append(np.full(k, budget // k))
         counts["units"] += 1
         counts["members"] += k
         counts["deleted"] += int(deleted.sum())
     cat = lambda name, dt=np.int64: np.concatenate(out[name]).astype(dt) if out[name] else np.zeros(0, dt)  # noqa: E731
     member, kspec = cat("member"), cat("kspec")
+    if ucfg.coverage:
+        want = coverage_sizes(g, member, kspec, ucfg.coverage, np.random.default_rng((ucfg.seed, 6, epoch)))
+        kspec = np.minimum(np.minimum(want, nspec[member]), cat("spec_cap"))
     spec_off, spec = pick(g.spec_off, g.spec, member, kspec, rng)
     us = UnitStream(group=cat("group"), m_off=np.r_[0, np.cumsum(cat("k"))].astype(np.int64), member=member,
                     truth=cat("truth"), deleted=cat("deleted", bool), spec_off=spec_off, spec=spec,
@@ -456,7 +508,12 @@ def solo_epoch(g: Groups, ucfg: UnitConfig, us: UnitStream, epoch: int) -> tuple
     p_spec = np.asarray(ucfg.spectra_counts, np.float64)
     want = (rng.choice(len(p_spec), size=len(order), p=p_spec / p_spec.sum()) + 1 if len(p_spec)
             else np.full(len(order), ucfg.spectra_per_mol))
+    if ucfg.coverage:
+        selected = np.random.default_rng((ucfg.seed, 7, epoch))
+        want = coverage_sizes(g, order, want, ucfg.coverage, selected)
     off, spec = pick(g.spec_off, g.spec, order, want, rng)
+    if ucfg.coverage:
+        off, spec = coverage_solo(g, order, off, spec, ucfg.coverage, selected)
     return g.row[order], off, spec
 
 
@@ -899,7 +956,7 @@ def unit_config(cfg) -> UnitConfig:
     return UnitConfig(unit_members=cfg.unit_members, members=cfg.members, cands=cfg.cands,
                       rank_pairs=cfg.unit_pair_budget or cfg.rank_pairs, spectra_per_mol=cfg.unit_spectra or cfg.spectra_per_mol, delete_share=cfg.delete_share,
                       delete_near=cfg.delete_near, seed=cfg.seed, single_dataset=cfg.unit_dataset,
-                      spectra_counts=tuple(cfg.unit_spectra_counts), queries=cfg.query)
+                      spectra_counts=tuple(cfg.unit_spectra_counts), coverage=cfg.unit_coverage, queries=cfg.query)
 
 
 def step_counts(plan: OmniPlan, g: Groups, lists: Lists | None) -> dict[str, np.ndarray]:
