@@ -116,3 +116,26 @@ references. The signed ledger also carries family intervals.
 | np | yes | C1 | 40 | 39 | 0.93000 | 0.83378 | 0.18675 | 0.51406 | +0.01087 | +0.00946 |
 | pub | no | C2/sk=T | 2 | 2 | 0.54545 | 0.57143 | 0.06250 | 0.62500 | +0.00035 | +0.00037 |
 | pub | no | C1 | 2 | 2 | 1.00000 | 1.00000 | 1.00000 | 1.00000 | +0.00000 | +0.00000 |
+
+### 2026-11-25 · Refine the donor identity guard
+
+The R4 packer's `same_key` requires both metric-key equality and
+an exact-channel authorization bit. The 2,017-bag V2 result
+above is exact-channel-free. A key join to the authenticated
+R4 donor ledger found 304 of those bags with at least one
+cross-ion or otherwise ineligible identity match to a rival.
+The analog branch can see its candidate–donor similarity.
+None of the 304 has an identity donor for the truth. The
+13 crossed cells keep their original authorized `sk` definition.
+The fully identity-disjoint cohort has 1,713 bags. Read it and
+the updated C1-or-identity-disjoint sensitivity alongside the
+2,017-bag bridge. The fixed candidate universe and refit plan
+remain bound to the original stage receipt.
+
+Use the same budget as the V3 cell read and only the signed R4
+donor key projection. Adding one sparse membership pass is
+subsecond on 351,632 candidates and at most 11,000 donor slots.
+The held ranking is unaltered. Prediction is that stricter donor
+disjointness still leaves V2 R4 with less than .01 lift and a
+nopop gap above .20. Include both no-RAG and R4 gap shares if
+job 25997 publishes its two authenticated tapes.

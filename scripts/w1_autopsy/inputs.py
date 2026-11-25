@@ -78,8 +78,22 @@ def _exact_coverage(queries: pl.DataFrame, candidates: pl.DataFrame, same_key: n
                   truth_same_key=(pl.col("ok") & pl.col("has_exact") & (pl.col("key") == pl.col("truth_key"))).any(),
               ))
     return (queries.join(counts, on=["bag_id", "qid"], how="left", validate="1:1", maintain_order="left")
-            .with_columns(pl.col("truth_same_key", "any_candidate_exact").fill_null(False))
-            .with_columns(rag_eligible=(pl.col("cls") == "C1") | ~pl.col("any_candidate_exact")))
+            .with_columns(pl.col("truth_same_key", "any_candidate_exact").fill_null(False)))
+
+
+def _donor_identity(queries: pl.DataFrame, candidates: pl.DataFrame, donors: pl.DataFrame) -> pl.DataFrame:
+    """Audit candidate-donor metric identity across slots, including cross-ion analog slots."""
+    keys = ["bag_id", "key"]
+    matches = (candidates.filter("ok").select("bag_id", "key").join(donors.select(keys), on=keys, how="semi")
+               .join(queries.select("bag_id", "truth_key"), on="bag_id", validate="m:1")
+               .group_by("bag_id").agg(any_candidate_identity_donor=pl.lit(True),
+                                       truth_identity_donor=(pl.col("key") == pl.col("truth_key")).any()))
+    q = (queries.join(matches, on="bag_id", how="left", validate="1:1", maintain_order="left")
+         .with_columns(pl.col("any_candidate_identity_donor", "truth_identity_donor").fill_null(False)))
+    if q.filter((pl.col("any_candidate_exact") & ~pl.col("any_candidate_identity_donor"))
+                | (pl.col("truth_same_key") & ~pl.col("truth_identity_donor"))).height:
+        raise ValueError("R4 exact-channel flags disagree with the signed donor metric keys")
+    return q
 
 
 def _donor_flags(
@@ -116,7 +130,8 @@ def _donor_flags(
         raise ValueError("R4 same-key evidence does not align to the signed W1 graph/candidate/scan keys")
     paths.update(r4_manifest=path, r4_graph=graph, r4_donors=sources["donors.parquet"], r4_input=sources["origin"],
                  **{f"r4_{k}": v for k, v in arrays.items()})
-    return _exact_coverage(queries, candidates, same_key)
+    return _donor_identity(_exact_coverage(queries, candidates, same_key), candidates,
+                           pl.read_parquet(sources["donors.parquet"], columns=["bag_id", "key"]))
 
 
 def _scorer(
@@ -216,7 +231,7 @@ def load(data: Path, *, include_v3: bool = False) -> AutopsyInputs:
         "historical": "2,740 original copy-guarded W1 queries for the bayes-posterior bridge",
         "ranker": "archival family-OOF heads on the frozen parent, including historical upstream feature ancestry",
         "v2_norag": "corrected NP500 permutation-admitted checkpoint; no library sidecar",
-        "v2_rag": "diagnostic wherever C2/C3 has any same-key candidate donor; the guarded subset is rag_eligible",
+        "v2_rag": "diagnostic when a C2/C3 truth has any identity donor; pure analog excludes all candidate identities",
         "v3": "job 25997 score pair has not been requested",
     }
     if include_v3:

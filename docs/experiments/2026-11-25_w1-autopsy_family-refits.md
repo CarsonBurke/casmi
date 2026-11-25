@@ -178,3 +178,17 @@ columns, forecast 530–840 CPU-s (floor 400) and 2.6–3.6
 GiB anon (floor 1.3), cap 4.5 GiB and 480 s. These limits
 follow the full real fit pilots. Wide and narrow leases
 share the same bounded scheduler. No experiment uses CUDA.
+
+### 2026-11-25 · Bind the broader donor audit in the final read
+
+Keep every produced refit on the original signed W1 plan.
+Attach the independent donor-identity and optional V3 read
+only after exact equality of the physical candidates, old query
+ledger and old per-query ranks. Report both the 2,017 authorized
+exact-channel-free and 1,713 fully candidate-key-disjoint cohorts.
+The extra column checks and scope use the previous aggregate
+admission. The reranking interventions condition on the fixed
+four-reader nomination union of Kin2, S1-P joint, neighbor
+analog and exact library. They measure a family's role in
+the combiner after nomination. This does not certify all
+historical data exposed to those upstream producers.

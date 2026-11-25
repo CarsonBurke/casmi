@@ -12,7 +12,7 @@ from casmi import receipt, usage
 from casmi.aligned.feedback_contract import require_digest
 from scripts.iso_unified.evaluate import paired
 from scripts.w1_autopsy.inputs import FOLDS_SHA
-from scripts.w1_autopsy.report import rank, role
+from scripts.w1_autopsy.report import V3, rank, role
 
 BASE = ("full", "nopop", "noprov", "v2_norag", "v2_rag")
 # This exact runner recorded the worker grant in params but used one thread per booster.
@@ -59,11 +59,12 @@ def _effects(rows: pl.DataFrame, groups: dict, names: set[str]) -> dict:
                 if full_gap > 0.:
                     rel[f"drop_{root}"]["whole_group_gap_fraction"] = rel[f"drop_{root}"]["lost_on_removal"]["delta"] / full_gap
         out["groups"][group] = rel
-    out["baselines"] = {b: rows[b].mean() for b in BASE}
+    out["baselines"] = {b: rows[b].mean() for b in BASE + V3 if b in rows.columns}
     return out
 
 
-def run(stage: Path, fits: Path, out: Path, *, partial: bool = False) -> None:
+def run(stage: Path, fits: Path, out: Path, *, evaluation_stage: Path | None = None,
+        partial: bool = False) -> None:
     with usage.Scope() as scope:
         plan = stage / "plan.json"
         seal = json.loads(plan.read_text())
@@ -77,6 +78,20 @@ def run(stage: Path, fits: Path, out: Path, *, partial: bool = False) -> None:
         archive = tuple(seal["config"]["archived"])
         refs = [input_refs[f"{n}_archive_fit"] for n in archive]
         sources = {"plan": plan}
+        if evaluation_stage is not None:
+            fresh = evaluation_stage / "read.json"
+            recorded = json.loads(fresh.read_text())["outputs"]
+
+            def verified_table(name: str) -> pl.DataFrame:
+                return pl.read_parquet(require_digest(evaluation_stage / name, recorded[name]))
+
+            new_baselines = verified_table("baselines.parquet")
+            if (not candidate.equals(verified_table("candidates.parquet"))
+                    or not queries.equals(verified_table("queries.parquet").select(queries.columns))
+                    or not baselines.equals(new_baselines.select(baselines.columns))):
+                raise ValueError("evaluation extension changes the authenticated W1 slates or baseline ranks")
+            baselines = new_baselines
+            sources["evaluation_read"] = fresh
         names, columns, resources, missing, matrices = set(archive), {}, {}, [], None
         for arm, feature_names in selectors.items():
             if arm in archive:
@@ -111,11 +126,13 @@ def run(stage: Path, fits: Path, out: Path, *, partial: bool = False) -> None:
             "strict": strict,
             "np_nonmember": strict.filter((pl.col("pool") == "np") & ~pl.col("member")),
             "pub_nonmember": strict.filter((pl.col("pool") == "pub") & ~pl.col("member")),
-            "pure_analog": strict.filter(~pl.col("any_candidate_exact")),
+            "exact_channel_free": strict.filter(~pl.col("any_candidate_exact")),
             "c1": strict.filter(pl.col("cls") == "C1"),
             "c2_no_truth_exact": strict.filter((pl.col("cls") == "C2") & ~pl.col("truth_same_key")),
             "c3": strict.filter(pl.col("cls") == "C3"),
         }
+        if "any_candidate_identity_donor" in strict.columns:
+            scopes["pure_analog"] = strict.filter(~pl.col("any_candidate_identity_donor"))
         groups = seal["config"]["logical"]
         data = {n: _effects(q, groups, names) for n, q in scopes.items()}
         cross = []
@@ -138,9 +155,10 @@ def main() -> None:
     parser.add_argument("--stage", type=Path, required=True)
     parser.add_argument("--fits", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--evaluation-stage", type=Path)
     parser.add_argument("--partial", action="store_true")
     args = parser.parse_args()
-    run(args.stage, args.fits, args.out, partial=args.partial)
+    run(args.stage, args.fits, args.out, evaluation_stage=args.evaluation_stage, partial=args.partial)
 
 
 if __name__ == "__main__":

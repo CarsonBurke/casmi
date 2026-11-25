@@ -14,6 +14,8 @@ def test_disjoint_cells_reconstruct_the_exact_gap_and_hold_unsupported_queries()
         "supported": [True, True, False],
         "truth_same_key": [False, True, False],
         "any_candidate_exact": [True, True, False],
+        "truth_identity_donor": [False, True, False],
+        "any_candidate_identity_donor": [True, True, False],
         "full": [.8, 1., 0.],
         "v2": [.3, .5, 0.],
     })

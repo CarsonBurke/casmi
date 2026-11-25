@@ -15,6 +15,7 @@ from scripts.w1_autopsy.arms import family_plan
 ID = ("bag_id", "qid", "ik14", "key", "formula")
 BASE = ("full", "nopop", "noprov", "full_2q", "nopop_2q", "noprov_2q", "v2_norag", "v2_rag")
 V3 = ("v3_norag", "v3_rag")
+EXPOSURE = ("truth_same_key", "any_candidate_exact", "truth_identity_donor", "any_candidate_identity_donor")
 
 
 def rank(queries: pl.DataFrame, rows: pl.DataFrame, arms: tuple[str, ...]) -> pl.DataFrame:
@@ -40,6 +41,8 @@ def section(rows: pl.DataFrame, arms: tuple[str, ...], contrasts: tuple[tuple[st
     return {
         "queries": len(rows), "supported": int(rows["supported"].sum()),
         "truth_exact": int(rows["truth_same_key"].sum()), "any_candidate_exact": int(rows["any_candidate_exact"].sum()),
+        "truth_identity_donor": int(rows["truth_identity_donor"].sum()),
+        "any_candidate_identity_donor": int(rows["any_candidate_identity_donor"].sum()),
         "mrr_at_25": {arm: rows[arm].mean() for arm in arms},
         "top25": {arm: int((rows[arm] > 0.).sum()) for arm in arms},
         "paired": {f"{a}-{b}": paired((rows[a] - rows[b]).to_numpy(), family) for a, b in contrasts},
@@ -72,16 +75,20 @@ def matched(per: pl.DataFrame, arms: tuple[str, ...]) -> dict:
         ("v2_rag", "v2_norag"), ("full", "v2_rag"), ("nopop", "v2_rag"),
     )
     if "v3_rag" in arms:
-        contrasts += (("v3_rag", "v3_norag"), ("v3_rag", "v2_rag"), ("full", "v3_rag"), ("nopop", "v3_rag"))
+        contrasts += (
+            ("v3_rag", "v3_norag"), ("v3_rag", "v2_rag"), ("v3_norag", "v2_norag"),
+            ("full", "v3_norag"), ("nopop", "v3_norag"), ("full", "v3_rag"), ("nopop", "v3_rag"),
+        )
     strict = per.filter("guarded")
     scopes = {
         "strict_latest": strict,
         "strict_historical": per.filter("guarded_original"),
         "np_nonmember": strict.filter((pl.col("pool") == "np") & ~pl.col("member")),
         "pub_nonmember": strict.filter((pl.col("pool") == "pub") & ~pl.col("member")),
-        "pure_analog_queries": strict.filter(~pl.col("any_candidate_exact")),
-        "role_authorized_rag": strict.filter((pl.col("cls") == "C1") | ~pl.col("any_candidate_exact")),
-        "diagnostic_role_violation": strict.filter((pl.col("cls") != "C1") & pl.col("truth_same_key")),
+        "exact_channel_free": strict.filter(~pl.col("any_candidate_exact")),
+        "pure_analog_queries": strict.filter(~pl.col("any_candidate_identity_donor")),
+        "role_authorized_rag": strict.filter((pl.col("cls") == "C1") | ~pl.col("any_candidate_identity_donor")),
+        "diagnostic_role_violation": strict.filter((pl.col("cls") != "C1") & pl.col("truth_identity_donor")),
     }
     return {
         "scopes": {name: section(q, arms, contrasts) for name, q in scopes.items()},
@@ -89,7 +96,8 @@ def matched(per: pl.DataFrame, arms: tuple[str, ...]) -> dict:
         "pure_analog_cells": crossed(scopes["pure_analog_queries"], arms, contrasts),
         "notes": {
             "strict_latest": "common acquisition-copy screen; raw RAG scores are a diagnostic outside their stated role",
-            "role_authorized_rag": "C1 or no candidate exact-key evidence; matched evaluation-only subset",
+            "exact_channel_free": "no candidate authorized for the exact branch; an analog slot can still share its key",
+            "role_authorized_rag": "C1 or every candidate key differs from all donor keys; evaluation-only subset",
             "native_slate": "fixed candidate scoring rows; ranker archive relative features use the original wider list",
             "historical_ancestry": "combiner OOF, with archived upstream guided shortlist and readout dependencies",
         },
@@ -109,7 +117,7 @@ def run(data: Path, out: Path, include_v3: bool) -> None:
         pack.rows.select(ID).with_columns(full_row=pl.Series(pack.row_index)).write_parquet(packed_rows)
         packed_queries = out / "queries.parquet"
         per.select("bag_id", "qid", "truth_key", "pool", "member", "cls", "family", "guarded", "guarded_original",
-                   "truth_same_key", "any_candidate_exact").write_parquet(packed_queries)
+                   *EXPOSURE).write_parquet(packed_queries)
         rank_file = out / "baselines.parquet"
         per.drop("truth_key").write_parquet(rank_file)
         plan, archive_sources = family_plan(data / "tmp/ranker_20261121")
