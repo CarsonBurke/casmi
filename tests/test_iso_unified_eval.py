@@ -15,7 +15,7 @@ from scripts.iso_unified.evaluate import (
     check_masked_twins,
     report,
 )
-from scripts.iso_unified.score import SCORE_ID, adapt_scores, project_w1
+from scripts.iso_unified.score import SCORE_ID, adapt_scores, fit_contract, project_w1
 
 A = "A" * 14
 B = "B" * 14
@@ -93,6 +93,56 @@ def test_counted_w1_projection_keeps_original_row_and_source_as_join_witness():
     assert projected.select(CANDIDATE_ID).equals(rows.select(CANDIDATE_ID))
     with pytest.raises(ValueError, match="missing a frozen W1 nomination"):
         project_w1(rows, counted.head(1))
+
+
+def test_fit_contract_rejects_changed_model_evidence_or_warm_start(tmp_path):
+    import torch
+
+    comp, ctrl, base = (tmp_path / name for name in ("comp", "ctrl", "backbone"))
+    stage3, replay, rivals = (tmp_path / name for name in ("stage3", "replay", "rivals"))
+    for directory in (stage3, replay, rivals):
+        directory.mkdir()
+    prep = replay / "manifest.json"
+    receipt.write(prep, {"zero_exposure": True})
+    prep_binding = receipt.file_digest(prep)
+    torch.save({"weights": "ema", "fit_binding": prep_binding}, base)
+    donor_lists = rivals / "lists.parquet"
+    donor_lists.write_bytes(b"donor lists")
+    receipt.write(rivals / "manifest.json", {"outputs": {"lists.parquet": receipt.file_digest(donor_lists)}})
+    for name in ("bags.parquet", "lists_s3.parquet", "edges.npz"):
+        (stage3 / name).write_text(name)
+    roster = stage3 / "manifest.json"
+    receipt.write(roster, {"format": "iso-unified-lists-s3-v1",
+                           "stats": {"edit_guard": {}, "edge_plan": {"pairs": 1}},
+                           "inputs": {"prepared": prep_binding, "rivals": receipt.file_digest(rivals / "manifest.json")},
+                           "outputs": {f: receipt.file_digest(stage3 / f) for f in ("bags.parquet", "lists_s3.parquet")}})
+    receipt.write(stage3 / "edges.json", {"roster": receipt.file_digest(roster), "keys": 1,
+                                        "output": receipt.file_digest(stage3 / "edges.npz")})
+    donor_edges = replay / "edges.npz"
+    donor_edges.write_bytes(b"donor edges")
+    receipt.write(replay / "edges.json", {"output": receipt.file_digest(donor_edges)})
+
+    def checkpoint(path, comparative, *, p_max=160, init_stage2=""):
+        torch.save({"step": 10, "backbone_ckpt": str(base),
+                    "train_config": {"comparative": comparative, "run_dir": path.name, "init_stage2": init_stage2,
+                                     "s3_dir": str(stage3), "groups": str(replay / "groups"),
+                                     "lists_s2_path": str(donor_lists), "edges_s2_path": str(donor_edges)},
+                    "model_config": {"comparative": comparative, "cand_struct_bias": comparative,
+                                     "use_absent_head": True, "p_max": p_max}}, path)
+
+    checkpoint(comp, True)
+    checkpoint(ctrl, False)
+    assert fit_contract(comp, ctrl)["step"] == 10
+    checkpoint(ctrl, False, p_max=80)
+    with pytest.raises(ValueError, match="fit protocol"):
+        fit_contract(comp, ctrl)
+    checkpoint(ctrl, False, init_stage2="unqualified.pt")
+    with pytest.raises(ValueError, match="fresh strict Stage 3"):
+        fit_contract(comp, ctrl)
+    checkpoint(ctrl, False)
+    donor_lists.write_bytes(b"other roster")
+    with pytest.raises(ValueError, match="frozen input changed"):
+        fit_contract(comp, ctrl)
 
 
 def test_truth_mask_drops_every_equivalent_drawing_and_detects_rival_change():

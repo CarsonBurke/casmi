@@ -130,6 +130,70 @@ def adapt_scores(bags: pl.DataFrame, rows: pl.DataFrame, native: pl.DataFrame) -
     return joined.select(*CANDIDATE_ID, "score"), route
 
 
+def fit_inputs(train: dict, backbone: Path) -> dict:
+    import torch
+
+    pack = Path(train["s3_dir"])
+    roster_path = pack / "manifest.json"
+    roster = read(roster_path)
+    roster_sha = receipt.file_digest(roster_path)
+    geometry = read(pack / "edges.json")
+    if (roster.get("format") != "iso-unified-lists-s3-v1" or "edit_guard" not in roster["stats"]
+            or geometry["roster"] != roster_sha or geometry["keys"] != roster["stats"]["edge_plan"]["pairs"]):
+        raise ValueError("Stage 3 fit lacks the guarded product roster and exact counted evidence")
+    for f in ("bags.parquet", "lists_s3.parquet"):
+        signed(pack / f, roster["outputs"][f])
+    signed(pack / "edges.npz", geometry["output"])
+
+    inputs = roster["inputs"]
+    prep = signed(Path(train["groups"]).parent / "manifest.json", inputs["prepared"])
+    if not read(prep)["zero_exposure"]:
+        raise ValueError("the donor replay pack is missing its joint exposure certificate")
+    rivals = Path(train["lists_s2_path"])
+    rival_meta = read(signed(rivals.parent / "manifest.json", inputs["rivals"]))
+    signed(rivals, rival_meta["outputs"]["lists.parquet"])
+    replay_edges = Path(train["edges_s2_path"])
+    if replay_edges.parent.resolve() != prep.parent.resolve():
+        raise ValueError("the donor replay counts address a different fit pack")
+    replay = read(replay_edges.with_suffix(".json"))
+    signed(replay_edges, replay["output"])
+    omni = torch.load(backbone, map_location="cpu", mmap=True, weights_only=True)
+    if omni.get("weights") != "ema" or omni.get("fit_binding") != inputs["prepared"]:
+        raise ValueError("the inherited Omni weights do not bind the joint holdout fit pack")
+    return {"roster": roster_sha, "geometry": geometry["output"], "replay": inputs["prepared"],
+            "rivals": inputs["rivals"], "replay_edges": replay["output"]}
+
+
+def fit_contract(comparative: Path, independent: Path) -> dict:
+    """Bind both saved training configurations and require one matched fit intervention."""
+    import torch
+
+    arms, normalized, checkpoints = {}, {}, {}
+    frozen_backbone = None
+    for arm, checkpoint in (("comparative", comparative), ("independent", independent)):
+        use_context = arm == "comparative"
+        ck = torch.load(checkpoint, map_location="cpu", mmap=True, weights_only=True)
+        model = dict(ck["model_config"])
+        train = dict(ck["train_config"])
+        if (model.pop("comparative", None) is not use_context or model.pop("cand_struct_bias", None) is not use_context
+                or train.get("comparative") is not use_context or train.get("init_stage2") or not model.get("use_absent_head")):
+            raise ValueError(f"{checkpoint}: expected a fresh strict Stage 3 {arm} checkpoint")
+        if train.get("resume") and Path(train["resume"]).parent.resolve() != Path(train["run_dir"]).resolve():
+            raise ValueError(f"{checkpoint}: Stage 3 resume must descend from its own fit")
+        backbone_path = Path(ck["backbone_ckpt"])
+        if arm == "comparative":
+            frozen_backbone = backbone_path
+        arms[arm] = train
+        normalized[arm] = (model, int(ck["step"]), receipt.file_digest(backbone_path),
+                           {k: v for k, v in train.items() if k not in ("comparative", "run_dir", "resume")})
+        checkpoints[arm] = receipt.file_digest(checkpoint)
+    if normalized["comparative"] != normalized["independent"] or checkpoints["comparative"] == checkpoints["independent"]:
+        raise ValueError("Stage 3 checkpoints do not share the same backbone, update count and fit protocol")
+    model, step, backbone, _ = normalized["comparative"]
+    return {"format": 1, "arms": arms, "checkpoints": checkpoints, "step": step, "model": model, "backbone": backbone,
+            "holdout": fit_inputs(arms["comparative"], frozen_backbone)}
+
+
 def score(eval_pack: Path, inputs: Path, ckpt: Path, fit: Path, out: Path, arm: str,
           cands: int, ctx_k: int, units: int, p_max: int, allow_approximate_chunks: bool = False) -> dict:
     import torch
@@ -146,6 +210,8 @@ def score(eval_pack: Path, inputs: Path, ckpt: Path, fit: Path, out: Path, arm: 
         signed(inputs / name, digest)
     checkpoint = receipt.file_digest(ckpt)
     binding = read(fit)
+    if binding.get("format") != 1 or binding["checkpoints"][arm] != checkpoint:
+        raise ValueError("checkpoint bytes differ from the registered fit arm")
     model = torch.load(ckpt, map_location="cpu", mmap=True, weights_only=True)
     config = dict(model["model_config"])
     if (config.pop("comparative", None) is not (arm == "comparative")
@@ -161,6 +227,8 @@ def score(eval_pack: Path, inputs: Path, ckpt: Path, fit: Path, out: Path, arm: 
     contract = receipt.file_digest(fit)
     backbone_path = ROOT / Path(model["backbone_ckpt"])
     backbone = receipt.file_digest(backbone_path)
+    if backbone != binding["backbone"] or config != binding["model"]:
+        raise ValueError("checkpoint model protocol or backbone changed after the fit match")
     del model
     backbone_vocab = torch.load(backbone_path, map_location="cpu", mmap=True, weights_only=True)["omni"]["adducts"]
     table_vocab = read(tables / "count.json")["basis"]["adducts"]
@@ -207,6 +275,10 @@ def main() -> None:
     run.add_argument("--max-units", type=int, default=1)
     run.add_argument("--p-max", type=int, default=0)
     run.add_argument("--allow-approximate-chunks", action="store_true")
+    fit = sub.add_parser("fit-contract")
+    fit.add_argument("--comparative", type=Path, required=True)
+    fit.add_argument("--independent", type=Path, required=True)
+    fit.add_argument("--out", type=Path, required=True)
     for p in (prep, run):
         p.add_argument("--eval-pack", type=Path, required=True)
         p.add_argument("--out", type=Path, required=True)
@@ -214,6 +286,9 @@ def main() -> None:
     a.out.parent.mkdir(parents=True, exist_ok=True)
     if a.out.exists():
         raise FileExistsError(a.out)
+    if a.phase == "fit-contract":
+        receipt.write(a.out, fit_contract(a.comparative, a.independent) | {"sources": receipt.source_digests()})
+        return
     with TemporaryDirectory(dir=a.out.parent, prefix=".iso-score-") as temp:
         target = Path(temp) / "pack"
         target.mkdir()
