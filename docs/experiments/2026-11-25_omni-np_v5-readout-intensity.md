@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: omni-np
 arm: v5-readout-intensity
-status: running
-result: V4 R loss crosses over by likelihood selector. W1 V4-selected pairs 1060 vs 673 adverse V4/Kin2, Kin2-selected 710 vs 1079. NP500 180 vs 130 and 140 vs 176 respectively. Wrong-spectrum subtraction lowers V4 NP500 R .05193. Controlled treatment pending.
+status: completed
+result: Both V5 gates miss. Broader R versus continued control NP500 +.00103 and qualified W1 +.00249, clean z_np +.02344 [+.00256,+.04604] vs V4. Native intensity versus V4 NP500 −.00749, qualified W1 +.00026, H1 −.02221 [−.04328,−.00476] despite held mark signal.
 topics: omni, forward-model, training-recipe, eval-protocol, shortcut-leakage, architecture
 ---
 
@@ -79,3 +79,60 @@ Reducer snapshot `c5895f9b3fa5` replaced the queued CPU commands with `26187` an
 Challengers `26167` completed all 5,176 native steps and verified exact equality for 214 frozen tensors. It used 420.7 s wall, 256.5 CPU-s, 3.48 GiB anon and 3.01 GiB device. Shared-card per-process sampled utilization was 37.5% of the full lease. CUDA-event duty measures the occupied command stream and can include delays from other processes.
 
 Control `26169` likewise completed 5,176 updates and matched all 214 frozen tensors. It used 468.6 s wall, 351.5 CPU-s, 3.68 GiB anon and 3.01 GiB device, at 33.7% sampled full-lease process use. `26178` passed count and checkpoint admission for all seven packs, with both networks sharing one compile family. CPU `26186` passed 51 focused tests with one CUDA-only case deselected, 13 s leased and .76 GB peak anon.
+
+### 2026-11-25 · Intensity profile and production registration
+
+The signed 304-update profile `26170` passed all denominator and overflow checks. It read 321,907 scan occurrences across 15.18B fragment–peak opportunities. Its three steady 100-step windows took 5.315 s at 99.80% CUDA-event duty. The mean training mark gain went from +.3002 to +.6545 nats per scan across those windows, with +.5032 over all 304 steps. This is improvement on fitted scans. The held rank test decides whether it generalizes across candidates. The cold compiler and setup dominated the 62 s lease (12% whole-lease sampled process use). It used about 78 CPU-s, 2.9 GiB anon and 1.6 GiB external device.
+
+**Before the production intensity fit.** Reuse the precise profile snapshot and warm compiler with two compiler threads. Fit the entire registered 3,072-update tape once. Forecast 50–90 useful GPU-s (minimum 45), 35–105 CPU-s (minimum 25), 2.5–3.1 GiB host anon (minimum 1.2) and 1.4–1.8 GiB device (minimum 1.2). Declare 4 GiB host, 2.25 GiB device and four slots at priority 2, with 210 s to absorb shared-card contention. The mark strength, prediction and held-rank gates remain as registered. Require all exact archive denominators and bit-identical inherited V4 state.
+
+GPU `26191` finished the entire registered mark fit and verified its export against every inherited V4 tensor. Across 3,229,606 scan occurrences the training gain over uniform was +.90675 nats, with +1.02101 in the last 24 updates. It read all 152.524B counted opportunities. The warmed lease used 118.5 s wall, 141.9 CPU-s, 2.43 GiB anon and 1.58 GiB device. The 3,068 steady updates took 104.92 s with 99.84% CUDA-event duty while sharing the card. Whole-lease sampled process use was 28.2%. The chance to co-run is consistent with the small measured memory footprint.
+
+CPU `26192` passed the complete mark checkpoint and count admission. GPU reads `26193` and `26194` require it, and CPU reductions `26195` and `26196` require their respective held scores. [Queue receipt](../../data/tmp/omni_np_v5_20261125/intensity-jobs.json)
+
+### 2026-11-25 · First held readout results
+
+| FP16 native arm | NP500 joint | NP500 R only | NP500 permuted joint | H1 joint |
+|---|---:|---:|---:|---:|
+| Kin2 | .60017 | .57872 | .09022 | .16450 |
+| V4 | .60316 | .50416 | .09644 | .17968 |
+| Continued control | .59176 | .46199 | .09721 | .17609 |
+| Broader challengers | .59280 | .52739 | .09611 | .17930 |
+
+Broader challengers increase NP500 R-only by +.06540 over the continuation control and +.02323 over V4. Their joint change is +.00103 [−.00578,+.00742] vs control and −.01037 [−.02330,+.00202] vs V4. On the 495 fixed V4 likelihood pairs, R is adverse on 187 compared with 186 control, 180 V4 and 130 Kin2. The additional R-only RR does not reach the hard pairs identified in the audit. On H1 the joint change is +.00321 [−.00062,+.01038] against control and −.00038 versus V4. The heavy/minor cell gives .05349 versus .05413 control and .09263 Kin2. NP500 right/permuted Spearman for challengers is .1312 versus .1259 control and .1105 V4.
+
+Both R arms preserve the likelihood tensors exactly. Held NP500 native per-spectrum summaries keep every scan count and nullable mask. The maximum drift of a position summary is 1.91e−6, and the maximum difference in weighted LL reconstructed from the rounded exported score and R channels is 3.27e−4. NP500 LL-only RR agrees within 1.4e−8. The training per-window NLL differs numerically by at most 1.76e−8, with the same gate telemetry. GPU `26179` used 345.7 s wall at 2.91 GiB anon and 9.14 GiB device. CPU `26187` used 3.88 scoped CPU-s and 1.05 GiB anon. [NP500 and H1 readout receipt](../../data/tmp/omni_np_v5_20261125/readout-nph1.json)
+
+### 2026-11-25 · First held intensity results
+
+The fixed V4 + intensity score reaches .59567 on NP500, −.00749 [−.01920,+.00359] versus V4. The original R-only RR is .50416 in both, and the mark-only reconstructed score reaches .32308. On V4-selected truth drawings the held weighted mark gain has median +.42160, compared with −.18556 across all finite candidate rows. This is genuine held mark discrimination on the fixed DB slate. On the 495 V4 likelihood pairs the mark reduces wrong LL margins from 278 to 252, but the full score's adverse margins rise from 201 to 206. Across the full slate LL-only RR falls from .56836 to .54420. The mark shifts rankings beyond the initially selected rival. The added evidence does not combine reliably at the registered unit coefficient.
+
+H1 falls from .17968 to .15747, −.02221 [−.04328,−.00476]. The 79 dominant-adduct bags account for the decline (−.04467 [−.08130,−.00944]), including −.06513 on [M−H]− (40 bags). The 75 minor-adduct bags give +.00145 and the 34 heavy/minor bags +.00402 [−.00106,+.00932]. The H1 loss already exceeds the .01 tolerance in the preregistered gate. Those adduct cuts localize the observed loss and do not diagnose its physical cause. Permuted NP500 is .09619, with right/wrong Spearman .1293 (V4 .1105). The intensity export preserves all original weights. The held right-side R list score remains exact, with R-cell floating-point drift at most 2.22e−4 and no coverage change.
+
+GPU `26193` scored NP500/H1 in 195.6 s at 3.51 GiB anon and 9.21 GiB device. CPU `26195` used 2.96 scoped CPU-s and 1.02 GiB anon. [NP500 and H1 intensity receipt](../../data/tmp/omni_np_v5_20261125/intensity-nph1.json)
+
+### 2026-11-25 · W1 and clean z_np readout verdict
+
+On 2,726 common-copy-qualified W1 queries, broader challengers reach .32610 joint against .32361 for control, .33224 for V4 and .34732 for historical Kin2. Challenger − control is +.00249 [−.00029,+.00528]. Challenger − V4 is −.00614 [−.01060,−.00142]. On full W1, the challenger − control change is +.00459 on Enveda-180, +.00912 on NP and −.00011 on public. The preregistered public rescue did not occur. Among 2,196 common-copy-qualified fixed V4 likelihood pairs, R chooses the wrong side 1,089 times with broader challengers, 1,061 with control, 1,047 with untouched V4 and 666 with Kin2. Among 1,342 public pairs the counts are 824, 802, 788 and 485. W1's native likelihood-only RR is identical across all three V4-derived arms. Its original position summaries differ by at most 2.9e−6 with unchanged coverage. The fixed broadening experiment fails the ≥+.01 standalone repair gate on NP500 and W1.
+
+Clean z_np gives .46720 versus .44106 control (+.02614 [+.00769,+.04613]) and .44376 V4 (+.02344 [+.00256,+.04604]), over all 171 frozen truths. This is a meaningful held gain on that slate, separate from the failed NP500/W1 gate. Historical Kin2 lacks a valid clean z_np comparison. The result supports a narrower transfer improvement while the W1 physical-rival diagnostic rejects the proposed public rescue. The two-epoch head continuation itself lowered joint RR on NP500 and W1. Relative to that control, the broader objective improves standalone R, but its gains do not target the fixed rivals selected by V4 likelihood.
+
+GPU `26180` scored both R arms in 417.4 s at 3.30 GiB anon and 7.55 GiB device. CPU `26188` used 24.23 scoped CPU-s and 2.30 GiB anon. [W1 and z_np readout receipt](../../data/tmp/omni_np_v5_20261125/readout-w1z.json)
+
+### 2026-11-25 · W1 and clean z_np intensity verdict
+
+The fixed unit-weight intensity arm reaches .33250 on 2,726 copy-qualified W1 queries, +.00026 [−.00291,+.00334] vs V4 and −.01483 [−.02757,−.00215] vs Kin2. On full W1 the deltas versus V4 are +.00258 Enveda-180, −.00417 NP and −.00068 public. The mark alone reaches .11940 on copy-qualified W1. Across full W1 its held weighted gain has median +.81667 on the V4-LL-selected truth drawings and −.01817 across all finite candidate rows. Adding marks reduces wrong likelihood margins on the 2,196 fixed copy-qualified rivals from 1,607 to 1,462. The joint score changes far less, from 1,160 to 1,154 adverse pairs. Over the entire qualified slate, LL-only RR falls from .29743 to .26866 while R-only RR stays .30739. R-cell differences are at most 8.24e−4 with unchanged null masks, and R-list scores are exact.
+
+Clean z_np is .45890 versus V4 .44376, +.01514 [−.00243,+.03332] on all 171 queries. The intensity arm fails its gate because neither NP500 nor W1 reaches +.007 and H1 falls by more than .01. This test covers a head trained on the fixed V4 position assignments and combined at a fixed unit coefficient. Its normalized mark score carries held signal, and some original LL rivals move in the desired direction. The score does not preserve comparative ordering over all candidates. The test leaves open how an acquisition-conditional calibration or joint fit of intensity and mass would behave.
+
+GPU `26194` scored W1/z_np in 297.6 s at 3.87 GiB anon and 7.62 GiB device, with a 71.5 s cold compile and 34.3% sampled full-lease process use on the shared card. CPU `26196` used 15.13 scoped CPU-s and 1.95 GiB anon. Both full evaluations passed. [W1 and z_np intensity receipt](../../data/tmp/omni_np_v5_20261125/intensity-w1z.json) · [Intensity profile](../../data/tmp/omni_np_v5_20261125/intensity-profile/profile.json) · [Held launcher](../../data/tmp/omni_np_v5_20261125/held-reads.sh)
+
+| Native joint MRR@25 | NP500 | W1 common copy-qualified | H1 | Clean z_np | NP500 permuted |
+|---|---:|---:|---:|---:|---:|
+| Kin2 | .60017 | .34732 | .16450 | ineligible | .09022 |
+| V4 | .60316 | .33224 | .17968 | .44376 | .09644 |
+| Continued control | .59176 | .32361 | .17609 | .44106 | .09721 |
+| V5 broader challengers | .59280 | .32610 | .17930 | .46720 | .09611 |
+| V5 continuous intensity | .59567 | .33250 | .15747 | .45890 | .09619 |
+
+Neither V5 arm qualifies as a standalone update. Broader challengers improve R considered separately, but increase adverse comparisons on V4's fixed public likelihood pairs. The clearest held gain is their +.02344 on clean z_np versus V4. The intensity score separates truth and rivals in aggregate and recovers some V4 likelihood pair margins, but the joint metric is neutral on W1 and declines on H1, particularly in the dominant ions.
