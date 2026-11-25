@@ -3373,6 +3373,20 @@ portfolio founder attempts. Build with
 archive receipts. The late diagnostic exports no truth drawings.
 [Founder distance](experiments/2026-11-25_c3-iterate_site-distance.md)
 
+`data/tmp/c3_k5_founders_20261125/` holds the corrected continuation and
+matched per-formula founder experiments. `scaffold-ranks/` (156 KiB) contains
+3,698 K4 rows from the guarded K16-to-Morgan transfer. The `neutral-catalogue/`
+and `neutral-scaffold/` proposal and held-read directories total about 1.9 MiB.
+The neutral-hop trace binds the archived five strict same-formula intermediate
+cases. `pmi-prepared/` (27 MiB) holds signed raw-acquisition evidence and
+22,447 physical catalogue pairs for the fixed 3k measured EMA. Builders are
+`scripts/editsearch/c3_k5_scaffold.py`, `c3_k5_pmi.py`,
+`c3_formula_site_portfolio.py` and `c3_site_distance.py` in the same directory.
+The PMI scorer emits a separate experimental receipt and its copy-closed eligible
+catalogue. It is outside the production retriever release.
+[Corrected portfolio](experiments/2026-11-25_c3-iterate_k5-founder-continuation.md) ·
+[Partial PMI](experiments/2026-11-25_c3-iterate_k5-partial-pmi.md)
+
 `data/tmp/foundations_20261125/stage3-bag-capacity/` holds the Stage 3
 capacity and K16 prototype receipts. The final `native-geometry/`
 ledger (13 MiB) gives one selected pivot and native/full-catalogue

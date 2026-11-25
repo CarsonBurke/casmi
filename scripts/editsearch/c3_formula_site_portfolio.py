@@ -6,6 +6,7 @@ import hashlib
 from collections import defaultdict
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
+from functools import partial
 from itertools import batched, islice, zip_longest
 from multiprocessing import get_context
 from pathlib import Path
@@ -21,6 +22,7 @@ from casmi.analogs import TOL_DA
 from casmi.compile_cache import grant
 from casmi.generate.delta import COMPOSED, DIRECT, ZERO, counts, subtract
 from scripts.editsearch.c3_evolve import _sealed_directory
+from scripts.editsearch.c3_k5_scaffold import FORMAT as SCAFFOLD_FORMAT
 from scripts.editsearch.c3_macro_inputs import _guarded_catalogue
 from scripts.editsearch.c3_neighbor_beam import _init, _slates
 from scripts.editsearch.c3_shift_inputs import exact_mass, shift_pairs
@@ -38,6 +40,8 @@ from scripts.editsearch.c3_site_benchmark import (
 FORMAT = "c3-formula-site-portfolio-v1"
 GUARDED = Path("tmp/c3_macro_20261125/slates")
 ONE_PORT = Path("tmp/c3_site_20261125/slate")
+BASELINE = Path("tmp/c3_formula_portfolio_20261125/slate")
+PMI_FORMAT = "c3-k5-pmi-ranks-v1"
 FOUNDER_CAP, DB_CAP, LOCAL_CAP, OPEN_CAP, DRAW_CAP, DIRECT_CAP = 20, 4, 10, 2, 25, 8
 MENUS = ("prior", "atom", "shuffle")
 ARMS = ("equal_prior", "prior", "atom", "shuffle")
@@ -117,10 +121,10 @@ def _same_sites(left, right):
     return left.keys() == right.keys() and all(np.array_equal(left[key], right[key]) for key in left)
 
 
-def _generate(batch):
+def _generate(batch, *, menus=MENUS):
     out, diagnostics, atom_rows = [], {}, {}
     policy = BeamPolicy(0., limit=LOCAL_CAP, complete_open=True, open_reserve=OPEN_CAP)
-    for view in MENUS:
+    for view in menus:
         selected, requests, reused = [], [], {}
         for qid, formula, recipe, request in batch:
             if view != "prior" and view not in recipe:
@@ -141,7 +145,47 @@ def _generate(batch):
     return out, diagnostics, usage.process()
 
 
-def _read_inputs(data):
+def _ranked_catalogue(path, data, formulas, catalogue, fallback):
+    stamp = path / "meta.json"
+    meta = read_json(stamp)
+    control = data / BASELINE / "proposals.json"
+    old_formulas = _output(control.with_name("formulas.parquet"), read_json(control))
+    if (meta["config"]["format"] not in (SCAFFOLD_FORMAT, PMI_FORMAT)
+            or meta["inputs"]["c3"] != receipt.file_digest(data / C3 / "manifest.json")
+            or meta["inputs"]["formulas"] != receipt.file_digest(old_formulas)
+            or not formulas.sort("qid", "rank").equals(pl.read_parquet(old_formulas).sort("qid", "rank"))):
+        raise ValueError("founder ranks are for a different panel or fitted formula slate")
+    table = _output(path / "ranks.parquet", meta)
+    ranks = pl.read_parquet(table, columns=["qid", "formula", "mkey", "smiles", "rank", "score"])
+    identity = ["formula", "mkey", "smiles"]
+    groups = ["qid", "formula"]
+    proof = {"manifest": receipt.file_digest(stamp), "ranks": receipt.file_digest(table)}
+    allowed = catalogue.select(identity)
+    if meta["config"]["format"] == PMI_FORMAT:
+        admitted = _output(path / "eligible-catalogue.parquet", meta)
+        rows = pl.read_parquet(admitted, columns=[*identity, "isomer_row"])
+        if (any(rows.null_count().row(0)) or rows["mkey"].is_duplicated().any()
+                or rows.join(catalogue.select(*identity, "isomer_row"), on=[*identity, "isomer_row"], how="anti").height):
+            raise ValueError("copy-closed PMI catalogue differs from the allowed physical drawing table")
+        allowed = rows.select(identity)
+        fallback = rows.sort("isomer_row").group_by("formula", maintain_order=True).head(DB_CAP)
+        proof["eligible_catalogue"] = receipt.file_digest(admitted)
+    if (any(ranks.null_count().row(0)) or not ranks["score"].is_finite().all()
+            or ranks.select(*groups, "mkey").is_duplicated().any()
+            or not ranks["rank"].is_between(1, DB_CAP).all()
+            or ranks.sort(*groups, "rank").filter(
+                pl.col("rank") != pl.col("mkey").cum_count().over(groups)).height
+            or ranks.join(formulas.select(groups), on=groups, how="anti").height
+            or ranks.join(allowed, on=identity, how="anti").height):
+        raise ValueError("malformed or embargoed founder rank membership")
+    choices = ranks.sort(*groups, "rank").select("qid", *identity)
+    backups = formulas.select(groups).join(fallback.select(identity), on="formula", maintain_order="left_right")
+    ranked = (pl.concat([choices, backups]).unique([*groups, "mkey"], maintain_order=True)
+              .group_by(groups, maintain_order=True).head(DB_CAP))
+    return ranked, proof
+
+
+def _read_inputs(data, retrieval=None):
     queries, formulas, donors, store, source = _admission(data)
     sealed, _, veto, stamp = _slates(data, data / GUARDED)
     clean = sealed.filter(panel="clean_z").select(queries.columns).sort("qid")
@@ -157,20 +201,26 @@ def _read_inputs(data):
     catalogue, catalogue_seal = _guarded_catalogue(data, veto)
     shortlist = (catalogue.join(formulas.select("formula").unique(), on="formula", how="semi")
                  .sort("isomer_row").group_by("formula", maintain_order=True).head(DB_CAP))
+    ranking = None
+    if retrieval is not None:
+        shortlist, ranking = _ranked_catalogue(retrieval, data, formulas, catalogue, shortlist)
     direct, baseline = _baselines(data, source["c3"])
     return queries, formulas, donors, shortlist, store, direct["direct"], {
         "site_admission": source, "macro_slates": receipt.file_digest(stamp),
-        "catalogue": catalogue_seal, "direct": baseline,
+        "catalogue": catalogue_seal, "direct": baseline, "retrieval": ranking,
     }
 
 
-def _batches(queries, formulas, donors, catalogue, store, workers):
+def _batches(queries, formulas, donors, catalogue, store, workers, *, score_sites=True):
     names = sorted(set(donors["smiles"]) | set(catalogue["smiles"]))
     wires = prepare_parents(names, min(2, workers))
     geometry = Geometry(store, wires)
-    db = defaultdict(list)
-    for formula, key, drawing in catalogue.select("formula", "mkey", "smiles").iter_rows():
-        db[formula].append(Founder(key, drawing, formula, len(db[formula]) + 1))
+    db = defaultdict(lambda: defaultdict(list))
+    if "qid" not in catalogue.columns:
+        catalogue = catalogue.with_columns(qid=pl.lit(None, pl.Int64))
+    for qid, formula, key, drawing in catalogue.select("qid", "formula", "mkey", "smiles").iter_rows():
+        lane = db[qid][formula]
+        lane.append(Founder(key, drawing, formula, len(lane) + 1))
     spectral = defaultdict(list)
     columns = ["qid", "rank", "lib_row", "query_row", "smiles", "formula", "metric_key"]
     for qid, rank, ref, qs, drawing, formula, key in donors.select(columns).iter_rows():
@@ -192,13 +242,13 @@ def _batches(queries, formulas, donors, catalogue, store, workers):
         for adduct, peaks in observations:
             physical.update(adduct.encode() + b"\0" + len(peaks).to_bytes(4, "little"))
             physical.update(peaks.astype("<f8", copy=False).tobytes())
-        for (formula, _, _), founders in zip(menu, _plan(menu, db, spectral[qid], wires), strict=True):
+        for (formula, _, _), founders in zip(menu, _plan(menu, db.get(qid, db[None]), spectral[qid], wires), strict=True):
             if not founders:
                 continue
             evidence = defaultdict(dict)
             parents = []
             for position, f in enumerate(founders, 1):
-                site = _site_views(geometry, f, formula)
+                site = _site_views(geometry, f, formula) if score_sites else None
                 plans.append((qid, formula, position, f.key, f.formula, f.smiles,
                               "spectral" if f.donor else "catalogue", f.rank, site is not None))
                 parents.append(Parent(f.smiles, f.key, 1. / f.rank, wires[f.smiles]))
@@ -218,7 +268,7 @@ def _portfolio(menus, prior):
     return [candidate for candidate, _ in frontier]
 
 
-def _issue(formulas, generated, direct, diagnostics):
+def _issue(formulas, generated, direct, diagnostics, *, arms=ARMS):
     weights = {qid: dict(group.select("formula", "posterior").iter_rows())
                for (qid,), group in formulas.group_by("qid", maintain_order=True)}
     gathered = defaultdict(list)
@@ -232,7 +282,7 @@ def _issue(formulas, generated, direct, diagnostics):
     output = []
     for qid in sorted(set(weights) | set(lanes)):
         prior = weights.get(qid, {})
-        for arm in ARMS:
+        for arm in arms:
             view = "prior" if arm == "equal_prior" else arm
             menus = {
                 f: gathered[qid, f, view if (qid, f, view) in diagnostics else "prior"]
@@ -262,9 +312,10 @@ def _issue(formulas, generated, direct, diagnostics):
     return pl.DataFrame(output, schema=ISSUE_SCHEMA, orient="row")
 
 
-def propose(data: Path, out: Path, part: int, parts: int) -> None:
+def propose(data: Path, out: Path, part: int, parts: int, *, retrieval=None, prior_only=False) -> None:
     with usage.Scope() as scope:
-        queries, formulas, donors, catalogue, store, direct, parents = _read_inputs(data)
+        queries, formulas, donors, catalogue, store, direct, parents = _read_inputs(data, retrieval)
+        menus, arms = (("prior",), ("prior",)) if prior_only else (MENUS, ARMS)
         if not 0 <= part < parts <= len(queries):
             raise ValueError("invalid label-free query shard")
         queries = queries[part::parts]
@@ -273,8 +324,11 @@ def propose(data: Path, out: Path, part: int, parts: int) -> None:
         donors = donors.join(qids, on="qid", how="semi", maintain_order="left")
         catalogue = catalogue.join(formulas.select("formula").unique(), on="formula", how="semi",
                                    maintain_order="left")
+        if "qid" in catalogue.columns:
+            catalogue = catalogue.join(qids, on="qid", how="semi", maintain_order="left")
         workers = min(grant(), 4)
-        work, plans, peak_sha = _batches(queries, formulas, donors, catalogue, store, workers)
+        work, plans, peak_sha = _batches(queries, formulas, donors, catalogue, store, workers,
+                                          score_sites=not prior_only)
         digest = receipt.file_digest(direct)
         rows, coverage, stats = [], {}, usage.Workers()
         jobs = batched(work, 16)
@@ -284,7 +338,8 @@ def propose(data: Path, out: Path, part: int, parts: int) -> None:
         print({"part": part, "parts": parts, "queries": len(queries), "base_requests": len(work),
                "founder_offers": len(plans), "workers": workers}, flush=True)
         with pool_context as pool:
-            results = pool.imap_unordered(_generate, jobs, chunksize=1) if pool is not None else map(_generate, jobs)
+            worker = partial(_generate, menus=menus)
+            results = pool.imap_unordered(worker, jobs, chunksize=1) if pool is not None else map(worker, jobs)
             for batch, (proposals, observed, used) in enumerate(results, 1):
                 rows.extend(proposals)
                 coverage.update(observed)
@@ -293,7 +348,7 @@ def propose(data: Path, out: Path, part: int, parts: int) -> None:
                     print({"part": part, "requests_complete": len(coverage), "candidate_rows": len(rows)}, flush=True)
         generated = pl.DataFrame(rows, schema=MOVE_SCHEMA, orient="row").sort("qid", "formula", "view", "local_rank")
         direct_rows = pl.scan_parquet(direct).join(qids.lazy(), on="qid", how="semi").collect()
-        issued = _issue(formulas, generated, direct_rows, coverage)
+        issued = _issue(formulas, generated, direct_rows, coverage, arms=arms)
         if (issued.select("qid", "arm", "mkey").is_duplicated().any()
                 or (issued["rank"].max() or 0) > DRAW_CAP
                 or (plans.group_by("qid").len()["len"].max() or 0) > FOUNDER_CAP):
@@ -308,7 +363,7 @@ def propose(data: Path, out: Path, part: int, parts: int) -> None:
                                 "beam": Path(__file__).parents[2] / "src/casmi/absent/live_beam.py",
                                 "runner": Path(__file__),
                                 "sites": Path(__file__).with_name("c3_site_benchmark.py")},
-                               {"format": FORMAT, "arms": ARMS, "parents": parents, "direct_digest": digest,
+                               {"format": FORMAT, "arms": arms, "parents": parents, "direct_digest": digest,
                                 "part": part, "parts": parts,
                                 "founder_cap": FOUNDER_CAP, "draw_cap": DRAW_CAP, "direct_cap": DIRECT_CAP,
                                 "local_cap": LOCAL_CAP, "open_cap": OPEN_CAP, "budget": scope.report(),
@@ -362,10 +417,10 @@ def combine(data: Path, shards: list[Path], out: Path) -> None:
         receipt.write(dest / "proposals.json", meta)
 
 
-def _hit_ranks(candidates, truth):
+def _hit_ranks(candidates, truth, arms):
     return candidates.join(truth, left_on=["qid", "mkey", "formula"], right_on=["qid", "truth_key", "truth_formula"],
                            how="semi").group_by("qid").agg(
-        pl.col("rank").filter(pl.col("arm") == arm).min().alias(arm) for arm in ARMS)
+        pl.col("rank").filter(pl.col("arm") == arm).min().alias(arm) for arm in arms)
 
 
 def read(data: Path, stage: Path, out: Path) -> None:
@@ -374,8 +429,10 @@ def read(data: Path, stage: Path, out: Path) -> None:
     seal = stage / "proposals.json"
     info = read_json(seal)
     c3 = data / C3 / "manifest.json"
+    arms = tuple(info["config"]["arms"])
+    menus = ("prior",) if arms == ("prior",) else MENUS
     if (info["config"]["format"] != FORMAT or info["inputs"]["panel"] != receipt.file_digest(c3)
-            or info["config"]["arms"] != list(ARMS) or info["config"]["draw_cap"] != DRAW_CAP):
+            or arms not in (ARMS, ("prior",)) or info["config"]["draw_cap"] != DRAW_CAP):
         raise ValueError("the clean-z portfolio is outside its sealed formula and issue policy")
     with usage.Scope() as scope:
         tables = {name: pl.read_parquet(_output(stage / f"{name}.parquet", info))
@@ -384,7 +441,7 @@ def read(data: Path, stage: Path, out: Path) -> None:
         if (issued.select("qid", "arm", "mkey").is_duplicated().any()
                 or issued.sort("qid", "arm", "rank").filter(
                     pl.col("rank") != pl.col("mkey").cum_count().over("qid", "arm")).height
-                or issued.filter(~pl.col("arm").is_in(ARMS) | (pl.col("rank") > DRAW_CAP)).height
+                or issued.filter(~pl.col("arm").is_in(arms) | (pl.col("rank") > DRAW_CAP)).height
                 or issued.join(tables["queries"].select("qid"), on="qid", how="anti").height
                 or tables["generated"].join(tables["formulas"].select("qid", "formula"),
                                              on=["qid", "formula"], how="anti").height):
@@ -406,11 +463,11 @@ def read(data: Path, stage: Path, out: Path) -> None:
                                    .then("scaffold").otherwise("key"))
         selected = tables["formulas"].join(truth, left_on=["qid", "formula"], right_on=["qid", "truth_formula"],
                                            how="semi").select("qid", formula_rank="rank")
-        matched = _hit_ranks(issued, truth)
+        matched = _hit_ranks(issued, truth, arms)
         generated = tables["generated"].join(
             truth, left_on=["qid", "mkey", "formula"], right_on=["qid", "truth_key", "truth_formula"], how="semi")
         new = generated.group_by("qid").agg(
-            pl.col("local_rank").filter(pl.col("view") == view).min().alias(f"menu_{view}") for view in MENUS)
+            pl.col("local_rank").filter(pl.col("view") == view).min().alias(f"menu_{view}") for view in menus)
         direct = pl.read_parquet(direct["direct"]).select("qid", "mkey")
         old = pl.read_parquet(old_path).filter(arm="atom").select("qid", "mkey")
         guard = tables["queries"].select("qid", "guard_formula")
@@ -431,8 +488,8 @@ def read(data: Path, stage: Path, out: Path) -> None:
                       .group_by("view", "move").agg(pl.col("qid").n_unique().alias("bags")).sort("view", "move"))
             verdicts = {}
             hit_table = group.select("family", *[pl.when(pl.col(arm).is_not_null()).then(1).alias(arm)
-                                                   for arm in ARMS])
-            for arm in ARMS:
+                                                   for arm in arms])
+            for arm in arms:
                 hit = group[arm].is_not_null()
                 verdicts[arm] = {"hits": int(hit.sum()), "outside_direct": int((hit & ~group["direct"]).sum()),
                                  "outside_direct_and_site": int((hit & ~group["direct"] & ~group["one_port"]).sum()),
@@ -443,7 +500,7 @@ def read(data: Path, stage: Path, out: Path) -> None:
                                  "paired_vs_shuffle": _intervals(hit_table, arm, "shuffle")["1"]
                                  if arm == "atom" else None}
             supported = {}
-            for view in MENUS:
+            for view in menus:
                 hit = group[f"menu_{view}"].is_not_null()
                 # An unchanged atom or shuffle request reuses the prior generation.
                 if view != "prior":
@@ -476,13 +533,16 @@ def main() -> None:
         if mode == "propose":
             command.add_argument("--part", type=int, default=0)
             command.add_argument("--parts", type=int, default=1)
+            command.add_argument("--retrieval", type=Path)
+            command.add_argument("--prior-only", action="store_true")
         elif mode == "combine":
             command.add_argument("--shards", type=Path, nargs="+", required=True)
         else:
             command.add_argument("--stage", type=Path, required=True)
     args = parser.parse_args()
     if args.mode == "propose":
-        propose(args.data.resolve(), args.out.resolve(), args.part, args.parts)
+        propose(args.data.resolve(), args.out.resolve(), args.part, args.parts,
+                retrieval=args.retrieval.resolve() if args.retrieval else None, prior_only=args.prior_only)
     elif args.mode == "combine":
         combine(args.data.resolve(), args.shards, args.out.resolve())
     else:

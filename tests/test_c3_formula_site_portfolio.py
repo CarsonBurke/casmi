@@ -81,3 +81,33 @@ def test_combine_requires_disjoint_full_query_partition(tmp_path, monkeypatch):
     write_shard(second, 1, [10, 40])
     with pytest.raises(ValueError, match="partition the full"):
         portfolio.combine(tmp_path, [first, second], tmp_path / "duplicate")
+
+
+def test_partial_pmi_fallback_uses_only_admitted_copy_closed_drawings(tmp_path):
+    from casmi import receipt
+
+    ns = tmp_path / portfolio.C3
+    ns.mkdir(parents=True)
+    c3 = ns / "manifest.json"
+    c3.write_text("{}")
+    base = tmp_path / portfolio.BASELINE
+    base.mkdir(parents=True)
+    f = base / "formulas.parquet"
+    queries = pl.DataFrame({"qid": [5], "formula": ["C2H6"], "rank": [1], "posterior": [1.]})
+    queries.write_parquet(f)
+    receipt.write(base / "proposals.json", {"outputs": {f.name: receipt.file_digest(f)}})
+    ranked = tmp_path / "ranked"
+    ranked.mkdir()
+    catalogue = pl.DataFrame({"formula": ["C2H6"] * 3, "mkey": ["denied", "backup", "ranked"],
+                              "smiles": ["a", "b", "c"], "isomer_row": [1, 2, 3]})
+    permitted = catalogue.filter(pl.col("mkey") != "denied")
+    clipped = permitted.filter(mkey="ranked").with_columns(qid=pl.lit(5, pl.Int64),
+                                                           rank=pl.lit(1), score=pl.lit(.7))
+    clipped.write_parquet(ranked / "ranks.parquet")
+    permitted.write_parquet(ranked / "eligible-catalogue.parquet")
+    meta = {"config": {"format": portfolio.PMI_FORMAT},
+            "inputs": {"c3": receipt.file_digest(c3), "formulas": receipt.file_digest(f)},
+            "outputs": {p.name: receipt.file_digest(p) for p in ranked.iterdir()}}
+    receipt.write(ranked / "meta.json", meta)
+    got, _ = portfolio._ranked_catalogue(ranked, tmp_path, queries, catalogue, catalogue)
+    assert got["mkey"].to_list() == ["ranked", "backup"]
