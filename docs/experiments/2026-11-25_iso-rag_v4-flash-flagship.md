@@ -1,0 +1,105 @@
+---
+date: 2026-11-25
+line: iso-rag
+arm: v4-flash-flagship
+status: running
+result: unknown
+topics: library-matching, analogs, shortcut-leakage, eval-protocol
+---
+
+## 2026-11-25
+
+How much pure-analog ranking can wide guarded retrieval add with the
+terminal clean Omni V4 likelihood? Fit one fresh 9,576-update model on
+main `6bc32fe5` with the signed V4 ordinary S2 co-training plan and
+the projected R25 Flash fit view. Enable separate alignments,
+LibraryDonorReadout, raw Flash, candidate-own-key analog withholding
+and AxialPeakAtomRefresh. Use 0.5 donor-centred S2 r-only, zero S3
+r-only, 0.20 gauge and 0.25 truth gauge, with 0.20 library dropout.
+Measure the single flagship package against prior signed panel
+receipts. This comparison varies the backbone, analog width, peak
+refresh and loss together. The native internal validation plan is
+diagnostic because the backbone previously saw those owners. Keep
+held selection and calibration roles separate.
+
+Predict MRR@25 above the Stage 3 v3 R4 read on the common W1 and
+NP500 structures, with a larger gain on no-exact-donor C2 than on
+exact-donor C1. H1-heavy and held-native selection test transfer.
+The hard falsifier is NP500 true-permuted MRR@25 at most .11 on
+the frozen no-library matched K64 right/permutation tables. Report
+the four panels even if the falsifier fails and hold promotion.
+Do not infer a width-only effect from the comparison.
+
+Bind backbone SHA `7660bfeccb70370476c9bdc0d5981cc9cd834995916d6bdedb14e337aa93f691`
+and layout SHA `038c366c9b9682616b0e0160c96f9aab26f07249ef9bf5f614d7dc953c27e45e`.
+The plan seals native S2/S3 geometry and fit R25 SHA
+`e5b2bd389185b7beb77caa01db851bdbbf52949f0d70594d5128c45302cab1ec`.
+[Counted plan](2026-11-25_iso-rag_v4-counted-donor-plan.md)
+[Omni V4 gate](2026-11-25_omni-np_v4-two-stage.md)
+[Stage 3 v3 and permutation diagnosis](2026-11-25_gemini_isoformer-stage3-libv2.md)
+
+Register a fixed-budget fit across up to four resumable leases,
+each capped at 29m with a 1,490 s cooperative checkpoint. Axial
+profile 25998 used 9.7 GiB device, 4.2 GiB anon and 335 ms warm-step
+minimum. Predict 3,600–5,100 useful GPU-s and 1.1–2.7 CPU-h for
+the full fit. Analytic floors are about 3,208 GPU-s for 9,576 paired
+updates at the measured warm latency and 0.8 CPU-h for native
+collation and buffer transfer. The native V4 ordinary geometry and
+larger Flash pack put the expected peak at 10.0–10.8 GiB device and
+4.4–5.1 GiB anon (working-set floors 8.6 and 3.0 GiB).
+Declare 13G device, 6.5G host and four CPU slots, priority 2.
+The final continuation must prove all 9,576 steps and the terminal
+EMA before releasing evaluators.
+
+### Frozen evaluation jobs
+
+Evaluate the R25 checkpoint on the signed W1 union 128, NP500 K128,
+H1 K128 and 358-owner held-native selection lane. W1 reports use
+the signed wide fit copy quarantine and count absent truths as
+zero RR. H1 reports include the heavy and minor-adduct slices.
+Independently score both frozen no-library K64 NP500 tables and
+apply the hard .11 true-permutation ceiling after the fits. The
+four panel metrics remain readable even if the gate fails.
+
+Previous 25996/25997 measured 3.0 GiB anon, 9.4 GiB device on
+W1 and 16.9 GiB max on the bundled table-permutation read. For
+single-pass W1 estimate 105–220 GPU-s, minimum 80, and 0.06 CPU-h,
+minimum .035. For NP500, H1 and held combined estimate 85–195 GPU-s,
+minimum 62, and 0.05 CPU-h, minimum .030. Both use 5G host, 13G
+device, and four CPU slots. Estimated 3.6–4.0 GiB anon and 9–10.4
+GiB device have resident floors of 2.2 and 7.5 GiB. The matched
+K64 right/permutation read gets 5G host and 22G device on four
+slots against predicted 3.6–4.0 GiB anon and 16–17.6 GiB device,
+minima 2.2 and 14 GiB. Estimate 110–230 GPU-s, minimum 85, and
+0.06 CPU-h, minimum .03. Caps are 8m, 8m and 9m respectively.
+
+Post-read metrics and the permutation gate use one CPU dependency
+after the three model reads. Predict 15–40 CPU-s (minimum 8) and
+1.2–2.5 GiB anon (minimum 0.8); declare 4G, two threads, zero VRAM
+and a 100s cap.
+
+### Submission
+
+The clean snapshot is `a87a88207b32` at `6bc32fe5`. The fit
+chain is 26137 → 26138 → 26139 → 26140. The continuation after the
+fixed terminal checkpoint fans out to W1 26142, NP500/H1/held-native
+selection 26143, and NP500 right/permutation 26144. CPU 26154 waits
+for all three evals, writes the guarded four-panel report and
+enforces the .11 ceiling. The scorer inputs were checked against
+the historical v3 signed score identities and finite coverage on
+351,632 W1, 38,540 H1 and 83,678 NP500 rows. Use the 2,736-query
+quarantine for the W1 comparison. The GPU fit is admitted by the
+shared queue. No R4 control job was submitted.
+
+[MLQ dependency receipt](../../data/tmp/iso_rag_20261125/v4-flash-flagship/jobs.json)
+[Fit driver](../../data/tmp/iso_rag_20261125/v4-flash-flagship/fit.sh)
+[Score driver](../../data/tmp/iso_rag_20261125/v4-flash-flagship/score.sh)
+[CPU scoring and gate](../../data/tmp/iso_rag_20261125/v4-flash-flagship/read.sh)
+[Panel summaries](../../data/tmp/iso_rag_20261125/v4-flash-flagship/read.py)
+
+The driver SHA-256 digests at submission were
+`6660768936f866f8e72b81caff5ceed84d063ec90b6d75b4c4fc3b4d1b8b2ea3` (fit),
+`22887cb2bb7b5266793d3fea69159551e169b6fb2b917f7b8287640f55084538` (score),
+`cf005901e943bc404594f68aed57b41e3119e2fb8055095d91adf159a58a211b` (CPU wrapper) and
+`6a37c2f27f2cf1662ed6e0e1043e348ae9eedbb30e0ed298ea3ecacb7c53ed5d` (panel report).
+The fixed checkpoint will be `runs/isoformer/stage3-v4-omni-v4-flash-r25/ema_fixed.pt`.
