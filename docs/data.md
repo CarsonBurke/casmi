@@ -223,6 +223,17 @@ gathers three signed mmap columns at the same 351,632 ordinals and fits no
 new model. [Geometry split](experiments/2026-11-25_w1-autopsy_slate-geometry.md) ·
 [Forward complement](experiments/2026-11-25_w1-autopsy_forward-complement.md)
 
+`route-evidence/` (44 MiB) links the original signed slate, adds five exact
+300-round score tapes and compares their paired rank contribution with the
+retrieval-off fit. `scripts/w1_autopsy/route_evidence.py` stages the selectors
+and `scripts/w1_autopsy/route_read.py` binds the final read. `donor-edit-alignment/`
+(516 KiB) holds the formula-exact witnessed routes, candidate/owner counts,
+97 query ranks and two consensus reads from the signed W1 R25 archive.
+`scripts/w1_autopsy/donor_edit_alignment.py` uses the shared edit and metric
+key caches, and `scripts/w1_autopsy/donor_edit_read.py` reuses the signed
+witnesses and existing Morgan values. [Count refits](experiments/2026-11-25_w1-autopsy_route-evidence.md) ·
+[Measured donor alignment](experiments/2026-11-25_w1-autopsy_donor-edit-alignment.md)
+
 ### IsoFormer Stage 3 kinetic unfreezing
 
 `data/tmp/iso_unfreeze_20261124/projection.json` binds the strict S3 bags and measured member rows
