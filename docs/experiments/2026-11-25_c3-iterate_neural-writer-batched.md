@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: neural-writer-batched
 status: running
-result: "Q24 ran matched waves 2.56–3.55× faster at 5.86 GiB peak, projecting 632 s steady. CUPTI crashed before sealing a profile. Q48 Flash-prefix and resident BF16 weights registered."
+result: "Q24 waves ran 2.56–3.55× faster but project 632 s steady. Q48 26429 missed eager prefix parity and failed compile before timing; flat-cache and isolated weight-cache retry registered."
 topics: speed, generation, writer
 code: scripts/editsearch/c3_neural_writer_profile.py, scripts/editsearch/c3_neural_writer.py, src/casmi/denovo/fast_decode.py
 scratch: data/tmp/c3_neural_portfolio_20261125
@@ -144,3 +144,39 @@ CPU 26428 passed all 31 tests in 4.47 pytest wall seconds with
 .65 GB anonymous. The new fixtures check zero-copy self-KV
 views with different lane lengths and preserve the original
 tied embedding when caching BF16 output and decoder projections.
+
+### 2026-11-25 · Q48 eager and compiler diagnostics
+
+GPU 26429 closed before a throughput read. The unbounded greedy
+eager prefix probe exceeded the numerical gate on both waves
+(max/RMS .4375/.0633 and .7813/.1641). Inductor then made a
+mutated transposed cache tensor contiguous, invalidating its
+zero-copy time/head merge. The attempt used 16 lease-s,
+7.9 GiB process VRAM and 2.3 GiB anonymous. No writer tape ran.
+
+Allocate self-KV directly in Flash layout and write flattened
+row offsets so functionalization cannot erase a required stride.
+Redo numerical admission with shared, formula-constrained draws
+on the same signed prompt waves. Compare three Q6 readers
+token-for-token with native grouped SDPA as the reference. The
+two variants keep cached BF16 decoder matrices and use either
+the native attention mask or the flat Flash prefix. Score only
+live prefix positions with actual constrained continuations.
+Keep the previously registered .25 maximum and .03 RMS limits
+over full vocabulary log probabilities. Report each position
+and both variants independently. Predict cached-weight-only
+parity, with Flash admission uncertain after the failed greedy
+comparison. Time only the fastest eligible kernel candidate
+selected by the predeclared order (Flash first, masked next).
+Require the same observed activity and projected-wall thresholds.
+The CPU checks keep their budget. Forecast at most 30 additional
+GPU-s for the extra Q6 paired reader, within the same three-minute
+profile cap and the measured Q48 memory declaration. The tape
+receipt binds the exact selected kernel.
+
+CPU 26436 passed 32 focused tests (4.55 pytest wall seconds,
+.68 GB anonymous). The added AOT functionalization fixture
+wrote exact flat rows for one live and one retired lane. CPU
+26435 failed only because host Dynamo tried to save visible
+CUDA RNG state. The fixture now declares CUDA unavailable,
+without executing any device code.

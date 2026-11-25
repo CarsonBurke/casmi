@@ -38,7 +38,8 @@ MENUS = ("precursor", "fitted")
 ID = ("qid", "formula")
 BLOCK_ROUNDS = 40
 Q_BATCH = 48
-KERNEL = "grouped-flash-prefix-resident-bf16-v1"
+MASKED_KERNEL = "grouped-masked-resident-bf16-v1"
+PREFIX_KERNEL = "grouped-flash-flat-prefix-resident-bf16-v1"
 DRAW_FIELDS = ("ids", "score_cond", "done")
 SNAPSHOT = Path(__file__).resolve().parents[2] / "WORKTREE.json"
 
@@ -338,7 +339,7 @@ def decode(data: Path, prompts: Path, release: Path, out: Path, profile: Path) -
         require_digest(path, qualification["inputs"][field])
     measured = qualification["config"]
     if (not measured["pass"] or measured["width"] != WIDTH or measured["q_batch"] != Q_BATCH
-            or measured["kernel"] != KERNEL):
+            or measured["kernel"] not in (MASKED_KERNEL, PREFIX_KERNEL)):
         raise ValueError("the signed decoder geometry missed its performance or correctness gate")
     q_batch = measured["q_batch"]
     model, vocab, requests, prompt = decode_inputs(data, prompts, release)
@@ -348,7 +349,7 @@ def decode(data: Path, prompts: Path, release: Path, out: Path, profile: Path) -
     run = receipt.receipt({"prompts": prompts / "prompts.json", "release": release, "code": Path(__file__),
                            "snapshot": SNAPSHOT, "profile": profile},
                           {"format": FORMAT, "width": WIDTH, "vocab": vocab.tokens, "q_batch": q_batch,
-                           "length": model.config.max_len, "device": torch.cuda.get_device_name(), "kernel": KERNEL,
+                           "length": model.config.max_len, "device": torch.cuda.get_device_name(), "kernel": measured["kernel"],
                            "blocks": len(blocks)})
     # Each run uses the same frozen source snapshot. The explicit input fields
     # and runtime versions are stable across cold and warm compiler caches.
@@ -362,7 +363,8 @@ def decode(data: Path, prompts: Path, release: Path, out: Path, profile: Path) -
         else:
             todo.append((i, blocks[i]))
     with torch.inference_mode():
-        sampler = DecodeSampler(model, vocab, prompt, q_batch, live_prefix=True)
+        sampler = DecodeSampler(model, vocab, prompt, q_batch,
+                                live_prefix=measured["kernel"] == PREFIX_KERNEL)
         try:
             for i, draws in sample(sampler, todo):
                 with _sealed_directory(_checkpoint_path(out, i)) as dest:
