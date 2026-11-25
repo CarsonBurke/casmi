@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: omni-np
 arm: engine-a-conserved
-status: running
-result: Four clean query-OOF routes cover 1,601,698 scans with zero key/copy crossings. Retained peaks ≤.5% base get mean 5.39% NP500/5.77% H1 sqrt weight; ≥650 Da status-1 fallback occurs on 15/61 and 15/38 adverse fixed pairs. Conserved held score pending.
+status: completed
+result: Conserved linear-intensity correction improves NP500 LL-only .56836 to .58478, but misses the joint gate. NP500 +.00441 [−.00059,+.00987], qualified W1 +.00087, H1 +.00019, z_np +.00376 and perm .09630.
 topics: omni, architecture, forward-model, spectrum-density, training-recipe, eval-protocol, shortcut-leakage
 ---
 
@@ -52,3 +52,20 @@ CPU `26292` found that the compact H1 table stores row IDs and keys without form
 CPU `26293` found status-1 fallback on at least one drawing in 34/109 NP500 and 15/39 H1 pairs at ≥650 Da, and zero pairs below 550 Da in either read. Among the fixed adverse LL margins at ≥650 Da, either selected drawing has status 1 in 15/61 NP500 pairs and 15/38 H1 pairs. Most adverse margins in both cells occur with both selected drawings intact. This supports targeting fallback chemistry separately from likelihood/abundance discrimination. It does not quantify a causal rescue rate. [Fallback census](../../data/tmp/omni_engine_a_20261125/fragment-fallback.json) · [Census builder](../../data/tmp/omni_engine_a_20261125/fallback-census.py)
 
 A pathway treatment can retain one physical row per formula/item. Cache a small set of structure-only cleavage summaries and marginalize their nonlinear, CE/adduct-conditioned probabilities per energy node, ahead of global normalization and isotope detection. A single-path/zero-correction fixture determines parity. Current V4 uses 280,256 formula–acquisition rows, 42 items and four energy nodes per representative step. A dense fp32 correction over all three axes would cost about 180 MiB per pathway; a bounded formula-wide, energy-resolved correction is about 4.3 MiB. That smaller intervention isolates between-formula redistribution. Carrier- or item-specific redistribution requires a fused equivalent. Add heavy cleavage support in a separate matched arm. Dense item masks are 64-bit, so the existing signed sparse rearrangement design is the natural comparator for adding a loss palette without a wholesale table change.
+
+### 2026-11-25 · Conserved linear intensity improves LL and misses the joint gate
+
+| Panel | V4 MRR@25 | Conserved | Paired difference [95%] |
+| --- | ---: | ---: | ---: |
+| NP500, 500 | .60316 | .60757 | +.00441 [−.00059,+.00987] |
+| W1 copy-qualified, 2,726 | .33224 | .33311 | +.00087 [−.00020,+.00187] |
+| H1, 154 | .17968 | .17987 | +.00019 [−.00119,+.00167] |
+| Clean z_np, 171 | .44376 | .44752 | +.00376 [+.00025,+.01013] |
+
+Likelihood-only ranks rise from .56836 to .58478 on NP500 and .29743 to .30396 on qualified W1. On the fixed 495 NP500 V4-LL truth/rival pairs, adverse LL margins fall from 278 to 265. Adverse margins after including native R are 201 versus 202 and the median combined margin rises from .56121 to .62277. On the 2,196 qualified W1 truth/rival pairs, adverse LL margins fall from 1,607 to 1,587. Combined adverse margins fall from 1,160 to 1,156. These counts use the original V4 LL rivals, while MRR uses every fixed candidate. The observed likelihood benefit is smaller once combined with the unchanged learned R. The upper bounds for both registered combined lifts are below .010. No joint-score promotion.
+
+NP500 perm MRR is .09630 versus V4 .09644, and paired right/wrong median Spearman is .10750 versus .11047. R-only MRR and list scores are identical on the NP500 and W1 reads. Floating-point R-cell maxima differ by .00383 in NP500-right and .00075 in W1, with zero changed null masks. The registered score uses exactly the original learned tensors. FP16 graph differences leave the per-cell values slightly different.
+
+GPU `26286` and `26287` finished in 309 and 372 wall-s, with anon peaks 4.0 and 3.8 GiB, device peaks 9.5 and 7.6 GiB, and whole-lease GPU busy 26% and 29% in the shared schedule. Fresh graph startup was 81.0 and 64.1 s. Loader wait was under .003 of read time on both first tables. The remaining throughput loss includes concurrent GPU work and the one-pass scoring path. It cannot be assigned to input loading from these logs. CPU `26288` and `26289` reduced the exact same score and acquisition fingerprints. No fold-OOF fits were queued.
+
+[NP500 and H1](../../data/tmp/omni_engine_a_20261125/nph1.json) · [W1 and z_np](../../data/tmp/omni_engine_a_20261125/w1z.json)

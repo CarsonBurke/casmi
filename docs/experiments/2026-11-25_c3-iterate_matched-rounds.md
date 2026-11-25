@@ -196,3 +196,37 @@ release check. There is no rerun of old writer draws.
 It requires the terminal success and the rebuilt fit and carrier digests in the
 writer release. The matched rewrite and preference runners retain their original
 admission checks and start only after that gate.
+
+### 2026-11-25 · Rebind the measured donor slots for the final writer
+
+The pre-V3 context is ineligible for the released writer. The original
+and V3 measured tapes differ on 37 z_np and 61 z_other occupied
+query/reference slots. Project the already signed V3-closed measured
+parent bank to its first three slots and clear slot four for rewriting.
+Keep the physical query acquisitions and supplied-formula diagnostic
+unchanged. Predict 185–204 z_np bags retain at least one eligible donor.
+One pass over the two resident context packs is the floor. Expect
+3–15 CPU-s, at most 1 GiB anon, four CPUs and a 2.4 GiB cap.
+
+The existing 25974 supplied-formula producer uses 512 attempts, a
+different RNG and acquisition tape, including six quarantined scans
+on four bags. It cannot stand in for the registered matched 256-attempt
+round-one tape. Do the CPU guarded preparation now. Keep the oracle
+decoder separate from the running blind formula and mixed-slate read.
+
+CPU 26394 sealed three or fewer measured slots over every original query.
+There are 467 occupied slots on 168/204 z_np and 1,479 on 514/534
+z_other. The z_np coverage is below prediction. Peak anon was .67 GiB.
+The release now rejects the older donor receipt at admission. Run the
+existing CPU model preflight against the revised tape before any oracle
+dispatch, reusing the registered 75 s and 2 GiB bound.
+[Guarded context](../../data/tmp/c3_iterate_20261125/dispatch/guarded-context/context.json).
+
+CPU 26397 admitted the exact final writer and independent verifier with
+the V3-closed context. Run the originally registered equal-256-attempt
+supplied-formula comparison from this receipt. Use a separate
+`dispatch/held-v3/` binding and leave the full blind portfolio unchanged.
+The corrected context requires a fresh round-one draw tape. The
+original 9-minute decode and 14-minute scoring caps and all candidate,
+attempt, and late-read rules still apply.
+[Admission](../../data/tmp/c3_iterate_20261125/dispatch/guarded-context-admission.json).

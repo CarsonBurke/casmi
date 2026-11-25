@@ -1,0 +1,150 @@
+---
+date: 2026-11-25
+line: c3-iterate
+arm: neural-formula-scorer
+status: running
+result: "Exact E2E true-permutation read .10348 on 500 NP500 queries. Sealed 42,915 native clean-z candidate rows. Clean-z ranks and ABSENT pending GPU 26359."
+topics: shortlist, neural-ranker, c3-absent-truth, eval-protocol, shortcut-leakage
+code: scripts/editsearch/c3_neural_score.py
+scratch: data/tmp/c3_neural_portfolio_20261125
+---
+
+## 2026-11-25 · Native comparative scoring of the blind mixed slate
+
+The [formula and MSG slate](2026-11-25_c3-iterate_neural-formula-catalogue.md)
+adds 19 and two exact keys over the guarded fitted slate. The signed
+[E2E experiment](2026-11-25_gemini_isoformer-e2e-v1.md) has no clean-z
+raw candidate read. Its strict gate uses separately nominated NP500
+true and permuted tables. Job 26248 emitted both, and CPU reader 26249
+exited on importing the repository scripts. Reuse those outputs.
+Repeat only the true-permutation endpoint through its original reader
+on the CPU with the repository import path. The expected gate is
+MRR@25 <= .11 on all 500 NP500 queries. The required work is 32k scores
+per view and a per-query rank read. Expect 4–12 wall-s, 2–6 scoped CPU-s
+(floor 1) and .4–.9 GiB anon (floor .3), with two CPUs and 2 GiB cap.
+Do not start an E2E clean-z GPU read if the gate fails.
+
+The new native score stage shares a graph store and physical count tape
+for the distinct union of candidate drawings. Formulas belong to the
+issued row, and every bag is an unchunked full list with no source
+columns, scalar evidence or donor inputs. Retain the label-free
+pre-writer ABSENT value on the fitted plus MSG slate. Evaluate
+P(ABSENT) versus exact issued support, also by occupied width and
+paired writer conversion. Empty, unreadable and unscored bags stay in
+the denominator. Expect a majority of the 21 extra MSG truths to
+reach the top 25 and positive MRR delta in z_np.
+
+CPU graph preparation has one cache lookup per exact spelling and one
+collation per distinct packed drawing and physical scan. Expect
+20–30k drawing-query rows and 25–110k physical pairs, 25–150 CPU-s
+(minimum 12), and 1.1–2.9 GiB peak anon (minimum .7). Use four CPUs
+and 4.5 GiB cap. GPU work is one count per unique pair and one
+comparative score per issued physical row in each bag. Price that
+lease from CPU geometry and the same head's held profile before
+dispatch. If admission fails, record the failed gate and retain the
+model-independent nomination and writer diagnostic.
+
+Job 26318 loaded the original reader with the correct import path. That
+reader expects an `is_true` column which the score-table ABI omits.
+Join the authoritative NP500 DB labels and independently recompute
+the actually scored K64 nominee sets from each corresponding Kin2
+tape. Keep the full 500 denominator, including queries whose truth is
+outside the top 64. This repeats only the control read at the same
+resource limit.
+
+CPU 26319 reproduced all 24,787 finite nominations in each control
+against the respective Kin2 tape. The exact E2E checkpoint scores
+.58986 MRR@25 with right spectra (475/500 truth coverage) and .10348
+under true permutation (250/500 coverage). This passes the .11 gate.
+CPU score preparation now deduplicates identical within-query drawing
+orders across arms. Only a changed comparative bag incurs another
+network read.
+
+CPU 26323 sealed 21,246 drawing-query pairs and 72,065 distinct graph-scan
+pairs (50.84 million fragment-peak incidences) with 42,915 native candidate
+rows after exact identical-bag reuse. It used 18.32 scoped CPU-s and 1.14 GiB
+peak anonymous. Of 18,560 distinct drawings, 17,380 reused the common
+graph cache. Score the frozen arms in one priority-2 unchunked K128
+lease. Use two units per maximum batch for narrow lists and shared
+count buffers. The preceding E2E no-RAG reads cost 0.13–0.16 wall-s per
+much wider bag. Target 70–180 total warm wall-s with an analytic useful
+GPU floor of about 32 GPU-s, plus separate cold compile, and 3–4 GiB
+host and 8–14 GiB VRAM. Reserve 5.5 GiB host, 17.5 GiB VRAM, four CPUs
+and 7 minutes. Report actual busy and peak. This is a comparative
+research read with the original E2E permutation admission.
+
+GPU job 26325 submitted with snapshot `d687e238fd4c`. The exact gate
+uses the archived 26248 launch, which names the same checkpoint and
+writes the two matched K64 tapes. Its score-table ABI lacks a native
+checkpoint receipt. Preserve the [launch metadata](../../data/tmp/c3_neural_portfolio_20261125/e2e-perm-job.json),
+[stdout](../../data/tmp/c3_neural_portfolio_20261125/e2e-perm-job.log)
+and [late gate](../../data/tmp/c3_neural_portfolio_20261125/e2e-perm.json).
+The late clean-z read compares expected-tie MRR and stable Top-25
+gains/losses with 2,000 family bootstrap replicates and reports
+pre-writer ABSENT by candidate width. Expect 5–30 CPU-s (floor 3)
+and less than 1.2 GiB anon (floor .45) over 42,915 native rows and
+738 query labels. Use four CPUs, 2.4 GiB cap and zero GPU.
+
+### 2026-11-25 · Count setup retry
+
+Job 26325 exited on first count compilation because isotope table
+construction was inside the compiled callback, which tried to trace
+the adduct regex. Build the fixed adduct tables before capture, using
+the established Omni count callback. The stage produced no candidate
+scores. Retry with the same geometry, checkpoint and 7-minute lease.
+
+The retry is GPU 26359 (snapshot `ddef2b25eebe`), with
+`c3-neural-after-26359.service` dispatching the late CPU read after
+successful exit. The adjacent CPU test run 26360 passed all 23 tests.
+
+### 2026-11-25 · Append only newly issued writer structures
+
+After the base E2E scores and the sealed writer ledger, retain identical
+candidate sequences and their scores. Reflink the original packed graph
+prefix. Prepare new cached graphs only for new physical writer drawings.
+Count only graph-scan pairs missing from the original signed count tape.
+Run full comparative context for a bag whose ordered candidates change.
+Evaluate paired writer RR and Top-25 gains and losses before and after the
+frozen pre-writer P(ABSENT) gate. Use the same no-RAG head, score scale,
+capacity and full denominator. Report matches and neutral formula
+subsets before interpreting spectrum-conditioned conversion.
+
+At most 35,424 new writer slots are available before exact-key dedup.
+Plan 10k–30k added score rows and 25k–120k missing physical pairs.
+The lower bound reserves one cache read per distinct new candidate,
+one count per missing pair and one comparative read per changed bag.
+Expect 40–240 CPU-s (floor 25), 1.3–3.4 GiB anon (floor .8), four
+CPUs and 5 GiB cap for the CPU geometry. GPU reserves 5.5 GiB
+host, 17.5 GiB VRAM and a 12-minute cap under the same two-unit
+native shape profile. Expect 40–260 GPU-s useful work (floor 25).
+The final read is one ordered multiarms score join, no new graph
+work. Use a 2.8 GiB host cap, zero GPU and a 120 s limit.
+
+The expanded verifier waits for the base GPU 26359 and the writer ledger
+at `c3-neural-expanded-verify.service`. Snapshot `a821362df9bb` covers
+the append reader and its ordered candidate reuse. The regression tests
+include a changed same-formula identity and a reordered bag, both of
+which require a fresh comparative score.
+
+
+### 2026-11-25 · Exact writer conversion stages
+
+The late reader now reports a monotone per-query series from allocated
+truth formula to exact raw draw, nomination, finite verifier score and
+stable Top-25 rank. It excludes truths available on the original direct
+tape or any direct comparator. Report the complete outside-direct pool,
+its equal-budget intersection, and the precursor-correct, wrong and
+missing-formula slices. These reads use only the already signed score
+and draw ledgers after issuance. Predict coverage will exceed raw
+conversion and measure whether the next loss occurs at nomination or
+ranking. The additional tables are projection-only. The read keeps
+the existing 120 s and 2.8 GiB CPU reservation.
+
+### 2026-11-25 · Reattach pending result reads
+
+While 26359 remains queued, move the existing late direct read into
+the expanded verifier controller. One controller polls the same
+GPU job, writes the late direct read when it succeeds, and waits
+for the writer ledger before preparing the appended slate. This
+preserves the previous CPU limits, exact checkpoint, native score
+receipt, and read order across a queue subscription failure.

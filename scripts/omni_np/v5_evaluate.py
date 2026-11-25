@@ -1,20 +1,26 @@
-"""Read the two V5 interventions on the registered physical candidates and frozen acquisitions."""
+"""Read Omni physics interventions on the registered physical candidates and acquisitions."""
 
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
 
+import numpy as np
 import polars as pl
 
 from casmi import receipt, usage
 from scripts.omni_np.evaluate import (
+    H1,
+    H1_DOMINANT_ADDUCTS,
     ID,
     NP500,
     SIMDATA,
     clean_z_read,
     frozen_panel,
+    h1_groups,
+    h1_panel,
     h1_read,
+    np500_query_metadata,
     query_rr,
     score_path,
     spearman,
@@ -31,15 +37,19 @@ RUNS = {
     "challengers": ("omni-v5-challengers", SEALED / "v5-challengers/ema_5176.pt"),
     "intensity": ("omni-v5-intensity", SEALED / "v5-intensity/ema_3072.pt"),
     "bilateral": ("omni-a-bilateral", SEALED / "engine-a-frozen/ema_15528.pt"),
+    "bright": ("omni-a-bright", SEALED / "engine-a-bright/ema_15528.pt"),
+    "early": ("omni-pathways-early", SEALED / "pathways-early/ema_3072.pt"),
+    "late": ("omni-pathways-late", SEALED / "pathways-late/ema_3072.pt"),
 }
 POSITION = ("spec_mean", "spec_min", "spec_max", "n_spec")
+PATHWAY_ARMS = ("late", "early")
 
 
 def attach(rows, pack, arm, inputs, *, kin_name=None):
     name, checkpoint = RUNS[arm]
     score, meta = score_path(pack, kin_name or name, checkpoint)
     inputs.extend((score, meta, checkpoint))
-    exported = ("score", "ll", "r_cell", "r_list", *(() if arm in ("kin", "intensity", "bilateral") else POSITION))
+    exported = ("score", "ll", "r_cell", "r_list", *(() if arm in ("kin", "intensity", "bilateral", "bright") else POSITION))
     read = pl.read_parquet(score, columns=[*ID, *exported]).with_columns(
         (pl.col("r_cell") + pl.col("r_list")).alias("r"), pl.lit(True).alias("found"),
     ).rename({k: f"{arm}_{k}" for k in (*exported, "r", "found")})
@@ -52,7 +62,10 @@ def attach(rows, pack, arm, inputs, *, kin_name=None):
 def check_channels(rows, arms):
     result = {}
     for arm in arms:
-        shared = ("r_cell", "r_list") if arm in ("intensity", "bilateral") else POSITION
+        if arm in PATHWAY_ARMS:
+            shared = ("n_spec",)
+        else:
+            shared = ("r_cell", "r_list") if arm in ("intensity", "bilateral", "bright") else POSITION
         cols = [(k, pl.col(f"{arm}_{k}"), pl.col(f"v4_{k}")) for k in shared]
         checks = rows.select(
             **{f"{k}_changed": a.ne_missing(b).sum() for k, a, b in cols},
@@ -85,11 +98,13 @@ def fixed_pairs(rows, queries, groups, arms):
     ).row(0, named=True) for group, mask in groups.items()}
 
 
-def native_read(rows, queries, groups, arms):
+def native_read(rows, queries, groups, arms, *, kin_channels=True):
     invariants = check_channels(rows, arms)
-    roles = ("kin", "v4", *arms)
+    roles = ("kin", "v4", *arms) if kin_channels else ("v4", *arms)
     scores = tuple(f"{a}_{c}" for a in roles for c in ("score", "ll", "r"))
-    comparisons = tuple((f"{a}_score", f"{b}_score") for a, b in pairings(arms))
+    comparisons = tuple((f"{a}_score", f"{b}_score") for a, b in pairings(arms) if b in roles)
+    if "early" in arms:
+        comparisons += (("early_ll", "late_ll"), ("early_ll", "v4_ll"))
     ranks = query_rr(queries, rows.select("qid", "mkey", "is_true", *scores), scores)
     result = {"invariants": invariants, "cells": len(rows),
               "groups": summaries(ranks, groups, scores, comparisons),
@@ -111,7 +126,27 @@ def native_read(rows, queries, groups, arms):
 
 def pairings(arms):
     pairs = tuple((a, b) for a in arms for b in ("kin", "v4"))
-    return pairs + ((("challengers", "control"),) if "challengers" in arms else ())
+    matched = (("challengers", "control"), ("early", "late"), ("bright", "bilateral"))
+    return pairs + tuple((a, b) for a, b in matched if a in arms and b in arms)
+
+
+def energy_strata(queries: pl.DataFrame, bags: pl.DataFrame, path: Path, inputs: list[Path]):
+    """Describe reported CE values on the same physical acquisition bags as the rank read."""
+    ce = np.load(path, mmap_mode="r")
+    n_values, spans = [], []
+    for scans in bags["spectra"]:
+        raw = ce[np.asarray(scans, dtype=np.int64)].reshape(-1)
+        finite = raw[np.isfinite(raw)]
+        n_values.append(len(np.unique(finite)))
+        spans.append(float(np.ptp(finite)) if len(finite) else None)
+    strata = bags.select("qid").with_columns(ce_values=pl.Series(n_values), raw_ce_span=pl.Series(spans))
+    inputs.append(path)
+    return queries.join(strata, on="qid", validate="1:1"), {
+        "no_reported_energy": pl.col("ce_values") == 0,
+        "one_reported_value": pl.col("ce_values") == 1,
+        "multiple_reported_values": pl.col("ce_values") >= 2,
+        "raw_energy_span_ge20": (pl.col("raw_ce_span") >= 20).fill_null(False),
+    }
 
 
 def np500(data, arms, inputs):
@@ -123,7 +158,14 @@ def np500(data, arms, inputs):
         raise ValueError("NP500 DB roster changed")
     inputs.extend((frozen, roster))
     result, paired = {}, rows.select(*ID, "mkey")
-    groups = {"all": pl.lit(True)}
+    queries, metadata = np500_query_metadata(home, roster)
+    inputs.extend(metadata)
+    groups = {"all": pl.lit(True), "near_ge08": pl.col("nn_tanimoto") >= .8,
+              "heavy_ge550": pl.col("mass") >= 550, "heavy_ge650": pl.col("mass") >= 650}
+    if arms == PATHWAY_ARMS:
+        packed_right = FIRST / "eval/np500-db/right/queries.parquet"
+        queries, energy = energy_strata(queries, pl.read_parquet(packed_right), data / "bench/np-series/input-v1/input/spectra_store/ce.npy", inputs)
+        groups |= energy
     for view, old in (("right", "table"), ("perm", "table_perm")):
         pack = FIRST / "eval/np500-db" / view
         books = [home / old / "queries.parquet", pack / "queries.parquet"]
@@ -144,10 +186,16 @@ def w1(data, arms, inputs):
     queries, rows, known, _ = current_w1.current_rows(data)
     copies, exposure = strict_w1_copies(data)
     inputs.extend([*known.values(), exposure])
-    masks = {"all": pl.lit(True), "copy_qualified": ~pl.col("qid").is_in(sorted(copies))}
+    qualified = ~pl.col("qid").is_in(sorted(copies))
+    masks = {"all": pl.lit(True), "copy_qualified": qualified,
+             "copy_qualified_multi_scan": qualified & (pl.col("scans").list.len() >= 3)}
     masks |= {pool: pl.col("pool") == pool for pool in ("np", "pub", "e180")}
     masks |= {f"{pool}/{cell}": (pl.col("pool") == pool) & (pl.col("cls") == cell)
               for pool, cell in queries.select("pool", "cls").unique().iter_rows()}
+    if arms == PATHWAY_ARMS:
+        queries, energy = energy_strata(queries, queries.select("qid", spectra="scans"),
+                                       data / "corpus/spectra_store/ce.npy", inputs)
+        masks |= {f"copy_qualified/{k}": qualified & v for k, v in energy.items()}
     parts = []
     for source in current_w1.SOURCES:
         pack = data / "e2s/omni" / source
@@ -163,6 +211,19 @@ def w1(data, arms, inputs):
 
 
 def h1(data, arms, inputs):
+    if arms in (PATHWAY_ARMS, ("bilateral", "bright")):
+        pack = FIRST / "eval/h1"
+        rows, queries, files = h1_panel(data, pack)
+        inputs.extend(files)
+        groups = h1_groups(queries) | {
+            "heavy_minor": (pl.col("query_mass") >= 550) & ~pl.col("adduct").is_in(H1_DOMINANT_ADDUCTS)}
+        if arms == PATHWAY_ARMS:
+            queries, energy = energy_strata(queries, pl.read_parquet(pack / "queries.parquet"),
+                                           data / H1 / "tree/data/test/spectra_store/ce.npy", inputs)
+            groups |= energy
+        for arm in ("v4", *arms):
+            rows = attach(rows, pack, arm, inputs)
+        return native_read(rows, queries, groups, arms, kin_channels=False)
     result = {}
     for arm in arms:
         name, ckpt = RUNS[arm]
@@ -182,6 +243,10 @@ def z_np(data, arms, inputs):
     comparisons = tuple((arm, "omni_np") for arm in arms)
     if "challengers" in arms:
         comparisons += (("challengers", "control"),)
+    if arms == PATHWAY_ARMS:
+        comparisons += (("early", "late"),)
+    if "bright" in arms:
+        comparisons += (("bright", "bilateral"),)
     result, files = clean_z_read(args, variants, comparisons)
     inputs.extend([ckpt, *(p for _, _, p in variants), *files])
     return {"reference_arm": "omni_np = V4", **result}
@@ -189,11 +254,12 @@ def z_np(data, arms, inputs):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--fit", choices=("readout", "intensity", "bilateral"), required=True)
+    ap.add_argument("--fit", choices=("readout", "intensity", "bilateral", "pathways", "bright"), required=True)
     ap.add_argument("--set", choices=("nph1", "w1z"), required=True)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
-    arms = ("control", "challengers") if args.fit == "readout" else (args.fit,)
+    arms = {"readout": ("control", "challengers"), "pathways": PATHWAY_ARMS,
+            "bright": ("bilateral", "bright")}.get(args.fit, (args.fit,))
     data = Path("data")
     inputs = []
     with usage.Scope() as scope:

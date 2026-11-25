@@ -199,6 +199,29 @@ conserving intensity coefficient. No new weights are fit. The `omni-a-bilateral`
 existing seven packed evaluation tables.
 [Engine A experiment](experiments/2026-11-25_omni-np_engine-a-conserved.md)
 
+`data/tmp/omni_engine_a_20261125/heavy-support/` (224 KiB) holds the native-edge-verified NP500/H1
+heavy pair support audit from `scripts/omni_np/heavy_support.py`. Its manifest binds the selected raw
+acquisitions, native geometry and derived pair, scan and grouped weights. The result is a fixed-pair
+coverage read with no new shared structure or spectrum store.
+[Heavy fragment support](experiments/2026-11-25_omni-np_heavy-fragment-support.md)
+
+`runs/omni/omni-np/pathways-{early,late}/` stores the two 26.9 MiB terminal EMAs
+from `scripts/omni_np/v5_intensity.py --head {early,late}`, preserving the original V4 tensors
+and adding the 2,192 fitted pathway weights. The signed optimizer and scan-dose receipts accompany
+each model. The 104 KiB working prefix `data/tmp/omni_pathways_20261125/` holds profiles, queue
+receipts and the held launcher. The score names `omni-pathways-early` and `omni-pathways-late`
+address the existing seven evaluation tables.
+[Conditional fragments](experiments/2026-11-25_omni-np_conditional-fragments.md)
+
+`runs/omni/omni-np/engine-a-bright/ema_15528.pt` (26.9 MiB) reuses frozen V4 with the
+conserved .5 linear-intensity coefficient and the fixed brightest-unmatched-ion veto.
+`scripts/omni_np/engine_a_arm.py --bright` signs the original tensor and score binding.
+The small `data/tmp/omni_bright_20261125/` working prefix holds the score launcher and
+queue receipts. The `omni-a-bright` score uses the same evaluation packs.
+[Bright ion absence](experiments/2026-11-25_omni-np_bright-absence.md)
+
+
+
 `data/tmp/omni_np_kin2_gap_20261125/` (428 KiB) holds digest-bound training-exposure and paired rank
 receipts for the historical Kin2 lineage and sealed V1–V3. `scripts/omni_np/kin2_audit.py` replays the
 historical optimizer streams against their saved digests and projects the registered copy graph.
@@ -1799,6 +1822,56 @@ native plans. The consumer is signed `casmi.isoformer.train_s3`
 with 9,576 fixed updates. Independent selection and calibration
 still use the signed outer packs.
 [Counted plan record](experiments/2026-11-25_iso-rag_v4-counted-donor-plan.md)
+
+`data/tmp/iso_rag_20261125/e2e-full-scan-c1-overlay/` contains
+the signed retrospective W1 exact-scan replay built by
+`scripts.iso_rag.c1_multiscan`. Its `exact-features.parquet`
+is 38.6 kB with 1,056 scored native candidate rows indexed by bag,
+corrected key and graph row. It provides three comparison values
+with explicit nulls for absent measurements. The report binds the
+copy closure, donor inputs and E2E v1 score receipt. It is diagnostic
+input for the native E2E library comparator.
+[Full-scan C1 record](experiments/2026-11-25_iso-rag_e2e-full-scan-c1.md)
+
+
+`data/tmp/iso_rag_20261125/e2e-library-topology/w1-r25/topology/`
+is a 51 MiB diagnostic companion to a reflink of the signed W1
+R25 library pack. Build it with `scripts.iso_rag.topology_sidecar`.
+Its candidate arrays index the 351,632 native parent candidate
+rows and the four physical peak-aligned slots. Two per-peak
+arrays qualify 113 carrier-corrected neutral shifts in the
+guarded W1 pilot. Exact scores cover 921 candidates and use
+all independently admitted scans for their fixed exact owners.
+`LibrarySidecar.open(..., topology=True)` checks the parent
+manifest, companion outputs and shape contracts before the E2E
+head can read it. The fit path rejects its diagnostic purpose.
+[Native topology record](experiments/2026-11-25_iso-rag_e2e-library-topology.md)
+
+
+`data/tmp/iso_rag_20261125/e2e-wide-topology/w1-r25/topology/`
+is the 2.6 MiB sparse R25 diagnostic companion for the same W1
+parent, built by `scripts.iso_rag.topology_wide`. Its signed
+`site_keys.npy` indexes the candidate ordinal and physical
+donor rank for 597 MCS rows. `ion_keys.npy` indexes bag,
+acquisition, native peak and physical donor rank for 18,538
+alignments. The existing full-scan comparator stays byte-identical.
+The native E2E reader gathers at most two certified slots per
+candidate in this pack and rejects it for fitting.
+[Sparse R25 record](experiments/2026-11-25_iso-rag_e2e-wide-topology.md)
+
+
+`data/tmp/iso_rag_20261125/e2e-topology-lanes/` holds four
+reflinked native R25 parents with sparse `topology/` companions
+built by `scripts.iso_rag.topology_wide --lane`. The new arrays
+total 20.4 MiB across `fit`, `held`, `np500-k128` and `h1-k128`.
+Fit binds the counted Stage 3 plan, inherited-validation veto and
+blocked bags, then samples 768 acquisitions among realized fit
+rows in the first 2,400 updates. Held and transfer companions
+cover all shared acquisitions and signed native variants. Each
+companion uses explicit missing full-scan exact masks and retains
+its existing base evidence. Native train and score paths consume
+the nested receipt with the opt-in `library_topology` flag.
+[Independent topology builds](experiments/2026-11-25_iso-rag_e2e-topology-lanes.md)
 
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
@@ -3447,3 +3520,39 @@ bags, 2,048 candidate rows and a signed count reuse/missing partition.
 `scripts/foundations/stage3_capacity.py` reads the existing V4 fit,
 rival and joint-geometry receipts without creating a new packed store.
 [Capacity read](experiments/2026-11-25_foundations_stage3-bag-capacity.md)
+
+### Blind clean-z neural formula portfolio
+
+`data/tmp/c3_neural_portfolio_20261125/portfolio/` (1.3 MiB) binds the
+same 738 physical query bags to the fitted and precursor-only formula
+menus and to exact catalogue, variant and structure-only MassSpecGym
+candidates. It carries K128 slot ranks and a shared writer request plan.
+`support/` (24 KiB) is its separate exact-key read. The
+`prompts/` lossless tape (127 MiB) uses V3 copy-closed measured donor
+slots and native peak evidence recomputed for 3,816 query/formula pairs.
+`geometry/` (1.1 GiB) holds one graph and acquisition store plus pending
+edge geometry for 72,065 graph-scan pairs over 42,915 native candidate
+rows. Identical candidate order for the same query shares a native
+scorer bag. The builders and readers are
+`scripts/editsearch/c3_neural_{portfolio,writer,score}.py`.
+[Nomination](experiments/2026-11-25_c3-iterate_neural-formula-catalogue.md)
+· [Writer](experiments/2026-11-25_c3-iterate_neural-formula-writer.md)
+· [Scorer](experiments/2026-11-25_c3-iterate_neural-formula-scorer.md).
+
+`inference/` under the same experiment root holds the fitted scores
+and posterior over 71,477 distinct query/formula hypotheses, regenerated
+by `scripts/editsearch/c3_formula_predict.py` from raw measurements.
+`inference-portfolio/` binds those outputs to the byte-identical
+K128 candidate and writer request replay. The two parity receipts sit
+beside the directories.
+[Prediction parity](experiments/2026-11-25_c3-iterate_formula-live-parity.md).
+
+`writer-verify/read/writer-funnel.parquet` under the same root is the late
+per-query attribution for the two matched writer policies. It records
+formula allocation, exact raw generation, nomination, finite score and
+stable Top-25 rank for truths outside the frozen direct alternatives.
+
+`data/tmp/c3_iterate_20261125/dispatch/guarded-context/` (25 MiB)
+projects the supplied-formula two-round inputs onto the V3-closed measured
+donor bank with slot four empty. The receipt binds the original physical
+queries, exact writer release and guard.

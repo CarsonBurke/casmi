@@ -59,6 +59,7 @@ from casmi.isoformer.intensity import (
     generative_bilateral_loss,
 )
 from casmi.isoformer.library import LibraryAnalogFusion, LibraryDonorReadout, LibraryEvidence, LibraryReadoutOut
+from casmi.isoformer.library_topology import LibraryTopologyReadout
 from casmi.kernels.frag_pool import fragment_pool
 from casmi.kernels.gather import gather, segment_pool
 from casmi.omni.query import PHASE_MASSES, phase_table, rotary_freqs, rotary_tables
@@ -113,6 +114,7 @@ class IsoFormerConfig:
     library_flash_analog: bool = False
     library_direct_logit: bool = False
     library_direct_gate_scale: float = 1.0  # multiplier on zero-init direct_gate (5.0 breaks <=15m AdamW gate stall)
+    library_topology: bool = False
     cand_struct_bias: bool = False  # pairwise adapted-structure similarity bias in CandComparativeBlock for close isomers
     # Stage 3 unified upgrades (all default False for 100% Stage 1/2 checkpoint parity & zero-init warm-start)
     use_absent_head: bool = False  # calibrated z_absent(q) null-candidate logit for C3 detection
@@ -1061,6 +1063,8 @@ class IsoFormer(nn.Module):
             raise ValueError("Flash analog evidence requires library donor readout")
         if cfg.library_direct_logit and not cfg.library_donor_readout:
             raise ValueError("direct library logit readout requires library donor readout")
+        if cfg.library_topology and not cfg.library_flash_analog:
+            raise ValueError("library topology requires Flash analog evidence")
 
         # 1. O(M) Graph Adapter on frozen omni-kin2 Graphormer states
         self.graph_adapter = (
@@ -1198,6 +1202,11 @@ class IsoFormer(nn.Module):
             if cfg.library_donor_readout else None
         )
 
+        self.library_topology = None
+        if cfg.library_topology:
+            with torch.random.fork_rng(devices=[]):
+                self.library_topology = LibraryTopologyReadout()
+
         self.carrier_product = None
         if cfg.use_carrier_product:
             with torch.random.fork_rng(devices=[]):
@@ -1223,6 +1232,7 @@ class IsoFormer(nn.Module):
             "library.",
             "carrier_product.",
             "library_donor.",
+            "library_topology.",
             "intensity_physics.",
             "mol_contrastive.",
             *(f"ax_layers.{i}.atom_cross." for i in range(cfg.ax_layers)),
@@ -1253,6 +1263,8 @@ class IsoFormer(nn.Module):
             out_layers.extend((self.carrier_product.cut, self.carrier_product.retention, self.carrier_product.out))
         if self.library_donor is not None:
             out_layers.extend(self.library_donor.output_layers)
+        if self.library_topology is not None:
+            out_layers.extend((self.library_topology.sites, self.library_topology.exact))
         if self.intensity_physics is not None:
             out_layers.extend(self.intensity_physics.output_layers)
         if self.mol_contrastive is not None:
@@ -1816,7 +1828,7 @@ class IsoFormer(nn.Module):
         )
         frag_prob = (
             compute_peak_atom_membership(bb, t_live, rp, bag.inst_peak, has_grid, ok, mol_tokens.shape[1])
-            if self.cfg.frag_atom_mask
+            if self.cfg.frag_atom_mask or (self.library_topology is not None and library_features is not None)
             else None
         )
         stream_b = self.peak_atom(
@@ -1996,6 +2008,10 @@ class IsoFormer(nn.Module):
             )
             if z_absent is not None and con_out is not None and con_out.absent_delta is not None:
                 z_absent = z_absent + con_out.absent_delta
+
+            if self.library_topology is not None and library_features is not None:
+                r_iso = r_iso + self.library_topology(frag_prob, library_features, bag.valid, bag.cand_valid)
+                score = ll_weighted + r_iso
 
         grounding = a_w.mean(dim=-1) if return_grounding else None
         return IsoFormerOut(

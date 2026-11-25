@@ -64,3 +64,21 @@ def test_projection_refuses_misspelled_shared_and_cast_tensors(v4_states):
     model[name] = model.pop(name + ".wrong").to(torch.float64)
     with pytest.raises(ValueError, match="dtype differs"):
         fit.projected_model(source | {"model": model}, parent, torch.device("cpu"))
+
+
+@pytest.mark.parametrize("position", ["early", "late"])
+def test_pathway_projection_exports_only_the_new_head(v4_states, tmp_path, position):
+    source, parent = v4_states
+    net = fit.projected_model(source, parent, torch.device("cpu"), pathways=position)
+    price = net.emission.price
+    assert (price.before_pooling == (position == "early")) and net.intensity is None
+    assert {k for k, v in net.named_parameters() if v.requires_grad} == {
+        f"emission.price.{k}" for k in price.state_dict()
+    }
+    ema = EMA(list(price.parameters()), fit.EMA_DECAY)
+    ema.n.fill_(fit.UPDATES)
+    binding = {"format": "omni-fragment-pathways-v1", "pathways": position}
+    got = torch.load(fit.export(tmp_path, source, net, ema, binding), weights_only=True)
+    assert got["omni"]["fragment_pathways"] == position
+    assert got["pathways_fit"] == binding
+    assert all(torch.equal(got["model"][name], weight) for name, weight in source["model"].items())
