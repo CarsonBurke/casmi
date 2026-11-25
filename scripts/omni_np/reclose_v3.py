@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, replace
 import json
+from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -19,19 +19,12 @@ from scripts.omni_np.assemble import recipe
 from scripts.omni_np.reclose import RAG
 
 
-def projected(data: Path, parent: Path, archive: Path, terminal: Path, out: Path) -> dict:
-    prior = recipe(parent)
-    binding = fit_binding(prior)
-    manifest_path = Path(prior.sealed_fit)
-    old = census.read(manifest_path)
-    earlier = census.checked(manifest_path.with_name("copy-closure.json"), old["new_acquisition_components"])
-    previous_veto = census.checked(earlier.with_name("blocked-copy-scans.npy"), census.read(earlier)["blocked"])
-    inputs = [parent, manifest_path, earlier, previous_veto, archive, terminal]
+def registered_copy_components(data: Path) -> tuple[np.ndarray, pl.DataFrame, pl.DataFrame, np.ndarray, np.ndarray, list[Path]]:
+    """Reconstruct full physical-library roots from the signed V3 witnesses."""
     root = data / RAG
     issued = root / "fit-input/input.json"
     meta = census.read(issued)
     first = census.checked(root / "c1-fit/census.json", meta["inputs"]["fit_copy_receipt"])
-    members_path = Path(prior.groups) / "members.parquet"
     lib_path = census.checked(data / census.LIBRARY / "meta.parquet", meta["stores"]["reference_store"]["files"]["meta.parquet"])
     mirror_path = census.checked(data / census.ANALOG, meta["inputs"]["analog_guard"])
     library = pl.read_parquet(lib_path, columns=["spec_id", "mol_id", "adduct", "lib", "high_res"])
@@ -43,7 +36,7 @@ def projected(data: Path, parent: Path, archive: Path, terminal: Path, out: Path
     active = queries.select("qid", "spectra").explode("spectra", empty_as_null=False).rename({"spectra": "spectrum"})
     if full.height != 21_870 or active.height != 6_759 or registry != meta["inputs"]["registered_processed"]:
         raise ValueError("the W1 query scope or processed copy registry changed")
-    inputs.extend((issued, first, lib_path, mirror_path, guard, w1_path, members_path))
+    inputs = [issued, first, lib_path, mirror_path, guard, w1_path]
 
     w1_stage, cross, selection = (root / p for p in ("eval-w1-input/stage.json", "c1-w1-cross-adduct/census.json",
                                                     "selection/manifest.json"))
@@ -90,14 +83,28 @@ def projected(data: Path, parent: Path, archive: Path, terminal: Path, out: Path
         raise ValueError("copy witness rows address a different physical store")
     components = copy_components(exact, relation)
 
+    reserve = np.load(table(selection, "reserved-copy-rows.npy"), allow_pickle=False)
+    reserve_source = np.load(table(guard, "selection-scans.npy"), allow_pickle=False)
+    return components, full, active, reserve, reserve_source, inputs
+
+
+def projected(data: Path, parent: Path, archive: Path, terminal: Path, out: Path) -> dict:
+    prior = recipe(parent)
+    binding = fit_binding(prior)
+    manifest_path = Path(prior.sealed_fit)
+    old = census.read(manifest_path)
+    earlier = census.checked(manifest_path.with_name("copy-closure.json"), old["new_acquisition_components"])
+    previous_veto = census.checked(earlier.with_name("blocked-copy-scans.npy"), census.read(earlier)["blocked"])
+    inputs = [parent, manifest_path, earlier, previous_veto, archive, terminal]
+    components, full, active, reserve, reserve_source, copy_inputs = registered_copy_components(data)
+    members_path = Path(prior.groups) / "members.parquet"
+    inputs.extend((*copy_inputs, members_path))
     members = pl.read_parquet(members_path)
     live = members["spectra"].explode(empty_as_null=False).to_numpy()
 
     def overlap(rows: np.ndarray) -> np.ndarray:
         return np.sort(live[np.isin(components[live], np.unique(components[rows]))])
 
-    reserve = np.load(table(selection, "reserved-copy-rows.npy"), allow_pickle=False)
-    reserve_source = np.load(table(guard, "selection-scans.npy"), allow_pickle=False)
     w1, scored, reserved = overlap(full["spectrum"].to_numpy()), overlap(active["spectrum"].to_numpy()), overlap(reserve)
     if tuple(map(len, (w1, scored, reserved))) != (33, 8, 235) or not np.array_equal(overlap(reserve_source), reserved):
         raise ValueError("copy projections disagree with the independently reviewed counts")

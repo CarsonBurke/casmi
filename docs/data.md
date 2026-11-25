@@ -2992,3 +2992,18 @@ official truths only after its label-free stage has signed the comparison.
 `data/tmp/c3_iterate_20261125/geometry-profile.json` records the capacity-only replay of
 8,096 historical C3 writer drawings through the new native verifier CPU geometry path.
 The payload was temporary. No held labels or scores entered the capacity read.
+
+### C3 parent depth and mixed writer context
+
+`data/tmp/c3_neighbor_widen_20261125/` (3.7 MiB) seals the signed W1 K16 and K32 physical
+parent prefixes, bounded bridge and edit nominations, and paired W1 reach over 470 masked
+queries. The builders are `scripts/editsearch/c3_neighbor_widen_inputs.py` and
+`scripts/editsearch/c3_neighbor_widen.py`. The latter consumes the signed slates and the fixed
+K8 control for its labelled read. [Depth record](experiments/2026-11-25_c3-iterate_neighbor-widen.md)
+
+`data/tmp/c3_mixed_parent_20261125/fit-closed/` (26 MiB) contains measured and catalogue-order
+slot arrays for 16,628 guarded writer fit bags and 2,376 selection bags, plus physical acquisitions,
+carrier contributors and catalogue-row lineage. `scripts/editsearch/c3_mixed_pack.py` builds the
+slot tape and `casmi.aligned.parent_context.ParentFit` reads it for native writer batches.
+`held-pmi-closed/` (9.1 MiB) and `held-catalogue-order-closed/` (8.9 MiB) bind historical PMI diagnostics and guarded catalogue-order controls for the same 738 clean-z query bags. `scripts/editsearch/c3_mixed_held.py` builds and opens these
+parents alongside the existing lossless query evidence. [Pack record](experiments/2026-11-25_c3-iterate_mixed-parent-pack.md)

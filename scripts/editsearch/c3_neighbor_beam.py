@@ -66,6 +66,12 @@ def _sources(seeds: pl.DataFrame) -> pl.DataFrame:
 
 def _products(task: tuple) -> tuple[list[dict], dict]:
     data, query, seeds, arms, wires, guide_wires, seen = task
+    return _search(data, query, seeds, arms, wires, guide_wires, dict.fromkeys(arms, seen),
+                   remaining=2 if "first" in arms else 1)
+
+
+def _search(data, query, seeds, arms, wires, guide_wires, seen_by_arm, *, remaining: int) -> tuple[list[dict], dict]:
+    """Share edit menus across arms with the same observed query, horizon and guide."""
     if not query["spectra"] or not query["formula"]:
         return [], usage.process()
     try:
@@ -75,19 +81,15 @@ def _products(task: tuple) -> tuple[list[dict], dict]:
     if not 1 <= sum(target) - target[H] <= MAX_ATOMS:
         return [], usage.process()
     q = {key: query[key] for key in KEY}
-    origins = [(_graph(wire), Parent(seed["smiles"], seed["mkey"], 1. / seed["rank"], wire))
-               for seed, wire in zip(seeds, wires, strict=True) if wire is not None]
-    selected = set(seen)
-    selected.update(seed["smiles"] for seed in seeds)
     guide = [_graph(wire) for wire in guide_wires if wire is not None][:BEAM_WIDTH]
     references = np.asarray([fingerprint(graph.element, graph.hs, graph.bonds) for graph in guide],
                             dtype=np.uint64).reshape((-1, FP_WORDS))
-    remaining = 2 if "first" in arms else 1
     menus = []
+    no_sites = np.empty(0)
     for wire in wires:
         closed, opened = [], []
         if wire is not None:
-            for item in neighbours(_graph(wire), target, remaining, references, np.empty(0), CHILD_CAP):
+            for item in neighbours(_graph(wire), target, remaining, references, no_sites, CHILD_CAP):
                 delta = subtract(target, graph_counts(item.graph))
                 if delta == ZERO:
                     closed.append(item)
@@ -96,10 +98,12 @@ def _products(task: tuple) -> tuple[list[dict], dict]:
         menus.append((closed, opened))
     drawings = {}
     replies = []
+    observations = None
     for arm, indices in arms.items():
-        maximum = FIRST_CAP if arm == "first" else SECOND_CAP
+        maximum = FIRST_CAP if remaining == 2 else SECOND_CAP
         rows = []
-        already = selected.copy()
+        already = set(seen_by_arm[arm])
+        already.update(seeds[i]["smiles"] for i in indices)
         for menu, cap in enumerate((maximum, OPEN_CAP)):
             terminal = menu == 0
             streams = [menus[i][menu] for i in indices]
@@ -122,9 +126,12 @@ def _products(task: tuple) -> tuple[list[dict], dict]:
                     n += 1
                 if n == limit:
                     break
-        if arm == "first" and len(origins) > 1:
-            cross = bridge_proposals([parent for _, parent in origins], query["formula"],
-                                     _observations(data, query["spectra"]), limit=BRIDGE_CAP + 2,
+        origins = [Parent(seeds[i]["smiles"], seeds[i]["mkey"], 1. / seeds[i]["rank"], wires[i])
+                   for i in indices if wires[i] is not None] if remaining == 2 else []
+        if len(origins) > 1:
+            if observations is None:
+                observations = _observations(data, query["spectra"])
+            cross = bridge_proposals(origins, query["formula"], observations, limit=BRIDGE_CAP + 2,
                                      three_parent=False, seen=already)
             rows.extend(dict(**q, smiles=item.smiles, formula=query["formula"], terminal=True, lane=arm,
                              move=item.kind, proxy=item.score, order=rank)
@@ -171,14 +178,15 @@ def _issue(rows: list[dict], seen: pl.DataFrame, workers: int) -> pl.DataFrame:
     ids = [*KEY, "lane", "terminal"]
     nominees = (nominees.sort(*ids, "issue", "smiles")
                 .with_columns(ordinal=pl.col("smiles").cum_count().over(ids)))
-    blocked = seen.select(*KEY, "mkey").unique()
+    seen_key = [*KEY, "mkey", *(["lane"] if "lane" in seen.columns else [])]
+    blocked = seen.select(*seen_key).unique()
     retained = []
     pending = nominees.filter(pl.col("ordinal") <= pl.col("limit"))
     for window in range(0, 25, 8):
         if not len(pending):
             break
         valid = (_batch(pending, workers).filter(pl.col("mkey").str.contains(r"^[A-Z]{14}$"))
-                 .join(blocked, on=[*KEY, "mkey"], how="anti"))
+                 .join(blocked, on=seen_key, how="anti"))
         retained.append(valid)
         found = (pl.concat(retained).sort(*ids, "issue", "smiles", descending=[False, False, False, True, False, False])
                  .unique([*KEY, "lane", "mkey"], keep="first", maintain_order=True)
