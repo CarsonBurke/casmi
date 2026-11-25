@@ -37,6 +37,7 @@ class IsoLossOut(NamedTuple):
     top1: torch.Tensor
     raw_top1: torch.Tensor
     hard_ce: torch.Tensor | None = None
+    r_only_ce: torch.Tensor | None = None
 
 
 def offdiag_gauge(r: torch.Tensor, u: Units) -> dict[str, torch.Tensor]:
@@ -85,6 +86,7 @@ def isoformer_loss(
     gauge_weight: float = 0.05,
     hard_cols: torch.Tensor | None = None,
     hard_aux_weight: float = 0.0,
+    r_only_weight: float = 0.0,
     single_query: bool = False,
 ) -> IsoLossOut:
     """Compute per-term normalised IsoFormer loss over unit grids `(U, K, C)`.
@@ -100,13 +102,15 @@ def isoformer_loss(
             Because `hard_cols` is identical across all `k` members of unit `u`, donor-centring cancels any candidate
             bias `f(c)` algebraically exactly while focusing gradient on close-isomer tie-breaking.
         hard_aux_weight: weight on the hard-sublist donor-centred CE (0.0 disables).
+        r_only_weight: weight on standalone donor-centred `r_iso`-only matching loss (`ll=0, w=1`), eliminating
+            in-sample `ll_weighted` gradient starvation while preserving exact candidate-prior cancellation (0.0 disables).
         single_query: use issued-score list CE on signed one-query units without donors.
     """
     sc = Scores(ll_weighted.float(), w_eff.float(), r_iso.float())
     if single_query:
         if sc.ll.shape[1] != 1:
             raise ValueError("single-query list loss expects one acquisition bag per unit")
-        return _single_query_loss(sc.raw, u, hard_cols, hard_aux_weight)
+        return _single_query_loss(sc.raw, sc.r, u, hard_cols, hard_aux_weight, r_only_weight)
     m = objective.matching(sc, u)
     og = offdiag_gauge(r_iso.float(), u)
     denom = m["units"].clamp(min=1).float()
@@ -116,6 +120,7 @@ def isoformer_loss(
     gauge_spread = og["gauge_spread"] / denom
     raw_ce = m["raw_ce"] / denom
     hard_ce = None
+    r_only_ce = None
     total = ce + qce_weight * qce + gauge_weight * gauge
     if hard_cols is not None and hard_aux_weight > 0.0:
         # Ensure every real member's truth column is always included in the unit-shared hard column set
@@ -127,6 +132,13 @@ def isoformer_loss(
         mh = objective.matching(sc, u_hard)
         hard_ce = mh["ce"] / denom
         total = total + hard_aux_weight * hard_ce
+    if r_only_weight > 0.0:
+        # Use ll=0, w=1 so `_per_weight` is identically 0 (no 0/0) and donor-centring cancels any b(c) on r_iso.
+        sc_r = Scores(torch.zeros_like(sc.ll), torch.ones_like(sc.w), sc.r)
+        mr = objective.matching(sc_r, u)
+        r_only_ce = mr["ce"] / denom
+        r_only_qce = mr["qce"] / denom
+        total = total + r_only_weight * (r_only_ce + qce_weight * r_only_qce)
     return IsoLossOut(
         total=total,
         ce=ce,
@@ -138,23 +150,35 @@ def isoformer_loss(
         top1=m["top1"],
         raw_top1=m["raw_top1"],
         hard_ce=hard_ce,
+        r_only_ce=r_only_ce,
     )
 
 
-def _single_query_loss(scores: torch.Tensor, u: Units, hard_cols: torch.Tensor | None, hard_weight: float) -> IsoLossOut:
+def _single_query_loss(
+    scores: torch.Tensor,
+    r_iso: torch.Tensor,
+    u: Units,
+    hard_cols: torch.Tensor | None,
+    hard_weight: float,
+    r_only_weight: float = 0.0,
+) -> IsoLossOut:
     main = objective.list_ce(scores, u)
     n = main["units"].clamp(min=1)
     ce = main["ce"] / n
     hard_ce = None
+    r_only_ce = None
     total = ce
     if hard_cols is not None and hard_weight > 0:
         columns = torch.arange(scores.shape[-1], device=scores.device)
         keep = hard_cols[:, None, :] | (columns == u.truth[..., None])
         hard = u._replace(live=u.live & keep)
         hard_ce = objective.list_ce(scores, hard)["ce"] / n
-        total = ce + hard_weight * hard_ce
+        total = total + hard_weight * hard_ce
+    if r_only_weight > 0.0:
+        r_only_ce = objective.list_ce(r_iso, u)["ce"] / n
+        total = total + r_only_weight * r_only_ce
     zero = ce.new_zeros(())
-    return IsoLossOut(total, ce, zero, zero, zero, ce.detach(), main["units"], main["top1"], main["top1"], hard_ce)
+    return IsoLossOut(total, ce, zero, zero, zero, ce.detach(), main["units"], main["top1"], main["top1"], hard_ce, r_only_ce)
 
 
 class Stage3LossOut(NamedTuple):
@@ -169,6 +193,7 @@ class Stage3LossOut(NamedTuple):
     n_bags: torch.Tensor
     n_present: torch.Tensor
     n_absent: torch.Tensor
+    r_only_rank_ce: torch.Tensor | None = None
 
 
 def stage3_bag_loss(
@@ -180,6 +205,8 @@ def stage3_bag_loss(
     active: torch.Tensor,
     *,
     absent_bce_weight: float = 0.5,
+    r_iso: torch.Tensor | None = None,
+    r_only_weight: float = 0.0,
 ) -> Stage3LossOut:
     """Unified Stage 3 `(K+1)`-way cross-entropy + explicit binary `P(ABSENT)` calibration loss.
 
@@ -191,6 +218,8 @@ def stage3_bag_loss(
         bag_has_truth: `(B_q,)` bool whether the true structure is in the candidate bag.
         active: `(B_q,)` bool active non-padding bags.
         absent_bce_weight: auxiliary BCE weight on `logit_absent = z_absent - logsumexp(score)` for sharp C3 calibration.
+        r_iso: optional `(B_q, K)` float32 residual logits for standalone present-bag ranking supervision.
+        r_only_weight: weight on standalone `r_iso`-only present-bag K-way CE (0.0 disables).
     """
     sf = score.float()
     zf = z_absent.float()
@@ -219,14 +248,21 @@ def stage3_bag_loss(
     # Conditional K-way ranking CE & Top-1 on truth-present bags (diagnostic + extra ranking sharpness)
     n_pres = has_t.float().sum()
     n_abs = is_abs.float().sum()
+    r_only_rank_ce = None
     if has_t.any():
         rank_ce_per = torch.nn.functional.cross_entropy(s_mask, truth_idx.clamp(0, K - 1), reduction="none")
         rank_ce = (rank_ce_per * has_t.float()).sum() / n_pres.clamp(min=1.0)
         pred_top1 = s_mask.argmax(dim=-1)
         top1_pres = ((pred_top1 == truth_idx) & has_t).float().sum() / n_pres.clamp(min=1.0)
+        if r_iso is not None and r_only_weight > 0.0:
+            r_mask = r_iso.float().masked_fill(~cand_valid, -1e9)
+            r_ce_per = torch.nn.functional.cross_entropy(r_mask, truth_idx.clamp(0, K - 1), reduction="none")
+            r_only_rank_ce = (r_ce_per * has_t.float()).sum() / n_pres.clamp(min=1.0)
     else:
         rank_ce = sf.new_zeros(())
         top1_pres = sf.new_zeros(())
+        if r_iso is not None and r_only_weight > 0.0:
+            r_only_rank_ce = sf.new_zeros(())
 
     with torch.no_grad():
         p_abs = torch.sigmoid(logit_abs)
@@ -236,6 +272,8 @@ def stage3_bag_loss(
         p_abs_neg = (p_abs * has_t.float()).sum() / n_pres.clamp(min=1.0)
 
     total = bag_ce + absent_bce_weight * absent_bce
+    if r_only_rank_ce is not None and r_only_weight > 0.0:
+        total = total + r_only_weight * r_only_rank_ce
     return Stage3LossOut(
         total=total,
         bag_ce=bag_ce,
@@ -248,4 +286,5 @@ def stage3_bag_loss(
         n_bags=n_bags,
         n_present=n_pres,
         n_absent=n_abs,
+        r_only_rank_ce=r_only_rank_ce,
     )

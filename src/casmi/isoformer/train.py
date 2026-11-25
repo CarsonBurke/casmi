@@ -100,6 +100,7 @@ class TrainConfig:
     ctx_k: int = 32
     hard_k: int = 8
     hard_aux_weight: float = 0.0
+    r_only_weight: float = 0.0
     p_max: int = 256
     s_max: int = 12
     scan_sat: float = 8.0
@@ -343,6 +344,7 @@ class UnitBatchDataset(Dataset):
         peak_dropout: float = 0.0,
         compute_ann: bool = False,
         adduct_carrier: np.ndarray | None = None,
+        shuffle_cands: bool = True,
     ):
         self.shapes = shapes
         self.layouts = [sh.layout()[0] for sh in shapes]
@@ -617,11 +619,11 @@ def _training_loss(out, bag, unit, shape, cfg: TrainConfig, gauge_weight: float)
     return isoformer_loss(
         out.ll_weighted.view(U, K, C), out.w_eff.view(U, K, C), out.r_iso.view(U, K, C), unit,
         qce_weight=cfg.qce_weight, gauge_weight=gauge_weight, hard_cols=hc, hard_aux_weight=cfg.hard_aux_weight,
-        single_query=bool(cfg.strict_pack),
+        r_only_weight=cfg.r_only_weight, single_query=bool(cfg.strict_pack),
     )
 
 
-_MEAN_STATS = ("ce", "qce", "hard_ce", "raw_ce", "gauge", "gauge_spread")
+_MEAN_STATS = ("ce", "qce", "hard_ce", "r_only_ce", "raw_ce", "gauge", "gauge_spread")
 _LOSS_STATS = (*_MEAN_STATS, "top1", "raw_top1", "units")
 
 
@@ -1002,6 +1004,7 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--ctx-k", type=int, default=32)
         sp.add_argument("--hard-k", type=int, default=8)
         sp.add_argument("--hard-aux-weight", type=float, default=0.0)
+        sp.add_argument("--r-only-weight", type=float, default=0.0)
         sp.add_argument("--p-max", type=int, default=256)
         sp.add_argument("--s-max", type=int, default=12)
         sp.add_argument("--epochs", type=int, default=2)
@@ -1060,6 +1063,7 @@ def main(argv: list[str] | None = None) -> None:
         ctx_k=args.ctx_k,
         hard_k=args.hard_k,
         hard_aux_weight=args.hard_aux_weight,
+        r_only_weight=args.r_only_weight,
         p_max=args.p_max,
         s_max=args.s_max,
         epochs=args.epochs,

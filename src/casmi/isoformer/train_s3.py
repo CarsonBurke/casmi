@@ -122,6 +122,7 @@ class Stage3TrainConfig:
     absent_bce_weight: float = 0.5
     qce_weight: float = 1.0
     hard_aux_weight: float = 0.5
+    r_only_weight: float = 0.0
     gauge_weight: float = 0.03
     ema_epochs: float = 0.25
     val_every_steps: int = 0
@@ -307,7 +308,7 @@ def evaluate_s3_val(
         assert out.z_absent is not None
         lo = stage3_bag_loss(
             out.score, out.z_absent, bag.cand_valid, meta.truth_idx, meta.bag_has_truth, meta.active,
-            absent_bce_weight=cfg.absent_bce_weight,
+            absent_bce_weight=cfg.absent_bce_weight, r_iso=out.r_iso, r_only_weight=cfg.r_only_weight,
         )
         nb = float(lo.n_bags.item())
         np_ = float(lo.n_present.item())
@@ -397,6 +398,7 @@ def _make_s2_train_cfg(cfg: Stage3TrainConfig, mcfg: IsoFormerConfig, bb_path: P
         ctx_k=cfg.ctx_k,
         hard_k=cfg.hard_k,
         hard_aux_weight=cfg.hard_aux_weight,
+        r_only_weight=cfg.r_only_weight,
         p_max=cfg.p_max,
         s_max=cfg.s_max,
         epochs=max(cfg.epochs, 3),
@@ -663,6 +665,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             lo2 = isoformer_loss(
                 out2.ll_weighted.view(U2, K2, C2), out2.w_eff.view(U2, K2, C2), out2.r_iso.view(U2, K2, C2), u2,
                 qce_weight=cfg.qce_weight, gauge_weight=cfg.gauge_weight, hard_cols=hc2, hard_aux_weight=cfg.hard_aux_weight,
+                r_only_weight=cfg.r_only_weight,
             )
             (0.5 * cfg.s2_loss_weight * lo2.total).backward()
 
@@ -684,7 +687,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             assert out3.z_absent is not None
             lo3 = stage3_bag_loss(
                 out3.score, out3.z_absent, bag3.cand_valid, meta3.truth_idx, meta3.bag_has_truth, meta3.active,
-                absent_bce_weight=cfg.absent_bce_weight,
+                absent_bce_weight=cfg.absent_bce_weight, r_iso=out3.r_iso, r_only_weight=cfg.r_only_weight,
             )
             l3_tot = 0.5 * cfg.s3_loss_weight * lo3.total
             if cfg.init_stage2 and cfg.trunk_l2_sp_weight > 0.0:
@@ -823,6 +826,7 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--trunk-lr-scale", type=float, default=0.15)
         sp.add_argument("--trunk-l2-sp-weight", type=float, default=1e-2)
         sp.add_argument("--absent-bce-weight", type=float, default=0.5)
+        sp.add_argument("--r-only-weight", type=float, default=0.0)
         sp.add_argument("--ev-dropout", type=float, default=0.25)
         sp.add_argument("--no-cand-ev", action="store_true")
         sp.add_argument("--library-sidecar", default="")
@@ -856,6 +860,7 @@ def main(argv: list[str] | None = None) -> None:
         trunk_lr_scale=args.trunk_lr_scale,
         trunk_l2_sp_weight=args.trunk_l2_sp_weight,
         absent_bce_weight=args.absent_bce_weight,
+        r_only_weight=args.r_only_weight,
         ev_dropout=args.ev_dropout,
         use_cand_ev=not args.no_cand_ev,
         library_sidecar=args.library_sidecar,
