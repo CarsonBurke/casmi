@@ -274,6 +274,7 @@ class OConfig(KConfig):
     noise_ffn: int = 2
     units: str = "rank"  # stream B: "rank" (rung 1's) | "group"
     unit_members: str = "all"
+    unit_pair_budget: int = 0  # independent per-unit draw cap, 0 uses rank_pairs
     unit_spectra: int = 0  # a unit member's spectra at most (0: `spectra_per_mol`, the NLL items')
     unit_spectra_counts: tuple[float, ...] = ()  # else drawn from these weights over 1, 2, ... (`data.UnitConfig`)
     unit_dataset: bool = False  # every unit one dataset class, e180 or not (`data.UnitConfig.single_dataset`)
@@ -446,6 +447,8 @@ class OConfig(KConfig):
             raise ValueError(f"emission in {EMISSIONS}, matching in {MATCHINGS}, units in {odata.UNITS}")
         if self.prior not in ("head", "none", "scalar"):
             raise ValueError("prior is head, none or scalar")
+        if self.unit_pair_budget < 0:
+            raise ValueError("unit_pair_budget must be nonnegative")
         if self.unit_members not in odata.UNIT_MEMBERS:
             raise ValueError(f"unit_members in {odata.UNIT_MEMBERS}")
         if self.matching == "donor" and self.units != "group":
