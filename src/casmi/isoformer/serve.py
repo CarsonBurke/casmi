@@ -387,7 +387,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         if library_proof["sha256"] != library_sha:
             raise ValueError("library evidence does not match the trusted sidecar manifest SHA-256")
         library = LibrarySidecar.open(library_sidecar, library_inputs, table / "spectra", table / "packed",
-                                      donor_readout=cfg.library_donor_readout)
+                                      donor_readout=cfg.library_donor_readout, flash_analog=cfg.library_flash_analog)
         query_to_bag = library_query_map(library_inputs, rows, queries, cells, library_query_key, library_bag_ids)
     meta = candidate_metadata(rows, evidence, getattr(cfg, "n_ev_channels", 0)) if stage3 else None
     names = SCORE_NAMES + (ABSENT_NAMES[:1] if absent else ())
