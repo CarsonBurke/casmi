@@ -1,0 +1,122 @@
+---
+date: 2026-11-25
+line: iso-unfreeze
+arm: donor-centred-joint
+status: planned
+result: unknown
+topics: omni, architecture, training-recipe, shortcut-leakage, eval-protocol
+code: src/casmi/isoformer/train_s3.py
+---
+
+## 2026-11-25 · Donor-centred backbone intervention
+
+The fixed [singleton A/B](2026-11-24_iso-unfreeze_joint-kinetic-axial.md) found
+weighted kinetic gains (+.01479 right and +.00439 wrong on NP500) alongside
+a residual loss (−.01071 right), a +.00152 combined point change, and .693
+right–wrong residual correlation. Challenge the kinetic gain in the unified
+co-trainer. Each update uses one same-formula donor-centred Stage 2 batch
+with CE, QCE and off-diagonal gauge and one native Stage 3 candidate bag batch.
+Both arms use residual-only auxiliary weight .5 inside both routes, the same
+signed copied-acquisition veto, random axial initialization, and the clean
+Omni-NP V2 final EMA. The treatment opens the last two molecule GNN blocks
+and the kinetic and emission heads at .15× learning rate with .001 L2-SP
+and native activation checkpointing. Fit and score equal optimizer budgets
+and issue the averaged axial and kinetic parameters together.
+
+The accepted causal comparison requires the same physical Stage 2 and Stage 3
+batch sequences in both arms, including resume. Start from
+`runs/omni/omni-np/v2-clean/ema_9627.pt` with SHA-256 `f07f0c89…`, backed
+by the [copy-closed V2 receipt](2026-11-24_omni-np_v2-clean-restart.md).
+Use the copied-acquisition-closed S2 members and counted edge basis from
+`data/tmp/omni_np_v2_20261124/clean-coverage/`, the signed independent
+rival lists, and the strict Stage 3 bag roster with
+`fit-input/blocked-fit-bags.parquet`. The baseline V2-weight profile using
+old S2 donor membership can inform capacity but cannot certify this fit.
+Avoid the legacy Stage 2 warm-start. Keep evidence features and any sidecar
+identical, or disable both for the first direct co-training comparison.
+Bind plan geometry, exact inputs and ABI before fitting or resuming.
+
+**Prediction.** Expect NP500 total gain +.005 to +.025, stronger on ≥.8
+near-isomers, with the isolated right-minus-wrong kinetic gain positive.
+Expect the new residual objective and donor-centred pressure to reduce
+permutation dependence relative to the singleton recipe. Clear the prior
+promotion gate of +.02 combined MRR@25, wrong-spectrum total ≤.11 and
+residual Spearman <.15, with H1 and W1 held checks and conditional clean-z.
+Use the fixed signed candidate roster and paired family intervals. The
+wrong-spectrum and acquisition-copy exclusions are binding regardless of rank.
+
+**CPU tests before staging.** Exercise native optimizer grouping, exact
+zero-step and resumed EMA overlay, deterministic candidate order under
+permuted input rows, edge-overflow and fixed-update endpoint contracts.
+Forecast 8–30 CPU-s (floor 5), ≤1.2 GiB peak anon (floor .55), two CPU
+slots, 2 GiB cap, and zero GPU. CPU geometry and the matched BF16 run
+require separate forecasts and exact plan witnesses before admission.
+
+### CPU plan and exact coverage before CUDA
+
+Fix one comparison budget of 3,423 optimizer updates. Plan one native S2 epoch
+and one S3 epoch at two independent units per batch in each route. The audit
+reads the copied-acquisition-closed donor members, independent S2 lists,
+inherited selection ledger, exact graph/spectrum mapping, and S3 signed
+exclusions. Count coverage of only the S2 prefix that can enter the fixed
+optimizer run. Determine all Stage 3 exact edge counts and the peak bucket
+shapes. Expect most pairs to reuse the V2 counted basis, with uncertainty
+because the donor sampler, scan geometry and deletion logic differ upstream.
+No fallback-size count may reach the signed GPU read. If exact counts are
+missing, reuse verified older caches first, then count only the outstanding
+unique physical pairs. Forecast .012–.040 CPU-h (minimum .008) and 2.2–3.3 GiB
+peak anon (minimum .9) for loading native binds, packing the two streams and
+joining the edge index. Declare 4.2 GiB, two CPU slots and zero GPU.
+
+The first targeted CPU job 25632 passed 34 fixtures. The new EMA fixture used
+an effective EMA horizon of one step, giving an identical raw and EMA value.
+Use a multi-step horizon and repeat the fixture under the same test budget.
+
+CPU 25642 passed all 35 targeted tests, including both fixed-step arms and
+deterministic Stage 3 packing. It used 12 lease-s at .70 GiB peak anon.
+Geometry job 25641 stopped before packing because it looked for the signed
+zero-exposure field inside the training digest map. Read the top-level
+manifest field and repeat the same plan and resource prescription.
+
+Job 25645 built the donor cycle in 12 lease-s at 1.01 GiB anon, then stopped
+because the fixed budget exceeds one pass of that cycle. The native co-trainer
+recycles the donor loader within a single Stage 3 epoch. Audit the entire distinct
+donor cycle and reuse the saved exact-path stream. Keep the 3,423-update budget.
+The retry uses 3 GiB cap and the same 2 slots. No GPU work has started.
+
+CPU 25647 sealed one distinct 3,124-batch donor cycle with 6,233 units. It
+uses 2,049,606 unique physical keys, including 643,050 absent from the
+V2 model's narrower count plan. Native Stage 3 has 13,309 PRESENT and 5,745
+ABSENT training bags in 9,532 batches, all with exact edge geometry. Neither
+scheduled stream contains an embargoed acquisition. Both existing count
+archives report widest 16. CPU used 17 lease-s at 2.02 GiB peak anon.
+
+Search matching V1, V2 coverage and canonical kmine2 kinetic count
+archives for the incomplete S2 keys. Each archive must bind the same
+packed row layout and count semantics. Stage only unmatched physical
+keys as CPU-prepacked count batches. Forecast .010–.036 CPU-h (minimum
+.006 for the shared mmap lookup, exact key merge, and batch encoding),
+1.8–3 GiB peak anon (minimum 1.1), 3.8 GiB cap and two slots. No GPU
+until the unmatched batch count and arithmetic cost are measured.
+
+### Exact donor count
+
+CPU 25652 reused 1,406,556 V2 clean keys, 277,683 V1 keys, 42,448 V2 coverage
+keys and 114,023 canonical kmine2 keys. The remaining 208,896 pairs require
+113 CPU-prepacked GPU batches and 112,212,613 fragment/peak arithmetic pairs.
+It used 26 lease-s at 1.58 GiB anon. Its 1.38 GB buffer is row-major mmap staging.
+Count only those new keys. Forecast 1.1–4 useful GPU-s (minimum 1.1 by the
+77.5M-pair V2 native reference), 13–58 CPU-s (minimum 9), 1.5 GiB host anon
+(minimum .65) and 1.5 GiB peak device (minimum 1.05). Use 3 GiB host, 2.5 GiB
+device, two slots, priority 2, and 2m20 limit. Publish an exact pair index plus
+a freshly bound CPU plan, with 8–30 CPU-s (floor 5), 2.1 GiB peak anon (floor
+.9), 3 GiB host and two slots. Verify that the native donor cycle is invariant
+to refitting bucket capacities with exact counts.
+
+The updated focused CPU test prescription remains unchanged after making
+completed fixed-step publication recoverable from the signed terminal EMA.
+
+CPU 25653 passed all 35 focused tests in 8.95 s, including joint raw and
+EMA weights and recovery of the terminal marker. Peak anonymous memory
+was .67 GiB. The existing native gradient fixture used 305 MB against
+its 300 MB advisory budget.
