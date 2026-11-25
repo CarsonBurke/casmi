@@ -53,10 +53,13 @@ def slate(proposals: pl.DataFrame, packed: pl.DataFrame, workers: int, *, limit:
         identity[ids] = [f"key:{value}" if value else None for value in keys]
         rows = rows.with_columns(identity=pl.Series(identity.tolist(), dtype=pl.String))
     rows = rows.filter(pl.col("identity").is_not_null())
-    rows = rows.with_columns(ambiguous_draw=pl.struct("qid", "identity").is_duplicated())
+    aliases = (rows.filter(pl.struct("qid", "identity").is_duplicated())
+               .group_by("qid", "identity").agg(draws=pl.col("ik14").sort()))
     readable = packed.filter("ok").select(KEYS).cast(proposals.select(KEYS).schema)
-    return nominate(rows.join(readable, on=KEYS, how="semi"), READERS, limit=limit, identity="identity").select(
-        *KEYS, "nomination_rank", "ambiguous_draw")
+    nominees = nominate(rows.join(readable, on=KEYS, how="semi"), READERS, limit=limit, identity="identity")
+    return (nominees.join(aliases, on=["qid", "identity"], how="left", validate="1:1", maintain_order="left")
+            .with_columns(pl.col("draws").fill_null(pl.concat_list("ik14")))
+            .select(*KEYS, "nomination_rank", "draws", ambiguous_draw=pl.col("draws").list.len() > 1))
 
 
 def materialize_nominees(source: Path, output: Path, nominees: pl.DataFrame, workers: int) -> None:

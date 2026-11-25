@@ -970,3 +970,4 @@ def test_kaggle_union_canonicalizes_only_drawings_within_a_shared_skeleton(monke
     result = slate(rows, pack, workers=1)
     assert result["ik14"].to_list() == list("acd")
     assert result["ambiguous_draw"].to_list() == [True, False, False]
+    assert result["draws"].to_list() == [["a", "b"], ["c"], ["d"]]
