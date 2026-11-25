@@ -50,6 +50,7 @@ from casmi.aligned.annotate import ERR_UNIT, annotate_top, annotate_top_iso
 from casmi.aligned.holdout import bound_store
 from casmi.aligned.pack import PEAKS_LOSSLESS, ROLE_TRAIN, WriterPack
 from casmi.aligned.parent_context import MEASURED, SLOTS, ParentFit
+from casmi.aligned.retriever_fit import PURPOSE as PMI_FIT_PURPOSE
 from casmi.aligned.writer import ABSENT, N_ELEMENTS, WriterConfig, context_len
 from casmi.batchbuf import layout, views
 from casmi.chem import ELEMENT_MASSES
@@ -1045,17 +1046,19 @@ class Batches(torch.utils.data.IterableDataset):
         """The pack's arrays, once a process (a worker's first batch)."""
         pack, c = WriterPack(self.path, self.holdout), self.config
         self.pack, self.pad = pack, pack.vocab.pad
+        self.measured_prior = bool(pack.guard and pack.guard.get("purpose") == PMI_FIT_PURPOSE)
         self.parent_arrays = self.parents.open(pack, self.analog_store) if self.parents is not None else None
         if self.parent_arrays is None:
             self.mols, self.off = pack.train_spectra()
             self.rows = pack.train_rows
-            counts = spectra_counts(pack)[: c.spectra + 1]
+            counts = (np.bincount(np.minimum(np.diff(self.off), c.spectra), minlength=c.spectra + 1)
+                      if self.measured_prior else spectra_counts(pack)[: c.spectra + 1])
         else:
             self.mols, self.off, self.rows = self.parent_arrays.mols, self.parent_arrays.scan_off, self.parent_arrays.scans
             counts = np.bincount(np.minimum(np.diff(self.off), c.spectra), minlength=c.spectra + 1)
         e180 = pack.molecules["e180"].to_numpy()[self.mols]
         self.groups = [np.flatnonzero(e180), np.flatnonzero(~e180)]
-        if self.parent_arrays is not None and (not len(self.groups[0]) or not len(self.groups[1])):
+        if (self.parent_arrays is not None or self.measured_prior) and any(not len(g) for g in self.groups):
             only = np.arange(len(self.mols))
             self.groups = [only, only]
         self.counts = counts / counts.sum()
@@ -1063,7 +1066,7 @@ class Batches(torch.utils.data.IterableDataset):
         self.m_formula = np.asarray(pack.m_formula)
         self.canonical = pack.molecules["canonical"].to_numpy()
         self.prior_off = np.asarray(pack.prior_off)
-        if self.parent_arrays is None:
+        if self.parent_arrays is None and not self.measured_prior:
             prior_bucket = np.where(pack.prior_held, len(self.buckets), bucket_of(np.diff(self.prior_off), self.buckets))
             self.prior_rows = [np.flatnonzero(prior_bucket == b) for b in range(len(self.buckets))]
             is_np = np.asarray(pack.prior_np)
@@ -1084,7 +1087,7 @@ class Batches(torch.utils.data.IterableDataset):
         assert not self.np_share or all(len(rows) for rows in self.prior_np), "a bucket without a natural product"
         self.query_p = query_buckets(self.m_sp, self.sp_off, self.canonical, self.mols, self.groups, self.buckets)
         share = self.query_p / np.array([b.queries for b in self.buckets])
-        if self.parent_arrays is not None and not (share > 0).any():
+        if (self.parent_arrays is not None or self.measured_prior) and not (share > 0).any():
             raise ValueError("the guarded parent fit has no queries within the writer length buckets")
         self.bucket_p = share / share.sum()
         if self.synth is not None:
@@ -1160,7 +1163,7 @@ class Batches(torch.utils.data.IterableDataset):
             ctx_rng = rng["ctx"]
             an = self.analog
             la = v["c_tok"].shape[2]
-            q_act = bucket.queries // 2 if bucket.synth > 0 else bucket.queries
+            q_act = bucket.queries // 2
             self._prefetch.prefetch_train_nb(self.mols[js[:q_act]])
             q_an_plan: list[tuple[int, float, np.ndarray, np.ndarray]] = []
             for i in range(q_act):
@@ -1241,7 +1244,13 @@ class Batches(torch.utils.data.IterableDataset):
                     fill_analog_slots(v, ctx_i, ev_i, q_mass, sel_m, sel_s,
                                       self.m_sp, self.sp_off, self.sp_tok, self.m_formula, an)
             at += bucket.synth
-        if bucket.alone:
+        if bucket.alone and self.measured_prior:
+            owners, spellings = self._queries(rng["alone"], b, bucket.alone)
+            for i, (j, spelling) in enumerate(zip(owners, spellings, strict=True), at):
+                tok = self.sp_tok[self.sp_off[spelling]:self.sp_off[spelling + 1]]
+                v["tokens"][i, :len(tok)] = tok
+                v["formula"][i] = self.m_formula[self.mols[j]]
+        elif bucket.alone:
             for i, r in enumerate(draw_rows(rng["alone"], self.prior_rows[b], self.prior_np[b], bucket.alone, self.np_share), at):
                 tok = pack.prior_tok[self.prior_off[r]:self.prior_off[r + 1]]
                 v["tokens"][i, :len(tok)] = tok

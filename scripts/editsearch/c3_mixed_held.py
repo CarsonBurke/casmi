@@ -27,6 +27,7 @@ from scripts.editsearch.c3_mixed_pack import (
     catalogue_slots,
     copy_guard,
 )
+from scripts.editsearch.c3_parent_pmi_inputs import read_ranks
 from scripts.editsearch.c3_preference_pack import c3_key_scan_inputs, read_admission
 from scripts.editsearch.c3_shift_inputs import read_shift_inputs
 
@@ -70,7 +71,10 @@ def pmi_slots(data, c3, selected, blocked):
         }
 
 
-def stage(data: Path, c3: Path, iso: Path, context: Path, out: Path, policy: str) -> None:
+def stage(data: Path, c3: Path, iso: Path, context: Path, out: Path, policy: str,
+          rank_archive: Path | None = None) -> None:
+    if (policy == "clean-pmi") != (rank_archive is not None):
+        raise ValueError("clean PMI context needs the admitted rank archive")
     c3, data = c3.resolve(), data.resolve()
     base_stamp = context / "context.json"
     base = read_json(base_stamp)
@@ -121,8 +125,12 @@ def stage(data: Path, c3: Path, iso: Path, context: Path, out: Path, policy: str
         if policy == "pmi":
             db, db_binding = pmi_slots(data, c3, pools.seeds.filter(panel="clean_z"), veto)
         else:
+            ranks, pmi = (read_ranks(rank_archive, c3 / "manifest.json", "clean_z", q)
+                          if rank_archive is not None else (None, None))
             db, _, db_binding = catalogue_slots(data, guard["joint_guard"], q.with_columns(metric_key=pl.lit("")),
-                                                  veto, vocab, token_cap, 1)
+                                                  veto, vocab, token_cap, 1, ranks=ranks)
+            if pmi is not None:
+                db_binding["pmi"] = pmi
         rows = pl.concat([spec.with_columns(archive=pl.lit("spectral")), db.with_columns(archive=pl.lit(policy))],
                          how="diagonal_relaxed").drop("parent", "pack_mol", strict=False)
 
@@ -169,7 +177,9 @@ def open_context(root: Path, context: Path, arm: str, *, allow_historical: bool 
     if meta["config"]["format"] != FORMAT or arm not in ANALOG_ARMS:
         raise ValueError("unknown mixed held context or arm")
     policy = meta["config"]["db_source"]
-    if policy not in ("pmi", "catalogue-order") or policy == "pmi" and arm != "measured" and not allow_historical:
+    if policy not in ("pmi", "catalogue-order", "clean-pmi"):
+        raise ValueError("unknown held DB parent policy")
+    if policy == "pmi" and arm != "measured" and not allow_historical:
         raise ValueError("archived PMI uses an exposed retriever and requires explicit diagnostic admission")
     base = read_json(require_digest(context / "context.json", meta["inputs"]["base"]))
     evidence = require_digest(context / "context.npz", meta["inputs"]["evidence"])
@@ -200,9 +210,10 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     for name in ("data", "c3", "iso", "context", "out"):
         ap.add_argument(f"--{name}", type=Path, required=True)
-    ap.add_argument("--db-source", choices=("pmi", "catalogue-order"), required=True)
+    ap.add_argument("--db-source", choices=("pmi", "catalogue-order", "clean-pmi"), required=True)
+    ap.add_argument("--rank-archive", type=Path)
     a = ap.parse_args()
-    stage(a.data, a.c3, a.iso, a.context, a.out, a.db_source)
+    stage(a.data, a.c3, a.iso, a.context, a.out, a.db_source, a.rank_archive)
 
 
 if __name__ == "__main__":
