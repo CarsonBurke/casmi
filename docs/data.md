@@ -3366,6 +3366,13 @@ fixed K25 issues and held-only reach. Build and read with
 `scripts/editsearch/c3_formula_site_portfolio.py`.
 [Two-hop portfolio](experiments/2026-11-25_c3-iterate_formula-site-portfolio.md)
 
+`data/tmp/c3_site_distance_20261125/final/` (64 KiB) holds exact local
+edit support for the issued K16 donor roster and the actual truth-formula
+portfolio founder attempts. Build with
+`scripts/editsearch/c3_site_distance.py` from the sealed candidate and
+archive receipts. The late diagnostic exports no truth drawings.
+[Founder distance](experiments/2026-11-25_c3-iterate_site-distance.md)
+
 `data/tmp/foundations_20261125/stage3-bag-capacity/` holds the Stage 3
 capacity and K16 prototype receipts. The final `native-geometry/`
 ledger (13 MiB) gives one selected pivot and native/full-catalogue
