@@ -53,7 +53,9 @@ and 2,173 actual acquisitions in 43.5 MB for truth-only fidelity, with each scan
 `gems-c0-mass-v1/` (181 MB) is the precursor-sorted mass index of all 20,122,333 local GeMS C.0 spectra. The
 float32 values are original measured m/z, aligned to physical HDF5 `scan-row.npy` and unchanged int8 `charge.npy`.
 `scripts/simdata/gems_mass.py` reads only those two source columns. The index supports matched-mass candidate
-retrieval when the simulator passes its gate. [Index record](experiments/2026-11-24_simdata_gems-precursor-index.md)
+retrieval when the simulator passes its gate. `gems-mass-window-census.json` holds the 10 ppm pool-to-GeMS counts
+by adduct and source charge without materialising the candidate pairs. The scratch script named in the record
+is its builder. [Index record](experiments/2026-11-24_simdata_gems-precursor-index.md)
 
 ## Training candidates for the independent judge
 

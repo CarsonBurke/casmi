@@ -3,7 +3,7 @@ date: 2026-11-24
 line: simdata
 arm: matched-forward-read
 status: running
-result: "Matched H1 and np500 staging runs launched; forward read pending fresh cuts-only weights."
+result: "Held H1, np500 and clean-z replays staged; np500 kinetics LL is .562717 MRR@25 versus M1 .552807. Fresh model reads queued."
 topics: forward-model, eval-protocol, np-chemistry, dev-panels, speed
 ---
 
@@ -60,3 +60,13 @@ Stage the 688 registered clean-z truth drawings and all of their frozen acquisit
 Jobs `24839`–`24843` are the five np500 matched reads and `24844` is clean-z, all snapshot `0130ca47fa61`. Before aggregation, require all declared shards, identical checkpoint digests, and identical physical and metric candidate identities for the archived replay join. The four touched test files should pass with CUDA hidden (33 passes, four GPU tests deselected); estimate less than 20 CPU-s, with 10 CPU-s minimum for imports and tests, 0.8 GiB anon peak, 0.5 GiB minimum. Use one CPU and 2 GiB cap.
 
 `24845` passed all 33 CPU tests with four GPU-marked tests deselected, 0.83 GB peak anon. The pre-existing `test_forward_normalised_and_trainable` exceeded the 2 CPU-s budget at 2.64 CPU-s.
+
+The alternate archived keys for the 36 disputed clean-z rows also have zero hits in the compact fit, internal selection, and synthetic NP pool. The held fidelity read binds the measured owners. The alternate-key disagreement is confined to how a complete K1 ranking read would assign credit.
+
+The current read jobs are reissued with the same hypotheses, inputs, checkpoints, and resource predictions after the known autocull terminal-status correction in the fit launcher. Their original parents and downstream reads were queued and had made no attempts.
+
+Replacement reads in snapshot `1288a3620af9` are `24852` for H1, `24853`–`24857` for np500, and `24858` for clean-z. The unchanged archived np500 and cuts-only native replay is `24814`.
+
+**Archived Omni comparison prediction.** The same np500 release has both M1 and kinetics channel caches. Expect kinetics raw likelihood to be at least as strong as M1 on the exact staged DB roster. Reuse the existing staged metric identities and archive score rows. The CPU-only comparison needs two vector lookups per scored row and two max-per-key grouped reads, with an expected cost under 10 CPU-s (minimum ~0.5 CPU-s), about 0.35 GiB anon peak (minimum ~0.1 GiB), zero GPU. This does not change the preregistered kinetics baseline.
+
+Both cached Omni likelihoods cover all 303,162 exact DB rows. Kinetics raw likelihood reaches .562717 MRR@25 and M1 raw likelihood .552807 on the same 500 bags. The kinetics baseline sets an absolute np500 requirement of at least .612717, or higher if fresh replay of the incumbent forward-v2 score establishes a higher requirement. [Kinetics receipt](../../data/tmp/verifier_20261122/np500/table/scores/kin2.json) · [M1 receipt](../../data/tmp/verifier_20261122/np500/table/scores/m1.json)

@@ -24,3 +24,11 @@ Test run `24816` left CUDA visible inside its CPU lease. Several existing GPU-ma
 Jobs `24820` (acquisition-only) and `24821` (rearrangement), both `8f16c54139f6`, wait on the fresh cuts-only fit. The held scoring replay checks the palette receipt against the training geometry before scoring any residual checkpoint.
 
 `24802` peaked at 12.4 GiB VRAM. Updated `24820` to 16 GiB and `24821` to 17.5 GiB while queued, using the measured training peak plus margin for the augmentation and residual buffers. `24834` is the three-arm H1 score and held-spectrum fidelity job.
+
+The cuts-only checkpoint retains the archived recipe's library embedding. The acquisition arm changes library input as well as the acquisition sampler and augmentation. The rearrangement-versus-acquisition comparison holds library input fixed and estimates the added residual emission effect under that recipe.
+
+### 2026-11-24 · terminal checkpoint handoff correction
+
+Caught a launcher defect before either treatment fit started. The native trainer emits exit 3 when autocull selects a terminal checkpoint (as in the cuts-only run). The treatment wrapper would have treated that as a failure and skipped all downstream reads. Match the guarded refit wrapper's handling of that exact exit and require a completed or culled run receipt with `best.pt`, so a paused or failed fit cannot open the gate. Cancel the untouched queued fits and rebind their dependents. The scientific predictions, fit inputs, numerical implementation, and resource limits above apply to the replacement commands.
+
+Replacement fits `24850` (acquisition) and `24851` (rearrangement) share snapshot `1288a3620af9`. The untouched attempts `24820` and `24821` were cancelled before start.
