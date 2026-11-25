@@ -740,8 +740,6 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None
             raise ValueError("the Omni backbone and IsoFormer head need distinct files")
         binding = isoformer_binding(isoformer_checkpoint, head_backbone,
                                     incumbent=checkpoint if isoformer_backbone is not None else None)
-        if isoformer_mode == "rerank" and binding.get("requires_library"):
-            raise ValueError("library-enabled IsoFormer requires signed live evidence before reranking")
         header["isoformer"] = binding
     with tempfile.TemporaryDirectory() as scratch:
         release = Path(scratch) / "omni"
@@ -751,6 +749,20 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None
         check_import = "import casmi.omni.serve"
         if isoformer_checkpoint is not None:
             adapters = ("src/casmi/isoformer/kaggle_serve.py", "src/casmi/omni/serve.py", "src/casmi/setrank_nomination.py")
+            if header["isoformer"].get("requires_library"):
+                from casmi.isoformer.library_live import LIVE_LIBRARY_FORMAT
+
+                adapters += ("src/casmi/isoformer/library_live.py", "src/casmi/isoformer/library_copy.py",
+                             "src/casmi/isoformer/library_pack.py", "src/casmi/data/mirrors.py")
+                header["isoformer"]["live_library"] = LIVE_LIBRARY_FORMAT
+                check_import += (
+                    "\nfrom inspect import signature"
+                    "\nfrom casmi.isoformer.serve import score_packed, library_query_map"
+                    "\nfrom casmi.isoformer.library_live import build_live_library"
+                    "\nfrom casmi.isoformer.library_pack import pack_live_library"
+                    "\nif not {'library_sidecar', 'library_inputs', 'library_sha'} <= set(signature(score_packed).parameters):"
+                    "\n    raise ValueError('archived runtime cannot read signed live evidence')"
+                )
             for rel in adapters:
                 shutil.copyfile(ROOT / rel, release / rel)
             header["isoformer"].update(mode=isoformer_mode,

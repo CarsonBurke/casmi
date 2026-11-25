@@ -1,0 +1,54 @@
+"""The live spectral ledger cannot preserve a hidden acquisition as a donor."""
+
+import json
+
+import polars as pl
+import pytest
+from test_iso_rag_pack import _persist_spectrum_store, _Spectra
+
+from casmi.isoformer.library_live import build_live_library, hybrid_binding, live_donors
+from casmi.spectra import SpectrumStore
+
+
+def test_hybrid_slots_block_copies_of_inactive_bags_and_keep_independent_ions(tmp_path):
+    q, ref = tmp_path / "q", tmp_path / "ref"
+    _persist_spectrum_store(_Spectra([([50, 63, 90, 199], 200), ([80, 120], 200)], [8, 9]), q)
+    _persist_spectrum_store(_Spectra([([80, 120], 300), ([50, 90], 200), ([40, 80], 190)], [3, 5, 7]), ref)
+    # Hidden and reference releases carry different physical acquisition collection names.
+    for store, collection in ((q, "enveda-np-examples"), (ref, "massbank")):
+        meta_path = store / "meta.parquet"
+        pl.read_parquet(meta_path).with_columns(lib=pl.lit(collection)).write_parquet(meta_path)
+    qstore, library = SpectrumStore(q), SpectrumStore(ref)
+    active = pl.DataFrame({"qid": [15], "spectra": [[0]]})
+    searched = pl.DataFrame({"qid": [15, 16], "spectra": [[0], [1]]})
+    hits = pl.DataFrame({"qid": [15, 15, 15], "mol_id": [3, 5, 7], "lib_row": [0, 1, 2],
+                         "sim": [.95, .8, .7], "is_true": [True, False, False]})
+    owners = pl.DataFrame({"mol_id": [3, 5, 7], "formula": ["CH4"] * 3,
+                           "metric_key": ["A" * 14, "B" * 14, "C" * 14]})
+    donors, read = live_donors(active, searched, hits, qstore, library, owners)
+    assert donors.select("bag_id", "lib_row", "rank", "exact_eligible").rows() == [
+        (15, 1, 0, True), (15, 2, 1, False),
+    ]
+    assert (read["queried_scans"], read["prospective_rows"], read["vetoed_rows"]) == (2, 3, 1)
+    assert "is_true" not in donors.columns
+    with pytest.raises(ValueError, match="absent from the hybrid search roster"):
+        live_donors(active.with_columns(spectra=pl.lit([1])), searched, hits, qstore, library, owners)
+    with pytest.raises(ValueError, match="invalid physical donor"):
+        live_donors(active, searched, hits.with_columns(mol_id=pl.col("mol_id") + 1), qstore, library, owners)
+
+
+
+def test_live_pack_refuses_an_edited_hybrid_ledger(tmp_path):
+    query, reference = tmp_path / "q", tmp_path / "corpus"
+    physical = reference / "spectra_store"
+    reference.mkdir()
+    _persist_spectrum_store(_Spectra([([50, 90], 200)], [0]), query)
+    _persist_spectrum_store(_Spectra([([40, 90], 190)], [1]), physical)
+    hits, queries, signature = (tmp_path / name for name in ("hits.parquet", "q.parquet", "receipt.json"))
+    pl.DataFrame({"qid": [0], "mol_id": [1], "lib_row": [0], "sim": [.9]}).write_parquet(hits)
+    pl.DataFrame({"qid": [0], "spectra": [[0]]}).write_parquet(queries)
+    signature.write_text(json.dumps(hybrid_binding(query, physical, hits, queries)))
+    pl.read_parquet(hits).with_columns(sim=pl.lit(.8)).write_parquet(hits)
+    with pytest.raises(ValueError, match="hybrid search receipt"):
+        build_live_library(tmp_path, tmp_path / "slate.parquet", pl.DataFrame(), query, reference, hits,
+                           queries, tmp_path / "sidecar", 1, hybrid_manifest=signature)
