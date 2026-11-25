@@ -21,7 +21,7 @@ COUNT = Path("tmp/omni_np_20261124/eval/h1/count.json")
 KEYS = ("qid", "ik14")
 
 
-def prepare(data: Path, out: Path) -> dict:
+def prepare(data: Path, out: Path, donor_width: int = 4, compare: Path | None = None) -> dict:
     source, archive = data / STAGED, data / ARCHIVE
     frozen = json.loads((source / "input.json").read_text())["tables"]
     for name in ("candidates", "drawings"):
@@ -62,7 +62,7 @@ def prepare(data: Path, out: Path) -> dict:
         started = time.monotonic()
         options, report = build_live_library(
             table, slate, proposals, query_path, reference_root, hits, qpath, out / "live", grant(),
-            hybrid_manifest=hybrid,
+            hybrid_manifest=hybrid, donor_width=donor_width,
         )
         elapsed = time.monotonic() - started
         sidecar = options["library_sidecar"]
@@ -71,7 +71,24 @@ def prepare(data: Path, out: Path) -> dict:
         peak_keys = np.load(sidecar / "peak_keys.npy", mmap_mode="r")
         shift = (aligned[..., 3] > 0) | (aligned[..., 5] > 0)
         evidence = {"aligned_slots": int(valid.sum()), "shifted_slots": int(shift.sum()),
-                    "shifted_bags": len(np.unique(peak_keys[shift.any(axis=1), 0]))}
+                    "shifted_bags": len(np.unique(peak_keys[shift.any(axis=1), 0])),
+                    "sidecar_bytes": sum(path.stat().st_size for path in sidecar.glob("*.npy"))}
+        if donor_width > 4:
+            present = np.load(sidecar / "donor_present.npy", mmap_mode="r")[:, 4:]
+            evidence.update(measured_tail_slots=int(present.sum()), measured_tail_bags=int(present.any(1).sum()),
+                            measured_tail_histogram=np.bincount(present.sum(1), minlength=donor_width - 3).tolist())
+        if compare is not None:
+            base = compare / "live/sidecar"
+            fields = ("bag_ids", "candidate_keys", "scan_keys", "scan_sizes", "peak_keys",
+                      "peak", "peak_valid", "direct", "donor", "pair", "same_key")
+            for name in fields:
+                baseline = np.load(base / f"{name}.npy", mmap_mode="r")
+                current = np.load(sidecar / f"{name}.npy", mmap_mode="r")
+                if name in ("donor", "pair", "same_key"):
+                    current = current[:, :4]
+                if not np.array_equal(current, baseline):
+                    raise ValueError(f"widening changed the four-donor {name} prefix")
+            evidence["four_donor_prefix_equal"] = True
     result = report | evidence | {"queries": 154, "candidates": rows.height, "seconds": elapsed,
                                   "usage": scope.report(), "library_sha": options["library_sha"]}
     receipt.write(out / "profile.json", result)
@@ -108,6 +125,8 @@ def main() -> None:
     stages = ap.add_subparsers(dest="stage", required=True)
     prepare_args = stages.add_parser("prepare")
     prepare_args.add_argument("--data", type=Path, required=True)
+    prepare_args.add_argument("--donor-width", type=int, choices=range(4, 26), default=4)
+    prepare_args.add_argument("--compare-four", type=Path)
     score_args = stages.add_parser("score")
     score_args.add_argument("--ckpt", type=Path, required=True)
     score_args.add_argument("--backbone", type=Path, required=True)
@@ -116,7 +135,7 @@ def main() -> None:
         args.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     if args.stage == "prepare":
-        result = prepare(args.data.resolve(), args.out.resolve())
+        result = prepare(args.data.resolve(), args.out.resolve(), args.donor_width, args.compare_four)
     else:
         result = score(args.out.resolve(), args.ckpt.resolve(), args.backbone.resolve(), args.backbone_sha)
     print(json.dumps(result), flush=True)

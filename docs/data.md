@@ -1621,6 +1621,21 @@ existing work path. `casmi.isoformer.library_live` reads that
 receipt and packs the guarded evidence just for retained
 Stage 3 nominees. The runner deletes the temporary donor
 sidecar after scoring.
+
+`data/tmp/iso_rag_20261125/wide-donors/` (399 MiB) seals the
+R25/W4 producer check. `live/` contains the H1 adapter output
+for 154 queries and 19,703 candidates. `h1-k128-sidecar/`,
+`np500-k128-sidecar/`, and `clean-z-sidecars/` cover 308,
+975 and 685 offline bags, with input ledgers in sibling
+directories. The H1 R4 control uses the same physical inputs
+and current empty-bag policy. Build with
+`scripts/iso_rag/live_profile.py prepare --donor-width 25`,
+the eval stagers and `scripts.iso_rag.pack`. Stage 3 requires
+the candidate-conditioned donor readout for the signed v2
+bundle. `donor_present.npy` binds scalar-only donor availability.
+Peak geometry and exact evidence use the first four slots.
+[Wide donor record](experiments/2026-11-25_iso-rag_wide-donor-sidecar.md)
+
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)

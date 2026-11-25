@@ -483,7 +483,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
     if sidecar_path is not None:
         bags_dir = Path(cfg.s3_dir)
         stores = json.loads((bags_dir / "manifest.json").read_text())["stores"]
-        sidecar = LibrarySidecar.open(sidecar_path, bags_dir, Path(stores["spectra"]), Path(stores["packed"]))
+        sidecar = LibrarySidecar.open(sidecar_path, bags_dir, Path(stores["spectra"]), Path(stores["packed"]),
+                                      donor_readout=mcfg.library_donor_readout)
         library_receipt = receipt.file_digest(sidecar_path / "manifest.json")
     print(
         f"Stage 3 loaded (comparative={mcfg.comparative}, strict_fresh={not bool(cfg.init_stage2)}, bb={bb_path.name}): "

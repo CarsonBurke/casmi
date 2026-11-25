@@ -50,6 +50,19 @@ def test_replayed_copy_components_remove_unqualified_rows_and_repack_twin_slots(
         assert subset["rank"].to_list() == [0, 1, 2, 3]
 
 
+def test_wide_fit_tail_never_replaces_legacy_copy_replayed_slots():
+    donors = pl.DataFrame({"bag_id": np.repeat([2, 3], 11), "rank": np.tile(np.arange(11), 2),
+                           "lib_row": np.r_[np.arange(11), np.arange(12, 23)],
+                           "key": list("ABCDEFGHIJK") * 2, "exact_eligible": [True] * 22,
+                           "in_prefix": [True] * 9 + [False] * 2 + [True] * 9 + [False] * 2})
+    banned = np.array([1, 3, 5, 6, 9, 13, 15, 17, 18, 19])
+    got = compact(donors, np.arange(23), banned, pl.Series([], dtype=pl.Int64), donor_width=25)
+    assert got.filter(bag_id=2).select("rank", "lib_row", "exact_eligible").rows() == [
+        (0, 0, True), (1, 2, True), (2, 4, True), (3, 7, True), (4, 8, False), (5, 10, False),
+    ]
+    assert got.filter(bag_id=3)["lib_row"].to_list() == [12, 14, 16]
+
+
 def test_cohort_diagnostics_include_joined_sealed_backbone_scan_counts():
     witnesses = pl.DataFrame({"panel": ["w1", "w1", "np500"], "fit_row": [2, 3, 6]})
     components = np.array([0, 1, 2, 2, 2, 2, 6, 6])

@@ -9,6 +9,7 @@ import pytest
 from casmi import receipt
 from casmi.chem import ELEMENT_INDEX
 from casmi.e2s.kpack import PackedSpectra
+from casmi.isoformer import library_pack
 from casmi.isoformer.library_data import SPECTRA_INPUTS, LibrarySidecar
 from casmi.spectra import AdductVocab
 from scripts.iso_rag import pack
@@ -77,12 +78,57 @@ def test_sidecar_uses_native_query_indices_and_independent_exact_donor(slate, tm
     out = tmp_path / "sidecar"
     manifest = write_sidecar(out, side, {"synthetic": True})
     assert manifest["inputs"] == {"synthetic": True}
+    assert manifest["format"] == "iso-rag-sidecar-v1" and "peak_width" not in manifest
+    assert "donor_present.npy" not in manifest["outputs"]
     for field in fields(LibrarySidecar):
+        array = getattr(side, field.name)
+        if array is None:
+            continue
         file = out / f"{field.name}.npy"
         assert receipt.file_digest(file) == manifest["outputs"][file.name]
-        np.testing.assert_array_equal(np.load(file, mmap_mode="r"), getattr(side, field.name))
+        np.testing.assert_array_equal(np.load(file, mmap_mode="r"), array)
     with pytest.raises(FileExistsError):
         write_sidecar(out, side, {"synthetic": True})
+
+
+def test_wide_sidecar_preserves_aligned_prefix_and_measures_tail(slate, tmp_path, monkeypatch):
+    bags, candidates, drawings, donors, refs, packed, query, _ = slate
+    library = _Spectra([([50, 90], 200), ([40, 80], 190), ([50, 80], 200), ([50, 90], 200),
+                        ([40, 80], 190), ([23, 26], 200)], [51, 32, 32, 51, 32, 51])
+    extra = pl.DataFrame({
+        "bag_id": [7] * 4, "lib_row": [2, 3, 4, 5], "key": ["B" * 14, "A" * 14] * 2,
+        "formula": ["C2H6", "CH4"] * 2, "rank": [3, 4, 5, 6], "exact_eligible": [False] * 4,
+    }, schema=donors.schema)
+    donors = pl.concat([donors, extra])
+    args = bags, candidates, drawings, donors, refs, packed, query, library
+    legacy = build_sidecar(*args)
+    aligned = library_pack.align_prepared_reference
+    alignment_calls = []
+
+    def count_alignment(query, donor):
+        alignment_calls.append(donor.ion.mz)
+        return aligned(query, donor)
+
+    monkeypatch.setattr(library_pack, "align_prepared_reference", count_alignment)
+    wide = build_sidecar(*args, width=25, peak_width=4)
+    assert len(alignment_calls) == 8
+    for field in ("candidate_keys", "scan_keys", "scan_sizes", "peak_keys", "peak", "peak_valid", "direct"):
+        np.testing.assert_array_equal(getattr(wide, field), getattr(legacy, field))
+    for field in ("donor", "pair", "same_key"):
+        np.testing.assert_array_equal(getattr(wide, field)[:, :4], getattr(legacy, field))
+    np.testing.assert_array_equal(wide.donor[1, 4], legacy.donor[1, 0])
+    np.testing.assert_array_equal(wide.pair[1:3, 4], legacy.pair[1:3, 0])
+    assert wide.donor[1, 4, 3] == np.float32(0.1)
+    assert wide.donor_present.dtype == np.bool_ and wide.donor_present.shape == (3, 25)
+    assert wide.donor_present[1, :5].all() and wide.donor_present.sum() == 5
+    assert not wide.donor[1, 5:].any() and not wide.same_key[:, 4:].any()
+
+    manifest = write_sidecar(tmp_path / "wide", wide, {})
+    assert manifest["format"] == "iso-rag-sidecar-v2" and manifest["width"] == 25 and manifest["peak_width"] == 4
+    assert manifest["outputs"]["donor_present.npy"] == receipt.file_digest(tmp_path / "wide" / "donor_present.npy")
+    denied = donors.with_columns(exact_eligible=pl.col("exact_eligible") | (pl.col("lib_row") == 4))
+    with pytest.raises(ValueError, match="tail slots cannot authorize exact-key"):
+        build_sidecar(bags, candidates, drawings, denied, refs, packed, query, library, width=25)
 
 
 def test_empty_reference_slate_and_invalid_donor_binding(slate):
@@ -192,6 +238,20 @@ def test_signed_cli_publishes_reader_compatible_native_binding(signed_slate, tmp
         main()
     with pytest.raises(ValueError, match="does not bind native input"):
         LibrarySidecar.open(out, tmp_path, paths["packed"], paths["graph"])
+
+
+def test_cli_uses_signed_donor_and_peak_widths(signed_slate, tmp_path, monkeypatch):
+    spec, manifest, paths = signed_slate
+    manifest.update(donor_width=16, peak_width=3)
+    receipt.write(spec, manifest)
+    out = tmp_path / "sidecar"
+    monkeypatch.setattr(sys, "argv", ["pack.py", "--input", str(spec), "--out", str(out)])
+    main()
+    sidecar = LibrarySidecar.open(out, tmp_path, paths["packed"], paths["graph"])
+    assert sidecar.donor.shape[:2] == (3, 16) and sidecar.peak.shape[1] == 3
+    assert sidecar.donor_present.sum() == 2
+    output = json.loads((out / "manifest.json").read_text())
+    assert output["inputs"]["origin"] == receipt.file_digest(spec)
 
 
 def test_shards_share_read_only_store_and_keep_blocked_fit_binding(signed_slate, tmp_path, monkeypatch):

@@ -16,6 +16,17 @@ from casmi.spectra import LIB_ALIASES, SpectrumStore
 
 LIVE_LIBRARY_FORMAT = "casmi.isoformer.live-frozen-corpus.v1"
 DONOR_WIDTH = 4
+MAX_DONOR_WIDTH = 25
+
+
+def live_donor_width(binding: dict) -> int:
+    width = binding.get("live_donor_width", DONOR_WIDTH)
+    if type(width) is not int or not DONOR_WIDTH <= width <= MAX_DONOR_WIDTH:
+        raise ValueError("live library donor width must be an integer from 4 to 25")
+    if width > DONOR_WIDTH and not binding.get("requires_library"):
+        raise ValueError("wide live donors require a library-enabled release")
+    return width
+
 PRECURSOR_DA = 0.02
 
 
@@ -59,6 +70,8 @@ def live_donors(
     query_store: SpectrumStore,
     library: SpectrumStore,
     structures: pl.DataFrame,
+    *,
+    donor_width: int = DONOR_WIDTH,
 ) -> tuple[pl.DataFrame, dict]:
     """Copy-quarantine the prospective donor rows before making any Iso-RAG slots.
 
@@ -67,6 +80,7 @@ def live_donors(
     """
     from casmi.omni.serve import readable_queries
 
+    live_donor_width({"live_donor_width": donor_width, "requires_library": True})
     active, searched = (_live_queries(frame, query_store) for frame in (active, searched))
     readable = readable_queries(searched, query_store, pl.Int64).select("qid", "spectra")
     selected = active.join(readable.rename({"spectra": "searched"}), on="qid", how="left", validate="1:1")
@@ -97,13 +111,20 @@ def live_donors(
               .filter((pl.col("key").str.len_bytes() == 14) & (pl.col("formula").str.len_bytes() > 0))
               .sort("qid", "sim", "lib_row", descending=[False, True, False])
               .unique(["qid", "key"], keep="first", maintain_order=True)
-              .group_by("qid", maintain_order=True).head(DONOR_WIDTH)
+              .group_by("qid", maintain_order=True).head(donor_width)
               .with_columns(rank=pl.col("lib_row").cum_count().over("qid") - 1))
-    donors = ranked.with_columns(exact_eligible=pl.Series(_same_ion(ranked, query_store, library)))         .select(bag_id="qid", lib_row="lib_row", key="key", formula="formula", rank="rank",
-                exact_eligible="exact_eligible", sim="sim")
+    aligned = ranked["rank"] < DONOR_WIDTH
+    exact = np.zeros(ranked.height, dtype=bool)
+    exact[aligned.to_numpy()] = _same_ion(ranked.filter(aligned), query_store, library)
+    donors = ranked.with_columns(exact_eligible=pl.Series(exact)).select(
+        bag_id="qid", lib_row="lib_row", key="key", formula="formula", rank="rank",
+        exact_eligible="exact_eligible", sim="sim",
+    )
     return donors, {
         "format": LIVE_LIBRARY_FORMAT, "queried_scans": len(query_store),
         "prospective_rows": len(proposed), "vetoed_rows": len(veto),
+        "donor_width": donor_width, "peak_width": DONOR_WIDTH,
+        "tail_slots": int((~aligned).sum()), "tail_bags": donors.filter(~aligned)["bag_id"].n_unique(),
         "donor_slots": donors.height, "donor_bags": donors["bag_id"].n_unique(),
         "exact_eligible_slots": int(donors["exact_eligible"].sum()),
     }
@@ -145,6 +166,7 @@ def build_live_library(
     *,
     hybrid_manifest: Path,
     counted_query_path: Path | None = None,
+    donor_width: int = DONOR_WIDTH,
 ) -> tuple[dict, dict]:
     """Build an ephemeral signed sidecar from the live stage-1 and counted stage-2 inputs."""
     from casmi.isoformer.library_pack import pack_live_library
@@ -164,7 +186,7 @@ def build_live_library(
     active = queries.filter(pl.col("qid").is_in(selected.implode()))
     donors, report = live_donors(active, pl.read_parquet(hybrid_queries, columns=["qid", "spectra"]),
                                 pl.read_parquet(hybrid_hits, columns=["qid", "mol_id", "lib_row", "sim"]),
-                                query_store, reference_store, structures)
+                                query_store, reference_store, structures, donor_width=donor_width)
     binding = report | {name: receipt.file_digest(path) for name, path in (
         ("hybrid_manifest", hybrid_manifest), ("reference_structures", structures_path),
     )}
@@ -173,6 +195,6 @@ def build_live_library(
     options = pack_live_library(
         table, slate, proposals, _counted_projection(query_store, counted_query_path),
         reference_store, structures, donors, output, workers,
-        retrieval_receipt=binding,
+        retrieval_receipt=binding, donor_width=donor_width,
     )
     return options, report

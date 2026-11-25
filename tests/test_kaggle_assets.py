@@ -72,6 +72,14 @@ def test_isoformer_release_binds_a_separate_backbone_and_gates_missing_library(b
     assert binding["backbone_sha256"] == builder.file_digest(backbone)["sha256"]
     assert binding["backbone_sha256"] != builder.file_digest(incumbent)["sha256"]
     assert binding["requires_library"] is True
+    assert "live_donor_width" not in binding
+    with pytest.raises(ValueError, match="enabled LibraryDonorReadout"):
+        builder.isoformer_binding(head, backbone, donor_width=25)
+    torch.save(checkpoint | {"model_config": {"library_analog": True, "library_donor_readout": True}}, head)
+    assert builder.isoformer_binding(head, backbone, donor_width=25)["live_donor_width"] == 25
+    with pytest.raises(ValueError, match="integer from 4 to 25"):
+        builder.isoformer_binding(head, backbone, donor_width=26)
+    torch.save(checkpoint, head)
     release = tmp_path / "omni.json"
     release.write_text(json.dumps({"ckpt": incumbent.name, "precision": "fp16", "isoformer": binding}))
     with pytest.raises(ValueError, match="signed live evidence"):
