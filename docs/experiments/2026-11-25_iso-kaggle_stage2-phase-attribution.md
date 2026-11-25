@@ -2,10 +2,10 @@
 date: 2026-11-25
 line: iso-kaggle
 arm: stage2-phase-attribution
-status: running
+status: completed
 topics: compute-infra, speed, architecture
 code: src/casmi/isoformer/train.py
-result: "Phase timers and ordered clean Stage 2 workload registered; 36 CPU tests passed. GPU 25604 awaits admission."
+result: "24 Stage 2 updates ran in 39 wall s. Warm updates averaged 216.94 ms, with 2.92 ms host prefetch wait. Per microbatch the backbone, PeakBag, forward and loss/backward stream intervals averaged 32.66, 1.51, 32.18 and 39.14 ms."
 ---
 
 ## 2026-11-25: stage2-phase-attribution (iso-kaggle)
@@ -21,3 +21,9 @@ Hiding CUDA reached cold CPU NorMuon compilation. CPU 25595 hit the shortened de
 CPU 25600 found a truncated CPU `.so` on the shared compiler cache path after the prior timed-out compile. It used 8.09 wall s, 7.68 CPU-s and .69 GiB RSS, with zero MemoryHigh or GPU. Dependent 25601 was skipped. Isolate only the CPU test compile cache in experiment scratch so the GPU profile keeps its shared cache. The CPU forecast remains 35–82 wall s, 32–85 CPU-s, .95–1.6 GiB RSS, zero VRAM and 0% busy under 95 s. The input work remains the same.
 
 CPU 25602 passed all 36 tests in 70.67 wall s, 69.90 CPU-s and .80 GiB peak RSS. Cold NorMuon compilation accounted for 64.63 CPU-s in the optimizer test. Zero MemoryHigh, VRAM and GPU busy. GPU 25604 uses the frozen snapshot `790bda7e9d27` and depends on this passing gate.
+
+## 2026-11-25 · Profile result
+
+The 19 post-warmup updates averaged 216.94 wall ms each. Prefetch wait was 2.92 ms per update, about 1.35% of the window. The first five updates took .61 s of host prefetch wait. Measured per microbatch stream means were 32.66 ms frozen backbone, 1.51 ms PeakBag, 32.18 ms IsoFormer forward and 39.14 ms loss/backward. Optimizer/diagnostics cost 4.14 ms per update on that stream. These CUDA event intervals include host gaps and co-tenant wait. The attribution bounds what host dequeue wait could save in this sample; it does not bound device allocator pressure, a cold first batch or every held roster. Profile diagnostics run every update here. No nonfinite values occurred. The prior timed-out test's zero-byte CPU compiler module was moved aside after confirming no process had it open. The accepted GPU profile used the normal shared compiler cache.
+
+GPU 25604 took 39.0 wall s and 49.87 CPU-s. Peak RSS was 5.23 GiB, including 4.78 GiB anonymous, and peak process VRAM was 10.13 GiB. It saw 35,949 MemoryHigh events and 1.9 memory-full seconds. The wrapper attributed 12.4% utilization across the lease, and the 40-second gpulog sample attributed 2.7%. Cold initialization, CPU setup and contention contribute to the full-lease denominator. The same-lease comparison uses warm update wall time and exact final state as its primary pair of checks. [GPU log](../../.snap/logs/stage2-phase-attribution.log)
