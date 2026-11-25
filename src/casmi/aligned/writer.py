@@ -164,11 +164,11 @@ class ContextAttention(nn.Module):
         return self.out(a.transpose(1, 2).reshape(b, n, d)) * some[:, None, None]
 
     def step(self, x: torch.Tensor, kv: tuple[torch.Tensor, torch.Tensor], safe_mask: torch.Tensor,
-             some: torch.Tensor, *, draws: int = 1) -> torch.Tensor:
+             some: torch.Tensor, *, draws: int = 1, grouped: bool = False) -> torch.Tensor:
         b, n, d = x.shape
         k, v = kv
         q = F.rms_norm(self.q(self.ln(x)).view(b, n, self.heads, d // self.heads).transpose(1, 2), (d // self.heads,)).to(v.dtype)
-        a = cached_cross_attention(q, (k, v), safe_mask, draws=draws)
+        a = cached_cross_attention(q, (k, v), safe_mask, draws=draws, grouped=grouped)
         out = self.out(a.transpose(1, 2).reshape(b, n, d))
         if draws > 1:
             return (out.reshape(some.shape[0], draws, n, d) * some[:, None, None, None]).reshape(b, n, d)
@@ -625,7 +625,7 @@ class Writer(nn.Module):
             if cache.ctx is not None and i in self.ctx_layer_map:
                 j = self.ctx_layer_map[i]
                 x = x + self.ctx_attn[j].step(x, cache.ctx[j], cache.ctx_mask, cache.ctx_some,
-                                             draws=cache.cross_draws).to(x.dtype)
+                                             draws=cache.cross_draws, grouped=cache.grouped_cross).to(x.dtype)
         cache.position.add_(1)
         return self.output(self.decoder_norm(x))[:, 0]
 
