@@ -138,3 +138,43 @@ starting any workload. Its current per-job limit is four. Run four
 independent single-thread folds at once and start the fifth as a
 slot frees. Keep the memory and time limits above. The optimizer
 thread count stays one and the total compute forecast is unchanged.
+
+Both complete single-thread subset pilots (26064, 26066) can be
+read while the fifth parity fold completes. Use the same report
+code in partial mode to check score lineage and the two exact
+interventions against all archived controls. Forecast 4–15 CPU-s,
+floor 2, .60–.95 GiB anon, floor .45, 1.7 GiB cap, two CPUs
+and a 70 s limit. Only the complete required suite decides
+the family ordering.
+
+CPU 26073 stopped before ranking because the initial one-thread
+runner recorded its four-worker grant as the predictor parameter.
+Its exact source digest verifies that each booster was invoked
+with a single thread; the fit vectors are unchanged. Accept only
+that specific source digest for the original one-thread pilots.
+Publish explicit solver-thread metadata for future arms and repeat
+the same partial rank read under its original budget.
+
+### Full refit admission
+
+CPU 26065 reproduces all 351,632 round-300 candidate scores
+bit for bit. It used 781.26 CPU-s and 3.56 GiB peak anon.
+CPU 26059 also reproduces all three archived predictions exactly.
+The matched forward-only fit used 237.39 CPU-s and 1.36 GiB
+peak anon, and the matched nopop neighbor drop used 633.25 CPU-s
+and 2.82 GiB peak anon. The signed partial reader 26075 verified
+both score vectors. Forward-only ranks .34748 versus .28994
+V2 no-RAG overall and .26830 versus .30002 on NP nonmembers.
+Removing neighborhood analog features from nopop costs .01895
+[.01205,.02601] overall and .07314 [.01971,.12346] on NP
+nonmembers. These are two measured interventions in the frozen
+suite and do not select additional subsets.
+
+Submit all 22 remaining unique 300-round selectors, max four
+CPUs per job and one thread per fold. For at most 42 columns,
+forecast 165–400 CPU-s (floor 125), expected 1.25–2.05 GiB
+anon (floor .70), cap 2.8 GiB and 250 s. For 114–172
+columns, forecast 530–840 CPU-s (floor 400) and 2.6–3.6
+GiB anon (floor 1.3), cap 4.5 GiB and 480 s. These limits
+follow the full real fit pilots. Wide and narrow leases
+share the same bounded scheduler. No experiment uses CUDA.

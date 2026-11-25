@@ -15,6 +15,8 @@ from scripts.w1_autopsy.inputs import FOLDS_SHA
 from scripts.w1_autopsy.report import rank, role
 
 BASE = ("full", "nopop", "noprov", "v2_norag", "v2_rag")
+# This exact runner recorded the worker grant in params but used one thread per booster.
+FIRST_SINGLE_THREAD_SOURCE = "16e2b8c73df1912566b55f30351bffea29b3c17b587272465784f20c0461208f"
 
 
 def _load_fit(fit_dir: Path, plan_digest: dict, candidate_digest: dict, expected_recipes: list[dict],
@@ -22,9 +24,12 @@ def _load_fit(fit_dir: Path, plan_digest: dict, candidate_digest: dict, expected
     doc = fit_dir / "fit.json"
     r = json.loads(doc.read_text())
     cfg, lineage = r["config"], r["inputs"]
+    threads = cfg.get("fit_threads_per_fold")
+    if threads is None and r["source"].get("scripts.w1_autopsy.refit") == FIRST_SINGLE_THREAD_SOURCE:
+        threads = 1
     if (cfg["arm"] != arm or cfg["features"] != features or cfg["rounds"] != 300
             or cfg["folds_sha256"] != FOLDS_SHA or cfg["source"] != "refit_oof"
-            or cfg["fit_threads_per_fold"] != 1
+            or threads != 1
             or lineage["plan"] != plan_digest or lineage["candidates"] != candidate_digest
             or lineage["reference_recipes"] != expected_recipes
             or len(cfg["fold_fits"]) != 5 or {f["trees"] for f in cfg["fold_fits"]} != {300}):

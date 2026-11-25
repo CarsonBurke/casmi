@@ -281,7 +281,8 @@ def run(plan: Path, arm: str, output: Path, *, parity: bool = False) -> None:
               "folds_sha256": references[0].fit["folds_sha256"], "fold_fits": fit_stats,
               "matrix_identities": stamps, "reference": archive.name if archive else None,
               "source": "archived_oof" if archive and not parity else "refit_oof",
-              "parity": agreement, "threads": threads, "params": _params(training, threads), "usage": scope.report()}
+              "parity": agreement, "threads": threads, "fit_threads_per_fold": 1,
+              "params": _params(training, 1), "usage": scope.report()}
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as staging:
         work = Path(staging) / "fit"
