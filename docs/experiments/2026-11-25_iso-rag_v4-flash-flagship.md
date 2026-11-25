@@ -109,3 +109,66 @@ ledgers. Before execution the CPU reporter was corrected to join those
 labels by bag, query, candidate identity and corrected key. An exact
 identity check passed on all 473,850 rows across the three open panels.
 Revised panel report SHA-256 `81503316e499f2f16b8186d4b5c7fa6533db7a8e1f35a9cd47b0625732584454`. All GPU inputs and jobs are unchanged.
+
+### Counted fit continuation
+
+Slice 26137 stopped as planned at update 2,937 and exited 0.
+It used 2,008 CPU-s, peaked at 4.3 GiB anon and 13.3 GiB VRAM,
+and was attributed 36% GPU busy during co-runs. The measured VRAM
+was 0.3 GiB above the original declaration. Slice 26138 already
+resumed the signed checkpoint at step 2,937. Set the two queued
+fit continuations to 16.75 GiB device each from the measured peak
+times 1.25. Their working set, step budget and loss are unchanged.
+
+Slice 26138 saved at update 6,026 and exited 0. It used 1,895
+CPU-s with 4.4 GiB peak anon, 13.8 GiB peak VRAM and 39% GPU
+busy. Slice 26139 started on the revised 16.75 GiB declaration.
+Raise the optional final continuation to 17.25 GiB from the
+updated observed peak; it checks for the finished EMA before
+starting the optimizer.
+
+Slice 26139 saved at step 7,796, using 1,225 CPU-s, 4.2 GiB
+peak anon and 12.6 GiB peak VRAM. Slice 26140 resumed at that
+position. The host sustained memory and I/O pressure during it.
+At update 8,150, the attempt had charged 4.12 GiB anon and
+1.73 GiB file pages, with 440,766 MemoryHigh events and
+412,818 major faults. If the fourth slice stops before the
+fixed budget, resume its signed checkpoint under the exact
+snapshot with an 8G host cap, 17.25 GiB VRAM, four CPU slots,
+a 1,490 s cooperative checkpoint and a 29m lease. The larger
+host declaration allows the observed file-backed reads to remain
+resident. Budget the remaining updates at 0.34–0.75 useful GPU-s
+and 0.43–0.65 CPU-s per update, with minima of 0.28 and 0.37,
+respectively. Expected peak is 4.2–4.6 GiB anon and 6.2–7.4 GiB
+inclusive. Reattach score jobs only after a verified fixed EMA.
+
+Slice 26140 saved at update 9,164 after 925 CPU-s, 4.2 GiB
+peak anon, 13.1 GiB peak VRAM and 17% GPU attribution. Its
+fixed-EMA guard exited 1, so the original dependent reads
+were skipped. Exactly 412 updates remain. The resumed lease
+executes only those updates and verifies the fixed EMA. Its
+forecast is 140–309 useful GPU-s and 177–268 CPU-s plus startup,
+with floors 115 and 152. Reuse the previously registered 8G
+host, 17.25 GiB device and four CPU slots. Requeue the identical
+score and report jobs behind the replacement fixed-EMA guard.
+
+The replacement chain is 26253 for the signed continuation,
+26254 for W1, 26255 for NP500/H1/held-native selection, 26256
+for the matched right and true-permutation read, and 26257 for
+the four-panel report and permutation gate.
+[Replacement queue receipt](../../data/tmp/iso_rag_20261125/v4-flash-flagship/recovery-jobs.json)
+
+Continuation 26253 restored the 9,164-step checkpoint and then
+failed before an optimizer update. CUDA reported 19.57 GiB held
+by another process and only 165 MiB free while the continuation
+used 9.73 GiB. The 9,164 checkpoint remained intact. Retry the
+same registered continuation with bounded queue retries for
+transient co-resident CUDA pressure, keeping the measured VRAM
+declaration and all model inputs. The remaining update and compute
+budget is unchanged. Restart blocked evaluators only after that
+continuation writes the fixed EMA.
+
+The bounded-retry chain is continuation 26266, W1 26267,
+NP500/H1/held selection 26268, NP500 right/true-perm 26269,
+and final CPU report 26270.
+[CUDA recovery queue receipt](../../data/tmp/iso_rag_20261125/v4-flash-flagship/oom-recovery-jobs.json)
