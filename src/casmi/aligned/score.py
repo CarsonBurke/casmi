@@ -643,22 +643,26 @@ class ListReader:
     Without `prior` the formula-only pass is left out (`writer_prior` and `writer_pmi` are then unscored)."""
 
     def __init__(self, model: Writer, device: torch.device, pool=lambda: None, prior: bool = True, *,
-                 fp32: bool = False):
+                 fp32: bool = False, overlap: bool = False):
         forward = compile_static(Scorer(model, prior), variants=len(BUCKETS))
         self.steps = [ScoreStep(forward, ScoreShape(b, model.config), device, pool, fp32=fp32) for b in BUCKETS]
+        self.overlap = overlap
         self.gpu_s, self.batches = 0.0, 0
 
     def read(self, plan: Plan, log=None) -> dict[str, np.ndarray]:
         """`SCORES` per list row (NaN: unscored)."""
         nll = np.full((len(plan.table_row), 2), np.nan)
-        for i, (b, buf, records) in enumerate(plan.batches):
-            tic = time.perf_counter()
-            self.steps[b](buf)
-            nll[records] = self.steps[b].out[: len(records), :2].double().cpu().numpy()
-            self.gpu_s += time.perf_counter() - tic
-            self.batches += 1
-            if log is not None and i % 500 == 0:
-                log(f"{i} batches, {int(np.isfinite(nll[:, 0]).sum())}/{len(nll)} spellings")
+        context = ThreadPoolExecutor(max_workers=1) if self.overlap else nullcontext()
+        with context as executor:
+            batches = _prefetch_batches(plan.batches, executor) if executor is not None else plan.batches
+            for i, (b, buf, records) in enumerate(batches):
+                tic = time.perf_counter()
+                self.steps[b](buf)
+                nll[records] = self.steps[b].out[: len(records), :2].double().cpu().numpy()
+                self.gpu_s += time.perf_counter() - tic
+                self.batches += 1
+                if log is not None and i % 500 == 0:
+                    log(f"{i} batches, {int(np.isfinite(nll[:, 0]).sum())}/{len(nll)} spellings")
         scored = np.isfinite(nll[:, 0])
         return aggregate(plan.table_row[scored], plan.first[scored], nll[scored], plan.rows)
 
@@ -702,7 +706,7 @@ class TokenStep(GraphedStep):
             self.out.copy_(self.forward(v["tokens"], v["owner"], v["formula"], {k: v[k] for k in self.evidence}))
 
 
-def _prefetch_token_batches(batches, executor):
+def _prefetch_batches(batches, executor):
     """Prepare one pinned input ahead in the original plan order."""
     batches = iter(batches)
 
@@ -769,7 +773,7 @@ class TokenReader:
 
         context = ThreadPoolExecutor(max_workers=1) if self.overlap else nullcontext()
         with context as executor:
-            batches = _prefetch_token_batches(plan.batches, executor) if executor is not None else plan.batches
+            batches = _prefetch_batches(plan.batches, executor) if executor is not None else plan.batches
             after = time.perf_counter()
             for i, (b, buf, records) in enumerate(batches):
                 tic = time.perf_counter()
