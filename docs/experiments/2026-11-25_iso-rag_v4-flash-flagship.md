@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: iso-rag
 arm: v4-flash-flagship
-status: running
-result: unknown
+status: completed
+result: "V4 R25 passes NP500 true-perm (.1022 ≤ .11) and beats matched v3 on W1 +.0449, NP500-K128 +.0165 and H1 +.0208; held present −.0045, joint NLL −.0152."
 topics: library-matching, analogs, shortcut-leakage, eval-protocol
 ---
 
@@ -172,3 +172,58 @@ The bounded-retry chain is continuation 26266, W1 26267,
 NP500/H1/held selection 26268, NP500 right/true-perm 26269,
 and final CPU report 26270.
 [CUDA recovery queue receipt](../../data/tmp/iso_rag_20261125/v4-flash-flagship/oom-recovery-jobs.json)
+
+### Fixed terminal checkpoint
+
+Job 26266 completed 9,576 updates and wrote
+`runs/isoformer/stage3-v4-omni-v4-flash-r25/ema_fixed.pt`, SHA-256
+`a3842eae5214f2957a5c1836e4bbc833a3bfe56f2c61b7a5e6bd828dd53a6d09`.
+It used 348 CPU-s, peaked at 4.1 GiB anon and 12.4 GiB VRAM,
+and was attributed 39% GPU busy. The saved train configuration
+matches the preregistered V4 backbone, projected Flash R25 view,
+both r-only weights and both gauge weights.
+
+### Four-panel verdict
+
+Job 26270 verified the matched right and true-permutation score
+coverage and passed the hard permutation gate. On the fixed
+500-query K64 tables, true-permuted MRR@25 was .1022 against the
+.11 limit and v3's .1208. Unpermuted MRR@25 was .6280, up .0279
+over Kin2 .6002 (paired 90% CI [+.0054, +.0527]). The matched
+K64 comparison uses the same frozen candidate and acquisition
+protocol for the right and permuted sides with library evidence
+disabled.
+
+| Released panel | N | V3 R4 | V4 R25 | Difference |
+| --- | ---: | ---: | ---: | ---: |
+| W1 common copy-qualified MRR@25 | 2,736 | .4135 | .4584 | +.0449 |
+| W1 no exact donor MRR@25 | 2,017 | .3316 | .3841 | +.0524 |
+| NP500 K128 MRR@25 | 500 | .6160 | .6325 | +.0165 |
+| H1 K128 MRR@25 | 154 | .1709 | .1917 | +.0208 |
+| H1 at least 550 Da MRR@25 | 49 | .1007 | .1053 | +.0046 |
+| H1 minor-adduct MRR@25 | 75 | .1178 | .1183 | +.0005 |
+| Held-native paired present MRR@25 | 354 | .8603 | .8558 | −.0045 |
+| Held-native paired joint NLL | 354 | 1.1145 | 1.0993 | −.0152 |
+
+The no-exact-donor W1 C2 differences were +.0053 on NP
+(n=40), +.0395 on public (n=522) and +.1202 on Enveda-180
+(n=524). The wide flagship package improves these common
+W1 and transfer reads while leaving the narrow NP C2 and H1
+minor-adduct gains small. The fit changes backbone, retrieval
+width, score objective and axial model together. These reads
+leave the individual contributions unresolved. Held-native
+selection covers 358 owners, with 354 eligible complete
+present/absent pairs. The separate calibration lane remains
+unused.
+
+W1 GPU 26267 used 393 CPU-s, 3.1 GiB peak anon and 9.4 GiB peak
+VRAM. Transfer GPU 26268 used 247 CPU-s, 3.0 GiB anon and
+16.7 GiB peak VRAM, exceeding its 13 GiB declaration. A repeat of
+that bundled reader should declare 20.9 GiB from the observed
+peak times 1.25. Matched NP500 GPU 26269 used 82 CPU-s, 3.0 GiB
+anon and 15.3 GiB peak VRAM. CPU 26270 peaked at 1.2 GiB anon.
+The evaluators were attributed 37%, 42% and 50% GPU busy.
+
+[Four-panel report](../../data/tmp/iso_rag_20261125/v4-flash-flagship/four-panels.json)
+[Matched NP500 and true-permutation gate](../../data/tmp/iso_rag_20261125/v4-flash-flagship/np500-true-perm.json)
+[Held-native selection receipt](../../data/tmp/iso_rag_20261125/v4-flash-flagship/held-selection.json)
