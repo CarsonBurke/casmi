@@ -67,3 +67,18 @@ Searched `casmi.records` (`isoformer`, `library-matching`, `iso-rag`, `stage3`):
 3. **Falsifiers:**
    - If `Track A` pure-analog RAG gain on `W1 np/C2 (sk=False)` or `pub/C2 (sk=False)` is `< +.025` (worse than the 1-parameter scalar floor `score + 8*max_r(mcos*tan)`), inspect `library_donor.analog_out` weight RMS and per-head attention entropy; check whether `lists_s2` co-training (no sidecar) is washing out `analog_out` or whether `LibraryDonorReadout` needs a direct scalar skip connection into `r_iso`.
    - If `Track A` `held-native` (`selection`) clears all criteria cleanly, evaluate `--bag-lane calibration` ONCE (sealed via `scripts.iso_rag.held_read`).
+
+### 2026-11-25 · Track B Profile (`mlq 25998`) & `R=25` Wide-Donor + `AxialPeakAtomRefresh` Registration (`runs/isoformer/stage3-v3-kin2-r25`)
+
+- **Measured Profile (`mlq 25998`, 15 steps, `exit 0`, 57 s wall):** Warm-start from `runs/isoformer/stage2-clean/ema_best.pt` (`Kin2` `ema_2822.pt`) + `--library-donor-readout` + `--axial-peak-atom` (`f7dadae6`, candidate/rival-aware Peak->Atom refresh inside every AxialLayer via compiled FlexAttention): `warm step = 335 ms`, `median = 431.5 ms` (`~34.4 min/epoch`, `~68 min` for `9,576` steps across 3 resumable `26m` slices), **`peak_vram_gib = 8.635 GiB alloc / 9.7 GiB total`**, **`anon peak = 4.2 GiB`**. Declare `--memory-max 6.5G --vram 12.5 --cpus 4`.
+- **`R=4` vs `R=25` Pure-Analog Floor Audit on Sealed `data/tmp/iso_rag_20261125/wide-donors/` (`0` tail truth-key hits):**
+  - `NP500-K128` (`n=500`): `norag .5968` -> `R4 .6070 (+.0102)` -> **`R25 .6153 (+.0185)`**.
+  - `H1-K128` (`n=154`): `norag .1667` -> `R4 .1730` -> **`R25 .1749`**.
+  - `W1 np/C2 (sk=F)` (`n=40`): standalone `w4` `.2049 -> .2655 (+.0606)`; `norag+8*max`: `.1295 -> .1690 (R4) -> .1745 (R25)`.
+  - `W1 pub/C2 (sk=F)` (`n=525`): standalone `w4` `.1956 -> .2175`; `norag+8*max`: `.2545 -> .2965 (R4) -> .3015 (R25)`.
+  - `W1 e180/C2` (`n=536`): standalone `w4` `.3176 -> .4283 (+.1107)`; `norag+8*max`: `.5748 -> .6040 (R25)`.
+- **Track B Upgraded Run (`runs/isoformer/stage3-v3-kin2-r25`):** Warm-start from `runs/isoformer/stage2-clean/ema_best.pt` + sealed `R=25` wide-donor fit sidecar (`data/tmp/iso_rag_20261125/wide-donors/fit-sidecar`, SHA `189b1cc1...`, `433,664` slots) + `--fit-exclusions data/tmp/iso_rag_20261125/wide-donors/fit-input/blocked-fit-bags.parquet` + `--library-separate-alignments --library-donor-readout --axial-peak-atom --library-dropout 0.20 --r-only-weight 0.5 --gauge-weight 0.20 --epochs 2 --fixed-steps 9576`.
+- **Pre-Registered Predictions (Track B `stage3-v3-kin2-r25`):**
+  - `NP500-K128` (`R=25` wide-donor sidecar): **`>= .645+`** (`+.045+` over `Kin2 .6002`, `+.021+` over `stage2-clean .6237`), passing true permuted-proposal `perm_mrr25 <= 0.11`.
+  - `W1 union-128` (`R=25` wide-donor sidecar, `2,736` copy-qualified queries): **`>= .48–.52+` standalone** (zero LightGBM, zero provenance!).
+  - **2-Backbone Ensemble (Track A `Omni V2` + Track B `Kin2`):** `NP500 >= .655+`.
