@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: neural-formula-writer
 status: running
-result: "Sealed 3,816 distinct blind formula prompts on 737 readable bags using the V3 copy-closed donor context. Shares 28,200 draws. Writer outcome pending the 12k release."
+result: "Sealed 3,816 V3 copy-closed formula prompts on 737 readable bags. The admitted 12k decode timed out after 18 leased minutes at 2.0 GiB VRAM and emitted zero tape; checkpointed retry registered."
 topics: formula-adduct, writer, c3-absent-truth, eval-protocol
 code: scripts/editsearch/c3_neural_writer.py
 scratch: data/tmp/c3_neural_portfolio_20261125
@@ -86,3 +86,43 @@ checkpoint. CPU 26383 admitted the signed release. The existing
 controller launched GPU 26384 on the unchanged 3,816 prompt and 330,800
 attempt schedule. The raw draw verdict remains pending.
 [Writer release](../../data/tmp/writer_analog_20261124/runs/analog_v2_clean/writer_release.json).
+
+GPU 26384 is still issuing kernels near its declared wall cap. Three
+per-process samples report 29% SM activity and 1.94 GiB resident VRAM
+while the host runs another GPU lease. The decoder seals the entire
+tape atomically and cannot restart from a partial in-memory result.
+Extend this in-flight attempt once to 18 leased minutes to preserve
+the samples already computed. Keep its prompt, RNG, attempts and
+reservations fixed. Measure runtime and busy separately at completion.
+
+### 2026-11-25 · Timeout and checkpointed retry prediction
+
+GPU 26384 was terminated at 1,080 leased seconds. Its process
+entered graph capture after about 22 seconds and was still issuing
+kernels near the cap. Peak was 2.0 GiB VRAM and 2.4 GB anonymous host
+memory. No partial draw artifact was available, so this attempt
+establishes neither reach nor the original busy prediction.
+
+Keep the canonical ordered 637 prompt waves and 1,105 padded decoder
+rounds. Preserve each wave's exact RNG seed, tail padding, repeats,
+sample width, GPU model, checkpoint, and attention implementation.
+Seal complete runs of at most 40 padded rounds, then pass at most
+five blocks to one GPU job, about six leases in total. Resume only
+missing blocks after validating their source and array digests. Each
+checkpoint uses one pass over its newly produced samples. CPU
+assembly will reject gaps, overlap, changed schedules or payloads
+before publishing the canonical tape. Predict identical planned
+coverage and retained completed blocks under interruption. No
+sample from another formula or release can fill a slot.
+
+The useful work floor is still 1,105 rounds, each of up to seven
+23-token replays, plus one writer encoding per wave. Forecast
+200–520 leased seconds for up to 200 rounds including 15–35 seconds
+of packed I/O and initial capture on a warm cache; reserve a
+10-minute cap, 3,200 MiB host and 2.5 GiB VRAM from the measured
+peaks. The first lease measures block cadence on the actual held
+schedule. Report observed process busy independently. CPU assembly
+requires one sequential pass through approximately 55 MB of draws,
+forecast 1–5 CPU-s (floor .4), under .5 GiB anon (floor .055), and
+runs at 1,500 MiB cap during a 75-second lease. Keep the previous
+paired prediction and read criteria unchanged.

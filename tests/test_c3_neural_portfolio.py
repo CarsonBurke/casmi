@@ -1,9 +1,17 @@
 import numpy as np
 import polars as pl
+import pytest
 
 from scripts.editsearch.c3_neural_portfolio import FIELDS, draw_plan, formulas_for, nominate
 from scripts.editsearch.c3_neural_score import _rank, canonical_bags, reuse_bag_scores, writer_funnel
-from scripts.editsearch.c3_neural_writer import shared_requests, writer_candidates
+from scripts.editsearch.c3_neural_writer import (
+    WIDTH,
+    _block_binding,
+    _read_block,
+    decode_blocks,
+    shared_requests,
+    writer_candidates,
+)
 
 
 def test_shared_sampling_preserves_full_budgets_for_each_issued_menu():
@@ -16,6 +24,29 @@ def test_shared_sampling_preserves_full_budgets_for_each_issued_menu():
         (2, "CH4", 0, 5, 5, 5),
         (1, "CH4", 0, 3, 3, 10),
     ]
+
+
+def test_decode_checkpoints_keep_global_waves_and_detect_tampered_payload(tmp_path):
+    from casmi import receipt
+
+    repeats = [5] * 18 + [1] * 3
+    requests = pl.DataFrame({"quanta": repeats, "offset": np.cumsum(repeats) - repeats})
+    first, second = decode_blocks(requests, 2)
+    assert first[0] == ((0, 1), (0, 5), 5)
+    assert first[-1] == ((14, 15), (70, 75), 5)
+    assert second == [((16, 17), (80, 85), 5), ((18, 19), (90, 91), 1), ((20,), (92,), 1)]
+    binding = _block_binding({"q_batch": 2}, 1, second)
+    assert binding["span"] == [80, 93]
+    payload = tmp_path / "draws.npz"
+    np.savez(payload, ids=np.zeros((13, WIDTH, 6), np.uint8),
+             score_cond=np.ones((13, WIDTH), np.float32), done=np.ones((13, WIDTH), bool))
+    receipt.write(tmp_path / "block.json", {"config": binding, "outputs": {payload.name: receipt.file_digest(payload)}})
+    assert _read_block(tmp_path, binding, 6)[2].all()
+    with pytest.raises(ValueError, match="different schedule"):
+        _read_block(tmp_path, binding | {"block": 0}, 6)
+    payload.write_bytes(b"truncated")
+    with pytest.raises(ValueError, match="differs from its receipt"):
+        _read_block(tmp_path, binding, 6)
 
 
 def test_msg_preserves_variant_prefix_and_formulas_outside_k5():

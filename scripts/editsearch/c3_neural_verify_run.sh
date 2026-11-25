@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Re-score changed writer bags against the original verified direct portfolio.
+# Read the direct comparison, then score changed writer bags against it.
 set -euo pipefail
 if (( $# != 4 )); then
     printf 'Usage: %s BASE_SCORE_JOB WRITER_SERVICE CHECKPOINT PORTFOLIO_ROOT\n' "$0" >&2
@@ -23,15 +23,12 @@ CASMI_CACHE_ROOT=$(realpath "${CASMI_CACHE_ROOT:-data/cache}")
 
 source "$tree/scripts/editsearch/c3_feedback_jobs.sh"
 
-while true; do
-    touch -- "$snapshot"
-    if mlq follow --no-hooks --timeout 55s "$initial_job"; then
-        break
-    else
-        rc=$?
-        [[ $rc == 124 ]] || exit "$rc"
-    fi
-done
+wait_for_job "$initial_job"
+score=(-m scripts.editsearch.c3_neural_score)
+input=(--data "$data" --portfolio "$root/portfolio")
+cpu neural-isoformer-read 100s 2400M "$root/native-read/read.json" "${score[@]}" read "${input[@]}" \
+    --geometry "$root/geometry" --scores "$root/native" --out "$root/native-read"
+
 while [[ ! -s "$root/writer/ledger.json" ]]; do
     if ! systemctl --user is-active --quiet "$writer_service"; then
         [[ -s "$root/writer/ledger.json" ]] && break
@@ -41,8 +38,7 @@ while [[ ! -s "$root/writer/ledger.json" ]]; do
     sleep 5
 done
 
-score=(-m scripts.editsearch.c3_neural_score)
-input=(--data "$data" --portfolio "$root/portfolio" --writer "$root/writer")
+input+=(--writer "$root/writer")
 cpu neural-expanded-geometry 8m 5G "$out/geometry/geometry.json" "${score[@]}" prepare "${input[@]}" \
     --reuse "$root/geometry" "$root/native" --out "$out/geometry"
 gpu neural-expanded-score 12m 5.5G 17.5 "$out/native/native.json" "${score[@]}" score --geometry "$out/geometry" \

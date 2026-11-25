@@ -139,3 +139,12 @@ and draw ledgers after issuance. Predict coverage will exceed raw
 conversion and measure whether the next loss occurs at nomination or
 ranking. The additional tables are projection-only. The read keeps
 the existing 120 s and 2.8 GiB CPU reservation.
+
+### 2026-11-25 · Reattach pending result reads
+
+While 26359 remains queued, move the existing late direct read into
+the expanded verifier controller. One controller polls the same
+GPU job, writes the late direct read when it succeeds, and waits
+for the writer ledger before preparing the appended slate. This
+preserves the previous CPU limits, exact checkpoint, native score
+receipt, and read order across a queue subscription failure.
