@@ -531,6 +531,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
         payload = {
             **checkpoint_metadata,
             "step": opt_step,
+            "row_context_format": 1,
             "train_config": asdict(cfg),
             "model_config": asdict(mcfg),
             "backbone_ckpt": str(bb_path),
@@ -552,6 +553,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             {
                 **checkpoint_metadata,
                 "step": opt_step,
+                "row_context_format": 1,
                 "epoch": ep_c,
                 "batch_idx": b_c,
                 "best_metric": best_metric,

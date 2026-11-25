@@ -132,7 +132,13 @@ def build_stage3_pack(
     rng = np.random.default_rng(seed)
     b_stats = b_stats.with_columns(pl.Series("_rnd", rng.random(b_stats.height))).sort(["_ns", "_nc", "_rnd"]).with_row_index("q_compact")
 
-    l_live = l_live.join(b_stats.select("bag_id", "q_compact"), on="bag_id", how="inner").sort(["q_compact", "bag_id"]).with_row_index("sel_cell")
+    l_live = (
+        l_live.join(b_stats.select("bag_id", "q_compact"), on="bag_id", how="inner")
+        .with_columns(pl.Series("_crnd", rng.random(l_live.height)))
+        .sort(["q_compact", "bag_id", "_crnd"])
+        .drop("_crnd")
+        .with_row_index("sel_cell")
+    )
     if "formula" in l_live.columns:
         f_vocab = l_live.select("formula").unique().with_row_index("_fid")
         l_live = l_live.join(f_vocab, on="formula", how="left", maintain_order="left")
