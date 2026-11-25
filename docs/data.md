@@ -3217,3 +3217,16 @@ blind z_np mass-window structure nominees, the late exact support join and
 NP500 and z_np. `scripts/foundations/msg_audit.py` uses the existing
 metadata-only MSG structure ledger and sealed production query masses.
 [Result](experiments/2026-11-25_foundations_msg-structure-audit.md)
+
+`data/tmp/c3_macro_20261125/` holds the guarded macro study. `slates/` (436 KiB)
+seals 470 masked W1 and 738 clean-z query bags with served structural founders and
+a precursor-derived clean-z formula. `baseline/`, `terminal/`, `macro/`, and
+`exchange/` are independent exact drawing tapes, totalling about 1.8 MiB.
+`bank/` (1.3 MiB) seals 29,144 distinct typed rooted motifs harvested from the
+guarded measured-only fit. `read-*/` holds the late exact-support comparisons.
+`autopsy*/` contains retrospective certificate reports with no persisted held
+motif templates. The builders are `scripts/editsearch/c3_macro_inputs.py`,
+`c3_macro_benchmark.py`, `c3_macro_bank.py`, and `c3_macro_autopsy.py`.
+[Autopsy](experiments/2026-11-25_c3-iterate_macro-autopsy.md) ·
+[Local operators](experiments/2026-11-25_c3-iterate_macro-edits.md) ·
+[Rooted exchange](experiments/2026-11-25_c3-iterate_macro-rooted-swap.md)
