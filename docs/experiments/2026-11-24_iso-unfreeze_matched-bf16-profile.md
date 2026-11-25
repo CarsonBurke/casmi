@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: iso-unfreeze
 arm: matched-bf16-profile
-status: stopped
-result: "Strict projection verified 13,637 fit and 807 development bags. Native CPU gradients and checkpoint parity passed. Frozen profile 25275 cancelled before admission and treatment 25276 skipped, leaving CUDA throughput and VRAM unmeasured."
+status: completed
+result: "Corrected BF16 pair passed 50 updates per arm with matching initial scores and batch order. Frozen 298.8 ms/update and 4.10 GiB versus top-GNN 362.4 ms/update and 7.9 GiB, all top-GNN gradient groups finite and nonzero. Whole-lease busy 7%/10%."
 topics: architecture, omni, training-recipe, shortcut-leakage, speed
 code: src/casmi/isoformer/train.py
 ---
@@ -91,3 +91,60 @@ The queue cancelled frozen job 25275 before its first attempt during wider job c
 Treatment job 25276 skipped its unmet success dependency. Neither job initialized CUDA. The CPU
 gradients and fixture parity above are the measured mechanism, with no device profile or fit result.
 The signed one-epoch plan and matched driver remain available for a new authorized admission.
+
+### 2026-11-24 · Resume on corrected RowContext
+
+Mainline fix `05d57bcb` exports the physical formula validity mask and excludes zero-padded
+`formula_mol = 0` rows from RowContext pooling. Stage 2 headline scores preceding that fix were
+retracted. This arm starts from guarded Omni-NP `ema_3209` and fresh axial weights. It does not
+read the historical Stage 2 checkpoints.
+
+Before requeueing, exercise checkpointed `top-gnn` through the native collator with the same
+molecules in opposite order, so the physical molecule at index zero changes while the invalid
+formula rows continue to point to zero. Predict finite scores and residuals agreeing within
+`1e-5` after aligning candidate slots, and finite, matching gradients under the same loss.
+The fixture requires under 8 CPU-s and .6 GiB anonymous memory, with zero GPU.
+
+Reuse the exact signed lists, one-epoch plan, acquisition rows, schedule and warmup for the two
+50-update profiles on one corrected snapshot. The existing useful-work and memory predictions
+apply. Keep 13.5 GiB VRAM / 5 GiB host for frozen and 19.5 GiB / 6 GiB for checkpointed `top-gnn`.
+The treatment depends on successful frozen execution. Neither arm needs a new geometry pass.
+
+The native permutation fixture passed in 5.15 seconds. Reversing the collator's candidate order
+changed the physical molecule at slot zero. At least 64 invalid formula rows still mapped to zero.
+Live scores, `r_iso`, and finite nonzero gradients through the graph, cleavage, row and emission
+parameters agreed at `rtol=2e-5`, `atol=2e-6` after alignment. There was no edge overflow.
+
+Frozen job 25317 completed 50 updates at 298.8 ms/update over its 45-update timed window.
+Median device window was 288.4 ms. The 62-second lease peaked at 4.10 GiB device and 3.84 GiB
+anonymous host memory, with zero nonfinite gradient values. Whole-lease attributed GPU busy
+was 7%, with startup and compilation included.
+
+Reprice the queued treatment before admission from the measured 4.10 GiB common footprint.
+The treatment adds 2,056,158 trainable backbone parameters. Checkpointed structure and emission
+recompute their working arrays for one microbatch at a time with the same fitted caps. Allow
+up to 6 GiB of incremental activation/replay storage plus the common footprint and allocator
+margin. Keep 6 GiB host and declare a conservative 12 GiB device for the first treatment profile.
+The compute, sealed snapshot and 50-update recipe stay the same.
+
+### 2026-11-24 · Matched CUDA result
+
+Jobs 25317 and 25318 completed on snapshot `92d3af461e04`. The signed plan (`9df48756…`),
+batch order (`00be5650…`), and initial issued-score digest (`bea33ad0…`) matched across arms.
+Both timed windows covered the final 45 updates after five warmup updates. The GPU declaration
+in the top-GNN process log retains the snapshot's original environment value. The controller
+admitted it at 12 GiB after the resource amendment.
+
+| BF16 arm | Wall ms/update | Median CUDA event ms | Peak allocated/reserved GiB | Peak device GiB | Host anon GiB | Whole-lease GPU busy |
+|---|---:|---:|---:|---:|---:|---:|
+| Frozen | 298.8 | 288.4 | 2.81 / 3.38 | 4.10 | 3.84 | 7% |
+| Checkpointed top-GNN | 362.4 | 341.5 | 5.94 / 7.16 | 7.9 | 3.90 | 10% |
+
+No nonfinite gradients or edge overflows were reported. Median pre-clip top-GNN norms were .475
+for the molecule GNN, 3.572 for the kinetic group and .330 for emission, each nonzero on all 50
+updates. The treatment used 75 lease-seconds versus 62 frozen. Its measured hot wall cost was
+21% higher in this pair, which ran alongside other work. Data-iterator waits were 1.63 and 1.95
+ms/update. Clock events and whole-lease attribution alone cannot establish the warm utilization
+gate. Collect the registered short dispatch trace before using these measurements to admit a fit.
+[Profile summaries](../../data/tmp/iso_unfreeze_20261124/matched-clean-profiles.json) ·
+[Dispatch trace](2026-11-24_iso-unfreeze_dispatch-trace.md).

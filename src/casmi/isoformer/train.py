@@ -14,8 +14,10 @@ import json
 import math
 import time
 from collections.abc import Sequence
+from contextlib import ExitStack, nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import polars as pl
@@ -635,13 +637,13 @@ def _loss_totals(out) -> torch.Tensor:
 
 
 def _batch_inputs(backbone, v, shape, cfg: TrainConfig, pre, *, training: bool,
-                  backbone_done: torch.cuda.Event | None = None):
-    bb = extract_backbone(backbone, v, shape, cfg.hits)
+                  extract=extract_backbone, pack=build_peak_bag, backbone_done: torch.cuda.Event | None = None):
+    bb = extract(backbone, v, shape, cfg.hits)
     if cfg.assert_no_edge_overflow and bb.edge_overflow is not None:
         torch._assert_async((bb.edge_overflow == 0).all(), "IsoFormer kinetic edge overflow")
     if backbone_done is not None:
         backbone_done.record()
-    bag, units = build_peak_bag(
+    bag, units = pack(
         v, bb, shape, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k, hard_k=cfg.hard_k,
         peak_dropout=cfg.peak_dropout if training else 0.0, compute_ann=cfg.use_subformula_ann, pre=pre,
     )
@@ -673,17 +675,50 @@ def _execution_device(cfg: TrainConfig) -> torch.device:
     return device
 
 
-def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
+def _dispatch_stage(name: str):
+    return torch.profiler.record_function(f"iso-unfreeze/{name}")
+
+
+def _dispatch_op(name: str, op):
+    def traced(*args, **kwargs):
+        with _dispatch_stage(name):
+            return op(*args, **kwargs)
+
+    return traced
+
+
+def _write_dispatch_trace(prof, path: Path) -> int:
+    """Publish a complete Chrome trace and report CUDA kernels separately from copies."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".dispatch-", dir=path.parent) as work:
+        staged = Path(work) / path.name
+        prof.export_chrome_trace(str(staged))
+        staged.replace(path)
+    return sum(e.device_type == torch.autograd.DeviceType.CUDA
+               and not any(e.name.lower().startswith(prefix) for prefix in ("memcpy", "memset"))
+               for e in prof.events())
+
+
+def run_profile(cfg: TrainConfig, steps: int = 20, *, trace_out: Path | None = None, trace_updates: int = 3) -> None:
     """Profile scheduled optimizer updates on the same ordered, compiled batches as training."""
     if steps < 1 or cfg.resume:
         raise ValueError("profile requires a positive number of updates and a fresh initializer")
+    warm = min(5, steps - 1)
+    plain_steps = steps
+    if trace_out is not None:
+        if not 1 <= trace_updates < steps - warm:
+            raise ValueError("trace must leave the warmup and at least one uninstrumented measured update")
+        plain_steps -= trace_updates
     row_context_metadata(cfg.row_context)
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
     torch._dynamo.config.recompile_limit = 32
     device = _execution_device(cfg)
     use_cuda = device.type == "cuda"
-    with usage.Scope() as scope:
+    if trace_out is not None and (not use_cuda or torch.profiler.ProfilerActivity.CUDA not in
+                                  torch.profiler.supported_activities()):
+        raise RuntimeError("dispatch tracing requires CUDA profiling support")
+    with usage.Scope() as scope, ExitStack() as capture:
         sha = _verified_backbone_digest(cfg)
         splits = load_splits(cfg)
         _, epochs = _load_or_pack_plan(splits, cfg, require_cached=bool(cfg.strict_pack))
@@ -709,7 +744,6 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
         if use_cuda:
             torch.cuda.reset_peak_memory_stats(device)
         start = time.perf_counter()
-        warm = min(5, steps - 1)
         norm_rows, timings, micro_timings, update_timings = [], [], [], []
         norm_names = ()
         gauge_weight = 0.0 if cfg.strict_pack else cfg.gauge_weight
@@ -718,12 +752,25 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
         score_digest = ""
         prefetched = Waited(_BatchPrefetcher(batches, device))
         first_wait = 0.0
+        profiler = None
+        trace_start = elapsed = plain_wait = None
+        plain_peak = None
+        stage_scope = nullcontext
+        stage_ops = {}
+
+        def peaks() -> tuple[float, float]:
+            if not use_cuda:
+                return 0.0, 0.0
+            return (torch.cuda.max_memory_allocated(device) / (1024**3),
+                    torch.cuda.max_memory_reserved(device) / (1024**3))
+
         for i, (b_id, buf, pre) in enumerate(prefetched):
+            opt_step = i // cfg.grad_accum
             if i % cfg.grad_accum == 0:
-                if use_cuda:
+                if use_cuda and profiler is None:
                     gpu_start = torch.cuda.Event(enable_timing=True)
                     gpu_start.record()
-                if i // cfg.grad_accum == warm:
+                if opt_step == warm:
                     if use_cuda:
                         torch.cuda.synchronize(device)
                     window_start = time.perf_counter()
@@ -732,46 +779,76 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
             shape = shapes[b_id]
             v = _dev_buf_to_views(buf, layouts[b_id])
             markers = (tuple(torch.cuda.Event(enable_timing=True) for _ in range(5))
-                       if use_cuda and i // cfg.grad_accum >= warm else None)
+                       if use_cuda and warm <= opt_step < plain_steps else None)
             if markers is not None:
                 markers[0].record()
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=use_cuda):
                 bb, bag, u = _batch_inputs(parts.backbone, v, shape, cfg, pre, training=True,
-                                          backbone_done=markers[1] if markers else None)
+                                          backbone_done=markers[1] if markers else None, **stage_ops)
                 if markers is not None:
                     markers[2].record()
-                out = parts.model(bb, bag)
+                with stage_scope("axial-forward"):
+                    out = parts.model(bb, bag)
             if markers is not None:
                 markers[3].record()
             if i == 0:
                 score_digest = hashlib.sha256(out.score.detach().float().contiguous().cpu().numpy()).hexdigest()
-            loss = _training_loss(out, bag, u, shape, cfg, gauge_weight)
-            if not cfg.strict_pack and gauge_weight <= 0:
-                gauge_weight = max(1e-3, cfg.gauge_share * float(loss.total.item()))
+            with stage_scope("loss"):
                 loss = _training_loss(out, bag, u, shape, cfg, gauge_weight)
-            step_loss = _regularize(loss.total, parts, cfg)
-            torch._assert_async(torch.isfinite(step_loss), "nonfinite IsoFormer profile loss")
-            (step_loss / cfg.grad_accum).backward()
+                if not cfg.strict_pack and gauge_weight <= 0:
+                    gauge_weight = max(1e-3, cfg.gauge_share * float(loss.total.item()))
+                    loss = _training_loss(out, bag, u, shape, cfg, gauge_weight)
+                step_loss = _regularize(loss.total, parts, cfg)
+                torch._assert_async(torch.isfinite(step_loss), "nonfinite IsoFormer profile loss")
+            with stage_scope("backward"):
+                (step_loss / cfg.grad_accum).backward()
             if markers is not None:
                 markers[4].record()
                 micro_timings.append(markers)
             if (i + 1) % cfg.grad_accum == 0:
-                opt_step = i // cfg.grad_accum
-                scale = lr_at(opt_step, total_steps, warmup_steps, cfg) / cfg.lr
-                norm, components = _update(parts, ema, cfg, scale, diagnostics=True)
+                with stage_scope("optimizer"):
+                    scale = lr_at(opt_step, total_steps, warmup_steps, cfg) / cfg.lr
+                    norm, components = _update(parts, ema, cfg, scale, diagnostics=True)
                 norm_names = ("joint", *components, "loss")
                 norm_rows.append(torch.stack((norm, *components.values(), step_loss.detach())))
-                if use_cuda:
+                if use_cuda and profiler is None:
                     gpu_end = torch.cuda.Event(enable_timing=True)
                     gpu_end.record()
                     timings.append((gpu_start, gpu_end))
                     if markers is not None:
                         update_timings.append((markers[-1], gpu_end))
+                if trace_out is not None and opt_step + 1 == plain_steps:
+                    torch.cuda.synchronize(device)
+                    elapsed = time.perf_counter() - window_start
+                    plain_wait = prefetched.take()
+                    plain_peak = peaks()
+                    torch.cuda.reset_peak_memory_stats(device)
+                    activity = torch.profiler.ProfilerActivity
+                    profiler = capture.enter_context(torch.profiler.profile(activities=[activity.CPU, activity.CUDA]))
+                    capture.enter_context(_dispatch_stage("trace-window"))
+                    stage_scope = _dispatch_stage
+                    stage_ops = {"extract": _dispatch_op("omni-extraction", extract_backbone),
+                                 "pack": _dispatch_op("bag-pack", build_peak_bag)}
+                    trace_start = time.perf_counter()
         if use_cuda:
             torch.cuda.synchronize(device)
-        elapsed = time.perf_counter() - window_start
+        end = time.perf_counter()
+        capture.close()
+        trace_report = {}
+        if profiler is not None:
+            kernels = _write_dispatch_trace(profiler, trace_out)
+            if not kernels:
+                print("Dispatch trace recorded no CUDA kernels", flush=True)
+            trace_report = {"dispatch_trace": {"path": str(trace_out), "first_update": plain_steps + 1,
+                                               "last_update": steps, "cuda_kernel_events": kernels,
+                                               "wall_s": end - trace_start, "peak_vram_gib": peaks()[0]}}
+        else:
+            elapsed = end - window_start
+            plain_wait = prefetched.take()
+            plain_peak = peaks()
         samples = torch.stack(norm_rows).cpu().numpy()
         gpu_ms = [a.elapsed_time(b) for a, b in timings[warm:]]
+        measured = plain_steps - warm
         phases = (np.array([[a.elapsed_time(b) for a, b in zip(markers[:-1], markers[1:], strict=True)]
                             for markers in micro_timings]) if micro_timings else None)
         report = {
@@ -779,7 +856,7 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
             "backbone_sha256": parts.sha256,
             "plan_bytes": receipt.file_digest(Path(cfg.plan_cache)) if cfg.plan_cache else None,
             "updates": steps,
-            "measured_updates": steps - warm,
+            "measured_updates": measured,
             "batch_order_sha256": receipt.frame_digest(pl.DataFrame({"batches": orders[0][:wanted]})),
             "initial_issued_score_sha256": score_digest,
             "median_device_window_ms": float(np.median(gpu_ms)) if gpu_ms else None,
@@ -788,16 +865,16 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
                 strict=True)) if phases is not None else None,
             "mean_optimizer_stream_ms": (float(np.mean([a.elapsed_time(b) for a, b in update_timings]))
                                          if update_timings else None),
-            "wall_ms_per_update": 1000 * elapsed / (steps - warm),
+            "wall_ms_per_update": 1000 * elapsed / measured,
             "initial_loader_wait_s": first_wait,
-            "prefetch_wait_ms_per_update": 1000 * prefetched.take() / (steps - warm),
-            "peak_vram_gib": torch.cuda.max_memory_allocated(device) / (1024**3) if use_cuda else 0.0,
-            "peak_reserved_gib": torch.cuda.max_memory_reserved(device) / (1024**3) if use_cuda else 0.0,
+            "prefetch_wait_ms_per_update": 1000 * plain_wait / measured,
+            "peak_vram_gib": plain_peak[0],
+            "peak_reserved_gib": plain_peak[1],
             "norms": {name: {"first": float(col[0]), "median": float(np.median(col)), "max": float(col.max()),
                              "zero": int((col == 0).sum())}
                       for name, col in zip(norm_names, samples.T, strict=True)},
             "nonfinite_values": int((~np.isfinite(samples)).sum()),
-        }
+        } | trace_report
     print("PROFILE SUMMARY:", json.dumps(report | {"usage": scope.report()}), flush=True)
 
 
@@ -1054,6 +1131,8 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--assert-no-edge-overflow", action="store_true")
         if name == "profile":
             sp.add_argument("--steps", type=int, default=20)
+            sp.add_argument("--trace-out", type=Path, help="save a Chrome CPU+CUDA trace of the tail updates")
+            sp.add_argument("--trace-updates", type=int, default=3, help="number of tail updates to trace")
     args = p.parse_args(argv)
     cfg = TrainConfig(
         run_dir=args.run_dir,
@@ -1113,7 +1192,7 @@ def main(argv: list[str] | None = None) -> None:
         assert_no_edge_overflow=args.assert_no_edge_overflow,
     )
     if args.cmd == "profile":
-        run_profile(cfg, steps=args.steps)
+        run_profile(cfg, steps=args.steps, trace_out=args.trace_out, trace_updates=args.trace_updates)
     elif args.cmd == "plan":
         run_plan(cfg)
     else:

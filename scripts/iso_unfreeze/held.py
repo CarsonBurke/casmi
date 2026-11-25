@@ -33,10 +33,13 @@ from scripts.setrank.current_w1 import SOURCES as W1_SOURCES
 ID = ("qid", "ik14")
 NATIVE = Path("tmp/omni_np_20261124/eval")
 W1 = Path("tmp/setrank_20261124/cv")
+W1_COPY_AUDIT = Path("tmp/iso_rag_20261124/fit-impact")
+H1_LISTS = Path("tmp/iso_unified_20261124/eval/h1-full")
 PANELS = ("np500", "h1", "clean_z", "w1")
 ARMS = ("frozen", "unfrozen")
 CAP = 128
 SHARD_ROWS = 64_000
+FIT_STEPS = 3423
 TREATMENT = {"unfreeze_backbone_mode", "backbone_lr_scale", "backbone_l2_sp_weight", "backbone_grad_checkpoint"}
 
 
@@ -156,6 +159,20 @@ def _np500(data: Path, out: Path, checkpoint: Path) -> tuple[pl.DataFrame, dict,
     return q, parts, inputs | {"nearest": nn, "omni_np": new, "omni_np_receipt": new_meta}
 
 
+def _w1_copy_flags(queries: pl.DataFrame, audit: Path) -> tuple[pl.DataFrame, Path]:
+    manifest = _json(audit / "manifest.json")
+    name = "w1-query-flags.parquet"
+    path = _signed(audit / name, manifest["outputs"][name])
+    identity = ["qid", "pool", "cls", "metric_key"]
+    flags = pl.read_parquet(path).rename({"truth_key": "metric_key"})
+    if (not flags.select(identity).sort("qid").equals(queries.select(identity).sort("qid"))
+            or flags["exclude_from_strict_w1"].null_count()
+            or flags.filter("exclude_from_strict_w1").sort("qid")["qid"].to_list()
+            != sorted(manifest["counts"]["w1_source_copy_qids"])):
+        raise ValueError("W1 containment flags address a different signed query roster")
+    return queries.join(flags.select("qid", "exclude_from_strict_w1"), on="qid", validate="1:1"), path
+
+
 def _w1(data: Path, out: Path) -> tuple[pl.DataFrame, dict, dict]:
     base = data / W1
     sealed = base / "w1-read.json"
@@ -169,6 +186,9 @@ def _w1(data: Path, out: Path) -> tuple[pl.DataFrame, dict, dict]:
         raise ValueError("W1 does not match the signed 128-candidate nomination")
     if rows.group_by("qid", "formula").agg(pl.col("source").n_unique()).filter(pl.col("source") > 1).height:
         raise ValueError("W1 needs joint packing for a formula that crosses native sources")
+    audit = data / W1_COPY_AUDIT
+    q, flags = _w1_copy_flags(q, audit)
+    rows = rows.join(q.filter("exclude_from_strict_w1").select("qid"), on="qid", how="anti")
     parts = {}
     for name in W1_SOURCES:
         native = data / "e2s/omni" / name
@@ -182,7 +202,8 @@ def _w1(data: Path, out: Path) -> tuple[pl.DataFrame, dict, dict]:
             raise ValueError(f"{name}: stale W1 acquisition bag")
         parts[name] = _publish(out, name, native, _with_truth(_projection(native, slate), q),
                                _proposal(slate), "union-topk")
-    return q, parts, {"slots": slots, "queries": queries, "slot_receipt": sealed}
+    return q, parts, {"slots": slots, "queries": queries, "slot_receipt": sealed,
+                      "w1_copy_audit": audit / "manifest.json", "w1_copy_flags": flags}
 
 
 def _full_proposal(native: Path, rows: pl.DataFrame, checkpoint: Path) -> tuple[pl.DataFrame, tuple[Path, Path]]:
@@ -212,9 +233,8 @@ def _label_clean_aliases(rows: pl.DataFrame, queries: pl.DataFrame, store) -> pl
         exact = store.metric_keys(unique, grant()).astype(str)
         if (np.char.str_len(exact) != 14).any():
             raise ValueError("conditional clean-z alias has no exact metric key")
-        keys = wanted["mkey"].to_numpy().copy()
-        keys[maybe] = exact[inverse]
-        wanted = wanted.with_columns(pl.Series("mkey", keys, dtype=pl.String))
+        keys = wanted["mkey"].scatter(maybe, pl.Series(exact[inverse].tolist(), dtype=pl.String))
+        wanted = wanted.with_columns(keys)
     return _with_truth(wanted.drop("skeleton"), queries)
 
 
@@ -226,15 +246,27 @@ def _h1(data: Path, out: Path, checkpoint: Path) -> tuple[pl.DataFrame, dict, di
     frozen, _ = frozen_panel(data / SIMDATA / "h1-compact")
     native = data / NATIVE / "h1"
     source = pl.read_parquet(frozen, columns=[*ID, "mkey"])
+    chemistry = data / H1_LISTS / "eval.json"
+    lists = _signed(chemistry.with_name("lists_s3.parquet"), _json(chemistry)["outputs"]["lists_s3.parquet"])
+    formulas = (pl.read_parquet(lists, columns=[*ID, "key", "formula", "source"]).filter(source="h1")
+                .rename({"key": "mkey"}).drop("source").unique())
+    source = source.join(formulas, on=[*ID, "mkey"], validate="1:1")
     rows = _with_truth(_projection(native, source), q)
-    if q.height != 154 or rows.height != 76_600 or rows.filter("is_true")["qid"].n_unique() != 145:
+    correct_formula = _h1_same_formula(rows, q)
+    if (q.height != 154 or rows.height != 76_600 or rows["formula"].null_count()
+            or correct_formula.height != 63_519 or correct_formula.filter("is_true")["qid"].n_unique() != 145
+            or rows.filter("is_true").height != correct_formula.filter("is_true").height):
         raise ValueError("H1 candidate or truth reach changed")
     acquisitions_match(q.rename({"scans": "spectra"}), pl.read_parquet(native / "queries.parquet"),
                        data / H1 / "tree/data/test/spectra_store")
     proposed, signed = _full_proposal(native, rows, checkpoint)
-    return q, {"h1": _publish(out, "h1", native, rows, proposed, "full-ctx")}, inputs | {
-        "panel": frozen, "omni_np": signed,
+    return q, {"h1": _publish(out, "h1", native, rows, proposed, "fixed-formula-ctx")}, inputs | {
+        "panel": frozen, "omni_np": signed, "formula_receipt": chemistry, "formula_lists": lists,
     }
+
+
+def _h1_same_formula(rows: pl.DataFrame, queries: pl.DataFrame) -> pl.DataFrame:
+    return rows.join(queries.select("qid", "formula"), on=["qid", "formula"], how="semi")
 
 
 def _clean_z(data: Path, out: Path, checkpoint: Path) -> tuple[pl.DataFrame, dict, dict]:
@@ -302,6 +334,10 @@ def _part(prepared: Path, name: str) -> tuple[Path, dict, dict]:
     config = binding["config"]["parts"][name]
     for file, digest in config["files"].items():
         _signed(part / file, digest)
+    if binding["config"]["panel"] == "w1" and "w1_copy_flags" not in binding["inputs"]:
+        raise ValueError("W1 held data must bind the inherited-backbone containment audit")
+    if binding["config"]["panel"] == "h1" and "formula_lists" not in binding["inputs"]:
+        raise ValueError("H1 held data must bind the exact candidate formulas")
     return part, config, binding
 
 
@@ -388,9 +424,50 @@ def _context_mode(part: Path) -> str:
     return "fixed-formula-ctx" if "formula" in schema else "fixed-ctx"
 
 
-def score(prepared: Path, name: str, checkpoint: Path, backbone: Path, out: Path) -> None:
+def _final_fit_contract(saved: dict) -> tuple[str, dict]:
+    mode, fit = _fit_contract(saved)
+    if saved["step"] != FIT_STEPS or not saved.get("val"):
+        raise ValueError(f"held scoring requires the final {FIT_STEPS}-update EMA with development results")
+    return mode, fit
+
+
+def layout(prepared: Path, out: Path, max_units: int = 1) -> None:
+    from casmi.isoformer.eval import _prepare_table_units, _select_fixed_context
+    from casmi.omni.evaluate import CostTables, load_table
+
+    manifest = prepared / "manifest.json"
+    inputs: dict = {"prepared": manifest}
+    parts = {}
+    with usage.Scope() as scope:
+        for name in _json(manifest)["config"]["parts"]:
+            part, _, _ = _part(prepared, name)
+            edges = part / "edges.npz"
+            table, _, queries, store, spectra, _, _ = load_table(part)
+            counts = CostTables(store, spectra, edges)
+            anchors = pl.read_parquet(part / "proposal.parquet", columns=[*ID, "score"])
+            selected = _select_fixed_context(table.with_row_index("orig_idx"), anchors,
+                                             by_formula=_context_mode(part) == "fixed-formula-ctx")
+            _, rs, shapes, bucket = _prepare_table_units(
+                part, selected, queries, store, spectra, counts, 64, max_units,
+            )
+            exact_edges = counts.inst(rs.i_mol, rs.i_spec)[:, 4].sum(dtype=np.int64)
+            work = []
+            for idx, shape in enumerate(shapes):
+                work.append({"batches": int((bucket == idx).sum()), "instances": shape.spectra,
+                             "edges": shape.edges, "input_bytes": shape.layout()[1], "formulas": shape.item_rows,
+                             "pairs": shape.pairs, "query_peaks": shape.upeaks})
+            parts[name] = {"drawings": table.height, "primary": int(selected["is_primary"].sum()),
+                           "instances": len(rs.i_mol), "edges": int(exact_edges), "buckets": work}
+            inputs[name] = [edges, part / "count.json"]
+            del counts, rs, spectra, store
+    out.parent.mkdir(parents=True, exist_ok=True)
+    receipt.write(out, receipt.receipt(inputs, {"parts": parts, "max_units": max_units, "usage": scope.report()}))
+
+
+def score(prepared: Path, name: str, checkpoint: Path, backbone: Path, out: Path, max_units: int = 1) -> None:
     import torch
 
+    from casmi.isoformer.checkpoints import require_checkpoint
     from casmi.isoformer.eval import score_table
     from casmi.omni.evaluate import count_basis
 
@@ -401,7 +478,8 @@ def score(prepared: Path, name: str, checkpoint: Path, backbone: Path, out: Path
     saved = torch.load(checkpoint, map_location="cpu", mmap=True, weights_only=False)
     if saved.get("backbone_sha256") != base_hash["sha256"]:
         raise ValueError(f"{checkpoint}: expected the sealed Omni-np EMA")
-    mode, fit = _fit_contract(saved)
+    require_checkpoint(saved, checkpoint)
+    mode, fit = _final_fit_contract(saved)
     del saved
     base = torch.load(backbone, map_location="cpu", mmap=True, weights_only=False)
     adducts = tuple(base["omni"]["adducts"])
@@ -413,7 +491,7 @@ def score(prepared: Path, name: str, checkpoint: Path, backbone: Path, out: Path
     with TemporaryDirectory(dir=out.parent, prefix=f".{out.name}-") as workspace, usage.Scope() as scope:
         temp = Path(workspace) / "scores.parquet"
         score_table(checkpoint, part, temp, mode=context_mode, proposal_path=part / "proposal.parquet",
-                    max_units=1, backbone_ckpt=backbone)
+                    max_units=max_units, backbone_ckpt=backbone)
         values = pl.read_parquet(temp)
         if (not values.select(ID).equals(pl.read_parquet(part / "table.parquet", columns=ID))
                 or values.filter(pl.col("scored_by_iso") & ~pl.col("score").is_finite().fill_null(False)).height):
@@ -421,7 +499,7 @@ def score(prepared: Path, name: str, checkpoint: Path, backbone: Path, out: Path
         temp.replace(out)
         digest = receipt.receipt({"prepared": prepared / "manifest.json", "checkpoint": checkpoint,
                                   "edges": part / "edges.npz", "count": part / "count.json", "scores": out},
-                                 {"part": name, "mode": mode, "context_mode": context_mode,
+                                 {"part": name, "mode": mode, "context_mode": context_mode, "max_units": max_units,
                                   "fit": fit, "usage": scope.report()})
         receipt.write(out.with_suffix(".json"), digest)
 
@@ -436,9 +514,10 @@ def _score_rows(path: Path, part: Path, name: str, prepared: Path, mode: str, sc
                 "count": part / "count.json", "scores": path}
     for role, file in expected.items():
         _signed(file, result["inputs"][role])
-    scores = (pl.read_parquet(path, columns=[*ID, "score", "r_iso", "scored_by_iso"])
+    scores = (pl.read_parquet(path, columns=[*ID, "score", "r_iso", "ll_weighted", "scored_by_iso"])
               .select(*ID, pl.when("scored_by_iso").then("score").alias(score_col),
-                      pl.when("scored_by_iso").then("r_iso").alias(f"{score_col}_r_iso")))
+                      pl.when("scored_by_iso").then("r_iso").alias(f"{score_col}_r_iso"),
+                      pl.when("scored_by_iso").then("ll_weighted").alias(f"{score_col}_ll_weighted")))
     return scores, result
 
 
@@ -460,9 +539,8 @@ def _clean_keys(rows: pl.DataFrame, queries: pl.DataFrame, store) -> pl.DataFram
     exact = store.metric_keys(unique, grant()).astype(str)
     if (np.char.str_len(exact) != 14).any():
         raise ValueError("a rank-relevant conditional clean-z drawing has no exact metric key")
-    keys = rows["mkey"].to_numpy().copy()
-    keys[needed] = exact[inverse]
-    return _with_truth(rows.with_columns(pl.Series("mkey", keys, dtype=pl.String)), queries)
+    keys = rows["mkey"].scatter(needed, pl.Series(exact[inverse].tolist(), dtype=pl.String))
+    return _with_truth(rows.with_columns(keys), queries)
 
 
 def _paired_rows(prepared, part, name, scores) -> tuple[pl.DataFrame, list[dict]]:
@@ -477,6 +555,14 @@ def _paired_rows(prepared, part, name, scores) -> tuple[pl.DataFrame, list[dict]
     return rows, bindings
 
 
+def _channel_summaries(channels: dict[str, pl.DataFrame], groups: dict[str, pl.Expr]) -> dict:
+    result = {}
+    for channel, rows in channels.items():
+        columns = tuple(f"{arm}_{channel}" for arm in ARMS)
+        result[channel] = summaries(rows, groups, columns, ((columns[1], columns[0]),))
+    return result
+
+
 def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
     from casmi.e2s.isomers import IsomerStore
 
@@ -486,7 +572,7 @@ def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
     queries = _signed(prepared / "queries.parquet", config["queries"])
     q = pl.read_parquet(queries)
     store = IsomerStore.open(Path(config["data"]) / "e2s/isomers", unmasked=True) if panel == "clean_z" else None
-    sources, seen, per_part, names = [], None, {}, {}
+    sources, seen, per_part, names, channels = [], None, {}, {}, {}
     with usage.Scope() as scope:
         for name in config["parts"]:
             part = prepared / name
@@ -494,15 +580,17 @@ def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
             rows, bindings = _paired_rows(prepared, part, name, (frozen, unfrozen))
             sources.extend(folder / f"{name}.json" for folder in (frozen, unfrozen))
             pair = [(b["inputs"]["checkpoint"], b["config"]["fit"]) for b in bindings]
-            if (seen is not None and pair != seen) or pair[0][1] != pair[1][1]:
-                raise ValueError("A/B read mixes checkpoints or uses different update counts, axial recipes or fit inputs")
+            if ((seen is not None and pair != seen) or pair[0][1] != pair[1][1]
+                    or bindings[0]["config"]["max_units"] != bindings[1]["config"]["max_units"]):
+                raise ValueError("A/B read mixes checkpoints or differs in fit inputs, recipe, endpoint or packing")
             seen = pair
             if store is not None:
                 _signed(store.path / "meta.json", _json(part / "build.json")["inputs"]["catalogue"])
                 rows = _clean_keys(rows, q, store)
+            if panel == "h1":
+                table = _signed(part / "table.parquet", config["parts"][name]["files"]["table.parquet"])
+                rows = rows.join(pl.read_parquet(table, columns=[*ID, "formula"]), on=list(ID), validate="1:1")
             if panel in ("w1", "h1"):
-                # A formula group is complete within each native pack, but different formula groups of
-                # the same W1 query must compete in one final issued list.
                 per_part[name] = rows
             else:
                 panel_q = (q if panel in ("np500", "h1") else
@@ -510,7 +598,16 @@ def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
                 per_part[name] = query_rr(panel_q, rows, ARMS)
             if panel == "np500":
                 names[name] = rows.select(*ID, "mkey", *(f"{a}_r_iso" for a in ARMS), *ARMS)
-        if panel in ("w1", "h1"):
+                channels[name] = {
+                    channel: query_rr(q, rows, tuple(f"{arm}_{channel}" for arm in ARMS))
+                    for channel in ("ll_weighted", "r_iso")
+                }
+        h1_full = None
+        if panel == "h1":
+            issued = pl.concat(per_part.values(), how="diagonal_relaxed")
+            per = query_rr(q, _h1_same_formula(issued, q), ARMS)
+            h1_full = query_rr(q, issued, ARMS)
+        elif panel == "w1":
             per = query_rr(q, pl.concat(per_part.values(), how="diagonal_relaxed"), ARMS)
         elif panel == "np500":
             per = per_part["right"]
@@ -524,9 +621,14 @@ def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
         if panel in ("w1", "clean_z"):
             groups.update({pool: pl.col("pool") == pool for pool in q["pool"].unique().sort()})
         if panel == "w1":
+            if per.filter(pl.col("exclude_from_strict_w1") & pl.col("truth_present")).height:
+                raise ValueError("W1 read received a withheld query")
+            groups["without_linked_sources"] = ~pl.col("exclude_from_strict_w1")
             groups.update({f"{pool}/{cls}": (pl.col("pool") == pool) & (pl.col("cls") == cls)
                            for pool, cls in q.select("pool", "cls").unique().sort("pool", "cls").iter_rows()})
         primary = summaries(per, groups, ARMS, (("unfrozen", "frozen"),))
+        if h1_full is not None:
+            primary.update(summaries(h1_full, {"all_formulas": pl.lit(True)}, ARMS, (("unfrozen", "frozen"),)))
         permutation = {}
         if panel == "np500":
             p = names["right"].join(names["perm"], on=[*ID, "mkey"], validate="1:1", suffix="_perm")
@@ -534,14 +636,17 @@ def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
                 raise ValueError("permutation control candidate membership differs")
             permutation = {"groups": summaries(per_part["perm"], groups, ARMS, (("unfrozen", "frozen"),)),
                            "rho_r_iso": {a: spearman(p, (f"{a}_r_iso", f"{a}_r_iso_perm")) for a in ARMS},
-                           "rho_score": {a: spearman(p, (a, f"{a}_perm")) for a in ARMS}}
+                           "rho_score": {a: spearman(p, (a, f"{a}_perm")) for a in ARMS},
+                           "channel_ranks": _channel_summaries(channels["perm"], groups)}
+        channel_ranks = _channel_summaries(channels.get("right", {}), groups)
         out.parent.mkdir(parents=True, exist_ok=True)
         per.write_parquet(out.with_suffix(".parquet"))
         r = receipt.receipt({"prepared": bound, "scores": sources, "per_query": out.with_suffix(".parquet")},
                             {"panel": panel, "truth_inserted_conditional": config["truth_inserted_conditional"],
                              "nomination": {name: {k: v for k, v in part.items() if k != "files"}
                                             for name, part in config["parts"].items()},
-                             "metrics": primary, "permutation": permutation, "usage": scope.report()})
+                             "metrics": primary, "permutation": permutation, "channel_ranks": channel_ranks,
+                             "usage": scope.report()})
         receipt.write(out, r)
 
 
@@ -553,25 +658,30 @@ def main() -> None:
     p.add_argument("--data", type=Path, required=True)
     h = sub.add_parser("shard")
     h.add_argument("--shard-rows", type=int, default=SHARD_ROWS)
+    batch_layout = sub.add_parser("layout")
     s = sub.add_parser("score")
     s.add_argument("--part", required=True)
     s.add_argument("--checkpoint", type=Path, required=True)
+    for cmd in (batch_layout, s):
+        cmd.add_argument("--max-units", type=int, choices=(1, 2, 4), default=1)
     r = sub.add_parser("read")
     for arm in ARMS:
         r.add_argument(f"--{arm}", type=Path, required=True)
-    for cmd in (h, s, r):
+    for cmd in (h, batch_layout, s, r):
         cmd.add_argument("--prepared", type=Path, required=True)
     for cmd in (p, s):
         cmd.add_argument("--backbone", type=Path, required=True)
-    for cmd in (p, h, s, r):
+    for cmd in (p, h, batch_layout, s, r):
         cmd.add_argument("--out", type=Path, required=True)
     a = parser.parse_args()
     if a.cmd == "prepare":
         prepare(a.panel, a.data, a.out, a.backbone)
     elif a.cmd == "shard":
         shard(a.prepared, a.out, a.shard_rows)
+    elif a.cmd == "layout":
+        layout(a.prepared, a.out, a.max_units)
     elif a.cmd == "score":
-        score(a.prepared, a.part, a.checkpoint, a.backbone, a.out)
+        score(a.prepared, a.part, a.checkpoint, a.backbone, a.out, a.max_units)
     else:
         read(a.prepared, a.frozen, a.unfrozen, a.out)
 
