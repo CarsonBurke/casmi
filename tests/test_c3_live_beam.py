@@ -5,6 +5,7 @@ from casmi.absent import live_beam
 from casmi.absent.evolve import Parent, Proposal, _build_wire
 from casmi.absent.live_beam import BeamPolicy, BeamRequest, nominate, nominate_batch
 from casmi.chem import metric_key
+from casmi.generate.delta import counts, graph_counts
 from casmi.generate.edit_beam import Neighbour
 from casmi.generate.switch import from_smiles
 
@@ -68,6 +69,29 @@ def test_completes_open_exact_formula_graph_without_reparsing(monkeypatch):
     assert calls == [(2, 2), (3, 1)]
     assert [(part.smiles, part.key) for part in result.nominees] == [("CCCC", metric_key("CCCC"))]
     assert result.keep == 0
+
+
+def test_completes_neutral_second_hop_after_reaching_target_formula(monkeypatch):
+    founder = "CCCCCCO"
+    product = metric_key("CCCOC(C)C")
+    parent = Parent(founder, metric_key(founder), 1., _build_wire(founder))
+    obs = [("[M+H]+", np.array([[43.05, 1.]]))]
+    formula = "C6H14O"
+
+    def issue(*, complete_open):
+        return nominate(.8, formula, obs, [parent], [], policy=BeamPolicy(.7, complete_open=complete_open)).raw
+
+    first = issue(complete_open=False)
+    actual = issue(complete_open=True)
+    # In this exact fixture three off-formula intermediates precede the neutral leg.
+    monkeypatch.setattr(live_beam, "_OPEN", 3)
+    off_formula = issue(complete_open=True)
+    assert actual[:len(off_formula)] == off_formula
+    assert actual[:len(first)] == first
+    assert product in {item.key for item in actual[len(off_formula):]}
+    assert parent.key not in {item.key for item in actual}
+    assert len({item.key for item in actual}) == len(actual) <= 25
+    assert all(graph_counts(from_smiles(item.smiles)) == counts(formula) for item in actual)
 
 
 def test_founder_and_acquisition_caps_bound_search(monkeypatch):
@@ -143,6 +167,7 @@ def test_second_hop_reserve_replaces_only_the_filled_tail(monkeypatch):
     calls = []
     monkeypatch.setattr(live_beam, "fingerprint", lambda *args: np.zeros(live_beam.FP_WORDS, np.uint64))
     monkeypatch.setattr(live_beam, "propose", lambda *args, **kwargs: [])
+    monkeypatch.setattr(live_beam, "_OPEN", 1)
 
     def neighbours(graph, target, remaining, refs, sites, limit):
         calls.append((len(graph), remaining))
