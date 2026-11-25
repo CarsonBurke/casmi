@@ -438,12 +438,24 @@ class RowContextBlock(nn.Module):
         nn.init.zeros_(self.ffn[-1].bias)
         self.output_layers: tuple[nn.Linear, ...] = (self.out_proj, self.ffn[-1])
 
-    def forward(self, row_h: torch.Tensor, formula_mol: torch.Tensor, n_mols: int) -> torch.Tensor:
-        """`row_h`: `(F, d_row)`, `formula_mol`: `(F,)` int64 in `[0, n_mols)` (or `>= n_mols` for padding)."""
+    def forward(
+        self,
+        row_h: torch.Tensor,
+        formula_mol: torch.Tensor,
+        n_mols: int,
+        formula_valid: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """`row_h`: `(F, d_row)`, `formula_mol`: `(F,)` int64 in `[0, n_mols)`.
+
+        CRITICAL: `gpumatch._rows` sets `formula_mol = 0` on all padding formula rows. `formula_valid` MUST mask
+        out padding rows so they never pool into molecule 0 (which would break molecule-order permutation equivariance!).
+        """
         dev = row_h.device
         F_rows, d = row_h.shape
         K_c, H, hd = self.n_slots, self.heads, self.hd
         valid = (formula_mol >= 0) & (formula_mol < n_mols)
+        if formula_valid is not None:
+            valid = valid & formula_valid.bool()
         fm_safe = torch.where(valid, formula_mol, n_mols)
 
         h_norm = self.ln_in(row_h)
@@ -1177,7 +1189,12 @@ class IsoFormer(nn.Module):
         if self.frag_row_binder is not None and bb.frag_lo is not None:
             row_h = row_h + self.frag_row_binder(tok_adapt.to(dtype), bb).to(dtype)
         if self.row_context is not None and bb.formula_mol is not None:
-            row_h = self.row_context(row_h, bb.formula_mol, bb.glob.shape[0])
+            fvalid = (
+                bb.formula_valid
+                if bb.formula_valid is not None
+                else ((bb.formula_vec > 0).any(dim=-1) if bb.formula_vec is not None else None)
+            )
+            row_h = self.row_context(row_h, bb.formula_mol, bb.glob.shape[0], formula_valid=fvalid)
         return row_h
 
     def _encode_query_bag(

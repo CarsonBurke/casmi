@@ -33,12 +33,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "kaggle"))
-from build_assets import RELEASE, publish  # noqa: E402
+from build_assets import ENTROPY_REFERENCE, RELEASE, publish, search_equivalent  # noqa: E402
 
 HEADERS = ("casmi-overlay.json", "casmi-writer.json")
 CATALOGUE_MANIFEST = "casmi-inverse-catalogue.json"  # `casmi_w1_writer.CATALOGUE_MANIFEST`
 DB = "data/db/structures.parquet"
 OWNER = "marvintmb"
+ANALOG_SOURCE = "src/casmi/analogs.py"
 
 
 def digest(path: Path) -> str:
@@ -104,6 +105,23 @@ def derive(source: Path, slug: str, replace: dict[str, Path], data_root: Path, c
             (staging / rel).unlink()
             shutil.copyfile(file, staging / rel)
         header = json.loads((staging / header_name).read_text())
+        if binding := header.get("entropy_reference"):
+            protected = {"src/casmi/spectra.py", "data/corpus/structures.parquet"}
+            if protected.intersection(replace) or any(
+                rel.startswith(("data/corpus/spectra_store/", f"{ENTROPY_REFERENCE}/")) for rel in replace
+            ):
+                raise ValueError("an entropy-bound overlay cannot replace its spectrum reader, corpus or reference")
+            if ANALOG_SOURCE in replace:
+                before, after = source / ANALOG_SOURCE, staging / ANALOG_SOURCE
+                equivalent = binding.setdefault("search_equivalent", {})
+                old_digest = files[ANALOG_SOURCE]["sha256"]
+                key = ANALOG_SOURCE.removeprefix("src/")
+                record = equivalent.setdefault(key, {"native_sha256": old_digest, "served_sha256": old_digest,
+                                                       "differs_in": []})
+                if digest(before) != old_digest or record["served_sha256"] != old_digest:
+                    raise ValueError("the source overlay's entropy reader does not match its receipt")
+                changed = search_equivalent(before.read_text(), after.read_text())
+                record.update(served_sha256=digest(after), differs_in=sorted(set(record["differs_in"]) | set(changed)))
         patch = header.get("stage2_omni", {}).get("patch", {})
         for rel in replace:
             name = rel.removeprefix("src/")

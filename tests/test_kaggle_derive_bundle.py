@@ -1,11 +1,14 @@
 """scripts/kaggle/derive_bundle.py: a staged release derived from another by replacing named files."""
 
+import hashlib
 import importlib.util
 import json
 import os
 import stat
 import sys
 from pathlib import Path
+
+import pytest
 
 spec = importlib.util.spec_from_file_location("derive_bundle", Path(__file__).parents[1] / "scripts/kaggle/derive_bundle.py")
 derive_bundle = importlib.util.module_from_spec(spec)
@@ -58,6 +61,32 @@ def test_an_overlay_is_pinned_to_an_inverse_catalogue_of_the_database_it_serves(
     header = json.loads((out / "casmi-overlay.json").read_text())
     assert header["inverse_catalogue_sha256"] == derive_bundle.digest(catalogue / derive_bundle.CATALOGUE_MANIFEST)
     assert header["derived"]["inverse_catalogue_sha256"] == header["inverse_catalogue_sha256"]
+
+
+def test_deriving_analog_source_rebinds_its_receipt_without_changing_native_digest(tmp_path):
+    data = tmp_path / "data"
+    source = data / "kaggle/overlay"
+    rel = derive_bundle.ANALOG_SOURCE
+    native = "TOL_DA = 0.02\n\ndef analog_features(x):\n    return x\n"
+    binding = {"native_sha256": "native", "served_sha256": hashlib.sha256(native.encode()).hexdigest(),
+               "differs_in": ["prior_feature"]}
+    header = {"entropy_reference": {"search_equivalent": {"casmi/analogs.py": binding}}}
+
+    def build(staging):
+        (staging / rel).parent.mkdir(parents=True)
+        (staging / rel).write_text(native)
+        (staging / "casmi-overlay.json").write_text(json.dumps(header))
+
+    derive_bundle.publish(source, build)
+    candidate = tmp_path / "analogs.py"
+    candidate.write_text(native.replace("return x", "return x + 1"))
+    ready = derive_bundle.derive(source, "safe", {rel: candidate}, data)
+    got = json.loads((ready / "casmi-overlay.json").read_text())["entropy_reference"]["search_equivalent"]["casmi/analogs.py"]
+    assert got == {"native_sha256": "native", "served_sha256": derive_bundle.digest(candidate),
+                   "differs_in": ["analog_features", "prior_feature"]}
+    candidate.write_text(native.replace("0.02", "0.2"))
+    with pytest.raises(ValueError, match="beyond the feature side"):
+        derive_bundle.derive(source, "unsafe", {rel: candidate}, data)
 
 
 def test_an_inverse_catalogue_of_another_database_is_refused(tmp_path):

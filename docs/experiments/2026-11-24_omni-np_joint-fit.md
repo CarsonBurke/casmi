@@ -3,7 +3,7 @@ date: 2026-11-24
 line: omni-np
 arm: joint-fit
 status: completed
-result: "Sealed 86,543 fit owners and 248,678 rivals with zero audited overlap. Six planned epochs use 14.1–14.2% Enveda-180 acquisitions, 82.7–83.0% single-scan bags and 7.4–7.5% explicit NP rivals. The fixed fit completed 3,209 updates with zero overflows at 4.36/10.06 GiB host/device peaks. Fixed-panel scores pending."
+result: "Sealed 86,543 fit owners and 248,678 rivals with zero audited overlap. Six planned epochs use 14.1–14.2% Enveda-180 acquisitions, 82.7–83.0% single-scan bags and 7.4–7.5% explicit NP rivals. The fixed fit completed 3,209 updates with zero overflows at 4.36/10.06 GiB host/device peaks. Frozen IsoFormer load passes. The fixed ranking read misses promotion."
 topics: omni, np-chemistry, eval-protocol, metric-key, spectrum-density, domain-token, speed
 ---
 
@@ -120,3 +120,7 @@ GPU job `25222` completed all 3,209 updates with finite losses and gradients and
 CPU job `25231` loaded the checkpoint through IsoFormer and reached the mode check. The one-off verification referenced the domain flag by the wrong field name. Repeat the same native API read with the actual `neutral_domain` field and verify that the shared view replaces both sample input domain labels by `DOMAIN_UNKNOWN`. Expect the registered 2–5 CPU-s and no GPU with the same two slots and 3 GiB cap.
 
 The corrected verification, CPU job `25238`, loaded all 7,019,756 parameters through `casmi.isoformer.backbone.load_frozen_omni`. It confirmed finite frozen weights, eval mode, and identical unknown-domain routing for two distinct original domain inputs. The exact input manifest digest is carried by the step-3,209 EMA and matches the reverified on-disk fit. The checkpoint is 28,157,357 bytes. Verification used .55 GiB peak anon and .97 GiB with cache, within the bound. [Frozen-backbone receipt](../../data/tmp/omni_np_20261124/read/frozen-backbone.json)
+
+### 2026-11-24 · Fixed checkpoint decision
+
+The fixed EMA loads through the frozen IsoFormer interface and yields a certified zero-exposure clean-z reference. It misses the registered ranking thresholds. Across the final two 400-step log blocks, mean training CE fell from 1.034 to .870 while top-1 moved from .701 to .751. The training stream and learning rate change over these windows, and there is no fixed internal held read. The logged progress cannot attribute the external losses to training budget. [Complete fixed-panel read](2026-11-24_omni-np_fixed-panels.md)

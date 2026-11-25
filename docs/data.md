@@ -101,8 +101,21 @@ and 1,842,040 candidate drawings with a separate exact roster proof in `eval/cle
 `runs/omni/omni-np/sealed-v1/ema_3209.pt` (26.9 MiB) is the fixed final native Omni EMA.
 `data/tmp/omni_np_20261124/read/frozen-backbone.json` binds it to the zero-exposure fit and its tested
 IsoFormer frozen-load compatibility.
+The fixed metric receipts in `data/tmp/omni_np_20261124/read/` (under 100 KiB) bind the NP500, H1, W1
+and clean-z results to their exact score files and input rosters. The three late clean-z count tables
+add 42.7 MB across their existing packs, with their geometry manifests under `eval/z-other-geometry/`.
 [Fit registration](experiments/2026-11-24_omni-np_joint-fit.md) ·
 [Fixed panels](experiments/2026-11-24_omni-np_fixed-panels.md)
+
+## Unified IsoFormer Stage 3 inputs
+
+The Stage 3 training builder `scripts/iso_unified/lists_s3.py` binds metric keys, physical scans, direct-parent edit products, precursor formula windows, ABSENT targets and nullable evidence. The series-qualified release under `data/tmp/iso_unified_20261124/lists-s3-strict/` has 20,658 bags, 861,758 candidate rows and 54,996 distinct scans. Its 40,893 direct-parent edits pass registered product-series checks. `scripts/iso_unified/switch_pack.py` adds 1.21 GB of physical extents under `switch-pack/` and preserves the original kmine2 row prefix through a reflink. `scripts/iso_unified/geometry.py` seals the 2,313,136 exact candidate–scan counts. The old `lists-s3/` ledger is invalid for training and supplies audit evidence and deterministic prefix count reuse. [Ancestor audit](experiments/2026-11-24_iso-unified_lists-s3-ancestry.md) · [Product series](experiments/2026-11-24_iso-unified_edit-series.md)
+
+`eval/` (45 MiB) stores frozen W1 union-128, NP500 and H1 full and constrained model views. `scripts/iso_unified/evaluate.py` binds original candidate, formula, truth and acquisition identities and reads matched score receipts. NP500 masked pairs share the same rival rows and spectra. `scorer-input-v2/` binds the label-free model rows to counted packed evidence and raw peak counts. `scripts/iso_unified/score.py` stages those inputs and calls the Stage 3 scorer. [Evaluation protocol](experiments/2026-11-24_iso-unified_held-slate.md)
+
+`w1-packed/` (13 GiB) projects 351,632 frozen union nominations into a single counted store through `scripts/iso_unified/pack_w1.py`. It preserves original acquisition IDs, maps every candidate to its source packed drawing, and reuses byte-identical graph aliases and existing edge counts. It supplies whole-query shared Omni/IsoFormer serving and matched Stage 3 evaluation. [Projection](experiments/2026-11-24_iso-unified_w1-packed.md)
+
+`serve/` (1.4 MiB) contains the frozen NP500 K64 physical nominee keys, the 24,787 joint scores from `casmi.isoformer.serve`, and the fp16 profile receipts for the local serving qualification. [Serving record](experiments/2026-11-24_iso-unified_serve-shared.md)
 
 ## Guarded Spec2FP inputs
 
@@ -2703,6 +2716,31 @@ the 315,916-row sealed target-formula table, its writer spellings, score columns
 `benchmark/receipts/` preserves the CPU pack digests and GPU scope log after the transient inverse packs
 were reclaimed. `benchmark/read/` contains the shared guarded cut-forward, switch and writer read.
 `benchmark/read_omni/` contains the independent 500-query read using the guarded Omni checkpoint.
+
+### Formula-complement C3 crossover
+
+`data/cache/rdkit-*/c3-evolve-bridge-graphs-v1/` is a `casmi.cache.ValueStore` keyed by exact SMILES.
+Its nullable binary records contain neutral Kekulé sparse bonds, oriented bridge-side masks and
+elemental counts and small rooted fragment certificates. `casmi.absent.evolve.prepare_parents`
+extends the append-only store for the unique eligible parent drawings. The first 1,238-query pass
+left 30 MiB on disk. The decomposition excludes labelled truth structures from search inputs.
+
+`data/tmp/c3_evolve_20261124/` reuses the signed C3 panels and keeps the source certification,
+frozen 306,925-row direct/beam reference, previous guarded pointwise scores and the np500 baseline
+anchor IDs. `round1.parquet` holds 109,683 exact-formula offspring across the fixed queries, carrying
+the distinct donor keys. `support_round1/` holds exact per-query reach and links the earlier C3
+witness files. `stage*/` contains temporary verifier preparations and new score tables. The driver
+is `scripts/editsearch/c3_evolve_benchmark.sh`. [Protocol](experiments/2026-11-24_c3-evolve_fragment-complement-selection.md)
+
+`round2_clean_z.parquet` contains 65,931 continuation rows for clean-z. `support_round2_clean_z/`
+and `read_round1_clean_z/` preserve the final exact ceiling and the completed ranked comparison.
+`receipts/` retains the prepared-pack digests and GPU scope measurements. Native temporary inverse
+and IsoFormer arrays are reproducible from the sealed stage input tables.
+
+`witness_round1/` holds the 1,238-query same-drawing bridge proof and its evidence receipt. Its
+builder `scripts/editsearch/c3_evolve_witness.py` reads the fixed parent cache, intersects rooted
+complement signatures and verifies rebuilt metric keys. Truth fragments exist only inside the
+audit workers. The retained table contains query IDs, counts and witness donor keys.
 
 ### Edit proposer supervision and zero-delta benchmark
 

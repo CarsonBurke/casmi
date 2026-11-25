@@ -218,13 +218,15 @@ def _build_full_ctx_selection(df: pl.DataFrame, ctx_k: int = 32, cands: int = 64
     Returns a DataFrame with columns `(orig_idx, qid, row, unit_q, is_primary)` where:
     - Chunk 0 holds `[ctx + first (cands - ctx_k) tail]` with `is_primary = True` for all rows.
     - Chunk `j >= 1` holds `[ctx + next (cands - ctx_k) tail]` with `is_primary = True` ONLY for tail rows.
-    Every `ok` row has `is_primary == True` in exactly one chunk, evaluated against identical top-`ctx_k` anchors.
+    Every `ok` row has `is_primary == True` in exactly one chunk. If `ctx_anchor` is present, `_rk` must put
+    exactly the frozen anchors first, and the returned selection marks them in every chunk.
     """
     ok_df = df.filter(pl.col("ok")).sort(["qid", "_rk"])
     qids = ok_df["qid"].to_numpy()
     orig = ok_df["orig_idx"].to_numpy()
     rows = ok_df["row"].to_numpy()
-    tail_step = max(1, cands - ctx_k)
+    fixed = "ctx_anchor" in ok_df.columns
+    anchor = ok_df["ctx_anchor"].to_numpy() if fixed else None
 
     starts = np.flatnonzero(np.r_[True, qids[1:] != qids[:-1]])
     ends = np.r_[starts[1:], len(qids)]
@@ -234,6 +236,7 @@ def _build_full_ctx_selection(df: pl.DataFrame, ctx_k: int = 32, cands: int = 64
     out_row: list[np.ndarray] = []
     out_uq: list[np.ndarray] = []
     out_pri: list[np.ndarray] = []
+    out_ctx: list[np.ndarray] = []
     uq_counter = 0
 
     for s, e in zip(starts, ends, strict=True):
@@ -245,33 +248,41 @@ def _build_full_ctx_selection(df: pl.DataFrame, ctx_k: int = 32, cands: int = 64
             out_row.append(rows[s:e])
             out_uq.append(np.full(n, uq_counter, dtype=np.int64))
             out_pri.append(np.ones(n, dtype=bool))
+            if fixed:
+                out_ctx.append(anchor[s:e])
             uq_counter += 1
             continue
-        ctx_o = orig[s : s + ctx_k]
-        ctx_r = rows[s : s + ctx_k]
-        pos = s + ctx_k
+        count = int(anchor[s:e].sum()) if fixed else ctx_k
+        tail_step = max(1, cands - count)
+        ctx_o = orig[s : s + count]
+        ctx_r = rows[s : s + count]
+        pos = s + count
         first_chunk = True
         while pos < e:
             t_end = min(pos + tail_step, e)
             nt = int(t_end - pos)
-            tot = ctx_k + nt
+            tot = count + nt
             out_orig.append(np.concatenate([ctx_o, orig[pos:t_end]]))
             out_qid.append(np.full(tot, q, dtype=qids.dtype))
             out_row.append(np.concatenate([ctx_r, rows[pos:t_end]]))
             out_uq.append(np.full(tot, uq_counter, dtype=np.int64))
             pri = np.ones(tot, dtype=bool)
             if not first_chunk:
-                pri[:ctx_k] = False
+                pri[:count] = False
             out_pri.append(pri)
+            if fixed:
+                out_ctx.append(np.arange(tot) < count)
             uq_counter += 1
             first_chunk = False
             pos = t_end
 
     if not out_orig:
-        return pl.DataFrame(
-            schema={"orig_idx": pl.UInt32, "qid": df.schema["qid"], "row": df.schema["row"], "unit_q": pl.Int64, "is_primary": pl.Boolean}
-        )
-    return pl.DataFrame(
+        schema = {"orig_idx": pl.UInt32, "qid": df.schema["qid"], "row": df.schema["row"], "unit_q": pl.Int64,
+                  "is_primary": pl.Boolean}
+        if fixed:
+            schema["ctx_anchor"] = pl.Boolean
+        return pl.DataFrame(schema=schema)
+    result = pl.DataFrame(
         {
             "orig_idx": np.concatenate(out_orig),
             "qid": np.concatenate(out_qid),
@@ -280,6 +291,23 @@ def _build_full_ctx_selection(df: pl.DataFrame, ctx_k: int = 32, cands: int = 64
             "is_primary": np.concatenate(out_pri),
         }
     )
+    return result.with_columns(ctx_anchor=pl.Series(np.concatenate(out_ctx))) if fixed else result
+
+
+def _select_fixed_context(df: pl.DataFrame, anchors: pl.DataFrame, ctx_k: int = 32, cands: int = 64) -> pl.DataFrame:
+    """Order candidate groups around frozen, evidence-ranked anchors shared by every chunk."""
+    keys = ["qid", "ik14"]
+    if not 0 <= ctx_k < cands:
+        raise ValueError("fixed context must leave room for candidate tails")
+    ranked = (anchors.filter(pl.col("score").is_finite())
+              .select(*keys, anchor_score="score")
+              .sort("qid", "anchor_score", "ik14", descending=[False, True, False])
+              .group_by("qid", maintain_order=True).head(ctx_k))
+    order = (df.join(ranked, on=keys, how="left", validate="1:1")
+             .sort("qid", "anchor_score", "ik14", descending=[False, True, False], nulls_last=True)
+             .with_columns(ctx_anchor=pl.col("anchor_score").is_not_null())
+             .with_row_index("_rk"))
+    return _build_full_ctx_selection(order, ctx_k=ctx_k, cands=cands)
 
 
 @torch.no_grad()
@@ -299,6 +327,7 @@ def score_table(
     hits: int = 32,
     p_max_override: int = 0,
     seed: int = 0,
+    backbone_ckpt: Path | None = None,
 ) -> None:
     """Score a packed omni table (`np500/table`, `np500/table_perm`, `data/e2s/omni/w1`, or `w1-rest`)."""
     from concurrent.futures import ThreadPoolExecutor
@@ -322,7 +351,13 @@ def score_table(
     if pool and "pool" in df.columns:
         df = df.filter(pl.col("pool") == pool)
 
-    if mode in ("topk", "topk-plus-random", "full-ctx", "union-topk"):
+    if mode == "fixed-ctx":
+        if proposal_path is None:
+            raise ValueError("--proposal is required for mode=fixed-ctx")
+        cands = 64
+        anchors = pl.read_parquet(proposal_path, columns=["qid", "ik14", "score"])
+        sel = _select_fixed_context(df, anchors, cands=cands)
+    elif mode in ("topk", "topk-plus-random", "full-ctx", "union-topk"):
         if proposal_path is None:
             raise ValueError(f"--proposal is required for mode={mode}")
         prop = pl.read_parquet(proposal_path, columns=["qid", "ik14", "score"]).rename({"score": "prop_score"})
@@ -423,7 +458,7 @@ def score_table(
     model, mcfg, bb_path = load_isoformer(ckpt_path, device)
     if device.type == "cuda":
         model.compile_hot_blocks()
-    backbone = load_frozen_omni(bb_path, device)
+    backbone = load_frozen_omni(backbone_ckpt or bb_path, device)
     b_summary = ", ".join(
         f"b{bi}:{int((bucket == bi).sum())} (inst={sh.spectra},e={sh.edges})" for bi, sh in enumerate(shapes)
     )
@@ -441,6 +476,8 @@ def score_table(
 
     amp_dt = device_amp_dtype(device) if device.type == "cuda" else torch.float32
     n_batches = len(rs.ends)
+    fixed_context = sel["ctx_anchor"].to_numpy() if mode == "fixed-ctx" else None
+    overflow = torch.zeros((), dtype=torch.int64, device=device) if fixed_context is not None else None
 
     # Prefetch CPU collation + PeakBag/Numba annotation 4 batches ahead on 2 threads to overlap CPU work with GPU scoring
     carrier = adduct_carrier_array(backbone) if mcfg.use_subformula_ann else None
@@ -471,6 +508,7 @@ def score_table(
                 futs.append(pool_ex.submit(_collate, b + 4))
             sh = shapes[bk]
             v = views(buf, layouts[bk])
+            cids, gpos = rs.cells_of(b)
             with torch.autocast(device.type, dtype=amp_dt, enabled=device.type == "cuda"):
                 bb = extract_backbone(backbone, v, sh, hits, read=True)
                 bag, _u = build_peak_bag(
@@ -484,8 +522,13 @@ def score_table(
                     compute_ann=mcfg.use_subformula_ann,
                     pre=pre,
                 )
+                if fixed_context is not None:
+                    mask = np.zeros(sh.units * cands, dtype=bool)
+                    mask[gpos] = fixed_context[cids]
+                    mask = torch.from_numpy(mask.reshape(sh.units, cands)).to(device, non_blocking=True)
+                    bag = bag._replace(ctx_mask=mask)
+                    overflow.add_(bb.edge_overflow.sum())
                 res = model(bb, bag)
-            cids, gpos = rs.cells_of(b)
             s_flat = res.score.reshape(-1).cpu().numpy()
             l_flat = res.ll_weighted.reshape(-1).cpu().numpy()
             r_flat = res.r_iso.reshape(-1).cpu().numpy()
@@ -497,6 +540,9 @@ def score_table(
             if (b + 1) % 200 == 0 or (b + 1) == n_batches:
                 release_random()
                 print(f"  batch {b+1}/{n_batches} ({time.perf_counter()-t0:.1f}s)", flush=True)
+
+    if overflow is not None and overflow.item():
+        raise RuntimeError(f"{table_dir}: kinetic edge overflow in the fixed-context read")
 
     scored_df = (
         sel.select("orig_idx", "is_primary")
@@ -1176,7 +1222,7 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("--table", required=True)
     sp.add_argument("--out", required=True)
     sp.add_argument("--pool", default="")
-    sp.add_argument("--mode", choices=("full", "full-ctx", "topk", "topk-plus-random", "union-topk"), default="full")
+    sp.add_argument("--mode", choices=("full", "full-ctx", "fixed-ctx", "topk", "topk-plus-random", "union-topk"), default="full")
     sp.add_argument("--proposal", default="")
     sp.add_argument("--partner-proposal", default="")
     sp.add_argument("--nomination", default="")

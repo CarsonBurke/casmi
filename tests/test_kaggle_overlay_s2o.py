@@ -104,7 +104,36 @@ def tree(tmp_path_factory) -> Path:
 def run(tree: Path, body: str) -> subprocess.CompletedProcess:
     code = textwrap.dedent(body)
     return subprocess.run([PY, "-c", code], cwd=tree, capture_output=True, text=True,
-                          env={"PYTHONPATH": str(tree / "src"), "PATH": "/usr/bin:/bin", "OMP_NUM_THREADS": "2"})
+                          env={"PYTHONPATH": str(tree / "src"), "PATH": "/usr/bin:/bin", "OMP_NUM_THREADS": "2",
+                               "CUDA_VISIBLE_DEVICES": ""})
+
+
+def test_entropy_stamps_preserve_native_scores_with_and_without_rounded_losses(tree):
+    done = run(tree, """
+        from pathlib import Path
+        import numpy as np
+        from casmi.analogs import FlashEntropySearchCore, _index
+
+        for precursor, fast in ((200.0, True), (float(2**21), False)):
+            path = Path(f"index-{int(precursor)}")
+            baseline = FlashEntropySearchCore()
+            baseline.build_index([{"precursor_mz": precursor,
+                                   "peaks": np.array([[100, 0.4], [100.05, 0.6]], np.float32)}])
+            baseline.write(path)
+            np.save(path / "mols.npy", np.array([7], np.int64))
+            candidate, _ = _index(path)
+            assert candidate._stamp_safe is fast
+            if not fast:
+                losses = candidate.index[candidate.index_names.index("all_nl_mass")]
+                assert losses[0] == losses[1]
+            query = {"precursor_mz": precursor + 50,
+                     "peaks": np.array([[100, 0.4], [150, 0.6]], np.float32)}
+            expected = baseline.search_hybrid(**query).view(np.uint32)
+            np.testing.assert_array_equal(expected, candidate.search_hybrid(**query).view(np.uint32))
+            candidate._thread.epoch = 0xFFFFFFFF
+            np.testing.assert_array_equal(expected, candidate.search_hybrid(**query).view(np.uint32))
+    """)
+    assert done.returncode == 0, done.stderr
 
 
 def test_omni_channels_are_renamed_to_the_columns_stage_2_reads(tree):

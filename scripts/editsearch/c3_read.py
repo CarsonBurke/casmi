@@ -18,7 +18,7 @@ KEY = ["panel", "qid", "ik14"]
 QUERY = KEY[:2]
 
 
-def _calibrate(table: pl.DataFrame, heads: tuple[str, ...]) -> pl.DataFrame:
+def _calibrate(table: pl.DataFrame, heads: tuple[str, ...], *, panel_fallback: bool = False) -> pl.DataFrame:
     """Use the fixed base slate as the normalization reference for every arm of a query."""
     base = table.filter("base")
     metrics = []
@@ -27,12 +27,17 @@ def _calibrate(table: pl.DataFrame, heads: tuple[str, ...]) -> pl.DataFrame:
         metrics += [valid.mean().alias(f"{col}_mean"), valid.std(ddof=0).alias(f"{col}_sd")]
     centers = base.group_by(QUERY).agg(*metrics)
     table = table.join(centers, on=QUERY, how="left")
+    if panel_fallback:
+        panel = base.group_by("panel").agg(*metrics).rename(lambda name: f"panel_{name}" if name != "panel" else name)
+        table = table.join(panel, on="panel", how="left")
     scores = []
     present = []
     for col in heads:
         value = pl.when(pl.col(col).is_finite()).then(pl.col(col))
-        mean = pl.coalesce(pl.col(f"{col}_mean"), value.mean().over(QUERY))
-        sd = pl.coalesce(pl.col(f"{col}_sd"), value.std(ddof=0).over(QUERY))
+        fallback_mean = pl.col(f"panel_{col}_mean").fill_null(0.0) if panel_fallback else value.mean().over(QUERY)
+        fallback_sd = pl.col(f"panel_{col}_sd") if panel_fallback else value.std(ddof=0).over(QUERY)
+        mean = pl.coalesce(pl.col(f"{col}_mean"), fallback_mean)
+        sd = pl.coalesce(pl.col(f"{col}_sd"), fallback_sd)
         sd = pl.when(sd > 1e-8).then(sd).otherwise(1.0)
         scores.append(((value - mean) / sd).fill_null(0.0))
         present.append(value.is_not_null())
