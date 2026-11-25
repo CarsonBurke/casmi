@@ -149,3 +149,24 @@ inverse scoring. The run cost 2.1 CPU-s with .637 GiB peak anon.
 The verified support is 68/204 z_np when direct writer draws and two-edit witnesses are unioned. More
 accurate ranking of the 96 emitted rows cannot restore candidates that the graph proxy already discarded.
 The next proposal mechanism needs spectral evidence when selecting moves.
+
+### Direct writer-only read
+
+While the switch lease is queued, compare exact K=40 unguided archive candidates to their union with the K=40
+guided archive. Order by the maximum stored conditional score for each key across the available archive
+spellings. This diagnostic omits catalogue and edits. It tests the diversity and displacement of the archived
+writer samples before teacher rescoring. Given the first two archive lanes' direct reach, predict a small z_np
+change and a nonpositive np500 change. Estimated CPU less than 8 s (floor 1) and less than 0.75 GiB
+working memory (floor .25), zero GPU.
+
+The archived writer-only read used common scores on shared keys. Adding guided draws changed expected-tie
+MRR@25 by −.00002 on z_np, −.00008 on z_other, and +.00003 on np500. The guided slate contributed 0, 11 and
+3 new keys that matched truths, respectively. Reach@25 was .049 → .049, .088 → .086, and .198 → .200.
+Every new z_other hit fell below rank 25. This records the archive's additive contribution under its native
+conditional scores. The full beam test uses teacher PMI and separate spectral evidence.
+[Archive read and paired intervals](../../data/tmp/c3_search_20261124/archive_writer_read.json).
+
+The baseline and round-one inverse packs retained 116,755 and 117,344 candidate rows. CPU jobs 24980 and
+24984 used 171 and 197 CPU-s and peaked at 3.36 and 3.35 GiB anonymous. The original .22 CPU-h estimate
+overstated this packed path's compute. The packs occupy 1.6 and 1.9 GiB. Job 24987 is the first guarded
+GPU lease (snapshot `d065e914ee57`). It is queued under the shared GPU admission controller.
