@@ -129,7 +129,13 @@ including 898 heavy/minor contexts, 60,229 other public contexts and 15,891 synt
 produced by `scripts/omni_np/donor_tape.py` and consumed by the native planner. The matched units use the
 rank loss only. [V3 registration](experiments/2026-11-25_omni-np_v3-same-ion.md)
 `geometry-mode/` holds exact counts for the V3 roster, with 107,199 keys counted and 3,999,561 reused.
-`startup-interleaved/` is its 3,154-step native archive with pairs spread throughout each epoch.
+`startup-interleaved/` (7.0 GiB) is its 3,154-step native archive with pairs spread throughout each epoch.
+`runs/omni/omni-np/v3-matched/` (164 MiB) holds the live state and three native EMAs from
+`scripts/omni_np/fresh.py`, including the final `ema_9627.pt` (26.9 MiB).
+`data/tmp/omni_np_v3_20261125/frozen-backbone.json` binds the final EMA and its IsoFormer load proof.
+The `omni-v3-matched` score channels from `casmi.omni.evaluate` span the seven fixed NP500, H1, W1 and
+z_np packs (79 MiB). Signed native, transfer and nomination reads in the V3 experiment directory consume
+these scores. The checkpoint is a research artifact after the fixed promotion read.
 
 ## Unified IsoFormer Stage 3 inputs
 
