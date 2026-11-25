@@ -136,3 +136,31 @@ def test_strict_backbone_must_match_separately_attested_bytes(tmp_path):
     base.write_bytes(b"changed bytes")
     with pytest.raises(ValueError, match="backbone bytes"):
         _verified_backbone_digest(config)
+
+
+def test_dispatch_trace_cli_passes_tail_and_keeps_tracing_opt_in(monkeypatch, tmp_path):
+    received = []
+    monkeypatch.setattr(train, "run_profile", lambda cfg, **kwargs: received.append(kwargs))
+    trace = tmp_path / "dispatch.json"
+    train.main(["profile", "--steps", "50"])
+    train.main(["profile", "--steps", "50", "--trace-out", str(trace), "--trace-updates", "4"])
+    assert received == [
+        {"steps": 50, "trace_out": None, "trace_updates": 3},
+        {"steps": 50, "trace_out": trace, "trace_updates": 4},
+    ]
+
+
+def test_dispatch_trace_rejects_a_window_without_measured_plain_updates(tmp_path):
+    with pytest.raises(ValueError, match="uninstrumented measured update"):
+        train.run_profile(TrainConfig(), steps=8, trace_out=tmp_path / "dispatch.json")
+
+
+def test_dispatch_trace_reports_only_cuda_kernel_events(tmp_path):
+    gpu, cpu = torch.autograd.DeviceType.CUDA, torch.autograd.DeviceType.CPU
+    events = [SimpleNamespace(name=name, device_type=device)
+              for name, device in (("triton_fused", gpu), ("Memcpy HtoD", gpu), ("iso-unfreeze/optimizer", cpu))]
+    trace = tmp_path / "outputs" / "dispatch.json"
+    prof = SimpleNamespace(export_chrome_trace=lambda path: train.Path(path).write_text('{"traceEvents": []}'),
+                           events=lambda: events)
+    assert train._write_dispatch_trace(prof, trace) == 1
+    assert trace.read_text() == '{"traceEvents": []}'
