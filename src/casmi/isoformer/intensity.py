@@ -120,9 +120,9 @@ def compute_inst_peak_arrays(
     ls = torch.where(rp.real, t_live.log_share.float(), 0.0).clamp(min=LOG_SHARE_MIN)
     ls_max = torch.full((P_inst + 1,), -torch.inf, device=dev, dtype=torch.float32)
     ls_max = ls_max.scatter_reduce(
-        0, rp.dead, torch.where(rp.real, ls, torch.full_like(ls, -torch.inf)), reduce="amax", include_self=True
+        0, rp.dead, torch.where(rp.real, ls.detach(), torch.full_like(ls, -torch.inf)), reduce="amax", include_self=True
     )[:P_inst]
-    ls_top = torch.where(has_inst & torch.isfinite(ls_max), ls_max, torch.zeros_like(ls_max))
+    ls_top = torch.where(has_inst & torch.isfinite(ls_max), ls_max, torch.zeros_like(ls_max)).detach()
     exp_ls = torch.where(rp.real, torch.exp((ls - ls_top[rp.peak]).clamp(max=0.0)), 0.0)
     sum_exp = segment_pool(exp_ls[:, None], rp.dead, P_inst, presorted=True)[:, 0]
     log_p_hat = torch.where(has_inst, torch.log(sum_exp.clamp(min=1e-30)) + ls_top, -30.0)
@@ -434,7 +434,7 @@ class IntensityPhysics(nn.Module):
         has_grid: torch.Tensor,
         ok: torch.Tensor,
         ctx_mask: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+    ) -> tuple[torch.Tensor, torch.Tensor, tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
         """Compute per-peak `stream_delta (B, K, P, d)` and `peak_readout_core (B, K, 2*d_h)` plus `P_inst` arrays."""
         dev = bag_w.device
         with torch.autocast(dev.type, enabled=False):
@@ -454,12 +454,12 @@ class IntensityPhysics(nn.Module):
                 [(w_norm[..., None] * h_pk).sum(dim=2), (w_lin_norm[..., None] * h_pk).sum(dim=2)],
                 dim=-1,
             )  # (B, K, 2 * d_hidden)
-        return stream_delta, peak_core, (p_hat_raw_inst, p_expl_inst)
+        return stream_delta, peak_core, (log_p_hat_inst, p_hat_raw_inst, p_expl_inst)
 
     def readout_features(
         self,
         bb: BackboneOut,
-        inst_arrays: tuple[torch.Tensor, torch.Tensor],
+        inst_arrays: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
         peak_readout_core: torch.Tensor,
         inst_for_all: torch.Tensor | None,
         all_scan_valid: torch.Tensor,
@@ -470,7 +470,7 @@ class IntensityPhysics(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Compute `(pooled_delta, core_for_absent, s_int, r_int)` in fp32."""
         dev = all_scan_ll.device
-        p_hat_raw_inst, p_expl_inst = inst_arrays
+        _log_p_hat_inst, p_hat_raw_inst, p_expl_inst = inst_arrays
         with torch.autocast(dev.type, enabled=False):
             cand_dist, core_for_absent = compute_scan_distribution_stats(
                 bb, p_hat_raw_inst, p_expl_inst, inst_for_all, all_scan_valid, all_scan_ll,
@@ -497,3 +497,85 @@ class IntensityPhysics(nn.Module):
             abs_in = torch.cat([top_core, best5, min3], dim=-1)  # (B_q, 20)
             has_any = ref.any(dim=1)
             return torch.where(has_any, self.absent_dist_head(abs_in).squeeze(-1), torch.zeros(core_for_absent.shape[0], device=core_for_absent.device))
+
+
+def truth_instance_mask(
+    inst_for_all: torch.Tensor | None,
+    all_scan_valid: torch.Tensor,
+    truth_idx: torch.Tensor,
+    bag_has_truth: torch.Tensor,
+    n_inst: int,
+) -> torch.Tensor:
+    """Build `(S_inst,)` bool mask marking all valid `(truth_mol, scan)` instances in the batch."""
+    dev = all_scan_valid.device
+    mask = torch.zeros((n_inst,), device=dev, dtype=torch.bool)
+    if inst_for_all is None:
+        return mask
+    B_q, K, S_all = inst_for_all.shape
+    has_t = bag_has_truth.bool() & (truth_idx >= 0) & (truth_idx < K)
+    if not has_t.any():
+        return mask
+    t_idx = truth_idx.clamp(0, K - 1)[:, None, None].expand(B_q, 1, S_all)
+    t_inst = inst_for_all.gather(1, t_idx).squeeze(1)  # (B_q, S_all)
+    live = has_t[:, None] & all_scan_valid.bool() & (t_inst >= 0) & (t_inst < n_inst)
+    if live.any():
+        mask.scatter_(0, torch.where(live, t_inst, 0).reshape(-1), live.reshape(-1))
+    return mask
+
+
+def generative_bilateral_loss(
+    bb: BackboneOut,
+    log_p_hat_inst: torch.Tensor,
+    p_hat_raw_inst: torch.Tensor,
+    p_expl_inst: torch.Tensor,
+    truth_inst_mask: torch.Tensor,
+    *,
+    lin_int_weight: float = 0.5,
+    missing_mass_weight: float = 0.5,
+) -> torch.Tensor:
+    """Generative bilateral MS2 peak-intensity anchor `L_gen` on truth instances already inside S2/S3 batches.
+
+    Zero extra forward pass; anchors end-to-end unfrozen `S + Q + E` strictly onto MS2 physics (protecting
+    `perm_mrr25 <= 0.105`) while fixing `PEAK_POWER=0.5` base-peak dilution & false-positive missing peaks:
+      1. `L_nll_sqrt`: exact kinetic `-spec_ll` on truth instances (`I^0.5` + mass accuracy + noise gate).
+      2. `L_lin_int`: linear `I^1.0` (`w_lin = w_n^2 / sum w_n^2`) cross-entropy `-sum w_lin * p_expl_det * log_p_hat`
+         (simultaneously boosts base/major peaks AND pushes down `-Z_s` unobserved fragments!).
+      3. `L_miss`: explicit missing-mass FP veto `(1 - sum p_expl_det * p_hat_raw).clamp(0, 1)` penalizing predicted
+         fragment probability mass placed on peaks absent from the measured spectrum.
+    """
+    dev = bb.spec_ll.device
+    with torch.autocast(dev.type, enabled=False):
+        t_mask = truth_inst_mask.bool()
+        n_t = t_mask.float().sum()
+        if n_t.item() == 0.0:
+            return bb.spec_ll.new_zeros((), dtype=torch.float32)
+
+        # 1. Exact kinetic NLL anchor on truth scans
+        l_nll = -(bb.spec_ll.float() * t_mask.float()).sum() / n_t.clamp(min=1.0)
+
+        # 2. Linear I^1.0 cross-entropy + explicit missing-mass FP veto (live grads through `log_p_hat` & `p_hat_raw`)
+        S_inst = bb.spec_ll.shape[0]
+        p_spec = bb.peak_spec.long()
+        valid_p = (p_spec >= 0) & (p_spec < S_inst)
+        p_spec_safe = torch.where(valid_p, p_spec, S_inst)
+        spec_idx = p_spec.clamp(0, S_inst - 1)
+        w_p = torch.where(valid_p, bb.peak_w.detach().float().clamp(min=0.0), 0.0)
+        w_sq = w_p.square()
+        w_sq_tot = segment_pool(w_sq[:, None], p_spec_safe, S_inst)[:, 0].clamp(min=1e-12)
+        w_lin = torch.where(valid_p, w_sq / w_sq_tot[spec_idx], 0.0)
+
+        p_expl_det = torch.where(valid_p, p_expl_inst.detach().float(), 0.0)
+        w_expl = w_lin * p_expl_det
+        nll_pk = -w_expl * log_p_hat_inst.float().clamp(min=-15.0)
+        p_eff = p_expl_det * p_hat_raw_inst.float()
+
+        sums = segment_pool(torch.stack([nll_pk, w_expl, p_eff], dim=-1), p_spec_safe, S_inst)  # (S_inst, 3)
+        expl_w_s = sums[:, 1]
+        has_expl = t_mask & (expl_w_s >= 0.05)
+        n_expl = has_expl.float().sum().clamp(min=1.0)
+        l_lin = torch.where(has_expl, sums[:, 0] / expl_w_s.clamp(min=0.05), 0.0).sum() / n_expl
+
+        missing_s = (1.0 - sums[:, 2]).clamp(0.0, 1.0)
+        l_miss = (missing_s * t_mask.float()).sum() / n_t.clamp(min=1.0)
+
+        return l_nll + lin_int_weight * l_lin + missing_mass_weight * l_miss

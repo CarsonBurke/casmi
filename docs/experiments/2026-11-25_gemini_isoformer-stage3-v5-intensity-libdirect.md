@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: gemini
 arm: isoformer-stage3-v5-intensity-libdirect
-status: planned
-result: "unknown"
+status: stopped
+result: "Superseded before training by IsoFormer-E2E (2026-11-25_gemini_isoformer-e2e-v1.md); IntensityPhysics + LibraryDonorReadout v5 merged to main (d8d54e6a) and carried straight into the end-to-end single-trunk IsoFormer-E2E architecture."
 topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, library-matching, shortcut-leakage, spectrum-density, forward-model, c3-absent-truth
 code: src/casmi/isoformer/intensity.py, src/casmi/isoformer/library.py, src/casmi/isoformer/loss.py, src/casmi/isoformer/model.py, src/casmi/isoformer/data.py, src/casmi/isoformer/backbone.py, src/casmi/isoformer/serve.py, src/casmi/isoformer/eval.py, src/casmi/isoformer/train_s3.py, tests/test_isoformer_v5.py
 runs: runs/isoformer/stage3-v5-omni-v4-fast1e
