@@ -5,7 +5,7 @@ set -euo pipefail
 old=$(realpath "${1:?expected the sealed c3-search experiment directory}")
 out=$(realpath -m "${2:?expected the c3-evolve output directory}")
 inputs="$old/inputs"
-mkdir -p "$out"
+mkdir -p "$out/jobs"
 py="$(git rev-parse --path-format=absolute --git-common-dir)/../.venv/bin/python"
 export CASMI_CACHE_ROOT
 CASMI_CACHE_ROOT=$(realpath "${CASMI_CACHE_ROOT:-data/cache}")
@@ -28,11 +28,23 @@ cpu() {
 gpu() {
     local name=$1 limit=$2 mem=$3 vram=$4
     shift 4
-    local submission
+    local submission job details state
+    local ticket="$out/jobs/$name"
+    if [[ -s "$ticket" ]]; then
+        job=$(<"$ticket")
+        details=$(mlq show "$job") || return
+        state=$(awk '/^  state:/ {print $2; exit}' <<< "$details")
+        case "$state" in
+            queued|starting|running|succeeded) printf '%s\n' "$job"; return ;;
+        esac
+    fi
     submission=$("$py" scripts/omni/snap_submit.py "$name" "$limit" --memory-max "$mem" --vram "$vram" \
         --line c3-evolve --cpus 4 --priority 2 --env "CASMI_CACHE_ROOT=$CASMI_CACHE_ROOT" -- python "$@") || return
     printf '%s\n' "$submission" >&2
-    jq -er '.job' <<< "$submission"
+    job=$(jq -er '.job' <<< "$submission") || return
+    printf '%s\n' "$job" > "$ticket.tmp"
+    mv -- "$ticket.tmp" "$ticket"
+    printf '%s\n' "$job"
 }
 
 if [[ ! -e "$out/reference/reference.json" ]]; then
@@ -56,14 +68,12 @@ for depth in 1 2; do
             --depth "$depth" --out "$rows" "${parent_opts[@]}"
     fi
     previous+=("$rows")
-    if [[ ! -e "$stage/inputs.json" ]]; then
-        incumbent=()
-        if (( depth == 1 )); then
-            incumbent=(--incumbent)
-        fi
-        cpu "round$depth-stage" 100s 2G -m scripts.editsearch.c3_evolve scoring-inputs --inputs "$inputs" \
-            --reference "$out/reference" --round "$rows" --out "$stage" "${incumbent[@]}"
+    incumbent=()
+    if (( depth == 1 )); then
+        incumbent=(--incumbent)
     fi
+    cpu "round$depth-stage" 100s 2G -m scripts.editsearch.c3_evolve scoring-inputs --inputs "$inputs" \
+        --reference "$out/reference" --round "$rows" --out "$stage" "${incumbent[@]}"
     if [[ ! -e "$stage/verifier/prepare.json" ]]; then
         cpu "round$depth-verifier-pack" 10m 5G -m scripts.editsearch.c3_score prepare --inputs "$inputs" \
             --rounds "$stage/new.parquet" --out "$stage/verifier"

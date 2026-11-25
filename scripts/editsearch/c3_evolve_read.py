@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import polars as pl
@@ -10,6 +11,7 @@ import polars as pl
 from casmi import receipt, usage
 from scripts.editsearch.c3_beam import _write
 from scripts.editsearch.c3_evolve import build_slates
+from scripts.editsearch.c3_evolve_inputs import _verified_output
 from scripts.editsearch.c3_read import KEY, QUERY, _read_arm, summarize, truth_aliases
 
 CROSS = pl.col("evolve_depth").is_not_null()
@@ -53,6 +55,21 @@ def _support(rows: pl.DataFrame, truths: pl.DataFrame,
     return per_query, summary
 
 
+def _paired(ranks: pl.DataFrame, reference: str) -> list[dict]:
+    compared = (ranks.filter(pl.col("arm").is_in([reference, "round1", "evolved"]))
+                .with_columns(arm=pl.col("arm").replace(reference, "base")))
+    return summarize(compared)[1]
+
+
+def _truth_path(root: Path) -> Path:
+    root = root.resolve()
+    stage = root / "panels.json"
+    manifest = json.loads((root / "manifest.json").read_text())
+    if manifest["inputs"][str(stage)] != receipt.file_digest(stage):
+        raise ValueError("C3 manifest does not bind the truth panel receipt")
+    return _verified_output(root, json.loads(stage.read_text()), "truths.parquet")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--inputs", type=Path, required=True)
@@ -63,7 +80,7 @@ def main() -> None:
     ap.add_argument("--witnesses", type=Path, nargs="+", default=[])
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
-    inputs = {"truths": a.inputs / "truths.parquet", "reference": a.reference / "rows.parquet", "witnesses": a.witnesses}
+    inputs = {"truths": _truth_path(a.inputs), "reference": a.reference / "rows.parquet", "witnesses": a.witnesses}
     truths = pl.read_parquet(inputs["truths"])
     with usage.Scope() as scope:
         if a.scored is None:
@@ -71,6 +88,10 @@ def main() -> None:
             rows = build_slates(pl.read_parquet(inputs["reference"]), pl.concat([pl.read_parquet(p) for p in a.rounds]))
         else:
             inputs["scored"] = a.scored
+            score = json.loads(a.scored.with_suffix(".json").read_text())
+            if (score["config"]["output"] != receipt.file_digest(a.scored)
+                    or score["inputs"]["reference"] != receipt.file_digest(a.reference / "reference.json")):
+                raise ValueError("score table does not bind this candidate comparison")
             rows = pl.read_parquet(a.scored)
         rows = _label(rows, truths)
         support, counts = _support(rows, truths, [pl.read_parquet(p) for p in a.witnesses])
@@ -81,10 +102,8 @@ def main() -> None:
             ranks = pl.concat([_read_arm(rows.filter(membership), truths, name) for name, membership in ARMS.items()])
             _write(a.out / "per_query.parquet", ranks.sort("arm", *QUERY))
             stats, contrasts = summarize(ranks)
-            comparator = (ranks.filter(pl.col("arm").is_in(["incumbent", "round1", "evolved"]))
-                          .with_columns(arm=pl.col("arm").replace("incumbent", "base")))
-            _, versus_incumbent = summarize(comparator)
-            report.update(metrics=stats, versus_base=contrasts, versus_incumbent=versus_incumbent)
+            report.update(metrics=stats, versus_base=contrasts, versus_direct=_paired(ranks, "direct"),
+                          versus_incumbent=_paired(ranks, "incumbent"))
     report["scope"] = scope.report()
     receipt.write(a.out / "read.json", receipt.receipt(inputs, report))
     print(pl.DataFrame(counts), flush=True)

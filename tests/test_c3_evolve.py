@@ -1,7 +1,15 @@
 import numpy as np
 import polars as pl
+import pytest
 
-from scripts.editsearch.c3_evolve import KEY, _diverse, _heads, _shard_queries, build_slates
+from scripts.editsearch.c3_evolve import (
+    KEY,
+    _diverse,
+    _heads,
+    _sealed_directory,
+    _shard_queries,
+    build_slates,
+)
 from scripts.editsearch.c3_evolve_read import _support
 
 
@@ -15,6 +23,16 @@ def test_np500_and_clean_z_use_their_eligible_heads():
     auxiliary = rows.select(KEY).with_columns(writer_pmi=pl.lit(0.0), fwd_ll=pl.lit(0.0))
     score = _heads(rows, [judge, auxiliary])
     assert score["score"].to_list() == [0.0, 1.0, 0.0, 2.0]
+
+
+def test_query_without_anchor_uses_the_frozen_panel_gauge():
+    table = pl.DataFrame({"panel": ["clean_z"] * 4, "qid": [1, 1, 2, 2],
+                          "ik14": ["a", "b", "c", "d"], "anchor": [True, True, False, False]})
+    judge = table.select(KEY).with_columns(joint_mean=pl.Series([0.0, 2.0, 3.0, 100.0]),
+                                           iso=pl.lit(None, pl.Float64), writer_pmi=pl.lit(0.0), fwd_ll=pl.lit(0.0))
+    score = _heads(table, [judge])
+    removed = _heads(table.head(3), [judge])
+    assert score.filter(ik14="c")["score"].item() == removed.filter(ik14="c")["score"].item() == 2.0
 
 
 def test_support_counts_missing_queries_and_shared_membership():
@@ -43,3 +61,15 @@ def test_shard_keeps_each_query_intact_and_balances_scans():
 def test_select_diverse_elite_within_quality_order():
     bits = np.asarray([[7], [7], [7], [8], [16]], dtype=np.uint64)
     assert _diverse(bits, 3) == [0, 1, 3]
+
+
+def test_publish_stage_only_after_its_receipt_is_written(tmp_path):
+    dest = tmp_path / "stage"
+    with pytest.raises(ValueError, match="interrupted"), _sealed_directory(dest) as path:
+        (path / "rows").touch()
+        raise ValueError("interrupted before seal")
+    assert not dest.exists()
+    with _sealed_directory(dest) as path:
+        (path / "rows").touch()
+        (path / "manifest").touch()
+    assert sorted(p.name for p in dest.iterdir()) == ["manifest", "rows"]

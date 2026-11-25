@@ -6,7 +6,9 @@ import argparse
 import heapq
 import json
 import multiprocessing as mp
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import polars as pl
@@ -70,6 +72,17 @@ def _reference_rows(root: Path) -> pl.DataFrame:
     return pl.read_parquet(root / "rows.parquet")
 
 
+@contextmanager
+def _sealed_directory(out: Path):
+    if out.exists():
+        raise FileExistsError(out)
+    with TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as staging:
+        work = Path(staging) / "payload"
+        work.mkdir()
+        yield work
+        work.rename(out)
+
+
 def reference(a) -> None:
     """Freeze the direct controls and the previous registered beam without using truth labels."""
     roots = load_seed_pools(a.inputs)
@@ -99,15 +112,15 @@ def reference(a) -> None:
              .filter(pl.col("base") & (pl.col("panel") == "np500") & pl.col("score").is_finite())
              .select(*KEY, "score").sort(*QUERY, "score", "ik14", descending=[False, False, True, False])
              .group_by(QUERY, maintain_order=True).head(32))
-    a.out.mkdir(parents=True, exist_ok=False)
-    _write(a.out / "rows.parquet", table.sort(KEY))
-    _write(a.out / "old_scores.parquet", base_scores.select(*KEY, *old_heads))
-    _write(a.out / "iso_anchors.parquet", fixed)
     files = [a.archive / f"{part}.parquet" for part in ("base", "round1", "round2", "rewrite", "forward", "writer",
                                                                   "base_inv", "round1_inv", "round2_inv", "rewrite_inv")]
-    receipt.write(a.out / "reference.json", receipt.receipt(
-        {"archives": files, "queries": a.inputs / "queries.parquet", "seeds": a.inputs / "seeds.parquet"},
-        {"outputs": {p.name: receipt.file_digest(p) for p in a.out.glob("*.parquet")}, "rows": table.height}))
+    with _sealed_directory(a.out) as dest:
+        _write(dest / "rows.parquet", table.sort(KEY))
+        _write(dest / "old_scores.parquet", base_scores.select(*KEY, *old_heads))
+        _write(dest / "iso_anchors.parquet", fixed)
+        receipt.write(dest / "reference.json", receipt.receipt(
+            {"archives": files, "queries": a.inputs / "queries.parquet", "seeds": a.inputs / "seeds.parquet"},
+            {"outputs": {p.name: receipt.file_digest(p) for p in dest.glob("*.parquet")}, "rows": table.height}))
 
 
 def _seed_parents(seeds: pl.DataFrame, cap: int) -> pl.DataFrame:
@@ -185,6 +198,11 @@ def generate(a) -> None:
     workers = usage.Workers()
     with usage.Scope() as scope:
         if a.depth > 1:
+            ranked = json.loads(a.scores.with_suffix(".json").read_text())
+            if (ranked["inputs"]["rounds"] != [receipt.file_digest(p) for p in a.previous]
+                    or ranked["inputs"]["reference"] != receipt.file_digest(a.reference / "reference.json")
+                    or ranked["config"]["output"] != receipt.file_digest(a.scores)):
+                raise ValueError("continuation scores do not bind the frozen earlier rounds")
             prev = pl.concat([pl.read_parquet(p) for p in a.previous])
             parents = pl.concat([_elites(prev, pl.read_parquet(a.scores), pools.guard_keys, a.elites), parents])
             parents = parents.unique([*QUERY, "mkey"], maintain_order=True)
@@ -221,7 +239,7 @@ def _heads(table: pl.DataFrame, tables: list[pl.DataFrame]) -> pl.DataFrame:
     table = table.with_columns(
         spectral_judge=pl.when(pl.col("panel") == "np500").then("iso").otherwise("joint_mean"),
         base=pl.col("anchor").fill_null(False))
-    return _calibrate(table, HEADS)
+    return _calibrate(table, HEADS, panel_fallback=True)
 
 
 def _score_columns(a, table: pl.DataFrame) -> list[pl.DataFrame]:
@@ -236,9 +254,11 @@ def _score_columns(a, table: pl.DataFrame) -> list[pl.DataFrame]:
             additions = [pl.read_parquet(p, columns=[*KEY, name]) for p in paths]
             picked = pl.concat([picked, *additions], how="vertical_relaxed").unique(KEY, maintain_order=True)
         values.append(picked)
+    anchor_digest = receipt.file_digest(a.reference / "iso_anchors.parquet")
     for path in a.iso:
         saved = json.loads(path.with_suffix(".json").read_text())
         if (saved["config"]["panel"] != "np500" or saved["config"]["context"] != "fixed baseline anchors"
+                or saved["config"]["anchor_source"] != anchor_digest
                 or saved["inputs"]["scores"] != receipt.file_digest(path)
                 or any(saved["inputs"][role]["sha256"] != sha for role, sha in APPROVED.items())):
             raise ValueError(f"score is outside the np500 frozen-context binding: {path}")
@@ -276,6 +296,17 @@ def scoring_inputs(a) -> None:
     reference_path = a.reference / "reference.json"
     ref = _reference_rows(a.reference)
     query_path = a.inputs / "queries.parquet"
+    sources = {"reference": reference_path, "queries": query_path, "round": a.round}
+    if a.out.exists():
+        saved = json.loads((a.out / "inputs.json").read_text())
+        if (saved["inputs"] != {name: receipt.file_digest(path) for name, path in sources.items()}
+                or saved["config"].get("incumbent", a.incumbent) != a.incumbent
+                or saved["config"].get("shards", a.shards) != a.shards):
+            raise ValueError("scoring stage binds different inputs or sharding")
+        for name, digest in saved["config"]["outputs"].items():
+            if receipt.file_digest(a.out / name) != digest:
+                raise ValueError(f"changed verifier input: {name}")
+        return
     queries = pl.read_parquet(query_path)
     generated = _terminal(pl.read_parquet(a.round).select(PHYSICAL), queries)
     new = generated.join(ref.select(KEY), on=KEY, how="anti")
@@ -284,21 +315,20 @@ def scoring_inputs(a) -> None:
     if not a.incumbent:
         np_reference = np_reference.join(anchors.select(KEY), on=KEY, how="semi")
     iso_rows = pl.concat([np_reference, generated.filter(panel="np500")]).unique(KEY, maintain_order=True).sort(KEY)
-    root = a.out
-    root.mkdir(parents=True, exist_ok=False)
-    _write(root / "new.parquet", new)
-    _write(root / "clean_z.parquet", new.filter(panel="clean_z"))
     parts = {}
-    for i, qids in enumerate(_shard_queries(iso_rows, queries.filter(panel="np500"), a.shards)):
-        if qids:
-            path = root / f"iso-{i}.parquet"
-            frame = iso_rows.filter(pl.col("qid").is_in(qids))
-            _write(path, frame)
-            parts[path.name] = frame.height
-    receipt.write(root / "inputs.json", receipt.receipt(
-        {"reference": reference_path, "queries": query_path, "round": a.round},
-        {"iso_parts": parts, "pointwise_rows": new.height, "iso_rows": iso_rows.height,
-         "outputs": {p.name: receipt.file_digest(p) for p in root.glob("*.parquet")}}))
+    with _sealed_directory(a.out) as dest:
+        _write(dest / "new.parquet", new)
+        _write(dest / "clean_z.parquet", new.filter(panel="clean_z"))
+        for i, qids in enumerate(_shard_queries(iso_rows, queries.filter(panel="np500"), a.shards)):
+            if qids:
+                path = dest / f"iso-{i}.parquet"
+                frame = iso_rows.filter(pl.col("qid").is_in(qids))
+                _write(path, frame)
+                parts[path.name] = frame.height
+        receipt.write(dest / "inputs.json", receipt.receipt(sources,
+            {"iso_parts": parts, "pointwise_rows": new.height, "iso_rows": iso_rows.height,
+             "shards": a.shards, "incumbent": a.incumbent,
+             "outputs": {p.name: receipt.file_digest(p) for p in dest.glob("*.parquet")}}))
     print({"iso_parts": parts, "pointwise_rows": new.height}, flush=True)
 
 
@@ -313,7 +343,7 @@ def score_union(a) -> None:
         {"reference": a.reference / "reference.json", "rounds": a.rounds, "inverse": a.inverse,
          "guarded_forward": a.forward, "guarded_writer": a.writer, "np500_iso": a.iso,
          "queries": a.inputs / "queries.parquet"},
-        {"head_names": HEADS, "rows": verified.height}))
+        {"head_names": HEADS, "rows": verified.height, "output": receipt.file_digest(a.out)}))
 
 
 def main() -> None:

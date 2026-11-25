@@ -240,6 +240,7 @@ def score(args: argparse.Namespace) -> None:
     if len(cells.cell):
         files["edges"] = args.prepared / "edges.npz"
     config = {"panel": NP500, "context": "fixed baseline anchors", "ctx_k": CTX_K, "max_units": 1,
+              "anchor_source": json.loads(preparation.read_text())["inputs"]["anchor_scores"],
               "rows": table.height, "scored_rows": int(output["scored_by_iso"].sum()), "instances": len(instances),
               "scope": scope.report()}
     receipt.write(args.out.with_suffix(".json"), receipt.receipt(files, config))
