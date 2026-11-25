@@ -296,3 +296,69 @@ def stage3_bag_loss(
         n_absent=n_abs,
         r_only_rank_ce=r_only_rank_ce,
     )
+
+
+def library_aux_loss(
+    s_analog: torch.Tensor | None,
+    s_exact: torch.Tensor | None,
+    has_analog: torch.Tensor | None,
+    has_exact: torch.Tensor | None,
+    cand_valid: torch.Tensor,
+    truth_idx: torch.Tensor,
+    bag_has_truth: torch.Tensor,
+    active: torch.Tensor,
+    *,
+    tau_analog: torch.Tensor | float = 1.0,
+    tau_exact: torch.Tensor | float = 1.0,
+) -> torch.Tensor:
+    """Zero-prior pure-library auxiliary CE eliminating in-sample `ll_weighted` gradient starvation.
+
+    Strictly masks on POST-DROPOUT live donor presence (`has_analog` / `has_exact`) among truth-present bags:
+      - `analog`: `CE(tau_a * s_analog, truth_idx)` on bags with >=1 live analog pair.
+      - `exact`: `CE(tau_e * (s_analog.detach() + s_exact), truth_idx)` on ALL bags with >=1 live exact pair
+        (both true C1 hits AND C2/C3 bags where a wrong rival has `same_key=True`, teaching the exact-hit
+        cosine/overlap threshold!).
+    """
+    if s_analog is None or s_exact is None or has_analog is None or has_exact is None:
+        return cand_valid.new_zeros((), dtype=torch.float32)
+    K = s_analog.shape[1]
+    act = active.bool() & cand_valid.any(dim=-1)
+    has_t = act & bag_has_truth.bool() & (truth_idx >= 0) & (truth_idx < K)
+    tgt = truth_idx.clamp(0, K - 1)
+    total = s_analog.new_zeros((), dtype=torch.float32)
+
+    m_a = has_t & has_analog.bool()
+    if m_a.any():
+        logits_a = (s_analog.float() * tau_analog).masked_fill(~cand_valid, -1e9)
+        ce_a = torch.nn.functional.cross_entropy(logits_a, tgt, reduction="none")
+        total = total + (ce_a * m_a.float()).sum() / m_a.float().sum().clamp(min=1.0)
+
+    m_e = has_t & has_exact.bool()
+    if m_e.any():
+        logits_e = ((s_analog.detach().float() + s_exact.float()) * tau_exact).masked_fill(~cand_valid, -1e9)
+        ce_e = torch.nn.functional.cross_entropy(logits_e, tgt, reduction="none")
+        total = total + (ce_e * m_e.float()).sum() / m_e.float().sum().clamp(min=1.0)
+    return total
+
+
+def intensity_aux_loss(
+    s_int: torch.Tensor | None,
+    cand_valid: torch.Tensor,
+    truth_idx: torch.Tensor,
+    bag_has_truth: torch.Tensor,
+    active: torch.Tensor,
+    *,
+    tau_int: torch.Tensor | float = 1.0,
+) -> torch.Tensor:
+    """Pure-spectral intensity auxiliary CE on truth-present S3 bags (breaks frozen-Omni gradient starvation)."""
+    if s_int is None:
+        return cand_valid.new_zeros((), dtype=torch.float32)
+    K = s_int.shape[1]
+    act = active.bool() & cand_valid.any(dim=-1)
+    has_t = act & bag_has_truth.bool() & (truth_idx >= 0) & (truth_idx < K)
+    if not has_t.any():
+        return s_int.new_zeros((), dtype=torch.float32)
+    tgt = truth_idx.clamp(0, K - 1)
+    logits = (s_int.float() * tau_int).masked_fill(~cand_valid, -1e9)
+    ce = torch.nn.functional.cross_entropy(logits, tgt, reduction="none")
+    return (ce * has_t.float()).sum() / has_t.float().sum().clamp(min=1.0)

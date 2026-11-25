@@ -1007,5 +1007,9 @@ def build_peak_bag(
         cand_ann_idx=cand_ann_idx_t,
         hard_cols=hard_cols,
         max_atoms=max_atoms_hint,
+        inst_for_all=inst_for_all,
+        peak_evidence_offset=(
+            bb.peak_evidence_offset[bag_up_t] * bag_valid_t.float() if bb.peak_evidence_offset is not None else None
+        ),
     )
     return bag, u
