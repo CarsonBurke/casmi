@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: iso-unfreeze
 arm: donor-centred-joint
-status: planned
-result: unknown
+status: running
+result: "All 2,049,606 donor pairs have exact packed geometry, zero copied-acquisition witnesses on the signed fit, and both matched 50-step CUDA profiles are queued."
 topics: omni, architecture, training-recipe, shortcut-leakage, eval-protocol
 code: src/casmi/isoformer/train_s3.py
 ---
@@ -191,3 +191,15 @@ CPU 25676 passed all 43 focused profile and held-contract tests in
 9.35 s at .72 GiB peak anon. The existing native gradient fixture
 used 324 MB against its 300 MB advisory limit. The shared Stage 3
 plan omits its native store references and retains exact spectrum slots.
+
+Profiles 25678 and 25679 use snapshot `0c098e5b6772`. Before admission,
+independently reconstruct the runtime checkpoint binding from the staged
+114 MiB cached plan and source files on CPU. This covers the real layout
+receipt and immutable store attachment without running any model forward.
+Forecast 2–12 CPU-s (floor 1), ≤1.3 GiB anon (floor .65), two slots and a 2 GiB
+cap.
+
+CPU 25691 validated the complete runtime binding against the real cached
+plan and store roots in nine lease-s at .72 GiB anonymous peak. The
+admitted layout and Stage 3 plan digests are `83dba6f152d8…` and
+`529579712a26…`. Both profile attempts wait under ordinary admission.
