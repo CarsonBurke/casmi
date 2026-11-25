@@ -289,3 +289,32 @@ Job 25051 loaded the checkpoint and failed before scoring on a nonexistent write
 writer's conditioning is `board`; the sealed config loads with `lossless=True` and `board=0`. Fix the
 compatibility guard and share one CUDA graph pool across its fixed buckets, as in job 24893. The retry
 uses the same prepared slate, digest, 8 GiB VRAM, and 5 GiB host. No prior scores need replacement.
+
+The guarded cuts-only checkpoint's matched reader measured 11.77–12.1 GiB VRAM across np500 and H1
+leases. Reserve 16 GiB for this candidate mix, retaining headroom for the generic reader's batch fitting.
+Adjust queued job 25047 in place. The registered 6 GiB host cap, query bags and candidate rows are unchanged.
+[Measured forward rereads](2026-11-24_simdata_matched-forward-read.md).
+
+Read switch joint plus teacher writer PMI as an ablation once the writer replay seals. Compare the same
+candidate slates, including the sampled masked completions. Expect z_np Reach@25 below .08 from the
+measured slate ceiling. On np500, predict guidance and the masked lane each change net MRR by less
+than .006 in magnitude. This measures the writer's contribution before adding either forward model.
+Estimated CPU work under 20 CPU-s (floor 5), peak .85 GiB anon (floor .35), zero GPU.
+
+### Switch + writer PMI ablation
+
+Job 25069 scored the complete 315,916-row slate. It took 97.3 lease-s, peaked at 2.47 GiB VRAM and
+1.75 GiB anon, and measured 36.9% GPU busy. Use 4 GiB host and 4 GiB VRAM for future same-shape writer
+reads. The paired ablation (25078) compares the matched base to beam + guided archive + masked samples.
+
+| Panel | Reach@25 | Reach@100 | MRR@25 | Paired MRR change, 95% interval |
+|---|---:|---:|---:|---:|
+| z_np | .0539 → .0490 | .0539 → .0588 | .01467 → .01065 | −.00402 [−.00712, −.00134] |
+| z_other | .0993 → .1105 | .1086 → .1442 | .02375 → .02171 | −.00204 [−.00740, +.00360] |
+| np500 | .1760 → .1360 | .2140 → .2780 | .04056 → .03193 | −.00863 [−.01457, −.00289] |
+
+The sampled masked arm adds zero exact truths across the three panels and adds about 5–6 scored decoys
+per query. It lowers MRR@25 relative to beam + guided under switch and writer PMI. The complete emitted
+z_np ceiling is 12/204, including both writer arms. That rules out the reach gate on this candidate set.
+[Switch and writer metrics](../../data/tmp/c3_search_20261124/benchmark/read_inverse_writer/read.json) ·
+[Writer replay receipt](../../data/tmp/c3_search_20261124/benchmark/writer.json).
