@@ -19,6 +19,7 @@ from casmi.compile_cache import grant
 from casmi.denovo.tokens import Vocab
 from casmi.e2s.isomers import COCONUT, LOTUS, IsomerStore
 from casmi.inverse.annotate import formula_counts
+from scripts.editsearch.c3_parent_pmi_inputs import read_ranks
 from scripts.editsearch.c3_preference_pack import (
     RAG,
     _encode_drawing,
@@ -199,15 +200,31 @@ def frozen_catalogue_lane(pool: pl.DataFrame, queries: pl.DataFrame, blocked: pl
             .drop("qkey").sort("qid", "slot"))
 
 
+def native_pmi_lane(pool: pl.DataFrame, queries: pl.DataFrame, blocked: pl.Series,
+                    ranks: pl.DataFrame) -> pl.DataFrame:
+    """Join an admitted rank onto the same direct physical catalogue as the control."""
+    fields = ["isomer_row", "formula", "metric_key", "smiles"]
+    matched = (ranks.join(queries.select("qid", "pack_mol", "formula", qkey="metric_key"),
+                          on=["qid", "formula"], validate="m:1")
+               .join(pool, on=fields, validate="m:1"))
+    if (len(matched) != len(ranks) or (matched["slot"] >= WIDTH).any()
+            or matched.select("qid", "slot").is_duplicated().any()
+            or matched.select("qid", "metric_key").is_duplicated().any()
+            or (matched["metric_key"] == matched["qkey"]).any()
+            or matched["metric_key"].is_in(blocked.implode()).any()):
+        raise ValueError("a native PMI parent crosses the query, catalogue or exact-key guard")
+    return matched.drop("qkey").sort("qid", "slot")
+
+
 def catalogue_slots(data: Path, guard: dict, queries: pl.DataFrame, blocked: pl.Series,
-                    vocab: Vocab, max_tokens: int, workers: int) -> tuple[pl.DataFrame, dict, dict]:
+                    vocab: Vocab, max_tokens: int, workers: int, *, ranks: pl.DataFrame | None = None) -> tuple[pl.DataFrame, dict, dict]:
     source = data / CATALOGUE
     signed = read_json(source)
     if signed["format"] != 2 or signed["inputs"]["guard"] != guard:
         raise ValueError("The catalogue admission proof uses a different joint fit guard")
     path = output_path(source, signed, "np-catalogue.parquet")
     pool = pl.read_parquet(path, columns=["isomer_row", "formula", "metric_key", "smiles", "flags"])
-    lane = frozen_catalogue_lane(pool, queries, blocked)
+    lane = frozen_catalogue_lane(pool, queries, blocked) if ranks is None else native_pmi_lane(pool, queries, blocked, ranks)
     physical = lane.select(pool.columns).unique().sort("isomer_row")
     store = IsomerStore.open(data / ISOMERS, unmasked=True)
     rows = physical["isomer_row"].to_numpy().astype(np.int64)
@@ -242,8 +259,8 @@ def catalogue_slots(data: Path, guard: dict, queries: pl.DataFrame, blocked: pl.
 
 
 def stage(data: Path, pack: Path, c3: Path, analog: Path, out: Path, db_source: str,
-          max_scans: int, max_tokens: int, workers: int) -> dict:
-    if db_source != "catalogue-order":
+          max_scans: int, max_tokens: int, workers: int, rank_archive: Path | None = None) -> dict:
+    if db_source not in ("catalogue-order", "pmi") or (db_source == "pmi") != (rank_archive is not None):
         raise ValueError("PMI requires a signed, owner-disjoint out-of-fold score archive over guarded physical catalogue rows")
     guard_path = pack / "fit_guard.json"
     cohort = read_json(guard_path)["cohort_sha256"]
@@ -270,7 +287,12 @@ def stage(data: Path, pack: Path, c3: Path, analog: Path, out: Path, db_source: 
     counts = fit_role_counts(queries) | {"fit_bags_withheld_for_outer_copies": outer_copies,
                                          "fit_bags_withheld_for_selection_owner_copies": before_selection_guard - len(queries)}
     measured, scans, measured_binding = measured_slots(data, pack, bank, native, queries, blocked, selection_roots, max_tokens)
-    db, arrays, db_binding = catalogue_slots(data, native.inputs["joint_guard"], queries, blocked, vocab, max_tokens, workers)
+    ranks, pmi = (read_ranks(rank_archive, c3.with_name("manifest.json"), "fit", queries)
+                  if rank_archive is not None else (None, None))
+    db, arrays, db_binding = catalogue_slots(data, native.inputs["joint_guard"], queries, blocked,
+                                             vocab, max_tokens, workers, ranks=ranks)
+    if pmi is not None:
+        db_binding["pmi"] = pmi
     n_mols = len(load_array(pack / "m_formula.npy"))
     role, off, rows = query_rows(queries, n_mols)
     slots, kinds = assemble_slots(n_mols, measured.select(*SLOT_FIELDS), db.select(*SLOT_FIELDS))
@@ -289,7 +311,9 @@ def stage(data: Path, pack: Path, c3: Path, analog: Path, out: Path, db_source: 
     return {"format": FORMAT, "config": {"scope": "fit-selection", "db_source": db_source,
              "writer_pack_cohort_sha256": cohort, "max_scans": max_scans, "max_parent_tokens": max_tokens,
              "measured_source": "signed Iso-RAG fit pivot ranks + guarded writer carrier consensus", "arms": list(ANALOG_ARMS),
-             "width": WIDTH, "roles": {"fit": 1, "selection": 2}, "catalogue_rank": "physical IsomerStore row ascending"},
+              "width": WIDTH, "roles": {"fit": 1, "selection": 2},
+             "catalogue_rank": ("fresh measured writer PMI, physical row tie break" if pmi is not None
+                                else "physical IsomerStore row ascending")},
             "inputs": native.inputs | {"c3": receipt.file_digest(c3), "fit_guard": receipt.file_digest(guard_path),
                        "analog_source": analog_binding, "copy_closure": copy_binding, "pack_molecules": receipt.file_digest(native.mols),
                        "pack_spectra": receipt.file_digest(native.scans), "roles": receipt.file_digest(native.roles_file),
@@ -304,6 +328,7 @@ def main() -> None:
     for name in ("data", "pack", "c3", "analog", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--db-source", choices=("catalogue-order", "pmi"), required=True)
+    parser.add_argument("--rank-archive", type=Path)
     parser.add_argument("--max-scans", type=int, default=9)
     parser.add_argument("--max-parent-tokens", type=int, default=128)
     args = parser.parse_args()
@@ -315,7 +340,7 @@ def main() -> None:
     with usage.Scope() as resources, TemporaryDirectory(dir=args.out.parent, prefix=f".{args.out.name}-") as temp:
         tmp = Path(temp)
         meta = stage(args.data.resolve(), args.pack.resolve(), args.c3, args.analog, tmp, args.db_source,
-                     args.max_scans, args.max_parent_tokens, min(8, grant()))
+                     args.max_scans, args.max_parent_tokens, min(8, grant()), args.rank_archive)
         receipt.write(tmp / "meta.json", meta | {"usage": resources.report()})
         tmp.rename(args.out)
     print(meta["counts"])
