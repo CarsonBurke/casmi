@@ -104,6 +104,16 @@ IsoFormer frozen-load compatibility.
 [Fit registration](experiments/2026-11-24_omni-np_joint-fit.md) ·
 [Fixed panels](experiments/2026-11-24_omni-np_fixed-panels.md)
 
+## Unified IsoFormer Stage 3 inputs
+
+The Stage 3 training builder `scripts/iso_unified/lists_s3.py` binds metric keys, physical scans, direct-parent edit products, precursor formula windows, ABSENT targets and nullable evidence. The series-qualified release under `data/tmp/iso_unified_20261124/lists-s3-strict/` has 20,658 bags, 861,758 candidate rows and 54,996 distinct scans. Its 40,893 direct-parent edits pass registered product-series checks. `scripts/iso_unified/switch_pack.py` adds 1.21 GB of physical extents under `switch-pack/` and preserves the original kmine2 row prefix through a reflink. `scripts/iso_unified/geometry.py` seals the 2,313,136 exact candidate–scan counts. The old `lists-s3/` ledger is invalid for training and supplies audit evidence and deterministic prefix count reuse. [Ancestor audit](experiments/2026-11-24_iso-unified_lists-s3-ancestry.md) · [Product series](experiments/2026-11-24_iso-unified_edit-series.md)
+
+`eval/` (45 MiB) stores frozen W1 union-128, NP500 and H1 full and constrained model views. `scripts/iso_unified/evaluate.py` binds original candidate, formula, truth and acquisition identities and reads matched score receipts. NP500 masked pairs share the same rival rows and spectra. `scorer-input-v2/` binds the label-free model rows to counted packed evidence and raw peak counts. `scripts/iso_unified/score.py` stages those inputs and calls the Stage 3 scorer. [Evaluation protocol](experiments/2026-11-24_iso-unified_held-slate.md)
+
+`w1-packed/` (13 GiB) projects 351,632 frozen union nominations into a single counted store through `scripts/iso_unified/pack_w1.py`. It preserves original acquisition IDs, maps every candidate to its source packed drawing, and reuses byte-identical graph aliases and existing edge counts. It supplies whole-query shared Omni/IsoFormer serving and matched Stage 3 evaluation. [Projection](experiments/2026-11-24_iso-unified_w1-packed.md)
+
+`serve/` (1.4 MiB) contains the frozen NP500 K64 physical nominee keys, the 24,787 joint scores from `casmi.isoformer.serve`, and the fp16 profile receipts for the local serving qualification. [Serving record](experiments/2026-11-24_iso-unified_serve-shared.md)
+
 ## Guarded Spec2FP inputs
 
 `data/tmp/spec2fp_20261124/population/` (11 MiB) maps 1,626,517 eligible fit scans and 2,540 internal selection scans to the existing isotope-aware WPack2 128-peak acquisition and molecule rows. It stores only physical and archive ordinals, true retained-peak counts and sampling strata. `scripts/spec2fp/population.py` binds the simdata v2 fit and selection artifacts and verifies the analog-ctx exact-key, series and copy exclusions. [Population audit](experiments/2026-11-24_spec2fp_guarded-inputs.md)

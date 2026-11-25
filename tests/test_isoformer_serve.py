@@ -1,0 +1,194 @@
+"""Joint serving taps the native computations in a single counted batch."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+
+import numpy as np
+import polars as pl
+import pytest
+import torch
+from test_e2s_kpack import packed, setup  # noqa: F401
+from test_e2s_ktrain import holding_shape
+
+from casmi import receipt
+from casmi.batchbuf import views
+from casmi.e2s.kpack import PackedSpectra
+from casmi.forward.model import ForwardConfig
+from casmi.isoformer.backbone import extract_backbone
+from casmi.isoformer.data import adduct_carrier_array, build_peak_bag, precompute_peak_bag_cpu
+from casmi.isoformer.model import IsoFormer, IsoFormerConfig
+from casmi.isoformer.serve import (
+    _iso_columns,
+    _omni_batch,
+    batch_metadata,
+    candidate_metadata,
+    iso_head,
+    load_guarded_evidence,
+    score_parity,
+    select_slate,
+    shared_backbone,
+)
+from casmi.omni.contracts import OmniShape
+from casmi.omni.data import QueryCells, QueryReadCollator, QueryReadSet
+from casmi.omni.model import OmniConfig, OmniModel
+from casmi.omni.train import QueryRead
+
+
+@pytest.mark.parametrize(("list_head", "stage3"), [(False, False), (True, False), (True, True)])
+def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed, list_head, stage3):  # noqa: F811
+    if stage3 and "use_absent_head" not in IsoFormerConfig.__dataclass_fields__:
+        pytest.skip("the current runtime predates Stage 3")
+    store, ss = packed
+    spectra = PackedSpectra.build(ss, max_peaks=32)
+    cells = QueryCells.of_terms(np.repeat([0, 1], 2), np.zeros(4), np.repeat([0, 1], 2), np.tile([0, 1], 2))
+    cands = 3 if stage3 else 2
+    rs = QueryReadSet("toy", store, spectra, cells, cands=cands)
+    rs.ends = np.array([1], np.int64)
+    base = holding_shape(store, spectra, rs.i_mol, rs.i_spec)
+    # Kinetic isotope rows can yield more matches than the fwd-v2 pair count on this fixture.
+    sh = OmniShape(**(asdict(base) | {"units": 1, "cands": cands, "queries": 1, "raw_peaks": True, "edges": 1024}))
+    counts = np.diff(spectra.off).astype(np.int32)
+    buf = QueryReadCollator(store, spectra, sh, counts)(rs, 0)["buf"]
+    v = views(buf, sh.layout()[0])
+    adducts = tuple(ss.adducts.names)
+    fwd = ForwardConfig(d_model=32, n_layers=1, n_heads=4, d_pair=16, n_adducts=len(adducts), noise_gate="peak")
+    net = OmniModel(OmniConfig(fwd, emission="kinetics", adducts=adducts, query=True, readout=True,
+                               query_dim=32, query_layers=1, query_heads=2, d_row=16, d_q=16,
+                               readout_dim=32, readout_heads=4, readout_list=list_head)).eval()
+    options = dict(use_absent_head=True, use_fit_summary=True, use_cand_ev=True, cand_struct_bias=True) if stage3 else {}
+    cfg = IsoFormerConfig(d_model=32, n_heads=4, cross_heads=4, d_mol=32, d_row=16, n_adducts=len(adducts),
+                          q_layers=1, ax_layers=1, ctx_k=2, comparative=True, p_max=12, s_max=2,
+                          anchor_bb_log_rho=True, use_subformula_ann=True, frag_atom_bind=True, row_context=True,
+                          **options)
+    iso = IsoFormer(cfg).eval()
+    with torch.no_grad():
+        iso.readout_head[-1].weight.fill_(0.01)
+        if stage3:
+            iso.ev_proj[-1].weight[0, :].fill_(0.3)
+    carrier = adduct_carrier_array(net)
+    pre = precompute_peak_bag_cpu(buf, sh, p_max=cfg.p_max, s_max=cfg.s_max, compute_ann=True,
+                                  adduct_carrier=carrier)
+    ref_bb = extract_backbone(net, v, sh, 4, read=True)
+    bag, _ = build_peak_bag(v, ref_bb, sh, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
+                            compute_ann=cfg.use_subformula_ann, peak_dropout=0.0, pre=pre)
+    meta = None
+    if stage3:
+        rows = pl.DataFrame({"qid": [1, 1], "ik14": ["a", "b"], "formula": ["C8", "C9"]})
+        evidence = pl.DataFrame({"qid": [1, 1], "ik14": ["b", "a"], "lib_sim_max": [None, 0.8]})
+        meta = batch_metadata(candidate_metadata(rows, evidence, cfg.n_ev_channels), sh, *rs.cells_of(0))
+        # Native score-bags uses arbitrary formula vocab IDs and finite channel cells.
+        values = torch.zeros((1, 3, 4))
+        observed = torch.zeros_like(values, dtype=torch.bool)
+        values[0, 0, 1] = 0.8
+        observed[0, 0, 1] = True
+        bag = bag._replace(cand_formula_id=torch.tensor([[18, 15, -1]]), cand_ev=values, cand_ev_valid=observed)
+    ref = iso(ref_bb, bag)
+    native_omni = QueryRead(net, sh, 4)(v)
+
+    counts = [0, 0, 0]
+    handles = []
+    for i, module in enumerate((net.structure.encoder.mol, net.query, net.emission)):
+        def called(_module, _args, _output, i=i):
+            counts[i] += 1
+        handles.append(module.register_forward_hook(called))
+    try:
+        actual = shared_backbone(net, v, sh, 4, torch.from_numpy(carrier))
+        iso_score = iso_head(iso, actual.backbone, v, sh, pre, meta)
+        pre_list_score, r_cell, r_list = _omni_batch(actual.omni, net, v, sh)
+    finally:
+        for handle in handles:
+            handle.remove()
+
+    assert counts == [1, 1, 1]
+    assert actual.backbone.table.n > 0
+    for name, a, b in zip(ref_bb._fields, actual.backbone, ref_bb, strict=True):
+        torch.testing.assert_close(a, b, atol=0, rtol=0, equal_nan=True, msg=lambda msg, name=name: f"{name}: {msg}")
+    for a, b in zip(iso_score[:5], ref[:5], strict=True):
+        torch.testing.assert_close(a, b, atol=0, rtol=0)
+    if stage3:
+        torch.testing.assert_close(iso_score.z_absent, ref.z_absent, atol=0, rtol=0)
+        z, prob = _iso_columns(iso_score, bag.cand_valid)[-2:]
+        expected = torch.sigmoid(ref.z_absent - torch.logsumexp(ref.score[:, :2], dim=-1))
+        torch.testing.assert_close(z, ref.z_absent.expand_as(z), atol=0, rtol=0)
+        torch.testing.assert_close(prob, expected.expand_as(prob), atol=0, rtol=0)
+        no_ev = meta._replace(evidence=None, evidence_valid=None)
+        fallback = iso_head(iso, actual.backbone, v, sh, pre, no_ev)
+        native_missing = iso(ref_bb, bag._replace(cand_ev=None, cand_ev_valid=None))
+        torch.testing.assert_close(fallback.score, native_missing.score, atol=0, rtol=0)
+        assert not torch.equal(fallback.score, iso_score.score)
+    torch.testing.assert_close(actual.omni.e.spec_ll, native_omni["spec_ll"], atol=0, rtol=0)
+    torch.testing.assert_close(pre_list_score, native_omni["cell_ll"] + native_omni["cell_r"], atol=0, rtol=0)
+    torch.testing.assert_close(r_cell, native_omni["cell_r"], atol=0, rtol=0)
+    assert r_list.isfinite().all()
+    if not list_head:
+        assert not r_list.count_nonzero()
+
+
+def test_slate_preserves_order_and_formula_units():
+    t = pl.DataFrame({"qid": [50, 50, 20], "ik14": ["a", "b", "a"], "row": [1, 2, 3],
+                      "formula": ["C8", "C9", "C8"], "ok": [True, True, True]})
+    q = pl.DataFrame({"qid": [20, 50], "spectra": [[2], [10, 9]]})
+    supplied = t[[1, 2, 0]].select("qid", "ik14")
+    whole, cells, cands = select_slate(t, q, supplied, False)
+    assert whole.select("qid", "ik14").equals(supplied)
+    assert cands == 2 and cells.query.tolist() == [1, 0, 1]
+    assert cells.spec.tolist() == [2, 9, 10]
+    split, cells, cands = select_slate(t, q, supplied, True)
+    assert split.equals(whole) and cands == 1 and np.unique(cells.query).size == 3
+    with pytest.raises(ValueError, match="missing from"):
+        select_slate(t, q, pl.DataFrame({"qid": [99], "ik14": ["a"]}), False)
+    with pytest.raises(ValueError, match="unpackable"):
+        select_slate(t.with_columns(ok=pl.Series([True, False, True])), q, supplied, False)
+
+
+def test_score_parity_checks_physical_keys_after_ordering():
+    a = pl.DataFrame({"qid": [1, 2], "ik14": ["a", "b"], "score": [1., 2.],
+                      "ll_weighted": [1., 2.], "r_iso": [0., 0.], "w_ll": [1., 1.]})
+    assert score_parity(a, a.reverse())["bitwise"]
+    routed = a.with_columns(z_absent=pl.Series([0.0, 0.0]), p_absent=pl.Series([0.3, 0.1]))
+    assert score_parity(routed, routed.reverse())["max_abs"]["p_absent"] == 0
+    with pytest.raises(ValueError, match="same finite rows"):
+        score_parity(a, a.with_columns(qid=pl.Series([2, 3])))
+    with pytest.raises(AssertionError):
+        score_parity(a, a.with_columns(score=pl.col("score") + 1))
+
+
+def test_guarded_evidence_is_bound_to_exact_slate_acquisitions_and_channel_file(tmp_path):
+    t = pl.DataFrame({"qid": [7, 7, 12], "ik14": ["a", "b", "c"], "formula": ["C8", "C8", None]})
+    q = pl.DataFrame({"qid": [7, 12], "spectra": [[8, 19], [20]]})
+    supplied = t.select("qid", "ik14").with_columns(
+        ana_wmean=pl.Series([0.2, np.inf, None]), writer_pmi=pl.Series([None, -2.0, 0.0]),
+        rank=pl.Series([1, 0, 0]),
+    ).reverse()
+    t.write_parquet(tmp_path / "table.parquet")
+    q.write_parquet(tmp_path / "queries.parquet")
+    supplied.write_parquet(tmp_path / "channels.parquet")
+    proof = tmp_path / "evidence.json"
+    manifest = {"format": "isoformer-candidate-evidence-v1",
+                "guard": {"sha256": "a" * 64, "overlap": {"key": 0, "series": 0, "copy": 0}},
+                "slate": receipt.file_digest(tmp_path / "table.parquet"),
+                "queries": receipt.file_digest(tmp_path / "queries.parquet"),
+                "channels": receipt.file_digest(tmp_path / "channels.parquet")}
+    receipt.write(proof, manifest)
+    sha = receipt.file_digest(proof)["sha256"]
+    loaded, _ = load_guarded_evidence(tmp_path, sha, tmp_path, None, 4)
+    assert loaded.columns == ["qid", "ik14", "ana_wmean", "writer_pmi"]
+    meta = candidate_metadata(t, loaded, 4)
+    assert meta.formula.tolist() == [0, 0, -1]
+    torch.testing.assert_close(meta.evidence, torch.tensor([[0.2, 0, 0, 0], [0, 0, -2, 0], [0, 0, 0, 0]]))
+    assert meta.evidence_valid.tolist() == [[True, False, False, False], [False, False, True, False],
+                                            [False, False, True, False]]
+    padded = candidate_metadata(t, loaded, 5)
+    assert not padded.evidence_valid[:, -1].any()
+    with pytest.raises(ValueError, match="exactly"):
+        candidate_metadata(t, loaded.head(2), 4)
+    with pytest.raises(ValueError, match="SHA-256"):
+        load_guarded_evidence(tmp_path, "evil", tmp_path, None, 4)
+    q.reverse().write_parquet(tmp_path / "queries.parquet")
+    with pytest.raises(ValueError, match="acquisition"):
+        load_guarded_evidence(tmp_path, sha, tmp_path, None, 4)
+    q.write_parquet(tmp_path / "queries.parquet")
+    supplied.with_columns(writer_pmi=pl.lit(50.0)).write_parquet(tmp_path / "channels.parquet")
+    with pytest.raises(ValueError, match="channels differ"):
+        load_guarded_evidence(tmp_path, sha, tmp_path, None, 4)
