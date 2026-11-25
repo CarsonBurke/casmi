@@ -69,9 +69,9 @@ def present_db(db, store, truth, workers, known=None):
     return found
 
 
-def take_database_rows(db, rows):
+def take_database_rows(db, rows, *, columns=("ik14", "smiles", "formula")):
     """Read sorted exceptional ordinals with one projected batch resident."""
-    fields = ["ik14", "smiles", "formula"]
+    fields = list(columns)
     parquet = pq.ParquetFile(db)
     parts = []
     start = 0
@@ -88,7 +88,7 @@ def take_database_rows(db, rows):
                 lo, block_start = step, block_end
         start = stop
     if not parts:
-        return pl.DataFrame(schema={name: pl.String for name in fields})
+        return pl.from_arrow(pa.Table.from_batches([], pa.schema([parquet.schema_arrow.field(name) for name in fields])))
     return pl.from_arrow(pa.Table.from_batches(parts))
 
 

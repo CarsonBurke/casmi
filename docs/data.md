@@ -3230,3 +3230,27 @@ motif templates. The builders are `scripts/editsearch/c3_macro_inputs.py`,
 [Autopsy](experiments/2026-11-25_c3-iterate_macro-autopsy.md) ·
 [Local operators](experiments/2026-11-25_c3-iterate_macro-edits.md) ·
 [Rooted exchange](experiments/2026-11-25_c3-iterate_macro-rooted-swap.md)
+
+`data/tmp/c3_formula_20261125/diagnosis/` binds 738 clean-z physical bags to
+their 10 ppm guarded formula and recorded adducts. `stage/` (1.3 MiB) stores
+the blind formula menu, per-scan precursor hypotheses and guarded catalogue
+formula inventory. `charge-read/` (188 KiB) stores the late first-reason and
+mass compatibility audit. The builder is `scripts/editsearch/c3_formula_diagnose.py`.
+`decomposition/stage-bounded/` (41 MiB) holds the frozen 10 and 30 ppm formula
+menus for the same 738 bags. `decomposition/read-bounded/` (56 KiB) holds
+late formula ranks, composition eligibility and mass support. Build both
+with `scripts/editsearch/c3_formula_decomposition.py`. These are evaluation
+artifacts and carry no structure seeds or training inputs.
+[Formula replay](experiments/2026-11-25_c3-iterate_formula-failures.md) ·
+[Open decomposition](experiments/2026-11-25_c3-iterate_formula-decomposition.md)
+
+`data/tmp/c3_open_catalogue_20261125/final/` (2.1 MiB) binds 1,208 physical
+bags and 276,455 formula-window rows to the current native isomer and drawing
+variant indexes and eight allowed structure source families. It holds the
+prelabel formula windows, the exact-key witness join and panel coverage.
+Build with `scripts/editsearch/c3_open_catalogue_audit.py` using the signed
+source normalization ledgers. The result is an evaluation census.
+`raw-omitted/` (40 KiB) binds the 226,692 raw database rows omitted by the
+native map to the 534 z_other queries and records the Enveda owner overlap
+for all three panels. Build with `scripts/editsearch/c3_open_catalogue_omissions.py`.
+[Catalogue census](experiments/2026-11-25_c3-iterate_open-catalogue.md)
