@@ -161,6 +161,30 @@ def test_serving_rejects_original_and_copied_stage2_weights_before_cuda(tmp_path
     assert not output.exists()
 
 
+def test_flex_score_modifiers_allow_half_under_float_inputs(monkeypatch):
+    from casmi.isoformer import model
+
+    def lower_in_half(q, k, v, *, score_mod, **kwargs):
+        i = torch.tensor(0)
+        score = torch.tensor(0.75, dtype=torch.float16)
+        keep = score_mod(score, i, i, i, i)
+        drop = score_mod(score, i, i, i, torch.tensor(1))
+        assert keep == score
+        assert torch.isneginf(drop)
+
+    monkeypatch.setattr(model, "flex_attention", lower_in_half)
+    qkv = torch.zeros((1, 1, 2, 2))
+    valid = torch.tensor([[True, False]])
+    idx = torch.tensor([0])
+    model._compiled_flex_atom.__wrapped__(qkv, qkv, qkv, valid)
+    model._compiled_flex_peak.__wrapped__(
+        qkv, qkv, qkv, valid, torch.zeros((1, 2), dtype=torch.long), torch.zeros((1, 1, 1, 1)), idx,
+    )
+    model._compiled_flex_cand.__wrapped__(
+        qkv, qkv, qkv, torch.eye(2, dtype=torch.bool)[None], torch.zeros((1, 1, 2, 2)), idx,
+    )
+
+
 def test_slate_preserves_order_and_formula_units():
     t = pl.DataFrame({"qid": [50, 50, 20], "ik14": ["a", "b", "a"], "row": [1, 2, 3],
                       "formula": ["C8", "C9", "C8"], "ok": [True, True, True]})
