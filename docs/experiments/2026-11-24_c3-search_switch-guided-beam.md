@@ -74,3 +74,11 @@ useful GPU-s respectively, with 40–85 and 35–80 GPU-s floors for model work.
 resident minima for the models and full inference batches. Preserve precomputed graph, fragment and spelling
 features from the CPU stages. Run the guarded benchmark through `scripts/editsearch/c3_benchmark.sh`, which
 binds the audited checkpoints and input digests.
+
+### Separate guarded Omni comparison on np500
+
+After the common score read, score the identical target-formula np500 slate with the series-guarded
+`omni-kin2/ema_2822.pt`. Substitute its provenance-free spectral score for cuts-only likelihood on np500,
+with identical inverse, writer, and candidate membership. Use the audited weight digest in the launcher.
+Estimate 15–35 useful GPU-s and a 12–25 GPU-s floor for model kernels, 4.5 GiB host peak and 1.2 GiB minimum,
+14 GiB VRAM peak and 6 GiB minimum. The two-worker scorer reads prewarmed graphs and scope resources.

@@ -3,7 +3,7 @@ date: 2026-11-24
 line: c3-search
 arm: exact-tailoring-audit
 status: running
-result: unknown
+result: "top-8 guarded catalogue and analogue seeds reach within two verified edits on 43/204 z_np, 54/534 z_other, and 229/500 np500; delta-first adds 2, 0 and 15 beyond catalogue plus unrestricted respectively"
 topics: generation, editsearch-guided, c3-absent-truth, np-chemistry
 ---
 
@@ -40,3 +40,32 @@ Run the catalogue and two analogue lanes first, on the complete panels, while th
 This read tests the delta-first claim separately from the writer. Expect 15–30/204 z_np hits in their union, with
 at least 4 extra hits from the preferred analogue lane. Writer lanes are absent from this job. CPU estimate 0.16
 CPU-h, floor 0.10, expected anon peak 1.3 GiB, minimum 0.4, zero GPU. The full writer-seeded union is a later read.
+
+### Measured catalogue and analog reach
+
+Job 24937 used 469 CPU-s, 0.794 GiB peak anon and a largest worker RSS of 0.315 GiB. The first number in
+each cell is verified one-edit reach. The second includes both one- and two-edit witnesses. The denominator is
+the whole held panel and there is no candidate ranking in this read.
+
+| Panel | n | Catalogue | Any-formula analog | Delta-first analog | Union |
+|---|---:|---:|---:|---:|---:|
+| z_np | 204 | 26 / 35 | 3 / 8 | 0 / 8 | 27 / 43 |
+| z_other | 534 | 28 / 51 | 0 / 6 | 0 / 5 | 28 / 54 |
+| np500 | 500 | 145 / 199 | 18 / 44 | 20 / 63 | 156 / 229 |
+
+Within two edits, delta-first contributes 2 z_np and 15 np500 queries missed by the catalogue and unrestricted
+lanes. The unrestricted lane contributes 2 z_np and 2 np500 misses of the other two. Across both analog
+lanes, 11 z_np and 70 np500 queries are reachable. The z_np gain in feasible donor coverage therefore gives a
+small structural complement. Same-formula catalogue seeds account for most verified witnesses in this grammar.
+[Audit receipt](../../data/tmp/c3_search_20261124/audit_db_analog/audit.json).
+
+The clean-z unguided archive adds 8 z_np and 33 z_other direct hits outside the corresponding catalogue and analog
+union at its K=40 cap. Its own top-25 conditional order reaches 11/204 z_np and 47/534 z_other. The combined
+direct-plus-witness counts are 51/204 and 87/534, before applying any round nomination or rank cap.
+
+### Separate clean-z writer reach
+
+Audit the eight best eligible unguided writer seeds on both clean-z cells using the same graph grammar.
+Predict 5–12 additional z_np edit witnesses beyond direct draws and the prior three-lane union. Estimate
+0.04 CPU-h (floor .03), 0.85 GiB peak anon and .4 GiB minimum, no GPU. The np500 writer source will use
+the same audit once its lane seals.
