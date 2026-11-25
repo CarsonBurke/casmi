@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: c3-iterate
 arm: neighbor-beam
-status: running
-result: "Blind first round reaches 154/470 masked W1, 2/204 z_np and 15/534 z_other. Fixed proxy continuation reaches 159/470, 3/204 and 15/534. First 25 nominations reach 143, 2 and 12. Omni-guided comparison pending."
+status: completed
+result: "Omni-guided continuation reaches 160/470 masked W1, 3/204 z_np and 16/534 z_other. W1 proposal-only MRR@25 .2408 versus fixed proxy .2427, paired delta -.00184 [-.00854,+.00557]."
 topics: c3-absent-truth, generation, editsearch-guided, retrieval-recall, shortcut-leakage
 code: scripts/editsearch/c3_neighbor_beam.py
 scratch: data/tmp/c3_neighbor_beam_20261125/
@@ -148,3 +148,22 @@ Raw first-25 reach stayed 143, 2 and 12. The first-round issued drawing carried 
 W1 hits, with 94 in Enveda-180 and 21 in public. These tags identify the retained drawings after exact-key collapse. The effect of removing the bridge lane remains open. The control cost 1,805.7 CPU-s
 and 1.10 GiB peak anon under job `25742`. Its frozen frontier can be reused in the scorer-led comparison.
 Stage `25743` waits for shared GPU admission. The controller remains active. [Proxy read](../../data/tmp/c3_neighbor_beam_20261125/proxy-read/read.json).
+
+## 2026-11-25 · Paired independent verifier read
+
+The frozen Omni-scored first slate gives MRR@25 .25433 on 470 masked W1 queries, .00654 on
+204 z_np and .02388 on 534 z_other. Jointly score the fixed-proxy and Omni-guided expansions
+using the preregistered common-union head percentiles and expected cutoff ties.
+
+| Panel | Proxy reach | Guided reach | Proxy MRR@25 | Guided MRR@25 | Paired difference and 95% interval |
+|---|---:|---:|---:|---:|---:|
+| Masked W1 | 159/470 | 160/470 | .24268 | .24084 | -.00184 [-.00854, +.00557] |
+| z_np | 3/204 | 3/204 | .00654 | .00559 | -.00094 [-.00246, .00000] |
+| z_other | 15/534 | 16/534 | .02341 | .02383 | +.00042 [-.00013, +.00140] |
+
+Raw first-25 support is unchanged across the two expansion arms. The W1 guided arm gains
+three and loses three ranked top-25 hits relative to proxy. These are proposal-slate results.
+The separate W1 union-injection gate remains distinct. Job 25769 scored all 125,719 rows,
+including 79,488 new rows, in an 85 s lease at 13% GPU busy. Peak anon was 3.3 GiB and peak
+whole-process VRAM 4.6 GiB. The CPU-bound scoring path missed the utilization target and used
+less than half its VRAM reservation. [Signed paired read](../../data/tmp/c3_neighbor_beam_20261125/read/read.json)

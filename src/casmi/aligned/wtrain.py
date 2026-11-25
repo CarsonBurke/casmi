@@ -56,6 +56,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from casmi.aligned import retriever_fit
 from casmi.aligned.analog_store import AnalogStore
 from casmi.aligned.holdout import relaxes
 from casmi.aligned.pack import OUT as PACK
@@ -463,12 +464,19 @@ def run(args: argparse.Namespace) -> None:
     config = WriterConfig(**(base_cfg | (json.loads(args.config) if args.config else {})))
     if config.parent_context != (parents is not None):
         raise ValueError("the writer's parent context must follow the fit recipe")
-    parent_binding = {}
+    fixed_fit = bool(parents is not None or (pack.guard and pack.guard.get("purpose") == retriever_fit.PURPOSE))
+    fit_binding = {}
+    if fixed_fit and parents is None:
+        retriever_fit.admit_recipe(asdict(recipe))
+        if not config.lossless or config.context or config.parent_context or config.sources != 1 or config.board:
+            raise ValueError("PMI retriever requires a blind, measured-only lossless writer")
+        path = pack.path / "fit_guard.json"
+        fit_binding["pmi_retriever"] = retriever_fit.binding(path, retriever_fit.checked_guard(path), recipe.steps)
     if parents is not None:
         if not config.lossless or config.context != SLOTS or config.sources != 1 or config.board:
             raise ValueError("parent fitting requires the lossless measured-only writer with four context slots")
         source = parents.verify(pack, analog_store)
-        parent_binding["parent_fit"] = {"sha256": parents.sha256, "arm": parents.arm,
+        fit_binding["parent_fit"] = {"sha256": parents.sha256, "arm": parents.arm,
                                         "db_source": source["config"]["db_source"],
                                         "copy_closure_sha256": source["inputs"]["copy_closure"]["v3_proof"]["sha256"],
                                         "selection": "fixed-final-update"}
@@ -481,7 +489,7 @@ def run(args: argparse.Namespace) -> None:
         raise RuntimeError("native bf16 CUDA is required")
     torch.set_float32_matmul_precision("high")
     device = torch.device("cuda")
-    if parents is None:
+    if not fixed_fit:
         model = Writer(config, vocab).to(device)
     else:
         with torch.random.fork_rng(devices=[]):
@@ -524,8 +532,8 @@ def run(args: argparse.Namespace) -> None:
     if state is not None:
         if config_of(state["config"]) != config or Recipe(**state["recipe"]) != recipe:
             raise ValueError("checkpoint was written under another configuration or recipe; use another --out")
-        if parents is not None and state.get("parent_fit") != parent_binding["parent_fit"]:
-            raise ValueError("checkpoint does not bind the same paired parent fit")
+        if any(state.get(key) != value for key, value in fit_binding.items()):
+            raise ValueError("checkpoint does not bind the same guarded writer fit")
         model.load_state_dict(state["model"])
         for opt, saved in zip(opts, state["opts"], strict=True):
             opt.load_state_dict(saved)
@@ -541,7 +549,7 @@ def run(args: argparse.Namespace) -> None:
         return {"model": model.state_dict(), "opts": [o.state_dict() for o in opts], "ema": ema.state_dict(),
                 "cull": cull.state_dict(), "step": step, "best": best, "culled": culled, "cursor": cursor,
                 "seed": recipe.seed, "config": asdict(config), "recipe": asdict(recipe), "vocab": vocab.tokens,
-                "holdout": holdout_sha, **parent_binding}
+                "holdout": holdout_sha, **fit_binding}
 
     from casmi.tb import SummaryWriter
 
@@ -549,13 +557,15 @@ def run(args: argparse.Namespace) -> None:
     checkpoints = Checkpointer(last, state, minutes=3)
     parameters = sum(p.numel() for p in model.parameters())
     print(json.dumps({"parameters": parameters, "config": asdict(config), "recipe": asdict(recipe), "resumed_at": step,
-                      "holdout": pack.holdout, **parent_binding}), flush=True)
+                      "holdout": pack.holdout, **fit_binding}), flush=True)
 
     buckets = SYNTH_BUCKETS if recipe.synth else BUCKETS
     if parents is not None:
         buckets = tuple(replace(b, alone=0) for b in buckets)
+    elif fixed_fit:
+        buckets = tuple(replace(b, queries=b.queries * 3 // 4, alone=b.alone * 3 // 4) for b in buckets)
     shapes = [Shape(b, config) for b in buckets]
-    forward = compile_static(model, variants=len(shapes) + (len(BUCKETS) if parents is None else 0))
+    forward = compile_static(model, variants=len(shapes) + (0 if fixed_fit else len(BUCKETS)))
     handle = torch.cuda.graph_pool_handle()
     totals = torch.zeros(len(GROUPS), 2, device=device, dtype=torch.float64)
     train = [TrainStep(model, forward, opts, ema, s, totals, lambda: handle, apply=not recipe.lists) for s in shapes]
@@ -565,7 +575,7 @@ def run(args: argparse.Namespace) -> None:
         train += [BoardStep(model, guess, opts, ema, Shape(b, config), list_totals, recipe.list_weight, lambda: handle)
                   for b in LIST_BUCKETS]
     development = (DevRead(model, forward, pack, config, device, lambda: handle, recipe.lists, analog_store=analog_store)
-                   if parents is None else None)
+                   if not fixed_fit else None)
 
     store = Path(recipe.synth) if recipe.synth else None
 
@@ -595,7 +605,7 @@ def run(args: argparse.Namespace) -> None:
         warm_ds = batches(cursor)
         n_warm = cursor
         n_train_buckets = len(train)
-        if parents is not None:
+        if fixed_fit:
             warm_ds._prepare()
             n_train_buckets = int(np.count_nonzero(warm_ds.bucket_p))
         while len({b for calls in held for b, _ in calls}) < n_train_buckets:
@@ -632,7 +642,7 @@ def run(args: argparse.Namespace) -> None:
     def evaluate() -> None:
         nonlocal best, culled
         t = time.perf_counter()
-        rec = read() | parent_binding
+        rec = read() | fit_binding
         for k in ("nll", "nll_formula", "evidence"):
             writer.add_scalar(f"dev/{k}", rec[k], step)
             for pool in ("e180", "other"):
@@ -643,7 +653,7 @@ def run(args: argparse.Namespace) -> None:
             best = objective
             with ema.applied():
                 save_atomic({"model": model.state_dict(), "config": asdict(config), "vocab": vocab.tokens, "step": step,
-                             "cursor": cursor, "seed": recipe.seed, "dev": rec, "holdout": holdout_sha, **parent_binding},
+                             "cursor": cursor, "seed": recipe.seed, "dev": rec, "holdout": holdout_sha, **fit_binding},
                             out / "best.pt")
         culled = cull(objective=objective).should_cull
         rec |= {"best": best, "culled": culled, "read_s": time.perf_counter() - t}
@@ -730,11 +740,11 @@ def run(args: argparse.Namespace) -> None:
             checkpoints.maybe_save(then=lambda: status(False))
     checkpoints.maybe_save(force=True)
     checkpoints.close()
-    if parents is not None and step == recipe.steps:
+    if fixed_fit and step == recipe.steps:
         with ema.applied():
             save_atomic({"model": model.state_dict(), "config": asdict(config), "vocab": vocab.tokens,
                          "step": step, "cursor": cursor, "seed": recipe.seed, "holdout": holdout_sha,
-                         **parent_binding}, out / "final.pt")
+                         **fit_binding}, out / "final.pt")
     status(step >= recipe.steps or culled)
     writer.close()
     print(json.dumps({"finished" if step >= recipe.steps or culled else "paused": step, "best": best, "culled": culled,
