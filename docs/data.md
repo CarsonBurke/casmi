@@ -2648,3 +2648,13 @@ read these packs. The prepared arrays reuse the shared peak and
 fragment kernels and retain query-conditioned features.
 [Supervision record](experiments/2026-11-24_edit-proposer_site-supervision.md) ·
 [Matched fit record](experiments/2026-11-24_edit-proposer_guarded-zero-delta.md)
+
+The exact negative audit and mask retain the pre-mask training pack
+as evidence and bind six audited action removals in `train-clean/`.
+`clean-action-audit.json` certifies the masked pack before training.
+The corrected artifacts are `fit-clean/` (two checkpoints, 0.7 MiB),
+`scores-clean/` (three legal-action logit arrays, 90 MiB), and
+`read-clean/` (metric-key-unique outputs and paired read).
+`localization-audit.json` records parent-local exact action ranks.
+The learner and evaluator consume the sealed data; superseded early
+checkpoints are outside the final read.

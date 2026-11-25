@@ -2,9 +2,9 @@
 date: 2026-11-24
 line: edit-proposer
 arm: guarded-zero-delta
-status: running
+status: completed
 topics: generation, editsearch-guided, metric-key, shortcut-leakage, c3-absent-truth
-result: unknown
+result: "z_np reach@64 6/204 real spectra, 6/204 structure-only, 5/204 permuted. Real vs structure 0 [-.0196,.0196], vs permuted +.0049 [-.0147,.0294]. Only 17/46 witness queries have a real-spectrum exact action in a witnessing parent top 64. Stage 1 missed."
 code: scripts/editproposer/train.py, scripts/editproposer/evaluate.py
 scratch: data/tmp/edit_proposer_20261124/
 ---
@@ -203,3 +203,71 @@ GPU job 25175 emitted the corrected checkpoints and complete
 held scores. It used 20 s wall, 1.1 GiB VRAM, 1.5 GiB host anon,
 4% sampled lease utilization and 1.36 s of captured fit replay.
 Read only the corrected score receipt and fixed parent issuance.
+
+### 2026-11-24 · Parent-localization loss read registration
+
+The sealed real-spectrum issuance contains 6/204 exact matches
+in its top 64. Measure how far the exact actions sit inside their
+independently witnessed parent menus, isolating action score loss
+from round-robin issuance. Use the best witnessing parent per
+query and the optimistic action rank under ties. Expect a material
+gap between query reach and the fraction of exact actions in each
+parent's top 16–64. This does not change the issuance comparison.
+Analytic floor is rechecking those 53 compatible parents once
+and aggregating their three already written score vectors.
+Forecast .004 CPU-h and .7 GiB anon with two CPUs, 1.5 GiB,
+a one-minute cap, zero GPU.
+
+The exact parent-local audit (25195) finds these query counts on
+the 46 reachable queries across 53 scored witnessing parents.
+
+| Arm | Raw action top 1 | Top 5 | Top 16 | Top 32 | Top 64 | Median best action rank |
+|---|---:|---:|---:|---:|---:|---:|
+| Real spectrum | 1 | 5 | 11 | 15 | 17 | 380.5 |
+| Permuted spectrum | 1 | 3 | 11 | 12 | 16 | 347 |
+| Structure only | 1 | 5 | 6 | 9 | 16 | 333.5 |
+
+The real-spectrum head places a witness among the best 64 raw
+actions on 17 of 46 queries, even with the best witness parent
+chosen retrospectively. Action ranking loses most reachable
+queries before the cross-parent budget. The shortlist can
+lose additional cases among the locally ranked actions. This
+diagnostic counts action rows and their ties before product-key
+deduplication. The CPU read peaked at .34 GiB anon and took 32 s.
+
+### 2026-11-24 · Corrected held results
+
+| Same frozen parents, all 204 z_np queries | Reach@25 | Reach@64 | Standalone MRR@25 | Conditional action hit@5 |
+|---|---:|---:|---:|---:|
+| Real spectrum | 4 | 6 | .00247 | .1132 |
+| Structure only | 2 | 6 | .00070 | .1132 |
+| Permuted spectrum | 3 | 5 | .00218 | .0755 |
+
+Conditional action hit@5 counts 53 witnessed parent rows and
+integrates score ties. All three have .0094 conditional hit@1.
+The exact-formula null has five witnessed queries and zero
+conditional hit@5 in all arms. Catalogue and analogue parents
+alone reach 2/204, 1/204 and 0/204 at 64 respectively, with zero
+top-25 matches in each arm. These are ordinal issuance scores
+over unique exact keys. The real-spectrum arm's paired query
+bootstrap reach@64 delta is .0000 [−.0196,.0196] vs structure-only
+and +.0049 [−.0147,.0294] vs permuted. Its MRR@25 delta vs the
+structure control is +.00177 [−.00014,.00463].
+
+The run misses the 30-query Stage 1 minimum and the spectrum
+falsifier. The route audit confirms all 46 known one-step
+queries are expressible by this grammar. Best-parent action
+ranking leaves only 17 of those in a local 64-action budget,
+so improving cross-parent allocation alone under the same
+local budget cannot meet the gate. The 611 unordered training
+pairs, 72-to-24 median live-peak shift, and inherited parent
+retrieval scope delimit this comparison. The older 12/204
+discrete-beam figure has its own proposal and ranking policy.
+Independent full-chain MRR and W1 C3 insertion remain unmeasured.
+
+CPU job 25178 completed the exact candidate read in 988 wall-s,
+1,751 CPU-s and .91 GiB peak anon. It reads the corrected
+`scores-clean/score.json`. The six issued arms and paired results
+are in `read-clean/`, and the exact action rank diagnostic is in
+`localization-audit.json`. The corrected 4% sampled GPU lease
+utilization misses the efficiency target.
