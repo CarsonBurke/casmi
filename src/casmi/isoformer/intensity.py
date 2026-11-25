@@ -538,21 +538,20 @@ def truth_instance_mask(
     bag_has_truth: torch.Tensor,
     n_inst: int,
 ) -> torch.Tensor:
-    """Build `(S_inst,)` bool mask marking all valid `(truth_mol, scan)` instances in the batch."""
+    """Build `(S_inst,)` bool mask marking all valid `(truth_mol, scan)` instances in the batch (zero host syncs)."""
     dev = all_scan_valid.device
-    mask = torch.zeros((n_inst,), device=dev, dtype=torch.bool)
-    if inst_for_all is None:
-        return mask
+    if inst_for_all is None or n_inst <= 0:
+        return torch.zeros((max(n_inst, 0),), device=dev, dtype=torch.bool)
     B_q, K, S_all = inst_for_all.shape
     has_t = bag_has_truth.bool() & (truth_idx >= 0) & (truth_idx < K)
-    if not has_t.any():
-        return mask
     t_idx = truth_idx.clamp(0, K - 1)[:, None, None].expand(B_q, 1, S_all)
     t_inst = inst_for_all.gather(1, t_idx).squeeze(1)  # (B_q, S_all)
     live = has_t[:, None] & all_scan_valid.bool() & (t_inst >= 0) & (t_inst < n_inst)
-    if live.any():
-        mask.scatter_(0, torch.where(live, t_inst, 0).reshape(-1), live.reshape(-1))
-    return mask
+    # Use int8 amax scatter_reduce (padded entries map to sentinel index n_inst, NEVER overwriting live instance 0!)
+    idx = torch.where(live, t_inst, n_inst).reshape(-1)
+    buf = torch.zeros((n_inst + 1,), device=dev, dtype=torch.int8)
+    buf.scatter_reduce_(0, idx, live.to(torch.int8).reshape(-1), reduce="amax", include_self=True)
+    return buf[:n_inst].bool()
 
 
 def generative_bilateral_loss(
@@ -568,8 +567,8 @@ def generative_bilateral_loss(
 ) -> torch.Tensor:
     """Generative bilateral MS2 peak-intensity anchor `L_gen` on truth instances already inside S2/S3 batches.
 
-    Zero extra forward pass; anchors end-to-end unfrozen `S + Q + E` strictly onto MS2 physics (protecting
-    `perm_mrr25 <= 0.105`) while fixing `PEAK_POWER=0.5` base-peak dilution & false-positive missing peaks:
+    Zero extra forward pass, zero host syncs; anchors end-to-end unfrozen `S + Q + E` strictly onto MS2 physics
+    (protecting `perm_mrr25 <= 0.105`) while fixing `PEAK_POWER=0.5` base-peak dilution & false-positive missing peaks:
       1. `L_nll_sqrt`: exact kinetic `-spec_ll` on truth instances (`I^0.5` + mass accuracy + noise gate).
       2. When `conserved_pm` is supplied (`casmi.forward.peak_mass.retained_peak_mass`), uses exact isotope-item
          conserved linear-intensity JSD (`divergence / ln 2`) + conserved `missing` mass with zero overlapping-peak
@@ -578,17 +577,18 @@ def generative_bilateral_loss(
     dev = bb.spec_ll.device
     with torch.autocast(dev.type, enabled=False):
         t_mask = truth_inst_mask.bool()
-        n_t = t_mask.float().sum()
-        if n_t.item() == 0.0:
-            return bb.spec_ll.new_zeros((), dtype=torch.float32)
+        t_f = t_mask.float()
+        n_t = t_f.sum()
+        denom = n_t.clamp(min=1.0)
+        has_any = (n_t > 0).float()
 
         # 1. Exact kinetic NLL anchor on truth scans
-        l_nll = -(bb.spec_ll.float() * t_mask.float()).sum() / n_t.clamp(min=1.0)
+        l_nll = -(bb.spec_ll.float() * t_f).sum() / denom
 
         if conserved_pm is not None:
-            l_jsd = ((conserved_pm.divergence.float() / _LN2) * t_mask.float()).sum() / n_t.clamp(min=1.0)
-            l_miss = (conserved_pm.missing.float() * t_mask.float()).sum() / n_t.clamp(min=1.0)
-            return l_nll + lin_int_weight * l_jsd + missing_mass_weight * l_miss
+            l_jsd = ((conserved_pm.divergence.float() / _LN2) * t_f).sum() / denom
+            l_miss = (conserved_pm.missing.float() * t_f).sum() / denom
+            return has_any * (l_nll + lin_int_weight * l_jsd + missing_mass_weight * l_miss)
 
         # 2. Linear I^1.0 cross-entropy + explicit missing-mass FP veto (live grads through `log_p_hat` & `p_hat_raw`)
         S_inst = bb.spec_ll.shape[0]
@@ -613,6 +613,6 @@ def generative_bilateral_loss(
         l_lin = torch.where(has_expl, sums[:, 0] / expl_w_s.clamp(min=0.05), 0.0).sum() / n_expl
 
         missing_s = (1.0 - sums[:, 2]).clamp(0.0, 1.0)
-        l_miss = (missing_s * t_mask.float()).sum() / n_t.clamp(min=1.0)
+        l_miss = (missing_s * t_f).sum() / denom
 
-        return l_nll + lin_int_weight * l_lin + missing_mass_weight * l_miss
+        return has_any * (l_nll + lin_int_weight * l_lin + missing_mass_weight * l_miss)

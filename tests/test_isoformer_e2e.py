@@ -331,6 +331,12 @@ def test_conserved_peak_mass_and_library_gate_scale():
     assert lib5.direct_fl_agg.weight.abs().sum() > 0
     assert (lib5.direct_gate[-1].weight == 0.0).all() and (lib5.direct_gate[-1].bias == 0.0).all()
 
+    # Verify truth_instance_mask NEVER lets trailing False padding overwrite live truth instance 0!
+    inst_for_all = torch.tensor([[[0, -1], [1, 2]], [[-1, -1], [3, -1]]], dtype=torch.long)
+    all_scan_valid = torch.tensor([[True, False], [False, False]])
+    m0 = truth_instance_mask(inst_for_all, all_scan_valid, torch.tensor([0, 1]), torch.tensor([True, False]), n_inst=5)
+    assert m0.tolist() == [True, False, False, False, False], f"Instance 0 overwritten by padding: {m0.tolist()}"
+
 
 def test_detach_ll_in_ce_and_differential_backbone_lr():
     """Verify detach_ll_in_ce blocks CE grads to all_scan_ll while keeping forward bit-exact & w_ll/rho_head live,
