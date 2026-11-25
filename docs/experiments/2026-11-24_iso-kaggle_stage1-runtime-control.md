@@ -2,10 +2,10 @@
 date: 2026-11-24
 line: iso-kaggle
 arm: stage1-runtime-control
-status: running
+status: completed
 topics: kaggle-serving, speed, compute-infra
 code: scripts/kaggle/isoformer_fp16_parity.py, kaggle/build_assets.py
-result: unknown
+result: "Stage 1B matched every FP32 score bit and all ranks on 2,048 visible-16 K128 nominees using eager SM75-path FP16 on the 5090. Peak VRAM 3.13 GiB, whole lease busy 11.4%."
 ---
 
 ## 2026-11-24: stage1-runtime-control (iso-kaggle)
@@ -27,3 +27,7 @@ The later qualification driver checks both ABSENT routing channels when emitted 
 CPU 25407 stopped before assertions because the entry-point `pytest` does not place the `scripts` namespace on its import path. Peak RSS was .52 GiB with zero GPU. Load the harness by its file path, as other staging tests do. Retry the same fixture under the registered forecast.
 
 CPU 25409 passed the exact comparator fixture in 5.77 pytest s. The attempt used 7.07 wall s, 5.74 CPU-s, .51 GiB RSS, zero MemoryHigh and zero VRAM. It caught signed-zero drift with equal numeric ranks and probability drift on both rows.
+
+## 2026-11-24 · Visible control result
+
+Job 25401 matched all four score columns bit for bit, with zero rank mismatches across 16 complete 128-candidate units. The shared read took 29.09 s and native took 14.93 s. CUDA events attributed 15.52 s to Omni's first bucket rounds and 9.94 s to 13 steady Omni batches. The IsoFormer events totaled .64 s and host loader wait was .11 s. The attempt used 51.8 wall s, 53.8 CPU-s, 2.55 GiB RSS, 2.46 GiB anon, 3.13 GiB device and zero MemoryHigh. Whole-lease busy was 11.4% from the wrapper and 13.2% from independent 50 s gpulog sampling. The large first-bucket intervals include host enqueue gaps. This measures the eager parity path, while the separate captured W1 profile measures serving throughput. [Receipt](../../data/tmp/iso_kaggle_20261124/stage1-visible-control/parity.json)
