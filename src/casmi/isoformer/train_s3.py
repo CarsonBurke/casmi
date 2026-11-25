@@ -158,6 +158,7 @@ class Stage3TrainConfig:
     library_separate_alignments: bool = False
     use_carrier_product: bool = False
     library_donor_readout: bool = False
+    library_flash_analog: bool = False
     axial_peak_atom: bool = False
     strict_split: bool = False
     fixed_steps: int = 0  # A predetermined update count with no model selection on internal packs.
@@ -241,6 +242,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
             library_separate_alignments=cfg.library_separate_alignments,
             use_carrier_product=cfg.use_carrier_product or base_cfg.use_carrier_product,
             library_donor_readout=cfg.library_donor_readout,
+            library_flash_analog=cfg.library_flash_analog,
             axial_peak_atom=cfg.axial_peak_atom or base_cfg.axial_peak_atom,
         )
         bb_path = Path(ck.get("backbone_ckpt", cfg.backbone_ckpt))
@@ -292,6 +294,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         library_separate_alignments=cfg.library_separate_alignments,
         use_carrier_product=cfg.use_carrier_product,
         library_donor_readout=cfg.library_donor_readout,
+        library_flash_analog=cfg.library_flash_analog,
         axial_peak_atom=cfg.axial_peak_atom,
     )
     model = IsoFormer(mcfg).to(device)
@@ -463,7 +466,7 @@ def _s3_geometry(pack: Stage3Pack) -> dict:
               pack.cell_fid, pack.cell_is_true, pack.cell_ev, pack.cell_ev_valid)
     for values in arrays:
         hasher.update(f"{values.dtype.str}:{values.shape}".encode())
-        hasher.update(memoryview(np.ascontiguousarray(values)).cast("B"))
+        hasher.update(memoryview(np.ascontiguousarray(values).reshape(-1)).cast("B"))
     return {"sha256": hasher.hexdigest(), "shapes": [asdict(shape) for shape in pack.shapes]}
 
 
@@ -498,8 +501,11 @@ def _joint_fit_binding(cfg: Stage3TrainConfig, train: Stage3Pack, val: Stage3Pac
             or stage_inputs["blocked_bags"] != exclusion
             or any(stage_inputs[role] != digests[name] for role, name in s2_inputs.items())):
         raise ValueError("the signed donor/S3 plan differs from its exact CPU coverage and packing receipt")
+    optimizer_config = _resume_config(cfg)
+    if not cfg.library_flash_analog:
+        del optimizer_config["library_flash_analog"]  # Legacy optimizer receipts omit the disabled flag.
     return {
-        "format": "stage3-kinetic-axial-v1", "config": _resume_config(cfg), "backbone_sha256": sha,
+        "format": "stage3-kinetic-axial-v1", "config": optimizer_config, "backbone_sha256": sha,
         "inputs": digests, "donor_witness": receipt.file_digest(witness),
         "s3_plan": stage_inputs["s3_plan"], "fit_exclusions": exclusion, "library": library,
         "fit": fit, "val": development,
@@ -569,6 +575,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         raise ValueError("turn off scalar evidence in both arms when testing the library sidecar")
     if cfg.library_separate_alignments and not cfg.library_sidecar:
         raise ValueError("separate library alignments require a signed library sidecar")
+    if cfg.library_flash_analog and (not cfg.library_sidecar or not cfg.library_donor_readout):
+        raise ValueError("Flash analog training requires a signed library sidecar and library donor readout")
     if cfg.unfreeze_backbone_mode != "none" and not cfg.backbone_sha256:
         raise ValueError("joint Stage 3 training requires the independently attested backbone SHA-256")
     if verify_initial and (not profile_steps or cfg.unfreeze_backbone_mode == "none"):
@@ -606,6 +614,9 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
     model, mcfg, bb_path, backbone = _build_stage3_model(cfg, device)
     backbone_sha = _verified_backbone_digest(cfg, bb_path)
     checkpoint_metadata = row_context_metadata(mcfg.row_context)
+    model_config = asdict(mcfg)
+    if not mcfg.library_flash_analog:
+        del model_config["library_flash_analog"]  # Older serving archives accept the unchanged architecture.
     if cfg.compile and device.type == "cuda":
         model.compile_hot_blocks()
 
@@ -640,7 +651,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         bags_dir = Path(cfg.s3_dir)
         stores = json.loads((bags_dir / "manifest.json").read_text())["stores"]
         sidecar = LibrarySidecar.open(sidecar_path, bags_dir, Path(stores["spectra"]), Path(stores["packed"]),
-                                      donor_readout=mcfg.library_donor_readout)
+                                      donor_readout=mcfg.library_donor_readout, flash_analog=mcfg.library_flash_analog)
         library_receipt = receipt.file_digest(sidecar_path / "manifest.json")
     print(
         f"Stage 3 loaded (comparative={mcfg.comparative}, strict_fresh={not bool(cfg.init_stage2)}, bb={bb_path.name}): "
@@ -729,7 +740,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
 
     if profile_steps == 0:
         (run_dir / "config.json").write_text(json.dumps({
-            "train": asdict(cfg), "model": asdict(mcfg), "fit_binding": binding,
+            "train": asdict(cfg), "model": model_config, "fit_binding": binding,
         }, indent=2) + "\n")
 
     def _save_all(vm: dict[str, float], ep_c: int, b_c: int) -> None:
@@ -742,7 +753,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
             **ema_backbone,
             "step": opt_step,
             "train_config": asdict(cfg),
-            "model_config": asdict(mcfg),
+            "model_config": model_config,
             "backbone_ckpt": str(bb_path),
             "library_receipt": library_receipt,
             "fixed_steps": cfg.fixed_steps,
@@ -771,7 +782,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                 "model": {k: v.detach().cpu() for k, v in model.state_dict().items()},
                 "optimizers": [o.state_dict() for o in opts],
                 "ema": ema.state_dict(),
-                "model_config": asdict(mcfg),
+                "model_config": model_config,
                 "library_receipt": library_receipt,
                 "fixed_steps": cfg.fixed_steps,
                 "fit_exclusion_receipt": exclusion_receipt,
@@ -1046,6 +1057,8 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--library-separate-alignments", action="store_true")
         sp.add_argument("--use-carrier-product", action="store_true")
         sp.add_argument("--library-donor-readout", action="store_true")
+        sp.add_argument("--library-flash-analog", action="store_true",
+                        help="read Flash-Entropy features and exclude literal self-matches from donor analogs")
         sp.add_argument("--axial-peak-atom", action="store_true")
         sp.add_argument("--strict-split", action="store_true")
         sp.add_argument("--fixed-steps", type=int, default=0)
@@ -1092,6 +1105,7 @@ def main(argv: list[str] | None = None) -> None:
         library_separate_alignments=args.library_separate_alignments,
         use_carrier_product=args.use_carrier_product,
         library_donor_readout=args.library_donor_readout,
+        library_flash_analog=args.library_flash_analog,
         axial_peak_atom=args.axial_peak_atom,
         strict_split=args.strict_split,
         fixed_steps=args.fixed_steps,

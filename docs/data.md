@@ -149,6 +149,10 @@ along with the signed precursor plan, are required to initialize the V4 comparat
 `joint-donors/` archive bind the source-pure roster to the native planner and matched positives.
 `joint-geometry/` records 11,602,317 candidate/scan keys, including 5,264,891 staged for residual matching.
 The exact-count staging buffers occupy 34.34 GB and are read by `scripts/omni_np/edges.py count`.
+`joint-startup/` (9.1 GiB) stores 5,176 packed native joint updates built by
+`scripts/omni_np/run.py stage-fit`. The paired eligibility receipts and independent
+`joint-plan-audit.json` are required by `scripts/omni_np/fresh.py`. `final-read-after-recovery.sh`
+preserves the registered terminal score and signed read commands during the host GPU outage.
 [V4 experiment](experiments/2026-11-25_omni-np_v4-two-stage.md)
 
 `data/tmp/omni_np_kin2_gap_20261125/` (428 KiB) holds digest-bound training-exposure and paired rank
@@ -1639,7 +1643,7 @@ receipt and packs the guarded evidence just for retained
 Stage 3 nominees. The runner deletes the temporary donor
 sidecar after scoring.
 
-`data/tmp/iso_rag_20261125/wide-donors/` (399 MiB) seals the
+`data/tmp/iso_rag_20261125/wide-donors/` (2.7 GiB) seals the
 R25/W4 producer check. `live/` contains the H1 adapter output
 for 154 queries and 19,703 candidates. `h1-k128-sidecar/`,
 `np500-k128-sidecar/`, and `clean-z-sidecars/` cover 308,
@@ -1652,6 +1656,48 @@ the candidate-conditioned donor readout for the signed v2
 bundle. `donor_present.npy` binds scalar-only donor availability.
 Peak geometry and exact evidence use the first four slots.
 [Wide donor record](experiments/2026-11-25_iso-rag_wide-donor-sidecar.md)
+
+`fit-sidecar/` holds 20,658 fit bags and 861,758 candidates
+(1.64 GB of arrays). `w1-sidecar/` has 2,750 bags and 351,632
+candidates (633 MB). `held-sidecar/` keeps 1,432 bags and
+86,733 candidates (162 MB). The sibling inputs bind each of
+the original native stores. Rebuild with `stage_fit`,
+`stage_eval`, and the `held_donors` retrieve and attach commands
+under `scripts.iso_rag`, using `--donor-width 25` at retrieval.
+`fit-input/blocked-fit-bags.parquet` retains the three blocked
+fit bags, and `fit-impact/w1-query-flags.parquet` supplies the
+broader 14-owner quarantine. The fit and held receipts record
+zero issued-lane copy witnesses and zero held donor conflicts
+under the combined copy closure.
+[Production pack record](experiments/2026-11-25_iso-rag_wide-donor-materialize.md)
+
+`data/tmp/iso_rag_20261125/v4-preflight/` contains the
+R4/R25 strict-fit views and held R25 mask bound to the
+Omni V4 copy embargo. The 2.1 GiB logical array directory
+shares extents with the original signed packs. It certifies
+six excluded fit bags, two held ledger slots sharing one
+vetoed donor, native fit and validation geometry, all
+existing eval lanes and a separate S2 counted-pair census.
+Build with `scripts.iso_rag.v4_preflight`. The W1 comparison
+uses the same 2,736-query quarantine as the wide packs.
+
+`data/tmp/iso_rag_20261125/donor-signal-audit/` (104 KiB) holds
+the same-slot Flash⁴ and ModCos⁴ donor weighting audit and
+per-bag RR@25 results for W1, H1 and np500. Reproduce it
+with `scripts.iso_rag.donor_signal_audit`.
+[V4 and donor audit record](experiments/2026-11-25_iso-rag_v4-preflight-donor-completeness.md)
+
+`data/tmp/iso_rag_20261125/v4-flash-sidecars/` contains 24
+signed v3 fit/eval packs with a raw Flash-Entropy scalar and
+a literal candidate/donor metric-key mask for 12 paired
+R4/R25 views. Its 3.3 GiB logical size shares extents
+with the original alignment and pair arrays. Build with
+`scripts.iso_rag.flash_sidecars` and read with
+`--library-flash-analog`. The fit views bind the same
+six exclusions as `v4-preflight/`. The W1 source receipt
+records which aligned Flash scores are available at the
+selected physical rows.
+[Flash readout record](experiments/2026-11-25_iso-rag_v4-flash-analog-readout.md)
 
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
@@ -3097,6 +3143,13 @@ tokens and lossless physical acquisition features. `scripts/editsearch/c3_parent
 builds it and projects the pinned final writer into exact catalogue ranks for the mixed writer.
 [PMI experiment](experiments/2026-11-25_c3-iterate_pmi-retriever.md)
 
+`data/tmp/c3_parent_pmi_20261125/full-copy/` is the active PMI rebuild. It holds
+`recipients/` (26 MiB, 18,997 bags), `fit/` (5.8 MiB plus shared arrays), and
+`score-inputs/` (422 MiB, 465,186 candidate pairs). The same builders use the updated
+writer pack with its full V3 embargo and seal the unchanged held clean-z roster.
+`base-rebuild-parity.json` in the parent directory measures the transition from the old recipients.
+[Rebuilt complement record](experiments/2026-11-25_c3-iterate_pmi-retriever.md)
+
 `data/tmp/c3_w1_inject_20261125/` holds the W1 control and bridge/edit replacement slates
 (`stage/`, 15 MiB), paired truth-support read (`support/`, 40 KiB) and shared counted geometry
 (`geometry/`, 397 MiB exclusive with the incumbent graph prefix reflinked). The builders are
@@ -3127,3 +3180,53 @@ and `profile-batched-05-w2/` (196 KiB each) are the four- and two-worker CPU pro
 `scripts/editsearch/c3_w1_live_profile.py`. `kaggle-gate05-workers.json` binds their ordered
 proposal parity and held-only coverage to the frozen 550-request reference.
 [Worker-count experiment](experiments/2026-11-25_c3-iterate_w1-kaggle-budget.md)
+
+## Separate Stage 3 posterior diagnostics
+
+`data/tmp/bayes_posterior_20261125/` keeps the signed CPU comparisons over
+frozen Stage 3 V2 score tapes (912 KiB). `beam/` holds the five-fold family-OOF
+source-mass rank read for the original 550 requests. `mixed/` and
+`mixed-raw-gauge/` retain the post-beam odds, inner price and raw catalogue
+gauge reread for the same 532 changed contexts. `prior/` and
+`prior-weighted/` hold the exact W1, H1 and NP500 standalone ranks and
+cross-panel transfer veto ledger. `wider/` verifies the exact-key
+support of the 1,100 archived requests, including the unscored extension.
+The matching readers are under `scripts/bayes_posterior/`. They reference
+existing score and structure archives without duplicating candidate tensors.
+[Posterior evaluation](experiments/2026-11-25_bayes-posterior_w1-mixed-evidence.md)
+
+`data/tmp/c3_w1_served_founders_20261125/` holds the served-only founder ablation.
+`profile/` (176 KiB) binds the 137 frozen W1 requests and 2,584 issued proposals.
+`read.json` is the separate late key support comparison against the exact full-founder
+reference. `scripts/editsearch/c3_w1_live_profile.py --served-only` and
+`scripts/editsearch/c3_w1_served_read.py` build the results.
+[Served founder experiment](experiments/2026-11-25_c3-iterate_w1-served-founders.md)
+
+`data/tmp/iso_kaggle_20261125/served-only-beam-rendezvous/cached/` (3.3 MiB)
+holds the archived-runtime replay of the same 137 W1 requests. `incumbent.parquet`
+projects the signed issued ranking to the gate and `spectral.parquet` points to
+the guarded treatment. `shadow/` contains the retained input manifest and 17,024
+mixed slot rows. The experiment's `replay.py` extracts the source and runs
+`casmi.absent.kaggle_beam --served-only` using the shared key cache. The release's
+shadow uses the same reader with the live incumbent and signed first-four donors.
+[Archive qualification](experiments/2026-11-25_iso-kaggle_served-only-beam-rendezvous.md)
+
+`data/tmp/foundations_20261125/msg-structure-audit/` (80 KiB) contains 431
+blind z_np mass-window structure nominees, the late exact support join and
+3,454 per-query MSG release and train-fold exposure flags across W1,
+NP500 and z_np. `scripts/foundations/msg_audit.py` uses the existing
+metadata-only MSG structure ledger and sealed production query masses.
+[Result](experiments/2026-11-25_foundations_msg-structure-audit.md)
+
+`data/tmp/c3_macro_20261125/` holds the guarded macro study. `slates/` (436 KiB)
+seals 470 masked W1 and 738 clean-z query bags with served structural founders and
+a precursor-derived clean-z formula. `baseline/`, `terminal/`, `macro/`, and
+`exchange/` are independent exact drawing tapes, totalling about 1.8 MiB.
+`bank/` (1.3 MiB) seals 29,144 distinct typed rooted motifs harvested from the
+guarded measured-only fit. `read-*/` holds the late exact-support comparisons.
+`autopsy*/` contains retrospective certificate reports with no persisted held
+motif templates. The builders are `scripts/editsearch/c3_macro_inputs.py`,
+`c3_macro_benchmark.py`, `c3_macro_bank.py`, and `c3_macro_autopsy.py`.
+[Autopsy](experiments/2026-11-25_c3-iterate_macro-autopsy.md) ·
+[Local operators](experiments/2026-11-25_c3-iterate_macro-edits.md) ·
+[Rooted exchange](experiments/2026-11-25_c3-iterate_macro-rooted-swap.md)

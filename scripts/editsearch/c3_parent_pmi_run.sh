@@ -16,6 +16,10 @@ mkdir -p "$out/jobs"
 exec 9>"$out/.pipeline.lock"
 flock -n 9
 recipe='{"steps":9000,"warmup":500,"ema_steps":500,"eval_every":3000,"log_every":100,"workers":3,"lossless":true}'
+benchmark_env=()
+if [[ -v TORCHINDUCTOR_USE_EXPERIMENTAL_BENCHMARKER ]]; then
+    benchmark_env=(--env "TORCHINDUCTOR_USE_EXPERIMENTAL_BENCHMARKER=$TORCHINDUCTOR_USE_EXPERIMENTAL_BENCHMARKER")
+fi
 
 follow() {
     local code
@@ -31,7 +35,8 @@ submit() {
     local ticket="$out/jobs/$name" response
     if [[ ! -s "$ticket" ]]; then
         response=$("$py" scripts/omni/snap_submit.py "$name" "$budget" --line c3-iterate --priority 2 \
-            --cpus 4 --compile-threads 3 --memory-max "$memory" --vram "$vram" --snapshot "$snapshot" -- python "$@")
+            --cpus 4 --compile-threads 3 --memory-max "$memory" --vram "$vram" --snapshot "$snapshot" \
+            "${benchmark_env[@]}" -- python "$@")
         jq -er '.job' <<< "$response" > "$ticket.tmp"
         mv "$ticket.tmp" "$ticket"
     fi

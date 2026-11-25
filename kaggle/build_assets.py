@@ -500,7 +500,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
                   omni: str | None = None, smoke: bool = False, omni_checkpoint: Path | None = None,
                   morgan_rows: Path | None = None, isoformer_checkpoint: Path | None = None,
                   isoformer_mode: str = "shadow", isoformer_backbone: Path | None = None,
-                  isoformer_donor_width: int = 4) -> None:
+                  isoformer_donor_width: int = 4, isoformer_beam_shadow: bool = False) -> None:
     """Stage overlay `slug` for the staged base assets `base`.
 
     `s2o` (fold boosters) and `omni` (the commit whose omni source reads their channels) make a frozen W1 copy serve
@@ -597,7 +597,8 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             if s2o is not None:
                 header["stage2_omni"] = stage_s2o(out, s2o, omni, omni_checkpoint, isoformer_checkpoint=isoformer_checkpoint,
                                                   isoformer_mode=isoformer_mode, isoformer_backbone=isoformer_backbone,
-                                                  isoformer_donor_width=isoformer_donor_width)
+                                                  isoformer_donor_width=isoformer_donor_width,
+                                                  isoformer_beam_shadow=isoformer_beam_shadow)
             # After S2o's patch: the index must match the analogs.py the run serves, not the one the patch replaced.
             if entropy_reference is not None:
                 header["entropy_reference"] = stage_entropy_reference(entropy_reference, out / ENTROPY_REFERENCE, base,
@@ -669,6 +670,8 @@ def isoformer_binding(checkpoint: Path, backbone: Path, *, incumbent: Path | Non
         raise ValueError(f"{checkpoint} does not carry an IsoFormer model and backbone path")
     require_checkpoint(saved, checkpoint)
     require_frozen_backbone(saved, checkpoint)
+    if saved["model_config"].get("library_flash_analog"):
+        raise ValueError("the live IsoFormer producer cannot publish a signed Flash analog sidecar")
     recorded = ROOT / Path(in_tree(saved["backbone_ckpt"]))
     backbone_sha = file_digest(backbone)["sha256"]
     if not recorded.is_file() or file_digest(recorded)["sha256"] != backbone_sha:
@@ -694,7 +697,7 @@ def isoformer_binding(checkpoint: Path, backbone: Path, *, incumbent: Path | Non
     return binding
 
 
-def _check_omni_archive(release: Path, imports: str, checkpoint: Path | None) -> None:
+def _check_omni_archive(release: Path, imports: str, checkpoint: Path | None, *, beam_shadow: bool = False) -> None:
     """Exercise the staged source with the exact head before publishing the release."""
     args = []
     if checkpoint is not None:
@@ -711,6 +714,8 @@ if getattr(cfg, "library_donor_readout", False):
         raise ValueError("the archived runtime cannot construct the enabled LibraryDonorReadout")
 """
         args.append(str(checkpoint.resolve()))
+        if beam_shadow:
+            imports += "\nif not cfg.use_absent_head:\n    raise ValueError('beam shadow requires an ABSENT head')"
     imported = subprocess.run(
         [sys.executable, "-c", imports, *args], cwd=release.parent, capture_output=True, text=True,
         env={**os.environ, "PYTHONPATH": str(release / "src")},
@@ -723,7 +728,8 @@ if getattr(cfg, "library_donor_readout", False):
 
 def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None = None, *,
               isoformer_checkpoint: Path | None = None, isoformer_mode: str = "shadow",
-              isoformer_backbone: Path | None = None, isoformer_donor_width: int = 4) -> dict:
+              isoformer_backbone: Path | None = None, isoformer_donor_width: int = 4,
+              isoformer_beam_shadow: bool = False) -> dict:
     """Make the frozen W1 copy at `out` serve S2o: `S2O_PATCH` over its source (only over the files it was cut from,
     `base.json` beside it; the patch's other files are new to the frozen tree, e.g. `casmi/structure/`, links to this
     repository's own modules, copied as they are at staging and recorded in the header's `patch` digests),
@@ -778,6 +784,10 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None
                                     incumbent=checkpoint if isoformer_backbone is not None else None,
                                     donor_width=isoformer_donor_width)
         header["isoformer"] = binding
+    if isoformer_beam_shadow and not header.get("isoformer", {}).get("requires_library"):
+        raise ValueError("beam shadow requires an IsoFormer head with guarded live donors")
+    if isoformer_beam_shadow and isoformer_mode != "shadow":
+        raise ValueError("beam qualification requires IsoFormer shadow mode")
     with tempfile.TemporaryDirectory() as scratch:
         release = Path(scratch) / "omni"
         extract(commit, "src", release)
@@ -821,7 +831,14 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None
                 check_import += ("\nfrom casmi.isoformer.checkpoints import row_context_metadata"
                                  f"\nif row_context_metadata(True) != {{'row_context_format': {format_version}}}:"
                                  "\n    raise ValueError('the archived runtime has an incompatible formula-row mask')")
-        _check_omni_archive(release, check_import, isoformer_checkpoint)
+            if isoformer_beam_shadow:
+                from casmi.absent.kaggle_beam import LIVE_FORMAT
+
+                header["isoformer"]["beam_shadow"] = LIVE_FORMAT
+                check_import += ("\nfrom casmi.absent.kaggle_beam import LIVE_FORMAT, publish_live_inputs"
+                                 f"\nif LIVE_FORMAT != {LIVE_FORMAT!r}:"
+                                 "\n    raise ValueError('the archived runtime has an incompatible beam shadow adapter')")
+        _check_omni_archive(release, check_import, isoformer_checkpoint, beam_shadow=isoformer_beam_shadow)
         (release / "omni.json").write_text(json.dumps(header, indent=1) + "\n")
         for f in sorted(S2O_PATCH.rglob("*.py")):  # a file not cut from the frozen tree is new to it
             rel = Path("src") / f.relative_to(S2O_PATCH)
@@ -1386,6 +1403,8 @@ def main() -> None:
                     help="stage the head's separate frozen Omni backbone when it differs from the incumbent")
     ap.add_argument("--isoformer-donor-width", type=int, choices=range(4, 26), default=4,
                     help="live reference donor slots with peak alignment on the first four")
+    ap.add_argument("--isoformer-beam-shadow", action="store_true",
+                    help="qualify served-only C3 beam nominations without changing the ranking")
     ap.add_argument("--isoformer-mode", choices=("shadow", "rerank"), default="shadow",
                     help="score the union or also apply its order to the nominated incumbent slots")
     ap.add_argument("--token-probe", metavar="SLUG", help="stage a token probe dataset (with --inverse-domain)")
@@ -1423,7 +1442,7 @@ def main() -> None:
     if args.isoformer_checkpoint is not None and args.s2o is None:
         ap.error("--isoformer-checkpoint requires --s2o")
     if args.isoformer_checkpoint is None and (args.isoformer_mode != "shadow" or args.isoformer_backbone is not None
-                                              or args.isoformer_donor_width != 4):
+                                              or args.isoformer_donor_width != 4 or args.isoformer_beam_shadow):
         ap.error("IsoFormer serving options require --isoformer-checkpoint")
     if (args.token_probe is None) != (args.inverse_domain is None):
         ap.error("--token-probe and --inverse-domain go together")
@@ -1516,7 +1535,7 @@ def main() -> None:
                       smoke=args.frozen_w1 is not None and not args.no_smoke, omni_checkpoint=args.omni_checkpoint,
                       morgan_rows=args.morgan_rows, isoformer_checkpoint=args.isoformer_checkpoint,
                       isoformer_mode=args.isoformer_mode, isoformer_backbone=args.isoformer_backbone,
-                      isoformer_donor_width=args.isoformer_donor_width)
+                      isoformer_donor_width=args.isoformer_donor_width, isoformer_beam_shadow=args.isoformer_beam_shadow)
         return
     if inverse is None or args.data:
         ap.error("base assets require a model pair and use DATA rather than --data")

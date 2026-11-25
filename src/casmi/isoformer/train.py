@@ -942,6 +942,8 @@ def run_train(cfg: TrainConfig) -> None:
     parts = _fit_parts(cfg, device, sha)
     model, backbone = parts.model, parts.backbone
     mcfg = asdict(model.cfg)
+    if not model.cfg.library_flash_analog:
+        del mcfg["library_flash_analog"]
     ema = EMA(parts.params, decay=ema_decay(cfg, steps_per_epoch))
     binding = {"config": _resume_config(cfg), "plan": _plan_binding(cfg),
                "plan_bytes": receipt.file_digest(Path(cfg.plan_cache)) if cfg.plan_cache else None}

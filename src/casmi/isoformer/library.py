@@ -44,8 +44,10 @@ class LibraryEvidence(NamedTuple):
     direct: torch.Tensor      # (B, P, R_peak), measured m/z match
     donor: torch.Tensor       # (B, R_donor, DONOR_FEATURES), R_donor >= R_peak
     pair: torch.Tensor        # (B, K, R_donor, PAIR_FEATURES)
-    same_key: torch.Tensor    # (B, K, R_donor), exact metric_key identity
+    same_key: torch.Tensor    # (B, K, R_donor), authorized exact-key observation
     donor_valid: torch.Tensor | None = None  # optional (B, R_donor) guarded presence mask for donor-only tail (R_donor > R_peak)
+    flash_entropy: torch.Tensor | None = None  # (B, R_donor), raw retrieval score, zero if unavailable
+    same_metric_key: torch.Tensor | None = None  # (B, K, R_donor), literal identity before exact-use eligibility
 
 
 class LibraryAnalogFusion(nn.Module):
@@ -156,13 +158,16 @@ class LibraryDonorReadout(nn.Module):
       - Cleanly separates `analog` (`~same_key`) and `exact` (`same_key`) into dedicated branches with
         independent zero-init output projections and independent branch dropout so rare exact-identity
         C1 hits can never starve or corrupt pure-analog weights.
-      - Runs in exact fp32 over tiny `(B, K, R)` tensors (<1 MB VRAM, <0.2 ms/step, SM75/FP16-safe).
+      - Runs in fp32 over candidate-donor interactions. Optional Flash retrieval evidence
+        adds a bias-free projection after the analog encoder and excludes literal self-matches.
     """
 
     ANALOG_IN = DONOR_FEATURES + 6 + PAIR_FEATURES + 4 + 5 + 3  # 41
     EXACT_IN = DONOR_FEATURES + 6 + 3  # 15
 
-    def __init__(self, d_model: int, d_lib: int = 64, n_heads: int = 4, dropout: float = 0.20):
+    def __init__(
+        self, d_model: int, d_lib: int = 64, n_heads: int = 4, dropout: float = 0.20, *, flash_analog: bool = False,
+    ):
         super().__init__()
         if d_model < 1 or d_lib < n_heads or d_lib % n_heads != 0 or not 0 <= dropout <= 1:
             raise ValueError("d_model >= 1, d_lib divisible by n_heads, and dropout in [0, 1] are required")
@@ -199,6 +204,12 @@ class LibraryDonorReadout(nn.Module):
         self.exact_out = nn.Linear(d_lib, d_model, bias=False)
         nn.init.zeros_(self.exact_out.weight)
 
+        self.analog_flash_proj = None
+        if flash_analog:
+            # Preserve existing checkpoint shapes and the initial state of shared parameters.
+            with torch.random.fork_rng(devices=[]):
+                self.analog_flash_proj = nn.Linear(5, d_lib, bias=False)
+                nn.init.zeros_(self.analog_flash_proj.weight)
         self.output_layers: tuple[nn.Linear, ...] = (self.analog_out, self.exact_out)
 
     def _pool_branch(
@@ -209,10 +220,14 @@ class LibraryDonorReadout(nn.Module):
         logit_head: nn.Linear,
         val_head: nn.Linear,
         out_head: nn.Linear,
+        *,
+        flash_feat: torch.Tensor | None = None,
     ) -> torch.Tensor:
         B, K, R, _ = feat.shape
         H, hd = self.n_heads, self.hd
         h = enc(feat)  # (B, K, R, d_lib)
+        if flash_feat is not None:
+            h = h + self.analog_flash_proj(flash_feat)
         logits = logit_head(h).masked_fill(~ok[..., None], -torch.inf)  # (B, K, R, H)
         # Zero-valued null donor slot along dim=2 lets every head abstain cleanly when all donors are masked/weak.
         padded = F.pad(logits, (0, 0, 0, 1), value=0.0)
@@ -233,6 +248,13 @@ class LibraryDonorReadout(nn.Module):
         R_peak = evidence.peak.shape[2]
         R = evidence.donor.shape[1]
         dev = cand_valid.device
+        flash_analog = self.analog_flash_proj is not None
+        if flash_analog:
+            flash_entropy, same_metric_key = evidence.flash_entropy, evidence.same_metric_key
+            if (flash_entropy is None or flash_entropy.shape != (B, R) or not flash_entropy.is_floating_point()
+                    or same_metric_key is None or same_metric_key.shape != (B, K, R)
+                    or same_metric_key.dtype != torch.bool):
+                raise ValueError("Flash analog readout requires float flash_entropy [B,R] and bool same_metric_key [B,K,R]")
         if R == 0:
             return torch.zeros((B, K, self.d_model), dtype=torch.float32, device=dev)
         if R < R_peak:
@@ -258,7 +280,6 @@ class LibraryDonorReadout(nn.Module):
 
             peak = evidence.peak.float().masked_fill(~measured[..., None], 0.0)
             donor = evidence.donor.float().masked_fill(~donor_valid[..., None], 0.0)
-            pair = evidence.pair.float().masked_fill(~pair_valid[..., None], 0.0)
             same_key = evidence.same_key & pair_valid
             wp = w_peak.float().masked_fill(~peak_valid, 0.0)
 
@@ -269,8 +290,12 @@ class LibraryDonorReadout(nn.Module):
                 keep_analog = torch.ones((B, 1, 1), dtype=torch.bool, device=dev)
                 keep_exact = keep_analog
 
-            analog_ok = pair_valid & (~same_key) & keep_analog
+            analog_ok = pair_valid & ~same_key & keep_analog
+            if flash_analog:
+                analog_ok = analog_ok & ~same_metric_key
             exact_ok = same_key[:, :, :R_peak] & keep_exact
+            pair_mask = analog_ok if flash_analog else pair_valid
+            pair = evidence.pair.float().masked_fill(~pair_mask[..., None], 0.0)
 
             # Per-donor intensity-weighted peak alignment summary: (B, R_peak, 6) -> zero-padded to (B, R, 6)
             if R_peak > 0:
@@ -355,8 +380,22 @@ class LibraryDonorReadout(nn.Module):
                 dim=-1,
             ) * analog_ok[..., None].float()
 
+            flash_feat = None
+            if flash_analog:
+                flash = flash_entropy.float()[:, None, :].expand_as(tan).masked_fill(~analog_ok, 0.0)
+                flash_sq = flash.square()
+                weight = flash_sq.square()
+                weighted_tan = weight * tan
+                weight_sum = weight.sum(dim=2, keepdim=True)
+                mean_tan = weighted_tan.sum(dim=2, keepdim=True) / torch.where(weight_sum > 0, weight_sum, 1.0)
+                flash_feat = torch.stack((
+                    flash, (flash > 0).float(), tan * flash, weighted_tan,
+                    mean_tan.expand_as(flash).masked_fill(~analog_ok, 0.0),
+                ), dim=-1)
+
             out_analog = self._pool_branch(
                 analog_feat, analog_ok, self.analog_enc, self.analog_logit, self.analog_val, self.analog_out,
+                flash_feat=flash_feat,
             )
 
             # Exact identity reads only the aligned prefix.

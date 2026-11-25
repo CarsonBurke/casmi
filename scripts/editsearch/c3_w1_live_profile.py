@@ -64,7 +64,8 @@ def call(task):
     return call_batch((task,))[0]
 
 
-def profile(data: Path, gates: Path, stage: Path, out: Path, batch_size: int, max_budget: int) -> None:
+def profile(data: Path, gates: Path, stage: Path, out: Path, batch_size: int, max_budget: int, *,
+            served_only: bool = False) -> None:
     if not 1 <= batch_size <= 64 or max_budget not in BUDGET_PCT:
         raise ValueError("unsupported live beam batch or budget")
     meta, paths = open_stage(stage)
@@ -72,7 +73,7 @@ def profile(data: Path, gates: Path, stage: Path, out: Path, batch_size: int, ma
     gate_file = require_digest(gates / "queries.parquet", gate_meta["outputs"]["queries.parquet"])
     issued = pl.read_parquet(gate_file, columns=["qid", "p_absent"]).cast({"qid": pl.Int64})
     selected = requests(issued, max_budget)
-    queries, seeds, source = w1_live_inputs(data, selected["qid"])
+    queries, seeds, source = w1_live_inputs(data, selected["qid"], served_only=served_only)
     evidence = read_json(Path(meta["config"]["paths"]["evidence"]))
     if (gate_meta["inputs"]["native_evidence"] != source["native"]["native_evidence"]
             or evidence["outputs"]["bags.parquet"] != gate_meta["inputs"]["native_bags"]):
@@ -126,6 +127,7 @@ def profile(data: Path, gates: Path, stage: Path, out: Path, batch_size: int, ma
         pl.DataFrame(novel, schema=NOMINEE).sort("qid", "rank").write_parquet(dest / "novel.parquet")
         signed = receipt.receipt({"gate": gates / "gate.json", "stage": stage / "injection.json"},
                                  {"format": FORMAT, "budgets": budgets, "source": source, "summary": summary,
+                                  "founders": "served-only" if served_only else "historical-spec2fp-spectral",
                                   "batch_size": batch_size, "request_cost": "shared batch CPU divided by request count",
                                   "scope": scope.report(), "cached_drawings": len(parents)})
         signed["outputs"] = {f.name: receipt.file_digest(f) for f in dest.iterdir()}
@@ -139,8 +141,10 @@ def main() -> None:
         ap.add_argument(f"--{name}", type=Path, required=True)
     ap.add_argument("--batch-size", type=int, default=1)
     ap.add_argument("--max-budget", type=int, default=40)
+    ap.add_argument("--served-only", action="store_true")
     a = ap.parse_args()
-    profile(a.data.resolve(), a.gates.resolve(), a.stage.resolve(), a.out.resolve(), a.batch_size, a.max_budget)
+    profile(a.data.resolve(), a.gates.resolve(), a.stage.resolve(), a.out.resolve(), a.batch_size, a.max_budget,
+            served_only=a.served_only)
 
 
 if __name__ == "__main__":

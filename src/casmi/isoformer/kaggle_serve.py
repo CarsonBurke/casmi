@@ -146,7 +146,8 @@ def materialize_nominees(source: Path, output: Path, nominees: pl.DataFrame, wor
 def run(pack: Path, proposals: Path, output: Path, release: Path, workers: int, *,
         query_store: Path | None = None, reference_root: Path | None = None,
         hybrid_hits: Path | None = None, hybrid_queries: Path | None = None,
-        hybrid_manifest: Path | None = None, counted_query_store: Path | None = None) -> dict:
+        hybrid_manifest: Path | None = None, counted_query_store: Path | None = None,
+        beam_inputs: Path | None = None, beam_incumbent: Path | None = None) -> dict:
     from casmi.isoformer.serve import score_packed
 
     metadata = json.loads((release / "omni.json").read_text())
@@ -155,6 +156,13 @@ def run(pack: Path, proposals: Path, output: Path, release: Path, workers: int, 
             or metadata["precision"] != "fp16"):
         raise ValueError("the IsoFormer release needs the pinned shared FP16 format")
     use_library = bool(iso.get("requires_library"))
+    if (beam_inputs is None) != (beam_incumbent is None):
+        raise ValueError("beam shadow requires both an export and an incumbent ranking")
+    if beam_inputs is not None:
+        from casmi.absent.kaggle_beam import LIVE_FORMAT
+
+        if iso.get("beam_shadow") != LIVE_FORMAT or not use_library:
+            raise ValueError("beam shadow requires a staged served-only adapter and guarded live donors")
     if use_library:
         from casmi.isoformer.library_live import LIVE_LIBRARY_FORMAT, live_donor_width
 
@@ -182,6 +190,10 @@ def run(pack: Path, proposals: Path, output: Path, release: Path, workers: int, 
     project = (pack / "row_refs.npy").is_file()
     if use_library and not project:
         raise ValueError("live reference evidence requires retained nominee graph identities")
+    if beam_inputs is not None:
+        from casmi.absent.kaggle_beam import counted_generation, publish_live_inputs
+
+        generation = counted_generation(pack)
     with (TemporaryDirectory(dir=pack, prefix="union-") if project else nullcontext(pack)) as directory:
         table = Path(directory)
         if project:
@@ -200,6 +212,14 @@ def run(pack: Path, proposals: Path, output: Path, release: Path, workers: int, 
             report = score_packed(checkpoint, table, output, slate=nominees, backbone=backbone,
                                   backbone_sha=iso["backbone_sha256"], max_units=1, workers=workers,
                                   compile_iso=torch.cuda.get_device_capability()[0] >= 8, **options)
+            if beam_inputs is not None:
+                try:
+                    report["beam_input_sha256"] = publish_live_inputs(
+                        beam_inputs, pack, proposals_table, output, nominees, beam_incumbent, hybrid_queries,
+                        query_store, reference_root, hybrid_manifest, options, generation,
+                    )
+                except (OSError, ValueError, pl.exceptions.PolarsError) as error:
+                    print(f"C3 beam shadow export failed ({error!r})", flush=True)
             return report | ({"live_library": live_report} if live_report else {})
 
 
@@ -208,7 +228,7 @@ def main() -> None:
     for name in ("pack", "proposals", "output", "release"):
         ap.add_argument(f"--{name}", type=Path, required=True)
     for name in ("query-store", "reference-root", "hybrid-hits", "hybrid-queries", "hybrid-manifest",
-                 "counted-query-store"):
+                 "counted-query-store", "beam-inputs", "beam-incumbent"):
         ap.add_argument(f"--{name}", type=Path)
     ap.add_argument("--workers", type=int, default=2)
     report = run(**vars(ap.parse_args()))

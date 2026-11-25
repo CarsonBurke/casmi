@@ -120,3 +120,11 @@ Forecast 2.2–3.9 GiB peak anon (minimum 1.4) and 4.5–8.8 GiB peak VRAM
 (minimum 3.6). Reserve 5 GiB host and 11 GiB device, with three granted
 CPUs. Set per-GPU-attempt ceilings below 18 minutes. The actual comparison
 reports fill, fit-development diagnostics, and process scope peaks.
+
+## 2026-11-25 · Rebind the clean writer release
+
+The full V3 physical-copy closure replaced the earlier measured-only writer
+fit. The [matched round controller](2026-11-25_c3-iterate_matched-rounds.md) now
+follows terminal job 25966 and checks the rebuilt fit and carrier digests before
+starting fit-only reward packing. The registered objectives, matched controls,
+profile gate, compute budgets and late-read rules still apply.

@@ -113,6 +113,7 @@ def load_kmine2_splits(
     seed: int = 0,
     lists_path: Path | None = None,
     edges_path: Path | None = None,
+    raw_spectra_store: Path | None = None,
 ) -> SplitData:
     """Load `kmine2` (applying `series-guard-v2` exclusion) or a pre-sealed `omni-np` groups dir and carve out `n_val_groups`."""
     excl = exclusion((SERIES,)) if (groups_dir / "smiles.parquet").exists() else None
@@ -146,7 +147,7 @@ def load_kmine2_splits(
     spectra = PackedSpectra.load(groups_dir / "spectra")
     ep = edges_path if edges_path is not None else (groups_dir / "edges_m2.npz")
     ct = CostTables(store, spectra, ep)
-    raw_peaks = odata.store_peak_counts(spectra)
+    raw_peaks = odata.store_peak_counts(spectra, raw_spectra_store)
     return SplitData(g_train, lists_train, g_val, lists_val, store, spectra, ct, raw_peaks, val_grps)
 
 
