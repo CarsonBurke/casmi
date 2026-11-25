@@ -32,6 +32,7 @@ import polars as pl
 from numba import njit, prange
 
 from casmi.data.mirrors import Mirrors
+from casmi.data.mirrors import subset_copy as _subset_copy
 from casmi.spectra import LIBRARY, ROOT
 
 R_STORE = 16
@@ -66,29 +67,12 @@ class Lists:
         return len(self.label)
 
 
-@njit(cache=True)
-def _subset_copy(ma, mb, tol):
-    """Every peak of the smaller of two m/z-sorted spectra (>= 8 peaks; below that the test matches independent
-    acquisitions, mirror audit) lies within `tol` of a peak of the other."""
-    if len(ma) > len(mb):
-        ma, mb = mb, ma
-    if len(ma) < 8:
-        return False
-    j = 0
-    for x in ma:
-        while j < len(mb) and mb[j] < x - tol:
-            j += 1
-        if j == len(mb) or mb[j] > x + tol:
-            return False
-    return True
-
-
 @njit(parallel=True, cache=True)
 def processed_copy(a, b, mz, off):
     """Per pair (a[t], b[t]) of store rows: is one a processed copy of the other (`_subset_copy` at 1 mDa)."""
     out = np.zeros(len(a), np.bool_)
     for t in prange(len(a)):
-        out[t] = _subset_copy(mz[off[a[t]]:off[a[t] + 1]], mz[off[b[t]]:off[b[t] + 1]], 1e-3)
+        out[t] = _subset_copy(mz[off[a[t]]:off[a[t] + 1]], mz[off[b[t]]:off[b[t] + 1]])
     return out
 
 

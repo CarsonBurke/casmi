@@ -96,6 +96,32 @@ def test_isoformer_release_binds_a_separate_backbone_and_gates_missing_library(b
         builder.isoformer_binding(head, backbone, incumbent=incumbent)
 
 
+@pytest.mark.slow(reason="starts isolated archived readers for complete and incomplete checkpoints")
+def test_isoformer_archive_checks_the_enabled_readout_weights(builder, tmp_path):
+    from dataclasses import asdict
+
+    import torch
+
+    from casmi.isoformer.model import IsoFormer, IsoFormerConfig
+
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    (archive / "src").symlink_to(ROOT / "src")
+    config = IsoFormerConfig(d_model=32, n_heads=4, d_mol=32, d_row=16, cross_heads=4, q_layers=1, ax_layers=1,
+                             library_analog=True, library_separate_alignments=True, library_donor_readout=True)
+    state = IsoFormer(config).state_dict()
+    head = tmp_path / "head.pt"
+    imports = "from casmi.isoformer.serve import score_packed"
+    checkpoint = {"model_config": asdict(config), "model": state, "backbone_ckpt": "omni.pt"}
+    torch.save(checkpoint, head)
+    builder._check_omni_archive(archive, imports, head)
+
+    incomplete = {name: value for name, value in state.items() if not name.startswith("library_donor.")}
+    torch.save(checkpoint | {"model": incomplete}, head)
+    with pytest.raises(ValueError, match="library_donor"):
+        builder._check_omni_archive(archive, imports, head)
+
+
 def test_isoformer_release_rejects_a_renamed_retracted_head(builder, tmp_path, monkeypatch):
     from casmi.isoformer import checkpoints
 

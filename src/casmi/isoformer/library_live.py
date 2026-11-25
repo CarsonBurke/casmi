@@ -1,0 +1,178 @@
+"""Select live Stage 3 reference slots from the incumbent hybrid-entropy search."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from casmi import receipt
+from casmi.data.library import STORE_FILES
+from casmi.isoformer.library_copy import quarantine_donors
+from casmi.omni.startup import file_identity
+from casmi.spectra import LIB_ALIASES, SpectrumStore
+
+LIVE_LIBRARY_FORMAT = "casmi.isoformer.live-frozen-corpus.v1"
+DONOR_WIDTH = 4
+PRECURSOR_DA = 0.02
+
+
+def _live_queries(rows: pl.DataFrame, query_store: SpectrumStore) -> pl.DataFrame:
+    queries = rows.select(pl.col("qid").cast(pl.Int64), pl.col("spectra").cast(pl.List(pl.Int64)))
+    scans = queries["spectra"].explode(empty_as_null=False)
+    if (queries["qid"].null_count() or queries["qid"].is_duplicated().any()
+            or queries["spectra"].null_count() or scans.null_count()
+            or queries["spectra"].list.eval(pl.element().is_duplicated()).list.any().any()
+            or (len(scans) and (scans.min() < 0 or scans.max() >= len(query_store)))):
+        raise ValueError("live query roster must address distinct physical spectra within each bag")
+    return queries
+
+
+def _same_ion(donors: pl.DataFrame, query_store: SpectrumStore, library: SpectrumStore) -> np.ndarray:
+    """Authorize the exact-key feature only for a same-ion acquisition from another collection."""
+    eligible = np.zeros(donors.height, dtype=bool)
+    qnames = np.asarray(query_store.adducts.names)
+    rnames = np.asarray(library.adducts.names)
+    query_lib = np.asarray(query_store.meta["lib"].replace(LIB_ALIASES))
+    reference_lib = library.meta["lib"].gather(donors["lib_row"]).replace(LIB_ALIASES).to_numpy()
+    for group in donors.with_row_index("_donor").partition_by("qid"):
+        query = np.asarray(group["spectra"][0], dtype=np.int64)
+        ref = group["lib_row"].to_numpy()
+        qad, rad = query_store.adduct_id[query], library.adduct_id[ref]
+        good = qad >= 0
+        query, qad = query[good], qad[good]
+        same_adduct = qnames[qad, None] == rnames[rad][None, :]
+        same_precursor = np.abs(query_store.precursor_mz[query, None] - library.precursor_mz[ref]) <= PRECURSOR_DA
+        ix = group["_donor"].to_numpy()
+        qlib, rlib = query_lib[query, None], reference_lib[ix]
+        independent = (qlib != rlib) & (qlib != None) & (rlib != None)  # noqa: E711
+        eligible[ix] = (same_adduct & same_precursor & independent).any(0)
+    return eligible
+
+
+def live_donors(
+    active: pl.DataFrame,
+    searched: pl.DataFrame,
+    hits: pl.DataFrame,
+    query_store: SpectrumStore,
+    library: SpectrumStore,
+    structures: pl.DataFrame,
+) -> tuple[pl.DataFrame, dict]:
+    """Copy-quarantine the prospective donor rows before making any Iso-RAG slots.
+
+    The entire hidden store participates in the veto, including queries without
+    nominees. The hybrid search and the veto see no candidate drawings or labels.
+    """
+    from casmi.omni.serve import readable_queries
+
+    active, searched = (_live_queries(frame, query_store) for frame in (active, searched))
+    readable = readable_queries(searched, query_store, pl.Int64).select("qid", "spectra")
+    selected = active.join(readable.rename({"spectra": "searched"}), on="qid", how="left", validate="1:1")
+    if selected.filter(pl.col("searched").is_null() | (pl.col("spectra").list.len() == 0)
+                       | (pl.col("spectra").list.sort() != pl.col("searched").list.sort())).height:
+        raise ValueError("live counted scans are absent from the hybrid search roster")
+
+    hits = hits.select(pl.col("qid", "mol_id", "lib_row").cast(pl.Int64), pl.col("sim").cast(pl.Float64))
+    if (hits.select("qid", "mol_id").is_duplicated().any() or any(hits.null_count().row(0))
+            or hits.join(searched.select("qid"), on="qid", how="anti").height):
+        raise ValueError("live hybrid ledger repeats or misbinds a query and public owner")
+    physical = hits["lib_row"].to_numpy()
+    if (len(physical) and (physical.min() < 0 or physical.max() >= len(library))
+            or not np.array_equal(library.mol_id[physical], hits["mol_id"].to_numpy())
+            or not hits["sim"].is_finite().all() or (hits["sim"] <= 0).any()):
+        raise ValueError("live hybrid ledger has an invalid physical donor or spectral score")
+    if query_store.path.resolve() == library.path.resolve():
+        raise ValueError("live queries must use an acquisition store separate from public donors")
+    proposed = np.unique(physical)
+    veto = quarantine_donors(query_store, library, np.arange(len(query_store), dtype=np.int64), proposed)
+    candidate = (hits.filter(~pl.col("lib_row").is_in(pl.Series(veto).implode()))
+                 .join(active, on="qid", how="inner", validate="m:1"))
+    raw_rows = candidate["lib_row"].to_numpy()
+    valid = library.high_res[raw_rows] & (library.adduct_id[raw_rows] >= 0)
+    valid &= np.isfinite(library.precursor_mz[raw_rows]) & (library.precursor_mz[raw_rows] > 0)
+    owners = structures.select(pl.col("mol_id").cast(pl.Int64), "formula", key="metric_key")
+    ranked = (candidate.filter(pl.Series(valid)).join(owners, on="mol_id", how="left", validate="m:1")
+              .filter((pl.col("key").str.len_bytes() == 14) & (pl.col("formula").str.len_bytes() > 0))
+              .sort("qid", "sim", "lib_row", descending=[False, True, False])
+              .unique(["qid", "key"], keep="first", maintain_order=True)
+              .group_by("qid", maintain_order=True).head(DONOR_WIDTH)
+              .with_columns(rank=pl.col("lib_row").cum_count().over("qid") - 1))
+    donors = ranked.with_columns(exact_eligible=pl.Series(_same_ion(ranked, query_store, library)))         .select(bag_id="qid", lib_row="lib_row", key="key", formula="formula", rank="rank",
+                exact_eligible="exact_eligible", sim="sim")
+    return donors, {
+        "format": LIVE_LIBRARY_FORMAT, "queried_scans": len(query_store),
+        "prospective_rows": len(proposed), "vetoed_rows": len(veto),
+        "donor_slots": donors.height, "donor_bags": donors["bag_id"].n_unique(),
+        "exact_eligible_slots": int(donors["exact_eligible"].sum()),
+    }
+
+
+
+def hybrid_binding(query: Path, reference: Path, hits: Path, queries: Path) -> dict:
+    """Identify the two mounted physical generations and the exact search outputs."""
+    return {
+        "format": LIVE_LIBRARY_FORMAT,
+        "query": {name: file_identity(query / name) for name in STORE_FILES},
+        "reference": {name: file_identity(reference / name) for name in STORE_FILES},
+        "hits": receipt.file_digest(hits),
+        "queries": receipt.file_digest(queries),
+    }
+
+
+def _counted_projection(query: SpectrumStore, counted: Path | None) -> SpectrumStore:
+    if counted is None or counted.resolve() == query.path.resolve():
+        return query
+    if any(not (query.path / name).samefile(counted / name) for name in STORE_FILES if name != "meta.parquet"):
+        raise ValueError("the counted spectrum projection points to different raw inputs")
+    view = SpectrumStore(counted)
+    if not query.meta.drop("domain", "domain_id").equals(view.meta.drop("domain", "domain_id")):
+        raise ValueError("the counted spectrum projection changes physical acquisition metadata")
+    return view
+
+
+def build_live_library(
+    table: Path,
+    slate: Path,
+    proposals: pl.DataFrame,
+    query_path: Path,
+    reference_root: Path,
+    hybrid_hits: Path,
+    hybrid_queries: Path,
+    output: Path,
+    workers: int,
+    *,
+    hybrid_manifest: Path,
+    counted_query_path: Path | None = None,
+) -> tuple[dict, dict]:
+    """Build an ephemeral signed sidecar from the live stage-1 and counted stage-2 inputs."""
+    from casmi.isoformer.library_pack import pack_live_library
+
+    physical = reference_root / "spectra_store"
+    expected = hybrid_binding(query_path, physical, hybrid_hits, hybrid_queries)
+    if json.loads(hybrid_manifest.read_text()) != expected:
+        raise ValueError("hybrid search receipt does not bind current physical spectra and ledger")
+    query_store = SpectrumStore(query_path)
+    reference_store = SpectrumStore(physical)
+    structures_path = reference_root / "structures.parquet"
+    structures = pl.read_parquet(structures_path, columns=["mol_id", "smiles", "formula", "key"]).rename(
+        {"key": "metric_key"},
+    )
+    queries = pl.read_parquet(table / "queries.parquet", columns=["qid", "spectra"])
+    selected = pl.read_parquet(slate, columns=["qid"])["qid"].cast(queries.schema["qid"]).unique()
+    active = queries.filter(pl.col("qid").is_in(selected.implode()))
+    donors, report = live_donors(active, pl.read_parquet(hybrid_queries, columns=["qid", "spectra"]),
+                                pl.read_parquet(hybrid_hits, columns=["qid", "mol_id", "lib_row", "sim"]),
+                                query_store, reference_store, structures)
+    binding = report | {name: receipt.file_digest(path) for name, path in (
+        ("hybrid_manifest", hybrid_manifest), ("reference_structures", structures_path),
+    )}
+    if hybrid_binding(query_path, physical, hybrid_hits, hybrid_queries) != expected:
+        raise ValueError("physical spectra or the hybrid ledger changed while screening donors")
+    options = pack_live_library(
+        table, slate, proposals, _counted_projection(query_store, counted_query_path),
+        reference_store, structures, donors, output, workers,
+        retrieval_receipt=binding,
+    )
+    return options, report

@@ -685,6 +685,33 @@ def isoformer_binding(checkpoint: Path, backbone: Path, *, incumbent: Path | Non
     return binding
 
 
+def _check_omni_archive(release: Path, imports: str, checkpoint: Path | None) -> None:
+    """Exercise the staged source with the exact head before publishing the release."""
+    args = []
+    if checkpoint is not None:
+        imports += """
+import sys
+from pathlib import Path
+import torch
+from casmi.isoformer.eval import load_isoformer
+
+model, cfg, _ = load_isoformer(Path(sys.argv[1]), torch.device("cpu"), frozen_only=True)
+if getattr(cfg, "library_donor_readout", False):
+    from casmi.isoformer.library import LibraryDonorReadout
+    if not isinstance(getattr(model, "library_donor", None), LibraryDonorReadout):
+        raise ValueError("the archived runtime cannot construct the enabled LibraryDonorReadout")
+"""
+        args.append(str(checkpoint.resolve()))
+    imported = subprocess.run(
+        [sys.executable, "-c", imports, *args], cwd=release.parent, capture_output=True, text=True,
+        env={**os.environ, "PYTHONPATH": str(release / "src")},
+    )
+    if imported.returncode:
+        raise ValueError(
+            f"omni's serve call does not import or load the checkpoint from its own tree:\n{imported.stderr[-2000:]}"
+        )
+
+
 def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None = None, *,
               isoformer_checkpoint: Path | None = None, isoformer_mode: str = "shadow",
               isoformer_backbone: Path | None = None) -> dict:
@@ -740,8 +767,6 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None
             raise ValueError("the Omni backbone and IsoFormer head need distinct files")
         binding = isoformer_binding(isoformer_checkpoint, head_backbone,
                                     incumbent=checkpoint if isoformer_backbone is not None else None)
-        if isoformer_mode == "rerank" and binding.get("requires_library"):
-            raise ValueError("library-enabled IsoFormer requires signed live evidence before reranking")
         header["isoformer"] = binding
     with tempfile.TemporaryDirectory() as scratch:
         release = Path(scratch) / "omni"
@@ -751,6 +776,20 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None
         check_import = "import casmi.omni.serve"
         if isoformer_checkpoint is not None:
             adapters = ("src/casmi/isoformer/kaggle_serve.py", "src/casmi/omni/serve.py", "src/casmi/setrank_nomination.py")
+            if header["isoformer"].get("requires_library"):
+                from casmi.isoformer.library_live import LIVE_LIBRARY_FORMAT
+
+                adapters += ("src/casmi/isoformer/library_live.py", "src/casmi/isoformer/library_copy.py",
+                             "src/casmi/isoformer/library_pack.py", "src/casmi/data/mirrors.py")
+                header["isoformer"]["live_library"] = LIVE_LIBRARY_FORMAT
+                check_import += (
+                    "\nfrom inspect import signature"
+                    "\nfrom casmi.isoformer.serve import score_packed, library_query_map"
+                    "\nfrom casmi.isoformer.library_live import build_live_library"
+                    "\nfrom casmi.isoformer.library_pack import pack_live_library"
+                    "\nif not {'library_sidecar', 'library_inputs', 'library_sha'} <= set(signature(score_packed).parameters):"
+                    "\n    raise ValueError('archived runtime cannot read signed live evidence')"
+                )
             for rel in adapters:
                 shutil.copyfile(ROOT / rel, release / rel)
             header["isoformer"].update(mode=isoformer_mode,
@@ -763,10 +802,7 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None
                 check_import += ("\nfrom casmi.isoformer.checkpoints import row_context_metadata"
                                  f"\nif row_context_metadata(True) != {{'row_context_format': {format_version}}}:"
                                  "\n    raise ValueError('the archived runtime has an incompatible formula-row mask')")
-        imported = subprocess.run([sys.executable, "-c", check_import], cwd=scratch, capture_output=True,
-                                  text=True, env={**os.environ, "PYTHONPATH": str(release / "src")})
-        if imported.returncode:
-            raise ValueError(f"omni's serve call does not import from its own tree:\n{imported.stderr[-2000:]}")
+        _check_omni_archive(release, check_import, isoformer_checkpoint)
         (release / "omni.json").write_text(json.dumps(header, indent=1) + "\n")
         for f in sorted(S2O_PATCH.rglob("*.py")):  # a file not cut from the frozen tree is new to it
             rel = Path("src") / f.relative_to(S2O_PATCH)

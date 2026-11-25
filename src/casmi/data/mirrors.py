@@ -50,8 +50,26 @@ TOL = 1e-3  # Da: every m/z of a copy, in sorted order
 TOL_BUILD = 5e-3  # Da: what the stored candidate pairs pass; a looser rule than TOL can be read off them
 ICOS = 0.99  # aligned intensity cosine of a copy (rescaled or rounded intensities keep it near 1)
 N_MIN = 4  # peaks
+PROCESSED_MIN_PEAKS = 8
 PREC = 1.5  # Da: precursor m/z of a copy
 VERSION = 1  # of the pair search and rule; part of the cache directory's name
+
+
+@njit(cache=True)
+def subset_copy(ma, mb, tol=TOL):
+    """Every peak of the smaller of two m/z-sorted spectra (>= 8 peaks; below that the test matches independent
+    acquisitions, mirror audit) lies within `tol` of a peak of the other."""
+    if len(ma) > len(mb):
+        ma, mb = mb, ma
+    if len(ma) < PROCESSED_MIN_PEAKS:
+        return False
+    j = 0
+    for x in ma:
+        while j < len(mb) and mb[j] < x - tol:
+            j += 1
+        if j == len(mb) or mb[j] > x + tol:
+            return False
+    return True
 
 
 @njit(cache=True)

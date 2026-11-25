@@ -1598,6 +1598,22 @@ Use `scripts/iso_rag/carrier_product.sh` for staging and
 `scripts.iso_rag.carrier_product_gate` for the read.
 [Matched carrier-product record](experiments/2026-11-25_iso-rag_carrier-product-matched.md)
 
+`data/tmp/iso_rag_20261125/live-serving/` contains the blind
+H1 runtime profile (154 bags, 19,703 candidates, 8.9 MiB of
+local sidecar and roster files). Its `native/` view links the
+existing counted geometry and provides the exact formula
+roster. `scripts/iso_rag/live_profile.py` binds the archived
+hybrid ledger, physical raw stores and per-bucket FP16
+check. The staged local Kaggle shadow overlay (200 MiB) in
+`kaggle/` uses the same V2 weights and live producer. At
+runtime the frozen S2o hybrid search writes `analogs.parquet`,
+`analog-queries.parquet`, and `analog-input.json` under its
+existing work path. `casmi.isoformer.library_live` reads that
+receipt and packs the guarded evidence just for retained
+Stage 3 nominees. The runner deletes the temporary donor
+sidecar after scoring.
+[Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
+
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
 
 - `store/k128/` (1.7 GB; `python -m casmi.libmatch.store`, `file_arrays` keyed on the library store's `mz.npy`):
