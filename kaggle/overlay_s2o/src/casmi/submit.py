@@ -92,6 +92,7 @@ FALLBACK = "CCO"  # an answer for queries without candidates; scores nothing
 # is read under by the inverse models (`inverse_store`).
 INVERSE_DOMAIN = "CASMI_INVERSE_DOMAIN"
 OMNI_DOMAIN = "CASMI_OMNI_DOMAIN"  # omni reads every query spectrum under this domain (`omni_store`); unset: its own
+ISOFORMER_MODE = "CASMI_ISOFORMER_MODE"  # shadow writes the replay; rerank also applies the replay's order
 # The run's ledger, a JSON-lines file the kernel names (unset: none kept). Each line is an event:
 # - `reached`: a ranking level whose submission this process wrote (`interim`);
 # - `fell_back`: a stage that raised, replaced by the level before it (`fell_back`).
@@ -559,6 +560,21 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
 
         need = model_sources(combined)
     table = sub.select("qid", "ik14", "smiles")
+    iso_mode = os.environ.get(ISOFORMER_MODE)
+    iso_release = omni
+    counted = None
+    try:
+        iso_binding = json.loads((omni / "omni.json").read_text()).get("isoformer") if omni is not None else None
+        iso_mode = iso_mode or (iso_binding or {}).get("mode")
+        if iso_mode is not None:
+            if iso_mode not in {"shadow", "rerank"} or not iso_binding:
+                raise ValueError("IsoFormer requires a staged head and a shadow or rerank mode")
+            counted = work / "iso-counted"
+            table = sub.select("qid", "ik14", "smiles", "formula")
+    except (OSError, ValueError, AttributeError, pl.exceptions.ColumnNotFoundError) as error:
+        counted = None
+        isoformer_failure(iso_mode, error)
+    retain = {"counted_pack": counted} if counted is not None else {}
     spectra = dict(queries.select("qid", "spectra").iter_rows())
     with contextlib.ExitStack() as children:
         collect = None
@@ -573,7 +589,8 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
             nonlocal collect
             share = max(1, workers // 2)
             try:
-                collect = children.enter_context(omni_on_peer(omni, table, queries, qstore, share, work / "omni", peer))
+                collect = children.enter_context(omni_on_peer(omni, table, queries, qstore, share, work / "omni", peer,
+                                                              **retain))
             except OSError as error:
                 print(f"omni launch on GPU {peer} failed ({error!r}); retrying serially", flush=True)
 
@@ -598,11 +615,23 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
             if collect is not None:
                 try:
                     channels = collect()
-                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired, ValueError, OSError) as error:
+                    if counted is None and isinstance(error, (ValueError, OSError)):
+                        raise
                     children.close()
                     print(f"omni scores on GPU {peer} failed ({error!r}); retrying serially", flush=True)
+                    if counted is not None:
+                        shutil.rmtree(counted, ignore_errors=True)
             if channels is None:
-                channels = omni_channels(omni, table, queries, qstore, workers, work / "omni")
+                try:
+                    channels = omni_channels(omni, table, queries, qstore, workers, work / "omni", **retain)
+                except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                    if counted is None:
+                        raise
+                    isoformer_failure(iso_mode, error)
+                    shutil.rmtree(counted, ignore_errors=True)
+                    counted = None
+                    channels = omni_channels(omni, table, queries, qstore, workers, work / "omni")
             fwd = fwd.join(channels, on=["qid", "ik14"], how="left")
             print(f"[{time.time() - t0:7.0f}s] omni channels joined", flush=True)
     fusion = None
@@ -632,6 +661,15 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
               f"unscored; fused at a = {fusion['a']}, b = {fusion['b']}", flush=True)
         stage2 = fused_scores(omni["qid"].to_numpy(), stage2, omni["novel"].to_numpy(), omni["omni_score"].fill_null(float("nan")).to_numpy(),
                               fusion["a"], fusion["b"], TOP)
+    if counted is not None:
+        try:
+            iso = isoformer_scores(iso_release, sub, counted, workers, work)
+            if iso_mode == "rerank":
+                stage2 = isoformer_order(sub, stage2, iso)
+        except Exception as error:
+            isoformer_failure(iso_mode, error)
+        finally:
+            shutil.rmtree(counted, ignore_errors=True)
     score = above_shortlist(pool["score"].to_numpy(), short, stage2)
     print(f"[{time.time() - t0:7.0f}s] reranked", flush=True)
     return pool.with_columns(pl.Series("score", score))
@@ -665,7 +703,7 @@ raise SystemExit(subprocess.call([sys.executable, "-m", "casmi.omni.serve", *sys
 """
 
 def omni_channels(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, workers: int,
-                  work: Path) -> pl.DataFrame:
+                  work: Path, *, counted_pack: Path | None = None) -> pl.DataFrame:
     """(qid, ik14, `OMNI_CHANNELS`' columns) of `table`'s rows: omni's serve call (`casmi.omni.serve`: the rows packed
     and read in one process, the network rebuilt from its checkpoint alone) run from its release's source tree
     (`release`/omni.json: `src`, `ckpt` relative to `release`, `precision`) on the test's spectrum store, whose adduct
@@ -680,23 +718,25 @@ def omni_channels(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qst
     if torch.cuda.is_initialized():  # the omni process needs the card this one has finished with
         gc.collect()
         torch.cuda.empty_cache()
-    args, env = omni_command(release, table, queries, qstore, workers, work)
-    subprocess.run([sys.executable, "-m", "casmi.omni.serve", *args], check=True, cwd=ROOT, env=env)
+    options = {"counted_pack": counted_pack} if counted_pack is not None else {}
+    args, env = omni_command(release, table, queries, qstore, workers, work, **options)
     try:
+        subprocess.run([sys.executable, "-m", "casmi.omni.serve", *args], check=True, cwd=ROOT, env=env)
         return read_omni_channels(table, work)
     finally:
-        shutil.rmtree(work)
+        shutil.rmtree(work, ignore_errors=True)
 
 
 @contextlib.contextmanager
 def omni_on_peer(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, workers: int,
-                 work: Path, gpu: str):
+                 work: Path, gpu: str, *, counted_pack: Path | None = None):
     """Start Omni on the second visible GPU and yield the call that joins it and returns its channels."""
     import signal
 
     process = None
     try:
-        args, env = omni_command(release, table, queries, qstore, workers, work)
+        options = {"counted_pack": counted_pack} if counted_pack is not None else {}
+        args, env = omni_command(release, table, queries, qstore, workers, work, **options)
         cmd = [sys.executable, "-c", OMNI_PART, str(os.getpid()), *args]
         print(f"omni scores: overlapping forward on GPU {gpu}", flush=True)
         process = subprocess.Popen(cmd, cwd=ROOT, env={**env, "CUDA_VISIBLE_DEVICES": gpu,
@@ -720,19 +760,72 @@ def omni_on_peer(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qsto
 
 
 def omni_command(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, workers: int,
-                 work: Path) -> tuple[list[str | Path], dict[str, str]]:
+                 work: Path, *, counted_pack: Path | None = None) -> tuple[list[str | Path], dict[str, str]]:
     header = json.loads((release / "omni.json").read_text())
     src = ROOT / "src-omni"
     shutil.rmtree(src, ignore_errors=True)
     shutil.copytree(release / header["src"], src, ignore=shutil.ignore_patterns("__pycache__"))
     work.mkdir(parents=True, exist_ok=True)
-    table.select("qid", "ik14", "smiles").write_parquet(work / "table.parquet")
+    cols = ["qid", "ik14", "smiles"] + (["formula"] if counted_pack is not None else [])
+    table.select(cols).write_parquet(work / "table.parquet")
     queries.select("qid", "spectra").filter(pl.col("qid").is_in(table["qid"].unique().implode())).write_parquet(
         work / "queries.parquet")
     return (["--table", work / "table.parquet", "--queries", work / "queries.parquet", "--spectra",
              omni_store(qstore, work), "--ckpt", release / header["ckpt"], "--work", work / "serve",
-             "--out", work / "channels.parquet", "--precision", header["precision"], "--workers", str(workers)],
+             "--out", work / "channels.parquet", "--precision", header["precision"], "--workers", str(workers),
+             *(["--counted-pack", counted_pack] if counted_pack is not None else [])],
             {**os.environ, "PYTHONPATH": str(src)})
+
+
+def isoformer_scores(release: Path, sub: pl.DataFrame, counted: Path, workers: int, work: Path) -> pl.DataFrame:
+    import torch
+
+    cols = ("qid", "ik14", "smiles", "omni_total", "joint_mean", "anb_wmean", "lib_sim_max", "fwd_ll")
+    proposals, out = work / "iso-proposals.parquet", work / "iso-scores.parquet"
+    sub.select(c for c in cols if c in sub.columns).write_parquet(proposals)
+    if torch.cuda.is_initialized():
+        gc.collect()
+        torch.cuda.empty_cache()
+    subprocess.run([sys.executable, "-m", "casmi.isoformer.kaggle_serve", "--release", release, "--pack", counted,
+                    "--proposals", proposals, "--output", out, "--workers", str(min(2, workers))],
+                   check=True, cwd=ROOT, timeout=900, env={**os.environ, "PYTHONPATH": str(ROOT / "src-omni")})
+    scores = pl.read_parquet(out, columns=[*KEYS, "score"])
+    expected = pl.read_parquet(out.with_name("iso-slate.parquet"), columns=[*KEYS, "ambiguous_draw"])
+    if not scores.select(KEYS).equals(expected.select(KEYS).cast(scores.select(KEYS).schema)):
+        raise ValueError("IsoFormer scores do not cover the exact nominated roster in order")
+    return scores.with_columns(expected["ambiguous_draw"])
+
+
+def isoformer_failure(mode: str | None, error: Exception) -> None:
+    if mode == "shadow":
+        print(f"IsoFormer shadow failed ({error!r})", flush=True)
+        note("shadow_failed", "isoformer", error=str(error)[:2000])
+    else:
+        fell_back("isoformer", error)
+
+
+def isoformer_order(sub: pl.DataFrame, stage2: np.ndarray, iso: pl.DataFrame) -> np.ndarray:
+    """Apply IsoFormer's order to the incumbent rank slots occupied by its nominees."""
+    iso = iso.cast({k: sub.schema[k] for k in KEYS})
+    if iso.select(KEYS).is_duplicated().any() or not iso["score"].is_finite().fill_null(False).all():
+        raise ValueError("IsoFormer returned repeated keys or nonfinite scores")
+    cells = sub.select(KEYS).with_row_index("row").with_columns(incumbent=pl.Series(stage2)).join(
+        iso, on=KEYS, how="inner", validate="1:1")
+    if cells.height != iso.height:
+        raise ValueError("IsoFormer scored keys outside the incumbent shortlist")
+    # Skip groups with tied incumbent slots instead of changing other candidates' tie order.
+    tied = (sub.select("qid").with_columns(incumbent=pl.Series(stage2))
+            .filter(pl.struct("qid", "incumbent").is_duplicated()).select("qid", "incumbent").unique())
+    unsafe = pl.concat([cells.join(tied, on=["qid", "incumbent"], how="semi")["qid"],
+                        cells.filter(pl.col("ambiguous_draw").fill_null(True))["qid"]]).unique()
+    if len(unsafe):
+        print(f"IsoFormer kept the incumbent order for {len(unsafe)} queries with tied slots or multiple draws", flush=True)
+        cells = cells.join(unsafe.to_frame(), on="qid", how="anti")
+    slots = cells.sort("qid", "incumbent", descending=[False, True])["incumbent"].to_numpy()
+    order = cells.sort("qid", "score", "incumbent", descending=[False, True, True])["row"].to_numpy()
+    result = stage2.copy()
+    result[order] = slots
+    return result
 
 
 def read_omni_channels(table: pl.DataFrame, work: Path) -> pl.DataFrame:
