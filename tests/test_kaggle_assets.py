@@ -108,6 +108,21 @@ def test_a_served_analogs_differing_only_on_the_feature_side_is_search_equivalen
             builder.search_equivalent(NATIVE_ANALOGS, bad)
 
 
+def test_only_the_audited_entropy_stamp_loader_is_search_equivalent(builder):
+    served = (ROOT / "kaggle/overlay_s2o/src/casmi/analogs.py").read_text()
+    original, indexed = served.split("class _IndexedEntropySearch(", 1)
+    native = original + "@cache\ndef _index" + indexed.split("@cache\ndef _index", 1)[1]
+    native = native.replace("cache, cached_property", "cache").replace("from threading import local\n", "")
+    native = native.replace("core = _IndexedEntropySearch()", "core = FlashEntropySearchCore()")
+    assert "_index" in builder.search_equivalent(native, served)
+    with pytest.raises(ValueError, match="beyond the feature side"):
+        builder.search_equivalent(native, served.replace("<= masses[-1] <= 8192", "<= masses[-1] <= 1e9"))
+    with pytest.raises(ValueError, match="beyond the feature side"):
+        builder.search_equivalent(native.replace('np.load(path / "mols.npy")', 'np.load(path / "rows.npy")'), served)
+    with pytest.raises(ValueError, match="audited stamp source"):
+        builder.search_equivalent(served, served.replace("from threading import local", "from threading import Lock as local"))
+
+
 def test_entropy_projection_stages_under_a_feature_side_patch_of_the_frozen_source(builder, tmp_path):
     base = staged_base(builder, tmp_path / "base", [])
     frozen, overlay = tmp_path / "frozen", tmp_path / "overlay"

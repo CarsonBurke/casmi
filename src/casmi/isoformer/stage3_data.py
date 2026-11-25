@@ -30,9 +30,10 @@ from casmi.e2s.ktrain import CostTables
 from casmi.isoformer.data import (
     PrecomputedBagCPU,
     precompute_peak_bag_cpu,
-    transfer_precomputed,
 )
 from casmi.isoformer.eval import _pack_read_batches
+from casmi.isoformer.library import LibraryEvidence
+from casmi.isoformer.library_data import LibrarySidecar, move_library, project_library
 from casmi.omni import data as odata
 from casmi.omni.contracts import OmniShape
 
@@ -50,10 +51,12 @@ class Stage3MetaBatch(NamedTuple):
     active: torch.Tensor  # (B_q,) bool
     cand_is_edit: torch.Tensor  # (B_q, C) bool (for anti-edit bias audit)
     cand_is_wrong_formula: torch.Tensor  # (B_q, C) bool (for cross-formula audit)
+    library_features: LibraryEvidence | None = None
 
 
 def transfer_s3_meta(meta: Stage3MetaBatch, device: torch.device) -> Stage3MetaBatch:
-    return Stage3MetaBatch(*(t.to(device, non_blocking=True) for t in meta))
+    return Stage3MetaBatch(*(t.to(device, non_blocking=True) for t in meta[:-1]),
+                           move_library(meta.library_features, device))
 
 
 @dataclass
@@ -68,6 +71,7 @@ class Stage3Pack:
     cell_is_edit: np.ndarray  # (n_cells,) bool
     cell_is_wf: np.ndarray  # (n_cells,) bool
     unit_has_truth: np.ndarray  # (n_units,) bool
+    query_to_bag: np.ndarray  # (n_queries,) original signed bag id
     enabled_ev_channels: tuple[str, ...]
     n_bags: int
     n_present: int
@@ -180,6 +184,7 @@ def build_stage3_pack(
         cell_is_edit=cell_is_edit,
         cell_is_wf=cell_is_wf,
         unit_has_truth=unit_has_truth,
+        query_to_bag=b_stats["bag_id"].to_numpy(),
         enabled_ev_channels=en_ch,
         n_bags=b_stats.height,
         n_present=int(unit_has_truth.sum()),
@@ -198,6 +203,7 @@ def load_stage3_splits(
     n_ev_channels: int = 4,
     seed: int = 0,
     require_sealed_edges: bool = True,
+    require_inherited_val: bool = False,
 ) -> tuple[Stage3Pack, Stage3Pack, PackedStore, PackedSpectra, np.ndarray]:
     """Load `s3_dir/{manifest.json,bags.parquet,lists_s3.parquet,edges.npz}` opening the receipt's exact `stores.packed`
     and `stores.spectra` (e.g. `switch-pack/packed` with appended switch rows) independently of any legacy store."""
@@ -235,7 +241,9 @@ def load_stage3_splits(
     b_val = bags.filter(pl.col("group").is_in(val_list))
     b_tr = bags.filter(~pl.col("group").is_in(val_list))
     # Fallback: if val_groups has < 200 bags in lists_s3, carve a deterministic 10% group holdout from bags
-    if b_val.height < 200:
+    if require_inherited_val and (b_val.is_empty() or b_tr.is_empty()):
+        raise ValueError("the inherited group holdout must retain Stage 3 fit and selection bags")
+    if not require_inherited_val and b_val.height < 200:
         all_grps = np.sort(bags["group"].unique().to_numpy())
         rng = np.random.default_rng(seed + 42)
         v_grps = set(rng.permutation(all_grps)[: max(1, len(all_grps) // 10)].tolist())
@@ -244,6 +252,13 @@ def load_stage3_splits(
 
     l_tr = lists.join(b_tr.select("bag_id"), on="bag_id", how="semi")
     l_val = lists.join(b_val.select("bag_id"), on="bag_id", how="semi")
+    if require_inherited_val:
+        selection_keys = b_val["truth_key"].unique()
+        if b_tr["truth_key"].is_in(selection_keys.implode()).any():
+            raise ValueError("an inherited selection identity still owns a Stage 3 fit bag")
+        # Formula-window rivals and certified edits can cross the inherited
+        # query-group split even when query identities are disjoint.
+        l_tr = l_tr.filter(~pl.col("key").is_in(selection_keys.implode()))
     en_ch = audit_ev_channels(l_tr, EV_CHANNELS[:n_ev_channels])
 
     tr_pack = build_stage3_pack(
@@ -273,6 +288,7 @@ class Stage3BagDataset(Dataset):
         compute_ann: bool = True,
         adduct_carrier: np.ndarray | None = None,
         batch_order: np.ndarray | None = None,
+        library_sidecar: LibrarySidecar | None = None,
     ):
         self.pack = pack
         self.shapes = pack.shapes
@@ -286,6 +302,7 @@ class Stage3BagDataset(Dataset):
         self.compute_ann = compute_ann
         self.adduct_carrier = adduct_carrier
         self.n_ev = pack.cell_ev.shape[1]
+        self.library_sidecar = library_sidecar
 
     def __len__(self) -> int:
         return len(self.order)
@@ -294,7 +311,8 @@ class Stage3BagDataset(Dataset):
         b_idx = int(self.order[idx])
         bk = int(self.pack.bucket[b_idx])
         sh = self.shapes[bk]
-        buf = self.collators[bk](self.pack.rs, b_idx)["buf"]
+        collated = self.collators[bk](self.pack.rs, b_idx, include_physical_slots=self.library_sidecar is not None)
+        buf = collated["buf"]
         pre = precompute_peak_bag_cpu(
             buf,
             sh,
@@ -340,6 +358,11 @@ class Stage3BagDataset(Dataset):
                 else:
                     bag_has_truth[q_i] = False
 
+        library_features = None
+        if self.library_sidecar is not None:
+            library_features = project_library(
+                self.library_sidecar, self.pack.rs, b_idx, self.pack.query_to_bag, collated["slot_spec"], pre,
+            )
         meta = Stage3MetaBatch(
             cand_formula_id=torch.from_numpy(fid.reshape(B_q, C)),
             cand_ev=torch.from_numpy(ev.reshape(B_q, C, self.n_ev)),
@@ -349,6 +372,7 @@ class Stage3BagDataset(Dataset):
             active=torch.from_numpy(active),
             cand_is_edit=torch.from_numpy(is_ed.reshape(B_q, C)),
             cand_is_wrong_formula=torch.from_numpy(is_wf.reshape(B_q, C)),
+            library_features=library_features,
         )
         if (idx & 63) == 63:
             release_random()

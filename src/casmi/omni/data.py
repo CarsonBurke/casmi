@@ -1305,7 +1305,8 @@ class QueryReadCollator:
             raise ValueError("the shape carries raw peak counts: give one per spectrum (`store_peak_counts`)")
         self.raw = raw_peaks
 
-    def __call__(self, rs: QueryReadSet, b: int, out: np.ndarray | None = None) -> dict:
+    def __call__(self, rs: QueryReadSet, b: int, out: np.ndarray | None = None, *,
+                 include_physical_slots: bool = False) -> dict:
         sh = self.shape
         U, C = sh.units, sh.cands
         a, e = rs.batch(b)
@@ -1347,6 +1348,8 @@ class QueryReadCollator:
         if self.has_raw:
             v["s_raw_peaks"][:] = 0
             v["s_raw_peaks"][: len(slot_spec)] = self.raw[slot_spec]
+        if include_physical_slots:
+            res["slot_spec"] = slot_spec
         return res
 
 

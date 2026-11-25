@@ -143,6 +143,7 @@ def _rows(v: dict[str, torch.Tensor], shape, *, native_order: bool = False
     b["formula_vec"] = torch.where(uvalid[:, None], v["formulas"], 0)
     fmass = torch.where(uvalid, v["formula_mass"], 0.0)
     x["formula_mol"] = torch.where(uvalid, umol, 0)
+    x["formula_valid"] = uvalid
     # Instances: conditions from their spectrum (padding as `Collator` pads).
     ivalid = torch.arange(S, device=dev) < n_inst
     im = torch.where(ivalid, v["i_mol"].long(), 0)

@@ -49,10 +49,18 @@ from casmi.forward.model import NOISE_GATE_BOUND
 from casmi.inverse.annotate import A_ERR, A_KIND, A_MATCHED, A_MATCHES, N_ANN, N_ELEMENTS
 from casmi.inverse.model import Fourier
 from casmi.isoformer.backbone import BackboneOut
+from casmi.isoformer.library import LibraryAnalogFusion, LibraryEvidence
 from casmi.kernels.frag_pool import fragment_pool
 from casmi.kernels.gather import gather, segment_pool
-from casmi.omni.query import PHASE_MASSES, phase_table, rotary_freqs, rotary_tables, rotate
-from casmi.omni.readout import DMZ_MAX, EDGE_SCALARS, ISO_ORDERS, LOG_SHARE_MIN, PEAK_SCALARS, responsibilities
+from casmi.omni.query import PHASE_MASSES, phase_table, rotary_freqs, rotary_tables
+from casmi.omni.readout import (
+    DMZ_MAX,
+    EDGE_SCALARS,
+    ISO_ORDERS,
+    LOG_SHARE_MIN,
+    PEAK_SCALARS,
+    responsibilities,
+)
 from casmi.spectra import MAX_CE_VALUES
 from casmi.transformer import ReLU2, TransformerBlock
 
@@ -89,6 +97,8 @@ class IsoFormerConfig:
     row_context: bool = False  # per-molecule ISAB cross-fragment competition self-attention over formula rows
     anchor_bb_log_rho: bool = False  # anchor Q_bag rho_all logits to omni-kin2 pretrained q.log_rho
     use_subformula_ann: bool = False  # per-candidate subformula + neutral-loss + precursor error at Cell Binding
+    library_analog: bool = False
+    library_dropout: float = 0.45
     cand_struct_bias: bool = False  # pairwise adapted-structure similarity bias in CandComparativeBlock for close isomers
     # Stage 3 unified upgrades (all default False for 100% Stage 1/2 checkpoint parity & zero-init warm-start)
     use_absent_head: bool = False  # calibrated z_absent(q) null-candidate logit for C3 detection
@@ -428,12 +438,24 @@ class RowContextBlock(nn.Module):
         nn.init.zeros_(self.ffn[-1].bias)
         self.output_layers: tuple[nn.Linear, ...] = (self.out_proj, self.ffn[-1])
 
-    def forward(self, row_h: torch.Tensor, formula_mol: torch.Tensor, n_mols: int) -> torch.Tensor:
-        """`row_h`: `(F, d_row)`, `formula_mol`: `(F,)` int64 in `[0, n_mols)` (or `>= n_mols` for padding)."""
+    def forward(
+        self,
+        row_h: torch.Tensor,
+        formula_mol: torch.Tensor,
+        n_mols: int,
+        formula_valid: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """`row_h`: `(F, d_row)`, `formula_mol`: `(F,)` int64 in `[0, n_mols)`.
+
+        CRITICAL: `gpumatch._rows` sets `formula_mol = 0` on all padding formula rows. `formula_valid` MUST mask
+        out padding rows so they never pool into molecule 0 (which would break molecule-order permutation equivariance!).
+        """
         dev = row_h.device
         F_rows, d = row_h.shape
         K_c, H, hd = self.n_slots, self.heads, self.hd
         valid = (formula_mol >= 0) & (formula_mol < n_mols)
+        if formula_valid is not None:
+            valid = valid & formula_valid.bool()
         fm_safe = torch.where(valid, formula_mol, n_mols)
 
         h_norm = self.ln_in(row_h)
@@ -1022,12 +1044,14 @@ class IsoFormer(nn.Module):
         if self.absent_head is not None:
             nn.init.zeros_(self.absent_head[-1].weight)
             nn.init.zeros_(self.absent_head[-1].bias)
+        self.library = LibraryAnalogFusion(d, dropout=cfg.library_dropout) if cfg.library_analog else None
 
         self._stage3_new_prefixes: tuple[str, ...] = (
             "same_formula_bias",
             "fit_summary_proj",
             "ev_proj",
             "absent_head",
+            "library.",
         )
         self._trunk_anchors: dict[str, str] = {}
 
@@ -1048,6 +1072,8 @@ class IsoFormer(nn.Module):
             out_layers.append(self.ev_proj[-1])
         if self.absent_head is not None:
             out_layers.append(self.absent_head[-1])
+        if self.library is not None:
+            out_layers.append(self.library.out)
         self.output_layers: tuple[nn.Linear, ...] = tuple(out_layers)
 
     def load_stage2_weights(self, state_dict: dict[str, torch.Tensor], *, anchor_trunk: bool = False) -> tuple[list[str], list[str]]:
@@ -1142,7 +1168,6 @@ class IsoFormer(nn.Module):
         if self.graph_adapter is not None:
             tok_h = self.graph_adapter(tok_h, bb.pair_code)
         T, d_mol = tok_h.shape
-        M = bb.mol_tok.shape[0]
         # Coarse A_batch bucketing (48 / 80 / 128+) avoids flex_attention Dynamo recompiles while never truncating 98-atom W1 mols!
         max_tok = (max_atoms_hint if max_atoms_hint is not None else int(bb.mol_atoms.max().item())) + 1
         if max_tok <= 48:
@@ -1164,7 +1189,12 @@ class IsoFormer(nn.Module):
         if self.frag_row_binder is not None and bb.frag_lo is not None:
             row_h = row_h + self.frag_row_binder(tok_adapt.to(dtype), bb).to(dtype)
         if self.row_context is not None and bb.formula_mol is not None:
-            row_h = self.row_context(row_h, bb.formula_mol, bb.glob.shape[0])
+            fvalid = (
+                bb.formula_valid
+                if bb.formula_valid is not None
+                else ((bb.formula_vec > 0).any(dim=-1) if bb.formula_vec is not None else None)
+            )
+            row_h = self.row_context(row_h, bb.formula_mol, bb.glob.shape[0], formula_valid=fvalid)
         return row_h
 
     def _encode_query_bag(
@@ -1441,9 +1471,14 @@ class IsoFormer(nn.Module):
         has_any = ref.any(dim=1)
         return torch.where(has_any, lse_ctx.detach() + delta_abs, torch.zeros_like(delta_abs))
 
-    def forward(self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False) -> IsoFormerOut:
+    def forward(
+        self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False,
+        library_features: LibraryEvidence | None = None,
+    ) -> IsoFormerOut:
         B_q, K, P = bag.inst_peak.shape
         dev = bag.mz.device
+        if library_features is not None and self.library is None:
+            raise ValueError("library evidence requires a library-enabled IsoFormer")
 
         # Bit-exact active-query compaction: skip dead padding queries (`~u.member`) through Q_bag, Stream A/B,
         # Axial stack and Readout (~1.5x faster and ~1.5x lower VRAM with zero approximation!).
@@ -1464,7 +1499,10 @@ class IsoFormer(nn.Module):
                 else:
                     sub_fields.append(t.index_select(0, idx))
             sub_bag = PeakBag(*sub_fields)
-            sub_out = self._forward_active(bb, sub_bag, return_grounding=return_grounding)
+            sub_library = None if library_features is None else LibraryEvidence(
+                *(field.index_select(0, idx) for field in library_features)
+            )
+            sub_out = self._forward_active(bb, sub_bag, return_grounding=return_grounding, library_features=sub_library)
             score = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
             ll_w = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
             w_eff = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
@@ -1485,9 +1523,12 @@ class IsoFormer(nn.Module):
                 za[idx] = sub_out.z_absent.float()
             return IsoFormerOut(score, ll_w, w_eff, r_iso, w_ll, gr, za)
 
-        return self._forward_active(bb, bag, return_grounding=return_grounding)
+        return self._forward_active(bb, bag, return_grounding=return_grounding, library_features=library_features)
 
-    def _forward_active(self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False) -> IsoFormerOut:
+    def _forward_active(
+        self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False,
+        library_features: LibraryEvidence | None = None,
+    ) -> IsoFormerOut:
         B_q, K, P = bag.inst_peak.shape
         d, H = self.cfg.d_model, self.cfg.n_heads
         dev = bag.mz.device
@@ -1512,6 +1553,9 @@ class IsoFormer(nn.Module):
             comp = self._hard_ctx_competition(has_grid, lm_grid, bag.ctx_mask, ok)
             cell = cell + self.comp_proj(comp.to(cell.dtype))
         h = F.gelu(self.cell_ln(cell)) * ok[..., None].to(cell.dtype)
+        if library_features is not None:
+            residual = self.library(h, library_features, bag.valid, bag.cand_valid)
+            h = h + residual.to(h.dtype) * ok[..., None]
 
         # 4. Axial Comparative Stack (Arm 1A: Peak-axis only; Arm 1B: Peak-axis + Hard-Ctx Candidate-axis)
         # Detach `scan_bias` inside the K-replicated Axial stack so `flex_attention` backward performs ZERO

@@ -16,7 +16,7 @@ from casmi import receipt, usage
 from casmi.chem import formula_mass, parse_formula
 from casmi.compile_cache import grant
 from casmi.forward.refit import signed
-from casmi.metric import place
+from casmi.metric import MAX_RANK, place
 from casmi.queries import read_queries
 from casmi.spectra import SpectrumStore
 from scripts.setrank import current_w1
@@ -399,7 +399,7 @@ def h1_read(args) -> tuple[dict, list[Path]]:
 
 
 def exact_frontier(rows: pl.DataFrame, store) -> pl.DataFrame:
-    """Resolve DB metric keys that can affect expected RR, reusing the registered key store."""
+    """Resolve exact DB keys until unseen rows cannot change expected MRR@25."""
     s = rows["omni_np"].to_numpy()
     labelled = rows["is_true"].to_numpy()
     truth = (rows.select(pl.when(pl.col("is_true") & pl.col("omni_np").is_finite())
@@ -407,15 +407,42 @@ def exact_frontier(rows: pl.DataFrame, store) -> pl.DataFrame:
              .to_series().to_numpy())
     above, tied = place(s, truth)
     selected = np.flatnonzero(~labelled & np.isfinite(s) & (above | tied))
-    idx = rows["isomer_row"].to_numpy()[selected]
-    unique, j = np.unique(idx, return_inverse=True)
+    if not len(selected):
+        return rows
+    qids = rows["qid"].to_numpy()
+    order = selected[np.lexsort((-s[selected], qids[selected]))]
+    frontiers = np.split(order, np.flatnonzero(np.diff(qids[order])) + 1)
     keys = rows["mkey"].to_numpy().copy()
-    if len(unique):
+    truth_keys = dict(rows.filter("is_true").select("qid", "mkey").iter_rows())
+    drawings = rows["isomer_row"].to_numpy()
+
+    def resolve(indices: np.ndarray) -> None:
+        unique, inverse = np.unique(drawings[indices], return_inverse=True)
         exact = store.metric_keys(unique, grant()).astype(str)
         if np.any(np.char.str_len(exact) != 14):
             raise ValueError("a rank-relevant clean-z candidate has no metric key")
-        keys[selected] = exact[j]
-    return rows.with_columns(mkey=pl.Series(keys, dtype=pl.String))
+        keys[indices] = exact[inverse]
+
+    prefix = 64
+    resolve(np.concatenate([f[:prefix] for f in frontiers]))
+    unresolved = []
+    for f in frontiers:
+        if len(f) <= prefix:
+            continue
+        head, tail = f[:prefix], f[prefix:]
+        aliases = keys[head] == truth_keys[qids[head[0]]]
+        best_truth = max(truth[head[0]], s[head[aliases]].max(initial=-np.inf))
+        tail_max = s[tail[0]]
+        if not any(place(tail_max, best_truth)):
+            continue
+        # Any unseen truth alias scores at most tail_max. Distinct known rivals
+        # strictly above both bounds already force zero expected RR at the cutoff.
+        strict, _ = place(s[head], max(tail_max, best_truth))
+        if not np.isfinite(best_truth) or len(set(keys[head[strict & ~aliases]])) < MAX_RANK:
+            unresolved.append(tail)
+    if unresolved:
+        resolve(np.concatenate(unresolved))
+    return rows.with_columns(mkey=pl.Series(keys.tolist(), dtype=pl.String))
 
 
 def clean_z_read(args) -> tuple[dict, list[Path]]:
@@ -454,7 +481,7 @@ def clean_z_read(args) -> tuple[dict, list[Path]]:
     groups = {"clean_z": pl.lit(True)} if args.pool is None else {}
     groups |= {k: pl.col("pool") == k for k in Z_POOLS if args.pool in (None, k)}
     return {"groups": summaries(per, groups, ("omni_np",)), "candidates": len(rows),
-            "keyed_db_rivals_at_or_above_truth": rows.filter(~pl.col("is_true"))["mkey"].is_not_null().sum()}, [
+            "resolved_rank_relevant_db_rivals": rows.filter(~pl.col("is_true"))["mkey"].is_not_null().sum()}, [
         *inputs, store.path / "meta.json",
     ]
 

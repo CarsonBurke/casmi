@@ -65,6 +65,7 @@ class BackboneOut(NamedTuple):
     tok_kind: torch.Tensor | None = None  # (T,) int64 token kind (0 pad, 1 global, 2 heavy atom)
     edge_overflow: torch.Tensor | None = None  # () int64 edge overflow count
     adduct_carrier: torch.Tensor | None = None  # (n_adducts,) float64 carrier mass (NaN if none)
+    formula_valid: torch.Tensor | None = None  # (F,) bool live formula-row mask (padding rows have formula_mol == 0!)
 
 
 def load_frozen_omni(ckpt: Path, device: torch.device) -> OmniModel:
@@ -117,11 +118,12 @@ def extract_backbone(
 
     # Derive each batch molecule's neutral formula vector `(M, 16)` int16 from its 0-cut max over formula rows.
     fmol = s_index["formula_mol"].long()
+    fvalid = x["formula_valid"].bool()
     fvec = batch["formula_vec"]
     M = s.glob.shape[0]
     E_el = fvec.shape[1]
     mol_fvec = torch.zeros((M, E_el), dtype=torch.int16, device=fvec.device)
-    valid_f = (fmol >= 0) & (fmol < M)
+    valid_f = fvalid & (fmol >= 0) & (fmol < M)
     if valid_f.any():
         mol_fvec.scatter_reduce_(
             0,
@@ -172,4 +174,5 @@ def extract_backbone(
         tok_kind=batch["tok_kind"].long(),
         edge_overflow=e.edge_overflow,
         adduct_carrier=carrier,
+        formula_valid=fvalid,
     )
