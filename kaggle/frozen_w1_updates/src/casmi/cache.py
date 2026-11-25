@@ -504,10 +504,13 @@ class CSRCache:
                     source = os.environ.get("CASMI_INVERSE_CATALOGUE")
                     if source and self.root.name in {"fp_morgan3-4096_ap2048_tt1024", "molgraph_a9_b3_max128",
                                                       "morgan2-2048"}:
-                        from casmi.inverse.catalogue import plan
+                        from casmi.inverse.catalogue import MORGAN, plan, plan_morgan
 
                         workers = min(workers, 8)
-                        prepared = plan(self, todo, chunk, workers, Path(source))
+                        if self.root.name == MORGAN:
+                            todo, prepared = plan_morgan(self, todo, chunk, workers, Path(source))
+                        else:
+                            prepared = plan(self, todo, chunk, workers, Path(source))
                     else:
                         prepared = self.plan(todo, chunk, workers)
                     self._append(todo, n, workers, chunk, commit_rows, *prepared)

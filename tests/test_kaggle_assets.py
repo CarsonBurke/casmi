@@ -763,6 +763,28 @@ def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builde
     with pytest.raises(ValueError, match="unrecognized"):
         builder.stage_overlay("fast-w1", None, None, None, None, "ranker", ["data/corpus"], base, frozen_w1=archive)
 
+    compact = tmp_path / "compact"
+    compact.mkdir()
+    for rel in builder.MORGAN_ROWS_FILES:
+        (compact / Path(rel).name).write_bytes(b"compact file")
+    meta = {"format": "morgan-rows-v1", "fingerprint": "morgan2-2048 bits",
+            "source": {"database": {"sha256": "wrong"}}}
+    (compact / "meta.json").write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="compact Morgan store belongs to another database"):
+        builder.stage_overlay("wrong-morgan", None, None, None, None, "ranker", [], base,
+                              frozen_w1=archive, data_root=shared_root, morgan_rows=compact)
+    meta["source"]["database"] = builder.file_digest(base / db)
+    (compact / "meta.json").write_text(json.dumps(meta))
+    builder.stage_overlay("compact-w1", None, None, None, None, "ranker", [], base,
+                          frozen_w1=archive, data_root=shared_root, morgan_rows=compact)
+    released = shared_root / "kaggle/compact-w1"
+    manifest = json.loads((released / builder.RELEASE).read_text())
+    for rel in builder.MORGAN_ROWS_FILES:
+        assert manifest["files"][rel] == builder.file_digest(compact / Path(rel).name)
+    marker = json.loads((released / "casmi-overlay.json").read_text())["compact_morgan"]
+    assert marker == {"format": "morgan-rows-v1", "database_sha256": builder.file_digest(base / db)["sha256"]}
+    assert not (released / "data/e2s/isomers").exists()
+
 
 def _boosters(directory: Path, names: list[str]) -> None:
     import lightgbm as lgb

@@ -137,11 +137,9 @@ RELEASE = "casmi-release.json"
 POE_MANIFEST = "poe_artifact.json"
 FROZEN_W1_UPDATES = (
     "cache.py", "usage.py", "molgraph.py", "structure/__init__.py", "structure/graph.py", "fingerprint_bits.py",
-    "generate/guided.py", "inverse/catalogue.py",
+    "generate/guided.py", "generate/morgan_rows.py", "inverse/catalogue.py",
 )
-# Not yet: main's graph_records.py (b8b86027, the cache workers' torch-free graph records) and
-# generate/morgan_rows.py (4e1076f5). They enter with the next restage, copied in below together with the cache.py
-# that imports them, once that bundle passes its smoke (`kaggle/bundle_smoke.py`).
+# Not yet: main's graph_records.py (b8b86027, the cache workers' torch-free graph records).
 # Where the frozen W1 copy's updates come from: checked-in copies, not the live tree. They are a49464dd's, the
 # tree the S2o-nbL overlay staged and its e2e passed, plus servefast's worker cap in cache.py (5e02714d). The live
 # tree's molgraph.py moved to device-built graph pairs (f268987a) while the frozen inverse/data.py still collates
@@ -163,9 +161,7 @@ WITHHELD_FEATURES = frozenset({"anb_s1", *(f"anb_{c}{suffix}" for c in ("max", "
 # reads) by where the W1 tree holds them; its read's precision (the T4 that scores a submission has no bf16).
 OMNI_PRECISION = "fp16"
 GUIDED_FINGERPRINT_FILES = frozenset(f"data/e2s/isomers/{name}" for name in ("meta.json", "fp.npy", "db_to_row.npy"))
-# The same bits as the compact store guided selection reads where the isomer store is absent
-# (`casmi.generate.morgan_rows`, 4.6 GB instead of 23.6 GB, each row bound to its drawing by its SMILES hash rather
-# than to the database file's bytes, which the Kaggle copy does not share).
+# The compact store is bound to the staged database and replaces the dense isomer attachment.
 MORGAN_ROWS_FILES = frozenset(f"data/e2s/morgan_rows/{name}"
                               for name in ("meta.json", "count.npy", "hash.npy", "block_start.npy", "gaps.bin"))
 ENTROPY_REFERENCE = Path("data/analog_reference")
@@ -472,7 +468,8 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
                   prior_shift: Path | None = None, frozen_w1: Path | None = None,
                   data_root: Path | None = None, inverse_catalogue: Path | None = None,
                   entropy_reference: Path | None = None, s2o: Path | None = None,
-                  omni: str | None = None, smoke: bool = False, omni_checkpoint: Path | None = None) -> None:
+                  omni: str | None = None, smoke: bool = False, omni_checkpoint: Path | None = None,
+                  morgan_rows: Path | None = None) -> None:
     """Stage overlay `slug` for the staged base assets `base`.
 
     `s2o` (fold boosters) and `omni` (the commit whose omni source reads their channels) make a frozen W1 copy serve
@@ -492,15 +489,18 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
         raise ValueError(f"{base} is not staged base assets")
     if frozen_w1 is not None and (inverse is not None or mode != "ranker"):
         raise ValueError("a frozen W1 overlay takes its models and ranker mode from the source release")
+    if morgan_rows is not None:
+        if frozen_w1 is None or MORGAN_ROWS_FILES.intersection(data):
+            raise ValueError("--morgan-rows requires a frozen W1 source and supplies the entire compact store")
+        data = [*data, *sorted(MORGAN_ROWS_FILES)]
     packed = GUIDED_FINGERPRINT_FILES.intersection(data)
     if frozen_w1 is not None and packed and packed != GUIDED_FINGERPRINT_FILES:
         raise ValueError("stage the complete guided fingerprint set (meta.json, fp.npy, db_to_row.npy)")
     compact = MORGAN_ROWS_FILES.intersection(data)
     if frozen_w1 is not None and compact and compact != MORGAN_ROWS_FILES:
         raise ValueError(f"stage the complete morgan-rows store ({', '.join(sorted(MORGAN_ROWS_FILES))})")
-    if frozen_w1 is not None and compact and "generate/morgan_rows.py" not in FROZEN_W1_UPDATES:
-        raise ValueError("the frozen W1 updates don't carry generate/morgan_rows.py yet, so its guided.py would not "
-                         "read the morgan-rows store: vendor them together first (see FROZEN_W1_UPDATES)")
+    if frozen_w1 is not None and compact and (packed or any((frozen_w1 / p).is_file() for p in GUIDED_FINGERPRINT_FILES)):
+        raise ValueError("choose one Morgan fingerprint store for the frozen W1 overlay")
     catalogue_pin = None
     if inverse_catalogue is not None and frozen_w1 is None:
         raise ValueError("the inverse catalogue asset requires --frozen-w1")
@@ -510,10 +510,16 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
         raise ValueError("S2o's boosters and its omni release go together, on a frozen W1 copy")
     if omni_checkpoint is not None and s2o is None:
         raise ValueError("an omni checkpoint override needs S2o's omni release")
-    if frozen_w1 is not None and (packed or inverse_catalogue is not None):
+    if frozen_w1 is not None and (packed or compact or inverse_catalogue is not None):
         db = "data/db/structures.parquet"
         source = frozen_w1 if (frozen_w1 / db).is_file() else base
         receipt = json.loads((source / RELEASE).read_text())["files"][db]
+        if compact:
+            morgan_rows = morgan_rows or data_root / "e2s/morgan_rows"
+            meta = json.loads((morgan_rows / "meta.json").read_text())
+            if (meta.get("format") != "morgan-rows-v1" or meta.get("fingerprint") != "morgan2-2048 bits"
+                    or meta.get("source", {}).get("database", {}).get("sha256") != receipt["sha256"]):
+                raise ValueError("compact Morgan store belongs to another database or fingerprint format")
         if inverse_catalogue is not None:
             marker = inverse_catalogue / INVERSE_CATALOGUE_MANIFEST
             contents = json.loads(marker.read_text())
@@ -544,12 +550,15 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             for name in FROZEN_W1_UPDATES:
                 snapshot(ROOT / FROZEN_W1_SOURCE / name, out / "src/casmi" / name)
             for rel in data:
-                snapshot(data_root / Path(rel).relative_to("data"), out / rel)
+                source = (morgan_rows / Path(rel).name) if rel in compact else data_root / Path(rel).relative_to("data")
+                snapshot(source, out / rel)
             if packed:
                 meta = json.loads((out / "data/e2s/isomers/meta.json").read_text())
                 if meta["database"]["sha256"] != receipt["sha256"]:
                     raise ValueError("guided fingerprint asset belongs to another database")
             header["data"] = list(dict.fromkeys([*header.get("data", []), *data]))
+            if compact:
+                header["compact_morgan"] = {"format": "morgan-rows-v1", "database_sha256": receipt["sha256"]}
             if catalogue_pin is not None:
                 header["inverse_catalogue_sha256"] = catalogue_pin
             if s2o is not None:
@@ -1167,6 +1176,7 @@ def main() -> None:
     ap.add_argument("--no-smoke", action="store_true",
                     help="publish a frozen W1 copy without its CPU bundle smoke (kaggle/bundle_smoke.py)")
     ap.add_argument("--inverse-catalogue", type=Path, help="bind a separately mounted catalogue cache to the frozen W1 overlay")
+    ap.add_argument("--morgan-rows", type=Path, help="stage the pinned compact Morgan store instead of attaching dense isomers")
     ap.add_argument("--entropy-reference", type=Path, help="stage the signed native entropy index for the frozen corpus")
     ap.add_argument("--s2o", type=Path, help="frozen W1 copy: S2o's fold boosters in place of its stage 2 (with --omni)")
     ap.add_argument("--omni", help="frozen W1 copy: the commit whose omni source reads S2o's channels (with --s2o)")
@@ -1197,6 +1207,8 @@ def main() -> None:
         ap.error("--frozen-w1 requires --overlay")
     if args.inverse_catalogue is not None and args.frozen_w1 is None:
         ap.error("--inverse-catalogue requires --frozen-w1")
+    if args.morgan_rows is not None and args.frozen_w1 is None:
+        ap.error("--morgan-rows requires --frozen-w1")
     if args.entropy_reference is not None and args.frozen_w1 is None:
         ap.error("--entropy-reference requires --frozen-w1")
     if (args.s2o is None) != (args.omni is None) or (args.s2o is not None and args.frozen_w1 is None):
@@ -1287,7 +1299,8 @@ def main() -> None:
                       args.base, args.legacy_folds, args.stage2_backend, args.readout, args.envprior,
                       args.ranker_guided, args.guided_k, args.guided_refs, args.prior_shift, args.frozen_w1, args.data_root,
                       args.inverse_catalogue, args.entropy_reference, args.s2o, args.omni,
-                      smoke=args.frozen_w1 is not None and not args.no_smoke, omni_checkpoint=args.omni_checkpoint)
+                      smoke=args.frozen_w1 is not None and not args.no_smoke, omni_checkpoint=args.omni_checkpoint,
+                      morgan_rows=args.morgan_rows)
         return
     if inverse is None or args.data:
         ap.error("base assets require a model pair and use DATA rather than --data")

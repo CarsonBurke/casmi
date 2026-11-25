@@ -36,11 +36,13 @@ from casmi.eval.candidates import BUCKET, window_buckets
 from casmi.fingerprint_bits import _bits, _popcount
 from casmi.generate import pipeline
 from casmi.generate.edits import EDITS
+from casmi.generate.morgan_rows import STORE, MorganRows, open_bound
 from casmi.generate.pipeline import _identities, _products, c3_seed_exclusions
 from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[3]
 ISOMERS = ROOT / "data/e2s/isomers"
+COMPACT_BATCH = 1 << 16  # at most 16 MiB of packed bits plus the bounded fallback for one gather
 SPARE = 4
 # The edits whose seeds regenerate missed C3 truths (`c3_reach`: attach methyl, hydroxyl and methoxy, the
 # redox pairs and the moves cover all but a handful). Detach is left out: its seed would be the truth with a
@@ -75,18 +77,24 @@ def window_seeds(windows: pl.DataFrame, threads: int, *, indexed: bool = False) 
         WHERE d.mono BETWEEN w.lo AND w.hi GROUP BY w.qid, w.edit, d.ik14""").pl()
 
 
-def catalogue_fingerprints(path: Path) -> tuple[np.ndarray, np.ndarray] | None:
-    """Open the packed Morgan fingerprints and their physical database row map."""
+def catalogue_fingerprints(path: Path, compact: Path | None = None) -> MorganRows | tuple[np.ndarray, np.ndarray] | None:
+    """The pinned compact store, or packed isomer fingerprints with their physical database row map."""
     header = path / "meta.json"
+    if not header.is_file() and (compact is None or not (compact / "meta.json").is_file()):
+        return None
+    with pipeline.DB.open("rb") as db:
+        sha = hashlib.file_digest(db, "sha256").hexdigest()
+    if compact is not None and (store := open_bound(compact, sha)) is not None:
+        print(f"guided Morgan: {store.rows} precomputed rows bound to database {sha[:8]}", flush=True)
+        return store
     if not header.is_file():
         return None
     meta = json.loads(header.read_text())
     if meta.get("fingerprint") != f"morgan{MORGAN_RADIUS}-{MORGAN_BITS} bits":
         raise ValueError(f"incompatible fingerprint definition at {path}")
     source = meta["database"]
-    with pipeline.DB.open("rb") as db:
-        if hashlib.file_digest(db, "sha256").hexdigest() != source["sha256"]:
-            return None
+    if sha != source["sha256"]:
+        return None
     fp = np.asarray(np.load(path / "fp.npy", mmap_mode="r"))
     rows = np.asarray(np.load(path / "db_to_row.npy", mmap_mode="r"))
     if fp.shape != (meta["rows"], MORGAN_BITS // 64) or fp.dtype != np.uint64:
@@ -101,7 +109,25 @@ def seed_similarities(seeds: pl.DataFrame, refs: pl.DataFrame, catalogue, worker
     sim = np.zeros(seeds.height, np.float32)
     if seeds.is_empty() or refs.is_empty():
         return sim
-    s_q, r_q = seeds["qid"].to_numpy(), refs["qid"].to_numpy()
+    if isinstance(catalogue, MorganRows):
+        qids = seeds["qid"].to_numpy()
+        scored = np.flatnonzero(np.isin(qids, refs["qid"].to_numpy()))
+        positions = scored[np.argsort(seeds["db_row"].to_numpy()[scored], kind="stable")]
+        for start in range(0, len(positions), COMPACT_BATCH):
+            part = positions[start:start + COMPACT_BATCH]
+            part = part[np.argsort(qids[part], kind="stable")]
+            subset = seeds[part]
+            try:
+                fp, ok = catalogue.packed(subset["db_row"].to_numpy(), subset["seed_smiles"])
+            except (OSError, IndexError, ValueError):
+                fp, ok = np.empty((0, MORGAN_BITS // 64), np.uint64), np.zeros(len(part), bool)
+            rows = np.full(len(part), -1, np.int64)
+            rows[ok] = np.arange(ok.sum())
+            sub_refs = refs.filter(pl.col("qid").is_in(subset["qid"].unique().implode()))
+            out = np.empty(len(part), np.float32)
+            _seed_similarity_rows(subset, sub_refs, fp, rows, workers, out)
+            sim[part] = out
+        return sim
     if catalogue is None:
         fp = np.empty((0, MORGAN_BITS // 64), np.uint64)
         rows = np.full(seeds.height, -1, np.int64)
@@ -110,6 +136,12 @@ def seed_similarities(seeds: pl.DataFrame, refs: pl.DataFrame, catalogue, worker
         rows = row_map[seeds["db_row"].to_numpy()]
         if rows.min(initial=-1) < -1 or rows.max(initial=-1) >= len(fp):
             raise ValueError("guided database rows map outside the packed fingerprint store")
+    _seed_similarity_rows(seeds, refs, fp, rows, workers, sim)
+    return sim
+
+
+def _seed_similarity_rows(seeds, refs, fp, rows, workers, sim):
+    s_q, r_q = seeds["qid"].to_numpy(), refs["qid"].to_numpy()
     missing = (rows < 0) & np.isin(s_q, r_q)
     requested = pl.concat([seeds["seed_smiles"].filter(missing).rename("smiles"), refs["smiles"]]).unique()
     cache = morgan_cache()
@@ -127,7 +159,6 @@ def seed_similarities(seeds: pl.DataFrame, refs: pl.DataFrame, catalogue, worker
         lo, hi = np.searchsorted(s_q, q, "left"), np.searchsorted(s_q, q, "right")
         if lo < hi:
             _nearest_reference(fp, fallback, rows[lo:hi], anchors[r_q == q], sim[lo:hi])
-    return sim
 
 
 @njit(cache=True)
@@ -160,7 +191,7 @@ def select_seeds(masses: pl.DataFrame, refs: pl.DataFrame, k: int, ppm: float, w
     edits = edits.join(deltas, on="delta")
     windows = masses.join(deltas, how="cross").with_columns(target=pl.col("query_mass") - pl.col("delta")).select(
         "qid", pl.col("window").alias("edit"), lo=pl.col("target") * (1 - ppm * 1e-6), hi=pl.col("target") * (1 + ppm * 1e-6))
-    catalogue = catalogue_fingerprints(ISOMERS if isomers is None else isomers)
+    catalogue = catalogue_fingerprints(ISOMERS if isomers is None else isomers, STORE if isomers is None else None)
     # Chunks of queries close in mass share window structures.
     qids = masses.sort("query_mass", "qid")["qid"].unique(maintain_order=True).to_numpy()
     out, t0 = [], time.perf_counter()
