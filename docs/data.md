@@ -79,6 +79,21 @@ verifies score coverage and writes `iso-open-closed-read.json` (27 KiB), the 30-
 [Cached diagnostic](experiments/2026-11-24_gems-pl_cached-consensus.md) ·
 [Grounding](experiments/2026-11-24_gems-pl_peak-grounding.md) · [Scorer pack](experiments/2026-11-24_gems-pl_scorer-pack.md)
 
+`data/tmp/omni_np_20261124/fit-census.json` audits the initial kgroups intersections with the measured
+simdata guard and the current W1 acquisitions. `fit-v3/` (4.9 MiB, `scripts/omni_np/fitrows.py`) projects
+888,231 fit acquisitions and 86,543 owners onto the shared kgroups member table, with signed exact-key,
+registered series, half-core and acquisition-copy vetoes. The member parquet also gives sparse likelihood
+repeat counts by owner. The `fit-v1/` and `fit-v2/` receipts document the different cut and mirror coverage
+from the earlier projections.
+`data/cache/rdkit-2026.03.3/exchange-cut-cores-v1/` (46 MiB after the positive fill) is the append-only
+canonical core ledger for distinct spellings that lack legacy reach-cut records. The guarded fit and rival
+builders share its values, including explicit unresolvable entries.
+`data/tmp/omni_np_20261124/eval/np500-db/` (64 MiB) reuses the original right and permuted kinetic packs
+and subsets their geometry to 303,162 DB rows per view. `eval/h1/` (3.9 GiB) repacks 76,600 candidate rows
+for 154 fixed query bags. `scripts/omni_np/evaluate.py` builds both.
+[Fit registration](experiments/2026-11-24_omni-np_joint-fit.md) ·
+[Fixed panels](experiments/2026-11-24_omni-np_fixed-panels.md)
+
 ## Training candidates for the independent judge
 
 `data/aligned/hardneg/v1/rounds/<iteration>/` stores the measured training bags and competing structures that a writer, catalogue search or judge discovered for each bag. `bags.parquet` identifies the target structure and ordered **array positions** in `data/corpus/spectra_store`. A provider's `spec_id` is a separate identifier. `negatives.parquet` retains the physical spelling, competition key, source, producer, rank and any signed judge margin. Its optional native formula records the hypothesis under which the sequence was scored. The chemical formula and graph ID have separate fields. The first round stores the forbidden target keys and physical scans, including registered spectral copies. Each manifest binds its parent, input artifacts and immutable output files.

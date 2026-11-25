@@ -1019,3 +1019,17 @@ def test_stored_steps_are_the_live_loaders_byte_for_byte(kg, cfg, tmp_path, monk
     (stored.path / "steps.bin").write_bytes(b"")
     with pytest.raises(ValueError, match="changed"):
         cache.open_steps(0)
+
+
+def test_registered_likelihood_repeats_keep_the_original_donor_item():
+    from types import SimpleNamespace
+
+    groups = SimpleNamespace(trains=np.array([True, True, False]), row=np.array([10, 20, 30]),
+                             spec_off=np.array([0, 2, 4, 6]), spec=np.arange(6),
+                             likelihood_repeats=np.array([3, 1, 3]))
+    unit = SimpleNamespace(member=np.array([0]))
+    cfg = odata.UnitConfig(spectra_counts=(4., 1.))
+    rows, off, spec = odata.solo_epoch(groups, cfg, unit, 0)
+    np.testing.assert_array_equal(np.sort(rows), [10, 10, 20])
+    assert np.all((np.diff(off) >= 1) & (np.diff(off) <= 2))
+    assert np.all(spec < 4)

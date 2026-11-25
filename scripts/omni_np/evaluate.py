@@ -1,0 +1,501 @@
+"""Stage frozen Omni evaluation panels and compare their standalone score channels."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import time
+
+import numpy as np
+import polars as pl
+
+from casmi import receipt, usage
+from casmi.chem import formula_mass, parse_formula
+from casmi.compile_cache import grant
+from casmi.forward.refit import signed
+from casmi.metric import place
+from casmi.queries import read_queries
+from casmi.spectra import SpectrumStore
+from scripts.setrank import current_w1
+from scripts.simdata.compact_eval import shard_queries
+from scripts.simdata.evaluate import Panel
+
+NP500 = Path("tmp/verifier_20261122/np500")
+SIMDATA = Path("tmp/simdata_20261124")
+H1 = Path("tmp/lead/h1e2e/run")
+CLEAN_Z_QIDS = Path("tmp/aligned_20261116/agents/one/clean_z_qids.parquet")
+CLEAN_Z_ROWS = Path("aligned/cands_holdout/table.parquet")
+KIN2 = "omni-kin2/ema_2822.pt"
+ID = ["qid", "ik14"]
+NP500_VIEWS = ("right", "perm")
+NP500_ROWS = 303_162
+Z_POOLS = {"z_np": 171, "z_other": 517}
+
+
+def frozen_panel(path: Path) -> tuple[Path, Path]:
+    manifest = json.loads((path / "manifest.json").read_text())
+    return tuple(signed(path / name, manifest["inputs"][name]) for name in ("panel.parquet", "queries.parquet"))
+
+
+def table_view(src: Path, panel: Path, destination: Path) -> dict:
+    """Project the DB-only read onto the existing packed graphs and exact kinetic counts."""
+    from casmi.e2s.ktrain import keys_of
+    from casmi.omni import evaluate as omni
+
+    frozen = pl.read_parquet(panel, columns=[*ID, "mkey", "is_true"])
+    original = pl.read_parquet(src / "table.parquet").drop("is_true")
+    view = frozen.join(original, on=ID, how="left", validate="1:1")
+    if len(view) != NP500_ROWS or view["row"].null_count() or view["mkey"].str.len_bytes().ne(14).any():
+        raise ValueError("the NP500 score pack lacks frozen DB candidates or their exact keys")
+    packed_queries = pl.read_parquet(src / "queries.parquet")
+    terms = (view.filter("ok").select("qid", "row")
+             .join(packed_queries.select("qid", "spectra"), on="qid", validate="m:1")
+             .explode("spectra", empty_as_null=False))
+    needed = np.unique(keys_of(terms["row"].to_numpy(), terms["spectra"].to_numpy()))
+    archived = json.loads((src / "count.json").read_text())
+    adducts = archived["basis"]["adducts"]
+    if archived["basis"] != omni.count_basis(src, adducts):
+        raise ValueError("the archived edge counts address a different packed table")
+    with np.load(src / "edges.npz", allow_pickle=False) as base:
+        indexed = base["keys"]
+        at = np.searchsorted(indexed, needed)
+        if (at == len(indexed)).any() or not np.array_equal(indexed[at], needed):
+            raise ValueError("the archived edge table lacks a required (row, scan) pair")
+        edges = base["edges"][at]
+        widest, hits = int(base["widest"]), int(base["hits"])
+    if hits != omni.COUNT_HITS or widest != archived["widest"]:
+        raise ValueError("archived kinetic window metadata changed")
+
+    destination.mkdir()
+    for entry in ("packed", "spectra", "queries.parquet"):
+        (destination / entry).symlink_to((src / entry).resolve())
+    view.write_parquet(destination / "table.parquet")
+    parent = json.loads((src / "build.json").read_text())
+    inputs = {name: receipt.file_digest(path) for name, path in (
+        ("panel", panel), ("table", src / "table.parquet"), ("queries", src / "queries.parquet"),
+        ("build", src / "build.json"), ("count", src / "count.json"), ("edges", src / "edges.npz"),
+    )}
+    build = {"rows": len(view), "queries": len(packed_queries), "truths": int(view["is_true"].sum()),
+             "scored_rows": int(view["ok"].sum()), "instances": len(terms),
+             "store": parent["store"], "rows_id": parent.get("rows_id"), "inputs": inputs}
+    receipt.write(destination / "build.json", build)
+    np.savez(destination / "edges.npz", keys=needed, edges=edges, widest=np.int64(widest), hits=np.int64(hits))
+    receipt.write(destination / "count.json", {"instances": len(needed), "from_base": len(needed), "widest": widest,
+                                               "basis": omni.count_basis(destination, adducts)})
+    return build
+
+
+def np500_prepare(data: Path, out: Path) -> dict:
+    panel, qids = frozen_panel(data / SIMDATA / "np500-native")
+    paths = (data / NP500 / "table", data / NP500 / "table_perm")
+    expected = pl.read_parquet(qids, columns=["qid"]).sort("qid")
+    for path in paths:
+        q = pl.read_parquet(path / "queries.parquet", columns=["qid"]).sort("qid")
+        if len(q) != 500 or not q.equals(expected):
+            raise ValueError("a packed view addresses a different NP500 query roster")
+    return {view: table_view(path, panel, out / view) for view, path in zip(NP500_VIEWS, paths, strict=True)}
+
+
+def prepare_panel(data: Path, name: str, pool: str | None, shard: int, shards: int) -> tuple[Panel, dict]:
+    if name == "h1":
+        panel, queries = frozen_panel(data / SIMDATA / "h1-compact")
+        q = pl.read_parquet(queries)
+        t = pl.read_parquet(panel, columns=[*ID, "smiles", "mkey", "is_true"])
+        if len(q) != 154 or len(t) != 76_600:
+            raise ValueError("the frozen H1 panel changed size")
+        return Panel(t, q, data / H1 / "tree/data/test/spectra_store"), {"panel": panel, "queries": queries}
+
+    from casmi.e2s.isomers import IsomerStore
+
+    panel, queries = frozen_panel(data / SIMDATA / "clean-z-compact")
+    roster = data / CLEAN_Z_QIDS
+    q = clean_z_queries(data, pool)
+    source = data / CLEAN_Z_ROWS
+    rows = (pl.scan_parquet(source).join(q.lazy().select("qid"), on="qid", how="semi")
+            .filter(pl.col("bucket") | pl.col("is_true"))
+            .select(*ID, "is_true", isomer_row="row").collect())
+    q = shard_queries(q, rows, shard, shards)
+    rows = rows.join(q.select("qid"), on="qid", how="semi")
+    injected = rows.filter("is_true")
+    db = rows.filter(~pl.col("is_true"))
+    if (len(injected) != len(q) or not (injected["isomer_row"] < 0).all() or (db["isomer_row"] < 0).any()
+            or injected["qid"].n_unique() != len(q)):
+        raise ValueError("a clean-z bucket does not have one frozen truth and DB rivals")
+    truth = pl.read_parquet(panel).cast({"qid": pl.UInt32})
+    inserted = injected.join(truth.select("qid", "smiles", "mkey"), on="qid", validate="1:1")
+    if len(inserted) != len(q):
+        raise ValueError("the clean-z truth roster is incomplete")
+    store = IsomerStore.open(data / "e2s/isomers", unmasked=True)
+    idx = db["isomer_row"].to_numpy()
+    if (idx >= len(store)).any() or not np.array_equal(store.ik14[idx], np.asarray(db["ik14"], "S14")):
+        raise ValueError("clean-z rows index a different isomer catalogue")
+    distinct = np.unique(idx)
+    drawings = pl.DataFrame({"isomer_row": distinct, "smiles": store.smiles(distinct)})
+    db = db.join(drawings, on="isomer_row", validate="m:1").with_columns(mkey=pl.lit(None, pl.String))
+    table = pl.concat([inserted, db.select(inserted.columns)]).sort(ID)
+    return Panel(table, q, data / "corpus/spectra_store"), {
+        "panel": panel, "queries": queries, "roster": roster, "bucket": source, "catalogue": store.path / "meta.json",
+    }
+
+
+def clean_z_queries(data: Path, pool: str | None) -> pl.DataFrame:
+    _, queries = frozen_panel(data / SIMDATA / "clean-z-compact")
+    q = pl.read_parquet(queries).cast({"qid": pl.UInt32})
+    roster = pl.read_parquet(data / CLEAN_Z_QIDS, columns=["qid", "pool"]).cast({"qid": pl.UInt32})
+    if not q.select("qid", "pool").sort("qid").equals(roster.sort("qid")):
+        raise ValueError("clean-z acquisition and selection rosters differ")
+    if dict(q.group_by("pool").len().iter_rows()) != Z_POOLS:
+        raise ValueError("the clean-z constituent panel counts changed")
+    return q if pool is None else q.filter(pl.col("pool") == pool)
+
+
+def prepare(args) -> dict:
+    from casmi.e2s.kpack import pack_store
+    from casmi.omni.evaluate import prepare as stage_table, readable_spectra
+
+    out = args.out
+    if out.exists():
+        raise FileExistsError(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=out.parent, prefix=f".{out.name}-") as temp:
+        stage = Path(temp) / out.name
+        stage.mkdir()
+        if args.panel == "np500":
+            report = np500_prepare(args.data, stage)
+        else:
+            panel, inputs = prepare_panel(args.data, args.panel, args.pool, args.shard, args.shards)
+            spectra = SpectrumStore(panel.spectrum_path)
+            panel.acquisitions(spectra)
+            vocab = args.data / "corpus/spectra_store/adducts.txt"
+            if spectra.adducts.names != vocab.read_text().splitlines():
+                raise ValueError("panel adduct ordinals do not match the Omni training corpus")
+            usable = readable_spectra(spectra, True)
+            # Use a per-query list of all readable acquisitions; repeated numeric IDs are never replaced.
+            q = panel.queries.with_columns(spectra=pl.Series(
+                [sorted(int(s) for s in scans if usable[s]) for scans in panel.queries["spectra"]],
+                dtype=pl.List(pl.Int64),
+            ))
+            t = panel.candidates
+            if t.select(ID).is_duplicated().any():
+                raise ValueError("the fixed panel repeats a physical score row")
+            started = time.monotonic()
+            workers = grant()
+            p = stage_table(t, q, spectra, SimpleNamespace(max_peaks=128, intensity_power=.5), workers)
+            pack_store([(p.mols, int(i)) for i in p.rows], stage / "packed", threads=workers)
+            p.t.write_parquet(stage / "table.parquet")
+            p.q.write_parquet(stage / "queries.parquet")
+            p.spectra.save(stage / "spectra")
+            inputs |= {"spectrum_release": spectra.path / "meta.parquet", "adducts": vocab}
+            report = p.summary | {"inputs": {k: receipt.file_digest(f) for k, f in inputs.items()},
+                                  "seconds": time.monotonic() - started}
+            receipt.write(stage / "build.json", report)
+        stage.rename(out)
+    return report
+
+
+def score_path(pack: Path, name: str, checkpoint: str | Path) -> tuple[Path, Path]:
+    score = pack / "scores" / f"{name}_channels.parquet"
+    metadata = pack / "scores" / f"{name}.json"
+    m = json.loads(metadata.read_text())
+    seen = m["network"]["ckpt"]
+    if isinstance(checkpoint, Path):
+        matches = Path(seen).resolve() == checkpoint.resolve()
+    else:
+        matches = seen.endswith("/" + checkpoint)
+    if not matches or m["precision"] != "float16":
+        raise ValueError(f"{score}: expected the named checkpoint at fp16")
+    return score, metadata
+
+
+def join_score(rows: pl.DataFrame, score: Path, name: str, column: str = "score",
+               index: list[str] = ID) -> pl.DataFrame:
+    src = pl.read_parquet(score, columns=[*index, column]).rename({column: name})
+    joined = rows.join(src.with_columns(pl.lit(True).alias("_found")), on=index, how="left", validate="1:1")
+    if joined["_found"].null_count():
+        raise ValueError(f"{score}: score table omits a frozen physical row")
+    # The scorer can explicitly return null, but a missing key is the wrong artifact.
+    return joined.drop("_found")
+
+
+def query_rr(queries: pl.DataFrame, rows: pl.DataFrame, columns: tuple[str, ...]) -> pl.DataFrame:
+    """Expected tie RR with one best drawing per metric key and the full query denominator."""
+    from scripts.setrank.audit import rank_rows
+
+    q = queries.sort("qid")
+    rrs = rank_rows(rows, q["qid"], columns)
+    truth = rows.filter("is_true").group_by("qid").agg(
+        *[pl.col(c).is_finite().fill_null(False).any().alias(f"{c}_scored") for c in columns])
+    return (q.with_columns(*(pl.Series(c, values) for c, values in rrs.items()))
+            .join(truth.with_columns(pl.lit(True).alias("truth_present")), on="qid", how="left", validate="1:1")
+            .with_columns(pl.col("truth_present", *(f"{c}_scored" for c in columns)).fill_null(False)))
+
+
+def summaries(per: pl.DataFrame, groups: dict[str, pl.Expr], columns: tuple[str, ...],
+              comparisons: tuple[tuple[str, str], ...] = ()) -> dict:
+    from scripts.analog_ctx.report import read_summary
+
+    result = {}
+    for label, where in groups.items():
+        q = per.filter(where)
+        rec = (read_summary(q, columns, comparisons) if comparisons else
+               {"queries": len(q), "mrr_at_25": {c: q[c].mean() for c in columns}})
+        if len(q):
+            rec["truth_present"] = int(q["truth_present"].sum())
+            rec["truth_scored"] = {c: int(q[f"{c}_scored"].sum()) for c in columns}
+            rec["top64_reach"] = {c: int(q[f"{c}_top64"].sum()) for c in columns if f"{c}_top64" in q}
+        result[label] = rec
+    return result
+
+
+def spearman(rows: pl.DataFrame, cols: tuple[str, str]) -> dict:
+    """Median querywise right/perm rank agreement on paired finite metric identities."""
+    a, b = cols
+    if rows["mkey"].null_count():
+        raise ValueError("spectrum-permutation correlation requires exact candidate identities")
+    key_scores = (rows.group_by("qid", "mkey").agg(
+        pl.when(pl.col(a).is_finite()).then(pl.col(a)).max().alias(a),
+        pl.when(pl.col(b).is_finite()).then(pl.col(b)).max().alias(b),
+    ).drop_nulls([a, b]))
+    per = (key_scores.group_by("qid").agg(
+        n=pl.len(), a_distinct=pl.col(a).n_unique(), b_distinct=pl.col(b).n_unique(),
+        rho=pl.corr(a, b, method="spearman"),
+    ).filter((pl.col("n") >= 10) & (pl.col("a_distinct") > 1) & (pl.col("b_distinct") > 1))["rho"])
+    return {"queries": len(per), "median": per.median(),
+            "iqr": [per.quantile(p, interpolation="linear") for p in (.25, .75)]}
+
+
+def np500_read(args) -> tuple[dict, list[Path]]:
+    root = args.data / NP500
+    frozen, query_roster = frozen_panel(args.data / SIMDATA / "np500-native")
+    rows = pl.read_parquet(frozen, columns=[*ID, "mkey", "is_true"])
+    query_path, nearest_path = root / "query_list.parquet", root / "nn.parquet"
+    queries = pl.read_parquet(query_path, columns=["qid", "formula", "stratum"]).join(
+        pl.read_parquet(query_roster).select("qid"), on="qid", validate="1:1")
+    if len(rows) != NP500_ROWS or len(queries) != 500:
+        raise ValueError("unexpected NP500 DB roster")
+    mass = {f: formula_mass(parse_formula(f)) for f in queries["formula"].unique()}
+    nearest = (pl.read_parquet(nearest_path).filter(pl.col("pool") == "db")
+               .select("qid", "nn_tanimoto"))
+    queries = (queries.with_columns(mass=pl.col("formula").replace_strict(mass))
+               .join(nearest, on="qid", how="left", validate="1:1"))
+    inputs = [frozen, query_roster, query_path, nearest_path]
+    archive = (root / "table", root / "table_perm")
+    packs = tuple(args.pack) if args.pack else archive
+    if len(packs) != 2:
+        raise ValueError("NP500 needs right and permutation packs, in that order")
+    for label, old, own in zip(NP500_VIEWS, archive, packs, strict=True):
+        physical = old / "queries.parquet"
+        new_q = pl.read_parquet(own / "queries.parquet").sort("qid")
+        if not new_q.equals(pl.read_parquet(physical).sort("qid")):
+            raise ValueError(f"NP500 {label} reads the wrong acquisitions")
+        baseline = score_path(old, "kin2", KIN2)
+        treatment = score_path(own, args.score_name, args.checkpoint)
+        rows = join_score(rows, baseline[0], f"kin2_{label}")
+        rows = join_score(rows, treatment[0], f"omni_np_{label}")
+        inputs.extend([physical, own / "build.json", *baseline, *treatment])
+        if label == "right":
+            queries = queries.join(new_q.select("qid", n_scans=pl.col("spectra").list.len()),
+                                   on="qid", validate="1:1")
+    scores = ("kin2_right", "omni_np_right", "kin2_perm", "omni_np_perm")
+    per = query_rr(queries, rows, scores)
+    groups = {"all": pl.lit(True), "heavy_ge650": pl.col("mass") >= 650,
+              "light_lt650": pl.col("mass") < 650, "near_ge08": pl.col("nn_tanimoto") >= .8,
+              "other_nearest": (pl.col("nn_tanimoto") < .8).fill_null(True),
+              "one_or_two_scans": pl.col("n_scans") <= 2, "three_or_more_scans": pl.col("n_scans") >= 3}
+    return {"groups": summaries(per, groups, scores,
+                                (("omni_np_right", "kin2_right"), ("omni_np_perm", "kin2_perm"))),
+            "candidates": len(rows), "right_perm_spearman": {
+                name: spearman(rows, (f"{name}_right", f"{name}_perm")) for name in ("kin2", "omni_np")
+            }}, inputs
+
+
+def acquisitions_match(queries: pl.DataFrame, packed: pl.DataFrame, store_path: Path) -> pl.DataFrame:
+    from casmi.omni.evaluate import readable_spectra
+
+    store = SpectrumStore(store_path)
+    usable = readable_spectra(store, True)
+    control = queries.select("qid", spectra=pl.Series(
+        [sorted(int(i) for i in bag if usable[i]) for bag in queries["spectra"]], dtype=pl.List(pl.Int64)))
+    seen = packed.select("qid", pl.col("spectra").cast(pl.List(pl.Int64))).sort("qid")
+    if not control.sort("qid").equals(seen):
+        raise ValueError("packed spectra do not match the frozen readable acquisition bags")
+    return seen
+
+
+def h1_read(args) -> tuple[dict, list[Path]]:
+    frozen, query_path = frozen_panel(args.data / SIMDATA / "h1-compact")
+    rows = pl.read_parquet(frozen)
+    queries = pl.read_parquet(query_path)
+    pack, = args.pack
+    view = pack / "table.parquet"
+    keys = pl.read_parquet(view, columns=[*ID, "mkey", "is_true"])
+    columns = [*ID, "mkey", "is_true"]
+    if not keys.sort(ID).equals(rows.select(columns).sort(ID)):
+        raise ValueError("H1 pack is not the complete matched candidate roster")
+    spectra = args.data / H1 / "tree/data/test/spectra_store"
+    bags = acquisitions_match(queries, pl.read_parquet(pack / "queries.parquet"), spectra)
+    queries = queries.drop("spectra").join(
+        bags.select("qid", n_scans=pl.col("spectra").list.len()), on="qid", validate="1:1",
+    )
+    incumbent = args.data / H1 / "stage2/3308800-0.parquet"
+    rows = join_score(rows, incumbent, "kin2", "omni_total", [*ID, "smiles"])
+    new = score_path(pack, args.score_name, args.checkpoint)
+    rows = join_score(rows, new[0], "omni_np")
+    names = ("kin2", "omni_np")
+    per = query_rr(queries, rows, names)
+    groups = {"all": pl.lit(True), "one_or_two_scans": pl.col("n_scans") <= 2,
+              "three_or_more_scans": pl.col("n_scans") >= 3}
+    return {"groups": summaries(per, groups, names, (("omni_np", "kin2"),)), "candidates": len(rows)}, [
+        frozen, query_path, incumbent, view, pack / "queries.parquet", pack / "build.json", *new,
+    ]
+
+
+def exact_frontier(rows: pl.DataFrame, store) -> pl.DataFrame:
+    """Resolve DB metric keys that can affect expected RR, reusing the registered key store."""
+    s = rows["omni_np"].to_numpy()
+    labelled = rows["is_true"].to_numpy()
+    truth = (rows.select(pl.when(pl.col("is_true") & pl.col("omni_np").is_finite())
+                         .then(pl.col("omni_np")).max().over("qid").fill_null(-np.inf))
+             .to_series().to_numpy())
+    above, tied = place(s, truth)
+    selected = np.flatnonzero(~labelled & np.isfinite(s) & (above | tied))
+    idx = rows["isomer_row"].to_numpy()[selected]
+    unique, j = np.unique(idx, return_inverse=True)
+    keys = rows["mkey"].to_numpy().copy()
+    if len(unique):
+        exact = store.metric_keys(unique, grant()).astype(str)
+        if np.any(np.char.str_len(exact) != 14):
+            raise ValueError("a rank-relevant clean-z candidate has no metric key")
+        keys[selected] = exact[j]
+    return rows.with_columns(mkey=pl.Series(keys, dtype=pl.String))
+
+
+def clean_z_read(args) -> tuple[dict, list[Path]]:
+    from casmi.e2s.isomers import IsomerStore
+
+    data = args.data
+    query_roster = clean_z_queries(data, args.pool)
+    frozen, queries = frozen_panel(data / SIMDATA / "clean-z-compact")
+    frozen_truth = pl.read_parquet(frozen).cast({"qid": pl.UInt32}).select("qid", "mkey")
+    truth = frozen_truth.join(query_roster.select("qid"), on="qid", how="semi")
+    source = data / CLEAN_Z_ROWS
+    archive = (pl.scan_parquet(source).join(query_roster.lazy().select("qid"), on="qid", how="semi")
+               .filter(pl.col("bucket") | pl.col("is_true")).select(*ID, "is_true", isomer_row="row"))
+    inputs = [frozen, queries, source, data / CLEAN_Z_QIDS]
+    qparts, rparts = [], []
+    for pack in args.pack:
+        score = score_path(pack, args.score_name, args.checkpoint)
+        table = pack / "table.parquet"
+        rows = pl.read_parquet(table, columns=[*ID, "is_true", "isomer_row", "mkey"])
+        q = pl.read_parquet(pack / "queries.parquet")
+        qparts.append(q.select("qid", "spectra"))
+        rparts.append(join_score(rows, score[0], "omni_np"))
+        inputs.extend([table, pack / "queries.parquet", pack / "build.json", *score])
+    q = pl.concat(qparts)
+    acquisitions_match(query_roster, q, data / "corpus/spectra_store")
+    rows = pl.concat(rparts)
+    physical = rows.select(*ID, "is_true", "isomer_row").sort(ID)
+    if not physical.equals(archive.collect().sort(ID)):
+        raise ValueError("clean-z candidate shards do not exactly cover the fixed roster")
+    if not rows.filter("is_true").select("qid", "mkey").sort("qid").equals(truth.sort("qid")):
+        raise ValueError("clean-z injected truth keys changed")
+    store = IsomerStore.open(data / "e2s/isomers", unmasked=True)
+    rows = (exact_frontier(rows, store).join(truth.rename({"mkey": "truth_mkey"}), on="qid", validate="m:1")
+            .with_columns(is_true=(pl.col("mkey") == pl.col("truth_mkey")).fill_null(False)).drop("truth_mkey"))
+    per = query_rr(query_roster, rows, ("omni_np",))
+    groups = {"clean_z": pl.lit(True)} if args.pool is None else {}
+    groups |= {k: pl.col("pool") == k for k in Z_POOLS if args.pool in (None, k)}
+    return {"groups": summaries(per, groups, ("omni_np",)), "candidates": len(rows),
+            "keyed_db_rivals_at_or_above_truth": rows.filter(~pl.col("is_true"))["mkey"].is_not_null().sum()}, [
+        *inputs, store.path / "meta.json",
+    ]
+
+
+def hit64(rows: pl.DataFrame, column: str) -> pl.DataFrame:
+    """Nomination uses one best drawing per metric key and a stable ik14 tiebreak."""
+    top = (rows.filter(pl.col(column).is_finite())
+           .sort(["qid", column, "ik14"], descending=[False, True, False])
+           .unique(["qid", "mkey"], keep="first", maintain_order=True)
+           .group_by("qid", maintain_order=True).head(64))
+    return top.group_by("qid").agg(pl.col("is_true").any().alias(f"{column}_top64"))
+
+
+def w1_read(args) -> tuple[dict, list[Path]]:
+    data = args.data
+    queries, rows, paths, stale = current_w1.current_rows(data)
+    queries = queries.with_columns(n_scans=pl.col("scans").list.len())
+    masses = read_queries(data / "splits/queries.parquet").select(pl.col("qid").cast(pl.UInt32), "mass")
+    queries = queries.join(masses, on="qid", validate="1:1")
+    parts, added = [], []
+    for source in current_w1.SOURCES:
+        pack = data / "e2s/omni" / source
+        new = score_path(pack, args.score_name, args.checkpoint)
+        live = rows.filter(pl.col("source") == source).select(*ID)
+        scored = join_score(live, new[0], "omni_np")
+        parts.append(scored.with_columns(source=pl.lit(source)))
+        added.extend(new)
+    rows = (rows.rename({"score": "kin2"}).join(pl.concat(parts), on=[*ID, "source"], validate="1:1")
+            .join(queries.select("qid", "metric_key"), on="qid", validate="m:1")
+            .with_columns(is_true=pl.col("mkey") == pl.col("metric_key")))
+    if len(rows) != 1_370_803 or len(queries) != 2750:
+        raise ValueError("W1 differs from the frozen current-slate population")
+    scores = ("kin2", "omni_np")
+    per = query_rr(queries, rows, scores)
+    for s in scores:
+        col = f"{s}_top64"
+        per = per.join(hit64(rows, s), on="qid", how="left", validate="1:1").with_columns(pl.col(col).fill_null(False))
+    groups = {"all": pl.lit(True)}
+    groups |= {f"{p}/{c}": (pl.col("pool") == p) & (pl.col("cls") == c)
+               for p, c in queries.select("pool", "cls").unique().sort("pool", "cls").iter_rows()}
+    groups |= {p: pl.col("pool") == p for p in ("np", "pub", "e180")}
+    for p in ("np", "pub"):
+        groups[f"{p}/heavy_ge650"] = groups[p] & (pl.col("mass") >= 650)
+        groups[f"{p}/one_or_two_scans"] = groups[p] & (pl.col("n_scans") <= 2)
+    return {"groups": summaries(per, groups, scores, (("omni_np", "kin2"),)), "candidates": len(rows),
+            "stale_acquisitions_by_source": stale}, [*paths.values(), *added]
+
+
+PANEL_READS = {"np500": np500_read, "h1": h1_read, "clean-z": clean_z_read, "w1": w1_read}
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("stage", choices=("prepare", "read"))
+    ap.add_argument("--panel", choices=tuple(PANEL_READS), required=True)
+    ap.add_argument("--data", type=Path, default=Path("data"))
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--pool", choices=tuple(Z_POOLS), help="run on one clean-z constituent panel")
+    ap.add_argument("--shard", type=int, default=0)
+    ap.add_argument("--shards", type=int, default=1)
+    ap.add_argument("--pack", type=Path, action="append", default=[])
+    ap.add_argument("--score-name", default="omni-np")
+    ap.add_argument("--checkpoint", type=Path)
+    args = ap.parse_args()
+    if args.panel != "clean-z" and (args.pool or args.shard or args.shards != 1):
+        ap.error("--pool, --shard and --shards are clean-z settings")
+    if not 0 <= args.shard < args.shards:
+        ap.error("require 0 <= shard < shards")
+    if args.stage == "prepare" and args.panel == "w1":
+        ap.error("W1 uses the existing w1-fix, w1-rest and w1 packs")
+    if args.stage == "read" and (args.checkpoint is None or (args.panel == "h1" and len(args.pack) != 1)
+                                 or (args.panel == "clean-z" and not args.pack)):
+        ap.error("read requires --checkpoint and the H1 or clean-z pack(s) when relevant")
+    with usage.Scope() as scope:
+        if args.stage == "prepare":
+            result = prepare(args)
+        else:
+            report, inputs = PANEL_READS[args.panel](args)
+            result = {"panel": args.panel, "metric": "metric-key expected-tie MRR@25", **report,
+                      "inputs": {str(p): receipt.file_digest(p) for p in dict.fromkeys([args.checkpoint, *inputs])}}
+    result["usage"] = scope.report()
+    if args.stage == "read":
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        receipt.write(args.out, result)
+    print(json.dumps({k: v for k, v in result.items() if k != "inputs"}, indent=1, default=float), flush=True)
+
+
+if __name__ == "__main__":
+    main()
