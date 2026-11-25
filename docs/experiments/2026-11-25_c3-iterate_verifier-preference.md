@@ -81,3 +81,42 @@ and owners are unique. Optimize neither objective on those rows. Keep the
 development rewards unchanged in the shuffle control. Read one final
 reference-relative preference loss and canonical logp drift on this split,
 with no development selection of epochs or parameters.
+
+### 2026-11-25 · Registered launch and throughput gate
+
+Start the offline comparison after measured-only writer job 25579 and its signed
+release. Use 512 queries, at most 24 distinct native candidates per query and
+one shared fit cohort. Freeze two 400-update decoder-only fits with AdamW at
+1e-5. RWR uses temperature 1 and DPO uses beta .1 with a zero minimum reward
+margin. Each has a matched 400-update within-query shuffled control with the
+same batch plan. Publish no held conclusion from the first 50 updates.
+
+Start both real-reward fits with a 50-update resumable profile. Use CUDA activity
+union over updates 11–50 and the measured steady wall interval to gate further
+GPU time at .80 busy. Reuse the same frozen writer likelihoods across both
+objectives and both controls. Stop a branch at its profiling boundary if it
+misses the gate. Record compilation and startup separately from the steady
+profile. No synthetic data or held label enters this fit.
+
+For the 512-bag cohort forecast .03–.15 CPU-h and 1.0–2.0 GiB anon
+(minimum .02 CPU-h and .45 GiB), reserving 3 GiB with up to four CPUs.
+The verifier sees at most 12,288 exact graph rows. At two readable acquisitions
+per query the working budget is approximately 24,600 graph-acquisition pairs.
+Approximate the count path from one native shape and row read per pair. Forecast
+15–100 CPU-s for native packing (floor 7 CPU-s), .65–2.5 GiB anon (floor .45),
+and reserve 4 GiB. The native reward read needs one count and one score for each
+physical pair. Expect 8–45 useful GPU-s (floor 6), peak 5–8.8 GiB VRAM
+(floor 3) and 1.8–3.9 GiB anon (floor 1.2). Reserve 11 GiB and 5 GiB
+respectively. The attachment pass needs a single joined read and compact
+resident write. Expect 6–35 CPU-s (floor 3), .55–1.9 GiB anon (floor .4),
+and reserve 3 GiB.
+
+On the resident batch shape of 128 candidate spellings and up to 162 tokens,
+eight d=512 decoder blocks spend at most about 4.2 dense TF per backward
+update plus attention. The dense portion alone costs about 1 GPU-s at 50
+updates and 8 GPU-s at 400 updates on the 5090. Forecast 2–16 useful GPU-s
+at 50 and 12–125 at 400, with startup and one resume outside those numbers.
+Forecast 2.2–3.9 GiB peak anon (minimum 1.4) and 4.5–8.8 GiB peak VRAM
+(minimum 3.6). Reserve 5 GiB host and 11 GiB device, with three granted
+CPUs. Set per-GPU-attempt ceilings below 18 minutes. The actual comparison
+reports fill, fit-development diagnostics, and process scope peaks.
