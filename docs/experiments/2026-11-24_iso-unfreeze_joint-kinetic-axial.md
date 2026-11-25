@@ -278,3 +278,13 @@ The channel read separates where rank changes appear. It cannot identify the cau
 of either component independently because they train jointly. It needs no additional
 scoring passes. Score intervals use the paired family-cluster bootstrap when a panel has a
 signed family column and paired query resampling otherwise.
+
+### 2026-11-25 · Final code checks before held scoring
+
+CPU job 25490 passed 71 targeted tests at .82 GiB peak anon and 20 lease-s, including
+the fixed context, model loading, checkpoint stamps, native molecule-swap proof and
+paired rank controls. The existing optimizer fixture took 2.55 CPU-s under an advisory
+2 s budget. The scope of the inherited-copy audit remains its inspected reference
+pool. NP500, H1 and clean-z had zero discovered witnesses. The latest mainline shuffle
+hardening restores the option to leave development candidates ordered. Both fitted arms
+are pinned to the earlier identical deterministic shuffles for training and development.
