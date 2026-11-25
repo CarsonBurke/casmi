@@ -166,13 +166,17 @@ class Stage3TrainConfig:
     library_donor_readout: bool = False
     library_flash_analog: bool = False
     library_direct_logit: bool = False
+    library_direct_gate_scale: float = 1.0
     lib_aux_weight: float = 0.0
     axial_peak_atom: bool = False
     frag_atom_bind: bool = True
     frag_atom_mask: bool = False
     mol_contrastive: bool = False
+    mol_contrastive_fp: bool = False
+    fp_sidecar: str = ""
     con_aux_weight: float = 0.0
     intensity_physics: bool = False
+    conserved_peak_mass: bool = False
     int_aux_weight: float = 0.0
     gen_loss_weight: float = 0.0
     gen_lin_weight: float = 0.5
@@ -261,10 +265,13 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
             library_donor_readout=cfg.library_donor_readout,
             library_flash_analog=cfg.library_flash_analog,
             library_direct_logit=cfg.library_direct_logit,
+            library_direct_gate_scale=cfg.library_direct_gate_scale,
             axial_peak_atom=cfg.axial_peak_atom or base_cfg.axial_peak_atom,
             frag_atom_mask=cfg.frag_atom_mask or base_cfg.frag_atom_mask,
             mol_contrastive=cfg.mol_contrastive or base_cfg.mol_contrastive,
+            mol_contrastive_fp=cfg.mol_contrastive_fp or base_cfg.mol_contrastive_fp,
             intensity_physics=cfg.intensity_physics or base_cfg.intensity_physics,
+            conserved_peak_mass=cfg.conserved_peak_mass or base_cfg.conserved_peak_mass,
         )
         bb_path = Path(ck.get("backbone_ckpt", cfg.backbone_ckpt))
         if ".snap" in bb_path.parts and "runs" in bb_path.parts:
@@ -317,10 +324,13 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         library_donor_readout=cfg.library_donor_readout,
         library_flash_analog=cfg.library_flash_analog,
         library_direct_logit=cfg.library_direct_logit,
+        library_direct_gate_scale=cfg.library_direct_gate_scale,
         axial_peak_atom=cfg.axial_peak_atom,
         frag_atom_mask=cfg.frag_atom_mask,
         mol_contrastive=cfg.mol_contrastive,
+        mol_contrastive_fp=cfg.mol_contrastive_fp,
         intensity_physics=cfg.intensity_physics,
+        conserved_peak_mass=cfg.conserved_peak_mass,
     )
     model = IsoFormer(mcfg).to(device)
     if model.graph_adapter is not None:
@@ -504,10 +514,14 @@ def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
         del optimizer_config["library_flash_analog"]  # Legacy optimizer receipts omit the disabled flag.
     if not cfg.library_direct_logit:
         optimizer_config.pop("library_direct_logit", None)
+    if cfg.library_direct_gate_scale == 1.0:
+        optimizer_config.pop("library_direct_gate_scale", None)
     if cfg.lib_aux_weight == 0.0:
         optimizer_config.pop("lib_aux_weight", None)
     if not cfg.intensity_physics:
         optimizer_config.pop("intensity_physics", None)
+    if not cfg.conserved_peak_mass:
+        optimizer_config.pop("conserved_peak_mass", None)
     if cfg.int_aux_weight == 0.0:
         optimizer_config.pop("int_aux_weight", None)
     if cfg.frag_atom_bind:
@@ -516,6 +530,10 @@ def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
         optimizer_config.pop("frag_atom_mask", None)
     if not cfg.mol_contrastive:
         optimizer_config.pop("mol_contrastive", None)
+    if not cfg.mol_contrastive_fp:
+        optimizer_config.pop("mol_contrastive_fp", None)
+    if not cfg.fp_sidecar:
+        optimizer_config.pop("fp_sidecar", None)
     if cfg.con_aux_weight == 0.0:
         optimizer_config.pop("con_aux_weight", None)
     if cfg.gen_loss_weight == 0.0:
@@ -550,6 +568,8 @@ def _joint_fit_binding(cfg: Stage3TrainConfig, train: Stage3Pack, val: Stage3Pac
     }
     if cfg.init_stage2:
         paths["axial_init"] = Path(cfg.init_stage2)
+    if cfg.fp_sidecar:
+        paths["fp_sidecar"] = Path(cfg.fp_sidecar) / "manifest.json"
     s2_inputs = {"members": "s2_members", "candidates": "s2_candidates", "lists": "s2_lists",
                  "selection": "s2_selection", "edges": "s2_edges", "plan": "s2_plan"}
     digests = {name: receipt.file_digest(path) for name, path in paths.items()}
@@ -674,6 +694,10 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         raise ValueError("lib_aux_weight must be nonnegative")
     if cfg.lib_aux_weight > 0.0 and not cfg.library_direct_logit:
         raise ValueError("lib_aux_weight requires --library-direct-logit")
+    if cfg.mol_contrastive_fp and not cfg.mol_contrastive:
+        raise ValueError("--mol-contrastive-fp requires --mol-contrastive")
+    if cfg.mol_contrastive_fp and not cfg.fp_sidecar:
+        raise ValueError("--mol-contrastive-fp requires --fp-sidecar")
     if cfg.unfreeze_backbone_mode != "none" and not cfg.backbone_sha256:
         raise ValueError("joint Stage 3 training requires the independently attested backbone SHA-256")
     if verify_initial and (not profile_steps or cfg.unfreeze_backbone_mode == "none"):
@@ -716,12 +740,18 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         del model_config["library_flash_analog"]  # Older serving archives accept the unchanged architecture.
     if not mcfg.library_direct_logit:
         model_config.pop("library_direct_logit", None)
+    if mcfg.library_direct_gate_scale == 1.0:
+        model_config.pop("library_direct_gate_scale", None)
     if not mcfg.intensity_physics:
         model_config.pop("intensity_physics", None)
+    if not mcfg.conserved_peak_mass:
+        model_config.pop("conserved_peak_mass", None)
     if not mcfg.frag_atom_mask:
         model_config.pop("frag_atom_mask", None)
     if not mcfg.mol_contrastive:
         model_config.pop("mol_contrastive", None)
+    if not mcfg.mol_contrastive_fp:
+        model_config.pop("mol_contrastive_fp", None)
     if cfg.compile and device.type == "cuda":
         model.compile_hot_blocks()
 
@@ -781,19 +811,24 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
 
     workers = min(cfg.workers, max(1, (grant() - 1) // 2))
     carrier = adduct_carrier_array(backbone) if mcfg.use_subformula_ann else None
+    fp_sidecar = None
+    if cfg.fp_sidecar:
+        from casmi.isoformer.fp_sidecar import FpSidecar
+
+        fp_sidecar = FpSidecar(Path(cfg.fp_sidecar))
 
     if not cfg.fixed_steps:
         s2_val_ds = UnitBatchDataset(
             splits.store, splits.spectra, val_shapes, val_bucket, splits.g_val, splits.lists_val, val_us, splits.raw_peaks,
             cfg.seed + 1000, p_max=cfg.p_max, s_max=cfg.s_max, peak_dropout=0.0, compute_ann=mcfg.use_subformula_ann,
-            adduct_carrier=carrier,
+            adduct_carrier=carrier, fp_sidecar=fp_sidecar,
         )
         s2_val_loader = DataLoader(s2_val_ds, batch_size=None, num_workers=min(2, workers),
                                    pin_memory=(device.type == "cuda"))
         s3_val_ds = Stage3BagDataset(
             s3_store, s3_spectra, s3_val_pack, s3_raw_peaks,
             p_max=cfg.p_max, s_max=cfg.s_max, peak_dropout=0.0, compute_ann=mcfg.use_subformula_ann,
-            adduct_carrier=carrier, library_sidecar=sidecar,
+            adduct_carrier=carrier, library_sidecar=sidecar, fp_sidecar=fp_sidecar,
         )
         s3_val_loader = DataLoader(s3_val_ds, batch_size=None, num_workers=min(2, workers),
                                    pin_memory=(device.type == "cuda"))
@@ -929,13 +964,13 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         s2_ds = UnitBatchDataset(
             splits.store, splits.spectra, s2_shapes, s2_bucket, splits.g_train, splits.lists_train, s2_us, splits.raw_peaks,
             cfg.seed + ep, batch_order=s2_order, p_max=cfg.p_max, s_max=cfg.s_max, peak_dropout=cfg.peak_dropout,
-            compute_ann=mcfg.use_subformula_ann, adduct_carrier=carrier,
+            compute_ann=mcfg.use_subformula_ann, adduct_carrier=carrier, fp_sidecar=fp_sidecar,
         )
         s3_ds = Stage3BagDataset(
             s3_store, s3_spectra, s3_tr_pack, s3_raw_peaks,
             p_max=cfg.p_max, s_max=cfg.s_max, peak_dropout=cfg.peak_dropout, compute_ann=mcfg.use_subformula_ann,
             adduct_carrier=carrier, batch_order=s3_order,
-            library_sidecar=sidecar,
+            library_sidecar=sidecar, fp_sidecar=fp_sidecar,
             seed=cfg.seed + ep,
         )
         loader_opts = dict(batch_size=None, num_workers=workers, prefetch_factor=3 if workers else None,
@@ -994,11 +1029,20 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                 if cfg.con_aux_weight > 0.0 and out2.s_con is not None and model.mol_contrastive is not None:
                     tau_c = torch.exp(model.mol_contrastive.log_tau_con.clamp(0.0, 3.5))
                     s_con2 = (out2.s_con * tau_c).view(U2, K2, C2)
+                    # Calibrate tau_c via CE/QCE, and apply donor-centred offdiag/truth gauge with detached tau_c
+                    # so `gauge_weight * tau_c^2` never crushes `log_tau_con` toward 0!
                     lo2_con = isoformer_loss(
                         torch.zeros_like(s_con2), torch.ones_like(s_con2), s_con2, u2,
-                        qce_weight=cfg.qce_weight, gauge_weight=cfg.gauge_weight, truth_gauge_weight=cfg.truth_gauge_weight,
+                        qce_weight=cfg.qce_weight, gauge_weight=0.0, truth_gauge_weight=0.0,
                     )
-                    l2_tot = l2_tot + cfg.con_aux_weight * lo2_con.total
+                    s_con2_g = (out2.s_con * tau_c.detach()).view(U2, K2, C2)
+                    lo2_con_g = isoformer_loss(
+                        torch.zeros_like(s_con2_g), torch.ones_like(s_con2_g), s_con2_g, u2,
+                        qce_weight=0.0, gauge_weight=cfg.gauge_weight, truth_gauge_weight=cfg.truth_gauge_weight,
+                    )
+                    l2_tot = l2_tot + cfg.con_aux_weight * (
+                        lo2_con.total + cfg.gauge_weight * lo2_con_g.gauge + cfg.truth_gauge_weight * lo2_con_g.truth_gauge
+                    )
                 if cfg.gen_loss_weight > 0.0 and out2.gen_loss is not None:
                     l2_tot = l2_tot + cfg.gen_loss_weight * out2.gen_loss
                 torch._assert_async(torch.isfinite(l2_tot), "nonfinite Stage 2 donor loss")
@@ -1038,7 +1082,9 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                     out3.s_con, bag3.cand_valid, meta3.truth_idx, meta3.bag_has_truth, meta3.active,
                     tau_int=tau_c,
                 )
-                l3_tot = l3_tot + 0.5 * cfg.s3_loss_weight * cfg.con_aux_weight * l_con_aux
+                # Keep donor-centred S2 strictly dominant over un-centred S3 when CountFP is active (protects table_perm)
+                s3_con_mult = 0.25 if mcfg.mol_contrastive_fp else 1.0
+                l3_tot = l3_tot + 0.5 * s3_con_mult * cfg.s3_loss_weight * cfg.con_aux_weight * l_con_aux
             if cfg.gen_loss_weight > 0.0 and out3.gen_loss is not None:
                 l3_tot = l3_tot + 0.5 * cfg.s3_loss_weight * cfg.gen_loss_weight * out3.gen_loss
             if cfg.lib_aux_weight > 0.0 and out3.lib_out is not None and model.library_donor is not None:
@@ -1226,6 +1272,8 @@ def main(argv: list[str] | None = None) -> None:
                         help="read Flash-Entropy features and exclude literal self-matches from donor analogs")
         sp.add_argument("--library-direct-logit", action="store_true",
                         help="add direct gated r_lib skip + neighbor_analog aggregates + C1/C3 absent split")
+        sp.add_argument("--library-direct-gate-scale", type=float, default=1.0,
+                        help="multiplier on zero-init library direct_gate (5.0 breaks <=15m AdamW gate stall)")
         sp.add_argument("--lib-aux-weight", type=float, default=0.0,
                         help="auxiliary zero-prior CE weight on s_lib_analog / s_lib_exact (requires --library-direct-logit)")
         sp.add_argument("--axial-peak-atom", action="store_true")
@@ -1237,10 +1285,16 @@ def main(argv: list[str] | None = None) -> None:
                         help="enable exact fragment-ion vs neutral-loss atom membership bias in Stream B Peak->Atom attention")
         sp.add_argument("--mol-contrastive", action="store_true",
                         help="enable cleavage-free donor-centred contrastive Spectrum<->Graph dual-encoder head")
+        sp.add_argument("--mol-contrastive-fp", action="store_true",
+                        help="fuse 7,168-dim CountFP CSR tower into MolContrastiveHead z_mol")
+        sp.add_argument("--fp-sidecar", default="",
+                        help="path to CSR CountFP sidecar directory matching switch-pack/kmine2 rows")
         sp.add_argument("--con-aux-weight", type=float, default=0.0,
                         help="auxiliary contrastive CE (+ S2 donor-centred gauge) weight on s_con")
         sp.add_argument("--intensity-physics", action="store_true",
                         help="enable continuous MS2 peak-intensity residuals, full-spectrum distribution matching & competitor readout")
+        sp.add_argument("--conserved-peak-mass", action="store_true",
+                        help="use exact isotope-item conserved projected peak mass & JSD (`casmi.forward.peak_mass`)")
         sp.add_argument("--int-aux-weight", type=float, default=0.0,
                         help="auxiliary pure-spectral CE (+ S2 donor-centred gauge) on s_int (requires --intensity-physics)")
         sp.add_argument("--gen-loss-weight", type=float, default=0.0,
@@ -1301,14 +1355,18 @@ def main(argv: list[str] | None = None) -> None:
         library_donor_readout=args.library_donor_readout,
         library_flash_analog=args.library_flash_analog,
         library_direct_logit=args.library_direct_logit,
+        library_direct_gate_scale=args.library_direct_gate_scale,
         lib_aux_weight=args.lib_aux_weight,
         axial_peak_atom=args.axial_peak_atom,
         graph_adapter_layers=args.graph_adapter_layers,
         frag_atom_bind=not args.no_frag_atom_bind,
         frag_atom_mask=args.frag_atom_mask,
         mol_contrastive=args.mol_contrastive,
+        mol_contrastive_fp=args.mol_contrastive_fp,
+        fp_sidecar=args.fp_sidecar,
         con_aux_weight=args.con_aux_weight,
         intensity_physics=args.intensity_physics,
+        conserved_peak_mass=args.conserved_peak_mass,
         int_aux_weight=args.int_aux_weight,
         gen_loss_weight=args.gen_loss_weight,
         gen_lin_weight=args.gen_lin_weight,

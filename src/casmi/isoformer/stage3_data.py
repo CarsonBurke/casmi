@@ -325,6 +325,7 @@ class Stage3BagDataset(Dataset):
         adduct_carrier: np.ndarray | None = None,
         batch_order: np.ndarray | None = None,
         library_sidecar: LibrarySidecar | None = None,
+        fp_sidecar=None,
         seed: int = 0,
     ):
         self.pack = pack
@@ -341,6 +342,7 @@ class Stage3BagDataset(Dataset):
         self.adduct_carrier = adduct_carrier
         self.n_ev = pack.cell_ev.shape[1]
         self.library_sidecar = library_sidecar
+        self.fp_sidecar = fp_sidecar
 
     def __len__(self) -> int:
         return len(self.order)
@@ -349,7 +351,11 @@ class Stage3BagDataset(Dataset):
         b_idx = int(self.order[idx])
         bk = int(self.pack.bucket[b_idx])
         sh = self.shapes[bk]
-        collated = self.collators[bk](self.pack.rs, b_idx, include_physical_slots=self.library_sidecar is not None)
+        collated = self.collators[bk](
+            self.pack.rs, b_idx,
+            include_physical_slots=self.library_sidecar is not None,
+            include_mols=self.fp_sidecar is not None,
+        )
         buf = collated["buf"]
         pre = precompute_peak_bag_cpu(
             buf,
@@ -361,6 +367,8 @@ class Stage3BagDataset(Dataset):
             adduct_carrier=self.adduct_carrier,
             layout=self.layouts[bk],
             rng=np.random.default_rng([self.seed, b_idx]) if self.peak_dropout else None,
+            fp_sidecar=self.fp_sidecar,
+            mol_rows=collated.get("mols"),
         )
 
         B_q = sh.units * sh.members

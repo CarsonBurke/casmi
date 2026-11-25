@@ -360,6 +360,7 @@ class UnitBatchDataset(Dataset):
         compute_ann: bool = False,
         adduct_carrier: np.ndarray | None = None,
         shuffle_cands: bool = True,
+        fp_sidecar=None,
     ):
         self.shapes = shapes
         self.layouts = [sh.layout()[0] for sh in shapes]
@@ -378,6 +379,7 @@ class UnitBatchDataset(Dataset):
         self.peak_dropout = peak_dropout
         self.compute_ann = compute_ann
         self.adduct_carrier = adduct_carrier
+        self.fp_sidecar = fp_sidecar
 
     def __len__(self) -> int:
         return self.n
@@ -388,7 +390,13 @@ class UnitBatchDataset(Dataset):
         us_b = self.us.batch(b_idx)
         if getattr(self, "shuffle_cands", True):
             us_b = shuffle_unit_stream_candidates(us_b, np.random.default_rng([self.seed, b_idx]))
-        buf = self.collators[b](EMPTY_NLL, us_b, step=b_idx)["buf"]
+        fp_sc = getattr(self, "fp_sidecar", None)
+        collated = (
+            self.collators[b](EMPTY_NLL, us_b, step=b_idx, include_mols=True)
+            if fp_sc is not None
+            else self.collators[b](EMPTY_NLL, us_b, step=b_idx)
+        )
+        buf = collated["buf"]
         pre = precompute_peak_bag_cpu(
             buf,
             self.shapes[b],
@@ -399,6 +407,8 @@ class UnitBatchDataset(Dataset):
             adduct_carrier=self.adduct_carrier,
             layout=self.layouts[b],
             rng=np.random.default_rng([self.seed, b_idx]) if self.peak_dropout else None,
+            fp_sidecar=fp_sc,
+            mol_rows=collated.get("mols"),
         )
         if (idx & 63) == 63:
             release_random()
@@ -539,7 +549,26 @@ def _optimizer_parts(model: IsoFormer, backbone: OmniModel, selected: dict[str, 
         hidden.extend(p for p in selected.values() if id(p) in hidden_ids)
         network = torch.nn.ModuleDict({"isoformer": model, "backbone": backbone})
     params = [p for p in model.parameters() if p.requires_grad] + list(selected.values())
-    return params, make_optimizers(network, hidden, cfg, lr_scale=scales, params=params)
+    opts = make_optimizers(network, hidden, cfg, lr_scale=scales, params=params)
+    # Give sparse 7,168-dim CountFP embedding explicit AdamW weight decay (prevents popularity memorization on table_perm)
+    fp_emb_w = (
+        model.mol_contrastive.fp_emb.weight
+        if (getattr(model, "mol_contrastive", None) is not None and model.mol_contrastive.fp_emb is not None)
+        else None
+    )
+    if fp_emb_w is not None and fp_emb_w.requires_grad:
+        fp_id = id(fp_emb_w)
+        for opt in opts:
+            if isinstance(opt, torch.optim.AdamW):
+                for grp in list(opt.param_groups):
+                    if any(id(p) == fp_id for p in grp["params"]) and grp.get("weight_decay", 0.0) == 0.0:
+                        grp["params"] = [p for p in grp["params"] if id(p) != fp_id]
+                        new_grp = {k: v for k, v in grp.items() if k != "params"}
+                        new_grp["params"] = [fp_emb_w]
+                        new_grp["weight_decay"] = max(float(getattr(cfg, "weight_decay", 0.05)), 0.05)
+                        opt.param_groups.append(new_grp)
+                        break
+    return params, opts
 
 
 def _verified_backbone_digest(cfg: TrainConfig, path: Path | None = None) -> str | None:
@@ -661,7 +690,8 @@ def _loss_totals(out) -> torch.Tensor:
 
 def _batch_inputs(backbone, v, shape, cfg: TrainConfig, pre, *, training: bool,
                   extract=extract_backbone, pack=build_peak_bag, backbone_done: torch.cuda.Event | None = None):
-    bb = extract(backbone, v, shape, cfg.hits, carrier_product=cfg.use_carrier_product)
+    bb_kw = {"intensity_physics": True} if getattr(cfg, "intensity_physics", False) else {}
+    bb = extract(backbone, v, shape, cfg.hits, carrier_product=cfg.use_carrier_product, **bb_kw)
     if cfg.assert_no_edge_overflow and bb.edge_overflow is not None:
         torch._assert_async((bb.edge_overflow == 0).all(), "IsoFormer kinetic edge overflow")
     if backbone_done is not None:

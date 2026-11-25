@@ -182,18 +182,151 @@ def test_e2e_legacy_receipt_omits_default_flags():
     c0 = train_s3.Stage3TrainConfig()
     opt0 = train_s3._stage3_optimizer_config(c0)
     for key in (
-        "frag_atom_bind", "frag_atom_mask", "mol_contrastive", "con_aux_weight",
-        "gen_loss_weight", "gen_lin_weight", "gen_miss_weight",
+        "frag_atom_bind", "frag_atom_mask", "mol_contrastive", "mol_contrastive_fp", "fp_sidecar",
+        "con_aux_weight", "gen_loss_weight", "gen_lin_weight", "gen_miss_weight",
+        "library_direct_gate_scale", "conserved_peak_mass",
     ):
         assert key not in opt0
 
     ce = train_s3.Stage3TrainConfig(
         unfreeze_backbone_mode="full", graph_adapter_layers=0, frag_atom_bind=False,
-        frag_atom_mask=True, mol_contrastive=True, con_aux_weight=0.25, gen_loss_weight=0.04,
+        frag_atom_mask=True, mol_contrastive=True, mol_contrastive_fp=True, fp_sidecar="/tmp/fp",
+        con_aux_weight=0.25, gen_loss_weight=0.04, library_direct_gate_scale=5.0, conserved_peak_mass=True,
     )
     opte = train_s3._stage3_optimizer_config(ce)
     assert opte["frag_atom_bind"] is False
     assert opte["frag_atom_mask"] is True
     assert opte["mol_contrastive"] is True
+    assert opte["mol_contrastive_fp"] is True
+    assert opte["fp_sidecar"] == "/tmp/fp"
     assert opte["con_aux_weight"] == 0.25
     assert opte["gen_loss_weight"] == 0.04
+    assert opte["library_direct_gate_scale"] == 5.0
+    assert opte["conserved_peak_mass"] is True
+
+
+def test_count_fp_sidecar_and_contrastive_fp_gradients_and_adamw(tmp_path):
+    """Verify FpSidecar @njit gather, MolContrastiveHead(use_count_fp=True) zero-init parity, active_rows pass-through,
+    live gradients into fp_emb, and AdamW (non-NorMuon) routing for fp_emb.weight."""
+    import json
+
+    import numpy as np
+
+    from casmi.isoformer.fp_sidecar import FORMAT, FpSidecar
+    from casmi.isoformer.loss import intensity_aux_loss
+    from casmi.isoformer.train import hidden_matrices
+
+    # Build a synthetic FpSidecar on disk (3 of 5 packed molecules populated, 2 missing)
+    sc_dir = tmp_path / "fp"
+    sc_dir.mkdir()
+    np.save(sc_dir / "row_to_local.npy", np.array([0, -1, 1, 2, -1], dtype=np.int32))
+    np.save(sc_dir / "fp_off.npy", np.array([0, 3, 5, 8], dtype=np.int64))
+    np.save(sc_dir / "fp_idx.npy", np.array([10, 500, 7167, 42, 999, 7, 128, 4096], dtype=np.uint16))
+    np.save(sc_dir / "fp_val.npy", np.array([1, 4, 2, 10, 1, 3, 2, 5], dtype=np.uint8))
+    (sc_dir / "manifest.json").write_text(json.dumps({"format": FORMAT, "fp_dim": 7168}))
+
+    sc = FpSidecar(sc_dir)
+    # Verify pickle round-trip reopens read-only mmaps without copying arrays
+    import pickle
+
+    sc_rt = pickle.loads(pickle.dumps(sc))
+    assert sc_rt.root == sc.root
+    f_idx, f_val, f_off = sc_rt.gather(np.array([0, 1, 3, -1, 99], dtype=np.int64))
+    assert f_off.tolist() == [0, 3, 3, 6, 6, 6]
+    assert f_idx.tolist() == [10, 500, 7167, 7, 128, 4096]
+    assert f_val.tolist() == [1, 4, 2, 3, 2, 5]
+
+    bb, bag = _toy_inputs(B_q=2, K=4, P=8, seed=71)
+    M = bb.glob.shape[0]
+    mol_rows = np.array([0, 2, 3] * ((M + 2) // 3), dtype=np.int64)[:M]
+    g_idx, g_val, g_off = sc.gather(mol_rows)
+    bag_fp = bag._replace(
+        fp_idx=torch.from_numpy(g_idx.astype(np.int32)),
+        fp_val=torch.from_numpy(g_val),
+        fp_off=torch.from_numpy(g_off),
+    )
+
+    from dataclasses import replace
+
+    base_cfg = replace(_tiny_cfg(True), graph_adapter_layers=0, frag_atom_bind=False, use_absent_head=True)
+    fp_cfg = replace(base_cfg, mol_contrastive=True, mol_contrastive_fp=True)
+    torch.manual_seed(0)
+    m_base = IsoFormer(base_cfg)
+    torch.manual_seed(0)
+    m_fp = IsoFormer(fp_cfg)
+    m_base.eval()
+    m_fp.eval()
+
+    with torch.no_grad():
+        o0 = m_base(bb, bag_fp)
+        o1 = m_fp(bb, bag_fp)
+        assert torch.allclose(o0.score, o1.score, atol=1e-5)
+        assert torch.allclose(o0.z_absent, o1.z_absent, atol=1e-5)
+        # Active-row compaction must NOT slice molecule-indexed fp_idx/fp_val/fp_off!
+        o_comp = m_fp(bb, bag_fp, active_rows=torch.tensor([0], dtype=torch.long))
+        assert torch.allclose(o_comp.s_con[0], o1.s_con[0], atol=1e-5)
+
+    # Confirm fp_emb.weight is excluded from NorMuon hidden matrices AND gets explicit AdamW weight_decay >= 0.05
+    from casmi.isoformer.train import TrainConfig, _optimizer_parts
+
+    hid_ids = {id(p) for p in hidden_matrices(m_fp)}
+    assert id(m_fp.mol_contrastive.fp_emb.weight) not in hid_ids
+    _params, opts = _optimizer_parts(m_fp, None, {}, TrainConfig())
+    fp_wd = [
+        grp["weight_decay"]
+        for opt in opts
+        if isinstance(opt, torch.optim.AdamW)
+        for grp in opt.param_groups
+        if any(p is m_fp.mol_contrastive.fp_emb.weight for p in grp["params"])
+    ]
+    assert fp_wd == [0.05], f"Expected fp_emb.weight in AdamW with weight_decay=0.05, got {fp_wd}"
+
+    # Confirm live finite gradients flow into fp_emb.weight AND fp_proj
+    m_fp.train()
+    _randomize_zero_inits(m_fp)
+    m_fp.mol_contrastive.direct_con_scale.data.fill_(0.1)
+    out_tr = m_fp(bb, bag_fp)
+    tau_c = torch.exp(m_fp.mol_contrastive.log_tau_con.clamp(0.0, 3.5))
+    l_con = intensity_aux_loss(
+        out_tr.s_con, bag_fp.cand_valid, torch.tensor([1, 0]), torch.tensor([True, True]), torch.tensor([True, True]),
+        tau_int=tau_c,
+    )
+    (out_tr.score.square().mean() + 0.25 * l_con).backward()
+    assert m_fp.mol_contrastive.fp_emb.weight.grad is not None
+    assert torch.isfinite(m_fp.mol_contrastive.fp_emb.weight.grad).all()
+    assert m_fp.mol_contrastive.fp_emb.weight.grad.abs().sum() > 0
+
+
+def test_conserved_peak_mass_and_library_gate_scale():
+    """Verify conserved `retained_peak_mass` in L_gen & IntensityPhysics plus 5x `library_direct_gate_scale`."""
+    from casmi.isoformer.intensity import compute_conserved_peak_mass
+    from casmi.isoformer.library import LibraryDonorReadout
+
+    bb, bag = _toy_inputs(B_q=2, K=4, P=8, seed=79)
+    # Use a valid sub-probability log_share simplex (sum exp(log_share) <= 1.0 as Omni emits)
+    log_share = (bb.table.log_share.clone().detach() - 3.5).requires_grad_(True)
+    spec_ll = bb.spec_ll.clone().detach().requires_grad_(True)
+    peak_mz = torch.linspace(100.0, 400.0, bb.peak_w.shape[0], dtype=torch.float64)
+    bb_c = bb._replace(
+        spec_ll=spec_ll,
+        table=bb.table._replace(log_share=log_share),
+        peak_mz=peak_mz,
+        peak_evidence_offset=torch.full((bb.gate.shape[0],), 10.0),
+    )
+    pm = compute_conserved_peak_mass(bb_c, bb_c.table)
+    assert pm is not None
+    assert torch.isfinite(pm.divergence).all() and torch.isfinite(pm.missing).all()
+    assert (pm.missing >= 0.0).all() and (pm.missing <= 1.0).all()
+
+    t_mask = torch.ones(bb_c.spec_ll.shape[0], dtype=torch.bool)
+    rp = responsibilities(bb_c.table, bb_c.peak_w.shape[0], bb_c.row_state.shape[0])
+    lph, phr, _do, pe = compute_inst_peak_arrays(bb_c, bb_c.table, rp)
+    loss = generative_bilateral_loss(bb_c, lph, phr, pe, t_mask, lin_int_weight=0.5, missing_mass_weight=0.5, conserved_pm=pm)
+    assert torch.isfinite(loss)
+    loss.backward()
+    assert log_share.grad is not None and torch.isfinite(log_share.grad).all() and log_share.grad.abs().sum() > 0
+
+    # Verify library_direct_gate_scale=5.0 leaves direct_fl_agg non-zero (Kaiming) while keeping step-0 gate exact 0.0
+    lib5 = LibraryDonorReadout(64, flash_analog=True, direct_logit=True, direct_gate_scale=5.0)
+    assert lib5.direct_fl_agg.weight.abs().sum() > 0
+    assert (lib5.direct_gate[-1].weight == 0.0).all() and (lib5.direct_gate[-1].bias == 0.0).all()

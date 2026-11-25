@@ -1121,7 +1121,8 @@ class OmniCollator:
         The lattice reads the same records (formulas, peaks)."""
         self.base.read_ahead(*self.instances(nll, units))
 
-    def __call__(self, nll: tuple, units=None, out: np.ndarray | None = None, step: int = -1) -> dict:
+    def __call__(self, nll: tuple, units=None, out: np.ndarray | None = None, step: int = -1, *,
+                 include_mols: bool = False) -> dict:
         """Step `step`'s batch (the step seeds the dropout bits and the acquisition variants: a shape with `drop`, a
         lattice or an augmented collator needs it). Without `out`, into a zeroed buffer (`fresh`); rung 1's own
         batches are `KCollator`'s byte for byte, into the same buffer."""
@@ -1135,6 +1136,13 @@ class OmniCollator:
         n_items = len(nll[0])
         if units is None or isinstance(units, tuple):
             res = self.k(nll, units, out)
+            if include_mols:
+                n_mol_m, _, _ = nll_instances(*nll)
+                if units is not None:
+                    r_mol_m, _, _, _ = ktrain.rank_instances(self.g, *units)
+                    res["mols"], _ = first_unique(np.r_[n_mol_m, r_mol_m])
+                else:
+                    res["mols"], _ = first_unique(np.asarray(n_mol_m, np.int64))
             if not self.extras:
                 return res  # rung 1's buffer, byte for byte
             v = self.base.views(res["buf"].numpy())
@@ -1154,9 +1162,9 @@ class OmniCollator:
             i_mol = n_mol if units is None else np.r_[n_mol, r_mol]
             self._extras(v, np.concatenate(q), np.concatenate(specs), i_mol, n_items + nu, nu, step)
             return res
-        return self._units(nll, units, out, step)
+        return self._units(nll, units, out, step, include_mols=include_mols)
 
-    def _units(self, nll: tuple, us: UnitStream, out, step: int) -> dict:
+    def _units(self, nll: tuple, us: UnitStream, out, step: int, *, include_mols: bool = False) -> dict:
         g, sh, lists = self.g, self.shape, self.lists
         U, K, C = sh.units, sh.members, sh.cands
         n_mol, n_spec, item_off_n = nll_instances(*nll)
@@ -1172,7 +1180,7 @@ class OmniCollator:
         key = unit_of * C + us.truth
         if len(np.unique(key)) != len(key):
             raise ValueError("two members of a unit share a truth column")
-        res = self.base(np.r_[n_mol, r_mol], np.r_[n_spec, r_spec], out)
+        res = self.base(np.r_[n_mol, r_mol], np.r_[n_spec, r_spec], out, include_mols=include_mols)
         v = self.base.views(res["buf"].numpy())
         rep = np.repeat(np.arange(nu), np.diff(item_off))
         v["i_cell"][:] = U * K * C
@@ -1317,8 +1325,9 @@ class ReadCollator:
         self.raw = raw_peaks
         self.lat = Lattice(store, spectra, shape.lattice_sample) if shape.lattice else None
 
-    def __call__(self, i_mol: np.ndarray, i_spec: np.ndarray, out: np.ndarray | None = None) -> dict:
-        res = self.base(i_mol, i_spec, fresh(self.nbytes) if out is None else out)
+    def __call__(self, i_mol: np.ndarray, i_spec: np.ndarray, out: np.ndarray | None = None, *,
+                 include_mols: bool = False) -> dict:
+        res = self.base(i_mol, i_spec, fresh(self.nbytes) if out is None else out, include_mols=include_mols)
         if self.lat is not None:  # a read's draw is its keys' (`pair_seeds`): every read samples the same rows
             v = self.base.views(res["buf"].numpy())
             i_mol, i_spec = np.asarray(i_mol, np.int64), np.asarray(i_spec, np.int64)
@@ -1446,7 +1455,7 @@ class QueryReadCollator:
         self.raw = raw_peaks
 
     def __call__(self, rs: QueryReadSet, b: int, out: np.ndarray | None = None, *,
-                 include_physical_slots: bool = False) -> dict:
+                 include_physical_slots: bool = False, include_mols: bool = False) -> dict:
         sh = self.shape
         U, C = sh.units, sh.cands
         a, e = rs.batch(b)
@@ -1456,7 +1465,7 @@ class QueryReadCollator:
         if nu > U or (n > C).any():
             raise BatchOverflow(f"units: {nu} of {U}, columns up to {n.max(initial=0)} of {C}")
         i_mol, i_spec = rs.i_mol[ia:ie], rs.i_spec[ia:ie]
-        res = self.base(i_mol, i_spec, fresh(self.nbytes) if out is None else out)
+        res = self.base(i_mol, i_spec, fresh(self.nbytes) if out is None else out, include_mols=include_mols)
         v = self.base.views(res["buf"].numpy())
         # Each instance's grid cell: its unit within the batch, its cell's column.
         k = np.diff(rs.item_off[a : e + 1])

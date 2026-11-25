@@ -41,6 +41,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from casmi.forward.peak_mass import PeakMass, retained_peak_mass
 from casmi.isoformer.backbone import BackboneOut
 from casmi.kernels.gather import segment_pool
 from casmi.omni.contracts import EdgeTable
@@ -139,6 +140,36 @@ def compute_inst_peak_arrays(
     d_odds = d_odds.clamp(-30.0, 30.0)
     p_expl = torch.where(has_inst, torch.sigmoid(d_odds), 0.0)
     return log_p_hat, p_hat_raw, d_odds, p_expl
+
+
+def compute_conserved_peak_mass(bb: BackboneOut, t_live: EdgeTable) -> PeakMass | None:
+    """Compute exact isotope-item conserved projected peak mass & linear JSD (`casmi.forward.peak_mass`)."""
+    if bb.peak_mz is None:
+        return None
+    spec_valid = (
+        bb.spec_valid.bool()
+        if bb.spec_valid is not None
+        else bb.u_valid[bb.inst_spec.clamp(0, bb.u_valid.shape[0] - 1)]
+    )
+    safe_pk = t_live.peak.long().clamp(0, max(bb.peak_spec.shape[0] - 1, 0))
+    inst_e = bb.peak_spec[safe_pk].long()
+    # Exact 63-bit injective (instance, table_row, col, iso) isotope-item identity
+    item_id = (
+        (((inst_e << 28) | (t_live.table_row.long() & 0xFFFFFFF)) << 8)
+        | ((t_live.col.long() & 0x3F) << 2)
+        | (t_live.iso.long() & 0x3)
+    )
+    return retained_peak_mass(
+        item_id,
+        t_live.peak,
+        t_live.log_share,
+        t_live.dmz,
+        t_live.n,
+        bb.peak_mz,
+        bb.peak_spec,
+        spec_valid,
+        bb.peak_w,
+    )
 
 
 def compute_scan_distribution_stats(
@@ -533,16 +564,16 @@ def generative_bilateral_loss(
     *,
     lin_int_weight: float = 0.5,
     missing_mass_weight: float = 0.5,
+    conserved_pm: PeakMass | None = None,
 ) -> torch.Tensor:
     """Generative bilateral MS2 peak-intensity anchor `L_gen` on truth instances already inside S2/S3 batches.
 
     Zero extra forward pass; anchors end-to-end unfrozen `S + Q + E` strictly onto MS2 physics (protecting
     `perm_mrr25 <= 0.105`) while fixing `PEAK_POWER=0.5` base-peak dilution & false-positive missing peaks:
       1. `L_nll_sqrt`: exact kinetic `-spec_ll` on truth instances (`I^0.5` + mass accuracy + noise gate).
-      2. `L_lin_int`: linear `I^1.0` (`w_lin = w_n^2 / sum w_n^2`) cross-entropy `-sum w_lin * p_expl_det * log_p_hat`
-         (simultaneously boosts base/major peaks AND pushes down `-Z_s` unobserved fragments!).
-      3. `L_miss`: explicit missing-mass FP veto `(1 - sum p_expl_det * p_hat_raw).clamp(0, 1)` penalizing predicted
-         fragment probability mass placed on peaks absent from the measured spectrum.
+      2. When `conserved_pm` is supplied (`casmi.forward.peak_mass.retained_peak_mass`), uses exact isotope-item
+         conserved linear-intensity JSD (`divergence / ln 2`) + conserved `missing` mass with zero overlapping-peak
+         double-counting; otherwise uses `L_lin_int` + `L_miss`.
     """
     dev = bb.spec_ll.device
     with torch.autocast(dev.type, enabled=False):
@@ -553,6 +584,11 @@ def generative_bilateral_loss(
 
         # 1. Exact kinetic NLL anchor on truth scans
         l_nll = -(bb.spec_ll.float() * t_mask.float()).sum() / n_t.clamp(min=1.0)
+
+        if conserved_pm is not None:
+            l_jsd = ((conserved_pm.divergence.float() / _LN2) * t_mask.float()).sum() / n_t.clamp(min=1.0)
+            l_miss = (conserved_pm.missing.float() * t_mask.float()).sum() / n_t.clamp(min=1.0)
+            return l_nll + lin_int_weight * l_jsd + missing_mass_weight * l_miss
 
         # 2. Linear I^1.0 cross-entropy + explicit missing-mass FP veto (live grads through `log_p_hat` & `p_hat_raw`)
         S_inst = bb.spec_ll.shape[0]

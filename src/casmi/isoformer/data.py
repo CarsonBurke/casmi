@@ -56,6 +56,9 @@ class PrecomputedBagCPU(NamedTuple):
     ann_table: torch.Tensor | None = None
     cand_ann_idx: torch.Tensor | None = None
     cell_slot_inst: torch.Tensor | None = None
+    fp_idx: torch.Tensor | None = None
+    fp_val: torch.Tensor | None = None
+    fp_off: torch.Tensor | None = None
 
 
 def adduct_carrier_array(backbone) -> np.ndarray:
@@ -85,6 +88,9 @@ def transfer_precomputed(pre: PrecomputedBagCPU, device: torch.device) -> Precom
         ann_table=pre.ann_table.to(device, non_blocking=True) if pre.ann_table is not None else None,
         cand_ann_idx=pre.cand_ann_idx.to(device, non_blocking=True) if pre.cand_ann_idx is not None else None,
         cell_slot_inst=pre.cell_slot_inst.to(device, non_blocking=True) if pre.cell_slot_inst is not None else None,
+        fp_idx=pre.fp_idx.to(device, non_blocking=True) if pre.fp_idx is not None else None,
+        fp_val=pre.fp_val.to(device, non_blocking=True) if pre.fp_val is not None else None,
+        fp_off=pre.fp_off.to(device, non_blocking=True) if pre.fp_off is not None else None,
     )
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -405,6 +411,8 @@ def precompute_peak_bag_cpu(
     layout: dict | None = None,
     rng: np.random.Generator | None = None,
     precompute_cell_slots: bool = False,
+    fp_sidecar=None,
+    mol_rows: np.ndarray | None = None,
 ) -> PrecomputedBagCPU:
     """Compute all peak-bag indices and optional Numba subformula annotations 100% on CPU inside DataLoader workers."""
     lay = layout if layout is not None else shape.layout()[0]
@@ -633,6 +641,15 @@ def precompute_peak_bag_cpu(
         lookup = np.full((shape.cells, shape.uspectra), -1, dtype=np.int64)
         lookup[cells[live], slots[live]] = np.flatnonzero(live)
         cell_slot_inst = torch.from_numpy(lookup)
+    fp_idx_t = fp_val_t = fp_off_t = None
+    if fp_sidecar is not None and mol_rows is not None:
+        padded_rows = np.full(shape.mols, -1, dtype=np.int64)
+        n_m = min(len(mol_rows), shape.mols)
+        padded_rows[:n_m] = mol_rows[:n_m]
+        f_idx, f_val, f_off = fp_sidecar.gather(padded_rows)
+        fp_idx_t = torch.from_numpy(f_idx.astype(np.int32, copy=False))
+        fp_val_t = torch.from_numpy(f_val)
+        fp_off_t = torch.from_numpy(f_off)
     return PrecomputedBagCPU(
         bag_up=torch.from_numpy(bag_up),
         bag_valid=torch.from_numpy(bag_valid),
@@ -650,6 +667,9 @@ def precompute_peak_bag_cpu(
         ann_table=ann_table_t,
         cand_ann_idx=cand_ann_idx_t,
         cell_slot_inst=cell_slot_inst,
+        fp_idx=fp_idx_t,
+        fp_val=fp_val_t,
+        fp_off=fp_off_t,
     )
 
 
@@ -1011,5 +1031,8 @@ def build_peak_bag(
         peak_evidence_offset=(
             bb.peak_evidence_offset[bag_up_t] * bag_valid_t.float() if bb.peak_evidence_offset is not None else None
         ),
+        fp_idx=pre.fp_idx if pre is not None else None,
+        fp_val=pre.fp_val if pre is not None else None,
+        fp_off=pre.fp_off if pre is not None else None,
     )
     return bag, u

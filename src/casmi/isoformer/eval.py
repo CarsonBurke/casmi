@@ -434,9 +434,12 @@ def score_table(
     seed: int = 0,
     backbone_ckpt: Path | None = None,
     raw_spectra_store: Path | None = None,
+    fp_sidecar_path: Path | None = None,
 ) -> None:
     """Score a packed omni table (`np500/table`, `np500/table_perm`, `data/e2s/omni/w1`, or `w1-rest`)."""
     from concurrent.futures import ThreadPoolExecutor
+
+    from casmi.isoformer.fp_sidecar import FpSidecar
 
     if proposal_path is not None and "perm" in table_dir.name.lower() and "perm" not in str(proposal_path).lower():
         raise ValueError(
@@ -580,10 +583,14 @@ def score_table(
     # Prefetch CPU collation + PeakBag/Numba annotation 4 batches ahead on 2 threads to overlap CPU work with GPU scoring
     carrier = adduct_carrier_array(backbone) if mcfg.use_subformula_ann else None
     eff_p_max = p_max_override if p_max_override > 0 else mcfg.p_max
+    if mcfg.mol_contrastive_fp and fp_sidecar_path is None:
+        raise ValueError("checkpoint requires --fp-sidecar because mol_contrastive_fp is enabled")
+    fp_sc = FpSidecar(fp_sidecar_path) if fp_sidecar_path is not None else None
 
     def _collate(bi: int) -> tuple[int, torch.Tensor, PrecomputedBagCPU]:
         bk = int(bucket[bi])
-        buf_cpu = colls[bk](rs, bi)["buf"]
+        collated = colls[bk](rs, bi, include_mols=fp_sc is not None)
+        buf_cpu = collated["buf"]
         pre = precompute_peak_bag_cpu(
             buf_cpu,
             shapes[bk],
@@ -593,6 +600,8 @@ def score_table(
             compute_ann=mcfg.use_subformula_ann,
             adduct_carrier=carrier,
             layout=layouts[bk],
+            fp_sidecar=fp_sc,
+            mol_rows=collated.get("mols"),
         )
         return bk, buf_cpu, pre
 
@@ -730,6 +739,7 @@ def score_bags(
     hits: int = 32,
     p_max_override: int = 0,
     library_map: dict[str, Path] | None = None,
+    fp_map: dict[str, Path] | None = None,
     bag_lane: str | None = None,
     fixed_anchors: bool = False,
     bag_ids: Sequence[int] | None = None,
@@ -745,6 +755,7 @@ def score_bags(
     """
     from concurrent.futures import ThreadPoolExecutor
 
+    from casmi.isoformer.fp_sidecar import FpSidecar
     from casmi.isoformer.library_data import LibrarySidecar, move_library, project_library
 
     torch._dynamo.config.recompile_limit = 32
@@ -916,10 +927,17 @@ def score_bags(
             flush=True,
         )
 
+        fp_dir = (fp_map or {}).get(src) or (fp_map or {}).get("default")
+        if mcfg.mol_contrastive_fp and fp_dir is None:
+            raise ValueError(f"checkpoint requires --fp-sidecar for source={src!r} because mol_contrastive_fp is enabled")
+        fp_sc = FpSidecar(fp_dir) if fp_dir is not None else None
+        if fp_dir is not None:
+            read_bindings[f"{src}/fp_sidecar"] = fp_dir / "manifest.json"
+
         def _collate(bi: int, *, bucket=bucket, colls=colls, rs=rs, shapes=shapes,
-                     layouts=layouts, sidecar=sidecar, uq_bag_id=uq_bag_id):
+                     layouts=layouts, sidecar=sidecar, uq_bag_id=uq_bag_id, fp_sc=fp_sc):
             bk = int(bucket[bi])
-            collated = colls[bk](rs, bi, include_physical_slots=sidecar is not None)
+            collated = colls[bk](rs, bi, include_physical_slots=sidecar is not None, include_mols=fp_sc is not None)
             buf_cpu = collated["buf"]
             pre = precompute_peak_bag_cpu(
                 buf_cpu,
@@ -930,6 +948,8 @@ def score_bags(
                 compute_ann=mcfg.use_subformula_ann,
                 adduct_carrier=carrier,
                 layout=layouts[bk],
+                fp_sidecar=fp_sc,
+                mol_rows=collated.get("mols"),
             )
             evidence = None if sidecar is None else project_library(
                 sidecar, rs, bi, uq_bag_id, collated["slot_spec"], pre,
@@ -1472,6 +1492,7 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("--hits", type=int, default=32)
     sp.add_argument("--p-max-eval", type=int, default=0)
     sp.add_argument("--seed", type=int, default=0)
+    sp.add_argument("--fp-sidecar", default="", help="optional CSR CountFP sidecar directory for MolContrastiveHead")
 
     mp = sub.add_parser("merge-w1")
     mp.add_argument("--w1", required=True)
@@ -1509,6 +1530,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="score only one signed held lane and issue its score receipt")
     bp.add_argument("--library-sidecar", action="append", default=[], metavar="SOURCE=DIR",
                     help="signed peak-evidence sidecar for this source (omit to ablate retrieval)")
+    bp.add_argument("--fp-sidecar", action="append", default=[], metavar="[SOURCE=]DIR",
+                    help="optional CSR CountFP sidecar directory (DIR or SOURCE=DIR)")
     bp.add_argument("--backbone-ckpt", type=Path, help="relocated frozen Omni checkpoint with matching SHA-256")
     bp.add_argument("--backbone-sha256", help="independently pinned SHA-256 for the relocated backbone")
 
@@ -1530,6 +1553,7 @@ def main(argv: list[str] | None = None) -> None:
             p_max_override=args.p_max_eval,
             seed=args.seed,
             backbone_ckpt=args.backbone_ckpt,
+            fp_sidecar_path=Path(args.fp_sidecar) if args.fp_sidecar else None,
         )
     elif args.cmd == "score-bags":
         tmap: dict[str, Path] = {}
@@ -1545,6 +1569,15 @@ def main(argv: list[str] | None = None) -> None:
             if not separator or not source or not directory or source in library_map:
                 p.error("--library-sidecar requires a unique SOURCE=DIR")
             library_map[source] = Path(directory)
+        fp_map = {}
+        for item in args.fp_sidecar:
+            if "=" in item:
+                source, _, directory = item.partition("=")
+            else:
+                source, directory = "default", item
+            if not source or not directory or source in fp_map:
+                p.error("--fp-sidecar requires unique [SOURCE=]DIR")
+            fp_map[source] = Path(directory)
         score_bags(
             Path(args.ckpt),
             Path(args.bags_dir),
@@ -1556,6 +1589,7 @@ def main(argv: list[str] | None = None) -> None:
             hits=args.hits,
             p_max_override=args.p_max_eval,
             library_map=library_map,
+            fp_map=fp_map or None,
             bag_lane=args.bag_lane,
             backbone_ckpt=args.backbone_ckpt,
             backbone_sha256=args.backbone_sha256,

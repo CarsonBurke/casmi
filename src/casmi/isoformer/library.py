@@ -245,7 +245,7 @@ class LibraryDonorReadout(nn.Module):
 
     def __init__(
         self, d_model: int, d_lib: int = 64, n_heads: int = 4, dropout: float = 0.20, *,
-        flash_analog: bool = False, direct_logit: bool = False,
+        flash_analog: bool = False, direct_logit: bool = False, direct_gate_scale: float = 1.0,
     ):
         super().__init__()
         if d_model < 1 or d_lib < n_heads or d_lib % n_heads != 0 or not 0 <= dropout <= 1:
@@ -256,6 +256,7 @@ class LibraryDonorReadout(nn.Module):
         self.hd = d_lib // n_heads
         self.dropout = dropout
         self.direct_logit = direct_logit
+        self.direct_gate_scale = float(direct_gate_scale)
         self.register_buffer(
             "_elem_mass_100",
             torch.as_tensor(ELEMENT_MASSES, dtype=torch.float32) / 100.0,
@@ -306,7 +307,8 @@ class LibraryDonorReadout(nn.Module):
                 self.direct_mc_agg = nn.Sequential(nn.Linear(self.AGG_DIM, d_lib), nn.GELU())
                 if flash_analog:
                     self.direct_fl_agg = nn.Linear(self.AGG_DIM, d_lib, bias=False)
-                    nn.init.zeros_(self.direct_fl_agg.weight)
+                    if self.direct_gate_scale <= 1.0:
+                        nn.init.zeros_(self.direct_fl_agg.weight)
                 # Raw pre-gate ranking heads (nonzero init so lib_aux_ce immediately trains sharp rankings!)
                 self.direct_analog_head = nn.Sequential(
                     nn.Linear(2 * d_lib, d_lib), nn.GELU(), nn.Linear(d_lib, 1, bias=False)
@@ -610,8 +612,13 @@ class LibraryDonorReadout(nn.Module):
             exact_cos_max = torch.where(exact_ok, exact_donor[..., 0], torch.zeros_like(exact_donor[..., 0])).amax(dim=(1, 2))
             q_gate_in = torch.stack([s1_mc, s1_fl, n_don_log, exact_cos_max], dim=-1)  # (B, 4)
             gates = self.direct_gate(q_gate_in)  # (B, 2), zero-init -> exact 0.0 at step 0!
-            alpha_a = gates[:, 0:1]
-            alpha_e = gates[:, 1:2]
+            # Scale analog gate by `max(s1_mc, s1_fl)` when direct_gate_scale > 1 so novel NPs with weak spectral
+            # analogs (s1 -> 0) receive zero flat analog noise while strong-analog W1 bags open smoothly!
+            s1_best = torch.maximum(s1_mc, s1_fl)
+            a_mult = self.direct_gate_scale * s1_best if self.direct_gate_scale > 1.0 else 1.0
+            e_mult = min(self.direct_gate_scale, 2.0) if self.direct_gate_scale > 1.0 else 1.0
+            alpha_a = (gates[:, 0] * a_mult)[:, None]
+            alpha_e = (gates[:, 1] * e_mult)[:, None]
             r_lib_analog = alpha_a * s_analog
             r_lib_exact = alpha_e * s_exact
             r_lib = (r_lib_analog + r_lib_exact) * cand_valid.float()

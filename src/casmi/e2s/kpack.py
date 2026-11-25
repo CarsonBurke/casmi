@@ -1754,7 +1754,8 @@ class RaggedCollator:
         """Views of a host batch using this collator's cached layout; no per-batch shape arithmetic."""
         return {k: buf[o:e].view(d).reshape(s) for k, d, s, o, e in self._fields}
 
-    def __call__(self, i_mol: np.ndarray, i_spec: np.ndarray, out: np.ndarray | None = None) -> dict:
+    def __call__(self, i_mol: np.ndarray, i_spec: np.ndarray, out: np.ndarray | None = None, *,
+                 include_mols: bool = False) -> dict:
         st, sp, shape = self.store, self.spectra, self.shape
         L, K = shape.row_len, shape.chunk_len
         buf = np.empty(self.nbytes, np.uint8) if out is None else out
@@ -1816,7 +1817,10 @@ class RaggedCollator:
             _copy_rows(v[name].reshape(-1), src, sp.off, specs, width)
         v["i_mol"][:n_inst] = im
         v["i_spec"][:n_inst] = isp
-        return {"buf": torch.from_numpy(buf), "n_spectra": n_inst}
+        res = {"buf": torch.from_numpy(buf), "n_spectra": n_inst}
+        if include_mols:
+            res["mols"] = mols
+        return res
 
 
 class CountCollator:
@@ -1842,7 +1846,8 @@ class CountCollator:
     def views(self, buf: np.ndarray) -> dict[str, np.ndarray]:
         return {k: buf[o:e].view(d).reshape(s) for k, d, s, o, e in self._fields}
 
-    def __call__(self, i_mol: np.ndarray, i_spec: np.ndarray, out: np.ndarray | None = None) -> dict:
+    def __call__(self, i_mol: np.ndarray, i_spec: np.ndarray, out: np.ndarray | None = None, *,
+                 include_mols: bool = False) -> dict:
         sp, shape = self.spectra, self.shape
         buf = np.empty(self.nbytes, np.uint8) if out is None else out
         v = self.views(buf)
@@ -1882,4 +1887,7 @@ class CountCollator:
         _copy_rows(v["p_mz"], self._mz, sp.off, specs, 1)
         v["i_mol"][:n_inst] = im
         v["i_spec"][:n_inst] = isp
-        return {"buf": torch.from_numpy(buf), "n_spectra": n_inst}
+        res = {"buf": torch.from_numpy(buf), "n_spectra": n_inst}
+        if include_mols:
+            res["mols"] = mols
+        return res

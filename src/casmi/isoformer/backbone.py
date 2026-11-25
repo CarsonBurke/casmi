@@ -82,6 +82,8 @@ class BackboneOut(NamedTuple):
     carrier_enabled: torch.Tensor | None = None  # (Su,) bool; distinct added-heavy-atom carrier
     cut_counts: torch.Tensor | None = None  # (F, MAX_K + 1) float32; fraction of slots at each cut depth
     peak_evidence_offset: torch.Tensor | None = None  # (Pu,) float32; native signal versus uniform noise offset
+    peak_mz: torch.Tensor | None = None  # (P_inst,) float64; exact batch["peak_mz"] (zeroed on padding peaks)
+    spec_valid: torch.Tensor | None = None  # (S,) bool; exact batch["spec_valid"] (False on padding instances)
 
 
 def load_frozen_omni(ckpt: Path, device: torch.device) -> OmniModel:
@@ -304,8 +306,26 @@ def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniSha
         adduct_carrier=carrier,
         formula_valid=fvalid,
         **(
-            carrier_product_metadata(net, v, batch, s_index, q.gate)
+            (
+                carrier_product_metadata(net, v, batch, s_index, q.gate)
+                | (
+                    {
+                        **({"peak_mz": batch["peak_mz"]} if "peak_mz" in batch else {}),
+                        **({"spec_valid": batch["spec_valid"]} if "spec_valid" in batch else {}),
+                    }
+                    if intensity_physics
+                    else {}
+                )
+            )
             if carrier_product
-            else ({"peak_evidence_offset": peak_evidence_offset(net, batch, q.gate)} if intensity_physics else {})
+            else (
+                {
+                    "peak_evidence_offset": peak_evidence_offset(net, batch, q.gate),
+                    **({"peak_mz": batch["peak_mz"]} if "peak_mz" in batch else {}),
+                    **({"spec_valid": batch["spec_valid"]} if "spec_valid" in batch else {}),
+                }
+                if intensity_physics
+                else {}
+            )
         ),
     )

@@ -52,7 +52,12 @@ from casmi.isoformer.backbone import BackboneOut
 from casmi.isoformer.carrier_product import CarrierProduct
 from casmi.isoformer.contrastive import MolContrastiveHead
 from casmi.isoformer.frag_mask import compute_peak_atom_membership
-from casmi.isoformer.intensity import IntensityPhysics, compute_inst_peak_arrays, generative_bilateral_loss
+from casmi.isoformer.intensity import (
+    IntensityPhysics,
+    compute_conserved_peak_mass,
+    compute_inst_peak_arrays,
+    generative_bilateral_loss,
+)
 from casmi.isoformer.library import LibraryAnalogFusion, LibraryDonorReadout, LibraryEvidence, LibraryReadoutOut
 from casmi.kernels.frag_pool import fragment_pool
 from casmi.kernels.gather import gather, segment_pool
@@ -107,6 +112,7 @@ class IsoFormerConfig:
     library_donor_readout: bool = False
     library_flash_analog: bool = False
     library_direct_logit: bool = False
+    library_direct_gate_scale: float = 1.0  # multiplier on zero-init direct_gate (5.0 breaks <=15m AdamW gate stall)
     cand_struct_bias: bool = False  # pairwise adapted-structure similarity bias in CandComparativeBlock for close isomers
     # Stage 3 unified upgrades (all default False for 100% Stage 1/2 checkpoint parity & zero-init warm-start)
     use_absent_head: bool = False  # calibrated z_absent(q) null-candidate logit for C3 detection
@@ -117,8 +123,10 @@ class IsoFormerConfig:
     axial_peak_atom: bool = False  # candidate- & rival-aware Peak->Atom refresh inside each AxialLayer
     use_carrier_product: bool = False  # conditional product-ion and carrier branching over exact edges
     intensity_physics: bool = False  # exact continuous MS2 intensity residuals, distribution matching & competitor readout
+    conserved_peak_mass: bool = False  # exact isotope-item conserved JSD & missing mass (`casmi.forward.peak_mass`)
     frag_atom_mask: bool = False  # exact fragment-ion vs neutral-loss atom membership bias in Stream B Peak->Atom attention
     mol_contrastive: bool = False  # donor-centred contrastive Spectrum<->Graph dual-encoder head (zero MAX_K=3 cliff)
+    mol_contrastive_fp: bool = False  # fuse 7,168-dim CountFP CSR tower into MolContrastiveHead z_mol
 
 
 class PeakBag(NamedTuple):
@@ -173,6 +181,10 @@ class PeakBag(NamedTuple):
     cand_formula_id: torch.Tensor | None = None  # (B_q, K_cand) int64 per-query formula group id (-1 = unknown/pad)
     inst_for_all: torch.Tensor | None = None  # (B_q, K_cand, S_all) int64 instance index per (query, cand, scan)
     peak_evidence_offset: torch.Tensor | None = None  # (B_q, P) float32 Bayes signal-vs-noise offset per bag peak
+    # Molecule-indexed CountFP CSR arrays (NOT B_q-indexed!; M = shape.mols)
+    fp_idx: torch.Tensor | None = None  # (nnz,) int32/int64 CountFP feature indices in [0, 7168)
+    fp_val: torch.Tensor | None = None  # (nnz,) uint8/float32 saturated counts
+    fp_off: torch.Tensor | None = None  # (M + 1,) int64 CSR offsets
 
 
 class IsoFormerOut(NamedTuple):
@@ -1181,7 +1193,7 @@ class IsoFormer(nn.Module):
         self.library_donor = (
             LibraryDonorReadout(
                 d, dropout=cfg.library_dropout, flash_analog=cfg.library_flash_analog,
-                direct_logit=cfg.library_direct_logit,
+                direct_logit=cfg.library_direct_logit, direct_gate_scale=cfg.library_direct_gate_scale,
             )
             if cfg.library_donor_readout else None
         )
@@ -1199,7 +1211,9 @@ class IsoFormer(nn.Module):
         self.mol_contrastive = None
         if cfg.mol_contrastive:
             with torch.random.fork_rng(devices=[]):
-                self.mol_contrastive = MolContrastiveHead(d, cfg.d_mol, d_con=256, use_absent=cfg.use_absent_head)
+                self.mol_contrastive = MolContrastiveHead(
+                    d, cfg.d_mol, d_con=256, use_absent=cfg.use_absent_head, use_count_fp=cfg.mol_contrastive_fp,
+                )
 
         self._stage3_new_prefixes: tuple[str, ...] = (
             "same_formula_bias",
@@ -1719,7 +1733,7 @@ class IsoFormer(nn.Module):
             # Slice ONLY B_q-indexed tensors; keep shared lookup table `ann_table`, scalar `max_atoms`, and `None` fields intact!
             sub_fields = []
             for fname, t in zip(PeakBag._fields, bag, strict=True):
-                if t is None or fname in ("ann_table", "max_atoms"):
+                if t is None or fname in ("ann_table", "max_atoms", "fp_idx", "fp_val", "fp_off"):
                     sub_fields.append(t)
                 else:
                     sub_fields.append(t.index_select(0, idx))
@@ -1809,6 +1823,7 @@ class IsoFormer(nn.Module):
             q_peak, mol_tokens, mol_valid, mol_n_tok, bag.cand_mol, bag.cand_valid,
             frag_prob=frag_prob, peak_has=has_grid,
         )
+        conserved_pm = compute_conserved_peak_mass(bb, t_live) if (self.cfg.conserved_peak_mass and truth_inst_mask is not None) else None
         gen_loss = None
         if truth_inst_mask is not None:
             if phys_ctx is not None:
@@ -1818,6 +1833,7 @@ class IsoFormer(nn.Module):
             gen_loss = generative_bilateral_loss(
                 bb, log_p_hat_inst, p_hat_raw_inst, p_expl_inst, truth_inst_mask,
                 lin_int_weight=gen_lin_weight, missing_mass_weight=gen_miss_weight,
+                conserved_pm=conserved_pm,
             )
 
         cell = self.cell_q(q_peak)[:, None, :, :] + stream_a + stream_b
@@ -1935,6 +1951,7 @@ class IsoFormer(nn.Module):
                 con_out = self.mol_contrastive(
                     q_peak, q_sum, bag.valid, mol_tokens, mol_valid,
                     bag.cand_mol, bag.cand_valid, bag.ctx_mask, bag.cand_formula_id,
+                    fp_idx=bag.fp_idx, fp_val=bag.fp_val, fp_off=bag.fp_off,
                 )
                 pooled = pooled + con_out.pooled_delta
             ev_emb = self._compute_ev_embed(bag)
