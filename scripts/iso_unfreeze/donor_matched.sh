@@ -28,7 +28,13 @@ case "$mode" in
     *) printf 'Unknown donor-fit arm %s\n' "$mode" >&2; exit 2 ;;
 esac
 case "$stage" in
-    profile) opts+=(--steps 50 --run-dir "$work/profile-$mode") ;;
+    profile)
+        opts+=(--steps 50 --run-dir "$work/profile-$mode")
+        if [[ "${ISO_DONOR_VERIFY_INITIAL:-0}" == 1 ]]; then
+            opts+=(--verify-initial-parity)
+            stage_name=parity
+        fi
+        ;;
     train)
         run="$repo/runs/isoformer/iso-unfreeze-donor_20261125/$mode"
         opts+=(--run-dir "$run" --stop-after-sec 1260)
@@ -39,10 +45,13 @@ case "$stage" in
     *) printf 'Unknown donor-fit phase %s\n' "$stage" >&2; exit 2 ;;
 esac
 queue=()
+if [[ -n "${ISO_UNFREEZE_DEPENDENCY:-}" ]]; then
+    queue+=(--after-success "$ISO_UNFREEZE_DEPENDENCY")
+fi
 if [[ -n "${ISO_UNFREEZE_SNAPSHOT:-}" ]]; then
     queue+=(--snapshot "$ISO_UNFREEZE_SNAPSHOT")
 fi
-exec "$repo/.venv/bin/python" scripts/omni/snap_submit.py "donor-$stage-$mode" "${ISO_DONOR_LIMIT:?set the registered limit}" \
+exec "$repo/.venv/bin/python" scripts/omni/snap_submit.py "donor-${stage_name:-$stage}-$mode" "${ISO_DONOR_LIMIT:?set the registered limit}" \
     --line iso-unfreeze --priority 2 --cpus 4 --memory-max "${ISO_DONOR_MEMORY:?set host cap}" \
     --vram "${ISO_DONOR_VRAM:?set device declaration}" "${queue[@]}" -- \
     python -m casmi.isoformer.train_s3 "$stage" "${opts[@]}"

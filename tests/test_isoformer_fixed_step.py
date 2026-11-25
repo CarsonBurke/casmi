@@ -13,6 +13,19 @@ from casmi.isoformer.checkpoints import load_checkpoint
 from casmi.isoformer.model import IsoFormerConfig
 
 
+def test_initial_parity_compares_live_candidates_and_rejects_a_real_shift():
+    baseline = torch.tensor([[1., 2., float("nan")]])
+    live = torch.tensor([[True, True, False]])
+    actual = Value(score=torch.tensor([[1., 2.0002, 100.]]), ll_weighted=baseline, r_iso=baseline)
+    compare = train_s3._compare_initial_scores
+    result = compare(((baseline,) * 3, live), actual, Value(cand_valid=live))
+    assert result["live_cells"] == 2 and result["identical_top1"]
+    assert not result["score"]["equal_bytes"] and result["score"]["max_abs"] < .001
+    actual.score = torch.tensor([[1., 2.25, 100.]])
+    with pytest.raises(AssertionError):
+        compare(((baseline,) * 3, live), actual, Value(cand_valid=live))
+
+
 @pytest.mark.parametrize("joint", [False, True])
 def test_fixed_fit_saves_at_exact_budget_without_internal_selection(tmp_path, monkeypatch, joint):
     class Model(nn.Module):

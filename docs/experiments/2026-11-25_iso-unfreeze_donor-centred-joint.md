@@ -254,3 +254,41 @@ Frozen 25732 completed all 3,423 updates and published the fixed EMA
 and 4.14 GiB anonymous peak. Own-SM telemetry averaged 48.3% on the
 shared lease. The remaining treatment profile waits for device
 admission while the frozen endpoint remains locked.
+
+### Treatment profile and initial score check
+
+The lead prioritized job 25679 after shared GPU pressure. The treatment
+completed 50 updates in 46.6 lease-s and 60.58 CPU-s at 10.62 GiB peak
+device and 4.16 GiB peak anon. Warm median was 239.58 ms under different
+co-tenants. Median gradient norms were .91474 GNN, 4.01140 kinetic and
+.58821 emission, each nonzero at every logged update. The exact S2 plan
+and S3 geometry digests match. The initial losses agree to four decimals
+(.6883 donor CE and 1.4191 bag CE), but initial score byte hashes differ
+on both routes, so the bitwise prediction failed.
+
+Replay both treatment and frozen-flag forwards on the same physical
+first batches within one process, restoring PyTorch RNG across the
+two initial forwards. Compare score, weighted kinetic and residual on
+valid cells only, with `atol=1e-3`, `rtol=1e-4`, unchanged top-1 and
+unchanged active mask. Report max live-cell error, byte equality and
+first choice. Repeat the full registered 50-update treatment profile
+to check the diagnostic leaves the normal update budgets intact.
+Forecast 13–40 useful GPU-s (floor 11), 45–104 lease-s including cache
+warmup, 4.2–5.1 GiB anon (3.0 floor), about 11 GiB device, with an 8.2
+GiB working-set floor. Declare 14.5 GiB device, 6.5 GiB host, four
+slots, 6-minute attempt and priority 2. CPU helper tests use the prior
+2 GiB / two-slot budget. If the comparison fails, the fit stays
+unadmitted.
+
+Once the parity diagnostic succeeds, the top-GNN fit uses the exact
+same training snapshot as the completed control and its unchanged
+3,423-update recipe. Forecast 780–1,580 useful GPU-s (floor 670), and
+.27–.56 CPU-h (floor .17). Charge 13.5 GiB device from the 10.62 GiB
+measurement and 6 GiB host. Expect 4.1–4.9 GiB anon, with 2.7 GiB
+working-set floor. Use four CPUs, priority 2 and resumable 24-minute
+attempts. Keep held evaluation closed until both fixed EMAs exist.
+
+CPU 25806 passed 29 focused tests in 8.58 s at .70 GiB anonymous peak.
+The parity fixture excludes padded values and rejects a real live score
+shift. The existing native gradient fixture used 309 MB against its
+300 MB advisory limit.

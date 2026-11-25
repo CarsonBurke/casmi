@@ -20,6 +20,7 @@ import hashlib
 import json
 import time
 from dataclasses import asdict, dataclass, replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -494,7 +495,56 @@ def _fixed_result(run_dir: Path, step: int) -> None:
     receipt.write(run_dir / "result.json", {"step": step, "selection": "fixed_steps", "checkpoint": "ema_fixed.pt"})
 
 
-def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
+def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg: IsoFormerConfig, device,
+                   *, meta: Stage3MetaBatch | None = None, require_edges: bool = False):
+    with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+        bb = extract_backbone(backbone, v, shape, cfg.hits, read=meta is not None)
+        if require_edges:
+            torch._assert_async((bb.edge_overflow == 0).all(), "Stage 3 co-trainer kinetic edge overflow")
+        hard = {"hard_k": cfg.hard_k} if meta is None else {}
+        bag, units = build_peak_bag(
+            v, bb, shape, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
+            peak_dropout=cfg.peak_dropout, compute_ann=mcfg.use_subformula_ann, pre=pre, **hard,
+        )
+        if meta is None:
+            out = model(bb, bag)
+        else:
+            bag = bag._replace(cand_formula_id=meta.cand_formula_id, cand_ev=meta.cand_ev,
+                               cand_ev_valid=meta.cand_ev_valid)
+            out = model(bb, bag, library_features=meta.library_features)
+    return out, bag, units
+
+
+_PROBE_COLS = ("score", "ll_weighted", "r_iso")
+
+
+def _frozen_reference(forward, backbone, device) -> tuple[tuple[torch.Tensor, ...], torch.Tensor]:
+    active = backbone._iso_unfrozen
+    try:
+        with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
+            backbone._iso_unfrozen = False
+            out, bag, _ = forward()
+            values = tuple(getattr(out, name).detach().clone() for name in _PROBE_COLS)
+            return values, bag.cand_valid.detach().clone()
+    finally:
+        backbone._iso_unfrozen = active
+
+
+def _compare_initial_scores(reference, actual, bag) -> dict:
+    values, live = reference
+    torch.testing.assert_close(live, bag.cand_valid, rtol=0, atol=0)
+    result = {}
+    for column, before in zip(_PROBE_COLS, values, strict=True):
+        after = getattr(actual, column).detach()
+        a, b = before[live], after[live]
+        torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-3)
+        result[column] = {"max_abs": float((a - b).abs().max()), "equal_bytes": torch.equal(a, b)}
+    tops = [scores.masked_fill(~live, -torch.inf).argmax(-1) for scores in (values[0], actual.score.detach())]
+    torch.testing.assert_close(*tops, rtol=0, atol=0)
+    return result | {"identical_top1": True, "live_cells": int(live.sum())}
+
+
+def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initial: bool = False) -> None:
     if cfg.fixed_steps < 0:
         raise ValueError("the fixed update count must be nonnegative")
     if cfg.fixed_steps and profile_steps and (not cfg.backbone_sha256 or profile_steps > cfg.fixed_steps):
@@ -505,6 +555,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
         raise ValueError("separate library alignments require a signed library sidecar")
     if cfg.unfreeze_backbone_mode != "none" and not cfg.backbone_sha256:
         raise ValueError("joint Stage 3 training requires the independently attested backbone SHA-256")
+    if verify_initial and (not profile_steps or cfg.unfreeze_backbone_mode == "none"):
+        raise ValueError("initial parity requires a treatment profile")
     if cfg.backbone_sha256 and not cfg.plan_s2_cache:
         raise ValueError("signed Stage 3 training requires a matching CPU-built donor plan")
     if cfg.backbone_sha256 and (not cfg.donor_plan_receipt or not cfg.fixed_steps):
@@ -729,6 +781,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
     step_times: list[float] = []
     prof_norms: list[torch.Tensor] = []
     init_scores = {}
+    initial_parity = {}
     stop_now = False
     for ep in range(start_epoch, cfg.epochs):
         s2_us, s2_shapes, s2_bucket = s2_epochs[ep % len(s2_epochs)]
@@ -776,15 +829,14 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             # 1. Stage 2 donor-centred micro-batch (pins b(c)=0 via offdiag_gauge + sharpens isomers)
             sh2 = s2_shapes[bk2]
             v2 = views(buf2, s2_layouts[bk2])
-            with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-                bb2 = extract_backbone(backbone, v2, sh2, cfg.hits)
-                if binding is not None:
-                    torch._assert_async((bb2.edge_overflow == 0).all(), "Stage 2 donor kinetic edge overflow")
-                bag2, u2 = build_peak_bag(
-                    v2, bb2, sh2, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k, hard_k=cfg.hard_k,
-                    peak_dropout=cfg.peak_dropout, compute_ann=mcfg.use_subformula_ann, pre=pre2,
-                )
-                out2 = model(bb2, bag2)
+            call2 = (model, backbone, v2, sh2, pre2, cfg, mcfg, device)
+            check_initial = verify_initial and opt_step == 0
+            if check_initial:
+                ref2 = _frozen_reference(partial(_slice_forward, *call2, require_edges=True), backbone, device)
+            out2, bag2, u2 = _slice_forward(*call2, require_edges=binding is not None)
+            if check_initial:
+                initial_parity["s2"] = _compare_initial_scores(ref2, out2, bag2)
+                del ref2
             if profile_steps and opt_step == 0:
                 init_scores["s2"] = hashlib.sha256(out2.score.detach().float().contiguous().cpu().numpy()).hexdigest()
             U2, K2, C2 = sh2.units, sh2.members, sh2.cands
@@ -796,25 +848,18 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             )
             torch._assert_async(torch.isfinite(lo2.total), "nonfinite Stage 2 donor loss")
             (0.5 * cfg.s2_loss_weight * lo2.total).backward()
-            del bb2, bag2, out2, u2
+            del bag2, out2, u2
 
             # 2. Stage 3 unified multi-formula + certified_edit + ABSENT micro-batch
             sh3 = s3_tr_pack.shapes[bk3]
             v3 = views(buf3, s3_layouts[bk3])
-            with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-                bb3 = extract_backbone(backbone, v3, sh3, cfg.hits, read=True)
-                if binding is not None:
-                    torch._assert_async((bb3.edge_overflow == 0).all(), "Stage 3 bag kinetic edge overflow")
-                bag3, _u3 = build_peak_bag(
-                    v3, bb3, sh3, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
-                    peak_dropout=cfg.peak_dropout, compute_ann=mcfg.use_subformula_ann, pre=pre3,
-                )
-                bag3 = bag3._replace(
-                    cand_formula_id=meta3.cand_formula_id,
-                    cand_ev=meta3.cand_ev,
-                    cand_ev_valid=meta3.cand_ev_valid,
-                )
-                out3 = model(bb3, bag3, library_features=meta3.library_features)
+            call3 = (model, backbone, v3, sh3, pre3, cfg, mcfg, device)
+            if check_initial:
+                ref3 = _frozen_reference(partial(_slice_forward, *call3, meta=meta3, require_edges=True), backbone, device)
+            out3, bag3, _u3 = _slice_forward(*call3, meta=meta3, require_edges=binding is not None)
+            if check_initial:
+                initial_parity["s3"] = _compare_initial_scores(ref3, out3, bag3)
+                del ref3
             if profile_steps and opt_step == 0:
                 init_scores["s3"] = hashlib.sha256(out3.score.detach().float().contiguous().cpu().numpy()).hexdigest()
             assert out3.z_absent is not None
@@ -873,6 +918,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
                             "est_epoch_min": round(med * steps_per_epoch / 60000.0, 2),
                             "peak_vram_gib": round(vram, 3),
                             "initial_score_sha256": init_scores,
+                            "initial_parity": initial_parity,
                             "backbone_mode": cfg.unfreeze_backbone_mode,
                             "norms": norms,
                             "plan_s2": binding["inputs"]["s2_plan"] if binding is not None else None,
@@ -990,6 +1036,7 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--no-compile", action="store_true")
         if name == "profile":
             sp.add_argument("--steps", type=int, default=20)
+            sp.add_argument("--verify-initial-parity", action="store_true")
     args = p.parse_args(argv)
     cfg = Stage3TrainConfig(
         run_dir=args.run_dir,
@@ -1031,7 +1078,8 @@ def main(argv: list[str] | None = None) -> None:
         resume=args.resume,
         compile=not args.no_compile,
     )
-    run_train_s3(cfg, profile_steps=args.steps if args.cmd == "profile" else 0)
+    run_train_s3(cfg, profile_steps=args.steps if args.cmd == "profile" else 0,
+                 verify_initial=getattr(args, "verify_initial_parity", False))
 
 
 if __name__ == "__main__":
