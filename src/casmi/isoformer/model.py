@@ -1595,7 +1595,7 @@ class IsoFormer(nn.Module):
                     sub_fields.append(t.index_select(0, idx))
             sub_bag = PeakBag(*sub_fields)
             sub_library = None if library_features is None else LibraryEvidence(
-                *(field.index_select(0, idx) for field in library_features)
+                *(None if field is None else field.index_select(0, idx) for field in library_features)
             )
             sub_out = self._forward_active(bb, sub_bag, return_grounding=return_grounding,
                                            library_features=sub_library, edge_limit=edge_limit)

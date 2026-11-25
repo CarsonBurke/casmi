@@ -187,7 +187,8 @@ class _S3Prefetcher:
                     t.record_stream(cs)
             if item[3].library_features is not None:
                 for t in item[3].library_features:
-                    t.record_stream(cs)
+                    if t is not None:
+                        t.record_stream(cs)
 
         for item in it:
             torch.cuda.current_stream(self.device).wait_stream(self.stream)
