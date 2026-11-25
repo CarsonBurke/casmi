@@ -173,9 +173,10 @@ receipts from `scripts/omni_np/{v5_diagnose,v5_evaluate}.py`, and the held-read 
 and queue receipts. No new structure, fragment or acquisition store is built.
 [V5 experiment](experiments/2026-11-25_omni-np_v5-readout-intensity.md)
 
-The 512-wide likelihood capacity fit in `runs/omni/omni-np/wide-mle/` replays the exact
+The 512-wide likelihood capacity fit in `runs/omni/omni-np/wide-mle/` (397 MiB including
+the 98.8 MiB terminal EMA and 297.2 MiB optimizer resume state) replays the exact
 same signed V4 MLE tape with `scripts/omni_np/v4_likelihood.py`. Its checkpoint config records
-the wider parameters and fixed dose. `data/tmp/omni_np_capacity_20261125/` holds the real-update profile,
+the wider parameters and fixed dose. `data/tmp/omni_np_capacity_20261125/` (76 KiB) holds the real-update profile,
 fit and score queue receipts, held scoring launcher, and the paired scope summaries from
 `scripts/omni_np/capacity_read.py`. The `omni-v4-wide` FP16 score name addresses the existing
 evaluation packs. The two missing `omni-v4-mle` H1 and z_np score bindings are produced from the
