@@ -5,7 +5,7 @@ arm: stage3-v2-fp16-gated
 status: stopped
 topics: kaggle-serving, eval-protocol, shortcut-leakage
 code: kaggle/build_assets.py, scripts/kaggle/isoformer_fp16_parity.py
-result: "Right-spectrum-nominated Stage 3 v2 permutation MRR@25 .1517 exceeded .11; the exact random expectation on that head is .12782 vs .10103 on the full DB. Shadow staging and W1 FP16 parity skipped. A full-roster model gate remains open."
+result: "Right-nominated .1517 used a shortlist with exact random expectation .12782. Permuted nomination gives .10099 with 250/500 truths. The corrected .11 model gate is queued and shadow staging remains held."
 ---
 
 ## 2026-11-25: stage3-v2-fp16-gated (iso-kaggle)
@@ -31,3 +31,9 @@ CPU 25809 verified unique `(qid, ik14)` keys. The right-nominated head scored 24
 Extend the same exact minimum-truth-rank calculation to the second moment. Sum independent per-query variances for the standard deviation of the panel mean. This puts one sampled random rollout on the same scale as the exact mean. Capture the single process's full CPU and peak RSS with `casmi.usage.process`. Forecast .4–3 wall s, .35–3 CPU-s, .12–.35 GiB peak RSS, zero GPU and VRAM. Floor .3 CPU-s and .1 GiB for vector joins and reading three Parquet projections. Use two CPUs, 1 GiB and 20 s through `cpujob`.
 
 CPU 25811 reproduced both exact means and measured random-panel standard deviations .00777 on the right-nominated head and .00644 on the full roster. The single process took .42 wall s and .59 CPU-s at .34 GiB peak RSS. Zero VRAM, GPU busy and MemoryHigh. A single random rollout can differ from its expectation. The full-roster model read still decides the registered .11 gate. [Exact null receipt](../../data/tmp/iso_kaggle_20261124/stage3-v2-perm-nomination-audit.json)
+
+## 2026-11-25 · Verify the corrected nominee source
+
+The owner's queued 25812 reads `table_perm` and nominates with the independently archived `table_perm/scores/kin2.parquet`. Its Kin2 report names the same permuted table and the score-file digest differs from the original-acquisition proposal. This run tests the K64 pipeline conditioned on permuted acquisitions. Calculate its exact uniform-random head null and truth coverage before reading the new model result. Match native ordinal ties in physical row order and retain the same 500-query denominator and fallback tail. This supplies a null for 25812 and does not change the .11 threshold. Forecast .6–3.5 wall s and .6–4 CPU-s, .30–.65 GiB peak RSS, zero VRAM and 0% GPU busy. The analytic minimum is one narrow read and rank over 303,162 physical DB rows, about .35 CPU-s and .15 GiB. Use two CPUs, 1.5 GiB and a 20 s CPU lease.
+
+CPU 25813 reproduced the permuted proposal's 24,787-row head. It contains 250 of 500 truths when the acquisitions used for nomination are permuted, compared with 475 under original-acquisition nomination. The corrected head's exact random expectation is .10099 (panel SD .00640), close to .10103 for random ranking over the full DB. The fallback tail again contributes zero top-25 RR. The full-roster permuted Kin2 scores have MRR@25 .09022. The process took 1.62 wall s and 1.95 CPU-s at .53 GiB peak RSS. Zero VRAM and 0% GPU busy. The requested release discriminator is 25812's K64 read with permuted nomination and the unchanged .11 ceiling. [Nominee and null receipt](../../data/tmp/iso_kaggle_20261124/stage3-v2-perm-nomination-audit.json)
