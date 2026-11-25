@@ -143,15 +143,10 @@ class Stage3TrainConfig:
     fit_exclusions: str = ""
 
 
-class _S3Prefetcher:
-    """Overlaps H2D transfer for Stage 3 `(b_id, buf, pre, meta)` tuples on a dedicated CUDA stream."""
+class _S3Prefetcher(_BatchPrefetcher):
+    """Upload the Stage 3 bag's extra metadata on the same stream as its batch."""
 
-    def __init__(self, loader, device: torch.device):
-        self.loader = loader
-        self.device = device
-        self.stream = torch.cuda.Stream(device=device) if device.type == "cuda" else None
-
-    def _to_dev(self, item: tuple[int, torch.Tensor, PrecomputedBagCPU, Stage3MetaBatch]):
+    def _to_device(self, item: tuple[int, torch.Tensor, PrecomputedBagCPU, Stage3MetaBatch]):
         bk, buf, pre, meta = item
         return (
             int(bk),
@@ -159,43 +154,6 @@ class _S3Prefetcher:
             transfer_precomputed(pre, self.device),
             transfer_s3_meta(meta, self.device),
         )
-
-    def __iter__(self):
-        it = iter(self.loader)
-        if self.stream is None:
-            for item in it:
-                yield self._to_dev(item)
-            return
-        try:
-            first = next(it)
-        except StopIteration:
-            return
-        with torch.cuda.stream(self.stream):
-            nxt = self._to_dev(first)
-
-        def _rec(item):
-            cs = torch.cuda.current_stream(self.device)
-            item[1].record_stream(cs)
-            for t in item[2]:
-                if isinstance(t, torch.Tensor):
-                    t.record_stream(cs)
-            for t in item[3]:
-                if isinstance(t, torch.Tensor):
-                    t.record_stream(cs)
-            if item[3].library_features is not None:
-                for t in item[3].library_features:
-                    t.record_stream(cs)
-
-        for item in it:
-            torch.cuda.current_stream(self.device).wait_stream(self.stream)
-            cur = nxt
-            _rec(cur)
-            with torch.cuda.stream(self.stream):
-                nxt = self._to_dev(item)
-            yield cur
-        torch.cuda.current_stream(self.device).wait_stream(self.stream)
-        _rec(nxt)
-        yield nxt
 
 
 def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig, Path, object]:

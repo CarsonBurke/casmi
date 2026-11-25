@@ -1,0 +1,23 @@
+---
+date: 2026-11-25
+line: iso-kaggle
+arm: trainer-prefetch-order
+status: running
+topics: architecture, speed, compute-infra
+code: src/casmi/isoformer/train.py, src/casmi/isoformer/train_s3.py
+result: "10 CPU tests passed. Stage 2 and Stage 3 yield the ready batch before requesting the next host item. Paired throughput remains pending."
+---
+
+## 2026-11-25: trainer-prefetch-order (iso-kaggle)
+
+Both training loaders currently dequeue the following CPU batch before yielding the already copied one. The ordered DataLoader workers already prepare and pin inputs ahead. Use the transfer ordering of `casmi.batchring.BatchRing.uploads`: enqueue the copy when the caller next requests a batch, after it has enqueued the preceding update's work. Deliver it as soon as its copy dependency is installed. Retain device tensor lifetime tracking for all Stage 3 metadata, including nested library features. The tradeoff is less speculative VRAM and earlier delivery if the following CPU batch is slow, at the cost of losing H2D overlap if the preceding compute queue runs dry. Keep the existing shapes, seeds, sequence identity, model and optimizer steps.
+
+Use a mocked copy/compute stream fixture to check that neither training loader requests the next CPU item before yielding the current one, all three nested payload tensors are recorded, and order and exhaustion are exact. Exercise the fixed-fit checkpoint and Stage 2 resume fixtures. Forecast 5–15 wall s, 5–16 CPU-s, .5–.95 GiB RSS, zero VRAM and 0% GPU busy. Lower bounds are 4 CPU-s and .45 GiB for the import and fixture path. Use `cpujob` with two CPUs, 2.5 GiB and 40 s. Same-work GPU throughput and numeric confirmation require a paired profile before promoting the transfer policy.
+
+CPU 25612 passed all 10 cases in 7.08 wall s, 5.94 CPU-s and .52 GiB peak RSS with zero VRAM, GPU busy and MemoryHigh. Both trainers preserve stream order and retain every nested tensor until its consumer finishes.
+
+## 2026-11-25 · Paired training profile registration
+
+Compare the original uploader from frozen `790bda7e9d27` and this uploader in A/B/B/A order in one admitted lease after Stage 2 phase profile 25604. Each arm reinitializes the same donor-order fit and executes the same 12 updates. Compare all final parameters, optimizer state and EMA byte digests, and check initial score and batch-order receipts. Report both arm windows and co-tenancy. A/A establishes the solve's determinism on this setup. Lower bound is about 12 GPU-s and 50 CPU-s across 96 microbatches and four real pack initializations, with 2.5 GiB host and 7 GiB device working-set floors. Forecast 90–260 wall s, 110–420 CPU-s, 3.7–6.0 GiB host RSS, 8.5–12.5 GiB VRAM and 20–65% whole-lease busy. Use 7.5 GiB host, 12.75 GiB VRAM, four CPUs, 420 s and priority 2. [Registered driver](../../data/tmp/iso_kaggle_20261124/profile-trainer-prefetch.py)
+
+GPU 25614 uses snapshot `8bd75fee37c0` with `CUBLAS_WORKSPACE_CONFIG=:4096:8`. It requests no resources until 25604 succeeds.

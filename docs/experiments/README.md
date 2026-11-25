@@ -8,6 +8,7 @@ This index is generated from the headers by `python -m casmi.records index`; don
 
 | date | line | status | experiment | result | topics |
 |---|---|---|---|---|---|
+| 2026-11-25 | iso-kaggle | running | [2026-11-25: trainer-prefetch-order (iso-kaggle)](2026-11-25_iso-kaggle_trainer-prefetch-order.md) | "10 CPU tests passed. Stage 2 and Stage 3 yield the ready batch before requesting the next host item. Paired throughput remains pending." | architecture, speed, compute-infra |
 | 2026-11-25 | iso-kaggle | running | [2026-11-25: stage3-async-telemetry (iso-kaggle)](2026-11-25_iso-kaggle_stage3-async-telemetry.md) | "Stage 3 removes six scalar host reads per ordinary update. The fixed two-update checkpoint and rounded training telemetry match the fixture; six CPU tests passed. GPU throughput pending." | architecture, speed, compute-infra |
 | 2026-11-25 | iso-kaggle | running | [2026-11-25: stage2-phase-attribution (iso-kaggle)](2026-11-25_iso-kaggle_stage2-phase-attribution.md) | "Phase timers and ordered clean Stage 2 workload registered; 36 CPU tests passed. GPU 25604 awaits admission." | compute-infra, speed, architecture |
 | 2026-11-24 | spec2fp | completed | [2026-11-24: v2-shared-reader (spec2fp)](2026-11-24_spec2fp_v2-shared-reader.md) | Shared v2 stays experimental. H1 fusion +.0479 [.0091, .0903], standalone H1 .0194 and np500 .2141, np500 permutation rho .471 and association loss .0124. | inverse, architecture, training-recipe, shortcut-leakage, eval-protocol |

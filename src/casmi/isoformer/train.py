@@ -391,7 +391,7 @@ class UnitBatchDataset(Dataset):
 
 
 class _BatchPrefetcher:
-    """Overlaps pinned-host -> GPU async H2D transfers on a dedicated CUDA stream with the current step's compute."""
+    """Upload the next CPU-prefetched batch alongside the consumer's already-enqueued work."""
 
     def __init__(self, loader, device: torch.device):
         self.loader = loader
@@ -403,34 +403,24 @@ class _BatchPrefetcher:
         return int(b_id), buf.to(self.device, non_blocking=True), transfer_precomputed(pre, self.device)
 
     def __iter__(self):
-        it = iter(self.loader)
         if self.stream is None:
-            for item in it:
-                yield self._to_device(item)
+            yield from map(self._to_device, self.loader)
             return
-        try:
-            first = next(it)
-        except StopIteration:
-            return
-        with torch.cuda.stream(self.stream):
-            nxt = self._to_device(first)
-        def _record(item):
-            cs = torch.cuda.current_stream(self.device)
-            item[1].record_stream(cs)
-            for t in item[2]:
-                if isinstance(t, torch.Tensor):
-                    t.record_stream(cs)
-
-        for item in it:
-            torch.cuda.current_stream(self.device).wait_stream(self.stream)
-            cur = nxt
-            _record(cur)
+        for item in self.loader:
             with torch.cuda.stream(self.stream):
-                nxt = self._to_device(item)
-            yield cur
-        torch.cuda.current_stream(self.device).wait_stream(self.stream)
-        _record(nxt)
-        yield nxt
+                batch = self._to_device(item)
+            compute = torch.cuda.current_stream(self.device)
+            compute.wait_stream(self.stream)
+            _record_batch_stream(batch, compute)
+            yield batch
+
+
+def _record_batch_stream(item, stream: torch.cuda.Stream) -> None:
+    if isinstance(item, torch.Tensor):
+        item.record_stream(stream)
+    elif isinstance(item, tuple):
+        for value in item:
+            _record_batch_stream(value, stream)
 
 
 def _dev_buf_to_views(dev_buf: torch.Tensor, layout: dict) -> dict[str, torch.Tensor]:

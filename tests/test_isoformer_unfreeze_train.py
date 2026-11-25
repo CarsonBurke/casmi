@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import numpy as np
@@ -124,6 +125,44 @@ def test_peak_dropout_keeps_physical_batch_identity_after_resume(monkeypatch):
     assert before_buf == resumed_buf
     assert before_buf[0][0] == before_buf[1] == 0
     np.testing.assert_array_equal(before_peaks, resumed_peaks)
+
+
+@pytest.mark.parametrize("stage3", [False, True])
+def test_uploaded_training_batch_reaches_consumer_before_next_dequeue(monkeypatch, stage3):
+    from casmi.isoformer.train_s3 import _S3Prefetcher
+
+    actions = []
+    copy = object()
+    compute = SimpleNamespace(wait_stream=lambda stream: actions.append(("wait", stream)))
+
+    @contextmanager
+    def copy_stream(stream):
+        assert stream is copy
+        actions.append("copy")
+        yield
+
+    def collect():
+        for i in range(2):
+            actions.append(("dequeue", i))
+            yield batch
+
+    tensor = torch.tensor(2)
+    batch = (3, tensor, (tensor, None, 4), (None, (tensor,)))
+    monkeypatch.setattr(torch.cuda, "Stream", lambda **_: copy)
+    monkeypatch.setattr(torch.cuda, "stream", copy_stream)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda _: compute)
+    monkeypatch.setattr(torch.Tensor, "record_stream", lambda value, stream: actions.append(("record", stream)))
+    prefetcher = _S3Prefetcher if stage3 else train._BatchPrefetcher
+    loader = prefetcher(collect(), torch.device("cuda"))
+    monkeypatch.setattr(loader, "_to_device", lambda item: item)
+    batches = iter(loader)
+    expected = ["copy", ("wait", copy)] + [("record", compute)] * 3
+    assert next(batches) is batch
+    assert actions == [("dequeue", 0), *expected]
+    assert next(batches) is batch
+    with pytest.raises(StopIteration):
+        next(batches)
+    assert actions == [("dequeue", 0), *expected, ("dequeue", 1), *expected]
 
 
 def test_strict_backbone_must_match_separately_attested_bytes(tmp_path):
