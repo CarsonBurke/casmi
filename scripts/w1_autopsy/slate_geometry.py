@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from pathlib import Path
 
 from casmi import receipt, usage
@@ -34,12 +35,13 @@ def split(config: dict) -> tuple[dict, dict]:
     return subsets, groups
 
 
-def run(parent: Path, forward_fit: Path, out: Path) -> None:
+def run(parent: Path, forward_fit: Path, out: Path,
+        selectors: Callable[[dict], tuple[dict, dict]] = split) -> None:
     with usage.Scope() as scope:
         parent_doc = parent / "plan.json"
         seal = read_json(parent_doc)
         config, inputs = seal["config"], seal["inputs"]
-        subsets, logical = split(config)
+        subsets, logical = selectors(config)
         archive_keys = [f"{name}_archive_fit" for name in config["archived"]]
         fit_doc, control = _load_fit(forward_fit, receipt.file_digest(parent_doc), inputs["candidates"],
                                      [inputs[k] for k in archive_keys], "only-forward",
