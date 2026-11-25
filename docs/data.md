@@ -107,6 +107,8 @@ The Stage 3 training builder `scripts/iso_unified/lists_s3.py` binds metric keys
 
 `w1-packed/` (13 GiB) projects 351,632 frozen union nominations into a single counted store through `scripts/iso_unified/pack_w1.py`. It preserves original acquisition IDs, maps every candidate to its source packed drawing, and reuses byte-identical graph aliases and existing edge counts. It supplies whole-query shared Omni/IsoFormer serving and matched Stage 3 evaluation. [Projection](experiments/2026-11-24_iso-unified_w1-packed.md)
 
+`serve/` (1.4 MiB) contains the frozen NP500 K64 physical nominee keys, the 24,787 joint scores from `casmi.isoformer.serve`, and the fp16 profile receipts for the local serving qualification. [Serving record](experiments/2026-11-24_iso-unified_serve-shared.md)
+
 ## Guarded Spec2FP inputs
 
 `data/tmp/spec2fp_20261124/population/` (11 MiB) maps 1,626,517 eligible fit scans and 2,540 internal selection scans to the existing isotope-aware WPack2 128-peak acquisition and molecule rows. It stores only physical and archive ordinals, true retained-peak counts and sampling strata. `scripts/spec2fp/population.py` binds the simdata v2 fit and selection artifacts and verifies the analog-ctx exact-key, series and copy exclusions. [Population audit](experiments/2026-11-24_spec2fp_guarded-inputs.md)
