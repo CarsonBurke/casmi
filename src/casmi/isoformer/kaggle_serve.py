@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from contextlib import nullcontext
@@ -15,7 +16,7 @@ import torch
 
 from casmi.cuda_graph import use_expandable_segments
 from casmi.isoformer.checkpoints import checkpoint_digest
-from casmi.receipt import file_digest
+from casmi.receipt import file_digest, write
 from casmi.setrank_nomination import nominate
 
 KEYS = ("qid", "ik14")
@@ -88,6 +89,7 @@ def materialize_nominees(source: Path, output: Path, nominees: pl.DataFrame, wor
     old_rows, new_rows = np.unique(selected["row"].to_numpy(), return_inverse=True)
     if old_rows[0] < 0 or old_rows[-1] >= len(refs) or (refs[old_rows] < 0).any() or (refs[old_rows] >= len(mols)).any():
         raise ValueError("the retained pack has out-of-range graph rows")
+    cache_rows = refs[old_rows]
 
     count = json.loads((source / "count.json").read_text())
     adducts = tuple(count["basis"]["adducts"])
@@ -108,14 +110,21 @@ def materialize_nominees(source: Path, output: Path, nominees: pl.DataFrame, wor
         np.savez(output / "edges.npz", keys=local, edges=counted["edges"][pos], widest=counted["widest"],
                  hits=counted["hits"])
 
-    pack_store([(mols, int(i)) for i in refs[old_rows]], output / "packed", threads=compile_cache.pool_size(workers))
+    pack_store([(mols, int(i)) for i in cache_rows], output / "packed", threads=compile_cache.pool_size(workers))
     if generation_of(cache.root) != witness["generation"]:
         raise ValueError("the molecule cache changed generations during union packing")
+    packed_header = output / "packed/packed.json"
+    packed_meta = json.loads(packed_header.read_text())
+    origin = {"cache": witness["root"], "generation": witness["generation"], "layout": packed_meta}
+    identity = hashlib.sha256(json.dumps(origin, sort_keys=True).encode())
+    identity.update(cache_rows.astype("<i8", copy=False).tobytes())
+    row_id = identity.hexdigest()
+    write(packed_header, packed_meta | {"rows_id": row_id})
     selected.with_columns(row=pl.Series(new_rows)).write_parquet(output / "table.parquet")
     for name in ("queries.parquet", "raw_peaks.npy", "spectra"):
         (output / name).symlink_to((source / name).resolve(strict=True))
     provenance = {"source_build": file_digest(source / "build.json"), "nominees": selected.height,
-                  "records": len(old_rows), "instances": len(needed)}
+                  "records": len(old_rows), "instances": len(needed), "rows_id": row_id}
     (output / "build.json").write_text(json.dumps(provenance) + "\n")
     (output / "count.json").write_text(json.dumps({"widest": count["widest"], "instances": len(needed),
                                                     "basis": count_basis(output, adducts)}) + "\n")
