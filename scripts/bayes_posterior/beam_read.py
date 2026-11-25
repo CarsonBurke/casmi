@@ -11,7 +11,14 @@ import polars as pl
 from scipy.special import expit
 
 from casmi import receipt, usage
-from casmi.absent.posterior import absence_features, candidate_log_mass, fit_absence, fit_inverse_temperature
+from casmi.absent.posterior import (
+    absence_features,
+    candidate_log_mass,
+    fit_absence,
+    fit_inverse_temperature,
+    in_catalogue_gauge,
+)
+from casmi.metric import TIE_RTOL
 from scripts.iso_unified.evaluate import expected_rr, paired
 
 POLICIES = ("raw_mass", "affine_mass", "calibrated_mass", "calibrated_temperature", "protect_top1")
@@ -105,6 +112,16 @@ def _marginals(
     return absent, gen_hit, {"logits": logits, "hit": hit, "params": params, "metadata": metadata}, x
 
 
+def protect_leaders(catalogue: np.ndarray, generated: np.ndarray) -> np.ndarray:
+    leader = catalogue.max(axis=1, initial=-np.inf)
+    finite = np.isfinite(leader)
+    guard = np.full(len(leader), np.inf)
+    # Leave room below both the incumbent's full tie block and the metric tolerance.
+    guard[finite] = leader[finite] - 3. * TIE_RTOL * np.maximum(1., np.abs(leader[finite]))
+    gen_leader = generated.max(axis=1, initial=-np.inf)
+    return generated - np.maximum(gen_leader - guard, 0.)[:, None]
+
+
 def _mass_columns(queries: pl.DataFrame, db: PackedScores, gen: PackedScores, fit: dict) -> tuple[dict, dict]:
     strict = queries["guarded"].to_numpy()
     changed = queries["changed"].to_numpy()
@@ -116,7 +133,7 @@ def _mass_columns(queries: pl.DataFrame, db: PackedScores, gen: PackedScores, fi
     }
     for arm, model in extensions.items():
         use_temperature = arm in ("calibrated_temperature", "protect_top1")
-        db_values, gen_values = db.scores.copy(), np.full(gen.scores.shape, -np.inf)
+        gen_values = np.full(gen.scores.shape, -np.inf)
         for test, beta_db, beta_gen in fit["params"].values():
             use = test & changed
             if not use.any():
@@ -125,14 +142,14 @@ def _mass_columns(queries: pl.DataFrame, db: PackedScores, gen: PackedScores, fi
                 db.scores[use], gen.scores[use], logits[model][use], hit[use],
                 beta_db if use_temperature else 1., beta_gen if use_temperature else 1.,
             )
+            mapped_gen = in_catalogue_gauge(db.scores[use], dist_db, dist_gen,
+                                            beta_db if use_temperature else 1.)
             if arm == "protect_top1":
-                leader = dist_db.max(axis=1, initial=-np.inf)
-                guard = np.where(np.isfinite(leader), np.nextafter(leader, -np.inf), np.inf)
-                dist_gen = np.minimum(dist_gen, guard[:, None])
-            db_values[use], gen_values[use] = dist_db, dist_gen
+                mapped_gen = protect_leaders(db.scores[use], mapped_gen)
+            gen_values[use] = mapped_gen
         if np.isfinite(gen_values[~(strict & changed)]).any():
             raise ValueError("posterior scored a generated row outside the strict observed support")
-        db_arms[arm], gen_arms[arm] = db.unpack(db_values), gen.unpack(gen_values)
+        db_arms[arm], gen_arms[arm] = db.unpack(db.scores), gen.unpack(gen_values)
     return db_arms, gen_arms
 
 

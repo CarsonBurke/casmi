@@ -122,3 +122,21 @@ throwing away most native rescue rank. Both ranking thresholds miss.
 The wider request tape remains unopened for this policy.
 
 [Signed read](../../data/tmp/bayes_posterior_20261125/beam/read.json)
+
+### Top-one diagnostic correction
+
+The first diagnostic used one floating-point step to cap generated
+scores. That step is within the rank reader's tie tolerance, so the
+displayed top-one arm is a tie-aware cap and fails its intended strict
+leader invariant. Shift the entire generated group below the full
+incumbent leader tie block by more than the tolerance. This keeps
+generated order and gives the advertised protection. Replay it during
+the registered mixed-evidence read with the same inputs, positive-arm
+selection, and denominators. The native and other source-mass results
+are unaffected.
+
+The raw-gauge replay leaves all four unprotected policy ranks exactly
+equal on the 2,740 guarded queries. The corrected protection changes
+six query ranks. Its strict lift is +.003099 [+.001698,+.004749], and
+requested truth-present change is −.008383 [−.011238,−.005968].
+The promotion result is unchanged.

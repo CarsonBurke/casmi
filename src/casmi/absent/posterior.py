@@ -69,17 +69,20 @@ def fit_absence(x: np.ndarray, absent: np.ndarray, penalty: float = .01) -> Abse
     return AbsenceCalibration(mean, scale, result.x)
 
 
-def fit_inverse_temperature(scores: np.ndarray, truth: np.ndarray) -> float:
+def fit_inverse_temperature(scores: np.ndarray, truth: np.ndarray, weights: np.ndarray | None = None) -> float:
     """Fit one conditional ranking scale on lists containing a finite truth."""
     informative = (truth & np.isfinite(scores)).any(axis=1) & (np.isfinite(scores).sum(axis=1) > 1)
+    if weights is not None:
+        informative &= weights > 0.
     if not informative.any():
         return 1.
     scores, truth = scores[informative], truth[informative]
+    w = weights[informative] if weights is not None else None
 
     def loss(log_beta: float) -> float:
         logp = log_distribution(scores, np.exp(log_beta))
         truth_logp = logsumexp(np.where(truth, logp, -np.inf), axis=1)
-        return float(-truth_logp.mean() + .005 * log_beta**2)
+        return float(-np.average(truth_logp, weights=w) + .005 * log_beta**2)
 
     result = minimize_scalar(loss, bounds=(-4., 4.), method="bounded")
     if not result.success:
@@ -109,3 +112,59 @@ def candidate_log_mass(
         log_distribution(generated, beta_generated) + gen_mass[:, None],
         outside,
     )
+
+
+def fit_catalogue_prior(
+    spectral: np.ndarray,
+    truth: np.ndarray,
+    prior_features: np.ndarray,
+    weights: np.ndarray,
+    *,
+    budget: float = 1.,
+    ridge: float = .05,
+) -> np.ndarray:
+    """Fit monotone bounded log-prior weights by conditional list likelihood."""
+    included = (truth & np.isfinite(spectral)).any(axis=1) & (weights > 0)
+    if not included.any():
+        raise ValueError("catalogue prior needs eligible scoreable truths")
+    score, labels, x = spectral[included], truth[included], prior_features[included]
+    w = weights[included]
+    w = w / w.sum()
+    if not np.isfinite(x).all() or ((x < 0.) | (x > 1.)).any():
+        raise ValueError("catalogue prior features must be finite and in [0, 1]")
+
+    def loss(coefs: np.ndarray) -> tuple[float, np.ndarray]:
+        logp = log_distribution(score + x @ coefs)
+        target_logp = np.where(labels, logp, -np.inf)
+        nll = -logsumexp(target_logp, axis=1)
+        derivative = np.exp(logp) - np.exp(target_logp + nll[:, None])
+        grad = np.einsum("q,qc,qcf->f", w, derivative, x, optimize=True)
+        return float(w @ nll + .5 * ridge * (coefs @ coefs)), grad + ridge * coefs
+
+    size = x.shape[2]
+    result = minimize(
+        loss, np.zeros(size), jac=True, method="SLSQP", bounds=[(0., budget)] * size,
+        constraints=[{"type": "ineq", "fun": lambda x: budget - x.sum(), "jac": lambda x: -np.ones_like(x)}],
+        options={"ftol": 1e-9},
+    )
+    if not result.success:
+        raise ValueError(f"catalogue prior fit failed: {result.message}")
+    return result.x
+
+
+def in_catalogue_gauge(
+    raw_catalogue: np.ndarray,
+    catalogue_log_mass: np.ndarray,
+    generated_log_mass: np.ndarray,
+    beta_catalogue: float,
+) -> np.ndarray:
+    """Map generated scores into unchanged catalogue units for rank decisions."""
+    positive = np.isfinite(catalogue_log_mass).any(axis=1)
+    raw = np.where(np.isfinite(raw_catalogue), raw_catalogue, -np.inf)
+    original_top = raw.max(axis=1, initial=-np.inf)
+    posterior_top = catalogue_log_mass.max(axis=1, initial=-np.inf)
+    result = generated_log_mass.copy()
+    result[positive] = original_top[positive, None] + (
+        generated_log_mass[positive] - posterior_top[positive, None]
+    ) / beta_catalogue
+    return result

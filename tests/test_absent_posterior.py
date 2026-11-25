@@ -3,8 +3,17 @@ import polars as pl
 import pytest
 from scipy.special import logit
 
-from casmi.absent.posterior import absence_features, candidate_log_mass, fit_absence, fit_inverse_temperature
-from scripts.bayes_posterior.beam_read import pack_scores
+from casmi.absent.posterior import (
+    absence_features,
+    candidate_log_mass,
+    fit_absence,
+    fit_catalogue_prior,
+    fit_inverse_temperature,
+    in_catalogue_gauge,
+)
+from casmi.metric import TIE_RTOL, place
+from scripts.bayes_posterior.beam_read import pack_scores, protect_leaders
+from scripts.bayes_posterior.mixed_evidence import score_gaps
 
 
 def test_posterior_keeps_unissued_mass_and_independent_score_gauges():
@@ -47,3 +56,41 @@ def test_pack_preserves_missing_queries_and_exact_scatter():
     assert np.isneginf(packed.scores[1]).all()
     assert packed.unpack(packed.scores).tolist() == rows["score"].to_list()
     assert packed.unpack(packed.truth).tolist() == rows["is_true"].to_list()
+
+
+def test_bounded_prior_allocates_mass_to_predictive_metadata_only():
+    scores = np.zeros((4, 2))
+    truth = np.array([[True, False]] * 4)
+    features = np.array([[[1., 0.], [0., 1.]]] * 4)
+    weights = fit_catalogue_prior(scores, truth, features, np.ones(4), budget=.75)
+    assert weights == pytest.approx([.75, 0.], abs=1e-7)
+
+
+def test_incumbent_protection_beats_place_tolerance_for_full_tie_block():
+    db = np.array([[-100., -100. - 50. * TIE_RTOL], [-np.inf, -np.inf]])
+    gen = np.array([[-1.], [0.]])
+    guarded = protect_leaders(db, gen)
+    for leader in db[0]:
+        above, tied = place(guarded[0], np.array([leader]))
+        assert not (above | tied).any()
+    assert guarded[1, 0] == gen[1, 0]
+
+
+def test_mixed_score_gaps_keep_support_and_shared_gauge():
+    db = np.array([[4., 1., -np.inf]])
+    gen = np.array([[6., 4.]])
+    gap, mean_gap = score_gaps(db, gen)
+    assert gap == pytest.approx([2.])
+    assert mean_gap == pytest.approx([np.log((np.exp(6.) + np.exp(4.)) / (np.exp(4.) + np.exp(1.)))])
+    assert np.allclose(score_gaps(db + 6., gen + 6.), (gap, mean_gap))
+
+
+def test_posterior_maps_generated_scores_into_raw_catalogue_tie_gauge():
+    raw = np.array([[-100., -100.0002]])
+    gen = np.array([[2., 1.]])
+    beta = .5
+    db_mass, gen_mass, _ = candidate_log_mass(raw, gen, logit(np.array([.8])), np.array([.6]), beta)
+    mapped = in_catalogue_gauge(raw, db_mass, gen_mass, beta)
+    assert np.allclose(beta * (mapped - raw[:, :1]), gen_mass - db_mass[:, :1])
+    assert place(raw[0, :1], raw[0, 1:])[1].item()
+    assert not place(db_mass[0, :1], db_mass[0, 1:])[1].item()

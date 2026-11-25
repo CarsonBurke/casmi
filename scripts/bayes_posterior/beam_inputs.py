@@ -27,7 +27,7 @@ class BeamInputs:
     sources: dict[str, Path]
 
 
-def _guard(data: Path, queries: pl.DataFrame, backbone: Path) -> tuple[pl.DataFrame, dict[str, Path]]:
+def guard_w1(data: Path, queries: pl.DataFrame, backbone: Path) -> tuple[pl.DataFrame, dict[str, Path]]:
     audit = data / FIT_IMPACT
     proof = read_json(audit / "manifest.json")
     flags_path = require_digest(audit / "w1-query-flags.parquet", proof["outputs"]["w1-query-flags.parquet"])
@@ -96,9 +96,8 @@ def _absence(stage: Path, paths: dict[str, Path], bags: pl.DataFrame) -> pl.Data
 
 def load(data: Path) -> BeamInputs:
     """Open labels only after authenticating all actual live requests and scorer output."""
-    from scripts.editsearch.c3_w1_live_score import FORMAT, K, _control, _score_exact, open_live
-
     from scripts.editsearch.c3_w1_inject_score import admit
+    from scripts.editsearch.c3_w1_live_score import FORMAT, K, _control, _score_exact, open_live
 
     live = data / LIVE
     stage, scores = live / "score-stage", live / "score"
@@ -139,7 +138,7 @@ def load(data: Path) -> BeamInputs:
     changed_expected = bags.join(absence.filter("changed").select("qid"), on="qid", how="semi")
     if not changed_expected.select("bag_id", "spectra").sort("bag_id").equals(changed.sort("bag_id")):
         raise ValueError("live changed bags differ from the label-free request ledger")
-    guarded, guard_paths = _guard(data, metadata, paths["backbone"])
+    guarded, guard_paths = guard_w1(data, metadata, paths["backbone"])
     queries = (metadata.with_columns(q["in_470"]).join(absence.drop("new_count"), on="qid", validate="1:1")
                .join(guarded, on="qid", validate="1:1").sort("qid"))
 

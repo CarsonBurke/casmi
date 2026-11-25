@@ -3121,3 +3121,17 @@ key and RR-bound read. `score/` (2.5 MiB) seals the 345 fresh native score bags 
 `scripts/editsearch/c3_w1_live_score.py` builds and consumes those score plans.
 [Live CPU experiment](experiments/2026-11-25_c3-iterate_w1-live-beam.md) ·
 [W1 net-lift experiment](experiments/2026-11-25_c3-iterate_w1-live-score.md)
+
+## Separate Stage 3 posterior diagnostics
+
+`data/tmp/bayes_posterior_20261125/` keeps the signed CPU comparisons over
+frozen Stage 3 V2 score tapes (912 KiB). `beam/` holds the five-family-OOF
+source-mass rank read for the original 550 requests. `mixed/` and
+`mixed-raw-gauge/` retain the post-beam odds, inner price and raw catalogue
+gauge reread for the same 532 changed contexts. `prior/` and
+`prior-weighted/` hold the exact W1, H1 and NP500 standalone ranks and
+cross-panel transfer veto ledger. `wider/` verifies the exact-key
+support of the 1,100 archived requests, including the unscored extension.
+The matching readers are under `scripts/bayes_posterior/`. They reference
+existing score and structure archives without duplicating candidate tensors.
+[Posterior evaluation](experiments/2026-11-25_bayes-posterior_w1-mixed-evidence.md)
