@@ -47,3 +47,7 @@ CPU 25512 reproduced the incumbent plain CSV byte for byte from the archived wri
 ## 2026-11-25 · H1 passes with the larger allocator cap
 
 GPU 25472 matched all four score channels bit for bit and all physical ranks on 1,024 H1 rows, eight K128 queries with 5–19 scans. The shared call took 26.03 s and reserved 9.55 GiB in PyTorch, and the native read took 19.17 s and reserved 10.25 GiB. The 51.4 s attempt used 55.23 CPU-s, 2.77 GiB peak RSS (2.58 GiB anonymous), zero MemoryHigh and 10.97 GiB peak process VRAM. The wrapper attributed 31.9% GPU busy to this job; gpulog measured 35.9% over 50 sampled seconds. The three panels now cover 4,096 exact candidates in 32 queries on the 5090 dispatching the eager SM75 branch. A physical T4 throughput and memory check, writer scoring and draws, and the final serving checkpoint remain separate. [H1 receipt](../../data/tmp/iso_kaggle_20261124/first-clean-h1/parity.json)
+
+## 2026-11-25 · Mature checkpoint gate
+
+The model owner's final Stage 2 experiment 25618 tested the 10,355-update checkpoint independently. Its NP500 K64 permutation control scored .1564 against the registered .11 ceiling. Keep that artifact out of serving. The earlier audited 1,887-update shadow checkpoint and its numeric receipts retain their original scope. [Mature checkpoint audit](../../data/tmp/gemini_20261124/stage2_clean/ep3_k64_report.json)
