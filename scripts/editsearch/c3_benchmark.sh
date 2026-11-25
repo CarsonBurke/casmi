@@ -56,15 +56,18 @@ cpu() {
     scripts/host/cpujob --mem "$mem" --threads 4 --name "c3-search-$name" --time-limit "$limit" -- "$venv_python" "$@"
 }
 
-gpu() {
+gpu_submit() {
     local name=$1 limit=$2 mem=$3 vram=$4
     shift 4
-    local submission job
+    local submission
     submission=$("$venv_python" scripts/omni/snap_submit.py "$name" "$limit" --memory-max "$mem" --vram "$vram" \
-        --line c3-search --cpus 4 --priority 2 --env "CASMI_CACHE_ROOT=$CASMI_CACHE_ROOT" -- python "$@")
-    printf '%s\n' "$submission"
-    job=$(jq --raw-output '.job' <<< "$submission")
-    mlq follow "$job" --no-hooks --timeout 3h
+        --line c3-search --cpus 4 --priority 2 --env "CASMI_CACHE_ROOT=$CASMI_CACHE_ROOT" -- python "$@") || return
+    printf '%s\n' "$submission" >&2
+    jq --exit-status --raw-output '.job' <<< "$submission"
+}
+
+gpu_follow() {
+    mlq follow "$1" --no-hooks --timeout 3h
 }
 
 beam=scripts.editsearch.c3_beam
@@ -153,9 +156,10 @@ for part in round1 base round2 rewrite; do
         continue
     fi
     test -f "$output_root/${part}_packed/prepare.json"
-    gpu "${part}-inverse" 8m 5G 7.5 -m "$beam" inverse --inputs "$input_root" \
+    inverse_job=$(gpu_submit "${part}-inverse" 8m 5G 7.5 -m "$beam" inverse --inputs "$input_root" \
         --candidates "$output_root/$part.parquet" --prepared "$output_root/${part}_packed" \
-        --ckpt "$switch_weights" --out "$output_root/${part}_inv.parquet"
+        --ckpt "$switch_weights" --out "$output_root/${part}_inv.parquet")
+    gpu_follow "$inverse_job"
 done
 rounds=("$output_root"/{base,round1,round2}.parquet)
 inverse=("$output_root"/{base,round1,round2}_inv.parquet)
@@ -167,15 +171,18 @@ if [[ -f "$output_root/rewrite_inv.parquet" ]]; then
 fi
 cpu final-slate 10m 5G -m scripts.editsearch.c3_score prepare --inputs "$input_root" \
     --rounds "${rounds[@]}" --out "$output_root/final"
-gpu final-forward 20m 6G 18 -m scripts.editsearch.c3_score forward --inputs "$input_root" \
-    --prepared "$output_root/final" --ckpt "$forward_weights" --out "$output_root/forward.parquet"
-gpu final-writer 14m 5G 13 -m scripts.editsearch.c3_score writer --inputs "$input_root" \
-    --prepared "$output_root/final" --run "$writer_run" --out "$output_root/writer.parquet"
+forward_job=$(gpu_submit final-forward 20m 6G 18 -m scripts.editsearch.c3_score forward --inputs "$input_root" \
+    --prepared "$output_root/final" --ckpt "$forward_weights" --out "$output_root/forward.parquet")
+writer_job=$(gpu_submit final-writer 14m 5G 13 -m scripts.editsearch.c3_score writer --inputs "$input_root" \
+    --prepared "$output_root/final" --run "$writer_run" --out "$output_root/writer.parquet")
+omni_job=$(gpu_submit final-omni-np500 14m 6G 18 -m scripts.editsearch.c3_score omni --inputs "$input_root" \
+    --prepared "$output_root/final" --ckpt "$omni_weights" --out "$output_root/omni_np500.parquet")
+gpu_follow "$forward_job"
+gpu_follow "$writer_job"
 cpu final-metrics 100s 2G -m scripts.editsearch.c3_read --inputs "$input_root" \
     --edits "$output_root"/{round1,round2}.parquet --inverse "${inverse[@]}" "${rewrite_args[@]}" \
     --writer "$output_root/writer.parquet" --forward "$output_root/forward.parquet" --out "$output_root/read"
-gpu final-omni-np500 14m 6G 18 -m scripts.editsearch.c3_score omni --inputs "$input_root" \
-    --prepared "$output_root/final" --ckpt "$omni_weights" --out "$output_root/omni_np500.parquet"
+gpu_follow "$omni_job"
 cpu omni-metrics 100s 2G -m scripts.editsearch.c3_read --inputs "$input_root" \
     --edits "$output_root"/{round1,round2}.parquet --inverse "${inverse[@]}" "${rewrite_args[@]}" \
     --writer "$output_root/writer.parquet" --forward "$output_root/forward.parquet" \
