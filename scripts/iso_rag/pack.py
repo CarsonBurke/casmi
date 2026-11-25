@@ -147,7 +147,11 @@ def build_sidecar(
     scans = bags["spectra"].explode(empty_as_null=False).unique().sort()
     if scans.null_count() or bags["spectra"].list.eval(pl.element().is_duplicated()).list.any().any():
         raise ValueError("frozen bag scans must be unique and non-null within each bag")
-    _check_spectra(packed, query_store, scans.to_numpy())
+    if len(scans) and (scans[0] < 0 or scans[-1] >= len(query_store)):
+        raise ValueError("a frozen bag scan is outside the native query store")
+    bearing = pl.col("bag_id").is_in(candidates["bag_id"].unique().implode())
+    readable = bags.filter(bearing)["spectra"].explode(empty_as_null=False).unique().sort()
+    _check_spectra(packed, query_store, readable.to_numpy())
     B, C = bags.height, candidates.height
     donor_a = np.zeros((B, width, DONOR_FEATURES), np.float32)
     pair_a = np.zeros((C, width, PAIR_FEATURES), np.float32)
@@ -161,8 +165,10 @@ def build_sidecar(
         roster = tuple(refs.select("lib_row", "exact_eligible").iter_rows()) if refs is not None else ()
         if observed_rosters.setdefault(tuple(spectra), roster) != roster:
             raise ValueError("identical measured queries have different physical donor slots")
-    covered = donors["bag_id"].unique().implode()
-    fps = _fingerprints(candidates.filter(pl.col("bag_id").is_in(covered)), donors, workers) if donors.height else {}
+    usable_donors = donors.filter(bearing)
+    covered = usable_donors["bag_id"].unique().implode()
+    fps = (_fingerprints(candidates.filter(pl.col("bag_id").is_in(covered)), usable_donors, workers)
+           if usable_donors.height else {})
 
     @lru_cache(maxsize=1024)
     def donor_scan(row):
@@ -171,10 +177,14 @@ def build_sidecar(
         return name, ion, peak[:, 0], np.sqrt(peak[:, 1])
 
     for b, (bag, query_rows) in enumerate(bags.iter_rows()):
+        # Keep the bag in the signed denominator. The native geometry has
+        # no packed acquisitions to project when it has no nominated cells.
+        cand = candidate_groups.get((bag,))
+        if cand is None:
+            continue
         refs = donor_groups.get((bag,))
         ref_rows = refs.select("lib_row", "smiles", "formula", "key", "exact_eligible").rows() if refs is not None else ()
-        cand = candidate_groups.get((bag,))
-        if ref_rows and cand is not None:
+        if ref_rows:
             rows = cand["cell"].to_numpy()
             rc = len(ref_rows)
             fp_c = np.stack([fps[s] for s in cand["smiles"]])

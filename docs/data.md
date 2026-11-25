@@ -1435,6 +1435,32 @@ assembles the typed payloads consumed by IsoFormer Stage 3 `score-bags`.
 geometry for the W1 lane, used to allocate the streamed retrieval workload.
 [W1 window count](experiments/2026-11-24_iso-rag_production-inputs.md)
 
+`fit-input/` (6.3 MiB) contains 82,616 donor slots for the strict Stage 3
+slate, two contained-copy ledgers and the signed three-bag fit exclusion.
+`fit-sidecar/` (363 MiB) assembles peak and pair evidence on those 20,658
+native bag slots and 861,758 candidate rows. It binds the fit exclusion
+digest. Build with `scripts/iso_rag/stage_fit.py` and `scripts/iso_rag/pack.py`.
+Use the signed exclusion with both paired Stage 3 training commands.
+[Fit input and containment](experiments/2026-11-24_iso-rag_production-inputs.md) · [Fit sidecar](experiments/2026-11-24_iso-rag_native-sidecars.md)
+
+`fit-impact/` (60 KiB) holds the signed 2,750-query W1 denominator
+and the source-level and scored-acquisition quarantine flags. It
+also binds the corresponding fit and held copy witnesses and attestations
+that all 39 witnessed reserve scans are outside both issued roles.
+`scripts/iso_rag/fit_impact.py` builds it for exposure-qualified Stage 3
+reporting and any backbone refit that reuses these outer panels.
+[Inherited exposure flags](experiments/2026-11-24_iso-rag_production-inputs.md#signed-inherited-exposure-flags)
+
+`eval-w1-input/` (12 MiB) holds the signed 2,750-bag union-128
+input with 351,632 candidates, 10,917 guarded donor slots and
+1,963 raw and carrier-aware copy witnesses. Its matching
+`eval-w1-sidecar/` (117 MiB) supplies 215,948 aligned native peak
+positions. One bag has no nominees and stays in the denominator.
+Build with `scripts/iso_rag/stage_eval.py` and `scripts/iso_rag/pack.py`.
+The native Stage 3 score path consumes the sidecar and the signed
+input's native read table.
+[W1 input](experiments/2026-11-24_iso-rag_production-inputs.md) · [W1 sidecar](experiments/2026-11-24_iso-rag_native-sidecars.md#w1-sidecar-and-output-verification)
+
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
 
 - `store/k128/` (1.7 GB; `python -m casmi.libmatch.store`, `file_arrays` keyed on the library store's `mz.npy`):

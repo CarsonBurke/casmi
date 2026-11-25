@@ -105,6 +105,28 @@ def test_empty_reference_slate_and_invalid_donor_binding(slate):
         build_sidecar(different_slots, candidates, drawings, donors, refs, packed, query, library)
 
 
+def test_candidate_empty_bag_keeps_denominator_without_requiring_packed_spectra(slate):
+    bags, candidates, drawings, donors, refs, _, _, library = slate
+    query = _Spectra([([50, 63, 90, 199], 200), ([80, 120], 200), ([64, 85, 120, 143], 200)], [9, 3, 16])
+    packed = PackedSpectra.build(query, ids=np.array([0, 1]))
+    baseline = build_sidecar(bags, candidates, drawings, donors, refs, packed, query, library)
+    added = pl.DataFrame({"bag_id": [17], "spectra": [[2]], "truth_formula": ["ignore"]}, schema=bags.schema)
+    full = pl.concat([bags, added])
+    extra_donor = donors.filter(bag_id=4).with_columns(bag_id=pl.lit(17, dtype=donors.schema["bag_id"]))
+    donors = pl.concat([donors, extra_donor])
+    result = build_sidecar(full, candidates, drawings, donors, refs, packed, query, library)
+    assert result.bag_ids.tolist() == [4, 7, 8, 17]
+    np.testing.assert_array_equal(result.donor[:-1], baseline.donor)
+    assert not result.donor[-1].any()
+    for field in ("candidate_keys", "scan_keys", "scan_sizes", "peak_keys", "peak", "peak_valid", "direct",
+                  "pair", "same_key"):
+        np.testing.assert_array_equal(getattr(result, field), getattr(baseline, field))
+
+    added_candidate = candidates.filter(bag_id=4).with_columns(bag_id=pl.lit(17, dtype=candidates.schema["bag_id"]))
+    with pytest.raises(ValueError, match="a spectrum PackedSpectra did not keep"):
+        build_sidecar(full, pl.concat([candidates, added_candidate]), drawings, donors, refs, packed, query, library)
+
+
 def _persist_spectrum_store(store, path):
     path.mkdir()
     mz = np.concatenate(store._peak_rows)
