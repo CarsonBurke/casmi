@@ -270,3 +270,11 @@ CE was .55689 and top-1 .84387 over 807 bags. It used 717.4 lease-s and 1,230.7 
 4.13 GiB anon and 4.37 GiB device. Per-job SM telemetry reported 37.7% average across
 720 sampled seconds with co-tenants. This is a shared-lease measure. A standalone
 utilization qualification is still open. Job 25435 started on the same snapshot.
+
+Before opening the NP500 rank read, specify two diagnostic contributions from the same
+published tensors. Compare expected-tie MRR@25 for weighted kinetic likelihood and axial
+residual individually on the right-acquisition roster, including both registered slices.
+The channel read separates where rank changes appear. It cannot identify the causal effect
+of either component independently because they train jointly. It needs no additional
+scoring passes. Score intervals use the paired family-cluster bootstrap when a panel has a
+signed family column and paired query resampling otherwise.

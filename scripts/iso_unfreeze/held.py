@@ -515,9 +515,10 @@ def _score_rows(path: Path, part: Path, name: str, prepared: Path, mode: str, sc
                 "count": part / "count.json", "scores": path}
     for role, file in expected.items():
         _signed(file, result["inputs"][role])
-    scores = (pl.read_parquet(path, columns=[*ID, "score", "r_iso", "scored_by_iso"])
+    scores = (pl.read_parquet(path, columns=[*ID, "score", "r_iso", "ll_weighted", "scored_by_iso"])
               .select(*ID, pl.when("scored_by_iso").then("score").alias(score_col),
-                      pl.when("scored_by_iso").then("r_iso").alias(f"{score_col}_r_iso")))
+                      pl.when("scored_by_iso").then("r_iso").alias(f"{score_col}_r_iso"),
+                      pl.when("scored_by_iso").then("ll_weighted").alias(f"{score_col}_ll_weighted")))
     return scores, result
 
 
@@ -565,7 +566,7 @@ def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
     queries = _signed(prepared / "queries.parquet", config["queries"])
     q = pl.read_parquet(queries)
     store = IsomerStore.open(Path(config["data"]) / "e2s/isomers", unmasked=True) if panel == "clean_z" else None
-    sources, seen, per_part, names = [], None, {}, {}
+    sources, seen, per_part, names, channels = [], None, {}, {}, {}
     with usage.Scope() as scope:
         for name in config["parts"]:
             part = prepared / name
@@ -591,6 +592,10 @@ def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
                 per_part[name] = query_rr(panel_q, rows, ARMS)
             if panel == "np500":
                 names[name] = rows.select(*ID, "mkey", *(f"{a}_r_iso" for a in ARMS), *ARMS)
+                if name == "right":
+                    for channel in ("ll_weighted", "r_iso"):
+                        columns = tuple(f"{arm}_{channel}" for arm in ARMS)
+                        channels[channel] = query_rr(q, rows, columns)
         h1_full = None
         if panel == "h1":
             issued = pl.concat(per_part.values(), how="diagonal_relaxed")
@@ -626,13 +631,18 @@ def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
             permutation = {"groups": summaries(per_part["perm"], groups, ARMS, (("unfrozen", "frozen"),)),
                            "rho_r_iso": {a: spearman(p, (f"{a}_r_iso", f"{a}_r_iso_perm")) for a in ARMS},
                            "rho_score": {a: spearman(p, (a, f"{a}_perm")) for a in ARMS}}
+        channel_ranks = {}
+        for channel, rows in channels.items():
+            columns = tuple(f"{arm}_{channel}" for arm in ARMS)
+            channel_ranks[channel] = summaries(rows, groups, columns, ((columns[1], columns[0]),))
         out.parent.mkdir(parents=True, exist_ok=True)
         per.write_parquet(out.with_suffix(".parquet"))
         r = receipt.receipt({"prepared": bound, "scores": sources, "per_query": out.with_suffix(".parquet")},
                             {"panel": panel, "truth_inserted_conditional": config["truth_inserted_conditional"],
                              "nomination": {name: {k: v for k, v in part.items() if k != "files"}
                                             for name, part in config["parts"].items()},
-                             "metrics": primary, "permutation": permutation, "usage": scope.report()})
+                             "metrics": primary, "permutation": permutation, "channel_ranks": channel_ranks,
+                             "usage": scope.report()})
         receipt.write(out, r)
 
 
