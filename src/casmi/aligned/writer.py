@@ -451,6 +451,8 @@ class Writer(nn.Module):
             if c_present is not None:
                 pa = pa * c_present[:, None, :, None].to(pa.dtype)
             pa_out = self.peak_analog_out(pa.sum(dim=2)).to(x.dtype)
+            if c_present is not None:
+                pa_out = pa_out * c_present.any(dim=1)[:, None, None].to(x.dtype)
             if c_idx is not None:
                 pa_out = pa_out * peak[c_idx][..., None].to(x.dtype)
                 x = x.index_add(0, c_idx.long(), pa_out)

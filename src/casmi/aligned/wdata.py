@@ -1124,7 +1124,7 @@ class Batches(torch.utils.data.IterableDataset):
             ctx_rng = rng["ctx"]
             an = self.analog
             la = v["c_tok"].shape[2]
-            q_act = bucket.queries // 2 if bucket.synth > 0 else bucket.queries
+            q_act = bucket.queries // 2
             self._prefetch.prefetch_train_nb(self.mols[js[:q_act]])
             q_an_plan: list[tuple[int, float, np.ndarray, np.ndarray]] = []
             for i in range(q_act):
