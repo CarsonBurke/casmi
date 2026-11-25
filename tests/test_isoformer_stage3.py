@@ -3,6 +3,7 @@ import polars as pl
 import pytest
 import torch
 
+from casmi.isoformer import stage3_data
 from casmi.isoformer.loss import isoformer_loss
 from casmi.isoformer.stage3 import _inner_split, _present_lists, _signed_units, _structures
 from casmi.omni import data as odata
@@ -53,6 +54,23 @@ def test_stage3_rejects_a_truth_alias_marked_negative():
                                   .then(pl.lit("D" * 14)).otherwise(pl.col("key")).alias("key"))
     with pytest.raises(ValueError, match="truth-presence"):
         _present_lists(bags, corrupted)
+
+
+def test_native_stage3_packing_is_stable_when_inputs_arrive_in_different_orders(monkeypatch):
+    bags, rows, _ = _roster()
+    rows = rows.with_columns(formula=pl.when(pl.col("row") == 3).then(pl.lit("C3H8O")).otherwise(pl.lit("C2H6O")))
+
+    def pack(rs, *_args, **_kwargs):
+        rs.ends = np.arange(1, len(rs) + 1, dtype=np.int64)
+        return (), np.zeros(len(rs.ends), dtype=np.int64)
+
+    monkeypatch.setattr(stage3_data, "_pack_read_batches", pack)
+    a = stage3_data.build_stage3_pack("test", bags, rows, None, None, None, seed=11)
+    b = stage3_data.build_stage3_pack("test", bags.reverse(), rows.reverse(), None, None, None, seed=11)
+    for field in ("query_to_bag", "cell_fid", "cell_is_true", "bucket"):
+        np.testing.assert_array_equal(getattr(a, field), getattr(b, field))
+    for field in ("i_mol", "i_spec", "i_cell", "ends"):
+        np.testing.assert_array_equal(getattr(a.rs, field), getattr(b.rs, field))
 
 
 def test_singleton_loss_propagates_to_both_heads_and_ignores_padding():

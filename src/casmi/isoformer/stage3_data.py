@@ -117,10 +117,8 @@ def build_stage3_pack(
     b_live = bags_df.filter(pl.col("spectra").list.len() > 0)
     l_live = lists_df.join(b_live.select("bag_id", "bag_has_truth"), on="bag_id", how="inner")
     # Cap width to `cands` cleanly (keep truth + lowest-rank rivals if any bag ever exceeds `cands`)
-    if "rank" in l_live.columns:
-        l_live = l_live.sort(["bag_id", "is_true", "rank"], descending=[False, True, False])
-    else:
-        l_live = l_live.sort(["bag_id", "is_true"], descending=[False, True])
+    ties = [name for name in ("rank", "row", "ik14", "key") if name in l_live]
+    l_live = l_live.sort(["bag_id", "is_true", *ties], descending=[False, True, *([False] * len(ties))])
     l_live = l_live.with_columns(pl.cum_count("row").over("bag_id").alias("_pos")).filter(pl.col("_pos") <= cands).drop("_pos")
 
     # Compact bag_id ordering (sorted by scan count + width for tight bucket packing, or shuffled within buckets later)
@@ -128,25 +126,26 @@ def build_stage3_pack(
         l_live.group_by("bag_id")
         .agg(pl.len().alias("_nc"), pl.col("bag_has_truth").first().alias("_ht"))
         .join(b_live.select("bag_id", pl.col("spectra").list.len().alias("_ns")), on="bag_id", how="inner")
+        .sort("bag_id")
     )
     rng = np.random.default_rng(seed)
     b_stats = b_stats.with_columns(pl.Series("_rnd", rng.random(b_stats.height))).sort(["_ns", "_nc", "_rnd"]).with_row_index("q_compact")
 
     l_live = (
-        l_live.join(b_stats.select("bag_id", "q_compact"), on="bag_id", how="inner")
+        l_live.join(b_stats.select("bag_id", "q_compact"), on="bag_id", how="inner", maintain_order="left")
         .with_columns(pl.Series("_crnd", rng.random(l_live.height)))
         .sort(["q_compact", "bag_id", "_crnd"])
         .drop("_crnd")
         .with_row_index("sel_cell")
     )
     if "formula" in l_live.columns:
-        f_vocab = l_live.select("formula").unique().with_row_index("_fid")
+        f_vocab = l_live.select("formula").unique(maintain_order=True).with_row_index("_fid")
         l_live = l_live.join(f_vocab, on="formula", how="left", maintain_order="left")
     else:
         l_live = l_live.with_columns(pl.lit(-1, dtype=pl.Int64).alias("_fid"))
 
     terms = l_live.select("sel_cell", "q_compact", "row", "bag_id").join(
-        b_live.select("bag_id", "spectra"), on="bag_id", how="inner"
+        b_live.select("bag_id", "spectra"), on="bag_id", how="inner", maintain_order="left"
     ).explode("spectra", empty_as_null=False)
     cells = odata.QueryCells.of_terms(
         terms["sel_cell"].to_numpy(), terms["q_compact"].to_numpy(), terms["row"].to_numpy(), terms["spectra"].to_numpy()
