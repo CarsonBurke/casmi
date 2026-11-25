@@ -90,6 +90,20 @@ def test_live_library_rejects_different_drawing_at_same_graph_row(inputs):
     assert not inputs["output"].exists()
 
 
+def test_live_library_wide_packs_measured_tail_and_omits_unsupported_donors(inputs):
+    with pytest.raises(ValueError, match="tail slots cannot authorize exact-key"):
+        pack_live_library(**inputs, donor_width=16, peak_width=1)
+    inputs["donors"] = inputs["donors"].with_columns(rank=1 - pl.col("rank"))
+    product = pack_live_library(**inputs, donor_width=16, peak_width=1)
+    table = inputs["table"]
+    sidecar = LibrarySidecar.open(product["library_sidecar"], product["library_inputs"],
+                                  table / "spectra", table / "packed")
+    assert sidecar.donor.shape[:2] == (2, 16)
+    assert sidecar.peak.shape[1] == 1 and sidecar.same_key[1, 0]
+    assert sidecar.donor_present[:, :2].tolist() == [[True, True], [False, False]]
+    assert not sidecar.donor_present[:, 2:].any()
+
+
 def test_live_library_rejects_altered_acquisition_peaks(inputs):
     table = inputs["table"]
     path = table / "spectra/mz.npy"

@@ -815,7 +815,8 @@ def score_bags(
             sidecar_path = library_map.get(src) or library_map.get("default")
             if sidecar_path is None:
                 raise ValueError(f"no library sidecar provided for source {src!r}")
-            sidecar = LibrarySidecar.open(sidecar_path, bags_dir, tdir / "spectra", tdir / "packed")
+            sidecar = LibrarySidecar.open(sidecar_path, bags_dir, tdir / "spectra", tdir / "packed",
+                                          donor_readout=mcfg.library_donor_readout)
             read_bindings[f"{src}/library"] = sidecar_path / "manifest.json"
         ep = tdir / "edges.npz"
         if bag_lane is not None:

@@ -88,7 +88,9 @@ def _pack_input(spec_path: Path, out: Path, fingerprint, open_store, workers: in
         raise ValueError("signed graph descriptor requires a nonempty rows_id")
     raw = [open_store(dirs[role].resolve(), tuple(bound[dirs[role] / name] for name in STORE_FILES))
            for role in ("query_store", "reference_store")]
-    sidecar = build_sidecar(*tables, PackedSpectra.load(dirs["packed"]), *raw, workers=workers)
+    sidecar = build_sidecar(*tables, PackedSpectra.load(dirs["packed"]), *raw,
+                            width=spec.get("donor_width", MAX_DONORS),
+                            peak_width=spec.get("peak_width"), workers=workers)
     require_current()
     write_sidecar(out, sidecar, inputs)
     return {"bags": len(sidecar.bag_ids), "candidates": len(sidecar.candidate_keys),

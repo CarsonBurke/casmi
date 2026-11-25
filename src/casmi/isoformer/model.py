@@ -1569,8 +1569,11 @@ class IsoFormer(nn.Module):
     ) -> IsoFormerOut:
         B_q, K, P = bag.inst_peak.shape
         dev = bag.mz.device
-        if library_features is not None and self.library is None:
-            raise ValueError("library evidence requires a library-enabled IsoFormer")
+        if library_features is not None:
+            if self.library is None:
+                raise ValueError("library evidence requires a library-enabled IsoFormer")
+            if self.library_donor is None and library_features.donor.shape[1] != library_features.peak.shape[2]:
+                raise ValueError("wide library evidence requires a model with library_donor_readout")
 
         # Bit-exact active-query compaction: skip dead padding queries (`~u.member`) through Q_bag, Stream A/B,
         # Axial stack and Readout (~1.5x faster and ~1.5x lower VRAM with zero approximation!).

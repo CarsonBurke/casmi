@@ -156,12 +156,15 @@ def run(pack: Path, proposals: Path, output: Path, release: Path, workers: int, 
         raise ValueError("the IsoFormer release needs the pinned shared FP16 format")
     use_library = bool(iso.get("requires_library"))
     if use_library:
-        from casmi.isoformer.library_live import LIVE_LIBRARY_FORMAT
+        from casmi.isoformer.library_live import LIVE_LIBRARY_FORMAT, live_donor_width
 
+        donor_width = live_donor_width(iso)
         if iso.get("live_library") != LIVE_LIBRARY_FORMAT or None in (
                 query_store, reference_root, hybrid_hits, hybrid_queries, hybrid_manifest):
             raise ValueError("library-enabled IsoFormer requires signed live evidence and physical reference inputs")
-    elif any(path is not None for path in (query_store, reference_root, hybrid_hits, hybrid_queries, hybrid_manifest, counted_query_store)):
+    elif ("live_donor_width" in iso or
+          any(path is not None for path in (query_store, reference_root, hybrid_hits, hybrid_queries,
+                                           hybrid_manifest, counted_query_store))):
         raise ValueError("live reference inputs require a library-enabled release")
     checkpoint = release / iso["checkpoint"]
     backbone = release / iso.get("backbone", metadata["ckpt"])
@@ -191,7 +194,7 @@ def run(pack: Path, proposals: Path, output: Path, release: Path, workers: int, 
                 options, live_report = build_live_library(
                     table, nominees, proposals_table, query_store, reference_root, hybrid_hits, hybrid_queries,
                     Path(library) / "evidence", workers, hybrid_manifest=hybrid_manifest,
-                    counted_query_path=counted_query_store,
+                    counted_query_path=counted_query_store, donor_width=donor_width,
                 )
             configure_fp16()
             report = score_packed(checkpoint, table, output, slate=nominees, backbone=backbone,

@@ -9,7 +9,29 @@ import polars as pl
 
 from casmi.analogs import K_SPECTRA, AnalogIndex, search_analogs
 from casmi.chem import parse_adduct
+from casmi.isoformer.library_pack import MAX_DONOR_WIDTH, MAX_DONORS
 from casmi.spectra import LIB_ALIASES, SpectrumStore
+
+
+def donor_width_fields(width: int) -> dict[str, int]:
+    if type(width) is not int or not MAX_DONORS <= width <= MAX_DONOR_WIDTH:
+        raise ValueError(f"donor width must be an integer in [{MAX_DONORS}, {MAX_DONOR_WIDTH}]")
+    return {"donor_width": width, "peak_width": MAX_DONORS} if width > MAX_DONORS else {}
+
+
+def extend_donors(prefix: pl.DataFrame, tail: pl.DataFrame, width: int, *, group: str, key: str) -> pl.DataFrame:
+    """Append guarded, ordered analogs without displacing a peak slot or filling a legacy padding slot."""
+    if not donor_width_fields(width):
+        return prefix
+    full = prefix.group_by(group).len().filter(pl.col("len") == MAX_DONORS).select(group)
+    suffix = (tail.join(full, on=group, how="semi", maintain_order="left")
+              .join(prefix.select(group, key), on=(group, key), how="anti", maintain_order="left")
+              .unique([group, key], keep="first", maintain_order=True)
+              .group_by(group, maintain_order=True).head(width - MAX_DONORS)
+              .with_columns(rank=(pl.col(key).cum_count().over(group) + MAX_DONORS - 1).cast(prefix.schema["rank"]),
+                            exact_eligible=pl.lit(False))
+              .select(prefix.columns).cast(prefix.schema))
+    return pl.concat([prefix, suffix]).sort(group, "rank")
 
 
 def _physical(rows, size: int, name: str) -> np.ndarray:
@@ -93,6 +115,7 @@ def retrieve_donors(
     workers: int = 1,
     precursor_da: float = .02,
     cross_adduct: bool = False,
+    prefix_depth: int | None = None,
 ) -> pl.DataFrame:
     """Measured retrieval over signed sources, with no candidate or truth inputs.
 
@@ -105,7 +128,9 @@ def retrieve_donors(
     the same polarity. Ties use
     physical rows and candidates never influence rank, deduplication, or
     membership. The paired present/absent bags of one acquisition share all
-    the same slots even if their supplied veto lists are different.
+    the same slots even if their supplied veto lists are different. A
+    single-pivot builder can retain membership in its original shortlist at
+    `prefix_depth` when retrieving deeper in the same Flash search.
     """
     if not 1 <= width <= search_depth <= K_SPECTRA:
         raise ValueError(f"require 1 <= width <= search_depth <= {K_SPECTRA}")
@@ -124,6 +149,9 @@ def retrieve_donors(
 
     queries, members = _group_bags(bags, copy_exclusions, len(query_store), size, same_store)
     queries = queries.filter(pl.col("spectra").list.len() > 0)
+    if prefix_depth is not None and (not 1 <= prefix_depth <= search_depth
+                                     or (queries["spectra"].list.len() != 1).any()):
+        raise ValueError("a nested Flash prefix requires one pivot per query and a valid search depth")
     if queries.height and allowed.any():
         hits = search_analogs(queries, query_store, index, workers=workers, k_analogs=search_depth,
                               rows=True, query_rows=True, exclude_index_rows=np.flatnonzero(~allowed))
@@ -146,8 +174,12 @@ def retrieve_donors(
     if not hits.select(((pl.col("key").str.len_bytes() == 14) &
                         (pl.col("formula").str.len_bytes() > 0)).fill_null(False).all()).item():
         raise ValueError("retrieved library owner has no corrected metric key or formula")
-    unique = (hits.sort("qid", "sim", "lib_row", "query_row", descending=[False, True, False, False])
-              .unique(["qid", "key"], keep="first", maintain_order=True)
+    ordered = hits.sort("qid", "sim", "lib_row", "query_row", descending=[False, True, False, False])
+    if prefix_depth is not None:
+        # Published Flash rows are ascending in physical order within each
+        # polarity. At one pivot the narrower search differs only by truncation.
+        ordered = ordered.with_columns(in_prefix=pl.col("lib_row").cum_count().over("qid") <= prefix_depth)
+    unique = (ordered.unique(["qid", "key"], keep="first", maintain_order=True)
               .group_by("qid", maintain_order=True).head(width)
               .with_columns(rank=pl.col("lib_row").cum_count().over("qid") - 1))
     ranked = unique.with_columns(
@@ -155,5 +187,6 @@ def retrieve_donors(
                                                   cross_adduct)),
     )
     return (members.join(ranked, on="qid", how="inner", validate="m:m")
-            .select("bag_id", "lib_row", "key", "formula", "rank", "exact_eligible", "query_row", "sim")
+            .select("bag_id", "lib_row", "key", "formula", "rank", "exact_eligible", "query_row", "sim",
+                    *(["in_prefix"] if prefix_depth is not None else []))
             .sort("bag_id", "rank"))

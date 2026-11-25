@@ -67,6 +67,44 @@ def test_paired_present_and_absent_use_same_blind_donors_and_union_copy_veto(nat
     assert 8 not in out["bag_id"]
 
 
+def test_widening_recovers_the_legacy_single_pivot_cutoff_before_key_dedup(native, monkeypatch):
+    bags, copies, query, lib, index, structures = native
+    bags = bags.filter(pl.col("bag_id") == 3).with_columns(spectra=pl.lit([0], dtype=pl.List(pl.Int64)))
+    copies = copies.filter(pl.col("bag_id") == 3)
+    allowed = [0, 2, 3, 4, 5, 7]
+
+    def synthetic_search(*_args, k_analogs, **_kwargs):
+        by_flash_order = [(2, .9), (0, .8), (3, .8), (4, .8), (5, .7), (7, .6)]
+        selected = by_flash_order[:k_analogs]
+        return pl.DataFrame([(0, lib.mol_id[row], sim, row, 0) for row, sim in reversed(selected)],
+                            schema=["qid", "mol_id", "sim", "lib_row", "query_row"], orient="row")
+
+    monkeypatch.setattr(retrieve, "search_analogs", synthetic_search)
+    args = bags, copies, query, lib, index, structures
+    narrow = retrieve.retrieve_donors(*args, allowed_rows=allowed, exact_rows=allowed, width=3, search_depth=3)
+    broad = retrieve.retrieve_donors(*args, allowed_rows=allowed, exact_rows=allowed, width=6, search_depth=6,
+                                     prefix_depth=3)
+    assert broad["lib_row"].to_list() == [2, 0, 4, 5, 7]
+    assert broad.filter("in_prefix").drop("in_prefix").equals(narrow)
+    with pytest.raises(ValueError, match="one pivot"):
+        retrieve.retrieve_donors(*native, allowed_rows=allowed, exact_rows=allowed, prefix_depth=3)
+
+
+def test_donor_width_retains_peak_slots_and_appends_only_distinct_analog_keys():
+    prefix = pl.DataFrame({"qid": [1, 1, 1, 1, 2], "key": list("ABCDJ"), "lib_row": [10, 11, 12, 13, 20],
+                           "rank": [0, 1, 2, 3, 0], "exact_eligible": [True, False, True, False, True]})
+    tail = pl.DataFrame({"qid": [1, 1, 1, 1, 2], "key": list("CEEFK"), "lib_row": [60, 61, 62, 63, 70],
+                         "exact_eligible": [True] * 5})
+    assert retrieve.donor_width_fields(4) == {}
+    assert retrieve.donor_width_fields(25) == {"donor_width": 25, "peak_width": 4}
+    assert retrieve.extend_donors(prefix, tail, 4, group="qid", key="key").equals(prefix)
+    with pytest.raises(ValueError, match="donor width"):
+        retrieve.donor_width_fields(26)
+    got = retrieve.extend_donors(prefix, tail, 16, group="qid", key="key")
+    assert got.filter(pl.col("rank") < 4).equals(prefix)
+    assert got.filter(pl.col("rank") >= 4).rows() == [(1, "E", 61, 4, False), (1, "F", 63, 5, False)]
+
+
 @pytest.mark.parametrize("ref_row,error", [(1, "excluded or unbound"), (5, "unauthorized row")])
 def test_retrieval_refuses_prohibited_physical_hits(native, monkeypatch, ref_row, error):
     def illegal_search(*_args, **_settings):
