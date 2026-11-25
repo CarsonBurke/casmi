@@ -19,6 +19,7 @@ computes its fragments when read.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -46,7 +47,9 @@ def pieces(nbytes: np.ndarray, piece: int = PIECE_BYTES) -> list[tuple[int, int]
 
 
 def csr_window(columns: dict[str, tuple[np.ndarray, np.ndarray]], rows: np.ndarray, *, threads: int = THREADS,
-               piece: int = PIECE_BYTES) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+               piece: int = PIECE_BYTES,
+               allocate: Callable[[str, tuple[int, ...], np.dtype], np.ndarray] | None = None,
+               ) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
     """`rows`' records of `columns` (name: (entries, row offsets); entries memory-mapped or not; names may share one
     offsets array) as ({name: entries, contiguous in `rows`' order}, {name: offsets from 0}).
 
@@ -56,7 +59,8 @@ def csr_window(columns: dict[str, tuple[np.ndarray, np.ndarray]], rows: np.ndarr
     for each piece's pages `threads` pieces before its copy, so `threads` pieces of reads are in flight. Each map is
     advised random first (`random_access`): the spans asked for are the reads, and a fault's own read-ahead around
     them reads extents no row needs (np500's call 0, cold: 84 s without the advice, 18 s with it; a thread of its own
-    asking 8 pieces ahead won nothing measurable, cpujobs 24093, 24118, 24122)."""
+    asking 8 pieces ahead won nothing measurable, cpujobs 24093, 24118, 24122). `allocate` can supply a
+    contiguous destination per column, e.g. an on-disk array for a separate read lease."""
     rows = np.asarray(rows, np.int64)
     if len(rows) and (rows.min() < 0 or any(rows.max() >= len(off) - 1 for _, off in columns.values())):
         raise IndexError("a window's rows are beyond its columns' offsets")
@@ -65,7 +69,8 @@ def csr_window(columns: dict[str, tuple[np.ndarray, np.ndarray]], rows: np.ndarr
     for name, (x, off) in columns.items():
         n = np.asarray(off[rows + 1] - off[rows], np.int64)
         offs[name] = np.r_[0, np.cumsum(n)].astype(np.int64)
-        out[name] = np.empty((int(offs[name][-1]), *x.shape[1:]), x.dtype)
+        shape = (int(offs[name][-1]), *x.shape[1:])
+        out[name] = np.empty(shape, x.dtype) if allocate is None else allocate(name, shape, x.dtype)
         width[name] = int(np.prod(x.shape[1:], dtype=np.int64))
         flat[name] = np.asarray(x).reshape(-1)  # a plain view of the map: what the compiled copy reads
         nbytes += n * width[name] * x.dtype.itemsize
