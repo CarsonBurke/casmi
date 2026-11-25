@@ -193,6 +193,13 @@ def _epoch_batch_order(g, ct, us: odata.UnitStream, *, rebalance: bool, seed: in
     return order
 
 
+_PLAN_PATH_FIELDS = ("groups", "sel", "lists_path", "edges_path")
+
+
+def _resolved_plan_path(path: str) -> str:
+    return str(Path(path).resolve()) if path else ""
+
+
 def _plan_binding(cfg: TrainConfig) -> dict:
     binding = {k: getattr(cfg, k) for k in ("max_units", "rank_pairs", "seed", "rebalance", "n_val_groups")}
     if cfg.strict_pack:
@@ -200,7 +207,7 @@ def _plan_binding(cfg: TrainConfig) -> dict:
 
         binding["strict_inputs"] = stage3_binding(Path(cfg.strict_pack), Path(cfg.edges_path))
     else:
-        binding.update(groups=cfg.groups, sel=cfg.sel, lists_path=cfg.lists_path, edges_path=cfg.edges_path)
+        binding.update((name, _resolved_plan_path(getattr(cfg, name))) for name in _PLAN_PATH_FIELDS)
     return binding
 
 
@@ -210,10 +217,14 @@ def _load_or_pack_plan(splits, cfg: TrainConfig, *, require_cached: bool = False
     binding = _plan_binding(cfg) if cache_path is not None else None
     if cache_path is not None and cache_path.exists():
         ck = torch.load(cache_path, map_location="cpu", weights_only=False)
-        legacy = (not cfg.strict_pack and "binding" not in ck and cfg.n_val_groups == 500
-                  and all(ck.get(name, False if name == "rebalance" else "") == getattr(cfg, name)
-                          for name in ("max_units", "rank_pairs", "seed", "rebalance", "lists_path")))
-        if ck.get("epochs", 0) >= cfg.epochs and (ck.get("binding") == binding or legacy):
+        saved = ck.get("binding")
+        if not cfg.strict_pack and saved is not None:
+            saved = saved | {name: _resolved_plan_path(saved[name]) for name in _PLAN_PATH_FIELDS if name in saved}
+        legacy = (not cfg.strict_pack and saved is None and cfg.n_val_groups == 500
+                  and ck.get("max_units") == cfg.max_units and ck.get("rank_pairs") == cfg.rank_pairs
+                  and ck.get("seed") == cfg.seed and ck.get("rebalance", False) == cfg.rebalance
+                  and _resolved_plan_path(ck.get("lists_path", "")) == binding["lists_path"])
+        if ck.get("epochs", 0) >= cfg.epochs and (saved == binding or legacy):
             print(f"Loaded cached unit plan ({cfg.epochs}/{ck['epochs']} epochs) from {cache_path}", flush=True)
             return ck["val_pack"], ck["train_epochs"][: cfg.epochs]
     if require_cached:

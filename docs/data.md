@@ -101,6 +101,9 @@ and 1,842,040 candidate drawings with a separate exact roster proof in `eval/cle
 `runs/omni/omni-np/sealed-v1/ema_3209.pt` (26.9 MiB) is the fixed final native Omni EMA.
 `data/tmp/omni_np_20261124/read/frozen-backbone.json` binds it to the zero-exposure fit and its tested
 IsoFormer frozen-load compatibility.
+The fixed metric receipts in `data/tmp/omni_np_20261124/read/` (under 100 KiB) bind the NP500, H1, W1
+and clean-z results to their exact score files and input rosters. The three late clean-z count tables
+add 42.7 MB across their existing packs, with their geometry manifests under `eval/z-other-geometry/`.
 [Fit registration](experiments/2026-11-24_omni-np_joint-fit.md) ·
 [Fixed panels](experiments/2026-11-24_omni-np_fixed-panels.md)
 
@@ -1397,6 +1400,16 @@ eval bank. It records batch tensor equality and timing for the ABLATIONS entry.
 `data/tmp/analog_ctx_20261124/eval/{np500,np500-perm,h1,w1}/` are staging packs for 303,162 / 303,162 / 76,600 / 1,371,319 frozen candidate rows (1.3 / 1.2 / .34 / 6.0 GiB). `scripts/analog_ctx/eval_pack.py` builds their signed graph, atom correspondence and spectral arrays. Each pack carries its physical donor and candidate ledgers. `scripts/analog_ctx/score.py` consumes those arrays and emits one residual score per physical candidate. [Evaluation pack record](experiments/2026-11-24_analog-ctx_guarded-evaluation-pack.md)
 
 `data/tmp/analog_ctx_20261124/fit/` stores one 69,496-byte run checkpoint and its fit receipt. `scores/` holds 2,054,243 neural candidate scores and control columns across the four frozen packs (44 MiB). `gate.json` and `peak-attribution.json` bind the guarded donor and baseline files and the score receipt. `scripts/analog_ctx/{report,attribution}.py` are the CPU readers. [Training record](experiments/2026-11-24_analog-ctx_listwise-fit.md) · [Held-out gate](experiments/2026-11-24_analog-ctx_held-out-gate.md) · [Peak attribution](experiments/2026-11-24_analog-ctx_peak-attribution.md)
+
+`data/tmp/iso_rag_20261124/c1-fit/` (2.3 MiB) and `c1-w1/` (668 KiB) hold candidate-conditioned
+C1 opportunity censuses for 20,658 strict Stage 3 fit and 2,750 W1 union bags. Each holds the audited
+`pairs.parquet` of native bag, candidate, query scan and reference row, physical containment witnesses,
+and a receipt binding the guard, roles and source slate. `scripts/iso_rag/c1_census.py` builds the
+diagnostic. Blind spectral retrieval must choose the actual reference roster. [Opportunity census](experiments/2026-11-24_iso-rag_c1-reference-coverage.md)
+
+`c1-w1-cross-adduct/` (880 KiB) holds the same W1 bag/candidate schema under a same-polarity,
+carrier-adjusted 20 mDa neutral-precursor comparison, with its freshly replayed containment
+copy ledger. [Cross-adduct census](experiments/2026-11-24_iso-rag_c1-cross-adduct-opportunity.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
 

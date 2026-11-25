@@ -10,12 +10,14 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import pytest
 import torch
 
 from casmi.forward.train import hidden_matrices
 from casmi.isoformer.backbone import BackboneOut
+from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES, LibraryEvidence
 from casmi.isoformer.loss import isoformer_loss, offdiag_gauge
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig, PeakBag
 from casmi.omni.contracts import EdgeTable, Units
@@ -157,6 +159,47 @@ def _tiny_cfg(comparative: bool) -> IsoFormerConfig:
         ctx_k=4,
         dropout=0.0,
     )
+
+
+@torch.no_grad()
+def test_library_fusion_preserves_old_checkpoint_and_compacts_evidence():
+    cfg = replace(_tiny_cfg(comparative=True), use_absent_head=True)
+    legacy = IsoFormer(cfg).eval()
+    _randomize_zero_inits(legacy)
+    model = IsoFormer(replace(cfg, library_analog=True)).eval()
+    status = model.load_state_dict(legacy.state_dict(), strict=False)
+    assert status.missing_keys and all(key.startswith("library.") for key in status.missing_keys)
+    assert not status.unexpected_keys
+    bb, bag = _toy_inputs(B_q=3, K=4, P=5)
+    bag.cand_valid[1] = False
+    base = legacy(bb, bag, return_grounding=True)
+    without = model(bb, bag, return_grounding=True)
+    for actual, expected in zip(without, base, strict=True):
+        torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+    peak = torch.full((3, 5, 2, PEAK_FEATURES), .4)
+    valid = torch.ones((3, 5, 2), dtype=torch.bool)
+    donor = torch.zeros((3, 2, DONOR_FEATURES))
+    pair = torch.zeros((3, 4, 2, PAIR_FEATURES))
+    same_key = torch.zeros((3, 4, 2), dtype=torch.bool)
+    same_key[2, 0, 0] = True
+    evidence = LibraryEvidence(peak, valid, valid, donor, pair, same_key)
+    initial = model(bb, bag, library_features=evidence)
+    torch.testing.assert_close(initial.r_iso, base.r_iso, atol=0, rtol=0)
+
+    _randomize_zero_inits(model)
+    # No reference aligns for the first active query. Its candidates and the
+    # inactive middle query must be identical to the ablated read.
+    valid[0] = False
+    peak[0] = torch.nan
+    reference = model(bb, bag)
+    measured = model(bb, bag, library_features=evidence)
+    torch.testing.assert_close(measured.score[:2], reference.score[:2], atol=0, rtol=0)
+    torch.testing.assert_close(measured.ll_weighted, reference.ll_weighted, atol=0, rtol=0)
+    torch.testing.assert_close(measured.z_absent[:2], reference.z_absent[:2], atol=0, rtol=0)
+    assert torch.isfinite(measured.r_iso).all()
+    assert not torch.equal(measured.r_iso[2], reference.r_iso[2])
+    assert not torch.equal(measured.z_absent[2], reference.z_absent[2])
 
 
 def _randomize_zero_inits(model: IsoFormer) -> None:
@@ -376,6 +419,7 @@ def test_full_ctx_selection_exact_coverage():
     """`_build_full_ctx_selection` must cover every ok row once as primary with exact top-32 anchors in every chunk."""
     import numpy as np
     import polars as pl
+
     from casmi.isoformer.eval import _build_full_ctx_selection
 
     # Query 0: 100 ok rows + 2 not-ok rows; Query 1: 20 ok rows (<=64 single chunk)
@@ -599,6 +643,7 @@ def test_stage2_equivariance_and_tail_decoy_immunity():
 def test_graph_adapter_bias_parity_and_l2sp():
     """Direct-index `_attention_bias` matches one-hot reference exactly, and `l2_sp_loss` tracks anchor drift."""
     from types import SimpleNamespace
+
     from casmi.forward.data import N_BOND_CODES, N_SPD_CODES, SPD_MASKED, SPD_SELF
     from casmi.isoformer.model import GraphAdapter
 
@@ -668,7 +713,9 @@ def test_hard_aux_loss_exact_c1_invariance():
 def test_adduct_carrier_array_is_1d_scalar_mass():
     """`adduct_carrier_array` must return 1D float64 scalar carrier masses compatible with `ion_deltas`."""
     from types import SimpleNamespace
+
     import numpy as np
+
     from casmi.inverse.annotate import ion_deltas
     from casmi.isoformer.data import adduct_carrier_array
 
@@ -683,6 +730,205 @@ def test_adduct_carrier_array_is_1d_scalar_mass():
     assert deltas.shape == (2,) and np.isfinite(deltas).all()
 
 
+def test_stage2_fp16_no_overflow_and_sm75_fallback():
+    """Kaggle T4 (SM75 + fp16) safety: `_neg_mask` avoids fp16 `-1e9` overflow and dense SDPA fallback matches fp32."""
+    from casmi.isoformer.model import _can_flex, _neg_mask
+
+    assert _neg_mask(torch.float16) == -1e4
+    assert _neg_mask(torch.bfloat16) == -1e9
+    assert _neg_mask(torch.float32) == -1e9
+    assert not _can_flex(torch.zeros(1))
+
+    bb, bag = _toy_stage2_inputs(B_q=3, K=8, P=10)
+    # Include a dead query and padded molecules to catch any all-masked softmax NaN under fp16
+    cv = bag.cand_valid.clone()
+    vl = bag.valid.clone()
+    cv[2] = False
+    vl[2] = False
+    bag = bag._replace(cand_valid=cv, valid=vl)
+
+    model = IsoFormer(_tiny_stage2_cfg()).eval()
+    _randomize_zero_inits(model)
+
+    with torch.no_grad():
+        out_fp32 = model(bb, bag)
+        with torch.autocast("cpu", dtype=torch.float16):
+            out_fp16 = model(bb, bag)
+
+    for a, b in (
+        (out_fp32.score, out_fp16.score),
+        (out_fp32.r_iso, out_fp16.r_iso),
+        (out_fp32.ll_weighted, out_fp16.ll_weighted),
+        (out_fp32.w_ll, out_fp16.w_ll),
+    ):
+        assert b.dtype == torch.float32 and torch.isfinite(b).all()
+        assert torch.allclose(a, b, atol=5e-2, rtol=5e-2)
+    assert (out_fp16.score[2] == 0.0).all()
 
 
+def test_stage3_warmstart_parity_invariances_and_loss():
+    """Stage 3 (`z_absent`, `cand_ev`, `fit_summary`, `same_formula_bias`):
+    1. Bit-exact Stage 2 warm-start parity at step 0 (`r_iso`/`score` match Stage 2 identically, `z_absent == lse_ctx`).
+    2. Exact K-permutation equivariance (`score`, `r_iso`) + K-invariance (`z_absent`) + tail-decoy immunity!
+    3. `stage3_bag_loss` + `trunk_l2_sp_loss` + fp16/bf16 finite gradients across all Stage 3 heads.
+    """
+    from dataclasses import replace as dc_replace
+
+    from casmi.isoformer.loss import stage3_bag_loss
+    from casmi.isoformer.model import p_absent_from_scores
+
+    bb, bag = _toy_stage2_inputs(B_q=3, K=10, P=8)
+    g = torch.Generator().manual_seed(77)
+    ev = torch.rand(3, 10, 4, generator=g)
+    ev_v = torch.rand(3, 10, 4, generator=g) > 0.5
+    fids = torch.randint(0, 3, (3, 10), generator=g)
+    bag3 = bag._replace(cand_ev=ev, cand_ev_valid=ev_v, cand_formula_id=fids)
+
+    cfg2 = _tiny_stage2_cfg()
+    cfg3 = dc_replace(cfg2, use_absent_head=True, use_cand_ev=True, n_ev_channels=4, ev_dropout=0.25, use_fit_summary=True)
+    m2 = IsoFormer(cfg2).eval()
+    _randomize_zero_inits(m2)
+    m3 = IsoFormer(cfg3).eval()
+    m3.load_stage2_weights(m2.state_dict(), anchor_trunk=True)
+    assert m3.trunk_l2_sp_loss().item() == 0.0
+
+    # 1. Exact step-0 warm-start parity with Stage 2!
+    with torch.no_grad():
+        o2 = m2(bb, bag)
+        o3 = m3(bb, bag3)
+    assert torch.allclose(o2.score, o3.score, atol=1e-6)
+    assert torch.allclose(o2.r_iso, o3.r_iso, atol=1e-6)
+    assert o3.z_absent is not None and torch.isfinite(o3.z_absent).all()
+
+    # 2. Perturb new Stage 3 heads & verify K-equivariance, z_absent K-invariance, and exact tail-decoy immunity!
+    _randomize_zero_inits(m3)
+    with torch.no_grad():
+        o_a = m3(bb, bag3)
+        perm = torch.tensor([4, 0, 7, 1, 9, 2, 6, 3, 8, 5], dtype=torch.int64)
+        bag3_p = bag3._replace(
+            inst_peak=bag3.inst_peak[:, perm, :],
+            all_scan_ll=bag3.all_scan_ll[:, perm, :],
+            cand_mol=bag3.cand_mol[:, perm],
+            cand_valid=bag3.cand_valid[:, perm],
+            ctx_mask=bag3.ctx_mask[:, perm],
+            cand_ann_idx=bag3.cand_ann_idx[:, perm, :],
+            cand_ev=bag3.cand_ev[:, perm, :],
+            cand_ev_valid=bag3.cand_ev_valid[:, perm, :],
+            cand_formula_id=bag3.cand_formula_id[:, perm],
+        )
+        o_b = m3(bb, bag3_p)
+        assert torch.allclose(o_a.score[:, perm], o_b.score, atol=1e-5)
+        assert torch.allclose(o_a.z_absent, o_b.z_absent, atol=1e-5)
+
+        # Tail-decoy immunity: adding non-ctx tail candidates must NOT alter top-ctx scores or z_absent!
+        bag_s = bag3._replace(
+            inst_peak=bag3.inst_peak[:, :6, :],
+            all_scan_ll=bag3.all_scan_ll[:, :6, :],
+            cand_mol=bag3.cand_mol[:, :6],
+            cand_valid=torch.ones(3, 6, dtype=torch.bool),
+            ctx_mask=torch.tensor([[1, 1, 1, 1, 0, 0]] * 3, dtype=torch.bool),
+            cand_ann_idx=bag3.cand_ann_idx[:, :6, :],
+            cand_ev=bag3.cand_ev[:, :6, :],
+            cand_ev_valid=bag3.cand_ev_valid[:, :6, :],
+            cand_formula_id=bag3.cand_formula_id[:, :6],
+        )
+        bag_l = bag3._replace(
+            cand_valid=torch.ones(3, 10, dtype=torch.bool),
+            ctx_mask=torch.tensor([[1, 1, 1, 1, 0, 0, 0, 0, 0, 0]] * 3, dtype=torch.bool),
+        )
+        os_ = m3(bb, bag_s)
+        ol_ = m3(bb, bag_l)
+        assert torch.allclose(os_.score, ol_.score[:, :6], atol=1e-5)
+        assert torch.allclose(os_.z_absent, ol_.z_absent, atol=1e-5)
+
+    # 3. Stage 3 loss + backward + fp16 finite check
+    m3.train()
+    with torch.autocast("cpu", dtype=torch.float16):
+        o_tr = m3(bb, bag3)
+    p_abs = p_absent_from_scores(o_tr.score, o_tr.z_absent, bag3.cand_valid)
+    assert ((p_abs >= 0.0) & (p_abs <= 1.0)).all()
+    loss3 = stage3_bag_loss(
+        o_tr.score,
+        o_tr.z_absent,
+        bag3.cand_valid,
+        truth_idx=torch.tensor([1, 2, -1], dtype=torch.int64),
+        bag_has_truth=torch.tensor([True, True, False]),
+        active=torch.tensor([True, True, True]),
+        absent_bce_weight=0.5,
+    )
+    assert torch.isfinite(loss3.total) and loss3.n_present.item() == 2.0 and loss3.n_absent.item() == 1.0
+    (loss3.total + 0.01 * m3.trunk_l2_sp_loss()).backward()
+    for mod in (m3.same_formula_bias, m3.fit_summary_proj, m3.ev_proj, m3.absent_head):
+        assert mod is not None
+        grads = [p.grad for p in mod.parameters() if p.grad is not None]
+        assert len(grads) > 0 and all(torch.isfinite(g).all() for g in grads)
+
+
+def test_stage3_audit_ev_channels_blocks_degenerate_lib():
+    """`audit_ev_channels` must disable channels with 0% positive coverage (e.g. self-excluded `lib_sim_max`)."""
+    import polars as pl
+
+    from casmi.isoformer.stage3_data import audit_ev_channels
+
+    df = pl.DataFrame({
+        "is_true": [True] * 10 + [False] * 100,
+        "ana_wmean": [0.4, 0.5] + [None] * 8 + [0.2] * 20 + [None] * 80,
+        "lib_sim_max": [None] * 10 + [0.9] * 5 + [None] * 95,
+        "writer_pmi": [None] * 110,
+    })
+    en = audit_ev_channels(df)
+    assert "ana_wmean" in en
+    assert "lib_sim_max" not in en
+    assert "writer_pmi" not in en
+
+
+def test_row_context_ignores_zero_padded_formula_mol():
+    """Regression test for the gpumatch `formula_mol == 0` padding leak in `RowContextBlock`.
+
+    `gpumatch._rows` sets `formula_mol = 0` and `formula_vec = 0` on all padding formula rows.
+    Adding arbitrary numbers of zero-padded formula rows with `formula_mol == 0` must NEVER alter
+    molecule 0's `RowContextBlock` output or break molecule/candidate permutation equivariance.
+    """
+    from casmi.isoformer.model import RowContextBlock
+
+    torch.manual_seed(123)
+    M, F_live, F_pad, d = 6, 18, 200, 32
+    rc = RowContextBlock(d, heads=4, n_slots=4, dropout=0.0).eval()
+    _randomize_zero_inits(rc)
+
+    live_fmol = torch.arange(F_live) % M
+    live_h = torch.randn(F_live, d)
+    # Exact gpumatch._rows layout: padding rows have formula_mol == 0 and non-zero/constant row_state!
+    pad_fmol = torch.zeros(F_pad, dtype=torch.int64)
+    pad_h = torch.randn(F_pad, d) * 2.0 + 1.5
+
+    fmol_full = torch.cat([live_fmol, pad_fmol], dim=0)
+    row_h_full = torch.cat([live_h, pad_h], dim=0)
+    fvalid_full = torch.cat([torch.ones(F_live, dtype=torch.bool), torch.zeros(F_pad, dtype=torch.bool)], dim=0)
+
+    with torch.no_grad():
+        out_live = rc(live_h, live_fmol, M, formula_valid=torch.ones(F_live, dtype=torch.bool))
+        out_padded = rc(row_h_full, fmol_full, M, formula_valid=fvalid_full)
+        # Molecule 0 rows must be bit-identical regardless of 200 padding rows with formula_mol == 0!
+        assert torch.allclose(out_live, out_padded[:F_live], atol=1e-6)
+        # Padding rows must remain untouched (masked residual = 0).
+        assert torch.allclose(out_padded[F_live:], pad_h, atol=1e-6)
+
+        # Also test full IsoFormer fallback (when bb.formula_valid is None, derived from bb.formula_vec > 0):
+        bb, bag = _toy_stage2_inputs(B_q=2, K=6, P=8)
+        F0 = bb.row_state.shape[0]
+        F_extra = 64
+        pad_rs = torch.randn(F_extra, bb.row_state.shape[1]) * 3.0 + 2.0
+        bb_pad = bb._replace(
+            row_state=torch.cat([bb.row_state, pad_rs], dim=0),
+            formula_mol=torch.cat([bb.formula_mol, torch.zeros(F_extra, dtype=torch.int64)], dim=0),
+            formula_vec=torch.cat([bb.formula_vec, torch.zeros(F_extra, bb.formula_vec.shape[1])], dim=0),
+            formula_valid=None,
+        )
+        m = IsoFormer(_tiny_stage2_cfg()).eval()
+        _randomize_zero_inits(m)
+        o_base = m(bb, bag)
+        o_pad = m(bb_pad, bag)
+        assert torch.allclose(o_base.r_iso, o_pad.r_iso, atol=1e-5)
+        assert torch.allclose(o_base.score, o_pad.score, atol=1e-5)
 

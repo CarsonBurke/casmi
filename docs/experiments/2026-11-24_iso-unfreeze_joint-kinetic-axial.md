@@ -102,3 +102,9 @@ and require zero GPU.
 
 Integration job 25302 passed all 46 focused tests in 9.50 seconds. It peaked at .81 GiB anonymous
 memory in the CPU lease. The existing optimizer fixture exceeded its advisory memory budget.
+
+After incorporating the mainline Stage 3 heads, library attention, and zero-padding correction,
+job 25309 passed 67 focused tests in 9.73 seconds at .90 GiB peak anonymous memory. This covers
+the frozen reader, differentiable extractor, Stage 3 trainer interfaces, library and serving code,
+both fixed-context modes, and the held adapter. The existing optimizer fixture used 315 MB against
+the 300 MB advisory budget.

@@ -1,0 +1,216 @@
+"""Project certified library evidence into the native IsoFormer batch order."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, fields
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from casmi import receipt
+from casmi.e2s.kpack import rows_id
+from casmi.isoformer.data import PrecomputedBagCPU
+from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES, LibraryEvidence
+
+SPECTRA_INPUTS = tuple(f"{name}.npy" for name in (
+    "mz", "w", "off", "kept", "adduct_id", "charge", "carrier_mass", "precursor_mz", "lib_id", "domain_id",
+))
+
+
+def move_library(evidence, device):
+    return None if evidence is None else LibraryEvidence(*(x.to(device, non_blocking=True) for x in evidence))
+
+
+def project_library(sidecar, rs, batch, query_to_bag, slot_spec, pre):
+    """Translate QueryReadSet's compact units and columns to signed sidecar keys."""
+    a, e = rs.batch(batch)
+    bags = np.full(pre.bag_valid.shape[0], -1, dtype=np.int64)
+    bags[:e - a] = query_to_bag[rs.u_query[a:e]]
+    _, positions = rs.cells_of(batch)
+    candidates = np.full(len(bags) * rs.cands, -1, dtype=np.int64)
+    candidates[positions] = rs.row[rs.u_off[a]:rs.u_off[e]]
+    return sidecar.assemble(bags, candidates.reshape(len(bags), rs.cands), slot_spec, pre)
+
+
+def _check_keys(name: str, keys: np.ndarray, columns: int) -> None:
+    if (keys.ndim != 2 or keys.shape[1] != columns or keys.dtype != np.int64
+            or not keys.flags.c_contiguous):
+        raise ValueError(f"{name} must be a contiguous (N, {columns}) int64 table")
+    if (keys < 0).any():
+        raise ValueError(f"{name} contains a negative key")
+    equal = np.ones(max(len(keys) - 1, 0), dtype=bool)
+    for left, right in zip(keys[:-1].T, keys[1:].T, strict=True):
+        if (equal & (left > right)).any():
+            raise ValueError(f"{name} must be sorted lexicographically")
+        equal &= left == right
+    if equal.any():
+        raise ValueError(f"{name} must contain unique keys")
+
+
+def _lookup(keys: np.ndarray, requests: np.ndarray, *, required: str = "") -> tuple[np.ndarray, np.ndarray]:
+    """Search lexicographic tuples without multiplying identifiers into a scalar."""
+    dtype = np.dtype([(f"key{i}", np.int64) for i in range(keys.shape[1])])
+    search = keys.view(dtype).reshape(-1)
+    query = np.ascontiguousarray(requests, dtype=np.int64).view(dtype).reshape(-1)
+    index = np.searchsorted(search, query)
+    found = index < len(search)
+    found[found] = search[index[found]] == query[found]
+    if required and not found.all():
+        missing = requests[np.flatnonzero(~found)[0]].tolist()
+        raise ValueError(f"{required} missing from library sidecar: {missing}")
+    return index, found
+
+
+@dataclass(frozen=True)
+class LibrarySidecar:
+    """Read-only arrays bound to one certified slate and its PackedSpectra store.
+
+    A producer binds the arrays to the slate, PackedSpectra and donor receipts.
+    Keys are sorted lexicographically and persisted as contiguous int64 arrays.
+    Donor columns keep the same physical references across all rows for a bag.
+    Include every native candidate and admitted scan, even for bags with no
+    donor support. Peak rows may be sparse, keyed by PackedSpectra local index.
+    Arrays can be opened with mmap and projection reads only each batch's rows.
+    """
+
+    bag_ids: np.ndarray        # [Q]
+    donor: np.ndarray          # [Q, R, DONOR_FEATURES]
+    candidate_keys: np.ndarray # [C, 2]: bag ID, native packed molecule row
+    pair: np.ndarray           # [C, R, PAIR_FEATURES]
+    same_key: np.ndarray       # [C, R]
+    scan_keys: np.ndarray      # [S, 2]: bag ID, native packed spectrum row
+    scan_sizes: np.ndarray     # [S]: number of native peaks, including unmatched ones
+    peak_keys: np.ndarray      # [A, 3]: bag ID, native packed spectrum row, local peak index
+    peak: np.ndarray           # [A, R, PEAK_FEATURES]
+    peak_valid: np.ndarray     # [A, R]
+    direct: np.ndarray         # [A, R]
+
+    @classmethod
+    def open(cls, path: Path, bags_dir: Path, spectra_dir: Path, graph_dir: Path) -> LibrarySidecar:
+        manifest = json.loads((path / "manifest.json").read_text())
+        if manifest["format"] != "iso-rag-sidecar-v1":
+            raise ValueError("unknown library sidecar format")
+        binding = {name: bags_dir / name for name in ("bags.parquet", "lists_s3.parquet")}
+        if not rows_id(graph_dir):
+            raise ValueError("library sidecar requires a native molecule row-order identifier")
+        binding["graph/packed.json"] = graph_dir / "packed.json"
+        binding.update({f"spectra/{name}": spectra_dir / name for name in SPECTRA_INPUTS})
+        if (spectra_dir / "packed.json").exists():
+            binding["spectra/packed.json"] = spectra_dir / "packed.json"
+        for role, source in binding.items():
+            if manifest["inputs"].get(role) != receipt.file_digest(source):
+                raise ValueError(f"library sidecar does not bind native input {source}")
+        arrays = {}
+        for field in fields(cls):
+            name = f"{field.name}.npy"
+            if manifest["outputs"].get(name) != receipt.file_digest(path / name):
+                raise ValueError(f"library sidecar array changed: {path / name}")
+            arrays[field.name] = np.load(path / name, mmap_mode="r", allow_pickle=False)
+        return cls(**arrays)
+
+    def __post_init__(self):
+        if self.bag_ids.ndim != 1 or self.donor.ndim != 3:
+            raise ValueError("bag IDs and donor evidence require one and three dimensions")
+        _check_keys("bag IDs", self.bag_ids.reshape(-1, 1), 1)
+        _check_keys("candidate keys", self.candidate_keys, 2)
+        _check_keys("scan keys", self.scan_keys, 2)
+        _check_keys("peak keys", self.peak_keys, 3)
+        width = self.donor.shape[1]
+        for field, shape in (
+            ("donor", (len(self.bag_ids), width, DONOR_FEATURES)),
+            ("pair", (len(self.candidate_keys), width, PAIR_FEATURES)),
+            ("same_key", (len(self.candidate_keys), width)),
+            ("scan_sizes", (len(self.scan_keys),)),
+            ("peak", (len(self.peak_keys), width, PEAK_FEATURES)),
+            ("peak_valid", (len(self.peak_keys), width)),
+            ("direct", (len(self.peak_keys), width)),
+        ):
+            if getattr(self, field).shape != shape:
+                raise ValueError(f"{field} must have shape {shape}")
+        for field in ("donor", "pair", "peak"):
+            if getattr(self, field).dtype not in (np.float16, np.float32):
+                raise ValueError(f"{field} must use float16 or float32")
+        for field in ("same_key", "peak_valid", "direct"):
+            if getattr(self, field).dtype != bool:
+                raise ValueError(f"{field} must use bool")
+        if self.scan_sizes.dtype.kind not in "iu" or (self.scan_sizes < 0).any():
+            raise ValueError("scan_sizes must hold nonnegative integer counts")
+        if (self.direct & ~self.peak_valid).any():
+            raise ValueError("direct evidence requires a valid measured alignment")
+
+    def assemble(
+        self, bag_ids: np.ndarray, candidate_rows: np.ndarray, slot_spec: np.ndarray, pre: PrecomputedBagCPU,
+    ) -> LibraryEvidence:
+        """Gather features in candidate-grid and post-sampling peak order.
+
+        Inputs use native IDs with -1 for padded bags/candidates. `slot_spec`
+        is the unpadded physical-row mapping returned by `omni.data.write_slots`.
+        `pre` holds the final selected peak coordinates in that slot layout.
+        """
+        bag_ids, candidate_rows, slot_spec = map(np.asarray, (bag_ids, candidate_rows, slot_spec))
+        if (bag_ids.ndim != 1 or candidate_rows.ndim != 2 or len(bag_ids) != len(candidate_rows)
+                or slot_spec.ndim != 1):
+            raise ValueError("expected bag IDs [B], candidate rows [B, K], and physical spectrum slots [S]")
+        if any(x.dtype.kind not in "iu" or not np.can_cast(x.dtype, np.int64)
+               for x in (bag_ids, candidate_rows, slot_spec)):
+            raise ValueError("bag, candidate and spectrum identifiers must be signed int64-compatible integers")
+        bag_ids, candidate_rows, slot_spec = (x.astype(np.int64, copy=False)
+                                             for x in (bag_ids, candidate_rows, slot_spec))
+        if (bag_ids < -1).any() or (candidate_rows < -1).any() or (slot_spec < 0).any():
+            raise ValueError("only -1 may represent padded bags and candidates")
+        if np.any((bag_ids[:, None] < 0) & (candidate_rows >= 0)):
+            raise ValueError("a padded bag cannot have a native candidate")
+
+        batch, candidates = candidate_rows.shape
+        peak_keep = pre.bag_valid.numpy()
+        if peak_keep.shape[0] != batch:
+            raise ValueError("peak batch and library bag IDs are not aligned")
+        peaks, width = peak_keep.shape[1], self.donor.shape[1]
+        output = LibraryEvidence(
+            np.zeros((batch, peaks, width, PEAK_FEATURES), dtype=self.peak.dtype),
+            np.zeros((batch, peaks, width), dtype=bool),
+            np.zeros((batch, peaks, width), dtype=bool),
+            np.zeros((batch, width, DONOR_FEATURES), dtype=self.donor.dtype),
+            np.zeros((batch, candidates, width, PAIR_FEATURES), dtype=self.pair.dtype),
+            np.zeros((batch, candidates, width), dtype=bool),
+        )
+
+        active = bag_ids >= 0
+        bag_index, _ = _lookup(self.bag_ids.reshape(-1, 1), bag_ids[active, None], required="bag")
+        output.donor[active] = self.donor[bag_index]
+        b, k = np.nonzero(candidate_rows >= 0)
+        query = np.column_stack((bag_ids[b], candidate_rows[b, k]))
+        candidate_index, _ = _lookup(self.candidate_keys, query, required="candidate")
+        output.pair[b, k] = self.pair[candidate_index]
+        output.same_key[b, k] = self.same_key[candidate_index]
+
+        # Authorize every active acquisition, even if peak sampling dropped it.
+        all_b, all_s = np.nonzero(pre.all_valid.numpy())
+        all_rows = self._physical_rows(bag_ids, slot_spec, all_b, pre.all_slot.numpy()[all_b, all_s])
+        _lookup(self.scan_keys, np.column_stack((bag_ids[all_b], all_rows)), required="query scan")
+
+        b, p = np.nonzero(peak_keep)
+        taken = pre.bag_scan_idx.numpy()[b, p]
+        slots = pre.scan_slot.numpy()
+        if np.any((taken < 0) | (taken >= slots.shape[1])) or not pre.scan_valid.numpy()[b, taken].all():
+            raise ValueError("a selected peak points to an unavailable query spectrum")
+        scans = self._physical_rows(bag_ids, slot_spec, b, slots[b, taken])
+        scan_query = np.column_stack((bag_ids[b], scans))
+        scan_index, _ = _lookup(self.scan_keys, scan_query, required="query scan")
+        local = pre.bag_local_pos.numpy()[b, p]
+        if np.any((local < 0) | (local >= self.scan_sizes[scan_index])):
+            raise ValueError("a selected local peak position is outside its native physical scan")
+        peak_index, on_record = _lookup(self.peak_keys, np.column_stack((scan_query, local)))
+        out_b, out_p, indexes = b[on_record], p[on_record], peak_index[on_record]
+        output.peak[out_b, out_p] = self.peak[indexes]
+        output.peak_valid[out_b, out_p] = self.peak_valid[indexes]
+        output.direct[out_b, out_p] = self.direct[indexes]
+        return LibraryEvidence(*(torch.from_numpy(array) for array in output))
+
+    @staticmethod
+    def _physical_rows(bag_ids: np.ndarray, slot_spec: np.ndarray, bags: np.ndarray, slots: np.ndarray) -> np.ndarray:
+        if (bag_ids[bags] < 0).any() or np.any((slots < 0) | (slots >= len(slot_spec))):
+            raise ValueError("an active acquisition points to a padded bag or spectrum slot")
+        return slot_spec[slots]

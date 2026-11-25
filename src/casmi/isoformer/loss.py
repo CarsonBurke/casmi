@@ -155,3 +155,97 @@ def _single_query_loss(scores: torch.Tensor, u: Units, hard_cols: torch.Tensor |
         total = ce + hard_weight * hard_ce
     zero = ce.new_zeros(())
     return IsoLossOut(total, ce, zero, zero, zero, ce.detach(), main["units"], main["top1"], main["top1"], hard_ce)
+
+
+class Stage3LossOut(NamedTuple):
+    total: torch.Tensor
+    bag_ce: torch.Tensor
+    absent_bce: torch.Tensor
+    rank_ce: torch.Tensor
+    top1_present: torch.Tensor
+    absent_acc: torch.Tensor
+    p_absent_pos_mean: torch.Tensor
+    p_absent_neg_mean: torch.Tensor
+    n_bags: torch.Tensor
+    n_present: torch.Tensor
+    n_absent: torch.Tensor
+
+
+def stage3_bag_loss(
+    score: torch.Tensor,
+    z_absent: torch.Tensor,
+    cand_valid: torch.Tensor,
+    truth_idx: torch.Tensor,
+    bag_has_truth: torch.Tensor,
+    active: torch.Tensor,
+    *,
+    absent_bce_weight: float = 0.5,
+) -> Stage3LossOut:
+    """Unified Stage 3 `(K+1)`-way cross-entropy + explicit binary `P(ABSENT)` calibration loss.
+
+    Args:
+        score: `(B_q, K)` float32 total candidate logits (`ll_weighted + r_iso`).
+        z_absent: `(B_q,)` float32 calibrated null-candidate logit (`lse_ctx.detach() + delta_absent`).
+        cand_valid: `(B_q, K)` bool valid candidate slots.
+        truth_idx: `(B_q,)` int64 truth column index in `[0, K)` when `bag_has_truth`, else `-1`.
+        bag_has_truth: `(B_q,)` bool whether the true structure is in the candidate bag.
+        active: `(B_q,)` bool active non-padding bags.
+        absent_bce_weight: auxiliary BCE weight on `logit_absent = z_absent - logsumexp(score)` for sharp C3 calibration.
+    """
+    sf = score.float()
+    zf = z_absent.float()
+    K = sf.shape[1]
+    s_mask = sf.masked_fill(~cand_valid, -1e9)
+    logits = torch.cat([s_mask, zf[:, None]], dim=-1)  # (B_q, K+1)
+
+    act = active.bool() & cand_valid.any(dim=-1)
+    has_t = act & bag_has_truth.bool() & (truth_idx >= 0) & (truth_idx < K)
+    is_abs = act & (~bag_has_truth.bool())
+    tgt = torch.where(has_t, truth_idx.clamp(0, K - 1), torch.full_like(truth_idx, K))
+
+    # (K+1)-way unified CE
+    ce_per = torch.nn.functional.cross_entropy(logits, tgt, reduction="none")
+    n_bags = act.float().sum()
+    denom = n_bags.clamp(min=1.0)
+    bag_ce = (ce_per * act.float()).sum() / denom
+
+    # Explicit binary calibration BCE on P(ABSENT | q) = sigmoid(z_absent - logsumexp(score))
+    lse_all = torch.logsumexp(s_mask, dim=-1)
+    logit_abs = zf - lse_all
+    y_abs = is_abs.float()
+    bce_per = torch.nn.functional.binary_cross_entropy_with_logits(logit_abs, y_abs, reduction="none")
+    absent_bce = (bce_per * act.float()).sum() / denom
+
+    # Conditional K-way ranking CE & Top-1 on truth-present bags (diagnostic + extra ranking sharpness)
+    n_pres = has_t.float().sum()
+    n_abs = is_abs.float().sum()
+    if has_t.any():
+        rank_ce_per = torch.nn.functional.cross_entropy(s_mask, truth_idx.clamp(0, K - 1), reduction="none")
+        rank_ce = (rank_ce_per * has_t.float()).sum() / n_pres.clamp(min=1.0)
+        pred_top1 = s_mask.argmax(dim=-1)
+        top1_pres = ((pred_top1 == truth_idx) & has_t).float().sum() / n_pres.clamp(min=1.0)
+    else:
+        rank_ce = sf.new_zeros(())
+        top1_pres = sf.new_zeros(())
+
+    with torch.no_grad():
+        p_abs = torch.sigmoid(logit_abs)
+        pred_abs = p_abs >= 0.5
+        absent_acc = ((pred_abs == is_abs) & act).float().sum() / denom
+        p_abs_pos = (p_abs * is_abs.float()).sum() / n_abs.clamp(min=1.0)
+        p_abs_neg = (p_abs * has_t.float()).sum() / n_pres.clamp(min=1.0)
+
+    total = bag_ce + absent_bce_weight * absent_bce
+    return Stage3LossOut(
+        total=total,
+        bag_ce=bag_ce,
+        absent_bce=absent_bce,
+        rank_ce=rank_ce,
+        top1_present=top1_pres,
+        absent_acc=absent_acc,
+        p_absent_pos_mean=p_abs_pos,
+        p_absent_neg_mean=p_abs_neg,
+        n_bags=n_bags,
+        n_present=n_pres,
+        n_absent=n_abs,
+    )
