@@ -73,8 +73,8 @@ def _native(data: Path, cohort: pl.DataFrame, freeze: dict) -> tuple[pl.DataFram
             or impact["inputs"]["native_w1"] != evidence["slate"]):
         raise ValueError("W1 copy quarantine uses another bag or score-evidence generation")
     flags = pl.read_parquet(facts, columns=["bag_id", "qid", "exclude_from_strict_w1"])
-    observed = (pl.read_parquet(data / ISSUED / "queries.parquet", columns=["qid", "pool", "cls", "w1_formula"])
-                .filter(cls="C3").select("qid", subset="pool", formula="w1_formula"))
+    observed = pl.read_parquet(data / ISSUED / "queries.parquet", columns=["qid", "pool", "w1_formula"]).select(
+        "qid", subset="pool", formula="w1_formula")
     queries = (cohort.join(bags, on="qid", validate="1:1").join(flags, on=["qid", "bag_id"], validate="1:1")
                .join(observed, on=["qid", "subset"], validate="1:1").sort("qid"))
     if len(queries) != len(cohort):
@@ -231,6 +231,32 @@ def w1_inputs(data: Path, *, db_cap: int = CAP) -> tuple[pl.DataFrame, pl.DataFr
     return output, rows, binding | {"native": native, "guard": guards, "db": db_proof, "spectral": analog_proof,
                                     "db_cap": db_cap,
                                     "denominator": COUNTS, "observed_formula": "metadata only; no oracle formula choice"}
+
+
+def w1_live_inputs(data: Path, requested: pl.Series) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
+    """Project requested bags by qid from the entire frozen W1 slate without its loss strata or truths."""
+    if requested.n_unique() != len(requested) or requested.null_count():
+        raise ValueError("the live W1 gate must select distinct known query IDs")
+    source = data / RECOVERY / "report.json"
+    freeze = read_json(source)
+    issued = require_digest(data / ISSUED / "queries.parquet", freeze["binding"]["inputs"]["historical_manifest"])
+    roster = (pl.scan_parquet(issued).select("qid", subset="pool")
+              .filter(pl.col("qid").is_in(requested.implode()))
+              .with_columns(panel=pl.lit("w1"), pool=pl.lit("w1_all")).collect())
+    if len(roster) != len(requested) or roster["qid"].is_duplicated().any():
+        raise ValueError("live W1 query gate points outside the signed issue roster")
+    queries, bags, authority, native = _native(data, roster, freeze)
+    blocked, guards = _embargo(data, freeze)
+    active = queries.filter(~pl.col("exclude_from_strict_w1"))
+    db, db_proof = _db(data, active.select("qid"), blocked, freeze, guards)
+    analogs, analog_proof = _analogs(data, active, bags, authority, guards, blocked)
+    seeds = pl.concat([db, analogs])
+    if seeds["mkey"].is_in(blocked.implode()).any():
+        raise ValueError("live benchmark seeds crossed the registered metric-key holdout")
+    chosen = queries.select("panel", pl.col("qid").cast(pl.Int64), "pool", "subset", "formula", "spectra",
+                            "exclude_from_strict_w1")
+    return chosen, seeds, {"authority": receipt.file_digest(source), "issue": receipt.file_digest(issued),
+                           "native": native, "guard": guards, "db": db_proof, "spectral": analog_proof}
 
 
 def w1_truths(data: Path, queries: pl.DataFrame, *, binding: dict) -> pl.DataFrame:

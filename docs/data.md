@@ -3103,3 +3103,19 @@ builds it and projects the pinned final writer into exact catalogue ranks for th
 `scripts/editsearch/c3_w1_inject.py` and `scripts/editsearch/c3_w1_inject_score.py`. The latter
 consumes the signed geometry only with a checkpoint-specific Stage 3 permutation admission.
 [Injection experiment](experiments/2026-11-25_c3-iterate_w1-beam-injection.md)
+
+`data/tmp/c3_w1_absent_replay_20261125/` seals the pre-injection, no-RAG Stage 3 v2 routing
+probability on the 2,750 signed W1 bags (`gate/`, 44 KiB). Its separate late `read/` (108 KiB)
+binds the exact archived beam effect and nested ABSENT policies, retaining off-cohort bounds.
+Both are built by `scripts/editsearch/c3_w1_gate_replay.py`.
+[ABSENT experiment](experiments/2026-11-25_c3-iterate_w1-absent-replay.md)
+
+`data/tmp/c3_w1_live_beam_20261125/` contains the all-W1 label-free nomination profile
+(`profile/`, 1.3 MiB), the exact batched top-20% replay (`profile-batched-20/`), its
+comparison receipt (`batch-parity.json`) and the sampled cost attribution (`hotpath.pstats`).
+`scripts/editsearch/c3_w1_live_profile.py` invokes `casmi.absent.live_beam` on signed live
+inputs. `score-stage/` (344 MiB exclusive) seals exact native geometry and reusable whole-bag
+scores for the matched 550-request policy. `support-with-reuse/` (44 KiB) is the separate late
+key and RR-bound read. `scripts/editsearch/c3_w1_live_score.py` builds and consumes those score plans.
+[Live CPU experiment](experiments/2026-11-25_c3-iterate_w1-live-beam.md) ·
+[W1 net-lift experiment](experiments/2026-11-25_c3-iterate_w1-live-score.md)

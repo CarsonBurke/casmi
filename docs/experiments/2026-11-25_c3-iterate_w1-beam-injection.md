@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: c3-iterate
 arm: w1-beam-injection
-status: running
-result: "Fixed K128 gains 143 exact keys with zero drops on W1 (2,107→2,250/2,750); corrected Stage 3 v2 gate .1098471123 passes .11 and exact paired score is queued."
+status: completed
+result: "Exact sidecar-free Stage 3 v2 lift +.031356 W1 MRR@25 [+.02508,+.037997] over 2,750 bags, 140 scored top-25 rescues of 143 recovered keys, zero dropped truths."
 topics: c3-absent-truth, generation, shortlist, retrieval-recall, eval-protocol
 code: scripts/editsearch/c3_w1_inject.py, scripts/editsearch/c3_w1_inject_score.py
 scratch: data/tmp/c3_w1_inject_20261125/
@@ -125,3 +125,21 @@ The scoring lease is job 25869, frozen snapshot `cf7a866497c5`. The corrected ga
 exact real checkpoint against the signed report before submit, and six focused CPU tests passed.
 The dependent `c3-w1-beam-read-after-25869.service` opens late labels only after the score receipt
 is present and the GPU job exits successfully.
+
+## 2026-11-25 · Measured paired MRR lift
+
+Job 25869 completed the native changed-bag score on all 58,240 physical drawings in 455 bags. The
+native scorer took 45.6 s inside the 62 s lease. The lease used 62 CPU-s, 3.0 GiB peak anon and
+8.1 GiB peak whole-process VRAM. GPU busy was 21%, below the 80% efficiency target. The late
+CPU read 25888 confirmed zero changed control hits, 140 scored top-25 rescues among 143 new
+truth keys and zero lost truths.
+
+| Cohort | Paired MRR@25 lift | 95% paired family interval | Families |
+|---|---:|---:|---:|
+| All 2,750 W1 | +.031356 | +.025085 to +.037997 | 2,150 |
+| 470 catalogue misses | +.183467 | +.152926 to +.216509 | 453 |
+
+This measures injection for the archived masked-miss intervention, using the sidecar-free Stage 3
+v2 model. The live ABSENT gate is a separate decision over all query bags.
+[Score receipt](../../data/tmp/c3_w1_inject_20261125/stage3-v2-score/scores.json) ·
+[Paired read](../../data/tmp/c3_w1_inject_20261125/stage3-v2-read/read.json)
