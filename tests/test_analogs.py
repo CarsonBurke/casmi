@@ -81,6 +81,36 @@ def test_search_returns_winning_query_view_and_masks_global_rows_before_cutoff(s
     assert masked["lib_row"].to_list() == [2]
 
 
+def test_search_preferred_groups_are_ranked_before_the_spectrum_cutoff(store):
+    s, index = store
+    queries = pl.DataFrame({"qid": [11, 20, 30], "spectra": [[0], [0], [0, 4]]})
+    groups = np.array([31, 32, 33], dtype=np.int32)
+    hits = search_analogs(queries, s, index, workers=2, k_spectra=1, k_analogs=1, rows=True,
+                          query_rows=True, molecule_groups=groups,
+                          preferred_groups={11: np.array([33, 32, 33]), 30: np.array([31])})
+    plain = search_analogs(queries, s, index, workers=2, k_spectra=1, k_analogs=1, rows=True, query_rows=True)
+    assert hits.filter(~pl.col("preferred")).drop("preferred").equals(plain)
+    assert hits.filter("preferred").select("qid", "mol_id", "lib_row", "query_row").rows() == [
+        (11, 2, 2, 0), (30, 0, 0, 0),
+    ]
+
+
+def test_search_preferred_groups_apply_owner_and_acquisition_exclusions(store):
+    s, index = store
+    queries = pl.DataFrame({
+        "qid": [10, 11, 12], "spectra": [[0], [0], [0]],
+        "exclude_mols": [[0], [2], []], "exclude_spectra": [[], [], [0]],
+    })
+    groups = np.array([7, 8, 7], dtype=np.int16)
+    preferred = {qid: np.array([7], dtype=np.int16) for qid in queries["qid"]}
+    kwargs = {"workers": 2, "k_spectra": 1, "rows": True, "molecule_groups": groups, "preferred_groups": preferred}
+    hits = search_analogs(queries, s, index, **kwargs)
+    assert hits.filter("preferred").select("qid", "mol_id", "lib_row").rows() == [(10, 2, 2), (11, 0, 0), (12, 2, 2)]
+    masked = search_analogs(queries, s, index, exclude_index_rows=np.array([2]), **kwargs)
+    assert masked.filter("preferred").select("qid", "mol_id", "lib_row").rows() == [(11, 0, 0)]
+    assert masked["lib_row"].to_list() == [0, 0]
+
+
 def test_features_reward_candidates_like_the_analogs():
     analogs = pl.DataFrame({"qid": [0, 0, 1], "mol_id": [0, 1, 1], "sim": [0.9, 0.2, 0.7]})
     mols = pl.DataFrame({"mol_id": list(SMILES), "smiles": list(SMILES.values())})

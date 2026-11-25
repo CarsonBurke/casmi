@@ -83,9 +83,10 @@ def _store(path: Path) -> SpectrumStore:
     return SpectrumStore(path)
 
 
-def _pool(workers: int) -> ProcessPoolExecutor:
+def _pool(workers: int, *, initializer=None, initargs=()) -> ProcessPoolExecutor:
     # Workers only touch numpy and memory-mapped files; forkserver avoids forking polars' thread pool.
-    return ProcessPoolExecutor(workers, mp_context=mp.get_context("forkserver"))
+    return ProcessPoolExecutor(workers, mp_context=mp.get_context("forkserver"), initializer=initializer,
+                               initargs=initargs)
 
 
 def _cleaned(store: SpectrumStore, rows: np.ndarray, workers: int) -> list[np.ndarray]:
@@ -251,49 +252,89 @@ def _index(path: Path) -> tuple[FlashEntropySearchCore, np.ndarray]:
     core.total_peaks_num = info["total_peaks_num"]
     core.mz_index_step = info["mz_index_step"]
     core.max_ms2_tolerance_in_da = info["max_ms2_tolerance_in_da"]
-    return core, np.load(path / "mols.npy")
+    return core, np.load(path / "mols.npy", mmap_mode="r")
+
+
+def _shared_values(values: np.ndarray) -> tuple:
+    """One read-only input shared across forkserver workers."""
+    buffer = mp.RawArray("B", values.nbytes)
+    np.frombuffer(buffer, dtype=values.dtype)[:] = values
+    return buffer, values.dtype
+
+
+_MOLECULE_GROUPS: np.ndarray | None = None
+_EXCLUDED_POS: dict[Path, np.ndarray] = {}
+
+
+def _init_search(molecule_groups: tuple | None, excluded_pos: dict[Path, tuple]) -> None:
+    global _MOLECULE_GROUPS, _EXCLUDED_POS
+    _MOLECULE_GROUPS = None if molecule_groups is None else np.frombuffer(molecule_groups[0], dtype=molecule_groups[1])
+    _EXCLUDED_POS = {path: np.frombuffer(buffer, dtype=dtype) for path, (buffer, dtype) in excluded_pos.items()}
+
+
+def _rank_spectra(top: np.ndarray, sim: np.ndarray, mols: np.ndarray, exclude_mols: np.ndarray,
+                  k_spectra: int, k: int) -> np.ndarray:
+    if len(top) > k_spectra:  # retain ties through the partition so the sort breaks them by library order
+        scores = sim[top]
+        top = top[scores >= -np.partition(-scores, k_spectra - 1)[k_spectra - 1]]
+    top = top[np.lexsort((top, -sim[top]))][:k_spectra]
+    if len(exclude_mols):
+        top = top[~np.isin(mols[top], exclude_mols)]
+    _, first = np.unique(mols[top], return_index=True)
+    return top[np.sort(first)[:k]]
 
 
 def _search_chunk(path: Path, precursors: list[float], peaks: list[np.ndarray], exclude_mols: list[np.ndarray],
                   exclude_rows: list[np.ndarray], k_spectra: int, k: int,
-                  exclude_pos: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                  exclude_pos: np.ndarray | None = None,
+                  allowed_groups: list[np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Per query spectrum, the top-k structures (mol_id, best hybrid similarity, that spectrum's place in the
     index; -1 / 0 / -1 padded) among its `k_spectra` most similar library spectra, skipping structures
     `exclude_mols[i]` and zero similarity. Library spectra `exclude_rows[i]` (store rows) are never among
-    them, as if the index had been built without them."""
+    them, as if the index had been built without them. The optional second channel also filters by molecule
+    group and moves its structure exclusions before its own spectrum cutoff."""
     core, mols = _index(path)
     rows = np.load(path / "rows.npy", mmap_mode="r") if any(len(r) for r in exclude_rows) else None
-    blocked = None
-    if exclude_pos is not None and len(exclude_pos):
-        blocked = np.zeros(len(mols), dtype=bool)
-        blocked[exclude_pos] = True
-    out_mol = np.full((len(peaks), k), -1, np.int64)
-    out_sim = np.zeros((len(peaks), k), np.float32)
-    out_pos = np.full((len(peaks), k), -1, np.int64)
+    blocked = _EXCLUDED_POS.get(path)
+    shape = (len(peaks), 1 if allowed_groups is None else 2, k)
+    out_mol = np.full(shape, -1, np.int64)
+    out_sim = np.zeros(shape, np.float32)
+    out_pos = np.full(shape, -1, np.int64)
     for i, (p, pk) in enumerate(zip(precursors, peaks, strict=True)):
         if len(pk) == 0:
             continue
         sim = core.search_hybrid(precursor_mz=p, peaks=pk, ms2_tolerance_in_da=TOL_DA)
         if blocked is not None:
             sim[blocked] = 0
+        if exclude_pos is not None and len(exclude_pos):
+            sim[exclude_pos] = 0
         top = np.flatnonzero(sim > 0)  # nearly all library spectra share nothing with the query
         if len(exclude_rows[i]):
             top = top[~np.isin(rows[top], exclude_rows[i])]
-        if len(top) > k_spectra:  # keep everything tied with the k-th so the cut below is deterministic
-            top = top[sim[top] >= -np.partition(-sim[top], k_spectra - 1)[k_spectra - 1]]
-        top = top[np.lexsort((top, -sim[top]))][:k_spectra]  # by similarity, ties by library order
-        m, s = mols[top], sim[top]
-        keep = ~np.isin(m, exclude_mols[i])
-        m, s, top = m[keep], s[keep], top[keep]
-        _, first = np.unique(m, return_index=True)  # best spectrum per structure (sorted by similarity)
-        first = np.sort(first)[:k]
-        out_mol[i, : len(first)], out_sim[i, : len(first)], out_pos[i, : len(first)] = m[first], s[first], top[first]
+        channels = [_rank_spectra(top, sim, mols, exclude_mols[i], k_spectra, k)]
+        if allowed_groups is not None and len(allowed_groups[i]):
+            groups = allowed_groups[i]
+            found = _MOLECULE_GROUPS[mols[top]]
+            at = np.searchsorted(groups, found).clip(max=len(groups) - 1)
+            preferred = top[groups[at] == found]
+            if len(exclude_mols[i]):
+                preferred = preferred[~np.isin(mols[preferred], exclude_mols[i])]
+            channels.append(_rank_spectra(preferred, sim, mols, exclude_mols[i][:0], k_spectra, k))
+        for channel, selected in enumerate(channels):
+            n = len(selected)
+            out_mol[i, channel, :n] = mols[selected]
+            out_sim[i, channel, :n] = sim[selected]
+            out_pos[i, channel, :n] = selected
+    if allowed_groups is None:
+        return out_mol[:, 0], out_sim[:, 0], out_pos[:, 0]
     return out_mol, out_sim, out_pos
 
 
 def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: AnalogIndex, workers: int = 16,
                    k_spectra: int = K_SPECTRA, k_analogs: int = K_ANALOGS, rows: bool = False, *,
-                   query_rows: bool = False, exclude_index_rows: np.ndarray | None = None) -> pl.DataFrame:
+                   query_rows: bool = False, exclude_index_rows: np.ndarray | None = None,
+                   molecule_groups: np.ndarray | None = None,
+                   preferred_groups: dict[int, np.ndarray] | None = None) -> pl.DataFrame:
     """(qid, mol_id, sim): per query, the `k_analogs` library structures whose best spectrum (over the
     query's spectra and the structure's library spectra) is most similar. With `rows`, also `lib_row`:
     that spectrum, as a row of the indexed store. With `query_rows`, also `query_row`, the acquisition
@@ -303,7 +344,20 @@ def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: AnalogIn
     leave-one-out): `exclude_mol`, its own withheld structure, or lists of structures `exclude_mols` and of
     library spectra (rows of the indexed store) `exclude_spectra` (`casmi.exclusions`).
     `exclude_index_rows` withholds library-store rows globally before the spectrum cutoff.
+
+    With both `molecule_groups` (integer group ID per library mol_id) and `preferred_groups` (allowed group
+    IDs per qid), reuse the hybrid scan and return both the unrestricted list (`preferred=False`) and a
+    list limited to preferred groups (`preferred=True`). Only allowed groups and structures compete for
+    the preferred list's spectrum cutoff. A query without preferred groups emits its unrestricted hits.
     """
+    if (molecule_groups is None) != (preferred_groups is None):
+        raise ValueError("molecule_groups and preferred_groups must be supplied together")
+    grouped = preferred_groups is not None
+    if grouped:
+        molecule_groups = np.asarray(molecule_groups)
+        if molecule_groups.ndim != 1 or molecule_groups.dtype.kind not in "iu":
+            raise ValueError("molecule_groups must be a vector of integer IDs")
+        preferred_groups = {qid: np.unique(groups) for qid, groups in preferred_groups.items()}
     index.validate()
     index = index.path
     empty = pl.lit([], pl.List(pl.Int64))
@@ -318,38 +372,54 @@ def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: AnalogIn
           .drop_nulls("spectra").rename({"spectra": "qidx"})
           .join(qstore.meta.with_row_index("qidx").select("qidx", "mode"), on="qidx"))
     hits = [pl.DataFrame(schema={"qid": queries.schema["qid"], "mol_id": pl.Int64, "sim": pl.Float32, "lib_row": pl.Int64,
-                                "query_row": pl.Int64})]
-    with _pool(workers) as ex:
-        for m in MODES:
-            sub = qs.filter(pl.col("mode") == m)
-            if sub.height == 0 or not (index / m / "mols.npy").exists():
-                continue
+                                "query_row": pl.Int64, "preferred": pl.Boolean})]
+    modes = {index / m: qs.filter(pl.col("mode") == m) for m in MODES if (index / m / "mols.npy").exists()}
+    mode_rows, excluded = {}, {}
+    for path, sub in modes.items():
+        if not sub.height:
+            continue
+        if grouped and np.load(path / "mols.npy", mmap_mode="r").max() >= len(molecule_groups):
+            raise ValueError("molecule_groups does not cover every indexed library molecule")
+        index_rows = np.load(path / "rows.npy", mmap_mode="r")
+        mode_rows[path] = index_rows
+        if exclude_index_rows is not None and len(exclude_index_rows):
+            excluded[path] = _shared_values(np.isin(index_rows, exclude_index_rows))
+    shared_groups = _shared_values(molecule_groups) if grouped else None
+    with _pool(workers, initializer=_init_search, initargs=(shared_groups, excluded)) as ex:
+        for path, index_rows in mode_rows.items():
+            sub = modes[path]
             qidx = sub["qidx"].to_numpy()
+            qids = sub["qid"].to_numpy()
             excluded_mols = [np.asarray(x, np.int64) for x in sub["exclude_mols"].to_list()]
             excluded_rows = [np.asarray(x, np.int64) for x in sub["exclude_spectra"].to_list()]
+            no_groups = np.empty(0, dtype=np.int64)
+            allowed = [preferred_groups.get(qid, no_groups) for qid in qids] if grouped else None
             prec = qstore.precursor_mz[qidx].astype(float).tolist()
             peaks = [_clean(*qstore.peaks(int(i)), p) for i, p in zip(qidx, prec, strict=True)]
             chunks = [slice(a, a + 32) for a in range(0, len(qidx), 32)]
-            index_rows = np.load(index / m / "rows.npy", mmap_mode="r")
-            excluded_pos = (np.flatnonzero(np.isin(index_rows, exclude_index_rows))
-                            if exclude_index_rows is not None else None)
-            results = ex.map(_search_chunk, [index / m] * len(chunks), [prec[c] for c in chunks], [peaks[c] for c in chunks],
+            results = ex.map(_search_chunk, [path] * len(chunks), [prec[c] for c in chunks], [peaks[c] for c in chunks],
                              [excluded_mols[c] for c in chunks], [excluded_rows[c] for c in chunks], [k_spectra] * len(chunks),
-                             [k_analogs] * len(chunks), [excluded_pos] * len(chunks))
+                             [k_analogs] * len(chunks), [None] * len(chunks),
+                             [None if allowed is None else allowed[c] for c in chunks])
             mol, sim, pos = (np.concatenate(x) for x in zip(*results, strict=True))
             lib_row = index_rows[pos.ravel()]  # padding (-1) reads any row; dropped below
-            hits.append(pl.DataFrame({"qid": np.repeat(sub["qid"].to_numpy(), mol.shape[1]), "mol_id": mol.ravel(),
+            channels = 2 if grouped else 1
+            per_query = channels * k_analogs
+            flags = np.repeat(np.arange(channels, dtype=bool), k_analogs)
+            hits.append(pl.DataFrame({"qid": np.repeat(qids, per_query), "mol_id": mol.ravel(),
                                       "sim": sim.ravel(), "lib_row": lib_row.astype(np.int64),
-                                      "query_row": np.repeat(qidx.astype(np.int64), mol.shape[1])}
+                                      "query_row": np.repeat(qidx.astype(np.int64), per_query),
+                                      "preferred": np.tile(flags, len(qidx))}
                                      ).cast({"qid": queries.schema["qid"]}))
     hits = pl.concat(hits).filter(pl.col("mol_id") >= 0)
-    best = (hits.group_by("qid", "mol_id")
+    best = (hits.group_by("qid", "preferred", "mol_id")
             .agg(pl.struct("lib_row", "query_row").sort_by(["sim", "lib_row", "query_row"],
                                                          descending=[True, False, False]).first().alias("match"),
                  pl.col("sim").max()).unnest("match")
-            .sort(["qid", "sim", "mol_id"], descending=[False, True, False])
-            .group_by("qid", maintain_order=True).head(k_analogs))
-    return best.select("qid", "mol_id", "sim", *(["lib_row"] if rows else []), *(["query_row"] if query_rows else []))
+            .sort(["qid", "preferred", "sim", "mol_id"], descending=[False, False, True, False])
+            .group_by("qid", "preferred", maintain_order=True).head(k_analogs))
+    return best.select("qid", "mol_id", "sim", *(["lib_row"] if rows else []), *(["query_row"] if query_rows else []),
+                       *(["preferred"] if grouped else []))
 
 
 def _block_features(t: np.ndarray, s: np.ndarray) -> np.ndarray:
