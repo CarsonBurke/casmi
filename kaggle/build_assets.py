@@ -391,8 +391,10 @@ def require_data(roots: list[Path]) -> None:
 
 # What of `casmi/analogs.py` the analog index does not depend on: the candidate features computed from the analogs a
 # search returned. A served analogs.py may differ from the one an index was built under only there (and by new
-# definitions and imports none of the rest reads), as S2o-nbL's withholding does (`search_equivalent`).
+# definitions and imports none of the rest reads), as S2o-nbL's withholding does, or carry the audited stamp patch.
 ANALOG_FEATURE_SIDE = frozenset({"_feature_chunk", "analog_features"})
+# The exact frozen overlay whose bounded stamp path passed the entropy score and donor parity gate.
+STAMPED_ANALOG_SOURCE = "ec1f13fe5903e811e8ebb85a1c7396d3d73b5592048c4c22ec86cda4c26a99c6"
 
 
 def _top_level(tree: ast.Module) -> tuple[dict[str, str], set[str], list[str]]:
@@ -414,14 +416,22 @@ def _top_level(tree: ast.Module) -> tuple[dict[str, str], set[str], list[str]]:
 
 def search_equivalent(native: str, served: str) -> list[str]:
     """The definitions in which `served` (an analogs.py) differs from `native`, the one an index was built under,
-    when it differs only in `ANALOG_FEATURE_SIDE` and in additions: every other definition, assignment and top-level
-    statement of `native` is the same AST in `served`, and nothing `served` adds (a definition, an imported name)
-    rebinds a name `native` had. Raises otherwise."""
+    allowing only feature-side changes, additions and the audited stamp constructor substitution. Every other
+    definition, assignment and top-level statement of `native` is the same AST in `served`, and nothing `served`
+    adds rebinds a name `native` had. Raises otherwise."""
     (n_named, n_imported, n_rest), (s_named, s_imported, s_rest) = (_top_level(ast.parse(t)) for t in (native, served))
     changed = sorted(k for k in n_named if s_named.get(k) != n_named[k])
     added = sorted((set(s_named) | s_imported) - set(n_named) - n_imported)
     rebinds = (s_imported & set(n_named)) | ((set(s_named) - set(n_named)) & n_imported)
-    if set(changed) - ANALOG_FEATURE_SIDE or not n_imported <= s_imported or n_rest != s_rest or rebinds:
+    allowed = ANALOG_FEATURE_SIDE
+    if "_IndexedEntropySearch" in s_named:
+        if hashlib.sha256(served.encode()).hexdigest() != STAMPED_ANALOG_SOURCE:
+            raise ValueError("served analogs.py differs from the audited stamp source beyond the feature side")
+        if "_index" in changed:
+            native_loader = served.replace("core = _IndexedEntropySearch()", "core = FlashEntropySearchCore()")
+            if _top_level(ast.parse(native_loader))[0]["_index"] == n_named["_index"]:
+                allowed |= {"_index"}
+    if set(changed) - allowed or not n_imported <= s_imported or n_rest != s_rest or rebinds:
         raise ValueError(f"served analogs.py differs from the index's beyond the feature side: changed {changed}")
     return [*changed, *added]
 
@@ -430,7 +440,7 @@ def stage_entropy_reference(reference: Path, target: Path, base: Path, staged_w1
                             frozen_w1: Path | None = None) -> dict:
     """Stage the signed native-equivalent index for the released reference corpus. The staged tree's spectrum
     reader must be the one the index was built under; its analogs.py too, or else the frozen W1 tree's must be and
-    the staged one only differ from it on the feature side (`search_equivalent`, recorded in the binding)."""
+    the staged one pass `search_equivalent` (recorded in the binding)."""
     marker = reference / "complete.json"
     recorded_marker = file_digest(marker)
     receipt = json.loads(marker.read_text())
@@ -450,7 +460,8 @@ def stage_entropy_reference(reference: Path, target: Path, base: Path, staged_w1
     if (assets != runtime["assets_manifest"]
             or any(file_digest(staged_w1 / "src" / name) != pinned[name]
                    for name in ("casmi/analogs.py", "casmi/spectra.py") if name not in equivalent)
-            or (staged_w1 / "data/corpus/spectra_store").exists()):
+            or (staged_w1 / "data/corpus/spectra_store").exists()
+            or (staged_w1 / "data/corpus/structures.parquet").exists()):
         raise ValueError("entropy projection belongs to another frozen reference corpus or search implementation")
     snapshot(reference, target)
     if file_digest(target / "complete.json") != recorded_marker:
