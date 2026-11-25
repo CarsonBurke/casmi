@@ -141,11 +141,29 @@ def extract_backbone(
     *,
     read: bool = False,
     carrier_product: bool = False,
+    intensity_physics: bool = False,
 ) -> BackboneOut:
     """Read atom and row states, kinetic likelihood, and matched edges from one native pass."""
     trainable = torch.is_grad_enabled() and getattr(net, "_iso_unfrozen", False)
     with torch.set_grad_enabled(trainable):
-        return _extract_backbone(net, v, shape, hits, read, trainable and net._iso_rematerialize, carrier_product)
+        return _extract_backbone(
+            net, v, shape, hits, read, trainable and net._iso_rematerialize, carrier_product, intensity_physics
+        )
+
+
+def peak_evidence_offset(net: OmniModel, batch: dict[str, torch.Tensor], gate: torch.Tensor) -> torch.Tensor:
+    """Native per-distinct-peak Bayes evidence offset `log_range - 0.5*log(2*pi*var) - gate` `(Pu,)` float32."""
+    with torch.autocast(gate.device.type, enabled=False):
+        peak_live = batch["up_valid"]
+        slot = torch.where(peak_live, batch["up_spec"], 0)
+        domain = batch["u_domain"][slot].long()
+        mz = batch["up_mz"].float()
+        sig_ppm = net.emission.log_sigma_ppm.float().exp()[domain]
+        sig_abs = net.emission.log_sigma_abs.float().exp()[domain]
+        var = (sig_ppm * mz * 1e-6).square() + sig_abs.square()
+        log_range = torch.log(batch["u_pmz"] + 2.0).float()[slot]
+        offset = log_range - 0.5 * torch.log((2 * math.pi) * var) - gate.float()
+        return torch.where(peak_live, offset, 0.0)
 
 
 def carrier_product_metadata(
@@ -190,17 +208,8 @@ def carrier_product_metadata(
     count = counts[:-1].reshape(n_formulas, bins).float()
     cut_counts = count / count.sum(-1, keepdim=True).clamp_min(1)
 
-    peak_live = batch["up_valid"]
-    slot = torch.where(peak_live, batch["up_spec"], 0)
-    domain = batch["u_domain"][slot].long()
-    mz = batch["up_mz"].float()
-    sig_ppm = net.emission.log_sigma_ppm.float().exp()[domain]
-    sig_abs = net.emission.log_sigma_abs.float().exp()[domain]
-    var = (sig_ppm * mz * 1e-6).square() + sig_abs.square()
-    log_range = torch.log(batch["u_pmz"] + 2.0).float()[slot]
-    offset = log_range - 0.5 * torch.log((2 * math.pi) * var) - gate.float()
     return {"carrier_scan": scan, "carrier_adduct": adduct, "carrier_enabled": enabled, "cut_counts": cut_counts,
-            "peak_evidence_offset": torch.where(peak_live, offset, 0.0)}
+            "peak_evidence_offset": peak_evidence_offset(net, batch, gate)}
 
 
 def _structure_with_atoms(net: OmniModel, batch: dict[str, torch.Tensor], v: dict[str, torch.Tensor],
@@ -219,7 +228,7 @@ def _structure_with_atoms(net: OmniModel, batch: dict[str, torch.Tensor], v: dic
 
 
 def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape, hits: int, read: bool,
-                      recompute: bool, carrier_product: bool) -> BackboneOut:
+                      recompute: bool, carrier_product: bool, intensity_physics: bool = False) -> BackboneOut:
     cfg = net.cfg
     v = net.spectral_views(v)
     b, x = expand(v, shape)
@@ -294,5 +303,9 @@ def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniSha
         edge_overflow=e.edge_overflow,
         adduct_carrier=carrier,
         formula_valid=fvalid,
-        **(carrier_product_metadata(net, v, batch, s_index, q.gate) if carrier_product else {}),
+        **(
+            carrier_product_metadata(net, v, batch, s_index, q.gate)
+            if carrier_product
+            else ({"peak_evidence_offset": peak_evidence_offset(net, batch, q.gate)} if intensity_physics else {})
+        ),
     )

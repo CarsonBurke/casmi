@@ -1946,7 +1946,8 @@ class Run:
     """The network, its optimiser sets and averages, and one step graph per shape (shared pool), over a plan."""
 
     def __init__(self, cfg: OConfig, inp: Inputs, device: torch.device, stored: startup.Steps | None = None,
-                 *, sealed_parent: Path | None = None, sealed_parent_lr: dict[str, float] | None = None):
+                 *, sealed_parent: Path | None = None, sealed_parent_lr: dict[str, float] | None = None,
+                 verified_network: OmniModel | None = None):
         """`stored`: the plan's steps collated ahead (`prepare-startup`), read in place of collating them."""
         self.cfg, self.inp, self.device, self.stored = cfg, inp, device, stored
         assert len(inp.plan.nll.ends) == cfg.steps, "a configuration the plan has not sized (`Inputs.cfg`)"
@@ -1954,8 +1955,10 @@ class Run:
             raise ValueError("a verified sealed initializer requires its audited rates, a sealed plan and no other initializer")
         if cfg.warm_lr_mult and cfg.sealed_fit and sealed_parent is None:
             raise ValueError("the sealed warm learning rate requires a verified initializer")
+        if verified_network is not None and (not inp.fit or cfg.init or sealed_parent is not None):
+            raise ValueError("an injected verified network requires a sealed plan and sole initialization")
         torch.manual_seed(cfg.seed)  # rung 1's: the trunk first, the prior after it, new parts from forks
-        self.net = OmniModel(inp.omni_cfg).to(device)
+        self.net = (OmniModel(inp.omni_cfg) if verified_network is None else verified_network).to(device)
         # Loaded in place (no draw): the averages and optimiser states start from the loaded weights.
         init_path = sealed_parent or (Path(cfg.init) if cfg.init else None)
         self.init = load_kinetics(self.net, init_path) if init_path is not None else None

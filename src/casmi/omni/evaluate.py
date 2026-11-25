@@ -553,8 +553,12 @@ def kinetics_config(kin: Path) -> otrain.OConfig:
     neutral = saved.get("config", {}).get("neutral_domain", False)
     if not isinstance(neutral, bool):
         raise ValueError(f"{kin}: invalid kinetic precursor acquisition route")
+    model = saved["model_config"]
+    defaults = ForwardConfig()
+    sizes = {k: model[k] for k in ("d_model", "n_layers", "n_heads", "d_pair", "attn_pool_heads")
+             if k in model and model[k] != getattr(defaults, k)}
     return otrain.OConfig(**otrain.LADDER[KIN_NETWORK] | {"ladder": KIN_NETWORK, "init": str(kin),
-                                                         "neutral_domain": neutral})
+                                                         "neutral_domain": neutral} | sizes)
 
 
 def network_config(ckpt: Path | None, kin: Path | None) -> otrain.OConfig:

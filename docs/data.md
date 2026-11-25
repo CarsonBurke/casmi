@@ -153,7 +153,58 @@ The exact-count staging buffers occupy 34.34 GB and are read by `scripts/omni_np
 `scripts/omni_np/run.py stage-fit`. The paired eligibility receipts and independent
 `joint-plan-audit.json` are required by `scripts/omni_np/fresh.py`. `final-read-after-recovery.sh`
 preserves the registered terminal score and signed read commands during the host GPU outage.
+`runs/omni/omni-np/v4-joint/` (245 MiB) keeps the native optimizer state and six fixed EMA publications.
+The final `ema_15528.pt` (26.9 MiB) has a verified IsoFormer freeze and holdout receipt in
+`data/tmp/omni_np_v4_20261125/frozen-backbone.json`. The seven `omni-v4-clean` score channels and
+bindings (109.5 MiB) from `casmi.omni.evaluate` feed the fixed native, attribution and nomination reads
+in that experiment directory. The terminal EMA is a research artifact after the failed promotion gate.
 [V4 experiment](experiments/2026-11-25_omni-np_v4-two-stage.md)
+
+`runs/omni/omni-np/v5-{control,challengers}/` holds one 26.9 MiB terminal EMA per arm,
+plus fit receipts and logs from `scripts/omni_np/v5_readout.py`. Both reuse all 5,176
+signed joint updates; the two receipts verify 214 bit-identical frozen V4 tensors.
+`scripts/omni_np/v5_intensity.py` reuses the 3,072-update V4 positive tape and saves only
+the new head alongside the same inherited V4 tensors in its terminal EMA under
+`runs/omni/omni-np/v5-intensity/` (26.9 MiB terminal EMA). The registered score names are
+`omni-v5-control`, `omni-v5-challengers`, and `omni-v5-intensity` in the seven existing
+evaluation packs (329.3 MiB across the scored tables and bindings).
+`data/tmp/omni_np_v5_20261125/` (272 KiB on disk) holds the physical-rival and channel
+receipts from `scripts/omni_np/{v5_diagnose,v5_evaluate}.py`, and the held-read launcher
+and queue receipts. No new structure, fragment or acquisition store is built.
+[V5 experiment](experiments/2026-11-25_omni-np_v5-readout-intensity.md)
+
+The 512-wide likelihood capacity fit in `runs/omni/omni-np/wide-mle/` (397 MiB including
+the 98.8 MiB terminal EMA and 297.2 MiB optimizer resume state) replays the exact
+same signed V4 MLE tape with `scripts/omni_np/v4_likelihood.py`. Its checkpoint config records
+the wider parameters and fixed dose. `data/tmp/omni_np_capacity_20261125/` (76 KiB) holds the real-update profile,
+fit and score queue receipts, held scoring launcher, and the paired scope summaries from
+`scripts/omni_np/capacity_read.py`. The `omni-v4-wide` FP16 score name addresses the existing
+evaluation packs. The two missing `omni-v4-mle` H1 and z_np score bindings are produced from the
+unchanged control checkpoint.
+[Capacity experiment](experiments/2026-11-25_omni-np_capacity-at-dose.md)
+
+`data/tmp/omni_engine_a_20261125/folds/` (13 MiB) is the signed four-fold recipient route from
+`scripts/omni_np/engine_a_folds.py`. `routes.parquet` maps all 1,601,698 eligible V4 acquisitions
+to normalized key, physical owner, registered copy root and complement fold. `keys.parquet` maps
+240,400 keys to their transitive component representative and fold. The manifest binds every input
+and certifies zero external holdout overlap and zero key/root crossings. `fold-strata.json`
+reports the existing V4 condition strata by that route. The route is a fold assignment for future
+out-of-fold teachers.
+`peak-weights.json` measures low-intensity weight on the frozen NP500-right and H1 retained scans.
+`fragment-fallback.json` joins those panels' native packed fallback flags to V4's fixed likelihood rival pairs.
+Their builders and input bindings are in the same experiment directory.
+`runs/omni/omni-np/engine-a-frozen/ema_15528.pt` (26.9 MiB) is the fixed score variant from
+`scripts/omni_np/engine_a_arm.py`; its binding signs the original terminal V4 tensors and the .5
+conserving intensity coefficient. No new weights are fit. The `omni-a-bilateral` scores use the
+existing seven packed evaluation tables.
+[Engine A experiment](experiments/2026-11-25_omni-np_engine-a-conserved.md)
+
+`data/tmp/omni_engine_a_20261125/heavy-support/` (224 KiB) holds the native-edge-verified NP500/H1
+heavy pair support audit from `scripts/omni_np/heavy_support.py`. Its manifest binds the selected raw
+acquisitions, native geometry and derived pair, scan and grouped weights. The result is a fixed-pair
+coverage read with no new shared structure or spectrum store.
+[Heavy fragment support](experiments/2026-11-25_omni-np_heavy-fragment-support.md)
+
 
 `data/tmp/omni_np_kin2_gap_20261125/` (428 KiB) holds digest-bound training-exposure and paired rank
 receipts for the historical Kin2 lineage and sealed V1–V3. `scripts/omni_np/kin2_audit.py` replays the
@@ -176,6 +227,46 @@ The Stage 3 training builder `scripts/iso_unified/lists_s3.py` binds metric keys
 `serve/w1-k128-qual.parquet` and its receipt bind 65,416 frozen nominees over 512 counted W1 queries for whole-query K128 profiling. `w1-recovery/` holds the exact 2,750-query reach and loss-stage audit (193 KB). `scripts/iso_unified/w1_recovery.py` replays fixed-budget and append-only nomination and binds catalogue, historical pool and writer witnesses. [K128 profile](experiments/2026-11-24_iso-unified_serve-k128-throughput.md) · [Recovery audit](experiments/2026-11-24_iso-unified_w1-recovery.md)
 
 `w1-pair/` contains four- and five-reader K128 slates and their independent `eval/` and `evidence/` receipts. `scripts/iso_unified/w1_pair.py` reflinks the counted W1 prefix into `shared/` and appends 1.12 GB of cached graph payload. The common store holds 378,611 candidate draws and 926,700 counted instances. Each scorer view retains all 2,750 bags and 351,632 candidate rows at K128. [Paired W1 read](experiments/2026-11-24_iso-unified_w1-pair.md)
+
+### W1 ranker feature-family autopsy
+
+`data/tmp/w1_autopsy_20261125/` binds the 351,632 W1 K128 candidates to the
+archived `mk` rank matrix and 2,750 query bags. The 7.8 MiB `stage/` contains
+the immutable refit plan, exact physical ordinals, query ledger and V2 rank
+read. `stage-identity/` (7.8 MiB) extends the read with matching keys from the
+signed R4 donor roster. `stage-v3/` (7.9 MiB) adds the matched diagnostic V3
+score ranks. `scripts/w1_autopsy/report.py` builds these without copying
+structure, acquisition or feature tensors. `refits/` (213 MiB) holds one ordered K128
+score vector and fit receipt per 300-round family intervention, built by
+`scripts/w1_autopsy/refit.py`. `archive-check.json` proves direct replay of
+the three reused boosters. `scripts/w1_autopsy/collect.py` binds those inputs
+and writes `family/` (488 KiB) and the complete `family-complete/` (640 KiB)
+with the V3 read and both query guards.
+`pilot-threaded/` (18 MiB) and `pilot-read/` (196 KiB) keep the
+resource probes and interim receipt cited by the refit experiment.
+[Cell ledger](experiments/2026-11-25_w1-autopsy_cell-gap.md) ·
+[Feature-family refits](experiments/2026-11-25_w1-autopsy_family-refits.md)
+
+`slate-geometry/` (42 MiB) reuses the same stage tables by symlink and keeps
+five exact W1 refit score tapes with a family/cell analysis for both copy guards.
+`scripts/w1_autopsy/slate_geometry.py` binds the new selectors to the archived
+matrix. `forward-complement/` and `forward-complement-sealed/` (264 KiB each)
+keep per-query ranks and paired reads over both V3 R4 and native forward
+columns and the fixed-score OOF forward mix. `scripts/w1_autopsy/forward_complement.py`
+gathers three signed mmap columns at the same 351,632 ordinals and fits no
+new model. [Geometry split](experiments/2026-11-25_w1-autopsy_slate-geometry.md) ·
+[Forward complement](experiments/2026-11-25_w1-autopsy_forward-complement.md)
+
+`route-evidence/` (44 MiB) links the original signed slate, adds five exact
+300-round score tapes and compares their paired rank contribution with the
+retrieval-off fit. `scripts/w1_autopsy/route_evidence.py` stages the selectors
+and `scripts/w1_autopsy/route_read.py` binds the final read. `donor-edit-alignment/`
+(516 KiB) holds the formula-exact witnessed routes, candidate/owner counts,
+97 query ranks and two consensus reads from the signed W1 R25 archive.
+`scripts/w1_autopsy/donor_edit_alignment.py` uses the shared edit and metric
+key caches, and `scripts/w1_autopsy/donor_edit_read.py` reuses the signed
+witnesses and existing Morgan values. [Count refits](experiments/2026-11-25_w1-autopsy_route-evidence.md) ·
+[Measured donor alignment](experiments/2026-11-25_w1-autopsy_donor-edit-alignment.md)
 
 ### IsoFormer Stage 3 kinetic unfreezing
 
@@ -3237,3 +3328,157 @@ mixed slot rows. The experiment's `replay.py` extracts the source and runs
 `casmi.absent.kaggle_beam --served-only` using the shared key cache. The release's
 shadow uses the same reader with the live incumbent and signed first-four donors.
 [Archive qualification](experiments/2026-11-25_iso-kaggle_served-only-beam-rendezvous.md)
+
+`data/tmp/foundations_20261125/msg-structure-audit/` (80 KiB) contains 431
+blind z_np mass-window structure nominees, the late exact support join and
+3,454 per-query MSG release and train-fold exposure flags across W1,
+NP500 and z_np. `scripts/foundations/msg_audit.py` uses the existing
+metadata-only MSG structure ledger and sealed production query masses.
+[Result](experiments/2026-11-25_foundations_msg-structure-audit.md)
+
+`data/tmp/c3_macro_20261125/` holds the guarded macro study. `slates/` (436 KiB)
+seals 470 masked W1 and 738 clean-z query bags with served structural founders and
+a precursor-derived clean-z formula. `baseline/`, `terminal/`, `macro/`, and
+`exchange/` are independent exact drawing tapes, totalling about 1.8 MiB.
+`bank/` (1.3 MiB) seals 29,144 distinct typed rooted motifs harvested from the
+guarded measured-only fit. `read-*/` holds the late exact-support comparisons.
+`autopsy*/` contains retrospective certificate reports with no persisted held
+motif templates. The builders are `scripts/editsearch/c3_macro_inputs.py`,
+`c3_macro_benchmark.py`, `c3_macro_bank.py`, and `c3_macro_autopsy.py`.
+[Autopsy](experiments/2026-11-25_c3-iterate_macro-autopsy.md) ·
+[Local operators](experiments/2026-11-25_c3-iterate_macro-edits.md) ·
+[Rooted exchange](experiments/2026-11-25_c3-iterate_macro-rooted-swap.md)
+
+`data/tmp/c3_formula_20261125/diagnosis/` binds 738 clean-z physical bags to
+their 10 ppm guarded formula and recorded adducts. `stage/` (1.3 MiB) stores
+the blind formula menu, per-scan precursor hypotheses and guarded catalogue
+formula inventory. `charge-read/` (188 KiB) stores the late first-reason and
+mass compatibility audit. The builder is `scripts/editsearch/c3_formula_diagnose.py`.
+`decomposition/stage-bounded/` (41 MiB) holds the frozen 10 and 30 ppm formula
+menus for the same 738 bags. `decomposition/read-bounded/` (56 KiB) holds
+late formula ranks, composition eligibility and mass support. Build both
+with `scripts/editsearch/c3_formula_decomposition.py`. These are evaluation
+artifacts and carry no structure seeds or training inputs.
+[Formula replay](experiments/2026-11-25_c3-iterate_formula-failures.md) ·
+[Open decomposition](experiments/2026-11-25_c3-iterate_formula-decomposition.md)
+
+`data/tmp/c3_open_catalogue_20261125/final/` (2.1 MiB) binds 1,208 physical
+bags and 276,455 formula-window rows to the current native isomer and drawing
+variant indexes and eight allowed structure source families. It holds the
+prelabel formula windows, the exact-key witness join and panel coverage.
+Build with `scripts/editsearch/c3_open_catalogue_audit.py` using the signed
+source normalization ledgers. The result is an evaluation census.
+`raw-omitted/` (40 KiB) binds the 226,692 raw database rows omitted by the
+native map to the 534 z_other queries and records the Enveda owner overlap
+for all three panels. Build with `scripts/editsearch/c3_open_catalogue_omissions.py`.
+[Catalogue census](experiments/2026-11-25_c3-iterate_open-catalogue.md)
+
+`data/tmp/c3_formula_rank_20261125/` holds the formula score and blind candidate
+read for 738 sealed clean-z bags. `stage/` (1.8 MiB) binds 35,755 native
+formula hypotheses and the physical foreign-peak pairing. `loss/stage/`
+(2.5 MiB) preserves those scores and adds the conditional loss and guarded
+reserve arms. Each corresponding `read/` stores the late formula ranks and
+family paired intervals. Build with `scripts/editsearch/c3_formula_rank.py`.
+`structures/` (836 KiB) stores the fixed K25 drawing arms, one-formula beam
+output and direct MassSpecGym and drawing-variant nominees. `structure-read/`
+joins exact keys after issuance. `loss/structures/` (864 KiB) and
+`loss/structure-read/` (52 KiB) hold the fixed-budget five-formula replay,
+reusing the original direct tape. Build with `scripts/editsearch/c3_formula_reach.py`.
+These ledgers are evaluation artifacts.
+[Formula evidence](experiments/2026-11-25_c3-iterate_formula-ms2-rank.md) ·
+[Loss graph](experiments/2026-11-25_c3-iterate_formula-loss-graph.md) ·
+[Structure reach](experiments/2026-11-25_c3-iterate_formula-c3-reach.md)
+
+`data/tmp/c3_formula_fit_20261125/` holds the guarded fitted formula posterior.
+`roster/` (340 KiB) binds 6,000 fit and 1,500 selection owners to 19,858
+physical scans. `features/` (84 MiB) seals the 20 ppm native formula menu
+and 588,369 right-spectrum / 61,766 paired hypotheses, with labels stored
+only for fit and selection. `drift/features/` adds the rescaled evidence
+to the unchanged base tape. Its 110 MiB parent also holds the refitted model
+and late ranks. `fit/`, `balanced/` and `mixture/` hold fixed selection
+and score receipts. `precursor-peak/` (28 KiB) binds the retained centroid
+census. Builders are `scripts/editsearch/c3_formula_fit_{inputs,features,read}.py`.
+[Fit roster](experiments/2026-11-25_c3-iterate_formula-fit-roster.md) ·
+[Posterior](experiments/2026-11-25_c3-iterate_formula-posterior.md) ·
+[Shared drift](experiments/2026-11-25_c3-iterate_formula-shared-drift.md)
+`competition/` (102 MiB) extends the same features with six per-peak
+window-relative statistics and stores the refitted models and late read.
+The producer streams likelihood blocks without retaining a peak-by-formula
+file. Consumers are the fitted formula reader and clean-z evaluation.
+[Window-relative evidence](experiments/2026-11-25_c3-iterate_formula-full-window-competition.md)
+`isotopes/` (94 MiB) extends the base tape with precursor and fragment isotope
+evidence and contains the refit and late ranks. Build with
+`scripts/editsearch/c3_formula_isotope.py` and the existing formula reader.
+`data/tmp/c3_formula_isotopes_20261125/census.json` binds the spacing census
+from the 2,282 physical held scans, built by `scripts/editsearch/c3_isotope_census.py`.
+[Isotope evidence](experiments/2026-11-25_c3-iterate_formula-isotopes.md)
+
+`data/tmp/c3_site_20261125/` (816 KiB) holds the signed guarded K16
+spectral donor projection, blind fitted five-formula proposal menus, atom
+and shuffled route slates, exact-support witnesses and the held-only read.
+Build with `scripts/editsearch/c3_site_benchmark.py` and
+`scripts/editsearch/c3_site_support_audit.py`. These are research artifacts
+consumed by the site comparison and historical beam diagnosis.
+[Site posterior](experiments/2026-11-25_c3-iterate_site-posterior.md)
+
+`data/tmp/c3_formula_portfolio_20261125/archive/` (520 KiB) combines
+the fixed K25 guarded K1 slate with up to five distinct candidates from
+each fixed-menu site arm. The signed output and held read are built by
+`scripts/editsearch/c3_formula_site_archive.py`.
+[Fixed-width replay](experiments/2026-11-25_c3-iterate_formula-site-archive.md)
+`part{0,1,2,3}/`, `slate/` and `read/` under the same root hold about
+2.4 MiB of research ledgers for 738 queries. The manifest binds 3,680
+formula plans, the two-hop/bridge candidate geometry across three views,
+fixed K25 issues and held-only reach. Build and read with
+`scripts/editsearch/c3_formula_site_portfolio.py`.
+[Two-hop portfolio](experiments/2026-11-25_c3-iterate_formula-site-portfolio.md)
+
+`data/tmp/c3_site_distance_20261125/final/` (64 KiB) holds exact local
+edit support for the issued K16 donor roster and the actual truth-formula
+portfolio founder attempts. Build with
+`scripts/editsearch/c3_site_distance.py` from the sealed candidate and
+archive receipts. The late diagnostic exports no truth drawings.
+[Founder distance](experiments/2026-11-25_c3-iterate_site-distance.md)
+
+`data/tmp/c3_k5_founders_20261125/` holds the corrected continuation and
+matched per-formula founder experiments. `scaffold-ranks/` (156 KiB) contains
+3,698 K4 rows from the guarded K16-to-Morgan transfer. The `neutral-catalogue/`
+and `neutral-scaffold/` proposal and held-read directories total about 1.9 MiB.
+The neutral-hop trace binds the archived five strict same-formula intermediate
+cases. `pmi-prepared/` (27 MiB) holds signed raw-acquisition evidence and
+22,447 physical catalogue pairs for the fixed 3k measured EMA. Builders are
+`scripts/editsearch/c3_k5_scaffold.py`, `c3_k5_pmi.py`,
+`c3_formula_site_portfolio.py` and `c3_site_distance.py` in the same directory.
+The scorer's `pmi-ranks/` (700 KiB) contains 3,697 signed K4 rows and the
+copy-closed eligible catalogue. `neutral-pmi/` (996 KiB) holds the paired
+proposal, exact K25 and founder-distance ledgers. The partial-checkpoint
+receipts are experimental.
+[Corrected portfolio](experiments/2026-11-25_c3-iterate_k5-founder-continuation.md) ·
+[Partial PMI](experiments/2026-11-25_c3-iterate_k5-partial-pmi.md)
+
+`data/tmp/foundations_20261125/stage3-bag-capacity/` holds the Stage 3
+capacity and K16 prototype receipts. The final `native-geometry/`
+ledger (13 MiB) gives one selected pivot and native/full-catalogue
+formula capacity per corrected V4 key. It also has 128 native sample
+bags, 2,048 candidate rows and a signed count reuse/missing partition.
+`scripts/foundations/stage3_capacity.py` reads the existing V4 fit,
+rival and joint-geometry receipts without creating a new packed store.
+[Capacity read](experiments/2026-11-25_foundations_stage3-bag-capacity.md)
+
+### Blind clean-z neural formula portfolio
+
+`data/tmp/c3_neural_portfolio_20261125/portfolio/` (1.3 MiB) binds the
+same 738 physical query bags to the fitted and precursor-only formula
+menus and to exact catalogue, variant and structure-only MassSpecGym
+candidates. It carries K128 slot ranks and a shared writer request plan.
+`support/` (24 KiB) is its separate exact-key read. The
+`prompts/` lossless tape (127 MiB) uses V3 copy-closed measured donor
+slots and native peak evidence recomputed for 3,816 query/formula pairs.
+`geometry/` (1.1 GiB) holds one graph and acquisition store plus pending
+edge geometry for 72,065 graph-scan pairs over 42,915 native candidate
+rows. Identical candidate order for the same query shares a native
+scorer bag. The builders and readers are
+`scripts/editsearch/c3_neural_{portfolio,writer,score}.py`.
+[Nomination](experiments/2026-11-25_c3-iterate_neural-formula-catalogue.md)
+· [Writer](experiments/2026-11-25_c3-iterate_neural-formula-writer.md)
+· [Scorer](experiments/2026-11-25_c3-iterate_neural-formula-scorer.md).

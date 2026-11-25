@@ -3,8 +3,9 @@ import pytest
 
 from casmi.absent import live_beam
 from casmi.absent.evolve import Parent, Proposal, _build_wire
-from casmi.absent.live_beam import BeamPolicy, nominate
+from casmi.absent.live_beam import BeamPolicy, BeamRequest, nominate, nominate_batch
 from casmi.chem import metric_key
+from casmi.generate.delta import counts, graph_counts
 from casmi.generate.edit_beam import Neighbour
 from casmi.generate.switch import from_smiles
 
@@ -70,6 +71,29 @@ def test_completes_open_exact_formula_graph_without_reparsing(monkeypatch):
     assert result.keep == 0
 
 
+def test_completes_neutral_second_hop_after_reaching_target_formula(monkeypatch):
+    founder = "CCCCCCO"
+    product = metric_key("CCCOC(C)C")
+    parent = Parent(founder, metric_key(founder), 1., _build_wire(founder))
+    obs = [("[M+H]+", np.array([[43.05, 1.]]))]
+    formula = "C6H14O"
+
+    def issue(*, complete_open):
+        return nominate(.8, formula, obs, [parent], [], policy=BeamPolicy(.7, complete_open=complete_open)).raw
+
+    first = issue(complete_open=False)
+    actual = issue(complete_open=True)
+    # In this exact fixture three off-formula intermediates precede the neutral leg.
+    monkeypatch.setattr(live_beam, "_OPEN", 3)
+    off_formula = issue(complete_open=True)
+    assert actual[:len(off_formula)] == off_formula
+    assert actual[:len(first)] == first
+    assert product in {item.key for item in actual[len(off_formula):]}
+    assert parent.key not in {item.key for item in actual}
+    assert len({item.key for item in actual}) == len(actual) <= 25
+    assert all(graph_counts(from_smiles(item.smiles)) == counts(formula) for item in actual)
+
+
 def test_founder_and_acquisition_caps_bound_search(monkeypatch):
     scans = [("[M+H]+", np.array([[29.04, 1.]]))] * 12
     wire = _build_wire("CC")
@@ -101,3 +125,73 @@ def test_batched_exact_keys_share_archive_lookup_with_independent_vetoes(monkeyp
     assert [x.smiles for x in left] == ["b", "c"]
     assert [x.smiles for x in right] == ["a", "b"]
     assert seen == [["a", "b"], ["c"]]
+
+
+def test_atom_scores_follow_founder_keys_in_packed_graph_order(monkeypatch):
+    ethane = Parent("CC", "A" * 14, 1., _build_wire("CC"))
+    propane = Parent("CCC", "B" * 14, .5, _build_wire("CCC"))
+    calls = []
+    monkeypatch.setattr(live_beam, "fingerprint", lambda *args: np.zeros(live_beam.FP_WORDS, np.uint64))
+    monkeypatch.setattr(live_beam, "propose", lambda *args, **kwargs: [])
+
+    def neighbours(graph, target, remaining, references, sites, limit):
+        calls.append((len(graph), remaining, sites.tolist()))
+        return iter(())
+
+    monkeypatch.setattr(live_beam, "neighbours", neighbours)
+    obs = [("[M+H]+", np.array([[29.04, 1.]]))]
+    request = BeamRequest(.8, "C4H10", obs, [propane, ethane, ethane], [],
+                          site_evidence={ethane.key: np.array([.5, -.25])})
+    nominate_batch([request], policy=BeamPolicy(.7))
+    assert calls == [(3, 2, []), (2, 2, [.5, -.25])]
+
+
+@pytest.mark.parametrize(("key", "scores"), [
+    ("A" * 14, np.array([1.])),
+    ("A" * 14, np.array([1., float("nan")])),
+    ("A" * 14, np.array([1, 2])),
+    ("B" * 14, np.array([1., 2.])),
+])
+def test_invalid_atom_evidence_fails_closed(key, scores, monkeypatch):
+    parent = Parent("CC", "A" * 14, 1., _build_wire("CC"))
+    obs = [("[M+H]+", np.array([[29.04, 1.]]))]
+    monkeypatch.setattr(live_beam, "fingerprint", lambda *args: np.zeros(live_beam.FP_WORDS, np.uint64))
+    request = BeamRequest(.8, "C4H10", obs, [parent], [], site_evidence={key: scores})
+    with pytest.raises(ValueError, match="site evidence"):
+        nominate_batch([request], policy=BeamPolicy(.7))
+
+
+def test_second_hop_reserve_replaces_only_the_filled_tail(monkeypatch):
+    propane = Parent("CCC", "A" * 14, 1., _build_wire("CCC"))
+    first, second, completion, intermediate = map(from_smiles, ("CCCCC", "CC(C)CC", "CC(C)(C)C", "CCCC"))
+    calls = []
+    monkeypatch.setattr(live_beam, "fingerprint", lambda *args: np.zeros(live_beam.FP_WORDS, np.uint64))
+    monkeypatch.setattr(live_beam, "propose", lambda *args, **kwargs: [])
+    monkeypatch.setattr(live_beam, "_OPEN", 1)
+
+    def neighbours(graph, target, remaining, refs, sites, limit):
+        calls.append((len(graph), remaining))
+        if remaining == 2:
+            yield Neighbour(first, "direct", .8)
+            yield Neighbour(second, "direct", .7)
+            yield Neighbour(intermediate, "first-leg", .6)
+        else:
+            assert graph is intermediate and not len(sites)
+            yield Neighbour(first, "second-leg", .9)
+            yield Neighbour(completion, "second-leg", .5)
+
+    monkeypatch.setattr(live_beam, "neighbours", neighbours)
+    obs = [("[M+H]+", np.array([[29.04, 1.]]))]
+    target = "C5H12"
+    ordinary = nominate(.8, target, obs, [propane], [], policy=BeamPolicy(.7, limit=2, complete_open=True))
+    assert calls == [(3, 2)]
+    assert [x.key for x in ordinary.raw] == [metric_key(x) for x in ("CCCCC", "CC(C)CC")]
+    reserved = nominate(.8, target, obs, [propane], [],
+                        policy=BeamPolicy(.7, limit=2, complete_open=True, open_reserve=1))
+    assert calls == [(3, 2), (3, 2), (4, 1)]
+    assert reserved.raw[0] == ordinary.raw[0]
+    assert reserved.raw[1].key == metric_key("CC(C)(C)C")
+    assert reserved.raw[1].move == "complete:second-leg"
+    held = nominate(.8, target, obs, [propane], [reserved.raw[1].key],
+                    policy=BeamPolicy(.7, limit=2, complete_open=True, open_reserve=1))
+    assert held.raw == ordinary.raw

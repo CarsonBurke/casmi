@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import cache
 
@@ -18,6 +19,7 @@ _H_CODE = _encode_formula(tuple(int(i == H) for i in range(len(ELEMENTS))))
 _H_MASS = ELEMENT_MASSES[H]
 _MAX_MOTIF_ATOMS = 12  # rooted certificates are already cached through this size
 _MAX_FRAGMENTS = 2048
+_CHANNEL_NOISE = 0.20  # probability of a direct/shifted assignment flip
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,3 +176,81 @@ def site_scores(sites: list[Site], masks: tuple[tuple[int, ...], ...], weights: 
     evidence = np.array([[sum(_direction(site, mask) for mask in options) / len(options) if options else 0.0
                           for options in masks] for site in sites], dtype=np.float64)
     return evidence @ signed, evidence[:, scramble] @ signed
+
+
+def _anchor_indices(n_atoms: int, anchors: Sequence[int] | np.ndarray | None) -> np.ndarray:
+    ids = np.arange(n_atoms) if anchors is None else np.asarray(anchors, dtype=np.intp)
+    if (ids.ndim != 1 or (ids < 0).any() or (ids >= n_atoms).any()
+            or len(np.unique(ids)) != len(ids)):
+        raise ValueError("Edit anchors must be distinct donor atom indices")
+    return ids
+
+
+def _containment(n_atoms: int, masks: tuple[tuple[int, ...], ...]) -> np.ndarray:
+    evidence = np.zeros((len(masks), n_atoms), dtype=np.float64)
+    for i, options in enumerate(masks):
+        if not options:
+            continue
+        for mask in options:
+            if mask < 0 or mask.bit_length() > n_atoms:
+                raise ValueError("A fragment mask addresses atoms outside its donor graph")
+            evidence[i, _members(mask)] += 1.
+        evidence[i] /= len(options)
+    return evidence
+
+
+def atom_site_scores(n_atoms: int, masks: tuple[tuple[int, ...], ...], weights: np.ndarray,
+                     n_direct: int, scramble: np.ndarray, *,
+                     anchors: Sequence[int] | np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Return right and shuffled log posterior density relative to uniform.
+
+    A candidate edit anchor predicts containment in shifted fragments and
+    exclusion from direct fragments. Integrate distinct plausible fragment
+    masks, allow channel errors, and compare to each peak's uniform-anchor
+    background. Each channel receives half the total weight, distributed by
+    paired intensity. The shuffle reallocates annotations among assigned
+    peaks while preserving unannotated positions and the measured weights.
+    """
+    ids = _anchor_indices(n_atoms, anchors)
+    result = np.zeros((2, n_atoms), dtype=np.float64)
+    if len(ids) <= 1 or not 0 < n_direct < len(masks):
+        return result[0], result[1]
+    weights = np.asarray(weights, dtype=np.float64)
+    scramble = np.asarray(scramble, dtype=np.intp)
+    if (weights.shape != (len(masks),) or not np.isfinite(weights).all() or (weights < 0).any()
+            or scramble.shape != weights.shape or not np.array_equal(np.sort(scramble), np.arange(len(masks)))):
+        raise ValueError("Atom localization requires paired weights and a permutation of all peak rows")
+    known = np.fromiter(map(bool, masks), dtype=bool, count=len(masks))
+    observed = known & (weights > 0)
+    if not observed[:n_direct].any() or not observed[n_direct:].any():
+        return result[0], result[1]
+
+    membership = _containment(n_atoms, masks)[:, ids]
+    shuffled = membership.copy()
+    shuffled[known] = membership[scramble[known[scramble]]]
+    support = np.stack([membership, shuffled])
+    support[:, :n_direct] = 1. - support[:, :n_direct]
+    likelihood = _CHANNEL_NOISE + (1 - 2 * _CHANNEL_NOISE) * support
+    background = likelihood.mean(axis=2, keepdims=True)
+    log_ratio = np.log(likelihood / background)
+
+    mass = weights.copy()
+    mass[:n_direct] *= .5 / weights[:n_direct].sum()
+    mass[n_direct:] *= .5 / weights[n_direct:].sum()
+    # Unknown masks have spatially constant likelihood and contribute zero.
+    log_scores = log_ratio.transpose(0, 2, 1) @ mass
+    largest = log_scores.max(axis=1, keepdims=True)
+    offset = largest + np.log(np.exp(log_scores - largest).mean(axis=1, keepdims=True))
+    result[:, ids] = log_scores - offset
+    return result[0], result[1]
+
+
+def atom_site_posterior(log_evidence: np.ndarray, *, anchors: Sequence[int] | np.ndarray | None = None) -> np.ndarray:
+    """Normalize atom probabilities within the admissible anchor set."""
+    ids = _anchor_indices(len(log_evidence), anchors)
+    out = np.zeros(len(log_evidence), dtype=np.float64)
+    if len(ids):
+        active = np.asarray(log_evidence, dtype=np.float64)[ids]
+        ratio = np.exp(active - active.max())
+        out[ids] = ratio / ratio.sum()
+    return out

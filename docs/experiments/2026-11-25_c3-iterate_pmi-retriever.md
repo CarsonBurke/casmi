@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: c3-iterate
 arm: pmi-retriever
-status: running
-result: "Rebuilt full-copy complement seals 218,669 measured owners and 1,324,581 scans disjoint from 18,997 recipients; 465,186 score pairs. Replacement first slice 25994 queued."
+status: stopped
+result: "25994 completed 3,000/9,000 updates at 71.3% GPU busy, below the 80% continuation gate. Whole-process VRAM peak 14.6 GiB."
 topics: c3-absent-truth, writer, training-recipe, shortcut-leakage, eval-protocol
 code: scripts/editsearch/c3_parent_pmi_fit.py
 scratch: data/tmp/c3_parent_pmi_20261125/
@@ -190,3 +190,7 @@ that selection to downstream submissions and waits for the existing production
 profile gate. The obsolete 25849 received a cancellation request after its model
 process exited. Its monitor remained in a blocked driver syscall at verification.
 No GPU profile and no model release exist at this read.
+
+## 2026-11-25 · First slice stops at the duty gate
+
+MLQ 25994 completed the first 3,000 updates at 8.28–8.61 updates/s, with query token NLL .3911 at its fixed boundary. Whole-lease GPU busy was 71.3% over 546.6 s. Three prewarm phases account for 159.1 s. The attempt used 683.0 CPU-s, 4.91 GiB peak anonymous host memory and 14.6 GiB whole-process VRAM. Its stored state is a partial checkpoint. The continuation is stopped at the registered 80% whole-lease gate. The final retriever ranks and mixed writer dependencies have yet to release.

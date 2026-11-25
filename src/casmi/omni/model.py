@@ -60,6 +60,7 @@ from casmi.omni.contracts import (
 )
 from casmi.omni.edit import EditHead
 from casmi.omni.emission import Emission, PairHead
+from casmi.omni.intensity import IntensityHead
 from casmi.omni.inverse import Inverse
 from casmi.omni.prior import Prior, ScalarPrior
 from casmi.omni.query import DOMAIN_UNKNOWN, Query
@@ -110,6 +111,8 @@ class OmniConfig:
     inverse_dim: int = 128
     inverse_heads: int = 4
     neutral_domain: bool = False
+    intensity_scale: float = 0.0  # conditional relative-intensity score from the existing kinetic edges
+    bilateral_scale: float = 0.0  # divergence of conserved detected ion mass and linear retained intensities
 
     def __post_init__(self):
         if isinstance(self.model, dict):  # a JSON round trip
@@ -137,6 +140,10 @@ class OmniConfig:
             raise ValueError("R's list term is part of R: readout_list needs readout")
         if self.readout and self.emission != "kinetics":
             raise ValueError("R reads the kinetics emission's edge table: readout needs emission 'kinetics'")
+        if not 0 <= self.intensity_scale < float("inf") or (self.intensity_scale and self.emission != "kinetics"):
+            raise ValueError("intensity_scale must be finite and nonnegative, and needs kinetic edges")
+        if not 0 <= self.bilateral_scale < float("inf") or (self.bilateral_scale and self.emission != "kinetics"):
+            raise ValueError("bilateral_scale must be finite and nonnegative, and needs kinetic edges")
         if self.prior == "head" and self.prior_hidden < 1:
             raise ValueError("the prior head needs prior_hidden > 0 (the mle arm is prior 'none')")
 
@@ -147,13 +154,13 @@ class OmniConfig:
             "pair", False, False, False, False, "list") and self.prior != "scalar" and not self.neutral_domain
 
 
-def _fresh(on: bool, part, *args):
+def _fresh(on: bool, part, *args, **kwargs):
     """`part(*args)` built in a fork of the RNG (None if not `on`): it draws from the state it found and leaves it
     as it was, so no part's initialisation depends on which other parts exist."""
     if not on:
         return None
     with torch.random.fork_rng(devices=[]):
-        return part(*args)
+        return part(*args, **kwargs)
 
 
 # The losses a step may carry: every batch's NLL; a unit batch's matching (and the prior head's CE); an edit batch's
@@ -182,9 +189,11 @@ class OmniModel(nn.Module):
         super().__init__()
         self.cfg = cfg
         kinetics = cfg.emission == "kinetics"
+        intensity = cfg.intensity_scale > 0
         encoder, pair = FragmentEncoder(cfg.model, build=False), PairHead(cfg.model, build=False)
         build_forward(cfg.model, encoder, pair)
-        self.structure = Structure(cfg.model, kinetics, cfg.lattice, cfg.readout or cfg.edit, cfg.d_row, cfg.d_psi,
+        self.structure = Structure(cfg.model, kinetics, cfg.lattice, cfg.readout or cfg.edit or intensity,
+                                   cfg.d_row, cfg.d_psi,
                                    adduct_tables(cfg.adducts) if cfg.lattice else None, encoder)
         d = cfg.model.d_model
         self.prior = Prior(d, cfg.prior_hidden) if cfg.prior == "head" else None
@@ -192,8 +201,9 @@ class OmniModel(nn.Module):
         if cfg.query and not kinetics:
             pair.drop_gate()  # Q's per-peak gate replaces it
         # The kinetics emission keeps its own per-peak gate (fwd-v2's config) only with Q off: Q's replaces it.
-        self.emission = (_fresh(True, Emission, cfg.adducts, cfg.lattice, cfg.readout, None if cfg.query else cfg.model,
-                                None, cfg.floor) if kinetics else pair)
+        self.emission = (_fresh(True, Emission, cfg.adducts, cfg.lattice, cfg.readout or intensity,
+                                None if cfg.query else cfg.model, floor=cfg.floor, bilateral=bool(cfg.bilateral_scale))
+                         if kinetics else pair)
         self.query = _fresh(cfg.query, Query, cfg.query_dim, cfg.query_layers, cfg.d_z,
                             cfg.d_q if cfg.readout or cfg.edit else 0, cfg.model.n_adducts, cfg.query_heads)
         self.readout = _fresh(cfg.readout, Readout, cfg.d_row, cfg.d_q, cfg.readout_dim, cfg.readout_heads,
@@ -201,6 +211,7 @@ class OmniModel(nn.Module):
         self.edit = _fresh(cfg.edit, EditHead, cfg.d_row, cfg.d_q, cfg.edit_dim)
         self.inverse = _fresh(cfg.inverse, Inverse, cfg.query_dim, cfg.model.d_model, cfg.inverse_dim,
                               cfg.inverse_heads, cfg.inverse_grad)
+        self.intensity = _fresh(intensity, IntensityHead, cfg.d_row, cfg.model.n_adducts)
 
     # The pair-reduction protocol `RaggedModel` checks (scatter reduction; nothing of a batch to admit).
     pair_lse_backend = "scatter"
@@ -270,7 +281,8 @@ class OmniModel(nn.Module):
                 "readout": ([] if self.readout is None else list(self.readout.parameters()), {"units"}),
                 "inverse": ([] if self.inverse is None else list(self.inverse.parameters()), {"units"}),
                 "edit": ([] if self.edit is None else list(self.edit.parameters()), {"edit"}),
-                "prior": ([] if self.prior is None else list(self.prior.parameters()), {"units"})}
+                "prior": ([] if self.prior is None else list(self.prior.parameters()), {"units"}),
+                "intensity": ([] if self.intensity is None else list(self.intensity.parameters()), {"nll"})}
         return {k: ParamSet(ps, [p for p in ps if id(p) in hidden], frozenset(ls))
                 for k, (ps, ls) in sets.items() if ps and ls}
 
@@ -300,7 +312,8 @@ class OmniModel(nn.Module):
         return v | {"s_domain": torch.full_like(v["s_domain"], DOMAIN_UNKNOWN)}
 
     def forward_parts(self, v: dict[str, torch.Tensor], shape: OmniShape, hits: int,
-                      gate_detach: torch.Tensor | None = None, read: bool = False) -> OmniOut:
+                      gate_detach: torch.Tensor | None = None, read: bool = False, *,
+                      intensity_only: bool = False) -> OmniOut:
         """The network on a batch's device views `v`: expand, S, Q, E, prior, R, G (`OmniOut`). `gate_detach`, `read`:
         `KForward.parts`' (rung 1's molecule gate read detached by some instances; the fused read head)."""
         cfg = self.cfg
@@ -321,7 +334,7 @@ class OmniModel(nn.Module):
         else:
             prior = torch.zeros(glob.shape[0], device=glob.device)
         readout = edit = lists = None
-        if self.readout is not None:
+        if self.readout is not None and not intensity_only:
             rs, re = s, e
             if not cfg.readout_grad:  # C1: R's loss trains R alone, never S's or E's numbers (Q's inputs keep theirs)
                 t = e.table
@@ -334,6 +347,11 @@ class OmniModel(nn.Module):
             readout = j if readout is None else readout + j
         if self.edit is not None:
             edit = self.edit(s, q, batch, edits(v, shape))
+        if e.bilateral is not None and not intensity_only:
+            e = e._replace(spec_ll=e.spec_ll - cfg.bilateral_scale * e.bilateral.divergence)
+        if self.intensity is not None:
+            mark = self.intensity(s.row_state, e.table, batch).score
+            e = e._replace(spec_ll=mark if intensity_only else e.spec_ll + cfg.intensity_scale * mark)
         if q is None:
             return OmniOut(s, e, prior, readout, edit, None, None, lists)
         return OmniOut(s, e, prior, readout, edit, q.log_rho, torch.exp(q.log_rho)[batch["inst_spec"]], lists)
@@ -372,7 +390,8 @@ class OmniLoss(RaggedModel):
     `EmissionOut`) and `MATCH_INFO`."""
 
     def __init__(self, net: OmniModel, shape: OmniShape, hits: int, donor_readout_weight: float = 0,
-                 blocker_readout_weight: float = 0):
+                 blocker_readout_weight: float = 0, *, broader_challengers: bool = False,
+                 intensity_only: bool = False):
         super().__init__(net, shape, hits)
         _check(net.cfg, shape)
         if net.cfg.matching == "donor" and shape.units and shape.members < 2:
@@ -380,13 +399,17 @@ class OmniLoss(RaggedModel):
         self.gate_detach = net.cfg.gate_detach and bool(shape.units)
         self.donor_readout_weight = donor_readout_weight
         self.blocker_readout_weight = blocker_readout_weight
+        self.blocker_loss = objective.challenger_readout if broader_challengers else objective.blocker_readout
+        if intensity_only and (net.intensity is None or shape.units or net.query is not None):
+            raise ValueError("mark-only likelihood requires a positive-only kinetic shape with Q off")
+        self.intensity_only = intensity_only
 
     def _forward_tensor(self, v):
         net, sh = self.model, self.shape
         valid = torch.arange(sh.spectra, device=v["n"].device) < v["n"][1]
         # The rank instances' gates read their molecules' states detached: the CE's path into the gate stops there.
         detach = valid & (v["i_nll"] == 0) if self.gate_detach else None
-        out = net.forward_parts(v, sh, self.hits, detach)
+        out = net.forward_parts(v, sh, self.hits, detach, intensity_only=self.intensity_only)
         e = out.e
         spec_ll = e.spec_ll.float()
         res = {"logit_absmax": e.logit_absmax, "edges": e.edges, "edge_overflow": e.edge_overflow,
@@ -415,7 +438,7 @@ class OmniLoss(RaggedModel):
             res["ce"] = res["ce"] + self.donor_readout_weight * objective.matched_readout(s.r, u, matched)
         if self.blocker_readout_weight:
             ordinary = torch.ones_like(u.k, dtype=torch.bool) if matched is None else ~matched
-            res["ce"] = res["ce"] + self.blocker_readout_weight * objective.blocker_readout(s, u, ordinary)
+            res["ce"] = res["ce"] + self.blocker_readout_weight * self.blocker_loss(s, u, ordinary)
         if net.prior is not None:
             res["prior_ce"] = objective.prior_ce(out.prior[u.mol], u)
         else:  # no prior head: nothing to train (`KStep` adds the key whenever "ce" is there)

@@ -50,7 +50,10 @@ from casmi.inverse.annotate import A_ERR, A_KIND, A_MATCHED, A_MATCHES, N_ANN, N
 from casmi.inverse.model import Fourier
 from casmi.isoformer.backbone import BackboneOut
 from casmi.isoformer.carrier_product import CarrierProduct
-from casmi.isoformer.library import LibraryAnalogFusion, LibraryDonorReadout, LibraryEvidence
+from casmi.isoformer.contrastive import MolContrastiveHead
+from casmi.isoformer.frag_mask import compute_peak_atom_membership
+from casmi.isoformer.intensity import IntensityPhysics, compute_inst_peak_arrays, generative_bilateral_loss
+from casmi.isoformer.library import LibraryAnalogFusion, LibraryDonorReadout, LibraryEvidence, LibraryReadoutOut
 from casmi.kernels.frag_pool import fragment_pool
 from casmi.kernels.gather import gather, segment_pool
 from casmi.omni.query import PHASE_MASSES, phase_table, rotary_freqs, rotary_tables
@@ -103,6 +106,7 @@ class IsoFormerConfig:
     library_separate_alignments: bool = False
     library_donor_readout: bool = False
     library_flash_analog: bool = False
+    library_direct_logit: bool = False
     cand_struct_bias: bool = False  # pairwise adapted-structure similarity bias in CandComparativeBlock for close isomers
     # Stage 3 unified upgrades (all default False for 100% Stage 1/2 checkpoint parity & zero-init warm-start)
     use_absent_head: bool = False  # calibrated z_absent(q) null-candidate logit for C3 detection
@@ -112,6 +116,9 @@ class IsoFormerConfig:
     use_fit_summary: bool = False  # per-candidate spectral-fit summary + same_formula pairwise bias
     axial_peak_atom: bool = False  # candidate- & rival-aware Peak->Atom refresh inside each AxialLayer
     use_carrier_product: bool = False  # conditional product-ion and carrier branching over exact edges
+    intensity_physics: bool = False  # exact continuous MS2 intensity residuals, distribution matching & competitor readout
+    frag_atom_mask: bool = False  # exact fragment-ion vs neutral-loss atom membership bias in Stream B Peak->Atom attention
+    mol_contrastive: bool = False  # donor-centred contrastive Spectrum<->Graph dual-encoder head (zero MAX_K=3 cliff)
 
 
 class PeakBag(NamedTuple):
@@ -164,6 +171,8 @@ class PeakBag(NamedTuple):
     cand_ev: torch.Tensor | None = None  # (B_q, K_cand, E_ev) float32 provenance-free external chemistry channels
     cand_ev_valid: torch.Tensor | None = None  # (B_q, K_cand, E_ev) bool valid mask per channel
     cand_formula_id: torch.Tensor | None = None  # (B_q, K_cand) int64 per-query formula group id (-1 = unknown/pad)
+    inst_for_all: torch.Tensor | None = None  # (B_q, K_cand, S_all) int64 instance index per (query, cand, scan)
+    peak_evidence_offset: torch.Tensor | None = None  # (B_q, P) float32 Bayes signal-vs-noise offset per bag peak
 
 
 class IsoFormerOut(NamedTuple):
@@ -174,6 +183,10 @@ class IsoFormerOut(NamedTuple):
     w_ll: torch.Tensor  # (B_q,) float32 query-only ll gate
     peak_grounding: torch.Tensor | None = None  # optional (B_q, K_cand, P) float32 mean peak attention weights
     z_absent: torch.Tensor | None = None  # optional (B_q,) float32 calibrated null-candidate logit for C3 detection
+    lib_out: LibraryReadoutOut | None = None  # optional direct library readout tensors (for lib_aux_ce)
+    s_int: torch.Tensor | None = None  # optional (B_q, K_cand) float32 pure-spectral intensity logit (for int_aux_ce)
+    gen_loss: torch.Tensor | None = None  # optional () float32 bilateral generative MS2 anchor loss on truth scans
+    s_con: torch.Tensor | None = None  # optional (B_q, K_cand) float32 contrastive Spectrum<->Graph cosine (for con_aux)
 
 
 def p_absent_from_scores(
@@ -623,6 +636,30 @@ def _compiled_flex_atom(
 
 
 @torch.compile(dynamic=True)
+def _compiled_flex_atom_masked(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    av_c: torch.Tensor,
+    frag_prob: torch.Tensor,  # (N, P, A) fp16/fp32 in [0, 1]
+    peak_has: torch.Tensor,  # (N, P) bool
+    a_in: torch.Tensor,  # (H,) float32
+    a_loss: torch.Tensor,  # (H,) float32
+) -> tuple[torch.Tensor, torch.Tensor]:
+    ai = a_in.to(torch.float32)
+    al = a_loss.to(torch.float32)
+
+    def score_mod(score, b, h, q_idx, kv_idx):
+        ok = av_c[b, kv_idx] | (kv_idx == 0)
+        p_in = frag_prob[b, q_idx, kv_idx].to(score.dtype)
+        expl = peak_has[b, q_idx] & (kv_idx > 0)
+        fb = torch.where(expl, ai[h].to(score.dtype) * p_in + al[h].to(score.dtype) * (1.0 - p_in), 0.0)
+        return torch.where(ok, score + fb, float("-inf"))
+
+    return flex_attention(q, k, v, score_mod=score_mod, return_lse=True)
+
+
+@torch.compile(dynamic=True)
 def _compiled_flex_cand(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -877,7 +914,9 @@ class PeakAtomCross(nn.Module):
     using fused `flex_attention(..., return_lse=True)` on CUDA.
     """
 
-    def __init__(self, d_model: int, d_mol: int, heads: int, *, zero_init_lse: bool = False):
+    def __init__(
+        self, d_model: int, d_mol: int, heads: int, *, zero_init_lse: bool = False, frag_atom_mask: bool = False
+    ):
         super().__init__()
         if d_model % heads != 0:
             raise ValueError(f"d_model {d_model} not divisible by cross_heads {heads}")
@@ -895,6 +934,22 @@ class PeakAtomCross(nn.Module):
         if zero_init_lse:
             nn.init.zeros_(self.lse_proj.weight)
             nn.init.zeros_(self.lse_proj.bias)
+        if frag_atom_mask:
+            # Multi-head physics head bank init (immediate fragment-ion vs neutral-loss specialization from step 1;
+            # `out_proj` is already zero-init!): [strict ion, soft ion, strict neutral-loss, free global].
+            in_init = torch.zeros(heads)
+            loss_init = torch.zeros(heads)
+            q1 = max(1, heads // 4)
+            q2 = max(q1, heads // 2)
+            q3 = max(q2, (3 * heads) // 4)
+            in_init[:q1], loss_init[:q1] = 3.0, -3.0
+            in_init[q1:q2], loss_init[q1:q2] = 1.5, -0.5
+            in_init[q2:q3], loss_init[q2:q3] = -2.0, 3.0
+            self.frag_in_bias = nn.Parameter(in_init)
+            self.frag_loss_bias = nn.Parameter(loss_init)
+        else:
+            self.frag_in_bias = None
+            self.frag_loss_bias = None
 
     def forward(
         self,
@@ -904,6 +959,9 @@ class PeakAtomCross(nn.Module):
         mol_n_tokens: torch.Tensor,  # (M,) float32 = n_atoms + 1
         cand_mol: torch.Tensor,  # (B_q, K) int64
         cand_valid: torch.Tensor,  # (B_q, K) bool
+        *,
+        frag_prob: torch.Tensor | None = None,  # optional (B_q, K, P, A_batch) in [0, 1]
+        peak_has: torch.Tensor | None = None,  # optional (B_q, K, P) bool
     ) -> torch.Tensor:
         K = cand_mol.shape[1]
         M, A, _ = mol_tokens.shape
@@ -930,9 +988,22 @@ class PeakAtomCross(nn.Module):
         av_c = mol_valid.index_select(0, cm)  # (B_q * K, A)
         n_tok_c = mol_n_tokens.index_select(0, cm).clamp(min=1.0)  # (B_q * K,)
 
+        use_fmask = (
+            self.frag_in_bias is not None
+            and self.frag_loss_bias is not None
+            and frag_prob is not None
+            and peak_has is not None
+        )
         if _can_flex(q_c) and P >= 16 and A >= 16:
             # Compiled FlexAttention gives fused O(1)-memory cross-attn AND exact per-head LSE!
-            out, lse = _compiled_flex_atom(q_c, k_c, v_c, av_c)
+            if use_fmask:
+                out, lse = _compiled_flex_atom_masked(
+                    q_c, k_c, v_c, av_c,
+                    frag_prob.reshape(B_q * K, P, A), peak_has.reshape(B_q * K, P),
+                    self.frag_in_bias, self.frag_loss_bias,
+                )
+            else:
+                out, lse = _compiled_flex_atom(q_c, k_c, v_c, av_c)
             # lse: (B_q * K, H, P) float32 -> size-normalise by log(n_atoms + 1)
             lse_norm = (lse.float() - torch.log(n_tok_c)[:, None, None]).clamp(-10.0, 10.0)
             lse_feat = lse_norm.permute(0, 2, 1).view(B_q, K, P, H)
@@ -942,6 +1013,12 @@ class PeakAtomCross(nn.Module):
             with torch.autocast(q_c.device.type, enabled=False):
                 scale = 1.0 / math.sqrt(hd)
                 logits = torch.matmul(q_c.float(), k_c.float().transpose(-1, -2)) * scale  # (N, H, P, A)
+                if use_fmask:
+                    fp_flat = frag_prob.reshape(B_q * K, 1, P, A).float()
+                    expl = peak_has.reshape(B_q * K, 1, P, 1) & (torch.arange(A, device=q_c.device)[None, None, None, :] > 0)
+                    ai = self.frag_in_bias.float()[None, :, None, None]
+                    al = self.frag_loss_bias.float()[None, :, None, None]
+                    logits = logits + torch.where(expl, ai * fp_flat + al * (1.0 - fp_flat), 0.0)
                 keep = av_c[:, None, None, :] | (torch.arange(A, device=q_c.device)[None, None, None, :] == 0)
                 logits = logits.masked_fill(~keep, -1e9)
                 lse = torch.logsumexp(logits, dim=-1)  # (N, H, P)
@@ -970,6 +1047,8 @@ class IsoFormer(nn.Module):
             raise ValueError("library donor readout requires the library evidence head")
         if cfg.library_flash_analog and not cfg.library_donor_readout:
             raise ValueError("Flash analog evidence requires library donor readout")
+        if cfg.library_direct_logit and not cfg.library_donor_readout:
+            raise ValueError("direct library logit readout requires library donor readout")
 
         # 1. O(M) Graph Adapter on frozen omni-kin2 Graphormer states
         self.graph_adapter = (
@@ -1025,8 +1104,8 @@ class IsoFormer(nn.Module):
         self.peak_psi = nn.Linear(PEAK_SCALARS, d, bias=False)
         self.comp_proj = nn.Linear(COMP_SCALARS, d, bias=False) if cfg.comparative else None
 
-        # 4. Stream B: Peak->Atom cross-attention with size-normalised atom_lse + optional Stage 2 subformula annotations
-        self.peak_atom = PeakAtomCross(d, cfg.d_mol, cfg.cross_heads)
+        # 4. Stream B: Peak->Atom cross-attention with size-normalised atom_lse + optional fragment-atom mask & subformula ann
+        self.peak_atom = PeakAtomCross(d, cfg.d_mol, cfg.cross_heads, frag_atom_mask=cfg.frag_atom_mask)
         self.ann_proj = (
             nn.Sequential(nn.Linear(ANN_FEAT_DIM, d), nn.GELU(), nn.Linear(d, d))
             if cfg.use_subformula_ann
@@ -1100,7 +1179,10 @@ class IsoFormer(nn.Module):
             d, dropout=cfg.library_dropout, separate_alignments=cfg.library_separate_alignments,
         ) if cfg.library_analog else None
         self.library_donor = (
-            LibraryDonorReadout(d, dropout=cfg.library_dropout, flash_analog=cfg.library_flash_analog)
+            LibraryDonorReadout(
+                d, dropout=cfg.library_dropout, flash_analog=cfg.library_flash_analog,
+                direct_logit=cfg.library_direct_logit,
+            )
             if cfg.library_donor_readout else None
         )
 
@@ -1108,6 +1190,16 @@ class IsoFormer(nn.Module):
         if cfg.use_carrier_product:
             with torch.random.fork_rng(devices=[]):
                 self.carrier_product = CarrierProduct(cfg.d_row, d, cfg.n_adducts)
+
+        self.intensity_physics = None
+        if cfg.intensity_physics:
+            with torch.random.fork_rng(devices=[]):
+                self.intensity_physics = IntensityPhysics(d, use_absent=cfg.use_absent_head)
+
+        self.mol_contrastive = None
+        if cfg.mol_contrastive:
+            with torch.random.fork_rng(devices=[]):
+                self.mol_contrastive = MolContrastiveHead(d, cfg.d_mol, d_con=256, use_absent=cfg.use_absent_head)
 
         self._stage3_new_prefixes: tuple[str, ...] = (
             "same_formula_bias",
@@ -1117,6 +1209,8 @@ class IsoFormer(nn.Module):
             "library.",
             "carrier_product.",
             "library_donor.",
+            "intensity_physics.",
+            "mol_contrastive.",
             *(f"ax_layers.{i}.atom_cross." for i in range(cfg.ax_layers)),
         )
         self._trunk_anchors: dict[str, str] = {}
@@ -1145,6 +1239,10 @@ class IsoFormer(nn.Module):
             out_layers.extend((self.carrier_product.cut, self.carrier_product.retention, self.carrier_product.out))
         if self.library_donor is not None:
             out_layers.extend(self.library_donor.output_layers)
+        if self.intensity_physics is not None:
+            out_layers.extend(self.intensity_physics.output_layers)
+        if self.mol_contrastive is not None:
+            out_layers.extend(self.mol_contrastive.output_layers)
         for layer in self.ax_layers:
             if layer.atom_cross is not None:
                 out_layers.extend((layer.atom_cross.out_proj, layer.atom_cross.lse_proj))
@@ -1445,7 +1543,15 @@ class IsoFormer(nn.Module):
         if self.carrier_product is not None:
             cell_delta, carrier_delta = self.carrier_product(bb, bag, row_h, t_live, rp, ip_safe, ok)
             stream_a = stream_a + cell_delta.to(stream_a.dtype)
-        return stream_a * ok[..., None].to(q_peak.dtype), has_grid, lm_grid, ok, carrier_delta
+        phys_ctx = None
+        if self.intensity_physics is not None:
+            stream_phys, peak_readout_vec, inst_arrays = self.intensity_physics.stream_features(
+                bb, t_live, rp, bag.inst_peak, bag.w, bag.scan_idx, bag.scan_valid.shape[1],
+                has_grid, ok, bag.ctx_mask,
+            )
+            stream_a = stream_a + stream_phys.to(stream_a.dtype)
+            phys_ctx = (peak_readout_vec, inst_arrays)
+        return stream_a * ok[..., None].to(q_peak.dtype), has_grid, lm_grid, ok, carrier_delta, phys_ctx, t_live, rp
 
     def _hard_ctx_competition(
         self, has_grid: torch.Tensor, lm_grid: torch.Tensor, ctx_mask: torch.Tensor, ok: torch.Tensor
@@ -1521,6 +1627,8 @@ class IsoFormer(nn.Module):
         ll_avg: torch.Tensor,
         w_eff_q: torch.Tensor,
         bag: PeakBag,
+        core_for_absent: torch.Tensor | None = None,
+        lib_out: LibraryReadoutOut | None = None,
     ) -> torch.Tensor | None:
         """Calibrated null-candidate logit `z_absent = lse_ctx.detach() + delta_absent` (tail-decoy immune & scan-scale invariant)."""
         if self.absent_head is None:
@@ -1563,6 +1671,14 @@ class IsoFormer(nn.Module):
         )  # (B_q, 10)
         abs_in = torch.cat([q_summary.float(), top_repr, top_fit, scalars], dim=-1)  # (B_q, 2*d + 16)
         delta_abs = self.absent_head(abs_in).squeeze(-1)
+        if self.intensity_physics is not None and core_for_absent is not None:
+            d_phys = self.intensity_physics.absent_delta(core_for_absent, p_ctx, ref)
+            if d_phys is not None:
+                delta_abs = delta_abs + d_phys
+        if self.library_donor is not None and lib_out is not None:
+            d_lib = self.library_donor.absent_delta(lib_out, p_ctx, ref)
+            if d_lib is not None:
+                delta_abs = delta_abs + d_lib
         has_any = ref.any(dim=1)
         return torch.where(has_any, lse_ctx.detach() + delta_abs, torch.zeros_like(delta_abs))
 
@@ -1570,6 +1686,9 @@ class IsoFormer(nn.Module):
         self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False,
         library_features: LibraryEvidence | None = None,
         active_rows: torch.Tensor | None = None, edge_limit: int | None = None,
+        truth_inst_mask: torch.Tensor | None = None,
+        gen_lin_weight: float = 0.5,
+        gen_miss_weight: float = 0.5,
     ) -> IsoFormerOut:
         B_q, K, P = bag.inst_peak.shape
         dev = bag.mz.device
@@ -1609,7 +1728,9 @@ class IsoFormer(nn.Module):
                 *(None if field is None else field.index_select(0, idx) for field in library_features)
             )
             sub_out = self._forward_active(bb, sub_bag, return_grounding=return_grounding,
-                                           library_features=sub_library, edge_limit=edge_limit)
+                                           library_features=sub_library, edge_limit=edge_limit,
+                                           truth_inst_mask=truth_inst_mask,
+                                           gen_lin_weight=gen_lin_weight, gen_miss_weight=gen_miss_weight)
             score = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
             ll_w = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
             w_eff = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
@@ -1628,15 +1749,41 @@ class IsoFormer(nn.Module):
             if sub_out.z_absent is not None:
                 za = torch.zeros((B_q,), dtype=torch.float32, device=dev)
                 za[idx] = sub_out.z_absent.float()
-            return IsoFormerOut(score, ll_w, w_eff, r_iso, w_ll, gr, za)
+            lib_full = None
+            if sub_out.lib_out is not None and sub_out.lib_out.s_analog is not None:
+                so = sub_out.lib_out
+                sa = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
+                se = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
+                ha = torch.zeros((B_q,), dtype=torch.bool, device=dev)
+                he = torch.zeros((B_q,), dtype=torch.bool, device=dev)
+                sa[idx] = so.s_analog.float()
+                se[idx] = so.s_exact.float()
+                ha[idx] = so.has_analog.bool()
+                he[idx] = so.has_exact.bool()
+                lib_full = LibraryReadoutOut(pooled=score.new_zeros((B_q, K, self.cfg.d_model)), s_analog=sa, s_exact=se,
+                                             has_analog=ha, has_exact=he)
+            si_full = None
+            if sub_out.s_int is not None:
+                si_full = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
+                si_full[idx] = sub_out.s_int.float()
+            sc_full = None
+            if sub_out.s_con is not None:
+                sc_full = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
+                sc_full[idx] = sub_out.s_con.float()
+            return IsoFormerOut(score, ll_w, w_eff, r_iso, w_ll, gr, za, lib_full, si_full, sub_out.gen_loss, sc_full)
 
         return self._forward_active(bb, bag, return_grounding=return_grounding,
-                                    library_features=library_features, edge_limit=edge_limit)
+                                    library_features=library_features, edge_limit=edge_limit,
+                                    truth_inst_mask=truth_inst_mask,
+                                    gen_lin_weight=gen_lin_weight, gen_miss_weight=gen_miss_weight)
 
     def _forward_active(
         self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False,
         library_features: LibraryEvidence | None = None,
         edge_limit: int | None = None,
+        truth_inst_mask: torch.Tensor | None = None,
+        gen_lin_weight: float = 0.5,
+        gen_miss_weight: float = 0.5,
     ) -> IsoFormerOut:
         B_q, K, P = bag.inst_peak.shape
         d, H = self.cfg.d_model, self.cfg.n_heads
@@ -1650,8 +1797,28 @@ class IsoFormer(nn.Module):
 
         # 3. Dual-grounded (B_q, K, P, d) cell binding
         row_h = self._build_row_states(bb, tok_adapt, q_peak.dtype)
-        stream_a, has_grid, lm_grid, ok, carrier_delta = self._stream_a_edges(bb, bag, q_peak, row_h, edge_limit)
-        stream_b = self.peak_atom(q_peak, mol_tokens, mol_valid, mol_n_tok, bag.cand_mol, bag.cand_valid)
+        stream_a, has_grid, lm_grid, ok, carrier_delta, phys_ctx, t_live, rp = self._stream_a_edges(
+            bb, bag, q_peak, row_h, edge_limit
+        )
+        frag_prob = (
+            compute_peak_atom_membership(bb, t_live, rp, bag.inst_peak, has_grid, ok, mol_tokens.shape[1])
+            if self.cfg.frag_atom_mask
+            else None
+        )
+        stream_b = self.peak_atom(
+            q_peak, mol_tokens, mol_valid, mol_n_tok, bag.cand_mol, bag.cand_valid,
+            frag_prob=frag_prob, peak_has=has_grid,
+        )
+        gen_loss = None
+        if truth_inst_mask is not None:
+            if phys_ctx is not None:
+                log_p_hat_inst, p_hat_raw_inst, p_expl_inst = phys_ctx[1]
+            else:
+                log_p_hat_inst, p_hat_raw_inst, _d_odds, p_expl_inst = compute_inst_peak_arrays(bb, t_live, rp)
+            gen_loss = generative_bilateral_loss(
+                bb, log_p_hat_inst, p_hat_raw_inst, p_expl_inst, truth_inst_mask,
+                lin_int_weight=gen_lin_weight, missing_mass_weight=gen_miss_weight,
+            )
 
         cell = self.cell_q(q_peak)[:, None, :, :] + stream_a + stream_b
         if self.ann_proj is not None and bag.ann_table is not None and bag.cand_ann_idx is not None:
@@ -1753,18 +1920,43 @@ class IsoFormer(nn.Module):
             )
             if self.fit_summary_proj is not None and fit_summary is not None:
                 pooled = pooled + self.fit_summary_proj(fit_summary) * bag.cand_valid[..., None].float()
+            core_for_absent = None
+            s_int = None
+            r_int = None
+            if self.intensity_physics is not None and phys_ctx is not None:
+                peak_readout_core, inst_arrays = phys_ctx
+                pooled_phys, core_for_absent, s_int, r_int = self.intensity_physics.readout_features(
+                    bb, inst_arrays, peak_readout_core, bag.inst_for_all, bag.all_scan_valid,
+                    bag.all_scan_ll, rho_all, bag.cand_valid, bag.ctx_mask,
+                )
+                pooled = pooled + pooled_phys
+            con_out = None
+            if self.mol_contrastive is not None:
+                con_out = self.mol_contrastive(
+                    q_peak, q_sum, bag.valid, mol_tokens, mol_valid,
+                    bag.cand_mol, bag.cand_valid, bag.ctx_mask, bag.cand_formula_id,
+                )
+                pooled = pooled + con_out.pooled_delta
             ev_emb = self._compute_ev_embed(bag)
             if ev_emb is not None:
                 pooled = pooled + ev_emb
+            lib_out = None
             if self.library_donor is not None and library_features is not None:
-                pooled = pooled + self.library_donor(
-                    library_features, bag.valid, bag.cand_valid, bag.ctx_mask, bag.w,
+                lib_out = self.library_donor.forward_detailed(
+                    library_features, bag.valid, bag.cand_valid, bag.ctx_mask, bag.w, bag.cand_formula_id,
                 )
+                pooled = pooled + lib_out.pooled
             if self.post_cand is not None:
                 pooled = self.post_cand(pooled, bag.cand_valid, bag.ctx_mask, struct_bias=struct_bias)
             r_iso = self.readout_head(pooled).squeeze(-1)
             if carrier_delta is not None:
                 r_iso = r_iso + carrier_delta
+            if r_int is not None:
+                r_iso = r_iso + r_int
+            if con_out is not None:
+                r_iso = r_iso + con_out.r_con
+            if lib_out is not None and lib_out.r_lib is not None:
+                r_iso = r_iso + lib_out.r_lib
             r_iso = r_iso * bag.cand_valid.float()  # (B_q, K)
 
             # 6. Exact kinetic likelihood aggregation with saturating multi-scan weight
@@ -1778,10 +1970,15 @@ class IsoFormer(nn.Module):
             w_eff = w_eff_q[:, None].expand(B_q, K) * bag.cand_valid.float()
             score = ll_weighted + r_iso
             z_absent = (
-                self._compute_absent_logit(q_sum, pooled, fit_summary, score, r_iso, ll_avg, w_eff_q, bag)
+                self._compute_absent_logit(
+                    q_sum, pooled, fit_summary, score, r_iso, ll_avg, w_eff_q, bag,
+                    core_for_absent=core_for_absent, lib_out=lib_out,
+                )
                 if (self.absent_head is not None and fit_summary is not None)
                 else None
             )
+            if z_absent is not None and con_out is not None and con_out.absent_delta is not None:
+                z_absent = z_absent + con_out.absent_delta
 
         grounding = a_w.mean(dim=-1) if return_grounding else None
         return IsoFormerOut(
@@ -1792,4 +1989,8 @@ class IsoFormer(nn.Module):
             w_ll=w_ll,
             peak_grounding=grounding,
             z_absent=z_absent,
+            lib_out=lib_out if (lib_out is not None and lib_out.s_analog is not None) else None,
+            s_int=s_int,
+            gen_loss=gen_loss,
+            s_con=con_out.s_con if con_out is not None else None,
         )

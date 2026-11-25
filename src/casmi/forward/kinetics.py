@@ -54,6 +54,7 @@ from casmi.e2s.gpumatch import (
 from casmi.forward.data import C13_SHIFT, I_H, I_O, ITEMS, MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES
 from casmi.forward.isotopes import ISOTOPES, WEIGHT_SUMS, centroids, order_log_shares, pair_weights, weights
 from casmi.forward.model import CAP_NEAR, CAP_STATS, LOGIT_CAP, cap_stats, merge_cap
+from casmi.forward.peak_mass import retained_peak_mass
 from casmi.kernels import kinetic_rows
 from casmi.kernels.gather import gather, segment_amax, segment_pool
 from casmi.kernels.kinetic_rows import FLOOR, kinetic_row_logits
@@ -558,7 +559,8 @@ class Emission(nn.Module):
 
     def forward(self, terms: torch.Tensor, spec: SpectrumTerms, gate: torch.Tensor,
                 measure: tuple[torch.Tensor, torch.Tensor, torch.Tensor], b: dict[str, torch.Tensor],
-                edges: int, hits: int, table: bool = False, norm=None) -> dict[str, torch.Tensor]:
+                edges: int, hits: int, table: bool = False, norm=None, *,
+                bilateral: bool = False) -> dict[str, torch.Tensor]:
         """`match_likelihood`'s outputs ("spec_ll" (instances,) the log-likelihoods) for row terms `terms`, `spec`,
         the bounded per-peak noise logits `gate` (the batch's peaks,) and the measurement model's (offset_ppm,
         log_sigma_ppm, log_sigma_abs); plus "noise_gate" (instances,), each instance's weight-averaged gate logit,
@@ -568,12 +570,17 @@ class Emission(nn.Module):
         `normalise`: `casmi.omni.contracts.LatticeNorm`); None: the batch's materialised ones (`normaliser_rows`), if any."""
         rows, logits, extra, absmax, cap = self.row_logits(terms, spec, b, norm)
         out = match_likelihood(b | rows, logits, gate, *measure, edges=edges, hits=hits, per_peak=True,
-                               edge_table=table, log_extra=extra)
+                               edge_table=table or bilateral, log_extra=extra)
         noise = segment_pool((b["peak_w"] * gate.detach())[:, None], b["peak_spec"], b["spec_valid"].shape[0])[:, 0]
         res = {k: out[k] for k in ("spec_ll", "explained", "noise_gate", "edges", "edge_overflow", "hit_overflow")}
         res |= {"noise_gate": noise, "logit_absmax": absmax, "logit_cap": cap}
-        if table:
-            res["table"] = self.edge_table(b, rows, logits, extra, gate, measure, out, terms.shape[0])
+        if table or bilateral:
+            t = self.edge_table(b, rows, logits, extra, gate, measure, out, terms.shape[0])
+            if table:
+                res["table"] = t
+            if bilateral:
+                res["bilateral"] = retained_peak_mass(out["e_item"], t["peak"], t["log_share"], t["dmz"], t["n"],
+                                                       b["peak_mz"], b["peak_spec"], b["spec_valid"], b["peak_w"])
         return res
 
     def edge_table(self, b: dict[str, torch.Tensor], rows: dict[str, torch.Tensor], logits: torch.Tensor,

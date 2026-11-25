@@ -113,10 +113,11 @@ class Emission(nn.Module):
     `floor`: the acquisition's detection floor form (`Acquisition`'s: by domain, or by the raw peak count)."""
 
     def __init__(self, adducts: tuple[str, ...], lattice: bool, table: bool, gate: ForwardConfig | None = None,
-                 price: ItemPrice | None = None, floor: str = "domain"):
+                 price: ItemPrice | None = None, floor: str = "domain", *, bilateral: bool = False):
         super().__init__()
         self.price = price
         self.adducts, self.with_lattice, self.with_table = tuple(adducts), lattice, table
+        self.bilateral = bilateral
         self.output_layers: tuple[nn.Linear, ...] = ()  # no learned projection: S's row terms are the numbers
         self.acquisition = Acquisition(self.adducts, floor=floor)
         self.observe = KineticEmission(self.adducts)
@@ -197,13 +198,13 @@ class Emission(nn.Module):
             b = b | self.price(s, q, b, v, shape)
         out = self.observe(s.row_terms, self.spectrum_terms(batch, v, q), gate,
                            (self.offset_ppm, self.log_sigma_ppm, self.log_sigma_abs), b, edges, hits,
-                           table=self.with_table, norm=s.norm)
+                           table=self.with_table, norm=s.norm, bilateral=self.bilateral)
         table = None
         if self.with_table:
             t = out["table"] | {"table_row": out["table"]["row"]}
             table = EdgeTable(**{k: t[k] for k in EdgeTable._fields})
         return EmissionOut(out["spec_ll"], out["noise_gate"], out["logit_absmax"], out["edges"], out["edge_overflow"],
-                           out["hit_overflow"], table, out["logit_cap"], gate_cap)
+                           out["hit_overflow"], table, out["logit_cap"], gate_cap, out.get("bilateral"))
 
     def edge_rows(self, v: dict[str, torch.Tensor], shape: OmniShape):
         """`casmi.e2s.gpumatch.count_edges`' `rows` for a batch `v` of `shape`: the item rows this emission matches

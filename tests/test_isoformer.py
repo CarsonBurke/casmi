@@ -406,6 +406,55 @@ def test_loss_gauge_and_prior_cancellation():
     og = offdiag_gauge(r_ideal, u)
     assert og["gauge"].item() == 0.0
     assert og["gauge_spread"].item() == 0.0
+    assert og["truth_gauge"].item() == 0.0
+
+    # Sparse prior on truth columns (c in {0, 1} on a 64-col unit): truth_gauge must NOT be diluted by 62 decoys,
+    # while preserving exact zero gradient on matching diagonal (i, truth[i]) cells!
+    C_wide = 64
+    u_wide = Units(
+        k=torch.tensor([2], dtype=torch.long),
+        n=torch.tensor([C_wide], dtype=torch.long),
+        truth=torch.tensor([[0, 1]], dtype=torch.long),
+        mol=torch.arange(C_wide).view(1, C_wide),
+        member=torch.tensor([[True, True]]),
+        live=torch.ones(1, 2, C_wide, dtype=torch.bool),
+        prior_den=torch.ones(1, 2, C_wide, dtype=torch.bool),
+        logw=torch.zeros(1, C_wide),
+        query=None,
+    )
+    r_sparse = torch.zeros(1, 2, C_wide, requires_grad=True)
+    with torch.no_grad():
+        # Sparse NP-like prior +3.0 on truth columns 0 and 1 across both donors
+        r_sparse[:, :, 0] = 3.0
+        r_sparse[:, :, 1] = 3.0
+    og_w = offdiag_gauge(r_sparse, u_wide)
+    assert math.isclose(og_w["truth_gauge"].item(), 2.0 * 9.0, rel_tol=1e-5)
+    # Diluted gauge is ~63x smaller than truth_gauge on a 64-col unit
+    assert og_w["truth_gauge"].item() > 50.0 * og_w["gauge"].item()
+    og_w["truth_gauge"].backward()
+    # Zero gradient on diagonal truth cells (0, 0) and (1, 1); non-zero on off-diagonal truth cells (0, 1) and (1, 0)!
+    assert r_sparse.grad[0, 0, 0].item() == 0.0
+    assert r_sparse.grad[0, 1, 1].item() == 0.0
+    assert r_sparse.grad[0, 0, 1].item() > 1.0
+    assert r_sparse.grad[0, 1, 0].item() > 1.0
+
+    # isoformer_loss with truth_gauge_weight=0.0 matches default; >0 strictly adds truth_gauge / denom
+    ll_w = torch.zeros(1, 2, C_wide)
+    we_w = torch.ones(1, 2, C_wide)
+    r_d = r_sparse.detach()
+    l_base = isoformer_loss(ll_w, we_w, r_d, u_wide, gauge_weight=0.2)
+    l_zero = isoformer_loss(ll_w, we_w, r_d, u_wide, gauge_weight=0.2, truth_gauge_weight=0.0)
+    l_tg = isoformer_loss(ll_w, we_w, r_d, u_wide, gauge_weight=0.2, truth_gauge_weight=0.25)
+    assert math.isclose(l_base.total.item(), l_zero.total.item(), rel_tol=1e-7)
+    assert math.isclose(l_tg.total.item() - l_base.total.item(), 0.25 * 9.0, rel_tol=1e-5)
+
+    # Stage3TrainConfig defaults keep single-query s3_r_only_weight=0.0 separate from donor-centred S2 r_only_weight
+    from casmi.isoformer.train_s3 import Stage3TrainConfig
+
+    s3_cfg = Stage3TrainConfig(r_only_weight=0.5, truth_gauge_weight=0.25)
+    assert s3_cfg.r_only_weight == 0.5
+    assert s3_cfg.s3_r_only_weight == 0.0
+    assert s3_cfg.truth_gauge_weight == 0.25
 
 
 def test_active_query_compaction_exact():

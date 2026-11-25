@@ -78,6 +78,7 @@ from casmi.forward.kinetics import (  # noqa: F401
     RHO_KNOTS,
     ROW_TERMS,
 )
+from casmi.forward.peak_mass import PeakMass
 
 if TYPE_CHECKING:
     from casmi.omni.readout import ListInputs
@@ -489,6 +490,7 @@ class EmissionOut(NamedTuple):
     table: EdgeTable | None = None
     logit_cap: torch.Tensor | None = None
     gate_cap: torch.Tensor | None = None
+    bilateral: PeakMass | None = None
 
 
 class Scores(NamedTuple):

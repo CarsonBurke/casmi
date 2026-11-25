@@ -51,8 +51,9 @@ from casmi.isoformer.data import (
     load_kmine2_splits,
     transfer_precomputed,
 )
+from casmi.isoformer.intensity import truth_instance_mask
 from casmi.isoformer.library_data import LibrarySidecar
-from casmi.isoformer.loss import isoformer_loss, stage3_bag_loss
+from casmi.isoformer.loss import intensity_aux_loss, isoformer_loss, library_aux_loss, stage3_bag_loss
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig, p_absent_from_scores
 from casmi.isoformer.stage3 import stage3_binding
 from casmi.isoformer.stage3_data import (
@@ -141,7 +142,12 @@ class Stage3TrainConfig:
     qce_weight: float = 1.0
     hard_aux_weight: float = 0.5
     r_only_weight: float = 0.0
+    s3_r_only_weight: float = 0.0
+    s3_ll_att_weight: float = 0.0
+    s3_ll_att_scale: float = 0.30
+    s2_every: int = 1
     gauge_weight: float = 0.03
+    truth_gauge_weight: float = 0.0
     ema_epochs: float = 0.25
     val_every_steps: int = 0
     log_every: int = 50
@@ -159,7 +165,18 @@ class Stage3TrainConfig:
     use_carrier_product: bool = False
     library_donor_readout: bool = False
     library_flash_analog: bool = False
+    library_direct_logit: bool = False
+    lib_aux_weight: float = 0.0
     axial_peak_atom: bool = False
+    frag_atom_bind: bool = True
+    frag_atom_mask: bool = False
+    mol_contrastive: bool = False
+    con_aux_weight: float = 0.0
+    intensity_physics: bool = False
+    int_aux_weight: float = 0.0
+    gen_loss_weight: float = 0.0
+    gen_lin_weight: float = 0.5
+    gen_miss_weight: float = 0.5
     strict_split: bool = False
     fixed_steps: int = 0  # A predetermined update count with no model selection on internal packs.
     fit_exclusions: str = ""
@@ -243,7 +260,11 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
             use_carrier_product=cfg.use_carrier_product or base_cfg.use_carrier_product,
             library_donor_readout=cfg.library_donor_readout,
             library_flash_analog=cfg.library_flash_analog,
+            library_direct_logit=cfg.library_direct_logit,
             axial_peak_atom=cfg.axial_peak_atom or base_cfg.axial_peak_atom,
+            frag_atom_mask=cfg.frag_atom_mask or base_cfg.frag_atom_mask,
+            mol_contrastive=cfg.mol_contrastive or base_cfg.mol_contrastive,
+            intensity_physics=cfg.intensity_physics or base_cfg.intensity_physics,
         )
         bb_path = Path(ck.get("backbone_ckpt", cfg.backbone_ckpt))
         if ".snap" in bb_path.parts and "runs" in bb_path.parts:
@@ -279,7 +300,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         p_max=cfg.p_max,
         s_max=cfg.s_max,
         dropout=0.1,
-        frag_atom_bind=True,
+        frag_atom_bind=cfg.frag_atom_bind,
         row_context=True,
         anchor_bb_log_rho=True,
         use_subformula_ann=True,
@@ -295,7 +316,11 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         use_carrier_product=cfg.use_carrier_product,
         library_donor_readout=cfg.library_donor_readout,
         library_flash_analog=cfg.library_flash_analog,
+        library_direct_logit=cfg.library_direct_logit,
         axial_peak_atom=cfg.axial_peak_atom,
+        frag_atom_mask=cfg.frag_atom_mask,
+        mol_contrastive=cfg.mol_contrastive,
+        intensity_physics=cfg.intensity_physics,
     )
     model = IsoFormer(mcfg).to(device)
     if model.graph_adapter is not None:
@@ -329,7 +354,9 @@ def evaluate_s3_val(
         sh = val_shapes[bk]
         v = views(dev_buf, layouts[bk])
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-            bb = extract_backbone(backbone, v, sh, cfg.hits, read=True, carrier_product=model.cfg.use_carrier_product)
+            bb_kw = {"intensity_physics": True} if model.cfg.intensity_physics else {}
+            bb = extract_backbone(backbone, v, sh, cfg.hits, read=True, carrier_product=model.cfg.use_carrier_product,
+                                  **bb_kw)
             bag, _u = build_peak_bag(
                 v, bb, sh, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
                 peak_dropout=0.0, compute_ann=model.cfg.use_subformula_ann, pre=pre,
@@ -343,7 +370,7 @@ def evaluate_s3_val(
         assert out.z_absent is not None
         lo = stage3_bag_loss(
             out.score, out.z_absent, bag.cand_valid, meta.truth_idx, meta.bag_has_truth, meta.active,
-            absent_bce_weight=cfg.absent_bce_weight, r_iso=out.r_iso, r_only_weight=cfg.r_only_weight,
+            absent_bce_weight=cfg.absent_bce_weight, r_iso=out.r_iso, r_only_weight=cfg.s3_r_only_weight,
         )
         nb = float(lo.n_bags.item())
         np_ = float(lo.n_present.item())
@@ -470,6 +497,43 @@ def _s3_geometry(pack: Stage3Pack) -> dict:
     return {"sha256": hasher.hexdigest(), "shapes": [asdict(shape) for shape in pack.shapes]}
 
 
+def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
+    """Serialize Stage 3 optimizer config for signed resume receipts, preserving legacy equality only when semantics match."""
+    optimizer_config = _resume_config(cfg)
+    if not cfg.library_flash_analog:
+        del optimizer_config["library_flash_analog"]  # Legacy optimizer receipts omit the disabled flag.
+    if not cfg.library_direct_logit:
+        optimizer_config.pop("library_direct_logit", None)
+    if cfg.lib_aux_weight == 0.0:
+        optimizer_config.pop("lib_aux_weight", None)
+    if not cfg.intensity_physics:
+        optimizer_config.pop("intensity_physics", None)
+    if cfg.int_aux_weight == 0.0:
+        optimizer_config.pop("int_aux_weight", None)
+    if cfg.frag_atom_bind:
+        optimizer_config.pop("frag_atom_bind", None)
+    if not cfg.frag_atom_mask:
+        optimizer_config.pop("frag_atom_mask", None)
+    if not cfg.mol_contrastive:
+        optimizer_config.pop("mol_contrastive", None)
+    if cfg.con_aux_weight == 0.0:
+        optimizer_config.pop("con_aux_weight", None)
+    if cfg.gen_loss_weight == 0.0:
+        optimizer_config.pop("gen_loss_weight", None)
+        optimizer_config.pop("gen_lin_weight", None)
+        optimizer_config.pop("gen_miss_weight", None)
+    if cfg.s3_r_only_weight == 0.0 and cfg.r_only_weight == 0.0:
+        optimizer_config.pop("s3_r_only_weight", None)
+    if cfg.s3_ll_att_weight == 0.0:
+        optimizer_config.pop("s3_ll_att_weight", None)
+        optimizer_config.pop("s3_ll_att_scale", None)
+    if cfg.s2_every == 1:
+        optimizer_config.pop("s2_every", None)
+    if cfg.truth_gauge_weight == 0.0:
+        optimizer_config.pop("truth_gauge_weight", None)
+    return optimizer_config
+
+
 def _joint_fit_binding(cfg: Stage3TrainConfig, train: Stage3Pack, val: Stage3Pack, sha: str | None,
                        exclusion: dict | None, library: dict | None, *,
                        raw_spectra_store: Path | None = None) -> dict | None:
@@ -503,7 +567,7 @@ def _joint_fit_binding(cfg: Stage3TrainConfig, train: Stage3Pack, val: Stage3Pac
                 or stage_inputs["raw_peak_offsets"] != receipt.file_digest(raw / "peak_off.npy")
                 or stage_inputs["spectra_offsets"] != receipt.file_digest(groups / "spectra/off.npy")):
             raise ValueError("the backbone, Flash sidecar or spectra differ from the counted V4 fit")
-    if (stage_cfg["donor_missing"] or stage_cfg["steps"] != cfg.fixed_steps
+    if (stage_cfg["donor_missing"] or cfg.fixed_steps <= 0 or cfg.fixed_steps > stage_cfg["steps"]
             or stage_cfg["s3_units"] != cfg.s3_max_units
             or stage_cfg["s3_inputs"] != stage3_binding(s3, s3 / "edges.npz")
             or max(stage_cfg["donor_widest"], stage_cfg["s3_widest"]) > cfg.hits
@@ -511,9 +575,7 @@ def _joint_fit_binding(cfg: Stage3TrainConfig, train: Stage3Pack, val: Stage3Pac
             or stage_inputs["blocked_bags"] != exclusion
             or any(stage_inputs[role] != digests[name] for role, name in s2_inputs.items())):
         raise ValueError("the signed donor/S3 plan differs from its exact CPU coverage and packing receipt")
-    optimizer_config = _resume_config(cfg)
-    if not cfg.library_flash_analog:
-        del optimizer_config["library_flash_analog"]  # Legacy optimizer receipts omit the disabled flag.
+    optimizer_config = _stage3_optimizer_config(cfg)
     return {
         "format": "stage3-kinetic-axial-v1", "config": optimizer_config, "backbone_sha256": sha,
         "inputs": digests, "donor_witness": receipt.file_digest(witness),
@@ -529,8 +591,10 @@ def _fixed_result(run_dir: Path, step: int) -> None:
 def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg: IsoFormerConfig, device,
                    *, meta: Stage3MetaBatch | None = None, require_edges: bool = False):
     with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-        bb = extract_backbone(backbone, v, shape, cfg.hits, read=meta is not None,
-                              carrier_product=mcfg.use_carrier_product)
+        bb_kw = {"intensity_physics": True} if (mcfg.intensity_physics or cfg.gen_loss_weight > 0.0) else {}
+        unfrozen = getattr(backbone, "_iso_unfrozen", False)
+        bb = extract_backbone(backbone, v, shape, cfg.hits, read=(meta is not None and not unfrozen),
+                              carrier_product=mcfg.use_carrier_product, **bb_kw)
         if require_edges:
             torch._assert_async((bb.edge_overflow == 0).all(), "Stage 3 co-trainer kinetic edge overflow")
         hard = {"hard_k": cfg.hard_k} if meta is None else {}
@@ -538,12 +602,29 @@ def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg:
             v, bb, shape, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
             peak_dropout=cfg.peak_dropout, compute_ann=mcfg.use_subformula_ann, pre=pre, **hard,
         )
+        t_mask = None
+        if cfg.gen_loss_weight > 0.0 and bag.inst_for_all is not None:
+            if meta is None and units is not None:
+                t_mask = truth_instance_mask(
+                    bag.inst_for_all, bag.all_scan_valid,
+                    units.truth.reshape(-1), units.member.reshape(-1), bb.spec_ll.shape[0],
+                )
+            elif meta is not None:
+                t_mask = truth_instance_mask(
+                    bag.inst_for_all, bag.all_scan_valid,
+                    meta.truth_idx, meta.bag_has_truth & meta.active, bb.spec_ll.shape[0],
+                )
+        gen_kw = (
+            {"truth_inst_mask": t_mask, "gen_lin_weight": cfg.gen_lin_weight, "gen_miss_weight": cfg.gen_miss_weight}
+            if t_mask is not None
+            else {}
+        )
         if meta is None:
-            out = model(bb, bag)
+            out = model(bb, bag, **gen_kw)
         else:
             bag = bag._replace(cand_formula_id=meta.cand_formula_id, cand_ev=meta.cand_ev,
                                cand_ev_valid=meta.cand_ev_valid)
-            out = model(bb, bag, library_features=meta.library_features)
+            out = model(bb, bag, library_features=meta.library_features, **gen_kw)
     return out, bag, units
 
 
@@ -587,6 +668,12 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         raise ValueError("separate library alignments require a signed library sidecar")
     if cfg.library_flash_analog and (not cfg.library_sidecar or not cfg.library_donor_readout):
         raise ValueError("Flash analog training requires a signed library sidecar and library donor readout")
+    if cfg.library_direct_logit and (not cfg.library_sidecar or not cfg.library_donor_readout):
+        raise ValueError("direct library logit readout requires a signed library sidecar and library donor readout")
+    if cfg.lib_aux_weight < 0.0:
+        raise ValueError("lib_aux_weight must be nonnegative")
+    if cfg.lib_aux_weight > 0.0 and not cfg.library_direct_logit:
+        raise ValueError("lib_aux_weight requires --library-direct-logit")
     if cfg.unfreeze_backbone_mode != "none" and not cfg.backbone_sha256:
         raise ValueError("joint Stage 3 training requires the independently attested backbone SHA-256")
     if verify_initial and (not profile_steps or cfg.unfreeze_backbone_mode == "none"):
@@ -627,6 +714,14 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
     model_config = asdict(mcfg)
     if not mcfg.library_flash_analog:
         del model_config["library_flash_analog"]  # Older serving archives accept the unchanged architecture.
+    if not mcfg.library_direct_logit:
+        model_config.pop("library_direct_logit", None)
+    if not mcfg.intensity_physics:
+        model_config.pop("intensity_physics", None)
+    if not mcfg.frag_atom_mask:
+        model_config.pop("frag_atom_mask", None)
+    if not mcfg.mol_contrastive:
+        model_config.pop("mol_contrastive", None)
     if cfg.compile and device.type == "cuda":
         model.compile_hot_blocks()
 
@@ -853,40 +948,63 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         # Match the original Python float sums, in update order, without reading back every step.
         acc = torch.zeros(5, dtype=torch.float64, device=device)
         acc_count = 0
+        last_s2_ce = torch.zeros((), dtype=torch.float32, device=device)
         b_offset = start_batch if ep == start_epoch else 0
 
         for loc_i, (bk3, buf3, pre3, meta3) in enumerate(_S3Prefetcher(s3_loader, device)):
             if profile_steps:
                 t_s0 = time.perf_counter()
-            try:
-                bk2, buf2, pre2 = next(s2_it)
-            except StopIteration:
-                s2_it = iter(_BatchPrefetcher(s2_loader, device))
-                bk2, buf2, pre2 = next(s2_it)
 
-            # 1. Stage 2 donor-centred micro-batch (pins b(c)=0 via offdiag_gauge + sharpens isomers)
-            sh2 = s2_shapes[bk2]
-            v2 = views(buf2, s2_layouts[bk2])
-            call2 = (model, backbone, v2, sh2, pre2, cfg, mcfg, device)
+            # 1. Stage 2 donor-centred micro-batch (pins b(c)=0 via offdiag_gauge/truth_gauge + sharpens isomers)
+            run_s2 = (cfg.s2_every <= 1) or (opt_step % cfg.s2_every == 0)
             check_initial = verify_initial and opt_step == 0
-            if check_initial:
-                ref2 = _frozen_reference(partial(_slice_forward, *call2, require_edges=True), backbone, device)
-            out2, bag2, u2 = _slice_forward(*call2, require_edges=binding is not None)
-            if check_initial:
-                initial_parity["s2"] = _compare_initial_scores(ref2, out2, bag2)
-                del ref2
-            if profile_steps and opt_step == 0:
-                init_scores["s2"] = hashlib.sha256(out2.score.detach().float().contiguous().cpu().numpy()).hexdigest()
-            U2, K2, C2 = sh2.units, sh2.members, sh2.cands
-            hc2 = bag2.hard_cols.view(U2, K2, C2)[:, 0, :] if bag2.hard_cols is not None else None
-            lo2 = isoformer_loss(
-                out2.ll_weighted.view(U2, K2, C2), out2.w_eff.view(U2, K2, C2), out2.r_iso.view(U2, K2, C2), u2,
-                qce_weight=cfg.qce_weight, gauge_weight=cfg.gauge_weight, hard_cols=hc2, hard_aux_weight=cfg.hard_aux_weight,
-                r_only_weight=cfg.r_only_weight,
-            )
-            torch._assert_async(torch.isfinite(lo2.total), "nonfinite Stage 2 donor loss")
-            (0.5 * cfg.s2_loss_weight * lo2.total).backward()
-            del bag2, out2, u2
+            if run_s2:
+                try:
+                    bk2, buf2, pre2 = next(s2_it)
+                except StopIteration:
+                    s2_it = iter(_BatchPrefetcher(s2_loader, device))
+                    bk2, buf2, pre2 = next(s2_it)
+                sh2 = s2_shapes[bk2]
+                v2 = views(buf2, s2_layouts[bk2])
+                call2 = (model, backbone, v2, sh2, pre2, cfg, mcfg, device)
+                if check_initial:
+                    ref2 = _frozen_reference(partial(_slice_forward, *call2, require_edges=True), backbone, device)
+                out2, bag2, u2 = _slice_forward(*call2, require_edges=binding is not None)
+                if check_initial:
+                    initial_parity["s2"] = _compare_initial_scores(ref2, out2, bag2)
+                    del ref2
+                if profile_steps and opt_step == 0:
+                    init_scores["s2"] = hashlib.sha256(out2.score.detach().float().contiguous().cpu().numpy()).hexdigest()
+                U2, K2, C2 = sh2.units, sh2.members, sh2.cands
+                hc2 = bag2.hard_cols.view(U2, K2, C2)[:, 0, :] if bag2.hard_cols is not None else None
+                lo2 = isoformer_loss(
+                    out2.ll_weighted.view(U2, K2, C2), out2.w_eff.view(U2, K2, C2), out2.r_iso.view(U2, K2, C2), u2,
+                    qce_weight=cfg.qce_weight, gauge_weight=cfg.gauge_weight, truth_gauge_weight=cfg.truth_gauge_weight,
+                    hard_cols=hc2, hard_aux_weight=cfg.hard_aux_weight, r_only_weight=cfg.r_only_weight,
+                )
+                l2_tot = lo2.total
+                if cfg.int_aux_weight > 0.0 and out2.s_int is not None and model.intensity_physics is not None:
+                    tau_i = torch.exp(model.intensity_physics.log_tau_int.clamp(-2.0, 3.0))
+                    s_int2 = (out2.s_int * tau_i).view(U2, K2, C2)
+                    lo2_int = isoformer_loss(
+                        torch.zeros_like(s_int2), torch.ones_like(s_int2), s_int2, u2,
+                        qce_weight=cfg.qce_weight, gauge_weight=cfg.gauge_weight, truth_gauge_weight=cfg.truth_gauge_weight,
+                    )
+                    l2_tot = l2_tot + cfg.int_aux_weight * lo2_int.total
+                if cfg.con_aux_weight > 0.0 and out2.s_con is not None and model.mol_contrastive is not None:
+                    tau_c = torch.exp(model.mol_contrastive.log_tau_con.clamp(0.0, 3.5))
+                    s_con2 = (out2.s_con * tau_c).view(U2, K2, C2)
+                    lo2_con = isoformer_loss(
+                        torch.zeros_like(s_con2), torch.ones_like(s_con2), s_con2, u2,
+                        qce_weight=cfg.qce_weight, gauge_weight=cfg.gauge_weight, truth_gauge_weight=cfg.truth_gauge_weight,
+                    )
+                    l2_tot = l2_tot + cfg.con_aux_weight * lo2_con.total
+                if cfg.gen_loss_weight > 0.0 and out2.gen_loss is not None:
+                    l2_tot = l2_tot + cfg.gen_loss_weight * out2.gen_loss
+                torch._assert_async(torch.isfinite(l2_tot), "nonfinite Stage 2 donor loss")
+                (0.5 * cfg.s2_loss_weight * l2_tot).backward()
+                last_s2_ce = lo2.ce.detach()
+                del bag2, out2, u2
 
             # 2. Stage 3 unified multi-formula + certified_edit + ABSENT micro-batch
             sh3 = s3_tr_pack.shapes[bk3]
@@ -903,9 +1021,36 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
             assert out3.z_absent is not None
             lo3 = stage3_bag_loss(
                 out3.score, out3.z_absent, bag3.cand_valid, meta3.truth_idx, meta3.bag_has_truth, meta3.active,
-                absent_bce_weight=cfg.absent_bce_weight, r_iso=out3.r_iso, r_only_weight=cfg.r_only_weight,
+                absent_bce_weight=cfg.absent_bce_weight, r_iso=out3.r_iso, r_only_weight=cfg.s3_r_only_weight,
+                ll_weighted=out3.ll_weighted, ll_att_weight=cfg.s3_ll_att_weight, ll_att_scale=cfg.s3_ll_att_scale,
             )
             l3_tot = 0.5 * cfg.s3_loss_weight * lo3.total
+            if cfg.int_aux_weight > 0.0 and out3.s_int is not None and model.intensity_physics is not None:
+                tau_i = torch.exp(model.intensity_physics.log_tau_int.clamp(-2.0, 3.0))
+                l_int_aux = intensity_aux_loss(
+                    out3.s_int, bag3.cand_valid, meta3.truth_idx, meta3.bag_has_truth, meta3.active,
+                    tau_int=tau_i,
+                )
+                l3_tot = l3_tot + 0.5 * cfg.s3_loss_weight * cfg.int_aux_weight * l_int_aux
+            if cfg.con_aux_weight > 0.0 and out3.s_con is not None and model.mol_contrastive is not None:
+                tau_c = torch.exp(model.mol_contrastive.log_tau_con.clamp(0.0, 3.5))
+                l_con_aux = intensity_aux_loss(
+                    out3.s_con, bag3.cand_valid, meta3.truth_idx, meta3.bag_has_truth, meta3.active,
+                    tau_int=tau_c,
+                )
+                l3_tot = l3_tot + 0.5 * cfg.s3_loss_weight * cfg.con_aux_weight * l_con_aux
+            if cfg.gen_loss_weight > 0.0 and out3.gen_loss is not None:
+                l3_tot = l3_tot + 0.5 * cfg.s3_loss_weight * cfg.gen_loss_weight * out3.gen_loss
+            if cfg.lib_aux_weight > 0.0 and out3.lib_out is not None and model.library_donor is not None:
+                tau_a = torch.exp(model.library_donor.log_tau_analog.clamp(-2.0, 3.0))
+                tau_e = torch.exp(model.library_donor.log_tau_exact.clamp(-2.0, 3.0))
+                l_lib_aux = library_aux_loss(
+                    out3.lib_out.s_analog, out3.lib_out.s_exact,
+                    out3.lib_out.has_analog, out3.lib_out.has_exact,
+                    bag3.cand_valid, meta3.truth_idx, meta3.bag_has_truth, meta3.active,
+                    tau_analog=tau_a, tau_exact=tau_e,
+                )
+                l3_tot = l3_tot + 0.5 * cfg.s3_loss_weight * cfg.lib_aux_weight * l_lib_aux
             if cfg.init_stage2 and cfg.trunk_l2_sp_weight > 0.0:
                 l3_tot = l3_tot + cfg.trunk_l2_sp_weight * model.trunk_l2_sp_loss()
             elif not cfg.init_stage2 and cfg.l2_sp_weight > 0.0:
@@ -921,7 +1066,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                 bool(profile_steps) or log_step))
             opt_step += 1
 
-            acc.add_(torch.stack((lo2.ce.detach(), lo3.bag_ce.detach(), lo3.absent_bce.detach(),
+            acc.add_(torch.stack((last_s2_ce, lo3.bag_ce.detach(), lo3.absent_bce.detach(),
                                   lo3.top1_present.detach(), lo3.absent_acc.detach())))
             acc_count += 1
 
@@ -936,7 +1081,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                 if loc_i in (0, 4, 9, profile_steps - 1):
                     vram = torch.cuda.max_memory_allocated(device) / (1024**3) if device.type == "cuda" else 0.0
                     print(
-                        f"profile step {loc_i}: {dt_ms:.1f}ms s2_ce={lo2.ce.item():.4f} s3_ce={lo3.bag_ce.item():.4f} "
+                        f"profile step {loc_i}: {dt_ms:.1f}ms s2_ce={last_s2_ce.item():.4f} s3_ce={lo3.bag_ce.item():.4f} "
                         f"abs_bce={lo3.absent_bce.item():.4f} vram={vram:.2f}GiB",
                         flush=True,
                     )
@@ -1059,7 +1204,17 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--trunk-l2-sp-weight", type=float, default=1e-2)
         sp.add_argument("--absent-bce-weight", type=float, default=0.5)
         sp.add_argument("--r-only-weight", type=float, default=0.0)
+        sp.add_argument("--s3-r-only-weight", type=float, default=0.0,
+                        help="un-centred r_iso-only CE on single-query S3 bags (default 0.0 to prevent NP structure prior drift)")
+        sp.add_argument("--s3-ll-att-weight", type=float, default=0.0,
+                        help="soft ll_weighted-attenuated present-bag CE weight (wakes trunk on close isomers without NP prior)")
+        sp.add_argument("--s3-ll-att-scale", type=float, default=0.30,
+                        help="scale applied to detached ll_weighted in soft-attenuated S3 ranking CE")
+        sp.add_argument("--s2-every", type=int, default=1,
+                        help="run Stage 2 donor-centred micro-batch every N steps (default 1; 2 cuts step time ~35-40%%)")
         sp.add_argument("--gauge-weight", type=float, default=0.03)
+        sp.add_argument("--truth-gauge-weight", type=float, default=0.0,
+                        help="off-diagonal gauge weight focused on unit truth columns under non-matching same-formula donors")
         sp.add_argument("--ev-dropout", type=float, default=0.25)
         sp.add_argument("--no-cand-ev", action="store_true")
         sp.add_argument("--library-sidecar", default="")
@@ -1069,7 +1224,31 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--library-donor-readout", action="store_true")
         sp.add_argument("--library-flash-analog", action="store_true",
                         help="read Flash-Entropy features and exclude literal self-matches from donor analogs")
+        sp.add_argument("--library-direct-logit", action="store_true",
+                        help="add direct gated r_lib skip + neighbor_analog aggregates + C1/C3 absent split")
+        sp.add_argument("--lib-aux-weight", type=float, default=0.0,
+                        help="auxiliary zero-prior CE weight on s_lib_analog / s_lib_exact (requires --library-direct-logit)")
         sp.add_argument("--axial-peak-atom", action="store_true")
+        sp.add_argument("--graph-adapter-layers", type=int, default=2,
+                        help="GraphAdapter layers on top of backbone tok_h (set 0 for end-to-end unfrozen trunk)")
+        sp.add_argument("--no-frag-atom-bind", action="store_true",
+                        help="disable redundant FragAtomRowBinder second fragment_pool (recommended for E2E unfrozen trunk)")
+        sp.add_argument("--frag-atom-mask", action="store_true",
+                        help="enable exact fragment-ion vs neutral-loss atom membership bias in Stream B Peak->Atom attention")
+        sp.add_argument("--mol-contrastive", action="store_true",
+                        help="enable cleavage-free donor-centred contrastive Spectrum<->Graph dual-encoder head")
+        sp.add_argument("--con-aux-weight", type=float, default=0.0,
+                        help="auxiliary contrastive CE (+ S2 donor-centred gauge) weight on s_con")
+        sp.add_argument("--intensity-physics", action="store_true",
+                        help="enable continuous MS2 peak-intensity residuals, full-spectrum distribution matching & competitor readout")
+        sp.add_argument("--int-aux-weight", type=float, default=0.0,
+                        help="auxiliary pure-spectral CE (+ S2 donor-centred gauge) on s_int (requires --intensity-physics)")
+        sp.add_argument("--gen-loss-weight", type=float, default=0.0,
+                        help="generative bilateral MS2 peak-intensity anchor L_gen on truth instances (anchors E2E unfreezing)")
+        sp.add_argument("--gen-lin-weight", type=float, default=0.5,
+                        help="linear I^1.0 base-peak cross-entropy weight inside L_gen")
+        sp.add_argument("--gen-miss-weight", type=float, default=0.5,
+                        help="missing-mass false-positive veto weight inside L_gen")
         sp.add_argument("--strict-split", action="store_true")
         sp.add_argument("--fixed-steps", type=int, default=0)
         sp.add_argument("--fit-exclusions", default="", help="signed blocked-fit-bags.parquet for both arms")
@@ -1107,7 +1286,12 @@ def main(argv: list[str] | None = None) -> None:
         trunk_l2_sp_weight=args.trunk_l2_sp_weight,
         absent_bce_weight=args.absent_bce_weight,
         r_only_weight=args.r_only_weight,
+        s3_r_only_weight=args.s3_r_only_weight,
+        s3_ll_att_weight=args.s3_ll_att_weight,
+        s3_ll_att_scale=args.s3_ll_att_scale,
+        s2_every=args.s2_every,
         gauge_weight=args.gauge_weight,
+        truth_gauge_weight=args.truth_gauge_weight,
         ev_dropout=args.ev_dropout,
         use_cand_ev=not args.no_cand_ev,
         library_sidecar=args.library_sidecar,
@@ -1116,7 +1300,19 @@ def main(argv: list[str] | None = None) -> None:
         use_carrier_product=args.use_carrier_product,
         library_donor_readout=args.library_donor_readout,
         library_flash_analog=args.library_flash_analog,
+        library_direct_logit=args.library_direct_logit,
+        lib_aux_weight=args.lib_aux_weight,
         axial_peak_atom=args.axial_peak_atom,
+        graph_adapter_layers=args.graph_adapter_layers,
+        frag_atom_bind=not args.no_frag_atom_bind,
+        frag_atom_mask=args.frag_atom_mask,
+        mol_contrastive=args.mol_contrastive,
+        con_aux_weight=args.con_aux_weight,
+        intensity_physics=args.intensity_physics,
+        int_aux_weight=args.int_aux_weight,
+        gen_loss_weight=args.gen_loss_weight,
+        gen_lin_weight=args.gen_lin_weight,
+        gen_miss_weight=args.gen_miss_weight,
         strict_split=args.strict_split,
         fixed_steps=args.fixed_steps,
         fit_exclusions=args.fit_exclusions,

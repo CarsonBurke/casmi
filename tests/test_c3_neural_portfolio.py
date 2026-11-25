@@ -1,0 +1,57 @@
+import numpy as np
+import polars as pl
+
+from scripts.editsearch.c3_neural_portfolio import FIELDS, draw_plan, formulas_for, nominate
+from scripts.editsearch.c3_neural_score import _rank, canonical_bags
+from scripts.editsearch.c3_neural_writer import shared_requests, writer_candidates
+
+
+def test_shared_sampling_preserves_full_budgets_for_each_issued_menu():
+    queries = pl.DataFrame({"qid": [1, 2, 3], "guard_formula": ["CH2", None, "CH2"], "spectra": [[1], [2], []]})
+    fitted = pl.DataFrame({"qid": [1, 1, 2, 3], "formula": ["CH4", "CH2", "CH4", "CH4"],
+                           "rank": [1, 2, 1, 1], "posterior": [.6, .3, .5, .8]})
+    requests = shared_requests(draw_plan(formulas_for(queries, fitted), queries))
+    assert requests.select("qid", "formula", "precursor", "fitted", "quanta", "offset").rows() == [
+        (1, "CH2", 5, 2, 5, 0),
+        (2, "CH4", 0, 5, 5, 5),
+        (1, "CH4", 0, 3, 3, 10),
+    ]
+
+
+def test_msg_preserves_variant_prefix_and_formulas_outside_k5():
+    menu = pl.DataFrame({"qid": [1, 1, 1], "formula": ["CH2", "CH4", "CH2"],
+                         "formula_rank": [1, 1, 2], "menu": ["precursor", "fitted", "fitted"]})
+    catalogue = pl.DataFrame({"mkey": ["A", "B", "C"], "smiles": ["db-a", "db-b", "db-c"],
+                              "formula": ["CH2", "CH4", "CH4"], "isomer_row": [1, 2, 3]})
+    direct = pl.DataFrame([(1, "A", "CH2", "alias-a", "msg", .6), (1, "D", "CH2", "variant-d", "variant", .5),
+                           (1, "D", "CH2", "alias-d", "msg", .1), (1, "E", "O2", "msg-e", "msg", .7)],
+                          schema=[*FIELDS, "abs_ppm"], orient="row")
+    issued = nominate(menu, catalogue, direct)
+    assert issued.filter(arm="fitted").select("mkey").to_series().to_list() == ["B", "A", "C", "D"]
+    assert issued.filter(arm="fitted_msg").select("mkey", "smiles").rows() == [
+        ("B", "db-b"), ("A", "db-a"), ("C", "db-c"), ("D", "variant-d"), ("E", "msg-e"),
+    ]
+
+
+def test_writer_appends_by_frequency_and_uses_exact_keys():
+    attempts = pl.DataFrame({"qid": [1] * 5, "lane": ["fitted"] * 5,
+                             "mkey": ["A", "B", "B", "C", None],
+                             "smiles": ["a", "b1", "b2", "c", None],
+                             "ik14": ["a", "b1", "b2", "c", None], "formula": ["CH2"] * 5})
+    add = writer_candidates(attempts, pl.DataFrame({"qid": [1], "mkey": ["A"]}))
+    assert add.select("mkey", "ik14", "draws", "arm").rows() == [
+        ("B", "b1", 2, "fitted_writer"), ("C", "c", 1, "fitted_writer"),
+    ]
+
+
+def test_comparative_reuse_requires_identical_candidate_order_and_query():
+    bags = pl.DataFrame({"bag_id": [1, 2, 3, 4, 5], "qid": [10, 10, 10, 11, 12]})
+    rows = pl.DataFrame({"bag_id": [1, 1, 2, 2, 3, 3, 4, 4],
+                         "ik14": ["A", "B", "A", "B", "B", "A", "A", "B"]})
+    assert canonical_bags(bags, rows)["native_bag_id"].to_list() == [1, 1, 3, 4, 5]
+
+
+def test_ranks_give_no_credit_for_unscored_truth():
+    rows = pl.DataFrame({"qid": [1, 1, 2, 2], "mkey": ["a", "b", "a", "b"],
+                         "score": [2., 2., np.nan, 1.], "is_true": [True, False, True, False]})
+    assert _rank(rows, "score")["rr"].to_list() == [.75, 0.]
