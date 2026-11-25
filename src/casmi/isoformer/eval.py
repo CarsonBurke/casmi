@@ -407,6 +407,13 @@ def score_table(
     """Score a packed omni table (`np500/table`, `np500/table_perm`, `data/e2s/omni/w1`, or `w1-rest`)."""
     from concurrent.futures import ThreadPoolExecutor
 
+    if proposal_path is not None and "perm" in table_dir.name.lower() and "perm" not in str(proposal_path).lower():
+        raise ValueError(
+            f"Refusing to score permuted table {table_dir} with non-permuted proposal {proposal_path}: "
+            "right-spectrum proposal nomination inflates uniform-random MRR@25 above 0.12. "
+            "Pass the matching permuted proposal (e.g. table_perm/scores/kin2.parquet)."
+        )
+
     torch._dynamo.config.recompile_limit = 32
     use_expandable_segments()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
