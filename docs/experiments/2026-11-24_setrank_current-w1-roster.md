@@ -80,3 +80,22 @@ Job 24978 verified FP16 receipts, packed formulas and exact row
 coverage. The counts were unchanged. It used 2.58 CPU-s in the plan
 scope, 1.43 GiB sampled peak anon, 0 GPU-s. Output parquet digests
 are in the current receipt.
+
+### 2026-11-24 · Fold support audit registration
+
+Apply the five-fold cache contract to the actual current W1 slate.
+Count fit, calibration and test groups, then count fit candidate
+rivals vetoed by the calibration and test truth-key embargo. The
+stored map closes families and exact keys among query truths.
+Prediction. Every fold qualifies, and the rival veto removes
+fewer than 1% of fit rows because siblings mostly share families.
+Minimum is five in-memory semi-joins over 175,824 slate rows.
+Expect below .005 CPU-h, 0 GPU-s and 0.5 GiB anon.
+
+All five fold plans passed the exact-key and registered-family checks
+on the frozen slate. Their three-fold fit complements contain
+1,516/1,515/1,516/1,514/2,189 queries, and the separate calibration
+folds contain 955/280/954/282/279. The exact truth-key rival veto
+removed zero fit rows on this roster. This measures the stored family
+labels. It leaves cross-panel series qualification to the source audits.
+[Fold-plan receipt](../../data/tmp/setrank_20261124/w1-folds.json)

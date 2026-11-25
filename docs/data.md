@@ -2545,3 +2545,6 @@ frozen comparative reader. Its collector is
 `scripts.setrank.current_iso`.
 [Qualification](experiments/2026-11-24_setrank_cache-qualification.md) ·
 [Current roster](experiments/2026-11-24_setrank_current-w1-roster.md)
+
+`w1-folds.json` binds the current W1 queries and candidates to the
+five group-held fit, calibration and test counts and rival-veto audit.
