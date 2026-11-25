@@ -1699,6 +1699,23 @@ records which aligned Flash scores are available at the
 selected physical rows.
 [Flash readout record](experiments/2026-11-25_iso-rag_v4-flash-analog-readout.md)
 
+`data/tmp/iso_rag_20261125/v4-counted-donor-plan/` holds
+the shared Omni V4 Stage 3 optimizer input. Build it with
+`scripts.iso_rag.v4_counted_plan`. The native S2 and S3 plans
+are 29.1 and 119.4 MB. The projected R4 and R25 Flash fit views
+bring the tree to 2.1 GiB logical, with unchanged arrays shared
+by reflink. The planner partitions the native ordinary S2
+archive at the inherited 500 formula groups, removes training
+rivals that carry their corrected keys, and verifies exact edge
+counts across both epochs. The strict S3 packs and the two
+Flash fit views also withhold inherited validation identities.
+The receipt binds the 15,528-step Omni V4 backbone, the existing
+six fit exclusions, both projected Flash manifests and the two
+native plans. The consumer is signed `casmi.isoformer.train_s3`
+with 9,576 fixed updates. Independent selection and calibration
+still use the signed outer packs.
+[Counted plan record](experiments/2026-11-25_iso-rag_v4-counted-donor-plan.md)
+
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
