@@ -15,7 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -681,6 +681,31 @@ def score_table(
         torch.cuda.empty_cache()
 
 
+def bag_absent_probabilities(scores: np.ndarray, bags: np.ndarray,
+                             logits: Mapping[int, float]) -> tuple[np.ndarray, np.ndarray]:
+    """Finalize native routing in float64, preserving physical row order within each bag."""
+    z = np.full(len(bags), np.nan, dtype=np.float64)
+    p = np.full(len(bags), np.nan, dtype=np.float64)
+    if not logits or not len(bags):
+        return z, p
+    order = np.argsort(bags, kind="stable")
+    sorted_ids = bags[order]
+    for rows in np.split(order, np.flatnonzero(sorted_ids[1:] != sorted_ids[:-1]) + 1):
+        logit = logits.get(int(bags[rows[0]]))
+        if logit is None:
+            continue
+        z[rows] = logit
+        local_scores = scores[rows].astype(np.float64, copy=False)
+        finite = local_scores[np.isfinite(local_scores)]
+        if finite.size:
+            maximum = float(np.max(finite))
+            lse = maximum + float(np.log(np.sum(np.exp(finite - maximum))))
+            p[rows] = 1.0 / (1.0 + np.exp(-np.clip(logit - lse, -40.0, 40.0)))
+        else:
+            p[rows] = 1.0
+    return z, p
+
+
 @torch.no_grad()
 def score_bags(
     ckpt_path: Path,
@@ -695,6 +720,9 @@ def score_bags(
     p_max_override: int = 0,
     library_map: dict[str, Path] | None = None,
     bag_lane: str | None = None,
+    bag_ids: Sequence[int] | None = None,
+    backbone_ckpt: Path | None = None,
+    backbone_sha256: str | None = None,
 ) -> None:
     """Score a frozen Stage 3 eval view (`bags.parquet` + `lists_s3.parquet`) emitting `(bag_id, qid, ik14, score, ..., z_absent, p_absent)`.
 
@@ -722,12 +750,25 @@ def score_bags(
         bags_df = bags_df.filter(lane=bag_lane)
         if not bags_df.height:
             raise ValueError(f"no bags in held lane {bag_lane!r}")
+    if bag_ids is not None:
+        bags_df = bags_df.filter(pl.col("bag_id").is_in(pl.Series(bag_ids, dtype=bags_df.schema["bag_id"]).implode()))
+        if not len(bag_ids) or bags_df.height != len(bag_ids):
+            raise ValueError("the scoring sample must name distinct existing bags")
+    if bag_lane is not None or bag_ids is not None:
         lists_df = lists_df.join(bags_df.select("bag_id"), on="bag_id", how="semi", maintain_order="left")
+    if bag_lane is not None:
         if int(lists_df.filter("ok").group_by("bag_id").len()["len"].max() or 0) > cands:
             raise ValueError("held lane scoring requires an unchunked candidate list for each bag")
     lists_df = lists_df.with_row_index("_row_id")
     ck = load_checkpoint(ckpt_path)
     bb_path = _backbone_path(ck)
+    if (backbone_ckpt is None) != (backbone_sha256 is None):
+        raise ValueError("a relocated backbone requires a verified SHA-256")
+    if backbone_ckpt is not None:
+        if (file_digest(backbone_ckpt)["sha256"] != backbone_sha256
+                or (bb_path.is_file() and file_digest(bb_path)["sha256"] != backbone_sha256)):
+            raise ValueError("the relocated backbone differs from the bound training backbone")
+        bb_path = backbone_ckpt
     model, mcfg = _load_axial(ck, device)
     if library_map and (not mcfg.library_analog or mcfg.use_cand_ev):
         raise ValueError("library sidecars require the peak-evidence model with scalar evidence disabled")
@@ -960,21 +1001,7 @@ def score_bags(
                     print(f"  [{src}] batch {b+1}/{n_batches} ({time.perf_counter()-t0:.1f}s)", flush=True)
 
     # Compute full-bag calibrated P(absent) per bag_id
-    out_zabs = np.full(n_total, np.nan, dtype=np.float64)
-    out_pabs = np.full(n_total, np.nan, dtype=np.float64)
-    if bag_z_abs:
-        bid_arr = lists_df["bag_id"].to_numpy()
-        for bid, za in bag_z_abs.items():
-            m = bid_arr == bid
-            out_zabs[m] = za
-            sc_b = out_score[m]
-            fin = np.isfinite(sc_b)
-            if fin.any():
-                mx = float(np.max(sc_b[fin]))
-                lse = mx + float(np.log(np.sum(np.exp(sc_b[fin] - mx))))
-                out_pabs[m] = float(1.0 / (1.0 + np.exp(-np.clip(za - lse, -40.0, 40.0))))
-            else:
-                out_pabs[m] = 1.0
+    out_zabs, out_pabs = bag_absent_probabilities(out_score, lists_df["bag_id"].to_numpy(), bag_z_abs)
 
     final_df = lists_df.select("bag_id", "qid", "ik14").with_columns(
         score=pl.Series(out_score),
