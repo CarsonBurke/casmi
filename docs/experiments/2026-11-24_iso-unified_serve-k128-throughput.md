@@ -27,3 +27,5 @@ CPU job 25359 passed. Review found that the original parity hook selected the ea
 Review also found that the new copy stream could get arbitrarily far ahead of scoring, deferring device allocations even with a bounded CPU future queue. Cancelled 25367 before admission. The replacement limits submission to three in-flight batches via reusable completion events and records any enqueue wait. Cohort, output, hardware control, and compute declaration stay fixed.
 
 Job 25371 uses snapshot 501b6318c102. The main worktree also retains periodic CPU mmap release in graph mode. The test gate ran 32 tests in 9.13 s and included a padded active-row result with nonzero Omni list weights.
+
+A CPU layout read on the frozen 512-query cohort produced 512 batches at one unit, 293 batches at two units (219 pairs and 74 singletons), and 207 batches at four units. The two-unit configuration reduces batch dispatches by 42.8%. Its three buckets hold 25.9, 31.6 and 40.5 MiB input slabs. The largest bucket reserves 1,966,080 edge slots due to a heavy singleton, so an instance/fragment threshold on adding a second query does not bound every single-query working set.
