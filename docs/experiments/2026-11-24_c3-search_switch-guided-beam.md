@@ -179,3 +179,18 @@ captured yardstick. Use the same compiled scorer without capture for the staged 
 caps and pinned input lookahead. Reserve 10 GiB VRAM and keep 6 GiB host. Estimated necessary model memory
 is 5–7 GiB. Measure GPU busy and peak directly. The seed, evidence, model and metric inputs are unchanged.
 Cancel the earlier 24 GiB lease before it starts and reuse the complete CPU preparation.
+
+### First inverse result and parallel CPU continuation
+
+Lease 24994 completed on the packed evidence. It scored 117,344 rows, peaked at 5.7 GiB VRAM and 2.2 GiB
+anonymous, and measured 16% lease GPU busy. This hardware gate missed despite removing graph and pair
+featurisation from the lease. Startup, input transfer and score aggregation remain in the measured path.
+Continue CPU round-two nomination and packing in parallel with the already queued baseline inverse.
+Estimate .33 CPU-h for parent certification, nomination, and deduplication (floor .22) and .065 CPU-h
+for native spectrum/candidate packing (floor .045). Expect 3.5 GiB peak anon, 1.2 GiB working minimum,
+and zero GPU for this stage. Reuse these exact outputs in the comparison.
+
+Round-one pinned-input stalls totalled .060 s across the two panels. The score loop took 15.76 s of the
+22.8 s lease. Input starvation alone cannot explain 16.4% busy. Future inverse stages use a 7.5 GiB GPU
+and 5 GiB host declaration from the measured 5.73 GiB GPU and 2.19 GiB anon peaks; rounded capacity includes
+the uncharged mapped rows. This is a resource update without a change to inference or evidence.
