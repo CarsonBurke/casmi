@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: iso-kaggle
 arm: h1-eager-padding-budget
-status: running
-result: unknown
+status: completed
+result: "H1 three-shape padding uses 326M edge slots for 64M real edges. Full per-bag shapes hit Omni's compile limit. Tight emission shapes preserve 18,432 IsoFormer/ABSENT bits and all ranks on 24 bags, change 195 Omni channel values, and take 76.88 versus 44.80 s in the paired read."
 topics: kaggle-serving, compute-infra
 scratch: data/tmp/iso_kaggle_20261125/h1-eager-padding-budget
 ---
@@ -29,3 +29,13 @@ Device job 25915 uses frozen snapshot `e53511913aab`. [Comparison driver](../../
 Job 25915 exited before CUDA initialization. The scratch filename `profile.py` shadowed the standard library module imported by Torch. It took 2 wall s and 2 CPU-s, peaked at .4 GiB anon, and used zero GPU busy and VRAM. Prevent Python from prepending the script directory with `python -P`. Repeat the fixed snapshot, sample and resource forecast.
 
 Retry 25946 uses the same snapshot. The isolated import and all six frozen benchmark input digests passed on CPU. The selected 24 bags contain 3,072 candidates and 34,816 candidate/acquisition instances, with at most 21 scans per bag.
+
+Job 25946 completed A in 72.29 wall s and stopped in B when Omni query attention exhausted the shared 16-variant FlexAttention cache. Forcing the IsoFormer SM75 branch leaves Omni's compiled attention active. The attempt took 131 wall s and 139 CPU-s, with 2.9 GiB anon, 10.3 GiB peak process VRAM, 20% process SM busy and 4,136 page-cache reclaim events without memory-full stalls. Full per-bag shapes are unsuitable for this dispatch.
+
+### 2026-11-25 · Tighten emission while retaining attention shapes
+
+Keep the baseline graph and query shapes. Fit only the instance, item-row, fragment pair, peak and edge capacities to each intact bag. These capacities determine emission work and leave the three Omni attention shapes intact. On the same 24-bag sample, compare A B with the same signed inputs, exact six-channel and ranking requirement, and stop if either fails. Forecast 85–150 wall s, 95–170 CPU-s, 2.3–3.4 GiB peak RSS, 8.9–10.8 GiB process VRAM and 35–70% GPU busy. The two reads need at least 11 useful GPU-s and 11 CPU-s. Expect the treatment's warm Omni event time to fall 10–30%. Retain three CPUs, 4.5 GiB RAM, 12 GiB VRAM with an 11 GiB allocator cap, priority 2 and 180 s.
+
+Device job 25954 uses the same frozen source snapshot and inputs. [Emission comparison driver](../../data/tmp/iso_kaggle_20261125/h1-eager-padding-budget/compare_emission_caps.py)
+
+Job 25954 completed both arms. The tighter emission shapes preserved all 18,432 IsoFormer and ABSENT values bit for bit, along with all 3,072 ranks and physical row order. They changed 71 `omni_score`, 39 `omni_ll`, and 85 `omni_r_cell` values. All other Omni columns matched exactly. Wall time went from 44.80 to 76.88 s and the total Omni event window from 42.16 to 75.44 s. Peak allocator reservation was 9.58 GiB for A and 9.61 GiB for B. B used a distinct combined shape for every bag, so the steady timer excludes different bags between arms. The read provides a same-lease total comparison with one execution per arm. It used 130 wall s, 137 CPU-s, 3.0 GiB RSS, 2.7 GiB anon, 10.3 GiB process VRAM and 29% process SM busy. Keep the incumbent three shapes for shared serving. [Device receipt](../../data/tmp/iso_kaggle_20261125/h1-eager-padding-budget/emission/profile.json)
