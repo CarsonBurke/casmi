@@ -27,7 +27,7 @@ def parents(
     targets = queries.select(*BAG, target="formula")
     rows = rows.join(targets, on=BAG, how="left", validate="m:1")
     bad_key = ~pl.col("mkey").str.contains(r"^[A-Z]{14}$").fill_null(False)
-    if rows.select(*IDENTITY).is_duplicated().any() or rows.filter(
+    if rows.select(*IDENTITY, "smiles").is_duplicated().any() or rows.filter(
         bad_key | pl.col("target").is_null() | (pl.col("target") != pl.col("formula")).fill_null(True)
         | (pl.col("smiles").str.len_chars() == 0).fill_null(True)
     ).height:
