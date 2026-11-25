@@ -3,7 +3,7 @@ date: 2026-11-24
 line: omni-np
 arm: fixed-panels
 status: running
-result: "Fixed NP500, H1, W1 and clean-z inputs are staged. Seven clean-z packs exactly reproduce 688 query bags and 1,842,040 candidate rows. W1 misses the gate: 94/113 NP C2 top-64 and −.0689 overall MRR; other panels pending."
+result: "Fixed NP500, H1, W1 and clean-z inputs are staged. Seven clean-z packs exactly reproduce 688 query bags and 1,842,040 candidate rows. NP500 .5772 vs .6002, H1 .1930 vs .1645, z_np .4989 and W1 NP C2 top-64 94/113 vs 94/113 miss promotion. Pooled clean z pending."
 topics: omni, np-chemistry, eval-protocol, metric-key, shortlist, spectrum-density
 ---
 
@@ -70,3 +70,57 @@ CPU job `25254` found that restricting every query to its truth formula leaves n
 **Clean-z CPU read refinement.** With W1 showing deep misses, avoid canonicalizing a clean-z tail once no missed drawing can affect the expected-tie rank. First resolve 64 score-ordered DB draws per query. A tail stays unresolved only if it sits strictly below any tie with a known truth, or 25 distinct resolved nontruth keys score strictly above both the best known truth and the maximum omitted score. Resolve remaining candidates when neither certificate holds, and preserve scored truth reach when the injected drawing was unscored. Independent review confirmed the bounds using the monotonic upper and lower tolerance thresholds in `casmi.metric.place`. Predict exact equality against full keying in cases with duplicated rival keys, tied tails and tail truth aliases. The registered CPU budget stays a conservative cap; report how many rival rows were resolved.
 
 The focused evaluation tests passed (six cases), including exact equality against exhaustive keying for five synthetic query lists that exercise 25-key certificates, aliases in a tail, cutoff ties and an unscored injected truth. This checks the CPU read algorithm and does not use an evaluation spectrum.
+
+### 2026-11-24 · Independent geometry stage for the remaining clean-z shards
+
+The first clean-z reader is queued behind the shared writer lease. The second group is still unqueued. Stage its three geometry batch streams on CPU so the isotope matcher can run in a smaller VRAM lease and the second reader can reuse exact counts. This uses the same native keys, isotope vocabulary and row IDs as `score`, with success checked by its CPU preflight. Expected coverage is all 3,559,690 candidate/acquisition instances across shards 3–5. The 412,244-pair training stage wrote 858 MiB, including its fit-specific reuse. Scale to about 7–9 GiB raw buffers for these grouped graphs, forecast .10–.22 CPU-h and a .05 CPU-h minimum, 0 GPU-s, roughly 2.3 GiB anon (minimum 1.0), 5 GiB cap and four slots. The GPU matcher will be registered from the actual stage shapes and keys.
+
+CPU job `25263` staged all 3,559,690 keys in 2,001 native count batches. Actual buffers occupy 42.63 GB (39.71 GiB) because many large distinct drawings share each spectrum and the native shape pads formula capacity. The CPU stage took 54 s wall, 14.04 in-scope CPU-s and .83 GiB anon (4.75 GiB with cache). These figures revise the size and CPU-cost forecast.
+
+**Prediction before the staged matcher.** Replay all 2,001 buffers in three sequential shape streams to count 1,999,975,877 fragment/peak budget pairs. The minimum measured scaling from the fit's 236M pairs is about 21 GPU-s. Expect 24–45 GPU-s plus 50–125 CPU-s for sequential reads, three graph warmups and count output (minimum 30 CPU-s), with room for cold I/O under shared traffic. Use 6m time limit, 4 GiB host, 4 GiB VRAM and two slots. Expected peaks are around 1.8 GiB anon (minimum .9) and 2.7 GiB VRAM (minimum 1.5) from the earlier 1.43/1.50 GiB measured counter plus the larger formula and pinned host buffers. The native reader must recognize all three exact count bases. [Stage manifest](../../data/tmp/omni_np_20261124/eval/z-other-geometry/manifest.json)
+
+Job `25269` counted all three staged streams. The per-shard maxima were 15, 15 and 13 isotope rows per window under the cap of 32. The resulting exact native `edges.npz` and `count.json` pairs total 42.7 MB. The lease took 59.2 s and 69.4 CPU-s at 1.77 GiB peak anon, 3.80 GiB inclusive and 1.90 GiB VRAM. Process-attributed GPU busy was 33.8%, about 20 sampled GPU-s. Its large sequential host reads and capture dominated the other lease time. Future comparable geometry leases can use 3 GiB VRAM. [Count receipts](../../data/tmp/omni_np_20261124/eval/z-other-geometry/counts.json)
+
+### 2026-11-24 · NP500 matched right and permuted reads
+
+Job `25236` used all 303,162 DB rows in each view. It took 137.8 s wall and 181.4 CPU-s with 3.55 GiB peak anon, 5.70 GiB including cache and 9.24 GiB peak VRAM. The two inference passes used 28.2 s and 24.5 s. A 72.0 s cold graph warmup drove the whole-lease attribution down to 39.5%. A comparable repeat can use about 10.5 GiB VRAM. CPU job `25278` read all 500 queries, with all truths finite in both views and both models, using 1.40 CPU-s and .87 GiB peak anon.
+
+| NP500 right slice | n | Kin2 | Omni-NP | Paired delta [95% interval] |
+|---|---:|---:|---:|---:|
+| All | 500 | .60017 | .57716 | −.02301 [−.04750, +.00275] |
+| ≥650 Da | 114 | .62381 | .59379 | −.03002 [−.07484, +.01466] |
+| Tanimoto ≥.80 nearest DB rival | 96 | .44194 | .40835 | −.03359 [−.08192, +.01567] |
+| One or two scans | 236 | .57923 | .55653 | −.02270 [−.05997, +.01719] |
+| Three or more scans | 264 | .61889 | .59561 | −.02328 [−.05813, +.01085] |
+
+The .6302 MRR bar is outside the paired interval on this panel. On permuted spectra MRR was .08827 vs .09022. Median right/permuted Spearman fell from .12783 (449 eligible queries) to .06182 (448 eligible queries), below the .25 gate. The lower agreement did not translate into improved rankings on the actual scans. Both scan-count strata moved similarly, so the W1 sparse NP point estimate does not generalize to NP500. [Signed NP500 read](../../data/tmp/omni_np_20261124/read/np500.json)
+
+### 2026-11-24 · First clean-z and H1 GPU group, final read registration
+
+Job `25240` finished H1, z_np and z_other 0–2 with native isotope counts and identical fp16 checkpoint weights. It took 224.8 s and 297.6 CPU-s at 4.18 GiB anon, 6.65 GiB with cache and 9.32 GiB VRAM. Whole-lease busy was 54.2%, including the native geometry kernels. Setup and counting used 61.2 s, cold graph warmup 70.5 s and inference 84.5 s. The private native shape file records 1,536/2,816/5,120 chunks at 96/192/320 token rows and 112 units.
+
+**Prediction before the remaining clean-z score.** Use the same private shape file and precomputed native isotope counts for shards 3–5. From the prior clean-z group infer 50–68 GPU-s of read work, minimum 48 GPU-s at the observed per-instance rate. Forecast .02–.055 CPU-h, minimum .012 CPU-h, and about 4.1 GiB anon (minimum 1.6) and 9.5 GiB VRAM (minimum 8.6) from the measured shared reader. Declare 5.5 GiB host, 11 GiB VRAM, four slots and 5m to allow the observed cold graph cost if a shard grows a shared capacity. With graph cache hits expect at least 70% whole-lease busy. After native preflight and scoring, join all seven exact packs and publish the registered `clean_z` and `z_np` exact-key MRR@25. The cutoff resolver should canonicalize substantially fewer than the entire 1.84M-row panel.
+
+The native CPU preflight for job `25291` verified reuse for every one of the 3,559,690 pairs in the remaining three packs. Remove the 42.63 GB of temporary count buffers after this verification. The key rosters, geometry receipts and exact `edges.npz` outputs stay available. Scoring uses the native counts directly.
+
+### 2026-11-24 · H1 result
+
+CPU job `25287` read all 154 queries and 76,600 candidate rows. Both checkpoints have 145 scored truth keys. Overall MRR rose from .16450 to .19299, +.02849 [−.01679, +.07298], below the .2145 gate. Truth-formula MRR rose from .17767 to .19694 and MRR conditional on recall from .17471 to .20497.
+
+| H1 slice | n | Kin2 | Omni-NP | Paired delta [95% interval] |
+|---|---:|---:|---:|---:|
+| ≥550 Da | 49 | .07292 | .04842 | −.02450 [−.07101, +.00804] |
+| <550 Da | 105 | .20723 | .26045 | +.05322 [−.01137, +.11877] |
+| Protonated and deprotonated | 79 | .22877 | .27299 | +.04422 [−.03054, +.11772] |
+| Other adducts | 75 | .09680 | .10872 | +.01192 [−.03701, +.06272] |
+| Three or more scans | 151 | .16738 | .19490 | +.02753 [−.01899, +.07262] |
+
+The three one-or-two-scan bags gained +.0771. The aggregate point gain is mostly in the three-or-more-scan group, and the heavy stratum did worse. The modal deprotonated-ion slice had the strongest positive point estimate among the named adducts (+.0627, n=40); the formate slice declined (−.0284, n=17). None of the listed intervals excludes zero. CPU reporting used .40 in-scope CPU-s and .59 GiB peak anon. [H1 signed read](../../data/tmp/omni_np_20261124/read/h1.json)
+
+### 2026-11-24 · z_np read ahead of shared GPU admission
+
+The z_np score is already complete while the last three z_other shards await shared GPU admission. Read the 171-query z_np constituent on CPU now to establish this independent gate and measure the exact-key cutoff cost. Its initial prefix can include at most 10,944 drawings. Expect fewer than 20,000 resolved DB rows including fallbacks, .008–.045 CPU-h (minimum .003 CPU-h for score and cache projection), about 1.4 GiB anon (minimum .65), 4 GiB cap and four CPU slots, 0 GPU-s. Its absolute gate stays at .55 and the result must agree with the subsequent pooled z_np row.
+
+The first z_np CPU read, `25293`, completed the physical roster check and exact-key lookup. It then failed serializing a nullable NumPy object array because the physical row order starts with a long run of null keys. A matching sparse-key test reproduced the cast error. Construct the final Polars string column from an explicitly typed sequence, preserving its null positions, and repeat on the same score artifacts. Cache lookup may reuse entries from the first attempt. That attempt took 18 s wall and 2.63 GiB peak anon (3.80 GiB inclusive). Retain the 4 GiB cap, four slots and zero GPU, with expected scope anon nearer 2.7 GiB.
+
+The corrected CPU read in `25297` scored all 171 injected truths on the zero-exposure z_np constituent. MRR@25 is .49891, below the .55 gate. The cutoff algorithm resolved 2,813 of 265,648 physical rival and truth rows, with 2.02 in-scope CPU-s and .84 GiB anon on the warmed key cache. Six focused evaluation tests pass, including the long null-prefix regression and exhaustive rank/alias equivalence. [z_np signed read](../../data/tmp/omni_np_20261124/read/z-np.json)
