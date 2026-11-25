@@ -15,7 +15,8 @@ from torch.nn import functional as F
 from casmi import receipt, usage
 from casmi.cuda_graph import capture, use_blocking_sync, use_expandable_segments
 from casmi.spec2fp.fingerprints import BITS, family_weights
-from casmi.spec2fp.model import Evidence, Spec2FP
+from casmi.spec2fp.model import Evidence, SharedSpec2FP, Spec2FP
+from casmi.spec2fp.odds import list_logits
 from scripts.spec2fp.pack import STRATA, stamp
 
 TENSORS = ("group_start", "group_count", "group_owner", "formula", "fingerprint", "contrast_target",
@@ -88,6 +89,39 @@ def objective(model: Spec2FP, pack: dict[str, torch.Tensor], size: tuple[int, in
             (keep * enveda).sum(), keep.sum())
 
 
+def shared_objective(model: SharedSpec2FP, pack: dict[str, torch.Tensor], size: tuple[int, int, int],
+                     contrast_count: int, lane: torch.Tensor, positions: torch.Tensor,
+                     shifts: torch.Tensor, weights: torch.Tensor, enveda: torch.Tensor) -> tuple[torch.Tensor, ...]:
+    device = shifts.device
+    main = torch.cat([(torch.rand(n, device=device) * pack["stratum_sizes"][i]).long()
+                      + pack["stratum_offsets"][i] for i, n in enumerate(size)])
+    native = pack["native_lists"]
+    native_count = contrast_count // 2
+    np_stop = pack["measured_np_stop"]
+    measured_np = round(.65 * (contrast_count - native_count))
+    other_count = contrast_count - native_count - measured_np
+    c_idx = torch.cat((torch.randint(native, (native_count,), device=device),
+                       torch.randint(native, np_stop, (measured_np,), device=device),
+                       torch.randint(np_stop, len(pack["contrast_group"]), (other_count,), device=device)))
+    groups = torch.cat((main, pack["contrast_group"][c_idx].long()))
+    evidence, owners, keep = sample(pack, groups, lane, positions, enveda)
+    law = model(evidence)
+    target = unpack(pack["fingerprint"][owners], shifts).float()
+    prior_loss = F.binary_cross_entropy_with_logits(law.prior, target, weights)
+    posterior_loss = F.binary_cross_entropy_with_logits(law.prior + law.residual, target, weights)
+
+    roster = pack["contrast_target"][c_idx].long()
+    valid = roster >= 0
+    rivals = unpack(pack["fingerprint"][roster.clamp_min(0)], shifts)
+    llr = list_logits(rivals, law.residual[len(main):], weights, valid)
+    candidate = model.candidate_latent(rivals)
+    cosine = (candidate.float() * law.contrast[len(main):, None].float()).sum(-1)
+    exact_loss = -F.log_softmax(llr.masked_fill(~valid, -torch.inf), dim=-1)[:, 0].mean()
+    mixed_loss = -F.log_softmax((llr + 8 * cosine).masked_fill(~valid, -torch.inf), dim=-1)[:, 0].mean()
+    return (0.5 * (prior_loss + posterior_loss) + 0.65 * exact_loss + 0.35 * mixed_loss,
+            prior_loss, posterior_loss, exact_loss, mixed_loss, (keep * enveda).sum(), keep.sum())
+
+
 def load_pack(path: Path) -> tuple[dict[str, torch.Tensor], dict, list[str]]:
     metadata = json.loads((path / "pack.json").read_text())
     if metadata["format"] != 1 or metadata["bits"] != BITS or metadata["peaks"] != 64:
@@ -112,7 +146,28 @@ def load_pack(path: Path) -> tuple[dict[str, torch.Tensor], dict, list[str]]:
     return pack, binding, adducts
 
 
-def fit(path: Path, out: Path, updates: int, batch: int, profile: bool) -> dict:
+def attach_lists(pack: dict, binding: dict, path: Path) -> dict:
+    manifest = path / "lists.json"
+    meta = json.loads(manifest.read_text())
+    if meta["pack"] != binding:
+        raise ValueError("the expanded contrastive lists bind another resident pack")
+    for name in ("contrast_group", "contrast_target"):
+        file = path / f"{name}.npy"
+        if stamp(file) != meta["stamps"][file.name]:
+            raise ValueError(f"the signed list array {file.name} changed")
+        pack[name] = torch.from_numpy(np.load(file, mmap_mode="c", allow_pickle=False)).cuda()
+    pack["native_lists"] = int(meta["native_lists"])
+    np_start, np_stop = meta["strata"]["public_np"]["measured_slice"]
+    if np_start != pack["native_lists"]:
+        raise ValueError("the native and natural-product list ranges are not adjacent")
+    pack["measured_np_stop"] = int(np_stop)
+    if not 0 < pack["native_lists"] < np_stop < len(pack["contrast_group"]):
+        raise ValueError("shared-objective batches require both native and additional measured lists")
+    return receipt.file_digest(manifest)
+
+
+def fit(path: Path, out: Path, updates: int, batch: int, profile: bool, architecture: str,
+        lists: Path | None) -> dict:
     if batch < 32 or batch % 8 or updates < 1 or (profile and updates != 50):
         raise ValueError("expected a positive update budget and a batch divisible by eight; profile uses 50 steps")
     started = monotonic()
@@ -120,14 +175,20 @@ def fit(path: Path, out: Path, updates: int, batch: int, profile: bool) -> dict:
     use_blocking_sync()
     torch.manual_seed(20261124)
     pack, binding, adducts = load_pack(path)
+    shared = architecture == "shared"
+    if shared != (lists is not None):
+        raise ValueError("the shared reader requires its verified expanded list sidecar")
+    lists_binding = attach_lists(pack, binding, lists) if shared else None
     torch.cuda.synchronize()
     staged = monotonic()
     print(f"resident input arrays placed in {staged - started:.3f} s", flush=True)
 
-    model = Spec2FP(BITS, len(adducts)).cuda()
-    lr = torch.tensor(4e-4, device="cuda")
+    model_class = SharedSpec2FP if shared else Spec2FP
+    model = model_class(BITS, len(adducts)).cuda()
+    initial_lr = 3e-4 if shared else 4e-4
+    lr = torch.tensor(initial_lr, device="cuda")
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.02, fused=True, capturable=True)
-    contrast = batch // 8
+    contrast = batch // (2 if shared else 8)
     main = batch - contrast
     np_count, public_count = round(.55 * main), round(.25 * main)
     split = np_count, public_count, main - np_count - public_count
@@ -136,8 +197,11 @@ def fit(path: Path, out: Path, updates: int, batch: int, profile: bool) -> dict:
     kwargs = (model, pack, split, contrast, torch.arange(3, device="cuda").repeat_interleave(32),
               torch.arange(32, device="cuda").repeat(3), torch.arange(8, device="cuda", dtype=torch.uint8),
               torch.from_numpy(family_weights()).cuda(), enveda)
-    compiled = torch.compile(objective, fullgraph=True)
-    totals = torch.zeros(6, device="cuda")
+    compiled = torch.compile(shared_objective if shared else objective, fullgraph=True)
+    loss_names = ("total", "prior", "posterior", "llr_list", "mixed_list") if shared else (
+        "total", "prior", "posterior", "contrast")
+    losses = len(loss_names)
+    totals = torch.zeros(losses + 2, device="cuda")
 
     def update() -> None:
         optimizer.zero_grad(set_to_none=True)
@@ -169,16 +233,16 @@ def fit(path: Path, out: Path, updates: int, batch: int, profile: bool) -> dict:
     for step in range(updates):
         if step % 32 == 0:
             fraction = step / updates
-            lr.fill_(4e-4 * (0.1 + 0.9 * (1 + math.cos(math.pi * fraction)) / 2))
+            lr.fill_(initial_lr * (0.1 + 0.9 * (1 + math.cos(math.pi * fraction)) / 2))
         graph.replay()
         if not profile and (step + 1) % 256 == 0:
-            print(f"{step + 1}/{updates} mean [total, prior, posterior, contrast] = "
-                  f"{(totals[:4] / (step + 1)).tolist()}", flush=True)
+            print(f"{step + 1}/{updates} mean {loss_names} = "
+                  f"{(totals[:losses] / (step + 1)).tolist()}", flush=True)
     end.record()
     end.synchronize()
     replay_seconds = monotonic() - replay_started
-    means = (totals[:4] / updates).tolist()
-    enveda_scans, all_scans = map(int, totals[4:].tolist())
+    means = (totals[:losses] / updates).tolist()
+    enveda_scans, all_scans = map(int, totals[losses:].tolist())
     if 4 * enveda_scans > all_scans:
         raise ValueError("training exceeded the registered acquisition cap")
     optimizer_updates = int(optimizer.state[next(model.parameters())]["step"].item())
@@ -186,7 +250,7 @@ def fit(path: Path, out: Path, updates: int, batch: int, profile: bool) -> dict:
         raise ValueError(f"expected {updates + 3} optimizer updates, measured {optimizer_updates}")
     if not np.isfinite(means).all():
         raise ValueError("non-finite Spec2FP objective")
-    result = {"pack": binding, "updates": updates, "priming_updates": 3, "batch": batch,
+    result = {"architecture": architecture, "lists": lists_binding, "loss_names": loss_names, "pack": binding, "updates": updates, "priming_updates": 3, "batch": batch,
               "base_stratum_sizes": split, "contrast_per_batch": contrast,
               "scan_occurrences": all_scans, "enveda_scan_occurrences": enveda_scans,
               "load_seconds": staged - started, "compile_prime_seconds": primed - staged,
@@ -198,7 +262,7 @@ def fit(path: Path, out: Path, updates: int, batch: int, profile: bool) -> dict:
     if not profile:
         checkpoint = out / "model.pt"
         torch.save({"state": model.state_dict(), "adducts": adducts, "bits": BITS,
-                    "updates": updates, "pack": binding}, checkpoint)
+                    "updates": updates, "pack": binding, "architecture": architecture, "lists": lists_binding}, checkpoint)
         result["checkpoint"] = receipt.file_digest(checkpoint)
     return result
 
@@ -210,10 +274,12 @@ def main() -> None:
     p.add_argument("--updates", required=True, type=int)
     p.add_argument("--batch", default=256, type=int)
     p.add_argument("--profile", action="store_true")
+    p.add_argument("--architecture", choices=("independent", "shared"), default="independent")
+    p.add_argument("--lists", type=Path)
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     with usage.Scope() as scope:
-        result = fit(args.pack, args.out, args.updates, args.batch, args.profile)
+        result = fit(args.pack, args.out, args.updates, args.batch, args.profile, args.architecture, args.lists)
     result["usage"] = scope.report()
     receipt.write(args.out / "fit.json", result)
     print(json.dumps({k: v for k, v in result.items() if k != "sources"}, indent=2), flush=True)

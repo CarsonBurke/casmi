@@ -15,8 +15,8 @@ from torch.nn import functional as F
 from casmi import receipt, usage
 from casmi.cuda_graph import use_expandable_segments
 from casmi.spec2fp.fingerprints import BITS, family_weights
-from casmi.spec2fp.model import Evidence, FingerprintLaw, Spec2FP
-from casmi.spec2fp.odds import linear_terms
+from casmi.spec2fp.model import Evidence, FingerprintLaw, SharedSpec2FP, Spec2FP
+from casmi.spec2fp.odds import linear_terms, null_moments
 from scripts.spec2fp.eval_pack import EVIDENCE_KEYS, PANELS
 from scripts.spec2fp.train import unpack
 
@@ -92,18 +92,21 @@ def load_evidence(path: Path, arm: str) -> tuple[dict, np.ndarray]:
     return arrays, np.r_[starts, len(arrays["mz"])]
 
 
-def score_batch(packed, bit_row, hyp, shifts, slopes, offsets, null_offsets, contrast, project):
+def score_batch(packed, bit_row, hyp, shifts, slopes, offsets, null_offsets, contrast, project, null_scale=None):
     selected = packed[bit_row]
     bits = unpack(selected, shifts)
     present = (bits * slopes[hyp]).sum(-1)
     latent = F.normalize(F.linear(bits.to(torch.bfloat16), project), dim=-1)
     match = (latent.float() * contrast[hyp]).sum(-1)
-    scores = torch.stack((present + offsets[hyp], present, match, null_offsets[hyp]), 1)
+    values = (present + offsets[hyp], present, match, null_offsets[hyp])
+    if null_scale is not None:
+        values += ((present + null_offsets[hyp]) * null_scale[hyp],)
+    scores = torch.stack(values, 1)
     return scores.masked_fill(~(selected != 0).any(-1, keepdim=True), torch.nan)
 
 
 def score_panel(model, input_path, scales, weights, shifts, scoring,
-                shuffle_lanes: Path | None) -> tuple[pl.DataFrame, dict]:
+                shuffle_lanes: Path | None, mass_control: Path | None) -> tuple[pl.DataFrame, dict]:
     definition = json.loads((input_path / "pack.json").read_text())
     rows = pl.read_parquet(input_path / "rows.parquet")
     n = rows.height
@@ -127,12 +130,31 @@ def score_panel(model, input_path, scales, weights, shifts, scoring,
         if lanes["pack"] != receipt.file_digest(input_path / "pack.json"):
             raise ValueError("peak-shuffle lanes address another np500 pack")
         scan_counts = torch.tensor(lanes["block_scan_counts"], device="cuda")
+    if mass_control is not None and definition["name"] == "np500":
+        control = json.loads((mass_control / "controls.json").read_text())
+        if control["pack"] != receipt.file_digest(input_path / "pack.json"):
+            raise ValueError("mass-scramble acquisitions address a different candidate pack")
+        for key in EVIDENCE_KEYS:
+            if receipt.file_digest(mass_control / "mass" / f"{key}.npy") != control["outputs"][key]:
+                raise ValueError(f"mass-scramble evidence array changed: {key}")
+        right_starts = np.load(input_path / "right/block_start.npy", allow_pickle=False)
+        mass_starts = np.load(mass_control / "mass/block_start.npy", allow_pickle=False)
+        if not np.array_equal(right_starts, mass_starts):
+            raise ValueError("mass-scramble evidence does not share physical block starts")
+        out["mass_scramble"] = ("mass", "_mass_scramble")
+        modes += ("mass_scramble",)
+    shared = isinstance(model, SharedSpec2FP)
+    columns = ("spec2fp", "bit_projection", "contrast", "null_offset")
+    if shared:
+        columns += ("prior_standardized",)
     timings = {}
     for mode in modes:
         started = monotonic()
         arm, suffix = out[mode]
-        tensors, ranges = load_evidence(input_path, arm)
-        scores = torch.empty((n, 4), device="cuda")
+        tensors, ranges = load_evidence(mass_control if mode == "mass_scramble" else input_path, arm)
+        if mode == "shuffle" and len(scan_counts) != ranges[-1]:
+            raise ValueError("shuffle lane count differs from the frozen number of blocks")
+        scores = torch.empty((n, len(columns)), device="cuda")
         for i in range(0, len(ranges) - 1, HYPOTHESIS_CHUNK):
             end = min(i + HYPOTHESIS_CHUNK, len(ranges) - 1)
             law = encode(model, tensors, ranges, i, end, scan_counts if mode == "shuffle" else None)
@@ -141,7 +163,12 @@ def score_panel(model, input_path, scales, weights, shifts, scoring,
             slope, offset = linear_terms(prior, resid, weights)
             # Center the cross-formula score by its expectation under the calibrated formula law.
             # This diagnostic retains exactly the same within-formula rank.
-            null = -(prior.sigmoid() * slope).sum(-1)
+            if shared:
+                mean, scale = null_moments(prior, slope)
+                null = -mean
+            else:
+                null = -(prior.sigmoid() * slope).sum(-1)
+                scale = None
             for j in range(borders[i], borders[end], SCORE_BATCH):
                 k = min(j + SCORE_BATCH, borders[end])
                 hix = device_hyp[j:k] - i
@@ -149,11 +176,11 @@ def score_panel(model, input_path, scales, weights, shifts, scoring,
                 if k - j != SCORE_BATCH:
                     pad = SCORE_BATCH - (k - j)
                     hix, bix = F.pad(hix, (0, pad)), F.pad(bix, (0, pad))
-                projected = scoring(bits, bix, hix, shifts, slope, offset, null, law.contrast, project)
+                projected = scoring(bits, bix, hix, shifts, slope, offset, null, law.contrast, project, scale)
                 scores[j:k] = projected[:k - j]
-        matrix = np.empty((n, 4), np.float32)
+        matrix = np.empty((n, len(columns)), np.float32)
         matrix[order] = scores.cpu().numpy()
-        for j, name in enumerate(("spec2fp", "bit_projection", "contrast", "null_offset")):
+        for j, name in enumerate(columns):
             rows = rows.with_columns(pl.Series(name + suffix, matrix[:, j], nan_to_null=True))
         timings[mode] = monotonic() - started
     return rows, timings
@@ -161,12 +188,14 @@ def score_panel(model, input_path, scales, weights, shifts, scoring,
 
 @torch.inference_mode()
 def run(root: Path, model_path: Path, out: Path, panels: list[str], calibration: Path | None,
-        shuffle_lanes: Path | None) -> dict:
+        shuffle_lanes: Path | None, mass_control: Path | None) -> dict:
     use_expandable_segments()
     loaded = torch.load(model_path, map_location="cuda", weights_only=True)
     if loaded["bits"] != BITS:
         raise ValueError("model and held candidate bit supports differ")
-    model = Spec2FP(BITS, len(loaded["adducts"])).cuda().eval()
+    architecture = loaded.get("architecture", "independent")
+    model_class = {"independent": Spec2FP, "shared": SharedSpec2FP}[architecture]
+    model = model_class(BITS, len(loaded["adducts"])).cuda().eval()
     model.load_state_dict(loaded["state"])
     del loaded
     weights = torch.from_numpy(family_weights()).cuda()
@@ -192,13 +221,14 @@ def run(root: Path, model_path: Path, out: Path, panels: list[str], calibration:
     report = {}
     for panel in panels:
         source = root / panel
-        rows, timing = score_panel(model, source, scales, weights, shifts, scoring, shuffle_lanes)
+        rows, timing = score_panel(model, source, scales, weights, shifts, scoring, shuffle_lanes, mass_control)
         output = out / f"{panel}.parquet"
         rows.drop("bit_row", "hyp").write_parquet(output)
         report[panel] = {"pack": receipt.file_digest(source / "pack.json"),
                          "output": receipt.file_digest(output), "seconds": timing}
         print(f"{panel}: {len(rows):,} scored rows, timing {timing}", flush=True)
-    return {"model": model_digest, "calibration": scales, "panels": report,
+    return {"model": model_digest, "architecture": architecture, "calibration": scales, "panels": report,
+            "mass_control": receipt.file_digest(mass_control / "controls.json") if mass_control else None,
             "shuffle_lanes": receipt.file_digest(shuffle_lanes) if shuffle_lanes else None,
             "cuda_allocated_peak": torch.cuda.max_memory_allocated(), "cuda_reserved_peak": torch.cuda.max_memory_reserved(),
             "sources": receipt.source_digests()}
@@ -212,10 +242,11 @@ def main() -> None:
     p.add_argument("--panels", nargs="+", choices=PANELS[:-1], required=True)
     p.add_argument("--calibration", type=Path)
     p.add_argument("--shuffle-lanes", type=Path)
+    p.add_argument("--mass-control", type=Path)
     args = p.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     with usage.Scope() as scope:
-        report = run(args.eval, args.model, args.out, args.panels, args.calibration, args.shuffle_lanes)
+        report = run(args.eval, args.model, args.out, args.panels, args.calibration, args.shuffle_lanes, args.mass_control)
     report["usage"] = scope.report()
     receipt.write(args.out / "score.json", report)
 

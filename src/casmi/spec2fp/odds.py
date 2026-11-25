@@ -34,3 +34,25 @@ def linear_terms(prior: torch.Tensor, residual: torch.Tensor,
 def log_ratio(bits: torch.Tensor, slope: torch.Tensor, offset: torch.Tensor) -> torch.Tensor:
     """Score an entire (..., candidates, bits) roster against (..., bits) slopes."""
     return (bits.to(slope.dtype) @ slope.unsqueeze(-1)).squeeze(-1) + offset.unsqueeze(-1)
+
+
+def list_logits(bits: torch.Tensor, residual: torch.Tensor, weights: torch.Tensor,
+                valid: torch.Tensor) -> torch.Tensor:
+    """Weighted same-formula log-Bayes-factor differences, scaled for listwise training.
+
+    Differences remove the formula intercept and every bit shared by the list.
+    The scale is constant within a list and depends only on its candidate bits.
+    """
+    difference = (bits.float() - bits[:, :1].float()) * valid[..., None]
+    active = (difference != 0).any(1)
+    scale = (1 + (active * weights.square()).sum(-1)).rsqrt()
+    projection = torch.bmm(difference, (residual * weights).unsqueeze(-1)).squeeze(-1)
+    return projection * scale[:, None]
+
+
+def null_moments(prior: torch.Tensor, slope: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Mean bit projection and inverse scale under the independent formula prior."""
+    q = prior.float().sigmoid()
+    mean = (q * slope).sum(-1)
+    variance = (q * (1 - q) * slope.square()).sum(-1)
+    return mean, (1 + variance).rsqrt()
