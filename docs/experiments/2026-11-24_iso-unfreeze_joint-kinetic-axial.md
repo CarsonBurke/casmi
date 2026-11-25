@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: iso-unfreeze
 arm: joint-kinetic-axial
-status: running
-result: "Held rosters sealed for 500 np500 queries (43,359 identical right/perm drawing rows), 2,750 W1 (351,632 guarded slots), and 154 H1 (76,600 rows). Matched fit and ranks pending."
+status: stopped
+result: "Held exact support sealed at 482/500 np500, 145/154 H1, 2,032/2,750 W1 and 631/688 conditional clean-z. Upstream CUDA profiles were cancelled before admission, so the matched fit and MRR were not measured."
 topics: omni, architecture, training-recipe, shortcut-leakage, np-chemistry, eval-protocol
 code: scripts/iso_unfreeze/matched.sh
 ---
@@ -84,3 +84,21 @@ two CPU slots, 2 GiB cap and zero GPU. The old manifests record the initial inde
 W1 job 25295 sealed seven parts, with 6,071–61,534 rows each. H1 job 25294 sealed two parts of
 38,492 and 38,108 rows. Each job finished in eight lease-seconds. Peak anonymous memory was
 .59 GiB for W1 and .51 GiB for H1. Keep the same fitted query bags and fixed proposal order.
+
+CPU job 25301 finished the clean-z selection in seven lease-seconds at .78 GiB peak anonymous. The
+held rosters have the following exact-key support before learned scoring.
+
+| Panel | Candidates | Queries with a truth in the prepared view |
+|---|---:|---:|
+| np500 | 43,359 in both acquisition conditions | 482/500 |
+| H1 | 76,600 | 145/154 |
+| W1 | 351,632 | 2,032/2,750 |
+| Conditional clean-z | 68,700 | 631/688 |
+
+The GPU profiles stopped before admission. Fit and rank comparisons remain unopened. All held
+manifests and their key labels are frozen and reusable. The final focused integration suites use
+existing CPU fixtures, cost under 25 CPU-s (floor 5), expect under 1.5 GiB anonymous memory (floor .5),
+and require zero GPU.
+
+Integration job 25302 passed all 46 focused tests in 9.50 seconds. It peaked at .81 GiB anonymous
+memory in the CPU lease. The existing optimizer fixture exceeded its advisory memory budget.

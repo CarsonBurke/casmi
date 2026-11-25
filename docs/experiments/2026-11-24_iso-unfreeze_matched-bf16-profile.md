@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: iso-unfreeze
 arm: matched-bf16-profile
-status: running
-result: "Strict projection verified 13,637 fit and 807 development bags, preserving 1,527,874 and 88,828 physical pairs after a 31-row development-key veto. Native gradient fixture passed. GPU profile pending."
+status: stopped
+result: "Strict projection verified 13,637 fit and 807 development bags. Native CPU gradients and checkpoint parity passed. Frozen profile 25275 cancelled before admission and treatment 25276 skipped, leaving CUDA throughput and VRAM unmeasured."
 topics: architecture, omni, training-recipe, shortcut-leakage, speed
 code: src/casmi/isoformer/train.py
 ---
@@ -84,3 +84,10 @@ The planner used 2.43 CPU-s and 0.97 GiB scope peak anonymous memory. Both arms 
 The two GPU profiles share one source snapshot. Admit the frozen control at 13.5 GiB VRAM and
 5 GiB host, then the checkpointed treatment at 19.5 GiB VRAM and 6 GiB host after control success.
 Keep the first common optimizer order, no initial validation, and one issued-score list CE.
+
+### 2026-11-24 · Profile halted before admission
+
+The queue cancelled frozen job 25275 before its first attempt during wider job cancellations.
+Treatment job 25276 skipped its unmet success dependency. Neither job initialized CUDA. The CPU
+gradients and fixture parity above are the measured mechanism, with no device profile or fit result.
+The signed one-epoch plan and matched driver remain available for a new authorized admission.
