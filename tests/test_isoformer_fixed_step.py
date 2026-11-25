@@ -79,3 +79,10 @@ def test_fixed_fit_saves_at_exact_budget_without_internal_selection(tmp_path, mo
     assert stats["s2_ce"] == stats["s3_ce"] == .998
     assert stats["abs_bce"] == stats["top1_p"] == stats["abs_acc"] == 0.
     assert stats["grad_norm"] == 1.998
+
+
+def test_stage3_replay_validation_retains_carrier_architecture(tmp_path):
+    model = train_s3.IsoFormerConfig(use_carrier_product=True)
+    cfg = train_s3.Stage3TrainConfig()
+    replay = train_s3._make_s2_train_cfg(cfg, model, tmp_path / "omni.pt")
+    assert replay.use_carrier_product

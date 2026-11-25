@@ -1551,6 +1551,15 @@ alternate candidates on the guarded 204-qid z_np production mass
 window replay. Build with `scripts.iso_rag.catalogue_variant_nomination`.
 [Variant nomination record](experiments/2026-11-25_iso-rag_catalogue-variant-nomination.md)
 
+`data/tmp/iso_rag_20261125/carrier-product/` holds the shared strict
+IsoFormer A/B epoch plan (6.4 MiB, 13,635 fit and 807 validation
+owners) and `gate-input.json` (22 KiB) binding the H1 and NP500
+fixed context, native count geometry and raw spectrum offsets.
+The two arms reuse the V2 frozen backbone and the registered
+same fit copy exclusions. Use `scripts/iso_rag/carrier_product.sh`
+for staging and `scripts.iso_rag.carrier_product_gate` for the read.
+[Matched carrier-product record](experiments/2026-11-25_iso-rag_carrier-product-matched.md)
+
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
 
 - `store/k128/` (1.7 GB; `python -m casmi.libmatch.store`, `file_arrays` keyed on the library store's `mz.npy`):

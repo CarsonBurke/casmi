@@ -78,6 +78,8 @@ class TrainConfig:
     lists_path: str = ""
     edges_path: str = ""
     strict_pack: str = ""
+    fit_exclusions: str = ""
+    raw_spectra_store: str = ""
     rebalance: bool = False
     comparative: bool = False
     d_model: int = 192
@@ -96,6 +98,7 @@ class TrainConfig:
     anchor_bb_log_rho: bool = False
     use_subformula_ann: bool = False
     cand_struct_bias: bool = False
+    use_carrier_product: bool = False
     compile: bool = False
     ctx_k: int = 32
     hard_k: int = 8
@@ -144,6 +147,8 @@ class TrainConfig:
             raise ValueError("invalid backbone learning-rate scale or L2-SP weight")
         if self.strict_pack and (self.lists_path or not self.edges_path or self.hits != 32):
             raise ValueError("--strict-pack requires --edges-path and --hits 32 and excludes --lists-path")
+        if (self.fit_exclusions or self.raw_spectra_store) and not self.strict_pack:
+            raise ValueError("fit exclusions and raw spectra store options require --strict-pack")
         if self.strict_pack and not self.backbone_sha256:
             raise ValueError("--strict-pack requires an independently attested --backbone-sha256")
         if self.backbone_sha256 and (len(self.backbone_sha256) != 64
@@ -160,7 +165,11 @@ def load_splits(cfg: TrainConfig):
     if cfg.strict_pack:
         from casmi.isoformer.stage3 import load_stage3_splits
 
-        return load_stage3_splits(Path(cfg.strict_pack), edges_path=Path(cfg.edges_path), **options)
+        return load_stage3_splits(
+            Path(cfg.strict_pack), edges_path=Path(cfg.edges_path),
+            fit_exclusions=Path(cfg.fit_exclusions) if cfg.fit_exclusions else None,
+            raw_spectra_store=Path(cfg.raw_spectra_store) if cfg.raw_spectra_store else None, **options,
+        )
     return load_kmine2_splits(
         Path(cfg.groups), Path(cfg.sel), lists_path=Path(cfg.lists_path) if cfg.lists_path else None,
         edges_path=Path(cfg.edges_path) if cfg.edges_path else None, **options,
@@ -207,7 +216,11 @@ def _plan_binding(cfg: TrainConfig) -> dict:
     if cfg.strict_pack:
         from casmi.isoformer.stage3 import stage3_binding
 
-        binding["strict_inputs"] = stage3_binding(Path(cfg.strict_pack), Path(cfg.edges_path))
+        binding["strict_inputs"] = stage3_binding(
+            Path(cfg.strict_pack), Path(cfg.edges_path),
+            fit_exclusions=Path(cfg.fit_exclusions) if cfg.fit_exclusions else None,
+            raw_spectra_store=Path(cfg.raw_spectra_store) if cfg.raw_spectra_store else None,
+        )
     else:
         binding.update((name, _resolved_plan_path(getattr(cfg, name))) for name in _PLAN_PATH_FIELDS)
     return binding
@@ -493,6 +506,7 @@ def _build_model_cfg(cfg: TrainConfig, backbone) -> IsoFormerConfig:
         anchor_bb_log_rho=cfg.anchor_bb_log_rho,
         use_subformula_ann=cfg.use_subformula_ann,
         cand_struct_bias=cfg.cand_struct_bias,
+        use_carrier_product=cfg.use_carrier_product,
     )
 
 
@@ -636,7 +650,7 @@ def _loss_totals(out) -> torch.Tensor:
 
 def _batch_inputs(backbone, v, shape, cfg: TrainConfig, pre, *, training: bool,
                   backbone_done: torch.cuda.Event | None = None):
-    bb = extract_backbone(backbone, v, shape, cfg.hits)
+    bb = extract_backbone(backbone, v, shape, cfg.hits, carrier_product=cfg.use_carrier_product)
     if cfg.assert_no_edge_overflow and bb.edge_overflow is not None:
         torch._assert_async((bb.edge_overflow == 0).all(), "IsoFormer kinetic edge overflow")
     if backbone_done is not None:
@@ -1007,6 +1021,8 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--lists-path", default="")
         sp.add_argument("--edges-path", default="")
         sp.add_argument("--strict-pack", default="")
+        sp.add_argument("--fit-exclusions", default="")
+        sp.add_argument("--raw-spectra-store", default="")
         sp.add_argument("--rebalance", action="store_true")
         sp.add_argument("--comparative", type=int, choices=(0, 1), default=0)
         sp.add_argument("--d-model", type=int, default=192)
@@ -1025,6 +1041,7 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--anchor-bb-log-rho", action="store_true")
         sp.add_argument("--use-subformula-ann", action="store_true")
         sp.add_argument("--cand-struct-bias", action="store_true")
+        sp.add_argument("--use-carrier-product", action="store_true")
         sp.add_argument("--compile", action="store_true")
         sp.add_argument("--ctx-k", type=int, default=32)
         sp.add_argument("--hard-k", type=int, default=8)
@@ -1066,6 +1083,8 @@ def main(argv: list[str] | None = None) -> None:
         lists_path=args.lists_path,
         edges_path=args.edges_path,
         strict_pack=args.strict_pack,
+        fit_exclusions=args.fit_exclusions,
+        raw_spectra_store=args.raw_spectra_store,
         rebalance=args.rebalance,
         comparative=bool(args.comparative),
         d_model=args.d_model,
@@ -1084,6 +1103,7 @@ def main(argv: list[str] | None = None) -> None:
         anchor_bb_log_rho=args.anchor_bb_log_rho,
         use_subformula_ann=args.use_subformula_ann,
         cand_struct_bias=args.cand_struct_bias,
+        use_carrier_product=args.use_carrier_product,
         compile=args.compile,
         ctx_k=args.ctx_k,
         hard_k=args.hard_k,

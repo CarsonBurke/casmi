@@ -138,6 +138,7 @@ class Stage3TrainConfig:
     library_sidecar: str = ""
     library_dropout: float = 0.45
     library_separate_alignments: bool = False
+    use_carrier_product: bool = False
     strict_split: bool = False
     fixed_steps: int = 0  # A predetermined update count with no model selection on internal packs.
     fit_exclusions: str = ""
@@ -217,6 +218,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
             library_analog=bool(cfg.library_sidecar),
             library_dropout=cfg.library_dropout,
             library_separate_alignments=cfg.library_separate_alignments,
+            use_carrier_product=cfg.use_carrier_product or base_cfg.use_carrier_product,
         )
         bb_path = Path(ck.get("backbone_ckpt", cfg.backbone_ckpt))
         if not bb_path.is_absolute():
@@ -261,6 +263,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         library_analog=bool(cfg.library_sidecar),
         library_dropout=cfg.library_dropout,
         library_separate_alignments=cfg.library_separate_alignments,
+        use_carrier_product=cfg.use_carrier_product,
     )
     model = IsoFormer(mcfg).to(device)
     if model.graph_adapter is not None:
@@ -294,7 +297,7 @@ def evaluate_s3_val(
         sh = val_shapes[bk]
         v = views(dev_buf, layouts[bk])
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-            bb = extract_backbone(backbone, v, sh, cfg.hits, read=True)
+            bb = extract_backbone(backbone, v, sh, cfg.hits, read=True, carrier_product=model.cfg.use_carrier_product)
             bag, _u = build_peak_bag(
                 v, bb, sh, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
                 peak_dropout=0.0, compute_ann=model.cfg.use_subformula_ann, pre=pre,
@@ -395,6 +398,7 @@ def _make_s2_train_cfg(cfg: Stage3TrainConfig, mcfg: IsoFormerConfig, bb_path: P
         anchor_bb_log_rho=mcfg.anchor_bb_log_rho,
         use_subformula_ann=mcfg.use_subformula_ann,
         cand_struct_bias=mcfg.cand_struct_bias,
+        use_carrier_product=mcfg.use_carrier_product,
         ctx_k=cfg.ctx_k,
         hard_k=cfg.hard_k,
         hard_aux_weight=cfg.hard_aux_weight,
@@ -657,7 +661,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             sh2 = s2_shapes[bk2]
             v2 = views(buf2, s2_layouts[bk2])
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-                bb2 = extract_backbone(backbone, v2, sh2, cfg.hits)
+                bb2 = extract_backbone(backbone, v2, sh2, cfg.hits, carrier_product=mcfg.use_carrier_product)
                 bag2, u2 = build_peak_bag(
                     v2, bb2, sh2, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k, hard_k=cfg.hard_k,
                     peak_dropout=cfg.peak_dropout, compute_ann=mcfg.use_subformula_ann, pre=pre2,
@@ -676,7 +680,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             sh3 = s3_tr_pack.shapes[bk3]
             v3 = views(buf3, s3_layouts[bk3])
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-                bb3 = extract_backbone(backbone, v3, sh3, cfg.hits, read=True)
+                bb3 = extract_backbone(backbone, v3, sh3, cfg.hits, read=True, carrier_product=mcfg.use_carrier_product)
                 bag3, _u3 = build_peak_bag(
                     v3, bb3, sh3, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
                     peak_dropout=cfg.peak_dropout, compute_ann=mcfg.use_subformula_ann, pre=pre3,
@@ -832,6 +836,7 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--library-sidecar", default="")
         sp.add_argument("--library-dropout", type=float, default=0.45)
         sp.add_argument("--library-separate-alignments", action="store_true")
+        sp.add_argument("--use-carrier-product", action="store_true")
         sp.add_argument("--strict-split", action="store_true")
         sp.add_argument("--fixed-steps", type=int, default=0)
         sp.add_argument("--fit-exclusions", default="", help="signed blocked-fit-bags.parquet for both arms")
@@ -866,6 +871,7 @@ def main(argv: list[str] | None = None) -> None:
         library_sidecar=args.library_sidecar,
         library_dropout=args.library_dropout,
         library_separate_alignments=args.library_separate_alignments,
+        use_carrier_product=args.use_carrier_product,
         strict_split=args.strict_split,
         fixed_steps=args.fixed_steps,
         fit_exclusions=args.fit_exclusions,

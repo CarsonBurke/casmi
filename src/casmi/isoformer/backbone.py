@@ -7,6 +7,7 @@ duplicate Graphormer compute and bit-exact parity with `omni`.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import NamedTuple
 
@@ -18,6 +19,7 @@ from casmi.chem import ELEMENT_MASSES
 from casmi.e2s.gpumatch import expand
 from casmi.forward.kinetics import adduct_tables
 from casmi.forward.model import INDEX_FIELDS
+from casmi.molstore import MAX_K
 from casmi.omni import evaluate as oeval
 from casmi.omni.contracts import (
     SPECTRUM_INDEX,
@@ -75,6 +77,11 @@ class BackboneOut(NamedTuple):
     edge_overflow: torch.Tensor | None = None  # () int64 edge overflow count
     adduct_carrier: torch.Tensor | None = None  # (n_adducts,) float64 carrier mass (NaN if none)
     formula_valid: torch.Tensor | None = None  # (F,) bool live formula-row mask (padding rows have formula_mol == 0!)
+    carrier_scan: torch.Tensor | None = None  # (Su, 8) float32; physical scan conditions
+    carrier_adduct: torch.Tensor | None = None  # (Su,) int64; actual adduct ID
+    carrier_enabled: torch.Tensor | None = None  # (Su,) bool; distinct added-heavy-atom carrier
+    cut_counts: torch.Tensor | None = None  # (F, MAX_K + 1) float32; fraction of slots at each cut depth
+    peak_evidence_offset: torch.Tensor | None = None  # (Pu,) float32; native signal versus uniform noise offset
 
 
 def load_frozen_omni(ckpt: Path, device: torch.device) -> OmniModel:
@@ -133,11 +140,67 @@ def extract_backbone(
     hits: int,
     *,
     read: bool = False,
+    carrier_product: bool = False,
 ) -> BackboneOut:
     """Read atom and row states, kinetic likelihood, and matched edges from one native pass."""
     trainable = torch.is_grad_enabled() and getattr(net, "_iso_unfrozen", False)
     with torch.set_grad_enabled(trainable):
-        return _extract_backbone(net, v, shape, hits, read, trainable and net._iso_rematerialize)
+        return _extract_backbone(net, v, shape, hits, read, trainable and net._iso_rematerialize, carrier_product)
+
+
+def carrier_product_metadata(
+    net: OmniModel, v: dict[str, torch.Tensor], batch: dict[str, torch.Tensor],
+    index: dict[str, torch.Tensor], gate: torch.Tensor,
+) -> dict[str, torch.Tensor]:
+    """Native fragment occurrence and ion conditions, computed once per formula/physical scan/peak."""
+    adduct_class = net.emission.observe.adduct_cls
+    live = batch["u_valid"]
+    adduct = batch["u_adduct"].long()
+    known_adduct = (adduct >= 0) & (adduct < adduct_class.shape[0])
+    adduct = torch.where(live & known_adduct, adduct, 0)
+    cls = adduct_class[adduct]
+    charge = batch["u_charge"]
+    carrier_mass = v["s_carrier_mass"].float()
+    # Kinetics classes 1 (metal), 2 (solvent) and 4 (anion) are the added-heavy-atom carriers.
+    # The native second item column also allows radical [M]+/- and atom losses, which lack that carrier.
+    enabled = live & known_adduct & (charge.abs() == 1) & torch.isfinite(carrier_mass)
+    enabled &= (cls == 1) | (cls == 2) | (cls == 4)
+    pmz = batch["u_pmz"].float()
+    ce = batch["u_ce"].float()
+    finite = torch.isfinite(ce)
+    n_ce = finite.sum(-1)
+    known_ce = n_ce > 0
+    lo = torch.where(known_ce, torch.where(finite, ce, torch.inf).amin(-1), 0.0)
+    hi = torch.where(known_ce, torch.where(finite, ce, -torch.inf).amax(-1), 0.0)
+    mean = torch.where(finite, ce, 0.0).sum(-1) / n_ce.clamp_min(1)
+    scan = torch.stack([torch.where(enabled, carrier_mass / 50, 0.0), charge.float(), torch.log1p(pmz) / 7,
+                        lo / 100, mean / 100, hi / 100, known_ce.float(), (n_ce > 1).float()], dim=-1)
+    scan = torch.where(live[:, None], scan, 0.0)
+
+    formula_live = batch["formula_valid"]
+    n_formulas = formula_live.shape[0]
+    formula = index["slot_formula"].long()
+    depth = batch["frag_cuts"].long()
+    valid = ((formula >= 0) & (formula < n_formulas) & formula_live[formula.clamp(0, n_formulas - 1)]
+             & (depth >= 0) & (depth <= MAX_K))
+    bins = MAX_K + 1
+    bucket = torch.where(valid, formula * bins + depth, n_formulas * bins)
+    counts = torch.zeros(n_formulas * bins + 1, dtype=torch.int32, device=bucket.device)
+    counts.scatter_add_(0, bucket, valid.to(counts.dtype))
+    count = counts[:-1].reshape(n_formulas, bins).float()
+    cut_counts = count / count.sum(-1, keepdim=True).clamp_min(1)
+
+    peak_live = batch["up_valid"]
+    slot = torch.where(peak_live, batch["up_spec"], 0)
+    domain = batch["u_domain"][slot].long()
+    mz = batch["up_mz"].float()
+    sig_ppm = net.emission.log_sigma_ppm.float().exp()[domain]
+    sig_abs = net.emission.log_sigma_abs.float().exp()[domain]
+    var = (sig_ppm * mz * 1e-6).square() + sig_abs.square()
+    log_range = torch.log(batch["u_pmz"] + 2.0).float()[slot]
+    offset = log_range - 0.5 * torch.log((2 * math.pi) * var) - gate.float()
+    return {"carrier_scan": scan, "carrier_adduct": adduct, "carrier_enabled": enabled, "cut_counts": cut_counts,
+            "peak_evidence_offset": torch.where(peak_live, offset, 0.0)}
 
 
 def _structure_with_atoms(net: OmniModel, batch: dict[str, torch.Tensor], v: dict[str, torch.Tensor],
@@ -156,7 +219,7 @@ def _structure_with_atoms(net: OmniModel, batch: dict[str, torch.Tensor], v: dic
 
 
 def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape, hits: int, read: bool,
-                      recompute: bool) -> BackboneOut:
+                      recompute: bool, carrier_product: bool) -> BackboneOut:
     cfg = net.cfg
     v = net.spectral_views(v)
     b, x = expand(v, shape)
@@ -231,4 +294,5 @@ def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniSha
         edge_overflow=e.edge_overflow,
         adduct_carrier=carrier,
         formula_valid=fvalid,
+        **(carrier_product_metadata(net, v, batch, s_index, q.gate) if carrier_product else {}),
     )

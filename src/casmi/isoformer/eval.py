@@ -403,6 +403,7 @@ def score_table(
     p_max_override: int = 0,
     seed: int = 0,
     backbone_ckpt: Path | None = None,
+    raw_spectra_store: Path | None = None,
 ) -> None:
     """Score a packed omni table (`np500/table`, `np500/table_perm`, `data/e2s/omni/w1`, or `w1-rest`)."""
     from concurrent.futures import ThreadPoolExecutor
@@ -414,7 +415,7 @@ def score_table(
         require_fp32_matmul(device)
     t0 = time.perf_counter()
 
-    loaded = oeval.load_table(table_dir)
+    loaded = oeval.load_table(table_dir, raw_spectra_store=raw_spectra_store)
     if isinstance(loaded, pl.DataFrame):
         raise ValueError(f"{table_dir} has no scorable cells")
     t, _cells_all, queries, store, spectra, raw_peaks, _base = loaded
@@ -592,7 +593,7 @@ def score_table(
             v = views(buf, layouts[bk])
             cids, gpos = rs.cells_of(b)
             with torch.autocast(device.type, dtype=amp_dt, enabled=device.type == "cuda"):
-                bb = extract_backbone(backbone, v, sh, hits, read=True)
+                bb = extract_backbone(backbone, v, sh, hits, read=True, carrier_product=mcfg.use_carrier_product)
                 bag, _u = build_peak_bag(
                     v,
                     bb,
@@ -906,7 +907,7 @@ def score_bags(
                     ev_v_t = torch.from_numpy(ev_vg.reshape(B_q, cands, mcfg.n_ev_channels)).to(device, non_blocking=True)
 
                 with torch.autocast(device.type, dtype=amp_dt, enabled=device.type == "cuda"):
-                    bb = extract_backbone(backbone, v, sh, hits, read=True)
+                    bb = extract_backbone(backbone, v, sh, hits, read=True, carrier_product=mcfg.use_carrier_product)
                     bag, _u = build_peak_bag(
                         v,
                         bb,
