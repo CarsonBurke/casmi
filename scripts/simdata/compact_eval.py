@@ -147,7 +147,7 @@ def stage(data: Path, name: str, fit_dir: Path, out: Path, palette_dir: Path, sh
 
 @torch.no_grad()
 def score(staged: Path, fit_dir: Path, checkpoints: dict[str, Path], out: Path, training_geometry: Path | None,
-          fidelity: bool = False) -> dict:
+          fidelity: bool = False, legacy: Path | None = None) -> dict:
     fit = PreparedFit.open(fit_dir)
     prep = json.loads((staged / "manifest.json").read_text())
     if prep["fit"] != receipt.file_digest(fit_dir / "manifest.json"):
@@ -176,6 +176,14 @@ def score(staged: Path, fit_dir: Path, checkpoints: dict[str, Path], out: Path, 
                 raise ValueError(f"{name}: staged residual formulas differ from those bound to training")
         models[name] = model
         del state
+    if legacy is not None:
+        if prep["panel"] != "np500" or "fwd_ll" in checkpoints:
+            raise ValueError("the archived forward replay is an np500 incumbent")
+        model, model_cfg = load_model(legacy, device)
+        if model_cfg.model.rearrangement_terms:
+            raise ValueError("the archived forward incumbent must use the original cut support")
+        models["fwd_ll"] = model
+        checkpoints = checkpoints | {"fwd_ll": legacy}
 
     raw = staged / "replay"
     manifest = json.loads((raw / "manifest.json").read_text())
@@ -318,6 +326,7 @@ def main() -> None:
     run.add_argument("--arm", action="append", required=True, help="name=checkpoint")
     run.add_argument("--training-geometry", type=Path, help="signed geometry manifest for the residual checkpoint")
     run.add_argument("--fidelity", action="store_true")
+    run.add_argument("--legacy", type=Path, help="archived forward-v2 incumbent for the exact np500 roster")
     args = ap.parse_args()
     if args.out.exists():
         raise FileExistsError(args.out)
@@ -329,7 +338,7 @@ def main() -> None:
             result = stage(args.data, args.panel, args.fit, staged, args.palette, args.shard, args.shards, args.native_shape)
         else:
             arms = dict((name, Path(path)) for name, path in (arm.split("=", 1) for arm in args.arm))
-            result = score(args.stage, args.fit, arms, staged, args.training_geometry, args.fidelity)
+            result = score(args.stage, args.fit, arms, staged, args.training_geometry, args.fidelity, args.legacy)
         result.update(scope=scope.report(), source=receipt.source_digests())
         receipt.write(staged / "manifest.json", result)
         staged.rename(args.out)
