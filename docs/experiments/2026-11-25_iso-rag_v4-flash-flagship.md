@@ -103,3 +103,9 @@ The driver SHA-256 digests at submission were
 `cf005901e943bc404594f68aed57b41e3119e2fb8055095d91adf159a58a211b` (CPU wrapper) and
 `6a37c2f27f2cf1662ed6e0e1043e348ae9eedbb30e0ed298ea3ecacb7c53ed5d` (panel report).
 The fixed checkpoint will be `runs/isoformer/stage3-v4-omni-v4-flash-r25/ema_fixed.pt`.
+
+The frozen evaluation candidate labels live in the separate signed eval
+ledgers. Before execution the CPU reporter was corrected to join those
+labels by bag, query, candidate identity and corrected key. An exact
+identity check passed on all 473,850 rows across the three open panels.
+Revised panel report SHA-256 `81503316e499f2f16b8186d4b5c7fa6533db7a8e1f35a9cd47b0625732584454`. All GPU inputs and jobs are unchanged.
