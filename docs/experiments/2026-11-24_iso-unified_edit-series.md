@@ -2,10 +2,10 @@
 date: 2026-11-24
 line: iso-unified
 arm: edit-series
-status: planned
+status: completed
 topics: shortcut-leakage, metric-key, editsearch-guided
 code: scripts/iso_unified/lists_s3.py
-result: unknown
+result: Product-series guard vetoed 63 draws. Sealed 20,658 bags (6,214 ABSENT), 40,893 direct edits, 54,996 scans, and all 2,313,136 kinetic count keys.
 ---
 
 ## 2026-11-24: edit-series (iso-unified)
@@ -23,3 +23,7 @@ CPU 25248 screened all 40,939 distinct drawings, with no unresolved spelling or 
 ## 2026-11-24 · Count the strictly guarded residual
 
 Project 2,201,809 previously sealed count keys and borrow 665 Stage 2 physical counts. Count only 110,662 missing keys in 47 staged batches, 69.77 million fragment–peak tests and about 0.59 GB input buffers. The measured count-rate minimum is 1.8 GPU-s. Forecast 2–6 GPU-s of kernels and 13–30 s whole-process wall, using 2.6 GiB VRAM, 2.1 GiB host, three CPUs, priority 2 and a 100 s attempt. Peak VRAM forecast 1.7–2.0 GiB (one-shape lower bound ~1.2 GiB); host anon 1.2–1.5 GiB (~.8 GiB minimum). Seal all 2,313,136 keys through cpujob with one CPU, a 1.5 GiB cap and 45 s attempt, expecting .3–2 CPU-s and .6 GiB anon (.3 GiB minimum).
+
+GPU 25255 completed all 110,662 counts in 47 staged batches in 16 s wall, including startup and buffer transfer. Peak GPU was 2.0 GiB and peak host anon 1.53 GiB. Kernels occupied 8% of the entire small residual lease. The remaining fixed process and transfer cost is visible at this batch count. [Count receipt](../../data/tmp/iso_unified_20261124/geometry-strict/counted.json)
+
+CPU 25273 verified all 2,313,136 unique count keys, maximum window 16, in .65 CPU-s with .51 GiB peak anon. `lists-s3-strict/edges.json` binds the complete count archive to the series-qualified roster. The partner's strict fit uses the counted release and separately opens the graph extension. [Roster](../../data/tmp/iso_unified_20261124/lists-s3-strict/manifest.json) · [Count seal](../../data/tmp/iso_unified_20261124/lists-s3-strict/edges.json)
