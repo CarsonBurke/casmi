@@ -80,7 +80,7 @@ def test_retained_pack_keeps_the_incumbent_geometry_and_count(tmp_path, cache):
 def test_projected_union_has_the_same_graph_and_count_arrays_as_the_full_pack(tmp_path, cache, monkeypatch):
     from casmi import molstore
     from casmi.cache import CSRCache, generation_of
-    from casmi.e2s.kpack import PackedStore, pack_store
+    from casmi.e2s.kpack import PackedStore, pack_store, rows_id
     from casmi.e2s.ktrain import keys_of
     from casmi.isoformer.kaggle_serve import materialize_nominees
 
@@ -117,6 +117,12 @@ def test_projected_union_has_the_same_graph_and_count_arrays_as_the_full_pack(tm
         np.testing.assert_array_equal(picked["edges"], [3, 4, 5, 6, 7, 8])
         assert int(picked["widest"]) == 5
     assert (union / "raw_peaks.npy").samefile(retained / "raw_peaks.npy")
+    stamp = rows_id(union / "packed")
+    assert stamp and json.loads((union / "build.json").read_text())["rows_id"] == stamp
+    another = tmp_path / "other-union"
+    another.mkdir()
+    materialize_nominees(retained, another, slate.reverse(), workers=1)
+    assert rows_id(another / "packed") == stamp
 
     with (retained / "row_refs.npy").open("ab") as refs:
         refs.write(b"changed")
