@@ -43,14 +43,14 @@ class Graph:
 def from_smiles(smiles: str) -> Graph | None:
     """The neutral, Kekulé heavy-atom graph of a SMILES; None for charged, radical or unparsable molecules."""
     mol = Chem.MolFromSmiles(smiles)
-    if mol is None:
+    if mol is None or len(Chem.GetMolFrags(mol)) != 1:
         return None
     Chem.Kekulize(mol, clearAromaticFlags=True)
     n = mol.GetNumAtoms()
     element = np.zeros(n, np.int8)
     hs = np.zeros(n, np.int8)
     for a in mol.GetAtoms():
-        if a.GetFormalCharge() or a.GetNumRadicalElectrons() or a.GetSymbol() not in ELEMENT_INDEX:
+        if a.GetFormalCharge() or a.GetNumRadicalElectrons() or a.GetIsotope() or a.GetSymbol() not in ELEMENT_INDEX:
             return None
         element[a.GetIdx()] = ELEMENT_INDEX[a.GetSymbol()]
         hs[a.GetIdx()] = a.GetTotalNumHs()
