@@ -35,7 +35,7 @@ gpu() {
         details=$(mlq show "$job") || return
         state=$(awk '/^  state:/ {print $2; exit}' <<< "$details")
         case "$state" in
-            queued|starting|running|succeeded) printf '%s\n' "$job"; return ;;
+            queued|held|starting|running|succeeded) printf '%s\n' "$job"; return ;;
         esac
     fi
     submission=$("$py" scripts/omni/snap_submit.py "$name" "$limit" --memory-max "$mem" --vram "$vram" \
@@ -64,8 +64,18 @@ for depth in 1 2; do
         if (( depth > 1 )); then
             parent_opts=(--previous "${previous[@]}" --scores "$out/scored$((depth - 1)).parquet")
         fi
-        cpu "round$depth" 18m 5G -m scripts.editsearch.c3_evolve propose --inputs "$inputs" --reference "$out/reference" \
-            --depth "$depth" --out "$rows" "${parent_opts[@]}"
+        held="$out/round${depth}_clean_z.parquet"
+        if (( depth > 1 )) && [[ -e "${held%.parquet}.json" ]]; then
+            native="$out/round${depth}_np500.parquet"
+            if [[ ! -e "${native%.parquet}.json" ]]; then
+                cpu "round$depth-np500" 12m 5G -m scripts.editsearch.c3_evolve propose --inputs "$inputs" \
+                    --reference "$out/reference" --depth "$depth" --panel np500 --out "$native" "${parent_opts[@]}"
+            fi
+            cpu "round$depth-merge" 100s 2G -m scripts.editsearch.c3_evolve merge-round --parts "$held" "$native" --out "$rows"
+        else
+            cpu "round$depth" 18m 5G -m scripts.editsearch.c3_evolve propose --inputs "$inputs" --reference "$out/reference" \
+                --depth "$depth" --out "$rows" "${parent_opts[@]}"
+        fi
     fi
     previous+=("$rows")
     incumbent=()

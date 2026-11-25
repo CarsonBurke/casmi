@@ -1,7 +1,10 @@
+from types import SimpleNamespace
+
 import numpy as np
 import polars as pl
 import pytest
 
+from casmi import receipt
 from scripts.editsearch.c3_evolve import (
     KEY,
     _diverse,
@@ -9,6 +12,7 @@ from scripts.editsearch.c3_evolve import (
     _sealed_directory,
     _shard_queries,
     build_slates,
+    merge_round,
 )
 from scripts.editsearch.c3_evolve_read import _support
 
@@ -73,3 +77,25 @@ def test_publish_stage_only_after_its_receipt_is_written(tmp_path):
         (path / "rows").touch()
         (path / "manifest").touch()
     assert sorted(p.name for p in dest.iterdir()) == ["manifest", "rows"]
+
+
+def test_merge_round_checks_the_shared_binding_and_each_panel(tmp_path):
+    common = tmp_path / "round1.parquet"
+    common.touch()
+    parts = [tmp_path / f"{panel}.parquet" for panel in ("clean_z", "np500")]
+
+    def write_part(part, panel):
+        pl.DataFrame({"panel": [panel], "qid": [1], "ik14": ["same"]}).write_parquet(part)
+        config = {"panel": part.stem, "depth": 2, "nomination_cap": 1, "seed_cap": 24,
+                  "elites": 12, "three_parent": True, "rows": 1, "output": receipt.file_digest(part)}
+        receipt.write(part.with_suffix(".json"), receipt.receipt({"files": [common, part]}, config))
+
+    for part in parts:
+        write_part(part, part.stem)
+    args = SimpleNamespace(parts=parts, out=tmp_path / "round2.parquet")
+    merge_round(args)
+    assert pl.read_parquet(args.out)["panel"].to_list() == ["clean_z", "np500"]
+
+    write_part(parts[1], "clean_z")
+    with pytest.raises(ValueError, match="violates its sealed panel"):
+        merge_round(args)

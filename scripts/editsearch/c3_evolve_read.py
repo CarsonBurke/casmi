@@ -12,6 +12,7 @@ from casmi import receipt, usage
 from scripts.editsearch.c3_beam import _write
 from scripts.editsearch.c3_evolve import build_slates
 from scripts.editsearch.c3_evolve_inputs import _verified_output
+from scripts.editsearch.c3_inputs import PANELS
 from scripts.editsearch.c3_read import KEY, QUERY, _read_arm, summarize, truth_aliases
 
 CROSS = pl.col("evolve_depth").is_not_null()
@@ -74,6 +75,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--inputs", type=Path, required=True)
     ap.add_argument("--reference", type=Path, required=True)
+    ap.add_argument("--panel", choices=PANELS)
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--rounds", type=Path, nargs="+")
     src.add_argument("--scored", type=Path)
@@ -82,6 +84,8 @@ def main() -> None:
     a = ap.parse_args()
     inputs = {"truths": _truth_path(a.inputs), "reference": a.reference / "rows.parquet", "witnesses": a.witnesses}
     truths = pl.read_parquet(inputs["truths"])
+    if a.panel is not None:
+        truths = truths.filter(panel=a.panel)
     with usage.Scope() as scope:
         if a.scored is None:
             inputs["rounds"] = a.rounds
@@ -93,6 +97,8 @@ def main() -> None:
                     or score["inputs"]["reference"] != receipt.file_digest(a.reference / "reference.json")):
                 raise ValueError("score table does not bind this candidate comparison")
             rows = pl.read_parquet(a.scored)
+        if a.panel is not None:
+            rows = rows.filter(panel=a.panel)
         rows = _label(rows, truths)
         support, counts = _support(rows, truths, [pl.read_parquet(p) for p in a.witnesses])
         a.out.mkdir(parents=True, exist_ok=True)

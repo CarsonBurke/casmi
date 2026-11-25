@@ -27,7 +27,7 @@ from scripts.editsearch.c3_beam import (
 )
 from scripts.editsearch.c3_evolve_inputs import load_seed_pools
 from scripts.editsearch.c3_evolve_iso import APPROVED
-from scripts.editsearch.c3_inputs import ROOT, _best_allowed
+from scripts.editsearch.c3_inputs import PANELS, ROOT, _best_allowed
 from scripts.editsearch.c3_read import KEY, QUERY, _calibrate, choose_rewrites
 
 DIRECT = ("db", "writer", "writer_guided")
@@ -189,9 +189,13 @@ def generate(a) -> None:
 
     pools = load_seed_pools(a.inputs)
     qs, seeds = pools.queries, pools.seeds
+    if a.panel is not None:
+        qs, seeds = qs.filter(panel=a.panel), seeds.filter(panel=a.panel)
     parents = _seed_parents(seeds, a.seed_cap if a.depth == 1 else max(4, a.seed_cap // 2))
     reference_path = a.reference / "rows.parquet"
     ref = _reference_rows(a.reference)
+    if a.panel is not None:
+        ref = ref.filter(panel=a.panel)
     direct = ref.filter("direct").select(*KEY, "smiles")
     seen = [direct]
     files = [reference_path, a.inputs / "queries.parquet", a.inputs / "guard_keys.parquet", a.inputs / "seeds.parquet"]
@@ -201,9 +205,13 @@ def generate(a) -> None:
             ranked = json.loads(a.scores.with_suffix(".json").read_text())
             if (ranked["inputs"]["rounds"] != [receipt.file_digest(p) for p in a.previous]
                     or ranked["inputs"]["reference"] != receipt.file_digest(a.reference / "reference.json")
-                    or ranked["config"]["output"] != receipt.file_digest(a.scores)):
+                    or ranked["inputs"]["queries"] != receipt.file_digest(a.inputs / "queries.parquet")
+                    or ranked["config"]["output"] != receipt.file_digest(a.scores)
+                    or ranked["config"].get("panel") not in (None, a.panel)):
                 raise ValueError("continuation scores do not bind the frozen earlier rounds")
             prev = pl.concat([pl.read_parquet(p) for p in a.previous])
+            if a.panel is not None:
+                prev = prev.filter(panel=a.panel)
             parents = pl.concat([_elites(prev, pl.read_parquet(a.scores), pools.guard_keys, a.elites), parents])
             parents = parents.unique([*QUERY, "mkey"], maintain_order=True)
             seen.append(prev.select(*KEY, "smiles"))
@@ -227,10 +235,42 @@ def generate(a) -> None:
         certified = _certify(raw, drawings, direct.clear(), grant()).sort(KEY)
         _write(a.out, certified)
     report = {"depth": a.depth, "nomination_cap": a.cap, "seed_cap": a.seed_cap, "elites": a.elites,
-              "three_parent": a.three_parent, "rows": certified.height, "workers": workers.report(),
+              "three_parent": a.three_parent, "panel": a.panel, "rows": certified.height,
+              "output": receipt.file_digest(a.out), "workers": workers.report(),
               "scope": scope.report(), "seeds": pools.audit}
     receipt.write(a.out.with_suffix(".json"), receipt.receipt({"files": files}, report))
     print(json.dumps(report, default=str), flush=True)
+
+
+def merge_round(a) -> None:
+    """Join independently selected panels with identical cutoffs and parent references."""
+    fields = ("depth", "nomination_cap", "seed_cap", "elites", "three_parent")
+    panels, frames, manifests = set(), [], []
+    fixed = None
+    for path in a.parts:
+        manifest = path.with_suffix(".json")
+        saved = json.loads(manifest.read_text())
+        conf, prior = saved["config"], saved["inputs"]["files"][:-1]
+        panel = conf["panel"]
+        binding = {name: conf[name] for name in fields}, prior
+        if (panel not in PANELS or panel in panels or conf["depth"] < 2
+                or conf["output"] != receipt.file_digest(path) or (fixed is not None and binding != fixed)):
+            raise ValueError("round shards differ in panel, candidate bytes or registered inputs")
+        frame = pl.read_parquet(path)
+        if (frame.filter((pl.col("panel") != panel).fill_null(True)).height or frame.height != conf["rows"]
+                or frame.select(KEY).is_duplicated().any()
+                or frame.group_by(QUERY).len().filter(pl.col("len") > conf["nomination_cap"]).height):
+            raise ValueError("round shard violates its sealed panel, identity or count bounds")
+        panels.add(panel)
+        frames.append(frame)
+        manifests.append(manifest)
+        fixed = binding
+    if panels != set(PANELS):
+        raise ValueError("round is missing a guarded panel")
+    rows = pl.concat(frames).sort(KEY)
+    _write(a.out, rows)
+    receipt.write(a.out.with_suffix(".json"), receipt.receipt({"parts": a.parts, "manifests": manifests},
+                  {**fixed[0], "rows": rows.height, "output": receipt.file_digest(a.out)}))
 
 
 def _heads(table: pl.DataFrame, tables: list[pl.DataFrame]) -> pl.DataFrame:
@@ -262,7 +302,8 @@ def _score_columns(a, table: pl.DataFrame) -> list[pl.DataFrame]:
                 or saved["inputs"]["scores"] != receipt.file_digest(path)
                 or any(saved["inputs"][role]["sha256"] != sha for role, sha in APPROVED.items())):
             raise ValueError(f"score is outside the np500 frozen-context binding: {path}")
-    iso = pl.concat([pl.read_parquet(p, columns=[*KEY, "iso"]) for p in a.iso]).unique(KEY, maintain_order=True)
+    iso = (pl.concat([pl.read_parquet(p, columns=[*KEY, "iso"]) for p in a.iso]).unique(KEY, maintain_order=True)
+           if a.iso else table.select(KEY).clear().with_columns(iso=pl.lit(None, pl.Float64)))
     if iso.filter(pl.col("panel") != "np500").height:
         raise ValueError("IsoFormer scores are only eligible on np500")
     if table.filter(panel="np500").join(iso, on=KEY, how="anti").height:
@@ -336,6 +377,8 @@ def score_union(a) -> None:
     """Join the frozen verifier heads in a common baseline gauge for each query."""
     ref = _reference_rows(a.reference)
     rounds = pl.concat([pl.read_parquet(path) for path in a.rounds])
+    if a.panel is not None:
+        ref, rounds = ref.filter(panel=a.panel), rounds.filter(panel=a.panel)
     table = build_slates(ref, rounds)
     verified = _heads(table, _score_columns(a, table))
     _write(a.out, verified.select(*PHYSICAL, "anchor", "direct", "incumbent", "evolve_depth", "score"))
@@ -343,7 +386,7 @@ def score_union(a) -> None:
         {"reference": a.reference / "reference.json", "rounds": a.rounds, "inverse": a.inverse,
          "guarded_forward": a.forward, "guarded_writer": a.writer, "np500_iso": a.iso,
          "queries": a.inputs / "queries.parquet"},
-        {"head_names": HEADS, "rows": verified.height, "output": receipt.file_digest(a.out)}))
+        {"head_names": HEADS, "rows": verified.height, "panel": a.panel, "output": receipt.file_digest(a.out)}))
 
 
 def main() -> None:
@@ -359,12 +402,16 @@ def main() -> None:
     gen.add_argument("--reference", required=True, type=Path)
     gen.add_argument("--data", default=ROOT / "data", type=Path)
     gen.add_argument("--depth", required=True, choices=(1, 2, 3, 4), type=int)
+    gen.add_argument("--panel", choices=PANELS)
     gen.add_argument("--seed-cap", default=24, type=int)
     gen.add_argument("--cap", default=96, type=int)
     gen.add_argument("--elites", default=12, type=int)
     gen.add_argument("--no-three-parent", action="store_false", dest="three_parent")
     gen.add_argument("--previous", nargs="+", type=Path)
     gen.add_argument("--scores", type=Path)
+    merge = sub.add_parser("merge-round")
+    merge.set_defaults(run=merge_round)
+    merge.add_argument("--parts", required=True, nargs=2, type=Path)
     pack = sub.add_parser("scoring-inputs")
     pack.set_defaults(run=scoring_inputs)
     pack.add_argument("--inputs", required=True, type=Path)
@@ -376,10 +423,11 @@ def main() -> None:
     score.set_defaults(run=score_union)
     score.add_argument("--inputs", required=True, type=Path)
     score.add_argument("--reference", required=True, type=Path)
+    score.add_argument("--panel", choices=PANELS)
     score.add_argument("--rounds", required=True, nargs="+", type=Path)
     for name in ("inverse", "writer", "forward", "iso"):
-        score.add_argument(f"--{name}", nargs="+", type=Path, default=[], required=name == "iso")
-    for p in (ref, gen, pack, score):
+        score.add_argument(f"--{name}", nargs="+", type=Path, default=[])
+    for p in (ref, gen, merge, pack, score):
         p.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     if args.run is generate and (not 1 <= args.cap <= 128 or min(args.seed_cap, args.elites) < 1):
