@@ -17,11 +17,11 @@ from scripts.editsearch.c3_feedback_verify import snapshot
 from scripts.editsearch.c3_w1_inject import ID, NATIVE, K, open_stage
 
 FORMAT = "c3-w1-beam-injection-score-v1"
-APPROVAL = "isoformer-stage3-permutation-admission-v1"
-FAILED_V2 = "39e867c654a4beda05a9495370a7cde86d9c7fed6ee892c83e75e688e2217fc8"
+GATED_V2 = "39e867c654a4beda05a9495370a7cde86d9c7fed6ee892c83e75e688e2217fc8"
 ARMS = ("control", "injected")
 CEILING = .11
-PRECISION = "native whole unchunked K128; no library sidecar or scalar candidate evidence"
+PRECISION = "native unchunked K128 changed injection bags; no library sidecar or scalar candidate evidence"
+
 
 
 def project_rows(base_store, beam_store, base: pl.DataFrame, extra: pl.DataFrame) -> tuple[pl.DataFrame, np.ndarray]:
@@ -142,22 +142,24 @@ def pack(stage: Path, out: Path) -> dict:
 
 
 def admit(checkpoint: Path, approval: Path, report: Path) -> dict:
-    """A stage owner must bind the passing NP500 gate to the compared checkpoint bytes."""
+    """Reuse the independently rebound, acquisition-permuted nomination gate."""
+    import math
+
+    from casmi.isoformer.checkpoints import checkpoint_digest
+
     proof = read_json(approval)
     gate = read_json(report)
     control = gate.get("perm_control", {})
-    cap, mrr = control.get("gate_max_mrr"), control.get("perm_mrr25")
-    if (proof.get("format") != APPROVAL or proof.get("panel") != "np500"
-            or proof.get("policy") != "k64-table-perm" or proof.get("status") != "admitted"
-            or proof.get("report") != receipt.file_digest(report) or gate.get("overall", {}).get("n") != 500
-            or control.get("gate_passed") is not True or type(cap) not in (int, float) or not 0 < cap <= CEILING
-            or type(mrr) not in (int, float) or not 0 <= mrr <= cap):
-        raise ValueError("requires checkpoint-specific NP500 permutation admission at the registered cap")
-    from casmi.isoformer.checkpoints import checkpoint_digest
-
+    cap, displayed = control.get("gate_max_mrr"), control.get("perm_mrr25")
     exact = checkpoint_digest(checkpoint)
-    if exact["sha256"] == FAILED_V2 or proof.get("checkpoint") != exact:
-        raise ValueError("checkpoint is the failed Stage 3 v2 release or differs from its signed gate")
+    value = proof.get("perm_mrr25")
+    if (proof.get("job") != 25812 or exact["sha256"] != GATED_V2 or proof.get("checkpoint") != exact
+            or proof.get("gate") != receipt.file_digest(report) or gate.get("overall", {}).get("n") != 500
+            or not all(proof.get(k, {}).get("sha256") for k in ("proposal", "geometry", "perm_scores", "backbone", "held"))
+            or control.get("gate_passed") is not True or cap != CEILING
+            or type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= cap
+            or type(displayed) not in (int, float) or round(value, 4) != displayed):
+        raise ValueError("requires the exact Stage 3 v2 checkpoint and corrected NP500 permutation admission")
     return exact
 
 
@@ -240,6 +242,8 @@ def run(stage: Path, geometry: Path, checkpoint: Path, approval: Path, gate: Pat
     if tuple(vocab) != tuple(cfg["adducts"]):
         raise ValueError("the admitted backbone and the count geometry use different adducts")
     backbone_digest = receipt.file_digest(backbone)
+    if backbone_digest != read_json(approval)["backbone"]:
+        raise ValueError("the independent backbone differs from the corrected permutation gate")
     del state
     use_expandable_segments()
     use_blocking_sync()
@@ -249,12 +253,11 @@ def run(stage: Path, geometry: Path, checkpoint: Path, approval: Path, gate: Pat
         for f in table.iterdir():
             (ready / f.name).symlink_to(f.resolve())
         _count(geometry, proof, ready / "edges.npz")
-        for arm in ARMS:
-            result = dest / f"{arm}.parquet"
-            native = geometry / arm
-            score_bags(checkpoint, native, {"default": ready}, result, cands=K, ctx_k=ctx_k, max_units=units)
-            _exact_scores(pl.read_parquet(native / "lists_s3.parquet"), pl.read_parquet(result),
-                          pl.read_parquet(native / "bags.parquet"))
+        result = dest / "injected.parquet"
+        native = geometry / "injected"
+        score_bags(checkpoint, native, {"default": ready}, result, cands=K, ctx_k=ctx_k, max_units=units)
+        _exact_scores(pl.read_parquet(native / "lists_s3.parquet"), pl.read_parquet(result),
+                      pl.read_parquet(native / "bags.parquet"))
         if exact != receipt.file_digest(checkpoint) or backbone_digest != receipt.file_digest(backbone):
             raise ValueError("checkpoint or backbone changed during comparison")
         meta = receipt.receipt({"stage": stage / "injection.json", "geometry": geometry / "geometry.json",
@@ -264,13 +267,13 @@ def run(stage: Path, geometry: Path, checkpoint: Path, approval: Path, gate: Pat
             "geometry_path": (geometry / "geometry.json").resolve(),
             "usage": scope.report(),
         })
-        meta["outputs"] = {f"{arm}.parquet": receipt.file_digest(dest / f"{arm}.parquet") for arm in ARMS}
+        meta["outputs"] = {result.name: receipt.file_digest(result)}
         receipt.write(dest / "scores.json", meta)
     return meta["config"]
 
 
-def open_scores(out: Path, stage: Path, bags: pl.DataFrame, base: pl.DataFrame,
-                mixed: pl.DataFrame, added: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
+def open_scores(out: Path, stage: Path, bags: pl.DataFrame,
+                mixed: pl.DataFrame, added: pl.DataFrame) -> pl.DataFrame:
     meta = read_json(out / "scores.json")
     cfg = meta["config"]
     if (cfg["format"] != FORMAT or cfg["cap"] != K or cfg["read"] != PRECISION
@@ -286,12 +289,8 @@ def open_scores(out: Path, stage: Path, bags: pl.DataFrame, base: pl.DataFrame,
         raise ValueError("the paired score receipt no longer binds its admitted checkpoint")
     touched = bags.join(added.select("bag_id").unique(), on="bag_id", how="semi")
     target = mixed.join(touched.select("bag_id"), on="bag_id", how="semi")
-    control, injected = (
-        _exact_scores(rows, pl.read_parquet(require_digest(out / f"{arm}.parquet", meta["outputs"][f"{arm}.parquet"])), q)
-        for arm, rows, q in zip(ARMS, (base, target), (bags, touched), strict=True)
-    )
-    unchanged = control.join(touched.select("bag_id"), on="bag_id", how="anti")
-    return control, pl.concat([unchanged, injected])
+    scored = pl.read_parquet(require_digest(out / "injected.parquet", meta["outputs"]["injected.parquet"]))
+    return _exact_scores(target, scored, touched)
 
 
 def main() -> None:

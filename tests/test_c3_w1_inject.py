@@ -6,7 +6,7 @@ import pytest
 
 from casmi import receipt
 from scripts.editsearch.c3_w1_inject import inject, summary, support
-from scripts.editsearch.c3_w1_inject_score import APPROVAL, FAILED_V2, _exact_scores, admit, project_rows
+from scripts.editsearch.c3_w1_inject_score import GATED_V2, _exact_scores, admit, project_rows
 
 
 def draw(*parts):
@@ -54,26 +54,30 @@ def test_graph_projection_reuses_only_byte_equal_groups(monkeypatch):
     np.testing.assert_array_equal(new, [9])
 
 
-def test_np500_admission_fail_closed_even_for_renamed_failed_v2(tmp_path, monkeypatch):
+def test_np500_admission_requires_corrected_gate_and_exact_weights(tmp_path, monkeypatch):
     from casmi.isoformer import checkpoints
 
     ckpt, approval, report = (tmp_path / name for name in ("renamed", "approval.json", "report.json"))
-    actual = {"sha256": FAILED_V2, "bytes": 52}
+    actual = {"sha256": GATED_V2, "bytes": 52}
     monkeypatch.setattr(checkpoints, "checkpoint_digest", lambda path: actual)
-    proof = {"format": APPROVAL, "panel": "np500", "policy": "k64-table-perm", "status": "admitted"}
+    proof = {"job": 25812, "checkpoint": actual, "perm_mrr25": .109847,
+             **dict.fromkeys(("proposal", "geometry", "perm_scores", "held", "backbone"), {"sha256": "verified"})}
     gate = {"overall": {"n": 500}, "perm_control": {"gate_passed": False, "gate_max_mrr": .11, "perm_mrr25": .1517}}
     receipt.write(report, gate)
-    receipt.write(approval, proof | {"report": receipt.file_digest(report), "checkpoint": actual})
+    receipt.write(approval, proof | {"gate": receipt.file_digest(report)})
     with pytest.raises(ValueError, match="permutation admission"):
         admit(ckpt, approval, report)
-    gate["perm_control"].update(gate_passed=True, perm_mrr25=.097)
+    gate["perm_control"].update(gate_passed=True, perm_mrr25=.1098)
     receipt.write(report, gate)
-    receipt.write(approval, proof | {"report": receipt.file_digest(report), "checkpoint": actual})
-    with pytest.raises(ValueError, match="failed Stage 3 v2"):
+    signed = proof | {"gate": receipt.file_digest(report)}
+    receipt.write(approval, signed | {"job": 25753})
+    with pytest.raises(ValueError, match="permutation admission"):
         admit(ckpt, approval, report)
-    actual = {"sha256": "good", "bytes": 52}
-    receipt.write(approval, proof | {"report": receipt.file_digest(report), "checkpoint": actual})
+    receipt.write(approval, signed)
     assert admit(ckpt, approval, report) == actual
+    actual = {"sha256": "changed", "bytes": 52}
+    with pytest.raises(ValueError, match="permutation admission"):
+        admit(ckpt, approval, report)
 
 
 def test_scores_bind_all_rows_and_only_readable_query_bags():
@@ -85,3 +89,20 @@ def test_scores_bind_all_rows_and_only_readable_query_bags():
         _exact_scores(rows, score.head(1), bags)
     with pytest.raises(ValueError, match="precisely the readable"):
         _exact_scores(rows, score.with_columns(pl.col("score").fill_null(0.)), bags)
+
+
+def test_changed_delta_uses_full_denominator_and_expected_ties():
+    from scripts.iso_unified.evaluate import expected_rr
+
+    bags = pl.DataFrame({"bag_id": [0, 1, 2], "family": [0, 1, 2], "changed": [False, True, True],
+                         "in_470": [False, True, True], "control_hit": [True, False, False],
+                         "injected_hit": [True, True, False], "gained": [False, True, False],
+                         "dropped": [False, False, False]})
+    scored = pl.DataFrame({"bag_id": [1, 1, 2], "ik14": ["A", "B", "C"], "key": ["A", "B", "C"],
+                           "is_true": [True, False, False], "rr_delta": [1., 1., .5]})
+    per = expected_rr(bags, scored, ("rr_delta",))
+    np.testing.assert_array_equal(per["rr_delta"], [0., .75, 0.])
+    result = summary(per, scored=True)
+    assert result["w1"]["paired_mrr25"]["delta"] == .25
+    assert result["w1_470"]["paired_mrr25"]["delta"] == .375
+    assert "control_mrr25" not in result["w1"]

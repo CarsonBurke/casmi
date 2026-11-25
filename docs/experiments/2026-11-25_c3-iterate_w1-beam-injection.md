@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: c3-iterate
 arm: w1-beam-injection
-status: completed
-result: W1 fixed-K128 support 2107 to 2250 of 2750 with 143 gains and zero drops; exact paired MRR@25 lift bounded [0, +.052]. Stage 3 v2 failed admission.
+status: running
+result: "Fixed K128 gains 143 exact keys with zero drops on W1 (2,107→2,250/2,750); corrected Stage 3 v2 gate .1098471123 passes .11 and exact paired score is queued."
 topics: c3-absent-truth, generation, shortlist, retrieval-recall, eval-protocol
 code: scripts/editsearch/c3_w1_inject.py, scripts/editsearch/c3_w1_inject_score.py
 scratch: data/tmp/c3_w1_inject_20261125/
@@ -94,3 +94,34 @@ even if renamed. The model run uses all control bags and only the 455 changed in
 same unchunked no-library-evidence K128 context. The reader merges unchanged scores by identity,
 checks exact score coverage, and uses expected cutoff ties with paired family resampling. A model
 MRR result remains unmeasured pending an admitted checkpoint. Focused CPU job 25825 passed five tests.
+
+## 2026-11-25 · Corrected Stage 3 v2 admission and exact delta read
+
+The original comparison nominated with right-spectrum Kin2 and had an exact random null of .12782.
+The [corrected Stage 3 gate and parity record](2026-11-25_iso-kaggle_stage3-v2-fp16-gated.md) binds
+the unchanged Stage 3 v2 weights to K64 permuted nomination, expected random null .10099, and
+exact MRR@25 .1098471123. The individual Stage 3 control passes .11. The combined job 25812
+returned an error because the separate Stage 2 arm scored .1314. Reuse the independently sealed
+checkpoint, backbone, corrected gate and its exact nominal score. The old report alone still
+cannot qualify the weights. Reuse the physical tables and existing trained parity.
+
+Score the complete label-blind set of 455 changed injected bags, 58,240 drawings, with the native
+comparative head at unchunked K128, K32 context, no donor or scalar channels and at most two intact
+queries per batch. All unchanged bag rankings cancel. The late reader independently verifies zero
+changed control truth keys and assigns them zero baseline reciprocal rank. This computes the exact
+paired MRR@25 lift on both registered denominators from one model arm. There is no absolute full
+W1 MRR from this read. Use exact cutoff ties and paired family intervals. Predict +.010–.032 overall
+and +.059–.187 on 470 masked catalogue misses.
+
+GPU work includes 11 CPU-prepared count batches and the 455 intact bags. The W1 parity sample
+measured 2.64 native s for eight intact bags with startup in-process. Estimate 55–165 active GPU-s
+(floor 45), 100–330 lease s including compilation, resident count staging and prefetch.
+Use four CPUs, 6 GiB host, 11.5 GiB device at 1.25 times the estimated 9.2 GiB peak, priority 2
+and an eight-minute attempt limit. Keep overlapped graph collation and log actual duty cycle against
+the 80% target. The CPU exact read floor is one projected join/cutoff over 58,240 scores and signed
+queries, about 1 CPU-s and .25 GiB. Estimate 1.5–14 CPU-s, .35–.85 GiB, two CPUs and a 2 GiB cap.
+
+The scoring lease is job 25869, frozen snapshot `cf7a866497c5`. The corrected gate verified the
+exact real checkpoint against the signed report before submit, and six focused CPU tests passed.
+The dependent `c3-w1-beam-read-after-25869.service` opens late labels only after the score receipt
+is present and the GPU job exits successfully.

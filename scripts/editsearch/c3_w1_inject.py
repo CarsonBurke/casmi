@@ -199,9 +199,9 @@ def summary(q: pl.DataFrame, *, scored: bool = False) -> dict:
                 "support_oracle_delta": (injected - control) / n,
                 "paired_rr_delta_bounds": [-changed_before / n, changed_after / n]}
         if scored:
-            delta = (rows["injected_rr"] - rows["control_rr"]).to_numpy()
-            info |= {"control_mrr25": rows["control_rr"].mean(), "injected_mrr25": rows["injected_rr"].mean(),
-                     "paired_mrr25": paired(delta, rows["family"].to_numpy())}
+            delta = rows["rr_delta"].to_numpy()
+            info |= {"paired_mrr25": paired(delta, rows["family"].to_numpy()),
+                     "new_truth_in_scored_top25": int((delta > 0).sum())}
         return info
 
     return {"w1": block(q), "w1_470": block(q.filter("in_470"))}
@@ -231,21 +231,22 @@ def measure(data: Path, root: Path, out: Path, scores: Path | None = None) -> di
         if scores is not None:
             from scripts.editsearch.c3_w1_inject_score import open_scores
 
-            reads = open_scores(scores, root, bags, base, mixed, extra)
+            reads = open_scores(scores, root, bags, mixed, extra)
             inputs["scores"] = scores / "scores.json"
         q = labels(data, meta, bags)
         per = support(q, base, mixed, extra)
         if reads is not None:
-            for arm, frame, read in zip(("control", "injected"), (base, mixed), reads, strict=True):
-                known = frame.join(q.select("bag_id", "truth_key"), on="bag_id", validate="m:1").with_columns(
-                    is_true=(pl.col("key") == pl.col("truth_key")))
-                scored = known.join(read, on=ID, validate="1:1").rename({"score": f"{arm}_rr"})
-                per = expected_rr(per, scored, (f"{arm}_rr",))
+            if per.filter("changed")["control_hit"].any():
+                raise ValueError("changed-only score proof requires every changed control to lack the exact truth")
+            known = mixed.join(q.select("bag_id", "truth_key"), on="bag_id", validate="m:1").with_columns(
+                is_true=(pl.col("key") == pl.col("truth_key")))
+            scored = known.join(reads, on=ID, validate="1:1").rename({"score": "rr_delta"})
+            per = expected_rr(per, scored, ("rr_delta",))
         result = summary(per, scored=reads is not None)
         out.parent.mkdir(parents=True, exist_ok=True)
         with _sealed_directory(out) as dest:
             per.drop("truth_key", "truth_formula").write_parquet(dest / "per-query.parquet")
-            report = receipt.receipt(inputs, {"format": FORMAT, "mode": "scored" if reads is not None else "support",
+            report = receipt.receipt(inputs, {"format": FORMAT, "mode": "exact-changed-delta" if reads is not None else "support",
                                               "cutoff": TOP, "usage": scope.report(), **result})
             report["outputs"] = {"per-query.parquet": receipt.file_digest(dest / "per-query.parquet")}
             receipt.write(dest / "read.json", report)
