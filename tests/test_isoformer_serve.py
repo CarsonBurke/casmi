@@ -18,8 +18,9 @@ from test_e2s_ktrain import holding_shape
 from casmi import receipt
 from casmi.batchbuf import views
 from casmi.e2s.kpack import PackedSpectra
+from casmi.forward.kinetics import adduct_tables
 from casmi.forward.model import ForwardConfig
-from casmi.isoformer.backbone import extract_backbone
+from casmi.isoformer.backbone import carrier_product_metadata, extract_backbone
 from casmi.isoformer.checkpoints import checkpoint_digest
 from casmi.isoformer.data import adduct_carrier_array, build_peak_bag, precompute_peak_bag_cpu
 from casmi.isoformer.eval import bag_absent_probabilities
@@ -44,10 +45,17 @@ from casmi.omni.model import OmniConfig, OmniModel
 from casmi.omni.train import QueryRead
 
 
-@pytest.mark.parametrize(("list_head", "stage3", "with_library"), [
-    (False, False, False), (True, False, False), (True, True, False), (True, True, True),
+@pytest.mark.parametrize(("list_head", "stage3", "with_library", "carrier_product"), [
+    (False, False, False, False),
+    (True, False, False, False),
+    (True, True, False, False),
+    (True, True, True, False),
+    (True, True, False, True),
+    (True, True, True, True),
 ])
-def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed, list_head, stage3, with_library):
+def test_joint_read_matches_both_native_readers_and_executes_one_backbone(
+    packed, list_head, stage3, with_library, carrier_product,  # noqa: F811
+):
     if stage3 and "use_absent_head" not in IsoFormerConfig.__dataclass_fields__:
         pytest.skip("the current runtime predates Stage 3")
     store, ss = packed
@@ -73,7 +81,7 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
     cfg = IsoFormerConfig(d_model=32, n_heads=4, cross_heads=4, d_mol=32, d_row=16, n_adducts=len(adducts),
                           q_layers=1, ax_layers=1, ctx_k=2, comparative=True, p_max=12, s_max=2,
                           anchor_bb_log_rho=True, use_subformula_ann=True, frag_atom_bind=True, row_context=True,
-                          **options)
+                          use_carrier_product=carrier_product, **options)
     iso = IsoFormer(cfg).eval()
     with torch.no_grad():
         iso.readout_head[-1].weight.fill_(0.01)
@@ -83,10 +91,14 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
             iso.ev_proj[-1].weight[0, :].fill_(0.3)
         if with_library:
             iso.library.out.weight[0].fill_(0.1)
+        if carrier_product:
+            iso.carrier_product.cut.bias.fill_(0.1)
+            iso.carrier_product.retention.bias.fill_(0.2)
+            iso.carrier_product.out.weight[0].fill_(0.1)
     carrier = adduct_carrier_array(net)
     pre = precompute_peak_bag_cpu(buf, sh, p_max=cfg.p_max, s_max=cfg.s_max, compute_ann=True,
                                   adduct_carrier=carrier)
-    ref_bb = extract_backbone(net, v, sh, 4, read=True)
+    ref_bb = extract_backbone(net, v, sh, 4, read=True, carrier_product=carrier_product)
     bag, _ = build_peak_bag(v, ref_bb, sh, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
                             compute_ann=cfg.use_subformula_ann, peak_dropout=0.0, pre=pre)
     meta = library = None
@@ -117,7 +129,7 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
             counts[i] += 1
         handles.append(module.register_forward_hook(called))
     try:
-        actual = shared_backbone(net, v, sh, 4, torch.from_numpy(carrier))
+        actual = shared_backbone(net, v, sh, 4, torch.from_numpy(carrier), carrier_product=carrier_product)
         planned = precompute_peak_bag_cpu(buf, sh, p_max=cfg.p_max, s_max=cfg.s_max, compute_ann=True,
                                           adduct_carrier=carrier, precompute_cell_slots=True)
         iso_score = iso_head(iso, actual.backbone, v, sh, planned, meta,
@@ -134,6 +146,12 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
     assert bb.formula_valid.sum() == v["m_formulas"].sum()
     assert (~bb.formula_valid).any()
     assert (bb.formula_mol[~bb.formula_valid] == 0).all()
+    if carrier_product:
+        assert bb.carrier_scan is not None
+        assert bb.cut_counts is not None
+        torch.testing.assert_close(bb.cut_counts.sum(-1), bb.formula_valid.float())
+    else:
+        assert bb.carrier_scan is bb.cut_counts is bb.peak_evidence_offset is None
     for name, a, b in zip(ref_bb._fields, actual.backbone, ref_bb, strict=True):
         torch.testing.assert_close(a, b, atol=0, rtol=0, equal_nan=True, msg=lambda msg, name=name: f"{name}: {msg}")
     for a, b in zip(iso_score[:5], ref[:5], strict=True):
@@ -160,6 +178,41 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
         native_list = _omni_batch(actual.omni, net, v, sh)[2]
         assert native_list.count_nonzero()
         torch.testing.assert_close(r_list, native_list, atol=1e-6, rtol=1e-6)
+
+
+def test_carrier_product_metadata_masks_radicals_invalid_slots_and_padded_formulas():
+    names = ("[M+H]+", "[M+Na]+", "[M]+", "[M+Cl]-", "[M-H2O-H]-")
+    classes = torch.from_numpy(adduct_tables(names)["cls"])
+    emission = SimpleNamespace(observe=SimpleNamespace(adduct_cls=classes),
+                               log_sigma_ppm=torch.log(torch.tensor([4.0])),
+                               log_sigma_abs=torch.log(torch.tensor([0.0005])))
+    v = {"s_carrier_mass": torch.tensor([torch.nan, 22.99, 0.0, 34.97, torch.nan, 35.0, 35.0, 35.0])}
+    batch = {
+        "u_valid": torch.tensor([True, True, True, True, True, False, True, True]),
+        "u_charge": torch.tensor([1, 1, 1, -1, -1, 1, 1, -2]),
+        "u_adduct": torch.tensor([0, 1, 2, 3, 4, 3, 50, 3]),
+        "u_domain": torch.zeros(8, dtype=torch.long),
+        "u_pmz": torch.tensor([300.0, 400.0, 500.0, 600.0, 700.0, 0.0, 100.0, 200.0]),
+        "u_ce": torch.tensor([[torch.nan, torch.nan], [10, 20], [20, torch.inf], [torch.nan, 50],
+                              [30, 30], [600, 600], [40, 50], [80, 90]]),
+        "formula_valid": torch.tensor([True, False, True]),
+        "frag_cuts": torch.tensor([0, 1, 1, 3, 2, 0, 4]),
+        "up_valid": torch.tensor([True, True, False]),
+        "up_spec": torch.tensor([1, 3, 8]),
+        "up_mz": torch.tensor([290.0, 450.0, 0.0]),
+    }
+    index = {"slot_formula": torch.tensor([0, 0, 0, 1, 2, 3, 2])}
+    gate = torch.tensor([0.2, -0.4, torch.nan])
+    values = carrier_product_metadata(SimpleNamespace(emission=emission), v, batch, index, gate)
+    assert values["carrier_enabled"].tolist() == [False, True, False, True, False, False, False, False]
+    assert values["carrier_adduct"].tolist() == [0, 1, 2, 3, 4, 0, 0, 3]
+    torch.testing.assert_close(values["carrier_scan"][1, 3:], torch.tensor([0.1, 0.15, 0.2, 1.0, 1.0]))
+    assert values["carrier_scan"][0, 3:].count_nonzero() == 0
+    assert values["carrier_scan"][5].count_nonzero() == 0
+    torch.testing.assert_close(values["cut_counts"], torch.tensor([[1/3, 2/3, 0, 0], [0, 0, 0, 0], [0, 0, 1, 0]]))
+    var = (4e-6 * batch["up_mz"][:2]).square() + 5e-4**2
+    expected = torch.log(torch.tensor([402.0, 602.0])) - 0.5 * torch.log(2 * torch.pi * var) - gate[:2]
+    torch.testing.assert_close(values["peak_evidence_offset"], torch.cat([expected, torch.zeros(1)]))
 
 
 def test_serving_rejects_original_and_copied_stage2_weights_before_cuda(tmp_path, monkeypatch):

@@ -29,7 +29,7 @@ from casmi.cuda_graph import GraphedForward, StaticBatch, use_expandable_segment
 from casmi.device import cuda_autocast, require_fp32_matmul
 from casmi.e2s.kpack import PackedSpectra, PackedStore, rows_id
 from casmi.e2s.ktrain import CostTables
-from casmi.isoformer.backbone import BackboneOut, extract_backbone, load_frozen_omni
+from casmi.isoformer.backbone import BackboneOut, carrier_product_metadata, extract_backbone, load_frozen_omni
 from casmi.isoformer.checkpoints import checkpoint_digest
 from casmi.isoformer.data import (
     PrecomputedBagCPU,
@@ -70,7 +70,7 @@ class CandidateMeta(NamedTuple):
 
 @torch.no_grad()
 def shared_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape, hits: int,
-                    carrier: torch.Tensor) -> SharedRead:
+                    carrier: torch.Tensor, *, carrier_product: bool = False) -> SharedRead:
     """Tap the native Omni forward at S and Q and expose the activations ISO reads."""
     if net.training or net.cfg.emission != "kinetics" or net.query is None or net.readout is None:
         raise ValueError("shared serving needs an evaluation-mode Omni kinetics, query and readout backbone")
@@ -116,6 +116,7 @@ def shared_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape
         frag_hi=batch["frag_hi"], frag_base=batch["frag_base"].long(), chunk_row=batch["chunk_row"].long(),
         frag_mol=batch["frag_mol"].long(), tok_mol=batch["tok_mol"].long(), tok_kind=batch["tok_kind"].long(),
         edge_overflow=out.e.edge_overflow, adduct_carrier=carrier, formula_valid=fvalid,
+        **(carrier_product_metadata(net, v, batch, index, queries[0].gate) if carrier_product else {}),
     )
     return SharedRead(out, bb)
 
@@ -411,7 +412,8 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     if graph_backbone:
         pool_handle = torch.cuda.graph_pool_handle()
         graphs = tuple(GraphedForward(
-            net, lambda v, shape=shape: shared_backbone(net, v, shape, hits, carrier),
+            net, lambda v, shape=shape: shared_backbone(net, v, shape, hits, carrier,
+                                                        carrier_product=cfg.use_carrier_product),
             StaticBatch(shape, dev), torch.float16, pool=lambda: pool_handle,
         ) for shape in shapes)
     del t, queries, ct, edge_counts
@@ -479,7 +481,8 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
             begin, midpoint, end = [torch.cuda.Event(enable_timing=True) for _ in range(3)]
             with cuda_autocast(dev, torch.float16):
                 begin.record()
-                read = graphs[bk](device_buf) if graphs else shared_backbone(net, v, shape, hits, carrier)
+                read = (graphs[bk](device_buf) if graphs else
+                        shared_backbone(net, v, shape, hits, carrier, carrier_product=cfg.use_carrier_product))
                 a, b, c = _omni_batch(read.omni, net, v, shape, unique_scans=unique_scans)
                 midpoint.record()
                 limit = int(edge_limits[i])
@@ -507,7 +510,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
             if probe:
                 with cuda_autocast(dev, torch.float16):
                     parity_at = time.perf_counter()
-                    ref = extract_backbone(net, v, shape, hits, read=True)
+                    ref = extract_backbone(net, v, shape, hits, read=True, carrier_product=cfg.use_carrier_product)
                     answer = iso_head(model, ref, v, shape, pre._replace(cell_slot_inst=None), gpu_meta,
                                       library_features=gpu_library)
                     valid = v["q_prior"].reshape(out.score.shape).bool()

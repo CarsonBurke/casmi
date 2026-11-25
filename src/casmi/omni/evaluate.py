@@ -623,7 +623,7 @@ def count(out: Path, cfg: otrain.OConfig, adducts: tuple[str, ...], keys: np.nda
     return json.loads((out / "count.json").read_text())
 
 
-def load_table(out: Path) -> tuple | pl.DataFrame:
+def load_table(out: Path, *, raw_spectra_store: Path | None = None) -> tuple | pl.DataFrame:
     """A built table's read inputs (`pack`'s output): (table, cells, queries, store, spectra, raw peak counts, edge
     count base or None); the table alone when it has no cell to read. Refuses a table built over other row ids."""
     t, queries = pl.read_parquet(out / "table.parquet"), pl.read_parquet(out / "queries.parquet")
@@ -637,8 +637,10 @@ def load_table(out: Path) -> tuple | pl.DataFrame:
     store, spectra = PackedStore(out / "packed"), PackedSpectra.load(out / "spectra")
     # The store the spectra were packed from (builds before build.json recorded it: the corpus's).
     source = build.get("store")
+    if raw_spectra_store is None and source:
+        raw_spectra_store = Path(source)
     degraded = out / "raw_peaks.npy"  # a degraded build's (`degrade`): the counts its acquisition recorded
-    raw = np.load(degraded) if degraded.exists() else odata.store_peak_counts(spectra, Path(source) if source else None)
+    raw = np.load(degraded) if degraded.exists() else odata.store_peak_counts(spectra, raw_spectra_store)
     base = build.get("edges_base")
     return t, cells, queries, store, spectra, raw, Path(base) if base else None
 

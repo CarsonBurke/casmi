@@ -49,6 +49,7 @@ from casmi.forward.model import NOISE_GATE_BOUND
 from casmi.inverse.annotate import A_ERR, A_KIND, A_MATCHED, A_MATCHES, N_ANN, N_ELEMENTS
 from casmi.inverse.model import Fourier
 from casmi.isoformer.backbone import BackboneOut
+from casmi.isoformer.carrier_product import CarrierProduct
 from casmi.isoformer.library import LibraryAnalogFusion, LibraryEvidence
 from casmi.kernels.frag_pool import fragment_pool
 from casmi.kernels.gather import gather, segment_pool
@@ -107,6 +108,7 @@ class IsoFormerConfig:
     n_ev_channels: int = 4  # number of external chemistry evidence channels
     ev_dropout: float = 0.25  # training modality dropout on cand_ev (all-channel + per-channel)
     use_fit_summary: bool = False  # per-candidate spectral-fit summary + same_formula pairwise bias
+    use_carrier_product: bool = False  # conditional product-ion and carrier branching over exact edges
 
 
 class PeakBag(NamedTuple):
@@ -1049,14 +1051,21 @@ class IsoFormer(nn.Module):
             d, dropout=cfg.library_dropout, separate_alignments=cfg.library_separate_alignments,
         ) if cfg.library_analog else None
 
+        self.carrier_product = None
+        if cfg.use_carrier_product:
+            with torch.random.fork_rng(devices=[]):
+                self.carrier_product = CarrierProduct(cfg.d_row, d, cfg.n_adducts)
+
         self._stage3_new_prefixes: tuple[str, ...] = (
             "same_formula_bias",
             "fit_summary_proj",
             "ev_proj",
             "absent_head",
             "library.",
+            "carrier_product.",
         )
         self._trunk_anchors: dict[str, str] = {}
+        self._inherited_carrier = False
 
         out_layers: list[nn.Linear] = [self.rho_head, self.w_ll_head[-1], self.readout_head[-1]]
         if self.frag_row_binder is not None:
@@ -1077,6 +1086,8 @@ class IsoFormer(nn.Module):
             out_layers.append(self.absent_head[-1])
         if self.library is not None:
             out_layers.append(self.library.out)
+        if self.carrier_product is not None:
+            out_layers.extend((self.carrier_product.cut, self.carrier_product.retention, self.carrier_product.out))
         self.output_layers: tuple[nn.Linear, ...] = tuple(out_layers)
 
     def load_stage2_weights(self, state_dict: dict[str, torch.Tensor], *, anchor_trunk: bool = False) -> tuple[list[str], list[str]]:
@@ -1089,10 +1100,16 @@ class IsoFormer(nn.Module):
         bad_missing = [k for k in missing if not k.startswith(self._stage3_new_prefixes)]
         if bad_missing or unexpected:
             raise RuntimeError(f"Stage 2 -> Stage 3 warm-start mismatch: missing={bad_missing}, unexpected={unexpected}")
+        carrier_names = {f"carrier_product.{name}" for name, _ in self.carrier_product.named_parameters()} \
+            if self.carrier_product is not None else set()
+        missing_carrier = carrier_names.intersection(missing)
+        if missing_carrier and missing_carrier != carrier_names:
+            raise RuntimeError("Stage 2 -> Stage 3 checkpoint has incomplete carrier product weights")
+        self._inherited_carrier = bool(carrier_names and not missing_carrier)
         if anchor_trunk:
             self._trunk_anchors = {}
             for name, p in self.named_parameters():
-                if not name.startswith(self._stage3_new_prefixes):
+                if not self._is_stage3_head(name):
                     buf = f"_s2anc_{name.replace('.', '_')}"
                     self.register_buffer(buf, p.detach().clone(), persistent=False)
                     self._trunk_anchors[name] = buf
@@ -1112,9 +1129,14 @@ class IsoFormer(nn.Module):
                 n_el += p.numel()
         return tot / max(n_el, 1)
 
+    def _is_stage3_head(self, name: str) -> bool:
+        return name.startswith(self._stage3_new_prefixes) and (
+            not self._inherited_carrier or not name.startswith("carrier_product.")
+        )
+
     def stage3_head_parameters(self) -> list[nn.Parameter]:
         """Return parameters belonging strictly to new Stage 3 heads (for differential LR during Stage 3 warm-start)."""
-        return [p for n, p in self.named_parameters() if n.startswith(self._stage3_new_prefixes)]
+        return [p for name, p in self.named_parameters() if self._is_stage3_head(name)]
 
     def compile_hot_blocks(self) -> None:
         """Compile hot eager tensor blocks (`GraphAdapter`, `AxialLayer.ffn`, `RowContextBlock`, `post_cand`)
@@ -1131,6 +1153,8 @@ class IsoFormer(nn.Module):
             self.post_cand.compile(dynamic=True)
         if self.cfg.library_separate_alignments:
             self.library.compile(dynamic=True)
+        if self.carrier_product is not None:
+            self.carrier_product.compile(dynamic=True)
 
     def _compute_struct_bias(
         self,
@@ -1280,7 +1304,7 @@ class IsoFormer(nn.Module):
     def _stream_a_edges(
         self, bb: BackboneOut, bag: PeakBag, q_peak: torch.Tensor, row_h: torch.Tensor,
         edge_limit: int | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
         """Reduce exact kinetic `EdgeTable` messages into `(B_q, K, P, d)` + `(explained, log_mass)` `(B_q, K, P)`.
 
         Slices `EdgeTable` to exact live edges `E_real = int(t.n)` and runs the edge MLP at compact width
@@ -1357,7 +1381,11 @@ class IsoFormer(nn.Module):
         )
         stream_a = m_grid + self.peak_psi(psi.to(q_peak.dtype))
         stream_a = stream_a + self.edge_q(q_peak)[:, None, :, :] * hf[..., None].to(q_peak.dtype)
-        return stream_a * ok[..., None].to(q_peak.dtype), has_grid, lm_grid, ok
+        carrier_delta = None
+        if self.carrier_product is not None:
+            cell_delta, carrier_delta = self.carrier_product(bb, bag, row_h, t_live, rp, ip_safe, ok)
+            stream_a = stream_a + cell_delta.to(stream_a.dtype)
+        return stream_a * ok[..., None].to(q_peak.dtype), has_grid, lm_grid, ok, carrier_delta
 
     def _hard_ctx_competition(
         self, has_grid: torch.Tensor, lm_grid: torch.Tensor, ctx_mask: torch.Tensor, ok: torch.Tensor
@@ -1555,7 +1583,7 @@ class IsoFormer(nn.Module):
 
         # 3. Dual-grounded (B_q, K, P, d) cell binding
         row_h = self._build_row_states(bb, tok_adapt, q_peak.dtype)
-        stream_a, has_grid, lm_grid, ok = self._stream_a_edges(bb, bag, q_peak, row_h, edge_limit)
+        stream_a, has_grid, lm_grid, ok, carrier_delta = self._stream_a_edges(bb, bag, q_peak, row_h, edge_limit)
         stream_b = self.peak_atom(q_peak, mol_tokens, mol_valid, mol_n_tok, bag.cand_mol, bag.cand_valid)
 
         cell = self.cell_q(q_peak)[:, None, :, :] + stream_a + stream_b
@@ -1655,7 +1683,10 @@ class IsoFormer(nn.Module):
                 pooled = pooled + ev_emb
             if self.post_cand is not None:
                 pooled = self.post_cand(pooled, bag.cand_valid, bag.ctx_mask, struct_bias=struct_bias)
-            r_iso = self.readout_head(pooled).squeeze(-1) * bag.cand_valid.float()  # (B_q, K)
+            r_iso = self.readout_head(pooled).squeeze(-1)
+            if carrier_delta is not None:
+                r_iso = r_iso + carrier_delta
+            r_iso = r_iso * bag.cand_valid.float()  # (B_q, K)
 
             # 6. Exact kinetic likelihood aggregation with saturating multi-scan weight
             # eff_n(S) = S / (1 + S / scan_sat): ~S for S=1..4, saturates smoothly at scan_sat for S=19..106!
