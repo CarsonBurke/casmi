@@ -665,5 +665,24 @@ def test_hard_aux_loss_exact_c1_invariance():
     assert math.isclose(base.total.item(), shifted.total.item(), rel_tol=1e-5, abs_tol=1e-5)
 
 
+def test_adduct_carrier_array_is_1d_scalar_mass():
+    """`adduct_carrier_array` must return 1D float64 scalar carrier masses compatible with `ion_deltas`."""
+    from types import SimpleNamespace
+    import numpy as np
+    from casmi.inverse.annotate import ion_deltas
+    from casmi.isoformer.data import adduct_carrier_array
+
+    fake_bb = SimpleNamespace(cfg=SimpleNamespace(adducts=("[M+H]+", "[M+Na]+", "[M-H]-", "[M+NH4]+")))
+    arr = adduct_carrier_array(fake_bb)
+    assert arr.ndim == 1 and arr.shape == (4,) and arr.dtype == np.float64
+    assert np.isnan(arr[0])  # [M+H]+ has no non-proton carrier
+    assert abs(float(arr[1]) - 22.98977) < 1e-3  # Na mass
+    assert np.isnan(arr[2])  # [M-H]- has no carrier
+    assert abs(float(arr[3]) - 18.03437) < 1e-3  # NH4 mass
+    deltas = ion_deltas(1, float(arr[1]))
+    assert deltas.shape == (2,) and np.isfinite(deltas).all()
+
+
+
 
 

@@ -12,6 +12,7 @@ from typing import NamedTuple
 
 import torch
 
+from casmi.chem import ELEMENT_MASSES
 from casmi.e2s.gpumatch import expand
 from casmi.forward.kinetics import adduct_tables
 from casmi.forward.model import INDEX_FIELDS
@@ -129,11 +130,11 @@ def extract_backbone(
             include_self=True,
         )
 
-    # Cache adduct carrier masses on the network instance once (tiny 64-element float64 CPU tensor)
+    # Cache 1D scalar adduct carrier masses on the network instance once (tiny float64 CPU tensor)
     carrier = getattr(net, "_iso_adduct_carrier", None)
     if carrier is None:
         tabs = adduct_tables(cfg.adducts)
-        c_arr = tabs["carrier"].astype("float64").copy()
+        c_arr = (tabs["carrier"].astype("float64") * ELEMENT_MASSES[None, :]).sum(axis=-1)
         c_arr[~tabs["has_carrier"]] = float("nan")
         carrier = torch.as_tensor(c_arr, dtype=torch.float64)
         net._iso_adduct_carrier = carrier

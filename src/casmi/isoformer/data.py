@@ -21,6 +21,7 @@ import polars as pl
 import torch
 
 from casmi.batchbuf import views
+from casmi.chem import ELEMENT_MASSES
 from casmi.data.held_panels import SERIES, exclusion
 from casmi.e2s.kpack import PackedSpectra, PackedStore, canonical
 from casmi.e2s.ktrain import CostTables, Groups, KShape, held_groups, keys_of
@@ -56,9 +57,9 @@ class PrecomputedBagCPU(NamedTuple):
 
 
 def adduct_carrier_array(backbone) -> np.ndarray:
-    """Return static `(n_adducts,)` float64 carrier mass array (NaN where adduct has no carrier)."""
+    """Return static 1D `(n_adducts,)` float64 scalar carrier mass array (NaN where adduct has no carrier)."""
     tabs = adduct_tables(backbone.cfg.adducts)
-    c_arr = tabs["carrier"].astype(np.float64).copy()
+    c_arr = (tabs["carrier"].astype(np.float64) * ELEMENT_MASSES[None, :]).sum(axis=-1)
     c_arr[~tabs["has_carrier"]] = float("nan")
     return c_arr
 
@@ -547,7 +548,8 @@ def precompute_peak_bag_cpu(
         cand_mol_cpu = u.mol[:, None, :].expand(U, K_mem, C).reshape(B_q, C).numpy()
         cand_valid_cpu = u.live.reshape(B_q, C).numpy()
         s_pmz_cpu = v["s_pmz"].numpy()
-        n_add = len(adduct_carrier)
+        s_cmass_cpu = v["s_carrier_mass"].numpy() if "s_carrier_mass" in v else None
+        n_add = len(adduct_carrier) if adduct_carrier is not None else 0
 
         ann_chunks: list[np.ndarray] = [np.zeros((1, N_ANN + 2), dtype=np.int16)]
         cur_row = 1
@@ -584,8 +586,11 @@ def precompute_peak_bag_cpu(
                     ckey = (fb, b, ls_i)
                     if ckey not in cache:
                         mzs = p_mz_cpu[bag_up[b, pos_in_bag]].astype(np.float64)
-                        add_id = int(s_add_cpu[slot])
-                        car = float(adduct_carrier[add_id]) if 0 <= add_id < n_add else float("nan")
+                        if s_cmass_cpu is not None:
+                            car = float(s_cmass_cpu[slot])
+                        else:
+                            add_id = int(s_add_cpu[slot])
+                            car = float(adduct_carrier[add_id]) if 0 <= add_id < n_add else float("nan")
                         chg = 1 if int(s_chg_cpu[slot]) >= 0 else -1
                         deltas = ion_deltas(chg, car)
                         out_pk = np.zeros((len(pos_in_bag), N_ANN), dtype=np.int16)
