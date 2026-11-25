@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: iso-unfreeze
 arm: dispatch-trace
-status: planned
-result: unknown
+status: completed
+result: "Warm top-GNN trace measured 675 ms own-kernel time over a 1,880 ms envelope (35.9%). Of 1,205 ms between kernels, 1,142 ms elapsed after the next launch API began and 63 ms before it. Host submission gaps account for 3.3% of the envelope under this shared run."
 topics: architecture, omni, training-recipe, speed
 code: scripts/iso_unfreeze/trace_read.py
 ---
@@ -48,3 +48,25 @@ and 6 GiB host for the same fitted updates plus brief tracing. Use a four-minute
 on the measured 75-second lease plus profiler export and recompilation margin. Preserve the
 same signed input and scoring model. Parallel workloads can change the device share during
 collection. The trace reports own intervals and distinguishes delays before and after enqueue.
+
+Job 25372 uses the same device shapes, parameter buffers and optimizer state as the measured
+7.9 GiB treatment. Its extra event collection and Chrome export live on the host. Reserve
+9 GiB device and keep the 6 GiB host cap while its attempt is queued. The code and work are unchanged.
+
+### 2026-11-24 · Measured warm dispatch
+
+Job 25372 replayed the same initial score and batch digests. It consumed 83 lease-seconds,
+94 CPU-s, 4.81 GiB peak anonymous memory and 7.7 GiB peak device memory. Its 42 uninstrumented
+warm updates averaged 500.8 ms/update under a different set of co-tenants. CUDA tracing covered
+updates 48–50. The CPU read 25425 used four lease-seconds and .39 GiB peak anonymous memory.
+
+The 1,880 ms kernel envelope includes 675 ms occupied by this process's CUDA kernels (35.9%)
+and 680 ms by either kernels or transfers. Before- and after-enqueue gaps total 63 and 1,142 ms.
+Enqueue time is the start of the matching CPU launch API, so this measures the part of the gap
+before the launch call, without assigning after-enqueue time to an individual kernel or neighbor.
+The trace exported roughly 48k kernels, including many unscoped autograd kernels. Its envelope
+excludes the outer host tail. The eventual steady utilization threshold remains unresolved under
+shared scheduling. The measured before-enqueue gap is too small to make the proposed host
+synchronization changes the first lever. The matched fit can test accuracy and long-window
+device use at the measured feasible memory footprint.
+[Parsed trace](../../data/tmp/iso_unfreeze_20261124/dispatch-top-gnn-read.json).

@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: iso-unfreeze
 arm: joint-kinetic-axial
-status: stopped
-result: "Held exact support sealed at 482/500 np500, 145/154 H1, 2,032/2,750 W1 and 631/688 conditional clean-z. Upstream CUDA profiles were cancelled before admission, so the matched fit and MRR were not measured."
+status: running
+result: "Held exact support sealed at 482/500 np500, 145/154 H1, 2,032/2,750 W1 and 631/688 conditional clean-z. Corrected 50-update CUDA profiles passed. Matched full-fit endpoints pending."
 topics: omni, architecture, training-recipe, shortcut-leakage, np-chemistry, eval-protocol
 code: scripts/iso_unfreeze/matched.sh
 ---
@@ -108,3 +108,22 @@ job 25309 passed 67 focused tests in 9.73 seconds at .90 GiB peak anonymous memo
 the frozen reader, differentiable extractor, Stage 3 trainer interfaces, library and serving code,
 both fixed-context modes, and the held adapter. The existing optimizer fixture used 315 MB against
 the 300 MB advisory budget.
+
+### 2026-11-24 · Fit admission after corrected profiling
+
+The [corrected profiles](2026-11-24_iso-unfreeze_matched-bf16-profile.md) match initial score bytes,
+input order and plan. Both arms finished 50 BF16 updates with finite gradients. The [warm trace](2026-11-24_iso-unfreeze_dispatch-trace.md)
+attributes only 63 of 1,205 inter-kernel gap milliseconds to time before the next launch API.
+Shared GPU scheduling prevents a steady utilization pass from those short jobs. Measure utilization
+through the actual fit and keep the promotion threshold unchanged.
+
+The frozen fit expects 900–1,250 useful GPU-s (floor 770 for all 6,846 native microbatches, joint
+update and one 404-batch development read). The top-GNN fit expects 1,100–1,760 GPU-s (floor 900
+including checkpointed kinetic backward) over resumable leases of at most 24 minutes each.
+Matched hot measurement was 299 and 362 ms/update, with 501 ms/update in a co-tenant replay.
+Each arm is p99-bounded by the same three physical caps. Declare 5.5 GiB device / 5.5 GiB host
+for frozen and 10 GiB device / 6 GiB host for top-GNN. Profile anonymous peaks were 3.84 and
+3.90 GiB. Expect 3.9–4.6 GiB fit anonymous, with floor 2.4 GiB for the graph, plan, collator,
+optimizer and checkpoint publication. Use four CPU slots and priority 2, and no exclusive lease.
+Keep fixed update 3,423 as the comparison endpoint. A paused lease resumes only from its sealed
+exact boundary. Held score jobs remain contingent on both final EMA states.
