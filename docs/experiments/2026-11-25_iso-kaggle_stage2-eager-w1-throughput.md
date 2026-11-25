@@ -2,10 +2,10 @@
 date: 2026-11-25
 line: iso-kaggle
 arm: stage2-eager-w1-throughput
-status: running
+status: completed
 topics: kaggle-serving, speed, compute-infra
 code: src/casmi/isoformer/serve.py
-result: "GPU 25623 hit the 12.25 GiB allocator cap on a 1.92 GiB eager FP16 cut gather before writing the W1 scores. Measured process VRAM 11.9 GiB."
+result: "Bounded cut gathers kept all four FP16 score channels bit-exact over 1,024 H1 rows and reduced shared peak reservation 9.55 to 5.77 GiB. W1 completed 16,264 candidates at 8.61 GiB process VRAM and 47.2% gpulog busy."
 ---
 
 ## 2026-11-25: stage2-eager-w1-throughput (iso-kaggle)
@@ -37,3 +37,9 @@ Clone the frozen runtime source by reflink and substitute the single tested forw
 After exact H1 parity, repeat the same 128-query W1 workload, eager stage settings and reservations from 25623, with this single source change. W1 stays at the 12.25 GiB allocator cap and 13.5 GiB admission declaration. Forecast 75–210 wall s, 64–225 CPU-s, 2.3–4.4 GiB RSS, 8.5–12.7 GiB total VRAM and 25–70% busy. The original compute and memory floors apply. Establish fit before comparing throughput.
 
 CPU 25716 passed 15 tests, with four GPU cases skipped, 8.09 wall s, 7.43 CPU-s and .55 GiB peak RSS. Zero MemoryHigh, VRAM and GPU busy. GPU 25718 depends on this gate; GPU 25719 waits for exact H1 parity. Both use frozen snapshot `2412e2ca8957` and the reflinked runtime with only the bounded forward module changed.
+
+### Exact H1 and admitted W1
+
+GPU 25718 returned all 1,024 H1 scores and every FP32 score bit and rank agreed with the archived original reader. The shared call took 21.18 s and its reserved memory fell from 9.55 to 5.77 GiB (−39.7%) on the same batch sizes. The lease took 28.7 wall s, 30.75 CPU-s, 2.64 GiB peak RSS (2.39 GiB anon) and 6.49 GiB peak VRAM. It had zero MemoryHigh, 24.1% wrapper busy and 16.8% gpulog busy over 30 seconds. [H1 parity receipt](../../data/tmp/iso_kaggle_20261124/bounded-cut-h1.json)
+
+GPU 25719 successfully read all 128 eager SM75 W1 queries, 16,264 candidates and 40,328 physical instances, using the unchanged 12.25 GiB allocator cap. There are up to seven scans per query. It used 161.2 lease s, 172.90 CPU-s, 2.99 GiB peak RSS (2.48 GiB anon), 8.61 GiB peak process VRAM and zero MemoryHigh. The wrapper attributed 47.0% GPU busy and gpulog 47.2% over 170 seconds. The shared call took 154.15 s, with 147.73 s in the Omni CUDA event intervals, 4.47 s in the IsoFormer head intervals and .24 s waiting for the CPU batch producer. Those intervals include contention. This is a fit and throughput read on the 5090 SM75 branch. The physical T4 rerun and 80% utilization gate remain open. [W1 profile receipt](../../data/tmp/iso_kaggle_20261124/first-clean-w1-sm75.json)

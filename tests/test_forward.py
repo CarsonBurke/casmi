@@ -21,9 +21,26 @@ from casmi.forward.data import (
     pack_greedy,
     shortest_paths,
 )
-from casmi.forward.model import ForwardConfig, ForwardModel
+from casmi.forward.model import ForwardConfig, ForwardModel, _bounded_fragment_sum
+from casmi.kernels.gather import gather
 from casmi.molstore import MolStore, build_store
 from casmi.spectra import LIB_INDEX, MAX_CE_VALUES, AdductVocab
+
+
+@pytest.mark.parametrize("chunk", [1, 7, 29])
+def test_fragment_affine_tiling_keeps_every_fp32_sum_bit(chunk):
+    slots, width = 29, 17
+    rows = torch.arange(slots)
+    h = (torch.arange(slots * width).float().reshape(slots, width).sin() * 5).half()
+    table = torch.arange(8 * width).float().reshape(8, width).cos()
+    cut, formula, molecule, count = table, (table * -11).half(), table * 9, table * -4
+    directed = torch.stack((rows % 8, (rows * 3) % 8, (rows + 3) % 8), dim=1)
+    formulas, molecules, cuts = rows % 7, rows % 5, rows % 4
+    expected = (h.float() + gather(cut, directed) + gather(formula, formulas).float()
+                + gather(molecule, molecules) + gather(count, cuts))
+    actual = _bounded_fragment_sum(h, cut, directed, formula, formulas, molecule, molecules, count, cuts,
+                                   max_cut_bytes=chunk * 3 * width * cut.element_size())
+    assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
 
 SMILES = [
     "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",  # quercetin
