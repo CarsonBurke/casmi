@@ -5,7 +5,7 @@ arm: stage3-v2-fp16-gated
 status: stopped
 topics: kaggle-serving, eval-protocol, shortcut-leakage
 code: kaggle/build_assets.py, scripts/kaggle/isoformer_fp16_parity.py
-result: "Independent Stage 3 v2 permutation MRR@25 .1517 exceeded .11. Shadow staging and W1 FP16 parity skipped without attempts."
+result: "Right-spectrum-nominated Stage 3 v2 permutation MRR@25 .1517 exceeded .11; the exact random expectation on that head is .12782 vs .10103 on the full DB. Shadow staging and W1 FP16 parity skipped. A full-roster model gate remains open."
 ---
 
 ## 2026-11-25: stage3-v2-fp16-gated (iso-kaggle)
@@ -21,3 +21,13 @@ CPU 25768 waits for 25753, and GPU 25770 waits for 25768. The archived scoring c
 ## 2026-11-25 · Stage 3 v2 fails the independent gate
 
 Job 25753 reported NP500 permuted MRR@25 of .1517 against the .11 ceiling and exited 1. Its eval lease used 230.87 wall s, 263.29 CPU-s, 3.13 GiB peak host RSS and 16.7 GiB peak process VRAM. The wrapper measured 39% GPU busy and 84,009 MemoryHigh events. Both dependent jobs skipped before admission. This checkpoint remains out of the Kaggle bundle. [Independent permutation report](../../data/tmp/gemini_20261124/stage3_v2_eval/np500_k64_perm_report.json)
+
+## 2026-11-25 · Measure the right-nomination control's null expectation
+
+The model owner found that 25753 scored permuted acquisitions on candidates shortlisted by right-spectrum Kin2. The top-k merge also carries the proposal's scores into the lower-ranked tail. Both paths let the original acquisitions influence the control. The old result diagnoses that specific shortlist protocol. Compute the exact expected MRR@25 of independent random ranking over the frozen ISO-scored head with its original tail policy, and over all scorable candidates in the permuted DB geometry. Use the original 500-query denominator and deduplicate by the same key used in the evaluator. Preserve empty or unsupported truth queries as misses. This measures nomination's contribution to the null and does not set a new release threshold. Forecast 2–9 wall s, 2–8 CPU-s, .35–.85 GiB peak RSS, zero GPU and VRAM. Lower bounds for the indexed join, Parquet projection and exact expected ranks are 1.5 CPU-s and .25 GiB. Use two CPUs, 2 GiB and 30 s through `cpujob`. [Audit code](../../data/tmp/iso_kaggle_20261124/audit-stage3-perm-nomination.py)
+
+CPU 25809 verified unique `(qid, ik14)` keys. The right-nominated head scored 24,787 candidates and included 475 truths. The full permuted DB geometry contains 303,162 scorable candidates and all 500 truths. Exact null expectation is .12782 on the right-nominated head and .10103 on the full roster. The fallback tail changes no truth's top-25 reciprocal rank on this tape. The actual head read reproduces .1516946, or +.02387 over the conditional null. The .11 ceiling is below the conditional null mean, and a conditional-null draw can still fall below .11. The model must be read on the full roster to apply the intended gate. The foreground measured about one run second. The 13 ms mlq sample captured .015 CPU-s and 7.5 MB RSS before the short workload completed, so it does not establish the resource peak.
+
+Extend the same exact minimum-truth-rank calculation to the second moment. Sum independent per-query variances for the standard deviation of the panel mean. This puts one sampled random rollout on the same scale as the exact mean. Capture the single process's full CPU and peak RSS with `casmi.usage.process`. Forecast .4–3 wall s, .35–3 CPU-s, .12–.35 GiB peak RSS, zero GPU and VRAM. Floor .3 CPU-s and .1 GiB for vector joins and reading three Parquet projections. Use two CPUs, 1 GiB and 20 s through `cpujob`.
+
+CPU 25811 reproduced both exact means and measured random-panel standard deviations .00777 on the right-nominated head and .00644 on the full roster. The single process took .42 wall s and .59 CPU-s at .34 GiB peak RSS. Zero VRAM, GPU busy and MemoryHigh. A single random rollout can differ from its expectation. The full-roster model read still decides the registered .11 gate. [Exact null receipt](../../data/tmp/iso_kaggle_20261124/stage3-v2-perm-nomination-audit.json)
