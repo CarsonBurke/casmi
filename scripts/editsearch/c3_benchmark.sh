@@ -7,7 +7,8 @@ output_root=$(realpath -m "${2:?expected a new benchmark output directory}")
 prebuilt_clean_z=${3:-}
 prebuilt_np500=${4:-}
 prebuilt_baseline=${5:-}
-if [[ -d "$output_root" && -n $(ls -A "$output_root") ]]; then
+resume=${C3_RESUME:-0}
+if [[ "$resume" != 1 && -d "$output_root" && -n $(ls -A "$output_root") ]]; then
     printf 'Use a fresh output directory: %s\n' "$output_root" >&2
     exit 1
 fi
@@ -64,7 +65,9 @@ gpu() {
 }
 
 beam=scripts.editsearch.c3_beam
-if [[ -n "$prebuilt_baseline" ]]; then
+if [[ -e "$output_root/base.parquet" && "$resume" == 1 ]]; then
+    :
+elif [[ -n "$prebuilt_baseline" ]]; then
     prebuilt_baseline=$(realpath "$prebuilt_baseline")
     for item in base.parquet base.sources.parquet base.json; do
         ln -s "$prebuilt_baseline/$item" "$output_root/$item"
@@ -72,7 +75,9 @@ if [[ -n "$prebuilt_baseline" ]]; then
 else
     cpu base 110s 2G -m "$beam" propose --inputs "$input_root" --depth 0 --out "$output_root/base.parquet"
 fi
-if [[ -n "$prebuilt_clean_z" ]]; then
+if [[ -e "$output_root/round1.parquet" && "$resume" == 1 ]]; then
+    :
+elif [[ -n "$prebuilt_clean_z" ]]; then
     if [[ -z "$prebuilt_np500" ]]; then
         prebuilt_np500="$output_root/round1_np500.parquet"
         cpu round1-np500 19m 4G -m "$beam" propose --inputs "$input_root" --panel np500 --depth 1 --out "$prebuilt_np500"
@@ -130,14 +135,19 @@ for part in round1 base round2 rewrite; do
             break
         fi
     fi
-    if [[ "$part" == base && -n "$prebuilt_baseline" ]]; then
+    if [[ "$resume" == 1 && -e "$output_root/${part}_packed/prepare.json" ]]; then
+        :
+    elif [[ "$part" == base && -n "$prebuilt_baseline" ]]; then
         test -f "$prebuilt_baseline/base_packed/prepare.json"
         ln -s "$prebuilt_baseline/base_packed" "$output_root/base_packed"
     else
         cpu "${part}-inverse-pack" 15m 5G -m "$beam" prepare --inputs "$input_root" --ckpt "$switch_weights" \
             --candidates "$output_root/$part.parquet" --out "$output_root/${part}_packed"
     fi
-    gpu "${part}-inverse" 12m 6G 24 -m "$beam" inverse --inputs "$input_root" \
+    if [[ "$resume" == 1 && -e "$output_root/${part}_inv.json" ]]; then
+        continue
+    fi
+    gpu "${part}-inverse" 10m 6G 10 -m "$beam" inverse --inputs "$input_root" \
         --candidates "$output_root/$part.parquet" --prepared "$output_root/${part}_packed" \
         --ckpt "$switch_weights" --out "$output_root/${part}_inv.parquet"
 done

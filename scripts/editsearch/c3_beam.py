@@ -339,7 +339,7 @@ def score(a) -> None:
             if (digest != receipt.file_digest(manifest) or saved["checkpoint"] != checkpoint or
                     saved["corpus_meta"] != receipt.file_digest(store.path / "meta.parquet")):
                 raise ValueError(f"{panel}: packed inverse source changed")
-            timings[panel] = read(source, store, checkpoint, source, reader, saved, pin_inputs=True)
+            timings[panel] = read(source, store, checkpoint, source, reader, saved, pin_inputs=True, capture=a.capture)
             original = all_cands.filter(panel=panel).select("qid", "ik14", "smiles", "source", "depth", "formula")
             scored = pl.read_parquet(source / "inverse.parquet").join(original, on=["qid", "ik14", "smiles"], validate="1:1")
             if scored.height != saved["rows"]:
@@ -389,6 +389,7 @@ def main() -> None:
     gpu.add_argument("--candidates", type=Path, required=True)
     gpu.add_argument("--prepared", type=Path, required=True)
     gpu.add_argument("--ckpt", type=Path, required=True)
+    gpu.add_argument("--capture", action="store_true", help="capture fixed-shape forwards in CUDA graphs")
     gpu.add_argument("--out", type=Path, required=True)
     args = root.parse_args()
     if args.run is propose and (not 0 <= args.depth <= args.rounds or

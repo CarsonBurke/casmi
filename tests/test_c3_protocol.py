@@ -82,3 +82,17 @@ def test_selective_identity_certification_and_truth_credit_are_exact(monkeypatch
                           "smiles": ["CCO", "CCO"], "mkey": [metric_key("CCO")] * 2})
     matches = truth_aliases(emitted, facts)
     assert matches.select("panel", "qid", "ik14").rows() == [("np500", 7, "@CCO")]
+
+
+def test_continuation_keys_lazily_veto_held_candidate_and_refill(monkeypatch):
+    _scripts(monkeypatch)
+    from c3_beam import _top_parents
+
+    q = pl.DataFrame({"panel": ["np500"], "qid": [1], "formula": ["C2H6O"]})
+    p = pl.DataFrame({
+        "panel": ["np500", "np500"], "qid": [1, 1], "ik14": ["@CCO", "@COC"], "smiles": ["CCO", "COC"],
+        "formula": ["C2H6O", "C2H6O"],
+    })
+    scores = p.select("panel", "qid", "ik14").with_columns(joint_mean=pl.Series([2., 1.]), inv_mean=pl.Series([2., 1.]))
+    guard = pl.DataFrame({"mkey": [metric_key("CCO")]})
+    assert _top_parents(p, scores, 1, guard, q)["smiles"].to_list() == ["COC"]

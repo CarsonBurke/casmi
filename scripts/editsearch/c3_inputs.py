@@ -370,7 +370,7 @@ def _best_allowed(
         part = key_batch(part).filter(pl.col("mkey") != "")
         if held is not None:
             part = part.filter(~pl.col("mkey").is_in(held.implode()))
-        kept = (pl.concat([kept, part])
+        kept = (pl.concat([kept, part.select(kept.columns)])
                 .unique(["qid", "mkey"], keep="first", maintain_order=True)
                 .group_by("qid", maintain_order=True).head(k))
         full = kept.group_by("qid").len().filter(pl.col("len") == k)
