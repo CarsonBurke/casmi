@@ -39,6 +39,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+from threading import local
 
 import numpy as np
 import polars as pl
@@ -219,10 +220,31 @@ def build_index(store: SpectrumStore, usable: np.ndarray, out: Path, workers: in
             return AnalogIndex(versions / generation, tuple(files.items()))
 
 
+class _IndexedEntropySearch(FlashEntropySearchCore):
+    """Use a reusable spectrum stamp to reject duplicate direct/loss matches."""
+
+    _thread = local()
+
+    def _remove_duplicate_with_cpu(self, array_1, array_2, max_element):
+        # Cleaned index peaks are farther apart than the two-sided match window,
+        # so each set contains any spectrum ID at most once.
+        stamp = getattr(self._thread, "stamp", None)
+        epoch = getattr(self._thread, "epoch", 0)
+        if stamp is None or len(stamp) != max_element:
+            stamp = self._thread.stamp = np.zeros(max_element, np.uint32)
+            epoch = 0
+        elif epoch == 0xFFFFFFFF:
+            stamp.fill(0)
+            epoch = 0
+        self._thread.epoch = epoch + 1
+        stamp[array_1] = epoch + 1
+        return np.flatnonzero(stamp[array_2] == epoch + 1)
+
+
 @cache
 def _index(path: Path) -> tuple[FlashEntropySearchCore, np.ndarray]:
     """A memory-mapped index (shared through the page cache by all workers) and its spectra's structures."""
-    core = FlashEntropySearchCore()
+    core = _IndexedEntropySearch()
     info = json.loads((path / "information.json").read_text())
     core.index = [np.memmap(path / f"{n}.npy", dtype=core.index_dtypes[n], mode="r") for n in core.index_names]
     core.total_spectra_num = info["total_spectra_num"]
@@ -241,6 +263,10 @@ def _search_chunk(path: Path, precursors: list[float], peaks: list[np.ndarray], 
     them, as if the index had been built without them."""
     core, mols = _index(path)
     rows = np.load(path / "rows.npy", mmap_mode="r") if any(len(r) for r in exclude_rows) else None
+    blocked = None
+    if exclude_pos is not None and len(exclude_pos):
+        blocked = np.zeros(len(mols), dtype=bool)
+        blocked[exclude_pos] = True
     out_mol = np.full((len(peaks), k), -1, np.int64)
     out_sim = np.zeros((len(peaks), k), np.float32)
     out_pos = np.full((len(peaks), k), -1, np.int64)
@@ -248,9 +274,9 @@ def _search_chunk(path: Path, precursors: list[float], peaks: list[np.ndarray], 
         if len(pk) == 0:
             continue
         sim = core.search_hybrid(precursor_mz=p, peaks=pk, ms2_tolerance_in_da=TOL_DA)
+        if blocked is not None:
+            sim[blocked] = 0
         top = np.flatnonzero(sim > 0)  # nearly all library spectra share nothing with the query
-        if exclude_pos is not None and len(exclude_pos):
-            top = top[~np.isin(top, exclude_pos)]
         if len(exclude_rows[i]):
             top = top[~np.isin(rows[top], exclude_rows[i])]
         if len(top) > k_spectra:  # keep everything tied with the k-th so the cut below is deterministic
