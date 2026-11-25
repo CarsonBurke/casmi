@@ -2548,3 +2548,12 @@ frozen comparative reader. Its collector is
 
 `w1-folds.json` binds the current W1 queries and candidates to the
 five group-held fit, calibration and test counts and rival-veto audit.
+
+`w1-union.json` and `w1-union-top128-diagnostic.parquet`
+record the multi-reader W1 nomination replay (~13 MiB total).
+The parquet contains 351,632 metric-key-deduplicated physical
+nominees and their packed store rows. `score` is the negative
+union rank for downstream proposal ordering. `kin2` carries
+the original raw score. `scripts.setrank.union_w1` builds both
+files from current Kin2 scores and bound archive channels.
+[Multi-reader nomination](experiments/2026-11-24_setrank_multi-reader-nomination.md)

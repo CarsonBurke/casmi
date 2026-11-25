@@ -47,7 +47,7 @@ def _contrasts(readers: Tensor, valid: Tensor) -> Tensor:
 
 
 class SetRank(nn.Module):
-    """Score a set of up to 64 keys and an explicit omitted-truth outcome.
+    """Score a set of up to 128 keys and an explicit omitted-truth outcome.
 
     Inputs contain scaled reader channels, structural descriptors and spectrum
     summaries. Reader embeddings can be appended to candidate descriptors.

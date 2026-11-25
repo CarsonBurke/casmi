@@ -10,7 +10,7 @@ import numpy as np
 if TYPE_CHECKING:
     from casmi.spectra import SpectrumStore
 
-MAX_CANDIDATES = 64
+MAX_CANDIDATES = 128
 SHARED_SCAFFOLD = 1
 ONE_EDIT = 2
 TWO_EDITS = 4
@@ -29,7 +29,7 @@ def pair_features(fingerprints: np.ndarray, scaffolds: Sequence[str | None],
 
     n = len(scaffolds)
     if fingerprints.shape != (n, 32) or fingerprints.dtype != np.uint64 or n > MAX_CANDIDATES:
-        raise ValueError("expected up to 64 rows of packed Morgan r2/2048 fingerprints")
+        raise ValueError(f"expected up to {MAX_CANDIDATES} rows of packed Morgan r2/2048 fingerprints")
     similarity = np.rint(tanimoto(fingerprints, fingerprints) * 255).astype(np.uint8)
     scaffold = np.array([s or "" for s in scaffolds], dtype=str)
     same = (scaffold[:, None] == scaffold) & (scaffold[:, None] != "")
