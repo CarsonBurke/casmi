@@ -2,10 +2,10 @@
 date: 2026-11-25
 line: iso-kaggle
 arm: stage3-v2-fp16-gated
-status: running
+status: completed
 topics: kaggle-serving, eval-protocol, shortcut-leakage
 code: kaggle/build_assets.py, scripts/kaggle/isoformer_fp16_parity.py
-result: "Corrected gate .1098 passes .11. Exact staged Stage 3 v2 matches all six FP16 channels and physical ranks on 1,024 signed W1 rows at 2.7 GiB process VRAM."
+result: "Corrected gate .109847 passes .11. Staged Stage 3 v2 matches all 21,504 FP32 output values under eager FP16 and every rank across 3,584 signed candidates, 32 bags and four panels. Peak 6.83 GiB process VRAM on the 5090 SM75 path."
 ---
 
 ## 2026-11-25: stage3-v2-fp16-gated (iso-kaggle)
@@ -51,3 +51,9 @@ CPU 25829 independently reproduced exact MRR@25 .1098471123 and the complete per
 Use the other three eight-bag samples from [CPU preflight](2026-11-25_iso-kaggle_stage3-library-projection.md). NP500 and H1 use explicit signed bag subsets and their counted, formula-bound table views. Held-native uses its physical `bag_id` namespace. Keep the shadow release, per-panel sidecar SHA, eager SM75 FP16 dispatch and bit/rank criteria from W1. NP500 has 4,352 measured instances, H1 12,672, and held-native 1,280. Run separate priority-2 leases with two CPUs each. Expected NP500 13–43 wall s, 12–47 CPU-s, 2.3–3.8 GiB host RSS, 3.5–5.9 GiB process VRAM and 12–55% busy. The floor is 3 GPU-s, 7 CPU-s, 1 GiB host and 2.7 GiB device. Reserve 5 GiB host, 6.5 GiB VRAM, 5.75 GiB allocator cap and 85 s.
 
 H1 has the largest acquisition sets. Expect 18–76 wall s, 18–82 CPU-s, 2.25–4.2 GiB RSS, 5.5–10.7 GiB process VRAM and 18–70% busy. Floor 7 GPU-s, 8 CPU-s, 1.2 GiB host and 4.4 GiB device. Reserve 5.5 GiB host, 12 GiB VRAM, 11.25 GiB allocator cap and 115 s. Held-native has 64 candidates per bag. Expect 11–36 wall s, 10–44 CPU-s, 2.1–3.5 GiB host RSS, 2.4–4.4 GiB process VRAM and 10–50% busy. Floor 2 GPU-s, 7 CPU-s, 1 GiB host and 2.2 GiB device. Reserve 5 GiB host, 5 GiB VRAM, 4.25 GiB allocator cap and 75 s.
+
+NP500 25840, H1 25838 and held-native 25839 each depend on successful W1 job 25831 and use frozen snapshot `b3678bcc24ac`. The local package already exists in shadow mode. Live reranking still requires signed live evidence.
+
+All three completed with zero bit mismatches in the four score channels or both ABSENT outputs, and zero physical rank mismatches. The four panels total 3,584 candidates, 21,504 compared values and 32 intact bags. H1 25838 read 1,024 rows in 25.21 lease s with 27.82 CPU-s, 2.85 GiB RSS and 6.83 GiB peak process VRAM. Wrapper busy was 42.0% and gpulog 35.3%. NP500 25840 read 1,024 rows in 21.16 lease s with 23.35 CPU-s, 2.66 GiB RSS and 3.07 GiB VRAM. Wrapper busy was 13.1% and gpulog 11.0%. Held-native 25839 read 512 rows in 21.17 lease s with 23.09 CPU-s, 2.65 GiB RSS and 1.74 GiB VRAM. Wrapper busy was 15.6% and gpulog 5.4%. Zero MemoryHigh events on all three.
+
+The staged head and separate backbone were rehashed and match the accepted binding. The W1 panel is the original signed four-reader roster. This qualification leaves five-reader live evidence and physical T4 throughput open. [NP500 parity](../../data/tmp/iso_kaggle_20261124/stage3-v2-fp16-np500/parity.json) · [H1 parity](../../data/tmp/iso_kaggle_20261124/stage3-v2-fp16-h1/parity.json) · [Held-native parity](../../data/tmp/iso_kaggle_20261124/stage3-v2-fp16-held/parity.json)
