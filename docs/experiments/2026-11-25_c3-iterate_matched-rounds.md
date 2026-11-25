@@ -171,3 +171,12 @@ hands work to the two registered queue runners. The controller itself waits
 outside the compute queue and holds no GPU lease. The source snapshot and run
 outputs are rooted under the existing experiment worktree and
 `data/tmp/c3_iterate_20261125/dispatch/`.
+
+### 2026-11-25 · Replacement writer chain
+
+Writer job 25574 failed before any model update because the guarded selection pack lacked `selection/cands.parquet`.
+Its dependent terminal job 25579 skipped. The producer restored the guarded selection files and queued 25698,
+25699, 25700 and 25701. The replacement controller `c3-iterate-after-writer-25701.service` follows the same
+12,000-step release gate and signed release path. It was active at verification. Both registered runners still
+have their original inputs and matching plans. The controller uses no GPU and starts neither runner before
+the successful terminal job and arrival of the signed release.
