@@ -479,7 +479,8 @@ class IntensityPhysics(nn.Module):
             cv_f = cand_valid.float()
             pooled_delta = (self.peak_readout_proj(peak_readout_core) + self.cand_dist_proj(cand_dist)) * cv_f[..., None]
             s_int = self.direct_int_head(torch.cat([peak_readout_core, cand_dist], dim=-1)).squeeze(-1) * cv_f
-            r_int = (self.direct_int_scale.float() * s_int) * cv_f
+            # 5x multiplier lets AdamW (3e-4) smoothly open r_int to ±1-2 nats inside fast <=15m fits while keeping step-0 = 0!
+            r_int = (5.0 * self.direct_int_scale.float() * s_int) * cv_f
         return pooled_delta, core_for_absent, s_int, r_int
 
     def absent_delta(

@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: gemini
 arm: isoformer-e2e-v1
-status: running
-result: "unknown"
+status: completed
+result: "PASSES true_perm <= 0.11 (0.10348; ll 0.09321, r_iso 0.10883) with ALL 214 Omni V4 backbone tensors unfrozen in 18.7m (2,400 steps). Huge leaps: W1 copy-qual (2,736) .46377 (+.0503 vs v3), no_exact_donor .38451 (+.0529), np/C2 sk=F .29869 (+.0912; r_iso .3183), e180/C2 sk=F .73436 (+.1269), pub/C2 sk=F .34434 (+.0271), H1-K128 .21035 (+.0395, new record; >=550 Da .14777, r_iso .2053), W1 AUROC(~bag_has_truth) .72330 (+.0161 vs v3 .7072), Held-Native NLL 0.9186 (-0.1959). Defect diagnosed for v2: NP500-K128 slipped .6160->.6006 solely because backbone_lr_scale=.25 + unscaled L_gen (grad_norm 20-65) drifted e2e_ll (.568->.543 NP500, .297->.266 W1; 0.25*ll+r_iso already jumps to .6085 NP500 / .4670 W1), while frag_in/loss_bias (±0.01) and direct_int_scale (0.033) stayed near 0 under AdamW 3e-4."
 topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, library-matching, shortcut-leakage, spectrum-density, forward-model, c3-absent-truth
 code: src/casmi/isoformer/frag_mask.py, src/casmi/isoformer/intensity.py, src/casmi/isoformer/library.py, src/casmi/isoformer/loss.py, src/casmi/isoformer/model.py, src/casmi/isoformer/train_s3.py, tests/test_isoformer_e2e.py
 runs: runs/isoformer/e2e-v1-omni-v4-fast1e
@@ -68,5 +68,24 @@ Compared head-to-head against Flagship frozen-Omni Stage 3 v4 (`runs/isoformer/s
   - **Resource peaks (EVEN LEANER than frozen-Omni Stage 3 v4 `13.3 GiB`!):** **`peak_vram = 11.46 GiB alloc / 12.6 GiB total`**, **`anon peak = 4.4 GiB`** (`peak resident 4.7 GiB`), zero edge overflow!
   - **Step timing:** S3-only odd step `214.5 ms`, S2+S3 even step `466–510 ms` -> `~350 ms/step` warm mean under `--s2-every 2` (median `425.2 ms` across steps 5–14).
 - **Fast `<= 14 min` Production Fit (`runs/isoformer/e2e-v1-omni-v4-fast1e`, `2,400` steps):**
-  - Sized strictly to the `<= 15 min` iteration budget (`2,400 * 0.35s = ~14.0 min` warm wall in ONE GPU job, `--time-limit 18m`), declaring `--memory-max 6.0G --vram 13.5 --cpus 4` from measured peaks (`4.4 GiB` anon, `12.6 GiB` VRAM).
+  - Sized strictly to the `<= 15 min` iteration budget (`2,400 * 0.35s = ~14.0 min` warm wall in ONE GPU job, `--time-limit 18m`, extended to `25m` during contention), declaring `--memory-max 6.0G --vram 13.5 --cpus 4` from measured peaks (`4.4 GiB` anon, `12.6 GiB` VRAM).
   - Chained immediately to full 4-panel + no-RAG + true `table_perm` evaluations (`score.sh` + `read.py`).
+
+### 2026-11-25 · Complete `IsoFormer-E2E v1` Measured Results (`mlq 26244–26249`, `26310`, `26314`)
+
+- **Fit (`mlq 26244`, `exit 0`):** `1,121 s` (`18.7 min` under contention; steady uncontended `330 ms/step`), `anon peak = 4.4 GiB`, **`VRAM peak = 18.5 GiB`** (late large batches exceeded `13.5 GiB` -> declare `--vram 21.0` or `--backbone-grad-checkpoint` on all future E2E fits!).
+- **Hard Permuted-Proposal Gate (`mlq 26248`, `26310`, true `table_perm/scores/kin2.parquet`):**
+  - **PASS (`<= 0.11`):** `table_perm score = 0.10348` (`ll_weighted = 0.09321`, `r_iso = 0.10883`, `median_rho_ll = 0.10864`, `median_rho_r_iso = 0.31176`), proving `L_gen` + S2 donor-centred `truth_gauge = 0.25` keeps full 214-tensor end-to-end unfreezing strictly below the `.11` ceiling!
+  - Right `table` (`no-RAG`, K64): `score = 0.58986` (`ll_weighted = 0.54878`, `r_iso = 0.58358`).
+- **4-Panel Comparison (`IsoFormer-E2E v1` `2,400` steps / `18.7m` vs frozen-Omni Stage 3 v3 `9,576` steps / `45m`):**
+  - **W1 Copy-Qualified (`2,736`):** `ALL = 0.46377` (`+0.05028` vs v3 `.41350`; full `2,749`: `.46278`, `r_iso .46241`, `0.25*ll+r_iso .46700`, `w1_norag .30331`).
+  - **W1 `no_exact_donor` (`2,017`):** `0.38451` (`+0.05286` vs v3).
+  - **W1 Pure-Analog (`same_key=False`):** `np/C2 = 0.29869` (`+0.09123`; `r_iso = 0.31827`), `e180/C2 = 0.73436` (`+0.12693`), `pub/C2 = 0.34434` (`+0.02713`), `exact_donor = 0.68612` (`+0.04302`).
+  - **W1 C3 Absent Detection (`~bag_has_truth`):** **`AUROC = 0.72330`** (`+0.0161` vs v3 `.7072`! Note: `cls == C3` alone is `.5839` because ~55% of `cls==C3` bags contain the truth in union-128 via writer/edits; `~bag_has_truth` is the exact training target & v3 metric!).
+  - **H1-K128 (`154`, `0` exact donors):** **`0.21035`** (`+0.03950` vs v3 `.17085`, new pure-spectral record!). Heavy `>=550 Da` (`49`): **`0.14777`** (`+0.04704`; `r_iso = 0.20532` vs `ll_weighted = 0.06428`).
+  - **Held-Native (`selection`, `358`):** `present_mrr25 = 0.8614`, **`native_joint_nll = 0.9186`** (`-0.1959` vs v3 `1.1145`).
+  - **NP500-K128 (`500`, `0` exact donors):** `e2e_rag = 0.60057` (`e2e_norag = 0.58446`, `+0.0161` pure-analog lift; `e2e_ll = 0.54309`, `e2e_r = 0.58760`; `0.25*ll + r_iso = 0.60846`).
+- **Exact Root-Cause Autopsy for `IsoFormer-E2E v2`:**
+  1. **`e2e_ll` over-drifted under `backbone_lr_scale=0.25` + unscaled `L_gen` (`grad_norm/backbone = 20–65`):** `ll_weighted` dropped `-.025` on NP500 (`.568 -> .543`) and `-.032` on W1 (`.297 -> .266`) while `std(ll_weighted)` ballooned to `14.74` (`12x` wider than `r_iso`), pulling down `score = ll_weighted + r_iso` whenever `ll_weighted` erred! **Fix:** tighten `backbone_lr_scale` `0.25 -> 0.06`, `backbone_l2_sp_weight` `1e-3 -> 5e-2`, `gen_loss_weight` `0.15 -> 0.05` (with peak-normalized `L_gen`!), preserving Omni V4's `.57/.30` `ll_weighted` while letting `e2e_r` soar!
+  2. **Zero-init scalar under-movement in 2,400 steps under AdamW `3e-4`:** `peak_atom.frag_in_bias/frag_loss_bias` stayed at `±0.01` (essentially unmasked!) and `intensity_physics.direct_int_scale` stayed at `0.033`. **Fix:** initialize `frag_in/loss_bias` as a physics head bank (`+3/-3` ion heads, `-2/+3` neutral-loss heads, `0/0` global heads; `out_proj` is already zero-init!) and scale `r_int = (5.0 * direct_int_scale) * s_int`.
+  3. **Next orthogonal step-change (`E2E v2`):** Add Donor-Centred Contrastive 7,168-dim `CountFP` tower (`fp_morgan3-4096_ap2048_tt1024`) to absorb `S1-P`'s `+.0364 NP500 / +.0603 tan>=0.8 / >=650 Da` signal natively inside ONE end-to-end model!

@@ -170,6 +170,8 @@ class Stage3TrainConfig:
     axial_peak_atom: bool = False
     frag_atom_bind: bool = True
     frag_atom_mask: bool = False
+    mol_contrastive: bool = False
+    con_aux_weight: float = 0.0
     intensity_physics: bool = False
     int_aux_weight: float = 0.0
     gen_loss_weight: float = 0.0
@@ -261,6 +263,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
             library_direct_logit=cfg.library_direct_logit,
             axial_peak_atom=cfg.axial_peak_atom or base_cfg.axial_peak_atom,
             frag_atom_mask=cfg.frag_atom_mask or base_cfg.frag_atom_mask,
+            mol_contrastive=cfg.mol_contrastive or base_cfg.mol_contrastive,
             intensity_physics=cfg.intensity_physics or base_cfg.intensity_physics,
         )
         bb_path = Path(ck.get("backbone_ckpt", cfg.backbone_ckpt))
@@ -316,6 +319,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         library_direct_logit=cfg.library_direct_logit,
         axial_peak_atom=cfg.axial_peak_atom,
         frag_atom_mask=cfg.frag_atom_mask,
+        mol_contrastive=cfg.mol_contrastive,
         intensity_physics=cfg.intensity_physics,
     )
     model = IsoFormer(mcfg).to(device)
@@ -510,6 +514,10 @@ def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
         optimizer_config.pop("frag_atom_bind", None)
     if not cfg.frag_atom_mask:
         optimizer_config.pop("frag_atom_mask", None)
+    if not cfg.mol_contrastive:
+        optimizer_config.pop("mol_contrastive", None)
+    if cfg.con_aux_weight == 0.0:
+        optimizer_config.pop("con_aux_weight", None)
     if cfg.gen_loss_weight == 0.0:
         optimizer_config.pop("gen_loss_weight", None)
         optimizer_config.pop("gen_lin_weight", None)
@@ -712,6 +720,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         model_config.pop("intensity_physics", None)
     if not mcfg.frag_atom_mask:
         model_config.pop("frag_atom_mask", None)
+    if not mcfg.mol_contrastive:
+        model_config.pop("mol_contrastive", None)
     if cfg.compile and device.type == "cuda":
         model.compile_hot_blocks()
 
@@ -981,6 +991,14 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                         qce_weight=cfg.qce_weight, gauge_weight=cfg.gauge_weight, truth_gauge_weight=cfg.truth_gauge_weight,
                     )
                     l2_tot = l2_tot + cfg.int_aux_weight * lo2_int.total
+                if cfg.con_aux_weight > 0.0 and out2.s_con is not None and model.mol_contrastive is not None:
+                    tau_c = torch.exp(model.mol_contrastive.log_tau_con.clamp(0.0, 3.5))
+                    s_con2 = (out2.s_con * tau_c).view(U2, K2, C2)
+                    lo2_con = isoformer_loss(
+                        torch.zeros_like(s_con2), torch.ones_like(s_con2), s_con2, u2,
+                        qce_weight=cfg.qce_weight, gauge_weight=cfg.gauge_weight, truth_gauge_weight=cfg.truth_gauge_weight,
+                    )
+                    l2_tot = l2_tot + cfg.con_aux_weight * lo2_con.total
                 if cfg.gen_loss_weight > 0.0 and out2.gen_loss is not None:
                     l2_tot = l2_tot + cfg.gen_loss_weight * out2.gen_loss
                 torch._assert_async(torch.isfinite(l2_tot), "nonfinite Stage 2 donor loss")
@@ -1014,6 +1032,13 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                     tau_int=tau_i,
                 )
                 l3_tot = l3_tot + 0.5 * cfg.s3_loss_weight * cfg.int_aux_weight * l_int_aux
+            if cfg.con_aux_weight > 0.0 and out3.s_con is not None and model.mol_contrastive is not None:
+                tau_c = torch.exp(model.mol_contrastive.log_tau_con.clamp(0.0, 3.5))
+                l_con_aux = intensity_aux_loss(
+                    out3.s_con, bag3.cand_valid, meta3.truth_idx, meta3.bag_has_truth, meta3.active,
+                    tau_int=tau_c,
+                )
+                l3_tot = l3_tot + 0.5 * cfg.s3_loss_weight * cfg.con_aux_weight * l_con_aux
             if cfg.gen_loss_weight > 0.0 and out3.gen_loss is not None:
                 l3_tot = l3_tot + 0.5 * cfg.s3_loss_weight * cfg.gen_loss_weight * out3.gen_loss
             if cfg.lib_aux_weight > 0.0 and out3.lib_out is not None and model.library_donor is not None:
@@ -1210,6 +1235,10 @@ def main(argv: list[str] | None = None) -> None:
                         help="disable redundant FragAtomRowBinder second fragment_pool (recommended for E2E unfrozen trunk)")
         sp.add_argument("--frag-atom-mask", action="store_true",
                         help="enable exact fragment-ion vs neutral-loss atom membership bias in Stream B Peak->Atom attention")
+        sp.add_argument("--mol-contrastive", action="store_true",
+                        help="enable cleavage-free donor-centred contrastive Spectrum<->Graph dual-encoder head")
+        sp.add_argument("--con-aux-weight", type=float, default=0.0,
+                        help="auxiliary contrastive CE (+ S2 donor-centred gauge) weight on s_con")
         sp.add_argument("--intensity-physics", action="store_true",
                         help="enable continuous MS2 peak-intensity residuals, full-spectrum distribution matching & competitor readout")
         sp.add_argument("--int-aux-weight", type=float, default=0.0,
@@ -1277,6 +1306,8 @@ def main(argv: list[str] | None = None) -> None:
         graph_adapter_layers=args.graph_adapter_layers,
         frag_atom_bind=not args.no_frag_atom_bind,
         frag_atom_mask=args.frag_atom_mask,
+        mol_contrastive=args.mol_contrastive,
+        con_aux_weight=args.con_aux_weight,
         intensity_physics=args.intensity_physics,
         int_aux_weight=args.int_aux_weight,
         gen_loss_weight=args.gen_loss_weight,
