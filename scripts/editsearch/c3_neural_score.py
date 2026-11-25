@@ -226,8 +226,8 @@ def score(geometry: Path, checkpoint: Path, admission: Path, out: Path, units: i
         shape = CountShape(RaggedShape(**cfg["count"]["shape"]))
         if loader.ends[-1] != len(keys) or loader.buffers.shape[1] != shape.layout()[1]:
             raise ValueError("staged count batches describe different physical pairs")
-        edges, widest = count_pass(shape, loader, len(keys), print, "c3-portfolio",
-                                   lambda _: isotope_counter(torch.device("cuda"), adducts))
+        isotope = isotope_counter(torch.device("cuda"), adducts)
+        edges, widest = count_pass(shape, loader, len(keys), print, "c3-portfolio", lambda _: isotope)
         del loader
         if widest > COUNT_HITS:
             raise ValueError("counted windows exceed the registered edge cap")

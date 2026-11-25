@@ -84,3 +84,15 @@ gains/losses with 2,000 family bootstrap replicates and reports
 pre-writer ABSENT by candidate width. Expect 5–30 CPU-s (floor 3)
 and less than 1.2 GiB anon (floor .45) over 42,915 native rows and
 738 query labels. Use four CPUs, 2.4 GiB cap and zero GPU.
+
+### 2026-11-25 · Count setup retry
+
+Job 26325 exited on first count compilation because isotope table
+construction was inside the compiled callback, which tried to trace
+the adduct regex. Build the fixed adduct tables before capture, using
+the established Omni count callback. The stage produced no candidate
+scores. Retry with the same geometry, checkpoint and 7-minute lease.
+
+The retry is GPU 26359 (snapshot `ddef2b25eebe`), with
+`c3-neural-after-26359.service` dispatching the late CPU read after
+successful exit. The adjacent CPU test run 26360 passed all 23 tests.
