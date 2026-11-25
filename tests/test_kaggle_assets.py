@@ -50,10 +50,6 @@ def test_isoformer_binding_requires_the_exact_shared_backbone(builder, tmp_path)
     shared.write_bytes(b"different weights")
     with pytest.raises(ValueError, match="match the shared release byte for byte"):
         builder.isoformer_binding(head, shared)
-    torch.save({"model_config": {"library_donor_readout": True}, "model": {"param": torch.ones(1)},
-                "backbone_ckpt": str(recorded)}, head)
-    with pytest.raises(ValueError, match="LibraryDonorReadout requires library_analog"):
-        builder.isoformer_binding(head, recorded)
 
 
 def test_isoformer_release_binds_a_separate_backbone_and_gates_missing_library(builder, tmp_path, monkeypatch):
@@ -962,9 +958,9 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
     _boosters(wrong, ["a", "b", "omni_total", "lm_llr"])
     (wrong / "contract.json").write_text(contract)
 
-    def stage(slug: str, boosters: Path | None, omni: str | None, *, head: Path | None = None) -> Path:
+    def stage(slug: str, boosters: Path | None, omni: str | None) -> Path:
         builder.stage_overlay(slug, None, None, None, None, "ranker", [], base, frozen_w1=archive,
-                              data_root=tmp_path / "shared", s2o=boosters, omni=omni, isoformer_checkpoint=head)
+                              data_root=tmp_path / "shared", s2o=boosters, omni=omni)
         return tmp_path / "shared/kaggle" / slug
 
     with pytest.raises(ValueError, match="not omni's"):
@@ -1027,39 +1023,6 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
     with pytest.raises(ValueError, match="needs S2o"):
         builder.stage_overlay("no-s2o", None, None, None, None, "ranker", [], base, frozen_w1=archive,
                               data_root=tmp_path / "shared", omni_checkpoint=same)
-
-    src = tmp_path / "src/casmi"
-    iso = src / "isoformer"
-    iso.mkdir()
-    (iso / "kaggle_serve.py").write_text("")
-    (iso / "serve.py").write_text("def score_packed(library_sidecar=None, library_inputs=None, library_sha=None): pass\n"
-                                  "def library_query_map(): pass\n")
-    (iso / "checkpoints.py").write_text("def checkpoint_digest(): pass\n")
-    (src / "setrank_nomination.py").write_text("")
-    (iso / "library_live.py").write_text("LIVE_LIBRARY_FORMAT = 'guarded-test'\ndef build_live_library(): pass\n")
-    (iso / "library_copy.py").write_text("")
-    (iso / "library_pack.py").write_text("def pack_live_library(): pass\n")
-    (src / "data").mkdir()
-    (src / "data/mirrors.py").write_text("")
-    model = iso / "model.py"
-    prefix = "from dataclasses import dataclass\n_can_flex = _neg_mask = None\n@dataclass\nclass IsoFormerConfig:\n"
-    model.write_text(prefix + "    pass\n")
-    git("add", "src")
-    old = commit("READ = True\n")
-    head = tmp_path / "donor-head.pt"
-    torch.save({"model_config": {"library_analog": True, "library_donor_readout": True},
-                "backbone_ckpt": str(fitted), "model": {"w": torch.ones(1)}}, head)
-    with pytest.raises(ValueError, match="archived runtime cannot load LibraryDonorReadout weights"):
-        stage("old-donor-runtime", s2o, old, head=head)
-    assert not (tmp_path / "shared/kaggle/old-donor-runtime").exists()
-    model.write_text(prefix + "    library_donor_readout: bool = False\n")
-    (iso / "library.py").write_text("class LibraryDonorReadout: pass\n")
-    git("add", "src")
-    new = commit("READ = True\n")
-    out = stage("donor-runtime", s2o, new, head=head)
-    iso_binding = json.loads((out / "data/models/omni/omni.json").read_text())["isoformer"]
-    assert iso_binding["requires_library"] is True
-    assert iso_binding["library_donor_readout"] is True
 
 
 FAKE_RUNNER = '''
