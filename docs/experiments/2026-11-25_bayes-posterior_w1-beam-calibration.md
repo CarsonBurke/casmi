@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: bayes-posterior
 arm: w1-beam-calibration
-status: running
-result: unknown
+status: completed
+result: "Fixed 550-request Stage 3 V2 posterior lowers absence NLL .92342→.53196 but misses promotion: +.003481 strict W1 MRR@25 [+.001715,+.005513], requested present −.009936, versus native +.008341 and −.018139. Mixed generated competition contributes −.022784 on present requests."
 topics: c3-absent-truth, catalogue-prior, shortcut-leakage, eval-protocol
 code: src/casmi/absent/posterior.py, scripts/bayes_posterior/beam_read.py
 scratch: data/tmp/bayes_posterior_20261125/
@@ -87,3 +87,38 @@ There is one original W1 query without a scored incumbent. Its calibrated
 absence is structural, and it remains unrequested with the original rank.
 The producer validators from commit `a1ff8737` authenticate the archived
 live experiment before its score rows enter the replay.
+
+### Signed read and decision
+
+CPU 25993 ran for eight lease-s, at 5.68 in-scope CPU-s and .90 GiB
+anonymous peak. It reproduces the original 2,750-query MRR@25 change
+.28983735 to .29814778. Ten copied acquisitions are unrequested. The
+strict denominator is 2,740, with all 550 original requests, 322
+originally present and 228 originally absent. Exact generated support
+reaches 47 of the absent requests. Expected ties and family bootstrap
+intervals use the signed original folds and query groups.
+
+| Strict W1 replay | All W1 delta (95% family CI) | Requested present delta | Requested absent delta |
+| --- | ---: | ---: | ---: |
+| Native replacement | +.008341 [.004529,.012449] | −.018139 | +.125853 |
+| Raw odds mass, original DB | −.009529 [−.014773,−.004053] | −.191847 | +.156433 |
+| Affine calibrated odds, original DB | +.002379 [.001050,.003969] | −.013183 | +.047212 |
+| Margin/entropy calibrated, original DB | +.002310 [.000976,.003892] | −.013612 | +.046982 |
+| Calibrated, both temperatures fitted | +.003481 [.001715,.005513] | −.009936 | +.055867 |
+| Same with DB top-one protection | +.003299 [.001743,.005111] | −.009159 | +.052578 |
+
+For the original truth-present requests, evicting the tail while holding
+original scores raises RR by .005594, including the three lost truths.
+Rescoring the retained rows changes RR by −.000949 and allowing generated
+competition by −.022784. Their sum is the signed −.018139. On strict NP
+nonmembers the best calibrated variant loses .000632 [−.001757, 0],
+compared with native −.007806 [−.020841,+.000424]. On strict public
+nonmembers it gains .003766 [+.000896,+.007140].
+
+Raw, affine, and margin/entropy absence NLL are .92342, .53630 and .53196.
+On the fixed request subset they are 1.74790, .69003 and .68409. Better
+pre-beam probability calibration reduces incumbent damage while also
+throwing away most native rescue rank. Both ranking thresholds miss.
+The wider request tape remains unopened for this policy.
+
+[Signed read](../../data/tmp/bayes_posterior_20261125/beam/read.json)
