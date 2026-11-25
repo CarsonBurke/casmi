@@ -557,6 +557,14 @@ def _paired_rows(prepared, part, name, scores) -> tuple[pl.DataFrame, list[dict]
     return rows, bindings
 
 
+def _channel_summaries(channels: dict[str, pl.DataFrame], groups: dict[str, pl.Expr]) -> dict:
+    result = {}
+    for channel, rows in channels.items():
+        columns = tuple(f"{arm}_{channel}" for arm in ARMS)
+        result[channel] = summaries(rows, groups, columns, ((columns[1], columns[0]),))
+    return result
+
+
 def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
     from casmi.e2s.isomers import IsomerStore
 
@@ -592,10 +600,10 @@ def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
                 per_part[name] = query_rr(panel_q, rows, ARMS)
             if panel == "np500":
                 names[name] = rows.select(*ID, "mkey", *(f"{a}_r_iso" for a in ARMS), *ARMS)
-                if name == "right":
-                    for channel in ("ll_weighted", "r_iso"):
-                        columns = tuple(f"{arm}_{channel}" for arm in ARMS)
-                        channels[channel] = query_rr(q, rows, columns)
+                channels[name] = {
+                    channel: query_rr(q, rows, tuple(f"{arm}_{channel}" for arm in ARMS))
+                    for channel in ("ll_weighted", "r_iso")
+                }
         h1_full = None
         if panel == "h1":
             issued = pl.concat(per_part.values(), how="diagonal_relaxed")
@@ -630,11 +638,9 @@ def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
                 raise ValueError("permutation control candidate membership differs")
             permutation = {"groups": summaries(per_part["perm"], groups, ARMS, (("unfrozen", "frozen"),)),
                            "rho_r_iso": {a: spearman(p, (f"{a}_r_iso", f"{a}_r_iso_perm")) for a in ARMS},
-                           "rho_score": {a: spearman(p, (a, f"{a}_perm")) for a in ARMS}}
-        channel_ranks = {}
-        for channel, rows in channels.items():
-            columns = tuple(f"{arm}_{channel}" for arm in ARMS)
-            channel_ranks[channel] = summaries(rows, groups, columns, ((columns[1], columns[0]),))
+                           "rho_score": {a: spearman(p, (a, f"{a}_perm")) for a in ARMS},
+                           "channel_ranks": _channel_summaries(channels["perm"], groups)}
+        channel_ranks = _channel_summaries(channels.get("right", {}), groups)
         out.parent.mkdir(parents=True, exist_ok=True)
         per.write_parquet(out.with_suffix(".parquet"))
         r = receipt.receipt({"prepared": bound, "scores": sources, "per_query": out.with_suffix(".parquet")},

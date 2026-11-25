@@ -334,3 +334,10 @@ Frozen NP500 permutation job 25509 issued all rows, but used 15.2 GiB device wit
 item-formula capacity versus right's 2.10M, despite the equal nominal edge cap. Before
 starting the remaining wrong-acquisition job 25510, raise its declaration from 13.5 to
 19 GiB by controlled admission. Its inputs, runtime and score protocol remain fixed.
+
+The lead requested a kinetic-only and residual-only wrong-acquisition read to distinguish
+residual structure dependence from kinetic memorization. Compute both from the same
+25507–25510 signed outputs, with unchanged metadata, exact keys and resampling. This
+adds at most 4 CPU-s (floor .2) and no GPU. Unfrozen permutation peaked at 15.3 GiB
+device under the 19 GiB scheduler declaration. The snapshot's RSS footer displays
+its inherited 13.5 GiB environment value. The queue declaration is authoritative.
