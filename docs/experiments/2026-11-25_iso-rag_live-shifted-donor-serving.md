@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: iso-rag
 arm: live-shifted-donor-serving
-status: running
-result: unknown
+status: completed
+result: "Live H1 packs 19,703 nominees in 9.57 s (144/154 donor coverage, 115 shifted, 818 public rows vetoed); all 19,703 eager FP16 scores finite, exact native parity in all three checked buckets."
 topics: kaggle-serving, compute-infra, library-matching, eval-protocol
 scratch: data/tmp/iso_rag_20261125/live-serving
 ---
@@ -156,3 +156,38 @@ pins the correct EMA and backbone digests, the live library
 ABI and all seven adapter files. It passed the subprocess
 library reader signature check. Staging used 16 wall-s,
 1.04 GB anon and 1.94 GB inclusive.
+
+The branch also integrates main's new opt-in donor readout.
+Rerun the focused live pack and library reader fixtures with
+that architecture present to check the original V2 sidecar
+ABI. Forecast 6–20 CPU-s (5 s import and fixture floor) and
+.6–1.15 GiB anon with two CPUs, a 3G cap, zero VRAM and
+65 s. The staged release and scheduled H1 read retain their
+qualified V2 source format.
+
+CPU 25887 passed all 44 post-merge reader and packing
+tests in 12 wall-s at .57 GB anon and 2.08 GB inclusive.
+A separate content check verified the shadow overlay's
+seven individual adapter digests and both weight digests.
+
+GPU 25878 completed all 19,703 finite score and ABSENT
+rows across the 154 signed H1 units. Its independent native
+forward matched all five compared channels exactly on a real
+batch in each of the three buckets. The model, V2 backbone,
+counts and live sidecar SHA are recorded in
+`data/tmp/iso_rag_20261125/live-serving/qualification.json`.
+The score parquet is 908,883 bytes. This is a serving
+qualification, with no H1 rank or hidden leaderboard read.
+
+The measured reader took 342.39 wall-s (350 s lease),
+323.84 Omni device event-s and 12.55 IsoFormer event-s,
+with .36 s loader wait. The lease used 376 CPU-s,
+2.7 GiB anon, 5.2 GiB inclusive, 14.7 GiB process VRAM
+and 52% GPU busy. The process peak exceeded its 12 GiB
+declaration. The earlier eight-bag peak did not bound full-panel
+padding and overlapping eager work. For an unchanged rerun
+budget 18.5 GiB at 1.25 times this measured peak. The donor
+adapter's 9.57 s is a separate CPU measurement. The staged
+bundle is in shadow mode, and the eager qualification ran on
+the 5090. The live copy veto covers the sidecar donor ledger.
+Incumbent nomination consumes separate library features.
