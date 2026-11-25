@@ -916,7 +916,6 @@ def test_row_context_ignores_zero_padded_formula_mol():
 
         # Also test full IsoFormer fallback (when bb.formula_valid is None, derived from bb.formula_vec > 0):
         bb, bag = _toy_stage2_inputs(B_q=2, K=6, P=8)
-        F0 = bb.row_state.shape[0]
         F_extra = 64
         pad_rs = torch.randn(F_extra, bb.row_state.shape[1]) * 3.0 + 2.0
         bb_pad = bb._replace(
@@ -937,6 +936,7 @@ def test_gpumatch_to_isoformer_mol_swap_equivariance():
     """End-to-end molecule-swap equivariance test through REAL `gpumatch._rows` -> `IsoFormer` (including `RowContextBlock`)
     under heavy formula-row padding where `gpumatch._rows` writes `formula_mol == 0` on padded rows."""
     from types import SimpleNamespace
+
     from casmi.e2s.gpumatch import _rows as gpumatch_rows
 
     torch.manual_seed(7)
@@ -1006,6 +1006,7 @@ def test_gpumatch_to_isoformer_mol_swap_equivariance():
 def test_shuffle_unit_stream_candidates_preserves_truth():
     """Per-unit candidate shuffling moves truth off column 0 while preserving exact truth column IDs."""
     import numpy as np
+
     from casmi.isoformer.train import shuffle_unit_stream_candidates
     from casmi.omni.data import UnitStream
 
@@ -1031,3 +1032,35 @@ def test_shuffle_unit_stream_candidates_preserves_truth():
     # Truths must no longer be pinned at [0, 1]
     assert not np.array_equal(shuf.truth, us.truth)
     assert len(set(shuf.truth.tolist())) > 4
+
+
+def test_h1_report_counts_fully_and_partly_unscored_truths_as_misses(tmp_path, capsys):
+    import json
+
+    import polars as pl
+
+    from casmi.isoformer.eval import report_h1
+
+    candidates = pl.DataFrame({
+        "bag_id": [0, 0, 1, 1], "qid": [1, 1, 2, 2],
+        "ik14": ["A", "B", "C", "D"], "key": ["A", "B", "C", "D"],
+        "is_true": [True, False, True, False],
+    })
+    candidates.write_parquet(tmp_path / "lists_s3.parquet")
+    scores = candidates.select("bag_id", "ik14").with_columns(
+        score=pl.Series([None, None, None, 1.]), r_iso=pl.Series([None, None, None, 1.]),
+    )
+    scores.write_parquet(tmp_path / "scores.parquet")
+    scores.rename({"score": "omni_total", "r_iso": "stage2_score"}).with_columns(
+        h1_release_stage2_2q=pl.col("omni_total"),
+    ).write_parquet(tmp_path / "baselines.parquet")
+    pl.DataFrame({
+        "bag_id": [0, 1], "variant": ["primary", "primary"],
+        "mass": [550., 551.], "minor_adduct": [True, False], "nn_tanimoto": [.5, .5],
+    }).write_parquet(tmp_path / "bags.parquet")
+
+    report_h1(tmp_path / "scores.parquet", tmp_path)
+
+    result = json.loads(capsys.readouterr().out)["primary"]["overall"]
+    assert result["n"] == 2
+    assert result["iso_mrr25"] == result["r_only_mrr25"] == 0.0

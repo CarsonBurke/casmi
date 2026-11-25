@@ -23,6 +23,16 @@ def test_archived_alias_is_rejected_by_scoring_warm_start_and_resume(tmp_path):
             read()
 
 
+def test_frozen_only_entrypoints_reject_trained_overlays(tmp_path):
+    path = tmp_path / "overlay.pt"
+    torch.save({"model_config": {}, "backbone_state": {"weight": torch.zeros(1)}}, path)
+    device = torch.device("cpu")
+    with pytest.raises(ValueError, match="frozen Omni backbone"):
+        load_isoformer(path, device, frozen_only=True)
+    with pytest.raises(ValueError, match="frozen Omni backbone"):
+        _build_stage3_model(Stage3TrainConfig(init_stage2=str(path)), device)
+
+
 def test_unversioned_state_with_row_context_parameters_is_rejected(tmp_path):
     path = tmp_path / "checkpoint.pt"
     torch.save({"model": {"row_context.out.weight": torch.zeros(1)}}, path)

@@ -62,3 +62,10 @@ def load_checkpoint(path: Path) -> dict:
     state = torch.load(path, map_location="cpu", weights_only=False)
     require_checkpoint(state, path)
     return state
+
+
+def require_frozen_backbone(state: Mapping, path: Path) -> None:
+    """Reject trained overlays in entry points that use the base Omni as recorded."""
+    mode = state.get("train_config", {}).get("unfreeze_backbone_mode", "none")
+    if mode != "none" or state.get("backbone_state") is not None:
+        raise ValueError(f"{path}: this path requires a frozen Omni backbone without a trained overlay")

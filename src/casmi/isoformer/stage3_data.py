@@ -302,6 +302,7 @@ class Stage3BagDataset(Dataset):
         adduct_carrier: np.ndarray | None = None,
         batch_order: np.ndarray | None = None,
         library_sidecar: LibrarySidecar | None = None,
+        seed: int = 0,
     ):
         self.pack = pack
         self.shapes = pack.shapes
@@ -312,6 +313,7 @@ class Stage3BagDataset(Dataset):
         self.p_max = p_max
         self.s_max = s_max
         self.peak_dropout = peak_dropout
+        self.seed = seed
         self.compute_ann = compute_ann
         self.adduct_carrier = adduct_carrier
         self.n_ev = pack.cell_ev.shape[1]
@@ -335,6 +337,7 @@ class Stage3BagDataset(Dataset):
             compute_ann=self.compute_ann,
             adduct_carrier=self.adduct_carrier,
             layout=self.layouts[bk],
+            rng=np.random.default_rng([self.seed, b_idx]) if self.peak_dropout else None,
         )
 
         B_q = sh.units * sh.members

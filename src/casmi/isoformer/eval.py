@@ -31,7 +31,7 @@ from casmi.device import require_fp32_matmul
 from casmi.e2s.kpack import canonical
 from casmi.e2s.ktrain import CostTables
 from casmi.isoformer.backbone import backbone_trainable_parameters, extract_backbone, load_frozen_omni
-from casmi.isoformer.checkpoints import load_checkpoint
+from casmi.isoformer.checkpoints import load_checkpoint, require_frozen_backbone
 from casmi.isoformer.data import (
     KMINE2,
     ROOT,
@@ -66,9 +66,12 @@ def _backbone_path(ck: Mapping) -> Path:
     return ROOT / Path(ck["backbone_ckpt"])
 
 
-def load_isoformer(ckpt_path: Path, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig, Path]:
+def load_isoformer(ckpt_path: Path, device: torch.device, *,
+                   frozen_only: bool = False) -> tuple[IsoFormer, IsoFormerConfig, Path]:
     """Load the axial model and its base checkpoint path for callers that only inspect the axial model."""
     ck = load_checkpoint(ckpt_path)
+    if frozen_only:
+        require_frozen_backbone(ck, ckpt_path)
     model, cfg = _load_axial(ck, device)
     return model, cfg, _backbone_path(ck)
 
@@ -1322,7 +1325,7 @@ def report_h1(scores_path: Path, bags_dir: Path, out_json: Path | None = None) -
         d = sub.sort("bag_id")
         bids = d["bag_id"].to_numpy()
         is_t = d["is_true"].to_numpy().astype(bool)
-        vals = np.nan_to_num(d[col].to_numpy().astype(np.float64), nan=-1e9)
+        vals = d[col].to_numpy().astype(np.float64)
         keys = d["key"].to_numpy().astype(str)
         starts = np.flatnonzero(np.r_[True, bids[1:] != bids[:-1]])
         rr = np.nan_to_num(grouped_rr(starts, is_t, vals, keys=keys), nan=0.0)

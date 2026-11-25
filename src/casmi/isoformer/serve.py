@@ -308,7 +308,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     source = Path(build["store"]) if build.get("store") else None
     raw = np.load(raw_path) if raw_path.is_file() else odata.store_peak_counts(spectra, source)
 
-    model, cfg, recorded_bb = load_isoformer(ckpt, dev)
+    model, cfg, recorded_bb = load_isoformer(ckpt, dev, frozen_only=True)
     absent = getattr(cfg, "use_absent_head", False)
     with_evidence = getattr(cfg, "use_cand_ev", False)
     stage3 = absent or with_evidence or getattr(cfg, "use_fit_summary", False)

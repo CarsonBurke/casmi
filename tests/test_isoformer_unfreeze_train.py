@@ -108,6 +108,7 @@ def test_peak_dropout_keeps_physical_batch_identity_after_resume(monkeypatch):
         return rng.integers(2**31, size=32)
 
     monkeypatch.setattr(train, "precompute_peak_bag_cpu", sample)
+    monkeypatch.setattr(train, "shuffle_unit_stream_candidates", lambda batch, rng: (batch, rng.integers(2**31)))
 
     def get(order, index):
         ds = object.__new__(train.UnitBatchDataset)
@@ -120,7 +121,8 @@ def test_peak_dropout_keeps_physical_batch_identity_after_resume(monkeypatch):
 
     _, before_buf, before_peaks = get([2, 0], 1)
     _, resumed_buf, resumed_peaks = get([0], 0)
-    assert before_buf == resumed_buf == (0, 0)
+    assert before_buf == resumed_buf
+    assert before_buf[0][0] == before_buf[1] == 0
     np.testing.assert_array_equal(before_peaks, resumed_peaks)
 
 

@@ -35,7 +35,12 @@ from casmi.cuda_graph import use_expandable_segments
 from casmi.device import require_fp32_matmul
 from casmi.forward.train import hidden_matrices
 from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
-from casmi.isoformer.checkpoints import checkpoint_digest, load_checkpoint, row_context_metadata
+from casmi.isoformer.checkpoints import (
+    checkpoint_digest,
+    load_checkpoint,
+    require_frozen_backbone,
+    row_context_metadata,
+)
 from casmi.isoformer.data import (
     KSEL,
     ROOT,
@@ -197,6 +202,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         init_path = Path(cfg.init_stage2)
         checkpoint_digest(init_path)
         ck = load_checkpoint(init_path)
+        require_frozen_backbone(ck, init_path)
         base_cfg = IsoFormerConfig(**ck["model_config"])
         mcfg = replace(
             base_cfg,
@@ -619,6 +625,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             p_max=cfg.p_max, s_max=cfg.s_max, peak_dropout=cfg.peak_dropout, compute_ann=mcfg.use_subformula_ann,
             adduct_carrier=carrier, batch_order=s3_order,
             library_sidecar=sidecar,
+            seed=cfg.seed + ep,
         )
         s2_loader = DataLoader(s2_ds, batch_size=None, num_workers=workers, prefetch_factor=3 if workers else None, pin_memory=(device.type == "cuda"))
         s3_loader = DataLoader(s3_ds, batch_size=None, num_workers=workers, prefetch_factor=3 if workers else None, pin_memory=(device.type == "cuda"))
