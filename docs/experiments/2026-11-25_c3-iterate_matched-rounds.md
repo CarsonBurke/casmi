@@ -1,0 +1,151 @@
+---
+date: 2026-11-25
+line: c3-iterate
+arm: matched-rounds
+status: planned
+result: "CPU verifier admits final fresh Omni V2 at 9,627 updates. Native geometry packed 8,096 archival drawings and 14,162 physical pairs over 203 readable z_np bags. Live rewrite awaits the guarded measured-only writer."
+topics: generation, writer, analogs, c3-absent-truth, shortcut-leakage
+---
+
+## Two rounds at the same draw budget
+
+The [guarded feedback preflight](2026-11-24_c3-iterate_guarded-feedback.md) preserved
+shifted or neutral-loss evidence on 139/204 z_np bags and set the three measured
+context slots identically across control lanes. The historical writer is outside
+the joint guard. Its parent audit improved mean Morgan similarity by .0199 on
+changed z_np misses, with two net crossings at .6. The [old frozen lexical
+rewrite](2026-11-19_legacy_t-d-frozen-f-selected-prefix-steering-on-a-s-clean-z-misses.md)
+had four raw hits in both forced-prefix and independent continuation. The new
+arm uses graph context, fixed measured analogs, and an independently fitted
+spectral verifier.
+
+Admit the fresh writer-analog checkpoint, its actual guarded pack overlays,
+synthetic and selection ancestry, and the analog-v4 inventory by digest.
+Admit the final 9,627-step [fresh Omni-V2](2026-11-24_omni-np_v2-clean-restart.md)
+and the guarded cut-only explained-intensity head. Use the signed C3 acquisition
+roster and measured contexts. Leave the four quarantined bags in the denominator
+and skip decoding only when the sealed writer context has no readable scan.
+Retain all actual attempts, including incomplete and invalid proposals.
+The observed fixed formula is provided in all arms. A dated correction will
+specify any dataset or checkpoint replacement before it runs.
+
+Freeze 256 first-round attempts per readable z_np bag with the fourth slot empty.
+Use the writer owner's matching fresh archive if it binds the same exact prompt,
+query roster, decoding policy and attempt count. Decode a second 256 attempts
+with a fresh common RNG in all three arms. The fourth slot stays empty, takes
+the best writer parent, or takes the best verifier parent. The latter two arms
+share the intersection of eligible and spellable bags. Select the verifier
+parent by 75/25 within-query midpercentile of candidate-local Omni and explained
+intensity on joint finite support. Erase all measured-peak and library similarity
+fields from generated context. Apply the signed key embargo before selecting
+any generated parent. Issued candidates may hit the truth.
+
+Score each distinct physical drawing in the final union once with the same
+independent heads and compute the 75/25 percentile fusion on that common
+union. Keep fitted weights, context and scoring gauge fixed across arms.
+Retain candidate-drawing identity through scoring and collapse metric aliases
+only for the final issue. Join labels after freezing union, common scores and
+lane membership. Report raw exact reach, expected-tie MRR@25, stable and
+tie-aware Reach@25, paired rescue/loss counts, valid/unique proposals,
+parent re-emissions, and paired intervals. The old preflight predicts small
+absolute change. Forecast +1 to +6 novel z_np keys against equal-budget
+fresh sampling. Continuation requires at least four net gains without losing
+Reach@25. Promotion requires >.15 z_np Reach@25 and a later positive result
+on a separately signed W1 C3 replay.
+
+Begin with 203 readable bags, up to 51,968 attempts per pass and 207,872
+across the four tapes. The floor is one decoding position per sampled token,
+one valid spelling certification per distinct spelling and one verifier
+candidate-acquisition row per distinct served drawing. Price cold graph
+capture and signs separately. With 256 simultaneous draws per bag expect
+each decode to use 55–180 useful GPU-s (floor 45) and <4.0 GiB VRAM
+(floor 2.8). The earlier 512-draw two-pass decode took ~420 s for 500
+queries and 9 GiB peak device memory. The analog workspace uses the
+sample-only path. Cap each GPU run at 20 minutes, and use measured reservation
+and busy fraction before widening. CPU census and drawing dedupe forecast
+.05–.24 CPU-h (floor .035) and <1.5 GiB anon (floor .65), up to four CPUs.
+Native score packing and inference will be priced with actual unique drawing
+and candidate-acquisition counts before their separate leases.
+
+### 2026-11-25 · Verifier release admission
+
+Omni fresh job 25479 published the final 9,627-step EMA. Audit its run completion,
+checkpoint ancestry, shape stream and copy closure against the existing guarded cut fit.
+Check the physical writer prompt roster at the same time. This is a CPU provenance
+check with an analytic floor of 2 CPU-s for checkpoint and archive hashes and 0.35 GiB
+anon for imports and the small prompt. Expect 4–15 CPU-s and <.8 GiB anon. Use two
+CPU slots, 1.6 GiB reserved, and zero GPU. Predict the final fresh Omni will admit
+and that exactly one of the 204 z_np bags is inactive.
+
+The independent fusion uses the cut reader's measured library and instrument condition
+embeddings. It contains no candidate provenance. Report Omni-only separately as the
+condition-tag-free read. Both heads are pointwise so final-union rescoring can reuse
+round-one exact drawing scores under identical receipts.
+
+Job 25522 passed checkpoint and prompt admission before receipt serialization stopped on a
+missing scratch directory. Create the directory and rerun the same CPU admission under
+the registered budget. This check does not score or decode held bags.
+
+CPU job 25524 admitted the final fresh Omni-V2 and the guarded cut checkpoint.
+It verified the prompt on all 204 signed z_np bags, including 203 readable and
+one inactive. It used 5 lease-s and .42 GiB peak anonymous memory.
+[Admission receipt](../../data/tmp/c3_iterate_20261125/verifier-admission.json).
+The writer runtime is merged. Held decode remains gated on the final clean
+writer release and its checkpoint ancestry.
+
+The launcher separates CPU graph packing, GPU decoding, GPU verification and
+the final CPU read. Common-score staging reuses the first-pass scores by
+exact drawing, model and acquisition receipts. From the prior 110,662-pair
+native count job, expect roughly 5.3 KiB of staged count input per valid physical
+pair, plus 30–45 KiB per distinct graph. The prior cut scorer used 1.83 wall-ms
+per candidate across its original panel mix and had 2.65 GiB peak anon.
+The new lease has no graph-cache creation and uses the existing streamed
+native cut collator. Use prospective pair/scan counts and measured resident
+peaks to validate the reserved resources before a held score dispatch.
+
+### 2026-11-25 · Writer ancestry veto
+
+The producer's planned writer used `data/aligned/synth2`. Its build receipt
+names the historical, unguarded `runs/forward/v2/best.pt` teacher. Replaying that
+teacher's declared eligible fit population admitted 218,559 of the signed C3
+guard scans, including 411 acquisitions across all 204 z_np truth keys and five
+of the six quarantined acquisition rows. The eligibility audit does not recover
+its actual gradient draws. The synthetic condition bank also came from the
+unguarded E180 writer pack. Masking held synthetic target keys does not remove
+those upstream exposures. This writer is outside the strict joint guard.
+Use measured and formula-only training until a separate synthetic ancestry
+passes admission. The manifest also requires a completed, unculled run, the
+from-scratch recipe, and a signed final status. An earlier fit-only selected
+checkpoint is admissible after the full planned fit completes.
+
+### 2026-11-25 · Native CPU verifier geometry profile
+
+Exercise the actual new geometry path on every eligible archived lossless writer
+drawing for the 204 z_np bags. Use only archival rows admitted as candidate
+drawings, never for fit, feedback, ranking or reach. The archive is for capacity
+and source/identity binding only while fresh writer draws are unavailable.
+Forecast 4,000–8,160 exact drawing rows and 7,000–19,000 query-acquisition pairs.
+The analytic floor is one shared-cache lookup per exact drawing and one shape
+entry per distinct pair. Expect 12–55 CPU-s (minimum 8) and .8–1.65 GiB anon
+(minimum .45) with three workers, 3 GiB reserved, zero GPU.
+
+The lead stopped the legacy-synth DAG before GPU admission. The writer owner
+queued a new guarded measured and formula-only fit, with final slice 25579.
+The held prompt uses only measured rows and is compatible with either a
+one-source or two-source writer. Require the released fit to be complete
+and reject legacy synthetic ancestry before either a decoder or trainer
+loads the checkpoint.
+
+CPU job 25589 packed 8,096 archived exact drawings on 203 z_np queries and
+14,162 drawing-acquisition pairs. The shared cache already held 7,997 of
+8,024 distinct graphs. Native staging took 6.25 scoped CPU-s and .77 GiB
+peak anonymous memory, with 14 lease-s including process startup. The
+capacity replay read no labels and produced no verifier scores.
+[Geometry profile](../../data/tmp/c3_iterate_20261125/geometry-profile.json).
+
+The fixture replay verifies prompt regularity, exact draw accounting,
+the separate scorer and parent receipts, metric-alias drawings, and the
+late truth join. The runner pins one source snapshot for all stages.
+All identical second-pass prompts must yield identical tapes under the
+per-query seed, including spellability fallbacks. The generated graph
+slot bypasses the measured peak encoder's learned slot embedding.

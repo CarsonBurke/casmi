@@ -99,3 +99,15 @@ def test_context_requires_fit_binding_and_common_spellable_support(tmp_path):
         context = context_for_lane(root, tmp_path, vocab, lane, development=True)
         assert vocab.decode(context["c_tok"][0, -1]) == expected
         assert (context["c_tok"][1, -1] == vocab.pad).all()
+
+
+def test_feedback_keeps_independently_scored_drawings_of_one_metric_key():
+    key = "A" * 14
+    queries = pl.DataFrame({"panel": ["z"], "qid": [10], "formula": ["C2H6O"]})
+    proposals = pl.DataFrame({
+        "panel": ["z", "z"], "qid": [10, 10], "formula": ["C2H6O", "C2H6O"],
+        "mkey": [key, key], "smiles": ["CCO", "OCC"],
+        "writer": [4.0, 1.0], "spectral": [0.1, 0.9], "explained": [0.2, 0.7],
+    })
+    picked = parents(queries, proposals, pl.Series([], dtype=pl.String))
+    assert picked.select("lane", "smiles").rows() == [("writer", "CCO"), ("verifier", "OCC")]
