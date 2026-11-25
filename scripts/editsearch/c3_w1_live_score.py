@@ -28,22 +28,23 @@ ROW_CHECK = (*ID, "rank", "row", "formula", "ok", "key")
 
 
 def _load_profile(profile: Path, gate: Path, stage: Path, predicted: pl.DataFrame, bags: pl.DataFrame,
-                  control: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, dict]:
+                  control: pl.DataFrame, *, budget_pct: int = 20) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, dict]:
+    budget = len(bags) * budget_pct // 100
     meta = read_json(profile / "profile.json")
-    if (meta["config"]["format"] != PROFILE_FORMAT or 20 not in meta["config"]["budgets"]
+    if (meta["config"]["format"] != PROFILE_FORMAT or budget_pct not in meta["config"]["budgets"]
             or meta["inputs"]["gate"] != receipt.file_digest(gate / "gate.json")
             or meta["inputs"]["stage"] != receipt.file_digest(stage / "injection.json")):
         raise ValueError("live branch does not bind the independent probability and replacement policy")
     sources = {name: require_digest(profile / name, meta["outputs"][name]) for name in
                ("cost.parquet", "raw.parquet", "novel.parquet")}
     source = pl.read_parquet(sources["cost.parquet"]).cast({"qid": pl.UInt32})
-    roster = predicted.filter(pl.col("p_absent").is_finite()).sort("p_absent", "qid", descending=[True, False]).head(BUDGET)
-    cost = source.filter(pl.col("gate_rank") <= BUDGET).sort("gate_rank")
-    if (len(cost) != BUDGET or cost["gate_rank"].to_list() != list(range(1, BUDGET + 1))
+    roster = predicted.filter(pl.col("p_absent").is_finite()).sort("p_absent", "qid", descending=[True, False]).head(budget)
+    cost = source.filter(pl.col("gate_rank") <= budget).sort("gate_rank")
+    if (len(cost) != budget or cost["gate_rank"].to_list() != list(range(1, budget + 1))
             or not cost.select("qid", "p_absent").equals(roster)
             or not cost.select("qid", "spectra").equals(roster.select("qid").join(
                 bags.select("qid", "spectra"), on="qid", validate="1:1", maintain_order="left"))):
-        raise ValueError("profile omitted a top-20 request or changed its exact acquisition list")
+        raise ValueError("profile omitted a gated request or changed its exact acquisition list")
     requested = cost.select("qid")
     raw, novel = (pl.read_parquet(sources[name]).cast({"qid": pl.UInt32}).join(
         requested, on="qid", how="semi").sort("qid", "rank")
