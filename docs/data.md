@@ -3465,3 +3465,11 @@ scorer bag. The builders and readers are
 [Nomination](experiments/2026-11-25_c3-iterate_neural-formula-catalogue.md)
 · [Writer](experiments/2026-11-25_c3-iterate_neural-formula-writer.md)
 · [Scorer](experiments/2026-11-25_c3-iterate_neural-formula-scorer.md).
+
+`inference/` under the same experiment root holds the fitted scores
+and posterior over 71,477 distinct query/formula hypotheses, regenerated
+by `scripts/editsearch/c3_formula_predict.py` from raw measurements.
+`inference-portfolio/` binds those outputs to the byte-identical
+K128 candidate and writer request replay. The two parity receipts sit
+beside the directories.
+[Prediction parity](experiments/2026-11-25_c3-iterate_formula-live-parity.md).
