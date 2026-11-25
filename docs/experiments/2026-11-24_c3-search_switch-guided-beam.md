@@ -224,3 +224,46 @@ The baseline replay succeeded in job 25015 at 5.91 GiB GPU peak and 20.5% busy. 
 The 26 new np500 truths add +.01120 MRR; existing truths lose −.00507. Four exact new np500 keys
 came from delta-first donors in the retained slate, 20 from catalogue starts and two from writer starts.
 [First-round inverse metrics](../../data/tmp/c3_search_20261124/benchmark/read_inverse_round1/read.json).
+
+### Two-round candidate ceiling before learned fusion
+
+Round-two job 25009 produced 116,225 rows for 1,237 queries and prepared them for switch scoring. It
+used 8,830 target-formula and 2,938 off-formula clean-z continuation parents, and 5,986 and 1,999 on
+np500. Nomination, including exact parent key checks, took 616 CPU-s. The complete job peaked at 3.2 GiB
+anonymous. Record the unranked number of truths available after each emitted round while the switch replay
+runs. This is an upper bound on same-slate Reach@25 under every reranker. The base omits guided writer in this
+contrast. Use the exact key reader and retain the three full panel denominators. Predict no more than four
+round-two added z_np truths given the parent-cap diagnosis. Estimated under 20 CPU-s (floor 5), peak .8 GiB
+anon (minimum .35), zero GPU.
+
+The ceiling read (25034) used 9 wall-s and .56 GiB peak anonymous memory. It found the following exact
+truths anywhere in each slate, before rank truncation.
+
+| Panel | Base | Round 1 union | Round 2 union | Round 2 union + guided draws |
+|---|---:|---:|---:|---:|
+| z_np | 11/204 | 11/204 | 12/204 | 12/204 |
+| z_other | 58/534 | 65/534 | 68/534 | 78/534 |
+| np500 | 107/500 | 133/500 | 145/500 | 148/500 |
+
+The second round contributes one new z_np truth. The production slate caps z_np Reach@25 at .059 before
+the masked rewrite arm. Compare the exact witness audit's .333 across edit paths and direct writer draws.
+[Stage ceilings](../../data/tmp/c3_search_20261124/benchmark/slate_ceiling.json).
+
+The round-two GPU pass (25031) took 26.1 lease-s, peaked at 5.81 GiB VRAM and 2.19 GiB anon, and was
+20.5% GPU busy. Ranking the two-round beam using switch joint only (25035) gave Reach@25 .0441, .1105,
+and .2240, and Reach@100 .0588, .1273, and .2780 for z_np, z_other, and np500 respectively. Their MRR@25
+changes from the matched base are −.00242 [−.00476, −.00014], −.00147 [−.00408, +.00145], and
++.00235 [−.00755, +.01266]. On np500, the extra round adds 12 exact truths to the slate but gives back
+.00378 MRR versus round one at the same switch score. The replacement proposer needs to choose more
+informative edits per nomination. The full fusion and masked arm read follows separately.
+[Two-round switch-only metrics](../../data/tmp/c3_search_20261124/benchmark/read_inverse/read.json).
+
+### Final score CPU preparation budget
+
+Prepare the complete target-formula slate, including the masked menu, once outside both verifier leases.
+The inverse stages have already populated shared molecule records. The additional work is one canonical
+writer spelling per distinct drawing, checkpoint-vocabulary token encoding, one cached molecule lookup per
+row and construction of the sorted candidate map. Forecast .12–.22 CPU-h (floor .10), 3.5 GiB peak anon
+(working minimum 1.0 GiB) and zero GPU. Use four CPU workers and preserve the shared fragment records.
+The two fixed score joins and paired bootstrap are expected under 20 CPU-s each (floor 5) with peak anon
+under .85 GiB (working minimum .35), zero GPU.
