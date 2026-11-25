@@ -11,13 +11,13 @@ import polars as pl
 from casmi import receipt, usage
 from casmi.queries import read_queries
 from casmi.setrank_nomination import KEY, nominate_many
-from scripts.omni_np.evaluate import ID, join_score, score_path
+from scripts.omni_np.evaluate import ID, join_score, score_path, w1_copy_flags
 from scripts.setrank import current_w1, prep_cv, union_w1
 
 GUARD = Path("tmp/setrank_20261124/cv")
 
 
-def run(data: Path, name: str, checkpoint: Path | None) -> dict:
+def run(data: Path, name: str, checkpoint: Path | None, copy_audit: Path | None) -> dict:
     queries, rows, inputs, _ = current_w1.current_rows(data)
     query_path = data / "splits/queries.parquet"
     queries = queries.join(read_queries(query_path).select(pl.col("qid").cast(pl.UInt32), "mass"),
@@ -67,10 +67,11 @@ def run(data: Path, name: str, checkpoint: Path | None) -> dict:
         cells = (cells.join(selected, on="qid", how="left", validate="1:1")
                  .join(size, on="qid", how="left", validate="1:1")
                  .with_columns(pl.col(label).fill_null(False), pl.col(f"{label}_size").fill_null(0)))
-    for label in ("kin2_guarded_128", "candidate_128", "candidate_guarded_128", "candidate_literal_union"):
+    comparisons = {"kin2_guarded_128": "kin2_128", "candidate_128": "kin2_128",
+                   "candidate_guarded_128": "kin2_guarded_128", "candidate_literal_union": "kin2_literal_union"}
+    for label, reference in comparisons.items():
         if label in proposals:
-            base = pl.col("kin2_guarded_128" if label == "candidate_guarded_128" else "kin2_128")
-            other = pl.col(label)
+            base, other = pl.col(reference), pl.col(label)
             cells = cells.with_columns((other & ~base).alias(f"{label}_rescue"), (~other & base).alias(f"{label}_loss"))
     rates = [pl.col(c).sum() for c, v in cells.schema.items() if v == pl.Boolean]
     sizes = [pl.col(f"{k}_size").mean() for k in proposals if k != "full"]
@@ -79,6 +80,11 @@ def run(data: Path, name: str, checkpoint: Path | None) -> dict:
               cells.with_columns(pl.concat_str("pool", "cls", separator="/").alias("group")),
               cells.with_columns(pl.concat_str("pool", pl.when(pl.col("mass") >= 550).then(pl.lit("≥550"))
                                                 .otherwise(pl.lit("<550")), separator="/").alias("group"))]
+    if copy_audit is not None:
+        flags, flag_table = w1_copy_flags(copy_audit, queries)
+        clear = cells.join(flags, on="qid", validate="1:1").filter(~pl.col("exclude_from_strict_w1"))
+        strata.append(clear.select(*cells.columns).with_columns(pl.lit("unimplicated").alias("group")))
+        inputs |= {"copy_binding": copy_audit, "copy_flags": flag_table}
     result = pl.concat(strata).group_by("group").agg(*aggs).sort("group")
     headline = result.filter(pl.col("group") == "all").row(0, named=True)
     if headline["kin2_guarded_128"] != 2032 or headline["kin2_128"] != 2057 or headline["full"] != 2218:
@@ -91,10 +97,11 @@ def main() -> None:
     ap.add_argument("--data", type=Path, default=Path("data"))
     ap.add_argument("--checkpoint", type=Path)
     ap.add_argument("--score-name", default="omni-np")
+    ap.add_argument("--copy-audit", type=Path)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     with usage.Scope() as scope:
-        result = run(args.data, args.score_name, args.checkpoint)
+        result = run(args.data, args.score_name, args.checkpoint, args.copy_audit)
     receipt.write(args.out, result | {"usage": scope.report()})
     print(json.dumps(result["groups"][0]), flush=True)
 

@@ -511,6 +511,20 @@ def hit64(rows: pl.DataFrame, column: str) -> pl.DataFrame:
     return top.group_by("qid").agg(pl.col("is_true").any().alias(f"{column}_top64"))
 
 
+def w1_copy_flags(path: Path, queries: pl.DataFrame) -> tuple[pl.DataFrame, Path]:
+    manifest = json.loads(path.read_text())
+    if manifest["format"] != "iso-rag-fit-impact-v1":
+        raise ValueError("expected a signed fit-component W1 exposure report")
+    table = path.with_name("w1-query-flags.parquet")
+    signed(table, manifest["outputs"][table.name])
+    flags = pl.read_parquet(table, columns=["qid", "exclude_from_strict_w1"])
+    actual = flags.filter("exclude_from_strict_w1")["qid"].sort().to_list()
+    if (not flags["qid"].sort().equals(queries["qid"].sort()) or
+            actual != sorted(manifest["counts"]["w1_source_copy_qids"])):
+        raise ValueError("copy flags do not span the frozen W1 queries")
+    return flags, table
+
+
 def w1_read(args) -> tuple[dict, list[Path]]:
     data = args.data
     queries, rows, paths, stale = current_w1.current_rows(data)
@@ -552,8 +566,15 @@ def w1_read(args) -> tuple[dict, list[Path]]:
         groups[f"{p}/heavy_ge550"] = groups[p] & (pl.col("mass") >= 550)
         groups[f"{p}/one_or_two_scans"] = groups[p] & (pl.col("n_scans") <= 2)
         groups[f"{p}/three_or_more_scans"] = groups[p] & (pl.col("n_scans") >= 3)
-    return {"groups": summaries(per, groups, scores, pairs), "candidates": len(rows),
-            "stale_acquisitions_by_source": stale}, [*paths.values(), *added]
+    qualified = {}
+    if args.copy_audit is not None:
+        flags, table = w1_copy_flags(args.copy_audit, queries)
+        per = per.join(flags, on="qid", validate="1:1")
+        qualified = summaries(per, {name: cond & ~pl.col("exclude_from_strict_w1") for name, cond in groups.items()},
+                              scores, pairs)
+        added.extend((args.copy_audit, table))
+    return {"groups": summaries(per, groups, scores, pairs), "unimplicated_query_groups": qualified,
+            "candidates": len(rows), "stale_acquisitions_by_source": stale}, [*paths.values(), *added]
 
 
 PANEL_READS = {"np500": np500_read, "h1": h1_read, "clean-z": clean_z_read, "w1": w1_read}
@@ -573,7 +594,10 @@ def main() -> None:
     ap.add_argument("--checkpoint", type=Path)
     ap.add_argument("--compare-name", default="omni-np")
     ap.add_argument("--compare-checkpoint", type=Path, help="paired additional score from the same physical pack")
+    ap.add_argument("--copy-audit", type=Path, help="signed W1 query-source containment flags")
     args = ap.parse_args()
+    if args.copy_audit is not None and (args.stage, args.panel) != ("read", "w1"):
+        ap.error("the additional copy audit is for a W1 read")
     if args.compare_checkpoint is not None and (args.stage != "read" or args.panel == "clean-z"):
         ap.error("the additional paired checkpoint requires an NP500, H1 or W1 read")
     if args.panel != "clean-z" and (args.pool or args.shard or args.shards != 1):
