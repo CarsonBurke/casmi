@@ -17,7 +17,8 @@ case "$arm" in
 esac
 
 case "$panel/$part" in
-    np500/right|np500/perm) prepared=np500; units=1; vram=13.5; memory=5.5G; limit=8m ;;
+    np500/right) prepared=np500; units=1; vram=13.5; memory=5.5G; limit=8m ;;
+    np500/perm) prepared=np500; units=1; vram=19; memory=5.5G; limit=8m ;;
     h1/h1-*) prepared=h1-formula-sharded; units=2; vram=12.5; memory=5.5G; limit=9m ;;
     w1/w1-0*) prepared=w1-copy-sharded; units=4; vram=12; memory=5.5G; limit=5m ;;
     w1/w1-rest-*) prepared=w1-copy-sharded; units=4; vram=11; memory=5.5G; limit=7m ;;

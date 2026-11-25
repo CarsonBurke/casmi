@@ -327,3 +327,10 @@ device budgets and attempt limits. Tighten H1 host memory to 4.5 GiB and
 clean-z to 4 GiB based on the NP500 anonymous peak and smaller input
 projection. These parts remain priority 2 with three CPU slots, and need
 no different score or context recipe.
+
+H1, conditional clean-z and W1 accepted 32 priority-2 scores as 25542–25573 under the same
+snapshot. A subsequent right NP500 unfrozen run peaked at 10.3 GiB device and 2.8 GiB anon.
+Frozen NP500 permutation job 25509 issued all rows, but used 15.2 GiB device with its 3.41M
+item-formula capacity versus right's 2.10M, despite the equal nominal edge cap. Before
+starting the remaining wrong-acquisition job 25510, raise its declaration from 13.5 to
+19 GiB by controlled admission. Its inputs, runtime and score protocol remain fixed.
