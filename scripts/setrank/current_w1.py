@@ -13,7 +13,6 @@ from casmi.cache import write_durable
 from casmi.omni.evaluate import readable_spectra
 from casmi.queries import read_queries
 from casmi.receipt import file_digest, receipt
-from casmi.setrank_features import MAX_CANDIDATES
 from casmi.spectra import SpectrumStore
 
 SOURCES = ("w1-fix", "w1-rest", "w1")
@@ -21,9 +20,10 @@ READER = "omni-kin2-fp16"
 ID = ["qid", "ik14"]
 QUERY_META = "tmp/ranker_20261121/queries.parquet"
 ROWS = "tmp/ranker_20261121/rows_full.parquet"
+BASELINE_LIMIT = 64
 
 
-def plan(data: Path) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
+def current_rows(data: Path) -> tuple[pl.DataFrame, pl.DataFrame, dict[str, Path], dict[str, int]]:
     query_file = data / "splits/queries.parquet"
     q = read_queries(query_file).select(pl.col("qid").cast(pl.UInt32), "spectra")
     scan_store = data / "corpus/spectra_store"
@@ -71,10 +71,14 @@ def plan(data: Path) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
         raise ValueError(f"{x['score'].null_count()} keyed W1 candidates lack current Omni/Kin2 scores")
     if x.select((pl.col("formula") != pl.col("packed_formula")).fill_null(True).any()).item():
         raise ValueError("packed and frozen formulas disagree")
-    x = x.drop("packed_formula")
+    return queries, x.drop("packed_formula"), inputs, stale
+
+
+def plan(data: Path) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
+    queries, x, inputs, stale = current_rows(data)
     nominated = (x.sort(["qid", "score", "ik14"], descending=[False, True, False])
                  .unique(["qid", "mkey"], keep="first", maintain_order=True)
-                 .group_by("qid", maintain_order=True).head(MAX_CANDIDATES))
+                 .group_by("qid", maintain_order=True).head(BASELINE_LIMIT))
     splits = (nominated.group_by("qid", "formula").agg(pl.col("source").n_unique().alias("sources"))
               .filter(pl.col("sources") > 1))
     if splits.height:
@@ -88,7 +92,7 @@ def plan(data: Path) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
         query_hits = query_hits.join(hits, on="qid", how="left", validate="1:1").with_columns(
             pl.col(label).fill_null(False),
         )
-    report = {"binding": receipt(inputs, {"reader": READER, "source_order": SOURCES, "topk": MAX_CANDIDATES}),
+    report = {"binding": receipt(inputs, {"reader": READER, "source_order": SOURCES, "topk": BASELINE_LIMIT}),
               "nominees": len(nominated), "full_keyed": len(x), "queries": len(queries),
               "queries_with_rows": nominated["qid"].n_unique(), "stale_qids_by_source": stale,
               "recall": query_hits.group_by("pool", "cls").agg(pl.len().alias("queries"),
