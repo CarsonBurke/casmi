@@ -342,3 +342,27 @@ The permutation control conditions on the right-acquisition nomination
 and its frozen anchors. It estimates the scoring effect of replacing the
 acquisition after holding membership and context fixed. The wrong-spectrum
 MRR and its preregistered threshold apply to this conditional task.
+
+An independent integration review found two reusable scorer gaps outside
+the pinned 32-anchor/64-slot study. Reject wide candidate lists without
+a remaining tail slot and bind the fixed anchor flag in native scoring
+receipts. Test the affected scorer fixtures (3–20 CPU-s, floor 3,
+.65 GiB anon floor .50, one CPU, 1.5 GiB cap, zero GPU).
+
+The scorer follow-up 25882 passed 10 tests in 5.19 s, with .52 GiB peak
+anon. The production paired read retains its original snapshot and valid
+32-anchor/64-slot layout.
+
+### Matched fits complete
+
+Treatment job 25843 published fixed EMA `048d0802424f…` after exactly
+3,423 updates, matching frozen job 25732 on update count and fit inputs.
+Treatment used 841.7 lease-s and 1,311.5 CPU-s, at 11.29 GiB process device
+and 4.27 GiB anon peak. Its own SM activity covered 79.4% of 850 sampled
+lease-s. Memory-full pressure covered 35.1 s of the lease under the 6 GiB
+cap, with a 5.70 GiB inclusive peak. Shared lease timings cannot establish
+a relative throughput gain.
+
+Queued both frozen views (right 25883, perm 25884) and both treatment views
+(right 25885, perm 25886) at priority 2 on `0c098e5b6772` with the registered
+resources. Neither endpoint was selected using a held view.

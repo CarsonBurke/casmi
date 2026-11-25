@@ -321,7 +321,9 @@ def _build_full_ctx_selection(df: pl.DataFrame, ctx_k: int = 32, cands: int = 64
             uq_counter += 1
             continue
         count = int(anchor[s:e].sum()) if fixed else ctx_k
-        tail_step = max(1, cands - count)
+        tail_step = cands - count
+        if tail_step < 1:
+            raise ValueError("chunked candidate lists require at least one slot beyond their context anchors")
         ctx_o = orig[s : s + count]
         ctx_r = rows[s : s + count]
         pos = s + count
@@ -1024,10 +1026,10 @@ def score_bags(
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     final_df.write_parquet(out_path)
-    if mcfg.library_analog or bag_lane is not None:
+    if mcfg.library_analog or bag_lane is not None or fixed_anchors:
         report = receipt.receipt(read_bindings, {"candidates": cands, "ctx_k": ctx_k, "p_max": eff_p_max,
                                                  "hits": hits, "library_ablated": not bool(library_map),
-                                                 "bag_lane": bag_lane})
+                                                 "bag_lane": bag_lane, "fixed_anchors": fixed_anchors})
         report["output"] = receipt.file_digest(out_path)
         receipt.write(out_path.with_suffix(".receipt.json"), report)
     print(f"Wrote {out_path} ({final_df.height:,} rows, n_zabs={len(bag_z_abs)}) in {time.perf_counter()-t0:.1f}s", flush=True)
