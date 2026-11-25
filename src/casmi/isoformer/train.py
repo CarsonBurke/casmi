@@ -384,7 +384,6 @@ class UnitBatchDataset(Dataset):
             adduct_carrier=self.adduct_carrier,
             layout=self.layouts[b],
             rng=np.random.default_rng([self.seed, b_idx]) if self.peak_dropout else None,
-            precompute_active_rows=True,
         )
         if (idx & 63) == 63:
             release_random()
@@ -392,7 +391,7 @@ class UnitBatchDataset(Dataset):
 
 
 class _BatchPrefetcher:
-    """Upload the next CPU-prefetched batch alongside the consumer's already-enqueued work."""
+    """Overlaps pinned-host -> GPU async H2D transfers on a dedicated CUDA stream with the current step's compute."""
 
     def __init__(self, loader, device: torch.device):
         self.loader = loader
@@ -404,24 +403,34 @@ class _BatchPrefetcher:
         return int(b_id), buf.to(self.device, non_blocking=True), transfer_precomputed(pre, self.device)
 
     def __iter__(self):
+        it = iter(self.loader)
         if self.stream is None:
-            yield from map(self._to_device, self.loader)
+            for item in it:
+                yield self._to_device(item)
             return
-        for item in self.loader:
+        try:
+            first = next(it)
+        except StopIteration:
+            return
+        with torch.cuda.stream(self.stream):
+            nxt = self._to_device(first)
+        def _record(item):
+            cs = torch.cuda.current_stream(self.device)
+            item[1].record_stream(cs)
+            for t in item[2]:
+                if isinstance(t, torch.Tensor):
+                    t.record_stream(cs)
+
+        for item in it:
+            torch.cuda.current_stream(self.device).wait_stream(self.stream)
+            cur = nxt
+            _record(cur)
             with torch.cuda.stream(self.stream):
-                batch = self._to_device(item)
-            compute = torch.cuda.current_stream(self.device)
-            compute.wait_stream(self.stream)
-            _record_batch_stream(batch, compute)
-            yield batch
-
-
-def _record_batch_stream(item, stream: torch.cuda.Stream) -> None:
-    if isinstance(item, torch.Tensor):
-        item.record_stream(stream)
-    elif isinstance(item, tuple):
-        for value in item:
-            _record_batch_stream(value, stream)
+                nxt = self._to_device(item)
+            yield cur
+        torch.cuda.current_stream(self.device).wait_stream(self.stream)
+        _record(nxt)
+        yield nxt
 
 
 def _dev_buf_to_views(dev_buf: torch.Tensor, layout: dict) -> dict[str, torch.Tensor]:
@@ -446,7 +455,7 @@ def evaluate_val(
         v = _dev_buf_to_views(dev_buf, val_layouts[b_id])
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
             bb, bag, u = _batch_inputs(backbone, v, shape, cfg, pre, training=False)
-            out = model(bb, bag, active_rows=pre.active_rows if pre is not None else None)
+            out = model(bb, bag)
         loss = _training_loss(out, bag, u, shape, cfg, gauge_weight)
         ll_raw = out.ll_weighted.view(shape.units, shape.members, shape.cands) + u.logw[:, None, :]
         supported = (u.k >= (1 if cfg.strict_pack else 2))[:, None] & u.member
@@ -731,7 +740,7 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
                                           backbone_done=markers[1] if markers else None)
                 if markers is not None:
                     markers[2].record()
-                out = parts.model(bb, bag, active_rows=pre.active_rows if pre is not None else None)
+                out = parts.model(bb, bag)
             if markers is not None:
                 markers[3].record()
             if i == 0:
@@ -925,7 +934,7 @@ def run_train(cfg: TrainConfig) -> None:
             v = _dev_buf_to_views(dev_buf, layouts[b_id])
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=use_cuda):
                 bb, bag, u = _batch_inputs(backbone, v, shape, cfg, pre, training=True)
-                out = model(bb, bag, active_rows=pre.active_rows if pre is not None else None)
+                out = model(bb, bag)
             loss = _training_loss(out, bag, u, shape, cfg, gauge_weight)
             if not cfg.strict_pack and gauge_weight <= 0:
                 gauge_weight = max(1e-3, cfg.gauge_share * float(loss.total.item()))

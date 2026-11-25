@@ -56,7 +56,6 @@ class PrecomputedBagCPU(NamedTuple):
     ann_table: torch.Tensor | None = None
     cand_ann_idx: torch.Tensor | None = None
     cell_slot_inst: torch.Tensor | None = None
-    active_rows: torch.Tensor | None = None
 
 
 def adduct_carrier_array(backbone) -> np.ndarray:
@@ -86,7 +85,6 @@ def transfer_precomputed(pre: PrecomputedBagCPU, device: torch.device) -> Precom
         ann_table=pre.ann_table.to(device, non_blocking=True) if pre.ann_table is not None else None,
         cand_ann_idx=pre.cand_ann_idx.to(device, non_blocking=True) if pre.cand_ann_idx is not None else None,
         cell_slot_inst=pre.cell_slot_inst.to(device, non_blocking=True) if pre.cell_slot_inst is not None else None,
-        active_rows=pre.active_rows.to(device, non_blocking=True) if pre.active_rows is not None else None,
     )
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -406,7 +404,6 @@ def precompute_peak_bag_cpu(
     layout: dict | None = None,
     rng: np.random.Generator | None = None,
     precompute_cell_slots: bool = False,
-    precompute_active_rows: bool = False,
 ) -> PrecomputedBagCPU:
     """Compute all peak-bag indices and optional Numba subformula annotations 100% on CPU inside DataLoader workers."""
     lay = layout if layout is not None else shape.layout()[0]
@@ -635,14 +632,9 @@ def precompute_peak_bag_cpu(
         lookup = np.full((shape.cells, shape.uspectra), -1, dtype=np.int64)
         lookup[cells[live], slots[live]] = np.flatnonzero(live)
         cell_slot_inst = torch.from_numpy(lookup)
-    bag_valid_t = torch.from_numpy(bag_valid)
-    active_rows = None
-    if precompute_active_rows:
-        active = u.live.reshape(B_q, C).any(dim=1) & bag_valid_t.any(dim=1)
-        active_rows = torch.nonzero(active, as_tuple=False).flatten()
     return PrecomputedBagCPU(
         bag_up=torch.from_numpy(bag_up),
-        bag_valid=bag_valid_t,
+        bag_valid=torch.from_numpy(bag_valid),
         bag_scan_idx=torch.from_numpy(bag_scan_idx),
         bag_local_pos=torch.from_numpy(bag_local_pos),
         bag_rank_frac=torch.from_numpy(bag_rank_frac),
@@ -657,7 +649,6 @@ def precompute_peak_bag_cpu(
         ann_table=ann_table_t,
         cand_ann_idx=cand_ann_idx_t,
         cell_slot_inst=cell_slot_inst,
-        active_rows=active_rows,
     )
 
 

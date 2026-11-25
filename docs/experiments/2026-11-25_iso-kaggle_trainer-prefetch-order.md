@@ -2,10 +2,10 @@
 date: 2026-11-25
 line: iso-kaggle
 arm: trainer-prefetch-order
-status: running
+status: stopped
 topics: architecture, speed, compute-infra
 code: src/casmi/isoformer/train.py, src/casmi/isoformer/train_s3.py
-result: "10 CPU tests passed. Stage 2 and Stage 3 yield the ready batch before requesting the next host item. Three-arm throughput and exact training state pending in 25622."
+result: "The two incumbent GPU repeats diverged in final state despite identical inputs. Ready-first and ready-first plus CPU active rows averaged 221.07 and 234.34 ms/update against incumbent 215.31, so neither is promoted."
 ---
 
 ## 2026-11-25: trainer-prefetch-order (iso-kaggle)
@@ -27,3 +27,9 @@ GPU 25614 uses snapshot `8bd75fee37c0` with `CUBLAS_WORKSPACE_CONFIG=:4096:8`. I
 Replace unstarted 25614 to cover the additional CPU active-row handoff, which its snapshot predates. Keep A as the original uploader with GPU active-row discovery, B as the ready-first uploader alone, and C as B plus the CPU active rows. Measure A/B/C/C/B/A in one lease. Use 12 updates per arm on the same ordered plan. Compare full model, optimizer and EMA digests across all six arms. Each arm's profile reports its batch-order and initial-score digest. Forecast 125–390 wall s, 155–610 CPU-s, 3.7–6.2 GiB peak RSS, 8.5–12.5 GiB peak VRAM and 20–65% whole-lease busy. The minimum for 144 real microbatches and six initializations is approximately 18 GPU-s and 75 CPU-s, with the original 2.5 GiB host and 7 GiB device working-set floors. Use the same 7.5 GiB host, 12.75 GiB VRAM and four CPUs, with 540 s and priority 2. [Active-row fixture receipt](2026-11-25_iso-kaggle_trainer-active-rows.md)
 
 GPU 25622 uses snapshot `3feb7d3ab685` and queues after successful 25604. Jobs 25614 and 25621 were cancelled before admission, with no resource usage.
+
+## 2026-11-25 · Paired result
+
+GPU 25622 completed all 72 scheduled updates. Every arm reported the same initial score and ordered batch hashes. All six final model, optimizer and EMA hashes differed, including the A/A control. This platform/run therefore did not establish exact training-state equivalence or identify a variant-specific deviation. Warm wall ms/update were A 199.28 and 231.34, B 217.41 and 224.72, C 231.82 and 236.86. The mean was 215.31, 221.07 and 234.34 ms/update respectively. The control spread implies limited timing precision. Neither proposed path showed a throughput gain on these inputs.
+
+The attempt used 97.4 wall s, 129.19 CPU-s, 5.25 GiB peak RSS (4.85 GiB anonymous) and 9.57 GiB peak process VRAM. It saw 104,725 MemoryHigh events and 16.8 memory-full seconds. The wrapper attributed 11.5% GPU busy over the full lease and gpulog attributed 13.8% over 100 seconds. Both include six initializations and CPU-side state hashing. Restore the existing uploader and active-row discovery on the working branch. Keep the candidate commits and exact negative receipt for provenance. [State receipt](../../data/tmp/iso_kaggle_20261124/trainer-prefetch-parity.json) · [GPU log](../../.snap/logs/trainer-prefetch-active-abc.log)

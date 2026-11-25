@@ -101,10 +101,9 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
     try:
         actual = shared_backbone(net, v, sh, 4, torch.from_numpy(carrier))
         planned = precompute_peak_bag_cpu(buf, sh, p_max=cfg.p_max, s_max=cfg.s_max, compute_ann=True,
-                                          adduct_carrier=carrier, precompute_cell_slots=True, precompute_active_rows=True)
-        assert planned.active_rows.tolist() == [0]
+                                          adduct_carrier=carrier, precompute_cell_slots=True)
         iso_score = iso_head(iso, actual.backbone, v, sh, planned, meta,
-                             active_rows=planned.active_rows, edge_limit=int(actual.backbone.table.n))
+                             active_rows=torch.tensor([0]), edge_limit=int(actual.backbone.table.n))
         pre_list_score, r_cell, r_list = _omni_batch(actual.omni, net, v, sh, unique_scans=True)
     finally:
         for handle in handles:

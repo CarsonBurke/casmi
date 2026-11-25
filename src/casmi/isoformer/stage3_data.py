@@ -338,7 +338,6 @@ class Stage3BagDataset(Dataset):
             adduct_carrier=self.adduct_carrier,
             layout=self.layouts[bk],
             rng=np.random.default_rng([self.seed, b_idx]) if self.peak_dropout else None,
-            precompute_active_rows=True,
         )
 
         B_q = sh.units * sh.members
