@@ -41,14 +41,6 @@ def count_features(counts: torch.Tensor) -> torch.Tensor:
 
 
 @dataclass
-class PrefixCache:
-    query_starts: torch.Tensor
-    key_starts: torch.Tensor
-    used: torch.Tensor
-    finished: torch.Tensor
-
-
-@dataclass
 class DecodeCache:
     keys: list[torch.Tensor]
     values: list[torch.Tensor]
@@ -60,11 +52,10 @@ class DecodeCache:
     ctx_some: torch.Tensor | None = None
     cross_draws: int = 1
     grouped_cross: bool = False
-    prefix: PrefixCache | None = None
 
     def index_select(self, indices: torch.Tensor) -> DecodeCache:
         """Reorder/duplicate beam ancestry, retaining the populated self-attention prefix."""
-        if self.cross_draws > 1 or self.prefix is not None:
+        if self.cross_draws > 1:
             raise ValueError("fixed query-group caches do not support beam reordering")
         def cross_select(t):
             # All beams for one query share encoder projections. Preserve the
@@ -109,18 +100,6 @@ def cached_cross_attention(q: torch.Tensor, cross: tuple[torch.Tensor, torch.Ten
     ], dim=0)
 
 
-def prefix_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, prefix: PrefixCache) -> torch.Tensor:
-    from torch.nn.attention.varlen import varlen_attn
-
-    batch, heads, length, dim = k.shape
-    query = q[:, :, 0].to(k.dtype)
-    keys = k.transpose(1, 2).view(batch * length, heads, dim)
-    values = v.transpose(1, 2).view(batch * length, heads, dim)
-    result = varlen_attn(query, keys, values, prefix.query_starts, prefix.key_starts, 1, length,
-                         seqused_k=prefix.used, num_splits=1)
-    return result[:, :, None]
-
-
 class DecoderBlock(nn.Module):
     def __init__(self, c: GeneratorConfig):
         super().__init__()
@@ -163,16 +142,11 @@ class DecoderBlock(nn.Module):
             cache.keys[layer].index_copy_(2, pos.reshape(1), k.to(cache.keys[layer].dtype))
             cache.values[layer].index_copy_(2, pos.reshape(1), v)
             k, v = cache.keys[layer], cache.values[layer]
-        if cache is not None and cache.prefix is not None:
-            if layer == 0:
-                used = torch.where(cache.prefix.finished, 1, cache.position.to(torch.int32) + 1)
-                cache.prefix.used.copy_(used)
-            a = prefix_attention(q, k, v, cache.prefix)
+            attention_mask = (torch.arange(k.shape[2], device=k.device) <= pos)[None, None, None, :]
         else:
-            attention_mask = ((torch.arange(k.shape[2], device=k.device) <= cache.position)[None, None, None, :]
-                              if cache is not None else None)
-            a = F.scaled_dot_product_attention(q, k, v, attn_mask=attention_mask,
-                                                is_causal=cache is None, dropout_p=p)
+            attention_mask = None
+        a = F.scaled_dot_product_attention(q, k, v, attn_mask=attention_mask,
+                                            is_causal=cache is None, dropout_p=p)
         x = x + F.dropout(self.out(a.transpose(1, 2).reshape(b, n, d)), p=p, training=self.training)
         q = self.cross_q(self.ln_cross(x)).view(b, n, self.heads, d // self.heads).transpose(1, 2)
         q = F.rms_norm(q, (q.shape[-1],))

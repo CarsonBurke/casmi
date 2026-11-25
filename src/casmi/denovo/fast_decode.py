@@ -8,13 +8,12 @@ the existing KV cache; no cache object or device allocation changes at replay.
 from __future__ import annotations
 
 from collections import OrderedDict
-from importlib import import_module
 
 import torch
 import torch.nn.functional as F
 
 from casmi.cuda_graph import compiled
-from casmi.denovo.model import DecodeCache, Generator, PrefixCache
+from casmi.denovo.model import DecodeCache, Generator
 from casmi.denovo.tokens import Vocab
 from casmi.device import cuda_autocast, inference_autocast_dtype, require_fp32_matmul
 
@@ -269,8 +268,7 @@ class GuidedDecodeWorkspace:
                  memory_prior: torch.Tensor | None, mask_prior: torch.Tensor | None, atoms: torch.Tensor, width: int,
                  length: int, guidance: float = 0.0, temperature: float = 1.0, graph_chunk: int = 1, *,
                  fp32: bool = False, ctx_mem: torch.Tensor | None = None, ctx_mask: torch.Tensor | None = None,
-                 use_prior: bool = True, compact_cross: bool = False, grouped_cross: bool = False,
-                 live_prefix: bool = False):
+                 use_prior: bool = True, compact_cross: bool = False, grouped_cross: bool = False):
         _validate_graph_chunk(graph_chunk, length)
         if not use_prior and guidance != 0.0:
             raise ValueError('use_prior=False requires guidance == 0.0')
@@ -289,11 +287,6 @@ class GuidedDecodeWorkspace:
         self.guidance = torch.tensor(float(guidance), device=device, dtype=torch.float32)
         self.rng = torch.Generator(device=device)
         self.dtype = inference_autocast_dtype(device, fp32=fp32)
-        if live_prefix:
-            if device.type != "cuda" or self.dtype is None or self.use_prior or model.training:
-                raise ValueError("Flash prefix attention is conditional-only CUDA inference")
-            # Register the native op before Dynamo traces the first token.
-            import_module("torch.nn.attention.varlen")
         use_compile = device.type == "cuda"
         self.project = compiled(self._project_memory, variants=8, fullgraph=True, dynamic=None) if use_compile else self._project_memory
         self.project_ctx = (compiled(self._project_context, variants=8, fullgraph=True, dynamic=None) if use_compile else self._project_context) if ctx_mem is not None else None
@@ -325,27 +318,14 @@ class GuidedDecodeWorkspace:
         else:
             ctx_kv_exp = ctx_safe_mask = ctx_some_exp = None
         cross_draws = width if self.compact_cross else 1
-        self.done = torch.zeros(self.total, device=device, dtype=torch.bool)
-        prefix = None
-        if live_prefix:
-            starts = torch.arange(self.total + 1, dtype=torch.int32, device=device)
-            prefix = PrefixCache(starts, starts * length,
-                                 torch.empty(self.total, dtype=torch.int32, device=device), self.done)
-        batch, heads, steps, head_dim = shape
-
-        def _self_cache(t: torch.Tensor) -> torch.Tensor:
-            if live_prefix:
-                return t.new_zeros((batch, steps, heads, head_dim)).transpose(1, 2)
-            return t.new_zeros(shape)
-
         self.cond_cache = DecodeCache(
-            [_self_cache(k) for k, _ in cross_c],
-            [_self_cache(v) for _, v in cross_c],
+            [k.new_zeros(shape) for k, _ in cross_c],
+            [v.new_zeros(shape) for _, v in cross_c],
             [(_tile(k, self.cond_pad), _tile(v, self.cond_pad)) for k, v in cross_c],
             _tile(mask_cond, self.cond_pad),
             torch.zeros((), device=device, dtype=torch.long),
             ctx=ctx_kv_exp, ctx_mask=ctx_safe_mask, ctx_some=ctx_some_exp,
-            cross_draws=cross_draws, grouped_cross=grouped_cross, prefix=prefix,
+            cross_draws=cross_draws, grouped_cross=grouped_cross,
         )
         if self.use_prior:
             self.prior_cache = DecodeCache(
@@ -361,6 +341,7 @@ class GuidedDecodeWorkspace:
         self.atoms = atoms
         self.token = torch.full((self.total,), vocab.bos, device=device, dtype=torch.long)
         self.remaining = torch.zeros(self.total, atoms.shape[-1], device=device, dtype=torch.float32)
+        self.done = torch.zeros(self.total, device=device, dtype=torch.bool)
         self.score_cond = torch.zeros(self.total, device=device, dtype=torch.float32)
         self.score_prior = torch.zeros(self.total, device=device, dtype=torch.float32)
         self.ids = torch.full((self.total, length), vocab.pad, device=device, dtype=torch.long)
