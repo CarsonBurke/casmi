@@ -96,3 +96,32 @@ scores. Retry with the same geometry, checkpoint and 7-minute lease.
 The retry is GPU 26359 (snapshot `ddef2b25eebe`), with
 `c3-neural-after-26359.service` dispatching the late CPU read after
 successful exit. The adjacent CPU test run 26360 passed all 23 tests.
+
+### 2026-11-25 · Append only newly issued writer structures
+
+After the base E2E scores and the sealed writer ledger, retain identical
+candidate sequences and their scores. Reflink the original packed graph
+prefix. Prepare new cached graphs only for new physical writer drawings.
+Count only graph-scan pairs missing from the original signed count tape.
+Run full comparative context for a bag whose ordered candidates change.
+Evaluate paired writer RR and Top-25 gains and losses before and after the
+frozen pre-writer P(ABSENT) gate. Use the same no-RAG head, score scale,
+capacity and full denominator. Report matches and neutral formula
+subsets before interpreting spectrum-conditioned conversion.
+
+At most 35,424 new writer slots are available before exact-key dedup.
+Plan 10k–30k added score rows and 25k–120k missing physical pairs.
+The lower bound reserves one cache read per distinct new candidate,
+one count per missing pair and one comparative read per changed bag.
+Expect 40–240 CPU-s (floor 25), 1.3–3.4 GiB anon (floor .8), four
+CPUs and 5 GiB cap for the CPU geometry. GPU reserves 5.5 GiB
+host, 17.5 GiB VRAM and a 12-minute cap under the same two-unit
+native shape profile. Expect 40–260 GPU-s useful work (floor 25).
+The final read is one ordered multiarms score join, no new graph
+work. Use a 2.8 GiB host cap, zero GPU and a 120 s limit.
+
+The expanded verifier waits for the base GPU 26359 and the writer ledger
+at `c3-neural-expanded-verify.service`. Snapshot `a821362df9bb` covers
+the append reader and its ordered candidate reuse. The regression tests
+include a changed same-formula identity and a reordered bag, both of
+which require a fresh comparative score.

@@ -2,7 +2,7 @@ import numpy as np
 import polars as pl
 
 from scripts.editsearch.c3_neural_portfolio import FIELDS, draw_plan, formulas_for, nominate
-from scripts.editsearch.c3_neural_score import _rank, canonical_bags
+from scripts.editsearch.c3_neural_score import _rank, canonical_bags, reuse_bag_scores
 from scripts.editsearch.c3_neural_writer import shared_requests, writer_candidates
 
 
@@ -55,3 +55,14 @@ def test_ranks_give_no_credit_for_unscored_truth():
     rows = pl.DataFrame({"qid": [1, 1, 2, 2], "mkey": ["a", "b", "a", "b"],
                          "score": [2., 2., np.nan, 1.], "is_true": [True, False, True, False]})
     assert _rank(rows, "score")["rr"].to_list() == [.75, 0.]
+
+
+def test_cached_comparative_scores_rebind_exact_bags_only():
+    old = pl.DataFrame({"bag_id": [1, 1], "qid": [10, 10], "ik14": ["A", "B"], "rank": [1, 2],
+                        "formula": ["CH2", "C2H4"], "row": [1, 2], "ok": [True, True]})
+    new = pl.concat([old.with_columns(bag_id=pl.lit(7, pl.Int64)),
+                     old.with_columns(bag_id=pl.lit(8, pl.Int64), rank=3 - pl.col("rank")),
+                     old.with_columns(bag_id=pl.lit(9, pl.Int64), formula=pl.lit("CH2"))])
+    scores = old.select("bag_id", "qid", "ik14").with_columns(score=pl.Series([.2, .5]))
+    reused = reuse_bag_scores(new, old, scores)
+    assert reused.rows() == [(7, 10, "A", .2), (7, 10, "B", .5)]
