@@ -14,6 +14,7 @@ from scripts.iso_unfreeze.held import (
     _clean_keys,
     _final_fit_contract,
     _fit_contract,
+    _h1_same_formula,
     _label_clean_aliases,
     _projection,
     _publish,
@@ -62,6 +63,17 @@ def test_w1_containment_flags_match_exact_query_identities(tmp_path):
     assert path == flags_path and signed.filter("exclude_from_strict_w1")["qid"].to_list() == [2]
     with pytest.raises(ValueError, match="different signed query roster"):
         _w1_copy_flags(queries.with_columns(metric_key=pl.lit("CCCCCCCCCCCCCC")), tmp_path)
+
+
+def test_h1_primary_rank_excludes_other_formulas():
+    rows = pl.DataFrame({"qid": [1, 1, 2], "formula": ["CO", "CO2", "CO"],
+                         "ik14": ["a", "b", "c"], "mkey": ["a", "b", "c"],
+                         "is_true": [True, False, True], "frozen": [.1, .2, .3], "unfrozen": [.3, .2, .1]})
+    queries = pl.DataFrame({"qid": [1, 2], "formula": ["CO", "CO"]})
+    same = query_rr(queries, _h1_same_formula(rows, queries), ARMS)
+    full = query_rr(queries, rows, ARMS)
+    assert same["frozen"].to_list() == [1.0, 1.0]
+    assert full["frozen"].to_list() == [.5, 1.0]
 
 
 def test_clean_z_resolves_shared_exact_frontier_and_keeps_missing_queries():

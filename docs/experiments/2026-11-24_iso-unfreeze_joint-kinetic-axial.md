@@ -222,3 +222,51 @@ by that read, using the previously registered geometries. CPU rank reads require
 1–14 CPU-s (floor .5) and .5–1.6 GiB peak anonymous (floor .4), 2.5 GiB cap and
 two CPU slots. The final reads include paired intervals and original denominator
 counts and independently verify the same sealed EMA files across each panel.
+
+### 2026-11-24 · Exact formula context and read on H1
+
+The independent held-path review found that the H1 native table missing its candidate
+formula column had fallen back to query-wide context. Its 76,600 signed drawings include
+13,081 other-formula rows across 143 of the 154 queries. Restore the formula column by
+joining the independent signed H1 Stage 3 chemistry roster on query ID, drawing ID and exact
+metric key. Preserve native row order via the physical projection. Score each formula once
+with its own fixed anchors. Read the registered same-formula H1 comparison on 63,519 rows
+and the 154-query full-list diagnostic from the same outputs, without rescoring. Dismantle
+the old H1 score path before admission. Expect ≤35 CPU-s (floor 6) and ≤1.4 GiB peak anon
+(floor .4) for the replacement preparation, sharding and exact layout. Use two slots,
+2 GiB cap and zero GPU. Amend H1 GPU capacity from the resulting geometry before submission.
+
+The fit copy review found two actual present training bags linked to the containment
+correction. Bag 3561 includes reserve-linked scan 861946 and bag 13912 includes W1-linked
+scan 1627651. Both are in the 13,637 fit bags. The third implicated bag, 20131, is ABSENT
+and already outside this scorer-only fit. Both arms retain identical exposure. The
+comparison qualifies only the registered held acquisition sets with the W1 embargo.
+A future clean-lineage fit requires both a corrected Omni-NP initializer and the
+Stage 3 fit-bag veto.
+
+H1 preparation 25474 stopped at the one-to-one join because the independent chemistry
+roster records present and ABSENT twins. Coalesce identical physical identity/formula rows
+and keep the duplicate-key check for any conflicting formula. Rerun with the same registered
+CPU inputs and budget. Tests 25475 passed 17 focused fixtures.
+
+H1 rebuild jobs 25478, 25480 and 25481 preserved all 76,600 physical rows and all 145
+truth-present queries. They took 19 s across the three CPU leases and peaked at .69 GiB
+anon. The corrected formula-specific layout has 1,818 and 1,820 one-unit batches. Both
+shards peak at 1,920 candidate–scan instances and the larger at 1,572,864 edge slots,
+unchanged from their query-wide peak. Read the exact two-unit capacity to reduce repeat
+dispatches, using the same .7 GiB expected peak, 2 GiB cap and two slots. If the two-unit
+edge and shape peaks remain in the registered envelope, use that geometry in both arms.
+The conditional clean-z candidate formula was independently verified in the isomer
+store for all 68,069 catalogue rows. Its 688 truth keys match the signed C3 roster.
+
+H1 layout 25486 confirmed 1,201 and 1,273 two-unit batches, 32% fewer dispatches
+at unchanged physical work. Its peaks are 1,703,936 edge slots and 3,584 instances.
+Keep the 12.5 GiB declaration, now based on those measured capacities, and a per-shard
+GPU work forecast of 130–240 s (floor 80) with the same 9-minute attempt. Job 25486
+used 8 s of CPU lease and .68 GiB peak anon.
+
+Frozen job 25434 finished exactly 3,423 updates on snapshot `6b41f1388ace`. Development
+CE was .55689 and top-1 .84387 over 807 bags. It used 717.4 lease-s and 1,230.7 CPU-s,
+4.13 GiB anon and 4.37 GiB device. Per-job SM telemetry reported 37.7% average across
+720 sampled seconds with co-tenants. This is a shared-lease measure. A standalone
+utilization qualification is still open. Job 25435 started on the same snapshot.

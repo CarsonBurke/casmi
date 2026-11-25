@@ -34,6 +34,7 @@ ID = ("qid", "ik14")
 NATIVE = Path("tmp/omni_np_20261124/eval")
 W1 = Path("tmp/setrank_20261124/cv")
 W1_COPY_AUDIT = Path("tmp/iso_rag_20261124/fit-impact")
+H1_LISTS = Path("tmp/iso_unified_20261124/eval/h1-full")
 PANELS = ("np500", "h1", "clean_z", "w1")
 ARMS = ("frozen", "unfrozen")
 CAP = 128
@@ -246,15 +247,27 @@ def _h1(data: Path, out: Path, checkpoint: Path) -> tuple[pl.DataFrame, dict, di
     frozen, _ = frozen_panel(data / SIMDATA / "h1-compact")
     native = data / NATIVE / "h1"
     source = pl.read_parquet(frozen, columns=[*ID, "mkey"])
+    chemistry = data / H1_LISTS / "eval.json"
+    lists = _signed(chemistry.with_name("lists_s3.parquet"), _json(chemistry)["outputs"]["lists_s3.parquet"])
+    formulas = (pl.read_parquet(lists, columns=[*ID, "key", "formula", "source"]).filter(source="h1")
+                .rename({"key": "mkey"}).drop("source").unique())
+    source = source.join(formulas, on=[*ID, "mkey"], validate="1:1")
     rows = _with_truth(_projection(native, source), q)
-    if q.height != 154 or rows.height != 76_600 or rows.filter("is_true")["qid"].n_unique() != 145:
+    correct_formula = _h1_same_formula(rows, q)
+    if (q.height != 154 or rows.height != 76_600 or rows["formula"].null_count()
+            or correct_formula.height != 63_519 or correct_formula.filter("is_true")["qid"].n_unique() != 145
+            or rows.filter("is_true").height != correct_formula.filter("is_true").height):
         raise ValueError("H1 candidate or truth reach changed")
     acquisitions_match(q.rename({"scans": "spectra"}), pl.read_parquet(native / "queries.parquet"),
                        data / H1 / "tree/data/test/spectra_store")
     proposed, signed = _full_proposal(native, rows, checkpoint)
-    return q, {"h1": _publish(out, "h1", native, rows, proposed, "full-ctx")}, inputs | {
-        "panel": frozen, "omni_np": signed,
+    return q, {"h1": _publish(out, "h1", native, rows, proposed, "fixed-formula-ctx")}, inputs | {
+        "panel": frozen, "omni_np": signed, "formula_receipt": chemistry, "formula_lists": lists,
     }
+
+
+def _h1_same_formula(rows: pl.DataFrame, queries: pl.DataFrame) -> pl.DataFrame:
+    return rows.join(queries.select("qid", "formula"), on=["qid", "formula"], how="semi")
 
 
 def _clean_z(data: Path, out: Path, checkpoint: Path) -> tuple[pl.DataFrame, dict, dict]:
@@ -324,6 +337,8 @@ def _part(prepared: Path, name: str) -> tuple[Path, dict, dict]:
         _signed(part / file, digest)
     if binding["config"]["panel"] == "w1" and "w1_copy_flags" not in binding["inputs"]:
         raise ValueError("W1 held data must bind the inherited-backbone containment audit")
+    if binding["config"]["panel"] == "h1" and "formula_lists" not in binding["inputs"]:
+        raise ValueError("H1 held data must bind the exact candidate formulas")
     return part, config, binding
 
 
@@ -565,9 +580,10 @@ def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
             if store is not None:
                 _signed(store.path / "meta.json", _json(part / "build.json")["inputs"]["catalogue"])
                 rows = _clean_keys(rows, q, store)
+            if panel == "h1":
+                table = _signed(part / "table.parquet", config["parts"][name]["files"]["table.parquet"])
+                rows = rows.join(pl.read_parquet(table, columns=[*ID, "formula"]), on=list(ID), validate="1:1")
             if panel in ("w1", "h1"):
-                # A formula group is complete within each native pack, but different formula groups of
-                # the same W1 query must compete in one final issued list.
                 per_part[name] = rows
             else:
                 panel_q = (q if panel in ("np500", "h1") else
@@ -575,7 +591,12 @@ def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
                 per_part[name] = query_rr(panel_q, rows, ARMS)
             if panel == "np500":
                 names[name] = rows.select(*ID, "mkey", *(f"{a}_r_iso" for a in ARMS), *ARMS)
-        if panel in ("w1", "h1"):
+        h1_full = None
+        if panel == "h1":
+            issued = pl.concat(per_part.values(), how="diagonal_relaxed")
+            per = query_rr(q, _h1_same_formula(issued, q), ARMS)
+            h1_full = query_rr(q, issued, ARMS)
+        elif panel == "w1":
             per = query_rr(q, pl.concat(per_part.values(), how="diagonal_relaxed"), ARMS)
         elif panel == "np500":
             per = per_part["right"]
@@ -595,6 +616,8 @@ def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
             groups.update({f"{pool}/{cls}": (pl.col("pool") == pool) & (pl.col("cls") == cls)
                            for pool, cls in q.select("pool", "cls").unique().sort("pool", "cls").iter_rows()})
         primary = summaries(per, groups, ARMS, (("unfrozen", "frozen"),))
+        if h1_full is not None:
+            primary.update(summaries(h1_full, {"all_formulas": pl.lit(True)}, ARMS, (("unfrozen", "frozen"),)))
         permutation = {}
         if panel == "np500":
             p = names["right"].join(names["perm"], on=[*ID, "mkey"], validate="1:1", suffix="_perm")
