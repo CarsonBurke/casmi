@@ -373,3 +373,40 @@ def test_bf16_autocast_with_active_compaction(comparative: bool):
     loss.total.backward()
 
 
+def test_full_ctx_selection_exact_coverage():
+    """`_build_full_ctx_selection` must cover every ok row once as primary with exact top-32 anchors in every chunk."""
+    import numpy as np
+    import polars as pl
+    from casmi.isoformer.eval import _build_full_ctx_selection
+
+    # Query 0: 100 ok rows + 2 not-ok rows; Query 1: 20 ok rows (<=64 single chunk)
+    q0 = pl.DataFrame({
+        "orig_idx": np.arange(102, dtype=np.uint32),
+        "qid": np.zeros(102, dtype=np.uint32),
+        "row": np.arange(1000, 1102, dtype=np.int64),
+        "ok": [True] * 100 + [False] * 2,
+        "_rk": np.arange(1, 103, dtype=np.float64),
+    })
+    q1 = pl.DataFrame({
+        "orig_idx": np.arange(102, 122, dtype=np.uint32),
+        "qid": np.ones(20, dtype=np.uint32),
+        "row": np.arange(2000, 2020, dtype=np.int64),
+        "ok": [True] * 20,
+        "_rk": np.arange(1, 21, dtype=np.float64),
+    })
+    sel = _build_full_ctx_selection(pl.concat([q0, q1]), ctx_k=32, cands=64)
+    pri = sel.filter(pl.col("is_primary"))
+    # Every ok row (100 + 20 = 120) appears exactly once as primary
+    assert pri.height == 120
+    assert pri["orig_idx"].n_unique() == 120
+    # Query 0 has 3 chunks: [0..31 + 32..63], [0..31 + 64..95], [0..31 + 96..99] -> all <= 64
+    q0_chunks = sel.filter(pl.col("qid") == 0).group_by("unit_q").len()
+    assert q0_chunks.height == 3
+    assert q0_chunks["len"].max() <= 64
+    # Every chunk of query 0 starts with the exact top-32 anchors (orig_idx 0..31)
+    for uq in q0_chunks["unit_q"].to_list():
+        sub = sel.filter(pl.col("unit_q") == uq)
+        assert (sub["orig_idx"].to_numpy()[:32] == np.arange(32)).all()
+
+
+

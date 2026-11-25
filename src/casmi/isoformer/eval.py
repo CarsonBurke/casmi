@@ -174,6 +174,76 @@ def _pack_read_batches(
     return canonical(shape)
 
 
+def _build_full_ctx_selection(df: pl.DataFrame, ctx_k: int = 32, cands: int = 64) -> pl.DataFrame:
+    """Partition each `qid`'s `ok` rows into `<= cands`-wide chunks `[ctx (top ctx_k) + tail_chunk]`.
+
+    Returns a DataFrame with columns `(orig_idx, qid, row, unit_q, is_primary)` where:
+    - Chunk 0 holds `[ctx + first (cands - ctx_k) tail]` with `is_primary = True` for all rows.
+    - Chunk `j >= 1` holds `[ctx + next (cands - ctx_k) tail]` with `is_primary = True` ONLY for tail rows.
+    Every `ok` row has `is_primary == True` in exactly one chunk, evaluated against identical top-`ctx_k` anchors.
+    """
+    ok_df = df.filter(pl.col("ok")).sort(["qid", "_rk"])
+    qids = ok_df["qid"].to_numpy()
+    orig = ok_df["orig_idx"].to_numpy()
+    rows = ok_df["row"].to_numpy()
+    tail_step = max(1, cands - ctx_k)
+
+    starts = np.flatnonzero(np.r_[True, qids[1:] != qids[:-1]])
+    ends = np.r_[starts[1:], len(qids)]
+
+    out_orig: list[np.ndarray] = []
+    out_qid: list[np.ndarray] = []
+    out_row: list[np.ndarray] = []
+    out_uq: list[np.ndarray] = []
+    out_pri: list[np.ndarray] = []
+    uq_counter = 0
+
+    for s, e in zip(starts, ends, strict=True):
+        n = int(e - s)
+        q = int(qids[s])
+        if n <= cands:
+            out_orig.append(orig[s:e])
+            out_qid.append(np.full(n, q, dtype=qids.dtype))
+            out_row.append(rows[s:e])
+            out_uq.append(np.full(n, uq_counter, dtype=np.int64))
+            out_pri.append(np.ones(n, dtype=bool))
+            uq_counter += 1
+            continue
+        ctx_o = orig[s : s + ctx_k]
+        ctx_r = rows[s : s + ctx_k]
+        pos = s + ctx_k
+        first_chunk = True
+        while pos < e:
+            t_end = min(pos + tail_step, e)
+            nt = int(t_end - pos)
+            tot = ctx_k + nt
+            out_orig.append(np.concatenate([ctx_o, orig[pos:t_end]]))
+            out_qid.append(np.full(tot, q, dtype=qids.dtype))
+            out_row.append(np.concatenate([ctx_r, rows[pos:t_end]]))
+            out_uq.append(np.full(tot, uq_counter, dtype=np.int64))
+            pri = np.ones(tot, dtype=bool)
+            if not first_chunk:
+                pri[:ctx_k] = False
+            out_pri.append(pri)
+            uq_counter += 1
+            first_chunk = False
+            pos = t_end
+
+    if not out_orig:
+        return pl.DataFrame(
+            schema={"orig_idx": pl.UInt32, "qid": df.schema["qid"], "row": df.schema["row"], "unit_q": pl.Int64, "is_primary": pl.Boolean}
+        )
+    return pl.DataFrame(
+        {
+            "orig_idx": np.concatenate(out_orig),
+            "qid": np.concatenate(out_qid),
+            "row": np.concatenate(out_row),
+            "unit_q": np.concatenate(out_uq),
+            "is_primary": np.concatenate(out_pri),
+        }
+    )
+
+
 @torch.no_grad()
 def score_table(
     ckpt_path: Path,
@@ -189,7 +259,9 @@ def score_table(
     hits: int = 32,
     seed: int = 0,
 ) -> None:
-    """Score a packed omni table (`np500/table`, `np500/table_perm`, or `data/e2s/omni/w1`)."""
+    """Score a packed omni table (`np500/table`, `np500/table_perm`, `data/e2s/omni/w1`, or `w1-rest`)."""
+    from concurrent.futures import ThreadPoolExecutor
+
     torch._dynamo.config.recompile_limit = 32
     use_expandable_segments()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -211,48 +283,50 @@ def score_table(
     if pool and "pool" in df.columns:
         df = df.filter(pl.col("pool") == pool)
 
-    prop_scores: np.ndarray | None = None
-    if mode in ("topk", "topk-plus-random"):
+    if mode in ("topk", "topk-plus-random", "full-ctx"):
         if proposal_path is None:
             raise ValueError(f"--proposal is required for mode={mode}")
         prop = pl.read_parquet(proposal_path, columns=["qid", "ik14", "score"]).rename({"score": "prop_score"})
         df = df.join(prop, on=["qid", "ik14"], how="left", maintain_order="left")
         df = df.with_columns(pl.col("prop_score").fill_null(-1e9))
-        # Select top-k per (qid, formula) group (for np500 each qid has 1 formula; for W1 each qid can have multiple)
-        group_cols = ["qid", "formula"] if "formula" in df.columns else ["qid"]
-        df = df.with_columns(
-            pl.col("prop_score").rank(method="ordinal", descending=True).over(group_cols).alias("_rk")
-        )
-        if mode == "topk":
-            sel = df.filter((pl.col("_rk") <= topk) & pl.col("ok"))
+        # Always rank per `qid` (never splitting multi-formula queries into mismatched chunks!)
+        df = df.with_columns(pl.col("prop_score").rank(method="ordinal", descending=True).over("qid").alias("_rk"))
+        if mode == "full-ctx":
+            cands = 64
+            sel = _build_full_ctx_selection(df, ctx_k=32, cands=cands)
+        elif mode == "topk":
+            sel = df.filter((pl.col("_rk") <= topk) & pl.col("ok")).with_columns(
+                unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True)
+            )
             cands = topk
         else:
-            # Top-k + extra_random random tail rows per group (tail-decoy stability check!)
+            # Top-k + extra_random random tail rows per qid (tail-decoy stability check!)
             rng = np.random.default_rng(seed)
             df = df.with_columns(pl.Series("_rnd", rng.random(df.height)))
             top_part = df.filter((pl.col("_rk") <= topk) & pl.col("ok"))
             tail_part = (
                 df.filter((pl.col("_rk") > topk) & pl.col("ok"))
-                .with_columns(pl.col("_rnd").rank(method="ordinal").over(group_cols).alias("_trk"))
+                .with_columns(pl.col("_rnd").rank(method="ordinal").over("qid").alias("_trk"))
                 .filter(pl.col("_trk") <= extra_random)
                 .drop("_trk")
             )
-            sel = pl.concat([top_part, tail_part]).sort(["qid", "_rk"])
+            sel = pl.concat([top_part, tail_part]).sort(["qid", "_rk"]).with_columns(
+                unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True)
+            )
             cands = topk + extra_random
     else:
-        sel = df.filter(pl.col("ok"))
+        sel = df.filter(pl.col("ok")).with_columns(unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True))
         cands = 64
 
     # Build QueryCells on `sel` (indexing rows of `sel` as cell ids 0..len(sel)-1)
     sel = sel.with_row_index("sel_cell")
-    q_nonempty = queries.filter(pl.col("spectra").list.len() > 0).with_row_index("query")
-    terms = (
-        sel.select("sel_cell", "qid", "row")
-        .join(q_nonempty, on="qid", how="inner")
-        .explode("spectra", empty_as_null=False)
-    )
+    q_nonempty = queries.filter(pl.col("spectra").list.len() > 0).select("qid", "spectra")
+    # Map unique `unit_q` values to compact 0..n_uq-1 ids for QueryCells
+    uq_map = sel.select("unit_q").unique(maintain_order=True).with_row_index("q_compact")
+    sel_q = sel.select("sel_cell", "qid", "row", "unit_q").join(uq_map, on="unit_q", how="left")
+    terms = sel_q.join(q_nonempty, on="qid", how="inner").explode("spectra", empty_as_null=False)
     cells = odata.QueryCells.of_terms(
-        terms["sel_cell"].to_numpy(), terms["query"].to_numpy(), terms["row"].to_numpy(), terms["spectra"].to_numpy()
+        terms["sel_cell"].to_numpy(), terms["q_compact"].to_numpy(), terms["row"].to_numpy(), terms["spectra"].to_numpy()
     )
     # Keep eval VRAM bounded (<8 GiB): cap `max_units=1` and `eval_pairs=750_000` whenever `cands > 64` so
     # `kinetics.py:edge_table` never balloons past the job's VRAM declaration on shared GPU runs.
@@ -277,49 +351,68 @@ def score_table(
 
     layout, _ = shape.layout()
     amp_dt = device_amp_dtype(device) if device.type == "cuda" else torch.float32
-    for b in range(len(rs.ends)):
-        buf = coll(rs, b)["buf"].to(device, non_blocking=True)
-        v = views(buf, layout)
-        with torch.autocast(device.type, dtype=amp_dt, enabled=device.type == "cuda"):
-            bb = extract_backbone(backbone, v, shape, hits, read=True)
-            bag, _u = build_peak_bag(v, bb, shape, p_max=mcfg.p_max, s_max=mcfg.s_max, ctx_k=mcfg.ctx_k, peak_dropout=0.0)
-            res = model(bb, bag)
-        cids, gpos = rs.cells_of(b)
-        s_flat = res.score.reshape(-1).cpu().numpy()
-        l_flat = res.ll_weighted.reshape(-1).cpu().numpy()
-        r_flat = res.r_iso.reshape(-1).cpu().numpy()
-        w_flat = res.w_ll.repeat_interleave(cands).cpu().numpy()
-        out_score[cids] = s_flat[gpos]
-        out_ll[cids] = l_flat[gpos]
-        out_r[cids] = r_flat[gpos]
-        out_wll[cids] = w_flat[gpos]
-        if (b + 1) % 200 == 0 or (b + 1) == len(rs.ends):
-            print(f"  batch {b+1}/{len(rs.ends)} ({time.perf_counter()-t0:.1f}s)", flush=True)
+    n_batches = len(rs.ends)
 
-    scored_df = sel.select("orig_idx").with_columns(
-        score=pl.Series(out_score),
-        ll_weighted=pl.Series(out_ll),
-        r_iso=pl.Series(out_r),
-        w_ll=pl.Series(out_wll),
-        scored_by_iso=pl.lit(True),
+    # Prefetch CPU collation 4 batches ahead on 2 threads to overlap CPU packing with GPU scoring
+    def _collate(bi: int) -> torch.Tensor:
+        return coll(rs, bi)["buf"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool_ex:
+        futs = [pool_ex.submit(_collate, bi) for bi in range(min(4, n_batches))]
+        for b in range(n_batches):
+            buf = futs.pop(0).result().to(device, non_blocking=True)
+            if b + 4 < n_batches:
+                futs.append(pool_ex.submit(_collate, b + 4))
+            v = views(buf, layout)
+            with torch.autocast(device.type, dtype=amp_dt, enabled=device.type == "cuda"):
+                bb = extract_backbone(backbone, v, shape, hits, read=True)
+                bag, _u = build_peak_bag(v, bb, shape, p_max=mcfg.p_max, s_max=mcfg.s_max, ctx_k=mcfg.ctx_k, peak_dropout=0.0)
+                res = model(bb, bag)
+            cids, gpos = rs.cells_of(b)
+            s_flat = res.score.reshape(-1).cpu().numpy()
+            l_flat = res.ll_weighted.reshape(-1).cpu().numpy()
+            r_flat = res.r_iso.reshape(-1).cpu().numpy()
+            w_flat = res.w_ll.repeat_interleave(cands).cpu().numpy()
+            out_score[cids] = s_flat[gpos]
+            out_ll[cids] = l_flat[gpos]
+            out_r[cids] = r_flat[gpos]
+            out_wll[cids] = w_flat[gpos]
+            if (b + 1) % 200 == 0 or (b + 1) == n_batches:
+                print(f"  batch {b+1}/{n_batches} ({time.perf_counter()-t0:.1f}s)", flush=True)
+
+    scored_df = (
+        sel.select("orig_idx", "is_primary")
+        .with_columns(
+            score=pl.Series(out_score),
+            ll_weighted=pl.Series(out_ll),
+            r_iso=pl.Series(out_r),
+            w_ll=pl.Series(out_wll),
+            scored_by_iso=pl.lit(True),
+        )
+        .filter(pl.col("is_primary"))
+        .drop("is_primary")
     )
 
-    # For topk modes, merge back 1:1 on `orig_idx` so unscored tail rows keep proposal scores shifted strictly below
-    # the minimum IsoFormer score of their query (exact full-table MRR, immune to duplicate ik14 rows!).
+    # For topk modes, merge back 1:1 on `orig_idx`; keep NaN on `ok=False` (never emit `-1e9`!).
     if mode in ("topk", "topk-plus-random"):
-        base_all = df.select("orig_idx", "qid", "ik14", "prop_score").join(scored_df, on="orig_idx", how="left", maintain_order="left")
+        base_all = df.select("orig_idx", "qid", "ik14", "ok", "prop_score").join(
+            scored_df, on="orig_idx", how="left", maintain_order="left"
+        )
         q_min = base_all.group_by("qid").agg(pl.col("score").min().alias("_qmin"))
         base_all = base_all.join(q_min, on="qid", how="left")
-        tail_max = base_all.filter(pl.col("scored_by_iso").is_null()).group_by("qid").agg(
+        tail_max = base_all.filter(pl.col("scored_by_iso").is_null() & pl.col("ok")).group_by("qid").agg(
             pl.col("prop_score").max().alias("_tmax")
         )
         base_all = base_all.join(tail_max, on="qid", how="left")
         final_df = base_all.with_columns(
             scored_by_iso=pl.col("scored_by_iso").fill_null(False),
+            score_raw=pl.col("score"),
             score=pl.when(pl.col("scored_by_iso").fill_null(False))
             .then(pl.col("score"))
-            .otherwise(pl.col("_qmin").fill_null(0.0) - 10.0 + (pl.col("prop_score") - pl.col("_tmax").fill_null(0.0))),
-        ).select("qid", "ik14", "score", "ll_weighted", "r_iso", "w_ll", "scored_by_iso")
+            .when(pl.col("ok"))
+            .then(pl.col("_qmin").fill_null(0.0) - 10.0 + (pl.col("prop_score") - pl.col("_tmax").fill_null(0.0)))
+            .otherwise(None),
+        ).select("qid", "ik14", "score", "score_raw", "ll_weighted", "r_iso", "w_ll", "scored_by_iso")
     else:
         final_df = (
             df.select("orig_idx", "qid", "ik14")
@@ -334,6 +427,21 @@ def score_table(
     if device.type == "cuda":
         del model, backbone
         torch.cuda.empty_cache()
+
+
+def merge_w1(w1_path: Path, w1_rest_path: Path, out_path: Path) -> None:
+    """Merge `w1` (truth-formula) and `w1-rest` (non-truth-formula) score parquets 1:1 for `lab.py`."""
+    d1 = pl.read_parquet(w1_path)
+    dr = pl.read_parquet(w1_rest_path)
+    merged = pl.concat([d1, dr], how="vertical_relaxed").unique(subset=["qid", "ik14"], keep="first", maintain_order=True)
+    n_null = int(merged["score"].is_null().sum())
+    n_nan = int(merged["score"].is_nan().sum()) if merged["score"].dtype.is_float() else 0
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    merged.write_parquet(out_path)
+    print(
+        f"Merged w1 ({d1.height:,}) + w1-rest ({dr.height:,}) -> {out_path} ({merged.height:,} unique rows; null={n_null}, nan={n_nan})",
+        flush=True,
+    )
 
 
 def _eval_rr_per_query(df: pl.DataFrame, score_col: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -646,13 +754,18 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("--table", required=True)
     sp.add_argument("--out", required=True)
     sp.add_argument("--pool", default="")
-    sp.add_argument("--mode", choices=("full", "topk", "topk-plus-random"), default="full")
+    sp.add_argument("--mode", choices=("full", "full-ctx", "topk", "topk-plus-random"), default="full")
     sp.add_argument("--proposal", default="")
     sp.add_argument("--topk", type=int, default=64)
     sp.add_argument("--extra-random", type=int, default=0)
     sp.add_argument("--max-units", type=int, default=2)
     sp.add_argument("--hits", type=int, default=32)
     sp.add_argument("--seed", type=int, default=0)
+
+    mp = sub.add_parser("merge-w1")
+    mp.add_argument("--w1", required=True)
+    mp.add_argument("--w1-rest", required=True)
+    mp.add_argument("--out", required=True)
 
     rp = sub.add_parser("report-np500")
     rp.add_argument("--scores", required=True)
@@ -678,6 +791,8 @@ def main(argv: list[str] | None = None) -> None:
             hits=args.hits,
             seed=args.seed,
         )
+    elif args.cmd == "merge-w1":
+        merge_w1(Path(args.w1), Path(args.w1_rest), Path(args.out))
     elif args.cmd == "report-np500":
         report_np500(
             Path(args.scores),
