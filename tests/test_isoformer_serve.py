@@ -51,6 +51,7 @@ from casmi.omni.train import QueryRead
     (True, True, None, False),
     (True, True, "peak", False),
     (True, True, "donor", False),
+    (True, True, "wide", False),
     (True, True, None, True),
     (True, True, "peak", True),
 ])
@@ -60,7 +61,8 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(
     if stage3 and "use_absent_head" not in IsoFormerConfig.__dataclass_fields__:
         pytest.skip("the current runtime predates Stage 3")
     with_library = library_readout is not None
-    donor_readout = library_readout == "donor"
+    donor_readout = library_readout in ("donor", "wide")
+    wide_library = library_readout == "wide"
     store, ss = packed
     spectra = PackedSpectra.build(ss, max_peaks=32)
     cells = QueryCells.of_terms(np.repeat([0, 1], 2), np.zeros(4), np.repeat([0, 1], 2), np.tile([0, 1], 2))
@@ -123,13 +125,19 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(
                            cand_ev=values if not with_library else None, cand_ev_valid=observed if not with_library else None)
     if with_library:
         peaks = bag.valid.shape[1]
-        pair = torch.ones((2, cands, 1, PAIR_FEATURES))
-        same_key = torch.zeros((2, cands, 1), dtype=torch.bool)
+        donors = 25 if wide_library else 1
+        pair = torch.ones((2, cands, donors, PAIR_FEATURES))
+        same_key = torch.zeros((2, cands, donors), dtype=torch.bool)
         if donor_readout:
             same_key[0, 0, 0] = True
             pair[0, 0, 0, 1:] = 0
+        present = None
+        if wide_library:
+            present = torch.zeros((2, donors), dtype=torch.bool)
+            present[0, [0, 24]] = True
+            pair[0, 0, -1, 0] = 0.5
         library = LibraryEvidence(torch.ones((2, peaks, 1, PEAK_FEATURES)), bag.valid[..., None], bag.valid[..., None],
-                                  torch.ones((2, 1, DONOR_FEATURES)), pair, same_key)
+                                  torch.ones((2, donors, DONOR_FEATURES)), pair, same_key, present)
         if donor_readout:
             donor = iso.library_donor(library, bag.valid, bag.cand_valid, bag.ctx_mask, bag.w)
             assert donor[0, 0, 1] != 0  # exact reference

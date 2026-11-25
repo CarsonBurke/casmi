@@ -140,8 +140,52 @@ def test_entropy_stamps_preserve_native_scores_with_and_without_rounded_losses(t
     assert done.returncode == 0, done.stderr
 
 
+def test_live_entropy_search_preserves_the_incumbents_per_scan_cut_at_ties(tree):
+    program = """
+        from concurrent.futures import ThreadPoolExecutor
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        import numpy as np
+        import polars as pl
+        from casmi import analogs, spectral_tail
+
+        index = Path('multi-depth-index')
+        mode = index / 'positive'
+        mode.mkdir(parents=True)
+        np.save(mode / 'mols.npy', [40, 10, 1, 20, 30, 2])
+        np.save(mode / 'rows.npy', np.arange(6))
+        spectrum = SimpleNamespace(meta=pl.DataFrame({'mode': ['positive', 'positive']}),
+                                   precursor_mz=np.array([200, 210]),
+                                   peaks=lambda _: (np.array([100.]), np.array([1.])))
+        queries = pl.DataFrame({'qid': [11], 'spectra': [[0, 1]]})
+        depths = []
+
+        def search(index, prec, peaks, exclude, k_spectra, width):
+            depths.append(width)
+            mol = np.array([[40, 10, 1], [20, 30, 2]])
+            sim = np.full(mol.shape, .5, dtype=np.float32)
+            return mol[:, :width], sim[:, :width], np.arange(6).reshape(mol.shape)[:, :width]
+
+        analogs._pool = ThreadPoolExecutor
+        analogs._search_chunk = search
+        spectral_tail._pool = ThreadPoolExecutor
+        spectral_tail._search_chunk = search
+        short, wide = spectral_tail.search_analog_depths(queries, spectrum, index, (2, 3), 1, rows=True)
+        assert depths == [3]
+        assert short['mol_id'].to_list() == [10, 20]
+        assert wide['mol_id'].to_list() == [1, 2, 10]
+        assert short.equals(analogs.search_analogs(queries, spectrum, index, 1, k_analogs=2, rows=True))
+    """
+    done = run(tree, program)
+    assert done.returncode == 0, done.stderr
+
+
 @pytest.mark.slow(reason="runs frozen Stage 2 and the optional scorer in separate processes")
-@pytest.mark.parametrize("mode", ["shadow", "shadow-bad-roster", "rerank", "live-rerank", "bad-roster", "ambiguous", "tie", "foreign-draw"])
+@pytest.mark.parametrize("mode", [
+    "shadow", "shadow-bad-roster", "rerank", "live-rerank", "wide-live-rerank",
+    "bad-roster", "ambiguous", "tie", "foreign-draw",
+])
 def test_isoformer_uses_counted_pack_and_preserves_the_incumbent_on_failure(tree, mode):
     release = tree / "data/models/omni"
     header = release / "omni.json"
@@ -160,10 +204,11 @@ def test_isoformer_uses_counted_pack_and_preserves_the_incumbent_on_failure(tree
                      'reference-root', 'hybrid-hits', 'hybrid-queries', 'hybrid-manifest'):
             p.add_argument('--' + name)
         a = p.parse_args()
-        if os.environ['TEST_MODE'] == 'live-rerank':
+        if os.environ['TEST_MODE'].endswith('live-rerank'):
             assert Path(a.query_store) == Path(a.counted_query_store) == Path('store')
             assert Path(a.reference_root).name == 'corpus'
-            assert Path(a.hybrid_hits).name == 'analogs.parquet'
+            wanted = 'iso-analogs.parquet' if os.environ['TEST_MODE'] == 'wide-live-rerank' else 'analogs.parquet'
+            assert Path(a.hybrid_hits).name == wanted
             assert Path(a.hybrid_queries).name == 'analog-queries.parquet'
             assert Path(a.hybrid_manifest).name == 'analog-input.json'
         else:
@@ -183,7 +228,9 @@ def test_isoformer_uses_counted_pack_and_preserves_the_incumbent_on_failure(tree
         scores.write_parquet(out)
     """))
     metadata["isoformer"] = {"mode": "shadow" if mode.startswith("shadow") else "rerank",
-                            "requires_library": mode == "live-rerank"}
+                            "requires_library": mode.endswith("live-rerank")}
+    if mode == "wide-live-rerank":
+        metadata["isoformer"]["live_donor_width"] = 25
     header.write_text(json.dumps(metadata))
     program = f"""
         import os
@@ -224,7 +271,7 @@ def test_isoformer_uses_counted_pack_and_preserves_the_incumbent_on_failure(tree
         if {mode!r} == 'ambiguous':
             assert result[2] == baseline[0] and result[0] == baseline[2] and result[1] < result[0]
         else:
-            assert result == (baseline[::-1] if {mode!r} in ('rerank', 'live-rerank') else baseline)
+            assert result == (baseline[::-1] if {mode!r} in ('rerank', 'live-rerank', 'wide-live-rerank') else baseline)
     """
     try:
         done = run(tree, program)

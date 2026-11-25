@@ -121,6 +121,7 @@ class Recipe:
     parent_store: str = ""  # sealed fit and selection tapes for the paired four-slot parent arms
     parent_store_sha256: str = ""
     parent_arm: str = ""  # measured, db or mixed
+    parent_initializer: str = ""  # sealed clean recipient-complement release also used for parent PMI
     holdout: str = ""  # a hold-out file (`casmi.aligned.holdout`): no path of the training sees its structures; the run
     # records its digest and refuses to resume or branch under another file's
     list_weight: float = 1.0
@@ -144,12 +145,30 @@ def parent_fit(recipe: Recipe) -> ParentFit | None:
     """Validate recipe-level acquisition and checkpoint lineage constraints."""
     requested = (recipe.parent_store, recipe.parent_store_sha256, recipe.parent_arm)
     if not any(requested):
+        if recipe.parent_initializer:
+            raise ValueError("a parent initializer needs a sealed parent fit")
         return None
     if not all(requested) or not recipe.analog_store or not recipe.lossless or recipe.context != SLOTS:
         raise ValueError("a paired parent recipe needs all three parent fields and four lossless context slots")
     if recipe.synth or recipe.np_share or recipe.lists or recipe.init or recipe.branch or recipe.holdout:
         raise ValueError("parent fitting uses only its sealed measured cohort and starts a fresh checkpoint lineage")
     return ParentFit(Path(recipe.parent_store), recipe.parent_store_sha256, recipe.parent_arm)
+
+
+def parent_initializer(recipe: Recipe, fit: dict) -> tuple[dict, dict]:
+    """Only the exact clean scoring ancestor of the parent tape can initialize its reader."""
+    from casmi.aligned.retriever_fit import verify_release
+
+    live = verify_release(Path(recipe.parent_initializer))
+    pmi = fit["inputs"].get("db", {}).get("pmi", {})
+    cfg = live["manifest"]["config"]
+    exact = live["manifest"]["inputs"]["checkpoint"]
+    if (fit["config"]["db_source"] != "pmi" or pmi.get("release") != live["stamp"]
+            or pmi.get("checkpoint") != exact
+            or fit["inputs"]["copy_closure"]["v3_proof"]["sha256"] != live["binding"]["copy_closure_sha256"]):
+        raise ValueError("parent initializer differs from the sealed recipient-disjoint PMI scorer")
+    return live, {"release_sha256": live["stamp"]["sha256"], "checkpoint_sha256": exact["sha256"],
+                  "cohort_sha256": cfg["cohort_sha256"]}
 
 
 GROUPS = ("queries", "synth", "formula_only")
@@ -466,6 +485,7 @@ def run(args: argparse.Namespace) -> None:
         raise ValueError("the writer's parent context must follow the fit recipe")
     fixed_fit = bool(parents is not None or (pack.guard and pack.guard.get("purpose") == retriever_fit.PURPOSE))
     fit_binding = {}
+    inherited = None
     if fixed_fit and parents is None:
         retriever_fit.admit_recipe(asdict(recipe))
         if not config.lossless or config.context or config.parent_context or config.sources != 1 or config.board:
@@ -480,6 +500,8 @@ def run(args: argparse.Namespace) -> None:
                                         "db_source": source["config"]["db_source"],
                                         "copy_closure_sha256": source["inputs"]["copy_closure"]["v3_proof"]["sha256"],
                                         "selection": "fixed-final-update"}
+        if recipe.parent_initializer:
+            inherited, fit_binding["parent_initializer"] = parent_initializer(recipe, source)
     if "peaks_kept" in pack.build:
         pack_iso = bool(pack.build.get("isotopes", False))
         if pack_iso != config.lossless:
@@ -504,9 +526,13 @@ def run(args: argparse.Namespace) -> None:
     last = out / "last.pt"
     fresh = not last.exists()
     init, trunk_state, state = starting_states(recipe, last, holdout_sha, device, holdout)
+    if fresh and inherited is not None:
+        init = torch.load(inherited["checkpoint"], map_location="cpu", weights_only=False, mmap=True)
+        retriever_fit.check_checkpoint(init, inherited["binding"], fit_binding["parent_initializer"]["cohort_sha256"])
     if init is not None:
         start = init
-        if replace(config_of(start["config"]), board=config.board, context=config.context, context_layers=config.context_layers) != config:
+        if replace(config_of(start["config"]), board=config.board, context=config.context,
+                   context_layers=config.context_layers, parent_context=config.parent_context) != config:
             raise ValueError("the initial checkpoint is of another configuration")
         loaded = model.load_state_dict(start["model"], strict=False)
         allowed_missing = ("board", "peak_analog", "ctx_")
@@ -514,7 +540,7 @@ def run(args: argparse.Namespace) -> None:
         if "opts" in start and not loaded.missing_keys:  # a run's last.pt: its optimizers' moments carry over
             for opt, saved in zip(opts, start["opts"], strict=True):  # the moments; the rates are this recipe's
                 opt.load_state_dict({"state": saved["state"], "param_groups": opt.state_dict()["param_groups"]})
-        if start.get("seed") == recipe.seed:  # the stream goes on where the initial run's stopped: no batch replayed
+        if inherited is None and start.get("seed") == recipe.seed:  # legacy initializers may continue their batch stream
             cursor = start.get("cursor", 0)
     ema = EMA(list(model.parameters()), 1 - 1 / recipe.ema_steps)
     if init is not None and "ema" in start and not loaded.missing_keys:
@@ -561,7 +587,8 @@ def run(args: argparse.Namespace) -> None:
 
     buckets = SYNTH_BUCKETS if recipe.synth else BUCKETS
     if parents is not None:
-        buckets = tuple(replace(b, alone=0) for b in buckets)
+        buckets = tuple(replace(b, alone=0, queries=b.queries // 2 if inherited is not None else b.queries)
+                        for b in buckets)
     elif fixed_fit:
         buckets = tuple(replace(b, queries=b.queries * 3 // 4, alone=b.alone * 3 // 4) for b in buckets)
     shapes = [Shape(b, config) for b in buckets]

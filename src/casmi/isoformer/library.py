@@ -22,6 +22,8 @@ PAIR_FIELDS = ("tanimoto", *(f"delta_{element}" for element in ELEMENTS))
 PEAK_FEATURES = len(PEAK_FIELDS)
 DONOR_FEATURES = len(DONOR_FIELDS)
 PAIR_FEATURES = len(PAIR_FIELDS)
+MAX_PEAK_DONORS = 4
+MAX_LIBRARY_DONORS = 25
 
 
 class LibraryEvidence(NamedTuple):
@@ -258,12 +260,6 @@ class LibraryDonorReadout(nn.Module):
             donor = evidence.donor.float().masked_fill(~donor_valid[..., None], 0.0)
             pair = evidence.pair.float().masked_fill(~pair_valid[..., None], 0.0)
             same_key = evidence.same_key & pair_valid
-            if R > R_peak:
-                # Restrict auxiliary donor-only tail strictly to the analog branch (never exact-identity C1).
-                peak_slot = torch.arange(R, device=dev)[None, None, :] < R_peak
-                same_key_exact = same_key & peak_slot
-            else:
-                same_key_exact = same_key
             wp = w_peak.float().masked_fill(~peak_valid, 0.0)
 
             if self.training and self.dropout > 0.0:
@@ -274,7 +270,7 @@ class LibraryDonorReadout(nn.Module):
                 keep_exact = keep_analog
 
             analog_ok = pair_valid & (~same_key) & keep_analog
-            exact_ok = pair_valid & same_key_exact & keep_exact
+            exact_ok = same_key[:, :, :R_peak] & keep_exact
 
             # Per-donor intensity-weighted peak alignment summary: (B, R_peak, 6) -> zero-padded to (B, R, 6)
             if R_peak > 0:
@@ -363,16 +359,18 @@ class LibraryDonorReadout(nn.Module):
                 analog_feat, analog_ok, self.analog_enc, self.analog_logit, self.analog_val, self.analog_out,
             )
 
-            # Exact-identity branch (strictly same_key)
+            # Exact identity reads only the aligned prefix.
+            exact_donor = donor_bkr[:, :, :R_peak]
+            exact_peak = peak_bkr[:, :, :R_peak]
             exact_feat = torch.cat(
                 [
-                    donor_bkr,
-                    peak_bkr,
+                    exact_donor,
+                    exact_peak,
                     torch.stack(
                         [
-                            same_add * d_sum,
-                            cos * peak_bkr[..., 5],
-                            mcos * peak_bkr[..., 4],
+                            exact_donor[..., 4] * exact_peak[..., 0],
+                            exact_donor[..., 0] * exact_peak[..., 5],
+                            exact_donor[..., 1] * exact_peak[..., 4],
                         ],
                         dim=-1,
                     ),

@@ -3,7 +3,7 @@ date: 2026-11-25
 line: iso-rag
 arm: live-shifted-donor-serving
 status: completed
-result: "Live H1 packs 19,703 nominees in 9.57 s (144/154 donor coverage, 115 shifted, 818 public rows vetoed); all 19,703 eager FP16 scores finite, exact native parity in all three checked buckets."
+result: "Live H1 packs 19,703 nominees in 9.57 s (144/154 donor coverage, 115 shifted, 818 public rows vetoed); all 19,703 native SM120 FP16 scores finite, exact shared/native parity in all three checked buckets."
 topics: kaggle-serving, compute-infra, library-matching, eval-protocol
 scratch: data/tmp/iso_rag_20261125/live-serving
 ---
@@ -191,3 +191,21 @@ adapter's 9.57 s is a separate CPU measurement. The staged
 bundle is in shadow mode, and the eager qualification ran on
 the 5090. The live copy veto covers the sidecar donor ledger.
 Incumbent nomination consumes separate library features.
+
+
+## 2026-11-25: correction to GPU 25878 dispatch
+
+The frozen `6334fb67e06c` runner passed `compile_iso=False`
+to `score_packed`. This disabled compilation of the outer
+IsoFormer call. `configure_fp16()` set deterministic CUDA
+options, and `model._can_flex` still consulted the physical
+GPU capability. The RTX 5090 therefore ran with native SM120
+dispatch, including eligible FlexAttention calls.
+
+The 19,703 finite rows, exact parity in the three checked
+buckets, 342.39 s shared reader time and 14.7 GiB process
+peak describe that SM120 run. The 18.5 GiB replay declaration
+applies to the same dispatch. The requested SM75 fallback
+check remains open. The serving line is preparing a separate
+24-bag paired comparison with `model._can_flex` forced off and
+the same signed H1 sidecar.

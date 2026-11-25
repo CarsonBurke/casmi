@@ -12,7 +12,14 @@ import torch
 from casmi import receipt
 from casmi.e2s.kpack import rows_id
 from casmi.isoformer.data import PrecomputedBagCPU
-from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES, LibraryEvidence
+from casmi.isoformer.library import (
+    DONOR_FEATURES,
+    MAX_LIBRARY_DONORS,
+    MAX_PEAK_DONORS,
+    PAIR_FEATURES,
+    PEAK_FEATURES,
+    LibraryEvidence,
+)
 
 SPECTRA_INPUTS = tuple(f"{name}.npy" for name in (
     "mz", "w", "off", "kept", "adduct_id", "charge", "carrier_mass", "precursor_mz", "lib_id", "domain_id",
@@ -85,15 +92,25 @@ class LibrarySidecar:
     scan_keys: np.ndarray      # [S, 2]: bag ID, native packed spectrum row
     scan_sizes: np.ndarray     # [S]: number of native peaks, including unmatched ones
     peak_keys: np.ndarray      # [A, 3]: bag ID, native packed spectrum row, local peak index
-    peak: np.ndarray           # [A, R, PEAK_FEATURES]
-    peak_valid: np.ndarray     # [A, R]
-    direct: np.ndarray         # [A, R]
+    peak: np.ndarray           # [A, W, PEAK_FEATURES]
+    peak_valid: np.ndarray     # [A, W]
+    direct: np.ndarray         # [A, W]
+    donor_present: np.ndarray | None = None  # [Q, R], omitted by v1 when W = R
 
     @classmethod
-    def open(cls, path: Path, bags_dir: Path, spectra_dir: Path, graph_dir: Path) -> LibrarySidecar:
+    def open(
+        cls, path: Path, bags_dir: Path, spectra_dir: Path, graph_dir: Path, *,
+        donor_readout: bool | None = None,
+    ) -> LibrarySidecar:
         manifest = json.loads((path / "manifest.json").read_text())
-        if manifest["format"] != "iso-rag-sidecar-v1":
+        format_name = manifest["format"]
+        if format_name not in ("iso-rag-sidecar-v1", "iso-rag-sidecar-v2"):
             raise ValueError("unknown library sidecar format")
+        wide = format_name == "iso-rag-sidecar-v2"
+        if wide and donor_readout is False:
+            raise ValueError("wide library sidecar requires a model with library_donor_readout")
+        if wide != ("donor_present.npy" in manifest["outputs"]):
+            raise ValueError("library sidecar donor presence mask does not match its format")
         binding = {name: bags_dir / name for name in ("bags.parquet", "lists_s3.parquet")}
         if not rows_id(graph_dir):
             raise ValueError("library sidecar requires a native molecule row-order identifier")
@@ -106,28 +123,44 @@ class LibrarySidecar:
                 raise ValueError(f"library sidecar does not bind native input {source}")
         arrays = {}
         for field in fields(cls):
+            if field.name == "donor_present" and not wide:
+                continue
             name = f"{field.name}.npy"
             if manifest["outputs"].get(name) != receipt.file_digest(path / name):
                 raise ValueError(f"library sidecar array changed: {path / name}")
             arrays[field.name] = np.load(path / name, mmap_mode="r", allow_pickle=False)
-        return cls(**arrays)
+        sidecar = cls(**arrays)
+        if wide:
+            for name, width in (("width", sidecar.donor.shape[1]), ("peak_width", sidecar.peak.shape[1])):
+                declared = manifest.get(name)
+                if type(declared) is not int or declared != width:
+                    raise ValueError(f"library sidecar {name} differs from its declared width")
+        return sidecar
 
     def __post_init__(self):
-        if self.bag_ids.ndim != 1 or self.donor.ndim != 3:
-            raise ValueError("bag IDs and donor evidence require one and three dimensions")
+        if self.bag_ids.ndim != 1 or self.donor.ndim != 3 or self.peak.ndim != 3:
+            raise ValueError("bag IDs require one dimension and donor and peak evidence require three")
         _check_keys("bag IDs", self.bag_ids.reshape(-1, 1), 1)
         _check_keys("candidate keys", self.candidate_keys, 2)
         _check_keys("scan keys", self.scan_keys, 2)
         _check_keys("peak keys", self.peak_keys, 3)
-        width = self.donor.shape[1]
+        width, peak_width = self.donor.shape[1], self.peak.shape[1]
+        if self.donor_present is None:
+            if width != peak_width:
+                raise ValueError("donor-only evidence requires a donor presence mask")
+        else:
+            if not 1 <= peak_width <= MAX_PEAK_DONORS or not peak_width < width <= MAX_LIBRARY_DONORS:
+                raise ValueError("invalid wide library sidecar donor and peak widths")
+            if self.donor_present.shape != (len(self.bag_ids), width) or self.donor_present.dtype != bool:
+                raise ValueError("donor_present must be a bool table matching the bag and donor dimensions")
         for field, shape in (
             ("donor", (len(self.bag_ids), width, DONOR_FEATURES)),
             ("pair", (len(self.candidate_keys), width, PAIR_FEATURES)),
             ("same_key", (len(self.candidate_keys), width)),
             ("scan_sizes", (len(self.scan_keys),)),
-            ("peak", (len(self.peak_keys), width, PEAK_FEATURES)),
-            ("peak_valid", (len(self.peak_keys), width)),
-            ("direct", (len(self.peak_keys), width)),
+            ("peak", (len(self.peak_keys), peak_width, PEAK_FEATURES)),
+            ("peak_valid", (len(self.peak_keys), peak_width)),
+            ("direct", (len(self.peak_keys), peak_width)),
         ):
             if getattr(self, field).shape != shape:
                 raise ValueError(f"{field} must have shape {shape}")
@@ -139,6 +172,8 @@ class LibrarySidecar:
                 raise ValueError(f"{field} must use bool")
         if self.scan_sizes.dtype.kind not in "iu" or (self.scan_sizes < 0).any():
             raise ValueError("scan_sizes must hold nonnegative integer counts")
+        if width > peak_width and self.same_key[:, peak_width:].any():
+            raise ValueError("exact-key evidence requires a peak-aligned donor slot")
         if (self.direct & ~self.peak_valid).any():
             raise ValueError("direct evidence requires a valid measured alignment")
 
@@ -169,19 +204,22 @@ class LibrarySidecar:
         peak_keep = pre.bag_valid.numpy()
         if peak_keep.shape[0] != batch:
             raise ValueError("peak batch and library bag IDs are not aligned")
-        peaks, width = peak_keep.shape[1], self.donor.shape[1]
+        peaks, width, peak_width = peak_keep.shape[1], self.donor.shape[1], self.peak.shape[1]
         output = LibraryEvidence(
-            np.zeros((batch, peaks, width, PEAK_FEATURES), dtype=self.peak.dtype),
-            np.zeros((batch, peaks, width), dtype=bool),
-            np.zeros((batch, peaks, width), dtype=bool),
+            np.zeros((batch, peaks, peak_width, PEAK_FEATURES), dtype=self.peak.dtype),
+            np.zeros((batch, peaks, peak_width), dtype=bool),
+            np.zeros((batch, peaks, peak_width), dtype=bool),
             np.zeros((batch, width, DONOR_FEATURES), dtype=self.donor.dtype),
             np.zeros((batch, candidates, width, PAIR_FEATURES), dtype=self.pair.dtype),
             np.zeros((batch, candidates, width), dtype=bool),
+            np.zeros((batch, width), dtype=bool) if self.donor_present is not None else None,
         )
 
         active = bag_ids >= 0
         bag_index, _ = _lookup(self.bag_ids.reshape(-1, 1), bag_ids[active, None], required="bag")
         output.donor[active] = self.donor[bag_index]
+        if self.donor_present is not None:
+            output.donor_valid[active] = self.donor_present[bag_index]
         b, k = np.nonzero(candidate_rows >= 0)
         query = np.column_stack((bag_ids[b], candidate_rows[b, k]))
         candidate_index, _ = _lookup(self.candidate_keys, query, required="candidate")

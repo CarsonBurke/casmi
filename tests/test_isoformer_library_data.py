@@ -1,12 +1,14 @@
 import dataclasses
+import json
 
 import numpy as np
 import pytest
 import torch
 
+from casmi import receipt
 from casmi.isoformer.data import PrecomputedBagCPU
 from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES
-from casmi.isoformer.library_data import LibrarySidecar
+from casmi.isoformer.library_data import SPECTRA_INPUTS, LibrarySidecar, move_library
 
 BIG = (1 << 60) + 7
 
@@ -96,3 +98,63 @@ def test_rejects_ambiguous_physical_key_or_nonphysical_direct_mask():
         dataclasses.replace(sidecar, candidate_keys=key)
     with pytest.raises(ValueError, match="valid measured"):
         dataclasses.replace(sidecar, direct=~sidecar.peak_valid)
+
+
+def test_wide_sidecar_signs_widths_and_presence_and_projects_native_peak_prefix(tmp_path):
+    legacy = _sidecar()
+    width = 25
+    peak_width = 2
+    tail = width - peak_width
+    present = np.array([[True, False, *([False] * tail)], [True, True, *([False] * (tail - 1)), True]])
+    wide = dataclasses.replace(
+        legacy, donor=np.pad(legacy.donor, ((0, 0), (0, tail), (0, 0))),
+        pair=np.pad(legacy.pair, ((0, 0), (0, tail), (0, 0))),
+        same_key=np.pad(legacy.same_key, ((0, 0), (0, tail))), donor_present=present,
+    )
+    wide.donor[1, -1, 0] = 0.75
+    wide.pair[2, -1, 0] = 0.8
+    exact_tail = wide.same_key.copy()
+    exact_tail[2, -1] = True
+    with pytest.raises(ValueError, match="exact-key evidence requires"):
+        dataclasses.replace(wide, same_key=exact_tail)
+
+    spectra = tmp_path / "spectra"
+    graph = tmp_path / "graph"
+    pack = tmp_path / "pack"
+    for path in (spectra, graph, pack):
+        path.mkdir()
+    input_paths = [tmp_path / name for name in ("bags.parquet", "lists_s3.parquet")]
+    input_paths += [spectra / name for name in SPECTRA_INPUTS]
+    for path in input_paths:
+        path.write_bytes(b"fixture")
+    (graph / "packed.json").write_text('{"rows_id":"fixture"}')
+    input_paths.append(graph / "packed.json")
+    for field in dataclasses.fields(wide):
+        np.save(pack / f"{field.name}.npy", getattr(wide, field.name), allow_pickle=False)
+    manifest = {
+        "format": "iso-rag-sidecar-v2",
+        "width": width,
+        "peak_width": peak_width,
+        "inputs": {str(path.relative_to(tmp_path)): receipt.file_digest(path) for path in input_paths},
+        "outputs": {path.name: receipt.file_digest(path) for path in pack.glob("*.npy")},
+    }
+    seal = pack / "manifest.json"
+    seal.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="requires a model with library_donor_readout"):
+        LibrarySidecar.open(pack, tmp_path, spectra, graph, donor_readout=False)
+    out = move_library(_assemble(LibrarySidecar.open(pack, tmp_path, spectra, graph, donor_readout=True)), "cpu")
+    assert out.peak.shape[2] == peak_width and out.pair.shape[2] == width
+    assert out.donor_valid[:, -1].tolist() == [True, False, False]
+    assert out.donor[0, -1, 0] == 0.75
+    assert out.pair[0, 0, -1, 0] == 0.8
+    torch.testing.assert_close(out.peak, _assemble(legacy).peak)
+    assert move_library(_assemble(legacy), "cpu").donor_valid is None
+
+    seal.write_text(json.dumps(manifest | {"peak_width": 4}))
+    with pytest.raises(ValueError, match="peak_width differs"):
+        LibrarySidecar.open(pack, tmp_path, spectra, graph)
+    mask = pack / "donor_present.npy"
+    np.save(mask, ~present, allow_pickle=False)
+    seal.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="array changed.*donor_present"):
+        LibrarySidecar.open(pack, tmp_path, spectra, graph)

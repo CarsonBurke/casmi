@@ -14,7 +14,7 @@ PACK_ARRAYS = tuple(name + ".npy" for name in (
     "s_ce", "s_pmz", "s_mol", "adduct_deltas", "m_formula", "sp_tok", "sp_off", "m_sp",
 )) + ("vocab.json", "build.json")
 FORBIDDEN_RECIPE = ("init", "branch", "synth", "analog_store", "context", "lists", "np_share", "holdout",
-                    "parent_store", "parent_store_sha256", "parent_arm")
+                    "parent_store", "parent_store_sha256", "parent_arm", "parent_initializer")
 
 
 def checked_guard(path: Path) -> dict:

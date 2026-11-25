@@ -149,19 +149,30 @@ def stage_missing(path: Path, missing: np.ndarray, store, spectra, cfg) -> dict:
             "buffer_bytes": int(stage.nbytes)}
 
 
-def count_receipt(base: Path, packed: Path) -> list[dict]:
+def count_receipt(base: Path, packed: Path) -> tuple[list[dict], int | None]:
     manifest = base.with_suffix(".json")
     meta = json.loads(manifest.read_text())
     inputs = [receipt.file_digest(manifest)]
+    keys = None
     if "store" not in meta:  # inherited Stage 2 counts
         parent = Path(meta["base"]).with_suffix(".json")
         inputs.append(receipt.file_digest(parent))
         meta = json.loads(parent.read_text())
+    elif (base.resolve() == packed.resolve().with_name("edges_m2.npz") and "output" not in meta
+          and meta["emission"] == "kinetics" and meta["count"]["instances"] == meta["missing"]):
+        # The native kmine2 top-up predates signed payloads. Pin its inherited count and row layout here,
+        # and bind the full current payload in the new projected-geometry manifest.
+        parent = Path(meta["base"]).with_suffix(".json")
+        previous = json.loads(parent.read_text())
+        if previous["emission"] != "kinetics" or previous["base_counted"] + previous["missing"] != meta["base_counted"]:
+            raise ValueError("the inherited kinetic count receipt differs from the registered top-up")
+        inputs.append(receipt.file_digest(parent))
+        keys = meta["base_counted"] + meta["missing"]
     elif meta.get("output") != receipt.file_digest(base):
         raise ValueError("the sealed edge payload does not match its receipt")
     if Path(meta["store"]).resolve() != packed.resolve() or meta["rows_id"] != train.rows_id(packed):
         raise ValueError("base edge counts refer to a different packed row layout")
-    return inputs
+    return inputs, keys
 
 
 def plan(data: Path, spec: Path, out: Path, additional: tuple[Path, ...] = ()) -> None:
@@ -169,7 +180,8 @@ def plan(data: Path, spec: Path, out: Path, additional: tuple[Path, ...] = ()) -
     bound = train.fit_binding(cfg)
     bases = (Path(cfg.edges_base), *additional)
     packed = Path(cfg.groups) / "packed"
-    receipts = [p for base in bases for p in count_receipt(base, packed)]
+    certified = [count_receipt(base, packed) for base in bases]
+    receipts = [proof for proofs, _ in certified for proof in proofs]
     store, spectra = PackedStore(Path(cfg.groups) / "packed"), PackedSpectra.load(Path(cfg.groups) / "spectra")
     if out.exists():
         raise FileExistsError(out)
@@ -182,9 +194,11 @@ def plan(data: Path, spec: Path, out: Path, additional: tuple[Path, ...] = ()) -
         edges = np.zeros(len(keys), np.int64)
         hits, widest = None, 0
         by_base = {}
-        for base in bases:
+        for base, (_, expected_keys) in zip(bases, certified, strict=True):
             with np.load(base) as existing:
                 have = existing["keys"]
+                if expected_keys is not None and len(have) != expected_keys:
+                    raise ValueError("the native top-up payload differs from its recorded count")
                 index = np.minimum(np.searchsorted(have, keys), len(have) - 1)
                 add = (have[index] == keys) & ~found
                 edges[add] = existing["edges"][index[add]]

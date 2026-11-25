@@ -134,3 +134,30 @@ def test_sealed_warm_recipe_requires_parent_only_at_runtime():
     state = SimpleNamespace(cfg=cfg, schedule_steps=300, schedule=SimpleNamespace(decay=30))
     assert T.Run.warm_scale(state, 200) == 4.
     assert 1. < T.Run.warm_scale(state, 299) < 1.1
+
+
+def test_native_topup_binds_legacy_counts_to_packed_row_order(tmp_path):
+    from casmi import receipt
+    from scripts.omni_np.edges import count_receipt
+
+    packed = tmp_path / "packed"
+    packed.mkdir()
+    (packed / "packed.json").write_text('{"rows_id": "physical-order"}')
+    previous = tmp_path / "edges_kinetics.json"
+    ancestor = {"emission": "kinetics", "base_counted": 13, "missing": 5}
+    receipt.write(previous, ancestor)
+    edge = tmp_path / "edges_m2.npz"
+    meta = {"base": str(previous.with_suffix(".npz")), "base_counted": 18, "missing": 4, "emission": "kinetics",
+            "store": str(packed), "rows_id": "physical-order", "count": {"instances": 4}}
+    note = edge.with_suffix(".json")
+    receipt.write(note, meta)
+    receipts, keys = count_receipt(edge, packed)
+    assert receipts == [receipt.file_digest(note), receipt.file_digest(previous)]
+    assert keys == 22
+    receipt.write(note, meta | {"rows_id": "other-order"})
+    with pytest.raises(ValueError, match="packed row layout"):
+        count_receipt(edge, packed)
+    receipt.write(note, meta)
+    receipt.write(previous, ancestor | {"missing": 6})
+    with pytest.raises(ValueError, match="inherited kinetic count receipt"):
+        count_receipt(edge, packed)

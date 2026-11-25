@@ -40,6 +40,7 @@ from scripts.iso_rag.c1_census import (
 )
 from scripts.iso_rag.pack import FORMAT, MAX_DONORS, STORE_FILES, TABLES
 from scripts.iso_rag.reference_guard import ACQUISITION, copy_components, eligible_reference_rows
+from scripts.iso_rag.retrieve import donor_width_fields, extend_donors
 from scripts.setrank.current_w1 import SOURCES
 
 PANELS = ("w1", "np500-k128", "h1-k128")
@@ -277,12 +278,12 @@ def _cross_adduct_copies(pairs, library):
     return pl.DataFrame({"query_row": q[hits], "reference_row": r[hits], "cosine": scores[hits]})
 
 
-def _top_ranks(hits):
+def _top_ranks(hits, width=MAX_DONORS):
     return (hits.filter(pl.col("sim").is_finite() & (pl.col("sim") > 0))
             .sort("qid", "sim", "lib_row", "query_row", "exact_eligible",
                   descending=[False, True, False, False, True])
             .unique(["qid", "metric_key"], keep="first", maintain_order=True)
-            .group_by("qid", maintain_order=True).head(MAX_DONORS))
+            .group_by("qid", maintain_order=True).head(width))
 
 
 def _score_chunks(windows, cached, query_map, library, blocked, identities):
@@ -328,7 +329,8 @@ def _score_chunks(windows, cached, query_map, library, blocked, identities):
     return top, scored
 
 
-def _w1_exact(data, bags, cached, library, coverage, cap, max_replay, archive, *, count_only=False):
+def _w1_exact(data, bags, cached, library, coverage, cap, max_replay, archive, *,
+              count_only=False, donor_width=MAX_DONORS):
     guard = coverage["signed_guard"]
     analog_guard = coverage["guard"]
     guard_path = data / GUARD / "manifest.json"
@@ -384,8 +386,15 @@ def _w1_exact(data, bags, cached, library, coverage, cap, max_replay, archive, *
     ]).unique()
     if identities["mol_id"].is_duplicated().any():
         raise ValueError("one physical library owner has conflicting certified metric keys")
-    hits, scored = _score_chunks(windows, cached, query_map, library,
-                                 np.isin(components, np.unique(components[blocked])), identities)
+    blocked_refs = np.isin(components, np.unique(components[blocked]))
+    hits, scored = _score_chunks(windows, cached, query_map, library, blocked_refs, identities)
+    if donor_width > MAX_DONORS:
+        # Keep modified-cosine prefix winners. Tail donors use the original
+        # signed Flash ranking after replaying the exact same copy veto.
+        prefix = hits.with_columns(rank=pl.col("lib_row").cum_count().over("qid") - 1)
+        tail = _top_ranks(cached.filter(~pl.Series(blocked_refs[cached["lib_row"].to_numpy()]))
+                          .with_columns(exact_eligible=pl.lit(False)), donor_width)
+        hits = extend_donors(prefix, tail, donor_width, group="qid", key="metric_key")
     return hits, inputs | {
         "copy_replay": counts, "scored_physical_pairs": scored,
         "copy_witnesses": witnesses.height, "cross_adduct_copy_witnesses": cross_count,
@@ -393,7 +402,7 @@ def _w1_exact(data, bags, cached, library, coverage, cap, max_replay, archive, *
     }
 
 
-def _rank_donors(bags, hits, structures, library):
+def _rank_donors(bags, hits, structures, library, *, donor_width=MAX_DONORS):
     indexed = hits["lib_row"].to_numpy()
     if len(indexed) and (indexed.min() < 0 or indexed.max() >= len(library)):
         raise ValueError("cached donor physical row is outside the signed reference library")
@@ -405,7 +414,8 @@ def _rank_donors(bags, hits, structures, library):
                      how="left", validate="m:1")
     if hits["formula"].null_count():
         raise ValueError("a pulled library row has no signed reference formula")
-    slots = _top_ranks(hits).with_columns(rank=pl.col("lib_row").cum_count().over("qid") - 1)
+    slots = (hits if "rank" in hits.columns else
+             _top_ranks(hits, donor_width).with_columns(rank=pl.col("lib_row").cum_count().over("qid") - 1))
     donors = (bags.select("bag_id", "qid").join(slots, on="qid", validate="m:m")
               .select("bag_id", "lib_row", key="metric_key", formula="formula", rank="rank",
                       exact_eligible="exact_eligible", query_row="query_row", sim="sim")
@@ -418,7 +428,9 @@ def _storage(path, names, shown=None):
             "files": {name: receipt.file_digest(path / name) for name in names}}
 
 
-def stage(data: Path, lane: str, out: Path, cap: int, max_replay: int, *, count_only=False):
+def stage(data: Path, lane: str, out: Path, cap: int, max_replay: int, *,
+          count_only=False, donor_width=MAX_DONORS):
+    width_fields = donor_width_fields(donor_width)
     native, bags, rows, meta, evidence, table, query_path = _read_native(data, lane)
     drawings = _drawings(data, lane, rows, meta, table)
     analog_path = data / ANALOG
@@ -441,14 +453,15 @@ def stage(data: Path, lane: str, out: Path, cap: int, max_replay: int, *, count_
     unusable_hits = int((~usable).sum())
     hits = hits.filter(pl.Series(usable))
     if lane == "w1":
-        hits, exact = _w1_exact(data, bags, hits, library, coverage, cap, max_replay, out, count_only=count_only)
+        hits, exact = _w1_exact(data, bags, hits, library, coverage, cap, max_replay, out,
+                               count_only=count_only, donor_width=donor_width)
         if count_only:
             return {"mode": "geometry only", "bags": bags.height, "candidates": rows.height, "exact_lane": exact}
     else:
         name = "np500" if lane == "np500-k128" else "h1"
         checked(query_path / "meta.parquet", coverage["inputs"][name]["spectrum_meta"])
         hits, exact = hits.with_columns(exact_eligible=pl.lit(False)), {}
-    slots, reference = _rank_donors(bags, hits, structures, library)
+    slots, reference = _rank_donors(bags, hits, structures, library, donor_width=donor_width)
     (out / "bags.parquet").symlink_to(native / "bags.parquet")
     rows.write_parquet(out / "lists_s3.parquet")
     drawings.write_parquet(out / "drawings.parquet")
@@ -468,7 +481,7 @@ def stage(data: Path, lane: str, out: Path, cap: int, max_replay: int, *, count_
         if stores["reference_store"]["files"].get(name) != bound:
             raise ValueError(f"historical donors bind a different reference payload: {name}")
     spec = {
-        "format": FORMAT,
+        "format": FORMAT, **width_fields,
         "tables": {role: {"path": file, "digest": receipt.file_digest(out / file)}
                    for role, (file, _) in TABLES.items()},
         "stores": stores, "native_evidence": receipt.file_digest(native / "evidence.json"),
@@ -489,6 +502,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--max-pairs", type=int, default=2_000_000)
     parser.add_argument("--max-replay-pairs", type=int, default=80_000_000)
+    parser.add_argument("--donor-width", type=int, default=MAX_DONORS)
     parser.add_argument("--count-only", action="store_true", help="count W1 physical pair windows without scoring")
     args = parser.parse_args()
     if args.count_only and args.panel != "w1":
@@ -501,7 +515,7 @@ def main():
         out.mkdir()
         with usage.Scope() as scope:
             result = stage(args.data.resolve(), args.panel, out, args.max_pairs, args.max_replay_pairs,
-                           count_only=args.count_only)
+                           count_only=args.count_only, donor_width=args.donor_width)
         result["usage"] = scope.report()
         result["outputs"] = {p.name: receipt.file_digest(p) for p in out.iterdir() if p.is_file()}
         receipt.write(out / "stage.json", result)

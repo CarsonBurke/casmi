@@ -332,7 +332,7 @@ def test_donor_only_tail_abi_analog_only_and_peak_parity():
     h, evidence, peak_valid, cand_valid = _fixture()
     b, k, p, d = h.shape
     r_peak = evidence.peak.shape[2]
-    r_extra = 3
+    r_extra = 25 - r_peak
     ctx_mask = cand_valid.clone()
     w_peak = torch.full((b, p), 1.0 / p)
     peak_model = _trained_fixture(d=d, separate_alignments=True).eval()
@@ -366,6 +366,8 @@ def test_donor_only_tail_abi_analog_only_and_peak_parity():
     out_base = donor_model(evidence, peak_valid, cand_valid, ctx_mask, w_peak)
     assert torch.isfinite(out_on).all()
     assert not torch.allclose(out_on, out_base)
+    unreadable = torch.zeros_like(peak_valid)
+    assert not donor_model(ev_tail_on, unreadable, cand_valid, ctx_mask, w_peak).count_nonzero()
 
     # Even if same_key=True on tail slot, exact_branch MUST stay masked out on tail (zero leak into exact_out!)
     sk_bad = sk_on.clone()

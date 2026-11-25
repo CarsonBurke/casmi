@@ -524,9 +524,13 @@ class _FitParts:
 
 
 def _optimizer_parts(model: IsoFormer, backbone: OmniModel, selected: dict[str, torch.nn.Parameter],
-                     cfg: TrainConfig) -> tuple[list[torch.nn.Parameter], list[torch.optim.Optimizer]]:
-    scales = ({id(p): cfg.graph_adapter_lr_scale for p in model.graph_adapter.parameters()}
-              if cfg.init_graph_adapter_from_backbone and model.graph_adapter is not None else {})
+                     cfg: TrainConfig, *, scales: dict[int, float] | None = None
+                     ) -> tuple[list[torch.nn.Parameter], list[torch.optim.Optimizer]]:
+    if scales is None:
+        scales = ({id(p): cfg.graph_adapter_lr_scale for p in model.graph_adapter.parameters()}
+                  if cfg.init_graph_adapter_from_backbone and model.graph_adapter is not None else {})
+    else:
+        scales = scales.copy()
     hidden = hidden_matrices(model)
     network = model
     if selected:
@@ -538,20 +542,16 @@ def _optimizer_parts(model: IsoFormer, backbone: OmniModel, selected: dict[str, 
     return params, make_optimizers(network, hidden, cfg, lr_scale=scales, params=params)
 
 
-def _verified_backbone_digest(cfg: TrainConfig) -> str | None:
+def _verified_backbone_digest(cfg: TrainConfig, path: Path | None = None) -> str | None:
     if not cfg.backbone_sha256 and cfg.unfreeze_backbone_mode == "none":
         return None
-    sha = receipt.file_digest(Path(cfg.backbone_ckpt))["sha256"]
+    sha = receipt.file_digest(path if path is not None else Path(cfg.backbone_ckpt))["sha256"]
     if cfg.backbone_sha256 and sha != cfg.backbone_sha256:
         raise ValueError("Omni backbone bytes do not match --backbone-sha256")
     return sha
 
 
-def _fit_parts(cfg: TrainConfig, device: torch.device, sha: str | None) -> _FitParts:
-    backbone = load_frozen_omni(Path(cfg.backbone_ckpt), device)
-    model = IsoFormer(_build_model_cfg(cfg, backbone)).to(device)
-    if cfg.init_graph_adapter_from_backbone and model.graph_adapter is not None:
-        model.graph_adapter.load_from_omni(backbone)
+def _select_backbone(cfg: TrainConfig, backbone: OmniModel):
     selected = {}
     if cfg.unfreeze_backbone_mode != "none":
         from casmi.isoformer.backbone import configure_unfreeze
@@ -560,6 +560,15 @@ def _fit_parts(cfg: TrainConfig, device: torch.device, sha: str | None) -> _FitP
         if not selected:
             raise ValueError("unfreeze mode selected no backbone parameters")
     anchors = tuple(p.detach().clone() for p in selected.values()) if cfg.backbone_l2_sp_weight else ()
+    return selected, anchors
+
+
+def _fit_parts(cfg: TrainConfig, device: torch.device, sha: str | None) -> _FitParts:
+    backbone = load_frozen_omni(Path(cfg.backbone_ckpt), device)
+    model = IsoFormer(_build_model_cfg(cfg, backbone)).to(device)
+    if cfg.init_graph_adapter_from_backbone and model.graph_adapter is not None:
+        model.graph_adapter.load_from_omni(backbone)
+    selected, anchors = _select_backbone(cfg, backbone)
     if cfg.compile and device.type == "cuda":
         model.compile_hot_blocks()
     params, opts = _optimizer_parts(model, backbone, selected, cfg)

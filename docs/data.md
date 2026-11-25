@@ -144,6 +144,11 @@ source-pure donor view, blocked identity and acquisition lists, and retained acq
 precursor tape and signed replay schedule. `scripts/omni_np/v4_likelihood.py` plans, packs and consumes it.
 The fixed 16,477-update fit uses `runs/omni/omni-np/v4-mle/`. Its terminal EMA and ancestry receipt,
 along with the signed precursor plan, are required to initialize the V4 comparative fit.
+`data/tmp/omni_np_v4_20261125/rivals/` (13 MiB) binds 1,037,225 rival occurrences published by
+`scripts/omni_np/v4_rivals.py`. The sealed `joint/` recipe, 17 MiB `joint-coverage/` policy and 12 MiB
+`joint-donors/` archive bind the source-pure roster to the native planner and matched positives.
+`joint-geometry/` records 11,602,317 candidate/scan keys, including 5,264,891 staged for residual matching.
+The exact-count staging buffers occupy 34.34 GB and are read by `scripts/omni_np/edges.py count`.
 [V4 experiment](experiments/2026-11-25_omni-np_v4-two-stage.md)
 
 `data/tmp/omni_np_kin2_gap_20261125/` (428 KiB) holds digest-bound training-exposure and paired rank
@@ -191,6 +196,18 @@ written by `casmi.isoformer.train` on the fixed plan. `scripts/iso_unfreeze/scor
 both final EMA receipts before submitting a held score. Each scored shard is signed under
 `data/tmp/iso_unfreeze_20261124/scores/` for the paired rank read.
 [Matched fit and read protocol](experiments/2026-11-24_iso-unfreeze_joint-kinetic-axial.md)
+
+The donor-centred continuation uses `data/tmp/iso_unfreeze_donor_20261125/`. Its
+`geometry/` records the 3,124-update donor cycle, shared Stage 3 geometry and exact count
+deficit. `count/` stages the 208,896 uncovered physical pairs (1.38 GB mmap) for the
+GPU counter. The final `count/edges.npz` and the 3.6 MiB donor plan and 114 MiB
+Stage 3 plan in `exact/` feed both co-trainer arms. The Stage 3 plan excludes mapped
+molecular and spectrum stores from serialization.
+`np500/` binds the same two 43,359-row held views to the clean Omni-NP V2 initializer
+and the native Stage 3 bag adapter. Molecular and spectrum arrays are shared by reference.
+`np500-scores/` retains four fixed-EMA scored views, their signed receipts and the
+per-query exact-key rank read (3.9 MiB) from `donor_held.py` and `held.py`.
+[`donor_plan.py` workflow](experiments/2026-11-25_iso-unfreeze_donor-centred-joint.md)
 
 ## Guarded Spec2FP inputs
 
@@ -1621,6 +1638,21 @@ existing work path. `casmi.isoformer.library_live` reads that
 receipt and packs the guarded evidence just for retained
 Stage 3 nominees. The runner deletes the temporary donor
 sidecar after scoring.
+
+`data/tmp/iso_rag_20261125/wide-donors/` (399 MiB) seals the
+R25/W4 producer check. `live/` contains the H1 adapter output
+for 154 queries and 19,703 candidates. `h1-k128-sidecar/`,
+`np500-k128-sidecar/`, and `clean-z-sidecars/` cover 308,
+975 and 685 offline bags, with input ledgers in sibling
+directories. The H1 R4 control uses the same physical inputs
+and current empty-bag policy. Build with
+`scripts/iso_rag/live_profile.py prepare --donor-width 25`,
+the eval stagers and `scripts.iso_rag.pack`. Stage 3 requires
+the candidate-conditioned donor readout for the signed v2
+bundle. `donor_present.npy` binds scalar-only donor availability.
+Peak geometry and exact evidence use the first four slots.
+[Wide donor record](experiments/2026-11-25_iso-rag_wide-donor-sidecar.md)
+
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
@@ -3071,3 +3103,21 @@ builds it and projects the pinned final writer into exact catalogue ranks for th
 `scripts/editsearch/c3_w1_inject.py` and `scripts/editsearch/c3_w1_inject_score.py`. The latter
 consumes the signed geometry only with a checkpoint-specific Stage 3 permutation admission.
 [Injection experiment](experiments/2026-11-25_c3-iterate_w1-beam-injection.md)
+
+`data/tmp/c3_w1_absent_replay_20261125/` seals the pre-injection, no-RAG Stage 3 v2 routing
+probability on the 2,750 signed W1 bags (`gate/`, 44 KiB). Its separate late `read/` (108 KiB)
+binds the exact archived beam effect and nested ABSENT policies, retaining off-cohort bounds.
+Both are built by `scripts/editsearch/c3_w1_gate_replay.py`.
+[ABSENT experiment](experiments/2026-11-25_c3-iterate_w1-absent-replay.md)
+
+`data/tmp/c3_w1_live_beam_20261125/` contains the all-W1 label-free nomination profile
+(`profile/`, 1.3 MiB), the exact batched top-20% replay (`profile-batched-20/`), its
+comparison receipt (`batch-parity.json`) and the sampled cost attribution (`hotpath.pstats`).
+`scripts/editsearch/c3_w1_live_profile.py` invokes `casmi.absent.live_beam` on signed live
+inputs. `score-stage/` (344 MiB exclusive) seals exact native geometry and reusable whole-bag
+scores for the matched 550-request policy. `support-with-reuse/` (44 KiB) is the separate late
+key and RR-bound read. `score/` (2.5 MiB) seals the 345 fresh native score bags and count suffix.
+`read/` (48 KiB) and `budget-curve.json` contain the full late W1 read and nested CPU costs.
+`scripts/editsearch/c3_w1_live_score.py` builds and consumes those score plans.
+[Live CPU experiment](experiments/2026-11-25_c3-iterate_w1-live-beam.md) ·
+[W1 net-lift experiment](experiments/2026-11-25_c3-iterate_w1-live-score.md)

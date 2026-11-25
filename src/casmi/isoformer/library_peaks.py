@@ -30,6 +30,46 @@ class AlignedReference:
     matched_ions: int
 
 
+@dataclass(frozen=True)
+class PreparedReference:
+    ion: Ion
+    size: int
+    indices: np.ndarray
+    mz: np.ndarray
+    weight: np.ndarray
+
+
+def prepare_reference(mz: np.ndarray, sqrt_weight: np.ndarray, ion: Ion) -> PreparedReference:
+    """Normalize product ions while preserving their native acquisition indices."""
+    idx = np.flatnonzero((mz < ion.mz - 1.6) & (sqrt_weight > 0))
+    weight = sqrt_weight[idx].astype(np.float64)
+    if len(weight):
+        weight /= np.linalg.norm(weight)
+    return PreparedReference(ion, len(mz), idx, mz[idx], weight)
+
+
+def _loss_shift(query: Ion, donor: Ion) -> float | None:
+    shift = query.mz - donor.mz
+    if (query.charge == donor.charge and abs(query.charge) == 1 and query.monomer and donor.monomer
+            and abs(shift) > 2 * TOL_DA):
+        return shift
+    return None
+
+
+def _cosines(query: PreparedReference, donor: PreparedReference, loss: float | None) -> tuple[float, float, int]:
+    qm, qw, dm, dw = query.mz, query.weight, donor.mz, donor.weight
+    cosine, n_direct = modified_cosine(qm, qw, dm, dw, 0.0, TOL_DA)
+    modified, matching = (cosine, n_direct) if loss is None else modified_cosine(qm, qw, dm, dw, loss, TOL_DA)
+    return float(cosine), float(modified), int(matching)
+
+
+def reference_cosines(query: PreparedReference, donor: PreparedReference) -> tuple[float, float, int]:
+    """Measure direct and precursor-shift agreement without per-peak alignment tensors."""
+    if query.ion.charge * donor.ion.charge <= 0 or not len(query.mz) or not len(donor.mz):
+        return 0.0, 0.0, 0
+    return _cosines(query, donor, _loss_shift(query.ion, donor.ion))
+
+
 def align_reference(
     query_mz: np.ndarray,
     query_sqrt_weight: np.ndarray,
@@ -47,34 +87,30 @@ def align_reference(
     Across different carriers, also test the carrier-adjusted neutral mass
     shift. Candidate elemental deltas travel separately in pair features.
     """
-    peak = np.zeros((len(query_mz), PEAK_FEATURES), dtype=np.float32)
-    no_match = np.zeros(len(query_mz), dtype=bool)
-    if query_ion.charge * donor_ion.charge <= 0:
+    return align_prepared_reference(prepare_reference(query_mz, query_sqrt_weight, query_ion),
+                                    prepare_reference(donor_mz, donor_sqrt_weight, donor_ion))
+
+
+def align_prepared_reference(query: PreparedReference, donor: PreparedReference) -> AlignedReference:
+    peak = np.zeros((query.size, PEAK_FEATURES), dtype=np.float32)
+    no_match = np.zeros(query.size, dtype=bool)
+    query_ion, donor_ion = query.ion, donor.ion
+    if query_ion.charge * donor_ion.charge <= 0 or not len(query.mz) or not len(donor.mz):
         return AlignedReference(peak, no_match, no_match.copy(), 0.0, 0.0, 0)
 
-    # Preserve original local indices. Removing the precursor here never
-    # reindexes the sidecar relative to the model's selected peak positions.
-    q_idx = np.flatnonzero((query_mz < query_ion.mz - 1.6) & (query_sqrt_weight > 0))
-    d_idx = np.flatnonzero((donor_mz < donor_ion.mz - 1.6) & (donor_sqrt_weight > 0))
-    if len(q_idx) == 0 or len(d_idx) == 0:
-        return AlignedReference(peak, no_match, no_match.copy(), 0.0, 0.0, 0)
-    qm, dm = query_mz[q_idx], donor_mz[d_idx]
-    qw, dw = query_sqrt_weight[q_idx].astype(np.float64), donor_sqrt_weight[d_idx].astype(np.float64)
-    qw /= np.linalg.norm(qw)
-    dw /= np.linalg.norm(dw)
-
-    same_charge = query_ion.charge == donor_ion.charge
-    comparable_losses = same_charge and abs(query_ion.charge) == 1 and query_ion.monomer and donor_ion.monomer
+    q_idx, qw, dw = query.indices, query.weight, donor.weight
+    comparable_losses = (query_ion.charge == donor_ion.charge and abs(query_ion.charge) == 1
+                         and query_ion.monomer and donor_ion.monomer)
     precursor_shift = query_ion.mz - donor_ion.mz
     carrier_shift = query_ion.carrier_mass - donor_ion.carrier_mass
     neutral_shift = precursor_shift - carrier_shift
     # Disjoint windows give each hypothesis separate evidence. Prefer the
     # measured loss window if the neutral hypothesis would duplicate it.
     separation = 2 * TOL_DA
-    loss = precursor_shift if comparable_losses and abs(precursor_shift) > separation else None
+    loss = _loss_shift(query_ion, donor_ion)
     neutral = (neutral_shift if comparable_losses and abs(carrier_shift) > separation
                and abs(neutral_shift) > separation else None)
-    aligned = align_peaks(qm, dm, neutral, loss)
+    aligned = align_peaks(query.mz, donor.mz, neutral, loss)
     matches = aligned.donor >= 0
     peak[q_idx, 0] = qw
     for channel in range(N_ALIGNMENTS):
@@ -87,6 +123,4 @@ def align_reference(
     valid = no_match
     valid[q_idx] = matches.any(axis=1)
     peak[~valid] = 0
-    cosine, n_direct = modified_cosine(qm, qw, dm, dw, 0.0, TOL_DA)
-    modified, matching = (cosine, n_direct) if loss is None else modified_cosine(qm, qw, dm, dw, loss, TOL_DA)
-    return AlignedReference(peak, valid, direct, float(cosine), float(modified), int(matching))
+    return AlignedReference(peak, valid, direct, *_cosines(query, donor, loss))
