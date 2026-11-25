@@ -121,19 +121,19 @@ else
     cpu round1 23m 4G -m "$beam" propose --inputs "$input_root" --depth 1 --out "$output_root/round1.parquet"
 fi
 for part in round1 base round2 rewrite; do
-    if [[ "$part" == round2 ]]; then
+    if [[ "$part" == round2 && ( "$resume" != 1 || ! -e "$output_root/round2.json" ) ]]; then
         cpu round2 14m 4G -m "$beam" propose --inputs "$input_root" --depth 2 \
             --previous "$output_root/round1.parquet" --scores "$output_root/round1_inv.parquet" \
             --seen "$output_root/round1.parquet" --out "$output_root/round2.parquet"
-    elif [[ "$part" == rewrite ]]; then
+    elif [[ "$part" == rewrite && ( "$resume" != 1 || ! -e "$output_root/rewrite.json" ) ]]; then
         cpu rewrite 8m 3G -m "$beam" propose --inputs "$input_root" --depth 3 --rounds 3 --rewrite \
             --previous "$output_root/round2.parquet" --scores "$output_root/round2_inv.parquet" \
             --prior-scores "$output_root/round1_inv.parquet" --beam 3 --child-cap 8 --slate 22 \
             --seen "$output_root"/{round1,round2}.parquet --out "$output_root/rewrite.parquet"
-        if ! "$venv_python" -c 'import polars as pl, sys; sys.exit(not pl.scan_parquet(sys.argv[1]).select(pl.len()).collect().item())' \
-            "$output_root/rewrite.parquet"; then
-            break
-        fi
+    fi
+    if [[ "$part" == rewrite ]] && ! "$venv_python" -c         'import polars as pl, sys; sys.exit(not pl.scan_parquet(sys.argv[1]).select(pl.len()).collect().item())' \
+        "$output_root/rewrite.parquet"; then
+        break
     fi
     if [[ "$resume" == 1 && -e "$output_root/${part}_packed/prepare.json" ]]; then
         :
@@ -147,7 +147,7 @@ for part in round1 base round2 rewrite; do
     if [[ "$resume" == 1 && -e "$output_root/${part}_inv.json" ]]; then
         continue
     fi
-    gpu "${part}-inverse" 10m 6G 10 -m "$beam" inverse --inputs "$input_root" \
+    gpu "${part}-inverse" 8m 5G 7.5 -m "$beam" inverse --inputs "$input_root" \
         --candidates "$output_root/$part.parquet" --prepared "$output_root/${part}_packed" \
         --ckpt "$switch_weights" --out "$output_root/${part}_inv.parquet"
 done
