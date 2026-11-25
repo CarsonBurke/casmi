@@ -45,19 +45,22 @@ from casmi.omni.model import OmniConfig, OmniModel
 from casmi.omni.train import QueryRead
 
 
-@pytest.mark.parametrize(("list_head", "stage3", "with_library", "carrier_product"), [
-    (False, False, False, False),
-    (True, False, False, False),
-    (True, True, False, False),
-    (True, True, True, False),
-    (True, True, False, True),
-    (True, True, True, True),
+@pytest.mark.parametrize(("list_head", "stage3", "library_readout", "carrier_product"), [
+    (False, False, None, False),
+    (True, False, None, False),
+    (True, True, None, False),
+    (True, True, "peak", False),
+    (True, True, "donor", False),
+    (True, True, None, True),
+    (True, True, "peak", True),
 ])
 def test_joint_read_matches_both_native_readers_and_executes_one_backbone(
-    packed, list_head, stage3, with_library, carrier_product,  # noqa: F811
+    packed, list_head, stage3, library_readout, carrier_product,  # noqa: F811
 ):
     if stage3 and "use_absent_head" not in IsoFormerConfig.__dataclass_fields__:
         pytest.skip("the current runtime predates Stage 3")
+    with_library = library_readout is not None
+    donor_readout = library_readout == "donor"
     store, ss = packed
     spectra = PackedSpectra.build(ss, max_peaks=32)
     cells = QueryCells.of_terms(np.repeat([0, 1], 2), np.zeros(4), np.repeat([0, 1], 2), np.tile([0, 1], 2))
@@ -77,7 +80,8 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(
                                query_dim=32, query_layers=1, query_heads=2, d_row=16, d_q=16,
                                readout_dim=32, readout_heads=4, readout_list=list_head)).eval()
     options = dict(use_absent_head=True, use_fit_summary=True, use_cand_ev=not with_library, cand_struct_bias=True,
-                   library_analog=with_library, library_separate_alignments=with_library) if stage3 else {}
+                   library_analog=with_library, library_separate_alignments=with_library,
+                   library_donor_readout=donor_readout) if stage3 else {}
     cfg = IsoFormerConfig(d_model=32, n_heads=4, cross_heads=4, d_mol=32, d_row=16, n_adducts=len(adducts),
                           q_layers=1, ax_layers=1, ctx_k=2, comparative=True, p_max=12, s_max=2,
                           anchor_bb_log_rho=True, use_subformula_ann=True, frag_atom_bind=True, row_context=True,
@@ -89,7 +93,10 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(
             net.readout.lists.h[-1].weight.fill_(0.025)
         if stage3 and not with_library:
             iso.ev_proj[-1].weight[0, :].fill_(0.3)
-        if with_library:
+        if donor_readout:
+            iso.library_donor.analog_out.weight[0].fill_(0.5)
+            iso.library_donor.exact_out.weight[1].fill_(0.5)
+        elif with_library:
             iso.library.out.weight[0].fill_(0.1)
         if carrier_product:
             iso.carrier_product.cut.bias.fill_(0.1)
@@ -116,9 +123,18 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(
                            cand_ev=values if not with_library else None, cand_ev_valid=observed if not with_library else None)
     if with_library:
         peaks = bag.valid.shape[1]
+        pair = torch.ones((2, cands, 1, PAIR_FEATURES))
+        same_key = torch.zeros((2, cands, 1), dtype=torch.bool)
+        if donor_readout:
+            same_key[0, 0, 0] = True
+            pair[0, 0, 0, 1:] = 0
         library = LibraryEvidence(torch.ones((2, peaks, 1, PEAK_FEATURES)), bag.valid[..., None], bag.valid[..., None],
-                                  torch.ones((2, 1, DONOR_FEATURES)), torch.ones((2, cands, 1, PAIR_FEATURES)),
-                                  torch.zeros((2, cands, 1), dtype=torch.bool))
+                                  torch.ones((2, 1, DONOR_FEATURES)), pair, same_key)
+        if donor_readout:
+            donor = iso.library_donor(library, bag.valid, bag.cand_valid, bag.ctx_mask, bag.w)
+            assert donor[0, 0, 1] != 0  # exact reference
+            assert donor[0, 1, 0] != 0  # analog reference
+            assert not donor[~bag.cand_valid].count_nonzero()
     ref = iso(ref_bb, bag, library_features=library)
     native_omni = QueryRead(net, sh, 4)(v)
 
