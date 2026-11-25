@@ -33,24 +33,34 @@ index, and pushes.
   - The writer for novel truths matters most.
   - No self-attribution in commits.
 
-## Handoff / Active state (2026-11-24 pm, Gemini lead 4518d661)
+## Handoff / Active state (2026-11-24 late pm, Gemini lead 4518d661)
 
-Trunk `main` is pushed with `writer-lossless` (`5cb3e161`/`1eccccde`), `npneg` (`3c9699c0`), `H1 e2e` (`62a906ec`),
-and `simdata` Stage 1 (`99ba9253`). All 5 pillars are now actively staffed in parallel with full-access agents in
-channel `c6fbf78b-6180-45f1-8278-804bad4d729f` (`cagents ls --channel`):
-- `IsoFormer` (`c4477d33`, agy, `.worktrees/gemini-lead`): Stage 1B clean `uk64` read complete; Stage 2 50-step perf
-  profile (`24879`, `d=256 H=8`, `--compile`, background `PeakBag`+Numba workers, CUDA `_BatchPrefetcher`) and
-  `edges_s2` (`24884`) queued.
-- `writer-analog` (`a3d7ff73`, agy, `.worktrees/writer-analog`): step-6k (`24869`) `other` evidence `2.907 nats`
-  (`+0.744` over 9k `lossless_s0`, `80%` GPU busy at `5.38 steps/s`); 6k→9k slice `p3` (`24870`) running at `~508 W` /
-  `100%` GPU, full panel scoring (`24880`/`24881`) chained behind it; Stage 1 guided C3 eval prep (`24885`) running.
-- `gems-pl` (`821d9dbe`, codex/system, `.worktrees/gems-pl`): pivoted from closed `simdata` Stage 1 (`99ba9253`) to
-  high-precision GeMS C.0 unlabelled-NP pseudo-labelling using `IsoFormer 1B` (`acc@p>=0.9=95.1%`) + `lossless_s0` +
-  `omni-kin2` over the audited 391,095-key NP mass index + 20.12M-scan GeMS index.
-- `hwopt` (`987d2d1c`, codex/system, `.worktrees/hwopt`, brief `data/tmp/lead/briefs/hwopt.md`): active.
-- `analog-ctx` (`b61b422b`, codex/system, `.worktrees/analog-ctx`, brief `data/tmp/lead/briefs/analog-ctx.md`): active.
-- `c3-search` (`a0cb2d41`, codex/system, `.worktrees/c3-search`, brief `data/tmp/lead/briefs/c3-search.md`): active.
-- `setrank` (`6e6d16ce`, codex/system, `.worktrees/setrank`, brief `data/tmp/lead/briefs/setrank.md`): active.
+Trunk `main` is pushed at `dca321b8` (`records: ok`, all tests passing; 1h `gpulog` 474–498 W / 83–87% TDP, 1–2% idle).
+All 7 full-access lines are running in parallel in channel `c6fbf78b-6180-45f1-8278-804bad4d729f`:
+- `IsoFormer` (`c4477d33`, agy, `.worktrees/gemini-lead`): `casmi.isoformer` Stage 1B merged on `main` (`fa8d95ad`).
+  Stage 2 perf cut VRAM `16.7 -> 9.7 GiB`, compile `138 -> 57 s`, step `706 -> 205 ms` (3.4×); kernel profile `25022`
+  pinpointed 57.1% in 4 indexing/gather bwd kernels (`25029` re-profile running, Stage 2 Slice 1 `25030` queued; will use
+  `setrank`'s K=128 four-reader union `--nomination`).
+- `writer-analog` (`a3d7ff73`, agy, `.worktrees/writer-analog`): 9k `analog-s0-p3` (`24870`, 82% GPU busy) finished
+  (`evidence 7.096`, `other pmi_rr +.0157` vs `k=0`); split scoring (`24952`) + FP-retriever (`24975`/`25027`) running.
+- `spec2fp` (`b61b422b`, codex/system, `.worktrees/spec2fp`, brief `data/tmp/lead/briefs/spec2fp.md`): pivoted from
+  closed `analog-ctx` Stage 1 (`deca3b37`). Subformula-Transformer -> Formula-Residual Multi-Fingerprint Bayesian
+  Log-Odds + Contrastive reader; verified 1,626,517 guarded fit scans (320,230 public NP), implemented signed
+  subformula-diff attention + exact cross-formula LLR, packing resident tensors -> GPU profile -> gates.
+- `omni-np` (`821d9dbe`, codex/system, `.worktrees/omni-np`, brief `data/tmp/lead/briefs/omni-np.md`): pivoted from
+  paused `gems-pl` (`06afd100`: mainline 1B had 5.8% open-window FA -> 32% precision at 10% prevalence). NP-rebalanced,
+  sparse/single-scan-hardened, strictly-held-out `Omni` kinetic backbone refit attacking `Kin2`'s 71%-e180 bias.
+- `setrank` (`6e6d16ce`, codex/system, `.worktrees/setrank`): merged `7c399ff8` (primitives + 4-panel oracle),
+  `480ab4ca` (certified cache + 5-fold contract + current W1 roster), `e0922e8f` (**K=128 four-reader union nominator**,
+  95.0% reach, `+176` vs `Kin2/64`, `NP C2 94->106`, `NP C3 85->92`, `pub C1 105->131`), and `a55e34f0` (clean `Kin2/64`
+  `1B` control `+.0117 W1`, `+.0392 >=650 Da`). Now running 5-fold cross-fitted SetRank + C1/C2/C3 portfolio on clean
+  `np500`, clean W1 union-128, and zero-shot `H1`.
+- `c3-search` (`a0cb2d41`, codex/system, `.worktrees/c3-search`): strict holdout audit + exact-delta/round-1/2 beam
+  (`24994` round-1 done; `25009` round-2 pack done; `25031` round-2 switch scoring queued; rebasing `28acf083` onto
+  `main` preserving `d180b017` `analogs.py`).
+- `hwopt` (`987d2d1c`, codex/system, `.worktrees/hwopt`): merged `6e9b3292` (-84% reduced-commit mirroring + dual-GPU
+  Stage 2 overlap), `32e9fd81` (compact Morgan 23.61 -> 4.74 GB, 0 bit mismatches across 2.03M rows), and `3482504a`
+  (CPU-staged compact mmap NPneg scoring, GPU lease `-54%`, `MemoryHigh` `-99.2%`). Finishing split/whole e2e parity.
 
 **Merge process.** Agents send `merge request: BRANCH COMMIT`. Check `git merge-tree`, run `python -m casmi.records check`,
 review the diff, merge with `--no-ff`, regenerate the experiments index (`python -m casmi.records index`), and push.
