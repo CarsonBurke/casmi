@@ -3121,3 +3121,9 @@ key and RR-bound read. `score/` (2.5 MiB) seals the 345 fresh native score bags 
 `scripts/editsearch/c3_w1_live_score.py` builds and consumes those score plans.
 [Live CPU experiment](experiments/2026-11-25_c3-iterate_w1-live-beam.md) ·
 [W1 net-lift experiment](experiments/2026-11-25_c3-iterate_w1-live-score.md)
+
+The same directory holds the 137-request worker-count comparison. `profile-batched-05/`
+and `profile-batched-05-w2/` (196 KiB each) are the four- and two-worker CPU profiles from
+`scripts/editsearch/c3_w1_live_profile.py`. `kaggle-gate05-workers.json` binds their ordered
+proposal parity and held-only coverage to the frozen 550-request reference.
+[Worker-count experiment](experiments/2026-11-25_c3-iterate_w1-kaggle-budget.md)
