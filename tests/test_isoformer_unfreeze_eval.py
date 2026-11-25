@@ -1,17 +1,40 @@
 from dataclasses import asdict
 
+import polars as pl
 import pytest
 import torch
 
 from casmi.forward.model import ForwardConfig
 from casmi.isoformer.backbone import backbone_trainable_parameters
-from casmi.isoformer.eval import load_isoformer, load_scoring_models
+from casmi.isoformer.eval import _select_fixed_context, load_isoformer, load_scoring_models
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig
 from casmi.omni.model import OmniConfig, OmniModel
 from casmi.omni.train import _omni_record
 from casmi.receipt import file_digest
 
 CPU = torch.device("cpu")
+
+
+def test_formula_fixed_context_keeps_anchors_inside_each_query_formula():
+    rows = pl.DataFrame({
+        "qid": [1] * 12 + [2],
+        "ik14": [f"c{i}" for i in range(6)] + [f"n{i}" for i in range(6)] + ["c0"],
+        "formula": ["CH4"] * 6 + ["NH3"] * 6 + ["CH4"],
+        "row": range(13),
+        "ok": [True] * 7 + [False] + [True] * 5,
+    }).with_row_index("orig_idx")
+    proposal = rows.select("qid", "ik14").with_columns(
+        score=pl.Series([9., 8., 7., 6., 5., 4., 99., 98., 97., 96., 95., 94., 2.]),
+    )
+    selected = _select_fixed_context(rows, proposal, ctx_k=2, cands=4, by_formula=True)
+    selected = selected.join(rows.select("orig_idx", "formula"), on="orig_idx", maintain_order="left")
+    anchors = {(1, "CH4"): [0, 1], (1, "NH3"): [6], (2, "CH4"): [12]}
+    for chunk in selected.partition_by("unit_q"):
+        assert chunk.height <= 4
+        assert chunk["qid"].n_unique() == 1 and chunk["formula"].n_unique() == 1
+        key = chunk.select("qid", "formula").row(0)
+        assert chunk.filter("ctx_anchor")["orig_idx"].to_list() == anchors[key]
+    assert sorted(selected.filter("is_primary")["orig_idx"]) == rows.filter("ok")["orig_idx"].to_list()
 
 
 @pytest.fixture
