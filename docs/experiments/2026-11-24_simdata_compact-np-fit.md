@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: simdata
 arm: compact-np-fit
-status: running
-result: "Fresh cut-only fit queued from 103,652 guard-clean fit scans (58% NP, 23,784 owners) staged in a 1.033 GB resident pack."
+status: completed
+result: "Fresh compact cuts-only fit improved internal held likelihood from -3.374 to -1.373 at EMA step 504; selected on 2,016 internal validation scans."
 topics: np-chemistry, forward-model, training-recipe, shortcut-leakage, compute-infra
 ---
 
@@ -38,3 +38,7 @@ Cancelled both queued jobs `24795` and `24796` before start after the independen
 `24799` sealed a 1.033 GB compact pack with 103,652 fit and 2,016 selection scans. Fit covers 23,784 owners, including 13,784 NP members and 59,993 NP scans. The v2 schedule still has 37 batches per epoch and the reference peak window is 661,717 entries, retaining the 851,968 capacity. The combined CPU cost was 42.5 s and the largest sampled anon peak was 1.04 GiB (the mirror stage), with 3.80 GiB inclusive peak. Requeue the profile and control with the original predictions and declared limits on this sealed v2 input. [Compact pack](../../data/tmp/simdata_20261124/compact-fit-v2/manifest.json) · [Reference receipt](../../data/tmp/simdata_20261124/resident-reference-v2/manifest.json)
 
 Snapshot `05232105b414` binds the staged CUDA admission `24801` and dependent fresh cuts-only fit `24802`.
+
+### 2026-11-24 · cuts-only result
+
+`24801` passed all native buffer parity checks, with no overflow. Full step median 129.2 ms, including 6.68 ms of GPU collation. The 101 s lease sampled 14% GPU busy (cold compile), 2.8 GiB peak host anon and 14.7 GiB VRAM. The production run `24802` wrote `runs/forward/simdata-cut-only-v2/best.pt`; best EMA at step 504 was −1.37319 LL and .6890 explained intensity fraction over the 2,016 internal scans. First read at step 18 was −3.37419 raw. Autocull fired at step 648 after eight non-improving reads. The fit used 93 s wall, 89 CPU-s, 2.4 GiB peak anon and 12.4 GiB VRAM. Whole-lease GPU busy was 39%, below the >=80% target. The internal validation gain prediction holds. The untouched panel scores are separate. [Training metrics](../../runs/forward/simdata-cut-only-v2/evaluations.json)

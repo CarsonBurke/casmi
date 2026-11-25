@@ -38,6 +38,23 @@ the residual emission study. [Guard record](experiments/2026-11-24_simdata_guard
 [Fit record](experiments/2026-11-24_simdata_compact-np-fit.md) ·
 [Palette record](experiments/2026-11-24_simdata_residual-formula-palette.md)
 
+`residual-geometry-v1/` (142 MiB) stores the disjoint formula support for 42,172 compact structure/adduct views,
+bound to the same guarded fit and formula palette. `scripts/simdata/geometry.py` builds the charged ion m/z and
+term offsets used by `casmi.forward.residual_resident`. `h1-compact/` is the 4.439 GB H1 read package with 76,600
+keyable candidates in 154 complete query bags, reusable compact match plans, and per-structure/adduct ion rows.
+`scripts/simdata/compact_eval.py` builds and scores it and `readout.py` aggregates the paired reads and spectrum
+fidelity. The older `np500-native/` package covers 303,162 DB candidates in 500 bags, 47.37 GB of expanded
+blocks for a matched incumbent forward-v2 replay. The five `np500-compact-*/` packs cover the same rows in 9.84 GB
+for acquisition and rearrangement replay. The `clean-z-compact/` pack contains 688 registered held drawings
+and 2,173 actual acquisitions in 43.5 MB for truth-only fidelity, with each scan bound to its measured owner.
+[Residual support](experiments/2026-11-24_simdata_rearrangement-support.md) ·
+[Matched read](experiments/2026-11-24_simdata_matched-forward-read.md)
+
+`gems-c0-mass-v1/` (181 MB) is the precursor-sorted mass index of all 20,122,333 local GeMS C.0 spectra. The
+float32 values are original measured m/z, aligned to physical HDF5 `scan-row.npy` and unchanged int8 `charge.npy`.
+`scripts/simdata/gems_mass.py` reads only those two source columns. The index supports matched-mass candidate
+retrieval when the simulator passes its gate. [Index record](experiments/2026-11-24_simdata_gems-precursor-index.md)
+
 ## Training candidates for the independent judge
 
 `data/aligned/hardneg/v1/rounds/<iteration>/` stores the measured training bags and competing structures that a writer, catalogue search or judge discovered for each bag. `bags.parquet` identifies the target structure and ordered **array positions** in `data/corpus/spectra_store`. A provider's `spec_id` is a separate identifier. `negatives.parquet` retains the physical spelling, competition key, source, producer, rank and any signed judge margin. Its optional native formula records the hypothesis under which the sequence was scored. The chemical formula and graph ID have separate fields. The first round stores the forbidden target keys and physical scans, including registered spectral copies. Each manifest binds its parent, input artifacts and immutable output files.
