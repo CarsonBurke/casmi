@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: neural-writer-batched
 status: running
-result: "Replaces the timed-out width-300 geometry. Actual clean-z process throughput and five-minute gate pending."
+result: "Q24 ran matched waves 2.56–3.55× faster at 5.86 GiB peak, projecting 632 s steady. CUPTI crashed before sealing a profile. Q48 Flash-prefix and resident BF16 weights registered."
 topics: speed, generation, writer
 code: scripts/editsearch/c3_neural_writer_profile.py, scripts/editsearch/c3_neural_writer.py, src/casmi/denovo/fast_decode.py
 scratch: data/tmp/c3_neural_portfolio_20261125
@@ -84,3 +84,63 @@ The real prompt census confirms seven checkpoint blocks, 30
 five-repeat waves and 130 single-repeat waves, with 330,800
 non-padding attempts. The controller submits the five-minute
 full decode only after the signed profile meets the registered gates.
+
+### 2026-11-25 · Q24 measured speed and profile failure
+
+GPU 26413 measured old/new wave times of 39.10/11.00 s and
+38.88/10.98 s for five repeats, and 5.961/2.327 s and
+5.946/2.316 s for one repeat. For 30 five-repeat and 130
+single-repeat waves, the slower Q24 timings yield 632.5 s
+of steady decode before startup. The ordinary captured path
+completed all timed waves. Entering CUPTI activity tracing
+then caused an illegal memory access on the next graph replay,
+so the qualification receipt and full tape were never issued.
+The failed profile lease used 163.4 s, 171.1 CPU-s, 2.56 GiB
+peak anonymous, 5.86 GiB device and .171 lease-average SM activity.
+
+### 2026-11-25 · Variable self-KV prefix, one-time casts and Q48
+
+The live Inductor output from 26413 calls fused efficient
+attention. It also recasts roughly 28 million decoder weights
+and reads the full 162-slot self-KV for each output token.
+Move the decoder linear weight casts to checkpoint load while
+keeping the tied embedding in FP32. Use Flash with explicit
+valid prefix lengths and a zero-copy token-major self-KV layout.
+After EOS, retain one self-KV token for finished lanes since
+sampling subsequently forces EOS in those lanes. The independent
+supplied-formula V3 round-one tape has 51,968 decoder trajectories
+with mean first EOS position 64.1, median 60, p95 108, and .85%
+beyond token 138. Those unlabeled decoder lengths show how much
+fixed-window self-KV work the Flash path can avoid. No formula or
+draw budgets change.
+
+Increase the active geometry to Q48 by 50 with existing batched
+cross-attention. The schedule needs 15 five-repeat and 65
+single-repeat waves, or 140 padded decoder rounds. Numerical
+admission compares Q6 grouped reference with Q6 live-prefix
+and stored BF16 weights across the same signed prompts. Include
+positions 0, 5, 17, 47, 95 and 137 and retire half the lanes
+at position 24. Keep the .25 max and .03 RMS log-probability
+gates. Time two central waves in each repetition group on Q48
+and collect per-process SM samples during the same timed waves
+from nvidia-smi, outside of CUDA graph instrumentation. Require
+four full steady samples. Keep .80 GPU busy and 285 s full
+runtime projection as the dispatch gates.
+
+The CPU geometry and autocast fixtures use the existing test
+budget. The GPU profile floor is one set of Q6 forced prefixes
+plus 12 Q48 sampling rounds and one capture. Forecast 55–150
+wall s including compilation, 25–85 GPU-s and 2.6–3.6 GiB
+anonymous. Reserve 4,600 MiB host, 11.5 GiB VRAM, three CPUs
+and a three-minute cap. Fixed Q48 self-KV needs 5.93 GiB before
+cross projections, resident prompts, weights and graph scratch.
+Predict 7.4–9.2 GiB measured VRAM. Predict 150–285 s full wall
+if prefix trimming and cached casts provide enough gain beyond
+the shape improvement. The full five-minute cap and signed
+checkpoint format remain in effect. Measure device use before
+setting its final reservation.
+
+CPU 26428 passed all 31 tests in 4.47 pytest wall seconds with
+.65 GB anonymous. The new fixtures check zero-copy self-KV
+views with different lane lengths and preserve the original
+tied embedding when caching BF16 output and decoder projections.

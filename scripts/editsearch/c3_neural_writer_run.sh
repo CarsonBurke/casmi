@@ -37,13 +37,13 @@ fit = verify_writer_release(release)
 Path(sys.argv[2]).write_text(str(fit["checkpoint"]) + "\n")
 ' "$release" "$out/jobs/writer-released.txt"
 if [[ ! -s "$out/tape/draws.json" ]]; then
-    parts="$out/tape-parts-batched"
-    profile="$out/batched-profile.json"
-    gpu neural-writer-batched-profile 4m 5000M 8.0 "$profile" -m scripts.editsearch.c3_neural_writer_profile \
+    parts="$out/tape-parts-flash-prefix"
+    profile="$out/flash-prefix-profile.json"
+    gpu neural-writer-flash-prefix-profile 3m 4600M 11.5 "$profile" -m scripts.editsearch.c3_neural_writer_profile \
         --data "$data" --prompts "$out/prompts" --release "$release" --out "$profile"
-    jq -e '.config.pass' "$profile" >/dev/null || { printf 'Batched writer profile missed its gate.\n' >&2; exit 1; }
+    jq -e '.config.pass' "$profile" >/dev/null || { printf 'Flash-prefix writer profile missed its gate.\n' >&2; exit 1; }
     full_vram=$(jq -er '.config.full_vram' "$profile")
-    gpu neural-writer-batched-decode 5m 5000M "$full_vram" "$parts/done.json" "${writer[@]}" decode \
+    gpu neural-writer-flash-prefix-decode 5m 4600M "$full_vram" "$parts/done.json" "${writer[@]}" decode \
         --data "$data" --prompts "$out/prompts" --release "$release" --out "$parts" --profile "$profile"
     cpu neural-writer-assemble 75s 1500M "$out/tape/draws.json" "${writer[@]}" assemble \
         --prompts "$out/prompts" --release "$release" --parts "$parts" --out "$out/tape"

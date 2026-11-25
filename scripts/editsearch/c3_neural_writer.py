@@ -37,7 +37,8 @@ WIDTH = BUDGET // FORMULA_CAP
 MENUS = ("precursor", "fitted")
 ID = ("qid", "formula")
 BLOCK_ROUNDS = 40
-Q_BATCH = 24
+Q_BATCH = 48
+KERNEL = "grouped-flash-prefix-resident-bf16-v1"
 DRAW_FIELDS = ("ids", "score_cond", "done")
 SNAPSHOT = Path(__file__).resolve().parents[2] / "WORKTREE.json"
 
@@ -198,17 +199,35 @@ def _signed(root: Path, receipt_name: str) -> dict:
     return signed
 
 
+def cache_decoder_weights(model):
+    """Reuse the native autocast weight values over every autoregressive token."""
+    import torch
+
+    from casmi.device import inference_autocast_dtype
+
+    dtype = inference_autocast_dtype(next(model.parameters()).device, fp32=False)
+    # Keep the tied token embedding in its original residual-stream precision.
+    for stack in (model.remaining, model.decoder, model.ctx_attn, model.output):
+        for layer in stack.modules():
+            if isinstance(layer, torch.nn.Linear):
+                for field in ("weight", "bias"):
+                    param = getattr(layer, field)
+                    if param is not None:
+                        setattr(layer, field, torch.nn.Parameter(param.detach().to(dtype), requires_grad=False))
+    return model
+
+
 class DecodeSampler:
     """Keep one graph and the signed prompt tensors resident for the whole lease."""
 
-    def __init__(self, model, vocab, prompts: dict, q_batch: int, *, grouped: bool):
+    def __init__(self, model, vocab, prompts: dict, q_batch: int, *, live_prefix: bool):
         import torch
 
         from casmi.aligned.preference import QueryEncoder
         from casmi.device import inference_autocast_dtype
 
         self.model, self.vocab = model, vocab
-        self.q_batch, self.grouped = q_batch, grouped
+        self.q_batch, self.live_prefix = q_batch, live_prefix
         self.length = model.config.max_len
         self.device = next(model.parameters()).device
         self.amp = inference_autocast_dtype(self.device, fp32=False)
@@ -234,7 +253,7 @@ class DecodeSampler:
             self.workspace = GuidedDecodeWorkspace(
                 self.model, self.vocab, mem, mask, None, None, self.model.token_atoms,
                 width=WIDTH, length=self.length, graph_chunk=23, ctx_mem=cmem,
-                ctx_mask=cmask, use_prior=False, compact_cross=True, grouped_cross=self.grouped,
+                ctx_mask=cmask, use_prior=False, compact_cross=True, grouped_cross=True, live_prefix=self.live_prefix,
             )
         else:
             self.workspace.update_memory(mem, mask, ctx_mem=cmem, ctx_mask=cmask)
@@ -318,16 +337,18 @@ def decode(data: Path, prompts: Path, release: Path, out: Path, profile: Path) -
     for field, path in (("prompts", prompts / "prompts.json"), ("release", release), ("snapshot", SNAPSHOT)):
         require_digest(path, qualification["inputs"][field])
     measured = qualification["config"]
-    if not measured["pass"] or measured["width"] != WIDTH or measured["q_batch"] != Q_BATCH:
+    if (not measured["pass"] or measured["width"] != WIDTH or measured["q_batch"] != Q_BATCH
+            or measured["kernel"] != KERNEL):
         raise ValueError("the signed decoder geometry missed its performance or correctness gate")
     q_batch = measured["q_batch"]
     model, vocab, requests, prompt = decode_inputs(data, prompts, release)
+    cache_decoder_weights(model)
     blocks = decode_blocks(requests, q_batch)
     out.mkdir(parents=True, exist_ok=True)
     run = receipt.receipt({"prompts": prompts / "prompts.json", "release": release, "code": Path(__file__),
                            "snapshot": SNAPSHOT, "profile": profile},
                           {"format": FORMAT, "width": WIDTH, "vocab": vocab.tokens, "q_batch": q_batch,
-                           "length": model.config.max_len, "device": torch.cuda.get_device_name(), "grouped_cross": True,
+                           "length": model.config.max_len, "device": torch.cuda.get_device_name(), "kernel": KERNEL,
                            "blocks": len(blocks)})
     # Each run uses the same frozen source snapshot. The explicit input fields
     # and runtime versions are stable across cold and warm compiler caches.
@@ -341,7 +362,7 @@ def decode(data: Path, prompts: Path, release: Path, out: Path, profile: Path) -
         else:
             todo.append((i, blocks[i]))
     with torch.inference_mode():
-        sampler = DecodeSampler(model, vocab, prompt, q_batch, grouped=True)
+        sampler = DecodeSampler(model, vocab, prompt, q_batch, live_prefix=True)
         try:
             for i, draws in sample(sampler, todo):
                 with _sealed_directory(_checkpoint_path(out, i)) as dest:
