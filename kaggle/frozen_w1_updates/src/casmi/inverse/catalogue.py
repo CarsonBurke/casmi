@@ -175,8 +175,6 @@ def _catalogue_chunk(task):
 
 def plan(cache, smiles: list[str], chunk: int, workers: int, root: Path):
     """A plan for the same sorted append slots, from catalogue hits and ordinary misses."""
-    if cache.root.name == MORGAN:
-        return plan_morgan(cache, smiles, chunk, workers, root)
     digest = os.environ[PIN]
     _, index, arrays, _ = open_catalogue(root, digest)
     rows = np.full(len(smiles), -1, np.int64)
@@ -264,28 +262,66 @@ def _morgan_chunk(task):
     return restore_order(parts, len(iso), ("idx",))
 
 
+def _compact_morgan_chunk(task):
+    path, sha, size, rows, fallback, smiles = task
+    from casmi.generate.morgan_rows import open_bound
+
+    store = open_bound(path, sha, size)
+    if store is not None:
+        n = np.count_nonzero(rows >= 0)
+        try:
+            idx, lengths = store.bits(rows[:n])
+        except (OSError, IndexError, ValueError):
+            return fallback(smiles)
+        if n == len(smiles):
+            return {"idx": idx}, {"off": lengths}
+        values, other = fallback(smiles[n:])
+        return {"idx": np.concatenate((idx, values["idx"]))}, {"off": np.concatenate((lengths, other["off"]))}
+    return fallback(smiles)
+
+
 def plan_morgan(cache, smiles: list[str], chunk: int, workers: int, root: Path):
-    """`plan` for the Morgan bit cache: catalogue drawings' records unpacked from the isomer store by database row
-    (catalogue row = database row; `isomer_store`); drawings off the catalogue, rows the store dropped, and every
-    drawing when there is no matching store, computed. A mirror's spans do not apply: the store is read whole, from local disk (`isomer_store`)."""
+    """Append SMILES and its task plan. Compact hits are read in database order, before uncatalogued drawings.
+
+    Only a complete exact-database catalogue can bind the original order of the compact store by its exact
+    SMILES index. In its absence use the existing local isomer store or the ordinary runtime path.
+    """
+    from casmi.generate.morgan_rows import STORE, open_bound
+
     digest = os.environ[PIN]
     manifest, index, arrays, _ = open_catalogue(root, digest)
-    path = isomer_store(manifest)
-    if path is None:
-        return cache.plan(smiles, chunk, workers)
-    _, db_to_row = _isomer_arrays(path)
-    iso = np.full(len(smiles), -1, np.int64)
+    size, sha = manifest["rows"], manifest["catalogue_sha256"]
+    complete = manifest.get("first_group", 0) == 0 and size == manifest.get("catalogue_rows")
+    compact = open_bound(STORE, sha, size) if complete else None
+    path = isomer_store(manifest) if compact is None else None
+    if compact is None and path is None:
+        return smiles, cache.plan(smiles, chunk, workers)
+    db_rows = np.full(len(smiles), -1, np.int64)
     for start in range(0, len(smiles), cache.LOOKUP_CHUNK):
         pos, records = index.lookup(arrays, smiles[start:start + cache.LOOKUP_CHUNK])
-        if ((records < 0) | (records >= len(db_to_row))).any():  # not this database's rows after all: compute
-            return cache.plan(smiles, chunk, workers)
-        order = np.argsort(records)  # the row map read in order
-        iso[start + pos[order]] = db_to_row[records[order]]
+        if ((records < 0) | (records >= size)).any():
+            return smiles, cache.plan(smiles, chunk, workers)
+        db_rows[start + pos] = records
+    if compact is not None:
+        print(f"Morgan cache: {np.count_nonzero(db_rows >= 0)}/{len(smiles)} new drawings from the compact store",
+              flush=True)
+        order = np.argsort(np.where(db_rows >= 0, db_rows, size), kind="stable")
+        ordered = [smiles[i] for i in order]
+        db_rows = db_rows[order]
+        tasks = [(STORE, sha, size, db_rows[start:start + chunk], cache.compute_chunk, ordered[start:start + chunk])
+                 for start in range(0, len(ordered), chunk)]
+        return ordered, (_compact_morgan_chunk, tasks)
+
+    _, db_to_row = _isomer_arrays(path)
+    hits = np.flatnonzero(db_rows >= 0)
+    order = hits[np.argsort(db_rows[hits])]
+    iso = np.full(len(smiles), -1, np.int64)
+    iso[order] = db_to_row[db_rows[order]]
     tasks = []
     for start in range(0, len(smiles), chunk):
         part = iso[start:start + chunk]
         tasks.append((path, part, cache.compute_chunk, [smiles[start + j] for j in np.flatnonzero(part < 0)]))
-    return _morgan_chunk, tasks
+    return smiles, (_morgan_chunk, tasks)
 
 
 def in_spans(rows: np.ndarray, spans: np.ndarray) -> np.ndarray:

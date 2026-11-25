@@ -6,6 +6,7 @@
 # (casmi_w1_writer.token_env).
 # It refuses unless `local_e2e.sh` passed on this exact bundle: the kernel and every dataset as uploaded
 # (`bundle_receipt.py check`).
+# A verified compact Morgan overlay replaces the default dense isomer attachment.
 #
 # It also requires the bundle's stress receipts (`bundle_receipt.STRESS`) unless `--waive-stress REASON` is given: a
 # push the lead approved before they finished, the reason printed with the missing sets.
@@ -31,9 +32,13 @@ R=/home/marvin/Documents/repositories/casmi
 out=$R/data/tmp/kaggle_arms/$name
 rm -rf "$out" && mkdir -p "$out"
 cp "$HERE/kaggle/writer/casmi_w1_writer.py" "$out/"
-python3 - "$HERE/kaggle/writer/kernel-metadata.json" "$out/kernel-metadata.json" "$name" "$overlay" "$writer" "$@" <<'PY'
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$HERE/scripts/kaggle" python3 - "$HERE/kaggle/writer/kernel-metadata.json" "$out/kernel-metadata.json" "$R/data/kaggle" "$name" "$overlay" "$writer" "$@" <<'PY'
 import json, sys
-src, dst, name, overlay, writer, *extra = sys.argv[1:]
+from pathlib import Path
+
+from bundle_receipt import prefer_compact_morgan
+
+src, dst, data, name, overlay, writer, *extra = sys.argv[1:]
 meta = json.load(open(src))
 if name != "release":  # `release`: the release kernel itself (marvintmb/casmi-w1-writer), as staged
     meta["id"], meta["title"] = f"marvintmb/casmi-arm-{name}", f"casmi-arm-{name}"
@@ -46,7 +51,7 @@ if writer:
     current = [s for s in sources if s.startswith("marvintmb/casmi-writer")]
     assert len(current) == 1, current
     sources[sources.index(current[0])] = f"marvintmb/{writer}"
-meta["dataset_sources"] = [*sources, *(f"marvintmb/{x}" for x in extra)]
+meta["dataset_sources"] = prefer_compact_morgan([*sources, *(f"marvintmb/{x}" for x in extra)], Path(data))
 json.dump(meta, open(dst, "w"), indent=2)
 print(json.dumps(meta["dataset_sources"]))
 PY
