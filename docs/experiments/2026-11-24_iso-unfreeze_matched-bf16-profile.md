@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: iso-unfreeze
 arm: matched-bf16-profile
-status: stopped
-result: "Strict projection verified 13,637 fit and 807 development bags. Native CPU gradients and checkpoint parity passed. Frozen profile 25275 cancelled before admission and treatment 25276 skipped, leaving CUDA throughput and VRAM unmeasured."
+status: running
+result: "Strict fit/development rosters and CPU gradients verified. The original profiles stopped before admission during the RowContext padding correction. Corrected matched CUDA replay pending."
 topics: architecture, omni, training-recipe, shortcut-leakage, speed
 code: src/casmi/isoformer/train.py
 ---
@@ -91,3 +91,26 @@ The queue cancelled frozen job 25275 before its first attempt during wider job c
 Treatment job 25276 skipped its unmet success dependency. Neither job initialized CUDA. The CPU
 gradients and fixture parity above are the measured mechanism, with no device profile or fit result.
 The signed one-epoch plan and matched driver remain available for a new authorized admission.
+
+### 2026-11-24 · Resume on corrected RowContext
+
+Mainline fix `05d57bcb` exports the physical formula validity mask and excludes zero-padded
+`formula_mol = 0` rows from RowContext pooling. Stage 2 headline scores preceding that fix were
+retracted. This arm starts from guarded Omni-NP `ema_3209` and fresh axial weights. It does not
+read the historical Stage 2 checkpoints.
+
+Before requeueing, exercise checkpointed `top-gnn` through the native collator with the same
+molecules in opposite order, so the physical molecule at index zero changes while the invalid
+formula rows continue to point to zero. Predict finite scores and residuals agreeing within
+`1e-5` after aligning candidate slots, and finite, matching gradients under the same loss.
+The fixture requires under 8 CPU-s and .6 GiB anonymous memory, with zero GPU.
+
+Reuse the exact signed lists, one-epoch plan, acquisition rows, schedule and warmup for the two
+50-update profiles on one corrected snapshot. The existing useful-work and memory predictions
+apply. Keep 13.5 GiB VRAM / 5 GiB host for frozen and 19.5 GiB / 6 GiB for checkpointed `top-gnn`.
+The treatment depends on successful frozen execution. Neither arm needs a new geometry pass.
+
+The native permutation fixture passed in 5.15 seconds. Reversing the collator's candidate order
+changed the physical molecule at slot zero. At least 64 invalid formula rows still mapped to zero.
+Live scores, `r_iso`, and finite nonzero gradients through the graph, cleavage, row and emission
+parameters agreed at `rtol=2e-5`, `atol=2e-6` after alignment. There was no edge overflow.
