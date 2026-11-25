@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: gemini
 arm: isoformer-stage2-fragbind-rebal
-status: running
-result: "stage2-full (step3411/step10355) RETRACTED (P0 RowContextBlock formula_mol==0 padding leak: perm_mrr25=.3229, k64+64rnd=.6109 vs k64=.8096; clean unit-1 n=203 showed +.039 real gain at Ep1). Fixed on main (05d57bcb) + gemini-lead (ff078218); clean retrain stage2-clean running."
+status: completed
+result: "stage2-full RETRACTED (P0 formula_mol==0 leak). Clean retrain stage2-clean (3 ep, 10,355 steps, ema_best step 8,610) hits np500 k64 .6237 (+.0235 [+.0073,+.0401] vs kin2 .6002), p256 .6257, 64rnd .6212 (med_dr=.0042, zero pos-0 leak!), median_rho_r_iso=.0145; BUT perm_mrr25=.1564 tripped hard 0.11 gate via +0.486 NP-likeness residual b(c) under weak gauge_weight=.028 + ll gradient starvation -> fixed in Stage 3 v2 (gauge_weight=0.12 + r_only_weight=0.5)."
 topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, shortcut-leakage, speed
 code: src/casmi/isoformer/, scripts/gemini/build_stage2_lists.py, scripts/gemini/count_stage2_edges.py, tests/test_isoformer.py
 runs: runs/isoformer/stage2-clean (retracted: runs/isoformer/stage2-full)
@@ -109,3 +109,26 @@ All checkpoints under `runs/isoformer/stage2-full/` (`step3411`, `step5166`, `st
   - Hard leak/equivariance gate: **`perm_mrr25 <= 0.11`**, `median_rho_r_iso < 0.20`, and **`|k64 - k64+64rnd| < 0.005`**.
   - Clean `np500 k64` MRR@25: **`.635+` at Epoch 1**, **`.650–.680` at Epoch 3** (`>= +.031` over Stage 1B `.6188`, `>= +.050` over `omni-kin2 .6002`), with `tan>=0.8 >= .490` and `heavy>=40 >= .645`.
   - Clean W1 standalone & H1-k128 verified after Epoch 3 before promoting to Kaggle and Stage 3 warm-start.
+
+### 2026-11-25 · Clean Retrain Epoch 3 Results (`runs/isoformer/stage2-clean`, `ema_best.pt` step 8,610)
+
+Completed all 3 full epochs (`10,355` steps across `mlq 25322 -> 25463 -> 25464 -> 25466`, peaks `5.2–5.9 GiB` anon, `11.7–12.5 GiB` VRAM, zero edge overflows, zero recompiles):
+- **Validation progression (`val_units = 2,277`, shuffled candidates):**
+  - Step `0`: `val_ce = 1.0322`, `val_raw_top1 = .9258`
+  - Step `1,722` (`0.5` ep): `val_ce = 0.2286`, `val_raw_top1 = .9275` (already beat poisoned `stage2-full` step `1,722` `0.2409`)
+  - Step `3,444` (`1.0` ep): `val_ce = 0.2132`, `val_raw_top1 = .9354`
+  - Step `5,166` (`1.5` ep): `val_ce = 0.2045`, `val_raw_top1 = .9438` (`step 5,209: .9460`)
+  - Step `6,888` (`2.0` ep): `val_ce = 0.1917`, `val_raw_top1 = .9455`
+  - Step `8,610` (`2.5` ep, `ema_best.pt`): **`val_ce = 0.1915`, `val_top1 = .9526`, `val_raw_top1 = .9460`**
+  - Step `10,355` (`3.0` ep, `ema_last.pt`): `val_ce = 0.1951`, **`val_top1 = .9548`, `val_raw_top1 = .9486`** (`+2.24%` over `val_base_raw_top1 = .9262`).
+- **Held-out `np500` DB (`mlq 25618`, `ema_best.pt` step `8,610`):**
+  - `k64`: **`.6237`** vs `kin2 .6002` (**`+.0235 [+.0073, +.0401]`**), `r_only = .6200` (vs `ll_weighted = .5632`, `+.0568`!).
+  - `k64_p256`: **`.6257`** (`+.0255`, `r_only = .6215`).
+  - `k64_64rnd`: **`.6212`** (`|dmrr| = .0025`, shared-row `med_dr = .0042` across `24,787` rows — **ZERO pos-0 or tail-decoy leak!**).
+  - `k128`: **`.6213`**.
+  - Slices (`k64`): `tan<0.6` **`.7296`** (`+.0410 [+.0187, +.0652]`), `tan 0.6–0.8` `.5486` (`+.0064`), `tan>=0.8` `.4485` (`+.0066`), `heavy>=40` **`.6288`** (`+.0131`), `scans_1` `.5960` (`+.0208`), `scans_2_4` `.6625` (`+.0166`), `scans_5p` **`.6040`** (`+.0342 [+.0051, +.0647]`).
+  - `seen_rival_audit(lists_s2)`: `r_iso +0.2219 SD` (smaller than `kin2 +0.2591 SD` and `ll_weighted +0.3456 SD` — zero negative memorization of seen rivals).
+- **Diagnosis of two findings that directly inform Stage 3 v2:**
+  1. **`perm_control` tripped our hard `0.11` gate (`perm_mrr25 = .1564`, `median_rho_r_iso = .0145`):** Unlike `stage2-full`, there is ZERO pos-0 leak (`k2_rk==1 & T: +0.4231` vs `k2_rk>1 & T: +0.5514`) and near-zero rank correlation (`median_rho_r_iso = 0.0145`). However, under weak `gauge_weight = 0.028` across 3 epochs, `r_iso` developed a `+0.486` NP-likeness/fragment-richness additive residual `b(c)` (`7.8%` of the `+6.21` right-spectrum margin), lifting small-list (`n_cand <= 10`) permuted MRR (`0.4555 -> 0.6167`) while large lists (`n_cand >= 65`) stayed at `.0709`.
+  2. **Why `stage2-clean` gained `+.0255` instead of `+.06+` on close isomers (`tan>=0.8 +.0066`):** On `lists_s2`, frozen `omni-kin2` already achieved `92.6%` in-sample Top-1, starving `dL/dr_iso` on most isomer comparisons (and `stage2-clean` launched before `--r-only-weight 0.5` landed in `4b88a4e9`).
+- **Decision:** Keep `stage2-clean` as our clean Stage 2 diagnostic milestone (do NOT promote while `perm_mrr25 = .1564 > .11`), and carry BOTH fixes directly into **Clean Unified Stage 3 v2 (`runs/isoformer/stage3-v2clean-rag`)**: `4x` stronger `offdiag_gauge` (`--gauge-weight 0.12`) + `--r-only-weight 0.5` + copy-closed Omni V2 (`ema_9627.pt`) + `iso-rag` shifted-peak alignment (`--library-sidecar` + `--library-separate-alignments`).
