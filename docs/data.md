@@ -3322,6 +3322,19 @@ These ledgers are evaluation artifacts.
 [Loss graph](experiments/2026-11-25_c3-iterate_formula-loss-graph.md) ·
 [Structure reach](experiments/2026-11-25_c3-iterate_formula-c3-reach.md)
 
+`data/tmp/c3_formula_fit_20261125/` holds the guarded fitted formula posterior.
+`roster/` (340 KiB) binds 6,000 fit and 1,500 selection owners to 19,858
+physical scans. `features/` (84 MiB) seals the 20 ppm native formula menu
+and 588,369 right-spectrum / 61,766 paired hypotheses, with labels stored
+only for fit and selection. `drift/features/` adds the rescaled evidence
+to the unchanged base tape. Its 110 MiB parent also holds the refitted model
+and late ranks. `fit/`, `balanced/` and `mixture/` hold fixed selection
+and score receipts. `precursor-peak/` (28 KiB) binds the retained centroid
+census. Builders are `scripts/editsearch/c3_formula_fit_{inputs,features,read}.py`.
+[Fit roster](experiments/2026-11-25_c3-iterate_formula-fit-roster.md) ·
+[Posterior](experiments/2026-11-25_c3-iterate_formula-posterior.md) ·
+[Shared drift](experiments/2026-11-25_c3-iterate_formula-shared-drift.md)
+
 `data/tmp/foundations_20261125/stage3-bag-capacity/` holds the Stage 3
 capacity and K16 prototype receipts. The final `native-geometry/`
 ledger (13 MiB) gives one selected pivot and native/full-catalogue
