@@ -13,8 +13,8 @@ roster_sha=68ba373a4c60f6c3f67cc4e81f1ed8c681ae01d49ebebf2ad4f615018efb3710
 checkpoint_sha=b552bdcee543ce7b3937cf91228d51f153b67b76dd2ff45afd26e9c38bf795eb
 
 case "$mode" in
-    none) vram=13.5; memory=5G; profile_limit=8m ;;
-    top-gnn) vram=19.5; memory=6G; profile_limit=11m ;;
+    none) vram=5.5; memory=5.5G; profile_limit=2m30s ;;
+    top-gnn) vram=10; memory=6G; profile_limit=3m ;;
     *) printf 'Expected none or top-gnn, got %s\n' "$mode" >&2; exit 2 ;;
 esac
 

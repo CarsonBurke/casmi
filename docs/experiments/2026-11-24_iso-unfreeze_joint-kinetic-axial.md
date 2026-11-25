@@ -374,3 +374,9 @@ right-minus-wrong change in point estimates is +.01040. The uncertainty permits
 some wrong-spectrum improvement, so this does not certify the full +.01479
 right-spectrum gain as acquisition-specific. The residual correlation failure
 remains decisive. This CPU read took eight lease-s and .52 GiB peak anon.
+
+The first ten clean-z score leases peaked at 4.06 GiB device and 2.83 GiB anon.
+Both remaining parts have capacity within the already measured input geometry.
+Tighten the remaining queued clean-z device declarations to 5.1 GiB and keep
+the 4 GiB host cap. The repeatable fit/profile and score wrappers now default to
+the measured declarations. No score inference or batch geometry changes.
