@@ -371,7 +371,7 @@ def score_table(
                 cands = topk + extra_random
     else:
         sel = df.filter(pl.col("ok")).with_columns(unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True))
-        cands = 64
+        cands = min(64, max(1, sel.group_by("unit_q").len()["len"].max() or 0))
 
     # Build QueryCells on `sel` (indexing rows of `sel` as cell ids 0..len(sel)-1).
     # Sort `unit_q` by (n_spectra, n_cands) so tiny 1-scan units pack together into tight small-bucket batches!
