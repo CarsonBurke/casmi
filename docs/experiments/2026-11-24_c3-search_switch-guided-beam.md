@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: c3-search
 arm: switch-guided-beam
-status: running
-result: "z_np exact slate ceiling 12/204 (.059). Switch + writer PMI full-arm Reach@25 .0490/.1105/.1360 and paired MRR changes −.00402/−.00204/−.00863 on z_np/z_other/np500. Guarded forward and Omni reads pending"
+status: completed
+result: "gate missed. Full guarded fusion z_np Reach@25 .0539→.0490 and ΔMRR −.00508 [−.01126, −.00072]; z_other ΔMRR +.00067, np500 −.00612. Guarded np500 Omni full-arm Reach@25 .206→.230, ΔMRR −.00263. z_np exact slate ceiling 12/204"
 topics: generation, editsearch-guided, c3-absent-truth, inverse, writer
 ---
 
@@ -144,7 +144,8 @@ Job 24986 replayed the blind first-round proxy on the witnessed one-step z_np pa
 queries still had an eligible parent. Two truths entered a parent's first 12 children (parent ranks 6 and 8),
 and neither entered the combined 96-candidate slate. This isolates the principal first-round loss before
 inverse scoring. The run cost 2.1 CPU-s with .637 GiB peak anon.
-[Nomination diagnosis](../../data/tmp/c3_search_20261124/nomination_diagnosis.json).
+[Nomination diagnosis](../../data/tmp/c3_search_20261124/nomination_diagnosis.json) ·
+[Diagnosis script](../../data/tmp/c3_search_20261124/diagnose_nomination.py).
 
 The verified support is 68/204 z_np when direct writer draws and two-edit witnesses are unioned. More
 accurate ranking of the 96 emitted rows cannot restore candidates that the graph proxy already discarded.
@@ -164,7 +165,8 @@ MRR@25 by −.00002 on z_np, −.00008 on z_other, and +.00003 on np500. The gui
 3 new keys that matched truths, respectively. Reach@25 was .049 → .049, .088 → .086, and .198 → .200.
 Every new z_other hit fell below rank 25. This records the archive's additive contribution under its native
 conditional scores. The full beam test uses teacher PMI and separate spectral evidence.
-[Archive read and paired intervals](../../data/tmp/c3_search_20261124/archive_writer_read.json).
+[Archive read and paired intervals](../../data/tmp/c3_search_20261124/archive_writer_read.json) ·
+[Archive read script](../../data/tmp/c3_search_20261124/archive_writer_read.py).
 
 The baseline and round-one inverse packs retained 116,755 and 117,344 candidate rows. CPU jobs 24980 and
 24984 used 171 and 197 CPU-s and peaked at 3.36 and 3.35 GiB anonymous. The original .22 CPU-h estimate
@@ -371,3 +373,40 @@ with a paired interval that includes zero. The Omni replay's major scope times w
 counting, 91.6 s to build or prewarm graph shapes, and 64.7 s for the batched read.
 [Omni metrics](../../data/tmp/c3_search_20261124/benchmark/read_omni/read.json) ·
 [Streaming replay receipt](../../data/tmp/c3_search_20261124/benchmark/omni_np500.json).
+
+### Final shared guarded comparison and decision
+
+The common issuer uses cuts-only forward likelihood, switch joint and lossless writer PMI on all three
+panels. The paired baseline is the same-formula catalogue plus the unguided K=40 writer slate. The full
+arm adds both edit rounds, independent w=.60 writer proposals, and up to eight samples from a single
+restricted peripheral rewrite round. The read uses the observed formula and the signed series and exact
+metric-key veto. Every panel retains its full denominator after the six acquisition copies are removed.
+
+| Panel | n | Reach@25, base → full | Reach@100, base → full | MRR@25, base → full | Paired MRR change, 95% interval |
+|---|---:|---:|---:|---:|---:|
+| z_np | 204 | .0539 → .0490 | .0539 → .0588 | .02680 → .02172 | −.00508 [−.01126, −.00072] |
+| z_other | 534 | .1086 → .1180 | .1086 → .1442 | .03427 → .03494 | +.00067 [−.00509, +.00694] |
+| np500 | 500 | .1960 → .1840 | .2140 → .2820 | .06118 → .05506 | −.00612 [−.01488, +.00332] |
+
+The two-round beam alone yields Reach@25 .0539, .1142 and .1960, Reach@100
+.0588, .1273 and .2820, and paired MRR changes −.00170, +.00104 and −.00102, respectively. Round one
+raises z_other MRR by .00203 and np500 MRR by .00293, with both intervals spanning zero. The full z_np
+arm adds +.00035 from its one new truth and loses −.00543 from incumbent displacement. The final slate
+has 12 exact z_np truths out of 204. The witness audit found 68 before proposal pruning, including direct
+writing. All 46 one-edit witnesses had a qualifying parent; only two survived the per-parent nomination
+cap and neither survived the global first-round cap. This is the binding loss for this implementation.
+The .30 Reach@25 and positive net MRR gate fails.
+
+Job 25108 scored the common 315,916-row table with 950k-pair batches. Its lease took 587.1 s, used
+1,353 CPU-s, and peaked at 3.85 GiB VRAM and 2.68 GiB anon. The 144.2 s of memory-full stalls and
+6.6% GPU busy identify the cold graph streaming and collation as remaining performance costs. Future
+replays of this shape can declare 5 GiB VRAM. Across the successful GPU leases, GPU busy was 2.3–36.9%.
+The 75% gate fails. T4 end-to-end latency remains unverified. CPU-only generation and inverse packing
+ran through `cpujob`; final forward batch collation remained inside its lease.
+
+The focused tests passed on 60 distinct cases. Retain the input and per-query result tables and the inverse
+pack digests. The four transient native inverse packs can be regenerated from the bound round tables.
+[Common metrics](../../data/tmp/c3_search_20261124/benchmark/read/read.json) ·
+[Per-query common ranks](../../data/tmp/c3_search_20261124/benchmark/read/per_query.parquet) ·
+[Forward replay](../../data/tmp/c3_search_20261124/benchmark/forward.json) ·
+[GPU scope and CPU pack receipts](../../data/tmp/c3_search_20261124/benchmark/receipts/).

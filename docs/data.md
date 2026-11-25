@@ -2671,3 +2671,9 @@ inverse packs hold the native spectrum–candidate tensors and the checked physi
 round tables for target-formula scoring and metric-key issuance. The staged driver is
 `scripts/editsearch/c3_benchmark.sh`. The [registered search](experiments/2026-11-24_c3-search_switch-guided-beam.md)
 defines the scoring, resource and candidate caps.
+
+The closed benchmark retains 93 MiB, including the input manifests, per-route witnesses, round candidates,
+the 315,916-row sealed target-formula table, its writer spellings, score columns, and paired per-query ranks.
+`benchmark/receipts/` preserves the CPU pack digests and GPU scope log after the transient inverse packs
+were reclaimed. `benchmark/read/` contains the shared guarded cut-forward, switch and writer read.
+`benchmark/read_omni/` contains the independent 500-query read using the guarded Omni checkpoint.
