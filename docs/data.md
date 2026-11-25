@@ -72,6 +72,12 @@ uses the shared molecule cache and preserves independent open and closed candida
 [Cached diagnostic](experiments/2026-11-24_gems-pl_cached-consensus.md) ·
 [Grounding](experiments/2026-11-24_gems-pl_peak-grounding.md) · [Scorer pack](experiments/2026-11-24_gems-pl_scorer-pack.md)
 
+## Guarded Spec2FP inputs
+
+`data/tmp/spec2fp_20261124/population/` (11 MiB) maps 1,626,517 eligible fit scans and 2,540 internal selection scans to the existing isotope-aware WPack2 128-peak acquisition and molecule rows. It stores only physical and archive ordinals, true retained-peak counts and sampling strata. `scripts/spec2fp/population.py` binds the simdata v2 fit and selection artifacts and verifies the analog-ctx exact-key, series and copy exclusions. [Population audit](experiments/2026-11-24_spec2fp_guarded-inputs.md)
+
+`internal-selection/` (43 MiB) adds the 11,355 signed internal scans absent from the shared archive. `scripts/spec2fp/selection.py` builds four-alternative subformula annotations, physical acquisition fields and row locators. Its union with `population/selection.parquet` covers all 13,895 selection scans, with zero fit identity overlap. The Spec2FP calibration and evaluation protocol consumes both stores. [Calibration inputs](experiments/2026-11-24_spec2fp_internal-calibration-inputs.md) · [Reader protocol](experiments/2026-11-24_spec2fp_formula-residual-reader.md)
+
 ## Training candidates for the independent judge
 
 `data/aligned/hardneg/v1/rounds/<iteration>/` stores the measured training bags and competing structures that a writer, catalogue search or judge discovered for each bag. `bags.parquet` identifies the target structure and ordered **array positions** in `data/corpus/spectra_store`. A provider's `spec_id` is a separate identifier. `negatives.parquet` retains the physical spelling, competition key, source, producer, rank and any signed judge margin. Its optional native formula records the hypothesis under which the sequence was scored. The chemical formula and graph ID have separate fields. The first round stores the forbidden target keys and physical scans, including registered spectral copies. Each manifest binds its parent, input artifacts and immutable output files.
