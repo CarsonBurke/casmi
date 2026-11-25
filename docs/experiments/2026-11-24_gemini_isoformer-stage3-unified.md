@@ -2,11 +2,11 @@
 date: 2026-11-24
 line: gemini
 arm: isoformer-stage3-unified
-status: planned
-result: unknown
-topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, shortcut-leakage, generation
-code: src/casmi/isoformer/model.py, src/casmi/isoformer/loss.py, src/casmi/isoformer/stage3_data.py, src/casmi/isoformer/train_s3.py, src/casmi/isoformer/eval.py, tests/test_isoformer.py
-runs: runs/isoformer/stage3-v1
+status: running
+result: "Clean Unified Stage 3 v2 registered (runs/isoformer/stage3-v2clean-rag): fresh from sealed Omni V2 (ema_9627.pt) + z_absent + --library-sidecar + --library-separate-alignments + --r-only-weight 0.5 + --fit-exclusions, fixed 9,576 steps (2 ep); 15-step zero-sync profile queued."
+topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, shortcut-leakage, generation, library-matching
+code: src/casmi/isoformer/model.py, src/casmi/isoformer/loss.py, src/casmi/isoformer/stage3_data.py, src/casmi/isoformer/train_s3.py, src/casmi/isoformer/eval.py, src/casmi/isoformer/library.py, tests/test_isoformer.py
+runs: runs/isoformer/stage3-v2clean-rag, runs/isoformer/stage3-kin2-clean
 scratch: data/tmp/gemini_20261124/stage3/
 ---
 
@@ -64,3 +64,23 @@ All Stage 3 additions are zero-initialized additive modules verified by 20/20 un
 4. **Falsifiers / pivot rules:**
    - If `perm_control median_rho_r_iso > 0.15` or `s3_edit_vs_sf_delta_r < -0.25`, Stage 3's single-query `lists_s3` loss is leaking structure/edit priors into the trunk -> lower `trunk_lr_scale` to `0.05` (or freeze trunk for `z_absent`-only calibration) and re-verify.
    - If `H1-k128` primary drops relative to `same_formula` more than `stage2_score`, inspect wrong-formula `prec_err` / `ann_w_matched_frac` weighting and increase `mass_window` rival weight.
+
+### 2026-11-25 · Clean Unified Stage 3 v2 Registration (`runs/isoformer/stage3-v2clean-rag`)
+
+Following the P0 `RowContextBlock` fix (`05d57bcb`), candidate shuffling (`ff078218`), `iso-rag` shifted-peak alignment (`bb3e5679`), `r_only_weight` gradient-starvation fix (`4b88a4e9`), zero-sync Stage 3 telemetry (`71bdcf43`), and the `omni-np v2-clean` (`ema_9627.pt`) kinetic LL promotion read (`25519/25521`: strictly beats `sealed-v1` on H1 LL `+.0116`, NP500 LL `+.0079`, W1 `+.0058`, and `+.0580` heavy/minor LL vs Kin2), we register **TWO clean Stage 3 lineages** (strictly separated per `iso-rag` / `iso-unified` protocol):
+
+1. **Track A — Strict Zero-Exposure Fresh Unified Stage 3 (`runs/isoformer/stage3-v2clean-rag`):**
+   - **Backbone:** `runs/omni/omni-np/v2-clean/ema_9627.pt` (fresh `IsoFormer-S3`, zero legacy Kin2 warm-start).
+   - **Data & Guards:** `--s3-dir data/tmp/iso_unified_20261124/lists-s3-strict` (`19,054` train bags = `4,788` batches/ep after `--fit-exclusions data/tmp/iso_rag_20261124/fit-input/blocked-fit-bags.parquet`), copy-closed V2 donor stream `--groups data/tmp/omni_np_v2_20261124/clean-coverage/groups`, `--lists-s2-path data/tmp/omni_np_20261124/rivals-v1/lists.parquet`, `--edges-s2-path data/tmp/omni_np_v2_20261124/clean-coverage/edges.npz`, `--plan-s2-cache data/tmp/gemini_20261124/stage3/plan_omni_np_v2clean_e3_u2.pt` (`cpujob 25673`), `--strict-split --no-cand-ev`.
+   - **Architecture & Objective:** `--comparative 1 --r-only-weight 0.5 --gauge-weight 0.12 --absent-bce-weight 0.5 --library-sidecar data/tmp/iso_rag_20261124/fit-sidecar --library-separate-alignments` (82% W1 NP C2, 75% NP C3, 73% `z_np`, 63% heavy H1 shifted-peak coverage!), `--p-max 160 --s3-max-units 4 --s2-max-units 2`.
+   - **Measured Profile (`mlq 25617`, 15 steps, 69s wall):** `steps_per_epoch = 4,788`, warm step `264–275 ms` (`median 337.9 ms`, `26.96 min/ep`), `peak_vram_gib = 7.42 GiB alloc / 8.5 GiB total`, `anon peak = 4.3 GiB`. Declared `--memory-max 7.0G --vram 10.5 --cpus 4`.
+   - **Predetermined Update Budget:** **`--epochs 2 --fixed-steps 9576`** (`2 * 4,788` steps across resumable `26m` slices, single predetermined `ema_fixed.pt` with zero peeking at in-sample validation!).
+   - **W1 Exposure Note:** Per `821d9dbe`, Omni V2 `ema_9627.pt` carries 25 newly-vetoed containment scans linking only W1 query `2603` — W1 reads will report both full 2,750 and quarantined (excluding `w1-query-flags.parquet` + qid `2603`).
+   - **Evaluation Protocol:** First evaluate `ema_fixed.pt` on `data/tmp/iso_rag_20261124/held-native` `--bag-lane selection` (with `--library-sidecar default=data/tmp/iso_rag_20261124/held-sidecar`), seal via `scripts.iso_rag.held_read --lane selection`, then score `--bag-lane calibration` ONCE; plus `np500-k128` (present + truth-masked C3 AUROC/Brier + `table_perm <= 0.11`), `H1-k128`, and `W1 union-128` (with `w1-query-flags.parquet` quarantine + `eval-w1-sidecar`).
+   - **Pre-registered Predictions (Track A):**
+     - `np500-k128`: beat `omni-v2-clean` LL (`.5378`) and `Kin2` (`.6002`) cleanly (`>= .635` with `--library-sidecar`), `perm_mrr25 <= 0.11`, C3 `P(absent)` AUROC `>= 0.85`.
+     - `H1-k128` primary (multi-formula): `>= .30+` standalone pure spectral+RAG (vs `omni_total .1645` / `omni-v2 LL .1753`, `+.12+` step change!).
+     - `W1 union-128` (`eval-w1-sidecar`, zero LightGBM): beat `e-m1-noprov` (`.4997`) standalone!
+
+2. **Track B — Serving Kin2 Warm-Start Unified Stage 3 (`runs/isoformer/stage3-kin2-clean`):**
+   - Warm-started from clean Epoch-3 `runs/isoformer/stage2-clean/ema_best.pt` (`row_context_format=1`) once `25464/25466` + `ep3-eval` clear all gates, using `--r-only-weight 0.5 --library-sidecar data/tmp/iso_rag_20261124/fit-sidecar --library-separate-alignments --no-cand-ev` for direct Kaggle serving comparison.

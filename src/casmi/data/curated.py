@@ -45,9 +45,16 @@ def flags(candidates: pl.DataFrame, table: Path | None = None) -> pl.DataFrame:
     members = pl.read_parquet(table, columns=["ik14", *SOURCES])
     if members["ik14"].is_duplicated().any():
         raise ValueError(f"curated membership table repeats ik14 keys: {table}")
-    return (candidates.select("qid", "ik14")
-            .join(members, on="ik14", how="left", validate="m:1", maintain_order="left")
-            .with_columns([pl.col(flag).fill_null(False) for flag in SOURCES]))
+    keys = ["qid", "ik14"]
+    flags = (candidates.select(keys)
+             .join(members, on="ik14", how="left", validate="m:1", maintain_order="left")
+             .with_columns(pl.col(flag).fill_null(False) for flag in SOURCES))
+    if "variant_provenance" in candidates.columns:
+        chebi = candidates.select(pl.col("variant_provenance").list.eval(
+            pl.element().struct.field("source") == "chebi",
+        ).list.any().fill_null(False)).to_series()
+        flags = flags.with_columns(in_chebi=pl.col("in_chebi") | chebi)
+    return flags
 
 
 def main() -> None:

@@ -111,6 +111,8 @@ from packaging.utils import canonicalize_name, parse_wheel_filename
 
 from casmi.cache import locked
 from casmi.data import curated as curated_db
+from casmi.data.catalogue_variants import FILENAME as VARIANT_FILENAME
+from casmi.data.catalogue_variants import DrawingVariants
 from casmi.data.domains import DOMAINS
 from casmi.data.library import STORE_FILES
 from casmi.inverse.catalogue import FORMAT as INVERSE_CATALOGUE_FORMAT
@@ -125,6 +127,7 @@ WHEELS = ("polars==1.44.2", "polars-runtime-32==1.44.2", "duckdb==1.5.6", "rdkit
           "lightgbm==4.7.0")
 # The reference library (`casmi.data.library`: the corpus plus MassBank spectra it lacks) replaces the corpus it starts
 # with; test conversion still reads the training store's adduct vocabulary (`casmi.data.test_set`).
+VARIANT_DATA = f"data/db/{VARIANT_FILENAME}"
 DATA = ("data/db/structures.parquet", "data/library/structures.parquet", "data/library/spectra_store",
         "data/corpus/spectra_store/adducts.txt")
 # The files of `DATA` the source reads at test time: a release's assets and overlay together must hold every one.
@@ -391,6 +394,17 @@ def require_data(roots: list[Path]) -> None:
             raise ValueError(f"{root} holds part of the reference library ({held}); stage all of data/library")
 
 
+
+def require_variant_data(roots: list[Path]) -> list[str]:
+    """Validate the installed companion against the primary the live tree will open."""
+    variants = next((root / VARIANT_DATA for root in reversed(roots) if (root / VARIANT_DATA).is_file()), None)
+    if variants is None:
+        return []
+    primary = next(root / "data/db/structures.parquet" for root in reversed(roots)
+                   if (root / "data/db/structures.parquet").is_file())
+    DrawingVariants(variants, primary)
+    return [VARIANT_DATA]
+
 # What of `casmi/analogs.py` the analog index does not depend on: the candidate features computed from the analogs a
 # search returned. A served analogs.py may differ from the one an index was built under only there (and by new
 # definitions and imports none of the rest reads), as S2o-nbL's withholding does, or carry the audited stamp patch.
@@ -598,10 +612,11 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
         for rel in data:
             snapshot(data_root / Path(rel).relative_to("data"), out / rel)
         require_data([base, out])
+        variant_data = require_variant_data([base, out])
         _write_json(out / "casmi-overlay.json",
                     {"inverse": {str(k): str(v) for k, v in (inverse or {}).items()}, "ranker": str(ranker),
                      "forward": str(forward), "ranker_s2": str(ranker_s2), "mode": mode, "data": data,
-                     "requires": list(REQUIRED),
+                     "requires": [*REQUIRED, *variant_data],
                      "ranker_validation": validation, "stage2": stage2_header(out, stage2_backend, forward is not None),
                      "stage1_guided": MODELS["ranker_guided"] if ranker_guided is not None else None,
                      "guided_k": guided_k, "guided_refs": guided_refs})
@@ -635,7 +650,12 @@ def isoformer_binding(checkpoint: Path, backbone: Path, *, incumbent: Path | Non
     """Bind a head to its exact frozen weights and, for a separate backbone, the incumbent's counted geometry."""
     import torch
 
-    from casmi.isoformer.checkpoints import ROW_CONTEXT_FORMAT, checkpoint_digest, require_checkpoint, require_frozen_backbone
+    from casmi.isoformer.checkpoints import (
+        ROW_CONTEXT_FORMAT,
+        checkpoint_digest,
+        require_checkpoint,
+        require_frozen_backbone,
+    )
     from casmi.omni.evaluate import in_tree
 
     identity = checkpoint_digest(checkpoint)
@@ -1447,9 +1467,11 @@ def main() -> None:
         validation = snapshot_models(out, inverse, args.ranker, args.forward, args.ranker_s2, args.legacy_folds,
                                      args.stage2_backend, args.readout, args.envprior, args.ranker_guided,
                                      args.prior_shift)
-        for rel in DATA:
+        data = [*DATA, *([VARIANT_DATA] if (ROOT / VARIANT_DATA).is_file() else [])]
+        for rel in data:
             snapshot(ROOT / rel, out / rel)
         require_data([out])
+        variant_data = require_variant_data([out])
         wheels = out / "wheels"
         wheels.mkdir()
         platforms = [a for p in ("manylinux_2_28_x86_64", "manylinux2014_x86_64") for a in ("--platform", p)]
@@ -1460,7 +1482,7 @@ def main() -> None:
         missing = [w for w in WHEELS if not any(n.lower().startswith(w.split("==")[0].replace("-", "_") + "-") for n in got)]
         if missing:
             raise ValueError(f"wheels not downloaded: {missing}")
-        _write_json(out / "casmi-assets.json", {"wheels": got, "data": DATA, "requires": list(REQUIRED),
+        _write_json(out / "casmi-assets.json", {"wheels": got, "data": data, "requires": [*REQUIRED, *variant_data],
                     "inverse": {str(k): str(v) for k, v in inverse.items()}, "ranker": str(args.ranker),
                     "forward": str(args.forward), "ranker_s2": str(args.ranker_s2), "ranker_validation": validation,
                     "stage2": stage2_header(out, args.stage2_backend, args.forward is not None),

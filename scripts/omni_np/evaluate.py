@@ -513,7 +513,15 @@ def hit64(rows: pl.DataFrame, column: str) -> pl.DataFrame:
 
 def w1_copy_flags(path: Path, queries: pl.DataFrame) -> tuple[pl.DataFrame, Path]:
     manifest = json.loads(path.read_text())
-    if manifest["format"] != "iso-rag-fit-impact-v1":
+    if path.name == "copy-closure.json" and "additional_veto" in manifest["counts"]:
+        fit = path.with_name("manifest.json")
+        signed(path, json.loads(fit.read_text())["new_acquisition_components"])
+        qids = sorted(manifest["counts"]["w1_source_qids"])
+        flags = queries.select("qid", exclude_from_strict_w1=pl.col("qid").is_in(qids))
+        if flags.filter("exclude_from_strict_w1")["qid"].sort().to_list() != qids:
+            raise ValueError("copy-component sources do not address the frozen W1 queries")
+        return flags, fit
+    if manifest.get("format") != "iso-rag-fit-impact-v1":
         raise ValueError("expected a signed fit-component W1 exposure report")
     table = path.with_name("w1-query-flags.parquet")
     signed(table, manifest["outputs"][table.name])

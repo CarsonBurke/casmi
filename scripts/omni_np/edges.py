@@ -186,6 +186,7 @@ def plan(data: Path, spec: Path, out: Path, additional: tuple[Path, ...] = ()) -
         if stages["batches"]:
             names += ["count-ends.npy", "count-batches.npy"]
         summary = {"fit": bound, "recipe": receipt.file_digest(spec), "coverage": train.coverage_binding(cfg, bound),
+                   "donors": train.donor_binding(cfg, bound),
                    "bases": {str(base): receipt.file_digest(base) for base in bases},
                    "base_receipts": receipts, "reused_by_base": by_base,
                    "keys": len(keys), "cached_keys": int(found.sum()), "missing_keys": int((~found).sum()),
@@ -227,7 +228,8 @@ def count(spec: Path, root: Path) -> None:
     use_expandable_segments()
     use_blocking_sync()
     cfg = recipe(spec)
-    if train.fit_binding(cfg) != meta["fit"] or train.coverage_binding(cfg, meta["fit"]) != meta.get("coverage"):
+    if (train.fit_binding(cfg) != meta["fit"] or train.coverage_binding(cfg, meta["fit"]) != meta.get("coverage")
+            or train.donor_binding(cfg, meta["fit"]) != meta.get("donors")):
         raise ValueError("count targets a different audited fit or input coverage")
     keys = np.load(signed(root / "missing.npy", meta["outputs"]["missing.npy"]), allow_pickle=False)
     shape = CountShape(RaggedShape(**meta["count"]["shape"]))
@@ -266,6 +268,9 @@ def merge(spec: Path, root: Path, data: Path = Path("data")) -> None:
     # V2's first staged manifest predates the coverage digest. Prove the
     # policy produces exactly the counted keys and epoch exposures before use.
     coverage = train.coverage_binding(cfg, meta["fit"])
+    donors = train.donor_binding(cfg, meta["fit"])
+    if donors != meta.get("donors"):
+        raise ValueError("matched donor roster changed after geometry staging")
     if coverage != meta.get("coverage"):
         if "coverage" in meta or coverage is None:
             raise ValueError("coverage changed after geometry staging")
@@ -278,7 +283,7 @@ def merge(spec: Path, root: Path, data: Path = Path("data")) -> None:
     np.savez(path, keys=keys[order], edges=edges[order], hits=hits, widest=widest)
     receipt.write(path.with_suffix(".json"), {"plan": receipt.file_digest(plan_file),
                   "store": str((Path(cfg.groups) / "packed").resolve()), "rows_id": train.rows_id(Path(cfg.groups) / "packed"),
-                  "output": receipt.file_digest(path), "coverage": coverage})
+                  "output": receipt.file_digest(path), "coverage": coverage, "donors": donors})
 
 
 def main() -> None:
