@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: w1-autopsy
 arm: forward-complement
-status: running
-result: unknown
+status: completed
+result: "Fixed .5× family-OOF forward fusion raises diagnostic V3 R4 .41350→.44943 (+.03593 [.03027,.04168], 2,736 W1) and .32289→.36689 (+.04400 [.03634,.05175], 1,713 donor-key-disjoint). Raw LL adds .00597/.00789 and peak readout .01165/.01356."
 topics: ranker-gbdt, forward-model, eval-protocol, likelihood-q
 code: scripts/w1_autopsy/forward_complement.py
 scratch: data/tmp/w1_autopsy_20261125/forward-complement/
@@ -54,3 +54,77 @@ gather, followed by grouped ranks and bootstraps, cost an expected
 Use two CPUs, 3.5 GiB cap, 110 s, zero GPU. Focused fixtures
 cover forward masking, constant-signal parity and bag-wise scaling
 with two CPUs, 1.5 GiB cap and a 70 s attempt.
+
+### 2026-11-25 · Measured W1 complementarity
+
+CPU 26145 authenticated both input tapes, reproduced V3 per-bag
+ranks, and projected all 351,632 rows from the fit-bound forward
+matrix. Each native channel was finite for every projected row.
+The lease used 12 wall-s, 6.50 in-scope CPU-s, 1.27 GiB sampled
+anon and 2.25 GiB inclusive. No new model fit or GPU work.
+
+| Fixed score | W1 n=2,736 | Donor-key-disjoint n=1,713 | W1 vs V3 | Disjoint vs V3 |
+| --- | ---: | ---: | ---: | ---: |
+| V3 R4 | .41350 | .32289 | — | — |
+| Family-OOF forward | .34748 | .34882 | −.06602 | +.02593 |
+| Native forward LL | .31889 | .32007 | −.09461 | −.00282 |
+| Native peak readout | .36613 | .36356 | −.04737 | +.04067 |
+| V3 + .50 × OOF forward | .44943 | .36689 | +.03593 | +.04400 |
+| V3 + .50 × native LL | .41946 | .33079 | +.00597 | +.00789 |
+| V3 + .50 × native peak readout | .42514 | .33645 | +.01165 | +.01356 |
+| V3 + .50 × explained intensity | .41116 | .32181 | −.00234 | −.00108 |
+| Reader-selection oracle, V3 or OOF forward | .50407 | .42682 | +.09058 | +.10393 |
+
+Paired family 95% intervals for OOF fusion are
+[+.03027,+.04168] and [+.03634,+.05175]. Raw LL intervals
+are [+.00336,+.00869] and [+.00507,+.01083]. Peak-readout
+intervals are [+.00894,+.01466] and [+.01015,+.01720].
+The .25 and 1 OOF weights yield .43706/.45944 overall
+and .35030/.38414 donor-key-disjoint. They were fixed
+sensitivities. The .50 fusion exceeds OOF forward itself by
+.01807 [+.00161,+.03443] in the disjoint cohort. Against
+the stronger native peak readout there, its advantage is
+.00333 [−.01198,+.01868].
+
+On the full scope, 132 bags rank their truth in the top 25
+only under OOF forward, and 197 only under V3 R4. In the
+disjoint cohort the counts are 87 and 85. The .50 blend
+ranks 1,875/2,736 and 1,034/1,713 truths in the top 25,
+compared with 1,818 and 998 under V3. Enveda C2/sk=F has
+the largest broad cell gain, .60770→.69312, +.08542
+[+.06813,+.10349]. Forward alone is stronger there (.73054).
+The blend gains .06248 [+.02808,+.10150] in NP-member
+C2/sk=F, .03381 [+.02187,+.04675] in public-member C2/sk=F,
+and .01799 [+.00900,+.02794] in public nonmember C3.
+It loses .01260 [−.02627,+.00083] on out-of-role C2/C3
+exact truth references.
+
+The continuous LL and peak-readout channels both carry extra
+signal. The larger family-OOF increment is for the entire
+learned forward score, which includes same-formula and slate
+relative features. It does not identify their individual
+responsibility or the gain of absorbing peak intensity into
+the neural trunk. A guarded teacher/reader comparison should
+preserve candidate-level per-peak density and its rival-relative
+context. Measure the raw likelihood, peak reader and contextual
+aggregation on identical held rows and require the accepted
+checkpoint's permutation admission before a serving decision.
+
+[Signed paired score and cell ledger](../../data/tmp/w1_autopsy_20261125/forward-complement/read.json)
+
+### 2026-11-25 · Direct receipt binding
+
+The first receipt's `candidates` role points to the native
+packed list because its name collided with the projected row
+table. The projected table was verified through the signed
+V3 read and actual row equality. Give it a distinct receipt
+role and bind the V3 permutation report directly. Repeat the
+same read at its registered budget and expect identical ranks
+and paired values.
+
+CPU 26157 emitted bit-identical per-bag parquet bytes and
+identical scope and cell values. The sealed receipt names
+both input rows and the failed V3 permutation control. It
+used 6.31 in-scope CPU-s and 1.21 GiB sampled anon.
+
+[Directly bound score and cell ledger](../../data/tmp/w1_autopsy_20261125/forward-complement-sealed/read.json)
