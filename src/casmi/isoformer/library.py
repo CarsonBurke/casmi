@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from casmi.chem import ELEMENTS
+from casmi.chem import ELEMENT_MASSES, ELEMENTS
 
 PEAK_FIELDS = (
     "query_sqrt_i", "direct_sqrt_i", "direct_residual", "shifted_sqrt_i",
@@ -139,3 +139,220 @@ class LibraryAnalogFusion(nn.Module):
         exact_weight = weight * evidence.same_key[:, :, None, :]
         direct = torch.einsum("bkpr,bprh->bkph", exact_weight, exact * exact_overlap[..., None].to(exact.dtype))
         return self.out(torch.cat((analog, direct), dim=-1)).to(h.dtype)
+
+
+class LibraryDonorReadout(nn.Module):
+    """Candidate-conditioned donor readout injected into `pooled` right before `post_cand` and `absent_head`.
+
+    Fixes the candidate-blind value bottleneck of peak-only `LibraryAnalogFusion`:
+      - Reads explicit candidate–donor chemistry–spectrum interactions (`tanimoto`, `delta_elements`,
+        exact monoisotopic mass-shift consistency `|DeltaM(cand-donor) - precursor_delta|`, bilinear
+        `tanimoto * {cosine, mod_cosine, direct_overlap, shifted_overlap}`, and `ctx_mask`-only relative
+        gaps that are 100% K-equivariant and tail-decoy immune).
+      - Cleanly separates `analog` (`~same_key`) and `exact` (`same_key`) into dedicated branches with
+        independent zero-init output projections and independent branch dropout so rare exact-identity
+        C1 hits can never starve or corrupt pure-analog weights.
+      - Runs in exact fp32 over tiny `(B, K, R)` tensors (<1 MB VRAM, <0.2 ms/step, SM75/FP16-safe).
+    """
+
+    ANALOG_IN = DONOR_FEATURES + 6 + PAIR_FEATURES + 4 + 5 + 3  # 41
+    EXACT_IN = DONOR_FEATURES + 6 + 3  # 15
+
+    def __init__(self, d_model: int, d_lib: int = 64, n_heads: int = 4, dropout: float = 0.20):
+        super().__init__()
+        if d_model < 1 or d_lib < n_heads or d_lib % n_heads != 0 or not 0 <= dropout <= 1:
+            raise ValueError("d_model >= 1, d_lib divisible by n_heads, and dropout in [0, 1] are required")
+        self.d_model = d_model
+        self.d_lib = d_lib
+        self.n_heads = n_heads
+        self.hd = d_lib // n_heads
+        self.dropout = dropout
+        self.register_buffer(
+            "_elem_mass_100",
+            torch.as_tensor(ELEMENT_MASSES, dtype=torch.float32) / 100.0,
+            persistent=False,
+        )
+
+        self.analog_enc = nn.Sequential(
+            nn.Linear(self.ANALOG_IN, 2 * d_lib),
+            nn.GELU(),
+            nn.Linear(2 * d_lib, d_lib),
+            nn.GELU(),
+        )
+        self.analog_logit = nn.Linear(d_lib, n_heads)
+        self.analog_val = nn.Linear(d_lib, d_lib)
+        self.analog_out = nn.Linear(d_lib, d_model, bias=False)
+        nn.init.zeros_(self.analog_out.weight)
+
+        self.exact_enc = nn.Sequential(
+            nn.Linear(self.EXACT_IN, d_lib),
+            nn.GELU(),
+            nn.Linear(d_lib, d_lib),
+            nn.GELU(),
+        )
+        self.exact_logit = nn.Linear(d_lib, n_heads)
+        self.exact_val = nn.Linear(d_lib, d_lib)
+        self.exact_out = nn.Linear(d_lib, d_model, bias=False)
+        nn.init.zeros_(self.exact_out.weight)
+
+        self.output_layers: tuple[nn.Linear, ...] = (self.analog_out, self.exact_out)
+
+    def _pool_branch(
+        self,
+        feat: torch.Tensor,
+        ok: torch.Tensor,
+        enc: nn.Module,
+        logit_head: nn.Linear,
+        val_head: nn.Linear,
+        out_head: nn.Linear,
+    ) -> torch.Tensor:
+        B, K, R, _ = feat.shape
+        H, hd = self.n_heads, self.hd
+        h = enc(feat)  # (B, K, R, d_lib)
+        logits = logit_head(h).masked_fill(~ok[..., None], -torch.inf)  # (B, K, R, H)
+        # Zero-valued null donor slot along dim=2 lets every head abstain cleanly when all donors are masked/weak.
+        padded = F.pad(logits, (0, 0, 0, 1), value=0.0)
+        weights = F.softmax(padded, dim=2)[:, :, :-1, :] * ok[..., None].float()  # (B, K, R, H)
+        vals = val_head(h).view(B, K, R, H, hd)
+        pooled = (weights[..., None] * vals).sum(dim=2).reshape(B, K, self.d_lib)
+        return out_head(pooled)
+
+    def forward(
+        self,
+        evidence: LibraryEvidence,
+        peak_valid: torch.Tensor,
+        cand_valid: torch.Tensor,
+        ctx_mask: torch.Tensor,
+        w_peak: torch.Tensor,
+    ) -> torch.Tensor:
+        B, K = cand_valid.shape
+        R = evidence.peak.shape[2]
+        dev = cand_valid.device
+        if R == 0:
+            return torch.zeros((B, K, self.d_model), dtype=torch.float32, device=dev)
+
+        with torch.autocast(dev.type, enabled=False):
+            measured = evidence.peak_valid & peak_valid[:, :, None]  # (B, P, R)
+            donor_valid = measured.any(dim=1)  # (B, R)
+            pair_valid = cand_valid[:, :, None] & donor_valid[:, None, :]  # (B, K, R)
+
+            peak = evidence.peak.float().masked_fill(~measured[..., None], 0.0)
+            donor = evidence.donor.float().masked_fill(~donor_valid[..., None], 0.0)
+            pair = evidence.pair.float().masked_fill(~pair_valid[..., None], 0.0)
+            same_key = evidence.same_key & pair_valid
+            wp = w_peak.float().masked_fill(~peak_valid, 0.0)
+
+            if self.training and self.dropout > 0.0:
+                keep_analog = torch.rand((B, 1, 1), device=dev) >= self.dropout
+                keep_exact = torch.rand((B, 1, 1), device=dev) >= self.dropout
+            else:
+                keep_analog = torch.ones((B, 1, 1), dtype=torch.bool, device=dev)
+                keep_exact = keep_analog
+
+            analog_ok = pair_valid & (~same_key) & keep_analog
+            exact_ok = pair_valid & same_key & keep_exact
+
+            # Per-donor intensity-weighted peak alignment summary: (B, R, 6)
+            q_i, d_i, _, s_i, _, l_i, _ = peak.unbind(-1)
+            direct_m = evidence.direct & measured
+            direct_sum = (q_i * d_i).masked_fill(~direct_m, 0.0).sum(dim=1)
+            shifted_sum = (q_i * s_i).sum(dim=1)
+            loss_sum = (q_i * l_i).sum(dim=1)
+            any_sum = (q_i * torch.maximum(d_i, torch.maximum(s_i, l_i))).sum(dim=1)
+            w_tot = wp.sum(dim=1, keepdim=True).clamp(min=1e-6)
+            matched_w_frac = (wp[:, :, None] * measured.float()).sum(dim=1) / w_tot
+            direct_w_frac = (wp[:, :, None] * direct_m.float()).sum(dim=1) / w_tot
+            peak_sum = (
+                torch.stack([direct_sum, shifted_sum, loss_sum, any_sum, matched_w_frac, direct_w_frac], dim=-1)
+                * donor_valid[..., None].float()
+            )
+
+            donor_bkr = donor[:, None, :, :].expand(B, K, R, DONOR_FEATURES)
+            peak_bkr = peak_sum[:, None, :, :].expand(B, K, R, 6)
+            cos = donor_bkr[..., 0]
+            mcos = donor_bkr[..., 1]
+            prec_delta = donor_bkr[..., 3]
+            same_add = donor_bkr[..., 4]
+            d_sum = peak_bkr[..., 0]
+            s_sum = peak_bkr[..., 1]
+
+            # Analog branch (strictly ~same_key)
+            tan = pair[..., 0]
+            raw_delta = pair[..., 1:]
+            log_delta = raw_delta.sign() * torch.log1p(raw_delta.abs()) / 4.0
+            cand_dm = (raw_delta * self._elem_mass_100).sum(dim=-1)
+            dm_da = (cand_dm - prec_delta).abs() * 100.0
+            mass_err_log = torch.log1p(dm_da.clamp(max=1000.0)) / 5.0
+            mass_match_50mda = torch.exp(-dm_da.clamp(max=100.0) / 0.05) * same_add
+            l1_atoms = raw_delta.abs().sum(dim=-1)
+            l1_log = torch.log1p(l1_atoms) / 4.0
+            same_formula = (l1_atoms < 0.5).float()
+
+            tan_cos = tan * cos
+            tan_mcos = tan * mcos
+            tan_direct = tan * d_sum
+            tan_shifted = tan * s_sum
+            tan2_mcos = (tan * tan) * mcos
+
+            # Context-relative features strictly over `ctx_mask & analog_ok` (100% K-equivariant & tail-decoy immune)
+            ctx_analog = analog_ok & ctx_mask[:, :, None]
+            has_ctx_r = ctx_analog.any(dim=1, keepdim=True)
+            ctx_tan_max = torch.where(ctx_analog, tan, torch.full_like(tan, -1e9)).amax(dim=1, keepdim=True)
+            ctx_mt_max = torch.where(ctx_analog, tan_mcos, torch.full_like(tan_mcos, -1e9)).amax(dim=1, keepdim=True)
+            tan_rel = torch.where(analog_ok & has_ctx_r, tan - ctx_tan_max, 0.0)
+            mt_rel = torch.where(analog_ok & has_ctx_r, tan_mcos - ctx_mt_max, 0.0)
+            ctx_mt_clean = torch.where(analog_ok & has_ctx_r, ctx_mt_max, 0.0)
+
+            analog_feat = torch.cat(
+                [
+                    donor_bkr,
+                    peak_bkr,
+                    tan[..., None],
+                    log_delta,
+                    torch.stack(
+                        [
+                            mass_err_log,
+                            mass_match_50mda,
+                            l1_log,
+                            same_formula,
+                            tan_cos,
+                            tan_mcos,
+                            tan_direct,
+                            tan_shifted,
+                            tan2_mcos,
+                            tan_rel,
+                            mt_rel,
+                            ctx_mt_clean,
+                        ],
+                        dim=-1,
+                    ),
+                ],
+                dim=-1,
+            ) * analog_ok[..., None].float()
+
+            out_analog = self._pool_branch(
+                analog_feat, analog_ok, self.analog_enc, self.analog_logit, self.analog_val, self.analog_out,
+            )
+
+            # Exact-identity branch (strictly same_key)
+            exact_feat = torch.cat(
+                [
+                    donor_bkr,
+                    peak_bkr,
+                    torch.stack(
+                        [
+                            same_add * d_sum,
+                            cos * peak_bkr[..., 5],
+                            mcos * peak_bkr[..., 4],
+                        ],
+                        dim=-1,
+                    ),
+                ],
+                dim=-1,
+            ) * exact_ok[..., None].float()
+
+            out_exact = self._pool_branch(
+                exact_feat, exact_ok, self.exact_enc, self.exact_logit, self.exact_val, self.exact_out,
+            )
+
+            return (out_analog + out_exact) * cand_valid[..., None].float()

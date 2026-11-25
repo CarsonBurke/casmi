@@ -8,6 +8,7 @@ from casmi.isoformer.library import (
     PAIR_FEATURES,
     PEAK_FEATURES,
     LibraryAnalogFusion,
+    LibraryDonorReadout,
     LibraryEvidence,
 )
 
@@ -190,3 +191,138 @@ def test_single_direct_hypothesis_preserves_exact_reference_read():
     expected = legacy(h, exact, peak_valid, cand_valid)
     actual = separate(h, exact, peak_valid, cand_valid)
     torch.testing.assert_close(actual, expected)
+
+
+def _trained_donor_readout(d=8, *, dropout=0.0):
+    model = LibraryDonorReadout(d, d_lib=8, n_heads=2, dropout=dropout)
+    g = torch.Generator().manual_seed(7)
+    with torch.no_grad():
+        for p in model.parameters():
+            p.copy_(torch.randn(p.shape, generator=g) * 0.15)
+    return model
+
+
+def test_donor_readout_zero_init_and_grad():
+    h, evidence, peak_valid, cand_valid = _fixture()
+    b, k, p, d = h.shape
+    ctx_mask = torch.ones((b, k), dtype=torch.bool)
+    w_peak = torch.full((b, p), 1.0 / p)
+    model = LibraryDonorReadout(d, d_lib=8, n_heads=2, dropout=0.0)
+    out = model(evidence, peak_valid, cand_valid, ctx_mask, w_peak)
+    assert torch.equal(out, torch.zeros(b, k, d))
+    out.sum().backward()
+    assert torch.count_nonzero(model.analog_out.weight.grad) > 0
+    assert torch.count_nonzero(model.exact_out.weight.grad) > 0
+
+
+def test_donor_readout_padding_nan_safety():
+    h, evidence, peak_valid, cand_valid = _fixture()
+    b, k, p, d = h.shape
+    peak_valid[0, 0] = False
+    cand_valid[0, 2] = False
+    evidence.peak_valid[0, :, 1] = False
+    evidence.peak_valid[1] = False
+    ctx_mask = cand_valid.clone()
+    w_peak = torch.full((b, p), 1.0 / p)
+    measured = evidence.peak_valid & peak_valid[..., None]
+    donor_valid = measured.any(dim=1)
+    pair_valid = cand_valid[:, :, None] & donor_valid[:, None, :]
+
+    model = _trained_donor_readout(d=d).eval()
+    expected = model(evidence, peak_valid, cand_valid, ctx_mask, w_peak)
+    masked = evidence._replace(
+        peak=evidence.peak.masked_fill(~measured[..., None], torch.nan),
+        donor=evidence.donor.masked_fill(~donor_valid[..., None], torch.nan),
+        pair=evidence.pair.masked_fill(~pair_valid[..., None], torch.nan),
+    )
+    w_nan = w_peak.masked_fill(~peak_valid, torch.nan)
+    actual = model(masked, peak_valid, cand_valid, ctx_mask, w_nan)
+    torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)
+    assert torch.count_nonzero(actual[0, 2]) == 0
+    assert torch.count_nonzero(actual[1]) == 0
+    actual.sum().backward()
+    assert all(torch.isfinite(param.grad).all() for param in model.parameters())
+
+
+def test_donor_readout_permutations_and_tail_decoy_immunity():
+    h, evidence, peak_valid, cand_valid = _fixture()
+    b, k, p, d = h.shape
+    ctx_mask = torch.tensor([[True, True, False], [True, True, False]])
+    w_peak = torch.linspace(0.1, 0.4, p).expand(b, p)
+    model = _trained_donor_readout(d=d).eval()
+    expected = model(evidence, peak_valid, cand_valid, ctx_mask, w_peak)
+
+    # Candidate & reference permutations
+    cols, refs = torch.tensor([2, 0, 1]), torch.tensor([1, 0])
+    shuffled = LibraryEvidence(
+        evidence.peak[:, :, refs], evidence.peak_valid[:, :, refs], evidence.direct[:, :, refs],
+        evidence.donor[:, refs], evidence.pair[:, cols][:, :, refs], evidence.same_key[:, cols][:, :, refs],
+    )
+    actual = model(shuffled, peak_valid, cand_valid[:, cols], ctx_mask[:, cols], w_peak)
+    torch.testing.assert_close(actual, expected[:, cols], atol=1e-5, rtol=1e-5)
+
+    # Tail decoy (ctx_mask=False, col 2) perturbation must NEVER alter ctx_mask candidates (cols 0, 1)
+    pair_mod = evidence.pair.clone()
+    pair_mod[:, 2, :, 0] = 0.99
+    pair_mod[:, 2, :, 1] = 15.0
+    actual_mod = model(evidence._replace(pair=pair_mod), peak_valid, cand_valid, ctx_mask, w_peak)
+    torch.testing.assert_close(actual_mod[:, :2], expected[:, :2], atol=0.0, rtol=0.0)
+
+
+def test_donor_readout_analog_exact_separation_and_tanimoto_sensitivity():
+    h, evidence, peak_valid, cand_valid = _fixture()
+    b, k, p, d = h.shape
+    ctx_mask = cand_valid.clone()
+    w_peak = torch.full((b, p), 1.0 / p)
+    model = _trained_donor_readout(d=d).eval()
+
+    # Zeroing exact_out leaves purely non-same_key bags untouched
+    no_sk = evidence._replace(same_key=torch.zeros_like(evidence.same_key))
+    base_no_sk = model(no_sk, peak_valid, cand_valid, ctx_mask, w_peak)
+    with torch.no_grad():
+        saved_exact = model.exact_out.weight.clone()
+        model.exact_out.weight.zero_()
+    only_analog = model(no_sk, peak_valid, cand_valid, ctx_mask, w_peak)
+    torch.testing.assert_close(only_analog, base_no_sk, atol=0.0, rtol=0.0)
+
+    # Raising candidate 1's Tanimoto strictly changes analog readout
+    higher_tan = no_sk.pair.clone()
+    higher_tan[:, 1, :, 0] = 0.95
+    shifted_analog = model(no_sk._replace(pair=higher_tan), peak_valid, cand_valid, ctx_mask, w_peak)
+    assert not torch.allclose(shifted_analog[:, 1], only_analog[:, 1])
+
+    # Restoring exact_out activates same_key candidate (0, 0) without touching exact-free candidates when analog_out=0
+    with torch.no_grad():
+        model.exact_out.weight.copy_(saved_exact)
+        model.analog_out.weight.zero_()
+    only_exact = model(evidence, peak_valid, cand_valid, ctx_mask, w_peak)
+    assert torch.count_nonzero(only_exact[:, 0]) > 0
+    assert torch.count_nonzero(only_exact[:, 1:]) == 0
+
+
+def test_donor_readout_independent_branch_dropout(monkeypatch):
+    h, evidence, peak_valid, cand_valid = _fixture()
+    b, k, p, d = h.shape
+    ctx_mask = cand_valid.clone()
+    w_peak = torch.full((b, p), 1.0 / p)
+    model = _trained_donor_readout(d=d, dropout=0.25)
+
+    draws = iter([
+        torch.tensor([[[0.1]], [[0.9]]]),  # analog: drop b=0, keep b=1
+        torch.tensor([[[0.9]], [[0.1]]]),  # exact: keep b=0, drop b=1
+    ])
+    monkeypatch.setattr(torch, "rand", lambda shape, *, device: next(draws).to(device))
+    out = model.train()(evidence, peak_valid, cand_valid, ctx_mask, w_peak)
+
+    # b=0 should equal exact-only; b=1 should equal analog-only
+    model.eval()
+    with torch.no_grad():
+        a_w, e_w = model.analog_out.weight.clone(), model.exact_out.weight.clone()
+        model.analog_out.weight.zero_()
+        ref_exact = model(evidence, peak_valid, cand_valid, ctx_mask, w_peak)
+        model.analog_out.weight.copy_(a_w)
+        model.exact_out.weight.zero_()
+        ref_analog = model(evidence, peak_valid, cand_valid, ctx_mask, w_peak)
+        model.exact_out.weight.copy_(e_w)
+    torch.testing.assert_close(out[0], ref_exact[0])
+    torch.testing.assert_close(out[1], ref_analog[1])

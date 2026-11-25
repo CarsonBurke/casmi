@@ -107,20 +107,21 @@ def _embargo(data: Path, freeze: dict) -> tuple[pl.Series, dict]:
                      "c3_panel": receipt.file_digest(c3_path), "c3_keys": receipt.file_digest(keys), "w1_queries": raw}
 
 
-def _rank(rows: pl.DataFrame, source: str, tie_order: str | None = None) -> pl.DataFrame:
+def _rank(rows: pl.DataFrame, source: str, tie_order: str | None = None, *, cap: int = CAP) -> pl.DataFrame:
     if tie_order is None:
         by, desc = ["qid", "score", "mkey", "smiles"], [False, True, False, False]
     else:
         by, desc = ["qid", tie_order, "mkey", "smiles"], [False] * 4
     selected = (rows.sort(by, descending=desc, nulls_last=True)
                 .unique(["qid", "mkey"], keep="first", maintain_order=True)
-                .group_by("qid", maintain_order=True).head(CAP))
+                .group_by("qid", maintain_order=True).head(cap))
     return selected.with_columns(panel=pl.lit("w1"), source=pl.lit(source), qid=pl.col("qid").cast(pl.Int64),
                                  rank=pl.col("mkey").cum_count().over("qid").cast(pl.Int64),
                                  score=pl.col("score").cast(pl.Float64)).select(SEEDS)
 
 
-def _db(data: Path, qids: pl.DataFrame, blocked: pl.Series, freeze: dict, guards: dict) -> tuple[pl.DataFrame, dict]:
+def _db(data: Path, qids: pl.DataFrame, blocked: pl.Series, freeze: dict, guards: dict, *,
+        cap: int = CAP) -> tuple[pl.DataFrame, dict]:
     release = data / SPEC / "v2-scores/score.json"
     score = read_json(release)
     manifest = score["panels"]["w1"]
@@ -151,8 +152,8 @@ def _db(data: Path, qids: pl.DataFrame, blocked: pl.Series, freeze: dict, guards
                           & pl.col("mkey").str.contains(r"^[A-Z]{14}$"))
     eligible = exact.filter(~pl.col("mkey").is_in(blocked.implode()) & pl.col("spec").is_finite()
                             & pl.col("historical").is_finite() & (pl.col("archive_rank") > 0))
-    arms = (_rank(eligible.with_columns(score=pl.col("spec")), "db_spec2fp"),
-            _rank(eligible.with_columns(score=pl.col("historical")), "db_w1_historical", "archive_rank"))
+    arms = (_rank(eligible.with_columns(score=pl.col("spec")), "db_spec2fp", cap=cap),
+            _rank(eligible.with_columns(score=pl.col("historical")), "db_w1_historical", "archive_rank", cap=cap))
     return pl.concat(arms), {"shortlist": pack["roster"], "exact_issued_rows": _digest(issued["rows.parquet"]),
                             "spec2fp_receipt": receipt.file_digest(release), "spec2fp_pack": manifest["pack"],
                             "spec2fp_scores": manifest["output"], "model": score["model"],
@@ -212,13 +213,15 @@ def _analogs(data: Path, queries: pl.DataFrame, bags: pl.DataFrame, authority: d
                     "scope": "same-series exclusion of every retained analogue was not established"}
 
 
-def w1_inputs(data: Path) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
+def w1_inputs(data: Path, *, db_cap: int = CAP) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
     """Return observed W1 hypotheses, eligible seed lanes and content bindings before labels."""
+    if type(db_cap) is not int or db_cap < 1:
+        raise ValueError("W1 DB cap must be a positive integer")
     cohort, freeze, binding = _cohort(data)
     queries, bags, authority, native = _native(data, cohort, freeze)
     blocked, guards = _embargo(data, freeze)
     active = queries.filter(~pl.col("exclude_from_strict_w1"))
-    db, db_proof = _db(data, active.select("qid"), blocked, freeze, guards)
+    db, db_proof = _db(data, active.select("qid"), blocked, freeze, guards, cap=db_cap)
     analogs, analog_proof = _analogs(data, active, bags, authority, guards, blocked)
     rows = pl.concat([db, analogs]).sort("qid", "source", "rank")
     if rows["mkey"].is_in(blocked.implode()).any():
@@ -226,6 +229,7 @@ def w1_inputs(data: Path) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
     output = queries.select("panel", pl.col("qid").cast(pl.Int64), "pool", "subset", "formula", "spectra",
                             "exclude_from_strict_w1")
     return output, rows, binding | {"native": native, "guard": guards, "db": db_proof, "spectral": analog_proof,
+                                    "db_cap": db_cap,
                                     "denominator": COUNTS, "observed_formula": "metadata only; no oracle formula choice"}
 
 

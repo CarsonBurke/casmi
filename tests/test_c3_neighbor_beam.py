@@ -40,3 +40,11 @@ def test_continuations_protect_exact_keys_and_share_open_states():
     choices = _choices(states, pl.Series([blocked["mkey"]]), scores)
     assert choices.filter(branch="proxy")["mkey"].to_list() == [a["mkey"], b["mkey"], open_state["mkey"]]
     assert choices.filter(branch="guided")["mkey"].to_list() == [b["mkey"], a["mkey"], open_state["mkey"]]
+
+
+def test_widened_issue_masks_founders_only_in_their_own_arm():
+    row = _state("CCCC", 1)
+    k16, k32 = (dict(row, lane=lane) for lane in ("k16", "k32"))
+    blocked = pl.DataFrame([k32], schema=STATE).select("panel", "qid", "mkey", "lane")
+    raw = [{k: v for k, v in state.items() if k not in {"ik14", "mkey"}} for state in (k16, k32)]
+    assert _issue(raw, blocked, 1).select("lane", "mkey").rows() == [("k16", row["mkey"])]

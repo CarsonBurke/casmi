@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: omni-np
 arm: v3-same-ion
-status: running
-result: unknown
+status: completed
+result: "Copy-closed Omni V3 misses promotion at 9,627 updates. H1 heavy/minor truth-formula R improves to .09950 (Kin2 .08202, V2 .05646), joint .08746 trails Kin2 .09466, NP500 .56731, perm .08660, H1 .17480, W1 .28699, z_np .44210 and guarded union 2,015/2,218."
 topics: omni, instrument-shift, np-chemistry, eval-protocol, shortcut-leakage
 ---
 
@@ -62,3 +62,92 @@ CPU `25689` completed in 28 s and 1.20 GiB anon. The 3,154-step archive has the 
 **Before full stage and revised GPU profile.** Populate the verified 3,154-step plan and confirm no cumulative veto appears in either stream. Relative to V2's 167 s full stage and 1.24 GiB anon, predict .040–.11 CPU-h (minimum .020), 1.4 GiB anon (minimum .8), 4 GiB and four slots, 0 GPU-s, 14m10 including the prior cold file-refault risk. Reuse the full archive to profile fixed updates 0–49 spanning all three native buckets. Prior V2's matching fragment/row shapes measured 5.22 GiB host and 9.16 GiB VRAM. The amended maximum has eight more unit slots and fewer query slots. Predict 5.2 GiB anon (minimum 1.8), 9.4 GiB VRAM (minimum 8.5), 3.8–7 useful GPU-s (minimum 3.2), .045–.09 CPU-h including fresh compile (minimum .015), and declare 6.75 GiB host and 10.5 GiB device. Allow 5m30, four slots, priority 2. Admit the fixed fit only after zero-overflow and ≥80% steady GPU-event busy on the native profile.
 
 Full staging is CPU `25693`. The revised GPU profile `25695` waits on its zero-copy preflight and uses the same native archive.
+
+CPU `25693` succeeded at 204 s wall and 1.15 GiB peak anon. The complete mmap archive is 7.0 GiB. The native check accepted the recorded archive digest, fit and cumulative copy binding, with zero veto intersections.
+
+**Fixed external scoring resource registration.** Score only the registered final 9,627 EMA. NP500 right/permutation plus H1 use 4,355,352 exact native instances, one checkpoint, one fp16 family and existing geometry. Forecast 60–87 useful GPU-s (minimum 54), .025–.08 CPU-h (minimum .018), 3.2 GiB anon (minimum 1.5), 9.1 GiB VRAM (minimum 8.5), from the matched 221 s/two-checkpoint lease. Declare 5.75 GiB host and 9.75 GiB VRAM, four slots, priority 2, 6m30 including cold/native variance. W1 plus z_np use 3,886,981 counted instances, with 95–125 GPU-s (minimum 83), .035–.085 CPU-h (minimum .020), 3.8 GiB anon (minimum 1.6), 7.9 GiB VRAM (minimum 6.5), 6 GiB host, 8.75 GiB VRAM, four slots, priority 2 and 6m30. Geometry-check each input with native preflight. Native checkpoint proof requires all 9,627 finite updates, matching live cursor and fit, and direct IsoFormer load. Forecast 3–9 CPU-s (minimum 2), .65 GiB anon (minimum .45), 2 GiB cap with two slots, 0 GPU. CPU reports use a 3 GiB/two-slot lease for NP500, H1 and the heavy/minor per-scan and readout channels, forecast 6–18 CPU-s (minimum 3). W1 full and qualified, exact nomination and z_np use 5 GiB/four slots, 14–65 CPU-s (minimum 9) and ~2.5 GiB anon (minimum 1.3). All CPU reports declare zero GPU.
+
+### 2026-11-25 · GPU profile and first fit slice
+
+GPU `25695` passed 50 native updates across all three shapes, with zero matching overflows and 99.76% steady GPU-event busy. Steady update time was 117.1 ms on the shared GPU. Cold graph prep took 150.4 s, with 8.7 s measured updates and 171.6 s total scope. Resource peaks were 5.22 GiB anon and 9.14 GiB VRAM, with 214.2 CPU-s. Whole-lease attributed busy was 7.3% for the short profile with fresh compilation.
+
+**First native fit slice registration.** Fit steps 0–6,418 with the registered WSD schedule over all 9,627 updates, warmup and EMA taken from the native plan, and EMAs at 3,209 and 6,418. This is three complete 3,154-step cycles plus 165 batches over the total trajectory. No parent model weights are loaded. The measured V3 profile and earlier compiled V2 arm imply roughly 415–575 useful GPU-s for this slice (minimum 406), .085–.17 CPU-h (minimum .036), around 4.8–5.22 GiB anon (minimum 1.8), and about 9.2 GiB VRAM (minimum 8.45). Declare 6.75 GiB host and 10.0 GiB VRAM with four slots and priority 2. Allow 26m25 based on up to 214 ms under observed shared contention and graph or publication overhead. The only source snapshot is the successful profile's. Log auxiliary-inclusive CE and native raw CE distinctly, with no comparison of the aggregate training objective to V2's.
+
+Fit `25715` published the step-3,209 EMA and saved the live state across the first archive wrap. In its first 3,524 updates, post-first-100 window median is 118.8 ms and maximum 168.9 ms, with median GPU-event busy 99.79%. Process device residency is about 9.16 GiB. Fit graph warm calls total 116.1 s with three autograd cache misses despite using the profile snapshot. The startup cost is included in its eventual whole-lease accounting.
+
+**Resume registration.** Queue the final 3,209 updates only after `25715` succeeds and saves the live optimizer/EMA at 6,418. Use the same source, archive, gauge and WSD. Forecast 208–294 useful GPU-s (minimum 202), .045–.12 CPU-h (minimum .024), around 4.0–5.2 GiB anon (minimum 1.8) and 9.2 GiB device (minimum 8.45). Retain 6.75 GiB host, 10 GiB device, four slots, priority 2. Allow 14m15 including the earlier 214 ms shared-card case and the repeated production cold-compile bound. Refine memory from the completed first slice if the resume remains queued.
+
+GPU `25715` succeeded at the fixed 6,418-update pause, with zero matching overflows. Its endpoint window records auxiliary-inclusive CE .5695, raw CE .5684 and NLL −.1521. Wall 931.0 s, 454.6 CPU-s, 4.72 GiB anon (5.74 inclusive), and 9.16 GiB VRAM. Optimizer windows averaged 99.75% GPU-event busy, while 44.4% of the whole shared lease was attributed to this process. Pending resume `25739` tightens its host cap to 6.25 GiB on the finished first-slice peak, preserving headroom for the 82 MiB checkpoint restore.
+
+**Heavy/minor paired read registration.** Use the saved native score components on H1's original metric identities, and the Kin2 fit's stored channels on the same physical candidates. The truth-formula slice keeps all candidates in the measured truth's formula. Independently compare weighted likelihood, unweighted per-scan likelihood, summed readout and their native joint score using the existing paired bootstrap. For the ordering diagnostic, fix one draw each for truth and rival by V3 likelihood, then compare both readouts on those same draws. Expect the matched supervision to reduce the number of negative V3 readout margins from V2's 23 of 34 and bring the median closer to zero. The H1 per-scan diagnostic also retains the identical full roster for external scoring. These paired reductions fit within the registered NP500/H1 CPU read. The published transfer helper uses the historical `v2_` prefix for the new-scoring columns, and the new receipt binds that prefix explicitly to V3.
+
+### 2026-11-25 · Fixed fit finished and frozen load verified
+
+GPU `25739` finished steps 6,419–9,627 from the saved optimizer and EMA. The 3,209 updates averaged 115.0 ms and 99.77% GPU-event busy with zero matching overflows. The 396 s shared lease recorded 165.6 CPU-s, 3.81 GiB peak anon (4.94 inclusive), 9.14 GiB VRAM and 52.6% process-attributed GPU busy across the lease. Its graph prewarm used 17.6 s for three graphs with 23 autograd cache hits. The last window records CE .2668, raw CE .4887 and NLL −.5540. These are training statistics under the registered pair loss.
+
+CPU `25756` verified the complete finite WSD log, three fixed EMA publications, the live cursor, the sealed inputs and the .5 auxiliary coefficient. The native IsoFormer loader froze all 7,019,756 parameters and retained neutral acquisition-domain routing. It used 7 s and .55 GiB anon. Final EMA SHA-256 `f19cf666eaa4e8daf6a57856233007b4e7320aa205d919799ea53fef17f24217`. [Frozen checkpoint proof](../../data/tmp/omni_np_v3_20261125/frozen-backbone.json)
+
+GPU `25759` and `25761` both passed native geometry preflight with exact reuse for all seven packs and the frozen source snapshot. They score NP500/H1 and W1/z_np respectively. The signed CPU reports wait for the appropriate successful score jobs.
+
+### 2026-11-25 · NP500, H1 and the heavy/minor standalone channels
+
+| Frozen panel | n | Kin2 | V2 | V3 | V3 − Kin2 [paired 95%] |
+|---|---:|---:|---:|---:|---:|
+| NP500 DB | 500 | .60017 | .57993 | .56731 | −.03286 [−.06032, −.00469] |
+| NP500 ≥550 Da | 166 | .61671 | .57984 | .59273 | −.02398 [−.06679, +.01606] |
+| NP500 one or two scans | 236 | .57923 | .57110 | .54504 | −.03419 [−.07444, +.00813] |
+| NP500 permuted | 500 | .09022 | .10060 | .08660 | −.00361 [−.01788, +.00941] |
+| H1 | 154 | .16450 | .18800 | .17480 | +.01030 [−.03102, +.05013] |
+| H1 ≥550 Da | 49 | .07292 | .07738 | .09261 | +.01969 [−.01788, +.07242] |
+| H1 minor adduct | 75 | .09680 | .11338 | .11354 | +.01674 [−.02650, +.06313] |
+
+NP500 misses the Kin2 comparison, with V3 − V2 −.01262 [−.03705, +.01229]. Permuted MRR clears .11. Median right/permuted rank correlation is .1354, versus .1278 for Kin2 and .0943 for V2. Correlation is secondary to the registered permuted MRR gate. The H1 point estimate beats Kin2 and trails V2 by .01320 [−.05028, +.02311]. The heavy H1 cell gains .01523 against V2 [−.04480, +.07686].
+
+| H1 heavy/minor truth formula, n=34 | Kin2 | V2 | V3 | V3 − Kin2 [paired 95%] |
+|---|---:|---:|---:|---:|
+| Native weighted likelihood | .03092 | .08892 | .07283 | +.04190 [−.00271, +.09624] |
+| Unweighted per-scan likelihood | .03530 | .08900 | .07036 | +.03506 [−.00795, +.08718] |
+| Readout alone | .08202 | .05646 | .09950 | +.01747 [−.02759, +.07068] |
+| Native joint | .09466 | .06916 | .08746 | −.00721 [−.03564, +.02436] |
+
+V3 recovers the readout point estimate while retaining part of V2's likelihood advantage over Kin2. V3's native readout improves joint MRR over its own likelihood by .01463 [−.01689, +.05309]. Kin2's readout on the same V3 likelihood reaches .12925 (+.04180 vs native V3, paired interval [−.01234, +.11085]). The native joint trails Kin2. On the candidate drawings fixed by V3 likelihood, its readout still puts the strongest rival ahead of truth in 23/34 cases versus 17/34 for Kin2. The V2 audit fixes draws using V2 likelihood, so its 23/34 count cannot independently establish unchanged ordering. Native channel and swap effects on this small cell have wide intervals.
+
+GPU `25759` used 147.1 s and 164.5 CPU-s at 2.78 GiB anon and 9.03 GiB VRAM, with 12.7 s graph setup and 46.2% whole-lease process busy. CPU `25763` used 19 s at .84 GiB anon across the three keyed reads. [NP500](../../data/tmp/omni_np_v3_20261125/np500.json) · [H1](../../data/tmp/omni_np_v3_20261125/h1.json) · [Signed H1 channels](../../data/tmp/omni_np_v3_20261125/h1-channels.json)
+
+**Common-rival follow-up registration.** Reuse the three fixed models' physical H1 channels across the same finite truth-formula cells. Compare all three readouts on each of three fixed truth/rival selection policies, one per model's likelihood, to distinguish aggregate readout rank from recovery on likelihood-relevant rivals. On the full truth-formula slate, read both V2/V3 channel swaps and report paired V3 changes from V2. These are score diagnostics on existing predictions without fitting, re-ranking policy selection or a change to the promotion gate. Expect some V3 readout-only recovery with relatively few V2-likelihood blocker flips, and a lower V3 likelihood than V2 on the known 34-query cell. One 76,600-row keyed join and small paired reductions. Forecast 1–8 CPU-s (minimum .7), .65 GiB anon (minimum .45), 2 GiB cap, two slots, 0 GPU.
+
+### 2026-11-25 · Common-rival and channel-transfer read
+
+On all 59,127 shared finite truth-formula candidate cells, CPU `25771` reproduced the saved native channels. In the 34 heavy/minor queries, V3 − V2 is +.04303 [−.00560, +.11087] in readout alone, −.01609 [−.07508, +.04569] in weighted likelihood and +.01829 [−.01791, +.06501] in native joint. On the full heavy/minor slate the native comparison is .08746 against Kin2 .09263 and V2 .06857. The V3 − V2 interval remains wide (+.01889 [−.01729, +.06562]).
+
+| Likelihood fixing the physical truth and rival draws | Kin2 adverse R margins | V2 adverse R margins | V3 adverse R margins | V2→V3 adverse to favorable / favorable to adverse |
+|---|---:|---:|---:|---:|
+| Kin2 | 24/34 | 15/34 | 17/34 | 3 / 5 |
+| V2 | 12/34 | 23/34 | 16/34 | 8 / 1 |
+| V3 | 17/34 | 15/34 | 23/34 | 2 / 10 |
+
+V2 and V3 fix the same truth drawing on all 34 queries and the same rival metric key on six. The raw readout recovery helps on V2's strongest likelihood rivals. V3's own likelihood surfaces a largely different set of rivals, on which its readout has more adverse margins than either comparator. Neither model's native readout orders its own likelihood-selected pairs as well as the other model's readout. This is a property of the fixed selections and says nothing about unobserved donor pairs.
+
+V2 likelihood plus V3 readout reaches .08838 on heavy/minor truth formula, versus .06916 native V2 and .08746 native V3. The change against V2 is +.01922 [−.00952, +.05670], and the hybrid still trails Kin2 .09466. On the pooled 154-query truth-formula slice, replacing V3 readout with V2 readout raises .17738 to .21225 (+.03487 [+.00712, +.06278]). V3's pooled likelihood gains +.02134 against V2 [−.01258, +.05392], while pooled readout falls .02655 [−.06064, +.00599]. The heavy/minor readout point gain does not generalize across H1. Channel swaps diagnose ordering and complementarity on the same slate. They do not enter the promotion decision. The common-rival job used 6 s at .59 GiB anon. [Common-rival and transfer receipt](../../data/tmp/omni_np_v3_20261125/h1-common-rivals.json)
+
+### 2026-11-25 · W1, clean z_np and promotion decision
+
+| Frozen W1 cell | n | Kin2 | V2 | V3 | V3 − Kin2 [paired 95%] |
+|---|---:|---:|---:|---:|---:|
+| All | 2,750 | .34624 | .28324 | .28699 | −.05924 [−.07045, −.04788] |
+| Copy-qualified comparison | 2,743 | .34674 | .28329 | .28747 | −.05927 [−.07110, −.04747] |
+| NP | 250 | .28461 | .24503 | .26724 | −.01737 [−.06356, +.02658] |
+| NP C2 | 113 | .27969 | .22344 | .26548 | −.01421 [−.07806, +.04848] |
+| NP ≥550 Da | 33 | .07424 | .04787 | .07151 | −.00272 [−.06999, +.07307] |
+| Public | 1,500 | .26447 | .23539 | .22829 | −.03618 [−.05164, −.01992] |
+| Public ≥550 Da | 312 | .16581 | .11927 | .12800 | −.03781 [−.06532, +.00524] |
+| Enveda-180 | 1,000 | .48429 | .36456 | .37999 | −.10430 [−.12265, −.08586] |
+| Enveda-180 C2 | 536 | .74636 | .57240 | .60060 | −.14576 [−.17369, −.11688] |
+
+V3 − V2 on the copy-qualified W1 comparison is +.00418 [−.00646, +.01500]. The full W1 gap remains after applying the seven-query exclusion used to qualify V2's exposure. The Enveda-180 delta accounts for about 64% of the total deficit against Kin2. NP C2 top-64 reach rises to 95/113, versus Kin2 94 and V2 91. On the 2,218 truth-present queries, guarded union-128 reaches 2,015 versus Kin2 2,032 and V2 2,024. V3 rescues 66 Kin2 misses and loses 83 Kin2 hits. On the common qualified roster V3 reaches 2,011 versus Kin2 2,026 of 2,211. Guarded heavy-NP coverage is 24/33 versus Kin2 29 and V2 25. Standalone top-128 reaches 2,028 versus Kin2 2,057 and V2 2,029.
+
+Clean z_np is .44210 on all 171 frozen queries, down .05469 from V2 .49680 and below the .55 threshold. All 171 truths are scored. Kin2 is an exposed model for this panel.
+
+**Decision.** Close V3 as a failed promotion. Permuted NP500 MRR and the two heavy/minor standalone channel point comparisons against Kin2 pass, with wide heavy/minor intervals. Weighted and unweighted heavy/minor likelihood trail V2. The joint heavy/minor read, NP500, W1, clean z_np and guarded nomination miss. H1 overall beats Kin2 by .0103 at the point estimate and trails V2. The fit tested a donor augmentation plus an auxiliary loss under a stricter copy embargo. It moved the target readout and left the model's own strongest likelihood rivals poorly ordered. The native EMA remains a frozen research artifact. The test does not identify the independent contributions of the pair mix, loss weight, repacking or stricter closure.
+
+GPU `25761` used 221.8 s and 259.9 CPU-s at 3.16 GiB anon and 7.55 GiB VRAM, with 13.4 s graph setup and 46.3% whole-lease process busy. CPU `25773` used 29 s and 2.61 GiB anon across the three signed reductions. [W1 and qualified cells](../../data/tmp/omni_np_v3_20261125/w1.json) · [Clean z_np](../../data/tmp/omni_np_v3_20261125/z-np.json) · [Guarded nomination](../../data/tmp/omni_np_v3_20261125/nomination.json)

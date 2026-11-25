@@ -129,7 +129,21 @@ including 898 heavy/minor contexts, 60,229 other public contexts and 15,891 synt
 produced by `scripts/omni_np/donor_tape.py` and consumed by the native planner. The matched units use the
 rank loss only. [V3 registration](experiments/2026-11-25_omni-np_v3-same-ion.md)
 `geometry-mode/` holds exact counts for the V3 roster, with 107,199 keys counted and 3,999,561 reused.
-`startup-interleaved/` is its 3,154-step native archive with pairs spread throughout each epoch.
+`startup-interleaved/` (7.0 GiB) is its 3,154-step native archive with pairs spread throughout each epoch.
+`runs/omni/omni-np/v3-matched/` (164 MiB) holds the live state and three native EMAs from
+`scripts/omni_np/fresh.py`, including the final `ema_9627.pt` (26.9 MiB).
+`data/tmp/omni_np_v3_20261125/frozen-backbone.json` binds the final EMA and its IsoFormer load proof.
+The `omni-v3-matched` score channels from `casmi.omni.evaluate` span the seven fixed NP500, H1, W1 and
+z_np packs (79 MiB). Signed native, transfer and nomination reads in the V3 experiment directory consume
+these scores. The checkpoint is a research artifact after the fixed promotion read.
+
+`data/tmp/omni_np_kin2_gap_20261125/` (428 KiB) holds digest-bound training-exposure and paired rank
+receipts for the historical Kin2 lineage and sealed V1–V3. `scripts/omni_np/kin2_audit.py` replays the
+historical optimizer streams against their saved digests and projects the registered copy graph.
+`scripts/omni_np/kin2_read.py` consumes the exact W1 and NP500 rows and stored channels.
+`eval/np500-db/{right,perm}/scores/kin2-mle-fp16*` in the fixed Omni-NP evaluation root (26 MiB total)
+are the two likelihood-only ancestor reads over 303,162 rows per arm, produced by
+`casmi.omni.evaluate score`. [Kin2 gap audit](experiments/2026-11-25_omni-np_kin2-gap.md)
 
 ## Unified IsoFormer Stage 3 inputs
 
@@ -1569,6 +1583,21 @@ alternate candidates on the guarded 204-qid z_np production mass
 window replay. Build with `scripts.iso_rag.catalogue_variant_nomination`.
 [Variant nomination record](experiments/2026-11-25_iso-rag_catalogue-variant-nomination.md)
 
+`data/tmp/iso_rag_20261125/carrier-product/` holds the shared strict
+IsoFormer A/B epoch plan (6.4 MiB, 13,635 fit and 807 validation
+owners) and `gate-input.json` (22 KiB) binding the H1 and NP500
+fixed context, native count geometry and raw spectrum offsets.
+Both arms reuse the same V2 frozen backbone and fit copy
+exclusions. `fit-control/` and `fit-carrier/` hold the final
+EMA, optimizer state and run logs (142 MiB each). `scores/`
+holds the eight fixed context score tables and their receipts
+(7.0 MiB, 326,636 physical scored rows). `gate.json` and the
+H1/NP500 per-query tables (128 KiB total) bind the matched
+metric-key ranks and the NP500 acquisition permutation.
+Use `scripts/iso_rag/carrier_product.sh` for staging and
+`scripts.iso_rag.carrier_product_gate` for the read.
+[Matched carrier-product record](experiments/2026-11-25_iso-rag_carrier-product-matched.md)
+
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
 
 - `store/k128/` (1.7 GB; `python -m casmi.libmatch.store`, `file_arrays` keyed on the library store's `mz.npy`):
@@ -2986,3 +3015,18 @@ official truths only after its label-free stage has signed the comparison.
 `data/tmp/c3_iterate_20261125/geometry-profile.json` records the capacity-only replay of
 8,096 historical C3 writer drawings through the new native verifier CPU geometry path.
 The payload was temporary. No held labels or scores entered the capacity read.
+
+### C3 parent depth and mixed writer context
+
+`data/tmp/c3_neighbor_widen_20261125/` (3.7 MiB) seals the signed W1 K16 and K32 physical
+parent prefixes, bounded bridge and edit nominations, and paired W1 reach over 470 masked
+queries. The builders are `scripts/editsearch/c3_neighbor_widen_inputs.py` and
+`scripts/editsearch/c3_neighbor_widen.py`. The latter consumes the signed slates and the fixed
+K8 control for its labelled read. [Depth record](experiments/2026-11-25_c3-iterate_neighbor-widen.md)
+
+`data/tmp/c3_mixed_parent_20261125/fit-closed/` (26 MiB) contains measured and catalogue-order
+slot arrays for 16,628 guarded writer fit bags and 2,376 selection bags, plus physical acquisitions,
+carrier contributors and catalogue-row lineage. `scripts/editsearch/c3_mixed_pack.py` builds the
+slot tape and `casmi.aligned.parent_context.ParentFit` reads it for native writer batches.
+`held-pmi-closed/` (9.1 MiB) and `held-catalogue-order-closed/` (8.9 MiB) bind historical PMI diagnostics and guarded catalogue-order controls for the same 738 clean-z query bags. `scripts/editsearch/c3_mixed_held.py` builds and opens these
+parents alongside the existing lossless query evidence. [Pack record](experiments/2026-11-25_c3-iterate_mixed-parent-pack.md)
