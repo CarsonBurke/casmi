@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: omni-np
 arm: fixed-panels
-status: running
-result: "Fixed NP500, H1, W1 and clean-z inputs are staged. Seven clean-z packs exactly reproduce 688 query bags and 1,842,040 candidate rows. NP500 .5772 vs .6002, H1 .1930 vs .1645, z_np .4989 and W1 NP C2 top-64 94/113 vs 94/113 miss promotion. Pooled clean z pending."
+status: completed
+result: "Fixed NP500, H1, W1 and clean-z inputs are staged. Seven clean-z packs exactly reproduce 688 query bags and 1,842,040 candidate rows. NP500 .5772 vs .6002, H1 .1930 vs .1645, z_np .4989 and W1 NP C2 top-64 94/113 vs 94/113 miss promotion. Pooled clean z .6917 misses .75. Final EMA passes the frozen IsoFormer load and remains a zero-exposure reference."
 topics: omni, np-chemistry, eval-protocol, metric-key, shortlist, spectrum-density
 ---
 
@@ -124,3 +124,17 @@ The z_np score is already complete while the last three z_other shards await sha
 The first z_np CPU read, `25293`, completed the physical roster check and exact-key lookup. It then failed serializing a nullable NumPy object array because the physical row order starts with a long run of null keys. A matching sparse-key test reproduced the cast error. Construct the final Polars string column from an explicitly typed sequence, preserving its null positions, and repeat on the same score artifacts. Cache lookup may reuse entries from the first attempt. That attempt took 18 s wall and 2.63 GiB peak anon (3.80 GiB inclusive). Retain the 4 GiB cap, four slots and zero GPU, with expected scope anon nearer 2.7 GiB.
 
 The corrected CPU read in `25297` scored all 171 injected truths on the zero-exposure z_np constituent. MRR@25 is .49891, below the .55 gate. The cutoff algorithm resolved 2,813 of 265,648 physical rival and truth rows, with 2.02 in-scope CPU-s and .84 GiB anon on the warmed key cache. Six focused evaluation tests pass, including the long null-prefix regression and exhaustive rank/alias equivalence. [z_np signed read](../../data/tmp/omni_np_20261124/read/z-np.json)
+
+### 2026-11-24 · Pooled clean-z result and promotion decision
+
+The pre-counted final shards ran in GPU job `25291` with the identical shape ladder as the first group. All three FX and three autograd graph lookups hit. Setup fell to 4.18 s and graph warmup to 10.93 s. Inference took 70.65 s. Peak anon was 2.94 GiB, inclusive memory 5.23 GiB and peak VRAM 7.56 GiB. Whole-lease attribution was 55.8% across 93.2 s and 110.6 CPU-s, below the predicted 70% despite the cache hits. Read times by shard were 24.0, 27.8 and 18.9 s. A comparable geometry-complete pass can declare about 8.7 GiB VRAM using the measured peak.
+
+CPU job `25299` verified all 688 physical query bags and 1,842,040 candidate rows against the original roster. Every truth received a finite score. The exact cutoff required 7,329 resolved DB rivals. The paired score assembly and key resolution took 33.02 CPU-s (18 s wall), 2.83 GiB scope anon and 4.75 GiB with cache. The z_np entry agrees with the independent constituent read. [Pooled signed read](../../data/tmp/omni_np_20261124/read/clean-z.json)
+
+| Zero-exposure slice | Queries | MRR@25 | Gate |
+|---|---:|---:|---:|
+| Clean z | 688 | .69166 | .75 |
+| z_np | 171 | .49891 | .55 |
+| z_other | 517 | .75541 | — |
+
+**Decision.** Keep the sealed compatible EMA as a zero-exposure reference. The fixed fit misses NP500, H1, clean z, z_np and W1 nomination and standalone thresholds, so Kin2 remains the serving backbone. The W1 decline persists within formula and in both native score channels. The H1 point gain was concentrated below 550 Da and mostly on queries with at least three scans. NP500 lost about .023 in each scan-count stratum, and heavy molecules weaken in NP500, W1 and H1. The lower matched right/permuted rank agreement clears its check but does not improve the point ranking. Scan-count hardness alone does not explain the losses. Source mix, joint exclusions, peak thinning, domain neutralization, and fresh initialization and fit budget changed together. Their individual effects remain unidentified.

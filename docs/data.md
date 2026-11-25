@@ -101,6 +101,9 @@ and 1,842,040 candidate drawings with a separate exact roster proof in `eval/cle
 `runs/omni/omni-np/sealed-v1/ema_3209.pt` (26.9 MiB) is the fixed final native Omni EMA.
 `data/tmp/omni_np_20261124/read/frozen-backbone.json` binds it to the zero-exposure fit and its tested
 IsoFormer frozen-load compatibility.
+The fixed metric receipts in `data/tmp/omni_np_20261124/read/` (under 100 KiB) bind the NP500, H1, W1
+and clean-z results to their exact score files and input rosters. The three late clean-z count tables
+add 42.7 MB across their existing packs, with their geometry manifests under `eval/z-other-geometry/`.
 [Fit registration](experiments/2026-11-24_omni-np_joint-fit.md) ·
 [Fixed panels](experiments/2026-11-24_omni-np_fixed-panels.md)
 
