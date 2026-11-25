@@ -32,8 +32,9 @@ import json
 import multiprocessing as mp
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
-from functools import cache
+from functools import cache, cached_property
 from pathlib import Path
+from threading import local
 
 import numpy as np
 import polars as pl
@@ -183,10 +184,50 @@ def build_index(store: SpectrumStore, usable: np.ndarray, out: Path, workers: in
     (out / "usable.sha256").write_text(mask_digest(usable))
 
 
+class _IndexedEntropySearch(FlashEntropySearchCore):
+    """Reuse spectrum stamps on index ranges with unique postings in each match window."""
+
+    _thread = local()
+
+    @cached_property
+    def _stamp_safe(self) -> bool:
+        # The pinned builder requires same-spectrum ion gaps > 0.048 Da. Within this
+        # range, float32 loss storage and query boundaries cannot close the gap to 0.04 Da.
+        if self.max_ms2_tolerance_in_da != MAX_TOL_DA:
+            return False
+        for name in ("all_ions_mz", "all_nl_mass"):
+            masses = self.index[self.index_names.index(name)]
+            if not len(masses) or not -8192 <= masses[0] <= masses[-1] <= 8192:
+                return False
+        return True
+
+    def search_hybrid(self, target="cpu", precursor_mz=None, peaks=None, ms2_tolerance_in_da=0.02):
+        self._thread.enabled = bool(self.index) and ms2_tolerance_in_da <= TOL_DA and self._stamp_safe
+        try:
+            return super().search_hybrid(target, precursor_mz, peaks, ms2_tolerance_in_da)
+        finally:
+            self._thread.enabled = False
+
+    def _remove_duplicate_with_cpu(self, array_1, array_2, max_element):
+        if not getattr(self._thread, "enabled", False):
+            return super()._remove_duplicate_with_cpu(array_1, array_2, max_element)
+        stamp = getattr(self._thread, "stamp", None)
+        epoch = getattr(self._thread, "epoch", 0)
+        if stamp is None or len(stamp) != max_element:
+            stamp = self._thread.stamp = np.zeros(max_element, np.uint32)
+            epoch = 0
+        elif epoch == 0xFFFFFFFF:
+            stamp.fill(0)
+            epoch = 0
+        self._thread.epoch = epoch + 1
+        stamp[array_1] = epoch + 1
+        return np.flatnonzero(stamp[array_2] == epoch + 1)
+
+
 @cache
 def _index(path: Path) -> tuple[FlashEntropySearchCore, np.ndarray]:
     """A memory-mapped index (shared through the page cache by all workers) and its spectra's structures."""
-    core = FlashEntropySearchCore()
+    core = _IndexedEntropySearch()
     info = json.loads((path / "information.json").read_text())
     core.index = [np.memmap(path / f"{n}.npy", dtype=core.index_dtypes[n], mode="r") for n in core.index_names]
     core.total_spectra_num = info["total_spectra_num"]
