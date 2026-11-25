@@ -3,7 +3,7 @@ date: 2026-11-24
 line: iso-unfreeze
 arm: joint-kinetic-axial
 status: running
-result: "Held exact support sealed at 482/500 np500, 145/154 H1, 2,032/2,750 W1 and 631/688 conditional clean-z. Corrected 50-update CUDA profiles passed. Matched full-fit endpoints pending."
+result: "Both arms finished at update 3,423. Unfreezing raised kinetic-only development top-1 .7596 to .7745 and reduced combined top-1 .8439 to .8116 (807 bags). Held MRR pending."
 topics: omni, architecture, training-recipe, shortcut-leakage, np-chemistry, eval-protocol
 code: scripts/iso_unfreeze/matched.sh
 ---
@@ -288,3 +288,22 @@ paired rank controls. The existing optimizer fixture took 2.55 CPU-s under an ad
 pool. NP500, H1 and clean-z had zero discovered witnesses. The latest mainline shuffle
 hardening restores the option to leave development candidates ordered. Both fitted arms
 are pinned to the earlier identical deterministic shuffles for training and development.
+
+### 2026-11-25 · Locked fit endpoints
+
+| Fit | Development CE | Development top-1 | Kinetic top-1 | Lease s | CPU-s | Peak device / anon GiB |
+|---|---:|---:|---:|---:|---:|---:|
+| Frozen, 25434 | .55689 | .84387 | .75960 | 717.4 | 1,230.7 | 4.37 / 4.13 |
+| Top-GNN, 25435 | .56208 | .81165 | .77447 | 1,123.7 | 1,518.8 | 8.05 / 4.01 |
+
+Both runs finished exactly 3,423 updates. They used the same immutable plan and validated
+807 bags each. The kinetic-only top-1 moves +.01487 while the combined model moves −.03222
+on development. Use the final EMA in both arms and challenge this sign pattern on fixed
+held lists. The 29 and 36 MiB EMA files are in
+`runs/isoformer/iso-unfreeze_20261124/{none,top-gnn}/ema_last.pt`. The independent monitor
+measured 37.7% and 37.8% own-SM busy over the shared leases. Every sample carrying per-job
+SM overlapped another GPU job. Standalone steady utilization has no passing measurement.
+
+NP500 frozen right 25507, unfrozen right 25508, frozen wrong 25509 and unfrozen wrong
+25510 bind the same sealed rosters and score snapshot `df916690b448`. All four jobs
+use the registered one-unit capacity and priority 2.
