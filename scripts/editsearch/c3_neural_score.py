@@ -408,6 +408,51 @@ def _route_summary(frame: pl.DataFrame) -> dict:
     return stats
 
 
+def writer_funnel(population: pl.DataFrame, attempts: pl.DataFrame, raw: pl.DataFrame,
+                  ranked: dict[str, pl.DataFrame]) -> tuple[pl.DataFrame, list[dict]]:
+    """Attribute outside-direct structure conversion to each evaluated writer stage."""
+    from scripts.editsearch.c3_neural_portfolio import BUDGET
+    from scripts.editsearch.c3_neural_writer import MENUS
+
+    counts = (attempts.join(population.select("qid", "truth_formula"), on="qid", validate="m:1")
+              .group_by("qid", "lane").agg(
+                  attempts=pl.len(), formula_issued=(pl.col("formula_request") == pl.col("truth_formula")).any()))
+    paired = (counts.filter(pl.col("attempts") == BUDGET).group_by("qid").len()
+              .filter(pl.col("len") == len(MENUS)).select("qid", paired=pl.lit(True)))
+    base = (population.with_columns(
+        precursor=pl.when(pl.col("guard_formula").is_null()).then(pl.lit("missing"))
+        .when(pl.col("guard_formula") == pl.col("truth_formula")).then(pl.lit("correct"))
+        .otherwise(pl.lit("wrong"))
+    ).select("qid", "pool", "outside_direct", "precursor").join(paired, on="qid", how="left", validate="1:1")
+            .with_columns(pl.col("paired").fill_null(False)))
+    stages = ("formula_issued", "generated", "nominated", "scored", "top25")
+    reports = []
+    for lane in MENUS:
+        arm = f"{lane}_writer"
+        ranks = ranked[arm].select("qid", nominated="present", scored="truth_scored", top25="issued25")
+        generated = raw.filter(lane=lane, outside_direct=True).select("qid", generated=pl.lit(True))
+        rows = (base.join(counts.filter(lane=lane).drop("lane"), on="qid", how="left", validate="1:1")
+                .join(generated, on="qid", how="left", validate="1:1")
+                .join(ranks, on="qid", how="left", validate="1:1")
+                .with_columns(pl.col("attempts").fill_null(0),
+                              *((pl.col(name).fill_null(False) & pl.col("outside_direct")).alias(name) for name in stages)))
+        if rows.filter(pl.any_horizontal(pl.col(after) & ~pl.col(before)
+                                         for before, after in zip(stages, stages[1:], strict=False))).height:
+            raise ValueError("outside-direct writer status skips an earlier conversion stage")
+        reports.append(rows.with_columns(lane=pl.lit(lane)))
+    per = pl.concat(reports).sort("lane", "qid")
+    eligible = per.filter("outside_direct")
+    aggregates = (pl.len().alias("queries"), (pl.col("attempts") > 0).sum().alias("decoded_queries"),
+                  *(pl.col(stage).sum() for stage in stages))
+    summary = pl.concat([
+        eligible.group_by("pool", "lane").agg(*aggregates).with_columns(subset=pl.lit("all")),
+        eligible.filter("paired").group_by("pool", "lane").agg(*aggregates).with_columns(subset=pl.lit("paired")),
+        eligible.group_by("pool", "lane", "precursor").agg(*aggregates).rename({"precursor": "subset"})
+        .select("pool", "lane", "queries", "decoded_queries", *stages, "subset"),
+    ]).sort("pool", "lane", "subset")
+    return per, summary.to_dicts()
+
+
 def read(data: Path, portfolio: Path, geometry: Path, scores: Path, out: Path, writer: Path | None = None) -> None:
     from scripts.editsearch.c3_formula_rank import _families
     from scripts.editsearch.c3_neural_portfolio import DIRECT
@@ -417,7 +462,8 @@ def read(data: Path, portfolio: Path, geometry: Path, scores: Path, out: Path, w
     stamp = geometry / "geometry.json"
     native = scores / "native.json"
     g, s = (read_json(p) for p in (stamp, native))
-    if (g["config"]["format"] != FORMAT or s["inputs"]["geometry"] != receipt.file_digest(stamp)
+    if (g["config"]["format"] != FORMAT or s["config"]["format"] != FORMAT
+            or s["inputs"]["geometry"] != receipt.file_digest(stamp)
             or any(receipt.file_digest(path) != g["inputs"].get(k) for k, path in inputs.items())):
         raise ValueError("score and geometry receipts must bind the same candidate issuance")
     require_digest(data / C3 / "manifest.json", meta["inputs"]["c3"])
@@ -450,6 +496,7 @@ def read(data: Path, portfolio: Path, geometry: Path, scores: Path, out: Path, w
                       .filter("is_true").select("qid", issued25=pl.col("rank") <= 25))
             bag = members.group_by("qid").agg(
                 present=pl.col("is_true").any(), candidates=pl.len(),
+                truth_scored=(pl.col("is_true") & pl.col("score").is_finite()).any(),
                 p_absent=pl.col("p_absent").first())
             rr = _rank(members, "score")
             kinetic = _rank(members, "ll_weighted").rename({"rr": "rr_kinetic"})
@@ -457,7 +504,7 @@ def read(data: Path, portfolio: Path, geometry: Path, scores: Path, out: Path, w
                      .join(rr, on="qid", how="left", validate="1:1")
                      .join(kinetic, on="qid", how="left", validate="1:1")
                      .join(stable, on="qid", how="left", validate="1:1")
-                     .with_columns(pl.col("present", "issued25").fill_null(False),
+                     .with_columns(pl.col("present", "issued25", "truth_scored").fill_null(False),
                                    pl.col("candidates").fill_null(0), pl.col("rr", "rr_kinetic").fill_null(0.), arm=pl.lit(arm)))
             parts.append(value)
             summaries.extend(value.group_by("pool", "arm").agg(
@@ -465,6 +512,8 @@ def read(data: Path, portfolio: Path, geometry: Path, scores: Path, out: Path, w
                 reach25=pl.col("issued25").sum(), mrr25_kinetic=pl.col("rr_kinetic").mean()).to_dicts())
 
         raw = None
+        funnel = []
+        funnel_rows = None
         ranked = {part["arm"][0]: part.drop("arm") for part in parts}
         baseline = ranked["fitted_msg"]
         family_path, families = _families(data / C3 / "panels.json", population)
@@ -493,8 +542,8 @@ def read(data: Path, portfolio: Path, geometry: Path, scores: Path, out: Path, w
         if writer is not None:
             d = read_json(writer / "ledger.json")
             attempts = require_digest(writer / "attempts.parquet", d["outputs"]["attempts.parquet"])
-            direct_meta = read_json(data / DIRECT / "nomination.json")
-            direct = require_digest(data / DIRECT / "direct.parquet", direct_meta["outputs"]["direct.parquet"])
+            direct_seal = require_digest(data / DIRECT / "nomination.json", meta["inputs"]["direct"])
+            direct = require_digest(direct_seal.with_name("direct.parquet"), meta["inputs"]["direct_rows"])
             admitted_keys = pl.concat([arms.filter(pl.col("arm").is_in(ARMS)).select("qid", "mkey", "formula"),
                                        pl.read_parquet(direct, columns=["qid", "mkey", "formula"])]).unique()
             valid = (pl.scan_parquet(attempts).select("qid", "lane", "mkey", "formula").drop_nulls("mkey")
@@ -513,6 +562,13 @@ def read(data: Path, portfolio: Path, geometry: Path, scores: Path, out: Path, w
             routed = differences("fitted_writer", "fitted_msg").select(
                 "qid", writer_rank_gain="gains", writer_rank_loss="losses", writer_delta_rr="delta_rr")
             routing = routing.join(routed, on="qid", validate="1:1")
+            outside = truth.join(admitted_keys, left_on=["qid", "truth_formula", "truth_key"],
+                                 right_on=["qid", "formula", "mkey"], how="anti").select("qid")
+            disposition = (truth.select("qid", "pool", "truth_formula")
+                           .join(queries.select("qid", "guard_formula"), on="qid", validate="1:1")
+                           .with_columns(outside_direct=pl.col("qid").is_in(outside["qid"].implode())))
+            allocations = pl.read_parquet(attempts, columns=["qid", "lane", "formula_request"])
+            funnel_rows, funnel = writer_funnel(disposition, allocations, raw, ranked)
             inputs.update(writer_attempts=attempts, direct=direct)
         route = {}
         for (pool,), frame in routing.group_by("pool"):
@@ -527,9 +583,10 @@ def read(data: Path, portfolio: Path, geometry: Path, scores: Path, out: Path, w
         per_query.write_parquet(dest / "per-query.parquet")
         if raw is not None:
             raw.write_parquet(dest / "raw-writer-hits.parquet")
+            funnel_rows.write_parquet(dest / "writer-funnel.parquet")
         signed = receipt.receipt(inputs | {"native": native, "geometry": stamp, "truth": truth_path},
                                  {"format": FORMAT, "ranks": summaries, "comparisons": comparisons,
-                                  "absent": route, "scope": scope.report()})
+                                  "absent": route, "writer_funnel": funnel, "scope": scope.report()})
         signed["outputs"] = {p.name: receipt.file_digest(p) for p in sorted(dest.iterdir())}
         receipt.write(dest / "read.json", signed)
     print(summaries, route, flush=True)

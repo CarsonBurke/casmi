@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: neural-formula-scorer
 status: running
-result: "Exact E2E true-permutation read .10348 on 500 NP500 queries. Sealed 42,915 native clean-z candidate rows. Clean-z ranks and ABSENT pending GPU 26325."
+result: "Exact E2E true-permutation read .10348 on 500 NP500 queries. Sealed 42,915 native clean-z candidate rows. Clean-z ranks and ABSENT pending GPU 26359."
 topics: shortlist, neural-ranker, c3-absent-truth, eval-protocol, shortcut-leakage
 code: scripts/editsearch/c3_neural_score.py
 scratch: data/tmp/c3_neural_portfolio_20261125
@@ -125,3 +125,17 @@ at `c3-neural-expanded-verify.service`. Snapshot `a821362df9bb` covers
 the append reader and its ordered candidate reuse. The regression tests
 include a changed same-formula identity and a reordered bag, both of
 which require a fresh comparative score.
+
+
+### 2026-11-25 · Exact writer conversion stages
+
+The late reader now reports a monotone per-query series from allocated
+truth formula to exact raw draw, nomination, finite verifier score and
+stable Top-25 rank. It excludes truths available on the original direct
+tape or any direct comparator. Report the complete outside-direct pool,
+its equal-budget intersection, and the precursor-correct, wrong and
+missing-formula slices. These reads use only the already signed score
+and draw ledgers after issuance. Predict coverage will exceed raw
+conversion and measure whether the next loss occurs at nomination or
+ranking. The additional tables are projection-only. The read keeps
+the existing 120 s and 2.8 GiB CPU reservation.

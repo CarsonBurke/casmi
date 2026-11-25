@@ -2,7 +2,7 @@ import numpy as np
 import polars as pl
 
 from scripts.editsearch.c3_neural_portfolio import FIELDS, draw_plan, formulas_for, nominate
-from scripts.editsearch.c3_neural_score import _rank, canonical_bags, reuse_bag_scores
+from scripts.editsearch.c3_neural_score import _rank, canonical_bags, reuse_bag_scores, writer_funnel
 from scripts.editsearch.c3_neural_writer import shared_requests, writer_candidates
 
 
@@ -102,3 +102,28 @@ def test_mixed_writer_geometry_preserves_unpermuted_graph_prefix(tmp_path, monke
     assert spectra == (before / "spectra").resolve()
     assert same_record(PackedStore(before / "packed"), 0, PackedStore(dest / "packed"), 0)
     assert rows_id(dest / "packed")
+
+
+def test_writer_funnel_attributes_formula_and_rank_losses_separately():
+    population = pl.DataFrame({"qid": [1, 2, 3, 4], "pool": ["z_np"] * 4, "truth_formula": ["CH2"] * 4,
+                               "guard_formula": ["CH2", None, "CH4", "CH2"],
+                               "outside_direct": [True, True, True, False]})
+    schedule = [(qid, lane, formula) for qid, lane, formula in (
+        (1, "precursor", "CH2"), (1, "fitted", "CH2"), (2, "fitted", "CH2"),
+        (3, "precursor", "CH4"), (3, "fitted", "CH2"), (4, "precursor", "CH2"), (4, "fitted", "CH2")
+    ) for _ in range(250)]
+    attempts = pl.DataFrame(schedule, schema=["qid", "lane", "formula_request"], orient="row")
+    raw = pl.DataFrame({"qid": [1, 1, 2, 4], "lane": ["precursor", "fitted", "fitted", "fitted"],
+                        "outside_direct": [True, True, True, False]})
+    precursor = pl.DataFrame({"qid": [1, 2, 3, 4], "present": [False, False, False, True],
+                              "truth_scored": [False, False, False, True], "issued25": [False, False, False, True]})
+    fitted = pl.DataFrame({"qid": [1, 2, 3, 4], "present": [True, True, False, True],
+                           "truth_scored": [True, True, False, True], "issued25": [False, True, False, True]})
+    rows, summary = writer_funnel(population, attempts, raw, {"precursor_writer": precursor, "fitted_writer": fitted})
+    stages = ["queries", "decoded_queries", "formula_issued", "generated", "nominated", "scored", "top25"]
+    lookup = {(r["lane"], r["subset"]): [r[stage] for stage in stages] for r in summary}
+    assert lookup["fitted", "all"] == [3, 3, 3, 2, 2, 2, 1]
+    assert lookup["fitted", "paired"] == [2, 2, 2, 1, 1, 1, 0]
+    assert lookup["fitted", "missing"] == [1, 1, 1, 1, 1, 1, 1]
+    assert lookup["precursor", "all"] == [3, 2, 1, 1, 0, 0, 0]
+    assert rows.height == 8

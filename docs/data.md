@@ -3473,3 +3473,8 @@ by `scripts/editsearch/c3_formula_predict.py` from raw measurements.
 K128 candidate and writer request replay. The two parity receipts sit
 beside the directories.
 [Prediction parity](experiments/2026-11-25_c3-iterate_formula-live-parity.md).
+
+`writer-verify/read/writer-funnel.parquet` under the same root is the late
+per-query attribution for the two matched writer policies. It records
+formula allocation, exact raw generation, nomination, finite score and
+stable Top-25 rank for truths outside the frozen direct alternatives.
