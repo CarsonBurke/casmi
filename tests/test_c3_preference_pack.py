@@ -155,3 +155,17 @@ def test_union_copy_groups_rejects_transitive_copy_split():
     registered = np.asarray([0, 1, 1, 3, 3, 5])
     result = union_copy_groups(existing, registered)
     assert result.tolist() == [0, 0, 0, 3, 3, 5]
+
+
+def test_preference_release_resolves_the_signed_physical_panel(tmp_path):
+    from casmi import receipt
+    from scripts.editsearch.c3_preference_pack import preference_panels
+
+    panel = tmp_path / "panels.json"
+    manifest = tmp_path / "manifest.json"
+    receipt.write(panel, {"version": 1})
+    receipt.write(manifest, {"inputs": {"original/location/panels.json": receipt.file_digest(panel)}})
+    assert preference_panels(manifest) == panel
+    receipt.write(panel, {"version": 2})
+    with pytest.raises(ValueError, match="differs from its receipt"):
+        preference_panels(manifest)

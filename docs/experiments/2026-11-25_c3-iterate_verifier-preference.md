@@ -142,3 +142,8 @@ gates. Predict the extra guard still provides at least 512 informative
 bags. The required union is one connected-component read and one
 projection of the non-identity edges. Allow up to 20 more CPU-s and
 .5 GiB peak anonymous over the existing CPU estimate, within the same cap.
+
+CPU 26391 halted before staging. The signed writer release names the
+umbrella C3 manifest while the physical guards and ISO-RAG roster bind its
+nested panel receipt. Resolve and verify the nested receipt explicitly
+before applying the V3 closure, then retry the same CPU stage.

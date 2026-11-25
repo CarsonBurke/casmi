@@ -465,10 +465,19 @@ def fit_role_counts(queries: pl.DataFrame) -> dict:
             "fit_dev_copy_components": dev["fit_copy_group"].n_unique()}
 
 
+def preference_panels(c3: Path) -> Path:
+    panels = c3.with_name("panels.json")
+    refs = [stamp for name, stamp in read_json(c3)["inputs"].items() if Path(name).name == panels.name]
+    if len(refs) != 1:
+        raise ValueError("Writer release must bind exactly one physical C3 panel")
+    return require_digest(panels, refs[0])
+
+
 def stage(data: Path, pack: Path, release: Path, out: Path, max_queries: int, max_candidates: int, workers: int) -> dict:
     writer = verify_writer_release(release)
     config, vocab = writer_config(writer, pack)
-    native = native_inputs(data, pack, writer["c3"], writer["fit_guard"], config.spectra)
+    panels = preference_panels(writer["c3"])
+    native = native_inputs(data, pack, panels, writer["fit_guard"], config.spectra)
     for role in ("guard_keys", "guard_rows"):
         if native.inputs[role] != writer["manifest"]["inputs"][role]:
             raise ValueError(f"Native fit cohort uses a different {role}")
