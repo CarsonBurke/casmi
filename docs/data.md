@@ -1306,6 +1306,18 @@ The [collation receipt](../data/tmp/judge_analog_20261119/collation.json) (584 B
 records the full truth-formula PairTable host-loader comparison using the
 eval bank. It records batch tensor equality and timing for the ABLATIONS entry.
 
+### Guarded spectral-analog reader
+
+`data/tmp/analog_ctx_20261124/coverage/` holds the per-query top-25 distinct-key donor ledgers and `coverage.json` for np500, clean_z and H1, including the z_np subset. Each ledger retains physical query and library rows, entropy and modified cosine similarity, matched peak counts, exact and measured mass differences, and the query–donor Morgan radius audit. `scripts/analog_ctx/coverage.py` reuses the serving entropy index and binds the simdata v2 outer-key and acquisition embargo. The files occupy 1.9 MiB. [Coverage record](experiments/2026-11-24_analog-ctx_guarded-coverage.md)
+
+`data/tmp/analog_ctx_20261124/localization/` contains 6,486 fixed truth–rival records and the localization receipt (376 KiB). `scripts/analog_ctx/localization.py` reads the donor ledgers and existing K3 fragment cache to compare formula-compatible and atom-aligned fragment support. [Localization record](experiments/2026-11-24_analog-ctx_mapped-fragments.md)
+
+`data/tmp/analog_ctx_20261124/training-refs/` (2.9 MiB) binds 4,096 guarded public measured owners, 65,168 same-formula candidate slots and 32,504 donor pairs. `scripts/analog_ctx/train_refs.py` uses the simdata v2 physical fit rows and the npneg served-composition candidate plan. `training-pack/` (436 MiB, builder `scripts/analog_ctx/prepare.py`) addresses the same lists and only four donors per query, with typed padded atom neighborhoods, candidate–donor atom correspondences, and physical peak alignments. It reads the registered drawn-graph and Morgan stores and records exact exclusions and file hashes. `scripts/analog_ctx/train.py` consumes the pack. [Roster record](experiments/2026-11-24_analog-ctx_neural-training-roster.md) · [Preparation record](experiments/2026-11-24_analog-ctx_neural-context-pack.md)
+
+`data/tmp/analog_ctx_20261124/eval/{np500,np500-perm,h1,w1}/` are staging packs for 303,162 / 303,162 / 76,600 / 1,371,319 frozen candidate rows (1.3 / 1.2 / .34 / 6.0 GiB). `scripts/analog_ctx/eval_pack.py` builds their signed graph, atom correspondence and spectral arrays. Each pack carries its physical donor and candidate ledgers. `scripts/analog_ctx/score.py` consumes those arrays and emits one residual score per physical candidate. [Evaluation pack record](experiments/2026-11-24_analog-ctx_guarded-evaluation-pack.md)
+
+`data/tmp/analog_ctx_20261124/fit/` stores one 69,496-byte run checkpoint and its fit receipt. `scores/` holds 2,054,243 neural candidate scores and control columns across the four frozen packs (44 MiB). `gate.json` and `peak-attribution.json` bind the guarded donor and baseline files and the score receipt. `scripts/analog_ctx/{report,attribution}.py` are the CPU readers. [Training record](experiments/2026-11-24_analog-ctx_listwise-fit.md) · [Held-out gate](experiments/2026-11-24_analog-ctx_held-out-gate.md) · [Peak attribution](experiments/2026-11-24_analog-ctx_peak-attribution.md)
+
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
 
 - `store/k128/` (1.7 GB; `python -m casmi.libmatch.store`, `file_arrays` keyed on the library store's `mz.npy`):
