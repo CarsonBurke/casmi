@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: neighbor-beam
 status: running
-result: "Blind first round reaches 154/470 masked W1, 2/204 z_np, and 15/534 z_other before scores. Raw first-25 reaches 143, 2, and 12. Guided comparison pending."
+result: "Blind first round reaches 154/470 masked W1, 2/204 z_np and 15/534 z_other. Fixed proxy continuation reaches 159/470, 3/204 and 15/534. First 25 nominations reach 143, 2 and 12. Omni-guided comparison pending."
 topics: c3-absent-truth, generation, editsearch-guided, retrieval-recall, shortcut-leakage
 code: scripts/editsearch/c3_neighbor_beam.py
 scratch: data/tmp/c3_neighbor_beam_20261125/
@@ -139,3 +139,12 @@ Expect 8–24 seconds of useful device work, plus capture and transfer, under th
 scoring lease has the same fixed 15-minute cap. Fixed proxy job `25742` runs under zero VRAM.
 The `c3-iterate-neighbor-beam` controller handles only queue orchestration and provides a single frozen
 source binding for both score passes and guided continuation. [Geometry receipt](../../data/tmp/c3_neighbor_beam_20261125/first-stage/stage.json).
+
+### 2026-11-25 · Fixed proxy comparison
+
+The control issued 50,501 new drawings for 96,732 distinct terminal bag/key rows in the cumulative slate.
+It reached 159/470 masked W1, 3/204 z_np and 15/534 z_other, adding five, one and zero cases to round one.
+Raw first-25 reach stayed 143, 2 and 12. The first-round issued drawing carried the bridge route tag in 115/154
+W1 hits, with 94 in Enveda-180 and 21 in public. These tags identify the retained drawings after exact-key collapse. The effect of removing the bridge lane remains open. The control cost 1,805.7 CPU-s
+and 1.10 GiB peak anon under job `25742`. Its frozen frontier can be reused in the scorer-led comparison.
+Stage `25743` waits for shared GPU admission. The controller remains active. [Proxy read](../../data/tmp/c3_neighbor_beam_20261125/proxy-read/read.json).
