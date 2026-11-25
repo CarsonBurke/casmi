@@ -16,6 +16,9 @@ from casmi import receipt, usage
 from casmi.aligned.feedback_contract import read_json, require_digest
 from casmi.chem import ELEMENTS, hill
 from casmi.compile_cache import grant
+from casmi.generate.formula_competition import FIELDS as COMPETITION_FIELDS
+from casmi.generate.formula_competition import WIDTH as COMPETITION_WIDTH
+from casmi.generate.formula_competition import competition
 from casmi.generate.formula_score import FEATURES, N_FEATURES, spectral_scores
 from scripts.editsearch.c3_evolve import _sealed_directory
 from scripts.editsearch.c3_formula_rank import _diagnosis, _edges, _families, _foreign, _pack, _physical
@@ -104,7 +107,7 @@ def _feature_rows(base, vectors, scored):
              "ms2_graph_gap", "ms2_graph_rank", "ms2_root_gap", "ms2_error_common", "menu_size")
 
 
-def _batch(q, scans, pairs, store, masses, vectors, names, workers, recalibrate=False):
+def _batch(q, scans, pairs, store, masses, vectors, names, workers, recalibrate=False, compare=False):
     base, dense, groups = _formula_menu(q, masses, names)
     if base.is_empty():
         return {}, pl.DataFrame(schema={"qid": pl.Int64, "matched": pl.UInt32, "scans": pl.UInt32}), "", 0
@@ -115,7 +118,17 @@ def _batch(q, scans, pairs, store, masses, vectors, names, workers, recalibrate=
     order = np.concatenate([order[i::workers] for i in range(workers)])
     observed = base["precursor_mass"].to_numpy()
     calibration = np.column_stack((observed, masses[groups] - observed)) if recalibrate else None
-    scores = spectral_scores(chemistry, dense, order, *arrays, *_edges(arrays[-3], arrays[-1]), True, calibration)
+    peak_out, peak_off = None, None
+    if compare:
+        query_views = arrays[0][arrays[2]]
+        peak_off = np.r_[0, np.cumsum(np.diff(query_views)[dense])]
+        peak_out = np.zeros((peak_off[-1], arrays[-3].shape[1]), dtype=np.float32)
+    scores = spectral_scores(chemistry, dense, order, *arrays, *_edges(arrays[-3], arrays[-1]), True,
+                             calibration, peak_out, peak_off)
+    relative = None
+    if compare:
+        candidate_off = np.r_[0, np.cumsum(np.bincount(dense, minlength=len(q)))]
+        relative = competition(peak_out, peak_off, candidate_off, query_views, arrays[1], arrays[-2], arrays[-1])
     if not np.isfinite(scores).all():
         raise ValueError("Non-finite formula scan features")
     current = _scan_residuals(scans, q, dense, masses[groups])
@@ -127,6 +140,11 @@ def _batch(q, scans, pairs, store, masses, vectors, names, workers, recalibrate=
         if i == 0 or len(matched):
             first = 8 + i * N_FEATURES
             frame = _feature_rows(base, chemistry, scores[:, first : first + N_FEATURES])
+            if relative is not None:
+                frame = frame.with_columns([
+                    pl.Series(f"ms2_competition_{field}", relative[:, i * COMPETITION_WIDTH + col], dtype=pl.Float32)
+                    for col, field in enumerate(COMPETITION_FIELDS)
+                ])
             frames[view] = frame if i == 0 else frame.join(matched, on="qid", how="semi")
     return frames, count, digest, int(size.sum())
 
@@ -142,10 +160,12 @@ def _native(data: Path, audit: Path):
     return mass, formula, {"native_index": path, "native_mass": paths[0], "native_formula": paths[1]}
 
 
-def _merge_drift(old: pl.DataFrame, new: pl.DataFrame) -> pl.DataFrame:
+def _merge_evidence(old: pl.DataFrame, new: pl.DataFrame, drift: bool) -> pl.DataFrame:
     key = ["pool", "qid", "formula", *RESIDUALS]
     if not old.select(key).equals(new.select(key)):
-        raise ValueError("Drift evidence must use the same physical precursor and formula groups")
+        raise ValueError("Extra evidence must use the same physical precursor and formula groups")
+    if not drift:
+        return old.with_columns(new.select(pl.col("^ms2_competition_.*$")).get_columns())
     rescaled = [new[f"ms2_{name}"].rename(f"ms2_drift_{name}") for name in DRIFT]
     return old.with_columns(rescaled).with_columns(ms2_drift_gain=pl.col("ms2_drift_graph") - pl.col("ms2_graph"))
 
@@ -160,7 +180,7 @@ def _verify_pairing(prior: Path, prior_meta: dict, pairs: pl.DataFrame) -> dict:
 
 
 def stage(data: Path, roster: Path, diagnosis: Path, audit: Path, prior: Path, out: Path,
-          drift_from: Path | None = None) -> None:
+          drift_from: Path | None = None, competition_from: Path | None = None) -> None:
     workers = min(grant(), numba.config.NUMBA_NUM_THREADS)
     numba.set_num_threads(workers)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -204,16 +224,17 @@ def stage(data: Path, roster: Path, diagnosis: Path, audit: Path, prior: Path, o
         inputs |= {"roster": roster / "manifest.json", "diagnosis": diagnosis / "stage.json",
                    "c3": c3, "previous_rank": prior / "stage.json", "catalogue": audit / "manifest.json"}
         readers = {}
-        if drift_from is not None:
-            original = read_json(drift_from / "manifest.json")
+        basis = drift_from or competition_from
+        if basis is not None:
+            original = read_json(basis / "manifest.json")
             if original["config"]["format"] != FORMAT or original["config"]["ppm"] != PPM:
-                raise ValueError("Drift features require the same signed base feature format")
+                raise ValueError("Extra features require the same signed base feature format")
             for role, path in inputs.items():
                 require_digest(path, original["inputs"][role])
             for view in VIEWS:
-                path, = _files(drift_from, original, [f"features-{view}.parquet"])
+                path, = _files(basis, original, [f"features-{view}.parquet"])
                 readers[view] = pq.ParquetFile(path)
-            inputs["drift_base"] = drift_from / "manifest.json"
+            inputs["drift_base" if drift_from else "competition_base"] = basis / "manifest.json"
         name = lru_cache(32768)(lambda i: _vector_formula(vectors[i]))
         writers = {}
         groups_read = dict.fromkeys(VIEWS, 0)
@@ -225,14 +246,14 @@ def stage(data: Path, roster: Path, diagnosis: Path, audit: Path, prior: Path, o
                 selected = scans.join(group.select("qid"), on="qid", how="semi")
                 local = pairs.join(selected.select("spectrum_row"), on="spectrum_row", how="semi")
                 tapes, count, digest, combos = _batch(group, selected, local, physical, mass, vectors, name, workers,
-                                                      drift_from is not None)
+                                                      drift_from is not None, competition_from is not None)
                 counts.append(count)
                 digests.append(digest)
                 total_combos += combos
                 for view, table in tapes.items():
-                    if drift_from is not None:
+                    if basis is not None:
                         previous = pl.from_arrow(readers[view].read_row_group(groups_read[view]))
-                        table = _merge_drift(previous, table)
+                        table = _merge_evidence(previous, table, drift_from is not None)
                         groups_read[view] += 1
                     arr = table.to_arrow()
                     if view not in writers:
@@ -249,12 +270,13 @@ def stage(data: Path, roster: Path, diagnosis: Path, audit: Path, prior: Path, o
             pl.col("matched", "scans").fill_null(0)).write_parquet(dest / "queries.parquet")
         targets.write_parquet(dest / "fit_truths.parquet")
         peak_hash = hashlib.sha256("".join(digests).encode()).hexdigest()
-        if drift_from is not None and (peak_hash != original["config"]["peak_bytes"]
-                                       or any(groups_read[view] != readers[view].num_row_groups for view in VIEWS)):
-            raise ValueError("Drift evidence changed paired peaks or omitted formula groups")
+        if basis is not None and (peak_hash != original["config"]["peak_bytes"]
+                                  or any(groups_read[view] != readers[view].num_row_groups for view in VIEWS)):
+            raise ValueError("Extra evidence changed paired peaks or omitted formula groups")
         manifest = receipt.receipt(inputs, {"format": FORMAT, "ppm": PPM, "rows": total_rows, "workers": workers,
                                             "heavy_partitions": total_combos, "copy_guard": copy_proof,
                                             "peak_bytes": peak_hash, "precursor_drift_features": drift_from is not None,
+                                            "competition_features": competition_from is not None,
                                             "certified_pairing": certified_pairing,
                                             "scope": scope.report()})
         manifest["outputs"] = {p.name: receipt.file_digest(p) for p in dest.glob("*.parquet")}
@@ -267,10 +289,13 @@ def main() -> None:
     parser.add_argument("--data", type=Path, default=Path("data"))
     for option in ("roster", "diagnosis", "audit", "prior", "out"):
         parser.add_argument("--" + option, required=True, type=Path)
-    parser.add_argument("--drift-from", type=Path)
+    extra = parser.add_mutually_exclusive_group()
+    extra.add_argument("--drift-from", type=Path)
+    extra.add_argument("--competition-from", type=Path)
     a = parser.parse_args()
     stage(*(getattr(a, option).resolve() for option in ("data", "roster", "diagnosis", "audit", "prior", "out")),
-          drift_from=None if a.drift_from is None else a.drift_from.resolve())
+          drift_from=None if a.drift_from is None else a.drift_from.resolve(),
+          competition_from=None if a.competition_from is None else a.competition_from.resolve())
 
 
 if __name__ == "__main__":

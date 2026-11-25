@@ -242,7 +242,10 @@ def fit(data: Path, features_root: Path, out: Path, balance: bool = False, reuse
     if reuse_controls is not None:
         old_path = reuse_controls / "manifest.json"
         old = read_json(old_path)
-        if (old["config"]["format"] != FIT_FORMAT or old["inputs"]["features"] != stamp["inputs"].get("drift_base")
+        augmentation_bases = [stamp["inputs"][name] for name in ("drift_base", "competition_base", "isotope_base")
+                              if name in stamp["inputs"]]
+        basis = augmentation_bases[0] if len(augmentation_bases) == 1 else None
+        if (old["config"]["format"] != FIT_FORMAT or old["inputs"]["features"] != basis
                 or old["config"].get("mass_error_balance", False) != balance
                 or old["config"]["params"] != MODEL_PARAMS or old["config"]["max_rounds"] != MAX_ROUNDS
                 or old["config"]["patience"] != PATIENCE):
@@ -267,7 +270,7 @@ def fit(data: Path, features_root: Path, out: Path, balance: bool = False, reuse
         report = {}
         for name, columns in features.items():
             model_path = dest / f"{name}.txt"
-            if reuse_controls is not None and name in ("prior", "no_residual"):
+            if reuse_controls is not None and (name == "prior" or (name == "no_residual" and "drift_base" in stamp["inputs"])):
                 stats = {k: v for k, v in old["config"]["fit"][name].items() if k != "columns"}
                 if old["config"]["fit"][name]["columns"] != list(columns):
                     raise ValueError("The reused control feature set has changed")

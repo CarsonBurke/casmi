@@ -3367,6 +3367,25 @@ census. Builders are `scripts/editsearch/c3_formula_fit_{inputs,features,read}.p
 [Fit roster](experiments/2026-11-25_c3-iterate_formula-fit-roster.md) ·
 [Posterior](experiments/2026-11-25_c3-iterate_formula-posterior.md) ·
 [Shared drift](experiments/2026-11-25_c3-iterate_formula-shared-drift.md)
+`competition/` (102 MiB) extends the same features with six per-peak
+window-relative statistics and stores the refitted models and late read.
+The producer streams likelihood blocks without retaining a peak-by-formula
+file. Consumers are the fitted formula reader and clean-z evaluation.
+[Window-relative evidence](experiments/2026-11-25_c3-iterate_formula-full-window-competition.md)
+`isotopes/` (94 MiB) extends the base tape with precursor and fragment isotope
+evidence and contains the refit and late ranks. Build with
+`scripts/editsearch/c3_formula_isotope.py` and the existing formula reader.
+`data/tmp/c3_formula_isotopes_20261125/census.json` binds the spacing census
+from the 2,282 physical held scans, built by `scripts/editsearch/c3_isotope_census.py`.
+[Isotope evidence](experiments/2026-11-25_c3-iterate_formula-isotopes.md)
+
+`data/tmp/c3_site_20261125/` (816 KiB) holds the signed guarded K16
+spectral donor projection, blind fitted five-formula proposal menus, atom
+and shuffled route slates, exact-support witnesses and the held-only read.
+Build with `scripts/editsearch/c3_site_benchmark.py` and
+`scripts/editsearch/c3_site_support_audit.py`. These are research artifacts
+consumed by the site comparison and historical beam diagnosis.
+[Site posterior](experiments/2026-11-25_c3-iterate_site-posterior.md)
 
 `data/tmp/foundations_20261125/stage3-bag-capacity/` holds the Stage 3
 capacity and K16 prototype receipts. The final `native-geometry/`
