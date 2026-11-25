@@ -23,15 +23,7 @@ CASMI_CACHE_ROOT=$(realpath "${CASMI_CACHE_ROOT:-data/cache}")
 
 source "$tree/scripts/editsearch/c3_feedback_jobs.sh"
 
-while true; do
-    touch -- "$snapshot"
-    if mlq follow --no-hooks --timeout 55s "$initial_job"; then
-        break
-    else
-        rc=$?
-        [[ $rc == 124 ]] || exit "$rc"
-    fi
-done
+wait_for_job "$initial_job"
 while [[ ! -s "$root/writer/ledger.json" ]]; do
     if ! systemctl --user is-active --quiet "$writer_service"; then
         [[ -s "$root/writer/ledger.json" ]] && break
