@@ -283,6 +283,7 @@ def score_table(
     mode: str = "full",
     proposal_path: Path | None = None,
     partner_proposal_path: Path | None = None,
+    nomination_path: Path | None = None,
     topk: int = 64,
     extra_random: int = 0,
     max_units: int = 2,
@@ -320,29 +321,41 @@ def score_table(
         df = df.join(prop, on=["qid", "ik14"], how="left", maintain_order="left")
         df = df.with_columns(pl.col("prop_score").fill_nan(-1e9).fill_null(-1e9))
         if mode == "union-topk":
-            # Leak-free cross-table top-k: rank EVERY (qid, ik14) across `proposal U partner_proposal` blind to truth
-            # formula, keep only rows with union_rk <= topk, and group units by `(qid, formula)` so truth & non-truth
-            # formulas share identical same-formula comparative context! Emits clean `null` outside top-k (no -10 cliff).
-            parts = [prop.select("qid", "ik14", "prop_score")]
-            if partner_proposal_path is not None:
-                p2 = pl.read_parquet(partner_proposal_path, columns=["qid", "ik14", "score"]).rename({"score": "prop_score"})
-                parts.append(p2)
-            u_prop = (
-                pl.concat(parts, how="vertical_relaxed")
-                .unique(subset=["qid", "ik14"], keep="first", maintain_order=True)
-                .with_columns(pl.col("prop_score").fill_nan(-1e9).fill_null(-1e9))
-                .with_columns(pl.col("prop_score").rank(method="ordinal", descending=True).over("qid").alias("_urk"))
-                .select("qid", "ik14", "_urk")
-            )
-            df = df.join(u_prop, on=["qid", "ik14"], how="left", maintain_order="left")
-            sel_base = df.filter((pl.col("_urk") <= topk) & pl.col("ok")).sort(["qid", "formula", "_urk"])
-            # Assign one unit_q per (qid, formula) group (guaranteed <= topk rows per unit!)
-            qf_map = sel_base.select("qid", "formula").unique(maintain_order=True).with_row_index("unit_q")
-            sel = (
+            # Leak-free cross-table nomination: either a precomputed multi-reader provenance-free `--nomination` parquet
+            # of `(qid, ik14)` (e.g. K=128 covering 95.3% of truths) OR union top-k across `proposal U partner_proposal`.
+            # Within every `(qid, formula)` group, rows are ranked by uniform `prop_score` and chunked into <=64-wide
+            # `[top-32 ctx + tail]` units when a group exceeds 64 rows so VRAM stays bounded and truth/non-truth formulas
+            # share identical same-formula context. Emits clean `null` outside the nomination set (no -10 cliff).
+            if nomination_path is not None:
+                nom = pl.read_parquet(nomination_path, columns=["qid", "ik14"]).unique(subset=["qid", "ik14"])
+                sel_base = df.join(nom, on=["qid", "ik14"], how="semi").filter(pl.col("ok"))
+            else:
+                parts = [prop.select("qid", "ik14", "prop_score")]
+                if partner_proposal_path is not None:
+                    p2 = pl.read_parquet(partner_proposal_path, columns=["qid", "ik14", "score"]).rename({"score": "prop_score"})
+                    parts.append(p2)
+                u_prop = (
+                    pl.concat(parts, how="vertical_relaxed")
+                    .unique(subset=["qid", "ik14"], keep="first", maintain_order=True)
+                    .with_columns(pl.col("prop_score").fill_nan(-1e9).fill_null(-1e9))
+                    .with_columns(pl.col("prop_score").rank(method="ordinal", descending=True).over("qid").alias("_urk"))
+                    .select("qid", "ik14", "_urk")
+                )
+                sel_base = df.join(u_prop, on=["qid", "ik14"], how="left", maintain_order="left").filter(
+                    (pl.col("_urk") <= topk) & pl.col("ok")
+                )
+            # Chunk each `(qid, formula)` group at cands<=64 (1 chunk for <=64 rows, 2 chunks [ctx32+tail] for 65..128)
+            qf_map = sel_base.select("qid", "formula").unique(maintain_order=True).with_row_index("_qf_id")
+            sel_qf = (
                 sel_base.join(qf_map, on=["qid", "formula"], how="left", maintain_order="left")
-                .with_columns(pl.col("unit_q").cast(pl.Int64), is_primary=pl.lit(True))
+                .with_columns(pl.col("prop_score").rank(method="ordinal", descending=True).over("_qf_id").alias("_rk"))
+                .select("orig_idx", pl.col("_qf_id").alias("qid"), "row", "ok", "_rk", pl.col("qid").alias("_real_qid"))
             )
-            cands = topk
+            sel_chunked = _build_full_ctx_selection(sel_qf.select("orig_idx", "qid", "row", "ok", "_rk"), ctx_k=32, cands=64)
+            sel = sel_chunked.drop("qid").join(
+                sel_base.select("orig_idx", "qid"), on="orig_idx", how="left", maintain_order="left"
+            )
+            cands = 64
         else:
             # Always rank per `qid` (never splitting multi-formula queries into mismatched chunks!)
             df = df.with_columns(pl.col("prop_score").rank(method="ordinal", descending=True).over("qid").alias("_rk"))
@@ -859,6 +872,7 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("--mode", choices=("full", "full-ctx", "topk", "topk-plus-random", "union-topk"), default="full")
     sp.add_argument("--proposal", default="")
     sp.add_argument("--partner-proposal", default="")
+    sp.add_argument("--nomination", default="")
     sp.add_argument("--topk", type=int, default=64)
     sp.add_argument("--extra-random", type=int, default=0)
     sp.add_argument("--max-units", type=int, default=2)
@@ -890,6 +904,7 @@ def main(argv: list[str] | None = None) -> None:
             mode=args.mode,
             proposal_path=Path(args.proposal) if args.proposal else None,
             partner_proposal_path=Path(args.partner_proposal) if args.partner_proposal else None,
+            nomination_path=Path(args.nomination) if args.nomination else None,
             topk=args.topk,
             extra_random=args.extra_random,
             max_units=args.max_units,
