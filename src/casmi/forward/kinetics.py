@@ -567,7 +567,9 @@ class Emission(nn.Module):
         "logit_absmax", the largest |logit| before the soft cap, and "logit_cap", how deep the valid logits sit in it
         (`casmi.forward.model.cap_stats`). With `table`, "table": the matching's (row,
         peak) edges (`edge_table`). `norm`: the instances' normaliser-only rows (`NormaliserRows`, or a fused op of its
-        `normalise`: `casmi.omni.contracts.LatticeNorm`); None: the batch's materialised ones (`normaliser_rows`), if any."""
+        `normalise`: `casmi.omni.contracts.LatticeNorm`); None: the batch's materialised ones (`normaliser_rows`), if any.
+        Optional `b["physics_inst"]` selects valid candidate-scan instances for the bilateral and veto readouts,
+        without changing the original likelihood, edge table or normalisers."""
         rows, logits, extra, absmax, cap = self.row_logits(terms, spec, b, norm)
         out = match_likelihood(b | rows, logits, gate, *measure, edges=edges, hits=hits, per_peak=True,
                                edge_table=table or bilateral, log_extra=extra)
@@ -579,12 +581,15 @@ class Emission(nn.Module):
             if table:
                 res["table"] = t
             if bilateral:
+                physics_valid = b["spec_valid"]
+                if "physics_inst" in b:
+                    physics_valid = physics_valid & b["physics_inst"]
                 res["bilateral"] = retained_peak_mass(out["e_item"], t["peak"], t["log_share"], t["dmz"], t["n"],
-                                                       b["peak_mz"], b["peak_spec"], b["spec_valid"], b["peak_w"])
+                                                       b["peak_mz"], b["peak_spec"], physics_valid, b["peak_w"])
                 if veto:
                     res["bright_absence"] = bright_absence(logits, out["item_valid"], rows["row_spec"].long(), z,
                                                            out["e_item"], t["n"], res["bilateral"],
-                                                           b["peak_spec"], b["spec_valid"], b["veto_cut"])
+                                                           b["peak_spec"], physics_valid, b["veto_cut"])
         return res
 
     def edge_table(self, b: dict[str, torch.Tensor], rows: dict[str, torch.Tensor], logits: torch.Tensor,
@@ -676,6 +681,11 @@ class Emission(nn.Module):
                                     self.normaliser_rows(b) if norm is None else norm)
 
     def _row_logits(self, terms: torch.Tensor, spec: SpectrumTerms, b: dict[str, torch.Tensor], norm):
+        price = b.get("row_price")
+        if price is not None and price.ndim == 2 and price.shape[1] == N_ENERGIES and (
+            norm is not None or "row_lattice" in b
+        ):
+            raise ValueError("energy-node prices require native fragment formula rows")
         S = b["spec_valid"].shape[0]
         cls = self.adduct_cls[b["u_adduct"]][b["inst_spec"]]
         # The detection floor: the distinct spectrum's weakest kept peak weight, shifted.
@@ -761,9 +771,9 @@ class Emission(nn.Module):
                   r: dict[str, torch.Tensor]) -> _RowKinetics:
         """The soft-capped logits per energy (n, ITEMS, K) of rows `r` (row_spec, row_mass, row_h, row_o,
         row_formula, optional row_lattice, optional row_price) of the batch `b`, `inst` the per-instance acquisition
-        terms and `cls` each instance's adduct class. `row_price` (n, ITEMS) or (n, 1) is added to the items'
-        soft-capped logits at every energy, with a single column shared by all items. This addition comes before
-        the validity mask so it reaches every normaliser, the isotope sub-items, detection and the detected mass."""
+        terms and `cls` each instance's adduct class. `row_price` (n, ITEMS) is shared across energies, (n, K)
+        across items, and (n, 1) across both. Prices enter after the soft cap and before the validity mask, so
+        they reach every normaliser, the isotope sub-items, detection and the detected mass."""
         U, C, K = terms.shape[0], len(ADDUCT_CLASSES), N_ENERGIES
         S = b["spec_valid"].shape[0]
         rs = r["row_spec"].long()
@@ -805,7 +815,7 @@ class Emission(nn.Module):
         if "row_price" in r:
             price = r["row_price"]
             kinetic_rows.check_price_shape(price, rs.shape[0])
-            capped = capped + price.float()[..., None]
+            capped = capped + (price.float()[:, None, :] if price.shape[1] == K else price.float()[..., None])
         return _RowKinetics(rs, fidx, capped, valid, lpi, lf, ld, lt1, lt2, absmax,
                             cap_stats(raw, LOGIT_CAP, valid[..., None]))
 

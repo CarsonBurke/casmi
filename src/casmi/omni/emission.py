@@ -58,6 +58,7 @@ from casmi.omni.contracts import (
     StructureOut,
     lattice_index,
 )
+from casmi.omni.pathways import FragmentEnergyPathways
 
 
 class PairHead(FusedPairHead, nn.Module):
@@ -113,9 +114,13 @@ class Emission(nn.Module):
     `floor`: the acquisition's detection floor form (`Acquisition`'s: by domain, or by the raw peak count)."""
 
     def __init__(self, adducts: tuple[str, ...], lattice: bool, table: bool, gate: ForwardConfig | None = None,
-                 price: ItemPrice | None = None, floor: str = "domain", *, bilateral: bool = False, veto: bool = False):
+                 price: ItemPrice | None = None, floor: str = "domain", *, bilateral: bool = False, veto: bool = False,
+                 energy_pathways: FragmentEnergyPathways | None = None):
         super().__init__()
+        if energy_pathways is not None and (price is not None or lattice):
+            raise ValueError("energy pathways require their own unmodified native row layout")
         self.price = price
+        self.energy_pathways = energy_pathways
         self.adducts, self.with_lattice, self.with_table = tuple(adducts), lattice, table
         self.bilateral = bilateral
         self.veto = veto
@@ -169,7 +174,8 @@ class Emission(nn.Module):
 
     def forward(self, s: StructureOut, q: QueryOut | None, batch: dict[str, torch.Tensor], v: dict[str, torch.Tensor],
                 shape: OmniShape, index: dict[str, torch.Tensor] | None, edges: int, hits: int,
-                gate_detach: torch.Tensor | None = None, read: bool = False) -> EmissionOut:
+                gate_detach: torch.Tensor | None = None, read: bool = False, *,
+                physics_mask: torch.Tensor | None = None) -> EmissionOut:
         """`EmissionOut` for every instance of the batch: `s.row_terms` over the structure table (with lattice rows
         `merge_lattice`'s item and normaliser rows), `q`'s offsets and gate (None: the acquisition alone and the emission's own per-peak gate), and
         with `table` the `EdgeTable`. `index`: the structure table's (`contracts.structure_index` |
@@ -197,11 +203,20 @@ class Emission(nn.Module):
             raise ValueError("an unseen-lattice normaliser (StructureOut.norm) without lattice rows")
         if self.price is not None:
             b = b | self.price(s, q, b, v, shape)
-        if self.veto:
+        spec = self.spectrum_terms(batch, v, q)
+        if self.energy_pathways is not None:
+            b = b | {"row_price": self.energy_pathways(s.frag, b, spec)}
+        if physics_mask is not None:
+            if self.with_lattice or physics_mask.dtype != torch.bool or physics_mask.shape != b["spec_valid"].shape:
+                raise ValueError("the generative loss needs a Boolean mask on native candidate–scan instances")
+            b = b | {"physics_inst": physics_mask}
+        veto = self.veto or physics_mask is not None
+        if veto:
             b = b | {"veto_cut": (v["s_raw_peaks"] > v["s_peaks"])[b["inst_spec"]]}
-        out = self.observe(s.row_terms, self.spectrum_terms(batch, v, q), gate,
+        out = self.observe(s.row_terms, spec, gate,
                            (self.offset_ppm, self.log_sigma_ppm, self.log_sigma_abs), b, edges, hits,
-                           table=self.with_table, norm=s.norm, bilateral=self.bilateral, veto=self.veto)
+                           table=self.with_table, norm=s.norm, bilateral=self.bilateral or physics_mask is not None,
+                           veto=veto)
         table = None
         if self.with_table:
             t = out["table"] | {"table_row": out["table"]["row"]}

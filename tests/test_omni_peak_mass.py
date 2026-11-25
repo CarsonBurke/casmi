@@ -122,3 +122,32 @@ def test_bright_veto_through_native_normalizer_penalizes_the_absent_ion():
     assert logits.grad[0, 1] > 0
     assert logits.grad[0, 0] < 0
     torch.testing.assert_close(logits.grad.sum(), torch.tensor(0.))
+
+
+def test_truth_peak_mass_loss_masks_rivals_and_padding_with_live_gradients():
+    from casmi.forward.peak_mass import truth_peak_mass_loss
+
+    spec_ll = torch.tensor([-1.0, -5.0, -3.0, float("nan")], requires_grad=True)
+    divergence = torch.tensor([.2, .3, .4, float("nan")], requires_grad=True)
+    bright_veto = torch.tensor([.1, .4, .5, float("inf")], requires_grad=True)
+    truth = torch.tensor([True, False, True, False])
+    loss = truth_peak_mass_loss(spec_ll, divergence, bright_veto, truth, linear_weight=.25, veto_weight=.75)
+    torch.testing.assert_close(loss, torch.tensor(2.0 + .25 * .3 + .75 * .3))
+    loss.backward()
+    torch.testing.assert_close(spec_ll.grad, torch.tensor([-.5, 0., -.5, 0.]))
+    torch.testing.assert_close(divergence.grad, torch.tensor([.125, 0., .125, 0.]))
+    torch.testing.assert_close(bright_veto.grad, torch.tensor([.375, 0., .375, 0.]))
+
+
+def test_compiled_truth_peak_mass_loss_is_zero_when_every_truth_is_absent():
+    from casmi.forward.peak_mass import truth_peak_mass_loss
+
+    loss_fn = torch.compile(truth_peak_mass_loss, fullgraph=True, backend="eager")
+    spec_ll = torch.tensor([float("nan"), -2.0], requires_grad=True)
+    divergence = torch.tensor([float("nan"), .2], requires_grad=True)
+    bright_veto = torch.tensor([float("inf"), 1.0], requires_grad=True)
+    loss = loss_fn(spec_ll, divergence, bright_veto, torch.tensor([False, False]))
+    torch.testing.assert_close(loss, torch.zeros(()))
+    loss.backward()
+    for source in (spec_ll, divergence, bright_veto):
+        torch.testing.assert_close(source.grad, torch.zeros_like(source))

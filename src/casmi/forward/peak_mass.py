@@ -96,3 +96,18 @@ def bright_absence(logits: torch.Tensor, valid: torch.Tensor, row_spec: torch.Te
     threshold = torch.maximum(.12 * observed, torch.where(cut, faintest, 0.))
     excess = ((highest - log_z).exp() - threshold).clamp(0., 1. - 1e-6)
     return torch.where(spec_valid & (observed > 0), -torch.log1p(-excess), 0.)
+
+
+def truth_peak_mass_loss(spec_ll: torch.Tensor, divergence: torch.Tensor, bright_veto: torch.Tensor,
+                         truth_inst_mask: torch.Tensor, *, linear_weight: float = .5,
+                         veto_weight: float = .5) -> torch.Tensor:
+    """Average dual-scale spectral loss over valid truth acquisitions.
+
+    All tensors share the same candidate–scan instance layout. The truth mask marks only live truth
+    instances. The likelihood uses native square-root intensities, divergence uses conserved linear
+    intensities in nats, and the veto penalizes a strong absent ion above the censoring threshold.
+    The original likelihood remains available to the ranking head. Absent truths and padding add
+    zero, including batches with no valid truth acquisition. The reduction stays on device.
+    """
+    per_inst = -spec_ll.float() + linear_weight * divergence.float() + veto_weight * bright_veto.float()
+    return torch.where(truth_inst_mask, per_inst, 0.0).sum() / truth_inst_mask.sum().clamp_min(1)
