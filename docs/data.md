@@ -3198,3 +3198,16 @@ mixed slot rows. The experiment's `replay.py` extracts the source and runs
 `casmi.absent.kaggle_beam --served-only` using the shared key cache. The release's
 shadow uses the same reader with the live incumbent and signed first-four donors.
 [Archive qualification](experiments/2026-11-25_iso-kaggle_served-only-beam-rendezvous.md)
+
+`data/tmp/c3_macro_20261125/` holds the guarded macro study. `slates/` (436 KiB)
+seals 470 masked W1 and 738 clean-z query bags with served structural founders and
+a precursor-derived clean-z formula. `baseline/`, `terminal/`, `macro/`, and
+`exchange/` are independent exact drawing tapes, totalling about 1.8 MiB.
+`bank/` (1.3 MiB) seals 29,144 distinct typed rooted motifs harvested from the
+guarded measured-only fit. `read-*/` holds the late exact-support comparisons.
+`autopsy*/` contains retrospective certificate reports with no persisted held
+motif templates. The builders are `scripts/editsearch/c3_macro_inputs.py`,
+`c3_macro_benchmark.py`, `c3_macro_bank.py`, and `c3_macro_autopsy.py`.
+[Autopsy](experiments/2026-11-25_c3-iterate_macro-autopsy.md) ·
+[Local operators](experiments/2026-11-25_c3-iterate_macro-edits.md) ·
+[Rooted exchange](experiments/2026-11-25_c3-iterate_macro-rooted-swap.md)
