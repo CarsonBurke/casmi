@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: omni-np
 arm: bright-absence
-status: running
-result: Bright veto scores .60661 NP500 (−.00096 vs conserving) and .17909 H1 (−.00079). The W1 and z_np reads are pending.
+status: completed
+result: Bright veto misses the +.010 gate against conserving score. NP500 −.00096, H1 −.00079, qualified W1 −.00040, z_np −.00007, and perm .09474.
 topics: omni, forward-model, spectrum-density, eval-protocol, np-chemistry
 ---
 
@@ -38,3 +38,17 @@ CPU `26361` passed all seven CPU peak-mass tests, with the CUDA check deselected
 GPU `26337` finished the full three-table pass in 177 wall-s at 3.8 GiB anon and 9.4 GiB device. Whole-lease job busy was 52% including 84.0 s of new graph setup and the CUDA fixture. Its signed reducer `26339` gives NP500 .60661, −.00096 [−.00603,+.00354] versus conserving score and +.00345 [−.00296,+.00997] versus V4. The near-isomer cell at Tanimoto ≥.8 has 96 bags and −.00231 [−.01671,+.01329] versus conserving. H1 .17909 gives −.00079 [−.00240,+.00061] versus conserving, and H1 heavy/minor has −.00280 [−.00781,+.00190]. Permutation is .09474 and right/wrong median Spearman .13055. The frozen R tensors and list scores agree exactly. The native R-cell FP16 outputs differ by at most .02140 on NP500-right under the changed graph, with a .00040 R-only MRR change and unchanged null coverage. W1 and z_np are pending.
 
 [NP500 and H1 bindings](../../data/tmp/omni_bright_20261125/nph1.json)
+
+**Before extending the live W1/z_np lease.** GPU `26338` finished its first W1 table after 355 wall-s, with 119.7 s of cold concurrent graph setup and 229.2 s of reading. Startup and first-table read exceed the forecast while sharing the GPU with both writer scoring jobs. Reported loader wait is .002. The remaining 884/1,034 batch ratio projects approximately 196 further wall-s if the same contention holds. Extend this single attempt from 530 to 650 s to allow that continuation and avoid rescoring the completed table. The checkpoint, tables, resource caps and experimental gate are unchanged.
+
+**Before isolating the original R arithmetic.** The frozen R weights agree, but maximum FP16 R-cell drift is .02140 on NP500 and .02679 on W1. Recombine each acknowledged LL export with exactly the archived V4 R on matched physical candidate keys. This post-read diagnostic checks whether the joint verdict depends on those floating-point differences. Expect absolute MRR shifts below .002 and an unchanged promotion verdict. Record the original combined score as the primary read. Forecast 14–44 CPU-s (floor 8), 1.6–3.1 GiB anon (floor 1.1), 4.5 GiB cap, two slots, zero GPU and 140s.
+
+### 2026-11-25 · Bright-ion veto misses the joint gate
+
+CPU `26340` gives copy-qualified W1 .33271 versus conserving .33311 and V4 .33224. The paired contrast versus conserving is −.00040 [−.00127,+.00050]. Clean z_np is .44745 versus .44752, −.00007 [−.00877,+.00978]. Likelihood-only W1 also falls from .30396 to .30208. On the fixed 2,196 qualified W1 truth/rival pairs, adverse LL margins decrease from 1,587 to 1,576. Adverse combined margins increase from 1,156 to 1,162. The frozen R heads and list values agree. Maximum per-cell FP16 drift is .02679 with no changed W1 score coverage. R-only qualified MRR moves −.00025.
+
+NP500, H1 and W1 all miss the +.010 gate relative to conserving. Permutation remains within the .11 ceiling. The result constrains a fixed strongest-absent-ion penalty on V4's native abundances with the registered threshold and scale. It leaves open the effect of learning calibrated abundances with a censored intensity objective.
+
+GPU `26338` finished in 515 wall-s, inside the original 530s allowance after concurrent schedules changed. It used 3.9 GiB anon and 8.1 GiB device, with whole-lease GPU busy 22%. The extended maximum was 650s. [W1 and z_np bindings](../../data/tmp/omni_bright_20261125/w1z.json)
+
+CPU `26424` recombined the original V4 R with each exported LL in 9 wall-s at 1.38 GiB anon. The recombination leaves the conserving rank unchanged at the reported precision. Bright-minus-conserving gives −.00092 NP500, −.00081 H1 and −.00021 qualified W1. The original joint gate verdict is unchanged. [Exact-R analysis](../../data/tmp/omni_bright_20261125/exact-r.json) · [Builder](../../data/tmp/omni_bright_20261125/exact-r.py)
