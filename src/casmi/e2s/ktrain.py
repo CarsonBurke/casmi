@@ -53,6 +53,7 @@ import json
 import shutil
 import time
 from dataclasses import asdict, dataclass, field, replace
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
@@ -431,10 +432,28 @@ class CostTables:
         self.spec = np.stack([np.ones_like(self.npk), self.npk], 1)
         self.atoms = atoms
         self.kept = np.asarray(spectra.kept)
-        self.keys = self.edges = None  # without counted edges (a sizing plan before prepare): edges cost 0
+        self._edge_path = edges
         if edges is not None:
-            z = np.load(edges)
-            self.keys, self.edges = z["keys"], z["edges"]
+            # A cached plan only needs the per-axis costs. Validate the archive's inventory without reading its arrays.
+            with np.load(edges) as archive:
+                for column in ("keys", "edges"):
+                    if column not in archive.files:
+                        raise KeyError(f"{column} is not a file in the archive")
+
+    @cached_property
+    def _edge_counts(self) -> tuple[np.ndarray | None, np.ndarray | None]:
+        if self._edge_path is None:
+            return None, None
+        with np.load(self._edge_path) as archive:
+            return archive["keys"], archive["edges"]
+
+    @property
+    def keys(self) -> np.ndarray | None:
+        return self._edge_counts[0]
+
+    @property
+    def edges(self) -> np.ndarray | None:
+        return self._edge_counts[1]
 
     def inst(self, i_mol: np.ndarray, i_spec: np.ndarray) -> np.ndarray:
         assert self.kept[i_spec].all(), "a spectrum the packed spectra did not keep"

@@ -60,6 +60,30 @@ def holding_shape(store, ps, i_mol, i_spec) -> RaggedShape:
     return RaggedShape.fit(Costs.of(store, ps, i_mol, i_spec, edges), budget, 1.0, 64, 16)
 
 
+def test_edge_archive_arrays_load_once_on_first_count_lookup(toy, tmp_path, monkeypatch):
+    store, spectra, _, _ = toy
+    path = tmp_path / "counts.npz"
+    keys = (np.array([0, 1], np.int64) << 32) | np.array([0, 1], np.int64)
+    np.savez(path, keys=keys, edges=np.array([17, 53], np.int32))
+    with np.load(path) as archive:
+        archive_type = type(archive)
+    getitem = archive_type.__getitem__
+    reads = []
+
+    def count_read(archive, name):
+        reads.append(name)
+        return getitem(archive, name)
+
+    monkeypatch.setattr(archive_type, "__getitem__", count_read)
+    costs = CostTables(store, spectra, path)
+    assert costs.atoms[0] > 0
+    assert reads == []
+    np.testing.assert_array_equal(costs.inst(np.array([1, 0, 1]), np.array([1, 0, 1]))[:, -1], [53, 17, 53])
+    np.testing.assert_array_equal(costs.keys, keys)
+    np.testing.assert_array_equal(costs.edges, [17, 53])
+    assert reads == ["keys", "edges"]
+
+
 def test_pack_items_of_single_instances_is_costs_pack(toy):
     """One instance per item and no item dimensions: the same batches and totals as `Costs.pack`, with and without
     token-row placement."""
