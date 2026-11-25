@@ -197,3 +197,29 @@ the np500 continuation. For the 738 clean-z queries expect .13–.33 CPU-h (floo
 exact keys, fingerprints, bridge lookups and issued products), 2.8 GiB peak anonymous (floor 1.0).
 The 500-query np500 job uses .09–.23 CPU-h (floor .07) and 2.5 GiB peak anonymous (floor .8).
 Combining shards is under 12 CPU-s (floor 5), .8 GiB peak anon (floor .4). All three use zero GPU.
+
+The clean-z continuation job 25219 issued 65,931 exact-formula rows with 1,688 CPU-s and
+1.93 GiB peak anonymous. Keying the elite shortlists dominated the measured CPU budget. The
+proposal workers used 132 CPU-s. Read the cumulative exact clean-z ceiling before new rows are
+scored, keeping the same 738 denominators. Use under 20 CPU-s (floor 8 for the fixed roster,
+drawings and identity comparisons), .9 GiB peak anonymous (floor .5) and zero GPU.
+
+The clean-z forward, writer and switch jobs can score those sealed rows independently of np500.
+Pointwise scoring is query-local and its original reader already flushes each panel independently.
+Run the clean-z jobs now and reuse their results in the joined read. Combined CPU pointwise prep
+for the 65,931 rows expects 170–330 CPU-s (floor 110), 2.8 GiB peak anonymous (floor 1.1), and zero
+GPU. Reuse the registered pointwise lease limits. Expect clean-z forward at 90–170 lease-s with
+24–40 useful GPU-s, writer at 17–32 lease-s with 9–16 useful GPU-s, and switch at 12–25 lease-s
+with 8–13 useful GPU-s. These jobs score each drawing/acquisition once for each eligible head, then
+reuse the same fixed score gauge. Plan up to .36 CPU-h for the np500 continuation after measuring
+the high keying cost on clean-z. Use the same scoring joins and paired metrics allocation as round one.
+
+Job 25224 measured cumulative clean-z exact support of 15/204 z_np and 97/534 z_other, up from
+14 and 88 after round one. The matched predecessor has 12 and 78. The new slate contains a median
+of 180 and 184 evolved nominations per query, versus 152 and 157 for the predecessor's combined
+edit and masked-rewrite rows. Both search lanes used caps of 96 per main round. The legacy edit
+search also permitted intermediate off-formula rows and a separate masked-rewrite allowance. The
+observed structural ceilings of .0735 and .1816 already rule out the registered .15 and .28
+Reach@25 promotion thresholds for this two-round grammar. Round two retains the same 2/46 z_np
+one-step witnesses and raises z_other witness survival from 9/97 to 12/97.
+[Cumulative clean-z exact support](../../data/tmp/c3_evolve_20261124/support_round2_clean_z/read.json).
