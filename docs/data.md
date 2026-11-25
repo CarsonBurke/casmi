@@ -2914,3 +2914,22 @@ receipt and payload total about 150 KiB. [Protocol](experiments/2026-11-24_c3-it
 signed clean-z bags to the measured Iso-RAG context in the lossless writer's peak order.
 `scripts/editsearch/c3_feedback_context.py` prepares it and opens matched inputs for the three
 decode lanes. The fourth slot is reserved for feedback. The bundle is 25 MiB.
+
+`data/tmp/c3_iterate_20261125/verifier-admission.json` (10 KiB) binds the completed 9,627-step
+fresh Omni-V2 and guarded cut verifier to the 204-bag z_np prompt.
+`data/tmp/c3_iterate_20261125/preference-source-audit/audit.json` binds the independent
+signed Stage 3 preference-fit source census. The builder is
+`scripts/editsearch/c3_preference_pack.py audit`. The same module stages and attaches fit rewards
+into the resident `packed.npz` and `pack.json` used by `scripts/editsearch/c3_preference.py`.
+
+The held runner `scripts/editsearch/c3_feedback_run.sh` writes each signed token tape,
+exact-drawing ledger, scorer stage, common independent score table and paired read below
+its experiment output directory. Each tape for the initial z_np comparison holds at most
+51,968 attempts. `scripts/editsearch/c3_feedback_loop.py` binds all draw and parent stages.
+`scripts/editsearch/c3_feedback_verify.py` builds the native graph/count packs and scores
+the exact drawing union. The evaluator `scripts/editsearch/c3_feedback_eval.py` opens the
+official truths only after its label-free stage has signed the comparison.
+
+`data/tmp/c3_iterate_20261125/geometry-profile.json` records the capacity-only replay of
+8,096 historical C3 writer drawings through the new native verifier CPU geometry path.
+The payload was temporary. No held labels or scores entered the capacity read.
