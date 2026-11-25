@@ -3295,3 +3295,12 @@ source normalization ledgers. The result is an evaluation census.
 native map to the 534 z_other queries and records the Enveda owner overlap
 for all three panels. Build with `scripts/editsearch/c3_open_catalogue_omissions.py`.
 [Catalogue census](experiments/2026-11-25_c3-iterate_open-catalogue.md)
+
+`data/tmp/foundations_20261125/stage3-bag-capacity/` holds the Stage 3
+capacity and K16 prototype receipts. The final `native-geometry/`
+ledger (13 MiB) gives one selected pivot and native/full-catalogue
+formula capacity per corrected V4 key. It also has 128 native sample
+bags, 2,048 candidate rows and a signed count reuse/missing partition.
+`scripts/foundations/stage3_capacity.py` reads the existing V4 fit,
+rival and joint-geometry receipts without creating a new packed store.
+[Capacity read](experiments/2026-11-25_foundations_stage3-bag-capacity.md)
