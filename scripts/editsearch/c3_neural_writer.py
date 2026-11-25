@@ -1,0 +1,390 @@
+"""Decode the same guarded writer under two formula policies at equal attempt budget."""
+
+from __future__ import annotations
+
+import argparse
+import os
+from concurrent.futures import ThreadPoolExecutor
+from itertools import batched
+from multiprocessing import get_context
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from casmi import receipt, usage
+from casmi.aligned.feedback_contract import read_json, require_digest, verify_writer_release
+from casmi.compile_cache import grant
+from scripts.editsearch.c3_evolve import _sealed_directory
+from scripts.editsearch.c3_feedback_context import FIELDS
+from scripts.editsearch.c3_feedback_loop import ATTEMPTS, _attempts, _init_decoder
+from scripts.editsearch.c3_neural_portfolio import (
+    BUDGET,
+    C3,
+    DIRECT,
+    FORMULA_CAP,
+    WRITER_CAP,
+    _late,
+    open_stage,
+)
+
+FORMAT = "c3-neural-formula-writer-v1"
+BASE = Path("tmp/c3_iterate_20261124/measured-context")
+PARENTS = Path("tmp/c3_mixed_parent_20261125/held-catalogue-order-closed")
+WIDTH = BUDGET // FORMULA_CAP
+MENUS = ("precursor", "fitted")
+ID = ("qid", "formula")
+
+
+def shared_requests(plan: pl.DataFrame) -> pl.DataFrame:
+    counts = (plan.group_by(*ID).agg(**{
+        arm: pl.col("quanta").filter(pl.col("menu") == arm).first().fill_null(0) for arm in MENUS
+    }).with_columns(quanta=pl.max_horizontal(*MENUS))
+              .sort("quanta", *ID, descending=[True, False, False]))
+    return counts.with_columns(offset=pl.col("quanta").cum_sum() - pl.col("quanta"))
+
+
+def reannotate(context: dict, source_rows: np.ndarray, formulas: list[str], deltas: np.ndarray) -> dict:
+    from casmi.aligned.wdata import annotate
+    from casmi.inverse.annotate import formula_counts
+
+    dependent = ("p_n", "p_alt", "p_err", "p_kind")
+    out = {name: array[source_rows] for name, array in context.items() if name not in (*dependent, "formula")}
+    out.update({name: np.zeros((len(formulas), *context[name].shape[1:]), context[name].dtype)
+                for name in dependent})
+    out["formula"] = formula_counts(formulas)
+
+    def work(i):
+        annotate(out, i, out["formula"][i], deltas, isotopes=True)
+
+    if len(formulas):
+        work(0)  # Load the compiled annotation kernel before starting concurrent calls.
+        with ThreadPoolExecutor(max_workers=min(grant(), 4)) as pool:
+            for _ in pool.map(work, range(1, len(formulas))):
+                pass
+    return out
+
+
+def stage(data: Path, portfolio: Path, out: Path) -> None:
+    from casmi.aligned.pack import adduct_deltas
+    from casmi.aligned.writer import WriterConfig, evidence_fields
+    from casmi.spectra import SpectrumStore
+    from scripts.editsearch.c3_mixed_held import open_context
+
+    meta, tables = open_stage(portfolio, ("queries", "decode"))
+    base, measured = data / BASE, data / PARENTS
+    base_seal, parent_seal = base / "context.json", measured / "meta.json"
+    source = read_json(base_seal)
+    inputs = source["inputs"]
+    parents = read_json(parent_seal)
+    if (inputs["c3"] != meta["inputs"]["c3"] or inputs["queries"] != meta["inputs"]["queries"]
+            or parents["inputs"]["c3"] != meta["inputs"]["c3"]
+            or "v3_proof" not in parents["config"]["copy_closure"]):
+        raise ValueError("writer peaks or copy-closed measured donors bind another clean-z roster")
+    with usage.Scope() as scope:
+        context = open_context(measured, base, "measured")
+        queries = tables["queries"]
+        if not np.array_equal(context["qids"], queries["qid"].to_numpy()) or context["source"].any():
+            raise ValueError("writer prompts must read the signed measured acquisitions")
+        for scans, held in zip(context["spectra"], queries["spectra"], strict=True):
+            if [int(s) for s in scans if s >= 0] != [s for s in held[:9] if s in scans]:
+                raise ValueError("writer input changed the registered physical scan order")
+        active = queries.filter(pl.Series((context["spectra"] >= 0).any(-1))).select("qid")
+        requests = shared_requests(tables["decode"].join(active, on="qid", how="semi"))
+        pos = np.searchsorted(context["qids"], requests["qid"].to_numpy())
+        cfg = source["config"]["config"]
+        vocab = source["config"]["vocab"]
+        config = WriterConfig(**cfg)
+        if not config.lossless:
+            raise ValueError("writer formula annotation needs the lossless pack")
+        spectra_path = data / "corpus/spectra_store"
+        adducts = require_digest(spectra_path / "adducts.txt", source["config"]["query_store"]["adducts.txt"])
+        deltas = adduct_deltas(SpectrumStore(spectra_path).adducts)
+        fields = (*evidence_fields(config), *FIELDS)
+        prompt = reannotate({name: context[name] for name in fields}, pos, requests["formula"].to_list(), deltas)
+        by_budget = dict(requests.group_by("quanta").len().iter_rows())
+        census = {"prompts": len(requests), "quanta": requests["quanta"].sum(), "by_budget": by_budget,
+                  "readable_queries": len(active), "shared_quanta": requests.select(pl.min_horizontal(*MENUS).sum()).item()}
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with _sealed_directory(out) as dest:
+        np.savez(dest / "prompts.npz", **prompt)
+        requests.write_parquet(dest / "requests.parquet")
+        signed = receipt.receipt({"portfolio": portfolio / "portfolio.json", "context": base_seal,
+                                  "parents": parent_seal, "adducts": adducts, "code": Path(__file__)},
+                                 {"format": FORMAT, "context_config": cfg, "vocab": vocab, "width": WIDTH,
+                                  "census": census, "c3": meta["inputs"]["c3"], "scope": scope.report()})
+        signed["outputs"] = {p.name: receipt.file_digest(p) for p in sorted(dest.iterdir())}
+        receipt.write(dest / "prompts.json", signed)
+    print(census, flush=True)
+
+
+def _signed(root: Path, receipt_name: str) -> dict:
+    signed = read_json(root / receipt_name)
+    if signed["config"]["format"] != FORMAT or signed["config"]["width"] != WIDTH:
+        raise ValueError("unrecognized writer portfolio geometry")
+    for name, digest in signed["outputs"].items():
+        require_digest(root / name, digest)
+    return signed
+
+
+def sample(model, vocab, prompts: dict, requests: pl.DataFrame, q_batch: int) -> tuple[np.ndarray, ...]:
+    import torch
+
+    from casmi.aligned.preference import QueryEncoder
+    from casmi.denovo.fast_decode import GuidedDecodeWorkspace
+    from casmi.device import cuda_autocast, inference_autocast_dtype
+
+    if q_batch < 2:
+        raise ValueError("the shared decode needs at least two prompt rows per device batch")
+    device = next(model.parameters()).device
+    amp = inference_autocast_dtype(device, fp32=False)
+    n = requests["quanta"].sum()
+    length = model.config.max_len
+    ids = np.empty((n, WIDTH, length), dtype=np.uint8)
+    scores = np.empty((n, WIDTH), dtype=np.float32)
+    done = np.empty((n, WIDTH), dtype=bool)
+    fields = (*QueryEncoder(model).fields, *FIELDS)
+    encode = QueryEncoder(model)
+    workspace = None
+    with torch.inference_mode():
+        for part in requests.with_row_index("prompt").partition_by("quanta", maintain_order=True):
+            repeats = int(part["quanta"][0])
+            for wave in batched(part.select("prompt", "offset").iter_rows(), q_batch):
+                indices, offsets = zip(*wave, strict=True)
+                padded = list(indices) + [indices[-1]] * (q_batch - len(indices))
+                counts = torch.as_tensor(prompts["formula"][padded], device=device)
+                evidence = {field: torch.as_tensor(prompts[field][padded], device=device) for field in fields}
+                with cuda_autocast(device, amp):
+                    mem, mask, cmem, cmask = encode(counts, evidence)
+                if workspace is None:
+                    workspace = GuidedDecodeWorkspace(
+                        model, vocab, mem, mask, None, None, model.token_atoms, width=WIDTH, length=length,
+                        graph_chunk=23, ctx_mem=cmem, ctx_mask=cmask, use_prior=False, compact_cross=True,
+                    )
+                else:
+                    workspace.update_memory(mem, mask, ctx_mem=cmem, ctx_mask=cmask)
+                workspace.rng.manual_seed(int(indices[0]))
+                sequences, logp, _, completed = workspace.sample_rounds(model.heavy(counts), repeats)
+                for j, offset in enumerate(offsets):
+                    sl = slice(offset, offset + repeats)
+                    ids[sl] = sequences[j].numpy().reshape(repeats, WIDTH, length)
+                    scores[sl] = logp[j].numpy().reshape(repeats, WIDTH)
+                    done[sl] = completed[j].numpy().reshape(repeats, WIDTH)
+    if workspace is not None:
+        workspace.close()
+    return ids, scores, done
+
+
+def decode(data: Path, prompts: Path, release: Path, out: Path, q_batch: int) -> None:
+    import torch
+
+    from casmi.aligned.writer import Writer, config_of
+    from casmi.cuda_graph import use_expandable_segments
+    from casmi.denovo.tokens import Vocab
+
+    if not os.environ.get("MLQ_JOB_ID") or not torch.cuda.is_available():
+        raise RuntimeError("decode requires CUDA in a scheduled project lease")
+    meta = _signed(prompts, "prompts.json")
+    fit = verify_writer_release(release)
+    parents = require_digest(data / PARENTS / "meta.json", meta["inputs"]["parents"])
+    copy = read_json(parents)["config"]["copy_closure"]
+    guard = read_json(fit["fit_guard"])["inputs"].get("v3_copy_closure")
+    carrier = read_json(fit["analog_guard"])
+    if (meta["config"]["c3"] != receipt.file_digest(fit["c3"]) or copy != guard
+            or carrier["v3_copy_closure_sha256"] != copy["v3_proof"]["sha256"]
+            or any(carrier["audit"].get(field) != 0
+                   for field in ("v3_copy_closed_scans_in_cc", "v3_copy_closed_owners_in_clean_lib"))):
+        raise ValueError("writer release and measured prompts must use the same full physical copy closure")
+    saved = torch.load(fit["checkpoint"], map_location="cpu", mmap=True, weights_only=False)
+    cfg = config_of(saved["config"])
+    old = meta["config"]["context_config"]
+    shape = ("lossless", "spectra", "peaks", "energies", "alts", "max_len")
+    if (cfg.context != 4 or cfg.sources not in (1, 2)
+            or any(getattr(cfg, name) != old[name] for name in shape)
+            or list(saved["vocab"]) != meta["config"]["vocab"]
+            or saved["holdout"] != fit["manifest"]["config"]["cohort_sha256"]):
+        raise ValueError("writer checkpoint cannot use the signed measured prompt")
+    use_expandable_segments()
+    torch.set_float32_matmul_precision("high")
+    vocab = Vocab(tuple(saved["vocab"]))
+    model = Writer(cfg, vocab).eval()
+    model.load_state_dict(saved["model"])
+    model = model.cuda()
+    del saved
+    requests = pl.read_parquet(prompts / "requests.parquet")
+    with np.load(prompts / "prompts.npz", allow_pickle=False) as source:
+        prompt = dict(source)
+    ids, scores, done = sample(model, vocab, prompt, requests, q_batch)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with _sealed_directory(out) as dest:
+        payload = dest / "draws.npz"
+        np.savez(payload, ids=ids, score_cond=scores, done=done)
+        seal = receipt.receipt({"prompts": prompts / "prompts.json", "release": release, "code": Path(__file__)},
+                               {"format": FORMAT, "width": WIDTH, "vocab": vocab.tokens, "q_batch": q_batch,
+                                "attempts": len(ids) * WIDTH, "peak_vram": torch.cuda.max_memory_allocated()})
+        seal["outputs"] = {payload.name: receipt.file_digest(payload)}
+        receipt.write(dest / "draws.json", seal)
+
+
+def writer_candidates(attempts: pl.DataFrame, base: pl.DataFrame) -> pl.DataFrame:
+    """Reserve slots by marginal sample frequency and preserve all direct rows."""
+    existing = base.select("qid", "mkey").unique()
+    unique = (attempts.drop_nulls("mkey")
+              .join(existing, on=["qid", "mkey"], how="anti")
+              .with_columns(draws=pl.len().over("qid", "lane", "mkey"))
+              .sort("qid", "lane", "draws", "mkey", "smiles", descending=[False, False, True, False, False])
+              .unique(["qid", "lane", "mkey"], keep="first", maintain_order=True)
+              .group_by("qid", "lane", maintain_order=True).head(WRITER_CAP))
+    return unique.select("qid", "mkey", "formula", "smiles", "ik14", "draws",
+                         arm=pl.col("lane") + "_writer", source=pl.lit("writer"))
+
+
+def ledger(portfolio: Path, prompts: Path, tape: Path, out: Path) -> None:
+    p = _signed(prompts, "prompts.json")
+    d = _signed(tape, "draws.json")
+    if (p["inputs"]["portfolio"] != receipt.file_digest(portfolio / "portfolio.json")
+            or d["inputs"]["prompts"] != receipt.file_digest(prompts / "prompts.json")
+            or p["config"]["vocab"] != d["config"]["vocab"]):
+        raise ValueError("draws have a different signed formula slate, prompt or vocabulary")
+    with usage.Scope() as scope:
+        _, tables = open_stage(portfolio, ("slates",))
+        base = tables["slates"].filter(arm="fitted_msg")
+        requests = pl.read_parquet(prompts / "requests.parquet")
+        n = requests["quanta"].sum()
+        with np.load(tape / "draws.npz", allow_pickle=False) as saved:
+            ids, logp, done = (saved[field] for field in ("ids", "score_cond", "done"))
+        if ids.shape[:2] != (n, WIDTH) or logp.shape != (n, WIDTH) or done.shape != (n, WIDTH):
+            raise ValueError("raw tape differs from the signed shared attempt budget")
+        tasks = (
+            (qid, "shared", formula, ids[a:a + q].reshape(q * WIDTH, -1),
+             logp[a:a + q].ravel(), done[a:a + q].ravel())
+            for qid, formula, q, a in requests.select(*ID, "quanta", "offset").iter_rows()
+        )
+        tokens = tuple(d["config"]["vocab"])
+        if grant() == 1:
+            _init_decoder(tokens)
+            parsed = [row for block in map(_attempts, tasks) for row in block]
+        else:
+            with get_context("forkserver").Pool(min(grant(), 4), _init_decoder, (tokens,)) as workers:
+                parsed = [row for block in workers.imap(_attempts, tasks, chunksize=8) for row in block]
+        shared = (pl.DataFrame(parsed, schema=ATTEMPTS, orient="row")
+                  .with_columns(request=pl.Series(np.repeat(np.arange(len(requests)), requests["quanta"] * WIDTH))))
+        # Keep the requested formula for failed attempts as well as chemically certified drawings.
+        schedule = requests.with_row_index("request").with_columns(pl.col("request").cast(pl.Int64))
+        shared = shared.join(schedule.select("request", *MENUS, formula_request="formula"),
+                             on="request", validate="m:1", maintain_order="left")
+        if shared.filter((pl.col("formula") != pl.col("formula_request")).fill_null(False)).height:
+            raise ValueError("certified proposal conflicts with its exact formula hypothesis")
+        attempts = pl.concat([shared.filter(pl.col("draw") < pl.col(arm) * WIDTH)
+                             .with_columns(lane=pl.lit(arm)).drop(*MENUS) for arm in MENUS])
+        observed = attempts.group_by("qid", "lane").len().sort("qid", "lane")
+        scheduled = pl.concat([requests.filter(pl.col(arm) > 0).select("qid").unique()
+                               .with_columns(lane=pl.lit(arm), len=pl.lit(BUDGET, pl.UInt32))
+                               for arm in MENUS]).sort("qid", "lane")
+        if not observed.equals(scheduled):
+            raise ValueError("both formula policies must use every scheduled attempt")
+        additions = writer_candidates(attempts, base)
+        arms = []
+        for menu in MENUS:
+            arm = f"{menu}_writer"
+            prefixed = base.with_columns(arm=pl.lit(arm))
+            appended = additions.filter(arm=arm).drop("draws")
+            arms.append(pl.concat([prefixed.drop("rank"), appended.select(prefixed.drop("rank").columns)])
+                        .with_columns(rank=pl.col("mkey").cum_count().over("qid")))
+        slate = pl.concat(arms).select(base.columns).sort("arm", "qid", "rank")
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with _sealed_directory(out) as dest:
+        for name, table in (("attempts", attempts), ("slates", slate)):
+            table.write_parquet(dest / f"{name}.parquet")
+        meta = receipt.receipt({"portfolio": portfolio / "portfolio.json", "prompts": prompts / "prompts.json",
+                                "draws": tape / "draws.json"},
+                               {"format": FORMAT, "width": WIDTH, "attempts": len(attempts),
+                                "issued": len(additions), "scope": scope.report()})
+        meta["outputs"] = {path.name: receipt.file_digest(path) for path in sorted(dest.iterdir())}
+        receipt.write(dest / "ledger.json", meta)
+
+
+def read(data: Path, portfolio: Path, ledger: Path, out: Path) -> None:
+    meta, tables = open_stage(portfolio, ("queries", "slates"))
+    require_digest(data / C3 / "manifest.json", meta["inputs"]["c3"])
+    sign = _signed(ledger, "ledger.json")
+    if sign["inputs"]["portfolio"] != receipt.file_digest(portfolio / "portfolio.json"):
+        raise ValueError("attempts belong to another label-free portfolio")
+    direct_seal = require_digest(data / DIRECT / "nomination.json", meta["inputs"]["direct"])
+    direct = require_digest(direct_seal.with_name("direct.parquet"), meta["inputs"]["direct_rows"])
+    with usage.Scope() as scope:
+        queries = tables["queries"]
+        truth, labels = _late(data, queries)
+        ident = ("qid", "mkey", "formula")
+        join = ("qid", "truth_key", "truth_formula")
+        admitted = pl.concat([tables["slates"].select(*ident), pl.read_parquet(direct, columns=list(ident))]).unique()
+        outside = truth.join(admitted, left_on=list(join), right_on=list(ident), how="anti").select("qid")
+        attempts = pl.scan_parquet(ledger / "attempts.parquet")
+        hits = (attempts.join(truth.select(*join).lazy(), left_on=list(ident), right_on=list(join), how="semi")
+                .select("qid", "lane", "mkey").unique().collect())
+        issued = (pl.read_parquet(ledger / "slates.parquet").filter(source="writer")
+                  .join(truth.select(*join), left_on=list(ident), right_on=list(join), how="semi")
+                  .select("qid", "arm").with_columns(lane=pl.col("arm").str.strip_suffix("_writer")).drop("arm"))
+        spent = (attempts.group_by("qid", "lane")
+                 .agg(attempts=pl.len(), valid=pl.col("mkey").count(), unique=pl.col("mkey").drop_nulls().n_unique())
+                 .collect())
+        population = (queries.select("qid", "pool", "guard_formula")
+                      .join(truth.select("qid", "truth_formula"), on="qid", validate="1:1")
+                      .with_columns(precursor_right=(pl.col("guard_formula") == pl.col("truth_formula")).fill_null(False),
+                                    outside_direct=pl.col("qid").is_in(outside["qid"].implode()))
+                      .select("qid", "pool", "precursor_right", "outside_direct"))
+        for arm in MENUS:
+            control = spent.filter(lane=arm).drop("lane")
+            flag = hits.filter(lane=arm).select("qid", raw=pl.lit(True))
+            nominated = issued.filter(lane=arm).select("qid", issued=pl.lit(True))
+            controls = control.join(flag, on="qid", how="left", validate="1:1").join(
+                nominated, on="qid", how="left", validate="1:1")
+            population = population.join(controls.rename({k: f"{arm}_{k}" for k in controls.columns if k != "qid"}),
+                                         on="qid", how="left", validate="1:1")
+        per = population.with_columns(pl.col(f"{a}_{k}").fill_null(default)
+                                      for a in MENUS for k, default in (
+                                          ("attempts", 0), ("valid", 0), ("unique", 0), ("raw", False), ("issued", False)
+                                      )).with_columns(paired=(pl.col("precursor_attempts") == BUDGET) &
+                                                             (pl.col("fitted_attempts") == BUDGET)).sort("qid")
+        stats = []
+        for scope_name, split in (("full", per), ("paired", per.filter("paired"))):
+            f, b = (pl.col(f"{arm}_raw") for arm in ("fitted", "precursor"))
+            stats.extend(split.group_by("pool").agg(
+                queries=pl.len(), fitted_raw=f.sum(), precursor_raw=b.sum(),
+                fitted_issued=pl.col("fitted_issued").sum(), precursor_issued=pl.col("precursor_issued").sum(),
+                fitted_novel=(f & pl.col("outside_direct")).sum(),
+                precursor_novel=(b & pl.col("outside_direct")).sum(),
+                wrong_precursor_novel=(f & pl.col("outside_direct") & ~pl.col("precursor_right")).sum(),
+                raw_gains=(f & ~b).sum(), raw_losses=(b & ~f).sum()
+            ).with_columns(subset=pl.lit(scope_name)).to_dicts())
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with _sealed_directory(out) as dest:
+        per.write_parquet(dest / "per-query.parquet")
+        signed = receipt.receipt({"ledger": ledger / "ledger.json", "portfolio": portfolio / "portfolio.json",
+                                  "labels": labels, "raw_direct": direct},
+                                 {"format": FORMAT, "stats": stats, "scope": scope.report()})
+        signed["outputs"] = {"per-query.parquet": receipt.file_digest(dest / "per-query.parquet")}
+        receipt.write(dest / "read.json", signed)
+    print(stats, flush=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    for action, paths in (("stage", ("data", "portfolio")), ("decode", ("data", "prompts", "release")),
+                          ("ledger", ("portfolio", "prompts", "tape")), ("read", ("data", "portfolio", "ledger"))):
+        child = sub.add_parser(action)
+        for name in (*paths, "out"):
+            child.add_argument(f"--{name}", type=Path, required=True)
+        if action == "decode":
+            child.add_argument("--q-batch", type=int, default=6)
+    args = parser.parse_args()
+    action = args.action
+    del args.action
+    {"stage": stage, "decode": decode, "ledger": ledger, "read": read}[action](**vars(args))
+
+
+if __name__ == "__main__":
+    main()
