@@ -1,0 +1,45 @@
+import numpy as np
+import polars as pl
+
+from scripts.editsearch.c3_evolve import KEY, _diverse, _heads, _shard_queries, build_slates
+from scripts.editsearch.c3_evolve_read import _support
+
+
+def test_np500_and_clean_z_use_their_eligible_heads():
+    rows = pl.DataFrame({
+        "panel": ["clean_z", "clean_z", "np500", "np500"],
+        "qid": [1, 1, 1, 1], "ik14": ["base", "child", "base", "child"], "anchor": [True, False, True, False],
+    })
+    judge = rows.select(KEY).with_columns(joint_mean=pl.Series([0.0, 1.0, 0.0, -5.0]),
+                                          iso=pl.Series([None, None, 0.0, 2.0]))
+    auxiliary = rows.select(KEY).with_columns(writer_pmi=pl.lit(0.0), fwd_ll=pl.lit(0.0))
+    score = _heads(rows, [judge, auxiliary])
+    assert score["score"].to_list() == [0.0, 1.0, 0.0, 2.0]
+
+
+def test_support_counts_missing_queries_and_shared_membership():
+    common = {"panel": "clean_z", "qid": 1, "smiles": "CCO", "formula": "C2H6O"}
+    reference = pl.DataFrame([{**common, "ik14": "m", "source": "edit", "depth": 1,
+                              "anchor": False, "direct": False, "incumbent": True}])
+    evolved = pl.DataFrame([{**common, "ik14": "m", "source": "evolve", "depth": 2}])
+    rows = build_slates(reference, evolved).with_columns(is_true=pl.lit(True))
+    assert rows.height == 1
+    assert rows["incumbent"].item() and rows["evolve_depth"].item() == 2
+    truth_roster = pl.DataFrame({"panel": ["clean_z", "clean_z"], "qid": [1, 2], "pool": ["z_np", "z_np"]})
+    witnesses = pl.DataFrame({"panel": ["clean_z", "clean_z"], "qid": [1, 2], "distance": [1, 1]})
+    support, summary = _support(rows, truth_roster, [witnesses])
+    assert support["n_nominated"].to_list() == [1, 0]
+    assert support["evolved"].to_list() == [True, False]
+    assert summary[0]["n"] == 2
+    assert summary[0]["witness_nominated"] == 1
+
+
+def test_shard_keeps_each_query_intact_and_balances_scans():
+    rows = pl.DataFrame({"qid": [1, 1, 2, 2, 3, 4]})
+    scans = pl.DataFrame({"qid": [1, 2, 3, 4], "spectra": [[3, 4, 5], [6, 7], [8], [9]]})
+    assert _shard_queries(rows, scans, 2) == [[1], [2, 3, 4]]
+
+
+def test_select_diverse_elite_within_quality_order():
+    bits = np.asarray([[7], [7], [7], [8], [16]], dtype=np.uint64)
+    assert _diverse(bits, 3) == [0, 1, 3]
