@@ -95,7 +95,12 @@ positive fit onto the unchanged shared kmine2 packed rows and carries the immuta
 buffers for 412,244 missing (drawing, spectrum) pairs, prepared by `scripts/omni_np/edges.py`.
 `data/tmp/omni_np_20261124/eval/np500-db/` (64 MiB) reuses the original right and permuted kinetic packs
 and subsets their geometry to 303,162 DB rows per view. `eval/h1/` (3.9 GiB) repacks 76,600 candidate rows
-for 154 fixed query bags. `scripts/omni_np/evaluate.py` builds both.
+for 154 fixed query bags. Seven `eval/z-*/` packs (about 48 GiB) cover the fixed 688 clean-z query bags
+and 1,842,040 candidate drawings with a separate exact roster proof in `eval/clean-z-composed.json`.
+`scripts/omni_np/evaluate.py` builds these packs for the fixed Omni checkpoint read.
+`runs/omni/omni-np/sealed-v1/ema_3209.pt` (26.9 MiB) is the fixed final native Omni EMA.
+`data/tmp/omni_np_20261124/read/frozen-backbone.json` binds it to the zero-exposure fit and its tested
+IsoFormer frozen-load compatibility.
 [Fit registration](experiments/2026-11-24_omni-np_joint-fit.md) ·
 [Fixed panels](experiments/2026-11-24_omni-np_fixed-panels.md)
 
@@ -110,6 +115,10 @@ for 154 fixed query bags. `scripts/omni_np/evaluate.py` builds both.
 `fit-r1/model.pt` (34 MiB) binds the fixed 16,384-update checkpoint to the verified resident pack. Its sibling `fit.json` records the optimizer, actual scan composition and resources. [Fit](experiments/2026-11-24_spec2fp_resident-fit.md)
 
 `eval/` (4.2 GiB total) stores signed bit targets and compact acquisition blocks for the 766 internal identities and the frozen H1, np500, W1 and clean-z rosters. H1 and W1 carry one hypothesis per exact candidate formula and query. np500 stores right and archived permuted blocks for the same candidate list. `np500-shuffle-lanes.json` binds exact physical acquisition boundaries to the np500 pack for the within-acquisition peak association control. `scripts/spec2fp/score.py` consumes these packs and produces per-candidate scores under `scores-{small,large}/` for `scripts/spec2fp/report.py`. [Packs](experiments/2026-11-24_spec2fp_held-roster-packs.md) · [Gates](experiments/2026-11-24_spec2fp_held-ranking-gates.md)
+
+The v2 sidecar under data/tmp/spec2fp_20261124/v2-lists/ (4.1 MiB) adds 58,457 fit-only measured same-formula lists to the 4,085 native hard lists. scripts/spec2fp/v2_lists.py reads signed physical scan and structure roles, uses cached Morgan r2 to order rivals, and writes only existing fit bit-bank ordinals. v2-controls/ (4.1 MiB) binds the measured np500 association audit and a mass-scrambled query grid to the original candidate roster. scripts/spec2fp/v2_controls.py builds it and scripts/spec2fp/score.py reads it. [V2 inputs](experiments/2026-11-24_spec2fp_v2-inputs.md)
+
+The v2 checkpoint (104 MiB) is under data/tmp/spec2fp_20261124/v2-fit/model.pt. It binds the expanded lists and the verified resident bank. v2-scores/ (111 MiB) holds the calibrated scores for the same four signed evaluation candidate files with both np500 perturbation controls, and v2-gates.json holds the paired read against the v1 scorer. [V2 fit](experiments/2026-11-24_spec2fp_v2-fit.md) · [V2 gates](experiments/2026-11-24_spec2fp_v2-held-gates.md)
 
 ## Training candidates for the independent judge
 
@@ -283,6 +292,13 @@ and graphs, and the identity and acquisition projections. Its manifest
 binds the frozen roster, row map and query table. The score reader maps
 these arrays read-only, so checkpoints share one pack. This is the
 derived lease input for the [scoring experiment](experiments/2026-11-24_hwopt_npneg-compact-lease.md).
+`scripts/inverse2/npneg/evaluate.py pack-pairs` builds optional pair tapes under the evaluation output's
+`pair-tapes/<panel>/<recipe-key>/`. The W1 tape at `data/tmp/hwopt_npneg_capture_20261124/cli/pair-tapes/w1/`
+uses 1.66 GiB for 3,374,453 spectrum–molecule pairs. It stores the native annotation and spectrum-ID
+plan, ring-part offsets, and the positions, masks and statistics of 36,685,701 matched fragment cells.
+`evaluate.py score` reuses the tape across checkpoints with an identical peak and fragment recipe.
+The key binds the compact pack, spectrum store and scoring source. See the
+[paired benchmark](experiments/2026-11-24_hwopt_npneg-capture-ab.md).
 The completed npneg receipts, score tables and ranker artefacts are in
 `data/tmp/npneg_20261124/` (288 MiB including the plan and maps).
 `scripts/inverse2/npneg/evaluate.py` wrote the three arms' scores over
@@ -2702,3 +2718,42 @@ and IsoFormer arrays are reproducible from the sealed stage input tables.
 builder `scripts/editsearch/c3_evolve_witness.py` reads the fixed parent cache, intersects rooted
 complement signatures and verifies rebuilt metric keys. Truth fragments exist only inside the
 audit workers. The retained table contains query IDs, counts and witness donor keys.
+
+### Edit proposer supervision and zero-delta benchmark
+
+`data/cache/rdkit-*/edit_kekule_bond_order_v1/` is a CSR layer keyed
+by exact drawing. It stores neutral Kekulé bond-order rows in the
+shared drawn-graph bond order, with empty rows for unsupported
+neutral graphs. The atoms and adjacency endpoints remain in
+`casmi.structure.graph.graph_cache`. `scripts.editproposer.features`
+builds and consumes the layer. The first measured and held packs
+occupy about 256 KiB of cache.
+
+`data/tmp/edit_proposer_20261124/` holds the edit-proposer receipts.
+`source-pairs.parquet` lists 2,592 directed candidate pairs from the
+existing switch and matched-pair archives. `guard/` records the joint
+key and series exclusions and `copies/` records the independent
+processed-copy screen. They bind 1,344 eligible measured owners and
+10,093 fit scans. `witness-actions.*` binds the exact switch replay on
+61 held parent pairs. The witness and truth inputs are used by
+evaluation, and the blind pack uses signed query and parent tables.
+
+`train/` stores 1,209 exact labelled directed cases, packed inputs
+and the receipt (23 MiB). `held/` stores 3,031 same-formula z_np
+parent rows with complete legal action menus and acquisition controls
+(150 MiB). The respective builders are `scripts.editproposer.pack`
+and `scripts.editproposer.held`. The GPU trainer and evaluator
+read these packs. The prepared arrays reuse the shared peak and
+fragment kernels and retain query-conditioned features.
+[Supervision record](experiments/2026-11-24_edit-proposer_site-supervision.md) ·
+[Matched fit record](experiments/2026-11-24_edit-proposer_guarded-zero-delta.md)
+
+The exact negative audit and mask retain the pre-mask training pack
+as evidence and bind six audited action removals in `train-clean/`.
+`clean-action-audit.json` certifies the masked pack before training.
+The corrected artifacts are `fit-clean/` (two checkpoints, 0.7 MiB),
+`scores-clean/` (three legal-action logit arrays, 90 MiB), and
+`read-clean/` (metric-key-unique outputs and paired read).
+`localization-audit.json` records parent-local exact action ranks.
+The learner and evaluator consume the sealed data; superseded early
+checkpoints are outside the final read.

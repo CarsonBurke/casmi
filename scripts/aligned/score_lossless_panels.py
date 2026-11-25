@@ -194,7 +194,7 @@ def main() -> None:
 
     pool = torch.cuda.graph_pool_handle()
     reader_prior = ListReader(model, device, lambda: pool, prior=True)
-    reader_no_prior = ListReader(model, device, lambda: pool, prior=False)
+    reader_no_prior = ListReader(model, device, lambda: pool, prior=False, overlap=True)
     report: dict = {"run": str(args.run), "step": int(state["step"]), "lossless": bool(model.config.lossless), "panels": {}}
 
     with usage.Scope() as scope, torch.inference_mode():

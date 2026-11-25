@@ -2,7 +2,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from scripts.omni_np.evaluate import exact_frontier, hit64, join_score, query_rr, spearman, summaries
+from scripts.omni_np.evaluate import exact_frontier, h1_groups, h1_query_conditions, hit64, join_score, query_rr, spearman, summaries
 
 
 def test_duplicate_drawing_ties_and_missing_queries():
@@ -64,3 +64,20 @@ def test_read_requires_physical_row_even_when_score_is_null(tmp_path):
         join_score(roster, path, "read")
     source.write_parquet(path)
     assert join_score(roster, path, "read").sort("ik14")["read"].to_list() == [1., None]
+
+
+def test_h1_diagnostics_use_physical_modal_adduct_and_fixed_mass_boundary():
+    queries = pl.DataFrame({"qid": [1, 2, 3], "mol_id": [6, 7, 8],
+                            "spectra": [[0, 1, 2], [3, 4], [6, 5]], "n_scans": [3, 2, 2]})
+    meta = pl.DataFrame({"mol_id": [6, 6, 6, 7, 7, 8, 8],
+                         "adduct": ["[M+Na]+", "[M+H]+", "[M+H]+", "[M-H]-", "[M-H]-", "[M+Cl]-", "[M+Na]+"]})
+    masses = pl.DataFrame({"qid": [1, 1, 2, 3], "query_mass": [350., 350., 550., 710.]})
+    q = h1_query_conditions(queries, meta, masses).sort("qid")
+    assert q["adduct"].to_list() == ["[M+H]+", "[M-H]-", "[M+Cl]-"]
+    slices = h1_groups(q)
+    for group, expected in {"all": [1, 2, 3], "dominant_adducts": [1, 2], "minor_adducts": [3],
+                            "mass_lt550": [1], "mass_ge550": [2, 3], "adduct_[M+Cl]-": [3]}.items():
+        assert q.filter(slices[group])["qid"].to_list() == expected
+
+    with pytest.raises(ValueError, match="frozen measured owners"):
+        h1_query_conditions(queries, meta.with_columns(mol_id=pl.col("mol_id") + 1), masses)

@@ -33,6 +33,7 @@ ID = ["qid", "ik14"]
 NP500_VIEWS = ("right", "perm")
 NP500_ROWS = 303_162
 Z_POOLS = {"z_np": 171, "z_other": 517}
+H1_DOMINANT_ADDUCTS = ("[M+H]+", "[M-H]-")
 
 
 def frozen_panel(path: Path) -> tuple[Path, Path]:
@@ -325,6 +326,33 @@ def acquisitions_match(queries: pl.DataFrame, packed: pl.DataFrame, store_path: 
     return seen
 
 
+def h1_query_conditions(queries: pl.DataFrame, scan_meta: pl.DataFrame, masses: pl.DataFrame) -> pl.DataFrame:
+    """Use the modal ion of each frozen physical bag and its served neutral query mass."""
+    acquisitions = (queries.select("qid", "mol_id", "spectra").explode("spectra", empty_as_null=False)
+                    .join(scan_meta.with_row_index("spectra"), on="spectra", how="left", validate="m:1"))
+    invalid = (pl.col("adduct").is_null() | (pl.col("adduct") == "") |
+               (pl.col("mol_id") != pl.col("mol_id_right")).fill_null(True))
+    if acquisitions.filter(invalid).height:
+        raise ValueError("H1 adduct metadata does not address its frozen measured owners")
+    counts = acquisitions.group_by("qid", "adduct").agg(n=pl.len(), first=pl.col("spectra").min())
+    mode = (counts.sort(["qid", "n", "first"], descending=[False, True, False])
+            .unique("qid", keep="first").select("qid", "adduct"))
+    q = (queries.join(mode, on="qid", how="left", validate="1:1")
+         .join(masses.select("qid", "query_mass").unique(), on="qid", how="left", validate="1:1"))
+    if q["adduct"].null_count() or not q["query_mass"].is_finite().fill_null(False).all():
+        raise ValueError("H1 lacks measured adduct or neutral query mass metadata")
+    return q
+
+
+def h1_groups(q: pl.DataFrame) -> dict[str, pl.Expr]:
+    dominant = pl.col("adduct").is_in(H1_DOMINANT_ADDUCTS)
+    return {"all": pl.lit(True), "one_or_two_scans": pl.col("n_scans") <= 2,
+            "three_or_more_scans": pl.col("n_scans") >= 3, "mass_lt550": pl.col("query_mass") < 550,
+            "mass_ge550": pl.col("query_mass") >= 550, "dominant_adducts": dominant, "minor_adducts": ~dominant} | {
+        f"adduct_{adduct}": pl.col("adduct") == adduct for adduct in q["adduct"].unique().sort()
+    }
+
+
 def h1_read(args) -> tuple[dict, list[Path]]:
     frozen, query_path = frozen_panel(args.data / SIMDATA / "h1-compact")
     rows = pl.read_parquet(frozen)
@@ -337,19 +365,36 @@ def h1_read(args) -> tuple[dict, list[Path]]:
         raise ValueError("H1 pack is not the complete matched candidate roster")
     spectra = args.data / H1 / "tree/data/test/spectra_store"
     bags = acquisitions_match(queries, pl.read_parquet(pack / "queries.parquet"), spectra)
+    incumbent = args.data / H1 / "stage2/3308800-0.parquet"
+    scan_meta = spectra / "meta.parquet"
+    archive = pl.read_parquet(incumbent, columns=[*ID, "smiles", "query_mass", "formula", "omni_total"])
+    queries = h1_query_conditions(queries, pl.read_parquet(scan_meta, columns=["mol_id", "adduct"]), archive)
     queries = queries.drop("spectra").join(
         bags.select("qid", n_scans=pl.col("spectra").list.len()), on="qid", validate="1:1",
     )
-    incumbent = args.data / H1 / "stage2/3308800-0.parquet"
-    rows = join_score(rows, incumbent, "kin2", "omni_total", [*ID, "smiles"])
+    matched = rows.join(archive.select(*ID, "smiles", "formula", kin2="omni_total"),
+                        on=[*ID, "smiles"], validate="1:1")
+    if len(matched) != len(rows):
+        raise ValueError("H1 archive omits a frozen physical candidate")
     new = score_path(pack, args.score_name, args.checkpoint)
-    rows = join_score(rows, new[0], "omni_np")
+    rows = join_score(matched, new[0], "omni_np")
     names = ("kin2", "omni_np")
     per = query_rr(queries, rows, names)
-    groups = {"all": pl.lit(True), "one_or_two_scans": pl.col("n_scans") <= 2,
-              "three_or_more_scans": pl.col("n_scans") >= 3}
-    return {"groups": summaries(per, groups, names, (("omni_np", "kin2"),)), "candidates": len(rows)}, [
-        frozen, query_path, incumbent, view, pack / "queries.parquet", pack / "build.json", *new,
+    truth_formula = rows.filter("is_true").select("qid", "formula").unique()
+    same_formula = query_rr(queries, rows.join(truth_formula, on=["qid", "formula"], how="semi"), names)
+    groups = h1_groups(per)
+    result = summaries(per, groups, names, (("omni_np", "kin2"),))
+    for label, where in groups.items():
+        recalled = per.filter(where & pl.col("truth_present"))
+        sf_group = same_formula.filter(where)
+        sf_recalled = sf_group.filter("truth_present")
+        result[label]["mrr_at_25_on_recalled"] = {name: recalled[name].mean() for name in names}
+        result[label]["truth_formula_diagnostic"] = {
+            "mrr_at_25": {name: sf_group[name].mean() for name in names},
+            "mrr_at_25_on_recalled": {name: sf_recalled[name].mean() for name in names},
+        }
+    return {"groups": result, "candidates": len(rows)}, [
+        frozen, query_path, incumbent, scan_meta, view, pack / "queries.parquet", pack / "build.json", *new,
     ]
 
 
