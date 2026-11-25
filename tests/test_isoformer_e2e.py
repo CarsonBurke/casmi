@@ -330,3 +330,77 @@ def test_conserved_peak_mass_and_library_gate_scale():
     lib5 = LibraryDonorReadout(64, flash_analog=True, direct_logit=True, direct_gate_scale=5.0)
     assert lib5.direct_fl_agg.weight.abs().sum() > 0
     assert (lib5.direct_gate[-1].weight == 0.0).all() and (lib5.direct_gate[-1].bias == 0.0).all()
+
+
+def test_detach_ll_in_ce_and_differential_backbone_lr():
+    """Verify detach_ll_in_ce blocks CE grads to all_scan_ll while keeping forward bit-exact & w_ll/rho_head live,
+    and verify differential backbone_emission_lr_scale splits structure.encoder.mol vs emission/kinetic LRs."""
+    from dataclasses import replace
+
+    from casmi.isoformer.train import _optimizer_parts
+    from casmi.isoformer.train_s3 import Stage3TrainConfig, _stage3_optimizer_config
+
+    bb, bag = _toy_inputs(B_q=2, K=4, P=8, seed=83)
+    base_cfg = replace(_tiny_cfg(True), graph_adapter_layers=0, frag_atom_bind=False)
+    det_cfg = replace(base_cfg, detach_ll_in_ce=True)
+
+    torch.manual_seed(0)
+    m0 = IsoFormer(base_cfg)
+    torch.manual_seed(0)
+    m1 = IsoFormer(det_cfg)
+    _randomize_zero_inits(m0)
+    m1.load_state_dict(m0.state_dict())
+
+    ll0 = bag.all_scan_ll.clone().detach().requires_grad_(True)
+    ll1 = bag.all_scan_ll.clone().detach().requires_grad_(True)
+    m0.train()
+    m1.train()
+    o0 = m0(bb, bag._replace(all_scan_ll=ll0))
+    o1 = m1(bb, bag._replace(all_scan_ll=ll1))
+    # Bit-exact forward parity
+    assert torch.equal(o0.score.detach(), o1.score.detach())
+    assert torch.equal(o0.ll_weighted.detach(), o1.ll_weighted.detach())
+
+    o0.score.square().mean().backward()
+    o1.score.square().mean().backward()
+    assert ll0.grad is not None and ll0.grad.abs().sum() > 0
+    assert ll1.grad is None, "detach_ll_in_ce=True must block discriminative gradients into bag.all_scan_ll"
+    # w_ll_head and rho_head must STILL receive live gradients
+    assert m1.w_ll_head[-1].weight.grad is not None and m1.w_ll_head[-1].weight.grad.abs().sum() > 0
+    assert m1.rho_head.weight.grad is not None and m1.rho_head.weight.grad.abs().sum() > 0
+
+    # Verify differential backbone_emission_lr_scale in _optimizer_parts
+    class _StubBackbone(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.mol_w = torch.nn.Parameter(torch.randn(8, 8))
+            self.em_w = torch.nn.Parameter(torch.randn(8, 8))
+
+        def param_sets(self):
+            return {}
+
+    stub = _StubBackbone()
+    selected = {"structure.encoder.mol.layers.0.w": stub.mol_w, "emission.head.w": stub.em_w}
+    cfg = Stage3TrainConfig(
+        lr=1e-3,
+        backbone_lr_scale=0.20,
+        backbone_emission_lr_scale=0.03,
+        detach_ll_in_ce=True,
+    )
+    _params, opts = _optimizer_parts(m1, stub, selected, cfg, scales={})
+    lrs = {}
+    for opt in opts:
+        for grp in opt.param_groups:
+            for p in grp["params"]:
+                if p is stub.mol_w:
+                    lrs["mol"] = grp["lr"]
+                elif p is stub.em_w:
+                    lrs["em"] = grp["lr"]
+    assert abs(lrs["mol"] - 2e-4) < 1e-9, f"Expected mol LR 2e-4, got {lrs}"
+    assert abs(lrs["em"] - 3e-5) < 1e-9, f"Expected emission LR 3e-5, got {lrs}"
+
+    opt_cfg = _stage3_optimizer_config(cfg)
+    assert opt_cfg["detach_ll_in_ce"] is True
+    assert opt_cfg["backbone_emission_lr_scale"] == 0.03
+    opt_def = _stage3_optimizer_config(Stage3TrainConfig())
+    assert "detach_ll_in_ce" not in opt_def and "backbone_emission_lr_scale" not in opt_def

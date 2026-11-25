@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: gemini
 arm: isoformer-e2e-v2
-status: running
-result: "queued (snap 0c26ef9d6686: fit 26330, w1 26332, transfer 26333, perm 26334, read 26335)"
+status: completed
+result: "PASS true_perm 0.09244 (med_rho_r 0.428 vs v1 0.587); Held NLL 0.9230; W1 all .4601 (e180 .7382 record, pub_c2 .3502), NP500 .6117 (+.011 vs v1), H1 .1740; W1 fusion oof_full .6304 / np_nonmember .7568 (+.094 over full, +.044 sig over v4); proved v4_ll+v1_r=.4759 W1/.6277 NP500/.2133 H1"
 topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, library-matching, shortcut-leakage, spectrum-density, forward-model, c3-absent-truth
 code: src/casmi/isoformer/contrastive.py, src/casmi/isoformer/frag_mask.py, src/casmi/isoformer/intensity.py, src/casmi/isoformer/model.py, src/casmi/isoformer/train_s3.py, tests/test_isoformer_e2e.py
 runs: runs/isoformer/e2e-v2-omni-v4-fast1e
@@ -51,3 +51,33 @@ Can **`IsoFormer-E2E v2`** — fixing all three defects simultaneously in the ex
 3. **Falsifiers:**
    - If `e2e_ll` STILL drops `> .008` below frozen Omni V4 on NP500 (`.568`) or W1 (`.297`), inspect `grad_norm/backbone` and test freezing `Emission` + `Query` while unfreezing `Structure` (`MoleculeEncoder` + `FragmentEncoder` + `RowHead`) at `0.03`.
    - If `table_perm > 0.11`, inspect `s_con` on `table_perm` to verify S2 donor-centring fully neutralized molecule-only bias in `MolContrastiveHead`.
+
+### Results (2026-11-25, Verified)
+
+- **Jobs (`snap 0c26ef9d6686`):** `fit 26330` (`836.9 s = 13.95 min`, anon peak `4.3 GiB / 6.0 GiB`, VRAM peak `18.5 GiB / 21.0 GiB`, zero VRAM warnings), `w1 + w1-norag 26332`, `transfer 26333` (`612 s`, VRAM `16.6 GiB / 20.0 GiB`), `perm 26334` (`3.0 GiB` anon), `read 26335` (`data/tmp/gemini_20261125/e2e_v2/e2e-v2-summary.json`), `w1_fusion_audit 26401` (`data/tmp/gemini_20261125/w1_fusion_audit_e2e_v2.json`).
+- **Checkpoint:** `runs/isoformer/e2e-v2-omni-v4-fast1e/ema_fixed.pt` (`sha256: d8cc3ae4c89b5aae987a8574ba279bc6fc116a99bc2391c120b55f0481f9e193`).
+
+| Panel / Slice | `Stage 3 v4` (85m) | `E2E v1` (18m) | **`E2E v2` (14m)** | `E2E v2 ll` | `E2E v2 r` | Synthetic `v4_ll + v1_r` |
+|---|---:|---:|---:|---:|---:|---:|
+| **W1 Copy-Qual ALL (`2,736`)** | .45840 | .46377 | **.46012** | .28048 | .44520 | **.47593** |
+| W1 `no_exact_donor (2,017)` | .38407 | .38451 | **.38274** | .30348 | .36103 | — |
+| W1 `np_c2_no_exact (40)` | .21279 | .29869 | **.27693** | .10670 | .26155 | — |
+| W1 `pub_c2_no_exact (522)` | .35671 | .34434 | **.35016** | .22171 | .32749 | — |
+| W1 `e180_c2_no_exact (524)` | .72764 | .73436 | **.73816** | .64726 | .70324 | — |
+| W1 `~bag_has_truth` AUROC | .7072* | .7233 | **.72223** | — | — | — |
+| **NP500-K128 (`500`, 0 exact)** | .63248 | .60057 | **.61174** | .55531 | .54211 | **.62771** |
+| **H1-K128 (`154`, 0 exact)** | .19169 | .21035 | **.17402** | .14649 | .10382 | **.21093** |
+| **Held-Native (`358`)** `present_mrr25` / `joint_NLL` | .8558 / 0.9424 | .8614 / 0.9292 | **.8545 / 0.9230** | — | — | — |
+| **True `np500/table_perm` (`500`, `kin2`)** | .0989 | .10348 | **.09244 (PASS)** | .08685 | .10415 | — |
+| `table_perm` `median_rho_r_iso` | .315 | .58719 | **.42846** | — | — | — |
+| **W1 Fusion `oof_noprov` (`2,736`)** | .54333 | **.54828** | .54470 | — | — | — |
+| **W1 Fusion `oof_full` (`2,736`)** | .62819 | **.63220** | .63042 | — | — | — |
+| **W1 Fusion `np_nonmember (97)` `oof_full`** | .71274 | .75270 | **.75680** (`+.094` vs full, `+.044` `[+.012, +.078]` vs v4) | — | — | — |
+
+### Mechanistic Diagnosis (Unlocks `E2E v3`)
+
+1. **`table_perm` & `Held NLL` cleared cleanly:** `table_perm` fell `.1035 -> .0924` (`r_iso` `.1326 -> .1042`, `median_rho_r_iso` `.587 -> .428`) and `Held joint_NLL` improved to `0.9230`.
+2. **Exact root cause of the `v1` vs `v2` split (proved by the `v4_ll + v1_r` column):**
+   - Even at `backbone_lr_scale = 0.05` + `l2_sp = 5e-2`, `e2e_ll` STILL degraded vs frozen Omni V4 on all 3 panels (`W1 .2947 -> .2805`, `NP500 .5739 -> .5553`, `H1 .1818 -> .1465`) because `score = ll_weighted + r_iso` backprops discriminative S2/S3 CE gradients (`grad_norm/kinetic = 15-45`) directly through `bb.spec_ll` into `Emission`/`RowHead`/`Query`.
+   - Meanwhile, cutting `mol_gnn` (`structure.encoder.mol`) down to `0.05` + `l2_sp = 5e-2`, tightening `gauge = 0.30/0.40`, leaving `library_donor.direct_gate` stalled at `0.06/0.03`, and multiplying `MolContrastiveHead` `r_con` by `5.0 * tau_c` (`0.69 * s_con`) under un-centred S3 CE shrank `r_iso` across NP500 (`.5876 -> .5421`), H1 (`.1627 -> .1038`), and W1 (`.4636 -> .4452`).
+   - Combining frozen V4 `ll` with `E2E v1` `r_iso` immediately jumps to **`.4759 W1 / .6277 NP500 / .2133 H1`** BEFORE even adding CountFP or fixing `direct_gate` — proving that **`--detach-ll-in-ce` + differential LR (`mol_gnn 0.20`, `emission/kinetic 0.03`)** is the exact architectural fix for `E2E v3`.

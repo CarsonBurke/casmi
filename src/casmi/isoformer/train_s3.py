@@ -93,7 +93,9 @@ class Stage3TrainConfig:
     backbone_sha256: str = ""
     unfreeze_backbone_mode: str = "none"
     backbone_lr_scale: float = 0.15
+    backbone_emission_lr_scale: float = 0.0  # >0: separate gentler LR scale for non-mol_gnn backbone (emission/kinetic/query)
     backbone_l2_sp_weight: float = 0.001
+    detach_ll_in_ce: bool = False  # detach bb.spec_ll inside ll_weighted during training (blocks CE corruption of V4 ll)
     backbone_grad_checkpoint: bool = False
     groups: str = "data/tmp/omni_np_20261124/input-v1/groups"
     sel: str = str(KSEL)
@@ -274,6 +276,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
             mol_contrastive_fp=cfg.mol_contrastive_fp or base_cfg.mol_contrastive_fp,
             intensity_physics=cfg.intensity_physics or base_cfg.intensity_physics,
             conserved_peak_mass=cfg.conserved_peak_mass or base_cfg.conserved_peak_mass,
+            detach_ll_in_ce=cfg.detach_ll_in_ce or base_cfg.detach_ll_in_ce,
         )
         bb_path = Path(ck.get("backbone_ckpt", cfg.backbone_ckpt))
         if ".snap" in bb_path.parts and "runs" in bb_path.parts:
@@ -334,6 +337,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         mol_contrastive_fp=cfg.mol_contrastive_fp,
         intensity_physics=cfg.intensity_physics,
         conserved_peak_mass=cfg.conserved_peak_mass,
+        detach_ll_in_ce=cfg.detach_ll_in_ce,
     )
     model = IsoFormer(mcfg).to(device)
     if model.graph_adapter is not None:
@@ -527,6 +531,10 @@ def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
         optimizer_config.pop("intensity_physics", None)
     if not cfg.conserved_peak_mass:
         optimizer_config.pop("conserved_peak_mass", None)
+    if not cfg.detach_ll_in_ce:
+        optimizer_config.pop("detach_ll_in_ce", None)
+    if cfg.backbone_emission_lr_scale == 0.0:
+        optimizer_config.pop("backbone_emission_lr_scale", None)
     if cfg.int_aux_weight == 0.0:
         optimizer_config.pop("int_aux_weight", None)
     if cfg.frag_atom_bind:
@@ -715,8 +723,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         raise ValueError("signed Stage 3 training requires a matching CPU-built donor plan")
     if cfg.backbone_sha256 and (not cfg.donor_plan_receipt or not cfg.fixed_steps):
         raise ValueError("signed Stage 3 training requires an exact donor plan receipt and fixed update count")
-    if cfg.backbone_lr_scale <= 0 or cfg.backbone_l2_sp_weight < 0:
-        raise ValueError("backbone LR scale must be positive and L2-SP weight nonnegative")
+    if cfg.backbone_lr_scale <= 0 or cfg.backbone_emission_lr_scale < 0 or cfg.backbone_l2_sp_weight < 0:
+        raise ValueError("backbone LR scale must be positive and emission LR scale / L2-SP weight nonnegative")
     rck = load_checkpoint(Path(cfg.resume)) if cfg.resume and profile_steps == 0 else None
     excluded = Path(cfg.fit_exclusions) if cfg.fit_exclusions else None
     exclusion_receipt = receipt.file_digest(excluded) if excluded is not None else None
@@ -763,6 +771,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         model_config.pop("mol_contrastive", None)
     if not mcfg.mol_contrastive_fp:
         model_config.pop("mol_contrastive_fp", None)
+    if not mcfg.detach_ll_in_ce:
+        model_config.pop("detach_ll_in_ce", None)
     if cfg.compile and device.type == "cuda":
         model.compile_hot_blocks()
 
@@ -1244,7 +1254,11 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--backbone-sha256", default="")
         sp.add_argument("--unfreeze-backbone-mode", choices=BACKBONE_MODES, default="none")
         sp.add_argument("--backbone-lr-scale", type=float, default=0.15)
+        sp.add_argument("--backbone-emission-lr-scale", type=float, default=0.0,
+                        help="separate LR scale for non-mol_gnn backbone modules (emission/kinetic/query); 0=match backbone-lr-scale")
         sp.add_argument("--backbone-l2-sp-weight", type=float, default=0.001)
+        sp.add_argument("--detach-ll-in-ce", action="store_true",
+                        help="detach bb.spec_ll inside ll_weighted during training so discriminative CE never corrupts V4 ll")
         sp.add_argument("--backbone-grad-checkpoint", action="store_true")
         sp.add_argument("--groups", default="data/tmp/omni_np_20261124/input-v1/groups")
         sp.add_argument("--lists-s2-path", default="data/tmp/omni_np_20261124/rivals-v1/lists.parquet")
@@ -1336,7 +1350,9 @@ def main(argv: list[str] | None = None) -> None:
         backbone_sha256=args.backbone_sha256,
         unfreeze_backbone_mode=args.unfreeze_backbone_mode,
         backbone_lr_scale=args.backbone_lr_scale,
+        backbone_emission_lr_scale=args.backbone_emission_lr_scale,
         backbone_l2_sp_weight=args.backbone_l2_sp_weight,
+        detach_ll_in_ce=args.detach_ll_in_ce,
         backbone_grad_checkpoint=args.backbone_grad_checkpoint,
         groups=args.groups,
         lists_s2_path=args.lists_s2_path,

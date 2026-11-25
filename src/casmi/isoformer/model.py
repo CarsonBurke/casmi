@@ -129,6 +129,7 @@ class IsoFormerConfig:
     frag_atom_mask: bool = False  # exact fragment-ion vs neutral-loss atom membership bias in Stream B Peak->Atom attention
     mol_contrastive: bool = False  # donor-centred contrastive Spectrum<->Graph dual-encoder head (zero MAX_K=3 cliff)
     mol_contrastive_fp: bool = False  # fuse 7,168-dim CountFP CSR tower into MolContrastiveHead z_mol
+    detach_ll_in_ce: bool = False  # detach bb.spec_ll inside ll_weighted during training (blocks S2/S3 CE corruption of V4 ll)
 
 
 class PeakBag(NamedTuple):
@@ -1993,8 +1994,11 @@ class IsoFormer(nn.Module):
             s_tot = bag.n_scans_total.clamp(min=0.0)
             eff_n = s_tot / (1.0 + s_tot / self.cfg.scan_sat)
             w_eff_q = w_ll * eff_n  # (B_q,)
-            # Weighted average spec_ll across ALL scans of the query (sum_s rho_all[q, s] = 1)
-            ll_avg = (bag.all_scan_ll * rho_all[:, None, :]).sum(dim=-1)  # (B_q, K)
+            # Weighted average spec_ll across ALL scans of the query (sum_s rho_all[q, s] = 1).
+            # When detach_ll_in_ce=True during training, w_ll and rho_all still train cleanly while
+            # discriminative S2/S3 CE cannot corrupt backbone Emission/RowHead generative spec_ll!
+            ll_src = bag.all_scan_ll.detach() if (self.cfg.detach_ll_in_ce and self.training) else bag.all_scan_ll
+            ll_avg = (ll_src * rho_all[:, None, :]).sum(dim=-1)  # (B_q, K)
             ll_weighted = (w_eff_q[:, None] * ll_avg) * bag.cand_valid.float()
             w_eff = w_eff_q[:, None].expand(B_q, K) * bag.cand_valid.float()
             score = ll_weighted + r_iso

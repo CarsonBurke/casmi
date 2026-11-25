@@ -544,7 +544,14 @@ def _optimizer_parts(model: IsoFormer, backbone: OmniModel, selected: dict[str, 
     hidden = hidden_matrices(model)
     network = model
     if selected:
-        scales.update((id(p), cfg.backbone_lr_scale) for p in selected.values())
+        em_lr_scale = float(getattr(cfg, "backbone_emission_lr_scale", 0.0))
+        if em_lr_scale > 0.0:
+            for name, p in selected.items():
+                scales[id(p)] = (
+                    cfg.backbone_lr_scale if name.startswith("structure.encoder.mol.") else em_lr_scale
+                )
+        else:
+            scales.update((id(p), cfg.backbone_lr_scale) for p in selected.values())
         hidden_ids = {id(p) for ps in backbone.param_sets().values() for p in ps.hidden}
         hidden.extend(p for p in selected.values() if id(p) in hidden_ids)
         network = torch.nn.ModuleDict({"isoformer": model, "backbone": backbone})
