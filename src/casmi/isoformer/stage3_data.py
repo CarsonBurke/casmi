@@ -222,6 +222,7 @@ def load_stage3_splits(
     require_inherited_val: bool = False,
     blocked_bags: pl.Series | None = None,
     plan: Path | None = None,
+    raw_spectra_store: Path | None = None,
 ) -> tuple[Stage3Pack, Stage3Pack, PackedStore, PackedSpectra, np.ndarray]:
     """Load `s3_dir/{manifest.json,bags.parquet,lists_s3.parquet,edges.npz}` opening the receipt's exact `stores.packed`
     and `stores.spectra` (e.g. `switch-pack/packed` with appended switch rows) independently of any legacy store."""
@@ -243,7 +244,7 @@ def load_stage3_splits(
     edges_p = s3_dir / "edges.npz"
     if require_sealed_edges and not edges_p.exists():
         raise FileNotFoundError(f"Missing sealed {edges_p} (wait for edge count seal before fitting)")
-    raw_peaks = odata.store_peak_counts(spectra)
+    raw_peaks = odata.store_peak_counts(spectra, raw_spectra_store)
     if plan is not None:
         tr_pack, val_pack = torch.load(plan, map_location="cpu", weights_only=False)
         for pack in (tr_pack, val_pack):

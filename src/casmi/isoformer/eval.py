@@ -1507,6 +1507,8 @@ def main(argv: list[str] | None = None) -> None:
                     help="score only one signed held lane and issue its score receipt")
     bp.add_argument("--library-sidecar", action="append", default=[], metavar="SOURCE=DIR",
                     help="signed peak-evidence sidecar for this source (omit to ablate retrieval)")
+    bp.add_argument("--backbone-ckpt", type=Path, help="relocated frozen Omni checkpoint with matching SHA-256")
+    bp.add_argument("--backbone-sha256", help="independently pinned SHA-256 for the relocated backbone")
 
     args = p.parse_args(argv)
     if args.cmd == "score-table":
@@ -1553,6 +1555,8 @@ def main(argv: list[str] | None = None) -> None:
             p_max_override=args.p_max_eval,
             library_map=library_map,
             bag_lane=args.bag_lane,
+            backbone_ckpt=args.backbone_ckpt,
+            backbone_sha256=args.backbone_sha256,
         )
     elif args.cmd == "merge-w1":
         merge_w1(Path(args.w1), Path(args.w1_rest), Path(args.out))
