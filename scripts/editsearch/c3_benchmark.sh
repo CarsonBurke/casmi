@@ -143,6 +143,9 @@ for part in round1 base round2 rewrite; do
         "$output_root/rewrite.parquet"; then
         break
     fi
+    if [[ "$resume" == 1 && -e "$output_root/${part}_inv.json" ]]; then
+        continue
+    fi
     if [[ "$resume" == 1 && -e "$output_root/${part}_packed/prepare.json" ]]; then
         :
     elif [[ "$part" == base && -n "$prebuilt_baseline" ]]; then
@@ -151,9 +154,6 @@ for part in round1 base round2 rewrite; do
     else
         cpu "${part}-inverse-pack" 15m 5G -m "$beam" prepare --inputs "$input_root" --ckpt "$switch_weights" \
             --candidates "$output_root/$part.parquet" --out "$output_root/${part}_packed"
-    fi
-    if [[ "$resume" == 1 && -e "$output_root/${part}_inv.json" ]]; then
-        continue
     fi
     test -f "$output_root/${part}_packed/prepare.json"
     inverse_job=$(gpu_submit "${part}-inverse" 8m 5G 7.5 -m "$beam" inverse --inputs "$input_root" \
@@ -173,7 +173,7 @@ cpu final-slate 10m 5G -m scripts.editsearch.c3_score prepare --inputs "$input_r
     --rounds "${rounds[@]}" --out "$output_root/final"
 forward_job=$(gpu_submit final-forward 20m 6G 18 -m scripts.editsearch.c3_score forward --inputs "$input_root" \
     --prepared "$output_root/final" --ckpt "$forward_weights" --out "$output_root/forward.parquet")
-writer_job=$(gpu_submit final-writer 14m 5G 13 -m scripts.editsearch.c3_score writer --inputs "$input_root" \
+writer_job=$(gpu_submit final-writer 14m 5G 8 -m scripts.editsearch.c3_score writer --inputs "$input_root" \
     --prepared "$output_root/final" --run "$writer_run" --out "$output_root/writer.parquet")
 omni_job=$(gpu_submit final-omni-np500 14m 6G 18 -m scripts.editsearch.c3_score omni --inputs "$input_root" \
     --prepared "$output_root/final" --ckpt "$omni_weights" --out "$output_root/omni_np500.parquet")

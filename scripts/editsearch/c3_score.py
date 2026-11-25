@@ -101,6 +101,8 @@ def omni(a) -> None:
 
 
 def writer(a) -> None:
+    import torch
+
     from casmi.aligned.pack import PEAKS_LOSSLESS, Acquired
     from casmi.aligned.score import Candidates, ListReader, _cuda, plan
     from casmi.denovo.tokens import Vocab
@@ -109,9 +111,10 @@ def writer(a) -> None:
     frames = []
     with usage.Scope() as scope:
         model, state, device = _cuda(a.run)
-        if not model.config.lossless or model.config.context:
-            raise ValueError("expected an unconditional-context lossless writer checkpoint")
-        w = ListReader(model, device, prior=True)
+        if not model.config.lossless or model.config.board:
+            raise ValueError("expected a lossless writer without board context")
+        pool = torch.cuda.graph_pool_handle()
+        w = ListReader(model, device, lambda: pool, prior=True)
         store = Candidates(a.prepared / "writer")
         vocab = Vocab(tuple(state["vocab"]))
         if store.vocab != tuple(state["vocab"]):
