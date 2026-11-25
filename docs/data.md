@@ -68,6 +68,13 @@ closed and truth-masked NP500 reads.
 low-ambiguity positive windows. `scorer-pack-v1/` (224 MiB, `scripts/gems_pl/pack.py`) is the CPU-prefetched
 Omni/IsoFormer layout of 4,302 candidate-context rows over 918 distinct recorded acquisition/adduct views. It
 uses the shared molecule cache and preserves independent open and closed candidate contexts.
+`scorer-pack-v1/edges.npz` (44 KiB) and `count.json` hold shared kinetic geometry counts for 2,692 distinct
+molecule/acquisition pairs. `scripts/gems_pl/score_iso.py` uses them to emit `iso-open-closed.parquet`
+(95 KiB), one mainline IsoFormer Stage 1B score per contextual hypothesis. `scripts/gems_pl/read_iso.py`
+verifies score coverage and writes `iso-open-closed-read.json` (27 KiB), the 30-rule diagnostic covering
+361 closed cases and 554 actual open controls. These files supply the
+[open and closed calibration read](experiments/2026-11-24_gems-pl_iso-open-closed.md).
+
 [Mass window staging](experiments/2026-11-24_gems-pl_calibration-windows.md) ·
 [Cached diagnostic](experiments/2026-11-24_gems-pl_cached-consensus.md) ·
 [Grounding](experiments/2026-11-24_gems-pl_peak-grounding.md) · [Scorer pack](experiments/2026-11-24_gems-pl_scorer-pack.md)
