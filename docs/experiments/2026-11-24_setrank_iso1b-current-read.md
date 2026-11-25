@@ -48,3 +48,8 @@ matches each one to its source proposal and the output hashes in
 the nomination receipt. It binds the checkpoint and snapshot
 source in the merged score receipt. Expect below .01 CPU-h and
 0.8 GiB anon, under a 3 GiB cpujob cap.
+
+CPU collector job 24985 depends on successful completion of 24957
+and writes `iso1b-current/read.json` and the verified current score
+parquet. At the handoff both jobs were queued, with GPU admission
+waiting for VRAM. No comparative result is available yet.
