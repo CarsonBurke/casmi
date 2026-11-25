@@ -137,6 +137,14 @@ The `omni-v3-matched` score channels from `casmi.omni.evaluate` span the seven f
 z_np packs (79 MiB). Signed native, transfer and nomination reads in the V3 experiment directory consume
 these scores. The checkpoint is a research artifact after the fixed promotion read.
 
+`data/tmp/omni_np_kin2_gap_20261125/` (428 KiB) holds digest-bound training-exposure and paired rank
+receipts for the historical Kin2 lineage and sealed V1–V3. `scripts/omni_np/kin2_audit.py` replays the
+historical optimizer streams against their saved digests and projects the registered copy graph.
+`scripts/omni_np/kin2_read.py` consumes the exact W1 and NP500 rows and stored channels.
+`eval/np500-db/{right,perm}/scores/kin2-mle-fp16*` in the fixed Omni-NP evaluation root (26 MiB total)
+are the two likelihood-only ancestor reads over 303,162 rows per arm, produced by
+`casmi.omni.evaluate score`. [Kin2 gap audit](experiments/2026-11-25_omni-np_kin2-gap.md)
+
 ## Unified IsoFormer Stage 3 inputs
 
 The Stage 3 training builder `scripts/iso_unified/lists_s3.py` binds metric keys, physical scans, direct-parent edit products, precursor formula windows, ABSENT targets and nullable evidence. The series-qualified release under `data/tmp/iso_unified_20261124/lists-s3-strict/` has 20,658 bags, 861,758 candidate rows and 54,996 distinct scans. Its 40,893 direct-parent edits pass registered product-series checks. `scripts/iso_unified/switch_pack.py` adds 1.21 GB of physical extents under `switch-pack/` and preserves the original kmine2 row prefix through a reflink. `scripts/iso_unified/geometry.py` seals the 2,313,136 exact candidate–scan counts. The old `lists-s3/` ledger is invalid for training and supplies audit evidence and deterministic prefix count reuse. [Ancestor audit](experiments/2026-11-24_iso-unified_lists-s3-ancestry.md) · [Product series](experiments/2026-11-24_iso-unified_edit-series.md)
