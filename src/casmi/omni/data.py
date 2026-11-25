@@ -896,8 +896,8 @@ def _batch_sums(x: np.ndarray, ends: np.ndarray) -> np.ndarray:
 def unit_config(cfg) -> UnitConfig:
     """Stream B's settings from `train.OConfig`: a unit member's spectra are drawn from `unit_spectra_counts` if
     given, else `unit_spectra` (0: the NLL items' `spectra_per_mol`); `unit_dataset` its units' single class."""
-    return UnitConfig(unit_members=cfg.unit_members, members=cfg.members, cands=cfg.cands, rank_pairs=cfg.rank_pairs,
-                      spectra_per_mol=cfg.unit_spectra or cfg.spectra_per_mol, delete_share=cfg.delete_share,
+    return UnitConfig(unit_members=cfg.unit_members, members=cfg.members, cands=cfg.cands,
+                      rank_pairs=cfg.unit_pair_budget or cfg.rank_pairs, spectra_per_mol=cfg.unit_spectra or cfg.spectra_per_mol, delete_share=cfg.delete_share,
                       delete_near=cfg.delete_near, seed=cfg.seed, single_dataset=cfg.unit_dataset,
                       spectra_counts=tuple(cfg.unit_spectra_counts), queries=cfg.query)
 
