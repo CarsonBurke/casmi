@@ -54,10 +54,12 @@ def channels(pack: Path, alias: str, name: str, checkpoint: Path) -> tuple[pl.Da
 
 
 def with_swaps(rows: pl.DataFrame) -> pl.DataFrame:
-    return rows.with_columns(
-        v2_ll_kin_r=pl.col("v2_ll") + pl.col("kin_r"), kin_ll_v2_r=pl.col("kin_ll") + pl.col("v2_r"),
-        v3_ll_kin_r=pl.col("v3_ll") + pl.col("kin_r"), kin_ll_v3_r=pl.col("kin_ll") + pl.col("v3_r"),
-    )
+    return rows.with_columns(**{
+        name: sw
+        for a in ("v2", "v3", "v4") if f"{a}_ll" in rows.columns
+        for name, sw in ((f"{a}_ll_kin_r", pl.col(f"{a}_ll") + pl.col("kin_r")),
+                         (f"kin_ll_{a}_r", pl.col("kin_ll") + pl.col(f"{a}_r")))
+    })
 
 
 def comparing(arms: tuple[str, ...]):
@@ -81,8 +83,9 @@ def v4_comparisons(additional: dict) -> tuple[tuple, tuple]:
     cols = tuple(f"v4_mle_{c}" for c in ("total", "ll", "mean")) if "v4_mle" in additional else ()
     pairs = (("v4_mle_mean", "mle_mean"), ("v4_mle_mean", "v2_mean")) if cols else ()
     if "v4" in additional:
-        cols += tuple(f"v4_{c}" for c in ("total", "ll", "mean", "r"))
-        pairs += (("v4_total", "kin_total"), ("v4_total", "v2_total"), ("v4_r", "kin_r"), ("v4_r", "v3_r"))
+        cols += ("v4_total", "v4_ll", "v4_mean", "v4_r", "v4_ll_kin_r", "kin_ll_v4_r")
+        pairs += (("v4_total", "kin_total"), ("v4_total", "v2_total"), ("v4_r", "kin_r"), ("v4_r", "v3_r"),
+                  ("v4_ll_kin_r", "v4_total"), ("kin_ll_v4_r", "kin_total"))
         if "v4_mle" in additional:
             pairs += (("v4_total", "v4_mle_total"), ("v4_mean", "v4_mle_mean"))
     return cols, pairs

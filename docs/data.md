@@ -149,6 +149,10 @@ along with the signed precursor plan, are required to initialize the V4 comparat
 `joint-donors/` archive bind the source-pure roster to the native planner and matched positives.
 `joint-geometry/` records 11,602,317 candidate/scan keys, including 5,264,891 staged for residual matching.
 The exact-count staging buffers occupy 34.34 GB and are read by `scripts/omni_np/edges.py count`.
+`joint-startup/` (9.1 GiB) stores 5,176 packed native joint updates built by
+`scripts/omni_np/run.py stage-fit`. The paired eligibility receipts and independent
+`joint-plan-audit.json` are required by `scripts/omni_np/fresh.py`. `final-read-after-recovery.sh`
+preserves the registered terminal score and signed read commands during the host GPU outage.
 [V4 experiment](experiments/2026-11-25_omni-np_v4-two-stage.md)
 
 `data/tmp/omni_np_kin2_gap_20261125/` (428 KiB) holds digest-bound training-exposure and paired rank

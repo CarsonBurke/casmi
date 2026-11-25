@@ -11,7 +11,15 @@ import polars as pl
 
 from casmi import receipt, usage
 from scripts.omni_np.evaluate import (
-    H1, H1_DOMINANT_ADDUCTS, ID, SIMDATA, frozen_panel, h1_query_conditions, query_rr, score_path, summaries,
+    H1,
+    H1_DOMINANT_ADDUCTS,
+    ID,
+    SIMDATA,
+    frozen_panel,
+    h1_query_conditions,
+    query_rr,
+    score_path,
+    summaries,
 )
 
 
@@ -46,8 +54,8 @@ def h1_transfer(data: Path, pack: Path, checkpoint: Path, score_name: str) -> tu
     )
     columns = ("omni_total", "v2_score", "omni_ll", "v2_ll", "kin_r", "v2_r",
                "omni_spec_mean", "v2_spec_mean", "half_r", "twice_r", "v2_ll_kin_r", "kin_ll_v2_r")
-    pairs = (("v2_spec_mean", "omni_spec_mean"), ("v2_score", "v2_ll"), ("v2_ll_kin_r", "v2_score"),
-             ("half_r", "v2_ll"), ("kin_ll_v2_r", "omni_total"))
+    pairs = (("v2_spec_mean", "omni_spec_mean"), ("v2_ll", "omni_ll"), ("v2_r", "kin_r"), ("v2_score", "omni_total"),
+             ("v2_score", "v2_ll"), ("v2_ll_kin_r", "v2_score"), ("half_r", "v2_ll"), ("kin_ll_v2_r", "omni_total"))
     rank = query_rr(queries, mix, columns)
     heavy = pl.col("query_mass") >= 550
     minor = ~pl.col("adduct").is_in(H1_DOMINANT_ADDUCTS)
