@@ -1,0 +1,72 @@
+---
+date: 2026-11-25
+line: c3-iterate
+arm: neural-writer-batched
+status: running
+result: "Replaces the timed-out width-300 geometry. Actual clean-z process throughput and five-minute gate pending."
+topics: speed, generation, writer
+code: scripts/editsearch/c3_neural_writer_profile.py, scripts/editsearch/c3_neural_writer.py, src/casmi/denovo/fast_decode.py
+scratch: data/tmp/c3_neural_portfolio_20261125
+---
+
+## 2026-11-25 · Wider grouped cross-attention on the blind formula prompts
+
+GPU 26384 timed out before sealing any draws. It spent 1,080 wall seconds
+and 1,105.5 CPU-s, hit 2.35 GiB peak anonymous and 2.0 GiB VRAM, and
+measured .383 process busy. Cancel the checkpoint-only Q6 restart 26411
+when replacing the geometry. It entered graph capture and timed out on
+neither host nor device memory. It was cancelled before its first block.
+
+The [prior compact-KV read](2026-11-25_iso-kaggle_c3-query-kv.md) showed
+identical draws and lower memory on two queries, without a stable speed
+gain. Its implementation launches separate cross-attention operations
+for every prompt inside each layer. For the new reader, compose the 50
+independent draws as query positions inside one masked SDPA operation
+per layer. Keep one copy of K/V per prompt and pad masked K/V tails to
+an eight-position boundary for fused attention. Keep the signed
+physical prompt tensors resident and transfer output tensors once per
+wave. Increase from 6 to 24 simultaneous prompts, with 50 trajectories
+per prompt per padded round. The signed 3,816 prompts and 330,800
+attempts stay fixed. The padded round count falls from 1,105 to 280.
+The wider CUDA sampling geometry changes RNG order. Both formula arms
+still share each common attempt and retain their exact draw budgets.
+
+First run focused CPU tests on native decoder reuse, mixed absent and
+present analog context, padded tails after a memory rebind, score
+parity and the signed attempt schedule. Forecast 5–25 CPU-s and under
+1.2 GiB anon (floor 4 CPU-s and .45 GiB), with four CPUs, 2.5 GiB and
+60 s. On GPU, compare the compact old and grouped kernels at Q6
+on six fixed token prefixes from each of two signed prompt waves.
+Require max absolute log-probability error at most .25 and RMS at
+most .03 under native BF16. Then interleave Q6 compact vs Q24 grouped
+on one full wave from the middle of each repetition group, with two
+timing reads per arm. Measure setup separately. On the warmed Q24
+one-repeat wave, record process CUDA activity union and fused attention
+kernel names. The profile covers 14,400 attempts per geometry plus the
+parity, capture and activity reads. No held labels enter the test.
+
+The floor for Q24 includes 3.13 GiB BF16 KV, around .36 GiB writer
+state and prompt tensors, and one encoder evaluation per distinct
+prompt. Predict 35–125 GPU kernel seconds in the profile, 4.7–6.4
+GiB observed process VRAM and 2.8–3.9 GiB anonymous host memory.
+Reserve 8.0 GiB VRAM, 5,000 MiB host, three CPUs and a 4-minute
+profile cap. The arithmetic floor for the full run is 280 padded
+rounds at no more than seven 23-token replays per round, with
+decoder KV reads and dense matrix products placing a lower bound
+of about 40 GPU-s even on a fully occupied 5090.
+
+Launch the full blind tape only if the same-geometry prefix check
+passes, steady grouped busy is at least .80 and the slower timing
+from each repetition group projects at most 285 wall seconds
+including measured load, capture and twelve seconds of fixed I/O
+margin. Predict 150–285 wall seconds for the full grouped geometry.
+At most one 5-minute lease at 5,000 MiB host. Set the device
+declaration from the measured Q24 peak reservation plus a .45 GiB
+CUDA context allowance and 25% margin. Keep signed block checkpoints
+for this geometry. The CPU assembly and equal-budget effect criteria
+remain those in the [blind writer record](2026-11-25_c3-iterate_neural-formula-writer.md).
+
+CPU 26412 passed all 29 focused tests in 5.02 pytest wall seconds
+with .62 GB peak anonymous. The grouped path preserves sampled IDs,
+done masks and the paired log probabilities in both prior modes
+when all analog slots are empty or the context changes owners.
