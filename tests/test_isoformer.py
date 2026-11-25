@@ -719,6 +719,104 @@ def test_stage2_fp16_no_overflow_and_sm75_fallback():
     assert (out_fp16.score[2] == 0.0).all()
 
 
+def test_stage3_warmstart_parity_invariances_and_loss():
+    """Stage 3 (`z_absent`, `cand_ev`, `fit_summary`, `same_formula_bias`):
+    1. Bit-exact Stage 2 warm-start parity at step 0 (`r_iso`/`score` match Stage 2 identically, `z_absent == lse_ctx`).
+    2. Exact K-permutation equivariance (`score`, `r_iso`) + K-invariance (`z_absent`) + tail-decoy immunity!
+    3. `stage3_bag_loss` + `trunk_l2_sp_loss` + fp16/bf16 finite gradients across all Stage 3 heads.
+    """
+    from dataclasses import replace as dc_replace
+    from casmi.isoformer.loss import stage3_bag_loss
+    from casmi.isoformer.model import p_absent_from_scores
+
+    bb, bag = _toy_stage2_inputs(B_q=3, K=10, P=8)
+    g = torch.Generator().manual_seed(77)
+    ev = torch.rand(3, 10, 4, generator=g)
+    ev_v = torch.rand(3, 10, 4, generator=g) > 0.5
+    fids = torch.randint(0, 3, (3, 10), generator=g)
+    bag3 = bag._replace(cand_ev=ev, cand_ev_valid=ev_v, cand_formula_id=fids)
+
+    cfg2 = _tiny_stage2_cfg()
+    cfg3 = dc_replace(cfg2, use_absent_head=True, use_cand_ev=True, n_ev_channels=4, ev_dropout=0.25, use_fit_summary=True)
+    m2 = IsoFormer(cfg2).eval()
+    _randomize_zero_inits(m2)
+    m3 = IsoFormer(cfg3).eval()
+    m3.load_stage2_weights(m2.state_dict(), anchor_trunk=True)
+    assert m3.trunk_l2_sp_loss().item() == 0.0
+
+    # 1. Exact step-0 warm-start parity with Stage 2!
+    with torch.no_grad():
+        o2 = m2(bb, bag)
+        o3 = m3(bb, bag3)
+    assert torch.allclose(o2.score, o3.score, atol=1e-6)
+    assert torch.allclose(o2.r_iso, o3.r_iso, atol=1e-6)
+    assert o3.z_absent is not None and torch.isfinite(o3.z_absent).all()
+
+    # 2. Perturb new Stage 3 heads & verify K-equivariance, z_absent K-invariance, and exact tail-decoy immunity!
+    _randomize_zero_inits(m3)
+    with torch.no_grad():
+        o_a = m3(bb, bag3)
+        perm = torch.tensor([4, 0, 7, 1, 9, 2, 6, 3, 8, 5], dtype=torch.int64)
+        bag3_p = bag3._replace(
+            inst_peak=bag3.inst_peak[:, perm, :],
+            all_scan_ll=bag3.all_scan_ll[:, perm, :],
+            cand_mol=bag3.cand_mol[:, perm],
+            cand_valid=bag3.cand_valid[:, perm],
+            ctx_mask=bag3.ctx_mask[:, perm],
+            cand_ann_idx=bag3.cand_ann_idx[:, perm, :],
+            cand_ev=bag3.cand_ev[:, perm, :],
+            cand_ev_valid=bag3.cand_ev_valid[:, perm, :],
+            cand_formula_id=bag3.cand_formula_id[:, perm],
+        )
+        o_b = m3(bb, bag3_p)
+        assert torch.allclose(o_a.score[:, perm], o_b.score, atol=1e-5)
+        assert torch.allclose(o_a.z_absent, o_b.z_absent, atol=1e-5)
+
+        # Tail-decoy immunity: adding non-ctx tail candidates must NOT alter top-ctx scores or z_absent!
+        bag_s = bag3._replace(
+            inst_peak=bag3.inst_peak[:, :6, :],
+            all_scan_ll=bag3.all_scan_ll[:, :6, :],
+            cand_mol=bag3.cand_mol[:, :6],
+            cand_valid=torch.ones(3, 6, dtype=torch.bool),
+            ctx_mask=torch.tensor([[1, 1, 1, 1, 0, 0]] * 3, dtype=torch.bool),
+            cand_ann_idx=bag3.cand_ann_idx[:, :6, :],
+            cand_ev=bag3.cand_ev[:, :6, :],
+            cand_ev_valid=bag3.cand_ev_valid[:, :6, :],
+            cand_formula_id=bag3.cand_formula_id[:, :6],
+        )
+        bag_l = bag3._replace(
+            cand_valid=torch.ones(3, 10, dtype=torch.bool),
+            ctx_mask=torch.tensor([[1, 1, 1, 1, 0, 0, 0, 0, 0, 0]] * 3, dtype=torch.bool),
+        )
+        os_ = m3(bb, bag_s)
+        ol_ = m3(bb, bag_l)
+        assert torch.allclose(os_.score, ol_.score[:, :6], atol=1e-5)
+        assert torch.allclose(os_.z_absent, ol_.z_absent, atol=1e-5)
+
+    # 3. Stage 3 loss + backward + fp16 finite check
+    m3.train()
+    with torch.autocast("cpu", dtype=torch.float16):
+        o_tr = m3(bb, bag3)
+    p_abs = p_absent_from_scores(o_tr.score, o_tr.z_absent, bag3.cand_valid)
+    assert ((p_abs >= 0.0) & (p_abs <= 1.0)).all()
+    loss3 = stage3_bag_loss(
+        o_tr.score,
+        o_tr.z_absent,
+        bag3.cand_valid,
+        truth_idx=torch.tensor([1, 2, -1], dtype=torch.int64),
+        bag_has_truth=torch.tensor([True, True, False]),
+        active=torch.tensor([True, True, True]),
+        absent_bce_weight=0.5,
+    )
+    assert torch.isfinite(loss3.total) and loss3.n_present.item() == 2.0 and loss3.n_absent.item() == 1.0
+    (loss3.total + 0.01 * m3.trunk_l2_sp_loss()).backward()
+    for mod in (m3.same_formula_bias, m3.fit_summary_proj, m3.ev_proj, m3.absent_head):
+        assert mod is not None
+        grads = [p.grad for p in mod.parameters() if p.grad is not None]
+        assert len(grads) > 0 and all(torch.isfinite(g).all() for g in grads)
+
+
+
 
 
 

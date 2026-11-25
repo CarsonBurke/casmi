@@ -90,6 +90,12 @@ class IsoFormerConfig:
     anchor_bb_log_rho: bool = False  # anchor Q_bag rho_all logits to omni-kin2 pretrained q.log_rho
     use_subformula_ann: bool = False  # per-candidate subformula + neutral-loss + precursor error at Cell Binding
     cand_struct_bias: bool = False  # pairwise adapted-structure similarity bias in CandComparativeBlock for close isomers
+    # Stage 3 unified upgrades (all default False for 100% Stage 1/2 checkpoint parity & zero-init warm-start)
+    use_absent_head: bool = False  # calibrated z_absent(q) null-candidate logit for C3 detection
+    use_cand_ev: bool = False  # provenance-free external chemistry evidence (ana_wmean, lib_sim_max, writer_pmi, s1p_xe)
+    n_ev_channels: int = 4  # number of external chemistry evidence channels
+    ev_dropout: float = 0.25  # training modality dropout on cand_ev (all-channel + per-channel)
+    use_fit_summary: bool = False  # per-candidate spectral-fit summary + same_formula pairwise bias
 
 
 class PeakBag(NamedTuple):
@@ -138,6 +144,10 @@ class PeakBag(NamedTuple):
     cand_ann_idx: torch.Tensor | None = None  # (B_q, K_cand, P) int64 index into ann_table (0 = empty/pad)
     hard_cols: torch.Tensor | None = None  # (B_q, K_cand) bool unit-shared top-8 hardest rivals for aux loss
     max_atoms: int | None = None  # precomputed CPU scalar max(mol_atoms) to avoid GPU->CPU .item() sync
+    # Stage 3 optional fields (default None for Stage 1/2 compatibility)
+    cand_ev: torch.Tensor | None = None  # (B_q, K_cand, E_ev) float32 provenance-free external chemistry channels
+    cand_ev_valid: torch.Tensor | None = None  # (B_q, K_cand, E_ev) bool valid mask per channel
+    cand_formula_id: torch.Tensor | None = None  # (B_q, K_cand) int64 per-query formula group id (-1 = unknown/pad)
 
 
 class IsoFormerOut(NamedTuple):
@@ -147,6 +157,18 @@ class IsoFormerOut(NamedTuple):
     r_iso: torch.Tensor  # (B_q, K_cand) float32 residual IsoFormer logit
     w_ll: torch.Tensor  # (B_q,) float32 query-only ll gate
     peak_grounding: torch.Tensor | None = None  # optional (B_q, K_cand, P) float32 mean peak attention weights
+    z_absent: torch.Tensor | None = None  # optional (B_q,) float32 calibrated null-candidate logit for C3 detection
+
+
+def p_absent_from_scores(
+    score: torch.Tensor, z_absent: torch.Tensor, cand_valid: torch.Tensor
+) -> torch.Tensor:
+    """Compute calibrated `P(truth absent from shortlist | S_q)` from `(B_q, K)` scores and `(B_q,)` `z_absent`."""
+    s_mask = score.float().masked_fill(~cand_valid, -1e9)
+    lse_c = torch.logsumexp(s_mask, dim=-1)
+    has_any = cand_valid.any(dim=-1)
+    logit = torch.where(has_any, z_absent.float() - lse_c, torch.full_like(lse_c, 20.0))
+    return torch.sigmoid(logit)
 
 
 def _ce_features(ce: torch.Tensor, pmz: torch.Tensor) -> torch.Tensor:
@@ -955,6 +977,9 @@ class IsoFormer(nn.Module):
         if self.struct_bias_mlp is not None:
             nn.init.zeros_(self.struct_bias_mlp[-1].weight)
             nn.init.zeros_(self.struct_bias_mlp[-1].bias)
+        self.same_formula_bias = nn.Linear(1, H, bias=False) if (use_sb and cfg.use_fit_summary) else None
+        if self.same_formula_bias is not None:
+            nn.init.zeros_(self.same_formula_bias.weight)
         self.ax_layers = nn.ModuleList(
             AxialLayer(d, H, cfg.ffn_mult, cfg.comparative, cfg.dropout) for _ in range(cfg.ax_layers)
         )
@@ -966,10 +991,41 @@ class IsoFormer(nn.Module):
         self.pool_val = nn.Linear(d, d)
         self.scan_score = nn.Linear(d, d // 2)
         self.post_pool_proj = nn.Linear(d + 3 * (d // 2), d)
+        # Stage 3 additive zero-init heads (100% Stage 2 warm-start parity at step 0!)
+        self.fit_summary_proj = (
+            nn.Sequential(nn.Linear(6, d // 2), nn.GELU(), nn.Linear(d // 2, d)) if cfg.use_fit_summary else None
+        )
+        if self.fit_summary_proj is not None:
+            nn.init.zeros_(self.fit_summary_proj[-1].weight)
+            nn.init.zeros_(self.fit_summary_proj[-1].bias)
+        self.ev_proj = (
+            nn.Sequential(nn.Linear(3 * cfg.n_ev_channels, d // 2), nn.GELU(), nn.Linear(d // 2, d))
+            if cfg.use_cand_ev
+            else None
+        )
+        if self.ev_proj is not None:
+            nn.init.zeros_(self.ev_proj[-1].weight)
+            nn.init.zeros_(self.ev_proj[-1].bias)
         self.post_cand = CandComparativeBlock(d, H, cfg.dropout) if cfg.comparative else None
         self.readout_head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Linear(d, 1))
         nn.init.zeros_(self.readout_head[-1].weight)
         nn.init.zeros_(self.readout_head[-1].bias)
+        self.absent_head = (
+            nn.Sequential(nn.LayerNorm(2 * d + 16), nn.Linear(2 * d + 16, d), nn.GELU(), nn.Linear(d, 1))
+            if cfg.use_absent_head
+            else None
+        )
+        if self.absent_head is not None:
+            nn.init.zeros_(self.absent_head[-1].weight)
+            nn.init.zeros_(self.absent_head[-1].bias)
+
+        self._stage3_new_prefixes: tuple[str, ...] = (
+            "same_formula_bias",
+            "fit_summary_proj",
+            "ev_proj",
+            "absent_head",
+        )
+        self._trunk_anchors: dict[str, str] = {}
 
         out_layers: list[nn.Linear] = [self.rho_head, self.w_ll_head[-1], self.readout_head[-1]]
         if self.frag_row_binder is not None:
@@ -980,7 +1036,52 @@ class IsoFormer(nn.Module):
             out_layers.append(self.ann_proj[-1])
         if self.struct_bias_mlp is not None:
             out_layers.append(self.struct_bias_mlp[-1])
+        if self.same_formula_bias is not None:
+            out_layers.append(self.same_formula_bias)
+        if self.fit_summary_proj is not None:
+            out_layers.append(self.fit_summary_proj[-1])
+        if self.ev_proj is not None:
+            out_layers.append(self.ev_proj[-1])
+        if self.absent_head is not None:
+            out_layers.append(self.absent_head[-1])
         self.output_layers: tuple[nn.Linear, ...] = tuple(out_layers)
+
+    def load_stage2_weights(self, state_dict: dict[str, torch.Tensor], *, anchor_trunk: bool = False) -> tuple[list[str], list[str]]:
+        """Warm-start a Stage 3 model from a Stage 2 checkpoint (`ema_best.pt`) with bit-exact step-0 parity.
+
+        Strictly checks that only Stage 3 additive zero-init heads are missing from `state_dict` and zero keys
+        are unexpected. Optionally snapshots all loaded Stage 2 trunk weights as L2-SP anchors (`trunk_l2_sp_loss`).
+        """
+        missing, unexpected = self.load_state_dict(state_dict, strict=False)
+        bad_missing = [k for k in missing if not k.startswith(self._stage3_new_prefixes)]
+        if bad_missing or unexpected:
+            raise RuntimeError(f"Stage 2 -> Stage 3 warm-start mismatch: missing={bad_missing}, unexpected={unexpected}")
+        if anchor_trunk:
+            self._trunk_anchors = {}
+            for name, p in self.named_parameters():
+                if not name.startswith(self._stage3_new_prefixes):
+                    buf = f"_s2anc_{name.replace('.', '_')}"
+                    self.register_buffer(buf, p.detach().clone(), persistent=False)
+                    self._trunk_anchors[name] = buf
+        return missing, unexpected
+
+    def trunk_l2_sp_loss(self) -> torch.Tensor:
+        """Mean squared drift of Stage 2 trunk parameters from warm-start anchor (0 if not anchored)."""
+        if not self._trunk_anchors:
+            return self.readout_head[-1].bias.new_zeros(())
+        tot = self.readout_head[-1].bias.new_zeros((), dtype=torch.float32)
+        n_el = 0
+        for name, p in self.named_parameters():
+            buf = self._trunk_anchors.get(name)
+            if buf is not None:
+                p0 = getattr(self, buf)
+                tot = tot + (p.float() - p0.float()).pow(2).sum()
+                n_el += p.numel()
+        return tot / max(n_el, 1)
+
+    def stage3_head_parameters(self) -> list[nn.Parameter]:
+        """Return parameters belonging strictly to new Stage 3 heads (for differential LR during Stage 3 warm-start)."""
+        return [p for n, p in self.named_parameters() if n.startswith(self._stage3_new_prefixes)]
 
     def compile_hot_blocks(self) -> None:
         """Compile hot eager tensor blocks (`GraphAdapter`, `AxialLayer.ffn`, `RowContextBlock`, `post_cand`)
@@ -996,8 +1097,13 @@ class IsoFormer(nn.Module):
         if self.post_cand is not None:
             self.post_cand.compile(dynamic=True)
 
-    def _compute_struct_bias(self, mol_tokens: torch.Tensor, cand_mol: torch.Tensor) -> torch.Tensor | None:
-        """Compute O(M) pairwise adapted-structure similarity bias `(B_q, H, K, K)` once per query."""
+    def _compute_struct_bias(
+        self,
+        mol_tokens: torch.Tensor,
+        cand_mol: torch.Tensor,
+        cand_formula_id: torch.Tensor | None = None,
+    ) -> torch.Tensor | None:
+        """Compute O(M) pairwise adapted-structure similarity (+ optional `same_formula`) bias `(B_q, H, K, K)`."""
         if self.cand_struct_proj is None or self.struct_bias_mlp is None:
             return None
         M = mol_tokens.shape[0]
@@ -1007,7 +1113,12 @@ class IsoFormer(nn.Module):
         K = sim.shape[1]
         eye = torch.eye(K, device=sim.device, dtype=torch.float32)[None, :, :].expand_as(sim)
         feat = torch.stack([sim, sim * sim, (sim > 0.7).float(), eye], dim=-1)  # (B_q, K, K, 4)
-        return self.struct_bias_mlp(feat).permute(0, 3, 1, 2).contiguous()  # (B_q, H, K, K) fp32
+        sb = self.struct_bias_mlp(feat).permute(0, 3, 1, 2)  # (B_q, H, K, K) fp32
+        if self.same_formula_bias is not None and cand_formula_id is not None:
+            vf = cand_formula_id >= 0
+            sf = ((cand_formula_id[:, :, None] == cand_formula_id[:, None, :]) & vf[:, :, None] & vf[:, None, :]).float()
+            sb = sb + self.same_formula_bias(sf[..., None]).permute(0, 3, 1, 2)
+        return sb.contiguous()
 
     def l2_sp_loss(self) -> torch.Tensor:
         if self.graph_adapter is None:
@@ -1222,6 +1333,110 @@ class IsoFormer(nn.Module):
         feats = torch.stack([reach.expand_as(lm_grid), rel, uniq_hit], dim=-1)
         return feats * ok[..., None].float()
 
+    def _compute_fit_summary(
+        self, bag: PeakBag, has_grid: torch.Tensor, ok: torch.Tensor
+    ) -> torch.Tensor:
+        """Compute 6-dim per-candidate spectral-fit summary `(B_q, K, 6)` fp32 (100% K-equivariant & independent)."""
+        w_ok = bag.w[:, None, :].float() * ok.float()  # (B_q, K, P)
+        w_tot = w_ok.sum(dim=-1).clamp(min=1e-8)
+        w_max = w_ok.amax(dim=-1).clamp(min=1e-8)
+        expl_w = (w_ok * has_grid.float()).sum(dim=-1) / w_tot
+        unexpl = w_ok * (~has_grid).float()
+        unexpl_max = unexpl.amax(dim=-1) / w_max
+        k_top = min(3, unexpl.shape[-1])
+        unexpl_top3 = unexpl.topk(k_top, dim=-1).values.sum(dim=-1) / w_tot
+        if bag.ann_table is not None and bag.cand_ann_idx is not None:
+            ann_idx = bag.cand_ann_idx.clamp(0, bag.ann_table.shape[0] - 1)
+            ann_m_tbl = (bag.ann_table[:, A_MATCHED : A_MATCHED + 1] > 0).float()
+            ann_m = F.embedding(ann_idx, ann_m_tbl).squeeze(-1) * ok.float()
+            ann_w_frac = (w_ok * ann_m).sum(dim=-1) / w_tot
+            prec_m_tbl = (bag.ann_table[:, N_ANN : N_ANN + 1] > 0).float()
+            prec_e_tbl = (bag.ann_table[:, N_ANN + 1 : N_ANN + 2].float().abs() / 200.0).clamp(0.0, 3.0) * prec_m_tbl
+            n_ok = ok.float().sum(dim=-1).clamp(min=1.0)
+            prec_m = (F.embedding(ann_idx, prec_m_tbl).squeeze(-1) * ok.float()).sum(dim=-1) / n_ok
+            prec_err = (F.embedding(ann_idx, prec_e_tbl).squeeze(-1) * ok.float()).sum(dim=-1) / n_ok
+        else:
+            z = torch.zeros_like(expl_w)
+            ann_w_frac, prec_m, prec_err = z, z, z
+        fit = torch.stack([expl_w, unexpl_max, unexpl_top3, ann_w_frac, prec_m, prec_err], dim=-1)
+        return fit * bag.cand_valid[..., None].float()
+
+    def _compute_ev_embed(self, bag: PeakBag) -> torch.Tensor | None:
+        """Encode provenance-free external chemistry channels `(B_q, K, E_ev)` with modality dropout & ctx-only norm."""
+        if self.ev_proj is None or bag.cand_ev is None or bag.cand_ev_valid is None:
+            return None
+        ev = bag.cand_ev.float()
+        ev_v = bag.cand_ev_valid.bool() & bag.cand_valid[..., None]
+        B_q, K, E_ev = ev.shape
+        if self.training and self.cfg.ev_dropout > 0.0:
+            p_half = self.cfg.ev_dropout * 0.5
+            keep_all = torch.rand((B_q, 1, 1), device=ev.device) >= p_half
+            keep_ch = torch.rand((B_q, 1, E_ev), device=ev.device) >= p_half
+            ev_v = ev_v & keep_all & keep_ch
+        ctx_ev = bag.ctx_mask[..., None] & ev_v
+        ev_for_max = torch.where(ctx_ev, ev, torch.full_like(ev, -1e9))
+        ctx_max = ev_for_max.amax(dim=1, keepdim=True)
+        has_ctx = ctx_ev.any(dim=1, keepdim=True)
+        ev_clean = torch.where(ev_v, ev.clamp(-10.0, 10.0), 0.0)
+        ev_rel = torch.where(ev_v & has_ctx, (ev - ctx_max).clamp(-10.0, 10.0), 0.0)
+        feat = torch.cat([ev_clean, ev_v.float(), ev_rel], dim=-1)
+        return self.ev_proj(feat) * bag.cand_valid[..., None].float()
+
+    def _compute_absent_logit(
+        self,
+        q_summary: torch.Tensor,
+        pooled: torch.Tensor,
+        fit_summary: torch.Tensor,
+        score: torch.Tensor,
+        r_iso: torch.Tensor,
+        ll_avg: torch.Tensor,
+        w_eff_q: torch.Tensor,
+        bag: PeakBag,
+    ) -> torch.Tensor | None:
+        """Calibrated null-candidate logit `z_absent = lse_ctx.detach() + delta_absent` (tail-decoy immune & scan-scale invariant)."""
+        if self.absent_head is None:
+            return None
+        ctx_ok = bag.ctx_mask & bag.cand_valid
+        has_ctx = ctx_ok.any(dim=1, keepdim=True)
+        ref = torch.where(has_ctx, ctx_ok, bag.cand_valid)  # (B_q, K)
+        s_ctx = score.masked_fill(~ref, -1e9)
+        lse_ctx = torch.logsumexp(s_ctx, dim=-1)
+        p_ctx = torch.softmax(s_ctx, dim=-1) * ref.float()
+        top_repr = (p_ctx[..., None] * pooled).sum(dim=1)  # (B_q, d)
+        top_fit = (p_ctx[..., None] * fit_summary).sum(dim=1)  # (B_q, 6)
+        best_expl = (fit_summary[..., 0] * ref.float()).amax(dim=1)
+        min_unexpl = torch.where(ref, fit_summary[..., 1], torch.ones_like(fit_summary[..., 1])).amin(dim=1)
+        best_ann = (fit_summary[..., 3] * ref.float()).amax(dim=1)
+        if score.shape[1] >= 2:
+            top2 = s_ctx.topk(2, dim=-1).values
+            has_2 = ref.sum(dim=1) >= 2
+            margin_12 = torch.where(has_2, (top2[:, 0] - top2[:, 1]).clamp(0.0, 50.0), 0.0)
+        else:
+            margin_12 = torch.zeros_like(lse_ctx)
+        top_r_iso = (p_ctx * r_iso).sum(dim=1)
+        top_ll_avg = (p_ctx * ll_avg).sum(dim=1)
+        ctx_ent = -(p_ctx * torch.log(p_ctx.clamp(min=1e-12))).sum(dim=1)
+        n_ctx = ref.float().sum(dim=1)
+        scalars = torch.stack(
+            [
+                best_expl,
+                min_unexpl,
+                best_ann,
+                top_r_iso.clamp(-20.0, 20.0) / 5.0,
+                top_ll_avg.clamp(-200.0, 20.0) / 50.0,
+                margin_12 / 5.0,
+                ctx_ent / 4.0,
+                w_eff_q.clamp(0.0, 30.0) / 10.0,
+                torch.log1p(n_ctx) / 4.0,
+                torch.log1p(bag.n_scans_total.clamp(min=0.0)) / 4.0,
+            ],
+            dim=-1,
+        )  # (B_q, 10)
+        abs_in = torch.cat([q_summary.float(), top_repr, top_fit, scalars], dim=-1)  # (B_q, 2*d + 16)
+        delta_abs = self.absent_head(abs_in).squeeze(-1)
+        has_any = ref.any(dim=1)
+        return torch.where(has_any, lse_ctx.detach() + delta_abs, torch.zeros_like(delta_abs))
+
     def forward(self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False) -> IsoFormerOut:
         B_q, K, P = bag.inst_peak.shape
         dev = bag.mz.device
@@ -1235,7 +1450,8 @@ class IsoFormer(nn.Module):
                 z = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
                 w1 = torch.ones((B_q,), dtype=torch.float32, device=dev)
                 gr = torch.zeros((B_q, K, P), dtype=torch.float32, device=dev) if return_grounding else None
-                return IsoFormerOut(z, z, z, z, w1, gr)
+                za = torch.zeros((B_q,), dtype=torch.float32, device=dev) if self.absent_head is not None else None
+                return IsoFormerOut(z, z, z, z, w1, gr, za)
             # Slice ONLY B_q-indexed tensors; keep shared lookup table `ann_table`, scalar `max_atoms`, and `None` fields intact!
             sub_fields = []
             for fname, t in zip(PeakBag._fields, bag, strict=True):
@@ -1259,7 +1475,11 @@ class IsoFormer(nn.Module):
             if return_grounding and sub_out.peak_grounding is not None:
                 gr = torch.zeros((B_q, K, P), dtype=torch.float32, device=dev)
                 gr[idx] = sub_out.peak_grounding.float()
-            return IsoFormerOut(score, ll_w, w_eff, r_iso, w_ll, gr)
+            za = None
+            if sub_out.z_absent is not None:
+                za = torch.zeros((B_q,), dtype=torch.float32, device=dev)
+                za[idx] = sub_out.z_absent.float()
+            return IsoFormerOut(score, ll_w, w_eff, r_iso, w_ll, gr, za)
 
         return self._forward_active(bb, bag, return_grounding=return_grounding)
 
@@ -1272,7 +1492,7 @@ class IsoFormer(nn.Module):
         tok_adapt, mol_tokens, mol_valid, mol_n_tok = self._unpack_molecules(bb, max_atoms_hint=bag.max_atoms)
 
         # 2. Candidate-independent multi-scan Q_bag (100% formula-free!)
-        q_peak, _q_sum, cos, sin, scan_bias, rho_all, w_ll = self._encode_query_bag(bag)
+        q_peak, q_sum, cos, sin, scan_bias, rho_all, w_ll = self._encode_query_bag(bag)
 
         # 3. Dual-grounded (B_q, K, P, d) cell binding
         row_h = self._build_row_states(bb, tok_adapt, q_peak.dtype)
@@ -1296,7 +1516,7 @@ class IsoFormer(nn.Module):
         ax_scan_bias = scan_bias.detach()
         cos_r = cos.repeat_interleave(K, dim=0)
         sin_r = sin.repeat_interleave(K, dim=0)
-        struct_bias = self._compute_struct_bias(mol_tokens, bag.cand_mol)
+        struct_bias = self._compute_struct_bias(mol_tokens, bag.cand_mol, bag.cand_formula_id)
         ax_struct_bias = struct_bias.detach() if struct_bias is not None else None
         for layer in self.ax_layers:
             if self.cfg.grad_checkpoint and self.training:
@@ -1361,6 +1581,16 @@ class IsoFormer(nn.Module):
             scan_smax = torch.logsumexp(s_for_max, dim=2) * has_any_s
 
             pooled = self.post_pool_proj(torch.cat([peak_pool, scan_mean, scan_smin, scan_smax], dim=-1))
+            fit_summary = (
+                self._compute_fit_summary(bag, has_grid, ok)
+                if (self.fit_summary_proj is not None or self.absent_head is not None)
+                else None
+            )
+            if self.fit_summary_proj is not None and fit_summary is not None:
+                pooled = pooled + self.fit_summary_proj(fit_summary) * bag.cand_valid[..., None].float()
+            ev_emb = self._compute_ev_embed(bag)
+            if ev_emb is not None:
+                pooled = pooled + ev_emb
             if self.post_cand is not None:
                 pooled = self.post_cand(pooled, bag.cand_valid, bag.ctx_mask, struct_bias=struct_bias)
             r_iso = self.readout_head(pooled).squeeze(-1) * bag.cand_valid.float()  # (B_q, K)
@@ -1375,6 +1605,19 @@ class IsoFormer(nn.Module):
             ll_weighted = (w_eff_q[:, None] * ll_avg) * bag.cand_valid.float()
             w_eff = w_eff_q[:, None].expand(B_q, K) * bag.cand_valid.float()
             score = ll_weighted + r_iso
+            z_absent = (
+                self._compute_absent_logit(q_sum, pooled, fit_summary, score, r_iso, ll_avg, w_eff_q, bag)
+                if (self.absent_head is not None and fit_summary is not None)
+                else None
+            )
 
         grounding = a_w.mean(dim=-1) if return_grounding else None
-        return IsoFormerOut(score=score, ll_weighted=ll_weighted, w_eff=w_eff, r_iso=r_iso, w_ll=w_ll, peak_grounding=grounding)
+        return IsoFormerOut(
+            score=score,
+            ll_weighted=ll_weighted,
+            w_eff=w_eff,
+            r_iso=r_iso,
+            w_ll=w_ll,
+            peak_grounding=grounding,
+            z_absent=z_absent,
+        )

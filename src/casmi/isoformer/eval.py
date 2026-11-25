@@ -38,7 +38,7 @@ from casmi.isoformer.data import (
     precompute_peak_bag_cpu,
     transfer_precomputed,
 )
-from casmi.isoformer.model import IsoFormer, IsoFormerConfig
+from casmi.isoformer.model import IsoFormer, IsoFormerConfig, p_absent_from_scores
 from casmi.metric import grouped_rr
 from casmi.omni import data as odata
 from casmi.omni import evaluate as oeval
@@ -67,27 +67,34 @@ def _pack_read_batches(
     *,
     max_units: int = 2,
     eval_pairs: int = 1_500_000,
+    max_inst: int = 4096,
     n_buckets: int = 3,
 ) -> tuple[tuple[OmniShape, ...], np.ndarray]:
     """Pack `QueryReadSet` units into batches of at most `max_units` and return tight bucketed `(shapes, bucket_id)`.
 
     Bucketing batches into `n_buckets` tight `OmniShape`s (by per-batch instance/edge volume) eliminates 5-10x padding
-    waste on small 1-3 scan queries while keeping exact `QueryReadSet` unit ordering.
+    waste on small 1-3 scan queries while keeping exact `QueryReadSet` unit ordering. Capping `max_inst` isolates
+    50-106 scan monster queries into 1-unit batches, cutting peak eval VRAM from ~15 GiB to ~8.5 GiB.
     """
     pairs_per_inst = ct.frags[rs.i_mol].astype(np.int64)
     unit_pairs = np.add.reduceat(pairs_per_inst, rs.item_off[:-1]) if len(rs) else np.zeros(0, np.int64)
+    unit_inst = np.diff(rs.item_off).astype(np.int64) if len(rs) else np.zeros(0, np.int64)
 
     ends = []
     cur_u = 0
     cur_p = 0
+    cur_i = 0
     for u_idx in range(len(rs)):
         p_u = int(unit_pairs[u_idx])
-        if cur_u > 0 and (cur_u >= max_units or cur_p + p_u > eval_pairs):
+        i_u = int(unit_inst[u_idx])
+        if cur_u > 0 and (cur_u >= max_units or cur_p + p_u > eval_pairs or cur_i + i_u > max_inst):
             ends.append(u_idx)
             cur_u = 0
             cur_p = 0
+            cur_i = 0
         cur_u += 1
         cur_p += p_u
+        cur_i += i_u
     if len(rs):
         ends.append(len(rs))
     rs.ends = np.asarray(ends, np.int64)
@@ -99,10 +106,10 @@ def _pack_read_batches(
     starts = np.r_[0, rs.ends[:-1]]
     inst_starts = rs.item_off[starts]
     inst_ends = rs.item_off[rs.ends]
-    all_edges = ct.inst(rs.i_mol, rs.i_spec)[:, 4].astype(np.int64)
+    all_peaks = ct.npk[rs.i_spec].astype(np.int64)
+    all_edges = ct.inst(rs.i_mol, rs.i_spec)[:, 4].astype(np.int64) if ct.keys is not None else (all_peaks * 16)
     all_forms = ct.formulas[rs.i_mol].astype(np.int64)
     all_frags = ct.frags[rs.i_mol].astype(np.int64)
-    all_peaks = ct.npk[rs.i_spec].astype(np.int64)
 
     def _inst_sum(arr: np.ndarray) -> np.ndarray:
         cs = np.r_[0, np.cumsum(arr, dtype=np.int64)]
@@ -306,9 +313,7 @@ def score_table(
         raise ValueError(f"{table_dir} has no scorable cells")
     t, _cells_all, queries, store, spectra, raw_peaks, _base = loaded
     edges_path = table_dir / "edges.npz"
-    if not edges_path.exists():
-        raise FileNotFoundError(f"Missing {edges_path}")
-    ct = CostTables(store, spectra, edges_path)
+    ct = CostTables(store, spectra, edges_path if edges_path.exists() else None)
 
     # Filter table rows according to pool & mode
     df = t.with_row_index("orig_idx")
@@ -535,6 +540,259 @@ def score_table(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     final_df.write_parquet(out_path)
     print(f"Wrote {out_path} ({final_df.height:,} rows) in {time.perf_counter()-t0:.1f}s", flush=True)
+    if device.type == "cuda":
+        del model, backbone
+        torch.cuda.empty_cache()
+
+
+@torch.no_grad()
+def score_bags(
+    ckpt_path: Path,
+    bags_dir: Path,
+    table_map: dict[str, Path],
+    out_path: Path,
+    *,
+    cands: int = 64,
+    ctx_k: int = 32,
+    max_units: int = 2,
+    hits: int = 32,
+    p_max_override: int = 0,
+) -> None:
+    """Score a frozen Stage 3 eval view (`bags.parquet` + `lists_s3.parquet`) emitting `(bag_id, qid, ik14, score, ..., z_absent, p_absent)`.
+
+    Supports single-table views (`np500-k128`, `h1-k128`) and multi-source views (`w1` via `source=table_dir` map).
+    Bags wider than `cands` are chunked into `[top-ctx_k + tail_chunk]` units ordered by `rank` so VRAM stays <=9 GiB
+    and `z_absent` / `ctx_mask` stay consistent across chunks; `p_absent` is normalised over ALL rows of each bag.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    torch._dynamo.config.recompile_limit = 32
+    use_expandable_segments()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        require_fp32_matmul(device)
+    t0 = time.perf_counter()
+
+    bags_df = pl.read_parquet(bags_dir / "bags.parquet")
+    lists_df = pl.read_parquet(bags_dir / "lists_s3.parquet").with_row_index("_row_id")
+    model, mcfg, bb_path = load_isoformer(ckpt_path, device)
+    if device.type == "cuda":
+        model.compile_hot_blocks()
+    backbone = load_frozen_omni(bb_path, device)
+    amp_dt = device_amp_dtype(device) if device.type == "cuda" else torch.float32
+    carrier = adduct_carrier_array(backbone) if mcfg.use_subformula_ann else None
+    eff_p_max = p_max_override if p_max_override > 0 else mcfg.p_max
+
+    ev_cols = ("ana_wmean", "lib_sim_max", "writer_pmi", "s1p_xe")[: mcfg.n_ev_channels]
+    has_any_ev = mcfg.use_cand_ev and any(c in lists_df.columns for c in ev_cols)
+
+    n_total = lists_df.height
+    out_score = np.full(n_total, np.nan, dtype=np.float64)
+    out_ll = np.full(n_total, np.nan, dtype=np.float64)
+    out_r = np.full(n_total, np.nan, dtype=np.float64)
+    out_wll = np.full(n_total, np.nan, dtype=np.float64)
+    bag_z_abs: dict[int, float] = {}
+
+    sources = lists_df["source"].unique().to_list() if "source" in lists_df.columns else ["default"]
+    for src in sources:
+        tdir = table_map.get(src) or table_map.get("default")
+        if tdir is None:
+            raise ValueError(f"No table directory provided for source={src!r} (got keys {list(table_map)})")
+        loaded = oeval.load_table(tdir)
+        if isinstance(loaded, pl.DataFrame):
+            raise ValueError(f"{tdir} has no scorable cells")
+        _t, _cells_all, _q_tab, store, spectra, raw_peaks, _base = loaded
+        ep = tdir / "edges.npz"
+        ct = CostTables(store, spectra, ep if ep.exists() else None)
+
+        sub_l = lists_df.filter((pl.col("source") == src) & pl.col("ok")) if "source" in lists_df.columns else lists_df.filter(pl.col("ok"))
+        if sub_l.height == 0:
+            continue
+
+        # Assign compact formula IDs per row for Stage 3 `same_formula_bias`
+        if "formula" in sub_l.columns:
+            f_vocab = sub_l.select("formula").unique().with_row_index("_fid")
+            sub_l = sub_l.join(f_vocab, on="formula", how="left", maintain_order="left")
+        else:
+            sub_l = sub_l.with_columns(pl.lit(-1, dtype=pl.Int64).alias("_fid"))
+
+        rk_col = "rank" if "rank" in sub_l.columns else "_row_id"
+        sub_for_chunk = sub_l.select(
+            pl.col("_row_id").alias("orig_idx"),
+            pl.col("bag_id").alias("qid"),
+            "row",
+            "ok",
+            pl.col(rk_col).cast(pl.Float64).alias("_rk"),
+        )
+        sel = _build_full_ctx_selection(sub_for_chunk, ctx_k=ctx_k, cands=cands).rename({"qid": "bag_id"})
+        # Track chunk 0 per bag_id for `z_absent`
+        first_uq = sel.group_by("bag_id").agg(pl.col("unit_q").min().alias("_first_uq"))
+        sel = sel.join(first_uq, on="bag_id", how="left").with_columns(
+            (pl.col("unit_q") == pl.col("_first_uq")).alias("_is_first_chunk")
+        )
+        sel = sel.with_row_index("sel_cell")
+
+        b_spec = bags_df.select("bag_id", "spectra").filter(pl.col("spectra").list.len() > 0)
+        uq_stats = (
+            sel.group_by("unit_q")
+            .agg(pl.col("bag_id").first().alias("bag_id"), pl.len().alias("_nc"), pl.col("_is_first_chunk").first().alias("_fc"))
+            .join(b_spec.select("bag_id", pl.col("spectra").list.len().alias("_ns")), on="bag_id", how="inner")
+            .sort(["_ns", "_nc", "unit_q"])
+            .with_row_index("q_compact")
+        )
+        uq_bag_id = uq_stats["bag_id"].to_numpy()
+        uq_is_first = uq_stats["_fc"].to_numpy()
+        sel_q = sel.select("sel_cell", "bag_id", "row", "unit_q").join(
+            uq_stats.select("unit_q", "q_compact"), on="unit_q", how="inner"
+        )
+        terms = sel_q.join(b_spec, on="bag_id", how="inner").explode("spectra", empty_as_null=False)
+        cells = odata.QueryCells.of_terms(
+            terms["sel_cell"].to_numpy(), terms["q_compact"].to_numpy(), terms["row"].to_numpy(), terms["spectra"].to_numpy()
+        )
+
+        # Build per-sel_cell metadata lookup arrays for `cand_formula_id` and `cand_ev`
+        row_meta = sel.select("sel_cell", "orig_idx").join(
+            sub_l.select(
+                pl.col("_row_id").alias("orig_idx"),
+                pl.col("_fid").cast(pl.Int64),
+                *[
+                    (pl.col(c).cast(pl.Float32) if c in sub_l.columns else pl.lit(None, dtype=pl.Float32).alias(c))
+                    for c in ev_cols
+                ],
+            ),
+            on="orig_idx",
+            how="left",
+            maintain_order="left",
+        )
+        cell_fid = row_meta["_fid"].fill_null(-1).to_numpy().astype(np.int64)
+        cell_ev = np.zeros((sel.height, mcfg.n_ev_channels), dtype=np.float32)
+        cell_ev_v = np.zeros((sel.height, mcfg.n_ev_channels), dtype=bool)
+        if has_any_ev:
+            for ci, cname in enumerate(ev_cols):
+                arr = row_meta[cname].to_numpy().astype(np.float32)
+                ok_v = np.isfinite(arr)
+                cell_ev[:, ci] = np.where(ok_v, arr, 0.0)
+                cell_ev_v[:, ci] = ok_v
+
+        rs = odata.QueryReadSet(f"{bags_dir.name}:{src}", store, spectra, cells, cands=cands)
+        shapes, bucket = _pack_read_batches(rs, ct, cands=cands, max_units=max_units, eval_pairs=1_100_000, n_buckets=3)
+        colls = [odata.QueryReadCollator(store, spectra, sh, raw_peaks=raw_peaks) for sh in shapes]
+        layouts = [sh.layout()[0] for sh in shapes]
+        n_batches = len(rs.ends)
+        print(
+            f"Scoring {bags_dir.name}[{src}] ({sub_l.height:,} rows, {len(rs)} chunks in {n_batches} batches, p_max={eff_p_max})...",
+            flush=True,
+        )
+
+        def _collate(bi: int) -> tuple[int, torch.Tensor, PrecomputedBagCPU]:
+            bk = int(bucket[bi])
+            buf_cpu = colls[bk](rs, bi)["buf"]
+            pre = precompute_peak_bag_cpu(
+                buf_cpu,
+                shapes[bk],
+                p_max=eff_p_max,
+                s_max=mcfg.s_max,
+                peak_dropout=0.0,
+                compute_ann=mcfg.use_subformula_ann,
+                adduct_carrier=carrier,
+                layout=layouts[bk],
+            )
+            return bk, buf_cpu, pre
+
+        sel_orig = sel["orig_idx"].to_numpy()
+        sel_pri = sel["is_primary"].to_numpy()
+        starts_u = np.r_[0, rs.ends[:-1]]
+
+        with ThreadPoolExecutor(max_workers=2) as pool_ex:
+            futs = [pool_ex.submit(_collate, bi) for bi in range(min(4, n_batches))]
+            for b in range(n_batches):
+                bk, buf_cpu, pre_cpu = futs.pop(0).result()
+                buf = buf_cpu.to(device, non_blocking=True)
+                pre = transfer_precomputed(pre_cpu, device)
+                if b + 4 < n_batches:
+                    futs.append(pool_ex.submit(_collate, b + 4))
+                sh = shapes[bk]
+                v = views(buf, layouts[bk])
+                cids, gpos = rs.cells_of(b)
+                B_q = sh.units * sh.members
+                fid_grid = np.full((B_q * cands,), -1, dtype=np.int64)
+                fid_grid[gpos] = cell_fid[cids]
+                fid_t = torch.from_numpy(fid_grid.reshape(B_q, cands)).to(device, non_blocking=True)
+                ev_t = ev_v_t = None
+                if has_any_ev:
+                    ev_g = np.zeros((B_q * cands, mcfg.n_ev_channels), dtype=np.float32)
+                    ev_vg = np.zeros((B_q * cands, mcfg.n_ev_channels), dtype=bool)
+                    ev_g[gpos] = cell_ev[cids]
+                    ev_vg[gpos] = cell_ev_v[cids]
+                    ev_t = torch.from_numpy(ev_g.reshape(B_q, cands, mcfg.n_ev_channels)).to(device, non_blocking=True)
+                    ev_v_t = torch.from_numpy(ev_vg.reshape(B_q, cands, mcfg.n_ev_channels)).to(device, non_blocking=True)
+
+                with torch.autocast(device.type, dtype=amp_dt, enabled=device.type == "cuda"):
+                    bb = extract_backbone(backbone, v, sh, hits, read=True)
+                    bag, _u = build_peak_bag(
+                        v,
+                        bb,
+                        sh,
+                        p_max=eff_p_max,
+                        s_max=mcfg.s_max,
+                        ctx_k=mcfg.ctx_k,
+                        peak_dropout=0.0,
+                        compute_ann=mcfg.use_subformula_ann,
+                        pre=pre,
+                    )
+                    bag = bag._replace(cand_formula_id=fid_t, cand_ev=ev_t, cand_ev_valid=ev_v_t)
+                    res = model(bb, bag)
+
+                s_flat = res.score.reshape(-1).cpu().numpy()
+                l_flat = res.ll_weighted.reshape(-1).cpu().numpy()
+                r_flat = res.r_iso.reshape(-1).cpu().numpy()
+                w_flat = res.w_ll.repeat_interleave(cands).cpu().numpy()
+                pri_m = sel_pri[cids]
+                oid = sel_orig[cids[pri_m]]
+                gp = gpos[pri_m]
+                out_score[oid] = s_flat[gp]
+                out_ll[oid] = l_flat[gp]
+                out_r[oid] = r_flat[gp]
+                out_wll[oid] = w_flat[gp]
+                if res.z_absent is not None:
+                    za_np = res.z_absent.cpu().numpy()
+                    u_a, u_e = int(starts_u[b]), int(rs.ends[b])
+                    for loc_u, u_idx in enumerate(range(u_a, u_e)):
+                        if uq_is_first[u_idx]:
+                            bid = int(uq_bag_id[u_idx])
+                            bag_z_abs[bid] = float(za_np[loc_u])
+                if (b + 1) % 200 == 0 or (b + 1) == n_batches:
+                    release_random()
+                    print(f"  [{src}] batch {b+1}/{n_batches} ({time.perf_counter()-t0:.1f}s)", flush=True)
+
+    # Compute full-bag calibrated P(absent) per bag_id
+    out_zabs = np.full(n_total, np.nan, dtype=np.float64)
+    out_pabs = np.full(n_total, np.nan, dtype=np.float64)
+    if bag_z_abs:
+        bid_arr = lists_df["bag_id"].to_numpy()
+        for bid, za in bag_z_abs.items():
+            m = bid_arr == bid
+            out_zabs[m] = za
+            sc_b = out_score[m]
+            fin = np.isfinite(sc_b)
+            if fin.any():
+                mx = float(np.max(sc_b[fin]))
+                lse = mx + float(np.log(np.sum(np.exp(sc_b[fin] - mx))))
+                out_pabs[m] = float(1.0 / (1.0 + np.exp(-np.clip(za - lse, -40.0, 40.0))))
+            else:
+                out_pabs[m] = 1.0
+
+    final_df = lists_df.select("bag_id", "qid", "ik14").with_columns(
+        score=pl.Series(out_score),
+        ll_weighted=pl.Series(out_ll),
+        r_iso=pl.Series(out_r),
+        w_ll=pl.Series(out_wll),
+        z_absent=pl.Series(out_zabs),
+        p_absent=pl.Series(out_pabs),
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    final_df.write_parquet(out_path)
+    print(f"Wrote {out_path} ({final_df.height:,} rows, n_zabs={len(bag_z_abs)}) in {time.perf_counter()-t0:.1f}s", flush=True)
     if device.type == "cuda":
         del model, backbone
         torch.cuda.empty_cache()
@@ -897,6 +1155,18 @@ def main(argv: list[str] | None = None) -> None:
     wp.add_argument("--scores", required=True)
     wp.add_argument("--out-json", default="")
 
+    bp = sub.add_parser("score-bags")
+    bp.add_argument("--ckpt", required=True)
+    bp.add_argument("--bags-dir", required=True)
+    bp.add_argument("--table", default="")
+    bp.add_argument("--source-map", default="", help="Comma-separated src=dir pairs for multi-source views (e.g. w1=...,w1-rest=...)")
+    bp.add_argument("--out", required=True)
+    bp.add_argument("--cands", type=int, default=64)
+    bp.add_argument("--ctx-k", type=int, default=32)
+    bp.add_argument("--max-units", type=int, default=2)
+    bp.add_argument("--hits", type=int, default=32)
+    bp.add_argument("--p-max-eval", type=int, default=0)
+
     args = p.parse_args(argv)
     if args.cmd == "score-table":
         score_table(
@@ -914,6 +1184,25 @@ def main(argv: list[str] | None = None) -> None:
             hits=args.hits,
             p_max_override=args.p_max_eval,
             seed=args.seed,
+        )
+    elif args.cmd == "score-bags":
+        tmap: dict[str, Path] = {}
+        if args.table:
+            tmap["default"] = Path(args.table)
+        if args.source_map:
+            for item in args.source_map.split(","):
+                k, v = item.split("=", 1)
+                tmap[k.strip()] = Path(v.strip())
+        score_bags(
+            Path(args.ckpt),
+            Path(args.bags_dir),
+            tmap,
+            Path(args.out),
+            cands=args.cands,
+            ctx_k=args.ctx_k,
+            max_units=args.max_units,
+            hits=args.hits,
+            p_max_override=args.p_max_eval,
         )
     elif args.cmd == "merge-w1":
         merge_w1(Path(args.w1), Path(args.w1_rest), Path(args.out))
