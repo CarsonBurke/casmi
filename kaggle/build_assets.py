@@ -676,6 +676,10 @@ def isoformer_binding(checkpoint: Path, backbone: Path, *, incumbent: Path | Non
         binding["row_context_format"] = ROW_CONTEXT_FORMAT
     if saved["model_config"].get("library_analog"):
         binding["requires_library"] = True
+    if saved["model_config"].get("library_donor_readout"):
+        if not binding.get("requires_library"):
+            raise ValueError(f"{checkpoint}: LibraryDonorReadout requires library_analog")
+        binding["library_donor_readout"] = True
     if incumbent is not None:
         original, selected = [torch.load(p, map_location="cpu", mmap=True, weights_only=False)["omni"]
                               for p in (incumbent, backbone)]
@@ -763,6 +767,11 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, override: Path | None
                 check_import += ("\nfrom casmi.isoformer.checkpoints import row_context_metadata"
                                  f"\nif row_context_metadata(True) != {{'row_context_format': {format_version}}}:"
                                  "\n    raise ValueError('the archived runtime has an incompatible formula-row mask')")
+            if header["isoformer"].get("library_donor_readout"):
+                check_import += ("\nfrom casmi.isoformer.model import IsoFormerConfig"
+                                 "\nif 'library_donor_readout' not in IsoFormerConfig.__dataclass_fields__:"
+                                 "\n    raise ValueError('the archived runtime cannot load LibraryDonorReadout weights')"
+                                 "\nfrom casmi.isoformer.library import LibraryDonorReadout")
         imported = subprocess.run([sys.executable, "-c", check_import], cwd=scratch, capture_output=True,
                                   text=True, env={**os.environ, "PYTHONPATH": str(release / "src")})
         if imported.returncode:
