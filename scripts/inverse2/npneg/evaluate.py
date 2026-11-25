@@ -1,6 +1,7 @@
 """Evaluate the npneg continuations on the frozen np500 DB and W1 dev pools.
 
-CPU: map OUT, fit OUT NAME, report OUT. GPU: score OUT NAME CHECKPOINT.
+CPU: map OUT, pack OUT, fit OUT NAME, report OUT. GPU: score OUT NAME CHECKPOINT.
+The pack copies the mapped molecules once in cache-row order for all checkpoints to reuse.
 The fit uses the archived lab e-m1-noprov recipe at its 300-round rung.
 """
 
@@ -10,6 +11,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import shutil
 import sys
 import time
 from dataclasses import replace
@@ -97,16 +99,125 @@ def map_rows(out: Path) -> None:
         })
 
 
+def stamp(path: Path) -> dict[str, int]:
+    stat = path.stat()
+    return {"bytes": stat.st_size, "device": stat.st_dev, "inode": stat.st_ino,
+            "mtime_ns": stat.st_mtime_ns, "ctime_ns": stat.st_ctime_ns}
+
+
+def mapped_rows(locator: Path, roster: Path, rows: int, fps, graphs, generation: dict) -> tuple[dict, list[np.ndarray]]:
+    binding = json.loads(locator.with_suffix(".json").read_text())
+    if binding != {"roster_sha256": digest(roster), "map_sha256": digest(locator),
+                   "rows": rows, "generation": generation}:
+        raise ValueError(f"{locator} is stale or does not address the frozen roster")
+    with np.load(locator, allow_pickle=False) as values:
+        mapped = [values["fp"], values["molgraph"]]
+    if any(row.shape != (rows,) or row.dtype.kind not in "iu" or (row < 0).any() or (row >= n).any()
+           for row, n in zip(mapped, (len(fps), len(graphs)), strict=True)):
+        raise ValueError(f"{locator} contains invalid cache rows")
+    return binding, mapped
+
+
+def pack_molecules(out: Path, mapped: list[np.ndarray], fps, graphs, workers: int) -> None:
+    """The compact CSR records, in order of their original row IDs, with candidate-order row maps."""
+    from casmi.e2s.graphtable import csr_window
+    from casmi.inverse.score import TABLE_PIECE, MoleculeTable
+
+    def allocate(name, shape, dtype):
+        return np.lib.format.open_memmap(out / f"{name}.npy", mode="w+", dtype=dtype, shape=shape)
+
+    for row, columns, group, first in zip(mapped, MoleculeTable.columns(fps, graphs),
+                                          ("fp", "graph"), ("idx", "data"), strict=True):
+        unique, at = np.unique(row, return_inverse=True)
+        values, offsets = csr_window(columns, unique, threads=workers, piece=TABLE_PIECE, allocate=allocate)
+        for array in values.values():
+            array.flush()
+        np.save(out / f"{group}_off.npy", offsets[first], allow_pickle=False)
+        np.save(out / f"{group}_row.npy", at, allow_pickle=False)
+
+
+def pack_manifest(root: Path, sources: dict[str, Path]) -> dict:
+    if not root.is_dir():
+        raise ValueError(f"{root} is missing. Run the pack command under cpujob before submitting the score.")
+    packed = json.loads((root / "pack.json").read_text())
+    if (packed["format"] != 1 or packed["sources"] != {name: stamp(path) for name, path in sources.items()}
+            or any(stamp(root / name) != saved for name, saved in packed["files"].items())):
+        raise ValueError(f"{root} changed or addresses different inputs")
+    return packed
+
+
+def pack_rows(out: Path) -> None:
+    """Gather sparse cache pages into a checkpoint-independent, read-only scoring pack."""
+    from casmi.cache import locked, release_random
+    from casmi.compile_cache import grant
+    from casmi.inverse import score as inverse
+    from casmi.queries import read_queries
+
+    root = out / "packed"
+    root.mkdir(parents=True, exist_ok=True)
+    with locked(root / "lock"):
+        fp_cache, graph_cache = inverse.fp_cache(), inverse.graph_cache()
+        fps = inverse.FingerprintStore.cached(fp_cache)
+        graphs = inverse.GraphStore.cached(graph_cache)
+        generation = {"fp": fp_cache.generation(), "molgraph": graph_cache.generation()}
+        for panel, roster, queries, _ in PANELS:
+            locator = out / "maps" / f"{panel}.npz"
+            sources = {"roster": roster, "queries": queries, "map": locator,
+                       "map_binding": locator.with_suffix(".json")}
+            dest = root / panel
+            if dest.exists():
+                pack_manifest(dest, sources)
+                continue
+            before = {name: stamp(path) for name, path in sources.items()}
+            rows = panel_rows(panel, roster, (*KEY, "formula"))
+            binding, mapped = mapped_rows(locator, roster, len(rows), fps, graphs, generation)
+            query = (read_queries(queries).select("qid", "spectra")
+                     .filter(pl.col("qid").is_in(rows["qid"].unique().implode())))
+            query_hash = digest(queries)
+            tmp = dest.with_suffix(".tmp")
+            if tmp.exists():
+                shutil.rmtree(tmp)
+            tmp.mkdir()
+            pack_molecules(tmp, mapped, fps, graphs, grant())
+            release_random()
+            rows.write_parquet(tmp / "rows.parquet")
+            query.write_parquet(tmp / "queries.parquet")
+            if (before != {name: stamp(path) for name, path in sources.items()}
+                    or generation != {"fp": fp_cache.generation(), "molgraph": graph_cache.generation()}):
+                raise ValueError(f"{panel}'s inputs changed while it was packed")
+            write_json(tmp / "pack.json", {"format": 1, "binding": binding, "queries_sha256": query_hash,
+                                           "sources": before, "files": {f.name: stamp(f) for f in tmp.iterdir()}})
+            tmp.rename(dest)
+            print(f"{panel}: packed {len(rows):,} candidates and {len(query):,} queries", flush=True)
+
+
+def read_molecules(root: Path):
+    from casmi.inverse.score import FingerprintStore, GraphStore
+
+    def array(name):
+        return np.load(root / f"{name}.npy", mmap_mode="r", allow_pickle=False)
+
+    fps = FingerprintStore(array("idx"), array("val") if (root / "val.npy").is_file() else None, array("fp_off"))
+    graphs = GraphStore(array("data"), array("graph_off"))
+    return array("fp_row"), array("graph_row"), fps, graphs
+
+
 def score(out: Path, name: str, checkpoint: Path) -> None:
     import torch
 
     from casmi.compile_cache import grant
     from casmi.inverse import score as inverse
-    from casmi.queries import read_queries
     from casmi.spectra import SpectrumStore
 
     target = out / name
     target.mkdir(parents=True, exist_ok=True)
+    packs = []
+    for panel, roster, queries, store in PANELS:
+        locator = out / "maps" / f"{panel}.npz"
+        root = out / "packed" / panel
+        manifest = pack_manifest(root, {"roster": roster, "queries": queries, "map": locator,
+                                        "map_binding": locator.with_suffix(".json")})
+        packs.append((panel, root, store, manifest))
     inverse.use_expandable_segments()
     inverse.use_blocking_sync()
     inverse.BLOCK_CANDS = 8192  # bounded molecule-token slab beside the desktop
@@ -115,27 +226,14 @@ def score(out: Path, name: str, checkpoint: Path) -> None:
     if model.spec.redirectable:
         raise ValueError("npneg comparison requires physics-conditioned inverse checkpoints")
     record = {"checkpoint": str(checkpoint), "checkpoint_sha256": digest(checkpoint)}
-    fp_cache, graph_cache = inverse.fp_cache(), inverse.graph_cache()
-    fps = inverse.FingerprintStore.cached(fp_cache)
-    graphs = inverse.GraphStore.cached(graph_cache)
-    generation = {"fp": fp_cache.generation(), "molgraph": graph_cache.generation()}
-    for panel, roster, queries, store in PANELS:
+    for panel, root, store, manifest in packs:
         started = time.monotonic()
-        rows = panel_rows(panel, roster, (*KEY, "formula"))
-        locator = out / "maps" / f"{panel}.npz"
-        binding = json.loads(locator.with_suffix(".json").read_text())
-        if binding != {"roster_sha256": digest(roster), "map_sha256": digest(locator),
-                       "rows": len(rows), "generation": generation}:
-            raise ValueError(f"{locator} is stale or does not address the frozen roster")
-        with np.load(locator, allow_pickle=False) as values:
-            fp_row, graph_row = values["fp"], values["molgraph"]
-        if any(row.shape != (len(rows),) or row.min() < 0 or row.max() >= n
-               for row, n in ((fp_row, len(fps)), (graph_row, len(graphs)))):
-            raise ValueError(f"{locator} contains invalid cache rows")
-        query = read_queries(queries).select("qid", "spectra").filter(pl.col("qid").is_in(rows["qid"].unique().implode()))
+        binding = manifest["binding"]
+        rows = pl.read_parquet(root / "rows.parquet")
+        query = pl.read_parquet(root / "queries.parquet")
         torch.cuda.reset_peak_memory_stats()
         scores = inverse.score_joint(model, cfg, rows, query, SpectrumStore(store), device, workers=grant(),
-                                     mapped=(fp_row, graph_row, fps, graphs))
+                                     mapped=read_molecules(root))
         check_scores(scores, rows, FEATURES)
         path = target / f"{panel}.parquet"
         tmp = path.with_suffix(".tmp")
@@ -145,7 +243,8 @@ def score(out: Path, name: str, checkpoint: Path) -> None:
             "rows": len(scores),
             "roster_sha256": binding["roster_sha256"],
             "map_sha256": binding["map_sha256"],
-            "queries_sha256": digest(queries),
+            "queries_sha256": manifest["queries_sha256"],
+            "pack_sha256": digest(root / "pack.json"),
             "scans": int(query.select(pl.col("spectra").list.len().sum()).item()),
             "allocated_gib": round(torch.cuda.max_memory_allocated() / 2**30, 3),
             "reserved_gib": round(torch.cuda.max_memory_reserved() / 2**30, 3),
@@ -381,7 +480,7 @@ def report(out: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
-    for action in ("map", "score", "fit", "report"):
+    for action in ("map", "pack", "score", "fit", "report"):
         command = sub.add_parser(action)
         command.add_argument("out", type=Path)
         if action in ("score", "fit"):
@@ -392,6 +491,8 @@ def main() -> None:
     match args.action:
         case "map":
             map_rows(args.out.resolve())
+        case "pack":
+            pack_rows(args.out.resolve())
         case "score":
             score(args.out.resolve(), args.name, args.checkpoint.resolve())
         case "fit":

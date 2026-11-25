@@ -220,6 +220,15 @@ Its two frozen roster maps in `data/tmp/npneg_20261124/eval/maps/` hold
 26 MiB of fingerprint and graph row indices for np500 DB and W1 dev.
 `scripts/inverse2/npneg/evaluate.py map` builds them on CPU and the three
 continuation score leases verify the roster digests and cache generations.
+`scripts/inverse2/npneg/evaluate.py pack` copies those same cache records
+in ascending row order before GPU admission. In
+`data/tmp/hwopt_npneg_20261124/packed/`, np500 holds 303,162 candidates
+and 500 queries (304 MiB), and W1 holds 1,371,319 candidates (1,499 MiB).
+The pack includes candidate-order row maps, compact CSR fingerprints
+and graphs, and the identity and acquisition projections. Its manifest
+binds the frozen roster, row map and query table. The score reader maps
+these arrays read-only, so checkpoints share one pack. This is the
+derived lease input for the [scoring experiment](experiments/2026-11-24_hwopt_npneg-compact-lease.md).
 The completed npneg receipts, score tables and ranker artefacts are in
 `data/tmp/npneg_20261124/` (288 MiB including the plan and maps).
 `scripts/inverse2/npneg/evaluate.py` wrote the three arms' scores over
