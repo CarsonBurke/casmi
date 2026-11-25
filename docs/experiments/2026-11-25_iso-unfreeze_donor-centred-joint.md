@@ -248,3 +248,9 @@ rank read reuses the exact same-key expected ties and paired-family
 resampling. Forecast .001–.004 CPU-h (floor .0006), .7 GiB anon (floor
 .4), two slots, 2.5 GiB cap, zero GPU. Keep scores closed until the four
 right/wrong leases finish.
+
+Frozen 25732 completed all 3,423 updates and published the fixed EMA
+`c097becd542a…`. It used 928.6 lease-s, 1,376.6 CPU-s, 10.72 GiB device
+and 4.14 GiB anonymous peak. Own-SM telemetry averaged 48.3% on the
+shared lease. The remaining treatment profile waits for device
+admission while the frozen endpoint remains locked.
