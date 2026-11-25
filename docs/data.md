@@ -199,6 +199,13 @@ conserving intensity coefficient. No new weights are fit. The `omni-a-bilateral`
 existing seven packed evaluation tables.
 [Engine A experiment](experiments/2026-11-25_omni-np_engine-a-conserved.md)
 
+`data/tmp/omni_engine_a_20261125/heavy-support/` (224 KiB) holds the native-edge-verified NP500/H1
+heavy pair support audit from `scripts/omni_np/heavy_support.py`. Its manifest binds the selected raw
+acquisitions, native geometry and derived pair, scan and grouped weights. The result is a fixed-pair
+coverage read with no new shared structure or spectrum store.
+[Heavy fragment support](experiments/2026-11-25_omni-np_heavy-fragment-support.md)
+
+
 `data/tmp/omni_np_kin2_gap_20261125/` (428 KiB) holds digest-bound training-exposure and paired rank
 receipts for the historical Kin2 lineage and sealed V1–V3. `scripts/omni_np/kin2_audit.py` replays the
 historical optimizer streams against their saved digests and projects the registered copy graph.
