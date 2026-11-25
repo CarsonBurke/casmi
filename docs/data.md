@@ -104,6 +104,15 @@ IsoFormer frozen-load compatibility.
 [Fit registration](experiments/2026-11-24_omni-np_joint-fit.md) ·
 [Fixed panels](experiments/2026-11-24_omni-np_fixed-panels.md)
 
+### IsoFormer Stage 3 kinetic unfreezing
+
+`data/tmp/iso_unfreeze_20261124/projection.json` binds the strict S3 bags and measured member rows
+to 13,637 positive fit and 807 formula-disjoint development bags, with a 31-row development-key
+veto on fit rivals. `casmi.isoformer.stage3` builds the receipt and reads the original graph and
+spectrum stores. `one-epoch-plan.pt` will hold the shared CPU-built native batch plan, signed to the
+strict roster and its edge geometry. `scripts/iso_unfreeze/matched.sh` passes the same plan to the
+frozen and unfreeze arms. [Profile protocol](experiments/2026-11-24_iso-unfreeze_matched-bf16-profile.md)
+
 ## Guarded Spec2FP inputs
 
 `data/tmp/spec2fp_20261124/population/` (11 MiB) maps 1,626,517 eligible fit scans and 2,540 internal selection scans to the existing isotope-aware WPack2 128-peak acquisition and molecule rows. It stores only physical and archive ordinals, true retained-peak counts and sampling strata. `scripts/spec2fp/population.py` binds the simdata v2 fit and selection artifacts and verifies the analog-ctx exact-key, series and copy exclusions. [Population audit](experiments/2026-11-24_spec2fp_guarded-inputs.md)
