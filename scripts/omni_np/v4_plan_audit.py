@@ -86,8 +86,11 @@ def audit(corpus: Path, recipe_path: Path, archive_root: Path, pack_pairs: int) 
                           if len(np.unique(plan.comb_bucket[start:start + 50])) == len(plan.comb_shapes)), None)
     if profile_start is None:
         raise ValueError("there is no representative 50-update native profile window")
-    nll_rank = np.repeat(~rank.matched, rank.k)
-    likelihood = len(solo.spec) + int(np.diff(rank.spec_off)[nll_rank].sum())
+    ordinary = ~rank.matched
+    columns = np.diff(rank.c_off)
+    scans_per_member = np.diff(rank.spec_off)
+    scans_per_unit = np.add.reduceat(scans_per_member, np.r_[0, np.cumsum(rank.k)[:-1]])
+    likelihood = len(solo.spec) + int(scans_per_unit[ordinary].sum())
     if plan.nll_per_batch != likelihood / archive_steps:
         raise ValueError("the matched lane changed the registered NLL normalization")
     return {
@@ -98,6 +101,8 @@ def audit(corpus: Path, recipe_path: Path, archive_root: Path, pack_pairs: int) 
         "shapes": [asdict(shape) for shape in plan.comb_shapes],
         "shape_counts": np.bincount(plan.comb_bucket).tolist(),
         "rank_slots": len(rank.col), "rank_members": len(rank.member), "negative_roles": len(negative),
+        "ordinary_width_histogram": np.bincount(columns[ordinary], minlength=cfg.cands + 1).tolist(),
+        "ordinary_units": int(ordinary.sum()), "candidate_scan_cells": int(columns @ scans_per_unit),
         "matched_units": int(rank.matched.sum()), "likelihood_scans": likelihood,
         "solo_scans": len(solo.spec), "rank_scans": len(rank.spec),
         "source_scans": {"solo_e180": int(synth[solo.spec].sum()), "rank_e180": int(synth[rank.spec].sum())},

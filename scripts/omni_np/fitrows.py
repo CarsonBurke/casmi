@@ -156,15 +156,15 @@ def choose_members(group: np.ndarray, e180: np.ndarray, n_scans: np.ndarray, sha
     choices, inverse = np.unique(group[synthetic], return_inverse=True)
     order = np.random.default_rng(SEED).permutation(len(choices))
     n_synthetic = n_scans[synthetic]
-    l = np.minimum(n_synthetic, 2)
-    expected = 1 + SECOND_SCAN_SHARE * (l == 2)
+    capped = np.minimum(n_synthetic, 2)
+    expected = 1 + SECOND_SCAN_SHARE * (capped == 2)
     public_expected = np.sum(1 + SECOND_SCAN_SHARE * (n_public >= 2))
     nominal = share / (1 - share)
     worst = MAX_E180_SHARE / (1 - MAX_E180_SHARE)
     allowed = np.ones(len(order), bool)
     for quantity, budget in ((n_synthetic, n_public.sum() * nominal),
                              (expected, public_expected * nominal),
-                             (l, public.sum() * worst)):
+                             (capped, public.sum() * worst)):
         per_group = np.bincount(inverse, weights=quantity, minlength=len(choices))
         allowed &= np.cumsum(per_group[order]) <= budget
     admitted = np.isin(group, choices[order[allowed]])

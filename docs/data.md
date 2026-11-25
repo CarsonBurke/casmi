@@ -144,6 +144,11 @@ source-pure donor view, blocked identity and acquisition lists, and retained acq
 precursor tape and signed replay schedule. `scripts/omni_np/v4_likelihood.py` plans, packs and consumes it.
 The fixed 16,477-update fit uses `runs/omni/omni-np/v4-mle/`. Its terminal EMA and ancestry receipt,
 along with the signed precursor plan, are required to initialize the V4 comparative fit.
+`data/tmp/omni_np_v4_20261125/rivals/` (13 MiB) binds 1,037,225 rival occurrences published by
+`scripts/omni_np/v4_rivals.py`. The sealed `joint/` recipe, 17 MiB `joint-coverage/` policy and 12 MiB
+`joint-donors/` archive bind the source-pure roster to the native planner and matched positives.
+`joint-geometry/` records 11,602,317 candidate/scan keys, including 5,264,891 staged for residual matching.
+The exact-count staging buffers occupy 34.34 GB and are read by `scripts/omni_np/edges.py count`.
 [V4 experiment](experiments/2026-11-25_omni-np_v4-two-stage.md)
 
 `data/tmp/omni_np_kin2_gap_20261125/` (428 KiB) holds digest-bound training-exposure and paired rank
