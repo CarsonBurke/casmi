@@ -2694,6 +2694,31 @@ the 315,916-row sealed target-formula table, its writer spellings, score columns
 were reclaimed. `benchmark/read/` contains the shared guarded cut-forward, switch and writer read.
 `benchmark/read_omni/` contains the independent 500-query read using the guarded Omni checkpoint.
 
+### Formula-complement C3 crossover
+
+`data/cache/rdkit-*/c3-evolve-bridge-graphs-v1/` is a `casmi.cache.ValueStore` keyed by exact SMILES.
+Its nullable binary records contain neutral Kekulé sparse bonds, oriented bridge-side masks and
+elemental counts and small rooted fragment certificates. `casmi.absent.evolve.prepare_parents`
+extends the append-only store for the unique eligible parent drawings. The first 1,238-query pass
+left 30 MiB on disk. The decomposition excludes labelled truth structures from search inputs.
+
+`data/tmp/c3_evolve_20261124/` reuses the signed C3 panels and keeps the source certification,
+frozen 306,925-row direct/beam reference, previous guarded pointwise scores and the np500 baseline
+anchor IDs. `round1.parquet` holds 109,683 exact-formula offspring across the fixed queries, carrying
+the distinct donor keys. `support_round1/` holds exact per-query reach and links the earlier C3
+witness files. `stage*/` contains temporary verifier preparations and new score tables. The driver
+is `scripts/editsearch/c3_evolve_benchmark.sh`. [Protocol](experiments/2026-11-24_c3-evolve_fragment-complement-selection.md)
+
+`round2_clean_z.parquet` contains 65,931 continuation rows for clean-z. `support_round2_clean_z/`
+and `read_round1_clean_z/` preserve the final exact ceiling and the completed ranked comparison.
+`receipts/` retains the prepared-pack digests and GPU scope measurements. Native temporary inverse
+and IsoFormer arrays are reproducible from the sealed stage input tables.
+
+`witness_round1/` holds the 1,238-query same-drawing bridge proof and its evidence receipt. Its
+builder `scripts/editsearch/c3_evolve_witness.py` reads the fixed parent cache, intersects rooted
+complement signatures and verifies rebuilt metric keys. Truth fragments exist only inside the
+audit workers. The retained table contains query IDs, counts and witness donor keys.
+
 ### Edit proposer supervision and zero-delta benchmark
 
 `data/cache/rdkit-*/edit_kekule_bond_order_v1/` is a CSR layer keyed
