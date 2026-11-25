@@ -1,4 +1,4 @@
-"""Qualify the flash-prefix writer on real V3-closed clean-z prompts."""
+"""Qualify the batched masked writer on real V3-closed clean-z prompts."""
 from __future__ import annotations
 
 import argparse
@@ -17,8 +17,7 @@ import torch
 from casmi import receipt
 from casmi.device import cuda_autocast
 from scripts.editsearch.c3_neural_writer import (
-    MASKED_KERNEL,
-    PREFIX_KERNEL,
+    KERNEL,
     Q_BATCH,
     SNAPSHOT,
     WIDTH,
@@ -41,43 +40,36 @@ def synchronize() -> float:
     return monotonic()
 
 
-def compare_prefix(reference: DecodeSampler, readers: dict[str, DecodeSampler], wave: Wave) -> dict:
+def compare_prefix(reference: DecodeSampler, optimized: DecodeSampler, wave: Wave) -> dict:
     rows = wave.prompts[:PAIR_BATCH]
-    samplers = [reference, *readers.values()]
-    for sam in samplers:
-        heavy = sam.bind(rows)
-        sam.workspace.reset(heavy)
+    samplers = (reference, optimized)
+    for sampler in samplers:
+        heavy = sampler.bind(rows)
+        sampler.workspace.reset(heavy)
     ref = reference.workspace
     ref.rng.manual_seed(rows[0])
     token = ref.token
-    errors = {name: {} for name in readers}
+    errors = {}
     with cuda_autocast(reference.device, reference.amp, cache_enabled=False):
         for step in range(POSITIONS[-1] + 1):
-            control = reference.model.step(token, ref.remaining, ref.cond_cache).float()
-            for name, sampler in readers.items():
-                ws = sampler.workspace
-                score = sampler.model.step(token, ws.remaining, ws.cond_cache).float()
-                if step in POSITIONS:
-                    delta = control.log_softmax(-1) - score.log_softmax(-1)
-                    errors[name][step] = (delta, ~ref.done)
+            control, score = (sampler.model.step(token, sampler.workspace.remaining,
+                                                 sampler.workspace.cond_cache).float() for sampler in samplers)
+            if step in POSITIONS:
+                errors[step] = (control.log_softmax(-1) - score.log_softmax(-1), ~ref.done)
             _, _, probs = ref._cond_probs(control)
             token = torch.multinomial(probs, 1, generator=ref.rng)[:, 0]
             for sampler in samplers:
                 sampler.workspace.remaining.sub_(sampler.model.token_atoms[token])
                 sampler.workspace.done.logical_or_(token == reference.vocab.eos)
-    result = {}
-    for name, by_position in errors.items():
-        active = {}
-        for step, (delta, mask) in by_position.items():
-            diffs = delta[mask].flatten()
-            if diffs.numel():
-                active[step] = diffs
-        diff = torch.cat(list(active.values()))
-        result[name] = {"max": diff.abs().max().item(), "rms": diff.square().mean().sqrt().item(),
-                        "terms": diff.numel(),
-                        "positions": {step: {"max": x.abs().max().item(), "terms": x.numel()}
-                                      for step, x in active.items()}}
-    return result
+    active = {}
+    for step, (delta, mask) in errors.items():
+        diffs = delta[mask].flatten()
+        if diffs.numel():
+            active[step] = diffs
+    diff = torch.cat(list(active.values()))
+    return {"max": diff.abs().max().item(), "rms": diff.square().mean().sqrt().item(),
+            "terms": diff.numel(), "positions": {step: {"max": x.abs().max().item(), "terms": x.numel()}
+                                                for step, x in active.items()}}
 
 
 def warm(sampler: DecodeSampler, wave: Wave) -> float:
@@ -116,27 +108,21 @@ def measure(data: Path, prompts: Path, release: Path, out: Path):
         panels[repeats] = full[mid - 1:mid + 1]
 
     optimized = cache_decoder_weights(deepcopy(model))
-    reference = DecodeSampler(model, vocab, prompt, PAIR_BATCH, live_prefix=False)
-    readers = {
-        MASKED_KERNEL: DecodeSampler(optimized, vocab, prompt, PAIR_BATCH, live_prefix=False),
-        PREFIX_KERNEL: DecodeSampler(optimized, vocab, prompt, PAIR_BATCH, live_prefix=True),
-    }
-    parity = [compare_prefix(reference, readers, pair[0]) for pair in panels.values()]
+    reference = DecodeSampler(model, vocab, prompt, PAIR_BATCH)
+    cached = DecodeSampler(optimized, vocab, prompt, PAIR_BATCH)
+    parity = [compare_prefix(reference, cached, pair[0]) for pair in panels.values()]
     print({"prefix_log_probability_error": parity}, flush=True)
     reference.close()
-    for reader in readers.values():
-        reader.close()
-    del reference, readers, model
+    cached.close()
+    del reference, cached, model
     torch.cuda.empty_cache()
     torch.cuda.reset_peak_memory_stats()
 
-    qualified = [kernel for kernel in (PREFIX_KERNEL, MASKED_KERNEL)
-                 if all(p[kernel]["max"] <= .25 and p[kernel]["rms"] <= .03 for p in parity)]
     measured = {"prompt_count": len(requests), "attempts": requests["quanta"].sum() * WIDTH,
                 "q_batch": Q_BATCH, "width": WIDTH, "waves": dict(by_repeat), "loaded": loaded,
-                "prefix_log_probability_error": parity, "qualified_kernels": qualified, "pass": False}
-    if qualified:
-        measured.update(measure_speed(optimized, vocab, prompt, panels, by_repeat, qualified[0], loaded))
+                "prefix_log_probability_error": parity, "pass": False}
+    if all(p["max"] <= .25 and p["rms"] <= .03 for p in parity):
+        measured.update(measure_speed(optimized, vocab, prompt, panels, by_repeat, loaded))
     out.parent.mkdir(exist_ok=True, parents=True)
     seal = receipt.receipt({"prompts": prompts / "prompts.json", "release": release, "snapshot": SNAPSHOT},
                            measured)
@@ -144,8 +130,8 @@ def measure(data: Path, prompts: Path, release: Path, out: Path):
     print(measured, flush=True)
 
 
-def measure_speed(model, vocab, prompt, panels, by_repeat, kernel, loaded) -> dict:
-    fast = DecodeSampler(model, vocab, prompt, Q_BATCH, live_prefix=kernel == PREFIX_KERNEL)
+def measure_speed(model, vocab, prompt, panels, by_repeat, loaded) -> dict:
+    fast = DecodeSampler(model, vocab, prompt, Q_BATCH)
     warm_seconds = warm(fast, next(iter(panels.values()))[0])
     print({"warm_seconds": warm_seconds}, flush=True)
     steady = {}
@@ -177,7 +163,7 @@ def measure_speed(model, vocab, prompt, panels, by_repeat, kernel, loaded) -> di
     passed = estimated_full <= MAX_FULL_SECONDS and busy is not None and busy >= MIN_BUSY
     # Separate allocator reservation from the driver context visible to mlq.
     full_vram = round((peak_reserved / 2**30 + .45) * 1.25 + .125, 1)
-    return {"kernel": kernel, "warm": warm_seconds, "steady": steady, "sm": {"busy": busy, "samples": sm_samples},
+    return {"kernel": KERNEL, "warm": warm_seconds, "steady": steady, "sm": {"busy": busy, "samples": sm_samples},
             "projected_full_seconds": estimated_full, "pass": passed,
             "peak_reserved": peak_reserved, "full_vram": full_vram}
 

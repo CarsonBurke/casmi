@@ -37,9 +37,8 @@ WIDTH = BUDGET // FORMULA_CAP
 MENUS = ("precursor", "fitted")
 ID = ("qid", "formula")
 BLOCK_ROUNDS = 40
-Q_BATCH = 48
-MASKED_KERNEL = "grouped-masked-resident-bf16-v1"
-PREFIX_KERNEL = "grouped-flash-flat-prefix-resident-bf16-v1"
+Q_BATCH = 64
+KERNEL = "grouped-masked-resident-bf16-v1"
 DRAW_FIELDS = ("ids", "score_cond", "done")
 SNAPSHOT = Path(__file__).resolve().parents[2] / "WORKTREE.json"
 
@@ -221,14 +220,14 @@ def cache_decoder_weights(model):
 class DecodeSampler:
     """Keep one graph and the signed prompt tensors resident for the whole lease."""
 
-    def __init__(self, model, vocab, prompts: dict, q_batch: int, *, live_prefix: bool):
+    def __init__(self, model, vocab, prompts: dict, q_batch: int):
         import torch
 
         from casmi.aligned.preference import QueryEncoder
         from casmi.device import inference_autocast_dtype
 
         self.model, self.vocab = model, vocab
-        self.q_batch, self.live_prefix = q_batch, live_prefix
+        self.q_batch = q_batch
         self.length = model.config.max_len
         self.device = next(model.parameters()).device
         self.amp = inference_autocast_dtype(self.device, fp32=False)
@@ -254,7 +253,7 @@ class DecodeSampler:
             self.workspace = GuidedDecodeWorkspace(
                 self.model, self.vocab, mem, mask, None, None, self.model.token_atoms,
                 width=WIDTH, length=self.length, graph_chunk=23, ctx_mem=cmem,
-                ctx_mask=cmask, use_prior=False, compact_cross=True, grouped_cross=True, live_prefix=self.live_prefix,
+                ctx_mask=cmask, use_prior=False, compact_cross=True, grouped_cross=True,
             )
         else:
             self.workspace.update_memory(mem, mask, ctx_mem=cmem, ctx_mask=cmask)
@@ -339,7 +338,7 @@ def decode(data: Path, prompts: Path, release: Path, out: Path, profile: Path) -
         require_digest(path, qualification["inputs"][field])
     measured = qualification["config"]
     if (not measured["pass"] or measured["width"] != WIDTH or measured["q_batch"] != Q_BATCH
-            or measured["kernel"] not in (MASKED_KERNEL, PREFIX_KERNEL)):
+            or measured["kernel"] != KERNEL):
         raise ValueError("the signed decoder geometry missed its performance or correctness gate")
     q_batch = measured["q_batch"]
     model, vocab, requests, prompt = decode_inputs(data, prompts, release)
@@ -363,8 +362,7 @@ def decode(data: Path, prompts: Path, release: Path, out: Path, profile: Path) -
         else:
             todo.append((i, blocks[i]))
     with torch.inference_mode():
-        sampler = DecodeSampler(model, vocab, prompt, q_batch,
-                                live_prefix=measured["kernel"] == PREFIX_KERNEL)
+        sampler = DecodeSampler(model, vocab, prompt, q_batch)
         try:
             for i, draws in sample(sampler, todo):
                 with _sealed_directory(_checkpoint_path(out, i)) as dest:

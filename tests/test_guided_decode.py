@@ -219,36 +219,6 @@ def test_compact_per_query_cache_preserves_draws_and_rebound_context(use_prior):
         assert torch.equal(dense.rng.get_state(), compact.rng.get_state())
 
 
-def test_flash_prefix_views_native_kv_and_passes_each_lane_length(monkeypatch):
-    import torch.nn.attention.varlen
-
-    from casmi.denovo.model import PrefixCache, prefix_attention
-
-    batch, heads, length, dim = 2, 4, 7, 8
-    key = torch.randn(batch * length, heads, dim)
-    val = torch.randn_like(key)
-    query = torch.randn(batch, heads, 1, dim)
-    starts = torch.arange(batch + 1, dtype=torch.int32)
-    used = torch.tensor([1, 4], dtype=torch.int32)
-    prefix = PrefixCache(starts, starts * length, used, torch.tensor([True, False]))
-    seen = []
-
-    def read(queries, keys, values, q_offsets, k_offsets, max_q, max_k, *, seqused_k, num_splits):
-        assert keys.untyped_storage().data_ptr() == key.untyped_storage().data_ptr()
-        assert values.untyped_storage().data_ptr() == val.untyped_storage().data_ptr()
-        assert (max_q, max_k, num_splits) == (1, length, 1)
-        torch.testing.assert_close(q_offsets, starts)
-        torch.testing.assert_close(k_offsets, starts * length)
-        torch.testing.assert_close(seqused_k, used)
-        seen.append(True)
-        return queries
-
-    monkeypatch.setattr(torch.nn.attention.varlen, "varlen_attn", read)
-    result = prefix_attention(query, key, val, prefix)
-    assert seen == [True]
-    torch.testing.assert_close(result, query)
-
-
 def test_cached_decoder_autocast_weights_leave_tied_embedding_fp32():
     from scripts.editsearch.c3_neural_writer import cache_decoder_weights
 
@@ -262,33 +232,3 @@ def test_cached_decoder_autocast_weights_leave_tied_embedding_fp32():
     torch.testing.assert_close(model.token.weight, embedded)
     torch.testing.assert_close(model.output.weight, embedded.bfloat16())
     torch.testing.assert_close(model.decoder[0].qkv.weight, dense.bfloat16())
-
-
-def test_flat_flash_cache_survives_aot_functionalization(monkeypatch):
-    import torch.nn.attention.varlen
-
-    from casmi.denovo.model import DecodeCache, DecoderBlock, GeneratorConfig, PrefixCache
-
-    batch, heads, length, dim = 2, 4, 7, 8
-    starts = torch.arange(batch + 1, dtype=torch.int32)
-
-    def read(_queries, _keys, values, _q_offsets, k_offsets, _max_q, _max_k, *, seqused_k, num_splits):
-        return values.index_select(0, (k_offsets[:-1] + seqused_k - 1).long())
-
-    monkeypatch.setattr(torch.nn.attention.varlen, "varlen_attn", read)
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-    block = DecoderBlock(GeneratorConfig(d=heads * dim, heads=heads)).eval()
-    with torch.no_grad():
-        block.out.weight.fill_(.05)
-    flat = torch.zeros(batch * length, heads, dim)
-    prefix = PrefixCache(starts, starts * length, starts[:-1].clone(), torch.tensor([False, True]))
-    cross = torch.zeros(batch, heads, 3, dim)
-    mask = torch.ones(batch, 3, dtype=torch.bool)
-    state = DecodeCache([flat.clone()], [flat.clone()], [(cross, cross)], mask, torch.tensor(3), prefix=prefix)
-    token = torch.randn(batch, 1, heads * dim)
-    compiled = torch.compile(block, fullgraph=True, backend="aot_eager")
-    with torch.inference_mode():
-        assert compiled(token, (cross, cross), mask, state).isfinite().all()
-    assert state.values[0].shape == flat.shape
-    assert state.values[0].abs().sum((1, 2)).nonzero().ravel().tolist() == [3, 10]
-    assert state.prefix.used.tolist() == [4, 1]

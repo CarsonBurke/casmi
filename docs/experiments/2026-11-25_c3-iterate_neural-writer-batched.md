@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: neural-writer-batched
 status: running
-result: "Q24 waves ran 2.56–3.55× faster but project 632 s steady. Q48 26429 missed eager prefix parity and failed compile before timing; flat-cache and isolated weight-cache retry registered."
+result: "Q48 resident BF16 masked scores were bit-exact over 119,184 terms, projecting 333.46 s at 54.5% steady process activity. Flash exceeded parity limits. Exact Q64 trial registered."
 topics: speed, generation, writer
 code: scripts/editsearch/c3_neural_writer_profile.py, scripts/editsearch/c3_neural_writer.py, src/casmi/denovo/fast_decode.py
 scratch: data/tmp/c3_neural_portfolio_20261125
@@ -180,3 +180,45 @@ wrote exact flat rows for one live and one retired lane. CPU
 26435 failed only because host Dynamo tried to save visible
 CUDA RNG state. The fixture now declares CUDA unavailable,
 without executing any device code.
+
+### 2026-11-25 · Isolated result and exact Q64 profile prediction
+
+GPU 26437 isolated the optimizations. Native masked SDPA
+with resident BF16 weights matched 119,184 live-prefix log
+probability terms exactly. Flash reached max/RMS .4997/.0623
+and .7813/.0632 across the two panels, failing both numerical
+limits. Withdraw Flash from the active decoder. The exact
+masked Q48 variant timed 11.82/11.82 s for two five-repeat
+waves and 1.713/2.049 s for two one-repeat waves. The full
+projection was 333.46 s, steady process activity .545 over
+26 samples, and measured process VRAM 8.5 GiB. Both performance
+gates missed and the run issued no blind tape.
+[Q48 profile](../../data/tmp/c3_neural_portfolio_20261125/flash-prefix-profile.json).
+
+The measured Q24 and Q48 masked five-repeat times differ by
+only about 7%, despite doubling live trajectories. Increase to
+Q64, 3,200 trajectories, using the bit-exact cached-weight
+kernel and the same real prompt and 330,800-attempt schedule.
+The batch geometry again gets a separate RNG binding. The
+schedule has 11 five-repeat and 49 single-repeat waves, or
+104 padded rounds. If per-wave timing held at Q48, projection
+is about 254 s including startup. Q64 can tolerate about a
+14% per-wave slowdown before missing 285 s. Predict 225–285 s
+full and assess the .80 process activity gate separately
+under ordinary shared admission. Recheck Q6 cached-weight
+parity on the same constrained prefix procedure and report
+the actual Q64 timings. No Flash training or inference path
+remains active.
+
+Q64 fixed self-KV adds about 1.98 GiB to the Q48 model's
+VRAM. Predict peak 10.1–10.6 GiB and reserve 13.25 GiB for
+the profile, plus 3,900 MiB host and three CPUs. The minimum
+is 7.91 GiB fixed self-KV plus resident weights and evidence.
+One capture and 12 sampled rounds are the profiling floor.
+Forecast 35–100 lease-s, 14–55 useful GPU-s and 2.4–3.0 GiB
+anonymous. Keep the three-minute profile cap, five-minute
+full cap, and measured VRAM sizing for full dispatch.
+
+CPU 26441 passed all 30 remaining focused tests in 6.47 pytest
+wall seconds with .59 GB anonymous. The grouped attention and
+one-time BF16 cast regressions remain in the active suite.
