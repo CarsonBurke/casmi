@@ -189,20 +189,47 @@ def build_stage3_pack(
 
 def load_stage3_splits(
     s3_dir: Path,
-    store: PackedStore,
-    spectra: PackedSpectra,
     val_groups: np.ndarray,
     *,
+    fallback_store: PackedStore | None = None,
+    fallback_spectra: PackedSpectra | None = None,
     cands: int = 64,
     max_units: int = 4,
     n_ev_channels: int = 4,
     seed: int = 0,
-) -> tuple[Stage3Pack, Stage3Pack]:
-    """Load `s3_dir/{bags.parquet,lists_s3.parquet,edges.npz}` and split strictly by `val_groups`."""
+    require_sealed_edges: bool = True,
+) -> tuple[Stage3Pack, Stage3Pack, PackedStore, PackedSpectra, np.ndarray]:
+    """Load `s3_dir/{manifest.json,bags.parquet,lists_s3.parquet,edges.npz}` opening the receipt's exact `stores.packed`
+    and `stores.spectra` (e.g. `switch-pack/packed` with appended switch rows) independently of any legacy store."""
+    import json
+
+    manifest_p = s3_dir / "manifest.json"
+    if manifest_p.exists():
+        mf = json.loads(manifest_p.read_text())
+        stores = mf.get("stores", {})
+        p_path = Path(stores["packed"])
+        s_path = Path(stores["spectra"])
+        store = PackedStore(p_path)
+        spectra = PackedSpectra.load(s_path)
+    elif fallback_store is not None and fallback_spectra is not None:
+        store, spectra = fallback_store, fallback_spectra
+    else:
+        raise FileNotFoundError(f"Missing {manifest_p} and no fallback stores provided")
+
+    edges_p = s3_dir / "edges.npz"
+    if require_sealed_edges and not edges_p.exists():
+        raise FileNotFoundError(f"Missing sealed {edges_p} (wait for edge count seal before fitting)")
+    ct = CostTables(store, spectra, edges_p if edges_p.exists() else None)
+    raw_peaks = odata.store_peak_counts(spectra)
+
     bags = pl.read_parquet(s3_dir / "bags.parquet")
     lists = pl.read_parquet(s3_dir / "lists_s3.parquet")
-    edges_p = s3_dir / "edges.npz"
-    ct = CostTables(store, spectra, edges_p if edges_p.exists() else None)
+
+    # Sanity-check all candidate rows are in-bounds of the receipt's PackedStore (catches prefix-store mismatch!)
+    max_row = int(lists["row"].max()) if lists.height else -1
+    n_mols_store = len(store.atom_off) - 1
+    if max_row >= n_mols_store:
+        raise ValueError(f"lists_s3 row {max_row} >= PackedStore size {n_mols_store} ({store.root})")
 
     val_list = val_groups.tolist()
     b_val = bags.filter(pl.col("group").is_in(val_list))
@@ -227,7 +254,7 @@ def load_stage3_splits(
         "s3-val", b_val, l_val, store, spectra, ct,
         cands=cands, max_units=max_units, enabled_ev_channels=en_ch, n_ev_channels=n_ev_channels, seed=seed + 1,
     )
-    return tr_pack, val_pack
+    return tr_pack, val_pack, store, spectra, raw_peaks
 
 
 class Stage3BagDataset(Dataset):

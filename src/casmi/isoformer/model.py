@@ -566,6 +566,7 @@ def _compiled_flex_peak(
     sb = scan_bias.to(torch.float32)
     si = scan_idx.to(torch.int32)
     qb_map = q_of_b.to(torch.int32)
+    neg = _neg_mask(q.dtype)
 
     def score_mod(score, b, h, q_idx, kv_idx):
         qb = qb_map[b]
@@ -573,7 +574,7 @@ def _compiled_flex_peak(
         sk = si[qb, kv_idx]
         ok = valid[qb, kv_idx]
         keep = ok | (q_idx == kv_idx)
-        return torch.where(keep, score + sb[qb, h, sq, sk], -1e9)
+        return torch.where(keep, score + sb[qb, h, sq, sk], neg)
 
     return flex_attention(q, k, v, score_mod=score_mod)
 
@@ -585,9 +586,11 @@ def _compiled_flex_atom(
     v: torch.Tensor,
     av_c: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
+    neg = _neg_mask(q.dtype)
+
     def score_mod(score, b, h, q_idx, kv_idx):
         ok = av_c[b, kv_idx] | (kv_idx == 0)
-        return torch.where(ok, score, -1e9)
+        return torch.where(ok, score, neg)
 
     return flex_attention(q, k, v, score_mod=score_mod, return_lse=True)
 
@@ -603,11 +606,12 @@ def _compiled_flex_cand(
 ) -> torch.Tensor:
     sb = struct_bias.to(torch.float32)
     qb_map = q_of_b.to(torch.int32)
+    neg = _neg_mask(q.dtype)
 
     def score_mod(score, b, h, q_idx, kv_idx):
         qb = qb_map[b]
         ok = kv_ok[qb, q_idx, kv_idx]
-        return torch.where(ok, score + sb[qb, h, q_idx, kv_idx], -1e9)
+        return torch.where(ok, score + sb[qb, h, q_idx, kv_idx], neg)
 
     return flex_attention(q, k, v, score_mod=score_mod)
 

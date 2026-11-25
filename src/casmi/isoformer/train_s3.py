@@ -68,16 +68,28 @@ from casmi.training import EMA, ema_decay, lr_at, make_optimizers, set_lr_scale
 
 @dataclass
 class Stage3TrainConfig:
-    run_dir: str = "runs/isoformer/stage3-v1"
-    s3_dir: str = "data/tmp/iso_unified_20261124/lists-s3"
-    init_stage2: str = "runs/isoformer/stage2-full/ema_best.pt"
-    backbone_ckpt: str = str(DEFAULT_CKPT)
-    groups: str = str(KMINE2)
+    run_dir: str = "runs/isoformer/stage3-strict-comp"
+    s3_dir: str = "data/tmp/iso_unified_20261124/lists-s3-final"
+    init_stage2: str = ""  # empty => strict fresh fit from sealed omni-np backbone (certified zero legacy exposure!)
+    backbone_ckpt: str = "runs/omni/omni-np/sealed-v1/ema_3209.pt"
+    groups: str = "data/tmp/omni_np_20261124/input-v1/groups"
     sel: str = str(KSEL)
-    lists_s2_path: str = "data/tmp/gemini_20261124/stage2/lists_s2.parquet"
-    edges_s2_path: str = "data/tmp/gemini_20261124/stage2/edges_s2.npz"
-    plan_s2_cache: str = "data/tmp/gemini_20261124/stage2/plan_s2_e3_u2.pt"
-    epochs: int = 2
+    lists_s2_path: str = "data/tmp/omni_np_20261124/rivals-v1/lists.parquet"
+    edges_s2_path: str = "data/tmp/omni_np_20261124/input-v1/edges.npz"
+    plan_s2_cache: str = ""
+    rebalance_s2: bool = False  # omni-np input-v1 is already balanced (14.1% e180, 19.3% pub NP)
+    comparative: bool = True  # True = comparative arm; False = exact matched independent control
+    d_model: int = 256
+    n_heads: int = 8
+    cross_heads: int = 8
+    q_layers: int = 3
+    ax_layers: int = 3
+    ffn_mult: int = 2
+    graph_adapter_layers: int = 2
+    graph_adapter_ffn_mult: int = 4
+    graph_adapter_lr_scale: float = 0.25
+    l2_sp_weight: float = 1e-2
+    epochs: int = 3
     s3_max_units: int = 4
     s2_max_units: int = 2
     p_max: int = 160
@@ -171,11 +183,54 @@ class _S3Prefetcher:
         yield nxt
 
 
-def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig, Path]:
-    ck = torch.load(Path(cfg.init_stage2), map_location="cpu", weights_only=False)
-    base_cfg = IsoFormerConfig(**ck["model_config"])
-    mcfg = replace(
-        base_cfg,
+def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig, Path, object]:
+    """Build Stage 3 model + frozen backbone: either strict fresh fit from sealed `omni-np` OR warm-start from Stage 2."""
+    if cfg.init_stage2:
+        ck = torch.load(Path(cfg.init_stage2), map_location="cpu", weights_only=False)
+        base_cfg = IsoFormerConfig(**ck["model_config"])
+        mcfg = replace(
+            base_cfg,
+            comparative=cfg.comparative,
+            use_absent_head=cfg.use_absent_head,
+            use_cand_ev=cfg.use_cand_ev,
+            n_ev_channels=cfg.n_ev_channels,
+            ev_dropout=cfg.ev_dropout,
+            use_fit_summary=cfg.use_fit_summary,
+        )
+        bb_path = Path(ck.get("backbone_ckpt", cfg.backbone_ckpt))
+        if not bb_path.is_absolute():
+            bb_path = ROOT / bb_path
+        backbone = load_frozen_omni(bb_path, device)
+        model = IsoFormer(mcfg).to(device)
+        model.load_stage2_weights(ck["model"], anchor_trunk=True)
+        return model, mcfg, bb_path, backbone
+
+    bb_path = Path(cfg.backbone_ckpt)
+    if not bb_path.is_absolute():
+        bb_path = ROOT / bb_path
+    backbone = load_frozen_omni(bb_path, device)
+    mcfg = IsoFormerConfig(
+        d_model=cfg.d_model,
+        n_heads=cfg.n_heads,
+        cross_heads=cfg.cross_heads or cfg.n_heads,
+        q_layers=cfg.q_layers,
+        ax_layers=cfg.ax_layers,
+        ffn_mult=cfg.ffn_mult,
+        d_mol=backbone.cfg.model.d_model,
+        d_row=backbone.cfg.d_row,
+        n_adducts=backbone.cfg.model.n_adducts,
+        graph_adapter_layers=cfg.graph_adapter_layers,
+        graph_adapter_ffn_mult=cfg.graph_adapter_ffn_mult,
+        comparative=cfg.comparative,
+        ctx_k=cfg.ctx_k,
+        p_max=cfg.p_max,
+        s_max=cfg.s_max,
+        dropout=0.1,
+        frag_atom_bind=True,
+        row_context=True,
+        anchor_bb_log_rho=True,
+        use_subformula_ann=True,
+        cand_struct_bias=cfg.comparative,
         use_absent_head=cfg.use_absent_head,
         use_cand_ev=cfg.use_cand_ev,
         n_ev_channels=cfg.n_ev_channels,
@@ -183,11 +238,10 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         use_fit_summary=cfg.use_fit_summary,
     )
     model = IsoFormer(mcfg).to(device)
-    model.load_stage2_weights(ck["model"], anchor_trunk=True)
-    bb_path = Path(ck.get("backbone_ckpt", cfg.backbone_ckpt))
-    if not bb_path.is_absolute():
-        bb_path = ROOT / bb_path
-    return model, mcfg, bb_path
+    if model.graph_adapter is not None:
+        model.graph_adapter.load_from_omni(backbone)
+        print(f"Initialised {cfg.graph_adapter_layers}L GraphAdapter from sealed backbone {bb_path.name} (L2-SP={cfg.l2_sp_weight})", flush=True)
+    return model, mcfg, bb_path, backbone
 
 
 @torch.no_grad()
@@ -301,7 +355,7 @@ def _make_s2_train_cfg(cfg: Stage3TrainConfig, mcfg: IsoFormerConfig, bb_path: P
         lists_path=cfg.lists_s2_path,
         edges_path=cfg.edges_s2_path,
         plan_cache=cfg.plan_s2_cache,
-        rebalance=True,
+        rebalance=cfg.rebalance_s2,
         comparative=mcfg.comparative,
         d_model=mcfg.d_model,
         n_heads=mcfg.n_heads,
@@ -345,8 +399,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
     log_path = run_dir / "log.jsonl"
     t_wall0 = time.monotonic()
 
-    model, mcfg, bb_path = _build_stage3_model(cfg, device)
-    backbone = load_frozen_omni(bb_path, device)
+    model, mcfg, bb_path, backbone = _build_stage3_model(cfg, device)
     if cfg.compile and device.type == "cuda":
         model.compile_hot_blocks()
 
@@ -357,18 +410,29 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
     )
     s2_cfg = _make_s2_train_cfg(cfg, mcfg, bb_path)
     (val_us, val_shapes, val_bucket), s2_epochs = _load_or_pack_plan(splits, s2_cfg)
-    s3_tr_pack, s3_val_pack = load_stage3_splits(
-        Path(cfg.s3_dir), splits.store, splits.spectra, splits.val_groups,
+    # Open Stage 3 receipt stores independently (uses switch-pack/packed with appended switch rows, never legacy prefix!)
+    s3_tr_pack, s3_val_pack, s3_store, s3_spectra, s3_raw_peaks = load_stage3_splits(
+        Path(cfg.s3_dir), splits.val_groups,
         cands=64, max_units=cfg.s3_max_units, n_ev_channels=cfg.n_ev_channels, seed=cfg.seed,
+        require_sealed_edges=(profile_steps == 0),
     )
     print(
-        f"Stage 3 loaded: s3_train={s3_tr_pack.n_bags} bags (pres={s3_tr_pack.n_present}, abs={s3_tr_pack.n_absent}, "
-        f"batches={len(s3_tr_pack.rs.ends)}), s3_val={s3_val_pack.n_bags} bags, enabled_ev={s3_tr_pack.enabled_ev_channels}",
+        f"Stage 3 loaded (comparative={mcfg.comparative}, strict_fresh={not bool(cfg.init_stage2)}, bb={bb_path.name}): "
+        f"s3_store={len(s3_store.atom_off)-1:,} mols, s3_train={s3_tr_pack.n_bags} bags "
+        f"(pres={s3_tr_pack.n_present}, abs={s3_tr_pack.n_absent}, batches={len(s3_tr_pack.rs.ends)}), "
+        f"s3_val={s3_val_pack.n_bags} bags, enabled_ev={s3_tr_pack.enabled_ev_channels}",
         flush=True,
     )
 
-    head_ids = {id(p) for p in model.stage3_head_parameters()}
-    lr_scale = {id(p): (1.0 if id(p) in head_ids else cfg.trunk_lr_scale) for p in model.parameters()}
+    if cfg.init_stage2:
+        head_ids = {id(p) for p in model.stage3_head_parameters()}
+        lr_scale = {id(p): (1.0 if id(p) in head_ids else cfg.trunk_lr_scale) for p in model.parameters()}
+    else:
+        lr_scale = (
+            {id(p): cfg.graph_adapter_lr_scale for p in model.graph_adapter.parameters()}
+            if model.graph_adapter is not None
+            else None
+        )
     opts = make_optimizers(model, hidden_matrices(model), cfg, lr_scale=lr_scale)
 
     steps_per_epoch = len(s3_tr_pack.rs.ends)
@@ -386,7 +450,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
     )
     s2_val_loader = DataLoader(s2_val_ds, batch_size=None, num_workers=min(2, workers), pin_memory=(device.type == "cuda"))
     s3_val_ds = Stage3BagDataset(
-        splits.store, splits.spectra, s3_val_pack, splits.raw_peaks,
+        s3_store, s3_spectra, s3_val_pack, s3_raw_peaks,
         p_max=cfg.p_max, s_max=cfg.s_max, peak_dropout=0.0, compute_ann=mcfg.use_subformula_ann, adduct_carrier=carrier,
     )
     s3_val_loader = DataLoader(s3_val_ds, batch_size=None, num_workers=min(2, workers), pin_memory=(device.type == "cuda"))
@@ -459,7 +523,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
     for ep in range(start_epoch, cfg.epochs):
         s2_us, s2_shapes, s2_bucket = s2_epochs[ep % len(s2_epochs)]
         s2_layouts = [sh.layout()[0] for sh in s2_shapes]
-        s2_order = _epoch_batch_order(splits.g_train, splits.ct, s2_us, rebalance=True, seed=cfg.seed + ep * 31)
+        s2_order = _epoch_batch_order(splits.g_train, splits.ct, s2_us, rebalance=cfg.rebalance_s2, seed=cfg.seed + ep * 31)
         s3_rng = np.random.default_rng(cfg.seed + ep * 97 + 13)
         s3_order = s3_rng.permutation(len(s3_tr_pack.rs.ends))
         if ep == start_epoch and start_batch > 0:
@@ -472,7 +536,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
             compute_ann=mcfg.use_subformula_ann, adduct_carrier=carrier,
         )
         s3_ds = Stage3BagDataset(
-            splits.store, splits.spectra, s3_tr_pack, splits.raw_peaks,
+            s3_store, s3_spectra, s3_tr_pack, s3_raw_peaks,
             p_max=cfg.p_max, s_max=cfg.s_max, peak_dropout=cfg.peak_dropout, compute_ann=mcfg.use_subformula_ann,
             adduct_carrier=carrier, batch_order=s3_order,
         )
@@ -531,8 +595,10 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
                 absent_bce_weight=cfg.absent_bce_weight,
             )
             l3_tot = 0.5 * cfg.s3_loss_weight * lo3.total
-            if cfg.trunk_l2_sp_weight > 0.0:
+            if cfg.init_stage2 and cfg.trunk_l2_sp_weight > 0.0:
                 l3_tot = l3_tot + cfg.trunk_l2_sp_weight * model.trunk_l2_sp_loss()
+            elif not cfg.init_stage2 and cfg.l2_sp_weight > 0.0:
+                l3_tot = l3_tot + cfg.l2_sp_weight * model.l2_sp_loss()
             l3_tot.backward()
 
             gnorm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm).item())
@@ -637,13 +703,17 @@ def main(argv: list[str] | None = None) -> None:
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("profile", "train"):
         sp = sub.add_parser(name)
-        sp.add_argument("--run-dir", default="runs/isoformer/stage3-v1")
-        sp.add_argument("--s3-dir", default="data/tmp/iso_unified_20261124/lists-s3")
-        sp.add_argument("--init-stage2", default="runs/isoformer/stage2-full/ema_best.pt")
-        sp.add_argument("--lists-s2-path", default="data/tmp/gemini_20261124/stage2/lists_s2.parquet")
-        sp.add_argument("--edges-s2-path", default="data/tmp/gemini_20261124/stage2/edges_s2.npz")
-        sp.add_argument("--plan-s2-cache", default="data/tmp/gemini_20261124/stage2/plan_s2_e3_u2.pt")
-        sp.add_argument("--epochs", type=int, default=2)
+        sp.add_argument("--run-dir", default="runs/isoformer/stage3-strict-comp")
+        sp.add_argument("--s3-dir", default="data/tmp/iso_unified_20261124/lists-s3-strict")
+        sp.add_argument("--init-stage2", default="")
+        sp.add_argument("--backbone-ckpt", default="runs/omni/omni-np/sealed-v1/ema_3209.pt")
+        sp.add_argument("--groups", default="data/tmp/omni_np_20261124/input-v1/groups")
+        sp.add_argument("--lists-s2-path", default="data/tmp/omni_np_20261124/rivals-v1/lists.parquet")
+        sp.add_argument("--edges-s2-path", default="data/tmp/omni_np_20261124/input-v1/edges.npz")
+        sp.add_argument("--plan-s2-cache", default="")
+        sp.add_argument("--rebalance-s2", action="store_true")
+        sp.add_argument("--comparative", type=int, default=1)
+        sp.add_argument("--epochs", type=int, default=3)
         sp.add_argument("--s3-max-units", type=int, default=4)
         sp.add_argument("--s2-max-units", type=int, default=2)
         sp.add_argument("--p-max", type=int, default=160)
@@ -662,9 +732,13 @@ def main(argv: list[str] | None = None) -> None:
         run_dir=args.run_dir,
         s3_dir=args.s3_dir,
         init_stage2=args.init_stage2,
+        backbone_ckpt=args.backbone_ckpt,
+        groups=args.groups,
         lists_s2_path=args.lists_s2_path,
         edges_s2_path=args.edges_s2_path,
         plan_s2_cache=args.plan_s2_cache,
+        rebalance_s2=args.rebalance_s2,
+        comparative=bool(args.comparative),
         epochs=args.epochs,
         s3_max_units=args.s3_max_units,
         s2_max_units=args.s2_max_units,

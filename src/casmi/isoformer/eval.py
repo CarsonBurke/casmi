@@ -552,17 +552,18 @@ def score_bags(
     table_map: dict[str, Path],
     out_path: Path,
     *,
-    cands: int = 64,
+    cands: int = 128,
     ctx_k: int = 32,
-    max_units: int = 2,
+    max_units: int = 1,
     hits: int = 32,
     p_max_override: int = 0,
 ) -> None:
     """Score a frozen Stage 3 eval view (`bags.parquet` + `lists_s3.parquet`) emitting `(bag_id, qid, ik14, score, ..., z_absent, p_absent)`.
 
-    Supports single-table views (`np500-k128`, `h1-k128`) and multi-source views (`w1` via `source=table_dir` map).
-    Bags wider than `cands` are chunked into `[top-ctx_k + tail_chunk]` units ordered by `rank` so VRAM stays <=9 GiB
-    and `z_absent` / `ctx_mask` stay consistent across chunks; `p_absent` is normalised over ALL rows of each bag.
+    Defaults to `cands=128, max_units=1` so K<=128 views (`w1`, `np500-k128`, `h1-k128`) run as a SINGLE unchunked
+    full bag with exact `ctx_mask`, `z_absent`, and `p_absent`. For wider views (`> cands`), bags are chunked into
+    `[global top-ctx_k anchors + tail]` with `ctx_mask` explicitly pinned to the repeated top-`ctx_k` anchor slots so
+    tail rows can NEVER displace global anchors across chunks.
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -625,23 +626,31 @@ def score_bags(
             pl.col(rk_col).cast(pl.Float64).alias("_rk"),
         )
         sel = _build_full_ctx_selection(sub_for_chunk, ctx_k=ctx_k, cands=cands).rename({"qid": "bag_id"})
-        # Track chunk 0 per bag_id for `z_absent`
+        bag_n_chunks = sel.group_by("bag_id").agg(pl.col("unit_q").n_unique().alias("_nchk"))
+        # Track chunk 0 per bag_id for `z_absent` and whether a bag was chunked (pin ctx_mask to anchor prefix!)
         first_uq = sel.group_by("bag_id").agg(pl.col("unit_q").min().alias("_first_uq"))
-        sel = sel.join(first_uq, on="bag_id", how="left").with_columns(
-            (pl.col("unit_q") == pl.col("_first_uq")).alias("_is_first_chunk")
+        sel = sel.join(first_uq, on="bag_id", how="left").join(bag_n_chunks, on="bag_id", how="left").with_columns(
+            (pl.col("unit_q") == pl.col("_first_uq")).alias("_is_first_chunk"),
+            (pl.col("_nchk") > 1).alias("_is_chunked"),
         )
         sel = sel.with_row_index("sel_cell")
 
         b_spec = bags_df.select("bag_id", "spectra").filter(pl.col("spectra").list.len() > 0)
         uq_stats = (
             sel.group_by("unit_q")
-            .agg(pl.col("bag_id").first().alias("bag_id"), pl.len().alias("_nc"), pl.col("_is_first_chunk").first().alias("_fc"))
+            .agg(
+                pl.col("bag_id").first().alias("bag_id"),
+                pl.len().alias("_nc"),
+                pl.col("_is_first_chunk").first().alias("_fc"),
+                pl.col("_is_chunked").first().alias("_chk"),
+            )
             .join(b_spec.select("bag_id", pl.col("spectra").list.len().alias("_ns")), on="bag_id", how="inner")
             .sort(["_ns", "_nc", "unit_q"])
             .with_row_index("q_compact")
         )
         uq_bag_id = uq_stats["bag_id"].to_numpy()
         uq_is_first = uq_stats["_fc"].to_numpy()
+        uq_is_chunked = uq_stats["_chk"].to_numpy()
         sel_q = sel.select("sel_cell", "bag_id", "row", "unit_q").join(
             uq_stats.select("unit_q", "q_compact"), on="unit_q", how="inner"
         )
@@ -741,6 +750,16 @@ def score_bags(
                         pre=pre,
                     )
                     bag = bag._replace(cand_formula_id=fid_t, cand_ev=ev_t, cand_ev_valid=ev_v_t)
+                    # For chunked >cands bags, pin ctx_mask strictly to the repeated top-ctx_k anchor prefix so tail rows
+                    # cannot displace global anchors across chunks.
+                    u_a, u_e = int(starts_u[b]), int(rs.ends[b])
+                    if any(uq_is_chunked[u_a:u_e]):
+                        pinned = bag.ctx_mask.clone()
+                        for loc_u, u_idx in enumerate(range(u_a, u_e)):
+                            if uq_is_chunked[u_idx]:
+                                pinned[loc_u, :] = False
+                                pinned[loc_u, : min(ctx_k, cands)] = bag.cand_valid[loc_u, : min(ctx_k, cands)]
+                        bag = bag._replace(ctx_mask=pinned)
                     res = model(bb, bag)
 
                 s_flat = res.score.reshape(-1).cpu().numpy()
@@ -1161,9 +1180,9 @@ def main(argv: list[str] | None = None) -> None:
     bp.add_argument("--table", default="")
     bp.add_argument("--source-map", default="", help="Comma-separated src=dir pairs for multi-source views (e.g. w1=...,w1-rest=...)")
     bp.add_argument("--out", required=True)
-    bp.add_argument("--cands", type=int, default=64)
+    bp.add_argument("--cands", type=int, default=128)
     bp.add_argument("--ctx-k", type=int, default=32)
-    bp.add_argument("--max-units", type=int, default=2)
+    bp.add_argument("--max-units", type=int, default=1)
     bp.add_argument("--hits", type=int, default=32)
     bp.add_argument("--p-max-eval", type=int, default=0)
 
