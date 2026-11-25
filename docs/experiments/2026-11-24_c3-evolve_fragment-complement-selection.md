@@ -171,3 +171,29 @@ Job 25182 passed all 45 cases in the focused pre-fallback suite. CUDA visibility
 CPU fixture job, because the existing optimizer test's TorchDynamo setup queries the device RNG when
 it sees a GPU. No CUDA work was used in those tests. The later fallback and witness tests are checked
 separately.
+
+The common pointwise input contains 108,094 previously unscored rows. The four np500 IsoFormer shards
+contain 165,508 unique rows across all 500 bags and 15,893 fixed anchor members. Pointwise replay jobs
+25191, 25192 and 25193 have all succeeded. For the first IsoFormer shard, use 15.5 GiB VRAM based on the
+prior 15.0 GiB measured two-unit reader and this replay's one-unit cap. Retain the 6 GiB host cap,
+native workload and checkpoint. Use its measured peak to price the other queued shards.
+
+Read a clean-z-only ranked diagnostic from the completed first-round pointwise scores while the np500
+IsoFormer leases wait for admission. Its candidate membership and 738 queries are unchanged. Expected
+CPU work under 20 seconds (floor 8 for the frozen columns, exact aliases and per-query reductions),
+working peak .9 GiB (floor .5), and zero GPU.
+
+The clean-z read (25215) gives z_np Reach@25 .0539, Reach@100 .0686 and MRR .02293 for direct +
+round one, versus the direct slate's .0539/.0539/.02300. The paired MRR delta is −.00007
+[−.00381, +.00440]. On z_other the corresponding .1386/.1648/.03693 improves over
+.1161/.1292/.03450, delta +.00243 [−.00140, +.00747]. The previously completed beam has MRR
+.02172 on z_np and .03494 on z_other under the same clean-z heads.
+[Clean-z first-round ranks](../../data/tmp/c3_evolve_20261124/read_round1_clean_z/read.json).
+
+Start clean-z round two independently because its switch, writer, and forward heads are complete.
+The clean and np500 parent choices are query-local and their normalization references are panel-local,
+so this reordering preserves the registered comparison. Join the two sealed proposal shards after
+the np500 continuation. For the 738 clean-z queries expect .13–.33 CPU-h (floor .10 for shortlisted
+exact keys, fingerprints, bridge lookups and issued products), 2.8 GiB peak anonymous (floor 1.0).
+The 500-query np500 job uses .09–.23 CPU-h (floor .07) and 2.5 GiB peak anonymous (floor .8).
+Combining shards is under 12 CPU-s (floor 5), .8 GiB peak anon (floor .4). All three use zero GPU.
