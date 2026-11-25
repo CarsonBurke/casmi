@@ -132,3 +132,9 @@ and 460 s attempt. Expected 645–1,000 CPU-s (floor 425).
 A fresh narrow forward fit uses the same one-thread solver,
 five CPUs, 2.7 GiB cap, 250 s and 190–470 CPU-s (floor 140).
 No GPU.
+
+The host wrapper rejected all three five-CPU declarations before
+starting any workload. Its current per-job limit is four. Run four
+independent single-thread folds at once and start the fifth as a
+slot frees. Keep the memory and time limits above. The optimizer
+thread count stays one and the total compute forecast is unchanged.
