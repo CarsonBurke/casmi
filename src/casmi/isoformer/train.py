@@ -384,6 +384,7 @@ class UnitBatchDataset(Dataset):
             adduct_carrier=self.adduct_carrier,
             layout=self.layouts[b],
             rng=np.random.default_rng([self.seed, b_idx]) if self.peak_dropout else None,
+            precompute_active_rows=True,
         )
         if (idx & 63) == 63:
             release_random()
@@ -445,7 +446,7 @@ def evaluate_val(
         v = _dev_buf_to_views(dev_buf, val_layouts[b_id])
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
             bb, bag, u = _batch_inputs(backbone, v, shape, cfg, pre, training=False)
-            out = model(bb, bag)
+            out = model(bb, bag, active_rows=pre.active_rows if pre is not None else None)
         loss = _training_loss(out, bag, u, shape, cfg, gauge_weight)
         ll_raw = out.ll_weighted.view(shape.units, shape.members, shape.cands) + u.logw[:, None, :]
         supported = (u.k >= (1 if cfg.strict_pack else 2))[:, None] & u.member
@@ -730,7 +731,7 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
                                           backbone_done=markers[1] if markers else None)
                 if markers is not None:
                     markers[2].record()
-                out = parts.model(bb, bag)
+                out = parts.model(bb, bag, active_rows=pre.active_rows if pre is not None else None)
             if markers is not None:
                 markers[3].record()
             if i == 0:
@@ -924,7 +925,7 @@ def run_train(cfg: TrainConfig) -> None:
             v = _dev_buf_to_views(dev_buf, layouts[b_id])
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=use_cuda):
                 bb, bag, u = _batch_inputs(backbone, v, shape, cfg, pre, training=True)
-                out = model(bb, bag)
+                out = model(bb, bag, active_rows=pre.active_rows if pre is not None else None)
             loss = _training_loss(out, bag, u, shape, cfg, gauge_weight)
             if not cfg.strict_pack and gauge_weight <= 0:
                 gauge_weight = max(1e-3, cfg.gauge_share * float(loss.total.item()))

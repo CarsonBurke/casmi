@@ -262,7 +262,8 @@ def evaluate_s3_val(
                 cand_ev=meta.cand_ev,
                 cand_ev_valid=meta.cand_ev_valid,
             )
-            out = model(bb, bag, library_features=meta.library_features)
+            out = model(bb, bag, library_features=meta.library_features,
+                        active_rows=pre.active_rows if pre is not None else None)
         assert out.z_absent is not None
         lo = stage3_bag_loss(
             out.score, out.z_absent, bag.cand_valid, meta.truth_idx, meta.bag_has_truth, meta.active,
@@ -620,7 +621,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
                     v2, bb2, sh2, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k, hard_k=cfg.hard_k,
                     peak_dropout=cfg.peak_dropout, compute_ann=mcfg.use_subformula_ann, pre=pre2,
                 )
-                out2 = model(bb2, bag2)
+                out2 = model(bb2, bag2, active_rows=pre2.active_rows if pre2 is not None else None)
             U2, K2, C2 = sh2.units, sh2.members, sh2.cands
             hc2 = bag2.hard_cols.view(U2, K2, C2)[:, 0, :] if bag2.hard_cols is not None else None
             lo2 = isoformer_loss(
@@ -644,7 +645,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0) -> None:
                     cand_ev=meta3.cand_ev,
                     cand_ev_valid=meta3.cand_ev_valid,
                 )
-                out3 = model(bb3, bag3, library_features=meta3.library_features)
+                out3 = model(bb3, bag3, library_features=meta3.library_features,
+                             active_rows=pre3.active_rows if pre3 is not None else None)
             assert out3.z_absent is not None
             lo3 = stage3_bag_loss(
                 out3.score, out3.z_absent, bag3.cand_valid, meta3.truth_idx, meta3.bag_has_truth, meta3.active,
