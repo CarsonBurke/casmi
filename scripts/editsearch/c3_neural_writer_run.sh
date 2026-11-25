@@ -37,13 +37,14 @@ fit = verify_writer_release(release)
 Path(sys.argv[2]).write_text(str(fit["checkpoint"]) + "\n")
 ' "$release" "$out/jobs/writer-released.txt"
 if [[ ! -s "$out/tape/draws.json" ]]; then
-    parts="$out/tape-parts"
-    for ((lease=0; ; lease++)); do
-        marker="$parts/lease-$lease.json"
-        gpu "neural-writer-decode-$lease" 10m 3200M 2.5 "$marker" "${writer[@]}" decode \
-            --data "$data" --prompts "$out/prompts" --release "$release" --out "$parts" --lease "$lease"
-        [[ $(jq -r .more "$marker") == true ]] || break
-    done
+    parts="$out/tape-parts-masked64"
+    profile="$out/masked64-profile.json"
+    gpu neural-writer-masked64-profile 3m 3900M 13.25 "$profile" -m scripts.editsearch.c3_neural_writer_profile \
+        --data "$data" --prompts "$out/prompts" --release "$release" --out "$profile"
+    jq -e '.config.pass' "$profile" >/dev/null || { printf 'Q64 writer profile missed its gate.\n' >&2; exit 1; }
+    full_vram=$(jq -er '.config.full_vram' "$profile")
+    gpu neural-writer-masked64-decode 5m 3900M "$full_vram" "$parts/done.json" "${writer[@]}" decode \
+        --data "$data" --prompts "$out/prompts" --release "$release" --out "$parts" --profile "$profile"
     cpu neural-writer-assemble 75s 1500M "$out/tape/draws.json" "${writer[@]}" assemble \
         --prompts "$out/prompts" --release "$release" --parts "$parts" --out "$out/tape"
 fi

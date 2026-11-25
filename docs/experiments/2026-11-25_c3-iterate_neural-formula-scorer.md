@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: neural-formula-scorer
 status: running
-result: "Exact E2E true-permutation read .10348 on 500 NP500 queries. Sealed 42,915 native clean-z candidate rows. Clean-z ranks and ABSENT pending GPU 26359."
+result: "Blind fitted+MSG vs fitted gives z_np Top-25 3→22/204 and MRR@25 +.07790 [.03532,.14009]; z_other 1→3/534 and +.003745 [0,.009260], zero losses. Writer arms pending."
 topics: shortlist, neural-ranker, c3-absent-truth, eval-protocol, shortcut-leakage
 code: scripts/editsearch/c3_neural_score.py
 scratch: data/tmp/c3_neural_portfolio_20261125
@@ -148,3 +148,32 @@ GPU job, writes the late direct read when it succeeds, and waits
 for the writer ledger before preparing the appended slate. This
 preserves the previous CPU limits, exact checkpoint, native score
 receipt, and read order across a queue subscription failure.
+
+### 2026-11-25 · Sealed direct clean-z comparison
+
+GPU 26359 scored the 42,915 native rows in 113.2 lease-s, with
+4.80 GiB process VRAM, 2.93 GiB peak anonymous and .201
+lease-average process GPU activity. CPU 26434 opened labels
+after the signed native tape and preserved all 738 held queries.
+
+| Pool | Top-25 fitted | Top-25 fitted + MSG | MRR@25 fitted | MRR@25 fitted + MSG | Paired delta [family 95% CI] |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| z_np | 3/204 | 22/204 | .01471 | .09261 | +.07790 [+.03532, +.14009] |
+| z_other | 1/534 | 3/534 | .00187 | .00562 | +.003745 [0, +.009260] |
+
+All 21 newly supported exact keys ranked in the Top-25 and
+neither panel lost a previously supported truth. This passes
+the preregistered direct result. Fitted menus and precursor
+menus had identical exact reach and MRR before adding MSG.
+The MSG slate's z_np kinetic-only MRR was .09139, so the
+direct gain comes primarily from candidate coverage. The
+comparative head adds .00121 MRR on this frozen MSG slate.
+
+Pre-writer ABSENT AUC was .6233 in z_np and .8836 in z_other,
+with just three present truths in z_other. The top-20% router
+selected 36 absent of 40 z_np queries versus 182 absent of 204
+overall. The induced enrichment is small in z_np at that budget.
+Any writer-router interpretation still requires sealed writer
+capture and rank results.
+[Native score receipt](../../data/tmp/c3_neural_portfolio_20261125/native/native.json)
+· [Paired held read](../../data/tmp/c3_neural_portfolio_20261125/native-read/read.json).

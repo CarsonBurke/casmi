@@ -51,6 +51,7 @@ class DecodeCache:
     ctx_mask: torch.Tensor | None = None
     ctx_some: torch.Tensor | None = None
     cross_draws: int = 1
+    grouped_cross: bool = False
 
     def index_select(self, indices: torch.Tensor) -> DecodeCache:
         """Reorder/duplicate beam ancestry, retaining the populated self-attention prefix."""
@@ -73,9 +74,17 @@ class DecodeCache:
 
 
 def cached_cross_attention(q: torch.Tensor, cross: tuple[torch.Tensor, torch.Tensor], mask: torch.Tensor,
-                           dropout: float = 0.0, *, draws: int = 1) -> torch.Tensor:
+                           dropout: float = 0.0, *, draws: int = 1, grouped: bool = False) -> torch.Tensor:
     if draws == 1:
         return F.scaled_dot_product_attention(q, *cross, attn_mask=mask[:, None, None, :], dropout_p=dropout)
+
+    if grouped:
+        # Draws are independent query positions attending to the same memory.
+        owners, heads, head_dim = mask.shape[0], q.shape[1], q.shape[-1]
+        queries = q.reshape(owners, draws, heads, head_dim).transpose(1, 2)
+        attended = F.scaled_dot_product_attention(queries, *cross, attn_mask=mask[:, None, None, :],
+                                                   dropout_p=dropout)
+        return attended.transpose(1, 2).reshape(owners * draws, heads, 1, head_dim)
 
     # The compact cache owns one K/V per physical query. Keep the single-token
     # attention geometry by broadcasting it over that query's contiguous draws.
@@ -141,7 +150,8 @@ class DecoderBlock(nn.Module):
         x = x + F.dropout(self.out(a.transpose(1, 2).reshape(b, n, d)), p=p, training=self.training)
         q = self.cross_q(self.ln_cross(x)).view(b, n, self.heads, d // self.heads).transpose(1, 2)
         q = F.rms_norm(q, (q.shape[-1],))
-        a = cached_cross_attention(q, cross, mask, p, draws=cache.cross_draws if cache is not None else 1)
+        a = cached_cross_attention(q, cross, mask, p, draws=cache.cross_draws if cache is not None else 1,
+                                   grouped=cache.grouped_cross if cache is not None else False)
         x = x + F.dropout(self.cross_out(a.transpose(1, 2).reshape(b, n, d)), p=p, training=self.training)
         return x + F.dropout(self.ffn(self.ln2(x)), p=p, training=self.training)
 

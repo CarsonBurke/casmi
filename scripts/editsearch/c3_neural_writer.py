@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import batched, pairwise
 from multiprocessing import get_context
 from pathlib import Path
+from time import monotonic
 from typing import NamedTuple
 
 import numpy as np
@@ -36,7 +37,8 @@ WIDTH = BUDGET // FORMULA_CAP
 MENUS = ("precursor", "fitted")
 ID = ("qid", "formula")
 BLOCK_ROUNDS = 40
-BLOCKS_PER_LEASE = 5
+Q_BATCH = 64
+KERNEL = "grouped-masked-resident-bf16-v1"
 DRAW_FIELDS = ("ids", "score_cond", "done")
 SNAPSHOT = Path(__file__).resolve().parents[2] / "WORKTREE.json"
 
@@ -197,54 +199,95 @@ def _signed(root: Path, receipt_name: str) -> dict:
     return signed
 
 
-def sample(model, vocab, prompts: dict, blocks, q_batch: int):
-    """Yield finished blocks while sharing one compiled workspace over the lease."""
+def cache_decoder_weights(model):
+    """Reuse the native autocast weight values over every autoregressive token."""
     import torch
 
-    from casmi.aligned.preference import QueryEncoder
-    from casmi.denovo.fast_decode import GuidedDecodeWorkspace
-    from casmi.device import cuda_autocast, inference_autocast_dtype
+    from casmi.device import inference_autocast_dtype
 
-    device = next(model.parameters()).device
-    amp = inference_autocast_dtype(device, fp32=False)
-    length = model.config.max_len
-    encode = QueryEncoder(model)
-    fields = (*encode.fields, *FIELDS)
-    workspace = None
-    try:
-        with torch.inference_mode():
-            for number, block in blocks:
-                start, stop = _span(block)
-                ids = np.empty((stop - start, WIDTH, length), dtype=np.uint8)
-                scores = np.empty((stop - start, WIDTH), dtype=np.float32)
-                done = np.empty((stop - start, WIDTH), dtype=bool)
-                for indices, offsets, repeats in block:
-                    padded = list(indices) + [indices[-1]] * (q_batch - len(indices))
-                    counts = torch.as_tensor(prompts["formula"][padded], device=device)
-                    evidence = {field: torch.as_tensor(prompts[field][padded], device=device) for field in fields}
-                    with cuda_autocast(device, amp):
-                        mem, mask, cmem, cmask = encode(counts, evidence)
-                    if workspace is None:
-                        workspace = GuidedDecodeWorkspace(
-                            model, vocab, mem, mask, None, None, model.token_atoms, width=WIDTH, length=length,
-                            graph_chunk=23, ctx_mem=cmem, ctx_mask=cmask, use_prior=False, compact_cross=True,
-                        )
-                    else:
-                        workspace.update_memory(mem, mask, ctx_mem=cmem, ctx_mask=cmask)
-                    workspace.rng.manual_seed(indices[0])
-                    sequences, logp, _, completed = workspace.sample_rounds(model.heavy(counts), repeats)
-                    for j, offset in enumerate(offsets):
-                        sl = slice(offset - start, offset - start + repeats)
-                        ids[sl] = sequences[j].numpy().reshape(repeats, WIDTH, length)
-                        scores[sl] = logp[j].numpy().reshape(repeats, WIDTH)
-                        done[sl] = completed[j].numpy().reshape(repeats, WIDTH)
-                yield number, (ids, scores, done)
-    finally:
-        if workspace is not None:
-            workspace.close()
+    dtype = inference_autocast_dtype(next(model.parameters()).device, fp32=False)
+    # Keep the tied token embedding in its original residual-stream precision.
+    for stack in (model.remaining, model.decoder, model.ctx_attn, model.output):
+        for layer in stack.modules():
+            if isinstance(layer, torch.nn.Linear):
+                for field in ("weight", "bias"):
+                    param = getattr(layer, field)
+                    if param is not None:
+                        setattr(layer, field, torch.nn.Parameter(param.detach().to(dtype), requires_grad=False))
+    return model
 
 
-def decode(data: Path, prompts: Path, release: Path, out: Path, q_batch: int, lease: int) -> None:
+class DecodeSampler:
+    """Keep one graph and the signed prompt tensors resident for the whole lease."""
+
+    def __init__(self, model, vocab, prompts: dict, q_batch: int):
+        import torch
+
+        from casmi.aligned.preference import QueryEncoder
+        from casmi.device import inference_autocast_dtype
+
+        self.model, self.vocab = model, vocab
+        self.q_batch = q_batch
+        self.length = model.config.max_len
+        self.device = next(model.parameters()).device
+        self.amp = inference_autocast_dtype(self.device, fp32=False)
+        self.encode = QueryEncoder(model)
+        self.evidence = {name: torch.as_tensor(prompts[name], device=self.device)
+                         for name in (*self.encode.fields, *FIELDS)}
+        self.formula = torch.as_tensor(prompts["formula"], device=self.device)
+        self.workspace = None
+
+    def bind(self, indices: tuple[int, ...]):
+        import torch
+
+        from casmi.denovo.fast_decode import GuidedDecodeWorkspace
+        from casmi.device import cuda_autocast
+
+        padded = list(indices) + [indices[-1]] * (self.q_batch - len(indices))
+        idx = torch.as_tensor(padded, device=self.device)
+        counts = self.formula.index_select(0, idx)
+        evidence = {field: array.index_select(0, idx) for field, array in self.evidence.items()}
+        with cuda_autocast(self.device, self.amp):
+            mem, mask, cmem, cmask = self.encode(counts, evidence)
+        if self.workspace is None:
+            self.workspace = GuidedDecodeWorkspace(
+                self.model, self.vocab, mem, mask, None, None, self.model.token_atoms,
+                width=WIDTH, length=self.length, graph_chunk=23, ctx_mem=cmem,
+                ctx_mask=cmask, use_prior=False, compact_cross=True, grouped_cross=True,
+            )
+        else:
+            self.workspace.update_memory(mem, mask, ctx_mem=cmem, ctx_mask=cmask)
+        return self.model.heavy(counts)
+
+    def draw(self, wave: Wave):
+        heavy = self.bind(wave.prompts)
+        self.workspace.rng.manual_seed(wave.prompts[0])
+        ids, logp, _, done = self.workspace.sample_rounds(heavy, wave.repeats)
+        return ids.numpy(), logp.numpy(), done.numpy()
+
+    def close(self):
+        if self.workspace is not None:
+            self.workspace.close()
+            self.workspace = None
+
+
+def sample(sampler: DecodeSampler, blocks):
+    for number, block in blocks:
+        start, stop = _span(block)
+        ids = np.empty((stop - start, WIDTH, sampler.length), dtype=np.uint8)
+        scores = np.empty((stop - start, WIDTH), dtype=np.float32)
+        done = np.empty((stop - start, WIDTH), dtype=bool)
+        for wave in block:
+            sequences, logp, completed = sampler.draw(wave)
+            for j, offset in enumerate(wave.offsets):
+                sl = slice(offset - start, offset - start + wave.repeats)
+                ids[sl] = sequences[j].reshape(wave.repeats, WIDTH, sampler.length)
+                scores[sl] = logp[j].reshape(wave.repeats, WIDTH)
+                done[sl] = completed[j].reshape(wave.repeats, WIDTH)
+        yield number, (ids, scores, done)
+
+
+def decode_inputs(data: Path, prompts: Path, release: Path):
     import torch
 
     from casmi.aligned.writer import Writer, config_of
@@ -283,38 +326,55 @@ def decode(data: Path, prompts: Path, release: Path, out: Path, q_batch: int, le
     requests = pl.read_parquet(prompts / "requests.parquet")
     with np.load(prompts / "prompts.npz", allow_pickle=False) as source:
         prompt = dict(source)
+    return model, vocab, requests, prompt
+
+
+def decode(data: Path, prompts: Path, release: Path, out: Path, profile: Path) -> None:
+    import torch
+
+    started = monotonic()
+    qualification = read_json(profile)
+    for field, path in (("prompts", prompts / "prompts.json"), ("release", release), ("snapshot", SNAPSHOT)):
+        require_digest(path, qualification["inputs"][field])
+    measured = qualification["config"]
+    if (not measured["pass"] or measured["width"] != WIDTH or measured["q_batch"] != Q_BATCH
+            or measured["kernel"] != KERNEL):
+        raise ValueError("the signed decoder geometry missed its performance or correctness gate")
+    q_batch = measured["q_batch"]
+    model, vocab, requests, prompt = decode_inputs(data, prompts, release)
+    cache_decoder_weights(model)
     blocks = decode_blocks(requests, q_batch)
-    first = lease * BLOCKS_PER_LEASE
-    if not 0 <= first < len(blocks):
-        raise ValueError("decode lease does not belong to the signed schedule")
-    indices = range(first, min(first + BLOCKS_PER_LEASE, len(blocks)))
     out.mkdir(parents=True, exist_ok=True)
     run = receipt.receipt({"prompts": prompts / "prompts.json", "release": release, "code": Path(__file__),
-                           "snapshot": SNAPSHOT},
+                           "snapshot": SNAPSHOT, "profile": profile},
                           {"format": FORMAT, "width": WIDTH, "vocab": vocab.tokens, "q_batch": q_batch,
-                           "length": cfg.max_len, "device": torch.cuda.get_device_name(),
-                           "blocks": len(blocks), "leases": (len(blocks) + BLOCKS_PER_LEASE - 1) // BLOCKS_PER_LEASE})
+                           "length": model.config.max_len, "device": torch.cuda.get_device_name(), "kernel": measured["kernel"],
+                           "blocks": len(blocks)})
     # Each run uses the same frozen source snapshot. The explicit input fields
     # and runtime versions are stable across cold and warm compiler caches.
     run.pop("source")
     receipt.require(out / "run.json", run)
     todo = []
-    for i in indices:
+    for i in range(len(blocks)):
         path = _checkpoint_path(out, i)
         if path.exists():
-            _read_block(path, _block_binding(run, i, blocks[i]), cfg.max_len)
+            _read_block(path, _block_binding(run, i, blocks[i]), model.config.max_len)
         else:
             todo.append((i, blocks[i]))
-    for i, draws in sample(model, vocab, prompt, todo, q_batch):
-        with _sealed_directory(_checkpoint_path(out, i)) as dest:
-            payload = dest / "draws.npz"
-            np.savez(payload, **dict(zip(DRAW_FIELDS, draws, strict=True)))
-            receipt.write(dest / "block.json", {"config": _block_binding(run, i, blocks[i]),
-                                               "outputs": {payload.name: receipt.file_digest(payload)}})
-        print(f"sealed block {i + 1}/{len(blocks)} quanta={_span(blocks[i])}", flush=True)
-    receipt.write(out / f"lease-{lease}.json",
-                  {"blocks": list(indices), "peak_vram": torch.cuda.max_memory_allocated(),
-                   "more": indices.stop < len(blocks)})
+    with torch.inference_mode():
+        sampler = DecodeSampler(model, vocab, prompt, q_batch)
+        try:
+            for i, draws in sample(sampler, todo):
+                with _sealed_directory(_checkpoint_path(out, i)) as dest:
+                    payload = dest / "draws.npz"
+                    np.savez(payload, **dict(zip(DRAW_FIELDS, draws, strict=True)))
+                    receipt.write(dest / "block.json", {"config": _block_binding(run, i, blocks[i]),
+                                                       "outputs": {payload.name: receipt.file_digest(payload)}})
+                print(f"sealed block {i + 1}/{len(blocks)} quanta={_span(blocks[i])}", flush=True)
+        finally:
+            sampler.close()
+    receipt.write(out / "done.json", {"blocks": len(blocks), "wall": monotonic() - started,
+                                      "peak_vram": torch.cuda.max_memory_allocated()})
 
 
 def assemble(prompts: Path, release: Path, parts: Path, out: Path) -> None:
@@ -344,7 +404,7 @@ def assemble(prompts: Path, release: Path, parts: Path, out: Path) -> None:
     with _sealed_directory(out) as dest:
         payload = dest / "draws.npz"
         np.savez(payload, **dict(zip(DRAW_FIELDS, arrays, strict=True)))
-        peak = max(read_json(parts / f"lease-{i}.json")["peak_vram"] for i in range(cfg["leases"]))
+        peak = read_json(parts / "done.json")["peak_vram"]
         seal = receipt.receipt({"prompts": prompts / "prompts.json", "release": release,
                                 "code": Path(__file__), "decode": parts / "run.json",
                                 "blocks": [_checkpoint_path(parts, i) / "block.json" for i in range(len(blocks))]},
@@ -507,8 +567,7 @@ def main() -> None:
         for name in (*paths, "out"):
             child.add_argument(f"--{name}", type=Path, required=True)
         if action == "decode":
-            child.add_argument("--q-batch", type=int, default=6)
-            child.add_argument("--lease", type=int, required=True)
+            child.add_argument("--profile", type=Path, required=True)
     args = parser.parse_args()
     action = args.action
     del args.action

@@ -268,7 +268,7 @@ class GuidedDecodeWorkspace:
                  memory_prior: torch.Tensor | None, mask_prior: torch.Tensor | None, atoms: torch.Tensor, width: int,
                  length: int, guidance: float = 0.0, temperature: float = 1.0, graph_chunk: int = 1, *,
                  fp32: bool = False, ctx_mem: torch.Tensor | None = None, ctx_mask: torch.Tensor | None = None,
-                 use_prior: bool = True, compact_cross: bool = False):
+                 use_prior: bool = True, compact_cross: bool = False, grouped_cross: bool = False):
         _validate_graph_chunk(graph_chunk, length)
         if not use_prior and guidance != 0.0:
             raise ValueError('use_prior=False requires guidance == 0.0')
@@ -280,6 +280,9 @@ class GuidedDecodeWorkspace:
         self.graph_chunk = graph_chunk
         self.use_prior = bool(use_prior)
         self.compact_cross = compact_cross and self.q_batch > 1
+        if grouped_cross and not self.compact_cross:
+            raise ValueError("grouped cross-attention needs query-owned KV")
+        self.grouped_cross = grouped_cross
         device = memory_cond.device
         self.guidance = torch.tensor(float(guidance), device=device, dtype=torch.float32)
         self.rng = torch.Generator(device=device)
@@ -291,9 +294,16 @@ class GuidedDecodeWorkspace:
             cross_c = self.project(memory_cond)
             cross_p = self.project(memory_prior) if self.use_prior else None
             ctx_kv = self.project_ctx(ctx_mem) if ctx_mem is not None else None
+        self.cond_pad = (-mask_cond.shape[-1]) % 8 if grouped_cross else 0
+        self.prior_pad = (-mask_prior.shape[-1]) % 8 if grouped_cross and self.use_prior else 0
+        self.ctx_pad = (-ctx_mask.shape[-1]) % 8 if grouped_cross and ctx_mask is not None else 0
         shape = (self.total, model.config.heads, length, model.config.d // model.config.heads)
 
-        def _tile(t: torch.Tensor) -> torch.Tensor:
+        def _padded(t: torch.Tensor, pad: int) -> torch.Tensor:
+            return F.pad(t, (0, 0, 0, pad) if t.ndim == 4 else (0, pad)) if pad else t
+
+        def _tile(t: torch.Tensor, pad: int = 0) -> torch.Tensor:
+            t = _padded(t, pad)
             if self.compact_cross:
                 return t.clone()
             if self.q_batch == 1:
@@ -302,28 +312,29 @@ class GuidedDecodeWorkspace:
 
         if ctx_kv is not None:
             ctx_some = ctx_mask.any(1)
-            ctx_safe_mask = _tile(ctx_mask | ~ctx_some[:, None])
+            ctx_safe_mask = _tile(ctx_mask | ~ctx_some[:, None], self.ctx_pad)
             ctx_some_exp = _tile(ctx_some)
-            ctx_kv_exp = [(_tile(k), _tile(v)) for k, v in ctx_kv]
+            ctx_kv_exp = [(_tile(k, self.ctx_pad), _tile(v, self.ctx_pad)) for k, v in ctx_kv]
         else:
             ctx_kv_exp = ctx_safe_mask = ctx_some_exp = None
         cross_draws = width if self.compact_cross else 1
         self.cond_cache = DecodeCache(
             [k.new_zeros(shape) for k, _ in cross_c],
             [v.new_zeros(shape) for _, v in cross_c],
-            [(_tile(k), _tile(v)) for k, v in cross_c],
-            _tile(mask_cond),
+            [(_tile(k, self.cond_pad), _tile(v, self.cond_pad)) for k, v in cross_c],
+            _tile(mask_cond, self.cond_pad),
             torch.zeros((), device=device, dtype=torch.long),
-            ctx=ctx_kv_exp, ctx_mask=ctx_safe_mask, ctx_some=ctx_some_exp, cross_draws=cross_draws,
+            ctx=ctx_kv_exp, ctx_mask=ctx_safe_mask, ctx_some=ctx_some_exp,
+            cross_draws=cross_draws, grouped_cross=grouped_cross,
         )
         if self.use_prior:
             self.prior_cache = DecodeCache(
                 [k.new_zeros(shape) for k, _ in cross_p],
                 [v.new_zeros(shape) for _, v in cross_p],
-                [(_tile(k), _tile(v)) for k, v in cross_p],
-                _tile(mask_prior),
+                [(_tile(k, self.prior_pad), _tile(v, self.prior_pad)) for k, v in cross_p],
+                _tile(mask_prior, self.prior_pad),
                 torch.zeros((), device=device, dtype=torch.long),
-                cross_draws=cross_draws,
+                cross_draws=cross_draws, grouped_cross=grouped_cross,
             )
         else:
             self.prior_cache = None
@@ -463,7 +474,10 @@ class GuidedDecodeWorkspace:
             self.rng.set_state(rng_state)
             self.reset(heavy)
 
-    def _copy_tiled(self, dst: torch.Tensor, src: torch.Tensor) -> None:
+    def _copy_tiled(self, dst: torch.Tensor, src: torch.Tensor, pad: int = 0) -> None:
+        if pad:
+            # The added masked positions were zeroed when the workspace was built.
+            dst = dst[..., :-pad, :] if dst.ndim == 4 else dst[..., :-pad]
         if self.compact_cross:
             dst.copy_(src)
         elif self.q_batch == 1:
@@ -478,21 +492,21 @@ class GuidedDecodeWorkspace:
             require_fp32_matmul(memory_cond.device)
         with cuda_autocast(memory_cond.device, self.dtype):
             for (new_k, new_v), (k, v) in zip(self.project(memory_cond), self.cond_cache.cross, strict=True):
-                self._copy_tiled(k, new_k)
-                self._copy_tiled(v, new_v)
+                self._copy_tiled(k, new_k, self.cond_pad)
+                self._copy_tiled(v, new_v, self.cond_pad)
             if self.use_prior and self.prior_cache is not None:
                 for (new_k, new_v), (k, v) in zip(self.project(memory_prior), self.prior_cache.cross, strict=True):
-                    self._copy_tiled(k, new_k)
-                    self._copy_tiled(v, new_v)
-                self._copy_tiled(self.prior_cache.mask, mask_prior)
+                    self._copy_tiled(k, new_k, self.prior_pad)
+                    self._copy_tiled(v, new_v, self.prior_pad)
+                self._copy_tiled(self.prior_cache.mask, mask_prior, self.prior_pad)
             if ctx_mem is not None and self.cond_cache.ctx is not None:
                 for (new_k, new_v), (k, v) in zip(self.project_ctx(ctx_mem), self.cond_cache.ctx, strict=True):
-                    self._copy_tiled(k, new_k)
-                    self._copy_tiled(v, new_v)
+                    self._copy_tiled(k, new_k, self.ctx_pad)
+                    self._copy_tiled(v, new_v, self.ctx_pad)
                 some = ctx_mask.any(1)
-                self._copy_tiled(self.cond_cache.ctx_mask, ctx_mask | ~some[:, None])
+                self._copy_tiled(self.cond_cache.ctx_mask, ctx_mask | ~some[:, None], self.ctx_pad)
                 self._copy_tiled(self.cond_cache.ctx_some, some)
-        self._copy_tiled(self.cond_cache.mask, mask_cond)
+        self._copy_tiled(self.cond_cache.mask, mask_cond, self.cond_pad)
 
     def sample_rounds(self, heavy: torch.Tensor, rounds: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         self.capture(heavy)
@@ -510,11 +524,22 @@ class GuidedDecodeWorkspace:
                 sc.append(self.score_cond.cpu())
                 sp.append(self.score_prior.cpu())
                 done.append(self.done.cpu())
+            elif self.grouped_cross:
+                ids.append(self.ids.view(self.q_batch, self.width, self.length).to(torch.uint8))
+                sc.append(self.score_cond.view(self.q_batch, self.width).clone())
+                if self.use_prior:
+                    sp.append(self.score_prior.view(self.q_batch, self.width).clone())
+                done.append(self.done.view(self.q_batch, self.width).clone())
             else:
                 ids.append(self.ids.view(self.q_batch, self.width, self.length).to(torch.uint8).cpu())
                 sc.append(self.score_cond.view(self.q_batch, self.width).cpu())
                 sp.append(self.score_prior.view(self.q_batch, self.width).cpu())
                 done.append(self.done.view(self.q_batch, self.width).cpu())
+        if self.grouped_cross:
+            sequence = torch.cat(ids, 1).cpu()
+            cond = torch.cat(sc, 1).cpu()
+            prior = torch.cat(sp, 1).cpu() if self.use_prior else torch.zeros_like(cond)
+            return sequence, cond, prior, torch.cat(done, 1).cpu()
         dim = 0 if self.q_batch == 1 else 1
         return torch.cat(ids, dim), torch.cat(sc, dim), torch.cat(sp, dim), torch.cat(done, dim)
 
