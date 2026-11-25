@@ -2548,3 +2548,18 @@ reuse the isomer fingerprint arrays, shared Morgan cache, the existing
 hold aggregate scores and counts. No unique training pack resulted.
 [Oracle record](experiments/2026-11-24_setrank_archived-oracle.md) ·
 [Recipient supply](experiments/2026-11-24_setrank_recipient-supply.md)
+
+The follow-up setrank CPU receipts use the same scratch root.
+`cache-qualification.json` binds the updated reader qualification
+and the four-panel overlap census. The two current W1 parquet files
+hold 2,750 acquisition-bound queries and 175,824 keyed nominees
+(~6.6 MiB combined). `w1-current.json` records score, row and
+acquisition digests. The builder is `scripts.setrank.current_w1`.
+`iso1b-current/` contains the per-source proposal slices for the
+frozen comparative reader. Its collector is
+`scripts.setrank.current_iso`.
+[Qualification](experiments/2026-11-24_setrank_cache-qualification.md) ·
+[Current roster](experiments/2026-11-24_setrank_current-w1-roster.md)
+
+`w1-folds.json` binds the current W1 queries and candidates to the
+five group-held fit, calibration and test counts and rival-veto audit.
