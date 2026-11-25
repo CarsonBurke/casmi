@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: gemini
 arm: isoformer-stage1-axial-ab
-status: running
-result: unknown
+status: completed
+result: "Stage 1 A/B passed standalone, leak, calibration & noprov-fusion gates: Arm 1B (axial comparative) decisively beats Arm 1A (+.0252; r_only +.0852) and omni-kin2 on clean series-held-out np500 (.6188 vs .6002, +.0186 [+.0024, +.0357]; k128 .6172; k64+64rnd .6152; r_only .6144 vs r_cell .5787; perm rho=.1314/r_iso .1068, seen_rival +0.023 SD, conf AUROC .8826 vs .8602), lifts W1 standalone overall +.0201 [+.0117, +.0290] (np_pub>=650Da +.0480 [+.0223, +.0760], Top-1 .077->.134; np/C3 +.0410; np_pub_C2_C3 +.0323), lifts np500 z(1b)+0.5*z(lossless_pmi) +.0210 and 3-model blend .6541 vs .6452, and lifts W1 e-m1-noprov:mk@300+2q boardw +.0243 (.6238->.6481; np·member raw +.0479, np/C2 raw +.0516, np·non +2q +.0100 / +2q~1 +.0269), while full-provenance e-m1:mk@300+2q is -.0049 (pub·member/non +.0036, np·non -.0121, likely bimodal tail-shift & 18-col dilution on 0.57-epoch frozen backbone)."
 topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, shortcut-leakage
 code: src/casmi/isoformer/, tests/test_isoformer.py
 runs: runs/isoformer/stage1-1a, runs/isoformer/stage1-1b
@@ -86,4 +86,71 @@ Built directly on `docs/experiments/2026-11-24_gemini_scorer-failure-2-25-anatom
   - Overall MRR@25 `.6002` (Top-1 `.4860`), `tan>=0.8` `.4419` (Top-1 `.2292`), `scans_2_4` `.6459` -> `scans_5p` `.5698` (`-.0761` drop).
   - Cross-list 2-fold OOF calibration: `oof_tau=1.038`, `top1_ece=.0500`, `top1_brier=.1512`, `top1_conf_auroc=.8602`, `cov@p>=0.5=.440 @ .794 acc`, `cov@p>=0.7=.323 @ .888 acc`, `cov@p>=0.9=.238 @ .949 acc`.
   - `perm_control`: `perm_mrr25=.0902`, `median_rho=.1278`, `mean_info_nats_tau1=4.250`. `seen_rival_audit`: `n_seen=3,058`, `diff_in_sd=+0.0509`.
+
+### 2026-11-24 · Stage 1 A/B Results
+
+#### 1. Training Runs (`snap 44ece239745c`, HEAD `f274c336`)
+Both arms trained in parallel on identical batches (`plan_e2_u2.pt`, `P_max=160`, `stop_after_sec=1440`, zero Dynamo recompiles after routing `Q_bag` through eager SDPA and bucketing `P_bag`/`S_bag`/`A_batch`):
+- **Arm 1A (`mlq 24787`, `comparative=False`, 2.89M params):** `3,170` opt steps (0.61 epochs) in `1,472 s`, peak VRAM `7.9 GiB` (declared `9.0G`), peak anon RAM `4.4 GiB` (declared `8.5G`). Held-out 500-formula `kmine2` EMA val (`2,278` units): `val_ce 3.2845 -> 0.4565`, `val_qce 0.1451 -> 0.0557`, `val_top1 .2950 -> .9034`, `val_raw_top1 .3279 -> .8999`, `val_gauge_spread 0.8698`.
+- **Arm 1B (`mlq 24788`, `comparative=True`, 3.48M params):** `2,973` opt steps (0.57 epochs) in `1,472 s`, peak VRAM `9.6 GiB` (declared `10.5G`), peak anon RAM `4.7 GiB` (declared `8.5G`). Held-out 500-formula `kmine2` EMA val (`2,278` units): `val_ce 3.2845 -> 0.3850`, `val_qce 0.1451 -> 0.0298`, `val_top1 .2950 -> .9311`, `val_raw_top1 .3279 -> .9284`, `val_gauge_spread 0.2150` (**4x lower gauge drift than 1A**).
+- Note on earlier attempts: `24756`/`24757` caught a `bf16` autocast dtype mismatch on `w_ll` during active-query compaction (`2071c82f`); `24768`/`24769` caught `FailOnRecompileLimitHit` in `_compiled_flex_peak` (`f274c336`); `24790`'s `cands=128` pass spiked VRAM to `17.7 GiB`, fixed in `ab3c4042` (`max_units=1`, `eval_pairs=750k` for `cands > 64`).
+
+#### 2. Clean Series-Held-Out `np500` DB (`n=500`, strict `metric_key`, `mlq 24789/24790/24828/24830`)
+
+| Metric (`np500` DB) | `omni-kin2` | Arm 1A (full) | **Arm 1B (`k64`)** | Arm 1B (`k128`) | Arm 1B (`k64+64rnd`) |
+|---|---:|---:|---:|---:|---:|
+| **Overall MRR@25** | `.6002` | `.5936` (`-.0066`) | **`.6188` (`+.0186 [+.0024, +.0357]`)** | `.6172` (`+.0170`) | `.6152` (`+.0150`) |
+| **Overall Top-1** | `.4860` | `.4740` (`-.0120`) | **`.5060` (`+.0200`)** | `.5040` | `.5020` |
+| **`r_iso` standalone (no `ll`)** | `.5787` (`r_cell`) | `.5292` | **`.6144` (`+.0357` vs `r_cell`, `+.0142` vs full `kin2`)** | `.6131` | `.6090` |
+| **`ll_weighted` alone** | `.5627` (`kin2.ll`) | `.5617` | `.5622` | — | — |
+| **`tan >= 0.8` (`n=96`)** | `.4419` / `.2292` | `.4049` / `.1875` | **`.4536` (`+.0117`) / `.2604` (`+.0312`)** | `.4490` / `.2500` | `.4452` / `.2500` |
+| **`tan 0.6–0.8` (`n=151`)** | `.5422` / `.4172` | `.5400` / `.4106` | **`.5462` (`+.0040`) / `.4040`** | `.5482` / `.4106` | `.5450` / `.4040` |
+| **`tan < 0.6` (`n=248`)** | `.6887` / `.6169` | `.6911` / `.6129` | **`.7192` (`+.0306 [+.0084, +.0534]`) / `.6532`** | `.7165` / `.6492` | `.7160` / `.6492` |
+| **`heavy >= 40` (`n=162`)** | `.6157` / `.4877` | `.6088` / `.4753` | **`.6217` (`+.0060`) / `.5000`** | `.6208` / `.5000` | `.6204` / `.5000` |
+| **`heavy < 40` (`n=338`)** | `.5927` / `.4852` | `.5863` / `.4734` | **`.6174` (`+.0247 [+.0046, +.0446]`) / `.5089`** | `.6154` / `.5059` | `.6127` / `.5030` |
+| **`scans_1` (`n=151`)** | `.5751` | `.5744` | **`.5815` (`+.0064`)** | `.5771` | `.5730` |
+| **`scans_2_4` (`n=189`)** | `.6459` | `.6467` | **`.6715` (`+.0256`, Top-1 `.5714`)** | `.6701` | `.6695` |
+| **`scans_5+` (`n=160`)** | `.5698` | `.5490` | **`.5917` (`+.0219`, Top-1 `.4813`)** | **`.5925`** | `.5908` |
+| **Calibration: Top-1 ECE / Brier** | `.0500` / `.1512` | `.0567` / `.1596` | `.0693` / **`.1413`** | `.0566` / `.1438` | `.0614` / `.1426` |
+| **Calibration: Top-1 Conf AUROC** | `.8602` | `.8452` | **`.8826` (`+.0224`)** | `.8790` | `.8792` |
+| **Calibration: `cov@p>=0.5` / `0.9`** | `.440@.794` / `.238@.949` | `.422@.770` / `.214@.915` | **`.537@.786`** / `.186@.946` | `.539@.775` / `.206@.951` | `.523@.788` / `.186@.946` |
+| **`perm_control`: `perm_mrr` / `rho`** | `.0902` / `.1278` | — | **`.0982` / `.1314` (`r_iso` rho `.1068`)** | — | — |
+| **Seen-rival audit (`diff_in_sd`)** | `+0.0509` | `-0.0131` | **`+0.0233` (zero leak)** | `-0.0425` | `-0.0136` |
+
+- **Orthogonality & `np500` complementarity (`data/tmp/gemini_20261124/stage1/np500_complementarity.json`):**
+  - On top-64 rivals, `corr(kin2.ll, r1b) = 0.1586` and `corr(kin2.r_cell, r1b) = 0.4392`.
+  - `z(1b) + 0.5*z(lossless_pmi)`: `.6246` vs `z(k2) + 0.5*z(lossless_pmi)` `.6036` (`+.0210 [+.0049, +.0369]`).
+  - `z(1b) + 0.5*z(s1p_xe)`: `.6349` vs `z(k2) + 0.5*z(s1p_xe)` `.6285` (`+.0064`; top-64-only z-scoring: `.6257` vs `.6254`, while `z(k2)+z(1b)+0.5*z(xe)` reaches `.6331` / Top-1 `.5220`).
+  - `z(1b) + 0.5*z(s1p_xe) + 0.5*z(lossless_canon)`: `.6541` (Top-1 `.5320`, `tan>=0.8 .4959`) vs `.6452` with `k2` (`+.0089`).
+
+#### 3. W1 Dev Standalone (`1b_w1_k64_report.json`, `n=2,215`) & Ranker Lab Fusion (`mlq 24836`)
+
+| W1 Standalone (`k64`) | `n` | `omni-kin2` | **IsoFormer 1B** | **Delta `[90% CI]`** |
+|---|---:|---:|---:|---:|
+| **Overall** | 2,215 | `.4282` (Top-1 `.3151`) | **`.4483` (`.3400`)** | **`+.0201 [+.0117, +.0290]`** |
+| **`np_pub >= 650 Da`** | 209 | `.1893` (`.0766`) | **`.2373` (`.1340`)** | **`+.0480 [+.0223, +.0760]`** |
+| **`np_non` (`np/C3`)** | 95 | `.2714` (`.1579`) | **`.3124` (`.2105`)** | **`+.0410 [-.0042, +.0879]`** |
+| **`np_pub_C2_C3`** | 1,411 | `.2983` (`.1843`) | **`.3306` (`.2232`)** | **`+.0323 [+.0219, +.0423]`** |
+| **`pub/C1` / `pub/C2` / `pub/C3`** | 136 / 769 / 434 | `.2388` / `.2881` / `.3262` | **`.2608` / `.3222` / `.3612`** | **`+.0220` / `+.0341` / `+.0351`** |
+| **`e180/C2`** | 517 | `.7717` (`.6596`) | `.7713` (`.6596`) | `-.0004` |
+
+- **W1 stage-2 fusion (`scripts/ranker/lab.py`, variant `mk-iso1b` stacking `score, ll_weighted, r_iso` on `--parent mk`, 5 family folds OOF, `mlq 24836`, `3.25 GB` peak anon):**
+  - **`e-m1-noprov:mk-iso1b@300` vs `e-m1-noprov:mk@300` (provenance-free spectral+analog fusion):** **Lifts EVERY single population and cell:**
+    - `boardw (+2q)`: `.6238 -> .6481` (**`+.0243 [-.0189, +.0855]`**).
+    - `np·member`: raw `.6111 -> .6589` (**`+.0479 [+.0179, +.0807]`**), `+2q` `.7828 -> .7992` (`+.0164`).
+    - `np·non` (`np/C3`): raw `+.0019`, `+2q` `.6575 -> .6675` (`+.0100`), `+2q~1` `.5148 -> .5418` (**`+.0269`**).
+    - `np/C1`: `+2q` `.8786 -> .9083` (`+.0297`); `np/C2`: raw `.5509 -> .6025` (**`+.0516 [+.0179, +.0895]`**), `+2q` `+.0117`.
+    - `pub·member`: raw `+.0050`, `+2q` `+.0030`; `pub·non`: raw `+.0088`, `+2q` `+.0032`.
+  - **`e-m1:mk-iso1b@300` vs `e-m1:mk@300` (with full provenance/popularity/route features):**
+    - `pub·member +2q`: `.7948 -> .7984` (`+.0036`); `pub·non +2q`: `.4862 -> .4898` (`+.0036`); `np/C2 +2q`: `.9430 -> .9454` (`+.0024`).
+    - `np·non +2q`: `.7636 -> .7515` (`-.0121 [-.0459, +.0227]`); `boardw`: `.7693 -> .7644` (`-.0049 [-.0182, +.0062]`).
+    - **Diagnosis of the `noprov` vs `full` fusion gap:** (1) `1b_w1_k64.parquet` shifted unscored tail rows (`>64`) by `-10.0` below `_qmin`, creating a bimodal distribution for `lab.py`'s `_gap/_fmean/_pct` relativisations on queries with >64 candidates (and `ll_weighted`/`r_iso` are `NaN` outside Top-64), and adding 18 correlated features on `n=97` `np·non` diluted splits when provenance already carries 93%+ of `np·member`; (2) Stage 1 trained only 0.57 epochs on a frozen backbone.
+
+#### 4. Prediction Audit & Stage 2 Implications
+- **Confirmed:** Candidate-axis comparative axial attention over the unit-shared hard rival context `K_ctx=32` is the decisive mechanism: Arm 1B beat Arm 1A by `+.0252` overall (`+.0852` on `r_iso` standalone), stayed stable within `0.0036` under Top-128 and +64 random decoys, passed every zero-prior/zero-leak gate (`r_iso` perm `rho=.1068`, seen-rival `+0.023 SD`), improved cross-list confidence AUROC `.8602 -> .8826`, and hit the `>=650 Da` target (`+.0480`, nearly doubling Top-1 `.0766 -> .1340`).
+- **Falsified / refined:** Arm 1A (without comparative attention) failed to beat `omni-kin2` on `np500` (`-.0066`), showing that dual Peak->Atom + multi-scan peak-RoPE needs comparative normalization across hard rivals to control gauge drift (`0.870 -> 0.215`) and separate isomers. On `np500` `tan>=0.8` (`+.0117`) and `heavy>=40` (`+.0060`), Stage 1 fell short of the `.635+` / `.48+` ceiling because:
+  1. `kmine2` is `71.2%` `e180` (`0%` `>=500 Da`), only `2.8%` `>=650 Da`, and `lists_r0` holds only **`0.48%` COCONUT/LOTUS NP rivals** (whereas `kmine2/pool.parquet` already holds `26,265` featurised NP rivals + `812k` edits + `569k` near isomers!).
+  2. The `omni-kin2` structure trunk `S` was frozen (no cross-fragment competition attention in `RowHead`, no top-layer `MoleculeEncoder` adaptation), `Q_bag` had no formula-shared subformula/neutral-loss peak annotations (`casmi.inverse.annotate`), and `Stage 1` stopped at 0.57 epochs without `--resume`.
+  3. Replacing `omni-kin2`'s `q.log_rho` with a uniform-init `rho_all` trained only on 1–4 scan `kmine2` queries cost `ll_weighted` against multi-scan `np500`; Stage 2 should anchor `rho_all` to `bb.log_rho + delta_rho` (zero-init) and cleanly output `NaN` (not `-10`-shifted) for unscored tail rows in `lab.py` features.
+
 
