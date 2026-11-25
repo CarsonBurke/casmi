@@ -2519,3 +2519,17 @@ those tables, input signatures, calibration and fit support.
 [Builder](../scripts/prior2/fuse.py) ·
 [Fold receipt](../data/tmp/prior2_20261121/fusion-v2/freeze.json) ·
 [Fit receipt](../data/tmp/prior2_20261121/fusion-v2/result.json).
+
+### SetRank frozen arbitration and training supply
+
+`data/tmp/setrank_20261124/` holds three CPU receipts totaling under
+200 KiB. `oracle.json` is the cold four-panel run with the H1 row binding.
+`corrected-oracle.json` supersedes the np500, clean-z and W1 summaries.
+`supply.json` binds the 20k/40k recipient and kgroups5k exact-key counts,
+including guard-v2 fit and selection exposure. The builders are
+`scripts.setrank.audit` and `scripts.setrank.supply`. Structural reads
+reuse the isomer fingerprint arrays, shared Morgan cache, the existing
+`murcko_stereo_free_v1` cache, and the shared metric-key cache. The receipts
+hold aggregate scores and counts. No unique training pack resulted.
+[Oracle record](experiments/2026-11-24_setrank_archived-oracle.md) ·
+[Recipient supply](experiments/2026-11-24_setrank_recipient-supply.md)
