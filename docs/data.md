@@ -95,7 +95,9 @@ positive fit onto the unchanged shared kmine2 packed rows and carries the immuta
 buffers for 412,244 missing (drawing, spectrum) pairs, prepared by `scripts/omni_np/edges.py`.
 `data/tmp/omni_np_20261124/eval/np500-db/` (64 MiB) reuses the original right and permuted kinetic packs
 and subsets their geometry to 303,162 DB rows per view. `eval/h1/` (3.9 GiB) repacks 76,600 candidate rows
-for 154 fixed query bags. `scripts/omni_np/evaluate.py` builds both.
+for 154 fixed query bags. Seven `eval/z-*/` packs (about 48 GiB) cover the fixed 688 clean-z query bags
+and 1,842,040 candidate drawings with a separate exact roster proof in `eval/clean-z-composed.json`.
+`scripts/omni_np/evaluate.py` builds these packs for the fixed Omni checkpoint read.
 [Fit registration](experiments/2026-11-24_omni-np_joint-fit.md) ·
 [Fixed panels](experiments/2026-11-24_omni-np_fixed-panels.md)
 
