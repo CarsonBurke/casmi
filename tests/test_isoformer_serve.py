@@ -190,6 +190,28 @@ def test_score_parity_checks_physical_keys_after_ordering():
         score_parity(a, a.with_columns(score=pl.col("score") + 1))
 
 
+def test_kaggle_parity_receipt_checks_fp32_bits_and_both_routing_channels():
+    import importlib.util
+    from pathlib import Path
+
+    runner = Path(__file__).resolve().parents[1] / "scripts/kaggle/isoformer_fp16_parity.py"
+    spec = importlib.util.spec_from_file_location("isoformer_fp16_parity", runner)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    compare = module.compare
+
+    scores = pl.DataFrame({"qid": [1, 1], "ik14": ["a", "b"], "score": [1., 2.], "ll_weighted": [1., 2.],
+                           "r_iso": [0., -0.], "w_ll": [1., 1.], "z_absent": [0., 0.], "p_absent": [0.25, 0.25]})
+    assert list(compare(scores, scores.reverse())["bit_mismatches"].values()) == [0] * 6
+    changed = scores.with_columns(r_iso=pl.lit(0.), p_absent=pl.lit(0.3))
+    report = compare(scores, changed)
+    assert report["bit_mismatches"]["r_iso"] == 1
+    assert report["bit_mismatches"]["p_absent"] == 2
+    assert report["rank_mismatch_queries"] == 0
+    with pytest.raises(ValueError, match="both routing channels"):
+        compare(scores.drop("p_absent"), scores)
+
+
 def test_guarded_evidence_is_bound_to_exact_slate_acquisitions_and_channel_file(tmp_path):
     t = pl.DataFrame({"qid": [7, 7, 12], "ik14": ["a", "b", "c"], "formula": ["C8", "C8", None]})
     q = pl.DataFrame({"qid": [7, 12], "spectra": [[8, 19], [20]]})

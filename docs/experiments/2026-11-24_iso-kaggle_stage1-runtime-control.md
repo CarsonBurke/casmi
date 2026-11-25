@@ -19,3 +19,11 @@ Stage a local control bundle with the normal builder pinned to source `d8e01bdc`
 Read 2,048 candidates on the existing counted pack in both the deployed joint and native FP16 readers, with deterministic CUDA, eager attention and the SM75 branches exercised on the 5090. Test all score bits and physical ranks. Forecast 19–52 wall s, 15–44 CPU-s, 2.0–3.3 GiB RSS, 3–5 GiB device peak and 10–45% whole-lease utilization on this small fixture. Floors are roughly 4 GPU-s for 32 comparative reads, 4 CPU-s for imports and scheduling, .8 GiB host and 1.9 GiB device. Allow 100 s, 4.5 GiB host, 6.5 GiB device, two CPUs and priority 2, with a 5.75 GiB allocator cap. Treat Stage 1B results as a control for transport and execution. Stage 2/3 and physical T4 measurements have their own gates.
 
 CPU 25398 staged the local control bundle in 14.14 wall s and 10.35 CPU-s with 1.05 GiB RSS, zero MemoryHigh and zero GPU. GPU 25401 uses snapshot `36429574a28a` and the staged runtime after that CPU dependency. It is a small eager control alongside the separate shared-reader throughput experiment.
+
+## 2026-11-24 · Stage 3 comparator fixture
+
+The later qualification driver checks both ABSENT routing channels when emitted and records the manifests and both score-file digests. It also verifies checkpoint revocation before initializing CUDA. Test a probability drift, a signed zero drift, a missing routing channel, and an exact reorder. The focused CPU fixture should spend 3–12 wall s, 3–12 CPU-s, .5–1.1 GiB RSS and zero GPU, with a 3 CPU-s and .4 GiB import floor. Use one CPU and 2 GiB via `cpujob`. This comparator change leaves the Stage 1 score channels and comparison in the queued control unchanged.
+
+CPU 25407 stopped before assertions because the entry-point `pytest` does not place the `scripts` namespace on its import path. Peak RSS was .52 GiB with zero GPU. Load the harness by its file path, as other staging tests do. Retry the same fixture under the registered forecast.
+
+CPU 25409 passed the exact comparator fixture in 5.77 pytest s. The attempt used 7.07 wall s, 5.74 CPU-s, .51 GiB RSS, zero MemoryHigh and zero VRAM. It caught signed-zero drift with equal numeric ranks and probability drift on both rows.
