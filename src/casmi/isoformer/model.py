@@ -50,6 +50,7 @@ from casmi.inverse.annotate import A_ERR, A_KIND, A_MATCHED, A_MATCHES, N_ANN, N
 from casmi.inverse.model import Fourier
 from casmi.isoformer.backbone import BackboneOut
 from casmi.isoformer.carrier_product import CarrierProduct
+from casmi.isoformer.contrastive import MolContrastiveHead
 from casmi.isoformer.frag_mask import compute_peak_atom_membership
 from casmi.isoformer.intensity import IntensityPhysics, compute_inst_peak_arrays, generative_bilateral_loss
 from casmi.isoformer.library import LibraryAnalogFusion, LibraryDonorReadout, LibraryEvidence, LibraryReadoutOut
@@ -117,6 +118,7 @@ class IsoFormerConfig:
     use_carrier_product: bool = False  # conditional product-ion and carrier branching over exact edges
     intensity_physics: bool = False  # exact continuous MS2 intensity residuals, distribution matching & competitor readout
     frag_atom_mask: bool = False  # exact fragment-ion vs neutral-loss atom membership bias in Stream B Peak->Atom attention
+    mol_contrastive: bool = False  # donor-centred contrastive Spectrum<->Graph dual-encoder head (zero MAX_K=3 cliff)
 
 
 class PeakBag(NamedTuple):
@@ -184,6 +186,7 @@ class IsoFormerOut(NamedTuple):
     lib_out: LibraryReadoutOut | None = None  # optional direct library readout tensors (for lib_aux_ce)
     s_int: torch.Tensor | None = None  # optional (B_q, K_cand) float32 pure-spectral intensity logit (for int_aux_ce)
     gen_loss: torch.Tensor | None = None  # optional () float32 bilateral generative MS2 anchor loss on truth scans
+    s_con: torch.Tensor | None = None  # optional (B_q, K_cand) float32 contrastive Spectrum<->Graph cosine (for con_aux)
 
 
 def p_absent_from_scores(
@@ -932,8 +935,18 @@ class PeakAtomCross(nn.Module):
             nn.init.zeros_(self.lse_proj.weight)
             nn.init.zeros_(self.lse_proj.bias)
         if frag_atom_mask:
-            self.frag_in_bias = nn.Parameter(torch.zeros(heads))
-            self.frag_loss_bias = nn.Parameter(torch.zeros(heads))
+            # Multi-head physics head bank init (immediate fragment-ion vs neutral-loss specialization from step 1;
+            # `out_proj` is already zero-init!): [strict ion, soft ion, strict neutral-loss, free global].
+            in_init = torch.zeros(heads)
+            loss_init = torch.zeros(heads)
+            q1 = max(1, heads // 4)
+            q2 = max(q1, heads // 2)
+            q3 = max(q2, (3 * heads) // 4)
+            in_init[:q1], loss_init[:q1] = 3.0, -3.0
+            in_init[q1:q2], loss_init[q1:q2] = 1.5, -0.5
+            in_init[q2:q3], loss_init[q2:q3] = -2.0, 3.0
+            self.frag_in_bias = nn.Parameter(in_init)
+            self.frag_loss_bias = nn.Parameter(loss_init)
         else:
             self.frag_in_bias = None
             self.frag_loss_bias = None
@@ -1183,6 +1196,11 @@ class IsoFormer(nn.Module):
             with torch.random.fork_rng(devices=[]):
                 self.intensity_physics = IntensityPhysics(d, use_absent=cfg.use_absent_head)
 
+        self.mol_contrastive = None
+        if cfg.mol_contrastive:
+            with torch.random.fork_rng(devices=[]):
+                self.mol_contrastive = MolContrastiveHead(d, cfg.d_mol, d_con=256, use_absent=cfg.use_absent_head)
+
         self._stage3_new_prefixes: tuple[str, ...] = (
             "same_formula_bias",
             "fit_summary_proj",
@@ -1192,6 +1210,7 @@ class IsoFormer(nn.Module):
             "carrier_product.",
             "library_donor.",
             "intensity_physics.",
+            "mol_contrastive.",
             *(f"ax_layers.{i}.atom_cross." for i in range(cfg.ax_layers)),
         )
         self._trunk_anchors: dict[str, str] = {}
@@ -1222,6 +1241,8 @@ class IsoFormer(nn.Module):
             out_layers.extend(self.library_donor.output_layers)
         if self.intensity_physics is not None:
             out_layers.extend(self.intensity_physics.output_layers)
+        if self.mol_contrastive is not None:
+            out_layers.extend(self.mol_contrastive.output_layers)
         for layer in self.ax_layers:
             if layer.atom_cross is not None:
                 out_layers.extend((layer.atom_cross.out_proj, layer.atom_cross.lse_proj))
@@ -1745,7 +1766,11 @@ class IsoFormer(nn.Module):
             if sub_out.s_int is not None:
                 si_full = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
                 si_full[idx] = sub_out.s_int.float()
-            return IsoFormerOut(score, ll_w, w_eff, r_iso, w_ll, gr, za, lib_full, si_full, sub_out.gen_loss)
+            sc_full = None
+            if sub_out.s_con is not None:
+                sc_full = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
+                sc_full[idx] = sub_out.s_con.float()
+            return IsoFormerOut(score, ll_w, w_eff, r_iso, w_ll, gr, za, lib_full, si_full, sub_out.gen_loss, sc_full)
 
         return self._forward_active(bb, bag, return_grounding=return_grounding,
                                     library_features=library_features, edge_limit=edge_limit,
@@ -1905,6 +1930,13 @@ class IsoFormer(nn.Module):
                     bag.all_scan_ll, rho_all, bag.cand_valid, bag.ctx_mask,
                 )
                 pooled = pooled + pooled_phys
+            con_out = None
+            if self.mol_contrastive is not None:
+                con_out = self.mol_contrastive(
+                    q_peak, q_sum, bag.valid, mol_tokens, mol_valid,
+                    bag.cand_mol, bag.cand_valid, bag.ctx_mask, bag.cand_formula_id,
+                )
+                pooled = pooled + con_out.pooled_delta
             ev_emb = self._compute_ev_embed(bag)
             if ev_emb is not None:
                 pooled = pooled + ev_emb
@@ -1921,6 +1953,8 @@ class IsoFormer(nn.Module):
                 r_iso = r_iso + carrier_delta
             if r_int is not None:
                 r_iso = r_iso + r_int
+            if con_out is not None:
+                r_iso = r_iso + con_out.r_con
             if lib_out is not None and lib_out.r_lib is not None:
                 r_iso = r_iso + lib_out.r_lib
             r_iso = r_iso * bag.cand_valid.float()  # (B_q, K)
@@ -1943,6 +1977,8 @@ class IsoFormer(nn.Module):
                 if (self.absent_head is not None and fit_summary is not None)
                 else None
             )
+            if z_absent is not None and con_out is not None and con_out.absent_delta is not None:
+                z_absent = z_absent + con_out.absent_delta
 
         grounding = a_w.mean(dim=-1) if return_grounding else None
         return IsoFormerOut(
@@ -1956,4 +1992,5 @@ class IsoFormer(nn.Module):
             lib_out=lib_out if (lib_out is not None and lib_out.s_analog is not None) else None,
             s_int=s_int,
             gen_loss=gen_loss,
+            s_con=con_out.s_con if con_out is not None else None,
         )

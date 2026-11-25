@@ -74,7 +74,14 @@ def test_frag_atom_mask_step0_parity_and_gradients():
     missing, unexpected = m_e2e.load_state_dict(m_base.state_dict(), strict=False)
     assert not unexpected
     assert set(missing) == {"peak_atom.frag_in_bias", "peak_atom.frag_loss_bias"}
+    # Verify physics head bank init: strict fragment-ion (+3/-3) and neutral-loss (-2/+3) heads active from step 1
+    assert m_e2e.peak_atom.frag_in_bias[0].item() == 3.0 and m_e2e.peak_atom.frag_loss_bias[0].item() == -3.0
+    assert (m_e2e.peak_atom.frag_loss_bias > 2.0).any()
 
+    # Zeroing biases restores exact parity with unmasked base
+    with torch.no_grad():
+        m_e2e.peak_atom.frag_in_bias.zero_()
+        m_e2e.peak_atom.frag_loss_bias.zero_()
     out_base = m_base(bb, bag)
     out_e2e = m_e2e(bb, bag)
     assert torch.allclose(out_e2e.score, out_base.score, atol=1e-5)
@@ -86,6 +93,57 @@ def test_frag_atom_mask_step0_parity_and_gradients():
     out_tr.score.square().mean().backward()
     assert m_e2e.peak_atom.frag_in_bias.grad is not None and m_e2e.peak_atom.frag_in_bias.grad.abs().sum() > 0
     assert m_e2e.peak_atom.frag_loss_bias.grad is not None and m_e2e.peak_atom.frag_loss_bias.grad.abs().sum() > 0
+
+
+def test_mol_contrastive_zero_init_parity_and_gradients():
+    """MolContrastiveHead gives exact step-0 parity, active-row scatter parity, and clean gradients."""
+    from casmi.isoformer.loss import intensity_aux_loss
+
+    bb, bag = _toy_inputs(B_q=2, K=5, P=8, seed=67)
+    bag = bag._replace(cand_formula_id=torch.tensor([[0, 0, 1, 1, 1], [0, 0, 0, 1, 1]]))
+    base_cfg = IsoFormerConfig(
+        **{
+            **_tiny_cfg(comparative=True).__dict__,
+            "graph_adapter_layers": 0,
+            "frag_atom_bind": False,
+            "use_absent_head": True,
+            "use_fit_summary": True,
+        }
+    )
+    con_cfg = IsoFormerConfig(**{**base_cfg.__dict__, "mol_contrastive": True})
+    torch.manual_seed(0)
+    m_base = IsoFormer(base_cfg).eval()
+    _randomize_zero_inits(m_base)
+    m_con = IsoFormer(con_cfg).eval()
+    missing, unexpected = m_con.load_state_dict(m_base.state_dict(), strict=False)
+    assert not unexpected
+    assert all(k.startswith("mol_contrastive.") for k in missing)
+
+    out_base = m_base(bb, bag)
+    out_con = m_con(bb, bag)
+    assert torch.allclose(out_con.score, out_base.score, atol=1e-5)
+    assert torch.allclose(out_con.z_absent, out_base.z_absent, atol=1e-5)
+    assert out_con.s_con is not None and (out_con.s_con.abs() <= 1.0 + 1e-5).all()
+
+    # Active-row compaction parity
+    out_comp = m_con(bb, bag, active_rows=torch.tensor([0]))
+    assert torch.allclose(out_comp.s_con[0], out_con.s_con[0], atol=1e-5)
+    assert (out_comp.s_con[1] == 0.0).all()
+
+    m_con.train()
+    _randomize_zero_inits(m_con)
+    m_con.mol_contrastive.direct_con_scale.data.fill_(0.1)
+    out_tr = m_con(bb, bag)
+    tau_c = torch.exp(m_con.mol_contrastive.log_tau_con.clamp(0.0, 3.5))
+    l_con = intensity_aux_loss(
+        out_tr.s_con, bag.cand_valid, torch.tensor([1, 0]), torch.tensor([True, True]), torch.tensor([True, True]),
+        tau_int=tau_c,
+    )
+    (out_tr.score.square().mean() + out_tr.z_absent.square().mean() + 0.25 * l_con).backward()
+    assert m_con.mol_contrastive.spec_proj[1].weight.grad.abs().sum() > 0
+    assert m_con.mol_contrastive.mol_proj[1].weight.grad.abs().sum() > 0
+    assert m_con.mol_contrastive.direct_con_scale.grad is not None
+    assert m_con.mol_contrastive.log_tau_con.grad is not None
 
 
 def test_generative_bilateral_loss_pushes_up_explained_peaks_and_trains_backbone():
@@ -123,14 +181,19 @@ def test_e2e_legacy_receipt_omits_default_flags():
 
     c0 = train_s3.Stage3TrainConfig()
     opt0 = train_s3._stage3_optimizer_config(c0)
-    for key in ("frag_atom_bind", "frag_atom_mask", "gen_loss_weight", "gen_lin_weight", "gen_miss_weight"):
+    for key in (
+        "frag_atom_bind", "frag_atom_mask", "mol_contrastive", "con_aux_weight",
+        "gen_loss_weight", "gen_lin_weight", "gen_miss_weight",
+    ):
         assert key not in opt0
 
     ce = train_s3.Stage3TrainConfig(
         unfreeze_backbone_mode="full", graph_adapter_layers=0, frag_atom_bind=False,
-        frag_atom_mask=True, gen_loss_weight=0.15,
+        frag_atom_mask=True, mol_contrastive=True, con_aux_weight=0.25, gen_loss_weight=0.04,
     )
     opte = train_s3._stage3_optimizer_config(ce)
     assert opte["frag_atom_bind"] is False
     assert opte["frag_atom_mask"] is True
-    assert opte["gen_loss_weight"] == 0.15
+    assert opte["mol_contrastive"] is True
+    assert opte["con_aux_weight"] == 0.25
+    assert opte["gen_loss_weight"] == 0.04
