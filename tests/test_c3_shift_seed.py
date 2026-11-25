@@ -2,7 +2,17 @@
 import numpy as np
 
 from casmi.absent.evolve import _build_wire, _unpack
-from casmi.absent.shift_seed import Site, annotate, assemble, fragment_table, motif_index, routes, site_scores
+from casmi.absent.shift_seed import (
+    Site,
+    annotate,
+    assemble,
+    atom_site_posterior,
+    atom_site_scores,
+    fragment_table,
+    motif_index,
+    routes,
+    site_scores,
+)
 from casmi.chem import MONOISOTOPIC, PROTON
 from casmi.generate.delta import counts, graph_counts
 from casmi.generate.switch import to_smiles
@@ -39,6 +49,38 @@ def test_site_hypotheses_respect_whole_motif_and_ambiguous_assignments():
     deletion = Site(anchor=1, removed=0b1100, formula=0, deletion=True)
     real, _ = site_scores([deletion], ((0b0011,), (0b1110,)), np.ones(2), 1, np.array([1, 0]))
     assert np.allclose(real, [0.5])
+
+
+def test_atom_site_signed_evidence_and_posterior_conserve_mass():
+    anchors = (0, 67)
+    right, shuffled = atom_site_scores(68, ((1,), (1 << 67,)), np.ones(2), 1, np.array([1, 0]), anchors=anchors)
+    assert np.allclose(right[list(anchors)], shuffled[list(reversed(anchors))])
+    posterior = atom_site_posterior(right, anchors=anchors)
+    assert np.allclose(posterior[list(anchors)], [0.20, 0.80])
+    assert np.isclose(posterior.sum(), 1)
+    assert not posterior[1:67].any()
+    assert np.isclose(np.exp(right[list(anchors)]).mean(), 1)
+
+
+def test_atom_site_ambiguity_preserves_symmetry_and_missing_channel_is_uniform():
+    right, _ = atom_site_scores(3, ((0b100,), (0b001, 0b010)), np.ones(2), 1, np.array([1, 0]))
+    assert right[0] == right[1] > right[2]
+    for masks in (((0b01, 0b10), (0b10, 0b01)), ((), (0b01,))):
+        right, shuffled = atom_site_scores(2, masks, np.ones(2), 1, np.array([1, 0]))
+        assert np.allclose(right, 0)
+        assert np.allclose(shuffled, 0)
+        assert np.allclose(atom_site_posterior(right), [0.5, 0.5])
+
+
+def test_atom_site_null_preserves_missing_annotations_and_both_channels_weights():
+    masks = ((1,), (), (2,), (4,))
+    weights = np.array([1., 2., 3., 4.])
+    right, shuffled = atom_site_scores(3, masks, weights, 2, np.array([3, 0, 1, 2]))
+    control, _ = atom_site_scores(3, ((4,), (), (1,), (2,)), weights, 2, np.arange(4))
+    assert np.allclose(shuffled, control)
+    assert right[2] > right[1] > right[0]
+    scaled_by_channel, _ = atom_site_scores(3, masks, weights * [3., 3., 2., 2.], 2, np.arange(4))
+    assert np.allclose(right, scaled_by_channel)
 
 
 def test_fragments_are_in_the_same_atom_order_as_the_donor_sites():

@@ -3356,6 +3356,57 @@ These ledgers are evaluation artifacts.
 [Loss graph](experiments/2026-11-25_c3-iterate_formula-loss-graph.md) ·
 [Structure reach](experiments/2026-11-25_c3-iterate_formula-c3-reach.md)
 
+`data/tmp/c3_formula_fit_20261125/` holds the guarded fitted formula posterior.
+`roster/` (340 KiB) binds 6,000 fit and 1,500 selection owners to 19,858
+physical scans. `features/` (84 MiB) seals the 20 ppm native formula menu
+and 588,369 right-spectrum / 61,766 paired hypotheses, with labels stored
+only for fit and selection. `drift/features/` adds the rescaled evidence
+to the unchanged base tape. Its 110 MiB parent also holds the refitted model
+and late ranks. `fit/`, `balanced/` and `mixture/` hold fixed selection
+and score receipts. `precursor-peak/` (28 KiB) binds the retained centroid
+census. Builders are `scripts/editsearch/c3_formula_fit_{inputs,features,read}.py`.
+[Fit roster](experiments/2026-11-25_c3-iterate_formula-fit-roster.md) ·
+[Posterior](experiments/2026-11-25_c3-iterate_formula-posterior.md) ·
+[Shared drift](experiments/2026-11-25_c3-iterate_formula-shared-drift.md)
+`competition/` (102 MiB) extends the same features with six per-peak
+window-relative statistics and stores the refitted models and late read.
+The producer streams likelihood blocks without retaining a peak-by-formula
+file. Consumers are the fitted formula reader and clean-z evaluation.
+[Window-relative evidence](experiments/2026-11-25_c3-iterate_formula-full-window-competition.md)
+`isotopes/` (94 MiB) extends the base tape with precursor and fragment isotope
+evidence and contains the refit and late ranks. Build with
+`scripts/editsearch/c3_formula_isotope.py` and the existing formula reader.
+`data/tmp/c3_formula_isotopes_20261125/census.json` binds the spacing census
+from the 2,282 physical held scans, built by `scripts/editsearch/c3_isotope_census.py`.
+[Isotope evidence](experiments/2026-11-25_c3-iterate_formula-isotopes.md)
+
+`data/tmp/c3_site_20261125/` (816 KiB) holds the signed guarded K16
+spectral donor projection, blind fitted five-formula proposal menus, atom
+and shuffled route slates, exact-support witnesses and the held-only read.
+Build with `scripts/editsearch/c3_site_benchmark.py` and
+`scripts/editsearch/c3_site_support_audit.py`. These are research artifacts
+consumed by the site comparison and historical beam diagnosis.
+[Site posterior](experiments/2026-11-25_c3-iterate_site-posterior.md)
+
+`data/tmp/c3_formula_portfolio_20261125/archive/` (520 KiB) combines
+the fixed K25 guarded K1 slate with up to five distinct candidates from
+each fixed-menu site arm. The signed output and held read are built by
+`scripts/editsearch/c3_formula_site_archive.py`.
+[Fixed-width replay](experiments/2026-11-25_c3-iterate_formula-site-archive.md)
+`part{0,1,2,3}/`, `slate/` and `read/` under the same root hold about
+2.4 MiB of research ledgers for 738 queries. The manifest binds 3,680
+formula plans, the two-hop/bridge candidate geometry across three views,
+fixed K25 issues and held-only reach. Build and read with
+`scripts/editsearch/c3_formula_site_portfolio.py`.
+[Two-hop portfolio](experiments/2026-11-25_c3-iterate_formula-site-portfolio.md)
+
+`data/tmp/c3_site_distance_20261125/final/` (64 KiB) holds exact local
+edit support for the issued K16 donor roster and the actual truth-formula
+portfolio founder attempts. Build with
+`scripts/editsearch/c3_site_distance.py` from the sealed candidate and
+archive receipts. The late diagnostic exports no truth drawings.
+[Founder distance](experiments/2026-11-25_c3-iterate_site-distance.md)
+
 `data/tmp/foundations_20261125/stage3-bag-capacity/` holds the Stage 3
 capacity and K16 prototype receipts. The final `native-geometry/`
 ledger (13 MiB) gives one selected pivot and native/full-catalogue
