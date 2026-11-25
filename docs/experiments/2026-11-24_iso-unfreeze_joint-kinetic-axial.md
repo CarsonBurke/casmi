@@ -403,3 +403,9 @@ candidate opportunity and do not estimate open-world proposal reach.
 | z_other | 517 | .77119 | .76752 | −.00367 [−.01705,+.01003] |
 
 [Signed conditional clean-z report](../../data/tmp/iso_unfreeze_20261124/scores/clean_z/read.json)
+
+W1 fix completed both arms at a 4.3 GiB device peak. The first W1 rest scorer
+25570 also completed, at 7.3 GiB device and 2.9 GiB anon for 1,079 batches in
+130 lease-s. Its partner uses the same inference geometry. The other rest
+part has fewer and smaller physical batches. Charge 9.5 GiB device on the
+remaining rest work and 5.5 GiB for future fix reads.
