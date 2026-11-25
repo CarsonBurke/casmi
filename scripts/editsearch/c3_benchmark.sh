@@ -185,5 +185,4 @@ cpu final-metrics 100s 2G -m scripts.editsearch.c3_read --inputs "$input_root" \
 gpu_follow "$omni_job"
 cpu omni-metrics 100s 2G -m scripts.editsearch.c3_read --inputs "$input_root" \
     --edits "$output_root"/{round1,round2}.parquet --inverse "${inverse[@]}" "${rewrite_args[@]}" \
-    --writer "$output_root/writer.parquet" --forward "$output_root/forward.parquet" \
-    --omni "$output_root/omni_np500.parquet" --out "$output_root/read_omni"
+    --writer "$output_root/writer.parquet" --omni "$output_root/omni_np500.parquet" --out "$output_root/read_omni"

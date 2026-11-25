@@ -158,6 +158,8 @@ def main() -> None:
     truths_path, seeds_path = a.inputs / "truths.parquet", a.inputs / "seeds.parquet"
     truths = pl.read_parquet(truths_path)
     seeds = pl.read_parquet(seeds_path)
+    if a.omni is not None and a.forward is None:
+        truths, seeds = truths.filter(panel="np500"), seeds.filter(panel="np500")
     edits = (pl.concat([pl.read_parquet(p) for p in a.edits])
              .join(truths.select(*QUERY, target="formula"), on=QUERY, validate="m:1")
              .filter(pl.col("formula") == pl.col("target")))
@@ -170,18 +172,20 @@ def main() -> None:
     if a.writer is not None:
         scores.append(pl.read_parquet(a.writer, columns=[*KEY, "writer_pmi"]))
         heads.append("writer_pmi")
-    if a.forward is not None:
-        evidence = pl.read_parquet(a.forward, columns=[*KEY, "fwd_ll"])
-        if a.omni is not None:
-            omni = pl.read_parquet(a.omni, columns=[*KEY, "omni"])
-            if omni.filter(pl.col("panel") != "np500").height:
-                raise ValueError("Omni is held out only on np500")
+    evidence = pl.read_parquet(a.forward, columns=[*KEY, "fwd_ll"]) if a.forward is not None else None
+    if a.omni is not None:
+        omni = pl.read_parquet(a.omni, columns=[*KEY, "omni"])
+        if omni.filter(pl.col("panel") != "np500").height:
+            raise ValueError("Omni is held out only on np500")
+        if evidence is None:
+            scores.append(omni)
+            heads.append("omni")
+        else:
             evidence = pl.concat([evidence.filter(pl.col("panel") != "np500"),
                                   omni.rename({"omni": "fwd_ll"})], how="vertical_relaxed")
+    if evidence is not None:
         scores.append(evidence)
         heads.append("fwd_ll")
-    elif a.omni is not None:
-        ap.error("Omni replacement on np500 requires a guarded clean-z forward score file")
     rewrites = None
     masked = None
     if a.rewrite is not None:
