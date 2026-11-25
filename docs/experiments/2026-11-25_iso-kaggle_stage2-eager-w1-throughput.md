@@ -5,7 +5,7 @@ arm: stage2-eager-w1-throughput
 status: running
 topics: kaggle-serving, speed, compute-infra
 code: src/casmi/isoformer/serve.py
-result: "The 128-query eager FP16 profile is registered after the trainer comparison; GPU 25621 pending."
+result: "The 128-query eager FP16 profile is registered after the trainer comparison; GPU 25623 pending."
 ---
 
 ## 2026-11-25: stage2-eager-w1-throughput (iso-kaggle)
@@ -17,3 +17,7 @@ Reuse the sealed 512-query W1 roster (65,416 visible-panel nominees). Select 128
 Forecast 75–200 wall s, 64–215 CPU-s, 2.3–4.4 GiB host RSS, 5.5–11.2 GiB process VRAM, and 25–70% whole-lease busy. A warm visible-16 lower bound over this W1 geometry is roughly 20 GPU-s, 25 CPU-s, 1.2 GiB host and 3 GiB device. Use 5.5 GiB host, 13.5 GiB VRAM, priority 2, two CPUs and 265 s. Queue after the Stage 2 paired training profile reaches a terminal state so they compete for no simultaneous capacity. [Registered driver](../../data/tmp/iso_kaggle_20261124/profile-w1-sm75.py)
 
 GPU 25621 uses snapshot `68fcced39c66` and the existing sealed shadow package runtime. It holds no lease while waiting for 25614.
+
+Cancel unstarted 25621 to move its dependency to the trainer comparison that covers both changes. The GPU command, runtime package, W1 input cohort, resource forecast, and 265 s cap are identical.
+
+GPU 25623 reuses snapshot `68fcced39c66` and queues after 25622 reaches any terminal state.
