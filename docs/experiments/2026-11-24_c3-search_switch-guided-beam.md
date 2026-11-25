@@ -2,7 +2,7 @@
 date: 2026-11-24
 line: c3-search
 arm: switch-guided-beam
-status: planned
+status: running
 result: unknown
 topics: generation, editsearch-guided, c3-absent-truth, inverse, writer
 ---
@@ -82,3 +82,45 @@ After the common score read, score the identical target-formula np500 slate with
 with identical inverse, writer, and candidate membership. Use the audited weight digest in the launcher.
 Estimate 15–35 useful GPU-s and a 12–25 GPU-s floor for model kernels, 4.5 GiB host peak and 1.2 GiB minimum,
 14 GiB VRAM peak and 6 GiB minimum. The two-worker scorer reads prewarmed graphs and scope resources.
+
+### Panel-sharded first round
+
+Run clean-z round 1 from its complete catalogue, unguided writer and analog seed lanes while the other writer
+archives finish. Those same rows are consumed after the full pool seals. The independent guided writer does not
+enter the search and can finish separately. The stage has 738 queries and at most 70,848 nominations.
+Base the revised cold-key budget on the W0 lane: forecast 0.60–1.05 CPU-h, with 0.48 CPU-h floor for
+certificate work over unique admitted drawings and array-mode expansions. Expected anon peak 1.5 GiB, necessary
+working set .65 GiB. Use four CPU workers, zero GPU. The 96-drawing cap is unchanged.
+
+For np500 use the same round-one options with its separate exact K=40 unguided writer slate. Expect
+0.45–0.78 CPU-h (floor .38 CPU-h), 1.2 GiB peak anon and .6 GiB working minimum. Zero GPU. Its
+2,000–4,000 acquisition count is retained by the signed queries, independent of writer guidance.
+
+### CPU-pack the inverse cross-head
+
+The prior warmed switch scorer's 34.5% busy and 23.21 GiB VRAM show that graph-cache hits alone leave too much
+pair preparation inside the lease. Use the existing bench inverse physical packer on the CPU. It prepares
+fragment windows and every candidate/acquisition tensor, caps a block at 16,384 pairs, and binds the emitted
+record identities to the switch shape. The GPU reads one-batch lookahead from the packed CPU output and reuses
+the same inverse model across panels. Forecast 0.22 CPU-h per round (floor .15), 2.5 GiB anon peak and 1.2 GiB
+minimum for Torch pools and bounded block state. Use four CPU workers and a 5 GiB cap. Declare 24 GiB GPU
+memory and measure both actual peak and busy. The score's useful GPU work estimate remains unchanged.
+
+### Key only candidates with a possible identity match
+
+The first cold clean-z nomination job reached 219 of 1,065 keying batches after 235 wall-s in the key stage.
+This extrapolates to roughly four CPU-s/query before either verifier runs. The full-key implementation fails
+the latency objective even before its MRR read. Stop it and reuse `casmi.chem.key_duplicates` and
+`keys_sharing`. The heavy-atom skeleton is a necessary condition for metric-key equality. Use it to key only
+drawings that can alias another candidate or a fixed slate key. An otherwise unique drawing receives a
+physical row ID. Confirm exact metric keys on the ranked continuation shortlist before the series veto and
+at evaluation wherever a drawing can share its query's truth key. This preserves the nominal endpoint,
+candidate cap and exact identity decisions.
+
+Forecast 0.14–0.30 CPU-h per panel for nomination and selective key checks (floor .10), 1.2 GiB peak anon
+and .6 GiB working minimum. Compute costs of parent certification are charged to their round's CPU job.
+
+Stage the writer/catalogue baseline concurrently with round-one CPU nomination. Its exact drawing union
+uses the same per-round CPU packer and switch weights. Forecast .19 CPU-h for those pairs (minimum .13),
+plus .035 CPU-h for cold shared drawing features. Peak anon 2.5 GiB and floor 1.2, zero GPU during this
+stage. The output is reused by the final comparison.

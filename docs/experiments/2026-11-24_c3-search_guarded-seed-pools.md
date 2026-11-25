@@ -2,7 +2,7 @@
 date: 2026-11-24
 line: c3-search
 arm: guarded-seed-pools
-status: running
+status: completed
 result: "guarded top-16 delta donor coverage vs unrestricted: z_np 91/204 to 195/204; z_other 151/534 to 487/534; np500 224/500 to 475/500"
 topics: generation, editsearch-guided, c3-absent-truth, shortcut-leakage
 ---
@@ -88,3 +88,11 @@ The first guarded K=40 clean-z w=0 lane completed on job 24921 with 29,047 candi
 remaining lanes into independently admitted CPU jobs using the same archives, caps and key logic. Forecast
 0.56 CPU-h (minimum .50) for clean-z guided and 0.4 CPU-h apiece (minimum .36) on np500, with peak anon
 0.65 GiB and 0.4 GiB minimum for each worker set. This changes work placement only.
+
+### Sealed writer and catalogue inputs
+
+The exact K=40 writer slate retains 29,047 unguided and 27,557 guided clean-z rows, plus 19,777 unguided and
+18,319 guided np500 rows. The four lane receipts report 5,442 CPU-s combined and 0.55 GiB largest anon
+peak. The sealed `inputs/` directory holds roughly 15 MiB. Combining the six source slates checks formula,
+seed eligibility and uniqueness by metric key. All 1,238 queries remain on the roster.
+[Input manifest](../../data/tmp/c3_search_20261124/inputs/manifest.json).

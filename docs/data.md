@@ -2665,8 +2665,9 @@ catalogue outputs are 3.0 MiB before analogue and writer slates. The seed tables
 and metric key, and analogues carry the winning spectrum row on each side.
 
 `scripts/editsearch/c3_audit.py` builds exact one- and two-edit witnesses. `scripts/editsearch/c3_beam.py` produces
-bounded per-round candidate tables and prewarms the shared inverse and forward graph caches. It writes aligned
-cache row IDs to individual round NPZ files. `scripts/editsearch/c3_score.py` and `c3_read.py` read the frozen
+bounded per-round candidate tables and prewarms the shared inverse and forward graph caches. Its per-panel
+inverse packs hold the native spectrum–candidate tensors and the checked physical row mapping.
+`scripts/editsearch/c3_score.py` and `c3_read.py` read the frozen
 round tables for target-formula scoring and metric-key issuance. The staged driver is
 `scripts/editsearch/c3_benchmark.sh`. The [registered search](experiments/2026-11-24_c3-search_switch-guided-beam.md)
 defines the scoring, resource and candidate caps.

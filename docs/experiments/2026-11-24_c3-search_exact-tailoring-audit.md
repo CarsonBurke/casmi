@@ -2,8 +2,8 @@
 date: 2026-11-24
 line: c3-search
 arm: exact-tailoring-audit
-status: running
-result: "top-8 guarded catalogue and analogue seeds reach within two verified edits on 43/204 z_np, 54/534 z_other, and 229/500 np500; delta-first adds 2, 0 and 15 beyond catalogue plus unrestricted respectively"
+status: completed
+result: "guarded top-8 catalogue, analogue and writer edits plus top-40 direct writer reach 68/204 z_np and 166/534 z_other before pruning. np500 full pre-pruning union reaches 309/500; delta-first adds 2, 0 and 15 z_np, z_other and np500 cases beyond catalogue plus unrestricted"
 topics: generation, editsearch-guided, c3-absent-truth, np-chemistry
 ---
 
@@ -69,3 +69,25 @@ Audit the eight best eligible unguided writer seeds on both clean-z cells using 
 Predict 5–12 additional z_np edit witnesses beyond direct draws and the prior three-lane union. Estimate
 0.04 CPU-h (floor .03), 0.85 GiB peak anon and .4 GiB minimum, no GPU. The np500 writer source will use
 the same audit once its lane seals.
+
+### Clean-z writer read
+
+Job 24947 used 112.9 CPU-s and 0.574 GiB peak anon. Eight unguided writer seeds reach 25/204 z_np in one move
+and 40/204 in at most two, and 80/534 z_other in one move and 144/534 in at most two. The writer's edit paths
+add 17 z_np and 79 z_other truths outside the direct writer and three fixed seed lanes. The combined union
+reaches 68/204 z_np (.333) and 166/534 z_other (.311), including direct writer draws. This measures witnessed
+support before beam nomination. Reaching .30 in the issued z_np top 25 would require keeping at least 62 of
+the 68 witnessed cases if these were the only available paths.
+[Writer audit receipt](../../data/tmp/c3_search_20261124/audit_z_writer/audit.json).
+
+Run the same top-eight writer witness audit on the newly sealed np500 unguided lane. Predict 40–95 hits within
+two edits and 15–35 outside the fixed seed union. Estimate 0.045 CPU-h (minimum .03), .65 GiB peak anon
+(minimum .4), no GPU.
+
+### Complete np500 read
+
+Job 24968 used 102.5 CPU-s and .665 GiB peak anon. Unguided writer seeds reach 107/500 in one move and
+179/500 within two. Across the four seed lanes, the one-/two-edit union is 216/297 of 500. Including the 107
+direct K=40 writer hits, the union reaches 309/500 (.618). Direct writer top-25 reach is 99/500.
+The full query denominators and mechanical witness counts are independent of downstream ranking.
+[Writer-only np500 receipt](../../data/tmp/c3_search_20261124/audit_np_writer/audit.json).
