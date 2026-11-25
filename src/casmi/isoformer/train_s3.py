@@ -141,7 +141,9 @@ class Stage3TrainConfig:
     qce_weight: float = 1.0
     hard_aux_weight: float = 0.5
     r_only_weight: float = 0.0
+    s3_r_only_weight: float = 0.0
     gauge_weight: float = 0.03
+    truth_gauge_weight: float = 0.0
     ema_epochs: float = 0.25
     val_every_steps: int = 0
     log_every: int = 50
@@ -343,7 +345,7 @@ def evaluate_s3_val(
         assert out.z_absent is not None
         lo = stage3_bag_loss(
             out.score, out.z_absent, bag.cand_valid, meta.truth_idx, meta.bag_has_truth, meta.active,
-            absent_bce_weight=cfg.absent_bce_weight, r_iso=out.r_iso, r_only_weight=cfg.r_only_weight,
+            absent_bce_weight=cfg.absent_bce_weight, r_iso=out.r_iso, r_only_weight=cfg.s3_r_only_weight,
         )
         nb = float(lo.n_bags.item())
         np_ = float(lo.n_present.item())
@@ -514,6 +516,10 @@ def _joint_fit_binding(cfg: Stage3TrainConfig, train: Stage3Pack, val: Stage3Pac
     optimizer_config = _resume_config(cfg)
     if not cfg.library_flash_analog:
         del optimizer_config["library_flash_analog"]  # Legacy optimizer receipts omit the disabled flag.
+    if cfg.s3_r_only_weight == 0.0:
+        optimizer_config.pop("s3_r_only_weight", None)
+    if cfg.truth_gauge_weight == 0.0:
+        optimizer_config.pop("truth_gauge_weight", None)
     return {
         "format": "stage3-kinetic-axial-v1", "config": optimizer_config, "backbone_sha256": sha,
         "inputs": digests, "donor_witness": receipt.file_digest(witness),
@@ -881,8 +887,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
             hc2 = bag2.hard_cols.view(U2, K2, C2)[:, 0, :] if bag2.hard_cols is not None else None
             lo2 = isoformer_loss(
                 out2.ll_weighted.view(U2, K2, C2), out2.w_eff.view(U2, K2, C2), out2.r_iso.view(U2, K2, C2), u2,
-                qce_weight=cfg.qce_weight, gauge_weight=cfg.gauge_weight, hard_cols=hc2, hard_aux_weight=cfg.hard_aux_weight,
-                r_only_weight=cfg.r_only_weight,
+                qce_weight=cfg.qce_weight, gauge_weight=cfg.gauge_weight, truth_gauge_weight=cfg.truth_gauge_weight,
+                hard_cols=hc2, hard_aux_weight=cfg.hard_aux_weight, r_only_weight=cfg.r_only_weight,
             )
             torch._assert_async(torch.isfinite(lo2.total), "nonfinite Stage 2 donor loss")
             (0.5 * cfg.s2_loss_weight * lo2.total).backward()
@@ -903,7 +909,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
             assert out3.z_absent is not None
             lo3 = stage3_bag_loss(
                 out3.score, out3.z_absent, bag3.cand_valid, meta3.truth_idx, meta3.bag_has_truth, meta3.active,
-                absent_bce_weight=cfg.absent_bce_weight, r_iso=out3.r_iso, r_only_weight=cfg.r_only_weight,
+                absent_bce_weight=cfg.absent_bce_weight, r_iso=out3.r_iso, r_only_weight=cfg.s3_r_only_weight,
             )
             l3_tot = 0.5 * cfg.s3_loss_weight * lo3.total
             if cfg.init_stage2 and cfg.trunk_l2_sp_weight > 0.0:
@@ -1059,7 +1065,11 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--trunk-l2-sp-weight", type=float, default=1e-2)
         sp.add_argument("--absent-bce-weight", type=float, default=0.5)
         sp.add_argument("--r-only-weight", type=float, default=0.0)
+        sp.add_argument("--s3-r-only-weight", type=float, default=0.0,
+                        help="un-centred r_iso-only CE on single-query S3 bags (default 0.0 to prevent NP structure prior drift)")
         sp.add_argument("--gauge-weight", type=float, default=0.03)
+        sp.add_argument("--truth-gauge-weight", type=float, default=0.0,
+                        help="off-diagonal gauge weight focused on unit truth columns under non-matching same-formula donors")
         sp.add_argument("--ev-dropout", type=float, default=0.25)
         sp.add_argument("--no-cand-ev", action="store_true")
         sp.add_argument("--library-sidecar", default="")
@@ -1107,7 +1117,9 @@ def main(argv: list[str] | None = None) -> None:
         trunk_l2_sp_weight=args.trunk_l2_sp_weight,
         absent_bce_weight=args.absent_bce_weight,
         r_only_weight=args.r_only_weight,
+        s3_r_only_weight=args.s3_r_only_weight,
         gauge_weight=args.gauge_weight,
+        truth_gauge_weight=args.truth_gauge_weight,
         ev_dropout=args.ev_dropout,
         use_cand_ev=not args.no_cand_ev,
         library_sidecar=args.library_sidecar,

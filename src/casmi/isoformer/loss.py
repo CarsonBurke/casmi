@@ -70,9 +70,14 @@ def offdiag_gauge(r: torch.Tensor, u: Units) -> dict[str, torch.Tensor]:
     mu = (col_w * md).sum(-1, keepdim=True) / w_sum[:, None]
     var = (col_w * (md - mu) ** 2).sum(-1) / w_sum
     two = u.k >= 2
+    is_truth_col = is_truth.any(1)  # (U, C): columns belonging to a real unit member's truth
+    t_has_off = is_truth_col & has_off
+    t_cnt = t_has_off.sum(-1).to(r.dtype).clamp(min=1.0)
+    t_sq = torch.where(t_has_off, m_off * m_off, 0.0).sum(-1) / t_cnt
     return {
         "gauge": torch.where(two, k * sq, 0.0).sum(),
         "gauge_spread": torch.where(two, k * var, 0.0).sum(),
+        "truth_gauge": torch.where(two & t_has_off.any(-1), k * t_sq, 0.0).sum(),
     }
 
 
@@ -84,6 +89,7 @@ def isoformer_loss(
     *,
     qce_weight: float = 1.0,
     gauge_weight: float = 0.05,
+    truth_gauge_weight: float = 0.0,
     hard_cols: torch.Tensor | None = None,
     hard_aux_weight: float = 0.0,
     r_only_weight: float = 0.0,
@@ -122,6 +128,8 @@ def isoformer_loss(
     hard_ce = None
     r_only_ce = None
     total = ce + qce_weight * qce + gauge_weight * gauge
+    if truth_gauge_weight > 0.0:
+        total = total + truth_gauge_weight * (og["truth_gauge"] / denom)
     if hard_cols is not None and hard_aux_weight > 0.0:
         # Ensure every real member's truth column is always included in the unit-shared hard column set
         U, K, C = u.live.shape
