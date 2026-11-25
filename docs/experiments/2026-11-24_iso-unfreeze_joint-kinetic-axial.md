@@ -158,3 +158,67 @@ The first CPU layout submissions (25437–25440) exited during argument parsing 
 table. Bind the missing layout output flag and rerun the same read with a dispatch regression,
 same compute estimates and 2 GiB per job. The four rejected attempts consumed 28 lease-s total
 and peaked below .50 GiB anon.
+
+### 2026-11-24 · Expanded W1 acquisition quarantine
+
+The [independent containment replay](2026-11-24_iso-rag_production-inputs.md) found three
+scored W1 acquisitions and nine full query sources linked to scans eligible for the inherited
+Omni-NP fit. The [backbone audit](2026-11-24_omni-np_v2-clean-restart.md) confirms exposure
+in the V1 optimizer stream and found zero positive witnesses on np500, H1 or clean-z within
+the audited scope. The Stage 3 fit audit found three native bags linked to the W1/reserve
+components. Keep the matched V1 experiment. Rebuild only W1 with all nine signed source
+flags excluded from physical scoring. Compare the complete 2,750-query denominator with
+those queries at zero in both arms, and the exposure-qualified 2,741-query cohort. No result
+from this lineage can certify a W1 score that includes the nine linked sources.
+
+Jobs 25442–25445 produced exact CPU layouts after the argument fix. NP500 uses 1,107 batches
+per view and 412,482–418,250 candidate–scan instances. Its heaviest bucket has 2,621,440
+edge slots and 5,632 instances. H1 uses 1,143–1,155 one-unit batches per shard and at most
+1,572,864 edge slots. W1's rest shards would incur 4,011 and 4,371 separate batch dispatches
+at one unit, mostly on small formula groups. Clean-z has 218–381 one-unit batches per part.
+Check amortization with up to four independent formula groups per batch on the guarded W1
+geometry, and two groups on clean-z. Context membership stays fixed per formula. Freeze the
+same max-units choice in both arms and record it in each individual score receipt. The W1
+rebuild and both layout reads reuse existing edges and graph arrays. Expect 10–35 CPU-s
+(floor 6 CPU-s), ≤1.4 GiB anon (floor .4 GiB), 2 GiB cap and two slots, zero GPU.
+
+CPU 25457–25459 rebuilt the signed W1 projection in 25 lease-s across three jobs
+(.69 GiB maximum anon). Its 350,480 candidates include 2,025 exact truth-present
+queries before scoring. Four-unit packing uses 3,775 batches over seven parts
+versus 14,452 one-unit batches on the pre-quarantine geometry. Single-part maxima
+are 2,097,152 edge slots, 1,664 instances, and 51.1 MB encoded input per batch.
+CPU 25455 packed clean-z at two units in 858 batches over seven parts, versus
+1,707 with one unit, at .60 GiB anon. Clean-z capacity peaks are 786,432 edge slots,
+1,280 instances and 20.5 MB encoded input. Jobs preserve all admitted physical candidates.
+
+### 2026-11-24 · Fixed held-score resource admission
+
+Score only after both sealed 3,423-update final EMAs are available. Use the same exact
+graph cache, spectra, edge counts, proposal, finite scores and packing in the two arms.
+Reuse the historical ~.083 s/batch hot GPU-event interval from clean physical work
+in the [NP500 native parity profile](2026-11-24_iso-unified_serve-shared.md), excluding its
+withdrawn ranking. Correct for our added graph work and higher physical counts. A scoring
+time below is per arm and part. Lower bounds include one forward graph, kinetic likelihood
+and axial read per physical pass, at the profile's calibrated local edge and attention rates.
+Allow independent scheduling and tighten declarations on later jobs using the first
+measured norms. These run in ordinary priority-2 leases with no exclusive controls.
+
+| Panel and part | Max units | Approximate useful GPU-s (floor) | Attempt | Declared device / host |
+|---|---:|---:|---:|---:|
+| NP500 right or perm | 1 | 90–180 (60) | 8m | 13.5 / 5.5 GiB |
+| H1 shard | 1 | 110–210 (72) | 9m | 12.5 / 5.5 GiB |
+| W1 w1-00 to w1-03 | 4 | 36–95 (29) | 5m | 12 / 5.5 GiB |
+| W1 w1-rest-00 or w1-rest-01 | 4 | 75–160 (59) | 7m | 11 / 5.5 GiB |
+| W1 w1-fix | 4 | 6–18 (5) | 3m | 8 / 4.5 GiB |
+| Conditional clean-z | 2 | 10–32 (7) | 3m | 8 / 4.5 GiB |
+
+Expect NP500 and H1 devices to peak around 10.8 and 10 GiB (working-set floors 4
+and 3.5), the heaviest W1 shard around 9.5 (floor 3.5) and clean-z around 6.4
+(floor 2.5). Expect 2.6–4.4 GiB anon per scorer (.9 GiB floor for model state,
+maps, two collators, four prefetched input batches and output workspace), with
+three CPU slots to cover collation and launching. The NP500 A/B right and wrong
+acquisition set is the first read. Admit H1, W1 and clean-z with limits calibrated
+by that read, using the previously registered geometries. CPU rank reads require
+1–14 CPU-s (floor .5) and .5–1.6 GiB peak anonymous (floor .4), 2.5 GiB cap and
+two CPU slots. The final reads include paired intervals and original denominator
+counts and independently verify the same sealed EMA files across each panel.

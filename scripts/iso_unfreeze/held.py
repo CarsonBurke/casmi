@@ -33,6 +33,7 @@ from scripts.setrank.current_w1 import SOURCES as W1_SOURCES
 ID = ("qid", "ik14")
 NATIVE = Path("tmp/omni_np_20261124/eval")
 W1 = Path("tmp/setrank_20261124/cv")
+W1_COPY_AUDIT = Path("tmp/iso_rag_20261124/fit-impact")
 PANELS = ("np500", "h1", "clean_z", "w1")
 ARMS = ("frozen", "unfrozen")
 CAP = 128
@@ -157,6 +158,20 @@ def _np500(data: Path, out: Path, checkpoint: Path) -> tuple[pl.DataFrame, dict,
     return q, parts, inputs | {"nearest": nn, "omni_np": new, "omni_np_receipt": new_meta}
 
 
+def _w1_copy_flags(queries: pl.DataFrame, audit: Path) -> tuple[pl.DataFrame, Path]:
+    manifest = _json(audit / "manifest.json")
+    name = "w1-query-flags.parquet"
+    path = _signed(audit / name, manifest["outputs"][name])
+    identity = ["qid", "pool", "cls", "metric_key"]
+    flags = pl.read_parquet(path).rename({"truth_key": "metric_key"})
+    if (not flags.select(identity).sort("qid").equals(queries.select(identity).sort("qid"))
+            or flags["exclude_from_strict_w1"].null_count()
+            or flags.filter("exclude_from_strict_w1").sort("qid")["qid"].to_list()
+            != sorted(manifest["counts"]["w1_source_copy_qids"])):
+        raise ValueError("W1 containment flags address a different signed query roster")
+    return queries.join(flags.select("qid", "exclude_from_strict_w1"), on="qid", validate="1:1"), path
+
+
 def _w1(data: Path, out: Path) -> tuple[pl.DataFrame, dict, dict]:
     base = data / W1
     sealed = base / "w1-read.json"
@@ -170,6 +185,9 @@ def _w1(data: Path, out: Path) -> tuple[pl.DataFrame, dict, dict]:
         raise ValueError("W1 does not match the signed 128-candidate nomination")
     if rows.group_by("qid", "formula").agg(pl.col("source").n_unique()).filter(pl.col("source") > 1).height:
         raise ValueError("W1 needs joint packing for a formula that crosses native sources")
+    audit = data / W1_COPY_AUDIT
+    q, flags = _w1_copy_flags(q, audit)
+    rows = rows.join(q.filter("exclude_from_strict_w1").select("qid"), on="qid", how="anti")
     parts = {}
     for name in W1_SOURCES:
         native = data / "e2s/omni" / name
@@ -183,7 +201,8 @@ def _w1(data: Path, out: Path) -> tuple[pl.DataFrame, dict, dict]:
             raise ValueError(f"{name}: stale W1 acquisition bag")
         parts[name] = _publish(out, name, native, _with_truth(_projection(native, slate), q),
                                _proposal(slate), "union-topk")
-    return q, parts, {"slots": slots, "queries": queries, "slot_receipt": sealed}
+    return q, parts, {"slots": slots, "queries": queries, "slot_receipt": sealed,
+                      "w1_copy_audit": audit / "manifest.json", "w1_copy_flags": flags}
 
 
 def _full_proposal(native: Path, rows: pl.DataFrame, checkpoint: Path) -> tuple[pl.DataFrame, tuple[Path, Path]]:
@@ -303,6 +322,8 @@ def _part(prepared: Path, name: str) -> tuple[Path, dict, dict]:
     config = binding["config"]["parts"][name]
     for file, digest in config["files"].items():
         _signed(part / file, digest)
+    if binding["config"]["panel"] == "w1" and "w1_copy_flags" not in binding["inputs"]:
+        raise ValueError("W1 held data must bind the inherited-backbone containment audit")
     return part, config, binding
 
 
@@ -396,7 +417,7 @@ def _final_fit_contract(saved: dict) -> tuple[str, dict]:
     return mode, fit
 
 
-def layout(prepared: Path, out: Path) -> None:
+def layout(prepared: Path, out: Path, max_units: int = 1) -> None:
     from casmi.isoformer.eval import _prepare_table_units, _select_fixed_context
     from casmi.omni.evaluate import CostTables, load_table
 
@@ -413,7 +434,7 @@ def layout(prepared: Path, out: Path) -> None:
             selected = _select_fixed_context(table.with_row_index("orig_idx"), anchors,
                                              by_formula=_context_mode(part) == "fixed-formula-ctx")
             _, rs, shapes, bucket = _prepare_table_units(
-                part, selected, queries, store, spectra, counts, 64, 1,
+                part, selected, queries, store, spectra, counts, 64, max_units,
             )
             exact_edges = counts.inst(rs.i_mol, rs.i_spec)[:, 4].sum(dtype=np.int64)
             work = []
@@ -426,10 +447,10 @@ def layout(prepared: Path, out: Path) -> None:
             inputs[name] = [edges, part / "count.json"]
             del counts, rs, spectra, store
     out.parent.mkdir(parents=True, exist_ok=True)
-    receipt.write(out, receipt.receipt(inputs, {"parts": parts, "usage": scope.report()}))
+    receipt.write(out, receipt.receipt(inputs, {"parts": parts, "max_units": max_units, "usage": scope.report()}))
 
 
-def score(prepared: Path, name: str, checkpoint: Path, backbone: Path, out: Path) -> None:
+def score(prepared: Path, name: str, checkpoint: Path, backbone: Path, out: Path, max_units: int = 1) -> None:
     import torch
 
     from casmi.isoformer.checkpoints import require_checkpoint
@@ -456,7 +477,7 @@ def score(prepared: Path, name: str, checkpoint: Path, backbone: Path, out: Path
     with TemporaryDirectory(dir=out.parent, prefix=f".{out.name}-") as workspace, usage.Scope() as scope:
         temp = Path(workspace) / "scores.parquet"
         score_table(checkpoint, part, temp, mode=context_mode, proposal_path=part / "proposal.parquet",
-                    max_units=1, backbone_ckpt=backbone)
+                    max_units=max_units, backbone_ckpt=backbone)
         values = pl.read_parquet(temp)
         if (not values.select(ID).equals(pl.read_parquet(part / "table.parquet", columns=ID))
                 or values.filter(pl.col("scored_by_iso") & ~pl.col("score").is_finite().fill_null(False)).height):
@@ -464,7 +485,7 @@ def score(prepared: Path, name: str, checkpoint: Path, backbone: Path, out: Path
         temp.replace(out)
         digest = receipt.receipt({"prepared": prepared / "manifest.json", "checkpoint": checkpoint,
                                   "edges": part / "edges.npz", "count": part / "count.json", "scores": out},
-                                 {"part": name, "mode": mode, "context_mode": context_mode,
+                                 {"part": name, "mode": mode, "context_mode": context_mode, "max_units": max_units,
                                   "fit": fit, "usage": scope.report()})
         receipt.write(out.with_suffix(".json"), digest)
 
@@ -537,8 +558,9 @@ def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
             rows, bindings = _paired_rows(prepared, part, name, (frozen, unfrozen))
             sources.extend(folder / f"{name}.json" for folder in (frozen, unfrozen))
             pair = [(b["inputs"]["checkpoint"], b["config"]["fit"]) for b in bindings]
-            if (seen is not None and pair != seen) or pair[0][1] != pair[1][1]:
-                raise ValueError("A/B read mixes checkpoints or uses different update counts, axial recipes or fit inputs")
+            if ((seen is not None and pair != seen) or pair[0][1] != pair[1][1]
+                    or bindings[0]["config"]["max_units"] != bindings[1]["config"]["max_units"]):
+                raise ValueError("A/B read mixes checkpoints or differs in fit inputs, recipe, endpoint or packing")
             seen = pair
             if store is not None:
                 _signed(store.path / "meta.json", _json(part / "build.json")["inputs"]["catalogue"])
@@ -567,6 +589,9 @@ def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
         if panel in ("w1", "clean_z"):
             groups.update({pool: pl.col("pool") == pool for pool in q["pool"].unique().sort()})
         if panel == "w1":
+            if per.filter(pl.col("exclude_from_strict_w1") & pl.col("truth_present")).height:
+                raise ValueError("W1 read received a withheld query")
+            groups["without_linked_sources"] = ~pl.col("exclude_from_strict_w1")
             groups.update({f"{pool}/{cls}": (pl.col("pool") == pool) & (pl.col("cls") == cls)
                            for pool, cls in q.select("pool", "cls").unique().sort("pool", "cls").iter_rows()})
         primary = summaries(per, groups, ARMS, (("unfrozen", "frozen"),))
@@ -600,6 +625,8 @@ def main() -> None:
     s = sub.add_parser("score")
     s.add_argument("--part", required=True)
     s.add_argument("--checkpoint", type=Path, required=True)
+    for cmd in (batch_layout, s):
+        cmd.add_argument("--max-units", type=int, choices=(1, 2, 4), default=1)
     r = sub.add_parser("read")
     for arm in ARMS:
         r.add_argument(f"--{arm}", type=Path, required=True)
@@ -615,9 +642,9 @@ def main() -> None:
     elif a.cmd == "shard":
         shard(a.prepared, a.out, a.shard_rows)
     elif a.cmd == "layout":
-        layout(a.prepared, a.out)
+        layout(a.prepared, a.out, a.max_units)
     elif a.cmd == "score":
-        score(a.prepared, a.part, a.checkpoint, a.backbone, a.out)
+        score(a.prepared, a.part, a.checkpoint, a.backbone, a.out, a.max_units)
     else:
         read(a.prepared, a.frozen, a.unfrozen, a.out)
 

@@ -17,6 +17,7 @@ from scripts.iso_unfreeze.held import (
     _label_clean_aliases,
     _projection,
     _publish,
+    _w1_copy_flags,
     query_rr,
     shard,
 )
@@ -26,9 +27,9 @@ def test_layout_cli_binds_prepared_input_and_output(tmp_path, monkeypatch):
     seen = []
     prepared, out = tmp_path / "sealed", tmp_path / "layout.json"
     monkeypatch.setattr(sys, "argv", ["held", "layout", "--prepared", str(prepared), "--out", str(out)])
-    monkeypatch.setattr(held, "layout", lambda source, target: seen.append((source, target)))
+    monkeypatch.setattr(held, "layout", lambda source, target, units: seen.append((source, target, units)))
     held.main()
-    assert seen == [(prepared, out)]
+    assert seen == [(prepared, out, 1)]
 
 
 def test_projection_matches_native_drawing_and_geometry(tmp_path):
@@ -43,6 +44,24 @@ def test_projection_matches_native_drawing_and_geometry(tmp_path):
         _projection(tmp_path, slate.with_columns(row=pl.lit(8)))
     with pytest.raises(ValueError, match="missing"):
         _projection(tmp_path, slate.with_columns(ik14=pl.lit("absent")))
+
+
+def test_w1_containment_flags_match_exact_query_identities(tmp_path):
+    queries = pl.DataFrame({"qid": [2, 3], "pool": ["pub", "pub"], "cls": ["C2", "C3"],
+                            "metric_key": ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB"]})
+    flags_path = tmp_path / "w1-query-flags.parquet"
+    flags = queries.rename({"metric_key": "truth_key"}).with_columns(
+        exclude_from_strict_w1=pl.Series([True, False]),
+    )
+    flags.write_parquet(flags_path)
+    receipt.write(tmp_path / "manifest.json", {
+        "outputs": {flags_path.name: receipt.file_digest(flags_path)},
+        "counts": {"w1_source_copy_qids": [2]},
+    })
+    signed, path = _w1_copy_flags(queries.reverse(), tmp_path)
+    assert path == flags_path and signed.filter("exclude_from_strict_w1")["qid"].to_list() == [2]
+    with pytest.raises(ValueError, match="different signed query roster"):
+        _w1_copy_flags(queries.with_columns(metric_key=pl.lit("CCCCCCCCCCCCCC")), tmp_path)
 
 
 def test_clean_z_resolves_shared_exact_frontier_and_keeps_missing_queries():
@@ -127,7 +146,7 @@ def test_sharding_preserves_whole_query_membership_and_balances_acquisitions(tmp
     proposal = rows.select("qid", "ik14", score=pl.col("row").cast(pl.Float64))
     part = _publish(old, "w1", native, rows, proposal, "union-topk")
     original = {"config": {"panel": "w1", "parts": {"w1": part}, "queries": receipt.file_digest(old / "queries.parquet")},
-                "inputs": {"backbone": {"sha256": "fixture"}}}
+                "inputs": {"backbone": {"sha256": "fixture"}, "w1_copy_flags": {"sha256": "fixture"}}}
     receipt.write(old / "manifest.json", original)
 
     shard(old, new, target=4)
