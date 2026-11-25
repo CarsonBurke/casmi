@@ -274,6 +274,7 @@ def score_table(
     pool: str = "",
     mode: str = "full",
     proposal_path: Path | None = None,
+    partner_proposal_path: Path | None = None,
     topk: int = 64,
     extra_random: int = 0,
     max_units: int = 2,
@@ -304,37 +305,62 @@ def score_table(
     if pool and "pool" in df.columns:
         df = df.filter(pl.col("pool") == pool)
 
-    if mode in ("topk", "topk-plus-random", "full-ctx"):
+    if mode in ("topk", "topk-plus-random", "full-ctx", "union-topk"):
         if proposal_path is None:
             raise ValueError(f"--proposal is required for mode={mode}")
         prop = pl.read_parquet(proposal_path, columns=["qid", "ik14", "score"]).rename({"score": "prop_score"})
         df = df.join(prop, on=["qid", "ik14"], how="left", maintain_order="left")
-        df = df.with_columns(pl.col("prop_score").fill_null(-1e9))
-        # Always rank per `qid` (never splitting multi-formula queries into mismatched chunks!)
-        df = df.with_columns(pl.col("prop_score").rank(method="ordinal", descending=True).over("qid").alias("_rk"))
-        if mode == "full-ctx":
-            cands = 64
-            sel = _build_full_ctx_selection(df, ctx_k=32, cands=cands)
-        elif mode == "topk":
-            sel = df.filter((pl.col("_rk") <= topk) & pl.col("ok")).with_columns(
-                unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True)
+        df = df.with_columns(pl.col("prop_score").fill_nan(-1e9).fill_null(-1e9))
+        if mode == "union-topk":
+            # Leak-free cross-table top-k: rank EVERY (qid, ik14) across `proposal U partner_proposal` blind to truth
+            # formula, keep only rows with union_rk <= topk, and group units by `(qid, formula)` so truth & non-truth
+            # formulas share identical same-formula comparative context! Emits clean `null` outside top-k (no -10 cliff).
+            parts = [prop.select("qid", "ik14", "prop_score")]
+            if partner_proposal_path is not None:
+                p2 = pl.read_parquet(partner_proposal_path, columns=["qid", "ik14", "score"]).rename({"score": "prop_score"})
+                parts.append(p2)
+            u_prop = (
+                pl.concat(parts, how="vertical_relaxed")
+                .unique(subset=["qid", "ik14"], keep="first", maintain_order=True)
+                .with_columns(pl.col("prop_score").fill_nan(-1e9).fill_null(-1e9))
+                .with_columns(pl.col("prop_score").rank(method="ordinal", descending=True).over("qid").alias("_urk"))
+                .select("qid", "ik14", "_urk")
+            )
+            df = df.join(u_prop, on=["qid", "ik14"], how="left", maintain_order="left")
+            sel_base = df.filter((pl.col("_urk") <= topk) & pl.col("ok")).sort(["qid", "formula", "_urk"])
+            # Assign one unit_q per (qid, formula) group (guaranteed <= topk rows per unit!)
+            qf_map = sel_base.select("qid", "formula").unique(maintain_order=True).with_row_index("unit_q")
+            sel = (
+                sel_base.join(qf_map, on=["qid", "formula"], how="left", maintain_order="left")
+                .with_columns(pl.col("unit_q").cast(pl.Int64), is_primary=pl.lit(True))
             )
             cands = topk
         else:
-            # Top-k + extra_random random tail rows per qid (tail-decoy stability check!)
-            rng = np.random.default_rng(seed)
-            df = df.with_columns(pl.Series("_rnd", rng.random(df.height)))
-            top_part = df.filter((pl.col("_rk") <= topk) & pl.col("ok"))
-            tail_part = (
-                df.filter((pl.col("_rk") > topk) & pl.col("ok"))
-                .with_columns(pl.col("_rnd").rank(method="ordinal").over("qid").alias("_trk"))
-                .filter(pl.col("_trk") <= extra_random)
-                .drop("_trk")
-            )
-            sel = pl.concat([top_part, tail_part]).sort(["qid", "_rk"]).with_columns(
-                unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True)
-            )
-            cands = topk + extra_random
+            # Always rank per `qid` (never splitting multi-formula queries into mismatched chunks!)
+            df = df.with_columns(pl.col("prop_score").rank(method="ordinal", descending=True).over("qid").alias("_rk"))
+            if mode == "full-ctx":
+                cands = 64
+                sel = _build_full_ctx_selection(df, ctx_k=32, cands=cands)
+            elif mode == "topk":
+                sel = df.filter((pl.col("_rk") <= topk) & pl.col("ok")).with_columns(
+                    unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True)
+                )
+                cands = topk
+            else:
+                # Top-k + extra_random random tail rows per qid (tail-decoy stability check!)
+                rng = np.random.default_rng(seed)
+                df = df.with_columns(pl.Series("_rnd", rng.random(df.height)))
+                top_part = df.filter((pl.col("_rk") <= topk) & pl.col("ok"))
+                tail_part = (
+                    df.filter((pl.col("_rk") > topk) & pl.col("ok"))
+                    .with_columns(pl.col("_rnd").rank(method="ordinal").over("qid").alias("_trk"))
+                    .filter(pl.col("_trk") <= extra_random)
+                    .drop("_trk")
+                )
+                sel = pl.concat([top_part, tail_part]).sort(["qid", "_rk"]).with_columns(
+                    unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True)
+                )
+                cands = topk + extra_random
     else:
         sel = df.filter(pl.col("ok")).with_columns(unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True))
         cands = 64
@@ -807,8 +833,9 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("--table", required=True)
     sp.add_argument("--out", required=True)
     sp.add_argument("--pool", default="")
-    sp.add_argument("--mode", choices=("full", "full-ctx", "topk", "topk-plus-random"), default="full")
+    sp.add_argument("--mode", choices=("full", "full-ctx", "topk", "topk-plus-random", "union-topk"), default="full")
     sp.add_argument("--proposal", default="")
+    sp.add_argument("--partner-proposal", default="")
     sp.add_argument("--topk", type=int, default=64)
     sp.add_argument("--extra-random", type=int, default=0)
     sp.add_argument("--max-units", type=int, default=2)
@@ -839,6 +866,7 @@ def main(argv: list[str] | None = None) -> None:
             pool=args.pool,
             mode=args.mode,
             proposal_path=Path(args.proposal) if args.proposal else None,
+            partner_proposal_path=Path(args.partner_proposal) if args.partner_proposal else None,
             topk=args.topk,
             extra_random=args.extra_random,
             max_units=args.max_units,
