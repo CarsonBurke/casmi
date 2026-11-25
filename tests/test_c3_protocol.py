@@ -62,3 +62,23 @@ def test_rewrite_sampling_never_crosses_query_identity(monkeypatch):
         writer_canon=pl.Series([-1., -2., -100.]), writer_prior=pl.Series([-1., -2., -2.]))
     actual = choose_rewrites(candidates, writer, draws=1)
     assert actual["ik14"].to_list() == ["A", "B"]
+
+
+def test_selective_identity_certification_and_truth_credit_are_exact(monkeypatch):
+    _scripts(monkeypatch)
+    from c3_beam import _certify
+    from c3_read import truth_aliases
+
+    lactam, lactim = "O=c1cccc[nH]1", "Oc1ccccn1"
+    key = metric_key(lactam)
+    assert key is not None and metric_key(lactim) == key
+    candidates = pl.DataFrame({"panel": ["clean_z", "np500", "np500"], "qid": [7, 7, 7],
+                               "smiles": [lactim, lactim, "CCO"]})
+    seen = pl.DataFrame({"panel": ["clean_z"], "qid": [7], "smiles": [lactam]})
+    guided = pl.DataFrame({"panel": ["np500"], "qid": [7], "smiles": [lactam]})
+    emitted = _certify(candidates, seen, guided, workers=1)
+    assert emitted["ik14"].to_list() == [key, "@CCO"]
+    facts = pl.DataFrame({"panel": ["clean_z", "np500"], "qid": [7, 7],
+                          "smiles": ["CCO", "CCO"], "mkey": [metric_key("CCO")] * 2})
+    matches = truth_aliases(emitted, facts)
+    assert matches.select("panel", "qid", "ik14").rows() == [("np500", 7, "@CCO")]

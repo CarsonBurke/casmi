@@ -8,12 +8,12 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
-from c3_beam import _write
-from c3_inputs import PANELS, ROOT, paths, spectra_path
 
 from casmi import receipt, usage
 from casmi.compile_cache import grant
 from casmi.spectra import SpectrumStore
+from scripts.editsearch.c3_beam import _write
+from scripts.editsearch.c3_inputs import PANELS, ROOT, paths, spectra_path
 
 KEY = ("panel", "qid", "ik14")
 

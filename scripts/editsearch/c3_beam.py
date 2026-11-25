@@ -10,19 +10,18 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
-from c3_inputs import PANELS, ROOT, paths, spectra_path
 
 from casmi import receipt, usage
-from casmi.chem import ELEMENT_MASSES, ELEMENTS, hill, metric_keys
+from casmi.chem import ELEMENT_MASSES, ELEMENTS, hill, key_duplicates, keys_sharing, metric_keys
 from casmi.compile_cache import grant
 from casmi.generate.delta import counts, formula_delta, graph_counts
 from casmi.generate.edit_beam import graph_refs, masked_neighbours, neighbours, parent_graph, shift_sites
 from casmi.generate.switch import to_smiles
+from scripts.editsearch.c3_inputs import PANELS, ROOT, _best_allowed, paths, spectra_path
 
 BASELINE = ("db", "writer")
 GUIDED = "writer_guided"
 ANALOGS = ("analog_any", "analog_delta")
-MOL_COLS = ["qid", "ik14", "smiles", "formula"]
 CANDIDATE_SCHEMA = {
     "panel": pl.String, "qid": pl.Int64, "smiles": pl.String, "formula": pl.String,
     "source": pl.String, "depth": pl.Int64, "proxy": pl.Float64, "move": pl.String,
@@ -127,7 +126,6 @@ def _top_parents(previous: pl.DataFrame, score: pl.DataFrame, width: int, guard:
                  queries: pl.DataFrame) -> pl.DataFrame:
     targets = queries.select("panel", "qid", target="formula")
     ranked = (previous.join(score, on=["panel", "qid", "ik14"], validate="1:1")
-              .join(guard, left_on="ik14", right_on="mkey", how="anti")
               .join(targets, on=["panel", "qid"], validate="m:1")
               .with_columns(terminal=pl.col("formula") == pl.col("target"))
               .with_columns(beam_score=pl.when("terminal").then("joint_mean").otherwise("inv_mean"))
@@ -135,10 +133,50 @@ def _top_parents(previous: pl.DataFrame, score: pl.DataFrame, width: int, guard:
               .sort(["panel", "qid", "beam_score", "ik14"], descending=[False, False, True, False]))
     # The cross-head annotates peaks under the candidate formula. It is not comparable when
     # some states still have to close an elemental gap. Hold a small separate frontier for them.
-    interim = (ranked.filter(~pl.col("terminal")).group_by("panel", "qid", maintain_order=True)
-               .head(max(1, width // 4)))
-    kept = pl.concat([interim, ranked.filter("terminal")]).group_by("panel", "qid", maintain_order=True).head(width)
+    selections = []
+    for panel in ranked["panel"].unique().sort():
+        rows = ranked.filter(pl.col("panel") == panel).rename({"beam_score": "score"})
+        cut = []
+        for terminal, n in ((False, max(1, width // 4)), (True, width)):
+            sub = rows.filter(pl.col("terminal") == terminal)
+            if len(sub):
+                cut.append(_best_allowed(sub, _parent_keys, n, guard["mkey"]))
+        if cut:
+            selections.append(pl.concat(cut).group_by("panel", "qid", maintain_order=True).head(width))
+    kept = pl.concat(selections) if selections else ranked.clear()
     return kept.with_columns(lib_row=pl.lit(None, pl.Int64), query_row=pl.lit(None, pl.Int64))
+
+
+def _parent_keys(batch: pl.DataFrame) -> pl.DataFrame:
+    """Certify shortlisted parents against the same full held identity guard as the initial seeds."""
+    resolved = batch["ik14"].to_numpy().copy()
+    unknown = np.char.startswith(resolved.astype(str), "@")
+    if unknown.any():
+        resolved[unknown] = metric_keys(batch["smiles"].filter(pl.Series(unknown)), workers=grant()).astype(str)
+    return batch.with_columns(mkey=pl.Series(resolved.tolist(), dtype=pl.String))
+
+
+def bag_index(frame: pl.DataFrame) -> pl.DataFrame:
+    return frame.select("panel", "qid").unique(maintain_order=True).with_row_index("bag")
+
+
+def _certify(rows: pl.DataFrame, seen: pl.DataFrame, guided: pl.DataFrame, workers: int) -> pl.DataFrame:
+    """Prove required metric identity comparisons; keep immutable drawing IDs for isolated rows."""
+    ledger = pl.concat([seen.select("panel", "qid", "smiles").with_columns(new=pl.lit(False)),
+                        rows.with_columns(new=pl.lit(True))], how="diagonal")
+    groups = bag_index(ledger)
+    ledger = ledger.join(groups, on=["panel", "qid"], validate="m:1", maintain_order="left")
+    duplicate = key_duplicates(ledger["smiles"], ledger["bag"].to_numpy(), workers)
+    retained = ledger.filter(pl.col("new") & ~pl.Series(duplicate)).drop("new")
+    if guided.height:
+        guides = guided.select("panel", "qid", "smiles").join(groups, on=["panel", "qid"], how="inner", validate="m:1")
+        known = keys_sharing(retained["smiles"], guides["smiles"], workers, groups=retained["bag"].to_numpy(),
+                             target_groups=guides["bag"].to_numpy()).astype(str)
+    else:
+        known = np.full(retained.height, "", dtype="U14")
+    return (retained.drop("bag").with_columns(key=pl.Series(known))
+            .with_columns(ik14=pl.when(pl.col("key") == "").then(pl.lit("@") + pl.col("smiles")).otherwise(pl.col("key")))
+            .drop("key"))
 
 
 def _write(path: Path, frame: pl.DataFrame) -> None:
@@ -149,9 +187,13 @@ def _write(path: Path, frame: pl.DataFrame) -> None:
 
 def propose(a) -> None:
     q = pl.read_parquet(a.inputs / "queries.parquet").sort("panel", "qid")
-    seeds = pl.read_parquet(a.inputs / "seeds.parquet")
+    seed_paths = a.seed_parts or [a.inputs / "seeds.parquet"]
+    seeds = pl.concat([pl.read_parquet(path) for path in seed_paths])
+    if a.panel is not None:
+        q = q.filter(panel=a.panel)
+        seeds = seeds.filter(panel=a.panel)
     guard = pl.read_parquet(a.inputs / "guard_keys.parquet")
-    inputs = [a.inputs / n for n in ("queries.parquet", "seeds.parquet", "guard_keys.parquet")]
+    inputs = [a.inputs / "queries.parquet", a.inputs / "guard_keys.parquet", *seed_paths]
     initial = (seeds.filter(pl.col("source").is_in([*BASELINE, GUIDED]))
                .rename({"mkey": "ik14"}).with_columns(depth=pl.lit(0, pl.Int64), proxy=pl.col("score"),
                                                         move=pl.lit("seed")))
@@ -203,10 +245,7 @@ def propose(a) -> None:
                     results.extend(part)
                     workers.add(work)
             rows = pl.DataFrame(results, schema=CANDIDATE_SCHEMA)
-            key = metric_keys(rows["smiles"], workers=grant()).astype(str)
-            rows = (rows.with_columns(ik14=pl.Series(key)).filter(pl.col("ik14") != "")
-                    .join(seen.select("panel", "qid", "ik14").unique(), on=["panel", "qid", "ik14"], how="anti")
-                    .unique(["panel", "qid", "ik14"], keep="first", maintain_order=True))
+            rows = _certify(rows, seen, initial.filter(source=GUIDED), grant())
         rows = rows.sort("panel", "qid", "ik14")
         _write(a.out, rows)
     report = {"rows": rows.height, "queries_with_candidates": rows.select("panel", "qid").unique().height,
@@ -216,70 +255,102 @@ def propose(a) -> None:
               "workers": workers.report(), "scope": scope.report()}
     receipt.write(a.out.with_suffix(".json"), receipt.receipt({p.name: p for p in inputs}, {
         "depth": a.depth, "rounds": a.rounds, "seed_cap": a.seed_cap, "beam": a.beam, "child_cap": a.child_cap,
-        "slate": a.slate, "localize": a.localize, "rewrite": a.rewrite, "result": report}))
+        "panel": a.panel,
+        "slate": a.slate, "localize": a.localize, "rewrite": a.rewrite, "result": report,
+        "output": receipt.file_digest(a.out)}))
     print(report, flush=True)
 
 
 def prepare(a) -> None:
-    from casmi.structure import featurise
+    import tempfile
 
-    cands = pl.read_parquet(a.candidates, columns=["smiles"])
-    with usage.Scope() as scope:
-        indices = featurise.ensure(cands["smiles"], ("fp", "molgraph", "molstore"), workers=grant())
-        for name in ("fp", "molgraph"):
-            if (indices[name] < 0).any():
-                raise ValueError(f"negative {name} cache row")
-        np.savez(a.out, fp=indices["fp"], molgraph=indices["molgraph"])
-    receipt.write(a.out.with_suffix(".json"), receipt.receipt({"candidates": a.candidates},
-                  {"rows": cands.height, "scope": scope.report(), "output": receipt.file_digest(a.out)}))
+    import torch
+
+    from casmi.structure import featurise
+    from scripts.bench.refit_inverse_scores import prepare as pack
+
+    cands = pl.read_parquet(a.candidates)
+    qpath = a.inputs / "queries.parquet"
+    queries = pl.read_parquet(qpath)
+    config = torch.load(a.ckpt, mmap=True, weights_only=False, map_location="cpu")["config"]
+    p = paths(a.data)
+    checkpoint = receipt.file_digest(a.ckpt)
+    if a.out.exists():
+        raise FileExistsError(a.out)
+    with tempfile.TemporaryDirectory(prefix=f".{a.out.name}-", dir=a.out.parent) as scratch:
+        stage = Path(scratch)
+        with usage.Scope() as scope:
+            # One pass over every new drawing for the inverse and later forward readers.
+            featurise.ensure(cands["smiles"], ("fp", "molgraph", "molstore"), workers=grant())
+            for panel in PANELS:
+                rows = cands.filter(panel=panel)
+                if not len(rows):
+                    continue
+                from casmi.spectra import SpectrumStore
+
+                store = SpectrumStore(spectra_path(p, panel))
+                q = queries.filter(panel=panel).select("qid", "spectra")
+                q = q.with_columns(spectra=pl.Series([[r for r in bag if store.adduct_id[r] >= 0] for bag in q["spectra"]],
+                                                     dtype=pl.List(pl.Int64))).filter(pl.col("spectra").list.len() > 0)
+                rows = rows.join(q.select("qid"), on="qid", how="semi", maintain_order="left")
+                if not len(rows):
+                    continue
+                target = stage / panel
+                target.mkdir()
+                bag_path = target / "queries.parquet"
+                q.write_parquet(bag_path)
+                pairs = rows.group_by("qid").len().join(q, on="qid").select(
+                    (pl.col("len").cast(pl.Int64) * pl.col("spectra").list.len()).sum()).item()
+                specs = {"start": 0, "stop": len(rows), "pairs": pairs}
+                res = pack(bag_path, a.candidates, store, config, specs, target, grant(), candidates=rows,
+                           maximum_block_pairs=16384, random_cache_reads=True, compact_cache_reads=True)
+                res.update(roster=receipt.file_digest(a.candidates), donors=receipt.file_digest(qpath),
+                           corpus_meta=receipt.file_digest(store.path / "meta.parquet"), checkpoint=checkpoint,
+                           outputs={f.name: receipt.file_digest(f) for f in target.iterdir() if f.is_file()})
+                receipt.write(target / "manifest.json", res)
+        receipt.write(stage / "prepare.json", receipt.receipt({"candidates": a.candidates, "queries": qpath, "checkpoint": a.ckpt},
+                      {"rows": len(cands), "scope": scope.report(),
+                       "panels": {f.name: receipt.file_digest(f / "manifest.json") for f in stage.iterdir() if f.is_dir()}}))
+        stage.rename(a.out)
 
 
 def score(a) -> None:
-    import torch
+    from casmi.cuda_graph import use_blocking_sync
+    from casmi.spectra import SpectrumStore
+    from scripts.bench.refit_inverse_scores import load_reader, read
 
-    from casmi.cuda_graph import use_blocking_sync, use_expandable_segments
-    from casmi.inverse.score import JointScoringContext, load_inverse, score_joint
-
-    use_expandable_segments()
     use_blocking_sync()
-    cfg_receipt = json.loads(a.cache_rows.with_suffix(".json").read_text())
-    if (cfg_receipt["inputs"]["candidates"] != receipt.file_digest(a.candidates) or
-            cfg_receipt["config"]["output"] != receipt.file_digest(a.cache_rows)):
-        raise ValueError("inverse rows were prepared for a different candidate file")
-    all_cands = pl.read_parquet(a.candidates).with_row_index("row")
-    all_queries = pl.read_parquet(a.inputs / "queries.parquet")
-    frames = []
-    device = torch.device("cuda")
-    with usage.Scope() as scope, np.load(a.cache_rows) as stored:
-        model, cfg = load_inverse(a.ckpt, device)
-        for panel in PANELS:
-            cands = all_cands.filter(pl.col("panel") == panel)
-            if not len(cands):
-                continue
-            store, _ = _stores(a.data, panel)
-            idx = cands["row"].to_numpy()
-            qs = (all_queries.filter(pl.col("panel") == panel).select("qid", "spectra")
-                  .filter(pl.col("qid").is_in(cands["qid"].unique().implode())))
-            # Some source acquisitions have adducts that the scorer cannot annotate.
-            qs = qs.with_columns(spectra=pl.Series([[r for r in rows if store.adduct_id[r] >= 0] for rows in qs["spectra"]],
-                                                   dtype=pl.List(pl.Int64))).filter(pl.col("spectra").list.len() > 0)
-            valid = cands["qid"].is_in(qs["qid"].implode()).to_numpy()
-            if not valid.any():
-                continue
-            cands = cands.filter(pl.Series(valid))
-            idx = idx[valid]
-            mapped = (stored["fp"][idx], stored["molgraph"][idx])
-            ctx = JointScoringContext(model, cfg, cands.select(MOL_COLS), store, device,
-                                      workers=grant(), mapped_rows=mapped)
-            scored = score_joint(model, cfg, cands.select(MOL_COLS), qs, store, device, grant(),
-                                 capture=True, mapped=(ctx.fp_rows, ctx.graph_rows, ctx.fps, ctx.graphs))
-            frames.append(scored.with_columns(panel=pl.lit(panel), source=cands["source"], depth=cands["depth"], formula=cands["formula"]))
+    prepared = json.loads((a.prepared / "prepare.json").read_text())
+    qpath = a.inputs / "queries.parquet"
+    checkpoint = receipt.file_digest(a.ckpt)
+    if prepared["inputs"] != {"candidates": receipt.file_digest(a.candidates), "checkpoint": checkpoint,
+                              "queries": receipt.file_digest(qpath)}:
+        raise ValueError("packed inverse rows belong to different inputs")
+    p = paths(a.data)
+    all_cands = pl.read_parquet(a.candidates)
+    frames, timings = [], {}
+    with usage.Scope() as scope:
+        reader = load_reader(a.ckpt, "cuda")
+        for panel, digest in prepared["config"]["panels"].items():
+            store = SpectrumStore(spectra_path(p, panel))
+            source = a.prepared / panel
+            manifest = source / "manifest.json"
+            saved = json.loads(manifest.read_text())
+            if (digest != receipt.file_digest(manifest) or saved["checkpoint"] != checkpoint or
+                    saved["corpus_meta"] != receipt.file_digest(store.path / "meta.parquet")):
+                raise ValueError(f"{panel}: packed inverse source changed")
+            timings[panel] = read(source, store, checkpoint, source, reader, saved, pin_inputs=True)
+            original = all_cands.filter(panel=panel).select("qid", "ik14", "smiles", "source", "depth", "formula")
+            scored = pl.read_parquet(source / "inverse.parquet").join(original, on=["qid", "ik14", "smiles"], validate="1:1")
+            if scored.height != saved["rows"]:
+                raise ValueError(f"{panel}: inverse scores do not bind all prepared drawings")
+            frames.append(scored.drop("smiles").with_columns(panel=pl.lit(panel)))
     if not frames:
         raise ValueError("no supported inverse scores")
     _write(a.out, pl.concat(frames))
     receipt.write(a.out.with_suffix(".json"), receipt.receipt({"candidates": a.candidates, "checkpoint": a.ckpt,
-                  "cache_rows": a.cache_rows, "queries": a.inputs / "queries.parquet"},
-                  {"seconds": scope.report(), "scored": sum(t.height for t in frames)}))
+                  "preparation": a.prepared / "prepare.json", "queries": qpath},
+                  {"scope": scope.report(), "scored": sum(t.height for t in frames), "panels": timings}))
 
 
 def main() -> None:
@@ -292,6 +363,8 @@ def main() -> None:
     gen.add_argument("--depth", type=int, required=True)
     gen.add_argument("--rounds", type=int, choices=(1, 2, 3), default=2)
     gen.add_argument("--out", type=Path, required=True)
+    gen.add_argument("--panel", choices=PANELS)
+    gen.add_argument("--seed-parts", type=Path, nargs="+")
     gen.add_argument("--seed-cap", type=int, default=8)
     gen.add_argument("--beam", type=int, default=16)
     gen.add_argument("--child-cap", type=int, default=12)
@@ -304,6 +377,9 @@ def main() -> None:
     gen.add_argument("--no-localize", action="store_false", dest="localize")
     prep = sub.add_parser("prepare")
     prep.set_defaults(run=prepare)
+    prep.add_argument("--inputs", type=Path, required=True)
+    prep.add_argument("--data", type=Path, default=ROOT / "data")
+    prep.add_argument("--ckpt", type=Path, required=True)
     prep.add_argument("--candidates", type=Path, required=True)
     prep.add_argument("--out", type=Path, required=True)
     gpu = sub.add_parser("inverse")
@@ -311,7 +387,7 @@ def main() -> None:
     gpu.add_argument("--inputs", type=Path, required=True)
     gpu.add_argument("--data", type=Path, default=ROOT / "data")
     gpu.add_argument("--candidates", type=Path, required=True)
-    gpu.add_argument("--cache-rows", type=Path, required=True)
+    gpu.add_argument("--prepared", type=Path, required=True)
     gpu.add_argument("--ckpt", type=Path, required=True)
     gpu.add_argument("--out", type=Path, required=True)
     args = root.parse_args()

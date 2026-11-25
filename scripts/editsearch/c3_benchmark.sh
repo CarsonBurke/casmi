@@ -4,11 +4,16 @@ set -euo pipefail
 
 input_root=$(realpath "${1:?expected a sealed c3_inputs output directory}")
 output_root=$(realpath -m "${2:?expected a new benchmark output directory}")
+prebuilt_clean_z=${3:-}
+prebuilt_np500=${4:-}
+prebuilt_baseline=${5:-}
 if [[ -d "$output_root" && -n $(ls -A "$output_root") ]]; then
     printf 'Use a fresh output directory: %s\n' "$output_root" >&2
     exit 1
 fi
 mkdir -p "$output_root"
+export CASMI_CACHE_ROOT
+CASMI_CACHE_ROOT=$(realpath "${CASMI_CACHE_ROOT:-data/cache}")
 
 venv_python="$(git rev-parse --path-format=absolute --git-common-dir)/../.venv/bin/python"
 switch_weights=runs/inverse/inverse2-editft-switch/ema-final.pt
@@ -52,22 +57,71 @@ gpu() {
     shift 4
     local submission job
     submission=$("$venv_python" scripts/omni/snap_submit.py "$name" "$limit" --memory-max "$mem" --vram "$vram" \
-        --line c3-search --cpus 4 --priority 2 -- python "$@")
+        --line c3-search --cpus 4 --priority 2 --env "CASMI_CACHE_ROOT=$CASMI_CACHE_ROOT" -- python "$@")
     printf '%s\n' "$submission"
     job=$(jq --raw-output '.job' <<< "$submission")
-    mlq follow "$job" --no-hooks
+    mlq follow "$job" --no-hooks --timeout 3h
 }
 
-beam=scripts/editsearch/c3_beam.py
-cpu base 110s 2G "$beam" propose --inputs "$input_root" --depth 0 --out "$output_root/base.parquet"
-cpu round1 14m 4G "$beam" propose --inputs "$input_root" --depth 1 --out "$output_root/round1.parquet"
+beam=scripts.editsearch.c3_beam
+if [[ -n "$prebuilt_baseline" ]]; then
+    prebuilt_baseline=$(realpath "$prebuilt_baseline")
+    for item in base.parquet base.sources.parquet base.json; do
+        ln -s "$prebuilt_baseline/$item" "$output_root/$item"
+    done
+else
+    cpu base 110s 2G -m "$beam" propose --inputs "$input_root" --depth 0 --out "$output_root/base.parquet"
+fi
+if [[ -n "$prebuilt_clean_z" ]]; then
+    if [[ -z "$prebuilt_np500" ]]; then
+        prebuilt_np500="$output_root/round1_np500.parquet"
+        cpu round1-np500 19m 4G -m "$beam" propose --inputs "$input_root" --panel np500 --depth 1 --out "$prebuilt_np500"
+    fi
+    "$venv_python" - "$input_root" "$prebuilt_clean_z" "$prebuilt_np500" "$output_root" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+import polars as pl
+from casmi.receipt import file_digest, write
+
+inputs, clean, np500, output = map(Path, sys.argv[1:])
+cl, np = (json.loads(p.with_suffix(".json").read_text()) for p in (clean, np500))
+expected = {"queries.parquet": inputs / "queries.parquet", "guard_keys.parquet": inputs / "guard_keys.parquet",
+            "db.parquet": inputs / "db.parquet", "analogs.parquet": inputs / "analogs.parquet",
+            "clean_z_writer.parquet": inputs / "writer_parts/clean_z_writer.parquet"}
+for panel, rec, path in [("clean_z", cl, clean), ("np500", np, np500)]:
+    needed = ({"queries.parquet": expected["queries.parquet"], "guard_keys.parquet": expected["guard_keys.parquet"],
+              "seeds.parquet": inputs / "seeds.parquet"} if "seeds.parquet" in rec["inputs"] else
+              {k.replace("clean_z_writer", f"{panel}_writer"):
+               inputs / "writer_parts" / f"{panel}_writer.parquet" if k == "clean_z_writer.parquet" else v
+               for k, v in expected.items()})
+    if rec["config"]["panel"] != panel or any(rec["inputs"].get(n) != file_digest(x) for n, x in needed.items()):
+        raise SystemExit(f"{panel} round one uses different seed or guard inputs")
+    actual = file_digest(path)
+    if rec["config"].get("output", actual) != actual or pl.read_parquet(path, columns=["panel"])["panel"].unique().to_list() != [panel]:
+        raise SystemExit(f"{panel} round one shard changed")
+options = ("depth", "rounds", "seed_cap", "beam", "child_cap", "slate", "localize", "rewrite")
+if any(cl["config"][k] != np["config"][k] for k in options):
+    raise SystemExit("round-one shards have different search options")
+rows = pl.concat([pl.read_parquet(clean), pl.read_parquet(np500)]).sort("panel", "qid", "ik14")
+if rows.select("panel", "qid", "ik14").is_duplicated().any():
+    raise SystemExit("round-one shards overlap")
+dest = output / "round1.parquet"
+rows.write_parquet(dest.with_suffix(".tmp.parquet"))
+dest.with_suffix(".tmp.parquet").replace(dest)
+write(dest.with_suffix(".json"), {"clean_z": file_digest(clean), "np500": file_digest(np500),
+                                  "options": {k: cl["config"][k] for k in options}})
+PYTHON
+else
+    cpu round1 23m 4G -m "$beam" propose --inputs "$input_root" --depth 1 --out "$output_root/round1.parquet"
+fi
 for part in round1 base round2 rewrite; do
     if [[ "$part" == round2 ]]; then
-        cpu round2 14m 4G "$beam" propose --inputs "$input_root" --depth 2 \
+        cpu round2 14m 4G -m "$beam" propose --inputs "$input_root" --depth 2 \
             --previous "$output_root/round1.parquet" --scores "$output_root/round1_inv.parquet" \
             --seen "$output_root/round1.parquet" --out "$output_root/round2.parquet"
     elif [[ "$part" == rewrite ]]; then
-        cpu rewrite 8m 3G "$beam" propose --inputs "$input_root" --depth 3 --rounds 3 --rewrite \
+        cpu rewrite 8m 3G -m "$beam" propose --inputs "$input_root" --depth 3 --rounds 3 --rewrite \
             --previous "$output_root/round2.parquet" --scores "$output_root/round2_inv.parquet" \
             --prior-scores "$output_root/round1_inv.parquet" --beam 3 --child-cap 8 --slate 22 \
             --seen "$output_root"/{round1,round2}.parquet --out "$output_root/rewrite.parquet"
@@ -76,10 +130,15 @@ for part in round1 base round2 rewrite; do
             break
         fi
     fi
-    cpu "${part}-features" 8m 5G "$beam" prepare --candidates "$output_root/$part.parquet" \
-        --out "$output_root/${part}_cache.npz"
-    gpu "${part}-inverse" 12m 6G 20 "$beam" inverse --inputs "$input_root" \
-        --candidates "$output_root/$part.parquet" --cache-rows "$output_root/${part}_cache.npz" \
+    if [[ "$part" == base && -n "$prebuilt_baseline" ]]; then
+        test -f "$prebuilt_baseline/base_packed/prepare.json"
+        ln -s "$prebuilt_baseline/base_packed" "$output_root/base_packed"
+    else
+        cpu "${part}-inverse-pack" 15m 5G -m "$beam" prepare --inputs "$input_root" --ckpt "$switch_weights" \
+            --candidates "$output_root/$part.parquet" --out "$output_root/${part}_packed"
+    fi
+    gpu "${part}-inverse" 12m 6G 24 -m "$beam" inverse --inputs "$input_root" \
+        --candidates "$output_root/$part.parquet" --prepared "$output_root/${part}_packed" \
         --ckpt "$switch_weights" --out "$output_root/${part}_inv.parquet"
 done
 rounds=("$output_root"/{base,round1,round2}.parquet)
@@ -90,18 +149,18 @@ if [[ -f "$output_root/rewrite_inv.parquet" ]]; then
     inverse+=("$output_root/rewrite_inv.parquet")
     rewrite_args=(--rewrite "$output_root/rewrite.parquet")
 fi
-cpu final-slate 10m 5G scripts/editsearch/c3_score.py prepare --inputs "$input_root" \
+cpu final-slate 10m 5G -m scripts.editsearch.c3_score prepare --inputs "$input_root" \
     --rounds "${rounds[@]}" --out "$output_root/final"
-gpu final-forward 20m 6G 18 scripts/editsearch/c3_score.py forward --inputs "$input_root" \
+gpu final-forward 20m 6G 18 -m scripts.editsearch.c3_score forward --inputs "$input_root" \
     --prepared "$output_root/final" --ckpt "$forward_weights" --out "$output_root/forward.parquet"
-gpu final-writer 14m 5G 13 scripts/editsearch/c3_score.py writer --inputs "$input_root" \
+gpu final-writer 14m 5G 13 -m scripts.editsearch.c3_score writer --inputs "$input_root" \
     --prepared "$output_root/final" --run "$writer_run" --out "$output_root/writer.parquet"
-cpu final-metrics 100s 2G scripts/editsearch/c3_read.py --inputs "$input_root" \
+cpu final-metrics 100s 2G -m scripts.editsearch.c3_read --inputs "$input_root" \
     --edits "$output_root"/{round1,round2}.parquet --inverse "${inverse[@]}" "${rewrite_args[@]}" \
     --writer "$output_root/writer.parquet" --forward "$output_root/forward.parquet" --out "$output_root/read"
-gpu final-omni-np500 14m 6G 18 scripts/editsearch/c3_score.py omni --inputs "$input_root" \
+gpu final-omni-np500 14m 6G 18 -m scripts.editsearch.c3_score omni --inputs "$input_root" \
     --prepared "$output_root/final" --ckpt "$omni_weights" --out "$output_root/omni_np500.parquet"
-cpu omni-metrics 100s 2G scripts/editsearch/c3_read.py --inputs "$input_root" \
+cpu omni-metrics 100s 2G -m scripts.editsearch.c3_read --inputs "$input_root" \
     --edits "$output_root"/{round1,round2}.parquet --inverse "${inverse[@]}" "${rewrite_args[@]}" \
     --writer "$output_root/writer.parquet" --forward "$output_root/forward.parquet" \
     --omni "$output_root/omni_np500.parquet" --out "$output_root/read_omni"

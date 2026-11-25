@@ -14,7 +14,6 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
-from c3_beam import _group, _init_worker
 
 from casmi import receipt, usage
 from casmi.chem import metric_key
@@ -22,6 +21,7 @@ from casmi.compile_cache import grant
 from casmi.generate.delta import COMPOSED, DIRECT, ZERO, bridges, graph_counts, planned, subtract, tailor
 from casmi.generate.edit_beam import parent_graph
 from casmi.generate.switch import FP_WORDS, Graph, apply_switch, expand, skeleton_hash, to_smiles, wl_hash
+from scripts.editsearch.c3_beam import _group, _init_worker
 
 NO_REFS = np.empty((0, FP_WORDS), np.uint64)
 

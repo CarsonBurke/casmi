@@ -9,7 +9,10 @@ import numpy as np
 import polars as pl
 
 from casmi import receipt
+from casmi.chem import keys_sharing
+from casmi.compile_cache import grant
 from casmi.metric import grouped_rr
+from scripts.editsearch.c3_beam import bag_index
 
 KEY = ["panel", "qid", "ik14"]
 QUERY = KEY[:2]
@@ -78,7 +81,7 @@ def choose_rewrites(candidates: pl.DataFrame, writer: pl.DataFrame, draws: int =
 
 
 def read(truths: pl.DataFrame, seeds: pl.DataFrame, edits: pl.DataFrame, score_tables: list[pl.DataFrame],
-         heads: tuple[str, ...], rewrites: pl.DataFrame | None = None) -> pl.DataFrame:
+         heads: tuple[str, ...], rewrites: pl.DataFrame | None = None, aliases: pl.DataFrame | None = None) -> pl.DataFrame:
     base = (seeds.filter(pl.col("source").is_in(["db", "writer"])).rename({"mkey": "ik14"})
             .select(*KEY).unique().with_columns(base=pl.lit(True)))
     guided = (seeds.filter(source="writer_guided").rename({"mkey": "ik14"})
@@ -90,6 +93,9 @@ def read(truths: pl.DataFrame, seeds: pl.DataFrame, edits: pl.DataFrame, score_t
         truths.select(*QUERY, "mkey"), on=QUERY, validate="m:1").with_columns(is_true=pl.col("mkey") == pl.col("ik14"))
     for attachment in [*memberships, *score_tables]:
         table = table.join(attachment, on=KEY, how="left", validate="1:1")
+    if aliases is not None:
+        table = (table.join(aliases, on=KEY, how="left", validate="1:1")
+                 .with_columns(is_true=pl.col("is_true") | pl.col("match").fill_null(False)))
     table = _calibrate(table.with_columns(pl.col(["base", "guided"]).fill_null(False)), heads)
     base_flag, writer_flag, edit_depth = pl.col("base"), pl.col("guided"), pl.col("edit_depth")
     arms = [
@@ -124,6 +130,18 @@ def summarize(readout: pl.DataFrame) -> tuple[list[dict], list[dict]]:
                          "new_truth_mrr": float(np.where(new, delta, 0).mean()),
                          "existing_truth_mrr_delta": float(np.where(~new, delta, 0).mean())})
     return stats.to_dicts(), measures
+
+
+def truth_aliases(drawings: pl.DataFrame, truths: pl.DataFrame) -> pl.DataFrame:
+    """Resolve only candidate drawings capable of matching their held measurement's metric key."""
+    groups = bag_index(truths)
+    labeled = truths.join(groups, on=QUERY, validate="1:1")
+    drawn = (drawings.select(*KEY, "smiles").unique(KEY, maintain_order=True)
+             .join(labeled.select(*QUERY, "bag", "mkey"), on=QUERY, validate="m:1"))
+    keys = keys_sharing(drawn["smiles"], labeled["smiles"], grant(), groups=drawn["bag"].to_numpy(),
+                        target_groups=labeled["bag"].to_numpy()).astype(str)
+    return (drawn.with_columns(match=pl.Series(keys) == pl.col("mkey"))
+            .filter("match").select(*KEY, "match"))
 
 
 def main() -> None:
@@ -165,11 +183,17 @@ def main() -> None:
     elif a.omni is not None:
         ap.error("Omni replacement on np500 requires a guarded clean-z forward score file")
     rewrites = None
+    masked = None
     if a.rewrite is not None:
         if a.writer is None:
             ap.error("masked rewrite needs calibrated writer likelihoods")
-        rewrites = choose_rewrites(pl.read_parquet(a.rewrite), pl.read_parquet(a.writer))
-    readout = read(truths, seeds, edits, scores, tuple(heads), rewrites)
+        masked = pl.read_parquet(a.rewrite)
+        rewrites = choose_rewrites(masked, pl.read_parquet(a.writer))
+    drawn = [edits.select(*KEY, "smiles")]
+    if masked is not None:
+        drawn.append(masked.select(*KEY, "smiles"))
+    aliases = truth_aliases(pl.concat(drawn), truths)
+    readout = read(truths, seeds, edits, scores, tuple(heads), rewrites, aliases)
     stats, contrasts = summarize(readout)
     a.out.mkdir(parents=True, exist_ok=True)
     readout.write_parquet(a.out / "per_query.parquet")
