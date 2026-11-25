@@ -149,3 +149,25 @@ late truth join. The runner pins one source snapshot for all stages.
 All identical second-pass prompts must yield identical tapes under the
 per-query seed, including spellability fallbacks. The generated graph
 slot bypasses the measured peak encoder's learned slot embedding.
+
+### 2026-11-25 · Release-triggered dispatch
+
+Wait for the successful measured-only endpoint and its signed writer release.
+Start the held tape runner and independent fit-reward staging under separate
+queue paths. The first held runner uses 256 draws per active bag and its
+registered three matched 256-draw continuations. Use the previous native
+geometry census to reserve 3–6 GiB for CPU packing at zero VRAM. Before
+the first verifier read, plan for 8,000–40,000 distinct drawings and
+14,000–85,000 physical pairs. The minimum is one graph and one scan read
+per pair. At the previous cut reader rate this is 15–74 wall-s for cut
+scoring, plus native count/Omni. Expect 12–85 useful GPU-s (floor 8) and
+5–8.8 GiB peak VRAM (floor 3). Reuse exact round-one drawing scores in the
+expanded union. Forecast up to three times the first-stage useful score
+work in the final union. Both score attempts are capped below 21 minutes.
+
+The launch controller is `c3-iterate-after-writer-25579.service`. It follows
+the final MLQ attempt and waits for the producer's signed release. It then
+hands work to the two registered queue runners. The controller itself waits
+outside the compute queue and holds no GPU lease. The source snapshot and run
+outputs are rooted under the existing experiment worktree and
+`data/tmp/c3_iterate_20261125/dispatch/`.

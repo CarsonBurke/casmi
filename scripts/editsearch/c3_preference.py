@@ -51,6 +51,7 @@ def arguments() -> argparse.Namespace:
     parser.add_argument("--min-margin", type=float, default=0.0, help="DPO skips reward differences at or below this value")
     parser.add_argument("--shuffle-reward", action="store_true", help="deterministic within-query reward permutation")
     parser.add_argument("--check", action="store_true", help="CPU-only certification and tensor contract check")
+    parser.add_argument("--profile", action="store_true", help="measure CUDA busy time in the first 50-update slice")
     args = parser.parse_args()
     positive = (args.steps, args.batch_queries, args.batch_candidates, args.save_every,
                 args.lr, args.temperature, args.beta)
@@ -58,6 +59,8 @@ def arguments() -> argparse.Namespace:
         parser.error("step counts, batch sizes, learning rate, temperature and beta must be positive")
     if args.until is not None and not 0 < args.until <= args.steps:
         parser.error("--until must be within the registered training steps")
+    if args.profile and args.until != 50:
+        parser.error("--profile requires the first --until 50 slice")
     if not np.isfinite(args.min_margin) or args.min_margin < 0:
         parser.error("--min-margin must be finite and nonnegative")
     return args
@@ -236,6 +239,12 @@ def run(args: argparse.Namespace, scope: usage.Scope) -> dict:
             finished = int(state["step"])
             if not 0 <= finished <= args.steps:
                 raise ValueError("resume step is outside the registered fit")
+            if args.profile:
+                profile = state.get("profile")
+                if finished != 50 or profile is None or profile["steps"] != 40:
+                    raise ValueError("the resumable CUDA profile does not cover the declared first slice")
+                return counts | {"step": finished, "objective": args.objective,
+                                 "profile": profile, "checkpoint": receipt.file_digest(last)}
             model.load_state_dict(state["model"], strict=True)
             optimizer.load_state_dict(state["optimizer"])
             del state
@@ -244,11 +253,23 @@ def run(args: argparse.Namespace, scope: usage.Scope) -> dict:
         stop = max(finished, stop)
         base_header = {key: base[key] for key in ("config", "vocab", "holdout") if key in base}
         del base
+        profile, profile_result = None, {}
+        if args.profile:
+            from torch.profiler import ProfilerActivity
+            from torch.profiler import profile as cuda_profile
+
+            from scripts.bench.inverse_score_profile import device_times
+
+            profile = cuda_profile(activities=[ProfilerActivity.CUDA])
         train_started = monotonic()
         trace = torch.zeros(2, device=device)
         epoch, order = -1, None
         print(json.dumps({"fit": counts, "resume": finished, "stop": stop}), flush=True)
         for step in range(finished, stop):
+            if profile is not None and step == 10:
+                torch.cuda.synchronize()
+                profile.start()
+                profile_started = monotonic()
             next_epoch, pos = divmod(step, len(active))
             if next_epoch != epoch:
                 epoch = next_epoch
@@ -271,6 +292,16 @@ def run(args: argparse.Namespace, scope: usage.Scope) -> dict:
                 drift = ((scores - ref_scores).masked_fill(~valid, 0)).sum() / valid.sum()
                 trace += torch.stack((loss.detach(), drift))
             index = step + 1
+            if profile is not None and index == stop:
+                torch.cuda.synchronize()
+                wall = monotonic() - profile_started
+                profile.stop()
+                times = device_times(profile)
+                profile_result = {"profile": times | {
+                    "steps": stop - 10, "wall_seconds": wall, "busy_share": times["busy_seconds"] / wall,
+                    "peak_allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
+                    "peak_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
+                }}
             if index % args.save_every == 0 or index == stop:
                 elapsed = index - max(finished, ((index - 1) // args.save_every) * args.save_every)
                 values = (trace / elapsed).cpu().numpy()
@@ -279,7 +310,7 @@ def run(args: argparse.Namespace, scope: usage.Scope) -> dict:
                 print(json.dumps({"step": index, "loss": float(values[0]), "mean_logp_change": float(values[1])}), flush=True)
                 trace.zero_()
                 checkpoint(last, base_header | {"model": model.state_dict(), "step": index, "preference": fit_binding,
-                                                "optimizer": optimizer.state_dict()})
+                                                "optimizer": optimizer.state_dict(), **profile_result})
         development = {}
         if stop == args.steps and len(dev_batches):
             diag = torch.zeros(2, device=device)
@@ -307,7 +338,7 @@ def run(args: argparse.Namespace, scope: usage.Scope) -> dict:
             "step": stop, "objective": args.objective, "trained_parameters": sum(p.numel() for p in params),
             "train_wall_s": monotonic() - train_started, "peak_allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
             "peak_reserved_gib": torch.cuda.max_memory_reserved() / 2**30, "usage": scope.report(),
-            "checkpoint": receipt.file_digest(last), **development,
+            "checkpoint": receipt.file_digest(last), **development, **profile_result,
         }
 
 
