@@ -1,7 +1,8 @@
 """Evaluate the npneg continuations on the frozen np500 DB and W1 dev pools.
 
-CPU: map OUT, pack OUT, fit OUT NAME, report OUT. GPU: score OUT NAME CHECKPOINT.
-The pack copies the mapped molecules once in cache-row order for all checkpoints to reuse.
+CPU: map OUT, pack OUT, pack-pairs OUT CHECKPOINT, fit OUT NAME, report OUT. GPU: score OUT NAME CHECKPOINT.
+The molecule pack copies records in cache-row order. The optional pair pack stages sparse matching evidence
+for checkpoints with the same fragment and peak recipe.
 The fit uses the archived lab e-m1-noprov recipe at its 300-round rung.
 """
 
@@ -16,6 +17,7 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
@@ -34,6 +36,8 @@ BASE_FIT = "e-m1-noprov:mk-s1p"
 RUNS = ("s1-p", "control", "control-seed1", "npneg")
 FEATURES = tuple(f"{kind}_{agg}" for kind in ("inv", "xe", "joint") for agg in ("mean", "max"))
 KEY = ("qid", "ik14")
+BLOCK_CANDIDATES = 8192
+EVIDENCE_FIELDS = ("frag", "fmask", "fstat")
 PANELS = (
     ("np500", NP500 / "rows.parquet", NP500 / "queries.parquet", NP_STORE),
     ("w1", W1_ROWS, W1_QUERIES, W1_STORE),
@@ -202,6 +206,148 @@ def read_molecules(root: Path):
     return array("fp_row"), array("graph_row"), fps, graphs
 
 
+def pair_recipe(model, config: dict) -> dict | None:
+    if model.mol_tower != "graph" or not model.cross_layers or not model.fragment_cuts or model.fragment_alternatives:
+        return None
+    return {"max_peaks": config["max_peaks"], "cross_peaks": model.cross_peaks,
+            "fragment_cuts": model.fragment_cuts, "fragment_alternatives": model.fragment_alternatives}
+
+
+def pair_inputs(pack: Path, spectra: Path, recipe: dict) -> dict:
+    from casmi import chem, fragments, graph_records, molstore
+    from casmi import spectra as spectrum_module
+    from casmi.inverse import annotate, data
+    from casmi.inverse import fragments as inverse_fragments
+    from casmi.inverse import score as inverse
+
+    sources = (chem, fragments, graph_records, molstore, spectrum_module, annotate, data, inverse_fragments, inverse)
+    names = ("adducts.txt", "meta.parquet", "peak_off.npy", "mz.npy", "intensity.npy")
+    return {"pack_sha256": digest(pack / "pack.json"), "recipe": recipe, "block_rows": inverse.BLOCK_CANDS,
+            "part_pairs": inverse.PAIR_CHUNK * inverse.PART_PAIR_CHUNKS,
+            "spectra": {name: stamp(spectra / name) for name in names},
+            "code": {m.__name__: digest(Path(m.__file__)) for m in sources}}
+
+
+def pair_path(out: Path, panel: str, inputs: dict) -> Path:
+    key = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+    return out / "pair-tapes" / panel / key[:20]
+
+
+class PairTape:
+    """The native annotation plan and nonzero evidence, indexed by ring part."""
+
+    def __init__(self, path: Path, inputs: dict):
+        from casmi.inverse.score import JointBlocks
+
+        manifest = json.loads((path / "manifest.json").read_text())
+        arrays = (*JointBlocks.PLAN_ARRAYS, "spec_ids")
+        files = {f"{name}.npy" for name in ("position", "parts", *EVIDENCE_FIELDS, *arrays)}
+        if (manifest["format"] != 1 or manifest["inputs"] != inputs or set(manifest["files"]) != files
+                or any(stamp(path / name) != expected for name, expected in manifest["files"].items())):
+            raise ValueError(f"{path} changed or addresses another pair recipe")
+        self.path = path
+        self.positions = np.load(path / "position.npy", mmap_mode="r", allow_pickle=False)
+        self.fields = {name: np.load(path / f"{name}.npy", mmap_mode="r", allow_pickle=False)
+                       for name in EVIDENCE_FIELDS}
+        self.plan = {name: np.load(path / f"{name}.npy", mmap_mode="r", allow_pickle=False) for name in arrays}
+        self.n_formulas = int(self.plan["formula_id"].max(initial=-1)) + 1
+        parts = np.load(path / "parts.npy", allow_pickle=False)
+        self.parts = {(block, lo): (hi, begin, end) for block, lo, hi, begin, end in parts.tolist()}
+
+    def prepare(self, mapped, recipe: dict, workers: int, device):
+        from casmi.inverse.score import JointBlocks
+
+        blocks = JointBlocks.from_pair_tape(mapped, self.plan, self.n_formulas, recipe, self.fill)
+        return SimpleNamespace(blocks=blocks, spec_ids=self.plan["spec_ids"], items=blocks.uploads(workers, device))
+
+    def fill(self, part, target: dict) -> None:
+        hi, start, end = self.parts[part.block, part.lo]
+        if hi != part.hi:
+            raise ValueError("pair evidence does not address this score part")
+        positions = self.positions[start:end]
+        for name, column in self.fields.items():
+            target[name].reshape((-1, *column.shape[1:]))[positions] = column[start:end]
+
+
+def pair_parts(blocks, index: int):
+    from casmi.inverse.score import PAIRS
+
+    plan = blocks._plan(index)
+    for part in blocks._parts(index, plan):
+        if part.kind == PAIRS:
+            fields = {name: buf.numpy() for name, buf in blocks._collate(part, plan).items()}
+            positions = np.flatnonzero(fields["frag"])
+            sparse = [fields[name].reshape((-1, *fields[name].shape[2:]))[positions] for name in EVIDENCE_FIELDS]
+            yield part, positions.astype(np.int32), *sparse
+
+
+def write_pair_tape(path: Path, blocks, spec_ids: np.ndarray, inputs: dict, workers: int) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from casmi.cache import locked
+    from casmi.inverse.fragments import N_FRAGMENT_STATS
+    from casmi.inverse.store import _PartWriter
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with locked(path.with_suffix(".lock")):
+        if path.exists():
+            PairTape(path, inputs)
+            return
+        with _PartWriter(path) as writer, ThreadPoolExecutor(workers) as pool:
+            columns = (writer.stream("position", np.int32), writer.stream("frag", np.uint8),
+                       writer.stream("fmask", np.int64, (2,)), writer.stream("fstat", np.float32, (N_FRAGMENT_STATS,)))
+            parts = []
+            for window in blocks.windows:
+                for result in pool.map(lambda i: list(pair_parts(blocks, i)), window):
+                    for part, *fields in result:
+                        begin = columns[0].n
+                        for column, values in zip(columns, fields, strict=True):
+                            column.append(values)
+                        parts.append((part.block, part.lo, part.hi, begin, columns[0].n))
+            writer.save("parts", np.asarray(parts, dtype=np.int64).reshape(-1, 5))
+            writer.save("spec_ids", spec_ids)
+            for name in blocks.PLAN_ARRAYS:
+                writer.save(name, getattr(blocks, name))
+            # Seal the NPY headers before taking the output stamps.
+            for column in columns:
+                column.close()
+            writer.streams.clear()
+            writer.commit({"format": 1, "inputs": inputs,
+                           "files": {f.name: stamp(f) for f in writer.tmp.iterdir()}})
+
+
+def pack_pairs(out: Path, checkpoint: Path, only: str | None) -> None:
+    import torch
+
+    from casmi.compile_cache import grant
+    from casmi.inverse import score as inverse
+    from casmi.spectra import SpectrumStore
+
+    cfg = torch.load(checkpoint, map_location="cpu", weights_only=False)["config"]
+    recipe = pair_recipe(inverse.InverseConfig(**cfg["model"]), cfg)
+    if recipe is None:
+        raise ValueError("pair preparation requires the NPneg graph and fragment heads without alternatives")
+    inverse.BLOCK_CANDS = BLOCK_CANDIDATES
+    for panel, roster, queries, source in PANELS:
+        if only is not None and panel != only:
+            continue
+        root = out / "packed" / panel
+        locator = out / "maps" / f"{panel}.npz"
+        pack_manifest(root, {"roster": roster, "queries": queries, "map": locator,
+                             "map_binding": locator.with_suffix(".json")})
+        inputs = pair_inputs(root, source, recipe)
+        path = pair_path(out, panel, inputs)
+        if path.exists():
+            PairTape(path, inputs)
+            continue
+        rows = pl.read_parquet(root / "rows.parquet")
+        query = pl.read_parquet(root / "queries.parquet")
+        blocks, spec_ids = inverse.joint_inputs(rows, query, SpectrumStore(source), **recipe, mapped=read_molecules(root))
+        blocks._warm(blocks._plan(0))  # load the native collators before workers first call them
+        write_pair_tape(path, blocks, spec_ids, inputs, grant())
+        print(f"{panel}: ready {path}", flush=True)
+
+
 def score(out: Path, name: str, checkpoint: Path) -> None:
     import torch
 
@@ -220,20 +366,31 @@ def score(out: Path, name: str, checkpoint: Path) -> None:
         packs.append((panel, root, store, manifest))
     inverse.use_expandable_segments()
     inverse.use_blocking_sync()
-    inverse.BLOCK_CANDS = 8192  # bounded molecule-token slab beside the desktop
+    inverse.BLOCK_CANDS = BLOCK_CANDIDATES  # bounded molecule-token slab beside the desktop
     device = torch.device("cuda")
     model, cfg = inverse.load_inverse(checkpoint, device)
     if model.spec.redirectable:
         raise ValueError("npneg comparison requires physics-conditioned inverse checkpoints")
+    recipe = pair_recipe(model.cfg, cfg)
     record = {"checkpoint": str(checkpoint), "checkpoint_sha256": digest(checkpoint)}
     for panel, root, store, manifest in packs:
         started = time.monotonic()
         binding = manifest["binding"]
         rows = pl.read_parquet(root / "rows.parquet")
         query = pl.read_parquet(root / "queries.parquet")
+        tape = None
+        if recipe is not None and (out / "pair-tapes" / panel).is_dir():
+            inputs = pair_inputs(root, store, recipe)
+            path = pair_path(out, panel, inputs)
+            if path.exists():
+                tape = PairTape(path, inputs)
+        mapped = read_molecules(root)
+        spectra = SpectrumStore(store)
         torch.cuda.reset_peak_memory_stats()
-        scores = inverse.score_joint(model, cfg, rows, query, SpectrumStore(store), device, workers=grant(),
-                                     mapped=read_molecules(root))
+        workers = grant()
+        prepared = tape.prepare(mapped, recipe, workers, device) if tape is not None else None
+        scores = inverse.score_joint(model, cfg, rows, query, spectra, device, workers=workers,
+                                     mapped=mapped, prepared=prepared)
         check_scores(scores, rows, FEATURES)
         path = target / f"{panel}.parquet"
         tmp = path.with_suffix(".tmp")
@@ -250,8 +407,10 @@ def score(out: Path, name: str, checkpoint: Path) -> None:
             "reserved_gib": round(torch.cuda.max_memory_reserved() / 2**30, 3),
             "wall_s": round(time.monotonic() - started, 3),
         }
+        if tape is not None:
+            record[panel]["pair_tape_sha256"] = digest(tape.path / "manifest.json")
         print(json.dumps({panel: record[panel]}), flush=True)
-        del rows, scores
+        del rows, scores, prepared, mapped, tape
         torch.cuda.empty_cache()
     write_json(target / "scores.json", record)
 
@@ -480,19 +639,23 @@ def report(out: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
-    for action in ("map", "pack", "score", "fit", "report"):
+    for action in ("map", "pack", "pack-pairs", "score", "fit", "report"):
         command = sub.add_parser(action)
         command.add_argument("out", type=Path)
         if action in ("score", "fit"):
             command.add_argument("name", choices=RUNS[1:])
-        if action == "score":
+        if action in ("score", "pack-pairs"):
             command.add_argument("checkpoint", type=Path)
+        if action == "pack-pairs":
+            command.add_argument("--panel", choices=tuple(name for name, *_ in PANELS))
     args = parser.parse_args()
     match args.action:
         case "map":
             map_rows(args.out.resolve())
         case "pack":
             pack_rows(args.out.resolve())
+        case "pack-pairs":
+            pack_pairs(args.out.resolve(), args.checkpoint.resolve(), args.panel)
         case "score":
             score(args.out.resolve(), args.name, args.checkpoint.resolve())
         case "fit":

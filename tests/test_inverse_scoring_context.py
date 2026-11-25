@@ -1,5 +1,6 @@
 """CPU checks for persistent scorer preparation, part collation and scoring's order (a toy model, eager)."""
 import dataclasses
+import json
 import os
 from types import SimpleNamespace
 
@@ -361,10 +362,11 @@ def eager_scoring(monkeypatch):
     def keep(x):
         return {k: v.clone() for k, v in x.items()} if isinstance(x, dict) else None if x is None else x.clone()
 
-    def run(workers, *, mapped=None):
+    def run(workers, *, mapped=None, prepared=None):
         pairs = []
         scored = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", workers,
-                                   pair_sink=lambda *t: pairs.append([keep(x) for x in t]), mapped=mapped)
+                                   pair_sink=lambda *t: pairs.append([keep(x) for x in t]), mapped=mapped,
+                                   prepared=prepared)
         return scored, pairs
 
     return cands, run
@@ -639,6 +641,42 @@ def test_npneg_compact_pack_rejects_changed_inputs_or_outputs(tmp_path):
     sources["roster"].write_text("another roster")
     with pytest.raises(ValueError, match="changed or addresses different inputs"):
         evaluate.pack_manifest(pack, sources)
+
+
+def test_npneg_pair_tape_replays_exact_native_score_parts(monkeypatch, tmp_path):
+    from scripts.inverse2.npneg import evaluate
+
+    _, run = eager_scoring(monkeypatch)
+    native = score.joint_inputs
+    blocks = []
+
+    def gather(*args, **kwargs):
+        prepared = native(*args, **kwargs)
+        blocks.append(prepared)
+        return prepared
+
+    monkeypatch.setattr(score, "joint_inputs", gather)
+    expected = run(1)
+    ((native_blocks, spec_ids),) = blocks
+    path = tmp_path / "pairs"
+    binding = {"roster": "fixture"}
+    evaluate.write_pair_tape(path, native_blocks, spec_ids, binding, workers=1)
+    evaluate.write_pair_tape(path, native_blocks, spec_ids, binding, workers=1)
+    tape = evaluate.PairTape(path, binding)
+    assert len(tape.positions) > 0 and not tape.positions.flags.writeable
+    recipe = {name: getattr(native_blocks, name) for name in ("cross_peaks", "fragment_cuts", "fragment_alternatives")}
+    mapped = native_blocks.fp_row, native_blocks.graph_row, native_blocks.fps, native_blocks.graphs
+    prepared = tape.prepare(mapped, recipe, 1, torch.device("cpu"))
+    assert_same_scores(run(1, prepared=prepared), expected)
+    assert len(blocks) == 1 and prepared.blocks.match_windows is None
+    with pytest.raises(ValueError, match="another pair recipe"):
+        evaluate.PairTape(path, {"roster": "changed"})
+    assert evaluate.pair_path(tmp_path, "w1", binding) != evaluate.pair_path(tmp_path, "w1", {"roster": "changed"})
+    manifest = json.loads((path / "manifest.json").read_text())
+    manifest["files"].pop("fmask.npy")
+    evaluate.write_json(path / "manifest.json", manifest)
+    with pytest.raises(ValueError, match="changed or addresses another pair recipe"):
+        evaluate.PairTape(path, binding)
 
 
 def test_scores_from_the_window_tables_are_the_scores_from_the_caches(monkeypatch):

@@ -283,6 +283,13 @@ and graphs, and the identity and acquisition projections. Its manifest
 binds the frozen roster, row map and query table. The score reader maps
 these arrays read-only, so checkpoints share one pack. This is the
 derived lease input for the [scoring experiment](experiments/2026-11-24_hwopt_npneg-compact-lease.md).
+`scripts/inverse2/npneg/evaluate.py pack-pairs` builds optional pair tapes under the evaluation output's
+`pair-tapes/<panel>/<recipe-key>/`. The W1 tape at `data/tmp/hwopt_npneg_capture_20261124/cli/pair-tapes/w1/`
+uses 1.66 GiB for 3,374,453 spectrum–molecule pairs. It stores the native annotation and spectrum-ID
+plan, ring-part offsets, and the positions, masks and statistics of 36,685,701 matched fragment cells.
+`evaluate.py score` reuses the tape across checkpoints with an identical peak and fragment recipe.
+The key binds the compact pack, spectrum store and scoring source. See the
+[paired benchmark](experiments/2026-11-24_hwopt_npneg-capture-ab.md).
 The completed npneg receipts, score tables and ranker artefacts are in
 `data/tmp/npneg_20261124/` (288 MiB including the plan and maps).
 `scripts/inverse2/npneg/evaluate.py` wrote the three arms' scores over
