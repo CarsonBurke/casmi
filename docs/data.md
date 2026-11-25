@@ -177,6 +177,23 @@ The Stage 3 training builder `scripts/iso_unified/lists_s3.py` binds metric keys
 
 `w1-pair/` contains four- and five-reader K128 slates and their independent `eval/` and `evidence/` receipts. `scripts/iso_unified/w1_pair.py` reflinks the counted W1 prefix into `shared/` and appends 1.12 GB of cached graph payload. The common store holds 378,611 candidate draws and 926,700 counted instances. Each scorer view retains all 2,750 bags and 351,632 candidate rows at K128. [Paired W1 read](experiments/2026-11-24_iso-unified_w1-pair.md)
 
+### W1 ranker feature-family autopsy
+
+`data/tmp/w1_autopsy_20261125/` binds the 351,632 W1 K128 candidates to the
+archived `mk` rank matrix and 2,750 query bags. The 7.8 MiB `stage/` contains
+the immutable refit plan, exact physical ordinals, query ledger and V2 rank
+read. `stage-identity/` extends the read with matching keys from the signed
+R4 donor roster. `scripts/w1_autopsy/report.py` builds both without copying
+structure, acquisition or feature tensors. `refits/` (213 MiB) holds one ordered K128
+score vector and fit receipt per 300-round family intervention, built by
+`scripts/w1_autopsy/refit.py`. `archive-check.json` proves direct replay of
+the three reused boosters. `scripts/w1_autopsy/collect.py` binds those inputs
+and writes the paired family and crossed-cell reads under `family/` (488 KiB).
+`pilot-threaded/` (18 MiB) and `pilot-read/` (196 KiB) keep the
+resource probes and interim receipt cited by the refit experiment.
+[Cell ledger](experiments/2026-11-25_w1-autopsy_cell-gap.md) ·
+[Feature-family refits](experiments/2026-11-25_w1-autopsy_family-refits.md)
+
 ### IsoFormer Stage 3 kinetic unfreezing
 
 `data/tmp/iso_unfreeze_20261124/projection.json` binds the strict S3 bags and measured member rows

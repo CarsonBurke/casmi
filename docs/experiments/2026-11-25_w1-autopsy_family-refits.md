@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: w1-autopsy
 arm: family-refits
-status: running
-result: unknown
+status: completed
+result: "24 exact family-OOF K128 refits. Dropping no-pop structure/slate costs .07451 W1 and .13151 NP nonmember. Neighbor analog costs .01895 and .07314. Forward-only .34748 W1, inverse drop gains .05726 on NP nonmembers, and exact-library only .63959 C1."
 topics: ranker-gbdt, eval-protocol, catalogue-prior, shortcut-leakage
 code: scripts/w1_autopsy/arms.py, scripts/w1_autopsy/refit.py
 scratch: data/tmp/w1_autopsy_20261125/
@@ -192,3 +192,167 @@ four-reader nomination union of Kin2, S1-P joint, neighbor
 analog and exact library. They measure a family's role in
 the combiner after nomination. This does not certify all
 historical data exposed to those upstream producers.
+
+The measured Omni columns come from Omni-Kin2. The six raw
+inverse scores come from the released `v3_frag` tape under
+each acquisition's own token. S1-P supplies a nomination
+signal and is distinct from that fitted inverse family. The
+historical `anb_mk` neighbor tape suppresses each candidate's
+own metric key. Its available library still includes related
+owners under historical W1 roles. Exact-library withholding,
+the newer neural donor guard and the nomination guard have
+different ancestry. The family intervals use the same 2,144
+components on the strict panel as the archived LightGBM
+training family partition, up to relabeling.
+
+[Released inverse inputs](2026-11-22_inverse2_s1-p-through-stage-2-pre-registration.md) ·
+[Metric-key analog release](2026-11-21_omni-full_s2o-nbl-mk-release-fit-shipped-for-kaggle-s-port.md)
+
+The first aggregate, CPU 26117, stopped before reading the fits
+because it tried to compare the superseded derived `rag_eligible`
+flag by name. Require equality of every immutable column and
+old rank, and audit exposure with the replacement key join.
+Repeat within the same aggregate budget. All 24 subset fits
+and the parity fit completed. Some follower processes exhausted
+mlq's 16 subscription slots, but the daemon and individual
+signed receipts confirm each of the 22 later jobs succeeded.
+
+### 2026-11-25 · Matched family-OOF results
+
+`e-m1:mk@300` scores .61713 and its 28-column no-pop refit
+scores .57438 on 2,736 common W1 bags. A drop is the base
+MRR@25 minus the score after refitting without the named
+family. Positive numbers are useful conditional evidence on
+this shortlist. The standalone refit is shared between bases
+where the inputs coincide. The popularity family is absent
+from the no-pop base, so it has no no-pop intervention.
+
+| Inputs | Columns | Standalone W1 | Full drop W1 | No-pop drop W1, paired 95% CI | Standalone NP nonmember | Full drop NP nonmember | No-pop drop NP nonmember |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| Exact library | 18 | .05846 | +.00815 | +.00482 [−.00036,+.01013] | .02236 | +.00837 | −.00990 |
+| Neighbor analog | 25 | .28659 | +.01213 | +.01895 [+.01205,+.02601] | .42374 | +.04855 | +.07314 |
+| Omni-Kin2 | 42 | .33962 | +.00916 | +.01429 [+.00664,+.02186] | .27928 | +.02075 | +.02203 |
+| Historical inverse | 36 | .23835 | +.01237 | +.01049 [+.00334,+.01810] | .09335 | −.00139 | −.05726 |
+| Independent forward | 18 | .34748 | +.01626 | +.01380 [+.00710,+.02030] | .26830 | +.02638 | +.01843 |
+| Popularity/catalogue | 28 | .27176 | +.04275 | — | .11906 | +.02926 | — |
+| Structure/slate | 17 | .24219 | +.02529 | +.07451 [+.06362,+.08584] | .47524 | +.13591 | +.13151 |
+| Omni likelihood | 24 | .29335 | +.00436 | +.00390 [−.00144,+.00916] | .17178 | −.01534 | +.01392 |
+| Omni comparative R | 12 | .31907 | +.01130 | +.00639 [+.00018,+.01303] | .21899 | +.01889 | +.01183 |
+
+Both subfamily removals also remove six total-score aliases.
+All removal effects are conditional. Overlap and relearned
+feature interactions prevent adding the effects. This holds
+even for disjoint column families. DreaMS and Spec2FP have
+no direct input columns in either archived ranker. Writer +2q
+is an external overlay and adds .01244 overall and .03640 on
+NP nonmembers above the raw full ranker.
+
+| Cell | N | Highest standalone read | Leading no-pop drop effects |
+| --- | ---: | --- | --- |
+| Public member C2/sk=F | 615 | Structure/slate .31176, neighbor .29443 | Structure/slate .13167, neighbor .03308, inverse .02631, forward .01603 |
+| Enveda C2/sk=F | 536 | Omni .74323, forward .73054, R .72342 | Structure/slate .04064, Omni .01212, R .00672 |
+| Public nonmember C3 | 580 | Forward .24905, Omni .23946 | Structure/slate .04433, neighbor .03099, inverse .02886, forward .02395 |
+| NP nonmember C3 | 97 | Structure/slate .47524, neighbor .42374 | Structure/slate .13151, neighbor .07314, inverse −.05726 |
+| C1 across pools | 175 | Structure/slate .70606, exact library .63959 | Structure/slate .08098, forward .02241, exact library .01499 |
+
+On NP nonmembers the no-pop neighbor cost has paired interval
+[+.01971,+.12346]. Removing the historical inverse helps by
+.05726 [+.01608,+.09895]. The same removal costs .02886
+[+.01567,+.04399] on public nonmember C3. The public-member
+C2/sk=F cell also loses .10772 when dropping popularity from
+the full ranker. On all C3, the popularity cut changes MRR by
++.00136 [−.00925,+.01090]. The broad W1 popularity lift is
+concentrated in historically favorable cells.
+
+The 17-column structure/slate family mixes route, library and
+generation provenance with mass and formula-list geometry.
+The no-pop baseline contains all 17. Dropping them yields the
+archived .49987 noprov overall, .50175 on NP nonmembers and
+.47496 on the 1,713 donor-key-disjoint bags. The last number
+still leads V2 R4 by .18564. This isolates an incumbent input
+advantage but does not identify which of the 17 signals would
+transfer or which can enter a pure-spectral head.
+
+CPU 26120 verified all 24 score tapes and the unchanged W1
+identity and V2 score rank ledger. It took 4.76 in-scope CPU-s,
+10 lease-s, and .84 GiB sampled anon. The 24 valid refits used
+14,524.81 CPU-s total and peaked at 3.38 GiB anon per lease.
+Including the complete parity fit, the totals were 15,306.07
+CPU-s and 3.56 GiB. No GPU was used for the autopsy.
+
+[Full cell and family ledger](../../data/tmp/w1_autopsy_20261125/family/read.json) ·
+[Exact 300-round archive parity](../../data/tmp/w1_autopsy_20261125/archive-check.json)
+
+### 2026-11-25 · Stage 3 evidence priorities
+
+1. **Qualify the new Flash analog path and the neighbor summaries it omits.**
+   The original R25 sidecar chooses the roster with Flash-Entropy
+   and writes measured cosine/modified-cosine values. Mainline
+   `e862e160` now adds the raw entropy, Flash × Tanimoto, entropy⁴
+   weights and normalized aggregate with literal self-key exclusion.
+   Prioritize that already-staged arm. Hold the aligned prefix fixed,
+   compare R4 to R25 at matched feature settings, then disable Flash
+   at fixed R25 to measure the increment on identity-disjoint W1,
+   NP500 and clean z. The target cells are public C2/sk=F and
+   public/NP nonmember C3. If the learned Flash projection leaves
+   the ANB gap, compare an explicit max(Flash × Tanimoto), top-1/top-5
+   Flash-ranked shape and query donor-confidence summary. Validate
+   the live producer, which cannot yet emit native signed Flash
+   evidence for the enabled head.
+   [V4 Flash input and serving scope](2026-11-25_iso-rag_v4-flash-analog-readout.md)
+
+2. **Read independent fragment intensity and actual competitor density.**
+   The forward family has the strongest broad spectral standalone
+   read, .34748. Keep current Stage 3 fragment coverage and peak
+   comparison, and test a guarded independent forward channel with
+   per-acquisition density, explained intensity, and loser margin.
+   Preserve its spectrum-relative comparison over the frozen
+   full shortlist or a measured bounded approximation. The archived
+   forward `readout` receives this density information. Guarded
+   cuts-only readouts or a matched spectral teacher can test it
+   without inheriting the archived model’s exposure. Enveda C2
+   gives the clearest current signal, with .73054 forward-only
+   versus .57476 V2 no-RAG.
+   [Guarded independent forward comparison](2026-11-24_simdata_matched-forward-read.md)
+
+3. **Test explicit native Omni V4 R separately from the trunk upgrade.**
+   The Stage 3 extractor uses structure, query, kinetic emission
+   and per-scan LL. It has its own comparative head. It does not
+   consume the pretrained native `r_cell` or `r_list` scores by
+   loading the Omni backbone. Read guarded V4 LL and R separately
+   on identical candidates and add the native R terms as a centered
+   or distilled signal only if they lift the largest Enveda gap
+   and pass the permuted-proposal gate. R alone beats the LL-group
+   refit .31907 vs .29335 W1 and .72342 vs .67352 in Enveda C2/sk=F.
+   The archive includes historical exposure, so a literal Kin2
+   score or parameter transplant has no strict-panel admission.
+   [Native R audit](2026-11-25_omni-np_kin2-gap.md)
+
+4. **Make exact-reference evidence a separate C1 test.**
+   On C1, exact-library-only .63959 substantially exceeds V2 R4
+   .43488. Retrieve independent references by candidate identity
+   within the allowed role and read high-resolution full and
+   precursor-stripped entropy across compatible scans. V3 reads
+   an exact branch on the signed prefix, while R25 widens the
+   analog tail without authorizing exact matches there. Hold out
+   acquisition copies and read C2/C3 false-reference negatives
+   alongside C1 before promoting this channel.
+   [Independent C1 reference opportunity](2026-11-24_iso-rag_c1-cross-adduct-opportunity.md)
+
+5. **Require a targeted gain before adding another inverse representation.**
+   The six released inverse scores are an independent view that
+   the archived Stage 3 head does not read. Their sign reverses
+   between public and NP nonmembers. Use only a clean S1-P or
+   Spec2FP successor and test disagreement-conditioned gains on
+   shared hard rivals, with explicit NP nonmember and permutation
+   vetoes. There is no released feature-family ablation for
+   DreaMS or Spec2FP.
+
+The deployed ranker has wider shortlist context even at fixed K128.
+A separate matched test of count, formula competition and robust
+spectral pool statistics can preserve this context without
+adding candidate source or popularity to the spectral score.
+Keep route and catalogue priors in the separate calibrated decision
+layer. W1 cells choose what to test. The archived combiner's
+historical exposures and the intervention's fixed nomination
+prevent using these deltas as hidden-board gain estimates.

@@ -3,7 +3,7 @@ date: 2026-11-25
 line: w1-autopsy
 arm: cell-gap
 status: running
-result: "V2 fixed K128 gap: raw LightGBM +.32719 and nopop +.28444 over no-RAG on 2,736. R4 adds .00074 on 2,017 exact-donor-free bags; nopop leads by .24686 there. V3 job 25997 is pending."
+result: "V2 fixed K128 gap: raw LightGBM +.32719 and nopop +.28444 over no-RAG on 2,736. On 1,713 donor-key-disjoint bags R4 adds .00079 [−.00184,+.00328] and nopop leads by .24000. V3 W1 job 25997 is pending."
 topics: ranker-gbdt, eval-protocol, dev-panels, shortcut-leakage
 code: scripts/w1_autopsy/report.py
 scratch: data/tmp/w1_autopsy_20261125/
@@ -139,3 +139,21 @@ The held ranking is unaltered. Prediction is that stricter donor
 disjointness still leaves V2 R4 with less than .01 lift and a
 nopop gap above .20. Include both no-RAG and R4 gap shares if
 job 25997 publishes its two authenticated tapes.
+
+CPU 26110 completed in nine lease-s and 4.57 in-scope CPU-s,
+with 1.28 GiB sampled anon. The 304 ledger matches added to the
+audit are all rivals. All 351,632 candidate rows are readable.
+
+| V2 scope | N | Supported | Full | Nopop | No-RAG | R4 | R4 gain, paired 95% CI |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Exact-channel-free bridge | 2,017 | 1,430 | .58398 | .53982 | .29222 | .29296 | +.00074 [−.00144,+.00322] |
+| All candidate keys disjoint from donors | 1,713 | 1,183 | .57309 | .52933 | .28853 | .28932 | +.00079 [−.00184,+.00328] |
+| C1 or all candidate keys donor-disjoint | 1,821 | 1,291 | .58703 | .54392 | .28701 | .30690 | +.01990 [+.01404,+.02600] |
+
+The nopop lead over R4 stays .24000 [.21781,.26300] on the
+strict donor-disjoint cohort. Its key cells include public-member
+C2/sk=F (.62584 vs .26126, n=422) and Enveda C2/sk=F (.86672
+vs .58522, n=433). The NP nonmember slice shrinks to 23, so
+its .48080 vs .10428 is a conditional diagnostic.
+
+[Signed donor identity and V2 cell read](../../data/tmp/w1_autopsy_20261125/stage-identity/read.json)

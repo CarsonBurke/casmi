@@ -86,9 +86,11 @@ def run(stage: Path, fits: Path, out: Path, *, evaluation_stage: Path | None = N
                 return pl.read_parquet(require_digest(evaluation_stage / name, recorded[name]))
 
             new_baselines = verified_table("baselines.parquet")
+            # The old flag was derived from exact-branch authorization, not actual donor identity.
+            old_columns = [name for name in baselines.columns if name != "rag_eligible"]
             if (not candidate.equals(verified_table("candidates.parquet"))
                     or not queries.equals(verified_table("queries.parquet").select(queries.columns))
-                    or not baselines.equals(new_baselines.select(baselines.columns))):
+                    or not baselines.select(old_columns).equals(new_baselines.select(old_columns))):
                 raise ValueError("evaluation extension changes the authenticated W1 slates or baseline ranks")
             baselines = new_baselines
             sources["evaluation_read"] = fresh
