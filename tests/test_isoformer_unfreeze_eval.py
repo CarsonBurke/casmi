@@ -6,7 +6,12 @@ import torch
 
 from casmi.forward.model import ForwardConfig
 from casmi.isoformer.backbone import backbone_trainable_parameters
-from casmi.isoformer.eval import _select_fixed_context, load_isoformer, load_scoring_models
+from casmi.isoformer.eval import (
+    _build_full_ctx_selection,
+    _select_fixed_context,
+    load_isoformer,
+    load_scoring_models,
+)
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig
 from casmi.omni.model import OmniConfig, OmniModel
 from casmi.omni.train import _omni_record
@@ -35,6 +40,14 @@ def test_formula_fixed_context_keeps_anchors_inside_each_query_formula():
         key = chunk.select("qid", "formula").row(0)
         assert chunk.filter("ctx_anchor")["orig_idx"].to_list() == anchors[key]
     assert sorted(selected.filter("is_primary")["orig_idx"]) == rows.filter("ok")["orig_idx"].to_list()
+
+
+def test_wide_context_rejects_a_chunk_with_no_tail_slot():
+    rows = pl.DataFrame({"qid": [1, 1, 1], "row": range(3), "ok": [True] * 3,
+                         "_rk": range(3)}).with_row_index("orig_idx")
+    assert _build_full_ctx_selection(rows.head(2), ctx_k=2, cands=2).height == 2
+    with pytest.raises(ValueError, match="one slot beyond"):
+        _build_full_ctx_selection(rows, ctx_k=2, cands=2)
 
 
 @pytest.fixture

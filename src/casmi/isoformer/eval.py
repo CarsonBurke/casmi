@@ -321,7 +321,9 @@ def _build_full_ctx_selection(df: pl.DataFrame, ctx_k: int = 32, cands: int = 64
             uq_counter += 1
             continue
         count = int(anchor[s:e].sum()) if fixed else ctx_k
-        tail_step = max(1, cands - count)
+        tail_step = cands - count
+        if tail_step < 1:
+            raise ValueError("chunked candidate lists require at least one slot beyond their context anchors")
         ctx_o = orig[s : s + count]
         ctx_r = rows[s : s + count]
         pos = s + count
@@ -728,6 +730,7 @@ def score_bags(
     p_max_override: int = 0,
     library_map: dict[str, Path] | None = None,
     bag_lane: str | None = None,
+    fixed_anchors: bool = False,
     bag_ids: Sequence[int] | None = None,
     backbone_ckpt: Path | None = None,
     backbone_sha256: str | None = None,
@@ -764,9 +767,8 @@ def score_bags(
             raise ValueError("the scoring sample must name distinct existing bags")
     if bag_lane is not None or bag_ids is not None:
         lists_df = lists_df.join(bags_df.select("bag_id"), on="bag_id", how="semi", maintain_order="left")
-    if bag_lane is not None:
-        if int(lists_df.filter("ok").group_by("bag_id").len()["len"].max() or 0) > cands:
-            raise ValueError("held lane scoring requires an unchunked candidate list for each bag")
+    if bag_lane is not None and int(lists_df.filter("ok").group_by("bag_id").len()["len"].max() or 0) > cands:
+        raise ValueError("held lane scoring requires an unchunked candidate list for each bag")
     lists_df = lists_df.with_row_index("_row_id")
     ck = load_checkpoint(ckpt_path)
     bb_path = _backbone_path(ck)
@@ -790,6 +792,7 @@ def score_bags(
 
     ev_cols = ("ana_wmean", "lib_sim_max", "writer_pmi", "s1p_xe")[: mcfg.n_ev_channels]
     has_any_ev = mcfg.use_cand_ev and any(c in lists_df.columns for c in ev_cols)
+    anchor_slots = torch.arange(cands, device=device) < ctx_k if fixed_anchors else None
 
     n_total = lists_df.height
     out_score = np.full(n_total, np.nan, dtype=np.float64)
@@ -978,7 +981,9 @@ def score_bags(
                     # For chunked >cands bags, pin ctx_mask strictly to the repeated top-ctx_k anchor prefix so tail rows
                     # cannot displace global anchors across chunks.
                     u_a, u_e = int(starts_u[b]), int(rs.ends[b])
-                    if any(uq_is_chunked[u_a:u_e]):
+                    if anchor_slots is not None:
+                        bag = bag._replace(ctx_mask=bag.cand_valid & anchor_slots[None, :])
+                    elif any(uq_is_chunked[u_a:u_e]):
                         pinned = bag.ctx_mask.clone()
                         for loc_u, u_idx in enumerate(range(u_a, u_e)):
                             if uq_is_chunked[u_idx]:
@@ -1022,10 +1027,10 @@ def score_bags(
     )
     out_path.parent.mkdir(parents=True, exist_ok=True)
     final_df.write_parquet(out_path)
-    if mcfg.library_analog or bag_lane is not None:
+    if mcfg.library_analog or bag_lane is not None or fixed_anchors:
         report = receipt.receipt(read_bindings, {"candidates": cands, "ctx_k": ctx_k, "p_max": eff_p_max,
                                                  "hits": hits, "library_ablated": not bool(library_map),
-                                                 "bag_lane": bag_lane})
+                                                 "bag_lane": bag_lane, "fixed_anchors": fixed_anchors})
         report["output"] = receipt.file_digest(out_path)
         receipt.write(out_path.with_suffix(".receipt.json"), report)
     print(f"Wrote {out_path} ({final_df.height:,} rows, n_zabs={len(bag_z_abs)}) in {time.perf_counter()-t0:.1f}s", flush=True)

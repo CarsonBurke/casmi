@@ -15,7 +15,8 @@ Key safety invariants:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from copy import copy
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -25,6 +26,7 @@ import torch
 from torch.utils.data import Dataset
 
 from casmi.cache import release_random
+from casmi.checkpoint import save_atomic
 from casmi.e2s.kpack import PackedSpectra, PackedStore
 from casmi.e2s.ktrain import CostTables
 from casmi.isoformer.data import (
@@ -78,6 +80,15 @@ class Stage3Pack:
     n_absent: int
 
 
+def save_stage3_plan(path: Path, train: Stage3Pack, val: Stage3Pack) -> None:
+    packs = []
+    for pack in (train, val):
+        rows = copy(pack.rs)
+        rows.store = rows.spectra = None
+        packs.append(replace(pack, rs=rows))
+    save_atomic(tuple(packs), path)
+
+
 def audit_ev_channels(lists_df: pl.DataFrame, channels: tuple[str, ...] = EV_CHANNELS) -> tuple[str, ...]:
     """Enable only external chemistry channels with verified non-degenerate positive coverage on training rows."""
     if "is_true" not in lists_df.columns or lists_df.height == 0:
@@ -117,10 +128,8 @@ def build_stage3_pack(
     b_live = bags_df.filter(pl.col("spectra").list.len() > 0)
     l_live = lists_df.join(b_live.select("bag_id", "bag_has_truth"), on="bag_id", how="inner")
     # Cap width to `cands` cleanly (keep truth + lowest-rank rivals if any bag ever exceeds `cands`)
-    if "rank" in l_live.columns:
-        l_live = l_live.sort(["bag_id", "is_true", "rank"], descending=[False, True, False])
-    else:
-        l_live = l_live.sort(["bag_id", "is_true"], descending=[False, True])
+    ties = [name for name in ("rank", "row", "ik14", "key") if name in l_live]
+    l_live = l_live.sort(["bag_id", "is_true", *ties], descending=[False, True, *([False] * len(ties))])
     l_live = l_live.with_columns(pl.cum_count("row").over("bag_id").alias("_pos")).filter(pl.col("_pos") <= cands).drop("_pos")
 
     # Compact bag_id ordering (sorted by scan count + width for tight bucket packing, or shuffled within buckets later)
@@ -128,25 +137,26 @@ def build_stage3_pack(
         l_live.group_by("bag_id")
         .agg(pl.len().alias("_nc"), pl.col("bag_has_truth").first().alias("_ht"))
         .join(b_live.select("bag_id", pl.col("spectra").list.len().alias("_ns")), on="bag_id", how="inner")
+        .sort("bag_id")
     )
     rng = np.random.default_rng(seed)
     b_stats = b_stats.with_columns(pl.Series("_rnd", rng.random(b_stats.height))).sort(["_ns", "_nc", "_rnd"]).with_row_index("q_compact")
 
     l_live = (
-        l_live.join(b_stats.select("bag_id", "q_compact"), on="bag_id", how="inner")
+        l_live.join(b_stats.select("bag_id", "q_compact"), on="bag_id", how="inner", maintain_order="left")
         .with_columns(pl.Series("_crnd", rng.random(l_live.height)))
         .sort(["q_compact", "bag_id", "_crnd"])
         .drop("_crnd")
         .with_row_index("sel_cell")
     )
     if "formula" in l_live.columns:
-        f_vocab = l_live.select("formula").unique().with_row_index("_fid")
+        f_vocab = l_live.select("formula").unique(maintain_order=True).with_row_index("_fid")
         l_live = l_live.join(f_vocab, on="formula", how="left", maintain_order="left")
     else:
         l_live = l_live.with_columns(pl.lit(-1, dtype=pl.Int64).alias("_fid"))
 
     terms = l_live.select("sel_cell", "q_compact", "row", "bag_id").join(
-        b_live.select("bag_id", "spectra"), on="bag_id", how="inner"
+        b_live.select("bag_id", "spectra"), on="bag_id", how="inner", maintain_order="left"
     ).explode("spectra", empty_as_null=False)
     cells = odata.QueryCells.of_terms(
         terms["sel_cell"].to_numpy(), terms["q_compact"].to_numpy(), terms["row"].to_numpy(), terms["spectra"].to_numpy()
@@ -211,6 +221,7 @@ def load_stage3_splits(
     require_sealed_edges: bool = True,
     require_inherited_val: bool = False,
     blocked_bags: pl.Series | None = None,
+    plan: Path | None = None,
 ) -> tuple[Stage3Pack, Stage3Pack, PackedStore, PackedSpectra, np.ndarray]:
     """Load `s3_dir/{manifest.json,bags.parquet,lists_s3.parquet,edges.npz}` opening the receipt's exact `stores.packed`
     and `stores.spectra` (e.g. `switch-pack/packed` with appended switch rows) independently of any legacy store."""
@@ -232,8 +243,14 @@ def load_stage3_splits(
     edges_p = s3_dir / "edges.npz"
     if require_sealed_edges and not edges_p.exists():
         raise FileNotFoundError(f"Missing sealed {edges_p} (wait for edge count seal before fitting)")
-    ct = CostTables(store, spectra, edges_p if edges_p.exists() else None)
     raw_peaks = odata.store_peak_counts(spectra)
+    if plan is not None:
+        tr_pack, val_pack = torch.load(plan, map_location="cpu", weights_only=False)
+        for pack in (tr_pack, val_pack):
+            pack.rs.store, pack.rs.spectra = store, spectra
+        return tr_pack, val_pack, store, spectra, raw_peaks
+
+    ct = CostTables(store, spectra, edges_p if edges_p.exists() else None)
 
     bags = pl.read_parquet(s3_dir / "bags.parquet")
     lists = pl.read_parquet(s3_dir / "lists_s3.parquet")
