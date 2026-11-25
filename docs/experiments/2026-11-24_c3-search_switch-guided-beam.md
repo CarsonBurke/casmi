@@ -279,3 +279,13 @@ Submit the forward, writer and np500 Omni verifiers as independent leases on the
 This arrangement lets controlled admission fit any eligible lease while an older, larger lease waits.
 The original candidate memberships, checkpoint digests, predictions and resource declarations hold.
 [Final CPU preparation receipt](../../data/tmp/c3_search_20261124/benchmark/final/prepare.json).
+
+The same lossless checkpoint and `ListReader(prior=True)` in job 24893 peaked at 3.25 GiB VRAM and
+1.54 GiB host anon. Its fixed batch buckets match this verifier. The C3 replay has a separate graph pool
+per bucket, so allow 8 GiB VRAM for those captures and keep the 5 GiB host cap for its longer input table.
+Lower queued job 25051's declaration using the measured replay. Scoring and its compute forecast are unchanged.
+
+Job 25051 loaded the checkpoint and failed before scoring on a nonexistent writer config field. The
+writer's conditioning is `board`; the sealed config loads with `lossless=True` and `board=0`. Fix the
+compatibility guard and share one CUDA graph pool across its fixed buckets, as in job 24893. The retry
+uses the same prepared slate, digest, 8 GiB VRAM, and 5 GiB host. No prior scores need replacement.
