@@ -262,12 +262,45 @@ def test_stage3_v5_legacy_receipt_omits_disabled_flags():
     assert "int_aux_weight" not in opt0
     assert "library_direct_logit" not in opt0
     assert "lib_aux_weight" not in opt0
+    assert "s3_ll_att_weight" not in opt0
+    assert "s3_ll_att_scale" not in opt0
+    assert "s2_every" not in opt0
 
     c5 = train_s3.Stage3TrainConfig(
-        intensity_physics=True, int_aux_weight=0.25, library_direct_logit=True, lib_aux_weight=0.30
+        intensity_physics=True, int_aux_weight=0.25, library_direct_logit=True, lib_aux_weight=0.30,
+        s3_ll_att_weight=0.50, s3_ll_att_scale=0.30, s2_every=2,
     )
     opt5 = train_s3._stage3_optimizer_config(c5)
     assert opt5["intensity_physics"] is True
     assert opt5["int_aux_weight"] == 0.25
     assert opt5["library_direct_logit"] is True
     assert opt5["lib_aux_weight"] == 0.30
+    assert opt5["s3_ll_att_weight"] == 0.50
+    assert opt5["s3_ll_att_scale"] == 0.30
+    assert opt5["s2_every"] == 2
+
+
+def test_stage3_soft_ll_attenuation_unstarves_close_isomers_without_waking_wrong_formula():
+    """Soft ll attenuation boosts gradient on close in-sample isomers while keeping wrong-formula rivals suppressed."""
+    from casmi.isoformer.loss import stage3_bag_loss
+
+    # Candidate 0 = truth (+4 nat ahead of close isomer cand 1; +40 nat ahead of wrong-formula cand 2)
+    ll = torch.tensor([[0.0, -4.0, -40.0]])
+    r0 = torch.zeros((1, 3), requires_grad=True)
+    r1 = torch.zeros((1, 3), requires_grad=True)
+    z_abs = torch.tensor([-10.0])
+    cv = torch.ones((1, 3), dtype=torch.bool)
+    truth = torch.tensor([0])
+    has_t = torch.tensor([True])
+    act = torch.tensor([True])
+
+    lo_base = stage3_bag_loss(ll + r0, z_abs, cv, truth, has_t, act, absent_bce_weight=0.0, r_iso=r0)
+    lo_base.total.backward()
+    lo_att = stage3_bag_loss(
+        ll + r1, z_abs, cv, truth, has_t, act, absent_bce_weight=0.0, r_iso=r1,
+        ll_weighted=ll, ll_att_weight=0.5, ll_att_scale=0.30,
+    )
+    lo_att.total.backward()
+    # Close isomer (col 1) receives much larger gradient under soft attenuation, while wrong-formula (col 2) stays ~0!
+    assert r1.grad[0, 1].item() > 5.0 * r0.grad[0, 1].item()
+    assert r1.grad[0, 2].item() < 1e-4

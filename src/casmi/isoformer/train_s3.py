@@ -142,6 +142,9 @@ class Stage3TrainConfig:
     hard_aux_weight: float = 0.5
     r_only_weight: float = 0.0
     s3_r_only_weight: float = 0.0
+    s3_ll_att_weight: float = 0.0
+    s3_ll_att_scale: float = 0.30
+    s2_every: int = 1
     gauge_weight: float = 0.03
     truth_gauge_weight: float = 0.0
     ema_epochs: float = 0.25
@@ -497,6 +500,11 @@ def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
         optimizer_config.pop("int_aux_weight", None)
     if cfg.s3_r_only_weight == 0.0 and cfg.r_only_weight == 0.0:
         optimizer_config.pop("s3_r_only_weight", None)
+    if cfg.s3_ll_att_weight == 0.0:
+        optimizer_config.pop("s3_ll_att_weight", None)
+        optimizer_config.pop("s3_ll_att_scale", None)
+    if cfg.s2_every == 1:
+        optimizer_config.pop("s2_every", None)
     if cfg.truth_gauge_weight == 0.0:
         optimizer_config.pop("truth_gauge_weight", None)
     return optimizer_config
@@ -535,7 +543,7 @@ def _joint_fit_binding(cfg: Stage3TrainConfig, train: Stage3Pack, val: Stage3Pac
                 or stage_inputs["raw_peak_offsets"] != receipt.file_digest(raw / "peak_off.npy")
                 or stage_inputs["spectra_offsets"] != receipt.file_digest(groups / "spectra/off.npy")):
             raise ValueError("the backbone, Flash sidecar or spectra differ from the counted V4 fit")
-    if (stage_cfg["donor_missing"] or stage_cfg["steps"] != cfg.fixed_steps
+    if (stage_cfg["donor_missing"] or cfg.fixed_steps <= 0 or cfg.fixed_steps > stage_cfg["steps"]
             or stage_cfg["s3_units"] != cfg.s3_max_units
             or stage_cfg["s3_inputs"] != stage3_binding(s3, s3 / "edges.npz")
             or max(stage_cfg["donor_widest"], stage_cfg["s3_widest"]) > cfg.hits
@@ -894,49 +902,53 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         # Match the original Python float sums, in update order, without reading back every step.
         acc = torch.zeros(5, dtype=torch.float64, device=device)
         acc_count = 0
+        last_s2_ce = torch.zeros((), dtype=torch.float32, device=device)
         b_offset = start_batch if ep == start_epoch else 0
 
         for loc_i, (bk3, buf3, pre3, meta3) in enumerate(_S3Prefetcher(s3_loader, device)):
             if profile_steps:
                 t_s0 = time.perf_counter()
-            try:
-                bk2, buf2, pre2 = next(s2_it)
-            except StopIteration:
-                s2_it = iter(_BatchPrefetcher(s2_loader, device))
-                bk2, buf2, pre2 = next(s2_it)
 
-            # 1. Stage 2 donor-centred micro-batch (pins b(c)=0 via offdiag_gauge + sharpens isomers)
-            sh2 = s2_shapes[bk2]
-            v2 = views(buf2, s2_layouts[bk2])
-            call2 = (model, backbone, v2, sh2, pre2, cfg, mcfg, device)
+            # 1. Stage 2 donor-centred micro-batch (pins b(c)=0 via offdiag_gauge/truth_gauge + sharpens isomers)
+            run_s2 = (cfg.s2_every <= 1) or (opt_step % cfg.s2_every == 0)
             check_initial = verify_initial and opt_step == 0
-            if check_initial:
-                ref2 = _frozen_reference(partial(_slice_forward, *call2, require_edges=True), backbone, device)
-            out2, bag2, u2 = _slice_forward(*call2, require_edges=binding is not None)
-            if check_initial:
-                initial_parity["s2"] = _compare_initial_scores(ref2, out2, bag2)
-                del ref2
-            if profile_steps and opt_step == 0:
-                init_scores["s2"] = hashlib.sha256(out2.score.detach().float().contiguous().cpu().numpy()).hexdigest()
-            U2, K2, C2 = sh2.units, sh2.members, sh2.cands
-            hc2 = bag2.hard_cols.view(U2, K2, C2)[:, 0, :] if bag2.hard_cols is not None else None
-            lo2 = isoformer_loss(
-                out2.ll_weighted.view(U2, K2, C2), out2.w_eff.view(U2, K2, C2), out2.r_iso.view(U2, K2, C2), u2,
-                qce_weight=cfg.qce_weight, gauge_weight=cfg.gauge_weight, truth_gauge_weight=cfg.truth_gauge_weight,
-                hard_cols=hc2, hard_aux_weight=cfg.hard_aux_weight, r_only_weight=cfg.r_only_weight,
-            )
-            l2_tot = lo2.total
-            if cfg.int_aux_weight > 0.0 and out2.s_int is not None and model.intensity_physics is not None:
-                tau_i = torch.exp(model.intensity_physics.log_tau_int.clamp(-2.0, 3.0))
-                s_int2 = (out2.s_int * tau_i).view(U2, K2, C2)
-                lo2_int = isoformer_loss(
-                    torch.zeros_like(s_int2), torch.ones_like(s_int2), s_int2, u2,
+            if run_s2:
+                try:
+                    bk2, buf2, pre2 = next(s2_it)
+                except StopIteration:
+                    s2_it = iter(_BatchPrefetcher(s2_loader, device))
+                    bk2, buf2, pre2 = next(s2_it)
+                sh2 = s2_shapes[bk2]
+                v2 = views(buf2, s2_layouts[bk2])
+                call2 = (model, backbone, v2, sh2, pre2, cfg, mcfg, device)
+                if check_initial:
+                    ref2 = _frozen_reference(partial(_slice_forward, *call2, require_edges=True), backbone, device)
+                out2, bag2, u2 = _slice_forward(*call2, require_edges=binding is not None)
+                if check_initial:
+                    initial_parity["s2"] = _compare_initial_scores(ref2, out2, bag2)
+                    del ref2
+                if profile_steps and opt_step == 0:
+                    init_scores["s2"] = hashlib.sha256(out2.score.detach().float().contiguous().cpu().numpy()).hexdigest()
+                U2, K2, C2 = sh2.units, sh2.members, sh2.cands
+                hc2 = bag2.hard_cols.view(U2, K2, C2)[:, 0, :] if bag2.hard_cols is not None else None
+                lo2 = isoformer_loss(
+                    out2.ll_weighted.view(U2, K2, C2), out2.w_eff.view(U2, K2, C2), out2.r_iso.view(U2, K2, C2), u2,
                     qce_weight=cfg.qce_weight, gauge_weight=cfg.gauge_weight, truth_gauge_weight=cfg.truth_gauge_weight,
+                    hard_cols=hc2, hard_aux_weight=cfg.hard_aux_weight, r_only_weight=cfg.r_only_weight,
                 )
-                l2_tot = l2_tot + cfg.int_aux_weight * lo2_int.total
-            torch._assert_async(torch.isfinite(l2_tot), "nonfinite Stage 2 donor loss")
-            (0.5 * cfg.s2_loss_weight * l2_tot).backward()
-            del bag2, out2, u2
+                l2_tot = lo2.total
+                if cfg.int_aux_weight > 0.0 and out2.s_int is not None and model.intensity_physics is not None:
+                    tau_i = torch.exp(model.intensity_physics.log_tau_int.clamp(-2.0, 3.0))
+                    s_int2 = (out2.s_int * tau_i).view(U2, K2, C2)
+                    lo2_int = isoformer_loss(
+                        torch.zeros_like(s_int2), torch.ones_like(s_int2), s_int2, u2,
+                        qce_weight=cfg.qce_weight, gauge_weight=cfg.gauge_weight, truth_gauge_weight=cfg.truth_gauge_weight,
+                    )
+                    l2_tot = l2_tot + cfg.int_aux_weight * lo2_int.total
+                torch._assert_async(torch.isfinite(l2_tot), "nonfinite Stage 2 donor loss")
+                (0.5 * cfg.s2_loss_weight * l2_tot).backward()
+                last_s2_ce = lo2.ce.detach()
+                del bag2, out2, u2
 
             # 2. Stage 3 unified multi-formula + certified_edit + ABSENT micro-batch
             sh3 = s3_tr_pack.shapes[bk3]
@@ -954,6 +966,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
             lo3 = stage3_bag_loss(
                 out3.score, out3.z_absent, bag3.cand_valid, meta3.truth_idx, meta3.bag_has_truth, meta3.active,
                 absent_bce_weight=cfg.absent_bce_weight, r_iso=out3.r_iso, r_only_weight=cfg.s3_r_only_weight,
+                ll_weighted=out3.ll_weighted, ll_att_weight=cfg.s3_ll_att_weight, ll_att_scale=cfg.s3_ll_att_scale,
             )
             l3_tot = 0.5 * cfg.s3_loss_weight * lo3.total
             if cfg.int_aux_weight > 0.0 and out3.s_int is not None and model.intensity_physics is not None:
@@ -988,7 +1001,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                 bool(profile_steps) or log_step))
             opt_step += 1
 
-            acc.add_(torch.stack((lo2.ce.detach(), lo3.bag_ce.detach(), lo3.absent_bce.detach(),
+            acc.add_(torch.stack((last_s2_ce, lo3.bag_ce.detach(), lo3.absent_bce.detach(),
                                   lo3.top1_present.detach(), lo3.absent_acc.detach())))
             acc_count += 1
 
@@ -1003,7 +1016,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                 if loc_i in (0, 4, 9, profile_steps - 1):
                     vram = torch.cuda.max_memory_allocated(device) / (1024**3) if device.type == "cuda" else 0.0
                     print(
-                        f"profile step {loc_i}: {dt_ms:.1f}ms s2_ce={lo2.ce.item():.4f} s3_ce={lo3.bag_ce.item():.4f} "
+                        f"profile step {loc_i}: {dt_ms:.1f}ms s2_ce={last_s2_ce.item():.4f} s3_ce={lo3.bag_ce.item():.4f} "
                         f"abs_bce={lo3.absent_bce.item():.4f} vram={vram:.2f}GiB",
                         flush=True,
                     )
@@ -1128,6 +1141,12 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--r-only-weight", type=float, default=0.0)
         sp.add_argument("--s3-r-only-weight", type=float, default=0.0,
                         help="un-centred r_iso-only CE on single-query S3 bags (default 0.0 to prevent NP structure prior drift)")
+        sp.add_argument("--s3-ll-att-weight", type=float, default=0.0,
+                        help="soft ll_weighted-attenuated present-bag CE weight (wakes trunk on close isomers without NP prior)")
+        sp.add_argument("--s3-ll-att-scale", type=float, default=0.30,
+                        help="scale applied to detached ll_weighted in soft-attenuated S3 ranking CE")
+        sp.add_argument("--s2-every", type=int, default=1,
+                        help="run Stage 2 donor-centred micro-batch every N steps (default 1; 2 cuts step time ~35-40%%)")
         sp.add_argument("--gauge-weight", type=float, default=0.03)
         sp.add_argument("--truth-gauge-weight", type=float, default=0.0,
                         help="off-diagonal gauge weight focused on unit truth columns under non-matching same-formula donors")
@@ -1187,6 +1206,9 @@ def main(argv: list[str] | None = None) -> None:
         absent_bce_weight=args.absent_bce_weight,
         r_only_weight=args.r_only_weight,
         s3_r_only_weight=args.s3_r_only_weight,
+        s3_ll_att_weight=args.s3_ll_att_weight,
+        s3_ll_att_scale=args.s3_ll_att_scale,
+        s2_every=args.s2_every,
         gauge_weight=args.gauge_weight,
         truth_gauge_weight=args.truth_gauge_weight,
         ev_dropout=args.ev_dropout,
