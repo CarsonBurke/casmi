@@ -66,3 +66,39 @@ def test_cached_comparative_scores_rebind_exact_bags_only():
     scores = old.select("bag_id", "qid", "ik14").with_columns(score=pl.Series([.2, .5]))
     reused = reuse_bag_scores(new, old, scores)
     assert reused.rows() == [(7, 10, "A", .2), (7, 10, "B", .5)]
+
+
+def test_mixed_writer_geometry_preserves_unpermuted_graph_prefix(tmp_path, monkeypatch):
+    from shutil import copytree
+
+    from casmi import disk
+    from casmi.e2s.kgroups import records
+    from casmi.e2s.kpack import PackedSpectra, PackedStore, pack_store, rows_id
+    from casmi.molstore import MolStore, mol_cache
+    from scripts.editsearch import c3_neural_score
+    from scripts.iso_unified.pack_w1 import same_record
+
+    before = tmp_path / "before"
+    before.mkdir()
+    (before / "spectra").mkdir()
+    np.save(before / "raw_peaks.npy", np.array([3]))
+    (before / "geometry.json").write_text("{}")
+    queries = pl.DataFrame({"qid": [1, 2], "spectra": [[0], []]})
+    queries.write_parquet(before / "queries.parquet")
+    pl.DataFrame({"qid": [1], "ik14": ["A"], "row": [0], "ok": [True]}).write_parquet(before / "table.parquet")
+    old = records(pl.Series(["CC"]), 1)["idx"][0]
+    mols = MolStore(mol_cache())
+    pack_store([(mols, old)], before / "packed", threads=1)
+    assert rows_id(before / "packed") is None
+
+    dest = tmp_path / "work" / "new"
+    dest.mkdir(parents=True)
+    monkeypatch.setattr(disk, "clone", copytree)
+    monkeypatch.setattr(c3_neural_score, "grant", lambda: 1)
+    monkeypatch.setattr(PackedSpectra, "load", lambda path: path.resolve())
+    drawings = pl.DataFrame({"qid": [1, 1, 2], "ik14": ["A", "B", "A"], "smiles": ["CC", "CCC", "CC"]})
+    table, spectra = c3_neural_score._extend_table(drawings, queries, before, dest)
+    assert table.rows() == [(1, "A", 0, True), (1, "B", 1, True), (2, "A", 0, False)]
+    assert spectra == (before / "spectra").resolve()
+    assert same_record(PackedStore(before / "packed"), 0, PackedStore(dest / "packed"), 0)
+    assert rows_id(dest / "packed")
