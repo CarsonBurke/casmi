@@ -322,3 +322,23 @@ the right-spectrum rank. Compare these gaps with the same paired
 family resampling and report the interval. This tests how much of
 the kinetic change is specific to the recorded acquisition. It uses
 the same four model passes and the existing CPU rank-read budget.
+
+### Upstream integration checks
+
+Merge the current mainline candidate serving, carrier extraction and library
+readout changes while the production fit continues from its pinned snapshot.
+Keep upstream relocation and sample filtering alongside the fixed anchor
+option. Pass the carrier configuration through the shared forwards on both
+fit routes. Check the joint endpoint, both scoring adapters, the new
+right-minus-wrong reader, and the touched carrier and library fixtures.
+Forecast 12–45 CPU-s (floor 8), .8–1.4 GiB anon (floor .6), two CPU slots
+and a 2.5 GiB memory cap with no GPU.
+
+CPU 25877 passed all 76 focused tests in 7.72 s at .61 GiB peak anon.
+The additional fixtures pin carrier metadata on both native fit routes
+and verify that the acquisition contrast joins by query identity.
+
+The permutation control conditions on the right-acquisition nomination
+and its frozen anchors. It estimates the scoring effect of replacing the
+acquisition after holding membership and context fixed. The wrong-spectrum
+MRR and its preregistered threshold apply to this conditional task.

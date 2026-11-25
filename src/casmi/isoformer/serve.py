@@ -12,6 +12,7 @@ import argparse
 import json
 import time
 from collections import deque
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
@@ -28,7 +29,7 @@ from casmi.cuda_graph import GraphedForward, StaticBatch, use_expandable_segment
 from casmi.device import cuda_autocast, require_fp32_matmul
 from casmi.e2s.kpack import PackedSpectra, PackedStore, rows_id
 from casmi.e2s.ktrain import CostTables
-from casmi.isoformer.backbone import BackboneOut, extract_backbone, load_frozen_omni
+from casmi.isoformer.backbone import BackboneOut, carrier_product_metadata, extract_backbone, load_frozen_omni
 from casmi.isoformer.checkpoints import checkpoint_digest
 from casmi.isoformer.data import (
     PrecomputedBagCPU,
@@ -37,7 +38,7 @@ from casmi.isoformer.data import (
     precompute_peak_bag_cpu,
     transfer_precomputed,
 )
-from casmi.isoformer.eval import _pack_read_batches, load_isoformer
+from casmi.isoformer.eval import _pack_read_batches, bag_absent_probabilities, load_isoformer
 from casmi.isoformer.library import LibraryEvidence
 from casmi.isoformer.library_data import LibrarySidecar, move_library, project_library
 from casmi.isoformer.model import IsoFormer, IsoFormerOut
@@ -69,7 +70,7 @@ class CandidateMeta(NamedTuple):
 
 @torch.no_grad()
 def shared_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape, hits: int,
-                    carrier: torch.Tensor) -> SharedRead:
+                    carrier: torch.Tensor, *, carrier_product: bool = False) -> SharedRead:
     """Tap the native Omni forward at S and Q and expose the activations ISO reads."""
     if net.training or net.cfg.emission != "kinetics" or net.query is None or net.readout is None:
         raise ValueError("shared serving needs an evaluation-mode Omni kinetics, query and readout backbone")
@@ -115,6 +116,7 @@ def shared_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape
         frag_hi=batch["frag_hi"], frag_base=batch["frag_base"].long(), chunk_row=batch["chunk_row"].long(),
         frag_mol=batch["frag_mol"].long(), tok_mol=batch["tok_mol"].long(), tok_kind=batch["tok_kind"].long(),
         edge_overflow=out.e.edge_overflow, adduct_carrier=carrier, formula_valid=fvalid,
+        **(carrier_product_metadata(net, v, batch, index, queries[0].gate) if carrier_product else {}),
     )
     return SharedRead(out, bb)
 
@@ -200,15 +202,12 @@ def batch_metadata(meta: CandidateMeta, shape: OmniShape, ci: np.ndarray, gi: np
     return CandidateMeta(*tensors)
 
 
-def _iso_columns(out: IsoFormerOut, valid: torch.Tensor) -> tuple[torch.Tensor, ...]:
+def _iso_columns(out: IsoFormerOut) -> tuple[torch.Tensor, ...]:
     columns = (out.score, out.ll_weighted, out.r_iso, out.w_ll[:, None].expand_as(out.score))
     z = getattr(out, "z_absent", None)
     if z is None:
         return columns
-    from casmi.isoformer.model import p_absent_from_scores
-
-    prob = p_absent_from_scores(out.score, z, valid)
-    return (*columns, z[:, None].expand_as(out.score), prob[:, None].expand_as(out.score))
+    return (*columns, z[:, None].expand_as(out.score))
 
 
 def select_slate(t: pl.DataFrame, queries: pl.DataFrame, slate: pl.DataFrame | None, per_formula: bool
@@ -255,7 +254,7 @@ def packed_hits(path: Path, net: OmniModel) -> int:
 
 
 def library_query_map(inputs: Path, rows: pl.DataFrame, queries: pl.DataFrame, cells: odata.QueryCells,
-                      query_key: str = "qid") -> np.ndarray:
+                      query_key: str = "qid", bag_ids: Sequence[int] | None = None) -> np.ndarray:
     """Bind complete selected query rosters to the signed bags in the runtime's compact unit order."""
     roster = (*KEY, "row", "formula")
     selected = rows.select(roster)
@@ -264,7 +263,13 @@ def library_query_map(inputs: Path, rows: pl.DataFrame, queries: pl.DataFrame, c
         raise ValueError("library query key must be qid or bag_id")
     lists = pl.scan_parquet(inputs / "lists_s3.parquet").with_row_index("_signed_row")
     rank = "rank" if "rank" in lists.collect_schema() else "_signed_row"
-    signed = lists.select("bag_id", *roster, "ok", rank).filter("ok").collect()
+    lists = lists.select("bag_id", *roster, "ok", rank).filter("ok")
+    if bag_ids is not None:
+        ids = pl.Series(bag_ids, dtype=lists.collect_schema()["bag_id"])
+        if ids.len() != qids.height or ids.n_unique() != ids.len():
+            raise ValueError("library bag IDs must name one distinct signed bag per selected query")
+        lists = lists.filter(pl.col("bag_id").is_in(ids.implode()))
+    signed = lists.collect()
     signed = signed.with_columns(qid=pl.col(query_key)).cast(selected.schema).join(qids, on="qid", how="semi")
     if not signed.select(roster).sort(KEY).equals(selected.sort(KEY)):
         raise ValueError("library sidecar needs the complete signed candidate roster for each selected query")
@@ -328,6 +333,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                  guarded_evidence: Path | None = None, guarded_evidence_sha: str | None = None,
                  library_sidecar: Path | None = None, library_inputs: Path | None = None,
                  library_sha: str | None = None, library_query_key: str = "qid",
+                 library_bag_ids: Sequence[int] | None = None,
                  graph_backbone: bool = False) -> dict:
     """Joint fp16 read and optional numeric comparison to a native score table.
 
@@ -338,6 +344,8 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         raise ValueError("candidate evidence requires both its directory and the trusted guard receipt SHA-256")
     if (library_sidecar, library_inputs, library_sha).count(None) not in (0, 3):
         raise ValueError("library evidence requires a sidecar, signed input directory and trusted manifest SHA-256")
+    if library_bag_ids is not None and library_sidecar is None:
+        raise ValueError("library bag IDs require signed library evidence")
     if library_sidecar is not None and per_formula:
         raise ValueError("library evidence requires whole-query units")
     model_identity = checkpoint_digest(ckpt)
@@ -379,9 +387,9 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         if library_proof["sha256"] != library_sha:
             raise ValueError("library evidence does not match the trusted sidecar manifest SHA-256")
         library = LibrarySidecar.open(library_sidecar, library_inputs, table / "spectra", table / "packed")
-        query_to_bag = library_query_map(library_inputs, rows, queries, cells, library_query_key)
+        query_to_bag = library_query_map(library_inputs, rows, queries, cells, library_query_key, library_bag_ids)
     meta = candidate_metadata(rows, evidence, getattr(cfg, "n_ev_channels", 0)) if stage3 else None
-    names = SCORE_NAMES + (ABSENT_NAMES if absent else ())
+    names = SCORE_NAMES + (ABSENT_NAMES[:1] if absent else ())
     backbone = _same_backbone(recorded_bb, backbone, backbone_sha)
     net = load_frozen_omni(backbone, dev)
     if per_formula and net.cfg.readout_list:
@@ -404,7 +412,8 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     if graph_backbone:
         pool_handle = torch.cuda.graph_pool_handle()
         graphs = tuple(GraphedForward(
-            net, lambda v, shape=shape: shared_backbone(net, v, shape, hits, carrier),
+            net, lambda v, shape=shape: shared_backbone(net, v, shape, hits, carrier,
+                                                        carrier_product=cfg.use_carrier_product),
             StaticBatch(shape, dev), torch.float16, pool=lambda: pool_handle,
         ) for shape in shapes)
     del t, queries, ct, edge_counts
@@ -472,16 +481,14 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
             begin, midpoint, end = [torch.cuda.Event(enable_timing=True) for _ in range(3)]
             with cuda_autocast(dev, torch.float16):
                 begin.record()
-                read = graphs[bk](device_buf) if graphs else shared_backbone(net, v, shape, hits, carrier)
+                read = (graphs[bk](device_buf) if graphs else
+                        shared_backbone(net, v, shape, hits, carrier, carrier_product=cfg.use_carrier_product))
                 a, b, c = _omni_batch(read.omni, net, v, shape, unique_scans=unique_scans)
                 midpoint.record()
                 limit = int(edge_limits[i])
                 out = iso_head(model, read.backbone, v, shape, pre, gpu_meta, active_rows=active_rows, edge_limit=limit,
                                library_features=gpu_library)
-                valid = v["q_prior"].reshape(out.score.shape)
-                if absent or native_parity:
-                    valid = valid.bool()
-                columns = _iso_columns(out, valid)
+                columns = _iso_columns(out)
                 end.record()
             overflow += read.omni.e.edge_overflow + read.omni.e.hit_overflow
             overflow += (read.backbone.table.n > limit).to(overflow.dtype)
@@ -503,11 +510,12 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
             if probe:
                 with cuda_autocast(dev, torch.float16):
                     parity_at = time.perf_counter()
-                    ref = extract_backbone(net, v, shape, hits, read=True)
+                    ref = extract_backbone(net, v, shape, hits, read=True, carrier_product=cfg.use_carrier_product)
                     answer = iso_head(model, ref, v, shape, pre._replace(cell_slot_inst=None), gpu_meta,
                                       library_features=gpu_library)
+                    valid = v["q_prior"].reshape(out.score.shape).bool()
                     diffs = {}
-                    for name, actual, expected in zip(names, columns, _iso_columns(answer, valid), strict=True):
+                    for name, actual, expected in zip(names, columns, _iso_columns(answer), strict=True):
                         actual, expected = actual[valid], expected[valid]
                         torch.testing.assert_close(actual, expected, atol=0.002, rtol=0.0005, msg=name)
                         diffs[name] = float((actual - expected).abs().max())
@@ -542,9 +550,15 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     result = original.rename({k: f"omni_{k}" for k in original.columns if k not in KEY}).with_columns(
         **{name: pl.Series(iso_cols[:, i]) for i, name in enumerate(names)}
     )
+    if absent:
+        qids = rows["qid"].to_numpy()
+        _, first = np.unique(qids, return_index=True)
+        logits = dict(zip(qids[first].tolist(), iso_cols[first, -1].tolist(), strict=True))
+        _, probabilities = bag_absent_probabilities(iso_cols[:, 0], qids, logits)
+        result = result.with_columns(p_absent=pl.Series(probabilities.astype(np.float32)))
     parity = None
     if compare is not None:
-        ref = pl.read_parquet(compare, columns=[*KEY, *names])
+        ref = pl.read_parquet(compare, columns=[*KEY, *SCORE_NAMES, *(ABSENT_NAMES if absent else ())])
         parity = score_parity(result, ref)
     output.parent.mkdir(parents=True, exist_ok=True)
     result.write_parquet(output)

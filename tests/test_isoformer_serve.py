@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import importlib.util
+import json
 from dataclasses import asdict
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
@@ -14,10 +18,12 @@ from test_e2s_ktrain import holding_shape
 from casmi import receipt
 from casmi.batchbuf import views
 from casmi.e2s.kpack import PackedSpectra
+from casmi.forward.kinetics import adduct_tables
 from casmi.forward.model import ForwardConfig
-from casmi.isoformer.backbone import extract_backbone
+from casmi.isoformer.backbone import carrier_product_metadata, extract_backbone
 from casmi.isoformer.checkpoints import checkpoint_digest
 from casmi.isoformer.data import adduct_carrier_array, build_peak_bag, precompute_peak_bag_cpu
+from casmi.isoformer.eval import bag_absent_probabilities
 from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES, LibraryEvidence
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig
 from casmi.isoformer.serve import (
@@ -39,10 +45,17 @@ from casmi.omni.model import OmniConfig, OmniModel
 from casmi.omni.train import QueryRead
 
 
-@pytest.mark.parametrize(("list_head", "stage3", "with_library"), [
-    (False, False, False), (True, False, False), (True, True, False), (True, True, True),
+@pytest.mark.parametrize(("list_head", "stage3", "with_library", "carrier_product"), [
+    (False, False, False, False),
+    (True, False, False, False),
+    (True, True, False, False),
+    (True, True, True, False),
+    (True, True, False, True),
+    (True, True, True, True),
 ])
-def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed, list_head, stage3, with_library):
+def test_joint_read_matches_both_native_readers_and_executes_one_backbone(
+    packed, list_head, stage3, with_library, carrier_product,  # noqa: F811
+):
     if stage3 and "use_absent_head" not in IsoFormerConfig.__dataclass_fields__:
         pytest.skip("the current runtime predates Stage 3")
     store, ss = packed
@@ -68,7 +81,7 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
     cfg = IsoFormerConfig(d_model=32, n_heads=4, cross_heads=4, d_mol=32, d_row=16, n_adducts=len(adducts),
                           q_layers=1, ax_layers=1, ctx_k=2, comparative=True, p_max=12, s_max=2,
                           anchor_bb_log_rho=True, use_subformula_ann=True, frag_atom_bind=True, row_context=True,
-                          **options)
+                          use_carrier_product=carrier_product, **options)
     iso = IsoFormer(cfg).eval()
     with torch.no_grad():
         iso.readout_head[-1].weight.fill_(0.01)
@@ -78,10 +91,14 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
             iso.ev_proj[-1].weight[0, :].fill_(0.3)
         if with_library:
             iso.library.out.weight[0].fill_(0.1)
+        if carrier_product:
+            iso.carrier_product.cut.bias.fill_(0.1)
+            iso.carrier_product.retention.bias.fill_(0.2)
+            iso.carrier_product.out.weight[0].fill_(0.1)
     carrier = adduct_carrier_array(net)
     pre = precompute_peak_bag_cpu(buf, sh, p_max=cfg.p_max, s_max=cfg.s_max, compute_ann=True,
                                   adduct_carrier=carrier)
-    ref_bb = extract_backbone(net, v, sh, 4, read=True)
+    ref_bb = extract_backbone(net, v, sh, 4, read=True, carrier_product=carrier_product)
     bag, _ = build_peak_bag(v, ref_bb, sh, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
                             compute_ann=cfg.use_subformula_ann, peak_dropout=0.0, pre=pre)
     meta = library = None
@@ -112,7 +129,7 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
             counts[i] += 1
         handles.append(module.register_forward_hook(called))
     try:
-        actual = shared_backbone(net, v, sh, 4, torch.from_numpy(carrier))
+        actual = shared_backbone(net, v, sh, 4, torch.from_numpy(carrier), carrier_product=carrier_product)
         planned = precompute_peak_bag_cpu(buf, sh, p_max=cfg.p_max, s_max=cfg.s_max, compute_ann=True,
                                           adduct_carrier=carrier, precompute_cell_slots=True)
         iso_score = iso_head(iso, actual.backbone, v, sh, planned, meta,
@@ -129,16 +146,20 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
     assert bb.formula_valid.sum() == v["m_formulas"].sum()
     assert (~bb.formula_valid).any()
     assert (bb.formula_mol[~bb.formula_valid] == 0).all()
+    if carrier_product:
+        assert bb.carrier_scan is not None
+        assert bb.cut_counts is not None
+        torch.testing.assert_close(bb.cut_counts.sum(-1), bb.formula_valid.float())
+    else:
+        assert bb.carrier_scan is bb.cut_counts is bb.peak_evidence_offset is None
     for name, a, b in zip(ref_bb._fields, actual.backbone, ref_bb, strict=True):
         torch.testing.assert_close(a, b, atol=0, rtol=0, equal_nan=True, msg=lambda msg, name=name: f"{name}: {msg}")
     for a, b in zip(iso_score[:5], ref[:5], strict=True):
         torch.testing.assert_close(a, b, atol=0, rtol=0)
     if stage3:
         torch.testing.assert_close(iso_score.z_absent, ref.z_absent, atol=0, rtol=0)
-        z, prob = _iso_columns(iso_score, bag.cand_valid)[-2:]
-        expected = torch.sigmoid(ref.z_absent[0] - torch.logsumexp(ref.score[0, :2], dim=-1))
+        z = _iso_columns(iso_score)[-1]
         torch.testing.assert_close(z[0], ref.z_absent[0].expand_as(z[0]), atol=0, rtol=0)
-        torch.testing.assert_close(prob[0], expected.expand_as(prob[0]), atol=0, rtol=0)
         if with_library:
             assert not torch.equal(iso(ref_bb, bag).score, iso_score.score)
         else:
@@ -157,6 +178,41 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(packed
         native_list = _omni_batch(actual.omni, net, v, sh)[2]
         assert native_list.count_nonzero()
         torch.testing.assert_close(r_list, native_list, atol=1e-6, rtol=1e-6)
+
+
+def test_carrier_product_metadata_masks_radicals_invalid_slots_and_padded_formulas():
+    names = ("[M+H]+", "[M+Na]+", "[M]+", "[M+Cl]-", "[M-H2O-H]-")
+    classes = torch.from_numpy(adduct_tables(names)["cls"])
+    emission = SimpleNamespace(observe=SimpleNamespace(adduct_cls=classes),
+                               log_sigma_ppm=torch.log(torch.tensor([4.0])),
+                               log_sigma_abs=torch.log(torch.tensor([0.0005])))
+    v = {"s_carrier_mass": torch.tensor([torch.nan, 22.99, 0.0, 34.97, torch.nan, 35.0, 35.0, 35.0])}
+    batch = {
+        "u_valid": torch.tensor([True, True, True, True, True, False, True, True]),
+        "u_charge": torch.tensor([1, 1, 1, -1, -1, 1, 1, -2]),
+        "u_adduct": torch.tensor([0, 1, 2, 3, 4, 3, 50, 3]),
+        "u_domain": torch.zeros(8, dtype=torch.long),
+        "u_pmz": torch.tensor([300.0, 400.0, 500.0, 600.0, 700.0, 0.0, 100.0, 200.0]),
+        "u_ce": torch.tensor([[torch.nan, torch.nan], [10, 20], [20, torch.inf], [torch.nan, 50],
+                              [30, 30], [600, 600], [40, 50], [80, 90]]),
+        "formula_valid": torch.tensor([True, False, True]),
+        "frag_cuts": torch.tensor([0, 1, 1, 3, 2, 0, 4]),
+        "up_valid": torch.tensor([True, True, False]),
+        "up_spec": torch.tensor([1, 3, 8]),
+        "up_mz": torch.tensor([290.0, 450.0, 0.0]),
+    }
+    index = {"slot_formula": torch.tensor([0, 0, 0, 1, 2, 3, 2])}
+    gate = torch.tensor([0.2, -0.4, torch.nan])
+    values = carrier_product_metadata(SimpleNamespace(emission=emission), v, batch, index, gate)
+    assert values["carrier_enabled"].tolist() == [False, True, False, True, False, False, False, False]
+    assert values["carrier_adduct"].tolist() == [0, 1, 2, 3, 4, 0, 0, 3]
+    torch.testing.assert_close(values["carrier_scan"][1, 3:], torch.tensor([0.1, 0.15, 0.2, 1.0, 1.0]))
+    assert values["carrier_scan"][0, 3:].count_nonzero() == 0
+    assert values["carrier_scan"][5].count_nonzero() == 0
+    torch.testing.assert_close(values["cut_counts"], torch.tensor([[1/3, 2/3, 0, 0], [0, 0, 0, 0], [0, 0, 1, 0]]))
+    var = (4e-6 * batch["up_mz"][:2]).square() + 5e-4**2
+    expected = torch.log(torch.tensor([402.0, 602.0])) - 0.5 * torch.log(2 * torch.pi * var) - gate[:2]
+    torch.testing.assert_close(values["peak_evidence_offset"], torch.cat([expected, torch.zeros(1)]))
 
 
 def test_serving_rejects_original_and_copied_stage2_weights_before_cuda(tmp_path, monkeypatch):
@@ -234,6 +290,13 @@ def test_library_bags_bind_complete_candidate_and_scan_views(tmp_path):
         library_query_map(tmp_path, rows[1:], queries, cells)
     with pytest.raises(ValueError, match="signed native candidate order"):
         library_query_map(tmp_path, rows.reverse(), queries, cells)
+    pl.concat([signed.reverse(), signed.filter(qid=50).with_columns(bag_id=pl.lit(17, dtype=pl.Int64))]).write_parquet(
+        tmp_path / "lists_s3.parquet")
+    with pytest.raises(ValueError, match="complete signed candidate roster"):
+        library_query_map(tmp_path, rows, queries, cells)
+    assert library_query_map(tmp_path, rows, queries, cells, bag_ids=[7, 11]).tolist() == [11, 7]
+    with pytest.raises(ValueError, match="one distinct signed bag"):
+        library_query_map(tmp_path, rows, queries, cells, bag_ids=[7, 7])
     signed.with_columns(qid=pl.lit(50)).write_parquet(tmp_path / "lists_s3.parquet")
     native = signed.with_columns(qid=pl.col("bag_id"))
     native_queries = bags.rename({"bag_id": "qid"})
@@ -257,15 +320,39 @@ def test_score_parity_checks_physical_keys_after_ordering():
         score_parity(a, a.with_columns(score=pl.col("score") + 1))
 
 
-def test_kaggle_parity_receipt_checks_fp32_bits_and_both_routing_channels():
-    import importlib.util
-    from pathlib import Path
+def test_bag_absent_probabilities_keep_native_routing_precision_and_missing_rows():
+    score = np.array([2.5, np.nan, 3.2, 1000., -6.0, -1000., 1.0], dtype=np.float32)
+    bag = np.array([27, 13, 27, 30, 27, 31, 27])
+    logits = {27: 4.5, 13: -12., 30: 0., 31: 0.}
+    expected = np.zeros(len(score), dtype=np.float64)
+    for bid, logit in logits.items():
+        mask = bag == bid
+        valid = score[mask].astype(np.float64)
+        valid = valid[np.isfinite(valid)]
+        if valid.size:
+            maximum = float(valid.max())
+            lse = maximum + float(np.log(np.exp(valid - maximum).sum()))
+            expected[mask] = 1. / (1. + np.exp(-np.clip(logit - lse, -40., 40.)))
+        else:
+            expected[mask] = 1.
+    z, p = bag_absent_probabilities(score, bag, logits)
+    np.testing.assert_array_equal(z, [logits[bid] for bid in bag])
+    np.testing.assert_array_equal(p.view(np.uint64), expected.view(np.uint64))
+    np.testing.assert_array_equal(bag_absent_probabilities(score.astype(np.float64), bag, logits)[1], p)
+    assert all(np.isnan(column).all() for column in bag_absent_probabilities(score, bag, {}))
 
+
+@pytest.fixture
+def parity_runner():
     runner = Path(__file__).resolve().parents[1] / "scripts/kaggle/isoformer_fp16_parity.py"
     spec = importlib.util.spec_from_file_location("isoformer_fp16_parity", runner)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    compare = module.compare
+    return module
+
+
+def test_kaggle_parity_receipt_checks_fp32_bits_and_both_routing_channels(parity_runner):
+    compare = parity_runner.compare
 
     scores = pl.DataFrame({"qid": [1, 1], "ik14": ["a", "b"], "score": [1., 2.], "ll_weighted": [1., 2.],
                            "r_iso": [0., -0.], "w_ll": [1., 1.], "z_absent": [0., 0.], "p_absent": [0.25, 0.25]})
@@ -277,6 +364,70 @@ def test_kaggle_parity_receipt_checks_fp32_bits_and_both_routing_channels():
     assert report["rank_mismatch_queries"] == 0
     with pytest.raises(ValueError, match="both routing channels"):
         compare(scores.drop("p_absent"), scores)
+    with pytest.raises(ValueError, match="both routing channels"):
+        compare(scores.drop("z_absent", "p_absent"), scores)
+    no_routing = scores.drop("z_absent", "p_absent")
+    placeholders = no_routing.with_columns(z_absent=pl.lit(float("nan")), p_absent=pl.lit(float("nan")))
+    assert list(compare(no_routing, placeholders)["bit_mismatches"].values()) == [0] * 4
+
+
+@pytest.mark.parametrize("query_key", ["qid", "bag_id"])
+def test_kaggle_parity_preserves_signed_stage3_input_and_backbone(tmp_path, monkeypatch, parity_runner, query_key):
+    runner = parity_runner
+    sidecar, inputs = tmp_path / "sidecar", tmp_path / "signed"
+    sidecar.mkdir()
+    inputs.mkdir()
+    (sidecar / "manifest.json").write_text("{}")
+    sidecar_sha = receipt.file_digest(sidecar / "manifest.json")["sha256"]
+    ckpt, backbone = tmp_path / "iso.pt", tmp_path / "v2.pt"
+    ckpt.write_bytes(b"frozen iso")
+    backbone.write_bytes(b"frozen omni")
+    backbone_sha = receipt.file_digest(backbone)["sha256"]
+    (tmp_path / "omni.json").write_text(json.dumps({"ckpt": "kin2.pt", "isoformer": {
+        "checkpoint": ckpt.name, "checkpoint_sha256": checkpoint_digest(ckpt)["sha256"],
+        "backbone": backbone.name, "backbone_sha256": backbone_sha, "requires_library": True,
+    }}))
+    (tmp_path / "count.json").write_text('{"widest": 7}')
+    lists = pl.DataFrame({"qid": [55, 55, 55], "bag_id": [1, 2, 2], "rank": [0, 1, 0],
+                         "ik14": ["c", "b", "a"], "ok": [True, True, True]})
+    lists.write_parquet(inputs / "lists_s3.parquet")
+    pl.DataFrame({"bag_id": [1, 2], "spectra": [[7], [7]]}).write_parquet(inputs / "bags.parquet")
+    with pytest.raises(ValueError, match="manifest SHA-256"):
+        runner.qualify(tmp_path, inputs, tmp_path, tmp_path / "out", 1, 4)
+    with pytest.raises(ValueError, match="differs from the qualification binding"):
+        runner.qualify(tmp_path, inputs, tmp_path, tmp_path / "out", 1, 4, sidecar, "0" * 64)
+
+    monkeypatch.setattr(runner, "configure_fp16", lambda: None)
+    monkeypatch.setattr(runner.torch, "cuda", SimpleNamespace(
+        set_per_process_memory_fraction=lambda *_: None,
+        get_device_properties=lambda _: SimpleNamespace(total_memory=8 * 2**30),
+        empty_cache=lambda: None, reset_peak_memory_stats=lambda: None, max_memory_reserved=lambda: 0,
+    ))
+    monkeypatch.setattr(runner, "model", SimpleNamespace(IsoFormer=SimpleNamespace()))
+    shared_keys = lists.filter(bag_id=2).sort("rank").select(pl.col(query_key).alias("qid"), "ik14")
+    score_values = {name: pl.lit(0.25) for name in runner.serve.SCORE_NAMES + runner.serve.ABSENT_NAMES}
+
+    def read_shared(path, table, out, *, slate, **kwargs):
+        assert path == ckpt and table == tmp_path
+        assert kwargs == dict(backbone=backbone, backbone_sha=backbone_sha, max_units=1, compile_iso=False,
+                              library_sidecar=sidecar, library_inputs=inputs, library_sha=sidecar_sha,
+                              library_query_key=query_key, library_bag_ids=[2])
+        assert pl.read_parquet(slate).equals(shared_keys)
+        shared_keys.with_columns(**score_values).write_parquet(out)
+        return {"max_candidates": 2}
+
+    def read_native(path, bags, tables, out, **kwargs):
+        assert path == ckpt and bags == inputs and tables == {"default": tmp_path}
+        assert kwargs == dict(cands=2, max_units=1, hits=7, backbone_ckpt=backbone,
+                              backbone_sha256=backbone_sha, library_map={"default": sidecar}, bag_ids=[2])
+        lists.filter(bag_id=2).with_columns(**score_values).write_parquet(out)
+
+    monkeypatch.setattr(runner.serve, "score_packed", read_shared)
+    monkeypatch.setattr(runner, "native", SimpleNamespace(score_bags=read_native))
+    report = runner.qualify(tmp_path, inputs, tmp_path, tmp_path / "out", 1, 4, sidecar, sidecar_sha, query_key)
+    assert report["inputs"]["library"]["sha256"] == sidecar_sha
+    assert report["rank_mismatch_queries"] == 0
+    assert list(report["bit_mismatches"].values()) == [0] * 6
 
 
 def test_guarded_evidence_is_bound_to_exact_slate_acquisitions_and_channel_file(tmp_path):

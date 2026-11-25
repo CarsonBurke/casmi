@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
+import pytest
 import torch
 import torch.nn.functional as F
 
@@ -153,3 +156,53 @@ def test_guided_q_batch_and_cond_only_and_context():
     with torch.inference_mode():
         gws._body()
     assert torch.isfinite(gws.score_cond).all()
+
+
+@pytest.mark.parametrize("use_prior", [False, True])
+@torch.inference_mode()
+def test_compact_per_query_cache_preserves_draws_and_rebound_context(use_prior):
+    model, vocab = _tiny_writer()
+    model = Writer(replace(model.config, context=2), vocab).eval()
+    for block in model.decoder:
+        block.cross_out.weight.normal_(0, 0.05)
+    for attention in model.ctx_attn:
+        attention.out.weight.normal_(0, 0.05)
+        attention.out.bias.normal_(0, 0.05)
+
+    def memories(blind_query):
+        mc, cm = torch.randn(2, 12, 32), torch.randn(2, 10, 32)
+        mkc, cmk = torch.ones(2, 12, dtype=torch.bool), torch.ones(2, 10, dtype=torch.bool)
+        mkc[0, -3:] = False
+        cmk[blind_query] = False
+        mp = torch.randn(2, 1, 32) if use_prior else None
+        mkp = torch.ones(2, 1, dtype=torch.bool) if use_prior else None
+        return mc, mkc, mp, mkp, cm, cmk
+
+    mc, mkc, mp, mkp, cm, cmk = memories(1)
+    heavy = torch.zeros(2, model.token_atoms.shape[-1])
+    heavy[:, 0] = torch.tensor([2., 3.])
+    options = dict(width=4, length=16, guidance=0.3 if use_prior else 0.,
+                   ctx_mem=cm, ctx_mask=cmk, use_prior=use_prior)
+    dense = GuidedDecodeWorkspace(model, vocab, mc, mkc, mp, mkp, model.token_atoms, **options)
+    compact = GuidedDecodeWorkspace(model, vocab, mc, mkc, mp, mkp, model.token_atoms, **options, compact_cross=True)
+    assert dense.cond_cache.cross[0][0].shape[0] == 8
+    assert compact.cond_cache.cross[0][0].shape[0] == 2
+    assert compact.cond_cache.ctx[0][0].shape[0] == 2
+    with pytest.raises(ValueError, match="beam reordering"):
+        compact.cond_cache.index_select(torch.arange(8))
+    for ws in (dense, compact):
+        ws.rng.manual_seed(7)
+
+    for bound in (None, memories(0)):
+        for ws in (dense, compact):
+            if bound is not None:
+                ws.update_memory(*bound)
+            ws.reset(heavy)
+        for _ in range(8):
+            dense._body()
+            compact._body()
+            assert torch.equal(dense.ids, compact.ids)
+            assert torch.equal(dense.score_cond.view(torch.int32), compact.score_cond.view(torch.int32))
+            assert torch.equal(dense.score_prior.view(torch.int32), compact.score_prior.view(torch.int32))
+            assert torch.equal(dense.done, compact.done)
+        assert torch.equal(dense.rng.get_state(), compact.rng.get_state())

@@ -49,6 +49,7 @@ from casmi.aligned.analog_store import AnalogStore, fill_peak_analog
 from casmi.aligned.annotate import ERR_UNIT, annotate_top, annotate_top_iso
 from casmi.aligned.holdout import bound_store
 from casmi.aligned.pack import PEAKS_LOSSLESS, ROLE_TRAIN, WriterPack
+from casmi.aligned.parent_context import MEASURED, SLOTS, ParentFit
 from casmi.aligned.writer import ABSENT, N_ELEMENTS, WriterConfig, context_len
 from casmi.batchbuf import layout, views
 from casmi.chem import ELEMENT_MASSES
@@ -945,10 +946,13 @@ def fill_analog_slots(
     sp_tok: np.ndarray,
     m_formula: np.ndarray,
     analog: AnalogStore,
+    *,
+    preserve_slots: bool = False,
 ) -> None:
     """Populate batch context row `ctx_i` (pointing to evidence row `ev_i`) with up to `K` analogs (`nb_mols`,
     `nb_sims` (K, 2)), skipping any analog whose canonical spelling exceeds the slot's token capacity `L_a`,
-    and computing exact carrier-class ModiFinder peak-shift features against `v`'s peaks at `ev_i`."""
+    and computing exact carrier-class ModiFinder peak-shift features against `v`'s peaks at `ev_i`.
+    `preserve_slots` leaves holes for other parents and for withheld donors."""
     v["c_idx"][ctx_i] = ev_i
     K = v["c_tok"].shape[1]
     la = v["c_tok"].shape[2]
@@ -956,6 +960,8 @@ def fill_analog_slots(
     chosen_masses = np.zeros(K, np.float64)
     r = 0
     for idx in range(len(nb_mols)):
+        if preserve_slots:
+            r = idx
         if r >= K:
             break
         m = int(nb_mols[idx])
@@ -973,7 +979,7 @@ def fill_analog_slots(
         chosen_mols[r] = m
         chosen_masses[r] = float(analog.m_mass[m])
         r += 1
-    if r == 0:
+    if not (chosen_mols >= 0).any():
         return
     # Count non-absent peaks in evidence row `ev_i`
     q_peaks = int((v["p_slot"][ev_i] != ABSENT).sum())
@@ -1008,43 +1014,60 @@ class Batches(torch.utils.data.IterableDataset):
 
     def __init__(self, path, config: WriterConfig, buckets: tuple[Bucket, ...] = BUCKETS, seed: int = 0,
                  synth: Path | None = None, np_share: float = 0.0, start: int = 0, holdout: Path | None = None,
-                 focus: Path | None = None, focus_share: float = 0.0, analog_store: Path | None = None):
+                 focus: Path | None = None, focus_share: float = 0.0, analog_store: Path | None = None,
+                 parents: ParentFit | None = None):
         if (synth is None) != all(b.synth == 0 for b in buckets):
             raise ValueError("synthesised rows need a store, and a store buckets that hold them")
         if (focus is None) != (focus_share == 0) or (focus is not None and synth is None):
             raise ValueError("a focus needs its rows, a share and a synthesised store")
         if config.context > 0 and analog_store is None:
             raise ValueError("WriterConfig.context > 0 requires an analog_store path")
+        if config.parent_context != (parents is not None):
+            raise ValueError("parent-context batches require a paired writer configuration and a sealed parent tape")
+        if parents is not None and (config.context != SLOTS or not config.lossless or holdout is not None
+                                    or np_share or any(b.synth or b.alone for b in buckets)):
+            raise ValueError("paired parent batches use the sealed lossless measured cohort only")
         self.path, self.config, self.buckets, self.seed, self.synth = path, config, buckets, seed, synth
         self.np_share, self.start, self.holdout = np_share, start, holdout
         self.focus, self.focus_share = focus, focus_share
         self.analog_store = Path(analog_store) if analog_store is not None else None
+        self.parents = parents
         bound_store(holdout, synth)
         self._ready = False
 
     def __getstate__(self) -> dict:
         """What a worker is sent: the arguments, not the arrays a process prepares for itself."""
-        keep = ("path", "config", "buckets", "seed", "synth", "np_share", "start", "holdout", "focus", "focus_share", "analog_store")
+        keep = ("path", "config", "buckets", "seed", "synth", "np_share", "start", "holdout", "focus",
+                "focus_share", "analog_store", "parents")
         return {k: self.__dict__[k] for k in keep} | {"_ready": False}
 
     def _prepare(self) -> None:
         """The pack's arrays, once a process (a worker's first batch)."""
         pack, c = WriterPack(self.path, self.holdout), self.config
         self.pack, self.pad = pack, pack.vocab.pad
-        self.mols, self.off = pack.train_spectra()
-        self.rows = pack.train_rows
+        self.parent_arrays = self.parents.open(pack, self.analog_store) if self.parents is not None else None
+        if self.parent_arrays is None:
+            self.mols, self.off = pack.train_spectra()
+            self.rows = pack.train_rows
+            counts = spectra_counts(pack)[: c.spectra + 1]
+        else:
+            self.mols, self.off, self.rows = self.parent_arrays.mols, self.parent_arrays.scan_off, self.parent_arrays.scans
+            counts = np.bincount(np.minimum(np.diff(self.off), c.spectra), minlength=c.spectra + 1)
         e180 = pack.molecules["e180"].to_numpy()[self.mols]
         self.groups = [np.flatnonzero(e180), np.flatnonzero(~e180)]
-        counts = spectra_counts(pack)[: c.spectra + 1]
+        if self.parent_arrays is not None and (not len(self.groups[0]) or not len(self.groups[1])):
+            only = np.arange(len(self.mols))
+            self.groups = [only, only]
         self.counts = counts / counts.sum()
         self.m_sp, self.sp_off, self.sp_tok = np.asarray(pack.m_sp), np.asarray(pack.sp_off), pack.sp_tok
         self.m_formula = np.asarray(pack.m_formula)
         self.canonical = pack.molecules["canonical"].to_numpy()
         self.prior_off = np.asarray(pack.prior_off)
-        prior_bucket = np.where(pack.prior_held, len(self.buckets), bucket_of(np.diff(self.prior_off), self.buckets))
-        self.prior_rows = [np.flatnonzero(prior_bucket == b) for b in range(len(self.buckets))]
-        is_np = np.asarray(pack.prior_np)
-        self.prior_np = [rows[is_np[rows]] for rows in self.prior_rows]
+        if self.parent_arrays is None:
+            prior_bucket = np.where(pack.prior_held, len(self.buckets), bucket_of(np.diff(self.prior_off), self.buckets))
+            self.prior_rows = [np.flatnonzero(prior_bucket == b) for b in range(len(self.buckets))]
+            is_np = np.asarray(pack.prior_np)
+            self.prior_np = [rows[is_np[rows]] for rows in self.prior_rows]
         self.evidence = _evidence(pack)
         self.deltas = np.asarray(pack.adduct_deltas)
         self.analog = AnalogStore(self.analog_store) if (c.context > 0 and self.analog_store is not None) else None
@@ -1061,6 +1084,8 @@ class Batches(torch.utils.data.IterableDataset):
         assert not self.np_share or all(len(rows) for rows in self.prior_np), "a bucket without a natural product"
         self.query_p = query_buckets(self.m_sp, self.sp_off, self.canonical, self.mols, self.groups, self.buckets)
         share = self.query_p / np.array([b.queries for b in self.buckets])
+        if self.parent_arrays is not None and not (share > 0).any():
+            raise ValueError("the guarded parent fit has no queries within the writer length buckets")
         self.bucket_p = share / share.sum()
         if self.synth is not None:
             n_focus = np.array([len(rows) for rows in self.synth_focus])
@@ -1120,7 +1145,18 @@ class Batches(torch.utils.data.IterableDataset):
                 fill_query_lossless(i, chosen, caps, floors, drop_iso, *self.evidence, *_targets_lossless(v))
             else:
                 fill_query(i, chosen, c.peaks // len(chosen), *self.evidence, *_targets(v))
-        if c.context > 0 and self.analog is not None:
+        if self.parent_arrays is not None:
+            parents = self.parent_arrays
+            plan = [parents.draw(int(m), rng["ctx"]) for m in self.mols[js]]
+            measured = [np.where(kind == MEASURED, indices, -1) for indices, kind in plan]
+            an = self.analog
+            self._prefetch.prefetch_analog_mols(an.cc_off, measured)
+            no_similarity = np.zeros((SLOTS, 2), np.float32)
+            for i, (m, (indices, kind), donors) in enumerate(zip(self.mols[js], plan, measured, strict=True)):
+                fill_analog_slots(v, i, i, float(an.m_mass[m]), donors, no_similarity, self.m_sp, self.sp_off,
+                                  self.sp_tok, self.m_formula, an, preserve_slots=True)
+                parents.fill_database(v, i, indices, kind)
+        elif c.context > 0 and self.analog is not None:
             ctx_rng = rng["ctx"]
             an = self.analog
             la = v["c_tok"].shape[2]
@@ -1205,10 +1241,11 @@ class Batches(torch.utils.data.IterableDataset):
                     fill_analog_slots(v, ctx_i, ev_i, q_mass, sel_m, sel_s,
                                       self.m_sp, self.sp_off, self.sp_tok, self.m_formula, an)
             at += bucket.synth
-        for i, r in enumerate(draw_rows(rng["alone"], self.prior_rows[b], self.prior_np[b], bucket.alone, self.np_share), at):
-            tok = pack.prior_tok[self.prior_off[r]:self.prior_off[r + 1]]
-            v["tokens"][i, :len(tok)] = tok
-            v["formula"][i] = pack.prior_formula[r]
+        if bucket.alone:
+            for i, r in enumerate(draw_rows(rng["alone"], self.prior_rows[b], self.prior_np[b], bucket.alone, self.np_share), at):
+                tok = pack.prior_tok[self.prior_off[r]:self.prior_off[r + 1]]
+                v["tokens"][i, :len(tok)] = tok
+                v["formula"][i] = pack.prior_formula[r]
         return b, torch.from_numpy(buf)
 
     def __iter__(self):

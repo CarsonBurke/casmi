@@ -24,6 +24,20 @@ from scripts.iso_unfreeze.held import (
 )
 
 
+def test_acquisition_effect_pairs_ranks_by_query():
+    right = pl.DataFrame({"qid": [1, 2, 3], "frozen_ll_weighted": [.25, .5, 1.],
+                          "unfrozen_ll_weighted": [.75, .5, 1.]})
+    perm = pl.DataFrame({"qid": [3, 2, 1], "frozen_ll_weighted": [.25, .25, .25],
+                         "unfrozen_ll_weighted": [.5, .25, .25]})
+    groups = {"all": pl.lit(True), "first": pl.col("qid") == 1}
+    result = held._acquisition_effect(right, perm, groups)
+    key = "unfrozen_ll_weighted-frozen_ll_weighted"
+    assert result["all"]["paired_95"][key][0] == pytest.approx(1 / 12)
+    assert result["first"]["paired_95"][key] == [.5, .5, .5]
+    with pytest.raises(ValueError, match="changed query membership"):
+        held._acquisition_effect(right, perm.head(2), groups)
+
+
 def test_layout_cli_binds_prepared_input_and_output(tmp_path, monkeypatch):
     seen = []
     prepared, out = tmp_path / "sealed", tmp_path / "layout.json"

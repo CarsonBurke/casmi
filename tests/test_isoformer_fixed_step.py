@@ -8,7 +8,7 @@ import torch
 from torch import nn
 
 from casmi import receipt
-from casmi.isoformer import train_s3
+from casmi.isoformer import train, train_s3
 from casmi.isoformer.checkpoints import load_checkpoint
 from casmi.isoformer.model import IsoFormerConfig
 
@@ -33,7 +33,7 @@ def test_fixed_fit_saves_at_exact_budget_without_internal_selection(tmp_path, mo
             super().__init__()
             self.weight = nn.Parameter(torch.tensor(1.0))
             self.graph_adapter = None
-            self.cfg = IsoFormerConfig()
+            self.cfg = IsoFormerConfig(use_carrier_product=joint)
 
         def forward(self, backbone_out, *_args, **_kwargs):
             score = self.weight + backbone_out.kinetic if joint else self.weight
@@ -66,6 +66,10 @@ def test_fixed_fit_saves_at_exact_budget_without_internal_selection(tmp_path, mo
         params = list(m.parameters()) + list(selected.values())
         return params, [torch.optim.SGD([{"params": params, "lr": torch.tensor(.01), "base_lr": .01}])]
 
+    def extract(*_args, read, carrier_product):
+        assert carrier_product == joint
+        return Value(kinetic=kinetic, edge_overflow=torch.zeros(1))
+
     patched = {
         "_build_stage3_model": lambda *_: (model, model.cfg, tmp_path, None),
         "load_kmine2_splits": lambda *_a, **_k: split,
@@ -83,7 +87,7 @@ def test_fixed_fit_saves_at_exact_budget_without_internal_selection(tmp_path, mo
         "_S3Prefetcher": lambda loader, _: loader,
         "_BatchPrefetcher": lambda loader, _: loader,
         "views": lambda *_: None,
-        "extract_backbone": lambda *_a, **_k: Value(kinetic=kinetic, edge_overflow=torch.zeros(1)),
+        "extract_backbone": extract,
         "build_peak_bag": lambda *_a, **_k: (bag, None),
         "isoformer_loss": lambda ll, *_a, **_k: Value(total=ll.square().sum(), ce=ll.detach().squeeze()),
         "stage3_bag_loss": lambda score, *_a, **_k: Value(total=score.square(), bag_ce=score.detach(),
@@ -126,3 +130,47 @@ def test_fixed_fit_saves_at_exact_budget_without_internal_selection(tmp_path, mo
         result.unlink()
         train_s3.run_train_s3(replace(config, resume=str(tmp_path / "ckpt_last.pt")))
         assert json.loads(result.read_text())["step"] == 2
+
+
+def test_stage3_replay_validation_retains_carrier_architecture(tmp_path):
+    model = train_s3.IsoFormerConfig(use_carrier_product=True)
+    cfg = train_s3.Stage3TrainConfig()
+    replay = train_s3._make_s2_train_cfg(cfg, model, tmp_path / "omni.pt")
+    assert replay.use_carrier_product
+
+
+
+def test_dispatch_profile_preserves_carrier_extraction():
+    backbone, view, shape, pre = object(), object(), object(), object()
+    output, bag, units = Value(edge_overflow=None), object(), object()
+    cfg = train.TrainConfig(use_carrier_product=True)
+
+    def extract(model, batch, layout, hits, *, carrier_product):
+        assert (model, batch, layout, hits) == (backbone, view, shape, cfg.hits)
+        assert carrier_product
+        return output
+
+    def pack(batch, extracted, layout, **options):
+        assert (batch, extracted, layout, options["pre"]) == (view, output, shape, pre)
+        return bag, units
+
+    got = train._batch_inputs(
+        backbone, view, shape, cfg, pre, training=True,
+        extract=train._dispatch_op("omni-extraction", extract), pack=pack,
+    )
+    assert got == (output, bag, units)
+
+
+
+def test_strict_resume_accepts_previous_disabled_defaults():
+    disabled = train._resume_config(train.TrainConfig())
+    legacy = {k: v for k, v in disabled.items()
+              if k not in {"fit_exclusions", "raw_spectra_store", "use_carrier_product"}}
+    signed = {"plan": {"rows": "same signed plan"}, "plan_bytes": {"sha256": "same bytes"}}
+    assert train._resume_binding_matches(signed | {"config": legacy}, signed | {"config": disabled})
+    assert not train._resume_binding_matches(
+        signed | {"config": legacy}, signed | {"config": disabled | {"use_carrier_product": True}},
+    )
+    assert not train._resume_binding_matches(
+        signed | {"config": legacy}, signed | {"config": disabled | {"fit_exclusions": "new parquet"}},
+    )

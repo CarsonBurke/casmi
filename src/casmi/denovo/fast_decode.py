@@ -268,7 +268,7 @@ class GuidedDecodeWorkspace:
                  memory_prior: torch.Tensor | None, mask_prior: torch.Tensor | None, atoms: torch.Tensor, width: int,
                  length: int, guidance: float = 0.0, temperature: float = 1.0, graph_chunk: int = 1, *,
                  fp32: bool = False, ctx_mem: torch.Tensor | None = None, ctx_mask: torch.Tensor | None = None,
-                 use_prior: bool = True):
+                 use_prior: bool = True, compact_cross: bool = False):
         _validate_graph_chunk(graph_chunk, length)
         if not use_prior and guidance != 0.0:
             raise ValueError('use_prior=False requires guidance == 0.0')
@@ -279,6 +279,7 @@ class GuidedDecodeWorkspace:
         self.temperature = temperature
         self.graph_chunk = graph_chunk
         self.use_prior = bool(use_prior)
+        self.compact_cross = compact_cross and self.q_batch > 1
         device = memory_cond.device
         self.guidance = torch.tensor(float(guidance), device=device, dtype=torch.float32)
         self.rng = torch.Generator(device=device)
@@ -293,6 +294,8 @@ class GuidedDecodeWorkspace:
         shape = (self.total, model.config.heads, length, model.config.d // model.config.heads)
 
         def _tile(t: torch.Tensor) -> torch.Tensor:
+            if self.compact_cross:
+                return t.clone()
             if self.q_batch == 1:
                 return t.clone().expand(self.total, *t.shape[1:])
             return t[:, None].expand(self.q_batch, width, *t.shape[1:]).reshape(self.total, *t.shape[1:]).contiguous()
@@ -304,13 +307,14 @@ class GuidedDecodeWorkspace:
             ctx_kv_exp = [(_tile(k), _tile(v)) for k, v in ctx_kv]
         else:
             ctx_kv_exp = ctx_safe_mask = ctx_some_exp = None
+        cross_draws = width if self.compact_cross else 1
         self.cond_cache = DecodeCache(
             [k.new_zeros(shape) for k, _ in cross_c],
             [v.new_zeros(shape) for _, v in cross_c],
             [(_tile(k), _tile(v)) for k, v in cross_c],
             _tile(mask_cond),
             torch.zeros((), device=device, dtype=torch.long),
-            ctx=ctx_kv_exp, ctx_mask=ctx_safe_mask, ctx_some=ctx_some_exp,
+            ctx=ctx_kv_exp, ctx_mask=ctx_safe_mask, ctx_some=ctx_some_exp, cross_draws=cross_draws,
         )
         if self.use_prior:
             self.prior_cache = DecodeCache(
@@ -319,6 +323,7 @@ class GuidedDecodeWorkspace:
                 [(_tile(k), _tile(v)) for k, v in cross_p],
                 _tile(mask_prior),
                 torch.zeros((), device=device, dtype=torch.long),
+                cross_draws=cross_draws,
             )
         else:
             self.prior_cache = None
@@ -459,7 +464,9 @@ class GuidedDecodeWorkspace:
             self.reset(heavy)
 
     def _copy_tiled(self, dst: torch.Tensor, src: torch.Tensor) -> None:
-        if self.q_batch == 1:
+        if self.compact_cross:
+            dst.copy_(src)
+        elif self.q_batch == 1:
             dst[:1].copy_(src)
         else:
             dst.view(self.q_batch, self.width, *src.shape[1:]).copy_(src[:, None])

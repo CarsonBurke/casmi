@@ -23,7 +23,8 @@ def _checked(path: Path, digest: dict) -> Path:
     return path
 
 
-def stage3_binding(root: Path, edges: Path) -> dict:
+def stage3_binding(root: Path, edges: Path, *, fit_exclusions: Path | None = None,
+                   raw_spectra_store: Path | None = None) -> dict:
     """Bind the signed list roster, its native geometry and the physical row namespaces."""
     roster_path = root / "manifest.json"
     roster = json.loads(roster_path.read_text())
@@ -45,10 +46,16 @@ def stage3_binding(root: Path, edges: Path) -> dict:
     _checked(edges, edge_manifest["output"])
     for name in ("bags.parquet", "lists_s3.parquet"):
         _checked(root / name, roster["outputs"][name])
-    return {"roster": roster_digest, "geometry": receipt.file_digest(edge_path), "packed": str(packed),
+    binding = {"roster": roster_digest, "geometry": receipt.file_digest(edge_path), "packed": str(packed),
             "spectra": str(query_store), "rows_id": row_namespace, "table": roster["outputs"],
             "members": receipt.file_digest(query_store.parent / "members.parquet"),
             "counts": roster["stats"]}
+    if fit_exclusions is not None:
+        binding["fit_exclusions"] = receipt.file_digest(fit_exclusions)
+    if raw_spectra_store is not None:
+        binding["raw_spectra_store"] = {name: receipt.file_digest(raw_spectra_store / name)
+                                        for name in ("meta.parquet", "peak_off.npy")}
+    return binding
 
 
 def _present_lists(bags: pl.DataFrame, candidates: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
@@ -116,22 +123,36 @@ def _inner_split(bags: pl.DataFrame, candidates: pl.DataFrame, n_val_groups: int
     return filtered, ids, is_val, val_groups
 
 
-def _observed(root: Path, spectra_path: Path, n_val_groups: int, seed: int):
+def _observed(root: Path, spectra_path: Path, n_val_groups: int, seed: int,
+              fit_exclusions: Path | None = None):
     bag_file, list_file = root / "bags.parquet", root / "lists_s3.parquet"
-    bags, candidates = _present_lists(
-        pl.read_parquet(bag_file, columns=["bag_id", "mol_id", "group", "truth_key", "truth_formula", "spectra",
-                                          "bag_has_truth", "split"]),
-        pl.read_parquet(list_file, columns=["bag_id", "group", "row", "key", "kind", "is_true", "rank", "logw"]))
+    sealed_bags = pl.read_parquet(bag_file, columns=[
+        "bag_id", "mol_id", "group", "truth_key", "truth_formula", "spectra", "bag_has_truth", "split",
+    ])
+    bags, candidates = _present_lists(sealed_bags, pl.read_parquet(
+        list_file, columns=["bag_id", "group", "row", "key", "kind", "is_true", "rank", "logw"],
+    ))
+    if fit_exclusions is not None:
+        blocked = pl.read_parquet(fit_exclusions, columns=["bag_id"]).cast(sealed_bags.select("bag_id").schema)
+        if (blocked["bag_id"].n_unique() != blocked.height or blocked["bag_id"].null_count()
+                or blocked.join(sealed_bags.select("bag_id"), on="bag_id", how="anti").height):
+            raise ValueError("fit exclusions do not address distinct certified Stage 3 bags")
+        bags = bags.join(blocked, on="bag_id", how="anti", maintain_order="left")
+        candidates = candidates.join(blocked, on="bag_id", how="anti", maintain_order="left")
     members = pl.read_parquet(spectra_path.parent / "members.parquet", columns=["mol_id", "group", "row", "list_row", "e180"])
     filtered, ids, is_val, val_groups = _inner_split(bags, candidates, n_val_groups, seed)
     g, lists = _structures(bags, filtered, members)
     return replace(g, group=ids), lists, is_val, val_groups, len(candidates) - len(filtered)
 
 
-def load_stage3_splits(root: Path, *, edges_path: Path, n_val_groups: int, seed: int) -> SplitData:
-    binding = stage3_binding(root, edges_path)
+def load_stage3_splits(root: Path, *, edges_path: Path, n_val_groups: int, seed: int,
+                       fit_exclusions: Path | None = None, raw_spectra_store: Path | None = None) -> SplitData:
+    binding = stage3_binding(root, edges_path, fit_exclusions=fit_exclusions,
+                             raw_spectra_store=raw_spectra_store)
     spectra_path = Path(binding["spectra"])
-    g, lists, is_val, val_groups, removed = _observed(root, spectra_path, n_val_groups, seed)
+    if fit_exclusions is not None:
+        _checked(fit_exclusions, binding["fit_exclusions"])
+    g, lists, is_val, val_groups, removed = _observed(root, spectra_path, n_val_groups, seed, fit_exclusions)
     store, spectra = PackedStore(Path(binding["packed"])), PackedSpectra.load(spectra_path)
     if g.spec.min() < 0 or g.spec.max() >= len(spectra.kept) or not np.asarray(spectra.kept)[g.spec].all():
         raise ValueError("certified Stage 3 acquisitions are outside the packed spectrum rows")
@@ -140,7 +161,7 @@ def load_stage3_splits(root: Path, *, edges_path: Path, n_val_groups: int, seed:
     print(f"Stage 3 signed bags: {len(g.group):,} present / {binding['counts']['absent']:,} absent; "
           f"fit {(~is_val).sum():,}, validation {is_val.sum():,}, removed {removed:,} "
           "fit rival rows at validation truth keys", flush=True)
-    return SplitData(train, lists, val, lists, store, spectra, ct, odata.store_peak_counts(spectra), val_groups)
+    return SplitData(train, lists, val, lists, store, spectra, ct, odata.store_peak_counts(spectra, raw_spectra_store), val_groups)
 
 
 def _signed_units(g: Groups, order: np.ndarray) -> odata.UnitStream:

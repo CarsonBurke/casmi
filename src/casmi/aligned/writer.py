@@ -45,7 +45,7 @@ from torch import nn
 
 from casmi.aligned.annotate import ALTS, ISO_KINDS
 from casmi.chem import ELEMENT_MASSES, ELEMENTS
-from casmi.denovo.model import DecodeCache, DecoderBlock, count_features
+from casmi.denovo.model import DecodeCache, DecoderBlock, cached_cross_attention, count_features
 from casmi.denovo.tokens import HEAVY, Vocab
 from casmi.inverse.annotate import MAX_MATCHES
 from casmi.spectra import MAX_CE_VALUES
@@ -164,12 +164,15 @@ class ContextAttention(nn.Module):
         return self.out(a.transpose(1, 2).reshape(b, n, d)) * some[:, None, None]
 
     def step(self, x: torch.Tensor, kv: tuple[torch.Tensor, torch.Tensor], safe_mask: torch.Tensor,
-             some: torch.Tensor) -> torch.Tensor:
+             some: torch.Tensor, *, draws: int = 1) -> torch.Tensor:
         b, n, d = x.shape
         k, v = kv
         q = F.rms_norm(self.q(self.ln(x)).view(b, n, self.heads, d // self.heads).transpose(1, 2), (d // self.heads,)).to(v.dtype)
-        a = F.scaled_dot_product_attention(q, k, v, attn_mask=safe_mask[:, None, None, :])
-        return self.out(a.transpose(1, 2).reshape(b, n, d)) * some[:, None, None]
+        a = cached_cross_attention(q, (k, v), safe_mask, draws=draws)
+        out = self.out(a.transpose(1, 2).reshape(b, n, d))
+        if draws > 1:
+            return (out.reshape(some.shape[0], draws, n, d) * some[:, None, None, None]).reshape(b, n, d)
+        return out * some[:, None, None]
 
 
 @dataclass
@@ -196,6 +199,7 @@ class WriterConfig:
     lossless: bool = False  # lossless evidence encoder: 1 mDa Fourier, m/z RoPE, breakdown curves, isotope subformulas
     context: int = 0  # K retrieved spectral analogs (0: blind de novo; >0: ModiFinder + analog context encoder)
     context_layers: int = 2  # bidirectional encoder layers over each analog's header + SMILES tokens
+    parent_context: bool = False  # paired parent arms: only physical matches can alter query-peak memory
 
     @property
     def memory(self) -> int:
@@ -224,6 +228,8 @@ class Writer(nn.Module):
         c = self.config = config
         if c.d % c.heads:
             raise ValueError("model width must be divisible by attention heads")
+        if c.parent_context and c.context != 4:
+            raise ValueError("the paired parent writer requires four context slots")
         if (c.vocab, c.pad) != (len(vocab.tokens), vocab.pad):
             raise ValueError("config and vocabulary disagree")
         self.register_buffer("token_atoms", torch.as_tensor(vocab.atoms(), dtype=torch.float32), persistent=False)
@@ -448,9 +454,17 @@ class Writer(nn.Module):
 
         if c.context and p_analog is not None:
             pa = self.peak_analog_in(p_analog.float()) + self.peak_analog_slot.weight[None, None, :, :]
-            if c_present is not None:
-                pa = pa * c_present[:, None, :, None].to(pa.dtype)
-            pa_out = self.peak_analog_out(pa.sum(dim=2)).to(x.dtype)
+            if c.parent_context:
+                physical = (p_analog[..., 0] > 0) | (p_analog[..., 2] > 0)
+                if c_present is not None:
+                    physical = physical & c_present[:, None]
+                pa = pa * physical[..., None].to(pa.dtype)
+                pa_out = self.peak_analog_out(pa.sum(dim=2)).to(x.dtype)
+                pa_out = pa_out * physical.any(dim=2, keepdim=True).to(x.dtype)
+            else:
+                if c_present is not None:
+                    pa = pa * c_present[:, None, :, None].to(pa.dtype)
+                pa_out = self.peak_analog_out(pa.sum(dim=2)).to(x.dtype)
             if c_idx is not None:
                 pa_out = pa_out * peak[c_idx][..., None].to(x.dtype)
                 x = x.index_add(0, c_idx.long(), pa_out)
@@ -501,6 +515,11 @@ class Writer(nn.Module):
         sw_norm = sw.transpose(1, 2) / sw.sum(1).clamp(min=1e-6)[..., None]
         cons_pool = self.ctx_conserved(torch.bmm(dw_norm.to(memory_peaks.dtype), memory_peaks))
         shift_pool = self.ctx_shifted(torch.bmm(sw_norm.to(memory_peaks.dtype), memory_peaks))
+        if c.parent_context:
+            align = torch.stack([(dw > 0).any(dim=1), (sw > 0).any(dim=1)], dim=-1)
+            cons_pool = cons_pool * align[..., :1].to(cons_pool.dtype)
+            shift_pool = shift_pool * align[..., 1:].to(shift_pool.dtype)
+            c_feat = F.pad(torch.where(align, c_feat[..., 2:], 0), (2, 0))
 
         meta_in = torch.cat([count_features(delta_f), count_features(c_formula.float()), dm_feat, dm_sign, c_feat.float()], -1)
         hdr = self.ctx_meta(meta_in) + cons_pool + shift_pool + self.ctx_slot.weight[None, :, :]
@@ -603,7 +622,8 @@ class Writer(nn.Module):
             x = block(x, cache.cross[i], cache.mask, cache, i)
             if cache.ctx is not None and i in self.ctx_layer_map:
                 j = self.ctx_layer_map[i]
-                x = x + self.ctx_attn[j].step(x, cache.ctx[j], cache.ctx_mask, cache.ctx_some).to(x.dtype)
+                x = x + self.ctx_attn[j].step(x, cache.ctx[j], cache.ctx_mask, cache.ctx_some,
+                                             draws=cache.cross_draws).to(x.dtype)
         cache.position.add_(1)
         return self.output(self.decoder_norm(x))[:, 0]
 

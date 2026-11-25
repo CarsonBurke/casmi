@@ -156,6 +156,8 @@ class Stage3TrainConfig:
     library_sidecar: str = ""
     library_dropout: float = 0.45
     library_separate_alignments: bool = False
+    use_carrier_product: bool = False
+    library_donor_readout: bool = False
     strict_split: bool = False
     fixed_steps: int = 0  # A predetermined update count with no model selection on internal packs.
     fit_exclusions: str = ""
@@ -235,6 +237,8 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
             library_analog=bool(cfg.library_sidecar),
             library_dropout=cfg.library_dropout,
             library_separate_alignments=cfg.library_separate_alignments,
+            use_carrier_product=cfg.use_carrier_product or base_cfg.use_carrier_product,
+            library_donor_readout=cfg.library_donor_readout,
         )
         bb_path = Path(ck.get("backbone_ckpt", cfg.backbone_ckpt))
         if not bb_path.is_absolute():
@@ -279,6 +283,8 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         library_analog=bool(cfg.library_sidecar),
         library_dropout=cfg.library_dropout,
         library_separate_alignments=cfg.library_separate_alignments,
+        use_carrier_product=cfg.use_carrier_product,
+        library_donor_readout=cfg.library_donor_readout,
     )
     model = IsoFormer(mcfg).to(device)
     if model.graph_adapter is not None:
@@ -312,7 +318,7 @@ def evaluate_s3_val(
         sh = val_shapes[bk]
         v = views(dev_buf, layouts[bk])
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-            bb = extract_backbone(backbone, v, sh, cfg.hits, read=True)
+            bb = extract_backbone(backbone, v, sh, cfg.hits, read=True, carrier_product=model.cfg.use_carrier_product)
             bag, _u = build_peak_bag(
                 v, bb, sh, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
                 peak_dropout=0.0, compute_ann=model.cfg.use_subformula_ann, pre=pre,
@@ -413,6 +419,7 @@ def _make_s2_train_cfg(cfg: Stage3TrainConfig, mcfg: IsoFormerConfig, bb_path: P
         anchor_bb_log_rho=mcfg.anchor_bb_log_rho,
         use_subformula_ann=mcfg.use_subformula_ann,
         cand_struct_bias=mcfg.cand_struct_bias,
+        use_carrier_product=mcfg.use_carrier_product,
         ctx_k=cfg.ctx_k,
         hard_k=cfg.hard_k,
         hard_aux_weight=cfg.hard_aux_weight,
@@ -498,7 +505,8 @@ def _fixed_result(run_dir: Path, step: int) -> None:
 def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg: IsoFormerConfig, device,
                    *, meta: Stage3MetaBatch | None = None, require_edges: bool = False):
     with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-        bb = extract_backbone(backbone, v, shape, cfg.hits, read=meta is not None)
+        bb = extract_backbone(backbone, v, shape, cfg.hits, read=meta is not None,
+                              carrier_product=mcfg.use_carrier_product)
         if require_edges:
             torch._assert_async((bb.edge_overflow == 0).all(), "Stage 3 co-trainer kinetic edge overflow")
         hard = {"hard_k": cfg.hard_k} if meta is None else {}
@@ -1027,6 +1035,8 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--library-sidecar", default="")
         sp.add_argument("--library-dropout", type=float, default=0.45)
         sp.add_argument("--library-separate-alignments", action="store_true")
+        sp.add_argument("--use-carrier-product", action="store_true")
+        sp.add_argument("--library-donor-readout", action="store_true")
         sp.add_argument("--strict-split", action="store_true")
         sp.add_argument("--fixed-steps", type=int, default=0)
         sp.add_argument("--fit-exclusions", default="", help="signed blocked-fit-bags.parquet for both arms")
@@ -1070,6 +1080,8 @@ def main(argv: list[str] | None = None) -> None:
         library_sidecar=args.library_sidecar,
         library_dropout=args.library_dropout,
         library_separate_alignments=args.library_separate_alignments,
+        use_carrier_product=args.use_carrier_product,
+        library_donor_readout=args.library_donor_readout,
         strict_split=args.strict_split,
         fixed_steps=args.fixed_steps,
         fit_exclusions=args.fit_exclusions,
