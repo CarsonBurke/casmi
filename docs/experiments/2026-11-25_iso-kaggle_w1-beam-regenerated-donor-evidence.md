@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: iso-kaggle
 arm: w1-beam-regenerated-donor-evidence
-status: running
-result: "Eight W1 beam-control and mixed K128 bags reuse all 3,712 physical counts per arm. Fresh guarded sidecars agree on all measured acquisition and donor arrays. Archived-reader FP16 comparison queued."
+status: completed
+result: "Archived Stage 3 v2 reads agree bitwise with native FP16 across all six channels and every rank on 1,024 W1 control and 1,024 mixed candidates with fresh guarded R4 sidecars."
 topics: kaggle-serving, library-matching, c3-absent-truth, eval-protocol
 scratch: data/tmp/iso_kaggle_20261125/w1-beam-regenerated-donor-evidence
 ---
@@ -23,3 +23,5 @@ CPU 26026 covered all 3,712 physical pairs per arm from already measured counts,
 Read the two signed eight-bag arms with the admitted Stage 3 v2 checkpoint and independent frozen backbone. For each arm compare archived native and shared serving with eager FP16 and the IsoFormer SM75 head forced on the 5090. Demand identical ordered candidate coverage and exact bits and ranks within each arm. Report the shared score wall and memory separately from the native probes. Mixed-versus-control scores can differ and are used here only to check that the replacement geometry and regenerated sidecar are scoreable. The four eight-bag reads need about 5 GPU-s and 7 CPU-s at minimum. Forecast 15–60 wall s, 15–75 CPU-s, 1.6–3.1 GiB RSS, 2.0–4.5 GiB process VRAM and 25–75% mean process SM busy. Use priority 2, two CPUs, 4 GiB host, 5.25 GiB VRAM with a 4.5 GiB allocator cap and 80 s. Zero label reads. Physical T4 timing remains separate.
 
 Device job 26027 is queued from snapshot `79a893d9f184`. It uses the staged V2 shadow release's actual archived Python source. [Qualification driver](../../data/tmp/iso_kaggle_20261125/w1-beam-regenerated-donor-evidence/qualify_w1_mixed_donors.py)
+
+Job 26027 passed both signed arms. Each arm scored 1,024 candidates, with identical native and shared FP32 output bits in all six channels and zero rank differences across its eight bags. The control and mixed shared reads took 9.98 s and 4.57 s in cold-first order, with 2.68 and 3.19 GiB PyTorch reservations. The whole comparison took 30 attempt wall s and 31 scoped CPU-s. It used 2.6 GiB peak anon, 3.8 GiB inclusive memory and 4.0 GiB process VRAM, at 44% lease busy. These device measurements cover the archived Stage 3 v2 stack on the 5090 with its IsoFormer head forced to SM75. A donor-enabled MRR read and physical T4 measurements remain open. [FP16 parity and digest receipt](../../data/tmp/iso_kaggle_20261125/w1-beam-regenerated-donor-evidence/fp16.json)
