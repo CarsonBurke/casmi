@@ -55,9 +55,9 @@ def previous_drawings(data: Path, previous: Path, fit: dict) -> tuple[pl.DataFra
         signature = receipt.file_digest(path)
         if previous_inputs.get(path.resolve()) != signature:
             raise ValueError(f"the archived drawing certificate no longer binds {path}")
-        if path in structural_paths and path != data / fitrows.NOVEL:
-            if fit["inputs"].get(str(path.relative_to(data))) != signature:
-                raise ValueError(f"V4's structural guard no longer binds {path}")
+        if (path in structural_paths and path != data / fitrows.NOVEL
+                and fit["inputs"].get(str(path.relative_to(data))) != signature):
+            raise ValueError(f"V4's structural guard no longer binds {path}")
     table = signed(previous / "lists.parquet", proof["outputs"]["lists.parquet"])
     groups = signed(previous / "composition.parquet", proof["outputs"]["composition.parquet"])
     certified = (pl.read_parquet(table, columns=["group", "row", "key"])

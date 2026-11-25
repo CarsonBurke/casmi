@@ -26,10 +26,11 @@ from casmi.data.library import STORE_FILES
 from casmi.e2s.kpack import PackedSpectra, rows_id
 from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES
 from casmi.isoformer.library_data import SPECTRA_INPUTS, LibrarySidecar
-from casmi.isoformer.library_peaks import Ion, align_reference
+from casmi.isoformer.library_peaks import Ion, align_prepared_reference, prepare_reference, reference_cosines
 from casmi.spectra import SpectrumStore
 
 MAX_DONORS = 4
+MAX_DONOR_WIDTH = 25
 DONOR_COLUMNS = ("bag_id", "lib_row", "key", "formula", "rank", "exact_eligible")
 REFERENCE_COLUMNS = ("mol_id", "smiles", "formula", "metric_key")
 
@@ -71,7 +72,26 @@ def _check_spectra(packed, raw, scans):
         raise ValueError("native packed scan metadata does not bind the signed raw query rows")
 
 
-def _donors(donors, reference_structures, raw, bags, width):
+def _peak_width(width: int, peak_width: int | None) -> int:
+    if type(width) is not int or not 1 <= width <= MAX_DONOR_WIDTH:
+        raise ValueError(f"donor width must be an integer in [1, {MAX_DONOR_WIDTH}]")
+    max_peaks = min(width, MAX_DONORS)
+    if peak_width is None:
+        return max_peaks
+    if type(peak_width) is not int or not 1 <= peak_width <= max_peaks:
+        raise ValueError(f"peak donor width must be an integer in [1, {max_peaks}]")
+    return peak_width
+
+
+def _donor_slots(donors, width, peak_width):
+    slots = pl.int_range(pl.len()).over("bag_id")
+    donors = donors.sort("bag_id", "rank", "lib_row").filter(slots < width)
+    if peak_width < width and donors.filter((slots >= peak_width) & pl.col("exact_eligible")).height:
+        raise ValueError("donor-only tail slots cannot authorize exact-key evidence")
+    return donors
+
+
+def _donors(donors, reference_structures, raw, bags, width, peak_width):
     d = _table(donors, DONOR_COLUMNS, ("bag_id", "lib_row"))
     if d["exact_eligible"].dtype != pl.Boolean:
         raise ValueError("exact_eligible must explicitly authorize independent identity per donor")
@@ -81,7 +101,7 @@ def _donors(donors, reference_structures, raw, bags, width):
         raise ValueError("donor points outside its signed physical library")
     if (d["key"].str.len_bytes() != 14).any():
         raise ValueError("each donor requires a corrected metric key")
-    d = d.sort("bag_id", "rank", "lib_row").filter(pl.int_range(pl.len()).over("bag_id") < width)
+    d = _donor_slots(d, width, peak_width)
     structures = _table(reference_structures, REFERENCE_COLUMNS, ("mol_id",))
     owner = raw.mol_id[d["lib_row"].to_numpy().astype(np.int64)]
     d = (d.with_columns(pl.Series("mol_id", owner, dtype=structures.schema["mol_id"]))
@@ -132,18 +152,18 @@ def build_sidecar(
     reference_store: SpectrumStore,
     *,
     width: int = MAX_DONORS,
+    peak_width: int | None = None,
     workers: int = 1,
 ) -> LibrarySidecar:
     """Build one (possibly sharded) native slate projection from an admitted donor roster."""
-    if not 1 <= width <= MAX_DONORS:
-        raise ValueError(f"donor width must be in [1, {MAX_DONORS}]")
+    peak_width = _peak_width(width, peak_width)
     bags = _table(bags, ("bag_id", "spectra"), ("bag_id",)).sort("bag_id")
     candidates = _table(candidates, ("bag_id", "row", "key", "formula"), ("bag_id", "row")).sort("bag_id", "row")
     drawings = _table(drawings, ("row", "smiles"), ("row",))
     candidates = candidates.join(drawings, on="row", how="left", validate="m:1", maintain_order="left")
     if candidates["smiles"].null_count() or not candidates["bag_id"].is_in(bags["bag_id"].implode()).all():
         raise ValueError("a native candidate is not bound to the frozen bag and drawing roster")
-    donors = _donors(donors, reference_structures, reference_store, bags, width)
+    donors = _donors(donors, reference_structures, reference_store, bags, width, peak_width)
     scans = bags["spectra"].explode(empty_as_null=False).unique().sort()
     if scans.null_count() or bags["spectra"].list.eval(pl.element().is_duplicated()).list.any().any():
         raise ValueError("frozen bag scans must be unique and non-null within each bag")
@@ -154,6 +174,7 @@ def build_sidecar(
     _check_spectra(packed, query_store, readable.to_numpy())
     B, C = bags.height, candidates.height
     donor_a = np.zeros((B, width, DONOR_FEATURES), np.float32)
+    donor_present = np.zeros((B, width), bool) if peak_width < width else None
     pair_a = np.zeros((C, width, PAIR_FEATURES), np.float32)
     same_key = np.zeros((C, width), bool)
     scan_keys, scan_sizes, peak_keys, peak_a, peak_valid, direct_a = [], [], [], [], [], []
@@ -174,7 +195,7 @@ def build_sidecar(
     def donor_scan(row):
         name, ion = _scan_to_ion(reference_store, row)
         peak = _clean(*reference_store.peaks(row), ion.mz)
-        return name, ion, peak[:, 0], np.sqrt(peak[:, 1])
+        return name, prepare_reference(peak[:, 0], np.sqrt(peak[:, 1]), ion)
 
     for b, (bag, query_rows) in enumerate(bags.iter_rows()):
         # Keep the bag in the signed denominator. The native geometry has
@@ -203,19 +224,27 @@ def build_sidecar(
             if not ref_rows or not len(qm):
                 continue
             q_name, q_ion = _scan_to_ion(query_store, q)
-            p = np.zeros((len(qm), width, PEAK_FEATURES), np.float16)
-            v = np.zeros((len(qm), width), bool)
+            query = prepare_reference(qm, qw, q_ion)
+            p = np.zeros((len(qm), peak_width, PEAK_FEATURES), np.float16)
+            v = np.zeros((len(qm), peak_width), bool)
             dmasks = np.zeros_like(v)
             for r, (row, *_) in enumerate(ref_rows):
-                d_name, d_ion, dm, dw = donor_scan(row)
-                alignment = align_reference(qm, qw, q_ion, dm, dw, d_ion)
-                p[:, r], v[:, r], dmasks[:, r] = alignment.peak, alignment.valid, alignment.direct
-                anchor = (alignment.modified_cosine, alignment.cosine, alignment.matched_ions)
-                if v[:, r].any() and anchor > best[r]:
+                d_name, donor = donor_scan(row)
+                if r < peak_width:
+                    alignment = align_prepared_reference(query, donor)
+                    p[:, r], v[:, r], dmasks[:, r] = alignment.peak, alignment.valid, alignment.direct
+                    cosine, modified, matching = alignment.cosine, alignment.modified_cosine, alignment.matched_ions
+                    present = v[:, r].any()
+                else:
+                    cosine, modified, matching = reference_cosines(query, donor)
+                    present = matching > 0
+                anchor = (modified, cosine, matching)
+                if present and anchor > best[r]:
                     best[r] = anchor
+                    if donor_present is not None:
+                        donor_present[b, r] = True
                     # CE units are absent from the signed SpectrumStore. Leave that coordinate neutral.
-                    donor_a[b, r] = (alignment.cosine, alignment.modified_cosine,
-                                     np.log1p(alignment.matched_ions) / 5, (q_ion.mz - d_ion.mz) / 100,
+                    donor_a[b, r] = (cosine, modified, np.log1p(matching) / 5, (q_ion.mz - donor.ion.mz) / 100,
                                      q_name == d_name, 0)
             keep = np.flatnonzero(v.any(axis=1))
             if len(keep):
@@ -230,8 +259,9 @@ def build_sidecar(
     return LibrarySidecar(
         bags["bag_id"].to_numpy().astype(np.int64), donor_a, _keys(candidates, "bag_id", "row"), pair_a, same_key,
         np.asarray(scan_keys, dtype=np.int64).reshape(-1, 2), np.asarray(scan_sizes, dtype=np.int32),
-        cat(peak_keys, (0, 3), np.int64), cat(peak_a, (0, width, PEAK_FEATURES), np.float16),
-        cat(peak_valid, (0, width), bool), cat(direct_a, (0, width), bool),
+        cat(peak_keys, (0, 3), np.int64), cat(peak_a, (0, peak_width, PEAK_FEATURES), np.float16),
+        cat(peak_valid, (0, peak_width), bool), cat(direct_a, (0, peak_width), bool),
+        **({"donor_present": donor_present} if donor_present is not None else {}),
     )
 
 
@@ -245,13 +275,17 @@ def write_sidecar(out: Path, sidecar: LibrarySidecar, binding: dict) -> dict:
         stage.mkdir()
         outputs = {}
         for f in fields(LibrarySidecar):
-            file = stage / f"{f.name}.npy"
             array = getattr(sidecar, f.name)
+            if f.name == "donor_present" and array is None:
+                continue
+            file = stage / f"{f.name}.npy"
             np.save(file, array, allow_pickle=False)
             outputs[file.name] = receipt.file_digest(file)
         manifest = {"format": "iso-rag-sidecar-v1", "inputs": binding, "outputs": outputs,
                     "width": sidecar.donor.shape[1], "source": receipt.source_digests(),
                     "versions": receipt.versions()}
+        if getattr(sidecar, "donor_present", None) is not None:
+            manifest.update(format="iso-rag-sidecar-v2", peak_width=sidecar.peak.shape[1])
         receipt.write(stage / "manifest.json", manifest)
         stage.rename(out)
     return manifest
@@ -309,6 +343,8 @@ def pack_live_library(
     workers: int,
     *,
     retrieval_receipt: dict | None = None,
+    donor_width: int = MAX_DONORS,
+    peak_width: int | None = None,
 ) -> dict[str, Path | str]:
     """Pack only evidence attached to selected live candidates and their counted scans.
 
@@ -319,6 +355,7 @@ def pack_live_library(
     from casmi.isoformer.serve import KEY, select_slate
     from casmi.omni.startup import file_identity
 
+    peak_width = _peak_width(donor_width, peak_width)
     output.parent.mkdir(parents=True, exist_ok=True)
     if output.exists():
         raise FileExistsError(output)
@@ -350,8 +387,8 @@ def pack_live_library(
 
     donors = donors.cast({"bag_id": bags.schema["bag_id"]}).join(
         bags.select("bag_id"), on="bag_id", how="semi",
-    ).sort("bag_id", "rank", "lib_row")
-    donors = donors.filter(pl.int_range(pl.len()).over("bag_id") < MAX_DONORS)
+    )
+    donors = _donor_slots(donors, donor_width, peak_width)
     if (donors["lib_row"].null_count() or not donors.schema["lib_row"].is_integer()
             or (len(donors) and (donors["lib_row"].min() < 0 or donors["lib_row"].max() >= len(reference_store)))):
         raise ValueError("a live donor lies outside its physical library")
@@ -383,7 +420,7 @@ def pack_live_library(
                          validate="m:1", maintain_order="left")
     lists = lists.select("bag_id", *KEY, "row", "formula", "ok", "rank", "key")
     evidence = build_sidecar(bags, distinct, drawings, donors, refs, packed, query_store, reference_store,
-                             workers=workers)
+                             width=donor_width, peak_width=peak_width, workers=workers)
 
     frames = {"bags.parquet": bags, "lists_s3.parquet": lists, "drawings.parquet": drawings,
               "donors.parquet": donors, "reference_structures.parquet": refs}

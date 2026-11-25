@@ -1,28 +1,50 @@
 import json
+from dataclasses import replace
 from types import SimpleNamespace as Value
 
 import numpy as np
+import pytest
 import torch
 from torch import nn
 
+from casmi import receipt
 from casmi.isoformer import train, train_s3
 from casmi.isoformer.checkpoints import load_checkpoint
 from casmi.isoformer.model import IsoFormerConfig
 
 
-def test_fixed_fit_saves_at_exact_budget_without_internal_selection(tmp_path, monkeypatch):
+def test_initial_parity_compares_live_candidates_and_rejects_a_real_shift():
+    baseline = torch.tensor([[1., 2., float("nan")]])
+    live = torch.tensor([[True, True, False]])
+    actual = Value(score=torch.tensor([[1., 2.0002, 100.]]), ll_weighted=baseline, r_iso=baseline)
+    compare = train_s3._compare_initial_scores
+    result = compare(((baseline,) * 3, live), actual, Value(cand_valid=live))
+    assert result["live_cells"] == 2 and result["identical_top1"]
+    assert not result["score"]["equal_bytes"] and result["score"]["max_abs"] < .001
+    actual.score = torch.tensor([[1., 2.25, 100.]])
+    with pytest.raises(AssertionError):
+        compare(((baseline,) * 3, live), actual, Value(cand_valid=live))
+
+
+@pytest.mark.parametrize("joint", [False, True])
+def test_fixed_fit_saves_at_exact_budget_without_internal_selection(tmp_path, monkeypatch, joint):
     class Model(nn.Module):
         def __init__(self):
             super().__init__()
             self.weight = nn.Parameter(torch.tensor(1.0))
             self.graph_adapter = None
-            self.cfg = IsoFormerConfig()
+            self.cfg = IsoFormerConfig(use_carrier_product=joint)
 
-        def forward(self, *_args, **_kwargs):
-            return Value(score=self.weight, ll_weighted=self.weight, w_eff=self.weight,
+        def forward(self, backbone_out, *_args, **_kwargs):
+            score = self.weight + backbone_out.kinetic if joint else self.weight
+            return Value(score=score, ll_weighted=score, w_eff=self.weight,
                          r_iso=self.weight, z_absent=self.weight[None])
 
     model = Model()
+    kinetic = nn.Parameter(torch.tensor(0.0))
+    plan_path, witness_path = tmp_path / "s3-plan.pt", tmp_path / "receipt.json"
+    plan_path.write_bytes(b"CPU packing fixture")
+    receipt.write(witness_path, {"inputs": {"s3_plan": receipt.file_digest(plan_path)}})
     shape = Value(units=1, members=1, cands=1, layout=lambda: ({}, 0))
     split = Value(store=None, spectra=None, g_train=None, lists_train=None, raw_peaks=None,
                   val_groups=np.array([1]), ct=None)
@@ -37,18 +59,27 @@ def test_fixed_fit_saves_at_exact_budget_without_internal_selection(tmp_path, mo
 
     def stage3_split(*_args, require_inherited_val, **_kwargs):
         assert require_inherited_val
+        assert _kwargs["plan"] == (plan_path if joint else None)
         return pack, pack, Value(atom_off=np.zeros(2)), None, None
+
+    def optim(m, _backbone, selected, _cfg, **_kwargs):
+        params = list(m.parameters()) + list(selected.values())
+        return params, [torch.optim.SGD([{"params": params, "lr": torch.tensor(.01), "base_lr": .01}])]
+
+    def extract(*_args, read, carrier_product):
+        assert carrier_product == joint
+        return Value(kinetic=kinetic, edge_overflow=torch.zeros(1))
 
     patched = {
         "_build_stage3_model": lambda *_: (model, model.cfg, tmp_path, None),
         "load_kmine2_splits": lambda *_a, **_k: split,
         "_make_s2_train_cfg": lambda *_: None,
-        "_load_or_pack_plan": lambda *_: ((None, None, None), [(None, (shape,), None)]),
+        "_load_or_pack_plan": lambda *_a, **_k: ((None, None, None), [(None, (shape,), None)]),
         "load_stage3_splits": stage3_split,
-        "hidden_matrices": lambda _: [],
-        "make_optimizers": lambda m, *_a, **_k: [
-            torch.optim.SGD([{"params": m.parameters(), "lr": torch.tensor(.01), "base_lr": .01}]),
-        ],
+        "_optimizer_parts": optim,
+        "_select_backbone": lambda *_: ({"emission.kinetic": kinetic} if joint else {}, ()),
+        "_verified_backbone_digest": lambda *_: "b" * 64 if joint else None,
+        "_joint_fit_binding": lambda *_: {"format": "fixture"} if joint else None,
         "_epoch_batch_order": lambda *_a, **_k: np.arange(4),
         "UnitBatchDataset": lambda *_a, **_k: [(0, None, None)] * 4,
         "Stage3BagDataset": lambda *_a, **_k: [(0, None, None, meta)] * 4,
@@ -56,19 +87,23 @@ def test_fixed_fit_saves_at_exact_budget_without_internal_selection(tmp_path, mo
         "_S3Prefetcher": lambda loader, _: loader,
         "_BatchPrefetcher": lambda loader, _: loader,
         "views": lambda *_: None,
-        "extract_backbone": lambda *_a, **_k: None,
+        "extract_backbone": extract,
         "build_peak_bag": lambda *_a, **_k: (bag, None),
-        "isoformer_loss": lambda *_a, **_k: Value(total=model.weight.square(), ce=model.weight.detach()),
-        "stage3_bag_loss": lambda *_a, **_k: Value(total=model.weight.square(), bag_ce=model.weight.detach(),
-                                                  absent_bce=torch.zeros(()), top1_present=torch.zeros(()),
-                                                  absent_acc=torch.zeros(())),
+        "isoformer_loss": lambda ll, *_a, **_k: Value(total=ll.square().sum(), ce=ll.detach().squeeze()),
+        "stage3_bag_loss": lambda score, *_a, **_k: Value(total=score.square(), bag_ce=score.detach(),
+                                                        absent_bce=torch.zeros(()), top1_present=torch.zeros(()),
+                                                        absent_acc=torch.zeros(())),
         "evaluate_val": impossible,
         "evaluate_s3_val": impossible,
     }
     for name, replacement in patched.items():
         monkeypatch.setattr(train_s3, name, replacement)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-    config = train_s3.Stage3TrainConfig(run_dir=str(tmp_path), fixed_steps=2, epochs=1, l2_sp_weight=0., log_every=2)
+    config = train_s3.Stage3TrainConfig(run_dir=str(tmp_path), fixed_steps=2, epochs=1, l2_sp_weight=0., log_every=2,
+                                       ema_epochs=0.5,
+                                       unfreeze_backbone_mode="top-gnn" if joint else "none",
+                                       backbone_sha256="b" * 64 if joint else "", plan_s2_cache="test-plan",
+                                       donor_plan_receipt=str(witness_path))
     train_s3.run_train_s3(config)
     final = load_checkpoint(tmp_path / "ema_fixed.pt")
     assert final["step"] == final["fixed_steps"] == 2
@@ -76,9 +111,25 @@ def test_fixed_fit_saves_at_exact_budget_without_internal_selection(tmp_path, mo
     assert not (tmp_path / "ema_best.pt").exists()
     stats = json.loads((tmp_path / "log.jsonl").read_text())
     assert stats["step"] == 2
-    assert stats["s2_ce"] == stats["s3_ce"] == .998
+    assert stats["s2_ce"] == stats["s3_ce"]
     assert stats["abs_bce"] == stats["top1_p"] == stats["abs_acc"] == 0.
-    assert stats["grad_norm"] == 1.998
+    if joint:
+        assert final["train_config"]["unfreeze_backbone_mode"] == "top-gnn"
+        assert final["fit_binding"] == {"format": "fixture"}
+        assert final["backbone_sha256"] == "b" * 64
+        assert final["backbone_state"]["emission.kinetic"].item() < 0
+        raw = load_checkpoint(tmp_path / "ckpt_last.pt")
+        assert raw["backbone_state"]["emission.kinetic"] < final["backbone_state"]["emission.kinetic"]
+        assert stats["grad_norm/emission"] > 0.0
+    else:
+        assert "backbone_state" not in final
+        assert stats["s2_ce"] == .998
+        assert stats["grad_norm"] == 1.998
+    if joint:
+        result = tmp_path / "result.json"
+        result.unlink()
+        train_s3.run_train_s3(replace(config, resume=str(tmp_path / "ckpt_last.pt")))
+        assert json.loads(result.read_text())["step"] == 2
 
 
 def test_stage3_replay_validation_retains_carrier_architecture(tmp_path):

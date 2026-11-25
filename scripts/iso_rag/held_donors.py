@@ -18,7 +18,7 @@ from casmi.spectra import SpectrumStore
 from scripts.iso_rag import c1_census as source
 from scripts.iso_rag.pack import FORMAT, MAX_DONORS, STORE_FILES
 from scripts.iso_rag.reference_guard import copy_components
-from scripts.iso_rag.retrieve import retrieve_donors
+from scripts.iso_rag.retrieve import donor_width_fields, extend_donors, retrieve_donors
 from scripts.iso_rag.stage_fit import INDEX, SEARCH_DEPTH, choose_pivots
 
 ROOT = Path("tmp/iso_rag_20261124")
@@ -127,7 +127,8 @@ def bind_stores(data: Path, selection: dict, known_fit: dict, analog: dict) -> t
     return raw["query_store"], raw["reference_store"], index
 
 
-def retrieve(data: Path, out: Path) -> dict:
+def retrieve(data: Path, out: Path, *, donor_width: int = MAX_DONORS) -> dict:
+    width_fields = donor_width_fields(donor_width)
     selection_dir, fit_dir, impact_dir = [data / ROOT / d for d in ("selection", "fit-input", "fit-impact")]
     selection_path, fit_path, impact_path = selection_dir / "manifest.json", fit_dir / "input.json", impact_dir / "manifest.json"
     selected, known_fit, impact = [source.read(path) for path in (selection_path, fit_path, impact_path)]
@@ -168,8 +169,13 @@ def retrieve(data: Path, out: Path) -> dict:
     pivots = choose_pivots(queries.select(bag_id="qid", spectra="spectra"), np.diff(qstore.peak_off))
     veto = pivots.select("bag_id").with_columns(exclude_spectra=pl.lit([], dtype=pl.List(pl.Int64)))
     donors = retrieve_donors(pivots, veto, qstore, rstore, index, owners,
-                            allowed_rows=allowed, exact_rows=[], width=MAX_DONORS,
-                            search_depth=SEARCH_DEPTH, workers=min(4, grant())).rename({"bag_id": "qid"})
+                            allowed_rows=allowed, exact_rows=[], width=donor_width,
+                            search_depth=max(SEARCH_DEPTH, 2 * donor_width), workers=min(4, grant()),
+                            prefix_depth=SEARCH_DEPTH if width_fields else None,
+                            ).rename({"bag_id": "qid"})
+    if width_fields:
+        prefix = donors.filter(pl.col("in_prefix") & (pl.col("rank") < MAX_DONORS)).drop("in_prefix")
+        donors = extend_donors(prefix, donors, donor_width, group="qid", key="key")
     if donors["exact_eligible"].any():
         raise ValueError("held calibration donor features may never carry a candidate identity bit")
     ref_rows = source._rows(donors, "lib_row")
@@ -177,7 +183,7 @@ def retrieve(data: Path, out: Path) -> dict:
     for name, frame in (("queries", queries), ("donors", donors), ("reference_structures", structures)):
         frame.write_parquet(out / f"{name}.parquet")
     return {
-        "format": REFERENCE_FORMAT,
+        "format": REFERENCE_FORMAT, **width_fields,
         "inputs": {"selection": receipt.file_digest(selection_path), "selection_roster": selected["outputs"]["roster.parquet"],
                    "known_fit": receipt.file_digest(fit_path), "fit_impact": receipt.file_digest(impact_path),
                    "index": selected["inputs"]["replay"]["index"], "index_generation": index.path.name,
@@ -214,6 +220,9 @@ def attach(reference: Path, native: Path, out: Path) -> dict:
     geometry = source.read(native / "manifest.json")
     if refs["format"] != REFERENCE_FORMAT:
         raise ValueError("the donor ledger does not bind a certified held lane")
+    width_fields = donor_width_fields(refs.get("donor_width", MAX_DONORS))
+    if {name: refs[name] for name in ("donor_width", "peak_width") if name in refs} != width_fields:
+        raise ValueError("held donor and peak widths are inconsistent")
     if any(geometry["inputs"].get(key) != refs["inputs"][key] for key in ("selection", "fit_impact")):
         raise ValueError("native geometry and reference retrieval have different held-lane ancestry")
     if geometry["stores"]["query_store"] != refs["stores"]["query_store"]:
@@ -228,7 +237,7 @@ def attach(reference: Path, native: Path, out: Path) -> dict:
     paths["reference_structures"] = source.output(reference, refs, "reference_structures.parquet")
     donors.write_parquet(paths["donors"])
     return {
-        "format": FORMAT,
+        "format": FORMAT, **width_fields,
         "tables": {role: {"path": str(path.resolve()) if path.parent != out else path.name,
                           "digest": receipt.file_digest(path)} for role, path in paths.items()},
         "stores": geometry["stores"] | {"reference_store": refs["stores"]["reference_store"]},
@@ -243,6 +252,7 @@ def main() -> None:
     phases = parser.add_subparsers(dest="phase", required=True)
     run = phases.add_parser("retrieve")
     run.add_argument("--data", type=Path, default=Path("data"))
+    run.add_argument("--donor-width", type=int, default=MAX_DONORS)
     bind = phases.add_parser("attach")
     bind.add_argument("--reference", type=Path, required=True)
     bind.add_argument("--native", type=Path, required=True)
@@ -257,7 +267,7 @@ def main() -> None:
         target.mkdir()
         with usage.Scope() as scope:
             if args.phase == "retrieve":
-                result = retrieve(args.data.resolve(), target)
+                result = retrieve(args.data.resolve(), target, donor_width=args.donor_width)
                 name = "manifest.json"
             else:
                 result = attach(args.reference.resolve(), args.native.resolve(), target)

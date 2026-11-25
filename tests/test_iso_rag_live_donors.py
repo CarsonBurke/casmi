@@ -6,7 +6,7 @@ import polars as pl
 import pytest
 from test_iso_rag_pack import _persist_spectrum_store, _Spectra
 
-from casmi.isoformer.library_live import build_live_library, hybrid_binding, live_donors
+from casmi.isoformer.library_live import build_live_library, hybrid_binding, live_donor_width, live_donors
 from casmi.spectra import SpectrumStore
 
 
@@ -36,6 +36,27 @@ def test_hybrid_slots_block_copies_of_inactive_bags_and_keep_independent_ions(tm
     with pytest.raises(ValueError, match="invalid physical donor"):
         live_donors(active, searched, hits.with_columns(mol_id=pl.col("mol_id") + 1), qstore, library, owners)
 
+
+def test_wide_donor_ledger_keeps_its_aligned_prefix_and_never_enables_tail_identity(tmp_path):
+    q, ref = tmp_path / "q", tmp_path / "ref"
+    _persist_spectrum_store(_Spectra([([50, 63, 90, 199], 200)], [0]), q)
+    _persist_spectrum_store(_Spectra([([100 + i, 180], 200) for i in range(28)], list(range(1, 29))), ref)
+    for path, collection in ((q, "enveda-np-examples"), (ref, "massbank")):
+        meta = path / "meta.parquet"
+        pl.read_parquet(meta).with_columns(lib=pl.lit(collection)).write_parquet(meta)
+    owners = pl.DataFrame({"mol_id": range(1, 29), "formula": ["CH4"] * 28,
+                           "metric_key": [f"{i:014d}" for i in range(28)]})
+    active = pl.DataFrame({"qid": [15], "spectra": [[0]]})
+    hits = pl.DataFrame({"qid": [15] * 28, "mol_id": range(1, 29), "lib_row": range(28),
+                         "sim": [1 - i / 30 for i in range(28)]})
+    stores = SpectrumStore(q), SpectrumStore(ref)
+    aligned, _ = live_donors(active, active, hits, *stores, owners)
+    wide, report = live_donors(active, active, hits, *stores, owners, donor_width=25)
+    assert wide.head(4).equals(aligned)
+    assert wide["exact_eligible"].to_list() == [True] * 4 + [False] * 21
+    assert (report["donor_width"], report["tail_slots"], report["tail_bags"]) == (25, 21, 1)
+    with pytest.raises(ValueError, match="library-enabled"):
+        live_donor_width({"live_donor_width": 16})
 
 
 def test_live_pack_refuses_an_edited_hybrid_ledger(tmp_path):

@@ -19,8 +19,10 @@ from casmi.e2s.kpack import source_of
 from casmi.isoformer.library_data import SPECTRA_INPUTS
 from casmi.omni.evaluate import count_basis
 from casmi.spectra import SpectrumStore
-from scripts.analog_ctx.coverage import panel_inputs, reference_guard
-from scripts.iso_rag.pack import FORMAT, STORE_FILES, TABLES
+from scripts.analog_ctx.coverage import PANELS_INPUT, SIMDATA, panel_inputs, reference_guard
+from scripts.iso_rag.c1_census import ANALOG
+from scripts.iso_rag.pack import FORMAT, MAX_DONORS, STORE_FILES, TABLES
+from scripts.iso_rag.retrieve import donor_width_fields, extend_donors
 from scripts.iso_unified.score import counts_cover
 
 C3 = Path("tmp/c3_search_20261124/inputs")
@@ -131,8 +133,59 @@ def stage_table(origin: Path, out: Path, rows: pl.DataFrame, bags: pl.DataFrame,
             "parent_counts": receipt.file_digest(origin / "count.json"), "graph": graphs}
 
 
-def stage_donors(data: Path, queries: pl.DataFrame, c3_receipt: dict, workers: int):
+def _guarded_hits(hits, queries, library, corrected, blocked, veto):
+    at = hits["lib_row"].to_numpy()
+    if len(at) and (at.min() < 0 or at.max() >= len(library)):
+        raise ValueError("guarded donors index a different reference store")
+    if not np.array_equal(library.mol_id[at], hits["mol_id"].to_numpy()):
+        raise ValueError("guarded donors have stale physical reference owners")
+    hits = hits.join(queries.select("qid", "spectra"), on="qid", how="left", validate="m:1")
+    if not hits.select(pl.col("spectra").list.contains(pl.col("query_row")).fill_null(False).all()).item():
+        raise ValueError("guarded donor was retrieved using a different acquisition")
+    hits = (hits.filter(pl.Series(~blocked[at]))
+            .join(corrected.select("mol_id", "metric_key", ref_formula="formula"), on="mol_id", validate="m:1")
+            .filter(~pl.col("metric_key").is_in(veto.implode()) & ~pl.col("mkey").is_in(veto.implode())))
+    if not hits.select(((pl.col("formula") == pl.col("ref_formula"))
+                        & (pl.col("mkey") == pl.col("metric_key"))).all()).item():
+        raise ValueError("guarded donor catalogue identity or formula changed")
+    return hits
+
+
+def _deep_hits(data, queries, library, analog, guard):
+    coverage_path = data / ANALOG
+    coverage = load_json(coverage_path)
+    index_path = data / "eval/analog_index/index.json"
+    index_digest = check(index_path, coverage["index"])
+    index = load_json(index_path)
+    if (coverage["guard"] != guard or index["generation"] != coverage["index_generation"]
+            or Path(analog["config"]["index_generation"]).name != coverage["index_generation"]):
+        raise ValueError("deep clean-z donors bind a different Flash index or reference guard")
+    for name, expected in index["definition"]["inputs"].items():
+        if fingerprint((library.path / name).resolve()) != expected:
+            raise ValueError(f"deep clean-z donors bind a different reference payload: {name}")
+    folder, raw = PANELS_INPUT["clean-z"]
+    query_path = data / SIMDATA / folder / "queries.parquet"
+    bound = coverage["inputs"]["clean-z"]
+    query_digest = check(query_path, bound["queries.parquet"])
+    check(data / raw / "meta.parquet", bound["spectrum_meta"])
+    native = queries.select("qid", "spectra")
+    archived = pl.read_parquet(query_path, columns=native.columns).cast(native.schema)
+    # Require the whole native acquisition bag to match. A shared winning
+    # scan is insufficient when other scans could have displaced its donor.
+    matching = (native.join(archived, on="qid", validate="1:1")
+                .filter(pl.col("spectra") == pl.col("spectra_right")).select("qid"))
+    path = coverage_path.with_name("clean-z-donors.parquet")
+    signed = check(path, coverage["outputs"][path.name])
+    hits = (pl.read_parquet(path, columns=["qid", "lib_row", "mol_id", "metric_key", "ref_formula", "sim", "query_row"])
+            .rename({"metric_key": "mkey", "ref_formula": "formula", "sim": "score"})
+            .join(matching, on="qid", how="semi"))
+    return hits, {"coverage": receipt.file_digest(coverage_path), "queries": query_digest, "index": index_digest,
+                  "donors": signed, "matched_queries": matching.height}
+
+
+def stage_donors(data: Path, queries: pl.DataFrame, c3_receipt: dict, workers: int, *, donor_width=MAX_DONORS):
     """Reuse candidate-blind signed analog hits, applying the broader joint veto."""
+    wide = donor_width_fields(donor_width)
     root = data / C3
     analog_path = root / "analogs.json"
     analog = load_json(analog_path)
@@ -142,9 +195,8 @@ def stage_donors(data: Path, queries: pl.DataFrame, c3_receipt: dict, workers: i
     for name in ("analogs.parquet", "guard_rows.npy", "guard_keys.parquet"):
         expected = analog["outputs"][name] if name == "analogs.parquet" else c3_receipt["outputs"][name]
         checked[name] = check(root / name, expected)
-    # The coverage builder binds the signed joint outer exact keys, registered
-    # series, both external-panel copy screens, historical W1 processed copies,
-    # and copy closure against the same physical reference store.
+    # Include the signed exact keys, series and processed-copy closure from
+    # the joint guard as well as the C3-specific physical/key veto.
     library = SpectrumStore(data / "library/spectra_store")
     inputs = {}
     panels = {name: panel_inputs(data, name, inputs) for name in ("np500", "h1")}
@@ -154,35 +206,40 @@ def stage_donors(data: Path, queries: pl.DataFrame, c3_receipt: dict, workers: i
         raise ValueError("clean-z copy veto indexes a different physical library")
     blocked[prior] = True
     veto = pl.read_parquet(root / "guard_keys.parquet").get_column("mkey")
+    corrected = structures.select(pl.col("mol_id").cast(pl.Int64), "metric_key", "smiles", "formula")
     hits = (pl.scan_parquet(root / "analogs.parquet").filter((pl.col("panel") == "clean_z")
                                                            & (pl.col("source") == "analog_any"))
             .select("qid", "lib_row", "mol_id", "mkey", "formula", "score", "query_row", "rank").collect())
-    at = hits["lib_row"].to_numpy()
-    if len(at) and (at.min() < 0 or at.max() >= len(library)):
-        raise ValueError("guarded donors index a different reference store")
-    if not np.array_equal(library.mol_id[at], hits["mol_id"].to_numpy()):
-        raise ValueError("guarded donors have stale physical reference owners")
-    hits = hits.join(queries.select("qid", "spectra"), on="qid", how="left", validate="m:1")
-    if not hits.select(pl.col("spectra").list.contains(pl.col("query_row")).fill_null(False).all()).item():
-        raise ValueError("guarded donor was retrieved using a different acquisition")
-    corrected = structures.select(pl.col("mol_id").cast(pl.Int64), "metric_key", "smiles", "formula")
-    hits = (hits.filter(pl.Series(~blocked[at]))
-            .join(corrected.select("mol_id", "metric_key", ref_formula="formula"), on="mol_id", validate="m:1")
-            .filter(~pl.col("metric_key").is_in(veto.implode()) & ~pl.col("mkey").is_in(veto.implode())))
-    if not hits.select(((pl.col("formula") == pl.col("ref_formula"))
-                        & (pl.col("mkey") == pl.col("metric_key"))).all()).item():
-        raise ValueError("guarded donor catalogue identity or formula changed")
+    hits = _guarded_hits(hits, queries, library, corrected, blocked, veto)
     donors = (hits.sort(["qid", "rank", "lib_row"]).unique(["qid", "mkey"], keep="first", maintain_order=True)
-              .group_by("qid", maintain_order=True).head(4)
+              .group_by("qid", maintain_order=True).head(MAX_DONORS)
               .select(bag_id=pl.col("qid"), lib_row=pl.col("lib_row"), key=pl.col("mkey"),
                       formula=pl.col("formula"), rank=pl.col("lib_row").cum_count().over("qid") - 1,
                       exact_eligible=pl.lit(False), query_row=pl.col("query_row"), sim=pl.col("score")))
-    references = corrected.join(hits.select("mol_id").unique(), on="mol_id", how="semi")
+    deep_proof = {}
+    if wide:
+        deeper, proof = _deep_hits(data, queries, library, analog, guard)
+        deeper = _guarded_hits(deeper, queries, library, corrected, blocked, veto)
+        columns = ("qid", "mkey", "mol_id", "lib_row", "formula", "query_row", "score")
+        tail = pl.concat([hits.select(columns), deeper.select(columns)], how="vertical_relaxed")
+        at = tail["lib_row"].to_numpy()
+        valid = ((library.adduct_id[at] >= 0) & np.isfinite(library.precursor_mz[at])
+                 & (library.precursor_mz[at] > 0))
+        tail = tail.filter(pl.Series(valid) & pl.col("score").is_finite() & (pl.col("score") > 0))
+        tail = (tail.sort("qid", "score", "lib_row", "query_row", descending=[False, True, False, False])
+                .rename({"qid": "bag_id", "mkey": "key", "score": "sim"}))
+        donors = extend_donors(donors, tail, donor_width, group="bag_id", key="key")
+        deep_proof = {"deeper_coverage": proof}
+        owners = pl.Series(library.mol_id[donors["lib_row"].to_numpy()].astype(np.int64, copy=False))
+        references = corrected.filter(pl.col("mol_id").is_in(owners.implode()))
+    else:
+        references = corrected.join(hits.select("mol_id").unique(), on="mol_id", how="semi")
     return donors, references, {"analog": receipt.file_digest(analog_path), "outputs": checked,
-                                "joint_reference_guard": guard, "external_panels": inputs}
+                                "joint_reference_guard": guard, "external_panels": inputs, **deep_proof}
 
 
-def stage(data: Path, out: Path, width: int, workers: int) -> dict:
+def stage(data: Path, out: Path, width: int, workers: int, *, donor_width=MAX_DONORS) -> dict:
+    width_fields = donor_width_fields(donor_width)
     c3 = data / C3
     c3_meta = load_json(c3 / "panels.json")
     release = data / OMNI / "eval"
@@ -229,7 +286,7 @@ def stage(data: Path, out: Path, width: int, workers: int) -> dict:
                                "key": keys, "smiles": db.smiles(distinct),
                                "db_formula": [formulas[g] for g in group_ids]})
 
-    donors, references, donor_receipt = stage_donors(data, q, c3_meta, workers)
+    donors, references, donor_receipt = stage_donors(data, q, c3_meta, workers, donor_width=donor_width)
     refs_path = out / "reference_structures.parquet"
     references.write_parquet(refs_path)
     readout = []
@@ -253,7 +310,7 @@ def stage(data: Path, out: Path, width: int, workers: int) -> dict:
         bag_donors = bag_donors.with_columns(pl.col("bag_id").cast(rows.schema["bag_id"]))
         bag_donors.write_parquet(stage_dir / "donors.parquet")
         ref_path = {"path": "../reference_structures.parquet", "digest": receipt.file_digest(refs_path)}
-        metadata = {"format": FORMAT, "tables": {"reference_structures": ref_path}, "stores": {},
+        metadata = {"format": FORMAT, **width_fields, "tables": {"reference_structures": ref_path}, "stores": {},
                     "parents": {"native": signed[source], "nomination_checkpoint": ckpt,
                                 "catalogue": catalogue_digest, "c3_acquisitions": qbound,
                                 "donor_receipt": donor_receipt,
@@ -283,7 +340,8 @@ def stage(data: Path, out: Path, width: int, workers: int) -> dict:
                                                      (pl.col("n_guarded_donors") > 0).sum().alias("donor_bags")).sort(
                                                          "pool", "status").to_dicts()
     return {"scope": "formula-conditioned catalogue-only native intersection; no truth insertion or full clean-z MRR",
-            "width": width, "nomination": "sealed Omni-NP fp16 on exact same acquisitions, then metric-key deduplication",
+            "width": width, **width_fields,
+            "nomination": "sealed Omni-NP fp16 on exact same acquisitions, then metric-key deduplication",
             "checkpoint": ckpt, "inputs": {"c3_queries": qbound,
                                           "native_composed": receipt.file_digest(release / "clean-z-composed.json"),
                                           "sealed_scores": receipt.file_digest(data / OMNI / "read/clean-z.json"),
@@ -303,6 +361,7 @@ def main() -> None:
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--width", type=int, default=128)
+    parser.add_argument("--donor-width", type=int, default=MAX_DONORS)
     args = parser.parse_args()
     if args.out.exists():
         raise FileExistsError(args.out)
@@ -311,7 +370,7 @@ def main() -> None:
         tmp = Path(directory) / "views"
         tmp.mkdir()
         with usage.Scope() as scope:
-            manifest = stage(args.data.resolve(), tmp, args.width, grant())
+            manifest = stage(args.data.resolve(), tmp, args.width, grant(), donor_width=args.donor_width)
         manifest["usage"] = scope.report()
         receipt.write(tmp / "clean-z.json", manifest)
         tmp.rename(args.out)

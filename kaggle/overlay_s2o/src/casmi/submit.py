@@ -64,7 +64,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.analogs import analog_features, build_index, index_ready, search_analogs
+from casmi.analogs import K_ANALOGS, analog_features, build_index, index_ready, search_analogs
 from casmi.eval.candidates import build_candidates, dedupe_tautomers, library_structures, query_masses
 from casmi.eval.extend import extend
 from casmi.eval.library import library_features
@@ -379,7 +379,20 @@ def scored_on_devices(ckpt: Path, unseen_lib: str, cands: pl.DataFrame, queries:
 
 
 
-def _write_hybrid_receipt(work: Path, query: Path, reference: Path) -> None:
+def _wide_live_donors(iso: dict) -> bool:
+    width = iso.get("live_donor_width", 4)
+    return bool(iso.get("requires_library") and type(width) is int and 4 < width <= 25)
+
+
+def _live_donor_search(release: Path) -> bool:
+    try:
+        iso = json.loads((release / "omni.json").read_text()).get("isoformer", {})
+    except (OSError, ValueError, AttributeError):
+        return False  # Stage 2 owns the release error and its fallback.
+    return isinstance(iso, dict) and _wide_live_donors(iso)
+
+
+def _write_hybrid_receipt(work: Path, query: Path, reference: Path, hits: str = "analogs.parquet") -> None:
     # The release uses the frozen runtime here and a separate modern IsoFormer source tree.
     files = ("mz.npy", "intensity.npy", "peak_off.npy", "ce.npy", "meta.parquet", "adducts.txt")
 
@@ -392,7 +405,7 @@ def _write_hybrid_receipt(work: Path, query: Path, reference: Path) -> None:
 
     record = {"format": "casmi.isoformer.live-frozen-corpus.v1",
               "query": generation(query), "reference": generation(reference)}
-    for role, name in (("hits", "analogs.parquet"), ("queries", "analog-queries.parquet")):
+    for role, name in (("hits", hits), ("queries", "analog-queries.parquet")):
         with (work / name).open("rb") as stream:
             record[role] = {"sha256": hashlib.file_digest(stream, "sha256").hexdigest(),
                             "bytes": os.fstat(stream.fileno()).st_size}
@@ -404,7 +417,8 @@ def _write_hybrid_receipt(work: Path, query: Path, reference: Path) -> None:
 
 def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, inverse: dict[str | None, Path],
                     unseen_lib: str, work: Path, workers: int, done: Callable[[str], None],
-                    analogs: pl.DataFrame | None = None) -> tuple[pl.DataFrame, pl.DataFrame]:
+                    analogs: pl.DataFrame | None = None, *, wide_live_donors: bool = False,
+                    ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """(evidence, analogs): `pool`'s candidates (qid, ik14, in its order, which is by qid) with every stage-1
     evidence column (the inverse models' scores, library matches, analog features), and the analog search
     those read. A search `analogs` of the same queries is reused: its features of a candidate depend on that
@@ -426,11 +440,20 @@ def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumS
         if not index_ready(index, everything):
             build_index(corpus, everything, index, workers)
         searched = queries.select("qid", "spectra")
-        analogs = search_analogs(searched, qstore, index, workers, rows=True)
         work.mkdir(parents=True, exist_ok=True)
+        hits = "analogs.parquet"
+        if wide_live_donors:
+            from casmi.spectral_tail import search_analog_depths
+
+            # Retrieve enough physical rows to refill the tail after alias/copy screening.
+            analogs, wide = search_analog_depths(searched, qstore, index, (K_ANALOGS, 64), workers, rows=True)
+            hits = "iso-analogs.parquet"
+            wide.write_parquet(work / hits)
+        else:
+            analogs = search_analogs(searched, qstore, index, workers, rows=True)
         analogs.write_parquet(work / "analogs.parquet")
         searched.write_parquet(work / "analog-queries.parquet")
-        _write_hybrid_receipt(work, qstore.path, corpus.path)
+        _write_hybrid_receipt(work, qstore.path, corpus.path, hits)
     # ana_* as the frozen stage 1 reads them, and anb_* (each candidate's own structure withheld) for S2o-nbL's
     # stage 2, in one pass: they differ only on candidates that are one of their query's analogs.
     mol_smiles = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "smiles", "key"])
@@ -446,7 +469,8 @@ def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumS
 def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, masses: pl.DataFrame, cands: pl.DataFrame,
                   inverse: dict[str | None, Path], unseen_lib: str, ranker: Path, work: Path, workers: int, ppm: float,
                   guided_ranker: Path | None = None, guided_k: int = 20, guided_refs: int = 5,
-                  checkpoint: Callable[[pl.DataFrame, str], None] | None = None) -> pl.DataFrame:
+                  checkpoint: Callable[[pl.DataFrame, str], None] | None = None, *,
+                  wide_live_donors: bool = False) -> pl.DataFrame:
     """The candidate pool (sorted by qid, ik14) with every stage-1 evidence column and the ranker's `score`.
 
     With `guided_ranker`, stage 1 runs twice, as the eval's guided chain does (`casmi.generate.guided`;
@@ -462,7 +486,8 @@ def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, masses: pl.DataF
     gen = generate(masses, ppm, workers)
     pool = merge_generated(cands.with_columns(is_true=pl.lit(False)), gen, None, workers)
     done(f"pool: {pool.height} rows ({pool['generated'].sum()} generated)")
-    evidence, analogs = stage1_evidence(pool, queries, qstore, inverse, unseen_lib, work, workers, done)
+    evidence, analogs = stage1_evidence(pool, queries, qstore, inverse, unseen_lib, work, workers, done,
+                                       wide_live_donors=wide_live_donors)
     ranked = aligned(pool, evidence)
     ranked = ranked.with_columns(pl.Series("score", predict(ranker, ranked)))
     done("ranked")
@@ -823,8 +848,9 @@ def isoformer_scores(release: Path, sub: pl.DataFrame, counted: Path, workers: i
         if qstore is None:
             raise ValueError("live library evidence requires the physical query spectra")
         query_path = omni_store(qstore, work / "omni")
+        hits = "iso-analogs.parquet" if _wide_live_donors(iso) else "analogs.parquet"
         library_args = ["--query-store", qstore.path, "--counted-query-store", query_path,
-                        "--reference-root", ROOT / "data/corpus", "--hybrid-hits", work / "analogs.parquet",
+                        "--reference-root", ROOT / "data/corpus", "--hybrid-hits", work / hits,
                         "--hybrid-queries", work / "analog-queries.parquet", "--hybrid-manifest", work / "analog-input.json"]
     subprocess.run([sys.executable, "-m", "casmi.isoformer.kaggle_serve", "--release", release, "--pack", counted,
                     "--proposals", proposals, "--output", out, "--workers", str(min(2, workers)), *library_args],
@@ -1074,7 +1100,8 @@ def main() -> None:
         inverse = inverse_models(args.inverse)
         cands = ranker_scores(queries, qstore, masses, cands, inverse, args.unseen_lib, args.ranker, args.work, args.workers,
                               args.ppm, args.ranker_guided if args.ranker_guided.exists() else None, args.guided_k,
-                              args.guided_refs, checkpoint)
+                              args.guided_refs, checkpoint,
+                              wide_live_donors=args.forward.exists() and _live_donor_search(args.omni))
         if args.forward.exists():
             try:
                 injected("stage2")

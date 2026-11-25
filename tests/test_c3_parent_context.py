@@ -169,3 +169,27 @@ def test_parent_fit_requires_the_copy_closed_generation(parent_tapes):
     receipt.write(pinned, meta)
     with pytest.raises(ValueError, match="full registered physical copy closure"):
         ParentFit(tape, receipt.file_digest(pinned)["sha256"], "mixed").open(pack, analog)
+
+
+def test_parent_initializer_binds_the_exact_retriever_that_scored_the_tape(monkeypatch):
+    from casmi.aligned import retriever_fit
+    from casmi.aligned.wtrain import parent_initializer
+
+    release = {"sha256": "retriever-receipt"}
+    checkpoint = {"sha256": "retriever-weights"}
+    live = {"stamp": release, "binding": {"copy_closure_sha256": "full-copies"},
+            "manifest": {"inputs": {"checkpoint": checkpoint}, "config": {"cohort_sha256": "complement"}}}
+    monkeypatch.setattr(retriever_fit, "verify_release", lambda path: live)
+    fit = {"config": {"db_source": "pmi"}, "inputs": {
+        "db": {"pmi": {"release": release, "checkpoint": checkpoint}},
+        "copy_closure": {"v3_proof": {"sha256": "full-copies"}},
+    }}
+    recipe = Recipe(parent_initializer="clean-release.json")
+    with pytest.raises(ValueError, match="needs a sealed parent fit"):
+        parent_fit(recipe)
+    _, lineage = parent_initializer(recipe, fit)
+    assert lineage == {"release_sha256": "retriever-receipt", "checkpoint_sha256": "retriever-weights",
+                       "cohort_sha256": "complement"}
+    fit["inputs"]["db"]["pmi"]["checkpoint"] = {"sha256": "other"}
+    with pytest.raises(ValueError, match="sealed recipient-disjoint"):
+        parent_initializer(recipe, fit)

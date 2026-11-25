@@ -23,7 +23,7 @@ from scripts.editproposer.copy_screen import Selection, read_raw_h1, rows_for_ba
 from scripts.iso_rag import c1_census as census
 from scripts.iso_rag.pack import FORMAT, SPECTRA_INPUTS, STORE_FILES, _check_spectra
 from scripts.iso_rag.reference_guard import copy_components
-from scripts.iso_rag.retrieve import retrieve_donors
+from scripts.iso_rag.retrieve import donor_width_fields, extend_donors, retrieve_donors
 from scripts.setrank.transfer_guard import ARRAYS, H1_STORE, NP_STORE
 
 FINAL_WIDTH = 4
@@ -263,12 +263,17 @@ def cohort_exposures(witnesses, component, active, member_scans):
     return sorted(rows, key=lambda item: item["panel"])
 
 
-def compact(provisional, component, blocked_rows, blocked_bags):
+def compact(provisional, component, blocked_rows, blocked_bags, *, donor_width=FINAL_WIDTH):
     blocks = np.unique(component[blocked_rows])
     keep = ~np.isin(component[provisional["lib_row"].to_numpy()], blocks)
-    return (provisional.filter(pl.Series(keep) & ~pl.col("bag_id").is_in(blocked_bags.implode()))
-            .sort("bag_id", "rank").group_by("bag_id", maintain_order=True).head(FINAL_WIDTH)
-            .with_columns(rank=pl.col("lib_row").cum_count().over("bag_id") - 1))
+    kept = (provisional.filter(pl.Series(keep) & ~pl.col("bag_id").is_in(blocked_bags.implode()))
+            .sort("bag_id", "rank"))
+    wide = donor_width_fields(donor_width)
+    original = (kept.filter(pl.col("in_prefix") & (pl.col("rank") < RETRIEVAL_WIDTH)).drop("in_prefix")
+                if wide else kept)
+    prefix = (original.group_by("bag_id", maintain_order=True).head(FINAL_WIDTH)
+              .with_columns(rank=pl.col("lib_row").cum_count().over("bag_id") - 1))
+    return extend_donors(prefix, kept, donor_width, group="bag_id", key="key")
 
 
 def drawings(data, roster, candidates):
@@ -298,7 +303,10 @@ def store_stamps(path, names, known):
     return {"path": str(path.resolve()), "files": {f: known(path / f) for f in names}}
 
 
-def run(data: Path, strict: Path, out: Path, limit: int) -> dict:
+def run(data: Path, strict: Path, out: Path, limit: int, *, donor_width: int = FINAL_WIDTH) -> dict:
+    width_fields = donor_width_fields(donor_width)
+    provisional_width = 2 * donor_width if width_fields else RETRIEVAL_WIDTH
+    search_depth = max(SEARCH_DEPTH, provisional_width)
     manifest = strict / "manifest.json"
     native_receipt = receipt.file_digest(manifest)
     roster = census.read(manifest)
@@ -379,8 +387,9 @@ def run(data: Path, strict: Path, out: Path, limit: int) -> dict:
     print(f"preflight sealed {bags.height:,} bags, {len(active):,} scans and {len(allowed):,} allowed references",
           flush=True)
     provisional = retrieve_donors(pivots, blocked, store, store, index, atlas,
-                                  allowed_rows=allowed, exact_rows=exact_rows, width=RETRIEVAL_WIDTH,
-                                  search_depth=SEARCH_DEPTH, workers=min(4, grant()), precursor_da=PRECURSOR_DA)
+                                  allowed_rows=allowed, exact_rows=exact_rows, width=provisional_width,
+                                  search_depth=search_depth, workers=min(4, grant()), precursor_da=PRECURSOR_DA,
+                                  prefix_depth=SEARCH_DEPTH if width_fields else None)
     referenced = census._rows(provisional, "lib_row")
     contained, contaminated, witnesses, replay = copy_replay(raw, reserved, external, active, referenced, limit)
     components = copy_components(mirror, np.concatenate([known, contained]))
@@ -390,7 +399,8 @@ def run(data: Path, strict: Path, out: Path, limit: int) -> dict:
     bad_scans = active[fit_veto]
     bad = (bags.select("bag_id", "spectra").explode("spectra", empty_as_null=False)
            .filter(pl.col("spectra").is_in(pl.Series(bad_scans).implode())).select("bag_id").unique().sort("bag_id"))
-    final = compact(provisional, components, np.union1d(active, external_block), bad["bag_id"])
+    final = compact(provisional, components, np.union1d(active, external_block), bad["bag_id"],
+                    donor_width=donor_width)
 
     ref_structures = atlas.filter(pl.col("mol_id").is_in(pl.Series(store.mol_id[final["lib_row"].to_numpy()]).implode()))
     for table, name in ((final, "donors"), (ref_structures, "reference_structures"),
@@ -406,7 +416,7 @@ def run(data: Path, strict: Path, out: Path, limit: int) -> dict:
     same = truths.join(
         final.filter("exact_eligible").select("bag_id", "key"), on=("bag_id", "key"), how="semi")
     result = {
-        "format": FORMAT, "tables": tables, "stores": stores, "lane": "fit",
+        "format": FORMAT, "tables": tables, "stores": stores, "lane": "fit", **width_fields,
         "native_roster": native_receipt,
         "scope": "signed strict Stage 3 fit and independently acquired references, one blind retrieval pivot per bag",
         "fit_requires_exclusion": bad.height > 0,
@@ -419,8 +429,8 @@ def run(data: Path, strict: Path, out: Path, limit: int) -> dict:
         },
         "outputs": {file.name: stamp(file) for file in out.glob("*.parquet")},
         "retrieval": {
-            "provisional_depth": SEARCH_DEPTH, "provisional_width": RETRIEVAL_WIDTH,
-            "width": FINAL_WIDTH, "precursor_da": PRECURSOR_DA,
+            "provisional_depth": search_depth, "provisional_width": provisional_width,
+            "width": donor_width, "precursor_da": PRECURSOR_DA,
             "query_bags": bags.height, "native_query_scans": len(active),
             "admitted_reference_scans": len(allowed), "admitted_exact_scans": len(exact_rows),
             "provisional_pairs": provisional.height, "retained_pairs": final.height,
@@ -439,6 +449,7 @@ def main():
     parser.add_argument("--slate", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--max-replay-pairs", type=int, default=180_000_000)
+    parser.add_argument("--donor-width", type=int, default=FINAL_WIDTH)
     args = parser.parse_args()
     if args.max_replay_pairs < 1:
         parser.error("physical copy replay must have a positive window budget")
@@ -449,7 +460,7 @@ def main():
         stage = Path(scratch) / "fit"
         stage.mkdir()
         with usage.Scope() as scope:
-            report = run(data, native, stage, args.max_replay_pairs)
+            report = run(data, native, stage, args.max_replay_pairs, donor_width=args.donor_width)
         report["usage"] = scope.report()
         receipt.write(stage / "input.json", report)
         stage.rename(args.out)

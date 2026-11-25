@@ -82,6 +82,15 @@ def test_attachment_binds_signed_payload_and_held_ancestry(tmp_path):
     result = attach(directory["refs"], directory["geometry"], directory["out"])
     assert result["counts"]["donor_slots"] == 2
     assert result["tables"]["donors"]["digest"] == receipt.file_digest(directory["out"] / "donors.parquet")
+    assert "donor_width" not in result
+    manifests["refs"].update(donor_width=25, peak_width=4)
+    receipt.write(directory["refs"] / "manifest.json", manifests["refs"])
+    wide = attach(directory["refs"], directory["geometry"], directory["out"])
+    assert (wide["donor_width"], wide["peak_width"]) == (25, 4)
+    receipt.write(directory["refs"] / "manifest.json", manifests["refs"] | {"peak_width": 25})
+    with pytest.raises(ValueError, match="widths are inconsistent"):
+        attach(directory["refs"], directory["geometry"], directory["out"])
+    receipt.write(directory["refs"] / "manifest.json", manifests["refs"])
     manifests["geometry"]["inputs"]["selection"] = {"sha256": "wrong"}
     receipt.write(directory["geometry"] / "manifest.json", manifests["geometry"])
     with pytest.raises(ValueError, match="different held-lane ancestry"):
