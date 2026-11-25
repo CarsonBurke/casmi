@@ -3,7 +3,7 @@ date: 2026-11-24
 line: c3-search
 arm: switch-guided-beam
 status: running
-result: "round 1 nominates 0/204 new z_np, 7/534 z_other and 26/500 np500 exact truths; z_np 46 one-step paths have eligible parents but 2 survive per-parent pruning and 0 survive the global slate; ranked multi-round benchmark pending"
+result: "round-one switch-only Reach@25 z_np .0539→.0539, z_other .1011→.1124, np500 .1980→.2340; MRR changes −.00028, +.00060, +.00612. z_np retains one-edit witness parents for 46 queries but only two truths pass the parent cap and zero enter the slate; full fusion pending"
 topics: generation, editsearch-guided, c3-absent-truth, inverse, writer
 ---
 
