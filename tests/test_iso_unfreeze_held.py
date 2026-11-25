@@ -1,0 +1,133 @@
+import json
+
+import numpy as np
+import polars as pl
+import pytest
+
+from casmi import receipt
+from scripts.iso_unfreeze.held import (
+    ARMS,
+    _cap_full,
+    _clean_keys,
+    _fit_contract,
+    _label_clean_aliases,
+    _projection,
+    _publish,
+    query_rr,
+    shard,
+)
+
+
+def test_projection_matches_native_drawing_and_geometry(tmp_path):
+    native = pl.DataFrame({"qid": [1, 1], "ik14": ["one", "two"], "row": [4, 5],
+                           "formula": ["CO", "CO"], "ok": [True, True]})
+    native.write_parquet(tmp_path / "table.parquet")
+    slate = pl.DataFrame({"qid": [1], "ik14": ["two"], "row": [5],
+                          "formula": ["CO"], "mkey": ["AAAAAAAAAAAAAA"]})
+    projected = _projection(tmp_path, slate)
+    assert projected.select(slate.columns).equals(slate)
+    with pytest.raises(ValueError, match="metadata changed"):
+        _projection(tmp_path, slate.with_columns(row=pl.lit(8)))
+    with pytest.raises(ValueError, match="missing"):
+        _projection(tmp_path, slate.with_columns(ik14=pl.lit("absent")))
+
+
+def test_clean_z_resolves_shared_exact_frontier_and_keeps_missing_queries():
+    target, rival = "AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB"
+    queries = pl.DataFrame({"qid": [1, 2], "metric_key": [target, "CCCCCCCCCCCCCC"]})
+    rows = pl.DataFrame({"qid": [1] * 4, "ik14": ["truth", "alias", "rival", "below"],
+                         "mkey": [target, None, None, None], "isomer_row": [-1, 10, 20, 30],
+                         "is_true": [True, False, False, False],
+                         "frozen": [.3, .5, .5, .1], "unfrozen": [.4, .1, .6, .2]})
+
+    class Store:
+        def metric_keys(self, selected, workers):
+            assert selected.tolist() == [10, 20]
+            return np.asarray([target, rival], dtype="S14")
+
+    keyed = _clean_keys(rows, queries, Store())
+    assert keyed["is_true"].to_list() == [True, True, False, False]
+    rr = query_rr(queries, keyed, ARMS).sort("qid")
+    assert rr["frozen"].to_list() == [0.75, 0.0]
+    assert rr["unfrozen"].to_list() == [0.5, 0.0]
+    assert rr["truth_present"].to_list() == [True, False]
+
+
+def test_clean_z_cap_does_not_force_the_inserted_truth_and_labels_natural_aliases():
+    target = "AAAAAAAAAAAAAA"
+    rows = pl.DataFrame({"qid": [1] * 4, "ik14": ["truth", "alias", "rival", "invalid"],
+                         "mkey": [target, None, None, None], "isomer_row": [-1, 0, 1, 2],
+                         "ok": [True, True, True, False], "is_true": [True, False, False, False]})
+    proposal = rows.select("qid", "ik14", score=pl.Series([.25, .5, .75, 1.]))
+    kept, selected = _cap_full(rows, proposal, limit=2)
+    assert selected["ik14"].to_list() == ["rival", "alias"]
+
+    class Store:
+        skel = np.asarray([11, 10, 11], dtype=np.uint64)
+
+        def metric_keys(self, selected, workers):
+            assert selected.tolist() == [0]
+            return np.asarray([target], dtype="S14")
+
+    truth = pl.DataFrame({"qid": [1], "metric_key": [target], "skeleton": pl.Series([11], dtype=pl.UInt64)})
+    labels = _label_clean_aliases(kept, truth, Store())
+    assert labels.filter("is_true")["ik14"].to_list() == ["alias"]
+
+
+def test_fit_contract_only_ignores_the_registered_backbone_treatment():
+    keep = {"epochs": 3, "seed": 0}
+
+    def checkpoint(mode, scale, steps):
+        return {"step": steps, "model_config": {"d_model": 256},
+                "train_config": {"unfreeze_backbone_mode": mode},
+                "fit_binding": {"plan": {"strict_inputs": {"roster": "fingerprint"}},
+                                "config": keep | {"unfreeze_backbone_mode": mode, "backbone_lr_scale": scale}}}
+
+    control = _fit_contract(checkpoint("none", .15, 90))
+    treatment = _fit_contract(checkpoint("top-gnn", .20, 90))
+    unequal_budget = _fit_contract(checkpoint("top-gnn", .20, 91))
+    assert control[0] == "none" and treatment[0] == "top-gnn"
+    assert control[1] == treatment[1] != unequal_budget[1]
+    with pytest.raises(ValueError, match="strict Stage 3"):
+        _fit_contract({"fit_binding": {"plan": {}}})
+
+
+def test_sharding_preserves_whole_query_membership_and_balances_acquisitions(tmp_path):
+    native, old, new = (tmp_path / name for name in ("native", "sealed", "sharded"))
+    (native / "packed").mkdir(parents=True)
+    (native / "packed/packed.json").write_text("{}")
+    (native / "build.json").write_text("{}")
+    old.mkdir()
+    queries = pl.DataFrame({"qid": list(range(7)), "spectra": [list(range(n)) for n in (8, 7, 5, 3, 2, 1, 4)]})
+    queries.write_parquet(native / "queries.parquet")
+    queries.write_parquet(old / "queries.parquet")
+    rows = pl.DataFrame({"qid": [qid for qid in range(6) for _ in range(2)],
+                         "ik14": [f"row-{i}" for i in range(12)], "mkey": ["AAAAAAAAAAAAAA"] * 12,
+                         "formula": ["CO"] * 12, "is_true": [False, True] * 6,
+                         "ok": [True] * 12, "row": list(range(12))})
+    proposal = rows.select("qid", "ik14", score=pl.col("row").cast(pl.Float64))
+    part = _publish(old, "w1", native, rows, proposal, "union-topk")
+    original = {"config": {"panel": "w1", "parts": {"w1": part}, "queries": receipt.file_digest(old / "queries.parquet")},
+                "inputs": {"backbone": {"sha256": "fixture"}}}
+    receipt.write(old / "manifest.json", original)
+
+    shard(old, new, target=4)
+    manifest = json.loads((new / "manifest.json").read_text())
+    parts = manifest["config"]["parts"]
+    assert sorted(p["instances"] for p in parts.values()) == [16, 18, 18]
+    assert manifest["inputs"]["backbone"] == original["inputs"]["backbone"]
+    assert pl.read_parquet(new / "queries.parquet").equals(queries)
+    seen = set()
+    projected = []
+    for name, binding in parts.items():
+        assert binding["rows"] == 4 and binding["shard_of"] == "w1"
+        path = new / name
+        qids = set(pl.read_parquet(path / "queries.parquet")["qid"])
+        assert qids.isdisjoint(seen)
+        seen.update(qids)
+        assert (path / "packed").resolve() == native / "packed"
+        assert all(receipt.file_digest(path / f) == digest for f, digest in binding["files"].items())
+        projected.append(pl.read_parquet(path / "proposal.parquet"))
+    assert seen == set(range(6))
+    assert pl.concat(projected).sort("qid", "ik14").equals(proposal.sort("qid", "ik14"))
+    assert pl.read_parquet(old / "w1/table.parquet").height == 12

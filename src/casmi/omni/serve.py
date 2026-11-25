@@ -271,8 +271,8 @@ class OmniServer:
             self.counter = EdgeCount(shape, self.device, lambda v: self.rows)
         return self.counter
 
-    def score(self, table: pl.DataFrame, queries: pl.DataFrame, work: Path, pool: Path | None = None
-              ) -> pl.DataFrame:
+    def score(self, table: pl.DataFrame, queries: pl.DataFrame, work: Path, pool: Path | None = None, *,
+              counted_pack: Path | None = None) -> pl.DataFrame:
         """`table`'s rows' channels (module docstring; T and Q as frames), in its order. Each batch's records are
         gathered (`kpack.GatheredStore`) from the built table `pool`'s packed store, in place, where it is exactly
         the call's (`Pool.rows`); else from the call's graph records read once, ascending, into memory
@@ -339,6 +339,13 @@ class OmniServer:
                 channels = ev.channels(p.t, rs.i_cell, r)
                 lap("read")
                 layout, waited = self.reader.layout, r["loader_wait_s"]
+                if counted_pack is not None:
+                    try:
+                        prepared = replace(p, t=p.t.with_columns(table["formula"]))
+                        retain_counted_pack(counted_pack, prepared, edges, raw, counted, self.net.cfg.adducts)
+                    except (OSError, ValueError) as error:
+                        self.log(f"could not retain Omni's counted pack: {error}")
+                    lap("retain")
             finally:  # a failed call leaves no stale count behind, and no table held until the next
                 edges.unlink(missing_ok=True)
                 if self.reader is not None:
@@ -353,20 +360,39 @@ class OmniServer:
         return channels
 
 
+def retain_counted_pack(out: Path, prepared: ev.Prepared, edges: Path, raw: np.ndarray,
+                        count: dict, adducts: tuple[str, ...]) -> None:
+    """Export the exact record order, raw peaks and edge counts used by the incumbent reader."""
+    from casmi.e2s.kpack import pack_store
+
+    out.mkdir(parents=True)
+    pack_store([(prepared.mols, int(i)) for i in prepared.rows], out / "packed")
+    prepared.t.write_parquet(out / "table.parquet")
+    prepared.q.write_parquet(out / "queries.parquet")
+    prepared.spectra.save(out / "spectra")
+    np.save(out / "raw_peaks.npy", raw)
+    (out / "build.json").write_text(json.dumps(prepared.summary) + "\n")
+    edges.rename(out / "edges.npz")
+    (out / "count.json").write_text(json.dumps({**count, "basis": ev.count_basis(out, adducts)}) + "\n")
+
+
 def serve(table: Path, queries: Path, store: Path, ckpt: Path, work: Path, out: Path, amp: torch.dtype,
-          workers: int, shapes: Path | None = None, pool: Path | None = None) -> dict:
+          workers: int, shapes: Path | None = None, pool: Path | None = None, counted_pack: Path | None = None) -> dict:
     """`out`: `table`'s rows' channels under `ckpt` (module docstring), by one `OmniServer` call; `work` holds its
     edge count; `pool`, a built table whose records the call may read (`OmniServer.score`). Every input is checked
     before the network is built or anything packed."""
     from casmi.spectra import SpectrumStore
 
     t0 = time.monotonic()
-    check_vocabulary(ckpt, SpectrumStore(store))
-    t = pl.read_parquet(table, columns=[*ev.KEYS, "smiles"])
+    spectra = SpectrumStore(store)
+    check_vocabulary(ckpt, spectra)
+    cols = [*ev.KEYS, "smiles"] + (["formula"] if counted_pack is not None else [])
+    t = pl.read_parquet(table, columns=cols)
     q = pl.read_parquet(queries, columns=["qid", "spectra"])
-    checked(t, q, SpectrumStore(store), (table, queries))
+    checked(t, q, spectra, (table, queries))
     server = OmniServer(ckpt, store, amp, shapes, workers)
-    channels = server.score(t, q, work, pool)
+    options = {"counted_pack": counted_pack} if counted_pack is not None else {}
+    channels = server.score(t, q, work, pool, **options)
     out.parent.mkdir(parents=True, exist_ok=True)
     channels.write_parquet(out)
     return {"rows": t.height, "scored": server.last["scored"], "precision": str(amp).removeprefix("torch."),
@@ -390,11 +416,13 @@ def main() -> None:
     ap.add_argument("--shapes", type=Path, help="the shape family file (`casmi.omni.shapes`; default the cache's)")
     ap.add_argument("--pool", type=Path, help="a built table (`evaluate.pack`'s) holding the call's records: read "
                                               "in place where it is exactly the call's, else the cache's (`Pool`)")
+    ap.add_argument("--counted-pack", type=Path, help="retain the one-shot Omni pack and edge counts for IsoFormer")
     args = ap.parse_args()
     paths = {k: getattr(args, k).resolve() for k in ("table", "queries", "store", "ckpt", "work", "out")}
     print(json.dumps(serve(**paths, amp=ev.PRECISIONS[args.precision], workers=args.workers,
                            shapes=args.shapes.resolve() if args.shapes else None,
-                           pool=args.pool.resolve() if args.pool else None), default=float))
+                           pool=args.pool.resolve() if args.pool else None,
+                           counted_pack=args.counted_pack.resolve() if args.counted_pack else None), default=float))
 
 
 if __name__ == "__main__":

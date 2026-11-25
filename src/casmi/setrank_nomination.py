@@ -13,13 +13,14 @@ KEY = ("qid", "mkey")
 RRF_OFFSET = 60
 
 
-def nominate(rows: pl.DataFrame, readers: Sequence[str], *, limit: int = MAX_CANDIDATES) -> pl.DataFrame:
+def nominate(rows: pl.DataFrame, readers: Sequence[str], *, limit: int = MAX_CANDIDATES,
+             identity: str = "mkey") -> pl.DataFrame:
     """Rank keys by best reader rank, breaking ties by reciprocal rank fusion."""
-    return nominate_many(rows, {"union": readers}, limit=limit)["union"]
+    return nominate_many(rows, {"union": readers}, limit=limit, identity=identity)["union"]
 
 
 def nominate_many(rows: pl.DataFrame, arms: Mapping[str, Sequence[str]], *,
-                  limit: int = MAX_CANDIDATES) -> dict[str, pl.DataFrame]:
+                  limit: int = MAX_CANDIDATES, identity: str = "mkey") -> dict[str, pl.DataFrame]:
     """Evaluate reader unions sharing one exact-key ranking per channel.
 
     Larger scores are better. Nonfinite scores abstain, and ties receive the
@@ -33,9 +34,11 @@ def nominate_many(rows: pl.DataFrame, arms: Mapping[str, Sequence[str]], *,
     if not arms or any(not readers or len(set(readers)) != len(readers) for readers in arms.values()):
         raise ValueError("nomination needs distinct score channels")
     readers = tuple(dict.fromkeys(c for channels in arms.values() for c in channels))
-    if set(readers) & {*KEY, "ik14"}:
+    key = ("qid", identity)
+    if set(readers) & {*key, "mkey", "ik14"}:
         raise ValueError("identity columns cannot supply nomination scores")
-    if rows.schema["mkey"] != pl.String or not rows["mkey"].str.contains(r"^[A-Z]{14}$").fill_null(False).all():
+    pattern = r"^[A-Z]{14}$" if identity == "mkey" else r"^.+$"
+    if rows.schema[identity] != pl.String or not rows[identity].str.contains(pattern).fill_null(False).all():
         raise ValueError("all nominated draws must have exact CASMI metric keys")
     if rows.select("qid", "ik14").is_duplicated().any() or rows["ik14"].null_count() or rows["qid"].null_count():
         raise ValueError("each physical drawing needs a unique (qid, ik14)")
@@ -44,8 +47,8 @@ def nominate_many(rows: pl.DataFrame, arms: Mapping[str, Sequence[str]], *,
 
     indexed = rows.sort("ik14").with_row_index("_row")
     keys = (
-        indexed.select(*KEY, "_row", *(pl.when(pl.col(c).is_finite()).then(pl.col(c)).alias(c) for c in readers))
-        .group_by(*KEY)
+        indexed.select(*key, "_row", *(pl.when(pl.col(c).is_finite()).then(pl.col(c)).alias(c) for c in readers))
+        .group_by(*key)
         .agg(*(pl.col(c).max().alias(c) for c in readers),
              *(pl.col("_row").filter(pl.col(c) == pl.col(c).max()).min().alias(f"_row_{i}")
                for i, c in enumerate(readers)))
@@ -59,16 +62,18 @@ def nominate_many(rows: pl.DataFrame, arms: Mapping[str, Sequence[str]], *,
     result = {}
     for name, channels in arms.items():
         ranks = [rank_names[c] for c in channels]
-        votes = keys.select(*KEY, *ranks, *(row_names[c] for c in channels)).with_columns(
+        votes = keys.select(*key, *ranks, *(row_names[c] for c in channels)).with_columns(
             _best=pl.min_horizontal(*ranks),
             _rrf=pl.sum_horizontal((1.0 / (RRF_OFFSET + pl.col(rank))).fill_null(0.0) for rank in ranks),
         ).filter(pl.col("_best").is_not_null())
         chosen = votes.select(
-            *KEY, "_best", "_rrf",
+            *key, "_best", "_rrf",
             _row=pl.coalesce(pl.when(pl.col(rank_names[c]) == pl.col("_best")).then(pl.col(row_names[c]))
                              for c in channels),
         )
-        selected = (chosen.sort(["qid", "_best", "_rrf", "mkey"], descending=[False, False, True, False])
+        # Live keys are equivalence-class labels. Their deterministic tie order is the representative's ik14.
+        tie = identity if identity == "mkey" else "_row"
+        selected = (chosen.sort(["qid", "_best", "_rrf", tie], descending=[False, False, True, False])
                     .group_by("qid", maintain_order=True).head(limit)
                     .with_columns(nomination_rank=pl.col("_row").cum_count().over("qid")))
         result[name] = indexed.join(selected.select("_row", "nomination_rank"), on="_row", how="inner",

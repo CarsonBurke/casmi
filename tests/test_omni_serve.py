@@ -55,6 +55,30 @@ def test_the_cli_hands_every_path_to_serve_resolved(tmp_path, monkeypatch):
     assert all(got[k].is_absolute() for k in ("table", "queries", "store", "ckpt", "work", "out"))
 
 
+def test_retained_pack_keeps_the_incumbent_geometry_and_count(tmp_path, monkeypatch):
+    from casmi.e2s import kpack
+
+    table = pl.DataFrame({"qid": [3], "ik14": ["A"], "row": [0], "formula": ["CH4"], "ok": [True]})
+    queries = pl.DataFrame({"qid": [3], "spectra": [[2]]})
+    mols = object()
+    seen = []
+    monkeypatch.setattr(kpack, "pack_store", lambda refs, path: seen.extend(refs) or path.mkdir())
+    spectra = SimpleNamespace(save=lambda path: path.mkdir())
+    prepared = serve.ev.Prepared(table, queries, mols, np.array([17]), spectra, {"store": "temporary"})
+    count = {"widest": 5}
+    edges = tmp_path / "edges.npz"
+    np.savez(edges, keys=np.array([2]), edges=np.array([10]), widest=5, hits=32)
+    original = edges.read_bytes()
+    out = tmp_path / "retained"
+    serve.retain_counted_pack(out, prepared, edges, np.array([11, 23, 513]), count, ("[M+H]+",))
+    assert seen == [(mols, 17)]
+    assert pl.read_parquet(out / "table.parquet").equals(table)
+    assert pl.read_parquet(out / "queries.parquet").equals(queries)
+    assert np.load(out / "raw_peaks.npy").tolist() == [11, 23, 513]
+    assert (out / "edges.npz").read_bytes() == original and not edges.exists()
+    assert json.loads((out / "count.json").read_text()) == {**count, "basis": serve.ev.count_basis(out, ("[M+H]+",))}
+
+
 @pytest.mark.parametrize(("q", "message"), [
     ({"qid": [1, 1, 2], "spectra": [[0], [1], [2]]}, "repeats a qid"),
     ({"qid": [1], "spectra": [[0]]}, "not in"),

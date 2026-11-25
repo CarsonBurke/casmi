@@ -1018,7 +1018,7 @@ def test_stored_steps_are_the_live_loaders_byte_for_byte(kg, cfg, tmp_path, monk
     with pytest.raises(ValueError, match="bytes where its shape has"):
         stored.load(0, int(stored.nbytes[0]) + 1)
     stored.bucket[-1] += 1
-    with pytest.raises(ValueError, match="does not hold the plan's steps"):
+    with pytest.raises(ValueError, match="indexed by different plan buckets"):
         stored.check(plan, sized)
     (stored.path / "steps.bin").write_bytes(b"")
     with pytest.raises(ValueError, match="changed"):
@@ -1037,3 +1037,23 @@ def test_registered_likelihood_repeats_keep_the_original_donor_item():
     np.testing.assert_array_equal(np.sort(rows), [10, 10, 20])
     assert np.all((np.diff(off) >= 1) & (np.diff(off) <= 2))
     assert np.all(spec < 4)
+
+
+def test_coverage_expands_public_views_without_changing_synthetic_views_or_scan_ownership(tmp_path):
+    g, lists, ct = hand()
+    path = tmp_path / "policy.npz"
+    np.savez(path, tier=np.full(14, 2), adduct=np.r_[np.zeros(10, np.int8), 1, 1],
+             minor=np.array([False, True]), cumulative=np.zeros((3, 3)))
+    covered, _ = one_unit(g, lists, ct, coverage=str(path))
+    assert np.diff(covered.spec_off).tolist() == [3, 3, 3]
+    assert covered.spec.tolist() == list(range(9))
+    capped, _ = one_unit(g, lists, ct, coverage=str(path), rank_pairs=48, delete_share=0.)
+    assert np.diff(capped.spec_off).tolist() == [2, 2, 2]
+    g.e180[:3] = True
+    base, _ = one_unit(g, lists, ct)
+    synthetic, _ = one_unit(g, lists, ct, coverage=str(path))
+    np.testing.assert_array_equal(base.spec, synthetic.spec)
+    np.testing.assert_array_equal(base.spec_off, synthetic.spec_off)
+    got_off, got = odata.coverage_solo(g, a(3), a(0, 2), a(9, 10), str(path), np.random.default_rng(2))
+    np.testing.assert_array_equal(got_off, [0, 2])
+    np.testing.assert_array_equal(got, [10, 11])

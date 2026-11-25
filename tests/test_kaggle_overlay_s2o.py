@@ -38,6 +38,7 @@ def main():
     ap = argparse.ArgumentParser()
     for a in ("--table", "--queries", "--spectra", "--ckpt", "--work", "--out", "--precision", "--workers"):
         ap.add_argument(a, required=True)
+    ap.add_argument("--counted-pack", type=Path)
     a = ap.parse_args()
     if os.environ.get("CASMI_TEST_PEER") == os.environ.get("CUDA_VISIBLE_DEVICES") and "CASMI_TEST_PEER" in os.environ:
         assert a.workers == "2"
@@ -64,6 +65,9 @@ def main():
     Path(a.work).mkdir(parents=True)
     # every channel null where the row is unscored, in the table's order
     t.select("qid", "ik14", **{k: pl.when(ok).then(v) for k, v in read.items()}).write_parquet(a.out)
+    if a.counted_pack:
+        a.counted_pack.mkdir()
+        t.with_columns(ok=ok).write_parquet(a.counted_pack / "table.parquet")
     print(json.dumps({"rows": t.height}))
 
 if __name__ == "__main__":
@@ -134,6 +138,84 @@ def test_entropy_stamps_preserve_native_scores_with_and_without_rounded_losses(t
             np.testing.assert_array_equal(expected, candidate.search_hybrid(**query).view(np.uint32))
     """)
     assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.slow(reason="runs frozen Stage 2 and the optional scorer in separate processes")
+@pytest.mark.parametrize("mode", ["shadow", "shadow-bad-roster", "rerank", "bad-roster", "ambiguous"])
+def test_isoformer_uses_counted_pack_and_preserves_the_incumbent_on_failure(tree, mode):
+    release = tree / "data/models/omni"
+    header = release / "omni.json"
+    original = header.read_text()
+    metadata = json.loads(original)
+    source = release / metadata["src"] / "casmi/isoformer/kaggle_serve.py"
+    source.parent.mkdir(exist_ok=True)
+    source.write_text(textwrap.dedent("""
+        import argparse, os
+        from pathlib import Path
+
+        import polars as pl
+
+        p = argparse.ArgumentParser()
+        for name in ('release', 'pack', 'proposals', 'output', 'workers'):
+            p.add_argument('--' + name)
+        a = p.parse_args()
+        pack = pl.read_parquet(Path(a.pack) / 'table.parquet')
+        proposals = pl.read_parquet(a.proposals)
+        assert proposals.select('qid', 'ik14').equals(pack.select('qid', 'ik14'))
+        assert proposals['omni_total'].to_list() == [1., 2., 3.]
+        slate = proposals.filter(pl.col('ik14') != 'BB').select('qid', 'ik14')
+        out = Path(a.output)
+        slate.with_columns(ambiguous_draw=pl.lit(os.environ['TEST_MODE'] == 'ambiguous')).write_parquet(
+            out.with_name('iso-slate.parquet'))
+        scores = slate.with_columns(score=pl.Series([1.0, 9.0]))
+        if os.environ['TEST_MODE'].endswith('bad-roster'):
+            scores = scores.reverse()
+        scores.write_parquet(out)
+    """))
+    metadata["isoformer"] = {"mode": "shadow" if mode.startswith("shadow") else "rerank"}
+    header.write_text(json.dumps(metadata))
+    program = f"""
+        import os
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        import numpy as np
+        import polars as pl
+        from casmi import submit
+        from casmi.forward import score
+
+        os.environ['TEST_MODE'] = {mode!r}
+        pool = pl.DataFrame({{'qid': [0, 0, 0], 'ik14': ['A', 'BB', 'CCC'], 'smiles': ['C', 'CC', 'CCC'],
+                             'formula': ['CH4', 'C2H6', 'C3H8'], 'score': [3., 2., 1.]}})
+        queries = pl.DataFrame({{'qid': [0], 'spectra': [[0]]}})
+        score.forward_scores = lambda _, table, *a, **k: table.select('qid', 'ik14').with_columns(fwd_ll=pl.lit(0.))
+        submit.visible_gpus = lambda: ['0']
+        submit.predict = lambda *a: np.array([3., 2., 1.])
+        arguments = (pool, queries, SimpleNamespace(path=Path('store')), Path('forward'), Path('ranker'), 3, 1)
+        release = Path('data/models/omni')
+        header = release / 'omni.json'
+        import json
+        staged = header.read_text()
+        baseline_metadata = json.loads(staged)
+        del baseline_metadata['isoformer']
+        header.write_text(json.dumps(baseline_metadata))
+        try:
+            baseline = submit.rerank(*arguments, Path('iso-baseline'), omni=release)['score'].to_list()
+        finally:
+            header.write_text(staged)
+        result = submit.rerank(*arguments, Path('iso-test'), omni=Path('data/models/omni'))['score'].to_list()
+        assert Path('iso-test/iso-scores.parquet').is_file()
+        assert not Path('iso-test/iso-counted').exists()
+        assert result == (baseline[::-1] if {mode!r} == 'rerank' else baseline)
+    """
+    try:
+        done = run(tree, program)
+    finally:
+        header.write_text(original)
+        source.unlink()
+    assert done.returncode == 0, done.stderr
+    assert ("FALLBACK: isoformer" in done.stdout) == (mode == "bad-roster")
+    assert ("IsoFormer shadow failed" in done.stdout) == (mode == "shadow-bad-roster")
 
 
 def test_omni_channels_are_renamed_to_the_columns_stage_2_reads(tree):

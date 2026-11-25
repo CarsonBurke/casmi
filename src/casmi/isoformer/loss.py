@@ -85,6 +85,7 @@ def isoformer_loss(
     gauge_weight: float = 0.05,
     hard_cols: torch.Tensor | None = None,
     hard_aux_weight: float = 0.0,
+    single_query: bool = False,
 ) -> IsoLossOut:
     """Compute per-term normalised IsoFormer loss over unit grids `(U, K, C)`.
 
@@ -99,8 +100,13 @@ def isoformer_loss(
             Because `hard_cols` is identical across all `k` members of unit `u`, donor-centring cancels any candidate
             bias `f(c)` algebraically exactly while focusing gradient on close-isomer tie-breaking.
         hard_aux_weight: weight on the hard-sublist donor-centred CE (0.0 disables).
+        single_query: use issued-score list CE on signed one-query units without donors.
     """
     sc = Scores(ll_weighted.float(), w_eff.float(), r_iso.float())
+    if single_query:
+        if sc.ll.shape[1] != 1:
+            raise ValueError("single-query list loss expects one acquisition bag per unit")
+        return _single_query_loss(sc.raw, u, hard_cols, hard_aux_weight)
     m = objective.matching(sc, u)
     og = offdiag_gauge(r_iso.float(), u)
     denom = m["units"].clamp(min=1).float()
@@ -133,6 +139,22 @@ def isoformer_loss(
         raw_top1=m["raw_top1"],
         hard_ce=hard_ce,
     )
+
+
+def _single_query_loss(scores: torch.Tensor, u: Units, hard_cols: torch.Tensor | None, hard_weight: float) -> IsoLossOut:
+    main = objective.list_ce(scores, u)
+    n = main["units"].clamp(min=1)
+    ce = main["ce"] / n
+    hard_ce = None
+    total = ce
+    if hard_cols is not None and hard_weight > 0:
+        columns = torch.arange(scores.shape[-1], device=scores.device)
+        keep = hard_cols[:, None, :] | (columns == u.truth[..., None])
+        hard = u._replace(live=u.live & keep)
+        hard_ce = objective.list_ce(scores, hard)["ce"] / n
+        total = ce + hard_weight * hard_ce
+    zero = ce.new_zeros(())
+    return IsoLossOut(total, ce, zero, zero, zero, ce.detach(), main["units"], main["top1"], main["top1"], hard_ce)
 
 
 class Stage3LossOut(NamedTuple):

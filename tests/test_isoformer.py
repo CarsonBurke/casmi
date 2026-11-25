@@ -1033,3 +1033,41 @@ def test_shuffle_unit_stream_candidates_preserves_truth():
     assert len(set(shuf.truth.tolist())) > 4
 
 
+def test_kaggle_union_ranks_all_readers_by_distinct_metric_keys():
+    import polars as pl
+
+    from casmi.isoformer.kaggle_serve import READERS, slate
+
+    names = list("abcdefg")
+    metric = ["A" * 14, "A" * 14, "C" * 14, "D" * 14, "E" * 14, "F" * 14, "G" * 14]
+    rows = pl.DataFrame({"qid": [1] * 7, "ik14": names, "mkey": metric,
+                         **{channel: [0., 0., 0., 0., 0., 0., 20.] for channel in READERS}})
+    rows = rows.with_columns(*(pl.when(pl.col("ik14") == key).then(10.).otherwise(pl.col(channel)).alias(channel)
+                               for key, channel in zip("bcdef", READERS, strict=True)))
+    pack = rows.select("qid", "ik14").with_columns(ok=pl.col("ik14") != "g").cast({"qid": pl.UInt32})
+    answer = slate(rows, pack, workers=1, limit=5)
+    assert set(answer["ik14"]) == set("bcdef")
+    assert answer["nomination_rank"].to_list() == [1, 2, 3, 4, 5]
+    assert answer.equals(slate(rows.reverse(), pack.reverse(), workers=1, limit=5))
+
+
+def test_kaggle_union_canonicalizes_only_drawings_within_a_shared_skeleton(monkeypatch):
+    import numpy as np
+    import polars as pl
+
+    from casmi import chem
+    from casmi.isoformer.kaggle_serve import READERS, slate
+
+    rows = pl.DataFrame({"qid": [1, 1, 1, 1], "ik14": list("abcd"), "smiles": ["A", "B", "C", "D"],
+                         **{channel: [4., 3., 2., 1.] for channel in READERS}})
+    pack = rows.select("qid", "ik14").with_columns(ok=pl.lit(True))
+    monkeypatch.setattr(chem, "skeletons", lambda *args: np.array([1, 1, 2, 3], np.uint64))
+
+    def metrics(smiles, workers):
+        assert smiles.to_list() == ["A", "B"]
+        return np.asarray([b"A" * 14] * 2, dtype="S14")
+
+    monkeypatch.setattr(chem, "metric_keys", metrics)
+    result = slate(rows, pack, workers=1)
+    assert result["ik14"].to_list() == list("acd")
+    assert result["ambiguous_draw"].to_list() == [True, False, False]

@@ -34,6 +34,34 @@ def test_release_snapshot_does_not_follow_live_file_edits(builder, tmp_path):
     assert (release / "model.txt").read_text() == "original"
 
 
+def test_isoformer_binding_requires_the_exact_shared_backbone(builder, tmp_path):
+    import torch
+
+    recorded = tmp_path / "recorded.pt"
+    shared = tmp_path / "shared.pt"
+    head = tmp_path / "head.pt"
+    recorded.write_bytes(b"same Omni weights")
+    shared.write_bytes(recorded.read_bytes())
+    torch.save({"model_config": {}, "model": {"param": torch.ones(1)}, "backbone_ckpt": str(recorded)}, head)
+    binding = builder.isoformer_binding(head, shared)
+    assert binding == {"format": "casmi.isoformer.shared.v1", "checkpoint": "isoformer.pt", "precision": "fp16",
+                       "checkpoint_sha256": builder.file_digest(head)["sha256"],
+                       "backbone_sha256": builder.file_digest(shared)["sha256"]}
+    shared.write_bytes(b"different weights")
+    with pytest.raises(ValueError, match="match the shared release byte for byte"):
+        builder.isoformer_binding(head, shared)
+
+
+def test_isoformer_release_rejects_a_renamed_retracted_head(builder, tmp_path, monkeypatch):
+    from casmi.isoformer import checkpoints
+
+    copied = tmp_path / "portable.pt"
+    copied.write_bytes(b"a copy of retracted weights")
+    monkeypatch.setattr(checkpoints, "RETRACTED_STAGE2", {builder.file_digest(copied)["sha256"]})
+    with pytest.raises(ValueError, match="retracted IsoFormer Stage 2 checkpoint"):
+        builder.isoformer_binding(copied, tmp_path / "omni.pt")
+
+
 def test_entropy_projection_staging_binds_native_source_and_payload(builder, tmp_path):
     base = staged_base(builder, tmp_path / "base", [])
     overlay = tmp_path / "overlay"
