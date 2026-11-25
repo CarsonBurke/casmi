@@ -190,6 +190,9 @@ to normalized key, physical owner, registered copy root and complement fold. `ke
 and certifies zero external holdout overlap and zero key/root crossings. `fold-strata.json`
 reports the existing V4 condition strata by that route. The route is a fold assignment for future
 out-of-fold teachers.
+`peak-weights.json` measures low-intensity weight on the frozen NP500-right and H1 retained scans.
+`fragment-fallback.json` joins those panels' native packed fallback flags to V4's fixed likelihood rival pairs.
+Their builders and input bindings are in the same experiment directory.
 `runs/omni/omni-np/engine-a-frozen/ema_15528.pt` (26.9 MiB) is the fixed score variant from
 `scripts/omni_np/engine_a_arm.py`; its binding signs the original terminal V4 tensors and the .5
 conserving intensity coefficient. No new weights are fit. The `omni-a-bilateral` scores use the
