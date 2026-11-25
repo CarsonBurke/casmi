@@ -3,7 +3,7 @@ date: 2026-11-25
 line: omni-np
 arm: iso-e2e-native-physics
 status: running
-result: Native fragment-energy and conserved intensity loss passed 86 core and 32 trainer CPU tests; signed GPU profile queued.
+result: Native physics passed 86 core CPU, 32 mainline integration CPU and 15 CUDA fixtures; signed Stage 3 throughput profile queued.
 topics: omni, architecture, forward-model, spectrum-density, training-recipe, shortcut-leakage, eval-protocol, speed
 ---
 
@@ -46,3 +46,7 @@ The native-row CUDA verification is `26451` (snapshot `70820264733a`). The train
 CPU `26458` passed 85 cases and found a second fixture that still expected node prices to work with sampled lattice normalizers. Make that expectation test the explicit rejection. Keep its native formula and legacy item-price comparisons unchanged. Same compute forecasts and cap for the rerun.
 
 CPU `26459` passed 86 tests, with seven skipped and 18 GPU fixtures deselected, in 14 wall-s at .65 GiB anon. The queued CUDA check has exactly the same production sources; the subsequent changes are CPU fixture expectations only.
+
+**Before testing the mainline integration cherry-pick.** The adapter can be cherry-picked after the core without bringing along the collaborator's separate CE and attention experiments. Use the same 32-test trainer and scoring suite against current main plus the two scoped changes. Expect 32 passes, 10–20 wall-s and .7–.95 GiB anon (floors 7 CPU-s and .68 GiB) based on `26447`. Keep two CPU slots, 3.25 GiB cap, zero device and 150s.
+
+CUDA `26451` passed all 15 fixtures in 24 wall-s and 23 CPU-s, at 1.5 GiB anon and .7 GiB VRAM. It covers zero and +120 node-price shifts, live and inactive energy nodes, dense/fused gradient parity, the lattice guard, the existing price modes, and active item bits. Mainline adapter CPU `26461` passed 32 tests in 10 wall-s at .74 GiB anon. The source commits are `f0c1992b` for the core and `4d609bce` for the adapter. `iso-e2e-physics-main` at `6e44e106` is their tested pair applied to `cbf48ba4`.
