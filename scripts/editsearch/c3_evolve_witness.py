@@ -13,6 +13,7 @@ import json
 import multiprocessing as mp
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -89,12 +90,22 @@ def _donor_sides(targets: list[tuple[Signature, Signature]], records: list[_Reco
     return slots
 
 
-def _witness(parents: Sequence[Parent], truth: str, key: str) -> _Audit:
+@lru_cache(maxsize=32)
+def _truth_bridge_target(truth: str) -> tuple[_Record, list[tuple[Signature, Signature]]] | None:
+    # A query can be audited against several fixed parent lanes. Keep its
+    # truth-side bridge decomposition local to the evaluation process.
     wire = _build_wire(truth)
     if wire is None:
-        return _Audit()
+        return None
     target = _unpack(wire)
-    targets = _target_bridges(target)
+    return target, _target_bridges(target)
+
+
+def _witness(parents: Sequence[Parent], truth: str, key: str) -> _Audit:
+    cached = _truth_bridge_target(truth)
+    if cached is None:
+        return _Audit()
+    target, targets = cached
     if not targets:
         return _Audit(supported_truth=True, truth_bridges=len(target.cuts) // 2)
     viable = [p for p in parents if p.wire is not None]
