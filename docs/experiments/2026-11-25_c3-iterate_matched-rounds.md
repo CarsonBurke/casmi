@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: matched-rounds
 status: planned
-result: "CPU verifier admits final fresh Omni V2 at 9,627 updates. Native geometry packed 8,096 archival drawings and 14,162 physical pairs over 203 readable z_np bags. Live rewrite awaits the guarded measured-only writer."
+result: "Final V3 writer sealed 51,968 guarded supplied-formula attempts on 203/204 z_np bags; 21,402 distinct candidates entered the queued first-round verifier."
 topics: generation, writer, analogs, c3-absent-truth, shortcut-leakage
 ---
 
@@ -230,3 +230,23 @@ The corrected context requires a fresh round-one draw tape. The
 original 9-minute decode and 14-minute scoring caps and all candidate,
 attempt, and late-read rules still apply.
 [Admission](../../data/tmp/c3_iterate_20261125/dispatch/guarded-context-admission.json).
+
+### 2026-11-25 · Native round one sealed
+
+GPU 26398 sealed 256 attempts on each of 203 readable z_np
+bags, with all 204 queries retained in the query receipt.
+This is 51,968 attempts from the admitted V3 pack, with the
+fourth donor slot reserved, the original held acquisitions
+and the per-qid/pass sampling policy. Decode used 221.5 lease-s,
+2.07 GiB process VRAM, 1.98 GiB peak anonymous and .253
+lease-average GPU activity. The independent Stage 2 mixed
+baseline 25974 uses 512 attempts, four measured donor slots
+and shared batch RNG with q_batch=2. It remains a separate
+supplied-formula comparison.
+
+The CPU certificate retained 21,402 distinct candidates and
+CPU 26423 sealed the first-round verifier geometry. GPU 26426
+is queued on those exact candidates for verifier-guided parent
+selection. These counts give no reach or rewrite effect.
+[Round-one tape](../../data/tmp/c3_iterate_20261125/dispatch/held-v3/round1/draws.json)
+· [Verifier geometry](../../data/tmp/c3_iterate_20261125/dispatch/held-v3/r1-stage/stage.json).
