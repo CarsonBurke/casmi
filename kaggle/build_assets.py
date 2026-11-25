@@ -670,6 +670,8 @@ def isoformer_binding(checkpoint: Path, backbone: Path, *, incumbent: Path | Non
         raise ValueError(f"{checkpoint} does not carry an IsoFormer model and backbone path")
     require_checkpoint(saved, checkpoint)
     require_frozen_backbone(saved, checkpoint)
+    if saved["model_config"].get("library_flash_analog"):
+        raise ValueError("the live IsoFormer producer cannot publish a signed Flash analog sidecar")
     recorded = ROOT / Path(in_tree(saved["backbone_ckpt"]))
     backbone_sha = file_digest(backbone)["sha256"]
     if not recorded.is_file() or file_digest(recorded)["sha256"] != backbone_sha:

@@ -96,21 +96,40 @@ class LibrarySidecar:
     peak_valid: np.ndarray     # [A, W]
     direct: np.ndarray         # [A, W]
     donor_present: np.ndarray | None = None  # [Q, R], omitted by v1 when W = R
+    flash_entropy: np.ndarray | None = None   # [Q, R], optional v3 spectral similarity
+    same_metric_key: np.ndarray | None = None  # [C, R], optional v3 literal identity
 
     @classmethod
     def open(
         cls, path: Path, bags_dir: Path, spectra_dir: Path, graph_dir: Path, *,
         donor_readout: bool | None = None,
+        flash_analog: bool | None = None,
     ) -> LibrarySidecar:
         manifest = json.loads((path / "manifest.json").read_text())
         format_name = manifest["format"]
-        if format_name not in ("iso-rag-sidecar-v1", "iso-rag-sidecar-v2"):
+        if format_name not in ("iso-rag-sidecar-v1", "iso-rag-sidecar-v2", "iso-rag-sidecar-v3"):
             raise ValueError("unknown library sidecar format")
+        flash = format_name == "iso-rag-sidecar-v3"
+        if flash_analog is True and not flash:
+            raise ValueError("library_flash_analog requires a v3 library sidecar")
+        if flash_analog is False and flash:
+            raise ValueError("v3 library sidecar requires a model with library_flash_analog")
         wide = format_name == "iso-rag-sidecar-v2"
-        if wide and donor_readout is False:
-            raise ValueError("wide library sidecar requires a model with library_donor_readout")
-        if wide != ("donor_present.npy" in manifest["outputs"]):
+        if flash:
+            width, peak_width = manifest.get("width"), manifest.get("peak_width")
+            if (type(width) is not int or type(peak_width) is not int
+                    or not MAX_PEAK_DONORS <= width <= MAX_LIBRARY_DONORS or not 1 <= peak_width <= MAX_PEAK_DONORS):
+                raise ValueError("invalid v3 library sidecar donor and peak widths")
+            wide = width > peak_width
+        if (flash or wide) and donor_readout is False:
+            kind = "v3" if flash else "wide"
+            raise ValueError(f"{kind} library sidecar requires a model with library_donor_readout")
+        optional = {"donor_present": wide, "flash_entropy": flash, "same_metric_key": flash}
+        outputs = manifest["outputs"]
+        if wide != ("donor_present.npy" in outputs):
             raise ValueError("library sidecar donor presence mask does not match its format")
+        if any(flash != (f"{name}.npy" in outputs) for name in ("flash_entropy", "same_metric_key")):
+            raise ValueError("library sidecar Flash evidence does not match its format")
         binding = {name: bags_dir / name for name in ("bags.parquet", "lists_s3.parquet")}
         if not rows_id(graph_dir):
             raise ValueError("library sidecar requires a native molecule row-order identifier")
@@ -123,14 +142,14 @@ class LibrarySidecar:
                 raise ValueError(f"library sidecar does not bind native input {source}")
         arrays = {}
         for field in fields(cls):
-            if field.name == "donor_present" and not wide:
+            if not optional.get(field.name, True):
                 continue
             name = f"{field.name}.npy"
-            if manifest["outputs"].get(name) != receipt.file_digest(path / name):
+            if outputs.get(name) != receipt.file_digest(path / name):
                 raise ValueError(f"library sidecar array changed: {path / name}")
             arrays[field.name] = np.load(path / name, mmap_mode="r", allow_pickle=False)
         sidecar = cls(**arrays)
-        if wide:
+        if wide or flash:
             for name, width in (("width", sidecar.donor.shape[1]), ("peak_width", sidecar.peak.shape[1])):
                 declared = manifest.get(name)
                 if type(declared) is not int or declared != width:
@@ -176,6 +195,20 @@ class LibrarySidecar:
             raise ValueError("exact-key evidence requires a peak-aligned donor slot")
         if (self.direct & ~self.peak_valid).any():
             raise ValueError("direct evidence requires a valid measured alignment")
+        flash, metric = self.flash_entropy, self.same_metric_key
+        if (flash is None) != (metric is None):
+            raise ValueError("Flash entropy scores and literal metric-key identity must be provided together")
+        if flash is not None:
+            if not MAX_PEAK_DONORS <= width <= MAX_LIBRARY_DONORS or not 1 <= peak_width <= MAX_PEAK_DONORS:
+                raise ValueError("invalid v3 library sidecar donor and peak widths")
+            if flash.shape != (len(self.bag_ids), width) or flash.dtype not in (np.float16, np.float32):
+                raise ValueError("flash_entropy must be a float16 or float32 table matching the bag and donor axes")
+            if not np.isfinite(flash).all() or (flash < 0).any() or (flash > 1).any():
+                raise ValueError("flash_entropy must be finite and in [0, 1]")
+            if metric.shape != self.same_key.shape or metric.dtype != bool:
+                raise ValueError("same_metric_key must be a bool table matching the candidate and donor axes")
+            if (self.same_key & ~metric).any():
+                raise ValueError("exact-key evidence requires literal metric-key equality")
 
     def assemble(
         self, bag_ids: np.ndarray, candidate_rows: np.ndarray, slot_spec: np.ndarray, pre: PrecomputedBagCPU,
@@ -205,6 +238,10 @@ class LibrarySidecar:
         if peak_keep.shape[0] != batch:
             raise ValueError("peak batch and library bag IDs are not aligned")
         peaks, width, peak_width = peak_keep.shape[1], self.donor.shape[1], self.peak.shape[1]
+        flash = {}
+        if self.flash_entropy is not None:
+            flash = {"flash_entropy": np.zeros((batch, width), dtype=self.flash_entropy.dtype),
+                     "same_metric_key": np.zeros((batch, candidates, width), dtype=bool)}
         output = LibraryEvidence(
             np.zeros((batch, peaks, peak_width, PEAK_FEATURES), dtype=self.peak.dtype),
             np.zeros((batch, peaks, peak_width), dtype=bool),
@@ -213,6 +250,7 @@ class LibrarySidecar:
             np.zeros((batch, candidates, width, PAIR_FEATURES), dtype=self.pair.dtype),
             np.zeros((batch, candidates, width), dtype=bool),
             np.zeros((batch, width), dtype=bool) if self.donor_present is not None else None,
+            **flash,
         )
 
         active = bag_ids >= 0
@@ -220,11 +258,15 @@ class LibrarySidecar:
         output.donor[active] = self.donor[bag_index]
         if self.donor_present is not None:
             output.donor_valid[active] = self.donor_present[bag_index]
+        if self.flash_entropy is not None:
+            output.flash_entropy[active] = self.flash_entropy[bag_index]
         b, k = np.nonzero(candidate_rows >= 0)
         query = np.column_stack((bag_ids[b], candidate_rows[b, k]))
         candidate_index, _ = _lookup(self.candidate_keys, query, required="candidate")
         output.pair[b, k] = self.pair[candidate_index]
         output.same_key[b, k] = self.same_key[candidate_index]
+        if self.same_metric_key is not None:
+            output.same_metric_key[b, k] = self.same_metric_key[candidate_index]
 
         # Authorize every active acquisition, even if peak sampling dropped it.
         all_b, all_s = np.nonzero(pre.all_valid.numpy())

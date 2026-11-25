@@ -142,7 +142,7 @@ def prepare(data: Path, out: Path) -> dict:
                        "wide_w1_flags": receipt.file_digest(wide / "fit-impact/w1-query-flags.parquet")}}
 
 
-def open_sidecar(spec: Path, sidecar: Path) -> LibrarySidecar:
+def open_sidecar(spec: Path, sidecar: Path, *, flash_analog: bool = False) -> LibrarySidecar:
     root = spec.parent
     roles = read(spec)
     bags = signed_table(spec, "bags")
@@ -152,7 +152,7 @@ def open_sidecar(spec: Path, sidecar: Path) -> LibrarySidecar:
         raise ValueError("sidecar arrays bind a split native ledger")
     p = root / roles["stores"]["packed"]["path"]
     g = root / roles["stores"]["graph"]["path"]
-    return LibrarySidecar.open(sidecar, lists.parent, p, g, donor_readout=True)
+    return LibrarySidecar.open(sidecar, lists.parent, p, g, donor_readout=True, flash_analog=flash_analog)
 
 
 def v4_splits(data: Path):
@@ -191,8 +191,8 @@ def count_s2_plan(data: Path) -> dict:
     return counts
 
 
-def check_data(data: Path, out: Path) -> dict:
-    wide, old, s3, omni = (data / p for p in (WIDE, ORIGINAL, NATIVE, V4))
+def fit_probe(data: Path, out: Path, *, flash_analog: bool = False) -> dict:
+    wide, s3 = data / WIDE, data / NATIVE
     splits = v4_splits(data)
     raw_spectra = data / "corpus/spectra_store"
     exclusions = out / "blocked-fit-bags.parquet"
@@ -204,7 +204,8 @@ def check_data(data: Path, out: Path) -> dict:
     )
     if np.isin(np.concatenate((fit.query_to_bag, val.query_to_bag)), blocked).any():
         raise ValueError("an embargoed physical bag was scheduled by Stage 3")
-    sidecars = {w: open_sidecar(wide / "fit-input/input.json", out / f"fit-r{w}") for w in (4, 25)}
+    sidecars = {w: open_sidecar(wide / "fit-input/input.json", out / f"fit-r{w}", flash_analog=flash_analog)
+                for w in (4, 25)}
     for w, sx in sidecars.items():
         if read(out / f"fit-r{w}/manifest.json")["inputs"]["blocked-fit-bags.parquet"] != receipt.file_digest(
             out / "blocked-fit-bags.parquet"
@@ -217,11 +218,14 @@ def check_data(data: Path, out: Path) -> dict:
         torch.manual_seed(0)
         config = IsoFormerConfig(d_model=32, d_mol=32, d_row=16, n_heads=4, cross_heads=4,
                                  q_layers=1, ax_layers=1, library_analog=True, library_donor_readout=True,
-                                 library_separate_alignments=True, axial_peak_atom=True)
+                                 library_separate_alignments=True, axial_peak_atom=True,
+                                 library_flash_analog=flash_analog)
         model = IsoFormer(config).eval()
         readout = model.library_donor
         with torch.no_grad():
             readout.analog_out.weight.fill_(0.01)
+            if flash_analog:
+                readout.analog_flash_proj.weight.fill_(0.01)
             for w, sx in sidecars.items():
                 ds = Stage3BagDataset(store, spectra, fit, peaks, compute_ann=False, library_sidecar=sx)
                 _, _, pre, meta = ds[0]
@@ -232,6 +236,20 @@ def check_data(data: Path, out: Path) -> dict:
                     raise ValueError("Stage 3 batch produced invalid donor features")
                 examples[w] = {"donor": list(features.donor.shape), "peak": list(features.peak.shape),
                                "candidate_cells": int(valid.sum()), "nonzero_readout": int(probe.count_nonzero())}
+                if flash_analog:
+                    examples[w]["available_flash"] = int(features.flash_entropy.count_nonzero())
+                    examples[w]["literal_own_pairs"] = int(features.same_metric_key.sum())
+                    no_flash = features._replace(flash_entropy=torch.zeros_like(features.flash_entropy))
+                    control = readout(no_flash, pre.bag_valid, valid, valid, pre.bag_valid.float())
+                    examples[w]["flash_changes_probe"] = not torch.equal(probe, control)
+    return {"train": {"bags": fit.n_bags, "batches": len(fit.rs.ends), "geometry": _s3_geometry(fit)},
+            "val": {"bags": val.n_bags, "geometry": _s3_geometry(val)}, "batch_probes": examples,
+            "native_stage3": native}
+
+
+def check_data(data: Path, out: Path) -> dict:
+    wide, old, omni = (data / p for p in (WIDE, ORIGINAL, V4))
+    fit = fit_probe(data, out)
     paths = {
         "w1": (wide / "w1-input/input.json", wide / "w1-sidecar"),
         "held-r4": (old / "held-library-input/input.json", old / "held-sidecar"),
@@ -248,10 +266,7 @@ def check_data(data: Path, out: Path) -> dict:
                        "peak_width": sx.peak.shape[1], "manifest": receipt.file_digest(directory / "manifest.json")}
     flags_path = wide / "fit-impact/w1-query-flags.parquet"
     flags = pl.read_parquet(flags_path, columns=["qid", "exclude_from_strict_w1"])
-    return {"train": {"bags": fit.n_bags, "batches": len(fit.rs.ends), "geometry": _s3_geometry(fit)},
-            "val": {"bags": val.n_bags, "geometry": _s3_geometry(val)}, "batch_probes": examples,
-            "eval": lanes, "w1_exposure_qualified": flags.filter(~pl.col("exclude_from_strict_w1")).height,
-            "native_stage3": native,
+    return fit | {"eval": lanes, "w1_exposure_qualified": flags.filter(~pl.col("exclude_from_strict_w1")).height,
             "donor_counted_edges": receipt.file_digest(omni / "joint-coverage/edges.json")}
 
 

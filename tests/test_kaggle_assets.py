@@ -52,6 +52,18 @@ def test_isoformer_binding_requires_the_exact_shared_backbone(builder, tmp_path)
         builder.isoformer_binding(head, shared)
 
 
+def test_live_isoformer_binding_refuses_native_only_flash_analog(builder, tmp_path):
+    import torch
+
+    head = tmp_path / "head.pt"
+    backbone = tmp_path / "omni.pt"
+    backbone.write_bytes(b"frozen Omni")
+    torch.save({"model_config": {"library_analog": True, "library_donor_readout": True, "library_flash_analog": True},
+                "model": {"param": torch.ones(1)}, "backbone_ckpt": str(backbone)}, head)
+    with pytest.raises(ValueError, match="live IsoFormer producer"):
+        builder.isoformer_binding(head, backbone, donor_width=25)
+
+
 def test_isoformer_release_binds_a_separate_backbone_and_gates_missing_library(builder, tmp_path, monkeypatch):
     import polars as pl
     import torch

@@ -102,6 +102,7 @@ class IsoFormerConfig:
     library_dropout: float = 0.45
     library_separate_alignments: bool = False
     library_donor_readout: bool = False
+    library_flash_analog: bool = False
     cand_struct_bias: bool = False  # pairwise adapted-structure similarity bias in CandComparativeBlock for close isomers
     # Stage 3 unified upgrades (all default False for 100% Stage 1/2 checkpoint parity & zero-init warm-start)
     use_absent_head: bool = False  # calibrated z_absent(q) null-candidate logit for C3 detection
@@ -967,6 +968,8 @@ class IsoFormer(nn.Module):
             raise ValueError("separate library alignments require the library evidence head")
         if cfg.library_donor_readout and not cfg.library_analog:
             raise ValueError("library donor readout requires the library evidence head")
+        if cfg.library_flash_analog and not cfg.library_donor_readout:
+            raise ValueError("Flash analog evidence requires library donor readout")
 
         # 1. O(M) Graph Adapter on frozen omni-kin2 Graphormer states
         self.graph_adapter = (
@@ -1097,7 +1100,8 @@ class IsoFormer(nn.Module):
             d, dropout=cfg.library_dropout, separate_alignments=cfg.library_separate_alignments,
         ) if cfg.library_analog else None
         self.library_donor = (
-            LibraryDonorReadout(d, dropout=cfg.library_dropout) if cfg.library_donor_readout else None
+            LibraryDonorReadout(d, dropout=cfg.library_dropout, flash_analog=cfg.library_flash_analog)
+            if cfg.library_donor_readout else None
         )
 
         self.carrier_product = None
@@ -1574,6 +1578,10 @@ class IsoFormer(nn.Module):
                 raise ValueError("library evidence requires a library-enabled IsoFormer")
             if self.library_donor is None and library_features.donor.shape[1] != library_features.peak.shape[2]:
                 raise ValueError("wide library evidence requires a model with library_donor_readout")
+            if self.cfg.library_flash_analog and (
+                library_features.flash_entropy is None or library_features.same_metric_key is None
+            ):
+                raise ValueError("Flash analog evidence requires flash_entropy and same_metric_key")
 
         # Bit-exact active-query compaction: skip dead padding queries (`~u.member`) through Q_bag, Stream A/B,
         # Axial stack and Readout (~1.5x faster and ~1.5x lower VRAM with zero approximation!).

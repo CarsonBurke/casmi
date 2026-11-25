@@ -1687,6 +1687,18 @@ per-bag RR@25 results for W1, H1 and np500. Reproduce it
 with `scripts.iso_rag.donor_signal_audit`.
 [V4 and donor audit record](experiments/2026-11-25_iso-rag_v4-preflight-donor-completeness.md)
 
+`data/tmp/iso_rag_20261125/v4-flash-sidecars/` contains 24
+signed v3 fit/eval packs with a raw Flash-Entropy scalar and
+a literal candidate/donor metric-key mask for 12 paired
+R4/R25 views. Its 3.3 GiB logical size shares extents
+with the original alignment and pair arrays. Build with
+`scripts.iso_rag.flash_sidecars` and read with
+`--library-flash-analog`. The fit views bind the same
+six exclusions as `v4-preflight/`. The W1 source receipt
+records which aligned Flash scores are available at the
+selected physical rows.
+[Flash readout record](experiments/2026-11-25_iso-rag_v4-flash-analog-readout.md)
+
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)

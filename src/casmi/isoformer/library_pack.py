@@ -276,7 +276,7 @@ def write_sidecar(out: Path, sidecar: LibrarySidecar, binding: dict) -> dict:
         outputs = {}
         for f in fields(LibrarySidecar):
             array = getattr(sidecar, f.name)
-            if f.name == "donor_present" and array is None:
+            if array is None:
                 continue
             file = stage / f"{f.name}.npy"
             np.save(file, array, allow_pickle=False)
@@ -284,7 +284,9 @@ def write_sidecar(out: Path, sidecar: LibrarySidecar, binding: dict) -> dict:
         manifest = {"format": "iso-rag-sidecar-v1", "inputs": binding, "outputs": outputs,
                     "width": sidecar.donor.shape[1], "source": receipt.source_digests(),
                     "versions": receipt.versions()}
-        if getattr(sidecar, "donor_present", None) is not None:
+        if getattr(sidecar, "flash_entropy", None) is not None:
+            manifest.update(format="iso-rag-sidecar-v3", peak_width=sidecar.peak.shape[1])
+        elif getattr(sidecar, "donor_present", None) is not None:
             manifest.update(format="iso-rag-sidecar-v2", peak_width=sidecar.peak.shape[1])
         receipt.write(stage / "manifest.json", manifest)
         stage.rename(out)
