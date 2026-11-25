@@ -3,7 +3,7 @@ date: 2026-11-24
 line: iso-unfreeze
 arm: joint-kinetic-axial
 status: running
-result: "Both arms finished at update 3,423. Unfreezing raised kinetic-only development top-1 .7596 to .7745 and reduced combined top-1 .8439 to .8116 (807 bags). Held MRR pending."
+result: "NP500 matched MRR@25 .59479→.59630, Δ+.00152 [−.01776,+.02070], near-isomer Δ+.02655. Kinetic Δ+.01479 and residual Δ−.01071. Wrong-acquisition residual rho .397→.693. Both NP500 gates missed; other held reads pending."
 topics: omni, architecture, training-recipe, shortcut-leakage, np-chemistry, eval-protocol
 code: scripts/iso_unfreeze/matched.sh
 ---
@@ -341,3 +341,28 @@ residual structure dependence from kinetic memorization. Compute both from the s
 adds at most 4 CPU-s (floor .2) and no GPU. Unfrozen permutation peaked at 15.3 GiB
 device under the 19 GiB scheduler declaration. The snapshot's RSS footer displays
 its inherited 13.5 GiB environment value. The queue declaration is authoritative.
+
+### 2026-11-25 · NP500 gate
+
+CPU 25610 paired the four signed score receipts. Both arms scored all 43,359
+drawings and exactly 482 natural DB truth queries; the other 18 contribute zero.
+Right and wrong acquisitions share the same physical candidate identities and
+fixed external context anchors.
+
+| Right acquisition | n | Frozen | Top-GNN | Paired change [95% interval] |
+|---|---:|---:|---:|---:|
+| Total MRR@25 | 500 | .59479 | .59630 | +.00152 [−.01776,+.02070] |
+| Nearest Tanimoto ≥.8 | 96 | .43867 | .46521 | +.02655 [−.01160,+.06791] |
+| At least 40 heavy atoms | 162 | .61798 | .61315 | −.00483 [−.03351,+.02461] |
+| Weighted kinetic only | 500 | .52913 | .54393 | +.01479 [−.00418,+.03520] |
+| Axial residual only | 500 | .58495 | .57424 | −.01071 [−.03161,+.01217] |
+
+Wrong-acquisition total MRR@25 rose .12827 to .13441 (Δ+.00614,
+95% interval [−.00897,+.02070]). The median querywise right–wrong residual
+Spearman rose .39712 to .69286 across 452 eligible queries. The total-score
+Spearman rose .06048 to .21216. The point gain misses +.02 total MRR@25, and
+both residual correlations exceed the registered .15 limit. The kinetic point
+gain and near-isomer trend motivate a future donor-centred diagnosis, while
+this singleton joint fit yields no promotion. The same result holds without
+comparing to the withdrawn Stage 2 checkpoints.
+[Signed NP500 report](../../data/tmp/iso_unfreeze_20261124/scores/np500/read.json)
