@@ -13,10 +13,12 @@ mkdir -p "$output_root"
 venv_python="$(git rev-parse --path-format=absolute --git-common-dir)/../.venv/bin/python"
 switch_weights=runs/inverse/inverse2-editft-switch/ema-final.pt
 forward_weights=runs/forward/simdata-cut-only-v2/best.pt
+omni_weights=runs/omni/ladder/omni-kin2/ema_2822.pt
 writer_run=data/tmp/writer_lossless_20261123/runs/lossless_s0
 sha256sum --check <<EOF
 3a622517522256b6a05ed14999a6fee80a138c83e2665636fcf3976e90de64ba  $switch_weights
 a2cff5bf2f0d326c0e12e022c8b1a3215b8d3e7bb55b46d6581bb8cc89288169  $forward_weights
+a8080551edb8dbe8f2802fd99456336f1a5f770794d8fd44c3cbda50ebff8b52  $omni_weights
 ecceb49e549c16bc2f3dc5894e2f1a541a003efaf0cad7e6d8e019ee25751bea  $writer_run/best.pt
 EOF
 "$venv_python" - "$input_root" <<'PY'
@@ -97,3 +99,9 @@ gpu final-writer 14m 5G 13 scripts/editsearch/c3_score.py writer --inputs "$inpu
 cpu final-metrics 100s 2G scripts/editsearch/c3_read.py --inputs "$input_root" \
     --edits "$output_root"/{round1,round2}.parquet --inverse "${inverse[@]}" "${rewrite_args[@]}" \
     --writer "$output_root/writer.parquet" --forward "$output_root/forward.parquet" --out "$output_root/read"
+gpu final-omni-np500 14m 6G 18 scripts/editsearch/c3_score.py omni --inputs "$input_root" \
+    --prepared "$output_root/final" --ckpt "$omni_weights" --out "$output_root/omni_np500.parquet"
+cpu omni-metrics 100s 2G scripts/editsearch/c3_read.py --inputs "$input_root" \
+    --edits "$output_root"/{round1,round2}.parquet --inverse "${inverse[@]}" "${rewrite_args[@]}" \
+    --writer "$output_root/writer.parquet" --forward "$output_root/forward.parquet" \
+    --omni "$output_root/omni_np500.parquet" --out "$output_root/read_omni"

@@ -79,6 +79,27 @@ def forward(a) -> None:
     _score_receipt(a, a.ckpt, scope, frames)
 
 
+def omni(a) -> None:
+    import torch
+
+    from casmi.cuda_graph import use_expandable_segments
+    from casmi.omni.serve import OmniServer
+
+    use_expandable_segments()
+    with usage.Scope() as scope:
+        for panel, rows, bags, spectra in _panels(a):
+            if panel != "np500":
+                continue
+            qs = pl.DataFrame({"qid": list(bags), "spectra": list(bags.values())})
+            server = OmniServer(a.ckpt, spectra.path, amp=torch.float16, workers=2)
+            values = server.score(rows, qs, a.out.parent / "omni_work")
+            frame = values.select("qid", "ik14", omni=pl.col("score")).with_columns(panel=pl.lit(panel))
+            _write(a.out, frame)
+            _score_receipt(a, a.ckpt, scope, [frame])
+            return
+    raise ValueError("no np500 rows to score with guarded Omni")
+
+
 def writer(a) -> None:
     from casmi.aligned.pack import PEAKS_LOSSLESS, Acquired
     from casmi.aligned.score import Candidates, ListReader, _cuda, plan
@@ -121,7 +142,7 @@ def _score_receipt(a, checkpoint, scope, frames) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     subs = ap.add_subparsers(required=True)
-    for name, run in [("prepare", prepare), ("forward", forward), ("writer", writer)]:
+    for name, run in [("prepare", prepare), ("forward", forward), ("omni", omni), ("writer", writer)]:
         sub = subs.add_parser(name)
         sub.set_defaults(run_stage=run)
         sub.add_argument("--inputs", type=Path, required=True)

@@ -134,6 +134,7 @@ def main() -> None:
     ap.add_argument("--writer", type=Path)
     ap.add_argument("--rewrite", type=Path)
     ap.add_argument("--forward", type=Path)
+    ap.add_argument("--omni", type=Path)
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
     truths_path, seeds_path = a.inputs / "truths.parquet", a.inputs / "seeds.parquet"
@@ -148,10 +149,21 @@ def main() -> None:
                .select(*KEY, "joint_mean"))
     scores = [inverse]
     heads = ["joint_mean"]
-    for path, col in [(a.writer, "writer_pmi"), (a.forward, "fwd_ll")]:
-        if path is not None:
-            scores.append(pl.read_parquet(path, columns=[*KEY, col]))
-            heads.append(col)
+    if a.writer is not None:
+        scores.append(pl.read_parquet(a.writer, columns=[*KEY, "writer_pmi"]))
+        heads.append("writer_pmi")
+    if a.forward is not None:
+        evidence = pl.read_parquet(a.forward, columns=[*KEY, "fwd_ll"])
+        if a.omni is not None:
+            omni = pl.read_parquet(a.omni, columns=[*KEY, "omni"])
+            if omni.filter(pl.col("panel") != "np500").height:
+                raise ValueError("Omni is held out only on np500")
+            evidence = pl.concat([evidence.filter(pl.col("panel") != "np500"),
+                                  omni.rename({"omni": "fwd_ll"})], how="vertical_relaxed")
+        scores.append(evidence)
+        heads.append("fwd_ll")
+    elif a.omni is not None:
+        ap.error("Omni replacement on np500 requires a guarded clean-z forward score file")
     rewrites = None
     if a.rewrite is not None:
         if a.writer is None:
@@ -162,8 +174,8 @@ def main() -> None:
     a.out.mkdir(parents=True, exist_ok=True)
     readout.write_parquet(a.out / "per_query.parquet")
     inputs = {"truths": truths_path, "seeds": seeds_path, "edits": a.edits, "switch": a.inverse}
-    inputs |= {name: p for name, p in (("writer", a.writer), ("forward", a.forward), ("rewrite", a.rewrite)) if p is not None}
-    receipt.write(a.out / "read.json", receipt.receipt(inputs, {"heads": heads, "metrics": stats, "contrasts": contrasts}))
+    inputs |= {name: p for name, p in (("writer", a.writer), ("forward", a.forward), ("omni_np500", a.omni), ("rewrite", a.rewrite)) if p is not None}
+    receipt.write(a.out / "read.json", receipt.receipt(inputs, {"heads": heads, "omni_on_np500": a.omni is not None, "metrics": stats, "contrasts": contrasts}))
     print(pl.DataFrame(stats), flush=True)
 
 
