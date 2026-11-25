@@ -634,10 +634,13 @@ def _loss_totals(out) -> torch.Tensor:
     return torch.stack((*weighted, out.top1, out.raw_top1, n))
 
 
-def _batch_inputs(backbone, v, shape, cfg: TrainConfig, pre, *, training: bool):
+def _batch_inputs(backbone, v, shape, cfg: TrainConfig, pre, *, training: bool,
+                  backbone_done: torch.cuda.Event | None = None):
     bb = extract_backbone(backbone, v, shape, cfg.hits)
     if cfg.assert_no_edge_overflow and bb.edge_overflow is not None:
         torch._assert_async((bb.edge_overflow == 0).all(), "IsoFormer kinetic edge overflow")
+    if backbone_done is not None:
+        backbone_done.record()
     bag, units = build_peak_bag(
         v, bb, shape, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k, hard_k=cfg.hard_k,
         peak_dropout=cfg.peak_dropout if training else 0.0, compute_ann=cfg.use_subformula_ann, pre=pre,
@@ -707,7 +710,8 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
             torch.cuda.reset_peak_memory_stats(device)
         start = time.perf_counter()
         warm = min(5, steps - 1)
-        norm_rows, timings, norm_names = [], [], ()
+        norm_rows, timings, micro_timings, update_timings = [], [], [], []
+        norm_names = ()
         gauge_weight = 0.0 if cfg.strict_pack else cfg.gauge_weight
         gpu_start = None
         window_start = start
@@ -727,9 +731,18 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
 
             shape = shapes[b_id]
             v = _dev_buf_to_views(buf, layouts[b_id])
+            markers = (tuple(torch.cuda.Event(enable_timing=True) for _ in range(5))
+                       if use_cuda and i // cfg.grad_accum >= warm else None)
+            if markers is not None:
+                markers[0].record()
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=use_cuda):
-                bb, bag, u = _batch_inputs(parts.backbone, v, shape, cfg, pre, training=True)
+                bb, bag, u = _batch_inputs(parts.backbone, v, shape, cfg, pre, training=True,
+                                          backbone_done=markers[1] if markers else None)
+                if markers is not None:
+                    markers[2].record()
                 out = parts.model(bb, bag)
+            if markers is not None:
+                markers[3].record()
             if i == 0:
                 score_digest = hashlib.sha256(out.score.detach().float().contiguous().cpu().numpy()).hexdigest()
             loss = _training_loss(out, bag, u, shape, cfg, gauge_weight)
@@ -739,6 +752,9 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
             step_loss = _regularize(loss.total, parts, cfg)
             torch._assert_async(torch.isfinite(step_loss), "nonfinite IsoFormer profile loss")
             (step_loss / cfg.grad_accum).backward()
+            if markers is not None:
+                markers[4].record()
+                micro_timings.append(markers)
             if (i + 1) % cfg.grad_accum == 0:
                 opt_step = i // cfg.grad_accum
                 scale = lr_at(opt_step, total_steps, warmup_steps, cfg) / cfg.lr
@@ -749,11 +765,15 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
                     gpu_end = torch.cuda.Event(enable_timing=True)
                     gpu_end.record()
                     timings.append((gpu_start, gpu_end))
+                    if markers is not None:
+                        update_timings.append((markers[-1], gpu_end))
         if use_cuda:
             torch.cuda.synchronize(device)
         elapsed = time.perf_counter() - window_start
         samples = torch.stack(norm_rows).cpu().numpy()
         gpu_ms = [a.elapsed_time(b) for a, b in timings[warm:]]
+        phases = (np.array([[a.elapsed_time(b) for a, b in zip(markers[:-1], markers[1:], strict=True)]
+                            for markers in micro_timings]) if micro_timings else None)
         report = {
             "backbone_mode": cfg.unfreeze_backbone_mode,
             "backbone_sha256": parts.sha256,
@@ -763,6 +783,11 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
             "batch_order_sha256": receipt.frame_digest(pl.DataFrame({"batches": orders[0][:wanted]})),
             "initial_issued_score_sha256": score_digest,
             "median_device_window_ms": float(np.median(gpu_ms)) if gpu_ms else None,
+            "mean_microbatch_stream_ms": dict(zip(
+                ("backbone", "peak_bag", "isoformer_forward", "loss_backward"), phases.mean(axis=0).tolist(),
+                strict=True)) if phases is not None else None,
+            "mean_optimizer_stream_ms": (float(np.mean([a.elapsed_time(b) for a, b in update_timings]))
+                                         if update_timings else None),
             "wall_ms_per_update": 1000 * elapsed / (steps - warm),
             "initial_loader_wait_s": first_wait,
             "prefetch_wait_ms_per_update": 1000 * prefetched.take() / (steps - warm),
