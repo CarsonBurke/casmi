@@ -94,3 +94,25 @@ and public-member C1 (.02084). These five account for .26568.
 All 13 observed cells and paired interval rows are in the read.
 
 [Signed V2 cell table](../../data/tmp/w1_autopsy_20261125/stage/read.json)
+
+### Complete crossed cell ledger
+
+Contributions sum across rows to .32719 for full and .28444 for
+no-pop. R4 values in C2/C3 cells may use out-of-role exact
+references. The signed ledger also carries family intervals.
+
+| Pool | Member | Role | N | Supported | Full | Nopop | No-RAG | R4 | Full gap share | Nopop gap share |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| pub | no | C3 | 580 | 404 | 0.44176 | 0.44876 | 0.22166 | 0.30691 | +0.04666 | +0.04814 |
+| pub | yes | C1 | 133 | 128 | 0.66811 | 0.64879 | 0.23931 | 0.40256 | +0.02084 | +0.01991 |
+| e180 | no | C3 | 464 | 111 | 0.19482 | 0.19553 | 0.12024 | 0.11749 | +0.01265 | +0.01277 |
+| np | yes | C2/sk=T | 60 | 60 | 0.90479 | 0.77698 | 0.33942 | 0.67351 | +0.01240 | +0.00960 |
+| e180 | no | C2/sk=F | 536 | 514 | 0.89870 | 0.86451 | 0.57476 | 0.57606 | +0.06346 | +0.05677 |
+| pub | yes | C2/sk=F | 615 | 550 | 0.72895 | 0.62123 | 0.25240 | 0.25398 | +0.10712 | +0.08290 |
+| np | no | C3 | 97 | 92 | 0.66252 | 0.63326 | 0.30002 | 0.46074 | +0.01285 | +0.01181 |
+| pub | yes | C2/sk=T | 140 | 140 | 0.87375 | 0.77665 | 0.33449 | 0.74741 | +0.02759 | +0.02263 |
+| np | yes | C2/sk=F | 53 | 46 | 0.73176 | 0.62611 | 0.12225 | 0.11563 | +0.01181 | +0.00976 |
+| pub | no | C2/sk=F | 14 | 6 | 0.21667 | 0.16531 | 0.10119 | 0.07143 | +0.00059 | +0.00033 |
+| np | yes | C1 | 40 | 39 | 0.93000 | 0.83378 | 0.18675 | 0.51406 | +0.01087 | +0.00946 |
+| pub | no | C2/sk=T | 2 | 2 | 0.54545 | 0.57143 | 0.06250 | 0.62500 | +0.00035 | +0.00037 |
+| pub | no | C1 | 2 | 2 | 1.00000 | 1.00000 | 1.00000 | 1.00000 | +0.00000 | +0.00000 |
