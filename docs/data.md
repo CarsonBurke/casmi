@@ -117,6 +117,8 @@ The Stage 3 training builder `scripts/iso_unified/lists_s3.py` binds metric keys
 
 `serve/` (1.4 MiB) contains the frozen NP500 K64 physical nominee keys and the original FP16 profile receipts. `RETRACTED.json` marks the 24,787 joint scores and the serving qualification as withdrawn after the Stage 2 padding audit. The sealed candidate keys can be reused for a fresh read. [Serving record](experiments/2026-11-24_iso-unified_serve-shared.md)
 
+`serve/w1-k128-qual.parquet` and its receipt bind 65,416 frozen nominees over 512 counted W1 queries for whole-query K128 profiling. `w1-recovery/` holds the exact 2,750-query reach and loss-stage audit (193 KB). `scripts/iso_unified/w1_recovery.py` replays fixed-budget and append-only nomination and binds catalogue, historical pool and writer witnesses. [K128 profile](experiments/2026-11-24_iso-unified_serve-k128-throughput.md) · [Recovery audit](experiments/2026-11-24_iso-unified_w1-recovery.md)
+
 ### IsoFormer Stage 3 kinetic unfreezing
 
 `data/tmp/iso_unfreeze_20261124/projection.json` binds the strict S3 bags and measured member rows
