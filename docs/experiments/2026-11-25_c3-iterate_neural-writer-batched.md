@@ -70,3 +70,17 @@ CPU 26412 passed all 29 focused tests in 5.02 pytest wall seconds
 with .62 GB peak anonymous. The grouped path preserves sampled IDs,
 done masks and the paired log probabilities in both prior modes
 when all analog slots are empty or the context changes owners.
+
+### 2026-11-25 · Replaced Q6 and queued the grouped profile
+
+GPU 26411 reached graph capture before cancellation. The 15.9 s
+attempt used 1.94 GiB peak process VRAM, .278 activity and 2.18 GiB
+anonymous memory. It logged 666 MemoryHigh events with no full
+memory pressure and emitted zero blocks. This includes startup
+and gives no steady-state throughput estimate.
+
+GPU 26413 is the replacement profile at snapshot `fa5a8a126757`.
+The real prompt census confirms seven checkpoint blocks, 30
+five-repeat waves and 130 single-repeat waves, with 330,800
+non-padding attempts. The controller submits the five-minute
+full decode only after the signed profile meets the registered gates.
