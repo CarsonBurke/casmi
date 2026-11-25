@@ -413,6 +413,8 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
     """Measure exact per-step latency, loader wait, peak VRAM, and peak host RSS on real kmine2 batches."""
     import resource
 
+    torch._dynamo.config.recompile_limit = 32
+    use_expandable_segments()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cuda":
         require_fp32_matmul(device)
@@ -425,16 +427,20 @@ def run_profile(cfg: TrainConfig, steps: int = 20) -> None:
         lists_path=Path(cfg.lists_path) if cfg.lists_path else None,
         edges_path=Path(cfg.edges_path) if cfg.edges_path else None,
     )
-    us, shapes, bucket = pack_unit_batches(
-        splits.g_train,
-        splits.lists_train,
-        splits.ct,
-        epoch=0,
-        seed=cfg.seed,
-        max_units=cfg.max_units,
-        rank_pairs=cfg.rank_pairs,
-        rebalance=cfg.rebalance,
-    )
+    if cfg.plan_cache and Path(cfg.plan_cache).exists():
+        _, train_epochs = _load_or_pack_plan(splits, cfg)
+        us, shapes, bucket = train_epochs[0]
+    else:
+        us, shapes, bucket = pack_unit_batches(
+            splits.g_train,
+            splits.lists_train,
+            splits.ct,
+            epoch=0,
+            seed=cfg.seed,
+            max_units=cfg.max_units,
+            rank_pairs=cfg.rank_pairs,
+            rebalance=cfg.rebalance,
+        )
     print(f"Loaded kmine2 + packed {len(us)} units into {len(us.ends)} micro-batches in {time.perf_counter()-t0:.1f}s", flush=True)
     for bi, sh in enumerate(shapes):
         cnt = int((bucket == bi).sum())
