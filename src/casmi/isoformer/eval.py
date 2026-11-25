@@ -1,0 +1,916 @@
+"""Leak-safe evaluation & reporting for IsoFormer on `np500` (+ `table_perm`) and `data/e2s/omni/w1`.
+
+Commands:
+    python -m casmi.isoformer.eval score-table --ckpt runs/isoformer/stage1-1a/ema_best.pt \
+        --table data/tmp/verifier_20261122/np500/table --out data/tmp/gemini_20261124/stage1/1a_np500.parquet \
+        --pool db --mode full
+    python -m casmi.isoformer.eval score-table --ckpt runs/isoformer/stage1-1b/ema_best.pt \
+        --table data/tmp/verifier_20261122/np500/table --out data/tmp/gemini_20261124/stage1/1b_np500_k64.parquet \
+        --pool db --mode topk --proposal data/tmp/verifier_20261122/np500/table/scores/kin2.parquet --topk 64
+    python -m casmi.isoformer.eval report-np500 --scores 1a_np500.parquet --perm 1a_np500_perm.parquet
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import torch
+
+from casmi.batchbuf import views
+from casmi.cache import release_random
+from casmi.cuda_graph import use_expandable_segments
+from casmi.device import amp_dtype as device_amp_dtype
+from casmi.device import require_fp32_matmul
+from casmi.e2s.kpack import canonical
+from casmi.e2s.ktrain import CostTables
+from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
+from casmi.isoformer.data import (
+    KMINE2,
+    ROOT,
+    PrecomputedBagCPU,
+    adduct_carrier_array,
+    build_peak_bag,
+    precompute_peak_bag_cpu,
+    transfer_precomputed,
+)
+from casmi.isoformer.model import IsoFormer, IsoFormerConfig
+from casmi.metric import grouped_rr
+from casmi.omni import data as odata
+from casmi.omni import evaluate as oeval
+from casmi.omni.contracts import OmniShape
+
+NP500 = ROOT / "data/tmp/verifier_20261122/np500"
+W1 = ROOT / "data/e2s/omni/w1"
+
+
+def load_isoformer(ckpt_path: Path, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig, Path]:
+    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    mcfg = IsoFormerConfig(**ck["model_config"])
+    model = IsoFormer(mcfg).to(device)
+    model.load_state_dict(ck["model"])
+    model.eval()
+    bb_path = Path(ck["backbone_ckpt"])
+    if not bb_path.is_absolute():
+        bb_path = ROOT / bb_path
+    return model, mcfg, bb_path
+
+
+def _pack_read_batches(
+    rs: odata.QueryReadSet,
+    ct: CostTables,
+    cands: int,
+    *,
+    max_units: int = 2,
+    eval_pairs: int = 1_500_000,
+    n_buckets: int = 3,
+) -> tuple[tuple[OmniShape, ...], np.ndarray]:
+    """Pack `QueryReadSet` units into batches of at most `max_units` and return tight bucketed `(shapes, bucket_id)`.
+
+    Bucketing batches into `n_buckets` tight `OmniShape`s (by per-batch instance/edge volume) eliminates 5-10x padding
+    waste on small 1-3 scan queries while keeping exact `QueryReadSet` unit ordering.
+    """
+    pairs_per_inst = ct.frags[rs.i_mol].astype(np.int64)
+    unit_pairs = np.add.reduceat(pairs_per_inst, rs.item_off[:-1]) if len(rs) else np.zeros(0, np.int64)
+
+    ends = []
+    cur_u = 0
+    cur_p = 0
+    for u_idx in range(len(rs)):
+        p_u = int(unit_pairs[u_idx])
+        if cur_u > 0 and (cur_u >= max_units or cur_p + p_u > eval_pairs):
+            ends.append(u_idx)
+            cur_u = 0
+            cur_p = 0
+        cur_u += 1
+        cur_p += p_u
+    if len(rs):
+        ends.append(len(rs))
+    rs.ends = np.asarray(ends, np.int64)
+
+    row_len, chunk_len = 256, 256
+    n_batches = len(ends)
+    if n_batches == 0:
+        raise ValueError("_pack_read_batches produced 0 batches")
+    starts = np.r_[0, rs.ends[:-1]]
+    inst_starts = rs.item_off[starts]
+    inst_ends = rs.item_off[rs.ends]
+    all_edges = ct.inst(rs.i_mol, rs.i_spec)[:, 4].astype(np.int64)
+    all_forms = ct.formulas[rs.i_mol].astype(np.int64)
+    all_frags = ct.frags[rs.i_mol].astype(np.int64)
+    all_peaks = ct.npk[rs.i_spec].astype(np.int64)
+
+    def _inst_sum(arr: np.ndarray) -> np.ndarray:
+        cs = np.r_[0, np.cumsum(arr, dtype=np.int64)]
+        return cs[inst_ends] - cs[inst_starts]
+
+    b_inst = (inst_ends - inst_starts).astype(np.int64)
+    b_item_rows = _inst_sum(all_forms)
+    b_pairs = _inst_sum(all_frags)
+    b_peaks = _inst_sum(all_peaks)
+    b_edges = _inst_sum(all_edges)
+
+    c_starts = rs.u_off[starts]
+    c_ends = rs.u_off[rs.ends]
+    m_atoms = ct.atoms[rs.row].astype(np.int64)
+    m_bonds = ct.mol[rs.row, 3].astype(np.int64)
+    m_codes = m_atoms * m_atoms
+    m_frags = ct.frags[rs.row].astype(np.int64)
+    m_forms = ct.formulas[rs.row].astype(np.int64)
+
+    def _cell_sum(arr: np.ndarray) -> np.ndarray:
+        cs = np.r_[0, np.cumsum(arr, dtype=np.int64)]
+        return cs[c_ends] - cs[c_starts]
+
+    b_mols = (c_ends - c_starts).astype(np.int64)
+    b_atoms = _cell_sum(m_atoms)
+    b_bonds = _cell_sum(m_bonds)
+    b_codes = _cell_sum(m_codes)
+    b_frags = _cell_sum(m_frags)
+    b_forms = _cell_sum(m_forms)
+    b_tok = _cell_sum(m_atoms + 1)
+    b_rows = np.ceil(b_tok / (row_len * 0.65)).astype(np.int64) + 8
+    b_chunks = _cell_sum((m_frags + chunk_len - 1) // chunk_len) + 4
+
+    u_n_spec = rs.cell_k[rs.u_off[:-1]].astype(np.int64)
+    u_first_inst = rs.item_off[:-1]
+    u_peak_sum = np.array(
+        [int(ct.npk[rs.i_spec[int(fi) : int(fi + ns)]].sum()) for fi, ns in zip(u_first_inst, u_n_spec, strict=True)],
+        dtype=np.int64,
+    )
+    cs_sp = np.r_[0, np.cumsum(u_n_spec)]
+    cs_up = np.r_[0, np.cumsum(u_peak_sum)]
+    b_queries = (rs.ends - starts).astype(np.int64)
+    b_uspec = cs_sp[rs.ends] - cs_sp[starts]
+    b_upeaks = cs_up[rs.ends] - cs_up[starts]
+
+    # Assign each batch to a tight quantile bucket by combined cost (edges + 20 * inst + 2 * pairs)
+    eff_k = min(max(1, n_buckets), n_batches)
+    if eff_k == 1 or n_batches < 16:
+        bucket = np.zeros(n_batches, dtype=np.int64)
+    else:
+        score_cost = b_edges + 20 * b_inst + 2 * b_pairs
+        qs = np.linspace(0.0, 1.0, eff_k + 1)[1:-1]
+        # Bias splits toward smaller buckets (e.g., 55% / 88% for k=3) so the vast majority of small batches stay tiny
+        if eff_k == 3:
+            qs = np.array([0.55, 0.88])
+        cuts = np.unique(np.quantile(score_cost, qs))
+        bucket = np.searchsorted(cuts, score_cost, side="right").astype(np.int64)
+
+    shapes: list[OmniShape] = []
+    uniq_b = np.unique(bucket)
+    remap = np.zeros(int(uniq_b.max()) + 1, dtype=np.int64)
+    for new_id, old_id in enumerate(uniq_b):
+        remap[old_id] = new_id
+        m = bucket == old_id
+        caps = {
+            "mols": max(int(b_mols[m].max()), 1),
+            "tokens": max(int((b_atoms[m] + b_mols[m]).max()), 1),
+            "bonds": max(int(b_bonds[m].max()), 1),
+            "codes": max(int(b_codes[m].max()), 1),
+            "frags": max(int(b_frags[m].max()), 1),
+            "formulas": max(int(b_forms[m].max()), 1),
+            "uspectra": max(int(b_uspec[m].max()), 1),
+            "upeaks": max(int(b_upeaks[m].max()), 1),
+            "spectra": max(int(b_inst[m].max()) + 1, 2),
+            "item_rows": max(int(b_item_rows[m].max()) + 1, 2),
+            "pairs": max(int(b_pairs[m].max()), 1),
+            "peaks": max(int(b_peaks[m].max()), 1),
+            "edges": max(int(b_edges[m].max()), 1),
+        }
+        sh = OmniShape.from_caps(caps, row_len, chunk_len, units=max_units, cands=cands, members=1)
+        rows = max(sh.rows, int(b_rows[m].max()))
+        chunks = max(sh.chunks, int(b_chunks[m].max()))
+        sh = OmniShape(
+            **{
+                **sh.__dict__,
+                "rows": rows,
+                "atoms": rows * row_len,
+                "codes": rows * row_len * row_len,
+                "chunks": chunks,
+                "frags": chunks * chunk_len,
+                "queries": max(int(b_queries[m].max()), 1),
+                "raw_peaks": True,
+                "drop": False,
+                "weighted": False,
+            }
+        )
+        shapes.append(canonical(sh))
+    return tuple(shapes), remap[bucket]
+
+
+def _build_full_ctx_selection(df: pl.DataFrame, ctx_k: int = 32, cands: int = 64) -> pl.DataFrame:
+    """Partition each `qid`'s `ok` rows into `<= cands`-wide chunks `[ctx (top ctx_k) + tail_chunk]`.
+
+    Returns a DataFrame with columns `(orig_idx, qid, row, unit_q, is_primary)` where:
+    - Chunk 0 holds `[ctx + first (cands - ctx_k) tail]` with `is_primary = True` for all rows.
+    - Chunk `j >= 1` holds `[ctx + next (cands - ctx_k) tail]` with `is_primary = True` ONLY for tail rows.
+    Every `ok` row has `is_primary == True` in exactly one chunk, evaluated against identical top-`ctx_k` anchors.
+    """
+    ok_df = df.filter(pl.col("ok")).sort(["qid", "_rk"])
+    qids = ok_df["qid"].to_numpy()
+    orig = ok_df["orig_idx"].to_numpy()
+    rows = ok_df["row"].to_numpy()
+    tail_step = max(1, cands - ctx_k)
+
+    starts = np.flatnonzero(np.r_[True, qids[1:] != qids[:-1]])
+    ends = np.r_[starts[1:], len(qids)]
+
+    out_orig: list[np.ndarray] = []
+    out_qid: list[np.ndarray] = []
+    out_row: list[np.ndarray] = []
+    out_uq: list[np.ndarray] = []
+    out_pri: list[np.ndarray] = []
+    uq_counter = 0
+
+    for s, e in zip(starts, ends, strict=True):
+        n = int(e - s)
+        q = int(qids[s])
+        if n <= cands:
+            out_orig.append(orig[s:e])
+            out_qid.append(np.full(n, q, dtype=qids.dtype))
+            out_row.append(rows[s:e])
+            out_uq.append(np.full(n, uq_counter, dtype=np.int64))
+            out_pri.append(np.ones(n, dtype=bool))
+            uq_counter += 1
+            continue
+        ctx_o = orig[s : s + ctx_k]
+        ctx_r = rows[s : s + ctx_k]
+        pos = s + ctx_k
+        first_chunk = True
+        while pos < e:
+            t_end = min(pos + tail_step, e)
+            nt = int(t_end - pos)
+            tot = ctx_k + nt
+            out_orig.append(np.concatenate([ctx_o, orig[pos:t_end]]))
+            out_qid.append(np.full(tot, q, dtype=qids.dtype))
+            out_row.append(np.concatenate([ctx_r, rows[pos:t_end]]))
+            out_uq.append(np.full(tot, uq_counter, dtype=np.int64))
+            pri = np.ones(tot, dtype=bool)
+            if not first_chunk:
+                pri[:ctx_k] = False
+            out_pri.append(pri)
+            uq_counter += 1
+            first_chunk = False
+            pos = t_end
+
+    if not out_orig:
+        return pl.DataFrame(
+            schema={"orig_idx": pl.UInt32, "qid": df.schema["qid"], "row": df.schema["row"], "unit_q": pl.Int64, "is_primary": pl.Boolean}
+        )
+    return pl.DataFrame(
+        {
+            "orig_idx": np.concatenate(out_orig),
+            "qid": np.concatenate(out_qid),
+            "row": np.concatenate(out_row),
+            "unit_q": np.concatenate(out_uq),
+            "is_primary": np.concatenate(out_pri),
+        }
+    )
+
+
+@torch.no_grad()
+def score_table(
+    ckpt_path: Path,
+    table_dir: Path,
+    out_path: Path,
+    *,
+    pool: str = "",
+    mode: str = "full",
+    proposal_path: Path | None = None,
+    partner_proposal_path: Path | None = None,
+    topk: int = 64,
+    extra_random: int = 0,
+    max_units: int = 2,
+    hits: int = 32,
+    seed: int = 0,
+) -> None:
+    """Score a packed omni table (`np500/table`, `np500/table_perm`, `data/e2s/omni/w1`, or `w1-rest`)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    torch._dynamo.config.recompile_limit = 32
+    use_expandable_segments()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        require_fp32_matmul(device)
+    t0 = time.perf_counter()
+
+    loaded = oeval.load_table(table_dir)
+    if isinstance(loaded, pl.DataFrame):
+        raise ValueError(f"{table_dir} has no scorable cells")
+    t, _cells_all, queries, store, spectra, raw_peaks, _base = loaded
+    edges_path = table_dir / "edges.npz"
+    if not edges_path.exists():
+        raise FileNotFoundError(f"Missing {edges_path}")
+    ct = CostTables(store, spectra, edges_path)
+
+    # Filter table rows according to pool & mode
+    df = t.with_row_index("orig_idx")
+    if pool and "pool" in df.columns:
+        df = df.filter(pl.col("pool") == pool)
+
+    if mode in ("topk", "topk-plus-random", "full-ctx", "union-topk"):
+        if proposal_path is None:
+            raise ValueError(f"--proposal is required for mode={mode}")
+        prop = pl.read_parquet(proposal_path, columns=["qid", "ik14", "score"]).rename({"score": "prop_score"})
+        df = df.join(prop, on=["qid", "ik14"], how="left", maintain_order="left")
+        df = df.with_columns(pl.col("prop_score").fill_nan(-1e9).fill_null(-1e9))
+        if mode == "union-topk":
+            # Leak-free cross-table top-k: rank EVERY (qid, ik14) across `proposal U partner_proposal` blind to truth
+            # formula, keep only rows with union_rk <= topk, and group units by `(qid, formula)` so truth & non-truth
+            # formulas share identical same-formula comparative context! Emits clean `null` outside top-k (no -10 cliff).
+            parts = [prop.select("qid", "ik14", "prop_score")]
+            if partner_proposal_path is not None:
+                p2 = pl.read_parquet(partner_proposal_path, columns=["qid", "ik14", "score"]).rename({"score": "prop_score"})
+                parts.append(p2)
+            u_prop = (
+                pl.concat(parts, how="vertical_relaxed")
+                .unique(subset=["qid", "ik14"], keep="first", maintain_order=True)
+                .with_columns(pl.col("prop_score").fill_nan(-1e9).fill_null(-1e9))
+                .with_columns(pl.col("prop_score").rank(method="ordinal", descending=True).over("qid").alias("_urk"))
+                .select("qid", "ik14", "_urk")
+            )
+            df = df.join(u_prop, on=["qid", "ik14"], how="left", maintain_order="left")
+            sel_base = df.filter((pl.col("_urk") <= topk) & pl.col("ok")).sort(["qid", "formula", "_urk"])
+            # Assign one unit_q per (qid, formula) group (guaranteed <= topk rows per unit!)
+            qf_map = sel_base.select("qid", "formula").unique(maintain_order=True).with_row_index("unit_q")
+            sel = (
+                sel_base.join(qf_map, on=["qid", "formula"], how="left", maintain_order="left")
+                .with_columns(pl.col("unit_q").cast(pl.Int64), is_primary=pl.lit(True))
+            )
+            cands = topk
+        else:
+            # Always rank per `qid` (never splitting multi-formula queries into mismatched chunks!)
+            df = df.with_columns(pl.col("prop_score").rank(method="ordinal", descending=True).over("qid").alias("_rk"))
+            if mode == "full-ctx":
+                cands = 64
+                sel = _build_full_ctx_selection(df, ctx_k=32, cands=cands)
+            elif mode == "topk":
+                sel = df.filter((pl.col("_rk") <= topk) & pl.col("ok")).with_columns(
+                    unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True)
+                )
+                cands = topk
+            else:
+                # Top-k + extra_random random tail rows per qid (tail-decoy stability check!)
+                rng = np.random.default_rng(seed)
+                df = df.with_columns(pl.Series("_rnd", rng.random(df.height)))
+                top_part = df.filter((pl.col("_rk") <= topk) & pl.col("ok"))
+                tail_part = (
+                    df.filter((pl.col("_rk") > topk) & pl.col("ok"))
+                    .with_columns(pl.col("_rnd").rank(method="ordinal").over("qid").alias("_trk"))
+                    .filter(pl.col("_trk") <= extra_random)
+                    .drop("_trk")
+                )
+                sel = pl.concat([top_part, tail_part]).sort(["qid", "_rk"]).with_columns(
+                    unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True)
+                )
+                cands = topk + extra_random
+    else:
+        sel = df.filter(pl.col("ok")).with_columns(unit_q=pl.col("qid").cast(pl.Int64), is_primary=pl.lit(True))
+        cands = 64
+
+    # Build QueryCells on `sel` (indexing rows of `sel` as cell ids 0..len(sel)-1).
+    # Sort `unit_q` by (n_spectra, n_cands) so tiny 1-scan units pack together into tight small-bucket batches!
+    sel = sel.with_row_index("sel_cell")
+    q_nonempty = queries.filter(pl.col("spectra").list.len() > 0).select("qid", "spectra")
+    uq_stats = (
+        sel.group_by("unit_q")
+        .agg(pl.col("qid").first().alias("qid"), pl.len().alias("_nc"))
+        .join(q_nonempty.select("qid", pl.col("spectra").list.len().alias("_ns")), on="qid", how="inner")
+        .sort(["_ns", "_nc", "unit_q"])
+        .select("unit_q")
+        .with_row_index("q_compact")
+    )
+    sel_q = sel.select("sel_cell", "qid", "row", "unit_q").join(uq_stats, on="unit_q", how="inner")
+    terms = sel_q.join(q_nonempty, on="qid", how="inner").explode("spectra", empty_as_null=False)
+    cells = odata.QueryCells.of_terms(
+        terms["sel_cell"].to_numpy(), terms["q_compact"].to_numpy(), terms["row"].to_numpy(), terms["spectra"].to_numpy()
+    )
+    # Keep eval VRAM bounded (<8 GiB): cap `max_units=1` and `eval_pairs=750_000` whenever `cands > 64` so
+    # `kinetics.py:edge_table` never balloons past the job's VRAM declaration on shared GPU runs.
+    eff_units = 1 if cands > 64 else max_units
+    eff_pairs = 750_000 if cands > 64 else 1_100_000
+    rs = odata.QueryReadSet(table_dir.name, store, spectra, cells, cands=cands)
+    shapes, bucket = _pack_read_batches(rs, ct, cands=cands, max_units=eff_units, eval_pairs=eff_pairs, n_buckets=3)
+    colls = [odata.QueryReadCollator(store, spectra, sh, raw_peaks=raw_peaks) for sh in shapes]
+    layouts = [sh.layout()[0] for sh in shapes]
+
+    model, mcfg, bb_path = load_isoformer(ckpt_path, device)
+    if device.type == "cuda":
+        model.compile_hot_blocks()
+    backbone = load_frozen_omni(bb_path, device)
+    b_summary = ", ".join(
+        f"b{bi}:{int((bucket == bi).sum())} (inst={sh.spectra},e={sh.edges})" for bi, sh in enumerate(shapes)
+    )
+    print(
+        f"Scoring {table_dir.name} ({sel.height:,} rows, {len(rs)} units in {len(rs.ends)} batches, "
+        f"cands={cands}, mode={mode}) buckets=[{b_summary}]...",
+        flush=True,
+    )
+
+    n_sel = sel.height
+    out_score = np.full(n_sel, np.nan, dtype=np.float64)
+    out_ll = np.full(n_sel, np.nan, dtype=np.float64)
+    out_r = np.full(n_sel, np.nan, dtype=np.float64)
+    out_wll = np.full(n_sel, np.nan, dtype=np.float64)
+
+    amp_dt = device_amp_dtype(device) if device.type == "cuda" else torch.float32
+    n_batches = len(rs.ends)
+
+    # Prefetch CPU collation + PeakBag/Numba annotation 4 batches ahead on 2 threads to overlap CPU work with GPU scoring
+    carrier = adduct_carrier_array(backbone) if mcfg.use_subformula_ann else None
+
+    def _collate(bi: int) -> tuple[int, torch.Tensor, PrecomputedBagCPU]:
+        bk = int(bucket[bi])
+        buf_cpu = colls[bk](rs, bi)["buf"]
+        pre = precompute_peak_bag_cpu(
+            buf_cpu,
+            shapes[bk],
+            p_max=mcfg.p_max,
+            s_max=mcfg.s_max,
+            peak_dropout=0.0,
+            compute_ann=mcfg.use_subformula_ann,
+            adduct_carrier=carrier,
+            layout=layouts[bk],
+        )
+        return bk, buf_cpu, pre
+
+    with ThreadPoolExecutor(max_workers=2) as pool_ex:
+        futs = [pool_ex.submit(_collate, bi) for bi in range(min(4, n_batches))]
+        for b in range(n_batches):
+            bk, buf_cpu, pre_cpu = futs.pop(0).result()
+            buf = buf_cpu.to(device, non_blocking=True)
+            pre = transfer_precomputed(pre_cpu, device)
+            if b + 4 < n_batches:
+                futs.append(pool_ex.submit(_collate, b + 4))
+            sh = shapes[bk]
+            v = views(buf, layouts[bk])
+            with torch.autocast(device.type, dtype=amp_dt, enabled=device.type == "cuda"):
+                bb = extract_backbone(backbone, v, sh, hits, read=True)
+                bag, _u = build_peak_bag(
+                    v,
+                    bb,
+                    sh,
+                    p_max=mcfg.p_max,
+                    s_max=mcfg.s_max,
+                    ctx_k=mcfg.ctx_k,
+                    peak_dropout=0.0,
+                    compute_ann=mcfg.use_subformula_ann,
+                    pre=pre,
+                )
+                res = model(bb, bag)
+            cids, gpos = rs.cells_of(b)
+            s_flat = res.score.reshape(-1).cpu().numpy()
+            l_flat = res.ll_weighted.reshape(-1).cpu().numpy()
+            r_flat = res.r_iso.reshape(-1).cpu().numpy()
+            w_flat = res.w_ll.repeat_interleave(cands).cpu().numpy()
+            out_score[cids] = s_flat[gpos]
+            out_ll[cids] = l_flat[gpos]
+            out_r[cids] = r_flat[gpos]
+            out_wll[cids] = w_flat[gpos]
+            if (b + 1) % 200 == 0 or (b + 1) == n_batches:
+                release_random()
+                print(f"  batch {b+1}/{n_batches} ({time.perf_counter()-t0:.1f}s)", flush=True)
+
+    scored_df = (
+        sel.select("orig_idx", "is_primary")
+        .with_columns(
+            score=pl.Series(out_score),
+            ll_weighted=pl.Series(out_ll),
+            r_iso=pl.Series(out_r),
+            w_ll=pl.Series(out_wll),
+            scored_by_iso=pl.lit(True),
+        )
+        .filter(pl.col("is_primary"))
+        .drop("is_primary")
+    )
+
+    # For topk modes, merge back 1:1 on `orig_idx`; keep NaN on `ok=False` (never emit `-1e9`!).
+    if mode in ("topk", "topk-plus-random"):
+        base_all = df.select("orig_idx", "qid", "ik14", "ok", "prop_score").join(
+            scored_df, on="orig_idx", how="left", maintain_order="left"
+        )
+        q_min = base_all.group_by("qid").agg(pl.col("score").min().alias("_qmin"))
+        base_all = base_all.join(q_min, on="qid", how="left")
+        tail_max = base_all.filter(pl.col("scored_by_iso").is_null() & pl.col("ok")).group_by("qid").agg(
+            pl.col("prop_score").max().alias("_tmax")
+        )
+        base_all = base_all.join(tail_max, on="qid", how="left")
+        final_df = base_all.with_columns(
+            scored_by_iso=pl.col("scored_by_iso").fill_null(False),
+            score_raw=pl.col("score"),
+            score=pl.when(pl.col("scored_by_iso").fill_null(False))
+            .then(pl.col("score"))
+            .when(pl.col("ok"))
+            .then(pl.col("_qmin").fill_null(0.0) - 10.0 + (pl.col("prop_score") - pl.col("_tmax").fill_null(0.0)))
+            .otherwise(None),
+        ).select("qid", "ik14", "score", "score_raw", "ll_weighted", "r_iso", "w_ll", "scored_by_iso")
+    else:
+        final_df = (
+            df.select("orig_idx", "qid", "ik14")
+            .join(scored_df, on="orig_idx", how="left", maintain_order="left")
+            .with_columns(scored_by_iso=pl.col("scored_by_iso").fill_null(False))
+            .select("qid", "ik14", "score", "ll_weighted", "r_iso", "w_ll", "scored_by_iso")
+        )
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    final_df.write_parquet(out_path)
+    print(f"Wrote {out_path} ({final_df.height:,} rows) in {time.perf_counter()-t0:.1f}s", flush=True)
+    if device.type == "cuda":
+        del model, backbone
+        torch.cuda.empty_cache()
+
+
+def merge_w1(w1_path: Path, w1_rest_path: Path, out_path: Path) -> None:
+    """Merge `w1` (truth-formula) and `w1-rest` (non-truth-formula) score parquets 1:1 for `lab.py`."""
+    d1 = pl.read_parquet(w1_path)
+    dr = pl.read_parquet(w1_rest_path)
+    merged = pl.concat([d1, dr], how="vertical_relaxed").unique(subset=["qid", "ik14"], keep="first", maintain_order=True)
+    n_null = int(merged["score"].is_null().sum())
+    n_nan = int(merged["score"].is_nan().sum()) if merged["score"].dtype.is_float() else 0
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    merged.write_parquet(out_path)
+    print(
+        f"Merged w1 ({d1.height:,}) + w1-rest ({dr.height:,}) -> {out_path} ({merged.height:,} unique rows; null={n_null}, nan={n_nan})",
+        flush=True,
+    )
+
+
+def _eval_rr_per_query(df: pl.DataFrame, score_col: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Strict metric-key deduped `grouped_rr` per query -> `(qids, rr, rank)`."""
+    d = df.sort("qid")
+    qids = d["qid"].to_numpy()
+    is_true = d["is_true"].to_numpy().astype(bool)
+    scores = np.nan_to_num(d[score_col].to_numpy().astype(np.float64), nan=-1e9)
+    keys = d["ik14"].to_numpy().astype(str)
+    starts = np.flatnonzero(np.r_[True, qids[1:] != qids[:-1]])
+    rr = np.nan_to_num(grouped_rr(starts, is_true, scores, keys=keys), nan=0.0)
+    # Exact expected rank for bands
+    ranks = np.where(rr > 0, np.round(1.0 / np.maximum(rr, 1e-12)), 999.0)
+    return qids[starts], rr, ranks
+
+
+def _paired_boot(a: np.ndarray, b: np.ndarray, n_boot: int = 2000, seed: int = 0) -> dict[str, float]:
+    diff = a - b
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, len(diff), size=(n_boot, len(diff)))
+    means = diff[idx].mean(axis=1)
+    lo, hi = np.quantile(means, [0.05, 0.95])
+    return {"mean": float(diff.mean()), "ci90_lo": float(lo), "ci90_hi": float(hi)}
+
+
+def _calibration_metrics(df: pl.DataFrame, score_col: str, n_bins: int = 10) -> dict:
+    """Cross-list calibration of top-1 softmax probability across queries (ECE, Brier, AUROC, acc@conf).
+
+    Uses 2-fold out-of-fold temperature scaling (`tau`) fitted by NLL over each query's candidate list so
+    different scorers' raw logit scales compare fairly for pseudo-labelling confidence (`data/raw/gems`).
+    """
+    from scipy.optimize import minimize_scalar
+    from sklearn.metrics import roc_auc_score
+
+    # Pre-extract per-query arrays (deduped by metric_key `ik14` taking max score per key, matching scorer)
+    queries_s: list[np.ndarray] = []
+    queries_y: list[np.ndarray] = []
+    for _, grp in df.sort("qid").group_by("qid", maintain_order=True):
+        agg = grp.group_by("ik14").agg(
+            pl.col(score_col).max().alias("s"),
+            pl.col("is_true").any().alias("y"),
+        )
+        s = np.nan_to_num(agg["s"].to_numpy().astype(np.float64), nan=-1e9)
+        y = agg["y"].to_numpy().astype(bool)
+        if y.any() and len(s) >= 2:
+            queries_s.append(s)
+            queries_y.append(y)
+
+    n_q = len(queries_s)
+    if n_q < 4:
+        return {}
+
+    def _nll(tau: float, idxs: np.ndarray) -> float:
+        tot = 0.0
+        for i in idxs:
+            x = queries_s[i] * tau
+            x = x - np.max(x)
+            lse = np.log(np.sum(np.exp(x)))
+            tot += float(lse - np.max(x[queries_y[i]]))
+        return tot / max(len(idxs), 1)
+
+    oof_p = np.zeros(n_q, dtype=np.float64)
+    oof_hit = np.zeros(n_q, dtype=np.float64)
+    taus = []
+    for fold in (0, 1):
+        tr_idx = np.arange(n_q)[np.arange(n_q) % 2 != fold]
+        va_idx = np.arange(n_q)[np.arange(n_q) % 2 == fold]
+        res = minimize_scalar(_nll, args=(tr_idx,), bounds=(0.05, 5.0), method="bounded")
+        tau = float(res.x)
+        taus.append(tau)
+        for i in va_idx:
+            x = queries_s[i] * tau
+            x = x - np.max(x)
+            p = np.exp(x) / np.sum(np.exp(x))
+            top = int(np.argmax(x))
+            oof_p[i] = float(p[top])
+            oof_hit[i] = float(queries_y[i][top])
+
+    # Expected Calibration Error (equal-width bins on [0, 1]) + Brier + selective accuracy
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    ece = 0.0
+    for lo, hi in zip(edges[:-1], edges[1:], strict=True):
+        m = (oof_p >= lo) & (oof_p < hi if hi < 1.0 else oof_p <= hi)
+        if m.any():
+            ece += float(m.mean()) * abs(float(oof_hit[m].mean()) - float(oof_p[m].mean()))
+    brier = float(np.mean((oof_p - oof_hit) ** 2))
+    auroc = float(roc_auc_score(oof_hit, oof_p)) if len(np.unique(oof_hit)) == 2 else float("nan")
+    sel = {}
+    for thr in (0.5, 0.7, 0.9):
+        m = oof_p >= thr
+        sel[f"cov_p>={thr}"] = round(float(m.mean()), 4)
+        sel[f"acc_p>={thr}"] = round(float(oof_hit[m].mean()), 4) if m.any() else None
+    return {
+        "oof_tau_mean": round(float(np.mean(taus)), 4),
+        "top1_ece": round(ece, 4),
+        "top1_brier": round(brier, 4),
+        "top1_conf_auroc": round(auroc, 4),
+        **sel,
+    }
+
+
+def report_np500(
+    scores_path: Path,
+    perm_path: Path | None = None,
+    out_json: Path | None = None,
+    lists_audit_path: Path | None = None,
+) -> None:
+    """Comprehensive report on `np500` (standalone, tan>=0.8, heavy>=40, perm control, seen-rival audit)."""
+    from scipy.stats import spearmanr
+
+    rows = pl.read_parquet(NP500 / "rows.parquet").filter(pl.col("pool") == "db")
+    nn = (
+        pl.read_parquet(NP500 / "nn.parquet")
+        .filter(pl.col("pool") == "db")
+        .select("qid", pl.col("nn_tanimoto").alias("nn_db"))
+    )
+    k2 = pl.read_parquet(NP500 / "table/scores/kin2.parquet", columns=["qid", "ik14", "score"]).rename(
+        {"score": "k2_score"}
+    )
+    sc = pl.read_parquet(scores_path)
+    if "r_iso" not in sc.columns:
+        sc = sc.with_columns(pl.col("score").alias("r_iso"))
+    df = rows.join(k2, on=["qid", "ik14"], how="left").join(sc, on=["qid", "ik14"], how="left")
+
+    qids, rr_iso, rk_iso = _eval_rr_per_query(df, "score")
+    _, rr_k2, rk_k2 = _eval_rr_per_query(df, "k2_score")
+    _, rr_r_only, _ = _eval_rr_per_query(df, "r_iso")
+
+    # Join query-level attributes (nn_db tan, heavy, n_scans)
+    q_meta = (
+        rows.filter(pl.col("is_true"))
+        .select("qid", "heavy")
+        .unique("qid")
+        .join(nn.select("qid", "nn_db"), on="qid", how="left")
+        .join(
+            pl.read_parquet(NP500 / "table/queries.parquet").select("qid", pl.col("spectra").list.len().alias("n_scans")),
+            on="qid",
+            how="left",
+        )
+    )
+    qdf = pl.DataFrame({"qid": qids, "rr_iso": rr_iso, "rk_iso": rk_iso, "rr_k2": rr_k2, "rk_k2": rk_k2, "rr_r_only": rr_r_only}).join(
+        q_meta, on="qid", how="left"
+    )
+
+    def _stats(sub: pl.DataFrame) -> dict:
+        a = sub["rr_iso"].to_numpy()
+        b = sub["rr_k2"].to_numpy()
+        rka = sub["rk_iso"].to_numpy()
+        return {
+            "n": len(a),
+            "iso_mrr25": round(float(a.mean()), 4),
+            "k2_mrr25": round(float(b.mean()), 4),
+            "delta": _paired_boot(a, b),
+            "iso_top1": round(float((rka == 1).mean()), 4),
+            "k2_top1": round(float((sub["rk_k2"].to_numpy() == 1).mean()), 4),
+            "iso_r2_5": round(float(((rka >= 2) & (rka <= 5)).mean()), 4),
+            "iso_r6_25": round(float(((rka >= 6) & (rka <= 25)).mean()), 4),
+            "iso_r26p": round(float((rka > 25).mean()), 4),
+            "r_only_mrr25": round(float(sub["rr_r_only"].to_numpy().mean()), 4),
+        }
+
+    rep: dict = {
+        "overall": _stats(qdf),
+        "calibration_iso": _calibration_metrics(df, "score"),
+        "calibration_k2": _calibration_metrics(df, "k2_score"),
+        "tan_ge_0.8": _stats(qdf.filter(pl.col("nn_db") >= 0.8)),
+        "tan_0.6_0.8": _stats(qdf.filter((pl.col("nn_db") >= 0.6) & (pl.col("nn_db") < 0.8))),
+        "tan_lt_0.6": _stats(qdf.filter(pl.col("nn_db") < 0.6)),
+        "heavy_ge_40": _stats(qdf.filter(pl.col("heavy") >= 40)),
+        "heavy_lt_40": _stats(qdf.filter(pl.col("heavy") < 40)),
+        "scans_1": _stats(qdf.filter(pl.col("n_scans") == 1)),
+        "scans_2_4": _stats(qdf.filter((pl.col("n_scans") >= 2) & (pl.col("n_scans") <= 4))),
+        "scans_5p": _stats(qdf.filter(pl.col("n_scans") >= 5)),
+    }
+
+    # Seen-vs-unseen DB rival leak audit (red-team P0 check against training list keys)
+    audit_lp = lists_audit_path if lists_audit_path is not None else (KMINE2 / "lists_r0.parquet")
+    r0_keys = set(pl.read_parquet(audit_lp, columns=["key"])["key"].drop_nulls().unique().to_list())
+    neg = df.filter((~pl.col("is_true")) & pl.col("r_iso").is_not_null())
+    seen_flag = neg["ik14"].is_in(list(r0_keys)).to_numpy()
+    r_vals = neg["r_iso"].to_numpy()
+    r_sd = float(np.std(r_vals)) + 1e-12
+    rep["seen_rival_audit"] = {
+        "n_seen": int(seen_flag.sum()),
+        "n_unseen": int((~seen_flag).sum()),
+        "mean_r_seen": round(float(r_vals[seen_flag].mean()), 5) if seen_flag.any() else None,
+        "mean_r_unseen": round(float(r_vals[~seen_flag].mean()), 5) if (~seen_flag).any() else None,
+        "diff_in_sd": round(float((r_vals[seen_flag].mean() - r_vals[~seen_flag].mean()) / r_sd), 4) if seen_flag.any() else None,
+    }
+
+    # Permuted spectrum control (rho_perm & spectrum_info)
+    if perm_path is not None and perm_path.exists():
+        psc = pl.read_parquet(perm_path)
+        if "r_iso" not in psc.columns:
+            psc = psc.with_columns(pl.col("score").alias("r_iso"))
+        psc = psc.rename({"score": "perm_score", "r_iso": "perm_r_iso"})
+        j = df.join(psc.select("qid", "ik14", "perm_score", "perm_r_iso"), on=["qid", "ik14"], how="inner")
+        rhos_s, rhos_r = [], []
+        info_nats = []
+        for _, grp in j.group_by("qid"):
+            s1 = grp["score"].to_numpy()
+            s2 = grp["perm_score"].to_numpy()
+            ok = np.isfinite(s1) & np.isfinite(s2)
+            if ok.sum() >= 5 and np.std(s1[ok]) > 1e-8 and np.std(s2[ok]) > 1e-8:
+                rhos_s.append(float(spearmanr(s1[ok], s2[ok]).statistic))
+            r1 = grp["r_iso"].to_numpy()
+            r2 = grp["perm_r_iso"].to_numpy()
+            okr = np.isfinite(r1) & np.isfinite(r2)
+            if okr.sum() >= 5 and np.std(r1[okr]) > 1e-8 and np.std(r2[okr]) > 1e-8:
+                rhos_r.append(float(spearmanr(r1[okr], r2[okr]).statistic))
+            # Softmax log-prob of truth under right vs perm (unit temperature)
+            tr = grp["is_true"].to_numpy().astype(bool)
+            if tr.any() and ok.sum() >= 2:
+                x1 = s1[ok] - np.max(s1[ok])
+                lp1 = np.max(x1[tr[ok]]) - np.log(np.sum(np.exp(x1)))
+                x2 = s2[ok] - np.max(s2[ok])
+                lp2 = np.max(x2[tr[ok]]) - np.log(np.sum(np.exp(x2)))
+                info_nats.append(float(lp1 - lp2))
+        _, rr_perm, _ = _eval_rr_per_query(j, "perm_score")
+        rep["perm_control"] = {
+            "perm_mrr25": round(float(rr_perm.mean()), 4),
+            "median_rho_score": round(float(np.median(rhos_s)), 4) if rhos_s else None,
+            "median_rho_r_iso": round(float(np.median(rhos_r)), 4) if rhos_r else None,
+            "mean_info_nats_tau1": round(float(np.mean(info_nats)), 4) if info_nats else None,
+        }
+
+    print(json.dumps(rep, indent=2), flush=True)
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(json.dumps(rep, indent=2) + "\n")
+
+
+def report_w1(scores_path: Path, out_json: Path | None = None) -> None:
+    """Standalone same-formula report on `data/e2s/omni/w1` by `(pool, class)` and mass band (`>=650 Da`)."""
+    t = pl.read_parquet(W1 / "table.parquet", columns=["qid", "ik14", "formula", "is_true", "ok"])
+    k2 = pl.read_parquet(W1 / "scores/omni-kin2.parquet", columns=["qid", "ik14", "score"]).rename({"score": "k2_score"})
+    sc = pl.read_parquet(scores_path)
+    if "r_iso" not in sc.columns:
+        sc = sc.with_columns(pl.col("score").alias("r_iso"))
+
+    # Query metadata (pool, cls, member, truth_formula -> exact monoisotopic mass) from ranker lab queries table
+    from casmi.chem import formula_mass, parse_formula
+
+    q_meta = pl.read_parquet(
+        ROOT / "data/tmp/ranker_20261121/queries.parquet",
+        columns=["qid", "pool", "cls", "member", "truth_formula"],
+    ).with_columns(pl.col("qid").cast(pl.UInt32))
+    masses = [formula_mass(parse_formula(f)) if f else float("nan") for f in q_meta["truth_formula"].to_list()]
+    q_meta = q_meta.with_columns(pl.Series("query_mass", masses, dtype=pl.Float64))
+
+    # Dedup per (qid, ik14) and evaluate within truth-present formula groups (t already holds truth-present formula rows!)
+    df = t.join(k2, on=["qid", "ik14"], how="left").join(
+        sc.select("qid", "ik14", "score", "r_iso"), on=["qid", "ik14"], how="left"
+    )
+    qids, rr_iso, rk_iso = _eval_rr_per_query(df, "score")
+    _, rr_k2, rk_k2 = _eval_rr_per_query(df, "k2_score")
+    _, rr_r, _ = _eval_rr_per_query(df, "r_iso")
+
+    qdf = pl.DataFrame(
+        {"qid": qids, "rr_iso": rr_iso, "rk_iso": rk_iso, "rr_k2": rr_k2, "rk_k2": rk_k2, "rr_r": rr_r}
+    ).join(q_meta, on="qid", how="left")
+
+    def _stats(sub: pl.DataFrame) -> dict:
+        if sub.height == 0:
+            return {"n": 0}
+        a = sub["rr_iso"].to_numpy()
+        b = sub["rr_k2"].to_numpy()
+        return {
+            "n": len(a),
+            "iso_mrr25": round(float(a.mean()), 4),
+            "k2_mrr25": round(float(b.mean()), 4),
+            "delta": _paired_boot(a, b),
+            "iso_top1": round(float((sub["rk_iso"].to_numpy() == 1).mean()), 4),
+            "k2_top1": round(float((sub["rk_k2"].to_numpy() == 1).mean()), 4),
+            "r_only_mrr25": round(float(sub["rr_r"].to_numpy().mean()), 4),
+        }
+
+    rep: dict = {
+        "overall": _stats(qdf),
+        "np_non": _stats(qdf.filter((pl.col("pool") == "np") & (~pl.col("member").fill_null(True)))),
+        "np_pub_C2_C3": _stats(qdf.filter(pl.col("pool").is_in(["np", "pub"]) & pl.col("cls").is_in(["C2", "C3"]))),
+        "np_pub_ge650": _stats(
+            qdf.filter(
+                pl.col("pool").is_in(["np", "pub"])
+                & pl.col("cls").is_in(["C2", "C3"])
+                & (pl.col("query_mass") >= 650.0)
+            )
+        ),
+        "np_pub_lt650": _stats(
+            qdf.filter(
+                pl.col("pool").is_in(["np", "pub"])
+                & pl.col("cls").is_in(["C2", "C3"])
+                & (pl.col("query_mass") < 650.0)
+            )
+        ),
+        "by_cell": {},
+    }
+    for pool_name in ("np", "pub", "e180"):
+        for cls_name in ("C1", "C2", "C3"):
+            sub = qdf.filter((pl.col("pool") == pool_name) & (pl.col("cls") == cls_name))
+            if sub.height > 0:
+                rep["by_cell"][f"{pool_name}/{cls_name}"] = _stats(sub)
+
+    print(json.dumps(rep, indent=2), flush=True)
+    if out_json is not None:
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(json.dumps(rep, indent=2) + "\n")
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(description="IsoFormer evaluation & reporting")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sp = sub.add_parser("score-table")
+    sp.add_argument("--ckpt", required=True)
+    sp.add_argument("--table", required=True)
+    sp.add_argument("--out", required=True)
+    sp.add_argument("--pool", default="")
+    sp.add_argument("--mode", choices=("full", "full-ctx", "topk", "topk-plus-random", "union-topk"), default="full")
+    sp.add_argument("--proposal", default="")
+    sp.add_argument("--partner-proposal", default="")
+    sp.add_argument("--topk", type=int, default=64)
+    sp.add_argument("--extra-random", type=int, default=0)
+    sp.add_argument("--max-units", type=int, default=2)
+    sp.add_argument("--hits", type=int, default=32)
+    sp.add_argument("--seed", type=int, default=0)
+
+    mp = sub.add_parser("merge-w1")
+    mp.add_argument("--w1", required=True)
+    mp.add_argument("--w1-rest", required=True)
+    mp.add_argument("--out", required=True)
+
+    rp = sub.add_parser("report-np500")
+    rp.add_argument("--scores", required=True)
+    rp.add_argument("--perm", default="")
+    rp.add_argument("--out-json", default="")
+    rp.add_argument("--lists-audit", default="")
+
+    wp = sub.add_parser("report-w1")
+    wp.add_argument("--scores", required=True)
+    wp.add_argument("--out-json", default="")
+
+    args = p.parse_args(argv)
+    if args.cmd == "score-table":
+        score_table(
+            Path(args.ckpt),
+            Path(args.table),
+            Path(args.out),
+            pool=args.pool,
+            mode=args.mode,
+            proposal_path=Path(args.proposal) if args.proposal else None,
+            partner_proposal_path=Path(args.partner_proposal) if args.partner_proposal else None,
+            topk=args.topk,
+            extra_random=args.extra_random,
+            max_units=args.max_units,
+            hits=args.hits,
+            seed=args.seed,
+        )
+    elif args.cmd == "merge-w1":
+        merge_w1(Path(args.w1), Path(args.w1_rest), Path(args.out))
+    elif args.cmd == "report-np500":
+        report_np500(
+            Path(args.scores),
+            Path(args.perm) if args.perm else None,
+            Path(args.out_json) if args.out_json else None,
+            Path(args.lists_audit) if args.lists_audit else None,
+        )
+    else:
+        report_w1(
+            Path(args.scores),
+            Path(args.out_json) if args.out_json else None,
+        )
+
+
+if __name__ == "__main__":
+    main()
