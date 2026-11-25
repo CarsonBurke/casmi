@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: iso-rag
 arm: carrier-product-matched
-status: running
-result: unknown
+status: completed
+result: Carrier-product missed +.02 gate on H1 −.0007 (154) and NP500 +.0030 (500); H1 heavy/minor +.0113 (34), NP500 right-minus-wrong +.0061 [−.0095,+.0221].
 topics: architecture, omni, forward-model, formula-adduct, np-chemistry, eval-protocol
 scratch: data/tmp/iso_rag_20261125/carrier-product
 ---
@@ -330,3 +330,42 @@ H1 increase is local to the native blend; the standalone
 residual falls .00561 [−.05534, +.02411] in the same slice.
 The NP500 wrong-spectrum control remains the registered
 acquisition-dependence check.
+
+NP500 permuted control 25670 scored all 43,359 drawings
+in 67 s, with 2.9 GiB anon, 5.7 GiB inclusive, and 15.2 GiB
+device. Run the final CPU aggregation once 25684 succeeds.
+The right-only aggregate peaked at .53 GB anon and took
+one fully occupied CPU at most, so the paired read can
+use one CPU with a 2G cap (2.5–8 CPU-s additional work
+for the permuted pair and bootstrap, 75 s lease, zero VRAM).
+
+### Completed NP500 permutation and verdict
+
+The final carrier permuted scorer 25684 scored all 43,359
+drawings in 78 s with 3.0 GiB anon, 5.7 GiB inclusive and
+15.2 GiB device. Final CPU 25824 consumed the eight sealed
+outputs, 326,636 physical scored rows in total, in 5 wall-s
+at .53 GB anon and .65 GB inclusive. It produced
+`data/tmp/iso_rag_20261125/carrier-product/gate.json` with
+the exact fit and scoring receipts and the
+`{h1,np500}-by-query.parquet` diagnostics. Both right reads
+match 25735 exactly.
+
+On the 500 permuted owners, native blended MRR@25 moved
+.12779 to .12467, Δ−.00312 [−.01447, +.00780]. The paired
+right-minus-wrong treatment lift was +.00615
+[−.00950, +.02212]. The analogous standalone residual
+interaction was −.00128 [−.01969, +.01674]. Median residual
+right/wrong Spearman rose .2503 to .3032 over the 452
+owners with enough finite, varying exact-key scores. The
+interaction is uncertain and the residual exhibits more
+rank stability to acquisition swaps.
+
+The frozen matched implementation fails the registered
+promotion gate on both all-owner panels. The heavy/minor
+effect is a local lead about the native blend. This arm
+adjusts charge and cut evidence conditional on native edge
+coverage at one common positive-only training cycle.
+The verdict leaves distinct objectives with explicit ion
+supervision and alternate spectral support unresolved.
+The experimental switch remains opt-in.
