@@ -563,6 +563,18 @@ def _channel_summaries(channels: dict[str, pl.DataFrame], groups: dict[str, pl.E
     return result
 
 
+def _acquisition_effect(right: pl.DataFrame, perm: pl.DataFrame, groups: dict[str, pl.Expr]) -> dict:
+    from scripts.analog_ctx.report import read_summary
+
+    columns = tuple(f"{arm}_ll_weighted" for arm in ARMS)
+    paired = right.join(perm.select("qid", *columns), on="qid", suffix="_wrong", validate="1:1")
+    if paired.height != right.height or paired.height != perm.height:
+        raise ValueError("the kinetic acquisition contrast changed query membership")
+    gaps = paired.with_columns(*(pl.col(c) - pl.col(f"{c}_wrong") for c in columns))
+    return {group: read_summary(gaps.filter(where), columns, ((columns[1], columns[0]),))
+            for group, where in groups.items()}
+
+
 def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
     from casmi.e2s.isomers import IsomerStore
 
@@ -637,7 +649,10 @@ def read(prepared: Path, frozen: Path, unfrozen: Path, out: Path) -> None:
             permutation = {"groups": summaries(per_part["perm"], groups, ARMS, (("unfrozen", "frozen"),)),
                            "rho_r_iso": {a: spearman(p, (f"{a}_r_iso", f"{a}_r_iso_perm")) for a in ARMS},
                            "rho_score": {a: spearman(p, (a, f"{a}_perm")) for a in ARMS},
-                           "channel_ranks": _channel_summaries(channels["perm"], groups)}
+                           "channel_ranks": _channel_summaries(channels["perm"], groups),
+                           "kinetic_right_minus_wrong": _acquisition_effect(
+                               channels["right"]["ll_weighted"], channels["perm"]["ll_weighted"], groups,
+                           )}
         channel_ranks = _channel_summaries(channels.get("right", {}), groups)
         out.parent.mkdir(parents=True, exist_ok=True)
         per.write_parquet(out.with_suffix(".parquet"))

@@ -314,3 +314,11 @@ median, 10.6 GiB device and 4.1 GiB peak anon.
 
 Treatment fit 25843 admitted after 25842 and uses the same original
 `0c098e5b6772` training snapshot, controls and fixed schedule as 25732.
+
+Before opening held scores, preregister the secondary kinetic
+right-minus-wrong contrast. Within each signed query and each arm,
+subtract the wrong-spectrum weighted kinetic reciprocal rank from
+the right-spectrum rank. Compare these gaps with the same paired
+family resampling and report the interval. This tests how much of
+the kinetic change is specific to the recorded acquisition. It uses
+the same four model passes and the existing CPU rank-read budget.
