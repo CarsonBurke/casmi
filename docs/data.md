@@ -201,6 +201,16 @@ resource probes and interim receipt cited by the refit experiment.
 [Cell ledger](experiments/2026-11-25_w1-autopsy_cell-gap.md) ·
 [Feature-family refits](experiments/2026-11-25_w1-autopsy_family-refits.md)
 
+`slate-geometry/` (42 MiB) reuses the same stage tables by symlink and keeps
+five exact W1 refit score tapes with a family/cell analysis for both copy guards.
+`scripts/w1_autopsy/slate_geometry.py` binds the new selectors to the archived
+matrix. `forward-complement/` and `forward-complement-sealed/` (264 KiB each)
+keep per-query ranks and paired reads over both V3 R4 and native forward
+columns and the fixed-score OOF forward mix. `scripts/w1_autopsy/forward_complement.py`
+gathers three signed mmap columns at the same 351,632 ordinals and fits no
+new model. [Geometry split](experiments/2026-11-25_w1-autopsy_slate-geometry.md) ·
+[Forward complement](experiments/2026-11-25_w1-autopsy_forward-complement.md)
+
 ### IsoFormer Stage 3 kinetic unfreezing
 
 `data/tmp/iso_unfreeze_20261124/projection.json` binds the strict S3 bags and measured member rows
