@@ -366,6 +366,21 @@ class PeakNoise(nn.Module):
             return self.out(self.ln(h)).squeeze(-1)
 
 
+def _bounded_fragment_sum(h, per_cut, directed, per_form, formula, per_mol, molecule, cuts_table, cuts,
+                          *, max_cut_bytes: int = 256 << 20) -> torch.Tensor:
+    """Keep the eager FP16 inference gather temporary bounded while retaining each slot's FP32 sum."""
+    result = h.float()
+    cut_bytes = per_cut.element_size() * per_cut.shape[1] * directed.shape[1]
+    chunk = max(1, max_cut_bytes // cut_bytes)
+    for start in range(0, len(directed), chunk):
+        rows = slice(start, start + chunk)
+        result[rows].add_(gather(per_cut, directed[rows]))
+        result[rows].add_(gather(per_form, formula[rows]).float())
+        result[rows].add_(gather(per_mol, molecule[rows]))
+        result[rows].add_(gather(cuts_table, cuts[rows]))
+    return result
+
+
 class FragmentEncoding:
     """The fragment trunk of `ForwardModel` (molecule encoder, fragment pooling, cut and formula blocks,
     `fragment_states`), as a mixin of an `nn.Module` with `cfg` and `mol`: `ForwardModel` builds it interleaved with
@@ -528,8 +543,12 @@ class FragmentEncoding:
         with torch.autocast(dev, enabled=False):
             # A lookup, not a one-hot GEMM: inductor folds the running sum into such a GEMM as addmm's (slots, 2d)
             # bias, which cuBLAS copies into the output before a K=4 SIMT GEMM (~2.5 ms a 450k-slot batch).
-            h = (h.float() + gather(per_cut, directed) + gather(per_form, batch["frag_formula"]).float()
-                 + gather(per_mol, fm) + gather(cuts_table, batch["frag_cuts"]))
+            if h.is_cuda and act == torch.float16 and not torch.is_grad_enabled() and not torch.compiler.is_compiling():
+                h = _bounded_fragment_sum(h, per_cut, directed, per_form, batch["frag_formula"],
+                                          per_mol, fm, cuts_table, batch["frag_cuts"])
+            else:
+                h = (h.float() + gather(per_cut, directed) + gather(per_form, batch["frag_formula"]).float()
+                     + gather(per_mol, fm) + gather(cuts_table, batch["frag_cuts"]))
         frag = self.frag_mlp[1:](h.to(act))
         return frag, glob
 
