@@ -8,11 +8,9 @@ Warm-starts cleanly from Stage 2 (`ema_best.pt`) with bit-exact step-0 parity:
     learning calibrated `P(ABSENT)` C3 detection, multi-formula arbitration, and provenance-free `cand_ev` fusion.
 
 Commands:
-    python -m casmi.isoformer.train_s3 profile --s3-dir data/tmp/iso_unified_20261124/lists-s3 \
-        --init-stage2 runs/isoformer/stage2-full/ema_best.pt --steps 20
+    python -m casmi.isoformer.train_s3 profile --s3-dir data/tmp/iso_unified_20261124/lists-s3-strict --steps 20
     python -m casmi.isoformer.train_s3 train --run-dir runs/isoformer/stage3-v1 \
-        --s3-dir data/tmp/iso_unified_20261124/lists-s3 \
-        --init-stage2 runs/isoformer/stage2-full/ema_best.pt --epochs 2
+        --s3-dir data/tmp/iso_unified_20261124/lists-s3-strict --epochs 2
 """
 
 from __future__ import annotations
@@ -36,6 +34,7 @@ from casmi.cuda_graph import use_expandable_segments
 from casmi.device import require_fp32_matmul
 from casmi.forward.train import hidden_matrices
 from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
+from casmi.isoformer.checkpoints import checkpoint_digest
 from casmi.isoformer.data import (
     KSEL,
     ROOT,
@@ -192,7 +191,9 @@ class _S3Prefetcher:
 def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[IsoFormer, IsoFormerConfig, Path, object]:
     """Build Stage 3 model + frozen backbone: either strict fresh fit from sealed `omni-np` OR warm-start from Stage 2."""
     if cfg.init_stage2:
-        ck = torch.load(Path(cfg.init_stage2), map_location="cpu", weights_only=False)
+        init_path = Path(cfg.init_stage2)
+        checkpoint_digest(init_path)
+        ck = torch.load(init_path, map_location="cpu", weights_only=False)
         base_cfg = IsoFormerConfig(**ck["model_config"])
         mcfg = replace(
             base_cfg,
