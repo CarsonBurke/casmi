@@ -162,6 +162,32 @@ def isoformer_loss(
     )
 
 
+def contrastive_s2_loss(
+    s_con: torch.Tensor,
+    tau_c: torch.Tensor,
+    u: Units,
+    *,
+    qce_weight: float = 1.0,
+    gauge_weight: float = 0.05,
+    truth_gauge_weight: float = 0.0,
+) -> torch.Tensor:
+    """Donor-centred S2 contrastive CE/QCE + detached-tau offdiag/truth gauge on `s_con` `(U, K, C)`.
+
+    Calibrates `tau_c` through matching CE/QCE while detaching `tau_c` in the gauge penalty so
+    `gauge_weight * tau_c^2` never crushes `log_tau_con` toward 0.
+    """
+    s_scaled = s_con * tau_c
+    lo = isoformer_loss(
+        torch.zeros_like(s_scaled), torch.ones_like(s_scaled), s_scaled, u,
+        qce_weight=qce_weight, gauge_weight=0.0, truth_gauge_weight=0.0,
+    )
+    if gauge_weight <= 0.0 and truth_gauge_weight <= 0.0:
+        return lo.total
+    og = offdiag_gauge((s_con * tau_c.detach()).float(), u)
+    denom = lo.units.clamp(min=1).float()
+    return lo.total + (gauge_weight * og["gauge"] + truth_gauge_weight * og["truth_gauge"]) / denom
+
+
 def _single_query_loss(
     scores: torch.Tensor,
     r_iso: torch.Tensor,

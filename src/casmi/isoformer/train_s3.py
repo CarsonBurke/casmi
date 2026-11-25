@@ -53,7 +53,13 @@ from casmi.isoformer.data import (
 )
 from casmi.isoformer.intensity import truth_instance_mask
 from casmi.isoformer.library_data import LibrarySidecar
-from casmi.isoformer.loss import intensity_aux_loss, isoformer_loss, library_aux_loss, stage3_bag_loss
+from casmi.isoformer.loss import (
+    contrastive_s2_loss,
+    intensity_aux_loss,
+    isoformer_loss,
+    library_aux_loss,
+    stage3_bag_loss,
+)
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig, p_absent_from_scores
 from casmi.isoformer.stage3 import stage3_binding
 from casmi.isoformer.stage3_data import (
@@ -1073,21 +1079,12 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                     l2_tot = l2_tot + cfg.int_aux_weight * lo2_int.total
                 if cfg.con_aux_weight > 0.0 and out2.s_con is not None and model.mol_contrastive is not None:
                     tau_c = torch.exp(model.mol_contrastive.log_tau_con.clamp(0.0, 3.5))
-                    s_con2 = (out2.s_con * tau_c).view(U2, K2, C2)
-                    # Calibrate tau_c via CE/QCE, and apply donor-centred offdiag/truth gauge with detached tau_c
-                    # so `gauge_weight * tau_c^2` never crushes `log_tau_con` toward 0!
-                    lo2_con = isoformer_loss(
-                        torch.zeros_like(s_con2), torch.ones_like(s_con2), s_con2, u2,
-                        qce_weight=cfg.qce_weight, gauge_weight=0.0, truth_gauge_weight=0.0,
+                    l2_con = contrastive_s2_loss(
+                        out2.s_con.view(U2, K2, C2), tau_c, u2,
+                        qce_weight=cfg.qce_weight, gauge_weight=cfg.gauge_weight,
+                        truth_gauge_weight=cfg.truth_gauge_weight,
                     )
-                    s_con2_g = (out2.s_con * tau_c.detach()).view(U2, K2, C2)
-                    lo2_con_g = isoformer_loss(
-                        torch.zeros_like(s_con2_g), torch.ones_like(s_con2_g), s_con2_g, u2,
-                        qce_weight=0.0, gauge_weight=cfg.gauge_weight, truth_gauge_weight=cfg.truth_gauge_weight,
-                    )
-                    l2_tot = l2_tot + cfg.con_aux_weight * (
-                        lo2_con.total + cfg.gauge_weight * lo2_con_g.gauge + cfg.truth_gauge_weight * lo2_con_g.truth_gauge
-                    )
+                    l2_tot = l2_tot + cfg.con_aux_weight * l2_con
                 if cfg.gen_loss_weight > 0.0 and out2.gen_loss is not None:
                     l2_tot = l2_tot + cfg.gen_loss_weight * out2.gen_loss
                 torch._assert_async(torch.isfinite(l2_tot), "nonfinite Stage 2 donor loss")

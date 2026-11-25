@@ -483,3 +483,36 @@ def test_spec_energy_physics_ce_dropout_and_soft_frag_mask():
     assert opt["spec_energy_physics"] is True and opt["ce_dropout"] == 0.5 and opt["frag_atom_mask_soft"] is True
     opt0 = _stage3_optimizer_config(Stage3TrainConfig())
     assert "spec_energy_physics" not in opt0 and "ce_dropout" not in opt0 and "frag_atom_mask_soft" not in opt0
+
+
+def test_contrastive_s2_loss_detached_tau_gauge():
+    """Verify exact trainer S2 contrastive_s2_loss path (offdiag + truth_gauge with detached tau_c)."""
+    from casmi.isoformer.loss import contrastive_s2_loss
+    from casmi.omni.contracts import Units
+
+    u = Units(
+        k=torch.tensor([2, 2]),
+        n=torch.tensor([4, 4]),
+        truth=torch.tensor([[0, 1], [2, 3]]),
+        mol=torch.arange(8).view(2, 4),
+        member=torch.tensor([[True, True], [True, True]]),
+        live=torch.ones((2, 2, 4), dtype=torch.bool),
+        prior_den=torch.ones((2, 2, 4), dtype=torch.bool),
+        logw=torch.zeros((2, 4)),
+        query=torch.tensor([[0, 1], [2, 3]]),
+    )
+    torch.manual_seed(7)
+    s_base = torch.randn(2, 2, 4)
+    s0 = s_base.clone().requires_grad_(True)
+    log_tau0 = torch.tensor(2.0, requires_grad=True)
+    l0 = contrastive_s2_loss(s0, torch.exp(log_tau0), u, qce_weight=1.0, gauge_weight=0.0, truth_gauge_weight=0.0)
+    l0.backward()
+
+    s1 = s_base.clone().requires_grad_(True)
+    log_tau1 = torch.tensor(2.0, requires_grad=True)
+    l1 = contrastive_s2_loss(s1, torch.exp(log_tau1), u, qce_weight=1.0, gauge_weight=0.20, truth_gauge_weight=0.25)
+    l1.backward()
+    assert torch.isfinite(l1) and l1.item() > l0.item()
+    # tau_c gradient must be IDENTICAL (gauge never crushes log_tau_con!) while s_con grad changes!
+    assert torch.allclose(log_tau0.grad, log_tau1.grad, atol=1e-6)
+    assert not torch.allclose(s0.grad, s1.grad)
