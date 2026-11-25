@@ -57,10 +57,16 @@ def run(fit_path: Path, resident_path: Path, run_path: Path, guard_path: Path, g
         if not claim.exists() and any(p.name != ".fit.lock" for p in run_path.iterdir()):
             raise ValueError("existing run lacks the scientific input binding")
         receipt.require(claim, fit.binding)
-        native.train(cfg, refit=fit, yield_requested=request, resident_inputs=resident,
-                     resident_window_capacity=admission["window_capacity"], residual_geometry=geometry)
-    state = json.loads((run_path / "run_state.json").read_text())
-    receipt.write(run_path / f"usage-{state['step']}.json", scope.report())
+        try:
+            native.train(cfg, refit=fit, yield_requested=request, resident_inputs=resident,
+                         resident_window_capacity=admission["window_capacity"], residual_geometry=geometry)
+        except SystemExit as stop:
+            if stop.code != native.AUTOCULL_EXIT:
+                raise
+        state = json.loads((run_path / "run_state.json").read_text())
+        receipt.write(run_path / f"usage-{state['step']}.json", scope.report())
+        if state["status"] not in {"completed", "culled"} or not (run_path / "best.pt").is_file():
+            raise RuntimeError(f"forward run has no terminal selected checkpoint: {state['status']}")
 
 
 def main() -> None:
