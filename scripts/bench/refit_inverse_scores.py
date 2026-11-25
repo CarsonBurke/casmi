@@ -294,7 +294,7 @@ def load_reader(checkpoint: Path, device_name: str):
 
 
 def read(pack: Path, spectra: SpectrumStore, checkpoint: dict, out: Path, reader, saved: dict,
-         *, trace: bool = False, pin_inputs: bool = False) -> dict:
+         *, trace: bool = False, pin_inputs: bool = False, capture: bool | None = None) -> dict:
     import torch
 
     from casmi.inverse import score
@@ -306,7 +306,8 @@ def read(pack: Path, spectra: SpectrumStore, checkpoint: dict, out: Path, reader
     model, cfg, device = reader
     if {"max_peaks": cfg["max_peaks"], "model": asdict(model.cfg)} != saved["checkpoint_shape"]:
         raise ValueError("the clean checkpoint does not use the staged inverse recipe")
-    timing = {"pinned_inputs": pin_inputs}
+    capture = device.type == "cuda" if capture is None else capture
+    timing = {"pinned_inputs": pin_inputs, "cuda_graphs": capture}
     with ThreadPoolExecutor(max_workers=1) if pin_inputs else nullcontext() as prefetch:
         blocks = PackedBlocks(pack, saved, prefetch)
         blocks.stats = []
@@ -325,7 +326,7 @@ def read(pack: Path, spectra: SpectrumStore, checkpoint: dict, out: Path, reader
         start = perf_counter()
         with eager, blocks.on_load if trace else nullcontext():
             result = score.score_joint(model, cfg, cands, None, spectra, device, 0,
-                                       capture=device.type == "cuda", prepared=prepared)
+                                       capture=capture, prepared=prepared)
     timing["score_s"] = perf_counter() - start
     if not result.select("qid", "ik14").equals(cands.select("qid", "ik14")):
         raise ValueError("the inverse scorer changed physical candidate order")

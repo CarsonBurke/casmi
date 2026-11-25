@@ -117,18 +117,22 @@ def test_a_venv_another_run_holds_exits_busy_at_once(mirror):
     assert busy.value.code == preflight.BUSY
 
 
-def test_a_site_runtime_is_unpacked_once_by_its_receipts_digest(tmp_path, monkeypatch):
+@pytest.mark.parametrize("compressed", [False, True])
+def test_a_site_runtime_is_unpacked_once_by_its_receipts_digest(tmp_path, monkeypatch, compressed):
     import io
     import json
     import tarfile
 
     runtime = tmp_path / "casmi-torch-site"
     runtime.mkdir()
-    with tarfile.open(runtime / "torch-site.bin", "w") as tar:
+    with tarfile.open(runtime / "torch-site.bin", "w:gz" if compressed else "w") as tar:
         info = tarfile.TarInfo("torch/__init__.py")
         info.size = 4
         tar.addfile(info, io.BytesIO(b"x=1\n"))
-    (runtime / preflight.RUNTIME).write_text(json.dumps({"site": "torch-site.bin", "packages": {}}))
+    manifest = {"site": "torch-site.bin", "packages": {}}
+    if compressed:
+        manifest["site_codec"] = "gzip"
+    (runtime / preflight.RUNTIME).write_text(json.dumps(manifest))
     (runtime / "casmi-release.json").write_text("{}")
     monkeypatch.setattr(preflight, "RUNTIMES", tmp_path / "runtimes")
     verified = []

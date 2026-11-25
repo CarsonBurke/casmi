@@ -278,3 +278,59 @@ def singular_participation(z, weights):
     centered = torch.where((w > 0)[:, None], safe - (safe * w[:, None]).sum(0) / total, 0)
     singular = torch.linalg.svdvals(centered * w.sqrt()[:, None])
     return singular.sum().square() / (z.shape[1] * singular.square().sum().clamp_min(1e-20))
+
+
+def bit_frequencies(packed: torch.Tensor, chunk: int = 1 << 14) -> torch.Tensor:
+    """Each bit's frequency over the rows of a packed little-endian bit table, unpacked a chunk of rows at a time
+    (a quarter million rows unpacked whole are 2 GB of float32)."""
+    shifts = torch.arange(8, dtype=torch.uint8, device=packed.device)
+    total = torch.zeros(packed.shape[1] * 8, dtype=torch.float64, device=packed.device)
+    for i in range(0, len(packed), chunk):
+        total += ((packed[i : i + chunk, :, None] >> shifts) & 1).flatten(-2).sum(0, dtype=torch.float64)
+    return (total / max(len(packed), 1)).float()
+
+
+class BitHead(nn.Module):
+    """An auxiliary head on the spectrum embedding: the switch fingerprint (`casmi.generate.switch.fingerprint`,
+    `bits` x 8 bits, packed little-endian as numpy's `packbits(..., bitorder="little")`) of each spectrum's structure,
+    looked up by the structure's metric-key hash (`target_hash`) in a table held on the device, so the step stays one
+    static graph. The probe of the encoder yardstick (`scripts/inverse2/yardstick`) reads the same embedding with this
+    architecture; here the loss reaches the encoder. Output weights start at zero and the bias at the table's bit
+    frequencies, so the head starts at the frequency prior and the encoder's first gradients are the prior's.
+
+    `hashes`: (n,) int64, ascending and distinct; `packed`: (n, bits / 8) uint8."""
+
+    def __init__(self, hashes: torch.Tensor, packed: torch.Tensor, d_embed: int, hidden: int = 1024):
+        super().__init__()
+        if hashes.ndim != 1 or packed.shape[0] != len(hashes) or not bool((hashes[1:] > hashes[:-1]).all()):
+            raise ValueError("bit head: hashes ascending and distinct, one packed row each")
+        self.register_buffer("hashes", hashes.long(), persistent=False)
+        self.register_buffer("packed", packed.to(torch.uint8), persistent=False)
+        self.register_buffer("shifts", torch.arange(8, dtype=torch.uint8), persistent=False)
+        n_bits = packed.shape[1] * 8
+        self.net = nn.Sequential(nn.Linear(d_embed, hidden), nn.GELU(), nn.Linear(hidden, n_bits))
+        with torch.no_grad():
+            p = bit_frequencies(packed).clamp(1e-4, 1 - 1e-4)
+            self.net[-1].weight.zero_()
+            self.net[-1].bias.copy_(torch.log(p / (1 - p)))
+
+    def unpack(self, packed: torch.Tensor) -> torch.Tensor:
+        """(rows, bits) 0/1 uint8 of packed rows: bit b at byte b // 8, bit b % 8."""
+        return ((packed[..., None] >> self.shifts) & 1).flatten(-2)
+
+    def targets(self, target_hash: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """(bits per spectrum as float, whether its structure is in the table)."""
+        at = torch.searchsorted(self.hashes, target_hash).clamp(max=len(self.hashes) - 1)
+        return self.unpack(self.packed[at]).float(), self.hashes[at] == target_hash
+
+    def covers(self, hashes: torch.Tensor) -> float:
+        """The share of `hashes` the table has bits for."""
+        return float(self.targets(hashes)[1].float().mean()) if len(hashes) else 0.0
+
+    def forward(self, spec: torch.Tensor, target_hash: torch.Tensor, counted: torch.Tensor) -> torch.Tensor:
+        """The mean binary cross-entropy over bits and over the counted spectra whose structure has bits (0 if none)."""
+        y, found = self.targets(target_hash)
+        with torch.autocast(spec.device.type, enabled=False):
+            bce = F.binary_cross_entropy_with_logits(self.net(spec.float()), y, reduction="none").mean(1)
+        w = (counted & found).float()
+        return (w * bce).sum() / w.sum().clamp(min=1)

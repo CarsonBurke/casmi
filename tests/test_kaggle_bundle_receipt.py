@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -102,6 +103,49 @@ def test_a_push_needs_the_exact_bundle_a_local_e2e_passed(receipt, tmp_path, mon
     meta.write_text(json.dumps({"dataset_sources": ["marvintmb/casmi-assets", "marvintmb/casmi-token-y"]}))
     with pytest.raises(SystemExit, match="could not read marvintmb/casmi-token-y"):
         receipt.check(meta, kernel)
+
+
+@pytest.mark.parametrize("fault", [None, "legacy", "changed-database", "wrong-pin", "changed-bits", "missing-receipt"])
+def test_compact_morgan_replaces_only_a_verified_dense_default(receipt, tmp_path, fault):
+    def seal(root, files):
+        identities = {}
+        for rel, payload in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(payload)
+            identities[str(rel)] = {"bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest()}
+        (root / receipt.RELEASE).write_text(json.dumps({"files": identities}))
+
+    source = "marvintmb/casmi-overlay-x"
+    overlay, base = tmp_path / "casmi-overlay-x", tmp_path / "assets"
+    db_bytes = b"db"
+    pin = hashlib.sha256(db_bytes).hexdigest()
+    binding = "other" if fault == "wrong-pin" else pin
+    seal(base, {receipt.DB: db_bytes})
+    compact = {receipt.COMPACT_MORGAN / name: b"compact" for name in receipt.COMPACT_FILES}
+    compact[receipt.COMPACT_MORGAN / "meta.json"] = json.dumps(
+        {"format": "morgan-rows-v1", "fingerprint": "morgan2-2048 bits",
+         "source": {"database": {"sha256": binding}}}).encode()
+    marker = {} if fault == "legacy" else {"compact_morgan": {"format": "morgan-rows-v1", "database_sha256": binding}}
+    seal(overlay, {**compact, Path("src/casmi/generate/morgan_rows.py"): b"reader",
+                   Path("casmi-overlay.json"): json.dumps(marker).encode()})
+    if fault == "changed-database":
+        (base / receipt.DB).write_bytes(b"xx")  # same length, different database
+    if fault == "changed-bits":
+        (overlay / receipt.COMPACT_MORGAN / "gaps.bin").write_bytes(b"Compact")  # same length, different bytes
+    if fault == "missing-receipt":
+        (overlay / receipt.RELEASE).unlink()
+    sources = ["marvintmb/casmi-assets", source, receipt.DENSE_MORGAN, "marvintmb/casmi-torch-site"]
+    assert receipt.prefer_compact_morgan(sources, tmp_path) == (sources if fault else sources[:2] + sources[3:])
+
+
+def test_compressed_runtime_replaces_the_inherited_runtime_attachment(receipt):
+    sources = ["marvintmb/casmi-assets", "marvintmb/casmi-torch-site", "marvintmb/casmi-writer-c2"]
+    assert receipt.replace_dataset(sources, "casmi-torch", "") == sources
+    want = [*sources[:1], "marvintmb/casmi-torch-site-compressed", *sources[2:]]
+    assert receipt.replace_dataset(sources, "casmi-torch", "casmi-torch-site-compressed") == want
+    with pytest.raises(ValueError, match="expected one dataset"):
+        receipt.replace_dataset([*sources, "marvintmb/casmi-torch-legacy"], "casmi-torch", "casmi-torch-site-compressed")
 
 
 def test_a_run_that_leaves_an_answer_out_writes_no_receipt(receipt, tmp_path):

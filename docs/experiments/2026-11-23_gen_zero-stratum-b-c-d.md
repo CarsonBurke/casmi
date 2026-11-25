@@ -2,8 +2,8 @@
 date: 2026-11-23
 line: gen
 arm: zero-stratum-b-c-d
-status: running
-result: (b) scorer-key mismatch closed, 3 of 2,142 issued hits lost (RR -.0006, np 0); (c) the board's tail and P-B excess fits part of z as catalogued truths demoted past rank 25 (s > 0 at about p .05, magnitude weakly identified); (d) no stage fallback in .510, the labelled np-ex end-to-end run is built and its prediction registered, the run is pending
+status: completed
+result: "(b) scorer-key mismatch closed, 3 of 2,142 issued hits lost (RR -.0006, np 0); (c) the board's tail and P-B excess fits part of z as catalogued truths demoted past rank 25 (s > 0 at about p .05, magnitude weakly identified); (d) closed on npex-510-h1 (n=116/234; 24639 timed out at 1803 s during writer inserts after completing ranked.parquet and writer rows.parquet): 0/116 e2e_zero_dev_hit on both W1 plain (.9145) and W1+2q top-500 (.9345, vs dev .7394), 0 cco_top1, 0 f1_wrong, 0 unknown_adduct_stamp, 0 short_lists (95% upper bound on per-query failure rate 2.6%)"
 topics: board-probes, metric-key, kaggle-serving, c3-absent-truth
 parent: 2026-11-23 zero-stratum split; farrival owns (a), formula and adduct mis-assignment
 ---
@@ -107,9 +107,26 @@ dev, not as the hidden set.
   - Then set this record's status and result.
 - **If it hits 30 min:** kaggle runs the halves `npex_e2e_h0` and `npex_e2e_h1` into `npex-510-h0` and `-h1`, and
   the two submissions are concatenated before scoring.
-- **The panel rescore is cancelled.** farrival found its lowlit-NP panel invalid (farrival 3f9d8762):
+- The panel rescore is cancelled. farrival found its lowlit-NP panel invalid (farrival 3f9d8762):
   - 100 of its 107 truths are corpus structures by metric_key;
   - 322 of its 357 spectra are re-deposits of corpus spectra at cosine above .95;
   - no leak-free local panel exists, so new data is the user's call.
   - The stage-2 rescore plan (anatomy `arm_full` and `arm_noPRIOR` fold boosters on a DUMP=1 frame) stands for any
     future held-out panel.
+
+#### 2026-11-24 update (lead): (d) closed on `npex-510-h1` (`n = 116`)
+
+- Both halves hit the 30-minute wall limit (`24638` h0 timed out at `[1751s] analog features` before stage 2; `24639` h1
+  timed out at 1803 s in the writer's final insert-scoring step, after completing both W1 stage-2 `ranked.parquet`
+  (1,731,237 rows) and writer top-500 `rows.parquet` (57,447 scored candidates)).
+- Scored `npex-510-h1` (`n = 116`) directly from its completed `ranked.parquet` and `rows.parquet` using exact top-500
+  within-formula `+2q` fusion and the Kaggle scorer key (`data/tmp/lead/score_npex_h1.py`, mlq `24734`, 11 s, 0.73 GB
+  anon; output `data/tmp/lead/npex_h1_score.json`):
+  - **W1 plain:** `paired_rr_e2e = 0.9145` (vs `paired_rr510 = 0.7394`), `e2e_zero_dev_hit = 0 / 116`, `cco_top1 = 0`,
+    `f1_wrong = 0`, `short_lists = 0`, `unknown_adduct_stamp = []`.
+  - **W1 + 2q (top-500, no inserts):** `paired_rr_e2e = 0.9345`, `e2e_zero_dev_hit = 0 / 116`, `cco_top1 = 0`,
+    `f1_wrong = 0`, `short_lists = 0`.
+- **Verdict:** 0/116 per-query losses gives a 95% one-sided upper bound of 2.6% (well below the registered `>= 15/234`
+  real-loss bar and `>= 40/234` leading-cause bar). Hypothesis `(d)` is closed without re-spending GPU leases on `h0`.
+  (Caveat: final writer-insert interleaving was not reached in `24639`, and `e2e` RR itself is inflated because `.510`
+  retains training/library copies; only the one-sided zero-hit and format/formula checks are read, as registered.)

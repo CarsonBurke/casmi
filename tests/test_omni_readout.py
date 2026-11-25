@@ -479,6 +479,44 @@ def perturb(net, scale: float = 0.05):
             p.add_(scale * torch.randn_like(p))
 
 
+def test_neutral_domain_is_shared_by_omni_and_frozen_backbone(units_case, tmp_path):
+    from casmi.data.domains import DOMAIN_INDEX
+    from casmi.isoformer.backbone import extract_backbone, load_frozen_omni
+    from casmi.omni.train import _omni_record
+
+    names, shape, v = units_case
+    net = omni(names, neutral_domain=True)
+    perturb(net)
+    independent = v | {"s_domain": torch.full_like(v["s_domain"], DOMAIN_INDEX["qtof"])}
+    original = v | {"s_domain": torch.full_like(v["s_domain"], DOMAIN_INDEX["timstof"])}
+    scores = net.forward_parts(original, shape, 16).e.spec_ll
+    domain_grad, = torch.autograd.grad(scores.sum(), net.emission.acquisition.log_detect)
+    assert domain_grad.nonzero().flatten().tolist() == [DOMAIN_INDEX["unknown"]]
+
+    ckpt = tmp_path / "ema_0.pt"
+    payload = {"model": net.state_dict(), "model_config": dataclasses.asdict(net.cfg.model),
+               "omni": _omni_record(net.cfg), "weights": "ema", "step": 0, "config": {"ladder": ""}}
+    torch.save(payload, ckpt)
+    frozen = load_frozen_omni(ckpt, torch.device("cpu"))
+    assert frozen.cfg.neutral_domain
+    a = extract_backbone(frozen, original, shape, 16)
+    b = extract_backbone(frozen, independent, shape, 16)
+    for first, second in ((a.spec_ll, b.spec_ll), (a.log_rho, b.log_rho), (a.table.log_share, b.table.log_share)):
+        torch.testing.assert_close(first, second, rtol=0, atol=0)
+    torch.testing.assert_close(a.spec_ll, scores)
+    assert (original["s_domain"] == DOMAIN_INDEX["timstof"]).all()
+    assert (independent["s_domain"] == DOMAIN_INDEX["qtof"]).all()
+
+    # Old EMA checkpoint schema, with no explicit domain option.
+    del payload["omni"]["neutral_domain"]
+    torch.save(payload, ckpt)
+    legacy = load_frozen_omni(ckpt, torch.device("cpu"))
+    assert not legacy.cfg.neutral_domain
+    old_a = extract_backbone(legacy, original, shape, 16)
+    old_b = extract_backbone(legacy, independent, shape, 16)
+    assert not torch.equal(old_a.spec_ll, old_b.spec_ll)
+
+
 def test_omni_model_with_readout(units_case):
     from casmi.omni.contracts import units
     from casmi.omni.model import OmniLoss, OmniRead

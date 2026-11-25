@@ -442,13 +442,17 @@ class UnitOverflow(Exception):
 
 def solo_epoch(g: Groups, ucfg: UnitConfig, us: UnitStream, epoch: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """One epoch's solo members (group units' one stream): every training member (not held out, L and R) that
-    is in none of the epoch's units `us`, in a random order, each a likelihood item of its database form (stream A's
-    `row`) with its spectra drawn by the units' rule (`UnitConfig.spectra_counts`, else `spectra_per_mol`; capped by
+    is in none of the epoch's units `us`, plus any registered extra views of eligible members. Each
+    likelihood item uses the member's database form (`row`) and spectra drawn by the units' rule (`UnitConfig.spectra_counts`, else `spectra_per_mol`; capped by
     its spectra), from (seed, 4, epoch). (rows, spec_off, spec), stream A's item form."""
     rng = np.random.default_rng((ucfg.seed, 4, epoch))
     alone = g.trains.copy()
     alone[us.member] = False
-    order = rng.permutation(np.flatnonzero(alone))
+    items = np.flatnonzero(alone)
+    if g.likelihood_repeats is not None:
+        train = np.flatnonzero(g.trains)
+        items = np.r_[items, np.repeat(train, g.likelihood_repeats[train] - 1)]
+    order = rng.permutation(items)
     p_spec = np.asarray(ucfg.spectra_counts, np.float64)
     want = (rng.choice(len(p_spec), size=len(order), p=p_spec / p_spec.sum()) + 1 if len(p_spec)
             else np.full(len(order), ucfg.spectra_per_mol))
@@ -558,11 +562,8 @@ def pack_units(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, limits
     return units, solo, e, counts, epoch_steps
 
 
-def nll_epoch_steps(cfg, g: Groups, ct: CostTables, pairs: int) -> int:
-    """The steps one phase-A NLL epoch takes in batches of `pairs` pairs: `ktrain.build_plan`'s own count (its
-    `steps_per_epoch`, the schedule's epoch: warmup and the averages' horizon) for a run whose `nll_pairs` is `pairs`,
-    without packing that run. Rung 1's draws and packer, restated here only in their order (pinned by the tests)."""
-
+def nll_epoch_parts(cfg, g: Groups) -> tuple:
+    """The two reference likelihood epochs that set the training schedule horizon."""
     def epoch(pool, phase):
         rng = np.random.default_rng((cfg.seed, 0, phase, 0))
         order = rng.permutation(pool)
@@ -570,8 +571,13 @@ def nll_epoch_steps(cfg, g: Groups, ct: CostTables, pairs: int) -> int:
         i_mol, i_spec, item_off = nll_instances(g.row[order], off, spec)
         return i_mol, i_spec, item_off, np.zeros((len(order), 0), np.int64)
 
-    a = epoch(np.flatnonzero(g.trains & ~g.is_r), 0)
-    caps = stream_caps(ct, [a, epoch(np.flatnonzero(g.trains), 1)], pairs, cfg.shape_quantile)
+    return epoch(np.flatnonzero(g.trains & ~g.is_r), 0), epoch(np.flatnonzero(g.trains), 1)
+
+
+def nll_epoch_steps(cfg, g: Groups, ct: CostTables, pairs: int) -> int:
+    """Pack the phase-A schedule epoch under rung 1's fitted shapes."""
+    a, b = nll_epoch_parts(cfg, g)
+    caps = stream_caps(ct, [a, b], pairs, cfg.shape_quantile)
     shape = ktrain.KShape.from_caps(caps_dict(caps), cfg.row_len, cfg.chunk_len, cands=cfg.cands)
     return len(pack_items(ct, *a, shape.limits(), shape.rows, cfg.row_len)[0])
 
@@ -890,8 +896,8 @@ def _batch_sums(x: np.ndarray, ends: np.ndarray) -> np.ndarray:
 def unit_config(cfg) -> UnitConfig:
     """Stream B's settings from `train.OConfig`: a unit member's spectra are drawn from `unit_spectra_counts` if
     given, else `unit_spectra` (0: the NLL items' `spectra_per_mol`); `unit_dataset` its units' single class."""
-    return UnitConfig(unit_members=cfg.unit_members, members=cfg.members, cands=cfg.cands, rank_pairs=cfg.rank_pairs,
-                      spectra_per_mol=cfg.unit_spectra or cfg.spectra_per_mol, delete_share=cfg.delete_share,
+    return UnitConfig(unit_members=cfg.unit_members, members=cfg.members, cands=cfg.cands,
+                      rank_pairs=cfg.unit_pair_budget or cfg.rank_pairs, spectra_per_mol=cfg.unit_spectra or cfg.spectra_per_mol, delete_share=cfg.delete_share,
                       delete_near=cfg.delete_near, seed=cfg.seed, single_dataset=cfg.unit_dataset,
                       spectra_counts=tuple(cfg.unit_spectra_counts), queries=cfg.query)
 

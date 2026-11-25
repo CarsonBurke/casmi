@@ -11,17 +11,21 @@ from casmi.forward import score
 from casmi.molstore import mol_cache
 
 
-def test_scoring_preserves_duplicate_candidates_queries_and_unsupported_rows(monkeypatch):
+@pytest.mark.parametrize("pair_budget", [None, 950_000])
+def test_scoring_preserves_duplicate_candidates_queries_and_unsupported_rows(monkeypatch, pair_budget):
     # Existing unrelated entries ensure global cache rows are not shortlist-local indices.
     score.candidate_store(["CCC"], workers=2)
     candidates = pl.DataFrame({"qid": [7, 8, 7, 7], "ik14": ["a", "b", "bad", "copy"],
                                "smiles": ["CCO", "N", "not a smiles", "CCO"]})
     query_spectra = {7: [4, 9], 8: [2]}
     calls = []
-    monkeypatch.setattr(score, "load_model", lambda *args: ("model", "config"))
+    train_cfg = score.TrainConfig()
+    expected_budget = train_cfg.pair_budget if pair_budget is None else pair_budget
+    monkeypatch.setattr(score, "load_model", lambda *args: ("model", train_cfg))
 
     def evaluate(model, store, spectra, items, config, workers):
-        assert (model, config, workers) == ("model", "config", 2)
+        assert model == "model" and config is train_cfg and workers == 2
+        assert config.pair_budget == expected_budget
         rows = dict(mol_cache().index().collect().iter_rows())
         assert items == [(rows["CCO"], [4, 9]), (rows["N"], [2]), (rows["CCO"], [4, 9])]
         assert all(store.status[row] != 2 for row, _ in items)
@@ -29,7 +33,7 @@ def test_scoring_preserves_duplicate_candidates_queries_and_unsupported_rows(mon
         return np.array([-13.0, -2.0, -13.0]), np.array([0.5, 0.8, 0.5])
 
     monkeypatch.setattr(score, "score_items", evaluate)
-    result = score.forward_scores(Path("unused.pt"), candidates, query_spectra, None, workers=2)
+    result = score.forward_scores(Path("unused.pt"), candidates, query_spectra, None, workers=2, pair_budget=pair_budget)
     assert result.select("qid", "ik14").equals(candidates.select("qid", "ik14"))
     assert result["fwd_ll"].to_list() == [-13.0, -2.0, None, -13.0]
     assert result["fwd_explained"].to_list() == [0.5, 0.8, None, 0.5]

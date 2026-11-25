@@ -19,6 +19,107 @@ Conventions:
 - The mount is `noatime`, so access times say nothing. Staleness here comes from mtime and from a grep for
   readers.
 
+## Guarded NP simulator inputs
+
+`data/tmp/simdata_20261124/guard-v2/` (17 MiB) holds an audited exact-key and acquisition embargo for the np500,
+novel-z, H1 and W1 dev panels. `fit-scans.npy` and `selection-scans.npy` address the measured corpus spectrum store.
+The latter holds only separate internal validation. `outer-keys.parquet` records 18,969 veto keys, and
+`synthetic-excluded-keys.parquet` and `measured-keys.parquet` additionally protect downstream data generation.
+`scripts/simdata/prepare.py` builds both this guard and `pool-v2/` (16 MiB). The latter keys 391,095 measured-free
+COCONUT/LOTUS catalogue representatives by `metric_key` and `isomer_row`; `neutral-mass.npy` indexes the Parquet
+rows in ascending theoretical neutral mass. Simulation and mass-restricted GeMS assignment use the same pool.
+
+`compact-fit-v2/` (986 MiB) is the [`compact_fit.py`](../scripts/simdata/compact_fit.py) projection of 103,652
+guarded fit and 2,016 internal validation scans to the existing forward resident layout. It binds the corpus scan
+order, existing forward refit guard, and joint simulator embargo. `resident-reference-v2/` (340 MiB) and
+`window-census-v2.json` are native-reference batch qualification for the same fit. `palette-v2/` (24 KiB) stores
+the fit-only bank of 512 neutral products and 128 losses under the WPack2 annotation projection. Its consumer is
+the residual emission study. [Guard record](experiments/2026-11-24_simdata_guarded-populations.md) ·
+[Fit record](experiments/2026-11-24_simdata_compact-np-fit.md) ·
+[Palette record](experiments/2026-11-24_simdata_residual-formula-palette.md)
+
+`residual-geometry-v1/` (142 MiB) stores the disjoint formula support for 42,172 compact structure/adduct views,
+bound to the same guarded fit and formula palette. `scripts/simdata/geometry.py` builds the charged ion m/z and
+term offsets used by `casmi.forward.residual_resident`. `h1-compact/` is the 4.439 GB H1 read package with 76,600
+keyable candidates in 154 complete query bags, reusable compact match plans, and per-structure/adduct ion rows.
+`scripts/simdata/compact_eval.py` builds and scores it and `readout.py` aggregates the paired reads and spectrum
+fidelity. The older `np500-native/` package covers 303,162 DB candidates in 500 bags, 47.37 GB of expanded
+blocks for a matched incumbent forward-v2 replay. The five `np500-compact-*/` packs cover the same rows in 9.84 GB
+for acquisition and rearrangement replay. The `clean-z-compact/` pack contains 688 registered held drawings
+and 2,173 actual acquisitions in 43.5 MB for truth-only fidelity, with each scan bound to its measured owner.
+[Residual support](experiments/2026-11-24_simdata_rearrangement-support.md) ·
+[Matched read](experiments/2026-11-24_simdata_matched-forward-read.md)
+
+`gems-c0-mass-v1/` (181 MB) is the precursor-sorted mass index of all 20,122,333 local GeMS C.0 spectra. The
+float32 values are original measured m/z, aligned to physical HDF5 `scan-row.npy` and unchanged int8 `charge.npy`.
+`scripts/simdata/gems_mass.py` reads only those two source columns. The index supports matched-mass candidate
+retrieval when the simulator passes its gate. `gems-mass-window-census.json` holds the 10 ppm pool-to-GeMS counts
+by adduct and source charge without materialising the candidate pairs. The scratch script named in the record
+is its builder. [Index record](experiments/2026-11-24_simdata_gems-precursor-index.md)
+
+`data/tmp/gems_pl_20261124/calibration-windows-v3/` (11 MiB) holds 4,635 positive single-acquisition cases,
+325,311 guarded open structure/adduct hypotheses and a separate mass-compatible truth insertion ledger.
+`scripts/gems_pl/windows.py` stages matched calibration inputs from the signed pool and measured scans. The
+receipt records scorer training exposures removed by `public_audit.py` and binds the teacher checkpoints. The
+older v2 pack (3.4 MiB) records the three-adduct diagnostic. `cached-consensus.json` contains 12 retrospective
+closed and truth-masked NP500 reads.
+
+`peak-grounding-v1/` (28 KiB) holds 1,639 distinct formula/acquisition/adduct plausibility reads for the
+low-ambiguity positive windows. `scorer-pack-v1/` (224 MiB, `scripts/gems_pl/pack.py`) is the CPU-prefetched
+Omni/IsoFormer layout of 4,302 candidate-context rows over 918 distinct recorded acquisition/adduct views. It
+uses the shared molecule cache and preserves independent open and closed candidate contexts.
+`scorer-pack-v1/edges.npz` (44 KiB) and `count.json` hold shared kinetic geometry counts for 2,692 distinct
+molecule/acquisition pairs. `scripts/gems_pl/score_iso.py` uses them to emit `iso-open-closed.parquet`
+(95 KiB), one mainline IsoFormer Stage 1B score per contextual hypothesis. `scripts/gems_pl/read_iso.py`
+verifies score coverage and writes `iso-open-closed-read.json` (27 KiB), the 30-rule diagnostic covering
+361 closed cases and 554 actual open controls. These files supply the
+[open and closed calibration read](experiments/2026-11-24_gems-pl_iso-open-closed.md).
+
+[Mass window staging](experiments/2026-11-24_gems-pl_calibration-windows.md) ·
+[Cached diagnostic](experiments/2026-11-24_gems-pl_cached-consensus.md) ·
+[Grounding](experiments/2026-11-24_gems-pl_peak-grounding.md) · [Scorer pack](experiments/2026-11-24_gems-pl_scorer-pack.md)
+
+`data/tmp/omni_np_20261124/fit-census.json` audits the initial kgroups intersections with the measured
+simdata guard and the current W1 acquisitions. `fit-v3/` (4.9 MiB, `scripts/omni_np/fitrows.py`) projects
+888,231 fit acquisitions and 86,543 owners onto the shared kgroups member table, with signed exact-key,
+registered series, half-core and acquisition-copy vetoes. The member parquet also gives sparse likelihood
+repeat counts by owner. The `fit-v1/` and `fit-v2/` receipts document the different cut and mirror coverage
+from the earlier projections.
+`data/cache/rdkit-2026.03.3/exchange-cut-cores-v1/` (46 MiB after the positive fill) is the append-only
+canonical core ledger for distinct spellings that lack legacy reach-cut records. The guarded fit and rival
+builders share its values, including explicit unresolvable entries.
+`data/tmp/omni_np_20261124/rivals-v1/` (3.4 MiB) holds 248,678 audited real rival rows and their
+per-group composition, selected by `scripts/omni_np/rivals.py`. `input-v1/` links those candidates and the
+positive fit onto the unchanged shared kmine2 packed rows and carries the immutable fit recipe. The
+`geometry-v1/` derived layout holds 3,450,007 shared edge counts and the 858 MiB sequential
+buffers for 412,244 missing (drawing, spectrum) pairs, prepared by `scripts/omni_np/edges.py`.
+`data/tmp/omni_np_20261124/eval/np500-db/` (64 MiB) reuses the original right and permuted kinetic packs
+and subsets their geometry to 303,162 DB rows per view. `eval/h1/` (3.9 GiB) repacks 76,600 candidate rows
+for 154 fixed query bags. Seven `eval/z-*/` packs (about 48 GiB) cover the fixed 688 clean-z query bags
+and 1,842,040 candidate drawings with a separate exact roster proof in `eval/clean-z-composed.json`.
+`scripts/omni_np/evaluate.py` builds these packs for the fixed Omni checkpoint read.
+`runs/omni/omni-np/sealed-v1/ema_3209.pt` (26.9 MiB) is the fixed final native Omni EMA.
+`data/tmp/omni_np_20261124/read/frozen-backbone.json` binds it to the zero-exposure fit and its tested
+IsoFormer frozen-load compatibility.
+[Fit registration](experiments/2026-11-24_omni-np_joint-fit.md) ·
+[Fixed panels](experiments/2026-11-24_omni-np_fixed-panels.md)
+
+## Guarded Spec2FP inputs
+
+`data/tmp/spec2fp_20261124/population/` (11 MiB) maps 1,626,517 eligible fit scans and 2,540 internal selection scans to the existing isotope-aware WPack2 128-peak acquisition and molecule rows. It stores only physical and archive ordinals, true retained-peak counts and sampling strata. `scripts/spec2fp/population.py` binds the simdata v2 fit and selection artifacts and verifies the analog-ctx exact-key, series and copy exclusions. [Population audit](experiments/2026-11-24_spec2fp_guarded-inputs.md)
+
+`internal-selection/` (43 MiB) adds the 11,355 signed internal scans absent from the shared archive. `scripts/spec2fp/selection.py` builds four-alternative subformula annotations, physical acquisition fields and row locators. Its union with `population/selection.parquet` covers all 13,895 selection scans, with zero fit identity overlap. The Spec2FP calibration and evaluation protocol consumes both stores. [Calibration inputs](experiments/2026-11-24_spec2fp_internal-calibration-inputs.md) · [Reader protocol](experiments/2026-11-24_spec2fp_formula-residual-reader.md)
+
+`resident-fit/` under `data/tmp/spec2fp_20261124/` (1.4 GiB) stores 703,036 measured scans with at most 64 ranked peaks per scan, 247,622 physical target owners, and 4,085 audited contrastive lists. `scripts/spec2fp/pack.py` selects at most three acquisitions per owner and stratum and writes compact arrays for `scripts/spec2fp/train.py`. `data/cache/rdkit-*/spec2fp-morgan1-1024-maccs167/` holds the additional families in SMILES-keyed CSR for training and candidate scoring (50 MiB after the fit pack, 654 MiB after the held panels). Corpus inverse dimensions and shared Morgan r2 are read from their existing stores. [Pack audit](experiments/2026-11-24_spec2fp_resident-fit-pack.md)
+
+`fit-r1/model.pt` (34 MiB) binds the fixed 16,384-update checkpoint to the verified resident pack. Its sibling `fit.json` records the optimizer, actual scan composition and resources. [Fit](experiments/2026-11-24_spec2fp_resident-fit.md)
+
+`eval/` (4.2 GiB total) stores signed bit targets and compact acquisition blocks for the 766 internal identities and the frozen H1, np500, W1 and clean-z rosters. H1 and W1 carry one hypothesis per exact candidate formula and query. np500 stores right and archived permuted blocks for the same candidate list. `np500-shuffle-lanes.json` binds exact physical acquisition boundaries to the np500 pack for the within-acquisition peak association control. `scripts/spec2fp/score.py` consumes these packs and produces per-candidate scores under `scores-{small,large}/` for `scripts/spec2fp/report.py`. [Packs](experiments/2026-11-24_spec2fp_held-roster-packs.md) · [Gates](experiments/2026-11-24_spec2fp_held-ranking-gates.md)
+
+The v2 sidecar under data/tmp/spec2fp_20261124/v2-lists/ (4.1 MiB) adds 58,457 fit-only measured same-formula lists to the 4,085 native hard lists. scripts/spec2fp/v2_lists.py reads signed physical scan and structure roles, uses cached Morgan r2 to order rivals, and writes only existing fit bit-bank ordinals. v2-controls/ (4.1 MiB) binds the measured np500 association audit and a mass-scrambled query grid to the original candidate roster. scripts/spec2fp/v2_controls.py builds it and scripts/spec2fp/score.py reads it. [V2 inputs](experiments/2026-11-24_spec2fp_v2-inputs.md)
+
+The v2 checkpoint (104 MiB) is under data/tmp/spec2fp_20261124/v2-fit/model.pt. It binds the expanded lists and the verified resident bank. v2-scores/ (111 MiB) holds the calibrated scores for the same four signed evaluation candidate files with both np500 perturbation controls, and v2-gates.json holds the paired read against the v1 scorer. [V2 fit](experiments/2026-11-24_spec2fp_v2-fit.md) · [V2 gates](experiments/2026-11-24_spec2fp_v2-held-gates.md)
+
 ## Training candidates for the independent judge
 
 `data/aligned/hardneg/v1/rounds/<iteration>/` stores the measured training bags and competing structures that a writer, catalogue search or judge discovered for each bag. `bags.parquet` identifies the target structure and ordered **array positions** in `data/corpus/spectra_store`. A provider's `spec_id` is a separate identifier. `negatives.parquet` retains the physical spelling, competition key, source, producer, rank and any signed judge margin. Its optional native formula records the hypothesis under which the sequence was scored. The chemical formula and graph ID have separate fields. The first round stores the forbidden target keys and physical scans, including registered spectral copies. Each manifest binds its parent, input artifacts and immutable output files.
@@ -164,6 +265,50 @@ CSR caches hold `index/*.parquet` (smiles, row; one part per commit, named by it
 | `observe_parts_338e2498bcfc` | 36M | 1,248,230 SMILES (corpus structures, np-ex DB windows; +338,668 toy-prior confusable rivals, 2026-11-19) **V** | per structure: aglycone SMARTS family, sugar units, aglycone, Murcko scaffold, generic scaffold, decorations and their formulas, ring count, acyclic flag | `studies.observe.annotate` (`cached_values`; 650 CPU-s at 6 workers, anon peak 1.8 GB) **V** | toy-observe scripts (`scripts/toys/observe/{measured,npex}.py`), toy-prior `scripts/toys/prior/panels.py` **V** | current; hash covers the annotation code |
 | `np_score_rdkit` | 5.7M | 363,693 SMILES (toy-prior panel truths and confusable rivals) **V** | RDKit Contrib NP_Score (Ertl, `publicnp.model.gz`), one float per structure; the store's `np_likeness` is COCONUT's value and NaN outside COCONUT, so it cannot be used as a structure score | `studies.prior.np_scores` (`cached_values`; 77 CPU-s, anon 1.1 GB) **V** | `scripts/toys/prior/npscore.py` **V** | current |
 
+The npneg fit's fixed audited rival list is in
+`data/tmp/npneg_20261124/slots.npz` (20 MiB). Each slot stores the source
+and table row for a training owner. `scripts/inverse2/npneg/prepare.py`
+builds the list for the S1-P split using ordinary decoys, formula-pooled
+hard NP rivals and owned same-formula generated rows. The training config
+binds the plan's digest. `casmi.inverse.store` packs its training and
+validation rows into the existing `inverse_store`, reusing the S1 owner and
+spectrum parts and copying ordinary decoy fragments from the full part.
+The new parts are `mols1-a401487cbfb9102a76f5` (1,175,286 ordinary rows,
+3.31 GiB), `mols2-c2b3f8c2a8d0e8e1d39d` (11,363 foreign validation rows,
+37 MiB), `mols3-d6658cce885eb42fa3cd` (47,802 hard rows, 215 MiB) and
+`mols5-107e1a45f54adf834589` (260,866 generated rows, 1.06 GiB).
+The npneg continuation consumes those parts. The [experiment record](experiments/2026-11-24_npneg_served-rivals.md)
+binds the composition and exact-key checks.
+Its two frozen roster maps in `data/tmp/npneg_20261124/eval/maps/` hold
+26 MiB of fingerprint and graph row indices for np500 DB and W1 dev.
+`scripts/inverse2/npneg/evaluate.py map` builds them on CPU and the three
+continuation score leases verify the roster digests and cache generations.
+`scripts/inverse2/npneg/evaluate.py pack` copies those same cache records
+in ascending row order before GPU admission. In
+`data/tmp/hwopt_npneg_20261124/packed/`, np500 holds 303,162 candidates
+and 500 queries (304 MiB), and W1 holds 1,371,319 candidates (1,499 MiB).
+The pack includes candidate-order row maps, compact CSR fingerprints
+and graphs, and the identity and acquisition projections. Its manifest
+binds the frozen roster, row map and query table. The score reader maps
+these arrays read-only, so checkpoints share one pack. This is the
+derived lease input for the [scoring experiment](experiments/2026-11-24_hwopt_npneg-compact-lease.md).
+`scripts/inverse2/npneg/evaluate.py pack-pairs` builds optional pair tapes under the evaluation output's
+`pair-tapes/<panel>/<recipe-key>/`. The W1 tape at `data/tmp/hwopt_npneg_capture_20261124/cli/pair-tapes/w1/`
+uses 1.66 GiB for 3,374,453 spectrum–molecule pairs. It stores the native annotation and spectrum-ID
+plan, ring-part offsets, and the positions, masks and statistics of 36,685,701 matched fragment cells.
+`evaluate.py score` reuses the tape across checkpoints with an identical peak and fragment recipe.
+The key binds the compact pack, spectrum store and scoring source. See the
+[paired benchmark](experiments/2026-11-24_hwopt_npneg-capture-ab.md).
+The completed npneg receipts, score tables and ranker artefacts are in
+`data/tmp/npneg_20261124/` (288 MiB including the plan and maps).
+`scripts/inverse2/npneg/evaluate.py` wrote the three arms' scores over
+303,162 np500 DB rows and 1,371,319 W1 rows each, the family-fold model and
+OOF outputs, and the np500/W1 per-query RR tables and intervals.
+`scripts/inverse2/npneg/blockers.py` wrote the source-stratified W1 blocker
+diagnostic. The packed scoring matrix and binned booster inputs were removed
+after the read. The trained 955-step final EMA is kept at
+`runs/inverse/npneg-served-rivals/ema-final.pt` (145 MiB).
+
 ## `data/e2s/` (E2S stores; `casmi.e2s` package)
 
 | path | size | rows, key | contents | builder | consumers | status |
@@ -259,6 +404,7 @@ in the library.
 | `mined.parquet` + `mined_fp/` + `mined_owners` | 316M + 8.8G | 12.76M **V** | + score, rank | **no builder in the tree** (`casmi.data.mined` is cited but absent) **I** | inverse train, exclusions, e2s regions, isomers | current; not reproducible |
 | `generated.parquet` + `generated_fp/` + owners | 79M + 2.7G | 3.53M **V** | + tanimoto, same_formula, edit_name | `casmi.data.generated` | none (scripts/datacore/measure0 archived in `data/tmp/archive/datacore-skeleton-switch-2026-11-12.tgz`; e2s/slices' generated rows retired 2026-11-12: kgroups reads reach v6) | v4 generator; superseded by reach |
 | `generated_far.parquet` + `_fp/` + owners | 109M + 3.7G | 4.68M **V** | + far | `casmi.data.generated --far 128` | inverse train, exclusions | current |
+| `switch1.parquet` + `switch1_fp/` + `_owners` + `.json` | 35M + 1.1G | 1,447,308 **V** | mol_id, formula, key (null unless it could equal a corpus or excluded structure's), smiles, same_formula, edit_name "switch", wl_hash: 6 uniform one-2-switch products of each S1-P (s1-novel-z) training structure (241,225 owners with rows, 241,205 of them with all 6; 3,501 the grammar refuses); the 688 yardstick z truths, their one-switch neighbourhoods and the 684,676 round candidates excluded by graph hash and by key. Veto masks (1,980 rows) and the arm manifest: `data/tmp/inverse_editft_20261123/veto/masks/` | `python -m casmi.data.switch_decoys` (job 24492: 947 s on 4 workers, anon peak 3.3 GB; also writes the bit head's targets) | inverse train `switch_decoys` (SWITCH) | current, for S1-P-split runs only (its exclusions are the z set's) |
 | `reach/splits` | 16G | 728,756 seed structures (all 702,487 seed-world rows), 702k world rows, 42 cut parts, 274,194 owners **V** | `graphs/structures.arrow` (2.4G; `encode_structures`' form since 2026-11-12: core/sub/formula dictionary-encoded, read from Arrow buffers by `products.SeedGraphs` with no RDKit; `subs.parquet` removed, the generator's `substituents.parquet` replaces it), `cuts/` (273M; part 41 holds the 69,019 uncut world NPs. Their cuts were read from `data/tmp/reach_20261111/v7/precut.parquet`, which holds architect-decode's `onemiss_20261112/out/uncut_cuts.parquet` (smiles, key, core, sub; sha256 82618d41…). On a uniform sample of 2,000, these equal `products.cuts` of the stored SMILES in key and in cut order (`v7/check_precut.py`). `extend` refuses cuts that differ from the stored ones. The graphs manifest lists the extension), `skeletons/` (`identities_v1/`, reach's store-row identity cache; the old skeletons stage's `db.npy`, `blocked.npy`, `mismatch.parquet` and `manifest.json` (706 MB, unread since the skeleton switch: reach and kgroups read `store.skel` and `store.blocked_skeletons()`) were deleted 2026-11-12, with the lead's approval, after reach rows 19899/19900 and kgroups 19920 passed), `owners_r.parquet`, `world.parquet`, `pool.npy`/`pool_sim.npy`/`far.npy` (owner × seed-world index, f32 sims), `far_sim.npy` (274,194 × 8 f64: each far seed's Tanimoto to its owner, NaN past the end; 20 s, `reach._far_sims`), `deleted.parquet`. Rows: `parts` (v5, 361M), `parts_5000`, `parts_wcl` (v5 wide_cond_lift, 896M), `parts_wcl_1000`, `parts_c` (v6, decision C: work budget, exact masks and truth; job 19878, parts 0-10, 380M; tables sealed in `parts_c/sealed/`, 45,056 owners, 11.97M rows) **V**, `parts_v3` (v3, superseded), `parts` (v6 full, after the skeleton switch: job 19899, 67 parts, 2.3G, 1,003 s wall on 8 workers, owners' CPU 1.23 CPU-h (store rows' digests not timed; since then `rows` times them in the workers and logs workers' CPU-h and peak RSS from inside them), peak 6.7 GiB main, workers' peak not measured; parts 0-10 equal `parts_c` row for row). Sealed tables in the splits root (job 19900, 2026-11-12 18:31; `manifest.json` holds each table's sha256, re-checked): 274,194 owners, 72.86M rows, 4.19M self rows, 24.72M decoy rows **V**. `parts_v7` (v7, adopted 2026-11-12: all 64 near seeds of the pool, lists at 300; job 19934, 67 parts; 6.1G with the tables; 1,342 s wall on 8 workers; workers 2.20 CPU-h (owners 1.73, store rows' digests 0.43 for 811,720 rows, now in `identities_v1`, which holds 2,388,711), main 0.15; peak 7.1 GiB main, 2.8 GiB largest worker). Its tables are sealed in `parts_v7/sealed/` (job 19935; manifest `inputs.version` 7, sha256s re-checked): 274,194 owners, 78.90M rows, 4.19M self rows, 34.04M decoy rows, in a database .032 of rows **V** | `python -m casmi.generate.reach seeds\|cuts\|graphs\|rows\|deleted\|seal` (`rows` writes `far_sim.npy` if absent; the `skeletons` stage was removed with the skeleton switch) **V** | e2s/kgroups `REACH`, e2s/kdraw (`SeedGraphs`), scripts/e2s/tautomer_check **I** | current (e2s-reach). v4/v5 `parts*`, `parts_wcl*`, `parts_5000`, `parts_v3` and `parts_c` are superseded by the sealed full v6 tables. The root's v6 tables serve trainer step 2, and the v7 tables in `parts_v7/sealed/` follow them. Serving entry point: `reach.serve` (`ServedRows`, `stored_seeds`, `seeds_of`), tests/test_generate_reach.py |
 
 The `*_fp` directories hold the same fingerprint definition as `fp_morgan3-4096_ap2048_tt1024`, in table-row order
@@ -1214,6 +1360,18 @@ Use `conditioned=False` for the same-roster, zero-context control.
 The [collation receipt](../data/tmp/judge_analog_20261119/collation.json) (584 B)
 records the full truth-formula PairTable host-loader comparison using the
 eval bank. It records batch tensor equality and timing for the ABLATIONS entry.
+
+### Guarded spectral-analog reader
+
+`data/tmp/analog_ctx_20261124/coverage/` holds the per-query top-25 distinct-key donor ledgers and `coverage.json` for np500, clean_z and H1, including the z_np subset. Each ledger retains physical query and library rows, entropy and modified cosine similarity, matched peak counts, exact and measured mass differences, and the query–donor Morgan radius audit. `scripts/analog_ctx/coverage.py` reuses the serving entropy index and binds the simdata v2 outer-key and acquisition embargo. The files occupy 1.9 MiB. [Coverage record](experiments/2026-11-24_analog-ctx_guarded-coverage.md)
+
+`data/tmp/analog_ctx_20261124/localization/` contains 6,486 fixed truth–rival records and the localization receipt (376 KiB). `scripts/analog_ctx/localization.py` reads the donor ledgers and existing K3 fragment cache to compare formula-compatible and atom-aligned fragment support. [Localization record](experiments/2026-11-24_analog-ctx_mapped-fragments.md)
+
+`data/tmp/analog_ctx_20261124/training-refs/` (2.9 MiB) binds 4,096 guarded public measured owners, 65,168 same-formula candidate slots and 32,504 donor pairs. `scripts/analog_ctx/train_refs.py` uses the simdata v2 physical fit rows and the npneg served-composition candidate plan. `training-pack/` (436 MiB, builder `scripts/analog_ctx/prepare.py`) addresses the same lists and only four donors per query, with typed padded atom neighborhoods, candidate–donor atom correspondences, and physical peak alignments. It reads the registered drawn-graph and Morgan stores and records exact exclusions and file hashes. `scripts/analog_ctx/train.py` consumes the pack. [Roster record](experiments/2026-11-24_analog-ctx_neural-training-roster.md) · [Preparation record](experiments/2026-11-24_analog-ctx_neural-context-pack.md)
+
+`data/tmp/analog_ctx_20261124/eval/{np500,np500-perm,h1,w1}/` are staging packs for 303,162 / 303,162 / 76,600 / 1,371,319 frozen candidate rows (1.3 / 1.2 / .34 / 6.0 GiB). `scripts/analog_ctx/eval_pack.py` builds their signed graph, atom correspondence and spectral arrays. Each pack carries its physical donor and candidate ledgers. `scripts/analog_ctx/score.py` consumes those arrays and emits one residual score per physical candidate. [Evaluation pack record](experiments/2026-11-24_analog-ctx_guarded-evaluation-pack.md)
+
+`data/tmp/analog_ctx_20261124/fit/` stores one 69,496-byte run checkpoint and its fit receipt. `scores/` holds 2,054,243 neural candidate scores and control columns across the four frozen packs (44 MiB). `gate.json` and `peak-attribution.json` bind the guarded donor and baseline files and the score receipt. `scripts/analog_ctx/{report,attribution}.py` are the CPU readers. [Training record](experiments/2026-11-24_analog-ctx_listwise-fit.md) · [Held-out gate](experiments/2026-11-24_analog-ctx_held-out-gate.md) · [Peak attribution](experiments/2026-11-24_analog-ctx_peak-attribution.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
 
@@ -2452,3 +2610,125 @@ those tables, input signatures, calibration and fit support.
 [Builder](../scripts/prior2/fuse.py) ·
 [Fold receipt](../data/tmp/prior2_20261121/fusion-v2/freeze.json) ·
 [Fit receipt](../data/tmp/prior2_20261121/fusion-v2/result.json).
+
+### SetRank frozen arbitration and training supply
+
+`data/tmp/setrank_20261124/` holds three CPU receipts totaling under
+200 KiB. `oracle.json` is the cold four-panel run with the H1 row binding.
+`corrected-oracle.json` supersedes the np500, clean-z and W1 summaries.
+`supply.json` binds the 20k/40k recipient and kgroups5k exact-key counts,
+including guard-v2 fit and selection exposure. The builders are
+`scripts.setrank.audit` and `scripts.setrank.supply`. Structural reads
+reuse the isomer fingerprint arrays, shared Morgan cache, the existing
+`murcko_stereo_free_v1` cache, and the shared metric-key cache. The receipts
+hold aggregate scores and counts. No unique training pack resulted.
+[Oracle record](experiments/2026-11-24_setrank_archived-oracle.md) ·
+[Recipient supply](experiments/2026-11-24_setrank_recipient-supply.md)
+
+The follow-up setrank CPU receipts use the same scratch root.
+`cache-qualification.json` binds the updated reader qualification
+and the four-panel overlap census. The two current W1 parquet files
+hold 2,750 acquisition-bound queries and 175,824 keyed nominees
+(~6.6 MiB combined). `w1-current.json` records score, row and
+acquisition digests. The builder is `scripts.setrank.current_w1`.
+`iso1b-current/` contains the per-source proposal slices for the
+frozen comparative reader. Its collector is
+`scripts.setrank.current_iso`.
+[Qualification](experiments/2026-11-24_setrank_cache-qualification.md) ·
+[Current roster](experiments/2026-11-24_setrank_current-w1-roster.md)
+
+`w1-folds.json` binds the current W1 queries and candidates to the
+five group-held fit, calibration and test counts and rival-veto audit.
+
+`w1-union.json` and `w1-union-top128-diagnostic.parquet`
+record the multi-reader W1 nomination replay (~13 MiB total).
+The parquet contains 351,632 metric-key-deduplicated physical
+nominees and their packed store rows. `score` is the negative
+union rank for downstream proposal ordering. `kin2` carries
+the original raw score. `scripts.setrank.union_w1` builds both
+files from current Kin2 scores and bound archive channels.
+[Multi-reader nomination](experiments/2026-11-24_setrank_multi-reader-nomination.md)
+
+The completed frozen 1B read adds `current.parquet` (175,824
+verified nominees, 8.6 MiB), `read.json`, and the three immutable
+`*-scores.parquet` source exports (~16 MiB). The receipt binds
+the original proposals, sources, scorer snapshot and checkpoint.
+[Frozen 1B read](experiments/2026-11-24_setrank_iso1b-current-read.md)
+
+`data/tmp/setrank_20261124/cv/` holds the guarded five-fold read
+(about 136 MiB). `scripts.setrank.prep_cv` writes the packed feature
+arrays and query/slot sidecars for 500 np500 and 2,750 W1 queries,
+and the shared-channel packs for 491 np500 and 154 held H1 queries.
+It reuses the same fingerprint and scaffold stores. The H1 transfer
+guard binds the local scan arrays and both transfer packs.
+`scripts.setrank.fit_cv` writes row/set fold logits with one extra
+omission column. `scripts.setrank.read_cv` reads those logits and
+sidecars, fits the CPU controls and held calibration, and saves the
+three `*-read.json` receipts. Class flags are confined to the W1
+decision read. The `prep-*.json` files list the original inputs.
+[Guarded five-fold record](experiments/2026-11-24_setrank_guarded-fivefold.md)
+
+### Formula-conditioned C3 search
+
+`data/tmp/c3_search_20261124/inputs/` binds the 738 clean-z and 500 np500 query bags. The composite key is
+`(panel, qid)`. Clean-z spectrum rows index the corpus store. The np500 rows index the frozen external np-series
+input store. `queries.parquet` contains acquisition rows and the observed formula. `truths.parquet` is the scored
+roster with one measured drawing and metric key per query, used only by the audit and readout.
+`guard_keys.parquet` and `guard_rows.npy` hold the keyed seed embargo and physical reference scan veto.
+The manifest and stage receipts bind the guard, tables, and spectra. `scripts/editsearch/c3_inputs.py` builds
+these inputs and the same-formula catalogue, lossless writer, and two analogue seed lanes. The panel and
+catalogue outputs are 3.0 MiB before analogue and writer slates. The seed tables preserve target/source formula
+and metric key, and analogues carry the winning spectrum row on each side.
+
+`scripts/editsearch/c3_audit.py` builds exact one- and two-edit witnesses. `scripts/editsearch/c3_beam.py` produces
+bounded per-round candidate tables and prewarms the shared inverse and forward graph caches. Its per-panel
+inverse packs hold the native spectrum–candidate tensors and the checked physical row mapping.
+`scripts/editsearch/c3_score.py` and `c3_read.py` read the frozen
+round tables for target-formula scoring and metric-key issuance. The staged driver is
+`scripts/editsearch/c3_benchmark.sh`. The [registered search](experiments/2026-11-24_c3-search_switch-guided-beam.md)
+defines the scoring, resource and candidate caps.
+
+The closed benchmark retains 93 MiB, including the input manifests, per-route witnesses, round candidates,
+the 315,916-row sealed target-formula table, its writer spellings, score columns, and paired per-query ranks.
+`benchmark/receipts/` preserves the CPU pack digests and GPU scope log after the transient inverse packs
+were reclaimed. `benchmark/read/` contains the shared guarded cut-forward, switch and writer read.
+`benchmark/read_omni/` contains the independent 500-query read using the guarded Omni checkpoint.
+
+### Edit proposer supervision and zero-delta benchmark
+
+`data/cache/rdkit-*/edit_kekule_bond_order_v1/` is a CSR layer keyed
+by exact drawing. It stores neutral Kekulé bond-order rows in the
+shared drawn-graph bond order, with empty rows for unsupported
+neutral graphs. The atoms and adjacency endpoints remain in
+`casmi.structure.graph.graph_cache`. `scripts.editproposer.features`
+builds and consumes the layer. The first measured and held packs
+occupy about 256 KiB of cache.
+
+`data/tmp/edit_proposer_20261124/` holds the edit-proposer receipts.
+`source-pairs.parquet` lists 2,592 directed candidate pairs from the
+existing switch and matched-pair archives. `guard/` records the joint
+key and series exclusions and `copies/` records the independent
+processed-copy screen. They bind 1,344 eligible measured owners and
+10,093 fit scans. `witness-actions.*` binds the exact switch replay on
+61 held parent pairs. The witness and truth inputs are used by
+evaluation, and the blind pack uses signed query and parent tables.
+
+`train/` stores 1,209 exact labelled directed cases, packed inputs
+and the receipt (23 MiB). `held/` stores 3,031 same-formula z_np
+parent rows with complete legal action menus and acquisition controls
+(150 MiB). The respective builders are `scripts.editproposer.pack`
+and `scripts.editproposer.held`. The GPU trainer and evaluator
+read these packs. The prepared arrays reuse the shared peak and
+fragment kernels and retain query-conditioned features.
+[Supervision record](experiments/2026-11-24_edit-proposer_site-supervision.md) ·
+[Matched fit record](experiments/2026-11-24_edit-proposer_guarded-zero-delta.md)
+
+The exact negative audit and mask retain the pre-mask training pack
+as evidence and bind six audited action removals in `train-clean/`.
+`clean-action-audit.json` certifies the masked pack before training.
+The corrected artifacts are `fit-clean/` (two checkpoints, 0.7 MiB),
+`scores-clean/` (three legal-action logit arrays, 90 MiB), and
+`read-clean/` (metric-key-unique outputs and paired read).
+`localization-audit.json` records parent-local exact action ranks.
+The learner and evaluator consume the sealed data; superseded early
+checkpoints are outside the final read.

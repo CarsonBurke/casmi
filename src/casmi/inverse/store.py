@@ -482,6 +482,29 @@ def _mol_chunk(task) -> dict:
     return molecule_arrays(data, off, cuts) | {"usage": process()}
 
 
+def _cached_molecule_chunks(arrays: dict[str, np.ndarray], rows: np.ndarray, cuts: int, chunk: int):
+    """Copy the packed graph and fragment records for a subset of a complete molecule part."""
+    def positions(starts: np.ndarray, lengths: np.ndarray) -> np.ndarray:
+        offsets = np.cumsum(lengths)
+        return np.arange(offsets[-1], dtype=np.int64) + np.repeat(starts - offsets + lengths, lengths)
+
+    for start in range(0, len(rows), chunk):
+        selected = rows[start : start + chunk]
+        g_start = arrays["g_off"][selected]
+        g_len = arrays["g_off"][selected + 1] - g_start
+        item = {"g_data": arrays["g_data"][positions(g_start, g_len)], "g_len": g_len,
+                "atoms": arrays["atoms"][selected], "bonds": arrays["bonds"][selected]}
+        if cuts:
+            f_start = arrays["f_off"][selected]
+            f_len = arrays["f_off"][selected + 1] - f_start
+            f_hi = arrays["f_hi_off"][selected]
+            wide = f_hi >= 0
+            idx = positions(f_start, f_len)
+            item.update(f_len=f_len, f_cuts=arrays["f_cuts"][idx], f_lo=arrays["f_lo"][idx],
+                        f_hi=arrays["f_hi"][positions(f_hi, np.where(wide, f_len, 0))], f_wide=wide)
+        yield item
+
+
 class MoleculePart(_Part):
     """Rows `rows` of one structure table (module docstring). Arrays, by part row: `rows` (the table rows),
     `fp_off`/`fp_idx`/`fp_val` (fingerprints, CSR), `g_off`/`g_data` (graph records), and with fragments `f_off`,
@@ -521,8 +544,18 @@ class MoleculePart(_Part):
             if not path.exists():
                 fp = FingerprintStore.load(train.ROOT / train.FP_STORES[source])
                 tasks = [(graph_rows[rows[a : a + chunk]], cuts) for a in range(0, len(rows), chunk)]
-                with _PartWriter(path) as writer, _pool(workers) as pool:  # chunks written as they come, never all held
-                    usage = write_molecule_part(writer, rows, fp, pool.imap(_mol_chunk, tasks), cuts)
+                # Formula decoys already have a whole-table part. A sampled view copies its records without
+                # re-running fragment enumeration for those same structures.
+                full = (cls.path_for(source, cls.key(source, np.arange(len(graph_rows)), cuts))
+                        if source == train.DECOY and len(rows) < len(graph_rows) else None)
+                with _PartWriter(path) as writer:
+                    if full is not None and full.exists():
+                        chunks = _cached_molecule_chunks(cls.open(full).arrays, rows, cuts, chunk)
+                        usage = write_molecule_part(writer, rows, fp, chunks, cuts, fp_chunk=chunk)
+                    else:
+                        with _pool(workers) as pool:  # chunks written as they come, never all held
+                            usage = write_molecule_part(writer, rows, fp, pool.imap(_mol_chunk, tasks), cuts,
+                                                        fp_chunk=chunk)
                     writer.commit({"key": key, "kind": "molecules", "source": source, "rows": len(rows), "cuts": cuts,
                                    "workers": _workers([{"usage": u} for u in usage])})
         return cls.open(path)

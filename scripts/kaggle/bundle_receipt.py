@@ -45,6 +45,10 @@ RELEASE = "casmi-release.json"
 # shard file's digest, and the overlay pins that manifest's digest, so it is the catalogue's identity.
 CATALOGUE = "casmi-inverse-catalogue.json"
 COMPETITION = "competition"  # the competition mount, which is not a dataset of ours
+DENSE_MORGAN = "marvintmb/casmi-isomers-morgan2"
+COMPACT_MORGAN = Path("data/e2s/morgan_rows")
+COMPACT_FILES = ("meta.json", "count.npy", "hash.npy", "block_start.npy", "gaps.bin")
+DB = Path("data/db/structures.parquet")
 STRESS_ROOT = RECEIPTS.parent.parent / "tmp/kaggle_stress"  # where `stress_sets.py` writes them
 # Each stress set by the SHA-256 of its test.parquet, as `stress_sets.py` writes it.
 STRESS = {"ood": "1819a6accdb73db1e3e6383cb19cd99b409b57e5e49d7b6bbdda2268165b54e1",
@@ -53,6 +57,54 @@ STRESS = {"ood": "1819a6accdb73db1e3e6383cb19cd99b409b57e5e49d7b6bbdda2268165b54
 
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def matches_file(path: Path, receipt: dict) -> bool:
+    if path.stat().st_size != receipt["bytes"]:
+        return False
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest() == receipt["sha256"]
+
+
+def replace_dataset(sources: list[str], prefix: str, slug: str) -> list[str]:
+    """Select a replacement for the one inherited dataset matched by prefix."""
+    if not slug:
+        return sources
+    matched = [s for s in sources if s.startswith(f"marvintmb/{prefix}")]
+    if len(matched) != 1:
+        raise ValueError(f"expected one dataset with prefix {prefix}: {matched}")
+    return [f"marvintmb/{slug}" if s == matched[0] else s for s in sources]
+
+
+def prefer_compact_morgan(sources: list[str], root: Path) -> list[str]:
+    """Omit the default dense attachment only for a locally sealed, database-bound compact overlay.
+
+    The subsequent upload check still requires the exact dataset manifests and a passing e2e receipt.
+    """
+    overlay = [s.removeprefix("marvintmb/") for s in sources if s.startswith("marvintmb/casmi-overlay-")]
+    if DENSE_MORGAN not in sources or len(overlay) != 1 or Path(overlay[0]).name != overlay[0]:
+        return sources
+    overlay = root / overlay[0]
+    try:
+        header = overlay / "casmi-overlay.json"
+        marker = json.loads(header.read_text()).get("compact_morgan", {})
+        if marker.get("format") != "morgan-rows-v1":
+            return sources
+        files = json.loads((overlay / RELEASE).read_text())["files"]
+        db_bundle = overlay if (overlay / DB).is_file() else root / "assets"
+        db = json.loads((db_bundle / RELEASE).read_text())["files"][DB.as_posix()]
+        paths = [Path("casmi-overlay.json"), Path("src/casmi/generate/morgan_rows.py"),
+                 *(COMPACT_MORGAN / name for name in COMPACT_FILES)]
+        meta = json.loads((overlay / COMPACT_MORGAN / "meta.json").read_text())
+        if (meta.get("format") != marker["format"] or meta.get("fingerprint") != "morgan2-2048 bits"
+                or meta["source"]["database"]["sha256"] != db["sha256"]
+                or marker["database_sha256"] != db["sha256"]
+                or not all(matches_file(overlay / rel, files[rel.as_posix()]) for rel in paths)
+                or not matches_file(db_bundle / DB, db)):
+            return sources
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return sources
+    return [source for source in sources if source != DENSE_MORGAN]
 
 
 def bundle_id(kernel: str, datasets: dict[str, str]) -> str:

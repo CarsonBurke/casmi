@@ -274,6 +274,7 @@ class Groups:
     dropped_s2: int = 0  # training-list rows taken out: S2's structures (by key or store row)
     excluded: int = 0  # training members' spectra taken out by `exclude` (held-out panels' scans)
     guarded: int = 0  # training-list rows taken out by `exclude`: held structures (by key, or a held member's row)
+    likelihood_repeats: np.ndarray | None = None  # positive likelihood views per owner and unit epoch
 
     @property
     def trains(self) -> np.ndarray:
@@ -331,13 +332,16 @@ class Groups:
         owner = np.repeat(np.arange(m.height), m["spectra"].list.len().to_numpy())
         gone = np.zeros(len(spec), bool) if exclude is None else (exclude.spectra[spec] | held_m[owner]) & ~held[owner]
         spec, owner = spec[~gone], owner[~gone]
+        repeats = m["likelihood_repeats"].to_numpy() if "likelihood_repeats" in m.columns else None
+        if repeats is not None and (repeats.dtype.kind not in "iu" or (repeats < 1).any()):
+            raise ValueError("likelihood_repeats must contain positive integer view counts")
         return cls(mol_id=m["mol_id"].to_numpy(), row=m["row"].to_numpy(), list_row=m["list_row"].to_numpy(), group=group,
                    is_r=(m["split"] == "R").to_numpy(), held=held, e180=m["e180"].to_numpy(),
                    spec_off=np.r_[0, np.cumsum(np.bincount(owner, minlength=m.height))].astype(np.int64),
                    spec=spec, truth_pos=m["pos"].fill_null(-1).to_numpy().astype(np.int64),
                    g_off=g_off, l_row=c["row"].to_numpy(), l_kind=c["kind"].to_numpy().astype(np.int64),
                    l_owner=c["owner"].to_numpy(), l_drawn=c["drawn"].to_numpy(), dropped_s2=dropped,
-                   excluded=int(gone.sum()), guarded=guarded)
+                   excluded=int(gone.sum()), guarded=guarded, likelihood_repeats=repeats)
 
     def list_len(self, groups: np.ndarray) -> np.ndarray:
         return self.g_off[groups + 1] - self.g_off[groups]

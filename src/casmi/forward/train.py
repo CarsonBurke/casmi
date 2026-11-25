@@ -108,6 +108,7 @@ class TrainConfig:
     edges_per_peak: float = 2.5
     max_peaks: int = 128
     intensity_power: float = 0.5
+    acquisition_augmentation: bool = False
     max_abs_ppm: float = 20.0
     min_peaks: int = 2
     high_res_only: bool = True
@@ -196,14 +197,16 @@ class MoleculeBatchSampler:
         rng = np.random.default_rng((self.seed, self.epoch))
         order = rng.permutation(self.mols) if self.shuffle else self.mols
         R = self.cfg.spectra_per_mol
+        caps = (rng.choice([1, min(2, R), R], len(order), p=[.20, .10, .70])
+                if self.cfg.acquisition_augmentation and self.shuffle and R > 1 else np.full(len(order), R))
         items = []
-        for m in order:
+        for m, cap in zip(order, caps, strict=True):
             specs = self.groups[m]
             if self.all_spectra:
                 items.extend((int(m), [int(x) for x in specs[i : i + R]]) for i in range(0, len(specs), R))
                 continue
-            if len(specs) > R:
-                specs = rng.choice(specs, R, replace=False) if self.shuffle else specs[:R]
+            if len(specs) > cap:
+                specs = rng.choice(specs, cap, replace=False) if self.shuffle else specs[:cap]
             items.append((int(m), [int(x) for x in specs]))
         return items
 
@@ -563,11 +566,17 @@ def training_population(cfg: TrainConfig, spectra: SpectrumStore, store: MolStor
 
 def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
           yield_requested: Callable[[], bool] | None = None, resident_inputs=None, resident_window_capacity: int = 0,
-          record_io: Callable[[str, int], None] | None = None) -> None:
+          record_io: Callable[[str, int], None] | None = None, residual_geometry=None) -> None:
     if cfg.session_minutes < 0:
         raise ValueError("session_minutes must be non-negative")
     if cfg.fit_lib and not cfg.init:
         raise ValueError("fit_lib fits a row of a trained model: set init")
+    if bool(cfg.model.rearrangement_terms) != (residual_geometry is not None) or (
+            residual_geometry is not None and (resident_inputs is None or cfg.architecture != "graph" or
+                                               residual_geometry.terms != cfg.model.rearrangement_terms)):
+        raise ValueError("rearrangement training requires matching resident geometry and a graph forward model")
+    if cfg.acquisition_augmentation and (cfg.intensity_power != 0.5 or cfg.model.noise_gate != "molecule"):
+        raise ValueError("acquisition augmentation expects sqrt-intensity targets and no peak-side feature cache")
     session_start = time.monotonic()
     use_expandable_segments()
 
@@ -598,6 +607,8 @@ def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
     sampler = MoleculeBatchSampler(train_groups, store, n_peaks, cfg, cfg.seed)
     val_sampler = MoleculeBatchSampler(val_groups, store, n_peaks, cfg, 0, shuffle=False, all_spectra=True)
     shape = fit_shape(sampler, cfg)
+    if residual_geometry is not None:
+        shape = residual_geometry.shape(shape)
     sampler.limits = val_sampler.limits = shape.limits()
     if resident_inputs is None:
         collator = make_collator(spectra, shape, cfg)
@@ -608,11 +619,25 @@ def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
 
         if record_io is not None:
             record_io("before_upload", state["step"] if state is not None else 0)
-        resident = ResidentCollator(resident_inputs.store, resident_inputs.spectra, shape, device,
-                                    window_capacity=resident_window_capacity)
+        if residual_geometry is None:
+            resident = ResidentCollator(resident_inputs.store, resident_inputs.spectra, shape, device,
+                                        window_capacity=resident_window_capacity)
+        else:
+            from casmi.forward.residual_resident import ResidualResident
+
+            resident = ResidualResident(resident_inputs.store, resident_inputs.spectra, shape, device, residual_geometry,
+                                        window_capacity=resident_window_capacity)
         if record_io is not None:
             record_io("after_upload", state["step"] if state is not None else 0)
-        expand = compiled(resident.expand, variants=2, fullgraph=True)  # one fixed-length descriptor
+        expand_batch = resident.expand
+        if cfg.acquisition_augmentation and residual_geometry is None:
+            def expand_batch(descriptor):
+                fields, status = resident.expand(descriptor)
+                # A changed view sampler can hit wider raw windows than the original
+                # plan. Split the physical batch instead of truncating or aborting it.
+                return fields, torch.stack((status.sum(), torch.zeros_like(status[0])))
+
+        expand = compiled(expand_batch, variants=2, fullgraph=True)  # one fixed-length descriptor
         train_loader = ResidentLoader(sampler, store, resident_inputs, resident, expand)
         val_loader = ResidentLoader(val_sampler, store, resident_inputs, resident, expand)
     epoch0 = sampler.batches()
@@ -670,7 +695,8 @@ def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
                 raise ValueError(f"cannot resume with changed training config: {key}")
         evaluations = state.get("evaluations", [])
         # Recorded shapes predating optional fields (`BatchShape.peak_feats`) lack them; compare as shapes.
-        if "shape" not in state or shape_from(state["shape"]) != shape:
+        saved_shape = state.get("shape")
+        if saved_shape is None or (type(shape)(**saved_shape) if residual_geometry is not None else shape_from(saved_shape)) != shape:
             raise SystemExit(f"{ckpt} was written for batch shape {state.get('shape')}, not {asdict(shape)}")
         if changed := binding_changes(state, binding):
             raise SystemExit(f"{ckpt} was kept from other data than this run's splits; differs in {', '.join(changed)}")
@@ -711,7 +737,8 @@ def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
 
     fwd = compile_static(model, cfg.compile_mode)
     batch = StaticBatch(shape, device)
-    train_step = TrainStep(model, fwd, opts, ema, batch, spectra_per_batch)
+    train_step = TrainStep(model, fwd, opts, ema, batch, spectra_per_batch,
+                           acquisition_augmentation=cfg.acquisition_augmentation, initial_step=progress.step)
     eval_forward = GraphedForward(model, fwd, batch, torch.bfloat16, pool=train_step.graph_pool)
     writer = SummaryWriter(run / "tb")
     if progress.step == 0:

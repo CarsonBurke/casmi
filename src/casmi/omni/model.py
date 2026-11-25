@@ -62,7 +62,7 @@ from casmi.omni.edit import EditHead
 from casmi.omni.emission import Emission, PairHead
 from casmi.omni.inverse import Inverse
 from casmi.omni.prior import Prior, ScalarPrior
-from casmi.omni.query import Query
+from casmi.omni.query import DOMAIN_UNKNOWN, Query
 from casmi.omni.readout import Readout
 from casmi.omni.structure import FragmentEncoder, Structure
 from casmi.training import make_optimizers
@@ -109,6 +109,7 @@ class OmniConfig:
     edit_dim: int = 64
     inverse_dim: int = 128
     inverse_heads: int = 4
+    neutral_domain: bool = False
 
     def __post_init__(self):
         if isinstance(self.model, dict):  # a JSON round trip
@@ -143,7 +144,7 @@ class OmniConfig:
     def rung1(self) -> bool:
         """Whether every switch is off: the network is `KNet`'s."""
         return (self.emission, self.lattice, self.query, self.readout, self.edit, self.matching) == (
-            "pair", False, False, False, False, "list") and self.prior != "scalar"
+            "pair", False, False, False, False, "list") and self.prior != "scalar" and not self.neutral_domain
 
 
 def _fresh(on: bool, part, *args):
@@ -292,11 +293,18 @@ class OmniModel(nn.Module):
                 else make_optimizers(self, s.hidden, tcfg, lr_scale=lr_scale, params=s.params)
                 for k, s in self.param_sets().items()}
 
+    def spectral_views(self, v: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        """Use the same learned domain row for all acquisitions when the checkpoint requests it."""
+        if not self.cfg.neutral_domain:
+            return v
+        return v | {"s_domain": torch.full_like(v["s_domain"], DOMAIN_UNKNOWN)}
+
     def forward_parts(self, v: dict[str, torch.Tensor], shape: OmniShape, hits: int,
                       gate_detach: torch.Tensor | None = None, read: bool = False) -> OmniOut:
         """The network on a batch's device views `v`: expand, S, Q, E, prior, R, G (`OmniOut`). `gate_detach`, `read`:
         `KForward.parts`' (rung 1's molecule gate read detached by some instances; the fused read head)."""
         cfg = self.cfg
+        v = self.spectral_views(v)
         b, x = expand(v, shape)
         batch = {k: t.long() if k in INDEX_FIELDS else t for k, t in (b | x).items()}
         rows = cfg.emission == "kinetics" or cfg.readout or cfg.edit

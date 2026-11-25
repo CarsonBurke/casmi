@@ -78,7 +78,7 @@ from casmi.inverse.data import (
     pack_first_fit,
 )
 from casmi.inverse.model import FP_DIM, GraphTower, InverseConfig, InverseModel, SpectrumEncoder
-from casmi.inverse.objectives import SUPERVISED_STATS, SIGReg, supervised_contrastive_loss
+from casmi.inverse.objectives import SUPERVISED_STATS, BitHead, SIGReg, supervised_contrastive_loss
 from casmi.inverse.regularization import make_inverse_optimizers
 from casmi.molgraph import GraphStore, graph_cache
 from casmi.receipt import differences, file_digest
@@ -94,6 +94,7 @@ from casmi.training import (
     grad_norm,
     group_by_mol,
     lr_at,
+    make_optimizers,
     set_lr_scale,
 )
 
@@ -162,6 +163,10 @@ class InverseTrainConfig:
     # And this many its mined decoys (`data/decoys/mined.parquet`: the structures of its mass window, of any formula,
     # an inverse model ranks highest for its spectra), best first, taking same-formula decoy slots like `hard`.
     mined: int = 0
+    # And this many its switch decoys (`casmi.data.switch_decoys`: structures one formula- and valence-preserving
+    # 2-switch from it, the edit search's own move, `casmi.generate.switch`), drawn uniformly, taking same-formula
+    # decoy slots like `hard`: the negatives that differ from the truth by one edit.
+    switch_decoys: int = 0
     # Whether the mined decoys are negatives of the retrieval loss too, or of the cross head alone (`v3_mined8x`:
     # the cross head alone).
     mined_retrieval: bool = True
@@ -172,6 +177,9 @@ class InverseTrainConfig:
     # same acquisition domain as its sampled spectrum (prior-matched negatives: a domain's chemistry prior cannot
     # separate them from the positive), the rest random decoys, as are any the domain's pool cannot fill.
     matched_negatives: int = 0
+    # Fixed same-formula slots by corpus mol_id, indexed into the audited negative tables.
+    negative_plan: str = ""
+    negative_plan_sha256: str = ""
     # Structure folds (`structure_fold`: of each structure's metric-key hash) for cross-fitting: with
     # `structure_fold` = k >= 0 the run trains on spectra whose structure is outside fold k (a source prior's fit,
     # `InverseConfig.source_prior`); its validation is the usual one, which no run trains on, and with
@@ -221,6 +229,12 @@ class InverseTrainConfig:
     csls_alpha: float = 0.0
     csls_topk: int = 0
     sigreg_weight: float = 0.0
+    # An auxiliary head on the spectrum embedding (`casmi.inverse.objectives.BitHead`) predicting the switch
+    # fingerprint bits (`casmi.generate.switch.fingerprint`) of each training spectrum's structure, from `aux_bits` (a
+    # `casmi.data.switch_decoys` bits file); its mean binary cross-entropy over the bits enters the loss at
+    # `aux_weight`. A training device only: the head is not part of the model.
+    aux_bits: str = ""
+    aux_weight: float = 0.0
     graph_row_len: int = 136  # graph tower token rows: a molecule of MAX_ATOMS atoms and its global token
     # Fingerprint entries per batch: this quantile over full batches; decoys beyond it are dropped.
     entry_quantile: float = 0.99
@@ -250,6 +264,10 @@ class InverseTrainConfig:
     # 2-5 s a batch of 4096 molecules from the 0.8 GiB owner part, 7-10 s from the 7.5 GiB decoy part, against
     # ~0.25 s of CPU, on a loaded host (2026-11-23). Opt in only where the parts stay cached.
     molecules_on_host: bool = False
+    # With `molecules_on_host`, the parts' values read once into the process's memory (anon, which reclaim cannot
+    # drop from a GPU scope: no swap) rather than left in their maps: a host store that holds its step rate under
+    # host memory pressure, for the parts' size in host memory. The batches are the same.
+    molecules_resident: bool = False
     seed: int = 0
     compile_mode: str = "default"
     # Activations the compiled step may keep for backward, as a share of keeping all it would by
@@ -276,18 +294,20 @@ class InverseTrainConfig:
 
 
 OBJECTIVE_DEFAULTS = {"iso_infonce_weight": 0.0, "csls_alpha": 0.0, "csls_topk": 0, "sigreg_weight": 0.0,
-                      "fp_weight_decay": 0.0, "fp_bit_dropout": 0.0, "mined": 0, "mined_retrieval": True,
+                      "fp_weight_decay": 0.0, "fp_bit_dropout": 0.0, "mined": 0, "mined_retrieval": True, "switch_decoys": 0,
+                      "aux_bits": "", "aux_weight": 0.0,
                       "objective": "contrastive", "list_size": 24, "list_groups": 64, "group_spectra": 4,
                       "list_hard": 0.5, "list_generated": 0.6, "list_inv_weight": 0.5, "list_cross_weight": 0.5,
                       "batch_weight": 0.25, "refresh_steps": 0, "refresh_keep": 32, "refresh_spectra": 2,
                       "novelty": "", "novelty_balance": 0.0, "init_model": "", "serving_condition": False,
                       "npx_spectra_per_mol": 0, "ema_selection_epochs": [], "ema_eval_epochs": [], "matched_negatives": 0,
+                      "negative_plan": "", "negative_plan_sha256": "",
                       "structure_folds": 2, "structure_fold": -1, "priors": [], "fit_structures": 0,
                       "max_grad_norm": 1.0, "muon_parity": False, "cull_reference": "", "cull_margin": 0.01,
                       "cull_from_epoch": 2, "schedule": "cosine", "decay_epochs": 0.0, "adam_io": False,
                       "scalar_lr_mult": 1.0}
 # Fields that place the run's data and leave its batches and recipe alone: a resumed run may change them.
-PLACEMENT = ("spectra_on_host", "molecules_on_host")
+PLACEMENT = ("spectra_on_host", "molecules_on_host", "molecules_resident")
 
 
 def canonical_objective_config(config: dict | None):
@@ -342,9 +362,20 @@ def validate_objective_config(cfg: InverseTrainConfig) -> None:
         if not cfg.negative_exclusions:
             # Stored keys alone let held-out-equivalent mined and generated rows through.
             raise ValueError("the list objective trains on mined and generated decoys: it needs an audited manifest")
-    if cfg.matched_negatives < 0 or cfg.matched_negatives + cfg.hard + cfg.mined > cfg.decoys \
+    if cfg.matched_negatives < 0 or cfg.matched_negatives + cfg.hard + cfg.mined + cfg.switch_decoys > cfg.decoys \
             or cfg.matched_negatives and cfg.objective != "contrastive":
         raise ValueError("matched negatives take contrastive same-formula decoy slots beside hard and mined ones")
+    if cfg.switch_decoys < 0 or cfg.switch_decoys and cfg.objective != "contrastive":
+        raise ValueError("switch decoys take contrastive same-formula decoy slots")
+    if bool(cfg.aux_bits) != (cfg.aux_weight > 0) or cfg.aux_weight and (
+            cfg.objective != "contrastive" or supervised_enabled(cfg) or cfg.priors or cfg.model.source_prior):
+        raise ValueError("the bit head needs aux_bits and a positive aux_weight, on the plain contrastive objective")
+    if bool(cfg.negative_plan) != bool(cfg.negative_plan_sha256):
+        raise ValueError("negative_plan and its SHA-256 must be supplied together")
+    if cfg.negative_plan and (cfg.objective != "contrastive" or not cfg.negative_exclusions or
+                              any((cfg.hard, cfg.mined, cfg.foreign, cfg.matched_negatives, cfg.switch_decoys,
+                                   cfg.fit_structures, cfg.ranking_manifest, cfg.model.source_prior))):
+        raise ValueError("a fixed negative plan supplies all local contrastive decoys under an audited manifest")
     if cfg.ema_selection_epochs and (
             cfg.ema_epochs <= 0 or cfg.init_model
             or any(not isinstance(e, int) or isinstance(e, bool) or not 1 <= e <= cfg.epochs
@@ -375,18 +406,21 @@ def validate_objective_config(cfg: InverseTrainConfig) -> None:
 
 
 # Molecule sources: corpus structures, same-formula decoys, near-mass decoys, hard same-formula decoys, mined decoys
-# (a model's best-ranked structures of each structure's mass window, `casmi.data.mined`) and generated decoys (the
-# candidate generator's near-isomers of each structure, `casmi.data.generated`).
-OWNER, DECOY, FOREIGN, HARD, MINED, GENERATED = 0, 1, 2, 3, 4, 5
+# (a model's best-ranked structures of each structure's mass window, `casmi.data.mined`), generated decoys (the
+# candidate generator's near-isomers of each structure, `casmi.data.generated`) and switch decoys (each structure's
+# one-2-switch neighbours, `casmi.data.switch_decoys`).
+OWNER, DECOY, FOREIGN, HARD, MINED, GENERATED, SWITCH = 0, 1, 2, 3, 4, 5, 6
 # The structure table of each source, in that order, and its fingerprint store.
 TABLES = ("data/corpus/structures.parquet", "data/decoys/decoys.parquet", "data/decoys/foreign.parquet",
-          "data/decoys/hard.parquet", "data/decoys/mined.parquet", "data/decoys/generated_far.parquet")
+          "data/decoys/hard.parquet", "data/decoys/mined.parquet", "data/decoys/generated_far.parquet",
+          "data/decoys/switch1.parquet")
 FP_STORES = ("data/corpus/fp", "data/decoys/fp", "data/decoys/foreign_fp", "data/decoys/hard_fp",
-             "data/decoys/mined_fp", "data/decoys/generated_far_fp")
+             "data/decoys/mined_fp", "data/decoys/generated_far_fp", "data/decoys/switch1_fp")
 # Decoy tables owned row by row by a structure (column mol_id), and each negative table's name in a
 # negative-exclusion manifest (`casmi.inverse.exclusions`).
-OWNED = (FOREIGN, HARD, MINED, GENERATED)
-EXCLUSION_NAMES = {DECOY: "decoys", FOREIGN: "foreign", HARD: "hard", MINED: "mined", GENERATED: "generated"}
+OWNED = (FOREIGN, HARD, MINED, GENERATED, SWITCH)
+EXCLUSION_NAMES = {DECOY: "decoys", FOREIGN: "foreign", HARD: "hard", MINED: "mined", GENERATED: "generated",
+                   SWITCH: "switch"}
 
 
 def owner_ranges(mol_id: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
@@ -407,7 +441,10 @@ def table_arrays(table: Path, cache) -> dict[str, np.ndarray]:
         t = pl.read_parquet(table, columns=["key", "formula", "smiles"])
         rows = cache.rows(t["smiles"])
         uniq, inverse = np.unique(rows, return_inverse=True)  # in cache order: the records are read from disk
-        return {"hash": np.array([key_hash(k) for k in t["key"].to_list()], np.int64),
+        # A row without a key hashes its SMILES: the switch decoys key only the rows that could share a key with a
+        # structure of the corpus or a protected one (`casmi.data.switch_decoys`), so a keyless row equals none.
+        return {"hash": np.array([key_hash(k if k is not None else s) for k, s in
+                                  zip(t["key"].to_list(), t["smiles"].to_list(), strict=True)], np.int64),
                 "formula": formula_counts(t["formula"].to_list()), "graph_row": rows,
                 "atoms": GraphStore.cached(cache).atoms(uniq)[inverse].astype(np.uint8)}
 
@@ -422,7 +459,8 @@ def enabled_training_sources(cfg: InverseTrainConfig) -> tuple[int, ...]:
     # Historical isomer evaluation reads foreign/hard lists even when not sampled
     # for training. Frozen shortlist evaluation owns its own candidate mapping.
     extra = (*((MINED,) if cfg.mined or cfg.objective == "lists" else ()),
-             *((GENERATED,) if cfg.objective == "lists" else ()))
+             *((GENERATED,) if cfg.objective == "lists" or cfg.negative_plan else ()),
+             *((SWITCH,) if cfg.switch_decoys else ()))
     if not cfg.ranking_manifest:
         return OWNER, DECOY, FOREIGN, HARD, *extra
     return (OWNER, DECOY, *((FOREIGN,) if cfg.foreign else ()), *((HARD,) if cfg.hard else ()), *extra)
@@ -602,9 +640,10 @@ class ContrastiveBatches:
     sets `epoch` and `shape`."""
 
     def __init__(self, groups: dict[int, np.ndarray], mols: MoleculeData, cfg: InverseTrainConfig, seed: int,
-                 downsampled: np.ndarray | None = None, domain: np.ndarray | None = None):
-        assert cfg.hard + cfg.mined + cfg.matched_negatives <= cfg.decoys, \
-            "hard, mined and matched decoys take same-formula decoy slots"
+                 downsampled: np.ndarray | None = None, domain: np.ndarray | None = None,
+                 negative_plan: tuple[np.ndarray, np.ndarray] | None = None):
+        assert cfg.hard + cfg.mined + cfg.matched_negatives + cfg.switch_decoys <= cfg.decoys, \
+            "hard, mined, matched and switch decoys take same-formula decoy slots"
         self.mol_ids = np.array(sorted(groups))
         down = np.isin(self.mol_ids, downsampled if downsampled is not None else [])
         self.kept, self.down = self.mol_ids[~down], self.mol_ids[down]
@@ -614,6 +653,7 @@ class ContrastiveBatches:
         self.epoch = 0
         self._order: tuple[int, np.ndarray] | None = None
         self.domain = domain
+        self.negative_plan = negative_plan
         if cfg.matched_negatives:
             assert domain is not None, "matched negatives need each spectrum's acquisition domain"
             self.matched = MatchedPools(groups, mols.formula, domain)
@@ -645,6 +685,14 @@ class ContrastiveBatches:
         chunk = self.order()[b * B : (b + 1) * B]
         rng = np.random.default_rng((self.seed, self.epoch, 1 + b))  # (seed, epoch, 0) would be the order's stream
         spec = [int(rng.choice(self.groups[m])) for m in chunk]
+        if self.negative_plan is not None:
+            planned_sources, planned_rows = (a[chunk] for a in self.negative_plan)
+            sources = np.column_stack((np.full(B, OWNER), planned_sources)).ravel()
+            rows = np.column_stack((chunk, planned_rows)).ravel()
+            valid = rows >= 0
+            p = cfg.peak_dropout
+            drop = rng.random((B, cfg.max_peaks)) < p if p > 0 else None
+            return chunk, spec, sources[valid], rows[valid], np.flatnonzero(valid), drop
         src, rows, slots = [], [], []
         hashes = self.mols.hashes
         for i, m in enumerate(chunk.tolist()):
@@ -657,6 +705,14 @@ class ContrastiveBatches:
             h = self.mols.hard_rows(m) if cfg.hard else np.zeros(0, np.int64)
             h = h[~np.isin(hashes[HARD][h], taken)]
             h = rng.choice(h, min(cfg.hard, len(h)), replace=False)
+            if cfg.switch_decoys:  # drawn only when configured: a run without them keeps its random streams
+                taken = np.r_[taken, hashes[HARD][h]]
+                w = self.mols.owned_rows(SWITCH, m)
+                w = w[~np.isin(hashes[SWITCH][w], taken)]
+                w = rng.choice(w, min(cfg.switch_decoys, len(w)), replace=False)
+                taken = np.r_[taken, hashes[SWITCH][w]]
+            else:
+                w = np.zeros(0, np.int64)
             if cfg.matched_negatives:
                 taken = np.r_[taken, hashes[HARD][h]]
                 o = self.matched.pool(m, int(self.domain[spec[i]]))
@@ -667,14 +723,14 @@ class ContrastiveBatches:
                 o = np.zeros(0, np.int64)
             d = self.mols.decoy_rows(m)
             d = d[~np.isin(hashes[DECOY][d], np.r_[hashes[HARD][h], taken])]
-            d = rng.choice(d, min(cfg.decoys - len(h) - len(g) - len(o), len(d)), replace=False)
+            d = rng.choice(d, min(cfg.decoys - len(h) - len(g) - len(o) - len(w), len(d)), replace=False)
             f = self.mols.foreign_rows(m) if cfg.foreign else np.zeros(0, np.int64)
             f = f[~np.isin(hashes[FOREIGN][f], taken)]
             f = rng.choice(f, min(cfg.foreign, len(f)), replace=False)
-            n = len(g) + len(h) + len(o) + len(d)
-            src += [OWNER] + [MINED] * len(g) + [HARD] * len(h) + [OWNER] * len(o) + [DECOY] * len(d) \
-                + [FOREIGN] * len(f)
-            rows += [m, *g.tolist(), *h.tolist(), *o.tolist(), *d.tolist(), *f.tolist()]
+            n = len(g) + len(h) + len(w) + len(o) + len(d)
+            src += [OWNER] + [MINED] * len(g) + [HARD] * len(h) + [SWITCH] * len(w) + [OWNER] * len(o) \
+                + [DECOY] * len(d) + [FOREIGN] * len(f)
+            rows += [m, *g.tolist(), *h.tolist(), *w.tolist(), *o.tolist(), *d.tolist(), *f.tolist()]
             slots += [i * C, *(i * C + 1 + np.arange(n)).tolist(), *(i * C + 1 + cfg.decoys + np.arange(len(f))).tolist()]
         p = cfg.peak_dropout
         drop = rng.random((len(chunk), cfg.max_peaks)) < p if p > 0 else None
@@ -822,8 +878,30 @@ def contrastive_loss(out: dict[str, torch.Tensor], scale: torch.Tensor, batch: d
     return loss, torch.stack(stats)
 
 
-def stats_names(cross: bool, *, supervised: bool = False) -> list[str]:
-    return ["loss", "acc"] + (["cross_loss", "cross_acc"] if cross else []) + (SUPERVISED_STATS if supervised else [])
+def stats_names(cross: bool, *, supervised: bool = False, aux: bool = False) -> list[str]:
+    return ["loss", "acc"] + (["cross_loss", "cross_acc"] if cross else []) + (SUPERVISED_STATS if supervised else []) \
+        + (["aux_bce"] if aux else [])
+
+
+def with_bit_head(out: dict[str, torch.Tensor], scale: torch.Tensor, batch: dict[str, torch.Tensor], *, loss_fn,
+                  head: BitHead, weight: float) -> tuple[torch.Tensor, torch.Tensor]:
+    """`loss_fn`'s loss plus `weight` times the bit head's (`BitHead`) on the spectra the retrieval loss counts (a
+    valid spectrum with a valid positive), and its statistics followed by the head's binary cross-entropy."""
+    loss, stats = loss_fn(out, scale, batch)
+    B, M = out["spec"].shape[0], out["mol"].shape[0]
+    target = torch.arange(B, device=out["spec"].device) * ((M - 1) // B)
+    counted = batch["spec_valid"] & batch["mol_valid"][target]
+    aux = head(out["spec"], batch["target_hash"], counted)
+    return loss + weight * aux, torch.cat([stats, aux.detach()[None]])
+
+
+def load_bit_head(cfg: InverseTrainConfig, device: torch.device) -> BitHead | None:
+    """The run's bit head (`aux_bits`: an npz of `hash`, int64 ascending metric-key hashes, and `packed`, their
+    structures' packed switch fingerprints, `casmi.data.switch_decoys bits`), or None."""
+    if not cfg.aux_bits:
+        return None
+    table = np.load(ROOT / cfg.aux_bits)
+    return BitHead(torch.from_numpy(table["hash"]), torch.from_numpy(table["packed"]), cfg.model.d_embed).to(device)
 
 
 class FoldedPrior(nn.Module):
@@ -952,7 +1030,8 @@ def structure_fold(hashes, folds: int):
     return (hashes >> 31) % folds
 
 
-def populations(cfg: InverseTrainConfig, spectra: SpectrumStore) -> tuple[MoleculeData, Populations]:
+def populations(cfg: InverseTrainConfig, spectra: SpectrumStore, *,
+                enabled_sources: tuple[int, ...] | None = None) -> tuple[MoleculeData, Populations]:
     """The molecules (`MoleculeData`) and spectra of a run of `cfg`."""
     splits = ROOT / cfg.splits
     if cfg.negative_exclusions:
@@ -960,7 +1039,7 @@ def populations(cfg: InverseTrainConfig, spectra: SpectrumStore) -> tuple[Molecu
         verify_corrected_splits(ROOT, Path(cfg.negative_exclusions), splits)
     held_out = np.load(splits / "train_excluded_mols.npy")
     mols = MoleculeData(held_out, graphs=cfg.model.mol_tower == "graph", negative_exclusions=cfg.negative_exclusions,
-                        enabled_sources=enabled_training_sources(cfg))
+                        enabled_sources=enabled_training_sources(cfg) if enabled_sources is None else enabled_sources)
     ok = usable_spectra(spectra, mols, cfg)
     train = ok.copy()
     train[np.isin(spectra.mol_id, held_out)] = False
@@ -980,8 +1059,49 @@ def populations(cfg: InverseTrainConfig, spectra: SpectrumStore) -> tuple[Molecu
                              group_by_mol(held_fold, spectra.mol_id))
 
 
+def load_negative_plan(cfg: InverseTrainConfig, mols: MoleculeData,
+                       groups: dict[int, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """Check every fixed slot against the same usability and identity masks as live draws."""
+    path = ROOT / cfg.negative_plan
+    from casmi.inverse.provenance import file_digest as sha256
+
+    if sha256(path) != cfg.negative_plan_sha256:
+        raise ValueError(f"negative plan changed: {path}")
+    with np.load(path, allow_pickle=False) as data:
+        source, rows = data["source"], data["row"]
+    shape = (len(mols.hashes[OWNER]), cfg.decoys)
+    allowed = (DECOY, HARD, GENERATED)
+    if source.dtype != np.uint8 or rows.dtype != np.int32 or source.shape != shape or rows.shape != shape:
+        raise ValueError("fixed negative slots require uint8 sources and int32 rows by corpus owner and slot")
+    if (rows < -1).any() or not np.isin(source[rows >= 0], allowed).all():
+        raise ValueError("fixed negative slots contain unknown sources or row indices")
+    owners = np.flatnonzero((rows >= 0).any(axis=1))
+    if not np.isin(owners, np.fromiter(groups, np.int64)).all():
+        raise ValueError("fixed negative slots belong to an excluded or unsupported training owner")
+    for start in range(0, len(owners), 4096):
+        batch_owners = owners[start : start + 4096]
+        s, r = source[batch_owners], rows[batch_owners]
+        keys = np.full(s.shape, np.iinfo(np.int64).min, np.int64)
+        for kind in allowed:
+            i, j = np.nonzero((s == kind) & (r >= 0))
+            selected, owner = r[i, j], batch_owners[i]
+            if ((selected >= len(mols.ok[kind])).any() or not mols.ok[kind][selected].all()
+                    or not (mols.formulas[kind][selected] == mols.formula[owner]).all()):
+                raise ValueError("fixed negative slot is out of bounds, unfit, excluded or off formula")
+            key = mols.hashes[kind][selected]
+            if (key == mols.hashes[OWNER][owner]).any():
+                raise ValueError("fixed negative slot has the positive metric key")
+            keys[i, j] = key
+        sorted_keys = np.sort(keys, axis=1)
+        if ((sorted_keys[:, 1:] == sorted_keys[:, :-1]) &
+                (sorted_keys[:, 1:] != np.iinfo(np.int64).min)).any():
+            raise ValueError("fixed negative slots repeat a metric key for one training owner")
+    return source, rows
+
+
 def store_parts(cfg: InverseTrainConfig, spectra: SpectrumStore, mols: MoleculeData, pop: Populations,
-                build: bool = False, workers: int = 4):
+                build: bool = False, workers: int = 4,
+                negative_plan: tuple[np.ndarray, np.ndarray] | None = None):
     """The batch stores (`casmi.inverse.store`) a run of `cfg` reads, loaded or, with `build`, built where missing:
     the spectrum part of its recipe, and per molecule source the rows its batches can hold: every structure and
     formula decoy, and of the decoy tables owned by structures the rows of the structures it samples them for
@@ -992,16 +1112,29 @@ def store_parts(cfg: InverseTrainConfig, spectra: SpectrumStore, mols: MoleculeD
     structures = ROOT / TABLES[OWNER]
     if build:
         spectrum = SpectrumPart.build(spectra, mols.formula, recipe, structures, workers)
+        if cfg.negative_plan:
+            negative_plan = load_negative_plan(cfg, mols, pop.groups)
     else:
         spectrum = SpectrumPart.load(spectra.path, recipe, structures)
-    sampled = {FOREIGN: cfg.foreign > 0, HARD: cfg.hard > 0, MINED: cfg.mined > 0, GENERATED: False}
+    sampled = {FOREIGN: cfg.foreign > 0, HARD: cfg.hard > 0, MINED: cfg.mined > 0, GENERATED: False,
+               SWITCH: cfg.switch_decoys > 0}
     train_owners = np.array(sorted(pop.groups), np.int64)
     # A ranking manifest replaces the validation split's ranking (its candidates are collated on the host), not npx's.
     eval_owners = np.unique(spectra.mol_id[pop.npx if cfg.ranking_manifest else np.r_[pop.val, pop.npx]])
     cuts = cfg.model.fragment_cuts if cfg.model.cross_layers else 0
     parts = {}
     for source in sorted(mols.enabled_sources):
-        if source in (OWNER, DECOY):
+        if negative_plan is not None and source != OWNER:
+            plan_source, plan_row = negative_plan
+            selected = plan_row[(plan_source == source) & (plan_row >= 0)]
+            if source == DECOY:
+                evaluation = [mols.decoy_rows(m, train=False) for m in eval_owners]
+            elif source == GENERATED:
+                evaluation = []  # this source only enters the treatment's training slots
+            else:
+                evaluation = [mols.owned_rows(source, m, train=False) for m in eval_owners]
+            rows = np.unique(np.concatenate([selected, *evaluation]))
+        elif source in (OWNER, DECOY):
             rows = np.arange(len(mols.hashes[source]))
         else:
             owners = np.union1d(eval_owners, train_owners) if sampled[source] and cfg.objective != "lists" \
@@ -1020,20 +1153,23 @@ def store_parts(cfg: InverseTrainConfig, spectra: SpectrumStore, mols: MoleculeD
 
 
 def batch_stores(cfg: InverseTrainConfig, spectra: SpectrumStore, mols: MoleculeData, pop: Populations,
-                 device: torch.device) -> tuple[SpectrumSide, MoleculeStore]:
+                 device: torch.device, negative_plan: tuple[np.ndarray, np.ndarray] | None = None
+                 ) -> tuple[SpectrumSide, MoleculeStore]:
     """The run's batch stores (`store_parts`) loaded for device collation: spectra and molecules each on the GPU, or
     in their parts' memory maps with `spectra_on_host` and `molecules_on_host`."""
-    spectrum_part, molecule_parts = store_parts(cfg, spectra, mols, pop)
+    spectrum_part, molecule_parts = store_parts(cfg, spectra, mols, pop, negative_plan=negative_plan)
     side = SpectrumSide(spectrum_part, len(spectra.precursor_mz), device, cfg.spectra_on_host)
     return side, MoleculeStore(molecule_parts, {k: len(v) for k, v in enumerate(mols.hashes)}, device,
-                               cfg.molecules_on_host)
+                               cfg.molecules_on_host, cfg.molecules_resident)
 
 
 def contrastive_batches(cfg: InverseTrainConfig, mols: MoleculeData, pop: Populations, sizes,
-                        domain: np.ndarray | None = None) -> ContrastiveBatches:
+                        domain: np.ndarray | None = None, negative_plan: tuple[np.ndarray, np.ndarray] | None = None
+                        ) -> ContrastiveBatches:
     """The training batches of the contrastive objective, their shape fitted (`fit_capacity`, `sizes` as there;
     `domain`: each spectrum's acquisition domain, for matched negatives)."""
-    ds = ContrastiveBatches(pop.groups, mols, cfg, cfg.seed, downsampled=pop.e180_only, domain=domain)
+    ds = ContrastiveBatches(pop.groups, mols, cfg, cfg.seed, downsampled=pop.e180_only, domain=domain,
+                            negative_plan=negative_plan)
     ds.shape = make_shape(cfg, *fit_capacity(ds, sizes))
     return ds
 
@@ -1049,7 +1185,8 @@ def candidate_smiles(src: np.ndarray, rows: np.ndarray) -> list[str]:
 
 
 def isomer_candidates(val_specs: np.ndarray, mol_id: np.ndarray, mols: MoleculeData,
-                      per_mol: int, same_formula_only: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                      per_mol: int, same_formula_only: bool = False,
+                      exclude_generated: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The validation spectra (at most `per_mol` per structure, a fixed random subset, of structures with a
     same-formula decoy) and, for each in order, its candidates: (spectra, candidate source, candidate
     row), the candidates of spectrum k being the true structure, then its same-formula decoys, near-mass
@@ -1071,7 +1208,7 @@ def isomer_candidates(val_specs: np.ndarray, mol_id: np.ndarray, mols: MoleculeD
         h = h[~np.isin(mols.hashes[HARD][h], mols.hashes[DECOY][d])]
         seen = np.r_[mols.hashes[DECOY][d], mols.hashes[HARD][h]]
         extra_src, extra_rows = [], []
-        for source in (MINED, GENERATED):
+        for source in (MINED,) if exclude_generated else (MINED, GENERATED):
             if source in mols.enabled_sources:
                 g = mols.owned_rows(source, m, train=False, same_formula=True)
                 hashes = mols.hashes[source][g]
@@ -1139,12 +1276,12 @@ class IsomerEval:
 
     def __init__(self, val_specs: np.ndarray, mol_id: np.ndarray, mols: MoleculeData, collator, per_mol: int,
                  prefix: str = "", workers: int = 0, lib_id: np.ndarray | None = None,
-                 same_formula_only: bool = False):
+                 same_formula_only: bool = False, exclude_generated: bool = False):
         self.mols, self.collator, self.shape, self.prefix, self.workers = mols, collator, collator.shape, prefix, workers
         self.same_formula_only = same_formula_only
         shape = self.shape
         self.specs, self.cand_src, self.cand_row = isomer_candidates(val_specs, mol_id, mols, per_mol,
-                                                                     same_formula_only)
+                                                                     same_formula_only, exclude_generated)
         self.libs = None if lib_id is None else np.asarray(lib_id)[self.specs]
         self.cand_spec = np.cumsum(self.cand_src == OWNER) - 1  # each spectrum's candidates start with its own
         self.n_cands = np.bincount(self.cand_spec, minlength=len(self.specs))
@@ -1556,6 +1693,10 @@ def progress() -> None:
 def main(argv: list[str] | None = None) -> None:
     session_start = time.monotonic()
     cfg, evaluated = run_config(argv)
+    if evaluated is None and not cfg.negative_exclusions:
+        # Every objective trains decoys as wrong answers. Stored keys alone can be stale or canonicalised
+        # differently, letting held-out-equivalent rows through as negatives (`casmi.inverse.exclusions`).
+        raise ValueError("training needs an audited negative-exclusion manifest (negative_exclusions)")
     use_expandable_segments()
     use_blocking_sync()
     torch._functorch.config.activation_memory_budget = cfg.activation_memory_budget
@@ -1570,7 +1711,8 @@ def main(argv: list[str] | None = None) -> None:
     train, val, npx, groups = pop.train, pop.val, pop.npx, pop.groups
     lists = cfg.objective == "lists"
     t_store = time.time()
-    side, store = batch_stores(cfg, spectra, mols, pop, device)
+    negative_plan = load_negative_plan(cfg, mols, groups) if cfg.negative_plan else None
+    side, store = batch_stores(cfg, spectra, mols, pop, device, negative_plan)
     if lists:
         from casmi.inverse import lists as list_objective
         mol_ids = np.array(sorted(groups))
@@ -1579,7 +1721,7 @@ def main(argv: list[str] | None = None) -> None:
         shape = ds.shape = list_objective.list_shape(cfg, *list_objective.fit_list_capacity(ds))
     else:
         ds = contrastive_batches(cfg, mols, pop, lambda ids, drop=None: side.sizes(ids, cfg.max_peaks, drop),
-                                 acquisition_population(spectra))
+                                 acquisition_population(spectra), negative_plan)
         shape = ds.shape
     collator = DeviceCollator(shape, spectra, side, store, device)
     where = lambda on_host: "host" if on_host else "device"  # noqa: E731
@@ -1590,10 +1732,12 @@ def main(argv: list[str] | None = None) -> None:
         from casmi.inverse.ranking import ShortlistEval
         isomer_eval = ShortlistEval(Path(cfg.ranking_manifest), spectra, shape, cfg.workers)
     else:
-        isomer_eval = IsomerEval(val, spectra.mol_id, mols, collator, cfg.val_spectra_per_mol, lib_id=spectra.lib_id)
+        isomer_eval = IsomerEval(val, spectra.mol_id, mols, collator, cfg.val_spectra_per_mol, lib_id=spectra.lib_id,
+                                 exclude_generated=negative_plan is not None)
     npx_eval = None
     if cfg.npx_spectra_per_mol:
-        npx_eval = IsomerEval(npx, spectra.mol_id, mols, collator, cfg.npx_spectra_per_mol, prefix="npx")
+        npx_eval = IsomerEval(npx, spectra.mol_id, mols, collator, cfg.npx_spectra_per_mol, prefix="npx",
+                              exclude_generated=negative_plan is not None)
     def structure_eval(by_structure: dict[int, np.ndarray], prefix: str) -> IsomerEval | None:
         """A fixed random subset of these structures (`fit_structures` of them), a spectrum each, ranked among their
         same-formula decoys."""
@@ -1663,6 +1807,14 @@ def main(argv: list[str] | None = None) -> None:
         seen_libraries(model, spectra.lib_id[train])
         torch.manual_seed(cfg.seed)  # added modules must not shift training dropout RNG
     opts = make_inverse_optimizers(model, cfg)
+    with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):
+        bit_head = load_bit_head(cfg, device)  # its initialisation must not shift the training dropout RNG
+    if bit_head is not None:  # its own optimisers, stepped with the model's; the head is not part of the model
+        found = bit_head.covers(torch.from_numpy(np.unique(mols.hashes[OWNER][np.unique(spectra.mol_id[train])])).to(device))
+        print(f"bit head: {found:.4f} of the training structures' keys have bits", flush=True)
+        if found < 0.95:
+            raise ValueError(f"{cfg.aux_bits} covers {found:.3f} of the training structures; is it this split's?")
+        opts += make_optimizers(bit_head, [m.weight for m in bit_head.modules() if isinstance(m, nn.Linear)], cfg)
     ema = EMA(list(model.parameters()), ema_decay(cfg, steps_per_epoch)) if cfg.ema_epochs > 0 else None
     warmup = max(1, round(cfg.warmup_epochs * steps_per_epoch))
     schedule = SimpleNamespace(lr=cfg.lr, min_lr_frac=cfg.min_lr_frac, schedule=cfg.schedule,
@@ -1685,6 +1837,8 @@ def main(argv: list[str] | None = None) -> None:
     inputs = InputDigest(device)  # the epoch's input proof (`casmi.input_digest`), written to inputs.jsonl
     if ckpt.exists():
         cursor = restore_training_checkpoint(ckpt, model, opts, hook, ema, cfg, shape, binding, prior_digests)
+        if bit_head is not None:
+            bit_head.load_state_dict(torch.load(ckpt, map_location="cpu", weights_only=False)["bit_head"])
         step, best, ds.epoch, in_epoch = cursor["step"], cursor["best"], cursor["epoch"], cursor["in_epoch"]
         attempt = cursor.get("attempt", attempt)
         inputs.load(cursor.get("input_digest"), in_epoch if in_epoch < steps_per_epoch else 0)
@@ -1707,7 +1861,8 @@ def main(argv: list[str] | None = None) -> None:
     checkpointer = Checkpointer(ckpt, lambda: training_checkpoint(
         model, opts, hook, ema, cfg, shape, binding,
         {"step": step, "best": best, "epoch": ds.epoch, "in_epoch": in_epoch, "attempt": attempt,
-         "prior_digests": prior_digests, "input_digest": inputs.state()}), cfg.checkpoint_minutes)
+         "prior_digests": prior_digests, "input_digest": inputs.state(),
+         **({"bit_head": bit_head.state_dict()} if bit_head is not None else {})}), cfg.checkpoint_minutes)
 
     forward_model = partial(model, return_raw=True) if cfg.sigreg_weight else model
     fwd = compile_static(forward_model, cfg.compile_mode)
@@ -1718,11 +1873,14 @@ def main(argv: list[str] | None = None) -> None:
                                    cross_weight=cfg.list_cross_weight, batch_weight=cfg.batch_weight), variants=2)
         names = list_objective.STATS
     else:
-        loss_fn = compiled(partial(
+        loss_fn = partial(
             contrastive_loss, cross_weight=cfg.cross_weight, iso_infonce_weight=cfg.iso_infonce_weight,
             csls_alpha=cfg.csls_alpha, csls_topk=cfg.csls_topk, sigreg_weight=cfg.sigreg_weight,
-            sigreg=regularizer), variants=2)
-        names = stats_names(cross, supervised=supervised_enabled(cfg))
+            sigreg=regularizer)
+        if bit_head is not None:
+            loss_fn = partial(with_bit_head, loss_fn=loss_fn, head=bit_head, weight=cfg.aux_weight)
+        loss_fn = compiled(loss_fn, variants=2)
+        names = stats_names(cross, supervised=supervised_enabled(cfg), aux=bit_head is not None)
     train_step = ContrastiveStep(model, fwd, loss_fn, opts, ema, batch, len(names), cfg.max_grad_norm,
                                  prior=load_priors(cfg, binding, device))
     train_step.after_load = inputs.observe

@@ -1,5 +1,7 @@
 """CPU checks for persistent scorer preparation, part collation and scoring's order (a toy model, eager)."""
 import dataclasses
+import json
+import os
 from types import SimpleNamespace
 
 import numpy as np
@@ -360,10 +362,11 @@ def eager_scoring(monkeypatch):
     def keep(x):
         return {k: v.clone() for k, v in x.items()} if isinstance(x, dict) else None if x is None else x.clone()
 
-    def run(workers):
+    def run(workers, *, mapped=None, prepared=None):
         pairs = []
         scored = score.score_joint(model, {"max_peaks": 32}, cands, queries, spectra, "cpu", workers,
-                                   pair_sink=lambda *t: pairs.append([keep(x) for x in t]))
+                                   pair_sink=lambda *t: pairs.append([keep(x) for x in t]), mapped=mapped,
+                                   prepared=prepared)
         return scored, pairs
 
     return cands, run
@@ -591,6 +594,89 @@ def test_a_table_of_bit_fingerprints_holds_no_values():
     fp_at, graph_at = table.at(fp_rows, graph_rows)
     np.testing.assert_array_equal(table.fps.take(fp_at).idx, fps.take(fp_rows).idx)
     np.testing.assert_array_equal(table.graphs.gather(graph_at)[0], graphs.gather(graph_rows)[0])
+
+
+def test_npneg_compact_pack_preserves_scores_and_candidate_order(monkeypatch, tmp_path):
+    from scripts.inverse2.npneg import evaluate
+
+    cands, run = eager_scoring(monkeypatch)
+    caches = {"fp": score.fp_cache(), "molgraph": score.graph_cache()}
+    score.featurise.ensure(pl.Series(["C", "CCC", "CCN"]), caches, workers=1)
+    rows = score.featurise.ensure(cands["smiles"], caches, workers=1)
+    fp_rows, graph_rows = rows["fp"], rows["molgraph"]
+    fps = score.FingerprintStore.cached(caches["fp"])
+    graphs = score.GraphStore.cached(caches["molgraph"])
+    assert (np.diff(graph_rows) < 0).any() and len(np.unique(graph_rows)) < len(graph_rows)
+    reference = run(1, mapped=(fp_rows, graph_rows, fps, graphs))
+    evaluate.pack_molecules(tmp_path, [fp_rows, graph_rows], fps, graphs, workers=1)
+    mapped = evaluate.read_molecules(tmp_path)
+    np.testing.assert_array_equal(np.argsort(graph_rows, kind="stable"), np.argsort(mapped[1], kind="stable"))
+    assert not mapped[2].idx.flags.writeable and not mapped[3].data.flags.writeable
+    assert_same_scores(run(1, mapped=mapped), reference)
+
+
+def test_npneg_compact_pack_rejects_changed_inputs_or_outputs(tmp_path):
+    from scripts.inverse2.npneg import evaluate
+
+    pack = tmp_path / "pack"
+    sources = {"roster": tmp_path / "roster"}
+    with pytest.raises(ValueError, match="Run the pack command"):
+        evaluate.pack_manifest(pack, sources)
+    pack.mkdir()
+    sources["roster"].write_text("frozen candidates")
+    data = pack / "data.npy"
+    data.write_bytes(b"compact")
+    manifest = {"format": 1, "sources": {"roster": evaluate.stamp(sources["roster"])},
+                "files": {data.name: evaluate.stamp(data)}}
+    evaluate.write_json(pack / "pack.json", manifest)
+    assert evaluate.pack_manifest(pack, sources) == manifest
+    replacement = pack / "replacement"
+    replacement.write_bytes(b"changed")  # same length and mtime, different inode
+    os.utime(replacement, ns=(data.stat().st_atime_ns, data.stat().st_mtime_ns))
+    replacement.replace(data)
+    with pytest.raises(ValueError, match="changed or addresses different inputs"):
+        evaluate.pack_manifest(pack, sources)
+    manifest["files"][data.name] = evaluate.stamp(data)
+    evaluate.write_json(pack / "pack.json", manifest)
+    sources["roster"].write_text("another roster")
+    with pytest.raises(ValueError, match="changed or addresses different inputs"):
+        evaluate.pack_manifest(pack, sources)
+
+
+def test_npneg_pair_tape_replays_exact_native_score_parts(monkeypatch, tmp_path):
+    from scripts.inverse2.npneg import evaluate
+
+    _, run = eager_scoring(monkeypatch)
+    native = score.joint_inputs
+    blocks = []
+
+    def gather(*args, **kwargs):
+        prepared = native(*args, **kwargs)
+        blocks.append(prepared)
+        return prepared
+
+    monkeypatch.setattr(score, "joint_inputs", gather)
+    expected = run(1)
+    ((native_blocks, spec_ids),) = blocks
+    path = tmp_path / "pairs"
+    binding = {"roster": "fixture"}
+    evaluate.write_pair_tape(path, native_blocks, spec_ids, binding, workers=1)
+    evaluate.write_pair_tape(path, native_blocks, spec_ids, binding, workers=1)
+    tape = evaluate.PairTape(path, binding)
+    assert len(tape.positions) > 0 and not tape.positions.flags.writeable
+    recipe = {name: getattr(native_blocks, name) for name in ("cross_peaks", "fragment_cuts", "fragment_alternatives")}
+    mapped = native_blocks.fp_row, native_blocks.graph_row, native_blocks.fps, native_blocks.graphs
+    prepared = tape.prepare(mapped, recipe, 1, torch.device("cpu"))
+    assert_same_scores(run(1, prepared=prepared), expected)
+    assert len(blocks) == 1 and prepared.blocks.match_windows is None
+    with pytest.raises(ValueError, match="another pair recipe"):
+        evaluate.PairTape(path, {"roster": "changed"})
+    assert evaluate.pair_path(tmp_path, "w1", binding) != evaluate.pair_path(tmp_path, "w1", {"roster": "changed"})
+    manifest = json.loads((path / "manifest.json").read_text())
+    manifest["files"].pop("fmask.npy")
+    evaluate.write_json(path / "manifest.json", manifest)
+    with pytest.raises(ValueError, match="changed or addresses another pair recipe"):
+        evaluate.PairTape(path, binding)
 
 
 def test_scores_from_the_window_tables_are_the_scores_from_the_caches(monkeypatch):

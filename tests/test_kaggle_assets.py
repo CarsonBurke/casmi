@@ -763,6 +763,28 @@ def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builde
     with pytest.raises(ValueError, match="unrecognized"):
         builder.stage_overlay("fast-w1", None, None, None, None, "ranker", ["data/corpus"], base, frozen_w1=archive)
 
+    compact = tmp_path / "compact"
+    compact.mkdir()
+    for rel in builder.MORGAN_ROWS_FILES:
+        (compact / Path(rel).name).write_bytes(b"compact file")
+    meta = {"format": "morgan-rows-v1", "fingerprint": "morgan2-2048 bits",
+            "source": {"database": {"sha256": "wrong"}}}
+    (compact / "meta.json").write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="compact Morgan store belongs to another database"):
+        builder.stage_overlay("wrong-morgan", None, None, None, None, "ranker", [], base,
+                              frozen_w1=archive, data_root=shared_root, morgan_rows=compact)
+    meta["source"]["database"] = builder.file_digest(base / db)
+    (compact / "meta.json").write_text(json.dumps(meta))
+    builder.stage_overlay("compact-w1", None, None, None, None, "ranker", [], base,
+                          frozen_w1=archive, data_root=shared_root, morgan_rows=compact)
+    released = shared_root / "kaggle/compact-w1"
+    manifest = json.loads((released / builder.RELEASE).read_text())
+    for rel in builder.MORGAN_ROWS_FILES:
+        assert manifest["files"][rel] == builder.file_digest(compact / Path(rel).name)
+    marker = json.loads((released / "casmi-overlay.json").read_text())["compact_morgan"]
+    assert marker == {"format": "morgan-rows-v1", "database_sha256": builder.file_digest(base / db)["sha256"]}
+    assert not (released / "data/e2s/isomers").exists()
+
 
 def _boosters(directory: Path, names: list[str]) -> None:
     import lightgbm as lgb
@@ -1096,6 +1118,7 @@ def test_the_runtime_is_staged_as_one_tarred_site_directory_with_its_bytecode(bu
     out = tmp_path / "data/kaggle/casmi-torch-site"
     manifest = json.loads((out / builder.RUNTIME).read_text())
     assert manifest["packages"] == {"probe": "1.0"} and manifest["site"] == builder.RUNTIME_SITE
+    assert manifest["site_codec"] == "gzip"
     assert "wheels" not in manifest and not (out / "wheels").exists()
     with tarfile.open(out / builder.RUNTIME_SITE) as tar:
         names = tar.getnames()
@@ -1103,6 +1126,35 @@ def test_the_runtime_is_staged_as_one_tarred_site_directory_with_its_bytecode(bu
     assert any(n.startswith("./probe/__pycache__/__init__.cpython-312") for n in names)  # compiled for the image's 3.12
     assert (tmp_path / "data/cache/kaggle-wheels" / wheel.name).is_file()  # kept for the next staging
     assert [p.name for p in (tmp_path / "data/kaggle").glob(".*")] == [".casmi-torch-site.lock"]  # no scratch left
+
+
+def test_a_plain_runtime_is_repacked_byte_for_byte_without_reinstalling(builder, tmp_path, monkeypatch):
+    import gzip
+    import tarfile
+
+    original = tmp_path / "original"
+    original.mkdir()
+    site = original / builder.RUNTIME_SITE
+    with tarfile.open(site, "w") as tar:
+        tar.addfile(tarfile.TarInfo("ptxas"))
+    marker = original / builder.RUNTIME
+    header = {"site": builder.RUNTIME_SITE, "packages": {"torch": "pinned"}}
+    marker.write_text(json.dumps(header))
+    (original / builder.RELEASE).write_text(json.dumps(
+        {"files": {file.name: builder.file_digest(file) for file in (marker, site)}}))
+
+    def unexpected_wheel_lookup():
+        pytest.fail("repacking a staged site must not install wheels")
+
+    monkeypatch.setattr(builder, "runtime_closure", unexpected_wheel_lookup)
+    builder.stage_runtime("repacked", data_root=tmp_path, site_from=original)
+    release = tmp_path / "kaggle/repacked"
+    assert json.loads((release / builder.RUNTIME).read_text()) == header | {"site_codec": "gzip"}
+    assert gzip.decompress((release / site.name).read_bytes()) == site.read_bytes()
+    site.write_bytes(b"wrong content")
+    with pytest.raises(ValueError, match="SHA256 mismatch"):
+        builder.stage_runtime("bad", data_root=tmp_path, site_from=original)
+    assert not (tmp_path / "kaggle/bad").exists()
 
 
 def test_a_cached_wheel_that_does_not_match_the_lock_is_fetched_again(builder, tmp_path):
@@ -1159,11 +1211,18 @@ def _harvest(tmp_path: Path, extra: bool = False, wrong: bool = False) -> Path:
     return harvest
 
 
-def test_a_compile_cache_dataset_is_the_harvest_whole(builder, tmp_path):
+def test_a_compile_cache_dataset_preserves_the_native_harvest_streams(builder, tmp_path):
+    import gzip
+
     builder.stage_compile_cache("compile-cache", _harvest(tmp_path), data_root=tmp_path)
     release = tmp_path / "kaggle/compile-cache"
     assert set(json.loads((release / builder.RELEASE).read_text())["files"]) == {"0.bin", builder.COMPILE_CACHE}
-    assert (release / "0.bin").read_bytes() == b"inductor entries"
+    packed = (release / "0.bin").read_bytes()
+    assert gzip.decompress(packed) == b"inductor entries"
+    manifest = json.loads((release / builder.COMPILE_CACHE).read_text())
+    assert manifest["roots"]["inductor"] == {"archive": "0.bin", "codec": "gzip", "bytes": len(packed),
+                                                "expanded_bytes": len(b"inductor entries"),
+                                                "sha256": hashlib.sha256(packed).hexdigest()}
 
 
 @pytest.mark.parametrize(("extra", "wrong", "error"), [(True, False, "unexpected \\['1.bin'\\]"),

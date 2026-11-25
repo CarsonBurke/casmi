@@ -46,6 +46,7 @@ checkpoints' development reads into OUT the same way, without training.
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import math
 import time
@@ -70,7 +71,15 @@ from casmi.aligned.wdata import (
     query_batches,
     train_role_only,
 )
-from casmi.aligned.writer import EVIDENCE, Guess, Writer, WriterConfig, config_of, teacher_sums
+from casmi.aligned.writer import (
+    LOSSLESS_PEAKS,
+    Guess,
+    Writer,
+    WriterConfig,
+    config_of,
+    evidence_fields,
+    teacher_sums,
+)
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.cuda_graph import GraphedStep, StaticBatch, compile_static, prewarm, use_expandable_segments
@@ -102,6 +111,7 @@ class Recipe:
     synth_focus_share: float = 0.0
     lists: bool = False  # each step also a batch of candidate lists: turns of the guessing game
     energies: bool = False  # read every collision energy of a stepped spectrum (`WriterConfig.energies`), not its first
+    lossless: bool = False  # lossless evidence encoder (1 mDa Fourier, m/z RoPE, breakdown curves, isotope subformulas)
     holdout: str = ""  # a hold-out file (`casmi.aligned.holdout`): no path of the training sees its structures; the run
     # records its digest and refuses to resume or branch under another file's
     list_weight: float = 1.0
@@ -150,7 +160,7 @@ class TrainStep(GraphedStep):
     def _body(self) -> None:
         v = self.batch.views
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            logits = self.forward(v["tokens"][:, :-1], v["formula"], {k: v[k] for k in EVIDENCE})
+            logits = self.forward(v["tokens"][:, :-1], v["formula"], {k: v[k] for k in evidence_fields(self.model.config)})
         groups = group_losses(teacher_sums(logits, v["tokens"][:, 1:].long(), self.model.config.pad), self.bucket)
         # A group the bucket has no rows of adds 0.
         write_grads(self.params, (groups[:, 0] / groups[:, 1].clamp(min=1)).sum())
@@ -182,7 +192,7 @@ class BoardStep(GraphedStep):
     def _body(self) -> None:
         v = self.batch.views
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            sums, base, above, ruled = self.forward(v["tokens"], v["formula"], {k: v[k] for k in EVIDENCE}, v["turn"], v["order"])
+            sums, base, above, ruled = self.forward(v["tokens"], v["formula"], {k: v[k] for k in evidence_fields(self.model.config)}, v["turn"], v["order"])
         grads = torch.autograd.grad(self.weight * sums[:, 0].sum() / sums[:, 1].sum(), self.params, allow_unused=True,
                                     materialize_grads=True)
         for p, g in zip(self.params, grads, strict=True):
@@ -209,7 +219,7 @@ class ReadStep(GraphedStep):
     def _body(self) -> None:
         v = self.batch.views
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            logits = self.forward(v["tokens"][:, :-1], v["formula"], {k: v[k] for k in EVIDENCE})
+            logits = self.forward(v["tokens"][:, :-1], v["formula"], {k: v[k] for k in evidence_fields(self.model.config)})
         self.out.copy_(teacher_sums(logits, v["tokens"][:, 1:].long(), self.model.config.pad))
 
 
@@ -386,10 +396,17 @@ def run(args: argparse.Namespace) -> None:
     assert train_role_only(pack), "a training batch could draw a spectrum or molecule outside the training role"
     holdout_sha = pack.holdout and pack.holdout["sha256"]  # recorded in every state: resume, branch, init check it
     vocab = pack.vocab
-    config = WriterConfig(**({"vocab": len(vocab.tokens), "pad": vocab.pad, "adducts": len(pack.adduct_deltas),
-                              "sources": 2 if recipe.synth else 1, "board": BOARD if recipe.lists else 0,
-                              "energies": MAX_CE_VALUES if recipe.energies else 1}
-                             | (json.loads(args.config) if args.config else {})))
+    base_cfg = {"vocab": len(vocab.tokens), "pad": vocab.pad, "adducts": len(pack.adduct_deltas),
+                "sources": 2 if recipe.synth else 1, "board": BOARD if recipe.lists else 0,
+                "energies": MAX_CE_VALUES if (recipe.energies or recipe.lossless) else 1,
+                "lossless": recipe.lossless}
+    if recipe.lossless:
+        base_cfg["peaks"] = LOSSLESS_PEAKS
+    config = WriterConfig(**(base_cfg | (json.loads(args.config) if args.config else {})))
+    if "peaks_kept" in pack.build:
+        pack_iso = bool(pack.build.get("isotopes", False))
+        if pack_iso != config.lossless:
+            raise ValueError(f"pack {args.pack} has isotopes={pack_iso}, incompatible with lossless={config.lossless}")
     use_expandable_segments()
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(including_emulation=False):
         raise RuntimeError("native bf16 CUDA is required")
@@ -473,24 +490,31 @@ def run(args: argparse.Namespace) -> None:
     store = Path(recipe.synth) if recipe.synth else None
 
     def load(dataset, workers: int) -> Waited:
-        return Waited(torch.utils.data.DataLoader(dataset, batch_size=None, num_workers=workers, prefetch_factor=8,
+        return Waited(torch.utils.data.DataLoader(dataset, batch_size=None, num_workers=workers,
+                                                  prefetch_factor=4 if workers <= 3 else 8,
                                                   pin_memory=True, multiprocessing_context="forkserver",
                                                   persistent_workers=True))
 
     # A step's calls, each (graph, batch): the writer's batch and, under `lists`, a batch of lists (graph
     # `len(shapes) + its bucket`) whose call makes the update.
+    # For plain writer runs (`not recipe.lists`), draw the few warm-up batches in-process and complete `prewarm`
+    # BEFORE spawning forkserver DataLoader workers so compile RAM and worker RAM never overlap.
+    held: list[list[tuple[int, torch.Tensor]]] = []
     if recipe.lists:
         halves = [load(Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor, holdout, focus, recipe.synth_focus_share), recipe.workers - recipe.workers // 2),
                   load(Lists(args.pack, config, LIST_BUCKETS, recipe.seed, store, recipe.list_synth_share, recipe.np_share, cursor, holdout),
                        recipe.workers // 2)]
         stream = ([plain, (len(shapes) + b, buf)] for plain, (b, buf) in zip(*halves, strict=True))
+        while len({b for calls in held for b, _ in calls}) < len(train):
+            held.append(next(stream))
     else:
-        halves = [load(Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor, holdout, focus, recipe.synth_focus_share), recipe.workers)]
-        stream = ([plain] for plain in halves[0])
-    # Every graph warms before any captures (`cuda_graph.prewarm`): hold steps until each graph has a batch.
-    held: list[list[tuple[int, torch.Tensor]]] = []
-    while len({b for calls in held for b, _ in calls}) < len(train):
-        held.append(next(stream))
+        warm_ds = Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor, holdout, focus, recipe.synth_focus_share)
+        n_warm = cursor
+        while len({b for calls in held for b, _ in calls}) < len(train):
+            held.append([warm_ds.batch(n_warm)])
+            n_warm += 1
+        del warm_ds
+        gc.collect()
     first = {b: buf for calls in reversed(held) for b, buf in calls}
     set_lr_scale(opts, lr_at(step, recipe.steps, recipe.warmup, recipe) / recipe.lr)
     # The warm-up calls are real steps (`cuda_graph.prewarm`): undone, so a run's updates are its stream's batches in
@@ -501,6 +525,9 @@ def run(args: argparse.Namespace) -> None:
     del rewind
     warm += prewarm(development.warm())
     print(json.dumps({"prewarm_s": warm, "held_steps": len(held)}), flush=True)
+    if not recipe.lists:
+        halves = [load(Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor + len(held), holdout, focus, recipe.synth_focus_share), recipe.workers)]
+        stream = ([plain] for plain in halves[0])
     totals.zero_()
     list_totals.zero_()
 

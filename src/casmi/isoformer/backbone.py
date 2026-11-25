@@ -88,6 +88,7 @@ def extract_backbone(
 ) -> BackboneOut:
     """Single-pass frozen extraction of Graphormer atom states, row states, kinetic spec_ll and EdgeTable."""
     cfg = net.cfg
+    v = net.spectral_views(v)
     b, x = expand(v, shape)
     batch = {k: t.long() if k in INDEX_FIELDS else t for k, t in (b | x).items()}
     s_index = structure_index(x) | (lattice_index(v, shape) if cfg.lattice else {})

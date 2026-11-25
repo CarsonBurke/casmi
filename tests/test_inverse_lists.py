@@ -317,6 +317,14 @@ def test_list_recipes_need_a_manifest_and_never_select_on_evaluation_queries():
         validate_objective_config(InverseTrainConfig(select="npx_sf_mrr"))
 
 
+def test_every_training_run_needs_a_manifest():
+    from casmi.inverse import train
+
+    # The contrastive default trains same-formula decoys as wrong answers too; refused before any GPU work.
+    with pytest.raises(ValueError, match="negative-exclusion manifest"):
+        train.main(["--set", "objective=contrastive"])
+
+
 def test_rival_rounds_belong_to_their_attempt(tmp_path):
     from casmi.inverse.lists import GENERATED, Rivals
 

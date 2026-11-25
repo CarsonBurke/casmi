@@ -101,3 +101,25 @@ def test_only_the_releases_own_files_are_derived_and_a_changed_one_is_refused(tm
         assert "is not the file its release lists" in str(refusal)
     else:
         raise AssertionError("a source file changed since its release was derived")
+
+
+def test_a_writer_release_gets_a_reduced_commit_run_pinned_to_the_visible_test(tmp_path):
+    source = tmp_path / "data/kaggle/casmi-writer-x"
+    derive_bundle.publish(source, lambda staging: [
+        (staging / "src/casmi").mkdir(parents=True), (staging / "src/casmi/serve.py").write_text("kept\n"),
+        (staging / "casmi-writer.json").write_text('{"run": "r"}\n')])
+    visible = tmp_path / "data/raw/competition/test.parquet"
+    visible.parent.mkdir(parents=True)
+    visible.write_bytes(b"visible")
+    out = derive_bundle.derive(source, "casmi-writer-x-cq", {}, tmp_path / "data", commit_queries=16)
+    header = json.loads((out / "casmi-writer.json").read_text())
+    assert header["run"] == "r"
+    assert header["commit_queries"] == {"molecules": 16, "test_sha256": derive_bundle.digest(visible)}
+    assert (out / "src/casmi/serve.py").read_text() == "kept\n"
+    for bad in (0, -1):
+        try:
+            derive_bundle.derive(source, f"casmi-writer-x-cq{-bad}", {}, tmp_path / "data", commit_queries=bad)
+        except SystemExit as refusal:
+            assert "positive count" in str(refusal)
+        else:
+            raise AssertionError("a non-positive commit count was accepted")

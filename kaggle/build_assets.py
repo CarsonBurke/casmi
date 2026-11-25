@@ -87,6 +87,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import importlib.util
 import io
 import json
@@ -98,6 +99,7 @@ import tarfile
 import tempfile
 import tomllib
 import uuid
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import unquote
@@ -137,11 +139,9 @@ RELEASE = "casmi-release.json"
 POE_MANIFEST = "poe_artifact.json"
 FROZEN_W1_UPDATES = (
     "cache.py", "usage.py", "molgraph.py", "structure/__init__.py", "structure/graph.py", "fingerprint_bits.py",
-    "generate/guided.py", "inverse/catalogue.py",
+    "generate/guided.py", "generate/morgan_rows.py", "inverse/catalogue.py",
 )
-# Not yet: main's graph_records.py (b8b86027, the cache workers' torch-free graph records) and
-# generate/morgan_rows.py (4e1076f5). They enter with the next restage, copied in below together with the cache.py
-# that imports them, once that bundle passes its smoke (`kaggle/bundle_smoke.py`).
+# Not yet: main's graph_records.py (b8b86027, the cache workers' torch-free graph records).
 # Where the frozen W1 copy's updates come from: checked-in copies, not the live tree. They are a49464dd's, the
 # tree the S2o-nbL overlay staged and its e2e passed, plus servefast's worker cap in cache.py (5e02714d). The live
 # tree's molgraph.py moved to device-built graph pairs (f268987a) while the frozen inverse/data.py still collates
@@ -163,9 +163,7 @@ WITHHELD_FEATURES = frozenset({"anb_s1", *(f"anb_{c}{suffix}" for c in ("max", "
 # reads) by where the W1 tree holds them; its read's precision (the T4 that scores a submission has no bf16).
 OMNI_PRECISION = "fp16"
 GUIDED_FINGERPRINT_FILES = frozenset(f"data/e2s/isomers/{name}" for name in ("meta.json", "fp.npy", "db_to_row.npy"))
-# The same bits as the compact store guided selection reads where the isomer store is absent
-# (`casmi.generate.morgan_rows`, 4.6 GB instead of 23.6 GB, each row bound to its drawing by its SMILES hash rather
-# than to the database file's bytes, which the Kaggle copy does not share).
+# The compact store is bound to the staged database and replaces the dense isomer attachment.
 MORGAN_ROWS_FILES = frozenset(f"data/e2s/morgan_rows/{name}"
                               for name in ("meta.json", "count.npy", "hash.npy", "block_start.npy", "gaps.bin"))
 ENTROPY_REFERENCE = Path("data/analog_reference")
@@ -472,7 +470,8 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
                   prior_shift: Path | None = None, frozen_w1: Path | None = None,
                   data_root: Path | None = None, inverse_catalogue: Path | None = None,
                   entropy_reference: Path | None = None, s2o: Path | None = None,
-                  omni: str | None = None, smoke: bool = False, omni_checkpoint: Path | None = None) -> None:
+                  omni: str | None = None, smoke: bool = False, omni_checkpoint: Path | None = None,
+                  morgan_rows: Path | None = None) -> None:
     """Stage overlay `slug` for the staged base assets `base`.
 
     `s2o` (fold boosters) and `omni` (the commit whose omni source reads their channels) make a frozen W1 copy serve
@@ -492,15 +491,18 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
         raise ValueError(f"{base} is not staged base assets")
     if frozen_w1 is not None and (inverse is not None or mode != "ranker"):
         raise ValueError("a frozen W1 overlay takes its models and ranker mode from the source release")
+    if morgan_rows is not None:
+        if frozen_w1 is None or MORGAN_ROWS_FILES.intersection(data):
+            raise ValueError("--morgan-rows requires a frozen W1 source and supplies the entire compact store")
+        data = [*data, *sorted(MORGAN_ROWS_FILES)]
     packed = GUIDED_FINGERPRINT_FILES.intersection(data)
     if frozen_w1 is not None and packed and packed != GUIDED_FINGERPRINT_FILES:
         raise ValueError("stage the complete guided fingerprint set (meta.json, fp.npy, db_to_row.npy)")
     compact = MORGAN_ROWS_FILES.intersection(data)
     if frozen_w1 is not None and compact and compact != MORGAN_ROWS_FILES:
         raise ValueError(f"stage the complete morgan-rows store ({', '.join(sorted(MORGAN_ROWS_FILES))})")
-    if frozen_w1 is not None and compact and "generate/morgan_rows.py" not in FROZEN_W1_UPDATES:
-        raise ValueError("the frozen W1 updates don't carry generate/morgan_rows.py yet, so its guided.py would not "
-                         "read the morgan-rows store: vendor them together first (see FROZEN_W1_UPDATES)")
+    if frozen_w1 is not None and compact and (packed or any((frozen_w1 / p).is_file() for p in GUIDED_FINGERPRINT_FILES)):
+        raise ValueError("choose one Morgan fingerprint store for the frozen W1 overlay")
     catalogue_pin = None
     if inverse_catalogue is not None and frozen_w1 is None:
         raise ValueError("the inverse catalogue asset requires --frozen-w1")
@@ -510,10 +512,16 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
         raise ValueError("S2o's boosters and its omni release go together, on a frozen W1 copy")
     if omni_checkpoint is not None and s2o is None:
         raise ValueError("an omni checkpoint override needs S2o's omni release")
-    if frozen_w1 is not None and (packed or inverse_catalogue is not None):
+    if frozen_w1 is not None and (packed or compact or inverse_catalogue is not None):
         db = "data/db/structures.parquet"
         source = frozen_w1 if (frozen_w1 / db).is_file() else base
         receipt = json.loads((source / RELEASE).read_text())["files"][db]
+        if compact:
+            morgan_rows = morgan_rows or data_root / "e2s/morgan_rows"
+            meta = json.loads((morgan_rows / "meta.json").read_text())
+            if (meta.get("format") != "morgan-rows-v1" or meta.get("fingerprint") != "morgan2-2048 bits"
+                    or meta.get("source", {}).get("database", {}).get("sha256") != receipt["sha256"]):
+                raise ValueError("compact Morgan store belongs to another database or fingerprint format")
         if inverse_catalogue is not None:
             marker = inverse_catalogue / INVERSE_CATALOGUE_MANIFEST
             contents = json.loads(marker.read_text())
@@ -544,12 +552,15 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             for name in FROZEN_W1_UPDATES:
                 snapshot(ROOT / FROZEN_W1_SOURCE / name, out / "src/casmi" / name)
             for rel in data:
-                snapshot(data_root / Path(rel).relative_to("data"), out / rel)
+                source = (morgan_rows / Path(rel).name) if rel in compact else data_root / Path(rel).relative_to("data")
+                snapshot(source, out / rel)
             if packed:
                 meta = json.loads((out / "data/e2s/isomers/meta.json").read_text())
                 if meta["database"]["sha256"] != receipt["sha256"]:
                     raise ValueError("guided fingerprint asset belongs to another database")
             header["data"] = list(dict.fromkeys([*header.get("data", []), *data]))
+            if compact:
+                header["compact_morgan"] = {"format": "morgan-rows-v1", "database_sha256": receipt["sha256"]}
             if catalogue_pin is not None:
                 header["inverse_catalogue_sha256"] = catalogue_pin
             if s2o is not None:
@@ -1029,34 +1040,67 @@ def fetch_wheel(wheel: dict, cache: Path) -> Path:
     return target
 
 
-def stage_runtime(slug: str, data_root: Path | None = None) -> None:
+def gzip_tar(source: Path, destination: Path, receipt: dict) -> dict:
+    """Encode an existing plain tar once while checking the source digest and counting both byte lengths."""
+    raw, stored = hashlib.sha256(), hashlib.sha256()
+    compressor = zlib.compressobj(level=1, wbits=31)
+    n = 0
+    with source.open("rb") as inp, destination.open("wb") as out:
+        while chunk := inp.read(1 << 24):
+            n += len(chunk)
+            raw.update(chunk)
+            packed = compressor.compress(chunk)
+            stored.update(packed)
+            out.write(packed)
+        tail = compressor.flush()
+        stored.update(tail)
+        out.write(tail)
+    if raw.hexdigest() != receipt["sha256"] or n != receipt.get("bytes", n):
+        raise ValueError(f"{source}: SHA256 mismatch against the original tar receipt")
+    return {"codec": "gzip", "sha256": stored.hexdigest(), "bytes": destination.stat().st_size,
+            "expanded_bytes": n}
+
+
+def stage_runtime(slug: str, data_root: Path | None = None, site_from: Path | None = None) -> None:
     """Stage the torch runtime dataset `slug`: torch's closure as uv.lock pins it for the image (its CUDA 13
     libraries, triton, and the pure-Python rest), so a release serves under the torch dev measured rather than the
     image's own (2.10, whose Inductor fails omni's compiled edge count: ABLATIONS "e2e 22746").
 
     The wheels are installed here, once, into one site directory with its bytecode compiled for the image's Python,
-    and shipped as a plain tar (`RUNTIME_SITE`) that the kernel unpacks and puts first on the path: pip-installing
-    the wheels on Kaggle took 223 s of v7's run, unpacking the tar about 7 s locally against pip's 68.
+    and shipped as a gzip-compressed tar (`RUNTIME_SITE`) that the kernel puts first on the path. With
+    `site_from`, encode an existing verified plain site tar without reinstalling its wheels.
     `RUNTIME` names each package with its version. The wheels are kept under data/cache/kaggle-wheels."""
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("runtime slug must be a single dataset name other than assets")
     data = ROOT / "data" if data_root is None else data_root
     out = data / "kaggle" / slug
-    closure = runtime_closure()
-    wheels = [fetch_wheel(runtime_wheel(closure[name]), data / "cache/kaggle-wheels") for name in sorted(closure)]
+    if site_from is not None and out.resolve() == site_from.resolve():
+        raise ValueError("stage the compressed runtime under a new slug")
 
     def build(staging: Path) -> None:
-        with tempfile.TemporaryDirectory(dir=staging.parent, prefix=f".{slug}-site-") as tmp:
-            site = Path(tmp) / "site"
-            subprocess.run(["uv", "pip", "install", "--quiet", "--no-index", "--no-deps", "--compile-bytecode",
-                            "--python", RUNTIME_MARKERS["python_full_version"], "--target", str(site),
-                            *map(str, wheels)], check=True)
-            # Modes kept (triton's ptxas is executable) and mtimes (each .pyc is checked against its source's).
-            subprocess.run(["tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner", "-C", str(site),
-                            "-cf", str(staging / RUNTIME_SITE), "."], check=True)
-        _write_json(staging / RUNTIME, {"root": RUNTIME_ROOT, "markers": RUNTIME_MARKERS,
-                                        "packages": {n: closure[n]["version"] for n in sorted(closure)},
-                                        "site": RUNTIME_SITE})
+        if site_from is None:
+            closure = runtime_closure()
+            wheels = [fetch_wheel(runtime_wheel(closure[name]), data / "cache/kaggle-wheels") for name in sorted(closure)]
+            with tempfile.TemporaryDirectory(dir=staging.parent, prefix=f".{slug}-site-") as tmp:
+                site = Path(tmp) / "site"
+                subprocess.run(["uv", "pip", "install", "--quiet", "--no-index", "--no-deps", "--compile-bytecode",
+                                "--python", RUNTIME_MARKERS["python_full_version"], "--target", str(site),
+                                *map(str, wheels)], check=True)
+                # Keep modes (ptxas stays executable) and mtimes (each .pyc is checked against its source's).
+                subprocess.run(["tar", "--sort=name", "--owner=0", "--group=0", "--numeric-owner", "-C", str(site),
+                                "-I", "gzip -1", "-cf", str(staging / RUNTIME_SITE), "."], check=True)
+            header = {"root": RUNTIME_ROOT, "markers": RUNTIME_MARKERS,
+                      "packages": {n: closure[n]["version"] for n in sorted(closure)}, "site": RUNTIME_SITE}
+        else:
+            files = json.loads((site_from / RELEASE).read_text())["files"]
+            marker = site_from / RUNTIME
+            if file_digest(marker) != files.get(RUNTIME):
+                raise ValueError(f"{marker}: runtime marker does not match its release")
+            header = json.loads(marker.read_text())
+            if header.get("site") != RUNTIME_SITE or header.get("site_codec", "tar") != "tar":
+                raise ValueError(f"{site_from}: expected a staged plain site tar")
+            gzip_tar(site_from / RUNTIME_SITE, staging / RUNTIME_SITE, files[RUNTIME_SITE])
+        _write_json(staging / RUNTIME, {**header, "site_codec": "gzip"})
         _write_json(staging / "dataset-metadata.json",
                     {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
 
@@ -1099,11 +1143,11 @@ COMPILE_CACHE = "casmi-compile-cache.json"  # the kernel's harvest manifest (`ca
 def stage_compile_cache(slug: str, harvest: Path, data_root: Path | None = None) -> None:
     """Stage a commit run's harvested compile caches (its output's `compile-cache/`: `casmi_w1_writer
     .harvest_compile_caches`) as dataset `slug`, which a later run restores before its stages under the same runtime.
-    Refused unless every tar the manifest names is there with its digest, and nothing else is."""
+    Compress the native tar streams for transfer. The manifest keeps the actual tar sizes for restore admission."""
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("compile cache slug must be a single dataset name other than assets")
     manifest = json.loads((harvest / COMPILE_CACHE).read_text())
-    archives = {entry["archive"]: entry["sha256"] for entry in manifest["roots"].values()}
+    archives = {entry["archive"]: entry for entry in manifest["roots"].values()}
     if not archives:
         raise ValueError(f"{harvest} harvested no compile cache")
     if expanded := [n for n in archives if Path(n).suffix in {".tar", ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z"}]:
@@ -1111,13 +1155,13 @@ def stage_compile_cache(slug: str, harvest: Path, data_root: Path | None = None)
     present = {p.name for p in harvest.iterdir()} - {COMPILE_CACHE}
     if present != set(archives):
         raise ValueError(f"{harvest}: missing {sorted(set(archives) - present)}, unexpected {sorted(present - set(archives))}")
-    for name, digest in archives.items():
-        if file_digest(harvest / name)["sha256"] != digest:
-            raise ValueError(f"{harvest / name}: SHA256 mismatch against the harvest's manifest")
+    if any(Path(n).name != n or entry.get("codec", "tar") != "tar" for n, entry in archives.items()):
+        raise ValueError(f"{harvest}: expected plain tar files from a native harvest")
 
     def build(staging: Path) -> None:
-        for name in (*archives, COMPILE_CACHE):
-            subprocess.run(["cp", "--reflink=auto", str(harvest / name), str(staging / name)], check=True)
+        transfer = {n: gzip_tar(harvest / n, staging / n, entry) for n, entry in archives.items()}
+        roots = {name: {**entry, **transfer[entry["archive"]]} for name, entry in manifest["roots"].items()}
+        _write_json(staging / COMPILE_CACHE, {**manifest, "roots": roots})
         _write_json(staging / "dataset-metadata.json",
                     {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
 
@@ -1167,6 +1211,7 @@ def main() -> None:
     ap.add_argument("--no-smoke", action="store_true",
                     help="publish a frozen W1 copy without its CPU bundle smoke (kaggle/bundle_smoke.py)")
     ap.add_argument("--inverse-catalogue", type=Path, help="bind a separately mounted catalogue cache to the frozen W1 overlay")
+    ap.add_argument("--morgan-rows", type=Path, help="stage the pinned compact Morgan store instead of attaching dense isomers")
     ap.add_argument("--entropy-reference", type=Path, help="stage the signed native entropy index for the frozen corpus")
     ap.add_argument("--s2o", type=Path, help="frozen W1 copy: S2o's fold boosters in place of its stage 2 (with --omni)")
     ap.add_argument("--omni", help="frozen W1 copy: the commit whose omni source reads S2o's channels (with --s2o)")
@@ -1178,7 +1223,8 @@ def main() -> None:
     ap.add_argument("--full-stack", action="store_true", help="token probe: the release's whole stack ranks, not the inverse")
     ap.add_argument("--fallback-marker", metavar="SLUG",
                     help="stage the probe-only dataset that marks a hidden-rerun fallback in the score")
-    ap.add_argument("--runtime", metavar="SLUG", help="stage the torch runtime dataset: torch's locked closure as wheels")
+    ap.add_argument("--runtime", metavar="SLUG", help="stage the torch runtime dataset as one compressed site tar")
+    ap.add_argument("--runtime-site-from", type=Path, help="repack a staged plain site tar without installing wheels")
     ap.add_argument("--isomers", metavar="SLUG", help="stage the guided seeds' fingerprint catalogue (data/e2s/isomers)")
     ap.add_argument("--compile-cache", metavar="SLUG", help="stage a commit run's harvested compile caches (with --harvest)")
     ap.add_argument("--harvest", type=Path, help="compile cache: the run output's compile-cache directory")
@@ -1197,6 +1243,8 @@ def main() -> None:
         ap.error("--frozen-w1 requires --overlay")
     if args.inverse_catalogue is not None and args.frozen_w1 is None:
         ap.error("--inverse-catalogue requires --frozen-w1")
+    if args.morgan_rows is not None and args.frozen_w1 is None:
+        ap.error("--morgan-rows requires --frozen-w1")
     if args.entropy_reference is not None and args.frozen_w1 is None:
         ap.error("--entropy-reference requires --frozen-w1")
     if (args.s2o is None) != (args.omni is None) or (args.s2o is not None and args.frozen_w1 is None):
@@ -1209,6 +1257,8 @@ def main() -> None:
         ap.error("--probe-release and --probe go together")
     if args.commit_queries is not None and not args.writer:
         ap.error("--commit-queries requires --writer")
+    if args.runtime_site_from is not None and args.runtime is None:
+        ap.error("--runtime-site-from requires --runtime")
     if args.probe_release and (args.writer or args.overlay):
         ap.error("a probe dataset is staged on its own")
     if args.data_root is not None and not (args.overlay or args.writer or args.probe_release or args.qualification
@@ -1236,7 +1286,7 @@ def main() -> None:
     if args.runtime:
         if args.writer or args.overlay or args.probe_release or args.qualification:
             ap.error("a runtime dataset is staged on its own")
-        stage_runtime(args.runtime, data_root=args.data_root)
+        stage_runtime(args.runtime, data_root=args.data_root, site_from=args.runtime_site_from)
         return
     if args.qualification:
         if args.spec is None or args.runner is None or args.bench is None:
@@ -1287,7 +1337,8 @@ def main() -> None:
                       args.base, args.legacy_folds, args.stage2_backend, args.readout, args.envprior,
                       args.ranker_guided, args.guided_k, args.guided_refs, args.prior_shift, args.frozen_w1, args.data_root,
                       args.inverse_catalogue, args.entropy_reference, args.s2o, args.omni,
-                      smoke=args.frozen_w1 is not None and not args.no_smoke, omni_checkpoint=args.omni_checkpoint)
+                      smoke=args.frozen_w1 is not None and not args.no_smoke, omni_checkpoint=args.omni_checkpoint,
+                      morgan_rows=args.morgan_rows)
         return
     if inverse is None or args.data:
         ap.error("base assets require a model pair and use DATA rather than --data")

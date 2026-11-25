@@ -76,6 +76,7 @@ class ForwardConfig:
     # measurement, and a hidden test library is one no model trained on, so its row is its random initialisation
     # at test: `casmi.omni` builds every arm without it.
     library: bool = True
+    rearrangement_terms: int = 0
 
     def __post_init__(self):
         inactive = {"film_centre": False, "film_centre_decay": 0.99,
@@ -92,6 +93,8 @@ class ForwardConfig:
             raise ValueError("frag_heads must divide d_pair")
         if self.noise_gate not in NOISE_GATES:
             raise ValueError(f"noise_gate must be one of {sorted(NOISE_GATES)}")
+        if not isinstance(self.rearrangement_terms, int) or self.rearrangement_terms < 0:
+            raise ValueError("rearrangement_terms must be a nonnegative integer")
 
 
 
@@ -623,6 +626,16 @@ class ForwardModel(FragmentEncoding, PairHeading, nn.Module):
         self.cfg = cfg
         self.pair_lse_backend = check_pair_lse_backend(pair_lse_backend)
         build_forward(cfg, self, self)
+        self.residual = None
+        if cfg.rearrangement_terms:
+            from casmi.forward.rearrangement import RearrangementHead
+
+            with torch.random.fork_rng(devices=[]):
+                self.residual = RearrangementHead(cfg.d_model, cfg.rearrangement_terms)
+
+    @property
+    def output_layers(self):
+        return (self.item_out,) if self.residual is None else (self.item_out, self.residual.terms, self.residual.share)
 
     def _validate_forward(self, batch, *, amp_dtype=None):
         """Host admission on every direct/compiled invocation and public replay.
@@ -687,5 +700,6 @@ class ForwardModel(FragmentEncoding, PairHeading, nn.Module):
             row_logits = dense_segment_lse(logits, batch["pair_row"], batch["pair_segment_order"],
                                            batch["pair_segment_lengths"])
         t = self.noise_logits(batch, glob, cond)
+        residual = None if self.residual is None else self.residual(glob[batch["spec_mol"]], cond, batch["res_term"].long())
         return mixture_likelihood(batch, row_logits, t, self.offset_ppm, self.log_sigma_ppm, self.log_sigma_abs,
-                                  per_peak=self.per_peak_noise) | {"logit_absmax": raw_logits.detach().abs().amax()}
+                                  per_peak=self.per_peak_noise, residual=residual) | {"logit_absmax": raw_logits.detach().abs().amax()}

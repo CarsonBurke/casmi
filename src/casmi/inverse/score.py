@@ -13,7 +13,7 @@ import math
 import mmap
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
@@ -387,6 +387,8 @@ class JointBlocks:
     window's table rows (fingerprint, graph), bytes and fill seconds, in the order planned."""
 
     table = False  # opt-in until a paired read clears the merge rule (record: 2026-11-23_inverse2_score-window-table)
+    pair_fill: Callable[[Part, dict], None] | None = None
+    PLAN_ARRAYS = ("order", "spec_lo", "spec_hi", "formula_id", "key_code", "ann")
 
     def __init__(self, cands: pl.DataFrame, spec_lo: np.ndarray, spec_hi: np.ndarray, spec_mz: list[np.ndarray],
                  spec_deltas: np.ndarray, spec_prec: np.ndarray, cross_peaks: int, fragment_cuts: int = 0,
@@ -423,8 +425,26 @@ class JointBlocks:
             self.ann = np.zeros((len(self.key_code), 1 + cross_peaks, N_ANN), np.int16)
             annotate_keys(formula_counts(codes.tolist()), self.query_mz[:, 0].copy(), self.query_mz[:, 1:].copy(),
                           self.query_n - 1, spec_deltas, key_spec, key_formula, self.ann)
+        self._initialize_plan(cands.height)
+
+    @classmethod
+    def from_pair_tape(cls, mapped, arrays: dict[str, np.ndarray], n_formulas: int, recipe: dict,
+                       fill: Callable[[Part, dict], None]) -> JointBlocks:
+        """A CPU-prepared annotation plan. The tape provides the fragment evidence for every pair part."""
+        self = cls.__new__(cls)
+        self.fp_row, self.graph_row, self.fps, self.graphs = mapped
+        for name in cls.PLAN_ARRAYS:
+            setattr(self, name, arrays[name])
+        self.n_formulas = n_formulas
+        self.cross_peaks, self.fragment_cuts = recipe["cross_peaks"], recipe["fragment_cuts"]
+        self.fragment_alternatives = recipe["fragment_alternatives"]
+        self.pair_fill, self.match_windows = fill, None
+        self._initialize_plan(len(self.order))
+        return self
+
+    def _initialize_plan(self, n: int) -> None:
         self.shape = TOWER_SHAPE
-        self.blocks = [(a, min(a + BLOCK_CANDS, cands.height)) for a in range(0, cands.height, BLOCK_CANDS)]
+        self.blocks = [(a, min(a + BLOCK_CANDS, n)) for a in range(0, n, BLOCK_CANDS)]
         self.windows = [range(a, min(a + WINDOW_BLOCKS, len(self.blocks)))
                         for a in range(0, len(self.blocks), WINDOW_BLOCKS)]
         # Planned so far: each window's parts (`planned`, indices into `parts`), every part's layout and size, and the
@@ -546,8 +566,11 @@ class JointBlocks:
                 if self.cross_peaks:
                     v["cand_formula"][:] = self.formula_id[p.cand]
             return
-        pair_cand, pair_spec = self._pairs(p, part.lo, part.hi)
-        self._evidence(p, p.cand_mol[pair_cand], pair_spec, v)
+        if self.pair_fill is None:
+            pair_cand, pair_spec = self._pairs(p, part.lo, part.hi)
+            self._evidence(p, p.cand_mol[pair_cand], pair_spec, v)
+        else:
+            self.pair_fill(part, v)
 
     def _evidence(self, p: BlockPlan, pair_mol: np.ndarray, pair_spec: np.ndarray, v: dict) -> None:
         """Fragment evidence of these pairs (their molecules into `p.uniq`) into the zeroed views `v`
@@ -570,7 +593,7 @@ class JointBlocks:
     def _warm(self, p: BlockPlan) -> None:
         collate_chunk(self.shape, p.fps, p.graphs, p.fp_at[:1], p.graph_at[:1],
                       out=np.zeros(TOWER_SHAPE.layout()[1], np.uint8))
-        if self.fragment_cuts:
+        if self.fragment_cuts and self.pair_fill is None:
             lay, nbytes = layout(self._evidence_fields(1))
             pair_cand, pair_spec = self._pairs(p, 0, 1)
             self._evidence(p, p.cand_mol[pair_cand], pair_spec, views(np.zeros(nbytes, np.uint8), lay))
@@ -990,13 +1013,36 @@ def encode_query_spectra(model: InverseModel, spectra: SpectrumStore, ids: np.nd
     return torch.cat(embs), torch.cat(states), torch.tensor(lens, device=device, dtype=torch.int16), mzs
 
 
+def joint_inputs(cands: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore, max_peaks: int,
+                 cross_peaks: int, fragment_cuts: int, fragment_alternatives: int, *, mapped=None
+                 ) -> tuple[JointBlocks, np.ndarray]:
+    """Plan inputs in native acquisition and candidate order for scoring or offline pair preparation."""
+    q = queries.select("qid", "spectra").explode("spectra").with_row_index("row")
+    spec_ids = q["spectra"].to_numpy()
+    spec_mz = []
+    for sid in spec_ids:
+        mz, intensity = spectrum_peaks(spectra, int(sid), max_peaks)
+        spec_mz.append(mz[cross_top(intensity, cross_peaks)] if cross_peaks else mz[:0])
+    span = q.group_by("qid").agg(pl.col("row").min().alias("lo"), (pl.col("row").max() + 1).alias("hi"))
+    per_cand = cands.select("qid").join(span, on="qid", how="left", maintain_order="left")
+    assert per_cand["lo"].null_count() == 0, "candidates of queries without spectra"
+    adducts = spectra.adducts
+    assert (spectra.adduct_id[spec_ids] >= 0).all(), "spectra of unknown adducts cannot be annotated"
+    deltas = np.stack([ion_deltas(int(adducts.charge[a]), float(adducts.carrier_mass[a]))
+                       for a in spectra.adduct_id[spec_ids]])
+    blocks = JointBlocks(cands, per_cand["lo"].to_numpy(), per_cand["hi"].to_numpy(), spec_mz, deltas,
+                         spectra.precursor_mz[spec_ids], cross_peaks, fragment_cuts, fragment_alternatives, mapped=mapped)
+    return blocks, spec_ids
+
+
 @torch.no_grad()
 def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore,
                 device, workers: int, pair_sink=None, pair_skip=None, capture: bool = False, *,
                 prepared=None, context=None, reduce: bool = True,
-                domains: tuple[str, ...] | None = None) -> pl.DataFrame | None:
+                domains: tuple[str, ...] | None = None, mapped=None) -> pl.DataFrame | None:
     """`score_candidates` for the graph tower: block by block (`JointBlocks`), the block's distinct molecules embedded
-    and every (spectrum, candidate) pair of it scored by the retrieval score and the cross head. Blocks are collated
+    and every (spectrum, candidate) pair of it scored by the retrieval score and the cross head. `mapped` can supply
+    the candidate-order fingerprint and graph cache rows and their stores, as in `JointBlocks`. Blocks are collated
     in parts by `workers` forked processes (at least one), each part uploaded beside the previous one's kernels
     (`JointBlocks.uploads`); a prepared chunk brings its own (`prepared.items`, as `JointBlocks.uploads` or
     `block_parts` yields them).
@@ -1033,22 +1079,8 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
             end.record()
             gpu_intervals[name].append((begin, end))
     if prepared is None:
-        q = queries.select("qid", "spectra").explode("spectra").with_row_index("row")
-        spec_ids = q["spectra"].to_numpy()
-        spec_mz = []
-        for sid in spec_ids:
-            mz, intensity = spectrum_peaks(spectra, int(sid), cfg["max_peaks"])
-            spec_mz.append(mz[cross_top(intensity, model.cfg.cross_peaks)] if cross else mz[:0])
-        span = q.group_by("qid").agg(pl.col("row").min().alias("lo"), (pl.col("row").max() + 1).alias("hi"))
-        per_cand = cands.select("qid").join(span, on="qid", how="left", maintain_order="left")
-        assert per_cand["lo"].null_count() == 0, "candidates of queries without spectra"
-        adducts = spectra.adducts
-        assert (spectra.adduct_id[spec_ids] >= 0).all(), "spectra of unknown adducts cannot be annotated"
-        deltas = np.stack([ion_deltas(int(adducts.charge[a]), float(adducts.carrier_mass[a])) for a in spectra.adduct_id[spec_ids]])
-        blocks = JointBlocks(cands, per_cand["lo"].to_numpy(), per_cand["hi"].to_numpy(), spec_mz, deltas,
-                             spectra.precursor_mz[spec_ids],
-                             model.cfg.cross_peaks if cross else 0, model.cfg.fragment_cuts,
-                             model.cfg.fragment_alternatives)
+        blocks, spec_ids = joint_inputs(cands, queries, spectra, cfg["max_peaks"], model.cfg.cross_peaks if cross else 0,
+                                        model.cfg.fragment_cuts, model.cfg.fragment_alternatives, mapped=mapped)
         items = blocks.uploads(max(workers, 1), device)  # collating while the spectra are encoded
     else:
         blocks, spec_ids, items = prepared.blocks, prepared.spec_ids, prepared.items

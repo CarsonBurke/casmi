@@ -80,7 +80,7 @@ From `data/tmp/budget_20261121/BUDGET.md` (base variant; board .510):
 | absent, not reached | .06 | 0 | .18 |
 | formula, adduct or input failure | .04 | .10 | .40 |
 
-**What's short is not general spectrum reading on dev.** Rethink T1 (`docs/lead.md:129-133`): on held-out measured
+**What's short is not general spectrum reading on dev.** Rethink T1 (`docs/history/lead-2026-11-20.md:134-141`): on held-out measured
 same-formula pairs, existing readers already match a cross-library reference lookup (writer .93 pub / .95 np,
 against lookup .85/.86). Both are weak only at Tanimoto ≥ .7: writer .77, and even the lookup only .64. The older
 anchor, that "references support about .9", was retracted (`docs/macro-2026-11-20.md` §6): its panels had few

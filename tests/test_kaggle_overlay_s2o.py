@@ -1,11 +1,14 @@
 """The S2o overlay patch (`kaggle/overlay_s2o`): the frozen W1 tree's submit.py and rank.py with omni's channels
 joined before stage 2. Run in a copy of the frozen tree with the patch laid over it, as the staged overlay is."""
 
+import ast
 import json
+import os
 import shutil
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 
 import pytest
@@ -15,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 PY = sys.executable
 PATCH = ROOT / "kaggle/overlay_s2o/src"
 FROZEN = ROOT / "data/kaggle/casmi-overlay-v10-guided/src"  # a worktree links data/ to the main checkout's
+if not FROZEN.is_dir() and ROOT.parent.name == ".worktrees":
+    FROZEN = ROOT.parent.parent / FROZEN.relative_to(ROOT)
 
 pytestmark = pytest.mark.skipif(not FROZEN.is_dir(), reason="the frozen W1 overlay is not staged here")
 
@@ -22,7 +27,7 @@ pytestmark = pytest.mark.skipif(not FROZEN.is_dir(), reason="the frozen W1 overl
 # reads, a row whose ik14 is UNSCORED has no record.
 FAKES = {
     "casmi/omni/serve.py": """
-import argparse, json
+import argparse, json, os
 from pathlib import Path
 import polars as pl
 import torch
@@ -34,6 +39,11 @@ def main():
     for a in ("--table", "--queries", "--spectra", "--ckpt", "--work", "--out", "--precision", "--workers"):
         ap.add_argument(a, required=True)
     a = ap.parse_args()
+    if os.environ.get("CASMI_TEST_PEER") == os.environ.get("CUDA_VISIBLE_DEVICES") and "CASMI_TEST_PEER" in os.environ:
+        assert a.workers == "2"
+        Path(os.environ["CASMI_TEST_STARTED"]).write_text(str(os.getpid()))
+        if "CASMI_TEST_FAIL_PEER" in os.environ:
+            raise RuntimeError("peer CUDA error")
     # Run from the copy beside the W1 tree, as real files: its file-relative data root is the run's tree.
     here = Path(__file__)
     assert not here.is_symlink() and here.resolve().parents[3] == Path.cwd().resolve(), here
@@ -159,6 +169,139 @@ def test_omni_refusing_the_test_store_fails_the_run(tree):
                              Path("work/omni3"))
     """)
     assert done.returncode != 0 and "not the network's" in done.stderr
+
+
+@pytest.mark.slow(reason="imports the frozen tree and runs up to three separate Omni scorers")
+@pytest.mark.parametrize("failure", [None, "child", "launch"])
+def test_stage_two_on_two_devices_preserves_stage_two_evidence_and_rank(tree, tmp_path, failure):
+    done = run(tree, f"""
+        import os
+        import time
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        import numpy as np
+        import polars as pl
+        import torch
+
+        from casmi import submit
+        from casmi.forward import score
+
+        root = Path({str(tmp_path)!r})
+        failure = {failure!r}
+        started = root / "started"
+        qstore = SimpleNamespace(path=Path("store"))
+        queries = pl.DataFrame({{"qid": [0, 1], "spectra": [[0], [1]]}})
+        pool = pl.DataFrame({{"qid": [0, 0, 0, 1, 1, 1], "ik14": ["A", "BB", "CCC", "DD", "E", "FFF"],
+                             "smiles": ["C", "CC", "CCC", "C", "CC", "CCCC"], "score": [5., 3., 1., 4., 2., 1.]}})
+        outputs = []
+
+        def candidate_store(smiles, workers):
+            assert workers == 4
+            assert not started.exists(), "Omni started before the forward cache was read"
+            rows = np.arange(len(smiles))
+            return SimpleNamespace(status=np.zeros(len(rows))), rows
+
+        def score_items(model, store, spectra, items, *args, workers, **kw):
+            assert workers == 4
+            if "CASMI_TEST_PEER" in os.environ and failure != "launch":
+                deadline = time.monotonic() + 20
+                while not started.exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                assert started.exists(), "Omni did not overlap the forward scoring call"
+            return np.arange(len(items)) * -1.25, np.arange(len(items)) * 0.125
+
+        score.candidate_store = candidate_store
+        score.load_model = lambda *a: (SimpleNamespace(cfg=SimpleNamespace(disc=False)), object())
+        score.score_items = score_items
+        score.reads_fingerprints = lambda model: False
+        torch.cuda.current_device = lambda: 0
+        torch.cuda.is_initialized = lambda: False
+
+        def predict(ranker, table):
+            outputs.append(table)
+            return (table["fwd_ll"] + 2 * table["omni_total"]).to_numpy()
+
+        submit.predict = predict
+        submit.visible_gpus = lambda: ["4"]
+        args = pool, queries, qstore, Path("forward.pt"), Path("ranker"), 2, 4
+        omni = Path("data/models/omni")
+        serial = submit.rerank(*args, root / "serial", omni=omni)
+
+        submit.visible_gpus = lambda: ["4", "7"]
+        os.environ.update(CASMI_TEST_PEER="7", CASMI_TEST_STARTED=str(started))
+        if failure == "child":
+            os.environ["CASMI_TEST_FAIL_PEER"] = "1"
+        if failure == "launch":
+            popen = submit.subprocess.Popen
+
+            def launch(args, **kwargs):
+                if args[1:3] == ["-c", submit.OMNI_PART]:
+                    raise OSError("cannot start peer")
+                return popen(args, **kwargs)
+
+            submit.subprocess.Popen = launch
+        parallel = submit.rerank(*args, root / "parallel", omni=omni)
+        assert outputs[0].equals(outputs[1])
+        assert serial.equals(parallel)
+        assert serial["score"].to_numpy().tobytes() == parallel["score"].to_numpy().tobytes()
+        assert not (root / "parallel/omni").exists()
+        print("exact")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert "overlapping forward on GPU 7" in done.stdout
+    assert ("retrying serially" in done.stdout) == bool(failure)
+    assert done.stdout.splitlines()[-1] == "exact"
+
+
+def test_omni_guard_stops_scorer_and_worker_if_submit_is_killed(tmp_path):
+    submit = ast.parse((PATCH / "casmi/submit.py").read_text())
+    guard, = [ast.literal_eval(n.value) for n in submit.body if isinstance(n, ast.Assign)
+              and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "OMNI_PART"]
+    package = tmp_path / "casmi/omni"
+    package.mkdir(parents=True)
+    (package.parent / "__init__.py").touch()
+    (package / "__init__.py").touch()
+    (package / "serve.py").write_text(textwrap.dedent("""\
+        import os, subprocess, sys, time
+        from pathlib import Path
+
+        worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        out = Path(sys.argv[1])
+        tmp = out.with_suffix(".tmp")
+        tmp.write_text(f"{os.getpid()} {worker.pid}")
+        tmp.replace(out)
+        worker.wait()
+        """))
+    pids = tmp_path / "pids"
+    launch = textwrap.dedent("""\
+        import os, subprocess, sys
+        subprocess.Popen([sys.executable, "-c", sys.argv[1], str(os.getpid()), sys.argv[2]],
+                         start_new_session=True).wait()
+        """)
+
+    def stopped(pid):
+        path = Path(f"/proc/{pid}/stat")
+        try:
+            return path.read_text().rpartition(") ")[2].startswith("Z ")
+        except FileNotFoundError:
+            return True
+
+    process = subprocess.Popen([PY, "-c", launch, guard, str(pids)], cwd=tmp_path,
+                               env={**os.environ, "PYTHONPATH": str(tmp_path)})
+    try:
+        deadline = time.monotonic() + 5
+        while not pids.is_file() and process.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        scorer, worker = map(int, pids.read_text().split())
+        assert not stopped(scorer) and not stopped(worker)
+    finally:
+        process.kill()
+        process.wait(timeout=5)
+    deadline = time.monotonic() + 5
+    while (not stopped(scorer) or not stopped(worker)) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert stopped(scorer) and stopped(worker)
 
 
 def test_queries_without_a_readable_spectrum_are_null_by_design_but_bounded(tree):
