@@ -78,3 +78,11 @@ The user service `c3-neural-writer-after-25966.service` is active with
 snapshot `b7af46797d02`. It dispatches the matched raw conversion read.
 The native scorer accepts its exact mixed candidate ledger once the
 writer output is available.
+
+### 2026-11-25 · Signed 12,000-step release admitted
+
+Writer job 25966 completed and the producer selected its step-12,000
+checkpoint. CPU 26383 admitted the signed release. The existing
+controller launched GPU 26384 on the unchanged 3,816 prompt and 330,800
+attempt schedule. The raw draw verdict remains pending.
+[Writer release](../../data/tmp/writer_analog_20261124/runs/analog_v2_clean/writer_release.json).

@@ -116,7 +116,18 @@ def c3_key_scan_inputs(c3: Path) -> dict:
             for role, file in (("guard_keys", "guard_keys.parquet"), ("guard_rows", "guard_rows.npy"))}
 
 
-def read_admission(data: Path, c3: Path, guards: dict) -> tuple[dict, dict, pl.Series, np.ndarray, np.ndarray, np.ndarray, dict]:
+def union_copy_groups(existing: np.ndarray, registered: np.ndarray) -> np.ndarray:
+    from casmi.data.mirrors import groups
+
+    if existing.shape != registered.shape or existing.ndim != 1:
+        raise ValueError("Copy closures must use the same physical acquisition namespace")
+    rows = np.arange(len(existing), dtype=np.int64)
+    old, new = existing != rows, registered != rows
+    return groups(len(rows), np.r_[rows[old], rows[new]], np.r_[existing[old], registered[new]])
+
+
+def read_admission(data: Path, c3: Path, guards: dict, *, v3_copy: dict | None = None
+                   ) -> tuple[dict, dict, pl.Series, np.ndarray, np.ndarray, np.ndarray, dict]:
     joint_path = data / GUARD
     joint = read_json(joint_path)
     native_path = data / NATIVE
@@ -156,6 +167,14 @@ def read_admission(data: Path, c3: Path, guards: dict) -> tuple[dict, dict, pl.S
     ]))
     fit = load_array(output_path(joint_path, joint, "fit-scans.npy"))
     copies = physical_groups(data, joint, rag)
+    if v3_copy is not None:
+        from scripts.editsearch.c3_mixed_pack import copy_guard
+
+        registered, blocked_roots, proof = copy_guard(data, c3)
+        if proof != v3_copy:
+            raise ValueError("The preference copy closure differs from the released writer")
+        copies = union_copy_groups(copies, registered)
+        held_rows = np.r_[held_rows, np.flatnonzero(np.isin(registered, blocked_roots, kind="table"))]
     if not len(held_rows) or held_rows.min() < 0 or held_rows.max() >= len(copies):
         raise ValueError("A held scan does not address the signed serving library")
     fit = fit[~np.isin(copies[fit], np.unique(copies[held_rows]), kind="table")]
@@ -164,6 +183,7 @@ def read_admission(data: Path, c3: Path, guards: dict) -> tuple[dict, dict, pl.S
         **guards,
         "native_roster": native_stamp, "iso_rag_input": receipt.file_digest(rag_path), "joint_guard": guard_stamp,
         "omni_owner_guard": receipt.file_digest(omni_path), "selection_guard": receipt.file_digest(select_path),
+        **({"v3_copy_closure": v3_copy} if v3_copy is not None else {}),
     }
 
 
@@ -337,7 +357,8 @@ def native_inputs(data: Path, pack: Path, c3: Path, fit_guard: Path, max_scans: 
     guard = read_json(fit_guard)
     if any(guards[name] != {field: guard["inputs"][name][field] for field in ("bytes", "sha256")} for name in guards):
         raise ValueError("The guarded writer pack does not bind the C3 key/scan exclusions")
-    joint, rag, blocked, fit, blocked_owners, copies, inputs = read_admission(data, c3, guards)
+    joint, rag, blocked, fit, blocked_owners, copies, inputs = read_admission(
+        data, c3, guards, v3_copy=guard["inputs"].get("v3_copy_closure"))
     mol_path, role_path = guarded_pack(pack, fit_guard)
     roles = load_array(role_path)
 
@@ -551,6 +572,9 @@ def attach(pack: Path, release: Path, cohort: Path, verifier: Path, out: Path) -
     for role in ("guard_keys", "guard_rows"):
         if fit["inputs"][role] != writer["manifest"]["inputs"][role]:
             raise ValueError(f"Preference cohort has a different {role}")
+    closure = read_json(writer["fit_guard"])["inputs"].get("v3_copy_closure")
+    if fit["inputs"].get("v3_copy_closure") != closure:
+        raise ValueError("Preference fit and development split must bind the full writer copy closure")
     for file, role in (("spectra.parquet", "pack_spectra"), ("molecules.parquet", "pack_molecules"), ("vocab.json", "vocab")):
         require_digest(pack / file, fit["inputs"][role])
     for name in ("queries.parquet", "candidates.parquet"):

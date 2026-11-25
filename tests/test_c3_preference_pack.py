@@ -146,3 +146,12 @@ def test_fit_dev_reserves_transitive_copy_components_before_rewards():
     assert not np.intersect1d(copies[train], copies[dev]).size
     with pytest.raises(ValueError, match="two independent"):
         split_fit(queries.head(3), copies)
+
+
+def test_union_copy_groups_rejects_transitive_copy_split():
+    from scripts.editsearch.c3_preference_pack import union_copy_groups
+
+    existing = np.asarray([0, 0, 2, 3, 4, 5])
+    registered = np.asarray([0, 1, 1, 3, 3, 5])
+    result = union_copy_groups(existing, registered)
+    assert result.tolist() == [0, 0, 0, 3, 3, 5]

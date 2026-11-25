@@ -128,3 +128,17 @@ fit. The [matched round controller](2026-11-25_c3-iterate_matched-rounds.md) now
 follows terminal job 25966 and checks the rebuilt fit and carrier digests before
 starting fit-only reward packing. The registered objectives, matched controls,
 profile gate, compute budgets and late-read rules still apply.
+
+### 2026-11-25 · Final release and fit/development copy closure
+
+Writer 25966 completed and the producer signed step 12,000. The preference
+stage now unions the older ISO-RAG containment copies with the exact V3
+copy components named in the writer fit guard. Recompute the held-root
+veto over the combined components before partitioning the fit and
+development queries. Carry that proof from the fit stage into reward
+attachment. This closes the fit/development transitive-copy gap.
+Keep the registered 512 bags, 24-candidate maximum and objective profile
+gates. Predict the extra guard still provides at least 512 informative
+bags. The required union is one connected-component read and one
+projection of the non-identity edges. Allow up to 20 more CPU-s and
+.5 GiB peak anonymous over the existing CPU estimate, within the same cap.
