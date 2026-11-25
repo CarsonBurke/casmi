@@ -3166,3 +3166,10 @@ support of the 1,100 archived requests, including the unscored extension.
 The matching readers are under `scripts/bayes_posterior/`. They reference
 existing score and structure archives without duplicating candidate tensors.
 [Posterior evaluation](experiments/2026-11-25_bayes-posterior_w1-mixed-evidence.md)
+
+`data/tmp/c3_w1_served_founders_20261125/` holds the served-only founder ablation.
+`profile/` (176 KiB) binds the 137 frozen W1 requests and 2,584 issued proposals.
+`read.json` is the separate late key support comparison against the exact full-founder
+reference. `scripts/editsearch/c3_w1_live_profile.py --served-only` and
+`scripts/editsearch/c3_w1_served_read.py` build the results.
+[Served founder experiment](experiments/2026-11-25_c3-iterate_w1-served-founders.md)

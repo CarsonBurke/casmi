@@ -120,6 +120,34 @@ def _rank(rows: pl.DataFrame, source: str, tie_order: str | None = None, *, cap:
                                  score=pl.col("score").cast(pl.Float64)).select(SEEDS)
 
 
+def _issued_db(data: Path, qids: pl.LazyFrame, issue_queries: dict) -> tuple[pl.LazyFrame, dict]:
+    build = read_json(data / ISSUED / "build.json")
+    if _digest(build["outputs"]["queries.parquet"]) != issue_queries:
+        raise ValueError("W1 DB drawings come from another issued query release")
+    stamp = _digest(build["outputs"]["rows.parquet"])
+    path = require_digest(data / ISSUED / "rows.parquet", stamp)
+    rows = (pl.scan_parquet(path).filter((pl.col("source") == "listed") & pl.any_horizontal(
+        pl.col("in_pubchem", "in_coconut", "in_lotus").fill_null(False)))
+            .select(*DRAW, "formula", archive_key="metric_key", archive_smiles="issued_smiles",
+                    historical="w1_score", archive_rank="w1_raw_rank")
+            .join(qids, on="qid", how="semi"))
+    return rows, stamp
+
+
+def _served_db(data: Path, qids: pl.DataFrame, blocked: pl.Series, issue_queries: dict) -> tuple[pl.DataFrame, dict]:
+    """Use the signed served DB order without opening any offline score roster."""
+    rows, stamp = _issued_db(data, qids.select("qid").lazy(), issue_queries)
+    eligible = (rows.rename({"archive_key": "mkey", "archive_smiles": "smiles", "historical": "score"})
+                .filter(~pl.col("mkey").is_in(blocked.implode()) & pl.col("mkey").str.contains(r"^[A-Z]{14}$")
+                        & pl.col("smiles").str.len_chars().gt(0) & pl.col("score").is_finite()
+                        & (pl.col("archive_rank") > 0))
+                .collect())
+    selected = _rank(eligible, "db_w1_historical", "archive_rank")
+    return selected, {"issue_manifest": receipt.file_digest(data / ISSUED / "build.json"),
+                      "exact_issued_rows": stamp, "eligible_drawings": len(eligible),
+                      "selection": "guarded listed DB drawings in plain W1 rank across served formulas"}
+
+
 def _db(data: Path, qids: pl.DataFrame, blocked: pl.Series, freeze: dict, guards: dict, *,
         cap: int = CAP) -> tuple[pl.DataFrame, dict]:
     release = data / SPEC / "v2-scores/score.json"
@@ -134,17 +162,11 @@ def _db(data: Path, qids: pl.DataFrame, blocked: pl.Series, freeze: dict, guards
         raise ValueError("Spec2FP W1 does not bind the registered shortlist key, query or outer guard")
     score_path = require_digest(release.with_name("w1.parquet"), manifest["output"])
     shortlist = require_digest(data / SHORTLIST, pack["roster"])
-    issued = read_json(data / ISSUED / "build.json")["outputs"]
-    historical = require_digest(data / ISSUED / "rows.parquet", _digest(issued["rows.parquet"]))
     q = qids.select("qid").lazy()
     rows = (pl.scan_parquet(shortlist).select(*DRAW, "formula", "smiles").join(q, on="qid", how="semi"))
     spec = (pl.scan_parquet(score_path).select(*DRAW, "formula", "mkey", spec="spec2fp")
             .join(q, on="qid", how="semi"))
-    old = (pl.scan_parquet(historical).filter((pl.col("source") == "listed") & pl.any_horizontal(
-        pl.col("in_pubchem", "in_coconut", "in_lotus").fill_null(False)))
-           .select(*DRAW, "formula", archive_key="metric_key", archive_smiles="issued_smiles",
-                   historical="w1_score", archive_rank="w1_raw_rank")
-           .join(q, on="qid", how="semi"))
+    old, historical = _issued_db(data, q, signed["historical_manifest"])
     common = (old.join(rows, on=[*DRAW, "formula"], how="inner", validate="1:1")
               .join(spec, on=[*DRAW, "formula"], how="inner", validate="1:1").collect())
     exact = common.filter((pl.col("mkey") == pl.col("archive_key")) & (pl.col("smiles") == pl.col("archive_smiles"))
@@ -154,7 +176,7 @@ def _db(data: Path, qids: pl.DataFrame, blocked: pl.Series, freeze: dict, guards
                             & pl.col("historical").is_finite() & (pl.col("archive_rank") > 0))
     arms = (_rank(eligible.with_columns(score=pl.col("spec")), "db_spec2fp", cap=cap),
             _rank(eligible.with_columns(score=pl.col("historical")), "db_w1_historical", "archive_rank", cap=cap))
-    return pl.concat(arms), {"shortlist": pack["roster"], "exact_issued_rows": _digest(issued["rows.parquet"]),
+    return pl.concat(arms), {"shortlist": pack["roster"], "exact_issued_rows": historical,
                             "spec2fp_receipt": receipt.file_digest(release), "spec2fp_pack": manifest["pack"],
                             "spec2fp_scores": manifest["output"], "model": score["model"],
                             "physical_join_rows": len(common), "exact_drawings": len(exact),
@@ -233,7 +255,7 @@ def w1_inputs(data: Path, *, db_cap: int = CAP) -> tuple[pl.DataFrame, pl.DataFr
                                     "denominator": COUNTS, "observed_formula": "metadata only; no oracle formula choice"}
 
 
-def w1_live_inputs(data: Path, requested: pl.Series) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
+def w1_live_inputs(data: Path, requested: pl.Series, *, served_only: bool = False) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
     """Project requested bags by qid from the entire frozen W1 slate without its loss strata or truths."""
     if requested.n_unique() != len(requested) or requested.null_count():
         raise ValueError("the live W1 gate must select distinct known query IDs")
@@ -248,7 +270,9 @@ def w1_live_inputs(data: Path, requested: pl.Series) -> tuple[pl.DataFrame, pl.D
     queries, bags, authority, native = _native(data, roster, freeze)
     blocked, guards = _embargo(data, freeze)
     active = queries.filter(~pl.col("exclude_from_strict_w1"))
-    db, db_proof = _db(data, active.select("qid"), blocked, freeze, guards)
+    db, db_proof = (_served_db(data, active.select("qid"), blocked, freeze["binding"]["inputs"]["historical_manifest"])
+                    if served_only
+                    else _db(data, active.select("qid"), blocked, freeze, guards))
     analogs, analog_proof = _analogs(data, active, bags, authority, guards, blocked)
     seeds = pl.concat([db, analogs])
     if seeds["mkey"].is_in(blocked.implode()).any():
