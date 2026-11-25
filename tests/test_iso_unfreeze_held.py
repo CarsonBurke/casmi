@@ -1,21 +1,36 @@
 import json
+import sys
 
 import numpy as np
 import polars as pl
 import pytest
 
 from casmi import receipt
+from scripts.iso_unfreeze import held
 from scripts.iso_unfreeze.held import (
     ARMS,
+    FIT_STEPS,
     _cap_full,
     _clean_keys,
+    _final_fit_contract,
     _fit_contract,
+    _h1_same_formula,
     _label_clean_aliases,
     _projection,
     _publish,
+    _w1_copy_flags,
     query_rr,
     shard,
 )
+
+
+def test_layout_cli_binds_prepared_input_and_output(tmp_path, monkeypatch):
+    seen = []
+    prepared, out = tmp_path / "sealed", tmp_path / "layout.json"
+    monkeypatch.setattr(sys, "argv", ["held", "layout", "--prepared", str(prepared), "--out", str(out)])
+    monkeypatch.setattr(held, "layout", lambda source, target, units: seen.append((source, target, units)))
+    held.main()
+    assert seen == [(prepared, out, 1)]
 
 
 def test_projection_matches_native_drawing_and_geometry(tmp_path):
@@ -30,6 +45,35 @@ def test_projection_matches_native_drawing_and_geometry(tmp_path):
         _projection(tmp_path, slate.with_columns(row=pl.lit(8)))
     with pytest.raises(ValueError, match="missing"):
         _projection(tmp_path, slate.with_columns(ik14=pl.lit("absent")))
+
+
+def test_w1_containment_flags_match_exact_query_identities(tmp_path):
+    queries = pl.DataFrame({"qid": [2, 3], "pool": ["pub", "pub"], "cls": ["C2", "C3"],
+                            "metric_key": ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB"]})
+    flags_path = tmp_path / "w1-query-flags.parquet"
+    flags = queries.rename({"metric_key": "truth_key"}).with_columns(
+        exclude_from_strict_w1=pl.Series([True, False]),
+    )
+    flags.write_parquet(flags_path)
+    receipt.write(tmp_path / "manifest.json", {
+        "outputs": {flags_path.name: receipt.file_digest(flags_path)},
+        "counts": {"w1_source_copy_qids": [2]},
+    })
+    signed, path = _w1_copy_flags(queries.reverse(), tmp_path)
+    assert path == flags_path and signed.filter("exclude_from_strict_w1")["qid"].to_list() == [2]
+    with pytest.raises(ValueError, match="different signed query roster"):
+        _w1_copy_flags(queries.with_columns(metric_key=pl.lit("CCCCCCCCCCCCCC")), tmp_path)
+
+
+def test_h1_primary_rank_excludes_other_formulas():
+    rows = pl.DataFrame({"qid": [1, 1, 2], "formula": ["CO", "CO2", "CO"],
+                         "ik14": ["a", "b", "c"], "mkey": ["a", "b", "c"],
+                         "is_true": [True, False, True], "frozen": [.1, .2, .3], "unfrozen": [.3, .2, .1]})
+    queries = pl.DataFrame({"qid": [1, 2], "formula": ["CO", "CO"]})
+    same = query_rr(queries, _h1_same_formula(rows, queries), ARMS)
+    full = query_rr(queries, rows, ARMS)
+    assert same["frozen"].to_list() == [1.0, 1.0]
+    assert full["frozen"].to_list() == [.5, 1.0]
 
 
 def test_clean_z_resolves_shared_exact_frontier_and_keeps_missing_queries():
@@ -91,6 +135,12 @@ def test_fit_contract_only_ignores_the_registered_backbone_treatment():
     with pytest.raises(ValueError, match="strict Stage 3"):
         _fit_contract({"fit_binding": {"plan": {}}})
 
+    final = checkpoint("top-gnn", .15, FIT_STEPS) | {"val": {"val_ce": .3}}
+    assert _final_fit_contract(final)[1]["step"] == FIT_STEPS
+    for invalid in (final | {"step": FIT_STEPS - 1}, final | {"val": None}):
+        with pytest.raises(ValueError, match="requires the final"):
+            _final_fit_contract(invalid)
+
 
 def test_sharding_preserves_whole_query_membership_and_balances_acquisitions(tmp_path):
     native, old, new = (tmp_path / name for name in ("native", "sealed", "sharded"))
@@ -108,7 +158,7 @@ def test_sharding_preserves_whole_query_membership_and_balances_acquisitions(tmp
     proposal = rows.select("qid", "ik14", score=pl.col("row").cast(pl.Float64))
     part = _publish(old, "w1", native, rows, proposal, "union-topk")
     original = {"config": {"panel": "w1", "parts": {"w1": part}, "queries": receipt.file_digest(old / "queries.parquet")},
-                "inputs": {"backbone": {"sha256": "fixture"}}}
+                "inputs": {"backbone": {"sha256": "fixture"}, "w1_copy_flags": {"sha256": "fixture"}}}
     receipt.write(old / "manifest.json", original)
 
     shard(old, new, target=4)
