@@ -3583,6 +3583,30 @@ bags, 2,048 candidate rows and a signed count reuse/missing partition.
 rival and joint-geometry receipts without creating a new packed store.
 [Capacity read](experiments/2026-11-25_foundations_stage3-bag-capacity.md)
 
+### Full-slate W1 C3 writer qualification
+
+`data/tmp/c3_open_20261126/w1/` holds the 550 label-free ABSENT routes, the measured 20 ppm formula posterior,
+2,741 blind and 550 supplied-formula prompts, two 24k v4 token tapes, exact-formula proposal ledgers and the late
+formula and pool read (17 MiB). [The writer driver](../scripts/aligned/w1_c3_writer.py) builds route, plans, tapes
+and formula-checked spellings. The existing fitted formula predictor builds the bound formula rank table.
+`issuance/full-read/` joins sealed single-key slot policies to the frozen 1,371,319-row W1 stage2 + legacy 2q
+parent, with strict/full, disjoint and class outcomes. The [issue reader](../scripts/editsearch/c3_w1_writer_issue.py)
+builds the nomination receipts and full-slate outcomes (the containing `issuance/` tree is about 2.4 MiB).
+`w1-lineage/` (24 KiB) has an independent precursor, donor and training ancestry replay. These evaluation
+artifacts carry no fit inputs or deployment configuration.
+[W1 writer read](experiments/2026-11-26_codex-c3-open_w1-writer-issuance.md)
+
+`data/tmp/c3_open_20261126/z_np/` holds the equal-budget archived allocations and a physically bound blind
+five-formula run over 203 active and 204 total z_np bags. Its `blind_v4/` subdirectory holds 1,015 sealed prompts,
+103,936 generated sequences, canonical proposal ranks, and the late truth-key read (about 20 MiB).
+[The blind writer driver](../scripts/aligned/z_np_c3_writer.py) builds the plans and ranks, and the
+grouped sampler in `z_np/tail.py` completes the remaining formula ranks. `z_refine/` holds the same-panel
+256+256 continuation and donor-core experiment with parent plans, decode tapes, and exact-key readouts (25 MiB).
+Its [driver](../data/tmp/c3_open_20261126/z_refine/refine.py) reuses the signed acquisition and the shared
+structure annotation cache. Both are evaluation-only.
+[Formula and donor allocation](experiments/2026-11-26_codex-c3-open_z-np-branch-replay.md) ·
+[Continuation and donor cores](experiments/2026-11-26_codex-c3-open_z-np-v4-refinement.md)
+
 ### Blind clean-z neural formula portfolio
 
 `data/tmp/c3_neural_portfolio_20261125/portfolio/` (1.3 MiB) binds the
