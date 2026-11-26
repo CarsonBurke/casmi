@@ -31,6 +31,7 @@ from casmi.omni.contracts import (
     StructureOut,
     lattice_index,
     structure_index,
+    units as native_units,
 )
 from casmi.omni.model import OmniModel
 from casmi.omni.pathways import FragmentEnergyPathways
@@ -91,6 +92,7 @@ class BackboneOut(NamedTuple):
     native_gen_loss: torch.Tensor | None = None  # () averaged exact truth-only native physics loss
 
     fragment_routes: NativeRouteIndex | None = None  # native instance formula -> drawn fragment slots
+    omni_r_cell: torch.Tensor | None = None  # optional (cells,) float32 native Omni Readout R_cell score
 
 
 def native_fragment_routes(batch: dict[str, torch.Tensor], views: dict[str, torch.Tensor]) -> NativeRouteIndex:
@@ -180,13 +182,14 @@ def extract_backbone(
     gen_lin_weight: float = .5,
     gen_veto_weight: float = .5,
     fragment_routes: bool = False,
+    omni_readout: bool = False,
 ) -> BackboneOut:
     """Read atom and row states, kinetic likelihood, and matched edges from one native pass."""
     trainable = torch.is_grad_enabled() and getattr(net, "_iso_unfrozen", False)
     with torch.set_grad_enabled(trainable):
         return _extract_backbone(
             net, v, shape, hits, read, trainable and net._iso_rematerialize, carrier_product, intensity_physics,
-            physics_mask, gen_lin_weight, gen_veto_weight, fragment_routes,
+            physics_mask, gen_lin_weight, gen_veto_weight, fragment_routes, omni_readout,
         )
 
 
@@ -270,7 +273,7 @@ def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniSha
                       recompute: bool, carrier_product: bool, intensity_physics: bool = False,
                      physics_mask: torch.Tensor | None = None,
                      gen_lin_weight: float = .5, gen_veto_weight: float = .5,
-                     fragment_routes: bool = False) -> BackboneOut:
+                     fragment_routes: bool = False, omni_readout: bool = False) -> BackboneOut:
     cfg = net.cfg
     v = net.spectral_views(v)
     b, x = expand(v, shape)
@@ -301,6 +304,23 @@ def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniSha
                                                linear_weight=gen_lin_weight, veto_weight=gen_veto_weight)
     if e.table is None or s.row_state is None:
         raise RuntimeError("Backbone omni model must have kinetics emission with edge table and row_state")
+
+    omni_r_cell = None
+    if omni_readout and net.readout is not None and shape.units > 0 and shape.cells > 0:
+        with torch.no_grad():
+            t_r = e.table
+            rs_det = s._replace(row_state=s.row_state.detach())
+            re_det = e._replace(
+                table=t_r._replace(
+                    dmz=t_r.dmz.detach(),
+                    ppm=t_r.ppm.detach(),
+                    log_share=t_r.log_share.detach(),
+                )
+            )
+            omni_r_cell, _ = net.readout(
+                rs_det, q, re_det, batch, v, shape, native_units(v, shape), read=True
+            )
+            omni_r_cell = omni_r_cell.detach().float()
 
     # Derive each batch molecule's neutral formula vector `(M, 16)` int16 from its 0-cut max over formula rows.
     fmol = s_index["formula_mol"].long()
@@ -357,6 +377,7 @@ def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniSha
         formula_valid=fvalid,
         native_gen_loss=native_gen_loss,
         fragment_routes=native_fragment_routes(batch, v) if fragment_routes else None,
+        omni_r_cell=omni_r_cell,
         **(
             (
                 carrier_product_metadata(net, v, batch, s_index, q.gate)

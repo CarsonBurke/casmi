@@ -201,6 +201,22 @@ class Stage3TrainConfig:
     strict_split: bool = False
     fixed_steps: int = 0  # A predetermined update count with no model selection on internal packs.
     fit_exclusions: str = ""
+    # Stage 4 / E2E v6 upgrades (all default to exact legacy values for v1-v5 parity)
+    d_q: int = 0
+    q_heads: int = 0
+    q_ffn_mult: int = 0
+    n_fourier: int = 16
+    q_peak_mlp: bool = False
+    q_strip_density: bool = False
+    d_con: int = 256
+    fp_hidden: int = 0
+    con_zero_init_mol: bool = False
+    con_init_scale: float = 0.0
+    use_omni_readout: bool = False
+    init_qbag: str = ""
+    qbag_lr_scale: float = 0.20
+    qbag_l2_sp_weight: float = 1e-2
+    scalar_lr_mult: float = 1.0
 
 
 class _S3Prefetcher:
@@ -364,8 +380,32 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         intensity_physics=cfg.intensity_physics,
         conserved_peak_mass=cfg.conserved_peak_mass,
         detach_ll_in_ce=cfg.detach_ll_in_ce,
+        d_q=cfg.d_q,
+        q_heads=cfg.q_heads,
+        q_ffn_mult=cfg.q_ffn_mult,
+        n_fourier=cfg.n_fourier,
+        q_peak_mlp=cfg.q_peak_mlp,
+        q_strip_density=cfg.q_strip_density,
+        d_con=cfg.d_con,
+        fp_hidden=cfg.fp_hidden,
+        con_zero_init_mol=cfg.con_zero_init_mol or bool(cfg.init_qbag),
+        con_init_scale=cfg.con_init_scale,
+        use_omni_readout=cfg.use_omni_readout,
     )
     model = IsoFormer(mcfg).to(device)
+    if cfg.init_qbag:
+        qbag_path = Path(cfg.init_qbag)
+        if not qbag_path.is_absolute():
+            qbag_path = ROOT / qbag_path
+        qck = load_checkpoint(qbag_path)
+        loaded_q, missing_q = model.load_pretrained_qbag(
+            qck.get("model", qck), anchor=cfg.qbag_l2_sp_weight > 0.0, zero_init_mol=True
+        )
+        print(
+            f"Loaded pretrained Q_bag+Contrastive from {qbag_path.name}: {len(loaded_q)} tensors "
+            f"(missing={len(missing_q)}, lr_scale={cfg.qbag_lr_scale}, l2_sp={cfg.qbag_l2_sp_weight})",
+            flush=True,
+        )
     if model.graph_adapter is not None:
         model.graph_adapter.load_from_omni(backbone)
         print(f"Initialised {cfg.graph_adapter_layers}L GraphAdapter from sealed backbone {bb_path.name} (L2-SP={cfg.l2_sp_weight})", flush=True)
@@ -401,7 +441,7 @@ def evaluate_s3_val(
             if model.cfg.library_route_events != "none" and meta.library_features is not None and pre.route_plan is None:
                 bb_kw["fragment_routes"] = True
             bb = extract_backbone(backbone, v, sh, cfg.hits, read=True, carrier_product=model.cfg.use_carrier_product,
-                                  **bb_kw)
+                                  omni_readout=model.cfg.use_omni_readout, **bb_kw)
             bag, _u = build_peak_bag(
                 v, bb, sh, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
                 peak_dropout=0.0, compute_ann=model.cfg.use_subformula_ann, pre=pre,
@@ -526,6 +566,10 @@ def _joint_fit_parts(cfg: Stage3TrainConfig, model, backbone, sha: str | None) -
         scales = {id(p): cfg.graph_adapter_lr_scale for p in model.graph_adapter.parameters()}
     else:
         scales = {}
+    if cfg.init_qbag:
+        for p in model.pretrained_qbag_parameters():
+            if not getattr(p, "scalar", False):
+                scales[id(p)] = cfg.qbag_lr_scale
     selected, anchors = _select_backbone(cfg, backbone)
     params, opts = _optimizer_parts(model, backbone, selected, cfg, scales=scales)
     return _FitParts(backbone, model, selected, anchors, sha, params, opts)
@@ -602,6 +646,17 @@ def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
         optimizer_config.pop("s2_every", None)
     if cfg.truth_gauge_weight == 0.0:
         optimizer_config.pop("truth_gauge_weight", None)
+    for k, default in (
+        ("d_q", 0), ("q_heads", 0), ("q_ffn_mult", 0), ("n_fourier", 16),
+        ("q_peak_mlp", False), ("q_strip_density", False), ("d_con", 256),
+        ("fp_hidden", 0), ("con_zero_init_mol", False), ("con_init_scale", 0.0),
+        ("use_omni_readout", False), ("init_qbag", ""), ("scalar_lr_mult", 1.0),
+    ):
+        if getattr(cfg, k) == default:
+            optimizer_config.pop(k, None)
+    if not cfg.init_qbag:
+        optimizer_config.pop("qbag_lr_scale", None)
+        optimizer_config.pop("qbag_l2_sp_weight", None)
     return optimizer_config
 
 
@@ -694,7 +749,7 @@ def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg:
                          gen_lin_weight=cfg.gen_lin_weight, gen_veto_weight=cfg.gen_miss_weight)
         unfrozen = getattr(backbone, "_iso_unfrozen", False)
         bb = extract_backbone(backbone, v, shape, cfg.hits, read=(meta is not None and not unfrozen),
-                              carrier_product=mcfg.use_carrier_product, **bb_kw)
+                              carrier_product=mcfg.use_carrier_product, omni_readout=mcfg.use_omni_readout, **bb_kw)
         if require_edges:
             torch._assert_async((bb.edge_overflow == 0).all(), "Stage 3 co-trainer kinetic edge overflow")
         hard = {"hard_k": cfg.hard_k} if meta is None else {}
@@ -1208,6 +1263,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                 l3_tot = l3_tot + cfg.trunk_l2_sp_weight * model.trunk_l2_sp_loss()
             elif not cfg.init_stage2 and cfg.l2_sp_weight > 0.0:
                 l3_tot = l3_tot + cfg.l2_sp_weight * model.l2_sp_loss()
+            if cfg.init_qbag and cfg.qbag_l2_sp_weight > 0.0:
+                l3_tot = l3_tot + cfg.qbag_l2_sp_weight * model.qbag_l2_sp_loss()
             if parts.anchors:
                 l3_tot = l3_tot + cfg.backbone_l2_sp_weight * _l2_sp(tuple(parts.selected.values()), parts.anchors)
             torch._assert_async(torch.isfinite(l3_tot), "nonfinite Stage 3 bag loss")
@@ -1429,6 +1486,22 @@ def main(argv: list[str] | None = None) -> None:
                         help="linear-intensity JSD or legacy intensity term weight inside L_gen")
         sp.add_argument("--gen-miss-weight", type=float, default=0.5,
                         help="missing-mass false-positive veto weight inside L_gen")
+        sp.add_argument("--q-layers", type=int, default=3)
+        sp.add_argument("--d-q", type=int, default=0)
+        sp.add_argument("--q-heads", type=int, default=0)
+        sp.add_argument("--q-ffn-mult", type=int, default=0)
+        sp.add_argument("--n-fourier", type=int, default=16)
+        sp.add_argument("--q-peak-mlp", action="store_true")
+        sp.add_argument("--q-strip-density", action="store_true")
+        sp.add_argument("--d-con", type=int, default=256)
+        sp.add_argument("--fp-hidden", type=int, default=0)
+        sp.add_argument("--con-zero-init-mol", action="store_true")
+        sp.add_argument("--con-init-scale", type=float, default=0.0)
+        sp.add_argument("--use-omni-readout", action="store_true")
+        sp.add_argument("--init-qbag", default="")
+        sp.add_argument("--qbag-lr-scale", type=float, default=0.20)
+        sp.add_argument("--qbag-l2-sp-weight", type=float, default=1e-2)
+        sp.add_argument("--scalar-lr-mult", type=float, default=1.0)
         sp.add_argument("--strict-split", action="store_true")
         sp.add_argument("--fixed-steps", type=int, default=0)
         sp.add_argument("--fit-exclusions", default="", help="signed blocked-fit-bags.parquet for both arms")
@@ -1506,6 +1579,22 @@ def main(argv: list[str] | None = None) -> None:
         fragment_energy_pathways=args.fragment_energy_pathways,
         gen_lin_weight=args.gen_lin_weight,
         gen_miss_weight=args.gen_miss_weight,
+        q_layers=args.q_layers,
+        d_q=args.d_q,
+        q_heads=args.q_heads,
+        q_ffn_mult=args.q_ffn_mult,
+        n_fourier=args.n_fourier,
+        q_peak_mlp=args.q_peak_mlp,
+        q_strip_density=args.q_strip_density,
+        d_con=args.d_con,
+        fp_hidden=args.fp_hidden,
+        con_zero_init_mol=args.con_zero_init_mol,
+        con_init_scale=args.con_init_scale,
+        use_omni_readout=args.use_omni_readout,
+        init_qbag=args.init_qbag,
+        qbag_lr_scale=args.qbag_lr_scale,
+        qbag_l2_sp_weight=args.qbag_l2_sp_weight,
+        scalar_lr_mult=args.scalar_lr_mult,
         strict_split=args.strict_split,
         fixed_steps=args.fixed_steps,
         fit_exclusions=args.fit_exclusions,

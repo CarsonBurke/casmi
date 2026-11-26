@@ -135,6 +135,18 @@ class IsoFormerConfig:
     detach_ll_in_ce: bool = False  # detach bb.spec_ll inside ll_weighted during training (blocks S2/S3 CE corruption of V4 ll)
     spec_energy_physics: bool = False  # spectrum-inferred effective CE (f_prec, mean/std rel_mz, entropy) for missing-CE H1/NP500
     ce_dropout: float = 0.0  # training query-level CE->NaN dropout probability (bridges 92%-CE train to 0%-CE H1 / 36%-CE NP500)
+    # Stage 4 / E2E v6 upgrades (all default to exact v1-v5 legacy values for 100% checkpoint parity)
+    d_q: int = 0  # >0: wider Q_bag trunk width (e.g. 384) projected to d_model; 0 = legacy d_model
+    q_heads: int = 0  # >0: Q_bag head count (must divide d_q); 0 = legacy n_heads
+    q_ffn_mult: int = 0  # >0: Q_bag FFN multiplier (e.g. 4); 0 = legacy ffn_mult
+    n_fourier: int = 16  # Fourier frequency count for mz & neutral loss (16 legacy; 64 matches S1-P mDa precision)
+    q_peak_mlp: bool = False  # True: 2-layer GELU peak_in MLP (matching S1-P); False = legacy single Linear
+    q_strip_density: bool = False  # True: strip raw_peaks, rank_frac, log_rank from peak_in (blocks e180 density shortcut!)
+    d_con: int = 256  # MolContrastiveHead embedding dim (256 legacy; 512 matches S1-P)
+    fp_hidden: int = 0  # >0: dense bf16 GEMM 2-layer CountFP MLP hidden dim (e.g. 1536); 0 = legacy embedding_bag
+    con_zero_init_mol: bool = False  # True: zero-init mol_proj[-1] so pretrained FP contrastive is bit-exact at step 0
+    con_init_scale: float = 0.0  # initial scalar value of MolContrastiveHead.direct_con_scale
+    use_omni_readout: bool = False  # True: fuse frozen pretrained Omni v4 Readout R_cell as gated anchor + ctx gaps
 
 
 class PeakBag(NamedTuple):
@@ -1101,18 +1113,30 @@ class IsoFormer(nn.Module):
         self.row_context = RowContextBlock(cfg.d_row, heads=4, n_slots=8, dropout=cfg.dropout) if cfg.row_context else None
 
         # 2. Candidate-independent Multi-Scan Peak Trunk Q_bag (physics-only: NO library, NO domain!)
-        self.mz_fourier = Fourier(N_FOURIER, lo=1e-3, hi=2000.0)
-        self.loss_fourier = Fourier(N_FOURIER, lo=1e-3, hi=2000.0)
-        self.adduct_emb = nn.Embedding(cfg.n_adducts + 1, d)
-        self.pol_emb = nn.Embedding(2, d)
-        self.ce_mlp = nn.Sequential(nn.Linear(7 + 16, d), nn.GELU(), nn.Linear(d, d))
-        self.peak_in = nn.Linear(PEAK_RAW_IN, d)
+        dq = cfg.d_q if cfg.d_q > 0 else d
+        Hq = cfg.q_heads if cfg.q_heads > 0 else H
+        q_ffn = cfg.q_ffn_mult if cfg.q_ffn_mult > 0 else cfg.ffn_mult
+        if dq % Hq != 0:
+            raise ValueError(f"d_q {dq} must be divisible by q_heads {Hq}")
+        self.d_q = dq
+        self.q_heads = Hq
+        nf = cfg.n_fourier
+        peak_in_dim = (4 * nf + 3) if cfg.q_strip_density else (4 * nf + 6)
+        self.mz_fourier = Fourier(nf, lo=1e-3, hi=2000.0)
+        self.loss_fourier = Fourier(nf, lo=1e-3, hi=2000.0)
+        self.adduct_emb = nn.Embedding(cfg.n_adducts + 1, dq)
+        self.pol_emb = nn.Embedding(2, dq)
+        self.ce_mlp = nn.Sequential(nn.Linear(7 + 16, dq), nn.GELU(), nn.Linear(dq, dq))
+        if cfg.q_peak_mlp:
+            self.peak_in: nn.Module = nn.Sequential(nn.Linear(peak_in_dim, dq), nn.GELU(), nn.Linear(dq, dq))
+        else:
+            self.peak_in = nn.Linear(peak_in_dim, dq)
         self.scan_pair_mlp = nn.Sequential(
-            nn.Linear(SCAN_PAIR_IN, 24), nn.GELU(), nn.Linear(24, H)
+            nn.Linear(SCAN_PAIR_IN, 24), nn.GELU(), nn.Linear(24, Hq)
         )
         if cfg.spec_energy_physics:
-            self.peak_energy_proj = nn.Sequential(nn.Linear(4, d // 2), nn.GELU(), nn.Linear(d // 2, d))
-            self.scan_pair_energy_mlp = nn.Sequential(nn.Linear(4, 16), nn.GELU(), nn.Linear(16, H))
+            self.peak_energy_proj = nn.Sequential(nn.Linear(4, dq // 2), nn.GELU(), nn.Linear(dq // 2, dq))
+            self.scan_pair_energy_mlp = nn.Sequential(nn.Linear(4, 16), nn.GELU(), nn.Linear(16, Hq))
             self.scan_tok_energy_proj = nn.Sequential(nn.Linear(4, d // 2), nn.GELU(), nn.Linear(d // 2, d // 2))
             for mod in (self.peak_energy_proj, self.scan_pair_energy_mlp, self.scan_tok_energy_proj):
                 nn.init.zeros_(mod[-1].weight)
@@ -1122,10 +1146,21 @@ class IsoFormer(nn.Module):
             self.scan_pair_energy_mlp = None
             self.scan_tok_energy_proj = None
         self.rope = MassRoPE(H, d // H)
+        self.q_rope = self.rope if (dq == d and Hq == H) else MassRoPE(Hq, dq // Hq)
         self.q_blocks = nn.ModuleList(
-            PeakAttnBlock(d, H, cfg.ffn_mult, cfg.dropout) for _ in range(cfg.q_layers)
+            PeakAttnBlock(dq, Hq, q_ffn, cfg.dropout) for _ in range(cfg.q_layers)
         )
-        self.q_ln = nn.LayerNorm(d)
+        self.q_ln = nn.LayerNorm(dq)
+        if dq != d:
+            self.q_to_model: nn.Linear | None = nn.Linear(dq, d)
+            self.q_cond_to_model: nn.Linear | None = nn.Linear(dq, d)
+        else:
+            self.q_to_model = None
+            self.q_cond_to_model = None
+        if Hq != H:
+            self.ax_scan_pair_proj: nn.Linear | None = nn.Linear(Hq, H, bias=False)
+        else:
+            self.ax_scan_pair_proj = None
 
         # Candidate-independent scan weighting (rho_scan over ALL scans) and query-only ll gate w_ll(q)
         self.scan_tok_mlp = nn.Sequential(
@@ -1253,8 +1288,28 @@ class IsoFormer(nn.Module):
         if cfg.mol_contrastive:
             with torch.random.fork_rng(devices=[]):
                 self.mol_contrastive = MolContrastiveHead(
-                    d, cfg.d_mol, d_con=256, use_absent=cfg.use_absent_head, use_count_fp=cfg.mol_contrastive_fp,
+                    d,
+                    cfg.d_mol,
+                    d_con=cfg.d_con,
+                    d_spec=dq,
+                    use_absent=cfg.use_absent_head,
+                    use_count_fp=cfg.mol_contrastive_fp,
+                    fp_hidden=cfg.fp_hidden,
+                    con_zero_init_mol=cfg.con_zero_init_mol,
+                    con_init_scale=cfg.con_init_scale,
                 )
+
+        self.omni_r_scale: nn.Parameter | None = None
+        self.omni_r_proj: nn.Sequential | None = None
+        if cfg.use_omni_readout:
+            with torch.random.fork_rng(devices=[]):
+                self.omni_r_scale = nn.Parameter(torch.zeros(()))
+                self.omni_r_scale.scalar = True
+                self.omni_r_proj = nn.Sequential(nn.Linear(3, 32), nn.GELU(), nn.Linear(32, d, bias=False))
+                nn.init.zeros_(self.omni_r_proj[-1].weight)
+
+        self._qbag_anchors: dict[str, str] = {}
+        self._qbag_loaded_names: set[str] = set()
 
         self._stage3_new_prefixes: tuple[str, ...] = (
             "same_formula_bias",
@@ -1301,6 +1356,8 @@ class IsoFormer(nn.Module):
             out_layers.extend(self.intensity_physics.output_layers)
         if self.mol_contrastive is not None:
             out_layers.extend(self.mol_contrastive.output_layers)
+        if self.omni_r_proj is not None:
+            out_layers.append(self.omni_r_proj[-1])
         for layer in self.ax_layers:
             if layer.atom_cross is not None:
                 out_layers.extend((layer.atom_cross.out_proj, layer.atom_cross.lse_proj))
@@ -1330,6 +1387,78 @@ class IsoFormer(nn.Module):
                     self.register_buffer(buf, p.detach().clone(), persistent=False)
                     self._trunk_anchors[name] = buf
         return missing, unexpected
+
+    def load_pretrained_qbag(
+        self, state_dict: dict[str, torch.Tensor], *, anchor: bool = True, zero_init_mol: bool = True
+    ) -> tuple[list[str], list[str]]:
+        """Load pretrained `Q_bag` + `MolContrastiveHead` (spectrum + CountFP towers) with exact step-0 cosine parity."""
+        qbag_prefixes = (
+            "adduct_emb.",
+            "pol_emb.",
+            "ce_mlp.",
+            "peak_in.",
+            "scan_pair_mlp.",
+            "peak_energy_proj.",
+            "scan_pair_energy_mlp.",
+            "q_blocks.",
+            "q_ln.",
+            "mol_contrastive.spec_pool_q.",
+            "mol_contrastive.spec_pool_v.",
+            "mol_contrastive.spec_proj.",
+            "mol_contrastive.fp_mlp.",
+            "mol_contrastive.fp_emb.",
+            "mol_contrastive.fp_proj.",
+            "mol_contrastive.log_tau_con",
+        )
+        filtered = {k: v for k, v in state_dict.items() if k.startswith(qbag_prefixes)}
+        if not filtered:
+            raise RuntimeError("Pretrained Q_bag checkpoint contains no matching Q_bag/MolContrastive keys")
+        own = dict(self.named_parameters())
+        loaded_keys: list[str] = []
+        unexpected: list[str] = []
+        with torch.no_grad():
+            for k, v in filtered.items():
+                if k not in own:
+                    unexpected.append(k)
+                    continue
+                if own[k].shape != v.shape:
+                    raise RuntimeError(f"Pretrained Q_bag shape mismatch on {k}: ckpt={tuple(v.shape)} vs model={tuple(own[k].shape)}")
+                own[k].copy_(v.to(device=own[k].device, dtype=own[k].dtype))
+                loaded_keys.append(k)
+            if zero_init_mol and self.mol_contrastive is not None:
+                nn.init.zeros_(self.mol_contrastive.mol_proj[-1].weight)
+        if unexpected:
+            raise RuntimeError(f"Unexpected pretrained Q_bag keys: {unexpected[:8]}")
+        self._qbag_loaded_names = set(loaded_keys)
+        self._qbag_anchors = {}
+        if anchor:
+            for k in loaded_keys:
+                p = own[k]
+                buf = f"_qbanc_{k.replace('.', '_')}"
+                self.register_buffer(buf, p.detach().clone(), persistent=False)
+                self._qbag_anchors[k] = buf
+        missing = [k for k in own if k.startswith(qbag_prefixes) and k not in self._qbag_loaded_names]
+        return loaded_keys, missing
+
+    def pretrained_qbag_parameters(self) -> list[nn.Parameter]:
+        """Parameters loaded from a pretrained `Q_bag + MolContrastiveHead` checkpoint (for differential LR)."""
+        if not self._qbag_loaded_names:
+            return []
+        return [p for name, p in self.named_parameters() if name in self._qbag_loaded_names]
+
+    def qbag_l2_sp_loss(self) -> torch.Tensor:
+        """Mean squared drift of pretrained `Q_bag + MolContrastiveHead` parameters from their anchor."""
+        if not self._qbag_anchors:
+            return self.readout_head[-1].bias.new_zeros(())
+        tot = self.readout_head[-1].bias.new_zeros((), dtype=torch.float32)
+        n_el = 0
+        for name, p in self.named_parameters():
+            buf = self._qbag_anchors.get(name)
+            if buf is not None:
+                p0 = getattr(self, buf)
+                tot = tot + (p.float() - p0.float()).pow(2).sum()
+                n_el += p.numel()
+        return tot / max(n_el, 1)
 
     def trunk_l2_sp_loss(self) -> torch.Tensor:
         """Mean squared drift of Stage 2 trunk parameters from warm-start anchor (0 if not anchored)."""
@@ -1442,27 +1571,111 @@ class IsoFormer(nn.Module):
             row_h = self.row_context(row_h, bb.formula_mol, bb.glob.shape[0], formula_valid=fvalid)
         return row_h
 
+    def encode_qbag_peaks(
+        self,
+        mz: torch.Tensor,
+        pmz: torch.Tensor,
+        w: torch.Tensor,
+        valid: torch.Tensor,
+        scan_idx: torch.Tensor,
+        adduct: torch.Tensor,
+        polarity: torch.Tensor,
+        ce: torch.Tensor,
+        scan_valid: torch.Tensor,
+        scan_adduct: torch.Tensor,
+        scan_polarity: torch.Tensor,
+        scan_ce: torch.Tensor,
+        *,
+        rank_frac: torch.Tensor | None = None,
+        log_rank: torch.Tensor | None = None,
+        raw_peaks: torch.Tensor | None = None,
+        scan_energy: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Run standalone `Q_bag` peak transformer -> `(q_peak_q, q_sum_q, scan_bias_q, q_cos, q_sin)`."""
+        B_q, P = mz.shape
+        mz32 = mz.float()
+        loss32 = (pmz - mz32).clamp(min=-50.0)
+        log_w = torch.log(w.clamp(min=1e-8))
+        if self.cfg.q_strip_density:
+            raw_feat = torch.cat(
+                [
+                    self.mz_fourier(mz32),
+                    self.loss_fourier(loss32),
+                    log_w[..., None] / 5.0,
+                    w[..., None],
+                    (mz32 / pmz.clamp(min=1.0))[..., None],
+                ],
+                dim=-1,
+            )
+        else:
+            assert rank_frac is not None and log_rank is not None and raw_peaks is not None
+            raw_feat = torch.cat(
+                [
+                    self.mz_fourier(mz32),
+                    self.loss_fourier(loss32),
+                    log_w[..., None] / 5.0,
+                    w[..., None],
+                    rank_frac[..., None],
+                    log_rank[..., None] / 5.0,
+                    (mz32 / pmz.clamp(min=1.0))[..., None],
+                    torch.log1p(raw_peaks.clamp(min=0.0))[..., None] / 5.0,
+                ],
+                dim=-1,
+            )
+
+        h = self.peak_in(raw_feat) + self._cond_embed(adduct, polarity, ce, pmz)
+        if self.peak_energy_proj is not None and scan_energy is not None:
+            pk_e = scan_energy.gather(1, scan_idx[..., None].expand(B_q, P, 4))
+            h = h + self.peak_energy_proj(pk_e.to(h.dtype))
+        h = h * valid[:, :, None].to(h.dtype)
+
+        pair_feat = _scan_pair_features(scan_adduct, scan_polarity, scan_ce)
+        scan_bias = self.scan_pair_mlp(pair_feat).permute(0, 3, 1, 2).contiguous()  # (B_q, Hq, S_bag, S_bag)
+        if self.scan_pair_energy_mlp is not None and scan_energy is not None:
+            se = scan_energy.float()
+            d_rmz = se[:, :, None, 1] - se[:, None, :, 1]
+            d_fprec = se[:, :, None, 0] - se[:, None, :, 0]
+            d_ent = se[:, :, None, 3] - se[:, None, :, 3]
+            both_v = (scan_valid[:, :, None] & scan_valid[:, None, :]).float()
+            ep_feat = torch.stack([d_rmz, d_rmz.abs(), d_fprec, d_ent], dim=-1) * both_v[..., None]
+            scan_bias = scan_bias + self.scan_pair_energy_mlp(ep_feat.to(h.dtype)).permute(0, 3, 1, 2).contiguous()
+        q_cos, q_sin = self.q_rope.angles(mz)
+
+        # Precompute `(B_q, Hq, P, P)` Q_bag attention bias ONCE before the q_blocks loop
+        H_q = self.q_heads
+        S_b = scan_bias.shape[-1]
+        idx_i = scan_idx[:, None, :, None].expand(B_q, H_q, P, P)
+        idx_j = scan_idx[:, None, None, :].expand(B_q, H_q, P, P)
+        pair_idx = (idx_i * S_b + idx_j).reshape(B_q * H_q, P * P)
+        q_attn_bias = scan_bias.reshape(B_q * H_q, -1).gather(1, pair_idx).view(B_q, H_q, P, P).to(h.dtype)
+        eye_p = torch.eye(P, device=mz.device, dtype=torch.bool)[None, None, :, :]
+        q_attn_bias = q_attn_bias.masked_fill(~(valid[:, None, None, :] | eye_p), _neg_mask(h.dtype))
+
+        for blk in self.q_blocks:
+            h = blk(
+                h, self.q_rope, q_cos, q_sin, valid, scan_idx, scan_bias,
+                repeat_k=1, precomputed_attn_bias=q_attn_bias,
+            )
+        q_peak_q = self.q_ln(h) * valid[:, :, None].to(h.dtype)
+        n_val = valid.sum(dim=1, keepdim=True).clamp(min=1).float()
+        q_sum_q = (q_peak_q.float() * valid[:, :, None].float()).sum(dim=1) / n_val  # (B_q, d_q)
+        return q_peak_q, q_sum_q, scan_bias, q_cos, q_sin
+
     def _encode_query_bag(
         self, bag: PeakBag
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Run candidate-independent multi-scan `Q_bag` -> `(q_peak, q_summary, cos, sin, scan_bias, rho_all, w_ll)`."""
-        B_q, P = bag.mz.shape
-        mz32 = bag.mz.float()
-        loss32 = (bag.pmz - mz32).clamp(min=-50.0)
-        log_w = torch.log(bag.w.clamp(min=1e-8))
-        raw_feat = torch.cat(
-            [
-                self.mz_fourier(mz32),
-                self.loss_fourier(loss32),
-                log_w[..., None] / 5.0,
-                bag.w[..., None],
-                bag.rank_frac[..., None],
-                bag.log_rank[..., None] / 5.0,
-                (mz32 / bag.pmz.clamp(min=1.0))[..., None],
-                torch.log1p(bag.raw_peaks.clamp(min=0.0))[..., None] / 5.0,
-            ],
-            dim=-1,
-        )
+    ) -> tuple[
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+        torch.Tensor,
+    ]:
+        """Run candidate-independent multi-scan `Q_bag` -> `(q_peak, q_summary, q_peak_q, q_sum_q, cos, sin, scan_bias, rho_all, w_ll)`."""
+        B_q = bag.mz.shape[0]
         ce_pk = bag.ce
         ce_sc = bag.scan_ce
         ce_all = bag.all_scan_ce
@@ -1472,48 +1685,46 @@ class IsoFormer(nn.Module):
             ce_sc = torch.where(drop_ce, float("nan"), ce_sc)
             ce_all = torch.where(drop_ce, float("nan"), ce_all)
 
-        h = self.peak_in(raw_feat) + self._cond_embed(bag.adduct, bag.polarity, ce_pk, bag.pmz)
-        if self.peak_energy_proj is not None and bag.scan_energy is not None:
-            pk_e = bag.scan_energy.gather(1, bag.scan_idx[..., None].expand(B_q, P, 4))
-            h = h + self.peak_energy_proj(pk_e.to(h.dtype))
-        h = h * bag.valid[:, :, None].to(h.dtype)
+        q_peak_q, q_sum_q, scan_bias_q, q_cos, q_sin = self.encode_qbag_peaks(
+            bag.mz,
+            bag.pmz,
+            bag.w,
+            bag.valid,
+            bag.scan_idx,
+            bag.adduct,
+            bag.polarity,
+            ce_pk,
+            bag.scan_valid,
+            bag.scan_adduct,
+            bag.scan_polarity,
+            ce_sc,
+            rank_frac=bag.rank_frac,
+            log_rank=bag.log_rank,
+            raw_peaks=bag.raw_peaks,
+            scan_energy=bag.scan_energy,
+        )
+        if self.q_to_model is not None:
+            q_peak = self.q_to_model(q_peak_q) * bag.valid[:, :, None].to(q_peak_q.dtype)
+            n_val = bag.valid.sum(dim=1, keepdim=True).clamp(min=1).float()
+            q_summary = (q_peak.float() * bag.valid[:, :, None].float()).sum(dim=1) / n_val
+        else:
+            q_peak = q_peak_q
+            q_summary = q_sum_q
 
-        pair_feat = _scan_pair_features(bag.scan_adduct, bag.scan_polarity, ce_sc)
-        scan_bias = self.scan_pair_mlp(pair_feat).permute(0, 3, 1, 2).contiguous()  # (B_q, H, S_bag, S_bag)
-        if self.scan_pair_energy_mlp is not None and bag.scan_energy is not None:
-            se = bag.scan_energy.float()
-            d_rmz = se[:, :, None, 1] - se[:, None, :, 1]
-            d_fprec = se[:, :, None, 0] - se[:, None, :, 0]
-            d_ent = se[:, :, None, 3] - se[:, None, :, 3]
-            both_v = (bag.scan_valid[:, :, None] & bag.scan_valid[:, None, :]).float()
-            ep_feat = torch.stack([d_rmz, d_rmz.abs(), d_fprec, d_ent], dim=-1) * both_v[..., None]
-            scan_bias = scan_bias + self.scan_pair_energy_mlp(ep_feat.to(h.dtype)).permute(0, 3, 1, 2).contiguous()
-        cos, sin = self.rope.angles(bag.mz)
+        if self.q_rope is self.rope:
+            cos, sin = q_cos, q_sin
+        else:
+            cos, sin = self.rope.angles(bag.mz)
 
-        # Precompute `(B_q, H, P, P)` Q_bag attention bias ONCE before the q_blocks loop (instead of 3x inside!)
-        H_q = self.cfg.n_heads
-        S_b = scan_bias.shape[-1]
-        idx_i = bag.scan_idx[:, None, :, None].expand(B_q, H_q, P, P)
-        idx_j = bag.scan_idx[:, None, None, :].expand(B_q, H_q, P, P)
-        pair_idx = (idx_i * S_b + idx_j).reshape(B_q * H_q, P * P)
-        q_attn_bias = scan_bias.reshape(B_q * H_q, -1).gather(1, pair_idx).view(B_q, H_q, P, P).to(h.dtype)
-        eye_p = torch.eye(P, device=bag.mz.device, dtype=torch.bool)[None, None, :, :]
-        q_attn_bias = q_attn_bias.masked_fill(~(bag.valid[:, None, None, :] | eye_p), _neg_mask(h.dtype))
-
-        for blk in self.q_blocks:
-            h = blk(
-                h, self.rope, cos, sin, bag.valid, bag.scan_idx, scan_bias,
-                repeat_k=1, precomputed_attn_bias=q_attn_bias,
-            )
-        q_peak = self.q_ln(h) * bag.valid[:, :, None].to(h.dtype)
-
-        # Query summary (mean over valid peaks) for rho_scan & w_ll
-        n_val = bag.valid.sum(dim=1, keepdim=True).clamp(min=1).float()
-        q_summary = (q_peak.float() * bag.valid[:, :, None].float()).sum(dim=1) / n_val  # (B_q, d)
+        if self.ax_scan_pair_proj is not None:
+            scan_bias = self.ax_scan_pair_proj(scan_bias_q.permute(0, 2, 3, 1)).permute(0, 3, 1, 2).contiguous()
+        else:
+            scan_bias = scan_bias_q
 
         # Candidate-independent scan weights & ll gate in exact fp32 (prevent bf16 quantisation & dtype mismatches)
         with torch.autocast(bag.mz.device.type, enabled=False):
-            all_cond = self._cond_embed(bag.all_scan_adduct, bag.all_scan_polarity, ce_all, bag.all_scan_pmz)
+            all_cond_q = self._cond_embed(bag.all_scan_adduct, bag.all_scan_polarity, ce_all, bag.all_scan_pmz)
+            all_cond = self.q_cond_to_model(all_cond_q) if self.q_cond_to_model is not None else all_cond_q
             all_meta = torch.stack(
                 [
                     torch.log1p(bag.all_scan_raw_peaks.clamp(min=0.0)) / 5.0,
@@ -1537,7 +1748,7 @@ class IsoFormer(nn.Module):
             pmz_q = (bag.all_scan_pmz * bag.all_scan_valid.float()).sum(1) / bag.all_scan_valid.sum(1).clamp(min=1).float()
             w_in = torch.cat([q_summary, (pmz_q / 1000.0)[:, None], torch.log1p(bag.n_scans_total)[:, None] / 4.0], dim=-1)
             w_ll = (2.0 * torch.sigmoid(self.w_ll_head(w_in).squeeze(-1))).float()  # (B_q,)
-        return q_peak, q_summary, cos, sin, scan_bias, rho_all, w_ll
+        return q_peak, q_summary, q_peak_q, q_sum_q, cos, sin, scan_bias, rho_all, w_ll
 
     def _stream_a_edges(
         self, bb: BackboneOut, bag: PeakBag, q_peak: torch.Tensor, row_h: torch.Tensor,
@@ -1881,7 +2092,7 @@ class IsoFormer(nn.Module):
         tok_adapt, mol_tokens, mol_valid, mol_n_tok = self._unpack_molecules(bb, max_atoms_hint=bag.max_atoms)
 
         # 2. Candidate-independent multi-scan Q_bag (100% formula-free!)
-        q_peak, q_sum, cos, sin, scan_bias, rho_all, w_ll = self._encode_query_bag(bag)
+        q_peak, q_sum, q_peak_q, q_sum_q, cos, sin, scan_bias, rho_all, w_ll = self._encode_query_bag(bag)
 
         # 3. Dual-grounded (B_q, K, P, d) cell binding
         row_h = self._build_row_states(bb, tok_adapt, q_peak.dtype)
@@ -2025,11 +2236,37 @@ class IsoFormer(nn.Module):
             con_out = None
             if self.mol_contrastive is not None:
                 con_out = self.mol_contrastive(
-                    q_peak, q_sum, bag.valid, mol_tokens, mol_valid,
+                    q_peak_q, q_sum_q, bag.valid, mol_tokens, mol_valid,
                     bag.cand_mol, bag.cand_valid, bag.ctx_mask, bag.cand_formula_id,
                     fp_idx=bag.fp_idx, fp_val=bag.fp_val, fp_off=bag.fp_off,
                 )
                 pooled = pooled + con_out.pooled_delta
+            r_omni = None
+            if self.omni_r_scale is not None and self.omni_r_proj is not None and bb.omni_r_cell is not None:
+                n_full_q = route_bags if route_bags is not None else B_q
+                ro_full = bb.omni_r_cell.float().reshape(n_full_q, K)
+                ro = ro_full.index_select(0, route_rows) if route_rows is not None else ro_full
+                cv_f = bag.cand_valid.float()
+                ro = ro * cv_f
+                ctx_ok = bag.ctx_mask & bag.cand_valid
+                has_ctx = ctx_ok.any(dim=1, keepdim=True)
+                ro_best = torch.where(ctx_ok, ro, torch.full_like(ro, -1e9)).amax(dim=1, keepdim=True)
+                ro_gap = torch.where(bag.cand_valid & has_ctx, ro - ro_best, 0.0)
+                if bag.cand_formula_id is not None:
+                    vf = bag.cand_formula_id >= 0
+                    same_f = (bag.cand_formula_id[:, :, None] == bag.cand_formula_id[:, None, :]) & vf[:, :, None] & vf[:, None, :]
+                    sf_ctx = same_f & ctx_ok[:, None, :]
+                    has_sf = sf_ctx.any(dim=2)
+                    sf_best = torch.where(sf_ctx, ro[:, None, :], torch.full((1, 1, 1), -1e9, device=dev)).amax(dim=2)
+                    ro_fgap = torch.where(bag.cand_valid & has_sf, ro - sf_best, 0.0)
+                else:
+                    ro_fgap = ro_gap
+                ro_feat = torch.stack(
+                    [ro.clamp(-25.0, 25.0) / 5.0, ro_gap.clamp(-25.0, 25.0) / 5.0, ro_fgap.clamp(-25.0, 25.0) / 5.0],
+                    dim=-1,
+                ) * cv_f[..., None]
+                pooled = pooled + self.omni_r_proj(ro_feat) * cv_f[..., None]
+                r_omni = (self.omni_r_scale.float() * ro) * cv_f
             ev_emb = self._compute_ev_embed(bag)
             if ev_emb is not None:
                 pooled = pooled + ev_emb
@@ -2048,6 +2285,8 @@ class IsoFormer(nn.Module):
                 r_iso = r_iso + r_int
             if con_out is not None:
                 r_iso = r_iso + con_out.r_con
+            if r_omni is not None:
+                r_iso = r_iso + r_omni
             if lib_out is not None and lib_out.r_lib is not None:
                 r_iso = r_iso + lib_out.r_lib
             r_iso = r_iso * bag.cand_valid.float()  # (B_q, K)

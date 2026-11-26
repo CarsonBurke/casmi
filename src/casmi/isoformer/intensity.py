@@ -436,7 +436,9 @@ class IntensityPhysics(nn.Module):
             nn.Linear(d_hidden, 1),
         )
         self.direct_int_scale = nn.Parameter(torch.zeros(()))
+        self.direct_int_scale.scalar = True
         self.log_tau_int = nn.Parameter(torch.zeros(()))
+        self.log_tau_int.scalar = True
 
         # 5. Zero-init C3 absence delta from full-spectrum continuous distribution matching
         self.absent_dist_head = (

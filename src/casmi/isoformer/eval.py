@@ -623,7 +623,7 @@ def score_table(
             cids, gpos = rs.cells_of(b)
             with torch.autocast(device.type, dtype=amp_dt, enabled=device.type == "cuda"):
                 bb = extract_backbone(backbone, v, sh, hits, read=True, carrier_product=mcfg.use_carrier_product,
-                                      intensity_physics=mcfg.intensity_physics)
+                                      intensity_physics=mcfg.intensity_physics, omni_readout=mcfg.use_omni_readout)
                 bag, _u = build_peak_bag(
                     v,
                     bb,
@@ -1005,7 +1005,7 @@ def score_bags(
 
                 with torch.autocast(device.type, dtype=amp_dt, enabled=device.type == "cuda"):
                     bb = extract_backbone(backbone, v, sh, hits, read=True, carrier_product=mcfg.use_carrier_product,
-                                          intensity_physics=mcfg.intensity_physics)
+                                          intensity_physics=mcfg.intensity_physics, omni_readout=mcfg.use_omni_readout)
                     bag, _u = build_peak_bag(
                         v,
                         bb,

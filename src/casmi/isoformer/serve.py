@@ -126,6 +126,7 @@ def shared_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape
         frag_mol=batch["frag_mol"].long(), tok_mol=batch["tok_mol"].long(), tok_kind=batch["tok_kind"].long(),
         edge_overflow=out.e.edge_overflow, adduct_carrier=carrier, formula_valid=fvalid,
         fragment_routes=native_fragment_routes(batch, v) if fragment_routes else None,
+        omni_r_cell=out.readout.detach().float() if out.readout is not None else None,
         **(
             carrier_product_metadata(net, v, batch, index, queries[0].gate)
             if carrier_product
@@ -547,7 +548,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                 with cuda_autocast(dev, torch.float16):
                     parity_at = time.perf_counter()
                     ref = extract_backbone(net, v, shape, hits, read=True, carrier_product=cfg.use_carrier_product,
-                                           intensity_physics=cfg.intensity_physics)
+                                           intensity_physics=cfg.intensity_physics, omni_readout=cfg.use_omni_readout)
                     answer = iso_head(model, ref, v, shape, pre._replace(cell_slot_inst=None), gpu_meta,
                                       library_features=gpu_library)
                     valid = v["q_prior"].reshape(out.score.shape).bool()
