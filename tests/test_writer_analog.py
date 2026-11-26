@@ -3,6 +3,8 @@ packed active-row context forward/backward, and incremental `GuidedDecodeWorkspa
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -228,3 +230,45 @@ def test_all_pad_context_equals_blind_bit_exact():
         out_blind = model(tok[:, :-1], formula, ev)
         out_pad = model(tok[:, :-1], formula, ev_pad)
     assert torch.equal(out_pad, out_blind), f"all-pad context leaked bias: max_abs={(out_pad - out_blind).abs().max().item()}"
+
+
+def test_kinetic_forward_wrapper_padding_slot_isolation():
+    """Padding fragment slots (`frag_base == 0`, `frag_formula == 0`) must map to sentinel `U` in `RowHead`
+    so mutating padding slots leaves formula 0's kinetic logits bit-exact."""
+    from casmi.omni.model import OmniModel
+    from casmi.spectra import AdductVocab
+    from scripts.aligned.build_synth_v4_clean import KineticForwardWrapper
+    from scripts.omni_np.v4_likelihood import precursor_model
+
+    adducts = AdductVocab(("[M+H]+", "[M-H]-"))
+    cfg = precursor_model(adducts.names, "native")
+    cfg = dataclasses.replace(cfg, model=dataclasses.replace(cfg.model, d_model=32, n_heads=2, n_layers=1), d_row=32)
+    net = OmniModel(cfg).eval()
+    torch.manual_seed(11)
+    with torch.no_grad():
+        net.structure.rows.out.weight.normal_(std=0.2)
+        net.structure.rows.out.bias.normal_(std=0.1)
+    wrapper = KineticForwardWrapper(net, adducts, with_isotopes=False).eval()
+
+    # Verify the sentinel-masking invariant directly on RowHead with synthetic padded slots.
+    U, slots, d = 4, 8, 32
+    frag = torch.randn(slots, d)
+    glob = torch.randn(2, d)
+    fv = torch.zeros(U, N_ELEMENTS, dtype=torch.int16)
+    fv[:, 0] = torch.tensor([6, 4, 3, 2])
+    fv[:, 1] = torch.tensor([6, 4, 4, 2])
+    frag_base = torch.tensor([1, 1, 1, 0, 0, 0, 0, 0], dtype=torch.int32)
+    frag_formula = torch.tensor([0, 1, 2, 0, 0, 0, 0, 0], dtype=torch.int32)
+    formula_mol = torch.tensor([0, 0, 1, 1], dtype=torch.int32)
+
+    s_idx = {
+        "slot_formula": torch.where(frag_base > 0, frag_formula.long(), U),
+        "formula_mol": formula_mol.long(),
+    }
+    b = {"formula_vec": fv}
+    with torch.no_grad():
+        t1, _ = wrapper.rows_head(frag, glob, b, s_idx)
+        frag2 = frag.clone()
+        frag2[3:] = 99.0  # drastically perturb padding slots
+        t2, _ = wrapper.rows_head(frag2, glob, b, s_idx)
+    assert torch.equal(t1, t2), f"padding slots leaked into formula 0: max_abs={(t1 - t2).abs().max().item()}"

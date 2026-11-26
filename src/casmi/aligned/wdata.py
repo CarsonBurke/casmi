@@ -1075,6 +1075,13 @@ class Batches(torch.utils.data.IterableDataset):
         self.deltas = np.asarray(pack.adduct_deltas)
         self.analog = AnalogStore(self.analog_store) if (c.context > 0 and self.analog_store is not None) else None
         self.el_mass = np.asarray(ELEMENT_MASSES, np.float64)
+        self._prior_key = None
+        self._m_key = None
+        if self.analog is not None and self.synth is not None:
+            pk_path, mk_path = pack.path / "prior_key.npy", pack.path / "m_key.npy"
+            if pk_path.exists() and mk_path.exists():
+                self._prior_key = np.load(pk_path, mmap_mode="r")
+                self._m_key = np.load(mk_path, mmap_mode="r")
         if self.synth is not None:
             self.synth_source = SynthRows(self.synth, pack, c, self.counts)
             self.synth_rows = [rows[self.synth_source.has[rows]] for rows in self.prior_rows]
@@ -1235,8 +1242,18 @@ class Batches(torch.utils.data.IterableDataset):
                     sel_m = np.full(k_draw, -1, np.int64)
                     sel_s = np.zeros((k_draw, 2), np.float32)
                     for r_i in range(k_draw):
-                        rm = int(an.clean_mols[ctx_rng.integers(len(an.clean_mols))])
-                        if an.m_canon_len[rm] <= la:
+                        if ctx_rng.random() < 0.50:
+                            lo = int(np.searchsorted(an.clean_mass_sorted, q_mass - 30.0))
+                            hi = int(np.searchsorted(an.clean_mass_sorted, q_mass + 30.0))
+                            rm = int(an.clean_mols_by_mass[ctx_rng.integers(lo, hi)]) if hi > lo else int(an.clean_mols[ctx_rng.integers(len(an.clean_mols))])
+                        else:
+                            rm = int(an.clean_mols[ctx_rng.integers(len(an.clean_mols))])
+                        same_self = (
+                            self._prior_key is not None
+                            and self._m_key is not None
+                            and self._prior_key[r] == self._m_key[rm]
+                        )
+                        if not same_self and 0 < an.m_canon_len[rm] <= la:
                             sel_m[r_i] = rm
                     s_an_plan.append((q_act + j_s, ev_i, q_mass, sel_m, sel_s))
                 self._prefetch.prefetch_analog_mols(an.cc_off, [x[3] for x in s_an_plan])
