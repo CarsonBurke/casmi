@@ -2,7 +2,7 @@
 date: 2026-11-25
 line: gemini
 arm: isoformer-e2e-v7
-status: planned
+status: running
 result: "unknown"
 topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, library-matching, analogs, shortcut-leakage, spectrum-density, forward-model, c3-absent-truth
 code: src/casmi/isoformer/model.py, src/casmi/isoformer/backbone.py, src/casmi/isoformer/train.py, src/casmi/isoformer/train_s3.py, src/casmi/isoformer/eval.py
@@ -26,6 +26,7 @@ Can **`IsoFormer-E2E v7`** — adding **`--omni-r-dropout 0.50`** (forcing `IsoF
 
 - Exact same architecture & compute as `E2E v6` (`mlq 26628`: `1,349 s = 22.5 min`, `anon peak 4.4 GiB`, `VRAM peak 18.6 GiB`, `GPU busy 85%`); `--omni-r-dropout 0.50` is a single `(B_q, 1)` Bernoulli multiply (`0.0 ms`).
 - Declarations (from `26628–26632` measured peaks): fit `6.5G / 21.5G` (`30m`), `w1` (`w1` + `w1-norag`) `5.0G / 14.0G` (`14m`), `transfer` `5.0G / 20.0G` (`14m`), `perm` `5.0G / 19.0G` (`10m`), `read+fusion` `4.0G / 0G` (`8m`).
+- Submitted chain (snapshot `6aa11be09c65`, `HEAD 7712dbb1`, `dirty: false`): fit `26666`, w1 `26667`, transfer `26668`, perm `26669`, read+fusion `26670`.
 
 ### Pre-Registered Predictions & Falsifiers
 
