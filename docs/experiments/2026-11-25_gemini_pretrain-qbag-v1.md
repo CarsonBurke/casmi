@@ -30,7 +30,7 @@ Can **Stage A full-corpus pretraining** of `IsoFormer`'s **own native wide, dens
   - CSLS InfoNCE + `iso_infonce` + `offdiag_gauge` + `BitHead` + NorMuon/AdamW + EMA: `~10–20 ms`.
   - Analytic total: `~20–40 ms/step` -> `20,000` steps (`5.12M` multi-scan bags = `~3.2x` full corpus passes, `70%` NP/pub-weighted!) in **`~7–14 min`** (capped at `28m`).
 - Memory minimum: mmap spectra + mmap `switch-pack` sidecar + `2` CPU workers -> host anon peak `~3.0–4.0 GiB` (declare `6.0G`), GPU VRAM peak `~4.0–5.5 GiB` (declare `8.0G`, backfill-friendly alongside larger jobs!).
-- **Submitted Chain (snapshot `8393b7c995c8`, `HEAD a6d41ef7`, `dirty: false`):** fit `mlq 26592` (`28m`, `6.0G/8.0G`, `4` CPUs, `20,000` steps), standalone eval gate `mlq 26594` (`8m`, `5.0G/6.0G`, `2` CPUs, `--after-success 26592`).
+- **Submitted Chain (snapshot `7a0fb2208cf2`, `HEAD a41f48c8`, `dirty: false`):** fit `mlq 26598` (`28m`, `5.5G/9.0G`, `4` CPUs, `20,000` steps), standalone eval gate `mlq 26599` (`8m`, `5.0G/6.0G`, `2` CPUs, `--after-success 26598`). (Earlier attempt `26592` exited in 17s on `device_lrs(opts, lrs)` -> fixed to `set_lr_scale(opts, lrs)` in `a41f48c8`.)
 
 ### Pre-Registered Predictions & Falsifiers
 
