@@ -1101,7 +1101,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
     if cfg.fast_counted_fit and (binding is None or device.type != "cuda"):
         raise ValueError("fast counted fit requires a signed CUDA training plan")
     fast_geometry = {"compact_cell": True, "tight_expansion": True} if cfg.fast_counted_fit else {}
-    stage2_objective = _compiled_stage2_objective() if cfg.fast_counted_fit else _stage2_objective
+    stage2_objective = _compiled_stage2_objective() if cfg.fast_counted_fit and cfg.compile else _stage2_objective
     parts = _joint_fit_parts(cfg, model, backbone, backbone_sha)
     opts = parts.opts
 
@@ -1476,7 +1476,7 @@ def main(argv: list[str] | None = None) -> None:
                         help="detach bb.spec_ll inside ll_weighted during training so discriminative CE never corrupts V4 ll")
         sp.add_argument("--backbone-grad-checkpoint", action="store_true")
         sp.add_argument("--fast-counted-fit", action="store_true",
-                        help="compact counted expansion and R_cell, fuse the S2 loss, and capture stable updates")
+                        help="compact counted expansion and R_cell, fuse the S2 loss when compiling, and capture stable updates")
         sp.add_argument("--groups", default="data/tmp/omni_np_20261124/input-v1/groups")
         sp.add_argument("--lists-s2-path", default="data/tmp/omni_np_20261124/rivals-v1/lists.parquet")
         sp.add_argument("--edges-s2-path", default="data/tmp/omni_np_20261124/input-v1/edges.npz")
