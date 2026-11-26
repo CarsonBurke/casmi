@@ -100,3 +100,31 @@ def test_complete_fallback_collapses_multiple_paths_and_keeps_native_formulas_ou
     assert {tuple(formula) for formula in added} == {tuple(vec("C2")), tuple(vec("CN"))}
     assert stats["third_paths"] == 4
     assert stats["new_formulas"] == 2
+
+
+def test_compact_routes_preserve_native_paths_and_refuse_incomplete_formula_coverage(monkeypatch):
+    import pytest
+
+    from casmi.molstore import MolRecord
+    from casmi.structure import graph
+    from scripts.omni_np.compact_three_cut import compact_record
+
+    monkeypatch.setattr("scripts.omni_np.heavy_support.MAX_FRAGMENTS", 5)
+    atom = np.zeros((5, 9), np.int8)
+    atom[:, 0] = [I_C, I_O, I_O, I_C, I_N]
+    bonds = np.column_stack((np.zeros(4, np.int16), np.arange(1, 5, dtype=np.int16)))
+    bond_feat = np.column_stack((np.ones(4, np.int8), np.zeros((4, 2), np.int8)))
+    formulas = np.stack([vec("C2NO2"), vec("CO")])
+    record = MolRecord(1, graph.clipped(atom), bonds, bond_feat, np.array([31, 3], np.uint64),
+                       np.zeros(2, np.uint64), np.array([0, 2], np.int8),
+                       np.array([[-1, -1, -1], [1, 2, -1]], np.int16), np.array([0, 1], np.int32),
+                       formulas, formulas @ ELEMENT_MASSES)
+    with pytest.raises(ValueError, match="do not fit"):
+        compact_record(record, atom, limit=3)
+    restored = compact_record(record, atom, limit=4)
+    np.testing.assert_array_equal(restored.frag_lo[:2], record.frag_lo)
+    np.testing.assert_array_equal(restored.frag_cut_bonds[:2], record.frag_cut_bonds)
+    np.testing.assert_array_equal(restored.formulas[:2], record.formulas)
+    assert restored.status == 0
+    assert {tuple(v) for v in restored.formulas[2:]} == {tuple(vec("C2")), tuple(vec("CN"))}
+    assert len(set(restored.frag_formula[2:])) == 2
