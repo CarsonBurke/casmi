@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: codex-perf
 arm: e2e-step
-status: planned
-result: unknown
+status: completed
+result: "Interleaved v7 replay 409.82 to 271.12 ms per resident step, with identical-state step-0/5 parity passing and independent rollout parity and the 200 ms target unmet. Unchanged A/A also exceeds the rollout tolerances."
 topics: speed, training-recipe, eval-protocol, architecture
 code: src/casmi/isoformer/train_s3.py
 scratch: data/tmp/codex_e2e_perf_20261126
@@ -228,3 +228,39 @@ matched parameter, moment, EMA and clip outputs bitwise.
 [Baseline-repeat and scheduling control](../../data/tmp/codex_e2e_perf_20261126/paired-schedule.json) ·
 [Compact R_cell replay](../../data/tmp/codex_e2e_perf_20261126/paired-compact.json) ·
 [Tight native expansion replay](../../data/tmp/codex_e2e_perf_20261126/paired-tight.json)
+
+
+### Identical-state verdict
+
+Job 26742 completed the eight alternating pairs with compact
+R_cell, the Stream A gather fix and the L2/optimizer candidate.
+It measured 409.815 → 271.115 ms per resident step (33.8%).
+Device-wide power samples averaged 279.4/269.1 W. Peak process
+VRAM was 12.7 GiB and host anonymous memory was 4.2 GiB.
+The profiler counted 21,651 → 20,543 host kernel submissions,
+38 → 27 stream synchronizations and one device sync in both
+arms. CPU time under command-buffer backpressure fell from
+142.29 to 34.63 ms. Device time under index-put fell from
+66.15 to 1.20 ms, and the two large Flex backward kernels
+fell from 66.72 to 2.46 ms. The profiled update still
+entered Muon. This replay demonstrated no standalone
+optimizer speedup from scheduling changes.
+
+Against identical inputs and state, both losses matched
+bitwise at steps 0 and 5. Maximum score differences were
+9.54e-7 and 1.19e-7. Gradient relative L2 was 7.62e-5 and
+1.68e-4. Post-update weight relative L2 was 3.49e-8 and
+2.61e-7. Neither score ordering changed. This passes the
+pre-registered per-step numeric thresholds. The independent
+six-update trajectories exceed the rollout tolerances,
+including the unmodified A/A reference. Held-panel transfer
+after a full optimized fit was outside this short replay.
+The 200 ms and 400 W targets remain unmet.
+
+CPU 26738 passed 209 tests with the 24 GPU-marked tests
+deselected. The targeted attention parity 26703 and
+optimizer parity 26720 passed on CUDA. Ruff and records
+checks passed. Two failing warmups from the admission unit
+error were replaced by completed 16 GiB trials.
+
+[Identical-state paired replay](../../data/tmp/codex_e2e_perf_20261126/paired-common.json)
