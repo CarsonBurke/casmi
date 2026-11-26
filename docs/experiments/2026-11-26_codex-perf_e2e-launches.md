@@ -34,10 +34,12 @@ and six minutes to accommodate warmup and trace export.
 ### Measured attribution
 
 GPU job 26743 profiled the original warmed physical draw 5
-with Python and autograd source correlation. The profiler saw
-21,337 runtime/driver launch calls, versus 20,543 in the
-separate lean 26742 profile. The warm trajectory and profiler
-settings differ. Device durations are sums under the trace,
+with Python and autograd source correlation. Including
+extended launch APIs, the profiler saw 21,337 calls. The
+20,543 headline in 26742 counted `cudaLaunchKernel` and
+`cuLaunchKernel` only. The other 794 calls are 238
+`cuLaunchKernelEx` and 556 `cudaLaunchKernelExC`.
+Device durations are sums under the trace,
 which perturbs scheduling and can include overlapping work.
 
 | Source | Host launches | Device-ms |

@@ -1,0 +1,30 @@
+---
+date: 2026-11-26
+line: codex-perf
+arm: e2e-structure-parity-diagnosis
+status: planned
+result: unknown
+topics: speed, eval-protocol
+code: scripts/iso_unfreeze/joint_step_perf.py
+scratch: data/tmp/codex_e2e_perf2_20261126
+---
+
+## 2026-11-26
+
+The cumulative compact replay 26763 reaches 200.49 ms but
+fails shared-state parity. At step 0 its likelihood error is
+0.04495 and 15 sampled candidate orders change. Isolate the
+first native discrepancy by shrinking one of token rows,
+fragment chunks, formula rows, or compact input tapes.
+Compare exact live atom and row states, kinetic likelihood,
+and edge log share on the same signed inputs and initializer.
+Mask every padding row in these checks. Predict token-row
+or fragment-chunk changes select different dense BF16 kernels.
+Only qualify an isolated fast shape if a fresh common-state
+training replay preserves the full parity gate.
+
+The analytic minimum is one reference and four native
+comparison forwards on each of four signed S2/S3 samples
+from draws 0 and 5. Predict 1–8 useful GPU-s, 0.01–0.045
+CPU-h, 2–4.5 GiB host and 4–8 GiB device. Declare 5G host,
+10 GiB device, four CPU slots and a three-minute limit.

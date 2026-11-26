@@ -27,6 +27,7 @@ from casmi.e2s.ktrain import CostTables
 from casmi.forward import kinetics
 from casmi.isoformer import intensity as iphys
 from casmi.isoformer import model as imod
+from casmi.isoformer.backbone import extract_backbone
 from casmi.isoformer.data import (
     adduct_carrier_array,
     load_kmine2_splits,
@@ -46,6 +47,7 @@ from casmi.isoformer.train_s3 import (
     _slice_forward,
     _stage2_objective,
     _stage3_objective,
+    _tight_structure,
 )
 from casmi.kernels import kinetic_rows
 from casmi.training import EMA, GraphedUpdate, ema_decay, lr_at
@@ -508,6 +510,57 @@ def trace(artifact, expected, out):
     profiler.export_chrome_trace(str(out))
 
 
+def structure_diagnosis(artifact, expected, out):
+    if receipt.file_digest(artifact)["sha256"] != expected:
+        raise ValueError("the CPU geometry artifact differs from its signed digest")
+    config = torch.load(artifact, map_location="cpu", weights_only=False, mmap=True)
+    use_expandable_segments()
+    dev = torch.device("cuda")
+    require_fp32_matmul(dev)
+    cfg = config["config"]
+    _, _, _, backbone = _build_stage3_model(cfg, dev)
+    arms = {
+        "token_rows": {"rows"},
+        "fragment_chunks": {"chunks"},
+        "formula_rows": {"formulas"},
+        "compact_input_tapes": {"atoms", "bonds", "frags", "codes"},
+    }
+
+    @torch.autocast("cuda", dtype=torch.bfloat16)
+    def observe(v, sh, pre):
+        bb = extract_backbone(backbone, v, sh, cfg.hits, intensity_physics=True)
+        index = bb.tok_kind > 0
+        return {
+            "atom": bb.tok_h.detach()[index],
+            "row": bb.row_state.detach()[bb.formula_valid],
+            "ll": bb.spec_ll.detach()[:pre.n_inst],
+            "log_share": bb.table.log_share.detach()[:pre.edge_limit],
+        }, bb.table.n.item()
+
+    rows = []
+    for draw in (0, 5):
+        pair = on_device([config["batches"][draw]], config["shapes"], dev)[0]
+        for axis, ((v, sh), pre, *_meta) in enumerate(pair, start=2):
+            ref, n = observe(v, sh, pre)
+            if n != pre.edge_limit:
+                raise ValueError("reference edge count differs from the signed draw")
+            result = {"draw": draw, "s": axis, "errors": {}}
+            for arm, fields in arms.items():
+                counts = pre.native_structure._replace(**{
+                    name: getattr(sh, name) for name in pre.native_structure._fields if name not in fields
+                })
+                v_live, live = _tight_structure(v, sh, counts)
+                pred, n_new = observe(v_live, live, pre)
+                if n_new != n:
+                    raise ValueError(f"{arm} changed the signed edge count")
+                result["errors"][arm] = {
+                    k: float((a.float() - pred[k].float()).abs().max()) for k, a in ref.items()
+                }
+            rows.append(result)
+            print(json.dumps(result), flush=True)
+    receipt.write(out, rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -528,15 +581,18 @@ def main():
     p.add_argument("--round2", action="store_true")
     p.add_argument("--compile-loss", action="store_true")
     p.add_argument("--tight-structure", action="store_true")
-    p = sub.add_parser("trace")
-    p.add_argument("--input", type=Path, required=True)
-    p.add_argument("--sha256", required=True)
-    p.add_argument("--out", type=Path, required=True)
+    for name in ("trace", "structure-diagnosis"):
+        p = sub.add_parser(name)
+        p.add_argument("--input", type=Path, required=True)
+        p.add_argument("--sha256", required=True)
+        p.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.cmd == "prepare":
         prepare(args.repo, args.config, args.out, args.steps)
     elif args.cmd == "trace":
         trace(args.input, args.sha256, args.out)
+    elif args.cmd == "structure-diagnosis":
+        structure_diagnosis(args.input, args.sha256, args.out)
     else:
         run(args.input, args.sha256, args.out, args.windows, compact_cell=args.compact_cell,
             tight_expansion=args.tight_expansion, schedule_only=args.schedule_only, common_state=args.common_state,
