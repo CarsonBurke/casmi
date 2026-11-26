@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: c3-iterate
 arm: dpo-held
-status: running
-result: "Supplied-formula z_np raw exact support is 9/204 real DPO, 7/204 shuffled and 10/204 untouched, with 92/256/248 donor copies respectively. Independent ranks pending."
+status: completed
+result: "Supplied-formula z_np common verifier: real DPO 9/204 Top-25 and .02778 MRR, shuffled 7/204 and .02521, untouched 9/204 and .03227. Real DPO reduced copying from 248 to 92 and missed the MRR promotion gate."
 topics: generation, writer, c3-absent-truth, shortcut-leakage, eval-protocol
 code: scripts/editsearch/c3_dpo_held.py, scripts/editsearch/c3_dpo_held_run.sh
 scratch: data/tmp/c3_iterate_20261125/dispatch/dpo-held
@@ -140,3 +140,39 @@ gains one and loses two. The exact-key join is on all 256
 attempts per readable query, with the unreadable query still
 in the denominator. The independent Top-25 and MRR endpoints
 remain pending.
+
+## 2026-11-25 · Common verifier and held decision
+
+GPU 26591 sealed independent Omni and cut scores for all
+56,593 drawings, including 34,168 fresh drawings. CPU 26593
+normalized the common union, ranked each arm's proposals and
+read the full signed 204-query roster.
+
+| Arm | Exact support | Top-25 | MRR@25 |
+|---|---:|---:|---:|
+| Untouched | 10/204 | 9/204 | .03227 |
+| Real DPO | 9/204 | 9/204 | .02778 |
+| Shuffled DPO | 7/204 | 7/204 | .02521 |
+
+Real DPO gained two Top-25 hits against shuffle and lost none.
+Its MRR delta was +.00257 (paired 95% CI [−.00724, +.01237]).
+Against untouched it gained one hit and lost one. Its MRR
+delta was −.00449 [−.01389, +.00369]. The eight truths both
+real DPO and untouched generated contribute −.00531 of that
+delta. Four keep rank 1 and four move down. The candidate
+pools differ even for shared truths, so this is a change in
+relative rank under the frozen verifier.
+
+Exact measured donor re-emission per attempt fell from .477%
+untouched and .493% shuffled to .177% real DPO. Formula-valid
+yield fell from 54.83% and 53.79% to 45.57%, respectively.
+The fit clears the copy criterion and misses the requirement
+for positive held MRR versus both controls. Keep the untouched
+writer for this supplied-formula lane.
+
+GPU scoring took 119 lease-s at 7.9 GiB device peak, 4.0 GiB
+peak anonymous and 8% lease activity. The CPU read took five
+seconds at .61 GiB peak anonymous. This read uses supplied
+formulas and a fixed draw budget on z_np.
+[Common scores](../../data/tmp/c3_iterate_20261125/dispatch/dpo-held/scores/scores.json),
+[held result](../../data/tmp/c3_iterate_20261125/dispatch/dpo-held/read/read.json).
