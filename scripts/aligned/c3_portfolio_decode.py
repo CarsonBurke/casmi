@@ -536,6 +536,8 @@ def main() -> None:
         return
 
     args.out.mkdir(parents=True, exist_ok=True)
+    from casmi.cuda_graph import use_expandable_segments
+    use_expandable_segments()
     torch.set_float32_matmul_precision("high")
     with usage.Scope() as scope, torch.inference_mode():
         t0 = time.monotonic()
