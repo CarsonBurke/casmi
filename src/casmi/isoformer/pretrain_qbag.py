@@ -865,7 +865,7 @@ def run_train(cfg: PretrainQBagConfig) -> None:
             **arrays,
             spectra_dir=Path(cfg.spectra_dir),
             fp_sidecar_dir=Path(cfg.fp_sidecar),
-            cfg=cfg,
+            cfg=PretrainQBagConfig(**{**asdict(cfg), "seed": cfg.seed + start_step}),
         )
         n_workers = min(cfg.workers, max(1, grant() - 1))
         loader = DataLoader(ds, batch_size=None, num_workers=n_workers, pin_memory=device.type == "cuda", prefetch_factor=4)
