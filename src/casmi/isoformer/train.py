@@ -983,6 +983,8 @@ def run_train(cfg: TrainConfig) -> None:
         del mcfg["library_flash_analog"]
     if not model.cfg.library_topology:
         del mcfg["library_topology"]
+    if model.cfg.library_route_events == "none":
+        mcfg.pop("library_route_events", None)
     ema = EMA(parts.params, decay=ema_decay(cfg, steps_per_epoch))
     binding = {"config": _resume_config(cfg), "plan": _plan_binding(cfg),
                "plan_bytes": receipt.file_digest(Path(cfg.plan_cache)) if cfg.plan_cache else None}

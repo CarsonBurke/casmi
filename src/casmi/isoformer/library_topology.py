@@ -10,11 +10,26 @@ from torch import nn
 from casmi.chem import ELEMENT_MASSES
 from casmi.isoformer.library import LibraryEvidence
 from casmi.isoformer.library_peaks import TOL_DA
+from casmi.isoformer.library_routes import NativeRouteIndex, joint_fragment_events
+from casmi.omni.contracts import EdgeTable
+from casmi.omni.readout import Responsibilities
 
 
 class SiteFractions(NamedTuple):
     core: torch.Tensor
     modified: torch.Tensor
+
+
+class JointSiteContext(NamedTuple):
+    index: NativeRouteIndex
+    frag_lo: torch.Tensor
+    frag_hi: torch.Tensor
+    peak_spec: torch.Tensor
+    edges: EdgeTable
+    responsibilities: Responsibilities
+    inst_peak: torch.Tensor
+    peak_ok: torch.Tensor
+    formula_stride: int
 
 
 def marginal_site_fractions(
@@ -81,8 +96,9 @@ class LibraryTopologyReadout(nn.Module):
         )
 
     def forward(
-        self, membership: torch.Tensor, evidence: LibraryEvidence,
-        peak_valid: torch.Tensor, candidate_valid: torch.Tensor,
+        self, membership: torch.Tensor | None, evidence: LibraryEvidence,
+        peak_valid: torch.Tensor, candidate_valid: torch.Tensor, *,
+        routes: JointSiteContext | None = None, live_pi: bool = False,
     ) -> torch.Tensor:
         core, modified, pairs = evidence.mcs_core, evidence.mcs_modified, evidence.mcs_valid
         exact, exact_valid = evidence.exact_scan_score, evidence.exact_scan_valid
@@ -117,7 +133,6 @@ class LibraryTopologyReadout(nn.Module):
             direct, shifted, observed_delta = measured.unbind(-1)
 
         pairs = pairs & candidate_valid[..., None]
-        sites = marginal_site_fractions(membership, core, modified, pairs)
         confidence = torch.where(pairs, confidence.float().pow(4), 0.0)
         norm = confidence.sum(-1, keepdim=True)
         confidence = confidence / torch.where(norm > 0, norm, 1.0)
@@ -126,6 +141,17 @@ class LibraryTopologyReadout(nn.Module):
         mass_compatible = mass_compatible & (observed_delta.abs() > 2 * TOL_DA)
         invariant = direct * confidence[:, :, None, :]
         displaced = shifted * confidence[:, :, None, :] * mass_compatible
+        if routes is not None:
+            measured = routes.peak_ok & ((invariant > 0) | (displaced > 0)).any(-1)
+            sites = SiteFractions(*joint_fragment_events(
+                routes.index, routes.frag_lo, routes.frag_hi, routes.peak_spec, routes.edges,
+                routes.responsibilities, routes.inst_peak, measured, core, modified, pairs,
+                formula_stride=routes.formula_stride, live_pi=live_pi,
+            ))
+        else:
+            if membership is None:
+                raise ValueError("marginal library topology requires native atom membership")
+            sites = marginal_site_fractions(membership, core, modified, pairs)
         features = torch.stack((
             (invariant * sites.core).sum((-1, -2)),
             (invariant * sites.modified).sum((-1, -2)),

@@ -59,7 +59,7 @@ from casmi.isoformer.intensity import (
     generative_bilateral_loss,
 )
 from casmi.isoformer.library import LibraryAnalogFusion, LibraryDonorReadout, LibraryEvidence, LibraryReadoutOut
-from casmi.isoformer.library_topology import LibraryTopologyReadout
+from casmi.isoformer.library_topology import JointSiteContext, LibraryTopologyReadout
 from casmi.kernels.frag_pool import fragment_pool
 from casmi.kernels.gather import gather, segment_pool
 from casmi.omni.query import PHASE_MASSES, phase_table, rotary_freqs, rotary_tables
@@ -115,6 +115,7 @@ class IsoFormerConfig:
     library_direct_logit: bool = False
     library_direct_gate_scale: float = 1.0  # multiplier on zero-init direct_gate (5.0 breaks <=15m AdamW gate stall)
     library_topology: bool = False
+    library_route_events: str = "none"
     cand_struct_bias: bool = False  # pairwise adapted-structure similarity bias in CandComparativeBlock for close isomers
     # Stage 3 unified upgrades (all default False for 100% Stage 1/2 checkpoint parity & zero-init warm-start)
     use_absent_head: bool = False  # calibrated z_absent(q) null-candidate logit for C3 detection
@@ -1077,6 +1078,10 @@ class IsoFormer(nn.Module):
             raise ValueError("direct library logit readout requires library donor readout")
         if cfg.library_topology and not cfg.library_flash_analog:
             raise ValueError("library topology requires Flash analog evidence")
+        if cfg.library_route_events not in ("none", "detach", "live"):
+            raise ValueError("library route events require one of none, detach, or live")
+        if cfg.library_route_events != "none" and not cfg.library_topology:
+            raise ValueError("library route events require native library topology")
 
         # 1. O(M) Graph Adapter on frozen omni-kin2 Graphormer states
         self.graph_adapter = (
@@ -1874,9 +1879,11 @@ class IsoFormer(nn.Module):
         stream_a, has_grid, lm_grid, ok, carrier_delta, phys_ctx, t_live, rp = self._stream_a_edges(
             bb, bag, q_peak, row_h, edge_limit
         )
+        use_topology = self.library_topology is not None and library_features is not None
+        use_joint_routes = use_topology and self.cfg.library_route_events != "none"
         frag_prob = (
             compute_peak_atom_membership(bb, t_live, rp, bag.inst_peak, has_grid, ok, mol_tokens.shape[1])
-            if self.cfg.frag_atom_mask or (self.library_topology is not None and library_features is not None)
+            if self.cfg.frag_atom_mask or (use_topology and not use_joint_routes)
             else None
         )
         stream_b = self.peak_atom(
@@ -2060,8 +2067,19 @@ class IsoFormer(nn.Module):
             if z_absent is not None and con_out is not None and con_out.absent_delta is not None:
                 z_absent = z_absent + con_out.absent_delta
 
-            if self.library_topology is not None and library_features is not None:
-                r_iso = r_iso + self.library_topology(frag_prob, library_features, bag.valid, bag.cand_valid)
+            if use_topology:
+                routes = None
+                if use_joint_routes:
+                    if any(x is None for x in (bb.fragment_routes, bb.frag_lo, bb.frag_hi, bb.formula_vec)):
+                        raise ValueError("joint library topology requires native drawn fragment routes")
+                    routes = JointSiteContext(
+                        bb.fragment_routes, bb.frag_lo, bb.frag_hi, bb.peak_spec, t_live, rp,
+                        bag.inst_peak, has_grid & ok, bb.formula_vec.shape[0],
+                    )
+                r_iso = r_iso + self.library_topology(
+                    frag_prob, library_features, bag.valid, bag.cand_valid, routes=routes,
+                    live_pi=self.cfg.library_route_events == "live",
+                )
                 score = ll_weighted + r_iso
 
         grounding = a_w.mean(dim=-1) if return_grounding else None

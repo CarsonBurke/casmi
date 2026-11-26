@@ -21,6 +21,7 @@ from casmi.e2s.gpumatch import expand
 from casmi.forward.kinetics import adduct_tables
 from casmi.forward.model import INDEX_FIELDS
 from casmi.forward.peak_mass import truth_peak_mass_loss
+from casmi.isoformer.library_routes import NativeRouteIndex
 from casmi.molstore import MAX_K
 from casmi.omni import evaluate as oeval
 from casmi.omni.contracts import (
@@ -88,6 +89,20 @@ class BackboneOut(NamedTuple):
     peak_mz: torch.Tensor | None = None  # (P_inst,) float64; exact batch["peak_mz"] (zeroed on padding peaks)
     spec_valid: torch.Tensor | None = None  # (S,) bool; exact batch["spec_valid"] (False on padding instances)
     native_gen_loss: torch.Tensor | None = None  # () averaged exact truth-only native physics loss
+
+    fragment_routes: NativeRouteIndex | None = None  # native instance formula -> drawn fragment slots
+
+
+def native_fragment_routes(batch: dict[str, torch.Tensor], views: dict[str, torch.Tensor]) -> NativeRouteIndex:
+    """Expose gpumatch's existing expanded routes without a second emission pass."""
+    inst = batch["spec_mol"].long()
+    live = batch["spec_valid"]
+    n_rows = torch.where(live, views["m_formulas"][inst], 0).sum()
+    n_pairs = torch.where(live, views["m_frags"][inst], 0).sum()
+    stride = batch["formula_vec"].shape[0]
+    key = batch["row_spec"].long() * stride + batch["row_formula"].long()
+    row_key = torch.where(torch.arange(key.numel(), device=key.device) < n_rows, key, torch.iinfo(torch.int64).max)
+    return NativeRouteIndex(row_key, batch["pair_row"], batch["pair_frag"], n_pairs)
 
 
 def load_frozen_omni(ckpt: Path, device: torch.device, *, fragment_energy_pathways: bool = False) -> OmniModel:
@@ -164,13 +179,14 @@ def extract_backbone(
     physics_mask: torch.Tensor | None = None,
     gen_lin_weight: float = .5,
     gen_veto_weight: float = .5,
+    fragment_routes: bool = False,
 ) -> BackboneOut:
     """Read atom and row states, kinetic likelihood, and matched edges from one native pass."""
     trainable = torch.is_grad_enabled() and getattr(net, "_iso_unfrozen", False)
     with torch.set_grad_enabled(trainable):
         return _extract_backbone(
             net, v, shape, hits, read, trainable and net._iso_rematerialize, carrier_product, intensity_physics,
-            physics_mask, gen_lin_weight, gen_veto_weight
+            physics_mask, gen_lin_weight, gen_veto_weight, fragment_routes,
         )
 
 
@@ -253,7 +269,8 @@ def _structure_with_atoms(net: OmniModel, batch: dict[str, torch.Tensor], v: dic
 def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape, hits: int, read: bool,
                       recompute: bool, carrier_product: bool, intensity_physics: bool = False,
                      physics_mask: torch.Tensor | None = None,
-                     gen_lin_weight: float = .5, gen_veto_weight: float = .5) -> BackboneOut:
+                     gen_lin_weight: float = .5, gen_veto_weight: float = .5,
+                     fragment_routes: bool = False) -> BackboneOut:
     cfg = net.cfg
     v = net.spectral_views(v)
     b, x = expand(v, shape)
@@ -339,6 +356,7 @@ def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniSha
         adduct_carrier=carrier,
         formula_valid=fvalid,
         native_gen_loss=native_gen_loss,
+        fragment_routes=native_fragment_routes(batch, v) if fragment_routes else None,
         **(
             (
                 carrier_product_metadata(net, v, batch, s_index, q.gate)

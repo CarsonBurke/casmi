@@ -52,6 +52,7 @@ from casmi.omni.train import QueryRead
     (True, True, "peak", False),
     (True, True, "donor", False),
     (True, True, "wide", False),
+    (True, True, "joint", False),
     (True, True, None, True),
     (True, True, "peak", True),
 ])
@@ -61,8 +62,9 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(
     if stage3 and "use_absent_head" not in IsoFormerConfig.__dataclass_fields__:
         pytest.skip("the current runtime predates Stage 3")
     with_library = library_readout is not None
-    donor_readout = library_readout in ("donor", "wide")
-    wide_library = library_readout == "wide"
+    donor_readout = library_readout in ("donor", "wide", "joint")
+    wide_library = library_readout in ("wide", "joint")
+    joint = library_readout == "joint"
     store, ss = packed
     spectra = PackedSpectra.build(ss, max_peaks=32)
     cells = QueryCells.of_terms(np.repeat([0, 1], 2), np.zeros(4), np.repeat([0, 1], 2), np.tile([0, 1], 2))
@@ -83,7 +85,8 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(
                                readout_dim=32, readout_heads=4, readout_list=list_head)).eval()
     options = dict(use_absent_head=True, use_fit_summary=True, use_cand_ev=not with_library, cand_struct_bias=True,
                    library_analog=with_library, library_separate_alignments=with_library,
-                   library_donor_readout=donor_readout) if stage3 else {}
+                   library_donor_readout=donor_readout, library_flash_analog=joint, library_topology=joint,
+                   library_route_events="detach" if joint else "none") if stage3 else {}
     cfg = IsoFormerConfig(d_model=32, n_heads=4, cross_heads=4, d_mol=32, d_row=16, n_adducts=len(adducts),
                           q_layers=1, ax_layers=1, ctx_k=2, comparative=True, p_max=12, s_max=2,
                           anchor_bb_log_rho=True, use_subformula_ann=True, frag_atom_bind=True, row_context=True,
@@ -98,6 +101,8 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(
         if donor_readout:
             iso.library_donor.analog_out.weight[0].fill_(0.5)
             iso.library_donor.exact_out.weight[1].fill_(0.5)
+            if joint:
+                iso.library_topology.sites.weight[0, 0].fill_(0.5)
         elif with_library:
             iso.library.out.weight[0].fill_(0.1)
         if carrier_product:
@@ -107,7 +112,7 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(
     carrier = adduct_carrier_array(net)
     pre = precompute_peak_bag_cpu(buf, sh, p_max=cfg.p_max, s_max=cfg.s_max, compute_ann=True,
                                   adduct_carrier=carrier)
-    ref_bb = extract_backbone(net, v, sh, 4, read=True, carrier_product=carrier_product)
+    ref_bb = extract_backbone(net, v, sh, 4, read=True, carrier_product=carrier_product, fragment_routes=joint)
     bag, _ = build_peak_bag(v, ref_bb, sh, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
                             compute_ann=cfg.use_subformula_ann, peak_dropout=0.0, pre=pre)
     meta = library = None
@@ -138,12 +143,31 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(
             pair[0, 0, -1, 0] = 0.5
         library = LibraryEvidence(torch.ones((2, peaks, 1, PEAK_FEATURES)), bag.valid[..., None], bag.valid[..., None],
                                   torch.ones((2, donors, DONOR_FEATURES)), pair, same_key, present)
+        if joint:
+            live = bag.cand_valid[..., None]
+            ion = torch.zeros((2, peaks, donors, 3))
+            ion[0, :, -1, 0] = bag.valid[0] * 0.25
+            library = library._replace(
+                flash_entropy=present.float(), same_metric_key=same_key,
+                mcs_slot=torch.where(live, donors - 1, -1), mcs_valid=live,
+                mcs_core=torch.where(live[..., None], -torch.ones((2, cands, 1, 2), dtype=torch.int64), 0),
+                mcs_modified=torch.zeros((2, cands, 1, 2), dtype=torch.int64),
+                topology_ion=ion, exact_scan_score=torch.zeros((2, cands)),
+                exact_scan_valid=torch.zeros((2, cands), dtype=torch.bool),
+            )
         if donor_readout:
             donor = iso.library_donor(library, bag.valid, bag.cand_valid, bag.ctx_mask, bag.w)
             assert donor[0, 0, 1] != 0  # exact reference
             assert donor[0, 1, 0] != 0  # analog reference
             assert not donor[~bag.cand_valid].count_nonzero()
     ref = iso(ref_bb, bag, library_features=library)
+    if joint:
+        with torch.no_grad():
+            iso.library_topology.sites.weight.zero_()
+            neutral = iso(ref_bb, bag, library_features=library)
+            iso.library_topology.sites.weight[0, 0].fill_(0.5)
+        assert (ref.r_iso - neutral.r_iso).max() > 0
+        torch.testing.assert_close(ref.z_absent, neutral.z_absent, atol=0, rtol=0)
     native_omni = QueryRead(net, sh, 4)(v)
 
     counts = [0, 0, 0]
@@ -153,7 +177,8 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(
             counts[i] += 1
         handles.append(module.register_forward_hook(called))
     try:
-        actual = shared_backbone(net, v, sh, 4, torch.from_numpy(carrier), carrier_product=carrier_product)
+        actual = shared_backbone(net, v, sh, 4, torch.from_numpy(carrier), carrier_product=carrier_product,
+                                 fragment_routes=joint)
         planned = precompute_peak_bag_cpu(buf, sh, p_max=cfg.p_max, s_max=cfg.s_max, compute_ann=True,
                                           adduct_carrier=carrier, precompute_cell_slots=True)
         iso_score = iso_head(iso, actual.backbone, v, sh, planned, meta,
