@@ -39,7 +39,7 @@ from casmi.forward.train import hidden_matrices
 from casmi.isoformer.fp_sidecar import FpSidecar
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig
 from casmi.spectra import MAX_CE_VALUES
-from casmi.training import EMA, device_lrs, lr_at, make_optimizers
+from casmi.training import EMA, device_lrs, lr_at, make_optimizers, set_lr_scale
 
 ROOT = Path(__file__).resolve().parents[3]
 FP_DIM = 7168
@@ -794,6 +794,7 @@ def run_train(cfg: PretrainQBagConfig) -> None:
         hidden = [p for p in params if id(p) in hid_set]
         scales = {id(model.mol_contrastive.log_tau_con): 5.0}
         opts = make_optimizers(net_all, hidden, cfg, lr_scale=scales, params=params)
+        device_lrs(opts)
         ema = EMA(trainable_qbag, decay=cfg.ema_decay)
 
         if cfg.compile and device.type == "cuda":
@@ -897,7 +898,7 @@ def run_train(cfg: PretrainQBagConfig) -> None:
             loss.backward()
             lrs = lr_at(step - 1, cfg.steps, warmup_steps, cfg) / cfg.lr
             gnorm = torch.nn.utils.clip_grad_norm_(params, cfg.max_grad_norm)
-            device_lrs(opts, lrs)
+            set_lr_scale(opts, lrs)
             for opt in opts:
                 opt.step()
             ema.update()
@@ -1126,8 +1127,8 @@ def run_eval_gate(ckpt_path: Path, out_path: Path | None = None) -> dict:
     from scripts.w1_autopsy.report import rank
 
     pack = load(ROOT / "data", include_v3=True)
-    e2e = pl.read_parquet(ROOT / "data/tmp/gemini_20261125/e2e_v4/w1.parquet", columns=["bag_id", "qid", "ik14", "score"]).rename(
-        {"score": "e2e_v4"}
+    e2e = pl.read_parquet(ROOT / "data/tmp/gemini_20261125/e2e_v5/w1.parquet", columns=["bag_id", "qid", "ik14", "score"]).rename(
+        {"score": "e2e_v5"}
     )
     s_agg = w1_sc.group_by(["bag_id", "ik14"]).agg(pl.col("s_con").max().alias("pre_s_con"))
     t_agg = w1_trunc.group_by(["bag_id", "ik14"]).agg(pl.col("s_con").max().alias("pre_trunc"))
@@ -1140,9 +1141,9 @@ def run_eval_gate(ckpt_path: Path, out_path: Path | None = None) -> dict:
     z_tr = (pl.col("pre_trunc") - pl.col("pre_trunc").mean().over("bag_id")) / pl.col("pre_trunc").std(ddof=0).over("bag_id").clip(lower_bound=1e-6)
     df = df.with_columns(z_full.alias("_zf"), z_tr.alias("_zt"))
     df = df.with_columns(
-        (pl.col("e2e_v4") + 0.5 * pl.col("e2e_v4").std(ddof=0).over("bag_id") * pl.col("_zf")).alias("e2e_plus_pre50")
+        (pl.col("e2e_v5") + 0.5 * pl.col("e2e_v5").std(ddof=0).over("bag_id") * pl.col("_zf")).alias("e2e_plus_pre50")
     )
-    per = rank(pack.queries, df, ("e2e_v4", "pre_s_con", "pre_trunc", "e2e_plus_pre50"))
+    per = rank(pack.queries, df, ("e2e_v5", "pre_s_con", "pre_trunc", "e2e_plus_pre50"))
     strict = per.filter("guarded")
     disj = strict.filter(~pl.col("any_candidate_identity_donor"))
     pubc2 = disj.filter((pl.col("pool") == "pub") & (pl.col("cls") == "C2"))
@@ -1155,10 +1156,10 @@ def run_eval_gate(ckpt_path: Path, out_path: Path | None = None) -> dict:
     top30_corr = float(np.corrcoef(e180_rows["_zf"].to_numpy(), e180_rows["_zt"].to_numpy())[0, 1]) if e180_rows.height else 1.0
 
     results["w1"] = {
-        "strict_2736": {k: round(float(strict[k].mean()), 5) for k in ("e2e_v4", "pre_s_con", "pre_trunc", "e2e_plus_pre50")},
-        "disjoint_1713": {k: round(float(disj[k].mean()), 5) for k in ("e2e_v4", "pre_s_con", "pre_trunc", "e2e_plus_pre50")},
-        "pub_c2_disj": {k: round(float(pubc2[k].mean()), 5) for k in ("e2e_v4", "pre_s_con", "e2e_plus_pre50")},
-        "np_c2_disj": {k: round(float(npc2[k].mean()), 5) for k in ("e2e_v4", "pre_s_con", "e2e_plus_pre50")},
+        "strict_2736": {k: round(float(strict[k].mean()), 5) for k in ("e2e_v5", "pre_s_con", "pre_trunc", "e2e_plus_pre50")},
+        "disjoint_1713": {k: round(float(disj[k].mean()), 5) for k in ("e2e_v5", "pre_s_con", "pre_trunc", "e2e_plus_pre50")},
+        "pub_c2_disj": {k: round(float(pubc2[k].mean()), 5) for k in ("e2e_v5", "pre_s_con", "e2e_plus_pre50")},
+        "np_c2_disj": {k: round(float(npc2[k].mean()), 5) for k in ("e2e_v5", "pre_s_con", "e2e_plus_pre50")},
         "top30_e180_z_mae": round(top30_mae, 4),
         "top30_e180_z_corr": round(top30_corr, 4),
     }
