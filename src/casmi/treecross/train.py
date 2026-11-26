@@ -14,7 +14,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from casmi.optim import Muon
-from casmi.training import EMA
+from casmi.training import EMA, device_lrs, set_lr_scale
 from casmi.treecross.data import (
     DEFAULT_MOLS0,
     DEFAULT_MOLS1,
@@ -112,24 +112,25 @@ def _build_optimizers(model: TreeCrossFormer, cfg: TreeCrossTrainConfig):
             adam_nodecay.append(p)
     opts: list[torch.optim.Optimizer] = []
     if muon_p:
-        opt_m = Muon(muon_p, lr=cfg.muon_lr, momentum=0.95, normuon=True, weight_decay=cfg.muon_wd)
-        for g in opt_m.param_groups:
-            g["base_lr"] = float(g["lr"])
+        opt_m = Muon(
+            muon_p,
+            lr=cfg.muon_lr,
+            momentum=0.95,
+            normuon=True,
+            weight_decay=cfg.muon_wd,
+            stacked=torch.cuda.is_available(),
+        )
         opts.append(opt_m)
     adam_groups = []
     if adam_decay:
-        adam_groups.append({"params": adam_decay, "lr": cfg.lr, "weight_decay": cfg.weight_decay, "base_lr": cfg.lr})
+        adam_groups.append({"params": adam_decay, "lr": cfg.lr, "weight_decay": cfg.weight_decay})
     if adam_nodecay:
-        adam_groups.append({"params": adam_nodecay, "lr": cfg.lr, "weight_decay": 0.0, "base_lr": cfg.lr})
+        adam_groups.append({"params": adam_nodecay, "lr": cfg.lr, "weight_decay": 0.0})
     if adam_groups:
-        opts.append(torch.optim.AdamW(adam_groups, lr=cfg.lr, betas=(0.9, 0.98), fused=torch.cuda.is_available()))
+        use_cuda = torch.cuda.is_available()
+        opts.append(torch.optim.AdamW(adam_groups, lr=cfg.lr, betas=(0.9, 0.98), fused=use_cuda, capturable=use_cuda))
+    device_lrs(opts)
     return opts
-
-
-def _set_lr_scale(opts: list[torch.optim.Optimizer], scale: float) -> None:
-    for o in opts:
-        for g in o.param_groups:
-            g["lr"] = float(g["base_lr"]) * scale
 
 
 def _lr_scale(step: int, cfg: TreeCrossTrainConfig) -> float:
@@ -298,7 +299,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             model_batch = {k: batch[k] for k in model_keys}
 
             lrs = _lr_scale(step - 1, cfg)
-            _set_lr_scale(opts, lrs)
+            set_lr_scale(opts, lrs)
             for o in opts:
                 o.zero_grad(set_to_none=True)
 

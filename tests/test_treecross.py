@@ -249,8 +249,8 @@ import pytest
 
 @pytest.mark.slow(reason="Muon inductor compile on CPU")
 def test_treecross_optimizer_and_ema_step():
-    from casmi.training import EMA
-    from casmi.treecross.train import TreeCrossTrainConfig, _build_optimizers, _set_lr_scale
+    from casmi.training import EMA, set_lr_scale
+    from casmi.treecross.train import TreeCrossTrainConfig, _build_optimizers
 
     torch.manual_seed(3)
     model = TreeCrossFormer(_tiny_cfg())
@@ -259,7 +259,7 @@ def test_treecross_optimizer_and_ema_step():
     ema = EMA(list(model.parameters()), decay=0.99)
     batch = _synthetic_batch()
     for step in range(2):
-        _set_lr_scale(opts, 0.5 * (step + 1))
+        set_lr_scale(opts, 0.5 * (step + 1))
         for o in opts:
             o.zero_grad(set_to_none=True)
         out = model(batch, compute_aux=True)
