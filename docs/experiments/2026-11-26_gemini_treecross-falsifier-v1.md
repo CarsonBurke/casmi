@@ -2,7 +2,7 @@
 date: 2026-11-26
 line: gemini
 arm: treecross-falsifier-v1
-status: planned
+status: running
 result: "unknown"
 topics: architecture, inverse, neural-ranker, np-chemistry, training-recipe, shortcut-leakage, spectrum-density, speed
 code: src/casmi/treecross/model.py, src/casmi/treecross/losses.py, src/casmi/treecross/data.py, src/casmi/treecross/train.py, src/casmi/treecross/eval.py
@@ -29,18 +29,16 @@ Core architectural mechanisms tested in `treecross-falsifier-v1`:
    - Cross-formula symmetric `bi` InfoNCE (`0.50`, `tau <= 25`) + truth-only cut-free peak intensity/subformula anchor (`0.20`).
 6. **Hardware-efficient GPU-resident `GpuMoleculeStore`**: compacts ONLY the `245k` clean owners + `1.03M` active clean DB decoys into `~3.9 GiB` VRAM (zero random SSD seeks after ~4 s startup, `< 3 ms` CPU batch prep, `< 2 GiB` host anon).
 
-### Analytic Compute & Memory Minimums (Pre-Run Estimate)
+### Analytic Compute & Memory Minimums (Pre-Run Estimate & Profile Measurements)
 
-- **Profile first (`--profile-steps 30`, `~2 min`, `6.0G / 18.0G / 3 CPUs`, Priority 2):** measures exact warm `ms/step`, peak VRAM, and peak host anon before launching the 15,000-step falsifier fit.
-- **Analytic compute minimum for `15,000` steps (`B_q=64, C=16, P=96, A=96, d=256`, BF16, `torch.compile`, RTX 5090):**
-  - `N_pair = 1,024` pairs/step (`15.36M` pairs across 15k steps — `100x` more candidate-spectrum pairs than `E2E v7` in less wall time!).
-  - Analytic FLOPs/step: ~`3.2 TFLOPs` fwd + `6.4 TFLOPs` bwd = `~9.6 TFLOPs/step` -> at ~`200 TFLOP/s` effective BF16 on 5090, analytic floor is `~48 ms/step` (`12.0 min` for 15k steps; realistic compiled target `~55–75 ms/step` = **`14–19 min`**; strictly `<= 25m` limit!).
-- **Memory budget:**
-  - `GpuMoleculeStore` (`245k` owners + `1.03M` active decoys): `~3.9 GiB` VRAM.
-  - Model (`~18M` params) + NorMuon/AdamW + EMA + BF16 activations (`N_pair=1024, P=96, A=96, d=256`): `~6–9 GiB` VRAM.
-  - Total VRAM: `~10–13 GiB` (declare `16–18G` for profile, refine for fit from measured peak).
-  - Total host anon: `~1.5–2.5 GiB` (declare `6.0G` for profile, refine for fit from measured peak).
-- **Eval gate (`casmi.treecross.eval`):** zero-RDKit GPU eval across `np500/table`, `np500/table_perm`, `B_tree=0` ablation, `H1-K128`, and `W1` (`~2–4 min` GPU).
+- **Measured GPU profile progression (`26824 -> 26833 -> 26835`):**
+  - `26824` (`96x96`, `device_lrs` fixed): `313.65 ms/step`, `19.6 GiB` VRAM, `3.6 GiB` anon.
+  - `26833` (`64x64` train / `96x96` zero-shot eval; `99.1%` of corpus & `99.2%` of decoys have `<= 64` heavy atoms): `194.9 ms/step` (`fwd=26.7ms`, **`bwd=135.6ms` — 5.1x fwd!**), `14.9 GiB` VRAM.
+  - `26835` (replaced 4M-thread `bond_bias` & `frag_code_emb` embedding `atomicAdd`s with head-major one-hot matmul): **`bwd` dropped `2.91x` (`135.6 -> 46.6 ms`, `2.19x` of `fwd=21.2ms`!)**, hot step time = **`82.2 ms/step`** (`data=0.8ms asm=5.1ms fwd=21.8ms bwd=46.5ms opt=8.0ms`), peak VRAM = **`13.62 GiB` (`14.6 GiB` RSS)**, peak anon = **`4.0 GiB`**.
+- **Falsifier fit budget (`12,000` steps, `U=32, K=2, C=16, P=64, A=64`, `workers=3, prefetch_factor=4` -> `12.29M` isomer pairs, `~85x` `E2E v7`'s pair count!):**
+  - Predicted runtime: `12,000 * 0.085–0.100 s` = **`17–20 min` hot + `~1 min` load/warm-compile = `18–21 min`** (limit `26m`, `stop_after_sec=1440`, strictly `<= 30m`).
+  - Declarations from `26835` measured peaks (`4.0 GiB` anon, `14.6 GiB` VRAM): **`--memory-max 5.5G --vram 16.5 --cpus 4`** (Priority 2, leaves `13.5 GiB` VRAM free on 5090!).
+- **Eval gate (`casmi.treecross.eval`, `--after-success`):** zero-RDKit GPU eval at full `96x96` across `np500/table`, `np500/table_perm`, `B_tree=0` ablation, `H1-K128 (154)`, and `W1 (2,736 / 1,713 disjoint)` (`--memory-max 5.0G --vram 12.0 --cpus 3`, `12m` limit).
 
 ### Pre-Registered Predictions & Falsifiers
 

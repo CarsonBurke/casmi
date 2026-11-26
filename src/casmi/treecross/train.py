@@ -233,7 +233,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             batch_size=1,
             num_workers=cfg.workers,
             collate_fn=_collate_identity,
-            prefetch_factor=2 if cfg.workers > 0 else None,
+            prefetch_factor=4 if cfg.workers > 0 else None,
         )
         t_st = time.monotonic()
         mol_store = GpuMoleculeStore(index, Path(cfg.mols0_dir), Path(cfg.mols1_dir), device)
@@ -403,7 +403,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 save_ckpt(step, final=False)
 
             if cfg.stop_after_sec > 0.0 and (time.monotonic() - t0) >= cfg.stop_after_sec and step < cfg.steps:
-                save_ckpt(step, final=False)
+                save_ckpt(step, final=True)
                 print(f"Stopped cleanly at step {step}/{cfg.steps} (stop_after_sec={cfg.stop_after_sec})", flush=True)
                 return
 

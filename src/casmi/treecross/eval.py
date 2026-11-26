@@ -575,16 +575,23 @@ def run_eval_gate(ckpt_path: Path, out_dir: Path, *, include_w1: bool = True, in
         results["np500_oof_v7_k2_tc"] = _oof(["e2e_v7", "kin2", "tc_score"])
         results["np500_oof_v7_k2_s1p_tc"] = _oof(["e2e_v7", "kin2", "s1p_xe", "tc_score"])
 
-    # 2. H1-K128 (0% CE)
+    # 2. H1-K128 (0% CE, official 154 primary bags)
     if include_h1:
         h1_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/h1-k128-input"
+        h1_ev = ROOT / "data/tmp/iso_unified_20261124/eval/h1-k128"
         h1_b = pl.read_parquet(h1_in / "bags.parquet")
         h1_c = pl.read_parquet(h1_in / "lists_s3.parquet")
-        h1_rt = pl.read_parquet(h1_in / "read-table/table.parquet", columns=["qid", "row", "formula", "is_true"]).group_by(["qid", "row"]).agg(pl.col("formula").first(), pl.col("is_true").any())
-        h1_c = h1_c.join(h1_rt.cast({"qid": h1_c.schema["qid"], "row": h1_c.schema["row"]}), on=["qid", "row"], how="left").with_columns(pl.col("is_true").fill_null(False))
+        h1_lbl_b = pl.read_parquet(h1_ev / "bags.parquet").filter(pl.col("variant") == "primary")
+        h1_lbl_c = pl.read_parquet(h1_ev / "lists_s3.parquet", columns=["bag_id", "qid", "ik14", "is_true"])
+        # Filter to primary 154 bags for fast, exact official H1-K128 read
+        prim_ids = h1_lbl_b["bag_id"]
+        h1_b = h1_b.filter(pl.col("bag_id").is_in(prim_ids))
+        h1_c = h1_c.filter(pl.col("bag_id").is_in(prim_ids)).join(h1_lbl_c, on=["bag_id", "qid", "ik14"], how="left").with_columns(pl.col("is_true").fill_null(False))
         h1_sc = score_panel(model, h1_b, h1_c, h1_in / "read-table/spectra", h1_in / "read-table/packed", fp_root / "h1-k128", device, id_col="bag_id", chunk_cands=64, batch_queries=8)
         h1_sc.write_parquet(out_dir / "h1_k128.parquet")
-        results["h1_k128_all_bags"] = round(_mrr25_denom(h1_sc, "bag_id", "is_true", "tc_score", h1_b.height), 5)
+        results["h1_k128_primary_154"] = round(_mrr25_denom(h1_sc, "bag_id", "is_true", "tc_score", h1_lbl_b.height), 5)
+        heavy_ids = h1_lbl_b.filter(pl.col("mass") >= 550)["bag_id"]
+        results["h1_k128_heavy"] = round(_mrr25_denom(h1_sc.filter(pl.col("bag_id").is_in(heavy_ids)), "bag_id", "is_true", "tc_score", heavy_ids.len()), 5)
 
     # 3. W1 (2,736 strict + 1,713 disjoint + W1 full/spec4_omni OOF lift + top30 density-shift check!)
     if include_w1:
