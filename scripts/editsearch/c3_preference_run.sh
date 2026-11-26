@@ -54,7 +54,7 @@ for objective in rwr dpo; do
         if [[ "$objective" == dpo ]]; then
             ref=(--reference "$out/rwr/reference.npz")
         fi
-        gpu "pref-$objective-profile" 12m 5G 11.0 "$arm/run.json" "${train[@]}" \
+        gpu "pref-$objective-profile" 12m 5G 8.6 "$arm/run.json" "${train[@]}" \
             --objective "$objective" --out "$arm" --profile --until 50 "${ref[@]}"
         jq -e 'select(.step == 50 and .profile.steps == 40)' "$arm/run.json" > "$profile.tmp"
         mv -- "$profile.tmp" "$profile"
@@ -74,9 +74,9 @@ for objective in rwr dpo; do
     if [[ "$objective" == dpo ]]; then
         ref=(--reference "$out/rwr/reference.npz")
     fi
-    gpu "pref-$objective" 17m 5G 11.0 "$arm/best.pt" "${train[@]}" \
+    gpu "pref-$objective" 17m 5G 8.6 "$arm/best.pt" "${train[@]}" \
         --objective "$objective" --out "$arm" "${ref[@]}"
-    gpu "pref-$objective-shuffle" 17m 5G 11.0 "$out/$objective-shuffle/best.pt" "${train[@]}" \
+    gpu "pref-$objective-shuffle" 17m 5G 8.6 "$out/$objective-shuffle/best.pt" "${train[@]}" \
         --objective "$objective" --out "$out/$objective-shuffle" --shuffle-reward --reference "$out/rwr/reference.npz"
 done
 exit "$failed"

@@ -201,3 +201,12 @@ sealed update 400. It used 25 lease-s and 6.8 GiB process
 VRAM. The untouched and shuffled controls remain necessary
 for interpretation. The same controller queued shuffled
 RWR 26548.
+
+### 2026-11-25 · Preference training reservations from measured peak
+
+The two 50-update profiles and full RWR measured a maximum
+6.83 GiB whole-process VRAM on the same resident batch shape.
+Set the queued shuffled control 26548 and the training
+runner defaults to 8.6 GiB, rounding the measured 25%
+margin up. Keep the model, pack, step counts, CPU caps and
+separate verifier reservation fixed.
