@@ -13,6 +13,7 @@ from casmi.isoformer.eval import (
     load_scoring_models,
 )
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig
+from casmi.isoformer.serve import _scoring_models
 from casmi.omni.model import OmniConfig, OmniModel
 from casmi.omni.train import _omni_record
 from casmi.receipt import file_digest
@@ -88,6 +89,27 @@ def test_joint_checkpoint_loads_exact_overlay_and_preserves_other_backbone_weigh
     for name, param in backbone.named_parameters():
         torch.testing.assert_close(param, overlay.get(name, native[name]), rtol=0, atol=0)
         assert not param.requires_grad
+
+
+def test_joint_serve_requires_opt_in_and_the_bound_base(tmp_path, weights):
+    _, base, payload = weights
+    checkpoint = tmp_path / "iso.pt"
+    torch.save(payload, checkpoint)
+    relocated = tmp_path / "relocated.pt"
+    base.rename(relocated)
+    sha = payload["backbone_sha256"]
+
+    with pytest.raises(ValueError, match="requires a frozen Omni backbone"):
+        _scoring_models(checkpoint, CPU, relocated, sha, False)
+    with pytest.raises(ValueError, match="trusted SHA-256"):
+        _scoring_models(checkpoint, CPU, relocated, None, True)
+    with pytest.raises(ValueError, match="trusted SHA-256"):
+        _scoring_models(checkpoint, CPU, relocated, "wrong", True)
+    _, _, backbone, resolved = _scoring_models(checkpoint, CPU, relocated, sha, True)
+    assert resolved == relocated
+    params = dict(backbone.named_parameters())
+    for name, expected in payload["backbone_state"].items():
+        torch.testing.assert_close(params[name], expected, rtol=0, atol=0)
 
 
 def test_legacy_frozen_checkpoint_preserves_the_load_interfaces(tmp_path, weights):
