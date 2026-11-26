@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: codex-perf
 arm: e2e-structure-parity-diagnosis
-status: planned
-result: unknown
+status: completed
+result: "Token-row trim moves live atom states by up to .0685 and native likelihood by .0498. Fragment-chunk and formula-row trims independently preserve atom and row states and stay within 1.43e-6 likelihood error."
 topics: speed, eval-protocol
 code: scripts/iso_unfreeze/joint_step_perf.py
 scratch: data/tmp/codex_e2e_perf2_20261126
@@ -60,3 +60,21 @@ Job 26778 was admitted with that reservation. It stopped
 before the model loaded because the allocator API required
 an indexed device. Use the current device and repeat the
 same bounded assay.
+
+### Measured isolation
+
+Job 26779 measured all four axis bundles on the two signed
+draws in both microbatch types. Every case preserved the
+signed edge count. Token-row trimming moved live atom
+states by .0500 to .0685 and log share by up to .3124. The
+difference is present before fragment and kinetic likelihood
+readout in the native `MoleculeEncoder`. Compacting only the
+input tapes left atom states exact but moved S2 row states by
+up to .0744. Fragment and formula trims each had exact live
+atom and row outputs, and likelihood differences of zero to
+1.43e-6. This is a forward diagnosis and neither isolated
+trim qualifies training until its adjoint is checked.
+The assay took 16 s and used 3.7 GiB device and 2.3 GiB
+anonymous host memory.
+
+[Native parity receipt](../../data/tmp/codex_e2e_perf2_20261126/structure-diagnosis.json)

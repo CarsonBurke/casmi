@@ -166,12 +166,13 @@ def native_structure_counts(v: dict[str, torch.Tensor], shape: OmniShape) -> Nat
     )
 
 
-def _tight_structure(v, shape, counts):
+def _tight_structure(v, shape, counts, axes=NativeStructureCounts._fields):
     """Trim only complete trailing padding in the packed native drawing axes."""
     if counts is None or shape.lattice or shape.edits:
         return v, shape
     limits = {}
-    for name, live in counts._asdict().items():
+    for name in axes:
+        live = getattr(counts, name)
         cap = getattr(shape, name)
         if live > cap:
             raise ValueError(f"live {name} count exceeds its signed capacity")
@@ -188,11 +189,13 @@ def _tight_structure(v, shape, counts):
 
 class Replay:
     def __init__(self, cfg, device, epoch_steps, *, compact_cell=False, tight_expansion=False,
-                 schedule_only=False, compile_loss=False, tight_structure=False):
+                 schedule_only=False, compile_loss=False, tight_structure=False,
+                 structure_axes=NativeStructureCounts._fields):
         self.cfg, self.device = cfg, device
         self.compact_cell = compact_cell
         self.tight_expansion = tight_expansion
         self.tight_structure = tight_structure
+        self.structure_axes = structure_axes
         self.schedule_only = schedule_only
         self.s2_objective = _compiled_stage2_objective() if compile_loss else _stage2_objective
         torch.manual_seed(cfg.seed)
@@ -240,8 +243,8 @@ class Replay:
         v2, sh2, counts2 = v2
         v3, sh3, counts3 = v3
         if self.tight_structure and not baseline:
-            v2, sh2 = _tight_structure(v2, sh2, counts2)
-            v3, sh3 = _tight_structure(v3, sh3, counts3)
+            v2, sh2 = _tight_structure(v2, sh2, counts2, self.structure_axes)
+            v3, sh3 = _tight_structure(v3, sh3, counts3, self.structure_axes)
         with record_function("replay/s2"):
             out2, bag2, units = _slice_forward(
                 m, self.backbone, v2, sh2, pre2, cfg, self.mcfg, self.device, require_edges=True,
@@ -426,7 +429,8 @@ def profile_counts(replay, batch, baseline, overrides, out):
 
 
 def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=False, schedule_only=False,
-        common_state=False, round2=False, compile_loss=False, tight_structure=False, cumulative=False):
+        common_state=False, round2=False, compile_loss=False, tight_structure=False, cumulative=False,
+        structure_axes=NativeStructureCounts._fields):
     import gc
 
     if receipt.file_digest(artifact)["sha256"] != expected:
@@ -454,7 +458,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
             warm = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell and not is_base,
                           tight_expansion=tight_expansion and (isolate_loss or name == "optimized"),
                           schedule_only=schedule_only, compile_loss=compile_loss and name == "optimized",
-                          tight_structure=tight_structure and name == "optimized")
+                          tight_structure=tight_structure and name == "optimized", structure_axes=structure_axes)
             with use_patches(flex):
                 for i in range(n_batches):
                     warm.step(i, staged(i), baseline=is_base)
@@ -466,7 +470,8 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
         a = Replay(cfg, dev, config["epoch_steps"], compact_cell=round2 and compact_cell,
                    tight_expansion=isolate_loss and tight_expansion)
         b = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell, tight_expansion=tight_expansion,
-                   schedule_only=schedule_only, compile_loss=compile_loss, tight_structure=tight_structure)
+                   schedule_only=schedule_only, compile_loss=compile_loss, tight_structure=tight_structure,
+                   structure_axes=structure_axes)
         control = Replay(cfg, dev, config["epoch_steps"]) if schedule_only else None
         parity, reference_repeat, fixed_weight_eval = {}, {}, {}
         for i in range(PACED_STEPS):
@@ -542,6 +547,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
             "compile_loss": compile_loss,
             "fixed_weight_eval_max_abs": fixed_weight_eval,
             "tight_structure": tight_structure,
+            "structure_axes": structure_axes if tight_structure else (),
             "reference_repeat": reference_repeat,
             "windows_ms": windows_ms, "median_ms": {k: statistics.median(x[k] for x in windows_ms)
                                                    for k in ("baseline", "optimized")},
@@ -628,10 +634,7 @@ def structure_diagnosis(artifact, expected, out):
                 raise ValueError("reference edge count differs from the signed draw")
             result = {"draw": draw, "s": axis, "errors": {}}
             for arm, fields in arms.items():
-                counts = structure._replace(**{
-                    name: getattr(sh, name) for name in structure._fields if name not in fields
-                })
-                v_live, live = _tight_structure(v, sh, counts)
+                v_live, live = _tight_structure(v, sh, structure, fields)
                 pred, n_new = observe(v_live, live, pre)
                 if n_new != n:
                     raise ValueError(f"{arm} changed the signed edge count")
@@ -664,6 +667,8 @@ def main():
     p.add_argument("--compile-loss", action="store_true")
     p.add_argument("--tight-structure", action="store_true")
     p.add_argument("--cumulative", action="store_true")
+    p.add_argument("--structure-axes", nargs="+", choices=NativeStructureCounts._fields,
+                   default=NativeStructureCounts._fields)
     for name in ("trace", "structure-diagnosis"):
         p = sub.add_parser(name)
         p.add_argument("--input", type=Path, required=True)
@@ -680,7 +685,7 @@ def main():
         run(args.input, args.sha256, args.out, args.windows, compact_cell=args.compact_cell,
             tight_expansion=args.tight_expansion, schedule_only=args.schedule_only, common_state=args.common_state,
             round2=args.round2, compile_loss=args.compile_loss, tight_structure=args.tight_structure,
-            cumulative=args.cumulative)
+            cumulative=args.cumulative, structure_axes=args.structure_axes)
 
 
 if __name__ == "__main__":
