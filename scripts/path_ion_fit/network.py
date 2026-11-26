@@ -82,27 +82,29 @@ def hard_slate_loss(scores, unit, mass):
 class PathIonScorer(nn.Module):
     def __init__(self, n_adducts, recipe="v1"):
         super().__init__()
-        if recipe not in ("v1", "v2"):
+        if recipe not in ("v1", "v2", "v3"):
             raise ValueError(f"unknown PathIon recipe {recipe}")
         self.v2 = recipe == "v2"
-        width = 192 if self.v2 else 64
-        cfg = ForwardConfig(d_model=width, n_layers=6 if self.v2 else 2,
-                            n_heads=8 if self.v2 else 4, ffn_mult=4 if self.v2 else 2,
+        contextual = recipe != "v1"
+        width = 192 if contextual else 64
+        cfg = ForwardConfig(d_model=width, n_layers=6 if contextual else 2,
+                            n_heads=8 if contextual else 4, ffn_mult=4 if contextual else 2,
                             n_adducts=n_adducts, library=False)
         self.structure = FragmentEncoder(cfg)
         self.condition = ConditionEncoder(cfg)
-        self.path_ion = ConditionedPathLaw(width, 64) if self.v2 else PathIonEmission(64, 64, 5, 32)
-        self.neutral_loss = nn.Linear(2 * len(ELEMENTS), width, bias=False) if self.v2 else None
+        self.path_ion = ConditionedPathLaw(width, 64) if contextual else PathIonEmission(64, 64, 5, 32)
+        self.neutral_loss = nn.Linear(2 * len(ELEMENTS), width, bias=False) if contextual else None
         h, loss, carrier = gpumatch.columns("cpu", dtype=torch.float32)
         self.register_buffer("transition", torch.stack((h / 3, h.abs() / 3, loss / 2,
                                                         carrier, carrier * h / 3), -1))
         self.offset_ppm = nn.Parameter(torch.zeros(len(DOMAINS), 2))
         self.log_sigma_ppm = nn.Parameter(torch.full((len(DOMAINS),), math.log(4.0)))
         self.log_sigma_abs = nn.Parameter(torch.tensor(math.log(5e-4)))
-        self.readout = Readout(hidden=64 if self.v2 else 32)
-        nn.init.zeros_(self.readout.h[-1].weight)
-        nn.init.zeros_(self.readout.h[-1].bias)
-        nn.init.zeros_(self.readout.a)
+        self.readout = None if recipe == "v3" else Readout(hidden=64 if contextual else 32)
+        if self.readout is not None:
+            nn.init.zeros_(self.readout.h[-1].weight)
+            nn.init.zeros_(self.readout.h[-1].bias)
+            nn.init.zeros_(self.readout.a)
         nn.init.zeros_(self.path_ion.noise.weight)
         nn.init.constant_(self.path_ion.noise.bias, -1.2)
 
@@ -132,7 +134,7 @@ class PathIonScorer(nn.Module):
         gate = 6 * torch.tanh(noise[x["inst_spec"]] / 6)
         out = match_likelihood(
             batch | x, row_logits, gate, self.offset_ppm, self.log_sigma_ppm,
-            self.log_sigma_abs, edges=shape.edges, hits=hits, peak_signal=True,
+            self.log_sigma_abs, edges=shape.edges, hits=hits, peak_signal=self.readout is not None,
         )
         return out, batch, x
 
@@ -164,6 +166,8 @@ class PathIonStep(nn.Module):
 
     def __init__(self, model, shape, hits):
         super().__init__()
+        if model.readout is None:
+            raise ValueError("slate fit requires a registered readout")
         self.net, self.shape, self.hits = model, shape, hits
 
     def forward(self, v, ce_missing):
