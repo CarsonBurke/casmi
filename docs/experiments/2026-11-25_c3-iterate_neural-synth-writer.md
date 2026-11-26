@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: neural-synth-writer
 status: running
-result: "Pinned v3 release passed CPU admission against the frozen v2 guard. Matched blind GPU qualification queued."
+result: "V3 Q64 prefix parity was bit-exact in 26624, but 60.0% steady process activity under concurrent GPU load missed the 80% gate. Retry registered."
 topics: generation, writer, c3-absent-truth, shortcut-leakage, eval-protocol
 code: scripts/editsearch/c3_neural_synth.py, scripts/editsearch/c3_neural_synth_run.sh, src/casmi/aligned/writer_synth.py
 scratch: data/tmp/c3_neural_synth_20261125
@@ -91,3 +91,23 @@ checkpoint step and source count. The paired read follows the
 assembled tape to the exact CPU admission via the decode seal.
 Update the queued snapshot before GPU execution. The registered
 draws, checkpoints, scorers and forecasts are the same.
+
+## 2026-11-25 · Contended decoder qualification
+
+GPU 26624 matched every sampled prefix log-probability
+term exactly (108,420 terms). It took 42 lease-s at 10.2 GiB
+device and 2.3 GiB anonymous. Its steady process activity was
+60.0%, with a projected full pass of 279.6 seconds. Concurrent
+job 26575 occupied 18.8–45.4% process SM in the two 100%-busy
+card windows that overlap the steady read. The full decode
+was gated by the registered 80% criterion.
+[First qualification](../../data/tmp/c3_neural_synth_20261125/profile-26624.json).
+
+Repeat the unchanged representative Q64 profile after the
+observed co-tenant leaves, using the same snapshot, prompts,
+release, and parity/activity thresholds at priority 2. The
+prior v2 result on this graph was 98.5% steady activity. The
+contended v3 timings scaled by process share imply about 168
+seconds of work for the full tape. Forecast 50–140 lease-s
+for qualification, floor 40 useful GPU-s, with the original
+host/device caps. No exclusive reservation is required.
