@@ -49,13 +49,13 @@ def acquisition_groups(bags: pl.DataFrame, fit: np.ndarray | None) -> list[np.nd
 def nominate_groups(
     groups: list[np.ndarray], bag_ids: np.ndarray, candidate_keys: np.ndarray, ok: np.ndarray,
     pair: np.ndarray, flash: np.ndarray, present: np.ndarray, literal: np.ndarray,
-    donor_rows: np.ndarray,
+    donor_rows: np.ndarray, *, stratum_offset: int = 0,
 ) -> tuple[np.ndarray, dict]:
     """Nominate from each acquisition's candidate union, then replay shared rows into each variant."""
     native_bags = candidate_keys[:, 0]
     wanted = []
     cells_read = eligible_pairs = eligible_candidates = probes = 0
-    for stratum, group in enumerate(groups):
+    for stratum, group in enumerate(groups, start=stratum_offset):
         bag_index, _ = _lookup(bag_ids.reshape(-1, 1), group[:, None], required="topology acquisition bag")
         lo = np.searchsorted(native_bags, group, side="left")
         hi = np.searchsorted(native_bags, group, side="right")

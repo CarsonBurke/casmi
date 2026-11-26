@@ -30,6 +30,8 @@ BAG_PROBE_CAP = 12
 PAIR_CAP = 2
 MIN_TANIMOTO = 0.45
 INDEPENDENT = ("fit", "held", "np500-k128", "h1-k128")
+W1_FULL = "w1-full"
+W1_RELEASE = Path("tmp/iso_unified_20261124/eval/w1")
 
 
 class WideInputs(SignedInputs):
@@ -38,8 +40,9 @@ class WideInputs(SignedInputs):
     def __init__(self, data: Path, lane: str = "w1"):
         root = data / RAG
         self.lane = lane
-        self.base = root / "v4-flash-sidecars" / f"{lane}-r25"
-        self.origin = root / "wide-donors" / f"{lane}-input"
+        parent_lane = "w1" if lane == W1_FULL else lane
+        self.base = root / "v4-flash-sidecars" / f"{parent_lane}-r25"
+        self.origin = root / "wide-donors" / f"{parent_lane}-input"
         self.exact = root / "e2e-full-scan-c1-overlay" if lane == "w1" else None
         self.inputs = {}
         self.fit_plan = None
@@ -55,9 +58,12 @@ class WideInputs(SignedInputs):
             self.fit_plan = self.checked("counted_s3", counted / "s3-plan.pt", self.layout["inputs"]["s3_plan"])
             self.veto = self.checked("fit_veto", root / "v4-flash-sidecars/blocked-fit-bags.parquet",
                                      self.layout["inputs"]["blocked_bags"])
-        elif lane in INDEPENDENT:
+        elif lane in (*INDEPENDENT, W1_FULL):
             flash = self.read("flash_release", root / "v4-flash-sidecars/manifest.json")
             expected = flash["sidecars"][self.base.name]["manifest"]
+            if lane == W1_FULL:
+                self.w1_flags = flash["w1_query_flags"]
+                self.w1_native = data / W1_RELEASE
         elif lane != "w1":
             raise ValueError(f"unknown topology lane {lane!r}")
         self.parent = self.read("base", self.base / "manifest.json", expected)
@@ -73,6 +79,43 @@ class WideInputs(SignedInputs):
         elif lane == "fit" and (not self.parent.get("inherited_validation_veto")
                                 or self.parent["inputs"]["blocked-fit-bags.parquet"] != self.inputs["fit_veto"]):
             raise ValueError("fit requires the inherited-validation projected sidecar and exact blocked bags")
+
+
+def qualified_w1_groups(source: WideInputs) -> list[np.ndarray]:
+    """Apply the signed W1 copy quarantine without opening any ranking labels."""
+    from scripts.iso_rag.topology_lanes import acquisition_groups
+
+    if source.lane != W1_FULL:
+        raise ValueError("a full W1 topology roster requires the exact W1 parent")
+    impact_dir = source.origin.parent / "fit-impact"
+    impact = source.read("w1_fit_impact", impact_dir / "manifest.json")
+    flag_name = "w1-query-flags.parquet"
+    if (impact["format"] != "iso-rag-fit-impact-v1"
+            or impact["outputs"][flag_name] != source.w1_flags or impact["counts"]["w1_denominator"] != 2750):
+        raise ValueError("the W1 copy quarantine differs from the signed Flash release")
+    flag_path = source.checked("w1_flags", impact_dir / flag_name, source.w1_flags)
+    native_receipt = source.read("w1_native_release", source.w1_native / "eval.json", impact["inputs"]["native_w1"])
+    original_stamp = impact["inputs"]["w1_bags"]
+    if native_receipt["outputs"]["bags.parquet"] != original_stamp:
+        raise ValueError("the W1 copy quarantine binds another native acquisition ledger")
+    original_path = source.checked("w1_original_bags", source.w1_native / "bags.parquet", original_stamp)
+    original = pl.read_parquet(original_path, columns=["bag_id", "qid", "spectra"]).sort("bag_id")
+    bags = source.table("bags", "bags.parquet", ["bag_id", "spectra"]).sort("bag_id")
+    ids = ["bag_id", "qid"]
+    candidates = source.table("candidates", "lists_s3.parquet", ids).unique().sort("bag_id")
+    flags = pl.read_parquet(flag_path, columns=[*ids, "exclude_from_strict_w1"]).sort("bag_id")
+    expected_ids = original.select(ids)
+    if (len(original) != 2750 or original["bag_id"].is_duplicated().any()
+            or not bags.equals(original.select("bag_id", "spectra"))
+            or not flags.select(ids).equals(expected_ids) or candidates["bag_id"].is_duplicated().any()
+            or candidates.join(expected_ids, on=ids, how="anti").height
+            or flags["exclude_from_strict_w1"].null_count()):
+        raise ValueError("the W1 quarantine, signed slate and physical acquisition projection disagree")
+    blocked = flags.filter("exclude_from_strict_w1").sort("qid")
+    if len(blocked) != 14 or blocked["qid"].to_list() != sorted(impact["counts"]["w1_source_copy_qids"]):
+        raise ValueError("the W1 copy exclusion must match all fourteen source owners")
+    qualified = bags.join(blocked.select("bag_id"), on="bag_id", how="anti", maintain_order="left")
+    return acquisition_groups(qualified, fit=None)
 
 
 def midpoint_bags(n_bags: int, cap: int = BAG_CAP) -> np.ndarray:
@@ -186,9 +229,13 @@ def certify_sites(
     return rows, keys, cores[keep, 0], modified[keep, 0]
 
 
-def build(source: WideInputs, workers: int = 1) -> tuple[dict[str, np.ndarray], dict]:
+def build(
+    source: WideInputs, workers: int = 1, *, groups: list[np.ndarray] | None = None, stratum_offset: int = 0,
+) -> tuple[dict[str, np.ndarray], dict]:
     from scripts.iso_rag.topology_wide_peaks import pack_wide_peaks
 
+    if (source.lane == W1_FULL) != (groups is not None):
+        raise ValueError("full W1 topology must specify its signed acquisition shard")
     width = MAX_LIBRARY_DONORS
     columns = [*CANDIDATE, "ok"] if source.fit_plan is None else list(CANDIDATE)
     candidates = source.table("candidates", "lists_s3.parquet", columns).sort(CELL).with_row_index("cell")
@@ -240,7 +287,7 @@ def build(source: WideInputs, workers: int = 1) -> tuple[dict[str, np.ndarray], 
             if (keep & ~ok).any():
                 raise ValueError("the counted topology fit addresses an unscorable drawing")
             ok = ok & keep
-        elif exact.any():
+        elif source.lane != W1_FULL and exact.any():
             raise ValueError("the independent evaluation parent unexpectedly contains eligible exact owners")
 
         ranks = donors["rank"].to_numpy()
@@ -253,8 +300,11 @@ def build(source: WideInputs, workers: int = 1) -> tuple[dict[str, np.ndarray], 
         donor_rows[donor_bag, ranks] = donors["lib_row"].to_numpy()
         if np.any(present & (donor_rows < 0)):
             raise ValueError("a present topology donor lacks its signed physical spectrum")
-        groups = acquisition_groups(bags, fit)
-        probes, report = nominate_groups(groups, bag_ids, candidate_keys, ok, pairs, flash, present, literal, donor_rows)
+        if groups is None:
+            groups = acquisition_groups(bags, fit)
+        probes, report = nominate_groups(
+            groups, bag_ids, candidate_keys, ok, pairs, flash, present, literal, donor_rows, stratum_offset=stratum_offset,
+        )
         if fit is not None:
             report.update(counted_fit_updates=FIT_UPDATES, counted_fit_order_offset=FIT_ORDER_OFFSET,
                           eligible_fit_rows=len(fit), verified_fit_bag_overlap=0)

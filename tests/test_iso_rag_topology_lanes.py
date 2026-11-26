@@ -55,3 +55,22 @@ def test_fit_uses_only_realized_rows_in_registered_updates(monkeypatch):
     np.testing.assert_array_equal(all_keys[lanes.fit_candidate_mask(all_keys, got)], got)
     with pytest.raises(ValueError, match="validation bag"):
         lanes.realized_fit_rows(None, 2, np.array([10, 11]))
+
+
+def test_sharded_nomination_preserves_global_donor_rotation():
+    groups = [np.array([11]), np.array([29])]
+    bags = np.array([11, 29])
+    keys = np.array([[b, row] for b in bags for row in range(12)])
+    tanimoto = np.full((24, 25, 1), .75, dtype=np.float32)
+    flash = np.ones((2, 25), dtype=np.float32)
+    present = np.ones_like(flash, dtype=bool)
+    literal = np.zeros((24, 25), dtype=bool)
+    ok = np.ones(24, dtype=bool)
+    physical = np.broadcast_to(np.arange(25), (2, 25))
+    arrays = (bags, keys, ok, tanimoto, flash, present, literal, physical)
+    expected, _ = lanes.nominate_groups(groups, *arrays)
+    left, _ = lanes.nominate_groups(groups[:1], *arrays)
+    right, _ = lanes.nominate_groups(groups[1:], *arrays, stratum_offset=1)
+    np.testing.assert_array_equal(np.concatenate((left, right)), expected)
+    incorrect, _ = lanes.nominate_groups(groups[1:], *arrays)
+    assert not np.array_equal(right, incorrect)
