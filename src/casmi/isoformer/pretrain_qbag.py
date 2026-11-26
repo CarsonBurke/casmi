@@ -34,12 +34,13 @@ from torch import nn
 from torch.utils.data import DataLoader, IterableDataset
 
 from casmi import receipt, usage
+from casmi.checkpoint import save_atomic
 from casmi.compile_cache import grant
 from casmi.forward.train import hidden_matrices
 from casmi.isoformer.fp_sidecar import FpSidecar
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig
 from casmi.spectra import MAX_CE_VALUES
-from casmi.training import EMA, lr_at, make_optimizers, set_lr_scale
+from casmi.training import EMA, device_lrs, lr_at, make_optimizers, set_lr_scale
 
 ROOT = Path(__file__).resolve().parents[3]
 FP_DIM = 7168
@@ -97,6 +98,9 @@ class PretrainQBagConfig:
     seed: int = 0
     workers: int = 2
     log_every: int = 200
+    save_every: int = 2000
+    stop_after_sec: float = 0.0
+    resume: str = ""
     compile: bool = True
 
 
@@ -744,6 +748,12 @@ def run_train(cfg: PretrainQBagConfig) -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     run_dir = Path(cfg.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
+    res_path = run_dir / "result.json"
+    if cfg.resume and (run_dir / "ema_fixed.pt").is_file() and res_path.is_file():
+        prev = json.loads(res_path.read_text())
+        if int(prev.get("step", 0)) >= cfg.steps:
+            print(f"Stage A pretrain already complete at step {prev['step']}/{cfg.steps}; skipping resume.", flush=True)
+            return
 
     with usage.Scope() as scope:
         arrays, info = _load_v4_corpus_arrays(cfg)
@@ -794,7 +804,56 @@ def run_train(cfg: PretrainQBagConfig) -> None:
         hidden = [p for p in params if id(p) in hid_set]
         scales = {id(model.mol_contrastive.log_tau_con): 5.0}
         opts = make_optimizers(net_all, hidden, cfg, lr_scale=scales, params=params)
+        device_lrs(opts)
         ema = EMA(trainable_qbag, decay=cfg.ema_decay)
+
+        start_step = 0
+        if cfg.resume:
+            rck = torch.load(cfg.resume, map_location="cpu", weights_only=False)
+            model.load_state_dict(rck["model_full"], strict=False)
+            if bit_head is not None and rck.get("bit_head") is not None:
+                bit_head.load_state_dict(rck["bit_head"])
+            for o, osd in zip(opts, rck["optimizers"], strict=True):
+                o.load_state_dict(osd)
+            device_lrs(opts)
+            ema.load_state_dict(rck["ema"])
+            start_step = int(rck["step"])
+            print(f"Resumed Stage A pretrain from {cfg.resume} at step {start_step}/{cfg.steps}", flush=True)
+            del rck
+
+        def _export_ema_sd() -> dict[str, torch.Tensor]:
+            out_sd: dict[str, torch.Tensor] = {}
+            with ema.applied():
+                full_sd = model.state_dict()
+                for k, v in full_sd.items():
+                    if k.startswith(qbag_train_prefixes):
+                        out_sd[k] = v.detach().cpu().clone()
+            return out_sd
+
+        def _save_progress(cur_step: int, *, final: bool = False) -> int:
+            qbag_sd = _export_ema_sd()
+            payload = {
+                "model": qbag_sd,
+                "model_config": asdict(mcfg),
+                "train_config": asdict(cfg),
+                "corpus": info,
+                "step": cur_step,
+            }
+            save_atomic(payload, run_dir / ("ema_fixed.pt" if final else "ema_last.pt"))
+            if not final:
+                save_atomic(
+                    {
+                        "step": cur_step,
+                        "model_full": {k: v.detach().cpu() for k, v in model.state_dict().items() if k.startswith(qbag_train_prefixes)},
+                        "bit_head": {k: v.detach().cpu() for k, v in bit_head.state_dict().items()} if bit_head is not None else None,
+                        "optimizers": [o.state_dict() for o in opts],
+                        "ema": ema.state_dict(),
+                        "model_config": asdict(mcfg),
+                        "train_config": asdict(cfg),
+                    },
+                    run_dir / "ckpt_last.pt",
+                )
+            return len(qbag_sd)
 
         if cfg.compile and device.type == "cuda":
             for blk in model.q_blocks:
@@ -806,7 +865,7 @@ def run_train(cfg: PretrainQBagConfig) -> None:
             **arrays,
             spectra_dir=Path(cfg.spectra_dir),
             fp_sidecar_dir=Path(cfg.fp_sidecar),
-            cfg=cfg,
+            cfg=PretrainQBagConfig(**{**asdict(cfg), "seed": cfg.seed + start_step}),
         )
         n_workers = min(cfg.workers, max(1, grant() - 1))
         loader = DataLoader(ds, batch_size=None, num_workers=n_workers, pin_memory=device.type == "cuda", prefetch_factor=4)
@@ -837,7 +896,8 @@ def run_train(cfg: PretrainQBagConfig) -> None:
         else:
             nxt = _to_dev(next(it))
 
-        for step in range(1, cfg.steps + 1):
+        last_step = start_step
+        for step in range(start_step + 1, cfg.steps + 1):
             if stream is not None:
                 torch.cuda.current_stream(device).wait_stream(stream)
                 batch = nxt
@@ -901,11 +961,13 @@ def run_train(cfg: PretrainQBagConfig) -> None:
             for opt in opts:
                 opt.step()
             ema.update()
+            last_step = step
 
             acc_t.add_(torch.stack([stats[k].float() for k in stat_keys]))
             acc_n += 1
 
-            if step % cfg.log_every == 0 or step == cfg.steps:
+            hit_stop = cfg.stop_after_sec > 0.0 and (time.monotonic() - t0) >= cfg.stop_after_sec
+            if step % cfg.log_every == 0 or step == cfg.steps or hit_stop:
                 vals = (acc_t / max(acc_n, 1)).tolist()
                 rec = {
                     "step": step,
@@ -920,30 +982,19 @@ def run_train(cfg: PretrainQBagConfig) -> None:
                 acc_t.zero_()
                 acc_n = 0
 
-        # Save clean EMA weights (ONLY Q_bag + MolContrastiveHead; AuxBitHead discarded!)
-        qbag_sd = {}
-        with ema.applied():
-            full_sd = model.state_dict()
-            for k, v in full_sd.items():
-                if k.startswith(qbag_train_prefixes):
-                    qbag_sd[k] = v.detach().cpu().clone()
+            if cfg.save_every > 0 and step < cfg.steps and step % cfg.save_every == 0:
+                _save_progress(step, final=False)
+            if hit_stop and step < cfg.steps:
+                _save_progress(step, final=False)
+                print(f"Stopped cleanly at step {step}/{cfg.steps} (stop_after_sec={cfg.stop_after_sec})", flush=True)
+                return
 
-        ckpt_path = run_dir / "ema_fixed.pt"
-        torch.save(
-            {
-                "model": qbag_sd,
-                "model_config": asdict(mcfg),
-                "train_config": asdict(cfg),
-                "corpus": info,
-                "step": cfg.steps,
-            },
-            ckpt_path,
-        )
+        n_tensors = _save_progress(last_step, final=True)
         res = {
-            "step": cfg.steps,
+            "step": last_step,
             "checkpoint": "ema_fixed.pt",
             "elapsed_s": round(time.monotonic() - t0, 1),
-            "n_tensors": len(qbag_sd),
+            "n_tensors": n_tensors,
             "usage": scope.report(),
         }
         (run_dir / "result.json").write_text(json.dumps(res, indent=2) + "\n")
@@ -1126,8 +1177,8 @@ def run_eval_gate(ckpt_path: Path, out_path: Path | None = None) -> dict:
     from scripts.w1_autopsy.report import rank
 
     pack = load(ROOT / "data", include_v3=True)
-    e2e = pl.read_parquet(ROOT / "data/tmp/gemini_20261125/e2e_v4/w1.parquet", columns=["bag_id", "qid", "ik14", "score"]).rename(
-        {"score": "e2e_v4"}
+    e2e = pl.read_parquet(ROOT / "data/tmp/gemini_20261125/e2e_v5/w1.parquet", columns=["bag_id", "qid", "ik14", "score"]).rename(
+        {"score": "e2e_v5"}
     )
     s_agg = w1_sc.group_by(["bag_id", "ik14"]).agg(pl.col("s_con").max().alias("pre_s_con"))
     t_agg = w1_trunc.group_by(["bag_id", "ik14"]).agg(pl.col("s_con").max().alias("pre_trunc"))
@@ -1140,9 +1191,9 @@ def run_eval_gate(ckpt_path: Path, out_path: Path | None = None) -> dict:
     z_tr = (pl.col("pre_trunc") - pl.col("pre_trunc").mean().over("bag_id")) / pl.col("pre_trunc").std(ddof=0).over("bag_id").clip(lower_bound=1e-6)
     df = df.with_columns(z_full.alias("_zf"), z_tr.alias("_zt"))
     df = df.with_columns(
-        (pl.col("e2e_v4") + 0.5 * pl.col("e2e_v4").std(ddof=0).over("bag_id") * pl.col("_zf")).alias("e2e_plus_pre50")
+        (pl.col("e2e_v5") + 0.5 * pl.col("e2e_v5").std(ddof=0).over("bag_id") * pl.col("_zf")).alias("e2e_plus_pre50")
     )
-    per = rank(pack.queries, df, ("e2e_v4", "pre_s_con", "pre_trunc", "e2e_plus_pre50"))
+    per = rank(pack.queries, df, ("e2e_v5", "pre_s_con", "pre_trunc", "e2e_plus_pre50"))
     strict = per.filter("guarded")
     disj = strict.filter(~pl.col("any_candidate_identity_donor"))
     pubc2 = disj.filter((pl.col("pool") == "pub") & (pl.col("cls") == "C2"))
@@ -1155,10 +1206,10 @@ def run_eval_gate(ckpt_path: Path, out_path: Path | None = None) -> dict:
     top30_corr = float(np.corrcoef(e180_rows["_zf"].to_numpy(), e180_rows["_zt"].to_numpy())[0, 1]) if e180_rows.height else 1.0
 
     results["w1"] = {
-        "strict_2736": {k: round(float(strict[k].mean()), 5) for k in ("e2e_v4", "pre_s_con", "pre_trunc", "e2e_plus_pre50")},
-        "disjoint_1713": {k: round(float(disj[k].mean()), 5) for k in ("e2e_v4", "pre_s_con", "pre_trunc", "e2e_plus_pre50")},
-        "pub_c2_disj": {k: round(float(pubc2[k].mean()), 5) for k in ("e2e_v4", "pre_s_con", "e2e_plus_pre50")},
-        "np_c2_disj": {k: round(float(npc2[k].mean()), 5) for k in ("e2e_v4", "pre_s_con", "e2e_plus_pre50")},
+        "strict_2736": {k: round(float(strict[k].mean()), 5) for k in ("e2e_v5", "pre_s_con", "pre_trunc", "e2e_plus_pre50")},
+        "disjoint_1713": {k: round(float(disj[k].mean()), 5) for k in ("e2e_v5", "pre_s_con", "pre_trunc", "e2e_plus_pre50")},
+        "pub_c2_disj": {k: round(float(pubc2[k].mean()), 5) for k in ("e2e_v5", "pre_s_con", "e2e_plus_pre50")},
+        "np_c2_disj": {k: round(float(npc2[k].mean()), 5) for k in ("e2e_v5", "pre_s_con", "e2e_plus_pre50")},
         "top30_e180_z_mae": round(top30_mae, 4),
         "top30_e180_z_corr": round(top30_corr, 4),
     }
@@ -1187,6 +1238,9 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("--lr", type=float, default=5e-4)
     sp.add_argument("--muon-lr", type=float, default=5e-3)
     sp.add_argument("--workers", type=int, default=2)
+    sp.add_argument("--save-every", type=int, default=2000)
+    sp.add_argument("--stop-after-sec", type=float, default=0.0)
+    sp.add_argument("--resume", default="")
     sp.add_argument("--no-compile", action="store_true")
     sp.add_argument("--seed", type=int, default=0)
 
@@ -1211,6 +1265,9 @@ def main(argv: list[str] | None = None) -> None:
             lr=args.lr,
             muon_lr=args.muon_lr,
             workers=args.workers,
+            save_every=args.save_every,
+            stop_after_sec=args.stop_after_sec,
+            resume=args.resume,
             compile=not args.no_compile,
             seed=args.seed,
         )

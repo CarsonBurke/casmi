@@ -112,9 +112,75 @@ def test_pack_scan_bag_numba_truncation_and_model_roundtrip():
     assert len(loaded) > 10 and not missing
 
 
+def test_pretrain_optimizer_step_schedule_and_ema():
+    """Verify Stage A optimizer setup, `device_lrs`, `set_lr_scale`, gradient step, and EMA update cleanly."""
+    from casmi.forward.train import hidden_matrices
+    from casmi.training import EMA, device_lrs, lr_at, make_optimizers, set_lr_scale
+
+    torch.manual_seed(0)
+    cfg = PretrainQBagConfig(d_model=64, n_heads=4, d_q=64, q_heads=4, q_layers=1, q_ffn_mult=2, n_fourier=8, d_con=32, fp_hidden=64, steps=10)
+    model = IsoFormer(build_pretrain_model_config(cfg))
+    bit_head = AuxBitHead(cfg.d_con, hidden=32)
+    prefixes = (
+        "adduct_emb.", "pol_emb.", "ce_mlp.", "peak_in.", "scan_pair_mlp.", "peak_energy_proj.",
+        "scan_pair_energy_mlp.", "q_blocks.", "q_ln.", "mol_contrastive.spec_pool_q.",
+        "mol_contrastive.spec_pool_v.", "mol_contrastive.spec_proj.", "mol_contrastive.fp_mlp.",
+        "mol_contrastive.log_tau_con",
+    )
+    qbag_params = [p for n, p in model.named_parameters() if n.startswith(prefixes)]
+    for n, p in model.named_parameters():
+        p.requires_grad_(n.startswith(prefixes))
+    params = qbag_params + list(bit_head.parameters())
+    # Exclude the 7168x64 input weight from CPU Newton-Schulz in the unit test so it stays under the 2s CPU budget
+    hid = [
+        p for p in params
+        if p.ndim == 2 and max(p.shape) <= 128 and id(p) in ({id(x) for x in hidden_matrices(model)} | {id(bit_head.net[0].weight)})
+    ]
+    net_all = torch.nn.ModuleDict({"iso": model, "bit": bit_head})
+    opts = make_optimizers(net_all, hid, cfg, lr_scale={id(model.mol_contrastive.log_tau_con): 5.0}, params=params)
+    device_lrs(opts)
+    ema = EMA(qbag_params, decay=0.99)
+    for step in range(1, 3):
+        for o in opts:
+            o.zero_grad(set_to_none=True)
+        B, P, S = 2, 8, 2
+        qp, qs, _, _, _ = model.encode_qbag_peaks(
+            torch.rand(B, P, dtype=torch.float64) * 300 + 50,
+            torch.full((B, P), 400.0),
+            torch.full((B, P), 0.125),
+            torch.ones(B, P, dtype=torch.bool),
+            torch.zeros(B, P, dtype=torch.long),
+            torch.full((B, P), 6, dtype=torch.long),
+            torch.ones(B, P, dtype=torch.long),
+            torch.full((B, P, MAX_CE_VALUES), float("nan")),
+            torch.ones(B, S, dtype=torch.bool),
+            torch.full((B, S), 6, dtype=torch.long),
+            torch.ones(B, S, dtype=torch.long),
+            torch.full((B, S, MAX_CE_VALUES), float("nan")),
+            scan_energy=torch.zeros(B, S, 4),
+        )
+        z_spec, raw_spec = model.mol_contrastive.encode_spec(qp, qs, torch.ones(B, P, dtype=torch.bool))
+        fp_idx = torch.randint(0, 7168, (B * 4,), dtype=torch.int32)
+        fp_val = torch.ones(B * 4, dtype=torch.float32)
+        fp_off = torch.arange(0, (B + 1) * 4, 4, dtype=torch.int64)
+        fp_d, _ = model.mol_contrastive.encode_fp(fp_idx, fp_val, fp_off, B)
+        z_mol = torch.nn.functional.normalize(fp_d, dim=-1, eps=1e-6)
+        loss, _ = compute_pretrain_loss(
+            z_spec, raw_spec, z_mol, model.mol_contrastive.log_tau_con,
+            torch.tensor([1, 2]), torch.tensor([10, 20]), torch.tensor([1, 2]), torch.tensor([10, 20]),
+            bit_head=bit_head, bit_weight=0.5, fp_idx=fp_idx, fp_off=fp_off, pos_nnz=B * 4,
+        )
+        loss.backward()
+        lrs = lr_at(step - 1, cfg.steps, 2, cfg) / cfg.lr
+        set_lr_scale(opts, lrs)
+        for o in opts:
+            o.step()
+        ema.update()
+    assert torch.isfinite(loss)
+
+
 def test_pretrain_qbag_optimizer_lr_scale_step():
     from casmi.forward.train import hidden_matrices
-    from casmi.isoformer.pretrain_qbag import PretrainQBagConfig, build_pretrain_model_config
     from casmi.training import make_optimizers, set_lr_scale
 
     cfg = PretrainQBagConfig(
