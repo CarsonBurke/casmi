@@ -1897,6 +1897,16 @@ event variation, the multi-edge ceiling and the analytic/native
 gradient checks. Build with `scripts.iso_rag.route_dose --lane`.
 [Route-gradient dose record](experiments/2026-11-25_iso-rag_e2e-route-gradient-dose.md)
 
+
+`data/tmp/iso_rag_20261125/e2e-route-throughput/` holds the
+105 MiB signed route-profile `geometry.pt` archive of 64
+native dose cases, its `geometry.json` receipt, the fit
+site-support ceiling, and `cuda.json` with post-emission
+timings and operator attribution. Build the CPU archive with
+`scripts.iso_rag.route_profile_inputs`. Replay it by trusted
+SHA using `scripts.iso_rag.route_profile_cuda --blocks 4 --repeats 2` under mlq.
+[Route-throughput record](experiments/2026-11-25_iso-rag_e2e-route-throughput.md)
+
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
