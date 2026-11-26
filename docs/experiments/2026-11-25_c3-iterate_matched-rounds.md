@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: matched-rounds
 status: running
-result: "Round one sealed 51,968 guarded attempts and 21,402 candidates on 203/204 z_np bags. The independent verifier sealed 406 parent rows and matched round-two controls are running."
+result: "Round one sealed 51,968 guarded attempts on 203/204 z_np bags, with 406 frozen parent rows. All three matched round-two tapes are sealed and entering joint certification."
 topics: generation, writer, analogs, c3-absent-truth, shortcut-leakage
 ---
 
@@ -276,3 +276,11 @@ control 26482 started from this tape. The endpoint remains
 the joint late read across all registered control lanes.
 [First verifier receipt](../../data/tmp/c3_iterate_20261125/dispatch/held-v3/r1-scores/scores.json)
 · [Frozen parents](../../data/tmp/c3_iterate_20261125/dispatch/held-v3/parents/parents.json).
+
+### 2026-11-25 · All rewrite controls sealed
+
+GPU 26482, 26486 and 26496 sealed the empty, writer-only
+and verifier-guided round-two tapes. Each is bound to the
+frozen first-round parents and per-query/pass paired draw
+schedule. CPU 26517 is building the joint certification
+ledger before the common verifier and held read.

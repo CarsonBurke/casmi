@@ -177,3 +177,22 @@ Any writer-router interpretation still requires sealed writer
 capture and rank results.
 [Native score receipt](../../data/tmp/c3_neural_portfolio_20261125/native/native.json)
 · [Paired held read](../../data/tmp/c3_neural_portfolio_20261125/native-read/read.json).
+
+### 2026-11-25 · Writer geometry sealed and right-sized score lease
+
+CPU 26522 sealed 169,231 graph-scan pairs, with 97,166 new
+and 72,065 inherited. It retained all 42,915 directly scored
+rows and stages 75,310 changed comparative rows. The count
+plan has 67 fixed buffers, 99.35 million fragment–peak
+locations and a two-unit K128 score cap. It used 61.2 CPU-s
+at 4.12 GiB peak anonymous.
+
+The same checkpoint and two-unit base score peaked at 4.80
+GiB. The new count buffer is about 10 MB per batch instead of
+8.74 MB, with the same 1.5M comparison-pair cap and similar
+fixed graph extents. The additional native work grows batch
+count and host tables. Forecast 5.4–6.4 GiB whole-process
+VRAM and set queued 26528 to 8.0 GiB at the same host cap,
+snapshot, comparator and priority. The original 17.5 GiB
+declaration was based on a different wider-panel profile.
+[Appended geometry](../../data/tmp/c3_neural_portfolio_20261125/writer-verify/geometry/geometry.json).
