@@ -646,6 +646,40 @@ def structure_diagnosis(artifact, expected, out):
     receipt.write(out, rows)
 
 
+def fixed_eval_repeat(artifact, expected, out):
+    if receipt.file_digest(artifact)["sha256"] != expected:
+        raise ValueError("the CPU geometry artifact differs from its signed digest")
+    config = torch.load(artifact, map_location="cpu", weights_only=False, mmap=True)
+    use_expandable_segments()
+    dev = torch.device("cuda")
+    require_fp32_matmul(dev)
+    cap = 4.0 * (1024 ** 3)
+    torch.cuda.set_per_process_memory_fraction(min(1.0, cap / torch.cuda.get_device_properties(dev).total_memory))
+    arm = Replay(config["config"], dev, config["epoch_steps"], compact_cell=True)
+    old = round1_patches()
+    batch = on_device(config["batches"][:1], config["shapes"], dev)[0]
+
+    def read(patches):
+        with use_patches(patches):
+            return arm.eval_channels(batch)
+
+    ref = read(old)
+    rows = []
+    for _ in range(3):
+        for label, patch_set in (("A/A", old), ("A/B", {})):
+            pred = read(patch_set)
+            rows.append({
+                "arm": label,
+                "max_abs": {key: float((value - pred[key]).abs().max()) for key, value in ref.items()},
+                "rank_changes": {
+                    key: int((value.argsort(stable=True) != pred[key].argsort(stable=True)).any(-1).sum())
+                    for key, value in ref.items() if key.endswith("/score")
+                },
+            })
+    receipt.write(out, rows)
+    print(json.dumps(rows), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -669,7 +703,7 @@ def main():
     p.add_argument("--cumulative", action="store_true")
     p.add_argument("--structure-axes", nargs="+", choices=NativeStructureCounts._fields,
                    default=NativeStructureCounts._fields)
-    for name in ("trace", "structure-diagnosis"):
+    for name in ("trace", "structure-diagnosis", "fixed-eval-repeat"):
         p = sub.add_parser(name)
         p.add_argument("--input", type=Path, required=True)
         p.add_argument("--sha256", required=True)
@@ -681,6 +715,8 @@ def main():
         trace(args.input, args.sha256, args.out)
     elif args.cmd == "structure-diagnosis":
         structure_diagnosis(args.input, args.sha256, args.out)
+    elif args.cmd == "fixed-eval-repeat":
+        fixed_eval_repeat(args.input, args.sha256, args.out)
     else:
         run(args.input, args.sha256, args.out, args.windows, compact_cell=args.compact_cell,
             tight_expansion=args.tight_expansion, schedule_only=args.schedule_only, common_state=args.common_state,
