@@ -994,8 +994,9 @@ def score_bags(
                     ev_v_t = torch.from_numpy(ev_vg.reshape(B_q, cands, mcfg.n_ev_channels)).to(device, non_blocking=True)
 
                 with torch.autocast(device.type, dtype=amp_dt, enabled=device.type == "cuda"):
+                    route_kw = {"fragment_routes": True} if mcfg.library_route_events != "none" and sidecar is not None else {}
                     bb = extract_backbone(backbone, v, sh, hits, read=True, carrier_product=mcfg.use_carrier_product,
-                                          intensity_physics=mcfg.intensity_physics)
+                                          intensity_physics=mcfg.intensity_physics, **route_kw)
                     bag, _u = build_peak_bag(
                         v,
                         bb,

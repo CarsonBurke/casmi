@@ -177,6 +177,7 @@ class Stage3TrainConfig:
     library_direct_logit: bool = False
     library_direct_gate_scale: float = 1.0
     library_topology: bool = False
+    library_route_events: str = "none"
     lib_aux_weight: float = 0.0
     axial_peak_atom: bool = False
     frag_atom_bind: bool = True
@@ -282,6 +283,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
             library_direct_logit=cfg.library_direct_logit,
             library_direct_gate_scale=cfg.library_direct_gate_scale,
             library_topology=cfg.library_topology,
+            library_route_events=cfg.library_route_events,
             axial_peak_atom=cfg.axial_peak_atom or base_cfg.axial_peak_atom,
             frag_atom_mask=cfg.frag_atom_mask or base_cfg.frag_atom_mask,
             frag_atom_mask_soft=cfg.frag_atom_mask_soft or base_cfg.frag_atom_mask_soft,
@@ -346,6 +348,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         library_direct_logit=cfg.library_direct_logit,
         library_direct_gate_scale=cfg.library_direct_gate_scale,
         library_topology=cfg.library_topology,
+        library_route_events=cfg.library_route_events,
         axial_peak_atom=cfg.axial_peak_atom,
         frag_atom_mask=cfg.frag_atom_mask,
         frag_atom_mask_soft=cfg.frag_atom_mask_soft,
@@ -390,6 +393,8 @@ def evaluate_s3_val(
         v = views(dev_buf, layouts[bk])
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
             bb_kw = {"intensity_physics": True} if model.cfg.intensity_physics else {}
+            if model.cfg.library_route_events != "none" and meta.library_features is not None:
+                bb_kw["fragment_routes"] = True
             bb = extract_backbone(backbone, v, sh, cfg.hits, read=True, carrier_product=model.cfg.use_carrier_product,
                                   **bb_kw)
             bag, _u = build_peak_bag(
@@ -543,6 +548,8 @@ def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
         optimizer_config.pop("library_direct_gate_scale", None)
     if not cfg.library_topology:
         optimizer_config.pop("library_topology", None)
+    if cfg.library_route_events == "none":
+        optimizer_config.pop("library_route_events", None)
     if cfg.lib_aux_weight == 0.0:
         optimizer_config.pop("lib_aux_weight", None)
     if not cfg.intensity_physics:
@@ -674,6 +681,8 @@ def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg:
         bb_kw = {}
         if mcfg.intensity_physics or legacy_gen:
             bb_kw["intensity_physics"] = True
+        if mcfg.library_route_events != "none" and meta is not None and meta.library_features is not None:
+            bb_kw["fragment_routes"] = True
         if cfg.native_gen_physics:
             bb_kw.update(physics_mask=_native_truth_instances(v, shape, meta),
                          gen_lin_weight=cfg.gen_lin_weight, gen_veto_weight=cfg.gen_miss_weight)
@@ -763,6 +772,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         raise ValueError("direct library logit readout requires a signed library sidecar and library donor readout")
     if cfg.library_topology and (not cfg.library_flash_analog or not cfg.backbone_sha256):
         raise ValueError("library topology training requires signed Flash evidence and a counted backbone fit")
+    if cfg.library_route_events == "live" and cfg.unfreeze_backbone_mode == "none":
+        raise ValueError("live library route gradients require an unfrozen backbone")
     if cfg.lib_aux_weight < 0.0:
         raise ValueError("lib_aux_weight must be nonnegative")
     if cfg.lib_aux_weight > 0.0 and not cfg.library_direct_logit:
@@ -819,6 +830,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         model_config.pop("library_direct_gate_scale", None)
     if not mcfg.library_topology:
         model_config.pop("library_topology", None)
+    if mcfg.library_route_events == "none":
+        model_config.pop("library_route_events", None)
     if not mcfg.intensity_physics:
         model_config.pop("intensity_physics", None)
     if not mcfg.conserved_peak_mass:
@@ -1358,6 +1371,8 @@ def main(argv: list[str] | None = None) -> None:
                         help="multiplier on zero-init library direct_gate (5.0 breaks <=15m AdamW gate stall)")
         sp.add_argument("--library-topology", action="store_true",
                         help="read signed native ion/site masks and the full-scan exact comparator")
+        sp.add_argument("--library-route-events", choices=("none", "detach", "live"), default="none",
+                        help="native joint drawn-fragment events with detached or live ion responsibilities")
         sp.add_argument("--lib-aux-weight", type=float, default=0.0,
                         help="auxiliary zero-prior CE weight on s_lib_analog / s_lib_exact (requires --library-direct-logit)")
         sp.add_argument("--axial-peak-atom", action="store_true")
@@ -1453,6 +1468,7 @@ def main(argv: list[str] | None = None) -> None:
         library_direct_logit=args.library_direct_logit,
         library_direct_gate_scale=args.library_direct_gate_scale,
         library_topology=args.library_topology,
+        library_route_events=args.library_route_events,
         lib_aux_weight=args.lib_aux_weight,
         axial_peak_atom=args.axial_peak_atom,
         graph_adapter_layers=args.graph_adapter_layers,
