@@ -198,3 +198,27 @@ Warm profile 26979 is queued at priority 2 on snapshot
 and 12.5 GiB VRAM. The profile uses the independently checked
 bundle and its frozen initializer. The full fit and held score
 jobs depend on the measured warm gate.
+
+### 2026-11-26 · Separate C3 generation and self-ranking
+
+Read the frozen v4 portfolio with the archived canonical DB-rival
+reducer and a separate generated-only canonical rank. Predict that
+the archived merge reports .1622/.0608 NP500/clean_z and the
+generated-only ranks are at least as high. Reuse the sealed reach
+and canonical tapes. CPU budget .03 CPU-h against a .012 CPU-h
+rank/IO floor and peak <1.8 GiB against ~1.2 GiB for aligned score
+frames. The same reader will compare fixed-pool reranking with
+regeneration. Fixed-pool recall is a constant by design and cannot
+qualify a generation result.
+
+The first CPU submission for the C3 baseline did not acquire a lease
+while mlqd was unreachable. Retry the same read and prediction after
+the controller responds. When both input paths are the v4 tape, share
+the loaded data and rank arrays.
+
+CPU 26980 reproduced the v4 C3 portfolio baselines in 32 s at
+1.34 GB anonymous. Canonical generated-only MRR@25 was .17366 NP500
+and .06294 clean_z. The matched read with DB rivals was .16224 and
+.06078. Recall@25/100 was .346/.408 and .18428/.26016 respectively.
+The original draw budget is 512 per query. Source scopes and paired
+intervals are in [v4-c3.json](../../data/tmp/codex_writer_pmi_20261126/v4-c3.json).
