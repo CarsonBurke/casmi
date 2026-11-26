@@ -48,7 +48,7 @@ def boosters(e2e: Path) -> Path:
     """The managed fit the mounted overlay's stage 2 was staged from (its header's `stage2_omni.boosters`)."""
     headers = [json.loads(h.read_text()) for h in (e2e / "input").glob("*/casmi-overlay.json")]
     assert len(headers) == 1, f"{len(headers)} overlays mounted under {e2e / 'input'}"
-    return Path(headers[0]["stage2_omni"]["boosters"])
+    return M / headers[0]["stage2_omni"]["boosters"]
 
 
 def main() -> None:
@@ -65,9 +65,11 @@ def main() -> None:
         with tempfile.TemporaryDirectory(dir=e2e) as tmp:
             out = Path(tmp) / "dev.npy"
             child = subprocess.run([str(M / ".venv/bin/python"), "-c", CHILD, str(dump), str(out), str(DEV),
-                                    str(fit)], check=True, capture_output=True, text=True,
+                                    str(fit)], capture_output=True, text=True,
                                    env={"PYTHONPATH": str(DEV), "PATH": "/usr/bin:/bin", "OMP_NUM_THREADS": "2",
                                         "PYTHONDONTWRITEBYTECODE": "1"})
+            if child.returncode:
+                raise SystemExit(f"dev stage-2 rescore failed for {dump.name}:\n{child.stderr}")
             dev = np.load(out)
         nan_s, nan_d = np.isnan(served), np.isnan(dev)
         both = ~(nan_s | nan_d)

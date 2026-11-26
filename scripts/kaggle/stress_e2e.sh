@@ -11,6 +11,7 @@
 #
 # usage: stress_e2e.sh SCRATCH SETS -- OVERLAY [DATASET ...]
 #   SETS: comma-separated stress sets and faults, e.g. `ood,big` or `fault:stage2,fault:kill-writer`.
+#   fault:c3 requires an exact same-run pure +2q fallback instead of marking a share of its answers.
 #   Run from a plain shell: local_e2e.sh queues each run as its own GPU job (inside an mlq job, every run is in that
 #   job's lease instead). env: MEM (default 29G, the T4 host's),
 #   VRAM (default 14).
@@ -34,8 +35,18 @@ for set in "${SETS[@]}"; do
       CASMI_FAULT=$fault KAGGLE_IS_COMPETITION_RERUN=Batch NO_RECEIPT=1 WARM=1 MEM=${MEM:-29G} VRAM=${VRAM:-14} \
         "$HERE/scripts/kaggle/local_e2e.sh" "$D/faults" "$R/data/tmp/kaggle_20261121/e2e/test" "$@" "$MARKER" \
         > "$D/$set.log" 2>&1 || { tail -30 "$D/$set.log"; echo "stress $set: the run failed ($D/$set.log)"; exit 1; }
-      grep -q "submission written: .*\"marked\"" "$D/$set.log" ||
-        { grep "submission written" "$D/$set.log"; echo "stress $set: no mark in the submission"; exit 1; }
+      if [ "$fault" = c3 ]; then
+        FROZEN_SRC=$D/faults/tree/src
+        "$HERE/scripts/host/cpujob" --mem 2G --threads 2 --name kaggle-e2e-c3-fallback-parity -- \
+          env CASMI_SRC="$FROZEN_SRC" PYTHONPATH="$FROZEN_SRC" PYTHONDONTWRITEBYTECODE=1 \
+          CASMI_CACHE_ROOT="$D/faults/tree/data/cache" \
+          "$R/.venv/bin/python" "$HERE/scripts/kaggle/c3_fallback_parity.py" "$D/faults" "$D/fault-c3.json" \
+          >> "$D/$set.log" 2>&1 ||
+          { tail -30 "$D/$set.log"; echo "stress $set: pure +2q fallback differs"; exit 1; }
+      else
+        grep -q "submission written: .*\"marked\"" "$D/$set.log" ||
+          { grep "submission written" "$D/$set.log"; echo "stress $set: no mark in the submission"; exit 1; }
+      fi
       # A guided or stage-2 raise is caught inside w1 and the writer still answers from the last ranking.
       # A stage-1 raise ends w1, and the kernel answers from the prior's checkpoint with no writer pass;
       # the writer on a prior-level ranking (prior mode) is tests/test_kaggle_writer.py's.
