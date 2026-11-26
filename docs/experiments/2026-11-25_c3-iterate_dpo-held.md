@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: dpo-held
 status: running
-result: "Both terminal DPO checkpoints and the untouched 256-draw z_np control were admitted in CPU job 26582. DPO decode 26585 launched."
+result: "Real and shuffled DPO sealed 51,968 attempts each on the matched supplied-formula z_np roster. Common chemistry and independent scoring in progress."
 topics: generation, writer, c3-absent-truth, shortcut-leakage, eval-protocol
 code: scripts/editsearch/c3_dpo_held.py, scripts/editsearch/c3_dpo_held_run.sh
 scratch: data/tmp/c3_iterate_20261125/dispatch/dpo-held
@@ -80,3 +80,22 @@ GPU 26585 started the real-reward DPO decode on the signed
 context and round-one seed policy for the shuffled arm and
 prepares the common score union only after both tapes seal.
 [Admission](../../data/tmp/c3_iterate_20261125/dispatch/dpo-held/admission/admission.json).
+
+## 2026-11-25 · Matched tapes sealed
+
+GPU 26585 and 26588 each issued all 51,968 attempts across
+the same 203 readable queries. EOS completed in 51,954 real
+DPO draws and 51,967 shuffled DPO draws, against 51,968 in the
+untouched tape. At the same query and attempt index, 1,621
+real and 3,052 shuffled token sequences match the untouched
+tape exactly. The acquisitions, measured slot counts and
+seed policy are shared. Neither check uses held labels.
+The runs took 101 and 107 lease-s at 2.1 GiB device peak and
+1.9 GiB anonymous each. Lease activity was 54% and 48%.
+[Real tape](../../data/tmp/c3_iterate_20261125/dispatch/dpo-held/dpo/draws.json),
+[shuffled tape](../../data/tmp/c3_iterate_20261125/dispatch/dpo-held/dpo-shuffle/draws.json).
+
+CPU 26589 can reuse 21,343 exact canonical drawings from the
+untouched ledger and has 35,093 additional drawings to resolve
+through the shared metric-key cache. A signed-read fixture
+checks both held contrasts with a truth exclusive to one arm.
