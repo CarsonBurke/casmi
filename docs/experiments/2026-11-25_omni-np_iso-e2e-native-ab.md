@@ -3,7 +3,7 @@ date: 2026-11-25
 line: omni-np
 arm: iso-e2e-native-ab
 status: running
-result: Archived metric-key protocol reproduced on W1/NP500/H1 and permutation .09244; equal-budget 7M A/B waits on signed throughput job 26452.
+result: Archived metric-key protocol reproduced; equal-budget 7M A/B now uses the shared v3 recipe and waits on signed treatment profile 26476.
 topics: omni, architecture, forward-model, training-recipe, spectrum-density, eval-protocol, np-chemistry, speed
 ---
 
@@ -32,3 +32,14 @@ The dispatcher performs only snapshot and queue metadata work. Forecast 3–15 w
 Pre-submit script SHA256 prefixes: fit `29dca7920319`, score `0aeadd2d080a`, paired reducer `d5187402f2fe`, dispatcher `264c4de22edd`.
 
 Dispatcher `26464` was accepted at priority 2 with a success dependency on `26452`. Native and control training are not yet admitted.
+
+### 2026-11-25 · Shared v3 recipe supersedes the v2-based profile
+
+The unified-trunk owner supplied the exact clean v3 recipe from `235c458c` (upstream fit SHA256 `fbf3c26d0192e511dade70b5cef90a2b2ea3c39503a6f044d0f4e506d42e5d8f`) and confirmed the corrected contrastive donor term. Run both A/B arms on that recipe using the same mainline physics source `24b42e64`. The control keeps `--conserved-peak-mass`. The native treatment replaces it with `--native-gen-physics --fragment-energy-pathways`. Keep FP sidecars, `--spec-energy-physics`, bag CE dropout .50, soft fragment mask, detached LL in rank CE, separate trunk/emission LR scales and the shared .06 anchor weight. The no-library scoring remains paired. Use the matching signed FP sidecar for every panel and the permutation. The native CE prior and Q pathways continue to see the recorded scan conditions as implemented; bag CE dropout is shared.
+
+The unadmitted v2-based profile `26452` and dispatcher `26464` are superseded. The replacement profiles 48 signed treatment updates and takes the legacy resource declaration from completed real v3 fit `26453`. From the running reference, the intervals at updates 1,800–2,250 average .314s/update, measured process VRAM is 18.56 GiB, and current resident host is 5.3 GiB. Predict .34–.45s steady for treatment (48 updates, 16–22 useful GPU-s, floor 15s based on .314s), 4.7–5.6 GiB peak anon (floor 4.0 GiB), and 18.8–22.2 GiB device (floor 18.55 GiB). Allow 65–230s startup/cache work, declare 7.0 GiB host and 23.5 GiB device, four slots, priority 2 and 360s. The same predeclared rule takes the common fit step count from this profile, with actual resource peaks from both branches. Every fit is capped at 900s. The six paired scoring leases use the earlier signed geometry and matching FP sidecars. Score compute forecasts including FP are W1 410–800 wall-s, transfer 280–430s, and perm 80–185s with the same useful-work minima. Declare 12.5/20.0/18.5 GiB device, 4.25 GiB host, three slots and limit 880/530/245s. Dispatcher and reduction caps are unchanged. Keep the earlier archived v2 reference solely as an independent check of the held metric protocol.
+
+[Shared fit and profile](../../data/tmp/iso_e2e_native_v3_ab_20261125/fit.sh) · [FP-bound scoring](../../data/tmp/iso_e2e_native_v3_ab_20261125/score.sh) · [Dispatcher](../../data/tmp/iso_e2e_native_v3_ab_20261125/launch.py) · [Paired reducer](../../data/tmp/iso_e2e_native_v3_ab_20261125/read.py)
+
+
+The legacy v3 fit `26453` succeeded at 877.9 wall-s, 4.55 GiB anon and 18.56 GiB device, with attributed GPU busy .757. Treatment profile `26476` uses snapshot `e8e368ee941a`. Dispatcher `26477` requires both to succeed, with the control condition already satisfied. Both earlier v2 jobs were canceled before admission. SHA256 prefixes of the registered v3 copies are fit `8c631714467d`, score `579096c9d85c`, paired reducer `7f254677f85c` and dispatcher `df3af692f5b9`.

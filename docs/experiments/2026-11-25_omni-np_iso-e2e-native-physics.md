@@ -3,7 +3,7 @@ date: 2026-11-25
 line: omni-np
 arm: iso-e2e-native-physics
 status: running
-result: Native physics passed 86 core CPU, 32 mainline integration CPU and 15 CUDA fixtures; signed Stage 3 throughput profile queued.
+result: Native physics passed 86 core CPU, 32 mainline integration CPU and 15 CUDA fixtures; shared v3 Stage 3 throughput profile 26476 queued.
 topics: omni, architecture, forward-model, spectrum-density, training-recipe, shortcut-leakage, eval-protocol, speed
 ---
 
@@ -50,3 +50,7 @@ CPU `26459` passed 86 tests, with seven skipped and 18 GPU fixtures deselected, 
 **Before testing the mainline integration cherry-pick.** The adapter can be cherry-picked after the core without bringing along the collaborator's separate CE and attention experiments. Use the same 32-test trainer and scoring suite against current main plus the two scoped changes. Expect 32 passes, 10–20 wall-s and .7–.95 GiB anon (floors 7 CPU-s and .68 GiB) based on `26447`. Keep two CPU slots, 3.25 GiB cap, zero device and 150s.
 
 CUDA `26451` passed all 15 fixtures in 24 wall-s and 23 CPU-s, at 1.5 GiB anon and .7 GiB VRAM. It covers zero and +120 node-price shifts, live and inactive energy nodes, dense/fused gradient parity, the lattice guard, the existing price modes, and active item bits. Mainline adapter CPU `26461` passed 32 tests in 10 wall-s at .74 GiB anon. The source commits are `f0c1992b` for the core and `4d609bce` for the adapter. `iso-e2e-physics-main` at `6e44e106` is their tested pair applied to `cbf48ba4`.
+
+### 2026-11-25 · Shared v3 recipe
+
+The v2-based profile `26452` was canceled unadmitted. The [matched A/B record](2026-11-25_omni-np_iso-e2e-native-ab.md) binds replacement `26476` to the trunk owner's exact v3 recipe and contains its resource forecasts and downstream scoring protocol.
