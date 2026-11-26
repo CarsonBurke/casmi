@@ -2,7 +2,7 @@
 date: 2026-11-26
 line: gemini
 arm: pretrain-qbag-v2
-status: planned
+status: running
 result: "unknown"
 topics: architecture, neural-ranker, training-recipe, np-chemistry, shortcut-leakage, spectrum-density
 code: src/casmi/isoformer/contrastive.py, src/casmi/isoformer/model.py, src/casmi/isoformer/pretrain_qbag.py
@@ -28,6 +28,7 @@ Does **`pretrain-qbag-v2`** clear our strict standalone hard gate (`NP500 >= 0.3
 
 - `6,000` steps at `B=256` (`p_max=160, s_max=8`, `M ~ 3,500` mols/step via dense bf16 GEMM + mmap CSR decoys): `~10–14 steps/s` -> **`~8–12 min`** GPU wall time (`<= 25m` limit), `anon peak ~3.8 GiB`, `VRAM peak ~8.5 GiB` (backfills cleanly beside `E2E v8`!).
 - Declarations: fit `6.0G / 11.0G` (`25m`, `3` CPUs), gate `6.0G / 4.5G` (`10m`, `2` CPUs).
+- Submitted jobs (snapshot `3f6f3997c8ff`, `HEAD c72b9107`, `dirty: false`): fit `26684`, gate `26685`.
 
 ### Pre-Registered Predictions & Falsifiers
 
