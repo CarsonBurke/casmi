@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: gemini
 arm: pretrain-qbag-v1
-status: running
-result: "unknown"
+status: completed
+result: "FAIL standalone hard gate (rejected for Stage B): np500_k128 .1902, np500_table_perm_k64 0.1212 FAIL (>0.10), W1 strict .1904 / disj .2005 / pub_c2 .1531 / np_c2 .0197 (hurt E2E v5 .4775 -> .4741); top30 density PASS (corr 0.9784, mae 0.1334). Forensic root cause: csls_alpha=1.0 cone collapse (z_mol mean pairwise cos 0.7335; mean-centering jumped 200q NP500 +.0628) + unnormalized CountFP nnz bias (corr +0.323 on table_perm: truth 378 vs rival 228 bits) + fp_mlp memorization (train 0.955 vs NP500 0.190)."
 topics: architecture, inverse, neural-ranker, np-chemistry, training-recipe, shortcut-leakage, spectrum-density
 code: src/casmi/isoformer/pretrain_qbag.py, src/casmi/isoformer/model.py, src/casmi/isoformer/contrastive.py
 runs: runs/isoformer/pretrain-qbag-v1
@@ -46,3 +46,29 @@ Can **Stage A full-corpus pretraining** of `IsoFormer`'s **own native wide, dens
 4. **Falsifiers:**
    - If `np500_table_perm_k64 > 0.10`, increase `gauge_weight` (`0.15 -> 0.40`) or verify CSLS masking on `members.parquet` metric_key duplicates.
    - If `W1` standalone `< .20` or `NP500 < .38`, inspect `top1_iso` / `tau` convergence and check whether `trunc_prob = 0.40` was too aggressive or `steps` needs scaling to `30,000`.
+
+### Results (2026-11-25, `mlq 26600/26601/26602` fit + `mlq 26616` gate — REJECTED)
+
+- **Measured Compute & Memory:**
+  - `s1` (`26600`, steps `0 -> 12,336`): `1,362 s`, `anon peak 3.4 GiB`, `VRAM peak 6.2 GiB`, `exit 0`.
+  - `s2` (`26601`, steps `12,336 -> 16,000`): `495 s`, `anon peak 3.1 GiB`, `VRAM peak 6.4 GiB`, `exit 0` (`s3=26602` skipped in `7 s`).
+  - Final training metrics (step `16,000`): `top1_iso = 0.9416`, `top1_bi = 0.8765`, `iso = 0.1693`, `bi = 0.5037`, `gauge = 0.8442`, `bit = 0.0703`, `tau = 54.598` (hit `exp(4.0)` cap).
+  - Gate (`26616`, snapshot `cce50f57213a`): `exit 0`, `anon peak 2.5 GiB`, evidence `data/tmp/gemini_20261125/pretrain_v6/gate_v1.json`.
+- **Standalone Gate Measurements:**
+  - **Hard Gate A (`np500_table_perm_k64 <= 0.10`):** **`0.12121` — FAIL!**
+  - **Hard Gate B (`top30_e180` density stability):** `z_corr = 0.9784`, `z_mae = 0.1334` — **PASS** (`q_strip_density` + truncation worked cleanly).
+  - **Standalone Ranking & Orthogonality — FAIL:**
+    - `NP500-K128`: **`0.19018`** (target `>= .43+`; `np500_table_k64 = 0.21130`; `[0:64]` low-mass easy slice `.4503` vs `[64:128]` `.1462` and `[128:200]` `.1245`; forced `CE=NaN` on `[0:64]` stayed `.4480`, ruling out CE bugs).
+    - `H1-K128`: **`0.09002`** (target `>= .12+`).
+    - `W1 strict_2736`: **`0.19039`** (`pre_trunc 0.17460`), `disjoint_1713`: **`0.20048`**, `pub_c2_disj`: **`0.15308`**, `np_c2_disj`: **`0.01972`**.
+    - `e2e_v5 + 0.5z(pre_s_con)`: hurt `E2E v5` (`strict .4775 -> .4741`, `disj .3928 -> .3922`, `np_c2 .3063 -> .2306`).
+
+### Forensic Root-Cause Diagnosis (Proved Experimentally)
+
+1. **`csls_alpha = 1.0` induced severe cone collapse (`z_mol` mean pairwise cosine = `0.7335`, `std = 0.0557`):**
+   Because CSLS subtracted `r_mol(j)` inside the training loss while inference scored raw `<z_spec, z_mol>`, the training loss had a zero-gradient nullspace along the mean embedding direction. Mean-centering `z_mol` and `z_spec` post-hoc immediately jumped 200-query `np500/table` by **`+0.0628`** (`0.2676 -> 0.3304`).
+2. **Unnormalized `CountFP` `nnz` bias leaked onto `table_perm` (`corr(s_con, fp_nnz) = +0.3227`):**
+   On `np500/table_perm`, NP truths have mean `377.8` active CountFP bits vs `227.5` for DB rivals (`1.66x`). Combined with cross-batch `bi_infonce` + `AuxBitHead` over a mixed `e180`/NP corpus, `s_con` learned an NP-complexity/density bias that persisted even after post-hoc mean-centering (`0.1333`) and CSLS eval (`0.1395`).
+3. **`fp_mlp` (`14.3M` params, `tau = 54.6`) memorized training Morgan hashes instead of learning isomer physics:**
+   Training 50-bag same-formula `MRR@25 = 0.955` vs held-out `NP500 = 0.190` and `np_c2_disj = 0.020` (`truth s_con = 0.4171` vs `rival = 0.4175`). By contrast, `S1-P`'s config (`runs/inverse/inverse2-s1-p/config.json`) uses `mol_tower="graph"` (6L Graphormer + 2-cut fragments + 2L cross-encoder, `csls_alpha=0.0`, zero CountFP).
+4. **Action:** Reject `pretrain-qbag-v1` for Stage B (never transfer a checkpoint that fails its standalone gate). Launch `E2E v6` cleanly on `--use-omni-readout + --scalar-lr-mult 10.0 + --n-fourier 64 --q-peak-mlp --q-strip-density` first, and redesign Stage A (`pretrain-qbag-v2`) around cached `Omni v4` Graphormer molecule embeddings (`csls_alpha=0.0`, isotropy loss, `tau <= 20`, same-formula-dominant objective, zero CountFP).
