@@ -42,7 +42,6 @@ WIDE = TMP / "iso_rag_20261125/wide-donors"
 UNIFIED = TMP / "iso_unified_20261124"
 NP = TMP / "verifier_20261122/np500"
 SCORE_CHECKPOINT = Path("runs/isoformer/e2e-v9-native-physics-3600/ema_fixed.pt")
-W1_TARGET = 0.6107
 PERM_TARGET = 0.10
 
 
@@ -237,8 +236,6 @@ def w1_read(
         "fold_fits": fits,
         "strict_2736": summarize_ranks(strict, arms, comparisons),
         "disjoint_1713": summarize_ranks(disjoint, arms, comparisons),
-        "disjoint_target": W1_TARGET,
-        "disjoint_target_pass": disjoint["held_family_fusion"].mean() > W1_TARGET,
         "disjoint_positive_lift": disjoint["held_family_fusion"].mean() > incumbent,
         "incumbent_scope": "Fixed held-family W1 archive; older upstream features can have exposure.",
     }, rr

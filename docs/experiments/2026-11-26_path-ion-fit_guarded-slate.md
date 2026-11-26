@@ -298,3 +298,29 @@ to the compact, jointly trained factorized path law.
 [Final gate report](../../data/tmp/path_ion_fit_20261126/report/report.json) ·
 [Per-query ranks](../../data/tmp/path_ion_fit_20261126/report/query_rr.parquet) ·
 [Fixed pair margins](../../data/tmp/path_ion_fit_20261126/report/pair_margins.parquet)
+
+### 2026-11-26 · W1 baseline clarification
+
+The lead identified .61066 as the legacy+2q MRR@25 on
+the 1.37-million-row slate. The issued W1 gate for this
+experiment uses the exact K128 disjoint_1713 roster.
+Its archived baselines are .573091 for full and
+.585196 for full_2q. Remove the legacy-slate threshold
+from the gate report. Recompute the same paired statistics
+from the sealed predictions and require the same ranks
+and numerical results for the matched lanes. This is a
+CPU-only replay with the same 2.5 GiB cap and two slots
+as CPU 26890. Expected .002 CPU-h, minimum .001, and
+1.4 GiB anonymous peak.
+
+[Legacy full-slate comparison](2026-11-26_codex-c3-open_w1-c3-oof-placement.md)
+
+CPU 26895 reproduced every matched metric, issued rank,
+pair margin and applicable gate exactly. Fusion gives
+.576794 MRR@25. Its paired change is +.003703
+[−.004356, +.011355] against full and −.008403
+[−.012830, −.004231] against full_2q. The K128 gate
+misses against full_2q. H1 and NP500 reads reproduce
+from the same sealed scores.
+
+[Corrected gate report](../../data/tmp/path_ion_fit_20261126/report-k128-gate/report.json)
