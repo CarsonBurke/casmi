@@ -191,7 +191,7 @@ class Scorer(nn.Module):
             memory, mask = m.encode(formula, **ev, p_analog=p_analog, c_present=c_present)
             peaks_start = 1 + m.config.spectra
             ctx_mem, ctx_mask = m.encode_context(formula, memory[:, peaks_start:], c_tok,
-                                                 evidence["c_formula"], evidence["c_feat"], p_analog)
+                                                 evidence["c_formula"], evidence["c_feat"], p_analog, p_w=evidence["p_w"])
         else:
             memory, mask = m.encode(formula, **ev)
         with_spectra = m.read(tokens, owner, formula, memory, mask, ctx_mem, ctx_mask)

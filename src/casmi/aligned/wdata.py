@@ -45,13 +45,20 @@ import numpy as np
 import torch
 from numba import njit
 
-from casmi.aligned.analog_store import AnalogStore, fill_peak_analog
+from casmi.aligned.analog_store import (
+    AnalogStore,
+    SynthAnalogStore,
+    build_single_synth_cc,
+    calc_carrier_cos,
+    fill_decoy_absent,
+    fill_peak_analog,
+)
 from casmi.aligned.annotate import ERR_UNIT, annotate_top, annotate_top_iso
 from casmi.aligned.holdout import bound_store
 from casmi.aligned.pack import PEAKS_LOSSLESS, ROLE_TRAIN, WriterPack
 from casmi.aligned.parent_context import MEASURED, SLOTS, ParentFit
 from casmi.aligned.retriever_fit import PURPOSE as PMI_FIT_PURPOSE
-from casmi.aligned.writer import ABSENT, N_ELEMENTS, WriterConfig, context_len
+from casmi.aligned.writer import ABSENT, N_ELEMENTS, WriterConfig, c_feat_dim, context_len
 from casmi.batchbuf import layout, views
 from casmi.chem import ELEMENT_MASSES
 from casmi.inverse.annotate import TOL_PPM
@@ -95,7 +102,7 @@ class Bucket:
                 "p_analog": (np.float32, (bc, t, c.context, 4)),
                 "c_tok": (np.uint8, (bc, c.context, la)),
                 "c_formula": (np.int16, (bc, c.context, N_ELEMENTS)),
-                "c_feat": (np.float32, (bc, c.context, 4)),
+                "c_feat": (np.float32, (bc, c.context, c_feat_dim(c))),
             }
         return out
 
@@ -570,24 +577,54 @@ class Templates:
     adduct (`lines`: `casmi.aligned.synth.adduct_lines`), in ppm. A simulated precursor takes it; exact, it would
     tell its structure's formula from every other formula of the mass, as no measured precursor does."""
 
-    def __init__(self, pack: WriterPack, lines: np.ndarray, energies: int = 1):
+    def __init__(self, pack: WriterPack, lines: np.ndarray, energies: int = 1, public: bool = False):
         from casmi.chem import ELEMENT_MASSES
 
-        rows = np.flatnonzero((np.asarray(pack.s_role) & ROLE_TRAIN) > 0)
-        rows = rows[pack.molecules["e180"].to_numpy()[np.asarray(pack.s_mol)[rows]]]
-        mass = np.asarray(pack.m_formula, np.float64)[np.asarray(pack.s_mol)[rows]] @ np.asarray(ELEMENT_MASSES)
-        line = lines[np.asarray(pack.s_adduct)[rows]]
-        exact = line[:, 0] + line[:, 1] * mass
+        self.public = public
+        train_rows = np.flatnonzero((np.asarray(pack.s_role) & ROLE_TRAIN) > 0)
+        is_e180 = pack.molecules["e180"].to_numpy()[np.asarray(pack.s_mol)[train_rows]]
+        rows = train_rows[is_e180]
+        el_m = np.asarray(ELEMENT_MASSES)
+        m_f = np.asarray(pack.m_formula, np.float64)
+        s_mol = np.asarray(pack.s_mol)
+        s_ad = np.asarray(pack.s_adduct)
+        s_pmz = np.asarray(pack.s_pmz)
+        s_ce = np.asarray(pack.s_ce)
+
         self.ppm = np.full(len(pack.s_mol), np.nan)
-        self.ppm[rows] = (np.asarray(pack.s_pmz)[rows] / exact - 1) * 1e6
-        rows = rows[np.argsort(np.asarray(pack.s_pmz)[rows], kind="stable")]
-        self.all = (rows, np.asarray(pack.s_pmz)[rows])
-        keys = np.c_[np.asarray(pack.s_adduct)[rows], self._level(np.asarray(pack.s_ce)[rows, :energies])]
-        strata, which, size = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
-        self.strata = {}
-        for k in np.flatnonzero(size >= TEMPLATE_WINDOW):
-            members = which == k
-            self.strata[self._key(strata[k, 0], strata[k, 1:])] = (rows[members], self.all[1][members])
+        ppm_rows = train_rows if public else rows
+        mass = m_f[s_mol[ppm_rows]] @ el_m
+        line = lines[s_ad[ppm_rows]]
+        exact = line[:, 0] + line[:, 1] * mass
+        self.ppm[ppm_rows] = (s_pmz[ppm_rows] / exact - 1) * 1e6
+
+        def _build_pool(pool_rows: np.ndarray):
+            pool_rows = pool_rows[np.argsort(s_pmz[pool_rows], kind="stable")]
+            pool_all = (pool_rows, s_pmz[pool_rows])
+            keys = np.c_[s_ad[pool_rows], self._level(s_ce[pool_rows, :energies])]
+            strata_u, which, size = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
+            strata_d = {}
+            for k in np.flatnonzero(size >= TEMPLATE_WINDOW):
+                members = which == k
+                strata_d[self._key(strata_u[k, 0], strata_u[k, 1:])] = (pool_rows[members], pool_all[1][members])
+            return pool_all, strata_d
+
+        self.all, self.strata = _build_pool(rows)
+        self.pub_all = None
+        self.pub_strata: dict = {}
+        self.pub_by_adduct: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        if public:
+            pub_rows = train_rows[~is_e180]
+            pub_ok = np.isfinite(self.ppm[pub_rows]) & (np.abs(self.ppm[pub_rows]) <= 25.0)
+            pub_rows = pub_rows[pub_ok]
+            if len(pub_rows) >= TEMPLATE_WINDOW:
+                self.pub_all, self.pub_strata = _build_pool(pub_rows)
+                p_rows, p_masses = self.pub_all
+                p_ads = s_ad[p_rows]
+                ads_u, ad_which, ad_sz = np.unique(p_ads, return_inverse=True, return_counts=True)
+                for k in np.flatnonzero(ad_sz >= TEMPLATE_WINDOW):
+                    m = ad_which == k
+                    self.pub_by_adduct[int(ads_u[k])] = (p_rows[m], p_masses[m])
 
     @staticmethod
     def _level(ce):
@@ -601,7 +638,15 @@ class Templates:
     def draw(self, adduct: int, ce: np.ndarray, pmz: float, rng: np.random.Generator) -> int:
         """A pack spectrum row of the acquisition's stratum (`ce`: its first `energies` collision energies) with a
         precursor m/z near `pmz`."""
-        rows, masses = self.strata.get(self._key(adduct, self._level(np.atleast_1d(ce))), self.all)
+        use_pub = False
+        if self.public and self.pub_all is not None:
+            p_pub = 0.90 if pmz > 544.0 else 0.50
+            use_pub = bool(rng.random() < p_pub)
+        key = self._key(adduct, self._level(np.atleast_1d(ce)))
+        if use_pub:
+            rows, masses = self.pub_strata.get(key) or self.pub_by_adduct.get(int(adduct), self.pub_all)
+        else:
+            rows, masses = self.strata.get(key, self.all)
         window = min(TEMPLATE_WINDOW, len(rows))
         first = min(max(int(np.searchsorted(masses, pmz)) - window // 2, 0), len(rows) - window)
         return int(rows[first + rng.integers(window)])
@@ -665,9 +710,10 @@ class SynthRows:
     """Synthesised spectra of prior rows as batch rows (the module's "Synthesised rows"): `has` the rows the store
     holds an acquisition of."""
 
-    def __init__(self, path: Path, pack: WriterPack, config: WriterConfig, counts: np.ndarray):
+    def __init__(self, path: Path, pack: WriterPack, config: WriterConfig, counts: np.ndarray,
+                 public_templates: bool = False):
         self.store, self.pack, self.config, self.counts = SynthStore(path), pack, config, counts
-        self.templates = Templates(pack, self.store.adduct_line, config.energies)
+        self.templates = Templates(pack, self.store.adduct_line, config.energies, public=public_templates)
         self.energies = self.store.energies(config.energies)
         eligible = self.store.eligible
         if eligible is None:
@@ -922,6 +968,17 @@ class _BatchPrefetcher:
                     for fd, stride, hdr in tmpl_specs:
                         fadvise(fd, hdr + a * stride, n * stride, willneed)
 
+    def prefetch_synth_at(self, at_indices: list[int]) -> None:
+        if not self._fds or not at_indices:
+            return
+        willneed = os.POSIX_FADV_WILLNEED
+        fadvise = os.posix_fadvise
+        ion_specs = [self._fds[k] for k in ("c_ion_mz", "c_ion_logp") if k in self._fds]
+        for at_idx in at_indices:
+            if at_idx >= 0:
+                for fd, stride, hdr in ion_specs:
+                    fadvise(fd, hdr + at_idx * stride, stride, willneed)
+
     def close(self) -> None:
         for fd, _, _ in self._fds.values():
             with contextlib.suppress(OSError):
@@ -949,6 +1006,7 @@ def fill_analog_slots(
     analog: AnalogStore,
     *,
     preserve_slots: bool = False,
+    slot_kind: float = 0.0,
 ) -> None:
     """Populate batch context row `ctx_i` (pointing to evidence row `ev_i`) with up to `K` analogs (`nb_mols`,
     `nb_sims` (K, 2)), skipping any analog whose canonical spelling exceeds the slot's token capacity `L_a`,
@@ -957,6 +1015,7 @@ def fill_analog_slots(
     v["c_idx"][ctx_i] = ev_i
     K = v["c_tok"].shape[1]
     la = v["c_tok"].shape[2]
+    is_v2 = v["c_feat"].shape[-1] >= 6
     chosen_mols = np.full(K, -1, np.int64)
     chosen_masses = np.zeros(K, np.float64)
     r = 0
@@ -977,6 +1036,8 @@ def fill_analog_slots(
         v["c_formula"][ctx_i, r] = m_formula[m]
         v["c_feat"][ctx_i, r, 0] = nb_sims[idx, 0]
         v["c_feat"][ctx_i, r, 1] = nb_sims[idx, 1]
+        if is_v2:
+            v["c_feat"][ctx_i, r, 5] = slot_kind
         chosen_mols[r] = m
         chosen_masses[r] = float(analog.m_mass[m])
         r += 1
@@ -992,6 +1053,77 @@ def fill_analog_slots(
         analog.cc_off, analog.cc_mz, analog.cc_w,
         v["p_analog"], v["c_feat"][:, :, 2:4],
     )
+    if is_v2:
+        fill_decoy_absent(
+            ev_i, ctx_i, q_peaks, v["p_slot"], v["p_mz"], v["s_adduct"],
+            analog.adduct_carrier, q_mass, chosen_mols, chosen_masses,
+            analog.cc_off, analog.cc_mz, analog.cc_w,
+            v["c_feat"][:, :, 4],
+        )
+
+
+def fill_synth_iso_slot(
+    v: dict[str, np.ndarray],
+    ctx_i: int,
+    ev_i: int,
+    slot_r: int,
+    q_mass: float,
+    nb_pos: int,
+    synth_store: SynthStore,
+    pack: WriterPack,
+    prior_off: np.ndarray,
+    adduct_carrier: np.ndarray,
+    *,
+    slot_kind: float = 1.0,
+) -> bool:
+    """Populate a single context slot `slot_r` in row `ctx_i` with a same-formula `SynthStore` isomer seed `nb_pos`,
+    aligning its `v4-mle` simulated fragment peaks against query row `ev_i` (`p_analog`, `sim_cos`, `frac_direct_w`,
+    `frac_decoy_absent`, `slot_kind`). Returns True if populated."""
+    la = v["c_tok"].shape[2]
+    r_nb = int(synth_store.rows[nb_pos]) if synth_store.rows is not None else int(nb_pos)
+    a, b = int(prior_off[r_nb]), int(prior_off[r_nb + 1])
+    ln = b - a
+    if ln <= 0 or ln > la:
+        return False
+    v["c_idx"][ctx_i] = ev_i
+    v["c_tok"][ctx_i, slot_r, :ln] = pack.prior_tok[a:b]
+    v["c_formula"][ctx_i, slot_r] = pack.prior_formula[r_nb]
+    is_v2 = v["c_feat"].shape[-1] >= 6
+    if is_v2:
+        v["c_feat"][ctx_i, slot_r, 5] = slot_kind
+    q_peaks = int((v["p_slot"][ev_i] != ABSENT).sum())
+    if q_peaks <= 0:
+        return True
+    cc_off, cc_mz, cc_w = build_single_synth_cc(
+        synth_store.cond_adduct[nb_pos], synth_store.present[nb_pos], synth_store.at[nb_pos],
+        synth_store.ion_mz, synth_store.ion_logp, adduct_carrier,
+    )
+    if len(cc_mz) == 0:
+        return True
+    one_mol = np.zeros(1, dtype=np.int64)
+    one_mass = np.array([q_mass], dtype=np.float64)
+    tmp_pa = np.zeros((1, v["p_analog"].shape[1], 1, 4), dtype=np.float32)
+    tmp_fr = np.zeros((1, 1, 2), dtype=np.float32)
+    fill_peak_analog(
+        ev_i, 0, q_peaks, v["p_slot"], v["p_mz"], v["p_w"], v["s_adduct"],
+        adduct_carrier, q_mass, one_mol, one_mass, cc_off, cc_mz, cc_w, tmp_pa, tmp_fr,
+    )
+    v["p_analog"][ctx_i, :, slot_r, :] = tmp_pa[0, :, 0, :]
+    sim_cos = float(calc_carrier_cos(
+        ev_i, q_peaks, v["p_slot"], v["p_mz"], v["p_w"], v["s_adduct"], adduct_carrier, 0, cc_off, cc_mz, cc_w,
+    ))
+    v["c_feat"][ctx_i, slot_r, 0] = sim_cos
+    v["c_feat"][ctx_i, slot_r, 1] = sim_cos
+    v["c_feat"][ctx_i, slot_r, 2] = tmp_fr[0, 0, 0]
+    v["c_feat"][ctx_i, slot_r, 3] = 0.0
+    if is_v2:
+        tmp_abs = np.zeros((1, 1), dtype=np.float32)
+        fill_decoy_absent(
+            ev_i, 0, q_peaks, v["p_slot"], v["p_mz"], v["s_adduct"],
+            adduct_carrier, q_mass, one_mol, one_mass, cc_off, cc_mz, cc_w, tmp_abs,
+        )
+        v["c_feat"][ctx_i, slot_r, 4] = tmp_abs[0, 0]
+    return True
 
 
 class Batches(torch.utils.data.IterableDataset):
@@ -1016,7 +1148,8 @@ class Batches(torch.utils.data.IterableDataset):
     def __init__(self, path, config: WriterConfig, buckets: tuple[Bucket, ...] = BUCKETS, seed: int = 0,
                  synth: Path | None = None, np_share: float = 0.0, start: int = 0, holdout: Path | None = None,
                  focus: Path | None = None, focus_share: float = 0.0, analog_store: Path | None = None,
-                 parents: ParentFit | None = None):
+                 parents: ParentFit | None = None, synth_analog: Path | None = None,
+                 public_templates: bool = False, ce_drop_p: float = 0.0):
         if (synth is None) != all(b.synth == 0 for b in buckets):
             raise ValueError("synthesised rows need a store, and a store buckets that hold them")
         if (focus is None) != (focus_share == 0) or (focus is not None and synth is None):
@@ -1032,6 +1165,9 @@ class Batches(torch.utils.data.IterableDataset):
         self.np_share, self.start, self.holdout = np_share, start, holdout
         self.focus, self.focus_share = focus, focus_share
         self.analog_store = Path(analog_store) if analog_store is not None else None
+        self.synth_analog = Path(synth_analog) if synth_analog is not None else None
+        self.public_templates = bool(public_templates)
+        self.ce_drop_p = float(ce_drop_p)
         self.parents = parents
         bound_store(holdout, synth)
         self._ready = False
@@ -1039,7 +1175,7 @@ class Batches(torch.utils.data.IterableDataset):
     def __getstate__(self) -> dict:
         """What a worker is sent: the arguments, not the arrays a process prepares for itself."""
         keep = ("path", "config", "buckets", "seed", "synth", "np_share", "start", "holdout", "focus",
-                "focus_share", "analog_store", "parents")
+                "focus_share", "analog_store", "synth_analog", "public_templates", "ce_drop_p", "parents")
         return {k: self.__dict__[k] for k in keep} | {"_ready": False}
 
     def _prepare(self) -> None:
@@ -1082,8 +1218,12 @@ class Batches(torch.utils.data.IterableDataset):
             if pk_path.exists() and mk_path.exists():
                 self._prior_key = np.load(pk_path, mmap_mode="r")
                 self._m_key = np.load(mk_path, mmap_mode="r")
+        self.synth_an = None
         if self.synth is not None:
-            self.synth_source = SynthRows(self.synth, pack, c, self.counts)
+            self.synth_source = SynthRows(self.synth, pack, c, self.counts, public_templates=self.public_templates)
+            if c.context > 0 and self.synth_analog is not None:
+                expected_sha = pack.guard["cohort_sha256"] if pack.guard else None
+                self.synth_an = SynthAnalogStore(self.synth_analog, expected_cohort_sha=expected_sha)
             self.synth_rows = [rows[self.synth_source.has[rows]] for rows in self.prior_rows]
             self.synth_np = [rows[is_np[rows]] for rows in self.synth_rows]
             assert all(len(rows) for rows in self.synth_rows), "a bucket without a synthesised structure"
@@ -1230,37 +1370,163 @@ class Batches(torch.utils.data.IterableDataset):
             if c.context > 0 and self.analog is not None:
                 ctx_rng = rng["ctx"]
                 an = self.analog
+                san = self.synth_an
                 la = v["c_tok"].shape[2]
                 q_act = bucket.queries // 2
                 s_act = bucket.synth // 4
-                s_an_plan: list[tuple[int, int, float, np.ndarray, np.ndarray]] = []
+
+                def _draw_clean_distractor(r_prior: int, q_mass: float) -> int:
+                    if ctx_rng.random() < 0.50:
+                        lo = int(np.searchsorted(an.clean_mass_sorted, q_mass - 30.0))
+                        hi = int(np.searchsorted(an.clean_mass_sorted, q_mass + 30.0))
+                        rm = int(an.clean_mols_by_mass[ctx_rng.integers(lo, hi)]) if hi > lo else int(an.clean_mols[ctx_rng.integers(len(an.clean_mols))])
+                    else:
+                        rm = int(an.clean_mols[ctx_rng.integers(len(an.clean_mols))])
+                    same_self = (
+                        self._prior_key is not None
+                        and self._m_key is not None
+                        and self._prior_key[r_prior] == self._m_key[rm]
+                    )
+                    if not same_self and 0 < an.m_canon_len[rm] <= la:
+                        return rm
+                    return -1
+
+                s_an_plan: list[tuple[int, int, float, np.ndarray, np.ndarray, bool, float]] = []
+                s_iso_plan: list[tuple[int, int, float, list[tuple[int, int]]]] = []
                 for j_s in range(s_act):
                     ev_i = at + j_s
+                    ctx_i = q_act + j_s
+                    v["c_idx"][ctx_i] = ev_i
                     r = s_plan[j_s][0]
                     q_mass = float(pack.prior_formula[r].astype(np.float64) @ self.el_mass)
-                    k_draw = int(ctx_rng.integers(1, min(3, c.context + 1)))
-                    sel_m = np.full(k_draw, -1, np.int64)
-                    sel_s = np.zeros((k_draw, 2), np.float32)
-                    for r_i in range(k_draw):
-                        if ctx_rng.random() < 0.50:
-                            lo = int(np.searchsorted(an.clean_mass_sorted, q_mass - 30.0))
-                            hi = int(np.searchsorted(an.clean_mass_sorted, q_mass + 30.0))
-                            rm = int(an.clean_mols_by_mass[ctx_rng.integers(lo, hi)]) if hi > lo else int(an.clean_mols[ctx_rng.integers(len(an.clean_mols))])
+                    if san is None:
+                        k_draw = int(ctx_rng.integers(1, min(3, c.context + 1)))
+                        sel_m = np.full(k_draw, -1, np.int64)
+                        sel_s = np.zeros((k_draw, 2), np.float32)
+                        for r_i in range(k_draw):
+                            sel_m[r_i] = _draw_clean_distractor(r, q_mass)
+                        s_an_plan.append((ctx_i, ev_i, q_mass, sel_m, sel_s, False, 0.0))
+                        continue
+
+                    pos = self.synth_source.store.position(r)
+                    u_mode = ctx_rng.random()
+                    has_lib = int(san.lib_nb[pos, 0]) >= 0
+                    has_iso = int(san.iso_nb[pos, 0]) >= 0
+
+                    if u_mode < 0.35 and has_lib:
+                        # 35%: real clean_lib ModiFinder measured analogs (slot_kind = 0)
+                        k_draw = int(ctx_rng.integers(1, c.context + 1))
+                        skip = 0 if ctx_rng.random() < 0.75 else 1
+                        row_nb = san.lib_nb[pos]
+                        row_sim = san.lib_sim[pos]
+                        cand_m, cand_s = [], []
+                        for idx in range(skip, len(row_nb)):
+                            rm = int(row_nb[idx])
+                            if rm < 0:
+                                break
+                            if 0 < an.m_canon_len[rm] <= la:
+                                cand_m.append(rm)
+                                cand_s.append(row_sim[idx])
+                                if len(cand_m) >= k_draw:
+                                    break
+                        sel_m = np.full(k_draw, -1, np.int64)
+                        sel_s = np.zeros((k_draw, 2), np.float32)
+                        for r_i in range(k_draw):
+                            if r_i < len(cand_m) and ctx_rng.random() >= 0.20:
+                                sel_m[r_i] = cand_m[r_i]
+                                sel_s[r_i] = cand_s[r_i]
+                            else:
+                                sel_m[r_i] = _draw_clean_distractor(r, q_mass)
+                        s_an_plan.append((ctx_i, ev_i, q_mass, sel_m, sel_s, False, 0.0))
+                    elif u_mode < 0.70 and has_iso:
+                        # 35%: same-formula isomer DB seeds (slot_kind = 1): half focused hybrid [DB1, L1..], half multi-seed [DB1..k]
+                        k_draw = int(ctx_rng.integers(1, c.context + 1))
+                        u_sk = ctx_rng.random()
+                        skip = 0 if u_sk < 0.70 else (1 if u_sk < 0.90 else 2)
+                        row_iso = san.iso_nb[pos]
+                        iso_cands = [int(row_iso[idx]) for idx in range(skip, len(row_iso)) if int(row_iso[idx]) >= 0]
+                        if not iso_cands:
+                            iso_cands = [int(row_iso[0])]
+                        hybrid = bool(has_lib and k_draw >= 2 and ctx_rng.random() < 0.50)
+                        if hybrid:
+                            # Slot 0: focused isomer DB seed (kind=1); slots 1..k_draw-1: clean_lib measured analogs (kind=0)
+                            s_iso_plan.append((ctx_i, ev_i, q_mass, [(0, iso_cands[0])]))
+                            sel_m = np.full(c.context, -1, np.int64)
+                            sel_s = np.zeros((c.context, 2), np.float32)
+                            row_lib = san.lib_nb[pos]
+                            row_lsim = san.lib_sim[pos]
+                            lib_cands, lib_sims = [], []
+                            for idx in range(len(row_lib)):
+                                rm = int(row_lib[idx])
+                                if rm < 0:
+                                    break
+                                if 0 < an.m_canon_len[rm] <= la:
+                                    lib_cands.append(rm)
+                                    lib_sims.append(row_lsim[idx])
+                                    if len(lib_cands) >= k_draw - 1:
+                                        break
+                            for r_i in range(1, k_draw):
+                                ci = r_i - 1
+                                if ci < len(lib_cands) and ctx_rng.random() >= 0.20:
+                                    sel_m[r_i] = lib_cands[ci]
+                                    sel_s[r_i] = lib_sims[ci]
+                                else:
+                                    sel_m[r_i] = _draw_clean_distractor(r, q_mass)
+                            s_an_plan.append((ctx_i, ev_i, q_mass, sel_m, sel_s, True, 0.0))
                         else:
-                            rm = int(an.clean_mols[ctx_rng.integers(len(an.clean_mols))])
-                        same_self = (
-                            self._prior_key is not None
-                            and self._m_key is not None
-                            and self._prior_key[r] == self._m_key[rm]
-                        )
-                        if not same_self and 0 < an.m_canon_len[rm] <= la:
-                            sel_m[r_i] = rm
-                    s_an_plan.append((q_act + j_s, ev_i, q_mass, sel_m, sel_s))
+                            # Multi-seed [DB1..DBk] (kind=1) with 20% per-slot distractor swap
+                            iso_slots: list[tuple[int, int]] = []
+                            dist_m = np.full(c.context, -1, np.int64)
+                            dist_s = np.zeros((c.context, 2), np.float32)
+                            has_dist = False
+                            for r_i in range(k_draw):
+                                if r_i < len(iso_cands) and ctx_rng.random() >= 0.20:
+                                    iso_slots.append((r_i, iso_cands[r_i]))
+                                else:
+                                    dm = _draw_clean_distractor(r, q_mass)
+                                    if dm >= 0:
+                                        dist_m[r_i] = dm
+                                        has_dist = True
+                            if iso_slots:
+                                s_iso_plan.append((ctx_i, ev_i, q_mass, iso_slots))
+                            if has_dist:
+                                s_an_plan.append((ctx_i, ev_i, q_mass, dist_m, dist_s, True, 1.0))
+                    else:
+                        # 30% (or fallback): pure hard-negative distractors (random slot_kind 0/1 so both gates reject noise!)
+                        k_draw = int(ctx_rng.integers(1, min(3, c.context + 1)))
+                        sel_m = np.full(k_draw, -1, np.int64)
+                        sel_s = np.zeros((k_draw, 2), np.float32)
+                        for r_i in range(k_draw):
+                            sel_m[r_i] = _draw_clean_distractor(r, q_mass)
+                        sk = 1.0 if (c.context_v2 and ctx_rng.random() < 0.50) else 0.0
+                        s_an_plan.append((ctx_i, ev_i, q_mass, sel_m, sel_s, False, sk))
+
                 self._prefetch.prefetch_analog_mols(an.cc_off, [x[3] for x in s_an_plan])
-                for ctx_i, ev_i, q_mass, sel_m, sel_s in s_an_plan:
+                if s_iso_plan:
+                    s_store = self.synth_source.store
+                    iso_ats = [
+                        int(a)
+                        for _, _, _, iso_slots in s_iso_plan
+                        for _, nb_pos in iso_slots
+                        for a in s_store.at[nb_pos]
+                        if int(a) >= 0
+                    ]
+                    self._prefetch.prefetch_synth_at(iso_ats)
+                for ctx_i, ev_i, q_mass, sel_m, sel_s, pres, sk in s_an_plan:
                     fill_analog_slots(v, ctx_i, ev_i, q_mass, sel_m, sel_s,
-                                      self.m_sp, self.sp_off, self.sp_tok, self.m_formula, an)
+                                      self.m_sp, self.sp_off, self.sp_tok, self.m_formula, an,
+                                      preserve_slots=pres, slot_kind=sk)
+                for ctx_i, ev_i, q_mass, iso_slots in s_iso_plan:
+                    for slot_r, nb_pos in iso_slots:
+                        fill_synth_iso_slot(
+                            v, ctx_i, ev_i, slot_r, q_mass, nb_pos,
+                            self.synth_source.store, pack, self.prior_off, an.adduct_carrier, slot_kind=1.0,
+                        )
             at += bucket.synth
+        if self.ce_drop_p > 0.0:
+            drop_ce = aug.random(bucket.evidence) < self.ce_drop_p
+            if drop_ce.any():
+                v["s_ce"][drop_ce] = np.nan
         if bucket.alone and self.measured_prior:
             owners, spellings = self._queries(rng["alone"], b, bucket.alone)
             for i, (j, spelling) in enumerate(zip(owners, spellings, strict=True), at):

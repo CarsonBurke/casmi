@@ -9,8 +9,14 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from casmi.aligned.analog_store import N_CARRIERS, carrier_of_adduct, fill_peak_analog
-from casmi.aligned.writer import ABSENT, N_ELEMENTS, Writer, WriterConfig, context_fields, evidence_fields
+from casmi.aligned.analog_store import (
+    N_CARRIERS,
+    calc_carrier_cos,
+    carrier_of_adduct,
+    fill_decoy_absent,
+    fill_peak_analog,
+)
+from casmi.aligned.writer import ABSENT, N_ELEMENTS, Writer, WriterConfig, c_feat_dim, context_fields, evidence_fields
 from casmi.denovo.fast_decode import GuidedDecodeWorkspace
 from casmi.denovo.tokens import Vocab
 
@@ -272,3 +278,106 @@ def test_kinetic_forward_wrapper_padding_slot_isolation():
         frag2[3:] = 99.0  # drastically perturb padding slots
         t2, _ = wrapper.rows_head(frag2, glob, b, s_idx)
     assert torch.equal(t1, t2), f"padding slots leaked into formula 0: max_abs={(t1 - t2).abs().max().item()}"
+
+
+def test_fill_decoy_absent_exact_and_carrier_isolation():
+    """`fill_decoy_absent` measures contradicted analog/seed peak weight strictly inside acquired query carriers."""
+    adduct_carrier = np.array([0, 3], dtype=np.int8)  # 0: pos_H, 1: neg_H
+    s_adduct = np.array([[0]], dtype=np.int16)  # query only has pos_H!
+    p_slot = np.array([[0, 0]], dtype=np.uint8)
+    p_mz = np.array([[150.050, 214.11565]], dtype=np.float32)
+    p_w = np.array([[0.8, 0.6]], dtype=np.float32)
+
+    # Analog 0 (dm = +14.01565): pos_H peaks [150.051 (direct hit, w=0.5), 200.100 (shifted hit, w=0.3), 250.000 (absent, w=0.2)];
+    # neg_H peak [180.000 (w=1.0)] MUST be ignored because query has no neg_H spectrum!
+    # Analog 1 (dm = 0.0, same-formula DB seed): pos_H peaks [150.050 (hit, w=0.4), 199.000 (absent, w=0.6)].
+    cc_off = np.zeros(2 * N_CARRIERS + 1, dtype=np.int64)
+    cc_off[1:4] = 3  # mol 0 pos_H: 0..3
+    cc_off[4] = 4    # mol 0 neg_H: 3..4
+    cc_off[5:] = 6   # mol 1 pos_H: 4..6
+    cc_mz = np.array([150.051, 200.100, 250.000, 180.000, 150.050, 199.000], dtype=np.float32)
+    cc_w = np.array([0.5, 0.3, 0.2, 1.0, 0.4, 0.6], dtype=np.float32)
+
+    out_abs = np.zeros((1, 2), dtype=np.float32)
+    fill_decoy_absent(
+        0, 0, 2, p_slot, p_mz, s_adduct, adduct_carrier,
+        314.01565, np.array([0, 1], dtype=np.int64), np.array([300.0, 314.01565], dtype=np.float64),
+        cc_off, cc_mz, cc_w, out_abs,
+    )
+    assert np.isclose(out_abs[0, 0], 0.2 / (0.5 + 0.3 + 0.2), atol=1e-4)
+    assert np.isclose(out_abs[0, 1], 0.6 / (0.4 + 0.6), atol=1e-4)
+    # Exact carrier cosine for mol 1 (same-formula seed): only 150.050 matches (0.8 * 0.4) / sqrt((0.8^2+0.6^2)*(0.4^2+0.6^2))
+    c1 = calc_carrier_cos(0, 2, p_slot, p_mz, p_w, s_adduct, adduct_carrier, 1, cc_off, cc_mz, cc_w)
+    expected_c1 = (0.8 * 0.4) / np.sqrt((0.8**2 + 0.6**2) * (0.4**2 + 0.6**2))
+    assert np.isclose(c1, expected_c1, atol=1e-4)
+
+
+def test_context_v2_all_pad_unexplained_pool_and_slot_kind():
+    """Verify `context_v2=True`: (1) all-pad == blind bit-exact with non-zero weights/biases,
+    (2) `ctx_unexplained` responds to unexplained query peaks even at `dm = 0`,
+    (3) `slot_kind` 0 vs 1 differentiates measured analogs from simulated DB seeds,
+    (4) omitting `p_w` raises ValueError."""
+    vocab = Vocab(("<pad>", "<bos>", "<eos>", "C", "N", "O", "(", ")", "1", "="))
+    cfg = WriterConfig(
+        vocab=len(vocab.tokens), pad=0, adducts=8, d=32, heads=4, enc_layers=2, dec_layers=4,
+        ffn_mult=2, max_len=20, spectra=3, peaks=10, alts=2, d_alt=16, mass_bands=8,
+        sources=2, energies=2, lossless=True, context=2, context_layers=2, context_v2=True,
+    )
+    assert c_feat_dim(cfg) == 6
+    torch.manual_seed(13)
+    model = Writer(cfg, vocab).eval()
+    with torch.no_grad():
+        model.peak_analog_out.weight.normal_(std=0.2)
+        model.peak_analog_out.bias.normal_(std=0.4)
+        model.ctx_unexplained.weight.normal_(std=0.2)
+        model.ctx_unexplained.bias.normal_(std=0.3)
+        for attn in model.ctx_attn:
+            attn.out.weight.normal_(std=0.2)
+            attn.out.bias.normal_(std=0.4)
+
+    formula, ev = _fake_evidence(cfg, 2)
+    tok = torch.full((2, 6), vocab.pad, dtype=torch.long)
+    tok[:, 0] = vocab.bos
+    tok[:, 1:4] = 3
+    tok[:, 4] = vocab.eos
+
+    # 1. All-pad == blind bit-exact
+    ev_pad = {
+        **ev,
+        "c_idx": torch.arange(2, dtype=torch.long),
+        "c_tok": torch.full((2, cfg.context, 8), vocab.pad, dtype=torch.uint8),
+        "c_formula": torch.zeros(2, cfg.context, N_ELEMENTS, dtype=torch.int16),
+        "c_feat": torch.zeros(2, cfg.context, 6, dtype=torch.float32),
+        "p_analog": torch.zeros(2, cfg.peaks, cfg.context, 4, dtype=torch.float32),
+    }
+    with torch.no_grad():
+        out_blind = model(tok[:, :-1], formula, ev)
+        out_pad = model(tok[:, :-1], formula, ev_pad)
+    assert torch.equal(out_pad, out_blind), f"context_v2 all-pad leaked: {(out_pad - out_blind).abs().max().item()}"
+
+    # 2. Unexplained peak pooling responds to peak 1 (dw=0, sw=0, p_w=0.5) even at dm=0
+    c_tok = torch.tensor([[[1, 3, 4, 2, 0, 0], [0, 0, 0, 0, 0, 0]]], dtype=torch.uint8)
+    c_f = formula[:1, None, :].expand(1, cfg.context, -1).clone()  # dm = 0!
+    p_an = torch.zeros(1, cfg.peaks, cfg.context, 4)
+    p_an[0, 0, 0, 0] = 0.9  # peak 0 explained directly; peaks 1 & 2 unexplained!
+    c_feat_m = torch.tensor([[[0.6, 0.6, 0.4, 0.0, 0.3, 0.0], [0.0] * 6]])
+    c_feat_db = c_feat_m.clone()
+    c_feat_db[0, 0, 5] = 1.0  # flip slot_kind: measured (0) -> sim_db_seed (1)
+    mp = torch.randn(1, cfg.peaks, cfg.d)
+    mp_mod = mp.clone()
+    mp_mod[0, 1] += 2.0  # perturb unexplained peak 1 only
+
+    with torch.no_grad():
+        cm_a, _ = model.encode_context(formula[:1], mp, c_tok, c_f, c_feat_m, p_an, p_w=ev["p_w"][:1])
+        cm_b, _ = model.encode_context(formula[:1], mp_mod, c_tok, c_f, c_feat_m, p_an, p_w=ev["p_w"][:1])
+        cm_db, _ = model.encode_context(formula[:1], mp, c_tok, c_f, c_feat_db, p_an, p_w=ev["p_w"][:1])
+    assert not torch.allclose(cm_a, cm_b, atol=1e-4), "ctx_unexplained failed to respond to unexplained peak!"
+    assert not torch.allclose(cm_a, cm_db, atol=1e-4), "slot_kind failed to separate measured vs sim DB seed!"
+
+    # 3. Missing p_w must raise ValueError
+    try:
+        model.encode_context(formula[:1], mp, c_tok, c_f, c_feat_m, p_an)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("context_v2 encode_context must require p_w")
