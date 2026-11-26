@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: c3-iterate
 arm: matched-rounds
-status: running
-result: "Joint CPU certification sealed 58,174 distinct query/drawing rows in 605 s with frozen parents unchanged. Common two-round verifier pending."
+status: completed
+result: "Supplied-formula z_np at 204 queries: empty 10, writer-parent 11 and verifier-parent 10 Top-25. Verifier vs empty MRR −.00053 and zero gains, below the four-hit continuation gate."
 topics: generation, writer, analogs, c3-absent-truth, shortcut-leakage
 ---
 
@@ -335,3 +335,52 @@ scores 36,748 physical graph records in 61,319 graph-scan
 pairs. The same sealed attempts and parents feed the final
 matched held read.
 [Joint ledger](../../data/tmp/c3_iterate_20261125/dispatch/held-v3/all/draws.json).
+
+### 2026-11-25 · Held reader admission correction
+
+GPU 26550 finished the common verifier and sealed all
+declared drawing scores. CPU 26569 stopped before opening
+labels. The signed clean-z query roster has all-null
+`stratum` for both pools, while the original reader also
+required strata to be non-null. Keep all 204 signed z_np
+queries and the original draw and score receipts. Use one
+query bootstrap stratum for a wholly unstratified pool,
+while continuing to reject partial stratum annotation and
+all denominator changes. Predict the label-free stage will
+seal on the original roster. Retry only the two CPU reader
+stages with their previous caps and no new GPU run. The
+minimum is one exact draw and score join and 2,000 paired
+bootstrap replicates. Forecast 3–20 CPU-s and at most 1.2
+GiB anonymous for either reader. Retest the complete fixture
+with all-null strata and with a partial missing-stratum
+rejection before dispatch.
+
+### 2026-11-25 · Final matched supplied-formula rewrite result
+
+CPU 26577 passed all 15 tests. CPU 26578 sealed the original
+204-query denominator, 207,872 raw attempts, and 58,174
+distinct drawings, each with a finite score from both heads.
+CPU 26579 opened held labels on that exact score union. The
+common verifier had used 144.5 GPU-lease seconds, with 8.14
+GiB peak VRAM and 4.11 GiB peak anonymous.
+
+| Arm | Raw exact support | Top-25 exact hits | MRR@25 |
+| --- | ---: | ---: | ---: |
+| Round one, 256 attempts | 10/204 | 9/204 | .03105 |
+| Plus 256 empty-context attempts | 11/204 | 10/204 | .03060 |
+| Plus 256 writer-parent attempts | 12/204 | 11/204 | .03542 |
+| Plus 256 verifier-parent attempts | 11/204 | 10/204 | .03007 |
+
+Verifier-parent vs empty changed MRR by −.00053
+[−.00147, 0] with zero exact-hit gains and losses.
+Verifier-parent vs writer-parent changed MRR by −.00536
+[−.01615, +.00016], with zero gains and one lost hit.
+Writer-parent vs empty added one exact Top-25 hit and
++.00483 MRR [−.00057, +.01513]. The 180 changed-parent
+round-one misses give the same one-hit deficit for
+verifier-parent vs writer-parent. Verifier-selected
+parents were re-emitted in 519 of 51,968 continuations,
+compared with 4,145 for writer-selected parents. Less
+copying did not produce additional exact reach. The
+registered four-hit continuation gate was missed.
+[Held rewrite receipt](../../data/tmp/c3_iterate_20261125/dispatch/held-v3/read/read.json).

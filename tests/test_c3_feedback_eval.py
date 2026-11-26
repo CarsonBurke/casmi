@@ -10,13 +10,13 @@ from scripts.editsearch import c3_feedback_eval as feedback
 A, B, C, D = [letter * 14 for letter in "ABCD"]
 
 
-def _case(tmp_path, monkeypatch, z_other=False):
+def _case(tmp_path, monkeypatch, z_other=False, *, strata=(0, 0, 1, 0)):
     monkeypatch.setattr(feedback, "SIZES", {"z_np": 3, "z_other": 1})
     inputs, draws, scores = (tmp_path / name for name in ("inputs", "draws", "scores"))
     for root in (inputs, draws, scores):
         root.mkdir()
     queries = pl.DataFrame({"panel": ["clean_z"] * 4, "qid": [1, 2, 3, 4], "pool": ["z_np"] * 3 + ["z_other"],
-                            "formula": ["C2H6"] * 4, "stratum": [0, 0, 1, 0]})
+                            "formula": ["C2H6"] * 4, "stratum": pl.Series(strata, dtype=pl.Int64)})
     q = inputs / "queries.parquet"
     queries.write_parquet(q)
     truth = inputs / "truths.parquet"
@@ -59,8 +59,9 @@ def _case(tmp_path, monkeypatch, z_other=False):
     return inputs, draws, scores
 
 
-def test_label_free_stage_preserves_denominator_malformed_and_unscored(tmp_path, monkeypatch):
-    inputs, draws, scores = _case(tmp_path, monkeypatch)
+@pytest.mark.parametrize("strata", [(0, 0, 1, 0), (None, None, None, None)])
+def test_label_free_stage_preserves_denominator_malformed_and_unscored(tmp_path, monkeypatch, strata):
+    inputs, draws, scores = _case(tmp_path, monkeypatch, strata=strata)
     original = inputs / "truths.parquet"
     outside = tmp_path / "labels.parquet"
     original.rename(outside)
@@ -89,6 +90,12 @@ def test_label_free_stage_preserves_denominator_malformed_and_unscored(tmp_path,
     assert set(ranks.filter(pl.col("qid") == 2)["total_draws"]) == {3, 6}
     with pytest.raises(ValueError, match="requested complete C3 pools"):
         feedback.evaluate(inputs, staged, out, True, 20)
+
+
+def test_reject_partially_annotated_strata(tmp_path, monkeypatch):
+    inputs, _, _ = _case(tmp_path, monkeypatch, strata=(None, 0, 1, 0))
+    with pytest.raises(ValueError, match="query denominator"):
+        feedback._panels(inputs, ("z_np",))
 
 
 def test_reject_equal_nominal_budgets_with_missing_raw_draw(tmp_path, monkeypatch):
