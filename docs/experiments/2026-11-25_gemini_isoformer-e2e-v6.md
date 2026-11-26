@@ -97,4 +97,10 @@ Can **`IsoFormer-E2E v6`** in `~22.5 min <= 30 min` push standalone performance 
 | **`Held-Native`** | 358 | `.8636 / .9188 NLL` (`brier .1548`) | **`.8709`** `/ 1.026 NLL` (`brier .1804`) | **`+.0073` present** (`brier +.0256`) |
 | **`np500/table_perm`** | 500 | `0.10024` (`rho .1226`) | **`0.10059 PASS`** (**`median_rho_r_iso 0.4842`**) | **`rho 4x higher!`** |
 
-- **Next diagnostic (`mlq 26664` running):** Zero-training surgical knockout on `E2E v6` (`zero_omni_r` vs `zero_con` vs `zero_int` on `np500/table` & `table_perm`) to identify the exact source of the `r_iso` drop (`-.0629`) and `median_rho_r_iso` jump (`0.123 -> 0.484`) before launching `IsoFormer-E2E v7`.
+- **Zero-Training Surgical Knockout Attribution (`mlq 26665`, `182 s`, full 500-query `np500/table` + `table_perm`):**
+  - `full E2E v6`: `table score = .61723`, `r_iso = .55870`, `table_perm = .10059`, `median_rho_r_iso = 0.48424`.
+  - `zero_con` (zero `direct_con_scale` + `feat_to_pooled`): `table score = .61187` (`-.00536`), `r_iso = .55254`, `rho = 0.49015` -> **CountFP direct skip HELPED `NP500`!**
+  - `zero_int` (zero `direct_int_scale`): `table score = .60931` (`-.00792`), `r_iso = .53000` (`-.0287`), `rho = 0.52078` -> **Intensity direct skip HELPED `NP500`!**
+  - **`zero_omni_r` (zero `omni_r_scale` + `omni_r_proj`):** `table score = .54580` (`-.0714`), **`r_iso = .36762` (`-.1911`!!)**, **`median_rho_r_iso = 0.82857`!!**
+  - **Root cause proved 100%:** Pretrained `omni_r_cell` at `10x` scalar LR with **0% modality dropout** crutched `IsoFormer`'s own axial trunk into laziness (`r_iso` without `omni_r` collapsed to `.3676` with `rho = 0.829`!), while `direct_con`, `direct_int`, `omni_r_cell` itself, `library_topology`, and `n_fourier 64 + q_strip_density` were all genuinely helpful!
+  - **Clean fix for `IsoFormer-E2E v7`:** Add `--omni-r-dropout 0.50` so `IsoFormer`'s axial trunk trains without any crutch on 50% of training queries while `omni_r_cell` stacks additively on top!

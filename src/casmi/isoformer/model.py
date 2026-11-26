@@ -147,6 +147,7 @@ class IsoFormerConfig:
     con_zero_init_mol: bool = False  # True: zero-init mol_proj[-1] so pretrained FP contrastive is bit-exact at step 0
     con_init_scale: float = 0.0  # initial scalar value of MolContrastiveHead.direct_con_scale
     use_omni_readout: bool = False  # True: fuse frozen pretrained Omni v4 Readout R_cell as gated anchor + ctx gaps
+    omni_r_dropout: float = 0.0  # training query-level dropout on omni_r_cell (blocks crutch collapse of axial trunk!)
 
 
 class PeakBag(NamedTuple):
@@ -2265,8 +2266,14 @@ class IsoFormer(nn.Module):
                     [ro.clamp(-25.0, 25.0) / 5.0, ro_gap.clamp(-25.0, 25.0) / 5.0, ro_fgap.clamp(-25.0, 25.0) / 5.0],
                     dim=-1,
                 ) * cv_f[..., None]
-                pooled = pooled + self.omni_r_proj(ro_feat) * cv_f[..., None]
                 r_omni = (self.omni_r_scale.float() * ro) * cv_f
+                if self.training and self.cfg.omni_r_dropout > 0.0:
+                    keep_ro = (torch.rand((B_q, 1), device=dev) >= self.cfg.omni_r_dropout).float()
+                    ro_feat = ro_feat * keep_ro[..., None]
+                    r_omni = r_omni * keep_ro
+                    pooled = pooled + self.omni_r_proj(ro_feat) * (cv_f * keep_ro)[..., None]
+                else:
+                    pooled = pooled + self.omni_r_proj(ro_feat) * cv_f[..., None]
             ev_emb = self._compute_ev_embed(bag)
             if ev_emb is not None:
                 pooled = pooled + ev_emb
