@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: matched-rounds
 status: running
-result: "Round one sealed 51,968 guarded attempts on 203/204 z_np bags, with 406 frozen parent rows. All three matched round-two tapes are sealed and entering joint certification."
+result: "Joint CPU certification sealed 58,174 distinct query/drawing rows in 605 s with frozen parents unchanged. Common two-round verifier pending."
 topics: generation, writer, analogs, c3-absent-truth, shortcut-leakage
 ---
 
@@ -322,3 +322,16 @@ CPU 26539 passed 24 tests in 5.35 pytest seconds and .64 GB
 peak anonymous. The joint fixture's full attempt table equals
 the former per-lane certification row-for-row, including rejected
 and unsupported attempts. It also checks exact prior-key reuse.
+
+### 2026-11-25 · Recovered joint ledger and geometry
+
+CPU 26541 resolved 36,694 new exact drawing strings after
+21,343 frozen prior identities were available for reuse.
+It sealed 58,174 distinct query/drawing candidates in
+605 lease-s at 2.69 GB peak anonymous. CPU 26549 packed
+the common score geometry in 26 lease-s at 3.79 GB anonymous.
+The verifier reuses the 21,402 round-one drawing scores and
+scores 36,748 physical graph records in 61,319 graph-scan
+pairs. The same sealed attempts and parents feed the final
+matched held read.
+[Joint ledger](../../data/tmp/c3_iterate_20261125/dispatch/held-v3/all/draws.json).

@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: verifier-preference
 status: running
-result: "Fit-only 50-update RWR and DPO profiles reached 98.01% and 98.36% CUDA activity on updates 11–50. Full RWR 26511 queued after both gates passed."
+result: "Both 50-update profiles passed .98 steady activity; RWR 26511 completed 400 fit-only updates. Matched shuffled and DPO controls remain in progress."
 topics: generation, writer, c3-absent-truth, shortcut-leakage
 ---
 
@@ -193,3 +193,11 @@ VRAM was 6.8 GiB. Both matched objective speed gates have
 passed and the controller queued full RWR 26511. This is
 a fit-stage measurement with held conversion still pending.
 [DPO profile](../../data/tmp/c3_iterate_20261125/dispatch/preference/jobs/dpo-profile.json).
+
+### 2026-11-25 · RWR fit completed
+
+GPU 26511 resumed the profiled RWR fit at update 50 and
+sealed update 400. It used 25 lease-s and 6.8 GiB process
+VRAM. The untouched and shuffled controls remain necessary
+for interpretation. The same controller queued shuffled
+RWR 26548.

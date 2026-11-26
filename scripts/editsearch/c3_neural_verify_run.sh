@@ -41,7 +41,7 @@ done
 input+=(--writer "$root/writer")
 cpu neural-expanded-geometry 8m 5G "$out/geometry/geometry.json" "${score[@]}" prepare "${input[@]}" \
     --reuse "$root/geometry" "$root/native" --out "$out/geometry"
-gpu neural-expanded-score 12m 5.5G 17.5 "$out/native/native.json" "${score[@]}" score --geometry "$out/geometry" \
+gpu neural-expanded-score 12m 5.5G 6.0 "$out/native/native.json" "${score[@]}" score --geometry "$out/geometry" \
     --checkpoint "$checkpoint" --admission "$root/e2e-perm.json" --out "$out/native"
 cpu neural-expanded-read 120s 2800M "$out/read/read.json" "${score[@]}" read "${input[@]}" \
     --geometry "$out/geometry" --scores "$out/native" --out "$out/read"

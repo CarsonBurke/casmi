@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: c3-iterate
 arm: neural-formula-scorer
-status: running
-result: "Blind fitted+MSG vs fitted gives z_np Top-25 3→22/204 and MRR@25 +.07790 [.03532,.14009]; z_other 1→3/534 and +.003745 [0,.009260], zero losses. Writer arms pending."
+status: completed
+result: "Fitted-K5 writer vs direct MSG raises z_np Top-25 22→27/204, MRR +.00874 [−.01996,.03189], and z_other 3→30/534, +.03861 [.02405,.05486], zero drops."
 topics: shortlist, neural-ranker, c3-absent-truth, eval-protocol, shortcut-leakage
 code: scripts/editsearch/c3_neural_score.py
 scratch: data/tmp/c3_neural_portfolio_20261125
@@ -196,3 +196,45 @@ VRAM and set queued 26528 to 8.0 GiB at the same host cap,
 snapshot, comparator and priority. The original 17.5 GiB
 declaration was based on a different wider-panel profile.
 [Appended geometry](../../data/tmp/c3_neural_portfolio_20261125/writer-verify/geometry/geometry.json).
+
+### 2026-11-25 · Final blind mixed-slate held read
+
+GPU 26528 finished the changed slate in 77.5 lease-s, at
+4.78 GiB whole-process VRAM, 2.97 GiB peak anonymous and
+.382 lease-average process activity. CPU 26547 verified
+all ordered scores and carried the full clean-z denominators.
+Use 6.0 GiB GPU reservation for this same two-unit replay
+from the measured peak and 25% margin.
+
+| Pool | Direct MSG Top-25 / MRR | Precursor writer Top-25 / MRR | Fitted-K5 writer Top-25 / MRR | Fitted-K5 writer vs direct MRR delta [family 95% CI] |
+| --- | ---: | ---: | ---: | ---: |
+| z_np, 204 | 22 / .09261 | 26 / .08431 | 27 / .10135 | +.00874 [−.01996, +.03189] |
+| z_other, 534 | 3 / .00562 | 30 / .04332 | 30 / .04423 | +.03861 [+.02405, +.05486] |
+
+Fitted-K5 writer captured five new exact z_np and 27 new
+z_other hits, with zero Top-25 drops on either panel. All
+32 new nominations scored and reached the Top-25. Pooled
+738-query MRR rose from .02966 to .06002. In z_np the
+precursor writer's four extra hits coincided with lower
+mean reciprocal rank than the unchanged direct slate.
+
+Fitted-K5 vs precursor writer on the full panel gives
+z_np +.01704 MRR [+.00521, +.03321] and z_other +.00090
+[−.01608, +.01760]. On the equal-budget overlap, z_np
+precursor / fitted Reach@25 is 25/185 vs 26/185 and z_other
+is 30/515 in both. Their matched MRR is .08757 vs .10635
+and .04492 vs .04586, respectively. K5 adds one net hit
+and misses the registered three-hit gate.
+
+Outside every direct lane, fitted formula assignment and
+writer generation give z_np 151 formula-covered queries,
+six exact draws and five nominations reaching Top-25.
+For z_other the corresponding sequence is 454, 44 and 27.
+Sixteen of the z_other Top-25 writer hits occur where the
+precursor formula was wrong, offset by losses on other
+queries versus precursor-only sampling. No additional exact
+writer key is lost after nomination. At a 20% pre-writer
+ABSENT budget, the router retains just two of the five
+z_np gains and four of the 27 z_other gains. MRR gains under
+that fixed router are .00507 and .00562.
+[Final held receipt](../../data/tmp/c3_neural_portfolio_20261125/writer-verify/read/read.json).
