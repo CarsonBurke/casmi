@@ -211,7 +211,7 @@ def prepare(data: Path, portfolio: Path, out: Path, writer: Path | None = None,
         if writer is None:
             raise ValueError("reuse expects an augmented writer arm")
         previous, parent = reuse
-        _, reuse_binding = _reuse_inputs(previous, parent, paths)
+        prior_geometry, reuse_binding = _reuse_inputs(previous, parent, paths)
         paths.update(previous=previous / "geometry.json", previous_scores=parent / "native.json")
 
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -267,7 +267,8 @@ def prepare(data: Path, portfolio: Path, out: Path, writer: Path | None = None,
         n_reused = 0
         if previous is not None:
             rows.write_parquet(dest / "complete.parquet")
-            old = pl.read_parquet(previous / "lists_s3.parquet")
+            name = "complete.parquet" if "complete.parquet" in prior_geometry["outputs"] else "lists_s3.parquet"
+            old = pl.read_parquet(previous / name)
             prior = pl.read_parquet(parent / "scores.parquet")
             cached = reuse_bag_scores(rows, old, prior)
             cached.write_parquet(dest / "cached-scores.parquet")

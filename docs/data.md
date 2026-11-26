@@ -3606,6 +3606,16 @@ per-query attribution for the two matched writer policies. It records
 formula allocation, exact raw generation, nomination, finite score and
 stable Top-25 rank for truths outside the frozen direct alternatives.
 
+`data/tmp/c3_neural_synth_20261125/` holds the opt-in writer v3 replay of
+the same 738 queries and 330,800 physical draws. The admission binds the
+writer and native teacher evidence, including the retrospective compact
+store digest manifest. The raw token tape is about 53 MiB. Geometry
+extends the measured writer's shared packed graph rows and reuses counted
+graph/scan pairs and scores for identical ordered bags. The paired read in
+`compare/` is built by `scripts/editsearch/c3_neural_synth.py`; the full
+chain runs through `scripts/editsearch/c3_neural_synth_run.sh`.
+[Synthetic writer experiment](experiments/2026-11-25_c3-iterate_neural-synth-writer.md).
+
 `data/tmp/c3_iterate_20261125/dispatch/guarded-context/` (25 MiB)
 projects the supplied-formula two-round inputs onto the V3-closed measured
 donor bank with slot four empty. The receipt binds the original physical

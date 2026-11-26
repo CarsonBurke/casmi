@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from itertools import batched, pairwise
 from multiprocessing import get_context
 from pathlib import Path
@@ -19,7 +20,7 @@ from casmi.aligned.feedback_contract import read_json, require_digest, verify_wr
 from casmi.compile_cache import grant
 from scripts.editsearch.c3_evolve import _sealed_directory
 from scripts.editsearch.c3_feedback_context import FIELDS
-from scripts.editsearch.c3_feedback_loop import ATTEMPTS, _attempts, _init_decoder
+from scripts.editsearch.c3_feedback_loop import ATTEMPTS, _drawing_attempts, _init_decoder, _key_drawings
 from scripts.editsearch.c3_neural_portfolio import (
     BUDGET,
     C3,
@@ -287,7 +288,7 @@ def sample(sampler: DecodeSampler, blocks):
         yield number, (ids, scores, done)
 
 
-def decode_inputs(data: Path, prompts: Path, release: Path):
+def decode_inputs(data: Path, prompts: Path, release: Path, synth_admission: Path | None = None):
     import torch
 
     from casmi.aligned.writer import Writer, config_of
@@ -297,7 +298,12 @@ def decode_inputs(data: Path, prompts: Path, release: Path):
     if not os.environ.get("MLQ_JOB_ID") or not torch.cuda.is_available():
         raise RuntimeError("decode requires CUDA in a scheduled project lease")
     meta = _signed(prompts, "prompts.json")
-    fit = verify_writer_release(release)
+    if synth_admission is None:
+        fit = verify_writer_release(release)
+    else:
+        from casmi.aligned.writer_synth import open_admitted_writer
+
+        fit = open_admitted_writer(release, synth_admission)
     parents = require_digest(data / PARENTS / "meta.json", meta["inputs"]["parents"])
     copy = read_json(parents)["config"]["copy_closure"]
     guard = read_json(fit["fit_guard"])["inputs"].get("v3_copy_closure")
@@ -309,6 +315,10 @@ def decode_inputs(data: Path, prompts: Path, release: Path):
         raise ValueError("writer release and measured prompts must use the same full physical copy closure")
     saved = torch.load(fit["checkpoint"], map_location="cpu", mmap=True, weights_only=False)
     cfg = config_of(saved["config"])
+    if synth_admission is not None:
+        registered = fit["manifest"]["config"]
+        if cfg.sources != registered["sources"] or saved["step"] != registered["selected_step"]:
+            raise ValueError("Loaded synthetic writer differs from its selected checkpoint receipt")
     old = meta["config"]["context_config"]
     shape = ("lossless", "spectra", "peaks", "energies", "alts", "max_len")
     if (cfg.context != 4 or cfg.sources not in (1, 2)
@@ -329,24 +339,29 @@ def decode_inputs(data: Path, prompts: Path, release: Path):
     return model, vocab, requests, prompt
 
 
-def decode(data: Path, prompts: Path, release: Path, out: Path, profile: Path) -> None:
+def decode(data: Path, prompts: Path, release: Path, out: Path, profile: Path,
+           synth_admission: Path | None = None) -> None:
     import torch
 
     started = monotonic()
     qualification = read_json(profile)
-    for field, path in (("prompts", prompts / "prompts.json"), ("release", release), ("snapshot", SNAPSHOT)):
+    bindings = {"prompts": prompts / "prompts.json", "release": release, "snapshot": SNAPSHOT}
+    if synth_admission is not None:
+        bindings["synth_admission"] = synth_admission
+    if qualification["inputs"].keys() != bindings.keys():
+        raise ValueError("Writer qualification used different ancestry admission")
+    for field, path in bindings.items():
         require_digest(path, qualification["inputs"][field])
     measured = qualification["config"]
     if (not measured["pass"] or measured["width"] != WIDTH or measured["q_batch"] != Q_BATCH
             or measured["kernel"] != KERNEL):
         raise ValueError("the signed decoder geometry missed its performance or correctness gate")
     q_batch = measured["q_batch"]
-    model, vocab, requests, prompt = decode_inputs(data, prompts, release)
+    model, vocab, requests, prompt = decode_inputs(data, prompts, release, synth_admission)
     cache_decoder_weights(model)
     blocks = decode_blocks(requests, q_batch)
     out.mkdir(parents=True, exist_ok=True)
-    run = receipt.receipt({"prompts": prompts / "prompts.json", "release": release, "code": Path(__file__),
-                           "snapshot": SNAPSHOT, "profile": profile},
+    run = receipt.receipt(bindings | {"code": Path(__file__), "profile": profile},
                           {"format": FORMAT, "width": WIDTH, "vocab": vocab.tokens, "q_batch": q_batch,
                            "length": model.config.max_len, "device": torch.cuda.get_device_name(), "kernel": measured["kernel"],
                            "blocks": len(blocks)})
@@ -426,13 +441,24 @@ def writer_candidates(attempts: pl.DataFrame, base: pl.DataFrame) -> pl.DataFram
                          arm=pl.col("lane") + "_writer", source=pl.lit("writer"))
 
 
-def ledger(portfolio: Path, prompts: Path, tape: Path, out: Path) -> None:
+def ledger(portfolio: Path, prompts: Path, tape: Path, out: Path, reuse_drawing_keys: Path | None = None) -> None:
     p = _signed(prompts, "prompts.json")
     d = _signed(tape, "draws.json")
     if (p["inputs"]["portfolio"] != receipt.file_digest(portfolio / "portfolio.json")
             or d["inputs"]["prompts"] != receipt.file_digest(prompts / "prompts.json")
             or p["config"]["vocab"] != d["config"]["vocab"]):
         raise ValueError("draws have a different signed formula slate, prompt or vocabulary")
+    bindings = {"portfolio": portfolio / "portfolio.json", "prompts": prompts / "prompts.json", "draws": tape / "draws.json"}
+    inherited = pl.DataFrame(schema=ATTEMPTS)
+    if reuse_drawing_keys is not None:
+        old_path = reuse_drawing_keys / "ledger.json"
+        old = read_json(old_path)
+        if (old["config"]["format"] != FORMAT
+                or any(old["inputs"][key] != receipt.file_digest(bindings[key]) for key in ("portfolio", "prompts"))):
+            raise ValueError("Cached drawing identities come from another writer roster")
+        old_attempts = require_digest(reuse_drawing_keys / "attempts.parquet", old["outputs"]["attempts.parquet"])
+        inherited = pl.read_parquet(old_attempts, columns=["smiles", "mkey"])
+        bindings["drawing_key_ledger"] = old_path
     with usage.Scope() as scope:
         _, tables = open_stage(portfolio, ("slates",))
         base = tables["slates"].filter(arm="fitted_msg")
@@ -448,14 +474,17 @@ def ledger(portfolio: Path, prompts: Path, tape: Path, out: Path) -> None:
             for qid, formula, q, a in requests.select(*ID, "quanta", "offset").iter_rows()
         )
         tokens = tuple(d["config"]["vocab"])
+        parse = partial(_drawing_attempts, keyed=False)
         if grant() == 1:
             _init_decoder(tokens)
-            parsed = [row for block in map(_attempts, tasks) for row in block]
+            parsed = [row for block in map(parse, tasks) for row in block]
         else:
             with get_context("forkserver").Pool(min(grant(), 4), _init_decoder, (tokens,)) as workers:
-                parsed = [row for block in workers.imap(_attempts, tasks, chunksize=8) for row in block]
-        shared = (pl.DataFrame(parsed, schema=ATTEMPTS, orient="row")
-                  .with_columns(request=pl.Series(np.repeat(np.arange(len(requests)), requests["quanta"] * WIDTH))))
+                parsed = [row for block in workers.imap(parse, tasks, chunksize=8) for row in block]
+        staged = pl.DataFrame(parsed, schema=ATTEMPTS, orient="row")
+        del parsed, done, logp, ids
+        shared = _key_drawings(staged, inherited).with_columns(
+            request=pl.Series(np.repeat(np.arange(len(requests)), requests["quanta"] * WIDTH)))
         # Keep the requested formula for failed attempts as well as chemically certified drawings.
         schedule = requests.with_row_index("request").with_columns(pl.col("request").cast(pl.Int64))
         shared = shared.join(schedule.select("request", *MENUS, formula_request="formula"),
@@ -484,8 +513,7 @@ def ledger(portfolio: Path, prompts: Path, tape: Path, out: Path) -> None:
     with _sealed_directory(out) as dest:
         for name, table in (("attempts", attempts), ("slates", slate)):
             table.write_parquet(dest / f"{name}.parquet")
-        meta = receipt.receipt({"portfolio": portfolio / "portfolio.json", "prompts": prompts / "prompts.json",
-                                "draws": tape / "draws.json"},
+        meta = receipt.receipt(bindings,
                                {"format": FORMAT, "width": WIDTH, "attempts": len(attempts),
                                 "issued": len(additions), "scope": scope.report()})
         meta["outputs"] = {path.name: receipt.file_digest(path) for path in sorted(dest.iterdir())}
@@ -568,6 +596,9 @@ def main() -> None:
             child.add_argument(f"--{name}", type=Path, required=True)
         if action == "decode":
             child.add_argument("--profile", type=Path, required=True)
+            child.add_argument("--synth-admission", type=Path)
+        if action == "ledger":
+            child.add_argument("--reuse-drawing-keys", type=Path)
     args = parser.parse_args()
     action = args.action
     del args.action
