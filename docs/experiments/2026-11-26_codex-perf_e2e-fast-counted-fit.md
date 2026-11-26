@@ -31,3 +31,18 @@ host anonymous and 11–13 GiB device. Declare 6G host,
 roughly 230–250 ms and under 350 W in this measured
 workload. This flags whether the stable arm clears both
 goals and binds its scope for subsequent full-fit work.
+
+### Implementation and queued qualification
+
+The flag binds the fast recipe to signed optimizer receipts.
+It enables R_cell and expanded instance compaction, compiled
+S2 loss, the batched anchor adjoint and guarded update graph.
+Eval uses its original counted input extents. The unstarted
+26773 was replaced by 26776 against the exact same snapshot
+after the native diagnosis moved to its smaller reservation.
+
+Targeted CPU job 26775 passed 116 tests with six GPU cases
+deselected. It included the signed fast-fit receipt test and
+existing optimization and Stage 3 tests. The two exact
+rotation GPU tests passed in 26754. The cumulative replay
+remains queued under controlled admission.

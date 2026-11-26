@@ -85,3 +85,15 @@ existing trace rather than taking a second GPU lease.
 
 [Correlated trace](../../data/tmp/codex_e2e_perf2_20261126/launches.json.gz) ·
 [Launch and fence attribution](../../data/tmp/codex_e2e_perf2_20261126/attribution.json)
+
+
+The deeper CPU attribution in 26770 assigns 15.32 device-ms
+to `kernels/frag_mlp.py:296`, 7.85 to
+`kernels/frag_pool.py:263` across the two microbatches, and
+18.95 to `omni/structure.py:89` excluding nested helper
+frames. The original axial and query rotation site at
+`isoformer/model.py:619` uses 11.53 device-ms across 216
+launches in that trace. These totals identify GPU work as
+well as launch-heavy host overhead.
+
+[Deeper structure attribution](../../data/tmp/codex_e2e_perf2_20261126/structure-attribution.json)
