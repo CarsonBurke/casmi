@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import numpy as np
+import polars as pl
 import pytest
 
 from casmi import receipt
@@ -15,6 +16,7 @@ from casmi.aligned.writer_synth import (
     _store,
     open_admitted_writer,
 )
+from scripts.editsearch import c3_neural_score, c3_neural_synth, c3_neural_writer
 
 
 def test_synthetic_release_requires_separate_admission(tmp_path):
@@ -62,3 +64,35 @@ def test_synthetic_store_rejects_nested_ancestry_mismatch(tmp_path: Path, damage
     paths = {"synth_build": build_file, "synth_manifest": manifest_file}
     with pytest.raises(ValueError, match="guarded writer fit|Content differs|array geometry"):
         _store(paths, {"synth_build": digest}, cfg, writer)
+
+
+def test_paired_reader_follows_synth_admission_through_the_tape(tmp_path):
+    def bind(name, data):
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        receipt.write(target, data)
+        return receipt.file_digest(target)
+
+    prompt = bind("prompts.json", {})
+    admission = tmp_path / "admission.json"
+    admitted = bind(admission.name, {"cohort": "pinned"})
+    run = bind("parts/run.json", {"inputs": {"synth_admission": admitted}})
+    released = {"sha256": "a" * 64, "bytes": 1}
+    tape = dict.fromkeys(c3_neural_synth.TAPE_FIELDS, None) | {"format": c3_neural_writer.FORMAT, "attempts": 330_800}
+    draws = bind("tape/draws.json", {"inputs": {"decode": run, "prompts": prompt, "release": released}, "config": tape})
+    portfolio = {"sha256": "b" * 64, "bytes": 1}
+    writer = bind("writer/ledger.json", {"inputs": {"draws": draws, "prompts": prompt, "portfolio": portfolio}})
+    geometry = bind("geometry/geometry.json", {})
+    cfg = {"format": c3_neural_score.FORMAT}
+    native = bind("native/native.json", {"inputs": {"geometry": geometry}, "config": cfg})
+    dest = tmp_path / "read"
+    dest.mkdir()
+    pl.DataFrame({"qid": [1]}).write_parquet(dest / "per-query.parquet")
+    pl.DataFrame({"qid": [1], "lane": ["fitted"], "outside_direct": [True]}).write_parquet(dest / "raw-writer-hits.parquet")
+    bind("read/read.json", {"inputs": {"native": native, "geometry": geometry, "writer": writer, "portfolio": portfolio},
+                            "config": cfg, "outputs": {p.name: receipt.file_digest(p) for p in dest.iterdir()}})
+    args = (tmp_path, tmp_path, tmp_path / "prompts.json", released, admission)
+    assert c3_neural_synth._open(*args)[-1].height == 1
+    bind(admission.name, {"cohort": "replaced"})
+    with pytest.raises(ValueError, match="different CPU ancestry admission"):
+        c3_neural_synth._open(*args)
