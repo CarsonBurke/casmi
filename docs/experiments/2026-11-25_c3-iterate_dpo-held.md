@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: dpo-held
 status: running
-result: "Preregistered matched z_np DPO, reward-shuffled DPO and untouched writer comparison at 256 draws per readable query."
+result: "Both terminal DPO checkpoints and the untouched 256-draw z_np control were admitted in CPU job 26582. DPO decode 26585 launched."
 topics: generation, writer, c3-absent-truth, shortcut-leakage, eval-protocol
 code: scripts/editsearch/c3_dpo_held.py, scripts/editsearch/c3_dpo_held_run.sh
 scratch: data/tmp/c3_iterate_20261125/dispatch/dpo-held
@@ -72,3 +72,11 @@ CPU 26580 passed 18 tests in 3.19 pytest seconds with .47
 GB peak anonymous. Fixtures cover exact fit parity outside
 reward assignment, packed tape geometry, standalone scoring
 without base draw injection and the existing rewrite guards.
+
+CPU 26582 admitted both 400-update checkpoint digests and
+the baseline tape in seven lease-s at .53 GB peak anonymous.
+GPU 26585 started the real-reward DPO decode on the signed
+203 readable queries. The controller binds the same measured
+context and round-one seed policy for the shuffled arm and
+prepares the common score union only after both tapes seal.
+[Admission](../../data/tmp/c3_iterate_20261125/dispatch/dpo-held/admission/admission.json).
