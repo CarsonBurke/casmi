@@ -2,7 +2,7 @@
 date: 2026-11-26
 line: gemini
 arm: pretrain-qbag-v3
-status: planned
+status: running
 result: "unknown"
 topics: architecture, neural-ranker, training-recipe, np-chemistry, shortcut-leakage, spectrum-density
 code: src/casmi/isoformer/pretrain_qbag.py, src/casmi/isoformer/contrastive.py
@@ -22,6 +22,7 @@ If we remove ALL asymmetric permanent negatives (`--k-rivals 0 --k-decoys 0`) an
 
 - `B = M = 512` (`7x` fewer molecule FP GEMMs per step than `v2`'s `M ~ 3,500`, zero decoy mmap I/O!): `~10–15 steps/s` -> **`~4–7 min`** for `4,000` steps (`<= 15m` limit), `anon peak ~3.0 GiB`, `VRAM peak ~6.0 GiB` (backfills cleanly!).
 - Declarations (tightened from `26689`/`26690` measured peaks): fit `5.0G / 7.5G` (`15m`, `3` CPUs), gate `5.0G / 3.0G` (`8m`, `2` CPUs).
+- Submitted jobs (snapshot `50756c3ba0be`, `HEAD 4cff2852`, `dirty: false`): fit `26721`, gate `26722`.
 
 ### Pre-Registered Predictions & Falsifiers
 
