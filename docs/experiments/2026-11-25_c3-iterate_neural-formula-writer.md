@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: neural-formula-writer
 status: running
-result: "Qualified Q64 decoded 255,000/330,800 attempts before the five-minute shared-GPU cap. Two checkpoint blocks sealed; exact 75,800-attempt continuation registered."
+result: "Q64 sealed all 330,800 blind attempts in 411 leased GPU-s across two shared-card jobs; exact chemistry certification running."
 topics: formula-adduct, writer, c3-absent-truth, eval-protocol
 code: scripts/editsearch/c3_neural_writer.py
 scratch: data/tmp/c3_neural_portfolio_20261125
@@ -153,3 +153,27 @@ and run only after the complete tape is sealed.
 GPU 26492 is the tail lease. Both preceding block receipts
 and the 42 MB of stored arrays passed digest and span
 checks before submission.
+
+### 2026-11-25 · Complete tape and certification budget correction
+
+GPU 26492 verified both prior checkpoint digests and sealed
+the remaining 75,800 attempts in 111 lease-s at about
+10.2 GiB process VRAM and .31 process activity. The two GPU
+leases totaled about 411 s under contention. CPU 26494
+combined all three exact spans into the complete signed
+330,800-attempt tape. Assembly used six lease-s and .63 GB
+peak anonymous.
+
+CPU certification 26495 is still computing exact metric keys
+in all four workers near its original six-minute cap. The
+earlier estimate undercounted tautomer enumeration in
+`classify_smiles`. The guarded round-one comparison needed
+298 lease-s to certify 51,968 z_np attempts at the same
+concurrency. Roughly scaling that observed read puts an upper
+planning estimate near 32 CPU-worker wall minutes for the
+larger mixed cohort, with a lower per-draw cost expected
+from z_other. Budget 10–28 leased minutes and extend this
+in-flight CPU read once to 32 minutes. Keep the existing
+memory cap and CPU grant. This preserves completed
+certification work with identical inputs and labelling.
+[Complete tape receipt](../../data/tmp/c3_neural_portfolio_20261125/tape/draws.json).
