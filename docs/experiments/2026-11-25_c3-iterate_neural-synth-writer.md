@@ -111,3 +111,14 @@ contended v3 timings scaled by process share imply about 168
 seconds of work for the full tape. Forecast 50–140 lease-s
 for qualification, floor 40 useful GPU-s, with the original
 host/device caps. No exclusive reservation is required.
+
+## 2026-11-26 · Retry dispatch correction
+
+The retry controller's transient unit expanded Bash variables
+before Bash parsed the arguments. The original queue ticket also
+represented scheduler success for a profile that failed its
+scientific gate. The service failed to submit a second GPU job.
+The rejected receipt and its job ticket are archived separately.
+The controller now preserves Bash arguments and waits for the
+observed 26883 GPU co-tenant before submitting against the
+original source snapshot and the registered thresholds.
