@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: c3-iterate
 arm: verifier-preference
-status: planned
-result: "Signed all 12,085 finite label-free rewards across 512 copy-disjoint fit-derived bags (448 train/64 dev); RWR profile 26466 queued."
+status: running
+result: "The fit-only 50-update RWR profile reached 98.01% CUDA activity on updates 11–50. The DPO profile is queued on the 512-bag, 12,085-reward pack."
 topics: generation, writer, c3-absent-truth, shortcut-leakage
 ---
 
@@ -171,3 +171,15 @@ copy components stayed disjoint. Profile 26466 starts
 the registered 50-update RWR arm from this resident pack.
 [Reward receipt](../../data/tmp/c3_iterate_20261125/dispatch/preference/rewards/scores.json)
 · [Attached fit pack](../../data/tmp/c3_iterate_20261125/dispatch/preference/pack/pack.json).
+
+### 2026-11-25 · RWR profile passed the training activity gate
+
+RWR 26466 completed 50 updates. CUDA activity union on
+updates 11–50 was 4.713 of 4.809 seconds (.9801) and
+candidate minibatch fill was .9292. The full profiling
+lease used 57 s, 2.59 GiB peak anonymous and 6.8 GiB
+process VRAM including cold setup and save. This qualifies
+the RWR training step only. The matched DPO profile is
+26485 on the same fit/development split. Neither profile
+opens held labels or establishes held conversion.
+[RWR profile](../../data/tmp/c3_iterate_20261125/dispatch/preference/jobs/rwr-profile.json).

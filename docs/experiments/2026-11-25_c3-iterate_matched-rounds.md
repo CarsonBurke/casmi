@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: c3-iterate
 arm: matched-rounds
-status: planned
-result: "Final V3 writer sealed 51,968 guarded supplied-formula attempts on 203/204 z_np bags; 21,402 distinct candidates entered the queued first-round verifier."
+status: running
+result: "Round one sealed 51,968 guarded attempts and 21,402 candidates on 203/204 z_np bags. The independent verifier sealed 406 parent rows and matched round-two controls are running."
 topics: generation, writer, analogs, c3-absent-truth, shortcut-leakage
 ---
 
@@ -263,3 +263,16 @@ The guarded 256-attempt, per-query RNG rewrite, its reserved
 slot and its registered independent verifier remain bound to
 the matched comparison.
 [Independent baseline](../../data/tmp/writer_analog_20261124/stage2_v2_clean_c3/stage1_full.json).
+
+### 2026-11-25 · Round-one verifier and parent tape
+
+GPU 26426 sealed independent verifier scores on the exact
+round-one slate and matched readable acquisitions. The
+lease used 138.3 s, 7.58 GiB process VRAM, 3.97 GiB peak
+anonymous and .072 lease-average GPU activity. The parent
+selector sealed 406 rows across the 203 readable bags for
+the writer-only and verifier-guided lanes. Round-two empty
+control 26482 started from this tape. The endpoint remains
+the joint late read across all registered control lanes.
+[First verifier receipt](../../data/tmp/c3_iterate_20261125/dispatch/held-v3/r1-scores/scores.json)
+· [Frozen parents](../../data/tmp/c3_iterate_20261125/dispatch/held-v3/parents/parents.json).
