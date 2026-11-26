@@ -3607,6 +3607,15 @@ structure annotation cache. Both are evaluation-only.
 [Formula and donor allocation](experiments/2026-11-26_codex-c3-open_z-np-branch-replay.md) ·
 [Continuation and donor cores](experiments/2026-11-26_codex-c3-open_z-np-v4-refinement.md)
 
+The W1 family-held-out follow-up under `data/tmp/c3_open_20261126/` stores novel-key features and the
+signed request tape in `oof_features/` (876 KiB), matched teacher-forced writer scores in `oof_q/` (2.8 MiB),
+and acquisition-only guard decisions and incumbent parity in `oof_h1/` (40 KiB). The OOF action and score
+tape is `oof_final/` (828 KiB). The independent full-slate reconstruction is in `oof_verify/` (88 KiB).
+The builders are [runtime features](../scripts/editsearch/c3_w1_oof_features.py),
+[writer score reads](../scripts/editsearch/c3_w1_oof_writer_scores.py), and
+[family-held-out placement](../scripts/editsearch/c3_w1_oof_placement.py).
+[Placement experiment](experiments/2026-11-26_codex-c3-open_w1-c3-oof-placement.md)
+
 ### Blind clean-z neural formula portfolio
 
 `data/tmp/c3_neural_portfolio_20261125/portfolio/` (1.3 MiB) binds the
