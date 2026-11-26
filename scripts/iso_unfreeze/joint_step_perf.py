@@ -592,7 +592,7 @@ def structure_diagnosis(artifact, expected, out):
     # One native forward is resident. Reserve allocator headroom for CUDA
     # libraries and the context before admitting beside another trainer.
     cap = 3.8 * (1024 ** 3)
-    torch.cuda.set_per_process_memory_fraction(min(1.0, cap / torch.cuda.get_device_properties(dev).total_memory), dev)
+    torch.cuda.set_per_process_memory_fraction(min(1.0, cap / torch.cuda.get_device_properties(dev).total_memory))
     cfg = config["config"]
     _, _, _, backbone = _build_stage3_model(cfg, dev)
     arms = {

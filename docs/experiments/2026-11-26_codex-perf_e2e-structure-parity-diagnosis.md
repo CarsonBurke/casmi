@@ -55,3 +55,8 @@ forward temporaries after saved activation release are
 estimated under 3.8 GiB. Bind that allocator cap and declare
 4.75 GiB to assay the same inputs within the shared envelope.
 Keep 26776's larger reservation for the true backward replay.
+
+Job 26778 was admitted with that reservation. It stopped
+before the model loaded because the allocator API required
+an indexed device. Use the current device and repeat the
+same bounded assay.
