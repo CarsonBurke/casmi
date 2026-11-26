@@ -8,6 +8,7 @@ This index is generated from the headers by `python -m casmi.records index`; don
 
 | date | line | status | experiment | result | topics |
 |---|---|---|---|---|---|
+| 2026-11-26 | path-ion-fit | completed | [2026-11-26 · Guarded PathIon fit](2026-11-26_path-ion-fit_guarded-slate.md) | Fresh 3000-step PathIon passes NP500 permutation .0930 and H1 chloride 5/9; W1 clean pairs .5746 vs Fwd .7022 and disjoint fusion .5768 vs .5852 fail promotion. | forward-model, architecture, eval-protocol, shortcut-leakage, training-recipe |
 | 2026-11-26 | frag-physics | completed | [2026-11-26](2026-11-26_frag-physics_w1-readout-ablation.md) | W1 Fwd-v2 replay passed on 2,088 pairs and the 216 endpoint-cleared rescues fell from .722 pair wins to .639 under uniform peak weights and .657 with flat relative density. | forward-model, eval-protocol, architecture |
 | 2026-11-26 | frag-physics | completed | [2026-11-26](2026-11-26_frag-physics_equal-support.md) | Equal-occupancy W1 cleared rescues favor Fwd-v2 native LL .695 vs Omni .395; common-ion mass allocation survives, and conditional shape alone fails the H1 equal-occupancy transfer. | forward-model, architecture, eval-protocol, formula-adduct, omni |
 | 2026-11-26 | codex-perf | completed | [2026-11-26](2026-11-26_codex-perf_e2e-structure-parity-diagnosis.md) | "Token-row trim moves live atom states by up to .0685 and native likelihood by .0498. Fragment-chunk and formula-row trims independently preserve atom and row states and stay within 1.43e-6 likelihood error." | speed, eval-protocol |

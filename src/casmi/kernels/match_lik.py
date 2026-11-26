@@ -137,6 +137,7 @@ def match_likelihood(
     hits: int = 4,
     per_peak: bool = False,
     edge_table: bool = False,
+    peak_signal: bool = False,
     log_extra: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
     """Matching and deterministic mixture likelihood, excluding large diagnostics.
@@ -165,6 +166,9 @@ def match_likelihood(
     peak Q - 1 and the dummy row's item. Constants (no gradient), in the kernel's dtypes (int32 indices on the GPU,
     int64 on the CPU).
 
+    With `peak_signal`, return differentiable, gate-free log intensity density
+    per retained peak. Its adjoint also differentiates the full ion partition.
+
     On the CPU (tests, toy runs) it is `gpumatch.match` then `mixture_likelihood`, the reference it fuses, with the
     edge measurements rounded to float32 where BatchShape rounds them.
     """
@@ -173,9 +177,10 @@ def match_likelihood(
         fields |= {"e_dmz": fields["e_dmz"].float(), "e_mz": fields["e_mz"].float()}
         out = mixture_likelihood(
             batch | fields, row_logits, t, offset_ppm, log_sigma_ppm, log_sigma_abs, per_peak=per_peak,
-            log_extra=log_extra,
+            log_extra=log_extra, peak_signal=peak_signal,
         )
-        return {k: out[k] for k in ("spec_ll", "explained", "noise_gate")} | info | (fields if edge_table else {})
+        return ({k: out[k] for k in ("spec_ll", "explained", "noise_gate")} | info
+                | (fields if edge_table else {}) | ({"peak_signal": out["peak_signal"]} if peak_signal else {}))
     if edges < 0:
         raise ValueError("edge capacity must be nonnegative")
     if not 1 <= hits <= 32:
@@ -261,7 +266,7 @@ def match_likelihood(
         shift,
         cols,
     )
-    out, *_ = _edge_op(
+    out, _, signal, *_ = _edge_op(
         row_logits,
         t,
         iv,
@@ -282,6 +287,7 @@ def match_likelihood(
         log_extra,
         per_peak,
         transpose,
+        peak_signal,
     )
     res = {
         "spec_ll": out[:, 0],
@@ -291,6 +297,8 @@ def match_likelihood(
         "edge_overflow": info[1],
         "hit_overflow": info[2],
     }
+    if peak_signal:
+        res["peak_signal"] = signal
     if edge_table:
         res |= {"item_valid": iv, "e_peak": ep, "e_item": ei, "e_dmz": dm, "e_mz": mz}
     return res
@@ -426,6 +434,7 @@ def _edge_peak_backward(
     Z,
     U,
     GRAD,
+    DU,
     DE,
     PART,
     DT,
@@ -434,6 +443,7 @@ def _edge_peak_backward(
     ABS_DOMAIN: tl.constexpr,
     G0: tl.constexpr,
     G1: tl.constexpr,
+    READ_SIGNAL: tl.constexpr,
     B: tl.constexpr,
 ):
     p = tl.program_id(0)
@@ -448,6 +458,8 @@ def _edge_peak_backward(
         signal, noise = u + _logsigmoid(-t), _logsigmoid(t) - tl.load(LR + s)
         resp = 1.0 / (1.0 + tl.exp(noise - signal))
         a = w * (gll * resp + gex * resp * (1.0 - resp))
+        if READ_SIGNAL:
+            a += tl.load(DU + p, u != -float("inf"), 0.0)
         dt = w * (gll * (1.0 - resp - 1.0 / (1.0 + tl.exp(-t))) - gex * resp * (1.0 - resp))
         lane = tl.arange(0, B)
         so, sp, sa = tl.zeros((B,), tl.float32), tl.zeros((B,), tl.float32), tl.zeros((B,), tl.float32)
@@ -519,6 +531,7 @@ def _edge_op(
     extra: torch.Tensor | None,
     per_peak: bool,
     transpose: bool,
+    peak_signal: bool,
 ) -> tuple[
     torch.Tensor,
     torch.Tensor,
@@ -581,11 +594,12 @@ def _edge_op(
 
 
 def _edge_setup(ctx, inputs, output):
-    if not inputs[-1]:
+    *geometry_and_parameters, extra, ctx.per_peak, transpose, peak_signal = inputs
+    if not transpose:
         raise RuntimeError("edge likelihood autograd requires a transpose")
-    *geometry_and_parameters, extra, ctx.per_peak, _ = inputs
     ctx.save_for_backward(*geometry_and_parameters, *output[1:], extra)
-    ctx.mark_non_differentiable(*output[1:])
+    nondiff = (output[1], *output[3:]) if peak_signal else output[1:]
+    ctx.mark_non_differentiable(*nondiff)
     ctx.set_materialize_grads(False)
 
 
@@ -617,6 +631,7 @@ def _edge_backward_op(
     order: torch.Tensor,
     rowptr: torch.Tensor,
     grad: torch.Tensor,
+    grad_signal: torch.Tensor | None,
     per_peak: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     R, Q, S, D = logits.shape[0], ps.numel(), sv.numel(), lp.numel()
@@ -648,6 +663,7 @@ def _edge_backward_op(
         z,
         u,
         grad,
+        grad if grad_signal is None else grad_signal,
         de,
         part,
         dtp,
@@ -656,6 +672,7 @@ def _edge_backward_op(
         la.ndim == 1,
         grad.stride(0),
         grad.stride(1),
+        grad_signal is not None,
         32,
         num_warps=1,
         enable_fp_fusion=False,
@@ -676,11 +693,15 @@ def _edge_backward_op(
     return dl, dt, do, dp, da, sums
 
 
-def _edge_backward(ctx, grad, *_):
-    if grad is None:
-        return (None,) * 20
+def _edge_backward(ctx, grad, _dz, grad_signal, *_):
+    if grad is None and grad_signal is None:
+        return (None,) * 21
     *state, extra = ctx.saved_tensors
-    dl, dt, do, dp, da, sums = _edge_backward_op(*state, grad, ctx.per_peak)
+    if grad is None:
+        grad = state[0].new_zeros((state[16].numel(), 2))
+    if grad_signal is not None:
+        grad_signal = grad_signal.contiguous()
+    dl, dt, do, dp, da, sums = _edge_backward_op(*state, grad, grad_signal, ctx.per_peak)
     dx = None
     if extra is not None and ctx.needs_input_grad[17]:
         z = state[17]
@@ -688,7 +709,7 @@ def _edge_backward(ctx, grad, *_):
         # The dummy spectrum's normalizer ignores its extra.
         real = torch.arange(z.numel(), device=z.device) < z.numel() - 1
         dx = torch.where(real, -torch.exp(extra - z) * sums[:, 0], 0.0)
-    return dl, dt, *([None] * 11), do, dp, da, None, dx, None, None
+    return dl, dt, *([None] * 11), do, dp, da, None, dx, None, None, None
 
 
 _edge_op.register_autograd(_edge_backward, setup_context=_edge_setup)
