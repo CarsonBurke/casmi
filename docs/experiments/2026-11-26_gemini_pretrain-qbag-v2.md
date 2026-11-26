@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: gemini
 arm: pretrain-qbag-v2
-status: running
-result: "unknown"
+status: completed
+result: "REJECTED BY HARD GATE (not transferred to Stage B). 20.6m fit (3.5G anon / 7.9G VRAM, 6k steps). Lifted W1 pub_c2_disj +.0160 (.3626->.3786), disjoint_1713 +.0067, strict +.0062, NP500-K128 .4722 (2.5x v1), top30 corr .9752 — BUT FAILED np500_table_perm_k64 = 0.3206 (FAIL >0.10) and collapsed on W1 np_c2_disj (.0143, hurting e2e_v7 -.0524). Root cause proved: asymmetric negatives (2.08M PubChem source=='db' decoys vs corpus positives) under csls_alpha=0.0 taught a massive corpus-vs-PubChem prior b(c) (same failure mode behind S1-P's .0733 on np_c2_disj). Fix: 100% symmetric owner-only contrastive (every molecule is positive once and negative elsewhere) + SIGReg + csls_alpha=0.0."
 topics: architecture, neural-ranker, training-recipe, np-chemistry, shortcut-leakage, spectrum-density
 code: src/casmi/isoformer/contrastive.py, src/casmi/isoformer/model.py, src/casmi/isoformer/pretrain_qbag.py
 runs: runs/isoformer/pretrain-qbag-v2
@@ -40,3 +40,26 @@ Does **`pretrain-qbag-v2`** clear our strict standalone hard gate (`NP500 >= 0.3
    - `top30_e180_z_corr >= 0.95` (density invariance preserved).
 2. **Falsifiers:**
    - If `NP500 < 0.30` even with `2.08M` fresh DB decoys + `fp_mlp_dropout=0.15` + `csls_alpha=0.0` + `SIGReg`, then pure CountFP MLP without a 6L Graphormer truly cannot match `S1-P`'s `GraphTower`, and Stage A v3 must fuse a Graphormer (`Omni v4` frozen `mol_gnn` + `2L GraphAdapter` + CountFP).
+
+### Results (2026-11-26, Snapshot `50756c3ba0be`, `HEAD 4cff2852`, `dirty: false`) — REJECTED BY HARD GATE
+
+- **Jobs:** fit `26689` (`1,238 s = 20.6 min`, `3.5 GiB` anon, `7.85 GiB` VRAM, `29%` GPU busy, `6,000` steps -> train `bi 1.036`, `iso 0.490`, `sig 2.149`, `top1_bi 78.6%`, `top1_iso 85.2%`, `tau 24.53`); gate `26690` (`16.5 s`, `3.9 GiB` anon, `2.09 GiB` VRAM).
+- **Evidence:** `data/tmp/gemini_20261125/pretrain_v2/gate_v2.json`.
+
+| Metric | `pretrain-qbag-v1` | **`pretrain-qbag-v2`** | Gate Target | Verdict |
+|---|---:|---:|---:|---|
+| `np500_k128` (`975` bags) | `.19018` | **`.47216`** (`2.5x` v1!) | `>= .35` | inflated by prior |
+| `np500_table_k64` (`500` q) | `.20286` | **`.49439`** | — | real lift `~.174` above perm |
+| **`np500_table_perm_k64`** | `0.12121 FAIL` | **`0.32060 FAIL`** | **`<= 0.100`** | **HARD FAIL!** |
+| `h1_k128` (`308` bags) | `.09003` | `.11773` | — | weak |
+| `W1 strict_2736` (`e2e_v7 -> +0.5z`) | `.4775 -> .4741` | **`.47321 -> .47942` (`+.00621`)** | — | positive! |
+| `W1 disjoint_1713` (`e2e_v7 -> +0.5z`) | — | **`.39064 -> .39729` (`+.00665`)** | `>= +.012` | positive, below gate |
+| **`W1 pub_c2_disj`** (`e2e_v7 -> +0.5z`) | `.15308` | `.17339` (**`.36258 -> .37855`, `+.01597`!**) | `>= .22` | strong orthogonal lift! |
+| **`W1 np_c2_disj`** (`e2e_v7 -> +0.5z`) | `.01972` | **`.01426` (`.29893 -> .24655`, `-.0524`!)** | — | **HARD FAIL!** |
+| `top30_e180_z_corr` / `z_mae` | `.9784 / .1334` | **`.9752 / .1476`** | `>= .95` | PASS |
+
+#### Root-Cause Forensic Diagnosis
+
+1. **Exact mechanism proved:** Replacing `csls_alpha=1.0` with `csls_alpha=0.0 + SIGReg` + `fp_mlp_dropout=0.15` + `6k` steps cured cone collapse and produced genuine orthogonal signal on `pub_c2_disj` (`+.0160`) and `strict_2736` (`+.0062`), **HOWEVER** sampling `12` permanent negative decoys per bag from `data/decoys/decoys.parquet` (`source=='db'`, PubChem synthetics) against corpus positives (`E180 + MassSpecGym/GNPS NPs`) under `csls_alpha=0.0` created a massive **corpus-vs-PubChem prior `b(c)`**!
+2. That single prior explains BOTH `np500_table_perm_k64 = 0.3206` (even with the wrong spectrum, corpus-like NP truths outrank PubChem rivals!) AND `W1 np_c2_disj = 0.0143` (where all 128 candidates are close NP edits and the novel truth is less "library-like" than generated rivals — the exact same reason `S1-P` itself scores `.0733` on `W1 np_c2_disj` and hurts `np_nonmember`!).
+3. **Verdict:** **REJECTED for Stage B** (`runs/isoformer/pretrain-qbag-v2` will NOT be transferred). Any Stage A v3 contrastive pretraining must be **100% symmetric owner-only** (`B x B` corpus owners only, zero asymmetric `source=='db'` permanent negatives, multi-owner same-formula groups so every molecule is positive once and negative elsewhere) + `SIGReg` + `offdiag_gauge`.
