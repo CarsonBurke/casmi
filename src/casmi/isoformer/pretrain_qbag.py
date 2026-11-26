@@ -1158,7 +1158,7 @@ def run_eval_gate(ckpt_path: Path, out_path: Path | None = None) -> dict:
         sc_col = "score" if "score" in prop.columns else [c for c in prop.columns if c not in ("qid", "ik14", "row", "key")][0]
         join_cols = [c for c in ("qid", "row", "ik14") if c in tdf.columns and c in prop.columns]
         sub = tdf.join(prop.select(*join_cols, pl.col(sc_col).alias("_prop")), on=join_cols, how="inner")
-        sub = sub.with_columns(pl.col("_prop").rank(method="first", descending=True).over("qid").alias("_prk")).filter(pl.col("_prk") <= 64)
+        sub = sub.with_columns(pl.col("_prop").rank(method="ordinal", descending=True).over("qid").alias("_prk")).filter(pl.col("_prk") <= 64)
         scored = _score_panel_standalone(model, qdf, sub, tdir / "spectra", fp_root / "np500", device)
         t_col = "is_true" if "is_true" in scored.columns else "is_truth"
         results[f"np500_{name}_k64"] = {"mrr25": round(_mrr25_from_df(scored, "qid", t_col), 5), "queries": qdf.height}
