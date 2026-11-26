@@ -16,7 +16,8 @@ from casmi.aligned.analog_store import (
     fill_decoy_absent,
     fill_peak_analog,
 )
-from casmi.aligned.writer import ABSENT, N_ELEMENTS, Writer, WriterConfig, c_feat_dim, context_fields, evidence_fields
+from casmi.aligned.preference import QueryEncoder
+from casmi.aligned.writer import ABSENT, N_ELEMENTS, Writer, WriterConfig, c_feat_dim
 from casmi.denovo.fast_decode import GuidedDecodeWorkspace
 from casmi.denovo.tokens import Vocab
 
@@ -373,6 +374,16 @@ def test_context_v2_all_pad_unexplained_pool_and_slot_kind():
         cm_db, _ = model.encode_context(formula[:1], mp, c_tok, c_f, c_feat_db, p_an, p_w=ev["p_w"][:1])
     assert not torch.allclose(cm_a, cm_b, atol=1e-4), "ctx_unexplained failed to respond to unexplained peak!"
     assert not torch.allclose(cm_a, cm_db, atol=1e-4), "slot_kind failed to separate measured vs sim DB seed!"
+
+    evidence = {name: tensor[:1] for name, tensor in ev.items()}
+    with torch.no_grad():
+        memory, _, context, mask = QueryEncoder(model)(
+            formula[:1], evidence | {"c_tok": c_tok, "c_formula": c_f, "c_feat": c_feat_m, "p_analog": p_an},
+        )
+        expected, expected_mask = model.encode_context(
+            formula[:1], memory[:, 1 + cfg.spectra:], c_tok, c_f, c_feat_m, p_an, p_w=evidence["p_w"],
+        )
+    assert torch.equal(context, expected) and torch.equal(mask, expected_mask)
 
     # 3. Missing p_w must raise ValueError
     try:
