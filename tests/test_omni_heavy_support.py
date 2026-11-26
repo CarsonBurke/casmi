@@ -128,3 +128,18 @@ def test_compact_routes_preserve_native_paths_and_refuse_incomplete_formula_cove
     assert restored.status == 0
     assert {tuple(v) for v in restored.formulas[2:]} == {tuple(vec("C2")), tuple(vec("CN"))}
     assert len(set(restored.frag_formula[2:])) == 2
+
+
+def test_overlay_row_remap_preserves_bag_order_and_deduplicates_physical_count_keys():
+    from casmi.e2s.ktrain import keys_of
+    from scripts.omni_np.compact_held_overlay import remap, table_keys
+
+    table = pl.DataFrame({"qid": [4, 7, 4], "row": pl.Series([2, 2, 3], dtype=pl.UInt32),
+                          "rank": [0, 0, 1], "ok": [True, True, False]})
+    projection = pl.DataFrame({"original": [2], "replacement": [11]})
+    staged = remap(table, projection)
+    assert staged.drop("row").equals(table.drop("row"))
+    assert staged["row"].dtype == pl.UInt32
+    assert staged["row"].to_list() == [11, 11, 3]
+    q = pl.DataFrame({"qid": [4, 7], "spectra": [[1, 1, 2], [2, 3]]})
+    np.testing.assert_array_equal(table_keys(staged, q), keys_of([11, 11, 11], [1, 2, 3]))
