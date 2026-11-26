@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: dpo-held
 status: running
-result: "Both terminal DPO checkpoints and the untouched 256-draw z_np control were admitted in CPU job 26582. DPO decode 26585 launched."
+result: "Supplied-formula z_np raw exact support is 9/204 real DPO, 7/204 shuffled and 10/204 untouched, with 92/256/248 donor copies respectively. Independent ranks pending."
 topics: generation, writer, c3-absent-truth, shortcut-leakage, eval-protocol
 code: scripts/editsearch/c3_dpo_held.py, scripts/editsearch/c3_dpo_held_run.sh
 scratch: data/tmp/c3_iterate_20261125/dispatch/dpo-held
@@ -80,3 +80,63 @@ GPU 26585 started the real-reward DPO decode on the signed
 context and round-one seed policy for the shuffled arm and
 prepares the common score union only after both tapes seal.
 [Admission](../../data/tmp/c3_iterate_20261125/dispatch/dpo-held/admission/admission.json).
+
+## 2026-11-25 · Matched tapes sealed
+
+GPU 26585 and 26588 each issued all 51,968 attempts across
+the same 203 readable queries. EOS completed in 51,954 real
+DPO draws and 51,967 shuffled DPO draws, against 51,968 in the
+untouched tape. At the same query and attempt index, 1,621
+real and 3,052 shuffled token sequences match the untouched
+tape exactly. The acquisitions, measured slot counts and
+seed policy are shared. Neither check uses held labels.
+The runs took 101 and 107 lease-s at 2.1 GiB device peak and
+1.9 GiB anonymous each. Lease activity was 54% and 48%.
+[Real tape](../../data/tmp/c3_iterate_20261125/dispatch/dpo-held/dpo/draws.json),
+[shuffled tape](../../data/tmp/c3_iterate_20261125/dispatch/dpo-held/dpo-shuffle/draws.json).
+
+CPU 26589 can reuse 21,343 exact canonical drawings from the
+untouched ledger and has 35,093 additional drawings to resolve
+through the shared metric-key cache. A signed-read fixture
+checks both held contrasts with a truth exclusive to one arm.
+
+## 2026-11-25 · Chemistry and verifier geometry sealed
+
+The signed chemistry audit covers all 155,904 attempts and
+56,593 distinct query drawings across the three arms. Valid
+attempts meet the supplied formula and resolve to a canonical
+drawing and exact metric key. Nearest-donor means are over
+unique query keys with measured context, using Morgan Tanimoto.
+
+| Arm | Formula-valid attempts | Unique query keys | Exact measured donor copies | Mean nearest donor similarity |
+|---|---:|---:|---:|---:|
+| Untouched | 28,496 | 21,349 | 248 | .21149 |
+| Real DPO | 23,684 | 17,994 | 92 | .21422 |
+| Shuffled DPO | 27,954 | 20,285 | 256 | .21024 |
+
+CPU 26589 took 425 wall seconds, 1,663 CPU-s and 2.59 GiB
+peak anonymous. CPU 26590 staged 58,230 physical scan pairs
+for 34,168 drawings in 24 wall seconds and 3.87 GiB peak
+anonymous. The other 22,425 drawings reuse scores certified
+against the same independent reader and acquisition roster.
+GPU 26591 is queued behind protected training 26581.
+[Chemistry ledger](../../data/tmp/c3_iterate_20261125/dispatch/dpo-held/ledger/draws.json),
+[verifier stage](../../data/tmp/c3_iterate_20261125/dispatch/dpo-held/stage/stage.json).
+
+While the fixed verifier waits for admission, read the
+registered raw-support endpoint from the sealed attempts.
+Verify the same roster and truth manifest, then exact-join on
+query and metric key. Use the full 204-query denominator.
+Prediction remains zero to six more raw hits than shuffle.
+This endpoint requires one projection of each small parquet
+file and one exact join. Forecast less than 3 CPU-s and
+0.3 GiB resident. The submitted verifier and final scoring
+protocol stay fixed.
+
+Raw exact support is **9/204 real DPO, 7/204 shuffled and
+10/204 untouched**. Real DPO covers both of the two queries
+it gains over shuffle without a loss. Against untouched it
+gains one and loses two. The exact-key join is on all 256
+attempts per readable query, with the unreadable query still
+in the denominator. The independent Top-25 and MRR endpoints
+remain pending.
