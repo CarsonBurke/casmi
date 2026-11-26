@@ -34,6 +34,7 @@ from torch import nn
 from torch.utils.data import DataLoader, IterableDataset
 
 from casmi import receipt, usage
+from casmi.checkpoint import save_atomic
 from casmi.compile_cache import grant
 from casmi.forward.train import hidden_matrices
 from casmi.isoformer.fp_sidecar import FpSidecar
@@ -97,6 +98,9 @@ class PretrainQBagConfig:
     seed: int = 0
     workers: int = 2
     log_every: int = 200
+    save_every: int = 2000
+    stop_after_sec: float = 0.0
+    resume: str = ""
     compile: bool = True
 
 
@@ -797,6 +801,54 @@ def run_train(cfg: PretrainQBagConfig) -> None:
         device_lrs(opts)
         ema = EMA(trainable_qbag, decay=cfg.ema_decay)
 
+        start_step = 0
+        if cfg.resume:
+            rck = torch.load(cfg.resume, map_location="cpu", weights_only=False)
+            model.load_state_dict(rck["model_full"], strict=False)
+            if bit_head is not None and rck.get("bit_head") is not None:
+                bit_head.load_state_dict(rck["bit_head"])
+            for o, osd in zip(opts, rck["optimizers"], strict=True):
+                o.load_state_dict(osd)
+            device_lrs(opts)
+            ema.load_state_dict(rck["ema"])
+            start_step = int(rck["step"])
+            print(f"Resumed Stage A pretrain from {cfg.resume} at step {start_step}/{cfg.steps}", flush=True)
+            del rck
+
+        def _export_ema_sd() -> dict[str, torch.Tensor]:
+            out_sd: dict[str, torch.Tensor] = {}
+            with ema.applied():
+                full_sd = model.state_dict()
+                for k, v in full_sd.items():
+                    if k.startswith(qbag_train_prefixes):
+                        out_sd[k] = v.detach().cpu().clone()
+            return out_sd
+
+        def _save_progress(cur_step: int, *, final: bool = False) -> int:
+            qbag_sd = _export_ema_sd()
+            payload = {
+                "model": qbag_sd,
+                "model_config": asdict(mcfg),
+                "train_config": asdict(cfg),
+                "corpus": info,
+                "step": cur_step,
+            }
+            save_atomic(payload, run_dir / ("ema_fixed.pt" if final else "ema_last.pt"))
+            if not final:
+                save_atomic(
+                    {
+                        "step": cur_step,
+                        "model_full": {k: v.detach().cpu() for k, v in model.state_dict().items() if k.startswith(qbag_train_prefixes)},
+                        "bit_head": {k: v.detach().cpu() for k, v in bit_head.state_dict().items()} if bit_head is not None else None,
+                        "optimizers": [o.state_dict() for o in opts],
+                        "ema": ema.state_dict(),
+                        "model_config": asdict(mcfg),
+                        "train_config": asdict(cfg),
+                    },
+                    run_dir / "ckpt_last.pt",
+                )
+            return len(qbag_sd)
+
         if cfg.compile and device.type == "cuda":
             for blk in model.q_blocks:
                 blk.compile(dynamic=True)
@@ -838,7 +890,8 @@ def run_train(cfg: PretrainQBagConfig) -> None:
         else:
             nxt = _to_dev(next(it))
 
-        for step in range(1, cfg.steps + 1):
+        last_step = start_step
+        for step in range(start_step + 1, cfg.steps + 1):
             if stream is not None:
                 torch.cuda.current_stream(device).wait_stream(stream)
                 batch = nxt
@@ -902,11 +955,13 @@ def run_train(cfg: PretrainQBagConfig) -> None:
             for opt in opts:
                 opt.step()
             ema.update()
+            last_step = step
 
             acc_t.add_(torch.stack([stats[k].float() for k in stat_keys]))
             acc_n += 1
 
-            if step % cfg.log_every == 0 or step == cfg.steps:
+            hit_stop = cfg.stop_after_sec > 0.0 and (time.monotonic() - t0) >= cfg.stop_after_sec
+            if step % cfg.log_every == 0 or step == cfg.steps or hit_stop:
                 vals = (acc_t / max(acc_n, 1)).tolist()
                 rec = {
                     "step": step,
@@ -921,30 +976,19 @@ def run_train(cfg: PretrainQBagConfig) -> None:
                 acc_t.zero_()
                 acc_n = 0
 
-        # Save clean EMA weights (ONLY Q_bag + MolContrastiveHead; AuxBitHead discarded!)
-        qbag_sd = {}
-        with ema.applied():
-            full_sd = model.state_dict()
-            for k, v in full_sd.items():
-                if k.startswith(qbag_train_prefixes):
-                    qbag_sd[k] = v.detach().cpu().clone()
+            if cfg.save_every > 0 and step < cfg.steps and step % cfg.save_every == 0:
+                _save_progress(step, final=False)
+            if hit_stop and step < cfg.steps:
+                _save_progress(step, final=False)
+                print(f"Stopped cleanly at step {step}/{cfg.steps} (stop_after_sec={cfg.stop_after_sec})", flush=True)
+                return
 
-        ckpt_path = run_dir / "ema_fixed.pt"
-        torch.save(
-            {
-                "model": qbag_sd,
-                "model_config": asdict(mcfg),
-                "train_config": asdict(cfg),
-                "corpus": info,
-                "step": cfg.steps,
-            },
-            ckpt_path,
-        )
+        n_tensors = _save_progress(last_step, final=True)
         res = {
-            "step": cfg.steps,
+            "step": last_step,
             "checkpoint": "ema_fixed.pt",
             "elapsed_s": round(time.monotonic() - t0, 1),
-            "n_tensors": len(qbag_sd),
+            "n_tensors": n_tensors,
             "usage": scope.report(),
         }
         (run_dir / "result.json").write_text(json.dumps(res, indent=2) + "\n")
@@ -1188,6 +1232,9 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("--lr", type=float, default=5e-4)
     sp.add_argument("--muon-lr", type=float, default=5e-3)
     sp.add_argument("--workers", type=int, default=2)
+    sp.add_argument("--save-every", type=int, default=2000)
+    sp.add_argument("--stop-after-sec", type=float, default=0.0)
+    sp.add_argument("--resume", default="")
     sp.add_argument("--no-compile", action="store_true")
     sp.add_argument("--seed", type=int, default=0)
 
@@ -1212,6 +1259,9 @@ def main(argv: list[str] | None = None) -> None:
             lr=args.lr,
             muon_lr=args.muon_lr,
             workers=args.workers,
+            save_every=args.save_every,
+            stop_after_sec=args.stop_after_sec,
+            resume=args.resume,
             compile=not args.no_compile,
             seed=args.seed,
         )
