@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import math
 from collections import defaultdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,6 +32,7 @@ from casmi.e2s.ktrain import keys_of
 from casmi.forward import kinetics
 from casmi.forward.data import I_H, I_O, MATCH_ABS, MATCH_PPM
 from casmi.forward.isotopes import ISOTOPES
+from casmi.molstore import MAX_FRAGMENTS, unique_formulas
 from casmi.omni.evaluate import count_basis
 from casmi.spectra import SpectrumStore
 from casmi.structure import graph
@@ -269,10 +271,30 @@ def graph_products(atom, bonds, bond_feat, native_lo, native_hi, cuts, formulas,
     return result, {f"{arm}_sites": len(witness[arm]) for arm in result} | {"third_tested": tried, "third_cap": cap_hit}
 
 
+def restored_formula_rows(atom, bonds, original):
+    """Return the distinct exact three-cut compositions dropped by the native fallback."""
+    ends = bonds.astype(np.int64, copy=False)
+    # At most k+1 components per cut, and at most n at zero cuts. This is a proof of capacity,
+    # not a new sampling threshold. The enumerator internally tightens it using cut-space labels.
+    capacity = len(atom) + sum((k + 1) * math.comb(len(ends), k) for k in range(1, 4))
+    lo, hi, depth, _, overflow = fragments.enumerate_fragments(len(atom), ends[:, 0], ends[:, 1], 3, capacity)
+    if overflow or len(lo) <= MAX_FRAGMENTS:
+        raise ValueError("packed two-cut fallback is inconsistent with complete three-cut geometry")
+    third = depth == 3
+    formulas = fragments.fragment_formulas(lo[third], hi[third], atom[:, 0].astype(np.int64),
+                                           atom[:, graph.HS].astype(np.int64), len(ELEMENTS), I_H)
+    distinct, index = unique_formulas(np.concatenate([original, formulas]))
+    missing = np.ones(len(distinct), dtype=bool)
+    missing[index[:len(original)]] = False
+    return distinct[missing], {"full_paths": len(lo), "third_paths": len(formulas),
+                               "full_formulas": len(distinct), "new_formulas": int(missing.sum())}
+
+
 class PackedProducts:
     """Read graph-local witnesses directly over the signed pack's selected rows."""
 
-    def __init__(self, path, pairs, require_generation=True):
+    def __init__(self, path, pairs, require_generation=True, complete=False):
+        self.complete = complete
         names = ("atom_feat", "atom_off", "bond_feat", "bond_off", "bonds", "frag_cut_bonds", "frag_off",
                  "frag_lo", "frag_hi", "status", "frag_formula", "frag_cuts", "formula_off", "formulas", "formula_mass")
         self.arrays = {name: np.load(path / f"{name}.npy", mmap_mode="r", allow_pickle=False) for name in names}
@@ -340,6 +362,14 @@ class PackedProducts:
                 precursor[I_H] += atoms[:, graph.HS].sum()
                 if not np.array_equal(precursor, formulas[-1]):
                     raise ValueError(f"packed atom/H composition disagrees with native precursor in row {row}")
+            if self.complete:
+                if available and status == 1:
+                    restored, meta = restored_formula_rows(atoms, bonds, formulas)
+                else:
+                    restored = formulas[:0]
+                    meta = {"full_paths": len(lo), "third_paths": 0, "full_formulas": len(formulas), "new_formulas": 0}
+                ions = {"complete": restored}
+            elif available:
                 ions, meta = graph_products(atoms, bonds, features, lo, hi, cuts, formulas[formula_idx], status == 1)
             else:
                 ions = {arm: set() for arm in ("third", *MOTIFS)}
@@ -347,6 +377,20 @@ class PackedProducts:
             self.sha.update(atoms.tobytes())
             self.product_cache[row] = (ions, formulas, meta | {"status": status, "geometry_available": available})
         return self.product_cache[row]
+
+
+class RestoredDrawings:
+    """Only the formula rows that disappeared when the cap forced a lower cut depth."""
+
+    def __init__(self, products):
+        self.products = products
+        self.cache = {}
+
+    def candidate(self, row):
+        if row not in self.cache:
+            formulas = self.products.candidate(row)[0]["complete"]
+            self.cache[row] = (formulas @ ELEMENT_MASSES, formulas, np.full(len(formulas), 3, dtype=np.int16))
+        return self.cache[row]
 
 
 def novel_ions(products, formulas, charge, carrier):
@@ -397,7 +441,9 @@ def observed(products, mz, precursor, ppm, absolute):
     return right > left
 
 
-def native_masks(scans, draws, native, chemistry, ledger):
+def native_masks(scans, draws, native, chemistry, ledger=None):
+    if ledger is None and all(not len(draws.candidate(s["row"])[0]) for s in scans):
+        return ((np.zeros(len(s["mz"]), bool), np.zeros(len(s["mz"]), bool)) for s in scans)
     bx, _, peak_spec = native_edge.whole_batch(scans, draws, native)
     carrier = torch.from_numpy(chemistry["carrier"])
     has = torch.from_numpy(chemistry["has_carrier"])
@@ -405,11 +451,12 @@ def native_masks(scans, draws, native, chemistry, ledger):
     fields = bx | native_edge.with_sentinel(kinetics.isotope_rows(bx, carrier, has, isotopes), len(scans))
     peaks, _, dmz = native_edge.matches(fields)
     kept = np.concatenate([s["kept"] for s in scans])
-    keys = keys_of([s["row"] for s in scans], [s["spectrum"] for s in scans])
-    counts = np.bincount(peak_spec[peaks[kept[peaks]]], minlength=len(scans))
-    signed = np.asarray([ledger[int(k)] for k in keys])
-    if not np.array_equal(counts, signed):
-        raise ValueError(f"signed baseline ledger disagrees on instances {keys[counts != signed]}")
+    if ledger is not None:
+        keys = keys_of([s["row"] for s in scans], [s["spectrum"] for s in scans])
+        counts = np.bincount(peak_spec[peaks[kept[peaks]]], minlength=len(scans))
+        signed = np.asarray([ledger[int(k)] for k in keys])
+        if not np.array_equal(counts, signed):
+            raise ValueError(f"signed baseline ledger disagrees on instances {keys[counts != signed]}")
     masses = bx["peak_mz"].numpy()[:-1]
     narrow = np.abs(dmz) <= np.maximum(masses[peaks] * native_edge.TIGHT_MATCH_PPM * 1e-6, native_edge.TIGHT_MATCH_ABS)
     broad_mask, narrow_mask = np.zeros(len(kept), bool), np.zeros(len(kept), bool)
@@ -430,7 +477,7 @@ def added_metrics(old_t, old_r, add_t, add_r, weights):
     )
 
 
-def measurements(scans, baseline, products, native, chemistry, ion_cache):
+def measurements(scans, baseline, products, native, chemistry, ion_cache, restored=None):
     results = []
     for i in range(0, len(scans), 2):
         truth, rival = scans[i:i + 2]
@@ -442,7 +489,7 @@ def measurements(scans, baseline, products, native, chemistry, ion_cache):
         carrier = chemistry["carrier"][adduct_id] if chemistry["has_carrier"][adduct_id] else None
         for side in (truth, rival):
             row = side["row"]
-            if (row, adduct_id) not in ion_cache:
+            if restored is None and (row, adduct_id) not in ion_cache:
                 products_, formulas, _ = products.candidate(row)
                 ion_cache[row, adduct_id] = novel_ions(products_, formulas, charge, carrier)
         m = truth["mz"]
@@ -457,9 +504,15 @@ def measurements(scans, baseline, products, native, chemistry, ion_cache):
         for w, (ppm, absolute) in enumerate(((MATCH_PPM, MATCH_ABS), (native_edge.TIGHT_MATCH_PPM,
                                                                       native_edge.TIGHT_MATCH_ABS))):
             old_t, old_r = baseline[i][w], baseline[i + 1][w]
-            for arm in ARMS:
-                add_t, add_r = (observed(ion_cache[side["row"], adduct_id][arm], m, pmz, ppm, absolute)
-                                for side in (truth, rival))
+            for arm in ARMS if restored is None else ("complete",):
+                if restored is None:
+                    add_t, add_r = (observed(ion_cache[side["row"], adduct_id][arm], m, pmz, ppm, absolute)
+                                    for side in (truth, rival))
+                else:
+                    add_t, add_r = restored[i][w].copy(), restored[i + 1][w].copy()
+                if restored is not None:
+                    aliases_t, aliases_r = add_t & baseline[i][0], add_r & baseline[i + 1][0]
+                    joint_new = add_t & add_r & ~baseline[i][0] & ~baseline[i + 1][0]
                 if w == 1:
                     # Promotion from a loose native edge to a tight edge is not an added observed peak.
                     add_t &= ~baseline[i][0]
@@ -467,18 +520,27 @@ def measurements(scans, baseline, products, native, chemistry, ion_cache):
                 for measure, weight in weights.items():
                     new_t, new_r, exclusive_t, exclusive_r, delta_t, delta_r = added_metrics(
                         old_t, old_r, add_t, add_r, weight)
-                    results.append({"qid": truth["qid"], "scan": spec, "adduct": truth["adduct"], "arm": arm,
+                    result = {"qid": truth["qid"], "scan": spec, "adduct": truth["adduct"], "arm": arm,
                                     "window": "native" if w == 0 else "tight", "weight": measure,
                                     "native_truth": float(weight @ old_t), "native_rival": float(weight @ old_r),
                                     "truth_new": new_t, "rival_new": new_r, "truth_new_exclusive": exclusive_t,
                                     "rival_new_exclusive": exclusive_r, "truth_exclusive_change": delta_t,
-                                    "rival_exclusive_change": delta_r, "net_exclusive_change": delta_t - delta_r})
+                                    "rival_exclusive_change": delta_r, "net_exclusive_change": delta_t - delta_r}
+                    if restored is not None:
+                        result.update(truth_overlap=float(weight @ aliases_t), rival_overlap=float(weight @ aliases_r),
+                                      jointly_new=float(weight @ joint_new))
+                    results.append(result)
     return results
 
 
-def run_panel(data, name):
+def run_panel(data, name, complete=False):
     pack, original, native, pairs, heavy, files = panel_inputs(data, name)
-    products = PackedProducts(pack / "packed", pairs, require_generation=name == "h1")
+    if complete:
+        status = np.load(pack / "packed/status.npy", mmap_mode="r", allow_pickle=False)
+        fallback = (status[pairs["row"].to_numpy()] == 1) | (status[pairs["row_rival"].to_numpy()] == 1)
+        pairs = pairs.filter(pl.Series(fallback) & pl.col("same_formula"))
+    products = PackedProducts(pack / "packed", pairs, require_generation=name == "h1", complete=complete)
+    restored = RestoredDrawings(products) if complete else None
     scans_by_id = {}
     candidate_rows, instances = [], []
     for pair in pairs.iter_rows(named=True):
@@ -516,7 +578,8 @@ def run_panel(data, name):
     for start in range(0, len(instances), native_edge.BATCH):
         scans = instances[start:start + native_edge.BATCH]
         base = list(native_masks(scans, products.base, native, chemistry, ledger))
-        results.extend(measurements(scans, base, products, native, chemistry, ion_cache))
+        added = list(native_masks(scans, restored, native, chemistry)) if restored is not None else None
+        results.extend(measurements(scans, base, products, native, chemistry, ion_cache, restored=added))
     candidates = pl.DataFrame(candidate_rows).with_columns(panel=pl.lit(name))
     measures = pl.DataFrame(results).with_columns(panel=pl.lit(name))
     # Check named source arrays by their generation and just the bytes of the ordered drawing slices consumed.
@@ -556,6 +619,8 @@ def summarize(candidates, measures):
     keys = ["panel", "arm", "window", "weight"]
     values = ("native_truth", "native_rival", "truth_new", "rival_new", "truth_new_exclusive", "rival_new_exclusive",
               "truth_exclusive_change", "rival_exclusive_change", "net_exclusive_change")
+    if "jointly_new" in measures.columns:
+        values += ("truth_overlap", "rival_overlap", "jointly_new")
     rows = []
     for label, mask in groups.items():
         cells = augmented.filter(mask)
@@ -568,12 +633,12 @@ def summarize(candidates, measures):
     return pl.concat(rows).sort(*keys, "group")
 
 
-def run(data: Path, out: Path) -> None:
+def run(data: Path, out: Path, complete: bool = False) -> None:
     if out.exists():
         raise FileExistsError(out)
     panels, all_files, all_pairs, all_scans = {}, set(), [], []
     for name in PANELS:
-        summary, inputs, pairs, scans = run_panel(data, name)
+        summary, inputs, pairs, scans = run_panel(data, name, complete=complete)
         panels[name] = summary
         all_files.update(inputs)
         all_pairs.append(pairs)
@@ -593,15 +658,20 @@ def run(data: Path, out: Path) -> None:
         }
         receipt.write(stage / "manifest.json", {
             "format": "omni-heavy-peak-support-v1", "panels": panels,
+            "complete_three_cut": complete,
             "source": source, "versions": receipt.versions(),
             "inputs": {str(path): receipt.file_digest(path) for path in sorted(all_files)},
             "outputs": {name: receipt.file_digest(stage / name) for name in outputs},
             "config": {"neutral_mass_gate": MASS_GATE, "high_mass_gate": HEAVIEST, "labile_bond_cap": LABILE,
                        "third_site_cap": MAX_THIRD, "losses": MOTIFS, "native_match": [MATCH_PPM, MATCH_ABS],
                        "tight_match": [native_edge.TIGHT_MATCH_PPM, native_edge.TIGHT_MATCH_ABS],
-                       "masks": "Native isotopes/item geometry plus independent neutral-loss and third-cut mono products. "
-                       "Only graph-local pendant losses on existing cuts, with explicit adjacent H-transfer witnesses when needed. "
-                       "New products admit only exact elemental plain or recorded carrier ions; intrinsic formal charge rows are excluded. "
+                       "masks": (
+                           "Complete missing formula rows use the same native item and isotope palette as baseline. "
+                           if complete else
+                           "Native isotopes/item geometry plus independent neutral-loss and third-cut mono products. "
+                           "Pendant losses require a graph-local witness and any necessary H transfer. "
+                           "Added products admit only exact elemental plain or recorded carrier ions. "
+                       ) + "Intrinsic formal charge rows are excluded. "
                        "Each newly covered peak lacks native support at the native tolerance. Tight sensitivity uses the same cap. "
                        "Candidate coverage and pair-exclusive differences are averaged first over scans then over queries. "
                        "The comparison uses unchanged observed scans and measures coverage only."},
@@ -609,7 +679,7 @@ def run(data: Path, out: Path) -> None:
         stage.rename(out)
     print(panels, flush=True)
     print(summary.filter((pl.col("window") == "tight") & (pl.col("weight") == "native_tic")
-                         & pl.col("arm").is_in(["third", "loss", "union"])).select(
+                         & pl.col("arm").is_in(["third", "loss", "union", "complete"])).select(
                              "panel", "group", "arm", "queries", "truth_new_exclusive", "rival_new_exclusive",
                              "net_exclusive_change"), flush=True)
 
@@ -618,10 +688,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--complete-three-cut", action="store_true",
+                        help="audit full missing 3-cut formula support on native fallback pairs")
     args = parser.parse_args()
     torch.set_num_threads(min(grant(), 2))
     with usage.Scope() as scope:
-        run(args.data, args.out)
+        run(args.data, args.out, complete=args.complete_three_cut)
     print(scope.report(), flush=True)
 
 

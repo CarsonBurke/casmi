@@ -11,6 +11,7 @@ from scripts.omni_np.heavy_support import (
     graph_products,
     novel_ions,
     observed,
+    restored_formula_rows,
     select_pairs,
 )
 
@@ -87,3 +88,15 @@ def test_pairs_keep_exact_key_exclusion_and_stratified_formula_fallback():
                          "ll": [1., 5., 3., 0., 1., 2.]})
     pairs = select_pairs(rows)
     assert pairs.select("row", "row_rival", "same_formula").rows() == [(0, 3, True), (4, 5, False)]
+
+
+
+def test_complete_fallback_collapses_multiple_paths_and_keeps_native_formulas_out(monkeypatch):
+    monkeypatch.setattr("scripts.omni_np.heavy_support.MAX_FRAGMENTS", 5)
+    atom = np.zeros((5, 9), np.int8)
+    atom[:, 0] = [I_C, I_O, I_O, I_C, I_N]
+    bonds = np.column_stack((np.zeros(4, np.int16), np.arange(1, 5, dtype=np.int16)))
+    added, stats = restored_formula_rows(atom, bonds, np.stack([vec("CO")]))
+    assert {tuple(formula) for formula in added} == {tuple(vec("C2")), tuple(vec("CN"))}
+    assert stats["third_paths"] == 4
+    assert stats["new_formulas"] == 2
