@@ -59,7 +59,7 @@ def read_scope(labels: pl.DataFrame, scores: pl.DataFrame, restrict: pl.DataFram
     return result
 
 
-def evaluate(archive: Path, matched: Path, treatment: Path) -> tuple[dict, dict]:
+def evaluate(archive: Path, matched: Path, treatment: Path, *, perm_k64: bool = False) -> tuple[dict, dict]:
     labels_path = archive / "rows.parquet"
     labels = (pl.scan_parquet(labels_path).filter(pool="db").select(*KEY, "is_true").collect())
     parent, model = pl.read_parquet(matched), pl.read_parquet(treatment)
@@ -72,7 +72,9 @@ def evaluate(archive: Path, matched: Path, treatment: Path) -> tuple[dict, dict]
         files.update({split: table, f"{split}_nomination": kin})
         baseline, trained = score_rows(parent, parent, score), score_rows(model, parent, score)
         result[split] = {"parent": read_scope(labels, baseline, roster), "treatment": read_scope(labels, trained, roster)}
-        result["whole"][split] = {"parent": read_scope(labels, baseline), "treatment": read_scope(labels, trained)}
+        result["whole"][split] = {"parent": read_scope(labels, baseline)}
+        if split != "table_perm" or not perm_k64:
+            result["whole"][split]["treatment"] = read_scope(labels, trained)
     deployed = result["table_perm"]["treatment"]
     result["permutation_cap"] = .10
     result["pass"] = {score: deployed[score]["mrr25"] <= .10 for score in SCORES}
@@ -85,8 +87,9 @@ def main() -> None:
     parser.add_argument("--parent", type=Path, required=True)
     parser.add_argument("--treatment", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--perm-k64", action="store_true", help="The treatment swap tape covers only K64")
     args = parser.parse_args()
-    result, files = evaluate(args.np500, args.parent, args.treatment)
+    result, files = evaluate(args.np500, args.parent, args.treatment, perm_k64=args.perm_k64)
     receipt.write(args.out, receipt.receipt(files, result))
     print(json.dumps(result), flush=True)
 
