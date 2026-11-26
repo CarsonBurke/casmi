@@ -1889,6 +1889,17 @@ the nested receipt with the opt-in `library_topology` flag.
 [Independent topology builds](experiments/2026-11-25_iso-rag_e2e-topology-lanes.md)
 
 
+`data/tmp/iso_rag_20261125/e2e-topology-w1-full/w1-r25/`
+reflinks the approved W1 parent and adds a 33.0 MiB native
+topology companion for all 2,736 copy-qualified bags.
+`scripts.iso_rag.topology_w1_full` builds and verifies four
+contiguous acquisition shards under `e2e-topology-w1-full/shards/`.
+The final topology manifest binds those receipts and 22,304
+candidate–donor site rows. Full-scan exact masks are missing
+to match the other independent topology companions.
+[Full W1 topology record](experiments/2026-11-25_iso-rag_e2e-topology-w1-full.md)
+
+
 `data/tmp/iso_rag_20261125/e2e-route-gradient-dose/` binds
 four 16-group native V4 replays to the independent sparse R25
 companions (112 KiB total). Each JSON receipt records the sampled physical
