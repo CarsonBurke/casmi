@@ -1,0 +1,82 @@
+---
+date: 2026-11-25
+line: c3-iterate
+arm: dpo-held
+status: running
+result: "Both terminal DPO checkpoints and the untouched 256-draw z_np control were admitted in CPU job 26582. DPO decode 26585 launched."
+topics: generation, writer, c3-absent-truth, shortcut-leakage, eval-protocol
+code: scripts/editsearch/c3_dpo_held.py, scripts/editsearch/c3_dpo_held_run.sh
+scratch: data/tmp/c3_iterate_20261125/dispatch/dpo-held
+---
+
+## 2026-11-25 · Held conversion of the completed DPO fits
+
+The [matched supplied-formula rewrite](2026-11-25_c3-iterate_matched-rounds.md)
+found 10 verifier-parent hits vs 11 writer-parent hits at Top-25.
+The [preference fit](2026-11-25_c3-iterate_verifier-preference.md)
+finished both DPO arms. Fit-development loss .64682 vs .70276
+shuffled justifies reading the already registered held
+comparison. Lower conditional likelihood after DPO leaves the
+effect on generation uncertain.
+
+Use the fixed z_np roster, including the unreadable query, and
+the correct supplied formula common to all arms. Reuse the
+untouched measured-only writer's sealed round-one tape.
+Decode 256 attempts for each readable query in each DPO arm.
+Copy that tape's physical acquisitions, measured donor slots,
+empty fourth slot, per-query seed and round-one pass number.
+Both 400-update endpoints must bind one frozen optimizer,
+initializer, guarded fit pack, reference-score tape and full
+V3 copy proof. Their configured difference is only shuffled
+versus real fit reward. Use the checksum-bound last checkpoint.
+Prediction is zero to six additional exact hits versus shuffle,
+with uncertainty around copying and likelihood drift.
+
+Freeze one common union of exact drawings for the same
+independent Omni/cut readers. Reuse any exact drawing scores
+from the sealed rewrite experiment and recompute percentile
+normalization on this new union. Rank each arm with its own
+256-draw proposals. Report raw support, Top-25, MRR and
+paired intervals against both controls. Report exact measured
+donor re-emission per attempt, unique drawn keys and nearest
+donor Tanimoto. Apply the existing held promotion gate of
+positive lift over original and shuffled rewards without
+increasing exact donor copying. Keep this supplied-formula
+comparison separate from blind formula selection.
+
+Admission is one validation of the guarded fit and archived
+tape, two terminal checkpoint hashes and a donor manifest read.
+Forecast 5–30 CPU-s (floor 4), under 1.6 GiB anonymous, four
+CPUs and 2,800 MiB at 80 s. Focused tests use the same resource
+bounds as the previous feedback reader. For each decode, one
+position per autoregressive token is the work floor. The same
+untouched geometry took 221.5 lease-s and 2.07 GiB in 26398.
+Forecast 100–320 lease-s and 55–120 useful GPU-s per arm, with
+3,200 MiB host, 2.75 GiB VRAM and a seven-minute cap.
+
+CPU certification reuses the round-one chemistry and resolves
+each distinct new exact drawing once. Forecast .3–.8 CPU-h
+(floor .22), under 4 GiB anonymous, four CPUs and 5 GiB cap
+for 18 minutes. CPU geometry has one cache read per distinct
+drawing and one count-pack per new physical pair. Forecast
+25–160 CPU-s (floor 20) and under 4.5 GiB anonymous at 6 GiB
+cap for eight minutes. The common verifier scores only new
+drawings and physical pairs. Forecast 50–220 GPU-lease seconds
+(floor 30 useful GPU-s), 6 GiB host, 10.3 GiB VRAM from the
+8.14 GiB rewrite peak, and an eight-minute cap. The final
+reader needs one signed candidate join and 2,000 paired
+bootstrap replicates. Forecast 4–20 CPU-s (floor 2) and under
+1.4 GiB anonymous at 2,600 MiB cap for 100 seconds.
+
+CPU 26580 passed 18 tests in 3.19 pytest seconds with .47
+GB peak anonymous. Fixtures cover exact fit parity outside
+reward assignment, packed tape geometry, standalone scoring
+without base draw injection and the existing rewrite guards.
+
+CPU 26582 admitted both 400-update checkpoint digests and
+the baseline tape in seven lease-s at .53 GB peak anonymous.
+GPU 26585 started the real-reward DPO decode on the signed
+203 readable queries. The controller binds the same measured
+context and round-one seed policy for the shuffled arm and
+prepares the common score union only after both tapes seal.
+[Admission](../../data/tmp/c3_iterate_20261125/dispatch/dpo-held/admission/admission.json).
