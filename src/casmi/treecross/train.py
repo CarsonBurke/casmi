@@ -1,4 +1,4 @@
-"""Training loop for TreeCrossFormer (BF16, torch.compile, NorMuon/AdamW, EMA, resumable <=25m slices)."""
+"""Training loop for TreeCrossFormer v3 (BF16, torch.compile, NorMuon/AdamW, EMA, Q=2048 bi queue, checkpointed perm)."""
 
 from __future__ import annotations
 
@@ -27,14 +27,14 @@ from casmi.treecross.data import (
     TreeCrossBatchDataset,
     build_corpus_index,
 )
-from casmi.treecross.losses import compute_treecross_loss
-from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer
+from casmi.treecross.losses import SymmetricBiQueue, compute_treecross_loss
+from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer, TreeCrossOut
 from casmi.usage import Scope
 
 
 @dataclass
 class TreeCrossTrainConfig:
-    run_dir: str = "runs/treecross/falsifier-v1"
+    run_dir: str = "runs/treecross/v3-clean"
     mols0_dir: str = str(DEFAULT_MOLS0)
     mols1_dir: str = str(DEFAULT_MOLS1)
     mols5_dir: str = str(DEFAULT_MOLS5)
@@ -42,13 +42,14 @@ class TreeCrossTrainConfig:
     spectra_part_dir: str = str(DEFAULT_SPECTRA_PART)
     s1p_excl_path: str = str(DEFAULT_S1P_EXCL)
 
-    # Batch & sampling
-    u_groups: int = 32
+    # Batch & sampling (U=24, K=2, C=16 -> N_pair=768, P=96, A=80, S=6!)
+    u_groups: int = 24
     k_mem: int = 2
     cands: int = 16
     p_max: int = 96
-    s_max: int = 4
-    a_max: int = 96
+    s_max: int = 6
+    a_max: int = 80
+    perm_queries: int = 12
     single_scan_prob: float = 0.35
     ce_dropout: float = 0.50
     trunc_prob: float = 0.40
@@ -71,20 +72,26 @@ class TreeCrossTrainConfig:
     use_tree_bias: bool = True
     use_mist_bias: bool = True
     use_atom_update: bool = True
-    use_comparative: bool = True
+    use_comparative: bool = False
+    use_cleaved_bond: bool = True
+    use_intensity_budget: bool = True
     dropout: float = 0.10
 
-    # Loss weights
+    # Loss weights (v3 red-teamed anti-shortcut + queued-bi recipe)
+    ce_cent_frac: float = 0.50
     qce_weight: float = 0.50
-    offdiag_gauge_weight: float = 0.15
-    truth_gauge_weight: float = 0.20
-    poe_weight: float = 0.25
-    bi_weight: float = 0.50
+    offdiag_gauge_weight: float = 0.40
+    truth_gauge_weight: float = 0.80
+    poe_weight: float = 0.50
+    perm_var_weight: float = 0.60
+    bi_weight: float = 0.40
+    bi_queue_size: int = 2048
+    bi_queue_start_step: int = 400
     aux_peak_weight: float = 0.20
     max_log_tau: float = math.log(25.0)
 
     # Optimization & budget
-    steps: int = 15000
+    steps: int = 26000
     warmup_steps: int = 1000
     lr: float = 5e-4
     muon_lr: float = 4e-3
@@ -104,11 +111,10 @@ class TreeCrossTrainConfig:
 
 
 def _build_optimizers(model: TreeCrossFormer, cfg: TreeCrossTrainConfig):
-    # NorMuon on hidden 2D weight matrices (excluding embeddings, FP table, and final output heads); AdamW on rest
     muon_p: list[torch.nn.Parameter] = []
     adam_decay: list[torch.nn.Parameter] = []
     adam_nodecay: list[torch.nn.Parameter] = []
-    skip_sub = ("emb", "fp_weight", "embed_out", "score_head", "poe_head", "aux_peak_head")
+    skip_sub = ("emb", "fp_weight", "embed_out", "score_head", "poe_head", "aux_peak_head", "budget_proj", "cleaved_in")
     for name, p in model.named_parameters():
         if not p.requires_grad:
             continue
@@ -183,6 +189,8 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
         use_mist_bias=cfg.use_mist_bias,
         use_atom_update=cfg.use_atom_update,
         use_comparative=cfg.use_comparative,
+        use_cleaved_bond=cfg.use_cleaved_bond,
+        use_intensity_budget=cfg.use_intensity_budget,
         dropout=cfg.dropout,
     )
 
@@ -208,6 +216,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
         print(f"TreeCrossFormer params={n_params:,} device={device}", flush=True)
         opts = _build_optimizers(model, cfg)
         ema = EMA(list(model.parameters()), decay=cfg.ema_decay)
+        bi_queue = SymmetricBiQueue(cfg.bi_queue_size, mcfg.d_embed, device) if cfg.bi_queue_size > 0 else None
 
         start_step = 0
         if cfg.resume and Path(cfg.resume).is_file():
@@ -218,6 +227,8 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             if "opts" in ck and len(ck["opts"]) == len(opts):
                 for o, sd in zip(opts, ck["opts"], strict=True):
                     o.load_state_dict(sd)
+            if bi_queue is not None and "bi_queue" in ck:
+                bi_queue.load_state_dict(ck["bi_queue"])
             start_step = int(ck.get("step", 0))
             print(f"Resumed cleanly from {cfg.resume} at step {start_step}/{cfg.steps}", flush=True)
 
@@ -262,13 +273,18 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             f"GpuMoleculeStore loaded: n_mols={mol_store.n:,} vram={mol_store.nbytes() / (1024**3):.2f}GiB in {time.monotonic() - t_st:.1f}s",
             flush=True,
         )
+        static_mols = cfg.u_groups * cfg.cands
+        static_rows = max(128, ((static_mols * 42) // 136 + 31) // 32 * 32)
+        static_fp = max(131072, static_mols * 520)
         assembler = GpuFragmentAssembler(
             device,
             mol_store=mol_store,
             a_max=cfg.a_max,
-            static_n_mols=cfg.u_groups * cfg.cands,
-            static_n_rows=192,
-            static_fp_cap=262144,
+            static_n_mols=static_mols,
+            static_n_rows=static_rows,
+            static_fp_cap=static_fp,
+            perm_queries=cfg.perm_queries if cfg.perm_var_weight > 0.0 else 0,
+            k_mem=cfg.k_mem,
         )
 
         def save_ckpt(step_now: int, *, final: bool = False) -> None:
@@ -281,6 +297,8 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 "ema": ema.state_dict(),
                 "opts": [o.state_dict() for o in opts],
             }
+            if bi_queue is not None:
+                payload["bi_queue"] = bi_queue.state_dict()
             tmp = run_dir / ".ckpt_last.tmp"
             torch.save(payload, tmp)
             tmp.replace(run_dir / "ckpt_last.pt")
@@ -298,19 +316,27 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                     tmp_e.replace(run_dir / "ema_fixed.pt")
 
         target_steps = start_step + cfg.profile_steps if cfg.profile_steps > 0 else cfg.steps
-        acc = {k: 0.0 for k in ("total", "ce_match", "qce", "gauge", "poe_ce", "bi", "aux_peak", "top1_raw", "top1_cent", "tau_bi", "gnorm")}
+        acc = {
+            k: 0.0
+            for k in (
+                "total", "ce_match", "qce", "gauge", "poe_ce", "perm_var",
+                "bi", "aux_peak", "top1_raw", "top1_cent", "tau_bi", "gnorm",
+            )
+        }
         acc_n = 0
         step_times: list[float] = []
         comp_times: dict[str, list[float]] = {k: [] for k in ("data", "asm", "fwd", "bwd", "opt")}
         last_step = start_step
 
-        model_keys = (
+        use_perm = cfg.perm_queries > 0 and cfg.perm_var_weight > 0.0
+        base_model_keys = (
             "mz", "pmz", "w", "peak_valid", "scan_idx", "adduct", "polarity", "ce",
             "s_valid", "s_add", "s_pol", "s_ce", "s_energy", "ann",
             "fp_idx", "fp_val", "fp_row", "g_feat", "g_kind", "g_mol",
-            "g_bond_pos", "g_bond", "g_mol_tok", "g_tok", "g_len", "mol_bond_adj",
+            "g_bond_pos", "g_bond", "g_mol_tok", "g_tok", "g_len", "mol_bond_adj", "mol_n_frags",
             "cand_mol", "cand_valid", "frag_code", "frag_stat", "frag_atoms", "truth_slot",
         )
+        perm_keys = ("perm_q_idx", "perm_frag_code", "perm_frag_stat", "perm_frag_atoms")
 
         it = iter(loader)
         for step in range(start_step + 1, target_steps + 1):
@@ -323,7 +349,10 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 torch.cuda.synchronize()
             t_a1 = time.perf_counter()
             n_mols_real = int(batch["n_mols"])
-            model_batch = {k: batch[k] for k in model_keys}
+            model_batch = {k: batch[k] for k in base_model_keys}
+            if use_perm and "perm_q_idx" in batch:
+                for pk in perm_keys:
+                    model_batch[pk] = batch[pk]
 
             lrs = _lr_scale(step - 1, cfg)
             set_lr_scale(opts, lrs)
@@ -331,11 +360,12 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 o.zero_grad(set_to_none=True)
 
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-                out = train_model(model_batch, compute_aux=cfg.aux_peak_weight > 0.0)
-            # Trim padded dummy molecule slots from z_mol before cross-formula InfoNCE
+                out = train_model(
+                    model_batch,
+                    compute_aux=cfg.aux_peak_weight > 0.0,
+                    compute_perm=use_perm and ("perm_q_idx" in model_batch),
+                )
             if out.z_mol.shape[0] != n_mols_real:
-                from casmi.treecross.model import TreeCrossOut
-
                 out = TreeCrossOut(
                     score=out.score,
                     poe_bias=out.poe_bias,
@@ -343,19 +373,24 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                     z_mol=out.z_mol[:n_mols_real],
                     log_tau_bi=out.log_tau_bi,
                     aux_peak_pred=out.aux_peak_pred,
+                    score_perm=out.score_perm,
                 )
+            active_q = bi_queue if (bi_queue is not None and step >= cfg.bi_queue_start_step) else None
             loss_out = compute_treecross_loss(
                 out,
                 batch,
                 u_groups=cfg.u_groups,
                 k_mem=cfg.k_mem,
+                ce_cent_frac=cfg.ce_cent_frac,
                 qce_weight=cfg.qce_weight,
                 offdiag_gauge_weight=cfg.offdiag_gauge_weight,
                 truth_gauge_weight=cfg.truth_gauge_weight,
                 poe_weight=cfg.poe_weight,
+                perm_var_weight=cfg.perm_var_weight,
                 bi_weight=cfg.bi_weight,
                 aux_peak_weight=cfg.aux_peak_weight,
                 max_log_tau=cfg.max_log_tau,
+                bi_queue=active_q,
             )
             if is_prof and device.type == "cuda":
                 torch.cuda.synchronize()
@@ -368,6 +403,13 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             for o in opts:
                 o.step()
             ema.update()
+
+            # Enqueue clean owners into FIFO ring buffer AFTER opt.step() once past early rapid drift
+            if bi_queue is not None and step >= cfg.bi_queue_start_step:
+                t_slot = batch["truth_slot"].long()
+                pos_mol = batch["cand_mol"].long().gather(1, t_slot[:, None]).squeeze(1).clamp(0, n_mols_real - 1)
+                bi_queue.enqueue(out.z_spec, out.z_mol[pos_mol], batch["truth_hash"])
+
             last_step = step
 
             if is_prof:
@@ -387,7 +429,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                     print(
                         f"profile step {step - start_step}/{cfg.profile_steps}: {dt_ms:.1f}ms "
                         f"(data={(t_d1-t_s0)*1e3:.1f} asm={(t_a1-t_d1)*1e3:.1f} fwd={(t_f1-t_a1)*1e3:.1f} bwd={(t_b1-t_f1)*1e3:.1f} opt={(t_o1-t_b1)*1e3:.1f}) "
-                        f"tot={loss_out.total.item():.3f} ce={loss_out.ce_match.item():.3f} "
+                        f"tot={loss_out.total.item():.3f} ce={loss_out.ce_match.item():.3f} pv={loss_out.perm_var.item():.3f} "
                         f"t1r={loss_out.top1_raw.item():.3f} t1c={loss_out.top1_cent.item():.3f} vram={vram:.2f}GiB",
                         flush=True,
                     )
@@ -398,6 +440,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             acc["qce"] += float(loss_out.qce.item())
             acc["gauge"] += float(loss_out.gauge.item())
             acc["poe_ce"] += float(loss_out.poe_ce.item())
+            acc["perm_var"] += float(loss_out.perm_var.item())
             acc["bi"] += float(loss_out.bi.item())
             acc["aux_peak"] += float(loss_out.aux_peak.item())
             acc["top1_raw"] += float(loss_out.top1_raw.item())
@@ -411,6 +454,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                     "step": step,
                     "lr_scale": round(lrs, 4),
                     "elapsed_s": round(time.monotonic() - t0, 1),
+                    "q_fill": bi_queue.filled if bi_queue is not None else 0,
                     **{k: round(v / acc_n, 4) for k, v in acc.items()},
                 }
                 print(f"step {step}/{cfg.steps}: {json.dumps(rec)}", flush=True)
@@ -438,7 +482,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                     "median_step_ms": round(med, 2),
                     "mean_step_ms": round(float(np.mean(step_times)) if step_times else 0.0, 2),
                     "breakdown_med_ms": {k: round(float(np.median(v)), 2) if v else 0.0 for k, v in comp_times.items()},
-                    "est_15k_min": round(med * 15000.0 / 60000.0, 2),
+                    "est_13k_min": round(med * 13000.0 / 60000.0, 2),
                     "peak_vram_gib": round(vram, 3),
                     "usage": scope.report(),
                 }),
@@ -459,33 +503,41 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    p = argparse.ArgumentParser(description="Train TreeCrossFormer")
-    p.add_argument("--run-dir", default="runs/treecross/falsifier-v1")
-    p.add_argument("--steps", type=int, default=15000)
+    p = argparse.ArgumentParser(description="Train TreeCrossFormer v3")
+    p.add_argument("--run-dir", default="runs/treecross/v3-clean")
+    p.add_argument("--steps", type=int, default=26000)
     p.add_argument("--warmup-steps", type=int, default=1000)
-    p.add_argument("--u-groups", type=int, default=32)
+    p.add_argument("--u-groups", type=int, default=24)
     p.add_argument("--k-mem", type=int, default=2)
     p.add_argument("--cands", type=int, default=16)
     p.add_argument("--p-max", type=int, default=96)
-    p.add_argument("--s-max", type=int, default=4)
-    p.add_argument("--a-max", type=int, default=96)
+    p.add_argument("--s-max", type=int, default=6)
+    p.add_argument("--a-max", type=int, default=80)
+    p.add_argument("--perm-queries", type=int, default=12)
     p.add_argument("--mol-hidden", type=int, default=1024)
     p.add_argument("--no-fp-seed", action="store_true")
     p.add_argument("--fp-bit-dropout", type=float, default=0.30)
     p.add_argument("--no-tree-bias", action="store_true")
     p.add_argument("--no-mist-bias", action="store_true")
     p.add_argument("--no-atom-update", action="store_true")
+    p.add_argument("--use-comparative", action="store_true")
     p.add_argument("--no-comparative", action="store_true")
+    p.add_argument("--no-cleaved-bond", action="store_true")
+    p.add_argument("--no-intensity-budget", action="store_true")
     p.add_argument("--no-hard-rivals", action="store_true")
     p.add_argument("--n-switch-per-owner", type=int, default=2)
     p.add_argument("--n-gen-per-owner", type=int, default=1)
     p.add_argument("--max-corpus-rivals", type=int, default=4)
     p.add_argument("--e180-weight", type=float, default=0.25)
+    p.add_argument("--ce-cent-frac", type=float, default=0.50)
     p.add_argument("--qce-weight", type=float, default=0.50)
-    p.add_argument("--offdiag-gauge-weight", type=float, default=0.15)
-    p.add_argument("--truth-gauge-weight", type=float, default=0.20)
-    p.add_argument("--poe-weight", type=float, default=0.25)
-    p.add_argument("--bi-weight", type=float, default=0.50)
+    p.add_argument("--offdiag-gauge-weight", type=float, default=0.40)
+    p.add_argument("--truth-gauge-weight", type=float, default=0.80)
+    p.add_argument("--poe-weight", type=float, default=0.50)
+    p.add_argument("--perm-var-weight", type=float, default=0.60)
+    p.add_argument("--bi-weight", type=float, default=0.40)
+    p.add_argument("--bi-queue-size", type=int, default=2048)
+    p.add_argument("--bi-queue-start-step", type=int, default=400)
     p.add_argument("--aux-peak-weight", type=float, default=0.20)
     p.add_argument("--lr", type=float, default=5e-4)
     p.add_argument("--muon-lr", type=float, default=4e-3)
@@ -500,6 +552,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--no-compile", action="store_true")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args(argv)
+    use_comp = bool(args.use_comparative and not args.no_comparative)
     cfg = TreeCrossTrainConfig(
         run_dir=args.run_dir,
         steps=args.steps,
@@ -510,23 +563,30 @@ def main(argv: list[str] | None = None) -> None:
         p_max=args.p_max,
         s_max=args.s_max,
         a_max=args.a_max,
+        perm_queries=args.perm_queries,
         mol_hidden=args.mol_hidden,
         use_fp_seed=not args.no_fp_seed,
         fp_bit_dropout=args.fp_bit_dropout,
         use_tree_bias=not args.no_tree_bias,
         use_mist_bias=not args.no_mist_bias,
         use_atom_update=not args.no_atom_update,
-        use_comparative=not args.no_comparative,
+        use_comparative=use_comp,
+        use_cleaved_bond=not args.no_cleaved_bond,
+        use_intensity_budget=not args.no_intensity_budget,
         include_hard_rivals=not args.no_hard_rivals,
         n_switch_per_owner=args.n_switch_per_owner,
         n_gen_per_owner=args.n_gen_per_owner,
         max_corpus_rivals=args.max_corpus_rivals,
         e180_weight=args.e180_weight,
+        ce_cent_frac=args.ce_cent_frac,
         qce_weight=args.qce_weight,
         offdiag_gauge_weight=args.offdiag_gauge_weight,
         truth_gauge_weight=args.truth_gauge_weight,
         poe_weight=args.poe_weight,
+        perm_var_weight=args.perm_var_weight,
         bi_weight=args.bi_weight,
+        bi_queue_size=args.bi_queue_size,
+        bi_queue_start_step=args.bi_queue_start_step,
         aux_peak_weight=args.aux_peak_weight,
         lr=args.lr,
         muon_lr=args.muon_lr,

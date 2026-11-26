@@ -1,21 +1,30 @@
-"""Unit tests for TreeCrossFormer: architecture invariants, zero-leak glob/PoE isolation, equivariance, and losses."""
+"""Unit tests for TreeCrossFormer v3: CleavedBond, IntensityBudget, Swapped-Perm, SymmetricBiQueue, and isolation."""
 
 from __future__ import annotations
 
-import numpy as np
+import pytest
 import torch
 
-from casmi.inverse.annotate import A_MATCHED, N_ANN, N_ELEMENTS
+from casmi.inverse.annotate import A_MATCHED, N_ANN
 from casmi.inverse.fingerprint import FP_DIM
 from casmi.inverse.fragments import N_FRAGMENT_CODES, N_FRAGMENT_STATS
 from casmi.molgraph import BONDS_PER_TOKEN
 from casmi.molstore import N_ATOM_FEAT
 from casmi.spectra import MAX_CE_VALUES
-from casmi.treecross.losses import compute_treecross_loss
-from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer
+from casmi.treecross.losses import SymmetricBiQueue, compute_treecross_loss
+from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer, TreeCrossOut
 
 
-def _synthetic_batch(u_groups: int = 2, k_mem: int = 2, cands: int = 4, p_max: int = 12, s_max: int = 2, a_max: int = 10, seed: int = 0) -> dict:
+def _synthetic_batch(
+    u_groups: int = 2,
+    k_mem: int = 2,
+    cands: int = 4,
+    p_max: int = 12,
+    s_max: int = 2,
+    a_max: int = 10,
+    perm_queries: int = 2,
+    seed: int = 0,
+) -> dict:
     g = torch.Generator().manual_seed(seed)
     B_q = u_groups * k_mem
     N_mol = u_groups * cands
@@ -23,7 +32,6 @@ def _synthetic_batch(u_groups: int = 2, k_mem: int = 2, cands: int = 4, p_max: i
     n_rows = N_mol
     B_cap = BONDS_PER_TOKEN * row_len
 
-    # Build simple 4..8 atom chains for each molecule
     g_feat = torch.zeros((n_rows * row_len, N_ATOM_FEAT), dtype=torch.uint8)
     g_kind = torch.zeros((n_rows * row_len,), dtype=torch.uint8)
     g_mol = torch.zeros((n_rows * row_len,), dtype=torch.int16)
@@ -45,22 +53,22 @@ def _synthetic_batch(u_groups: int = 2, k_mem: int = 2, cands: int = 4, p_max: i
         g_tok[i, 1 : 1 + n] = base + 1 + torch.arange(n, dtype=torch.int32)
         g_kind[base + 1 : base + 1 + n] = 2
         g_mol[base + 1 : base + 1 + n] = i
-        g_feat[base + 1 : base + 1 + n, 0] = (i % 4)
+        # Mix C (0) and heteroatoms (2=N, 3=O)
+        g_feat[base + 1 : base + 1 + n, 0] = torch.tensor([(a + i) % 4 for a in range(n)], dtype=torch.uint8)
         for a in range(n):
             bond_adj[i, a, a] = 5
         for b in range(n - 1):
             g_bond_pos[i, b, 0] = 1 + b
             g_bond_pos[i, b, 1] = 2 + b
-            g_bond[i, b] = 1 + (b % 3)
-            bond_adj[i, b, b + 1] = 1 + (b % 3)
-            bond_adj[i, b + 1, b] = 1 + (b % 3)
+            bt = 1 + (b % 4)
+            g_bond[i, b] = bt
+            bond_adj[i, b, b + 1] = bt
+            bond_adj[i, b + 1, b] = bt
 
-    # Sparse fingerprints
     fp_idx = torch.randint(0, FP_DIM, (N_mol * 12,), generator=g, dtype=torch.int16)
     fp_val = torch.randint(1, 5, (N_mol * 12,), generator=g, dtype=torch.uint8)
     fp_row = torch.arange(N_mol, dtype=torch.int32).repeat_interleave(12)
 
-    # Shared candidates per group
     cand_mol = torch.zeros((B_q, cands), dtype=torch.int64)
     cand_hash = torch.zeros((B_q, cands), dtype=torch.int64)
     truth_slot = torch.zeros((B_q,), dtype=torch.int64)
@@ -81,19 +89,17 @@ def _synthetic_batch(u_groups: int = 2, k_mem: int = 2, cands: int = 4, p_max: i
     w = w / w.sum(dim=-1, keepdim=True)
     peak_valid = torch.ones((B_q, p_max), dtype=torch.bool)
     peak_valid[:, -2:] = False
-    scan_idx = torch.zeros((B_q, p_max), dtype=torch.int64)
-    scan_idx[:, p_max // 2 :] = 1
+    scan_idx = torch.arange(p_max, dtype=torch.int64)[None, :].expand(B_q, p_max) % s_max
     adduct = torch.full((B_q, p_max), 6, dtype=torch.int64)
     polarity = torch.ones((B_q, p_max), dtype=torch.int64)
     ce = torch.full((B_q, p_max, MAX_CE_VALUES), float("nan"), dtype=torch.float32)
-    ce[:, : p_max // 2, 0] = 10.0
-    ce[:, p_max // 2 :, 0] = 40.0
+    ce[:, :, 0] = 10.0 + 15.0 * scan_idx.float()
     s_valid = torch.ones((B_q, s_max), dtype=torch.bool)
     s_add = torch.full((B_q, s_max), 6, dtype=torch.int64)
     s_pol = torch.ones((B_q, s_max), dtype=torch.int64)
     s_ce = torch.full((B_q, s_max, MAX_CE_VALUES), float("nan"), dtype=torch.float32)
-    s_ce[:, 0, 0] = 10.0
-    s_ce[:, 1, 0] = 40.0
+    for si in range(s_max):
+        s_ce[:, si, 0] = 10.0 + 15.0 * si
     s_energy = torch.rand((B_q, s_max, 4), generator=g, dtype=torch.float32)
 
     ann = torch.zeros((B_q, p_max, N_ANN), dtype=torch.int16)
@@ -104,8 +110,9 @@ def _synthetic_batch(u_groups: int = 2, k_mem: int = 2, cands: int = 4, p_max: i
     frag_code = torch.randint(0, N_FRAGMENT_CODES, (B_q, cands, p_max), generator=g, dtype=torch.uint8)
     frag_stat = torch.rand((B_q, cands, p_max, N_FRAGMENT_STATS), generator=g, dtype=torch.float32)
     frag_atoms = torch.rand((B_q, cands, p_max, a_max), generator=g) > 0.5
+    mol_n_frags = torch.randint(20, 500, (N_mol,), generator=g, dtype=torch.int64).float()
 
-    return {
+    batch = {
         "n_mols": N_mol,
         "mol_hash": mol_hash,
         "cand_mol": cand_mol,
@@ -139,54 +146,144 @@ def _synthetic_batch(u_groups: int = 2, k_mem: int = 2, cands: int = 4, p_max: i
         "g_tok": g_tok,
         "g_len": g_len,
         "mol_bond_adj": bond_adj,
+        "mol_n_frags": mol_n_frags,
         "frag_code": frag_code,
         "frag_stat": frag_stat,
         "frag_atoms": frag_atoms,
     }
+    if perm_queries > 0 and B_q > k_mem:
+        B_p = min(perm_queries, B_q)
+        batch["perm_q_idx"] = (torch.arange(B_p, dtype=torch.int64) + k_mem) % B_q
+        batch["perm_frag_code"] = torch.zeros((B_p, cands, p_max), dtype=torch.uint8)
+        batch["perm_frag_stat"] = torch.zeros((B_p, cands, p_max, N_FRAGMENT_STATS), dtype=torch.float32)
+        batch["perm_frag_atoms"] = torch.zeros((B_p, cands, p_max, a_max), dtype=torch.bool)
+    return batch
 
 
 def _tiny_cfg() -> TreeCrossConfig:
     return TreeCrossConfig(
         d_spec=32, spec_layers=2, spec_heads=4, spec_ffn_mult=2, n_fourier=8, p_max=12, s_max=2,
         d_mol=32, mol_layers=2, mol_heads=4, mol_ffn_mult=2, mol_hidden=64, d_embed=32, a_max=10,
-        d_cross=32, cross_layers=2, cross_heads=4, cross_ffn_mult=2, dropout=0.0,
+        d_cross=32, cross_layers=2, cross_heads=4, cross_ffn_mult=2,
+        use_comparative=False, use_cleaved_bond=True, use_intensity_budget=True, dropout=0.0,
     )
 
 
-def test_treecross_forward_backward_and_poe_isolation():
+def test_treecross_v3_forward_backward_perm_and_poe_isolation():
     torch.manual_seed(0)
     cfg = _tiny_cfg()
     model = TreeCrossFormer(cfg)
     batch = _synthetic_batch()
-    out = model(batch, compute_aux=True)
+    out = model(batch, compute_aux=True, compute_perm=True)
     assert out.score.shape == (4, 4)
     assert out.poe_bias.shape == (4, 4)
+    assert out.score_perm is not None and out.score_perm.shape == (2, 4)
     assert out.z_spec.shape == (4, 32)
     assert out.z_mol.shape == (8, 32)
     assert out.aux_peak_pred is not None and out.aux_peak_pred.shape == (4, 12, 2)
-    assert torch.isfinite(out.score).all()
+    assert torch.isfinite(out.score).all() and torch.isfinite(out.score_perm).all()
 
     loss_out = compute_treecross_loss(out, batch, u_groups=2, k_mem=2)
     assert torch.isfinite(loss_out.total)
+    assert loss_out.perm_var.item() >= 0.0
     loss_out.total.backward()
 
-    # Check non-zero gradients flow on step 0 to key physical modules
+    # Check non-zero gradients flow on step 0 to ALL physical modules (incl. CleavedBond & IntensityBudget!)
     assert model.mist_bias.mlp[-1].weight.grad is not None and model.mist_bias.mlp[-1].weight.grad.abs().sum() > 0
     assert model.tree_bias.mlp[-1].weight.grad is not None and model.tree_bias.mlp[-1].weight.grad.abs().sum() > 0
+    assert model.cleaved_in[-1].weight.grad is not None and model.cleaved_in[-1].weight.grad.abs().sum() > 0
+    assert model.budget_proj[-1].weight.grad is not None and model.budget_proj[-1].weight.grad.abs().sum() > 0
     assert model.layers[0].a2p.q.weight.grad is not None and model.layers[0].a2p.q.weight.grad.abs().sum() > 0
     assert model.layers[0].bond_prop.bond_bias.weight.grad is not None and model.layers[0].bond_prop.bond_bias.weight.grad.abs().sum() > 0
     assert model.mol.fp.fp_weight.grad is not None and model.mol.fp.fp_weight.grad.abs().sum() > 0
 
-    # Verify poe_bias NEVER backpropagates into mol encoder (stop_grad isolation!)
+    # Verify upgraded poe_bias NEVER backpropagates into mol encoder or atom states (strict stop_grad isolation!)
     model.zero_grad(set_to_none=True)
     out2 = model(batch)
     out2.poe_bias.sum().backward()
     assert model.mol.embed_out.weight.grad is None
     assert model.mol.fp.fp_weight.grad is None
+    assert model.mol.atom_ln.weight.grad is None
     assert model.poe_head[0].weight.grad is not None
 
 
-def test_treecross_candidate_permutation_equivariance():
+def test_cleaved_bond_exact_cut_counts_and_full_union_gating():
+    """Verify diagonal code 5 is excluded, single/arom/hetero cuts are exact, and full-molecule union is gated to 0."""
+    model = TreeCrossFormer(_tiny_cfg()).eval()
+    # 1 molecule, 4 atoms: 0(C)-1(O)=2(C)~3(N) -> bond (0,1)=1 (single+het), (1,2)=2 (double+het), (2,3)=4 (arom+het)
+    A = 6
+    a_raw = torch.randn(1, A, 32)
+    a_valid = torch.tensor([[True, True, True, True, False, False]])
+    b_adj = torch.zeros((1, A, A), dtype=torch.long)
+    for i in range(4):
+        b_adj[0, i, i] = 5
+    b_adj[0, 0, 1] = b_adj[0, 1, 0] = 1
+    b_adj[0, 1, 2] = b_adj[0, 2, 1] = 2
+    b_adj[0, 2, 3] = b_adj[0, 3, 2] = 4
+    is_het = torch.tensor([[False, True, False, True, False, False]])
+    n_atoms = torch.tensor([4.0])
+    # Peak 0: fragment {0, 1} -> cleaves bond (1, 2) [double + het]!
+    # Peak 1: full molecule union {0, 1, 2, 3} -> gated to 0!
+    frag_mask = torch.zeros((1, 2, A))
+    frag_mask[0, 0, :2] = 1.0
+    frag_mask[0, 1, :4] = 1.0
+    frag_code = torch.tensor([[11, 21]], dtype=torch.long)  # peak 0: 1-cut, peak 1: 2-cut
+    frag_stat = torch.zeros((1, 2, 3))
+    in_b, out_b, c_feat = model._cleaved_bond_features(
+        frag_mask, a_raw, a_valid, b_adj, is_het, n_atoms, frag_code, frag_stat
+    )
+    # Peak 0: c_s=0, c_m=1 (log1p(1)=0.693), c_ar=0, c_het=1 (0.693), not_full_union=1
+    assert abs(c_feat[0, 0, 0].item()) < 1e-5
+    assert abs(c_feat[0, 0, 1].item() - torch.log1p(torch.tensor(1.0)).item()) < 1e-5
+    assert abs(c_feat[0, 0, 2].item()) < 1e-5
+    assert abs(c_feat[0, 0, 3].item() - torch.log1p(torch.tensor(1.0)).item()) < 1e-5
+    assert abs(c_feat[0, 0, 6].item() - 1.0) < 1e-5
+    # in_border of {0,1} is atom 1 ONLY; out_border is atom 2 ONLY!
+    assert torch.allclose(in_b[0, 0], a_raw[0, 1], atol=1e-5)
+    assert torch.allclose(out_b[0, 0], a_raw[0, 2], atol=1e-5)
+    # Peak 1 (full union): cleaved counts & border pools must all be strictly 0!
+    assert abs(c_feat[0, 1, 6].item()) < 1e-6
+    assert c_feat[0, 1, :4].abs().max().item() < 1e-6
+    assert in_b[0, 1].abs().max().item() < 1e-6 and out_b[0, 1].abs().max().item() < 1e-6
+
+
+def test_symmetric_bi_queue_hash_masking_and_wraparound():
+    dev = torch.device("cpu")
+    q = SymmetricBiQueue(capacity=6, d_embed=8, device=dev)
+    assert q.view() is None
+    zs1 = torch.nn.functional.normalize(torch.randn(4, 8), dim=-1)
+    zm1 = torch.nn.functional.normalize(torch.randn(4, 8), dim=-1)
+    h1 = torch.tensor([10, 20, 30, 40], dtype=torch.int64)
+    q.enqueue(zs1, zm1, h1)
+    assert q.filled == 4 and q.ptr == 4
+    # Wrap around past capacity=6
+    zs2 = torch.nn.functional.normalize(torch.randn(4, 8), dim=-1)
+    zm2 = torch.nn.functional.normalize(torch.randn(4, 8), dim=-1)
+    h2 = torch.tensor([50, 60, 70, 80], dtype=torch.int64)
+    q.enqueue(zs2, zm2, h2)
+    assert q.filled == 6 and q.ptr == 2
+    assert q.hashes.tolist() == [70, 80, 30, 40, 50, 60]
+
+    # Check state_dict round-trip
+    q2 = SymmetricBiQueue(capacity=6, d_embed=8, device=dev)
+    q2.load_state_dict(q.state_dict())
+    assert q2.filled == 6 and q2.ptr == 2 and torch.equal(q2.hashes, q.hashes)
+
+    # Verify loss stays finite with duplicate hashes present in queue
+    batch = _synthetic_batch(u_groups=2, k_mem=2, cands=4)
+    q_dup = SymmetricBiQueue(capacity=8, d_embed=32, device=dev)
+    q_dup.enqueue(
+        torch.nn.functional.normalize(torch.randn(4, 32), dim=-1),
+        torch.nn.functional.normalize(torch.randn(4, 32), dim=-1),
+        batch["truth_hash"].clone(),  # 100% duplicate hashes -> must all be masked cleanly!
+    )
+    model = TreeCrossFormer(_tiny_cfg())
+    out = model(batch, compute_perm=True)
+    lo = compute_treecross_loss(out, batch, u_groups=2, k_mem=2, bi_queue=q_dup)
+    assert torch.isfinite(lo.bi) and torch.isfinite(lo.total)
+
+
+def test_treecross_candidate_permutation_and_zeroshot_eval_shapes():
     torch.manual_seed(1)
     model = TreeCrossFormer(_tiny_cfg()).eval()
     batch = _synthetic_batch()
@@ -202,16 +299,20 @@ def test_treecross_candidate_permutation_equivariance():
         s1 = model(b2).score
     assert torch.allclose(s1, s0[:, perm], atol=1e-5, rtol=1e-5)
 
+    # Zero-shot eval with LARGER S=6, P=20, A=14 than trained (S=2, P=12, A=10)!
+    b_wide = _synthetic_batch(p_max=20, s_max=6, a_max=14, perm_queries=0, seed=7)
+    with torch.no_grad():
+        s_wide = model(b_wide).score
+    assert s_wide.shape == (4, 4) and torch.isfinite(s_wide).all()
+
 
 def test_treecross_tree_and_mist_ablation_and_empty_graph_safety():
     torch.manual_seed(2)
     model = TreeCrossFormer(_tiny_cfg()).eval()
-    # Non-zero init of bias output heads to verify ablation toggles work cleanly
     with torch.no_grad():
         model.tree_bias.mlp[-1].weight.fill_(0.25)
         model.mist_bias.mlp[-1].weight.fill_(0.25)
     batch = _synthetic_batch()
-    # Make molecule 0 an empty graph (g_len=1, zero heavy atoms) -> must stay 100% finite!
     batch["g_len"][0] = 1
     with torch.no_grad():
         s_full = model(batch).score
@@ -223,11 +324,10 @@ def test_treecross_tree_and_mist_ablation_and_empty_graph_safety():
     assert not torch.allclose(s_full, s_nomist, atol=1e-4)
 
 
-def test_donor_centered_gauge_penalizes_query_independent_prior():
+def test_donor_centered_gauge_and_perm_var_penalize_query_independent_prior():
     batch = _synthetic_batch(u_groups=2, k_mem=2, cands=4)
     B_q, C = 4, 4
     base_score = torch.zeros((B_q, C), dtype=torch.float32)
-    # Query-independent constant bias b(c) across all queries in each formula group
     bias = torch.tensor([[2.0, -1.0, 0.5, -1.5]], dtype=torch.float32).expand(B_q, C)
     dummy = dict(
         poe_bias=torch.zeros((B_q, C)),
@@ -236,15 +336,16 @@ def test_donor_centered_gauge_penalizes_query_independent_prior():
         log_tau_bi=torch.tensor(2.0),
         aux_peak_pred=None,
     )
-    from casmi.treecross.model import TreeCrossOut
-
-    l0 = compute_treecross_loss(TreeCrossOut(score=base_score, **dummy), batch, u_groups=2, k_mem=2, bi_weight=0.0, aux_peak_weight=0.0)
-    l1 = compute_treecross_loss(TreeCrossOut(score=base_score + bias, **dummy), batch, u_groups=2, k_mem=2, bi_weight=0.0, aux_peak_weight=0.0)
-    assert l0.gauge.item() < 1e-6
-    assert l1.gauge.item() > 0.15
-
-
-import pytest
+    l0 = compute_treecross_loss(
+        TreeCrossOut(score=base_score, score_perm=base_score[:2], **dummy),
+        batch, u_groups=2, k_mem=2, bi_weight=0.0, aux_peak_weight=0.0,
+    )
+    l1 = compute_treecross_loss(
+        TreeCrossOut(score=base_score + bias, score_perm=base_score[:2] + bias[:2], **dummy),
+        batch, u_groups=2, k_mem=2, bi_weight=0.0, aux_peak_weight=0.0,
+    )
+    assert l0.gauge.item() < 1e-6 and l0.perm_var.item() < 1e-6
+    assert l1.gauge.item() > 0.40 and l1.perm_var.item() > 1.0
 
 
 @pytest.mark.slow(reason="Muon inductor compile on CPU")
@@ -262,7 +363,7 @@ def test_treecross_optimizer_and_ema_step():
         set_lr_scale(opts, 0.5 * (step + 1))
         for o in opts:
             o.zero_grad(set_to_none=True)
-        out = model(batch, compute_aux=True)
+        out = model(batch, compute_aux=True, compute_perm=True)
         lo = compute_treecross_loss(out, batch, u_groups=2, k_mem=2)
         lo.total.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)

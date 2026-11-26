@@ -1,19 +1,21 @@
-"""TreeCrossFormer: factorized bidirectional Peak<->Atom + MIST/Fragmentation-Tree + Comparative Axial Cross-Encoder.
+"""TreeCrossFormer: factorized bidirectional Peak<->Atom + MIST/Fragmentation-Tree + Cleaved-Bond Cross-Encoder.
 
-Key physical & anti-leakage properties:
+Key physical & anti-leakage properties (v3):
   1. Multi-scan bag encoder (`d_spec=384`, `6` layers) with Mass-RoPE, scan-relation bias (CE delta, adduct/polarity),
-     and `q_strip_density` invariance across `<=4` scans packed into `P=96` peaks.
+     and `q_strip_density` invariance across `<=6` train / `<=8` eval scans (`P=96` train / `P=128` eval).
   2. CountFP-seeded 6-layer Graphormer (`1/sqrt(nnz)` scaled, `fp_bit_dropout=0.30`) whose global token enriches atom
      contexts inside the graph encoder, then is **strictly dropped** before CrossHead KV (`LayerNorm`'d heavy atoms only)
      so CrossHead cannot shortcut via a 1-hop CountFP/corpus-prior `f(c)`.
   3. 0.08-ms candidate-specific fragmentation-tree pair bias `B_tree(c, i, j)` via one BF16 GEMM `O = M @ M.T`
-     (subgraph containment, complementary cleavage, shared-core Jaccard) fused with cut-free MIST formula-difference
-     `f_i - f_j` + cross-CE breakdown pair bias `B_mist(i, j)` (covers rearrangements & >=3-cut cascades!).
-  4. Unconditional `[mean_in, mean_out]` fragment/neutral-loss atom pooling + interleaved `Peak->Atom`,
-     `Peak<->Peak (B_mist + B_tree)`, bidirectional `Atom<-Peak + bond-neighbor propagation`, and
-     candidate-comparative axial attention (`CandComparativeBlock`).
-  5. Algebraic `f(c)` immunity via donor-centered matching/gauge loss, training-only PoE prior absorber
-     `b(stop_grad(z_mol))` (discarded at eval), and truth-only cut-free peak-intensity/subformula anchor.
+     fused with cut-free MIST formula-difference `f_i - f_j` + cross-CE breakdown pair bias `B_mist(i, j)`.
+  4. Ambiguity-gated on-the-fly **Cleaved-Bond Chemistry** (`single/multi/arom/hetero` cleaved counts + 1-GEMM
+     `in_border`/`out_border` cleaved-endpoint atom pooling, excluding diagonal `5` and full-union corruption)
+     + **Observed-Intensity Mass-Accounting Budget** (`0/1/2-cut-clean/2-cut-h2/subform-unexplained/unmatched`,
+     `n_frags`-adjusted 2-cut excess, and per-scan `[min, mean, max, std]` coverage).
+  5. Algebraic `f(c)` immunity via donor-centered matching/gauge (`0.50*ce_cent + 0.50*ce_adj`, `l_off=0.40, l_t=0.80`),
+     upgraded training-only detached PoE prior absorber (`[z_mol, a_mean, log1p(n_atoms), log1p(n_frags)]`, discarded at
+     eval), checkpointed wrong-formula swapped-spectrum `L_perm_var` (zeroed `ann`, exact `match_fragments`), and
+     symmetric `Q=2048` owner-only FIFO `bi` queue.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from typing import NamedTuple
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.utils.checkpoint import checkpoint as grad_checkpoint
 
 from casmi.forward.model import ForwardConfig
 from casmi.forward.model import MoleculeEncoder as GraphEncoder
@@ -41,6 +44,9 @@ from casmi.spectra import MAX_CE_VALUES
 _KEY_ELEM_IDX = (0, 1, 2, 3, 4, 5)  # C, H, N, O, P, S
 _HAL_ELEM_IDX = (6, 7, 8, 9)  # F, Cl, Br, I
 
+N_CLEAVED_FEATURES = 8
+N_BUDGET_FEATURES = 13
+
 
 @dataclass
 class TreeCrossConfig:
@@ -52,7 +58,7 @@ class TreeCrossConfig:
     n_fourier: int = 64
     n_adducts: int = 32
     p_max: int = 96
-    s_max: int = 4
+    s_max: int = 6
 
     # Molecule encoder (CountFP-seeded 6L Graphormer)
     d_mol: int = 256
@@ -61,7 +67,7 @@ class TreeCrossConfig:
     mol_ffn_mult: int = 4
     mol_hidden: int = 1024
     d_embed: int = 512
-    a_max: int = 96
+    a_max: int = 80
     use_fp_seed: bool = True
     fp_bit_dropout: float = 0.30
 
@@ -73,7 +79,9 @@ class TreeCrossConfig:
     use_tree_bias: bool = True
     use_mist_bias: bool = True
     use_atom_update: bool = True
-    use_comparative: bool = True
+    use_comparative: bool = False
+    use_cleaved_bond: bool = True
+    use_intensity_budget: bool = True
     dropout: float = 0.10
 
 
@@ -84,6 +92,7 @@ class TreeCrossOut(NamedTuple):
     z_mol: torch.Tensor  # (N_mol, d_embed) unit molecule embedding
     log_tau_bi: torch.Tensor  # () learnable InfoNCE temperature
     aux_peak_pred: torch.Tensor | None = None  # (B_q, P, 2) truth-only peak intensity/subformula anchor
+    score_perm: torch.Tensor | None = None  # (B_perm, C) wrong-formula swapped-spectrum scores for L_perm_var
 
 
 class NormalizedFpEncoder(nn.Module):
@@ -153,15 +162,16 @@ class GraphTowerNoLeak(nn.Module):
         self,
         batch: dict[str, torch.Tensor],
         n_mols: int,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return `(z_mol (N, d_embed), atom_states (N, A_max, d_mol), atom_valid (N, A_max), bond_adj (N, A_max, A_max))`."""
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return `(z_mol, atom_states, atom_valid, bond_adj, is_hetero)`."""
         if self.fp is not None:
             glob = self.fp(batch["fp_idx"], batch["fp_val"], batch["fp_row"], n_mols)
         else:
             glob = self.null_glob.expand(n_mols, -1)
         pair = graph_pairs(batch)
+        g_feat = batch["g_feat"].long()
         x_flat, g = self.graph(
-            batch["g_feat"].long(),
+            g_feat,
             batch["g_kind"].long(),
             pair.long(),
             batch["g_mol_tok"].long(),
@@ -174,9 +184,12 @@ class GraphTowerNoLeak(nn.Module):
         n_atoms = (batch["g_len"][:n_mols].long() - 1).clamp(min=0, max=A)  # (N,)
         atom_valid = torch.arange(A, device=g.device)[None, :] < n_atoms[:, None]
         atom_states = self.atom_ln(x_flat[g_tok]) * atom_valid[..., None].to(x_flat.dtype)
+        # Element index 0 is Carbon ("C") in casmi.chem.ELEMENTS -> heteroatom mask (N, O, P, S, halogens, ...)
+        atom_elem = g_feat[g_tok, 0]
+        is_hetero = (atom_elem != 0) & atom_valid
         z_mol = F.normalize(self.embed_out(g.float()), dim=-1, eps=1e-6)
         bond_adj = batch["mol_bond_adj"][:n_mols, :A, :A].long()  # (N, A, A) in 0..5
-        return z_mol, atom_states, atom_valid, bond_adj
+        return z_mol, atom_states, atom_valid, bond_adj, is_hetero
 
 
 class MultiScanBagEncoder(nn.Module):
@@ -217,7 +230,6 @@ class MultiScanBagEncoder(nn.Module):
         s_pol: torch.Tensor,
         s_ce: torch.Tensor,
     ) -> torch.Tensor:
-        # s_ce: (B, S, MAX_CE_VALUES) float32 (NaN if missing)
         known = torch.isfinite(s_ce)
         has = known.any(-1)  # (B, S)
         ce_m = torch.where(known, s_ce, 0.0).sum(-1) / known.sum(-1).clamp(min=1).float()
@@ -232,19 +244,19 @@ class MultiScanBagEncoder(nn.Module):
 
     def forward(
         self,
-        mz: torch.Tensor,  # (B, P) float64
-        pmz: torch.Tensor,  # (B, P) float32
-        w: torch.Tensor,  # (B, P) float32 (normalized per scan)
-        valid: torch.Tensor,  # (B, P) bool
-        scan_idx: torch.Tensor,  # (B, P) int64
-        adduct: torch.Tensor,  # (B, P) int64
-        polarity: torch.Tensor,  # (B, P) int64
-        ce: torch.Tensor,  # (B, P, MAX_CE_VALUES) float32
-        s_valid: torch.Tensor,  # (B, S) bool
-        s_add: torch.Tensor,  # (B, S) int64
-        s_pol: torch.Tensor,  # (B, S) int64
-        s_ce: torch.Tensor,  # (B, S, MAX_CE_VALUES) float32
-        s_energy: torch.Tensor,  # (B, S, 4) float32
+        mz: torch.Tensor,
+        pmz: torch.Tensor,
+        w: torch.Tensor,
+        valid: torch.Tensor,
+        scan_idx: torch.Tensor,
+        adduct: torch.Tensor,
+        polarity: torch.Tensor,
+        ce: torch.Tensor,
+        s_valid: torch.Tensor,
+        s_add: torch.Tensor,
+        s_pol: torch.Tensor,
+        s_ce: torch.Tensor,
+        s_energy: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         B, P = mz.shape
         loss = (pmz.double() - mz).clamp(min=-50.0)
@@ -262,7 +274,6 @@ class MultiScanBagEncoder(nn.Module):
         )
         x = self.peak_in(p_feat)
 
-        # Per-peak scan condition (zero density leakage: only physics & energy quantiles)
         known = torch.isfinite(ce)
         has_ce = known.any(-1, keepdim=True).float()
         ce_mean = torch.where(known, ce, 0.0).sum(-1, keepdim=True) / known.sum(-1, keepdim=True).clamp(min=1).float()
@@ -282,7 +293,6 @@ class MultiScanBagEncoder(nn.Module):
 
         cos, sin = self.rope.angles(mz)
         sb = self._scan_bias(s_valid, s_add, s_pol, s_ce)
-        # Precompute (B, H, P, P) bias once for all 6 layers
         H, S = sb.shape[1], sb.shape[2]
         idx_i = si[:, None, :, None].expand(B, H, P, P)
         idx_j = si[:, None, None, :].expand(B, H, P, P)
@@ -295,7 +305,6 @@ class MultiScanBagEncoder(nn.Module):
             x = blk(x, self.rope, cos, sin, valid, si, sb, repeat_k=1, precomputed_attn_bias=p_bias)
         qp = self.ln(x) * valid[..., None].to(x.dtype)
 
-        # Multi-head attention pool -> unit bag embedding z_spec (for cross-formula InfoNCE)
         att = self.pool_q(qp).masked_fill(~valid[..., None], -1e9)
         pw = F.softmax(att.float(), dim=1).to(qp.dtype)  # (B, P, 4)
         pooled = torch.einsum("bph,bpd->bhd", pw, qp).reshape(B, -1)
@@ -317,29 +326,27 @@ class MISTPairBias(nn.Module):
 
     def forward(
         self,
-        ann: torch.Tensor,  # (B, P, N_ANN) int16
-        w: torch.Tensor,  # (B, P) float32
-        ce: torch.Tensor,  # (B, P, MAX_CE_VALUES) float32
-        valid: torch.Tensor,  # (B, P) bool
+        ann: torch.Tensor,
+        w: torch.Tensor,
+        ce: torch.Tensor,
+        valid: torch.Tensor,
     ) -> torch.Tensor:
         with torch.autocast(ann.device.type, enabled=False):
-            f = ann[..., :N_ELEMENTS].float()  # (B, P, 16)
-            matched = (ann[..., A_MATCHED] > 0) & valid  # (B, P)
+            f = ann[..., :N_ELEMENTS].float()
+            matched = (ann[..., A_MATCHED] > 0) & valid
             both_m = (matched[:, :, None] & matched[:, None, :]).float()
 
-            df = f[:, :, None, :] - f[:, None, :, :]  # (B, P, P, 16): f_i - f_j
-            is_sub_ji = (df >= -1e-4).all(dim=-1).float() * both_m  # f_j <= f_i (i -> j cascade)
-            is_sub_ij = (df <= 1e-4).all(dim=-1).float() * both_m  # f_i <= f_j (j -> i cascade)
-            same_sub = ((df.abs() < 1e-4).all(dim=-1)).float() * both_m  # same subformula across CE scans!
+            df = f[:, :, None, :] - f[:, None, :, :]
+            is_sub_ji = (df >= -1e-4).all(dim=-1).float() * both_m
+            is_sub_ij = (df <= 1e-4).all(dim=-1).float() * both_m
+            same_sub = ((df.abs() < 1e-4).all(dim=-1)).float() * both_m
 
-            key_df = df[..., _KEY_ELEM_IDX]  # (B, P, P, 6): C, H, N, O, P, S
-            hal_df = df[..., _HAL_ELEM_IDX].sum(dim=-1, keepdim=True)  # (B, P, P, 1)
-            elem_feat = torch.sign(torch.cat([key_df, hal_df], dim=-1)) * torch.log1p(
-                torch.cat([key_df, hal_df], dim=-1).abs()
-            )
-            elem_feat = elem_feat * both_m[..., None]
+            key_df = df[..., _KEY_ELEM_IDX]
+            hal_df = df[..., _HAL_ELEM_IDX].sum(dim=-1, keepdim=True)
+            elem_df = torch.cat([key_df, hal_df], dim=-1)
+            elem_feat = torch.sign(elem_df) * torch.log1p(elem_df.abs()) * both_m[..., None]
 
-            rdbe = 1.0 + (f * self.rdbe_w).sum(dim=-1)  # (B, P)
+            rdbe = 1.0 + (f * self.rdbe_w).sum(dim=-1)
             d_rdbe = ((rdbe[:, :, None] - rdbe[:, None, :]) / 5.0).clamp(-3.0, 3.0) * both_m
 
             lw = torch.log(w.float().clamp(min=1e-4))
@@ -356,15 +363,15 @@ class MISTPairBias(nn.Module):
                     is_sub_ji[..., None],
                     is_sub_ij[..., None],
                     same_sub[..., None],
-                    elem_feat,  # 7
+                    elem_feat,
                     d_rdbe[..., None],
                     log_w_ratio[..., None],
                     dce[..., None],
                     both_ce[..., None],
                 ],
                 dim=-1,
-            )  # (B, P, P, 14)
-            return self.mlp(feat).permute(0, 3, 1, 2)  # (B, H, P, P)
+            )
+            return self.mlp(feat).permute(0, 3, 1, 2)
 
 
 class FragTreePairBias(nn.Module):
@@ -377,20 +384,19 @@ class FragTreePairBias(nn.Module):
         nn.init.zeros_(self.mlp[-1].bias)
 
     def forward(self, frag_mask: torch.Tensor, n_atoms: torch.Tensor) -> torch.Tensor:
-        """`frag_mask`: `(N_pair, P, A)` float/bf16 in {0, 1}; `n_atoms`: `(N_pair,)` float."""
         m_bf = frag_mask.to(torch.bfloat16) if frag_mask.device.type == "cuda" else frag_mask.float()
-        overlap = torch.bmm(m_bf, m_bf.transpose(1, 2)).float()  # (N, P, P) = |G_i ∩ G_j|
-        sz = frag_mask.float().sum(dim=-1)  # (N, P)
+        overlap = torch.bmm(m_bf, m_bf.transpose(1, 2)).float()
+        sz = frag_mask.float().sum(dim=-1)
         sz_i = sz[:, :, None]
         sz_j = sz[:, None, :]
         both = ((sz_i > 0.5) & (sz_j > 0.5)).float()
-        cont_ji = (overlap / sz_j.clamp(min=1.0)) * both  # |G_i ∩ G_j| / |G_j|
-        cont_ij = (overlap / sz_i.clamp(min=1.0)) * both  # |G_i ∩ G_j| / |G_i|
+        cont_ji = (overlap / sz_j.clamp(min=1.0)) * both
+        cont_ij = (overlap / sz_i.clamp(min=1.0)) * both
         jacc = (overlap / (sz_i + sz_j - overlap).clamp(min=1.0)) * both
         disjoint = (overlap < 0.5).float()
         comp = disjoint * ((sz_i + sz_j) / n_atoms.float().clamp(min=1.0)[:, None, None]).clamp(max=1.5) * both
         feat = torch.stack([cont_ji, cont_ij, jacc, comp, both], dim=-1)
-        return self.mlp(feat).permute(0, 3, 1, 2)  # (N, H, P, P)
+        return self.mlp(feat).permute(0, 3, 1, 2)
 
 
 class CrossAttn(nn.Module):
@@ -422,7 +428,6 @@ class CrossAttn(nn.Module):
         q = self.q(self.ln_q(x)).view(N, Lq, H, hd).transpose(1, 2)
         k, v = self.kv(self.ln_kv(kv)).view(N, -1, 2, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
         q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
-        # Guard all-masked rows (empty graphs) so softmax never produces NaN
         any_kv = kv_valid.any(dim=-1, keepdim=True)
         safe_kv = kv_valid | (~any_kv & (torch.arange(kv.shape[1], device=kv.device)[None, :] == 0))
         if attn_bias is not None:
@@ -455,9 +460,8 @@ class BondNeighborAttn(nn.Module):
         H, hd = self.heads, self.hd
         q, k, v = self.qkv(self.ln(a)).view(N, A, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
         q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
-        # Head-major one-hot matmul (no 4M-thread embedding atomicAdd contention into row 0!)
         codes = torch.arange(6, device=a.device)[None, :, None, None]
-        onehot = (bond_adj.clamp(0, 5)[:, None] == codes).to(q.dtype)  # (N, 6, A, A)
+        onehot = (bond_adj.clamp(0, 5)[:, None] == codes).to(q.dtype)
         bias = torch.bmm(self.bond_bias.weight.T.to(q.dtype).expand(N, -1, -1), onehot.flatten(2)).view(N, H, A, A)
         eye = torch.eye(A, device=a.device, dtype=torch.bool)[None, None, :, :]
         bias = bias.masked_fill(~(atom_valid[:, None, None, :] | eye), _neg_mask(q.dtype))
@@ -501,27 +505,25 @@ class TreeCrossAxialLayer(nn.Module):
 
     def forward(
         self,
-        x: torch.Tensor,  # (N_pair, P, d)
-        a: torch.Tensor,  # (N_pair, A, d)
-        peak_valid: torch.Tensor,  # (N_pair, P)
-        atom_valid: torch.Tensor,  # (N_pair, A)
-        bond_adj: torch.Tensor,  # (N_pair, A, A)
-        frag_mask: torch.Tensor,  # (N_pair, P, A)
-        peak_pair_bias: torch.Tensor,  # (N_pair, H, P, P)
+        x: torch.Tensor,
+        a: torch.Tensor,
+        peak_valid: torch.Tensor,
+        atom_valid: torch.Tensor,
+        bond_adj: torch.Tensor,
+        frag_mask: torch.Tensor,
+        peak_pair_bias: torch.Tensor,
         rope: MassRoPE,
-        cos: torch.Tensor,  # (N_pair, 1, P, hd)
-        sin: torch.Tensor,  # (N_pair, 1, P, hd)
+        cos: torch.Tensor,
+        sin: torch.Tensor,
         B_q: int,
         C: int,
-        cand_valid: torch.Tensor,  # (B_q, C)
+        cand_valid: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         N, P, d = x.shape
         H, hd = self.heads, self.hd
 
-        # 1. Peak -> Atom cross-attention (heavy atoms ONLY, NO glob!)
         x = x + self.p2a(x, a, atom_valid)
 
-        # 2. Peak <-> Peak self-attention with MassRoPE + B_mist + B_tree
         q, k, v = self.qkv_p(self.ln_p(x)).view(N, P, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
         q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
         q = rope.apply(q, cos, sin)
@@ -531,15 +533,13 @@ class TreeCrossAxialLayer(nn.Module):
         x = x + self.drop(self.ffn_p(self.ln_pf(x)))
         x = x * peak_valid[..., None].to(x.dtype)
 
-        # 3. Bidirectional Atom <- Peak accounting + 1 bond-neighbor propagation pass
         if self.a2p is not None:
-            hit_bias = (self.a2p_hit_bias * frag_mask.transpose(1, 2)[:, None, :, :]).contiguous()  # (N, H, A, P)
+            hit_bias = (self.a2p_hit_bias * frag_mask.transpose(1, 2)[:, None, :, :]).contiguous()
             a = a + self.a2p(a, x, peak_valid, attn_bias=hit_bias)
             a = self.bond_prop(a, atom_valid, bond_adj)
             a = a + self.drop(self.ffn_a(self.ln_af(a)))
             a = a * atom_valid[..., None].to(a.dtype)
 
-        # 4. Candidate-comparative axial attention at every peak
         if self.cand is not None:
             x4 = x.view(B_q, C, P, d)
             x4 = self.cand(x4, cand_valid, cand_valid)
@@ -548,7 +548,7 @@ class TreeCrossAxialLayer(nn.Module):
 
 
 class TreeCrossFormer(nn.Module):
-    """Full end-to-end TreeCrossFormer scorer."""
+    """Full end-to-end TreeCrossFormer scorer (v3: CleavedBond + IntensityBudget + Checkpointed Swapped-Perm)."""
 
     def __init__(self, cfg: TreeCrossConfig):
         super().__init__()
@@ -562,7 +562,16 @@ class TreeCrossFormer(nn.Module):
         self.frag_code_emb = nn.Embedding(N_FRAGMENT_CODES, d)
         self.frag_stat_in = nn.Linear(N_FRAGMENT_STATS, d)
         self.frag_pool_ln = nn.LayerNorm(cfg.d_mol)
-        self.frag_pool_proj = nn.Linear(2 * cfg.d_mol, d)
+        pool_blocks = 4 if cfg.use_cleaved_bond else 2
+        self.frag_pool_proj = nn.Linear(pool_blocks * cfg.d_mol, d)
+        self.cleaved_in = (
+            nn.Sequential(nn.Linear(N_CLEAVED_FEATURES, d), nn.GELU(), nn.Linear(d, d))
+            if cfg.use_cleaved_bond
+            else None
+        )
+        if self.cleaved_in is not None:
+            nn.init.zeros_(self.cleaved_in[-1].weight)
+            nn.init.zeros_(self.cleaved_in[-1].bias)
         self.atom_in = nn.Linear(cfg.d_mol, d) if cfg.d_mol != d else nn.Identity()
 
         self.mist_bias = MISTPairBias(cfg.cross_heads) if cfg.use_mist_bias else None
@@ -586,6 +595,16 @@ class TreeCrossFormer(nn.Module):
         self.atom_delta_proj = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d))
         nn.init.normal_(self.atom_delta_proj[-1].weight, std=0.02)
         nn.init.zeros_(self.atom_delta_proj[-1].bias)
+
+        self.budget_proj = (
+            nn.Sequential(nn.Linear(N_BUDGET_FEATURES, 64), nn.GELU(), nn.Linear(64, d))
+            if cfg.use_intensity_budget
+            else None
+        )
+        if self.budget_proj is not None:
+            nn.init.zeros_(self.budget_proj[-1].weight)
+            nn.init.zeros_(self.budget_proj[-1].bias)
+
         self.post_cand = CandComparativeBlock(d, cfg.cross_heads, cfg.dropout) if cfg.use_comparative else None
         self.final_ln = nn.LayerNorm(d)
         self.score_head = nn.Linear(d, 1)
@@ -593,17 +612,290 @@ class TreeCrossFormer(nn.Module):
         # Cross-formula InfoNCE learnable temperature (clamped <= log(25))
         self.log_tau_bi = nn.Parameter(torch.tensor(math.log(14.0)))
 
-        # Training-only detached PoE structure-prior absorber (DISCARDED at eval!)
-        self.poe_head = nn.Sequential(nn.Linear(cfg.d_embed, 128), nn.GELU(), nn.Linear(128, 1))
+        # Upgraded training-only detached PoE structure-prior absorber (DISCARDED at eval!)
+        # Reads `[z_mol, a_mean, log1p(n_atoms), log1p(n_frags)]` detached so it absorbs 100% of static priors.
+        self.poe_head = nn.Sequential(
+            nn.Linear(cfg.d_embed + cfg.d_mol + 2, 256),
+            nn.GELU(),
+            nn.Linear(256, 1),
+        )
         nn.init.zeros_(self.poe_head[-1].weight)
         nn.init.zeros_(self.poe_head[-1].bias)
 
-        # Training-only cut-free truth peak intensity & subformula anchor (prevents k=2 donor-centering collapse)
+        # Training-only cut-free truth peak intensity & subformula anchor
         self.aux_peak_head = nn.Sequential(
             nn.Linear(d + N_ANN_FEATURES, d),
             nn.GELU(),
-            nn.Linear(d, 2),  # [predicted log-intensity logit, subformula presence logit]
+            nn.Linear(d, 2),
         )
+
+    def _cleaved_bond_features(
+        self,
+        frag_mask: torch.Tensor,  # (N_pair, P, A) bf16/fp32
+        a_raw: torch.Tensor,  # (N_pair, A, d_mol)
+        a_valid: torch.Tensor,  # (N_pair, A) bool
+        b_adj: torch.Tensor,  # (N_pair, A, A) long in 0..5 (5=self!)
+        is_hetero: torch.Tensor,  # (N_pair, A) bool
+        n_atoms: torch.Tensor,  # (N_pair,) float
+        frag_code: torch.Tensor,  # (N_pair, P) long
+        frag_stat: torch.Tensor,  # (N_pair, P, 3) float
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Ambiguity-gated cleaved-bond counts + 1-GEMM border-atom pooling (strictly excludes diagonal 5!)."""
+        dtype = a_raw.dtype
+        m = frag_mask.to(dtype)
+        m_cnt = m.float().sum(dim=-1)  # (N, P)
+        matched = m_cnt > 0.5
+        not_full_union = matched & (m_cnt < (n_atoms[:, None] - 0.5))
+        not_m = (a_valid[:, None, :] & (~(m > 0.5))).to(dtype)
+
+        # Strict bond masks (NEVER `b_adj > 0`, because diagonal is 5!)
+        a_all = ((b_adj >= 1) & (b_adj <= 4)).to(dtype)
+        ma = torch.bmm(m, a_all)  # (N, P, A): # of neighbors of atom v inside M
+        deg = a_all.sum(dim=-1)  # (N, A)
+        out_border = ((ma > 0.5) & (not_m > 0.5) & not_full_union[..., None]).to(dtype)
+        in_border = (((deg[:, None, :] - ma) > 0.5) & (m > 0.5) & not_full_union[..., None]).to(dtype)
+
+        in_b_mean = torch.bmm(in_border, a_raw) / in_border.sum(dim=-1, keepdim=True).clamp(min=1.0)
+        out_b_mean = torch.bmm(out_border, a_raw) / out_border.sum(dim=-1, keepdim=True).clamp(min=1.0)
+
+        # 4 cleaved-bond type reductions (single, multi=double|triple, aromatic, heteroatom-adjacent)
+        a_s = (b_adj == 1).to(dtype)
+        a_m = ((b_adj == 2) | (b_adj == 3)).to(dtype)
+        a_ar = (b_adj == 4).to(dtype)
+        a_het = a_all * (is_hetero[:, :, None] | is_hetero[:, None, :]).to(dtype)
+
+        c_s = (torch.bmm(m, a_s) * not_m).float().sum(dim=-1).clamp(min=0.0)
+        c_m = (torch.bmm(m, a_m) * not_m).float().sum(dim=-1).clamp(min=0.0)
+        c_ar = (torch.bmm(m, a_ar) * not_m).float().sum(dim=-1).clamp(min=0.0)
+        c_het = (torch.bmm(m, a_het) * not_m).float().sum(dim=-1).clamp(min=0.0)
+        c_tot = (c_s + c_m + c_ar).clamp(min=0.0)
+
+        g_nf = not_full_union.float()
+        is_hit = (frag_code > 0) & matched
+        best_cuts = torch.where(is_hit, (frag_code - 1).clamp(min=0) // 10, 0).float()
+        cleaved_ratio = (c_tot / best_cuts.clamp(min=1.0)).clamp(max=4.0) * g_nf
+        is_unambig = torch.exp(-frag_stat[..., 0].float().clamp(min=0.0)) * is_hit.float()
+        het_frac = (c_het / c_tot.clamp(min=1.0)).clamp(max=1.0) * g_nf
+
+        c_feat = torch.stack(
+            [
+                torch.log1p(c_s) * g_nf,
+                torch.log1p(c_m) * g_nf,
+                torch.log1p(c_ar) * g_nf,
+                torch.log1p(c_het) * g_nf,
+                cleaved_ratio,
+                is_unambig,
+                g_nf,
+                het_frac,
+            ],
+            dim=-1,
+        )
+        return in_b_mean, out_b_mean, c_feat
+
+    def _intensity_budget_features(
+        self,
+        w_pair: torch.Tensor,  # (N_pair, P) float32
+        pmz_pair: torch.Tensor,  # (N_pair, P) float32
+        p_valid: torch.Tensor,  # (N_pair, P) bool
+        scan_idx_pair: torch.Tensor,  # (N_pair, P) long
+        n_scans_cap: int,
+        ann_matched: torch.Tensor,  # (N_pair, P) bool
+        frag_code: torch.Tensor,  # (N_pair, P) long
+        frag_stat: torch.Tensor,  # (N_pair, P, 3) float
+        n_frags_pair: torch.Tensor,  # (N_pair,) float
+    ) -> torch.Tensor:
+        """13-dim strictly spectrum-grounded observed-intensity explanation budget (guards against n_frags bias)."""
+        with torch.autocast(w_pair.device.type, enabled=False):
+            w_p = w_pair.float().clamp(min=0.0) * p_valid.float()
+            w_sum = w_p.sum(dim=-1, keepdim=True).clamp(min=1e-6)
+            w_bag = w_p / w_sum
+
+            is_hit = (frag_code > 0) & p_valid
+            c_m1 = (frag_code - 1).clamp(min=0)
+            cuts = c_m1 // 10
+            abs_dh = ((c_m1 % 10) // 2 - 2).abs()
+
+            hit_0 = is_hit & (cuts == 0)
+            hit_1 = is_hit & (cuts == 1)
+            hit_2c = is_hit & (cuts >= 2) & (abs_dh <= 1)
+            hit_2h = is_hit & (cuts >= 2) & (abs_dh >= 2)
+            sub_only = (~is_hit) & ann_matched & p_valid
+            unmatched = (~is_hit) & (~ann_matched) & p_valid
+
+            w_0 = (w_bag * hit_0.float()).sum(dim=-1)
+            w_1 = (w_bag * hit_1.float()).sum(dim=-1)
+            w_2c = (w_bag * hit_2c.float()).sum(dim=-1)
+            w_2h = (w_bag * hit_2h.float()).sum(dim=-1)
+            w_sub = (w_bag * sub_only.float()).sum(dim=-1)
+            w_unm = (w_bag * unmatched.float()).sum(dim=-1)
+
+            # n_frags-adjusted 2-cut excess suppresses high-fragment-count random hits on table_perm
+            pmz_m = (pmz_pair.float() * p_valid.float()).sum(dim=-1) / p_valid.float().sum(dim=-1).clamp(min=1.0)
+            exp_rand = (n_frags_pair.float() * 0.04 / pmz_m.clamp(min=100.0)).clamp(0.0, 0.5)
+            w_2c_excess = w_2c - exp_rand
+
+            is_unambig = torch.exp(-frag_stat[..., 0].float().clamp(min=0.0)) * is_hit.float()
+            w_hit_tot = (w_bag * is_hit.float()).sum(dim=-1)
+            w_abs_err = (w_bag * frag_stat[..., 2].float().abs() * is_hit.float()).sum(dim=-1) / w_hit_tot.clamp(min=1e-4)
+            w_unambig = (w_bag * is_unambig).sum(dim=-1)
+
+            # Per-scan explained intensity [min, mean, max, std] (targets >= 5 scans & H1 12-scan bags!)
+            N = w_p.shape[0]
+            S = max(1, int(n_scans_cap))
+            si = scan_idx_pair.clamp(0, S - 1)
+            sc_tot = torch.zeros((N, S), dtype=torch.float32, device=w_p.device).scatter_add_(1, si, w_p)
+            sc_hit = torch.zeros((N, S), dtype=torch.float32, device=w_p.device).scatter_add_(1, si, w_p * is_hit.float())
+            sc_ok = sc_tot > 1e-5
+            e_s = torch.where(sc_ok, sc_hit / sc_tot.clamp(min=1e-6), 0.0)
+            n_sc = sc_ok.float().sum(dim=-1).clamp(min=1.0)
+            e_mean = e_s.sum(dim=-1) / n_sc
+            e_min = torch.where(sc_ok, e_s, 1e9).amin(dim=-1)
+            e_min = torch.where(sc_ok.any(dim=-1), e_min, 0.0)
+            e_max = torch.where(sc_ok, e_s, -1e9).amax(dim=-1)
+            e_max = torch.where(sc_ok.any(dim=-1), e_max, 0.0)
+            e_var = (torch.where(sc_ok, (e_s - e_mean[:, None]).square(), 0.0).sum(dim=-1) / n_sc).clamp(min=0.0)
+            e_std = torch.sqrt(e_var + 1e-6)
+
+            return torch.stack(
+                [w_0, w_1, w_2c, w_2h, w_sub, w_unm, w_2c_excess, w_abs_err, w_unambig, e_min, e_mean, e_max, e_std],
+                dim=-1,
+            )
+
+    def _score_cross(
+        self,
+        qp: torch.Tensor,  # (B_q, P, d_spec)
+        mz: torch.Tensor,  # (B_q, P) float64
+        pmz: torch.Tensor,  # (B_q, P) float32
+        w: torch.Tensor,  # (B_q, P) float32
+        peak_valid: torch.Tensor,  # (B_q, P) bool
+        scan_idx: torch.Tensor,  # (B_q, P) long
+        ce: torch.Tensor,  # (B_q, P, MAX_CE_VALUES) float32
+        ann: torch.Tensor,  # (B_q, P, N_ANN) or (B_q, C, P, N_ANN) int16
+        n_scans_cap: int,
+        mol_atoms: torch.Tensor,  # (N_mol, A, d_mol)
+        mol_atom_valid: torch.Tensor,  # (N_mol, A) bool
+        mol_bond_adj: torch.Tensor,  # (N_mol, A, A) long
+        mol_is_hetero: torch.Tensor,  # (N_mol, A) bool
+        mol_n_frags: torch.Tensor,  # (N_mol,) float32
+        cand_mol: torch.Tensor,  # (B_q, C) long
+        cand_valid: torch.Tensor,  # (B_q, C) bool
+        frag_code: torch.Tensor,  # (B_q, C, P) uint8/long
+        frag_stat: torch.Tensor,  # (B_q, C, P, 3) float32
+        frag_atoms: torch.Tensor,  # (B_q, C, P, A) bool/uint8
+        *,
+        disable_tree_bias: bool = False,
+        disable_mist_bias: bool = False,
+    ) -> torch.Tensor:
+        B_q, P = mz.shape
+        C = cand_mol.shape[1]
+        N_mol = mol_atoms.shape[0]
+        A = frag_atoms.shape[-1]
+        N_pair = B_q * C
+
+        flat_cm = cand_mol.clamp(0, N_mol - 1).reshape(-1)
+        a_raw = mol_atoms[flat_cm]
+        a_valid = mol_atom_valid[flat_cm]
+        b_adj = mol_bond_adj[flat_cm]
+        is_het = mol_is_hetero[flat_cm]
+        n_frags_p = mol_n_frags[flat_cm]
+        n_atoms = a_valid.float().sum(dim=-1)
+
+        frag_mask = (frag_atoms.reshape(N_pair, P, A).bool() & a_valid[:, None, :]).to(a_raw.dtype)
+        matched = frag_mask.sum(dim=-1, keepdim=True) > 0.5
+        rest_mask = ((a_valid[:, None, :] & (~(frag_mask > 0.5))) & matched).to(a_raw.dtype)
+        in_mean = torch.bmm(frag_mask, a_raw) / frag_mask.sum(dim=-1, keepdim=True).clamp(min=1.0)
+        out_mean = torch.bmm(rest_mask, a_raw) / rest_mask.sum(dim=-1, keepdim=True).clamp(min=1.0)
+
+        fc_flat = frag_code.reshape(N_pair, P).long().clamp(0, N_FRAGMENT_CODES - 1)
+        fs_flat = frag_stat.reshape(N_pair, P, N_FRAGMENT_STATS).float()
+
+        if self.cfg.use_cleaved_bond and self.cleaved_in is not None:
+            in_b, out_b, c_feat = self._cleaved_bond_features(
+                frag_mask, a_raw, a_valid, b_adj, is_het, n_atoms, fc_flat, fs_flat
+            )
+            frag_pool = self.frag_pool_proj(
+                torch.cat(
+                    [
+                        self.frag_pool_ln(in_mean),
+                        self.frag_pool_ln(out_mean),
+                        self.frag_pool_ln(in_b),
+                        self.frag_pool_ln(out_b),
+                    ],
+                    dim=-1,
+                )
+            )
+            cleaved_emb = self.cleaved_in(c_feat.to(in_mean.dtype))
+        else:
+            frag_pool = self.frag_pool_proj(
+                torch.cat([self.frag_pool_ln(in_mean), self.frag_pool_ln(out_mean)], dim=-1)
+            )
+            cleaved_emb = None
+
+        qp_proj = self.q_in(qp).unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
+        if ann.dim() == 3:
+            ann_feat_q = annotation_features(ann)
+            ann_proj = self.ann_in(ann_feat_q).unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
+            ann_matched_p = (ann[..., A_MATCHED] > 0).unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
+        else:
+            ann_flat = ann.reshape(N_pair, P, -1)
+            ann_proj = self.ann_in(annotation_features(ann_flat))
+            ann_matched_p = ann_flat[..., A_MATCHED] > 0
+
+        fc_oh = F.one_hot(fc_flat, N_FRAGMENT_CODES).to(qp_proj.dtype)
+        f_code = fc_oh @ self.frag_code_emb.weight.to(qp_proj.dtype)
+        f_stat = self.frag_stat_in(fs_flat)
+        p_valid_pair = peak_valid.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
+        x = qp_proj + ann_proj + f_code + f_stat + frag_pool
+        if cleaved_emb is not None:
+            x = x + cleaved_emb
+        x = x * p_valid_pair[..., None].to(qp_proj.dtype)
+
+        eye_p = torch.eye(P, device=x.device, dtype=torch.bool)[None, None, :, :]
+        pair_bias = torch.zeros((N_pair, self.cfg.cross_heads, P, P), dtype=torch.float32, device=x.device)
+        if self.mist_bias is not None and not disable_mist_bias:
+            if ann.dim() == 3:
+                bm = self.mist_bias(ann, w, ce, peak_valid)
+                pair_bias = pair_bias + bm.unsqueeze(1).expand(B_q, C, -1, P, P).reshape(N_pair, -1, P, P)
+            else:
+                w_p = w.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
+                ce_p = ce.unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
+                pair_bias = pair_bias + self.mist_bias(ann.reshape(N_pair, P, -1), w_p, ce_p, p_valid_pair)
+        if self.tree_bias is not None and not disable_tree_bias:
+            pair_bias = pair_bias + self.tree_bias(frag_mask, n_atoms)
+        pair_bias = pair_bias.to(x.dtype).masked_fill(~(p_valid_pair[:, None, None, :] | eye_p), _neg_mask(x.dtype)).contiguous()
+
+        cos_q, sin_q = self.cross_rope.angles(mz)
+        cos_p = cos_q.repeat_interleave(C, dim=0)
+        sin_p = sin_q.repeat_interleave(C, dim=0)
+
+        a_init = self.atom_in(a_raw) * a_valid[..., None].to(x.dtype)
+        a = a_init
+
+        for layer in self.layers:
+            x, a = layer(x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, self.cross_rope, cos_p, sin_p, B_q, C, cand_valid)
+
+        x_ln = self.peak_ln(x)
+        att = self.peak_pool(x_ln).masked_fill(~p_valid_pair[..., None], -1e9)
+        pw = F.softmax(att.float(), dim=1).to(x_ln.dtype)
+        h_peak = self.peak_out(torch.einsum("nph,npd->nhd", pw, x_ln).reshape(N_pair, -1))
+        h_atom_delta = ((a - a_init) * a_valid[..., None].to(a.dtype)).sum(dim=1) / n_atoms.clamp(min=1.0)[:, None].to(a.dtype)
+        h_flat = h_peak + self.atom_delta_proj(h_atom_delta)
+
+        if self.cfg.use_intensity_budget and self.budget_proj is not None:
+            w_pair = w.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
+            pmz_pair = pmz.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
+            si_pair = scan_idx.unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
+            b_feat = self._intensity_budget_features(
+                w_pair, pmz_pair, p_valid_pair, si_pair, n_scans_cap, ann_matched_p, fc_flat, fs_flat, n_frags_p
+            )
+            h_flat = h_flat + self.budget_proj(b_feat.to(h_flat.dtype))
+
+        h = h_flat.view(B_q, C, -1)
+        if self.post_cand is not None:
+            h = self.post_cand(h, cand_valid, cand_valid)
+
+        with torch.autocast(x.device.type, enabled=False):
+            return self.score_head(self.final_ln(h.float())).squeeze(-1)
 
     def forward(
         self,
@@ -612,27 +904,15 @@ class TreeCrossFormer(nn.Module):
         disable_tree_bias: bool = False,
         disable_mist_bias: bool = False,
         compute_aux: bool = False,
+        compute_perm: bool = False,
     ) -> TreeCrossOut:
-        """Run full multi-scan + GraphTower + TreeCrossAxial pass.
-
-        Expects:
-          - Spectrum bag fields: `mz (B_q, P)`, `pmz (B_q, P)`, `w (B_q, P)`, `peak_valid (B_q, P)`,
-            `scan_idx (B_q, P)`, `adduct (B_q, P)`, `polarity (B_q, P)`, `ce (B_q, P, MAX_CE_VALUES)`,
-            `s_valid (B_q, S)`, `s_add (B_q, S)`, `s_pol (B_q, S)`, `s_ce (B_q, S, MAX_CE_VALUES)`,
-            `s_energy (B_q, S, 4)`, `ann (B_q, P, N_ANN)` (shared per bag; or `(B_q, C, P, N_ANN)` if multi-formula eval).
-          - Molecule fields for `N_mol` unique batch molecules (`fp_idx, fp_val, fp_row, g_feat, g_kind, g_mol,
-            g_bond_pos, g_bond, g_mol_tok, g_tok, g_len, mol_bond_adj`).
-          - Pair mapping: `cand_mol (B_q, C)` int64 indexing into `0..N_mol-1`, `cand_valid (B_q, C)` bool,
-            `frag_code (B_q, C, P)` uint8/int64, `frag_stat (B_q, C, P, 3)` float32,
-            `frag_atoms (B_q, C, P, A_max)` bool/uint8.
-        """
         mz = batch["mz"]
         B_q, P = mz.shape
-        cand_mol = batch["cand_mol"].long()  # (B_q, C)
-        cand_valid = batch["cand_valid"].bool()  # (B_q, C)
+        cand_mol = batch["cand_mol"].long()
+        cand_valid = batch["cand_valid"].bool()
         C = cand_mol.shape[1]
         N_mol = batch["g_len"].shape[0]
-        A = batch["frag_atoms"].shape[-1]
+        n_scans_cap = int(batch["s_valid"].shape[1])
 
         # 1. Encode all query bags ONCE (`O(B_q)`) and all unique molecules ONCE (`O(N_mol)`)
         qp, z_spec, _, _, _ = self.spec(
@@ -650,85 +930,93 @@ class TreeCrossFormer(nn.Module):
             batch["s_ce"],
             batch["s_energy"],
         )
-        z_mol, mol_atoms, mol_atom_valid, mol_bond_adj = self.mol(batch, N_mol)
+        z_mol, mol_atoms, mol_atom_valid, mol_bond_adj, mol_is_hetero = self.mol(batch, N_mol)
+        if "mol_n_frags" in batch:
+            mol_n_frags = batch["mol_n_frags"][:N_mol].float()
+        else:
+            mol_n_frags = torch.zeros((N_mol,), dtype=torch.float32, device=mz.device)
 
-        # 2. Gather per-pair candidate heavy-atom states (NO `glob` token!)
-        flat_cm = cand_mol.clamp(0, N_mol - 1).reshape(-1)  # (N_pair,)
-        N_pair = B_q * C
-        a_raw = mol_atoms[flat_cm]  # (N_pair, A, d_mol)
-        a_valid = mol_atom_valid[flat_cm]  # (N_pair, A)
-        b_adj = mol_bond_adj[flat_cm]  # (N_pair, A, A)
-        n_atoms = a_valid.float().sum(dim=-1)  # (N_pair,)
-
-        # 3. Unconditional `[mean_in, mean_out]` fragment & neutral-loss atom pooling
-        frag_mask = (batch["frag_atoms"].reshape(N_pair, P, A).bool() & a_valid[:, None, :]).to(a_raw.dtype)
-        matched = frag_mask.sum(dim=-1, keepdim=True) > 0.5  # (N_pair, P, 1)
-        rest_mask = ((a_valid[:, None, :] & (~(frag_mask > 0.5))) & matched).to(a_raw.dtype)
-        in_mean = torch.bmm(frag_mask, a_raw) / frag_mask.sum(dim=-1, keepdim=True).clamp(min=1.0)
-        out_mean = torch.bmm(rest_mask, a_raw) / rest_mask.sum(dim=-1, keepdim=True).clamp(min=1.0)
-        frag_pool = self.frag_pool_proj(
-            torch.cat([self.frag_pool_ln(in_mean), self.frag_pool_ln(out_mean)], dim=-1)
+        # 2. Score real `(B_q, C)` pairs
+        score = self._score_cross(
+            qp,
+            mz,
+            batch["pmz"],
+            batch["w"],
+            batch["peak_valid"],
+            batch["scan_idx"],
+            batch["ce"],
+            batch["ann"],
+            n_scans_cap,
+            mol_atoms,
+            mol_atom_valid,
+            mol_bond_adj,
+            mol_is_hetero,
+            mol_n_frags,
+            cand_mol,
+            cand_valid,
+            batch["frag_code"],
+            batch["frag_stat"],
+            batch["frag_atoms"],
+            disable_tree_bias=disable_tree_bias,
+            disable_mist_bias=disable_mist_bias,
         )
 
-        # 4. Assemble initial peak tokens `(N_pair, P, d_cross)`
-        qp_proj = self.q_in(qp).unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
-        ann = batch["ann"]
-        if ann.dim() == 3:
-            ann_feat_q = annotation_features(ann)  # (B_q, P, N_ANN_FEATURES)
-            ann_proj = self.ann_in(ann_feat_q).unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
-        else:
-            ann_feat_p = annotation_features(ann.reshape(N_pair, P, -1))
-            ann_proj = self.ann_in(ann_feat_p)
-        fc_oh = F.one_hot(batch["frag_code"].reshape(N_pair, P).long().clamp(0, N_FRAGMENT_CODES - 1), N_FRAGMENT_CODES).to(qp_proj.dtype)
-        f_code = fc_oh @ self.frag_code_emb.weight.to(qp_proj.dtype)
-        f_stat = self.frag_stat_in(batch["frag_stat"].reshape(N_pair, P, N_FRAGMENT_STATS).float())
-        p_valid_pair = batch["peak_valid"].unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
-        x = (qp_proj + ann_proj + f_code + f_stat + frag_pool) * p_valid_pair[..., None].to(qp_proj.dtype)
+        # 3. Optional checkpointed wrong-formula swapped-spectrum pass (`B_perm` slice, zeroed `ann`, exact `match_fragments`)
+        score_perm = None
+        if compute_perm and "perm_q_idx" in batch:
+            p_idx = batch["perm_q_idx"].long()  # (B_perm,) source spectrum index (different formula group!)
+            B_p = p_idx.shape[0]
+            qp_p = qp[p_idx]
+            mz_p = mz[p_idx]
+            pmz_p = batch["pmz"][p_idx]
+            w_p = batch["w"][p_idx]
+            pv_p = batch["peak_valid"][p_idx]
+            si_p = batch["scan_idx"][p_idx]
+            ce_p = batch["ce"][p_idx]
+            # Zeroed `ann` matches `table_perm` diff-formula annotation distribution (zero subformula/precursor hits)
+            ann_zero = torch.zeros((B_p, P, batch["ann"].shape[-1]), dtype=batch["ann"].dtype, device=mz.device)
 
-        # 5. Build combined Peak<->Peak pair bias: `B_mist (cut-free)` + `B_tree (0.08ms M @ M.T)`
-        eye_p = torch.eye(P, device=x.device, dtype=torch.bool)[None, None, :, :]
-        pair_bias = torch.zeros((N_pair, self.cfg.cross_heads, P, P), dtype=torch.float32, device=x.device)
-        if self.mist_bias is not None and not disable_mist_bias:
-            if ann.dim() == 3:
-                bm = self.mist_bias(ann, batch["w"], batch["ce"], batch["peak_valid"])  # (B_q, H, P, P)
-                pair_bias = pair_bias + bm.unsqueeze(1).expand(B_q, C, -1, P, P).reshape(N_pair, -1, P, P)
-            else:
-                w_p = batch["w"].unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
-                ce_p = batch["ce"].unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
-                pair_bias = pair_bias + self.mist_bias(ann.reshape(N_pair, P, -1), w_p, ce_p, p_valid_pair)
-        if self.tree_bias is not None and not disable_tree_bias:
-            pair_bias = pair_bias + self.tree_bias(frag_mask, n_atoms)
-        pair_bias = pair_bias.to(x.dtype).masked_fill(~(p_valid_pair[:, None, None, :] | eye_p), _neg_mask(x.dtype)).contiguous()
+            def _perm_fn(
+                _qp, _mz, _pmz, _w, _pv, _si, _ce, _ann,
+                _ma, _mav, _mba, _mhet, _mnf, _cm, _cv, _fc, _fs, _fa,
+            ):
+                return self._score_cross(
+                    _qp, _mz, _pmz, _w, _pv, _si, _ce, _ann, n_scans_cap,
+                    _ma, _mav, _mba, _mhet, _mnf, _cm, _cv, _fc, _fs, _fa,
+                    disable_tree_bias=disable_tree_bias,
+                    disable_mist_bias=disable_mist_bias,
+                )
 
-        cos_q, sin_q = self.cross_rope.angles(mz)  # (B_q, H, P, hd)
-        cos_p = cos_q.repeat_interleave(C, dim=0)
-        sin_p = sin_q.repeat_interleave(C, dim=0)
+            score_perm = grad_checkpoint(
+                _perm_fn,
+                qp_p, mz_p, pmz_p, w_p, pv_p, si_p, ce_p, ann_zero,
+                mol_atoms, mol_atom_valid, mol_bond_adj, mol_is_hetero, mol_n_frags,
+                cand_mol[:B_p], cand_valid[:B_p],
+                batch["perm_frag_code"], batch["perm_frag_stat"], batch["perm_frag_atoms"],
+                use_reentrant=False,
+            )
 
-        a_init = self.atom_in(a_raw) * a_valid[..., None].to(x.dtype)
-        a = a_init
-
-        # 6. Run 3 factorized bidirectional TreeCrossAxial layers
-        for layer in self.layers:
-            x, a = layer(x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, self.cross_rope, cos_p, sin_p, B_q, C, cand_valid)
-
-        # 7. Dual Peak + Atom-Accounting Delta Readout + Post-Pool Comparative Block
-        x_ln = self.peak_ln(x)
-        att = self.peak_pool(x_ln).masked_fill(~p_valid_pair[..., None], -1e9)
-        pw = F.softmax(att.float(), dim=1).to(x_ln.dtype)
-        h_peak = self.peak_out(torch.einsum("nph,npd->nhd", pw, x_ln).reshape(N_pair, -1))
-        h_atom_delta = ((a - a_init) * a_valid[..., None].to(a.dtype)).sum(dim=1) / n_atoms.clamp(min=1.0)[:, None].to(a.dtype)
-        h = (h_peak + self.atom_delta_proj(h_atom_delta)).view(B_q, C, -1)
-        if self.post_cand is not None:
-            h = self.post_cand(h, cand_valid, cand_valid)
-
-        with torch.autocast(x.device.type, enabled=False):
-            score = self.score_head(self.final_ln(h.float())).squeeze(-1)  # (B_q, C)
-            poe_bias = self.poe_head(z_mol[flat_cm].detach().float()).view(B_q, C)
+        # 4. Training-only detached PoE prior absorber (reads `[z_mol, a_mean, log1p(n_atoms), log1p(n_frags)]`)
+        flat_cm = cand_mol.clamp(0, N_mol - 1).reshape(-1)
+        with torch.autocast(mz.device.type, enabled=False):
+            n_at_m = mol_atom_valid.float().sum(dim=-1)
+            a_mean_m = (mol_atoms.float() * mol_atom_valid[..., None].float()).sum(dim=1) / n_at_m.clamp(min=1.0)[:, None]
+            poe_feat = torch.cat(
+                [
+                    z_mol.detach().float(),
+                    a_mean_m.detach(),
+                    torch.log1p(n_at_m)[:, None],
+                    torch.log1p(mol_n_frags.clamp(min=0.0))[:, None],
+                ],
+                dim=-1,
+            )
+            poe_mol = self.poe_head(poe_feat).squeeze(-1)  # (N_mol,)
+            poe_bias = poe_mol[flat_cm].view(B_q, C)
 
             aux_pred = None
-            if compute_aux and "truth_slot" in batch and ann.dim() == 3:
-                # Truth-only cut-free peak anchor: predict observed intensity & subformula match from truth atom mean
-                t_slot = batch["truth_slot"].long()  # (B_q,)
+            if compute_aux and "truth_slot" in batch and batch["ann"].dim() == 3:
+                ann_feat_q = annotation_features(batch["ann"])
+                t_slot = batch["truth_slot"].long()
                 t_mol_idx = cand_mol.gather(1, t_slot[:, None]).squeeze(1).clamp(0, N_mol - 1)
                 t_a = self.atom_in(mol_atoms[t_mol_idx])
                 t_v = mol_atom_valid[t_mol_idx]
@@ -743,4 +1031,5 @@ class TreeCrossFormer(nn.Module):
             z_mol=z_mol,
             log_tau_bi=self.log_tau_bi,
             aux_peak_pred=aux_pred,
+            score_perm=score_perm,
         )

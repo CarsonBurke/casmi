@@ -942,6 +942,8 @@ class GpuFragmentAssembler:
         static_n_mols: int = 0,
         static_n_rows: int = 0,
         static_fp_cap: int = 0,
+        perm_queries: int = 0,
+        k_mem: int = 2,
     ):
         self.device = device
         self.mol_store = mol_store
@@ -950,6 +952,8 @@ class GpuFragmentAssembler:
         self.static_n_mols = static_n_mols
         self.static_n_rows = static_n_rows
         self.static_fp_cap = static_fp_cap
+        self.perm_queries = int(perm_queries)
+        self.k_mem = int(k_mem)
         self.elem_mass = torch.as_tensor(ELEMENT_MASSES, dtype=torch.float64, device=device)
         if device.type == "cuda":
             from casmi.kernels.fragment_match import log1p_table
@@ -1095,6 +1099,9 @@ class GpuFragmentAssembler:
         out["g_tok"] = g_tok
         out["g_len"] = g_len
         out["mol_bond_adj"] = bond_adj
+        mol_n_frags = torch.zeros((M,), dtype=torch.float32, device=dev)
+        mol_n_frags[:N] = f_len_t.float()
+        out["mol_n_frags"] = mol_n_frags
         return atoms_t, g_rec_t, f_src_t, f_len_t, f_hi_t
 
     def assemble(self, host_batch: dict) -> dict[str, torch.Tensor]:
@@ -1127,6 +1134,7 @@ class GpuFragmentAssembler:
             f_lo_ref = out["f_lo"]
             f_hi_ref = out["f_hi"]
             f_cuts_ref = out["f_cuts"]
+            out["mol_n_frags"] = f_len_t.float()
 
         # 1. Expand compact `ann_rec (B_q, P, ANN_BYTES)` -> `ann (B_q, P, N_ANN)` int16
         B_q, P = out["mz"].shape
@@ -1134,12 +1142,25 @@ class GpuFragmentAssembler:
         _expand(out["ann_rec"], out["bag_formula"][:, None, :], ann)
         out["ann"] = ann
 
-        # 2. Run multi-adduct multi-scan GPU fragment matching
+        # 2. Zero-sync single-kernel multi-adduct multi-scan GPU fragment matching (real + optional swapped perm slice)
         C = out["cand_mol"].shape[1]
         A = self.a_max
-        frag_code = torch.zeros((B_q, C, P), dtype=torch.uint8, device=dev)
-        frag_stat = torch.zeros((B_q, C, P, N_FRAGMENT_STATS), dtype=torch.float32, device=dev)
-        frag_atoms = torch.zeros((B_q, C, P, A), dtype=torch.bool, device=dev)
+        S = out["s_valid"].shape[1]
+        B_p = min(self.perm_queries, B_q) if (self.perm_queries > 0 and B_q > self.k_mem) else 0
+
+        frag_code = torch.zeros((B_q * C, P), dtype=torch.int32, device=dev)
+        frag_stat = torch.zeros((B_q * C, P, N_FRAGMENT_STATS), dtype=torch.float32, device=dev)
+        frag_atoms = torch.zeros((B_q * C, P, A), dtype=torch.uint8, device=dev)
+
+        if B_p > 0:
+            perm_q_np = (np.arange(B_p, dtype=np.int64) + self.k_mem) % B_q
+            out["perm_q_idx"] = torch.from_numpy(perm_q_np).to(dev)
+            perm_frag_code = torch.zeros((B_p * C, P), dtype=torch.int32, device=dev)
+            perm_frag_stat = torch.zeros((B_p * C, P, N_FRAGMENT_STATS), dtype=torch.float32, device=dev)
+            perm_frag_atoms = torch.zeros((B_p * C, P, A), dtype=torch.uint8, device=dev)
+        else:
+            perm_q_np = None
+            perm_frag_code = perm_frag_stat = perm_frag_atoms = None
 
         n_frags = int(f_len_t.sum().item())
         if n_frags > 0 and dev.type == "cuda":
@@ -1161,45 +1182,84 @@ class GpuFragmentAssembler:
             frag_hi = torch.where(hi_off >= 0, hi_off + loc_f, -1)
             masses = fragment_masses(f_lo_ref, f_hi_ref, frag_src, frag_hi, mol_f, atom_mass)
 
-            S = out["s_valid"].shape[1]
-            s_ok = out["s_valid"] & (~torch.isnan(out["s_deltas"][..., 0]))
-            for s_i in range(S):
-                active_b = torch.nonzero(s_ok[:, s_i], as_tuple=False).squeeze(-1)
-                if active_b.numel() == 0:
-                    continue
-                is_s = out["peak_valid"][active_b] & (out["scan_idx"][active_b] == s_i)
-                if not is_s.any():
-                    continue
-                Ba = active_b.numel()
-                q_mz = torch.where(is_s, out["mz"][active_b], torch.full_like(out["mz"][active_b], -1e9)).contiguous()
-                n_q = torch.full((Ba,), P, dtype=torch.int32, device=dev)
-                deltas_s = out["s_deltas"][active_b, s_i].contiguous()
+            # Build ALL (real + swapped perm) active (pair, scan) indices on CPU -> ZERO torch.nonzero GPU syncs!
+            sv_np = np.asarray(host_batch["s_valid"], dtype=np.bool_)
+            sd_np = np.asarray(host_batch["s_deltas"], dtype=np.float64)
+            cv_np = np.asarray(host_batch["cand_valid"], dtype=np.bool_)
+            cm_np = np.asarray(host_batch["cand_mol"], dtype=np.int64)
+            s_ok_np = sv_np & (~np.isnan(sd_np[..., 0]))
 
-                cv_s = out["cand_valid"][active_b]
-                pair_bc = torch.nonzero(cv_s, as_tuple=False)
-                if pair_bc.numel() == 0:
-                    continue
-                p_b = pair_bc[:, 0]
-                p_c = pair_bc[:, 1]
-                p_mol = out["cand_mol"][active_b[p_b], p_c].to(torch.int32)
-                p_spec = p_b.to(torch.int32)
-                p_dest = torch.arange(len(p_b), dtype=torch.int32, device=dev)
+            # Real active triples (b, c, s): (B_q, C, S)
+            real_mask = cv_np[:, :, None] & s_ok_np[:, None, :]
+            rb, rc, rs = np.nonzero(real_mask)
+            n_real = len(rb)
+            r_mol = cm_np[rb, rc].astype(np.int32)
+            r_spec = (rb * S + rs).astype(np.int32)
+            r_bc = (rb * C + rc).astype(np.int64)
 
-                o_code = torch.zeros((len(p_b), P), dtype=torch.uint8, device=dev)
-                o_atoms = torch.zeros((len(p_b), P, MAX_ATOMS), dtype=torch.uint8, device=dev)
-                o_stat = torch.zeros((len(p_b), P, N_FRAGMENT_STATS), dtype=torch.float32, device=dev)
+            if B_p > 0 and perm_q_np is not None:
+                p_s_ok = s_ok_np[perm_q_np]  # (B_p, S)
+                perm_mask = cv_np[:B_p, :, None] & p_s_ok[:, None, :]
+                pb, pc, ps = np.nonzero(perm_mask)
+                n_perm = len(pb)
+                p_src_b = perm_q_np[pb]
+                pm_mol = cm_np[pb, pc].astype(np.int32)
+                pm_spec = (p_src_b * S + ps).astype(np.int32)
+                pm_bc = (pb * C + pc).astype(np.int64)
+                all_mol = np.concatenate([r_mol, pm_mol])
+                all_spec = np.concatenate([r_spec, pm_spec])
+            else:
+                n_perm = 0
+                all_mol = r_mol
+                all_spec = r_spec
+
+            n_tot = len(all_mol)
+            if n_tot > 0:
+                ar_s = torch.arange(S, device=dev)[None, :, None]
+                # (B_q, S, P) -> (B_q * S, P): mask peaks belonging to each scan slot
+                is_s_all = out["peak_valid"][:, None, :] & (out["scan_idx"][:, None, :] == ar_s)
+                q_mz_flat = torch.where(
+                    is_s_all,
+                    out["mz"][:, None, :].expand(B_q, S, P),
+                    torch.full((B_q, S, P), -1e9, dtype=out["mz"].dtype, device=dev),
+                ).reshape(B_q * S, P).contiguous()
+                deltas_flat = out["s_deltas"].reshape(B_q * S, 2).contiguous()
+                n_q = torch.full((B_q * S,), P, dtype=torch.int32, device=dev)
+                is_s_flat = is_s_all.reshape(B_q * S, P)
+
+                p_mol_t = torch.from_numpy(all_mol).to(dev)
+                p_spec_t = torch.from_numpy(all_spec).to(dev)
+                p_dest_t = torch.arange(n_tot, dtype=torch.int32, device=dev)
+
+                o_code = torch.zeros((n_tot, P), dtype=torch.uint8, device=dev)
+                o_atoms = torch.zeros((n_tot, P, MAX_ATOMS), dtype=torch.uint8, device=dev)
+                o_stat = torch.zeros((n_tot, P, N_FRAGMENT_STATS), dtype=torch.float32, device=dev)
                 match_fragments(
-                    p_mol, p_spec, p_dest, f_start_local, f_len_t, f_src_t, f_hi_t,
-                    masses, f_cuts_ref, f_lo_ref, f_hi_ref, q_mz, n_q, deltas_s, self.log1p,
+                    p_mol_t, p_spec_t, p_dest_t, f_start_local, f_len_t, f_src_t, f_hi_t,
+                    masses, f_cuts_ref, f_lo_ref, f_hi_ref, q_mz_flat, n_q, deltas_flat, self.log1p,
                     o_code, o_atoms, o_stat, TOL_PPM, TOL_ABS,
                 )
-                b_glob = active_b[p_b]
-                m_s = is_s[p_b]
-                frag_code[b_glob, p_c] = torch.where(m_s, o_code, frag_code[b_glob, p_c])
-                frag_stat[b_glob, p_c] = torch.where(m_s[..., None], o_stat, frag_stat[b_glob, p_c])
-                frag_atoms[b_glob, p_c] = torch.where(m_s[..., None], o_atoms[..., :A].bool(), frag_atoms[b_glob, p_c])
 
-        out["frag_code"] = frag_code
-        out["frag_stat"] = frag_stat
-        out["frag_atoms"] = frag_atoms
+                # Different scans of the same (b, c) own disjoint peak positions -> index_add_ is 100% exact!
+                if n_real > 0:
+                    m_r = is_s_flat[p_spec_t[:n_real].long()]
+                    r_bc_t = torch.from_numpy(r_bc).to(dev)
+                    frag_code.index_add_(0, r_bc_t, (o_code[:n_real].to(torch.int32) * m_r.to(torch.int32)))
+                    frag_stat.index_add_(0, r_bc_t, o_stat[:n_real] * m_r[..., None].to(o_stat.dtype))
+                    frag_atoms.index_add_(0, r_bc_t, o_atoms[:n_real, :, :A] * m_r[..., None].to(torch.uint8))
+
+                if n_perm > 0 and perm_frag_code is not None:
+                    m_p = is_s_flat[p_spec_t[n_real:].long()]
+                    pm_bc_t = torch.from_numpy(pm_bc).to(dev)
+                    perm_frag_code.index_add_(0, pm_bc_t, (o_code[n_real:].to(torch.int32) * m_p.to(torch.int32)))
+                    perm_frag_stat.index_add_(0, pm_bc_t, o_stat[n_real:] * m_p[..., None].to(o_stat.dtype))
+                    perm_frag_atoms.index_add_(0, pm_bc_t, o_atoms[n_real:, :, :A] * m_p[..., None].to(torch.uint8))
+
+        out["frag_code"] = frag_code.to(torch.uint8).view(B_q, C, P)
+        out["frag_stat"] = frag_stat.view(B_q, C, P, N_FRAGMENT_STATS)
+        out["frag_atoms"] = frag_atoms.bool().view(B_q, C, P, A)
+        if B_p > 0 and perm_frag_code is not None:
+            out["perm_frag_code"] = perm_frag_code.to(torch.uint8).view(B_p, C, P)
+            out["perm_frag_stat"] = perm_frag_stat.view(B_p, C, P, N_FRAGMENT_STATS)
+            out["perm_frag_atoms"] = perm_frag_atoms.bool().view(B_p, C, P, A)
         return out

@@ -214,14 +214,16 @@ def score_panel(
     row_col: str = "row",
     chunk_cands: int = 32,
     batch_queries: int = 8,
+    eval_s_max: int = 8,
+    eval_p_max: int = 128,
     trunc_top30: bool = False,
     disable_tree_bias: bool = False,
     disable_mist_bias: bool = False,
 ) -> pl.DataFrame:
     """Score any eval panel with TreeCrossFormer (exact multi-scan + multi-adduct GPU fragment matching)."""
     cfg = model.cfg
-    P = max(cfg.p_max, 96)
-    S = cfg.s_max
+    P = max(cfg.p_max, int(eval_p_max))
+    S = max(cfg.s_max, int(eval_s_max))
     A = max(cfg.a_max, 96)
     mols = PackedEvalMols(packed_dir, fp_sidecar_dir)
     add_deltas = _load_adduct_deltas()
@@ -398,6 +400,7 @@ def score_panel(
             "s_pol": torch.from_numpy(s_pol).to(device),
             "s_ce": torch.from_numpy(s_ce).to(device),
             "s_energy": torch.from_numpy(s_energy).to(device),
+            "mol_n_frags": torch.from_numpy(mol_pack["f_len"].astype(np.float32)).to(device),
             **{
                 k: torch.from_numpy(mol_pack[k]).to(device)
                 for k in (
@@ -474,17 +477,28 @@ def _mrr25_denom(df: pl.DataFrame, q_col: str, t_col: str, sc_col: str, denom: i
     return float(t.select(pl.when(pl.col("_rk") <= 25).then(1.0 / pl.col("_rk")).otherwise(0.0).sum()).item()) / float(denom)
 
 
-def run_eval_gate(ckpt_path: Path, out_dir: Path, *, include_w1: bool = True, include_h1: bool = True) -> dict:
+def run_eval_gate(
+    ckpt_path: Path,
+    out_dir: Path,
+    *,
+    include_w1: bool = True,
+    include_h1: bool = True,
+    eval_s_max: int = 8,
+    eval_p_max: int = 128,
+) -> dict:
     t0 = time.monotonic()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    mcfg = TreeCrossConfig(**ck["model_config"])
+    mc = dict(ck["model_config"])
+    mc.setdefault("use_cleaved_bond", False)
+    mc.setdefault("use_intensity_budget", False)
+    mcfg = TreeCrossConfig(**mc)
     model = TreeCrossFormer(mcfg).to(device)
     model.load_state_dict(ck["model"])
     model.eval()
     out_dir.mkdir(parents=True, exist_ok=True)
     fp_root = ROOT / "data/tmp/gemini_20261125/fp_sidecars"
-    results: dict = {"ckpt": str(ckpt_path), "step": ck.get("step")}
+    results: dict = {"ckpt": str(ckpt_path), "step": ck.get("step"), "eval_s_max": eval_s_max, "eval_p_max": eval_p_max}
 
     # 1. NP500/table & NP500/table_perm (kin2 top-64) + B_tree=0 ablation + 5-fold OOF fusion with e2e_v7!
     arch = ROOT / "data/tmp/verifier_20261122/np500"
@@ -498,7 +512,10 @@ def run_eval_gate(ckpt_path: Path, out_dir: Path, *, include_w1: bool = True, in
         jcols = [c for c in ("qid", "row", "ik14") if c in tdf.columns and c in prop.columns]
         sub = tdf.join(prop.select(*jcols, pl.col(sc_col).alias("_prop")), on=jcols, how="inner")
         sub = sub.with_columns(pl.col("_prop").rank(method="ordinal", descending=True).over("qid").alias("_prk")).filter(pl.col("_prk") <= 64)
-        sc = score_panel(model, qdf, sub, tdir / "spectra", tdir / "packed", fp_root / "np500", device, chunk_cands=64, batch_queries=8)
+        sc = score_panel(
+            model, qdf, sub, tdir / "spectra", tdir / "packed", fp_root / "np500", device,
+            chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max,
+        )
         sc.write_parquet(out_dir / f"np500_{name}_k64.parquet")
         np500_scored[name] = sc
         results[f"np500_{name}_k64"] = round(_mrr25_denom(sc, "qid", "is_true", "tc_score", 500), 5)
@@ -506,7 +523,7 @@ def run_eval_gate(ckpt_path: Path, out_dir: Path, *, include_w1: bool = True, in
         if name == "table":
             sc_notree = score_panel(
                 model, qdf, sub, tdir / "spectra", tdir / "packed", fp_root / "np500", device,
-                chunk_cands=64, batch_queries=8, disable_tree_bias=True,
+                chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max, disable_tree_bias=True,
             )
             results["np500_table_k64_notree"] = round(_mrr25_denom(sc_notree, "qid", "is_true", "tc_score", 500), 5)
 
@@ -592,7 +609,10 @@ def run_eval_gate(ckpt_path: Path, out_dir: Path, *, include_w1: bool = True, in
         prim_ids = h1_lbl_b["bag_id"].implode()
         h1_b = h1_b.filter(pl.col("bag_id").is_in(prim_ids))
         h1_c = h1_c.filter(pl.col("bag_id").is_in(prim_ids)).join(h1_lbl_c, on=["bag_id", "qid", "ik14"], how="left").with_columns(pl.col("is_true").fill_null(False))
-        h1_sc = score_panel(model, h1_b, h1_c, h1_in / "read-table/spectra", h1_in / "read-table/packed", fp_root / "h1-k128", device, id_col="bag_id", chunk_cands=64, batch_queries=8)
+        h1_sc = score_panel(
+            model, h1_b, h1_c, h1_in / "read-table/spectra", h1_in / "read-table/packed", fp_root / "h1-k128", device,
+            id_col="bag_id", chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max,
+        )
         h1_sc.write_parquet(out_dir / "h1_k128.parquet")
         results["h1_k128_primary_154"] = round(_mrr25_denom(h1_sc, "bag_id", "is_true", "tc_score", h1_lbl_b.height), 5)
         results["h1_k128_primary_154_bi"] = round(_mrr25_denom(h1_sc, "bag_id", "is_true", "tc_bi", h1_lbl_b.height), 5)
@@ -608,7 +628,10 @@ def run_eval_gate(ckpt_path: Path, out_dir: Path, *, include_w1: bool = True, in
         if "formula" not in w1_c.columns:
             rt_f = pl.read_parquet(w1_pk / "table.parquet", columns=["qid", "row", "formula"]).unique(subset=["qid", "row"])
             w1_c = w1_c.join(rt_f.cast({"qid": w1_c.schema["qid"], "row": w1_c.schema["row"]}), on=["qid", "row"], how="left")
-        w1_sc = score_panel(model, w1_b, w1_c, w1_pk / "spectra", w1_pk / "packed", fp_root / "w1", device, id_col="bag_id", chunk_cands=64, batch_queries=8)
+        w1_sc = score_panel(
+            model, w1_b, w1_c, w1_pk / "spectra", w1_pk / "packed", fp_root / "w1", device,
+            id_col="bag_id", chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max,
+        )
         w1_sc.write_parquet(out_dir / "w1.parquet")
 
         if str(ROOT) not in sys.path:
@@ -648,8 +671,17 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--out-dir", type=Path, required=True)
     p.add_argument("--no-w1", action="store_true")
     p.add_argument("--no-h1", action="store_true")
+    p.add_argument("--eval-s-max", type=int, default=8)
+    p.add_argument("--eval-p-max", type=int, default=128)
     args = p.parse_args(argv)
-    run_eval_gate(args.ckpt, args.out_dir, include_w1=not args.no_w1, include_h1=not args.no_h1)
+    run_eval_gate(
+        args.ckpt,
+        args.out_dir,
+        include_w1=not args.no_w1,
+        include_h1=not args.no_h1,
+        eval_s_max=args.eval_s_max,
+        eval_p_max=args.eval_p_max,
+    )
 
 
 if __name__ == "__main__":
