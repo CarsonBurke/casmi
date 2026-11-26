@@ -29,7 +29,7 @@ from casmi.aligned.holdout import queries as holdout_queries
 from casmi.aligned.pack import PEAKS, PEAKS_LOSSLESS, STRUCTURES, Acquired, WriterPack
 from casmi.aligned.score import Candidates, ListReader, _cuda, plan
 from casmi.aligned.wdata import fill_analog_slots, hypothesis_rows
-from casmi.aligned.writer import context_fields, context_len, evidence_fields
+from casmi.aligned.writer import c_feat_dim, context_fields, context_len, evidence_fields
 from casmi.chem import ELEMENT_MASSES
 from casmi.cuda_graph import compiled
 from casmi.denovo.fast_decode import GuidedDecodeWorkspace
@@ -120,7 +120,7 @@ def _fill_context_chunk(rows: dict[str, np.ndarray], config, formulas: np.ndarra
     ctx = {
         "c_tok": np.full((n, K, la), config.pad, dtype=np.uint8),
         "c_formula": np.zeros((n, K, formulas.shape[1]), dtype=np.int16),
-        "c_feat": np.zeros((n, K, 4), dtype=np.float32),
+        "c_feat": np.zeros((n, K, c_feat_dim(config)), dtype=np.float32),
         "p_analog": np.zeros((n, config.peaks, K, 4), dtype=np.float32),
     }
     if an_store is not None and an_chunk is not None:
@@ -176,7 +176,7 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
                 p_an = torch.as_tensor(ctx_np["p_analog"], device=device)
                 c_present = (c_tok != model.config.pad).any(-1)
                 mc, mkc = model.encode(counts[part], **ev_t, p_analog=p_an, c_present=c_present)
-                cm, cmk = model.encode_context(counts[part], mc[:, peaks_start:], c_tok, c_f, c_feat, p_an)
+                cm, cmk = model.encode_context(counts[part], mc[:, peaks_start:], c_tok, c_f, c_feat, p_an, p_w=ev_t["p_w"])
                 ctx_mem_all.append(cm.clone())
                 ctx_mask_all.append(cmk.clone())
             else:

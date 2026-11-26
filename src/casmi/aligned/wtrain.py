@@ -117,7 +117,11 @@ class Recipe:
     energies: bool = False  # read every collision energy of a stepped spectrum (`WriterConfig.energies`), not its first
     lossless: bool = False  # lossless evidence encoder (1 mDa Fourier, m/z RoPE, breakdown curves, isotope subformulas)
     context: int = 0  # K retrieved spectral analogs (0: off; >0: ModiFinder + analog-conditioned context)
+    context_v2: bool = False  # Phase 2B: unexplained peak residual pooling + frac_decoy_absent + slot_kind (0=measured, 1=sim_db_seed)
     analog_store: str = ""  # path to leak-free AnalogStore built by scripts/aligned/build_analog_store.py
+    synth_analog: str = ""  # path to leak-free SynthAnalogStore (`iso_nb`, `lib_nb`) for synth_v4_clean
+    public_templates: bool = False  # mix guarded non-E180 public Orbitrap/QTOF templates into synth spectra (covers 550-1200 Da NPs)
+    ce_drop_p: float = 0.0  # probability of masking s_ce -> NaN per training evidence row (for unknown-CE panels like H1)
     parent_store: str = ""  # sealed fit and selection tapes for the paired four-slot parent arms
     parent_store_sha256: str = ""
     parent_arm: str = ""  # measured, db or mixed
@@ -474,7 +478,8 @@ def run(args: argparse.Namespace) -> None:
     base_cfg = {"vocab": len(vocab.tokens), "pad": vocab.pad, "adducts": len(pack.adduct_deltas),
                 "sources": 2 if recipe.synth else 1, "board": BOARD if recipe.lists else 0,
                 "energies": MAX_CE_VALUES if (recipe.energies or recipe.lossless) else 1,
-                "lossless": recipe.lossless, "context": recipe.context, "parent_context": parents is not None}
+                "lossless": recipe.lossless, "context": recipe.context, "context_v2": recipe.context_v2,
+                "parent_context": parents is not None}
     if recipe.lossless:
         base_cfg["peaks"] = LOSSLESS_PEAKS
     analog_store = Path(recipe.analog_store) if recipe.analog_store else None
@@ -531,8 +536,12 @@ def run(args: argparse.Namespace) -> None:
         retriever_fit.check_checkpoint(init, inherited["binding"], fit_binding["parent_initializer"]["cohort_sha256"])
     if init is not None:
         start = init
-        if replace(config_of(start["config"]), board=config.board, context=config.context,
-                   context_layers=config.context_layers, parent_context=config.parent_context) != config:
+        start_cfg = config_of(start["config"])
+        if start_cfg.context > 0 and start_cfg.context_v2 != config.context_v2:
+            raise ValueError("cannot warm-start context_v2 across incompatible non-zero context versions")
+        if replace(start_cfg, board=config.board, context=config.context,
+                   context_layers=config.context_layers, context_v2=config.context_v2,
+                   parent_context=config.parent_context) != config:
             raise ValueError("the initial checkpoint is of another configuration")
         loaded = model.load_state_dict(start["model"], strict=False)
         allowed_missing = ("board", "peak_analog", "ctx_")
@@ -605,10 +614,13 @@ def run(args: argparse.Namespace) -> None:
                    if not fixed_fit else None)
 
     store = Path(recipe.synth) if recipe.synth else None
+    synth_analog = Path(recipe.synth_analog) if recipe.synth_analog else None
 
     def batches(start: int) -> Batches:
         return Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, start, holdout, focus,
-                       recipe.synth_focus_share, analog_store=analog_store, parents=parents)
+                       recipe.synth_focus_share, analog_store=analog_store, parents=parents,
+                       synth_analog=synth_analog, public_templates=recipe.public_templates,
+                       ce_drop_p=recipe.ce_drop_p)
 
     def load(dataset, workers: int) -> Waited:
         return Waited(torch.utils.data.DataLoader(dataset, batch_size=None, num_workers=workers,

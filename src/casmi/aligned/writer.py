@@ -83,6 +83,12 @@ def context_fields(config: WriterConfig) -> tuple[str, ...]:
     return CONTEXT_FIELDS if config.context > 0 else ()
 
 
+def c_feat_dim(config: WriterConfig) -> int:
+    """Per-analog scalar feature width: 4 for v1 (`sim_frag, sim_loss, frac_direct, frac_shift`),
+    6 for `context_v2` (+ `frac_decoy_absent, slot_kind`)."""
+    return 6 if config.context_v2 else 4
+
+
 def _rotary_freqs(heads: int, pairs: int) -> torch.Tensor:
     """(heads, pairs) float64 angular frequencies (rad / Da), dealt round-robin across rotated heads."""
     lo, hi = ROTARY_PERIODS
@@ -199,6 +205,7 @@ class WriterConfig:
     lossless: bool = False  # lossless evidence encoder: 1 mDa Fourier, m/z RoPE, breakdown curves, isotope subformulas
     context: int = 0  # K retrieved spectral analogs (0: blind de novo; >0: ModiFinder + analog context encoder)
     context_layers: int = 2  # bidirectional encoder layers over each analog's header + SMILES tokens
+    context_v2: bool = False  # Phase 2B: unexplained peak residual pooling + frac_decoy_absent + slot_kind (0=measured, 1=sim_db_seed)
     parent_context: bool = False  # paired parent arms: only physical matches can alter query-peak memory
 
     @property
@@ -319,17 +326,22 @@ class Writer(nn.Module):
             with torch.no_grad():
                 self.ctx_tok.weight[c.pad].zero_()
                 self.ctx_next.weight[c.pad].zero_()
-            # meta_in: count_features(delta_F) [2E] + count_features(F_r) [2E] + mass(|delta_M|) [m] + sign [1] + c_feat [4]
-            self.ctx_meta = nn.Linear(4 * N_ELEMENTS + m + 5, self.d_ctx)
+            # meta_in: count_features(delta_F) [2E] + count_features(F_r) [2E] + mass(|delta_M|) [m] + sign [1] + c_feat [4 or 6]
+            cf_dim = c_feat_dim(c)
+            self.ctx_meta = nn.Linear(4 * N_ELEMENTS + m + 1 + cf_dim, self.d_ctx)
             self.ctx_conserved = nn.Linear(c.d, self.d_ctx)
             self.ctx_shifted = nn.Linear(c.d, self.d_ctx)
+            if c.context_v2:
+                self.ctx_unexplained = nn.Linear(c.d, self.d_ctx)
+                self.ctx_kind = nn.Embedding(2, self.d_ctx)
+                nn.init.normal_(self.ctx_kind.weight, std=self.d_ctx ** -0.5)
             self.ctx_encoder = nn.ModuleList(
                 TransformerBlock(self.d_ctx, ctx_heads, ffn_mult=2, dropout=c.dropout)
                 for _ in range(c.context_layers)
             )
             self.ctx_norm = nn.LayerNorm(self.d_ctx)
             self.ctx_out = nn.Linear(self.d_ctx, c.d)
-            self.ctx_gate = nn.Sequential(nn.Linear(6, 32), ReLU2(), nn.Linear(32, 1))
+            self.ctx_gate = nn.Sequential(nn.Linear(cf_dim + 2, 32), ReLU2(), nn.Linear(32, 1))
             nn.init.constant_(self.ctx_gate[-1].bias, -1.0)
             self.ctx_attn = nn.ModuleList(ContextAttention(c.d, c.heads) for _ in self.ctx_layer_idx)
         else:
@@ -497,9 +509,10 @@ class Writer(nn.Module):
 
     def encode_context(self, formula_q: torch.Tensor, memory_peaks: torch.Tensor, c_tok: torch.Tensor,
                        c_formula: torch.Tensor, c_feat: torch.Tensor,
-                       p_analog: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+                       p_analog: torch.Tensor, p_w: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """Encode up to `config.context` retrieved analogs for `B_ctx` active queries into `(B_ctx, K*(1+L_a), d)`
-        and boolean mask `(B_ctx, K*(1+L_a))` with conserved/shifted query-peak pooling and a reliability gate."""
+        and boolean mask `(B_ctx, K*(1+L_a))` with conserved/shifted (and under `context_v2`, unexplained) query-peak
+        pooling, slot-kind separation, and a reliability gate."""
         c = self.config
         B_ctx, K, L_a = c_tok.shape
         c_tok_l = c_tok.long()
@@ -528,6 +541,18 @@ class Writer(nn.Module):
         c_next = F.pad(c_tok_l[:, :, 1:], (0, 1), value=c.pad)
         pos = torch.arange(L_a, device=c_tok.device)
         tok_e = self.ctx_tok(c_tok_l) + self.ctx_next(c_next) + self.ctx_pos(pos)[None, None, :, :] + self.ctx_slot.weight[None, :, None, :]
+        if c.context_v2:
+            if p_w is None:
+                raise ValueError("context_v2 requires query peak weights `p_w` in encode_context")
+            uw = p_w.float()[:, :, None] * ((dw <= 0.0) & (sw <= 0.0)).float()  # (B_ctx, T, K)
+            uw_sum = uw.sum(1)  # (B_ctx, K)
+            uw_norm = uw.transpose(1, 2) / uw_sum.clamp(min=1e-6)[..., None]
+            unexp_mask = ((uw_sum > 1e-6) & present)[..., None].to(hdr.dtype)
+            unexp_pool = self.ctx_unexplained(torch.bmm(uw_norm.to(memory_peaks.dtype), memory_peaks)) * unexp_mask
+            kind_id = c_feat[..., 5].round().long().clamp(0, 1)
+            kind_e = self.ctx_kind(kind_id) * present[..., None].to(hdr.dtype)
+            hdr = hdr + unexp_pool + kind_e
+            tok_e = tok_e + kind_e[:, :, None, :]
         seq = torch.cat([hdr[:, :, None, :], tok_e], dim=2)  # (B_ctx, K, 1 + L_a, d_ctx)
         seq_mask = torch.cat([present[:, :, None], c_tok_l != c.pad], dim=2)
         flat = seq.reshape(B_ctx * K, 1 + L_a, self.d_ctx)
@@ -600,12 +625,14 @@ class Writer(nn.Module):
                 ctx_idx = c_idx.long()
                 fq = formula[ctx_idx]
                 mp = memory[ctx_idx, peaks_start:]
+                pw = evidence["p_w"][ctx_idx]
             else:
                 fq = formula[:queries]
                 mp = memory[:, peaks_start:]
+                pw = evidence["p_w"][:queries]
                 if queries < tokens.shape[0]:
                     ctx_idx = torch.arange(queries, device=tokens.device, dtype=torch.long)
-            ctx_mem, ctx_mask = self.encode_context(fq, mp, c_tok, evidence["c_formula"], evidence["c_feat"], p_analog)
+            ctx_mem, ctx_mask = self.encode_context(fq, mp, c_tok, evidence["c_formula"], evidence["c_feat"], p_analog, p_w=pw)
         else:
             memory, mask = self.encode(formula[:queries], **ev)
         if queries < tokens.shape[0]:

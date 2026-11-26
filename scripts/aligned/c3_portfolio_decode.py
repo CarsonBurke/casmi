@@ -35,7 +35,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from casmi import usage  # noqa: E402
-from casmi.aligned.analog_store import N_CARRIERS, AnalogStore, fill_peak_analog  # noqa: E402
+from casmi.aligned.analog_store import (  # noqa: E402
+    N_CARRIERS,
+    AnalogStore,
+    calc_carrier_cos,
+    fill_decoy_absent,
+    fill_peak_analog,
+)
 from casmi.aligned.pack import PEAKS, PEAKS_LOSSLESS, WriterPack  # noqa: E402
 from casmi.aligned.score import CANDS, Candidates, _cuda  # noqa: E402
 from casmi.aligned.synth import (  # noqa: E402
@@ -52,7 +58,7 @@ from casmi.aligned.synth import (  # noqa: E402
     precursor_mz,
 )
 from casmi.aligned.wdata import fill_analog_slots, hypothesis_rows  # noqa: E402
-from casmi.aligned.writer import ABSENT, context_len, evidence_fields  # noqa: E402
+from casmi.aligned.writer import ABSENT, c_feat_dim, context_len, evidence_fields  # noqa: E402
 from casmi.chem import ELEMENT_MASSES  # noqa: E402
 from casmi.data.domains import DOMAIN_INDEX  # noqa: E402
 from casmi.denovo.fast_decode import GuidedDecodeWorkspace  # noqa: E402
@@ -83,17 +89,19 @@ DEFAULT_NP500_E2E = ROOT / "data/tmp/gemini_20261125/e2e_v5/np500-table-k64.parq
 DEFAULT_NP500_CANDS = ROOT / "data/tmp/writer_lossless_20261123/cands/np500_db"
 DEFAULT_CLEANZ_DB = ROOT / "data/tmp/writer_analog_20261124/eval/analog_v3_synth/analog_mixed/clean_z.parquet"
 
-SLICE_NAMES = (
-    "lib_t100",
-    "lib_t115",
-    "db1_lib",
-    "db2_lib",
-    "db3_lib",
-    "db4_lib",
-    "db_all4",
-    "blind_t115",
-)
-SLICE_TEMPS = (1.00, 1.15, 1.00, 1.00, 1.00, 1.00, 1.00, 1.15)
+PRESETS: dict[str, tuple[tuple[str, ...], tuple[float, ...], tuple[str, ...]]] = {
+    "v1": (
+        ("lib_t100", "lib_t115", "db1_lib", "db2_lib", "db3_lib", "db4_lib", "db_all4", "blind_t115"),
+        (1.00, 1.15, 1.00, 1.00, 1.00, 1.00, 1.00, 1.15),
+        ("lib", "lib", "db1", "db2", "db3", "db4", "db_all4", "blind"),
+    ),
+    "v2": (
+        ("lib_t100_a", "lib_t100_b", "lib_t100_c", "db1_lib", "db2_lib", "db3_lib", "db4_lib", "db_all4"),
+        (1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00),
+        ("lib", "lib", "lib", "db1", "db2", "db3", "db4", "db_all4"),
+    ),
+}
+SLICE_NAMES, SLICE_TEMPS, SLICE_KINDS = PRESETS["v1"]
 
 
 def _select_top4_db_seeds(panel: str, qids: np.ndarray, truth_keys: list[str],
@@ -106,18 +114,23 @@ def _select_top4_db_seeds(panel: str, qids: np.ndarray, truth_keys: list[str],
         col = "score"
     else:
         col = score_col
-    top4 = db.sort(["qid", col], descending=[False, True]).group_by("qid", maintain_order=True).head(4)
+    top4 = (
+        db.filter(pl.col(col).is_not_null())
+        .sort(["qid", col], descending=[False, True], nulls_last=True)
+        .group_by("qid", maintain_order=True)
+        .head(4)
+    )
     by_q: dict[int, list[str]] = {}
     for qid, ik in top4.select("qid", "ik14").iter_rows():
         by_q.setdefault(int(qid), []).append(str(ik))
 
-    truth_by_q = {int(q): str(tk) for q, tk in zip(qids.tolist(), truth_keys, strict=True)}
+    truth_by_q = {int(q): str(tk)[:14] for q, tk in zip(qids.tolist(), truth_keys, strict=True)}
     per_q: list[list[str]] = []
     uniq_set: set[str] = set()
     for q in qids.tolist():
         tk = truth_by_q[int(q)]
-        iks = [ik for ik in by_q.get(int(q), []) if ik != tk][:4]
-        assert tk not in iks, f"LEAK: truth key {tk} entered DB seeds for qid={q}!"
+        iks = [ik for ik in by_q.get(int(q), []) if ik[:14] != tk][:4]
+        assert tk not in [x[:14] for x in iks], f"LEAK: truth key {tk} entered DB seeds for qid={q}!"
         per_q.append(iks)
         uniq_set.update(iks)
     return per_q, sorted(uniq_set)
@@ -144,7 +157,7 @@ def _simulate_db_seed_bank(
     device: torch.device,
     top_k: int = 96,
 ) -> dict[str, np.ndarray]:
-    """Simulate monoisotopic `[M+H]+` (carrier 0) & `[M-H]-` (carrier 1) stepped 20/40/60 eV spectra for all unique
+    """Simulate monoisotopic `[M+H]+` (carrier 0) & `[M-H]-` (carrier 3) stepped 20/40/60 eV spectra for all unique
     DB seed molecules using guarded `v4-mle`, returning a mini carrier peak bank compatible with `fill_peak_analog`."""
     t0 = time.monotonic()
     n = len(uniq_iks)
@@ -209,24 +222,25 @@ def _simulate_db_seed_bank(
         if device.type == "cuda":
             torch.cuda.empty_cache()
 
-    # Pack into flat carrier-class CSR `(cc_off, cc_mz, cc_w)` with N_CARRIERS slots per molecule
-    # Carrier 0 ([M+H]+ / H+) and Carrier 2 (metal/NH4 pos) read ci=0; Carrier 1 ([M-H]-) & 3 (anion neg) read ci=1.
+    # Pack into flat carrier-class CSR `(cc_off, cc_mz, cc_w)` with N_CARRIERS slots per molecule:
+    # 0=pos_H ([M+H]+ -> ci=0), 3=neg_H ([M-H]- -> ci=1); leave 1=pos_Na and 2=pos_K empty so charge carriers never mix.
     off_list = [0]
     mz_parts, w_parts = [], []
     cur = 0
     for i in range(n):
         for cc in range(N_CARRIERS):
-            ci = 0 if cc in (0, 2) else 1
-            m_row = mz_out[i, ci]
-            w_row = w_out[i, ci]
-            keep = (m_row > 0) & (w_row > 0)
-            if keep.any():
-                mk = m_row[keep]
-                wk = w_row[keep]
-                ord_m = np.argsort(mk, kind="mergesort")
-                mz_parts.append(mk[ord_m].astype(np.float32))
-                w_parts.append(wk[ord_m].astype(np.float32))
-                cur += len(ord_m)
+            ci = 0 if cc == 0 else (1 if cc == 3 else -1)
+            if ci >= 0:
+                m_row = mz_out[i, ci]
+                w_row = w_out[i, ci]
+                keep = (m_row > 0) & (w_row > 0)
+                if keep.any():
+                    mk = m_row[keep]
+                    wk = w_row[keep]
+                    ord_m = np.argsort(mk, kind="mergesort")
+                    mz_parts.append(mk[ord_m].astype(np.float32))
+                    w_parts.append(wk[ord_m].astype(np.float32))
+                    cur += len(ord_m)
             off_list.append(cur)
     cc_off = np.asarray(off_list, dtype=np.int64)
     cc_mz = np.concatenate(mz_parts) if mz_parts else np.zeros(0, dtype=np.float32)
@@ -246,7 +260,7 @@ def _fill_hybrid_context_chunk(
     rows: dict[str, np.ndarray],
     config,
     formulas: np.ndarray,
-    slice_id: int,
+    slice_kind: str,
     an_store: AnalogStore,
     an_chunk: list[tuple[np.ndarray, np.ndarray]],
     ref_pack: WriterPack,
@@ -254,17 +268,18 @@ def _fill_hybrid_context_chunk(
     db_bank: dict[str, np.ndarray],
     cand_store: Candidates,
 ) -> dict[str, np.ndarray]:
-    """Fill `(c_tok, c_formula, c_feat, p_analog)` for one portfolio slice `slice_id` over `n` queries."""
+    """Fill `(c_tok, c_formula, c_feat, p_analog)` for one portfolio slice `slice_kind` over `n` queries."""
     n = len(formulas)
     K = config.context
     la = context_len(config.max_len)
+    is_v2 = bool(getattr(config, "context_v2", False))
     ctx = {
         "c_tok": np.full((n, K, la), config.pad, dtype=np.uint8),
         "c_formula": np.zeros((n, K, formulas.shape[1]), dtype=np.int16),
-        "c_feat": np.zeros((n, K, 4), dtype=np.float32),
+        "c_feat": np.zeros((n, K, c_feat_dim(config)), dtype=np.float32),
         "p_analog": np.zeros((n, config.peaks, K, 4), dtype=np.float32),
     }
-    if slice_id == 7:  # blind
+    if slice_kind == "blind":
         return ctx
 
     v = {**rows, **ctx}
@@ -283,21 +298,21 @@ def _fill_hybrid_context_chunk(
         lib_m, lib_s = an_chunk[i]
         db_ids = db_seed_ids_chunk[i]
 
-        if slice_id in (0, 1):
-            # Pure clean_lib top-4
+        if slice_kind == "lib":
+            # Pure clean_lib top-4 (slot_kind = 0.0)
             fill_analog_slots(v, i, i, q_mass, lib_m[:K], lib_s[:K], ref_m_sp, ref_sp_off, ref_sp_tok, ref_m_f, an_store)
             continue
 
         # Hybrid or pure-DB slice: assign which slots get DB seeds vs clean_lib measured analogs
-        if slice_id in (2, 3, 4, 5):
-            rank_idx = slice_id - 2
+        if slice_kind in ("db1", "db2", "db3", "db4"):
+            rank_idx = int(slice_kind[2:]) - 1
             db_slots = [db_ids[rank_idx]] if rank_idx < len(db_ids) else []
             lib_take = K - len(db_slots)
-        else:  # slice_id == 6: pure DB seeds [DB1..DB4]
+        else:  # slice_kind == "db_all4": pure DB seeds [DB1..DB4]
             db_slots = db_ids[:K]
             lib_take = 0
 
-        # Place clean_lib measured analogs first into trailing slots [len(db_slots) : K] via shifted temp buffer
+        # Place clean_lib measured analogs first into trailing slots [len(db_slots) : K] (slot_kind = 0.0)
         if lib_take > 0 and len(lib_m) > 0:
             sel_m = np.full(K, -1, dtype=np.int64)
             sel_s = np.zeros((K, 2), dtype=np.float32)
@@ -305,15 +320,15 @@ def _fill_hybrid_context_chunk(
             sel_m[len(db_slots) : len(db_slots) + cnt] = lib_m[:cnt]
             sel_s[len(db_slots) : len(db_slots) + cnt] = lib_s[:cnt]
             fill_analog_slots(v, i, i, q_mass, sel_m, sel_s, ref_m_sp, ref_sp_off, ref_sp_tok, ref_m_f, an_store,
-                              preserve_slots=True)
+                              preserve_slots=True, slot_kind=0.0)
 
-        # Fill DB seed slots [0 : len(db_slots)] with canonical tokens + v4-mle carrier peak alignment
+        # Fill DB seed slots [0 : len(db_slots)] with canonical tokens + v4-mle carrier peak alignment (slot_kind = 1.0)
         if db_slots:
             a_mols = np.full(K, -1, dtype=np.int64)
             a_masses = np.zeros(K, dtype=np.float64)
             for slot_r, sid in enumerate(db_slots):
                 cr = int(db_bank["cand_rows"][sid])
-                if cr < 0:
+                if cr < 0 or not cand_store.canonical[cr] or int(cand_sp[cr + 1]) <= int(cand_sp[cr]):
                     continue
                 sp_i = int(cand_sp[cr])
                 a0, b0 = int(cand_off[sp_i]), int(cand_off[sp_i + 1])
@@ -336,16 +351,38 @@ def _fill_hybrid_context_chunk(
                     db_bank["cc_off"], db_bank["cc_mz"], db_bank["cc_w"],
                     tmp_pa, out_frac,
                 )
+                out_abs = np.zeros((1, K), dtype=np.float32)
+                if is_v2:
+                    fill_decoy_absent(
+                        i, 0, q_peaks,
+                        v["p_slot"], v["p_mz"], v["s_adduct"],
+                        an_store.adduct_carrier, q_mass, a_mols, a_masses,
+                        db_bank["cc_off"], db_bank["cc_mz"], db_bank["cc_w"],
+                        out_abs,
+                    )
                 for slot_r in range(len(db_slots)):
-                    if a_mols[slot_r] >= 0:
+                    sid = int(a_mols[slot_r])
+                    if sid >= 0:
                         v["p_analog"][i, :, slot_r, :] = tmp_pa[0, :, slot_r, :]
                         fd = float(out_frac[0, slot_r, 0])
-                        # Rank-calibrate v4-mle overlap onto measured train_sim range [0.35, 0.85] so ctx_gate fires cleanly
-                        cal_sim = float(np.clip(0.35 + 0.50 * fd, 0.35, 0.85))
-                        v["c_feat"][i, slot_r, 0] = cal_sim
-                        v["c_feat"][i, slot_r, 1] = cal_sim
-                        v["c_feat"][i, slot_r, 2] = fd
-                        v["c_feat"][i, slot_r, 3] = 0.0
+                        if is_v2:
+                            # Exact carrier cosine matching Phase 2B `fill_synth_iso_slot` training distribution!
+                            sim_cos = float(calc_carrier_cos(
+                                i, q_peaks, v["p_slot"], v["p_mz"], v["p_w"], v["s_adduct"],
+                                an_store.adduct_carrier, sid, db_bank["cc_off"], db_bank["cc_mz"], db_bank["cc_w"],
+                            ))
+                            v["c_feat"][i, slot_r, 0] = sim_cos
+                            v["c_feat"][i, slot_r, 1] = sim_cos
+                            v["c_feat"][i, slot_r, 2] = fd
+                            v["c_feat"][i, slot_r, 3] = 0.0
+                            v["c_feat"][i, slot_r, 4] = out_abs[0, slot_r]
+                            v["c_feat"][i, slot_r, 5] = 1.0
+                        else:
+                            cal_sim = float(np.clip(0.35 + 0.50 * fd, 0.35, 0.85))
+                            v["c_feat"][i, slot_r, 0] = cal_sim
+                            v["c_feat"][i, slot_r, 1] = cal_sim
+                            v["c_feat"][i, slot_r, 2] = fd
+                            v["c_feat"][i, slot_r, 3] = 0.0
     return ctx
 
 
@@ -366,11 +403,13 @@ def decode_portfolio(
     panel_name: str,
     draws_per_slice: int = 64,
     q_batch: int = 12,
+    preset: str = "v1",
 ) -> dict:
     device = next(model.parameters()).device
     dtype = inference_autocast_dtype(device, fp32=False)
     n = len(qids)
-    n_slices = len(SLICE_NAMES)
+    slice_names, slice_temps, slice_kinds = PRESETS[preset]
+    n_slices = len(slice_names)
     total_draws = n_slices * draws_per_slice
     L = model.config.max_len
     fields = evidence_fields(model.config)
@@ -391,9 +430,9 @@ def decode_portfolio(
         z = min(a + ENCODE, n)
         base_chunks.append((a, z, hypothesis_rows(source_pack, model.config, spectra[a:z], formula[a:z])))
 
-    # Group slices by temperature so we only capture 2 CUDA graphs total (T=1.00 and T=1.15)!
+    # Group slices by temperature so we capture at most 1-2 CUDA graphs total!
     temp_groups: dict[float, list[int]] = {}
-    for sid, temp in enumerate(SLICE_TEMPS):
+    for sid, temp in enumerate(slice_temps):
         temp_groups.setdefault(temp, []).append(sid)
 
     gws: GuidedDecodeWorkspace | None = None
@@ -411,7 +450,7 @@ def decode_portfolio(
             for a, z, rows in base_chunks:
                 ev_t = {k: torch.as_tensor(rows[k], device=device) for k in fields}
                 ctx_np = _fill_hybrid_context_chunk(
-                    rows, model.config, formula[a:z], sid, an_store, an_list[a:z], ref_pack,
+                    rows, model.config, formula[a:z], slice_kinds[sid], an_store, an_list[a:z], ref_pack,
                     db_seed_ids[a:z], db_bank, cand_store,
                 )
                 c_tok = torch.as_tensor(ctx_np["c_tok"], device=device)
@@ -421,7 +460,7 @@ def decode_portfolio(
                 c_present = (c_tok != model.config.pad).any(-1)
                 with cuda_autocast(device, dtype):
                     mc, mkc = model.encode(counts[a:z], **ev_t, p_analog=p_an, c_present=c_present)
-                    cm, cmk = model.encode_context(counts[a:z], mc[:, peaks_start:], c_tok, c_f, c_feat, p_an)
+                    cm, cmk = model.encode_context(counts[a:z], mc[:, peaks_start:], c_tok, c_f, c_feat, p_an, p_w=ev_t["p_w"])
                 mem_c_all.append(mc.clone())
                 msk_c_all.append(mkc.clone())
                 cm_all.append(cm.clone())
@@ -456,8 +495,8 @@ def decode_portfolio(
                 sc_out[a:z, dst] = sc_b[:bs].numpy()
                 done_out[a:z, dst] = dn_b[:bs].numpy()
             dt_s = time.monotonic() - ts
-            slice_timings[SLICE_NAMES[sid]] = dt_s
-            print(f"[{panel_name}/slice {sid}:{SLICE_NAMES[sid]} T={temp:.2f}] {n} queries x {draws_per_slice} draws in {dt_s:.1f}s (complete={done_out[:, dst].mean():.4f})", flush=True)
+            slice_timings[slice_names[sid]] = dt_s
+            print(f"[{panel_name}/slice {sid}:{slice_names[sid]} T={temp:.2f}] {n} queries x {draws_per_slice} draws in {dt_s:.1f}s (complete={done_out[:, dst].mean():.4f})", flush=True)
 
     if gws is not None:
         gws.close()
@@ -474,11 +513,12 @@ def decode_portfolio(
     )
     return {
         "panel": panel_name,
+        "preset": preset,
         "queries": n,
         "total_draws": total_draws,
         "draws_per_slice": draws_per_slice,
-        "slices": list(SLICE_NAMES),
-        "temps": list(SLICE_TEMPS),
+        "slices": list(slice_names),
+        "temps": list(slice_temps),
         "slice_seconds": slice_timings,
         "complete_share": float(done_out.mean()),
         "seconds": time.monotonic() - t0,
@@ -495,6 +535,8 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--draws-per-slice", type=int, default=64)
     ap.add_argument("--q-batch", type=int, default=12)
+    ap.add_argument("--preset", choices=tuple(PRESETS), default="v1")
+    ap.add_argument("--db-scores", type=Path, default=None, help="Override DB decoy parquet (defaults to analog_v3_synth)")
     ap.add_argument("--selftest", action="store_true", help="CPU 4-query sanity check (no GPU, no writes)")
     args = ap.parse_args()
 
@@ -504,12 +546,12 @@ def main() -> None:
         cap = PEAKS_LOSSLESS
         source_pack, qids, formula, spectra, meta = _load_np500(pack.vocab, cap, 9)
         cand_store = Candidates(DEFAULT_NP500_CANDS)
-        db_path, e2e_path, score_col = DEFAULT_NP500_DB, DEFAULT_NP500_E2E, "writer_canon"
+        db_path, e2e_path, score_col = (args.db_scores or DEFAULT_NP500_DB), DEFAULT_NP500_E2E, "writer_canon"
     else:
         source_pack = pack
         qids, formula, spectra, meta = _load_clean_z(pack, 9)
         cand_store = Candidates(CANDS["holdout"])
-        db_path, e2e_path, score_col = DEFAULT_CLEANZ_DB, None, "writer_canon"
+        db_path, e2e_path, score_col = (args.db_scores or DEFAULT_CLEANZ_DB), None, "writer_canon"
 
     an_list = _load_analog_list(args.analog_store, args.panel, "mixed", qids)
     assert an_list is not None
@@ -524,14 +566,16 @@ def main() -> None:
         db_bank = _simulate_db_seed_bank(uniq_iks, ik_to_formula, cand_store, args.teacher_ckpt, torch.device("cpu"))
         from casmi.aligned.writer import WriterConfig
         cfg = WriterConfig(vocab=len(pack.vocab.tokens), pad=pack.vocab.pad, adducts=len(pack.adduct_deltas),
-                           sources=2, lossless=True, context=4)
+                           sources=2, lossless=True, context=4, context_v2=(args.preset == "v2"))
         rows = hypothesis_rows(source_pack, cfg, spectra, formula)
-        for sid in range(len(SLICE_NAMES)):
-            ctx = _fill_hybrid_context_chunk(rows, cfg, formula, sid, an_store, an_list, pack, db_seed_ids, db_bank, cand_store)
+        s_names, _, s_kinds = PRESETS[args.preset]
+        for sid, (sname, skind) in enumerate(zip(s_names, s_kinds, strict=True)):
+            ctx = _fill_hybrid_context_chunk(rows, cfg, formula, skind, an_store, an_list, pack, db_seed_ids, db_bank, cand_store)
             assert not np.isnan(ctx["c_feat"]).any() and not np.isnan(ctx["p_analog"]).any()
             active = (ctx["c_tok"] != cfg.pad).any(-1).sum(-1).tolist()
             fd_mean = float(ctx["c_feat"][:, 0, 2].mean())
-            print(f"[selftest] slice {sid}:{SLICE_NAMES[sid]:10s} active_slots={active} slot0_frac_direct={fd_mean:.3f}")
+            extra = f" slot0_absent={float(ctx['c_feat'][:, 0, 4].mean()):.3f} slot0_kind={float(ctx['c_feat'][:, 0, 5].mean()):.1f}" if cfg.context_v2 else ""
+            print(f"[selftest] slice {sid}:{sname:10s} active_slots={active} slot0_frac_direct={fd_mean:.3f}{extra}")
         print("[selftest] PASS")
         return
 
@@ -555,7 +599,7 @@ def main() -> None:
         rep = decode_portfolio(
             model, pack.vocab, source_pack, pack, qids, formula, spectra,
             an_store, an_list, db_seed_ids, db_bank, cand_store,
-            args.out, args.panel, draws_per_slice=args.draws_per_slice, q_batch=args.q_batch,
+            args.out, args.panel, draws_per_slice=args.draws_per_slice, q_batch=args.q_batch, preset=args.preset,
         )
         rep["run"] = str(args.run)
         rep["step"] = int(state["step"])
