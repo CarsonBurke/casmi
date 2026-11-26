@@ -131,12 +131,16 @@ def prepare(root, config, out, steps):
         print(json.dumps(result), flush=True)
 
 
+_compiled_s2_objective = torch.compile(_stage2_objective, dynamic=True, fullgraph=True)
+
+
 class Replay:
-    def __init__(self, cfg, device, epoch_steps, *, compact_cell=False, tight_expansion=False, schedule_only=False):
+    def __init__(self, cfg, device, epoch_steps, *, compact_cell=False, tight_expansion=False, schedule_only=False, compile_loss=False):
         self.cfg, self.device = cfg, device
         self.compact_cell = compact_cell
         self.tight_expansion = tight_expansion
         self.schedule_only = schedule_only
+        self.s2_objective = (_compiled_s2_objective if compile_loss else _stage2_objective)
         torch.manual_seed(cfg.seed)
         self.model, self.mcfg, _, self.backbone = _build_stage3_model(cfg, device)
         self.model.compile_hot_blocks()
@@ -184,9 +188,11 @@ class Replay:
                 m, self.backbone, v2[0], v2[1], pre2, cfg, self.mcfg, self.device, require_edges=True,
                 compact_cell=self.compact_cell and not baseline, tight_expansion=self.tight_expansion and not baseline,
             )
-            _, loss2 = _stage2_objective(m, out2, bag2, units, v2[1], cfg)
+            _, loss2 = self.s2_objective(m, out2, bag2, units, v2[1], cfg)
             (0.5 * cfg.s2_loss_weight * loss2).backward()
-            score2 = out2.score.detach() if observe else None
+            if observe:
+                score2 = out2.score.detach()
+                channels2 = {name: getattr(out2, name).detach() for name in ("ll_weighted", "r_iso")}
             del out2, bag2, units
         with record_function("replay/s3"):
             out3, bag3, _ = _slice_forward(
@@ -195,7 +201,9 @@ class Replay:
             )
             _, loss3 = _stage3_objective(m, out3, bag3, meta3, self.parts, cfg, self.mcfg, fast_anchor=not baseline and not self.schedule_only)
             loss3.backward()
-            score3 = out3.score.detach() if observe else None
+            if observe:
+                score3 = out3.score.detach()
+                channels3 = {name: getattr(out3, name).detach() for name in ("ll_weighted", "r_iso", "z_absent")}
             del out3, bag3
         captured = None
         if observe:
@@ -203,6 +211,9 @@ class Replay:
                      **{f"omni/{n}": p for n, p in self.parts.selected.items()}}
             captured = {"loss": torch.stack((loss2.detach(), loss3.detach())).cpu(),
                         "scores": (score2.cpu(), score3.cpu()),
+                        "channels": {f"s{stage}/{name}": value.cpu()
+                                     for stage, channels in ((2, channels2), (3, channels3))
+                                     for name, value in channels.items()},
                         "grads": {n: p.grad.detach().cpu() for n, p in named.items() if p.grad is not None}}
         scale = lr_at(i, cfg.fixed_steps, self.warmup, cfg) / cfg.lr
         with record_function("replay/update"):
@@ -248,6 +259,7 @@ def compare(a, b):
     results = {
         "loss": stats(a["loss"], b["loss"]),
         "scores": [stats(x, y) for x, y in score_pairs],
+        "channels": {name: stats(x, b["channels"][name]) for name, x in a["channels"].items()},
         "top1_changes": [int((x.argmax(-1) != y.argmax(-1)).sum()) for x, y in score_pairs],
         "order_changes": [int((x.argsort(stable=True) != y.argsort(stable=True)).any(-1).sum()) for x, y in score_pairs],
     }
@@ -335,19 +347,21 @@ def profile_counts(replay, batch, baseline, overrides, out):
 
 
 def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=False, schedule_only=False,
-        common_state=False, round2=False):
+        common_state=False, round2=False, compile_loss=False):
     import gc
 
     if receipt.file_digest(artifact)["sha256"] != expected:
         raise ValueError("the CPU geometry artifact differs from its signed digest")
-    cfg_dir = artifact.parent
+    cfg_dir = out.parent
     config = torch.load(artifact, map_location="cpu", weights_only=False, mmap=True)
     cfg = config["config"]
     use_expandable_segments()
     dev = torch.device("cuda")
     require_fp32_matmul(dev)
     torch._dynamo.config.recompile_limit = 32
-    baseline = round1_patches() if round2 else baseline_patches()
+    if compile_loss and not round2:
+        raise ValueError("loss compilation needs the Round 2 arithmetic in both arms")
+    baseline = {} if compile_loss else (round1_patches() if round2 else baseline_patches())
     optimized = baseline if schedule_only else {}
     base_legacy = not round2
 
@@ -358,7 +372,8 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
         n_batches = len(config["batches"])
         for name, is_base, flex in (("baseline", base_legacy, baseline), ("optimized", False, optimized)):
             warm = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell and not is_base,
-                          tight_expansion=tight_expansion and not is_base, schedule_only=schedule_only)
+                          tight_expansion=tight_expansion and (compile_loss or name == "optimized"),
+                          schedule_only=schedule_only, compile_loss=compile_loss and name == "optimized")
             with use_patches(flex):
                 for i in range(n_batches):
                     warm.step(i, staged(i), baseline=is_base)
@@ -367,9 +382,10 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
             del warm
             gc.collect()
         torch.cuda.reset_peak_memory_stats()
-        a = Replay(cfg, dev, config["epoch_steps"], compact_cell=round2 and compact_cell)
+        a = Replay(cfg, dev, config["epoch_steps"], compact_cell=round2 and compact_cell,
+                   tight_expansion=compile_loss and tight_expansion)
         b = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell, tight_expansion=tight_expansion,
-                   schedule_only=schedule_only)
+                   schedule_only=schedule_only, compile_loss=compile_loss)
         control = Replay(cfg, dev, config["epoch_steps"]) if schedule_only else None
         parity, reference_repeat = {}, {}
         for i in range(PACED_STEPS):
@@ -437,6 +453,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
             "schedule_only": schedule_only,
             "common_state": common_state,
             "round2": round2,
+            "compile_loss": compile_loss,
             "reference_repeat": reference_repeat,
             "windows_ms": windows_ms, "median_ms": {k: statistics.median(x[k] for x in windows_ms)
                                                    for k in ("baseline", "optimized")},
@@ -444,7 +461,9 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
             "near_exact_gate": all(
                 row["loss"][0] <= 1e-4 and row["grads"]["relative_l2"] <= 1e-3
                 and row["weights"]["relative_l2"] <= 1e-5 and all(score[0] <= 5e-4 for score in row["scores"])
-                and not any(row["order_changes"] if round2 else row["top1_changes"]) for row in parity.values()
+                and not any(row["order_changes"] if round2 else row["top1_changes"])
+                and (not round2 or all(err[0] <= 5e-4 for err in row["channels"].values()))
+                for row in parity.values()
             ),
             "ops": counted, "power_samples": {k: len(v) for k, v in samples.items()},
             "whole_gpu_watts": {k: statistics.mean(v) if v else None for k, v in samples.items()},
@@ -493,6 +512,7 @@ def main():
     p.add_argument("--schedule-only", action="store_true")
     p.add_argument("--common-state", action="store_true")
     p.add_argument("--round2", action="store_true")
+    p.add_argument("--compile-loss", action="store_true")
     p = sub.add_parser("trace")
     p.add_argument("--input", type=Path, required=True)
     p.add_argument("--sha256", required=True)
@@ -505,7 +525,7 @@ def main():
     else:
         run(args.input, args.sha256, args.out, args.windows, compact_cell=args.compact_cell,
             tight_expansion=args.tight_expansion, schedule_only=args.schedule_only, common_state=args.common_state,
-            round2=args.round2)
+            round2=args.round2, compile_loss=args.compile_loss)
 
 
 if __name__ == "__main__":
