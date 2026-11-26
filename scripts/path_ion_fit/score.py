@@ -5,8 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import time
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,11 +14,11 @@ import torch
 from torch import nn
 
 from casmi import receipt, usage
-from casmi.compile_cache import grant
 from casmi.cuda_graph import GraphedForward, StaticBatch, use_expandable_segments
 from scripts.path_ion_fit.inputs import open_staged
 from scripts.path_ion_fit.network import PathIonScorer, peak_marks
-from scripts.path_ion_fit.train import FORMAT, TOTAL
+from scripts.path_ion_fit.replay import replay_buffers
+from scripts.path_ion_fit.train import FORMAT, RECIPES
 
 # Leave the final fused reader enough parallel work without staging a full
 # dense candidate-by-peak activation matrix for the whole panel.
@@ -83,26 +81,6 @@ class EmitTile(nn.Module):
 
 
 
-def replay_buffers(panel, workers):
-    # Process loaders accumulate shared-memory tensor transports on W1's
-    # 5,737-buffer tape. Zstd decode is native and releases the GIL. Bound
-    # this replay to two futures and copy only pinned local buffers.
-    workers = max(1, min(2, workers, grant()))
-    indices = iter(range(len(panel)))
-
-    def load(i):
-        buf = panel.steps.load(i, int(panel.steps.nbytes[i]))
-        return i, int(panel.bucket[i]), buf.pin_memory()
-
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        pending = deque(pool.submit(load, i) for _, i in zip(range(workers), indices, strict=False))
-        while pending:
-            done = pending.popleft().result()
-            i = next(indices, None)
-            if i is not None:
-                pending.append(pool.submit(load, i))
-            yield done
-
 
 @torch.inference_mode()
 def score_panel(net, panel, workers, device):
@@ -117,7 +95,7 @@ def score_panel(net, panel, workers, device):
         tile = EmitTile(net, shape, panel.hits).eval()
         readers.append(GraphedForward(tile, tile, StaticBatch(shape, device), torch.bfloat16))
     overflow = torch.zeros((), device=device, dtype=torch.int64)
-    for i, bucket, buffer in replay_buffers(panel, workers):
+    for i, bucket, buffer in replay_buffers(panel.steps, len(panel), workers):
         a, b = map(int, panel.inst_off[i:i + 2])
         p, q = map(int, order.instance_off[[a, b]])
         density, ll, edge_over, hit_over = readers[bucket](buffer)
@@ -185,12 +163,14 @@ def score(run, inputs, out, workers):
     artifact = run / "ema_fixed.pt"
     finish = json.loads((run / "result.json").read_text())
     digest = receipt.file_digest(artifact)
-    if finish["step"] != TOTAL or finish["checkpoint"] != digest or finish["initializer"] is not None:
+    recipe = finish.get("recipe", "v1")
+    total = RECIPES[recipe]
+    if finish["step"] != total or finish["checkpoint"] != digest or finish["initializer"] is not None:
         raise ValueError("unqualified PathIon checkpoint")
     saved = torch.load(artifact, map_location="cpu", weights_only=True)
     cfg = saved["config"]
     if (cfg["format"] != FORMAT or cfg["initializer"] is not None or cfg["guard"] != finish["guard"]
-            or saved["step"] != TOTAL):
+            or saved["step"] != total or cfg["fixed_steps"] != total or cfg.get("recipe", "v1") != recipe):
         raise ValueError("PathIon fixed endpoint disagrees with guarded receipt")
     out.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda")
@@ -199,7 +179,7 @@ def score(run, inputs, out, workers):
     if not torch.cuda.is_bf16_supported(including_emulation=False):
         raise RuntimeError("native BF16 is required")
     vocab = tuple(cfg["adducts"])
-    net = PathIonScorer(len(vocab)).to(device).eval()
+    net = PathIonScorer(len(vocab), recipe).to(device).eval()
     net.load_state_dict(saved["weights"], strict=True)
     outcomes = []
     bindings = {}

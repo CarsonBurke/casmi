@@ -48,6 +48,19 @@ def slate_peak_context(log_signal, slate_peak, n_slate_peaks):
     return best[slate_peak], (occupied / count.clamp_min(1))[slate_peak]
 
 
+def pool_packed_rates(logits, pair_row, n_rows):
+    """Sum path intensities per legal-table row and charged state."""
+    rate = torch.exp(12 * torch.tanh(logits.float() / 12))
+    # The packed tail is all the same dummy row. Spread unused work over
+    # disjoint sinks and give the dummy one finite, nonphysical item.
+    tail = torch.arange(len(pair_row), device=pair_row.device) % 256 + n_rows
+    group = torch.where(pair_row < n_rows - 1, pair_row, tail)
+    pooled = rate.new_zeros((n_rows + 256, logits.shape[1])).index_add(0, group, rate)[:n_rows]
+    dummy = (torch.arange(n_rows, device=pair_row.device) == n_rows - 1)[:, None]
+    physical = pooled.clamp_min(1e-30).log().masked_fill(pooled == 0, -torch.inf)
+    return torch.where(dummy, 0., physical)
+
+
 class PathIonEmission(nn.Module):
     """Select local pathways and carrier states before mixing them at the final ion."""
 
@@ -71,16 +84,7 @@ class PathIonEmission(nn.Module):
         hidden = F.silu(fragment[pair_frag] + acq[row_scan[pair_row]])
         basis = 1 + F.silu(self.transition(transition))
         rate_logits = F.linear(hidden, basis * self.release.weight, self.release.bias.expand(len(basis))).float()
-        rate = torch.exp(12 * torch.tanh(rate_logits / 12))
-        n_rows = len(row_scan)
-        # The packed tail is all the same dummy row. Spread unused work over
-        # disjoint sinks and give the dummy one finite, nonphysical item.
-        tail = torch.arange(len(pair_row), device=pair_row.device) % 256 + n_rows
-        group = torch.where(pair_row < n_rows - 1, pair_row, tail)
-        pooled = rate.new_zeros((n_rows + 256, len(basis))).index_add(0, group, rate)[:n_rows]
-        dummy = (torch.arange(n_rows, device=pair_row.device) == n_rows - 1)[:, None]
-        physical = pooled.clamp_min(1e-30).log().masked_fill(pooled == 0, -torch.inf)
-        return torch.where(dummy, 0., physical)
+        return pool_packed_rates(rate_logits, pair_row, len(row_scan))
 
     def forward(
         self, path, condition, transition, link_path, link_ion, ion_scan, valid,
