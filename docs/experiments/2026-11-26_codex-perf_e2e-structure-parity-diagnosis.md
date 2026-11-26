@@ -40,3 +40,11 @@ estimate less than 6.4 GiB allocator use. Submit a strict
 6.4 GiB allocator cap and reserve 8 GiB in the queue, which
 leaves margin for the context and libraries. Replace the
 unstarted 26765 with the same qualified input and scope.
+
+The narrower reservation also waited beside the v9 trainer.
+Retain training's gradient-enabled forward dispatch while
+discarding its unused saved-for-backward tensors. Reject any
+backward inside this assay. The physical sample and comparison
+are unchanged. This lowers the forward-only allocator limit to
+5 GiB and the queue reservation to 6.25 GiB. Replace the
+unstarted 26774 with that bounded diagnostic.

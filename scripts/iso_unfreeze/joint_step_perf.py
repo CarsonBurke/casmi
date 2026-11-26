@@ -591,7 +591,7 @@ def structure_diagnosis(artifact, expected, out):
     require_fp32_matmul(dev)
     # One native forward is resident. Reserve allocator headroom for CUDA
     # libraries and the context before admitting beside another trainer.
-    cap = 6.4 * (1024 ** 3)
+    cap = 5.0 * (1024 ** 3)
     torch.cuda.set_per_process_memory_fraction(min(1.0, cap / torch.cuda.get_device_properties(dev).total_memory), dev)
     cfg = config["config"]
     _, _, _, backbone = _build_stage3_model(cfg, dev)
@@ -602,9 +602,15 @@ def structure_diagnosis(artifact, expected, out):
         "compact_input_tapes": {"atoms", "bonds", "frags", "codes"},
     }
 
+    def refuse_backward(_):
+        raise RuntimeError("the forward diagnosis does not retain backward activations")
+
     @torch.autocast("cuda", dtype=torch.bfloat16)
     def observe(v, sh, pre):
-        bb = extract_backbone(backbone, v, sh, cfg.hits, intensity_physics=True)
+        # Keep training's grad-mode dispatch while releasing activations that
+        # would only survive for a backward pass we never run in this assay.
+        with torch.autograd.graph.saved_tensors_hooks(lambda _: None, refuse_backward):
+            bb = extract_backbone(backbone, v, sh, cfg.hits, intensity_physics=True)
         index = bb.tok_kind > 0
         return {
             "atom": bb.tok_h.detach()[index],
