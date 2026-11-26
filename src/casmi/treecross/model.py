@@ -455,7 +455,10 @@ class BondNeighborAttn(nn.Module):
         H, hd = self.heads, self.hd
         q, k, v = self.qkv(self.ln(a)).view(N, A, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
         q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
-        bias = self.bond_bias(bond_adj.clamp(0, 5)).permute(0, 3, 1, 2).to(q.dtype)  # (N, H, A, A)
+        # Head-major one-hot matmul (no 4M-thread embedding atomicAdd contention into row 0!)
+        codes = torch.arange(6, device=a.device)[None, :, None, None]
+        onehot = (bond_adj.clamp(0, 5)[:, None] == codes).to(q.dtype)  # (N, 6, A, A)
+        bias = torch.bmm(self.bond_bias.weight.T.to(q.dtype).expand(N, -1, -1), onehot.flatten(2)).view(N, H, A, A)
         eye = torch.eye(A, device=a.device, dtype=torch.bool)[None, None, :, :]
         bias = bias.masked_fill(~(atom_valid[:, None, None, :] | eye), _neg_mask(q.dtype))
         out = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
@@ -530,7 +533,7 @@ class TreeCrossAxialLayer(nn.Module):
 
         # 3. Bidirectional Atom <- Peak accounting + 1 bond-neighbor propagation pass
         if self.a2p is not None:
-            hit_bias = self.a2p_hit_bias * frag_mask.transpose(1, 2)[:, None, :, :]  # (N, H, A, P)
+            hit_bias = (self.a2p_hit_bias * frag_mask.transpose(1, 2)[:, None, :, :]).contiguous()  # (N, H, A, P)
             a = a + self.a2p(a, x, peak_valid, attn_bias=hit_bias)
             a = self.bond_prop(a, atom_valid, bond_adj)
             a = a + self.drop(self.ffn_a(self.ln_af(a)))
@@ -676,7 +679,8 @@ class TreeCrossFormer(nn.Module):
         else:
             ann_feat_p = annotation_features(ann.reshape(N_pair, P, -1))
             ann_proj = self.ann_in(ann_feat_p)
-        f_code = self.frag_code_emb(batch["frag_code"].reshape(N_pair, P).long().clamp(0, N_FRAGMENT_CODES - 1))
+        fc_oh = F.one_hot(batch["frag_code"].reshape(N_pair, P).long().clamp(0, N_FRAGMENT_CODES - 1), N_FRAGMENT_CODES).to(qp_proj.dtype)
+        f_code = fc_oh @ self.frag_code_emb.weight.to(qp_proj.dtype)
         f_stat = self.frag_stat_in(batch["frag_stat"].reshape(N_pair, P, N_FRAGMENT_STATS).float())
         p_valid_pair = batch["peak_valid"].unsqueeze(1).expand(B_q, C, P).reshape(N_pair, P)
         x = (qp_proj + ann_proj + f_code + f_stat + frag_pool) * p_valid_pair[..., None].to(qp_proj.dtype)
@@ -694,7 +698,7 @@ class TreeCrossFormer(nn.Module):
                 pair_bias = pair_bias + self.mist_bias(ann.reshape(N_pair, P, -1), w_p, ce_p, p_valid_pair)
         if self.tree_bias is not None and not disable_tree_bias:
             pair_bias = pair_bias + self.tree_bias(frag_mask, n_atoms)
-        pair_bias = pair_bias.to(x.dtype).masked_fill(~(p_valid_pair[:, None, None, :] | eye_p), _neg_mask(x.dtype))
+        pair_bias = pair_bias.to(x.dtype).masked_fill(~(p_valid_pair[:, None, None, :] | eye_p), _neg_mask(x.dtype)).contiguous()
 
         cos_q, sin_q = self.cross_rope.angles(mz)  # (B_q, H, P, hd)
         cos_p = cos_q.repeat_interleave(C, dim=0)
