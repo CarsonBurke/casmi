@@ -696,5 +696,30 @@ def test_wide_qbag_density_strip_dense_fp_omni_readout_and_scalar_lr():
 
     # 4. Legacy optimizer config hygiene (default Stage3TrainConfig omits all new keys)
     opt_def = _stage3_optimizer_config(Stage3TrainConfig())
-    for k in ("d_q", "n_fourier", "q_strip_density", "fp_hidden", "use_omni_readout", "init_qbag", "scalar_lr_mult"):
+    for k in (
+        "d_q", "n_fourier", "q_strip_density", "fp_hidden",
+        "use_omni_readout", "omni_r_dropout", "init_qbag", "scalar_lr_mult",
+    ):
         assert k not in opt_def, f"Legacy optimizer_config leaked default key {k}"
+    opt_drop = _stage3_optimizer_config(Stage3TrainConfig(use_omni_readout=True, omni_r_dropout=0.5))
+    assert opt_drop["omni_r_dropout"] == 0.5
+
+    # 5. omni_r_dropout=1.0 zeroes BOTH omni_r_proj (including bias) and r_omni in train(), while eval() stays live
+    drop_cfg = replace(v6_cfg, dropout=0.0, omni_r_dropout=1.0)
+    torch.manual_seed(0)
+    m_drop = IsoFormer(drop_cfg)
+    _randomize_zero_inits(m_drop)
+    m_drop.omni_r_scale.data.fill_(0.25)
+    m_drop.train()
+    with torch.no_grad():
+        torch.manual_seed(123)
+        o_dropped = m_drop(bb_ro, bag_fp)
+        torch.manual_seed(123)
+        o_none = m_drop(bb, bag_fp)
+        assert torch.allclose(o_dropped.score, o_none.score, atol=1e-5), "omni_r_dropout=1.0 leaked omni_r in train()"
+        assert torch.allclose(o_dropped.r_iso, o_none.r_iso, atol=1e-5)
+    m_drop.eval()
+    with torch.no_grad():
+        o_eval_ro = m_drop(bb_ro, bag_fp)
+        o_eval_none = m_drop(bb, bag_fp)
+        assert (o_eval_ro.score - o_eval_none.score).abs().max() > 1e-3, "omni_r_dropout must NOT fire in eval()"

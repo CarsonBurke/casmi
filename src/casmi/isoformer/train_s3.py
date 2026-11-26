@@ -213,6 +213,7 @@ class Stage3TrainConfig:
     con_zero_init_mol: bool = False
     con_init_scale: float = 0.0
     use_omni_readout: bool = False
+    omni_r_dropout: float = 0.0
     init_qbag: str = ""
     qbag_lr_scale: float = 0.20
     qbag_l2_sp_weight: float = 1e-2
@@ -391,6 +392,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         con_zero_init_mol=cfg.con_zero_init_mol or bool(cfg.init_qbag),
         con_init_scale=cfg.con_init_scale,
         use_omni_readout=cfg.use_omni_readout,
+        omni_r_dropout=cfg.omni_r_dropout,
     )
     model = IsoFormer(mcfg).to(device)
     if cfg.init_qbag:
@@ -650,7 +652,7 @@ def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
         ("d_q", 0), ("q_heads", 0), ("q_ffn_mult", 0), ("n_fourier", 16),
         ("q_peak_mlp", False), ("q_strip_density", False), ("d_con", 256),
         ("fp_hidden", 0), ("con_zero_init_mol", False), ("con_init_scale", 0.0),
-        ("use_omni_readout", False), ("init_qbag", ""), ("scalar_lr_mult", 1.0),
+        ("use_omni_readout", False), ("omni_r_dropout", 0.0), ("init_qbag", ""), ("scalar_lr_mult", 1.0),
     ):
         if getattr(cfg, k) == default:
             optimizer_config.pop(k, None)
@@ -1498,6 +1500,7 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--con-zero-init-mol", action="store_true")
         sp.add_argument("--con-init-scale", type=float, default=0.0)
         sp.add_argument("--use-omni-readout", action="store_true")
+        sp.add_argument("--omni-r-dropout", type=float, default=0.0)
         sp.add_argument("--init-qbag", default="")
         sp.add_argument("--qbag-lr-scale", type=float, default=0.20)
         sp.add_argument("--qbag-l2-sp-weight", type=float, default=1e-2)
@@ -1591,6 +1594,7 @@ def main(argv: list[str] | None = None) -> None:
         con_zero_init_mol=args.con_zero_init_mol,
         con_init_scale=args.con_init_scale,
         use_omni_readout=args.use_omni_readout,
+        omni_r_dropout=args.omni_r_dropout,
         init_qbag=args.init_qbag,
         qbag_lr_scale=args.qbag_lr_scale,
         qbag_l2_sp_weight=args.qbag_l2_sp_weight,
