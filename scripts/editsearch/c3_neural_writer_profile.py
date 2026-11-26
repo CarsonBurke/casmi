@@ -95,9 +95,9 @@ def activity_reader(stop: Event, samples: list[tuple[float, float]]) -> None:
 
 
 @torch.inference_mode()
-def measure(data: Path, prompts: Path, release: Path, out: Path):
+def measure(data: Path, prompts: Path, release: Path, out: Path, synth_admission: Path | None = None):
     began = monotonic()
-    model, vocab, requests, prompt = decode_inputs(data, prompts, release)
+    model, vocab, requests, prompt = decode_inputs(data, prompts, release, synth_admission)
     loaded = synchronize() - began
     waves = list(chain.from_iterable(decode_blocks(requests, Q_BATCH)))
     by_repeat = Counter(wave.repeats for wave in waves)
@@ -124,8 +124,10 @@ def measure(data: Path, prompts: Path, release: Path, out: Path):
     if all(p["max"] <= .25 and p["rms"] <= .03 for p in parity):
         measured.update(measure_speed(optimized, vocab, prompt, panels, by_repeat, loaded))
     out.parent.mkdir(exist_ok=True, parents=True)
-    seal = receipt.receipt({"prompts": prompts / "prompts.json", "release": release, "snapshot": SNAPSHOT},
-                           measured)
+    bindings = {"prompts": prompts / "prompts.json", "release": release, "snapshot": SNAPSHOT}
+    if synth_admission is not None:
+        bindings["synth_admission"] = synth_admission
+    seal = receipt.receipt(bindings, measured)
     receipt.write(out, seal)
     print(measured, flush=True)
 
@@ -172,4 +174,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for field in ("data", "prompts", "release", "out"):
         parser.add_argument(f"--{field}", required=True, type=Path)
+    parser.add_argument("--synth-admission", type=Path)
     measure(**vars(parser.parse_args()))
