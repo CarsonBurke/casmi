@@ -35,6 +35,7 @@ Omni's kinetic `EdgeTable` (`log_share`, `rp.log_mass`) and per-peak Bayes evide
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 from typing import NamedTuple
 
 import torch
@@ -59,6 +60,13 @@ CAND_DIST_DIM = 33
 ABSENT_DIST_DIM = 20
 
 _LN2 = math.log(2.0)
+
+
+@lru_cache
+def _dist_columns(device: torch.device) -> tuple[torch.Tensor, ...]:
+    # These column orders are independent of the acquisition and candidates.
+    groups = ((0, 2, 3, 4, 7, 9), (1, 8), (0, 2, 3, 9), (0, 2, 3, 4, 9), (1, 6, 8))
+    return tuple(torch.tensor(group, device=device) for group in groups)
 
 
 class IntensityPhysicsOut(NamedTuple):
@@ -286,15 +294,13 @@ def compute_scan_distribution_stats(
 
     has_any_s = has_scan.any(dim=-1)  # (B_q, K)
     # Worst-scan vetoes: min of (explained, bhatt, jsd_sim, tv_sim, lin_expl, lin_bhatt), max of (missing_mass, lin_unexpl)
-    good_idx = (0, 2, 3, 4, 7, 9)
-    m_good = scan_m[..., good_idx]
+    good_idx, bad_idx, best_idx, _, _ = _dist_columns(dev)
+    m_good = scan_m.index_select(-1, good_idx)
     good_min = torch.where(has_scan[..., None], m_good, torch.ones_like(m_good)).amin(dim=2) * has_any_s[..., None].float()
-    bad_idx = (1, 8)
-    m_bad = scan_m[..., bad_idx]
+    m_bad = scan_m.index_select(-1, bad_idx)
     bad_max = torch.where(has_scan[..., None], m_bad, torch.zeros_like(m_bad)).amax(dim=2) * has_any_s[..., None].float()
     # Best-scan highs: max of (explained, bhatt, jsd_sim, lin_bhatt)
-    best_idx = (0, 2, 3, 9)
-    m_best = scan_m[..., best_idx]
+    m_best = scan_m.index_select(-1, best_idx)
     good_max = torch.where(has_scan[..., None], m_best, torch.zeros_like(m_best)).amax(dim=2) * has_any_s[..., None].float()
 
     # Additive-bias-invariant intra-candidate scan LL contrasts (100% invariant to any scan-independent b(c)!)
@@ -535,9 +541,10 @@ class IntensityPhysics(nn.Module):
             return None
         with torch.autocast(core_for_absent.device.type, enabled=False):
             top_core = (p_ctx[..., None] * core_for_absent).sum(dim=1)  # (B_q, 12)
-            good5 = core_for_absent[..., (0, 2, 3, 4, 9)]  # explained, bhatt, jsd_sim, tv_sim, lin_bhatt
+            _, _, _, good, bad = _dist_columns(core_for_absent.device)
+            good5 = core_for_absent.index_select(-1, good)  # explained, bhatt, jsd_sim, tv_sim, lin_bhatt
             best5 = torch.where(ref[..., None], good5, torch.zeros_like(good5)).amax(dim=1)  # (B_q, 5)
-            bad3 = core_for_absent[..., (1, 6, 8)]  # missing_mass, unexpl_max, lin_unexpl
+            bad3 = core_for_absent.index_select(-1, bad)  # missing_mass, unexpl_max, lin_unexpl
             min3 = torch.where(ref[..., None], bad3, torch.ones_like(bad3)).amin(dim=1)  # (B_q, 3)
             abs_in = torch.cat([top_core, best5, min3], dim=-1)  # (B_q, 20)
             has_any = ref.any(dim=1)

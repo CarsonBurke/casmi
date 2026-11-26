@@ -678,7 +678,9 @@ class _KineticRows(torch.autograd.Function):
         ctx.save_for_backward(terms, per_u, *geo, iso, sform, s_h, s_o, inv, key, pos, z, has,
                               *((price,) if ctx.priced else ()), *((top, total) if ctx.node_priced else ()))
         # No rows: |logit| 0 and `cap_stats` of nothing (0 counts, extremes -inf, inf).
-        stats = torch.cat([stats, stats.new_tensor([[0.0, 0, 0, 0, 0, 0, float("-inf"), float("inf")]])]).double()
+        if not stats.shape[0]:
+            stats = stats.new_tensor([[0.0, 0, 0, 0, 0, 0, float("-inf"), float("inf")]])
+        stats = stats.double()
         absmax = stats[:, 0].amax().float()
         cap = torch.cat([stats[:, 1:6].sum(0), stats[:, 6].amax()[None], stats[:, 7].amin()[None]])
         ctx.mark_non_differentiable(absmax, cap)

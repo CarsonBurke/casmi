@@ -24,6 +24,7 @@ from casmi.checkpoint import save_atomic
 from casmi.cuda_graph import use_expandable_segments
 from casmi.device import require_fp32_matmul
 from casmi.e2s.ktrain import CostTables
+from casmi.forward import kinetics
 from casmi.isoformer import intensity as iphys
 from casmi.isoformer import model as imod
 from casmi.isoformer.data import adduct_carrier_array, load_kmine2_splits, transfer_precomputed
@@ -41,6 +42,7 @@ from casmi.isoformer.train_s3 import (
     _stage2_objective,
     _stage3_objective,
 )
+from casmi.kernels import kinetic_rows
 from casmi.training import EMA, GraphedUpdate, ema_decay, lr_at
 
 PACED_STEPS = 6
@@ -272,8 +274,8 @@ def power_samples(out):
         )
 
 
-def baseline_functions(module, path, names, owner=None):
-    source = subprocess.check_output(["git", "show", f"949651c9:{path}"], text=True)
+def baseline_functions(module, path, names, owner=None, revision="949651c9"):
+    source = subprocess.check_output(["git", "show", f"{revision}:{path}"], text=True)
     parsed = ast.parse(source)
     scope = parsed if owner is None else next(
         node for node in parsed.body if isinstance(node, ast.ClassDef) and node.name == owner
@@ -292,6 +294,23 @@ def baseline_patches():
     iso_model["compute_inst_peak_arrays"] = physics["compute_inst_peak_arrays"]
     stream_a = baseline_functions(imod, "src/casmi/isoformer/model.py", ("_stream_a_edges",), owner="IsoFormer")
     return {imod: iso_model, iphys: physics, imod.IsoFormer: stream_a}
+
+
+def round1_patches():
+    model = "src/casmi/isoformer/model.py"
+    intensity = "src/casmi/isoformer/intensity.py"
+
+    def load(module, path, method, owner=None):
+        return baseline_functions(module, path, (method,), owner=owner, revision="6a4a9150")
+
+    return {
+        imod.AxialLayer: load(imod, model, "forward", "AxialLayer"),
+        imod.IsoFormer: load(imod, model, "_forward_active", "IsoFormer"),
+        iphys: load(iphys, intensity, "compute_scan_distribution_stats"),
+        iphys.IntensityPhysics: load(iphys, intensity, "absent_delta", "IntensityPhysics"),
+        kinetics.Emission: load(kinetics, "src/casmi/forward/kinetics.py", "_fused_row_logits", "Emission"),
+        kinetic_rows._KineticRows: load(kinetic_rows, "src/casmi/kernels/kinetic_rows.py", "forward", "_KineticRows"),
+    }
 
 
 @contextmanager
@@ -316,7 +335,7 @@ def profile_counts(replay, batch, baseline, overrides, out):
 
 
 def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=False, schedule_only=False,
-        common_state=False):
+        common_state=False, round2=False):
     import gc
 
     if receipt.file_digest(artifact)["sha256"] != expected:
@@ -328,15 +347,16 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
     dev = torch.device("cuda")
     require_fp32_matmul(dev)
     torch._dynamo.config.recompile_limit = 32
-    baseline = baseline_patches()
+    baseline = round1_patches() if round2 else baseline_patches()
     optimized = baseline if schedule_only else {}
+    base_legacy = not round2
 
     def staged(index):
         return on_device(config["batches"][index:index + 1], config["shapes"], dev)[0]
 
     with usage.Scope() as scope:
         n_batches = len(config["batches"])
-        for name, is_base, flex in (("baseline", True, baseline), ("optimized", False, optimized)):
+        for name, is_base, flex in (("baseline", base_legacy, baseline), ("optimized", False, optimized)):
             warm = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell and not is_base,
                           tight_expansion=tight_expansion and not is_base, schedule_only=schedule_only)
             with use_patches(flex):
@@ -347,7 +367,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
             del warm
             gc.collect()
         torch.cuda.reset_peak_memory_stats()
-        a = Replay(cfg, dev, config["epoch_steps"])
+        a = Replay(cfg, dev, config["epoch_steps"], compact_cell=round2 and compact_cell)
         b = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell, tight_expansion=tight_expansion,
                    schedule_only=schedule_only)
         control = Replay(cfg, dev, config["epoch_steps"]) if schedule_only else None
@@ -357,7 +377,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
                 b.copy_trajectory(a)
             resident = staged(i)
             readings = []
-            for arm, is_base, flex in ((a, True, baseline), (b, False, optimized)):
+            for arm, is_base, flex in ((a, base_legacy, baseline), (b, False, optimized)):
                 with use_patches(flex):
                     readings.append(arm.step(i, resident, baseline=is_base, observe=i in (0, 5)))
             if control is not None:
@@ -379,7 +399,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
                 for i in range(n_batches):
                     i_step = PACED_STEPS + j * n_batches + i
                     resident = staged(i)
-                    order = ((a, True, baseline), (b, False, optimized))
+                    order = ((a, base_legacy, baseline), (b, False, optimized))
                     if (j * n_batches + i) % 2:
                         order = order[::-1]
                     row = {}
@@ -390,7 +410,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
                             begin = time.perf_counter()
                             arm.step(i_step, resident, baseline=is_base)
                             torch.cuda.synchronize()
-                            name = "baseline" if is_base else "optimized"
+                            name = "baseline" if arm is a else "optimized"
                             row[name] = (time.perf_counter() - begin) * 1000
                             power_windows[name].append((begin_epoch, time.time()))
                     windows_ms.append(row)
@@ -408,7 +428,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
                 if any(start <= now <= end for start, end in intervals):
                     samples[arm].append(float(watts))
         counted = {}
-        for name, arm, is_base, flex in (("baseline", a, True, baseline), ("optimized", b, False, optimized)):
+        for name, arm, is_base, flex in (("baseline", a, base_legacy, baseline), ("optimized", b, False, optimized)):
             counted[name] = profile_counts(arm, staged(5), is_base, flex, cfg_dir / f"{out.stem}-{name}-ops.json")
         result = {
             "artifact": receipt.file_digest(artifact), "model_sources": receipt.source_digests(),
@@ -416,6 +436,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
             "tight_expansion": tight_expansion,
             "schedule_only": schedule_only,
             "common_state": common_state,
+            "round2": round2,
             "reference_repeat": reference_repeat,
             "windows_ms": windows_ms, "median_ms": {k: statistics.median(x[k] for x in windows_ms)
                                                    for k in ("baseline", "optimized")},
@@ -423,7 +444,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
             "near_exact_gate": all(
                 row["loss"][0] <= 1e-4 and row["grads"]["relative_l2"] <= 1e-3
                 and row["weights"]["relative_l2"] <= 1e-5 and all(score[0] <= 5e-4 for score in row["scores"])
-                and not any(row["top1_changes"]) for row in parity.values()
+                and not any(row["order_changes"] if round2 else row["top1_changes"]) for row in parity.values()
             ),
             "ops": counted, "power_samples": {k: len(v) for k, v in samples.items()},
             "whole_gpu_watts": {k: statistics.mean(v) if v else None for k, v in samples.items()},
@@ -471,6 +492,7 @@ def main():
     p.add_argument("--tight-expansion", action="store_true")
     p.add_argument("--schedule-only", action="store_true")
     p.add_argument("--common-state", action="store_true")
+    p.add_argument("--round2", action="store_true")
     p = sub.add_parser("trace")
     p.add_argument("--input", type=Path, required=True)
     p.add_argument("--sha256", required=True)
@@ -482,7 +504,8 @@ def main():
         trace(args.input, args.sha256, args.out)
     else:
         run(args.input, args.sha256, args.out, args.windows, compact_cell=args.compact_cell,
-            tight_expansion=args.tight_expansion, schedule_only=args.schedule_only, common_state=args.common_state)
+            tight_expansion=args.tight_expansion, schedule_only=args.schedule_only, common_state=args.common_state,
+            round2=args.round2)
 
 
 if __name__ == "__main__":
