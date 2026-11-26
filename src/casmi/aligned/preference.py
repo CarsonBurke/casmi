@@ -218,7 +218,7 @@ class QueryEncoder(nn.Module):
         memory, mask = model.encode(formula, **ordinary, p_analog=alignment, c_present=present)
         context, context_mask = model.encode_context(
             formula, memory[:, 1 + model.config.spectra:], context_tokens, evidence["c_formula"],
-            evidence["c_feat"], alignment,
+            evidence["c_feat"], alignment, p_w=ordinary["p_w"],
         )
         return memory, mask, context, context_mask
 
