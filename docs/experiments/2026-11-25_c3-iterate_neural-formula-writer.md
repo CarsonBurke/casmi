@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: c3-iterate
 arm: neural-formula-writer
-status: running
-result: "Matched 250-draw fitted K5 finds 5/185 z_np and 44/515 z_other exact keys outside every direct arm vs precursor-only 5/185 and 41/515. New nominations 5 vs 4 and 27 vs 27. Mixed rank pending."
+status: completed
+result: "Fitted-K5 writer yields 5 and 27 new Top-25 keys over direct on full z_np and z_other, zero drops. Equal-budget precursor comparison adds only one net key across both pools and misses the three-key gate."
 topics: formula-adduct, writer, c3-absent-truth, eval-protocol
 code: scripts/editsearch/c3_neural_writer.py
 scratch: data/tmp/c3_neural_portfolio_20261125
@@ -212,3 +212,13 @@ absorbs the net z_other raw lift. The primary Top-25 gate is
 still pending the common mixed-slate verifier.
 [Writer ledger](../../data/tmp/c3_neural_portfolio_20261125/writer/ledger.json)
 · [Paired raw read](../../data/tmp/c3_neural_portfolio_20261125/writer-read/read.json).
+
+### 2026-11-25 · Writer conversion endpoint
+
+The [common mixed verifier](2026-11-25_c3-iterate_neural-formula-scorer.md)
+placed all 32 new fitted-K5 writer nominees in Top-25,
+with zero drops versus direct. Relative to matched precursor
+decoding, fitted-K5 adds one net exact z_np hit and no net
+z_other hit, below the preregistered three-hit threshold.
+The remaining losses are upstream of comparative ranking,
+from generation and the fixed nomination limit.

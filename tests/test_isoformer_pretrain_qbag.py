@@ -177,3 +177,21 @@ def test_pretrain_optimizer_step_schedule_and_ema():
             o.step()
         ema.update()
     assert torch.isfinite(loss)
+
+
+def test_pretrain_qbag_optimizer_lr_scale_step():
+    from casmi.forward.train import hidden_matrices
+    from casmi.training import make_optimizers, set_lr_scale
+
+    cfg = PretrainQBagConfig(
+        d_model=64, n_heads=4, d_q=96, q_heads=4, q_layers=1, q_ffn_mult=2, n_fourier=16, d_con=64, fp_hidden=64
+    )
+    model = IsoFormer(build_pretrain_model_config(cfg))
+    params = [p for p in model.parameters() if p.requires_grad]
+    hid_set = {id(p) for p in hidden_matrices(model)}
+    hidden = [p for p in params if id(p) in hid_set]
+    opts = make_optimizers(model, hidden, cfg, params=params)
+    set_lr_scale(opts, 0.5)
+    for opt in opts:
+        for g in opt.param_groups:
+            assert abs(float(g["lr"].item()) - 0.5 * g["base_lr"]) < 1e-9

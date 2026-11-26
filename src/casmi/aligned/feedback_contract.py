@@ -100,6 +100,13 @@ def verify_writer_release(path: Path) -> dict:
                                                      "train_nb_embargo_hits", "eval_analogs_embargo_hits"))):
             raise ValueError("Analog store does not satisfy the writer's joint fit embargo")
     verify_writer_training(paths, data["config"])
+    if "initializer" in paths:
+        base = verify_writer_release(paths["initializer"])
+        shared = core - {"initializer", "preference_pack", "checkpoint", "training_receipt"}
+        if (base["manifest"]["config"].get("preference_objective") is not None
+                or base["manifest"]["config"]["context"] != kind
+                or any(data["inputs"][role] != base["manifest"]["inputs"][role] for role in shared)):
+            raise ValueError("Preference release changed the guarded writer initializer evidence")
     return {**paths, "manifest": data}
 
 

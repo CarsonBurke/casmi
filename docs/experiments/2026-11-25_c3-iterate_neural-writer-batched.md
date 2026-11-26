@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: c3-iterate
 arm: neural-writer-batched
-status: running
-result: "Q64 passed with 109,460 exact prefix terms, 98.53% steady process activity, 10.26 GiB peak and 159.38 s projected full decode. Under contention 26467 sealed 255,000 attempts before its 300 s cap; tail job 26492."
+status: completed
+result: "Q64 passes 98.53% steady activity and projects 159.38 s. The actual 330,800-attempt tape sealed in 411 shared GPU seconds across two leases."
 topics: speed, generation, writer
 code: scripts/editsearch/c3_neural_writer_profile.py, scripts/editsearch/c3_neural_writer.py, src/casmi/denovo/fast_decode.py
 scratch: data/tmp/c3_neural_portfolio_20261125

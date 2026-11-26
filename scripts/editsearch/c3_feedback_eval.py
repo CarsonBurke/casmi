@@ -66,6 +66,10 @@ def _panels(inputs: Path, pools: tuple[str, ...]) -> tuple[pl.DataFrame, Path, d
     queries_path = _verified_output(root, metadata, "queries.parquet")
     queries = _label_free(queries_path, [*BAG, "pool", "formula", "stratum"])
     queries = queries.filter((pl.col("panel") == "clean_z") & pl.col("pool").is_in(pools)).sort(BAG)
+    # The clean-z roster has no strata. Treat a wholly unstratified pool as one
+    # bootstrap group while still rejecting a partially annotated stratum column.
+    queries = queries.with_columns(pl.when(pl.col("stratum").is_null().all().over("pool")).then(0)
+                                   .otherwise(pl.col("stratum")).alias("stratum"))
     if (dict(queries.group_by("pool").len().iter_rows()) != {pool: SIZES[pool] for pool in pools}
             or queries.select(BAG).is_duplicated().any() or any(queries.null_count().row(0))):
         raise ValueError("the selected signed C3 query denominator changed")
@@ -79,14 +83,14 @@ def validate_attempts(queries: pl.DataFrame, attempts: pl.DataFrame, budgets: di
     if (not attempts.schema["draw"].is_integer()
             or any(attempts.select(*lane, "draw").null_count().row(0))
             or attempts.select(*lane, "draw").is_duplicated().any()
-            or not attempts["lane"].is_in(LANES).all()
+            or not attempts["lane"].is_in(list(budgets)).all()
             or attempts.join(queries.select(BAG), on=BAG, how="anti").height):
         raise ValueError("feedback draws need unique integer ordinals on the signed lanes and queries")
     if (inactive.select(BAG).is_duplicated().any() or any(inactive.null_count().row(0))
             or (inactive["reason"].str.len_chars() == 0).any()
             or inactive.join(queries.select(BAG), on=BAG, how="anti").height):
         raise ValueError("inactive queries need one explicit signed reason")
-    full = queries.select(BAG).join(pl.DataFrame({"lane": list(LANES), "expected": [budgets[name] for name in LANES]}), how="cross")
+    full = queries.select(BAG).join(pl.DataFrame({"lane": list(budgets), "expected": list(budgets.values())}), how="cross")
     full = full.join(inactive, on=BAG, how="left", validate="m:1").with_columns(
         pl.when(pl.col("reason").is_null()).then(pl.col("expected")).otherwise(0).alias("expected"))
     observed = attempts.group_by(lane).agg(n_draws=pl.len(), minimum=pl.col("draw").min(), maximum=pl.col("draw").max())
@@ -227,9 +231,9 @@ def _rank_metrics(keys: pl.DataFrame, truth: np.ndarray, starts: np.ndarray, col
     return rr, reach, scored_truth
 
 
-def rank_arm(queries: pl.DataFrame, members: pl.DataFrame, arm: str) -> pl.DataFrame:
+def rank_arm(queries: pl.DataFrame, members: pl.DataFrame, arm: str, *, continuation: bool = True) -> pl.DataFrame:
     """Rank the original round one plus one continuation, keeping all held queries."""
-    legal = ["round1"] if arm == "round1" else ["round1", arm]
+    legal = ["round1", arm] if continuation and arm != "round1" else [arm]
     rows = (members.filter(pl.col("lane").is_in(legal)).group_by(*BAG, "mkey")
             .agg(pl.col("score", "spectral").max())
             .join(queries.select(*BAG, "truth_key"), on=BAG, validate="m:1")
@@ -349,7 +353,8 @@ def evaluate(inputs: Path, staged: Path, out: Path, z_other: bool, bootstrap: in
     ranks.write_parquet(path)
     return {"format": FORMAT, "inputs": {"stage": receipt.file_digest(seal), "truths": receipt.file_digest(truth_path)},
             "outputs": {path.name: receipt.file_digest(path)}, "config": {"pools": pools, "cutoff": MAX_RANK,
-                       "tie_policy": TIE, "bootstrap_draws": bootstrap, "bootstrap_unit": "query within stratum"},
+                       "tie_policy": TIE, "bootstrap_draws": bootstrap, "bootstrap_unit": "query within stratum",
+                       "missing_pool_strata": "one stratum for a wholly unstratified pool"},
             "staged_counts": ready["counts"], **summarize(ranks, bootstrap)}
 
 

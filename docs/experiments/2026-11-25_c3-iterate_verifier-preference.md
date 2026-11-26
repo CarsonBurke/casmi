@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: verifier-preference
 status: running
-result: "Fit-only 50-update RWR and DPO profiles reached 98.01% and 98.36% CUDA activity on updates 11–50. Full RWR 26511 queued after both gates passed."
+result: "All four fit and shuffled controls completed 400 updates. On 64 fit-development bags DPO loss is .64682 vs .70276 shuffled and RWR 1.50123 vs 1.51394. Held draw comparison pending."
 topics: generation, writer, c3-absent-truth, shortcut-leakage
 ---
 
@@ -193,3 +193,42 @@ VRAM was 6.8 GiB. Both matched objective speed gates have
 passed and the controller queued full RWR 26511. This is
 a fit-stage measurement with held conversion still pending.
 [DPO profile](../../data/tmp/c3_iterate_20261125/dispatch/preference/jobs/dpo-profile.json).
+
+### 2026-11-25 · RWR fit completed
+
+GPU 26511 resumed the profiled RWR fit at update 50 and
+sealed update 400. It used 25 lease-s and 6.8 GiB process
+VRAM. The untouched and shuffled controls remain necessary
+for interpretation. The same controller queued shuffled
+RWR 26548.
+
+### 2026-11-25 · Preference training reservations from measured peak
+
+The two 50-update profiles and full RWR measured a maximum
+6.83 GiB whole-process VRAM on the same resident batch shape.
+Set the queued shuffled control 26548 and the training
+runner defaults to 8.6 GiB, rounding the measured 25%
+margin up. Keep the model, pack, step counts, CPU caps and
+separate verifier reservation fixed.
+
+### 2026-11-25 · All four fit arms sealed
+
+Jobs 26511, 26548, 26568 and 26570 sealed the real and
+shuffled RWR and DPO endpoints at update 400. All three
+later jobs peaked near 6.8 GiB process VRAM. The diagnostics
+below use the same 64 fit-development bags and the same
+reference-relative DPO loss for all arms, including RWR.
+
+| Fit | Development preference loss | Mean conditional logp change |
+| --- | ---: | ---: |
+| RWR | 1.50123 | +28.83230 |
+| RWR shuffled | 1.51394 | +28.87414 |
+| DPO | .64682 | −31.50850 |
+| DPO shuffled | .70276 | −6.55454 |
+
+DPO learned a stronger fit-development reward ordering
+than the shuffled control, with a larger conditional
+likelihood shift. These checkpoints have no held draw
+comparison yet, so the registered promotion gate remains
+unread.
+[Fit outputs](../../data/tmp/c3_iterate_20261125/dispatch/preference/).
