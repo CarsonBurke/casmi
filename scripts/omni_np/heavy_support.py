@@ -271,22 +271,29 @@ def graph_products(atom, bonds, bond_feat, native_lo, native_hi, cuts, formulas,
     return result, {f"{arm}_sites": len(witness[arm]) for arm in result} | {"third_tested": tried, "third_cap": cap_hit}
 
 
-def restored_formula_rows(atom, bonds, original):
-    """Return the distinct exact three-cut compositions dropped by the native fallback."""
+def complete_three_cut(atom, bonds):
+    """Return the exact three-cut route arrays for a native fallback drawing."""
     ends = bonds.astype(np.int64, copy=False)
     # At most k+1 components per cut, and at most n at zero cuts. This is a proof of capacity,
     # not a new sampling threshold. The enumerator internally tightens it using cut-space labels.
     capacity = len(atom) + sum((k + 1) * math.comb(len(ends), k) for k in range(1, 4))
-    lo, hi, depth, _, overflow = fragments.enumerate_fragments(len(atom), ends[:, 0], ends[:, 1], 3, capacity)
+    lo, hi, depth, cuts, overflow = fragments.enumerate_fragments(len(atom), ends[:, 0], ends[:, 1], 3, capacity)
     if overflow or len(lo) <= MAX_FRAGMENTS:
         raise ValueError("packed two-cut fallback is inconsistent with complete three-cut geometry")
     third = depth == 3
-    formulas = fragments.fragment_formulas(lo[third], hi[third], atom[:, 0].astype(np.int64),
-                                           atom[:, graph.HS].astype(np.int64), len(ELEMENTS), I_H)
+    lo, hi, cuts = lo[third], hi[third], cuts[third]
+    formulas = fragments.fragment_formulas(lo, hi, atom[:, 0].astype(np.int64), atom[:, graph.HS].astype(np.int64),
+                                           len(ELEMENTS), I_H)
+    return lo, hi, cuts, formulas, len(depth)
+
+
+def restored_formula_rows(atom, bonds, original):
+    """Return the distinct exact three-cut compositions dropped by the native fallback."""
+    _, _, _, formulas, full_paths = complete_three_cut(atom, bonds)
     distinct, index = unique_formulas(np.concatenate([original, formulas]))
     missing = np.ones(len(distinct), dtype=bool)
     missing[index[:len(original)]] = False
-    return distinct[missing], {"full_paths": len(lo), "third_paths": len(formulas),
+    return distinct[missing], {"full_paths": full_paths, "third_paths": len(formulas),
                                "full_formulas": len(distinct), "new_formulas": int(missing.sum())}
 
 

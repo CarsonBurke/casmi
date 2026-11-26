@@ -108,6 +108,13 @@ add 42.7 MB across their existing packs, with their geometry manifests under `ev
 [Fit registration](experiments/2026-11-24_omni-np_joint-fit.md) ·
 [Fixed panels](experiments/2026-11-24_omni-np_fixed-panels.md)
 
+`data/tmp/omni_engine_a_20261125/heavy-compact-routes/` holds two pilot packed overlays built by
+`scripts/omni_np/compact_three_cut.py`. The 29 H1 and 54 NP500 fallback drawings occupy 3.2 and 7.2 MiB.
+Each shard maps the baseline row and record digest to a packed replacement with every original path
+and one labile route per recovered formula. The signed manifest names the source audit and hashes every
+packed file. The overlay validation reopens both shards through PackedStore. No signed fit currently uses them.
+[Packed overlay record](experiments/2026-11-25_omni-np_heavy-compact-routes.md)
+
 `data/tmp/omni_np_v2_20261124/clean-coverage/` (67 MiB) records the containment closure from
 `scripts/omni_np/reclose.py`, the 26 vetoed scans, and the coverage masks for 888,205 scans and 86,543 owners.
 `clean-geometry/` (458 MiB) supplies 4,082,597 exact candidate–spectrum counts, of which 142,600 required
