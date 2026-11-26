@@ -140,3 +140,91 @@ device work in matching, emission, native geometry and
 both backward passes. Require the same step-0/5 parity
 bounds. Use eight alternating pairs and the same six-minute
 lease, memory cap, data digest, and signed initializer.
+
+### Rolled-out parity and scheduling control
+
+The first cumulative run (26723) measured 443.963 → 306.167
+ms per resident step with 16 alternating pairs. Baseline/optimized
+device power averaged 281.4/269.3 W. Peak process VRAM was
+12.7 GiB and peak host anonymous memory was 4.4 GiB.
+CPU runtime kernel submissions fell from 21,651 to 20,567
+and stream synchronizations from 38 to 27. The 2 large
+Flex backward kernels fell from 61.67 to 2.48 ms. Time
+under index-put fell from 66.46 to 8.89 ms on the profiled
+pair. One device-wide sync appears in each profiling arm.
+
+Step 0 loss matched bitwise. Both checkpoints retained top-1
+across S2 and S3. Step 5 changed order for 8/4 score rows,
+with 0.001524 maximum loss difference, 0.003225 gradient
+relative L2, 6.78e-6 parameter relative L2 and .02666/.04284
+maximum S2/S3 score difference. The candidate failed the
+registered near-exact gate.
+
+The next control restores all baseline reductions and
+removes only scheduling overhead via CPU geometry and the
+original optimizer arithmetic inside a CUDA graph. Run
+a second baseline trajectory in the same process to measure
+the baseline's own numerical variation over the first six
+updates. Use the original parity limits, one alternating
+eight-pair window, the same signed data digest, 6G host and
+16 GiB device reservations (measured 4.4 and 12.7 GiB peaks
+plus margin), and the six-minute limit.
+
+### Admission correction
+
+Jobs 26734 and 26737 failed in baseline warmup after an
+incorrect unit on the VRAM resource edit reduced both
+admission charges to 1 MiB. They were admitted beside each
+other and a 17.3 GiB trainer. No candidate timings came from
+either failed attempt. Resubmit the same compact and tight
+arms with 6G host and a 16 GiB reservation through the
+snapshot wrapper, derived from the completed paired replay.
+
+### Identical checkpoint-state comparison
+
+In 26739, two unmodified baseline trajectories already show
+0.000329 loss error, 0.003421 gradient relative L2, and
+.02806/.04677 maximum S2/S3 score difference at step 5.
+With scheduling changes alone, the respective values were
+0.000502, 0.004889, and .02542/.03877. Top-1 stayed the
+same in both comparisons. Scheduling alone gave 539.80 →
+539.27 ms per step and did not pass the rollout gate.
+
+Run step 5 a second way, copying the reference's current
+trainable and frozen weights, optimizer moments, EMA and
+CUDA RNG state into the candidate's existing buffers
+before comparison. This checks the numerical behavior of
+the step itself at a non-initial state. Keep the identical
+original tolerances. It cannot qualify independent rollout
+parity or final held evaluation. Use the same measured
+replay and eight-pair, six-minute envelope.
+
+### Compaction reads
+
+The correctly reserved compact R_cell run (26740) measured
+557.46 → 410.99 ms per resident step and 219.2 → 216.3 W.
+Step 0 had exact loss and maximum score difference 9.54e-7.
+Step 5 had 0.000360 loss error, 0.005126 gradient relative
+L2, and .02219/.04403 maximum S2/S3 score difference. The
+tight native expansion run (26741) measured 470.56 → 313.95
+ms and 246.9 → 236.0 W. Step 0 again matched loss exactly,
+and step 5 had 0.000854 loss error, .003456 gradient relative
+L2, and .03296/.04436 maximum S2/S3 score difference. All
+observed top-1s agreed. Neither passed the rollout gate.
+
+The tight run reduced measured Command Buffer Full events
+from 87 to 3, with 38 → 27 stream synchronizations and
+21,651 → 20,541 host kernel submissions. Its paired process
+peak was 12.6 GiB VRAM and 4.3 GiB anonymous host memory.
+The schedules see different co-resident loads. Compare
+each reported pair rather than treating absolute times
+from different runs as a marginal ablation. Scheduling
+alone gave no measurable wall gain and the profiled step
+still entered Muon. The isolated graph optimizer GPU test
+matched parameter, moment, EMA and clip outputs bitwise.
+
+[Signed replay receipt](../../data/tmp/codex_e2e_perf_20261126/replay.json) ·
+[First paired replay](../../data/tmp/codex_e2e_perf_20261126/paired.json) ·
+[Baseline-repeat and scheduling control](../../data/tmp/codex_e2e_perf_20261126/paired-schedule.json) ·
+[Compact R_cell replay](../../data/tmp/codex_e2e_perf_20261126/paired-compact.json) ·
+[Tight native expansion replay](../../data/tmp/codex_e2e_perf_20261126/paired-tight.json)

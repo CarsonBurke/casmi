@@ -130,10 +130,11 @@ def prepare(root, config, out, steps):
 
 
 class Replay:
-    def __init__(self, cfg, device, epoch_steps, *, compact_cell=False, tight_expansion=False):
+    def __init__(self, cfg, device, epoch_steps, *, compact_cell=False, tight_expansion=False, schedule_only=False):
         self.cfg, self.device = cfg, device
         self.compact_cell = compact_cell
         self.tight_expansion = tight_expansion
+        self.schedule_only = schedule_only
         torch.manual_seed(cfg.seed)
         self.model, self.mcfg, _, self.backbone = _build_stage3_model(cfg, device)
         self.model.compile_hot_blocks()
@@ -143,6 +144,28 @@ class Replay:
         self.graphed = GraphedUpdate(self.parts.params, self.parts.opts, self.ema, cfg.max_grad_norm)
         self.rng = torch.cuda.get_rng_state(device)
         self.warmup = max(10, int(total * cfg.warmup_frac))
+
+    @torch.no_grad()
+    def copy_trajectory(self, source):
+        """Copy identical state into the same buffers the optimizer graph captured."""
+        self.model.load_state_dict(source.model.state_dict())
+        self.backbone.load_state_dict(source.backbone.state_dict())
+        for opt, ref in zip(self.parts.opts, source.parts.opts, strict=True):
+            dst_state, src_state = opt.state_dict()["state"], ref.state_dict()["state"]
+            if dst_state.keys() != src_state.keys():
+                raise ValueError("step-5 optimizer states cover different parameter groups")
+            for i, tensors in dst_state.items():
+                origin = src_state[i]
+                if tensors.keys() != origin.keys():
+                    raise ValueError("step-5 optimizer states have different buffers")
+                for name, tensor in tensors.items():
+                    if isinstance(tensor, torch.Tensor):
+                        tensor.copy_(origin[name])
+                    elif tensor != origin[name]:
+                        raise ValueError("step-5 optimizer counters differ")
+        torch._foreach_copy_(self.ema.avg, source.ema.avg)
+        self.ema.n.copy_(source.ema.n)
+        self.rng = source.rng.clone()
 
     def step(self, i, batch, *, baseline=False, observe=False):
         torch.cuda.set_rng_state(self.rng, self.device)
@@ -168,7 +191,7 @@ class Replay:
                 m, self.backbone, v3[0], v3[1], pre3, cfg, self.mcfg, self.device, meta=meta3, require_edges=True,
                 compact_cell=self.compact_cell and not baseline, tight_expansion=self.tight_expansion and not baseline,
             )
-            _, loss3 = _stage3_objective(m, out3, bag3, meta3, self.parts, cfg, self.mcfg, fast_anchor=not baseline)
+            _, loss3 = _stage3_objective(m, out3, bag3, meta3, self.parts, cfg, self.mcfg, fast_anchor=not baseline and not self.schedule_only)
             loss3.backward()
             score3 = out3.score.detach() if observe else None
             del out3, bag3
@@ -249,10 +272,13 @@ def power_samples(out):
         )
 
 
-def baseline_functions(module, path, names):
+def baseline_functions(module, path, names, owner=None):
     source = subprocess.check_output(["git", "show", f"949651c9:{path}"], text=True)
     parsed = ast.parse(source)
-    body = [node for node in parsed.body if isinstance(node, ast.FunctionDef) and node.name in names]
+    scope = parsed if owner is None else next(
+        node for node in parsed.body if isinstance(node, ast.ClassDef) and node.name == owner
+    )
+    body = [node for node in scope.body if isinstance(node, ast.FunctionDef) and node.name in names]
     namespace = vars(module).copy()
     exec(compile(ast.Module(body=body, type_ignores=[]), "<baseline " + path + ">", "exec"), namespace)
     return {name: namespace[name] for name in names}
@@ -264,7 +290,8 @@ def baseline_patches():
                                  ("compute_inst_peak_arrays", "compute_scan_distribution_stats",
                                   "compute_peak_physics_features"))
     iso_model["compute_inst_peak_arrays"] = physics["compute_inst_peak_arrays"]
-    return {imod: iso_model, iphys: physics}
+    stream_a = baseline_functions(imod, "src/casmi/isoformer/model.py", ("_stream_a_edges",), owner="IsoFormer")
+    return {imod: iso_model, iphys: physics, imod.IsoFormer: stream_a}
 
 
 @contextmanager
@@ -288,7 +315,8 @@ def profile_counts(replay, batch, baseline, overrides, out):
         return top
 
 
-def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=False):
+def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=False, schedule_only=False,
+        common_state=False):
     import gc
 
     if receipt.file_digest(artifact)["sha256"] != expected:
@@ -301,7 +329,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
     require_fp32_matmul(dev)
     torch._dynamo.config.recompile_limit = 32
     baseline = baseline_patches()
-    optimized = {}
+    optimized = baseline if schedule_only else {}
 
     def staged(index):
         return on_device(config["batches"][index:index + 1], config["shapes"], dev)[0]
@@ -310,7 +338,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
         n_batches = len(config["batches"])
         for name, is_base, flex in (("baseline", True, baseline), ("optimized", False, optimized)):
             warm = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell and not is_base,
-                          tight_expansion=tight_expansion and not is_base)
+                          tight_expansion=tight_expansion and not is_base, schedule_only=schedule_only)
             with use_patches(flex):
                 for i in range(n_batches):
                     warm.step(i, staged(i), baseline=is_base)
@@ -320,18 +348,28 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
             gc.collect()
         torch.cuda.reset_peak_memory_stats()
         a = Replay(cfg, dev, config["epoch_steps"])
-        b = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell, tight_expansion=tight_expansion)
-        parity = {}
+        b = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell, tight_expansion=tight_expansion,
+                   schedule_only=schedule_only)
+        control = Replay(cfg, dev, config["epoch_steps"]) if schedule_only else None
+        parity, reference_repeat = {}, {}
         for i in range(PACED_STEPS):
+            if i == 5 and common_state:
+                b.copy_trajectory(a)
             resident = staged(i)
             readings = []
             for arm, is_base, flex in ((a, True, baseline), (b, False, optimized)):
                 with use_patches(flex):
                     readings.append(arm.step(i, resident, baseline=is_base, observe=i in (0, 5)))
+            if control is not None:
+                with use_patches(baseline):
+                    replicate = control.step(i, resident, baseline=True, observe=i in (0, 5))
+                if replicate is not None:
+                    reference_repeat[i] = compare(readings[0], replicate)
             if i in (0, 5):
                 parity[i] = compare(*readings)
                 print(f"parity step {i}: {json.dumps(parity[i])}", flush=True)
 
+        del control
         windows_ms = []
         power_windows = {"baseline": [], "optimized": []}
         watts_path = cfg_dir / f"{out.stem}-watts.csv"
@@ -376,6 +414,9 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
             "artifact": receipt.file_digest(artifact), "model_sources": receipt.source_digests(),
             "compact_cell": compact_cell,
             "tight_expansion": tight_expansion,
+            "schedule_only": schedule_only,
+            "common_state": common_state,
+            "reference_repeat": reference_repeat,
             "windows_ms": windows_ms, "median_ms": {k: statistics.median(x[k] for x in windows_ms)
                                                    for k in ("baseline", "optimized")},
             "step_parity": parity,
@@ -391,7 +432,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
             "usage": scope.report(),
         }
         receipt.write(out, result)
-        print(json.dumps({k: v for k, v in result.items() if k != "ops"}), flush=True)
+        print(json.dumps({k: v for k, v in result.items() if k not in ("ops", "model_sources", "windows_ms")}), flush=True)
 
 
 def main():
@@ -409,12 +450,14 @@ def main():
     p.add_argument("--windows", type=int, default=2)
     p.add_argument("--compact-cell", action="store_true")
     p.add_argument("--tight-expansion", action="store_true")
+    p.add_argument("--schedule-only", action="store_true")
+    p.add_argument("--common-state", action="store_true")
     args = parser.parse_args()
     if args.cmd == "prepare":
         prepare(args.repo, args.config, args.out, args.steps)
     else:
         run(args.input, args.sha256, args.out, args.windows, compact_cell=args.compact_cell,
-            tight_expansion=args.tight_expansion)
+            tight_expansion=args.tight_expansion, schedule_only=args.schedule_only, common_state=args.common_state)
 
 
 if __name__ == "__main__":
