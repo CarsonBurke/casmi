@@ -220,10 +220,12 @@ def _init_decoder(tokens: tuple[str, ...]) -> None:
     _VOCAB = Vocab(tokens)
 
 
-def _attempts(task):
-    from casmi.denovo.chemistry import classify_smiles
+def _drawing_attempts(task, *, keyed: bool):
+    from casmi.chem import parse_formula
+    from casmi.denovo.chemistry import _canonical_key, formula_drawing
 
     qid, lane, formula, ids, scores, done = task
+    counts = tuple(sorted(parse_formula(formula).items()))
     values = {}
     out = []
     for i, (seq, logp, ok) in enumerate(zip(ids, scores, done, strict=True)):
@@ -235,13 +237,44 @@ def _attempts(task):
                 spelling = seq[:end[0] + 1].tobytes()
                 if spelling not in values:
                     text = _VOCAB.decode(np.frombuffer(spelling, np.uint8))
-                    status, s, k = classify_smiles(text, formula)
-                    values[spelling] = (s, k, draw_id(s)) if status == "valid" else (None, None, None)
+                    _, canonical = formula_drawing(text, counts)
+                    key = _canonical_key(canonical) if keyed and canonical is not None else None
+                    valid = canonical is not None and (not keyed or key is not None)
+                    values[spelling] = (canonical, key, draw_id(canonical)) if valid else (None, None, None)
                 smiles, mkey, draw = values[spelling]
                 if smiles is not None:
                     expected, prob = formula, float(logp)
         out.append(("clean_z", qid, lane, i, mkey, smiles, expected, draw, prob))
     return out
+
+
+def _attempts(task):
+    return _drawing_attempts(task, keyed=True)
+
+
+def _query_drawings(tasks):
+    return [row for task in tasks for row in _drawing_attempts(task, keyed=False)]
+
+
+def _key_drawings(drawings: pl.DataFrame, previous: pl.DataFrame) -> pl.DataFrame:
+    from casmi.chem import MetricKeys
+
+    inherited = previous.select("smiles", "mkey").drop_nulls().unique()
+    if inherited["smiles"].is_duplicated().any():
+        raise ValueError("Signed prior ledger assigns different keys to the same canonical drawing")
+    fresh = (drawings.select("smiles").drop_nulls().unique()
+             .join(inherited, on="smiles", how="anti").sort("smiles"))
+    print({"exact_drawings_to_resolve": len(fresh), "frozen_prior_drawings": len(inherited)}, flush=True)
+    store = MetricKeys()
+    # Leave bounded key checkpoints in the shared store if this long CPU read is interrupted.
+    store.COMMIT_ROWS = 1 << 15
+    computed = store.keys(fresh["smiles"].to_list(), workers=grant())
+    fresh = fresh.with_columns(pl.Series("mkey", [k.decode("ascii") or None for k in computed], dtype=pl.String))
+    keys = pl.concat([inherited, fresh])
+    valid = pl.col("mkey").is_not_null()
+    return (drawings.drop("mkey").join(keys, on="smiles", how="left", validate="m:1", maintain_order="left")
+            .with_columns(pl.when(valid).then(pl.col(k)).otherwise(None).alias(k)
+                          for k in ("smiles", "formula", "ik14", "writer")).select(*ATTEMPTS))
 
 
 def open_tape(path: Path, lane: str) -> tuple[dict, dict]:
@@ -273,6 +306,7 @@ def ledger(a) -> None:
         context = {key: packed[key] for key in ("formula", "qids", "spectra", "lib_rows")}
     stamps = {}
     attempts = []
+    pending = {}
     tails = {}
     actual = None
     signed = None
@@ -301,9 +335,6 @@ def ledger(a) -> None:
         if (not np.array_equal(tape["qids"], context["qids"][active])
                 or not np.array_equal(tape["n_measured"], (context["lib_rows"][active] >= 0).sum(-1))):
             raise ValueError("Tape does not cover the full readable roster and measured context")
-        formulas = dict(queries.select("qid", "formula").iter_rows())
-        jobs = ((int(qid), lane, formulas[qid], tape["ids"][i], tape["score_cond"][i], tape["done"][i])
-                for i, qid in enumerate(tape["qids"]))
         if lane == "round1" and a.round1_ledger is not None:
             previous = read_json(a.round1_ledger / "draws.json")
             if (previous["config"]["round2_draws"] or previous["inputs"]["round1"] !=
@@ -312,20 +343,9 @@ def ledger(a) -> None:
             path = require_digest(a.round1_ledger / "attempts.parquet", previous["outputs"]["attempts.parquet"])
             attempts.append(pl.read_parquet(path).select(*ATTEMPTS))
             continue
-        if grant() == 1:
-            _init_decoder(tuple(config["vocab"]))
-            parts = map(_attempts, jobs)
-            parsed = [row for items in parts for row in items]
-        else:
-            with mp.get_context("forkserver").Pool(grant(), _init_decoder, (tuple(config["vocab"]),)) as pool:
-                parsed = [row for items in pool.imap(_attempts, jobs, chunksize=1) for row in items]
-        attempts.append(pl.DataFrame(parsed, schema=ATTEMPTS, orient="row"))
+        pending[lane] = tape
     require_digest(a.inputs / "queries.parquet", signed["queries"])
     require_digest(a.inputs / "manifest.json", signed["c3"])
-    rows = pl.concat(attempts)
-    candidates = rows.filter(pl.col("mkey").is_not_null()).select(*CANDIDATE).unique().sort(*DRAWING)
-    if candidates.select("panel", "qid", "ik14").is_duplicated().any():
-        raise ValueError("Exact drawing identifiers collided")
     inactive = queries.filter(~pl.col("qid").is_in(pl.Series(actual).implode())).select(
         *BAG, reason=pl.lit("no_readable_acquisitions")
     )
@@ -359,6 +379,27 @@ def ledger(a) -> None:
         bindings["parents"] = parent_meta
         if a.round1_ledger is not None:
             bindings["round1_ledger"] = a.round1_ledger / "draws.json"
+    formulas = dict(queries.select("qid", "formula").iter_rows())
+    jobs = ([(int(qid), lane, formulas[qid], tape["ids"][i], tape["score_cond"][i], tape["done"][i])
+             for lane, tape in pending.items()] for i, qid in enumerate(actual))
+    tokens = tuple(settings["vocab"])
+    if grant() == 1:
+        _init_decoder(tokens)
+        parsed = [row for items in map(_query_drawings, jobs) for row in items]
+    else:
+        with mp.get_context("forkserver").Pool(grant(), _init_decoder, (tokens,)) as pool:
+            parsed = [row for items in pool.imap(_query_drawings, jobs, chunksize=1) for row in items]
+    staged = pl.DataFrame(parsed, schema=ATTEMPTS, orient="row")
+    del parsed
+    previous = attempts[0] if attempts else pl.DataFrame(schema=ATTEMPTS)
+    certified = _key_drawings(staged, previous)
+    del staged
+    attempts.extend(certified.filter(lane=lane) for lane in pending)
+    rows = pl.concat(attempts)
+    candidates = rows.filter(pl.col("mkey").is_not_null()).select(*CANDIDATE).unique().sort(*DRAWING)
+    if candidates.select("panel", "qid", "ik14").is_duplicated().any():
+        raise ValueError("Exact drawing identifiers collided")
+
     a.out.parent.mkdir(parents=True, exist_ok=True)
     with _sealed_directory(a.out) as out:
         tables = {"attempts.parquet": rows, "candidates.parquet": candidates, "inactive.parquet": inactive}

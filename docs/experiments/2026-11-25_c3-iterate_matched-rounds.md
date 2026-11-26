@@ -284,3 +284,41 @@ and verifier-guided round-two tapes. Each is bound to the
 frozen first-round parents and per-query/pass paired draw
 schedule. CPU 26517 is building the joint certification
 ledger before the common verifier and held read.
+
+### 2026-11-25 · Joint certification recovery prediction
+
+CPU 26517 hit its 660 s cap without sealing a ledger. It
+certified the three round-two lanes in separate worker
+pools, repeating exact canonicalization and tautomer-key
+checks. A token-only read found 130,792 distinct qid/prefix
+pairs if lanes are processed independently and 86,535 if
+they are grouped by query, a 33.8% reduction before chemical
+deduplication. All three already-required equal-prompt
+checks pass bit-for-bit. There are 196 common supported
+queries, seven with identical writer/verifier parents and
+seven with neither parent.
+
+Recheck signed evidence and equal-prompt controls before
+chemistry. Parse each query's three lanes together, reuse
+any exact canonical drawing and key from the signed first
+round, and bulk-resolve the remaining exact drawing strings
+once through the existing `metric_keys_s14` store. Preserve
+attempt order, formal formula checks, drawn identities and
+every null field from the original keying policy. Predict
+byte-equivalent attempt values on the CPU fixture and at
+least a 30% decrease in repeated key computations. The
+count floor is one parse per distinct spelling and one key
+per distinct uncached formula-valid canonical drawing. The
+three tapes stay sealed and no held labels enter this stage.
+
+Forecast 0.5–0.9 CPU-h for the joint stage (floor .35 CPU-h
+from the observed one-lane exact chemistry scale). Use four
+CPUs, 5 GiB host for the mapped key index plus worker buffers,
+and an 18-minute cap. The fixed key commits preserve progress
+at 32,768 completions. The focused CPU check has an 8–25 CPU-s
+forecast (floor 4) with two CPUs, 2.5 GiB and a 60-second cap.
+
+CPU 26539 passed 24 tests in 5.35 pytest seconds and .64 GB
+peak anonymous. The joint fixture's full attempt table equals
+the former per-lane certification row-for-row, including rejected
+and unsupported attempts. It also checks exact prior-key reuse.
