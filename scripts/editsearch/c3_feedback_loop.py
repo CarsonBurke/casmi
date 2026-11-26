@@ -113,8 +113,9 @@ def sample(model, vocab, context, indices, draws: int, *, pass_number: int):
 
 def _check_context_closure(stamp: dict, live: dict, release: Path) -> None:
     closure = read_json(live["fit_guard"])["inputs"].get("v3_copy_closure")
+    prompt_release = live.get("initializer", release)
     if closure is not None and (stamp["config"].get("v3_copy_closure") != closure
-                                or stamp["inputs"].get("writer_release") != receipt.file_digest(release)):
+                                or stamp["inputs"].get("writer_release") != receipt.file_digest(prompt_release)):
         raise ValueError("The measured donor tape must bind the released V3 copy closure")
 
 
@@ -293,6 +294,27 @@ def open_tape(path: Path, lane: str) -> tuple[dict, dict]:
     return stamp, tape
 
 
+def certify_tapes(tapes: dict, formulas: dict, tokens: tuple[str, ...],
+                  previous: pl.DataFrame | None = None) -> pl.DataFrame:
+    if previous is None:
+        previous = pl.DataFrame(schema=ATTEMPTS)
+    if not tapes:
+        return previous
+    actual = next(iter(tapes.values()))["qids"]
+    jobs = ([(int(qid), lane, formulas[qid], tape["ids"][i], tape["score_cond"][i], tape["done"][i])
+             for lane, tape in tapes.items()] for i, qid in enumerate(actual))
+    if grant() == 1:
+        _init_decoder(tokens)
+        parsed = [row for items in map(_query_drawings, jobs) for row in items]
+    else:
+        with mp.get_context("forkserver").Pool(grant(), _init_decoder, (tokens,)) as pool:
+            parsed = [row for items in pool.imap(_query_drawings, jobs, chunksize=1) for row in items]
+    staged = pl.DataFrame(parsed, schema=ATTEMPTS, orient="row")
+    del parsed
+    certified = _key_drawings(staged, previous)
+    return pl.concat([previous, *(certified.filter(lane=lane) for lane in tapes)])
+
+
 def ledger(a) -> None:
     """Build an issuance/score ledger from signed first or all four passes."""
     paths = dict(zip(TAPES, a.tapes, strict=False))
@@ -380,22 +402,8 @@ def ledger(a) -> None:
         if a.round1_ledger is not None:
             bindings["round1_ledger"] = a.round1_ledger / "draws.json"
     formulas = dict(queries.select("qid", "formula").iter_rows())
-    jobs = ([(int(qid), lane, formulas[qid], tape["ids"][i], tape["score_cond"][i], tape["done"][i])
-             for lane, tape in pending.items()] for i, qid in enumerate(actual))
-    tokens = tuple(settings["vocab"])
-    if grant() == 1:
-        _init_decoder(tokens)
-        parsed = [row for items in map(_query_drawings, jobs) for row in items]
-    else:
-        with mp.get_context("forkserver").Pool(grant(), _init_decoder, (tokens,)) as pool:
-            parsed = [row for items in pool.imap(_query_drawings, jobs, chunksize=1) for row in items]
-    staged = pl.DataFrame(parsed, schema=ATTEMPTS, orient="row")
-    del parsed
-    previous = attempts[0] if attempts else pl.DataFrame(schema=ATTEMPTS)
-    certified = _key_drawings(staged, previous)
-    del staged
-    attempts.extend(certified.filter(lane=lane) for lane in pending)
-    rows = pl.concat(attempts)
+    previous = attempts[0] if attempts else None
+    rows = certify_tapes(pending, formulas, tuple(settings["vocab"]), previous)
     candidates = rows.filter(pl.col("mkey").is_not_null()).select(*CANDIDATE).unique().sort(*DRAWING)
     if candidates.select("panel", "qid", "ik14").is_duplicated().any():
         raise ValueError("Exact drawing identifiers collided")
@@ -464,14 +472,15 @@ def seal_preference(a) -> None:
     verify_preference_pack(a.pack, a.release)
     fit_path = a.fit / "fit.json"
     fit = read_json(fit_path)
-    last = a.fit / "last.pt"
     outcome = read_json(a.fit / "run.json")
-    require_digest(last, outcome["checkpoint"])
-    checkpoint = a.fit / "best.pt"
+    checkpoint = require_digest(a.fit / "last.pt", outcome["checkpoint"])
     metadata = torch.load(checkpoint, map_location="cpu", mmap=True, weights_only=False)
+    initializer = torch.load(base["checkpoint"], map_location="cpu", mmap=True, weights_only=False)
     steps = fit["steps"]
     reader = fit["reader"]["inputs"]
-    if (metadata["step"] != steps or outcome["step"] != steps or metadata["preference"] != fit
+    if (metadata["step"] != steps or outcome["step"] != steps or outcome["objective"] != fit["objective"]
+            or metadata["preference"] != fit
+            or any(metadata[field] != initializer[field] for field in ("config", "vocab"))
             or metadata["holdout"] != base["manifest"]["config"]["cohort_sha256"]
             or reader["writer_release"] != receipt.file_digest(a.release)
             or reader["fit_pack"] != receipt.file_digest(a.pack / "pack.json")
