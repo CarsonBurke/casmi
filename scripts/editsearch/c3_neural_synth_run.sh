@@ -30,6 +30,11 @@ score=(-m scripts.editsearch.c3_neural_score)
 admission="$out/admission.json"
 cpu synth-admit 80s 2200M "$admission" "${pair[@]}" admit --path "$release" --expected "$expected" \
     --baseline "$baseline" --root "${data%/data}" --out "$admission"
+actual_release=$(sha256sum -- "$release")
+actual_baseline=$(sha256sum -- "$baseline")
+[[ ${actual_release%% *} == "$expected" ]] || { printf 'Unexpected synthetic release digest.\n' >&2; exit 1; }
+jq -e --arg release "$expected" --arg baseline "${actual_baseline%% *}" \
+    '.inputs.release.sha256 == $release and .inputs.baseline.sha256 == $baseline' "$admission" >/dev/null
 prompt=(--prompts "$control/prompts" --release "$release")
 load=(--data "$data" --synth-admission "$admission" "${prompt[@]}")
 profile="$out/profile.json"

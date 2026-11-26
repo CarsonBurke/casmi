@@ -315,6 +315,10 @@ def decode_inputs(data: Path, prompts: Path, release: Path, synth_admission: Pat
         raise ValueError("writer release and measured prompts must use the same full physical copy closure")
     saved = torch.load(fit["checkpoint"], map_location="cpu", mmap=True, weights_only=False)
     cfg = config_of(saved["config"])
+    if synth_admission is not None:
+        registered = fit["manifest"]["config"]
+        if cfg.sources != registered["sources"] or saved["step"] != registered["selected_step"]:
+            raise ValueError("Loaded synthetic writer differs from its selected checkpoint receipt")
     old = meta["config"]["context_config"]
     shape = ("lossless", "spectra", "peaks", "energies", "alts", "max_len")
     if (cfg.context != 4 or cfg.sources not in (1, 2)

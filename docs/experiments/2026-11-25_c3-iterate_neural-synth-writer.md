@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: c3-iterate
 arm: neural-synth-writer
-status: planned
-result: unknown
+status: running
+result: "Pinned v3 release passed CPU admission against the frozen v2 guard. Matched blind GPU qualification queued."
 topics: generation, writer, c3-absent-truth, shortcut-leakage, eval-protocol
 code: scripts/editsearch/c3_neural_synth.py, scripts/editsearch/c3_neural_synth_run.sh, src/casmi/aligned/writer_synth.py
 scratch: data/tmp/c3_neural_synth_20261125
@@ -74,3 +74,20 @@ units=2, then combine all scores on the signed order. Forecast
 host. Final CPU reads need one signed roster join and paired
 family bootstrap. Forecast 4–20 CPU-s total (floor 3) and
 under 1.4 GiB anonymous.
+
+## 2026-11-25 · Release admission and frozen comparison
+
+CPU 26617 passed 26 tests in 4.33 pytest seconds at .64 GB peak
+anonymous. CPU 26618 verified all thirteen roles and eleven
+arrays in six wall seconds at .65 GB peak anonymous. The
+archived v2 read opens on 3,690 result rows and the expected
+330,800-attempt tape. The previous expanded score archive
+contains 118,225 rows available for exact ordered-bag reuse.
+[CPU admission](../../data/tmp/c3_neural_synth_20261125/admission.json).
+
+Before GPU qualification, independent code review identified
+two additional consumer checks. The GPU load checks the actual
+checkpoint step and source count. The paired read follows the
+assembled tape to the exact CPU admission via the decode seal.
+Update the queued snapshot before GPU execution. The registered
+draws, checkpoints, scorers and forecasts are the same.

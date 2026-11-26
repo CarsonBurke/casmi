@@ -19,7 +19,8 @@ PANELS = {"z_np": 204, "z_other": 534}
 TAPE_FIELDS = ("format", "attempts", "blocks", "q_batch", "kernel", "length", "vocab", "width")
 
 
-def _open(root: Path, scores: Path, prompt: Path, released: dict) -> tuple[dict, dict, dict, pl.DataFrame, pl.DataFrame]:
+def _open(root: Path, scores: Path, prompt: Path, released: dict,
+          admission: Path | None = None) -> tuple[dict, dict, dict, pl.DataFrame, pl.DataFrame]:
     judge = read_json(scores / "read/read.json")
     native = read_json(require_digest(scores / "native/native.json", judge["inputs"]["native"]))
     geometry = require_digest(scores / "geometry/geometry.json", judge["inputs"]["geometry"])
@@ -32,6 +33,10 @@ def _open(root: Path, scores: Path, prompt: Path, released: dict) -> tuple[dict,
             or any(doc["inputs"]["prompts"] != receipt.file_digest(prompt) for doc in (tape, ledger))
             or tape["inputs"]["release"] != released or ledger["inputs"]["portfolio"] != judge["inputs"]["portfolio"]):
         raise ValueError("Writer comparison requires the exact scored shortlist, release and prompt geometry")
+    if admission is not None:
+        run = read_json(require_digest(root / "parts/run.json", tape["inputs"]["decode"]))
+        if run["inputs"].get("synth_admission") != receipt.file_digest(admission):
+            raise ValueError("Synthetic tape used different CPU ancestry admission")
     ranks, raw = (pl.read_parquet(require_digest(scores / "read" / name, judge["outputs"][name]))
                   for name in ("per-query.parquet", "raw-writer-hits.parquet"))
     raw = raw.filter("outside_direct").select("qid", "lane").unique()
@@ -54,7 +59,7 @@ def compare(data: Path, baseline: Path, treatment: Path, admission: Path, out: P
         raise ValueError("Writer comparison requires the paired CPU ancestry admission")
     prompt = baseline / "prompts/prompts.json"
     v2, native2, tape2, ranks2, raw2 = _open(baseline, baseline / "writer-verify", prompt, stamp["inputs"]["baseline"])
-    v3, native3, tape3, ranks3, raw3 = _open(treatment, treatment, prompt, stamp["inputs"]["release"])
+    v3, native3, tape3, ranks3, raw3 = _open(treatment, treatment, prompt, stamp["inputs"]["release"], admission)
     if (any(v2["inputs"][key] != v3["inputs"][key] for key in ("direct", "families", "portfolio", "truth"))
             or any(native2["inputs"][key] != native3["inputs"][key] for key in ("checkpoint", "gate", "backbone"))
             or any(native2["config"][key] != native3["config"][key] for key in ("max_candidates", "max_units"))
