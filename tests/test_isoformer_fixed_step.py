@@ -197,3 +197,10 @@ def test_stage3_receipt_rejects_legacy_r_only_objective_change():
     opt_tg = train_s3._stage3_optimizer_config(cfg_tg)
     assert opt_tg["truth_gauge_weight"] == 0.25
     assert opt_tg != opt_split
+
+
+def test_stage3_receipt_binds_fast_counted_fit():
+    slow = train_s3._stage3_optimizer_config(train_s3.Stage3TrainConfig())
+    fast = train_s3._stage3_optimizer_config(train_s3.Stage3TrainConfig(fast_counted_fit=True))
+    assert "fast_counted_fit" not in slow
+    assert fast == slow | {"fast_counted_fit": True}

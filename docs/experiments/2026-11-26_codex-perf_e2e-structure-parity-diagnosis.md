@@ -28,3 +28,15 @@ comparison forwards on each of four signed S2/S3 samples
 from draws 0 and 5. Predict 1–8 useful GPU-s, 0.01–0.045
 CPU-h, 2–4.5 GiB host and 4–8 GiB device. Declare 5G host,
 10 GiB device, four CPU slots and a three-minute limit.
+
+### Bounded native-only admission
+
+The 10 GiB estimate covered backward activations for both
+models in the paired replay. This diagnostic keeps one native
+backbone forward live, with no head, optimizer or backward.
+The padded S3 fragment intermediates are about 2.6 GiB.
+Including the native graph, row and emission activations,
+estimate less than 6.4 GiB allocator use. Submit a strict
+6.4 GiB allocator cap and reserve 8 GiB in the queue, which
+leaves margin for the context and libraries. Replace the
+unstarted 26765 with the same qualified input and scope.
