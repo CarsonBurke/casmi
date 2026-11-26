@@ -831,7 +831,13 @@ def _load_v4_corpus_arrays(cfg: PretrainQBagConfig):
     if cfg.decoys_path and cfg.decoys_fp and cfg.k_decoys > 0:
         from casmi.holdout import held_out_keys
 
-        blocked = set(held_out_keys(ROOT / "data/bench/series-guard/v2").tolist())
+        blocked: set[str] = set()
+        splits_dir = ROOT / "data/splits"
+        if (splits_dir / "queries.parquet").is_file():
+            blocked.update(held_out_keys(splits_dir).tolist())
+        sg_held = ROOT / "data/bench/series-guard/v2/held-corpus.parquet"
+        if sg_held.is_file():
+            blocked.update(pl.read_parquet(sg_held, columns=["key"])["key"].drop_nulls().to_list())
         # Also block every eval query truth key in metric_key space (NP500, H1, W1) for airtight leak safety
         for eval_bags in (
             ROOT / "data/tmp/iso_unified_20261124/eval/w1/bags.parquet",
