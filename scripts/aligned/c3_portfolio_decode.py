@@ -386,6 +386,22 @@ def _fill_hybrid_context_chunk(
     return ctx
 
 
+def _cast_decoder_bf16(model, dtype: torch.dtype) -> None:
+    """Keep decoder linear weights/biases resident in `dtype` (bf16 on 5090) to halve autoregressive memory bandwidth."""
+    if dtype not in (torch.bfloat16, torch.float16):
+        return
+    stacks = [model.remaining, model.decoder, model.output]
+    if getattr(model, "ctx_attn", None) is not None:
+        stacks.append(model.ctx_attn)
+    for stack in stacks:
+        for layer in stack.modules():
+            if isinstance(layer, torch.nn.Linear):
+                for field in ("weight", "bias"):
+                    param = getattr(layer, field)
+                    if param is not None:
+                        setattr(layer, field, torch.nn.Parameter(param.detach().to(dtype), requires_grad=False))
+
+
 def decode_portfolio(
     model,
     vocab,
@@ -402,11 +418,13 @@ def decode_portfolio(
     out_dir: Path,
     panel_name: str,
     draws_per_slice: int = 64,
-    q_batch: int = 12,
+    q_batch: int = 32,
     preset: str = "v1",
 ) -> dict:
     device = next(model.parameters()).device
     dtype = inference_autocast_dtype(device, fp32=False)
+    if dtype is not None:
+        _cast_decoder_bf16(model, dtype)
     n = len(qids)
     slice_names, slice_temps, slice_kinds = PRESETS[preset]
     n_slices = len(slice_names)
@@ -485,7 +503,8 @@ def decode_portfolio(
                     gws = GuidedDecodeWorkspace(
                         model, vocab, mc_b, mkc_b, None, None, model.token_atoms,
                         width=draws_per_slice, length=L, guidance=0.0, temperature=temp, graph_chunk=CHUNK,
-                        ctx_mem=cm_b, ctx_mask=cmk_b, use_prior=False, compact_cross=(q_batch > 1),
+                        ctx_mem=cm_b, ctx_mask=cmk_b, use_prior=False,
+                        compact_cross=(q_batch > 1), grouped_cross=(q_batch > 1),
                     )
                     gws.rng.manual_seed(sid * 10007)
                 else:
@@ -534,7 +553,7 @@ def main() -> None:
     ap.add_argument("--panel", choices=("np500", "clean_z"), required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--draws-per-slice", type=int, default=64)
-    ap.add_argument("--q-batch", type=int, default=12)
+    ap.add_argument("--q-batch", type=int, default=32)
     ap.add_argument("--preset", choices=tuple(PRESETS), default="v1")
     ap.add_argument("--db-scores", type=Path, default=None, help="Override DB decoy parquet (defaults to analog_v3_synth)")
     ap.add_argument("--selftest", action="store_true", help="CPU 4-query sanity check (no GPU, no writes)")
