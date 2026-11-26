@@ -147,6 +147,7 @@ class Stage3TrainConfig:
     min_lr_frac: float = 0.05
     warmup_frac: float = 0.08
     max_grad_norm: float = 1.0
+    backbone_max_grad_norm: float = 0.0
     s2_loss_weight: float = 1.0
     s3_loss_weight: float = 1.0
     absent_bce_weight: float = 0.5
@@ -157,6 +158,8 @@ class Stage3TrainConfig:
     s3_ll_att_weight: float = 0.0
     s3_ll_att_scale: float = 0.30
     s2_every: int = 1
+    s2_accum: int = 1
+    shuffle_s2: bool = False
     gauge_weight: float = 0.03
     truth_gauge_weight: float = 0.0
     ema_epochs: float = 0.25
@@ -654,6 +657,7 @@ def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
         ("q_peak_mlp", False), ("q_strip_density", False), ("d_con", 256),
         ("fp_hidden", 0), ("con_zero_init_mol", False), ("con_init_scale", 0.0),
         ("use_omni_readout", False), ("omni_r_dropout", 0.0), ("init_qbag", ""), ("scalar_lr_mult", 1.0),
+        ("backbone_max_grad_norm", 0.0), ("s2_accum", 1), ("shuffle_s2", False),
     ):
         if getattr(cfg, k) == default:
             optimizer_config.pop(k, None)
@@ -1250,11 +1254,16 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         s2_us, s2_shapes, s2_bucket = s2_epochs[ep % len(s2_epochs)]
         s2_layouts = [sh.layout()[0] for sh in s2_shapes]
         s2_order = _epoch_batch_order(splits.g_train, splits.ct, s2_us, rebalance=cfg.rebalance_s2, seed=cfg.seed + ep * 31)
+        if cfg.shuffle_s2 and not cfg.rebalance_s2 and len(s2_order) > 1:
+            s2_order = np.random.default_rng(cfg.seed + ep * 31 + 7).permutation(s2_order)
         s3_rng = np.random.default_rng(cfg.seed + ep * 97 + 13)
         s3_order = s3_rng.permutation(len(s3_tr_pack.rs.ends))
         if ep == start_epoch and start_batch > 0:
             s3_order = s3_order[start_batch:]
-            s2_order = np.roll(s2_order, -start_batch)
+            s2_runs = start_batch if cfg.s2_every <= 1 else (start_batch + cfg.s2_every - 1) // cfg.s2_every
+            s2_consumed = s2_runs * max(1, cfg.s2_accum)
+            if len(s2_order) > 0:
+                s2_order = np.roll(s2_order, -(s2_consumed % len(s2_order)))
 
         s2_ds = UnitBatchDataset(
             splits.store, splits.spectra, s2_shapes, s2_bucket, splits.g_train, splits.lists_train, s2_us, splits.raw_peaks,
@@ -1287,31 +1296,35 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
             if profile_steps:
                 t_s0 = time.perf_counter()
 
-            # 1. Stage 2 donor-centred micro-batch (pins b(c)=0 via offdiag_gauge/truth_gauge + sharpens isomers)
+            # 1. Stage 2 donor-centred micro-batch(es) (pins b(c)=0 via offdiag_gauge/truth_gauge + sharpens isomers)
             run_s2 = (cfg.s2_every <= 1) or (opt_step % cfg.s2_every == 0)
             check_initial = verify_initial and opt_step == 0
             if run_s2:
-                try:
-                    bk2, buf2, pre2 = next(s2_it)
-                except StopIteration:
-                    s2_it = iter(_BatchPrefetcher(s2_loader, device))
-                    bk2, buf2, pre2 = next(s2_it)
-                sh2 = s2_shapes[bk2]
-                v2 = views(buf2, s2_layouts[bk2])
-                call2 = (model, backbone, v2, sh2, pre2, cfg, mcfg, device)
-                if check_initial:
-                    ref2 = _frozen_reference(partial(_slice_forward, *call2, require_edges=True), backbone, device)
-                out2, bag2, u2 = _slice_forward(*call2, require_edges=binding is not None)
-                if check_initial:
-                    initial_parity["s2"] = _compare_initial_scores(ref2, out2, bag2)
-                    del ref2
-                if profile_steps and opt_step == 0:
-                    init_scores["s2"] = hashlib.sha256(out2.score.detach().float().contiguous().cpu().numpy()).hexdigest()
-                lo2, l2_tot = _stage2_objective(model, out2, bag2, u2, sh2, cfg)
-                torch._assert_async(torch.isfinite(l2_tot), "nonfinite Stage 2 donor loss")
-                (0.5 * cfg.s2_loss_weight * l2_tot).backward()
-                last_s2_ce = lo2.ce.detach()
-                del bag2, out2, u2
+                n_s2_sub = max(1, cfg.s2_accum)
+                s2_ce_sum = torch.zeros((), dtype=torch.float32, device=device)
+                for s2_sub in range(n_s2_sub):
+                    try:
+                        bk2, buf2, pre2 = next(s2_it)
+                    except StopIteration:
+                        s2_it = iter(_BatchPrefetcher(s2_loader, device))
+                        bk2, buf2, pre2 = next(s2_it)
+                    sh2 = s2_shapes[bk2]
+                    v2 = views(buf2, s2_layouts[bk2])
+                    call2 = (model, backbone, v2, sh2, pre2, cfg, mcfg, device)
+                    if check_initial and s2_sub == 0:
+                        ref2 = _frozen_reference(partial(_slice_forward, *call2, require_edges=True), backbone, device)
+                    out2, bag2, u2 = _slice_forward(*call2, require_edges=binding is not None)
+                    if check_initial and s2_sub == 0:
+                        initial_parity["s2"] = _compare_initial_scores(ref2, out2, bag2)
+                        del ref2
+                    if profile_steps and opt_step == 0 and s2_sub == 0:
+                        init_scores["s2"] = hashlib.sha256(out2.score.detach().float().contiguous().cpu().numpy()).hexdigest()
+                    lo2, l2_tot = _stage2_objective(model, out2, bag2, u2, sh2, cfg)
+                    torch._assert_async(torch.isfinite(l2_tot), "nonfinite Stage 2 donor loss")
+                    ((0.5 * cfg.s2_loss_weight / n_s2_sub) * l2_tot).backward()
+                    s2_ce_sum = s2_ce_sum + lo2.ce.detach()
+                    del bag2, out2, u2
+                last_s2_ce = s2_ce_sum / n_s2_sub
 
             # 2. Stage 3 unified multi-formula + certified_edit + ABSENT micro-batch
             sh3 = s3_tr_pack.shapes[bk3]
@@ -1486,6 +1499,12 @@ def main(argv: list[str] | None = None) -> None:
                         help="scale applied to detached ll_weighted in soft-attenuated S3 ranking CE")
         sp.add_argument("--s2-every", type=int, default=1,
                         help="run Stage 2 donor-centred micro-batch every N steps (default 1; 2 cuts step time ~35-40%%)")
+        sp.add_argument("--s2-accum", type=int, default=1,
+                        help="Stage 2 donor micro-batches accumulated per Stage 3 step (default 1; 2 covers 100%% of S2 in 1 S3 epoch)")
+        sp.add_argument("--shuffle-s2", action="store_true",
+                        help="deterministically shuffle S2 batch order each epoch instead of iterating unshuffled prefix")
+        sp.add_argument("--backbone-max-grad-norm", type=float, default=0.0,
+                        help=">0: clip unfrozen backbone grads independently at this norm so backbone spikes never starve IsoFormer")
         sp.add_argument("--gauge-weight", type=float, default=0.03)
         sp.add_argument("--truth-gauge-weight", type=float, default=0.0,
                         help="off-diagonal gauge weight focused on unit truth columns under non-matching same-formula donors")
@@ -1605,6 +1624,9 @@ def main(argv: list[str] | None = None) -> None:
         s3_ll_att_weight=args.s3_ll_att_weight,
         s3_ll_att_scale=args.s3_ll_att_scale,
         s2_every=args.s2_every,
+        s2_accum=args.s2_accum,
+        shuffle_s2=args.shuffle_s2,
+        backbone_max_grad_norm=args.backbone_max_grad_norm,
         gauge_weight=args.gauge_weight,
         truth_gauge_weight=args.truth_gauge_weight,
         ev_dropout=args.ev_dropout,

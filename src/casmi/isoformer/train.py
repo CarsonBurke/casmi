@@ -127,6 +127,7 @@ class TrainConfig:
     min_lr_frac: float = 0.05
     warmup_frac: float = 0.08
     max_grad_norm: float = 1.0
+    backbone_max_grad_norm: float = 0.0  # >0: clip IsoFormer & unfrozen backbone independently (stops bb clip crush)
     qce_weight: float = 1.0
     gauge_share: float = 0.01  # auto-sized at step 0 from L0 unless gauge_weight > 0
     gauge_weight: float = 0.0
@@ -663,9 +664,24 @@ def _update(
     diagnostics: bool, graphed: GraphedUpdate | None = None,
 ):
     raw_norm = _backbone_norms(parts.selected, parts.params[0]) if diagnostics else {}
-    if graphed is not None:
+    bb_clip = float(getattr(cfg, "backbone_max_grad_norm", 0.0))
+    if graphed is not None and not (bb_clip > 0.0 and parts.selected):
         return graphed(scale), raw_norm
-    norm = torch.nn.utils.clip_grad_norm_(parts.params, cfg.max_grad_norm)
+    if bb_clip > 0.0 and parts.selected:
+        bb_ids = {id(p) for p in parts.selected.values()}
+        iso_params = [p for p in parts.params if id(p) not in bb_ids]
+        bb_params = list(parts.selected.values())
+        iso_norm = (
+            torch.nn.utils.clip_grad_norm_(iso_params, cfg.max_grad_norm)
+            if iso_params
+            else parts.params[0].new_zeros(())
+        )
+        bb_norm = torch.nn.utils.clip_grad_norm_(bb_params, bb_clip)
+        norm = torch.hypot(iso_norm, bb_norm)
+        if diagnostics:
+            raw_norm = {**raw_norm, "iso_model": iso_norm}
+    else:
+        norm = torch.nn.utils.clip_grad_norm_(parts.params, cfg.max_grad_norm)
     torch._assert_async(torch.isfinite(norm), "nonfinite IsoFormer gradient")
     set_lr_scale(parts.opts, scale)
     for o in parts.opts:
