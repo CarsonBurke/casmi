@@ -32,6 +32,14 @@ class JointSiteContext(NamedTuple):
     formula_stride: int
 
 
+class AlignedSiteWeights(NamedTuple):
+    core: torch.Tensor
+    modified: torch.Tensor
+    pair_valid: torch.Tensor
+    invariant: torch.Tensor
+    displaced: torch.Tensor
+
+
 def marginal_site_fractions(
     membership: torch.Tensor, core: torch.Tensor, modified: torch.Tensor, pair_valid: torch.Tensor
 ) -> SiteFractions:
@@ -95,15 +103,13 @@ class LibraryTopologyReadout(nn.Module):
             observed_delta[:, None],
         )
 
-    def forward(
-        self, membership: torch.Tensor | None, evidence: LibraryEvidence,
-        peak_valid: torch.Tensor, candidate_valid: torch.Tensor, *,
-        routes: JointSiteContext | None = None, live_pi: bool = False,
-    ) -> torch.Tensor:
+    def aligned_site_weights(
+        self, evidence: LibraryEvidence, peak_valid: torch.Tensor, candidate_valid: torch.Tensor,
+    ) -> AlignedSiteWeights:
+        """Apply the signed donor, literal identity, Flash and formula mass guards."""
         core, modified, pairs = evidence.mcs_core, evidence.mcs_modified, evidence.mcs_valid
-        exact, exact_valid = evidence.exact_scan_score, evidence.exact_scan_valid
         flash, metric = evidence.flash_entropy, evidence.same_metric_key
-        if any(x is None for x in (core, modified, pairs, exact, exact_valid, flash, metric)):
+        if any(x is None for x in (core, modified, pairs, flash, metric)):
             raise ValueError("native library topology requires a complete Flash and topology evidence bundle")
         slot, ion = evidence.mcs_slot, evidence.topology_ion
         if (slot is None) != (ion is None):
@@ -141,6 +147,17 @@ class LibraryTopologyReadout(nn.Module):
         mass_compatible = mass_compatible & (observed_delta.abs() > 2 * TOL_DA)
         invariant = direct * confidence[:, :, None, :]
         displaced = shifted * confidence[:, :, None, :] * mass_compatible
+        return AlignedSiteWeights(core, modified, pairs, invariant, displaced)
+
+    def forward(
+        self, membership: torch.Tensor | None, evidence: LibraryEvidence,
+        peak_valid: torch.Tensor, candidate_valid: torch.Tensor, *,
+        routes: JointSiteContext | None = None, live_pi: bool = False,
+    ) -> torch.Tensor:
+        exact, exact_valid = evidence.exact_scan_score, evidence.exact_scan_valid
+        if exact is None or exact_valid is None:
+            raise ValueError("native library topology requires a complete Flash and topology evidence bundle")
+        core, modified, pairs, invariant, displaced = self.aligned_site_weights(evidence, peak_valid, candidate_valid)
         if routes is not None:
             measured = routes.peak_ok & ((invariant > 0) | (displaced > 0)).any(-1)
             sites = SiteFractions(*joint_fragment_events(

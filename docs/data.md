@@ -1888,6 +1888,15 @@ its existing base evidence. Native train and score paths consume
 the nested receipt with the opt-in `library_topology` flag.
 [Independent topology builds](experiments/2026-11-25_iso-rag_e2e-topology-lanes.md)
 
+
+`data/tmp/iso_rag_20261125/e2e-route-gradient-dose/` binds
+four 16-group native V4 replays to the independent sparse R25
+companions (112 KiB total). Each JSON receipt records the sampled physical
+bags, the native edge counts, the signed retained intensity with
+event variation, the multi-edge ceiling and the analytic/native
+gradient checks. Build with `scripts.iso_rag.route_dose --lane`.
+[Route-gradient dose record](experiments/2026-11-25_iso-rag_e2e-route-gradient-dose.md)
+
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
