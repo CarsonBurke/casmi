@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: neural-formula-writer
 status: running
-result: "Sealed 3,816 V3 copy-closed formula prompts on 737 readable bags. The admitted 12k decode timed out after 18 leased minutes at 2.0 GiB VRAM and emitted zero tape; checkpointed retry registered."
+result: "Qualified Q64 decoded 255,000/330,800 attempts before the five-minute shared-GPU cap. Two checkpoint blocks sealed; exact 75,800-attempt continuation registered."
 topics: formula-adduct, writer, c3-absent-truth, eval-protocol
 code: scripts/editsearch/c3_neural_writer.py
 scratch: data/tmp/c3_neural_portfolio_20261125
@@ -126,3 +126,30 @@ requires one sequential pass through approximately 55 MB of draws,
 forecast 1–5 CPU-s (floor .4), under .5 GiB anon (floor .055), and
 runs at 1,500 MiB cap during a 75-second lease. Keep the previous
 paired prediction and read criteria unchanged.
+
+### 2026-11-25 · Q64 full attempt and exact tail continuation
+
+After Q64 qualification, GPU 26467 used the frozen
+`f042154ec833` snapshot and the same signed 12k release,
+geometry and matched 330,800-attempt budget. The full job
+hit its five-minute shared-lease cap. It sealed blocks 0
+and 1, covering quanta [0, 5,100) and 255,000 attempts.
+Its 300.2 s lease had 42.2% process activity, 10.17 GiB
+process VRAM, 2.20 GiB peak anonymous and 306.0 CPU-s.
+Contemporaneous process samples showed other leases using
+the card. The 159.38 s profile projection did not transfer
+to the contended full lease.
+
+Resume only block 2 under the same snapshot and profile.
+It covers the remaining 1,516 quanta, 75,800 attempts
+in 24 single-repeat waves. Do not reissue the first two
+blocks or change their RNG draws. The warm measured floor
+for 24 waves is about 25 GPU-s. Forecast 36–115 leased
+seconds including graph capture and shared-card variation,
+with 3 minutes, 12.75 GiB VRAM and 3,400 MiB host. CPU
+assembly and the held read keep their registered limits
+and run only after the complete tape is sealed.
+
+GPU 26492 is the tail lease. Both preceding block receipts
+and the 42 MB of stored arrays passed digest and span
+checks before submission.
