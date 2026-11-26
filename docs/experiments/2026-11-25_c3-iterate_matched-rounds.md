@@ -335,3 +335,22 @@ scores 36,748 physical graph records in 61,319 graph-scan
 pairs. The same sealed attempts and parents feed the final
 matched held read.
 [Joint ledger](../../data/tmp/c3_iterate_20261125/dispatch/held-v3/all/draws.json).
+
+### 2026-11-25 · Held reader admission correction
+
+GPU 26550 finished the common verifier and sealed all
+declared drawing scores. CPU 26569 stopped before opening
+labels. The signed clean-z query roster has all-null
+`stratum` for both pools, while the original reader also
+required strata to be non-null. Keep all 204 signed z_np
+queries and the original draw and score receipts. Use one
+query bootstrap stratum for a wholly unstratified pool,
+while continuing to reject partial stratum annotation and
+all denominator changes. Predict the label-free stage will
+seal on the original roster. Retry only the two CPU reader
+stages with their previous caps and no new GPU run. The
+minimum is one exact draw and score join and 2,000 paired
+bootstrap replicates. Forecast 3–20 CPU-s and at most 1.2
+GiB anonymous for either reader. Retest the complete fixture
+with all-null strata and with a partial missing-stratum
+rejection before dispatch.

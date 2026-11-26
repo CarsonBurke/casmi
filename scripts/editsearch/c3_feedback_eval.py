@@ -66,6 +66,10 @@ def _panels(inputs: Path, pools: tuple[str, ...]) -> tuple[pl.DataFrame, Path, d
     queries_path = _verified_output(root, metadata, "queries.parquet")
     queries = _label_free(queries_path, [*BAG, "pool", "formula", "stratum"])
     queries = queries.filter((pl.col("panel") == "clean_z") & pl.col("pool").is_in(pools)).sort(BAG)
+    # The clean-z roster has no strata. Treat a wholly unstratified pool as one
+    # bootstrap group while still rejecting a partially annotated stratum column.
+    queries = queries.with_columns(pl.when(pl.col("stratum").is_null().all().over("pool")).then(0)
+                                   .otherwise(pl.col("stratum")).alias("stratum"))
     if (dict(queries.group_by("pool").len().iter_rows()) != {pool: SIZES[pool] for pool in pools}
             or queries.select(BAG).is_duplicated().any() or any(queries.null_count().row(0))):
         raise ValueError("the selected signed C3 query denominator changed")
@@ -349,7 +353,8 @@ def evaluate(inputs: Path, staged: Path, out: Path, z_other: bool, bootstrap: in
     ranks.write_parquet(path)
     return {"format": FORMAT, "inputs": {"stage": receipt.file_digest(seal), "truths": receipt.file_digest(truth_path)},
             "outputs": {path.name: receipt.file_digest(path)}, "config": {"pools": pools, "cutoff": MAX_RANK,
-                       "tie_policy": TIE, "bootstrap_draws": bootstrap, "bootstrap_unit": "query within stratum"},
+                       "tie_policy": TIE, "bootstrap_draws": bootstrap, "bootstrap_unit": "query within stratum",
+                       "missing_pool_strata": "one stratum for a wholly unstratified pool"},
             "staged_counts": ready["counts"], **summarize(ranks, bootstrap)}
 
 
