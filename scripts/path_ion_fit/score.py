@@ -76,20 +76,21 @@ class EmitTile(nn.Module):
 
     def forward(self, v):
         out, batch, _ = self.scorer.emit(v, self.shape, self.hits)
-        return (out["peak_signal"] + batch["log_range"][batch["peak_spec"]], out["spec_ll"],
-                out["edge_overflow"], out["hit_overflow"])
-
+        density = out.get("peak_signal")
+        if density is not None:
+            density = density + batch["log_range"][batch["peak_spec"]]
+        return density, out["spec_ll"], out["explained"], out["edge_overflow"], out["hit_overflow"]
 
 
 
 @torch.inference_mode()
 def score_panel(net, panel, workers, device):
-    order = PeakLayout.build(panel.rows, panel.cell_index, panel.i_spec, panel.spectra.off)
-    flat = torch.empty(int(order.instance_off[-1]), device=device)
+    corrected = net.readout is not None
+    if corrected:
+        order = PeakLayout.build(panel.rows, panel.cell_index, panel.i_spec, panel.spectra.off)
+        flat = torch.empty(int(order.instance_off[-1]), device=device)
     native = torch.empty(len(panel.cell_index), device=device)
-    n_bags = int(order.formula_off[-1])
-    best = torch.full((n_bags,), -torch.inf, device=device)
-    reached = torch.zeros_like(best)
+    explained = torch.empty_like(native) if not corrected else None
     readers = []
     for shape in panel.shapes:
         tile = EmitTile(net, shape, panel.hits).eval()
@@ -97,10 +98,13 @@ def score_panel(net, panel, workers, device):
     overflow = torch.zeros((), device=device, dtype=torch.int64)
     for i, bucket, buffer in replay_buffers(panel.steps, len(panel), workers):
         a, b = map(int, panel.inst_off[i:i + 2])
-        p, q = map(int, order.instance_off[[a, b]])
-        density, ll, edge_over, hit_over = readers[bucket](buffer)
-        flat[p:q].copy_(density[:q - p])
+        density, ll, signal, edge_over, hit_over = readers[bucket](buffer)
+        if corrected:
+            p, q = map(int, order.instance_off[[a, b]])
+            flat[p:q].copy_(density[:q - p])
         native[a:b].copy_(ll[:b - a])
+        if explained is not None:
+            explained[a:b].copy_(signal[:b - a])
         overflow.add_(edge_over + hit_over)
         if (i + 1) % 1024 == 0:
             if int(overflow):
@@ -109,6 +113,22 @@ def score_panel(net, panel, workers, device):
     if int(overflow):
         raise ValueError(f"{panel.panel} native forward matching overflow")
 
+    if not corrected:
+        cell = torch.as_tensor(panel.cell_index.copy(), device=device)
+        empty = native.new_zeros(panel.rows.height)
+        summed = empty.index_add(0, cell, native)
+        signal = empty.index_add(0, cell, explained)
+        count = empty.index_add(0, cell, torch.ones_like(native))
+        if not bool(torch.isfinite(summed).all() & torch.isfinite(signal).all() & (count > 0).all()):
+            raise ValueError(f"{panel.panel} contains incomplete likelihood scores")
+        values = summed.cpu().numpy()
+        return panel.rows.select("panel", "bag_id", "qid", "row", "ik14").with_columns(
+            pl.Series("score", values), pl.Series("ll", values), pl.Series("correction", np.zeros_like(values)),
+            pl.Series("mean_explained", (signal / count).cpu().numpy()),
+        )
+
+    best = torch.full((int(order.formula_off[-1]),), -torch.inf, device=device)
+    reached = torch.zeros_like(best)
     counts = torch.as_tensor(np.repeat(order.group_count, np.diff(order.formula_off)),
                              device=device, dtype=torch.float32)
     lens = np.diff(order.instance_off)
@@ -164,11 +184,18 @@ def score(run, inputs, out, workers):
     finish = json.loads((run / "result.json").read_text())
     digest = receipt.file_digest(artifact)
     recipe = finish.get("recipe", "v1")
-    total = RECIPES[recipe]
-    if finish["step"] != total or finish["checkpoint"] != digest or finish["initializer"] is not None:
+    if finish["checkpoint"] != digest or finish["initializer"] is not None:
         raise ValueError("unqualified PathIon checkpoint")
     saved = torch.load(artifact, map_location="cpu", weights_only=True)
     cfg = saved["config"]
+    if recipe == "v3":
+        from scripts.path_ion_full.train import qualify_checkpoint
+
+        total = qualify_checkpoint(cfg, finish)
+    else:
+        total = RECIPES[recipe]
+    if finish["step"] != total:
+        raise ValueError("unqualified PathIon endpoint")
     if (cfg["format"] != FORMAT or cfg["initializer"] is not None or cfg["guard"] != finish["guard"]
             or saved["step"] != total or cfg["fixed_steps"] != total or cfg.get("recipe", "v1") != recipe):
         raise ValueError("PathIon fixed endpoint disagrees with guarded receipt")
@@ -218,7 +245,8 @@ def score(run, inputs, out, workers):
         pl.concat(outcomes, how="vertical_relaxed").write_parquet(pending)
         pending.replace(tape)
         receipt.write(out / "scores.json", {
-            "checkpoint": digest, "guard": finish["guard"], "output": receipt.file_digest(tape),
+            "checkpoint": digest, "guard": finish["guard"], "fit_result": receipt.file_digest(run / "result.json"),
+            "output": receipt.file_digest(tape),
             "panels": bindings, "usage": scope.report(),
         })
 
