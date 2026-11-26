@@ -68,7 +68,7 @@ for lane in empty writer verifier; do
         --parents "$out/parents" --lane "$lane" --out "$target"
     tapes+=("$target")
 done
-cpu all-ledger 11m 3G "$out/all/draws.json" "${loop[@]}" ledger "${prompt[@]}" \
+cpu all-ledger 18m 5G "$out/all/draws.json" "${loop[@]}" ledger "${prompt[@]}" \
     --parents "$out/parents" --round1-ledger "$out/r1" --tapes "${tapes[@]}" --out "$out/all"
 cpu all-score-prep 15m 6G "$out/all-stage/stage.json" "${judge[@]}" stage --ledger "$out/all" \
     --reuse "$out/r1-scores" --out "$out/all-stage"

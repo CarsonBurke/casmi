@@ -38,18 +38,22 @@ def _canonical_key(canonical: str) -> str | None:
     return metric_key(canonical)
 
 
-def classify_smiles(smiles: str, formula: str) -> tuple[str, str | None, str | None]:
-    """Formula-first chemistry for both raw accounting and legacy selection.
-
-    Cached chemistry is shared across outcomes, sampling/beam and interventions;
-    formula rejection and metric selection remain separate decisions.
-    """
+def formula_drawing(smiles: str, expected: str | tuple[tuple[str, int], ...]) -> tuple[str, str | None]:
+    """Return the same stereo-free, formula-exact drawing before tautomer keying."""
     chemistry = _canonical_formula(smiles)
     if chemistry is None:
-        return 'invalid', None, None
-    if chemistry[1] != tuple(sorted(parse_formula(formula).items())):
-        return 'formula_mismatch', None, None
-    canonical = chemistry[0]
+        return 'invalid', None
+    counts = tuple(sorted(parse_formula(expected).items())) if isinstance(expected, str) else expected
+    if chemistry[1] != counts:
+        return 'formula_mismatch', None
+    return 'valid', chemistry[0]
+
+
+def classify_smiles(smiles: str, formula: str) -> tuple[str, str | None, str | None]:
+    """Formula-first chemistry for both raw accounting and legacy selection."""
+    status, canonical = formula_drawing(smiles, formula)
+    if canonical is None:
+        return status, None, None
     key = _canonical_key(canonical)
     return ('valid' if key else 'metric_unsupported'), canonical, key
 

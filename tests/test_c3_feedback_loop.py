@@ -179,10 +179,39 @@ def test_matched_round_ledger_preserves_invalid_attempts_and_inactive_queries(mo
     loop.ledger(SimpleNamespace(tapes=paths, inputs=tmp_path, parents=parent, context=context, out=final, round1_ledger=first))
     attempts = pl.read_parquet(final / "attempts.parquet")
     assert len(attempts) == 12 and attempts["mkey"].null_count() == 4
+    exact = []
+    for lane, loc in zip(loop.TAPES, paths, strict=True):
+        _, tape = loop.open_tape(loc, lane)
+        exact.extend(loop._attempts(
+            (4, lane, "C2H6O", tape["ids"][0], tape["score_cond"][0], tape["done"][0])))
+    assert attempts.equals(pl.DataFrame(exact, schema=loop.ATTEMPTS, orient="row"))
     assert pl.read_parquet(final / "inactive.parquet")["qid"].to_list() == [6]
     assert len(pl.read_parquet(final / "candidates.parquet")) == 2
     assert len(pl.read_parquet(final / "parents.parquet")) == 2
     assert read_json(final / "draws.json")["config"]["round2_draws"] == 3
+
+
+def test_bulk_keys_reuse_certified_drawings_and_mask_unkeyable_attempts(monkeypatch):
+    visits = []
+
+    class Keys:
+        def keys(self, smiles, workers):
+            visits.extend(smiles)
+            return np.asarray([b""] * len(smiles), dtype="S14")
+
+    monkeypatch.setattr("casmi.chem.MetricKeys", Keys)
+    def rows(keys, smiles, lane):
+        return pl.DataFrame([("clean_z", 4, lane, i, key, s, "CH4", s, -2.)
+                             for i, (key, s) in enumerate(zip(keys, smiles, strict=True))],
+                             schema=loop.ATTEMPTS, orient="row")
+
+    previous = rows(["inherited"], ["C"], "round1")
+    proposed = rows([None, None, None], ["C", "bad-key", "bad-key"], "writer")
+    result = loop._key_drawings(proposed, previous)
+    assert visits == ["bad-key"]
+    assert result["draw"].to_list() == [0, 1, 2]
+    assert result["mkey"].to_list() == ["inherited", None, None]
+    assert result.select("smiles", "formula", "ik14", "writer").tail(2).rows() == [(None,) * 4] * 2
 
 
 def test_v3_release_refuses_the_old_measured_donor_tape(tmp_path):
