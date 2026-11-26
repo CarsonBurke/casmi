@@ -748,6 +748,12 @@ def run_train(cfg: PretrainQBagConfig) -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     run_dir = Path(cfg.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
+    res_path = run_dir / "result.json"
+    if cfg.resume and (run_dir / "ema_fixed.pt").is_file() and res_path.is_file():
+        prev = json.loads(res_path.read_text())
+        if int(prev.get("step", 0)) >= cfg.steps:
+            print(f"Stage A pretrain already complete at step {prev['step']}/{cfg.steps}; skipping resume.", flush=True)
+            return
 
     with usage.Scope() as scope:
         arrays, info = _load_v4_corpus_arrays(cfg)
