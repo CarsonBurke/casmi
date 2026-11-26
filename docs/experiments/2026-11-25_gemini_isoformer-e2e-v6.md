@@ -2,7 +2,7 @@
 date: 2026-11-25
 line: gemini
 arm: isoformer-e2e-v6
-status: planned
+status: running
 result: "unknown"
 topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, library-matching, analogs, shortcut-leakage, spectrum-density, forward-model, c3-absent-truth
 code: src/casmi/isoformer/model.py, src/casmi/isoformer/backbone.py, src/casmi/isoformer/contrastive.py, src/casmi/isoformer/train.py, src/casmi/isoformer/train_s3.py, src/casmi/isoformer/eval.py
@@ -28,6 +28,7 @@ Can **`IsoFormer-E2E v6`** in `~22.5 min <= 30 min` push standalone performance 
 - Added cost of `--use-omni-readout` (`no_grad`, `38K` params on existing edges, `~0.8 ms/step`) + `64`-freq `peak_in` MLP (`~0.1 ms/step`): `+2.7 s` total across `3,000` steps!
 - Predicted wall time: **`~22.0–23.5 min`** (safely under `30m` hard cap).
 - Declarations (from `26581–26587` measured peaks): fit `--memory-max 6.5G --vram 21.5 --cpus 4` (`30m`); `w1` (`w1` + `w1-norag`, `16m`, `5.0G/14.0G`); `transfer` (`16m`, `5.0G/20.0G`); `perm` (`12m`, `5.0G/19.0G`); `read+fusion` (`cpujob`, `4.0G`).
+- **Submitted Chain (snapshot `cce50f57213a`, `HEAD 263550c7`, `dirty: false`):** fit `mlq 26628`, W1 (`w1` + `w1-norag`) `mlq 26629`, transfer (`held` + `np500` + `h1`) `mlq 26630`, `table_perm` `mlq 26632`, read + W1 fusion `mlq 26633`.
 
 ### Pre-Registered Predictions & Falsifiers
 
