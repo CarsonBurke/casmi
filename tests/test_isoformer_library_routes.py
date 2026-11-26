@@ -81,3 +81,48 @@ def test_a_formula_with_routes_in_another_instance_does_not_ground_the_peak():
         assert event[0, 0, 0, 0].item() == 0.
         assert event[0, 1, 1, 0].item() == 0.
         assert event[0, 0, 1, 0].item() > 0.
+
+
+def _dose(inputs):
+    from casmi.isoformer.library_route_dose import measure_route_dose
+
+    invariant = torch.full((*inputs[6].shape, 2), .5)
+    return measure_route_dose(
+        *inputs, invariant, torch.zeros_like(invariant), torch.tensor([[2., 3., 4., 5.]]), formula_stride=2,
+    )
+
+
+def test_dose_counts_native_retained_intensity_once_and_verifies_vjp():
+    with torch.inference_mode():
+        dose = _dose(_fixture())
+    assert (dose["signed_peaks"], dose["varied_peaks"], dose["gradient_peaks"]) == (6, 2, 2)
+    assert (dose["signed_tic"], dose["varied_tic"], dose["gradient_tic"]) == (67., 13., 13.)
+    assert (dose["multi_edge_peaks"], dose["multi_edge_tic"]) == (2, 13.)
+    assert (dose["signed_alignment"], dose["varied_alignment"]) == (3., 1.)
+    assert (dose["signed_events"], dose["varied_events"]) == (12, 4)
+    assert dose["forward_bitwise"]
+    assert dose["vjp_events"] == 1 and dose["vjp_max_ref_abs"] > 0 and dose["vjp_close"]
+
+
+def test_dose_same_formula_aliases_and_single_items_carry_no_variation():
+    inputs = list(_fixture())
+    table = inputs[4]._replace(
+        table_row=torch.tensor([0, 0, 0, 0, 3]),
+        iso=torch.tensor([0, 1, 2, 0, 0]),
+        col=torch.tensor([2, 0, 6, 0, 0]),
+    )
+    inputs[4:6] = table, responsibilities(table, P=3, T=3)
+    dose = _dose(inputs)
+    assert dose["signed_peaks"] == 6 and dose["varied_peaks"] == dose["gradient_peaks"] == 0
+    assert dose["multi_edge_peaks"] == 2 and dose["multi_edge_tic"] == 13.
+    assert dose["forward_bitwise"] and dose["vjp_events"] == 0
+
+
+def test_dose_distinguishes_event_variation_from_a_clipped_native_gradient():
+    inputs = list(_fixture())
+    table = inputs[4]._replace(log_share=torch.full((5,), -100.))
+    inputs[4:6] = table, responsibilities(table, P=3, T=3)
+    dose = _dose(inputs)
+    assert dose["signed_peaks"] == 6 and dose["varied_peaks"] == 2
+    assert dose["gradient_peaks"] == dose["vjp_events"] == 0
+    assert dose["forward_bitwise"]
