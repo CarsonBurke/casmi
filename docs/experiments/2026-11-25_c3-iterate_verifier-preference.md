@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: verifier-preference
 status: planned
-result: "Signed source audit admits 19,024 distinct fit bags and owners with native same-formula choices. RWR and DPO runtime verified on CPU fixtures. GPU updates await the guarded measured-only writer."
+result: "Signed all 12,085 finite label-free rewards across 512 copy-disjoint fit-derived bags (448 train/64 dev); RWR profile 26466 queued."
 topics: generation, writer, c3-absent-truth, shortcut-leakage
 ---
 
@@ -156,3 +156,18 @@ built 31,756 distinct physical pairs with 1,340 acquisitions, and GPU
 26396 took the fit-only verifier reward stage.
 [Fit cohort](../../data/tmp/c3_iterate_20261125/dispatch/preference/cohort/fit-cohort.json)
 · [Verifier geometry](../../data/tmp/c3_iterate_20261125/dispatch/preference/verifier/stage.json).
+
+### 2026-11-25 · Sealed rewards and attached native fit rows
+
+GPU 26396 sealed the independent Omni/cut rewards. It used
+190.3 lease-s, 167.2 CPU-s, 3.88 GiB peak anonymous, 4.76 GiB
+process VRAM and .085 lease-average activity. This is a slow
+native preparation and read, with the training utilization
+gate evaluated separately. CPU 26465 attached all 12,085
+finite rewards and all 512 guarded parent contexts in 7.09
+scoped CPU-s and .53 GiB anonymous. Each bag has unequal
+candidate rewards. The 448 training and 64 development
+copy components stayed disjoint. Profile 26466 starts
+the registered 50-update RWR arm from this resident pack.
+[Reward receipt](../../data/tmp/c3_iterate_20261125/dispatch/preference/rewards/scores.json)
+· [Attached fit pack](../../data/tmp/c3_iterate_20261125/dispatch/preference/pack/pack.json).
