@@ -455,15 +455,20 @@ class CostTables:
     def edges(self) -> np.ndarray | None:
         return self._edge_counts[1]
 
+    def instance_edges(self, i_mol: np.ndarray, i_spec: np.ndarray) -> np.ndarray | None:
+        """Exact per-instance totals, or None when there is no counted archive."""
+        if self.keys is None:
+            return None
+        key = (i_mol.astype(np.int64) << 32) | i_spec
+        pos = np.minimum(np.searchsorted(self.keys, key), len(self.keys) - 1)
+        assert (self.keys[pos] == key).all(), "an instance without a counted edge total: rerun prepare"
+        return self.edges[pos]
+
     def inst(self, i_mol: np.ndarray, i_spec: np.ndarray) -> np.ndarray:
         assert self.kept[i_spec].all(), "a spectrum the packed spectra did not keep"
-        if self.keys is None:
+        edges = self.instance_edges(i_mol, i_spec)
+        if edges is None:
             edges = np.zeros(len(i_mol), np.int64)
-        else:
-            key = (i_mol.astype(np.int64) << 32) | i_spec
-            pos = np.minimum(np.searchsorted(self.keys, key), len(self.keys) - 1)
-            assert (self.keys[pos] == key).all(), "an instance without a counted edge total: rerun prepare"
-            edges = self.edges[pos].astype(np.int64)
         return np.stack([np.ones_like(i_mol), self.formulas[i_mol], self.frags[i_mol], self.npk[i_spec], edges], 1)
 
 

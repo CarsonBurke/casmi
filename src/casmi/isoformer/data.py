@@ -28,6 +28,7 @@ from casmi.e2s.ktrain import CostTables, Groups, held_groups, keys_of
 from casmi.forward.kinetics import adduct_tables
 from casmi.inverse.annotate import A_ERR, A_MATCHED, N_ANN, annotate, ion_deltas
 from casmi.isoformer.backbone import BackboneOut
+from casmi.isoformer.library_route_plan import NativeRoutePlan
 from casmi.isoformer.model import PeakBag
 from casmi.kernels.gather import segment_pool
 from casmi.omni import data as odata
@@ -60,6 +61,7 @@ class PrecomputedBagCPU(NamedTuple):
     fp_idx: torch.Tensor | None = None
     fp_val: torch.Tensor | None = None
     fp_off: torch.Tensor | None = None
+    route_plan: NativeRoutePlan | None = None
 
 
 def adduct_carrier_array(backbone) -> np.ndarray:
@@ -92,6 +94,7 @@ def transfer_precomputed(pre: PrecomputedBagCPU, device: torch.device) -> Precom
         fp_idx=pre.fp_idx.to(device, non_blocking=True) if pre.fp_idx is not None else None,
         fp_val=pre.fp_val.to(device, non_blocking=True) if pre.fp_val is not None else None,
         fp_off=pre.fp_off.to(device, non_blocking=True) if pre.fp_off is not None else None,
+        route_plan=pre.route_plan.to(device) if pre.route_plan is not None else None,
     )
 
 ROOT = Path(__file__).resolve().parents[3]

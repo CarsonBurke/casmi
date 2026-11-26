@@ -59,6 +59,7 @@ from casmi.isoformer.intensity import (
     generative_bilateral_loss,
 )
 from casmi.isoformer.library import LibraryAnalogFusion, LibraryDonorReadout, LibraryEvidence, LibraryReadoutOut
+from casmi.isoformer.library_route_plan import NativeRoutePlan, assert_route_layout, staged_site_features
 from casmi.isoformer.library_topology import JointSiteContext, LibraryTopologyReadout
 from casmi.kernels.frag_pool import fragment_pool
 from casmi.kernels.gather import gather, segment_pool
@@ -1764,6 +1765,7 @@ class IsoFormer(nn.Module):
     def forward(
         self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False,
         library_features: LibraryEvidence | None = None,
+        route_plan: NativeRoutePlan | None = None,
         active_rows: torch.Tensor | None = None, edge_limit: int | None = None,
         truth_inst_mask: torch.Tensor | None = None,
         gen_lin_weight: float = 0.5,
@@ -1780,6 +1782,9 @@ class IsoFormer(nn.Module):
                 library_features.flash_entropy is None or library_features.same_metric_key is None
             ):
                 raise ValueError("Flash analog evidence requires flash_entropy and same_metric_key")
+
+        if route_plan is not None and route_plan.active_count:
+            assert_route_layout(route_plan, bag.inst_peak, bag.cand_mol, bag.valid, bag.cand_valid)
 
         # Bit-exact active-query compaction: skip dead padding queries (`~u.member`) through Q_bag, Stream A/B,
         # Axial stack and Readout (~1.5x faster and ~1.5x lower VRAM with zero approximation!).
@@ -1808,6 +1813,7 @@ class IsoFormer(nn.Module):
             )
             sub_out = self._forward_active(bb, sub_bag, return_grounding=return_grounding,
                                            library_features=sub_library, edge_limit=edge_limit,
+                                           route_plan=route_plan, route_rows=idx, route_bags=B_q,
                                            truth_inst_mask=truth_inst_mask,
                                            gen_lin_weight=gen_lin_weight, gen_miss_weight=gen_miss_weight)
             score = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
@@ -1853,12 +1859,15 @@ class IsoFormer(nn.Module):
 
         return self._forward_active(bb, bag, return_grounding=return_grounding,
                                     library_features=library_features, edge_limit=edge_limit,
+                                    route_plan=route_plan,
                                     truth_inst_mask=truth_inst_mask,
                                     gen_lin_weight=gen_lin_weight, gen_miss_weight=gen_miss_weight)
 
     def _forward_active(
         self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False,
         library_features: LibraryEvidence | None = None,
+        route_plan: NativeRoutePlan | None = None,
+        route_rows: torch.Tensor | None = None, route_bags: int | None = None,
         edge_limit: int | None = None,
         truth_inst_mask: torch.Tensor | None = None,
         gen_lin_weight: float = 0.5,
@@ -2068,8 +2077,19 @@ class IsoFormer(nn.Module):
                 z_absent = z_absent + con_out.absent_delta
 
             if use_topology:
-                routes = None
-                if use_joint_routes:
+                routes = staged = None
+                if use_joint_routes and route_plan is not None:
+                    live = self.cfg.library_route_events == "live"
+                    if route_plan.active_count:
+                        staged = staged_site_features(
+                            rp.dead, t_live.table_row, rp.pi, route_plan,
+                            bags=route_bags or B_q, candidates=K, peaks=P, live_pi=live,
+                        )
+                        if route_rows is not None:
+                            staged = staged.index_select(0, route_rows)
+                    else:
+                        staged = r_iso.new_zeros((B_q, K, 4))
+                elif use_joint_routes:
                     if any(x is None for x in (bb.fragment_routes, bb.frag_lo, bb.frag_hi, bb.formula_vec)):
                         raise ValueError("joint library topology requires native drawn fragment routes")
                     routes = JointSiteContext(
@@ -2078,7 +2098,7 @@ class IsoFormer(nn.Module):
                     )
                 r_iso = r_iso + self.library_topology(
                     frag_prob, library_features, bag.valid, bag.cand_valid, routes=routes,
-                    live_pi=self.cfg.library_route_events == "live",
+                    live_pi=self.cfg.library_route_events == "live", staged_features=staged,
                 )
                 score = ll_weighted + r_iso
 

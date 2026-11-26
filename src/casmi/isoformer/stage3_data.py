@@ -25,6 +25,7 @@ import polars as pl
 import torch
 from torch.utils.data import Dataset
 
+from casmi.batchbuf import views
 from casmi.cache import release_random
 from casmi.checkpoint import save_atomic
 from casmi.e2s.kpack import PackedSpectra, PackedStore
@@ -36,6 +37,7 @@ from casmi.isoformer.data import (
 from casmi.isoformer.eval import _pack_read_batches
 from casmi.isoformer.library import LibraryEvidence
 from casmi.isoformer.library_data import LibrarySidecar, move_library, project_library
+from casmi.isoformer.library_route_plan import stage_native_routes
 from casmi.omni import data as odata
 from casmi.omni.contracts import OmniShape
 
@@ -327,6 +329,8 @@ class Stage3BagDataset(Dataset):
         library_sidecar: LibrarySidecar | None = None,
         fp_sidecar=None,
         seed: int = 0,
+        native_library_routes: bool = False,
+        instance_edges: np.ndarray | None = None,
     ):
         self.pack = pack
         self.shapes = pack.shapes
@@ -343,6 +347,8 @@ class Stage3BagDataset(Dataset):
         self.n_ev = pack.cell_ev.shape[1]
         self.library_sidecar = library_sidecar
         self.fp_sidecar = fp_sidecar
+        self.native_library_routes = native_library_routes
+        self.instance_edges = instance_edges
 
     def __len__(self) -> int:
         return len(self.order)
@@ -410,6 +416,12 @@ class Stage3BagDataset(Dataset):
             library_features = project_library(
                 self.library_sidecar, self.pack.rs, b_idx, self.pack.query_to_bag, collated["slot_spec"], pre,
             )
+        if self.native_library_routes and library_features is not None:
+            a, z = self.pack.rs.instances(b_idx)
+            counts = self.instance_edges[a:z] if self.instance_edges is not None else None
+            pre = pre._replace(route_plan=stage_native_routes(
+                views(buf, self.layouts[bk]), sh, pre, library_features, instance_edges=counts,
+            ))
         meta = Stage3MetaBatch(
             cand_formula_id=torch.from_numpy(fid.reshape(B_q, C)),
             cand_ev=torch.from_numpy(ev.reshape(B_q, C, self.n_ev)),

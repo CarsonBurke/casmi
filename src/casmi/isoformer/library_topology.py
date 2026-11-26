@@ -74,6 +74,69 @@ def marginal_site_fractions(
     return SiteFractions(fractions[..., :width], fractions[..., width:])
 
 
+def _prefix_ions(evidence: LibraryEvidence, peak_valid: torch.Tensor) -> tuple[torch.Tensor, ...]:
+    loss_shift, observed_delta = evidence.loss_is_neutral_shift, evidence.neutral_delta
+    if loss_shift is None or observed_delta is None:
+        raise ValueError("native library topology requires a complete Flash and topology evidence bundle")
+    measured = peak_valid[..., None] & evidence.peak_valid
+    q, direct, neutral, loss = (evidence.peak[..., i].float() for i in (0, 1, 3, 5))
+    shifted = torch.where(loss_shift, loss, neutral)
+    q = torch.where(measured, q, 0.0)
+    # Direct and displacement matches at the same query ion are ambiguous.
+    direct_only = measured & evidence.direct & (direct > 0) & (shifted == 0)
+    shift_only = measured & (direct == 0) & (shifted > 0)
+    return (
+        (q * torch.where(direct_only, direct, 0.0))[:, None],
+        (q * torch.where(shift_only, shifted, 0.0))[:, None],
+        observed_delta[:, None],
+    )
+
+def aligned_site_weights(
+    evidence: LibraryEvidence, peak_valid: torch.Tensor, candidate_valid: torch.Tensor, element_mass: torch.Tensor,
+) -> AlignedSiteWeights:
+    """Apply the signed donor, literal identity, Flash and formula mass guards."""
+    core, modified, pairs = evidence.mcs_core, evidence.mcs_modified, evidence.mcs_valid
+    flash, metric = evidence.flash_entropy, evidence.same_metric_key
+    if any(x is None for x in (core, modified, pairs, flash, metric)):
+        raise ValueError("native library topology requires a complete Flash and topology evidence bundle")
+    slot, ion = evidence.mcs_slot, evidence.topology_ion
+    if (slot is None) != (ion is None):
+        raise ValueError("sparse library topology requires both native donor slots and measured ions")
+    if slot is None:
+        width = evidence.peak.shape[2]
+        pairs = pairs & ~metric[..., :width]
+        confidence = flash[:, None, :width]
+        pair_elements = evidence.pair[..., :width, 1:]
+        if evidence.donor_valid is not None:
+            pairs = pairs & evidence.donor_valid[:, None, :width]
+        direct, shifted, observed_delta = _prefix_ions(evidence, peak_valid)
+    else:
+        width = evidence.pair.shape[2]
+        indices = slot.clamp(0, width - 1)
+        pairs = pairs & (slot >= 0) & (slot < width) & ~metric.gather(-1, indices)
+        confidence = flash[:, None].expand_as(metric).gather(-1, indices)
+        if evidence.donor_valid is not None:
+            pairs = pairs & evidence.donor_valid[:, None].expand_as(metric).gather(-1, indices)
+        batch = torch.arange(ion.shape[0], device=ion.device)
+        peak = torch.arange(ion.shape[1], device=ion.device)
+        candidate = torch.arange(slot.shape[1], device=ion.device)
+        pair_elements = evidence.pair[batch[:, None, None], candidate[None, :, None], indices, 1:]
+        # Gather only L certified slots into each candidate's peak slab.
+        measured = ion[batch[:, None, None, None], peak[None, None, :, None], indices[:, :, None, :]]
+        measured = torch.where(peak_valid[:, None, :, None, None], measured, 0.0)
+        direct, shifted, observed_delta = measured.unbind(-1)
+
+    pairs = pairs & candidate_valid[..., None]
+    confidence = torch.where(pairs, confidence.float().pow(4), 0.0)
+    norm = confidence.sum(-1, keepdim=True)
+    confidence = confidence / torch.where(norm > 0, norm, 1.0)
+    mass = pair_elements.float() @ element_mass
+    mass_compatible = ((observed_delta - mass[:, :, None]).abs() <= 2 * TOL_DA)
+    mass_compatible = mass_compatible & (observed_delta.abs() > 2 * TOL_DA)
+    invariant = direct * confidence[:, :, None, :]
+    displaced = shifted * confidence[:, :, None, :] * mass_compatible
+    return AlignedSiteWeights(core, modified, pairs, invariant, displaced)
+
 class LibraryTopologyReadout(nn.Module):
     """Score guarded ion/site agreement and the independent exact-scan comparator."""
 
@@ -85,95 +148,39 @@ class LibraryTopologyReadout(nn.Module):
         nn.init.zeros_(self.exact.weight)
         self.register_buffer("element_mass", torch.tensor(ELEMENT_MASSES, dtype=torch.float32), persistent=False)
 
-    @staticmethod
-    def _prefix_ions(evidence: LibraryEvidence, peak_valid: torch.Tensor) -> tuple[torch.Tensor, ...]:
-        loss_shift, observed_delta = evidence.loss_is_neutral_shift, evidence.neutral_delta
-        if loss_shift is None or observed_delta is None:
-            raise ValueError("native library topology requires a complete Flash and topology evidence bundle")
-        measured = peak_valid[..., None] & evidence.peak_valid
-        q, direct, neutral, loss = (evidence.peak[..., i].float() for i in (0, 1, 3, 5))
-        shifted = torch.where(loss_shift, loss, neutral)
-        q = torch.where(measured, q, 0.0)
-        # Direct and displacement matches at the same query ion are ambiguous.
-        direct_only = measured & evidence.direct & (direct > 0) & (shifted == 0)
-        shift_only = measured & (direct == 0) & (shifted > 0)
-        return (
-            (q * torch.where(direct_only, direct, 0.0))[:, None],
-            (q * torch.where(shift_only, shifted, 0.0))[:, None],
-            observed_delta[:, None],
-        )
-
     def aligned_site_weights(
         self, evidence: LibraryEvidence, peak_valid: torch.Tensor, candidate_valid: torch.Tensor,
     ) -> AlignedSiteWeights:
-        """Apply the signed donor, literal identity, Flash and formula mass guards."""
-        core, modified, pairs = evidence.mcs_core, evidence.mcs_modified, evidence.mcs_valid
-        flash, metric = evidence.flash_entropy, evidence.same_metric_key
-        if any(x is None for x in (core, modified, pairs, flash, metric)):
-            raise ValueError("native library topology requires a complete Flash and topology evidence bundle")
-        slot, ion = evidence.mcs_slot, evidence.topology_ion
-        if (slot is None) != (ion is None):
-            raise ValueError("sparse library topology requires both native donor slots and measured ions")
-        if slot is None:
-            width = evidence.peak.shape[2]
-            pairs = pairs & ~metric[..., :width]
-            confidence = flash[:, None, :width]
-            pair_elements = evidence.pair[..., :width, 1:]
-            if evidence.donor_valid is not None:
-                pairs = pairs & evidence.donor_valid[:, None, :width]
-            direct, shifted, observed_delta = self._prefix_ions(evidence, peak_valid)
-        else:
-            width = evidence.pair.shape[2]
-            indices = slot.clamp(0, width - 1)
-            pairs = pairs & (slot >= 0) & (slot < width) & ~metric.gather(-1, indices)
-            confidence = flash[:, None].expand_as(metric).gather(-1, indices)
-            if evidence.donor_valid is not None:
-                pairs = pairs & evidence.donor_valid[:, None].expand_as(metric).gather(-1, indices)
-            batch = torch.arange(ion.shape[0], device=ion.device)
-            peak = torch.arange(ion.shape[1], device=ion.device)
-            candidate = torch.arange(slot.shape[1], device=ion.device)
-            pair_elements = evidence.pair[batch[:, None, None], candidate[None, :, None], indices, 1:]
-            # Gather only L certified slots into each candidate's peak slab.
-            measured = ion[batch[:, None, None, None], peak[None, None, :, None], indices[:, :, None, :]]
-            measured = torch.where(peak_valid[:, None, :, None, None], measured, 0.0)
-            direct, shifted, observed_delta = measured.unbind(-1)
-
-        pairs = pairs & candidate_valid[..., None]
-        confidence = torch.where(pairs, confidence.float().pow(4), 0.0)
-        norm = confidence.sum(-1, keepdim=True)
-        confidence = confidence / torch.where(norm > 0, norm, 1.0)
-        mass = pair_elements.float() @ self.element_mass
-        mass_compatible = ((observed_delta - mass[:, :, None]).abs() <= 2 * TOL_DA)
-        mass_compatible = mass_compatible & (observed_delta.abs() > 2 * TOL_DA)
-        invariant = direct * confidence[:, :, None, :]
-        displaced = shifted * confidence[:, :, None, :] * mass_compatible
-        return AlignedSiteWeights(core, modified, pairs, invariant, displaced)
+        return aligned_site_weights(evidence, peak_valid, candidate_valid, self.element_mass)
 
     def forward(
         self, membership: torch.Tensor | None, evidence: LibraryEvidence,
         peak_valid: torch.Tensor, candidate_valid: torch.Tensor, *,
         routes: JointSiteContext | None = None, live_pi: bool = False,
+        staged_features: torch.Tensor | None = None,
     ) -> torch.Tensor:
         exact, exact_valid = evidence.exact_scan_score, evidence.exact_scan_valid
         if exact is None or exact_valid is None:
             raise ValueError("native library topology requires a complete Flash and topology evidence bundle")
-        core, modified, pairs, invariant, displaced = self.aligned_site_weights(evidence, peak_valid, candidate_valid)
-        if routes is not None:
-            measured = routes.peak_ok & ((invariant > 0) | (displaced > 0)).any(-1)
-            sites = SiteFractions(*joint_fragment_events(
-                routes.index, routes.frag_lo, routes.frag_hi, routes.peak_spec, routes.edges,
-                routes.responsibilities, routes.inst_peak, measured, core, modified, pairs,
-                formula_stride=routes.formula_stride, live_pi=live_pi,
-            ))
-        else:
-            if membership is None:
-                raise ValueError("marginal library topology requires native atom membership")
-            sites = marginal_site_fractions(membership, core, modified, pairs)
-        features = torch.stack((
-            (invariant * sites.core).sum((-1, -2)),
-            (invariant * sites.modified).sum((-1, -2)),
-            (displaced * sites.modified).sum((-1, -2)),
-            (displaced * sites.core).sum((-1, -2)),
-        ), dim=-1)
+        features = staged_features
+        if features is None:
+            core, modified, pairs, invariant, displaced = self.aligned_site_weights(evidence, peak_valid, candidate_valid)
+            if routes is not None:
+                measured = routes.peak_ok & ((invariant > 0) | (displaced > 0)).any(-1)
+                sites = SiteFractions(*joint_fragment_events(
+                    routes.index, routes.frag_lo, routes.frag_hi, routes.peak_spec, routes.edges,
+                    routes.responsibilities, routes.inst_peak, measured, core, modified, pairs,
+                    formula_stride=routes.formula_stride, live_pi=live_pi,
+                ))
+            else:
+                if membership is None:
+                    raise ValueError("marginal library topology requires native atom membership")
+                sites = marginal_site_fractions(membership, core, modified, pairs)
+            features = torch.stack((
+                (invariant * sites.core).sum((-1, -2)),
+                (invariant * sites.modified).sum((-1, -2)),
+                (displaced * sites.modified).sum((-1, -2)),
+                (displaced * sites.core).sum((-1, -2)),
+            ), dim=-1)
         exact = torch.where(exact_valid & candidate_valid, exact.float(), 0.0)
         return self.sites(features).squeeze(-1) + self.exact(exact[..., None]).squeeze(-1)
