@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: verifier-preference
 status: running
-result: "The fit-only 50-update RWR profile reached 98.01% CUDA activity on updates 11–50. The DPO profile is queued on the 512-bag, 12,085-reward pack."
+result: "Fit-only 50-update RWR and DPO profiles reached 98.01% and 98.36% CUDA activity on updates 11–50. Full RWR 26511 queued after both gates passed."
 topics: generation, writer, c3-absent-truth, shortcut-leakage
 ---
 
@@ -183,3 +183,13 @@ the RWR training step only. The matched DPO profile is
 26485 on the same fit/development split. Neither profile
 opens held labels or establishes held conversion.
 [RWR profile](../../data/tmp/c3_iterate_20261125/dispatch/preference/jobs/rwr-profile.json).
+
+### 2026-11-25 · DPO profile passed
+
+DPO 26485 completed 50 updates and reached .9836 CUDA
+activity (3.152 of 3.204 seconds over updates 11–50).
+Candidate minibatch fill remained .9292. Peak process
+VRAM was 6.8 GiB. Both matched objective speed gates have
+passed and the controller queued full RWR 26511. This is
+a fit-stage measurement with held conversion still pending.
+[DPO profile](../../data/tmp/c3_iterate_20261125/dispatch/preference/jobs/dpo-profile.json).
