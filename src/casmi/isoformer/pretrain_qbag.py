@@ -53,7 +53,10 @@ class PretrainQBagConfig:
     rivals_path: str = "data/tmp/omni_np_v4_20261125/rivals/lists.parquet"
     spectra_dir: str = "data/e2s/kgroups/spectra"
     fp_sidecar: str = "data/tmp/gemini_20261125/fp_sidecars/switch-pack"
-    # Native IsoFormer Q_bag + MolContrastiveHead architecture (transferred 1:1 into E2E v6)
+    decoys_path: str = ""
+    decoys_fp: str = ""
+    k_decoys: int = 0
+    # Native IsoFormer Q_bag + MolContrastiveHead architecture (transferred 1:1 into E2E)
     d_model: int = 256
     n_heads: int = 8
     d_q: int = 384
@@ -67,6 +70,7 @@ class PretrainQBagConfig:
     n_adducts: int = 22
     d_con: int = 512
     fp_hidden: int = 1536
+    fp_mlp_dropout: float = 0.0
     # Batching & augmentation
     batch_bags: int = 256
     p_max: int = 128
@@ -81,6 +85,8 @@ class PretrainQBagConfig:
     csls_alpha: float = 1.0
     iso_weight: float = 0.50
     gauge_weight: float = 0.15
+    sigreg_weight: float = 0.0
+    max_log_tau: float = 4.0
     bit_weight: float = 0.50
     bit_hidden: int = 1024
     # Optimization
@@ -133,6 +139,7 @@ def build_pretrain_model_config(cfg: PretrainQBagConfig) -> IsoFormerConfig:
         q_strip_density=cfg.q_strip_density,
         d_con=cfg.d_con,
         fp_hidden=cfg.fp_hidden,
+        fp_mlp_dropout=cfg.fp_mlp_dropout,
         con_zero_init_mol=True,
     )
 
@@ -340,8 +347,35 @@ def _sample_unique_indices(n: int, k: int, rand_vals: np.ndarray) -> np.ndarray:
     return out
 
 
+@njit(cache=True, nogil=True)
+def _gather_csr_numba(
+    rows: np.ndarray, fp_off: np.ndarray, fp_idx: np.ndarray, fp_val: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Fast zero-copy CSR slice gather for arbitrary decoy row IDs from mmap CountFP arrays."""
+    n = len(rows)
+    out_off = np.zeros(n + 1, dtype=np.int64)
+    tot = 0
+    for i in range(n):
+        r = int(rows[i])
+        tot += int(fp_off[r + 1] - fp_off[r])
+        out_off[i + 1] = tot
+    out_idx = np.empty(tot, dtype=np.int32)
+    out_val = np.empty(tot, dtype=np.uint8)
+    cur = 0
+    for i in range(n):
+        r = int(rows[i])
+        a = int(fp_off[r])
+        b = int(fp_off[r + 1])
+        ln = b - a
+        for j in range(ln):
+            out_idx[cur + j] = np.int32(fp_idx[a + j])
+            out_val[cur + j] = fp_val[a + j]
+        cur += ln
+    return out_idx, out_val, out_off
+
+
 class CorpusBagStream(IterableDataset):
-    """Infinite formula-grouped, NP-upweighted multi-scan bag stream over audited V4 corpus + audited rivals."""
+    """Infinite formula-grouped, NP-upweighted multi-scan bag stream over audited V4 corpus + audited rivals + DB decoys."""
 
     def __init__(
         self,
@@ -361,6 +395,10 @@ class CorpusBagStream(IterableDataset):
         spectra_dir: Path,
         fp_sidecar_dir: Path,
         cfg: PretrainQBagConfig,
+        dec_grp_off: np.ndarray | None = None,
+        dec_rows: np.ndarray | None = None,
+        dec_hashes: np.ndarray | None = None,
+        decoys_fp_dir: Path | None = None,
     ):
         self.owner_row = owner_row
         self.owner_group = owner_group
@@ -375,6 +413,10 @@ class CorpusBagStream(IterableDataset):
         self.riv_grp_off = riv_grp_off
         self.riv_rows = riv_rows
         self.riv_hashes = riv_hashes
+        self.dec_grp_off = dec_grp_off
+        self.dec_rows = dec_rows
+        self.dec_hashes = dec_hashes
+        self.decoys_fp_dir = Path(decoys_fp_dir) if decoys_fp_dir is not None else None
         self.spectra_dir = Path(spectra_dir)
         self.fp_sidecar_dir = Path(fp_sidecar_dir)
         self.cfg = cfg
@@ -392,14 +434,21 @@ class CorpusBagStream(IterableDataset):
         sp_ce = np.load(sp_dir / "ce.npy", mmap_mode="r")
         sp_charge = np.load(sp_dir / "charge.npy", mmap_mode="r")
         fp_sc = FpSidecar(self.fp_sidecar_dir)
+        dec_fp_off = dec_fp_idx = dec_fp_val = None
+        if self.decoys_fp_dir is not None and self.dec_grp_off is not None and self.cfg.k_decoys > 0:
+            dec_fp_off = np.load(self.decoys_fp_dir / "off.npy", mmap_mode="r")
+            dec_fp_idx = np.load(self.decoys_fp_dir / "idx.npy", mmap_mode="r")
+            dec_fp_val = np.load(self.decoys_fp_dir / "val.npy", mmap_mode="r")
 
         B = self.cfg.batch_bags
         P = self.cfg.p_max
         S = self.cfg.s_max
         K_riv = self.cfg.k_rivals
+        K_dec = self.cfg.k_decoys if dec_fp_off is not None else 0
         n_grp_e180 = len(self.grp_e180_ids)
         n_grp_non = len(self.grp_non_e180_ids)
         n_riv_grps = len(self.riv_grp_off) - 1
+        n_dec_grps = (len(self.dec_grp_off) - 1) if self.dec_grp_off is not None else 0
 
         while True:
             # 1. Sample B owners packed in same-formula groups (2..4 owners/group where available) with e180_share!
@@ -522,7 +571,47 @@ class CorpusBagStream(IterableDataset):
                 mol_hashes = pos_hashes
                 mol_groups = pos_groups
 
-            fp_idx, fp_val, fp_off = fp_sc.gather(mol_rows)
+            fp_idx_u16, fp_val, fp_off = fp_sc.gather(mol_rows)
+            fp_idx = fp_idx_u16.astype(np.int32)
+            pos_nnz = int(fp_off[B])
+
+            # 4. Append up to K_dec fresh random same-formula DB decoys per bag (from mmap data/decoys/fp!)
+            if K_dec > 0 and dec_fp_off is not None and self.dec_grp_off is not None:
+                dec_row_list: list[np.ndarray] = []
+                dec_hash_list: list[np.ndarray] = []
+                dec_grp_list: list[np.ndarray] = []
+                dec_rpool = rng.integers(0, 1 << 30, size=(B, K_dec * 3), dtype=np.int64)
+                for bi in range(B):
+                    g = int(pos_groups[bi])
+                    if 0 <= g < n_dec_grps:
+                        d0, d1 = int(self.dec_grp_off[g]), int(self.dec_grp_off[g + 1])
+                        nd = d1 - d0
+                        if nd > 0:
+                            tk = min(nd, K_dec)
+                            if tk == nd:
+                                d_sel = self.dec_rows[d0:d1]
+                                dh_sel = self.dec_hashes[d0:d1]
+                            else:
+                                didx = _sample_unique_indices(nd, tk, dec_rpool[bi]) + d0
+                                d_sel = self.dec_rows[didx]
+                                dh_sel = self.dec_hashes[didx]
+                            dec_row_list.append(d_sel)
+                            dec_hash_list.append(dh_sel)
+                            dec_grp_list.append(np.full(tk, g, dtype=np.int64))
+                if dec_row_list:
+                    d_all = np.concatenate(dec_row_list)
+                    dh_all = np.concatenate(dec_hash_list)
+                    dg_all = np.concatenate(dec_grp_list)
+                    _, du_idx = np.unique(d_all, return_index=True)
+                    du_idx.sort()
+                    d_u = d_all[du_idx]
+                    d_idx, d_val, d_off = _gather_csr_numba(d_u, dec_fp_off, dec_fp_idx, dec_fp_val)
+                    mol_hashes = np.concatenate([mol_hashes, dh_all[du_idx]])
+                    mol_groups = np.concatenate([mol_groups, dg_all[du_idx]])
+                    fp_idx = np.concatenate([fp_idx, d_idx])
+                    fp_val = np.concatenate([fp_val, d_val])
+                    fp_off = np.concatenate([fp_off, d_off[1:] + fp_off[-1]])
+
             yield {
                 "mz": torch.from_numpy(mz),
                 "pmz": torch.from_numpy(pmz),
@@ -541,10 +630,10 @@ class CorpusBagStream(IterableDataset):
                 "pos_hashes": torch.from_numpy(pos_hashes),
                 "mol_groups": torch.from_numpy(mol_groups),
                 "mol_hashes": torch.from_numpy(mol_hashes),
-                "fp_idx": torch.from_numpy(fp_idx.astype(np.int32)),
+                "fp_idx": torch.from_numpy(fp_idx),
                 "fp_val": torch.from_numpy(fp_val),
                 "fp_off": torch.from_numpy(fp_off),
-                "pos_nnz": int(fp_off[B]),
+                "pos_nnz": pos_nnz,
             }
 
 
@@ -572,19 +661,23 @@ def compute_pretrain_loss(
     csls_alpha: float = 1.0,
     iso_weight: float = 0.50,
     gauge_weight: float = 0.15,
+    max_log_tau: float = 4.0,
+    raw_mol: torch.Tensor | None = None,
+    sigreg: nn.Module | None = None,
+    sigreg_weight: float = 0.0,
     bit_head: AuxBitHead | None = None,
     bit_weight: float = 0.50,
     fp_idx: torch.Tensor | None = None,
     fp_off: torch.Tensor | None = None,
     pos_nnz: int | None = None,
 ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
-    """Compute CSLS InfoNCE + within-formula `iso_infonce` + donor-centered `offdiag_gauge` + aux-only `BitHead` BCE."""
+    """Compute InfoNCE + within-formula `iso_infonce` + donor-centered `offdiag_gauge` + optional `SIGReg` / `BitHead`."""
     dev = z_spec.device
     B, M = z_spec.shape[0], z_mol.shape[0]
     with torch.autocast(dev.type, enabled=False):
         zs = z_spec.float()
         zm = z_mol.float()
-        tau = torch.exp(log_tau.float().clamp(0.0, 4.0))
+        tau = torch.exp(log_tau.float().clamp(0.0, float(max_log_tau)))
         raw_cos = zs @ zm.T  # (B, M)
         logits = tau * raw_cos
 
@@ -649,12 +742,19 @@ def compute_pretrain_loss(
         else:
             l_bit = logits.new_zeros(())
 
-        total = l_bi + iso_weight * l_iso + gauge_weight * l_gauge + bit_weight * l_bit
+        if sigreg is not None and sigreg_weight > 0.0:
+            rm = raw_mol[:B].float() if raw_mol is not None else zm[:B]
+            l_sig = 0.5 * (sigreg(raw_spec.float()) + sigreg(rm))
+        else:
+            l_sig = logits.new_zeros(())
+
+        total = l_bi + iso_weight * l_iso + gauge_weight * l_gauge + bit_weight * l_bit + sigreg_weight * l_sig
         stats = {
             "total": total.detach(),
             "bi": l_bi.detach(),
             "iso": l_iso.detach(),
             "gauge": l_gauge.detach(),
+            "sig": l_sig.detach(),
             "bit": l_bit.detach(),
             "top1_bi": top1_bi.detach(),
             "top1_iso": top1_iso.detach(),
@@ -664,41 +764,47 @@ def compute_pretrain_loss(
 
 
 def _load_v4_corpus_arrays(cfg: PretrainQBagConfig):
-    """Load audited V4 corpus owners + audited same-formula rivals into compact read-only NumPy index arrays."""
+    """Load audited V4 corpus owners + audited same-formula rivals (+ optional leak-safe DB decoys) into NumPy CSRs."""
     corpus_dir = Path(cfg.corpus_dir)
     man_path = corpus_dir / "manifest.json"
     man_sha = receipt.file_digest(man_path)["sha256"] if man_path.exists() else ""
 
-    mem = pl.read_parquet(corpus_dir / "members.parquet", columns=["mol_id", "group", "e180", "row", "spectra"])
+    mem = pl.read_parquet(corpus_dir / "members.parquet", columns=["mol_id", "group", "formula", "e180", "row", "spectra"])
     riv = pl.read_parquet(cfg.rivals_path, columns=["group", "row", "key"])
 
-    # Assign deterministic 64-bit hashes: map owner rows to exact metric_key if present in rivals or mol_id
-    # Note: every owner has a unique mol_id; map owner_row -> key string via kgroups if available, else unique mol_id hash
     owner_row = mem["row"].to_numpy().astype(np.int64)
     owner_group = mem["group"].to_numpy().astype(np.int64)
     owner_e180 = mem["e180"].to_numpy().astype(np.bool_)
     owner_mol_id = mem["mol_id"].to_numpy().astype(np.int64)
-    # Build CSR for owner spectra
     spec_lists = mem["spectra"].to_list()
     spec_lens = np.fromiter((len(x) for x in spec_lists), dtype=np.int64, count=len(spec_lists))
     spec_off = np.zeros(len(spec_lens) + 1, dtype=np.int64)
     np.cumsum(spec_lens, out=spec_off[1:])
     spec_ids = np.fromiter((s for sub in spec_lists for s in sub), dtype=np.int64, count=int(spec_off[-1]))
 
-    # Use row -> metric_key hash from rivals when shared, else distinct mol_id hash (vectorized in Polars, <0.05s!)
     riv_row = riv["row"].to_numpy().astype(np.int64)
     riv_group = riv["group"].to_numpy().astype(np.int64)
     riv_hash = riv.select(pl.col("key").hash(seed=0).reinterpret(signed=True)).to_series().to_numpy().astype(np.int64)
-    # Align owner hashes to rival hashes whenever an owner row appears in rivals (for exact same-key masking!)
-    max_row = max(int(owner_row.max()), int(riv_row.max())) + 1
-    row_to_hash = np.zeros(max_row, dtype=np.int64)
-    row_to_hash[riv_row] = riv_hash
-    # For owners not appearing as rivals, assign deterministic unique hash from mol_id
-    owner_hash = row_to_hash[owner_row].copy()
-    miss = owner_hash == 0
-    owner_hash[miss] = (owner_mol_id[miss] * np.int64(6364136223846793005) + np.int64(1442695040888963407))
 
-    # Build group -> owners CSR
+    # Exact metric_key hash for every owner via data/corpus/structures.parquet (matches rivals & decoys 100%!)
+    struct_path = ROOT / "data/corpus/structures.parquet"
+    if struct_path.is_file():
+        s_keys = pl.read_parquet(struct_path, columns=["key"])["key"]
+        owner_hash = (
+            pl.DataFrame({"key": s_keys.gather(owner_mol_id)})
+            .select(pl.col("key").hash(seed=0).reinterpret(signed=True))
+            .to_series()
+            .to_numpy()
+            .astype(np.int64)
+        )
+    else:
+        max_row = max(int(owner_row.max()), int(riv_row.max())) + 1
+        row_to_hash = np.zeros(max_row, dtype=np.int64)
+        row_to_hash[riv_row] = riv_hash
+        owner_hash = row_to_hash[owner_row].copy()
+        miss = owner_hash == 0
+        owner_hash[miss] = (owner_mol_id[miss] * np.int64(6364136223846793005) + np.int64(1442695040888963407))
+
     n_groups = max(int(owner_group.max()), int(riv_group.max())) + 1
     o_order = np.argsort(owner_group, kind="mergesort")
     o_grp_sorted = owner_group[o_order]
@@ -707,13 +813,11 @@ def _load_v4_corpus_arrays(cfg: PretrainQBagConfig):
     np.cumsum(grp_owner_counts, out=grp_owner_off[1:])
     grp_owner_idx = o_order.astype(np.int64)
 
-    # Split groups into e180-containing vs non-e180-containing for balanced sampling
     non_e180_cnt = np.bincount(owner_group[~owner_e180], minlength=n_groups)
     e180_cnt = np.bincount(owner_group[owner_e180], minlength=n_groups)
     grp_non_e180_ids = np.flatnonzero(non_e180_cnt > 0).astype(np.int64)
     grp_e180_ids = np.flatnonzero(e180_cnt > 0).astype(np.int64)
 
-    # Build group -> audited rivals CSR
     r_order = np.argsort(riv_group, kind="mergesort")
     r_grp_sorted = riv_group[r_order]
     riv_grp_counts = np.bincount(r_grp_sorted, minlength=n_groups)
@@ -721,6 +825,40 @@ def _load_v4_corpus_arrays(cfg: PretrainQBagConfig):
     np.cumsum(riv_grp_counts, out=riv_grp_off[1:])
     riv_rows_s = riv_row[r_order]
     riv_hashes_s = riv_hash[r_order]
+
+    dec_grp_off = dec_rows_s = dec_hashes_s = None
+    n_decoys_kept = 0
+    if cfg.decoys_path and cfg.decoys_fp and cfg.k_decoys > 0:
+        from casmi.holdout import held_out_keys
+
+        blocked = set(held_out_keys(ROOT / "data/bench/series-guard/v2").tolist())
+        # Also block every eval query truth key in metric_key space (NP500, H1, W1) for airtight leak safety
+        for eval_bags in (
+            ROOT / "data/tmp/iso_unified_20261124/eval/w1/bags.parquet",
+            ROOT / "data/tmp/iso_unified_20261124/eval/np500-k128/bags.parquet",
+            ROOT / "data/tmp/iso_unified_20261124/eval/h1-k128/bags.parquet",
+        ):
+            if eval_bags.is_file():
+                blocked.update(pl.read_parquet(eval_bags, columns=["truth_key"])["truth_key"].drop_nulls().to_list())
+        blocked_s = pl.Series("_blk", list(blocked), dtype=pl.String).implode()
+        grp_f = mem.select("group", "formula").unique(subset=["group"])
+        dec = (
+            pl.read_parquet(cfg.decoys_path, columns=["formula", "key", "source"])
+            .with_row_index("_dec_row")
+            .filter((pl.col("source") == "db") & (~pl.col("key").is_in(blocked_s)))
+            .join(grp_f, on="formula", how="inner")
+        )
+        d_grp = dec["group"].to_numpy().astype(np.int64)
+        d_row = dec["_dec_row"].to_numpy().astype(np.int64)
+        d_hash = dec.select(pl.col("key").hash(seed=0).reinterpret(signed=True)).to_series().to_numpy().astype(np.int64)
+        d_ord = np.argsort(d_grp, kind="mergesort")
+        d_grp_s = d_grp[d_ord]
+        dec_grp_counts = np.bincount(d_grp_s, minlength=n_groups)
+        dec_grp_off = np.zeros(n_groups + 1, dtype=np.int64)
+        np.cumsum(dec_grp_counts, out=dec_grp_off[1:])
+        dec_rows_s = d_row[d_ord]
+        dec_hashes_s = d_hash[d_ord]
+        n_decoys_kept = len(dec_rows_s)
 
     return (
         {
@@ -737,8 +875,17 @@ def _load_v4_corpus_arrays(cfg: PretrainQBagConfig):
             "riv_grp_off": riv_grp_off,
             "riv_rows": riv_rows_s,
             "riv_hashes": riv_hashes_s,
+            "dec_grp_off": dec_grp_off,
+            "dec_rows": dec_rows_s,
+            "dec_hashes": dec_hashes_s,
         },
-        {"corpus_manifest_sha256": man_sha, "n_owners": len(owner_row), "n_spectra": int(spec_off[-1]), "n_rivals": len(riv_row)},
+        {
+            "corpus_manifest_sha256": man_sha,
+            "n_owners": len(owner_row),
+            "n_spectra": int(spec_off[-1]),
+            "n_rivals": len(riv_row),
+            "n_db_decoys": n_decoys_kept,
+        },
     )
 
 
@@ -861,10 +1008,17 @@ def run_train(cfg: PretrainQBagConfig) -> None:
             if model.mol_contrastive.fp_mlp is not None:
                 model.mol_contrastive.fp_mlp.compile(dynamic=True)
 
+        sigreg = None
+        if cfg.sigreg_weight > 0.0:
+            from casmi.inverse.objectives import SIGReg
+
+            sigreg = SIGReg(slices=64).to(device)
+
         ds = CorpusBagStream(
             **arrays,
             spectra_dir=Path(cfg.spectra_dir),
             fp_sidecar_dir=Path(cfg.fp_sidecar),
+            decoys_fp_dir=Path(cfg.decoys_fp) if cfg.decoys_fp else None,
             cfg=PretrainQBagConfig(**{**asdict(cfg), "seed": cfg.seed + start_step}),
         )
         n_workers = min(cfg.workers, max(1, grant() - 1))
@@ -880,7 +1034,7 @@ def run_train(cfg: PretrainQBagConfig) -> None:
         if bit_head is not None:
             bit_head.train()
         t0 = time.monotonic()
-        stat_keys = ("total", "bi", "iso", "gauge", "bit", "top1_bi", "top1_iso", "tau")
+        stat_keys = ("total", "bi", "iso", "gauge", "sig", "bit", "top1_bi", "top1_iso", "tau")
         acc_t = torch.zeros(len(stat_keys), device=device, dtype=torch.float32)
         acc_n = 0
 
@@ -948,6 +1102,10 @@ def run_train(cfg: PretrainQBagConfig) -> None:
                 csls_alpha=cfg.csls_alpha,
                 iso_weight=cfg.iso_weight,
                 gauge_weight=cfg.gauge_weight,
+                max_log_tau=cfg.max_log_tau,
+                raw_mol=fp_d,
+                sigreg=sigreg,
+                sigreg_weight=cfg.sigreg_weight,
                 bit_head=bit_head,
                 bit_weight=cfg.bit_weight,
                 fp_idx=batch["fp_idx"],
@@ -1180,9 +1338,10 @@ def run_eval_gate(ckpt_path: Path, out_path: Path | None = None) -> dict:
     from scripts.w1_autopsy.report import rank
 
     pack = load(ROOT / "data", include_v3=True)
-    e2e = pl.read_parquet(ROOT / "data/tmp/gemini_20261125/e2e_v5/w1.parquet", columns=["bag_id", "qid", "ik14", "score"]).rename(
-        {"score": "e2e_v5"}
-    )
+    e2e_path = ROOT / "data/tmp/gemini_20261125/e2e_v7/w1.parquet"
+    if not e2e_path.is_file():
+        e2e_path = ROOT / "data/tmp/gemini_20261125/e2e_v5/w1.parquet"
+    e2e = pl.read_parquet(e2e_path, columns=["bag_id", "qid", "ik14", "score"]).rename({"score": "e2e_ref"})
     s_agg = w1_sc.group_by(["bag_id", "ik14"]).agg(pl.col("s_con").max().alias("pre_s_con"))
     t_agg = w1_trunc.group_by(["bag_id", "ik14"]).agg(pl.col("s_con").max().alias("pre_trunc"))
     df = pack.rows.join(e2e, on=["bag_id", "qid", "ik14"], how="inner").join(s_agg, on=["bag_id", "ik14"], how="left").join(
@@ -1194,9 +1353,9 @@ def run_eval_gate(ckpt_path: Path, out_path: Path | None = None) -> dict:
     z_tr = (pl.col("pre_trunc") - pl.col("pre_trunc").mean().over("bag_id")) / pl.col("pre_trunc").std(ddof=0).over("bag_id").clip(lower_bound=1e-6)
     df = df.with_columns(z_full.alias("_zf"), z_tr.alias("_zt"))
     df = df.with_columns(
-        (pl.col("e2e_v5") + 0.5 * pl.col("e2e_v5").std(ddof=0).over("bag_id") * pl.col("_zf")).alias("e2e_plus_pre50")
+        (pl.col("e2e_ref") + 0.5 * pl.col("e2e_ref").std(ddof=0).over("bag_id") * pl.col("_zf")).alias("e2e_plus_pre50")
     )
-    per = rank(pack.queries, df, ("e2e_v5", "pre_s_con", "pre_trunc", "e2e_plus_pre50"))
+    per = rank(pack.queries, df, ("e2e_ref", "pre_s_con", "pre_trunc", "e2e_plus_pre50"))
     strict = per.filter("guarded")
     disj = strict.filter(~pl.col("any_candidate_identity_donor"))
     pubc2 = disj.filter((pl.col("pool") == "pub") & (pl.col("cls") == "C2"))
@@ -1209,10 +1368,11 @@ def run_eval_gate(ckpt_path: Path, out_path: Path | None = None) -> dict:
     top30_corr = float(np.corrcoef(e180_rows["_zf"].to_numpy(), e180_rows["_zt"].to_numpy())[0, 1]) if e180_rows.height else 1.0
 
     results["w1"] = {
-        "strict_2736": {k: round(float(strict[k].mean()), 5) for k in ("e2e_v5", "pre_s_con", "pre_trunc", "e2e_plus_pre50")},
-        "disjoint_1713": {k: round(float(disj[k].mean()), 5) for k in ("e2e_v5", "pre_s_con", "pre_trunc", "e2e_plus_pre50")},
-        "pub_c2_disj": {k: round(float(pubc2[k].mean()), 5) for k in ("e2e_v5", "pre_s_con", "e2e_plus_pre50")},
-        "np_c2_disj": {k: round(float(npc2[k].mean()), 5) for k in ("e2e_v5", "pre_s_con", "e2e_plus_pre50")},
+        "ref_ckpt": e2e_path.parent.name,
+        "strict_2736": {k: round(float(strict[k].mean()), 5) for k in ("e2e_ref", "pre_s_con", "pre_trunc", "e2e_plus_pre50")},
+        "disjoint_1713": {k: round(float(disj[k].mean()), 5) for k in ("e2e_ref", "pre_s_con", "pre_trunc", "e2e_plus_pre50")},
+        "pub_c2_disj": {k: round(float(pubc2[k].mean()), 5) for k in ("e2e_ref", "pre_s_con", "e2e_plus_pre50")},
+        "np_c2_disj": {k: round(float(npc2[k].mean()), 5) for k in ("e2e_ref", "pre_s_con", "e2e_plus_pre50")},
         "top30_e180_z_mae": round(top30_mae, 4),
         "top30_e180_z_corr": round(top30_corr, 4),
     }
@@ -1228,6 +1388,13 @@ def main(argv: list[str] | None = None) -> None:
     sub = p.add_subparsers(dest="cmd", required=True)
     sp = sub.add_parser("train")
     sp.add_argument("--run-dir", default="runs/isoformer/pretrain-qbag-v1")
+    sp.add_argument("--decoys-path", default="")
+    sp.add_argument("--decoys-fp", default="")
+    sp.add_argument("--k-decoys", type=int, default=0)
+    sp.add_argument("--p-max", type=int, default=128)
+    sp.add_argument("--s-max", type=int, default=4)
+    sp.add_argument("--single-scan-prob", type=float, default=0.35)
+    sp.add_argument("--fp-mlp-dropout", type=float, default=0.0)
     sp.add_argument("--steps", type=int, default=20000)
     sp.add_argument("--batch-bags", type=int, default=256)
     sp.add_argument("--k-rivals", type=int, default=8)
@@ -1237,9 +1404,13 @@ def main(argv: list[str] | None = None) -> None:
     sp.add_argument("--csls-alpha", type=float, default=1.0)
     sp.add_argument("--iso-weight", type=float, default=0.50)
     sp.add_argument("--gauge-weight", type=float, default=0.15)
+    sp.add_argument("--sigreg-weight", type=float, default=0.0)
+    sp.add_argument("--max-log-tau", type=float, default=4.0)
     sp.add_argument("--bit-weight", type=float, default=0.50)
     sp.add_argument("--lr", type=float, default=5e-4)
     sp.add_argument("--muon-lr", type=float, default=5e-3)
+    sp.add_argument("--weight-decay", type=float, default=0.03)
+    sp.add_argument("--muon-wd", type=float, default=0.03)
     sp.add_argument("--workers", type=int, default=2)
     sp.add_argument("--save-every", type=int, default=2000)
     sp.add_argument("--stop-after-sec", type=float, default=0.0)
@@ -1255,6 +1426,13 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "train":
         cfg = PretrainQBagConfig(
             run_dir=args.run_dir,
+            decoys_path=args.decoys_path,
+            decoys_fp=args.decoys_fp,
+            k_decoys=args.k_decoys,
+            p_max=args.p_max,
+            s_max=args.s_max,
+            single_scan_prob=args.single_scan_prob,
+            fp_mlp_dropout=args.fp_mlp_dropout,
             steps=args.steps,
             batch_bags=args.batch_bags,
             k_rivals=args.k_rivals,
@@ -1264,9 +1442,13 @@ def main(argv: list[str] | None = None) -> None:
             csls_alpha=args.csls_alpha,
             iso_weight=args.iso_weight,
             gauge_weight=args.gauge_weight,
+            sigreg_weight=args.sigreg_weight,
+            max_log_tau=args.max_log_tau,
             bit_weight=args.bit_weight,
             lr=args.lr,
             muon_lr=args.muon_lr,
+            weight_decay=args.weight_decay,
+            muon_wd=args.muon_wd,
             workers=args.workers,
             save_every=args.save_every,
             stop_after_sec=args.stop_after_sec,

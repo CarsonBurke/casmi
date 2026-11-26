@@ -767,3 +767,49 @@ def test_decoupled_backbone_grad_clip_and_s2_accum_hygiene():
     # Under decoupled clip: iso_p takes its FULL uncrushed 0.5 step while bb_p is cleanly capped at 0.5!
     assert abs(iso_dec - 0.5) < 1e-5, f"Decoupled clip starved IsoFormer: {iso_dec}"
     assert abs(bb_dec - 0.5) < 1e-5, f"Decoupled clip failed to cap backbone at 0.5: {bb_dec}"
+
+
+def test_pretrain_qbag_v2_dropout_sigreg_max_tau_and_csr_gather():
+    """Verify fp_mlp_dropout, SIGReg isotropy loss, max_log_tau cap, and Numba decoy CSR gather."""
+    import numpy as np
+
+    from casmi.inverse.objectives import SIGReg
+    from casmi.isoformer.contrastive import MolContrastiveHead
+    from casmi.isoformer.pretrain_qbag import _gather_csr_numba, compute_pretrain_loss
+
+    # 1. fp_mlp_dropout=0 keeps exact 7-layer legacy Sequential; >0 inserts 2 Dropout layers cleanly
+    h0 = MolContrastiveHead(64, 64, d_con=32, use_count_fp=True, fp_hidden=64, fp_mlp_dropout=0.0)
+    h1 = MolContrastiveHead(64, 64, d_con=32, use_count_fp=True, fp_hidden=64, fp_mlp_dropout=0.15)
+    assert len(h0.fp_mlp) == 7 and len(h1.fp_mlp) == 9
+
+    # 2. _gather_csr_numba exactness
+    off = np.array([0, 2, 2, 5], dtype=np.int64)
+    idx = np.array([3, 9, 1, 4, 7], dtype=np.uint16)
+    val = np.array([2, 1, 5, 3, 2], dtype=np.uint8)
+    g_idx, g_val, g_off = _gather_csr_numba(np.array([2, 1, 0], dtype=np.int64), off, idx, val)
+    assert g_off.tolist() == [0, 3, 3, 5]
+    assert g_idx.tolist() == [1, 4, 7, 3, 9]
+    assert g_val.tolist() == [5, 3, 2, 2, 1]
+
+    # 3. compute_pretrain_loss with csls_alpha=0.0, SIGReg, and max_log_tau=3.2
+    torch.manual_seed(0)
+    raw_s = torch.randn(8, 32, requires_grad=True)
+    raw_m = torch.randn(16, 32, requires_grad=True)
+    z_s = torch.nn.functional.normalize(raw_s, dim=-1)
+    z_m = torch.nn.functional.normalize(raw_m, dim=-1)
+    log_tau = torch.tensor(5.0, requires_grad=True)  # above max_log_tau=3.2
+    pg = torch.tensor([0, 0, 1, 1, 2, 2, 3, 3])
+    ph = torch.arange(8)
+    mg = torch.cat([pg, pg])
+    mh = torch.arange(16)
+    loss, stats = compute_pretrain_loss(
+        z_s, raw_s, z_m, log_tau, pg, ph, mg, mh,
+        csls_alpha=0.0, iso_weight=0.5, gauge_weight=0.25,
+        max_log_tau=3.2, raw_mol=raw_m, sigreg=SIGReg(slices=16), sigreg_weight=0.05,
+        bit_head=None, bit_weight=0.0,
+    )
+    assert torch.isfinite(loss)
+    assert abs(float(stats["tau"].item()) - float(torch.exp(torch.tensor(3.2)).item())) < 1e-3
+    assert float(stats["sig"].item()) > 0.0
+    loss.backward()
+    assert raw_s.grad is not None and raw_m.grad is not None and torch.isfinite(raw_s.grad).all()

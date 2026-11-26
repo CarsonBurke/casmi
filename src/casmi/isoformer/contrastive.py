@@ -49,6 +49,7 @@ class MolContrastiveHead(nn.Module):
         fp_dim: int = 7168,
         fp_dropout: float = 0.25,
         fp_hidden: int = 0,
+        fp_mlp_dropout: float = 0.0,
         con_zero_init_mol: bool = False,
         con_init_scale: float = 0.0,
     ):
@@ -61,6 +62,7 @@ class MolContrastiveHead(nn.Module):
         self.fp_dim = fp_dim
         self.fp_dropout = float(fp_dropout)
         self.fp_hidden = int(fp_hidden)
+        self.fp_mlp_dropout = float(fp_mlp_dropout)
 
         # Spectrum multi-head attention pooling over q_peak + q_sum -> z_spec
         self.spec_pool_q = nn.Linear(ds, pool_heads)
@@ -94,15 +96,14 @@ class MolContrastiveHead(nn.Module):
                 if self.fp_hidden > 0:
                     # High-capacity deterministic bf16 dense-GEMM MLP matching S1-P capacity (zero atomic scatter!)
                     h_fp = self.fp_hidden
-                    self.fp_mlp = nn.Sequential(
-                        nn.Linear(fp_dim, h_fp),
-                        nn.LayerNorm(h_fp),
-                        nn.GELU(),
-                        nn.Linear(h_fp, h_fp),
-                        nn.LayerNorm(h_fp),
-                        nn.GELU(),
-                        nn.Linear(h_fp, d_con, bias=False),
-                    )
+                    layers: list[nn.Module] = [nn.Linear(fp_dim, h_fp), nn.LayerNorm(h_fp), nn.GELU()]
+                    if self.fp_mlp_dropout > 0.0:
+                        layers.append(nn.Dropout(self.fp_mlp_dropout))
+                    layers.extend([nn.Linear(h_fp, h_fp), nn.LayerNorm(h_fp), nn.GELU()])
+                    if self.fp_mlp_dropout > 0.0:
+                        layers.append(nn.Dropout(self.fp_mlp_dropout))
+                    layers.append(nn.Linear(h_fp, d_con, bias=False))
+                    self.fp_mlp = nn.Sequential(*layers)
                 else:
                     self.fp_emb = nn.Embedding(fp_dim, d_con)
                     nn.init.normal_(self.fp_emb.weight, mean=0.0, std=0.02)

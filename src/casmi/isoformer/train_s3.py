@@ -214,6 +214,7 @@ class Stage3TrainConfig:
     q_strip_density: bool = False
     d_con: int = 256
     fp_hidden: int = 0
+    fp_mlp_dropout: float = 0.0
     con_zero_init_mol: bool = False
     con_init_scale: float = 0.0
     use_omni_readout: bool = False
@@ -393,6 +394,7 @@ def _build_stage3_model(cfg: Stage3TrainConfig, device: torch.device) -> tuple[I
         q_strip_density=cfg.q_strip_density,
         d_con=cfg.d_con,
         fp_hidden=cfg.fp_hidden,
+        fp_mlp_dropout=cfg.fp_mlp_dropout,
         con_zero_init_mol=cfg.con_zero_init_mol or bool(cfg.init_qbag),
         con_init_scale=cfg.con_init_scale,
         use_omni_readout=cfg.use_omni_readout,
@@ -655,7 +657,7 @@ def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
     for k, default in (
         ("d_q", 0), ("q_heads", 0), ("q_ffn_mult", 0), ("n_fourier", 16),
         ("q_peak_mlp", False), ("q_strip_density", False), ("d_con", 256),
-        ("fp_hidden", 0), ("con_zero_init_mol", False), ("con_init_scale", 0.0),
+        ("fp_hidden", 0), ("fp_mlp_dropout", 0.0), ("con_zero_init_mol", False), ("con_init_scale", 0.0),
         ("use_omni_readout", False), ("omni_r_dropout", 0.0), ("init_qbag", ""), ("scalar_lr_mult", 1.0),
         ("backbone_max_grad_norm", 0.0), ("s2_accum", 1), ("shuffle_s2", False),
     ):
@@ -1573,6 +1575,7 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--q-strip-density", action="store_true")
         sp.add_argument("--d-con", type=int, default=256)
         sp.add_argument("--fp-hidden", type=int, default=0)
+        sp.add_argument("--fp-mlp-dropout", type=float, default=0.0)
         sp.add_argument("--con-zero-init-mol", action="store_true")
         sp.add_argument("--con-init-scale", type=float, default=0.0)
         sp.add_argument("--use-omni-readout", action="store_true")
@@ -1670,6 +1673,7 @@ def main(argv: list[str] | None = None) -> None:
         q_strip_density=args.q_strip_density,
         d_con=args.d_con,
         fp_hidden=args.fp_hidden,
+        fp_mlp_dropout=args.fp_mlp_dropout,
         con_zero_init_mol=args.con_zero_init_mol,
         con_init_scale=args.con_init_scale,
         use_omni_readout=args.use_omni_readout,
