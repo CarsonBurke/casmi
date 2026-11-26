@@ -20,7 +20,7 @@ import hashlib
 import json
 import time
 from dataclasses import asdict, dataclass, replace
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 
 import numpy as np
@@ -90,7 +90,7 @@ from casmi.isoformer.train import (
 from casmi.omni.contracts import OmniShape
 from casmi.omni.contracts import units as native_units
 from casmi.omni.data import unit_instances
-from casmi.training import EMA, anchored_l2, device_lrs, ema_decay, lr_at, require_saved_order
+from casmi.training import EMA, GraphedUpdate, anchored_l2, device_lrs, ema_decay, lr_at, require_saved_order
 
 
 @dataclass
@@ -106,6 +106,7 @@ class Stage3TrainConfig:
     backbone_l2_sp_weight: float = 0.001
     detach_ll_in_ce: bool = False  # detach bb.spec_ll inside ll_weighted during training (blocks CE corruption of V4 ll)
     backbone_grad_checkpoint: bool = False
+    fast_counted_fit: bool = False
     groups: str = "data/tmp/omni_np_20261124/input-v1/groups"
     sel: str = str(KSEL)
     lists_s2_path: str = "data/tmp/omni_np_20261124/rivals-v1/lists.parquet"
@@ -592,6 +593,8 @@ def _s3_geometry(pack: Stage3Pack) -> dict:
 def _stage3_optimizer_config(cfg: Stage3TrainConfig) -> dict:
     """Serialize Stage 3 optimizer config for signed resume receipts, preserving legacy equality only when semantics match."""
     optimizer_config = _resume_config(cfg)
+    if not cfg.fast_counted_fit:
+        optimizer_config.pop("fast_counted_fit", None)
     if not cfg.library_flash_analog:
         del optimizer_config["library_flash_analog"]  # Legacy optimizer receipts omit the disabled flag.
     if not cfg.library_direct_logit:
@@ -764,33 +767,11 @@ def _tight_expansion(shape, pre):
     return replace(shape, **limits)
 
 
-def _tight_structure(v, shape, counts):
-    """Trim only complete trailing padding in the packed native drawing axes."""
-    if counts is None or shape.lattice or shape.edits:
-        return v, shape
-    limits = {}
-    for name, live in counts._asdict().items():
-        cap = getattr(shape, name)
-        if live > cap:
-            raise ValueError(f"live {name} count exceeds its signed capacity")
-        floor = {"rows": 4, "chunks": 32}.get(name, 64)
-        quantum = max(floor, 1 << max(0, live.bit_length() - 4))
-        limits[name] = min(cap, max(1, -(-live // quantum)) * quantum)
-    tight = replace(shape, **limits)
-    # Shape changes affect graph-side packed fields only. Physical live
-    # indices into these buffers and all acquisition and cell fields stay put.
-    cut = {name: t[:dims[0]] for name, (_, dims) in tight.fields().items()
-           if (t := v[name]).shape[0] != dims[0]}
-    return v | cut, tight
-
-
 def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg: IsoFormerConfig, device,
                    *, meta: Stage3MetaBatch | None = None, require_edges: bool = False, compact_cell: bool = False,
-                   tight_expansion: bool = False, tight_structure: bool = False):
+                   tight_expansion: bool = False):
     if tight_expansion and require_edges and pre is not None:
         shape = _tight_expansion(shape, pre)
-    if tight_structure and require_edges and pre is not None:
-        v, shape = _tight_structure(v, shape, pre.native_structure)
     with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
         legacy_gen = cfg.gen_loss_weight > 0.0 and not cfg.native_gen_physics
         bb_kw = {}
@@ -880,6 +861,11 @@ def _stage2_objective(model, out2, bag2, u2, sh2, cfg):
     if cfg.gen_loss_weight > 0.0 and out2.gen_loss is not None:
         l2_tot = l2_tot + cfg.gen_loss_weight * out2.gen_loss
     return lo2, l2_tot
+
+
+@cache
+def _compiled_stage2_objective():
+    return torch.compile(_stage2_objective, dynamic=True, fullgraph=True)
 
 
 def _stage3_objective(model, out3, bag3, meta3, parts, cfg, mcfg, *, fast_anchor: bool = False):
@@ -1112,6 +1098,10 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
     )
 
     binding = _joint_fit_binding(cfg, s3_tr_pack, s3_val_pack, backbone_sha, exclusion_receipt, library_receipt)
+    if cfg.fast_counted_fit and (binding is None or device.type != "cuda"):
+        raise ValueError("fast counted fit requires a signed CUDA training plan")
+    fast_geometry = {"compact_cell": True, "tight_expansion": True} if cfg.fast_counted_fit else {}
+    stage2_objective = _compiled_stage2_objective() if cfg.fast_counted_fit else _stage2_objective
     parts = _joint_fit_parts(cfg, model, backbone, backbone_sha)
     opts = parts.opts
 
@@ -1263,6 +1253,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
         with log_path.open("a") as f:
             f.write(json.dumps({"step": 0, "kind": "val", **vm0}) + "\n")
 
+    graphed = GraphedUpdate(parts.params, opts, ema, cfg.max_grad_norm) if cfg.fast_counted_fit else None
     step_times: list[float] = []
     prof_norms: list[torch.Tensor] = []
     init_scores = {}
@@ -1322,14 +1313,14 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                 v2 = views(buf2, s2_layouts[bk2])
                 call2 = (model, backbone, v2, sh2, pre2, cfg, mcfg, device)
                 if check_initial:
-                    ref2 = _frozen_reference(partial(_slice_forward, *call2, require_edges=True), backbone, device)
-                out2, bag2, u2 = _slice_forward(*call2, require_edges=binding is not None)
+                    ref2 = _frozen_reference(partial(_slice_forward, *call2, require_edges=True, **fast_geometry), backbone, device)
+                out2, bag2, u2 = _slice_forward(*call2, require_edges=binding is not None, **fast_geometry)
                 if check_initial:
                     initial_parity["s2"] = _compare_initial_scores(ref2, out2, bag2)
                     del ref2
                 if profile_steps and opt_step == 0:
                     init_scores["s2"] = hashlib.sha256(out2.score.detach().float().contiguous().cpu().numpy()).hexdigest()
-                lo2, l2_tot = _stage2_objective(model, out2, bag2, u2, sh2, cfg)
+                lo2, l2_tot = stage2_objective(model, out2, bag2, u2, sh2, cfg)
                 torch._assert_async(torch.isfinite(l2_tot), "nonfinite Stage 2 donor loss")
                 (0.5 * cfg.s2_loss_weight * l2_tot).backward()
                 last_s2_ce = lo2.ce.detach()
@@ -1340,21 +1331,21 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
             v3 = views(buf3, s3_layouts[bk3])
             call3 = (model, backbone, v3, sh3, pre3, cfg, mcfg, device)
             if check_initial:
-                ref3 = _frozen_reference(partial(_slice_forward, *call3, meta=meta3, require_edges=True), backbone, device)
-            out3, bag3, _u3 = _slice_forward(*call3, meta=meta3, require_edges=binding is not None)
+                ref3 = _frozen_reference(partial(_slice_forward, *call3, meta=meta3, require_edges=True, **fast_geometry), backbone, device)
+            out3, bag3, _u3 = _slice_forward(*call3, meta=meta3, require_edges=binding is not None, **fast_geometry)
             if check_initial:
                 initial_parity["s3"] = _compare_initial_scores(ref3, out3, bag3)
                 del ref3
             if profile_steps and opt_step == 0:
                 init_scores["s3"] = hashlib.sha256(out3.score.detach().float().contiguous().cpu().numpy()).hexdigest()
-            lo3, l3_tot = _stage3_objective(model, out3, bag3, meta3, parts, cfg, mcfg)
+            lo3, l3_tot = _stage3_objective(model, out3, bag3, meta3, parts, cfg, mcfg, fast_anchor=cfg.fast_counted_fit)
             torch._assert_async(torch.isfinite(l3_tot), "nonfinite Stage 3 bag loss")
             l3_tot.backward()
 
             lrs = lr_at(opt_step, total_steps, warmup_steps, cfg) / cfg.lr
             log_step = (opt_step + 1) % cfg.log_every == 0
             gnorm, components = _update(parts, ema, cfg, lrs, diagnostics=bool(parts.selected) and (
-                bool(profile_steps) or log_step))
+                bool(profile_steps) or log_step), graphed=graphed)
             opt_step += 1
 
             acc.add_(torch.stack((last_s2_ce, lo3.bag_ce.detach(), lo3.absent_bce.detach(),
@@ -1484,6 +1475,8 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--detach-ll-in-ce", action="store_true",
                         help="detach bb.spec_ll inside ll_weighted during training so discriminative CE never corrupts V4 ll")
         sp.add_argument("--backbone-grad-checkpoint", action="store_true")
+        sp.add_argument("--fast-counted-fit", action="store_true",
+                        help="compact counted expansion and R_cell, fuse the S2 loss, and capture stable updates")
         sp.add_argument("--groups", default="data/tmp/omni_np_20261124/input-v1/groups")
         sp.add_argument("--lists-s2-path", default="data/tmp/omni_np_20261124/rivals-v1/lists.parquet")
         sp.add_argument("--edges-s2-path", default="data/tmp/omni_np_20261124/input-v1/edges.npz")
@@ -1607,6 +1600,7 @@ def main(argv: list[str] | None = None) -> None:
         backbone_l2_sp_weight=args.backbone_l2_sp_weight,
         detach_ll_in_ce=args.detach_ll_in_ce,
         backbone_grad_checkpoint=args.backbone_grad_checkpoint,
+        fast_counted_fit=args.fast_counted_fit,
         groups=args.groups,
         lists_s2_path=args.lists_s2_path,
         edges_s2_path=args.edges_s2_path,

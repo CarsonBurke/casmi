@@ -101,6 +101,8 @@ def attribute(path):
             detected = [s for s in context if group(s) == origin and origin != "unknown"]
             if detected:
                 label = detected[0]
+                if origin == "backbone/structure":
+                    label = context[0]
             key = event.get("args", {}).get("Sequence number")
             if kind == "forward":
                 if key not in origins or event["dur"] > origins[key][0]:

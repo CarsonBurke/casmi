@@ -9,8 +9,10 @@ import statistics
 import subprocess
 import time
 from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 from unittest.mock import patch
 
 import numpy as np
@@ -31,7 +33,6 @@ from casmi.isoformer.backbone import extract_backbone
 from casmi.isoformer.data import (
     adduct_carrier_array,
     load_kmine2_splits,
-    native_structure_counts,
     transfer_precomputed,
 )
 from casmi.isoformer.fp_sidecar import FpSidecar
@@ -41,15 +42,16 @@ from casmi.isoformer.train import UnitBatchDataset, _epoch_batch_order, _load_or
 from casmi.isoformer.train_s3 import (
     Stage3TrainConfig,
     _build_stage3_model,
+    _compiled_stage2_objective,
     _joint_fit_parts,
     _make_s2_train_cfg,
     _s2_edge_limits,
     _slice_forward,
     _stage2_objective,
     _stage3_objective,
-    _tight_structure,
 )
 from casmi.kernels import kinetic_rows
+from casmi.omni.contracts import OmniShape
 from casmi.training import EMA, GraphedUpdate, ema_decay, lr_at
 
 PACED_STEPS = 6
@@ -138,7 +140,50 @@ def prepare(root, config, out, steps):
         print(json.dumps(result), flush=True)
 
 
-_compiled_s2_objective = torch.compile(_stage2_objective, dynamic=True, fullgraph=True)
+class NativeStructureCounts(NamedTuple):
+    rows: int
+    chunks: int
+    atoms: int
+    bonds: int
+    formulas: int
+    frags: int
+    codes: int
+
+
+def native_structure_counts(v: dict[str, torch.Tensor], shape: OmniShape) -> NativeStructureCounts:
+    """Physical prefix lengths inside the packed CPU drawing buffer."""
+    n_mols = int(v["n"][0])
+    atoms = v["m_atoms"][:n_mols].numpy().astype(np.int64)
+    frags = v["m_frags"][:n_mols].numpy()
+    return NativeStructureCounts(
+        rows=int(v["m_tok0"][:n_mols].numpy().max(initial=0)) // shape.row_len + 1,
+        chunks=max(1, -(-int((v["m_slot0"][:n_mols].numpy() + frags).max(initial=0)) // shape.chunk_len)),
+        atoms=int(atoms.sum()),
+        bonds=int(v["m_bonds"][:n_mols].numpy().sum(dtype=np.int64)),
+        formulas=int(v["m_formulas"][:n_mols].numpy().sum(dtype=np.int64)),
+        frags=int(frags.sum(dtype=np.int64)),
+        codes=int(atoms @ atoms),
+    )
+
+
+def _tight_structure(v, shape, counts):
+    """Trim only complete trailing padding in the packed native drawing axes."""
+    if counts is None or shape.lattice or shape.edits:
+        return v, shape
+    limits = {}
+    for name, live in counts._asdict().items():
+        cap = getattr(shape, name)
+        if live > cap:
+            raise ValueError(f"live {name} count exceeds its signed capacity")
+        floor = {"rows": 4, "chunks": 32}.get(name, 64)
+        quantum = max(floor, 1 << max(0, live.bit_length() - 4))
+        limits[name] = min(cap, max(1, -(-live // quantum)) * quantum)
+    tight = replace(shape, **limits)
+    # Shape changes affect graph-side packed fields only. Physical live
+    # indices into these buffers and all acquisition and cell fields stay put.
+    cut = {name: t[:dims[0]] for name, (_, dims) in tight.fields().items()
+           if (t := v[name]).shape[0] != dims[0]}
+    return v | cut, tight
 
 
 class Replay:
@@ -149,7 +194,7 @@ class Replay:
         self.tight_expansion = tight_expansion
         self.tight_structure = tight_structure
         self.schedule_only = schedule_only
-        self.s2_objective = (_compiled_s2_objective if compile_loss else _stage2_objective)
+        self.s2_objective = _compiled_stage2_objective() if compile_loss else _stage2_objective
         torch.manual_seed(cfg.seed)
         self.model, self.mcfg, _, self.backbone = _build_stage3_model(cfg, device)
         self.model.compile_hot_blocks()
@@ -192,13 +237,17 @@ class Replay:
         v2, pre2 = raw_2
         v3, pre3, meta3 = raw_3
         m = self.model
+        v2, sh2, counts2 = v2
+        v3, sh3, counts3 = v3
+        if self.tight_structure and not baseline:
+            v2, sh2 = _tight_structure(v2, sh2, counts2)
+            v3, sh3 = _tight_structure(v3, sh3, counts3)
         with record_function("replay/s2"):
             out2, bag2, units = _slice_forward(
-                m, self.backbone, v2[0], v2[1], pre2, cfg, self.mcfg, self.device, require_edges=True,
+                m, self.backbone, v2, sh2, pre2, cfg, self.mcfg, self.device, require_edges=True,
                 compact_cell=self.compact_cell and not baseline, tight_expansion=self.tight_expansion and not baseline,
-                tight_structure=self.tight_structure and not baseline,
             )
-            _, loss2 = self.s2_objective(m, out2, bag2, units, v2[1], cfg)
+            _, loss2 = self.s2_objective(m, out2, bag2, units, sh2, cfg)
             (0.5 * cfg.s2_loss_weight * loss2).backward()
             if observe:
                 score2 = out2.score.detach()
@@ -206,9 +255,8 @@ class Replay:
             del out2, bag2, units
         with record_function("replay/s3"):
             out3, bag3, _ = _slice_forward(
-                m, self.backbone, v3[0], v3[1], pre3, cfg, self.mcfg, self.device, meta=meta3, require_edges=True,
+                m, self.backbone, v3, sh3, pre3, cfg, self.mcfg, self.device, meta=meta3, require_edges=True,
                 compact_cell=self.compact_cell and not baseline, tight_expansion=self.tight_expansion and not baseline,
-                tight_structure=self.tight_structure and not baseline,
             )
             _, loss3 = _stage3_objective(m, out3, bag3, meta3, self.parts, cfg, self.mcfg, fast_anchor=not baseline and not self.schedule_only)
             loss3.backward()
@@ -235,14 +283,32 @@ class Replay:
         return captured
 
 
+    @torch.no_grad()
+    def eval_channels(self, batch):
+        """Read fixed-weight eval channels on the same counted physical inputs."""
+        self.model.eval()
+        try:
+            result = {}
+            for i, ((v, shape, _), pre, *meta) in enumerate(batch, start=2):
+                out, _, _ = _slice_forward(
+                    self.model, self.backbone, v, shape, pre, self.cfg, self.mcfg, self.device,
+                    meta=meta[0] if meta else None, require_edges=True,
+                )
+                for name in ("score", "ll_weighted", "r_iso", "z_absent"):
+                    if (channel := getattr(out, name)) is not None:
+                        result[f"s{i}/{name}"] = channel.cpu()
+            return result
+        finally:
+            self.model.train()
+
+
 def on_device(batches, shapes, device):
     def move(sample, axis):
         bucket, buf, pre, *rest = sample
         shape = shapes[axis][bucket]
         layout = shape.layout()[0]
-        if pre.native_peak_count is None or pre.native_structure is None:
-            host = views(buf, layout)
-            pre = pre._replace(native_structure=native_structure_counts(host, shape))
+        host = views(buf, layout)
+        structure = native_structure_counts(host, shape)
         if pre.native_peak_count is None:
             counts = host["s_peaks"].numpy()
             slots = host["i_spec"][:pre.n_inst].numpy()
@@ -253,7 +319,7 @@ def on_device(batches, shapes, device):
                 native_pair_count=int(host["m_frags"].numpy()[mol].sum(dtype=np.int64)),
             )
         v = views(buf.to(device, non_blocking=True), layout)
-        out = ((v, shape), transfer_precomputed(pre, device))
+        out = ((v, shape, structure), transfer_precomputed(pre, device))
         return (*out, transfer_s3_meta(rest[0], device)) if rest else out
     return [(move(a, 0), move(b, 1)) for a, b in batches]
 
@@ -360,7 +426,7 @@ def profile_counts(replay, batch, baseline, overrides, out):
 
 
 def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=False, schedule_only=False,
-        common_state=False, round2=False, compile_loss=False, tight_structure=False):
+        common_state=False, round2=False, compile_loss=False, tight_structure=False, cumulative=False):
     import gc
 
     if receipt.file_digest(artifact)["sha256"] != expected:
@@ -374,7 +440,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
     torch._dynamo.config.recompile_limit = 32
     if compile_loss and not round2:
         raise ValueError("loss compilation needs the Round 2 arithmetic in both arms")
-    isolate_loss = compile_loss and not tight_structure
+    isolate_loss = compile_loss and not (tight_structure or cumulative)
     baseline = {} if isolate_loss else (round1_patches() if round2 else baseline_patches())
     optimized = baseline if schedule_only else {}
     base_legacy = not round2
@@ -402,11 +468,16 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
         b = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell, tight_expansion=tight_expansion,
                    schedule_only=schedule_only, compile_loss=compile_loss, tight_structure=tight_structure)
         control = Replay(cfg, dev, config["epoch_steps"]) if schedule_only else None
-        parity, reference_repeat = {}, {}
+        parity, reference_repeat, fixed_weight_eval = {}, {}, {}
         for i in range(PACED_STEPS):
             if i == 5 and common_state:
                 b.copy_trajectory(a)
             resident = staged(i)
+            if cumulative and i in (0, 5):
+                with use_patches(baseline):
+                    eval_a = a.eval_channels(resident)
+                eval_b = b.eval_channels(resident)
+                fixed_weight_eval[i] = {key: float((value - eval_b[key]).abs().max()) for key, value in eval_a.items()}
             readings = []
             for arm, is_base, flex in ((a, base_legacy, baseline), (b, False, optimized)):
                 with use_patches(flex):
@@ -469,6 +540,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
             "common_state": common_state,
             "round2": round2,
             "compile_loss": compile_loss,
+            "fixed_weight_eval_max_abs": fixed_weight_eval,
             "tight_structure": tight_structure,
             "reference_repeat": reference_repeat,
             "windows_ms": windows_ms, "median_ms": {k: statistics.median(x[k] for x in windows_ms)
@@ -540,14 +612,14 @@ def structure_diagnosis(artifact, expected, out):
     rows = []
     for draw in (0, 5):
         pair = on_device([config["batches"][draw]], config["shapes"], dev)[0]
-        for axis, ((v, sh), pre, *_meta) in enumerate(pair, start=2):
+        for axis, ((v, sh, structure), pre, *_meta) in enumerate(pair, start=2):
             ref, n = observe(v, sh, pre)
             if n != pre.edge_limit:
                 raise ValueError("reference edge count differs from the signed draw")
             result = {"draw": draw, "s": axis, "errors": {}}
             for arm, fields in arms.items():
-                counts = pre.native_structure._replace(**{
-                    name: getattr(sh, name) for name in pre.native_structure._fields if name not in fields
+                counts = structure._replace(**{
+                    name: getattr(sh, name) for name in structure._fields if name not in fields
                 })
                 v_live, live = _tight_structure(v, sh, counts)
                 pred, n_new = observe(v_live, live, pre)
@@ -581,6 +653,7 @@ def main():
     p.add_argument("--round2", action="store_true")
     p.add_argument("--compile-loss", action="store_true")
     p.add_argument("--tight-structure", action="store_true")
+    p.add_argument("--cumulative", action="store_true")
     for name in ("trace", "structure-diagnosis"):
         p = sub.add_parser(name)
         p.add_argument("--input", type=Path, required=True)
@@ -596,7 +669,8 @@ def main():
     else:
         run(args.input, args.sha256, args.out, args.windows, compact_cell=args.compact_cell,
             tight_expansion=args.tight_expansion, schedule_only=args.schedule_only, common_state=args.common_state,
-            round2=args.round2, compile_loss=args.compile_loss, tight_structure=args.tight_structure)
+            round2=args.round2, compile_loss=args.compile_loss, tight_structure=args.tight_structure,
+            cumulative=args.cumulative)
 
 
 if __name__ == "__main__":
