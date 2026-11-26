@@ -435,6 +435,25 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
         print(json.dumps({k: v for k, v in result.items() if k not in ("ops", "model_sources", "windows_ms")}), flush=True)
 
 
+def trace(artifact, expected, out):
+    if receipt.file_digest(artifact)["sha256"] != expected:
+        raise ValueError("the CPU geometry artifact differs from its signed digest")
+    config = torch.load(artifact, map_location="cpu", weights_only=False, mmap=True)
+    use_expandable_segments()
+    dev = torch.device("cuda")
+    require_fp32_matmul(dev)
+    torch._dynamo.config.recompile_limit = 32
+    arm = Replay(config["config"], dev, config["epoch_steps"], compact_cell=True)
+    for i, pair in enumerate(config["batches"][:6]):
+        batch = on_device([pair], config["shapes"], dev)[0]
+        arm.step(i, batch)
+    torch.cuda.synchronize()
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA],
+                 record_shapes=True, with_stack=True) as profiler:
+        arm.step(8, batch)
+    profiler.export_chrome_trace(str(out))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -452,9 +471,15 @@ def main():
     p.add_argument("--tight-expansion", action="store_true")
     p.add_argument("--schedule-only", action="store_true")
     p.add_argument("--common-state", action="store_true")
+    p = sub.add_parser("trace")
+    p.add_argument("--input", type=Path, required=True)
+    p.add_argument("--sha256", required=True)
+    p.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.cmd == "prepare":
         prepare(args.repo, args.config, args.out, args.steps)
+    elif args.cmd == "trace":
+        trace(args.input, args.sha256, args.out)
     else:
         run(args.input, args.sha256, args.out, args.windows, compact_cell=args.compact_cell,
             tight_expansion=args.tight_expansion, schedule_only=args.schedule_only, common_state=args.common_state)
