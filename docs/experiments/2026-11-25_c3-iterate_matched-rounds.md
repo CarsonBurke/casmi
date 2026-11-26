@@ -250,3 +250,16 @@ is queued on those exact candidates for verifier-guided parent
 selection. These counts give no reach or rewrite effect.
 [Round-one tape](../../data/tmp/c3_iterate_20261125/dispatch/held-v3/round1/draws.json)
 · [Verifier geometry](../../data/tmp/c3_iterate_20261125/dispatch/held-v3/r1-stage/stage.json).
+
+### 2026-11-25 · Independent Stage 2 comparison
+
+The writer owner sealed the supplied-formula Stage 2 mixed
+baseline with 512 attempts and canonical rescore 26468.
+It reports clean-z Reach@25 .1016 and MRR@25 .0316 over
+738 queries. On z_np it reports Reach@25 .0588, canonical
+MRR@25 .0162, and formula-prior-relative PMI MRR@25 .0282.
+This supplies a ranking diagnostic for that candidate tape.
+The guarded 256-attempt, per-query RNG rewrite, its reserved
+slot and its registered independent verifier remain bound to
+the matched comparison.
+[Independent baseline](../../data/tmp/writer_analog_20261124/stage2_v2_clean_c3/stage1_full.json).

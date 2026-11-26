@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: neural-writer-batched
 status: running
-result: "Q48 resident BF16 masked scores were bit-exact over 119,184 terms, projecting 333.46 s at 54.5% steady process activity. Flash exceeded parity limits. Exact Q64 trial registered."
+result: "Q64 passed with 109,460 exact prefix terms, 98.53% steady process activity, 10.26 GiB peak and 159.38 s projected full decode. Job 26467 queued."
 topics: speed, generation, writer
 code: scripts/editsearch/c3_neural_writer_profile.py, scripts/editsearch/c3_neural_writer.py, src/casmi/denovo/fast_decode.py
 scratch: data/tmp/c3_neural_portfolio_20261125
@@ -222,3 +222,24 @@ full cap, and measured VRAM sizing for full dispatch.
 CPU 26441 passed all 30 remaining focused tests in 6.47 pytest
 wall seconds with .59 GB anonymous. The grouped attention and
 one-time BF16 cast regressions remain in the active suite.
+
+### 2026-11-25 · Q64 admits the full blind tape
+
+GPU 26442 passed the exact masked-path gate. It matched
+109,460 live-prefix log-probability terms exactly, including
+the eligible late terms. Two five-repeat waves took
+7.040/7.054 s and two one-repeat waves 1.020/1.221 s.
+Full projection 159.38 s includes load, warm capture and
+12 s of sealing margin. Steady process GPU activity was
+98.53% across 15 one-second samples. The profile including
+setup, two prefix readers and the timed waves used 38.2 s,
+44.2 CPU-s, 2.41 GiB anonymous and 10.26 GiB process VRAM.
+Lease-average process activity was 49.1%.
+
+The controller dispatched full GPU job 26467 with a
+five-minute cap and 13.3 GiB VRAM declaration. It binds the
+same source snapshot, release, and signed Q64 qualification
+receipt, with 330,800 attempts and CPU certification and
+matched scoring downstream. Full runtime and reach still
+require the actual decode.
+[Q64 profile receipt](../../data/tmp/c3_neural_portfolio_20261125/masked64-profile.json).
