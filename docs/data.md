@@ -1927,6 +1927,14 @@ training, evaluation and serving stage the formula CSR from
 each finalized native batch without a persistent route cache.
 [Staged route record](experiments/2026-11-25_iso-rag_e2e-staged-routes.md)
 
+`data/tmp/codex_e2e_perf_20261126/replay.pt` holds a 220 MiB
+snapshot of eight consecutive native IsoFormer-E2E v7 joint S2/S3
+training draws, with signed active rows, edge counts, and library
+evidence. Build and consume it through
+`scripts.iso_unfreeze.joint_step_perf`. The digest receipt binds
+the v7 config, data order, and fit sidecar.
+[Training replay protocol](experiments/2026-11-26_codex-perf_e2e-step.md)
+
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)

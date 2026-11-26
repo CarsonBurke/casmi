@@ -375,12 +375,15 @@ class Readout(nn.Module):
 
     def forward(self, s: StructureOut, q: QueryOut | None, e: EmissionOut, batch: dict[str, torch.Tensor],
                 v: dict[str, torch.Tensor], shape: OmniShape, u: Units | None,
-                read: bool = False) -> tuple[torch.Tensor, ListInputs | None]:
+                read: bool = False, *, cell_limits: tuple[int, int] | None = None,
+                ) -> tuple[torch.Tensor, ListInputs | None]:
         """(cells,) float32 R(i, c) of cell (u * K + i) * C + c, 0 on dead cells, and R_list's inputs or None.
         `e.table` holds the edges; instance -> cell is v["i_cell"]; instance peak -> distinct peak (for q_p) is the
         batch's peak_u. `u` None on a batch without units (an NLL-only shape: zero cells, R has nothing to score).
         With the list term: in a step (a unit is a whole list) R is R_cell + R_list and no inputs are returned; in a
-        read (`read`: a list may span batches) R is R_cell and the inputs are returned for the reader's `list_post`."""
+        read (`read`: a list may span batches) R is R_cell and the inputs are returned for the reader's `list_post`.
+        `cell_limits` takes exact host counts of instance peaks and edges for an inference-only R_cell consumer.
+        The native layout puts both live prefixes first. This mode returns no list inputs."""
         cells = shape.cells
         dev = batch["peak_w"].device
         if u is None or not cells:
@@ -389,11 +392,29 @@ class Readout(nn.Module):
             raise ValueError("R reads the emission's edge table, S's row states and Q's peak states: the kinetics "
                              "emission with its table, S with row states and Q with d_q > 0")
         t = e.table
-        P = batch["peak_w"].shape[0]  # instance peaks
+        peak_w = batch["peak_w"]
+        P = peak_w.shape[0]  # instance peaks
         T = s.row_state.shape[0]  # structure table rows
         S = v["i_cell"].shape[0]
         H, d = self.heads, self.d
-        pu = batch["peak_u"].long()
+        pu, p_inst = batch["peak_u"], batch["peak_spec"]
+        if cell_limits is not None:
+            if not read or torch.is_grad_enabled():
+                raise ValueError("compact cell read requires read=True and gradients disabled")
+            peak_limit, edge_limit = cell_limits
+            if not (0 <= peak_limit <= P and 0 <= edge_limit <= t.peak.shape[0]):
+                raise ValueError("cell read limits exceed native peak or edge capacities")
+            n_inst = v["n"][1]
+            counted = (t.n == edge_limit) & (e.edge_overflow == 0) & (e.hit_overflow == 0)
+            if peak_limit:
+                counted = counted & (p_inst[peak_limit - 1] < n_inst)
+            if peak_limit < P:
+                counted = counted & (p_inst[peak_limit] >= n_inst)
+            torch._assert_async(counted, "compact cell read limits differ from native live counts")
+            P = peak_limit
+            pu, p_inst, peak_w = pu[:P], p_inst[:P], peak_w[:P]
+            t = EdgeTable(*(field[:edge_limit] for field in t[:-1]), t.n)
+        pu, p_inst = pu.long(), p_inst.long()
 
         # Edges: their responsibilities within their peaks and their hidden states.
         rp = responsibilities(t, P, T)
@@ -414,9 +435,10 @@ class Readout(nn.Module):
         m = segment_pool(rp.pi[:, None] * h, rp.dead, P, presorted=True)
         has = rp.n_edges > 0
         gate = gather(q.gate.float()[:, None], pu)[:, 0]
-        p_inst = batch["peak_spec"].long()
-        p_live = p_inst < v["n"][1]  # padding instance peaks read the dummy instance S - 1
-        log_w = torch.log(torch.where(p_live, batch["peak_w"].float(), 1.0).clamp(min=1e-8))
+        # Padding instance peaks read the dummy instance S - 1.
+        p_live = p_inst < v["n"][1] if cell_limits is None else None
+        live_w = torch.where(p_live, peak_w.float(), 1.0) if p_live is not None else peak_w.float()
+        log_w = torch.log(live_w.clamp(min=1e-8))
         hf = has.float()
         psi = torch.stack([hf, (rp.log_mass / 10).clamp(min=-10.0), hf * torch.log1p(rp.n_edges) / 2,
                            gate / NOISE_GATE_BOUND, F.logsigmoid(gate) / NOISE_GATE_BOUND,
@@ -427,7 +449,9 @@ class Readout(nn.Module):
 
         # Cells: a softmax over each cell's instance peaks per head, and the logit, in fp32.
         i_cell = v["i_cell"].long()
-        cell = torch.where(p_live, i_cell[p_inst.clamp(max=S - 1)], cells)  # NLL and padding: the dropped `cells`
+        cell = i_cell[p_inst.clamp(max=S - 1)]
+        if p_live is not None:
+            cell = torch.where(p_live, cell, cells)  # NLL and padding: the dropped `cells`
         live = (cell < cells)[:, None]
         with torch.autocast(dev.type, enabled=False):
             a = torch.where(live, self.attn(y.float()) + self.attn_w * log_w[:, None], 0.0)
@@ -436,7 +460,7 @@ class Readout(nn.Module):
             att = (pool[:, :d].view(cells, H, d // H) / pool[:, d:].clamp(min=1e-30)[..., None]).view(cells, d)
             r = self.out(F.gelu(self.hidden(att)))[:, 0]
         alive = u.live.reshape(cells) & (pool[:, d] > 0)
-        if self.lists is None:
+        if self.lists is None or cell_limits is not None:
             return torch.where(alive, r, 0.0), None
 
         # The list term: the inputs per instance peak, then (a step) R_list in place, or (a read) the inputs out.
@@ -449,7 +473,7 @@ class Readout(nn.Module):
                          gather(self.lists.q(q.state), pu)], -1).float()
         li = ListInputs(cell, torch.where(dead, keys, pu), p_inst, pu - (torch.cumsum(npk, 0) - npk)[slot],
                         torch.where(has & ~dead, rp.log_mass.detach(), 0.0), has & ~dead, own,
-                        torch.where(dead, 0.0, batch["peak_w"].float()))
+                        torch.where(dead, 0.0, peak_w.float()))
         if read:
             return torch.where(alive, r, 0.0), li
         stats = list_stats(li.key, li.log_mass, li.explained, keys)

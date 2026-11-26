@@ -58,7 +58,12 @@ from casmi.isoformer.intensity import (
     compute_inst_peak_arrays,
     generative_bilateral_loss,
 )
-from casmi.isoformer.library import LibraryAnalogFusion, LibraryDonorReadout, LibraryEvidence, LibraryReadoutOut
+from casmi.isoformer.library import (
+    LibraryAnalogFusion,
+    LibraryDonorReadout,
+    LibraryEvidence,
+    LibraryReadoutOut,
+)
 from casmi.isoformer.library_route_plan import NativeRoutePlan, assert_route_layout, staged_site_features
 from casmi.isoformer.library_topology import JointSiteContext, LibraryTopologyReadout
 from casmi.kernels.frag_pool import fragment_pool
@@ -684,12 +689,25 @@ def _compiled_flex_atom_masked(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     ai = a_in.to(torch.float32)
     al = a_loss.to(torch.float32)
+    shard_bias = torch.is_grad_enabled() and (a_in.requires_grad or a_loss.requires_grad)
+    if shard_bias:
+        # FlexAttention scatters each score modifier VJP into its captured
+        # buffers. Shard by candidate and peak so each destination receives
+        # one atom sequence of contributions. ExpandBackward reduces the
+        # shards to the original learned head parameters in FP32.
+        bias_shape = (q.shape[0], q.shape[1], q.shape[2])
+        ai = ai[None, :, None].expand(bias_shape).contiguous()
+        al = al[None, :, None].expand(bias_shape).contiguous()
 
     def score_mod(score, b, h, q_idx, kv_idx):
         ok = av_c[b, kv_idx] | (kv_idx == 0)
         p_in = frag_prob[b, q_idx, kv_idx].to(score.dtype)
         expl = peak_has[b, q_idx] & (kv_idx > 0)
-        fb = torch.where(expl, ai[h].to(score.dtype) * p_in + al[h].to(score.dtype) * (1.0 - p_in), 0.0)
+        if shard_bias:
+            add_in, add_loss = ai[b, h, q_idx], al[b, h, q_idx]
+        else:
+            add_in, add_loss = ai[h], al[h]
+        fb = torch.where(expl, add_in.to(score.dtype) * p_in + add_loss.to(score.dtype) * (1.0 - p_in), 0.0)
         return torch.where(ok, score + fb, float("-inf"))
 
     return flex_attention(q, k, v, score_mod=score_mod, return_lse=True)
@@ -1811,8 +1829,17 @@ class IsoFormer(nn.Module):
         ip_safe = torch.where(ok, ip, 0)
         m_grid = self.edge_to_d(F.embedding(ip_safe, m_inst.to(q_peak.dtype))) * ok[..., None].to(q_peak.dtype)
         has_grid = (rp.n_edges[ip_safe] > 0) & ok
-        lm_grid = torch.where(has_grid, rp.log_mass[ip_safe], 0.0)
-        ne_grid = torch.where(has_grid, rp.n_edges[ip_safe], 0.0)
+        if edge_limit is not None:
+            # Counted packed peaks often share the padding address. Reduce
+            # repeated mass adjoints without atomic contention and keep the
+            # discrete count outside autograd.
+            log_mass = gather(rp.log_mass, ip_safe.flatten()).view_as(ip_safe)
+            n_edges = rp.n_edges.detach()
+        else:
+            log_mass = rp.log_mass[ip_safe]
+            n_edges = rp.n_edges
+        lm_grid = torch.where(has_grid, log_mass, 0.0)
+        ne_grid = torch.where(has_grid, n_edges[ip_safe], 0.0)
 
         gate = bag.gate[:, None, :].expand(B_q, K, P_bag)
         log_w = torch.log(bag.w.clamp(min=1e-8))[:, None, :].expand(B_q, K, P_bag)

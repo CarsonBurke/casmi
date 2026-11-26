@@ -43,7 +43,7 @@ from torch import nn
 
 from casmi.forward.peak_mass import PeakMass, retained_peak_mass
 from casmi.isoformer.backbone import BackboneOut
-from casmi.kernels.gather import segment_pool
+from casmi.kernels.gather import gather, segment_pool
 from casmi.omni.contracts import EdgeTable
 from casmi.omni.readout import LOG_SHARE_MIN, Responsibilities
 
@@ -131,12 +131,14 @@ def compute_inst_peak_arrays(
 
     if bb.peak_evidence_offset is not None:
         pu = bb.peak_u.clamp(0, bb.peak_evidence_offset.shape[0] - 1)
-        offset_inst = bb.peak_evidence_offset.float()[pu]
+        # Every candidate reuses the same measured peaks. A row gather
+        # reduces those candidate adjoints without contending on peak rows.
+        offset_inst = gather(bb.peak_evidence_offset.float(), pu)
         d_odds = torch.where(has_inst, rp.log_mass.float() + offset_inst, -30.0)
     else:
         # Fallback when synthetic unit tests omit peak_evidence_offset: use gate-relative log_mass
         pu = bb.peak_u.clamp(0, bb.gate.shape[0] - 1)
-        d_odds = torch.where(has_inst, rp.log_mass.float() - bb.gate.float()[pu], -30.0)
+        d_odds = torch.where(has_inst, rp.log_mass.float() - gather(bb.gate.float(), pu), -30.0)
     d_odds = d_odds.clamp(-30.0, 30.0)
     p_expl = torch.where(has_inst, torch.sigmoid(d_odds), 0.0)
     return log_p_hat, p_hat_raw, d_odds, p_expl
@@ -193,6 +195,9 @@ def compute_scan_distribution_stats(
     dev = all_scan_ll.device
     S_inst = bb.spec_ll.shape[0]
     p_spec = bb.peak_spec.long()
+    # Native expanded batches group peaks by instance and put padding last.
+    # Synthetic or legacy callers may supply an unordered peak layout.
+    presorted = bb.instance_ordered_peaks
     valid_p = (p_spec >= 0) & (p_spec < S_inst)
     p_spec_safe = torch.where(valid_p, p_spec, S_inst)
     w_p = torch.where(valid_p, bb.peak_w.float().clamp(min=0.0), 0.0)
@@ -200,22 +205,24 @@ def compute_scan_distribution_stats(
     # Posterior-gated predicted mass per peak (blocks 25-ppm garbage edges from faking spectral overlap)
     p_hat_eff = torch.where(valid_p, p_expl_inst * p_hat_raw_inst, 0.0)
     # Pass 1: total matched predicted mass & observed weight sum per instance (handles multi-peak double-counting)
-    sums1 = segment_pool(torch.stack([p_hat_eff, w_p], dim=-1), p_spec_safe, S_inst)  # (S_inst, 2)
+    sums1 = segment_pool(torch.stack([p_hat_eff, w_p], dim=-1), p_spec_safe, S_inst, presorted=presorted)
     p_tot = sums1[:, 0]
     w_tot = sums1[:, 1].clamp(min=1e-8)
     missing_mass = (1.0 - p_tot).clamp(0.0, 1.0)
     p_den = p_tot.clamp(min=1.0)
     spec_idx = p_spec.clamp(0, S_inst - 1)
-    p_hat_n = p_hat_eff / p_den[spec_idx]
-    w_n = w_p / w_tot[spec_idx]
+    normalizers = torch.stack((p_den, w_tot, 1.0 - missing_mass), dim=-1)
+    p_den_peak, w_den_peak, p_lin_scale = gather(normalizers, spec_idx, presorted=presorted).unbind(-1)
+    p_hat_n = p_hat_eff / p_den_peak
+    w_n = w_p / w_den_peak
 
     # Exact linear I^1.0 weights (since bb.peak_w is I^0.5, squaring recovers exact I^1.0 base-peak weighting!)
     w_sq = w_n.square()
     p_sq = p_hat_n.square()
-    sq_sums = segment_pool(torch.stack([w_sq, p_sq], dim=-1), p_spec_safe, S_inst)  # (S_inst, 2)
-    w_lin = w_sq / sq_sums[:, 0].clamp(min=1e-12)[spec_idx]
-    p_lin_scale = (1.0 - missing_mass)[spec_idx]
-    p_lin = (p_sq / sq_sums[:, 1].clamp(min=1e-12)[spec_idx]) * p_lin_scale
+    sq_sums = segment_pool(torch.stack([w_sq, p_sq], dim=-1), p_spec_safe, S_inst, presorted=presorted)
+    w_sq_den, p_sq_den = gather(sq_sums.clamp(min=1e-12), spec_idx, presorted=presorted).unbind(-1)
+    w_lin = w_sq / w_sq_den
+    p_lin = (p_sq / p_sq_den) * p_lin_scale
 
     # Pass 2: exact continuous distribution similarity metrics per (candidate, scan) instance
     eps = 1e-8
@@ -239,6 +246,7 @@ def compute_scan_distribution_stats(
         ),
         p_spec_safe,
         S_inst,
+        presorted=presorted,
     )  # (S_inst, 8)
     explained_prob = sums2[:, 0].clamp(0.0, 1.0)
     bhattacharyya = sums2[:, 1].clamp(0.0, 1.0)
@@ -264,7 +272,8 @@ def compute_scan_distribution_stats(
     if inst_for_all is not None:
         has_scan = (inst_for_all >= 0) & (inst_for_all < S_inst) & all_scan_valid[:, None, :] & cand_valid[:, :, None]
         idx_safe = inst_for_all.clamp(0, S_inst - 1)
-        scan_m = inst_metrics[idx_safe] * has_scan[..., None].float()  # (B_q, K, S_all, 10)
+        scan_m = gather(inst_metrics, idx_safe.flatten()).view(B_q, K, S_all, SCAN_DIST_METRICS)
+        scan_m = scan_m * has_scan[..., None].float()
     else:
         has_scan = all_scan_valid[:, None, :] & cand_valid[:, :, None]
         scan_m = torch.zeros((B_q, K, S_all, SCAN_DIST_METRICS), device=dev, dtype=torch.float32)
@@ -342,9 +351,11 @@ def compute_peak_physics_features(
     P_inst = log_p_hat_inst.shape[0]
     ip_safe = torch.where(ok, inst_peak.clamp(0, P_inst - 1), 0)
 
-    log_p_hat = torch.where(has_grid, log_p_hat_inst[ip_safe], -30.0)
-    d_odds = torch.where(has_grid, d_odds_inst[ip_safe], -30.0)
-    p_expl = torch.where(has_grid, p_expl_inst[ip_safe], 0.0)
+    values = torch.stack((log_p_hat_inst, d_odds_inst, p_expl_inst), dim=-1)
+    log_p_hat, d_odds, p_expl = gather(values, ip_safe.flatten()).view(B_q, K, P, 3).unbind(-1)
+    log_p_hat = torch.where(has_grid, log_p_hat, -30.0)
+    d_odds = torch.where(has_grid, d_odds, -30.0)
+    p_expl = torch.where(has_grid, p_expl, 0.0)
 
     # Normalize bag peak weights within each scan slot so delta_I compares matching distributions
     s_oh = F.one_hot(bag_scan_idx.clamp(0, max(n_scans_bag - 1, 0)), max(n_scans_bag, 1)).float()  # (B_q, P, S_bag)

@@ -331,6 +331,7 @@ class Stage3BagDataset(Dataset):
         seed: int = 0,
         native_library_routes: bool = False,
         instance_edges: np.ndarray | None = None,
+        precompute_cell_slots: bool = False,
     ):
         self.pack = pack
         self.shapes = pack.shapes
@@ -349,6 +350,7 @@ class Stage3BagDataset(Dataset):
         self.fp_sidecar = fp_sidecar
         self.native_library_routes = native_library_routes
         self.instance_edges = instance_edges
+        self.precompute_cell_slots = precompute_cell_slots
 
     def __len__(self) -> int:
         return len(self.order)
@@ -375,7 +377,12 @@ class Stage3BagDataset(Dataset):
             rng=np.random.default_rng([self.seed, b_idx]) if self.peak_dropout else None,
             fp_sidecar=self.fp_sidecar,
             mol_rows=collated.get("mols"),
+            precompute_cell_slots=self.precompute_cell_slots,
         )
+        a, z = self.pack.rs.instances(b_idx)
+        counts = self.instance_edges[a:z] if self.instance_edges is not None else None
+        if counts is not None:
+            pre = pre._replace(edge_limit=int(counts.sum(dtype=np.int64)))
 
         B_q = sh.units * sh.members
         C = sh.cands
@@ -417,8 +424,6 @@ class Stage3BagDataset(Dataset):
                 self.library_sidecar, self.pack.rs, b_idx, self.pack.query_to_bag, collated["slot_spec"], pre,
             )
         if self.native_library_routes and library_features is not None:
-            a, z = self.pack.rs.instances(b_idx)
-            counts = self.instance_edges[a:z] if self.instance_edges is not None else None
             pre = pre._replace(route_plan=stage_native_routes(
                 views(buf, self.layouts[bk]), sh, pre, library_features, instance_edges=counts,
             ))
