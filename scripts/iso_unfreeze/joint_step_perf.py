@@ -27,7 +27,12 @@ from casmi.e2s.ktrain import CostTables
 from casmi.forward import kinetics
 from casmi.isoformer import intensity as iphys
 from casmi.isoformer import model as imod
-from casmi.isoformer.data import adduct_carrier_array, load_kmine2_splits, transfer_precomputed
+from casmi.isoformer.data import (
+    adduct_carrier_array,
+    load_kmine2_splits,
+    native_structure_counts,
+    transfer_precomputed,
+)
 from casmi.isoformer.fp_sidecar import FpSidecar
 from casmi.isoformer.library_data import LibrarySidecar
 from casmi.isoformer.stage3_data import Stage3BagDataset, load_stage3_splits, transfer_s3_meta
@@ -135,10 +140,12 @@ _compiled_s2_objective = torch.compile(_stage2_objective, dynamic=True, fullgrap
 
 
 class Replay:
-    def __init__(self, cfg, device, epoch_steps, *, compact_cell=False, tight_expansion=False, schedule_only=False, compile_loss=False):
+    def __init__(self, cfg, device, epoch_steps, *, compact_cell=False, tight_expansion=False,
+                 schedule_only=False, compile_loss=False, tight_structure=False):
         self.cfg, self.device = cfg, device
         self.compact_cell = compact_cell
         self.tight_expansion = tight_expansion
+        self.tight_structure = tight_structure
         self.schedule_only = schedule_only
         self.s2_objective = (_compiled_s2_objective if compile_loss else _stage2_objective)
         torch.manual_seed(cfg.seed)
@@ -187,6 +194,7 @@ class Replay:
             out2, bag2, units = _slice_forward(
                 m, self.backbone, v2[0], v2[1], pre2, cfg, self.mcfg, self.device, require_edges=True,
                 compact_cell=self.compact_cell and not baseline, tight_expansion=self.tight_expansion and not baseline,
+                tight_structure=self.tight_structure and not baseline,
             )
             _, loss2 = self.s2_objective(m, out2, bag2, units, v2[1], cfg)
             (0.5 * cfg.s2_loss_weight * loss2).backward()
@@ -198,6 +206,7 @@ class Replay:
             out3, bag3, _ = _slice_forward(
                 m, self.backbone, v3[0], v3[1], pre3, cfg, self.mcfg, self.device, meta=meta3, require_edges=True,
                 compact_cell=self.compact_cell and not baseline, tight_expansion=self.tight_expansion and not baseline,
+                tight_structure=self.tight_structure and not baseline,
             )
             _, loss3 = _stage3_objective(m, out3, bag3, meta3, self.parts, cfg, self.mcfg, fast_anchor=not baseline and not self.schedule_only)
             loss3.backward()
@@ -229,8 +238,10 @@ def on_device(batches, shapes, device):
         bucket, buf, pre, *rest = sample
         shape = shapes[axis][bucket]
         layout = shape.layout()[0]
-        if pre.native_peak_count is None:
+        if pre.native_peak_count is None or pre.native_structure is None:
             host = views(buf, layout)
+            pre = pre._replace(native_structure=native_structure_counts(host, shape))
+        if pre.native_peak_count is None:
             counts = host["s_peaks"].numpy()
             slots = host["i_spec"][:pre.n_inst].numpy()
             mol = host["i_mol"][:pre.n_inst].numpy()
@@ -347,7 +358,7 @@ def profile_counts(replay, batch, baseline, overrides, out):
 
 
 def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=False, schedule_only=False,
-        common_state=False, round2=False, compile_loss=False):
+        common_state=False, round2=False, compile_loss=False, tight_structure=False):
     import gc
 
     if receipt.file_digest(artifact)["sha256"] != expected:
@@ -361,7 +372,8 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
     torch._dynamo.config.recompile_limit = 32
     if compile_loss and not round2:
         raise ValueError("loss compilation needs the Round 2 arithmetic in both arms")
-    baseline = {} if compile_loss else (round1_patches() if round2 else baseline_patches())
+    isolate_loss = compile_loss and not tight_structure
+    baseline = {} if isolate_loss else (round1_patches() if round2 else baseline_patches())
     optimized = baseline if schedule_only else {}
     base_legacy = not round2
 
@@ -372,8 +384,9 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
         n_batches = len(config["batches"])
         for name, is_base, flex in (("baseline", base_legacy, baseline), ("optimized", False, optimized)):
             warm = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell and not is_base,
-                          tight_expansion=tight_expansion and (compile_loss or name == "optimized"),
-                          schedule_only=schedule_only, compile_loss=compile_loss and name == "optimized")
+                          tight_expansion=tight_expansion and (isolate_loss or name == "optimized"),
+                          schedule_only=schedule_only, compile_loss=compile_loss and name == "optimized",
+                          tight_structure=tight_structure and name == "optimized")
             with use_patches(flex):
                 for i in range(n_batches):
                     warm.step(i, staged(i), baseline=is_base)
@@ -383,9 +396,9 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
             gc.collect()
         torch.cuda.reset_peak_memory_stats()
         a = Replay(cfg, dev, config["epoch_steps"], compact_cell=round2 and compact_cell,
-                   tight_expansion=compile_loss and tight_expansion)
+                   tight_expansion=isolate_loss and tight_expansion)
         b = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell, tight_expansion=tight_expansion,
-                   schedule_only=schedule_only, compile_loss=compile_loss)
+                   schedule_only=schedule_only, compile_loss=compile_loss, tight_structure=tight_structure)
         control = Replay(cfg, dev, config["epoch_steps"]) if schedule_only else None
         parity, reference_repeat = {}, {}
         for i in range(PACED_STEPS):
@@ -454,6 +467,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
             "common_state": common_state,
             "round2": round2,
             "compile_loss": compile_loss,
+            "tight_structure": tight_structure,
             "reference_repeat": reference_repeat,
             "windows_ms": windows_ms, "median_ms": {k: statistics.median(x[k] for x in windows_ms)
                                                    for k in ("baseline", "optimized")},
@@ -513,6 +527,7 @@ def main():
     p.add_argument("--common-state", action="store_true")
     p.add_argument("--round2", action="store_true")
     p.add_argument("--compile-loss", action="store_true")
+    p.add_argument("--tight-structure", action="store_true")
     p = sub.add_parser("trace")
     p.add_argument("--input", type=Path, required=True)
     p.add_argument("--sha256", required=True)
@@ -525,7 +540,7 @@ def main():
     else:
         run(args.input, args.sha256, args.out, args.windows, compact_cell=args.compact_cell,
             tight_expansion=args.tight_expansion, schedule_only=args.schedule_only, common_state=args.common_state,
-            round2=args.round2, compile_loss=args.compile_loss)
+            round2=args.round2, compile_loss=args.compile_loss, tight_structure=args.tight_structure)
 
 
 if __name__ == "__main__":

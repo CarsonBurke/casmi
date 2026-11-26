@@ -36,6 +36,32 @@ from casmi.omni.contracts import OmniShape, Units
 from casmi.omni.contracts import units as decode_units
 
 
+class NativeStructureCounts(NamedTuple):
+    rows: int
+    chunks: int
+    atoms: int
+    bonds: int
+    formulas: int
+    frags: int
+    codes: int
+
+
+def native_structure_counts(v: dict[str, torch.Tensor], shape: OmniShape) -> NativeStructureCounts:
+    """Physical prefix lengths inside the packed CPU drawing buffer."""
+    n_mols = int(v["n"][0])
+    atoms = v["m_atoms"][:n_mols].numpy().astype(np.int64)
+    frags = v["m_frags"][:n_mols].numpy()
+    return NativeStructureCounts(
+        rows=int(v["m_tok0"][:n_mols].numpy().max(initial=0)) // shape.row_len + 1,
+        chunks=max(1, -(-int((v["m_slot0"][:n_mols].numpy() + frags).max(initial=0)) // shape.chunk_len)),
+        atoms=int(atoms.sum()),
+        bonds=int(v["m_bonds"][:n_mols].numpy().sum(dtype=np.int64)),
+        formulas=int(v["m_formulas"][:n_mols].numpy().sum(dtype=np.int64)),
+        frags=int(frags.sum(dtype=np.int64)),
+        codes=int(atoms @ atoms),
+    )
+
+
 class PrecomputedBagCPU(NamedTuple):
     """Peak-bag indices + optional subformula annotations precomputed on CPU inside DataLoader workers.
 
@@ -67,6 +93,7 @@ class PrecomputedBagCPU(NamedTuple):
     native_peak_count: int | None = None
     native_row_count: int | None = None
     native_pair_count: int | None = None
+    native_structure: NativeStructureCounts | None = None
 
 
 def adduct_carrier_array(backbone) -> np.ndarray:
@@ -105,6 +132,7 @@ def transfer_precomputed(pre: PrecomputedBagCPU, device: torch.device) -> Precom
         native_peak_count=pre.native_peak_count,
         native_row_count=pre.native_row_count,
         native_pair_count=pre.native_pair_count,
+        native_structure=pre.native_structure,
     )
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -682,6 +710,7 @@ def precompute_peak_bag_cpu(
         native_peak_count=int(npk_cpu[v["i_spec"][:n_inst].numpy()].sum(dtype=np.int64)),
         native_row_count=int(v["m_formulas"].numpy()[inst_mol].sum(dtype=np.int64)),
         native_pair_count=int(v["m_frags"].numpy()[inst_mol].sum(dtype=np.int64)),
+        native_structure=native_structure_counts(v, shape),
         active_rows=torch.from_numpy(np.flatnonzero(u.live.reshape(B_q, C).any(dim=-1).numpy() & bag_valid.any(axis=1))),
         ann_table=ann_table_t,
         cand_ann_idx=cand_ann_idx_t,

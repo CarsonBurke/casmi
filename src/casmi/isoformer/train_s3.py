@@ -764,11 +764,33 @@ def _tight_expansion(shape, pre):
     return replace(shape, **limits)
 
 
+def _tight_structure(v, shape, counts):
+    """Trim only complete trailing padding in the packed native drawing axes."""
+    if counts is None or shape.lattice or shape.edits:
+        return v, shape
+    limits = {}
+    for name, live in counts._asdict().items():
+        cap = getattr(shape, name)
+        if live > cap:
+            raise ValueError(f"live {name} count exceeds its signed capacity")
+        floor = {"rows": 4, "chunks": 32}.get(name, 64)
+        quantum = max(floor, 1 << max(0, live.bit_length() - 4))
+        limits[name] = min(cap, max(1, -(-live // quantum)) * quantum)
+    tight = replace(shape, **limits)
+    # Shape changes affect graph-side packed fields only. Physical live
+    # indices into these buffers and all acquisition and cell fields stay put.
+    cut = {name: t[:dims[0]] for name, (_, dims) in tight.fields().items()
+           if (t := v[name]).shape[0] != dims[0]}
+    return v | cut, tight
+
+
 def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg: IsoFormerConfig, device,
                    *, meta: Stage3MetaBatch | None = None, require_edges: bool = False, compact_cell: bool = False,
-                   tight_expansion: bool = False):
+                   tight_expansion: bool = False, tight_structure: bool = False):
     if tight_expansion and require_edges and pre is not None:
         shape = _tight_expansion(shape, pre)
+    if tight_structure and require_edges and pre is not None:
+        v, shape = _tight_structure(v, shape, pre.native_structure)
     with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
         legacy_gen = cfg.gen_loss_weight > 0.0 and not cfg.native_gen_physics
         bb_kw = {}
