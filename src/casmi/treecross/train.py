@@ -18,6 +18,8 @@ from casmi.training import EMA, device_lrs, set_lr_scale
 from casmi.treecross.data import (
     DEFAULT_MOLS0,
     DEFAULT_MOLS1,
+    DEFAULT_MOLS5,
+    DEFAULT_MOLS6,
     DEFAULT_S1P_EXCL,
     DEFAULT_SPECTRA_PART,
     GpuFragmentAssembler,
@@ -35,6 +37,8 @@ class TreeCrossTrainConfig:
     run_dir: str = "runs/treecross/falsifier-v1"
     mols0_dir: str = str(DEFAULT_MOLS0)
     mols1_dir: str = str(DEFAULT_MOLS1)
+    mols5_dir: str = str(DEFAULT_MOLS5)
+    mols6_dir: str = str(DEFAULT_MOLS6)
     spectra_part_dir: str = str(DEFAULT_SPECTRA_PART)
     s1p_excl_path: str = str(DEFAULT_S1P_EXCL)
 
@@ -48,7 +52,11 @@ class TreeCrossTrainConfig:
     single_scan_prob: float = 0.35
     ce_dropout: float = 0.50
     trunc_prob: float = 0.40
-    max_corpus_rivals: int = 8
+    max_corpus_rivals: int = 4
+    include_hard_rivals: bool = True
+    n_switch_per_owner: int = 2
+    n_gen_per_owner: int = 1
+    e180_weight: float = 0.25
 
     # Model knobs
     d_spec: int = 384
@@ -185,6 +193,10 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             Path(cfg.mols1_dir),
             Path(cfg.spectra_part_dir),
             Path(cfg.s1p_excl_path),
+            mols5_dir=Path(cfg.mols5_dir) if cfg.include_hard_rivals else None,
+            mols6_dir=Path(cfg.mols6_dir) if cfg.include_hard_rivals else None,
+            include_hard_rivals=cfg.include_hard_rivals,
+            e180_weight=cfg.e180_weight,
         )
         print("TREECROSS CORPUS RECEIPT:", json.dumps(index.receipt), flush=True)
         (run_dir / "config.json").write_text(
@@ -226,6 +238,8 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             ce_dropout=cfg.ce_dropout,
             trunc_prob=cfg.trunc_prob,
             max_corpus_rivals=cfg.max_corpus_rivals,
+            n_switch_per_owner=cfg.n_switch_per_owner if cfg.include_hard_rivals else 0,
+            n_gen_per_owner=cfg.n_gen_per_owner if cfg.include_hard_rivals else 0,
             seed=cfg.seed + start_step,
         )
         loader = DataLoader(
@@ -236,7 +250,14 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             prefetch_factor=4 if cfg.workers > 0 else None,
         )
         t_st = time.monotonic()
-        mol_store = GpuMoleculeStore(index, Path(cfg.mols0_dir), Path(cfg.mols1_dir), device)
+        mol_store = GpuMoleculeStore(
+            index,
+            Path(cfg.mols0_dir),
+            Path(cfg.mols1_dir),
+            device,
+            mols5_dir=Path(cfg.mols5_dir) if cfg.include_hard_rivals else None,
+            mols6_dir=Path(cfg.mols6_dir) if cfg.include_hard_rivals else None,
+        )
         print(
             f"GpuMoleculeStore loaded: n_mols={mol_store.n:,} vram={mol_store.nbytes() / (1024**3):.2f}GiB in {time.monotonic() - t_st:.1f}s",
             flush=True,
@@ -455,6 +476,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--no-mist-bias", action="store_true")
     p.add_argument("--no-atom-update", action="store_true")
     p.add_argument("--no-comparative", action="store_true")
+    p.add_argument("--no-hard-rivals", action="store_true")
+    p.add_argument("--n-switch-per-owner", type=int, default=2)
+    p.add_argument("--n-gen-per-owner", type=int, default=1)
+    p.add_argument("--max-corpus-rivals", type=int, default=4)
+    p.add_argument("--e180-weight", type=float, default=0.25)
     p.add_argument("--qce-weight", type=float, default=0.50)
     p.add_argument("--offdiag-gauge-weight", type=float, default=0.15)
     p.add_argument("--truth-gauge-weight", type=float, default=0.20)
@@ -491,6 +517,11 @@ def main(argv: list[str] | None = None) -> None:
         use_mist_bias=not args.no_mist_bias,
         use_atom_update=not args.no_atom_update,
         use_comparative=not args.no_comparative,
+        include_hard_rivals=not args.no_hard_rivals,
+        n_switch_per_owner=args.n_switch_per_owner,
+        n_gen_per_owner=args.n_gen_per_owner,
+        max_corpus_rivals=args.max_corpus_rivals,
+        e180_weight=args.e180_weight,
         qce_weight=args.qce_weight,
         offdiag_gauge_weight=args.offdiag_gauge_weight,
         truth_gauge_weight=args.truth_gauge_weight,

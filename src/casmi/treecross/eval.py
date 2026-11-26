@@ -260,6 +260,7 @@ def score_panel(
     f_vecs = formula_counts(g_forms)
 
     scores = np.full(cands_df.height, np.nan, dtype=np.float32)
+    bi_scores = np.full(cands_df.height, np.nan, dtype=np.float32)
 
     # Process groups in microbatches of `batch_queries`
     # Split any group with > chunk_cands into chunks of `chunk_cands` (e.g. 64 -> 2x32 or 128 -> 4x32; keep C<=64 in one chunk!)
@@ -458,10 +459,13 @@ def score_panel(
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
             out = model(batch, disable_tree_bias=disable_tree_bias, disable_mist_bias=disable_mist_bias)
         sc_np = out.score.float().cpu().numpy()
+        zm_c = out.z_mol[batch["cand_mol"].clamp(0, out.z_mol.shape[0] - 1)]
+        bi_np = (out.z_spec[:, None, :] * zm_c).sum(dim=-1).float().cpu().numpy()
         for bi, (_gi, oi, _rw) in enumerate(chunk):
             scores[oi] = sc_np[bi, : len(oi)]
+            bi_scores[oi] = bi_np[bi, : len(oi)]
 
-    return cands_df.with_columns(pl.Series("tc_score", scores))
+    return cands_df.with_columns(pl.Series("tc_score", scores), pl.Series("tc_bi", bi_scores))
 
 
 def _mrr25_denom(df: pl.DataFrame, q_col: str, t_col: str, sc_col: str, denom: int) -> float:
@@ -498,6 +502,7 @@ def run_eval_gate(ckpt_path: Path, out_dir: Path, *, include_w1: bool = True, in
         sc.write_parquet(out_dir / f"np500_{name}_k64.parquet")
         np500_scored[name] = sc
         results[f"np500_{name}_k64"] = round(_mrr25_denom(sc, "qid", "is_true", "tc_score", 500), 5)
+        results[f"np500_{name}_k64_bi"] = round(_mrr25_denom(sc, "qid", "is_true", "tc_bi", 500), 5)
         if name == "table":
             sc_notree = score_panel(
                 model, qdf, sub, tdir / "spectra", tdir / "packed", fp_root / "np500", device,
@@ -584,14 +589,15 @@ def run_eval_gate(ckpt_path: Path, out_dir: Path, *, include_w1: bool = True, in
         h1_lbl_b = pl.read_parquet(h1_ev / "bags.parquet").filter(pl.col("variant") == "primary")
         h1_lbl_c = pl.read_parquet(h1_ev / "lists_s3.parquet", columns=["bag_id", "qid", "ik14", "is_true"])
         # Filter to primary 154 bags for fast, exact official H1-K128 read
-        prim_ids = h1_lbl_b["bag_id"]
+        prim_ids = h1_lbl_b["bag_id"].implode()
         h1_b = h1_b.filter(pl.col("bag_id").is_in(prim_ids))
         h1_c = h1_c.filter(pl.col("bag_id").is_in(prim_ids)).join(h1_lbl_c, on=["bag_id", "qid", "ik14"], how="left").with_columns(pl.col("is_true").fill_null(False))
         h1_sc = score_panel(model, h1_b, h1_c, h1_in / "read-table/spectra", h1_in / "read-table/packed", fp_root / "h1-k128", device, id_col="bag_id", chunk_cands=64, batch_queries=8)
         h1_sc.write_parquet(out_dir / "h1_k128.parquet")
         results["h1_k128_primary_154"] = round(_mrr25_denom(h1_sc, "bag_id", "is_true", "tc_score", h1_lbl_b.height), 5)
-        heavy_ids = h1_lbl_b.filter(pl.col("mass") >= 550)["bag_id"]
-        results["h1_k128_heavy"] = round(_mrr25_denom(h1_sc.filter(pl.col("bag_id").is_in(heavy_ids)), "bag_id", "is_true", "tc_score", heavy_ids.len()), 5)
+        results["h1_k128_primary_154_bi"] = round(_mrr25_denom(h1_sc, "bag_id", "is_true", "tc_bi", h1_lbl_b.height), 5)
+        heavy_ids = h1_lbl_b.filter(pl.col("mass") >= 550)["bag_id"].implode()
+        results["h1_k128_heavy"] = round(_mrr25_denom(h1_sc.filter(pl.col("bag_id").is_in(heavy_ids)), "bag_id", "is_true", "tc_score", h1_lbl_b.filter(pl.col("mass") >= 550).height), 5)
 
     # 3. W1 (2,736 strict + 1,713 disjoint + W1 full/spec4_omni OOF lift + top30 density-shift check!)
     if include_w1:

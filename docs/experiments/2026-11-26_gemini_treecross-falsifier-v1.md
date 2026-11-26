@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: gemini
 arm: treecross-falsifier-v1
-status: running
-result: "unknown"
+status: completed
+result: "FAIL gate (NP500 .5586, perm .1456, H1 .071, W1 disj .121) — forensic autopsy (26896/26915) isolated exact 4 root causes (pol=2 bug, sqrt(I) bug, uncentered ce_raw/poe leak where sc-poe ALREADY passes perm=0.0946!, & 0% hard/switch rivals + 65% e180 -> TreeCross-v2)"
 topics: architecture, inverse, neural-ranker, np-chemistry, training-recipe, shortcut-leakage, spectrum-density, speed
 code: src/casmi/treecross/model.py, src/casmi/treecross/losses.py, src/casmi/treecross/data.py, src/casmi/treecross/train.py, src/casmi/treecross/eval.py
 runs: runs/treecross/falsifier-v1
@@ -55,3 +55,28 @@ Core architectural mechanisms tested in `treecross-falsifier-v1`:
    - **If `table_perm > 0.105` or `Spearman > 0.35`:** CountFP seed leaked prior despite `1/sqrt(nnz) + bit_dropout=0.30 + gauge + PoE` -> immediately run clean A/B with `--no-fp-seed` (`mol_tower=graph_nofp`) and/or stronger `offdiag_gauge=0.30`.
    - **If `W1 disjoint_1713` fusion lift `< +.005` or `e2e_v7 + tc < .650`:** inspect `B_tree=0` vs `B_mist=0` and `W1 top-30` density correlation before scaling.
    - **If ALL gates PASS:** scale to 2–3 resumable 20-min slices (`45k–60k` steps) + add `mols5`/`mols6` hard/switch near-isomer rivals (`1-switch` edits!) + fuse with `IsoFormer-E2E v9` -> target `NP500 >= .68–.70+` and `W1 full disjoint_1713 >= +.02–.03+`.
+
+### Measured Results & Forensic Autopsy (2026-11-26)
+
+- **Jobs (snapshot `13b6c7f727b5`, `HEAD 1f31715e`, `dirty: false`):**
+  - `fit=26838`: `12,000` steps (`12.29M` pairs) in **`953 s = 15.88 min`** (`75.5 ms/step`, anon peak `3.5 GiB` / `5.5G`, VRAM peak `15.0 GiB` / `16.5G`, GPU busy `86%`). Final `ce_match=0.328`, `qce=0.055`, `top1_cent=0.9027 > top1_raw=0.9009`, `bi=0.641`.
+  - `eval=26839` (`138 s`, `2.7 GiB / 5.9 GiB`), `diag=26896` (`107 s`, `2.0 GiB / 5.9 GiB`), `heads=26915` (`49 s`, `2.1 GiB / 5.9 GiB`) — ALL exited 0.
+- **Zero-leak verification:** `0/500` (`NP500`), `0/2,736` (`W1`), `0/154` (`H1`) overlap with `train_keys` in both `metric_key` and `ik14`; `atom_feat`, `bond_feat`, `fp_idx/val`, and `ann` (`20/20`) verified bit-for-bit identical between train & eval.
+
+| Panel | `tc_score` (raw `26839`) | `tc_score` (`pol=2, w**2` `26915`) | `bi` (`z_spec@z_mol`) | `poe_only` | `sc - poe` | `frag_w_hit` MRR (`T/F`) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **NP500/table k=64** | 0.54945 (`notree .54545`, `+.0040`) | **0.55855** (vs `s1p_xe .5660`) | 0.41864 | 0.24897 | **0.50744** | 0.26116 (`0.562/0.409`) |
+| **NP500/table_perm k=64** | 0.13960 (`rho=.534`, FAIL) | 0.14561 | 0.13102 | 0.15391 | **0.09455 PASS!** | 0.08010 (`0.089/0.130`) |
+| **NP500 5-fold OOF fusion** | `v7+tc .63906` (`+.014`!), `v7+k2+s1p+tc .65708` | — | — | — | — | — |
+| **H1-154 (0% CE)** | 0.07390 | 0.07066 | 0.07702 | 0.03674 | 0.05416 | 0.02524 (`0.612/0.554`) |
+| **W1 `np_c2` (`113` / `disj 39`)** | `0.0647` / `0.0204` (`inv .0733`) | 0.07070 | 0.05963 | 0.09902 | 0.06111 | 0.01873 (`0.677/0.620`) |
+| **W1 `pub_c2` (`200` / `disj 435`)** | `0.0953` / `0.0893` (`inv .2224`) | 0.11792 | 0.11268 | 0.06765 | 0.06754 | 0.02101 (`0.640/0.578`) |
+| **W1 `e180_c2` (`200` / `disj 433`)** | `0.2653` / — (`inv .4872`) | 0.28781 | 0.28481 | 0.03554 | 0.25051 | 0.12042 (`0.784/0.590`) |
+| **W1 `disjoint_1713`** | 0.12149 (`full+tc25 .5714`) | — | — | — | — | — |
+
+### Four Proven Root Causes (Directly Fixing All Four in `treecross-v2-hard`)
+
+1. **Train/eval parity bugs:** `data.py:309` checked `mode == "pos"` so 100% of train spectra had `pol=2` while `eval.py` fed untrained `pol_emb(0/1)`; `eval.py` fed `sqrt(I)` `w.npy` to a linear-`I` model. Fixing both on the frozen checkpoint already lifted `NP500` `.5495 -> .5586`.
+2. **Zero hard/switch/generated rivals + 65% `e180` dominance:** `26915` showed why `NP500` reached `.5586` (almost `S1-P`'s `.566` in 15.8m!) while `W1 np/pub C2` & `H1` collapsed: on `NP500`, random DB rivals have a huge `fhit` gap (`0.562/0.409`), whereas on `W1 np C2` & `H1` 78% of rivals are generated close isomers (`fhit 0.677/0.620`, `fhit_mrr = .019`)! Without `mols6` (`switch1`, 1.45M same-formula 1-2-switch edits) and `mols5` (`generated_far`, 260k edits), cross-attention added `+.140` on `NP500` yet `+.003` to `-.006` on `W1/H1`.
+3. **`CandComparativeBlock` hurt hard/multi-formula lists:** trained on `C=16` easy decoys, it suppressed true candidates on hard 64/128-cand lists and caused singleton-formula offset bias (`chunk_cands=16` dropped `H1 .070 -> .041`).
+4. **Uncentered `0.5 * ce_raw + 0.25 * poe_ce` + `mols0`-vs-`mols1` `bi` leaked prior:** subtracting `poe` already dropped `table_perm` from `0.1456 -> 0.09455 PASS` while keeping `NP500 = 0.5074`! Removing `ce_raw`, freezing `poe.detach()` as logit adjustment, and making `bi` 100% owner-to-owner symmetric eliminates prior leakage algebraically.

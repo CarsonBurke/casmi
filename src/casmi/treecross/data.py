@@ -40,6 +40,8 @@ ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_INVERSE_STORE = ROOT / "data/cache/rdkit-2026.03.3/inverse_store"
 DEFAULT_MOLS0 = DEFAULT_INVERSE_STORE / "mols0-dddd5491a65be51ef058"
 DEFAULT_MOLS1 = DEFAULT_INVERSE_STORE / "mols1-53e44b76cf7d26063e44"
+DEFAULT_MOLS5 = DEFAULT_INVERSE_STORE / "mols5-107e1a45f54adf834589"
+DEFAULT_MOLS6 = DEFAULT_INVERSE_STORE / "mols6-721b779eb3f9cd10ad07"
 DEFAULT_SPECTRA_PART = DEFAULT_INVERSE_STORE / "spectra-3568efedfe5270271ac5"
 DEFAULT_S1P_EXCL = ROOT / "data/tmp/inverse2_20261121/refit/s1-novel-z/inverse-prepared/splits/train_excluded_mols.npy"
 
@@ -203,7 +205,16 @@ class CorpusIndex:
     owner_spec_off: np.ndarray  # (N_corpus+1,)
     owner_spec_rows: np.ndarray  # (N_clean_spec,) index into SpectrumPart
     owner_hash: np.ndarray  # (N_corpus,) int64 metric_key hash
+    owner_weight: np.ndarray  # (N_corpus,) float64 (downweights e180-only synthetic structures!)
     decoy_hash: np.ndarray  # (N_dec_table,) int64 metric_key hash
+
+    # Per-owner leak-safe hard near-isomer rivals (src=6: switch1 1-2-switch edits, src=5: generated_far)
+    owner_sw_off: np.ndarray  # (N_corpus+1,)
+    owner_sw_rows: np.ndarray  # (N_sw,) row indices into switch1.parquet (src=6)
+    sw_hash: np.ndarray  # (N_sw_table,) int64 metric_key hash
+    owner_gen_off: np.ndarray  # (N_corpus+1,)
+    owner_gen_rows: np.ndarray  # (N_gen,) row indices into generated_far.parquet (src=5)
+    gen_hash: np.ndarray  # (N_gen_table,) int64 metric_key hash
 
     # Spectrum metadata aligned to SpectrumPart row `p`
     sp_precursor_mz: np.ndarray  # (N_el,) float64
@@ -221,15 +232,21 @@ def build_corpus_index(
     s1p_excl_path: Path = DEFAULT_S1P_EXCL,
     root: Path = ROOT,
     *,
+    mols5_dir: Path | None = DEFAULT_MOLS5,
+    mols6_dir: Path | None = DEFAULT_MOLS6,
+    include_hard_rivals: bool = True,
+    e180_weight: float = 0.25,
     e180_cap_per_owner: int = 8,
 ) -> CorpusIndex:
     """Build airtight leak-safe multi-owner formula index from existing disk tables (takes ~2 s on CPU)."""
     blocked, blk_rec = build_blocked_keys(root)
     sp_excl = set(np.load(s1p_excl_path).tolist()) if s1p_excl_path.is_file() else set()
 
-    struct = pl.read_parquet(root / "data/corpus/structures.parquet", columns=["mol_id", "key", "formula"])
+    struct = pl.read_parquet(root / "data/corpus/structures.parquet", columns=["mol_id", "key", "formula", "libs"])
     n_corpus = struct.height
     owner_hash = _str_hashes(struct["key"])
+    is_e180_only = np.fromiter((libs == ["enveda-180"] for libs in struct["libs"].to_list()), dtype=np.bool_, count=n_corpus)
+    owner_weight = np.where(is_e180_only, float(e180_weight), 1.0).astype(np.float64)
     st_clean = struct.filter(
         (~pl.col("key").is_in(list(blocked))) & (~pl.col("mol_id").is_in(list(sp_excl)))
     )
@@ -298,16 +315,64 @@ def build_corpus_index(
     grp_decoy_off = np.zeros(G + 1, dtype=np.int64)
     np.cumsum(d_cnt, out=grp_decoy_off[1:])
 
-    # Mildly tempered group sampling weight: `n_owners^0.75` (balances rare NP formulas & large organic families)
-    w_g = np.power(mo_cnt.astype(np.float64), 0.75)
+    # Downweight e180-only synthetic chemistry so NPs & public chemistry get ~65% of training updates!
+    grp_w_raw = np.add.reduceat(owner_weight[mo_mids_s], grp_owner_off[:-1])
+    w_g = np.power(np.maximum(grp_w_raw, 1e-6), 0.75)
     w_g /= w_g.sum()
+
+    # Optional leak-safe hard near-isomer rivals: switch1 (src=6, 100% same-formula 1-2-switches) & generated_far (src=5)
+    mo_clean_mask = np.zeros(n_corpus, dtype=np.bool_)
+    mo_clean_mask[mo_mids_s] = True
+
+    def _build_owned_csr(pq_rel: str, part_dir: Path | None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        empty_off = np.zeros(n_corpus + 1, dtype=np.int64)
+        empty_arr = np.zeros(0, dtype=np.int64)
+        pq_path = root / pq_rel
+        if not include_hard_rivals or part_dir is None or not part_dir.is_dir() or not pq_path.is_file():
+            return empty_off, empty_arr, empty_arr
+        mp = MoleculePart.open(part_dir)
+        part_rows = np.asarray(mp.rows, dtype=np.int64)
+        sch = pl.read_parquet_schema(pq_path)
+        read_cols = [c for c in ("mol_id", "key", "same_formula", "wl_hash") if c in sch]
+        tbl = pl.read_parquet(pq_path, columns=read_cols)
+        if "wl_hash" in tbl.columns:
+            # Novel synthetic 1-switch graphs have key=null & unique wl_hash; use key hash where present else wl_hash!
+            k_h = _str_hashes(tbl["key"].fill_null(""))
+            wl_h = tbl["wl_hash"].reinterpret(signed=True).to_numpy().astype(np.int64)
+            h_all = np.where(tbl["key"].is_not_null().to_numpy(), k_h, wl_h)
+        else:
+            h_all = _str_hashes(tbl["key"].fill_null(""))
+        # Filter strictly to: in prebuilt part, same_formula, owner in clean multi-owner set, and NOT in blocked keys!
+        part_mask = np.zeros(tbl.height, dtype=np.bool_)
+        in_rng = (part_rows >= 0) & (part_rows < tbl.height)
+        part_mask[part_rows[in_rng]] = True
+        mids_all = tbl["mol_id"].to_numpy().astype(np.int64)
+        owner_ok = (mids_all >= 0) & (mids_all < n_corpus) & mo_clean_mask[np.clip(mids_all, 0, n_corpus - 1)]
+        sf_ok = tbl["same_formula"].fill_null(False).to_numpy().astype(np.bool_)
+        not_blk = (~tbl["key"].fill_null("").is_in(list(blocked))).to_numpy().astype(np.bool_)
+        keep = part_mask & owner_ok & sf_ok & not_blk
+        r_keep = np.flatnonzero(keep).astype(np.int64)
+        if len(r_keep) == 0:
+            return empty_off, empty_arr, h_all
+        m_keep = mids_all[r_keep]
+        ord_k = np.argsort(m_keep, kind="mergesort")
+        r_s = r_keep[ord_k]
+        m_s = m_keep[ord_k]
+        cnt = np.bincount(m_s, minlength=n_corpus)
+        off = np.zeros(n_corpus + 1, dtype=np.int64)
+        np.cumsum(cnt, out=off[1:])
+        return off, r_s, h_all
+
+    owner_sw_off, owner_sw_rows, sw_hash = _build_owned_csr("data/decoys/switch1.parquet", mols6_dir)
+    owner_gen_off, owner_gen_rows, gen_hash = _build_owned_csr("data/decoys/generated_far.parquet", mols5_dir)
 
     # Compact per-spectrum arrays indexed by SpectrumPart row `p`
     sp_pmz = meta["precursor_mz"].to_numpy().astype(np.float64)[el_spec]
     sp_add = meta["adduct_id"].to_numpy().astype(np.int32)[el_spec]
-    mode_s = meta["mode"].to_list()
-    mode_arr = np.fromiter((1 if x == "pos" else (0 if x == "neg" else 2) for x in mode_s), dtype=np.int8, count=len(mode_s))
-    sp_pol = mode_arr[el_spec]
+    # Derive polarity strictly from adduct charge (matches eval.py `charge > 0 -> 1, < 0 -> 0, else 2` 100%!)
+    add_chg = np.asarray(sp_store.adducts.charge, dtype=np.int8)
+    sp_chg = np.where((sp_add >= 0) & (sp_add < len(add_chg)), add_chg[np.clip(sp_add, 0, len(add_chg) - 1)], 0)
+    sp_pol = np.where(sp_chg > 0, 1, np.where(sp_chg < 0, 0, 2)).astype(np.int8)
     sp_ce = np.asarray(sp_store.ce[el_spec], dtype=np.float32)
 
     n_add = len(sp_store.adducts.charge)
@@ -323,6 +388,9 @@ def build_corpus_index(
         "n_multi_owner_groups": G,
         "n_multi_owner_mols": int(len(mo_mids_s)),
         "n_clean_db_decoys": int(len(d_rows_s)),
+        "n_clean_switch1": int(len(owner_sw_rows)),
+        "n_clean_generated": int(len(owner_gen_rows)),
+        "e180_weight": float(e180_weight),
     }
     return CorpusIndex(
         grp_owner_off=grp_owner_off,
@@ -334,7 +402,14 @@ def build_corpus_index(
         owner_spec_off=owner_spec_off,
         owner_spec_rows=p_sorted,
         owner_hash=owner_hash,
+        owner_weight=owner_weight,
         decoy_hash=decoy_hash,
+        owner_sw_off=owner_sw_off,
+        owner_sw_rows=owner_sw_rows,
+        sw_hash=sw_hash,
+        owner_gen_off=owner_gen_off,
+        owner_gen_rows=owner_gen_rows,
+        gen_hash=gen_hash,
         sp_precursor_mz=sp_pmz,
         sp_adduct_id=sp_add,
         sp_polarity=sp_pol,
@@ -363,7 +438,9 @@ class TreeCrossBatchDataset(IterableDataset):
         single_scan_prob: float = 0.35,
         ce_dropout: float = 0.50,
         trunc_prob: float = 0.40,
-        max_corpus_rivals: int = 8,
+        max_corpus_rivals: int = 4,
+        n_switch_per_owner: int = 2,
+        n_gen_per_owner: int = 1,
         seed: int = 0,
     ):
         super().__init__()
@@ -381,6 +458,8 @@ class TreeCrossBatchDataset(IterableDataset):
         self.ce_dropout = ce_dropout
         self.trunc_prob = trunc_prob
         self.max_corpus_rivals = max_corpus_rivals
+        self.n_switch_per_owner = n_switch_per_owner
+        self.n_gen_per_owner = n_gen_per_owner
         self.seed = seed
 
     def _open_stores(self):
@@ -451,12 +530,24 @@ class TreeCrossBatchDataset(IterableDataset):
             for u, g in enumerate(grps.tolist()):
                 o0, o1 = int(idx.grp_owner_off[g]), int(idx.grp_owner_off[g + 1])
                 owners = idx.grp_owners[o0:o1]
-                # Pick K distinct owners (guaranteed len(owners) >= 2)
-                perm_o = rng.permutation(len(owners))
-                chosen = owners[perm_o[:K]]
-                other_corpus = owners[perm_o[K:]]
+                # Pick K distinct owners weighted by owner_weight (downweighting e180-only synthetic chemistry!)
+                if len(owners) > K:
+                    ow = idx.owner_weight[owners]
+                    ow_p = ow / ow.sum()
+                    pick_idx = rng.choice(len(owners), size=K, replace=False, p=ow_p)
+                    chosen = owners[pick_idx]
+                    mask_rem = np.ones(len(owners), dtype=np.bool_)
+                    mask_rem[pick_idx] = False
+                    other_corpus = owners[mask_rem]
+                    if len(other_corpus) > 1:
+                        other_corpus = other_corpus[rng.permutation(len(other_corpus))]
+                else:
+                    perm_o = rng.permutation(len(owners))
+                    chosen = owners[perm_o[:K]]
+                    other_corpus = owners[perm_o[K:]]
 
-                # Build shared C-candidate slate: K truths + up to `max_corpus_rivals` corpus isomers + DB decoys
+                # Build SYMMETRIC shared C-candidate slate:
+                # K truths (src=0) + symmetric switch1 (src=6) + symmetric generated_far (src=5) + corpus (src=0) + DB decoys (src=1)
                 slate_src: list[int] = []
                 slate_row: list[int] = []
                 slate_h: list[int] = []
@@ -467,6 +558,45 @@ class TreeCrossBatchDataset(IterableDataset):
                     slate_row.append(m_id)
                     slate_h.append(h)
                     seen_h.add(h)
+
+                # Symmetric 1-switch near-isomer rivals (same count per owner!)
+                if self.n_switch_per_owner > 0 and len(idx.owner_sw_rows) > 0:
+                    for m_id in chosen.tolist():
+                        sw0, sw1 = int(idx.owner_sw_off[m_id]), int(idx.owner_sw_off[m_id + 1])
+                        if sw1 > sw0 and len(slate_src) < C:
+                            sw_pool = idx.owner_sw_rows[sw0:sw1]
+                            pick_sw = rng.choice(sw_pool, size=min(len(sw_pool), self.n_switch_per_owner * 2), replace=False)
+                            added = 0
+                            for r_sw in pick_sw.tolist():
+                                h = int(idx.sw_hash[r_sw])
+                                if h not in seen_h:
+                                    slate_src.append(6)
+                                    slate_row.append(r_sw)
+                                    slate_h.append(h)
+                                    seen_h.add(h)
+                                    added += 1
+                                    if added >= self.n_switch_per_owner or len(slate_src) >= C:
+                                        break
+
+                # Symmetric generated_far near-isomer rivals (same count per owner!)
+                if self.n_gen_per_owner > 0 and len(idx.owner_gen_rows) > 0:
+                    for m_id in chosen.tolist():
+                        gn0, gn1 = int(idx.owner_gen_off[m_id]), int(idx.owner_gen_off[m_id + 1])
+                        if gn1 > gn0 and len(slate_src) < C:
+                            gn_pool = idx.owner_gen_rows[gn0:gn1]
+                            pick_gn = rng.choice(gn_pool, size=min(len(gn_pool), self.n_gen_per_owner * 2), replace=False)
+                            added = 0
+                            for r_gn in pick_gn.tolist():
+                                h = int(idx.gen_hash[r_gn])
+                                if h not in seen_h:
+                                    slate_src.append(5)
+                                    slate_row.append(r_gn)
+                                    slate_h.append(h)
+                                    seen_h.add(h)
+                                    added += 1
+                                    if added >= self.n_gen_per_owner or len(slate_src) >= C:
+                                        break
+
                 n_extra_c = min(len(other_corpus), self.max_corpus_rivals, C - len(slate_src))
                 for m_id in other_corpus[:n_extra_c].tolist():
                     h = int(idx.owner_hash[m_id])
@@ -535,19 +665,22 @@ class TreeCrossBatchDataset(IterableDataset):
 
                         if len(p_in) == 0:
                             continue
-                        # Normalize intensity per scan to sum=1 (or max=1 -> sum=1 matches IsoFormer `w`)
-                        w_sum = float(p_in.sum())
-                        p_w = p_in / max(w_sum, 1e-8)
+                        p_lin = np.maximum(p_in, 0.0)
+                        if float(p_lin.sum()) <= 0.0:
+                            continue
 
-                        # Density-shift hardening: random top-30 + 1% floor truncation on 40% of bags
-                        if trunc_bag and len(p_w) > 30:
-                            top_idx = np.argpartition(p_w, -30)[-30:]
-                            keep = top_idx[p_w[top_idx] >= 0.01 * p_w.max()]
+                        # Density-shift hardening on LINEAR intensity BEFORE sqrt (matches real 1% MS/MS floor!)
+                        if trunc_bag and len(p_lin) > 30:
+                            top_idx = np.argpartition(p_lin, -30)[-30:]
+                            keep = top_idx[p_lin[top_idx] >= 0.01 * p_lin.max()]
                             if len(keep) < 2:
                                 keep = top_idx
                             keep.sort()
-                            p_mz, p_w, p_an = p_mz[keep], p_w[keep], p_an[keep]
-                            p_w = p_w / max(float(p_w.sum()), 1e-8)
+                            p_mz, p_lin, p_an = p_mz[keep], p_lin[keep], p_an[keep]
+
+                        # Unified sqrt(I)/sum(sqrt(I)) weights — 100% bit-exact parity with packed/spectra/w.npy!
+                        p_w = np.sqrt(p_lin)
+                        p_w = p_w / max(float(p_w.sum()), 1e-8)
 
                         take = min(len(p_w), quota if s_i < n_sc - 1 else (P - p_cursor))
                         if len(p_w) > take:
@@ -619,16 +752,26 @@ class GpuMoleculeStore:
         mols1_dir: Path,
         device: torch.device,
         *,
+        mols5_dir: Path | None = None,
+        mols6_dir: Path | None = None,
         chunk_mols: int = 128_000,
     ):
         self.device = device
-        m0 = MoleculePart.open(Path(mols0_dir))
-        m1 = MoleculePart.open(Path(mols1_dir))
-        active = {
+        active: dict[int, np.ndarray] = {
             0: np.unique(index.grp_owners.astype(np.int64)),
             1: np.unique(index.grp_decoys.astype(np.int64)),
         }
-        parts = {0: m0, 1: m1}
+        parts: dict[int, MoleculePart] = {
+            0: MoleculePart.open(Path(mols0_dir)),
+            1: MoleculePart.open(Path(mols1_dir)),
+        }
+        if mols5_dir is not None and Path(mols5_dir).is_dir() and len(index.owner_gen_rows) > 0:
+            active[5] = np.unique(index.owner_gen_rows.astype(np.int64))
+            parts[5] = MoleculePart.open(Path(mols5_dir))
+        if mols6_dir is not None and Path(mols6_dir).is_dir() and len(index.owner_sw_rows) > 0:
+            active[6] = np.unique(index.owner_sw_rows.astype(np.int64))
+            parts[6] = MoleculePart.open(Path(mols6_dir))
+        srcs = sorted(parts)
 
         # Map each (source, table_row) -> compact local position inside each part
         part_sel: dict[int, np.ndarray] = {}
@@ -637,7 +780,7 @@ class GpuMoleculeStore:
         atoms_list, bonds_list = [], []
         fp_len_list, g_len_list, f_len_list, h_has_list = [], [], [], []
 
-        for src in (0, 1):
+        for src in srcs:
             p = parts[src]
             rows = np.asarray(p.rows, dtype=np.int64)
             max_r = int(rows.max()) + 1 if len(rows) else 1
@@ -703,7 +846,7 @@ class GpuMoleculeStore:
 
         # Stream each part sequentially in chunks to keep host anon < 1.5 GiB during startup
         cur_fp = cur_g = cur_f = cur_h = 0
-        for src in (0, 1):
+        for src in srcs:
             p = parts[src]
             pos = part_sel[src]
             if len(pos) == 0:
@@ -743,7 +886,7 @@ class GpuMoleculeStore:
                         cur_h += n_hc
 
         # Release mmap references so page cache can be reclaimed immediately
-        del parts, m0, m1
+        del parts
 
     @staticmethod
     def _copy_span(
@@ -777,10 +920,10 @@ class GpuMoleculeStore:
 
     def ids(self, src: np.ndarray, row: np.ndarray) -> np.ndarray:
         out = np.empty(len(src), dtype=np.int64)
-        for s in (0, 1):
+        for s, umap in self.uid_map.items():
             m = src == s
             if m.any():
-                out[m] = self.uid_map[s][row[m]]
+                out[m] = umap[row[m]]
         if (out < 0).any():
             bad = int(np.flatnonzero(out < 0)[0])
             raise KeyError(f"molecule (src={src[bad]}, row={row[bad]}) missing from GpuMoleculeStore")

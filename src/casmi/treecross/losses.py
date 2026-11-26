@@ -69,14 +69,18 @@ def compute_treecross_loss(
         elig = cand_valid & (~same_key)
         valid_q = elig.gather(1, truth_slot[:, None]).squeeze(1) & (elig.sum(dim=1) >= 2)
 
-        # 1. Raw ranking CE + PoE raw CE (absorbs corpus-vs-DB prior into discarded poe_head)
+        # 1. Detached PoE logit adjustment (ZERO uncentered corpus-vs-DB prior gradient into `score`!)
+        #    - `poe_head` learns static molecule-only prior via `CE(score.detach() + poe, truth)`.
+        #    - `score` gets calibrated cross-formula/full-slate signal via `CE(score + poe.detach(), truth)`,
+        #      where `poe.detach()` already absorbs any corpus-vs-DB or real-vs-switch static prior!
         s_mask = score.masked_fill(~elig, -1e9)
-        s_poe = (score + poe).masked_fill(~elig, -1e9)
-        ce_raw_q = F.cross_entropy(s_mask, truth_slot, reduction="none")
-        ce_poe_q = F.cross_entropy(s_poe, truth_slot, reduction="none")
+        s_poe_fit = (score.detach() + poe).masked_fill(~elig, -1e9)
+        s_poe_adj = (score + poe.detach()).masked_fill(~elig, -1e9)
+        ce_poe_fit_q = F.cross_entropy(s_poe_fit, truth_slot, reduction="none")
+        ce_poe_adj_q = F.cross_entropy(s_poe_adj, truth_slot, reduction="none")
         denom_q = valid_q.float().sum().clamp(min=1.0)
-        ce_raw = (ce_raw_q * valid_q.float()).sum() / denom_q
-        poe_ce = (ce_poe_q * valid_q.float()).sum() / denom_q
+        poe_ce = (ce_poe_fit_q * valid_q.float()).sum() / denom_q
+        ce_adj = (ce_poe_adj_q * valid_q.float()).sum() / denom_q
         top1_raw = ((s_mask.argmax(dim=1) == truth_slot).float() * valid_q.float()).sum() / denom_q
 
         # 2. Donor-centered group matching (U, K_mem, C): subtract shared column mean across K_mem owners!
@@ -104,7 +108,8 @@ def compute_treecross_loss(
             ce_cent_q = F.cross_entropy(sc_mask, truth_slot, reduction="none")
             ce_cent = (ce_cent_q * valid_q.float()).sum() / denom_q
             top1_cent = ((sc_mask.argmax(dim=1) == truth_slot).float() * valid_q.float()).sum() / denom_q
-            ce_match = 0.5 * ce_raw + 0.5 * ce_cent
+            # Zero raw uncentered CE on `score`: combine 0.65 donor-centered + 0.35 PoE-adjusted!
+            ce_match = 0.65 * ce_cent + 0.35 * ce_adj
 
             # Column-wise query CE (`qce`): given candidate column c = truth of owner k, pick owner k over the other K-1!
             # Only over the K_mem truth columns of each group: (U, K_q, K_c) -> diagonal must win!
@@ -140,24 +145,24 @@ def compute_treecross_loss(
             l_t_gauge = (t_off_mean.square() * has_toff.float()).sum() / has_toff.float().sum().clamp(min=1.0)
             gauge = offdiag_gauge_weight * l_off_gauge + truth_gauge_weight * l_t_gauge
         else:
-            ce_match = ce_raw
+            ce_match = ce_adj
             top1_cent = top1_raw
             qce = score.new_zeros(())
             gauge = score.new_zeros(())
 
-        # 3. Cross-formula `bi` InfoNCE over `(z_spec, z_mol)` (`csls_alpha=0.0`, `tau <= 25`)
+        # 3. 100% Symmetric owner-to-owner cross-formula `bi` InfoNCE (ZERO mols0-vs-mols1 asymmetry in bi!)
         tau = torch.exp(out.log_tau_bi.float().clamp(0.0, float(max_log_tau)))
         if bi_weight > 0.0:
             zs = out.z_spec.float()  # (B_q, d_e)
             zm = out.z_mol.float()  # (N_mol, d_e)
             pos_mol = batch["cand_mol"].long().gather(1, truth_slot[:, None]).squeeze(1)  # (B_q,)
-            mol_hash = batch["mol_hash"].long()  # (N_mol,)
-            logits_bi = tau * (zs @ zm.T)  # (B_q, N_mol)
-            col_m = torch.arange(zm.shape[0], device=dev)[None, :]
-            is_pos = col_m == pos_mol[:, None]
-            same_mh = (truth_hash[:, None] == mol_hash[None, :]) & (~is_pos)
-            bi_q = F.cross_entropy(logits_bi.masked_fill(same_mh, -1e9), pos_mol, reduction="none")
-            bi = (bi_q * valid_q.float()).sum() / denom_q
+            zm_own = zm[pos_mol]  # (B_q, d_e): ONLY the B_q corpus owners in this batch!
+            logits_bi = tau * (zs @ zm_own.T)  # (B_q, B_q)
+            diag_idx = torch.arange(B_q, device=dev)
+            same_th = (truth_hash[:, None] == truth_hash[None, :]) & (diag_idx[:, None] != diag_idx[None, :])
+            bi_s2m = F.cross_entropy(logits_bi.masked_fill(same_th, -1e9), diag_idx, reduction="none")
+            bi_m2s = F.cross_entropy(logits_bi.T.masked_fill(same_th, -1e9), diag_idx, reduction="none")
+            bi = (0.5 * (bi_s2m + bi_m2s) * valid_q.float()).sum() / denom_q
         else:
             bi = score.new_zeros(())
 
