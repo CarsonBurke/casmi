@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import numpy as np
@@ -111,6 +111,7 @@ def _native_counts(source: WideInputs, bags_dir: Path, packed: Path, graph: Path
 
 def lane_batches(
     data: Path, lane: str, net: OmniModel, *, groups: int = 16, p_max: int = 160, s_max: int = 12,
+    stage: Callable | None = None,
 ) -> tuple[dict, Iterator[NativeDoseBatch]]:
     """Prepare a label-free native read with every physical scan of each sampled bag."""
     if lane not in INDEPENDENT:
@@ -166,10 +167,11 @@ def lane_batches(
             buf = collated["buf"]
             pre = precompute_peak_bag_cpu(buf, shape, p_max=p_max, s_max=s_max, layout=layout)
             evidence = project_library(sidecar, rs, batch, q_to_bag, collated["slot_spec"], pre)
+            v = views(buf, layout)
+            lo, hi = rs.instances(batch)
+            staged = stage(v, shape, pre, evidence, instance_edges=inst_counts[lo:hi]) if stage is not None else None
             with torch.no_grad():
-                v = views(buf, layout)
                 bb = extract_backbone(net, v, shape, HITS, read=True, fragment_routes=True)
-                lo, hi = rs.instances(batch)
                 expected = int(inst_counts[lo:hi].sum())
                 n_edges = int(bb.table.n)
                 if int(bb.edge_overflow) or n_edges != expected:
@@ -179,6 +181,7 @@ def lane_batches(
             yield bb, bag, evidence, {
                 "bag_ids": q_to_bag[rs.u_query[a:e]].tolist(), "instances": hi - lo, "native_edges": n_edges,
                 "physical_scans": len(collated["slot_spec"]),
+                **({"staged": staged} if stage is not None else {}),
             }
 
     return metadata, batches()

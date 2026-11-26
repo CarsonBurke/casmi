@@ -35,6 +35,7 @@ from casmi.checkpoint import save_atomic
 from casmi.compile_cache import grant
 from casmi.cuda_graph import use_expandable_segments
 from casmi.device import require_fp32_matmul
+from casmi.e2s.ktrain import CostTables
 from casmi.isoformer.backbone import BACKBONE_MODES, extract_backbone, load_frozen_omni
 from casmi.isoformer.checkpoints import (
     checkpoint_digest,
@@ -238,6 +239,10 @@ class _S3Prefetcher:
             for t in item[2]:
                 if isinstance(t, torch.Tensor):
                     t.record_stream(cs)
+            if item[2].route_plan is not None and item[2].route_plan.active_count:
+                for t in item[2].route_plan:
+                    if t.is_cuda:
+                        t.record_stream(cs)
             for t in item[3]:
                 if isinstance(t, torch.Tensor):
                     t.record_stream(cs)
@@ -393,7 +398,7 @@ def evaluate_s3_val(
         v = views(dev_buf, layouts[bk])
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
             bb_kw = {"intensity_physics": True} if model.cfg.intensity_physics else {}
-            if model.cfg.library_route_events != "none" and meta.library_features is not None:
+            if model.cfg.library_route_events != "none" and meta.library_features is not None and pre.route_plan is None:
                 bb_kw["fragment_routes"] = True
             bb = extract_backbone(backbone, v, sh, cfg.hits, read=True, carrier_product=model.cfg.use_carrier_product,
                                   **bb_kw)
@@ -406,7 +411,7 @@ def evaluate_s3_val(
                 cand_ev=meta.cand_ev,
                 cand_ev_valid=meta.cand_ev_valid,
             )
-            out = model(bb, bag, library_features=meta.library_features)
+            out = model(bb, bag, library_features=meta.library_features, route_plan=pre.route_plan)
         assert out.z_absent is not None
         lo = stage3_bag_loss(
             out.score, out.z_absent, bag.cand_valid, meta.truth_idx, meta.bag_has_truth, meta.active,
@@ -681,7 +686,8 @@ def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg:
         bb_kw = {}
         if mcfg.intensity_physics or legacy_gen:
             bb_kw["intensity_physics"] = True
-        if mcfg.library_route_events != "none" and meta is not None and meta.library_features is not None:
+        if (mcfg.library_route_events != "none" and meta is not None and meta.library_features is not None
+                and pre.route_plan is None):
             bb_kw["fragment_routes"] = True
         if cfg.native_gen_physics:
             bb_kw.update(physics_mask=_native_truth_instances(v, shape, meta),
@@ -718,7 +724,7 @@ def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg:
         else:
             bag = bag._replace(cand_formula_id=meta.cand_formula_id, cand_ev=meta.cand_ev,
                                cand_ev_valid=meta.cand_ev_valid)
-            out = model(bb, bag, library_features=meta.library_features, **gen_kw)
+            out = model(bb, bag, library_features=meta.library_features, route_plan=pre.route_plan, **gen_kw)
     if cfg.native_gen_physics:
         out = out._replace(gen_loss=bb.native_gen_loss)
     return out, bag, units
@@ -887,6 +893,15 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                                       donor_readout=mcfg.library_donor_readout, flash_analog=mcfg.library_flash_analog,
                                       topology=mcfg.library_topology, topology_fit=True)
         library_receipt = receipt.file_digest(sidecar_path / "manifest.json")
+    tr_edge_counts = val_edge_counts = None
+    edge_archive = Path(cfg.s3_dir) / "edges.npz"
+    if mcfg.library_route_events != "none" and sidecar is not None and edge_archive.is_file():
+        costs = CostTables(s3_store, s3_spectra, edge_archive)
+        tr_rs, val_rs = s3_tr_pack.rs, s3_val_pack.rs
+        tr_edge_counts = costs.instance_edges(tr_rs.i_mol, tr_rs.i_spec)
+        if not cfg.fixed_steps:
+            val_edge_counts = costs.instance_edges(val_rs.i_mol, val_rs.i_spec)
+        del costs
     print(
         f"Stage 3 loaded (comparative={mcfg.comparative}, strict_fresh={not bool(cfg.init_stage2)}, bb={bb_path.name}): "
         f"s3_store={len(s3_store.atom_off)-1:,} mols, s3_train={s3_tr_pack.n_bags} bags "
@@ -928,6 +943,7 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
             s3_store, s3_spectra, s3_val_pack, s3_raw_peaks,
             p_max=cfg.p_max, s_max=cfg.s_max, peak_dropout=0.0, compute_ann=mcfg.use_subformula_ann,
             adduct_carrier=carrier, library_sidecar=sidecar, fp_sidecar=fp_sidecar,
+            native_library_routes=mcfg.library_route_events != "none", instance_edges=val_edge_counts,
         )
         s3_val_loader = DataLoader(s3_val_ds, batch_size=None, num_workers=min(2, workers),
                                    pin_memory=(device.type == "cuda"))
@@ -1070,7 +1086,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
             p_max=cfg.p_max, s_max=cfg.s_max, peak_dropout=cfg.peak_dropout, compute_ann=mcfg.use_subformula_ann,
             adduct_carrier=carrier, batch_order=s3_order,
             library_sidecar=sidecar, fp_sidecar=fp_sidecar,
-            seed=cfg.seed + ep,
+            seed=cfg.seed + ep, native_library_routes=mcfg.library_route_events != "none",
+            instance_edges=tr_edge_counts,
         )
         loader_opts = dict(batch_size=None, num_workers=workers, prefetch_factor=3 if workers else None,
                            pin_memory=(device.type == "cuda"))

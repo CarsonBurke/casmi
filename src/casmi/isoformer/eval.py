@@ -762,6 +762,7 @@ def score_bags(
 
     from casmi.isoformer.fp_sidecar import FpSidecar
     from casmi.isoformer.library_data import LibrarySidecar, move_library, project_library
+    from casmi.isoformer.library_route_plan import stage_native_routes
 
     torch._dynamo.config.recompile_limit = 32
     use_expandable_segments()
@@ -926,7 +927,10 @@ def score_bags(
                 cell_ev_v[:, ci] = ok_v
 
         rs = odata.QueryReadSet(f"{bags_dir.name}:{src}", store, spectra, cells, cands=cands)
-        shapes, bucket = _pack_read_batches(rs, ct, cands=cands, max_units=max_units, eval_pairs=1_100_000, n_buckets=3)
+        instance_edges = (ct.instance_edges(rs.i_mol, rs.i_spec)
+                          if mcfg.library_route_events != "none" and sidecar is not None else None)
+        shapes, bucket = _pack_read_batches(rs, ct, cands=cands, max_units=max_units, eval_pairs=1_100_000, n_buckets=3,
+                                            edge_counts=instance_edges)
         colls = [odata.QueryReadCollator(store, spectra, sh, raw_peaks=raw_peaks) for sh in shapes]
         layouts = [sh.layout()[0] for sh in shapes]
         n_batches = len(rs.ends)
@@ -943,7 +947,7 @@ def score_bags(
             read_bindings[f"{src}/fp_sidecar"] = fp_dir / "manifest.json"
 
         def _collate(bi: int, *, bucket=bucket, colls=colls, rs=rs, shapes=shapes,
-                     layouts=layouts, sidecar=sidecar, uq_bag_id=uq_bag_id, fp_sc=fp_sc):
+                     layouts=layouts, sidecar=sidecar, uq_bag_id=uq_bag_id, fp_sc=fp_sc, instance_edges=instance_edges):
             bk = int(bucket[bi])
             collated = colls[bk](rs, bi, include_physical_slots=sidecar is not None, include_mols=fp_sc is not None)
             buf_cpu = collated["buf"]
@@ -962,6 +966,12 @@ def score_bags(
             evidence = None if sidecar is None else project_library(
                 sidecar, rs, bi, uq_bag_id, collated["slot_spec"], pre,
             )
+            if mcfg.library_route_events != "none" and evidence is not None:
+                a, z = rs.instances(bi)
+                counts = instance_edges[a:z] if instance_edges is not None else None
+                pre = pre._replace(route_plan=stage_native_routes(
+                    views(buf_cpu, layouts[bk]), shapes[bk], pre, evidence, instance_edges=counts,
+                ))
             return bk, buf_cpu, pre, evidence
 
         sel_orig = sel["orig_idx"].to_numpy()
@@ -994,9 +1004,8 @@ def score_bags(
                     ev_v_t = torch.from_numpy(ev_vg.reshape(B_q, cands, mcfg.n_ev_channels)).to(device, non_blocking=True)
 
                 with torch.autocast(device.type, dtype=amp_dt, enabled=device.type == "cuda"):
-                    route_kw = {"fragment_routes": True} if mcfg.library_route_events != "none" and sidecar is not None else {}
                     bb = extract_backbone(backbone, v, sh, hits, read=True, carrier_product=mcfg.use_carrier_product,
-                                          intensity_physics=mcfg.intensity_physics, **route_kw)
+                                          intensity_physics=mcfg.intensity_physics)
                     bag, _u = build_peak_bag(
                         v,
                         bb,
@@ -1021,7 +1030,7 @@ def score_bags(
                                 pinned[loc_u, :] = False
                                 pinned[loc_u, : min(ctx_k, cands)] = bag.cand_valid[loc_u, : min(ctx_k, cands)]
                         bag = bag._replace(ctx_mask=pinned)
-                    res = model(bb, bag, library_features=evidence)
+                    res = model(bb, bag, library_features=evidence, route_plan=pre.route_plan)
 
                 s_flat = res.score.reshape(-1).cpu().numpy()
                 l_flat = res.ll_weighted.reshape(-1).cpu().numpy()

@@ -1918,6 +1918,15 @@ timings and operator attribution. Build the CPU archive with
 SHA using `scripts.iso_rag.route_profile_cuda --blocks 4 --repeats 2` under mlq.
 [Route-throughput record](experiments/2026-11-25_iso-rag_e2e-route-throughput.md)
 
+`data/tmp/iso_rag_20261125/e2e-staged-routes/` holds the signed
+113 MiB `counted-geometry.pt` replay of 64 native batches and
+its geometry and CUDA receipts. Build using
+`scripts.iso_rag.route_profile_inputs --stage` and replay by
+digest using `scripts.iso_rag.route_profile_staged`. Production
+training, evaluation and serving stage the formula CSR from
+each finalized native batch without a persistent route cache.
+[Staged route record](experiments/2026-11-25_iso-rag_e2e-staged-routes.md)
+
 [Live serving record](experiments/2026-11-25_iso-rag_live-shifted-donor-serving.md)
 
 ### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)

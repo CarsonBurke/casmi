@@ -48,6 +48,7 @@ from casmi.isoformer.data import (
 from casmi.isoformer.eval import _pack_read_batches, bag_absent_probabilities, load_isoformer
 from casmi.isoformer.library import LibraryEvidence
 from casmi.isoformer.library_data import LibrarySidecar, move_library, project_library
+from casmi.isoformer.library_route_plan import stage_native_routes
 from casmi.isoformer.model import IsoFormer, IsoFormerOut
 from casmi.omni import data as odata
 from casmi.omni import evaluate as oeval
@@ -145,7 +146,8 @@ def iso_head(model: IsoFormer, bb: BackboneOut, v: dict[str, torch.Tensor], shap
                            compute_ann=cfg.use_subformula_ann, peak_dropout=0.0, pre=pre)
     if meta is not None:
         bag = bag._replace(cand_formula_id=meta.formula, cand_ev=meta.evidence, cand_ev_valid=meta.evidence_valid)
-    return model(bb, bag, active_rows=active_rows, edge_limit=edge_limit, library_features=library_features)
+    route_kw = {"route_plan": pre.route_plan} if pre.route_plan is not None else {}
+    return model(bb, bag, active_rows=active_rows, edge_limit=edge_limit, library_features=library_features, **route_kw)
 
 
 def load_guarded_evidence(directory: Path, manifest_sha: str, table: Path, slate: Path | None, n_channels: int
@@ -421,7 +423,8 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     hits = packed_hits(table, net)
     ct = CostTables(store, spectra, table / "edges.npz")
     rs = odata.QueryReadSet(table.name, store, spectra, cells, cands=cands)
-    edge_counts = ct.inst(rs.i_mol, rs.i_spec)[:, 4].copy()
+    edge_counts = ct.instance_edges(rs.i_mol, rs.i_spec)
+    assert edge_counts is not None
     shapes, buckets = _pack_read_batches(rs, ct, cands, max_units=max_units, edge_counts=edge_counts,
                                          eval_pairs=750_000 if cands > 64 else 1_100_000)
     bounds = rs.item_off[np.r_[0, rs.ends]]
@@ -430,17 +433,16 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     layouts = [shape.layout()[0] for shape in shapes]
     masses = adduct_carrier_array(net)
     carrier = torch.from_numpy(masses)
-    route_kw = {"fragment_routes": True} if cfg.library_route_events != "none" and library is not None else {}
     graphs = ()
     if graph_backbone:
         pool_handle = torch.cuda.graph_pool_handle()
         graphs = tuple(GraphedForward(
             net, lambda v, shape=shape: shared_backbone(net, v, shape, hits, carrier,
                                                         carrier_product=cfg.use_carrier_product,
-                                                        intensity_physics=cfg.intensity_physics, **route_kw),
+                                                        intensity_physics=cfg.intensity_physics),
             StaticBatch(shape, dev), torch.float16, pool=lambda: pool_handle,
         ) for shape in shapes)
-    del t, queries, ct, edge_counts
+    del t, queries, ct
     prep_seconds = time.perf_counter() - started
 
     def collate(i):
@@ -451,13 +453,18 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                                       peak_dropout=0.0, compute_ann=cfg.use_subformula_ann,
                                       adduct_carrier=masses, layout=layouts[bucket],
                                       precompute_cell_slots=unique_scans)
-        pinned = PrecomputedBagCPU(*(x.pin_memory() if isinstance(x, torch.Tensor) else x for x in pre))
         ci, gi = rs.cells_of(i)
         grid = batch_metadata(meta, shapes[bucket], ci, gi, pin=True) if meta is not None else None
         features = None
         if library is not None:
-            features = LibraryEvidence(*(None if x is None else x.pin_memory() for x in project_library(
-                library, rs, i, query_to_bag, collated["slot_spec"], pre)))
+            features = project_library(library, rs, i, query_to_bag, collated["slot_spec"], pre)
+            if cfg.library_route_events != "none":
+                a, z = rs.instances(i)
+                pre = pre._replace(route_plan=stage_native_routes(
+                    views(cpu, layouts[bucket]), shapes[bucket], pre, features, instance_edges=edge_counts[a:z],
+                ))
+            features = LibraryEvidence(*(None if x is None else x.pin_memory() for x in features))
+        pinned = PrecomputedBagCPU(*(x.pin_memory() if x is not None and hasattr(x, "pin_memory") else x for x in pre))
         width = views(cpu, layouts[bucket])["q_n"]
         active = torch.nonzero((width > 0) & pre.bag_valid.any(-1)).flatten().pin_memory()
         return bucket, cpu.pin_memory(), pinned, ci, torch.from_numpy(gi).pin_memory(), grid, active, features
@@ -501,13 +508,17 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
             for tensor in (device_buf, *pre, *(gpu_meta or ()), *(gpu_library or ()), active_rows, pos):
                 if isinstance(tensor, torch.Tensor):
                     tensor.record_stream(compute)
+            if pre.route_plan is not None and pre.route_plan.active_count:
+                for tensor in pre.route_plan:
+                    if tensor.is_cuda:
+                        tensor.record_stream(compute)
             v = views(device_buf, layouts[bk])
             begin, midpoint, end = [torch.cuda.Event(enable_timing=True) for _ in range(3)]
             with cuda_autocast(dev, torch.float16):
                 begin.record()
                 read = (graphs[bk](device_buf) if graphs else
                         shared_backbone(net, v, shape, hits, carrier, carrier_product=cfg.use_carrier_product,
-                                        intensity_physics=cfg.intensity_physics, **route_kw))
+                                        intensity_physics=cfg.intensity_physics))
                 a, b, c = _omni_batch(read.omni, net, v, shape, unique_scans=unique_scans)
                 midpoint.record()
                 limit = int(edge_limits[i])
@@ -536,7 +547,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                 with cuda_autocast(dev, torch.float16):
                     parity_at = time.perf_counter()
                     ref = extract_backbone(net, v, shape, hits, read=True, carrier_product=cfg.use_carrier_product,
-                                           intensity_physics=cfg.intensity_physics, **route_kw)
+                                           intensity_physics=cfg.intensity_physics)
                     answer = iso_head(model, ref, v, shape, pre._replace(cell_slot_inst=None), gpu_meta,
                                       library_features=gpu_library)
                     valid = v["q_prior"].reshape(out.score.shape).bool()
