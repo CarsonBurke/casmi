@@ -109,14 +109,15 @@ class NormalizedFpEncoder(nn.Module):
         dtype = torch.get_autocast_dtype(dev.type) if torch.is_autocast_enabled(dev.type) else self.fp_weight.dtype
         x = torch.zeros((n_mols, FP_DIM), dtype=dtype, device=dev)
         if fp_idx.numel() > 0:
-            vals = torch.log1p(fp_val.float())
+            valid_fp = fp_val > 0
+            vals = torch.log1p(fp_val.float()) * valid_fp.float()
             if self.training and self.fp_bit_dropout > 0.0:
                 vals = F.dropout(vals, p=self.fp_bit_dropout, training=True)
-            row_l = fp_row.long()
-            nnz = torch.bincount(row_l, minlength=n_mols).float().clamp(min=1.0)
+            row_l = fp_row.long().clamp(0, n_mols - 1)
+            nnz = torch.zeros(n_mols, dtype=torch.float32, device=dev).scatter_add_(0, row_l, valid_fp.float()).clamp(min=1.0)
             scale = torch.rsqrt(nnz) * math.sqrt(200.0)  # invariant to molecule size / CountFP density
             vals = (vals * scale[row_l]).to(dtype)
-            x.index_put_((row_l, fp_idx.long().clamp(0, FP_DIM - 1)), vals)
+            x.index_put_((row_l, fp_idx.long().clamp(0, FP_DIM - 1)), vals, accumulate=True)
         return self.net(x @ self.fp_weight.to(dtype) + self.bias.to(dtype))
 
 
@@ -627,7 +628,7 @@ class TreeCrossFormer(nn.Module):
         cand_mol = batch["cand_mol"].long()  # (B_q, C)
         cand_valid = batch["cand_valid"].bool()  # (B_q, C)
         C = cand_mol.shape[1]
-        N_mol = int(batch["n_mols"])
+        N_mol = batch["g_len"].shape[0]
         A = self.cfg.a_max
 
         # 1. Encode all query bags ONCE (`O(B_q)`) and all unique molecules ONCE (`O(N_mol)`)
@@ -693,7 +694,7 @@ class TreeCrossFormer(nn.Module):
                 pair_bias = pair_bias + self.mist_bias(ann.reshape(N_pair, P, -1), w_p, ce_p, p_valid_pair)
         if self.tree_bias is not None and not disable_tree_bias:
             pair_bias = pair_bias + self.tree_bias(frag_mask, n_atoms)
-        pair_bias = pair_bias.masked_fill(~(p_valid_pair[:, None, None, :] | eye_p), _neg_mask(x.dtype))
+        pair_bias = pair_bias.to(x.dtype).masked_fill(~(p_valid_pair[:, None, None, :] | eye_p), _neg_mask(x.dtype))
 
         cos_q, sin_q = self.cross_rope.angles(mz)  # (B_q, H, P, hd)
         cos_p = cos_q.repeat_interleave(C, dim=0)

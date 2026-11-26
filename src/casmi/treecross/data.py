@@ -796,11 +796,17 @@ class GpuFragmentAssembler:
         mol_store: GpuMoleculeStore | None = None,
         a_max: int = 96,
         row_len: int = 136,
+        static_n_mols: int = 0,
+        static_n_rows: int = 0,
+        static_fp_cap: int = 0,
     ):
         self.device = device
         self.mol_store = mol_store
         self.a_max = a_max
         self.row_len = row_len
+        self.static_n_mols = static_n_mols
+        self.static_n_rows = static_n_rows
+        self.static_fp_cap = static_fp_cap
         self.elem_mass = torch.as_tensor(ELEMENT_MASSES, dtype=torch.float64, device=device)
         if device.type == "cuda":
             from casmi.kernels.fragment_match import log1p_table
@@ -817,6 +823,7 @@ class GpuFragmentAssembler:
         row_len = self.row_len
         uid = st.ids(mol_src, mol_row)
         N = len(uid)
+        M = max(N, self.static_n_mols) if self.static_n_mols > 0 else N
 
         atoms_np = st.atoms[uid]
         bonds_np = st.bonds[uid]
@@ -827,11 +834,14 @@ class GpuFragmentAssembler:
         f_len_np = st.f_off[uid + 1] - f_start_np
         f_hi_off_np = st.f_hi_off[uid]
 
-        # 1. First-fit graph packing on CPU (~0.1 ms for 512 ints), bucketed to multiples of 32 rows
+        # 1. First-fit graph packing on CPU (~0.1 ms for 512 ints), fixed row count for static torch.compile!
         sizes = 1 + np.minimum(atoms_np, row_len - 1)
         row_p, start_p = pack_first_fit(sizes, row_len, max(1, N))
         raw_rows = int(row_p.max()) + 1 if N > 0 and (row_p >= 0).any() else 1
-        n_rows = ((raw_rows + 31) // 32) * 32 if N >= 64 else raw_rows
+        if self.static_n_rows > 0:
+            n_rows = max(raw_rows, self.static_n_rows)
+        else:
+            n_rows = ((raw_rows + 31) // 32) * 32 if N >= 64 else raw_rows
         B_cap = BONDS_PER_TOKEN * row_len
 
         # Compute per-molecule bond destination slot inside its row (vectorized per row)
@@ -859,30 +869,36 @@ class GpuFragmentAssembler:
         bond_at_t = torch.from_numpy(bond_at_np).to(dev)
         bond_keep_t = torch.from_numpy(bond_keep_np).to(dev)
 
-        # 2. Vectorized fingerprint gather on GPU
+        # 2. Vectorized fingerprint gather on GPU (static-padded with fp_val=0 so torch.compile NEVER recompiles!)
         n_fp = int(fp_len_np.sum())
+        fp_cap = max(n_fp, self.static_fp_cap) if self.static_fp_cap > 0 else n_fp
+        fp_idx_o = torch.zeros(fp_cap, dtype=torch.int16, device=dev)
+        fp_val_o = torch.zeros(fp_cap, dtype=torch.uint8, device=dev)
+        fp_row_o = torch.zeros(fp_cap, dtype=torch.int32, device=dev)
         if n_fp > 0:
             fp_first = torch.cumsum(fp_len_t, 0) - fp_len_t
             fp_mol = torch.repeat_interleave(torch.arange(N, device=dev), fp_len_t, output_size=n_fp)
             fp_src = torch.arange(n_fp, device=dev) + (fp_start_t - fp_first)[fp_mol]
-            out["fp_idx"] = st.dev["fp_idx"][fp_src]
-            out["fp_val"] = st.dev["fp_val"][fp_src]
-            out["fp_row"] = fp_mol.to(torch.int32)
-        else:
-            out["fp_idx"] = torch.zeros(0, dtype=torch.int16, device=dev)
-            out["fp_val"] = torch.zeros(0, dtype=torch.uint8, device=dev)
-            out["fp_row"] = torch.zeros(0, dtype=torch.int32, device=dev)
+            fp_idx_o[:n_fp] = st.dev["fp_idx"][fp_src]
+            fp_val_o[:n_fp] = st.dev["fp_val"][fp_src]
+            fp_row_o[:n_fp] = fp_mol.to(torch.int32)
+        out["fp_idx"] = fp_idx_o
+        out["fp_val"] = fp_val_o
+        out["fp_row"] = fp_row_o
 
-        # 3. Vectorized graph + mol_bond_adj unpack on GPU (exact parity with _pack_graph_records_host)
+        # 3. Vectorized graph + mol_bond_adj unpack on GPU (padded cleanly to static M molecules!)
         g_feat = torch.zeros((n_rows * row_len, N_ATOM_FEAT), dtype=torch.uint8, device=dev)
         g_kind = torch.zeros((n_rows * row_len,), dtype=torch.uint8, device=dev)
         g_mol = torch.zeros((n_rows * row_len,), dtype=torch.int16, device=dev)
         g_bond_pos = torch.zeros((n_rows, B_cap, 2), dtype=torch.uint8, device=dev)
         g_bond = torch.zeros((n_rows, B_cap), dtype=torch.uint8, device=dev)
-        g_mol_tok = base_t.to(torch.int32)
-        g_len = (1 + atoms_t).to(torch.int16)
+        g_mol_tok = torch.zeros((M,), dtype=torch.int32, device=dev)
+        g_len = torch.ones((M,), dtype=torch.int16, device=dev)
+        g_tok = torch.zeros((M, A + 1), dtype=torch.int32, device=dev)
+        g_mol_tok[:N] = base_t.to(torch.int32)
+        g_len[:N] = (1 + atoms_t).to(torch.int16)
         t_ar = torch.arange(A + 1, device=dev)
-        g_tok = (base_t[:, None] + torch.where(t_ar[None, :] <= atoms_t[:, None], t_ar[None, :], 0)).to(torch.int32)
+        g_tok[:N] = (base_t[:, None] + torch.where(t_ar[None, :] <= atoms_t[:, None], t_ar[None, :], 0)).to(torch.int32)
 
         slot_ar = torch.arange(N, device=dev, dtype=torch.int16)
         g_kind[base_t] = 1
@@ -899,9 +915,9 @@ class GpuFragmentAssembler:
             at = g_rec_t[mol_a] + HEADER + a_loc * N_ATOM_FEAT
             g_feat[tok] = data[at[:, None] + torch.arange(N_ATOM_FEAT, device=dev)]
 
-        bond_adj = torch.zeros((N, A, A), dtype=torch.uint8, device=dev)
+        bond_adj = torch.zeros((M, A, A), dtype=torch.uint8, device=dev)
         ar_a = torch.arange(A, device=dev)
-        bond_adj[:, ar_a, ar_a] = torch.where(ar_a[None, :] < atoms_t[:, None], torch.tensor(5, dtype=torch.uint8, device=dev), torch.tensor(0, dtype=torch.uint8, device=dev))
+        bond_adj[:N, ar_a, ar_a] = torch.where(ar_a[None, :] < atoms_t[:, None], torch.tensor(5, dtype=torch.uint8, device=dev), torch.tensor(0, dtype=torch.uint8, device=dev))
 
         n_bonds_tot = int(bond_keep_np.sum())
         if n_bonds_tot > 0:

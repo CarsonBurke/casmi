@@ -208,7 +208,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             start_step = int(ck.get("step", 0))
             print(f"Resumed cleanly from {cfg.resume} at step {start_step}/{cfg.steps}", flush=True)
 
-        train_model = torch.compile(model, dynamic=True) if (cfg.compile and device.type == "cuda") else model
+        train_model = torch.compile(model) if (cfg.compile and device.type == "cuda") else model
 
         ds = TreeCrossBatchDataset(
             index,
@@ -240,7 +240,14 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             f"GpuMoleculeStore loaded: n_mols={mol_store.n:,} vram={mol_store.nbytes() / (1024**3):.2f}GiB in {time.monotonic() - t_st:.1f}s",
             flush=True,
         )
-        assembler = GpuFragmentAssembler(device, mol_store=mol_store, a_max=cfg.a_max)
+        assembler = GpuFragmentAssembler(
+            device,
+            mol_store=mol_store,
+            a_max=cfg.a_max,
+            static_n_mols=cfg.u_groups * cfg.cands,
+            static_n_rows=192,
+            static_fp_cap=262144,
+        )
 
         def save_ckpt(step_now: int, *, final: bool = False) -> None:
             payload = {
@@ -274,11 +281,21 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
         step_times: list[float] = []
         last_step = start_step
 
+        model_keys = (
+            "mz", "pmz", "w", "peak_valid", "scan_idx", "adduct", "polarity", "ce",
+            "s_valid", "s_add", "s_pol", "s_ce", "s_energy", "ann",
+            "fp_idx", "fp_val", "fp_row", "g_feat", "g_kind", "g_mol",
+            "g_bond_pos", "g_bond", "g_mol_tok", "g_tok", "g_len", "mol_bond_adj",
+            "cand_mol", "cand_valid", "frag_code", "frag_stat", "frag_atoms", "truth_slot",
+        )
+
         it = iter(loader)
         for step in range(start_step + 1, target_steps + 1):
             t_s0 = time.perf_counter()
             host_batch = next(it)
             batch = assembler.assemble(host_batch)
+            n_mols_real = int(batch["n_mols"])
+            model_batch = {k: batch[k] for k in model_keys}
 
             lrs = _lr_scale(step - 1, cfg)
             _set_lr_scale(opts, lrs)
@@ -286,7 +303,19 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 o.zero_grad(set_to_none=True)
 
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-                out = train_model(batch, compute_aux=cfg.aux_peak_weight > 0.0)
+                out = train_model(model_batch, compute_aux=cfg.aux_peak_weight > 0.0)
+            # Trim padded dummy molecule slots from z_mol before cross-formula InfoNCE
+            if out.z_mol.shape[0] != n_mols_real:
+                from casmi.treecross.model import TreeCrossOut
+
+                out = TreeCrossOut(
+                    score=out.score,
+                    poe_bias=out.poe_bias,
+                    z_spec=out.z_spec,
+                    z_mol=out.z_mol[:n_mols_real],
+                    log_tau_bi=out.log_tau_bi,
+                    aux_peak_pred=out.aux_peak_pred,
+                )
             loss_out = compute_treecross_loss(
                 out,
                 batch,

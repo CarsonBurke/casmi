@@ -244,6 +244,10 @@ def test_donor_centered_gauge_penalizes_query_independent_prior():
     assert l1.gauge.item() > 0.15
 
 
+import pytest
+
+
+@pytest.mark.slow(reason="Muon inductor compile on CPU")
 def test_treecross_optimizer_and_ema_step():
     from casmi.training import EMA
     from casmi.treecross.train import TreeCrossTrainConfig, _build_optimizers, _set_lr_scale
