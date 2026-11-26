@@ -97,3 +97,13 @@ launches in that trace. These totals identify GPU work as
 well as launch-heavy host overhead.
 
 [Deeper structure attribution](../../data/tmp/codex_e2e_perf2_20261126/structure-attribution.json)
+
+CPU geometry audit 26788 used the same eight physical
+draws. Seven S3 draws have a maximum live candidate extent
+of 42–44 out of 64 and one has 18. Active S2 bags span
+4–147 retained peak slots out of 160. A single maximum
+extent per batch removes much less peak work than those
+per-bag counts suggest. These are input counts before
+any head truncation experiment.
+
+[Head geometry reader](../../data/tmp/codex_e2e_perf2_20261126/head-geometry.py)

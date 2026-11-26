@@ -41,7 +41,7 @@ GPU replay 26763 measured 271.471 → 200.488 ms across
 16 interleaved resident pairs. Whole-device power was
 306.0 → 279.3 W. Ordinary launches fell from 20,543 to
 18,889 and stream waits from 27 to 5. The process used about
-12.7 GiB peak device memory and 4.63 GiB host anonymous.
+12.9 GiB peak device memory and 4.63 GiB host anonymous.
 
 At the identical step-0/5 states, maximum loss errors were
 0.00750/0.00206, maximum score errors were 0.04495/0.05727,
