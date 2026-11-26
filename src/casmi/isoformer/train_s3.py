@@ -1324,9 +1324,9 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                     lo2, l2_tot = _stage2_objective(model, out2, bag2, u2, sh2, cfg)
                     torch._assert_async(torch.isfinite(l2_tot), "nonfinite Stage 2 donor loss")
                     ((0.5 * cfg.s2_loss_weight / n_s2_sub) * l2_tot).backward()
-                    s2_ce_sum = s2_ce_sum + lo2.ce.detach()
+                    s2_ce_sum = lo2.ce.detach() if n_s2_sub == 1 else (s2_ce_sum + lo2.ce.detach())
                     del bag2, out2, u2
-                last_s2_ce = s2_ce_sum / n_s2_sub
+                last_s2_ce = s2_ce_sum if n_s2_sub == 1 else (s2_ce_sum / n_s2_sub)
 
             # 2. Stage 3 unified multi-formula + certified_edit + ABSENT micro-batch
             sh3 = s3_tr_pack.shapes[bk3]
