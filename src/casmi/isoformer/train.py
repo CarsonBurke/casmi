@@ -556,6 +556,11 @@ def _optimizer_parts(model: IsoFormer, backbone: OmniModel, selected: dict[str, 
         hidden.extend(p for p in selected.values() if id(p) in hidden_ids)
         network = torch.nn.ModuleDict({"isoformer": model, "backbone": backbone})
     params = [p for p in model.parameters() if p.requires_grad] + list(selected.values())
+    scalar_mult = float(getattr(cfg, "scalar_lr_mult", 1.0))
+    if scalar_mult != 1.0:
+        for p in model.parameters():
+            if p.requires_grad and getattr(p, "scalar", False):
+                scales[id(p)] = scales.get(id(p), 1.0) * scalar_mult
     opts = make_optimizers(network, hidden, cfg, lr_scale=scales, params=params)
     # Give sparse 7,168-dim CountFP embedding explicit AdamW weight decay (prevents popularity memorization on table_perm)
     fp_emb_w = (

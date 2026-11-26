@@ -146,6 +146,8 @@ class LibraryTopologyReadout(nn.Module):
         self.exact = nn.Linear(1, 1, bias=False)
         nn.init.zeros_(self.sites.weight)
         nn.init.zeros_(self.exact.weight)
+        self.sites.weight.scalar = True
+        self.exact.weight.scalar = True
         self.register_buffer("element_mass", torch.tensor(ELEMENT_MASSES, dtype=torch.float32), persistent=False)
 
     def aligned_site_weights(

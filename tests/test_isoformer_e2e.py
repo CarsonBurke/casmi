@@ -560,3 +560,141 @@ def test_isoformer_loss_exposes_truth_gauge_and_matches_offdiag_gauge():
     loss.backward()
     assert s_con.grad is not None and torch.isfinite(s_con.grad).all()
     assert log_tau.grad is not None and torch.isfinite(log_tau.grad)
+
+
+def test_wide_qbag_density_strip_dense_fp_omni_readout_and_scalar_lr():
+    """Verify E2E v6 upgrades:
+    1. Wide Q_bag (d_q > d_model, n_fourier=32, q_peak_mlp=True, q_strip_density=True) + dense-GEMM fp_hidden MLP.
+    2. q_strip_density=True gives EXACT 0.0 sensitivity to raw_peaks, rank_frac, and log_rank.
+    3. load_pretrained_qbag preserves bit-exact step-0 cosine (mol_proj[-1]==0) + qbag_l2_sp_loss + qbag_lr_scale.
+    4. use_omni_readout=True preserves step-0 parity, active-row compaction exactness, and live grads.
+    5. scalar_lr_mult=10.0 gives 10x AdamW LR to ALL tagged fusion scalars while keeping legacy optimizer config clean.
+    """
+    from dataclasses import replace
+
+    from casmi.isoformer.train import _optimizer_parts
+    from casmi.isoformer.train_s3 import Stage3TrainConfig, _joint_fit_parts, _stage3_optimizer_config
+
+    bb, bag = _toy_inputs(B_q=2, K=4, P=8, seed=97)
+    M = int(bb.n_mols.item())
+    rng = torch.Generator().manual_seed(97)
+    idx_list, val_list, off_list = [], [], [0]
+    for _ in range(M):
+        n = int(torch.randint(4, 12, (1,), generator=rng).item())
+        idx_list.append(torch.randint(0, 7168, (n,), generator=rng, dtype=torch.int64))
+        val_list.append(torch.randint(1, 5, (n,), generator=rng, dtype=torch.uint8))
+        off_list.append(off_list[-1] + n)
+    bag_fp = bag._replace(
+        fp_idx=torch.cat(idx_list),
+        fp_val=torch.cat(val_list),
+        fp_off=torch.tensor(off_list, dtype=torch.int64),
+    )
+    bb_ro = bb._replace(omni_r_cell=torch.randn(2 * 4, generator=rng))
+
+    v6_cfg = replace(
+        _tiny_cfg(True),
+        graph_adapter_layers=0,
+        frag_atom_bind=False,
+        use_absent_head=True,
+        d_q=96,
+        q_heads=4,
+        q_ffn_mult=4,
+        n_fourier=32,
+        q_peak_mlp=True,
+        q_strip_density=True,
+        mol_contrastive=True,
+        mol_contrastive_fp=True,
+        d_con=64,
+        fp_hidden=128,
+        con_zero_init_mol=True,
+        use_omni_readout=True,
+        intensity_physics=True,
+        library_analog=True,
+        library_donor_readout=True,
+        library_flash_analog=True,
+        library_direct_logit=True,
+        library_topology=True,
+    )
+    torch.manual_seed(0)
+    m = IsoFormer(v6_cfg)
+    m.eval()
+
+    # 1. Density-strip exact invariance: wildly perturb raw_peaks, rank_frac, log_rank -> IDENTICAL Q_bag & s_con!
+    bag_pert = bag_fp._replace(
+        raw_peaks=bag_fp.raw_peaks * 50.0 + 100.0,
+        rank_frac=torch.ones_like(bag_fp.rank_frac) * 0.99,
+        log_rank=torch.ones_like(bag_fp.log_rank) * 4.5,
+    )
+    with torch.no_grad():
+        o0 = m(bb_ro, bag_fp)
+        o_p = m(bb_ro, bag_pert)
+        assert torch.equal(o0.s_con, o_p.s_con), "q_strip_density=True leaked raw_peaks/rank_frac/log_rank into s_con!"
+        # Also verify standalone encode_qbag_peaks + encode_spec + encode_fp matches IsoFormer s_con bit-exact!
+        qp, qs, _, _, _ = m.encode_qbag_peaks(
+            bag_fp.mz, bag_fp.pmz, bag_fp.w, bag_fp.valid, bag_fp.scan_idx,
+            bag_fp.adduct, bag_fp.polarity, bag_fp.ce,
+            bag_fp.scan_valid, bag_fp.scan_adduct, bag_fp.scan_polarity, bag_fp.scan_ce,
+            scan_energy=bag_fp.scan_energy,
+        )
+        z_s, _ = m.mol_contrastive.encode_spec(qp, qs, bag_fp.valid)
+        fp_d, _ = m.mol_contrastive.encode_fp(bag_fp.fp_idx, bag_fp.fp_val, bag_fp.fp_off, M)
+        z_m = torch.nn.functional.normalize(fp_d, dim=-1, eps=1e-6)
+        s_standalone = (z_s[:, None, :] * z_m[bag_fp.cand_mol]).sum(-1) * bag_fp.cand_valid.float()
+        assert torch.allclose(s_standalone, o0.s_con, atol=1e-5), "mol_proj[-1]=0 must preserve exact FP contrastive cosine!"
+        # Active-row compaction must preserve omni_r_cell & s_con exactly!
+        m.omni_r_scale.data.fill_(0.7)
+        o_full = m(bb_ro, bag_fp)
+        o_comp = m(bb_ro, bag_fp, active_rows=torch.tensor([1], dtype=torch.long))
+        assert torch.allclose(o_comp.score[1], o_full.score[1], atol=1e-5)
+        assert torch.allclose(o_comp.s_con[1], o_full.s_con[1], atol=1e-5)
+
+    # 2. load_pretrained_qbag + qbag_l2_sp_loss + scalar_lr_mult=10.0 + qbag_lr_scale=0.20
+    m2 = IsoFormer(v6_cfg)
+    loaded, missing = m2.load_pretrained_qbag(m.state_dict(), anchor=True, zero_init_mol=True)
+    assert len(loaded) > 10 and not missing, f"Pretrained Q_bag load mismatch: loaded={len(loaded)}, missing={missing}"
+    assert float(m2.qbag_l2_sp_loss().item()) == 0.0
+    cfg_s3 = Stage3TrainConfig(
+        lr=1e-3,
+        init_qbag="dummy.pt",
+        qbag_lr_scale=0.20,
+        qbag_l2_sp_weight=1e-2,
+        scalar_lr_mult=10.0,
+        d_q=96,
+        q_heads=4,
+        q_ffn_mult=4,
+        n_fourier=32,
+        q_peak_mlp=True,
+        q_strip_density=True,
+        d_con=64,
+        fp_hidden=128,
+        use_omni_readout=True,
+    )
+    parts = _joint_fit_parts(cfg_s3, m2, None, None)
+    param_lr = {id(p): grp["lr"] for opt in parts.opts for grp in opt.param_groups for p in grp["params"]}
+    for p in (
+        m2.mol_contrastive.direct_con_scale,
+        m2.mol_contrastive.log_tau_con,
+        m2.intensity_physics.direct_int_scale,
+        m2.omni_r_scale,
+        m2.library_topology.sites.weight,
+        m2.library_donor.direct_gate[-1].bias,
+    ):
+        assert abs(param_lr[id(p)] - 1e-2) < 1e-9, f"Expected 10x scalar LR 1e-2, got {param_lr[id(p)]}"
+    assert abs(param_lr[id(m2.q_ln.weight)] - 2e-4) < 1e-9, f"Expected 0.20x Q_bag LR 2e-4, got {param_lr[id(m2.q_ln.weight)]}"
+
+    # 3. Live finite gradients through dense fp_mlp, omni_r_scale, omni_r_proj (after step-0 readout_head opens)
+    m2.train()
+    _randomize_zero_inits(m2)
+    o_tr = m2(bb_ro, bag_fp)
+    (o_tr.score.square().mean() + 0.1 * o_tr.s_con.square().mean()).backward()
+    for name, p in [
+        ("fp_mlp.0.weight", m2.mol_contrastive.fp_mlp[0].weight),
+        ("omni_r_scale", m2.omni_r_scale),
+        ("omni_r_proj[-1].weight", m2.omni_r_proj[-1].weight),
+    ]:
+        assert p.grad is not None and torch.isfinite(p.grad).all() and p.grad.abs().sum() > 0, f"Dead grad on {name}"
+
+    # 4. Legacy optimizer config hygiene (default Stage3TrainConfig omits all new keys)
+    opt_def = _stage3_optimizer_config(Stage3TrainConfig())
+    for k in ("d_q", "n_fourier", "q_strip_density", "fp_hidden", "use_omni_readout", "init_qbag", "scalar_lr_mult"):
+        assert k not in opt_def, f"Legacy optimizer_config leaked default key {k}"

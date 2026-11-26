@@ -333,6 +333,8 @@ class LibraryDonorReadout(nn.Module):
                 )
                 nn.init.zeros_(self.direct_gate[-1].weight)
                 nn.init.zeros_(self.direct_gate[-1].bias)
+                self.direct_gate[-1].weight.scalar = True
+                self.direct_gate[-1].bias.scalar = True
                 # Zero-init C1-vs-C3 absence delta reading (top_r_lib_analog, top_r_lib_exact, anb_s1_max, exact_cos_max)
                 self.absent_lib_head = nn.Sequential(nn.Linear(4, 16), nn.GELU(), nn.Linear(16, 1))
                 nn.init.zeros_(self.absent_lib_head[-1].weight)
