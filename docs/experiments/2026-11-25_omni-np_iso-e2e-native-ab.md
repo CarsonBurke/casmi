@@ -3,7 +3,7 @@ date: 2026-11-25
 line: omni-np
 arm: iso-e2e-native-ab
 status: running
-result: Archived metric-key protocol reproduced; equal-budget 7M A/B now uses the shared v3 recipe and waits on signed treatment profile 26476.
+result: Signed native profile 26476 succeeded at 129 s / 18.39 GiB VRAM; the shared v3 1,050-update A/B and matched held reads are queued.
 topics: omni, architecture, forward-model, training-recipe, spectrum-density, eval-protocol, np-chemistry, speed
 ---
 
@@ -43,3 +43,12 @@ The unadmitted v2-based profile `26452` and dispatcher `26464` are superseded. T
 
 
 The legacy v3 fit `26453` succeeded at 877.9 wall-s, 4.55 GiB anon and 18.56 GiB device, with attributed GPU busy .757. Treatment profile `26476` uses snapshot `e8e368ee941a`. Dispatcher `26477` requires both to succeed, with the control condition already satisfied. Both earlier v2 jobs were canceled before admission. SHA256 prefixes of the registered v3 copies are fit `8c631714467d`, score `579096c9d85c`, paired reducer `7f254677f85c` and dispatcher `df3af692f5b9`.
+
+### 2026-11-25 · Treatment profile succeeded and dispatcher retried
+
+GPU `26476` completed 48 signed updates in 129.0 wall-s and 148.88 CPU-s with nonzero gradients in every reported native parameter group. Mean .62339s and median .40860s cover updates 5–47, including later first-shape costs. First update was 85.04s. External VRAM peaked at 18.39 GiB, allocator at 17.463 GiB, and host anon at 4.504 GiB. Whole-lease attributed GPU busy was .266 during cold setup and a short measured interval; this does not establish production-fit occupancy. Reclaim stall was 1.6s of the complete lease.
+
+Dispatcher `26477` erroneously rejected any nonzero reclaim stalls. The successful capped job provides valid peaks and timing. Remove this threshold and retain checks for an actual successful profile with finite positive measured peaks. The preregistered budget formula gives 1,050 steps per arm from 100s startup allowance and .69820s per-update forecast, about 833.1s in the conservative envelope. The measured-fit declarations are 6.0 GiB host and 20.5 GiB device in each arm, four slots, 900s hard cap. Keep the same metadata dispatcher forecast and the previously registered score/reduction caps. The matched result will apply to this dose, with the 2,400-step incumbent reported separately. No fit has run from the rejected dispatch.
+
+
+Dispatcher `26477` succeeded on retry. Native/legacy fits are `26512` and `26513`. Matched W1/transfer/perm jobs are `26514–26516` and `26518–26520`. Paired reduction is `26521`. Native precedes legacy. Both fits must succeed at 1,050 updates before scoring. Corrected launcher SHA256 begins `c74200e8351f`. [Concrete budget](../../data/tmp/iso_e2e_native_v3_ab_20261125/budget.json) · [Queued job receipts](../../data/tmp/iso_e2e_native_v3_ab_20261125/jobs.json)
