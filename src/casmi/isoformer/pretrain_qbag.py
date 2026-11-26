@@ -39,7 +39,7 @@ from casmi.forward.train import hidden_matrices
 from casmi.isoformer.fp_sidecar import FpSidecar
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig
 from casmi.spectra import MAX_CE_VALUES
-from casmi.training import EMA, device_lrs, lr_at, make_optimizers
+from casmi.training import EMA, lr_at, make_optimizers, set_lr_scale
 
 ROOT = Path(__file__).resolve().parents[3]
 FP_DIM = 7168
@@ -897,7 +897,7 @@ def run_train(cfg: PretrainQBagConfig) -> None:
             loss.backward()
             lrs = lr_at(step - 1, cfg.steps, warmup_steps, cfg) / cfg.lr
             gnorm = torch.nn.utils.clip_grad_norm_(params, cfg.max_grad_norm)
-            device_lrs(opts, lrs)
+            set_lr_scale(opts, lrs)
             for opt in opts:
                 opt.step()
             ema.update()

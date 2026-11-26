@@ -110,3 +110,22 @@ def test_pack_scan_bag_numba_truncation_and_model_roundtrip():
     m_full = IsoFormer(full_cfg)
     loaded, missing = m_full.load_pretrained_qbag(m_pre.state_dict(), anchor=True, zero_init_mol=True)
     assert len(loaded) > 10 and not missing
+
+
+def test_pretrain_qbag_optimizer_lr_scale_step():
+    from casmi.forward.train import hidden_matrices
+    from casmi.isoformer.pretrain_qbag import PretrainQBagConfig, build_pretrain_model_config
+    from casmi.training import make_optimizers, set_lr_scale
+
+    cfg = PretrainQBagConfig(
+        d_model=64, n_heads=4, d_q=96, q_heads=4, q_layers=1, q_ffn_mult=2, n_fourier=16, d_con=64, fp_hidden=64
+    )
+    model = IsoFormer(build_pretrain_model_config(cfg))
+    params = [p for p in model.parameters() if p.requires_grad]
+    hid_set = {id(p) for p in hidden_matrices(model)}
+    hidden = [p for p in params if id(p) in hid_set]
+    opts = make_optimizers(model, hidden, cfg, params=params)
+    set_lr_scale(opts, 0.5)
+    for opt in opts:
+        for g in opt.param_groups:
+            assert abs(float(g["lr"].item()) - 0.5 * g["base_lr"]) < 1e-9
