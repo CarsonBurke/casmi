@@ -242,3 +242,29 @@ def test_donor_centered_gauge_penalizes_query_independent_prior():
     l1 = compute_treecross_loss(TreeCrossOut(score=base_score + bias, **dummy), batch, u_groups=2, k_mem=2, bi_weight=0.0, aux_peak_weight=0.0)
     assert l0.gauge.item() < 1e-6
     assert l1.gauge.item() > 0.15
+
+
+def test_treecross_optimizer_and_ema_step():
+    from casmi.training import EMA
+    from casmi.treecross.train import TreeCrossTrainConfig, _build_optimizers, _set_lr_scale
+
+    torch.manual_seed(3)
+    model = TreeCrossFormer(_tiny_cfg())
+    cfg = TreeCrossTrainConfig()
+    opts = _build_optimizers(model, cfg)
+    ema = EMA(list(model.parameters()), decay=0.99)
+    batch = _synthetic_batch()
+    for step in range(2):
+        _set_lr_scale(opts, 0.5 * (step + 1))
+        for o in opts:
+            o.zero_grad(set_to_none=True)
+        out = model(batch, compute_aux=True)
+        lo = compute_treecross_loss(out, batch, u_groups=2, k_mem=2)
+        lo.total.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        for o in opts:
+            o.step()
+        ema.update()
+    with ema.applied():
+        s = model(batch).score
+    assert torch.isfinite(s).all()

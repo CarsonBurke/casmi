@@ -13,8 +13,8 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
-from casmi.isoformer.train import EMA, lr_at, set_lr_scale
-from casmi.optim import normuon_groups
+from casmi.optim import Muon
+from casmi.training import EMA
 from casmi.treecross.data import (
     DEFAULT_MOLS0,
     DEFAULT_MOLS1,
@@ -96,21 +96,40 @@ class TreeCrossTrainConfig:
 
 
 def _build_optimizers(model: TreeCrossFormer, cfg: TreeCrossTrainConfig):
-    muon_p, adam_p = normuon_groups(model)
+    # NorMuon on hidden 2D weight matrices (excluding embeddings, FP table, and final output heads); AdamW on rest
+    muon_p: list[torch.nn.Parameter] = []
+    adam_decay: list[torch.nn.Parameter] = []
+    adam_nodecay: list[torch.nn.Parameter] = []
+    skip_sub = ("emb", "fp_weight", "embed_out", "score_head", "poe_head", "aux_peak_head")
+    for name, p in model.named_parameters():
+        if not p.requires_grad:
+            continue
+        if p.ndim == 2 and min(p.shape) >= 32 and not any(s in name for s in skip_sub):
+            muon_p.append(p)
+        elif p.ndim >= 2 and "emb" not in name and "fp_weight" not in name:
+            adam_decay.append(p)
+        else:
+            adam_nodecay.append(p)
     opts: list[torch.optim.Optimizer] = []
     if muon_p:
-        from casmi.optim import NorMuon
-
-        opt_m = NorMuon([{"params": muon_p, "lr": cfg.muon_lr, "weight_decay": cfg.muon_wd}])
+        opt_m = Muon(muon_p, lr=cfg.muon_lr, momentum=0.95, normuon=True, weight_decay=cfg.muon_wd)
         for g in opt_m.param_groups:
-            g["base_lr"] = g["lr"]
+            g["base_lr"] = float(g["lr"])
         opts.append(opt_m)
-    if adam_p:
-        opt_a = torch.optim.AdamW(adam_p, lr=cfg.lr, weight_decay=cfg.weight_decay, fused=torch.cuda.is_available())
-        for g in opt_a.param_groups:
-            g["base_lr"] = g["lr"]
-        opts.append(opt_a)
+    adam_groups = []
+    if adam_decay:
+        adam_groups.append({"params": adam_decay, "lr": cfg.lr, "weight_decay": cfg.weight_decay, "base_lr": cfg.lr})
+    if adam_nodecay:
+        adam_groups.append({"params": adam_nodecay, "lr": cfg.lr, "weight_decay": 0.0, "base_lr": cfg.lr})
+    if adam_groups:
+        opts.append(torch.optim.AdamW(adam_groups, lr=cfg.lr, betas=(0.9, 0.98), fused=torch.cuda.is_available()))
     return opts
+
+
+def _set_lr_scale(opts: list[torch.optim.Optimizer], scale: float) -> None:
+    for o in opts:
+        for g in o.param_groups:
+            g["lr"] = float(g["base_lr"]) * scale
 
 
 def _lr_scale(step: int, cfg: TreeCrossTrainConfig) -> float:
@@ -175,7 +194,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
         n_params = sum(p.numel() for p in model.parameters())
         print(f"TreeCrossFormer params={n_params:,} device={device}", flush=True)
         opts = _build_optimizers(model, cfg)
-        ema = EMA(model, decay=cfg.ema_decay)
+        ema = EMA(list(model.parameters()), decay=cfg.ema_decay)
 
         start_step = 0
         if cfg.resume and Path(cfg.resume).is_file():
@@ -262,7 +281,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             batch = assembler.assemble(host_batch)
 
             lrs = _lr_scale(step - 1, cfg)
-            set_lr_scale(opts, lrs)
+            _set_lr_scale(opts, lrs)
             for o in opts:
                 o.zero_grad(set_to_none=True)
 
