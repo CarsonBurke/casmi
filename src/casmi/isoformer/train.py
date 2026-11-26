@@ -53,6 +53,7 @@ from casmi.omni.contracts import OmniShape
 from casmi.omni.model import OmniModel
 from casmi.training import (
     EMA,
+    GraphedUpdate,
     Waited,
     device_lrs,
     ema_decay,
@@ -361,6 +362,8 @@ class UnitBatchDataset(Dataset):
         adduct_carrier: np.ndarray | None = None,
         shuffle_cands: bool = True,
         fp_sidecar=None,
+        edge_limits: np.ndarray | None = None,
+        precompute_cell_slots: bool = False,
     ):
         self.shapes = shapes
         self.layouts = [sh.layout()[0] for sh in shapes]
@@ -380,6 +383,8 @@ class UnitBatchDataset(Dataset):
         self.compute_ann = compute_ann
         self.adduct_carrier = adduct_carrier
         self.fp_sidecar = fp_sidecar
+        self.edge_limits = edge_limits
+        self.precompute_cell_slots = precompute_cell_slots
 
     def __len__(self) -> int:
         return self.n
@@ -409,7 +414,11 @@ class UnitBatchDataset(Dataset):
             rng=np.random.default_rng([self.seed, b_idx]) if self.peak_dropout else None,
             fp_sidecar=fp_sc,
             mol_rows=collated.get("mols"),
+            precompute_cell_slots=getattr(self, "precompute_cell_slots", False),
         )
+        edge_limits = getattr(self, "edge_limits", None)
+        if edge_limits is not None:
+            pre = pre._replace(edge_limit=int(edge_limits[b_idx]))
         if (idx & 63) == 63:
             release_random()
         return b, buf, pre
@@ -649,8 +658,13 @@ def _backbone_norms(selected: dict[str, torch.nn.Parameter], like: torch.Tensor)
     }
 
 
-def _update(parts: _FitParts, ema: EMA, cfg: TrainConfig, scale: float, *, diagnostics: bool):
+def _update(
+    parts: _FitParts, ema: EMA, cfg: TrainConfig, scale: float, *,
+    diagnostics: bool, graphed: GraphedUpdate | None = None,
+):
     raw_norm = _backbone_norms(parts.selected, parts.params[0]) if diagnostics else {}
+    if graphed is not None:
+        return graphed(scale), raw_norm
     norm = torch.nn.utils.clip_grad_norm_(parts.params, cfg.max_grad_norm)
     torch._assert_async(torch.isfinite(norm), "nonfinite IsoFormer gradient")
     set_lr_scale(parts.opts, scale)

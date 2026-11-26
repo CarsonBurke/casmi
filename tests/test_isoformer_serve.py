@@ -112,7 +112,8 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(
     carrier = adduct_carrier_array(net)
     pre = precompute_peak_bag_cpu(buf, sh, p_max=cfg.p_max, s_max=cfg.s_max, compute_ann=True,
                                   adduct_carrier=carrier)
-    ref_bb = extract_backbone(net, v, sh, 4, read=True, carrier_product=carrier_product, fragment_routes=joint)
+    ref_bb = extract_backbone(net, v, sh, 4, read=True, carrier_product=carrier_product, fragment_routes=joint,
+                              omni_readout=True)
     bag, _ = build_peak_bag(v, ref_bb, sh, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
                             compute_ann=cfg.use_subformula_ann, peak_dropout=0.0, pre=pre)
     meta = library = None
@@ -349,8 +350,8 @@ def test_library_bags_bind_complete_candidate_and_scan_views(tmp_path):
     signed.with_columns(qid=pl.lit(50)).write_parquet(tmp_path / "lists_s3.parquet")
     native = signed.with_columns(qid=pl.col("bag_id"))
     native_queries = bags.rename({"bag_id": "qid"})
-    packed, native_cells, _ = select_slate(native, native_queries, None, False)
-    assert library_query_map(tmp_path, packed, native_queries, native_cells, "bag_id").tolist() == [11, 7]
+    native_rows, native_cells, _ = select_slate(native, native_queries, None, False)
+    assert library_query_map(tmp_path, native_rows, native_queries, native_cells, "bag_id").tolist() == [11, 7]
     signed.reverse().write_parquet(tmp_path / "lists_s3.parquet")
     bags.with_columns(spectra=pl.Series([[9, 12], [2]])).write_parquet(tmp_path / "bags.parquet")
     with pytest.raises(ValueError, match="acquisitions differ"):

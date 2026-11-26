@@ -277,6 +277,25 @@ def test_padding_edges_have_no_effect():
     assert torch.equal(padded.run(r, e=padded.table(**noisy)), base)
 
 
+@pytest.mark.parametrize("explain", [0.0, 0.3, 1.0])
+def test_compact_cell_read_matches_full_native_prefix(explain):
+    c = case(explain=explain, pad_edges=512)
+    r = perturbed()
+    inputs = c.s, c.q, c.e, c.batch, c.v, c.shape, c.u
+    peaks = int((c.batch["peak_spec"] < c.v["n"][1]).sum())
+    edges = int(c.e.table.n)
+    limits = (peaks, edges)
+    with torch.no_grad():
+        full, _ = r(*inputs, read=True)
+        compact, lists = r(*inputs, read=True, cell_limits=limits)
+        torch.testing.assert_close(full, compact, atol=0, rtol=0)
+        assert lists is None
+        with pytest.raises(RuntimeError, match="native live counts"):
+            r(*inputs, read=True, cell_limits=(peaks - 1, edges))
+    with pytest.raises(ValueError, match="gradients disabled"):
+        r(*inputs, read=True, cell_limits=limits)
+
+
 def test_a_cells_logit_reads_only_its_own_edges_rows_and_peaks():
     c = case(5)
     r = perturbed(5)

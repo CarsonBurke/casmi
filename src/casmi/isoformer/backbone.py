@@ -31,6 +31,8 @@ from casmi.omni.contracts import (
     StructureOut,
     lattice_index,
     structure_index,
+)
+from casmi.omni.contracts import (
     units as native_units,
 )
 from casmi.omni.model import OmniModel
@@ -183,13 +185,14 @@ def extract_backbone(
     gen_veto_weight: float = .5,
     fragment_routes: bool = False,
     omni_readout: bool = False,
+    omni_cell_limits: tuple[int, int] | None = None,
 ) -> BackboneOut:
     """Read atom and row states, kinetic likelihood, and matched edges from one native pass."""
     trainable = torch.is_grad_enabled() and getattr(net, "_iso_unfrozen", False)
     with torch.set_grad_enabled(trainable):
         return _extract_backbone(
             net, v, shape, hits, read, trainable and net._iso_rematerialize, carrier_product, intensity_physics,
-            physics_mask, gen_lin_weight, gen_veto_weight, fragment_routes, omni_readout,
+            physics_mask, gen_lin_weight, gen_veto_weight, fragment_routes, omni_readout, omni_cell_limits,
         )
 
 
@@ -273,7 +276,8 @@ def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniSha
                       recompute: bool, carrier_product: bool, intensity_physics: bool = False,
                      physics_mask: torch.Tensor | None = None,
                      gen_lin_weight: float = .5, gen_veto_weight: float = .5,
-                     fragment_routes: bool = False, omni_readout: bool = False) -> BackboneOut:
+                     fragment_routes: bool = False, omni_readout: bool = False,
+                     omni_cell_limits: tuple[int, int] | None = None) -> BackboneOut:
     cfg = net.cfg
     v = net.spectral_views(v)
     b, x = expand(v, shape)
@@ -318,7 +322,7 @@ def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniSha
                 )
             )
             omni_r_cell, _ = net.readout(
-                rs_det, q, re_det, batch, v, shape, native_units(v, shape), read=True
+                rs_det, q, re_det, batch, v, shape, native_units(v, shape), read=True, cell_limits=omni_cell_limits
             )
             omni_r_cell = omni_r_cell.detach().float()
 

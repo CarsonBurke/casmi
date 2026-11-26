@@ -363,3 +363,114 @@ class EMA:
         with torch.no_grad():
             torch._foreach_copy_(self.avg, state["avg"])
             self.n.fill_(float(state["n"]))
+
+
+class _AnchoredL2(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, count: int, *inputs: torch.Tensor) -> torch.Tensor:
+        ctx.save_for_backward(*inputs)
+        ctx.count = count
+        gap = torch._foreach_sub(inputs[:count], inputs[count:])
+        # Match the reported scalar from separate FP32 norms, including their rounding.
+        return torch.stack(torch._foreach_norm(gap)).square().sum().mul(0.5)
+
+    @staticmethod
+    def backward(ctx, cotangent: torch.Tensor) -> tuple:
+        count = ctx.count
+        inputs = ctx.saved_tensors
+        gap = torch._foreach_sub(inputs[:count], inputs[count:])
+        grad = torch._foreach_mul(gap, cotangent)
+        anchors = torch._foreach_neg(grad) if any(ctx.needs_input_grad[count + 1:]) else (None,) * count
+        return (None, *grad, *anchors)
+
+
+def anchored_l2(learned: tuple[torch.Tensor, ...], anchors: tuple[torch.Tensor, ...]) -> torch.Tensor:
+    """Half the squared L2 distance, with a batched backward.
+
+    Its derivative is the parameter difference. Computing it directly avoids
+    the per-weight division, zero mask and rescaling of norm-square autograd
+    and still supports higher derivatives. The forward retains the original
+    arithmetic, with any difference in the backward limited to rounding.
+    """
+    return _AnchoredL2.apply(len(learned), *learned, *anchors)
+
+
+class GraphedUpdate:
+    """Record clip, optimiser and EMA together after one eager warm-up.
+
+    This is for a single training device with capturable optimisers. Build it
+    after restoring checkpoint state and keep the parameter groups, optimiser
+    state buffers and EMA fixed in place. The learning-rate schedule writes
+    the same device scalars as the regular step. Replays stage actual gradient
+    values, retaining the original skip/decay semantics for absent gradients.
+    Batches with a different set of live gradients use the regular step.
+    """
+
+    def __init__(
+        self, params: list[torch.nn.Parameter], opts: list[torch.optim.Optimizer],
+        ema: EMA, max_grad_norm: float, *, enabled: bool = True,
+    ):
+        self.params, self.opts, self.ema = params, opts, ema
+        self.max_grad_norm = max_grad_norm
+        self.enabled = enabled and params[0].is_cuda
+        self._pattern: tuple[int, ...] | None = None
+        self._graph: torch.cuda.CUDAGraph | None = None
+        self._grads: list[torch.Tensor] = []
+        self._norm: torch.Tensor | None = None
+        self._warmup_stream: torch.cuda.Stream | None = None
+
+    def _body(self) -> torch.Tensor:
+        norm = torch.nn.utils.clip_grad_norm_(self.params, self.max_grad_norm)
+        torch._assert_async(torch.isfinite(norm), "nonfinite IsoFormer gradient")
+        for opt in self.opts:
+            opt.step()
+        self.ema.update()
+        return norm
+
+    @torch.no_grad()
+    def __call__(self, scale: float) -> torch.Tensor:
+        set_lr_scale(self.opts, scale)
+        if self.enabled:
+            active = tuple(i for i, p in enumerate(self.params) if p.grad is not None)
+            if active and active == self._pattern:
+                norm = self._replay(active)
+            elif active and self._pattern is None:
+                from casmi.cuda_graph import eager
+
+                # Warm the same update on a side stream before capturing it.
+                self._warmup_stream = torch.cuda.Stream(device=self.params[0].device)
+
+                def warm():
+                    self._norm = self._body()
+
+                eager(warm, self._warmup_stream)
+                self._pattern = active
+                norm = self._norm
+            else:
+                norm = self._body()
+        else:
+            norm = self._body()
+        for opt in self.opts:
+            opt.zero_grad(set_to_none=True)
+        return norm
+
+    def _replay(self, active: tuple[int, ...]) -> torch.Tensor:
+        grads = [self.params[i].grad for i in active]
+        if self._graph is None:
+            from casmi.cuda_graph import capture
+
+            self._grads = [torch.empty_like(g) for g in grads]
+            torch._foreach_copy_(self._grads, grads)
+            for i, grad in zip(active, self._grads, strict=True):
+                self.params[i].grad = grad
+
+            def run():
+                self._norm = self._body()
+
+            self._graph = capture(run)
+            self._warmup_stream = None
+        else:
+            torch._foreach_copy_(self._grads, grads)
+        self._graph.replay()
+        # Each replay writes the same output. The caller owns this step's norm.
+        return self._norm.clone()
