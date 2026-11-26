@@ -2,7 +2,7 @@
 date: 2026-11-26
 line: gemini
 arm: isoformer-e2e-v8
-status: planned
+status: running
 result: "unknown"
 topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, library-matching, analogs, shortcut-leakage, spectrum-density, forward-model, c3-absent-truth
 code: src/casmi/isoformer/train.py, src/casmi/isoformer/train_s3.py
@@ -33,6 +33,7 @@ break straight through the `.478 / .634 / .633` plateau to **`W1 >= .495+`**, **
 - Each step runs 2 S2 micro-batches (`max_units=2`, ~`120 ms` each) + 1 S3 batch (`max_units=4`, ~`320 ms`) = `~560 ms/step` -> `5,070` steps = `~47 min` total GPU wall time across **2–3 chained `<= 25m` resumable slices** (`--stop-after-sec 1320`, Slice 3 idempotent safety finisher exits in `0.1 s` if already done).
 - Peak VRAM unchanged from `E2E v7` (`18.5 GiB`, since `--s2-accum 2` frees S2 activations between micro-batches); anon peak `4.4 GiB`.
 - Declarations: fit slices `6.5G / 21.5G` (`30m`, `4` CPUs), `w1` `5.0G / 14.0G` (`14m`), `transfer` `5.0G / 20.0G` (`14m`), `perm` `5.0G / 19.0G` (`10m`), `read+fusion` `4.0G / 0G` (`8m`).
+- Submitted chain (snapshot `d055969986c2`, `HEAD 9d9a44e7`, `dirty: false`): `s1=26677`, `s2=26678`, `s3=26679`, `w1=26680`, `transfer=26681`, `perm=26682`, `read+fusion=26683`.
 
 ### Pre-Registered Predictions & Falsifiers
 
