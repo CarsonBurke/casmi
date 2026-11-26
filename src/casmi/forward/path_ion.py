@@ -59,6 +59,29 @@ class PathIonEmission(nn.Module):
         self.release = nn.Linear(hidden, 1)
         self.noise = nn.Linear(condition_dim, 1)
 
+    def packed_rates(self, path, condition, transition, pair_frag, pair_row, row_scan):
+        """Factorized path × acquisition × transition rates on the packed law.
+
+        A row/transition identifies a charged item. Alias items with identical
+        composition have identical mass kernels and are summed at observation.
+        Sum all allowed items in the partition, including those without a match.
+        """
+        fragment = self.path(path)
+        acq = self.condition(condition)
+        hidden = F.silu(fragment[pair_frag] + acq[row_scan[pair_row]])
+        basis = 1 + F.silu(self.transition(transition))
+        rate_logits = F.linear(hidden, basis * self.release.weight, self.release.bias.expand(len(basis))).float()
+        rate = torch.exp(12 * torch.tanh(rate_logits / 12))
+        n_rows = len(row_scan)
+        # The packed tail is all the same dummy row. Spread unused work over
+        # disjoint sinks and give the dummy one finite, nonphysical item.
+        tail = torch.arange(len(pair_row), device=pair_row.device) % 256 + n_rows
+        group = torch.where(pair_row < n_rows - 1, pair_row, tail)
+        pooled = rate.new_zeros((n_rows + 256, len(basis))).index_add(0, group, rate)[:n_rows]
+        dummy = (torch.arange(n_rows, device=pair_row.device) == n_rows - 1)[:, None]
+        physical = pooled.clamp_min(1e-30).log().masked_fill(pooled == 0, -torch.inf)
+        return torch.where(dummy, 0., physical)
+
     def forward(
         self, path, condition, transition, link_path, link_ion, ion_scan, valid,
     ) -> PathIonEvidence:

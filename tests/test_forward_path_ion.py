@@ -64,3 +64,25 @@ def test_slate_peak_features_pool_only_real_candidates_of_the_same_physical_peak
     x[:, 2].sum().backward()
     assert torch.isfinite(signal.grad).all()
     assert signal.grad[0] < 0 < signal.grad[1]
+
+
+def test_packed_path_rates_keep_charged_transitions_and_ignore_padding():
+    model = PathIonEmission(2, 2, 1, 4)
+    path = torch.tensor([[.7, -.2], [-.5, .8]], requires_grad=True)
+    condition = torch.tensor([[.3, .2], [-.3, -.2]])
+    transition = torch.tensor([[-1.], [0.], [1.]])
+    from torch.nn.functional import linear, silu
+
+    rf = torch.tensor([0, 1, 0, 1])
+    row = torch.tensor([0, 0, 2, 3])
+    scan = torch.tensor([0, 0, 1, 1])
+    out = model.packed_rates(path, condition, transition, rf, row, scan)
+    hidden = silu(model.path(path)[rf] + model.condition(condition)[scan[row]])
+    basis = 1 + silu(model.transition(transition))
+    logits = linear(hidden, basis * model.release.weight, model.release.bias.expand(len(basis)))
+    log_rates = 12 * (logits / 12).tanh()
+    torch.testing.assert_close(out[0], log_rates[:2].logsumexp(0))
+    torch.testing.assert_close(out[2], log_rates[2])
+    assert torch.isneginf(out[1]).all() and (out[3] == 0).all()
+    (out[0] + out[2]).sum().backward()
+    assert torch.isfinite(path.grad).all() and (path.grad != 0).all()
