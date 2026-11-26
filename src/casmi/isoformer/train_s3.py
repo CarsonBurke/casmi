@@ -750,6 +750,14 @@ def _s2_edge_limits(splits, us) -> np.ndarray:
     return np.add.reduceat(counts, item_off[starts], dtype=np.int64)
 
 
+def _counted_capacity(shape, name, required, alignment=64):
+    cap = getattr(shape, name)
+    if required > cap:
+        raise ValueError(f"live {name} count exceeds its signed capacity")
+    quantum = max(alignment, 1 << max(0, required.bit_length() - 4))
+    return min(cap, -(-required // quantum) * quantum)
+
+
 def _tight_expansion(shape, pre):
     """Reduce device-only padded axes without recollating or remapping live rows."""
     counts = (pre.native_row_count, pre.native_pair_count, pre.native_peak_count, pre.edge_limit)
@@ -760,18 +768,32 @@ def _tight_expansion(shape, pre):
         # Native rows, pairs and peaks need a final dummy. The edge tape
         # needs only a nonempty capacity. Size classes avoid per-draw kernels.
         required = max(1, live + int(name != "edges"))
-        if required > getattr(shape, name):
-            raise ValueError(f"live {name} count exceeds its signed capacity")
-        align = max(64, 1 << max(0, required.bit_length() - 4))
-        limits[name] = min(getattr(shape, name), -(-required // align) * align)
+        limits[name] = _counted_capacity(shape, name, required)
     return replace(shape, **limits)
+
+
+def _compact_native_extents(v, shape, chunks, formulas):
+    """Keep the token-row and compact tape layout while shortening unused native output prefixes."""
+    if chunks is None or formulas is None or shape.lattice or shape.edits:
+        return v, shape
+    tight = replace(shape,
+                    chunks=_counted_capacity(shape, "chunks", max(1, chunks), alignment=32),
+                    formulas=_counted_capacity(shape, "formulas", max(1, formulas)))
+    return v | {
+        "chunk_row": v["chunk_row"][:tight.chunks],
+        "formulas": v["formulas"][:tight.formulas],
+        "formula_mass": v["formula_mass"][:tight.formulas],
+    }, tight
 
 
 def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg: IsoFormerConfig, device,
                    *, meta: Stage3MetaBatch | None = None, require_edges: bool = False, compact_cell: bool = False,
-                   tight_expansion: bool = False):
-    if tight_expansion and require_edges and pre is not None:
-        shape = _tight_expansion(shape, pre)
+                   tight_expansion: bool = False, compact_native: bool = False):
+    if require_edges and pre is not None:
+        if tight_expansion:
+            shape = _tight_expansion(shape, pre)
+        if compact_native:
+            v, shape = _compact_native_extents(v, shape, pre.native_chunk_count, pre.native_formula_count)
     with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
         legacy_gen = cfg.gen_loss_weight > 0.0 and not cfg.native_gen_physics
         bb_kw = {}
@@ -1100,7 +1122,9 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
     binding = _joint_fit_binding(cfg, s3_tr_pack, s3_val_pack, backbone_sha, exclusion_receipt, library_receipt)
     if cfg.fast_counted_fit and (binding is None or device.type != "cuda"):
         raise ValueError("fast counted fit requires a signed CUDA training plan")
-    fast_geometry = {"compact_cell": True, "tight_expansion": True} if cfg.fast_counted_fit else {}
+    fast_geometry = (
+        {"compact_cell": True, "tight_expansion": True, "compact_native": True} if cfg.fast_counted_fit else {}
+    )
     stage2_objective = _compiled_stage2_objective() if cfg.fast_counted_fit and cfg.compile else _stage2_objective
     parts = _joint_fit_parts(cfg, model, backbone, backbone_sha)
     opts = parts.opts
@@ -1476,7 +1500,7 @@ def main(argv: list[str] | None = None) -> None:
                         help="detach bb.spec_ll inside ll_weighted during training so discriminative CE never corrupts V4 ll")
         sp.add_argument("--backbone-grad-checkpoint", action="store_true")
         sp.add_argument("--fast-counted-fit", action="store_true",
-                        help="compact counted expansion and R_cell, fuse the S2 loss when compiling, and capture stable updates")
+                        help="compact signed extents and R_cell, fuse the S2 loss when compiling, and capture stable updates")
         sp.add_argument("--groups", default="data/tmp/omni_np_20261124/input-v1/groups")
         sp.add_argument("--lists-s2-path", default="data/tmp/omni_np_20261124/rivals-v1/lists.parquet")
         sp.add_argument("--edges-s2-path", default="data/tmp/omni_np_20261124/input-v1/edges.npz")
