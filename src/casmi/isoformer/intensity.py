@@ -197,7 +197,7 @@ def compute_scan_distribution_stats(
     p_spec = bb.peak_spec.long()
     # Native expanded batches group peaks by instance and put padding last.
     # Synthetic or legacy callers may supply an unordered peak layout.
-    presorted = bb.spec_valid is not None
+    presorted = bb.instance_ordered_peaks
     valid_p = (p_spec >= 0) & (p_spec < S_inst)
     p_spec_safe = torch.where(valid_p, p_spec, S_inst)
     w_p = torch.where(valid_p, bb.peak_w.float().clamp(min=0.0), 0.0)

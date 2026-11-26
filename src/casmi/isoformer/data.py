@@ -65,6 +65,8 @@ class PrecomputedBagCPU(NamedTuple):
     active_rows: torch.Tensor | None = None
     edge_limit: int | None = None
     native_peak_count: int | None = None
+    native_row_count: int | None = None
+    native_pair_count: int | None = None
 
 
 def adduct_carrier_array(backbone) -> np.ndarray:
@@ -101,6 +103,8 @@ def transfer_precomputed(pre: PrecomputedBagCPU, device: torch.device) -> Precom
         active_rows=pre.active_rows.to(device, non_blocking=True) if pre.active_rows is not None else None,
         edge_limit=pre.edge_limit,
         native_peak_count=pre.native_peak_count,
+        native_row_count=pre.native_row_count,
+        native_pair_count=pre.native_pair_count,
     )
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -660,6 +664,7 @@ def precompute_peak_bag_cpu(
         fp_idx_t = torch.from_numpy(f_idx.astype(np.int32, copy=False))
         fp_val_t = torch.from_numpy(f_val)
         fp_off_t = torch.from_numpy(f_off)
+    inst_mol = v["i_mol"][:n_inst].numpy()
     return PrecomputedBagCPU(
         bag_up=torch.from_numpy(bag_up),
         bag_valid=torch.from_numpy(bag_valid),
@@ -675,6 +680,8 @@ def precompute_peak_bag_cpu(
         n_inst=n_inst,
         max_atoms=max_atoms,
         native_peak_count=int(npk_cpu[v["i_spec"][:n_inst].numpy()].sum(dtype=np.int64)),
+        native_row_count=int(v["m_formulas"].numpy()[inst_mol].sum(dtype=np.int64)),
+        native_pair_count=int(v["m_frags"].numpy()[inst_mol].sum(dtype=np.int64)),
         active_rows=torch.from_numpy(np.flatnonzero(u.live.reshape(B_q, C).any(dim=-1).numpy() & bag_valid.any(axis=1))),
         ann_table=ann_table_t,
         cand_ann_idx=cand_ann_idx_t,

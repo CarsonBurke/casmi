@@ -95,6 +95,7 @@ class BackboneOut(NamedTuple):
 
     fragment_routes: NativeRouteIndex | None = None  # native instance formula -> drawn fragment slots
     omni_r_cell: torch.Tensor | None = None  # optional (cells,) float32 native Omni Readout R_cell score
+    instance_ordered_peaks: bool = False  # native expansion groups peaks by instance and puts padding last
 
 
 def native_fragment_routes(batch: dict[str, torch.Tensor], views: dict[str, torch.Tensor]) -> NativeRouteIndex:
@@ -382,6 +383,7 @@ def _extract_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniSha
         native_gen_loss=native_gen_loss,
         fragment_routes=native_fragment_routes(batch, v) if fragment_routes else None,
         omni_r_cell=omni_r_cell,
+        instance_ordered_peaks=True,
         **(
             (
                 carrier_product_metadata(net, v, batch, s_index, q.gate)

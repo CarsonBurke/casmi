@@ -15,7 +15,7 @@ def test_intensity_gathers_keep_repeated_reads_and_padding(monkeypatch, native_o
     offset = torch.linspace(-1., 1., bb.gate.numel()).requires_grad_()
     if native_order:
         inst = inst.sort().values
-        bb = bb._replace(spec_valid=torch.ones_like(bb.spec_ll, dtype=torch.bool))
+        bb = bb._replace(instance_ordered_peaks=True)
     bb = bb._replace(peak_evidence_offset=offset, peak_spec=inst)
     table = bb.table._replace(log_share=bb.table.log_share.requires_grad_())
     raw = torch.linspace(.02, .09, inst.numel()).requires_grad_()
@@ -48,3 +48,24 @@ def test_intensity_gathers_keep_repeated_reads_and_padding(monkeypatch, native_o
     for grad, reference in zip(actual_grad, expected_grad, strict=True):
         assert torch.isfinite(reference).all() and reference.ne(0).any()
         torch.testing.assert_close(grad, reference, rtol=1e-5, atol=1e-6)
+
+
+def test_tight_backbone_expansion_preserves_native_input_layout():
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from casmi.isoformer.train_s3 import _tight_expansion
+    from casmi.omni.contracts import OmniShape
+
+    caps = dict(mols=32, tokens=1024, atoms=1024, bonds=768, formulas=2048, frags=4096, codes=16384,
+                uspectra=16, upeaks=8192, spectra=64, item_rows=32768, pairs=131072, peaks=16384, edges=32768)
+    shape = OmniShape.from_caps(caps, row_len=256, chunk_len=256)
+    counts = SimpleNamespace(native_row_count=9137, native_pair_count=52300, native_peak_count=4096, edge_limit=9983)
+    tight = _tight_expansion(shape, counts)
+    assert tight.layout() == shape.layout()
+    assert counts.native_row_count < tight.item_rows < shape.item_rows
+    assert counts.native_pair_count < tight.pairs < shape.pairs
+    assert counts.native_peak_count < tight.peaks < shape.peaks
+    assert counts.edge_limit <= tight.edges < shape.edges
+    lattice = replace(shape, lattice=64)
+    assert _tight_expansion(lattice, counts) is lattice

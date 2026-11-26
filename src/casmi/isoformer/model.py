@@ -1829,8 +1829,17 @@ class IsoFormer(nn.Module):
         ip_safe = torch.where(ok, ip, 0)
         m_grid = self.edge_to_d(F.embedding(ip_safe, m_inst.to(q_peak.dtype))) * ok[..., None].to(q_peak.dtype)
         has_grid = (rp.n_edges[ip_safe] > 0) & ok
-        lm_grid = torch.where(has_grid, rp.log_mass[ip_safe], 0.0)
-        ne_grid = torch.where(has_grid, rp.n_edges[ip_safe], 0.0)
+        if edge_limit is not None:
+            # Counted packed peaks often share the padding address. Reduce
+            # repeated mass adjoints without atomic contention and keep the
+            # discrete count outside autograd.
+            log_mass = gather(rp.log_mass, ip_safe.flatten()).view_as(ip_safe)
+            n_edges = rp.n_edges.detach()
+        else:
+            log_mass = rp.log_mass[ip_safe]
+            n_edges = rp.n_edges
+        lm_grid = torch.where(has_grid, log_mass, 0.0)
+        ne_grid = torch.where(has_grid, n_edges[ip_safe], 0.0)
 
         gate = bag.gate[:, None, :].expand(B_q, K, P_bag)
         log_w = torch.log(bag.w.clamp(min=1e-8))[:, None, :].expand(B_q, K, P_bag)

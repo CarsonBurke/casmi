@@ -127,6 +127,7 @@ def shared_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape
         edge_overflow=out.e.edge_overflow, adduct_carrier=carrier, formula_valid=fvalid,
         fragment_routes=native_fragment_routes(batch, v) if fragment_routes else None,
         omni_r_cell=out.readout.detach().float() if out.readout is not None else None,
+        instance_ordered_peaks=True,
         **(
             carrier_product_metadata(net, v, batch, index, queries[0].gate)
             if carrier_product

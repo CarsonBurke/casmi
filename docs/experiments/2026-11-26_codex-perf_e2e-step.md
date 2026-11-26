@@ -64,3 +64,79 @@ and 1.63 GiB anonymous peak to write the 220 MiB measured cohort.
 The first attempt 26710 exited before collation because the fresh
 worktree lacked the shared data link. The replay resolves those
 store paths explicitly.
+
+### Frozen Omni readout compaction arm
+
+The same eight pairs contain 45–88% padded native instance
+peaks in S2 and 31–93% in S3. Derive peak prefixes from the
+collation's physical instance roster and join sealed edge
+totals in the same order. Let the inference-only Omni R_cell
+read the exact live prefixes and retain the full output
+shape. Test it as a separate cumulative arm on the same
+replay and parity thresholds. The V4 backbone has no R_list
+head, so removing discarded list inputs cannot account for a
+speedup in this experiment. The compact arm removes 64–71%
+of E/P positions from the readout projection and pooling
+work. Remaining row and distinct-peak geometry stays
+shared. Predict a positive time delta from the first
+candidate, with at most small BF16 reduction-order changes.
+Use the same bounded replay envelope and data artifact.
+
+### Correlated baseline and the remaining Stream A gathers
+
+Job 26700 repeated the phase anchor at 474.74 ms median and
+collected an unsynchronized profiler step with full source
+correlation. At baseline 949651c9, the 40 indexing-backward
+kernels took 75.054 ms, with 43.946 ms from the five
+normalizer reads per S2/S3 in `intensity.py:209–219`,
+11.736 ms from the retained per-peak channels at `:345–347`,
+and 8.623 ms from `:134`. Stream A adds another 9.932 ms
+from the matched log-mass and edge-count grid reads at
+`model.py:1814–1816`. In the cumulative compact arm,
+replace the log-mass backward with a segmented gather on
+counted geometry. Detach the count channel, whose derivative
+is identically zero. Keep the original dynamic comparator.
+This additional change targets at most 9.932 ms of observed CUDA
+kernel work and does not change the measured support.
+
+The two large attention backward kernels took 66.118 ms
+and correlate to `model.py:674–695` and its caller at `:1041`.
+Each attention cell adds derivatives to two scalars per head.
+The new score modification shards those destinations over
+candidates, heads and peaks, with an FP32 reduction afterward.
+
+`optim.py:207–227` groups and stacks matrices and gradients
+and copies back every shape group. The device total under Muon
+was 41.300 ms. `isoformer/train.py:652–660` adds clipping,
+scheduler writes and EMA. The update graph replays those
+operations with unchanged arithmetic and active-mask semantics.
+The batched anchor adjoint removes a per-parameter norm
+backward chain from `isoformer/train_s3.py:1271`.
+
+`model.py:1771` downloads the edge count, `:2005–2006`
+tests live queries and compacts them from device data, and
+`data.py:882` performs three dynamic masked reads. Their CPU
+replacements use the exact signed counts and finalized
+candidate/scan layout. The earlier 14 device-wide syncs
+include 13 explicit timing fences in the lead's phase
+profiler and the profiler shutdown. Production has
+data-dependent stream waits, which the paired profile counts.
+
+[Baseline trace](../../data/tmp/codex_e2e_perf_20261126/baseline-attribution.json.gz) ·
+[Forward attribution](../../data/tmp/codex_e2e_perf_20261126/index-attribution.json)
+
+### Bounded expanded-axis compaction arm
+
+Try tightening the four expanded-only shape capacities
+`item_rows`, `pairs`, `peaks`, and `edges` before the same
+native backbone forward. Their native prefix counts come
+from the finalized packed instance roster and signed edge
+counts. Keep dummy rows where the kernel requires them and
+reuse the exact same packed-buffer layout. Lattice layouts
+retain their original capacities. Run it as a cumulative arm
+with compact R_cell and the trace-driven Stream A gather
+repair. Predict a lower measured memory footprint and less
+device work in matching, emission, native geometry and
+both backward passes. Require the same step-0/5 parity
+bounds. Use eight alternating pairs and the same six-minute
+lease, memory cap, data digest, and signed initializer.

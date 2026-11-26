@@ -130,9 +130,10 @@ def prepare(root, config, out, steps):
 
 
 class Replay:
-    def __init__(self, cfg, device, epoch_steps, *, compact_cell=False):
+    def __init__(self, cfg, device, epoch_steps, *, compact_cell=False, tight_expansion=False):
         self.cfg, self.device = cfg, device
         self.compact_cell = compact_cell
+        self.tight_expansion = tight_expansion
         torch.manual_seed(cfg.seed)
         self.model, self.mcfg, _, self.backbone = _build_stage3_model(cfg, device)
         self.model.compile_hot_blocks()
@@ -156,7 +157,7 @@ class Replay:
         with record_function("replay/s2"):
             out2, bag2, units = _slice_forward(
                 m, self.backbone, v2[0], v2[1], pre2, cfg, self.mcfg, self.device, require_edges=True,
-                compact_cell=self.compact_cell and not baseline,
+                compact_cell=self.compact_cell and not baseline, tight_expansion=self.tight_expansion and not baseline,
             )
             _, loss2 = _stage2_objective(m, out2, bag2, units, v2[1], cfg)
             (0.5 * cfg.s2_loss_weight * loss2).backward()
@@ -165,7 +166,7 @@ class Replay:
         with record_function("replay/s3"):
             out3, bag3, _ = _slice_forward(
                 m, self.backbone, v3[0], v3[1], pre3, cfg, self.mcfg, self.device, meta=meta3, require_edges=True,
-                compact_cell=self.compact_cell and not baseline,
+                compact_cell=self.compact_cell and not baseline, tight_expansion=self.tight_expansion and not baseline,
             )
             _, loss3 = _stage3_objective(m, out3, bag3, meta3, self.parts, cfg, self.mcfg, fast_anchor=not baseline)
             loss3.backward()
@@ -196,7 +197,12 @@ def on_device(batches, shapes, device):
             host = views(buf, layout)
             counts = host["s_peaks"].numpy()
             slots = host["i_spec"][:pre.n_inst].numpy()
-            pre = pre._replace(native_peak_count=int(counts[slots].sum(dtype=np.int64)))
+            mol = host["i_mol"][:pre.n_inst].numpy()
+            pre = pre._replace(
+                native_peak_count=int(counts[slots].sum(dtype=np.int64)),
+                native_row_count=int(host["m_formulas"].numpy()[mol].sum(dtype=np.int64)),
+                native_pair_count=int(host["m_frags"].numpy()[mol].sum(dtype=np.int64)),
+            )
         v = views(buf.to(device, non_blocking=True), layout)
         out = ((v, shape), transfer_precomputed(pre, device))
         return (*out, transfer_s3_meta(rest[0], device)) if rest else out
@@ -275,14 +281,14 @@ def profile_counts(replay, batch, baseline, overrides, out):
             replay.step(8, batch, baseline=baseline)
         top = {}
         for e in p.key_averages():
-            if any(s in e.key for s in ("LaunchKernel", "Synchronize", "Command Buffer", "_index_put", "Muon",
+            if any(s in e.key for s in ("LaunchKernel", "cudaGraphLaunch", "Synchronize", "Command Buffer", "_index_put", "Muon",
                                         "aten::_to_copy", "aten::copy_", "aten::fill_", "flex_attention_backward")):
                 top[e.key] = {"calls": e.count, "cpu_us": e.self_cpu_time_total, "device_us": e.self_device_time_total}
         receipt.write(out, top)
         return top
 
 
-def run(artifact, expected, out, windows, compact_cell=False):
+def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=False):
     import gc
 
     if receipt.file_digest(artifact)["sha256"] != expected:
@@ -303,7 +309,8 @@ def run(artifact, expected, out, windows, compact_cell=False):
     with usage.Scope() as scope:
         n_batches = len(config["batches"])
         for name, is_base, flex in (("baseline", True, baseline), ("optimized", False, optimized)):
-            warm = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell and not is_base)
+            warm = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell and not is_base,
+                          tight_expansion=tight_expansion and not is_base)
             with use_patches(flex):
                 for i in range(n_batches):
                     warm.step(i, staged(i), baseline=is_base)
@@ -313,7 +320,7 @@ def run(artifact, expected, out, windows, compact_cell=False):
             gc.collect()
         torch.cuda.reset_peak_memory_stats()
         a = Replay(cfg, dev, config["epoch_steps"])
-        b = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell)
+        b = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell, tight_expansion=tight_expansion)
         parity = {}
         for i in range(PACED_STEPS):
             resident = staged(i)
@@ -368,6 +375,7 @@ def run(artifact, expected, out, windows, compact_cell=False):
         result = {
             "artifact": receipt.file_digest(artifact), "model_sources": receipt.source_digests(),
             "compact_cell": compact_cell,
+            "tight_expansion": tight_expansion,
             "windows_ms": windows_ms, "median_ms": {k: statistics.median(x[k] for x in windows_ms)
                                                    for k in ("baseline", "optimized")},
             "step_parity": parity,
@@ -400,11 +408,13 @@ def main():
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--windows", type=int, default=2)
     p.add_argument("--compact-cell", action="store_true")
+    p.add_argument("--tight-expansion", action="store_true")
     args = parser.parse_args()
     if args.cmd == "prepare":
         prepare(args.repo, args.config, args.out, args.steps)
     else:
-        run(args.input, args.sha256, args.out, args.windows, compact_cell=args.compact_cell)
+        run(args.input, args.sha256, args.out, args.windows, compact_cell=args.compact_cell,
+            tight_expansion=args.tight_expansion)
 
 
 if __name__ == "__main__":

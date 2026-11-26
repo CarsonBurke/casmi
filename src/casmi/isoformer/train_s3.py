@@ -747,8 +747,28 @@ def _s2_edge_limits(splits, us) -> np.ndarray:
     return np.add.reduceat(counts, item_off[starts], dtype=np.int64)
 
 
+def _tight_expansion(shape, pre):
+    """Reduce device-only padded axes without recollating or remapping live rows."""
+    counts = (pre.native_row_count, pre.native_pair_count, pre.native_peak_count, pre.edge_limit)
+    if shape.lattice or any(n is None for n in counts):
+        return shape
+    limits = {}
+    for name, live in zip(("item_rows", "pairs", "peaks", "edges"), counts, strict=True):
+        # Native rows, pairs and peaks need a final dummy. The edge tape
+        # needs only a nonempty capacity. Size classes avoid per-draw kernels.
+        required = max(1, live + int(name != "edges"))
+        if required > getattr(shape, name):
+            raise ValueError(f"live {name} count exceeds its signed capacity")
+        align = max(64, 1 << max(0, required.bit_length() - 4))
+        limits[name] = min(getattr(shape, name), -(-required // align) * align)
+    return replace(shape, **limits)
+
+
 def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg: IsoFormerConfig, device,
-                   *, meta: Stage3MetaBatch | None = None, require_edges: bool = False, compact_cell: bool = False):
+                   *, meta: Stage3MetaBatch | None = None, require_edges: bool = False, compact_cell: bool = False,
+                   tight_expansion: bool = False):
+    if tight_expansion and require_edges and pre is not None:
+        shape = _tight_expansion(shape, pre)
     with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
         legacy_gen = cfg.gen_loss_weight > 0.0 and not cfg.native_gen_physics
         bb_kw = {}
