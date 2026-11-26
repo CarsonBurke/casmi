@@ -168,8 +168,8 @@ class GraphTowerNoLeak(nn.Module):
             glob,
             batch["g_mol"].long(),
         )
-        # Gather ONLY heavy atoms 1..A_max (token 0 is `glob` -> strictly excluded from CrossHead KV!)
-        A = self.cfg.a_max
+        # Gather ONLY heavy atoms 1..A (token 0 is `glob` -> strictly excluded from CrossHead KV!)
+        A = batch["g_tok"].shape[1] - 1
         g_tok = batch["g_tok"][:n_mols, 1 : 1 + A].long()  # (N, A)
         n_atoms = (batch["g_len"][:n_mols].long() - 1).clamp(min=0, max=A)  # (N,)
         atom_valid = torch.arange(A, device=g.device)[None, :] < n_atoms[:, None]
@@ -629,7 +629,7 @@ class TreeCrossFormer(nn.Module):
         cand_valid = batch["cand_valid"].bool()  # (B_q, C)
         C = cand_mol.shape[1]
         N_mol = batch["g_len"].shape[0]
-        A = self.cfg.a_max
+        A = batch["frag_atoms"].shape[-1]
 
         # 1. Encode all query bags ONCE (`O(B_q)`) and all unique molecules ONCE (`O(N_mol)`)
         qp, z_spec, _, _, _ = self.spec(

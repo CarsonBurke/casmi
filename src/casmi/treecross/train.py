@@ -280,6 +280,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
         acc = {k: 0.0 for k in ("total", "ce_match", "qce", "gauge", "poe_ce", "bi", "aux_peak", "top1_raw", "top1_cent", "tau_bi", "gnorm")}
         acc_n = 0
         step_times: list[float] = []
+        comp_times: dict[str, list[float]] = {k: [] for k in ("data", "asm", "fwd", "bwd", "opt")}
         last_step = start_step
 
         model_keys = (
@@ -292,9 +293,14 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
 
         it = iter(loader)
         for step in range(start_step + 1, target_steps + 1):
+            is_prof = cfg.profile_steps > 0
             t_s0 = time.perf_counter()
             host_batch = next(it)
+            t_d1 = time.perf_counter()
             batch = assembler.assemble(host_batch)
+            if is_prof and device.type == "cuda":
+                torch.cuda.synchronize()
+            t_a1 = time.perf_counter()
             n_mols_real = int(batch["n_mols"])
             model_batch = {k: batch[k] for k in model_keys}
 
@@ -330,23 +336,36 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 aux_peak_weight=cfg.aux_peak_weight,
                 max_log_tau=cfg.max_log_tau,
             )
+            if is_prof and device.type == "cuda":
+                torch.cuda.synchronize()
+            t_f1 = time.perf_counter()
             loss_out.total.backward()
+            if is_prof and device.type == "cuda":
+                torch.cuda.synchronize()
+            t_b1 = time.perf_counter()
             gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
             for o in opts:
                 o.step()
             ema.update()
             last_step = step
 
-            if cfg.profile_steps > 0:
+            if is_prof:
                 if device.type == "cuda":
                     torch.cuda.synchronize()
-                dt_ms = (time.perf_counter() - t_s0) * 1000.0
+                t_o1 = time.perf_counter()
+                dt_ms = (t_o1 - t_s0) * 1000.0
                 if step - start_step > 5:
                     step_times.append(dt_ms)
+                    comp_times["data"].append((t_d1 - t_s0) * 1000.0)
+                    comp_times["asm"].append((t_a1 - t_d1) * 1000.0)
+                    comp_times["fwd"].append((t_f1 - t_a1) * 1000.0)
+                    comp_times["bwd"].append((t_b1 - t_f1) * 1000.0)
+                    comp_times["opt"].append((t_o1 - t_b1) * 1000.0)
                 if (step - start_step) in (1, 5, 10, cfg.profile_steps):
                     vram = torch.cuda.max_memory_allocated(device) / (1024**3) if device.type == "cuda" else 0.0
                     print(
                         f"profile step {step - start_step}/{cfg.profile_steps}: {dt_ms:.1f}ms "
+                        f"(data={(t_d1-t_s0)*1e3:.1f} asm={(t_a1-t_d1)*1e3:.1f} fwd={(t_f1-t_a1)*1e3:.1f} bwd={(t_b1-t_f1)*1e3:.1f} opt={(t_o1-t_b1)*1e3:.1f}) "
                         f"tot={loss_out.total.item():.3f} ce={loss_out.ce_match.item():.3f} "
                         f"t1r={loss_out.top1_raw.item():.3f} t1c={loss_out.top1_cent.item():.3f} vram={vram:.2f}GiB",
                         flush=True,
@@ -397,6 +416,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                     "profile_steps": cfg.profile_steps,
                     "median_step_ms": round(med, 2),
                     "mean_step_ms": round(float(np.mean(step_times)) if step_times else 0.0, 2),
+                    "breakdown_med_ms": {k: round(float(np.median(v)), 2) if v else 0.0 for k, v in comp_times.items()},
                     "est_15k_min": round(med * 15000.0 / 60000.0, 2),
                     "peak_vram_gib": round(vram, 3),
                     "usage": scope.report(),

@@ -220,7 +220,9 @@ def score_panel(
 ) -> pl.DataFrame:
     """Score any eval panel with TreeCrossFormer (exact multi-scan + multi-adduct GPU fragment matching)."""
     cfg = model.cfg
-    P, S, A = cfg.p_max, cfg.s_max, cfg.a_max
+    P = max(cfg.p_max, 96)
+    S = cfg.s_max
+    A = max(cfg.a_max, 96)
     mols = PackedEvalMols(packed_dir, fp_sidecar_dir)
     add_deltas = _load_adduct_deltas()
 
