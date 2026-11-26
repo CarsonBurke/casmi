@@ -1173,6 +1173,9 @@ def run_eval_gate(ckpt_path: Path, out_path: Path | None = None) -> dict:
     w1_trunc = _score_panel_standalone(
         model, w1_bags, w1_cands, ROOT / "data/tmp/iso_unified_20261124/w1-packed/spectra", fp_root / "w1", device, trunc_top30=True
     )
+    import sys
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
     from scripts.w1_autopsy.inputs import load
     from scripts.w1_autopsy.report import rank
 
