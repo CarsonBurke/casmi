@@ -115,6 +115,14 @@ and one labile route per recovered formula. The signed manifest names the source
 packed file. The overlay validation reopens both shards through PackedStore. No signed fit currently uses them.
 [Packed overlay record](experiments/2026-11-25_omni-np_heavy-compact-routes.md)
 
+`data/tmp/omni_engine_a_20261125/heavy-compact-held-sealed/` projects those rows into the H1-K128 and
+NP500-K128 native reader. `scripts/omni_np/compact_held_overlay.py` builds immutable read tables, a
+bag-row remap and fingerprint aliases with 595 exact recounted physical edge keys and 2,627,331 reused
+keys. The 23.82 GiB apparent packed arrays share extents with their base stores. Exclusive usage was
+about 35 MiB during validation. Standard no-library scoring is the intended consumer. It needs the
+original signed truth/variant metadata for rank reduction.
+[Counted read overlays](experiments/2026-11-25_omni-np_heavy-compact-held.md)
+
 `data/tmp/omni_np_v2_20261124/clean-coverage/` (67 MiB) records the containment closure from
 `scripts/omni_np/reclose.py`, the 26 vetoed scans, and the coverage masks for 888,205 scans and 86,543 owners.
 `clean-geometry/` (458 MiB) supplies 4,082,597 exact candidate–spectrum counts, of which 142,600 required
