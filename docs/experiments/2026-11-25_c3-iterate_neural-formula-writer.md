@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: neural-formula-writer
 status: running
-result: "Qualified Q64 decoded 255,000/330,800 attempts before the five-minute shared-GPU cap. Two checkpoint blocks sealed; exact 75,800-attempt continuation registered."
+result: "Matched 250-draw fitted K5 finds 5/185 z_np and 44/515 z_other exact keys outside every direct arm vs precursor-only 5/185 and 41/515. New nominations 5 vs 4 and 27 vs 27. Mixed rank pending."
 topics: formula-adduct, writer, c3-absent-truth, eval-protocol
 code: scripts/editsearch/c3_neural_writer.py
 scratch: data/tmp/c3_neural_portfolio_20261125
@@ -153,3 +153,62 @@ and run only after the complete tape is sealed.
 GPU 26492 is the tail lease. Both preceding block receipts
 and the 42 MB of stored arrays passed digest and span
 checks before submission.
+
+### 2026-11-25 · Complete tape and certification budget correction
+
+GPU 26492 verified both prior checkpoint digests and sealed
+the remaining 75,800 attempts in 111 lease-s at about
+10.2 GiB process VRAM and .31 process activity. The two GPU
+leases totaled about 411 s under contention. CPU 26494
+combined all three exact spans into the complete signed
+330,800-attempt tape. Assembly used six lease-s and .63 GB
+peak anonymous.
+
+CPU certification 26495 is still computing exact metric keys
+in all four workers near its original six-minute cap. The
+earlier estimate undercounted tautomer enumeration in
+`classify_smiles`. The guarded round-one comparison needed
+298 lease-s to certify 51,968 z_np attempts at the same
+concurrency. Roughly scaling that observed read puts an upper
+planning estimate near 32 CPU-worker wall minutes for the
+larger mixed cohort, with a lower per-draw cost expected
+from z_other. Budget 10–28 leased minutes and extend this
+in-flight CPU read once to 32 minutes. Keep the existing
+memory cap and CPU grant. This preserves completed
+certification work with identical inputs and labelling.
+[Complete tape receipt](../../data/tmp/c3_neural_portfolio_20261125/tape/draws.json).
+
+### 2026-11-25 · Exact raw and nomination conversion
+
+CPU 26495 certified the complete tape in 738 lease-s with
+3.22 GB peak anonymous. Its two arms contain 359,000 ledger
+attempt rows, including the 28,200 common attempts copied
+into both arms, and 33,924 distinct query/arm nominations.
+A token-only audit of the issued GPU tape found 329,537
+finite, complete eligible prefixes and 303,976 globally
+distinct formula and token-prefix combinations. The
+within-request caches already cover nearly all duplicate
+spellings (.05% further global savings). Exact chemistry
+for distinct proposed spellings is the main CPU cost.
+
+CPU 26523 opened the held labels after the candidate ledger
+was sealed. Every count below is exact metric-key and formula
+agreement on a query. Outside-direct counts exclude keys
+found by any frozen direct lane. The equal-budget overlap is
+185 z_np and 515 z_other queries.
+
+| Panel | Raw fitted / precursor | Outside-direct raw fitted / precursor | Outside-direct nominated fitted / precursor |
+| --- | ---: | ---: | ---: |
+| z_np paired | 7 / 6 | 5 / 5 | 5 / 4 |
+| z_other paired | 44 / 41 | 44 / 41 | 27 / 27 |
+| z_np full | 8 / 6 | 6 / 5 | 5 / 4 |
+| z_other full | 44 / 41 | 44 / 41 | 27 / 27 |
+
+On paired z_other, fitted raw gains and losses were 23 and 20.
+Twenty-three fitted novel captures occur on queries whose
+precursor-only formula was wrong. On paired z_np one novel
+capture occurs on such a query. The bound nomination budget
+absorbs the net z_other raw lift. The primary Top-25 gate is
+still pending the common mixed-slate verifier.
+[Writer ledger](../../data/tmp/c3_neural_portfolio_20261125/writer/ledger.json)
+· [Paired raw read](../../data/tmp/c3_neural_portfolio_20261125/writer-read/read.json).

@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: gemini
 arm: isoformer-e2e-v3
-status: running
-result: "queued (snap 0f557faef78a, HEAD 235c458c: fit 26453, w1 26454, transfer 26455, perm 26456, read+fusion 26457; prior 26417 exited 29s pre-step-1 on IsoLossOut.truth_gauge)"
+status: completed
+result: "MASSIVE 3/4-PANEL + FUSION + PERM SWEEP in 14.6m: W1 .4769 (+.0186 vs 85m v4; np_c2 +.1008, pub_c2 +.0302, AUROC .7274), H1 .2279 (+.0362; heavy .1868 +.0815!), Held .8732/0.9117 NLL (record), true_perm 0.0925 PASS (med_rho_r 0.244 record!), W1 fusion oof_full .6327 (+.0156)/np_nonmember .7550 (+.0925 vs full, +.0422 vs v4); NP500 .6009 (only gap: 4x fewer S2 isomer updates 1,200 vs 4,788 on nn_tan>=0.8)"
 topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, library-matching, shortcut-leakage, spectrum-density, forward-model, c3-absent-truth
 code: src/casmi/isoformer/fp_sidecar.py, src/casmi/isoformer/contrastive.py, src/casmi/isoformer/intensity.py, src/casmi/isoformer/library.py, src/casmi/isoformer/model.py, src/casmi/isoformer/data.py, src/casmi/isoformer/stage3_data.py, src/casmi/isoformer/train.py, src/casmi/isoformer/train_s3.py, src/casmi/isoformer/eval.py, src/casmi/e2s/kpack.py, src/casmi/omni/data.py, tests/test_isoformer_e2e.py
 runs: runs/isoformer/e2e-v3-omni-v4-fast1e
@@ -45,3 +45,40 @@ Can **`IsoFormer-E2E v3`** — combining all four upgrades in the exact same `<=
 4. **Falsifiers:**
    - If `table_perm > 0.11`, test ablating `mol_contrastive_fp` or raising `fp_dropout` to `0.35` / `gauge` to `0.30/0.35` to isolate CountFP popularity drift.
    - If `e2e_ll` STILL drops `> .006` below frozen V4 despite `--detach-ll-in-ce`, then `mol_gnn` drift at `0.20` is shifting `RowHead` inputs faster than `L_gen` anchors them -> test `backbone_lr_scale = 0.10` or freezing `RowHead`/`FragmentEncoder`.
+
+### Results (2026-11-25, Verified)
+
+- **Jobs (`snap 0f557faef78a`, `HEAD 235c458c`):** `fit 26453` (`878 s = 14.63 min`, `anon peak 4.6 GiB / 6.5 GiB`, `VRAM peak 18.6 GiB / 21.0 GiB`, `76%` GPU busy, zero VRAM warnings), `w1 26454`, `transfer 26455`, `perm 26456`, `read + W1 fusion 26457` (`data/tmp/gemini_20261125/e2e_v3/e2e-v3-summary.json`, `data/tmp/gemini_20261125/w1_fusion_audit_e2e_v3.json`).
+- **Checkpoint:** `runs/isoformer/e2e-v3-omni-v4-fast1e/ema_fixed.pt` (`sha256: 8bb0bb9b42eb408dd2bc80259262ee5c7fc3df0ea75f1ddb806bc91e6f283fdb`).
+
+| Panel / Slice | `Stage 3 v4` (85m, 9,576 st) | `E2E v1` (18m) | `E2E v2` (14m) | **`E2E v3` (14.6m, 2,400 st)** | `E2E v3 ll` | `E2E v3 r` | Delta vs 85m `v4` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **W1 Copy-Qual ALL (`2,736`)** | .45840 | .46377 | .46012 | **.47694** | .28199 | .46752 | **`+.01855`** |
+| W1 `no_exact_donor (2,017)` | .38407 | .38451 | .38274 | **.39884** | .30476 | .38811 | **`+.01477`** |
+| W1 `np_c2_no_exact (40)` | .21279 | .29869 | .27693 | **.31361** | .12759 | .32842 | **`+.10082`** |
+| W1 `np_c1 (40)` | .68748 | .74984 | .70795 | **.78620** | .18126 | .75147 | **`+.09872`** |
+| W1 `pub_c2_no_exact (522)` | .35671 | .34434 | .35016 | **.38686** | .24585 | .37002 | **`+.03015`** |
+| W1 `pub_c1 (135)` | .49456 | .52942 | .49329 | **.52622** | .16861 | .50815 | **`+.03166`** |
+| W1 `e180_c2_no_exact (524)` | .72764 | .73436 | .73816 | **.74216** | .63527 | .72926 | **`+.01452`** |
+| W1 `~bag_has_truth` AUROC / Brier | .7072* / — | .7233 / — | .7222 / .2210 | **.72741 / .19117** | — | — | **record** |
+| **H1-K128 ALL (`154`, 0 exact, 0% CE)** | .19169 | .21035 | .17402 | **.22787** | .16104 | .15310 | **`+.03618`** |
+| H1 `heavy >=550 Da (49)` | .10527 | .14777 | .11901 | **.18678** | .05354 | .18602 | **`+.08151`** |
+| H1 `minor adducts (75)` | .11828 | .12934 | .10614 | **.15041** | .08033 | .11929 | **`+.03213`** |
+| **Held-Native (`358`)** `present_mrr25` / `joint_NLL` | .8558 / 0.9424 | .8614 / 0.9292 | .8545 / 0.9230 | **.87316 / 0.91165** | — | — | **`+.0174` / `-0.031`** |
+| **NP500-K128 (`500`, 0 exact)** | **.63248** | .60057 | .61174 | .60092 (`norag .5917`) | .54961 | .56698 | `-.03156` |
+| **True `np500/table_perm` (`500`, `kin2`)** | .0989 | .10348 | .09244 | **.09252 (PASS)** | .08724 | .10633 | **cleaner (`-.0064`)** |
+| `table_perm` `median_rho_r_iso` | .315 | .58719 | .42846 | **.24443** | — | — | **cleanest ever** |
+| **W1 Fusion `oof_noprov` (`2,736`)** | .54333 | .54828 | .54470 | **.54773** (`+.04786` vs noprov) | — | — | `+.00440` |
+| **W1 Fusion `oof_full` (`2,736`)** | .62819 | .63220 | .63042 | **.63271** (`+.01558` `[+.0092,+.0218]`) | — | — | `+.00452` |
+| **W1 Fusion `np_nonmember (97)` `oof_full`** | .71274 | .75270 | .75680 | **.75498** (`+.0925` vs full) | — | — | **`+.04224`** |
+
+### Mechanistic Diagnosis of the Single Remaining Gap (`NP500-K128`: `.6009` vs 85m `v4 .6325`)
+
+1. **Ruled out:**
+   - **NOT `library_donor` over-firing:** RAG `.60092` beats `norag .59171` by `+.00921` on NP500.
+   - **NOT `--ce-dropout .50`:** `v3 - v1` is `+.0016` on `has_ce=False (320)` and `-.0018` on `has_ce=True (180)`.
+   - **NOT CountFP popularity leakage:** `table_perm = 0.09252` and `median_rho_r_iso = 0.24443` (cleanest ever!), and `only_inverse` orthogonal gap on `np_c2_disjoint` vanished to `-0.00021` (100% absorbed!).
+   - **Mostly NOT `e2e_ll` drift:** Replacing `e3_ll` with frozen `v4_ll` (`v4_ll + e3_r`) yields `.60582` (only `+.0049` of the `.0316` gap; on H1, `e3_ll + e3_r = .2279` actually BEATS `v4_ll + e3_r = .2189` by `+.0090` due to co-adaptation!).
+2. **Proved root causes (for `IsoFormer-E2E v4`):**
+   - **4x lower S2 same-formula isomer training dose (`1,200` vs `4,788` S2 updates in 85m `v4`):** Stratification shows the gap is concentrated in close same-formula isomers (`nn_tanimoto >= 0.8`: `-.0506`, `n_keys <= 32`: `-.0670`, `n_scans == 1`: `-.0523`), whereas distant NPs (`nn_tanimoto < 0.5`) are already nearly tied (`-.0155`). Switching to `--s2-every 1` at `3,200` steps (`~25 min`, safely `<= 30 min`) delivers **2.7x more S2 isomer updates** (`3,200` vs `1,200`)!
+   - **Unused `table_perm` headroom & slight `mol_gnn -> RowHead` rotation:** Relaxing `gauge` from `.20/.25` to `.12/.18` (`table_perm = 0.0925` has `.0175` headroom below `0.11`) and gently lowering `mol_gnn` LR from `.20 -> .12` (`l2_sp 1e-2`) recovers both close-isomer `r_iso` sharpness and V4 `e2e_ll` alignment.

@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: omni-np
 arm: iso-e2e-native-physics
-status: running
-result: Native physics passed 86 core CPU, 32 mainline integration CPU and 15 CUDA fixtures; shared v3 Stage 3 throughput profile 26476 queued.
+status: completed
+result: Native physics passes 86 core CPU, 32 integration CPU, 15 CUDA fixtures and 48 signed v3 updates with live native gradients at 18.39 GiB device and 4.50 GiB anon.
 topics: omni, architecture, forward-model, spectrum-density, training-recipe, shortcut-leakage, eval-protocol, speed
 ---
 
@@ -54,3 +54,5 @@ CUDA `26451` passed all 15 fixtures in 24 wall-s and 23 CPU-s, at 1.5 GiB anon a
 ### 2026-11-25 · Shared v3 recipe
 
 The v2-based profile `26452` was canceled unadmitted. The [matched A/B record](2026-11-25_omni-np_iso-e2e-native-ab.md) binds replacement `26476` to the trunk owner's exact v3 recipe and contains its resource forecasts and downstream scoring protocol.
+
+Profile `26476` completed in 129.0 wall-s including an 85.04s first update and later first-shape overhead. Mean/median of updates 5–47 were .62339/.40860s. All reported native parameter groups received nonzero gradients. External VRAM/host anon peaks were 18.39/4.50 GiB. The [comparison record](2026-11-25_omni-np_iso-e2e-native-ab.md) tracks the matched held-out test.
