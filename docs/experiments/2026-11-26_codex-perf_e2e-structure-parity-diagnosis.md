@@ -48,3 +48,10 @@ backward inside this assay. The physical sample and comparison
 are unchanged. This lowers the forward-only allocator limit to
 5 GiB and the queue reservation to 6.25 GiB. Replace the
 unstarted 26774 with that bounded diagnostic.
+
+The shared controller leaves 3 GiB unallocated plus the
+running job's registered growth allowance. Training's live
+forward temporaries after saved activation release are
+estimated under 3.8 GiB. Bind that allocator cap and declare
+4.75 GiB to assay the same inputs within the shared envelope.
+Keep 26776's larger reservation for the true backward replay.
