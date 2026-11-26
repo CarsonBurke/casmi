@@ -68,6 +68,7 @@ from casmi.isoformer.library_route_plan import NativeRoutePlan, assert_route_lay
 from casmi.isoformer.library_topology import JointSiteContext, LibraryTopologyReadout
 from casmi.kernels.frag_pool import fragment_pool
 from casmi.kernels.gather import gather, segment_pool
+from casmi.kernels.mass_rope import axial_rotate
 from casmi.omni.query import PHASE_MASSES, phase_table, rotary_freqs, rotary_tables
 from casmi.omni.readout import (
     DMZ_MAX,
@@ -930,7 +931,7 @@ class AxialLayer(nn.Module):
         self,
         h: torch.Tensor,  # (B_q, K, P, d)
         rope: MassRoPE,
-        cos_r: torch.Tensor,  # (B_q * K, H, P, hd) pre-repeated once before the axial stack!
+        cos_r: torch.Tensor,  # (B_q, H, P, hd) for fused training, otherwise (B_q * K, H, P, hd)
         sin_r: torch.Tensor,  # (B_q * K, H, P, hd)
         peak_valid: torch.Tensor,  # (B_q, P)
         scan_idx: torch.Tensor,  # (B_q, P)
@@ -948,8 +949,12 @@ class AxialLayer(nn.Module):
         x = h.reshape(B_q * K, P, d)
         q, k, v = self.qkv_p(self.ln_p(x)).view(B_q * K, P, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
         q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
-        q = rope.apply(q, cos_r, sin_r)
-        k = rope.apply(k, cos_r, sin_r)
+        if cos_r.shape[0] != q.shape[0]:
+            q = axial_rotate(q, cos_r, sin_r, K)
+            k = axial_rotate(k, cos_r, sin_r, K)
+        else:
+            q = rope.apply(q, cos_r, sin_r)
+            k = rope.apply(k, cos_r, sin_r)
         a = _peak_attention_with_scan_bias(q, k, v, peak_valid, scan_idx, scan_bias, repeat_k=K)
         h = h + self.drop(self.out_p(a.transpose(1, 2).reshape(B_q, K, P, d)))
         if self.cand is not None:
@@ -2167,10 +2172,12 @@ class IsoFormer(nn.Module):
         # 4. Axial Comparative Stack (Arm 1A: Peak-axis only; Arm 1B: Peak-axis + Hard-Ctx Candidate-axis)
         # Detach `scan_bias` inside the K-replicated Axial stack so `flex_attention` backward performs ZERO
         # 38,400-way atomic adds into `(B_q, H, S, S)` (`scan_pair_mlp` trains cleanly via `Q_bag`'s 3 layers!).
-        # Pre-repeat RoPE tables ONCE before the axial loop instead of 2x per layer.
         ax_scan_bias = scan_bias.detach()
-        cos_r = cos.repeat_interleave(K, dim=0)
-        sin_r = sin.repeat_interleave(K, dim=0)
+        if self.training and cos.is_cuda and K > 1 and not (cos.requires_grad or sin.requires_grad):
+            cos_r, sin_r = cos, sin
+        else:
+            cos_r = cos.repeat_interleave(K, dim=0)
+            sin_r = sin.repeat_interleave(K, dim=0)
         struct_bias = self._compute_struct_bias(mol_tokens, bag.cand_mol, bag.cand_formula_id)
         ax_struct_bias = struct_bias.detach() if struct_bias is not None else None
         for layer in self.ax_layers:
