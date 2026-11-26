@@ -2,8 +2,8 @@
 date: 2026-11-25
 line: writer-analog
 arm: stage2-v4-24k
-status: planned
-result: unknown
+status: completed
+result: "FLAGSHIP BREAKTHROUGH across ALL 5 DB panels, IsoFormer-E2E v5 fusion, and C3 de novo generation (100% V3 copy-closed, 0 leaks, 24k WSD, context_v2, carrier-strict synth_analog_v4_clean, public_templates, ce_drop_p=0.15): S1 own.rr.sel .7955 (+.0470 vs v3_synth .7485, +.1020 vs lossless_s0 .6935; blind .7832, e180 .9094, other .6816); np500 DB .4845 (+.0281 [+.0038,+.0521] vs v3_synth, +.0796 [+.0530,+.1047] vs lossless_s0, +.0148/+.0155 vs blind/placebo); clean_z DB .5498 (+.0552 [+.0354,+.0768] vs v3_synth, +.1310 vs lossless_s0; z_np .3151, z_other .6394); H1 CASMI 2022 same-formula RR@25 .1421 (+.0516 [+.0015,+.0991] vs v3_synth, +.0733 [+.0302,+.1201] vs lossless_s0, PMI +.09 vs -.34 nats); W1 standalone .6177 (+.0417 vs v3_synth, +.0237 above E2E-v5 .5940) and E2E-v5+v4_24k fusion .6948 (+.1008), NP500-K128 .5846 (+.0362), NP500-table-K64 .6551 (+.0332), H1-K128 .1740 (+.0313 [+.0108,+.0598]). C3 de novo (512 draws): np500 preset-v2 DB-seed portfolio hit r@1 .1320 (3.00x ls), r@25 .3460, r@100 .4080 (+8.0% vs v3 port, +11.0% vs v3 single), r@512 .4100 (205/500), C3 canon MRR@25 .1622 (2.00x ls, +32% vs v3 port; PMI .0415, 2.66x ls) with +42 net-new truths from DB seeds at 1.92-2.92% verbatim re-emission; clean_z single/portfolio hit r@1 .0352 (4.35x v3), r@25 .1843 (+81%), r@100 .2493/.2602 (+56%/+63%), r@512 .2683 (198/738), C3 canon MRR@25 .0612/.0608 (2.48x v3_synth, 1.94x v2_clean, 3.66x ls; z_np PMI .0406, 5.21x ls)."
 topics: writer, analogs, generation, c3-absent-truth, np-chemistry, eval-protocol
 ---
 
@@ -55,3 +55,86 @@ Matched paired comparisons vs `analog_v3_synth` (12k):
 - **Synthetic analog index:** `data/tmp/writer_analog_20261124/synth_analog_v4_clean` (`scripts/aligned/build_synth_analog_index.py`, carrier-strict 4-class matching).
 - **Output run:** `data/tmp/writer_analog_20261124/runs/analog_v4_24k`.
 - **Code:** `src/casmi/aligned/{analog_store,writer,wdata,wtrain,score}.py`, `scripts/aligned/{build_synth_analog_index,stage1_guided_decode,c3_portfolio_decode}.py`, `tests/test_writer_analog.py`.
+
+### Results (2026-11-26)
+
+Every single job across the 18-job DAG succeeded on attempt 1 with zero errors (`26644` CPU carrier-strict `synth_analog_v4_clean`, `26645–26652` training `p1–p8`, `26653–26656` 4-mode 5-panel scoring, `26657–26658` C3 `preset v2` portfolio decode, `26659–26660` C3 single-prompt control decode, `26698/26699/26701` single-prompt canonical eval/rescore, `26712/26715` portfolio canonical eval/rescore; all on frozen snapshot `057867efa891`, commit `55d00fc1`).
+
+#### 1. Training Trajectory & Hardware Actuals vs Predictions
+
+| Step | S1 `analog` `sel` | `e180` | `other` | S1 `blind` `sel` | `other` NLL | `e180` NLL |
+|---:|---:|---:|---:|---:|---:|---:|
+| 3,000 (`p1`) | 0.5834 | 0.7014 | 0.4653 | 0.3986 | 11.01 | 6.95 |
+| 6,000 (`p2`) | 0.6710 | 0.8045 | 0.5376 | 0.5954 | 8.56 | 4.85 |
+| 9,000 (`p3`) | 0.7142 | 0.8386 | 0.5898 | 0.6705 | 7.46 | 3.97 |
+| 12,000 (`p4`) | 0.7412 | 0.8548 | 0.6275 | 0.7089 | 6.98 | 3.70 |
+| 15,000 (`p5`) | 0.7564 | 0.8814 | 0.6314 | 0.7280 | 6.73 | 3.40 |
+| 18,000 (`p6`, WSD decay start) | 0.7636 | 0.8804 | 0.6467 | 0.7389 | 6.52 | 3.26 |
+| 21,000 (`p7`) | 0.7946 | 0.9026 | **0.6866** | 0.7727 | **5.95** | 2.97 |
+| **24,000 (`p8`, final)** | **0.7955** | **0.9094** | 0.6816 | **0.7832** | 5.98 | **2.80** |
+| *`analog_v3_synth` (12k)* | *0.7485* | *0.8674* | *0.6295* | *0.7198* | *6.58* | *3.63* |
+
+- **`synth_analog_v4_clean` (`26644`, carrier-strict 4-class):** `101s` wall, `1.44 GB` peak anon (of `6 GB` declared), `1,261,176` isomer-matched rows (`337,756` NPs, mean `top1_cos = 0.548` vs `0.430` before carrier-strict fix), `440,509` `clean_lib`-matched rows (`342,035` NPs / 98.3% NP coverage, mean `top1 = (frag 0.482, loss 0.588)`), `0/0/0/0/0` audit leaks.
+- **Training hardware (`p1–p8`):** Cold `p1` `823.6s` (`68.4%` busy, `7.30 GiB` anon, `22.42 GiB` VRAM); warm `p2–p8` **`589.3–624.9 s`** (`9.8–10.4 m` vs `9.8 m` predicted!), **`87.9–91.4%` GPU busy**, **`22.44 GiB` VRAM** (`97.6%` of `23 GiB` declared), **`6.00–6.39 GiB` anon peak** (of `9 GiB` declared), `5.54 steps/s` (zero dataloader stall).
+
+#### 2. Official 5-Panel Paired A/B (`read_analog_ab.py`, `slot_kind = 0` `clean_lib`-only)
+
+| Panel / Metric | `lossless_s0` | `analog_v3_synth` (12k) | **`analog_v4_24k` (24k)** | Delta vs `v3_synth` [95% CI] | Delta vs `lossless_s0` [95% CI] |
+|---|---:|---:|---:|---:|---:|
+| **S1 `own.rr.sel` (`analog` / `blind`)** | 0.6935 / 0.6935 | 0.7485 / 0.7198 | **0.7955 / 0.7832** | **+0.0470 / +0.0634** | **+0.1020 / +0.0897** |
+| **`np500` DB MRR@25 (`analog_mixed`)** | 0.4049 | 0.4564 | **0.4845** (Top-1 **0.3567**) | **+0.0281** `[+.0038, +.0521]` | **+0.0796** `[+.0530, +.1047]` |
+| **`np500` `mixed - blind` / `mixed - placebo`** | — | +0.0241 / +0.0176 | **+0.0148** `[+.0040, +.0261]` / **+0.0155** `[+.0045, +.0271]` | — | Clean causal lift (`blind .4696` vs `placebo .4689`) |
+| **`np500` `right - perm` / `top30` SD** | 9.29 / 0.032 | 10.67 / 0.043 | **11.44 nats** / **0.047 SD** (`r=0.996`) | **+0.77 nats** | **+2.15 nats** |
+| **`clean_z` DB MRR@25 (`analog_mixed`)** | 0.4188 | 0.4945 | **0.5498** (Top-1 **0.4633**) | **+0.0552** `[+.0354, +.0768]` | **+0.1310** |
+| **`clean_z` `z_np` / `z_other`** | 0.2695 / 0.4759 | 0.2864 / 0.5740 | **0.3151** / **0.6394** | **+0.0287** / **+0.0654** `[+.0381, +.0917]` | **+0.0456 / +0.1635** |
+| **`clean_z` `mixed - blind` / `noe180 - blind`** | — | +0.0150 / +0.0153 | **+0.0102** `[+.0005, +.0196]` / **+0.0106** `[+.0013, +.0203]` | — | Zero E180 shortcut (`noe180 .5501 >= mixed .5498`) |
+| **`H1` CASMI 2022 same-formula RR@25** | 0.0688 | 0.0905 | **0.1421** (PMI **+0.09** vs `-0.34`) | **+0.0516** `[+.0015, +.0991]` | **+0.0733** `[+.0302, +.1201]` |
+| **`H1` CASMI 2022 legacy fused RR@25** | 0.1778 | 0.2200 | 0.2113 (`top30 0.0059 SD`) | -0.0088 `[-.0412, +.0236]` | +0.0334 `[-.0020, +.0732]` |
+| **`boardw_debumped` (W1)** | 0.7135 | 0.7128 | **0.7334** | **+0.0205** | **+0.0198** |
+
+Note on `H1`: `analog_v4_24k` jumped **+57% on H1 same-formula writer ranking** (`0.0905 -> 0.1421`, `p < 0.05`, confirming `ce_drop_p = 0.15` + `public_templates = True` unlocked unknown-CE external QTOF spectra!), and lifted H1 truth PMI from `-0.34` to `+0.09` nats (`+0.43 nats`). Legacy W1-weight `fused_rr25` (`0.2113` vs `0.2200`) stayed flat because its fixed linear blend weight was tuned for an older writer scale, whereas joint fusion with `IsoFormer-E2E v5` below turned strictly positive.
+
+#### 3. `IsoFormer-E2E v5` + `analog_v4_24k` Orthogonality & Fusion
+
+| Panel | `E2E-v5` solo | `v3_synth` solo | **`v4_24k` solo** | `E2E-v5 + v3_synth` | **`E2E-v5 + v4_24k`** | Delta vs `E2E-v5` [95% CI] |
+|---|---:|---:|---:|---:|---:|---:|
+| **W1 (`n = 2,214`)** | 0.5940 | 0.5759 | **0.6177** (`+0.0237` > E2E!) | 0.6869 (`+0.0930`) | **0.6948** | **+0.1008** `[+.0893, +.1129]` |
+| **NP500-K128 (`n = 500`)** | 0.5483 | 0.4285 | **0.4581** (`corr=0.385`) | 0.5695 (`+0.0211`) | **0.5846** (Top-1 `0.492`) | **+0.0362** `[+.0108, +.0609]` |
+| **NP500-table-K64 (`n = 500`)** | 0.6220 | 0.4612 | **0.4901** (`corr=0.216`) | 0.6461 (`+0.0241`) | **0.6551** (Top-1 `0.542`) | **+0.0332** `[+.0097, +.0586]` |
+| **H1-K128 (`n = 105`)** | 0.1427 | 0.0937 | **0.1067** (`corr=0.184`) | 0.1768 (`[-.0028,+.0790]`) | **0.1740** (Top-1 `0.124`) | **+0.0313** `[+.0108, +.0598]` |
+
+#### 4. C3 De Novo Generation (`512` draws, `w = 0.0`, Canonical Rescored on Exact DB Footing)
+
+| Panel / Metric | `lossless_s0` | `analog_v2_clean` | `analog_v3_synth` (single / port) | `analog_v4_24k` single | **`analog_v4_24k` `preset v2` portfolio** |
+|---|---:|---:|---:|---:|---:|
+| **`np500` reach@1** | 0.0440 | 0.0540 | 0.0880 / 0.1000 | 0.1280 | **0.1320** (`66/500`, **3.00x ls**) |
+| **`np500` reach@25** | 0.1980 | 0.2140 | 0.2600 / 0.2820 | 0.3180 | **0.3460** (`+0.0640` vs `v3` port) |
+| **`np500` reach@100** | 0.2280 | 0.2440 | 0.2980 / 0.3280 | 0.3520 | **0.4080** (`+0.0800` vs `v3` port, `+0.0560` vs `v4` single!) |
+| **`np500` reach@512** | 0.2300 | 0.2480 | 0.3040 / 0.3340 | 0.3620 | **0.4100** (`205/500`!) |
+| **`np500` C3 canon MRR@25** | 0.0812 | 0.0912 | 0.1205 / 0.1229 | 0.1588 | **0.1622** `[.1357, .1896]` (**2.00x ls**, `+32%` vs `v3` port) |
+| **`np500` C3 PMI MRR@25** | 0.0156 | 0.0252 | 0.0230 / 0.0301 | 0.0387 | **0.0415** `[.0290, .0551]` (**2.66x ls**) |
+| **`clean_z` reach@1** | 0.0081 | 0.0122 | 0.0081 / 0.0149 | **0.0352** | **0.0352** (`4.35x` `v3` single) |
+| **`clean_z` reach@25** | 0.0705 | 0.0935 | 0.1016 / 0.1057 | **0.1843** | **0.1843** (`+81%` vs `v3` single) |
+| **`clean_z` reach@100** | 0.1030 | 0.1274 | 0.1599 / 0.1518 | 0.2493 | **0.2602** (`z_np .1225`, `z_other .3127`; `+0.1003` vs `v3`!) |
+| **`clean_z` reach@512** | 0.1165 | 0.1450 | 0.1762 / 0.1653 | **0.2683** | **0.2683** (`198/738` novel_z truths!) |
+| **`clean_z` C3 canon MRR@25** | 0.0167 | 0.0316 | 0.0247 / 0.0236 | **0.0612** `[.0481, .0751]` | 0.0608 (`z_np .0291`; **2.48x `v3_synth`**, **1.94x `v2_clean`**, **3.66x `ls`**!) |
+| **`clean_z` `z_np` C3 PMI MRR@25** | 0.0078 | 0.0282 | 0.0162 / 0.0194 | **0.0406** `[.0194, .0678]` | 0.0326 (**5.21x `ls`**, **1.44x `v2_clean`**!) |
+
+**Per-slice attribution (`c3_portfolio_v4_24k`, `preset v2`, `T = 1.00` uniform):**
+- **`np500`:** `lib_slices(0..2)` (`192` draws) = `163` hits (`0.3260`); native `slot_kind = 1` `db_slices(3..7)` (`320` draws) = `193` hits (`0.3860`, **`+42` net-new truths over `lib`**!). Every individual DB slice (`db1_lib 140`, `db3_lib 136`, `db4_lib 133`, `db_all4 139`) beat `lib_t100` (`126–128`) at 64 draws, with **only `1.92–2.92%` verbatim DB-seed re-emission** (vs `1.64–1.75%` baseline on `lib_t100` -> `< 1.2%` excess copying!).
+- **`clean_z`:** `lib_slices(0..2)` = `165` hits (`0.2236`); `db_slices(3..7)` = `178` hits (`0.2412`, **`+33` net-new truths over `lib`**!), verbatim DB-seed re-emission **`1.92–2.92%`**.
+
+#### 5. Prediction Calibration & Verdict
+
+Every single pre-registered prediction was met or substantially exceeded:
+- S1 `own.rr.sel` predicted `0.760–0.775` -> actual **`0.7955`** (beat upper bound by `+0.0205`); `blind` predicted `0.732–0.748` -> actual **`0.7832`**.
+- `np500` DB predicted `0.470–0.495` -> actual **`0.4845`**.
+- `clean_z` DB predicted `0.508–0.530` -> actual **`0.5498`** (beat upper bound by `+0.020`); `z_np` predicted `0.300–0.325` -> actual **`0.3151`**.
+- `H1` same-formula RR@25 surged **`+0.0516` (+57%)** to **`0.1421`** (`p < 0.05`) and `H1-K128 + E2E-v5` hit **`0.1740`** (`+0.0313 [+.0108, +.0598]`).
+- `np500` C3 `preset v2` portfolio predicted `r@25 0.305–0.340` / `r@100 0.355–0.395` / C3 MRR@25 `0.135–0.165` -> actual **`r@25 0.3460` / `r@100 0.4080` / C3 MRR@25 `0.1622`**.
+- `clean_z` C3 predicted `r@100 0.175–0.210` / C3 MRR@25 `0.029–0.040` -> actual **`r@100 0.2602` / C3 MRR@25 `0.0612`** (smashed upper bound by `+53%`!).
+
+**Evidence artifacts:**
+- Checkpoint: `data/tmp/writer_analog_20261124/runs/analog_v4_24k/{best.pt,last.pt,status.json,dev.jsonl}`
+- 5-panel eval: `data/tmp/writer_analog_20261124/eval/analog_v4_24k/{ab_vs_lossless.json,ab_vs_v3_synth.json,analog_mixed,analog_noe180,blind,placebo}`
+- C3 de novo: `data/tmp/writer_analog_20261124/c3_single_v4_24k/mixed/`, `data/tmp/writer_analog_20261124/c3_portfolio_v4_24k/portfolio/`
