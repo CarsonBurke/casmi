@@ -50,9 +50,11 @@ def self_rank(rows: pl.DataFrame, meta: pl.DataFrame, score: str) -> np.ndarray:
     return full
 
 
-def compare(parent: Path, treatment: Path, parent_db: Path, treated_db: Path, fixed: bool) -> tuple[dict, dict]:
+def compare(parent: Path, treatment: Path, parent_db: Path, treated_db: Path, fixed: bool,
+            panels: tuple[str, ...] = tuple(PANELS), generated_null: Path | None = None) -> tuple[dict, dict]:
     result, files = {}, {}
-    for panel, filename in PANELS.items():
+    for panel in panels:
+        filename = PANELS[panel]
         meta_file = parent / f"{panel}_meta.parquet"
         meta = pl.read_parquet(meta_file)
         a_file = parent / f"{panel}_w0p00_canon.parquet"
@@ -80,6 +82,14 @@ def compare(parent: Path, treatment: Path, parent_db: Path, treated_db: Path, fi
         a = frozen_prior(a, a)
         if fixed:
             b = a if same_draws else frozen_prior(b, a)
+        elif generated_null is not None:
+            null_file = generated_null / b_file.name
+            null = pl.read_parquet(null_file)
+            identity = [*KEY, "formula"]
+            if not b.select(identity).sort(identity).equals(null.select(identity).sort(identity)):
+                raise ValueError(f"{panel} the parent null scores address different generated drawings")
+            b = frozen_prior(b, null)
+            files[panel].append(null_file)
         reach = _summarize(pl.read_parquet(a_reach_file))
         treatment_reach = reach if fixed else _summarize(pl.read_parquet(b_reach_file))
         result[panel] = {
@@ -87,7 +97,7 @@ def compare(parent: Path, treatment: Path, parent_db: Path, treated_db: Path, fi
             "parent_reach": reach, "treatment_reach": treatment_reach,
             "self_rank": {}, "with_db_rivals": {},
         }
-        for score in SCORES if fixed else SCORES[:2]:
+        for score in SCORES if fixed or generated_null is not None else SCORES[:2]:
             self_a = self_rank(a, meta, score)
             self_b = self_a if same_draws else self_rank(b, meta, score)
             result[panel]["self_rank"][score] = {
@@ -109,9 +119,13 @@ def main() -> None:
     parser.add_argument("--parent-db", type=Path, required=True)
     parser.add_argument("--treatment-db", type=Path, required=True)
     parser.add_argument("--fixed", action="store_true")
+    parser.add_argument("--generated-null", type=Path,
+                        help="Untouched parent canonical score tape on the treatment's regenerated candidates")
+    parser.add_argument("--panel", choices=tuple(PANELS), action="append")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    result, files = compare(args.parent, args.treatment, args.parent_db, args.treatment_db, args.fixed)
+    result, files = compare(args.parent, args.treatment, args.parent_db, args.treatment_db, args.fixed,
+                            tuple(args.panel or PANELS), args.generated_null)
     receipt.write(args.out, receipt.receipt(files, result))
     print(json.dumps(result), flush=True)
 
