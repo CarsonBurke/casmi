@@ -2,7 +2,7 @@
 date: 2026-11-25
 line: gemini
 arm: pretrain-qbag-v1
-status: planned
+status: running
 result: "unknown"
 topics: architecture, inverse, neural-ranker, np-chemistry, training-recipe, shortcut-leakage, spectrum-density
 code: src/casmi/isoformer/pretrain_qbag.py, src/casmi/isoformer/model.py, src/casmi/isoformer/contrastive.py
@@ -30,6 +30,7 @@ Can **Stage A full-corpus pretraining** of `IsoFormer`'s **own native wide, dens
   - CSLS InfoNCE + `iso_infonce` + `offdiag_gauge` + `BitHead` + NorMuon/AdamW + EMA: `~10–20 ms`.
   - Analytic total: `~20–40 ms/step` -> `20,000` steps (`5.12M` multi-scan bags = `~3.2x` full corpus passes, `70%` NP/pub-weighted!) in **`~7–14 min`** (capped at `28m`).
 - Memory minimum: mmap spectra + mmap `switch-pack` sidecar + `2` CPU workers -> host anon peak `~3.0–4.0 GiB` (declare `6.0G`), GPU VRAM peak `~4.0–5.5 GiB` (declare `8.0G`, backfill-friendly alongside larger jobs!).
+- **Submitted Chain (snapshot `8393b7c995c8`, `HEAD a6d41ef7`, `dirty: false`):** fit `mlq 26592` (`28m`, `6.0G/8.0G`, `4` CPUs, `20,000` steps), standalone eval gate `mlq 26594` (`8m`, `5.0G/6.0G`, `2` CPUs, `--after-success 26592`).
 
 ### Pre-Registered Predictions & Falsifiers
 
