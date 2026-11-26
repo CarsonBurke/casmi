@@ -420,6 +420,53 @@ def _prepare_table_units(table_dir, sel, queries, store, spectra, ct, cands, max
     return sel, rs, shapes, bucket
 
 
+def _transfer_scores(res, cands: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
+    """Coalesce per-batch GPU score tensors into one device-to-host transfer."""
+    stacked = torch.stack(
+        (
+            res.score.reshape(-1),
+            res.ll_weighted.reshape(-1),
+            res.r_iso.reshape(-1),
+            res.w_ll.repeat_interleave(cands),
+        ),
+        dim=0,
+    )
+    if res.z_absent is None:
+        arr = stacked.cpu().numpy()
+        return arr[0], arr[1], arr[2], arr[3], None
+    za = res.z_absent.reshape(-1)
+    flat = torch.cat((stacked.reshape(-1), za), dim=0).cpu().numpy()
+    n = stacked.shape[1]
+    arr = flat[: 4 * n].reshape(4, n)
+    return arr[0], arr[1], arr[2], arr[3], flat[4 * n :]
+
+
+def _load_compiled_scoring_bundle(
+    ckpt_path: Path,
+    device: torch.device,
+    *,
+    backbone_ckpt: Path | None = None,
+    backbone_sha256: str | None = None,
+) -> tuple[IsoFormer, IsoFormerConfig, OmniModel, Path]:
+    """Load axial model + backbone overlay once (optionally verifying a relocated SHA-256) and compile hot blocks."""
+    ck = load_checkpoint(ckpt_path)
+    bb_path = _backbone_path(ck)
+    if backbone_sha256 is not None and backbone_ckpt is None:
+        raise ValueError("a relocated backbone requires both --backbone-ckpt and --backbone-sha256")
+    if backbone_ckpt is not None:
+        if backbone_sha256 is not None and (
+            file_digest(backbone_ckpt)["sha256"] != backbone_sha256
+            or (bb_path.is_file() and file_digest(bb_path)["sha256"] != backbone_sha256)
+        ):
+            raise ValueError("the relocated backbone differs from the bound training backbone")
+        bb_path = backbone_ckpt
+    model, mcfg = _load_axial(ck, device)
+    if device.type == "cuda":
+        model.compile_hot_blocks()
+    backbone = _load_scoring_backbone(ck, ckpt_path, bb_path, device)
+    return model, mcfg, backbone, bb_path
+
+
 @torch.no_grad()
 def score_table(
     ckpt_path: Path,
@@ -440,6 +487,7 @@ def score_table(
     backbone_ckpt: Path | None = None,
     raw_spectra_store: Path | None = None,
     fp_sidecar_path: Path | None = None,
+    loaded_models: tuple[IsoFormer, IsoFormerConfig, OmniModel, Path] | None = None,
 ) -> None:
     """Score a packed omni table (`np500/table`, `np500/table_perm`, `data/e2s/omni/w1`, or `w1-rest`)."""
     from concurrent.futures import ThreadPoolExecutor
@@ -562,9 +610,13 @@ def score_table(
     colls = [odata.QueryReadCollator(store, spectra, sh, raw_peaks=raw_peaks) for sh in shapes]
     layouts = [sh.layout()[0] for sh in shapes]
 
-    model, mcfg, backbone = load_scoring_models(ckpt_path, device, backbone_ckpt=backbone_ckpt)
-    if device.type == "cuda":
-        model.compile_hot_blocks()
+    owns_models = loaded_models is None
+    if loaded_models is None:
+        model, mcfg, backbone, _bb_path = _load_compiled_scoring_bundle(
+            ckpt_path, device, backbone_ckpt=backbone_ckpt
+        )
+    else:
+        model, mcfg, backbone, _bb_path = loaded_models
     b_summary = ", ".join(
         f"b{bi}:{int((bucket == bi).sum())} (inst={sh.spectra},e={sh.edges})" for bi, sh in enumerate(shapes)
     )
@@ -642,10 +694,7 @@ def score_table(
                     bag = bag._replace(ctx_mask=mask)
                     overflow.add_(bb.edge_overflow.sum())
                 res = model(bb, bag)
-            s_flat = res.score.reshape(-1).cpu().numpy()
-            l_flat = res.ll_weighted.reshape(-1).cpu().numpy()
-            r_flat = res.r_iso.reshape(-1).cpu().numpy()
-            w_flat = res.w_ll.repeat_interleave(cands).cpu().numpy()
+            s_flat, l_flat, r_flat, w_flat, _ = _transfer_scores(res, cands)
             out_score[cids] = s_flat[gpos]
             out_ll[cids] = l_flat[gpos]
             out_r[cids] = r_flat[gpos]
@@ -701,7 +750,7 @@ def score_table(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     final_df.write_parquet(out_path)
     print(f"Wrote {out_path} ({final_df.height:,} rows) in {time.perf_counter()-t0:.1f}s", flush=True)
-    if device.type == "cuda":
+    if owns_models and device.type == "cuda":
         del model, backbone
         torch.cuda.empty_cache()
 
@@ -750,6 +799,8 @@ def score_bags(
     bag_ids: Sequence[int] | None = None,
     backbone_ckpt: Path | None = None,
     backbone_sha256: str | None = None,
+    also_norag_out: Path | None = None,
+    loaded_models: tuple[IsoFormer, IsoFormerConfig, OmniModel, Path] | None = None,
 ) -> None:
     """Score a frozen Stage 3 eval view (`bags.parquet` + `lists_s3.parquet`) emitting `(bag_id, qid, ik14, score, ..., z_absent, p_absent)`.
 
@@ -788,22 +839,19 @@ def score_bags(
     if bag_lane is not None and int(lists_df.filter("ok").group_by("bag_id").len()["len"].max() or 0) > cands:
         raise ValueError("held lane scoring requires an unchunked candidate list for each bag")
     lists_df = lists_df.with_row_index("_row_id")
-    ck = load_checkpoint(ckpt_path)
-    bb_path = _backbone_path(ck)
-    if (backbone_ckpt is None) != (backbone_sha256 is None):
-        raise ValueError("a relocated backbone requires a verified SHA-256")
-    if backbone_ckpt is not None:
-        if (file_digest(backbone_ckpt)["sha256"] != backbone_sha256
-                or (bb_path.is_file() and file_digest(bb_path)["sha256"] != backbone_sha256)):
-            raise ValueError("the relocated backbone differs from the bound training backbone")
-        bb_path = backbone_ckpt
-    model, mcfg = _load_axial(ck, device)
+    if also_norag_out is not None and not library_map:
+        raise ValueError("--also-norag-out requires --library-sidecar")
+    owns_models = loaded_models is None
+    if loaded_models is None:
+        if (backbone_ckpt is None) != (backbone_sha256 is None):
+            raise ValueError("a relocated backbone requires a verified SHA-256")
+        model, mcfg, backbone, bb_path = _load_compiled_scoring_bundle(
+            ckpt_path, device, backbone_ckpt=backbone_ckpt, backbone_sha256=backbone_sha256
+        )
+    else:
+        model, mcfg, backbone, bb_path = loaded_models
     if library_map and (not mcfg.library_analog or mcfg.use_cand_ev):
         raise ValueError("library sidecars require the peak-evidence model with scalar evidence disabled")
-    if device.type == "cuda":
-        model.compile_hot_blocks()
-    backbone = _load_scoring_backbone(ck, ckpt_path, bb_path, device)
-    del ck
     amp_dt = device_amp_dtype(device) if device.type == "cuda" else torch.float32
     carrier = adduct_carrier_array(backbone) if mcfg.use_subformula_ann else None
     eff_p_max = p_max_override if p_max_override > 0 else mcfg.p_max
@@ -818,8 +866,15 @@ def score_bags(
     out_r = np.full(n_total, np.nan, dtype=np.float64)
     out_wll = np.full(n_total, np.nan, dtype=np.float64)
     bag_z_abs: dict[int, float] = {}
+    if also_norag_out is not None:
+        out_score_nr = np.full(n_total, np.nan, dtype=np.float64)
+        out_ll_nr = np.full(n_total, np.nan, dtype=np.float64)
+        out_r_nr = np.full(n_total, np.nan, dtype=np.float64)
+        out_wll_nr = np.full(n_total, np.nan, dtype=np.float64)
+        bag_z_abs_nr: dict[int, float] = {}
     read_bindings = {"checkpoint": ckpt_path, "bags": bags_dir / "bags.parquet",
                      "candidates": bags_dir / "lists_s3.parquet", "backbone": bb_path}
+    read_bindings_nr = dict(read_bindings) if also_norag_out is not None else None
 
     sources = lists_df["source"].unique().to_list() if "source" in lists_df.columns else ["default"]
     for src in sources:
@@ -827,6 +882,8 @@ def score_bags(
         if tdir is None:
             raise ValueError(f"No table directory provided for source={src!r} (got keys {list(table_map)})")
         read_bindings[f"{src}/table"] = tdir / "build.json"
+        if read_bindings_nr is not None:
+            read_bindings_nr[f"{src}/table"] = tdir / "build.json"
         loaded = oeval.load_table(tdir)
         if isinstance(loaded, pl.DataFrame):
             raise ValueError(f"{tdir} has no scorable cells")
@@ -845,6 +902,8 @@ def score_bags(
         ep = tdir / "edges.npz"
         if bag_lane is not None:
             read_bindings[f"{src}/edges"] = ep
+            if read_bindings_nr is not None:
+                read_bindings_nr[f"{src}/edges"] = ep
             if not ep.is_file():
                 raise ValueError("held lane scoring requires counted native geometry")
         ct = CostTables(store, spectra, ep if ep.exists() else None)
@@ -945,6 +1004,8 @@ def score_bags(
         fp_sc = FpSidecar(fp_dir) if fp_dir is not None else None
         if fp_dir is not None:
             read_bindings[f"{src}/fp_sidecar"] = fp_dir / "manifest.json"
+            if read_bindings_nr is not None:
+                read_bindings_nr[f"{src}/fp_sidecar"] = fp_dir / "manifest.json"
 
         def _collate(bi: int, *, bucket=bucket, colls=colls, rs=rs, shapes=shapes,
                      layouts=layouts, sidecar=sidecar, uq_bag_id=uq_bag_id, fp_sc=fp_sc, instance_edges=instance_edges):
@@ -1031,11 +1092,13 @@ def score_bags(
                                 pinned[loc_u, : min(ctx_k, cands)] = bag.cand_valid[loc_u, : min(ctx_k, cands)]
                         bag = bag._replace(ctx_mask=pinned)
                     res = model(bb, bag, library_features=evidence, route_plan=pre.route_plan)
+                    res_nr = (
+                        model(bb, bag, library_features=None, route_plan=None)
+                        if also_norag_out is not None
+                        else None
+                    )
 
-                s_flat = res.score.reshape(-1).cpu().numpy()
-                l_flat = res.ll_weighted.reshape(-1).cpu().numpy()
-                r_flat = res.r_iso.reshape(-1).cpu().numpy()
-                w_flat = res.w_ll.repeat_interleave(cands).cpu().numpy()
+                s_flat, l_flat, r_flat, w_flat, za_np = _transfer_scores(res, cands)
                 pri_m = sel_pri[cids]
                 oid = sel_orig[cids[pri_m]]
                 gp = gpos[pri_m]
@@ -1043,40 +1106,140 @@ def score_bags(
                 out_ll[oid] = l_flat[gp]
                 out_r[oid] = r_flat[gp]
                 out_wll[oid] = w_flat[gp]
-                if res.z_absent is not None:
-                    za_np = res.z_absent.cpu().numpy()
+                if za_np is not None:
                     u_a, u_e = int(starts_u[b]), int(rs.ends[b])
                     for loc_u, u_idx in enumerate(range(u_a, u_e)):
                         if uq_is_first[u_idx]:
                             bid = int(uq_bag_id[u_idx])
                             bag_z_abs[bid] = float(za_np[loc_u])
+                if res_nr is not None:
+                    sn, ln, rn, wn, zan = _transfer_scores(res_nr, cands)
+                    out_score_nr[oid] = sn[gp]
+                    out_ll_nr[oid] = ln[gp]
+                    out_r_nr[oid] = rn[gp]
+                    out_wll_nr[oid] = wn[gp]
+                    if zan is not None:
+                        u_a, u_e = int(starts_u[b]), int(rs.ends[b])
+                        for loc_u, u_idx in enumerate(range(u_a, u_e)):
+                            if uq_is_first[u_idx]:
+                                bid = int(uq_bag_id[u_idx])
+                                bag_z_abs_nr[bid] = float(zan[loc_u])
                 if (b + 1) % 200 == 0 or (b + 1) == n_batches:
                     release_random()
                     print(f"  [{src}] batch {b+1}/{n_batches} ({time.perf_counter()-t0:.1f}s)", flush=True)
 
-    # Compute full-bag calibrated P(absent) per bag_id
-    out_zabs, out_pabs = bag_absent_probabilities(out_score, lists_df["bag_id"].to_numpy(), bag_z_abs)
+    def _emit_bags(path: Path, scores_a: np.ndarray, ll_a: np.ndarray, r_a: np.ndarray, w_a: np.ndarray,
+                   z_map: dict[int, float], bindings: dict[str, Path], *, ablated: bool) -> None:
+        out_zabs, out_pabs = bag_absent_probabilities(scores_a, lists_df["bag_id"].to_numpy(), z_map)
+        final_df = lists_df.select("bag_id", "qid", "ik14").with_columns(
+            score=pl.Series(scores_a),
+            ll_weighted=pl.Series(ll_a),
+            r_iso=pl.Series(r_a),
+            w_ll=pl.Series(w_a),
+            z_absent=pl.Series(out_zabs),
+            p_absent=pl.Series(out_pabs),
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        final_df.write_parquet(path)
+        if mcfg.library_analog or bag_lane is not None or fixed_anchors:
+            report = receipt.receipt(bindings, {"candidates": cands, "ctx_k": ctx_k, "p_max": eff_p_max,
+                                                "hits": hits, "library_ablated": ablated,
+                                                "bag_lane": bag_lane, "fixed_anchors": fixed_anchors})
+            report["output"] = receipt.file_digest(path)
+            receipt.write(path.with_suffix(".receipt.json"), report)
+        print(f"Wrote {path} ({final_df.height:,} rows, n_zabs={len(z_map)}) in {time.perf_counter()-t0:.1f}s", flush=True)
 
-    final_df = lists_df.select("bag_id", "qid", "ik14").with_columns(
-        score=pl.Series(out_score),
-        ll_weighted=pl.Series(out_ll),
-        r_iso=pl.Series(out_r),
-        w_ll=pl.Series(out_wll),
-        z_absent=pl.Series(out_zabs),
-        p_absent=pl.Series(out_pabs),
-    )
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    final_df.write_parquet(out_path)
-    if mcfg.library_analog or bag_lane is not None or fixed_anchors:
-        report = receipt.receipt(read_bindings, {"candidates": cands, "ctx_k": ctx_k, "p_max": eff_p_max,
-                                                 "hits": hits, "library_ablated": not bool(library_map),
-                                                 "bag_lane": bag_lane, "fixed_anchors": fixed_anchors})
-        report["output"] = receipt.file_digest(out_path)
-        receipt.write(out_path.with_suffix(".receipt.json"), report)
-    print(f"Wrote {out_path} ({final_df.height:,} rows, n_zabs={len(bag_z_abs)}) in {time.perf_counter()-t0:.1f}s", flush=True)
-    if device.type == "cuda":
+    _emit_bags(out_path, out_score, out_ll, out_r, out_wll, bag_z_abs, read_bindings, ablated=not bool(library_map))
+    if also_norag_out is not None and read_bindings_nr is not None:
+        _emit_bags(
+            also_norag_out, out_score_nr, out_ll_nr, out_r_nr, out_wll_nr, bag_z_abs_nr,
+            read_bindings_nr, ablated=True,
+        )
+    if owns_models and device.type == "cuda":
         del model, backbone
         torch.cuda.empty_cache()
+
+
+@torch.no_grad()
+def score_suite(
+    ckpt_path: Path,
+    jobs: Sequence[Mapping[str, object]],
+    *,
+    backbone_ckpt: Path | None = None,
+    backbone_sha256: str | None = None,
+) -> None:
+    """Run multiple `score_bags` / `score_table` jobs in one process reusing compiled axial + backbone weights."""
+    torch._dynamo.config.recompile_limit = 32
+    use_expandable_segments()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        require_fp32_matmul(device)
+    if (backbone_ckpt is None) != (backbone_sha256 is None) and backbone_sha256 is not None:
+        raise ValueError("a relocated backbone requires both --backbone-ckpt and --backbone-sha256")
+    bundle = _load_compiled_scoring_bundle(
+        ckpt_path, device, backbone_ckpt=backbone_ckpt, backbone_sha256=backbone_sha256
+    )
+    try:
+        for job in jobs:
+            kind = str(job["kind"])
+            if kind == "bags":
+                out_p = Path(str(job["out"]))
+                also_nr = Path(str(job["also_norag_out"])) if job.get("also_norag_out") else None
+                if job.get("skip_existing"):
+                    main_ok = out_p.is_file() and out_p.stat().st_size > 0
+                    nr_ok = also_nr is None or (also_nr.is_file() and also_nr.stat().st_size > 0)
+                    if main_ok and nr_ok:
+                        continue
+                tmap = {str(k): Path(str(v)) for k, v in dict(job.get("table_map", {})).items()}
+                if job.get("table"):
+                    tmap.setdefault("default", Path(str(job["table"])))
+                lmap = {str(k): Path(str(v)) for k, v in dict(job.get("library_map", {})).items()} or None
+                fmap = {str(k): Path(str(v)) for k, v in dict(job.get("fp_map", {})).items()} or None
+                score_bags(
+                    ckpt_path,
+                    Path(str(job["bags_dir"])),
+                    tmap,
+                    out_p,
+                    cands=int(job.get("cands", 128)),
+                    ctx_k=int(job.get("ctx_k", 32)),
+                    max_units=int(job.get("max_units", 1)),
+                    hits=int(job.get("hits", 32)),
+                    p_max_override=int(job.get("p_max_eval", 0)),
+                    library_map=lmap,
+                    fp_map=fmap,
+                    bag_lane=str(job["bag_lane"]) if job.get("bag_lane") else None,
+                    fixed_anchors=bool(job.get("fixed_anchors", False)),
+                    also_norag_out=also_nr,
+                    loaded_models=bundle,
+                )
+            elif kind == "table":
+                out_p = Path(str(job["out"]))
+                if job.get("skip_existing") and out_p.is_file() and out_p.stat().st_size > 0:
+                    continue
+                score_table(
+                    ckpt_path,
+                    Path(str(job["table"])),
+                    out_p,
+                    pool=str(job.get("pool", "")),
+                    mode=str(job.get("mode", "full")),
+                    proposal_path=Path(str(job["proposal"])) if job.get("proposal") else None,
+                    partner_proposal_path=Path(str(job["partner_proposal"])) if job.get("partner_proposal") else None,
+                    nomination_path=Path(str(job["nomination"])) if job.get("nomination") else None,
+                    topk=int(job.get("topk", 64)),
+                    extra_random=int(job.get("extra_random", 0)),
+                    max_units=int(job.get("max_units", 2)),
+                    hits=int(job.get("hits", 32)),
+                    p_max_override=int(job.get("p_max_eval", 0)),
+                    seed=int(job.get("seed", 0)),
+                    fp_sidecar_path=Path(str(job["fp_sidecar"])) if job.get("fp_sidecar") else None,
+                    loaded_models=bundle,
+                )
+            else:
+                raise ValueError(f"unknown score-suite job kind {kind!r}")
+    finally:
+        if device.type == "cuda":
+            del bundle
+            torch.cuda.empty_cache()
 
 
 def merge_w1(w1_path: Path, w1_rest_path: Path, out_path: Path) -> None:
@@ -1552,6 +1715,14 @@ def main(argv: list[str] | None = None) -> None:
                     help="optional CSR CountFP sidecar directory (DIR or SOURCE=DIR)")
     bp.add_argument("--backbone-ckpt", type=Path, help="relocated frozen Omni checkpoint with matching SHA-256")
     bp.add_argument("--backbone-sha256", help="independently pinned SHA-256 for the relocated backbone")
+    bp.add_argument("--also-norag-out", default="",
+                    help="emit the matching library-ablated parquet + receipt reusing the same backbone extraction")
+
+    su = sub.add_parser("score-suite")
+    su.add_argument("--ckpt", required=True)
+    su.add_argument("--spec", required=True, help="JSON file containing a list of score-bags/score-table job dicts")
+    su.add_argument("--backbone-ckpt", type=Path)
+    su.add_argument("--backbone-sha256")
 
     args = p.parse_args(argv)
     if args.cmd == "score-table":
@@ -1609,6 +1780,17 @@ def main(argv: list[str] | None = None) -> None:
             library_map=library_map,
             fp_map=fp_map or None,
             bag_lane=args.bag_lane,
+            backbone_ckpt=args.backbone_ckpt,
+            backbone_sha256=args.backbone_sha256,
+            also_norag_out=Path(args.also_norag_out) if args.also_norag_out else None,
+        )
+    elif args.cmd == "score-suite":
+        jobs = json.loads(Path(args.spec).read_text())
+        if not isinstance(jobs, list) or not jobs:
+            p.error("--spec must contain a non-empty JSON list of jobs")
+        score_suite(
+            Path(args.ckpt),
+            jobs,
             backbone_ckpt=args.backbone_ckpt,
             backbone_sha256=args.backbone_sha256,
         )
