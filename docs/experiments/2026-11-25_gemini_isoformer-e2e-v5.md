@@ -2,7 +2,7 @@
 date: 2026-11-25
 line: gemini
 arm: isoformer-e2e-v5
-status: planned
+status: running
 result: "unknown"
 topics: architecture, omni, neural-ranker, np-chemistry, training-recipe, library-matching, analogs, shortcut-leakage, spectrum-density, forward-model, c3-absent-truth
 code: src/casmi/isoformer/model.py, src/casmi/isoformer/train.py, src/casmi/isoformer/train_s3.py, src/casmi/isoformer/library_topology.py, src/casmi/isoformer/library_route_plan.py, src/casmi/isoformer/route_kernel.py, src/casmi/isoformer/eval.py
@@ -32,6 +32,7 @@ Can **`IsoFormer-E2E v5`** — combining:
 - Added cost of CPU-staged `--library-topology --library-route-events live` (`iso-rag 26538` measured): `+0.55 ms/step` on `501` site-bearing S3 steps (`< 0.3 s` total GPU across entire fit!) + `< 0.15 GiB` VRAM + tiny `5`-param zero-init `LibraryTopologyReadout`.
 - Predicted wall time: **`~24.0–24.5 min`** (safely under the `30m` hard cap!).
 - Declarations (from `26499–26566` measured peaks): fit `--memory-max 6.5G --vram 21.0 --cpus 4` (`30m`); evals `w1` `5.0G/14.0G` (`12m`), `transfer` `5.0G/20.0G` (`16m`), `perm` `5.0G/19.0G` (`12m`).
+- **Submitted Chain (snapshot `77848c3b78b6`, `HEAD 0f0b0d99`, `dirty: false`):** fit `mlq 26581`, W1 `mlq 26583`, transfer (`held` + `np500` + `h1`) `mlq 26584`, `table_perm` `mlq 26586`, read + W1 fusion `mlq 26587`.
 
 ### Pre-Registered Predictions & Falsifiers
 
