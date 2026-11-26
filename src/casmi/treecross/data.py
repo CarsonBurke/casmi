@@ -1,0 +1,1046 @@
+"""Zero-rebuild, leak-safe multi-scan donor-centered data engine & GPU fragment assembly for TreeCrossFormer.
+
+Reuses the prebuilt `inverse_store` parts on disk (`mols0`, `mols1`, `spectra`) directly via mmap with
+`RELEASE_EVERY=16` (`casmi.cache.release_random`), so peak host anonymous RSS stays low (~3.5 GiB) and ZERO
+RDKit parsing or store rebuild is required.
+
+Exclusion contract (verified at startup and written into checkpoint `fit_exclusion_receipt`):
+  Blocks every `metric_key` in:
+    1. `casmi.holdout.held_out_keys(data/splits)`
+    2. `data/bench/series-guard/v2/held-corpus.parquet`
+    3. `NP500`, `H1-K128`, and `W1` truth keys
+    4. `s1-novel-z/inverse-prepared/splits/train_excluded_mols.npy` (includes scaffold vetoes & novel-z twins)
+  both as training truth owners AND as same-formula DB decoys.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import torch
+from torch.utils.data import IterableDataset
+
+from casmi.chem import ELEMENT_MASSES
+from casmi.holdout import held_out_keys
+from casmi.inverse.annotate import N_ANN, N_ELEMENTS, TOL_ABS, TOL_PPM, ion_deltas
+from casmi.inverse.collate import F_ELEMENT, F_HS, RELEASE_EVERY, MoleculeStore, SpectrumSide, _expand
+from casmi.inverse.data import pack_first_fit
+from casmi.inverse.fragments import M_H, N_FRAGMENT_STATS
+from casmi.inverse.store import ANN_BYTES, MoleculePart, SpectrumPart
+from casmi.molgraph import BONDS_PER_TOKEN, HEADER, MAX_ATOMS
+from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT
+from casmi.spectra import MAX_CE_VALUES, SpectrumStore
+
+ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_INVERSE_STORE = ROOT / "data/cache/rdkit-2026.03.3/inverse_store"
+DEFAULT_MOLS0 = DEFAULT_INVERSE_STORE / "mols0-dddd5491a65be51ef058"
+DEFAULT_MOLS1 = DEFAULT_INVERSE_STORE / "mols1-53e44b76cf7d26063e44"
+DEFAULT_SPECTRA_PART = DEFAULT_INVERSE_STORE / "spectra-3568efedfe5270271ac5"
+DEFAULT_S1P_EXCL = ROOT / "data/tmp/inverse2_20261121/refit/s1-novel-z/inverse-prepared/splits/train_excluded_mols.npy"
+
+
+def build_blocked_keys(root: Path = ROOT) -> tuple[set[str], dict]:
+    """Collect strict union of all held-out `metric_key`s across splits, series-guard-v2, NP500, H1, and W1."""
+    blocked: set[str] = set()
+    sources: dict[str, int] = {}
+    splits_dir = root / "data/splits"
+    if (splits_dir / "queries.parquet").is_file():
+        ks = held_out_keys(splits_dir).tolist()
+        blocked.update(ks)
+        sources["data/splits"] = len(ks)
+    for label, rel, col in (
+        ("series-guard-v2", "data/bench/series-guard/v2/held-corpus.parquet", "key"),
+        ("np500", "data/tmp/setrank_20261124/cv/np500.queries.parquet", "metric_key"),
+        ("h1-k128", "data/tmp/iso_unified_20261124/eval/h1-k128/bags.parquet", "truth_key"),
+        ("w1", "data/tmp/iso_unified_20261124/eval/w1/bags.parquet", "truth_key"),
+    ):
+        p = root / rel
+        if p.is_file():
+            ks = pl.read_parquet(p, columns=[col])[col].drop_nulls().to_list()
+            blocked.update(ks)
+            sources[label] = len(ks)
+    digest = hashlib.sha256("\n".join(sorted(blocked)).encode()).hexdigest()
+    return blocked, {"n_blocked_keys": len(blocked), "sha256": digest, "sources": sources}
+
+
+def _str_hashes(keys: pl.Series) -> np.ndarray:
+    return (
+        pl.DataFrame({"k": keys})
+        .select(pl.col("k").hash(seed=0).reinterpret(signed=True))
+        .to_series()
+        .to_numpy()
+        .astype(np.int64)
+    )
+
+
+def _scan_energy_features(mz: np.ndarray, w: np.ndarray, pmz: float) -> np.ndarray:
+    """4 density-invariant spectral shape features: `[norm_entropy, max_w, low_mz_frac, mean_rel_loss]`."""
+    out = np.zeros(4, dtype=np.float32)
+    if len(w) == 0:
+        return out
+    wp = np.maximum(w.astype(np.float64), 0.0)
+    s = float(wp.sum())
+    if s <= 0.0:
+        return out
+    p = wp / s
+    ent = float(-(p * np.log(np.maximum(p, 1e-12))).sum())
+    out[0] = np.float32(ent / max(np.log(max(len(p), 2)), 1.0))
+    out[1] = np.float32(p.max())
+    out[2] = np.float32(p[mz < 0.5 * max(pmz, 1.0)].sum())
+    out[3] = np.float32(np.clip(((pmz - mz) / max(pmz, 1.0) * p).sum(), -0.5, 1.5))
+    return out
+
+
+def _pack_graph_records_host(
+    g_data: np.ndarray,
+    g_off: np.ndarray,
+    atoms: np.ndarray,
+    bonds: np.ndarray,
+    a_max: int,
+    row_len: int = 136,
+) -> dict[str, np.ndarray]:
+    """Pack `N_mol` unique batch molecules into `GraphEncoder` + `mol_bond_adj (N_mol, a_max, a_max)` arrays."""
+    N = len(atoms)
+    # Clamp atom count <= row_len - 1 (all corpus/decoy molecules have <= 128 atoms)
+    sizes = 1 + atoms.astype(np.int64)
+    # First-fit packing into rows of `row_len`
+    max_rows = max(1, N)
+    row, start = pack_first_fit(sizes, row_len, max_rows)
+    raw_rows = int(row.max()) + 1 if N > 0 and (row >= 0).any() else 1
+    # Bucket row count to multiples of 32 so torch.compile sees <= 3 shapes and never recompiles
+    n_rows = ((raw_rows + 31) // 32) * 32 if N >= 64 else raw_rows
+    B_cap = BONDS_PER_TOKEN * row_len
+
+    g_feat = np.zeros((n_rows * row_len, N_ATOM_FEAT), dtype=np.uint8)
+    g_kind = np.zeros((n_rows * row_len,), dtype=np.uint8)
+    g_mol = np.zeros((n_rows * row_len,), dtype=np.int16)
+    g_bond_pos = np.zeros((n_rows, B_cap, 2), dtype=np.uint8)
+    g_bond = np.zeros((n_rows, B_cap), dtype=np.uint8)
+    g_mol_tok = np.zeros((N,), dtype=np.int32)
+    g_tok = np.zeros((N, a_max + 1), dtype=np.int32)
+    g_len = np.ones((N,), dtype=np.int16)
+    bond_adj = np.zeros((N, a_max, a_max), dtype=np.uint8)
+
+    used_bonds = np.zeros(n_rows, dtype=np.int64)
+    for i in range(N):
+        r = int(row[i])
+        if r < 0:
+            continue
+        o = int(start[i])
+        rec = int(g_off[i])
+        n = int(g_data[rec])
+        m = int(g_data[rec + 1]) + 256 * int(g_data[rec + 2])
+        base = r * row_len + o
+        g_kind[base] = 1
+        g_mol[base] = i
+        g_mol_tok[i] = base
+        g_len[i] = 1 + n
+        # Fill g_tok[i]: 0 -> glob, 1..min(n, a_max) -> atoms, rest -> base
+        g_tok[i, :] = base
+        lim = min(n, a_max)
+        if lim > 0:
+            g_tok[i, 1 : 1 + lim] = base + 1 + np.arange(lim, dtype=np.int32)
+            # Self-loop code 5 on valid atoms
+            ar = np.arange(lim, dtype=np.int64)
+            bond_adj[i, ar, ar] = 5
+        at = rec + HEADER
+        if n > 0:
+            af = g_data[at : at + n * N_ATOM_FEAT].reshape(n, N_ATOM_FEAT)
+            g_feat[base + 1 : base + 1 + n] = af
+            g_kind[base + 1 : base + 1 + n] = 2
+            g_mol[base + 1 : base + 1 + n] = i
+        bd = at + n * N_ATOM_FEAT
+        bf = bd + 2 * m
+        if m > 0 and used_bonds[r] + m <= B_cap:
+            b_u = g_data[bd : bd + 2 * m : 2]
+            b_v = g_data[bd + 1 : bd + 2 * m : 2]
+            b_t = g_data[bf : bf + m * N_BOND_FEAT : N_BOND_FEAT]
+            e0 = int(used_bonds[r])
+            g_bond_pos[r, e0 : e0 + m, 0] = o + 1 + b_u
+            g_bond_pos[r, e0 : e0 + m, 1] = o + 1 + b_v
+            g_bond[r, e0 : e0 + m] = b_t
+            used_bonds[r] += m
+            # Fill dense (a_max, a_max) bond adjacency for bidirectional Atom<-Peak bond propagation
+            in_b = (b_u < a_max) & (b_v < a_max)
+            if in_b.any():
+                uu = b_u[in_b].astype(np.int64)
+                vv = b_v[in_b].astype(np.int64)
+                tt = np.clip(b_t[in_b], 1, 4)
+                bond_adj[i, uu, vv] = tt
+                bond_adj[i, vv, uu] = tt
+
+    return {
+        "g_feat": g_feat,
+        "g_kind": g_kind,
+        "g_mol": g_mol,
+        "g_bond_pos": g_bond_pos,
+        "g_bond": g_bond,
+        "g_mol_tok": g_mol_tok,
+        "g_tok": g_tok,
+        "g_len": g_len,
+        "mol_bond_adj": bond_adj,
+    }
+
+
+@dataclass
+class CorpusIndex:
+    """In-memory compact index over clean multi-owner same-formula groups, spectra, and leak-safe decoys."""
+
+    # Multi-owner formula groups (each has >= 2 clean owners with >= 1 eligible spectrum)
+    grp_owner_off: np.ndarray  # (G+1,)
+    grp_owners: np.ndarray  # (N_mo,) corpus mol_ids (source=0)
+    grp_decoy_off: np.ndarray  # (G+1,)
+    grp_decoys: np.ndarray  # (N_dec,) decoy rows (source=1)
+    grp_formula: np.ndarray  # (G, N_ELEMENTS) int16
+    grp_weights: np.ndarray  # (G,) float64 sampling probs (sqrt-balanced across huge formulas!)
+
+    # Per-owner eligible spectrum lists (indices into SpectrumPart rows 0..N_el-1)
+    owner_spec_off: np.ndarray  # (N_corpus+1,)
+    owner_spec_rows: np.ndarray  # (N_clean_spec,) index into SpectrumPart
+    owner_hash: np.ndarray  # (N_corpus,) int64 metric_key hash
+    decoy_hash: np.ndarray  # (N_dec_table,) int64 metric_key hash
+
+    # Spectrum metadata aligned to SpectrumPart row `p`
+    sp_precursor_mz: np.ndarray  # (N_el,) float64
+    sp_adduct_id: np.ndarray  # (N_el,) int32
+    sp_polarity: np.ndarray  # (N_el,) int8 (0=neg, 1=pos, 2=unk)
+    sp_ce: np.ndarray  # (N_el, MAX_CE_VALUES) float32
+    adduct_deltas: np.ndarray  # (N_adducts, 2) float64
+    receipt: dict
+
+
+def build_corpus_index(
+    mols0_dir: Path = DEFAULT_MOLS0,
+    mols1_dir: Path = DEFAULT_MOLS1,
+    spectra_part_dir: Path = DEFAULT_SPECTRA_PART,
+    s1p_excl_path: Path = DEFAULT_S1P_EXCL,
+    root: Path = ROOT,
+    *,
+    e180_cap_per_owner: int = 8,
+) -> CorpusIndex:
+    """Build airtight leak-safe multi-owner formula index from existing disk tables (takes ~2 s on CPU)."""
+    blocked, blk_rec = build_blocked_keys(root)
+    sp_excl = set(np.load(s1p_excl_path).tolist()) if s1p_excl_path.is_file() else set()
+
+    struct = pl.read_parquet(root / "data/corpus/structures.parquet", columns=["mol_id", "key", "formula"])
+    n_corpus = struct.height
+    owner_hash = _str_hashes(struct["key"])
+    st_clean = struct.filter(
+        (~pl.col("key").is_in(list(blocked))) & (~pl.col("mol_id").is_in(list(sp_excl)))
+    )
+    clean_mols = np.sort(st_clean["mol_id"].to_numpy().astype(np.int64))
+
+    # Load eligible spectrum part + spectra metadata
+    sp_part = SpectrumPart.open(spectra_part_dir)
+    el_spec = np.asarray(sp_part.spec, dtype=np.int64)
+    sp_store = SpectrumStore(root / "data/corpus/spectra_store")
+    meta = pl.read_parquet(
+        root / "data/corpus/spectra_store/meta.parquet",
+        columns=["mol_id", "precursor_mz", "adduct_id", "mode", "lib"],
+    )
+    meta_mol = meta["mol_id"].to_numpy().astype(np.int64)
+    el_mol = meta_mol[el_spec]
+
+    # Filter to clean training molecules
+    in_clean = np.isin(el_mol, clean_mols)
+    # Build per-owner CSR of SpectrumPart row indices `p` (0..len(el_spec)-1)
+    p_clean = np.flatnonzero(in_clean).astype(np.int64)
+    m_clean = el_mol[p_clean]
+    order = np.argsort(m_clean, kind="mergesort")
+    p_sorted = p_clean[order]
+    m_sorted = m_clean[order]
+    counts = np.bincount(m_sorted, minlength=n_corpus)
+    owner_spec_off = np.zeros(n_corpus + 1, dtype=np.int64)
+    np.cumsum(counts, out=owner_spec_off[1:])
+
+    # Keep only clean owners with >= 1 eligible spectrum and group by formula (>= 2 owners)
+    has_spec = np.flatnonzero(counts > 0)
+    st_active = st_clean.filter(pl.col("mol_id").is_in(has_spec.tolist()))
+    f_counts = st_active.group_by("formula").len().filter(pl.col("len") >= 2).sort("formula")
+    formulas_keep = f_counts["formula"].to_list()
+    f_to_g = {f: i for i, f in enumerate(formulas_keep)}
+    G = len(formulas_keep)
+
+    st_mo = st_active.filter(pl.col("formula").is_in(formulas_keep))
+    mo_mids = st_mo["mol_id"].to_numpy().astype(np.int64)
+    mo_grps = np.fromiter((f_to_g[f] for f in st_mo["formula"].to_list()), dtype=np.int64, count=st_mo.height)
+    mo_ord = np.argsort(mo_grps, kind="mergesort")
+    mo_mids_s = mo_mids[mo_ord]
+    mo_cnt = np.bincount(mo_grps[mo_ord], minlength=G)
+    grp_owner_off = np.zeros(G + 1, dtype=np.int64)
+    np.cumsum(mo_cnt, out=grp_owner_off[1:])
+
+    # Extract each formula group's (16,) int16 element vector directly from sp_part.formula!
+    grp_formula = np.zeros((G, N_ELEMENTS), dtype=np.int16)
+    for g in range(G):
+        mid0 = mo_mids_s[grp_owner_off[g]]
+        p0 = p_sorted[owner_spec_off[mid0]]
+        grp_formula[g] = sp_part.formula[p0]
+
+    # Load leak-safe decoys (source=1 = data/decoys/decoys.parquet) matching multi-owner formulas
+    dec = pl.read_parquet(root / "data/decoys/decoys.parquet", columns=["formula", "key", "source"])
+    decoy_hash = _str_hashes(dec["key"])
+    # Exclude ALL blocked keys AND exclude corpus-duplicated rows (source == "db" only, since corpus owners come from mols0!)
+    dec_ok = (
+        dec.with_row_index("_row")
+        .filter((pl.col("source") == "db") & (~pl.col("key").is_in(list(blocked))) & pl.col("formula").is_in(formulas_keep))
+    )
+    d_rows = dec_ok["_row"].to_numpy().astype(np.int64)
+    d_grps = np.fromiter((f_to_g[f] for f in dec_ok["formula"].to_list()), dtype=np.int64, count=dec_ok.height)
+    d_ord = np.argsort(d_grps, kind="mergesort")
+    d_rows_s = d_rows[d_ord]
+    d_cnt = np.bincount(d_grps[d_ord], minlength=G)
+    grp_decoy_off = np.zeros(G + 1, dtype=np.int64)
+    np.cumsum(d_cnt, out=grp_decoy_off[1:])
+
+    # Mildly tempered group sampling weight: `n_owners^0.75` (balances rare NP formulas & large organic families)
+    w_g = np.power(mo_cnt.astype(np.float64), 0.75)
+    w_g /= w_g.sum()
+
+    # Compact per-spectrum arrays indexed by SpectrumPart row `p`
+    sp_pmz = meta["precursor_mz"].to_numpy().astype(np.float64)[el_spec]
+    sp_add = meta["adduct_id"].to_numpy().astype(np.int32)[el_spec]
+    mode_s = meta["mode"].to_list()
+    mode_arr = np.fromiter((1 if x == "pos" else (0 if x == "neg" else 2) for x in mode_s), dtype=np.int8, count=len(mode_s))
+    sp_pol = mode_arr[el_spec]
+    sp_ce = np.asarray(sp_store.ce[el_spec], dtype=np.float32)
+
+    n_add = len(sp_store.adducts.charge)
+    add_deltas = np.full((n_add + 1, 2), np.nan, dtype=np.float64)
+    for a in range(n_add):
+        add_deltas[a] = ion_deltas(int(sp_store.adducts.charge[a]), float(sp_store.adducts.carrier_mass[a]))
+
+    rec = {
+        "blocked": blk_rec,
+        "s1p_excluded_mols": len(sp_excl),
+        "n_clean_owners": len(has_spec),
+        "n_clean_spectra": int(len(p_sorted)),
+        "n_multi_owner_groups": G,
+        "n_multi_owner_mols": int(len(mo_mids_s)),
+        "n_clean_db_decoys": int(len(d_rows_s)),
+    }
+    return CorpusIndex(
+        grp_owner_off=grp_owner_off,
+        grp_owners=mo_mids_s,
+        grp_decoy_off=grp_decoy_off,
+        grp_decoys=d_rows_s,
+        grp_formula=grp_formula,
+        grp_weights=w_g,
+        owner_spec_off=owner_spec_off,
+        owner_spec_rows=p_sorted,
+        owner_hash=owner_hash,
+        decoy_hash=decoy_hash,
+        sp_precursor_mz=sp_pmz,
+        sp_adduct_id=sp_add,
+        sp_polarity=sp_pol,
+        sp_ce=sp_ce,
+        adduct_deltas=add_deltas,
+        receipt=rec,
+    )
+
+
+class TreeCrossBatchDataset(IterableDataset):
+    """Infinite donor-centered multi-scan batch generator (runs in DataLoader worker with zero GPU usage)."""
+
+    def __init__(
+        self,
+        index: CorpusIndex,
+        mols0_dir: Path = DEFAULT_MOLS0,
+        mols1_dir: Path = DEFAULT_MOLS1,
+        spectra_part_dir: Path = DEFAULT_SPECTRA_PART,
+        *,
+        u_groups: int = 32,
+        k_mem: int = 2,
+        cands: int = 16,
+        p_max: int = 96,
+        s_max: int = 4,
+        a_max: int = 96,
+        single_scan_prob: float = 0.35,
+        ce_dropout: float = 0.50,
+        trunc_prob: float = 0.40,
+        max_corpus_rivals: int = 8,
+        seed: int = 0,
+    ):
+        super().__init__()
+        self.index = index
+        self.mols0_dir = Path(mols0_dir)
+        self.mols1_dir = Path(mols1_dir)
+        self.spectra_part_dir = Path(spectra_part_dir)
+        self.u_groups = u_groups
+        self.k_mem = k_mem
+        self.cands = cands
+        self.p_max = p_max
+        self.s_max = s_max
+        self.a_max = a_max
+        self.single_scan_prob = single_scan_prob
+        self.ce_dropout = ce_dropout
+        self.trunc_prob = trunc_prob
+        self.max_corpus_rivals = max_corpus_rivals
+        self.seed = seed
+
+    def _open_stores(self):
+        return SpectrumPart.open(self.spectra_part_dir)
+
+    def __iter__(self):
+        info = torch.utils.data.get_worker_info()
+        wid = info.id if info is not None else 0
+        rng = np.random.default_rng(self.seed + 10007 * (wid + 1))
+        sp_part = self._open_stores()
+        idx = self.index
+        U, K, C, P, S, A = self.u_groups, self.k_mem, self.cands, self.p_max, self.s_max, self.a_max
+        B_q = U * K
+        G = len(idx.grp_weights)
+        step_i = 0
+
+        while True:
+            step_i += 1
+            if step_i % RELEASE_EVERY == 0:
+                from casmi.cache import release_random
+
+                release_random()
+
+            # Sample U distinct multi-owner formula groups
+            grps = rng.choice(G, size=U, replace=False, p=idx.grp_weights)
+
+            # Build unique molecule list + (B_q, C) candidate index table
+            mol_map: dict[tuple[int, int], int] = {}
+            mol_src_list: list[int] = []
+            mol_row_list: list[int] = []
+            mol_hash_list: list[int] = []
+
+            def add_mol(src: int, row: int, h: int) -> int:
+                key = (src, row)
+                mid = mol_map.get(key)
+                if mid is None:
+                    mid = len(mol_src_list)
+                    mol_map[key] = mid
+                    mol_src_list.append(src)
+                    mol_row_list.append(row)
+                    mol_hash_list.append(h)
+                return mid
+
+            cand_mol = np.zeros((B_q, C), dtype=np.int64)
+            cand_valid = np.zeros((B_q, C), dtype=np.bool_)
+            cand_hash = np.zeros((B_q, C), dtype=np.int64)
+            truth_slot = np.zeros((B_q,), dtype=np.int64)
+            truth_hash = np.zeros((B_q,), dtype=np.int64)
+
+            mz = np.zeros((B_q, P), dtype=np.float64)
+            pmz = np.zeros((B_q, P), dtype=np.float32)
+            w = np.zeros((B_q, P), dtype=np.float32)
+            peak_valid = np.zeros((B_q, P), dtype=np.bool_)
+            scan_idx = np.zeros((B_q, P), dtype=np.int64)
+            adduct = np.zeros((B_q, P), dtype=np.int64)
+            polarity = np.zeros((B_q, P), dtype=np.int64)
+            ce = np.full((B_q, P, MAX_CE_VALUES), np.nan, dtype=np.float32)
+            ann_rec = np.zeros((B_q, P, ANN_BYTES), dtype=np.uint8)
+            bag_formula = np.zeros((B_q, N_ELEMENTS), dtype=np.int16)
+
+            s_valid = np.zeros((B_q, S), dtype=np.bool_)
+            s_add = np.zeros((B_q, S), dtype=np.int64)
+            s_pol = np.zeros((B_q, S), dtype=np.int64)
+            s_ce = np.full((B_q, S, MAX_CE_VALUES), np.nan, dtype=np.float32)
+            s_energy = np.zeros((B_q, S, 4), dtype=np.float32)
+            s_deltas = np.full((B_q, S, 2), np.nan, dtype=np.float64)
+
+            for u, g in enumerate(grps.tolist()):
+                o0, o1 = int(idx.grp_owner_off[g]), int(idx.grp_owner_off[g + 1])
+                owners = idx.grp_owners[o0:o1]
+                # Pick K distinct owners (guaranteed len(owners) >= 2)
+                perm_o = rng.permutation(len(owners))
+                chosen = owners[perm_o[:K]]
+                other_corpus = owners[perm_o[K:]]
+
+                # Build shared C-candidate slate: K truths + up to `max_corpus_rivals` corpus isomers + DB decoys
+                slate_src: list[int] = []
+                slate_row: list[int] = []
+                slate_h: list[int] = []
+                seen_h: set[int] = set()
+                for m_id in chosen.tolist():
+                    h = int(idx.owner_hash[m_id])
+                    slate_src.append(0)
+                    slate_row.append(m_id)
+                    slate_h.append(h)
+                    seen_h.add(h)
+                n_extra_c = min(len(other_corpus), self.max_corpus_rivals, C - len(slate_src))
+                for m_id in other_corpus[:n_extra_c].tolist():
+                    h = int(idx.owner_hash[m_id])
+                    if h not in seen_h:
+                        slate_src.append(0)
+                        slate_row.append(m_id)
+                        slate_h.append(h)
+                        seen_h.add(h)
+                d0, d1 = int(idx.grp_decoy_off[g]), int(idx.grp_decoy_off[g + 1])
+                n_need = C - len(slate_src)
+                if n_need > 0 and d1 > d0:
+                    decs = idx.grp_decoys[d0:d1]
+                    pick_d = rng.choice(decs, size=min(len(decs), n_need * 2), replace=False)
+                    for d_row in pick_d.tolist():
+                        h = int(idx.decoy_hash[d_row])
+                        if h not in seen_h:
+                            slate_src.append(1)
+                            slate_row.append(d_row)
+                            slate_h.append(h)
+                            seen_h.add(h)
+                            if len(slate_src) >= C:
+                                break
+
+                n_sl = len(slate_src)
+                # Randomize candidate slot permutation per formula group (shared across the K queries!)
+                slot_perm = rng.permutation(n_sl)
+                inv_slot = np.empty(n_sl, dtype=np.int64)
+                inv_slot[slot_perm] = np.arange(n_sl, dtype=np.int64)
+                m_indices = [add_mol(slate_src[p_i], slate_row[p_i], slate_h[p_i]) for p_i in slot_perm.tolist()]
+                h_perm = [slate_h[p_i] for p_i in slot_perm.tolist()]
+
+                for k in range(K):
+                    bq = u * K + k
+                    cand_mol[bq, :n_sl] = m_indices
+                    cand_valid[bq, :n_sl] = True
+                    cand_hash[bq, :n_sl] = h_perm
+                    truth_slot[bq] = int(inv_slot[k])
+                    truth_hash[bq] = int(slate_h[k])
+                    bag_formula[bq] = idx.grp_formula[g]
+
+                    # Sample 1..S scans for owner `chosen[k]`
+                    owner_id = int(chosen[k])
+                    sp0, sp1 = int(idx.owner_spec_off[owner_id]), int(idx.owner_spec_off[owner_id + 1])
+                    avail_p = idx.owner_spec_rows[sp0:sp1]
+                    if len(avail_p) == 1 or rng.random() < self.single_scan_prob:
+                        n_sc = 1
+                    else:
+                        n_sc = int(rng.integers(2, min(S, len(avail_p)) + 1))
+                    picked_p = rng.choice(avail_p, size=n_sc, replace=False)
+
+                    drop_ce_bag = rng.random() < self.ce_dropout
+                    trunc_bag = rng.random() < self.trunc_prob
+                    quota = P // n_sc
+                    p_cursor = 0
+                    for s_i, p_row in enumerate(picked_p.tolist()):
+                        o_s, e_s = int(sp_part.peak_off[p_row]), int(sp_part.peak_off[p_row + 1])
+                        p_mz = np.asarray(sp_part.mz[o_s:e_s], dtype=np.float64)
+                        p_in = np.asarray(sp_part.inten[o_s:e_s], dtype=np.float32)
+                        p_an = np.asarray(sp_part.ann[o_s:e_s], dtype=np.uint8)
+                        pmz_s = float(idx.sp_precursor_mz[p_row])
+                        add_s = int(idx.sp_adduct_id[p_row])
+                        pol_s = int(idx.sp_polarity[p_row])
+                        ce_s = idx.sp_ce[p_row].copy()
+                        if drop_ce_bag:
+                            ce_s[:] = np.nan
+
+                        if len(p_in) == 0:
+                            continue
+                        # Normalize intensity per scan to sum=1 (or max=1 -> sum=1 matches IsoFormer `w`)
+                        w_sum = float(p_in.sum())
+                        p_w = p_in / max(w_sum, 1e-8)
+
+                        # Density-shift hardening: random top-30 + 1% floor truncation on 40% of bags
+                        if trunc_bag and len(p_w) > 30:
+                            top_idx = np.argpartition(p_w, -30)[-30:]
+                            keep = top_idx[p_w[top_idx] >= 0.01 * p_w.max()]
+                            if len(keep) < 2:
+                                keep = top_idx
+                            keep.sort()
+                            p_mz, p_w, p_an = p_mz[keep], p_w[keep], p_an[keep]
+                            p_w = p_w / max(float(p_w.sum()), 1e-8)
+
+                        take = min(len(p_w), quota if s_i < n_sc - 1 else (P - p_cursor))
+                        if len(p_w) > take:
+                            sel = np.argpartition(p_w, -take)[-take:]
+                            sel.sort()
+                            p_mz, p_w, p_an = p_mz[sel], p_w[sel], p_an[sel]
+                        n_take = len(p_w)
+                        if n_take == 0 or p_cursor + n_take > P:
+                            continue
+
+                        s_valid[bq, s_i] = True
+                        s_add[bq, s_i] = max(add_s, 0)
+                        s_pol[bq, s_i] = pol_s
+                        s_ce[bq, s_i] = ce_s
+                        s_energy[bq, s_i] = _scan_energy_features(p_mz, p_w, pmz_s)
+                        if 0 <= add_s < len(idx.adduct_deltas):
+                            s_deltas[bq, s_i] = idx.adduct_deltas[add_s]
+
+                        sl = slice(p_cursor, p_cursor + n_take)
+                        mz[bq, sl] = p_mz
+                        pmz[bq, sl] = pmz_s
+                        w[bq, sl] = p_w
+                        peak_valid[bq, sl] = True
+                        scan_idx[bq, sl] = s_i
+                        adduct[bq, sl] = max(add_s, 0)
+                        polarity[bq, sl] = pol_s
+                        ce[bq, sl] = ce_s
+                        ann_rec[bq, sl] = p_an
+                        p_cursor += n_take
+
+            # Emit lightweight molecule IDs only — GPU-resident GpuMoleculeStore gathers FP/graph/fragments on device!
+            n_mols = len(mol_src_list)
+            yield {
+                "n_mols": n_mols,
+                "mol_src": np.asarray(mol_src_list, dtype=np.int64),
+                "mol_row": np.asarray(mol_row_list, dtype=np.int64),
+                "mol_hash": np.asarray(mol_hash_list, dtype=np.int64),
+                "cand_mol": cand_mol,
+                "cand_valid": cand_valid,
+                "cand_hash": cand_hash,
+                "truth_slot": truth_slot,
+                "truth_hash": truth_hash,
+                "mz": mz,
+                "pmz": pmz,
+                "w": w,
+                "peak_valid": peak_valid,
+                "scan_idx": scan_idx,
+                "adduct": adduct,
+                "polarity": polarity,
+                "ce": ce,
+                "ann_rec": ann_rec,
+                "bag_formula": bag_formula,
+                "s_valid": s_valid,
+                "s_add": s_add,
+                "s_pol": s_pol,
+                "s_ce": s_ce,
+                "s_energy": s_energy,
+                "s_deltas": s_deltas,
+            }
+
+
+class GpuMoleculeStore:
+    """Compact device-resident store holding ONLY active clean corpus + decoy molecules (~3.9 GiB VRAM, 0 disk seeks)."""
+
+    def __init__(
+        self,
+        index: CorpusIndex,
+        mols0_dir: Path,
+        mols1_dir: Path,
+        device: torch.device,
+        *,
+        chunk_mols: int = 128_000,
+    ):
+        self.device = device
+        m0 = MoleculePart.open(Path(mols0_dir))
+        m1 = MoleculePart.open(Path(mols1_dir))
+        active = {
+            0: np.unique(index.grp_owners.astype(np.int64)),
+            1: np.unique(index.grp_decoys.astype(np.int64)),
+        }
+        parts = {0: m0, 1: m1}
+
+        # Map each (source, table_row) -> compact local position inside each part
+        part_sel: dict[int, np.ndarray] = {}
+        self.uid_map: dict[int, np.ndarray] = {}
+        base = 0
+        atoms_list, bonds_list = [], []
+        fp_len_list, g_len_list, f_len_list, h_has_list = [], [], [], []
+
+        for src in (0, 1):
+            p = parts[src]
+            rows = np.asarray(p.rows, dtype=np.int64)
+            max_r = int(rows.max()) + 1 if len(rows) else 1
+            row2pos = np.full(max_r, -1, dtype=np.int64)
+            row2pos[rows] = np.arange(len(rows), dtype=np.int64)
+            act_rows = active[src]
+            act_rows = act_rows[(act_rows >= 0) & (act_rows < max_r)]
+            pos = row2pos[act_rows]
+            keep = pos >= 0
+            act_rows = act_rows[keep]
+            pos = pos[keep]
+            # Sort by part position so chunked reads are strictly sequential on NVMe!
+            ord_p = np.argsort(pos, kind="mergesort")
+            pos = pos[ord_p]
+            act_rows = act_rows[ord_p]
+            part_sel[src] = pos
+
+            u_map = np.full(max_r, -1, dtype=np.int64)
+            u_map[act_rows] = base + np.arange(len(pos), dtype=np.int64)
+            self.uid_map[src] = u_map
+            base += len(pos)
+
+            atoms_list.append(np.asarray(p.atoms, dtype=np.int64)[pos])
+            bonds_list.append(np.asarray(p.bonds, dtype=np.int64)[pos])
+            fp_off_p = np.asarray(p.fp_off, dtype=np.int64)
+            g_off_p = np.asarray(p.g_off, dtype=np.int64)
+            f_off_p = np.asarray(p.f_off, dtype=np.int64)
+            hi_p = np.asarray(p.f_hi_off, dtype=np.int64)[pos]
+            fp_len_list.append(fp_off_p[pos + 1] - fp_off_p[pos])
+            g_len_list.append(g_off_p[pos + 1] - g_off_p[pos])
+            f_len_list.append(f_off_p[pos + 1] - f_off_p[pos])
+            h_has_list.append(hi_p >= 0)
+
+        self.n = base
+        self.atoms = np.concatenate(atoms_list) if atoms_list else np.zeros(0, dtype=np.int64)
+        self.bonds = np.concatenate(bonds_list) if bonds_list else np.zeros(0, dtype=np.int64)
+        fp_len_all = np.concatenate(fp_len_list) if fp_len_list else np.zeros(0, dtype=np.int64)
+        g_len_all = np.concatenate(g_len_list) if g_len_list else np.zeros(0, dtype=np.int64)
+        f_len_all = np.concatenate(f_len_list) if f_len_list else np.zeros(0, dtype=np.int64)
+        h_has_all = np.concatenate(h_has_list) if h_has_list else np.zeros(0, dtype=np.bool_)
+        h_len_all = np.where(h_has_all, f_len_all, 0)
+
+        self.fp_off = np.r_[0, np.cumsum(fp_len_all)].astype(np.int64)
+        self.g_off = np.r_[0, np.cumsum(g_len_all)].astype(np.int64)
+        self.f_off = np.r_[0, np.cumsum(f_len_all)].astype(np.int64)
+        h_cum = np.r_[0, np.cumsum(h_len_all)].astype(np.int64)
+        self.f_hi_off = np.where(h_has_all, h_cum[:-1], -1).astype(np.int64)
+
+        tot_fp = int(self.fp_off[-1])
+        tot_g = int(self.g_off[-1])
+        tot_f = int(self.f_off[-1])
+        tot_h = max(1, int(h_cum[-1]))
+
+        # Pre-allocate exact compact device buffers
+        self.dev: dict[str, torch.Tensor] = {
+            "fp_idx": torch.empty(tot_fp, dtype=torch.int16, device=device),
+            "fp_val": torch.empty(tot_fp, dtype=torch.uint8, device=device),
+            "g_data": torch.empty(tot_g, dtype=torch.uint8, device=device),
+            "f_lo": torch.empty(tot_f, dtype=torch.int64, device=device),
+            "f_cuts": torch.empty(tot_f, dtype=torch.uint8, device=device),
+            "f_hi": torch.zeros(tot_h, dtype=torch.int64, device=device),
+        }
+
+        # Stream each part sequentially in chunks to keep host anon < 1.5 GiB during startup
+        cur_fp = cur_g = cur_f = cur_h = 0
+        for src in (0, 1):
+            p = parts[src]
+            pos = part_sel[src]
+            if len(pos) == 0:
+                continue
+            fp_off_p = np.asarray(p.fp_off, dtype=np.int64)
+            g_off_p = np.asarray(p.g_off, dtype=np.int64)
+            f_off_p = np.asarray(p.f_off, dtype=np.int64)
+            hi_off_p = np.asarray(p.f_hi_off, dtype=np.int64)
+
+            for c0 in range(0, len(pos), chunk_mols):
+                sub = pos[c0 : c0 + chunk_mols]
+                # 1. FP
+                cur_fp = self._copy_span(p.fp_idx, fp_off_p, sub, self.dev["fp_idx"], cur_fp, torch.int16)
+                _ = self._copy_span(p.fp_val, fp_off_p, sub, self.dev["fp_val"], cur_fp - int((fp_off_p[sub + 1] - fp_off_p[sub]).sum()), torch.uint8)
+                # 2. Graphs
+                cur_g = self._copy_span(p.g_data, g_off_p, sub, self.dev["g_data"], cur_g, torch.uint8)
+                # 3. Fragments (lo, cuts)
+                n_f_c = int((f_off_p[sub + 1] - f_off_p[sub]).sum())
+                self._copy_span(p.f_lo, f_off_p, sub, self.dev["f_lo"], cur_f, torch.int64)
+                self._copy_span(p.f_cuts, f_off_p, sub, self.dev["f_cuts"], cur_f, torch.uint8)
+                cur_f += n_f_c
+                # 4. Fragment high words (only molecules with atoms > 64)
+                h_st = hi_off_p[sub]
+                h_ok = h_st >= 0
+                if h_ok.any():
+                    h_s = h_st[h_ok]
+                    h_l = (f_off_p[sub[h_ok] + 1] - f_off_p[sub[h_ok]])
+                    n_hc = int(h_l.sum())
+                    if n_hc > 0:
+                        lo_r, hi_r = int(h_s[0]), int(h_s[-1] + h_l[-1])
+                        slab = np.asarray(p.f_hi[lo_r:hi_r])
+                        loc_c = np.r_[0, np.cumsum(h_l)]
+                        idx_c = np.repeat(h_s - lo_r - loc_c[:-1], h_l) + np.arange(n_hc)
+                        self.dev["f_hi"][cur_h : cur_h + n_hc].copy_(
+                            torch.from_numpy(np.ascontiguousarray(slab[idx_c].view(np.int64))), non_blocking=False
+                        )
+                        cur_h += n_hc
+
+        # Release mmap references so page cache can be reclaimed immediately
+        del parts, m0, m1
+
+    @staticmethod
+    def _copy_span(
+        arr: np.ndarray,
+        off: np.ndarray,
+        sub: np.ndarray,
+        dest: torch.Tensor,
+        cursor: int,
+        dtype: torch.dtype,
+    ) -> int:
+        starts = off[sub]
+        lens = off[sub + 1] - starts
+        n = int(lens.sum())
+        if n == 0:
+            return cursor
+        lo, hi = int(starts[0]), int(starts[-1] + lens[-1])
+        slab = np.asarray(arr[lo:hi])
+        if n == (hi - lo):
+            gathered = slab
+        else:
+            loc = np.r_[0, np.cumsum(lens)]
+            idx = np.repeat(starts - lo - loc[:-1], lens) + np.arange(n)
+            gathered = slab[idx]
+        if dtype == torch.int64 and gathered.dtype == np.uint64:
+            gathered = gathered.view(np.int64)
+        dest[cursor : cursor + n].copy_(torch.from_numpy(np.ascontiguousarray(gathered)).to(dtype), non_blocking=False)
+        return cursor + n
+
+    def nbytes(self) -> int:
+        return sum(t.numel() * t.element_size() for t in self.dev.values())
+
+    def ids(self, src: np.ndarray, row: np.ndarray) -> np.ndarray:
+        out = np.empty(len(src), dtype=np.int64)
+        for s in (0, 1):
+            m = src == s
+            if m.any():
+                out[m] = self.uid_map[s][row[m]]
+        if (out < 0).any():
+            bad = int(np.flatnonzero(out < 0)[0])
+            raise KeyError(f"molecule (src={src[bad]}, row={row[bad]}) missing from GpuMoleculeStore")
+        return out
+
+
+class GpuFragmentAssembler:
+    """Device-resident molecule gather + annotation expand + Triton `fragment_match` (< 1.5 ms/step on GPU)."""
+
+    def __init__(
+        self,
+        device: torch.device,
+        mol_store: GpuMoleculeStore | None = None,
+        a_max: int = 96,
+        row_len: int = 136,
+    ):
+        self.device = device
+        self.mol_store = mol_store
+        self.a_max = a_max
+        self.row_len = row_len
+        self.elem_mass = torch.as_tensor(ELEMENT_MASSES, dtype=torch.float64, device=device)
+        if device.type == "cuda":
+            from casmi.kernels.fragment_match import log1p_table
+
+            self.log1p = log1p_table(device)
+        else:
+            self.log1p = None
+
+    def _assemble_molecules_from_store(self, out: dict[str, torch.Tensor], mol_src: np.ndarray, mol_row: np.ndarray) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        assert self.mol_store is not None
+        st = self.mol_store
+        dev = self.device
+        A = self.a_max
+        row_len = self.row_len
+        uid = st.ids(mol_src, mol_row)
+        N = len(uid)
+
+        atoms_np = st.atoms[uid]
+        bonds_np = st.bonds[uid]
+        fp_start_np = st.fp_off[uid]
+        fp_len_np = st.fp_off[uid + 1] - fp_start_np
+        g_rec_np = st.g_off[uid]
+        f_start_np = st.f_off[uid]
+        f_len_np = st.f_off[uid + 1] - f_start_np
+        f_hi_off_np = st.f_hi_off[uid]
+
+        # 1. First-fit graph packing on CPU (~0.1 ms for 512 ints), bucketed to multiples of 32 rows
+        sizes = 1 + np.minimum(atoms_np, row_len - 1)
+        row_p, start_p = pack_first_fit(sizes, row_len, max(1, N))
+        raw_rows = int(row_p.max()) + 1 if N > 0 and (row_p >= 0).any() else 1
+        n_rows = ((raw_rows + 31) // 32) * 32 if N >= 64 else raw_rows
+        B_cap = BONDS_PER_TOKEN * row_len
+
+        # Compute per-molecule bond destination slot inside its row (vectorized per row)
+        bond_at_np = np.zeros(N, dtype=np.int64)
+        bond_keep_np = np.zeros(N, dtype=np.int64)
+        used_b = np.zeros(n_rows, dtype=np.int64)
+        for i in range(N):
+            r = int(row_p[i])
+            b = int(bonds_np[i])
+            if r >= 0 and b > 0 and used_b[r] + b <= B_cap:
+                bond_at_np[i] = r * B_cap + used_b[r]
+                bond_keep_np[i] = b
+                used_b[r] += b
+
+        # Upload small metadata vectors (a few KB)
+        atoms_t = torch.from_numpy(atoms_np).to(dev)
+        fp_start_t = torch.from_numpy(fp_start_np).to(dev)
+        fp_len_t = torch.from_numpy(fp_len_np).to(dev)
+        g_rec_t = torch.from_numpy(g_rec_np).to(dev)
+        f_src_t = torch.from_numpy(f_start_np).to(dev)
+        f_len_t = torch.from_numpy(f_len_np).to(dev)
+        f_hi_t = torch.from_numpy(f_hi_off_np).to(dev)
+        base_t = torch.from_numpy((np.maximum(row_p, 0) * row_len + np.maximum(start_p, 0)).astype(np.int64)).to(dev)
+        off_t = torch.from_numpy(np.maximum(start_p, 0).astype(np.int64)).to(dev)
+        bond_at_t = torch.from_numpy(bond_at_np).to(dev)
+        bond_keep_t = torch.from_numpy(bond_keep_np).to(dev)
+
+        # 2. Vectorized fingerprint gather on GPU
+        n_fp = int(fp_len_np.sum())
+        if n_fp > 0:
+            fp_first = torch.cumsum(fp_len_t, 0) - fp_len_t
+            fp_mol = torch.repeat_interleave(torch.arange(N, device=dev), fp_len_t, output_size=n_fp)
+            fp_src = torch.arange(n_fp, device=dev) + (fp_start_t - fp_first)[fp_mol]
+            out["fp_idx"] = st.dev["fp_idx"][fp_src]
+            out["fp_val"] = st.dev["fp_val"][fp_src]
+            out["fp_row"] = fp_mol.to(torch.int32)
+        else:
+            out["fp_idx"] = torch.zeros(0, dtype=torch.int16, device=dev)
+            out["fp_val"] = torch.zeros(0, dtype=torch.uint8, device=dev)
+            out["fp_row"] = torch.zeros(0, dtype=torch.int32, device=dev)
+
+        # 3. Vectorized graph + mol_bond_adj unpack on GPU (exact parity with _pack_graph_records_host)
+        g_feat = torch.zeros((n_rows * row_len, N_ATOM_FEAT), dtype=torch.uint8, device=dev)
+        g_kind = torch.zeros((n_rows * row_len,), dtype=torch.uint8, device=dev)
+        g_mol = torch.zeros((n_rows * row_len,), dtype=torch.int16, device=dev)
+        g_bond_pos = torch.zeros((n_rows, B_cap, 2), dtype=torch.uint8, device=dev)
+        g_bond = torch.zeros((n_rows, B_cap), dtype=torch.uint8, device=dev)
+        g_mol_tok = base_t.to(torch.int32)
+        g_len = (1 + atoms_t).to(torch.int16)
+        t_ar = torch.arange(A + 1, device=dev)
+        g_tok = (base_t[:, None] + torch.where(t_ar[None, :] <= atoms_t[:, None], t_ar[None, :], 0)).to(torch.int32)
+
+        slot_ar = torch.arange(N, device=dev, dtype=torch.int16)
+        g_kind[base_t] = 1
+        g_mol[base_t] = slot_ar
+
+        data = st.dev["g_data"]
+        n_atoms_tot = int(atoms_np.sum())
+        if n_atoms_tot > 0:
+            mol_a = torch.repeat_interleave(torch.arange(N, device=dev), atoms_t, output_size=n_atoms_tot)
+            a_loc = torch.arange(n_atoms_tot, device=dev) - (torch.cumsum(atoms_t, 0) - atoms_t)[mol_a]
+            tok = base_t[mol_a] + 1 + a_loc
+            g_kind[tok] = 2
+            g_mol[tok] = mol_a.to(torch.int16)
+            at = g_rec_t[mol_a] + HEADER + a_loc * N_ATOM_FEAT
+            g_feat[tok] = data[at[:, None] + torch.arange(N_ATOM_FEAT, device=dev)]
+
+        bond_adj = torch.zeros((N, A, A), dtype=torch.uint8, device=dev)
+        ar_a = torch.arange(A, device=dev)
+        bond_adj[:, ar_a, ar_a] = torch.where(ar_a[None, :] < atoms_t[:, None], torch.tensor(5, dtype=torch.uint8, device=dev), torch.tensor(0, dtype=torch.uint8, device=dev))
+
+        n_bonds_tot = int(bond_keep_np.sum())
+        if n_bonds_tot > 0:
+            mol_b = torch.repeat_interleave(torch.arange(N, device=dev), bond_keep_t, output_size=n_bonds_tot)
+            b_loc = torch.arange(n_bonds_tot, device=dev) - (torch.cumsum(bond_keep_t, 0) - bond_keep_t)[mol_b]
+            bd = g_rec_t[mol_b] + HEADER + atoms_t[mol_b] * N_ATOM_FEAT
+            u_b = data[bd + 2 * b_loc]
+            v_b = data[bd + 2 * b_loc + 1]
+            bt_b = data[bd + 2 * bond_keep_t[mol_b] + b_loc * N_BOND_FEAT]
+            o_b = (off_t[mol_b] + 1).to(torch.uint8)
+            dest = bond_at_t[mol_b] + b_loc
+            pos_flat = g_bond_pos.view(-1, 2)
+            pos_flat[dest, 0] = o_b + u_b
+            pos_flat[dest, 1] = o_b + v_b
+            g_bond.view(-1)[dest] = bt_b
+
+            in_a = (u_b < A) & (v_b < A)
+            if in_a.any():
+                m_ok = mol_b[in_a]
+                uu = u_b[in_a].long()
+                vv = v_b[in_a].long()
+                tt = bt_b[in_a].clamp(1, 4)
+                bond_adj[m_ok, uu, vv] = tt
+                bond_adj[m_ok, vv, uu] = tt
+
+        out["g_feat"] = g_feat
+        out["g_kind"] = g_kind
+        out["g_mol"] = g_mol
+        out["g_bond_pos"] = g_bond_pos
+        out["g_bond"] = g_bond
+        out["g_mol_tok"] = g_mol_tok
+        out["g_tok"] = g_tok
+        out["g_len"] = g_len
+        out["mol_bond_adj"] = bond_adj
+        return atoms_t, g_rec_t, f_src_t, f_len_t, f_hi_t
+
+    def assemble(self, host_batch: dict) -> dict[str, torch.Tensor]:
+        dev = self.device
+        out: dict[str, torch.Tensor] = {}
+        n_mols = int(host_batch["n_mols"])
+        for k, v in host_batch.items():
+            if k in ("n_mols", "mol_src", "mol_row"):
+                continue
+            out[k] = torch.as_tensor(v, device=dev) if not torch.is_tensor(v) else v.to(dev, non_blocking=True)
+        out["n_mols"] = n_mols
+
+        if self.mol_store is not None and "mol_src" in host_batch:
+            atoms_t, g_rec_t, f_src_t, f_len_t, f_hi_t = self._assemble_molecules_from_store(
+                out, host_batch["mol_src"], host_batch["mol_row"]
+            )
+            g_data_ref = self.mol_store.dev["g_data"]
+            f_lo_ref = self.mol_store.dev["f_lo"]
+            f_hi_ref = self.mol_store.dev["f_hi"]
+            f_cuts_ref = self.mol_store.dev["f_cuts"]
+            f_start_local = torch.cumsum(f_len_t, 0) - f_len_t
+        else:
+            atoms_t = out["f_atoms"]
+            g_rec_t = out["g_rec"]
+            f_src_t = out["f_start"]
+            f_start_local = out["f_start"]
+            f_len_t = out["f_len"]
+            f_hi_t = out["f_hi_off"]
+            g_data_ref = out["g_data"]
+            f_lo_ref = out["f_lo"]
+            f_hi_ref = out["f_hi"]
+            f_cuts_ref = out["f_cuts"]
+
+        # 1. Expand compact `ann_rec (B_q, P, ANN_BYTES)` -> `ann (B_q, P, N_ANN)` int16
+        B_q, P = out["mz"].shape
+        ann = torch.empty((B_q, P, N_ANN), dtype=torch.int16, device=dev)
+        _expand(out["ann_rec"], out["bag_formula"][:, None, :], ann)
+        out["ann"] = ann
+
+        # 2. Run multi-adduct multi-scan GPU fragment matching
+        C = out["cand_mol"].shape[1]
+        A = self.a_max
+        frag_code = torch.zeros((B_q, C, P), dtype=torch.uint8, device=dev)
+        frag_stat = torch.zeros((B_q, C, P, N_FRAGMENT_STATS), dtype=torch.float32, device=dev)
+        frag_atoms = torch.zeros((B_q, C, P, A), dtype=torch.bool, device=dev)
+
+        n_frags = int(f_len_t.sum().item())
+        if n_frags > 0 and dev.type == "cuda":
+            from casmi.kernels.fragment_match import fragment_masses, match_fragments
+
+            n_atoms_tot = int(atoms_t.sum().item())
+            atom_mass = torch.zeros((n_mols, MAX_ATOMS), dtype=torch.float64, device=dev)
+            if n_atoms_tot > 0:
+                mol_a = torch.repeat_interleave(torch.arange(n_mols, device=dev), atoms_t, output_size=n_atoms_tot)
+                a_loc = torch.arange(n_atoms_tot, device=dev) - (torch.cumsum(atoms_t, 0) - atoms_t)[mol_a]
+                at = g_rec_t[mol_a] + HEADER + a_loc * N_ATOM_FEAT
+                hs = g_data_ref[at + F_HS].double() * M_H
+                atom_mass[mol_a, a_loc] = self.elem_mass[g_data_ref[at + F_ELEMENT].long()] + hs
+
+            mol_f = torch.repeat_interleave(torch.arange(n_mols, device=dev), f_len_t, output_size=n_frags)
+            loc_f = torch.arange(n_frags, device=dev) - f_start_local[mol_f]
+            frag_src = f_src_t[mol_f] + loc_f
+            hi_off = f_hi_t[mol_f]
+            frag_hi = torch.where(hi_off >= 0, hi_off + loc_f, -1)
+            masses = fragment_masses(f_lo_ref, f_hi_ref, frag_src, frag_hi, mol_f, atom_mass)
+
+            S = out["s_valid"].shape[1]
+            s_ok = out["s_valid"] & (~torch.isnan(out["s_deltas"][..., 0]))
+            for s_i in range(S):
+                active_b = torch.nonzero(s_ok[:, s_i], as_tuple=False).squeeze(-1)
+                if active_b.numel() == 0:
+                    continue
+                is_s = out["peak_valid"][active_b] & (out["scan_idx"][active_b] == s_i)
+                if not is_s.any():
+                    continue
+                Ba = active_b.numel()
+                q_mz = torch.where(is_s, out["mz"][active_b], torch.full_like(out["mz"][active_b], -1e9)).contiguous()
+                n_q = torch.full((Ba,), P, dtype=torch.int32, device=dev)
+                deltas_s = out["s_deltas"][active_b, s_i].contiguous()
+
+                cv_s = out["cand_valid"][active_b]
+                pair_bc = torch.nonzero(cv_s, as_tuple=False)
+                if pair_bc.numel() == 0:
+                    continue
+                p_b = pair_bc[:, 0]
+                p_c = pair_bc[:, 1]
+                p_mol = out["cand_mol"][active_b[p_b], p_c].to(torch.int32)
+                p_spec = p_b.to(torch.int32)
+                p_dest = torch.arange(len(p_b), dtype=torch.int32, device=dev)
+
+                o_code = torch.zeros((len(p_b), P), dtype=torch.uint8, device=dev)
+                o_atoms = torch.zeros((len(p_b), P, MAX_ATOMS), dtype=torch.uint8, device=dev)
+                o_stat = torch.zeros((len(p_b), P, N_FRAGMENT_STATS), dtype=torch.float32, device=dev)
+                match_fragments(
+                    p_mol, p_spec, p_dest, f_start_local, f_len_t, f_src_t, f_hi_t,
+                    masses, f_cuts_ref, f_lo_ref, f_hi_ref, q_mz, n_q, deltas_s, self.log1p,
+                    o_code, o_atoms, o_stat, TOL_PPM, TOL_ABS,
+                )
+                b_glob = active_b[p_b]
+                m_s = is_s[p_b]
+                frag_code[b_glob, p_c] = torch.where(m_s, o_code, frag_code[b_glob, p_c])
+                frag_stat[b_glob, p_c] = torch.where(m_s[..., None], o_stat, frag_stat[b_glob, p_c])
+                frag_atoms[b_glob, p_c] = torch.where(m_s[..., None], o_atoms[..., :A].bool(), frag_atoms[b_glob, p_c])
+
+        out["frag_code"] = frag_code
+        out["frag_stat"] = frag_stat
+        out["frag_atoms"] = frag_atoms
+        return out

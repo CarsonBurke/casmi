@@ -29,6 +29,7 @@ does **`IsoFormer-E2E v9`** beat `E2E v7` cleanly across ALL 4 panels (`NP500 >=
 - On `main 6a4a9150` (`codex-e2e-perf` `271 ms/step` + `~35 ms/step` for `fragment-energy-pathways` per `26476`): `~305–320 ms/step` -> `3,600` steps = **`~18.5–19.5 min` hot + `~1.5 min` warm compile/load = `~20–21 min`** (analytic floor `~15 min` at 85% GPU busy; limit `28m`, strictly `<= 30m`).
 - Memory from `26476` & `E2E v7` (`26666`): peak anon `4.50 GiB`, peak VRAM `18.39–18.50 GiB` -> declare **`6.5G / 21.0G`** (`4` CPUs, Priority 2).
 - Evals use `eval.py --also-norag-out --max-units 4` (`3–4x` faster): `w1` `5.0G / 15.0G` (`10m`), `transfer` (incl. `h1-k128-p256`) `5.0G / 20.0G` (`10m`), `perm` `5.0G / 18.0G` (`6m`), `read+fusion` `2.5G / 0G` (`6m`, tightened from `26697`'s `1.2G` peak).
+- Submitted chain (snapshot `413f58ddde9c`, `HEAD affb2c18`, `dirty: false`): `fit=26764`, `w1=26766`, `transfer=26767`, `perm=26768`, `read+fusion=26769`.
 
 ### Pre-Registered Predictions & Falsifiers
 

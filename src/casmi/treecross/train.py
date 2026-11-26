@@ -1,0 +1,448 @@
+"""Training loop for TreeCrossFormer (BF16, torch.compile, NorMuon/AdamW, EMA, resumable <=25m slices)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch.utils.data import DataLoader
+
+from casmi.isoformer.train import EMA, lr_at, set_lr_scale
+from casmi.optim import normuon_groups
+from casmi.treecross.data import (
+    DEFAULT_MOLS0,
+    DEFAULT_MOLS1,
+    DEFAULT_S1P_EXCL,
+    DEFAULT_SPECTRA_PART,
+    GpuFragmentAssembler,
+    GpuMoleculeStore,
+    TreeCrossBatchDataset,
+    build_corpus_index,
+)
+from casmi.treecross.losses import compute_treecross_loss
+from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer
+from casmi.usage import Scope
+
+
+@dataclass
+class TreeCrossTrainConfig:
+    run_dir: str = "runs/treecross/falsifier-v1"
+    mols0_dir: str = str(DEFAULT_MOLS0)
+    mols1_dir: str = str(DEFAULT_MOLS1)
+    spectra_part_dir: str = str(DEFAULT_SPECTRA_PART)
+    s1p_excl_path: str = str(DEFAULT_S1P_EXCL)
+
+    # Batch & sampling
+    u_groups: int = 32
+    k_mem: int = 2
+    cands: int = 16
+    p_max: int = 96
+    s_max: int = 4
+    a_max: int = 96
+    single_scan_prob: float = 0.35
+    ce_dropout: float = 0.50
+    trunc_prob: float = 0.40
+    max_corpus_rivals: int = 8
+
+    # Model knobs
+    d_spec: int = 384
+    spec_layers: int = 6
+    d_mol: int = 256
+    mol_layers: int = 6
+    mol_hidden: int = 1024
+    d_cross: int = 256
+    cross_layers: int = 3
+    use_fp_seed: bool = True
+    fp_bit_dropout: float = 0.30
+    use_tree_bias: bool = True
+    use_mist_bias: bool = True
+    use_atom_update: bool = True
+    use_comparative: bool = True
+    dropout: float = 0.10
+
+    # Loss weights
+    qce_weight: float = 0.50
+    offdiag_gauge_weight: float = 0.15
+    truth_gauge_weight: float = 0.20
+    poe_weight: float = 0.25
+    bi_weight: float = 0.50
+    aux_peak_weight: float = 0.20
+    max_log_tau: float = math.log(25.0)
+
+    # Optimization & budget
+    steps: int = 15000
+    warmup_steps: int = 1000
+    lr: float = 5e-4
+    muon_lr: float = 4e-3
+    weight_decay: float = 0.03
+    muon_wd: float = 0.03
+    min_lr_frac: float = 0.05
+    max_grad_norm: float = 1.0
+    ema_decay: float = 0.998
+    workers: int = 2
+    log_every: int = 100
+    save_every: int = 3000
+    stop_after_sec: float = 0.0
+    profile_steps: int = 0
+    resume: str = ""
+    compile: bool = True
+    seed: int = 0
+
+
+def _build_optimizers(model: TreeCrossFormer, cfg: TreeCrossTrainConfig):
+    muon_p, adam_p = normuon_groups(model)
+    opts: list[torch.optim.Optimizer] = []
+    if muon_p:
+        from casmi.optim import NorMuon
+
+        opt_m = NorMuon([{"params": muon_p, "lr": cfg.muon_lr, "weight_decay": cfg.muon_wd}])
+        for g in opt_m.param_groups:
+            g["base_lr"] = g["lr"]
+        opts.append(opt_m)
+    if adam_p:
+        opt_a = torch.optim.AdamW(adam_p, lr=cfg.lr, weight_decay=cfg.weight_decay, fused=torch.cuda.is_available())
+        for g in opt_a.param_groups:
+            g["base_lr"] = g["lr"]
+        opts.append(opt_a)
+    return opts
+
+
+def _lr_scale(step: int, cfg: TreeCrossTrainConfig) -> float:
+    if step < cfg.warmup_steps:
+        return float(step + 1) / float(max(1, cfg.warmup_steps))
+    prog = float(step - cfg.warmup_steps) / float(max(1, cfg.steps - cfg.warmup_steps))
+    prog = min(max(prog, 0.0), 1.0)
+    return cfg.min_lr_frac + 0.5 * (1.0 - cfg.min_lr_frac) * (1.0 + math.cos(math.pi * prog))
+
+
+def _collate_identity(items):
+    return items[0]
+
+
+def run_train(cfg: TreeCrossTrainConfig) -> None:
+    torch.manual_seed(cfg.seed)
+    np.random.seed(cfg.seed)
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        torch.set_float32_matmul_precision("high")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    run_dir = Path(cfg.run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    log_path = run_dir / "log.jsonl"
+
+    mcfg = TreeCrossConfig(
+        d_spec=cfg.d_spec,
+        spec_layers=cfg.spec_layers,
+        p_max=cfg.p_max,
+        s_max=cfg.s_max,
+        d_mol=cfg.d_mol,
+        mol_layers=cfg.mol_layers,
+        mol_hidden=cfg.mol_hidden,
+        a_max=cfg.a_max,
+        use_fp_seed=cfg.use_fp_seed,
+        fp_bit_dropout=cfg.fp_bit_dropout,
+        d_cross=cfg.d_cross,
+        cross_layers=cfg.cross_layers,
+        use_tree_bias=cfg.use_tree_bias,
+        use_mist_bias=cfg.use_mist_bias,
+        use_atom_update=cfg.use_atom_update,
+        use_comparative=cfg.use_comparative,
+        dropout=cfg.dropout,
+    )
+
+    with Scope() as scope:
+        t0 = time.monotonic()
+        index = build_corpus_index(
+            Path(cfg.mols0_dir),
+            Path(cfg.mols1_dir),
+            Path(cfg.spectra_part_dir),
+            Path(cfg.s1p_excl_path),
+        )
+        print("TREECROSS CORPUS RECEIPT:", json.dumps(index.receipt), flush=True)
+        (run_dir / "config.json").write_text(
+            json.dumps({"train": asdict(cfg), "model": asdict(mcfg), "corpus": index.receipt}, indent=2) + "\n"
+        )
+
+        model = TreeCrossFormer(mcfg).to(device)
+        n_params = sum(p.numel() for p in model.parameters())
+        print(f"TreeCrossFormer params={n_params:,} device={device}", flush=True)
+        opts = _build_optimizers(model, cfg)
+        ema = EMA(model, decay=cfg.ema_decay)
+
+        start_step = 0
+        if cfg.resume and Path(cfg.resume).is_file():
+            ck = torch.load(cfg.resume, map_location="cpu", weights_only=False)
+            model.load_state_dict(ck["model"])
+            if "ema" in ck:
+                ema.load_state_dict(ck["ema"])
+            if "opts" in ck and len(ck["opts"]) == len(opts):
+                for o, sd in zip(opts, ck["opts"], strict=True):
+                    o.load_state_dict(sd)
+            start_step = int(ck.get("step", 0))
+            print(f"Resumed cleanly from {cfg.resume} at step {start_step}/{cfg.steps}", flush=True)
+
+        train_model = torch.compile(model, dynamic=True) if (cfg.compile and device.type == "cuda") else model
+
+        ds = TreeCrossBatchDataset(
+            index,
+            Path(cfg.mols0_dir),
+            Path(cfg.mols1_dir),
+            Path(cfg.spectra_part_dir),
+            u_groups=cfg.u_groups,
+            k_mem=cfg.k_mem,
+            cands=cfg.cands,
+            p_max=cfg.p_max,
+            s_max=cfg.s_max,
+            a_max=cfg.a_max,
+            single_scan_prob=cfg.single_scan_prob,
+            ce_dropout=cfg.ce_dropout,
+            trunc_prob=cfg.trunc_prob,
+            max_corpus_rivals=cfg.max_corpus_rivals,
+            seed=cfg.seed + start_step,
+        )
+        loader = DataLoader(
+            ds,
+            batch_size=1,
+            num_workers=cfg.workers,
+            collate_fn=_collate_identity,
+            prefetch_factor=2 if cfg.workers > 0 else None,
+        )
+        t_st = time.monotonic()
+        mol_store = GpuMoleculeStore(index, Path(cfg.mols0_dir), Path(cfg.mols1_dir), device)
+        print(
+            f"GpuMoleculeStore loaded: n_mols={mol_store.n:,} vram={mol_store.nbytes() / (1024**3):.2f}GiB in {time.monotonic() - t_st:.1f}s",
+            flush=True,
+        )
+        assembler = GpuFragmentAssembler(device, mol_store=mol_store, a_max=cfg.a_max)
+
+        def save_ckpt(step_now: int, *, final: bool = False) -> None:
+            payload = {
+                "step": step_now,
+                "model_config": asdict(mcfg),
+                "train_config": asdict(cfg),
+                "fit_exclusion_receipt": index.receipt,
+                "model": {k: v.detach().cpu() for k, v in model.state_dict().items()},
+                "ema": ema.state_dict(),
+                "opts": [o.state_dict() for o in opts],
+            }
+            tmp = run_dir / ".ckpt_last.tmp"
+            torch.save(payload, tmp)
+            tmp.replace(run_dir / "ckpt_last.pt")
+            if final:
+                with ema.applied():
+                    ema_payload = {
+                        "step": step_now,
+                        "model_config": asdict(mcfg),
+                        "train_config": asdict(cfg),
+                        "fit_exclusion_receipt": index.receipt,
+                        "model": {k: v.detach().cpu() for k, v in model.state_dict().items()},
+                    }
+                    tmp_e = run_dir / ".ema_fixed.tmp"
+                    torch.save(ema_payload, tmp_e)
+                    tmp_e.replace(run_dir / "ema_fixed.pt")
+
+        target_steps = start_step + cfg.profile_steps if cfg.profile_steps > 0 else cfg.steps
+        acc = {k: 0.0 for k in ("total", "ce_match", "qce", "gauge", "poe_ce", "bi", "aux_peak", "top1_raw", "top1_cent", "tau_bi", "gnorm")}
+        acc_n = 0
+        step_times: list[float] = []
+        last_step = start_step
+
+        it = iter(loader)
+        for step in range(start_step + 1, target_steps + 1):
+            t_s0 = time.perf_counter()
+            host_batch = next(it)
+            batch = assembler.assemble(host_batch)
+
+            lrs = _lr_scale(step - 1, cfg)
+            set_lr_scale(opts, lrs)
+            for o in opts:
+                o.zero_grad(set_to_none=True)
+
+            with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+                out = train_model(batch, compute_aux=cfg.aux_peak_weight > 0.0)
+            loss_out = compute_treecross_loss(
+                out,
+                batch,
+                u_groups=cfg.u_groups,
+                k_mem=cfg.k_mem,
+                qce_weight=cfg.qce_weight,
+                offdiag_gauge_weight=cfg.offdiag_gauge_weight,
+                truth_gauge_weight=cfg.truth_gauge_weight,
+                poe_weight=cfg.poe_weight,
+                bi_weight=cfg.bi_weight,
+                aux_peak_weight=cfg.aux_peak_weight,
+                max_log_tau=cfg.max_log_tau,
+            )
+            loss_out.total.backward()
+            gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.max_grad_norm)
+            for o in opts:
+                o.step()
+            ema.update()
+            last_step = step
+
+            if cfg.profile_steps > 0:
+                if device.type == "cuda":
+                    torch.cuda.synchronize()
+                dt_ms = (time.perf_counter() - t_s0) * 1000.0
+                if step - start_step > 5:
+                    step_times.append(dt_ms)
+                if (step - start_step) in (1, 5, 10, cfg.profile_steps):
+                    vram = torch.cuda.max_memory_allocated(device) / (1024**3) if device.type == "cuda" else 0.0
+                    print(
+                        f"profile step {step - start_step}/{cfg.profile_steps}: {dt_ms:.1f}ms "
+                        f"tot={loss_out.total.item():.3f} ce={loss_out.ce_match.item():.3f} "
+                        f"t1r={loss_out.top1_raw.item():.3f} t1c={loss_out.top1_cent.item():.3f} vram={vram:.2f}GiB",
+                        flush=True,
+                    )
+                continue
+
+            acc["total"] += float(loss_out.total.item())
+            acc["ce_match"] += float(loss_out.ce_match.item())
+            acc["qce"] += float(loss_out.qce.item())
+            acc["gauge"] += float(loss_out.gauge.item())
+            acc["poe_ce"] += float(loss_out.poe_ce.item())
+            acc["bi"] += float(loss_out.bi.item())
+            acc["aux_peak"] += float(loss_out.aux_peak.item())
+            acc["top1_raw"] += float(loss_out.top1_raw.item())
+            acc["top1_cent"] += float(loss_out.top1_cent.item())
+            acc["tau_bi"] += float(loss_out.tau_bi.item())
+            acc["gnorm"] += float(gnorm.item())
+            acc_n += 1
+
+            if step % cfg.log_every == 0:
+                rec = {
+                    "step": step,
+                    "lr_scale": round(lrs, 4),
+                    "elapsed_s": round(time.monotonic() - t0, 1),
+                    **{k: round(v / acc_n, 4) for k, v in acc.items()},
+                }
+                print(f"step {step}/{cfg.steps}: {json.dumps(rec)}", flush=True)
+                with log_path.open("a") as f:
+                    f.write(json.dumps(rec) + "\n")
+                for k in acc:
+                    acc[k] = 0.0
+                acc_n = 0
+
+            if cfg.save_every > 0 and step % cfg.save_every == 0 and step < cfg.steps:
+                save_ckpt(step, final=False)
+
+            if cfg.stop_after_sec > 0.0 and (time.monotonic() - t0) >= cfg.stop_after_sec and step < cfg.steps:
+                save_ckpt(step, final=False)
+                print(f"Stopped cleanly at step {step}/{cfg.steps} (stop_after_sec={cfg.stop_after_sec})", flush=True)
+                return
+
+        if cfg.profile_steps > 0:
+            vram = torch.cuda.max_memory_allocated(device) / (1024**3) if device.type == "cuda" else 0.0
+            med = float(np.median(step_times)) if step_times else 0.0
+            print(
+                "TREECROSS PROFILE SUMMARY:",
+                json.dumps({
+                    "profile_steps": cfg.profile_steps,
+                    "median_step_ms": round(med, 2),
+                    "mean_step_ms": round(float(np.mean(step_times)) if step_times else 0.0, 2),
+                    "est_15k_min": round(med * 15000.0 / 60000.0, 2),
+                    "peak_vram_gib": round(vram, 3),
+                    "usage": scope.report(),
+                }),
+                flush=True,
+            )
+            return
+
+        save_ckpt(last_step, final=True)
+        res = {
+            "step": last_step,
+            "selection": "fixed_steps",
+            "checkpoint": "ema_fixed.pt",
+            "elapsed_s": round(time.monotonic() - t0, 1),
+            "usage": scope.report(),
+        }
+        (run_dir / "result.json").write_text(json.dumps(res, indent=2) + "\n")
+        print("TREECROSS DONE:", json.dumps(res), flush=True)
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(description="Train TreeCrossFormer")
+    p.add_argument("--run-dir", default="runs/treecross/falsifier-v1")
+    p.add_argument("--steps", type=int, default=15000)
+    p.add_argument("--warmup-steps", type=int, default=1000)
+    p.add_argument("--u-groups", type=int, default=32)
+    p.add_argument("--k-mem", type=int, default=2)
+    p.add_argument("--cands", type=int, default=16)
+    p.add_argument("--p-max", type=int, default=96)
+    p.add_argument("--s-max", type=int, default=4)
+    p.add_argument("--a-max", type=int, default=96)
+    p.add_argument("--mol-hidden", type=int, default=1024)
+    p.add_argument("--no-fp-seed", action="store_true")
+    p.add_argument("--fp-bit-dropout", type=float, default=0.30)
+    p.add_argument("--no-tree-bias", action="store_true")
+    p.add_argument("--no-mist-bias", action="store_true")
+    p.add_argument("--no-atom-update", action="store_true")
+    p.add_argument("--no-comparative", action="store_true")
+    p.add_argument("--qce-weight", type=float, default=0.50)
+    p.add_argument("--offdiag-gauge-weight", type=float, default=0.15)
+    p.add_argument("--truth-gauge-weight", type=float, default=0.20)
+    p.add_argument("--poe-weight", type=float, default=0.25)
+    p.add_argument("--bi-weight", type=float, default=0.50)
+    p.add_argument("--aux-peak-weight", type=float, default=0.20)
+    p.add_argument("--lr", type=float, default=5e-4)
+    p.add_argument("--muon-lr", type=float, default=4e-3)
+    p.add_argument("--weight-decay", type=float, default=0.03)
+    p.add_argument("--muon-wd", type=float, default=0.03)
+    p.add_argument("--workers", type=int, default=2)
+    p.add_argument("--log-every", type=int, default=100)
+    p.add_argument("--save-every", type=int, default=3000)
+    p.add_argument("--stop-after-sec", type=float, default=0.0)
+    p.add_argument("--profile-steps", type=int, default=0)
+    p.add_argument("--resume", default="")
+    p.add_argument("--no-compile", action="store_true")
+    p.add_argument("--seed", type=int, default=0)
+    args = p.parse_args(argv)
+    cfg = TreeCrossTrainConfig(
+        run_dir=args.run_dir,
+        steps=args.steps,
+        warmup_steps=args.warmup_steps,
+        u_groups=args.u_groups,
+        k_mem=args.k_mem,
+        cands=args.cands,
+        p_max=args.p_max,
+        s_max=args.s_max,
+        a_max=args.a_max,
+        mol_hidden=args.mol_hidden,
+        use_fp_seed=not args.no_fp_seed,
+        fp_bit_dropout=args.fp_bit_dropout,
+        use_tree_bias=not args.no_tree_bias,
+        use_mist_bias=not args.no_mist_bias,
+        use_atom_update=not args.no_atom_update,
+        use_comparative=not args.no_comparative,
+        qce_weight=args.qce_weight,
+        offdiag_gauge_weight=args.offdiag_gauge_weight,
+        truth_gauge_weight=args.truth_gauge_weight,
+        poe_weight=args.poe_weight,
+        bi_weight=args.bi_weight,
+        aux_peak_weight=args.aux_peak_weight,
+        lr=args.lr,
+        muon_lr=args.muon_lr,
+        weight_decay=args.weight_decay,
+        muon_wd=args.muon_wd,
+        workers=args.workers,
+        log_every=args.log_every,
+        save_every=args.save_every,
+        stop_after_sec=args.stop_after_sec,
+        profile_steps=args.profile_steps,
+        resume=args.resume,
+        compile=not args.no_compile,
+        seed=args.seed,
+    )
+    run_train(cfg)
+
+
+if __name__ == "__main__":
+    main()
