@@ -263,6 +263,24 @@ def novel_k16(raw: pl.DataFrame, plan: pl.DataFrame, parent: pl.DataFrame, worke
             .select(FEATURES.keys()).cast(FEATURES))
 
 
+def reduce_draws(tape: Path, plan: pl.DataFrame, parent: pl.DataFrame, bank: Path, workers: int) -> pl.DataFrame:
+    """Resolve guarded K16 on the CPU after the decoder process has exited."""
+    from casmi.denovo.tokens import Vocab
+
+    if plan.is_empty():
+        return pl.DataFrame(schema=FEATURES)
+    vocab = Vocab(tuple(json.loads((bank / "vocab.json").read_text())["tokens"]))
+    with np.load(tape, allow_pickle=False) as raw:
+        qids, ids, scores, done = (raw[key] for key in ("qids", "ids", "scores", "done"))
+        if (not np.array_equal(qids, plan["qid"].to_numpy()) or scores.shape != done.shape
+                or ids.shape[:2] != (plan.height, WAVE_WIDTH * len(WAVES)) or scores.shape != ids.shape[:2]):
+            raise ValueError("widened C3 tape does not cover the signed prediction plan")
+        qid = pl.col("qid").cast(plan.schema["qid"])
+        incumbent = parent.with_columns(qid).join(plan.select("qid"), on="qid", how="semi")
+        rows = literal_draws(qids, ids, scores, done & np.isfinite(scores), vocab)
+        return novel_k16(rows, plan, incumbent, workers)
+
+
 def infer(test: Path, route: Path, formulas: Path, seed_candidates: Path, ranked: Path, run: Path, bank: Path,
           teacher: Path, out: Path, workers: int, force_fp16: bool = False, allocator_gib: float = 13.5) -> None:
     import torch
@@ -286,13 +304,12 @@ def infer(test: Path, route: Path, formulas: Path, seed_candidates: Path, ranked
     out.mkdir(parents=True, exist_ok=False)
     ckpt, ancestry, adducts, lineage = validate_teacher(teacher, run)
     with usage.Scope() as scope, torch.inference_mode(), TemporaryDirectory(prefix="c3-seeds-", dir=out) as scratch:
-        q, f, parent = inputs(test, route, formulas, ranked)
+        q, f, _ = inputs(test, route, formulas, ranked)
         plan, unique, per_query = seed_plan(q, f, seed_candidates)
-        result = pl.DataFrame(schema=FEATURES)
         stats = {"queries": q.height, "with_formula": plan.height, "waves": list(WAVES),
                  "draws_per_query": len(WAVES) * WAVE_WIDTH, "temperature": 1., "pmi_guidance": 0.,
                  "context": "guarded_live_library_and_signed_v4_mle_seed_bank", "seed_drawings": unique.height,
-                 "simulated_seed_acquisitions": 0, "draws": 0, "completed_draws": 0, "features": 0}
+                 "simulated_seed_acquisitions": 0, "draws": 0, "completed_draws": 0}
         if plan.height:
             use_expandable_segments()
             torch.set_float32_matmul_precision("high")
@@ -345,13 +362,9 @@ def infer(test: Path, route: Path, formulas: Path, seed_candidates: Path, ranked
             np.savez(out / "draws.npz", qids=qids, ids=draw_ids, scores=scores, done=done)
             del model, state, peaks
             torch.cuda.empty_cache()
-            valid = done & np.isfinite(scores)
-            result = novel_k16(literal_draws(qids, draw_ids, scores, valid, vocab), plan, parent, workers)
-            stats.update(draws=done.size, completed_draws=int(valid.sum()), decode=times, features=result.height,
-                         qids_with_novel_keys=result["qid"].n_unique(),
+            stats.update(draws=done.size, completed_draws=int((done & np.isfinite(scores)).sum()), decode=times,
                          allocator_peak_gib=torch.cuda.max_memory_reserved() / 2**30, dtype=str(dtype))
         plan.write_parquet(out / "requests.parquet")
-        result.write_parquet(out / "features.parquet")
 
     paths = {"route": route, "formulas": formulas, "seed_candidates": seed_candidates, "ranked": ranked,
              "checkpoint": run / "best.pt", "writer_release": run.parent / "lineage.json", "bank": bank / META,

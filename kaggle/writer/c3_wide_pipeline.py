@@ -93,6 +93,11 @@ def run_wide(bundle, cfg, test, parent_path, parent, baseline, route, admitted, 
              out, workers, subprocess_read, read, checked):
     from casmi.aligned.c3_wide_placement import WidePlacement
 
+    if __package__:
+        from .c3_wide_infer import reduce_draws
+    else:
+        from c3_wide_infer import reduce_draws
+
     prefix_path = out / "prefix-route.parquet"
     suffix_path = out / "suffix-route.parquet"
     before = pl.read_parquet(prefix_path)
@@ -120,9 +125,17 @@ def run_wide(bundle, cfg, test, parent_path, parent, baseline, route, admitted, 
                         "--workers", workers, "--force-fp16", timeout=1800)
         wide_proof = wide_out / "writer-inference.json"
         binds["wide_writer"] = wide_proof
-        path = wide_out / "features.parquet"
-        checked(path, read(wide_proof)["outputs"][path.name])
-        suffix_features = pl.read_parquet(path)
+        outputs = read(wide_proof)["outputs"]
+        requests = wide_out / "requests.parquet"
+        checked(requests, outputs[requests.name])
+        plan = pl.read_parquet(requests)
+        tape = wide_out / "draws.npz"
+        if not plan.is_empty():
+            checked(tape, outputs[tape.name])
+        suffix_features = reduce_draws(tape, plan, parent, bundle / "writer/bank", workers)
+        features = wide_out / "features.parquet"
+        suffix_features.write_parquet(features)
+        binds["wide_features"] = features
     legacy = Placement.load(bundle / "placement.json")
     nominees = prefix_nominees(prefix_features, prefix, legacy)
     if suffix_features is not None and not suffix_features.is_empty():
