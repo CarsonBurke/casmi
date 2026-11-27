@@ -3693,6 +3693,14 @@ graph/scan pairs and scores for identical ordered bags. The paired read in
 chain runs through `scripts/editsearch/c3_neural_synth_run.sh`.
 [Synthetic writer experiment](experiments/2026-11-25_c3-iterate_neural-synth-writer.md).
 
+`data/tmp/c3_neural_writer_v4_20261126/` replays the same blind roster
+using the released 24k writer. `context-v2/` adds a roughly 0.35 MiB
+six-column context array bound to the original prompts, exact measured
+donors and release. The script `scripts/editsearch/c3_neural_context_v2.py`
+applies the native reverse carrier matcher on the signed physical donor
+scans. Other stages share the geometry and receipt layout of the v3 replay.
+[24k blind writer experiment](experiments/2026-11-26_c3-iterate_neural-writer-v4.md).
+
 `data/tmp/c3_iterate_20261125/dispatch/guarded-context/` (25 MiB)
 projects the supplied-formula two-round inputs onto the V3-closed measured
 donor bank with slot four empty. The receipt binds the original physical

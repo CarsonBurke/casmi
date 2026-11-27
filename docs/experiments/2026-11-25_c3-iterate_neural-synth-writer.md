@@ -122,3 +122,16 @@ The rejected receipt and its job ticket are archived separately.
 The controller now preserves Bash arguments and waits for the
 observed 26883 GPU co-tenant before submitting against the
 original source snapshot and the registered thresholds.
+
+## 2026-11-26 · Completed tape and chemistry recovery
+
+GPU 26947 passed Q64 at 92.6% steady activity and projected
+170.2 seconds. The controller sealed the 330,800-draw tape.
+CPU 26974 reached 1,701 of 2,146 chunks of novel metric keys
+before the 14-minute cap. Resume exact chemistry using its
+persisted cache checkpoints and the same untouched writer
+mapping. The retry cap is 16 minutes, four CPUs and 5,200 MiB.
+The minimum work is the remaining uncommitted keys plus one
+scan of the tape. Forecast .15–.45 CPU-h and 3.1 GiB peak anon.
+[Qualified profile](../../data/tmp/c3_neural_synth_20261125/profile.json),
+[sealed tape](../../data/tmp/c3_neural_synth_20261125/tape/draws.json).

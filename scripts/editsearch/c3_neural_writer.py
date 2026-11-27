@@ -288,7 +288,8 @@ def sample(sampler: DecodeSampler, blocks):
         yield number, (ids, scores, done)
 
 
-def decode_inputs(data: Path, prompts: Path, release: Path, synth_admission: Path | None = None):
+def decode_inputs(data: Path, prompts: Path, release: Path, synth_admission: Path | None = None,
+                  context_projection: Path | None = None):
     import torch
 
     from casmi.aligned.writer import Writer, config_of
@@ -317,7 +318,8 @@ def decode_inputs(data: Path, prompts: Path, release: Path, synth_admission: Pat
     cfg = config_of(saved["config"])
     if synth_admission is not None:
         registered = fit["manifest"]["config"]
-        if cfg.sources != registered["sources"] or saved["step"] != registered["selected_step"]:
+        if (cfg.sources != registered["sources"] or saved["step"] != registered["selected_step"]
+                or cfg.context_v2 != registered.get("context_v2", False)):
             raise ValueError("Loaded synthetic writer differs from its selected checkpoint receipt")
     old = meta["config"]["context_config"]
     shape = ("lossless", "spectra", "peaks", "energies", "alts", "max_len")
@@ -336,11 +338,17 @@ def decode_inputs(data: Path, prompts: Path, release: Path, synth_admission: Pat
     requests = pl.read_parquet(prompts / "requests.parquet")
     with np.load(prompts / "prompts.npz", allow_pickle=False) as source:
         prompt = dict(source)
+    if cfg.context_v2 != (context_projection is not None) or (cfg.context_v2 and synth_admission is None):
+        raise ValueError("Context v2 requires a projection bound to the admitted writer")
+    if context_projection is not None:
+        from scripts.editsearch.c3_neural_context_v2 import project
+
+        project(prompt, prompts, release, synth_admission, context_projection)
     return model, vocab, requests, prompt
 
 
 def decode(data: Path, prompts: Path, release: Path, out: Path, profile: Path,
-           synth_admission: Path | None = None) -> None:
+           synth_admission: Path | None = None, context_projection: Path | None = None) -> None:
     import torch
 
     started = monotonic()
@@ -348,6 +356,8 @@ def decode(data: Path, prompts: Path, release: Path, out: Path, profile: Path,
     bindings = {"prompts": prompts / "prompts.json", "release": release, "snapshot": SNAPSHOT}
     if synth_admission is not None:
         bindings["synth_admission"] = synth_admission
+    if context_projection is not None:
+        bindings["context_projection"] = context_projection
     if qualification["inputs"].keys() != bindings.keys():
         raise ValueError("Writer qualification used different ancestry admission")
     for field, path in bindings.items():
@@ -357,7 +367,7 @@ def decode(data: Path, prompts: Path, release: Path, out: Path, profile: Path,
             or measured["kernel"] != KERNEL):
         raise ValueError("the signed decoder geometry missed its performance or correctness gate")
     q_batch = measured["q_batch"]
-    model, vocab, requests, prompt = decode_inputs(data, prompts, release, synth_admission)
+    model, vocab, requests, prompt = decode_inputs(data, prompts, release, synth_admission, context_projection)
     cache_decoder_weights(model)
     blocks = decode_blocks(requests, q_batch)
     out.mkdir(parents=True, exist_ok=True)
@@ -597,6 +607,7 @@ def main() -> None:
         if action == "decode":
             child.add_argument("--profile", type=Path, required=True)
             child.add_argument("--synth-admission", type=Path)
+            child.add_argument("--context-projection", type=Path)
         if action == "ledger":
             child.add_argument("--reuse-drawing-keys", type=Path)
     args = parser.parse_args()

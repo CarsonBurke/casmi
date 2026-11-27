@@ -16,7 +16,7 @@ from casmi.aligned.writer_synth import (
     _store,
     open_admitted_writer,
 )
-from scripts.editsearch import c3_neural_score, c3_neural_synth, c3_neural_writer
+from scripts.editsearch import c3_neural_context_v2, c3_neural_score, c3_neural_synth, c3_neural_writer
 
 
 def test_synthetic_release_requires_separate_admission(tmp_path):
@@ -96,3 +96,32 @@ def test_paired_reader_follows_synth_admission_through_the_tape(tmp_path):
     bind(admission.name, {"cohort": "replaced"})
     with pytest.raises(ValueError, match="different CPU ancestry admission"):
         c3_neural_synth._open(*args)
+
+
+def test_v4_context_projection_preserves_the_measured_fields(tmp_path):
+    files = {"prompts": tmp_path / "prompts.json", "release": tmp_path / "release.json",
+             "admission": tmp_path / "admission.json"}
+    for path in files.values():
+        receipt.write(path, {})
+    frozen = np.arange(8, dtype=np.float32).reshape(1, 2, 4)
+    payload = tmp_path / "c_feat.npy"
+    feature = np.pad(frozen, ((0, 0), (0, 0), (0, 2)))
+    feature[0, 0, 4] = .25
+    stamp = tmp_path / "features.json"
+
+    def seal():
+        np.save(payload, feature)
+        receipt.write(stamp, {"config": {"format": c3_neural_context_v2.FORMAT},
+                              "inputs": {key: receipt.file_digest(path) for key, path in files.items()},
+                              "outputs": {payload.name: receipt.file_digest(payload)}})
+
+    prompt = {"c_feat": frozen, "p_w": np.ones((1, 4), np.float32)}
+    args = (tmp_path, files["release"], files["admission"], stamp)
+    seal()
+    c3_neural_context_v2.project(prompt, *args)
+    np.testing.assert_array_equal(prompt["c_feat"], feature)
+    prompt["c_feat"] = frozen
+    feature[0, 0, 3] = -1.
+    seal()
+    with pytest.raises(ValueError, match="changed frozen measured evidence"):
+        c3_neural_context_v2.project(prompt, *args)

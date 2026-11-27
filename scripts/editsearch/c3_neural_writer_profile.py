@@ -95,9 +95,10 @@ def activity_reader(stop: Event, samples: list[tuple[float, float]]) -> None:
 
 
 @torch.inference_mode()
-def measure(data: Path, prompts: Path, release: Path, out: Path, synth_admission: Path | None = None):
+def measure(data: Path, prompts: Path, release: Path, out: Path, synth_admission: Path | None = None,
+            context_projection: Path | None = None):
     began = monotonic()
-    model, vocab, requests, prompt = decode_inputs(data, prompts, release, synth_admission)
+    model, vocab, requests, prompt = decode_inputs(data, prompts, release, synth_admission, context_projection)
     loaded = synchronize() - began
     waves = list(chain.from_iterable(decode_blocks(requests, Q_BATCH)))
     by_repeat = Counter(wave.repeats for wave in waves)
@@ -127,6 +128,8 @@ def measure(data: Path, prompts: Path, release: Path, out: Path, synth_admission
     bindings = {"prompts": prompts / "prompts.json", "release": release, "snapshot": SNAPSHOT}
     if synth_admission is not None:
         bindings["synth_admission"] = synth_admission
+    if context_projection is not None:
+        bindings["context_projection"] = context_projection
     seal = receipt.receipt(bindings, measured)
     receipt.write(out, seal)
     print(measured, flush=True)
@@ -175,4 +178,5 @@ if __name__ == "__main__":
     for field in ("data", "prompts", "release", "out"):
         parser.add_argument(f"--{field}", required=True, type=Path)
     parser.add_argument("--synth-admission", type=Path)
+    parser.add_argument("--context-projection", type=Path)
     measure(**vars(parser.parse_args()))
