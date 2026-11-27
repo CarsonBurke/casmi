@@ -481,6 +481,7 @@ def run_eval_gate(
     ckpt_path: Path,
     out_dir: Path,
     *,
+    include_np500: bool = True,
     include_w1: bool = True,
     include_h1: bool = True,
     eval_s_max: int = 8,
@@ -502,101 +503,102 @@ def run_eval_gate(
     results: dict = {"ckpt": str(ckpt_path), "step": ck.get("step"), "eval_s_max": eval_s_max, "eval_p_max": eval_p_max}
 
     # 1. NP500/table & NP500/table_perm (kin2 top-64) + B_tree=0 ablation + 5-fold OOF fusion with e2e_v7!
-    arch = ROOT / "data/tmp/verifier_20261122/np500"
-    np500_scored = {}
-    for name in ("table", "table_perm"):
-        tdir = arch / name
-        qdf = pl.read_parquet(tdir / "queries.parquet")
-        tdf = pl.read_parquet(tdir / "table.parquet").filter(pl.col("pool") == "db")
-        prop = pl.read_parquet(tdir / "scores/kin2.parquet")
-        sc_col = "score" if "score" in prop.columns else [c for c in prop.columns if c not in ("qid", "ik14", "row", "key")][0]
-        jcols = [c for c in ("qid", "row", "ik14") if c in tdf.columns and c in prop.columns]
-        sub = tdf.join(prop.select(*jcols, pl.col(sc_col).alias("_prop")), on=jcols, how="inner")
-        sub = sub.with_columns(pl.col("_prop").rank(method="ordinal", descending=True).over("qid").alias("_prk")).filter(pl.col("_prk") <= 64)
-        sc = score_panel(
-            model, qdf, sub, tdir / "spectra", tdir / "packed", fp_root / "np500", device,
-            chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max,
-        )
-        sc.write_parquet(out_dir / f"np500_{name}_k64.parquet")
-        np500_scored[name] = sc
-        results[f"np500_{name}_k64"] = round(_mrr25_denom(sc, "qid", "is_true", "tc_score", 500), 5)
-        results[f"np500_{name}_k64_bi"] = round(_mrr25_denom(sc, "qid", "is_true", "tc_bi", 500), 5)
-        if name == "table":
-            sc_notree = score_panel(
+    if include_np500:
+        arch = ROOT / "data/tmp/verifier_20261122/np500"
+        np500_scored = {}
+        for name in ("table", "table_perm"):
+            tdir = arch / name
+            qdf = pl.read_parquet(tdir / "queries.parquet")
+            tdf = pl.read_parquet(tdir / "table.parquet").filter(pl.col("pool") == "db")
+            prop = pl.read_parquet(tdir / "scores/kin2.parquet")
+            sc_col = "score" if "score" in prop.columns else [c for c in prop.columns if c not in ("qid", "ik14", "row", "key")][0]
+            jcols = [c for c in ("qid", "row", "ik14") if c in tdf.columns and c in prop.columns]
+            sub = tdf.join(prop.select(*jcols, pl.col(sc_col).alias("_prop")), on=jcols, how="inner")
+            sub = sub.with_columns(pl.col("_prop").rank(method="ordinal", descending=True).over("qid").alias("_prk")).filter(pl.col("_prk") <= 64)
+            sc = score_panel(
                 model, qdf, sub, tdir / "spectra", tdir / "packed", fp_root / "np500", device,
-                chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max, disable_tree_bias=True,
+                chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max,
             )
-            results["np500_table_k64_notree"] = round(_mrr25_denom(sc_notree, "qid", "is_true", "tc_score", 500), 5)
+            sc.write_parquet(out_dir / f"np500_{name}_k64.parquet")
+            np500_scored[name] = sc
+            results[f"np500_{name}_k64"] = round(_mrr25_denom(sc, "qid", "is_true", "tc_score", 500), 5)
+            results[f"np500_{name}_k64_bi"] = round(_mrr25_denom(sc, "qid", "is_true", "tc_bi", 500), 5)
+            if name == "table":
+                sc_notree = score_panel(
+                    model, qdf, sub, tdir / "spectra", tdir / "packed", fp_root / "np500", device,
+                    chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max, disable_tree_bias=True,
+                )
+                results["np500_table_k64_notree"] = round(_mrr25_denom(sc_notree, "qid", "is_true", "tc_score", 500), 5)
 
-    # Compute within-query right-vs-perm Spearman & right-minus-perm contrast MRR!
-    rt_df = np500_scored["table"].select("qid", "ik14", "is_true", pl.col("tc_score").alias("sc_right"))
-    pm_df = np500_scored["table_perm"].select("qid", "ik14", pl.col("tc_score").alias("sc_perm"))
-    rp = rt_df.join(pm_df, on=["qid", "ik14"], how="inner")
-    rhos = []
-    for _q, g in rp.group_by("qid"):
-        if g.height >= 10:
-            a, b = g["sc_right"].to_numpy(), g["sc_perm"].to_numpy()
-            if np.std(a) > 1e-8 and np.std(b) > 1e-8:
-                rhos.append(float(spearmanr(a, b).statistic))
-    rp = rp.with_columns((pl.col("sc_right") - pl.col("sc_perm")).alias("sc_contrast"))
-    results["np500_right_perm_spearman_med"] = round(float(np.median(rhos)), 5) if rhos else None
-    results["np500_contrast_mrr25"] = round(_mrr25_denom(rp, "qid", "is_true", "sc_contrast", 500), 5)
-    results["perm_gate_pass"] = bool(results["np500_table_perm_k64"] <= 0.100)
+        # Compute within-query right-vs-perm Spearman & right-minus-perm contrast MRR!
+        rt_df = np500_scored["table"].select("qid", "ik14", "is_true", pl.col("tc_score").alias("sc_right"))
+        pm_df = np500_scored["table_perm"].select("qid", "ik14", pl.col("tc_score").alias("sc_perm"))
+        rp = rt_df.join(pm_df, on=["qid", "ik14"], how="inner")
+        rhos = []
+        for _q, g in rp.group_by("qid"):
+            if g.height >= 10:
+                a, b = g["sc_right"].to_numpy(), g["sc_perm"].to_numpy()
+                if np.std(a) > 1e-8 and np.std(b) > 1e-8:
+                    rhos.append(float(spearmanr(a, b).statistic))
+        rp = rp.with_columns((pl.col("sc_right") - pl.col("sc_perm")).alias("sc_contrast"))
+        results["np500_right_perm_spearman_med"] = round(float(np.median(rhos)), 5) if rhos else None
+        results["np500_contrast_mrr25"] = round(_mrr25_denom(rp, "qid", "is_true", "sc_contrast", 500), 5)
+        results["perm_gate_pass"] = bool(results["np500_table_perm_k64"] <= 0.100)
 
-    # 5-fold family-OOF fusion on NP500 with e2e_v7 (and kin2 + s1p_xe)!
-    slots_p = ROOT / "data/tmp/setrank_20261124/cv/np500.slots.parquet"
-    v7_p = ROOT / "data/tmp/gemini_20261125/e2e_v7/np500-table-k64.parquet"
-    if slots_p.is_file() and v7_p.is_file():
-        slots = pl.read_parquet(slots_p).rename({"score": "kin2"})
-        qmeta = pl.read_parquet(ROOT / "data/tmp/setrank_20261124/cv/np500.queries.parquet").select("qid", "fold")
-        v7 = pl.read_parquet(v7_p, columns=["qid", "ik14", "score"]).rename({"score": "e2e_v7"})
-        tc = rt_df.group_by(["qid", "ik14"]).agg(pl.col("sc_right").max().alias("tc_score"))
-        m = slots.join(v7.unique(subset=["qid", "ik14"]), on=["qid", "ik14"], how="left").join(tc, on=["qid", "ik14"], how="left").join(qmeta, on="qid", how="left")
+        # 5-fold family-OOF fusion on NP500 with e2e_v7 (and kin2 + s1p_xe)!
+        slots_p = ROOT / "data/tmp/setrank_20261124/cv/np500.slots.parquet"
+        v7_p = ROOT / "data/tmp/gemini_20261125/e2e_v7/np500-table-k64.parquet"
+        if slots_p.is_file() and v7_p.is_file():
+            slots = pl.read_parquet(slots_p).rename({"score": "kin2"})
+            qmeta = pl.read_parquet(ROOT / "data/tmp/setrank_20261124/cv/np500.queries.parquet").select("qid", "fold")
+            v7 = pl.read_parquet(v7_p, columns=["qid", "ik14", "score"]).rename({"score": "e2e_v7"})
+            tc = rt_df.group_by(["qid", "ik14"]).agg(pl.col("sc_right").max().alias("tc_score"))
+            m = slots.join(v7.unique(subset=["qid", "ik14"]), on=["qid", "ik14"], how="left").join(tc, on=["qid", "ik14"], how="left").join(qmeta, on="qid", how="left")
 
-        def _z(c):
-            v = pl.col(c).cast(pl.Float64)
-            v = pl.when(v.is_finite()).then(v)
-            sd = v.std(ddof=0).over("qid")
-            return pl.when(sd > 0).then((v - v.mean().over("qid")) / sd).otherwise(0.0).fill_null(0.0)
+            def _z(c):
+                v = pl.col(c).cast(pl.Float64)
+                v = pl.when(v.is_finite()).then(v)
+                sd = v.std(ddof=0).over("qid")
+                return pl.when(sd > 0).then((v - v.mean().over("qid")) / sd).otherwise(0.0).fill_null(0.0)
 
-        def _oof(use_cols):
-            X = np.column_stack([m.select(_z(c)).to_series().to_numpy() for c in use_cols])
-            y = m["correct"].to_numpy().astype(bool)
-            qids = m["qid"].to_numpy()
-            folds = m["fold"].to_numpy().astype(np.int32)
-            order = np.argsort(qids, kind="mergesort")
-            inv = np.empty_like(order)
-            inv[order] = np.arange(len(order))
-            qo = qids[order]
-            st = np.flatnonzero(np.r_[True, np.diff(qo) != 0])
-            en = np.r_[st[1:], len(qo)]
-            qf = folds[order[st]]
-            Xo, yo = X[order], y[order]
-            sl = [(s, e, qf[i]) for i, (s, e) in enumerate(zip(st, en)) if yo[s:e].any()]
-            oof = np.zeros(len(X))
-            for vf in np.unique(folds):
-                tr = [(s, e) for s, e, f in sl if f != vf]
-                def lg(wv):
-                    loss = 0.05 * float(np.dot(wv, wv))
-                    g = 0.10 * wv.copy()
-                    for s, e in tr:
-                        z_ = Xo[s:e] @ wv
-                        z_ -= z_.max()
-                        p = np.exp(z_)
-                        p /= p.sum()
-                        yt = yo[s:e].astype(np.float64)
-                        yt /= yt.sum()
-                        loss -= float((yt * np.log(np.clip(p, 1e-12, 1.0))).sum())
-                        g += Xo[s:e].T @ (p - yt)
-                    return loss / len(tr), g / len(tr)
-                wv = minimize(lg, np.zeros(len(use_cols)), jac=True, method="L-BFGS-B").x
-                msk = folds[order] == vf
-                oof[msk] = Xo[msk] @ wv
-            return round(_mrr25_denom(m.with_columns(pl.Series("_o", oof[inv])), "qid", "correct", "_o", 500), 5)
+            def _oof(use_cols):
+                X = np.column_stack([m.select(_z(c)).to_series().to_numpy() for c in use_cols])
+                y = m["correct"].to_numpy().astype(bool)
+                qids = m["qid"].to_numpy()
+                folds = m["fold"].to_numpy().astype(np.int32)
+                order = np.argsort(qids, kind="mergesort")
+                inv = np.empty_like(order)
+                inv[order] = np.arange(len(order))
+                qo = qids[order]
+                st = np.flatnonzero(np.r_[True, np.diff(qo) != 0])
+                en = np.r_[st[1:], len(qo)]
+                qf = folds[order[st]]
+                Xo, yo = X[order], y[order]
+                sl = [(s, e, qf[i]) for i, (s, e) in enumerate(zip(st, en)) if yo[s:e].any()]
+                oof = np.zeros(len(X))
+                for vf in np.unique(folds):
+                    tr = [(s, e) for s, e, f in sl if f != vf]
+                    def lg(wv):
+                        loss = 0.05 * float(np.dot(wv, wv))
+                        g = 0.10 * wv.copy()
+                        for s, e in tr:
+                            z_ = Xo[s:e] @ wv
+                            z_ -= z_.max()
+                            p = np.exp(z_)
+                            p /= p.sum()
+                            yt = yo[s:e].astype(np.float64)
+                            yt /= yt.sum()
+                            loss -= float((yt * np.log(np.clip(p, 1e-12, 1.0))).sum())
+                            g += Xo[s:e].T @ (p - yt)
+                        return loss / len(tr), g / len(tr)
+                    wv = minimize(lg, np.zeros(len(use_cols)), jac=True, method="L-BFGS-B").x
+                    msk = folds[order] == vf
+                    oof[msk] = Xo[msk] @ wv
+                return round(_mrr25_denom(m.with_columns(pl.Series("_o", oof[inv])), "qid", "correct", "_o", 500), 5)
 
-        results["np500_oof_v7_plus_tc"] = _oof(["e2e_v7", "tc_score"])
-        results["np500_oof_v7_k2_tc"] = _oof(["e2e_v7", "kin2", "tc_score"])
-        results["np500_oof_v7_k2_s1p_tc"] = _oof(["e2e_v7", "kin2", "s1p_xe", "tc_score"])
+            results["np500_oof_v7_plus_tc"] = _oof(["e2e_v7", "tc_score"])
+            results["np500_oof_v7_k2_tc"] = _oof(["e2e_v7", "kin2", "tc_score"])
+            results["np500_oof_v7_k2_s1p_tc"] = _oof(["e2e_v7", "kin2", "s1p_xe", "tc_score"])
 
     # 2. H1-K128 (0% CE, official 154 primary bags)
     if include_h1:
@@ -670,6 +672,7 @@ def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description="Evaluate TreeCrossFormer standalone & fusion gate")
     p.add_argument("--ckpt", type=Path, required=True)
     p.add_argument("--out-dir", type=Path, required=True)
+    p.add_argument("--no-np500", action="store_true")
     p.add_argument("--no-w1", action="store_true")
     p.add_argument("--no-h1", action="store_true")
     p.add_argument("--eval-s-max", type=int, default=8)
@@ -678,6 +681,7 @@ def main(argv: list[str] | None = None) -> None:
     run_eval_gate(
         args.ckpt,
         args.out_dir,
+        include_np500=not args.no_np500,
         include_w1=not args.no_w1,
         include_h1=not args.no_h1,
         eval_s_max=args.eval_s_max,
