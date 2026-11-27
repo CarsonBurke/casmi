@@ -48,10 +48,11 @@ def align_peaks(query: np.ndarray, donor: np.ndarray, formula_delta: float | Non
     return PeakAlignment(indices, residuals)
 
 
-def exclusive_pairs(query: np.ndarray, donor: np.ndarray, delta: float) -> tuple[np.ndarray, ...]:
+def exclusive_pairs(query: np.ndarray, donor: np.ndarray, delta: float,
+                    tol: float = TOL_DA) -> tuple[np.ndarray, ...]:
     """Keep mutually unique direct or exact-shift matches, independent of feature weights."""
-    q = align_peaks(query, donor, delta, None).donor[:, :2]
-    r = align_peaks(donor, query, -delta, None).donor[:, :2]
+    q = align_peaks(query, donor, delta, None, tol).donor[:, :2]
+    r = align_peaks(donor, query, -delta, None, tol).donor[:, :2]
     qi = np.flatnonzero((q >= 0).sum(axis=1) == 1)
     shifted = q[qi, 1] >= 0
     ri = q[qi, shifted.astype(np.int64)]

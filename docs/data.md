@@ -3745,3 +3745,17 @@ The retrieval and report receipts bind the measured V4 embargo,
 physical donor/query rows, existing exact drawn graphs and
 candidate score archives. The builder opens those stores in
 place. [Experiment and read](experiments/2026-11-26_codex-subspec-np_product-ion.md)
+
+### Guarded differential peak-shift localization
+
+`data/tmp/codex_modifinder_align_20261126/read/` (4.3 MiB)
+contains physical coverage, fixed candidate localization and
+analog scores, and per-query reciprocal ranks for the two
+NP500 K64 lanes, H1 K128 and W1 disjoint. The W1 report also
+binds the 853,685-row full and noprov shelf. Build and read with
+`python -m scripts.modifinder_align.run`, using the signed
+analog-ctx donor ledgers and original V4 measured copy and
+series veto. The driver opens the existing Morgan, drawn graph
+and native two-cut caches in place. The separate permutation
+audit corrects constant-vector correlation on the frozen
+feature tables. [Protocol and receipts](experiments/2026-11-26_codex-modifinder-align_site-diff.md)
