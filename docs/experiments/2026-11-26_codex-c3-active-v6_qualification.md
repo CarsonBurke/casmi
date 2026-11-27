@@ -1,0 +1,180 @@
+---
+date: 2026-11-26
+line: codex-c3-active-v6
+arm: qualification
+status: planned
+result: unknown
+topics: c3-absent-truth, eval-protocol, writer, speed
+scratch: data/tmp/kaggle_c3_live_20261126/active-v6
+---
+
+## Decision
+
+Qualify a locally staged 50% C3 candidate. Keep the signed incumbent
+Stage 2 and pure +2q fallback. Use the complete 16-query local fixture
+and an independently materialized fault:c3 replay. Keep the 20% route
+prefix selected exactly as in v5. Widen the finite, score-sorted roster
+before applying the same CE/instrument veto. Split decode and placement
+by original prefix and widened suffix. Use the blinded suffix's top
+formula and 512 draws in the eight-wave guarded library/simulation
+recipe. The live seed shelf comes from physically counted router
+nominees re-ordered by incumbent score. The archived W1 formula shelf
+used full_analog_mixed; measure the live difference explicitly.
+
+Before choosing verification weights, compare writer only, Omni V4
+only, E2E v7 only and both on the *same* complete 50% W1 proposal tape.
+Read exact family-held W1, disjoint, C1/C2 evictions and held NLL.
+Use acquisition-guarded verified candidates and exclude every audited
+writer selection-negative from the deployable fit. Evaluate the
+existing nearest-neighbour displacement benchmark and an aggregate
+tanh/quadratic ridge replacement, with risk 1 primary and fixed 2×
+sensitivity. Stage only aggregate parameters and checkpoint digests.
+Prefer a single reader if it safely retains nearby quality, and use
+the matched per-reader score comparison to determine the choice.
+Expect a material advantage over the frozen 20% prefix and no C1/C2
+evictions in a viable arm. W1 deployment-shift assumptions stay visible.
+
+Gate 16/16 answers, reader row/scan identity, manifest custody, and
+byte-exact injected C3 fallback. Measure real-process VRAM with a
+single 13.5-GiB allowance and FP16 eager dispatch where the target
+uses it. This host has an RTX 5090. Preserve local timing/peak,
+physical T4 and modeled 400-query capacity as separate measurements.
+Require <6 h in an explicitly labeled cost extrapolation. Leave the
+external competition artifact and GPU quota untouched.
+
+## Resources
+
+CPU ablation and export reads 12,630 paired physical K16 rows, exact
+parent actions and all guarded folds. Floor .015 CPU-h, estimate .06
+CPU-h including both risk fits, .9–1.6 GiB peak. Use 3 GiB and three
+slots. Rehearsal comparator v5 took 1,182.7 wall s at 12.51 GiB device
+and 6.84 GiB anonymous peak. Qualify one cold archive in a 28m
+lease, 13.5 GiB target VRAM and 13 GiB host cap, with CPU setup outside
+the lease where available. Warm injected fallback comparator v5
+took 702 s with 5.66 GiB anonymous peak. Use 19m, same device cap
+and 11 GiB host for fault. Analytic useful-work floors are the
+incumbent stage-2 and writer passes (about 250/180 GPU-s based on
+the same 16-query evidence), plus one route pass and only the live
+new molecules in the clean run (about 15–90 GPU-s). CPU packaging
+uses reflinks and reads each signed changed file once, capped by
+existing asset sizes. Measure synchronous device time and all startup
+overhead. All source weights are pre-existing.
+
+[Widened W1](2026-11-26_codex-c3-rerank_widened-w1.md) ·
+[Physical K16](2026-11-26_codex-c3-rerank_physical-k16.md) ·
+[Active-v5 qualification](2026-11-26_kaggle-c3-live_qualification.md)
+
+### Formula-rail check
+
+Measure how changing only the formula ordering to the pure +2q live
+rail affects the archived K128 held cohort. Compare top-formula
+agreement across the complete 822 suffix, among guard-admitted
+parent misses, and on the 93 reachable held keys. Formula disagreement
+can bound compatible existing truth hits but does not measure a
+fresh decode. Compute one parent score pass and one K128 identity
+join (.004 CPU-h, floor .002, below .9 GiB anonymous memory).
+
+### Frozen W1 reader and placement decision
+
+CPU 27155 fit matched aggregate controls on the 807 qualified
+suffix bags and evaluated full-prefix fallback over all 2,736 W1
+bags. Values here use the shared physical writer–E2E K16 prefix.
+
+| Aggregate suffix policy | Strict | Disjoint | C1/C2 top-25 evictions |
+|---|---:|---:|---:|
+| Writer, risk 1 | .710066 | .684463 | 1 |
+| Omni, risk 1 | .711603 | .686080 | 1 |
+| E2E, risk 1 | .710833 | .684892 | 0 |
+| Omni and E2E, risk 1 | .711802 | .686190 | 0 |
+| Omni, risk 2 | .709539 | .683874 | 0 |
+
+The single-reader serving choice uses the preregistered 2×
+displacement sensitivity. It gives up .002263 strict against
+the dual-reader aggregate comparison and keeps the serving job
+to one extra verifier model. On the matching archived physical
+Omni K16 prefix, the exact summed W1 read is .709353/.683187
+strict/disjoint with zero evictions. The suffix improves this
+prefix by +.017139 [.013142,.021711] strict and +.021818
+[.016122,.028121] disjoint. Live prefix placement uses the
+existing aggregate v5 policy, so this remains a W1 comparator.
+
+Held guarded NLL is .33668 writer, .29676 Omni, .30371 E2E,
+and .29803 both. CPU 27165 reproduced the held actions from
+serialized aggregate weights at both risk multipliers. The
+105,607-byte Omni risk-2 model has SHA256 starting c68e62a0.
+It carries trained coefficients and feature declarations only.
+
+CPU 27161 found 813/822 agreements between the archived and
+pure +2q top formulas on the same archived physical K128
+slates. Agreement was 120/127 for admitted parent absences and
+93/93 for reached K16 truths. Pure +2q selected the correct
+formula in 118 of the 127 admitted parent absences versus
+113 in the archived rail. Live seed ordering and FP16
+sampling still require the live pipeline qualification.
+
+The actual inherited v5 overlay pins Omni ema_2822, even
+though Omni V4 is used elsewhere in research packages. The
+new candidate therefore carries the exact V4 verifier digest
+as a separate small file.
+
+[Reader A/B](../../data/tmp/kaggle_c3_live_20261126/active-v6-calibration-parity/report.json) ·
+[Formula rail](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/formula-rail.json)
+
+### Local transport
+
+Prepare versioned local transfer directories for the v6 kernel
+and C3 dataset payload. Inherit the exact active-v5 Kaggle overlay
+and writer references and replace the C3 package reference only.
+Reuse the active-v5 launcher and the same private transport
+metadata. Bind both payloads to the local composition. The existing
+metadata places runtime control files outside the signed package
+payload. The preparation copies data via reflink and streams one
+manifest; CPU floor .002 CPU-h and under .3 GiB anonymous.
+
+### Independent deployed-verifier parity
+
+Use 48 intact physically counted widening bags sampled across the
+ordered acquisition-count/route-rank distribution. Read the exact
+same 16-wide drawings, scans and V4 FP16 weights with the staged
+Omni verifier and compare with the archived physical evaluator.
+Require full finite coverage, report max/median error, rank
+Spearman and top-1 agreement. Expect at least 47/48 top-1 and
+median Spearman at least .99. This tests the actual code path
+and gives an independent device/latency measurement. Forecast
+5–25 useful GPU-s plus 40–120 warmup and geometry wall s, 3 GiB
+peak device and 2.3 GiB anonymous host. Use 4.0 GiB device, 3.2
+GiB host, three slots and a 240-s lease.
+
+CPU 27170 staged and isolated-imported the exact package in 17 s
+with .57 GiB anonymous peak. The package holds 490 files and
+1,113,604,538 bytes. Its manifest begins 5e00655a and the kernel
+begins 080e756b. The launcher change is the signed C3 package
+binding. Its two parent mounts keep the archived v5 manifests.
+CPU 27174 prepared the local transport directories in 4 s
+and .07 GiB anonymous peak. CPU 27157 passed 13 focused
+routing, placement and verifier tests. The staged runtime
+also accepted all 48 saved v5 prefix nominees and the exact
+16 acquisitions in the three fixture bags.
+
+[Local composition](../../data/tmp/kaggle_c3_live_20261126/active-v6/composition.json) ·
+[Transfer receipt](../../data/tmp/kaggle_c3_live_20261126/active-v6-transfer/transfer.json)
+
+27176 found a pre-kernel verifier failure. PyTorch requires a
+concrete CUDA index for its per-process allocator cap. Supply the
+current visible device index, freeze a new package, and repeat the
+same 48-bag proof. The original full and fault rehearsals were
+cancelled before launch so they cannot exercise the old verifier.
+
+CPU 27180 staged r2. Its manifest begins a09844ec and its
+kernel 52a9fb75. GPU 27183 then read all 768 nominees and
+116 physical scans in 48 intact bags. CPU 27188 found
+48/48 top-1 agreement and median rank Spearman 1.0 against
+the earlier exact FP16 evaluator. Median absolute score
+error was .00224 and maximum .03157. The cold job took
+189 s and peaked at 2.9 GiB process VRAM. Compilation
+contributed 75.9 s, and host MemoryHigh slowed this
+small-declaration job. The standalone run used the local
+RTX 5090.
+
+[Verifier parity](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/verifier-parity.json) ·
+[Revised composition](../../data/tmp/kaggle_c3_live_20261126/active-v6-r2/composition.json)
