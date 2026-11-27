@@ -19,14 +19,48 @@ from __future__ import annotations
 import torch
 import torch.nn.functional as F
 from torch import nn
-from torch.nn.attention.flex_attention import flex_attention
+from torch.nn.attention.flex_attention import BlockMask, flex_attention
 
 from casmi.cuda_graph import compiled
-from casmi.forward.fragset import atom_counts, run_block_mask, runs
+from casmi.forward.fragset import BLOCK, atom_counts, run_block_mask, runs
 from casmi.kernels.gather import gather, segment_pool
 from casmi.transformer import ReLU2
 
-_flex_fast = compiled(flex_attention, variants=16, fullgraph=True)
+
+def _flex_run_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    run: torch.Tensor,
+    kv_num_blocks: torch.Tensor,
+    kv_indices: torch.Tensor,
+    full_kv_num_blocks: torch.Tensor,
+    full_kv_indices: torch.Tensor,
+) -> torch.Tensor:
+    """Dynamic-length intra-run flex_attention (constructs `BlockMask` inside the compiled region so `seq_lengths`
+    tracks `q.shape[2]` symbolically without per-length recompiles under compacted training / eval batches)."""
+    n = q.shape[2]
+
+    def same_run(b, h, q_idx, k_idx):
+        return run[q_idx] == run[k_idx]
+
+    mask = BlockMask(
+        seq_lengths=(n, n),
+        kv_num_blocks=kv_num_blocks,
+        kv_indices=kv_indices,
+        full_kv_num_blocks=full_kv_num_blocks,
+        full_kv_indices=full_kv_indices,
+        q_num_blocks=kv_num_blocks,
+        q_indices=kv_indices,
+        full_q_num_blocks=full_kv_num_blocks,
+        full_q_indices=full_kv_indices,
+        BLOCK_SIZE=(BLOCK, BLOCK),
+        mask_mod=same_run,
+    )
+    return flex_attention(q, k, v, block_mask=mask)
+
+
+_flex_fast = compiled(_flex_run_attention, variants=16, fullgraph=True, dynamic=True)
 
 # Positive signed int64 mixing constants (< 2**63) for deterministic 128-bit mask hashing.
 _C1 = 0x517CC1B727220A95
@@ -287,7 +321,10 @@ class FragmentCascadeBlock(nn.Module):
         if self.qk_norm:
             q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
         if dev == "cuda":
-            a = _flex_fast(q, k, v, block_mask=ctx.mask)
+            m = ctx.mask
+            a = _flex_fast(
+                q, k, v, ctx.run, m.kv_num_blocks, m.kv_indices, m.full_kv_num_blocks, m.full_kv_indices
+            )
         else:
             a = _cpu_run_attention(q, k, v, ctx.run)
         x = x + self.out(a[0].transpose(0, 1).reshape(N, d)).float()
