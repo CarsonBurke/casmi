@@ -399,22 +399,29 @@ def build_candidate_pool(
     return rec
 
 
-def _predict_legacy_boosters(model_dir: Path, cands: pl.DataFrame, *, num_threads: int = 4) -> np.ndarray:
-    """Bit-for-bit legacy fold-booster average (`fold*.txt` with legacy `contract.json` and no `manifest.json`)."""
-    import lightgbm as lgb
-
-    from casmi.rank import features as rank_features
-
-    boosters = [lgb.Booster(model_file=str(f)) for f in sorted(model_dir.glob("fold*.txt"))]
-    if not boosters:
-        raise FileNotFoundError(f"No fold*.txt boosters in {model_dir}")
-    expected = boosters[0].feature_name()
-    x, names = rank_features(cands)
-    missing = set(expected) - set(names)
-    if missing:
-        raise ValueError(f"Legacy ranker features missing: {sorted(missing)}")
-    m = x.select(expected).to_numpy()
-    return np.mean([b.predict(m, num_threads=num_threads) for b in boosters], axis=0)
+def _predict_legacy_boosters(model_dir: Path, cands: pl.DataFrame, work_dir: Path) -> np.ndarray:
+    """Bit-for-bit legacy `v7-fix` Stage-2 ranker prediction using the frozen overlay's exact `casmi.rank.predict`."""
+    legacy_src = model_dir.parents[2] / "src"
+    if not (legacy_src / "casmi/rank.py").is_file():
+        raise FileNotFoundError(f"Frozen legacy overlay src not found at {legacy_src}")
+    tmp_in = work_dir / "_legacy_s2_in.parquet"
+    tmp_out = work_dir / "_legacy_s2_out.npy"
+    cands.write_parquet(tmp_in)
+    code = (
+        "import numpy as np, polars as pl; from pathlib import Path; from casmi.rank import predict; "
+        f"df = pl.read_parquet({str(tmp_in)!r}); "
+        f"sc = predict(Path({str(model_dir)!r}), df); "
+        f"np.save({str(tmp_out)!r}, np.asarray(sc, dtype=np.float64))"
+    )
+    subprocess.run(
+        [sys.executable, "-c", code],
+        check=True,
+        env={**os.environ, "PYTHONPATH": str(legacy_src)},
+    )
+    arr = np.load(tmp_out)
+    tmp_in.unlink(missing_ok=True)
+    tmp_out.unlink(missing_ok=True)
+    return arr
 
 
 def run_legacy_stage1_and_stage2(
@@ -497,7 +504,13 @@ def run_legacy_stage1_and_stage2(
     # Compute withhold-own analog features (`anb_*`) required by legacy Stage-2 ranker_s2
     mol_smiles = reference_structures(["mol_id", "smiles", "key"]).cast({"mol_id": pl.Int64})
     anb = analog_features(sub.select("qid", "ik14", "smiles"), analogs, mol_smiles, workers, withhold_own=True)
-    anb_cols = [c for c in anb.columns if c not in KEYS and c not in sub.columns]
+    anb_rename = {c: f"anb_{c[4:]}" for c in anb.columns if c.startswith("ana_")}
+    if anb_rename:
+        anb = anb.rename(anb_rename)
+    anb_cols = [c for c in anb.columns if c not in KEYS]
+    drop_old_anb = [c for c in anb_cols if c in sub.columns]
+    if drop_old_anb:
+        sub = sub.drop(drop_old_anb)
     if anb_cols:
         sub = sub.join(anb.select(*KEYS, *anb_cols), on=list(KEYS), how="left", validate="1:1")
 
@@ -553,7 +566,7 @@ def run_legacy_stage1_and_stage2(
         sn = queries.select(["qid", pl.col("spectra").list.len().cast(pl.Float64).alias("spec_n")])
         sub = sub.join(sn, on="qid", how="left", validate="m:1")
 
-    leg_s2 = _predict_legacy_boosters(legacy_models / "ranker_s2", sub, num_threads=threads)
+    leg_s2 = _predict_legacy_boosters(legacy_models / "ranker_s2", sub, work_dir)
     sub = sub.with_columns(pl.Series("stage2_score", leg_s2))
     # Map legacy Stage-1 columns to Stage2-v5 `s1_*` names
     rename_s1 = {
