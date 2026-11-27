@@ -29,9 +29,17 @@ from __future__ import annotations
 import numpy as np
 import torch
 from torch import nn
+from torch.utils.checkpoint import checkpoint as rematerialize
 
 from casmi.chem import ELEMENT_MASSES, ELEMENTS
-from casmi.forward.model import ForwardConfig, FragmentEncoding, MoleculeEncoder
+from casmi.forward.cascade import CascadeContext, FragmentCascadeBlock, _build_byte_table
+from casmi.forward.model import (
+    ForwardConfig,
+    FragmentEncoding,
+    FragmentSetBlock,
+    MoleculeEncoder,
+    PairHeading,
+)
 from casmi.kernels.gather import gather, segment_pool
 from casmi.omni.contracts import ADDUCT_CLASSES, CLASS_OUT, ROW_TERMS, OmniShape, StructureOut
 from casmi.omni.lattice_norm import CONSTANTS, ExactLatticeNorm, constants, lattice_box
@@ -39,22 +47,84 @@ from casmi.omni.lattice_norm import CONSTANTS, ExactLatticeNorm, constants, latt
 
 class FragmentEncoder(FragmentEncoding, nn.Module):
     """fwd-v2's trunk alone (module docstring): `forward(batch)` is `fragment_states`, the fragment slot states
-    (slots, d_model) at the autocast dtype and the molecule states (mols, d_model)."""
+    (slots, out_dim) at the autocast dtype (after optional intra-molecule `frag_proj` + `frag_set` cascade
+    context under the kinetics emission) and the molecule states (mols, d_model)."""
 
     output_layers: tuple[nn.Linear, ...] = ()  # no output projection: every hidden matrix is Muon's
 
-    def __init__(self, cfg: ForwardConfig, build: bool = True):
+    def __init__(self, cfg: ForwardConfig, build: bool = True, *, with_cascade: bool = False):
         """`build` False: the modules come from `casmi.forward.model.build_forward` (`OmniModel`: rung 1's stream,
-        interleaved with the pair head's)."""
+        interleaved with the pair head's). `with_cascade`: carry `frag_proj`, `frag_set` and `cascade_byte_table`
+        on the encoder itself (used under `emission="kinetics"` when `cfg.frag_layers > 0`, where `PairHead` is
+        not kept)."""
         super().__init__()
         self.cfg = cfg
+        self.frag_proj: nn.Linear | None = None
+        self.frag_set: nn.ModuleList | None = None
+        self.cascade_checkpoint: bool = False
         if build:
             self.mol = MoleculeEncoder(cfg)
             self._build_pooling(cfg)
             self._build_query_pooling(cfg)
+            if with_cascade and cfg.frag_layers:
+                self._build_cascade(cfg)
+
+    def _build_cascade(self, cfg: ForwardConfig) -> None:
+        self.frag_proj = nn.Linear(cfg.d_model, cfg.d_pair)
+        with torch.random.fork_rng(devices=[]):
+            if cfg.frag_cascade:
+                self.frag_set = nn.ModuleList(
+                    FragmentCascadeBlock(
+                        cfg.d_pair, cfg.frag_heads, cfg.ffn_mult, cfg.qk_norm, cfg.zero_init, cfg.relu2,
+                        ssmax=cfg.frag_cascade_scale,
+                        exact_dag=cfg.frag_cascade_dag,
+                    )
+                    for _ in range(cfg.frag_layers)
+                )
+            else:
+                self.frag_set = nn.ModuleList(
+                    FragmentSetBlock(cfg.d_pair, cfg.frag_heads, cfg.ffn_mult, cfg.qk_norm, cfg.zero_init, cfg.relu2)
+                    for _ in range(cfg.frag_layers)
+                )
+        if cfg.frag_cascade and cfg.frag_cascade_dag is not True:
+            self.register_buffer("cascade_byte_table", _build_byte_table(), persistent=True)
+
+    def attach_cascade(self, pair: PairHeading) -> None:
+        """Adopt `pair`'s `frag_proj`, `frag_set` and `cascade_byte_table` built in `build_forward`'s RNG stream."""
+        if not self.cfg.frag_layers:
+            return
+        self.frag_proj = pair.frag_proj
+        self.frag_set = pair.frag_set
+        if self.cfg.frag_cascade and self.cfg.frag_cascade_dag is not True:
+            self.register_buffer("cascade_byte_table", pair.cascade_byte_table, persistent=True)
+
+    @property
+    def out_dim(self) -> int:
+        return self.cfg.d_pair if self.frag_proj is not None else self.cfg.d_model
+
+    def fragment_context(self, x: torch.Tensor, batch: dict[str, torch.Tensor], glob: torch.Tensor) -> torch.Tensor:
+        if self.cascade_checkpoint and self.cfg.frag_cascade and torch.is_grad_enabled():
+            fm, lo, hi = batch["frag_mol"], batch["frag_lo"], batch["frag_hi"]
+            chunk_len = lo.shape[0] // batch["chunk_row"].shape[0]
+            x = x.float()
+            ctx = CascadeContext.build(
+                fm, lo, hi, batch["mol_atoms"], batch["frag_formula"], batch["frag_cuts"],
+                chunk_len, glob.shape[0], batch["formula_vec"].shape[0],
+                None if self.cfg.frag_cascade_dag is True else self.cascade_byte_table,
+                scale_invariant=self.cfg.frag_cascade_scale,
+                asymmetric=self.cfg.frag_cascade_asym,
+                exact_dag=self.cfg.frag_cascade_dag,
+            )
+            for block in self.frag_set:
+                x = rematerialize(block, x, ctx, use_reentrant=False, preserve_rng_state=False)
+            return x
+        return PairHeading.fragment_context(self, x, batch, glob)
 
     def forward(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
-        return self.fragment_states(batch)
+        frag, glob = self.fragment_states(batch)
+        if self.frag_proj is not None:
+            frag = self.fragment_context(self.frag_proj(frag), batch, glob)
+        return frag, glob
 
 
 class RowHead(nn.Module):
@@ -68,15 +138,16 @@ class RowHead(nn.Module):
     are `segment_pool`'s, float32 and deterministic.
     `terms` False (the pair emission, which reads no kinetic numbers): the state alone, no output projection."""
 
-    def __init__(self, d_model: int, d_row: int, heads: int, terms: bool = True):
+    def __init__(self, d_model: int, d_row: int, heads: int, terms: bool = True, *, d_frag: int | None = None):
         super().__init__()
-        if d_model % heads:
-            raise ValueError("d_model must be divisible by attn_pool_heads")
-        self.d_model, self.d_row, self.heads = d_model, d_row, heads
-        self.pool_q = nn.Linear(d_model, heads)
-        self.pool_v = nn.Linear(d_model, d_model)
-        self.pool_norm = nn.LayerNorm(d_model)
-        self.in_pool = nn.Linear(d_model, d_row)
+        df = d_model if d_frag is None else d_frag
+        if df % heads:
+            raise ValueError("d_frag must be divisible by attn_pool_heads")
+        self.d_model, self.d_frag, self.d_row, self.heads = d_model, df, d_row, heads
+        self.pool_q = nn.Linear(df, heads)
+        self.pool_v = nn.Linear(df, df)
+        self.pool_norm = nn.LayerNorm(df)
+        self.in_pool = nn.Linear(df, d_row)
         self.in_formula = nn.Linear(2 * len(ELEMENTS) + 1, d_row)
         self.in_glob = nn.Linear(d_model, d_row)
         self.mlp = nn.Sequential(nn.GELU(), nn.Linear(d_row, d_row), nn.LayerNorm(d_row), nn.GELU())
@@ -206,11 +277,17 @@ class Structure(nn.Module):
         super().__init__()
         if lattice and not kinetics:
             raise ValueError("lattice rows have no fragments: only the kinetics emission scores them")
-        self.encoder = FragmentEncoder(model_cfg) if encoder is None else encoder
+        self.encoder = (
+            FragmentEncoder(model_cfg, with_cascade=kinetics and bool(model_cfg.frag_layers))
+            if encoder is None else encoder
+        )
         self.kinetics, self.with_state = kinetics, row_state
         d = model_cfg.d_model
         with torch.random.fork_rng(devices=[]):  # the encoder's stream (and the parts built after it) untouched
-            self.rows = RowHead(d, d_row, model_cfg.attn_pool_heads, kinetics) if kinetics or row_state else None
+            self.rows = (
+                RowHead(d, d_row, model_cfg.attn_pool_heads, kinetics, d_frag=self.encoder.out_dim)
+                if kinetics or row_state else None
+            )
             self.lattice = LatticeHead(d, d_row, d_psi, adducts, row_state) if lattice else None
 
     def state_only(self) -> list[nn.Module]:
@@ -232,7 +309,12 @@ class Structure(nn.Module):
         frag, glob = self.encoder(batch)
         if self.rows is None:
             return StructureOut(frag, glob)
-        terms, state = self.rows(frag, glob, batch, index)
+        if self.encoder.cascade_checkpoint and torch.is_grad_enabled():
+            terms, state = rematerialize(
+                self.rows, frag, glob, batch, index, use_reentrant=False, preserve_rng_state=False
+            )
+        else:
+            terms, state = self.rows(frag, glob, batch, index)
         norm = None
         if self.lattice is not None:
             psi = self.lattice.factor(glob)

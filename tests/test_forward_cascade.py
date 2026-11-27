@@ -451,3 +451,141 @@ def test_exact_dag_block_identity_grad_and_n_invariance(deny_cuda):
     assert not hasattr(net, "cascade_byte_table")
     opts = make_optimizers(net, hidden_matrices(net), OptCfg())
     assert len(opts) == 2
+
+
+def test_hybrid_dag_head_mask_geo_isolation_and_t4_sdpa_fallback(deny_cuda):
+    """Verify Forward-v4.5-hybrid-dag:
+    1. 128-bit hybrid DAG mask: H0=exact children, H1=exact parents, H2/H3=full same_run.
+    2. geo_q/geo_k shape is (d//2, GEO_FEAT_DIM), modifies ONLY Heads 2 & 3, and leaves Heads 0 & 1 100% invariant.
+    3. Exact forward + backward gradient parity vs explicit manual hybrid dense softmax.
+    4. Kaggle T4 SM75 / CPU `_packed_dag_sdpa` parity across BOTH small packed (L <= 512) and large (L > 512) runs.
+    5. ForwardModel & Omni FragmentEncoder integration + NorMuon routing.
+    """
+    from casmi.forward.cascade import GEO_FEAT_DIM, _packed_dag_sdpa
+    from casmi.omni.structure import FragmentEncoder
+
+    torch.manual_seed(11)
+    sign_bit = -(1 << 63)
+    run = torch.tensor([0, 0, 0, 0, 0, 0, 1], dtype=torch.int32)
+    lo = torch.tensor([-1, -1, 0, sign_bit, sign_bit, 0, -1], dtype=torch.int64)
+    hi = torch.tensor([-1, 0, -1, 0, sign_bit, sign_bit, 0], dtype=torch.int64)
+    idx = torch.arange(7, dtype=torch.long)
+    hs = torch.arange(4, dtype=torch.long)[:, None, None]
+    hmask = dag_head_mask(run, lo, hi, hs, idx[None, :, None], idx[None, None, :], hybrid=True)
+    # H0 children, H1 parents (identical to exact_dag=True), H2 & H3 full same_run, cross-run always False.
+    fmask = dag_head_mask(run, lo, hi, hs, idx[None, :, None], idx[None, None, :], hybrid=False)
+    assert torch.equal(hmask[:2], fmask[:2])
+    assert hmask[2, :6, :6].all() and hmask[3, :6, :6].all()
+    assert not hmask[:, :6, 6].any() and not hmask[:, 6, :6].any()
+    assert hmask[:, 6, 6].all()
+
+    # Build 2-molecule context with exact_dag="hybrid"
+    frag_mol = torch.tensor([0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1], dtype=torch.int32)
+    lo_m = torch.tensor(
+        [0b1111, 0b0011, 0b1100, 0b0001, 0b1111, 0b0011, 0b1100, 0b0001, 0b0010, 0b0100, 0b1000, 0b0110],
+        dtype=torch.int64,
+    )
+    hi_m = torch.zeros_like(lo_m)
+    mol_atoms = torch.tensor([4, 4], dtype=torch.int32)
+    frag_formula = torch.tensor([0, 1, 2, 3, 4, 5, 6, 7, 7, 8, 9, 10], dtype=torch.int32)
+    frag_cuts = torch.tensor([0, 1, 1, 2, 0, 1, 1, 2, 2, 2, 2, 1], dtype=torch.uint8)
+    table = _build_byte_table(GEO_PROJ_DIM)
+    ctx = CascadeContext.build(
+        frag_mol, lo_m, hi_m, mol_atoms, frag_formula, frag_cuts,
+        chunk_len=12, n_mols=2, n_formulas=11, byte_table=table, exact_dag="hybrid",
+    )
+    assert ctx.geo_feat is not None and ctx.lo is not None and ctx.hi is not None and ctx.log_n_ratio is None
+
+    # Zero-init identity + geo_q/geo_k half-width shape check
+    blk = FragmentCascadeBlock(d=16, heads=4, ffn_mult=2, exact_dag="hybrid")
+    assert blk.geo_q.weight.shape == (8, GEO_FEAT_DIM)
+    assert blk.geo_k.weight.shape == (8, GEO_FEAT_DIM)
+    x = torch.randn(12, 16)
+    torch.testing.assert_close(blk(x, ctx), x, atol=0.0, rtol=0.0)
+
+    # Geo isolation: set out.weight to ONLY read Heads 0 & 1 (cols 0..7) and verify huge geo_q/geo_k has ZERO effect!
+    with torch.no_grad():
+        blk.out.weight.zero_()
+        blk.out.weight[:, :8].normal_(0.0, 0.3)
+        blk.geo_q.weight.zero_()
+        blk.geo_k.weight.zero_()
+    y_dag_zero_geo = blk(x, ctx)
+    with torch.no_grad():
+        blk.geo_q.weight.normal_(0.0, 5.0)
+        blk.geo_k.weight.normal_(0.0, 5.0)
+    y_dag_huge_geo = blk(x, ctx)
+    torch.testing.assert_close(y_dag_zero_geo, y_dag_huge_geo, atol=0.0, rtol=0.0)
+
+    # Flip out.weight to read Heads 2 & 3 (cols 8..15) and verify geo_q/geo_k DOES change output + matches manual dense ref!
+    with torch.no_grad():
+        blk.out.weight.normal_(0.0, 0.2)
+        blk.geo_q.weight.normal_(0.0, 0.2)
+        blk.geo_k.weight.normal_(0.0, 0.2)
+    x1 = x.clone().requires_grad_(True)
+    y1 = blk(x1, ctx)
+    w_loss = torch.randn_like(y1)
+    (y1 * w_loss).sum().backward()
+    g_x = x1.grad.clone()
+    g_gq = blk.geo_q.weight.grad.clone()
+    assert g_gq.abs().sum().item() > 0
+
+    blk.zero_grad(set_to_none=True)
+    x2 = x.clone().requires_grad_(True)
+    h1 = blk.ln1(x2)
+    h_comp = h1[ctx.comp_idx] * ctx.has_comp[:, None].float()
+    h_iso = torch.zeros_like(h1)
+    h_iso[7], h_iso[8] = h1[8], h1[7]
+    xa = x2 + blk.local_out(torch.nn.functional.gelu(blk.local_in(torch.cat((h1, h_comp, h_iso, ctx.struct_feat), dim=-1))))
+    q, k, v = blk.qkv(blk.ln2(xa)).view(12, 3, 4, 4).permute(1, 2, 0, 3).unbind(0)
+    dq = blk.geo_q(ctx.geo_feat).view(12, 2, 4).transpose(0, 1)
+    dk = blk.geo_k(ctx.geo_feat).view(12, 2, 4).transpose(0, 1)
+    q = torch.cat((q[:2], q[2:] + dq), dim=0)
+    k = torch.cat((k[:2], k[2:] + dk), dim=0)
+    q, k = torch.nn.functional.rms_norm(q, (4,)), torch.nn.functional.rms_norm(k, (4,))
+    idx12 = torch.arange(12)
+    mask12 = dag_head_mask(ctx.run, lo_m, hi_m, hs, idx12[None, :, None], idx12[None, None, :], hybrid=True)
+    scores = (torch.einsum("hqd,hkd->hqk", q, k) * (4.0**-0.5)).masked_fill(~mask12, float("-inf"))
+    a = torch.einsum("hqk,hkd->qhd", torch.softmax(scores, dim=-1), v).reshape(12, 16)
+    xb = xa + blk.out(a)
+    y2 = xb + blk.ffn(blk.ln3(xb))
+    (y2 * w_loss).sum().backward()
+    torch.testing.assert_close(y1, y2, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(g_x, x2.grad, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(g_gq, blk.geo_q.weight.grad, atol=1e-5, rtol=1e-5)
+
+    # T4 SM75 / CPU `_packed_dag_sdpa` large-run branch (L > 512) + small-run branch mixed in one batch!
+    n_large, n_small = 520, 6
+    n_tot = n_large + n_small
+    run_mix = torch.cat((torch.zeros(n_large, dtype=torch.int32), torch.ones(n_small, dtype=torch.int32)))
+    lo_mix = torch.randint(1, 16, (n_tot,), dtype=torch.int64)
+    hi_mix = torch.zeros(n_tot, dtype=torch.int64)
+    ctx_mix = CascadeContext(
+        run=run_mix, comp_idx=torch.zeros(n_tot, dtype=torch.long), has_comp=torch.zeros(n_tot, dtype=torch.bool),
+        formula=torch.zeros(n_tot, dtype=torch.long), n_formulas=1, valid=torch.ones(n_tot, dtype=torch.bool),
+        valid_f=torch.ones(n_tot), iso_denom=torch.ones(n_tot), has_iso=torch.zeros(n_tot, dtype=torch.bool),
+        struct_feat=torch.zeros((n_tot, 8)), geo_feat=None, mask=None, lo=lo_mix, hi=hi_mix,
+    )
+    qm = torch.randn(1, 4, n_tot, 4)
+    km = torch.randn(1, 4, n_tot, 4)
+    vm = torch.randn(1, 4, n_tot, 4)
+    out_mix = _packed_dag_sdpa(qm, km, vm, ctx_mix, hybrid=True)
+    # Check exact parity on both the large run (0..519) and the small run (520..525) independently!
+    for s0, s1 in ((0, n_large), (n_large, n_tot)):
+        ii = torch.arange(s0, s1)
+        m_sub = dag_head_mask(run_mix, lo_mix, hi_mix, hs, ii[None, :, None], ii[None, None, :], hybrid=True)
+        sc = (torch.einsum("hqd,hkd->hqk", qm[0, :, s0:s1], km[0, :, s0:s1]) * 0.5).masked_fill(~m_sub, float("-inf"))
+        ref = torch.einsum("hqk,hkd->hqd", torch.softmax(sc, dim=-1), vm[0, :, s0:s1])[None]
+        torch.testing.assert_close(out_mix[:, :, s0:s1], ref, atol=1e-5, rtol=1e-5)
+
+    # Verify ForwardModel + Omni FragmentEncoder + NorMuon routing (d_pair=32 so d//2=16 meets hidden_matrices >= 16)
+    cfg = ForwardConfig(
+        d_model=32, n_layers=1, n_heads=4, d_pair=32, n_adducts=4, library=False,
+        noise_gate="peak", frag_layers=2, frag_heads=4, frag_cascade=True, frag_cascade_dag="hybrid",
+    )
+    net = ForwardModel(cfg)
+    assert hasattr(net, "cascade_byte_table")
+    hidden_ids = {id(p) for p in hidden_matrices(net)}
+    for b in net.frag_set:
+        assert id(b.geo_q.weight) in hidden_ids and id(b.geo_k.weight) in hidden_ids
+    enc = FragmentEncoder(cfg, with_cascade=True)
+    assert hasattr(enc, "cascade_byte_table") and len(enc.frag_set) == 2 and enc.frag_set[0].exact_dag == "hybrid"

@@ -376,11 +376,39 @@ def encode_core_edit(target_mol: Chem.Mol, core_mol: Chem.Mol) -> list[tuple[int
     return None
 
 
-def sample_self_cores(mol: Chem.Mol, rng: np.random.Generator, max_cores: int = 4, min_frac: float = 0.40) -> list[Chem.Mol]:
+def _peel_leaves(mol: Chem.Mol, rounds: int = 1, min_nh: int = 6) -> Chem.Mol | None:
+    """Iteratively remove non-ring degree-1 leaf atoms for `rounds` passes, returning largest fragment."""
+    cur = mol
+    for _ in range(rounds):
+        rw = Chem.RWMol(cur)
+        leaves = [a.GetIdx() for a in rw.GetAtoms() if a.GetDegree() == 1 and not a.IsInRing()]
+        if not leaves or cur.GetNumHeavyAtoms() - len(leaves) < min_nh:
+            return cur if cur is not mol else None
+        for idx in sorted(leaves, reverse=True):
+            rw.RemoveAtom(idx)
+        try:
+            nxt = rw.GetMol()
+            Chem.SanitizeMol(nxt)
+            cur = max(Chem.GetMolFrags(nxt, asMols=True, sanitizeFrags=True), key=lambda x: x.GetNumHeavyAtoms())
+        except Exception:
+            return cur if cur is not mol else None
+    return cur if cur is not mol else None
+
+
+def sample_self_cores(
+    mol: Chem.Mol,
+    rng: np.random.Generator,
+    max_cores: int = 4,
+    min_frac: float = 0.40,
+    deep_cuts: bool = False,
+) -> list[Chem.Mol]:
     """Derive leak-free self-training cores directly from a training molecule `mol`:
-    Murcko scaffold, leaf-stripped core, random partial-stripped core, and 1-cut exocyclic cores."""
+    Murcko scaffold, leaf-stripped core, random partial-stripped core, and exocyclic cuts.
+    With `deep_cuts=True` (`CoreDecorator-v2`), adds 2-layer leaf peeling, full inter-ring/exocyclic
+    1-cuts, and deeper 2..6-bond multi-cuts stratified across `rem = 4..24` (`med_rem ~ 12–16`)."""
     n_h = mol.GetNumHeavyAtoms()
-    if n_h < 10 or n_h > MAX_CORE_ATOMS + 40:
+    max_target_nh = MAX_CORE_ATOMS + (44 if deep_cuts else 40)
+    if n_h < 10 or n_h > max_target_nh:
         return []
     min_nh = max(6, int(min_frac * n_h))
     seen: set[str] = set()
@@ -404,28 +432,31 @@ def sample_self_cores(mol: Chem.Mol, rng: np.random.Generator, max_cores: int = 
     except Exception:
         pass
 
-    # 1b. Leaf-stripped core (matches test-time `extract_non_oracle_cores`)
-    try:
-        rw = Chem.RWMol(mol)
-        leaves = [a.GetIdx() for a in rw.GetAtoms() if a.GetDegree() == 1 and not a.IsInRing()]
-        if leaves and n_h - len(leaves) >= min_nh:
-            for idx in sorted(leaves, reverse=True):
-                rw.RemoveAtom(idx)
-            cm = rw.GetMol()
-            Chem.SanitizeMol(cm)
-            best_f = max(Chem.GetMolFrags(cm, asMols=True, sanitizeFrags=True), key=lambda x: x.GetNumHeavyAtoms())
-            add(best_f)
-    except Exception:
-        pass
+    # 1b. Leaf-stripped cores (1-layer, and 2-layer under deep_cuts)
+    add(_peel_leaves(mol, rounds=1, min_nh=min_nh))
+    if deep_cuts:
+        add(_peel_leaves(mol, rounds=2, min_nh=min_nh))
 
     # 2. Exocyclic 1-cut cores
     exo_bonds = [b.GetIdx() for b in mol.GetBonds() if not b.IsInRing() and b.GetBondType() == Chem.BondType.SINGLE]
     if exo_bonds:
-        perm = rng.permutation(exo_bonds)
-        for bi in perm[:12]:
+        if deep_cuts:
+            # Prioritize non-terminal (substituent/linker/glycoside) bonds over single-atom methyl/OH leaves!
+            inter_or_subst = [
+                bi for bi in exo_bonds
+                if mol.GetBondWithIdx(bi).GetBeginAtom().GetDegree() > 1
+                and mol.GetBondWithIdx(bi).GetEndAtom().GetDegree() > 1
+            ]
+            other_exo = [bi for bi in exo_bonds if bi not in set(inter_or_subst)]
+            ordered = list(rng.permutation(inter_or_subst)) + list(rng.permutation(other_exo))
+            bond_limit = min(len(ordered), 28)
+        else:
+            ordered = list(rng.permutation(exo_bonds))
+            bond_limit = min(len(ordered), 12)
+        for bi in ordered[:bond_limit]:
             em = Chem.FragmentOnBonds(mol, [int(bi)], addDummies=True)
             for f in Chem.GetMolFrags(em, asMols=True, sanitizeFrags=True):
-                if f.GetNumHeavyAtoms() - 1 < min_nh:
+                if f.GetNumHeavyAtoms() < min_nh:
                     continue
                 rw = Chem.RWMol(f)
                 d_idx = next((a.GetIdx() for a in rw.GetAtoms() if a.GetAtomicNum() == 0), -1)
@@ -437,18 +468,20 @@ def sample_self_cores(mol: Chem.Mol, rng: np.random.Generator, max_cores: int = 
                         add(cm)
                     except Exception:
                         pass
-            if len(candidates) >= max_cores + 3:
+            if not deep_cuts and len(candidates) >= max_cores + 3:
                 break
 
-    # 3. Partial multi-cut stripped core (cut 2..4 random exocyclic bonds, keep largest fragment!)
+    # 3. Partial multi-cut stripped cores (keep largest fragment!)
     if len(exo_bonds) >= 2:
-        for _ in range(3):
-            k_cut = int(rng.integers(2, min(5, len(exo_bonds) + 1)))
+        n_trials = 8 if deep_cuts else 3
+        max_k = 7 if deep_cuts else 5
+        for _ in range(n_trials):
+            k_cut = int(rng.integers(2, min(max_k, len(exo_bonds) + 1)))
             picks = [int(x) for x in rng.choice(exo_bonds, size=k_cut, replace=False)]
             em = Chem.FragmentOnBonds(mol, picks, addDummies=True)
             frags = Chem.GetMolFrags(em, asMols=True, sanitizeFrags=True)
             best_f = max(frags, key=lambda x: x.GetNumHeavyAtoms())
-            if best_f.GetNumHeavyAtoms() - k_cut < min_nh:
+            if best_f.GetNumHeavyAtoms() < min_nh:
                 continue
             rw = Chem.RWMol(best_f)
             for d_idx in sorted([a.GetIdx() for a in rw.GetAtoms() if a.GetAtomicNum() == 0], reverse=True):
@@ -461,9 +494,35 @@ def sample_self_cores(mol: Chem.Mol, rng: np.random.Generator, max_cores: int = 
                 pass
 
     if len(candidates) > max_cores:
-        # Always keep Murcko (index 0 if present), sample the rest
-        idx = [0] + list(rng.choice(np.arange(1, len(candidates)), size=max_cores - 1, replace=False))
-        candidates = [candidates[int(i)] for i in idx]
+        if deep_cuts:
+            # Stratify across rem = n_h - nh_core so heavy molecules get deep edits (rem 12..24) + mid (6..11) + light/Murcko!
+            deep_b, mid_b, small_b, vdeep_b = [], [], [], []
+            for i, cm in enumerate(candidates):
+                rem = n_h - cm.GetNumHeavyAtoms()
+                if 12 <= rem <= 24:
+                    deep_b.append(i)
+                elif 6 <= rem <= 11:
+                    mid_b.append(i)
+                elif 1 <= rem <= 5:
+                    small_b.append(i)
+                else:
+                    vdeep_b.append(i)
+            picked: list[int] = []
+            for pool, quota in ((deep_b, 2), (mid_b, 1), (small_b, 1)):
+                if pool and len(picked) < max_cores:
+                    take = min(len(pool), quota, max_cores - len(picked))
+                    picked.extend(int(x) for x in rng.choice(pool, size=take, replace=False))
+            # Fill remaining slots prioritizing deep -> mid -> vdeep -> small
+            rem_pool = [i for pool in (deep_b, mid_b, vdeep_b, small_b) for i in pool if i not in picked]
+            for i in rem_pool:
+                if len(picked) >= max_cores:
+                    break
+                picked.append(i)
+            candidates = [candidates[i] for i in picked]
+        else:
+            # Always keep Murcko (index 0 if present), sample the rest
+            idx = [0] + list(rng.choice(np.arange(1, len(candidates)), size=max_cores - 1, replace=False))
+            candidates = [candidates[int(i)] for i in idx]
     return candidates
 
 
@@ -473,6 +532,7 @@ def extract_non_oracle_cores(
     *,
     max_cores: int = 8,
     min_frac: float = 0.40,
+    deep_strip: bool = False,
 ) -> list[tuple[str, Chem.Mol, int, int]]:
     """Extract and rank strictly NON-ORACLE feasible cores (`(canon_smi, core_mol, donor_votes, best_donor_rank)`)
     from `(donor_rank, smiles)` list, filtered by exact `(atoms <= f_q, RDBE <= RDBE(f_q), nh >= min_frac * nh_q)`."""
@@ -512,24 +572,15 @@ def extract_non_oracle_cores(
             register(MurckoScaffold.GetScaffoldForMol(dm), dr, seen_d)
         except Exception:
             pass
-        try:
-            rw = Chem.RWMol(dm)
-            leaves = [a.GetIdx() for a in rw.GetAtoms() if a.GetDegree() == 1 and not a.IsInRing()]
-            if leaves and dm.GetNumHeavyAtoms() - len(leaves) >= min_nh:
-                for idx in sorted(leaves, reverse=True):
-                    rw.RemoveAtom(idx)
-                cm = rw.GetMol()
-                Chem.SanitizeMol(cm)
-                best_f = max(Chem.GetMolFrags(cm, asMols=True, sanitizeFrags=True), key=lambda x: x.GetNumHeavyAtoms())
-                register(best_f, dr, seen_d)
-        except Exception:
-            pass
+        register(_peel_leaves(dm, rounds=1, min_nh=min_nh), dr, seen_d)
+        if deep_strip:
+            register(_peel_leaves(dm, rounds=2, min_nh=min_nh), dr, seen_d)
         for b in dm.GetBonds():
             if b.IsInRing() or b.GetBondType() != Chem.BondType.SINGLE:
                 continue
             em = Chem.FragmentOnBonds(dm, [b.GetIdx()], addDummies=True)
             for f in Chem.GetMolFrags(em, asMols=True, sanitizeFrags=True):
-                if f.GetNumHeavyAtoms() - 1 < min_nh:
+                if f.GetNumHeavyAtoms() < min_nh:
                     continue
                 rw = Chem.RWMol(f)
                 d_idx = next((a.GetIdx() for a in rw.GetAtoms() if a.GetAtomicNum() == 0), -1)
@@ -544,3 +595,37 @@ def extract_non_oracle_cores(
 
     ranked = sorted(votes.items(), key=lambda kv: (-kv[1][0], kv[1][1], -kv[1][2]))
     return [(cs, v[3], v[0], v[1]) for cs, v in ranked[:max_cores]]
+
+
+def extract_two_tier_cores(
+    donor_smiles: list[tuple[int, str]],
+    f_q: np.ndarray,
+    *,
+    max_cores: int = 8,
+    close_frac: float = 0.40,
+    deep_frac: float = 0.35,
+) -> list[tuple[str, Chem.Mol, int, int]]:
+    """2-tier strictly non-oracle core bank (`max_cores // 2` close cores + `max_cores - close` deep cores,
+    deduplicated): preserves high-precision close donor cores (`min_frac=0.40, deep_strip=False`) so smaller
+    2-layer-peeled deep cores (`min_frac=0.35, deep_strip=True`) never evict them out of top-K."""
+    close_all = extract_non_oracle_cores(donor_smiles, f_q, max_cores=max_cores, min_frac=close_frac, deep_strip=False)
+    deep_all = extract_non_oracle_cores(donor_smiles, f_q, max_cores=max_cores, min_frac=deep_frac, deep_strip=True)
+    n_close = max_cores // 2
+    picked: list[tuple[str, Chem.Mol, int, int]] = []
+    seen: set[str] = set()
+    for item in close_all[:n_close]:
+        seen.add(item[0])
+        picked.append(item)
+    for item in deep_all:
+        if len(picked) >= max_cores:
+            break
+        if item[0] not in seen:
+            seen.add(item[0])
+            picked.append(item)
+    for item in close_all[n_close:]:
+        if len(picked) >= max_cores:
+            break
+        if item[0] not in seen:
+            seen.add(item[0])
+            picked.append(item)
+    return picked

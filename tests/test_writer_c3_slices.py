@@ -53,3 +53,61 @@ def test_c3_reuses_exact_parent_seed_menu_and_checks_truth(tmp_path):
         archived_seeds(seed, qid[::-1], ["CCCCCCCCCCCCCC", "BBBBBBBBBBBBBB"])
     with pytest.raises(ValueError, match="held truth"):
         archived_seeds(seed, qid, ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB"])
+
+
+def test_w1_c3_rescue_global_dedup_and_routing():
+    import polars as pl
+
+    from casmi.chem import metric_key
+    from casmi.denovo.tokens import Vocab
+    from scripts.aligned.w1_c3_rescue import _apply_formula_routing, _assemble_arm, _resolve_unique_draws
+
+    # 1. Global 2-stage dedup collapses duplicate token rows, stereoisomers -> same csmi, and tautomers -> same ik14
+    smis = [
+        "C[C@H](O)CC",     # stereo 1
+        "C[C@@H](O)CC",    # stereo 2 (same csmi as stereo 1!)
+        "C[C@H](O)CC",     # exact duplicate token row
+        "C(C",             # invalid SMILES
+        "CC(=O)CC(=O)C",   # keto tautomer
+        "CC(=O)C=C(O)C",   # enol tautomer (same metric_key!)
+    ]
+    chars = sorted({c for s in smis for c in s})
+    vocab = Vocab(("<pad>", "<bos>", "<eos>", *chars))
+    seq_len = max(len(s) for s in smis) + 2
+    ids = np.full((1, len(smis), seq_len), vocab.pad, dtype=np.int32)
+    for d, s in enumerate(smis):
+        toks = [vocab.bos, *(vocab.index[c] for c in s), vocab.eos]
+        ids[0, d, : len(toks)] = toks
+    sc = np.array([[-2.0, -1.5, -3.0, -0.1, -2.5, -1.0]], dtype=np.float32)
+
+    [uid], resolved, st = _resolve_unique_draws([ids], vocab.tokens, workers=1)
+    assert st["total_draws"] == 6
+    assert st["unique_token_rows"] == 5  # duplicate stereo 1 collapsed
+    assert st["unique_csmi"] == 3        # stereo 1 + stereo 2 collapsed to 1 csmi; keto + enol = 2 csmis
+
+    tk_taut = metric_key("CC(=O)CC(=O)C")
+    tk_alc = metric_key("C[C@H](O)CC")
+    assert tk_taut is not None and tk_alc is not None
+    rr, cr = _assemble_arm(np.array([42]), [tk_alc], uid, sc, resolved)
+    assert rr == [(42, 2, 5, 2)]  # 5 valid draws, 2 distinct ik14s; keto/enol (-1.0) ranks #1, alcohol (-1.5) ranks #2
+    assert [(r[1], r[4], r[5]) for r in cr] == [(tk_taut, -1.0, 2), (tk_alc, -1.5, 3)]
+
+    # 2. k128_plus_fh_slot3 keeps K128 top-2 and injects first unseen FH formula at slot 3
+    cohort = pl.DataFrame({"qid": [1, 2]})
+    top3_f = {1: ["C10H12O2", "C10H14O2", "C10H16O2"], 2: ["C6H6", "C6H8", "C6H10"]}
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as td:
+        rp = Path(td) / "route.parquet"
+        pl.DataFrame({
+            "qid": [1],
+            "k128_f1": ["C10H12O2"], "k128_f2": ["C10H14O2"], "k128_f3": ["C10H16O2"],
+            "fh_f1": ["C10H12O2"], "fh_f2": ["C11H12O2"], "fh_f3": ["C12H12O2"],
+            "fused_logp_f1": ["C10H12O2"], "fused_logp_f2": ["C11H12O2"], "fused_logp_f3": ["C10H14O2"],
+            "fused_rrf_f1": ["C10H12O2"], "fused_rrf_f2": ["C10H14O2"], "fused_rrf_f3": ["C11H12O2"],
+        }).write_parquet(rp)
+        out_df, out_top3 = _apply_formula_routing(cohort, top3_f, rp, "k128_plus_fh_slot3")
+        assert out_top3[1] == ["C10H12O2", "C10H14O2", "C11H12O2"]
+        assert out_top3[2] == ["C6H6", "C6H8", "C6H10"]
+        assert out_df["blind_f3"].to_list() == ["C11H12O2", "C6H10"]
