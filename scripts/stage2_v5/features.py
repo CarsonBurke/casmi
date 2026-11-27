@@ -88,10 +88,10 @@ RAW_POPULARITY_COLS = (
 )
 
 # Upper caps on log1p(count) for monotone capped_prior arm (prevents mega-popular drugs from crushing physics).
+# Note: pc_sids is explicitly excluded (disallowed spectral-library depositors + absent from Kaggle DB).
 POPULARITY_LOG1P_CAPS = {
     "pc_literature": 4.0,   # ~54 papers
     "pc_synonyms": 4.0,     # ~54 synonyms
-    "pc_sids": 4.0,         # ~54 PubChem substance IDs
     "pc_patents": 4.0,      # ~54 patents
     "pc_n_cids": 3.0,       # ~19 CIDs
     "organisms": 3.5,       # ~32 organisms (COCONUT + LOTUS)
@@ -169,7 +169,7 @@ class PanelFeatureCache:
             flags[c] = np.where(np.isfinite(v), (v > 0.0).astype(np.float64), 0.0)
         pop_raw = {
             c: np.maximum(np.nan_to_num(_col_f64(rows, c), nan=0.0), 0.0)
-            for c in ("pc_literature", "pc_synonyms", "pc_sids", "pc_patents", "pc_n_cids", "coconut_organisms", "lotus_organisms")
+            for c in ("pc_literature", "pc_synonyms", "pc_patents", "pc_n_cids", "coconut_organisms", "lotus_organisms")
         }
         return cls(
             n_rows=len(rows),
@@ -485,11 +485,10 @@ def build_features(
         add("np_likeness", 0, cache.extra_f64["np_likeness"])
         add("log_formula_n_cands", 0, np.log1p(fg_counts.astype(np.float64)))
 
-    # --- 6. Monotone log-capped popularity priors (capped_prior ONLY) ---
+    # --- 6. Monotone log-capped popularity priors (capped_prior ONLY; strictly Kaggle-present clean columns) ---
     if arm == "capped_prior":
         cap_lit = np.minimum(np.log1p(cache.pop_raw["pc_literature"]), POPULARITY_LOG1P_CAPS["pc_literature"])
         cap_syn = np.minimum(np.log1p(cache.pop_raw["pc_synonyms"]), POPULARITY_LOG1P_CAPS["pc_synonyms"])
-        cap_sid = np.minimum(np.log1p(cache.pop_raw["pc_sids"]), POPULARITY_LOG1P_CAPS["pc_sids"])
         cap_pat = np.minimum(np.log1p(cache.pop_raw["pc_patents"]), POPULARITY_LOG1P_CAPS["pc_patents"])
         cap_cid = np.minimum(np.log1p(cache.pop_raw["pc_n_cids"]), POPULARITY_LOG1P_CAPS["pc_n_cids"])
         cap_org = np.minimum(
@@ -498,7 +497,6 @@ def build_features(
         )
         add("cap_pc_literature", 1, cap_lit)
         add("cap_pc_synonyms", 1, cap_syn)
-        add("cap_pc_sids", 1, cap_sid)
         add("cap_pc_patents", 1, cap_pat)
         add("cap_pc_n_cids", 1, cap_cid)
         add("cap_organisms", 1, cap_org)
@@ -506,12 +504,11 @@ def build_features(
         # Query-relative and formula-relative capped popularity contrasts (critical for low-literature / purchasable standards like H1).
         add("cap_syn_qgap", 1, _group_max_gap(cap_syn, q_idx, n_q))
         add("cap_syn_fgap", 1, _group_max_gap(cap_syn, fg_ids, n_fg))
-        add("cap_sid_qgap", 1, _group_max_gap(cap_sid, q_idx, n_q))
-        add("cap_sid_fgap", 1, _group_max_gap(cap_sid, fg_ids, n_fg))
+        add("cap_lit_qgap", 1, _group_max_gap(cap_lit, q_idx, n_q))
         add("cap_cid_qgap", 1, _group_max_gap(cap_cid, q_idx, n_q))
 
         # Balanced PubChem-driven composite popularity (keeps NP clearing consistent; weighs synonyms equally with literature).
-        comp = cap_lit + cap_syn + 0.5 * cap_pat + 0.5 * cap_cid + 0.5 * cap_sid
+        comp = cap_lit + cap_syn + 0.5 * cap_pat + 0.5 * cap_cid
         q_means, _ = _query_mean_std(comp, q_idx, n_q)
         shrink = cache.q_counts / (cache.q_counts + 4.0)
         add("cap_pop_composite_delta", 1, (comp - q_means[q_idx]) * shrink[q_idx])
@@ -521,6 +518,11 @@ def build_features(
     names = tuple(c[0] for c in cols_list)
     mono = tuple(c[1] for c in cols_list)
     X = np.column_stack([c[2] for c in cols_list]).astype(np.float32)
+
+    # Hard runtime invariant: pc_sids is banned across ALL arms (disallowed depositors + absent in Kaggle DB).
+    sid_leaked = [n for n in names if "sid" in n]
+    if sid_leaked:
+        raise AssertionError(f"pc_sids-derived features are disallowed: {sid_leaked}")
 
     # Hard runtime invariant: enforce zero raw popularity / DB leakage in noprov / nopop.
     if arm == "noprov":

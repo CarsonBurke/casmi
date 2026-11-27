@@ -131,25 +131,23 @@ def test_arm_feature_isolation_and_popularity_caps() -> None:
     assert set(sp_nopop.names).isdisjoint(RAW_POPULARITY_COLS)
     assert not any(n.startswith("cap_") for n in sp_nopop.names)
 
-    # capped_prior caps extreme counts strictly at POPULARITY_LOG1P_CAPS and enforces +1 monotonicity.
+    # capped_prior caps extreme counts strictly at POPULARITY_LOG1P_CAPS, enforces +1 monotonicity, and bans pc_sids.
+    assert not any("sid" in n for n in sp_cap.names)
     idx = {n: i for i, n in enumerate(sp_cap.names)}
     assert X_cap[:, idx["cap_pc_literature"]].max() == pytest.approx(POPULARITY_LOG1P_CAPS["pc_literature"], abs=1e-5)
     assert X_cap[:, idx["cap_pc_synonyms"]].max() == pytest.approx(POPULARITY_LOG1P_CAPS["pc_synonyms"], abs=1e-5)
-    assert X_cap[:, idx["cap_pc_sids"]].max() == pytest.approx(POPULARITY_LOG1P_CAPS["pc_sids"], abs=1e-5)
     assert X_cap[:, idx["cap_pc_patents"]].max() == pytest.approx(POPULARITY_LOG1P_CAPS["pc_patents"], abs=1e-5)
     assert X_cap[:, idx["cap_pc_n_cids"]].max() == pytest.approx(POPULARITY_LOG1P_CAPS["pc_n_cids"], abs=1e-5)
     assert X_cap[:, idx["cap_organisms"]].max() == pytest.approx(POPULARITY_LOG1P_CAPS["organisms"], abs=1e-5)
     for col in (
         "cap_pc_literature",
         "cap_pc_synonyms",
-        "cap_pc_sids",
         "cap_pc_patents",
         "cap_pc_n_cids",
         "cap_organisms",
         "cap_syn_qgap",
         "cap_syn_fgap",
-        "cap_sid_qgap",
-        "cap_sid_fgap",
+        "cap_lit_qgap",
         "cap_cid_qgap",
         "cap_pop_composite_delta",
         "cap_pop_composite_qgap",
