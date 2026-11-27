@@ -280,3 +280,58 @@ def test_ion_mode_cascade_head_and_backward_compat(deny_cuda):
     assert g_out[0].abs().sum().item() > 0 and g_out[2].abs().sum().item() > 0
     assert (g_out[0] + g_out[2]).abs().max().item() < 1e-5  # exact opposite-sign gradients on pos vs neg!
     assert g_out[1].abs().sum().item() == 0.0  # untouched metal mode receives zero gradient!
+
+
+def test_asymmetric_bounded_cascade_geometry():
+    """Verify bounded norms on n_in in {1, 4, 20, 60} and strict parent!=child asymmetry + exact child indicator."""
+    table = _build_byte_table(GEO_PROJ_DIM)
+    # One 64-atom molecule with nested fragments:
+    #   slot 0: 1 atom  {0}
+    #   slot 1: 4 atoms {0..3}
+    #   slot 2: 20 atoms {0..19} (parent of slots 0 & 1)
+    #   slot 3: 60 atoms {0..59} (parent of slots 0, 1, 2)
+    #   slot 4: 4 atoms {20..23} (disjoint from slot 2)
+    #   slot 5: 4 atoms {18..21} (partial 50% overlap with slot 2)
+    sizes = [1, 4, 20, 60]
+    lo_base, hi_base = _full_mol_masks(torch.tensor(sizes, dtype=torch.int32))
+    lo = torch.cat((lo_base, torch.tensor([0b1111 << 20, 0b1111 << 18], dtype=torch.int64)))
+    hi = torch.cat((hi_base, torch.zeros(2, dtype=torch.int64)))
+    ctx = CascadeContext.build(
+        torch.zeros(6, dtype=torch.int32),
+        lo,
+        hi,
+        torch.tensor([64], dtype=torch.int32),
+        torch.arange(6, dtype=torch.int32),
+        torch.tensor([3, 2, 1, 0, 2, 2], dtype=torch.uint8),
+        chunk_len=6,
+        n_mols=1,
+        n_formulas=6,
+        byte_table=table,
+        scale_invariant=True,
+        asymmetric=True,
+    )
+    b1 = ctx.geo_feat[:, :GEO_PROJ_DIM]  # u / sqrt(n_in)
+    b2 = ctx.geo_feat[:, GEO_PROJ_DIM : 2 * GEO_PROJ_DIM]  # u / n_in
+    # Block 1 has exact unit norm on bits 0..31 (<= 1.0 + cross-block interference on 60 atoms);
+    # Block 2 has strictly bounded norm 1/sqrt(n_in) <= 1.0 across n_in in {1, 4, 20, 60} (NEVER blows up!).
+    torch.testing.assert_close(b1[:3].norm(dim=-1), torch.ones(3), atol=1e-5, rtol=1e-5)
+    assert b1[3].norm().item() < 2.0
+    torch.testing.assert_close(b2[:3].norm(dim=-1), torch.tensor([1.0, 0.5, 20.0**-0.5]), atol=1e-5, rtol=1e-5)
+    assert b2[3].norm().item() <= 1.0
+
+    # Strict parent != child asymmetry on (parent=slot 2 [20 atoms], child=slot 1 [4 atoms]):
+    # <b1(parent), b2(child)> = 4 / (sqrt(20) * 4) = 1 / sqrt(20) == 0.2236
+    # <b1(child), b2(parent)> = 4 / (sqrt(4) * 20) = 0.1000
+    p_to_c = (b1[2] * b2[1]).sum().item()
+    c_to_p = (b1[1] * b2[2]).sum().item()
+    assert abs(p_to_c - 20.0**-0.5) < 1e-5
+    assert abs(c_to_p - 0.1) < 1e-5
+    assert abs(p_to_c - c_to_p) > 0.1
+
+    # Exact child-in-parent indicator: EVERY proper child of slot 2 (1-atom slot 0 AND 4-atom slot 1)
+    # gets the EXACT same dot product 1/sqrt(20), strictly above partial overlap (slot 5) and disjoint (slot 4)!
+    p_to_c1 = (b1[2] * b2[0]).sum().item()
+    p_to_partial = (b1[2] * b2[5]).sum().item()
+    p_to_disj = (b1[2] * b2[4]).sum().item()
+    assert abs(p_to_c1 - p_to_c) < 1e-5
+    assert p_to_partial < p_to_c * 0.6 and abs(p_to_disj) < 1e-5
