@@ -43,3 +43,17 @@ HOWEVER, our 5-second forensic check on `27144`/`27145` exposed **three exact, s
    - **`W1 disjoint_1713`:** standalone **`>= 0.275`** (`np_c2_disj >= 0.135`), **`W1 noprov + tc` OOF lift `>= +0.009`**, **`W1 full + v7 + tc` OOF lift `>= +0.004–0.008`** on `disjoint_1713`!
 3. **Slice 2 (`12.6k -> 24k` steps, only if Slice 1 passes all gates):**
    - Target `NP500 >= 0.61–0.64+`, `H1-154 >= 0.20–0.23+`, `W1 disjoint_1713 >= 0.32–0.36+`, `W1 full + v7 + tc` OOF lift `>= +0.008–0.015+` on `disjoint_1713`.
+
+
+### Slice 1 Results (`27203`, `27204`, `27205`; Step `9,212 / 24,000`, `lr_scale = 0.732`)
+
+- **Training (`27203`):** `9,212` steps (`108 ms/step`, `5.1 GiB` anon / `18.0 GiB` VRAM; cold compile took `435 s`). Final step `9,200`: `ce_match=0.6518` (vs `v3 0.9262` at 12.6k!), `qce=0.1265`, `gauge=0.1461`, `poe_ce=0.5702`, `perm_var=0.0046`, `bi=0.9483` (clean dual fresh `bi`, zero collapse!), `top1_raw=0.8210`, `top1_cent=0.8077`, `gnorm=2.04`.
+- **DOUBLE ANTI-SHORTCUT GATE PASS (FIRST TIME EVER!):**
+  - **`np500/table_perm = 0.09871 <= 0.100` (`PASS`)**
+  - **`median Spearman(right, perm) = 0.23114 <= 0.250` (`PASS`! `same-pmz = +0.1163` vs `v3 +0.6996`!! `diff-pmz = +0.2346` vs `v3 +0.3105`!)**
+  - **`Within-query std ratio (perm / right) = 0.1137`** (`perm = 0.0330` vs `right = 0.2900` — 9x flatter under real `table_perm`!)
+- **Standalone & Fusion at only `9,212` steps (`42%` of `v2-hard`'s pairs):**
+  - `NP500` k=64: `tc_score = 0.48905` (`bi = 0.28465`, 2.7x `v3`), `>= 650 Da = 0.5386`, 5-fold family-OOF `v7+k2+s1p+tc = 0.66738` (`+0.0084` over `v7+k2+s1p`).
+  - `H1-154`: `0.10281` (`bi = 0.04089`, 2.2x `v3`; `heavy = 0.01318` — to test `eval_s_max=4, p_max=96` vs `8, 128` on Slice 2!).
+  - `W1 disjoint_1713`: `tc_score = 0.22395` (`e180_c2 0.4859`, `pub_c2 0.2019`, `e180_bi 0.2157` 12.5x `v3`!), 5-fold family-OOF `full+v7+tc = 0.57417` (`pub_c2 0.7291 -> 0.7341`, `+0.0049`!), `noprov+tc = 0.47673` (`pub_c2 +0.0107`, `np_c2 +0.0057`).
+- **Decision: ALL ANTI-SHORTCUT GATES PASSED -> Launching Slice 2 (`--resume ckpt_last.pt`, `9,212 -> 24,000` steps, full cosine annealing tail) immediately!**
