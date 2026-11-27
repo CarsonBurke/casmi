@@ -29,11 +29,13 @@ from scipy.stats import spearmanr
 from casmi.inverse.annotate import N_ANN, N_ELEMENTS, TOL_ABS, TOL_PPM, annotate, formula_counts, ion_deltas
 from casmi.inverse.data import pack_first_fit
 from casmi.inverse.fragments import N_FRAGMENT_STATS
+from casmi.isoformer.library_data import LibrarySidecar, move_library
 from casmi.molgraph import BONDS_PER_TOKEN, MAX_ATOMS
 from casmi.molstore import N_ATOM_FEAT
 from casmi.spectra import MAX_CE_VALUES, SpectrumStore
 from casmi.treecross.data import ROOT, _scan_energy_features
 from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer
+from casmi.treecross.rag import assemble_sidecar_for_treecross
 
 
 class PackedEvalMols:
@@ -219,6 +221,7 @@ def score_panel(
     trunc_top30: bool = False,
     disable_tree_bias: bool = False,
     disable_mist_bias: bool = False,
+    library_sidecar: LibrarySidecar | None = None,
 ) -> pl.DataFrame:
     """Score any eval panel with TreeCrossFormer (exact multi-scan + multi-adduct GPU fragment matching)."""
     cfg = model.cfg
@@ -286,6 +289,10 @@ def score_panel(
 
         cand_mol = np.zeros((B_q, C), dtype=np.int64)
         cand_valid = np.zeros((B_q, C), dtype=np.bool_)
+        bag_ids_np = np.full((B_q,), -1, dtype=np.int64)
+        cand_rows_np = np.full((B_q, C), -1, dtype=np.int64)
+        peak_sid_np = np.full((B_q, P), -1, dtype=np.int64)
+        peak_lpos_np = np.full((B_q, P), -1, dtype=np.int64)
         mz = np.zeros((B_q, P), dtype=np.float64)
         pmz = np.zeros((B_q, P), dtype=np.float32)
         w = np.zeros((B_q, P), dtype=np.float32)
@@ -307,6 +314,9 @@ def score_panel(
             nc = len(rw)
             cand_mol[bi, :nc] = [r2m[int(r)] for r in rw.tolist()]
             cand_valid[bi, :nc] = True
+            if library_sidecar is not None:
+                bag_ids_np[bi] = int(g_qids[gi])
+                cand_rows_np[bi, :nc] = rw
             sids = list(q_map.get(g_qids[gi], ()))
             # Evenly stride up to S scans if query has > S scans (preserves full CE spread!)
             if len(sids) > S:
@@ -324,6 +334,7 @@ def score_panel(
                 p_mz = np.asarray(sp_mz[lo:hi], dtype=np.float64)
                 p_w = np.asarray(sp_w[lo:hi], dtype=np.float32)
                 p_w = np.maximum(p_w, 0.0)
+                lpos = np.arange(hi - lo, dtype=np.int64)
                 w_sum = float(p_w.sum())
                 if w_sum <= 0:
                     continue
@@ -334,7 +345,7 @@ def score_panel(
                     if len(keep) < 2:
                         keep = top_i
                     keep.sort()
-                    p_mz, p_w = p_mz[keep], p_w[keep]
+                    p_mz, p_w, lpos = p_mz[keep], p_w[keep], lpos[keep]
 
                 # Water-filling dynamic quota + post-take renormalization (100% bit-exact parity with data.py!)
                 rem_scans = max(1, n_sc - s_i)
@@ -343,7 +354,7 @@ def score_panel(
                 if len(p_w) > take:
                     sel = np.argpartition(p_w, -take)[-take:]
                     sel.sort()
-                    p_mz, p_w = p_mz[sel], p_w[sel]
+                    p_mz, p_w, lpos = p_mz[sel], p_w[sel], lpos[sel]
                 n_take = len(p_w)
                 if n_take == 0 or p_cur + n_take > P:
                     continue
@@ -378,6 +389,8 @@ def score_panel(
                 adduct[bi, sl] = max(add_s, 0)
                 polarity[bi, sl] = pol_s
                 ce[bi, sl] = ce_s
+                peak_sid_np[bi, sl] = int(sid)
+                peak_lpos_np[bi, sl] = lpos
                 if fvec.sum() > 0:
                     ann_sub = np.zeros((n_take, N_ANN), dtype=np.int16)
                     annotate(fvec, p_mz, dlt, ann_sub)
@@ -462,8 +475,22 @@ def score_panel(
         batch["frag_stat"] = frag_stat
         batch["frag_atoms"] = frag_atoms
 
+        lib_ev = None
+        if library_sidecar is not None and model.lib_readout is not None:
+            lib_ev = move_library(
+                assemble_sidecar_for_treecross(
+                    library_sidecar, bag_ids_np, cand_rows_np, peak_sid_np, peak_lpos_np, peak_valid
+                ),
+                device,
+            )
+
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-            out = model(batch, disable_tree_bias=disable_tree_bias, disable_mist_bias=disable_mist_bias)
+            out = model(
+                batch,
+                library=lib_ev,
+                disable_tree_bias=disable_tree_bias,
+                disable_mist_bias=disable_mist_bias,
+            )
         sc_np = out.score.float().cpu().numpy()
         zm_c = out.z_mol[batch["cand_mol"].clamp(0, out.z_mol.shape[0] - 1)]
         bi_np = (out.z_spec[:, None, :] * zm_c).sum(dim=-1).float().cpu().numpy()
@@ -498,6 +525,9 @@ def run_eval_gate(
     mc.setdefault("use_intensity_budget", False)
     mc.setdefault("use_yield_head", False)
     mc.setdefault("frag_dropout", 0.0)
+    mc.setdefault("use_library_rag", False)
+    mc.setdefault("rag_dropout", 0.25)
+    mc.setdefault("rag_direct_gate_scale", 2.0)
     mc.setdefault("grad_checkpoint_layers", False)
     mcfg = TreeCrossConfig(**mc)
     model = TreeCrossFormer(mcfg).to(device)

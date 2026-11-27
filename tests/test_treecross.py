@@ -568,6 +568,83 @@ def test_treecross_v6_single_owner_clean_antiprior_mass_weights_and_unmuted_scal
     assert model.yield_head[-1].weight.grad is not None and torch.isfinite(model.yield_head[-1].weight.grad).all()
 
 
+def test_treecross_v6b_library_rag_adapter_zero_init_and_aux_loss():
+    """Verify v6b LibraryDonorReadout adapter: step-0 exact zero-init equivalence, sidecar assembly, and aux CE grads."""
+    import numpy as np
+    from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES
+    from casmi.isoformer.library_data import LibrarySidecar
+    from casmi.treecross.rag import assemble_sidecar_for_treecross, compute_rag_aux_loss
+
+    torch.manual_seed(29)
+    cfg = _tiny_cfg()
+    cfg.use_yield_head = True
+    cfg.use_tree_bias = False
+    cfg.use_library_rag = True
+    cfg.rag_dropout = 0.0
+    model = TreeCrossFormer(cfg).eval()
+    batch = _synthetic_batch(u_groups=2, k_mem=2, cands=4, p_max=12, perm_queries=2)
+    B_q, C, P = 4, 4, 12
+
+    # Build a certified synthetic v3 LibrarySidecar (R=6 donors, R_peak=2 peak-aligned donors)
+    R, R_peak = 6, 2
+    bag_ids = np.array([10, 20, 30, 40], dtype=np.int64)
+    cand_rows = np.arange(B_q * C, dtype=np.int64).reshape(B_q, C)
+    cand_keys = np.array([(int(bag_ids[b]), int(cand_rows[b, c])) for b in range(B_q) for c in range(C)], dtype=np.int64)
+    scan_keys = np.array([(int(bag_ids[b]), int(b * 10 + s)) for b in range(B_q) for s in range(2)], dtype=np.int64)
+    peak_keys = np.array(
+        [(int(bag_ids[b]), int(b * 10 + (p % 2)), int(p // 2)) for b in range(B_q) for p in range(P - 2)],
+        dtype=np.int64,
+    )
+    peak_keys = peak_keys[np.lexsort((peak_keys[:, 2], peak_keys[:, 1], peak_keys[:, 0]))]
+    rng = np.random.default_rng(7)
+    same_key = np.zeros((len(cand_keys), R), dtype=bool)
+    same_key[0, 0] = True  # exact donor on bag 0 cand 0
+    same_mk = same_key.copy()
+    sidecar = LibrarySidecar(
+        bag_ids=bag_ids,
+        donor=rng.uniform(0.1, 0.8, size=(B_q, R, DONOR_FEATURES)).astype(np.float32),
+        candidate_keys=cand_keys,
+        pair=rng.uniform(0.0, 0.9, size=(len(cand_keys), R, PAIR_FEATURES)).astype(np.float32),
+        same_key=same_key,
+        scan_keys=scan_keys,
+        scan_sizes=np.full(len(scan_keys), P, dtype=np.int32),
+        peak_keys=peak_keys,
+        peak=rng.uniform(0.1, 0.9, size=(len(peak_keys), R_peak, PEAK_FEATURES)).astype(np.float32),
+        peak_valid=np.ones((len(peak_keys), R_peak), dtype=bool),
+        direct=np.ones((len(peak_keys), R_peak), dtype=bool),
+        donor_present=np.ones((B_q, R), dtype=bool),
+        flash_entropy=rng.uniform(0.1, 0.9, size=(B_q, R)).astype(np.float32),
+        same_metric_key=same_mk,
+    )
+    peak_sid = np.array([[b * 10 + (p % 2) for p in range(P)] for b in range(B_q)], dtype=np.int64)
+    peak_lpos = np.array([[p // 2 for p in range(P)] for b in range(B_q)], dtype=np.int64)
+    ev = assemble_sidecar_for_treecross(sidecar, bag_ids, cand_rows, peak_sid, peak_lpos, batch["peak_valid"].numpy())
+    assert ev.donor.shape == (B_q, R, DONOR_FEATURES)
+    assert ev.pair.shape == (B_q, C, R, PAIR_FEATURES)
+    assert ev.peak.shape == (B_q, P, R_peak, PEAK_FEATURES)
+
+    # 1. Step-0 exact zero-init equivalence: score(library=ev) == score(library=None) to 1e-6!
+    with torch.no_grad():
+        out_norag = model(batch, library=None)
+        out_rag = model(batch, library=ev)
+    assert out_norag.lib_out is None and out_rag.lib_out is not None
+    assert torch.allclose(out_norag.score, out_rag.score, atol=1e-6)
+
+    # 2. Training forward + main CE + compute_rag_aux_loss sends finite non-zero grads to lib_readout!
+    model.train()
+    model.zero_grad(set_to_none=True)
+    out_tr = model(batch, library=ev, compute_perm=True)
+    lo = compute_treecross_loss(out_tr, batch, u_groups=2, k_mem=2)
+    elig = batch["cand_valid"].bool()
+    valid_q = torch.ones((B_q,), dtype=torch.bool)
+    aux_rag = compute_rag_aux_loss(out_tr.lib_out, model.lib_readout, elig, batch["truth_slot"], valid_q)
+    assert torch.isfinite(aux_rag) and aux_rag.item() > 0.0
+    (lo.total + 0.5 * aux_rag).backward()
+    assert model.lib_readout.direct_gate[-1].weight.grad is not None
+    assert model.lib_readout.direct_analog_head[0].weight.grad.abs().sum().item() > 0.0
+    assert model.lib_readout.analog_out.weight.grad.abs().sum().item() > 0.0
+
+
 @pytest.mark.slow(reason="Muon inductor compile on CPU")
 def test_treecross_optimizer_and_ema_step():
     from casmi.training import EMA, set_lr_scale
