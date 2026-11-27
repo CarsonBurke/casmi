@@ -601,10 +601,12 @@ def run_legacy_stage1_and_stage2(
 
 
 def _load_v7_infer():
-    """Load local `kaggle/writer/v7_stage2_infer.py` directly (avoids shadowing by PyPI `kaggle` package)."""
+    """Load local `kaggle/writer/v7_stage2_infer.py` directly (handles both worktrees and `.snap/` snapshots)."""
     import importlib.util
 
     kw_dir = Path(__file__).resolve().parents[2] / "kaggle/writer"
+    if not (kw_dir / "v7_stage2_infer.py").is_file():
+        kw_dir = ROOT / "kaggle/writer"
     if str(kw_dir) not in sys.path:
         sys.path.insert(0, str(kw_dir))
     mod_name = "_casmi_local_v7_stage2_infer"
