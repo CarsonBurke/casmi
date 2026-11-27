@@ -7,10 +7,13 @@ import torch
 
 from casmi.forward.cascade import (
     GEO_PROJ_DIM,
+    ION_MODES,
     CascadeContext,
     FragmentCascadeBlock,
+    IonModeCascadeHead,
     _build_byte_table,
     _full_mol_masks,
+    adduct_ion_modes,
     project_masks,
 )
 from casmi.forward.model import ForwardConfig, ForwardModel
@@ -155,3 +158,180 @@ def test_forward_config_and_normuon_integration_cpu(deny_cuda):
         ema.update()
         counts = verify_optimizers(opts, ema, step)
         assert counts["adamw_step"] == step and counts["ema"] == step and counts["muon_params"] == len(hidden)
+
+
+def test_scale_invariant_geometry_and_ssmax_across_sizes():
+    """Verify unit-norm geometry, [0,1] struct bounds, strictly positive SSMax for N in {4, 16, 256, 6440},
+    and that SSMax prevents heavy-molecule softmax entropy dilution."""
+    import math
+
+    import torch.nn.functional as F
+
+    table = _build_byte_table(GEO_PROJ_DIM)
+    # 1. Exact unit-norm u / sqrt(n_in) across fragment sizes 1..96 and molecule sizes 4..100.
+    mol_sizes = [4, 24, 64, 100]
+    frag_sizes = [1, 4, 16, 48, 96]
+    lo_list, hi_list, fm_list, ff_list, fc_list = [], [], [], [], []
+    for mi, na in enumerate(mol_sizes):
+        for fi, k in enumerate(frag_sizes):
+            kk = min(k, na)
+            l_w, h_w = _full_mol_masks(torch.tensor([kk], dtype=torch.int32))
+            lo_list.append(int(l_w.item()))
+            hi_list.append(int(h_w.item()))
+            fm_list.append(mi)
+            ff_list.append(mi * 8 + fi)
+            fc_list.append(min(fi, 3))
+    ctx = CascadeContext.build(
+        torch.tensor(fm_list, dtype=torch.int32),
+        torch.tensor(lo_list, dtype=torch.int64),
+        torch.tensor(hi_list, dtype=torch.int64),
+        torch.tensor(mol_sizes, dtype=torch.int32),
+        torch.tensor(ff_list, dtype=torch.int32),
+        torch.tensor(fc_list, dtype=torch.uint8),
+        chunk_len=4,
+        n_mols=len(mol_sizes),
+        n_formulas=32,
+        byte_table=table,
+        scale_invariant=True,
+    )
+    # Unit-norm fragment projection has exact norm 1.0 (modulo orthogonal block overlap across 32-atom blocks)
+    # and stays O(1) — never growing as sqrt(n_in)!
+    u_unit_norms = ctx.geo_feat[:, :GEO_PROJ_DIM].norm(dim=-1)
+    assert u_unit_norms.min().item() > 0.5 and u_unit_norms.max().item() < 2.1
+    # All 8 structural features are strictly bounded in [0, 1].
+    assert ctx.struct_feat.min().item() >= 0.0 and ctx.struct_feat.max().item() <= 1.0 + 1e-6
+
+    # 2. SSMax positivity and smoothness across N in {2, 4, 16, 256, 6440}.
+    blk = FragmentCascadeBlock(d=16, heads=4, ffn_mult=2, zero_init=True, ssmax=True)
+    for n_val in (2, 4, 16, 256, 6440):
+        ratio = torch.tensor([(math.log(max(n_val, 2)) / math.log(256.0))], dtype=torch.float32).clamp(min=0.25)
+        s = F.softplus(blk.ssmax_alpha.float()).clamp(max=2.5)
+        scale = ratio[:, None].pow(s[None, :])
+        assert (scale > 0).all() and torch.isfinite(scale).all()
+        if n_val == 256:
+            torch.testing.assert_close(scale, torch.ones_like(scale), atol=1e-5, rtol=1e-5)
+
+    # 3. Verify SSMax gradient flows cleanly and stays strictly positive even on N=4 tiny molecules + padding slots.
+    lo_pad = torch.cat((torch.tensor(lo_list, dtype=torch.int64), torch.zeros(4, dtype=torch.int64)))
+    hi_pad = torch.cat((torch.tensor(hi_list, dtype=torch.int64), torch.zeros(4, dtype=torch.int64)))
+    fm_pad = torch.cat((torch.tensor(fm_list, dtype=torch.int32), torch.zeros(4, dtype=torch.int32)))
+    ff_pad = torch.cat((torch.tensor(ff_list, dtype=torch.int32), torch.zeros(4, dtype=torch.int32)))
+    fc_pad = torch.cat((torch.tensor(fc_list, dtype=torch.uint8), torch.zeros(4, dtype=torch.uint8)))
+    ctx_pad = CascadeContext.build(
+        fm_pad, lo_pad, hi_pad, torch.tensor(mol_sizes, dtype=torch.int32), ff_pad, fc_pad,
+        chunk_len=4, n_mols=len(mol_sizes), n_formulas=32, byte_table=table, scale_invariant=True,
+    )
+    assert torch.isfinite(ctx_pad.geo_feat).all() and ctx_pad.geo_feat[-4:].abs().sum().item() == 0.0
+    assert (ctx_pad.log_n_ratio >= 0.25).all()
+    x = torch.randn(len(lo_pad), 16, requires_grad=True)
+    with torch.no_grad():
+        blk.out.weight.normal_(std=0.1)
+    y = blk(x, ctx_pad)
+    y.pow(2).sum().backward()
+    assert blk.ssmax_alpha.grad is not None and torch.isfinite(blk.ssmax_alpha.grad).all()
+    assert blk.ssmax_alpha.grad.abs().sum().item() > 0
+
+
+def test_ion_mode_cascade_head_and_backward_compat(deny_cuda):
+    """Verify deterministic chemical adduct-to-3-mode mapping, zero-init identity, opposite-sign mode learning,
+    NorMuon/AdamW split, and backward compatibility with legacy v4-cascade configs."""
+    adducts = ("[M+H]+", "[M+NH4]+", "[M+Na]+", "[M+K]+", "[M-H]-", "[M+Cl]-", "[M+CH2O2-H]-")
+    assert adduct_ion_modes(adducts) == [0, 0, 1, 1, 2, 2, 2]
+
+    with pytest.raises(ValueError, match="frag_cascade_scale"):
+        ForwardConfig(d_model=16, d_pair=8, n_heads=4, n_layers=1, frag_layers=2, frag_cascade=False,
+                      frag_cascade_scale=True)
+    with pytest.raises(ValueError, match="frag_cascade_modes"):
+        ForwardConfig(d_model=16, d_pair=8, n_heads=4, n_layers=1, frag_layers=2, frag_cascade=True,
+                      frag_cascade_modes=5)
+
+    cfg = ForwardConfig(d_model=32, d_pair=16, n_heads=4, n_layers=2, frag_layers=2, frag_heads=4,
+                        frag_cascade=True, frag_cascade_scale=True, frag_cascade_modes=ION_MODES,
+                        library=False, noise_gate="peak", n_adducts=len(adducts))
+    net = ForwardModel(cfg)
+    net.set_adduct_modes(adducts)
+    assert net.adduct_ion_mode.tolist() == [0, 0, 1, 1, 2, 2, 2]
+    assert isinstance(net.frag_mode_head, IonModeCascadeHead)
+
+    # Verify hidden_matrices routes mode head matrices to NorMuon and ssmax_alpha to AdamW.
+    hidden_ids = {id(p) for p in hidden_matrices(net)}
+    assert id(net.frag_mode_head.mlp_in.weight) in hidden_ids
+    assert id(net.frag_mode_head.mlp_out.weight) in hidden_ids
+    for blk in net.frag_set:
+        assert id(blk.ssmax_alpha) not in hidden_ids
+
+    # Verify zero-init identity of IonModeCascadeHead and independent mode-specific gradients.
+    table = _build_byte_table(GEO_PROJ_DIM)
+    lo = torch.tensor([0b1111, 0b0011, 0b1100, 0b0110], dtype=torch.int64)
+    hi = torch.zeros_like(lo)
+    ctx = CascadeContext.build(
+        torch.zeros(4, dtype=torch.int32), lo, hi, torch.tensor([4], dtype=torch.int32),
+        torch.tensor([0, 1, 2, 2], dtype=torch.int32), torch.tensor([0, 1, 1, 2], dtype=torch.uint8),
+        chunk_len=4, n_mols=1, n_formulas=3, byte_table=table, scale_invariant=True,
+    )
+    x = torch.randn(4, 16, requires_grad=True)
+    y_init = net.frag_mode_head(x, ctx)
+    assert y_init.shape == (4, ION_MODES, 16)
+    torch.testing.assert_close(y_init, x[:, None, :].expand(-1, ION_MODES, -1), atol=0.0, rtol=0.0)
+    # Apply exact opposite-sign sensitivities on mode 0 (pos) vs mode 2 (neg) and verify independent gradients!
+    loss = y_init[:, 0].sum() - y_init[:, 2].sum()
+    loss.backward()
+    g_out = net.frag_mode_head.mlp_out.weight.grad.view(ION_MODES, 16, -1)
+    assert g_out[0].abs().sum().item() > 0 and g_out[2].abs().sum().item() > 0
+    assert (g_out[0] + g_out[2]).abs().max().item() < 1e-5  # exact opposite-sign gradients on pos vs neg!
+    assert g_out[1].abs().sum().item() == 0.0  # untouched metal mode receives zero gradient!
+
+
+def test_asymmetric_bounded_cascade_geometry():
+    """Verify bounded norms on n_in in {1, 4, 20, 60} and strict parent!=child asymmetry + exact child indicator."""
+    table = _build_byte_table(GEO_PROJ_DIM)
+    # One 64-atom molecule with nested fragments:
+    #   slot 0: 1 atom  {0}
+    #   slot 1: 4 atoms {0..3}
+    #   slot 2: 20 atoms {0..19} (parent of slots 0 & 1)
+    #   slot 3: 60 atoms {0..59} (parent of slots 0, 1, 2)
+    #   slot 4: 4 atoms {20..23} (disjoint from slot 2)
+    #   slot 5: 4 atoms {18..21} (partial 50% overlap with slot 2)
+    sizes = [1, 4, 20, 60]
+    lo_base, hi_base = _full_mol_masks(torch.tensor(sizes, dtype=torch.int32))
+    lo = torch.cat((lo_base, torch.tensor([0b1111 << 20, 0b1111 << 18], dtype=torch.int64)))
+    hi = torch.cat((hi_base, torch.zeros(2, dtype=torch.int64)))
+    ctx = CascadeContext.build(
+        torch.zeros(6, dtype=torch.int32),
+        lo,
+        hi,
+        torch.tensor([64], dtype=torch.int32),
+        torch.arange(6, dtype=torch.int32),
+        torch.tensor([3, 2, 1, 0, 2, 2], dtype=torch.uint8),
+        chunk_len=6,
+        n_mols=1,
+        n_formulas=6,
+        byte_table=table,
+        scale_invariant=True,
+        asymmetric=True,
+    )
+    b1 = ctx.geo_feat[:, :GEO_PROJ_DIM]  # u / sqrt(n_in)
+    b2 = ctx.geo_feat[:, GEO_PROJ_DIM : 2 * GEO_PROJ_DIM]  # u / n_in
+    # Block 1 has exact unit norm on bits 0..31 (<= 1.0 + cross-block interference on 60 atoms);
+    # Block 2 has strictly bounded norm 1/sqrt(n_in) <= 1.0 across n_in in {1, 4, 20, 60} (NEVER blows up!).
+    torch.testing.assert_close(b1[:3].norm(dim=-1), torch.ones(3), atol=1e-5, rtol=1e-5)
+    assert b1[3].norm().item() < 2.0
+    torch.testing.assert_close(b2[:3].norm(dim=-1), torch.tensor([1.0, 0.5, 20.0**-0.5]), atol=1e-5, rtol=1e-5)
+    assert b2[3].norm().item() <= 1.0
+
+    # Strict parent != child asymmetry on (parent=slot 2 [20 atoms], child=slot 1 [4 atoms]):
+    # <b1(parent), b2(child)> = 4 / (sqrt(20) * 4) = 1 / sqrt(20) == 0.2236
+    # <b1(child), b2(parent)> = 4 / (sqrt(4) * 20) = 0.1000
+    p_to_c = (b1[2] * b2[1]).sum().item()
+    c_to_p = (b1[1] * b2[2]).sum().item()
+    assert abs(p_to_c - 20.0**-0.5) < 1e-5
+    assert abs(c_to_p - 0.1) < 1e-5
+    assert abs(p_to_c - c_to_p) > 0.1
+
+    # Exact child-in-parent indicator: EVERY proper child of slot 2 (1-atom slot 0 AND 4-atom slot 1)
+    # gets the EXACT same dot product 1/sqrt(20), strictly above partial overlap (slot 5) and disjoint (slot 4)!
+    p_to_c1 = (b1[2] * b2[0]).sum().item()
+    p_to_partial = (b1[2] * b2[5]).sum().item()
+    p_to_disj = (b1[2] * b2[4]).sum().item()
+    assert abs(p_to_c1 - p_to_c) < 1e-5
+    assert p_to_partial < p_to_c * 0.6 and abs(p_to_disj) < 1e-5

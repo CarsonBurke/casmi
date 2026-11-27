@@ -31,9 +31,11 @@ from casmi.aligned.pack import PEAKS_LOSSLESS, FormulaIndex, WriterPack  # noqa:
 from casmi.aligned.score import Candidates  # noqa: E402
 from casmi.aligned.wdata import fill_analog_slots, hypothesis_rows  # noqa: E402
 from casmi.aligned.writer import N_ELEMENTS, Writer, c_feat_dim, config_of, context_len, evidence_fields  # noqa: E402
-from casmi.chem import ELEMENT_MASSES  # noqa: E402
+from casmi.chem import ELEMENT_MASSES, ELEMENTS, hill  # noqa: E402
 from casmi.denovo.tokens import Vocab  # noqa: E402
 from casmi.device import cuda_autocast, inference_autocast_dtype  # noqa: E402
+from casmi.e2s.evaluate import SPLIT_QUERIES  # noqa: E402
+from casmi.inverse.annotate import formula_counts  # noqa: E402
 from casmi.queries import read_queries  # noqa: E402
 from casmi.spectra import SpectrumStore  # noqa: E402
 from scripts.aligned.stage1_guided_decode import (  # noqa: E402
@@ -42,6 +44,7 @@ from scripts.aligned.stage1_guided_decode import (  # noqa: E402
     _load_clean_z,
     _load_np500,
 )
+from scripts.aligned.w1_c3_rescue import DEFAULT_EB_W1, DEFAULT_FR_W1, _select_w1_cohort  # noqa: E402
 
 DEFAULT_PACK = ROOT / "data/tmp/writer_analog_20261124/wpack2_p128_guarded"
 DEFAULT_ANALOG = ROOT / "data/tmp/writer_analog_20261124/analog_store_v4_clean"
@@ -61,6 +64,191 @@ def _load_h1(vocab, peaks_cap: int, max_spectra: int):
     formula = np.asarray(store.formula[store.rows(df["ik14"])], dtype=np.int16)
     meta = df.select("qid").with_columns(pool=pl.lit("h1"))
     return acq, qids, formula, spectra, meta
+
+
+def _load_w1_misses(pack: WriterPack, analog_store: Path, max_spectra: int):
+    """Load all 642 W1 strict coverage misses (`531` parent_absent + `111` k128_pruned) with exact measured
+    spectra, `clean_lib` analog lists, and K128 `full_analog_mixed` blind formula scores (zero truth peeking!)."""
+    cohort_df, _ = _select_w1_cohort(DEFAULT_EB_W1, DEFAULT_FR_W1, n_ctrl=0, seed=0)
+    cohort_df = cohort_df.filter(pl.col("cohort").is_in(["parent_absent", "k128_pruned"])).sort("qid")
+    qids = cohort_df["qid"].to_numpy().astype(np.int64)
+    qset = set(qids.tolist())
+
+    ev = pack.queries.filter(set="eval")
+    mol_id_map = dict(read_queries(SPLIT_QUERIES).select("qid", "mol_id").iter_rows())
+    by_mol_sp = {int(m): np.asarray(rows, np.int64)[:max_spectra] for m, rows in ev.select("mol_id", "spectra").iter_rows()}
+    by_mol_pq = {int(m): int(pq) for m, pq in ev.select("mol_id", "qid").iter_rows()}
+    spectra = [by_mol_sp[int(mol_id_map[int(q)])] for q in qids.tolist()]
+    pack_qids = np.array([by_mol_pq[int(mol_id_map[int(q)])] for q in qids.tolist()], dtype=np.int64)
+    an_list = _load_analog_list(analog_store, "eval", "mixed", pack_qids)
+
+    truth_f = formula_counts(cohort_df["truth_formula"].to_list()).astype(np.int16)
+    norm_truth = [_hill_of(row) for row in truth_f]
+    cohort_df = cohort_df.with_columns(truth_formula=pl.Series("truth_formula", norm_truth, dtype=pl.String))
+
+    # K128 blind formula scores per query (normalize charged Hill strings e.g. `C17H22NO+` -> neutral Hill BEFORE grouping!)
+    fr_raw = (
+        pl.read_parquet(DEFAULT_FR_W1, columns=["qid", "formula", "full_analog_mixed"])
+        .filter(pl.col("qid").is_in(list(qset)) & pl.col("formula").is_not_null() & pl.col("full_analog_mixed").is_not_null())
+    )
+    uniq_f = fr_raw["formula"].unique().to_list()
+    f_norm_map = {s: _hill_of(row) for s, row in zip(uniq_f, formula_counts(uniq_f), strict=True)}
+    fr = (
+        fr_raw.with_columns(formula=pl.col("formula").replace_strict(f_norm_map, return_dtype=pl.String))
+        .group_by("qid", "formula")
+        .agg(max_sc=pl.col("full_analog_mixed").max())
+        .sort(["qid", "max_sc"], descending=[False, True])
+    )
+    k128_by_q: dict[int, list[tuple[str, float]]] = {}
+    for qid, fm, sc in fr.iter_rows():
+        k128_by_q.setdefault(int(qid), []).append((str(fm), float(sc)))
+    return pack, qids, truth_f, spectra, cohort_df, an_list, k128_by_q
+
+
+def _hill_of(row: np.ndarray) -> str:
+    return hill(dict(zip(ELEMENTS, map(int, row.tolist()), strict=True)))
+
+
+def _eval_w1_routing(
+    cohort_df: pl.DataFrame,
+    fh_top: list[list[tuple[str, float]]],
+    fh_blind_top: list[list[tuple[str, float]]],
+    k128_by_q: dict[int, list[tuple[str, float]]],
+) -> tuple[dict, pl.DataFrame]:
+    """Compare zero-leak blind formula routers on W1 coverage misses (`parent_absent` n=531 & `k128_pruned` n=111)."""
+    qids = cohort_df["qid"].to_list()
+    cohorts = cohort_df["cohort"].to_list()
+    pools = cohort_df["pool"].to_list()
+    truths = cohort_df["truth_formula"].to_list()
+
+    routers: dict[str, list[list[str]]] = {
+        "k128_only": [],
+        "fh_analog_only": [],
+        "fh_blind_only": [],
+        "fused_rrf": [],
+        "fused_logp": [],
+        "k128_plus_fh_slot3": [],
+    }
+    for i, qid in enumerate(qids):
+        k_items = k128_by_q.get(int(qid), [])
+        f_items = fh_top[i]
+        fb_items = fh_blind_top[i]
+        k_f = [f for f, _ in k_items]
+        f_f = [f for f, _ in f_items]
+        fb_f = [f for f, _ in fb_items]
+        routers["k128_only"].append(k_f[:5])
+        routers["fh_analog_only"].append(f_f[:5])
+        routers["fh_blind_only"].append(fb_f[:5])
+
+        # Zero-parameter Reciprocal Rank Fusion: 1/(2 + r_fh) + 1/(2 + r_k128)
+        r_k = {f: idx + 1 for idx, f in enumerate(k_f)}
+        r_f = {f: idx + 1 for idx, f in enumerate(f_f)}
+        all_f = list(dict.fromkeys(k_f + f_f))
+        rrf_ranked = sorted(
+            all_f,
+            key=lambda f: (
+                (1.0 / (2.0 + r_k[f]) if f in r_k else 0.0) + (1.0 / (2.0 + r_f[f]) if f in r_f else 0.0),
+                -(r_k.get(f, 999) + r_f.get(f, 999)),
+            ),
+            reverse=True,
+        )
+        routers["fused_rrf"].append(rrf_ranked[:5])
+
+        # Fixed-weight log-prob + centered K128 score (zero tuning; absent formula gets floor penalty)
+        s_k = dict(k_items)
+        s_f = dict(f_items)
+        k_max = max(s_k.values()) if s_k else 0.0
+        k_floor = (min(s_k.values()) - k_max - 2.0) if s_k else -2.0
+        f_max = max(s_f.values()) if s_f else 0.0
+        f_floor = (min(s_f.values()) - f_max - 4.0) if s_f else -4.0
+        lp_ranked = sorted(
+            all_f,
+            key=lambda f: ((s_f[f] - f_max) if f in s_f else f_floor) + ((s_k[f] - k_max) if f in s_k else k_floor),
+            reverse=True,
+        )
+        routers["fused_logp"].append(lp_ranked[:5])
+
+        # Drop-in blind_top3 slot-3 router: [k128_f1, k128_f2, first fh_analog not in top2]
+        slot3 = list(k_f[:2])
+        for cand in f_f:
+            if cand not in slot3:
+                slot3.append(cand)
+                break
+        for cand in k_f[2:] + f_f:
+            if len(slot3) >= 5:
+                break
+            if cand not in slot3:
+                slot3.append(cand)
+        routers["k128_plus_fh_slot3"].append(slot3[:5])
+
+    def _metrics(idxs: list[int], preds: list[list[str]]) -> dict:
+        n = len(idxs)
+        t1 = t3 = t5 = 0
+        for j in idxs:
+            tf = truths[j]
+            pr = preds[j]
+            if pr and pr[0] == tf:
+                t1 += 1
+            if tf in pr[:3]:
+                t3 += 1
+            if tf in pr[:5]:
+                t5 += 1
+        return {
+            "n": n,
+            "top1": t1,
+            "top1_rate": round(t1 / max(1, n), 4),
+            "top3": t3,
+            "top3_rate": round(t3 / max(1, n), 4),
+            "top5": t5,
+            "top5_rate": round(t5 / max(1, n), 4),
+        }
+
+    summary: dict = {}
+    for cname in ("parent_absent", "k128_pruned"):
+        c_idx = [i for i, c in enumerate(cohorts) if c == cname]
+        c_res = {rname: _metrics(c_idx, preds) for rname, preds in routers.items()}
+        # Complementary rescues over k128_only top-1 & top-3 misses
+        k_t1_miss = [i for i in c_idx if not routers["k128_only"][i] or routers["k128_only"][i][0] != truths[i]]
+        k_t3_miss = [i for i in c_idx if truths[i] not in routers["k128_only"][i][:3]]
+        c_res["fh_rescues_of_k128_top1_misses"] = {
+            "n_k128_miss": len(k_t1_miss),
+            "fh_top1": sum(bool(routers["fh_analog_only"][i]) and routers["fh_analog_only"][i][0] == truths[i] for i in k_t1_miss),
+            "fh_top3": sum(truths[i] in routers["fh_analog_only"][i][:3] for i in k_t1_miss),
+            "fused_rrf_top1": sum(bool(routers["fused_rrf"][i]) and routers["fused_rrf"][i][0] == truths[i] for i in k_t1_miss),
+            "fused_logp_top1": sum(bool(routers["fused_logp"][i]) and routers["fused_logp"][i][0] == truths[i] for i in k_t1_miss),
+        }
+        c_res["fh_rescues_of_k128_top3_misses"] = {
+            "n_k128_miss": len(k_t3_miss),
+            "fh_top1": sum(bool(routers["fh_analog_only"][i]) and routers["fh_analog_only"][i][0] == truths[i] for i in k_t3_miss),
+            "fh_top3": sum(truths[i] in routers["fh_analog_only"][i][:3] for i in k_t3_miss),
+            "fused_rrf_top3": sum(truths[i] in routers["fused_rrf"][i][:3] for i in k_t3_miss),
+            "fused_logp_top3": sum(truths[i] in routers["fused_logp"][i][:3] for i in k_t3_miss),
+            "slot3_top3": sum(truths[i] in routers["k128_plus_fh_slot3"][i][:3] for i in k_t3_miss),
+        }
+        summary[cname] = c_res
+
+    def _slot(preds: list[list[str]], k: int) -> list[str]:
+        return [p[k] if len(p) > k else "" for p in preds]
+
+    routing_df = pl.DataFrame({
+        "qid": qids,
+        "cohort": cohorts,
+        "pool": pools,
+        "truth_formula": truths,
+        "k128_f1": _slot(routers["k128_only"], 0),
+        "k128_f2": _slot(routers["k128_only"], 1),
+        "k128_f3": _slot(routers["k128_only"], 2),
+        "fh_f1": _slot(routers["fh_analog_only"], 0),
+        "fh_f2": _slot(routers["fh_analog_only"], 1),
+        "fh_f3": _slot(routers["fh_analog_only"], 2),
+        "fused_logp_f1": _slot(routers["fused_logp"], 0),
+        "fused_logp_f2": _slot(routers["fused_logp"], 1),
+        "fused_logp_f3": _slot(routers["fused_logp"], 2),
+        "fused_rrf_f1": _slot(routers["fused_rrf"], 0),
+        "fused_rrf_f2": _slot(routers["fused_rrf"], 1),
+        "fused_rrf_f3": _slot(routers["fused_rrf"], 2),
+    })
+    return summary, routing_df
 
 
 def _summarize(ranks: np.ndarray, in_win: np.ndarray, n_cands: np.ndarray, mask: np.ndarray) -> dict:
@@ -104,8 +292,9 @@ def eval_panel(
     tol_ppm: float = 15.0,
     tol_min_da: float = 0.005,
     max_cands: int = 512,
+    return_top_k: int = 0,
     device: torch.device,
-) -> tuple[dict, pl.DataFrame]:
+) -> tuple[dict, pl.DataFrame] | tuple[dict, pl.DataFrame, list[list[tuple[str, float]]], list[list[tuple[str, float]]]]:
     dtype = inference_autocast_dtype(device, fp32=False)
     cfg = model.config
     fields = evidence_fields(cfg)
@@ -133,6 +322,8 @@ def eval_panel(
     n_cands_arr = np.zeros(n, dtype=np.int32)
     m0_arr = np.zeros(n, dtype=np.float64)
     adduct_grp = []
+    top_analog_list: list[list[tuple[str, float]]] = [[] for _ in range(n)]
+    top_blind_list: list[list[tuple[str, float]]] = [[] for _ in range(n)]
 
     for i in range(n):
         rows = hypothesis_rows(source_pack, cfg, [spectra[i]], dummy_f)
@@ -164,10 +355,11 @@ def eval_panel(
             cands = cands[order]
         n_cands_arr[i] = len(cands)
         matches = np.flatnonzero((cands == truth_f[i]).all(axis=1))
-        if len(matches) == 0:
+        t_idx = int(matches[0]) if len(matches) else -1
+        if t_idx >= 0:
+            in_win[i] = True
+        elif return_top_k <= 0:
             continue
-        t_idx = int(matches[0])
-        in_win[i] = True
         cands_t = torch.as_tensor(cands, device=device)
 
         # 1. Blind (spectrum-only) scoring
@@ -181,7 +373,11 @@ def eval_panel(
             }
         with cuda_autocast(device, dtype):
             lp_b = model.score_formulas(cands_t, ev_blind, blind_mass=m0_t).float().cpu().numpy()
-        ranks_blind[i] = int((lp_b > lp_b[t_idx]).sum()) + 1
+        if t_idx >= 0:
+            ranks_blind[i] = int((lp_b > lp_b[t_idx]).sum()) + 1
+        if return_top_k > 0:
+            ord_b = np.argsort(-lp_b)[:return_top_k]
+            top_blind_list[i] = [(_hill_of(cands[j]), float(lp_b[j])) for j in ord_b]
 
         # 2. Analog-conditioned (spectrum + clean_lib slot_kind=0 using blind M_0)
         if K > 0 and an_store is not None and an_list is not None:
@@ -197,9 +393,14 @@ def eval_panel(
             ev_an = dict(ev_t) | {k: torch.as_tensor(ctx[k], device=device) for k in ctx}
             with cuda_autocast(device, dtype):
                 lp_a = model.score_formulas(cands_t, ev_an, blind_mass=m0_t).float().cpu().numpy()
-            ranks_analog[i] = int((lp_a > lp_a[t_idx]).sum()) + 1
+            if t_idx >= 0:
+                ranks_analog[i] = int((lp_a > lp_a[t_idx]).sum()) + 1
+            if return_top_k > 0:
+                ord_a = np.argsort(-lp_a)[:return_top_k]
+                top_analog_list[i] = [(_hill_of(cands[j]), float(lp_a[j])) for j in ord_a]
         else:
             ranks_analog[i] = ranks_blind[i]
+            top_analog_list[i] = top_blind_list[i]
 
     ad_arr = np.asarray(adduct_grp)
     pool_arr = np.asarray(pools)
@@ -227,6 +428,8 @@ def eval_panel(
         "rank_analog": ranks_analog,
         "rank_blind": ranks_blind,
     })
+    if return_top_k > 0:
+        return out, per_q, top_analog_list, top_blind_list
     return out, per_q
 
 
@@ -268,6 +471,27 @@ def main() -> None:
             elif panel == "h1":
                 src, qids, tf, spectra, meta = _load_h1(pack.vocab, cap, model.config.spectra)
                 an_list = _load_analog_list(args.analog_store, "h1", "mixed", qids)
+            elif panel == "w1_misses":
+                src, qids, tf, spectra, cohort_df, an_list, k128_by_q = _load_w1_misses(pack, args.analog_store, model.config.spectra)
+                res, per_q, top_a, top_b = eval_panel(
+                    model, pack, src, fidx, adduct_names, qids, tf, spectra, cohort_df["cohort"].to_list(),
+                    an_store, an_list, tol_ppm=args.tol_ppm, return_top_k=16, device=device,
+                )
+                routing_sum, routing_df = _eval_w1_routing(cohort_df, top_a, top_b, k128_by_q)
+                per_q.write_parquet(args.out / "w1_misses_formula_eval.parquet")
+                routing_df.write_parquet(args.out / "w1_misses_formula_routing.parquet")
+                summary["panels"][panel] = res | {"routing": routing_sum, "seconds": time.monotonic() - tp}
+                print(f"[w1_misses] ({time.monotonic()-tp:.1f}s):", flush=True)
+                for sub, d in res.items():
+                    a, b = d["analog_all"], d["blind_all"]
+                    print(
+                        f"  {sub:14s} n={a['n']:3d} win={a['in_window']:3d} (med_c={a['med_cands']:.0f}) | "
+                        f"analog: top1={a['top1']:.3f} top3={a['top3']:.3f} top5={a['top5']:.3f} mrr={a['mrr']:.3f} | "
+                        f"blind: top1={b['top1']:.3f} top3={b['top3']:.3f} mrr={b['mrr']:.3f}",
+                        flush=True,
+                    )
+                print(f"  [w1_misses routing] {json.dumps(routing_sum, indent=2)}", flush=True)
+                continue
             else:
                 raise ValueError(f"unknown panel {panel}")
             res, per_q = eval_panel(

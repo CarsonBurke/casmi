@@ -10,11 +10,19 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
+import polars as pl
 import torch
 
 from casmi import receipt, usage
 from casmi.checkpoint import save_atomic, to_cpu
-from casmi.cuda_graph import GraphedStep, StaticBatch, compile_static, use_expandable_segments
+from casmi.cuda_graph import (
+    GraphedStep,
+    StaticBatch,
+    compile_static,
+    use_blocking_sync,
+    use_expandable_segments,
+)
+from casmi.forward.cascade import ION_MODES, adduct_ion_modes
 from casmi.forward.data import N_PEAK_FEATURES
 from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.forward.train import hidden_matrices
@@ -53,20 +61,25 @@ class OptCfg:
 
 
 class CascadeUpdate(GraphedStep):
-    """Graphed training step supporting multi-optimizer (NorMuon + AdamW) + EMA + PeakNoise."""
+    """Graphed training step supporting multi-optimizer (NorMuon + AdamW) + EMA + PeakNoise + optional scan weights."""
 
-    def __init__(self, model, kernel, opts, ema, batch, shape, average, pool):
+    def __init__(self, model, kernel, opts, ema, batch, shape, average, pool, *, weighted: bool = False):
         super().__init__(batch, 3, pool)
         self.model, self.kernel, self.opts, self.ema = model, kernel, opts, ema
         self.average = average
+        self.weighted = weighted
         self.params = ema.params
         self.peak = None
         self.inputs = batch.views
         if model.per_peak_noise:
             self.peak = torch.empty((shape.upeaks, N_PEAK_FEATURES), device=batch.buf.device)
             self.inputs = batch.views | {"p_feat": self.peak}
-        self.ce_drop = torch.empty(shape.uspectra, device=batch.buf.device)
-        self.inputs = self.inputs | {"ce_drop": self.ce_drop}
+        self.observations = torch.empty(shape.spectra + shape.uspectra, device=batch.buf.device)
+        fit_weight, ce_drop = self.observations.split((shape.spectra, shape.uspectra))
+        if weighted:
+            self.inputs = self.inputs | {"fit_weight": fit_weight, "ce_drop": ce_drop}
+        else:
+            self.inputs = self.inputs | {"ce_drop": ce_drop}
         self.totals = torch.zeros(8, device=batch.buf.device, dtype=torch.float64)
 
     def _prepare(self):
@@ -77,7 +90,7 @@ class CascadeUpdate(GraphedStep):
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
             out = self.kernel(self.inputs)
         valid = self.inputs["n"][1]
-        loss = -out["spec_ll"].sum()
+        loss = -out["weighted_ll"] if self.weighted else -out["spec_ll"].sum()
         (loss / self.average).backward()
         with torch.no_grad():
             norm = torch.nn.utils.clip_grad_norm_(self.params, 1.0, foreach=True)
@@ -88,14 +101,14 @@ class CascadeUpdate(GraphedStep):
             on = torch.arange(len(out["noise_gate"]), device=loss.device) < gate_count
             gate = torch.where(on, out["noise_gate"].sigmoid(), 0.0).sum()
             self.totals.add_(torch.stack((
-                loss.detach(), valid, out["explained"].sum(), out["edge_overflow"], out["hit_overflow"],
-                (~torch.isfinite(norm)).float(), gate, on.sum(),
+                -out["spec_ll"].sum().detach(), valid, out["explained"].sum(), out["edge_overflow"],
+                out["hit_overflow"], (~torch.isfinite(norm)).float(), gate, on.sum(),
             )).double())
 
-    def load_and_step(self, buf, peak, ce_drop):
+    def load_and_step(self, buf, peak, observations):
         if self.peak is not None:
             self.peak.copy_(peak, non_blocking=True)
-        self.ce_drop.copy_(ce_drop, non_blocking=True)
+        self.observations.copy_(observations, non_blocking=True)
         self(buf)
 
 
@@ -123,15 +136,71 @@ def verify_optimizers(opts, ema, step: int) -> dict[str, int]:
     return {"adamw_step": step, "adamw_params": len(adam_steps), "muon_params": muon_params, "ema": ema_step}
 
 
-def fit_config(adducts: tuple[str, ...], *, frag_layers: int = 2, frag_cascade: bool = True) -> ForwardConfig:
+def fit_config(
+    adducts: tuple[str, ...],
+    *,
+    frag_layers: int = 2,
+    frag_cascade: bool = True,
+    frag_cascade_scale: bool = False,
+    frag_cascade_asym: bool = False,
+    frag_cascade_modes: int = 0,
+) -> ForwardConfig:
+    cascade = frag_cascade if frag_layers > 0 else False
+    scale = frag_cascade_scale if cascade else False
     return ForwardConfig(
         n_adducts=len(adducts),
         library=False,
         noise_gate="peak",
         frag_layers=frag_layers,
         frag_heads=4,
-        frag_cascade=frag_cascade if frag_layers > 0 else False,
+        frag_cascade=cascade,
+        frag_cascade_scale=scale,
+        frag_cascade_asym=frag_cascade_asym if scale else False,
+        frag_cascade_modes=frag_cascade_modes if cascade else 0,
     )
+
+
+def build_scan_weights(
+    roster: np.ndarray,
+    data_root: Path,
+    *,
+    heavy_weight: float = 1.0,
+    minor_weight: float = 1.0,
+    weight_cap: float = 2.5,
+) -> tuple[np.ndarray, dict]:
+    """Deterministic per-scan calibration weights (mean-normalized to 1.0) keyed strictly by physical scan_id."""
+    n = len(roster)
+    if heavy_weight <= 0 or minor_weight <= 0 or weight_cap <= 0:
+        raise ValueError("heavy_weight, minor_weight, and weight_cap must be strictly positive")
+    if heavy_weight == 1.0 and minor_weight == 1.0:
+        return np.ones(n, dtype=np.float32), {"heavy_weight": 1.0, "minor_weight": 1.0, "weight_cap": weight_cap}
+    scan_ids = roster[:, 1].astype(np.int64)
+    meta = pl.read_parquet(data_root / "corpus/spectra_store/meta.parquet", columns=["mol_id", "adduct"])
+    mol_ids = meta["mol_id"].to_numpy()[scan_ids]
+    adducts = meta["adduct"].to_numpy()[scan_ids]
+    structures = pl.read_parquet(data_root / "corpus/structures.parquet", columns=["mol_id", "mass"]).sort("mol_id")
+    if not np.array_equal(structures["mol_id"].to_numpy(), np.arange(structures.height)):
+        raise ValueError("structures.parquet must be dense-indexed by mol_id")
+    mass = structures["mass"].to_numpy()[mol_ids]
+    heavy = mass >= 550.0
+    minor = (adducts != "[M+H]+") & (adducts != "[M-H]-")
+    w = np.ones(n, dtype=np.float64)
+    w *= np.where(heavy, heavy_weight, 1.0)
+    w *= np.where(minor, minor_weight, 1.0)
+    w = np.minimum(w, weight_cap)
+    w /= w.mean()
+    info = {
+        "heavy_weight": heavy_weight,
+        "minor_weight": minor_weight,
+        "weight_cap": weight_cap,
+        "heavy_raw_share": float(heavy.mean()),
+        "heavy_weighted_share": float(w[heavy].sum() / w.sum()),
+        "minor_raw_share": float(minor.mean()),
+        "minor_weighted_share": float(w[minor].sum() / w.sum()),
+        "min_w": float(w.min()),
+        "max_w": float(w.max()),
+    }
+    return w.astype(np.float32), info
 
 
 def run(
@@ -145,20 +214,40 @@ def run(
     epochs: int = DEFAULT_EPOCHS,
     frag_layers: int = 2,
     frag_cascade: bool = True,
+    frag_cascade_scale: bool = False,
+    frag_cascade_asym: bool = False,
+    frag_cascade_modes: int = 0,
+    heavy_weight: float = 1.0,
+    minor_weight: float = 1.0,
+    weight_cap: float = 2.5,
+    data_root: Path = Path("data"),
     profile: bool = False,
     profile_steps: int = 64,
 ) -> dict:
     epoch, per_epoch, scans, sidecar = check_admission(audit, epoch_path, features, admission)
-    cfg = fit_config(epoch.adducts, frag_layers=frag_layers, frag_cascade=frag_cascade)
+    cfg = fit_config(
+        epoch.adducts,
+        frag_layers=frag_layers,
+        frag_cascade=frag_cascade,
+        frag_cascade_scale=frag_cascade_scale,
+        frag_cascade_asym=frag_cascade_asym,
+        frag_cascade_modes=frag_cascade_modes,
+    )
     opt_cfg = OptCfg()
     max_updates = epochs * per_epoch
     warmup = max(1, round(WARMUP_EPOCHS * per_epoch))
     decay = ema_decay(opt_cfg, per_epoch)
+    scan_weights, weight_info = build_scan_weights(
+        epoch.roster, data_root, heavy_weight=heavy_weight, minor_weight=minor_weight, weight_cap=weight_cap
+    )
+    weighted = heavy_weight != 1.0 or minor_weight != 1.0
     config = {
         "format": FORMAT,
         "model": asdict(cfg),
         "optimizer": asdict(opt_cfg),
         "adducts": list(epoch.adducts),
+        "adduct_ion_modes": adduct_ion_modes(epoch.adducts) if cfg.frag_cascade_modes else None,
+        "scan_weighting": weight_info,
         "guard": receipt.file_digest(audit),
         "endpoint_admission": receipt.file_digest(admission),
         "epoch_tape": epoch.receipt,
@@ -178,6 +267,7 @@ def run(
     out.mkdir(parents=True, exist_ok=False)
     receipt.write(out / "config.json", config)
     use_expandable_segments()
+    use_blocking_sync()
     torch.manual_seed(SEED)
     torch.set_float32_matmul_precision("high")
     device = torch.device("cuda")
@@ -185,6 +275,8 @@ def run(
         raise RuntimeError("native BF16 is required")
 
     net = ForwardModel(cfg).to(device).train()
+    if cfg.frag_cascade_modes:
+        net.set_adduct_modes(epoch.adducts)
     params = [p for p in net.parameters() if p.requires_grad]
     hidden = [p for p in hidden_matrices(net) if p.requires_grad]
     opts = make_optimizers(net, hidden, opt_cfg, stacked=False)
@@ -204,13 +296,12 @@ def run(
             shape,
             scans / per_epoch,
             lambda: first,
+            weighted=weighted,
         ))
 
     events = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(WINDOW)]
     work = (schedule[0, :profile_steps],) if profile else schedule
     np.save(out / "schedule.npy", np.asarray(work), allow_pickle=False)
-    # Use constant unit weights purely to reuse `replay`'s deterministic per-scan CE drop mask.
-    unit_weights = np.ones(scans, dtype=np.float32)
 
     step, warm, draws, waits = 0, [], [], []
     start = time.monotonic()
@@ -220,7 +311,7 @@ def run(
             window_start = before_next = time.monotonic()
             window_wait = 0.0
             for within, (idx, bucket, buf, peak, observations) in enumerate(
-                replay(epoch, sidecar, order, workers, scan_weights=unit_weights, epoch_id=e),
+                replay(epoch, sidecar, order, workers, scan_weights=scan_weights, epoch_id=e),
             ):
                 window_wait += time.monotonic() - before_next
                 if idx != order[within]:
@@ -231,11 +322,9 @@ def run(
                     print(f"compile shape {bucket} at update {step}", flush=True)
                 scale = lr_at(step, max_updates, warmup, opt_cfg) / opt_cfg.lr
                 set_lr_scale(opts, scale)
-                shape_spec = epoch.shapes[bucket].spectra
-                ce_drop = observations[shape_spec:]
                 begin, end = events[len(flags) - 1]
                 begin.record()
-                runner.load_and_step(buf, peak, ce_drop)
+                runner.load_and_step(buf, peak, observations)
                 end.record()
                 if runner.calls == runner.warmup and all(call.graph is None for call in calls):
                     torch.cuda.synchronize()
@@ -347,6 +436,11 @@ def checked_endpoint(run_dir: Path, audit: Path) -> tuple[dict, dict]:
     c = ForwardConfig(**config["model"])
     if c.library or c.noise_gate != "peak" or c.n_adducts != len(config["adducts"]):
         raise ValueError("Forward-v4-cascade model violates candidate-blind peak-gate or library=False contract")
+    if c.frag_cascade_modes:
+        want_modes = adduct_ion_modes(config["adducts"])
+        got_modes = saved["weights"]["adduct_ion_mode"].tolist()
+        if got_modes != want_modes:
+            raise ValueError("Forward-v4-cascade adduct_ion_mode buffer disagrees with chemical adduct vocabulary")
     return saved, finish
 
 
@@ -356,10 +450,17 @@ def main():
     p.add_argument("--epoch", type=Path, default=Path("data/tmp/path_ion_full_20261126/epoch"))
     p.add_argument("--features", type=Path, default=Path("data/tmp/forward_v3_20261126/fit-peak-features"))
     p.add_argument("--admission", type=Path, default=Path("data/tmp/forward_v3_20261126/admission/receipt.json"))
+    p.add_argument("--data", type=Path, default=Path("data"))
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS)
     p.add_argument("--frag-layers", type=int, default=2)
     p.add_argument("--no-cascade", action="store_true")
+    p.add_argument("--cascade-scale", action="store_true")
+    p.add_argument("--cascade-asym", action="store_true")
+    p.add_argument("--cascade-modes", type=int, choices=(0, ION_MODES), default=0)
+    p.add_argument("--heavy-weight", type=float, default=1.0)
+    p.add_argument("--minor-weight", type=float, default=1.0)
+    p.add_argument("--weight-cap", type=float, default=2.5)
     p.add_argument("--workers", type=int, choices=(1, 2), default=2)
     p.add_argument("--profile", action="store_true")
     p.add_argument("--profile-steps", type=int, default=64)
@@ -374,6 +475,13 @@ def main():
         epochs=args.epochs,
         frag_layers=args.frag_layers,
         frag_cascade=not args.no_cascade,
+        frag_cascade_scale=args.cascade_scale,
+        frag_cascade_asym=args.cascade_asym,
+        frag_cascade_modes=args.cascade_modes,
+        heavy_weight=args.heavy_weight,
+        minor_weight=args.minor_weight,
+        weight_cap=args.weight_cap,
+        data_root=args.data,
         profile=args.profile,
         profile_steps=args.profile_steps,
     )

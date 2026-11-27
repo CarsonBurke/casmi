@@ -165,6 +165,7 @@ def compute_treecross_loss(
     perm_var_weight: float = 0.05,
     perm_pair_weight: float = 0.40,
     perm_cov_weight: float = 0.25,
+    perm_scale_norm: bool = False,
     bi_weight: float = 0.60,
     bi_iso_frac: float = 0.60,
     bi_perm_weight: float = 0.40,
@@ -180,7 +181,7 @@ def compute_treecross_loss(
     max_log_tau: float = math.log(25.0),
     bi_queue: SymmetricBiQueue | None = None,
 ) -> TreeCrossLossOut:
-    """Compute full TreeCrossFormer v6 loss (MO donor-centered + SO perm-centered + closest-pmz bi_perm) in fp32."""
+    """Compute full TreeCrossFormer v6.1 loss (MO donor-centered + SO ce_adj+anti-prior + MO-only bi_iso + closest-pmz bi_perm) in fp32."""
     dev = out.score.device
     with torch.autocast(dev.type, enabled=False):
         score = out.score.float()  # (B_q, C)
@@ -260,6 +261,8 @@ def compute_treecross_loss(
             S_mo_cent = torch.where(has_peer, S_rc - col_loo, S_rc)
             S_mo_cent_ref = S_mo_cent
 
+            # MO groups get `0.50*ce_cent + 0.50*ce_adj`; SO groups get pure `ce_adj` (`score + poe.detach()`)
+            # paired with 100% `L_perm_pair + L_perm_cov + L_perm_var` coverage -> zero negative-prior push!
             sc_mask = S_mo_cent.masked_fill(~E3, -1e9).reshape(B_q, C)
             ce_cent_q = F.cross_entropy(sc_mask, truth_slot, reduction="none")
             ce_comb_q = torch.where(
@@ -268,7 +271,12 @@ def compute_treecross_loss(
                 ce_poe_adj_q,
             )
             ce_match = (ce_comb_q * valid_q.float()).sum() / denom_q
-            top1_cent = ((sc_mask.argmax(dim=1) == truth_slot).float() * (valid_q & is_mo_q).float()).sum() / (valid_q & is_mo_q).float().sum().clamp(min=1.0)
+            mo_v = valid_q & is_mo_q
+            top1_cent = (
+                ((sc_mask.argmax(dim=1) == truth_slot).float() * mo_v.float()).sum() / mo_v.float().sum().clamp(min=1.0)
+                if mo_v.any()
+                else top1_raw
+            )
 
             if qce_weight > 0.0 and is_mo.any():
                 t_cols = T3[:, None, :].expand(u_groups, k_mem, k_mem)
@@ -321,7 +329,16 @@ def compute_treecross_loss(
                 sp_dev = torch.where(vp, (sp_raw - sp_mean) / gs_flat, 0.0)
                 perm_var = sp_dev.square().sum() / vp.float().sum().clamp(min=1.0)
 
-                P3 = sp_dev.view(U_p, k_mem, C)
+                if perm_scale_norm:
+                    # Normalize S_perm by detached per-row perm std (floor 0.02) so tiny 0.005-logit rank orderings
+                    # inside a flat sd_p=0.011 floor STILL get full O(1) anti-prior gradients during S2 cosine decay!
+                    vp_cnt = vp.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
+                    sp_var = (torch.where(vp, (sp_raw - sp_mean).square(), 0.0).sum(dim=-1, keepdim=True) / vp_cnt).clamp(min=0.0)
+                    sp_sd = torch.sqrt(sp_var + 1e-8).detach().clamp(min=0.02)
+                    sp_rank = torch.where(vp, (sp_raw - sp_mean) / sp_sd, 0.0)
+                    P3 = sp_rank.view(U_p, k_mem, C)
+                else:
+                    P3 = sp_dev.view(U_p, k_mem, C)
                 R3 = S_norm[:U_p]  # (U_p, K, C), already row-centered & normalized by gs_p!
                 V_p = vp.view(U_p, k_mem, C)
                 v_u = V_p[:, 0] & V_p[:, 1]
@@ -392,7 +409,8 @@ def compute_treecross_loss(
                 b_loo = (bk_sum - B_rc) / (bk_cnt - V3.float()).clamp(min=1.0)
                 B_mo_cent = torch.where(bk_cnt >= 2.0, B_rc - b_loo, B_rc)
 
-                # Closest-pmz + random distinct wrong-formula spectra across ALL `U` groups for unbiased `bi_perm`!
+                # Closest-pmz + random distinct wrong-formula anti-prior across ALL `U` groups!
+                # NEVER run un-centered `bi_iso_ce` on SO groups (no `poe_bias` on `z_mol` -> caused `perm_bi=0.1395`!).
                 if bi_perm_weight > 0.0 and u_groups >= 2:
                     C3 = cos_bi.view(u_groups, k_mem, C)
                     cr_mean = torch.where(V3, C3, 0.0).sum(dim=-1, keepdim=True) / br_cnt

@@ -72,11 +72,19 @@ class FragmentEncoder(FragmentEncoding, nn.Module):
     def _build_cascade(self, cfg: ForwardConfig) -> None:
         self.frag_proj = nn.Linear(cfg.d_model, cfg.d_pair)
         with torch.random.fork_rng(devices=[]):
-            block_cls = FragmentCascadeBlock if cfg.frag_cascade else FragmentSetBlock
-            self.frag_set = nn.ModuleList(
-                block_cls(cfg.d_pair, cfg.frag_heads, cfg.ffn_mult, cfg.qk_norm, cfg.zero_init, cfg.relu2)
-                for _ in range(cfg.frag_layers)
-            )
+            if cfg.frag_cascade:
+                self.frag_set = nn.ModuleList(
+                    FragmentCascadeBlock(
+                        cfg.d_pair, cfg.frag_heads, cfg.ffn_mult, cfg.qk_norm, cfg.zero_init, cfg.relu2,
+                        ssmax=cfg.frag_cascade_scale,
+                    )
+                    for _ in range(cfg.frag_layers)
+                )
+            else:
+                self.frag_set = nn.ModuleList(
+                    FragmentSetBlock(cfg.d_pair, cfg.frag_heads, cfg.ffn_mult, cfg.qk_norm, cfg.zero_init, cfg.relu2)
+                    for _ in range(cfg.frag_layers)
+                )
         if cfg.frag_cascade:
             self.register_buffer("cascade_byte_table", _build_byte_table(), persistent=True)
 
@@ -101,6 +109,8 @@ class FragmentEncoder(FragmentEncoding, nn.Module):
             ctx = CascadeContext.build(
                 fm, lo, hi, batch["mol_atoms"], batch["frag_formula"], batch["frag_cuts"],
                 chunk_len, glob.shape[0], batch["formula_vec"].shape[0], self.cascade_byte_table,
+                scale_invariant=self.cfg.frag_cascade_scale,
+                asymmetric=self.cfg.frag_cascade_asym,
             )
             for block in self.frag_set:
                 x = rematerialize(block, x, ctx, use_reentrant=False, preserve_rng_state=False)

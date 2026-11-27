@@ -595,3 +595,37 @@ def extract_non_oracle_cores(
 
     ranked = sorted(votes.items(), key=lambda kv: (-kv[1][0], kv[1][1], -kv[1][2]))
     return [(cs, v[3], v[0], v[1]) for cs, v in ranked[:max_cores]]
+
+
+def extract_two_tier_cores(
+    donor_smiles: list[tuple[int, str]],
+    f_q: np.ndarray,
+    *,
+    max_cores: int = 8,
+    close_frac: float = 0.40,
+    deep_frac: float = 0.35,
+) -> list[tuple[str, Chem.Mol, int, int]]:
+    """2-tier strictly non-oracle core bank (`max_cores // 2` close cores + `max_cores - close` deep cores,
+    deduplicated): preserves high-precision close donor cores (`min_frac=0.40, deep_strip=False`) so smaller
+    2-layer-peeled deep cores (`min_frac=0.35, deep_strip=True`) never evict them out of top-K."""
+    close_all = extract_non_oracle_cores(donor_smiles, f_q, max_cores=max_cores, min_frac=close_frac, deep_strip=False)
+    deep_all = extract_non_oracle_cores(donor_smiles, f_q, max_cores=max_cores, min_frac=deep_frac, deep_strip=True)
+    n_close = max_cores // 2
+    picked: list[tuple[str, Chem.Mol, int, int]] = []
+    seen: set[str] = set()
+    for item in close_all[:n_close]:
+        seen.add(item[0])
+        picked.append(item)
+    for item in deep_all:
+        if len(picked) >= max_cores:
+            break
+        if item[0] not in seen:
+            seen.add(item[0])
+            picked.append(item)
+    for item in close_all[n_close:]:
+        if len(picked) >= max_cores:
+            break
+        if item[0] not in seen:
+            seen.add(item[0])
+            picked.append(item)
+    return picked

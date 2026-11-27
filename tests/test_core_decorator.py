@@ -16,6 +16,7 @@ from casmi.aligned.core_edit import (
     core_graph_arrays,
     encode_core_edit,
     extract_non_oracle_cores,
+    extract_two_tier_cores,
     mol_element_counts,
     sample_self_cores,
 )
@@ -348,6 +349,12 @@ def test_sample_self_cores_deep_cuts_and_roundtrip() -> None:
     c_deep = extract_non_oracle_cores(donors, f_q, max_cores=16, min_frac=0.35, deep_strip=True)
     assert len(c_deep) >= len(c_shallow)
     assert len(c_deep) >= 1
+    c_tier = extract_two_tier_cores(donors, f_q, max_cores=8, close_frac=0.40, deep_frac=0.35)
+    assert len(c_tier) <= 8 and len({x[0] for x in c_tier}) == len(c_tier)
+    # Every top-4 close core is preserved in two-tier bank (zero close-core eviction!)
+    tier_set = {x[0] for x in c_tier}
+    for cs, *_ in c_shallow[:4]:
+        assert cs in tier_set
 
 
 def test_load_writer_for_decorator_strips_formula_head() -> None:

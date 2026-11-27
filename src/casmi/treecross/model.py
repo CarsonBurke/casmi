@@ -34,10 +34,10 @@ from casmi.forward.model import MoleculeEncoder as GraphEncoder
 from casmi.inverse.annotate import A_MATCHED, N_ELEMENTS, RDBE_WEIGHT
 from casmi.inverse.fingerprint import FP_DIM
 from casmi.inverse.fragments import N_FRAGMENT_CODES, N_FRAGMENT_STATS
-from casmi.inverse.model import Fourier, N_ANN_FEATURES, annotation_features
+from casmi.inverse.model import N_ANN_FEATURES, Fourier, annotation_features
+from casmi.isoformer.library import LibraryDonorReadout, LibraryEvidence, LibraryReadoutOut
 from casmi.isoformer.model import CandComparativeBlock, MassRoPE, PeakAttnBlock, ReLU2, _neg_mask
 from casmi.molgraph import graph_pairs
-from casmi.spectra import MAX_CE_VALUES
 
 # Indices of key organic/NP elements in `casmi.chem.ELEMENTS`:
 # ("C", "H", "N", "O", "P", "S", "F", "Cl", "Br", "I", ...)
@@ -85,7 +85,12 @@ class TreeCrossConfig:
     use_intensity_budget: bool = True
     use_yield_head: bool = False
     use_view_bridge: bool = False
+    use_ssmax: bool = False
+    use_p2a_hit_bias: bool = False
     frag_dropout: float = 0.0
+    use_library_rag: bool = False
+    rag_dropout: float = 0.25
+    rag_direct_gate_scale: float = 2.0
     grad_checkpoint_layers: bool = True
     dropout: float = 0.10
 
@@ -100,6 +105,8 @@ class TreeCrossOut(NamedTuple):
     score_perm: torch.Tensor | None = None  # (B_perm, C) wrong-formula swapped-spectrum scores for anti-prior
     yield_logits: torch.Tensor | None = None  # (B_q, C, P) intensity-free per-peak log-yield logits
     frag_dropped: torch.Tensor | None = None  # (B_q,) bool group-level frag_dropout mask
+    lib_out: LibraryReadoutOut | None = None  # optional copy-closed spectral-library RAG readout (`v6b`)
+    h_base: torch.Tensor | None = None  # optional pre-RAG CrossHead representation `(B_q, C, d_cross)`
     z_bridge_a: torch.Tensor | None = None  # (B_br, d_embed) DualPol-Bridge view A embedding
     z_bridge_b: torch.Tensor | None = None  # (B_br, d_embed) DualPol-Bridge view B embedding
     z_spec_cv: torch.Tensor | None = None  # (B_cv, d_embed) disjoint cross-view embedding
@@ -422,19 +429,40 @@ class FragTreePairBias(nn.Module):
         return (torch.bmm(w2, h.flatten(1, 2).transpose(1, 2)) + b2).view(N, -1, P, P)
 
 
-class CrossAttn(nn.Module):
-    """Pre-norm multi-head cross-attention with QK RMSNorm and optional additive pair bias."""
+def _qk_ssmax_scale(
+    log_scale: torch.Tensor,
+    ssmax_alpha: torch.Tensor,
+    valid_kv: torch.Tensor,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    """Per-head learnable logit scale + positive-clamped SSMax (`(1 + softplus(a)*log(N/32)).clamp(0.25)`)."""
+    n_kv = valid_kv.float().sum(dim=-1).clamp(min=2.0)  # (N,)
+    log_ratio = torch.log(n_kv / 32.0)[:, None]  # (N, 1)
+    ss = (1.0 + F.softplus(ssmax_alpha.float())[None, :] * log_ratio).clamp(min=0.25)  # (N, H)
+    base = torch.exp(log_scale.float().clamp(-1.0, 3.0))[None, :]  # (1, H)
+    return (base * ss)[:, :, None, None].to(dtype)
 
-    def __init__(self, d: int, heads: int, dropout: float = 0.0):
+
+class CrossAttn(nn.Module):
+    """Pre-norm multi-head cross-attention with QK RMSNorm, optional learnable SSMax scale, and optional pair bias."""
+
+    def __init__(self, d: int, heads: int, dropout: float = 0.0, *, use_ssmax: bool = False):
         super().__init__()
         self.heads = heads
         self.hd = d // heads
+        self.use_ssmax = bool(use_ssmax)
         self.ln_q = nn.LayerNorm(d)
         self.ln_kv = nn.LayerNorm(d)
         self.q = nn.Linear(d, d)
         self.kv = nn.Linear(d, 2 * d)
         self.out = nn.Linear(d, d)
         self.drop = nn.Dropout(dropout)
+        if self.use_ssmax:
+            self.log_scale = nn.Parameter(torch.zeros(heads))
+            self.ssmax_alpha = nn.Parameter(torch.full((heads,), -2.0))
+        else:
+            self.log_scale = None
+            self.ssmax_alpha = None
         nn.init.normal_(self.out.weight, std=0.02)
         nn.init.zeros_(self.out.bias)
 
@@ -451,6 +479,8 @@ class CrossAttn(nn.Module):
         q = self.q(self.ln_q(x)).view(N, Lq, H, hd).transpose(1, 2)
         k, v = self.kv(self.ln_kv(kv)).view(N, -1, 2, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
         q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
+        if self.log_scale is not None and self.ssmax_alpha is not None:
+            q = q * _qk_ssmax_scale(self.log_scale, self.ssmax_alpha, kv_valid, q.dtype)
         any_kv = kv_valid.any(dim=-1, keepdim=True)
         safe_kv = kv_valid | (~any_kv & (torch.arange(kv.shape[1], device=kv.device)[None, :] == 0))
         if attn_bias is not None:
@@ -465,14 +495,21 @@ class CrossAttn(nn.Module):
 class BondNeighborAttn(nn.Module):
     """1-layer bond-biased atom self-attention propagating corroboration/falsification along chemical bonds."""
 
-    def __init__(self, d: int, heads: int, dropout: float = 0.0):
+    def __init__(self, d: int, heads: int, dropout: float = 0.0, *, use_ssmax: bool = False):
         super().__init__()
         self.heads = heads
         self.hd = d // heads
+        self.use_ssmax = bool(use_ssmax)
         self.ln = nn.LayerNorm(d)
         self.qkv = nn.Linear(d, 3 * d)
         self.bond_bias = nn.Embedding(6, heads)  # 0=no bond, 1..4=bond type, 5=self
         nn.init.zeros_(self.bond_bias.weight)
+        if self.use_ssmax:
+            self.log_scale = nn.Parameter(torch.zeros(heads))
+            self.ssmax_alpha = nn.Parameter(torch.full((heads,), -2.0))
+        else:
+            self.log_scale = None
+            self.ssmax_alpha = None
         self.out = nn.Linear(d, d)
         self.drop = nn.Dropout(dropout)
         nn.init.normal_(self.out.weight, std=0.02)
@@ -483,6 +520,8 @@ class BondNeighborAttn(nn.Module):
         H, hd = self.heads, self.hd
         q, k, v = self.qkv(self.ln(a)).view(N, A, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
         q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
+        if self.log_scale is not None and self.ssmax_alpha is not None:
+            q = q * _qk_ssmax_scale(self.log_scale, self.ssmax_alpha, atom_valid, q.dtype)
         codes = torch.arange(6, device=a.device)[None, :, None, None]
         onehot = (bond_adj.clamp(0, 5)[:, None] == codes).to(q.dtype)
         bias = torch.bmm(self.bond_bias.weight.T.to(q.dtype).expand(N, -1, -1), onehot.flatten(2)).view(N, H, A, A)
@@ -495,13 +534,31 @@ class BondNeighborAttn(nn.Module):
 class TreeCrossAxialLayer(nn.Module):
     """One factorized bidirectional layer: Peak->Atom -> Peak<->Peak (B_mist+B_tree) -> [Atom<-Peak+Bond] -> [CandAxial]."""
 
-    def __init__(self, d: int, heads: int, ffn_mult: int, dropout: float, *, atom_update: bool, comparative: bool):
+    def __init__(
+        self,
+        d: int,
+        heads: int,
+        ffn_mult: int,
+        dropout: float,
+        *,
+        atom_update: bool,
+        comparative: bool,
+        use_ssmax: bool = False,
+        use_p2a_hit_bias: bool = False,
+    ):
         super().__init__()
         self.heads = heads
         self.hd = d // heads
-        self.p2a = CrossAttn(d, heads, dropout)
+        self.p2a = CrossAttn(d, heads, dropout, use_ssmax=use_ssmax)
+        self.p2a_hit_bias = nn.Parameter(torch.full((1, heads, 1, 1), 1.5)) if use_p2a_hit_bias else None
         self.ln_p = nn.LayerNorm(d)
         self.qkv_p = nn.Linear(d, 3 * d)
+        if use_ssmax:
+            self.p_log_scale = nn.Parameter(torch.zeros(heads))
+            self.p_ssmax_alpha = nn.Parameter(torch.full((heads,), -2.0))
+        else:
+            self.p_log_scale = None
+            self.p_ssmax_alpha = None
         self.out_p = nn.Linear(d, d)
         nn.init.normal_(self.out_p.weight, std=0.02)
         nn.init.zeros_(self.out_p.bias)
@@ -511,9 +568,10 @@ class TreeCrossAxialLayer(nn.Module):
         nn.init.zeros_(self.ffn_p[-1].bias)
         self.drop = nn.Dropout(dropout)
 
-        self.a2p = CrossAttn(d, heads, dropout) if atom_update else None
-        self.a2p_hit_bias = nn.Parameter(torch.zeros(1, heads, 1, 1)) if atom_update else None
-        self.bond_prop = BondNeighborAttn(d, heads, dropout) if atom_update else None
+        self.a2p = CrossAttn(d, heads, dropout, use_ssmax=use_ssmax) if atom_update else None
+        a2p_init = 1.5 if use_p2a_hit_bias else 0.0
+        self.a2p_hit_bias = nn.Parameter(torch.full((1, heads, 1, 1), a2p_init)) if atom_update else None
+        self.bond_prop = BondNeighborAttn(d, heads, dropout, use_ssmax=use_ssmax) if atom_update else None
         self.ln_af = nn.LayerNorm(d) if atom_update else None
         self.ffn_a = (
             nn.Sequential(nn.Linear(d, 2 * d), ReLU2(), nn.Dropout(dropout), nn.Linear(2 * d, d))
@@ -545,10 +603,18 @@ class TreeCrossAxialLayer(nn.Module):
         N, P, d = x.shape
         H, hd = self.heads, self.hd
 
-        x = x + self.p2a(x, a, atom_valid)
+        if self.p2a_hit_bias is not None:
+            fm_p2a = frag_mask.contiguous().view(N, 1, -1).to(x.dtype)
+            w_p2a = self.p2a_hit_bias.view(1, H, 1).to(x.dtype).expand(N, -1, -1)
+            p2a_bias = torch.bmm(w_p2a, fm_p2a).view(N, H, P, a.shape[1])
+            x = x + self.p2a(x, a, atom_valid, attn_bias=p2a_bias)
+        else:
+            x = x + self.p2a(x, a, atom_valid)
 
         q, k, v = self.qkv_p(self.ln_p(x)).view(N, P, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
         q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
+        if self.p_log_scale is not None and self.p_ssmax_alpha is not None:
+            q = q * _qk_ssmax_scale(self.p_log_scale, self.p_ssmax_alpha, peak_valid, q.dtype)
         q = rope.apply(q, cos, sin)
         k = rope.apply(k, cos, sin)
         pa = F.scaled_dot_product_attention(q, k, v, attn_mask=peak_pair_bias.to(q.dtype))
@@ -612,6 +678,8 @@ class TreeCrossFormer(nn.Module):
                 cfg.dropout,
                 atom_update=cfg.use_atom_update and (i < cfg.cross_layers - 1),
                 comparative=cfg.use_comparative and (i >= 1),
+                use_ssmax=cfg.use_ssmax,
+                use_p2a_hit_bias=cfg.use_p2a_hit_bias,
             )
             for i in range(cfg.cross_layers)
         )
@@ -657,6 +725,19 @@ class TreeCrossFormer(nn.Module):
             self.yield_res_in = None
 
         self.post_cand = CandComparativeBlock(d, cfg.cross_heads, cfg.dropout) if cfg.use_comparative else None
+        self.lib_readout = (
+            LibraryDonorReadout(
+                d_model=d,
+                d_lib=64,
+                n_heads=4,
+                dropout=cfg.rag_dropout,
+                flash_analog=True,
+                direct_logit=True,
+                direct_gate_scale=cfg.rag_direct_gate_scale,
+            )
+            if cfg.use_library_rag
+            else None
+        )
         self.final_ln = nn.LayerNorm(d)
         self.score_head = nn.Linear(d, 1)
 
@@ -874,10 +955,13 @@ class TreeCrossFormer(nn.Module):
         frag_atoms: torch.Tensor,  # (B_q, C, P, A) bool/uint8
         *,
         frag_dropped: torch.Tensor | None = None,  # (B_q,) bool
+        library: LibraryEvidence | None = None,
+        cand_formula_id: torch.Tensor | None = None,
         disable_tree_bias: bool = False,
         disable_mist_bias: bool = False,
         checkpoint_layers: bool = False,
-    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        return_h: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor | None, LibraryReadoutOut | None, torch.Tensor | None]:
         B_q, P = mz.shape
         C = cand_mol.shape[1]
         N_mol = mol_atoms.shape[0]
@@ -954,7 +1038,7 @@ class TreeCrossFormer(nn.Module):
             y_hat = self.yield_head(u_yield).squeeze(-1)  # (N_pair, P)
             yield_logits = y_hat.view(B_q, C, P)
 
-            with torch.autocast(x_dev := y_hat.device.type, enabled=False):
+            with torch.autocast(y_hat.device.type, enabled=False):
                 S_cap = max(1, int(n_scans_cap))
                 si_c = si_pair.clamp(0, S_cap - 1)
                 ar_s = torch.arange(S_cap, device=y_hat.device)
@@ -1052,21 +1136,33 @@ class TreeCrossFormer(nn.Module):
             h_flat = h_flat + self.budget_proj(b_feat.to(h_flat.dtype))
 
         h = h_flat.view(B_q, C, -1)
+        h_base_out = h if return_h else None
+        lib_out: LibraryReadoutOut | None = None
+        if self.lib_readout is not None and library is not None:
+            lib_out = self.lib_readout.forward_detailed(
+                library, peak_valid, cand_valid, cand_valid, w, cand_formula_id=cand_formula_id
+            )
+            h = h + lib_out.pooled.to(h.dtype)
         if self.post_cand is not None:
             h = self.post_cand(h, cand_valid, cand_valid)
 
         with torch.autocast(x.device.type, enabled=False):
             sc = self.score_head(self.final_ln(h.float())).squeeze(-1)
-        return sc, yield_logits
+            if lib_out is not None and lib_out.r_lib is not None:
+                sc = sc + lib_out.r_lib.float()
+        return sc, yield_logits, lib_out, h_base_out
 
     def forward(
         self,
         batch: dict[str, torch.Tensor],
         *,
+        library: LibraryEvidence | None = None,
+        cand_formula_id: torch.Tensor | None = None,
         disable_tree_bias: bool = False,
         disable_mist_bias: bool = False,
         compute_aux: bool = False,
         compute_perm: bool = False,
+        return_h: bool = False,
         k_mem: int = 2,
     ) -> TreeCrossOut:
         mz = batch["mz"]
@@ -1117,7 +1213,7 @@ class TreeCrossFormer(nn.Module):
             frag_atoms_in = frag_atoms_in & keep_q[:, None, None, None]
 
         # 2. Score real `(B_q, C)` pairs
-        score, yield_logits = self._score_cross(
+        score, yield_logits, lib_out, h_base_out = self._score_cross(
             qp,
             mz,
             batch["pmz"],
@@ -1140,9 +1236,12 @@ class TreeCrossFormer(nn.Module):
             frag_stat_in,
             frag_atoms_in,
             frag_dropped=frag_dropped,
+            library=library,
+            cand_formula_id=cand_formula_id,
             disable_tree_bias=disable_tree_bias,
             disable_mist_bias=disable_mist_bias,
             checkpoint_layers=self.cfg.grad_checkpoint_layers,
+            return_h=return_h,
         )
 
         # 3. Optional checkpointed wrong-formula swapped-spectrum pass (`B_perm` slice, bit-exact `perm_ann`, exact `match_fragments`)
@@ -1168,7 +1267,7 @@ class TreeCrossFormer(nn.Module):
                 _qp, _mz, _pmz, _w, _pv, _si, _add, _pol, _ce, _ann,
                 _ma, _mav, _mba, _mhet, _mnf, _cm, _cv, _fc, _fs, _fa,
             ):
-                sc_p, _ = self._score_cross(
+                sc_p, _, _, _ = self._score_cross(
                     _qp, _mz, _pmz, _w, _pv, _si, _add, _pol, _ce, _ann, n_scans_cap,
                     _ma, _mav, _mba, _mhet, _mnf, _cm, _cv, _fc, _fs, _fa,
                     disable_tree_bias=disable_tree_bias,
@@ -1239,7 +1338,7 @@ class TreeCrossFormer(nn.Module):
                 cv_fa = cv_fa & keep_cv[:, None, None, None]
             cv_s_cap = int(batch["cv_s_valid"].shape[1])
 
-            score_cv, _ = self._score_cross(
+            score_cv, _, _, _ = self._score_cross(
                 qp_cv, batch["cv_mz"], batch["cv_pmz"], batch["cv_w"], batch["cv_peak_valid"],
                 batch["cv_scan_idx"], batch["cv_adduct"], batch["cv_polarity"], batch["cv_ce"], batch["cv_ann"],
                 cv_s_cap,
@@ -1290,6 +1389,8 @@ class TreeCrossFormer(nn.Module):
             score_perm=score_perm,
             yield_logits=yield_logits,
             frag_dropped=frag_dropped,
+            lib_out=lib_out,
+            h_base=h_base_out,
             z_bridge_a=z_bridge_a,
             z_bridge_b=z_bridge_b,
             z_spec_cv=z_spec_cv,

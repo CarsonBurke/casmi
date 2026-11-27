@@ -299,3 +299,22 @@ def test_swar_popcount_matches_atom_counts_exact():
     lo = torch.cat((edges, rand))
     hi = torch.cat((edges.flip(0), rand.flip(0)))
     torch.testing.assert_close(_atom_counts_128(lo, hi), atom_counts(lo, hi), rtol=0, atol=0)
+
+
+def test_packed_run_sdpa_matches_dense_within_run_sdpa():
+    """Verify O(N * L_max) SM75/CPU `_packed_run_sdpa` matches dense `(N, N)` within-run SDPA in fp32 & fp16."""
+    from casmi.forward.cascade import _packed_run_sdpa
+
+    gen = torch.Generator().manual_seed(7)
+    run = torch.tensor([0, 0, 0, 1, 2, 2, 2, 2, 2, 3, 3], dtype=torch.int32)
+    N, H, hd = run.shape[0], 4, 32
+    q = torch.randn(1, H, N, hd, generator=gen)
+    k = torch.randn(1, H, N, hd, generator=gen)
+    v = torch.randn(1, H, N, hd, generator=gen)
+    same = run[:, None] == run[None, :]
+    ref = torch.nn.functional.scaled_dot_product_attention(q, k, v, attn_mask=same[None, None])
+    got = _packed_run_sdpa(q, k, v, run)
+    torch.testing.assert_close(got, ref, rtol=1e-5, atol=1e-5)
+    got16 = _packed_run_sdpa(q.half(), k.half(), v.half(), run)
+    assert torch.isfinite(got16).all()
+    torch.testing.assert_close(got16.float(), ref, rtol=1e-2, atol=1e-2)

@@ -1247,6 +1247,20 @@ class Batches(torch.utils.data.IterableDataset):
             if c.context > 0 and self.synth_analog is not None:
                 expected_sha = pack.guard["cohort_sha256"] if pack.guard else None
                 self.synth_an = SynthAnalogStore(self.synth_analog, expected_cohort_sha=expected_sha)
+                n_synth_rows = len(self.synth_source.store.present)
+                if len(self.synth_an.iso_nb) != n_synth_rows or len(self.synth_an.lib_nb) != n_synth_rows:
+                    raise ValueError(
+                        f"synth/synth_analog row count mismatch: {n_synth_rows} vs "
+                        f"iso={len(self.synth_an.iso_nb)} lib={len(self.synth_an.lib_nb)}"
+                    )
+                sb_dig = self.synth_an.meta.get("synth_build_digest")
+                sb_path = self.synth / "build.json"
+                if sb_dig and sb_path.exists():
+                    from casmi import receipt
+                    if sb_dig != receipt.file_digest(sb_path):
+                        raise ValueError(
+                            f"synth_analog {self.synth_analog} was not built from synth store {self.synth}!"
+                        )
             self.synth_rows = [rows[self.synth_source.has[rows]] for rows in self.prior_rows]
             self.synth_np = [rows[is_np[rows]] for rows in self.synth_rows]
             assert all(len(rows) for rows in self.synth_rows), "a bucket without a synthesised structure"

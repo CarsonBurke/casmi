@@ -16,6 +16,8 @@ accumulation and native BF16 Tensor Core matmuls/attention:
 
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -71,6 +73,23 @@ _C3 = 0x4CF5AD432745937F
 GEO_PROJ_DIM = 32
 STRUCT_DIM = 8  # Aligned so 3*d + STRUCT_DIM (392) and 2*GEO_PROJ_DIM + STRUCT_DIM (72) are % 8 == 0
 GEO_FEAT_DIM = 2 * GEO_PROJ_DIM + STRUCT_DIM
+ION_MODES = 3  # 0: pos_protic ([M+H]+/[M+NH4]+/solvent), 1: pos_metal ([M+Na]+/[M+K]+), 2: neg_anion ([M-H]-/[M+Cl]-/formate)
+_SSMAX_REF_LOG_N = math.log(256.0)
+_SSMAX_INIT_ALPHA = math.log(math.e - 1.0)  # softplus(alpha) == 1.0 at init
+
+
+def adduct_ion_modes(adducts: tuple[str, ...] | list[str]) -> list[int]:
+    """Deterministic chemical mapping from adduct strings to 3 ionization-competition modes (zero dataset IDs).
+
+    Uses `casmi.forward.kinetics.adduct_tables` (`ADDUCT_CLASSES = protonated, metal, solvent, deprotonated, anion`):
+      - 0: protonated / protic-solvent positive ions (`[M+H]+`, `[M+NH4]+`, `[M-H2O+H]+`, ...)
+      - 1: alkali-metal positive ions (`[M+Na]+`, `[M+K]+`, `[M+2Na-H]+`, ...)
+      - 2: deprotonated / anion negative ions (`[M-H]-`, `[M+Cl]-`, `[M+CH2O2-H]-`, ...)
+    """
+    from casmi.forward.kinetics import adduct_tables
+
+    cls = adduct_tables(tuple(adducts))["cls"]
+    return [0 if int(c) in (0, 2) else (1 if int(c) == 1 else 2) for c in cls]
 
 
 def _hash_mask(mol: torch.Tensor, lo: torch.Tensor, hi: torch.Tensor) -> torch.Tensor:
@@ -155,6 +174,7 @@ class CascadeContext:
         struct_feat: torch.Tensor,
         geo_feat: torch.Tensor,
         mask,
+        log_n_ratio: torch.Tensor | None = None,
     ):
         self.run = run
         self.comp_idx = comp_idx
@@ -168,6 +188,7 @@ class CascadeContext:
         self.struct_feat = struct_feat
         self.geo_feat = geo_feat
         self.mask = mask
+        self.log_n_ratio = log_n_ratio
 
     @classmethod
     def build(
@@ -182,6 +203,9 @@ class CascadeContext:
         n_mols: int,
         n_formulas: int,
         byte_table: torch.Tensor,
+        *,
+        scale_invariant: bool = False,
+        asymmetric: bool = False,
     ) -> CascadeContext:
         sl = lo.shape[0]
         dev = lo.device
@@ -222,30 +246,65 @@ class CascadeContext:
         n_in_f = n_in.float()
         n_mol_f = n_mol.float().clamp(min=1.0)
         cuts = frag_cuts.long()
-        struct_feat = torch.stack(
-            (
-                n_in_f / n_mol_f,
-                torch.log1p(n_in_f) / 4.0,
-                (cuts == 0).float(),
-                (cuts == 1).float(),
-                (cuts == 2).float(),
-                (cuts == 3).float(),
-                torch.log1p(other_cnt) / 3.0,
-                has_comp.float(),
-            ),
-            dim=-1,
-        ) * valid_f[:, None]
-
-        # Pairing u/4.0 with u/n_in gives exact parent containment (|m_q & m_k|/|m_q|), child containment
-        # (|m_q & m_k|/|m_k|), and shared-atom overlap (|m_q & m_k|) via Q @ K^T.
         u = project_masks(lo, hi, byte_table)
-        inv_n = n_in_f.clamp(min=1.0).reciprocal()[:, None]
-        geo_feat = torch.cat((u * 0.25, u * inv_n, struct_feat), dim=-1) * valid_f[:, None]
+        log_n_ratio = None
+        if scale_invariant:
+            # Exact per-molecule fragment count for scale-invariant isomer fractions and SSMax temperature.
+            fm_long = frag_mol.long()
+            mol_frags = segment_pool(valid_f[:, None], fm_long, n_mols)[:, 0]
+            n_frags_mol = gather(mol_frags[:, None], fm_long)[:, 0].clamp(min=1.0)
+            log_n_mol = torch.log1p(n_mol_f).clamp(min=1.0)
+            log_n_frags = torch.log1p(n_frags_mol).clamp(min=1.0)
+            struct_feat = torch.stack(
+                (
+                    n_in_f / n_mol_f,
+                    torch.log1p(n_in_f) / log_n_mol,
+                    (cuts == 0).float(),
+                    (cuts == 1).float(),
+                    (cuts == 2).float(),
+                    (cuts == 3).float(),
+                    torch.log1p(other_cnt) / log_n_frags,
+                    has_comp.float(),
+                ),
+                dim=-1,
+            ) * valid_f[:, None]
+            # Bounded-norm geometry (every block norm <= 1.0 for all n_in in 1..128):
+            # - asymmetric=True (v4.3): (u / sqrt(n_in), u / n_in) gives exact symmetric cosine overlap, exact
+            #   child-in-parent indicator (|m_q & m_k| / n_k) / sqrt(n_q) constant over all children k <= q, and
+            #   immediate-parent routing (|m_q & m_k| / n_q) / sqrt(n_k), with zero sqrt(n_in) blowup.
+            # - asymmetric=False (v4.2): (u / sqrt(n_in), u / sqrt(n_mol)).
+            inv_sqrt_in = n_in_f.clamp(min=1.0).rsqrt()[:, None]
+            second_scale = (
+                n_in_f.clamp(min=1.0).reciprocal()[:, None]
+                if asymmetric
+                else n_mol_f.rsqrt()[:, None]
+            )
+            geo_feat = torch.cat((u * inv_sqrt_in, u * second_scale, struct_feat), dim=-1) * valid_f[:, None]
+            # Strictly positive smooth SSMax ratio: 0.25 at N<=4, 0.50 at N=16, 1.00 at N=256, 1.58 at N=6440.
+            log_n_ratio = (torch.log(n_frags_mol.clamp(min=2.0)) / _SSMAX_REF_LOG_N).clamp(min=0.25)
+        else:
+            struct_feat = torch.stack(
+                (
+                    n_in_f / n_mol_f,
+                    torch.log1p(n_in_f) / 4.0,
+                    (cuts == 0).float(),
+                    (cuts == 1).float(),
+                    (cuts == 2).float(),
+                    (cuts == 3).float(),
+                    torch.log1p(other_cnt) / 3.0,
+                    has_comp.float(),
+                ),
+                dim=-1,
+            ) * valid_f[:, None]
+            # Pairing u/4.0 with u/n_in gives exact parent containment (|m_q & m_k|/|m_q|), child containment
+            # (|m_q & m_k|/|m_k|), and shared-atom overlap (|m_q & m_k|) via Q @ K^T.
+            inv_n = n_in_f.clamp(min=1.0).reciprocal()[:, None]
+            geo_feat = torch.cat((u * 0.25, u * inv_n, struct_feat), dim=-1) * valid_f[:, None]
 
         def same_run(b, h, q, k):
             return run[q] == run[k]
 
-        mask = run_block_mask(run, same_run) if dev.type == "cuda" else None
+        mask = run_block_mask(run, same_run) if _can_flex_cascade(dev) else None
         return cls(
             run=run,
             comp_idx=comp_idx,
@@ -259,13 +318,65 @@ class CascadeContext:
             struct_feat=struct_feat,
             geo_feat=geo_feat,
             mask=mask,
+            log_n_ratio=log_n_ratio,
         )
 
 
+def _can_flex_cascade(device: torch.device) -> bool:
+    """FlexAttention requires Ampere+ (SM80+); Kaggle T4 (SM75) and CPU use packed per-run SDPA."""
+    return device.type == "cuda" and torch.cuda.get_device_capability(device)[0] >= 8
+
+
+def _packed_run_sdpa(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, run: torch.Tensor) -> torch.Tensor:
+    """Exact deterministic O(N * L_max) within-run SDPA fallback for CPU and pre-Ampere GPUs (e.g. Kaggle T4 SM75).
+
+    Packs contiguous runs into `(R, H, L_max, hd)` where `L_max <= MAX_FRAGMENTS` (256), avoiding an O(N^2) mask
+    while staying 100% deterministic and FP16-safe under `torch.use_deterministic_algorithms(True)`.
+    """
+    _, H, N, hd = q.shape
+    if N == 0:
+        return q.new_empty(q.shape)
+    dev = q.device
+    _, counts = torch.unique_consecutive(run, return_counts=True)
+    n_runs = int(counts.shape[0])
+    l_max = int(counts.max().item())
+    starts = torch.cumsum(counts, 0) - counts
+    run_id = torch.repeat_interleave(torch.arange(n_runs, device=dev, dtype=torch.long), counts)
+    local_pos = torch.arange(N, device=dev, dtype=torch.long) - starts[run_id]
+    flat_idx = run_id * l_max + local_pos
+    q_pad = q.new_zeros((n_runs * l_max, H, hd))
+    k_pad = k.new_zeros((n_runs * l_max, H, hd))
+    v_pad = v.new_zeros((n_runs * l_max, H, hd))
+    q_pad[flat_idx] = q[0].transpose(0, 1)
+    k_pad[flat_idx] = k[0].transpose(0, 1)
+    v_pad[flat_idx] = v[0].transpose(0, 1)
+    q_b = q_pad.view(n_runs, l_max, H, hd).transpose(1, 2)
+    k_b = k_pad.view(n_runs, l_max, H, hd).transpose(1, 2)
+    v_b = v_pad.view(n_runs, l_max, H, hd).transpose(1, 2)
+    pos = torch.arange(l_max, device=dev)[None, :]
+    valid_k = pos < counts[:, None]  # (R, L_max)
+    # Allow every padding query row to attend to column 0 (masked out on unpack) so softmax never sees all -inf.
+    attn_mask = valid_k[:, None, None, :]  # (R, 1, 1, L_max)
+    out_b = F.scaled_dot_product_attention(q_b, k_b, v_b, attn_mask=attn_mask)
+    out_flat = out_b.transpose(1, 2).reshape(n_runs * l_max, H, hd)[flat_idx]
+    return out_flat.transpose(0, 1)[None]
+
+
 def _cpu_run_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, run: torch.Tensor) -> torch.Tensor:
-    """Exact CPU reference for within-run SDPA (used in CPU unit tests; CUDA runs `_flex_fast`)."""
-    same = run[:, None] == run[None, :]
-    return F.scaled_dot_product_attention(q, k, v, attn_mask=same[None, None])
+    """Exact CPU / SM75 reference for within-run SDPA (SM80+ CUDA runs `_flex_fast`)."""
+    return _packed_run_sdpa(q, k, v, run)
+
+
+def _local_competition(h: torch.Tensor, ctx: CascadeContext, dev: str, act: torch.dtype) -> torch.Tensor:
+    """Concatenate (h, cleavage complement M \\ f, leave-one-out same-formula isomer mean, struct_feat)."""
+    h_comp = gather(h, ctx.comp_idx) * ctx.has_comp[:, None].to(act)
+    with torch.autocast(dev, enabled=False):
+        hf = h.float()
+        hf_valid = torch.where(ctx.valid[:, None], hf, torch.zeros_like(hf))
+        form_sum = segment_pool(hf_valid, ctx.formula, ctx.n_formulas)
+        iso_mean = (gather(form_sum, ctx.formula) - hf_valid) / ctx.iso_denom[:, None]
+        h_iso = torch.where(ctx.has_iso[:, None], iso_mean, torch.zeros_like(iso_mean)).to(act)
+    return torch.cat((h, h_comp, h_iso, ctx.struct_feat.to(act)), dim=-1)
 
 
 class FragmentCascadeBlock(nn.Module):
@@ -274,6 +385,7 @@ class FragmentCascadeBlock(nn.Module):
     Combines:
       1. Exact local competition (cleavage complement M \\ f + same-formula isomers + 8-dim structural features)
       2. Pure BF16 intra-molecule self-attention with factorized bitmask-containment Q/K routing (`score_mod=None`)
+         and optional Scalable-Softmax (`ssmax=True`) per-head `log(N_mol)` temperature scaling
       3. Pre-norm ReLU^2 FFN.
     All residual output projections and geo Q/K adapters start at zero (exact identity at init).
     """
@@ -286,9 +398,10 @@ class FragmentCascadeBlock(nn.Module):
         qk_norm: bool = True,
         zero_init: bool = True,
         relu2: bool = True,
+        ssmax: bool = False,
     ):
         super().__init__()
-        self.heads, self.qk_norm = heads, qk_norm
+        self.heads, self.qk_norm, self.ssmax = heads, qk_norm, ssmax
         # 1. Local exact complement + isomer-group competition
         self.ln1 = nn.LayerNorm(d)
         self.local_in = nn.Linear(3 * d + STRUCT_DIM, d)
@@ -298,6 +411,10 @@ class FragmentCascadeBlock(nn.Module):
         self.qkv = nn.Linear(d, 3 * d)
         self.geo_q = nn.Linear(GEO_FEAT_DIM, d, bias=False)
         self.geo_k = nn.Linear(GEO_FEAT_DIM, d, bias=False)
+        if ssmax:
+            # Per-head smooth exponent s_h = softplus(ssmax_alpha) initialized to 1.0 so
+            # q_scale = (log(max(N_mol, 2)) / log(256)) ** s_h is strictly positive for all N >= 2.
+            self.ssmax_alpha = nn.Parameter(torch.full((heads,), _SSMAX_INIT_ALPHA))
         self.out = nn.Linear(d, d)
         # 3. FFN
         self.ln3 = nn.LayerNorm(d)
@@ -321,17 +438,10 @@ class FragmentCascadeBlock(nn.Module):
 
         # 1. Exact cleavage-complement & isomer-formula competition (O(N), zero atomics; FP32 residual add)
         h = self.ln1(x).to(act)
-        h_comp = gather(h, ctx.comp_idx) * ctx.has_comp[:, None].to(act)
-        with torch.autocast(dev, enabled=False):
-            hf = h.float()
-            hf_valid = torch.where(ctx.valid[:, None], hf, torch.zeros_like(hf))
-            form_sum = segment_pool(hf_valid, ctx.formula, ctx.n_formulas)
-            iso_mean = (gather(form_sum, ctx.formula) - hf_valid) / ctx.iso_denom[:, None]
-            h_iso = torch.where(ctx.has_iso[:, None], iso_mean, torch.zeros_like(iso_mean)).to(act)
-        local_feat = torch.cat((h, h_comp, h_iso, ctx.struct_feat.to(act)), dim=-1)
+        local_feat = _local_competition(h, ctx, dev, act)
         x = x + self.local_out(F.gelu(self.local_in(local_feat))).float()
 
-        # 2. Pure BF16 intra-molecule cascade self-attention (zero score_mod atomics; QK-norm bounds geo+content)
+        # 2. Pure BF16 intra-molecule cascade self-attention (zero score_mod atomics; QK-norm + optional SSMax)
         h2 = self.ln2(x).to(act)
         q, k, v = self.qkv(h2).view(N, 3, H, hd).permute(1, 2, 0, 3)[:, None].unbind(0)
         geo = ctx.geo_feat.to(act)
@@ -340,7 +450,12 @@ class FragmentCascadeBlock(nn.Module):
         q, k = q + dq, k + dk
         if self.qk_norm:
             q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
-        if dev == "cuda":
+        if self.ssmax and ctx.log_n_ratio is not None:
+            with torch.autocast(dev, enabled=False):
+                s = F.softplus(self.ssmax_alpha.float()).clamp(max=2.5)
+                q_scale = ctx.log_n_ratio[:, None].pow(s[None, :]).transpose(0, 1)[None, :, :, None]
+                q = (q.float() * q_scale).to(act)
+        if _can_flex_cascade(x.device):
             m = ctx.mask
             a = _flex_fast(
                 q, k, v, ctx.run, m.kv_num_blocks, m.kv_indices, m.full_kv_num_blocks, m.full_kv_indices
@@ -368,3 +483,31 @@ class FragmentCascadeBlock(nn.Module):
                     chunks.append(xs + self.ffn(self.ln3(xs).to(act)).float())
             return torch.cat(chunks, dim=0)
         return x + self.ffn(self.ln3(x).to(act)).float()
+
+
+class IonModeCascadeHead(nn.Module):
+    """Lightweight ionization-mode-specific Stevenson complement + isomer competition head (runs once per molecule).
+
+    Outputs `(SL, n_modes, d)` FP32 fragment states so positive-protic, alkali-metal, and negative/anion modes
+    learn independent (including opposite-sign) charge-retention competition without extra attention passes.
+    """
+
+    def __init__(self, d: int, n_modes: int = ION_MODES, zero_init: bool = True):
+        super().__init__()
+        self.d = d
+        self.n_modes = n_modes
+        self.ln = nn.LayerNorm(d)
+        self.mlp_in = nn.Linear(3 * d + STRUCT_DIM, 2 * d)
+        self.mlp_out = nn.Linear(2 * d, n_modes * d)
+        if zero_init:
+            nn.init.zeros_(self.mlp_out.weight)
+            nn.init.zeros_(self.mlp_out.bias)
+
+    def forward(self, x: torch.Tensor, ctx: CascadeContext) -> torch.Tensor:
+        N, d = x.shape
+        dev = x.device.type
+        act = torch.get_autocast_dtype(dev) if torch.is_autocast_enabled(dev) else x.dtype
+        h = self.ln(x).to(act)
+        feat = _local_competition(h, ctx, dev, act)
+        delta = self.mlp_out(F.gelu(self.mlp_in(feat))).view(N, self.n_modes, d).float()
+        return x[:, None, :] + delta
