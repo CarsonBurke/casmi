@@ -52,6 +52,7 @@ ARMS = (
     "dual_v40_v45_hitorth",
     "dual_v40_v45_selfperm",
     "dual_v40_v45_posonly",
+    "dual_v40_v45_posonly_l2",
     "dual_v40_v45_selfperm_hi",
     "dual_v40_v45_posperm",
 )
@@ -191,6 +192,7 @@ def build_peak_features(
         "dual_v40_v45_hitorth",
         "dual_v40_v45_selfperm",
         "dual_v40_v45_posonly",
+        "dual_v40_v45_posonly_l2",
         "dual_v40_v45_selfperm_hi",
         "dual_v40_v45_posperm",
     )
@@ -235,6 +237,7 @@ def feature_dim_for_arm(arm: str) -> int:
         "dual_v40_v45_hitorth",
         "dual_v40_v45_selfperm",
         "dual_v40_v45_posonly",
+        "dual_v40_v45_posonly_l2",
         "dual_v40_v45_selfperm_hi",
         "dual_v40_v45_posperm",
     ):
@@ -286,7 +289,7 @@ class CasReadoutModel(nn.Module):
         )
         corr = self.mlp(x).squeeze(-1).float()
         # For `posonly`/`posperm` arms, restrict residual to nonnegative credit on finite-hit peaks only
-        if self.arm.endswith(("_posonly", "_posperm")):
+        if self.arm.endswith(("_posonly", "_posonly_l2", "_posperm")):
             sup_any = torch.isfinite(dens) & valid[:, :, None] & peak_valid[:, None, :]
             if dens2 is not None:
                 sup_any = sup_any | (torch.isfinite(dens2) & valid[:, :, None] & peak_valid[:, None, :])
@@ -565,7 +568,7 @@ def fit_5fold_oof(
     device = w1_table.device
     w_t = torch.as_tensor(weights, device=device, dtype=torch.float32)
     eligible = (w1_table.label & w1_table.valid).any(dim=1).cpu().numpy() & (weights > 0)
-    reg_arm = arm.endswith(("_reg", "_posonly", "_hitorth", "_selfperm", "_selfperm_hi", "_posperm"))
+    reg_arm = arm.endswith(("_reg", "_posonly", "_posonly_l2", "_hitorth", "_selfperm", "_selfperm_hi", "_posperm"))
     arm_epochs = 12 if reg_arm else epochs
     arm_wd = 1e-2 if reg_arm else weight_decay
     models: list[CasReadoutModel] = []
@@ -595,7 +598,8 @@ def fit_5fold_oof(
                     if arm.startswith("dual_") and "ll2" in b:
                         base_ll = base_ll + model.a2.float() * b["ll2"].float()
                     corr_l2, neg_pen = _anti_sparse_penalty(sc, base_ll, b["dens"], b["valid"], b["peak_valid"])
-                    loss = loss + 0.005 * corr_l2
+                    l2_w = 0.03 if arm.endswith("_l2") else 0.005
+                    loss = loss + l2_w * corr_l2
                     if arm.endswith("_hitorth"):
                         loss = loss + 1.5 * neg_pen
                     elif arm.endswith("_selfperm"):
