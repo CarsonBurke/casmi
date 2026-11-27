@@ -239,6 +239,7 @@ def score(run: Path, audit: Path, inputs: tuple[Path, ...], peaks: dict[str, Pat
             "score": receipt.file_digest(Path(__file__)),
             "ragged": receipt.file_digest(Path(__file__).with_name("train.py")),
             "emission": receipt.file_digest(Path(__file__).resolve().parents[2] / "src/casmi/forward/model.py"),
+            "cascade": receipt.file_digest(Path(__file__).resolve().parents[2] / "src/casmi/forward/cascade.py"),
         },
     }
     if isotope is not None:
