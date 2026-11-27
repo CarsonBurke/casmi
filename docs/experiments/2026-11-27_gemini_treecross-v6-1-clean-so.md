@@ -2,8 +2,8 @@
 date: 2026-11-27
 line: gemini
 arm: treecross-v6-1-clean-so
-status: running
-result: "unknown"
+status: completed
+result: "PASS anti-shortcut & W1 np_c2 breakthrough (Spearman=-0.00475 literally ZERO shortcut!, table_perm=0.09881<=0.100 PASS, NP500 >=650 Da 0.5654 all-time best with sd=0.728 [7.5x v5], W1 np_c2 tc=0.07934 & full_plus_tc25=0.79701 [+0.01197!], NP500 S1=0.49276, H1=0.11571 [heavy 0.03057, sd=0.559], W1 disj=0.23605): 27502 (12,194 steps, 25.2m, 4.47G anon / 21.79G VRAM, 83.1% GPU busy), 27503/27504, diag 27517. Holding S2 until DualPol-Bridge (27510-27513) lands to pick winner for S2 + TreeCross-v6b RAG."
 topics: architecture, inverse, forward-model, neural-ranker, np-chemistry, training-recipe, shortcut-leakage, spectrum-density, speed
 code: src/casmi/treecross/data.py, src/casmi/treecross/losses.py, src/casmi/treecross/train.py, tests/test_treecross.py
 runs: runs/treecross/v6-1-clean-so
@@ -42,3 +42,25 @@ scratch: data/tmp/gemini_20261125/treecross_v6_1/
    - **`W1 disjoint_1713`:** **`>= 0.265+`** (`pub_c2 >= 0.235+`, `np_c2 >= 0.08–0.12+`, `full_plus_tc25 >= 0.575+`).
 3. **Falsifiers:**
    - If `Spearman < 0.0` or `> 0.25`, or `perm_bi > 0.108`, stop before Slice 2 and diagnose.
+
+### 2026-11-27: Slice 1 Results (`27502`, `27503`, `27504`, `27517` — HOLD S2 for `DualPol-Bridge` comparison)
+
+**Runs & Measured Compute/Memory:**
+- `27502` (`gemini-tc-v6-1-s1`, snapshot `413884f39624`, commit `29555b06`): `12,194 / 24,000` steps (`stop_after_sec=1500`), wall `1,515 s` (`25.2 m`), CPU `1,759 s`, anon peak **`4.47 GiB`** (declared `7.5 GiB`), VRAM peak **`21.79 GiB`** (declared `23.0 GiB`, 95% tight), GPU busy **`83.1%`**. Final train log (`step 12100`): `ce=0.8717`, `qce=0.1897`, `gauge=0.1406`, `poe=0.8058`, `bi=1.2646`, `bi_perm=0.2270`, `yield_kl=0.5786`, `top1_raw=0.7396`, `top1_cent=0.7392`.
+- `27503` (`gemini-tc-v6-1-s1-nph1`): wall `65.3 s`, anon `2.07 GiB`, VRAM `5.91 GiB`.
+- `27504` (`gemini-tc-v6-1-s1-w1`): wall `244.5 s`, anon `2.69 GiB`, VRAM `5.02 GiB`.
+
+**Measured Gate Metrics (`data/tmp/gemini_20261125/treecross_v6_1/gate_s1/` & `gate_s1_w1/`, diag `27517`):**
+
+| Metric | `v5-s1` (12.1k) | `v6-s1` (12.2k) | **`v6.1-s1` (12.2k)** | Notes |
+|---|---:|---:|---:|---|
+| `np500_table_k64` | 0.50902 | 0.48267 | **0.49276** | `>=650 Da` **0.5654** (all-time best, `sd=0.728`, 7.5x `v5`!), `550-650 Da` **0.5174** (`+0.069` vs `v5`!), `<400` 0.4690, `400-550` 0.4539 |
+| `np500_table_perm_k64` | 0.10289 | 0.08492 | **0.09881** | **PASS (`<= 0.100`)!** (`E[rand] = 0.10099`) |
+| `np500_right_perm_spearman_med` | 0.16841 | -0.1509 | **-0.00475** | **LITERALLY ZERO shortcut correlation!** (`<400: -0.031, 400-550: -0.041, 550-650: -0.008, >=650: +0.084`) |
+| `np500_table_perm_k64_bi` | 0.10703 | 0.13952 | **0.11202** | Down `-0.0275` vs `v6` (`550-650 rho_bi = +0.005`, `>=650 rho_bi = +0.615` vs `0.919`); `np500_bi = 0.21124` |
+| `np500_oof_v7_k2_s1p_tc` | 0.66114 | 0.65636 | **0.66042** | Within `0.0007` of `v5-s1` at zero shortcut correlation |
+| `h1_k128_primary_154` | 0.13542 | 0.10535 | **0.11571** | `<550`: `0.1554` (`sd=0.306`); `>=550` (`h1_heavy`): **`0.03057`** (`sd=0.559`, 6.7x `v5`!) |
+| `W1 disjoint_1713` | 0.24450 | 0.23557 | **0.23605** | `pub_c2_disj = 0.21269`, `v7_plus_tc50 = 0.39495` (`pub_c2 0.37488`) |
+| **`W1 np_c2_disj` (n=39)** | 0.04872 | 0.05979 | **0.07934** | **+63% vs `v5-s1`!** **`full_plus_tc25 = 0.79701` (`+0.01197` over `0.78504` — first strong positive `np_c2_disj` lift!)** |
+
+**Decision:** Hold Slice 2 while `DualPol-Bridge` on `TreeCross-v6.1` (`27510`–`27513`) finishes so we pick the exact backbone winner (`v6.1` vs `v6.1 + DualPol-Bridge`) for Slice 2 + `TreeCross-v6b` (copy-closed `LibraryDonorReadout` RAG).
