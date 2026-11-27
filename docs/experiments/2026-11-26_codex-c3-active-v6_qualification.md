@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: codex-c3-active-v6
 arm: qualification
-status: running
-result: "R4 split local rehearsal 16/16 (8 suffix keys issued), same-run Stage 2 8,000/8,000, fresh-parent fault byte-exact. Matched W1 .70935 strict/.68319 disjoint with zero evictions. Full warm/fault jobs queued; physical T4 unmeasured."
+status: completed
+result: "R5 full pinned-image local kernel 16/16, no fallback, 12.51 GiB on 5090, 8 widened keys, and injected fault 16/16 byte-exact. W1 .70935 strict/.68319 disjoint, zero C1/C2 evictions; physical T4 unmeasured."
 topics: c3-absent-truth, eval-protocol, writer, speed
 scratch: data/tmp/kaggle_c3_live_20261126/active-v6
 ---
@@ -433,3 +433,40 @@ as transmitted against the captured native parent.
 [R5 composition](../../data/tmp/kaggle_c3_live_20261126/active-v6-r5/composition.json) ·
 [R5 transfer](../../data/tmp/kaggle_c3_live_20261126/active-v6-transfer-r5/transfer.json) ·
 [Image K16 exact parity](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/r5-image-reducer-parity.json)
+
+### Full local R5 gate
+
+MLQ 27346 completed the warm, full pinned-image kernel with
+16/16 answers, no fallbacks, and the exact signed R5 payload.
+It read all 2,048 router pairs, routed 3 original and 5
+widened bags, physically verified all 128 K16 candidates, and
+issued 13 molecules, 8 from widened routing. The final local
+fixture preserved all 16 incumbent top-1 strings and the order
+of retained incumbents. The kernel took 458.3 s with 12.51 GiB
+GPU process peak and 5.77 GiB anonymous host peak on the
+5090. The generic local_e2e receipt writer cannot identify
+this C3 package and exited after successful kernel execution.
+The C3-specific inspector 27365 accepted the existing kernel
+run and signed payload. Its same-input Stage 2 rescore matched
+8,000/8,000 scores and ranks bitwise. Against the older v5
+capture 593 reader-dependent Stage 2 scores differed, with
+maximum .13457 and all final top-1 strings equal.
+
+Independent full injected-fault job 27285 took 312.5 kernel
+seconds and 12.51 GiB peak. It rebuilt and byte-matched all
+16 pure +2q answers from that fault run's own native parent.
+The R4 and R5 kernels differ only in the signed manifest
+literal. The C3 injection block is identical, and CPU 27347
+also byte-matched all 16 answers using the exact R5 launcher
+on the native capture. CPU 27366 bound the full local proof,
+actual reduced features, exact R5 transfer, and both fault
+checks under one receipt.
+
+Promotion still requires a physical single-T4 measurement of
+the charge and 400-query runtime. The 5090 check and historical
+capacity projection measure separate scopes. R5 is staged
+locally and the external competition state was untouched.
+
+[R5 local rehearsal](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/local-r5-rehearsal.json) ·
+[Native GPU injected fault](../../data/tmp/kaggle_c3_live_20261126/rehearsal/active-v6-r4-warm-stress/fault-c3.json) ·
+[Final R5 custody](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/qualification-r5.json)
