@@ -33,7 +33,10 @@ def verify_v7_bundle(bundle: Path) -> dict:
     actual = {
         p.relative_to(bundle).as_posix()
         for p in bundle.rglob("*")
-        if p.is_file() and p != manifest_path and "__pycache__" not in p.parts
+        if p.is_file()
+        and p != manifest_path
+        and p != (bundle / "dataset-metadata.json")
+        and "__pycache__" not in p.parts
     }
     extra = sorted(actual - set(files))
     if extra:

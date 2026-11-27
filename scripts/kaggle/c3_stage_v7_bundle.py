@@ -46,6 +46,7 @@ DEFAULT_OUT = ROOT / "data/tmp/kaggle_c3_live_20261126/package-v7"
 # Default flagship checkpoints on main (every pointer is CLI hot-swappable!)
 DEFAULT_OMNI_VERIFIER = ROOT / "runs/omni/omni-np/v4-joint/ema_15528.pt"
 DEFAULT_E2E_CKPT = ROOT / "runs/isoformer/e2e-v10-cascade-omni-v5/ema_fixed.pt"
+DEFAULT_E2E_BACKBONE = ROOT / "runs/omni/omni-np/v5-cascade/ema_5176.pt"
 DEFAULT_FWD_CKPT = ROOT / "runs/forward/v4-cascade-normuon/ema_fixed.pt"
 DEFAULT_TC_CKPT = ROOT / "runs/treecross/v7b-rag/ema_fixed.pt"
 
@@ -57,6 +58,7 @@ V7_KAGGLE_SCRIPTS = (
     "kaggle/writer/c3_wide_pipeline.py",
     "kaggle/writer/c3_v7_infer.py",
     "kaggle/writer/c3_v7_pipeline.py",
+    "kaggle/writer/v7_stage2_infer.py",
 )
 V7_SCRIPT_DEPS = (
     "scripts/aligned/build_analog_store_v4_clean.py",
@@ -125,6 +127,8 @@ def stage_v7(
     verifier_ckpt: Path = DEFAULT_OMNI_VERIFIER,
     e2e_ckpt: Path = DEFAULT_E2E_CKPT,
     e2e_version: str = "e2e-v10-cascade-omni-v5",
+    e2e_backbone_ckpt: Path = DEFAULT_E2E_BACKBONE,
+    e2e_backbone_version: str = "omni-v5-cascade-5176",
     fwd_ckpt: Path = DEFAULT_FWD_CKPT,
     fwd_version: str = "forward-v4-cascade",
     tc_ckpt: Path = DEFAULT_TC_CKPT,
@@ -137,11 +141,11 @@ def stage_v7(
         raise ValueError(
             "run_v7_c3 currently wires only --c3-arm omni_only; pass --allow-unwired-e2e-verifier only for offline staging"
         )
-    # 1) Verify BF16 writer exports and float64 adduct_line preservation
+    # 1) Verify BF16 writer exports, float64 adduct_line preservation, and E2E tuned-backbone SHA-256 binding
     v5_ckpt = bf16_dir / "analog_v5_24k/best_bf16.pt"
     v4_ckpt = bf16_dir / "analog_v4_24k/best_bf16.pt"
     cd2_ckpt = bf16_dir / "core_decorator_v2/best_bf16.pt"
-    for p in (v5_ckpt, v4_ckpt, cd2_ckpt, verifier_ckpt, e2e_ckpt, fwd_ckpt, tc_ckpt):
+    for p in (v5_ckpt, v4_ckpt, cd2_ckpt, verifier_ckpt, e2e_ckpt, e2e_backbone_ckpt, fwd_ckpt, tc_ckpt):
         if not p.is_file():
             raise FileNotFoundError(f"required active-v7 weight not found: {p}")
     v5_state = torch.load(v5_ckpt, map_location="cpu", weights_only=False)
@@ -152,6 +156,14 @@ def stage_v7(
             f"{None if adduct_line is None else adduct_line.dtype}"
         )
     del v5_state
+    e2e_state = torch.load(e2e_ckpt, map_location="cpu", weights_only=False)
+    expected_bb_sha = e2e_state.get("backbone_sha256")
+    del e2e_state
+    actual_bb_sha = receipt.file_digest(e2e_backbone_ckpt)["sha256"]
+    if expected_bb_sha and expected_bb_sha != actual_bb_sha:
+        raise ValueError(
+            f"e2e checkpoint expects backbone_sha256={expected_bb_sha}, but --e2e-backbone-ckpt has {actual_bb_sha}"
+        )
 
     # 2) Verify V7Placement qualification & loadability
     qual = json.loads((placement_dir / "qualification.json").read_text())
@@ -203,7 +215,14 @@ def stage_v7(
             "version": e2e_version,
             "precision": "fp16",
             "bundle_relpath": "engines/e2e/ema_fixed.pt",
-            "notes": "Configurable IsoFormer-E2E pointer (hot-swappable to E2E v10.1 via --e2e-ckpt)",
+            "notes": "Configurable IsoFormer-E2E pointer (allow_tuned_backbone=True, p_max_eval=256; hot-swappable via --e2e-ckpt)",
+        },
+        "e2e_backbone": {
+            "path": e2e_backbone_ckpt,
+            "version": e2e_backbone_version,
+            "precision": "fp16",
+            "bundle_relpath": "engines/e2e_backbone/ema_5176.pt",
+            "notes": "Trusted base Omni v5 cascade backbone bound by e2e backbone_sha256",
         },
         "forward": {
             "path": fwd_ckpt,
@@ -334,6 +353,8 @@ def main() -> None:
     ap.add_argument("--verifier-ckpt", type=Path, default=DEFAULT_OMNI_VERIFIER)
     ap.add_argument("--e2e-ckpt", type=Path, default=DEFAULT_E2E_CKPT)
     ap.add_argument("--e2e-version", type=str, default="e2e-v10-cascade-omni-v5")
+    ap.add_argument("--e2e-backbone-ckpt", type=Path, default=DEFAULT_E2E_BACKBONE)
+    ap.add_argument("--e2e-backbone-version", type=str, default="omni-v5-cascade-5176")
     ap.add_argument("--fwd-ckpt", type=Path, default=DEFAULT_FWD_CKPT)
     ap.add_argument("--fwd-version", type=str, default="forward-v4-cascade")
     ap.add_argument("--tc-ckpt", type=Path, default=DEFAULT_TC_CKPT)

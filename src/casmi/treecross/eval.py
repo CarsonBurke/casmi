@@ -527,7 +527,10 @@ def score_panel_with_cache(
         batch["frag_stat"] = frag_stat
         batch["frag_atoms"] = frag_atoms
 
-        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
+        from casmi.device import inference_autocast_dtype
+
+        amp_dt = inference_autocast_dtype(device, fp32=False)
+        with torch.autocast(device.type, dtype=amp_dt, enabled=(device.type == "cuda" and amp_dt is not None)):
             out = model(
                 batch,
                 disable_tree_bias=disable_tree_bias,
