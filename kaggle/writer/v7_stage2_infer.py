@@ -203,11 +203,12 @@ def _score_forward_live(
     from torch.utils.data import DataLoader
 
     import casmi.forward.cascade as fwd_cascade
+    from casmi.config import apply_overrides
     from casmi.device import cuda_autocast
     from casmi.forward.data import item_costs
     from casmi.forward.model import ForwardConfig
     from casmi.forward.score import PackedItems, candidate_store
-    from casmi.forward.train import TrainConfig, apply_overrides, build_model, fit_batch_shape, make_collator
+    from casmi.forward.train import TrainConfig, build_model, fit_batch_shape, make_collator
 
     t0 = time.monotonic()
     torch.cuda.reset_peak_memory_stats(device)
