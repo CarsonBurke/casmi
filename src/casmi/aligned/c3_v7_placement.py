@@ -83,8 +83,8 @@ def feature_arrays(
         log_dc_v5=pl.col("dc_v5").cast(pl.Float64).log1p(),
         log_dc_cd2=pl.col("dc_cd2").cast(pl.Float64).log1p(),
         draw_share=pl.col("draw_count").cast(pl.Float64) / pl.col("draw_count").cast(pl.Float64).sum().over("qid"),
-        v5_gap_f=pl.when(pl.col("v5_gap").is_finite()).then(pl.col("v5_gap").cast(pl.Float64)).otherwise(0.0),
-        v4_gap_f=pl.when(pl.col("v4_gap").is_finite()).then(pl.col("v4_gap").cast(pl.Float64)).otherwise(0.0),
+        v5_gap_f=pl.when(pl.col("v5_gap").is_finite()).then(pl.col("v5_gap").cast(pl.Float64)).otherwise(None),
+        v4_gap_f=pl.when(pl.col("v4_gap").is_finite()).then(pl.col("v4_gap").cast(pl.Float64)).otherwise(None),
         inv_r_v4=1.0 / (2.0 + pl.col("r_v4").cast(pl.Float64).clip(upper_bound=64.0)),
         inv_r_v5=1.0 / (2.0 + pl.col("r_v5").cast(pl.Float64).clip(upper_bound=64.0)),
         inv_r_cd2=1.0 / (2.0 + pl.col("r_cd2").cast(pl.Float64).clip(upper_bound=64.0)),
@@ -213,6 +213,11 @@ class V7Placement:
 
         arrival = query["qid"].to_numpy()
         owner = np.searchsorted(arrival, candidates["qid"].to_numpy())
+        if "p_absent" in candidates.columns:
+            cp = candidates["p_absent"].cast(pl.Float64).to_numpy()
+            qp = query["p_absent"].cast(pl.Float64).to_numpy()[owner]
+            if not np.allclose(cp, qp, rtol=0.0, atol=1e-12, equal_nan=False):
+                raise ValueError("v7 C3 candidate p_absent disagrees with signed route p_absent")
         cx, qx = feature_arrays(candidates, query, self.readers)
         p, cost, _ = self.predict(cx, owner, qx)
         top, probs, counts = top_candidates(candidates["key"].to_numpy(), owner, p, len(query))

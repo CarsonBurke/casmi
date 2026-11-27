@@ -33,10 +33,10 @@ from scripts.kaggle.c3_live_placement import L2_KEY, L2_RISK, fit as fit_placeme
 
 DEFAULT_EXPORT = DATA / "w1_active_v6_3eng/placement_v7_export"
 
-POOL_SPECS: dict[str, tuple[int, pl.Expr]] = {
-    "k16_3eng": (16, (pl.col("r_v4") <= 6) | (pl.col("r_v5") <= 6) | (pl.col("r_cd2") <= 4)),
-    "equal_48": (48, (pl.col("r_v4") <= 20) | (pl.col("r_v5") <= 20) | (pl.col("r_cd2") <= 8)),
-    "top_64": (64, (pl.col("r_v4") <= 24) | (pl.col("r_v5") <= 24) | (pl.col("r_cd2") <= 16)),
+POOL_SPECS: dict[str, tuple[int, tuple[int, int, int]]] = {
+    "k16_3eng": (16, (6, 6, 4)),
+    "equal_48": (48, (20, 20, 8)),
+    "top_64": (64, (24, 24, 16)),
 }
 ARM_SPECS: dict[str, tuple[str, ...]] = {
     "omni_only": ("omni",),
@@ -123,8 +123,23 @@ def export_and_qualify(out: Path = DEFAULT_EXPORT, replay_dir: Path = V7_REPLAY_
         "pools": {},
     }
     with usage.Scope() as scope:
-        for pname, (width, mask_expr) in POOL_SPECS.items():
-            rows = scored.filter(mask_expr).sort(["qid", "key"])
+        for pname, (width, (cap_v4, cap_v5, cap_cd2)) in POOL_SPECS.items():
+            # Apply exact per-engine caps BEFORE computing r_*, dc_*, draw_count so training matches live serving bit-exact!
+            rows = (
+                scored.filter(
+                    (pl.col("r_v4") <= cap_v4) | (pl.col("r_v5") <= cap_v5) | (pl.col("r_cd2") <= cap_cd2)
+                )
+                .with_columns(
+                    r_v4=pl.when(pl.col("r_v4") <= cap_v4).then(pl.col("r_v4")).otherwise(999).cast(pl.Int32),
+                    r_v5=pl.when(pl.col("r_v5") <= cap_v5).then(pl.col("r_v5")).otherwise(999).cast(pl.Int32),
+                    r_cd2=pl.when(pl.col("r_cd2") <= cap_cd2).then(pl.col("r_cd2")).otherwise(999).cast(pl.Int32),
+                    dc_v4=pl.when(pl.col("r_v4") <= cap_v4).then(pl.col("dc_v4")).otherwise(0).cast(pl.Int32),
+                    dc_v5=pl.when(pl.col("r_v5") <= cap_v5).then(pl.col("dc_v5")).otherwise(0).cast(pl.Int32),
+                    dc_cd2=pl.when(pl.col("r_cd2") <= cap_cd2).then(pl.col("dc_cd2")).otherwise(0).cast(pl.Int32),
+                )
+                .with_columns(draw_count=(pl.col("dc_v4") + pl.col("dc_v5") + pl.col("dc_cd2")).cast(pl.Int64))
+                .sort(["qid", "key"])
+            )
             owner = np.searchsorted(req["qid"].to_numpy(), rows["qid"].to_numpy())
             truth = rows["key"].to_numpy() == target[owner]
             report["pools"][pname] = {"width": width, "rows": rows.height, "arms": {}}

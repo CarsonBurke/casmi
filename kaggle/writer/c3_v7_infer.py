@@ -51,18 +51,28 @@ def _load_writer_ckpt(ckpt_path: Path, device):
     from casmi.aligned.writer import Writer, config_of
     from casmi.denovo.tokens import Vocab
 
-    state = torch.load(ckpt_path, map_location=device, weights_only=False)
-    model = Writer(config_of(state["config"]), Vocab(tuple(state["vocab"]))).to(device).eval()
+    state = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    model = Writer(config_of(state["config"]), Vocab(tuple(state["vocab"])))
     model.load_state_dict(state["model"], strict=True)
+    del state["model"]
+    model = model.to(device).eval()
     return model, state
+
+
+DB_GAP_K = 128
 
 
 def _blind_shelf_menus(
     parent: pl.DataFrame,
     qids: list[int],
-) -> tuple[dict[int, list[str]], dict[tuple[int, str], list[tuple[str, str, str]]], dict[int, list[str]], dict[int, tuple[str, str]]]:
+) -> tuple[
+    dict[int, list[str]],
+    dict[tuple[int, str], list[tuple[str, str, str]]],
+    dict[int, list[str]],
+    dict[int, list[tuple[str, str]]],
+]:
     """Extract blind top-3 formulas, per-(qid, formula) top-4 DB seeds `(ik14, smiles, formula)`,
-    top-16 DB donor SMILES, and top-1 DB `(smiles, formula)` per query strictly from incumbent `score`."""
+    top-16 DB donor SMILES, and top-K128 DB `(smiles, formula)` per query strictly from incumbent `score`."""
     from scripts.aligned.w1_c3_rescue import _norm_hill
 
     ranked = (
@@ -77,15 +87,19 @@ def _blind_shelf_menus(
     top3_f: dict[int, list[str]] = {}
     seeds_by_qf: dict[tuple[int, str], list[tuple[str, str, str]]] = {}
     donors_by_q: dict[int, list[str]] = {}
-    top1_db: dict[int, tuple[str, str]] = {}
+    top_db: dict[int, list[tuple[str, str]]] = {}
+    seen_db_q: dict[int, set[str]] = {}
     seen_ik_qf: dict[tuple[int, str], set[str]] = {}
     for qid, ik14, smi, fm in ranked.select("qid", "ik14", "smiles", "formula").iter_rows():
         q = int(qid)
         ik = str(ik14)
         s = str(smi)
         f = str(fm)
-        if q not in top1_db:
-            top1_db[q] = (s, f)
+        db_seen = seen_db_q.setdefault(q, set())
+        db_list = top_db.setdefault(q, [])
+        if len(db_list) < DB_GAP_K and ik not in db_seen:
+            db_seen.add(ik)
+            db_list.append((s, f))
         dl = donors_by_q.setdefault(q, [])
         if len(dl) < 16 and s not in dl:
             dl.append(s)
@@ -101,7 +115,7 @@ def _blind_shelf_menus(
             if len(sl) < 4 and ik not in seen:
                 seen.add(ik)
                 sl.append((ik, s, f))
-    return top3_f, seeds_by_qf, donors_by_q, top1_db
+    return top3_f, seeds_by_qf, donors_by_q, top_db
 
 
 def infer_v7(
@@ -125,6 +139,19 @@ def infer_v7(
     import torch
 
     import casmi.device as precision
+
+    if pool_name not in POOL_BUDGETS:
+        raise ValueError(f"unknown active-v7 pool: {pool_name} (expected {list(POOL_BUDGETS)})")
+    cap_v4, cap_v5, cap_cd2, max_w = POOL_BUDGETS[pool_name]
+    if not torch.cuda.is_available():
+        raise RuntimeError("live active-v7 C3 inference requires CUDA")
+    # Patch precision hooks BEFORE importing submodules so every module sees T4-FP16 settings consistently.
+    if force_fp16:
+        precision.amp_dtype = lambda _device: torch.float16
+        precision.inference_autocast_dtype = lambda _device, fp32=False: None if fp32 else torch.float16
+        torch.backends.cuda.enable_flash_sdp(False)
+        torch.backends.cuda.enable_cudnn_sdp(False)
+
     from casmi.aligned.core_edit import MAX_CORE_ATOMS
     from casmi.aligned.decorator import CoreDecorator, DecoratorConfig
     from casmi.aligned.score import Candidates, ListReader, plan, write_candidates
@@ -138,17 +165,6 @@ def infer_v7(
     from scripts.aligned.eval_core_decorator import CONTEXT_KEYS, _worker_canon_queries, _worker_prep_cores
     from scripts.aligned.w1_c3_rescue import SLICE_SPEC, TOP3_SLICES, _assemble_arm, _decode_slices, _resolve_unique_draws
 
-    if pool_name not in POOL_BUDGETS:
-        raise ValueError(f"unknown active-v7 pool: {pool_name} (expected {list(POOL_BUDGETS)})")
-    cap_v4, cap_v5, cap_cd2, max_w = POOL_BUDGETS[pool_name]
-    if not torch.cuda.is_available():
-        raise RuntimeError("live active-v7 C3 inference requires CUDA")
-    if force_fp16:
-        precision.amp_dtype = lambda _device: torch.float16
-        precision.inference_autocast_dtype = lambda _device, fp32=False: None if fp32 else torch.float16
-        torch.backends.cuda.enable_flash_sdp(False)
-        torch.backends.cuda.enable_cudnn_sdp(False)
-
     started = time.monotonic()
     out.mkdir(parents=True, exist_ok=True)
     use_expandable_segments()
@@ -159,17 +175,32 @@ def infer_v7(
 
     q_df = pl.read_parquet(route).select(pl.col("qid").cast(pl.UInt32), "spectra", pl.col("p_absent").cast(pl.Float64)).sort("qid")
     qids = q_df["qid"].to_list()
+    if not qids:
+        empty = pl.DataFrame(schema={"qid": pl.UInt32, "key": pl.String, "smiles": pl.String, "formula": pl.String})
+        empty.write_parquet(out / "features.parquet")
+        proof = receipt.receipt(
+            {"route": route, "v5_ckpt": v5_ckpt, "v4_ckpt": v4_ckpt, "cd2_ckpt": cd2_ckpt, "bank": bank / META, "code": Path(__file__)},
+            {"format": "casmi-c3-v7-3eng-infer-v1", "pool": pool_name, "max_width": max_w, "queries": 0, "rows": 0, "force_fp16": force_fp16, "wall_s": time.monotonic() - started},
+        )
+        proof["outputs"] = {"features.parquet": receipt.file_digest(out / "features.parquet")}
+        receipt.write(out / "writer-inference.json", proof)
+        return proof["config"]
+
     parent_df = (
         pl.scan_parquet(ranked)
         .select(pl.col("qid").cast(pl.UInt32), "ik14", "smiles", "formula", pl.col("score").cast(pl.Float64))
         .filter(pl.col("qid").is_in(qids))
         .collect()
     )
-    top3_k128, seeds_by_qf, donors_by_q, top1_db = _blind_shelf_menus(parent_df, qids)
+    top3_k128, seeds_by_qf, donors_by_q, top_db = _blind_shelf_menus(parent_df, qids)
 
     analog = AnalogBank(bank, json.loads((bank / META).read_text())["config"]["cohort"])
     vocab = analog.vocab
     spectra_store = SpectrumStore(test / "spectra_store")
+    adducts_path = teacher.with_name("adducts.txt") if teacher.is_file() else (teacher / "adducts.txt")
+    expected_adducts = tuple(line.strip() for line in adducts_path.read_text().splitlines() if line.strip())
+    if tuple(spectra_store.adducts.names) != expected_adducts:
+        raise ValueError("live spectra_store adduct vocabulary order differs from signed teacher adducts.txt")
     acquired, own = acquired_bags(spectra_store, q_df["spectra"].to_list(), vocab)
     ids_an, sims_an = analog.retrieve(acquired, own, spectra_store.adducts.names, threads=workers)
     an_list = list(zip(ids_an, sims_an, strict=True))
@@ -278,6 +309,8 @@ def infer_v7(
         else:
             seed_cands = None
             db_bank = None
+            v4_k = ["lib" if k.startswith("db") else k for k in v4_k]
+            v5_k = ["lib" if k.startswith("db") else k for k in v5_k]
 
         # 3) Decode analog_v5_24k & analog_v4_24k (q_batch=16 for 16G T4 headroom)
         qids_arr = np.asarray(qids, dtype=np.int64)
@@ -367,8 +400,8 @@ def infer_v7(
             M, L = len(pair_qi), dcfg.max_edit_len
             cd_ids = np.zeros((M, WAVE_WIDTH, L), dtype=np.uint8)
             cd_dn = np.zeros((M, WAVE_WIDTH), dtype=bool)
-            for s0 in range(0, M, 64):
-                s1 = min(M, s0 + 64)
+            for s0 in range(0, M, 16):
+                s1 = min(M, s0 + 16)
                 qis = pair_qi[s0:s1].tolist()
                 ev_t = {name: torch.as_tensor(val[ev_row[s0:s1]], device=device) for name, val in ev_dict.items()}
                 with precision.cuda_autocast(device, dtype):
@@ -416,8 +449,9 @@ def infer_v7(
         dummy_tk = ["AAAAAAAAAAAAAA"] * len(qids)
         _, c4_rows = _assemble_arm(qids_arr, dummy_tk, u4, v4_sc, resolved)
         _, c5_rows = _assemble_arm(qids_arr, dummy_tk, u5, v5_sc, resolved)
-        v4_df = pl.DataFrame(c4_rows, schema=["qid", "ik14", "smiles", "formula", "gen_score", "draw_count"], orient="row")
-        v5_df = pl.DataFrame(c5_rows, schema=["qid", "ik14", "smiles", "formula", "gen_score", "draw_count"], orient="row")
+        gen_schema = {"qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "formula": pl.String, "gen_score": pl.Float64, "draw_count": pl.Int64}
+        v4_df = pl.DataFrame(c4_rows, schema=gen_schema, orient="row") if c4_rows else pl.DataFrame(schema=gen_schema)
+        v5_df = pl.DataFrame(c5_rows, schema=gen_schema, orient="row") if c5_rows else pl.DataFrame(schema=gen_schema)
 
         all_gen = pl.concat([
             v4_df.select(pl.col("qid").cast(pl.Int64), key=pl.col("ik14"), smiles="smiles"),
@@ -449,16 +483,23 @@ def infer_v7(
         if all_gen.is_empty():
             return _write_empty()
 
-        p_uniq = parent_df.select(pl.col("qid").cast(pl.Int64), "smiles").unique()
+        p_uniq = parent_df.filter(pl.col("smiles").is_not_null()).select(pl.col("qid").cast(pl.Int64), "smiles").unique()
         inc_keys = keys_sharing(
             p_uniq["smiles"].to_list(), all_gen["smiles"].to_list(), workers,
             groups=p_uniq["qid"].to_numpy(), target_groups=all_gen["qid"].to_numpy(),
         ).astype(str)
         known_inc = p_uniq.select("qid", key=pl.Series(inc_keys)).filter(pl.col("key") != "").unique()
 
-        def _novel(df: pl.DataFrame, scol: str, cap: int, tag: str) -> pl.DataFrame:
+        def _novel(df: pl.DataFrame, scol: str, cap: int, tag: str, count_col: str) -> pl.DataFrame:
             if df.is_empty():
-                return pl.DataFrame(schema={"qid": pl.Int64, "key": pl.String, "smiles": pl.String, "formula": pl.String, scol: pl.Float64, f"r_{tag}": pl.Int32})
+                empty_schema: dict[str, pl.DataType] = {
+                    "qid": pl.Int64, "key": pl.String, "smiles": pl.String, "formula": pl.String,
+                    scol: pl.Float64 if scol != count_col else pl.Int64,
+                    f"r_{tag}": pl.Int32,
+                }
+                if count_col not in empty_schema:
+                    empty_schema[count_col] = pl.Int64
+                return pl.DataFrame(schema=empty_schema)
             return (
                 df.with_columns(pl.col("qid").cast(pl.Int64))
                 .rename({"ik14": "key"})
@@ -469,9 +510,9 @@ def infer_v7(
                 .filter(pl.col(f"r_{tag}") <= cap)
             )
 
-        n4 = _novel(v4_df, "gen_score", cap_v4, "v4")
-        n5 = _novel(v5_df, "gen_score", cap_v5, "v5")
-        nc = _novel(cd_df, "draws", cap_cd2, "cd2")
+        n4 = _novel(v4_df, "gen_score", cap_v4, "v4", "draw_count")
+        n5 = _novel(v5_df, "gen_score", cap_v5, "v5", "draw_count")
+        nc = _novel(cd_df, "draws", cap_cd2, "cd2", "draws")
 
         u_rows = (
             pl.concat([
@@ -498,12 +539,15 @@ def infer_v7(
         if u_rows.is_empty():
             return _write_empty()
 
-        # 6) Score all novel candidates + top-1 DB reference per query on BOTH v5_24k & v4_24k (for exact v5_gap/v4_gap!)
-        db_ref_rows = pl.DataFrame(
-            [(int(q), f"__DBREF_{q}", top1_db[q][0], top1_db[q][1]) for q in qids if q in top1_db],
-            schema=["qid", "ik14", "smiles", "formula"],
-            orient="row",
-        )
+        # 6) Score all novel candidates + top-K128 incumbent DB slate per query on BOTH v5_24k & v4_24k
+        #    so db_v5_top = max_K128(v5_canon) and db_v4_top = max_K128(v4_canon) match training calibration exactly!
+        db_ref_list = [
+            (int(q), f"__DBREF_{int(q)}_{j}", smi, fm)
+            for q in qids
+            for j, (smi, fm) in enumerate(top_db.get(q, []))
+        ]
+        db_ref_schema = {"qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "formula": pl.String}
+        db_ref_rows = pl.DataFrame(db_ref_list, schema=db_ref_schema, orient="row") if db_ref_list else pl.DataFrame(schema=db_ref_schema)
         rescore_table = pl.concat([
             u_rows.select("qid", pl.col("key").alias("ik14"), "smiles", "formula"),
             db_ref_rows,
@@ -534,7 +578,11 @@ def infer_v7(
 
         db_scores = (
             rescore_table.filter(pl.col("ik14").str.starts_with("__DBREF_"))
-            .select("qid", pl.col("v5_canon").alias("db_v5_top"), pl.col("v4_canon").alias("db_v4_top"))
+            .group_by("qid")
+            .agg(
+                pl.col("v5_canon").filter(pl.col("v5_canon").is_finite()).max().alias("db_v5_top"),
+                pl.col("v4_canon").filter(pl.col("v4_canon").is_finite()).max().alias("db_v4_top"),
+            )
         )
         gen_scores = rescore_table.filter(~pl.col("ik14").str.starts_with("__DBREF_")).select(
             "qid", pl.col("ik14").alias("key"), "v5_canon", "v5_pmi", "v4_canon"

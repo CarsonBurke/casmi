@@ -129,7 +129,12 @@ def stage_v7(
     tc_version: str = "treecross-v7b-rag",
     stage2_bundle: Path | None = None,
     overwrite: bool = False,
+    allow_unwired_e2e_verifier: bool = False,
 ) -> dict:
+    if c3_arm != "omni_only" and not allow_unwired_e2e_verifier:
+        raise ValueError(
+            "run_v7_c3 currently wires only --c3-arm omni_only; pass --allow-unwired-e2e-verifier only for offline staging"
+        )
     # 1) Verify BF16 writer exports and float64 adduct_line preservation
     v5_ckpt = bf16_dir / "analog_v5_24k/best_bf16.pt"
     v4_ckpt = bf16_dir / "analog_v4_24k/best_bf16.pt"
@@ -234,7 +239,7 @@ def stage_v7(
     # 6) Collect source files & new artifacts
     sources: dict[str, Path] = dict(inherited)
     for role, info in registry["engines"].items():
-        sources[info["bundle_relpath"]] = Path(info["source_path"])
+        sources[info["bundle_relpath"]] = Path(engine_spec[role]["path"])
     sources["placement-v7/model.json"] = placement_src
     sources["placement-v7/qualification.json"] = placement_dir / "qualification.json"
     if stage2_bundle is not None:
@@ -247,12 +252,10 @@ def stage_v7(
     for py_path in sorted((ROOT / "src/casmi").rglob("*.py")):
         sources[py_path.relative_to(ROOT).as_posix()] = py_path
 
-    # 7) Atomic staging with reflinks + full SHA-256 verification
+    # 7) Atomic staging with reflinks + full SHA-256 verification (never delete existing `out` until replacement is verified!)
     out.parent.mkdir(parents=True, exist_ok=True)
-    if out.exists():
-        if not overwrite:
-            raise FileExistsError(f"destination already exists (pass --overwrite to replace): {out}")
-        shutil.rmtree(out)
+    if out.exists() and not overwrite:
+        raise FileExistsError(f"destination already exists (pass --overwrite to replace): {out}")
 
     with TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as tmp_root:
         dest = Path(tmp_root) / "bundle"
@@ -294,7 +297,16 @@ def stage_v7(
         }
         receipt.write(dest / "casmi-c3-v7.json", v7_manifest)
         verify_v7_bundle(dest)
-        dest.rename(out)
+        if out.exists():
+            backup = Path(tmp_root) / "previous"
+            out.rename(backup)
+            try:
+                dest.rename(out)
+            except Exception:
+                backup.rename(out)
+                raise
+        else:
+            dest.rename(out)
 
     summary = {
         "staged": str(out),
@@ -326,6 +338,7 @@ def main() -> None:
     ap.add_argument("--tc-version", type=str, default="treecross-v7b-rag")
     ap.add_argument("--stage2-bundle", type=Path, default=None)
     ap.add_argument("--overwrite", action="store_true")
+    ap.add_argument("--allow-unwired-e2e-verifier", action="store_true")
     args = ap.parse_args()
     stage_v7(**vars(args))
 

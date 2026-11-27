@@ -15,17 +15,41 @@ V7_MANIFEST_FORMAT = "casmi-c3-v7-bundle-v1"
 
 
 def verify_v7_bundle(bundle: Path) -> dict:
-    """Verify full SHA-256 custody of the active-v7 bundle and its configurable engine registry."""
-    from casmi.stage2_v5.serve import verify_engine_registry
+    """Verify full SHA-256 custody of the active-v7 bundle, engine registry, placement & optional Stage2-v5.2."""
+    from casmi.stage2_v5.serve import Stage2V5Ranker, verify_engine_registry
 
-    manifest = json.loads((bundle / "casmi-c3-v7.json").read_text())
+    manifest_path = bundle / "casmi-c3-v7.json"
+    manifest = json.loads(manifest_path.read_text())
     if manifest.get("format") != V7_MANIFEST_FORMAT:
         raise ValueError(f"unsupported active-v7 manifest format: {manifest.get('format')}")
-    for rel, expected in manifest["files"].items():
+    files = manifest["files"]
+    if "engines.json" not in files:
+        raise ValueError("active-v7 manifest missing engines.json custody entry")
+    c3_cfg = manifest["c3"]
+    if c3_cfg["placement"] not in files:
+        raise ValueError("active-v7 manifest missing C3 placement custody entry")
+    if "teacher" in c3_cfg and c3_cfg["teacher"] not in files:
+        raise ValueError("active-v7 manifest missing C3 teacher custody entry")
+    actual = {
+        p.relative_to(bundle).as_posix()
+        for p in bundle.rglob("*")
+        if p.is_file() and p != manifest_path and "__pycache__" not in p.parts
+    }
+    extra = sorted(actual - set(files))
+    if extra:
+        raise ValueError(f"active-v7 bundle contains unbound files: {extra[:5]}")
+    for rel, expected in files.items():
         if receipt.file_digest(bundle / rel) != expected:
             raise ValueError(f"active-v7 bundle file changed: {rel}")
-    verify_engine_registry(bundle)
-    V7Placement.load(bundle / manifest["c3"]["placement"])
+    reg = verify_engine_registry(bundle)
+    placement = V7Placement.load(bundle / c3_cfg["placement"])
+    if placement.pool != c3_cfg["pool"] or ("width" in c3_cfg and placement.width != int(c3_cfg["width"])):
+        raise ValueError("active-v7 placement pool/width disagrees with manifest")
+    if reg["c3"]["pool"] != placement.pool or int(reg["c3"]["width"]) != placement.width:
+        raise ValueError("active-v7 placement pool/width disagrees with engines.json")
+    s2 = manifest.get("stage2_v5") or {}
+    if s2.get("bundled"):
+        Stage2V5Ranker(bundle / "stage2_v5")
     return manifest
 
 
@@ -48,6 +72,11 @@ def run_v7_c3(
     """Execute the 3-engine C3 generation, Omni V4 verification, and `V7Placement` issuance."""
     manifest = verify_v7_bundle(bundle)
     c3_cfg = manifest["c3"]
+    placement = V7Placement.load(bundle / c3_cfg["placement"])
+    if placement.readers != ("omni",):
+        raise ValueError(
+            f"run_v7_c3 currently wires only ('omni',) verifier scoring; placement expects {placement.readers}"
+        )
     engines = json.loads((bundle / "engines.json").read_text())["engines"]
     v5_path = bundle / engines["writer_v5"]["bundle_relpath"]
     v4_path = bundle / engines["writer_v4"]["bundle_relpath"]
@@ -103,12 +132,16 @@ def run_v7_c3(
     )
     v_proof = verify_out / "scores.json"
     v_scores_path = verify_out / "scores.parquet"
-    checked(v_scores_path, read(v_proof)["outputs"]["scores.parquet"])
+    v_meta = read(v_proof)
+    if v_meta["inputs"]["nominees"] != receipt.file_digest(nominee_path):
+        raise ValueError("Omni verifier scored a different nominees file than emitted by v7 writer")
+    checked(v_scores_path, v_meta["outputs"]["scores.parquet"])
     scores = pl.read_parquet(v_scores_path).select(
         pl.col("qid").cast(features.schema["qid"]), "key", pl.col("omni_score").cast(pl.Float64).alias("omni")
     )
     candidates = features.join(scores, on=["qid", "key"], validate="1:1")
-    placement = V7Placement.load(bundle / c3_cfg["placement"])
+    if candidates.height != features.height:
+        raise ValueError(f"Omni verifier row count mismatch: {candidates.height} vs {features.height}")
     ordered, actions = issue(baseline, parent, candidates, admitted, placement, workers)
     actions.write_parquet(out / "v7-actions.parquet")
     return ordered, {

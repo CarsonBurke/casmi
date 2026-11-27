@@ -37,7 +37,7 @@ def validate_kaggle_safe_spec(spec: FeatureSpec) -> None:
     """Enforce zero `pc_sids` / disallowed-feature contract at export AND inference time."""
     if spec.arm not in ARMS:
         raise ValueError(f"unknown Stage2-v5 arm: {spec.arm}")
-    bad = [f for f in spec.names if any(tok in f for tok in DISALLOWED_FEATURES)]
+    bad = [f for f in spec.names if "sid" in f.lower() or any(tok in f for tok in DISALLOWED_FEATURES)]
     if bad:
         raise ValueError(f"Stage2-v5.2 Kaggle serving bans pc_sids features, found: {bad}")
     if len(spec.names) != len(spec.monotone):
@@ -117,11 +117,21 @@ class Stage2V5Ranker:
             raise ValueError("LightGBM booster feature names differ from signed FeatureSpec")
 
     def score_frame(self, rows: pl.DataFrame, queries: pl.DataFrame, *, mask_writer: bool = False) -> np.ndarray:
-        """Build exact Stage2-v5.2 features using bound `SpreadFloors` and predict ranker scores."""
-        cache = PanelFeatureCache.from_panel(rows, queries)
+        """Build exact Stage2-v5.2 features using bound `SpreadFloors` and predict ranker scores.
+
+        Safe against unsorted `rows` or unsorted `queries`: sorts stably by `qid` internally and restores
+        predictions to the caller's exact input row order.
+        """
+        if rows.is_empty():
+            return np.empty(0, dtype=np.float64)
+        q_sorted = queries.sort("qid")
+        indexed = rows.with_row_index("__orig_idx__").sort("qid", maintain_order=True)
+        orig_idx = indexed["__orig_idx__"].to_numpy()
+        r_sorted = indexed.drop("__orig_idx__")
+        cache = PanelFeatureCache.from_panel(r_sorted, q_sorted)
         X, built_spec = build_features(
-            rows,
-            queries,
+            r_sorted,
+            q_sorted,
             self.floors,
             arm=self.spec.arm,
             include_s1=self.spec.include_s1,
@@ -133,7 +143,21 @@ class Stage2V5Ranker:
             raise ValueError("runtime Stage2-v5 feature list differs from signed model contract")
         if mask_writer:
             X = drop_writer_features(X, self.spec)
-        return np.asarray(self.booster.predict(X), dtype=np.float64)
+        preds_sorted = np.asarray(self.booster.predict(X), dtype=np.float64)
+        out = np.empty(len(preds_sorted), dtype=np.float64)
+        out[orig_idx] = preds_sorted
+        return out
+
+
+def _safe_relpath(bundle_dir: Path, rel: str) -> Path:
+    p = Path(rel)
+    if p.is_absolute() or ".." in p.parts:
+        raise ValueError(f"unsafe bundle relative path: {rel}")
+    resolved = (bundle_dir / p).resolve()
+    root = bundle_dir.resolve()
+    if not resolved.is_relative_to(root):
+        raise ValueError(f"bundle path escapes root: {rel}")
+    return resolved
 
 
 def build_engine_registry(
@@ -157,12 +181,14 @@ def build_engine_registry(
         p = Path(cfg["path"])
         if not p.is_file():
             raise FileNotFoundError(f"engine checkpoint for role={role} does not exist: {p}")
+        rel = str(cfg.get("bundle_relpath", f"engines/{role}/{p.name}"))
+        if Path(rel).is_absolute() or ".." in Path(rel).parts:
+            raise ValueError(f"unsafe bundle_relpath for {role}: {rel}")
         dig = receipt.file_digest(p)
         entries[role] = {
             "version": str(cfg["version"]),
             "precision": str(cfg.get("precision", "fp32")),
-            "source_path": str(p),
-            "bundle_relpath": str(cfg.get("bundle_relpath", f"engines/{role}/{p.name}")),
+            "bundle_relpath": rel,
             "bytes": dig["bytes"],
             "sha256": dig["sha256"],
             "hot_swappable": bool(cfg.get("hot_swappable", True)),
@@ -186,16 +212,30 @@ def build_engine_registry(
 
 
 def verify_engine_registry(bundle_dir: Path, registry_path: Path | None = None) -> dict:
-    """Verify every engine checkpoint inside a staged active-v7 bundle matches its signed SHA-256."""
+    """Verify every engine checkpoint & optional placement/Stage2 manifest inside a staged active-v7 bundle."""
     rpath = registry_path or (bundle_dir / "engines.json")
     reg = json.loads(rpath.read_text())
     if reg.get("format") != REGISTRY_FORMAT:
         raise ValueError(f"unsupported engine registry format: {reg.get('format')}")
-    for role, info in reg["engines"].items():
-        staged = bundle_dir / info["bundle_relpath"]
+    engines = reg.get("engines", {})
+    missing = [k for k in REQUIRED_ENGINES if k not in engines]
+    if missing:
+        raise ValueError(f"engine registry missing required roles: {missing}")
+    for role, info in engines.items():
+        staged = _safe_relpath(bundle_dir, info["bundle_relpath"])
         if not staged.is_file():
             raise FileNotFoundError(f"staged engine file missing for {role}: {staged}")
         dig = receipt.file_digest(staged)
         if dig["sha256"] != info["sha256"] or dig["bytes"] != info["bytes"]:
             raise ValueError(f"staged engine digest mismatch for {role}: {staged}")
+    c3_dig = reg.get("c3", {}).get("placement")
+    if c3_dig is not None:
+        pm = bundle_dir / "placement-v7/model.json"
+        if not pm.is_file() or receipt.file_digest(pm) != c3_dig:
+            raise ValueError("staged placement-v7/model.json digest mismatch against engines.json")
+    s2_dig = reg.get("stage2_v5")
+    if s2_dig is not None:
+        sm = bundle_dir / "stage2_v5/stage2_v5.json"
+        if not sm.is_file() or receipt.file_digest(sm) != s2_dig:
+            raise ValueError("staged stage2_v5/stage2_v5.json digest mismatch against engines.json")
     return reg

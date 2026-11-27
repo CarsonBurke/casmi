@@ -36,33 +36,40 @@ DEFAULT_PARENT = ROOT / "data/tmp/kaggle_c3_live_20261126/rehearsal/active-v6-r5
 DEFAULT_OUT = ROOT / "data/tmp/kaggle_c3_live_20261126/rehearsal/active-v7-t4-fp16"
 
 
-def _isolated_subprocess_read(bundle: Path, target: tuple[str, ...], *args, timeout: int = 1800) -> None:
-    """Execute a bundle script or `-m` module in isolated `python -I` with ONLY the bundle on sys.path."""
-    bundle_s = str(bundle.resolve())
-    src_s = str((bundle / "src").resolve())
-    env = dict(os.environ)
-    env["PYTHONPATH"] = f"{bundle_s}:{src_s}"
-    env["CASMI_SRC"] = src_s
-    cmd = [sys.executable, "-I", *target, *(str(a) for a in args)]
-    # `python -I` ignores PYTHONPATH, so bootstrap sys.path via a one-line runner when invoking scripts or -m.
-    if target[0] == "-m":
-        mod = target[1]
-        code = (
-            f"import runpy, sys; sys.path[:0] = [{bundle_s!r}, {src_s!r}]; "
-            f"sys.argv = [{mod!r}] + sys.argv[1:]; runpy.run_module({mod!r}, run_name='__main__', alter_sys=True)"
-        )
-        cmd = [sys.executable, "-I", "-c", code, *(str(a) for a in args)]
-    else:
-        script = target[0]
-        code = (
-            f"import runpy, sys; sys.path[:0] = [{bundle_s!r}, {src_s!r}, {str(Path(script).parent)!r}]; "
-            f"sys.argv = [{script!r}] + sys.argv[1:]; runpy.run_path({script!r}, run_name='__main__')"
-        )
-        cmd = [sys.executable, "-I", "-c", code, *(str(a) for a in args)]
-    print(f"[rehearsal] running: {' '.join(target)} ({len(args)//2} args)", flush=True)
-    proc = subprocess.run(cmd, env=env, timeout=timeout, check=False)
-    if proc.returncode != 0:
-        raise RuntimeError(f"bundle subprocess failed ({proc.returncode}): {' '.join(target)}")
+def _isolated_subprocess_read(cache_root: Path, numba_root: Path):
+    def _runner(bundle: Path, target: tuple[str, ...], *args, timeout: int = 1800) -> None:
+        """Execute a bundle script or `-m` module in isolated `python -I` with ONLY the bundle on sys.path."""
+        bundle_s = str(bundle.resolve())
+        src_s = str((bundle / "src").resolve())
+        cache_root.mkdir(parents=True, exist_ok=True)
+        numba_root.mkdir(parents=True, exist_ok=True)
+        env = dict(os.environ)
+        env["PYTHONPATH"] = f"{bundle_s}:{src_s}"
+        env["CASMI_SRC"] = src_s
+        env["CASMI_CACHE_ROOT"] = str(cache_root.resolve())
+        env["NUMBA_CACHE_DIR"] = str(numba_root.resolve())
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        # `python -I` ignores PYTHONPATH, so bootstrap sys.path via a one-line runner when invoking scripts or -m.
+        if target[0] == "-m":
+            mod = target[1]
+            code = (
+                f"import runpy, sys; sys.path[:0] = [{bundle_s!r}, {src_s!r}]; "
+                f"sys.argv = [{mod!r}] + sys.argv[1:]; runpy.run_module({mod!r}, run_name='__main__', alter_sys=True)"
+            )
+            cmd = [sys.executable, "-I", "-B", "-c", code, *(str(a) for a in args)]
+        else:
+            script = target[0]
+            code = (
+                f"import runpy, sys; sys.path[:0] = [{bundle_s!r}, {src_s!r}, {str(Path(script).parent)!r}]; "
+                f"sys.argv = [{script!r}] + sys.argv[1:]; runpy.run_path({script!r}, run_name='__main__')"
+            )
+            cmd = [sys.executable, "-I", "-B", "-c", code, *(str(a) for a in args)]
+        print(f"[rehearsal] running: {' '.join(target)} ({len(args)//2} args)", flush=True)
+        proc = subprocess.run(cmd, env=env, timeout=timeout, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError(f"bundle subprocess failed ({proc.returncode}): {' '.join(target)}")
+
+    return _runner
 
 
 def run_rehearsal(
@@ -135,7 +142,7 @@ def run_rehearsal(
         admitted=admitted,
         out=out_dir,
         workers=workers,
-        subprocess_read=_isolated_subprocess_read,
+        subprocess_read=_isolated_subprocess_read(out_dir / ".casmi-cache", out_dir / ".numba-cache"),
         read=_read_json,
         checked=_checked,
         force_fp16=force_fp16,
@@ -146,10 +153,14 @@ def run_rehearsal(
     infer_proof = _read_json(proofs["v7_writer"])
     actions = pl.read_parquet(out_dir / "v7-actions.parquet")
 
-    finite_cols = {}
-    for col in ("v5_canon", "v5_pmi", "v4_canon", "v5_gap", "v4_gap"):
-        arr = feats[col].to_numpy()
-        finite_cols[col] = bool(np.isfinite(arr).all()) if len(arr) else True
+    finite_required = {}
+    for col in ("v5_canon", "v5_pmi", "v4_canon"):
+        arr = feats[col].cast(pl.Float64).fill_null(float("nan")).to_numpy()
+        finite_required[col] = bool(np.isfinite(arr).all()) if len(arr) else True
+    gap_finite_frac = {}
+    for col in ("v5_gap", "v4_gap"):
+        arr = feats[col].cast(pl.Float64).fill_null(float("nan")).to_numpy()
+        gap_finite_frac[col] = float(np.isfinite(arr).mean()) if len(arr) else 1.0
     omni_finite = bool(np.isfinite(v_scores["omni_score"].to_numpy()).all()) if len(v_scores) else True
 
     report = {
@@ -166,8 +177,9 @@ def run_rehearsal(
         "rows_with_v4": int((feats["r_v4"] < 999).sum()),
         "rows_with_cd2": int((feats["r_cd2"] < 999).sum()),
         "verified_rows": v_scores.height,
-        "all_writer_scores_finite": all(finite_cols.values()),
-        "finite_by_col": finite_cols,
+        "all_writer_scores_finite": all(finite_required.values()),
+        "finite_by_col": finite_required,
+        "gap_finite_frac": gap_finite_frac,
         "all_omni_scores_finite": omni_finite,
         "issued_inserts": int(actions["keys"].list.len().sum()),
         "ordered_queries": ordered.height,

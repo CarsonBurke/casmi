@@ -10,7 +10,7 @@ import pytest
 from casmi import receipt
 from casmi.aligned.c3_issuance import issue
 from casmi.aligned.c3_placement import ACTIONS
-from casmi.aligned.c3_v7_placement import FORMAT, V7Placement, feature_arrays, model_config
+from casmi.aligned.c3_v7_placement import FORMAT, V7Placement, feature_arrays, feature_names, model_config
 from casmi.stage2_v5.serve import (
     REQUIRED_ENGINES,
     Stage2V5Ranker,
@@ -185,6 +185,11 @@ def test_stage2_v52_bans_pc_sids_and_preserves_bitexact_scoring(tmp_path):
     ranker = Stage2V5Ranker(bdir)
     got = ranker.score_frame(df, qdf)
     np.testing.assert_allclose(got, expected, rtol=1e-7, atol=1e-7)
+    # Invariance to shuffled rows AND shuffled queries (regression test for _query_top_and_entropy)
+    perm = rng.permutation(len(df))
+    q_perm = rng.permutation(len(qdf))
+    got_shuffled = ranker.score_frame(df[perm.tolist()], qdf[q_perm.tolist()])
+    np.testing.assert_allclose(got_shuffled, expected[perm], rtol=1e-7, atol=1e-7)
     got_masked = ranker.score_frame(df, qdf, mask_writer=True)
     assert np.isfinite(got_masked).all()
 
@@ -224,10 +229,36 @@ def test_engine_registry_hotswap_and_tamper_detection(tmp_path):
     hashes = {p.relative_to(bundle).as_posix(): receipt.file_digest(p) for p in sorted(bundle.rglob("*")) if p.is_file()}
     receipt.write(bundle / "casmi-c3-v7.json", {
         "format": V7_MANIFEST_FORMAT,
-        "c3": {"pool": "equal_48", "placement": "placement-v7/model.json"},
+        "c3": {"pool": "equal_48", "width": 48, "placement": "placement-v7/model.json"},
         "files": hashes,
     })
     verify_v7_bundle(bundle)
+    # Unbound extra file must be rejected
+    (bundle / "rogue.txt").write_text("untracked")
+    with pytest.raises(ValueError, match="unbound files"):
+        verify_v7_bundle(bundle)
+    (bundle / "rogue.txt").unlink()
+
+
+def test_v7_placement_preserves_nan_gaps_and_checks_p_absent():
+    rows, req = _synthetic_v7_candidates()
+    rows_nan = rows.with_columns(
+        pl.when(pl.col("qid") == 10).then(None).otherwise(pl.col("v5_gap")).alias("v5_gap")
+    )
+    cx, qx = feature_arrays(rows_nan, req, ("omni",))
+    cand_names, q_names = feature_names(("omni",))
+    v5_gap_col = cand_names.index("v5_gap_f")
+    max_v5_col = q_names.index("max_v5_gap")
+    # Missing v5_gap must stay NaN (not 0.0!) so standardize uses its missingness indicator
+    assert np.isnan(cx[rows_nan["qid"].to_numpy() == 10, v5_gap_col]).all()
+    assert np.isnan(qx[0, max_v5_col])
+    # p_absent mismatch must raise
+    fitted = fit_placement(cx, qx, np.searchsorted(req["qid"].to_numpy(), rows_nan["qid"].to_numpy()),
+                           (rows_nan["r_v4"] == 1).to_numpy(), np.zeros((req.height, len(ACTIONS))), np.ones(req.height, dtype=bool))
+    mdl = V7Placement(model_config(fitted, ("omni",), width=48, pool_name="equal_48", risk=1.0))
+    bad_rows = rows_nan.with_columns((pl.col("p_absent") + 0.1).alias("p_absent"))
+    with pytest.raises(ValueError, match="p_absent disagrees"):
+        mdl.plan(bad_rows, req)
 
 
 def test_transitive_script_closure_covers_v7_imports():
