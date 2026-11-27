@@ -191,7 +191,8 @@ class CoreEditBatches(torch.utils.data.IterableDataset):
         assert self.edit.meta.get("cohort_sha256") == expected_sha, "cohort_sha256 mismatch!"
 
         mols, off = pack.train_spectra()
-        self.mol_to_span = {int(m): (int(off[i]), int(off[i + 1])) for i, m in enumerate(mols.tolist())}
+        self.train_mols = np.asarray(mols, dtype=np.int64)
+        self.train_off = np.asarray(off, dtype=np.int64)
         self.train_rows = pack.train_rows
         self.counts = spectra_counts(pack)[: self.cfg.spectra + 1]
         self.counts = self.counts / self.counts.sum()
@@ -256,7 +257,8 @@ class CoreEditBatches(torch.utils.data.IterableDataset):
         meas_ce_drop = rng.random(n_meas) < self.ce_drop_p
         meas_do_ctx = rng.random(n_meas) < self.ctx_keep_p
         for i in range(n_meas):
-            a, b = self.mol_to_span[int(meas_mols[i])]
+            mi = int(np.searchsorted(self.train_mols, int(meas_mols[i])))
+            a, b = int(self.train_off[mi]), int(self.train_off[mi + 1])
             avail = self.train_rows[a:b]
             k_want = int(rng.choice(len(self.counts), p=self.counts))
             k = max(1, min(k_want, len(avail), c.spectra))
@@ -444,11 +446,18 @@ def _compute_metrics(logits: torch.Tensor, tgt: torch.Tensor, pad: int, base_voc
 
 
 @torch.inference_mode()
-def evaluate_s1(model: CoreDecorator, s1_batches: list[dict[str, np.ndarray]], device: torch.device) -> dict[str, float]:
+def evaluate_s1(
+    model: CoreDecorator,
+    pack: WriterPack,
+    edit: CoreEditStore,
+    analog: AnalogStore | None,
+    device: torch.device,
+) -> dict[str, float]:
+    """Stream S1 validation batches on demand (zero permanent host RAM retention!)."""
     model.eval()
     acc = {k: 0.0 for k in ("nll_sum", "tok_n", "seq_n", "ptr_nll", "ptr_ok", "ptr_n", "smi_nll", "smi_ok", "smi_n")}
     ev_keys = (*evidence_fields(model.writer.config), *context_fields(model.writer.config))
-    for raw in s1_batches:
+    for raw in _build_s1_eval_batches(pack, edit, analog, model.writer.config, batch_size=128):
         b = _to_device(raw, device)
         ev = {k: b[k] for k in ev_keys if k in b}
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=(device.type == "cuda")):
@@ -585,10 +594,9 @@ def main() -> None:
             "cohort_sha256": pack.guard.get("cohort_sha256", "") if pack.guard else "",
         }
 
-    s1_batches = _build_s1_eval_batches(pack, edit, analog, wcfg, batch_size=128)
     print(
         f"[init] params={sum(p.numel() for p in model.parameters()):,} (new={sum(p.numel() for p in model.parameters()) - sum(p.numel() for p in model.writer.parameters()):,}) "
-        f"| s1_pairs={len(edit.s1_q_idx)} ({len(s1_batches)} batches) | train_pairs={len(edit.train_src_kind):,} | stop={stop}/{recipe.steps}",
+        f"| s1_pairs={len(edit.s1_q_idx)} | train_pairs={len(edit.train_src_kind):,} | B={recipe.batch_size} workers={recipe.workers} | stop={stop}/{recipe.steps}",
         flush=True,
     )
 
@@ -596,10 +604,35 @@ def main() -> None:
     dev_log = out / "dev.jsonl"
     if step == 0:
         with ema.applied():
-            d0 = evaluate_s1(model, s1_batches, device)
+            d0 = evaluate_s1(model, pack, edit, analog, device)
         print(f"[dev step=0] {json.dumps(d0)}", flush=True)
         with dev_log.open("a") as f:
             f.write(json.dumps({"step": 0, **d0}) + "\n")
+
+    fwd = model if (args.no_compile or device.type != "cuda") else torch.compile(model, dynamic=False)
+    ev_keys = (*evidence_fields(wcfg), *context_fields(wcfg))
+    pad_id = model.dvoc.pad
+    V = model.total_vocab
+
+    # Warm up torch.compile BEFORE spawning DataLoader workers so Inductor compile workers & DataLoader workers
+    # never overlap in host RAM (cuts peak anon by ~1.5 GiB and prevents cgroup MemoryHigh thrash!).
+    if not args.no_compile and device.type == "cuda":
+        t_c = time.monotonic()
+        raw_d = _alloc_batch(recipe.batch_size, wcfg, pack.vocab.pad)
+        raw_d["edit_tok"][:, 0] = model.dvoc.bos
+        raw_d["edit_tok"][:, 1] = model.dvoc.eos
+        raw_d["atom_z"][:, 0] = 6
+        dummy = _to_device(raw_d, device)
+        dummy_ev = {k: dummy[k] for k in ev_keys if k in dummy}
+        with torch.autocast(device.type, dtype=torch.bfloat16):
+            dl = fwd(dummy["edit_tok"][:, :-1], dummy["formula"], dummy_ev, dummy["core_formula"], dummy["atom_z"], dummy["atom_feat"], dummy["adj"])
+        dloss = F.cross_entropy(dl.float().reshape(-1, V), dummy["edit_tok"][:, 1:].long().reshape(-1), ignore_index=pad_id)
+        dloss.backward()
+        for opt in opts:
+            opt.zero_grad(set_to_none=True)
+        del raw_d, dummy, dummy_ev, dl, dloss
+        torch.cuda.synchronize()
+        print(f"[compile] warmed in {time.monotonic()-t_c:.1f}s (vram={torch.cuda.max_memory_allocated(device)/2**30:.2f}G)", flush=True)
 
     ds = CoreEditBatches(
         args.pack, args.synth, args.analog_store, args.synth_analog, args.edit_store,
@@ -612,13 +645,8 @@ def main() -> None:
         multiprocessing_context="forkserver" if recipe.workers > 0 else None,
         prefetch_factor=2 if recipe.workers > 0 else None,
         persistent_workers=recipe.workers > 0,
-        pin_memory=(device.type == "cuda"),
+        pin_memory=False,
     )
-
-    fwd = model if (args.no_compile or device.type != "cuda") else torch.compile(model, dynamic=False)
-    ev_keys = (*evidence_fields(wcfg), *context_fields(wcfg))
-    pad_id = model.dvoc.pad
-    V = model.total_vocab
 
     model.train()
     waited = Waited(loader)
@@ -660,7 +688,7 @@ def main() -> None:
             win_ptr_n.add_(is_ptr.sum().double())
             win_steps += 1
 
-        if step % recipe.log_every == 0 or step == stop:
+        if step in (1, 10, 50) or step % recipe.log_every == 0 or step == stop:
             dt = time.monotonic() - t_win
             wt = waited.take()
             vram_gb = torch.cuda.max_memory_allocated(device) / 2**30 if device.type == "cuda" else 0.0
@@ -679,7 +707,7 @@ def main() -> None:
 
         if step % recipe.eval_every == 0 or step == stop:
             with ema.applied():
-                dev = evaluate_s1(model, s1_batches, device)
+                dev = evaluate_s1(model, pack, edit, analog, device)
             is_best = dev["edit_nll"] < best_nll
             if is_best:
                 best_nll = dev["edit_nll"]
