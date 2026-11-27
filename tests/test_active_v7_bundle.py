@@ -368,3 +368,10 @@ def test_packed_run_sdpa_bucketed_chunked_exact_parity_and_padding_skip():
     assert got_mixed.dtype == torch.float16
     assert torch.isfinite(got_mixed).all()
     torch.testing.assert_close(got_mixed[:, :, valid, :].float(), ref[:, :, valid, :], atol=5e-3, rtol=5e-3)
+
+    # 4. Cached sdpa_plan built once per batch produces bit-exact identical output across layers
+    from casmi.forward.cascade import _build_packed_sdpa_plan
+
+    plan = _build_packed_sdpa_plan(run, valid=valid, h_ref=H)
+    got_planned = _packed_run_sdpa(q, k, v, run, valid=valid, plan=plan)
+    torch.testing.assert_close(got_planned, got_valid, atol=0.0, rtol=0.0)

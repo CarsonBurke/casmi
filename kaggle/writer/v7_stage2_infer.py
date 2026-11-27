@@ -766,39 +766,16 @@ def run_stage2_v7(
             )
         library_prep_cpu_s = round(time.monotonic() - t_lib, 2)
 
-        # Engine 1: IsoFormer-E2E v10 / v10.1 (allow_tuned_backbone=True, p_max_eval=256, compile_iso=False on T4)
+        # Engine 1: IsoFormer-E2E v10 / v10.1 (single Omni-v5-Cascade backbone pass for BOTH e2e_rag & e2e_norag!)
         e2e_ckpt = bundle / eng["e2e"]["bundle_relpath"]
         e2e_bb = bundle / eng["e2e_backbone"]["bundle_relpath"]
         e2e_bb_sha = eng["e2e_backbone"]["sha256"]
-        e2e_norag_out = tmp_p / "e2e_norag.parquet"
-        e2e_norag_rep = score_packed(
-            e2e_ckpt,
-            mat_dir,
-            e2e_norag_out,
-            slate=slate_path,
-            backbone=e2e_bb,
-            backbone_sha=e2e_bb_sha,
-            allow_tuned_backbone=True,
-            p_max_eval=256,
-            max_units=1,
-            workers=workers,
-            compile_iso=not force_fp16,
-            fp_sidecar=fp_dir,
-            fp_sidecar_sha=fp_sha,
-        )
-        e2e_norag_df = pl.read_parquet(e2e_norag_out).select(
-            pl.col("qid").cast(cands_df.schema["qid"]),
-            "ik14",
-            pl.col("score").cast(pl.Float64).alias("e2e_norag"),
-            pl.col("p_absent").cast(pl.Float64).alias("e2e_p_absent"),
-        )
-        e2e_rag_rep = None
         if lib_opts:
-            e2e_rag_out = tmp_p / "e2e_rag.parquet"
+            e2e_joint_out = tmp_p / "e2e_joint.parquet"
             e2e_rag_rep = score_packed(
                 e2e_ckpt,
                 mat_dir,
-                e2e_rag_out,
+                e2e_joint_out,
                 slate=slate_path,
                 backbone=e2e_bb,
                 backbone_sha=e2e_bb_sha,
@@ -809,14 +786,47 @@ def run_stage2_v7(
                 compile_iso=not force_fp16,
                 fp_sidecar=fp_dir,
                 fp_sidecar_sha=fp_sha,
+                also_norag=True,
                 **lib_opts,
             )
-            e2e_rag_df = pl.read_parquet(e2e_rag_out).select(
+            e2e_norag_rep = e2e_rag_rep
+            e2e_raw = pl.read_parquet(e2e_joint_out)
+            pabs_col = "p_absent_norag" if "p_absent_norag" in e2e_raw.columns else "p_absent"
+            e2e_norag_df = e2e_raw.select(
+                pl.col("qid").cast(cands_df.schema["qid"]),
+                "ik14",
+                pl.col("score_norag").cast(pl.Float64).alias("e2e_norag"),
+                pl.col(pabs_col).cast(pl.Float64).alias("e2e_p_absent"),
+            )
+            e2e_rag_df = e2e_raw.select(
                 pl.col("qid").cast(cands_df.schema["qid"]),
                 "ik14",
                 pl.col("score").cast(pl.Float64).alias("e2e_rag"),
             )
         else:
+            e2e_norag_out = tmp_p / "e2e_norag.parquet"
+            e2e_norag_rep = score_packed(
+                e2e_ckpt,
+                mat_dir,
+                e2e_norag_out,
+                slate=slate_path,
+                backbone=e2e_bb,
+                backbone_sha=e2e_bb_sha,
+                allow_tuned_backbone=True,
+                p_max_eval=256,
+                max_units=1,
+                workers=workers,
+                compile_iso=not force_fp16,
+                fp_sidecar=fp_dir,
+                fp_sidecar_sha=fp_sha,
+            )
+            e2e_rag_rep = None
+            e2e_norag_df = pl.read_parquet(e2e_norag_out).select(
+                pl.col("qid").cast(cands_df.schema["qid"]),
+                "ik14",
+                pl.col("score").cast(pl.Float64).alias("e2e_norag"),
+                pl.col("p_absent").cast(pl.Float64).alias("e2e_p_absent"),
+            )
             e2e_rag_df = e2e_norag_df.select("qid", "ik14", pl.col("e2e_norag").alias("e2e_rag"))
 
         # Engine 2: Forward-v4-cascade / v4.5-hybrid-dag (T4 SM75 _packed_run_sdpa fallback)
@@ -928,11 +938,13 @@ def run_stage2_v7(
             "finite_by_channel": finite_report,
             "finite_fraction_by_channel": finite_frac,
             "fp_sidecar_rows": fp_meta.get("mapped_rows", len(uniq_mol)),
+            "e2e_joint_single_backbone": bool(lib_opts),
             "e2e_norag": {
-                "wall_s": round(float(e2e_norag_rep["wall_s"]), 2),
-                "prep_s": round(float(e2e_norag_rep.get("prep_seconds", 0.0)), 2),
-                "loader_wait_s": round(float(e2e_norag_rep.get("loader_wait_s", 0.0)), 2),
-                "gpu_s": round((float(e2e_norag_rep.get("backbone_ms", 0.0)) + float(e2e_norag_rep.get("iso_ms", 0.0))) / 1000.0, 2),
+                "wall_s": 0.0 if lib_opts else round(float(e2e_norag_rep["wall_s"]), 2),
+                "prep_s": 0.0 if lib_opts else round(float(e2e_norag_rep.get("prep_s", 0.0)), 2),
+                "loader_wait_s": 0.0 if lib_opts else round(float(e2e_norag_rep.get("loader_wait_s", 0.0)), 2),
+                "omni_event_s": 0.0 if lib_opts else round(float(e2e_norag_rep.get("omni_event_s", 0.0)), 2),
+                "iso_event_s": 0.0 if lib_opts else round(float(e2e_norag_rep.get("iso_event_s", 0.0)), 2),
                 "reserved_gib": round(float(e2e_norag_rep["reserved_bytes"]) / 2**30, 3),
                 "allow_tuned_backbone": bool(e2e_norag_rep.get("allow_tuned_backbone")),
                 "p_max_eval": e2e_norag_rep.get("p_max_eval"),
@@ -940,9 +952,10 @@ def run_stage2_v7(
             "e2e_rag": (
                 {
                     "wall_s": round(float(e2e_rag_rep["wall_s"]), 2),
-                    "prep_s": round(float(e2e_rag_rep.get("prep_seconds", 0.0)), 2),
+                    "prep_s": round(float(e2e_rag_rep.get("prep_s", 0.0)), 2),
                     "loader_wait_s": round(float(e2e_rag_rep.get("loader_wait_s", 0.0)), 2),
-                    "gpu_s": round((float(e2e_rag_rep.get("backbone_ms", 0.0)) + float(e2e_rag_rep.get("iso_ms", 0.0))) / 1000.0, 2),
+                    "omni_event_s": round(float(e2e_rag_rep.get("omni_event_s", 0.0)), 2),
+                    "iso_event_s": round(float(e2e_rag_rep.get("iso_event_s", 0.0)), 2),
                     "reserved_gib": round(float(e2e_rag_rep["reserved_bytes"]) / 2**30, 3),
                     "allow_tuned_backbone": bool(e2e_rag_rep.get("allow_tuned_backbone")),
                     "p_max_eval": e2e_rag_rep.get("p_max_eval"),
