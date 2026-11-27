@@ -116,11 +116,11 @@ def _load_panel(panel: str, pack: WriterPack, max_spectra: int = 9):
     return _load_np500(pack.vocab, PEAKS_LOSSLESS, max_spectra)
 
 
-def _worker_prep_cores(task: tuple[list[tuple[int, list[tuple[int, str]], np.ndarray]], int]):
-    items, max_cores = task
+def _worker_prep_cores(task: tuple[list[tuple[int, list[tuple[int, str]], np.ndarray]], int, float, bool]):
+    items, max_cores, min_frac, deep_strip = task
     out = []
     for qi, donors, f_q in items:
-        cores = extract_non_oracle_cores(donors, f_q, max_cores=max_cores, min_frac=0.40)
+        cores = extract_non_oracle_cores(donors, f_q, max_cores=max_cores, min_frac=min_frac, deep_strip=deep_strip)
         for csmi, cmol, votes, best_r in cores:
             g = core_graph_arrays(cmol, MAX_CORE_ATOMS)
             out.append((qi, csmi, g["atom_z"], g["atom_feat"], g["adj"], g["core_formula"], votes, best_r))
@@ -187,7 +187,10 @@ def stage_prep(args: argparse.Namespace) -> None:
                     donors.append((r_i, smi))
             work.append((qi, donors, formulas[qi]))
 
-        chunks = [(work[i:: args.workers], args.max_cores) for i in range(args.workers)]
+        chunks = [
+            (work[i:: args.workers], args.max_cores, args.min_frac, args.deep_strip)
+            for i in range(args.workers)
+        ]
         rows = []
         with ProcessPoolExecutor(max_workers=args.workers, mp_context=ctx) as ex:
             for part in ex.map(_worker_prep_cores, chunks):
@@ -751,8 +754,8 @@ def stage_rescore(args: argparse.Namespace) -> None:
         res = {
             "panel": panel,
             "unique_rescored": int(len(df_edit)),
-            "standalone_canon": _c3(df_edit, "writer_canon"),
-            "standalone_pmi": _c3(df_edit, "pmi"),
+            "standalone_canon": _c3(df_edit, "writer_canon", len(qids), db_decoys),
+            "standalone_pmi": _c3(df_edit, "pmi", len(qids), db_decoys),
             "baseline_canon": _c3(b_df, "writer_canon", len(qids), db_decoys),
             "baseline_pmi": _c3(b_df, "pmi", len(qids), db_decoys),
             "union_canon": _c3(u_df, "writer_canon", len(qids), db_decoys),
@@ -780,6 +783,8 @@ def main() -> None:
     ap.add_argument("--query-roster", type=Path, help="blind panel/qid/spectra roster for a sealed Hop-2 core pack")
     ap.add_argument("--panels", nargs="+", default=["z_np", "np500"], choices=["z_np", "np500"])
     ap.add_argument("--max-cores", type=int, default=8)
+    ap.add_argument("--min-frac", type=float, default=0.40)
+    ap.add_argument("--deep-strip", action="store_true")
     ap.add_argument("--draws-per-core", type=int, default=64)
     ap.add_argument("--q-batch", type=int, default=32)
     ap.add_argument("--temperature", type=float, default=1.0)
