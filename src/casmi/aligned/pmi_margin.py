@@ -34,3 +34,20 @@ def losses(
 
     anchor = (-logp[:, 0] / target_count[:, 0].float()).mean()
     return ranking, acquisition, anchor
+
+
+def swapped_excess(
+    logp: torch.Tensor,
+    null: torch.Tensor,
+    valid: torch.Tensor,
+    partner: torch.Tensor,
+    inverse_temperature: float,
+) -> torch.Tensor:
+    """Penalize enrichment of a truth above its frozen null under a wrong acquisition."""
+    paired = (partner != torch.arange(len(partner), device=partner.device)) & valid[partner, 1]
+    wrong = logp[partner, 1].float()
+    baseline = null[:, 0].detach().float()
+    # The reference is fixed. Raising the right score cannot satisfy this term.
+    excess = ((wrong - baseline) * inverse_temperature).relu().masked_fill(~paired, 0)
+    error = F.smooth_l1_loss(excess, torch.zeros_like(excess), reduction="sum")
+    return error / paired.sum().clamp_min(1)

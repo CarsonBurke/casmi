@@ -16,21 +16,25 @@ from casmi import receipt, usage
 from casmi.aligned import writer
 from casmi.aligned.holdout import Holdout
 from casmi.aligned.pack import key_ids
-from casmi.aligned.pmi_margin import losses
+from casmi.aligned.pmi_margin import losses, swapped_excess
 from casmi.aligned.preference import CONTEXT_FIELDS, CanonicalReader, QueryEncoder
 from casmi.cache import locked
-from casmi.cuda_graph import compile_static, use_blocking_sync, use_expandable_segments
+from casmi.cuda_graph import capture, compile_static, eager, use_blocking_sync, use_expandable_segments
 from casmi.forward.refit import signed
+from scripts.aligned.pmi_margin_batches import CANDIDATES, NP_SWITCH_WIDTH, QUERIES
 from scripts.aligned.pmi_margin_pack import PACK, V4, WITNESS, WRITER
 from scripts.editsearch.c3_preference import DECODER_PREFIXES, checkpoint
 
 WARM = 10
 PROFILE = 18
 SCALE = .20
-ACQUISITION = .50
+OBJECTIVES = {
+    "v1": {"pmi_listwise": 1., "acquisition": .5, "truth_ce": 1.},
+    "v2": {"pmi_listwise": 1., "acquisition": 1., "truth_ce": 6., "swapped_excess": .5},
+}
 
 
-def checked_pack(bundle: Path, manifest: Path, parent: Path) -> tuple[dict, dict]:
+def checked_pack(bundle: Path, manifest: Path, parent: Path, objective: str = "v1") -> tuple[dict, dict]:
     """Require the exact signed CPU bundle and its bound writer initialization."""
     seal = json.loads(manifest.read_text())
     if not seal["config"].get("bundle"):
@@ -42,12 +46,22 @@ def checked_pack(bundle: Path, manifest: Path, parent: Path) -> tuple[dict, dict
     fields = (*writer.evidence_fields(cfg), *CONTEXT_FIELDS)
     with np.load(bundle, allow_pickle=False) as stream:
         pack = {k: stream[k] for k in ("tokens", "formula", "keys", "dev", *fields)}
+        if objective == "v2" and seal["config"]["bundle"].get("cohort") != "np-switch":
+            raise ValueError("v2 requires the audited NP-matched switch cohort")
     tokens, formula, keys, dev = (pack[name] for name in ("tokens", "formula", "keys", "dev"))
-    if (tokens.ndim != 4 or tokens.shape[1:3] != (16, 8) or tokens.shape[-1] != cfg.max_len
+    width = NP_SWITCH_WIDTH if objective == "v2" else CANDIDATES
+    if (tokens.ndim != 4 or tokens.shape[1:3] != (QUERIES, width) or tokens.shape[-1] != cfg.max_len
             or formula.shape != (*tokens.shape[:2], writer.N_ELEMENTS) or keys.shape != tokens.shape[:3]
             or dev.shape != tokens.shape[:1] or dev.dtype != np.bool_ or not dev.any() or not (~dev).any()
             or any(pack[k].shape[:2] != tokens.shape[:2] for k in fields)):
         raise ValueError("the wire tensors disagree with the registered fit layout")
+    if objective == "v2":
+        ordered = np.sort(keys, axis=-1)
+        if ((keys == b"").any() or (pack["c_tok"] != cfg.pad).any()
+                or (ordered[..., 1:] == ordered[..., :-1]).any()):
+            raise ValueError("the NP cohort must be blind with distinct filled rival roles")
+        if np.intersect1d(keys[~dev], keys[dev]).size:
+            raise ValueError("a development drawing entered the fit under another formula")
     if not (keys[:, ::2, 0] == keys[:, 1::2, 1]).all() or not (keys[:, 1::2, 0] == keys[:, ::2, 1]).all():
         raise ValueError("a mutual same-drawing contrast is missing")
     if not (tokens[:, ::2, 0] == tokens[:, 1::2, 1]).all() or not (tokens[:, 1::2, 0] == tokens[:, ::2, 1]).all():
@@ -63,8 +77,8 @@ def checked_pack(bundle: Path, manifest: Path, parent: Path) -> tuple[dict, dict
 
 
 
-def audit_keys(bundle: Path, keys: np.ndarray) -> dict:
-    """Independently count realized fit owners and normalized embargo overlaps."""
+def embargo_keys() -> np.ndarray:
+    """Combine the parent writer and outer canonical-key embargoes."""
     guard = json.loads((PACK / "fit_guard.json").read_text())["inputs"]
     witness = json.loads(WITNESS.read_text())
     outer_path = signed(V4 / "corpus/blocked-keys.parquet", witness["inputs"]["blocked_keys"])
@@ -75,9 +89,13 @@ def audit_keys(bundle: Path, keys: np.ndarray) -> dict:
 
     parent = Holdout.read(parent_input("holdout"))
     extra = pl.read_parquet(parent_input("guard_keys"), columns=["mkey"])["mkey"].drop_nulls().unique()
-    selected = key_ids(pl.Series(np.unique(keys).astype(str)))
-    embargo = np.unique(np.r_[key_ids(pl.read_parquet(outer_path)["metric_key"]), key_ids(extra), parent.synth])
-    overlap = int(np.isin(selected, embargo).sum())
+    return np.unique(np.r_[key_ids(pl.read_parquet(outer_path)["metric_key"]), key_ids(extra), parent.synth])
+
+
+def audit_keys(bundle: Path, keys: np.ndarray) -> dict:
+    """Independently count realized fit owners and normalized embargo overlaps."""
+    selected = key_ids(pl.Series(np.unique(keys[keys != b""]).astype(str)))
+    overlap = int(np.isin(selected, embargo_keys()).sum())
     if overlap:
         raise ValueError(f"{overlap} realized fit identities appear under a parent or outer writer guard")
     owner_e180 = pl.read_parquet(PACK / "molecules.parquet", columns=["e180"])["e180"].to_numpy()
@@ -156,7 +174,7 @@ def run(args: argparse.Namespace, out: Path, scope: usage.Scope) -> dict:
     from scripts.bench.inverse_score_profile import device_times
 
     started = monotonic()
-    base, pack = checked_pack(args.bundle, args.manifest, args.parent)
+    base, pack = checked_pack(args.bundle, args.manifest, args.parent, args.objective)
     cfg, vocab = writer.config_of(base["config"]), writer.Vocab(tuple(base["vocab"]))
     if not os.environ.get("MLQ_JOB_ID"):
         raise RuntimeError("writer fit requires the project GPU queue")
@@ -172,6 +190,7 @@ def run(args: argparse.Namespace, out: Path, scope: usage.Scope) -> dict:
     formula = torch.from_numpy(pack["formula"]).to(device)
     null = null_pass(model, tokens, formula, unique, inverse)
     evidence = encode_once(model, formula, pack)
+    valid = torch.ones(tokens.shape[:3], dtype=torch.bool, device=device)
     train = np.flatnonzero(~pack["dev"])
     dev = np.flatnonzero(pack["dev"])
     del pack
@@ -183,36 +202,52 @@ def run(args: argparse.Namespace, out: Path, scope: usage.Scope) -> dict:
     for name, p in model.named_parameters():
         p.requires_grad_(name.startswith(DECODER_PREFIXES))
     params = [p for p in model.parameters() if p.requires_grad]
-    optimizer = torch.optim.AdamW(params, lr=args.lr, fused=True)
+    graph_step = args.objective == "v2"
+    optimizer = torch.optim.AdamW(params, lr=args.lr, fused=True, capturable=graph_step)
     reader = CanonicalReader(model, encoded=True)
     compiled = compile_static(reader)
-    valid = torch.ones((q, c), dtype=torch.bool, device=device)
+    weights_by_objective = OBJECTIVES[args.objective]
+    loss_names = tuple(weights_by_objective)
+    loss_weights = torch.tensor(tuple(weights_by_objective.values()), device=device)
     binding = receipt.receipt({"manifest": args.manifest}, {
-        "updates": args.updates, "learning_rate": args.lr, "pmi_scale": SCALE, "acquisition_weight": ACQUISITION,
-        "truth_ce_weight": 1, "tune": DECODER_PREFIXES, "precision": "bf16 reader, fp32 objective",
+        "updates": args.updates, "learning_rate": args.lr, "pmi_scale": SCALE, "objective": args.objective,
+        "loss_weights": weights_by_objective, "tune": DECODER_PREFIXES, "precision": "bf16 reader, fp32 objective",
+        "graph_step": graph_step,
     })
     receipt.require(out / "fit.json", binding)
     last = out / "last.pt"
     start = 0
 
-    def score_rows(scorer, i: int) -> torch.Tensor:
-        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            return scorer(tokens[i].reshape(q * c, length), owner, formula[i], evidence[i]).reshape(q, c, 2)
+    def batch_inputs(i: int) -> tuple:
+        return tokens[i], formula[i], null[i], valid[i], evidence[i]
 
-    def terms(score: torch.Tensor, i: int) -> torch.Tensor:
-        return torch.stack(losses(score[..., 0], null[i], score[..., 1], valid, partner, SCALE))
+    def score_rows(scorer, inputs: tuple) -> torch.Tensor:
+        x, f, _, _, memory = inputs
+        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            return scorer(x.reshape(q * c, length), owner, f, memory).reshape(q, c, 2)
+
+    def terms(score: torch.Tensor, inputs: tuple) -> torch.Tensor:
+        _, _, prior, use, _ = inputs
+        logp = score[..., 0]
+        parts = losses(logp, prior, score[..., 1], use, partner, SCALE)
+        if args.objective == "v2":
+            parts += (swapped_excess(logp, prior, use, partner, SCALE),)
+        return torch.stack(parts)
 
     @torch.no_grad()
     def development() -> dict:
         def keys(i: int) -> torch.Tensor:
-            score = score_rows(reader, i)
+            inputs = batch_inputs(i)
+            score = score_rows(reader, inputs)
             logp = score[..., 0]
             pmi = logp - null[i]
-            ranks = [(1 + (v[:, 1:] > v[:, :1]).sum(1)).float().reciprocal().mean() for v in (logp, pmi)]
-            gap = (logp[:, 0] - logp[partner, 1]).mean()
-            return torch.cat((terms(score, i), torch.stack([*ranks, gap])))
+            ranks = [(1 + ((v[:, 1:] > v[:, :1]) & valid[i, :, 1:]).sum(1)).float().reciprocal().mean() for v in (logp, pmi)]
+            right, wrong = logp[:, 0], logp[partner, 1]
+            measures = torch.stack([*ranks, (right - wrong).mean(), right.mean(), wrong.mean(), null[i, :, 0].mean()])
+            return torch.cat((terms(score, inputs), measures))
 
-        names = ("pmi_listwise", "acquisition", "truth_ce", "canon_mrr", "frozen_pmi_mrr", "right_minus_wrong_nats")
+        names = (*loss_names, "canon_mrr", "frozen_pmi_mrr", "right_minus_wrong_nats", "right_logp",
+                 "wrong_logp", "formula_null_logp")
         return dict(zip(names, torch.stack([keys(int(i)) for i in dev]).mean(0).tolist(), strict=True))
 
     profile_path = out / "profile.json"
@@ -239,7 +274,20 @@ def run(args: argparse.Namespace, out: Path, scope: usage.Scope) -> dict:
         parent_dev = report["parent_development"]
         peak = {}
     order = None
-    trace_sum = torch.zeros(3, device=device)
+    trace_sum = torch.zeros(len(loss_names), device=device)
+    def update(inputs: tuple) -> None:
+        values = terms(score_rows(compiled, inputs), inputs)
+        torch.dot(values, loss_weights).backward()
+        optimizer.step()
+        trace_sum.add_(values.detach())
+
+    if graph_step:
+        first = batch_inputs(int(train[0]))
+        active = (*[torch.empty_like(t) for t in first[:-1]], tuple(torch.empty_like(t) for t in first[-1]))
+        input_buffers = (*active[:-1], *active[-1])
+        side = torch.cuda.Stream()
+        graph = None
+
     for step in range(start, stop):
         epoch, offset = divmod(step, len(train))
         if order is None or offset == 0:
@@ -248,12 +296,22 @@ def run(args: argparse.Namespace, out: Path, scope: usage.Scope) -> dict:
             torch.cuda.synchronize()
             trace.start()
             warm = monotonic()
-        optimizer.zero_grad(set_to_none=True)
-        batch = int(order[offset])
-        values = terms(score_rows(compiled, batch), batch)
-        (values[0] + ACQUISITION * values[1] + values[2]).backward()
-        optimizer.step()
-        trace_sum += values.detach()
+        inputs = batch_inputs(int(order[offset]))
+        if graph_step:
+            for buffer, value in zip(input_buffers, (*inputs[:-1], *inputs[-1]), strict=True):
+                buffer.copy_(value, non_blocking=True)
+            if graph is None:
+                # Capture backward with empty grad slots so each replay
+                # writes fresh gradients into the graph's private buffers.
+                optimizer.zero_grad(set_to_none=True)
+                if step < start + 2:
+                    eager(lambda: update(active), side)
+                    continue
+                graph = capture(lambda: update(active))
+            graph.replay()
+        else:
+            optimizer.zero_grad(set_to_none=True)
+            update(inputs)
     if trace is not None:
         torch.cuda.synchronize()
         warm_seconds = monotonic() - warm
@@ -267,6 +325,9 @@ def run(args: argparse.Namespace, out: Path, scope: usage.Scope) -> dict:
     mean = (trace_sum / (stop - start)).tolist()
     if not np.isfinite(mean).all():
         raise FloatingPointError("the writer objective became nonfinite")
+    optimizer_step = int(optimizer.state[params[0]]["step"].item())
+    if optimizer_step != stop:
+        raise RuntimeError(f"optimizer applied {optimizer_step} updates, expected {stop}")
     header = {name: base[name] for name in ("config", "vocab", "holdout")}
     weights = header | {"step": stop, "model": model.state_dict(), "fit_binding": binding}
     if args.profile:
@@ -275,7 +336,7 @@ def run(args: argparse.Namespace, out: Path, scope: usage.Scope) -> dict:
     else:
         checkpoint(out / "best.pt", weights)
     return {
-        "step": stop, "batches": b, "losses": ["pmi_listwise", "acquisition_contrast", "truth_ce"],
+        "step": stop, "batches": b, "losses": loss_names,
         "train_mean": mean, "parent_development": parent_dev, "development": development(),
         "unique_frozen_nulls": len(unique), "context_width": evidence[0][2].shape[1],
         "wall_seconds": monotonic() - started, "usage": scope.report(), **peak,
@@ -289,6 +350,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--parent", type=Path, default=WRITER / "runs/analog_v4_24k/best.pt")
+    parser.add_argument("--objective", default="v1", choices=tuple(OBJECTIVES))
     parser.add_argument("--updates", type=int, default=640)
     parser.add_argument("--lr", type=float, default=1e-5)
     parser.add_argument("--profile", action="store_true")
@@ -296,7 +358,7 @@ def main() -> None:
     if args.updates <= WARM + PROFILE or not np.isfinite(args.lr) or args.lr <= 0:
         parser.error("need a positive learning rate and updates beyond the first profile slice")
     if args.check:
-        _, pack = checked_pack(args.bundle, args.manifest, args.parent)
+        _, pack = checked_pack(args.bundle, args.manifest, args.parent, args.objective)
         unique, _ = exact_null_rows(pack["tokens"], pack["formula"])
         print(json.dumps({"shape": pack["tokens"].shape, "development_batches": int(pack["dev"].sum()),
                           "unique_null_rows": len(unique), **audit_keys(args.bundle, pack["keys"])}), flush=True)

@@ -20,10 +20,12 @@ QUERIES = 16
 CANDIDATES = 8
 FIT_BATCHES = 128
 DEV_BATCHES = 8
+NP_SWITCH_WIDTH = 4
 
 
-def paired_rows(owners: pl.DataFrame, coords: dict, pack: WriterPack, limit: int) -> list[dict]:
-    """Match distinct truth keys within formula and leading adduct, without reusing owners."""
+def paired_rows(owners: pl.DataFrame, coords: dict, pack: WriterPack, limit: int,
+                switches: dict | None = None) -> list[dict]:
+    """Match distinct truth keys within formula and ion, without reusing owners."""
     m_sp, sp_off = pack.m_sp, pack.sp_off
     remaining: list[dict] = []
     rng = np.random.default_rng(150)
@@ -50,16 +52,24 @@ def paired_rows(owners: pl.DataFrame, coords: dict, pack: WriterPack, limit: int
             for ion in np.unique(by_ion[by_ion >= 0]):
                 take = by_ion == ion
                 matched.setdefault(int(ion), []).append(item | {
-                    "index": i, "ion_scans": scans[take], "ion_copy": set(roots[take])})
+                    "index": i, "ion_scans": scans[take], "ion_copy": set(roots if switches is not None else roots[take])})
         for ion in sorted(matched, key=lambda k: (-len(matched[k]), k)):
             choices = [item for item in matched[ion] if item["index"] in pending]
             rng.shuffle(choices)
             for offset, left in enumerate(choices):
                 if left["index"] not in pending:
                     continue
-                right = next((item for item in choices[offset + 1:] if item["index"] in pending
-                              and item["ion_copy"].isdisjoint(left["ion_copy"])), None)
-                if right is None:
+                for right in choices[offset + 1:]:
+                    if right["index"] not in pending or not right["ion_copy"].isdisjoint(left["ion_copy"]):
+                        continue
+                    if switches is not None:
+                        left_menu = np_switch_menu(left, right, switches)
+                        right_menu = np_switch_menu(right, left, switches)
+                        if left_menu is None or right_menu is None:
+                            continue
+                        left, right = left | {"menu": left_menu}, right | {"menu": right_menu}
+                    break
+                else:
                     continue
                 if left["key"] == right["key"] or left["formula"] != right["formula"]:
                     raise ValueError("invalid same-formula partner owners")
@@ -69,16 +79,29 @@ def paired_rows(owners: pl.DataFrame, coords: dict, pack: WriterPack, limit: int
     return remaining
 
 
-def menus(candidates: pl.DataFrame, cfg: writer.WriterConfig) -> dict:
-    """Keep a six-rival lower bound at the native canonical token limit."""
+def menus(candidates: pl.DataFrame, cfg: writer.WriterConfig, minimum: int = CANDIDATES - 2) -> dict:
+    """Index candidate drawings on formula group at the native token limit."""
     ordered = (candidates.filter(pl.col("tokens").list.len().is_between(1, cfg.max_len - 2))
                .sort("group", "near_proxy", "np_member", "measured", "row",
                      descending=[False, True, True, True, False]))
     return {
         group: rows.drop("group").to_dicts()
         for (group,), rows in ordered.group_by("group", maintain_order=True)
-        if len(rows) >= CANDIDATES - 2
+        if len(rows) >= minimum
     }
+
+
+def np_switch_menu(item: dict, peer: dict, switches: dict) -> list[dict] | None:
+    """Choose the closest certified NP row and a distinct owner-specific switch."""
+    excluded = {item["key"], peer["key"]}
+    catalog = sorted((c for c in item["menu"] if c["key"] not in excluded),
+                     key=lambda c: c["near"] != item["mol_id"])
+    edits = switches.get(item["mol_id"], [])
+    for candidate in catalog:
+        edit = next((row for row in edits if row["key"] not in excluded and row["key"] != candidate["key"]), None)
+        if edit is not None:
+            return [candidate, edit]
+    return None
 
 
 def split_pairs(pairs: list[dict]) -> tuple[list[dict], np.ndarray]:
@@ -108,17 +131,23 @@ def split_pairs(pairs: list[dict]) -> tuple[list[dict], np.ndarray]:
 
 
 def prepare(pack: WriterPack, owners: pl.DataFrame, candidates: pl.DataFrame, donor_ok: np.ndarray,
-            checkpoint: Path, analog_path: Path, out: BinaryIO) -> tuple[dict, list[Path]]:
+            checkpoint: Path, analog_path: Path, out: BinaryIO, *,
+            switches: dict | None = None) -> tuple[dict, list[Path]]:
     state = torch.load(checkpoint, map_location="cpu", mmap=True, weights_only=False)
     cfg = writer.config_of(state["config"])
     if (state["step"] != 24000 or tuple(state["vocab"]) != pack.vocab.tokens
             or not cfg.context_v2 or not cfg.lossless
             or state["holdout"] != pack.guard["cohort_sha256"]):
         raise ValueError("the initializer is not the guarded v4 24k writer")
-    pairs = paired_rows(owners, menus(candidates, cfg), pack, cfg.max_len)
+    width = CANDIDATES if switches is None else NP_SWITCH_WIDTH
+    if switches is not None:
+        switches = {mol: [row for row in edits if len(row["tokens"]) <= cfg.max_len - 2]
+                    for mol, edits in switches.items()}
+    minimum = width - 2 if switches is None else 1
+    pairs = paired_rows(owners, menus(candidates, cfg, minimum), pack, cfg.max_len, switches)
     print(json.dumps({"eligible_matched_pairs": len(pairs)}), flush=True)
     selected, dev = split_pairs(pairs)
-    shape = (len(dev), QUERIES, CANDIDATES)
+    shape = (len(dev), QUERIES, width)
     tok = np.full((*shape, cfg.max_len), pack.vocab.pad, dtype=np.uint8)
     keys = np.empty(shape, dtype="S14")
     packed_rows = np.full(shape, -1, dtype=np.int64)
@@ -127,13 +156,18 @@ def prepare(pack: WriterPack, owners: pl.DataFrame, candidates: pl.DataFrame, do
     formulas = np.empty((*shape[:2], writer.N_ELEMENTS), dtype=np.int16)
     donors = np.full((*shape[:2], cfg.context), -1, dtype=np.int64)
     rng = np.random.default_rng(260)
-    analog = AnalogStore(analog_path)
-    if analog.meta["pack_cohort_sha256"] != pack.guard["cohort_sha256"]:
-        raise ValueError("the analog store uses another training guard")
-    donor_ok &= analog.clean_lib
+    inputs = [checkpoint]
     dev_formula = {pair["formula"] for pair in selected[-int(dev.sum()) * QUERIES // 2:]}
-    dev_donor = pack.molecules["formula"].is_in(sorted(dev_formula)).to_numpy()
-    all_keys = pack.molecules["key"].to_numpy()
+    analog = None
+    if switches is None:
+        analog = AnalogStore(analog_path)
+        if analog.meta["pack_cohort_sha256"] != pack.guard["cohort_sha256"]:
+            raise ValueError("the analog store uses another training guard")
+        donor_ok = donor_ok & analog.clean_lib
+        dev_donor = pack.molecules["formula"].is_in(sorted(dev_formula)).to_numpy()
+        all_keys = pack.molecules["key"].to_numpy()
+        inputs += [analog_path / "meta.json", *(analog_path / f"{name}.npy" for name in
+                   ("clean_lib", "train_nb", "train_sim", "m_mass", "cc_off", "cc_mz", "cc_w", "adduct_carrier"))]
     fields = (*writer.evidence_fields(cfg), *CONTEXT_FIELDS)
     _, evidence = wdata.Shape(wdata.Bucket(cfg.max_len, len(selected) * 2, 0), cfg).empty(pack.vocab.pad)
     acquired = wdata._evidence(pack)
@@ -154,16 +188,16 @@ def prepare(pack: WriterPack, owners: pl.DataFrame, candidates: pl.DataFrame, do
             if not np.array_equal(pack.m_formula[mol], pack.m_formula[peer["mol"]]):
                 raise ValueError("paired writer formula vectors differ")
             first = [(item["key"], item["tokens"]), (peer["key"], peer["tokens"])]
-            menu = [c for c in item["menu"] if c["key"] not in (item["key"], peer["key"])]
-            # Use direct anchor-specific nearest rivals before group-wide hard
-            # variants, then keep the registered NP/measurement tie order.
-            menu.sort(key=lambda c: c["near"] != item["mol_id"])
-            if len(menu) < CANDIDATES - 2:
-                raise ValueError("a filled pair has fewer than six eligible distinct decoys")
+            menu = item["menu"]
+            if switches is None:
+                menu = [c for c in menu if c["key"] not in (item["key"], peer["key"])]
+                menu.sort(key=lambda c: c["near"] != item["mol_id"])
+                if len(menu) < width - 2:
+                    raise ValueError("a filled pair has fewer than six eligible distinct decoys")
             for k, (key, tokens) in enumerate(first):
                 keys[i, j, k] = key
                 tok[i, j, k, :len(tokens)] = tokens
-            for k, c in enumerate(menu[:CANDIDATES - 2], 2):
+            for k, c in enumerate(menu[:width - 2], 2):
                 sequence = [pack.vocab.bos, *c["tokens"], pack.vocab.eos]
                 keys[i, j, k] = c["key"]
                 packed_rows[i, j, k] = c["row"]
@@ -177,7 +211,7 @@ def prepare(pack: WriterPack, owners: pl.DataFrame, candidates: pl.DataFrame, do
             scan_rows[i, j, :len(scans)] = scans
             scan_count += len(scans)
             wdata.fill_query_lossless(n, scans, *wdata.no_aug(len(scans)), *acquired, *targets)
-            if not blind and donor_ok[mol]:
+            if analog is not None and not blind and donor_ok[mol]:
                 neighbors = np.asarray(analog.train_nb[mol])
                 allowed = (neighbors >= 0) & donor_ok[np.maximum(neighbors, 0)]
                 allowed &= ~np.isin(all_keys[np.maximum(neighbors, 0)], keys[i, j].astype(str))
@@ -195,11 +229,15 @@ def prepare(pack: WriterPack, owners: pl.DataFrame, candidates: pl.DataFrame, do
     data = {f: evidence[f].reshape(*shape[:2], *evidence[f].shape[1:]) for f in fields}
     np.savez(out, tokens=tok, formula=formulas, keys=keys, candidate_rows=packed_rows, mols=mols,
              scans=scan_rows, donors=donors, dev=dev, **data)
-    return {
+    report = {
         "queries": int(mols.size), "train_queries": int((~dev).sum()) * QUERIES,
-        "dev_queries": int(dev.sum()) * QUERIES, "width": CANDIDATES, "scans": scan_count,
+        "dev_queries": int(dev.sum()) * QUERIES, "width": width, "scans": scan_count,
         "eligible_pairs": len(pairs), "np_decoy_roles": np_count,
         "queries_with_routed_donors": int((donors >= 0).any(-1).sum()),
         "native_length": cfg.max_len,
-    }, [checkpoint, analog_path / "meta.json", *(analog_path / f"{name}.npy" for name in
-                  ("clean_lib", "train_nb", "train_sim", "m_mass", "cc_off", "cc_mz", "cc_w", "adduct_carrier"))]
+    }
+    if switches is not None:
+        report.update(cohort="np-switch", np_truth_roles=int(mols.size), np_peer_roles=int(mols.size),
+                      switch_decoy_roles=int(mols.size), distinct_fit_formulas=len({p["formula"] for p in selected}
+                                                                               - dev_formula))
+    return report, inputs
