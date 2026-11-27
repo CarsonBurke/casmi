@@ -233,6 +233,12 @@ class CorpusIndex:
     so_formula: np.ndarray | None = None  # (G_so, N_ELEMENTS) int16
     so_weights: np.ndarray | None = None  # (G_so,) float64 mass/NP-balanced sampling probs
     sp_adduct_weight: np.ndarray | None = None  # (N_el,) float32 mild minor-adduct boost
+    # Cross-instrument & cross-polarity bridge pools (DualPol-Bridge: ALL clean owners incl. single-owners!)
+    sp_domain_id: np.ndarray | None = None  # (N_el,) int8 physical instrument domain id
+    bridge_dom_owners: np.ndarray | None = None  # (N_dom_br,) clean owners with >=2 distinct domains
+    bridge_dom_weights: np.ndarray | None = None  # (N_dom_br,) float64 sampling weights
+    bridge_pol_owners: np.ndarray | None = None  # (N_pol_br,) clean owners with both pos & neg scans
+    bridge_pol_weights: np.ndarray | None = None  # (N_pol_br,) float64 sampling weights
 
 
 def _mass_balanced_weights(
@@ -270,8 +276,8 @@ def build_corpus_index(
     include_hard_rivals: bool = True,
     include_single_owners: bool = True,
     e180_weight: float = 0.25,
-    mo_mass_bin_probs: tuple[float, float, float, float] | None = (0.56, 0.27, 0.05, 0.12),
-    so_mass_bin_probs: tuple[float, float, float, float] | None = (0.25, 0.35, 0.18, 0.22),
+    mo_mass_bin_probs: tuple[float, float, float, float] | None = (0.70, 0.20, 0.035, 0.065),
+    so_mass_bin_probs: tuple[float, float, float, float] | None = (0.38, 0.32, 0.13, 0.17),
     minor_adduct_boost: float = 2.0,
     use_clean_series_guard: bool = True,
     v4_copy_scans_path: Path | None = DEFAULT_V4_COPY_SCANS,
@@ -327,7 +333,7 @@ def build_corpus_index(
     sp_store = SpectrumStore(root / "data/corpus/spectra_store")
     meta = pl.read_parquet(
         root / "data/corpus/spectra_store/meta.parquet",
-        columns=["mol_id", "precursor_mz", "adduct_id", "mode", "lib"],
+        columns=["mol_id", "precursor_mz", "adduct_id", "mode", "lib", "domain_id"],
     )
     meta_mol = meta["mol_id"].to_numpy().astype(np.int64)
     el_mol = meta_mol[el_spec]
@@ -501,11 +507,42 @@ def build_corpus_index(
     # Compact per-spectrum arrays indexed by SpectrumPart row `p`
     sp_pmz = meta["precursor_mz"].to_numpy().astype(np.float64)[el_spec]
     sp_add = meta["adduct_id"].to_numpy().astype(np.int32)[el_spec]
+    sp_dom = meta["domain_id"].to_numpy().astype(np.int8)[el_spec]
     # Derive polarity strictly from adduct charge (matches eval.py `charge > 0 -> 1, < 0 -> 0, else 2` 100%!)
     add_chg = np.asarray(sp_store.adducts.charge, dtype=np.int8)
     sp_chg = np.where((sp_add >= 0) & (sp_add < len(add_chg)), add_chg[np.clip(sp_add, 0, len(add_chg) - 1)], 0)
     sp_pol = np.where(sp_chg > 0, 1, np.where(sp_chg < 0, 0, 2)).astype(np.int8)
     sp_ce = np.asarray(sp_store.ce[el_spec], dtype=np.float32)
+
+    # Clean cross-instrument (>=2 distinct domains) and cross-polarity (both pos & neg) bridge pools across ALL clean owners!
+    clean_active_mids = st_active["mol_id"].to_numpy().astype(np.int64)
+    dom_owners_list: list[int] = []
+    dom_w_list: list[float] = []
+    pol_owners_list: list[int] = []
+    pol_w_list: list[float] = []
+    for m_id in clean_active_mids.tolist():
+        s0, s1 = int(owner_spec_off[m_id]), int(owner_spec_off[m_id + 1])
+        if s1 - s0 < 2:
+            continue
+        ps_m = p_sorted[s0:s1]
+        ds_m = sp_dom[ps_m]
+        pls_m = sp_pol[ps_m]
+        is_heavy = float(sp_pmz[ps_m[0]]) >= 550.0
+        base_w = float(owner_weight[m_id]) * (1.5 if is_heavy else 1.0)
+        if np.any(ds_m != ds_m[0]):
+            dom_owners_list.append(m_id)
+            dom_w_list.append(base_w)
+        if np.any(pls_m == 1) and np.any(pls_m == 0):
+            pol_owners_list.append(m_id)
+            pol_w_list.append(base_w)
+    bridge_dom_owners = np.asarray(dom_owners_list, dtype=np.int64)
+    bridge_dom_weights = np.asarray(dom_w_list, dtype=np.float64)
+    if len(bridge_dom_weights) > 0:
+        bridge_dom_weights /= bridge_dom_weights.sum()
+    bridge_pol_owners = np.asarray(pol_owners_list, dtype=np.int64)
+    bridge_pol_weights = np.asarray(pol_w_list, dtype=np.float64)
+    if len(bridge_pol_weights) > 0:
+        bridge_pol_weights /= bridge_pol_weights.sum()
 
     # Mild adduct boost on multi-adduct owners so [M+Na]+/[M+NH4]+/[M+CH2O2-H]-/[M+Cl]- aren't drowned by [M+H]+!
     add_names = list(sp_store.adducts.names)
@@ -533,6 +570,8 @@ def build_corpus_index(
         "n_multi_owner_mols": int(len(mo_mids_s)),
         "n_single_owner_mols": int(len(so_owners)),
         "so_mass_counts": so_mass_counts,
+        "n_bridge_dom_owners": int(len(bridge_dom_owners)),
+        "n_bridge_pol_owners": int(len(bridge_pol_owners)),
         "n_clean_db_decoys_mo": int(len(d_rows_s)),
         "n_clean_db_decoys_so": int(len(so_decoys)),
         "n_clean_switch1": int(len(owner_sw_rows)),
@@ -572,7 +611,53 @@ def build_corpus_index(
         so_formula=so_formula,
         so_weights=so_weights,
         sp_adduct_weight=sp_add_w,
+        sp_domain_id=sp_dom,
+        bridge_dom_owners=bridge_dom_owners,
+        bridge_dom_weights=bridge_dom_weights,
+        bridge_pol_owners=bridge_pol_owners,
+        bridge_pol_weights=bridge_pol_weights,
     )
+
+
+def _split_disjoint_views(
+    avail_p: np.ndarray,
+    sp_dom: np.ndarray | None,
+    sp_pol: np.ndarray,
+    rng: np.random.Generator,
+    *,
+    mode: str = "auto",
+) -> tuple[np.ndarray, np.ndarray, bool, int]:
+    """Split a molecule's scan pool into two disjoint view pools.
+
+    Returns `(pool_a, pool_b, is_disjoint, kind)` where `kind`:
+      0 = single scan (not disjoint), 1 = cross-domain, 2 = cross-polarity, 3 = random disjoint scans.
+    """
+    n = len(avail_p)
+    if n < 2:
+        return avail_p, avail_p, False, 0
+
+    if mode in ("auto", "dom") and sp_dom is not None:
+        doms = sp_dom[avail_p]
+        u_doms = np.unique(doms)
+        if len(u_doms) >= 2:
+            pick_d = rng.choice(u_doms, size=2, replace=False)
+            pa = avail_p[doms == pick_d[0]]
+            pb = avail_p[doms == pick_d[1]]
+            if len(pa) > 0 and len(pb) > 0:
+                return pa, pb, True, 1
+
+    if mode in ("auto", "pol"):
+        pols = sp_pol[avail_p]
+        pos_p = avail_p[pols == 1]
+        neg_p = avail_p[pols == 0]
+        if len(pos_p) > 0 and len(neg_p) > 0:
+            if rng.random() < 0.5:
+                return pos_p, neg_p, True, 2
+            return neg_p, pos_p, True, 2
+
+    perm = avail_p[rng.permutation(n)]
+    mid = max(1, n // 2)
+    return perm[:mid], perm[mid:], True, 3
 
 
 class TreeCrossBatchDataset(IterableDataset):
@@ -601,6 +686,10 @@ class TreeCrossBatchDataset(IterableDataset):
         n_switch_so: int = 4,
         n_gen_so: int = 2,
         perm_queries: int = 12,
+        bridge_pairs: int = 0,
+        bridge_s_max: int = 3,
+        cv_groups: int = 0,
+        smart_so_split: bool = False,
         seed: int = 0,
     ):
         super().__init__()
@@ -624,6 +713,10 @@ class TreeCrossBatchDataset(IterableDataset):
         self.n_switch_so = int(n_switch_so)
         self.n_gen_so = int(n_gen_so)
         self.perm_queries = int(perm_queries)
+        self.bridge_pairs = int(bridge_pairs)
+        self.bridge_s_max = int(bridge_s_max)
+        self.cv_groups = int(cv_groups)
+        self.smart_so_split = bool(smart_so_split)
         self.seed = seed
 
     def _open_stores(self):
@@ -708,7 +801,25 @@ class TreeCrossBatchDataset(IterableDataset):
             s_energy = np.zeros((B_q, S, 4), dtype=np.float32)
             s_deltas = np.full((B_q, S, 2), np.nan, dtype=np.float64)
 
-            def _fill_query_scans(bq: int, picked_p: np.ndarray) -> None:
+            def _fill_bag_into(
+                row_i: int,
+                picked_p: np.ndarray,
+                o_mz: np.ndarray,
+                o_pmz: np.ndarray,
+                o_w: np.ndarray,
+                o_pv: np.ndarray,
+                o_si: np.ndarray,
+                o_add: np.ndarray,
+                o_pol: np.ndarray,
+                o_ce: np.ndarray,
+                o_sv: np.ndarray,
+                o_sa: np.ndarray,
+                o_sp: np.ndarray,
+                o_sce: np.ndarray,
+                o_se: np.ndarray,
+                o_ann: np.ndarray | None = None,
+                o_sd: np.ndarray | None = None,
+            ) -> None:
                 n_sc = len(picked_p)
                 drop_ce_bag = rng.random() < self.ce_dropout
                 trunc_bag = rng.random() < self.trunc_prob
@@ -717,7 +828,7 @@ class TreeCrossBatchDataset(IterableDataset):
                     o_s, e_s = int(sp_part.peak_off[p_row]), int(sp_part.peak_off[p_row + 1])
                     p_mz = np.asarray(sp_part.mz[o_s:e_s], dtype=np.float64)
                     p_in = np.asarray(sp_part.inten[o_s:e_s], dtype=np.float32)
-                    p_an = np.asarray(sp_part.ann[o_s:e_s], dtype=np.uint8)
+                    p_an = np.asarray(sp_part.ann[o_s:e_s], dtype=np.uint8) if o_ann is not None else None
                     pmz_s = float(idx.sp_precursor_mz[p_row])
                     add_s = int(idx.sp_adduct_id[p_row])
                     pol_s = int(idx.sp_polarity[p_row])
@@ -739,7 +850,9 @@ class TreeCrossBatchDataset(IterableDataset):
                         if len(keep) < 2:
                             keep = top_idx
                         keep.sort()
-                        p_mz, p_sqrt, p_an = p_mz[keep], p_sqrt[keep], p_an[keep]
+                        p_mz, p_sqrt = p_mz[keep], p_sqrt[keep]
+                        if p_an is not None:
+                            p_an = p_an[keep]
 
                     # Water-filling dynamic quota redistributes unused peak slots evenly across remaining scans
                     rem_scans = max(1, n_sc - s_i)
@@ -748,32 +861,66 @@ class TreeCrossBatchDataset(IterableDataset):
                     if len(p_sqrt) > take:
                         sel = np.argpartition(p_sqrt, -take)[-take:]
                         sel.sort()
-                        p_mz, p_sqrt, p_an = p_mz[sel], p_sqrt[sel], p_an[sel]
+                        p_mz, p_sqrt = p_mz[sel], p_sqrt[sel]
+                        if p_an is not None:
+                            p_an = p_an[sel]
                     n_take = len(p_sqrt)
                     if n_take == 0 or p_cursor + n_take > P:
                         continue
                     # Normalize `sqrt(I)` AFTER `take` so every scan sums strictly to 1.0 (matches eval.py 100%!)
                     p_w = p_sqrt / max(float(p_sqrt.sum()), 1e-8)
 
-                    s_valid[bq, s_i] = True
-                    s_add[bq, s_i] = max(add_s, 0)
-                    s_pol[bq, s_i] = pol_s
-                    s_ce[bq, s_i] = ce_s
-                    s_energy[bq, s_i] = _scan_energy_features(p_mz, p_w, pmz_s)
-                    if 0 <= add_s < len(idx.adduct_deltas):
-                        s_deltas[bq, s_i] = idx.adduct_deltas[add_s]
+                    o_sv[row_i, s_i] = True
+                    o_sa[row_i, s_i] = max(add_s, 0)
+                    o_sp[row_i, s_i] = pol_s
+                    o_sce[row_i, s_i] = ce_s
+                    o_se[row_i, s_i] = _scan_energy_features(p_mz, p_w, pmz_s)
+                    if o_sd is not None and 0 <= add_s < len(idx.adduct_deltas):
+                        o_sd[row_i, s_i] = idx.adduct_deltas[add_s]
 
                     sl = slice(p_cursor, p_cursor + n_take)
-                    mz[bq, sl] = p_mz
-                    pmz[bq, sl] = pmz_s
-                    w[bq, sl] = p_w
-                    peak_valid[bq, sl] = True
-                    scan_idx[bq, sl] = s_i
-                    adduct[bq, sl] = max(add_s, 0)
-                    polarity[bq, sl] = pol_s
-                    ce[bq, sl] = ce_s
-                    ann_rec[bq, sl] = p_an
+                    o_mz[row_i, sl] = p_mz
+                    o_pmz[row_i, sl] = pmz_s
+                    o_w[row_i, sl] = p_w
+                    o_pv[row_i, sl] = True
+                    o_si[row_i, sl] = s_i
+                    o_add[row_i, sl] = max(add_s, 0)
+                    o_pol[row_i, sl] = pol_s
+                    o_ce[row_i, sl] = ce_s
+                    if o_ann is not None and p_an is not None:
+                        o_ann[row_i, sl] = p_an
                     p_cursor += n_take
+
+            def _fill_query_scans(bq: int, picked_p: np.ndarray) -> None:
+                _fill_bag_into(
+                    bq, picked_p, mz, pmz, w, peak_valid, scan_idx, adduct, polarity, ce,
+                    s_valid, s_add, s_pol, s_ce, s_energy, ann_rec, s_deltas,
+                )
+
+            so_view_disjoint = np.zeros((U_so,), dtype=np.bool_)
+
+            # Optional DualPol-Bridge cross-view arrays for the first `U_cv` multi-owner groups (`B_cv = U_cv * K`)
+            U_cv = min(self.cv_groups, U_mo) if (self.cv_groups > 0 and U_mo > 0) else 0
+            B_cv = U_cv * K
+            if B_cv > 0:
+                cv_q_idx = np.zeros((B_cv,), dtype=np.int64)
+                cv_valid = np.zeros((B_cv,), dtype=np.bool_)
+                cv_mz = np.zeros((B_cv, P), dtype=np.float64)
+                cv_pmz = np.zeros((B_cv, P), dtype=np.float32)
+                cv_w = np.zeros((B_cv, P), dtype=np.float32)
+                cv_peak_valid = np.zeros((B_cv, P), dtype=np.bool_)
+                cv_scan_idx = np.zeros((B_cv, P), dtype=np.int64)
+                cv_adduct = np.zeros((B_cv, P), dtype=np.int64)
+                cv_polarity = np.zeros((B_cv, P), dtype=np.int64)
+                cv_ce = np.full((B_cv, P, MAX_CE_VALUES), np.nan, dtype=np.float32)
+                cv_ann_rec = np.zeros((B_cv, P, ANN_BYTES), dtype=np.uint8)
+                cv_bag_formula = np.zeros((B_cv, N_ELEMENTS), dtype=np.int16)
+                cv_s_valid = np.zeros((B_cv, S), dtype=np.bool_)
+                cv_s_add = np.zeros((B_cv, S), dtype=np.int64)
+                cv_s_pol = np.zeros((B_cv, S), dtype=np.int64)
+                cv_s_ce = np.full((B_cv, S, MAX_CE_VALUES), np.nan, dtype=np.float32)
+                cv_s_energy = np.zeros((B_cv, S, 4), dtype=np.float32)
+                cv_s_deltas = np.full((B_cv, S, 2), np.nan, dtype=np.float64)
 
             # 1. Single-owner groups (`u = 0 .. U_so - 1`): 1 owner + switch1 + gen_far + DB decoys, shared slate across K views!
             for u in range(U_so):
@@ -844,12 +991,18 @@ class TreeCrossBatchDataset(IterableDataset):
 
                 sp0, sp1 = int(idx.owner_spec_off[m_id]), int(idx.owner_spec_off[m_id + 1])
                 avail_p = idx.owner_spec_rows[sp0:sp1]
-                # Draw disjoint scan partitions across K views when >= K scans exist (true multi-view diversity!)
-                if len(avail_p) >= K:
+                # Draw disjoint scan partitions across K views (prioritizing cross-domain -> cross-polarity when enabled!)
+                if self.smart_so_split and K == 2:
+                    pa, pb, is_disj, _ = _split_disjoint_views(avail_p, idx.sp_domain_id, idx.sp_polarity, rng, mode="auto")
+                    view_pools = [pa, pb]
+                    so_view_disjoint[u] = is_disj
+                elif len(avail_p) >= K:
                     perm_sp = _pick_scans(avail_p, min(len(avail_p), K * S))
                     view_pools = [perm_sp[k::K] for k in range(K)]
+                    so_view_disjoint[u] = True
                 else:
                     view_pools = [avail_p for _ in range(K)]
+                    so_view_disjoint[u] = False
 
                 for k in range(K):
                     bq = u * K + k
@@ -976,11 +1129,92 @@ class TreeCrossBatchDataset(IterableDataset):
                     owner_id = int(chosen[k])
                     sp0, sp1 = int(idx.owner_spec_off[owner_id]), int(idx.owner_spec_off[owner_id + 1])
                     avail_p = idx.owner_spec_rows[sp0:sp1]
-                    if len(avail_p) == 1 or rng.random() < self.single_scan_prob:
-                        n_sc = 1
+                    if i_mo < U_cv:
+                        cv_i = i_mo * K + k
+                        cv_q_idx[cv_i] = bq
+                        cv_bag_formula[cv_i] = idx.grp_formula[g]
+                        pa, pb, is_disj, _ = _split_disjoint_views(
+                            avail_p, idx.sp_domain_id, idx.sp_polarity, rng, mode="auto"
+                        )
+                        n_sc_a = 1 if (len(pa) == 1 or rng.random() < self.single_scan_prob) else int(rng.integers(2, min(S, len(pa)) + 1))
+                        _fill_query_scans(bq, _pick_scans(pa, n_sc_a))
+                        n_sc_b = 1 if (len(pb) == 1 or rng.random() < self.single_scan_prob) else int(rng.integers(2, min(S, len(pb)) + 1))
+                        _fill_bag_into(
+                            cv_i, _pick_scans(pb, n_sc_b),
+                            cv_mz, cv_pmz, cv_w, cv_peak_valid, cv_scan_idx, cv_adduct, cv_polarity, cv_ce,
+                            cv_s_valid, cv_s_add, cv_s_pol, cv_s_ce, cv_s_energy, cv_ann_rec, cv_s_deltas,
+                        )
+                        cv_valid[cv_i] = bool(is_disj and s_valid[bq].any() and cv_s_valid[cv_i].any())
                     else:
-                        n_sc = int(rng.integers(2, min(S, len(avail_p)) + 1))
-                    _fill_query_scans(bq, _pick_scans(avail_p, n_sc))
+                        if len(avail_p) == 1 or rng.random() < self.single_scan_prob:
+                            n_sc = 1
+                        else:
+                            n_sc = int(rng.integers(2, min(S, len(avail_p)) + 1))
+                        _fill_query_scans(bq, _pick_scans(avail_p, n_sc))
+
+            # 2b. Optional dedicated cross-domain & cross-polarity bridge pairs (`2 * B_br` bags, `MultiScanBagEncoder` only!)
+            B_br = 0
+            if self.bridge_pairs > 0:
+                dom_o = idx.bridge_dom_owners
+                dom_w = idx.bridge_dom_weights
+                pol_o = idx.bridge_pol_owners
+                pol_w = idx.bridge_pol_weights
+                n_dom_avail = len(dom_o) if dom_o is not None else 0
+                n_pol_avail = len(pol_o) if pol_o is not None else 0
+                if n_dom_avail > 0 or n_pol_avail > 0:
+                    B_br = self.bridge_pairs
+                    S_br = max(1, self.bridge_s_max)
+                    if n_dom_avail > 0 and n_pol_avail > 0:
+                        B_dom = B_br // 2
+                        B_pol = B_br - B_dom
+                    elif n_dom_avail > 0:
+                        B_dom, B_pol = B_br, 0
+                    else:
+                        B_dom, B_pol = 0, B_br
+
+                    br_owners = np.empty(B_br, dtype=np.int64)
+                    br_is_dom = np.zeros(B_br, dtype=np.bool_)
+                    if B_dom > 0:
+                        pick_d = rng.choice(n_dom_avail, size=B_dom, replace=(B_dom > n_dom_avail), p=dom_w)
+                        br_owners[:B_dom] = dom_o[pick_d]
+                        br_is_dom[:B_dom] = True
+                    if B_pol > 0:
+                        pick_p = rng.choice(n_pol_avail, size=B_pol, replace=(B_pol > n_pol_avail), p=pol_w)
+                        br_owners[B_dom:] = pol_o[pick_p]
+
+                    br_hash = idx.owner_hash[br_owners].astype(np.int64)
+                    br_mz = np.zeros((2 * B_br, P), dtype=np.float64)
+                    br_pmz = np.zeros((2 * B_br, P), dtype=np.float32)
+                    br_w = np.zeros((2 * B_br, P), dtype=np.float32)
+                    br_peak_valid = np.zeros((2 * B_br, P), dtype=np.bool_)
+                    br_scan_idx = np.zeros((2 * B_br, P), dtype=np.int64)
+                    br_adduct = np.zeros((2 * B_br, P), dtype=np.int64)
+                    br_polarity = np.zeros((2 * B_br, P), dtype=np.int64)
+                    br_ce = np.full((2 * B_br, P, MAX_CE_VALUES), np.nan, dtype=np.float32)
+                    br_s_valid = np.zeros((2 * B_br, S_br), dtype=np.bool_)
+                    br_s_add = np.zeros((2 * B_br, S_br), dtype=np.int64)
+                    br_s_pol = np.zeros((2 * B_br, S_br), dtype=np.int64)
+                    br_s_ce = np.full((2 * B_br, S_br, MAX_CE_VALUES), np.nan, dtype=np.float32)
+                    br_s_energy = np.zeros((2 * B_br, S_br, 4), dtype=np.float32)
+
+                    for bi in range(B_br):
+                        m_id = int(br_owners[bi])
+                        sp0, sp1 = int(idx.owner_spec_off[m_id]), int(idx.owner_spec_off[m_id + 1])
+                        avail_p = idx.owner_spec_rows[sp0:sp1]
+                        mode_bi = "dom" if br_is_dom[bi] else "pol"
+                        pa, pb, _, _ = _split_disjoint_views(avail_p, idx.sp_domain_id, idx.sp_polarity, rng, mode=mode_bi)
+                        n_sc_a = 1 if (len(pa) == 1 or rng.random() < self.single_scan_prob) else int(rng.integers(2, min(S_br, len(pa)) + 1))
+                        n_sc_b = 1 if (len(pb) == 1 or rng.random() < self.single_scan_prob) else int(rng.integers(2, min(S_br, len(pb)) + 1))
+                        _fill_bag_into(
+                            bi, _pick_scans(pa, n_sc_a),
+                            br_mz, br_pmz, br_w, br_peak_valid, br_scan_idx, br_adduct, br_polarity, br_ce,
+                            br_s_valid, br_s_add, br_s_pol, br_s_ce, br_s_energy,
+                        )
+                        _fill_bag_into(
+                            B_br + bi, _pick_scans(pb, n_sc_b),
+                            br_mz, br_pmz, br_w, br_peak_valid, br_scan_idx, br_adduct, br_polarity, br_ce,
+                            br_s_valid, br_s_add, br_s_pol, br_s_ce, br_s_energy,
+                        )
 
             # Build single-source-of-truth `perm_q_idx` for paired unbiased anti-prior (`src_1 = closest-pmz`, `src_2 = random`):
             # Covers 100% of single-owner groups (`u = 0..U_so-1`) plus `U_p - U_so` multi-owner groups!
@@ -1067,6 +1301,43 @@ class TreeCrossBatchDataset(IterableDataset):
                 out_host["perm_q_idx"] = perm_q_idx
             if perm_ann is not None:
                 out_host["perm_ann"] = perm_ann
+            if U_so > 0:
+                out_host["so_view_disjoint"] = so_view_disjoint
+            if B_cv > 0:
+                out_host["cv_q_idx"] = cv_q_idx
+                out_host["cv_valid"] = cv_valid
+                out_host["cv_mz"] = cv_mz
+                out_host["cv_pmz"] = cv_pmz
+                out_host["cv_w"] = cv_w
+                out_host["cv_peak_valid"] = cv_peak_valid
+                out_host["cv_scan_idx"] = cv_scan_idx
+                out_host["cv_adduct"] = cv_adduct
+                out_host["cv_polarity"] = cv_polarity
+                out_host["cv_ce"] = cv_ce
+                out_host["cv_ann_rec"] = cv_ann_rec
+                out_host["cv_bag_formula"] = cv_bag_formula
+                out_host["cv_s_valid"] = cv_s_valid
+                out_host["cv_s_add"] = cv_s_add
+                out_host["cv_s_pol"] = cv_s_pol
+                out_host["cv_s_ce"] = cv_s_ce
+                out_host["cv_s_energy"] = cv_s_energy
+                out_host["cv_s_deltas"] = cv_s_deltas
+            if B_br > 0:
+                out_host["br_hash"] = br_hash
+                out_host["br_is_dom"] = br_is_dom
+                out_host["br_mz"] = br_mz
+                out_host["br_pmz"] = br_pmz
+                out_host["br_w"] = br_w
+                out_host["br_peak_valid"] = br_peak_valid
+                out_host["br_scan_idx"] = br_scan_idx
+                out_host["br_adduct"] = br_adduct
+                out_host["br_polarity"] = br_polarity
+                out_host["br_ce"] = br_ce
+                out_host["br_s_valid"] = br_s_valid
+                out_host["br_s_add"] = br_s_add
+                out_host["br_s_pol"] = br_s_pol
+                out_host["br_s_ce"] = br_s_ce
+                out_host["br_s_energy"] = br_s_energy
             yield out_host
 
 
@@ -1474,13 +1745,20 @@ class GpuFragmentAssembler:
             f_cuts_ref = out["f_cuts"]
             out["mol_n_frags"] = f_len_t.float()
 
-        # 1. Expand compact `ann_rec (B_q, P, ANN_BYTES)` -> `ann (B_q, P, N_ANN)` int16
+        # 1. Expand compact `ann_rec (B_q, P, ANN_BYTES)` -> `ann (B_q, P, N_ANN)` int16 (plus optional `cv_ann`)
         B_q, P = out["mz"].shape
         ann = torch.empty((B_q, P, N_ANN), dtype=torch.int16, device=dev)
         _expand(out["ann_rec"], out["bag_formula"][:, None, :], ann)
         out["ann"] = ann
 
-        # 2. Zero-sync single-kernel multi-adduct multi-scan GPU fragment matching (real + optional swapped perm slice)
+        has_cv = "cv_mz" in host_batch and "cv_q_idx" in host_batch
+        B_cv = int(out["cv_mz"].shape[0]) if has_cv else 0
+        if has_cv:
+            cv_ann = torch.empty((B_cv, P, N_ANN), dtype=torch.int16, device=dev)
+            _expand(out["cv_ann_rec"], out["cv_bag_formula"][:, None, :], cv_ann)
+            out["cv_ann"] = cv_ann
+
+        # 2. Zero-sync single-kernel multi-adduct multi-scan GPU fragment matching (real + perm + optional cv slice)
         C = out["cand_mol"].shape[1]
         A = self.a_max
         S = out["s_valid"].shape[1]
@@ -1504,6 +1782,15 @@ class GpuFragmentAssembler:
             perm_q_np = None
             perm_frag_code = perm_frag_stat = perm_frag_atoms = None
 
+        if has_cv:
+            cv_q_np = np.asarray(host_batch["cv_q_idx"], dtype=np.int64)
+            cv_frag_code = torch.zeros((B_cv * C, P), dtype=torch.int32, device=dev)
+            cv_frag_stat = torch.zeros((B_cv * C, P, N_FRAGMENT_STATS), dtype=torch.float32, device=dev)
+            cv_frag_atoms = torch.zeros((B_cv * C, P, A), dtype=torch.uint8, device=dev)
+        else:
+            cv_q_np = None
+            cv_frag_code = cv_frag_stat = cv_frag_atoms = None
+
         n_frags = int(f_len_t.sum().item())
         if n_frags > 0 and dev.type == "cuda":
             from casmi.kernels.fragment_match import fragment_masses, match_fragments
@@ -1524,7 +1811,7 @@ class GpuFragmentAssembler:
             frag_hi = torch.where(hi_off >= 0, hi_off + loc_f, -1)
             masses = fragment_masses(f_lo_ref, f_hi_ref, frag_src, frag_hi, mol_f, atom_mass)
 
-            # Build ALL (real + swapped perm) active (pair, scan) indices on CPU -> ZERO torch.nonzero GPU syncs!
+            # Build ALL (real + swapped perm + optional cv) active (pair, scan) indices on CPU -> ZERO GPU syncs!
             sv_np = np.asarray(host_batch["s_valid"], dtype=np.bool_)
             sd_np = np.asarray(host_batch["s_deltas"], dtype=np.float64)
             cv_np = np.asarray(host_batch["cand_valid"], dtype=np.bool_)
@@ -1539,6 +1826,9 @@ class GpuFragmentAssembler:
             r_spec = (rb * S + rs).astype(np.int32)
             r_bc = (rb * C + rc).astype(np.int64)
 
+            mol_parts = [r_mol]
+            spec_parts = [r_spec]
+
             if B_p > 0 and perm_q_np is not None:
                 p_s_ok = s_ok_np[perm_q_np]  # (B_p, S)
                 perm_mask = cv_np[:B_p, :, None] & p_s_ok[:, None, :]
@@ -1548,12 +1838,32 @@ class GpuFragmentAssembler:
                 pm_mol = cm_np[pb, pc].astype(np.int32)
                 pm_spec = (p_src_b * S + ps).astype(np.int32)
                 pm_bc = (pb * C + pc).astype(np.int64)
-                all_mol = np.concatenate([r_mol, pm_mol])
-                all_spec = np.concatenate([r_spec, pm_spec])
+                mol_parts.append(pm_mol)
+                spec_parts.append(pm_spec)
             else:
                 n_perm = 0
-                all_mol = r_mol
-                all_spec = r_spec
+                pm_bc = None
+
+            if has_cv and cv_q_np is not None:
+                cv_sv_np = np.asarray(host_batch["cv_s_valid"], dtype=np.bool_)
+                cv_sd_np = np.asarray(host_batch["cv_s_deltas"], dtype=np.float64)
+                cv_s_ok_np = cv_sv_np & (~np.isnan(cv_sd_np[..., 0]))
+                cv_cvalid = cv_np[cv_q_np]
+                cv_cmol = cm_np[cv_q_np]
+                cv_mask = cv_cvalid[:, :, None] & cv_s_ok_np[:, None, :]
+                cb, cc, cs = np.nonzero(cv_mask)
+                n_cv = len(cb)
+                c_mol = cv_cmol[cb, cc].astype(np.int32)
+                c_spec = (B_q * S + cb * S + cs).astype(np.int32)
+                c_bc = (cb * C + cc).astype(np.int64)
+                mol_parts.append(c_mol)
+                spec_parts.append(c_spec)
+            else:
+                n_cv = 0
+                c_bc = None
+
+            all_mol = np.concatenate(mol_parts) if len(mol_parts) > 1 else mol_parts[0]
+            all_spec = np.concatenate(spec_parts) if len(spec_parts) > 1 else spec_parts[0]
 
             n_tot = len(all_mol)
             if n_tot > 0:
@@ -1566,8 +1876,20 @@ class GpuFragmentAssembler:
                     torch.full((B_q, S, P), -1e9, dtype=out["mz"].dtype, device=dev),
                 ).reshape(B_q * S, P).contiguous()
                 deltas_flat = out["s_deltas"].reshape(B_q * S, 2).contiguous()
-                n_q = torch.full((B_q * S,), P, dtype=torch.int32, device=dev)
                 is_s_flat = is_s_all.reshape(B_q * S, P)
+
+                if has_cv:
+                    cv_is_s_all = out["cv_peak_valid"][:, None, :] & (out["cv_scan_idx"][:, None, :] == ar_s)
+                    cv_q_mz_flat = torch.where(
+                        cv_is_s_all,
+                        out["cv_mz"][:, None, :].expand(B_cv, S, P),
+                        torch.full((B_cv, S, P), -1e9, dtype=out["cv_mz"].dtype, device=dev),
+                    ).reshape(B_cv * S, P)
+                    q_mz_flat = torch.cat([q_mz_flat, cv_q_mz_flat], dim=0).contiguous()
+                    deltas_flat = torch.cat([deltas_flat, out["cv_s_deltas"].reshape(B_cv * S, 2)], dim=0).contiguous()
+                    is_s_flat = torch.cat([is_s_flat, cv_is_s_all.reshape(B_cv * S, P)], dim=0)
+
+                n_q = torch.full((q_mz_flat.shape[0],), P, dtype=torch.int32, device=dev)
 
                 p_mol_t = torch.from_numpy(all_mol).to(dev)
                 p_spec_t = torch.from_numpy(all_spec).to(dev)
@@ -1590,12 +1912,20 @@ class GpuFragmentAssembler:
                     frag_stat.index_add_(0, r_bc_t, o_stat[:n_real] * m_r[..., None].to(o_stat.dtype))
                     frag_atoms.index_add_(0, r_bc_t, o_atoms[:n_real, :, :A] * m_r[..., None].to(torch.uint8))
 
-                if n_perm > 0 and perm_frag_code is not None:
-                    m_p = is_s_flat[p_spec_t[n_real:].long()]
+                off_p = n_real + n_perm
+                if n_perm > 0 and perm_frag_code is not None and pm_bc is not None:
+                    m_p = is_s_flat[p_spec_t[n_real:off_p].long()]
                     pm_bc_t = torch.from_numpy(pm_bc).to(dev)
-                    perm_frag_code.index_add_(0, pm_bc_t, (o_code[n_real:].to(torch.int32) * m_p.to(torch.int32)))
-                    perm_frag_stat.index_add_(0, pm_bc_t, o_stat[n_real:] * m_p[..., None].to(o_stat.dtype))
-                    perm_frag_atoms.index_add_(0, pm_bc_t, o_atoms[n_real:, :, :A] * m_p[..., None].to(torch.uint8))
+                    perm_frag_code.index_add_(0, pm_bc_t, (o_code[n_real:off_p].to(torch.int32) * m_p.to(torch.int32)))
+                    perm_frag_stat.index_add_(0, pm_bc_t, o_stat[n_real:off_p] * m_p[..., None].to(o_stat.dtype))
+                    perm_frag_atoms.index_add_(0, pm_bc_t, o_atoms[n_real:off_p, :, :A] * m_p[..., None].to(torch.uint8))
+
+                if n_cv > 0 and cv_frag_code is not None and c_bc is not None:
+                    m_c = is_s_flat[p_spec_t[off_p:].long()]
+                    c_bc_t = torch.from_numpy(c_bc).to(dev)
+                    cv_frag_code.index_add_(0, c_bc_t, (o_code[off_p:].to(torch.int32) * m_c.to(torch.int32)))
+                    cv_frag_stat.index_add_(0, c_bc_t, o_stat[off_p:] * m_c[..., None].to(o_stat.dtype))
+                    cv_frag_atoms.index_add_(0, c_bc_t, o_atoms[off_p:, :, :A] * m_c[..., None].to(torch.uint8))
 
         out["frag_code"] = frag_code.to(torch.uint8).view(B_q, C, P)
         out["frag_stat"] = frag_stat.view(B_q, C, P, N_FRAGMENT_STATS)
@@ -1604,4 +1934,8 @@ class GpuFragmentAssembler:
             out["perm_frag_code"] = perm_frag_code.to(torch.uint8).view(B_p, C, P)
             out["perm_frag_stat"] = perm_frag_stat.view(B_p, C, P, N_FRAGMENT_STATS)
             out["perm_frag_atoms"] = perm_frag_atoms.bool().view(B_p, C, P, A)
+        if has_cv and cv_frag_code is not None:
+            out["cv_frag_code"] = cv_frag_code.to(torch.uint8).view(B_cv, C, P)
+            out["cv_frag_stat"] = cv_frag_stat.view(B_cv, C, P, N_FRAGMENT_STATS)
+            out["cv_frag_atoms"] = cv_frag_atoms.bool().view(B_cv, C, P, A)
         return out

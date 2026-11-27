@@ -504,8 +504,7 @@ def test_treecross_v6_single_owner_perm_centering_mass_weights_and_unmuted_scale
     batch["pmz"][2:4] = 640.0
     batch["pmz"][4:6] = 280.0
 
-    # Verify EXACT algebraic f(c) invariance of SO ce_cent term:
-    # Adding arbitrary candidate-only prior `bias` to BOTH `score` and `score_perm` MUST leave SO centered CE unchanged!
+    # Verify v6.1 clean SO handling: SO uses `ce_adj` (ZERO CE grad into `score_perm`), while MO uses donor-centered CE!
     B_q, C = 6, 4
     base = torch.randn((B_q, C), dtype=torch.float32)
     p_base = torch.randn((4, C), dtype=torch.float32) * 0.2
@@ -517,14 +516,16 @@ def test_treecross_v6_single_owner_perm_centering_mass_weights_and_unmuted_scale
         log_tau_bi=torch.tensor(2.0),
         aux_peak_pred=None,
     )
-    # With ce_cent_frac=1.0, ce_match is 100% centered (MO donor-centered + SO perm-centered) -> invariant to bias!
+    # On purely MO groups, ce_cent_frac=1.0 is 100% donor-centered -> exact f(c) invariance!
+    b_mo = dict(batch)
+    b_mo["group_is_mo"] = torch.tensor([True, True, True], dtype=torch.bool)
     l0 = compute_treecross_loss(
         TreeCrossOut(score=base, score_perm=p_base, **dummy),
-        batch, u_groups=3, k_mem=2, ce_cent_frac=1.0, bi_weight=0.0, aux_peak_weight=0.0,
+        b_mo, u_groups=3, k_mem=2, ce_cent_frac=1.0, bi_weight=0.0, aux_peak_weight=0.0,
     )
     l1 = compute_treecross_loss(
         TreeCrossOut(score=base + bias, score_perm=p_base + bias, **dummy),
-        batch, u_groups=3, k_mem=2, ce_cent_frac=1.0, bi_weight=0.0, aux_peak_weight=0.0,
+        b_mo, u_groups=3, k_mem=2, ce_cent_frac=1.0, bi_weight=0.0, aux_peak_weight=0.0,
     )
     assert abs(l0.ce_match.item() - l1.ce_match.item()) < 1e-5
     # And anti-prior fires strongly on bias!
@@ -582,3 +583,135 @@ def test_treecross_optimizer_and_ema_step():
     with ema.applied():
         s = model(batch).score
     assert torch.isfinite(s).all()
+
+
+def test_dualpol_bridge_view_split_f_invariance_and_grad_flow():
+    """Verify _split_disjoint_views, DualPol-Bridge forward/backward, and exact f(c) invariance of cv_ce & cv_kl."""
+    import numpy as np
+
+    from casmi.treecross.data import _split_disjoint_views
+
+    rng = np.random.default_rng(42)
+    sp_dom = np.array([0, 0, 1, 1, 2, 2], dtype=np.int16)
+    sp_pol = np.array([1, 0, 1, 0, 1, 1], dtype=np.int8)
+
+    # 1. Cross-domain split takes priority in mode="auto" and mode="dom"
+    pa, pb, disj, kind = _split_disjoint_views(np.array([0, 1, 2, 3]), sp_dom, sp_pol, rng, mode="auto")
+    assert disj and kind == 1
+    assert set(sp_dom[pa]).isdisjoint(set(sp_dom[pb]))
+    assert set(pa).isdisjoint(set(pb))
+
+    # 2. Cross-polarity split when single domain has both pos & neg
+    pa2, pb2, disj2, kind2 = _split_disjoint_views(np.array([0, 1]), sp_dom, sp_pol, rng, mode="auto")
+    assert disj2 and kind2 == 2
+    assert set(sp_pol[pa2]) != set(sp_pol[pb2])
+    assert set(pa2).isdisjoint(set(pb2))
+
+    # 3. Random disjoint split when single domain & single polarity with >=2 scans
+    pa3, pb3, disj3, kind3 = _split_disjoint_views(np.array([4, 5]), sp_dom, sp_pol, rng, mode="auto")
+    assert disj3 and kind3 == 3
+    assert set(pa3).isdisjoint(set(pb3))
+
+    # 4. Single scan -> not disjoint
+    pa4, pb4, disj4, kind4 = _split_disjoint_views(np.array([4]), sp_dom, sp_pol, rng, mode="auto")
+    assert (not disj4) and kind4 == 0
+
+    # 5. Exact algebraic f(c) prior invariance of `cv_ce` and `cv_kl` (both MO donor-centered & SO perm-centered!)
+    torch.manual_seed(11)
+    batch = _synthetic_batch(u_groups=3, k_mem=2, cands=4, perm_queries=4, seed=11)
+    batch["group_is_mo"] = torch.tensor([False, True, True], dtype=torch.bool)
+    batch["so_view_disjoint"] = torch.tensor([True], dtype=torch.bool)
+    batch["truth_slot"][1] = 0
+    batch["truth_hash"][1] = batch["truth_hash"][0]
+    batch["cv_q_idx"] = torch.tensor([2, 3], dtype=torch.int64)
+    batch["cv_valid"] = torch.tensor([True, True], dtype=torch.bool)
+    batch["br_hash"] = torch.tensor([9001, 9002, 9003, 9004], dtype=torch.int64)
+    batch["br_is_dom"] = torch.tensor([True, True, False, False], dtype=torch.bool)
+
+    B_q, C = 6, 4
+    base = torch.randn((B_q, C), dtype=torch.float32)
+    p_base = torch.randn((4, C), dtype=torch.float32) * 0.2
+    cv_base = torch.randn((2, C), dtype=torch.float32)
+    bias = torch.tensor([[3.5, -2.0, 1.0, -2.5]], dtype=torch.float32)
+    za = torch.nn.functional.normalize(torch.randn(4, 32), dim=-1)
+    zb = torch.nn.functional.normalize(torch.randn(4, 32), dim=-1)
+    zcv = torch.nn.functional.normalize(torch.randn(2, 32), dim=-1)
+    dummy = dict(
+        poe_bias=torch.zeros((B_q, C)),
+        z_spec=torch.nn.functional.normalize(torch.randn(B_q, 32), dim=-1),
+        z_mol=torch.nn.functional.normalize(torch.randn(12, 32), dim=-1),
+        log_tau_bi=torch.tensor(2.0),
+        z_bridge_a=za,
+        z_bridge_b=zb,
+        z_spec_cv=zcv,
+        log_tau_view=torch.tensor(2.2),
+    )
+    l0 = compute_treecross_loss(
+        TreeCrossOut(score=base, score_perm=p_base, score_cv=cv_base, **dummy),
+        batch, u_groups=3, k_mem=2, bi_weight=0.0, aux_peak_weight=0.0,
+        view_bridge_weight=0.40, cv_ce_weight=0.25, cv_kl_weight=0.25,
+    )
+    l1 = compute_treecross_loss(
+        TreeCrossOut(score=base + bias, score_perm=p_base + bias, score_cv=cv_base + bias, **dummy),
+        batch, u_groups=3, k_mem=2, bi_weight=0.0, aux_peak_weight=0.0,
+        view_bridge_weight=0.40, cv_ce_weight=0.25, cv_kl_weight=0.25,
+    )
+    assert abs(l0.cv_ce.item() - l1.cv_ce.item()) < 1e-5
+    assert abs(l0.cv_kl.item() - l1.cv_kl.item()) < 1e-5
+    assert l0.view_bridge.item() > 0.0 and l0.cv_kl.item() >= 0.0
+
+    # Verify SO centering detaches `score_perm` so CE/KL NEVER push `score_perm(truth)` negative!
+    p_req = p_base.clone().requires_grad_(True)
+    l_det = compute_treecross_loss(
+        TreeCrossOut(score=base, score_perm=p_req, score_cv=cv_base, **dummy),
+        batch, u_groups=3, k_mem=2, ce_cent_frac=1.0,
+        perm_var_weight=0.0, perm_pair_weight=0.0, perm_cov_weight=0.0,
+        xform_weight=0.0, bi_weight=0.0, aux_peak_weight=0.0,
+        view_bridge_weight=0.0, cv_ce_weight=0.0, cv_kl_weight=0.25,
+    )
+    l_det.total.backward()
+    assert p_req.grad is None or p_req.grad.abs().max().item() < 1e-7
+
+    # 6. End-to-end DualPol-Bridge forward + backward (gradients reach spec encoder, log_tau_view, CrossHead!)
+    cfg = _tiny_cfg()
+    cfg.use_yield_head = True
+    cfg.use_view_bridge = True
+    cfg.use_tree_bias = False
+    cfg.frag_dropout = 0.08
+    model = TreeCrossFormer(cfg).train()
+
+    # Attach synthetic br_* (4 pairs = 8 bags, S_br=2) and cv_* (2 bags, S=2) tensors
+    batch["br_mz"] = batch["mz"][:4].repeat(2, 1)
+    batch["br_pmz"] = batch["pmz"][:4].repeat(2, 1)
+    batch["br_w"] = batch["w"][:4].repeat(2, 1)
+    batch["br_peak_valid"] = batch["peak_valid"][:4].repeat(2, 1)
+    batch["br_scan_idx"] = batch["scan_idx"][:4].repeat(2, 1)
+    batch["br_adduct"] = batch["adduct"][:4].repeat(2, 1)
+    batch["br_polarity"] = torch.cat([torch.ones_like(batch["polarity"][:4]), torch.zeros_like(batch["polarity"][:4])], dim=0)
+    batch["br_ce"] = batch["ce"][:4].repeat(2, 1, 1)
+    batch["br_s_valid"] = batch["s_valid"][:4].repeat(2, 1)
+    batch["br_s_add"] = batch["s_add"][:4].repeat(2, 1)
+    batch["br_s_pol"] = torch.cat([torch.ones_like(batch["s_pol"][:4]), torch.zeros_like(batch["s_pol"][:4])], dim=0)
+    batch["br_s_ce"] = batch["s_ce"][:4].repeat(2, 1, 1)
+    batch["br_s_energy"] = batch["s_energy"][:4].repeat(2, 1, 1)
+
+    for k in ("mz", "pmz", "w", "peak_valid", "scan_idx", "adduct", "polarity", "ce",
+              "s_valid", "s_add", "s_pol", "s_ce", "s_energy", "ann",
+              "frag_code", "frag_stat", "frag_atoms"):
+        batch[f"cv_{k}"] = batch[k][2:4].clone()
+
+    out = model(batch, compute_aux=True, compute_perm=True, k_mem=2)
+    assert out.z_bridge_a is not None and out.z_bridge_a.shape == (4, 32)
+    assert out.z_bridge_b is not None and out.z_bridge_b.shape == (4, 32)
+    assert out.z_spec_cv is not None and out.z_spec_cv.shape == (2, 32)
+    assert out.score_cv is not None and out.score_cv.shape == (2, 4)
+
+    lo = compute_treecross_loss(
+        out, batch, u_groups=3, k_mem=2,
+        view_bridge_weight=0.40, cv_ce_weight=0.25, cv_kl_weight=0.25,
+    )
+    assert torch.isfinite(lo.total) and torch.isfinite(lo.view_bridge) and torch.isfinite(lo.cv_ce) and torch.isfinite(lo.cv_kl)
+    lo.total.backward()
+    assert model.log_tau_view is not None and model.log_tau_view.grad is not None and torch.isfinite(model.log_tau_view.grad)
+    assert model.spec.embed_out.weight.grad is not None and model.spec.embed_out.weight.grad.abs().sum() > 0
+    assert model.score_head.weight.grad is not None and torch.isfinite(model.score_head.weight.grad).all()

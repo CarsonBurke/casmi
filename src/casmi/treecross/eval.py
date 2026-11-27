@@ -219,6 +219,7 @@ def score_panel(
     trunc_top30: bool = False,
     disable_tree_bias: bool = False,
     disable_mist_bias: bool = False,
+    sort_scans: bool = False,
 ) -> pl.DataFrame:
     """Score any eval panel with TreeCrossFormer (exact multi-scan + multi-adduct GPU fragment matching)."""
     cfg = model.cfg
@@ -308,8 +309,24 @@ def score_panel(
             cand_mol[bi, :nc] = [r2m[int(r)] for r in rw.tolist()]
             cand_valid[bi, :nc] = True
             sids = list(q_map.get(g_qids[gi], ()))
-            # Evenly stride up to S scans if query has > S scans (preserves full CE spread!)
+            # Evenly stride up to S scans if query has > S scans; optionally sort by (pol, adduct, CE, -peaks, sid)
+            # so striding strictly preserves dual-polarity coverage and full collision-energy spread!
             if len(sids) > S:
+                if sort_scans:
+                    def _scan_sort_key(sid_x: int) -> tuple:
+                        chg_x = int(sp_chg[sid_x]) if sp_chg is not None else 1
+                        pol_x = 1 if chg_x > 0 else (0 if chg_x < 0 else 2)
+                        add_x = int(sp_add[sid_x])
+                        ce_x = sp_ce[sid_x]
+                        if np.ndim(ce_x) == 0:
+                            ce_val = float(ce_x) if np.isfinite(ce_x) else -1.0
+                        else:
+                            fin = ce_x[np.isfinite(ce_x)]
+                            ce_val = float(fin.mean()) if len(fin) > 0 else -1.0
+                        n_pk = int(sp_off[sid_x + 1] - sp_off[sid_x])
+                        return (pol_x, add_x, ce_val, -n_pk, int(sid_x))
+
+                    sids = sorted(sids, key=_scan_sort_key)
                 pick = np.linspace(0, len(sids) - 1, S).round().astype(np.int64)
                 sids = [sids[int(k)] for k in pick]
             n_sc = len(sids)
@@ -489,6 +506,7 @@ def run_eval_gate(
     include_h1: bool = True,
     eval_s_max: int = 8,
     eval_p_max: int = 128,
+    sort_scans: bool = False,
 ) -> dict:
     t0 = time.monotonic()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -497,6 +515,7 @@ def run_eval_gate(
     mc.setdefault("use_cleaved_bond", False)
     mc.setdefault("use_intensity_budget", False)
     mc.setdefault("use_yield_head", False)
+    mc.setdefault("use_view_bridge", False)
     mc.setdefault("frag_dropout", 0.0)
     mc.setdefault("grad_checkpoint_layers", False)
     mcfg = TreeCrossConfig(**mc)
@@ -505,7 +524,13 @@ def run_eval_gate(
     model.eval()
     out_dir.mkdir(parents=True, exist_ok=True)
     fp_root = ROOT / "data/tmp/gemini_20261125/fp_sidecars"
-    results: dict = {"ckpt": str(ckpt_path), "step": ck.get("step"), "eval_s_max": eval_s_max, "eval_p_max": eval_p_max}
+    results: dict = {
+        "ckpt": str(ckpt_path),
+        "step": ck.get("step"),
+        "eval_s_max": eval_s_max,
+        "eval_p_max": eval_p_max,
+        "sort_scans": bool(sort_scans),
+    }
 
     # 1. NP500/table & NP500/table_perm (kin2 top-64) + B_tree=0 ablation + 5-fold OOF fusion with e2e_v7!
     if include_np500:
@@ -522,7 +547,7 @@ def run_eval_gate(
             sub = sub.with_columns(pl.col("_prop").rank(method="ordinal", descending=True).over("qid").alias("_prk")).filter(pl.col("_prk") <= 64)
             sc = score_panel(
                 model, qdf, sub, tdir / "spectra", tdir / "packed", fp_root / "np500", device,
-                chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max,
+                chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max, sort_scans=sort_scans,
             )
             sc.write_parquet(out_dir / f"np500_{name}_k64.parquet")
             np500_scored[name] = sc
@@ -531,7 +556,8 @@ def run_eval_gate(
             if name == "table":
                 sc_notree = score_panel(
                     model, qdf, sub, tdir / "spectra", tdir / "packed", fp_root / "np500", device,
-                    chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max, disable_tree_bias=True,
+                    chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max,
+                    disable_tree_bias=True, sort_scans=sort_scans,
                 )
                 results["np500_table_k64_notree"] = round(_mrr25_denom(sc_notree, "qid", "is_true", "tc_score", 500), 5)
 
@@ -620,6 +646,7 @@ def run_eval_gate(
         h1_sc = score_panel(
             model, h1_b, h1_c, h1_in / "read-table/spectra", h1_in / "read-table/packed", fp_root / "h1-k128", device,
             id_col="bag_id", chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max,
+            sort_scans=sort_scans,
         )
         h1_sc.write_parquet(out_dir / "h1_k128.parquet")
         results["h1_k128_primary_154"] = round(_mrr25_denom(h1_sc, "bag_id", "is_true", "tc_score", h1_lbl_b.height), 5)
@@ -639,6 +666,7 @@ def run_eval_gate(
         w1_sc = score_panel(
             model, w1_b, w1_c, w1_pk / "spectra", w1_pk / "packed", fp_root / "w1", device,
             id_col="bag_id", chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max,
+            sort_scans=sort_scans,
         )
         w1_sc.write_parquet(out_dir / "w1.parquet")
 
@@ -682,6 +710,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--no-h1", action="store_true")
     p.add_argument("--eval-s-max", type=int, default=8)
     p.add_argument("--eval-p-max", type=int, default=128)
+    p.add_argument("--sort-scans", action="store_true")
     args = p.parse_args(argv)
     run_eval_gate(
         args.ckpt,
@@ -691,6 +720,7 @@ def main(argv: list[str] | None = None) -> None:
         include_h1=not args.no_h1,
         eval_s_max=args.eval_s_max,
         eval_p_max=args.eval_p_max,
+        sort_scans=args.sort_scans,
     )
 
 
