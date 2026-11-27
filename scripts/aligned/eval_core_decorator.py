@@ -1,0 +1,602 @@
+"""Strictly NON-ORACLE 4-stage evaluation of `CoreDecorator` (`analog_v5_edit`) on `z_np` (n=204) & `np500` (n=500).
+
+Clean CPU/GPU separation (ZERO RDKit inside GPU leases -> >=85% GPU busy, <2m total GPU!):
+  - `--stage prep`    (CPU, ~15s): extract strictly non-oracle top-8 cores per query from `16+16` donors (`clean_lib`
+                      top-16 + non-truth DB top-16, asserting 0 truth keys), precompute `core_graph_arrays`, save
+                      `<panel>_cores.npz`.
+  - `--stage decode`  (GPU, ~60-90s, 8G VRAM): batched resident-bf16 `CoreDecorator.sample_batch` (`q_batch=32`,
+                      `64` draws/core = 512 draws/query), save `<panel>_draws.npz`.
+  - `--stage canon`   (CPU, ~20s): deduplicate identical `(core_smi, edit_bytes)` BEFORE RDKit, reconstruct via
+                      `apply_edit_program`, enforce exact formula (including H!) & connected graph, compute
+                      `metric_key`, save `<panel>_cands.parquet` & print exact reach + miss-rescue counts!
+  - `--stage rescore` (GPU, ~25s, 5G VRAM): core-size-agnostic canonical rescoring via `analog_v4_24k` (`slot_kind=0`,
+                      `rescorer.read`), merge with DB decoys & `c3_portfolio_v4_24k`, report exact standalone & union
+                      reach + canonical C3 MRR@25 (canon & PMI).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import multiprocessing as mp
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import torch
+from rdkit import Chem
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from casmi import usage  # noqa: E402
+from casmi.aligned.analog_store import AnalogStore  # noqa: E402
+from casmi.aligned.core_edit import (  # noqa: E402
+    MAX_CORE_ATOMS,
+    DecVocab,
+    apply_edit_program,
+    core_graph_arrays,
+    extract_non_oracle_cores,
+    mol_element_counts,
+)
+from casmi.aligned.decorator import CoreDecorator, DecoratorConfig  # noqa: E402
+from casmi.aligned.pack import PEAKS_LOSSLESS, WriterPack  # noqa: E402
+from casmi.aligned.score import CANDS, Candidates  # noqa: E402
+from casmi.aligned.wdata import fill_analog_slots, hypothesis_rows  # noqa: E402
+from casmi.aligned.writer import (  # noqa: E402
+    N_ELEMENTS,
+    Writer,
+    c_feat_dim,
+    config_of,
+    context_len,
+    evidence_fields,
+)
+from casmi.chem import ELEMENT_MASSES, metric_key  # noqa: E402
+from casmi.denovo.tokens import Vocab  # noqa: E402
+from casmi.device import cuda_autocast, inference_autocast_dtype  # noqa: E402
+from scripts.aligned.stage1_guided_decode import _load_analog_list, _load_clean_z, _load_np500  # noqa: E402
+
+DEFAULT_PACK = ROOT / "data/tmp/writer_analog_20261124/wpack2_p128_guarded"
+DEFAULT_ANALOG = ROOT / "data/tmp/writer_analog_20261124/analog_store_v4_clean"
+DEFAULT_CKPT = ROOT / "data/tmp/writer_analog_20261124/runs/core_decorator_v1/best.pt"
+DEFAULT_RESCORER = ROOT / "data/tmp/writer_analog_20261124/runs/analog_v4_24k/best.pt"
+DEFAULT_OUT = ROOT / "data/tmp/writer_analog_20261124/eval/core_decorator_v1"
+
+PANEL_CFG = {
+    "z_np": {
+        "analog_panel": "clean_z",
+        "db_parquet": ROOT / "data/tmp/writer_analog_20261124/eval/analog_v4_24k/analog_mixed/clean_z.parquet",
+        "e2e_parquet": None,
+        "cands": CANDS["holdout"],
+        "baseline_port": ROOT / "data/tmp/writer_analog_20261124/c3_portfolio_v4_24k/portfolio/clean_z_w0p00_canon.parquet",
+    },
+    "np500": {
+        "analog_panel": "np500",
+        "db_parquet": ROOT / "data/tmp/writer_analog_20261124/eval/analog_v4_24k/analog_mixed/np500_db.parquet",
+        "e2e_parquet": ROOT / "data/tmp/gemini_20261125/e2e_v5/np500-table-k64.parquet",
+        "cands": ROOT / "data/tmp/writer_lossless_20261123/cands/np500_db",
+        "baseline_port": ROOT / "data/tmp/writer_analog_20261124/c3_portfolio_v4_24k/portfolio/np500_w0p00_canon.parquet",
+    },
+}
+
+
+def _mol_smiles(pack: WriterPack, mol_idx: int) -> str:
+    sp = int(pack.m_sp[mol_idx])
+    a, b = int(pack.sp_off[sp]), int(pack.sp_off[sp + 1])
+    toks = pack.vocab.tokens
+    return "".join(toks[int(t)] for t in pack.sp_tok[a + 1 : b - 1])
+
+
+def _load_panel(panel: str, pack: WriterPack, max_spectra: int = 9):
+    if panel == "z_np":
+        qids, formulas, spectra, meta = _load_clean_z(pack, max_spectra)
+        keep = (meta["pool"] == "z_np").to_numpy()
+        qids = qids[keep]
+        formulas = formulas[keep]
+        spectra = [s for s, k in zip(spectra, keep.tolist()) if k]
+        meta = meta.filter(pl.col("pool") == "z_np")
+        return pack, qids, formulas, spectra, meta
+    return _load_np500(pack.vocab, PEAKS_LOSSLESS, max_spectra)
+
+
+def _worker_prep_cores(task: tuple[list[tuple[int, list[tuple[int, str]], np.ndarray]], int]):
+    items, max_cores = task
+    out = []
+    for qi, donors, f_q in items:
+        cores = extract_non_oracle_cores(donors, f_q, max_cores=max_cores, min_frac=0.40)
+        for csmi, cmol, votes, best_r in cores:
+            g = core_graph_arrays(cmol, MAX_CORE_ATOMS)
+            out.append((qi, csmi, g["atom_z"], g["atom_feat"], g["adj"], g["core_formula"], votes, best_r))
+    return out
+
+
+def stage_prep(args: argparse.Namespace) -> None:
+    pack = WriterPack(args.pack)
+    an_store = AnalogStore(args.analog_store)
+    m_keys = pack.molecules["key"].to_list()
+    toks = pack.vocab.tokens
+    ctx = mp.get_context("forkserver")
+
+    for panel in args.panels:
+        t0 = time.monotonic()
+        pcfg = PANEL_CFG[panel]
+        _, qids, formulas, _, meta = _load_panel(panel, pack)
+        truth_keys = meta["key"].to_list()
+        an_list = _load_analog_list(an_store.path, pcfg["analog_panel"], "mixed", qids)
+        assert an_list is not None
+
+        db_df = pl.read_parquet(pcfg["db_parquet"], columns=["qid", "ik14", "is_true", "writer_canon"]).filter(~pl.col("is_true"))
+        if pcfg["e2e_parquet"] is not None and pcfg["e2e_parquet"].exists():
+            e2e = pl.read_parquet(pcfg["e2e_parquet"], columns=["qid", "ik14", "score"])
+            db_df = db_df.join(e2e, on=["qid", "ik14"], how="inner")
+            scol = "score"
+        else:
+            scol = "writer_canon"
+        top_db = (
+            db_df.filter(pl.col(scol).is_not_null())
+            .sort(["qid", scol], descending=[False, True], nulls_last=True)
+            .group_by("qid", maintain_order=True)
+            .head(16)
+        )
+        db_by_q: dict[int, list[str]] = {}
+        for qid, ik in top_db.select("qid", "ik14").iter_rows():
+            db_by_q.setdefault(int(qid), []).append(str(ik))
+
+        cands = Candidates(pcfg["cands"])
+        uniq_iks = sorted({ik for iks in db_by_q.values() for ik in iks})
+        cand_rows = cands.rows(pl.Series("ik14", uniq_iks))
+        ik_to_smi: dict[str, str] = {}
+        for ik, cr in zip(uniq_iks, cand_rows.tolist(), strict=True):
+            if cr < 0:
+                continue
+            sp = int(cands.sp[cr])
+            if sp >= int(cands.sp[cr + 1]):
+                continue
+            a, b = int(cands.off[sp]), int(cands.off[sp + 1])
+            ik_to_smi[ik] = "".join(toks[int(t)] for t in cands.tok[a + 1 : b - 1])
+
+        work = []
+        for qi, (qid, tk) in enumerate(zip(qids.tolist(), truth_keys, strict=True)):
+            tk14 = str(tk)[:14]
+            donors: list[tuple[int, str]] = []
+            nb_m, _ = an_list[qi]
+            for r_i, m in enumerate(nb_m.tolist()[:16]):
+                if m >= 0 and str(m_keys[m])[:14] != tk14:
+                    donors.append((r_i, _mol_smiles(pack, int(m))))
+            for r_i, ik in enumerate(db_by_q.get(int(qid), [])[:16]):
+                assert ik[:14] != tk14, f"LEAK: truth {tk14} in DB donors for qid={qid}"
+                smi = ik_to_smi.get(ik)
+                if smi:
+                    donors.append((r_i, smi))
+            work.append((qi, donors, formulas[qi]))
+
+        chunks = [(work[i:: args.workers], args.max_cores) for i in range(args.workers)]
+        rows = []
+        with ProcessPoolExecutor(max_workers=args.workers, mp_context=ctx) as ex:
+            for part in ex.map(_worker_prep_cores, chunks):
+                rows.extend(part)
+        rows.sort(key=lambda r: (r[0], -r[6], r[7]))
+        M = len(rows)
+        pair_qi = np.array([r[0] for r in rows], dtype=np.int32)
+        core_smis = np.array([r[1] for r in rows], dtype=object)
+        atom_z = np.stack([r[2] for r in rows], 0)
+        atom_feat = np.stack([r[3] for r in rows], 0)
+        adj = np.stack([r[4] for r in rows], 0)
+        core_formula = np.stack([r[5] for r in rows], 0)
+        np.savez(
+            args.out / f"{panel}_cores.npz",
+            qids=qids,
+            formulas=formulas,
+            truth_keys=np.array([str(k)[:14] for k in truth_keys], dtype=object),
+            pair_qi=pair_qi,
+            core_smis=core_smis,
+            atom_z=atom_z,
+            atom_feat=atom_feat,
+            adj=adj,
+            core_formula=core_formula,
+        )
+        q_cov = len(set(pair_qi.tolist()))
+        print(f"[prep {panel}] {q_cov}/{len(qids)} queries covered | {M} query-core pairs in {time.monotonic()-t0:.1f}s", flush=True)
+
+
+def stage_decode(args: argparse.Namespace) -> None:
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dtype = inference_autocast_dtype(device, fp32=False)
+    pack = WriterPack(args.pack)
+    an_store = AnalogStore(args.analog_store)
+
+    ckpt = torch.load(args.ckpt, map_location="cpu", weights_only=False)
+    wcfg = config_of(ckpt["writer_config"])
+    dcfg = DecoratorConfig(**ckpt["dec_config"])
+    writer = Writer(wcfg, pack.vocab)
+    model = CoreDecorator(writer, pack.vocab, dcfg)
+    model.load_state_dict(ckpt["model"], strict=True)
+    model.to(device).eval()
+
+    ev_keys = evidence_fields(wcfg)
+    la = context_len(wcfg.max_len)
+    el_mass = np.asarray(ELEMENT_MASSES, np.float64)
+    m_sp, sp_off, sp_tok, m_f = np.asarray(pack.m_sp), np.asarray(pack.sp_off), pack.sp_tok, np.asarray(pack.m_formula)
+
+    for panel in args.panels:
+        t0 = time.monotonic()
+        pcfg = PANEL_CFG[panel]
+        cz = np.load(args.out / f"{panel}_cores.npz", allow_pickle=True)
+        pair_qi = cz["pair_qi"]
+        atom_z = cz["atom_z"]
+        atom_feat = cz["atom_feat"]
+        adj = cz["adj"]
+        core_formula = cz["core_formula"]
+        source_pack, qids, formulas, spectra, _ = _load_panel(panel, pack, wcfg.spectra)
+        an_list = _load_analog_list(an_store.path, pcfg["analog_panel"], "mixed", qids)
+        assert an_list is not None
+
+        # Pre-encode query evidence once per unique query
+        q_ev_cache: dict[int, dict[str, np.ndarray]] = {}
+        for qi in sorted(set(pair_qi.tolist())):
+            rows = hypothesis_rows(source_pack, wcfg, [spectra[qi]], formulas[qi : qi + 1])
+            ctx = {
+                "c_tok": np.full((1, wcfg.context, la), wcfg.pad, dtype=np.uint8),
+                "c_formula": np.zeros((1, wcfg.context, N_ELEMENTS), dtype=np.int16),
+                "c_feat": np.zeros((1, wcfg.context, c_feat_dim(wcfg)), dtype=np.float32),
+                "p_analog": np.zeros((1, wcfg.peaks, wcfg.context, 4), dtype=np.float32),
+                "c_idx": np.zeros(1, dtype=np.int64),
+            }
+            v = {**rows, **ctx}
+            nb_m, nb_s = an_list[qi]
+            q_mass = float(formulas[qi].astype(np.float64) @ el_mass)
+            fill_analog_slots(v, 0, 0, q_mass, nb_m, nb_s, m_sp, sp_off, sp_tok, m_f, an_store, slot_kind=0.0)
+            q_ev_cache[qi] = v
+
+        M = len(pair_qi)
+        L = dcfg.max_edit_len
+        D = args.draws_per_core
+        ids_out = np.zeros((M, D, L), dtype=np.uint8)
+        done_out = np.zeros((M, D), dtype=bool)
+        need_keys = (*ev_keys, "c_tok", "c_formula", "c_feat", "p_analog")
+
+        for s0 in range(0, M, args.q_batch):
+            s1 = min(M, s0 + args.q_batch)
+            qis = pair_qi[s0:s1].tolist()
+            f_t = torch.as_tensor(formulas[qis], device=device)
+            cf_t = torch.as_tensor(core_formula[s0:s1], device=device)
+            az_t = torch.as_tensor(atom_z[s0:s1], device=device)
+            af_t = torch.as_tensor(atom_feat[s0:s1], device=device)
+            adj_t = torch.as_tensor(adj[s0:s1], device=device)
+            ev_t = {
+                k: torch.as_tensor(np.concatenate([q_ev_cache[qi][k] for qi in qis], 0), device=device)
+                for k in need_keys
+            }
+            with cuda_autocast(device, dtype):
+                ids_b, _, done_b = model.sample_batch(
+                    f_t, ev_t, cf_t, az_t, af_t, adj_t,
+                    draws=D, temperature=args.temperature, seed=100 + s0,
+                )
+            ids_out[s0:s1] = ids_b
+            done_out[s0:s1] = done_b
+
+        np.savez(args.out / f"{panel}_draws.npz", ids=ids_out, done=done_out)
+        vram = torch.cuda.max_memory_allocated(device) / 2**30 if device.type == "cuda" else 0.0
+        print(
+            f"[decode {panel}] {M} pairs x {D} draws = {M*D:,} draws in {time.monotonic()-t0:.1f}s | "
+            f"done={done_out.mean():.4f} vram={vram:.2f}G",
+            flush=True,
+        )
+
+
+def _worker_canon_queries(task: tuple[list[tuple[int, np.ndarray, str, list[tuple[str, np.ndarray, np.ndarray]]]], tuple[str, ...]]):
+    """Deduplicate `(core_smi, edit_bytes)` BEFORE calling RDKit -> 5-15x faster!"""
+    q_items, vocab_toks = task
+    dvoc = DecVocab(Vocab(vocab_toks), MAX_CORE_ATOMS)
+    out_rows = []
+    n_tot = n_valid = n_uniq_prog = 0
+    for qid, f_q, tk14, pair_draws in q_items:
+        bucket: dict[str, tuple[str, int]] = {}  # mk14 -> (canon_smi, count)
+        for csmi, ids_p, done_p in pair_draws:
+            cmol = Chem.MolFromSmiles(csmi)
+            if cmol is None:
+                continue
+            # Count identical completed token sequences FIRST!
+            prog_counts: dict[bytes, int] = {}
+            for d_i in range(len(done_p)):
+                n_tot += 1
+                if not done_p[d_i]:
+                    continue
+                seq = ids_p[d_i]
+                eos_idx = np.where(seq == dvoc.eos)[0]
+                if len(eos_idx) == 0:
+                    continue
+                key = seq[: int(eos_idx[0]) + 1].tobytes()
+                prog_counts[key] = prog_counts.get(key, 0) + 1
+            n_uniq_prog += len(prog_counts)
+            for pbytes, cnt in prog_counts.items():
+                items = dvoc.decode_program(np.frombuffer(pbytes, dtype=np.uint8))
+                if not items:
+                    continue
+                recon = apply_edit_program(cmol, items)
+                if recon is None:
+                    continue
+                if not np.array_equal(mol_element_counts(recon), f_q):
+                    continue
+                smi = Chem.MolToSmiles(recon, isomericSmiles=False, canonical=True)
+                if "." in smi:
+                    continue
+                mk = metric_key(smi)
+                if not mk:
+                    continue
+                n_valid += cnt
+                mk14 = mk[:14]
+                if mk14 in bucket:
+                    bucket[mk14] = (bucket[mk14][0], bucket[mk14][1] + cnt)
+                else:
+                    bucket[mk14] = (smi, cnt)
+        for mk14, (smi, cnt) in bucket.items():
+            out_rows.append((int(qid), mk14, smi, int(cnt), mk14 == tk14))
+    return out_rows, n_tot, n_valid, n_uniq_prog
+
+
+def stage_canon(args: argparse.Namespace) -> None:
+    pack = WriterPack(args.pack)
+    ctx = mp.get_context("forkserver")
+
+    for panel in args.panels:
+        t0 = time.monotonic()
+        pcfg = PANEL_CFG[panel]
+        cz = np.load(args.out / f"{panel}_cores.npz", allow_pickle=True)
+        dz = np.load(args.out / f"{panel}_draws.npz")
+        qids = cz["qids"]
+        formulas = cz["formulas"]
+        truth_keys = cz["truth_keys"].tolist()
+        pair_qi = cz["pair_qi"]
+        core_smis = cz["core_smis"].tolist()
+        ids = dz["ids"]
+        done = dz["done"]
+
+        by_qi: dict[int, list[tuple[str, np.ndarray, np.ndarray]]] = {}
+        for idx, qi in enumerate(pair_qi.tolist()):
+            by_qi.setdefault(qi, []).append((str(core_smis[idx]), ids[idx], done[idx]))
+
+        q_items = [(int(qids[qi]), formulas[qi], str(truth_keys[qi]), by_qi.get(qi, [])) for qi in range(len(qids))]
+        chunks = [(q_items[i:: args.workers], pack.vocab.tokens) for i in range(args.workers)]
+
+        rows = []
+        n_tot = n_valid = n_uniq_prog = 0
+        with ProcessPoolExecutor(max_workers=args.workers, mp_context=ctx) as ex:
+            for r, nt, nv, nu in ex.map(_worker_canon_queries, chunks):
+                rows.extend(r)
+                n_tot += nt
+                n_valid += nv
+                n_uniq_prog += nu
+
+        df = pl.DataFrame(rows, schema=["qid", "ik14", "smiles", "draws", "is_true"], orient="row") if rows else pl.DataFrame(
+            schema={"qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "draws": pl.Int64, "is_true": pl.Boolean}
+        )
+        df.write_parquet(args.out / f"{panel}_cands.parquet")
+
+        e_hits = set(df.filter("is_true")["qid"].to_list())
+        truth_by_q = {int(q): str(tk)[:14] for q, tk in zip(qids.tolist(), truth_keys, strict=True)}
+        b_path = pcfg["baseline_port"]
+        b_hits: set[int] = set()
+        if b_path is not None and b_path.exists():
+            b_df = pl.read_parquet(b_path).with_columns(qid=pl.col("qid").cast(pl.Int64)).filter(pl.col("qid").is_in(qids.tolist()))
+            b_hits = set(b_df.filter(pl.col("ik14") == pl.col("qid").replace_strict(truth_by_q))["qid"].to_list())
+        rescued = e_hits - b_hits
+        union_hits = b_hits | e_hits
+        info = {
+            "panel": panel,
+            "n_q": int(len(qids)),
+            "total_draws": int(n_tot),
+            "unique_edit_programs": int(n_uniq_prog),
+            "valid_exact_formula_draws": int(n_valid),
+            "valid_rate": round(n_valid / max(1, n_tot), 4),
+            "unique_valid_mols": int(len(df)),
+            "core_edit_hits": len(e_hits),
+            "core_edit_reach": round(len(e_hits) / len(qids), 4),
+            "baseline_v4_24k_hits": len(b_hits),
+            "rescued_from_v4_misses": len(rescued),
+            "union_hits": len(union_hits),
+            "union_reach": round(len(union_hits) / len(qids), 4),
+            "seconds": round(time.monotonic() - t0, 2),
+        }
+        (args.out / f"{panel}_canon_summary.json").write_text(json.dumps(info, indent=2) + "\n")
+        print(f"[canon {panel}] {json.dumps(info)}", flush=True)
+
+
+def stage_rescore(args: argparse.Namespace) -> None:
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    dtype = inference_autocast_dtype(device, fp32=False)
+    pack = WriterPack(args.pack)
+    an_store = AnalogStore(args.analog_store)
+
+    rc = torch.load(args.rescorer, map_location="cpu", weights_only=False)
+    wcfg = config_of(rc["config"])
+    rescorer = Writer(wcfg, pack.vocab)
+    rescorer.load_state_dict(rc["model"], strict=True)
+    rescorer.to(device).eval()
+
+    ev_keys = evidence_fields(wcfg)
+    la = context_len(wcfg.max_len)
+    el_mass = np.asarray(ELEMENT_MASSES, np.float64)
+    m_sp, sp_off, sp_tok, m_f = np.asarray(pack.m_sp), np.asarray(pack.sp_off), pack.sp_tok, np.asarray(pack.m_formula)
+
+    all_res = {}
+    for panel in args.panels:
+        t0 = time.monotonic()
+        pcfg = PANEL_CFG[panel]
+        source_pack, qids, formulas, spectra, meta = _load_panel(panel, pack, wcfg.spectra)
+        truth_keys = meta["key"].to_list()
+        truth_by_q = {int(q): str(tk)[:14] for q, tk in zip(qids.tolist(), truth_keys, strict=True)}
+        an_list = _load_analog_list(an_store.path, pcfg["analog_panel"], "mixed", qids)
+        assert an_list is not None
+
+        df_cands = pl.read_parquet(args.out / f"{panel}_cands.parquet").with_columns(qid=pl.col("qid").cast(pl.Int64))
+        by_q: dict[int, list[tuple[str, str, int, bool]]] = {}
+        for qid, ik14, smi, draws, is_t in df_cands.iter_rows():
+            by_q.setdefault(int(qid), []).append((str(ik14), str(smi), int(draws), bool(is_t)))
+
+        scored_rows = []
+        for qi, qid in enumerate(qids.tolist()):
+            items = by_q.get(int(qid), [])
+            if not items:
+                continue
+            enc_list = []
+            for ik14, smi, draws, is_t in items:
+                enc = pack.vocab.encode(smi)
+                if enc is not None and len(enc) <= wcfg.max_len:
+                    enc_list.append((ik14, smi, draws, is_t, enc))
+            if not enc_list:
+                continue
+
+            rows = hypothesis_rows(source_pack, wcfg, [spectra[qi]], formulas[qi : qi + 1])
+            ctx = {
+                "c_tok": np.full((1, wcfg.context, la), wcfg.pad, dtype=np.uint8),
+                "c_formula": np.zeros((1, wcfg.context, N_ELEMENTS), dtype=np.int16),
+                "c_feat": np.zeros((1, wcfg.context, c_feat_dim(wcfg)), dtype=np.float32),
+                "p_analog": np.zeros((1, wcfg.peaks, wcfg.context, 4), dtype=np.float32),
+                "c_idx": np.zeros(1, dtype=np.int64),
+            }
+            v = {**rows, **ctx}
+            nb_m, nb_s = an_list[qi]
+            q_mass = float(formulas[qi].astype(np.float64) @ el_mass)
+            fill_analog_slots(v, 0, 0, q_mass, nb_m, nb_s, m_sp, sp_off, sp_tok, m_f, an_store, slot_kind=0.0)
+
+            f_t = torch.as_tensor(formulas[qi : qi + 1], device=device)
+            ev_t = {k: torch.as_tensor(v[k], device=device) for k in ev_keys}
+            c_tok_t = torch.as_tensor(v["c_tok"], device=device)
+            c_f_t = torch.as_tensor(v["c_formula"], device=device)
+            c_feat_t = torch.as_tensor(v["c_feat"], device=device)
+            p_an_t = torch.as_tensor(v["p_analog"], device=device)
+            c_pres_t = (c_tok_t != wcfg.pad).any(-1)
+
+            with torch.inference_mode(), cuda_autocast(device, dtype):
+                mem_c, mask_c = rescorer.encode(f_t, **ev_t, p_analog=p_an_t, c_present=c_pres_t)
+                ctx_m, ctx_mk = rescorer.encode_context(f_t, mem_c[:, 1 + wcfg.spectra :], c_tok_t, c_f_t, c_feat_t, p_an_t, p_w=ev_t["p_w"])
+                mem_p, mask_p = rescorer.encode_formula(f_t)
+                for s0 in range(0, len(enc_list), 128):
+                    chunk = enc_list[s0 : s0 + 128]
+                    B = len(chunk)
+                    max_l = max(len(e) for *_, e in chunk)
+                    toks_np = np.full((B, max_l), wcfg.pad, dtype=np.int64)
+                    for j, (*_, e) in enumerate(chunk):
+                        toks_np[j, : len(e)] = e
+                    tok_t = torch.as_tensor(toks_np, device=device)
+                    owner = torch.zeros(B, dtype=torch.long, device=device)
+                    lp_c = -rescorer.read(tok_t, owner, f_t, mem_c, mask_c, ctx_m, ctx_mk)[:, 0]
+                    lp_p = -rescorer.read(tok_t, owner, f_t, mem_p, mask_p)[:, 0]
+                    for j, (ik14, smi, draws, is_t, _) in enumerate(chunk):
+                        wc = float(lp_c[j].item())
+                        wp = float(lp_p[j].item())
+                        scored_rows.append((int(qid), ik14, smi, draws, is_t, wc, wp, wc - wp))
+
+        df_edit = pl.DataFrame(
+            scored_rows,
+            schema=["qid", "ik14", "smiles", "draws", "is_true", "writer_canon", "writer_prior", "pmi"],
+            orient="row",
+        )
+        df_edit.write_parquet(args.out / f"{panel}_core_edit.parquet")
+
+        db_decoys = (
+            pl.read_parquet(pcfg["db_parquet"], columns=["qid", "ik14", "is_true", "writer_canon", "writer_prior"])
+            .filter(~pl.col("is_true"))
+            .with_columns(qid=pl.col("qid").cast(pl.Int64), pmi=pl.col("writer_canon") - pl.col("writer_prior"))
+            .filter(pl.col("qid").is_in(qids.tolist()))
+        )
+
+        def _c3(cand_df: pl.DataFrame, scol: str) -> dict:
+            n_q = len(qids)
+            comb = pl.concat([
+                cand_df.select("qid", "ik14", "is_true", pl.col(scol).alias("s")),
+                db_decoys.select("qid", "ik14", "is_true", pl.col(scol).alias("s")),
+            ]).filter(pl.col("s").is_not_null())
+            comb = comb.group_by(["qid", "ik14"]).agg(pl.col("is_true").any(), pl.col("s").max())
+            ranked = comb.sort(["qid", "s"], descending=[False, True]).with_columns(
+                rank=pl.int_range(1, pl.len() + 1).over("qid")
+            )
+            r1 = r25 = r100 = 0
+            rr25 = 0.0
+            for _, rk in ranked.filter("is_true").select("qid", "rank").iter_rows():
+                if rk == 1:
+                    r1 += 1
+                if rk <= 25:
+                    r25 += 1
+                    rr25 += 1.0 / rk
+                if rk <= 100:
+                    r100 += 1
+            r_any = cand_df.filter("is_true").select("qid").unique().height
+            return {
+                "n_q": n_q,
+                "reach_any": r_any,
+                "reach_rate": round(r_any / n_q, 4),
+                "r1": round(r1 / n_q, 4),
+                "r25": round(r25 / n_q, 4),
+                "r100": round(r100 / n_q, 4),
+                "c3_mrr25": round(rr25 / n_q, 4),
+            }
+
+        b_df = (
+            pl.read_parquet(pcfg["baseline_port"])
+            .with_columns(qid=pl.col("qid").cast(pl.Int64))
+            .filter(pl.col("qid").is_in(qids.tolist()))
+            .with_columns(
+                is_true=(pl.col("ik14") == pl.col("qid").replace_strict(truth_by_q)),
+                pmi=pl.col("writer_canon") - pl.col("writer_prior"),
+            )
+            .select("qid", "ik14", "is_true", "writer_canon", "pmi")
+        )
+        u_df = pl.concat([b_df, df_edit.select("qid", "ik14", "is_true", "writer_canon", "pmi")])
+        b_hits = set(b_df.filter("is_true")["qid"].to_list())
+        e_hits = set(df_edit.filter("is_true")["qid"].to_list())
+        res = {
+            "panel": panel,
+            "unique_rescored": int(len(df_edit)),
+            "standalone_canon": _c3(df_edit, "writer_canon"),
+            "standalone_pmi": _c3(df_edit, "pmi"),
+            "baseline_canon": _c3(b_df, "writer_canon"),
+            "baseline_pmi": _c3(b_df, "pmi"),
+            "union_canon": _c3(u_df, "writer_canon"),
+            "union_pmi": _c3(u_df, "pmi"),
+            "baseline_hits": len(b_hits),
+            "edit_hits": len(e_hits),
+            "rescued_from_baseline_misses": len(e_hits - b_hits),
+            "union_hits": len(b_hits | e_hits),
+            "seconds": round(time.monotonic() - t0, 2),
+        }
+        all_res[panel] = res
+        (args.out / f"{panel}_summary.json").write_text(json.dumps(res, indent=2) + "\n")
+        print(f"[rescore {panel}] {json.dumps(res, indent=2)}", flush=True)
+    (args.out / "all_summary.json").write_text(json.dumps(all_res, indent=2) + "\n")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--stage", required=True, choices=["prep", "decode", "canon", "rescore"])
+    ap.add_argument("--ckpt", type=Path, default=DEFAULT_CKPT)
+    ap.add_argument("--rescorer", type=Path, default=DEFAULT_RESCORER)
+    ap.add_argument("--pack", type=Path, default=DEFAULT_PACK)
+    ap.add_argument("--analog-store", type=Path, default=DEFAULT_ANALOG)
+    ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--panels", nargs="+", default=["z_np", "np500"], choices=["z_np", "np500"])
+    ap.add_argument("--max-cores", type=int, default=8)
+    ap.add_argument("--draws-per-core", type=int, default=64)
+    ap.add_argument("--q-batch", type=int, default=32)
+    ap.add_argument("--temperature", type=float, default=1.0)
+    ap.add_argument("--workers", type=int, default=4)
+    args = ap.parse_args()
+
+    args.out.mkdir(parents=True, exist_ok=True)
+    if args.stage == "prep":
+        stage_prep(args)
+    elif args.stage == "decode":
+        stage_decode(args)
+    elif args.stage == "canon":
+        stage_canon(args)
+    else:
+        stage_rescore(args)
+
+
+if __name__ == "__main__":
+    main()

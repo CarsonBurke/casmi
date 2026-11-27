@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: writer-analog
 arm: w1-c3-rescue
-status: planned
-result: unknown
+status: completed
+result: "W1 blind C3 rescue (analog_v4_24k, 512 draws): blind_top1 hits 399/531 (75.14%, @1=41.6%, @48=72.1%) parent_absent + 32/111 (28.8%) k128_pruned (top-48 ceiling +0.1510 W1 MRR); blind_top3 (equal 512 draws) lifts reach to 414/531 (77.97%, +15 truths!) + 36/111 (32.4%, +4) (ceiling +0.1535 W1 MRR; oracle_top1 425/531=80.04%). Writer-only net W1 MRR delta (n=2736): unconditional -0.0027 (displacement -0.1004 wipes out +0.0977 rescue); gated (p_absent>=0.45 & margin>=0) +0.03442 blind_top1 (+0.03277 blind_top3), confirming massive +0.06..+0.11 MRR remaining upside for orthogonal E2E/verifier ranking of the existing C3 pool."
 topics: writer, analogs, generation, c3-absent-truth, eval-protocol
 ---
 
@@ -50,3 +50,35 @@ Canonicalize with RDKit `metric_key`, rescore top-48 distinct generated structur
 - **Inputs:** `data/tmp/lead_ideas_20261126/{error_budget_w1,frontier_w1_rows}.parquet`, `wpack2_p128_guarded`, `analog_store_v4_clean/eval_analogs/eval.parquet`, `CANDS["w1_all"]`, guarded `v4-mle` teacher.
 - **Script:** `scripts/aligned/w1_c3_rescue.py`.
 - **Outputs:** `data/tmp/writer_analog_20261124/w1_c3_rescue_v4_24k/`.
+
+### 2026-11-26: Measured Results
+
+#### 1. Blind vs Oracle Coverage Rescue Reach (`512` draws, zero truth peeking on blind arms)
+
+| Arm (`512` draws) | `parent_absent` (`n=531`) `@1` | `@25` | `@48` | `@512` (`hits`) | `parent_absent C3` (`n=504`) `@512` | `k128_pruned` (`n=111`) `@48` / `@512` (`hits`) | `present_ctrl` (`n=250`) `@512` | Top-48 W1 MRR Ceiling |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`blind_top1`** (`512` on F1) | `0.4162` | `0.7062` | `0.7213` (`383`) | **`0.7514` (`399/531`)** | `0.7599` (`383/504`) | `0.2703` / `0.2883` (`32/111`) | `0.9000` (`225/250`) | **`+0.15095`** |
+| **`blind_top3`** (`320/128/64` F1–F3) | `0.4162` | `0.7100` | `0.7326` (`389`) | **`0.7797` (`414/531`)** | `0.7877` (`397/504`) | `0.2793` / **`0.3243` (`36/111`)** | `0.8920` (`223/250`) | **`+0.15351`** |
+| `oracle_top1` (diagnostic) | `0.4331` | `0.7514` | `0.7684` (`408`) | `0.8004` (`425/531`) | `0.8115` (`409/504`) | `0.2883` / `0.3063` (`34/111`) | `0.9000` (`225/250`) | — |
+
+- **`analog_v4_24k` smashed the pre-registered `38–52%` prediction**, rescuing **`399/531 (75.14%)`** blind on top-1 formula alone (`41.6%` at rank 1!) and **`414/531 (77.97%)`** with `blind_top3` (recovering `15/26 = 58%` of the blind-vs-oracle formula gap at zero extra draw cost and zero `@1` loss!).
+
+#### 2. Exact Net Issued W1 MRR Delta & Displacement (`n = 2,736`, writer-only `writer_analog_mixed` rescore)
+
+| Arm & Policy | `w1_gain` (`parent_absent`) | `w1_gain` (`k128_pruned`) | `ctrl_hurt_frac` (`n=250`) | `w1_disp_est` (`2,094` present) | **Net W1 MRR Delta** |
+|---|---:|---:|---:|---:|---:|
+| `blind_top1` unconditional | `+0.09515` | `+0.00254` | `40.4%` | `-0.10036` | `-0.00267` |
+| `blind_top1` `margin >= 0.0` | `+0.08974` | `+0.00195` | `28.4%` | `-0.07826` | `+0.01343` |
+| `blind_top1` `p_absent >= 0.45` | `+0.06419` | `+0.00147` | `13.2%` | `-0.03804` | `+0.02762` |
+| **`blind_top1` `p_absent >= 0.45 & margin >= 0`** | **`+0.06225`** | **`+0.00128`** | **`9.2%`** | **`-0.02911`** | **`+0.03442`** |
+| `blind_top3` unconditional | `+0.09508` | `+0.00249` | `46.4%` | `-0.11896` | `-0.02139` |
+| **`blind_top3` `p_absent >= 0.45 & margin >= 0`** | **`+0.06369`** | **`+0.00110`** | **`9.6%`** | **`-0.03202`** | **`+0.03277`** |
+
+#### 3. Diagnostic Takeaways & Compute Measured vs Predicted
+- **Why gating & orthogonal reranking are everything:** Unconditional writer-only insertion loses `-0.1004` W1 MRR on present truths (`40.4%` hurt), erasing `+0.0977` rescue. Gating (`p_absent >= 0.45 & margin >= 0`) yields **`+0.03442`** net W1 MRR (closely reproducing `codex-c3-open`'s live deployed `+0.03536`), while leaving **`+0.06..+0.11` W1 MRR** still sitting inside the existing `analog_v4_24k` top-48 pool (`+0.1510..+0.1535` ceiling!) for zero-displacement calibrated E2E + forward + writer ranking.
+- **Cross-formula calibration gap:** `blind_top3` finds `+15` more parent-absent and `+4` more pruned truths than `blind_top1` at equal 512 draws, and wins raw rescue (`+0.06369` vs `+0.06225`), but loses `-0.0029` extra displacement under uncalibrated writer-only cross-formula scoring — a calibrated multi-formula ranker converts `blind_top3`'s extra `+19` truths cleanly into net gain.
+- **Measured Compute:**
+  - `decode` (`mlq 26948`, Q32 resident-bf16): `475s` wall (`461s` decode for `656,640` draws + `6,827` DB seeds, `~24–28s` per `892 x 64` slice), `2.6 GiB` anon peak, `9.2 GiB` VRAM peak (`56%` GPU busy).
+  - `prep` (`mlq 26992`, `cpujob 2.4G / 2 threads`): `2.08 GiB` anon peak (`2.32 GiB` total), `10,675` CPU-s (`oracle_top1` recomputed all 892 rows instead of 56 delta — noted for future prep scripts).
+  - `rescore` (`mlq 27130`, `4G VRAM`): `215s` wall, `2.0 GiB` anon peak, `2.8 GiB` VRAM peak.
+  - `eval`: `< 5s` CPU (`data/tmp/writer_analog_20261124/w1_c3_rescue_v4_24k/eval_summary.json`).
