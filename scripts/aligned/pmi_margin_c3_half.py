@@ -1,4 +1,5 @@
 """Matched C3 sample read over the archived global slices 0–3."""
+import argparse
 from concurrent.futures import ProcessPoolExecutor
 import json
 import multiprocessing as mp
@@ -47,7 +48,9 @@ def compare(left: pl.DataFrame, right: pl.DataFrame) -> dict:
 
 
 def main():
-    root = Path("data/tmp/codex_writer_pmi_20261126")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path("data/tmp/codex_writer_pmi_20261126"))
+    root = parser.parse_args().root
     writer = Path("data/tmp/writer_analog_20261124")
     parent = writer / "c3_portfolio_v4_24k/portfolio"
     inputs, output = {}, {}

@@ -93,3 +93,33 @@ def test_compacted_context_matches_masked_native_attention():
     row = torch.arange(3)[:, None]
     torch.testing.assert_close(attention(query, context, mask, owner),
                                attention(query, context[row, order], mask[row, order], owner))
+
+
+def test_swapped_rejection_only_backpropagates_to_wrong_drawings():
+    from casmi.aligned.pmi_margin import swapped_excess
+
+    logp = torch.tensor([[-8., -17.], [-10., -11.], [-8., -9.]], requires_grad=True)
+    null = torch.tensor([[-15., -23.], [-23., -15.], [-9., -13.]], requires_grad=True)
+    partner = torch.tensor([1, 0, 2])
+    valid = torch.ones_like(logp, dtype=torch.bool)
+    value = swapped_excess(logp, null, valid, partner, .25)
+    torch.testing.assert_close(value, torch.tensor(.75))
+    grad, null_grad = torch.autograd.grad(value, (logp, null), allow_unused=True)
+    assert null_grad is None
+    assert (grad[:2, 1] > 0).all() and (grad[:, 0] == 0).all() and (grad[2] == 0).all()
+    valid[1, 1] = False
+    torch.testing.assert_close(swapped_excess(logp, null, valid, partner, .25), torch.tensor(1.))
+    below = logp.detach() - 20
+    assert swapped_excess(below, null, valid, partner, .25) == 0
+
+
+def test_np_switch_menu_uses_distinct_owner_specific_roles():
+    from scripts.aligned.pmi_margin_batches import np_switch_menu
+
+    far = {"key": "far", "near": -1}
+    near = {"key": "near", "near": 7}
+    peer = {"key": "peer"}
+    owner = {"key": "owner", "mol_id": 7, "menu": [far, near, peer]}
+    switches = {7: [peer, near], 8: [far]}
+    assert np_switch_menu(owner, peer, switches) == [far, near]
+    assert np_switch_menu(owner, peer, {8: [far]}) is None
