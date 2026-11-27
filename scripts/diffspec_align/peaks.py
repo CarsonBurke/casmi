@@ -125,11 +125,14 @@ def soft_observed(query: Acquisition, mz: np.ndarray) -> np.ndarray:
 
 
 def interaction(query: Acquisition, ref: Acquisition, peaks: DonorPeaks, geometry: np.ndarray,
-                formulas: list[str], donor_formula: str) -> tuple[np.ndarray, np.ndarray]:
+                formulas: list[str], donor_formula: str, *, measured_shift: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """Join observed peaks and structural change in each of six channels."""
     if geometry.shape != (len(formulas), PEAKS, 5):
         raise ValueError("geometry must preserve candidate and reference peak coordinates")
-    full_delta = np.asarray([exact_mass(formula) - exact_mass(donor_formula) for formula in formulas])
+    if measured_shift:
+        full_delta = np.full(len(formulas), query.precursor - ref.precursor)
+    else:
+        full_delta = np.asarray([exact_mass(formula) - exact_mass(donor_formula) for formula in formulas])
     change, stable, local_delta, mapped, support = geometry.transpose(2, 0, 1)
     near_direct = soft_observed(query, peaks.mz)
     near_full = soft_observed(query, peaks.mz[None, :] + full_delta[:, None])
@@ -139,9 +142,10 @@ def interaction(query: Acquisition, ref: Acquisition, peaks: DonorPeaks, geometr
         qa, ra = parse_adduct(query.adduct), parse_adduct(ref.adduct)
         carrier = qa.delta_mass - ra.delta_mass
         near_direct = np.maximum(near_direct, .75 * soft_observed(query, peaks.mz + carrier))
-        shifted = soft_observed(query, peaks.mz[None, :] + full_delta[:, None] + carrier)
-        shifted[np.abs(full_delta) <= .2] = 0.
-        near_full = np.maximum(near_full, .75 * shifted)
+        if not measured_shift:
+            shifted = soft_observed(query, peaks.mz[None, :] + full_delta[:, None] + carrier)
+            shifted[np.abs(full_delta) <= .2] = 0.
+            near_full = np.maximum(near_full, .75 * shifted)
         near_local = np.maximum(near_local, .75 * soft_observed(query, peaks.mz[None] + local_delta + carrier))
     local = np.where(np.abs(local_delta) > .2, near_local - near_direct, 0.)
     values = np.stack((-near_direct * change, near_full * change, local * change,

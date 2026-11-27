@@ -26,3 +26,20 @@ def test_same_formula_can_have_local_shift_and_no_peaks_implies_exact_zero():
     assert x[0, 0, 1] == 0. and np.isclose(x[0, 0, 2], .8, atol=.001)
     zero, valid = interaction(no_query, r, peaks, geometry, ["C9H14O2"], "C9H14O2")
     assert valid[0] and not zero.any()
+
+
+def test_measured_shift_reads_precursor_displacement_even_when_formula_shift_is_zero():
+    r = Acquisition(np.array([100.]), np.array([1.], np.float32), 200., "[M+H]+")
+    q = Acquisition(np.array([114.]), np.array([1.], np.float32), 214., "[M+H]+")
+    mz = np.zeros(PEAKS)
+    weights = np.zeros(PEAKS)
+    mz[0], weights[0] = 100., 1.
+    bits = np.zeros((PEAKS, ALTERNATIVES), dtype=np.uint64)
+    peaks = DonorPeaks(mz, weights, bits, bits, 1)
+    geometry = np.zeros((1, PEAKS, 5), dtype=np.float32)
+    geometry[0, 0] = [.5, -.5, 0., 1., 1.]
+    formula, _ = interaction(q, r, peaks, geometry, ["C9H14O2"], "C9H14O2")
+    observed, valid = interaction(q, r, peaks, geometry, ["C9H14O2"], "C9H14O2", measured_shift=True)
+    assert valid[0]
+    assert not formula.any()
+    assert observed[0, 0, 1] == observed[0, 0, 4] == .5
