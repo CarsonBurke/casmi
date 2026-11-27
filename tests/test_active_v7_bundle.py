@@ -1,17 +1,24 @@
 from __future__ import annotations
 
 import json
+import sys
+from pathlib import Path
 
 import lightgbm as lgb
 import numpy as np
 import polars as pl
 import pytest
 
-from casmi import receipt
-from casmi.aligned.c3_issuance import issue
-from casmi.aligned.c3_placement import ACTIONS
-from casmi.aligned.c3_v7_placement import FORMAT, V7Placement, feature_arrays, feature_names, model_config
-from casmi.stage2_v5.serve import (
+_WRITER_DIR = str(Path(__file__).resolve().parents[1] / "kaggle/writer")
+if _WRITER_DIR not in sys.path:
+    sys.path.insert(0, _WRITER_DIR)
+
+from c3_v7_pipeline import V7_MANIFEST_FORMAT, verify_v7_bundle  # noqa: E402
+from casmi import receipt  # noqa: E402
+from casmi.aligned.c3_issuance import issue  # noqa: E402
+from casmi.aligned.c3_placement import ACTIONS  # noqa: E402
+from casmi.aligned.c3_v7_placement import FORMAT, V7Placement, feature_arrays, feature_names, model_config  # noqa: E402
+from casmi.stage2_v5.serve import (  # noqa: E402
     REQUIRED_ENGINES,
     Stage2V5Ranker,
     build_engine_registry,
@@ -19,9 +26,8 @@ from casmi.stage2_v5.serve import (
     validate_kaggle_safe_spec,
     verify_engine_registry,
 )
-from kaggle.writer.c3_v7_pipeline import V7_MANIFEST_FORMAT, verify_v7_bundle
-from scripts.kaggle.c3_live_placement import fit as fit_placement
-from scripts.stage2_v5.features import FeatureSpec, PanelFeatureCache, SpreadFloors, build_features
+from scripts.kaggle.c3_live_placement import fit as fit_placement  # noqa: E402
+from scripts.stage2_v5.features import FeatureSpec, PanelFeatureCache, SpreadFloors, build_features  # noqa: E402
 
 
 def _synthetic_v7_candidates() -> tuple[pl.DataFrame, pl.DataFrame]:

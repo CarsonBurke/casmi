@@ -20,15 +20,16 @@ import numpy as np
 import polars as pl
 
 ROOT = Path(__file__).resolve().parents[2]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+for _p in (str(ROOT), str(ROOT / "kaggle/writer")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
+from c3_v7_pipeline import run_v7_c3, verify_v7_bundle  # noqa: E402
 from casmi import receipt  # noqa: E402
 from casmi.aligned.c3_issuance import acquire, head  # noqa: E402
 from casmi.metric import MAX_RANK  # noqa: E402
 from casmi.omni.serve import readable_queries  # noqa: E402
 from casmi.spectra import SpectrumStore  # noqa: E402
-from kaggle.writer.c3_v7_pipeline import run_v7_c3, verify_v7_bundle  # noqa: E402
 
 DEFAULT_BUNDLE = ROOT / "data/tmp/kaggle_c3_live_20261126/package-v7"
 DEFAULT_TEST = ROOT / "data/tmp/kaggle_c3_live_20261126/rehearsal/active-v6-r5-warm/tree/data/test"

@@ -27,13 +27,14 @@ from tempfile import TemporaryDirectory
 import torch
 
 ROOT = Path(__file__).resolve().parents[2]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+for _p in (str(ROOT), str(ROOT / "kaggle/writer")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
+from c3_v7_pipeline import V7_MANIFEST_FORMAT, verify_v7_bundle  # noqa: E402
 from casmi import receipt  # noqa: E402
 from casmi.aligned.c3_v7_placement import V7Placement  # noqa: E402
 from casmi.stage2_v5.serve import Stage2V5Ranker, build_engine_registry, verify_engine_registry  # noqa: E402
-from kaggle.writer.c3_v7_pipeline import V7_MANIFEST_FORMAT, verify_v7_bundle  # noqa: E402
 
 DATA = ROOT / "data/tmp/writer_analog_20261124"
 DEFAULT_V6_PKG = ROOT / "data/tmp/kaggle_c3_live_20261126/package-v4-r5"
