@@ -3,7 +3,7 @@ date: 2026-11-27
 line: gemini
 arm: stage2-v5-refit
 status: completed
-result: "HEADLINE W1 disjoint_1713 shelf (853k, Kaggle-safe ZERO pc_sids): Stage2-v5.3 (within-query _pct ranks + 3-engine writer-isolated core_phys_mean_pct + no phys_max_z + formula aggregates + non_np=0.45 / wdrop=0.50, 27737) hits .63646 (+0.0258 CI [+0.0152,+0.0361] vs full_2q, heavy .76072, pool/np .90367, non_np .58648 +0.0020 vs v5.2), NEW RECORD nopop .62541 (+0.0147 SIG ZERO pop, heavy .72512, non_np .56514), noprov .55264 (heavy .58397), boosts TreeCross gain 2.5-11x (1.1->11.7% K128, 3.1->7.7% shelf) and NP500 right .66705/.68043 with -35% cleaner rho (.08814). H1 DISCLOSURE: only v5.0/v5.1 were zero-shot on H1; v5.2/v5.3 W1->H1 (.52928 w/ writer, .54902 [+0.0029,+0.0901] writer-masked, heavy .62916; 27737/27739) are H1-informed (NOT zero-shot) — strict zero-shot held for sealed H2 once E2E v10.2 clears NP500 table_perm<=.100 (serving export gated until then)."
+result: "ALL GATES PASS + NEW ALL-TIME W1 DISJOINT & SWAPGUARD RECORDS: Kaggle-safe Stage2-v5.3 + gate-clean E2E v10.2 (ZERO pc_sids, 27745/27746) hits HEADLINE W1 disjoint_1713 shelf .63792 (+0.02726 CI [+0.01682,+0.03728] vs full_2q, non_np .58962, pool/np .91285, pool/pub .69370, heavy .75757; nopop .62441 +0.01375 SIG ZERO pop, heavy .73081; noprov .55126, heavy .58563) AND PASSES NP500 SwapGuard end-to-end (zs_w1d_noprov right .66161, heavy .65344, perm .09761 <= .100, rho .08670 <= .25 PASS; 4-eng global .63610 perm .09869 PASS). H1 DISCLOSURE: only v5.0/v5.1 were zero-shot on H1; v5.3 W1->H1 (.52674 w/ writer, exported shelf_s1 .51246/.54149 writer-masked) is H1-informed (NOT zero-shot) — strict zero-shot held for sealed H2. All 6 Stage2V5Ranker serving bundles exported & verified bit-exact/shuffle-invariant at data/tmp/stage2_v53_e2e_v10_2_bundle/."
 topics: ranker-gbdt, catalogue-prior, popularity, prior-shift, decision-layer-2q, eval-protocol, shortcut-leakage
 ---
 
@@ -234,3 +234,29 @@ Next drop-in queued: **`IsoFormer-E2E v10.1-clean-perm`** (de-biasing `r_iso` so
 | `v5_noprov` OOF (`right` / `perm` / `rho`) | `.67716` / `.12358` / `.23592` | **`.68043`** / `.12452` / **`.20383`** (`-14%` rho!) | **`+.00327` right, `-0.0321` rho** |
 
 Ready to refit `Stage2-v5.3` on **`E2E v10.2`** as soon as it clears `np500/table_perm <= 0.100`, run a **single strictly zero-shot evaluation on sealed `H2`**, and export the final Kaggle-safe `Stage2V5Ranker` bundle for `active-v7`.
+
+---
+
+### 2026-11-27 Update: Gate-Clean `E2E v10.2` Drop-In & Verified `Stage2V5Ranker` Fallback Bundle Export (`27745`, `27746`)
+
+Dropped gate-clean `IsoFormer-E2E v10.2` (`data/tmp/e2e_v10_2_20261127/eval/`, standalone `np500/table_perm = .09939 <= .100`) into `Stage2-v5.3` (`27745`, `1382s`, `5.87 GB` peak anon, report `data/tmp/gemini_20261125/stage2_v5/run_v53_w1d_e2e_v10_2/stage2_v5_report.json`), 4-engine frontier (`27746` part 1, `data/tmp/gemini_20261125/frontier_v7b_e2ev102/rag/frontier_eval.json`), and full `Stage2V5Ranker` serving bundle export (`27746` part 2, `422s`, `7.97 GB` peak anon -> `data/tmp/stage2_v53_e2e_v10_2_bundle/`).
+
+- **HEADLINE `W1 disjoint_1713` Full Shelf (`853,685` rows, ZERO `pc_sids`):**
+  - **`v5_shelf_s1_capped_prior`: `.63792`** (**NEW ALL-TIME RECORD**, **`+.02726` CI `[+.01682, +.03728]`** vs `full_2q .61066`, `top1 .59136`, **`non_np .58962`**, **`pool/np .91285`**, `pool/pub .69370`, `heavy .75757`).
+  - **`v5_shelf_s1_nopop` (ZERO popularity):** **`.62441`** (`+.01375` CI `[+.00343, +.02410]` SIG, **`heavy .73081`**, `pool/np .87708`, `non_np .56439`).
+  - **`v5_shelf4_capped_prior` (ZERO S1):** **`.62639`** (`+.01573` `[+.00458, +.02690]`, `pool/np .90399`, `heavy .72577`).
+  - **`v5_shelf_s1_noprov` (pure physics):** **`.55126`** (`+.07251` `[+.05828, +.08656]` vs `noprov`, **`heavy .58563`**).
+- **END-TO-END `NP500 SwapGuard` PASS (ALL-TIME HIGHEST PASSING MODEL!):**
+  - **`Stage2-v5.3 zs_w1d_noprov` (`swap_clean=True`):** **`right = .66161`** (`heavy .65344`, `+.0064` over `v5.1/v7 .65523`!), **`perm = .09761 <= .100`**, **`rho = .08670 <= .25`** -> **`PASS = True`!**
+  - **4-engine `eval_engines.py` `global` (`27746`):** **`right = .63610`** (`heavy .64107`), **`perm = .09869 <= .100`**, **`rho = .14286 <= .25`** -> **`PASS = True`!**
+- **H1-154 (H1-informed design — NOT zero-shot; strict zero-shot reserved for sealed `H2`):**
+  - `zs_w1d_s1_capped_prior` (`27745`): `.52674` (`+.0252` `[-.0183, +.0659]` vs `stage2_score`, `heavy .58565`, `52/62` pres `+13/-10`).
+- **Verified Zero-`pc_sids` `Stage2V5Ranker` Fallback Bundle (`data/tmp/stage2_v53_e2e_v10_2_bundle/`, `export_summary.json`):**
+  - All 6 full-`w1-strict`-trained (`2,736` q) sub-bundles passed round-trip `Stage2V5Ranker` SHA-256 load, `zero_pc_sids=True`, bit-exact parity (`rtol=1e-7`), row/query shuffle invariance, and `mask_writer=True` parity:
+    - `capped_prior_shelf_s1/` (`707 KiB`): H1 diag `.51246` (heavy `.60036`) / `mask_writer` `.54149` (heavy `.63421`)
+    - `capped_prior_shelf4/` (`880 KiB`): H1 diag `.51912` (heavy `.61875`) / `mask_writer` `.53912` (heavy `.63324`)
+    - `nopop_shelf_s1/` (`776 KiB`): H1 diag `.45094` (heavy `.46807`) / `mask_writer` `.46876` (heavy `.52594`)
+    - `nopop_shelf4/` (`929 KiB`): H1 diag `.40742` / `mask_writer` `.43568` (heavy `.53558`)
+    - `capped_prior_k128_s1/` (`755 KiB`): H1 diag `.52976` (heavy `.58815`) / `mask_writer` `.57441` (heavy `.65787`)
+    - `nopop_k128_s1/` (`796 KiB`): H1 diag `.43701` / `mask_writer` `.47591` (heavy `.50869`)
+  - Ready for instant hot-swap into `package-v7/` as the gate-clean fallback floor, and standing by for `E2E v10.3`!
