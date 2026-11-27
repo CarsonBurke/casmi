@@ -28,10 +28,10 @@ if str(ROOT) not in sys.path:
 from casmi import usage  # noqa: E402
 from casmi.aligned.analog_store import AnalogStore  # noqa: E402
 from casmi.aligned.pack import PEAKS_LOSSLESS, FormulaIndex, WriterPack  # noqa: E402
-from casmi.aligned.score import _cuda  # noqa: E402
 from casmi.aligned.wdata import fill_analog_slots, hypothesis_rows  # noqa: E402
-from casmi.aligned.writer import N_ELEMENTS, c_feat_dim, context_len, evidence_fields  # noqa: E402
+from casmi.aligned.writer import N_ELEMENTS, Writer, c_feat_dim, config_of, context_len, evidence_fields  # noqa: E402
 from casmi.chem import ELEMENT_MASSES  # noqa: E402
+from casmi.denovo.tokens import Vocab  # noqa: E402
 from casmi.device import cuda_autocast, inference_autocast_dtype  # noqa: E402
 from casmi.inverse.annotate import formula_counts  # noqa: E402
 from casmi.spectra import SpectrumStore  # noqa: E402
@@ -242,8 +242,11 @@ def main() -> None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         pack = WriterPack(args.pack)
         fidx = FormulaIndex(args.pack)
-        model = _cuda(args.ckpt, device)
-        assert model.config.formula_head, f"checkpoint {args.ckpt} does not have formula_head=True!"
+        ckpt_path = args.ckpt / "best.pt" if args.ckpt.is_dir() else args.ckpt
+        state = torch.load(ckpt_path, map_location=device, weights_only=False)
+        model = Writer(config_of(state["config"]), Vocab(tuple(state["vocab"]))).to(device).eval()
+        model.load_state_dict(state["model"])
+        assert model.config.formula_head, f"checkpoint {ckpt_path} does not have formula_head=True!"
         adduct_names = SpectrumStore().adducts.names
         an_store = AnalogStore(args.analog_store) if args.analog_store.exists() else None
         cap = PEAKS_LOSSLESS if model.config.lossless else 118
