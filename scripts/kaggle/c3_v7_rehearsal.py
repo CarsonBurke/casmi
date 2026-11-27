@@ -92,6 +92,7 @@ def run_rehearsal(
     n_queries: int = 4,
     workers: int = 4,
     force_fp16: bool = True,
+    dry_run_setup: bool = False,
 ) -> dict:
     t0 = time.monotonic()
     if out_dir.exists():
@@ -105,14 +106,17 @@ def run_rehearsal(
         queries = queries.rename({"mol_id": "qid"})
     queries = queries.with_columns(pl.col("qid").cast(pl.UInt32)).sort("qid").head(n_queries)
 
-    store = SpectrumStore(test_dir / "spectra_store")
+    sp_dir = test_dir / "spectra_store"
+    store = SpectrumStore(sp_dir)
+    domains = pl.read_parquet(sp_dir / "meta.parquet", columns=["domain"]).to_series().to_numpy()
+    ce = np.load(sp_dir / "ce.npy", mmap_mode="r", allow_pickle=False)
     readable = readable_queries(queries.select("qid", pl.col("spectra").cast(pl.List(pl.Int64))), store, pl.UInt32)
     # Admit all selected queries with high p_absent (0.85) so generation, Omni verification, and V7Placement execute fully.
     route_df = readable.select("qid", "spectra").with_columns(pl.lit(0.85, dtype=pl.Float64).alias("p_absent"))
     route_path = out_dir / "route.parquet"
     route_df.write_parquet(route_path)
 
-    admitted = acquire(route_df, readable, store.domains, store.ce)
+    admitted = acquire(route_df, readable, domains, ce)
     admitted = admitted.with_columns(pl.lit(True).alias("admit"))
 
     parent = (
@@ -127,6 +131,8 @@ def run_rehearsal(
         .agg(pl.col("smiles").head(MAX_RANK))
         .sort("qid")
     )
+    if dry_run_setup:
+        return {"setup_ok": True, "queries": queries.height, "parent_rows": parent.height, "baseline_rows": baseline.height}
 
     def _read_json(p: Path) -> dict:
         return json.loads(p.read_text())
@@ -213,8 +219,9 @@ def main() -> None:
     ap.add_argument("--n-queries", type=int, default=4)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--native-bf16", action="store_true")
+    ap.add_argument("--dry-run-setup", action="store_true")
     args = ap.parse_args()
-    run_rehearsal(
+    res = run_rehearsal(
         bundle=args.bundle,
         test_dir=args.test,
         parent_path=args.parent,
@@ -222,7 +229,10 @@ def main() -> None:
         n_queries=args.n_queries,
         workers=args.workers,
         force_fp16=not args.native_bf16,
+        dry_run_setup=args.dry_run_setup,
     )
+    if args.dry_run_setup:
+        print(json.dumps(res), flush=True)
 
 
 if __name__ == "__main__":
