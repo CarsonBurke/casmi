@@ -232,3 +232,73 @@ permutation order. The experiment changes cohort, objective and
 fit dose together, so it does not isolate the contribution of
 each. See [permutation](../../data/tmp/codex_writer_pmi_20261126/v2/held-perm.json)
 and [NP500 replay](../../data/tmp/codex_writer_pmi_20261126/v2/held-np500-fusion.json).
+
+For the held permutation miss, compare absolute wrong-score
+drift between the truth and its rivals on the common K64
+queries with scored truths. Predict wrong-spectrum conditional
+scores fall on both groups, but the truth falls no more than
+its typical rival. Read the matched live-prior and right-score
+changes on the same roles. This query-level reduction reuses
+the existing score archives, takes one projected join and
+costs under 5 CPU-s and 0.6 GiB resident.
+
+CPU 27105 retained 242 permutation queries with a common finite
+truth and rival. Treatment minus parent wrong-spectrum logp
+fell 20.53 nats for the truth and 32.85 for its average rival.
+Thus the truth's relative wrong-spectrum score rose 12.32 nats
+despite absolute rejection. The corresponding truth-relative
+drift was +20.35 nats on correct spectra and +3.21 for the live
+formula null. This accounts for the direction of the PMI gate
+failure on this subset. See
+[drift](../../data/tmp/codex_writer_pmi_20261126/v2/held-swap-drift.json).
+
+### 2026-11-26 · Locked W1 and held native transfer
+
+W1 disjoint_1713 full-shelf replay reproduces .598606 for the
+parent and .598643 for v2, a +.000037 change with family 95%
+CI [−.003681,+.003639]. The writer shelf alone moves .611035 →
+.610842. This is effectively flat under the locked coefficients.
+See [W1 fusion](../../data/tmp/codex_writer_pmi_20261126/v2/held-w1-fusion.json).
+
+| Native canonical read | n | Analog v4 24k | V2 |
+| --- | ---: | ---: | ---: |
+| NP500 mixed | 500 | .48445 | .46748 |
+| NP500 blind | 500 | .46960 | .44846 |
+| NP500 analog placebo | 500 | .46891 | .45011 |
+| NP500 top30 | 500 | .47949 | .45602 |
+| NP500 Tani < .30 | 239 | .37519 | .36884 |
+| clean_z | 738 | .54976 | .54488 |
+| z_np | 204 | .31509 | .29202 |
+| z_other | 534 | .63941 | .64148 |
+| H1 same-formula | 105 | .14211 | .12764 |
+| H1 fused | 105 | .21125 | .19823 |
+
+These rows use the native tie/miss rule. The default NP500
+permutation reducer above uses the distinct metric-key rule.
+The Tani < .30 change is −.00634 [−.02506,+.01397].
+See [native panels](../../data/tmp/codex_writer_pmi_20261126/v2/held-native.json).
+
+On unchanged parent C3 identities, the treatment frozen-PMI
+self-rank improves NP500 .04432 → .07017 (+.02585
+[+.01763,+.03524]) and clean_z .04143 → .05041
+(+.00898 [+.00369,+.01489]). Canonical self-rank falls
+.17366 → .15850 on NP500 and .06294 → .05974 on clean_z.
+The fixed C3+DB read gains +.02427 NP500 and +.00957 clean_z
+under frozen PMI. All of these reads keep draw identities fixed.
+See [fixed C3](../../data/tmp/codex_writer_pmi_20261126/v2/fixed-c3.json).
+
+GPU 27092 evaluated 215,091 distinct canonical drawings once
+for the frozen formula-only tape on 218,896 disjoint window
+roles. It used 114 lease-s, 1.5 GiB process VRAM and 1.8 GiB
+anonymous. Whole-lease GPU activity was 8%, with the first
+compilation unamortized. CPU 27098 left every query in the
+denominator and found finite prior for 218,267 roles.
+
+On this fixed W1 window standalone frozen-PMI MRR increased
+.25327 → .35865 (+.10538, family 95% CI [+.09445,+.11557]).
+Canonical MRR on the window fell .46524 → .44811 (−.01713
+[−.02386,−.01004]). V2 frozen PMI remains below the parent
+canonical reader on this window. This standalone result uses
+the disjoint window directly. The full-shelf locked canonical
+fusion above remains flat. See
+[W1 PMI](../../data/tmp/codex_writer_pmi_20261126/v2/held-w1-pmi.json).
