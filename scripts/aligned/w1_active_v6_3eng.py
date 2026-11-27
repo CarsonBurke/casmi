@@ -638,11 +638,16 @@ def stage_score_verifiers(out: Path) -> None:
         torch.set_float32_matmul_precision("highest")
         t2 = time.monotonic()
         e2e_raw_path = sc_dir / "e2e_raw.parquet"
-        score_suite(e2e_ckpt, [{
-            "kind": "bags", "table": native_dir, "bags_dir": native_dir,
-            "fp_map": {"default": native_dir / "fp"}, "cands": 64, "ctx_k": 32,
-            "max_units": 1, "out": e2e_raw_path,
-        }])
+        score_suite(
+            e2e_ckpt,
+            [{
+                "kind": "bags", "table": native_dir, "bags_dir": native_dir,
+                "fp_map": {"default": native_dir / "fp"}, "cands": 64, "ctx_k": 32,
+                "max_units": 1, "out": e2e_raw_path,
+            }],
+            backbone_ckpt=omni_ckpt,
+            backbone_sha256=receipt.file_digest(omni_ckpt)["sha256"],
+        )
         torch.cuda.synchronize()
         timings["e2e_score_s"] = time.monotonic() - t2
         e2e_raw = pl.read_parquet(e2e_raw_path).select(
