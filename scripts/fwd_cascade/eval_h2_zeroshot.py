@@ -704,11 +704,13 @@ def pack_shortlist_for_v7(
     slate_path = work_dir / "slate_ok.parquet"
     mat_tbl.filter(pl.col("ok")).select(*KEYS).write_parquet(slate_path)
 
-    # Live LibrarySidecar (donor_width=25) using Stage-1 analog hits against data/corpus (0% exact H2 hits!)
+    # Live LibrarySidecar (donor_width=25) using Stage-1 analog hits against `reference_store()` (`data/library`, 0% exact H2 hits!)
+    from casmi.data.library import reference_store
+
     lib_opts: dict = {}
     tc_lib_sidecar = None
     hits_path = work_dir / "s1_work/analogs.parquet"
-    ref_root = DATA / "corpus"
+    ref_root = reference_store().path.parent
     if hits_path.is_file() and (ref_root / "spectra_store").is_dir():
         lib_dir = work_dir / "live_library"
         lib_meta_p = work_dir / "live_library_opts.json"
