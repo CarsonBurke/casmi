@@ -17,7 +17,7 @@ import numpy as np
 import polars as pl
 
 from casmi import receipt
-from scripts.stage2_v5.features import (
+from casmi.stage2_v5.features import (
     ARMS,
     FeatureSpec,
     PanelFeatureCache,

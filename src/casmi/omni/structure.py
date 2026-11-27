@@ -77,6 +77,7 @@ class FragmentEncoder(FragmentEncoding, nn.Module):
                     FragmentCascadeBlock(
                         cfg.d_pair, cfg.frag_heads, cfg.ffn_mult, cfg.qk_norm, cfg.zero_init, cfg.relu2,
                         ssmax=cfg.frag_cascade_scale,
+                        exact_dag=cfg.frag_cascade_dag,
                     )
                     for _ in range(cfg.frag_layers)
                 )
@@ -85,7 +86,7 @@ class FragmentEncoder(FragmentEncoding, nn.Module):
                     FragmentSetBlock(cfg.d_pair, cfg.frag_heads, cfg.ffn_mult, cfg.qk_norm, cfg.zero_init, cfg.relu2)
                     for _ in range(cfg.frag_layers)
                 )
-        if cfg.frag_cascade:
+        if cfg.frag_cascade and cfg.frag_cascade_dag is not True:
             self.register_buffer("cascade_byte_table", _build_byte_table(), persistent=True)
 
     def attach_cascade(self, pair: PairHeading) -> None:
@@ -94,7 +95,7 @@ class FragmentEncoder(FragmentEncoding, nn.Module):
             return
         self.frag_proj = pair.frag_proj
         self.frag_set = pair.frag_set
-        if self.cfg.frag_cascade:
+        if self.cfg.frag_cascade and self.cfg.frag_cascade_dag is not True:
             self.register_buffer("cascade_byte_table", pair.cascade_byte_table, persistent=True)
 
     @property
@@ -108,9 +109,11 @@ class FragmentEncoder(FragmentEncoding, nn.Module):
             x = x.float()
             ctx = CascadeContext.build(
                 fm, lo, hi, batch["mol_atoms"], batch["frag_formula"], batch["frag_cuts"],
-                chunk_len, glob.shape[0], batch["formula_vec"].shape[0], self.cascade_byte_table,
+                chunk_len, glob.shape[0], batch["formula_vec"].shape[0],
+                None if self.cfg.frag_cascade_dag is True else self.cascade_byte_table,
                 scale_invariant=self.cfg.frag_cascade_scale,
                 asymmetric=self.cfg.frag_cascade_asym,
+                exact_dag=self.cfg.frag_cascade_dag,
             )
             for block in self.frag_set:
                 x = rematerialize(block, x, ctx, use_reentrant=False, preserve_rng_state=False)
