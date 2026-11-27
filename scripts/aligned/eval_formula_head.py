@@ -82,12 +82,19 @@ def _load_w1_misses(pack: WriterPack, analog_store: Path, max_spectra: int):
     pack_qids = np.array([by_mol_pq[int(mol_id_map[int(q)])] for q in qids.tolist()], dtype=np.int64)
     an_list = _load_analog_list(analog_store, "eval", "mixed", pack_qids)
 
-    truth_f = np.stack([formula_counts(str(f)) for f in cohort_df["truth_formula"].to_list()], 0).astype(np.int16)
+    truth_f = formula_counts(cohort_df["truth_formula"].to_list()).astype(np.int16)
+    norm_truth = [_hill_of(row) for row in truth_f]
+    cohort_df = cohort_df.with_columns(truth_formula=pl.Series("truth_formula", norm_truth, dtype=pl.String))
 
-    # K128 blind formula scores per query (strictly max `full_analog_mixed` over K128 decoys/slate)
-    fr = (
+    # K128 blind formula scores per query (normalize charged Hill strings e.g. `C17H22NO+` -> neutral Hill BEFORE grouping!)
+    fr_raw = (
         pl.read_parquet(DEFAULT_FR_W1, columns=["qid", "formula", "full_analog_mixed"])
         .filter(pl.col("qid").is_in(list(qset)) & pl.col("formula").is_not_null() & pl.col("full_analog_mixed").is_not_null())
+    )
+    uniq_f = fr_raw["formula"].unique().to_list()
+    f_norm_map = {s: _hill_of(row) for s, row in zip(uniq_f, formula_counts(uniq_f), strict=True)}
+    fr = (
+        fr_raw.with_columns(formula=pl.col("formula").replace_strict(f_norm_map, return_dtype=pl.String))
         .group_by("qid", "formula")
         .agg(max_sc=pl.col("full_analog_mixed").max())
         .sort(["qid", "max_sc"], descending=[False, True])
