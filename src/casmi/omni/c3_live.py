@@ -19,7 +19,7 @@ IDENTITY = ("qid", "key", "rank")
 STORE_FILES = ("adducts.txt", "ce.npy", "intensity.npy", "meta.parquet", "mz.npy", "peak_off.npy")
 
 
-def checked_nominees(rows: pl.DataFrame) -> pl.DataFrame:
+def checked_nominees(rows: pl.DataFrame, max_width: int = WIDTH) -> pl.DataFrame:
     rows = rows.select(*IDENTITY, "smiles", "formula")
     if (rows.is_empty() or not rows.schema["qid"].is_integer() or not rows.schema["rank"].is_integer()
             or any(rows.null_count().row(0)) or (rows["qid"] < 0).any()
@@ -29,9 +29,9 @@ def checked_nominees(rows: pl.DataFrame) -> pl.DataFrame:
             or rows.select("qid", "rank").is_duplicated().any()):
         raise ValueError("the C3 K16 roster has invalid or duplicate candidate identities")
     if rows.group_by("qid").agg(first=pl.min("rank"), last=pl.max("rank"), n=pl.len()).filter(
-        (pl.col("first") != 1) | (pl.col("last") != pl.col("n")) | (pl.col("n") > WIDTH)
+        (pl.col("first") != 1) | (pl.col("last") != pl.col("n")) | (pl.col("n") > max_width)
     ).height:
-        raise ValueError("each C3 verifier query needs a contiguous prefix of at most 16 candidates")
+        raise ValueError(f"each C3 verifier query needs a contiguous prefix of at most {max_width} candidates")
     return rows
 
 
@@ -58,7 +58,7 @@ def checked_scores(rows: pl.DataFrame, native: pl.DataFrame) -> pl.DataFrame:
 
 
 def run(nominees: Path, queries: Path, spectra: Path, checkpoint: Path, sha256: str, out: Path, workers: int,
-        route: Path | None = None) -> dict:
+        route: Path | None = None, max_width: int = WIDTH) -> dict:
     import torch
 
     from casmi.chem import metric_keys
@@ -81,7 +81,7 @@ def run(nominees: Path, queries: Path, spectra: Path, checkpoint: Path, sha256: 
     if inputs["checkpoint"]["sha256"] != sha256:
         raise ValueError("the C3 verifier weights do not match the signed checkpoint")
 
-    rows = checked_nominees(pl.read_parquet(nominees))
+    rows = checked_nominees(pl.read_parquet(nominees), max_width=max_width)
     sp = SpectrumStore(spectra)
     physical = physical_queries(rows, read_queries(queries), len(sp))
     measured = readable_queries(physical, sp, rows.schema["qid"])
@@ -110,7 +110,7 @@ def run(nominees: Path, queries: Path, spectra: Path, checkpoint: Path, sha256: 
         torch.cuda.synchronize(device)
 
     config = {
-        "format": FORMAT, "width": WIDTH, "precision": "fp16", "rows": len(rows), "queries": len(measured),
+        "format": FORMAT, "width": max_width, "precision": "fp16", "rows": len(rows), "queries": len(measured),
         "acquisitions": int(measured["spectra"].list.len().sum()), "allocator_gib": ALLOCATOR_GIB,
         "gpu": props.name, "capability": [props.major, props.minor],
         "allocated_gib": torch.cuda.max_memory_allocated(device) / 2**30,
@@ -134,6 +134,7 @@ def main() -> None:
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--route", type=Path)
     parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--max-width", type=int, default=WIDTH)
     opts = {k: v.resolve() if isinstance(v, Path) else v for k, v in vars(parser.parse_args()).items()}
     print(json.dumps(run(**opts)), flush=True)
 
