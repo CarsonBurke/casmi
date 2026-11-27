@@ -308,33 +308,42 @@ def score_legacy_omni(
     )
 
 
-def run_legacy_stage1_and_stage2(
+def build_candidate_pool(
     work_dir: Path,
     *,
-    legacy_models: Path = DEFAULT_LEGACY_MODELS,
-    topk: int = 128,
-    workers: int = 4,
+    workers: int = 6,
     with_generated: bool = True,
 ) -> dict:
-    """Run legacy v7-fix Stage-1 retrieval -> lock EXACT shared K=128 shortlist -> score legacy Stage-2 (`stage2_score`).
-
-    Both legacy `stage2_score` and `active-v7` are then scored on the EXACT SAME locked `shortlist_k128.parquet`!
-    """
+    """CPU-only Stage-1 pool builder: attaches `query_mass`, `lib_mol_id`/`in_library`, merges generated C3
+    candidates, and applies exact tautomer-canonical `mkey` truth labeling -> `pool.parquet` (zero GPU idle time)."""
     from casmi import chem
-    from casmi.analogs import analog_features
-    from casmi.data.library import reference_structures
+    from casmi.eval.candidates import library_structures
     from casmi.eval.pool import merge_generated
-    from casmi.forward.predict import forward_scores_with_peaks
-    from casmi.forward.readout import readout_scores
     from casmi.generate.pipeline import generate
-    from casmi.rank import aligned, predict, shortlist
-    from casmi.spectra import SpectrumStore
-    from casmi.submit import join_stage2_evidence, stage1_evidence
 
     t0 = time.monotonic()
     queries = pl.read_parquet(work_dir / "queries.parquet").filter(pl.col("spectra").is_not_null()).sort("qid")
-    qstore = SpectrumStore(work_dir / "test_store/spectra_store")
-    db_cands = pl.read_parquet(work_dir / "candidates_db.parquet")
+    db_cands = pl.read_parquet(work_dir / "candidates_db.parquet").join(
+        queries.select("qid", "query_mass"), on="qid", how="inner"
+    )
+    if "pc_sids" in db_cands.columns:
+        db_cands = db_cands.drop("pc_sids")
+
+    # Attach reference-library membership (`lib_mol_id`, `in_library`) matching production `build_candidates`
+    # (H2 truths have 0% library overlap; non-truth isomers in the 10-ppm window can still carry library matches!)
+    if "in_library" not in db_cands.columns or "lib_mol_id" not in db_cands.columns:
+        lib_ref = (
+            library_structures()
+            .select("lib_mol_id", "train_ik14s")
+            .explode("train_ik14s")
+            .rename({"train_ik14s": "ik14"})
+            .drop_nulls("ik14")
+            .sort("lib_mol_id")
+            .unique("ik14", keep="first")
+        )
+        db_cands = db_cands.drop([c for c in ("lib_mol_id", "in_library") if c in db_cands.columns]).join(
+            lib_ref, on="ik14", how="left"
+        ).with_columns(pl.col("lib_mol_id").is_not_null().alias("in_library"))
 
     masses = queries.select(["qid", "query_mass"])
     if with_generated:
@@ -363,7 +372,51 @@ def run_legacy_stage1_and_stage2(
     pool = pool.with_columns(
         mkey=pl.col("mkey").fill_null(pl.col("ik14")),
         is_true=pl.col("is_true").fill_null(False) | (pl.col("ik14") == pl.col("_tkey")) | (pl.col("mkey") == pl.col("_tkey")),
-    ).drop(["_tkey", "_tform"])
+    ).drop(["_tkey", "_tform"]).sort(list(KEYS))
+
+    p_pool = work_dir / "pool.parquet"
+    pool.write_parquet(p_pool)
+    rec = {
+        "format": "h2-pool-v1",
+        "rows": len(pool),
+        "queries": int(pool["qid"].n_unique()),
+        "generated_rows": int(pool["generated"].sum()),
+        "in_library_rows": int(pool["in_library"].sum()),
+        "truths_in_pool": int(pool.filter(pl.col("is_true"))["qid"].n_unique()),
+        "truths_in_library": int(pool.filter(pl.col("is_true") & pl.col("in_library"))["qid"].n_unique()),
+        "wall_s": round(time.monotonic() - t0, 1),
+    }
+    (work_dir / "pool_receipt.json").write_text(json.dumps(rec, indent=2) + "\n")
+    return rec
+
+
+def run_legacy_stage1_and_stage2(
+    work_dir: Path,
+    *,
+    legacy_models: Path = DEFAULT_LEGACY_MODELS,
+    topk: int = 128,
+    workers: int = 4,
+    with_generated: bool = True,
+) -> dict:
+    """Run legacy v7-fix Stage-1 retrieval -> lock EXACT shared K=128 shortlist -> score legacy Stage-2 (`stage2_score`).
+
+    Both legacy `stage2_score` and `active-v7` are then scored on the EXACT SAME locked `shortlist_k128.parquet`!
+    """
+    from casmi.analogs import analog_features
+    from casmi.data.library import reference_structures
+    from casmi.forward.predict import forward_scores_with_peaks
+    from casmi.forward.readout import readout_scores
+    from casmi.rank import aligned, predict, shortlist
+    from casmi.spectra import SpectrumStore
+    from casmi.submit import join_stage2_evidence, stage1_evidence
+
+    t0 = time.monotonic()
+    queries = pl.read_parquet(work_dir / "queries.parquet").filter(pl.col("spectra").is_not_null()).sort("qid")
+    qstore = SpectrumStore(work_dir / "test_store/spectra_store")
+    p_pool = work_dir / "pool.parquet"
+    if not p_pool.is_file():
+        build_candidate_pool(work_dir, workers=workers, with_generated=with_generated)
+    pool = pl.read_parquet(p_pool).sort(list(KEYS))
 
     def _done(msg: str) -> None:
         print(f"[{time.monotonic() - t0:6.1f}s] {msg}", flush=True)
@@ -949,6 +1002,11 @@ def main() -> None:
     p_prep.add_argument("--ce-mode", choices=("native", "ce_masked"), default="ce_masked")
     p_prep.add_argument("--c2-only-multiplex", action="store_true")
 
+    p_pool = sub.add_parser("build-pool")
+    p_pool.add_argument("--work", type=Path, required=True)
+    p_pool.add_argument("--workers", type=int, default=6)
+    p_pool.add_argument("--no-generated", action="store_true")
+
     p_leg = sub.add_parser("legacy-s1-s2")
     p_leg.add_argument("--work", type=Path, required=True)
     p_leg.add_argument("--legacy-models", type=Path, default=DEFAULT_LEGACY_MODELS)
@@ -981,6 +1039,9 @@ def main() -> None:
     elif args.cmd == "prepare":
         strata = [s.strip() for s in args.strata.split(",") if s.strip()]
         rec = prepare_h2_view(args.h2_dir, args.out, strata=strata, ce_mode=args.ce_mode, c2_only_multiplex=args.c2_only_multiplex)
+        print(json.dumps(rec, indent=2))
+    elif args.cmd == "build-pool":
+        rec = build_candidate_pool(args.work, workers=args.workers, with_generated=not args.no_generated)
         print(json.dumps(rec, indent=2))
     elif args.cmd == "legacy-s1-s2":
         rec = run_legacy_stage1_and_stage2(
