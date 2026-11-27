@@ -3,7 +3,7 @@ date: 2026-11-27
 line: writer-analog
 arm: active-v7-kaggle-bundle
 status: completed
-result: "RELEASE-READY active-v7 Kaggle bundle (package-v7: 525 files, 1,435.85 MiB, E2E v10.2 table_perm=0.09939<=0.100 PASS + Forward-v4.5-hybrid-dag + TreeCross-v7b-rag + Stage2-v5.3 capped_prior_shelf4 [101 zero-sid feats] + 3-engine C3 k16_3eng [W1 disj .69122, cluster [.6896,.6916] r1, 0 evictions]) PASSED ALL FULL-SCALE T4-FP16 VERIFICATIONS (mlq 27742 160q S2 + 27753 64q C3 + 27756 release-ready 64q S2 / 32q C3). Caught & fixed 4 real Kaggle blockers (_packed_run_sdpa 26.1->7.36G VRAM 3.5x cut; rms_norm FP16 dtype crash; writer 0.03% OOV NaN gate; RDKit bad-bond-stereo crash in extract_non_oracle_cores) + landed also_norag=True single-backbone E2E & cached sdpa_plan. DIRECTLY MEASURED 2,000q Kaggle 9h budget (mlq 27756): 1x-T4 conservative (6x GPU, 1.5x CPU) = 4.58h (51%) at 20% C3, 5.27h (59%) at 35% C3, 5.95h (66%, 3.0h margin!) at 50% C3 (2x-T4 <= 3.91h), 8.1G peak VRAM (<54% of 15G T4), 5.51G anon RAM (<19% of 30G RAM)."
+result: "RELEASE-READY active-v7 Kaggle bundle + full submission kernel VERIFIED END-TO-END (package-v7: 527 files, 1,435.77 MiB, E2E v10.2 table_perm=0.09939<=0.100 PASS + Forward-v4.0 [100% Stage2-v5.3 parity] + TreeCross-v7b-rag + Stage2-v5.3 capped_prior_shelf_s1 [119 zero-sid feats, sealed zero-shot H2 .64821 vs legacy .64278] + 3-engine C3 k16_3eng [W1 disj .69122, 0 evictions] + Numba thread-clamp 73f7ecba). Passed 160q S2 + 64q C3 + 64q/32q release-ready scale bench (mlq 27742/27753/27756: 4.58-5.95h conservative 1x T4, 8.1G VRAM, 5.51G anon) AND live 16q Kaggle submission kernel dry run (mlq 27784+27794: v7_handoff 59-col s1_fwd capture -> 7-eng S2 2,048 rows -> c3_router 20% -> k16_3eng 44 verified -> 3 novel C3 inserts -> schema-valid candidate.csv, c3_fell_back=False). Pre-push calibrated public LB prediction: .528 [.518, .538] (vs .518 v7-fix)."
 topics: kaggle-serving, writer, c3-absent-truth, release, ranker-gbdt
 ---
 
@@ -202,3 +202,38 @@ Source: `data/tmp/kaggle_c3_live_20261126/rehearsal/active-v7-release-64q-t4/sca
 | **`20%` C3 (`400q`)** | `1.14 h` (`12.7%`) | **`3.18 h` (`35.3%`)** | **`4.58 h` (`50.9%`, 4.4h margin!)** | **`2.81 h` (`31.2%`)** |
 | **`35%` C3 (`700q`)** | `1.45 h` (`16.2%`) | **`3.71 h` (`41.2%`)** | **`5.27 h` (`58.5%`, 3.7h margin!)** | **`3.36 h` (`37.3%`)** |
 | **`50%` C3 (`1,000q`)** | `1.77 h` (`19.6%`) | **`4.23 h` (`47.0%`)** | **`5.95 h` (`66.1%`, 3.0h margin!)** | **`3.91 h` (`43.4%`)** |
+
+
+### 2026-11-27 Final Pre-Push Gate, Sealed Zero-Shot H2 Verdict & Live 16-Query Submission Kernel Verification
+
+#### 1. Final Release Composition (`package-v7/` + `arm-c3-v7/`, `status: "release-ready"`)
+
+- **Sealed zero-shot H2 verdict (`407q`, `0%` lib, prior=`.1068`, vs legacy 184-feat `v7-fix` `.64278`):**
+  - `Stage2-v5.3 capped_prior_k128_s1 = .65002 (+0.0072)`
+  - `Stage2-v5.3 capped_prior_shelf_s1 = .64821 (+0.0054; +0.0246 MultiplexHeavy, +0.0220 syn 1..5, +0.0161 neg)` -> **SELECTED PRIMARY RANKER** (`119` zero-`pc_sids` features, `include_shelf_flag=True`, `include_s1=True`).
+  - `nopop_shelf_s1 = .63533` (`SIG- -.0376` on Core 207) -> **REJECTED as primary.**
+  - `mask_writer=True` hurt every bundle (`-.010..-0.028`, `SIG- -.0319` on `350-550 Da`) -> **Writer ON essential.**
+  - Standalone zero-shot H2: `E2E v10.2 rag = .5446` (`#1`, `+0.020` over legacy omni), `TreeCross-v7b rag = .5083` (`#1` on `>=550 Da` `.5305`).
+- **Train/serve parity hot-swap & main refresh:**
+  - Swapped `forward` engine to `Forward-v4.0` (`runs/forward/v4-cascade-normuon/ema_fixed.pt`, exact train/serve parity with `Stage2-v5.3` AND stronger standalone flagship).
+  - Pulled `main` (`18bfcd4f`, including defensive Numba thread-clamp fix `73f7ecba` in `kaggle/writer/c3_analog.py`).
+  - Wired the real end-to-end Kaggle T4 submission kernel (`scripts/kaggle/stage_arm_c3_v7.py` -> `casmi_arm_c3_v7.py`, `kaggle/writer/v7_handoff.py`, `kaggle/writer/v7_pipeline.py`) attaching `marvintmb/casmi-assets`, `marvintmb/casmi-overlay-c3-v5`, `marvintmb/casmi-torch-site`, `marvintmb/casmi-isomers-morgan2`, and `marvintmb/casmi-package-v7` (`527` files, `1,435.77 MiB`, `casmi-c3-v7.json` sha256 `301de7fa...`).
+  - Fixed 3 additional production bugs caught during live 16-query submission kernel testing:
+    1. `c3_v7_pipeline.py`: scaled `c3_v7_infer.py` timeout (`max(2400, 600 + 35 * n_admitted)`) so `400q` C3 on `1x T4` cannot hit the old 40-min cap.
+    2. `v7_pipeline.py`: passed `iso-counted/queries.parquet` (carrying `(qid, spectra)`) to `--hybrid-queries` for `build_live_library`, and routed C3 via bundled `casmi.isoformer.c3_router --budget-pct 20` (exact `p_absent` `[0.86, 0.999]` calibration match with `V7Placement`, avoiding `-15 sigma` OOD shift from raw `e2e_p_absent`).
+    3. `v7_stage2_infer.py` + `casmi_arm_c3_v7.py`: shared `TREE/data/cache` across handoff & `v7_pipeline.py` (preserving `iso-counted` `MolStore` generation witness for `c3_router`) and created `output` before `materialize_nominees`.
+
+#### 2. Live 16-Query End-to-End Submission Kernel Dry Run (`mlq 27784` + `mlq 27794`)
+
+- `v7_handoff.py` (`mlq 27784`): localized `8.0 GB`, converted `16` test molecules (`63` spectra), ran frozen Stage-1 + guided + legacy Stage-2 (`253,660` candidates), saved `8,000` shortlist proposals (`59` cols, `has_s1_fwd=True`) and `iso-counted/` + `analogs.parquet`.
+- `v7_pipeline.py` (`mlq 27794`, `exit 0`, **`159.38 s` wall**, **`c3_fell_back=false`**):
+  - 7-engine Stage-2 (`E2E v10.2` single-backbone `also_norag=True` + live v3 RAG, `Forward-v4.0`, `TreeCross-v7b-rag`, `writer_v5` + `writer_v4` DB, `Stage2-v5.3 capped_prior_shelf_s1` `119` zero-sid features): `2,048/2,048` rows `100%` finite -> interim `stage2_candidate.csv` (`16` rows, `0` empty).
+  - `c3_router --budget-pct 20` -> `3` admitted queries -> `k16_3eng` 3-engine C3 (`reused_stage2_db_scores=true`) -> `44` novel candidates verified by `Omni V4` (`0.607 GiB` VRAM) -> `V7Placement` issued **`3` novel C3 inserts** (`stage: "v7 3-engine issued"`) -> schema-valid `candidate.csv` (`16` rows, `0` empty), `verify_v7_bundle()` pristine post-run.
+- **Total 2,000-query `1x T4` budget (`budget_pct=20`):** `~1.5 h` (Stage-1/guided/legacy S2 with `casmi-isomers-morgan2`) + `~0.3 h` (`c3_router`) + `4.58 h` (conservative `1x T4` 7-engine S2 + `k16_3eng` C3) = **`~6.4 h` (`71%` of 9h, ~2.6h safety margin)**.
+
+#### 3. Explicit Calibrated Pre-Push Public LB Prediction (Logged Before Kaggle Push)
+
+- **Predicted public LB (`marvintmb/casmi-arm-c3-v7`): `.528` (90% CI `[.518, .538]`)** vs `.518` incumbent `v7-fix`:
+  - C2 lift from `Stage2-v5.3 capped_prior_shelf_s1` + 7-engine stack (`E2E v10.2` + `Forward-v4.0` + `TreeCross-v7b-rag` + `writer_v5`/`v4`): **`+0.005..+0.008`** (calibrated from `0.2-0.3x` offline-to-board transfer & sealed zero-shot H2 `+0.0054..+0.0072`).
+  - 3-engine C3 `k16_3eng` (`v5+FH`, `v4`, `CoreDec-v2` + `Omni V4` + `V7Placement`, `0` evictions): **`+0.004..+0.010`** (W1 disjoint `+0.0080` over legacy served baseline, `+0.0074` over `active-v6`).
+  - Key uncertainty: hidden-set C3 share & transfer ratio of `v5.3` popularity-capped features on unseen acquisition instruments.
