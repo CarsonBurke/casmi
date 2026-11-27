@@ -45,6 +45,7 @@ from casmi.aligned.core_edit import (  # noqa: E402
     apply_edit_program,
     core_graph_arrays,
     extract_non_oracle_cores,
+    extract_two_tier_cores,
     mol_element_counts,
 )
 from casmi.aligned.decorator import CoreDecorator, DecoratorConfig  # noqa: E402
@@ -116,11 +117,14 @@ def _load_panel(panel: str, pack: WriterPack, max_spectra: int = 9):
     return _load_np500(pack.vocab, PEAKS_LOSSLESS, max_spectra)
 
 
-def _worker_prep_cores(task: tuple[list[tuple[int, list[tuple[int, str]], np.ndarray]], int, float, bool]):
-    items, max_cores, min_frac, deep_strip = task
+def _worker_prep_cores(task: tuple[list[tuple[int, list[tuple[int, str]], np.ndarray]], int, float, bool, bool]):
+    items, max_cores, min_frac, deep_strip, two_tier = task
     out = []
     for qi, donors, f_q in items:
-        cores = extract_non_oracle_cores(donors, f_q, max_cores=max_cores, min_frac=min_frac, deep_strip=deep_strip)
+        if two_tier:
+            cores = extract_two_tier_cores(donors, f_q, max_cores=max_cores, close_frac=0.40, deep_frac=min_frac)
+        else:
+            cores = extract_non_oracle_cores(donors, f_q, max_cores=max_cores, min_frac=min_frac, deep_strip=deep_strip)
         for csmi, cmol, votes, best_r in cores:
             g = core_graph_arrays(cmol, MAX_CORE_ATOMS)
             out.append((qi, csmi, g["atom_z"], g["atom_feat"], g["adj"], g["core_formula"], votes, best_r))
@@ -188,7 +192,7 @@ def stage_prep(args: argparse.Namespace) -> None:
             work.append((qi, donors, formulas[qi]))
 
         chunks = [
-            (work[i:: args.workers], args.max_cores, args.min_frac, args.deep_strip)
+            (work[i:: args.workers], args.max_cores, args.min_frac, args.deep_strip, args.two_tier)
             for i in range(args.workers)
         ]
         rows = []
@@ -785,6 +789,7 @@ def main() -> None:
     ap.add_argument("--max-cores", type=int, default=8)
     ap.add_argument("--min-frac", type=float, default=0.40)
     ap.add_argument("--deep-strip", action="store_true")
+    ap.add_argument("--two-tier", action="store_true", help="4 close (min_frac=0.40) + 4 deep (min_frac=--min-frac, deep_strip=True) cores")
     ap.add_argument("--draws-per-core", type=int, default=64)
     ap.add_argument("--q-batch", type=int, default=32)
     ap.add_argument("--temperature", type=float, default=1.0)
