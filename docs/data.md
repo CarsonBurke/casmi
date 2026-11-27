@@ -3709,3 +3709,25 @@ scans. Other stages share the geometry and receipt layout of the v3 replay.
 projects the supplied-formula two-round inputs onto the V3-closed measured
 donor bank with slot four empty. The receipt binds the original physical
 queries, exact writer release and guard.
+
+### Guarded Forward-v3 peak features
+
+`data/tmp/forward_v3_20261126/fit-peak-features/` adds 14 native float32
+peak-noise columns over the 1,601,698 signed PathIon fit scans. The feature
+matrix is 6,240,993,376 bytes and its physical scan offsets are 17,478,344
+bytes. It uses the original retained peaks and raw intensities.
+`held-peak-features/` holds four analogous matrices and offsets (67,888,248
+bytes total) for the five held lanes. K128 and native K64 NP500 share a
+matrix. `scripts/forward_v3/peak_features.py` builds and reads the mmap
+columns. The trainer and held scorer attach them by physical scan ordinal.
+The existing graph, fragment, acquisition and match-count tapes are reused.
+`runs/forward/v3-guarded-full/` holds the sealed 28.2 MB terminal EMA,
+positive-pass schedule, update and resource logs, and exact fit receipt.
+The endpoint, fit guard and acquisition features are verified again by
+`scripts/forward_v3/score.py` before it reads the held tapes.
+The same script seals five panel score tables (about 8.9 MB combined)
+in `data/tmp/forward_v3_20261126/held-scores/`. The `held-report/`
+directory contains the complete paired report, per-query reciprocal
+ranks, and fixed-pair score margins (about 612 KiB). Its builder is
+`scripts/forward_v3/report.py`.
+[Guarded fit](experiments/2026-11-26_forward-v3_guarded-full-model.md)

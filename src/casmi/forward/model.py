@@ -684,13 +684,8 @@ class ForwardModel(FragmentEncoding, PairHeading, nn.Module):
         self._validate_forward(batch)
         return self._forward_tensor(batch)
 
-    def _forward_tensor(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        """Internal tensor body: caller must use forward/compile_static/GraphedForward.
-
-        Host policy/hardware checks do not belong in this compiled/captured body.
-        This private method is not an independent public inference API.
-        """
-        batch = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
+    def _ion_logits(self, batch: dict[str, torch.Tensor]):
+        """Aggregate fragment pathways by ion formula and item before acquisition matching."""
         frag, glob = self.fragment_states(batch)
         # The condition and its FiLM in float32 whatever the caller's autocast: one row per spectrum, but every pair
         # of the spectrum is shifted by beta, and the item head's LayerNorm does not remove that shift per item.
@@ -718,7 +713,13 @@ class ForwardModel(FragmentEncoding, PairHeading, nn.Module):
         else:
             row_logits = dense_segment_lse(logits, batch["pair_row"], batch["pair_segment_order"],
                                            batch["pair_segment_lengths"])
+        return row_logits, glob, cond, raw_logits.detach().abs().amax()
+
+    def _forward_tensor(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        """Tensor body reached after the public forward or capture admission check."""
+        batch = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
+        row_logits, glob, cond, logit_absmax = self._ion_logits(batch)
         t = self.noise_logits(batch, glob, cond)
         residual = None if self.residual is None else self.residual(glob[batch["spec_mol"]], cond, batch["res_term"].long())
         return mixture_likelihood(batch, row_logits, t, self.offset_ppm, self.log_sigma_ppm, self.log_sigma_abs,
-                                  per_peak=self.per_peak_noise, residual=residual) | {"logit_absmax": raw_logits.detach().abs().amax()}
+                                  per_peak=self.per_peak_noise, residual=residual) | {"logit_absmax": logit_absmax}
