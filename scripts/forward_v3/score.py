@@ -17,8 +17,8 @@ from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_ex
 from casmi.e2s.kpack import _copy_rows
 from casmi.forward.data import N_PEAK_FEATURES
 from casmi.forward.model import ForwardConfig, ForwardModel
+from scripts.forward_v3.train import CONTINUATION_EPOCHS, EPOCHS, AugmentedForward
 from scripts.forward_v3.train import FORMAT as FIT_FORMAT
-from scripts.forward_v3.train import AugmentedForward
 from scripts.path_ion_fit.inputs import StagedEval, open_staged
 from scripts.path_ion_fit.replay import replay_buffers
 from scripts.path_ion_full.audit import open_audit
@@ -72,12 +72,14 @@ class PeakBuffer:
         self.calls += 1
 
 
-def checked_endpoint(run: Path, audit: Path) -> tuple[dict, dict]:
+def checked_endpoint(run: Path, audit: Path, *, fresh_only: bool = False) -> tuple[dict, dict]:
     """An emitted checkpoint must finish every registered, zero-exposure pass."""
     finish = json.loads((run / "result.json").read_text())
     checkpoint_path = run / "ema_fixed.pt"
-    if finish["checkpoint"] != receipt.file_digest(checkpoint_path) or finish["guard"] != receipt.file_digest(audit):
-        raise ValueError("Forward-v3 checkpoint or corpus audit changed after training")
+    if (finish["checkpoint"] != receipt.file_digest(checkpoint_path)
+            or finish["guard"] != receipt.file_digest(audit)
+            or finish["schedule"] != receipt.file_digest(run / "schedule.npy")):
+        raise ValueError("Forward-v3 checkpoint, schedule or corpus audit changed after training")
     guard = open_audit(audit)
     saved = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     config = saved["config"]
@@ -86,36 +88,60 @@ def checked_endpoint(run: Path, audit: Path) -> tuple[dict, dict]:
     epoch = guard["epoch"]
     if (
         config["format"] != FIT_FORMAT or finish["format"] != FIT_FORMAT or finish["profile"]
-        or config["guard"] != finish["guard"] or config["initializer"] is not None
+        or config["guard"] != finish["guard"] or (fresh_only and config["initializer"] is not None)
         or config["fit_scans"] != scans or finish["distinct_scans"] != scans
         or config["epochs"] < 1 or actual != [scans] * config["epochs"]
         or not saved["step"] == finish["step"] == config["fixed_steps"] == len(actual) * int(epoch["steps"])
         or not config["epoch_tape"] == finish["epoch_tape"] == epoch["manifest"]
-        or config["peak_features"] != "native14"
         or finish.get("updates", {}).get("adamw") != finish["step"]
         or finish.get("updates", {}).get("ema") != finish["step"]
     ):
         raise ValueError("Forward-v3 is missing complete audited fit coverage")
     c = ForwardConfig(**config["model"])
-    if c.library or c.noise_gate != "peak" or c.n_adducts != len(config["adducts"]):
-        raise ValueError("Forward-v3 held recipe requires an acquisition-only peak noise gate")
+    features = "native14" if c.noise_gate == "peak" else "none"
+    if c.library or c.n_adducts != len(config["adducts"]) or config["peak_features"] != features:
+        raise ValueError("Forward-v3 model and bound acquisition features disagree")
+    init = config["initializer"]
+    if init is None:
+        if c.noise_gate != "peak" or config["epochs"] != EPOCHS:
+            raise ValueError("fresh Forward-v3 must use the registered three-pass peak gate")
+    else:
+        parent = Path(init["run"])
+        control, control_finish = checked_endpoint(parent, audit, fresh_only=True)
+        source = control["config"]
+        if (init["checkpoint"] != control_finish["checkpoint"]
+                or init["result"] != receipt.file_digest(parent / "result.json")
+                or init["prior_updates"] != control["step"] or config["epochs"] != CONTINUATION_EPOCHS
+                or any(config[k] != source[k] for k in ("endpoint_admission", "fit_peak_features", "epoch_tape", "adducts"))
+                or config["model"] != (source["model"] | {"noise_gate": c.noise_gate})):
+            raise ValueError("Forward-v3 continuation does not bind the registered clean parent")
     return saved, finish
 
 
 def score_panel(net: ForwardModel, panel: StagedEval, sidecar, workers: int,
-                device: torch.device) -> tuple[pl.DataFrame, dict]:
-    """Score every physical instance with the native monoisotopic match law."""
+                device: torch.device, *, isotope=None, spectrum_readout: bool = False) -> tuple[pl.DataFrame, dict]:
+    """Score every physical instance with the selected native match law."""
     native = torch.empty(len(panel.cell_index), device=device)
     signal = torch.empty_like(native)
+    spectral = None
+    if spectrum_readout:
+        from scripts.forward_v3.distribution import FEATURES, DistributionTile
+
+        spectral = torch.empty((len(panel.cell_index), len(FEATURES)), device=device)
     readers = []
     features = []
     for shape in panel.shapes:
         if shape.peak_feats:
             raise ValueError("held tape already has peak feature columns")
-        tile = LikelihoodTile(net, replace(shape, peak_feats=N_PEAK_FEATURES), panel.hits).eval()
+        augmented = replace(shape, peak_feats=N_PEAK_FEATURES) if net.per_peak_noise else shape
+        if spectrum_readout:
+            tile = DistributionTile(net, augmented, panel.hits).eval()
+        else:
+            tile = LikelihoodTile(net, augmented, panel.hits, isotope=isotope).eval()
         static = StaticBatch(shape, device)
-        peaks = PeakBuffer(shape, device)
-        static.views["p_feat"] = peaks.output
+        peaks = PeakBuffer(shape, device) if net.per_peak_noise else None
+        if peaks is not None:
+            static.views["p_feat"] = peaks.output
         features.append(peaks)
         readers.append(GraphedForward(tile, compile_static(tile, variants=1, fullgraph=True),
                                       static, torch.bfloat16))
@@ -128,10 +154,16 @@ def score_panel(net: ForwardModel, panel: StagedEval, sidecar, workers: int,
         if int(views["n"][1]) != b - a or np.count_nonzero(counts) != len(scans):
             raise ValueError(f"{panel.panel}: instance or distinct spectrum count differs from sealed tape")
         readers[bucket].batch.load(raw)
-        features[bucket].load(sidecar, scans, counts[:len(scans)])
-        ll, explained, edges, edge_overflow, hit_overflow = readers[bucket](None)
+        if features[bucket] is not None:
+            features[bucket].load(sidecar, scans, counts[:len(scans)])
+        result = readers[bucket](None)
+        ll, explained, edges, edge_overflow, hit_overflow = result[:5]
         native[a:b].copy_(ll[:b - a])
         signal[a:b].copy_(explained[:b - a])
+        if spectral is not None:
+            if counts.max() > 128:
+                raise ValueError(f"{panel.panel}: spectral rank readout needs a wider retained peak grid")
+            spectral[a:b].copy_(result[5][:b - a])
         matching.add_(torch.stack((edges, edge_overflow, hit_overflow)))
         if (step + 1) % 1024 == 0:
             print(f"{panel.panel} {step + 1}/{len(panel)} physical tiles", flush=True)
@@ -152,11 +184,34 @@ def score_panel(net: ForwardModel, panel: StagedEval, sidecar, workers: int,
         pl.Series("scan_count", counts.astype(np.uint32)),
     )
     # The input tape's counts came from the isotope-aware packer, which sizes tiles.
-    return values, {"monoisotopic_edges": edges, "archived_packing_edges": int(panel.edges.sum()),
+    match_name = "isotope_edges" if isotope is not None else "monoisotopic_edges"
+    match_counts = {match_name: edges, "archived_packing_edges": int(panel.edges.sum()),
                     "edge_overflow": edge_overflow, "hit_overflow": hit_overflow}
+    if spectral is not None:
+        values, coverage = pool_spectral_readout(panel, values, spectral.cpu().numpy(), FEATURES, counts)
+        match_counts["coverage"] = coverage
+    return values, match_counts
 
 
-def score(run: Path, audit: Path, inputs: tuple[Path, ...], peaks: dict[str, Path], out: Path, workers: int) -> None:
+def pool_spectral_readout(panel, rows, spectra, names, counts):
+    from scripts.forward_v3.distribution_pool import curve_agreement, mean_by, slate_mass
+
+    cells, scans = panel.cell_index, panel.i_spec
+    if not np.isfinite(spectra).all():
+        raise ValueError(f"{panel.panel}: nonfinite predicted spectral statistic")
+    features = dict(zip(names, spectra.T, strict=True))
+    observed = features.pop("obs_mass_mean")
+    predicted = features.pop("pred_mass_mean")
+    features["neg_jsd"] = -features.pop("js_divergence")
+    agreement, coverage = curve_agreement(panel.spectra, scans, cells, counts, observed, predicted)
+    relative = slate_mass(rows["bag_id"].to_numpy()[cells], scans, features["assigned_ion_mass"],
+                          cells, counts, len(panel.spectra.ce))
+    columns = [pl.Series(name, mean_by(cells, value, counts)) for name, value in features.items()]
+    return rows.with_columns(*columns, pl.Series("relative_ion_mass", relative), pl.Series("ce_curve", agreement)), coverage
+
+
+def score(run: Path, audit: Path, inputs: tuple[Path, ...], peaks: dict[str, Path], out: Path, workers: int,
+          *, matching: str = "monoisotopic", spectrum_readout: bool = False) -> None:
     from scripts.forward_v3.peak_features import PeakFeatureSidecar, packed_eval_path
 
     saved, finish = checked_endpoint(run, audit)
@@ -168,15 +223,28 @@ def score(run: Path, audit: Path, inputs: tuple[Path, ...], peaks: dict[str, Pat
         raise RuntimeError("native BF16 is required")
     model = ForwardModel(ForwardConfig(**saved["config"]["model"])).to(device).eval()
     model.load_state_dict(saved["weights"], strict=True)
+    if spectrum_readout and (matching != "monoisotopic" or not model.per_peak_noise):
+        raise ValueError("spectrum readout requires the native monoisotopic peak-gate checkpoint")
+    isotope = None
+    if matching == "isotope":
+        from scripts.forward_v3.isotopes import IsotopeLikelihood
+
+        isotope = IsotopeLikelihood(vocab).to(device).eval()
     out.mkdir(parents=True, exist_ok=True)
     release = {
         "checkpoint": finish["checkpoint"], "fit_result": receipt.file_digest(run / "result.json"),
+        "matching_law": matching,
         "guard": finish["guard"], "endpoint_admission": saved["config"]["endpoint_admission"], "code": {
             "score": receipt.file_digest(Path(__file__)),
             "ragged": receipt.file_digest(Path(__file__).with_name("train.py")),
             "emission": receipt.file_digest(Path(__file__).resolve().parents[2] / "src/casmi/forward/model.py"),
         },
     }
+    if isotope is not None:
+        release["code"]["isotopes"] = receipt.file_digest(Path(__file__).with_name("isotopes.py"))
+    if spectrum_readout:
+        for name in ("distribution", "distribution_pool"):
+            release["code"][name] = receipt.file_digest(Path(__file__).with_name(f"{name}.py"))
     results = {}
     with usage.Scope() as scope:
         for path in inputs:
@@ -203,17 +271,21 @@ def score(run: Path, audit: Path, inputs: tuple[Path, ...], peaks: dict[str, Pat
                 if panel.adducts != vocab:
                     raise ValueError(f"{name}: physical adduct vocabulary differs from guarded fit")
                 torch.cuda.reset_peak_memory_stats()
-                values, matching = score_panel(model, panel, sidecar, workers, device)
+                values, match_counts = score_panel(model, panel, sidecar, workers, device, isotope=isotope,
+                                                   spectrum_readout=spectrum_readout)
+                coverage = match_counts.pop("coverage", None)
                 pending = tape.with_suffix(".tmp")
                 values.write_parquet(pending)
                 pending.replace(tape)
                 finished = {
                     "format": FORMAT, "binding": bound, "output": receipt.file_digest(tape),
                     "rows": values.height, "instances": len(panel.cell_index), "steps": len(panel),
-                    "matching": matching,
+                    "matching": match_counts,
                     "peak_gib": torch.cuda.max_memory_reserved() / 2**30,
                     "wall_s": time.monotonic() - started,
                 }
+                if coverage is not None:
+                    finished["coverage"] = coverage
                 receipt.write(marker, finished)
                 del panel, values
                 torch.cuda.empty_cache()
@@ -232,11 +304,14 @@ def main():
     cli.add_argument("--peaks", action="append", default=[], metavar="PANEL=PATH")
     cli.add_argument("--out", type=Path, required=True)
     cli.add_argument("--workers", type=int, default=2)
+    cli.add_argument("--matching", choices=("monoisotopic", "isotope"), default="monoisotopic")
+    cli.add_argument("--spectrum-readout", action="store_true")
     args = cli.parse_args()
     pairs = [item.split("=", 1) for item in args.peaks]
     if any(len(pair) != 2 or not all(pair) for pair in pairs) or len({pair[0] for pair in pairs}) != len(pairs):
         cli.error("--peaks must supply one PANEL=PATH per requested panel")
-    score(args.run, args.audit, tuple(args.inputs), {name: Path(path) for name, path in pairs}, args.out, args.workers)
+    score(args.run, args.audit, tuple(args.inputs), {name: Path(path) for name, path in pairs}, args.out, args.workers,
+          matching=args.matching, spectrum_readout=args.spectrum_readout)
 
 
 if __name__ == "__main__":

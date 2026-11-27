@@ -3734,6 +3734,30 @@ ranks, and fixed-pair score margins (about 612 KiB). Its builder is
 `scripts/forward_v3/report.py`.
 [Guarded fit](experiments/2026-11-26_forward-v3_guarded-full-model.md)
 
+The continuation arms reuse the same positive epoch and feature columns.
+`runs/forward/v31-{peak,molecule}-long/` holds the continued fit schedules,
+weights and terminal receipts. The matched monoisotopic and isotope-only
+held reads are under `data/tmp/forward_v31_20261126/`.
+[Continuation ablation](experiments/2026-11-26_forward-v3_continuation-ablation.md)
+
+`data/tmp/forward_v3_20261126/c3-k16/prep/` holds the independent candidate
+and acquisition admission for the frozen writer's NP500 and clean-z K16
+prefixes (about 205 MiB). `scripts/forward_v3/c3.py` projects the existing
+native features, candidates, counts and scans. The native forward scorer
+consumes the signed packs. The CPU C3 report reuses their exact candidate
+and query identities for matching, exposure reads, and reciprocal ranks.
+[C3 K16 diagnostic](experiments/2026-11-26_forward-v3_c3-k16.md)
+
+`data/tmp/forward_v31_20261126/full-spectrum/` holds the zero-retrain
+monoisotopic distribution replay on the same signed five panels. The
+score rows keep candidate/scan counts, native LL and eleven fixed features.
+Per-scan moments are pooled in memory. The full predictive ion table and
+any dense m/z grid are absent from the stored output. Builders are
+`scripts/forward_v3/score.py --spectrum-readout` and
+`scripts/forward_v3/distribution_report.py`. The CPU report binds the
+native score tape and records paired ranks, margins, and CE coverage.
+[Full-spectrum readout](experiments/2026-11-26_forward-v3_full-spectrum-readout.md)
+
 ### Guarded product-ion sub-spectrum read
 
 `data/tmp/codex_subspec_np_20261126/read/` (2.39 MiB) is built and

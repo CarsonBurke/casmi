@@ -221,7 +221,7 @@ def within_query_spearman(right: pl.DataFrame, perm: pl.DataFrame) -> dict:
             "rank_policy": "Average ties within each query on the common nominated score rows."}
 
 
-def perm_read(data: Path, frames: dict, inputs: Inputs) -> tuple[dict, list[pl.DataFrame]]:
+def perm_read(data: Path, frames: dict, inputs: Inputs, *, spearman_max: float = .30) -> tuple[dict, list[pl.DataFrame]]:
     result, rr = {}, []
     for name in (RIGHT, PERM):
         frame = frames[name].with_columns(score=pl.col(LL), ll=pl.col(LL))
@@ -238,7 +238,8 @@ def perm_read(data: Path, frames: dict, inputs: Inputs) -> tuple[dict, list[pl.D
     perm = result[PERM]["mrr_at_25"]
     result["gates"] = {
         "np500_table_perm_mrr_le_0.100": max(perm[LL], perm["forward_v3_with_frozen_tail"]) <= .100,
-        "np500_right_vs_perm_median_spearman_le_0.30": rho["median_rho"] is not None and rho["median_rho"] <= .30,
+        f"np500_right_vs_perm_median_spearman_le_{spearman_max:.2f}": (
+            rho["median_rho"] is not None and rho["median_rho"] <= spearman_max),
     }
     return result, rr
 
@@ -309,11 +310,11 @@ def pairs_read(data: Path, rows: dict, endpoint_dir: Path, inputs: Inputs) -> tu
 
 
 def run(data: Path, fit: Path, audit: Path, endpoints: Path, scores: Path, stages: tuple[Path, ...],
-        out: Path, *, permutation_only: bool = False) -> dict:
+        out: Path, *, permutation_only: bool = False, spearman_max: float = .30) -> dict:
     inputs = Inputs()
     frames, manifests, finish = open_scores(scores, stages, fit, audit, endpoints,
                                              {RIGHT, PERM} if permutation_only else PANELS, inputs)
-    result, queries = perm_read(data, frames, inputs)
+    result, queries = perm_read(data, frames, inputs, spearman_max=spearman_max)
     pair_rows = None
     if not permutation_only:
         checkpoint = receipt.file_digest(inputs.bind(data.resolve().parent / V7_CKPT, V7_SHA))
@@ -332,6 +333,7 @@ def run(data: Path, fit: Path, audit: Path, endpoints: Path, scores: Path, stage
         h1 = result[H1]
         result["gates"].update({
             "w1_clean_matches_forward_v2": w1["win_rate"][LL] >= w1["win_rate"]["fwd_native_ll"],
+            "w1_clean_above_0.68": w1["win_rate"][LL] > .68,
             "w1_clean_above_0.72": w1["win_rate"][LL] > .72,
             "w1_clean_decisively_above_pathion": w1["delta"]["pathion_v3"]["ci95"][0] > 0,
             "w1_disjoint_positive_fixed_vs_full_2q": d["full_2q_plus_fwd_fixed"] > d["full_2q"],
@@ -364,10 +366,11 @@ def main():
     parser.add_argument("--stages", type=Path, nargs="+", required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--permutation-only", action="store_true")
+    parser.add_argument("--spearman-max", type=float, choices=(.25, .30), default=.30)
     a = parser.parse_args()
     with usage.Scope() as scope:
         result = run(a.data, a.run, a.audit, a.endpoints, a.scores, tuple(a.stages), a.out,
-                     permutation_only=a.permutation_only)
+                     permutation_only=a.permutation_only, spearman_max=a.spearman_max)
     result["usage"] = scope.report()
     receipt.write(a.out / "report.json", result)
     print(result["gates"], flush=True)

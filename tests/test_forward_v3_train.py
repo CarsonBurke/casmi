@@ -13,24 +13,43 @@ from casmi.e2s.gpumatch import RaggedModel
 from casmi.e2s.kpack import PackedSpectra, RaggedCollator
 from casmi.forward.data import N_PEAK_FEATURES
 from casmi.forward.model import ForwardConfig, ForwardModel
-from scripts.forward_v3.train import AugmentedForward, order_for, require_fit_features, verify_update_counts
+from scripts.forward_v3.train import (
+    AugmentedForward,
+    load_parent,
+    order_for,
+    require_fit_features,
+    verify_update_counts,
+)
 
 
-def test_native_and_fused_peak_gate_share_likelihood(packed):  # noqa: F811
+@pytest.mark.parametrize("gate", ["peak", "molecule"])
+def test_native_and_fused_gate_share_likelihood(packed, gate):  # noqa: F811
     store, spectra = packed
-    spec = PackedSpectra.build(spectra, max_peaks=64, features=True)
+    spec = PackedSpectra.build(spectra, max_peaks=64, features=gate == "peak")
     items = [(0, [0, 1]), (1, [3]), (2, [6])]
-    base = replace(_shape(store, spectra, items), peak_feats=N_PEAK_FEATURES)
+    base = replace(_shape(store, spectra, items), peak_feats=N_PEAK_FEATURES if gate == "peak" else 0)
     shape = ragged_of(base, store, spec, items)
     buf = RaggedCollator(store, spec, shape)(np.array([0, 0, 1, 2]), np.array([0, 1, 3, 6]))["buf"]
     model = ForwardModel(ForwardConfig(d_model=32, n_layers=1, n_heads=4, d_pair=16,
-                                       library=False, noise_gate="peak", n_adducts=len(spectra.adducts)))
+                                       library=False, noise_gate=gate, n_adducts=len(spectra.adducts)))
     with torch.no_grad():
         plain = RaggedModel(model, shape).eval()(shape.views(buf))
         fused = AugmentedForward(model, shape).eval()(shape.views(buf))
     assert int(fused["edges"]) > 0
     for name in ("spec_ll", "explained", "noise_gate", "edges", "hit_overflow", "edge_overflow"):
         torch.testing.assert_close(plain[name], fused[name], atol=0., rtol=0.)
+
+
+def test_continuation_replaces_only_molecule_gate():
+    config = ForwardConfig(d_model=32, n_layers=1, n_heads=4, d_pair=16, noise_gate="peak", library=False)
+    original = ForwardModel(config)
+    model = ForwardModel(replace(config, noise_gate="molecule"))
+    load_parent(model, {"weights": original.state_dict()})
+    for key, value in model.state_dict().items():
+        if not key.startswith("noise_head."):
+            assert torch.equal(value, original.state_dict()[key])
+    pred = model.noise_logits({"spec_mol": torch.tensor([0, 1])}, torch.randn(2, 32), torch.randn(2, 32))
+    torch.testing.assert_close(pred.sigmoid(), torch.full((2,), .47))
 
 
 def test_warmup_reorders_both_shapes_without_repeating_positive_steps():
