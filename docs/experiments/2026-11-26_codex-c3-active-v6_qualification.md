@@ -3,7 +3,7 @@ date: 2026-11-26
 line: codex-c3-active-v6
 arm: qualification
 status: running
-result: "R3 staged. Single-reader 50% Omni K16 .70935 strict/.68319 disjoint with zero evictions on matched W1. Verifier top-1 parity 48/48 and archived-parent fault 16/16 byte-exact. Full local GPU qualification queued."
+result: "R4 split local rehearsal 16/16 (8 suffix keys issued), same-run Stage 2 8,000/8,000, fresh-parent fault byte-exact. Matched W1 .70935 strict/.68319 disjoint with zero evictions. Full warm/fault jobs queued; physical T4 unmeasured."
 topics: c3-absent-truth, eval-protocol, writer, speed
 scratch: data/tmp/kaggle_c3_live_20261126/active-v6
 ---
@@ -352,3 +352,36 @@ use snapshot c179ac5c7552.
 
 [R4 composition](../../data/tmp/kaggle_c3_live_20261126/active-v6-r4/composition.json) ·
 [R4 transfer](../../data/tmp/kaggle_c3_live_20261126/active-v6-transfer-r4/transfer.json)
+
+CPU 27289 loaded the exact portable EMA teacher on the host,
+with 6,357,386 parameters and zero dropped or fresh tensors.
+The real suffix plan had five bags and 20 seed drawings,
+all already present in the graph cache. A second read
+confirmed 40 valid packed stepped acquisitions and exercised
+the context host arrays and full-parent novelty reducer.
+
+27282 passed widened decode, exact GPU scoring and placement
+on the cold parent with frozen router/prefix. It simulated
+40 seed acquisitions in 2.73 s and finished all 2,560 FP16
+trajectories in 36.67 s including package writer setup. Each
+suffix bag had all 16 novel entries. The verifier scored all
+128 entries over eight bags and 25 measured acquisitions.
+The published candidate returned 16/16 answers and issued 13
+keys, including eight from the suffix. Seven lists changed,
+all original top-1 strings remained, and retained parent
+order was exact. The test fixture is unlabeled. The full
+segmented C3 child cost 109 s, 6.9 GiB process peak and
+3.7 GiB anon; the completed native parent was 632 s and
+12.5 GiB. The split parts ran separately from the exact
+current same-run fallback check.
+
+CPU 27298 updated the 400-query envelope using real suffix
+decoder and seed time, extrapolating seven warm waves plus
+one estimated first warm wave linearly and leaving 1,200 s
+for fixed extra setup. This gives 5.55 h at 6× and 5.98 h
+at 8× shared slowdown over the local online stages. The six-hour
+boundary is 8.10×. Historical T4 latency and this extrapolation
+do not qualify physical R4 T4 execution or memory.
+
+[Split R4 local receipt](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/recovered-native-r4-suffix/recovery.json) ·
+[R4 modeled capacity](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/capacity-400-r4.json)
