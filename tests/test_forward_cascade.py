@@ -589,3 +589,27 @@ def test_hybrid_dag_head_mask_geo_isolation_and_t4_sdpa_fallback(deny_cuda):
         assert id(b.geo_q.weight) in hidden_ids and id(b.geo_k.weight) in hidden_ids
     enc = FragmentEncoder(cfg, with_cascade=True)
     assert hasattr(enc, "cascade_byte_table") and len(enc.frag_set) == 2 and enc.frag_set[0].exact_dag == "hybrid"
+
+
+def test_packed_sdpa_fp16_mixed_dtype_safety(deny_cuda):
+    """T4 FP16 autocast safety: `_packed_run_sdpa` & `_packed_dag_sdpa` handle Float q/k with Half v cleanly."""
+    from casmi.forward.cascade import _packed_dag_sdpa, _packed_run_sdpa
+
+    run = torch.tensor([0, 0, 0, 1, 1, 2, 2], dtype=torch.int32)
+    valid = torch.tensor([True, True, True, True, True, False, False], dtype=torch.bool)
+    q = torch.randn(1, 4, 7, 4, dtype=torch.float32)
+    k = torch.randn(1, 4, 7, 4, dtype=torch.float32)
+    v = torch.randn(1, 4, 7, 4, dtype=torch.float16)
+    out = _packed_run_sdpa(q, k, v, run, valid=valid)
+    assert out.dtype == torch.float16 and torch.isfinite(out).all()
+    assert (out[:, :, 5:] == 0).all()
+
+    ctx = CascadeContext(
+        run=run, comp_idx=torch.zeros(7, dtype=torch.long), has_comp=torch.zeros(7, dtype=torch.bool),
+        formula=torch.zeros(7, dtype=torch.long), n_formulas=1, valid=valid,
+        valid_f=valid.float(), iso_denom=torch.ones(7), has_iso=torch.zeros(7, dtype=torch.bool),
+        struct_feat=torch.zeros((7, 8)), geo_feat=None, mask=None,
+        lo=torch.tensor([7, 3, 1, 3, 1, 1, 1], dtype=torch.int64), hi=torch.zeros(7, dtype=torch.int64),
+    )
+    out_dag = _packed_dag_sdpa(q, k, v, ctx, hybrid=True)
+    assert out_dag.dtype == torch.float16 and torch.isfinite(out_dag).all()
