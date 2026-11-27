@@ -598,18 +598,46 @@ def run_stage2_v7(
         if drawings_path is None:
             raise ValueError("--prebuilt-pack requires --drawings parquet with (row, smiles)")
         drawings = pl.read_parquet(drawings_path, columns=["row", "smiles"]).unique("row")
-        raw_tbl = pl.read_parquet(iso_pack / "table.parquet").filter(pl.col("ok") & pl.col("qid").is_in(sel_qids))
+        raw_tbl = (
+            pl.read_parquet(iso_pack / "table.parquet")
+            .with_row_index("__tbl_ord__")
+            .filter(pl.col("ok") & pl.col("qid").is_in(sel_qids))
+        )
         if "score" not in raw_tbl.columns:
             raw_tbl = raw_tbl.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("score"))
         if "pc_sids" in raw_tbl.columns:
             raw_tbl = raw_tbl.drop("pc_sids")
-        nominees_full = (
-            raw_tbl.sort(["qid", "score", "ik14"], descending=[False, True, False])
-            .unique(["qid", "ik14"], keep="first", maintain_order=True)
-            .group_by("qid", maintain_order=True)
-            .head(k_limit)
-            .join(drawings, on="row", how="inner", validate="m:1")
-        )
+        if library_inputs is not None and (library_inputs / "lists_s3.parquet").is_file():
+            # Preserve exact signed native candidate order inside each query (required by LibrarySidecar!)
+            signed_ord = (
+                pl.scan_parquet(library_inputs / "lists_s3.parquet")
+                .with_row_index("__signed_ord__")
+                .filter(pl.col("ok") & pl.col("qid").cast(raw_tbl.schema["qid"]).is_in(sel_qids))
+                .select(
+                    pl.col("qid").cast(raw_tbl.schema["qid"]),
+                    "ik14",
+                    pl.col("rank").alias("__rank__") if "rank" in pl.scan_parquet(library_inputs / "lists_s3.parquet").collect_schema() else pl.col("__signed_ord__").alias("__rank__"),
+                )
+                .collect()
+            )
+            nominees_full = (
+                raw_tbl.join(signed_ord, on=["qid", "ik14"], how="inner")
+                .sort(["qid", "__rank__"])
+                .unique(["qid", "ik14"], keep="first", maintain_order=True)
+                .group_by("qid", maintain_order=True)
+                .head(k_limit)
+                .drop("__tbl_ord__", "__rank__")
+                .join(drawings, on="row", how="inner", validate="m:1")
+            )
+        else:
+            nominees_full = (
+                raw_tbl.sort(["qid", "__tbl_ord__"])
+                .unique(["qid", "ik14"], keep="first", maintain_order=True)
+                .group_by("qid", maintain_order=True)
+                .head(k_limit)
+                .drop("__tbl_ord__")
+                .join(drawings, on="row", how="inner", validate="m:1")
+            )
         nominees_full = _ensure_stage2_meta_defaults(nominees_full)
         nominees_key = nominees_full.select(pl.col("qid").cast(table_all.schema["qid"]), "ik14")
         proposals_all = nominees_full

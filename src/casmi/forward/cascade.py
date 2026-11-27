@@ -327,44 +327,98 @@ def _can_flex_cascade(device: torch.device) -> bool:
     return device.type == "cuda" and torch.cuda.get_device_capability(device)[0] >= 8
 
 
-def _packed_run_sdpa(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, run: torch.Tensor) -> torch.Tensor:
-    """Exact deterministic O(N * L_max) within-run SDPA fallback for CPU and pre-Ampere GPUs (e.g. Kaggle T4 SM75).
+_PACKED_SDPA_MAX_ELEMS = 4_194_304  # 16 MiB FP32 attention matrix cap (safe on 15 GiB Kaggle T4 SM75!)
 
-    Packs contiguous runs into `(R, H, L_max, hd)` where `L_max <= MAX_FRAGMENTS` (256), avoiding an O(N^2) mask
-    while staying 100% deterministic and FP16-safe under `torch.use_deterministic_algorithms(True)`.
+
+def _packed_run_sdpa(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    run: torch.Tensor,
+    *,
+    valid: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Exact deterministic memory-bounded within-run SDPA fallback for CPU and pre-Ampere GPUs (Kaggle T4 SM75).
+
+    Buckets contiguous runs by length and chunks both batch and query dimensions so peak attention-matrix memory
+    stays <= ~16 MiB even under deterministic Math SDPA on heavy natural products (`L >> 256`) and large batches,
+    eliminating the O(n_runs * L_max^2) 26+ GiB VRAM blowup of naive global padding. Skips pure-padding runs when
+    `valid` is provided.
     """
     _, H, N, hd = q.shape
     if N == 0:
         return q.new_empty(q.shape)
     dev = q.device
     _, counts = torch.unique_consecutive(run, return_counts=True)
-    n_runs = int(counts.shape[0])
-    l_max = int(counts.max().item())
     starts = torch.cumsum(counts, 0) - counts
-    run_id = torch.repeat_interleave(torch.arange(n_runs, device=dev, dtype=torch.long), counts)
-    local_pos = torch.arange(N, device=dev, dtype=torch.long) - starts[run_id]
-    flat_idx = run_id * l_max + local_pos
-    q_pad = q.new_zeros((n_runs * l_max, H, hd))
-    k_pad = k.new_zeros((n_runs * l_max, H, hd))
-    v_pad = v.new_zeros((n_runs * l_max, H, hd))
-    q_pad[flat_idx] = q[0].transpose(0, 1)
-    k_pad[flat_idx] = k[0].transpose(0, 1)
-    v_pad[flat_idx] = v[0].transpose(0, 1)
-    q_b = q_pad.view(n_runs, l_max, H, hd).transpose(1, 2)
-    k_b = k_pad.view(n_runs, l_max, H, hd).transpose(1, 2)
-    v_b = v_pad.view(n_runs, l_max, H, hd).transpose(1, 2)
-    pos = torch.arange(l_max, device=dev)[None, :]
-    valid_k = pos < counts[:, None]  # (R, L_max)
-    # Allow every padding query row to attend to column 0 (masked out on unpack) so softmax never sees all -inf.
-    attn_mask = valid_k[:, None, None, :]  # (R, 1, 1, L_max)
-    out_b = F.scaled_dot_product_attention(q_b, k_b, v_b, attn_mask=attn_mask)
-    out_flat = out_b.transpose(1, 2).reshape(n_runs * l_max, H, hd)[flat_idx]
-    return out_flat.transpose(0, 1)[None]
+    if valid is not None:
+        keep = valid[starts]
+        starts = starts[keep]
+        counts = counts[keep]
+        if counts.numel() == 0:
+            return q.new_zeros(q.shape)
+
+    # Bucket runs by power-of-2 length so one heavy molecule (L ~ 2000) never pads 100 small molecules (L ~ 64).
+    q_nhd = q[0].transpose(0, 1)  # (N, H, hd)
+    k_nhd = k[0].transpose(0, 1)
+    v_nhd = v[0].transpose(0, 1)
+    out_nhd = q.new_zeros((N, H, hd))
+
+    c_cpu = counts.cpu().tolist()
+    s_cpu = starts.cpu().tolist()
+    buckets: dict[int, list[tuple[int, int]]] = {}
+    for st, cnt in zip(s_cpu, c_cpu, strict=True):
+        b = 16
+        while b < cnt:
+            b <<= 1
+        buckets.setdefault(b, []).append((st, cnt))
+
+    for _, pairs in buckets.items():
+        l_max = max(cnt for _, cnt in pairs)
+        q_chunk = min(l_max, max(64, _PACKED_SDPA_MAX_ELEMS // max(1, H * l_max)))
+        r_chunk = max(1, _PACKED_SDPA_MAX_ELEMS // max(1, H * q_chunk * l_max))
+        for r0 in range(0, len(pairs), r_chunk):
+            sub = pairs[r0 : r0 + r_chunk]
+            n_sub = len(sub)
+            sub_starts = torch.tensor([st for st, _ in sub], device=dev, dtype=torch.long)
+            sub_counts = torch.tensor([cnt for _, cnt in sub], device=dev, dtype=torch.long)
+            total_tok = int(sub_counts.sum().item())
+            run_id = torch.repeat_interleave(torch.arange(n_sub, device=dev, dtype=torch.long), sub_counts)
+            local_off = torch.cumsum(sub_counts, 0) - sub_counts
+            local_pos = torch.arange(total_tok, device=dev, dtype=torch.long) - local_off[run_id]
+            src_idx = sub_starts[run_id] + local_pos
+            flat_idx = run_id * l_max + local_pos
+
+            q_pad = q.new_zeros((n_sub * l_max, H, hd))
+            k_pad = k.new_zeros((n_sub * l_max, H, hd))
+            v_pad = v.new_zeros((n_sub * l_max, H, hd))
+            q_pad[flat_idx] = q_nhd[src_idx]
+            k_pad[flat_idx] = k_nhd[src_idx]
+            v_pad[flat_idx] = v_nhd[src_idx]
+            q_b = q_pad.view(n_sub, l_max, H, hd).transpose(1, 2)
+            k_b = k_pad.view(n_sub, l_max, H, hd).transpose(1, 2)
+            v_b = v_pad.view(n_sub, l_max, H, hd).transpose(1, 2)
+
+            pos = torch.arange(l_max, device=dev)[None, :]
+            attn_mask = (pos < sub_counts[:, None])[:, None, None, :]  # (R, 1, 1, L_max)
+            if q_chunk >= l_max:
+                out_b = F.scaled_dot_product_attention(q_b, k_b, v_b, attn_mask=attn_mask)
+            else:
+                out_b = torch.empty_like(q_b)
+                for q0 in range(0, l_max, q_chunk):
+                    q1 = min(l_max, q0 + q_chunk)
+                    out_b[:, :, q0:q1, :] = F.scaled_dot_product_attention(
+                        q_b[:, :, q0:q1, :], k_b, v_b, attn_mask=attn_mask
+                    )
+            out_nhd[src_idx] = out_b.transpose(1, 2).reshape(n_sub * l_max, H, hd)[flat_idx]
+    return out_nhd.transpose(0, 1)[None]
 
 
-def _cpu_run_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, run: torch.Tensor) -> torch.Tensor:
+def _cpu_run_attention(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, run: torch.Tensor, *, valid: torch.Tensor | None = None
+) -> torch.Tensor:
     """Exact CPU / SM75 reference for within-run SDPA (SM80+ CUDA runs `_flex_fast`)."""
-    return _packed_run_sdpa(q, k, v, run)
+    return _packed_run_sdpa(q, k, v, run, valid=valid)
 
 
 def _local_competition(h: torch.Tensor, ctx: CascadeContext, dev: str, act: torch.dtype) -> torch.Tensor:
@@ -461,7 +515,7 @@ class FragmentCascadeBlock(nn.Module):
                 q, k, v, ctx.run, m.kv_num_blocks, m.kv_indices, m.full_kv_num_blocks, m.full_kv_indices
             )
         else:
-            a = _cpu_run_attention(q, k, v, ctx.run)
+            a = _cpu_run_attention(q, k, v, ctx.run, valid=ctx.valid)
         x = x + self.out(a[0].transpose(0, 1).reshape(N, d)).float()
 
         # 3. Pre-norm FFN (FP32 residual add; chunk-checkpoint huge padded batches outside compile to cap FFN VRAM)

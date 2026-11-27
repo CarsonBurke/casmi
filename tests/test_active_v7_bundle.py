@@ -332,3 +332,33 @@ def test_c3_v7_precomputed_stage2_db_tops_reuse_and_fallback():
     # Incomplete finite values for one query -> fallback (returns None)
     bad = parent.with_columns(pl.when(pl.col("qid") == 2).then(float("nan")).otherwise(pl.col("writer_v5")).alias("writer_v5"))
     assert _extract_precomputed_db_tops(bad, [1, 2]) is None
+
+
+def test_packed_run_sdpa_bucketed_chunked_exact_parity_and_padding_skip():
+    import torch
+    import torch.nn.functional as F
+
+    from casmi.forward.cascade import _packed_run_sdpa
+
+    torch.manual_seed(0)
+    # Heterogeneous run lengths: small (5, 19), medium (73), large (310), plus a huge padding run (400)
+    lens = [5, 19, 73, 310, 400]
+    run = torch.cat([torch.full((c,), i, dtype=torch.int32) for i, c in enumerate(lens)])
+    valid = run != 4  # last run is pure padding
+    N, H, hd = int(run.numel()), 4, 16
+    q = torch.randn(1, H, N, hd)
+    k = torch.randn(1, H, N, hd)
+    v = torch.randn(1, H, N, hd)
+
+    # Dense exact reference
+    mask = (run[:, None] == run[None, :])[None, None]
+    ref = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+
+    # 1. valid=None matches dense reference on EVERY slot (including padding run)
+    got_all = _packed_run_sdpa(q, k, v, run)
+    torch.testing.assert_close(got_all, ref, atol=1e-5, rtol=1e-5)
+
+    # 2. valid=mask matches dense reference on ALL valid slots and zeroes padding run
+    got_valid = _packed_run_sdpa(q, k, v, run, valid=valid)
+    torch.testing.assert_close(got_valid[:, :, valid, :], ref[:, :, valid, :], atol=1e-5, rtol=1e-5)
+    assert float(got_valid[:, :, ~valid, :].abs().max()) == 0.0
