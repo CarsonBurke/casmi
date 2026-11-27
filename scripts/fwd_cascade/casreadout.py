@@ -42,8 +42,15 @@ ARMS = (
     "v40_classic8",
     "v40_rich",
     "v40_rich_contrast",
+    "v40_rich_reg",
+    "v40_rich_posonly",
+    "v40_rich_hitorth",
+    "v40_rich_selfperm",
+    "v40_rich_selfperm_hi",
     "dual_v40_v45_rich",
     "dual_v40_v45_contrast",
+    "dual_v40_v45_hitorth",
+    "dual_v40_v45_selfperm",
 )
 
 
@@ -169,7 +176,18 @@ def build_peak_features(
             feats = [torch.tanh(d / 8.0), torch.sigmoid(d), *feats]
         return feats
 
-    include_abs = arm in ("v40_classic8", "v40_rich", "dual_v40_v45_rich")
+    include_abs = arm in (
+        "v40_classic8",
+        "v40_rich",
+        "v40_rich_reg",
+        "v40_rich_posonly",
+        "v40_rich_hitorth",
+        "v40_rich_selfperm",
+        "v40_rich_selfperm_hi",
+        "dual_v40_v45_rich",
+        "dual_v40_v45_hitorth",
+        "dual_v40_v45_selfperm",
+    )
     parts = _model_block(dens, noise, include_abs=include_abs)
 
     if arm.startswith("dual_"):
@@ -195,11 +213,18 @@ def build_peak_features(
 def feature_dim_for_arm(arm: str) -> int:
     if arm == "v40_classic8":
         return 8
-    if arm == "v40_rich":
+    if arm in (
+        "v40_rich",
+        "v40_rich_reg",
+        "v40_rich_posonly",
+        "v40_rich_hitorth",
+        "v40_rich_selfperm",
+        "v40_rich_selfperm_hi",
+    ):
         return 11 + 8  # 19
     if arm == "v40_rich_contrast":
         return 9 + 8  # 17
-    if arm == "dual_v40_v45_rich":
+    if arm in ("dual_v40_v45_rich", "dual_v40_v45_hitorth", "dual_v40_v45_selfperm"):
         return 11 + 11 + 2 + 8  # 32
     if arm == "dual_v40_v45_contrast":
         return 9 + 9 + 2 + 8  # 28
@@ -247,6 +272,12 @@ class CasReadoutModel(nn.Module):
             self.arm, dens, noise, desc, valid, peak_valid, formula_id, dens2=dens2, noise2=noise2
         )
         corr = self.mlp(x).squeeze(-1).float()
+        # For `posonly` arm, restrict residual to nonnegative credit on finite-hit peaks only (cannot reward sparse fragmenters!)
+        if self.arm.endswith("_posonly"):
+            sup_any = torch.isfinite(dens) & valid[:, :, None] & peak_valid[:, None, :]
+            if dens2 is not None:
+                sup_any = sup_any | (torch.isfinite(dens2) & valid[:, :, None] & peak_valid[:, None, :])
+            corr = torch.nn.functional.softplus(corr) * sup_any.float()
         # For strictly contrast-centered arms, center per-peak correction across valid candidates at EVERY peak p!
         if self.arm.endswith("_contrast"):
             v_cp = valid[:, :, None].float()
@@ -434,6 +465,77 @@ def predict_table(
     return out
 
 
+def _anti_sparse_penalty(
+    scores: torch.Tensor,
+    base_ll: torch.Tensor,
+    dens: torch.Tensor,
+    valid: torch.Tensor,
+    peak_valid: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Principled W1-only residual L2 + one-sided negative hit-rate correlation penalty.
+
+    Prevents the readout from learning a negative `hit_rate` (sparse-fragmenter `1/N_frags`) shortcut
+    without touching positive real-spectrum matching or any held panel.
+    """
+    res = scores.float() - base_ll.float()
+    v_f = valid.float()
+    n_v = v_f.sum(dim=1, keepdim=True).clamp_min(1.0)
+    res_mean = (res * v_f).sum(dim=1, keepdim=True) / n_v
+    res_c = (res - res_mean) * v_f
+    res_var = (res_c.square().sum(dim=1) / n_v.squeeze(1)).clamp_min(1e-6)
+    corr_l2 = res_var.mean()
+
+    # Candidate hit_rate = fraction of valid query peaks with finite density
+    pv_f = peak_valid[:, None, :].float()
+    n_p = pv_f.sum(dim=2).clamp_min(1.0)
+    hr = (torch.isfinite(dens).float() * pv_f).sum(dim=2) / n_p  # (B, C)
+    hr_mean = (hr * v_f).sum(dim=1, keepdim=True) / n_v
+    hr_c = (hr - hr_mean) * v_f
+    hr_var = (hr_c.square().sum(dim=1) / n_v.squeeze(1)).clamp_min(1e-6)
+    cov = (res_c * hr_c).sum(dim=1) / n_v.squeeze(1)
+    r_corr = cov / torch.sqrt(res_var * hr_var)
+    # One-sided penalty: ONLY penalize NEGATIVE correlation between readout residual and hit_rate!
+    neg_pen = torch.relu(-r_corr).square().mean()
+    return corr_l2, neg_pen
+
+
+def _selfperm_residual_var(
+    model: CasReadoutModel,
+    b: dict[str, torch.Tensor],
+    *,
+    device: torch.device,
+) -> torch.Tensor:
+    """In-batch per-candidate peak-permutation residual variance penalty (100% W1-only).
+
+    Independently permutes valid peaks `0..npk-1` per candidate `c` (preserving each candidate's
+    exact `hit_rate`, `N_frags`, and marginal density distribution while breaking cross-candidate
+    peak alignment) and penalizes candidate-level residual variance `Var_c(res_perm)`.
+    """
+    dens = b["dens"]
+    noise = b["noise"]
+    pv = b["peak_valid"]
+    valid = b["valid"]
+    rand = torch.rand(dens.shape, device=device, dtype=torch.float32).masked_fill(~pv[:, None, :], 2.0)
+    perm = rand.argsort(dim=-1)
+    bp = dict(b)
+    bp["dens"] = torch.gather(dens, -1, perm)
+    bp["noise"] = torch.gather(noise, -1, perm)
+    if "dens2" in b:
+        bp["dens2"] = torch.gather(b["dens2"], -1, perm)
+        bp["noise2"] = torch.gather(b["noise2"], -1, perm)
+    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=(device.type == "cuda")):
+        sc_p = model(**bp)
+    base_ll = model.a1.float() * b["ll1"].float()
+    if model.arm.startswith("dual_") and "ll2" in b:
+        base_ll = base_ll + model.a2.float() * b["ll2"].float()
+    res_p = sc_p.float() - base_ll
+    v_f = valid.float()
+    n_v = v_f.sum(dim=1, keepdim=True).clamp_min(1.0)
+    res_mean = (res_p * v_f).sum(dim=1, keepdim=True) / n_v
+    res_c = (res_p - res_mean) * v_f
+    return (res_c.square().sum(dim=1) / n_v.squeeze(1)).mean()
+
+
 def fit_5fold_oof(
     arm: str,
     w1_table: PeakPanelTable,
@@ -450,16 +552,22 @@ def fit_5fold_oof(
     device = w1_table.device
     w_t = torch.as_tensor(weights, device=device, dtype=torch.float32)
     eligible = (w1_table.label & w1_table.valid).any(dim=1).cpu().numpy() & (weights > 0)
+    reg_arm = arm.endswith(("_reg", "_posonly", "_hitorth", "_selfperm", "_selfperm_hi"))
+    arm_epochs = 12 if reg_arm else epochs
+    arm_wd = 1e-2 if reg_arm else weight_decay
     models: list[CasReadoutModel] = []
     for f in range(5):
         torch.manual_seed(f)
         model = CasReadoutModel(arm, hidden=hidden).to(device).train()
-        opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+        if reg_arm and not arm.startswith("dual_"):
+            # Keep scalar likelihood gauge fixed at 1.0 so residual norm regularization is well-conditioned
+            model.a1.requires_grad_(False)
+        opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr, weight_decay=arm_wd)
         tr = np.flatnonzero(eligible & (folds != f))
-        steps = max(1, epochs * ((len(tr) + batch_queries - 1) // batch_queries))
+        steps = max(1, arm_epochs * ((len(tr) + batch_queries - 1) // batch_queries))
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=steps)
         rng = np.random.default_rng(f)
-        for _ in range(epochs):
+        for _ in range(arm_epochs):
             order = rng.permutation(tr)
             for start in range(0, len(order), batch_queries):
                 idx = torch.as_tensor(order[start : start + batch_queries], device=device, dtype=torch.long)
@@ -468,6 +576,18 @@ def fit_5fold_oof(
                 with torch.autocast("cuda", dtype=torch.bfloat16, enabled=(device.type == "cuda")):
                     sc = model(**b)
                 loss = listwise_ce_loss(sc, w1_table.label[idx], b["valid"], w_t[idx])
+                if reg_arm:
+                    base_ll = model.a1.float() * b["ll1"].float()
+                    if arm.startswith("dual_") and "ll2" in b:
+                        base_ll = base_ll + model.a2.float() * b["ll2"].float()
+                    corr_l2, neg_pen = _anti_sparse_penalty(sc, base_ll, b["dens"], b["valid"], b["peak_valid"])
+                    loss = loss + 0.005 * corr_l2
+                    if arm.endswith("_hitorth"):
+                        loss = loss + 1.5 * neg_pen
+                    elif arm.endswith("_selfperm"):
+                        loss = loss + 0.15 * _selfperm_residual_var(model, b, device=device)
+                    elif arm.endswith("_selfperm_hi"):
+                        loss = loss + 0.50 * _selfperm_residual_var(model, b, device=device)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
                 opt.step()
