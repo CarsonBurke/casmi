@@ -17,6 +17,8 @@ from scripts.iso_unified.evaluate import paired
 
 PANELS = {"z_np": 204, "z_other": 534}
 TAPE_FIELDS = ("format", "attempts", "blocks", "q_batch", "kernel", "length", "vocab", "width")
+VERIFIER_SOURCES = ("casmi.isoformer.eval", "casmi.isoformer.model", "casmi.isoformer.backbone",
+                    "casmi.omni.model", "casmi.e2s.ktrain")
 
 
 def _open(root: Path, scores: Path, prompt: Path, released: dict,
@@ -37,6 +39,8 @@ def _open(root: Path, scores: Path, prompt: Path, released: dict,
         run = read_json(require_digest(root / "parts/run.json", tape["inputs"]["decode"]))
         if run["inputs"].get("synth_admission") != receipt.file_digest(admission):
             raise ValueError("Synthetic tape used different CPU ancestry admission")
+        if read_json(admission).get("context_v2"):
+            require_digest(root / "context-v2/features.json", run["inputs"]["context_projection"])
     ranks, raw = (pl.read_parquet(require_digest(scores / "read" / name, judge["outputs"][name]))
                   for name in ("per-query.parquet", "raw-writer-hits.parquet"))
     raw = raw.filter("outside_direct").select("qid", "lane").unique()
@@ -65,6 +69,8 @@ def compare(data: Path, baseline: Path, treatment: Path, admission: Path, out: P
             or any(native2["config"][key] != native3["config"][key] for key in ("max_candidates", "max_units"))
             or tape2 != tape3 or not ranks2.filter(arm="fitted_msg").equals(ranks3.filter(arm="fitted_msg"))):
         raise ValueError("Paired read requires the same draw geometry and fixed direct baseline and verifier")
+    if stamp.get("context_v2") and any(native2["source"][name] != native3["source"][name] for name in VERIFIER_SOURCES):
+        raise ValueError("The context-v2 read requires the original verifier runtime")
     population = ranks2.filter(arm="fitted_msg").select("qid", "pool").sort("qid")
     if dict(population.group_by("pool").len().iter_rows()) != PANELS or population["qid"].is_duplicated().any():
         raise ValueError("Paired read lost the complete clean-z roster")

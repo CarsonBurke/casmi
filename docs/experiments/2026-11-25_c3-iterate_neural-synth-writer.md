@@ -122,3 +122,26 @@ The rejected receipt and its job ticket are archived separately.
 The controller now preserves Bash arguments and waits for the
 observed 26883 GPU co-tenant before submitting against the
 original source snapshot and the registered thresholds.
+
+## 2026-11-26 · Completed tape and chemistry recovery
+
+GPU 26947 passed Q64 at 92.6% steady activity and projected
+170.2 seconds. The controller sealed the 330,800-draw tape.
+CPU 26974 reached 1,701 of 2,146 chunks of novel metric keys
+before the 14-minute cap. Resume exact chemistry using its
+persisted cache checkpoints and the same untouched writer
+mapping. The retry cap is 16 minutes, four CPUs and 5,200 MiB.
+The minimum work is the remaining uncommitted keys plus one
+scan of the tape. Forecast .15–.45 CPU-h and 3.1 GiB peak anon.
+[Qualified profile](../../data/tmp/c3_neural_synth_20261125/profile.json),
+[sealed tape](../../data/tmp/c3_neural_synth_20261125/tape/draws.json).
+
+CPU 27069 finished certification and CPU 27077 staged the
+75,490 changed native rows. GPU 27080 stopped before CUDA
+because the verifier checkpoint names its base EMA by an
+expired absolute snapshot path. The canonical v4-joint EMA
+matches the archived verifier's exact 28,158,750 bytes and
+SHA-256 `7660bfeccb70370476c9bdc0d5981cc9cd834995916d6bdedb14e337aa93f691`.
+Restore that single path with a file symlink and rerun the
+unchanged verifier at the original CPU, GPU and memory
+forecast. The v4 blind arm uses this same verified model.

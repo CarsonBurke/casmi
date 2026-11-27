@@ -1,0 +1,77 @@
+---
+date: 2026-11-26
+line: c3-iterate
+arm: neural-writer-v4
+status: running
+result: "V4 Q64 qualification passed at 98.625% steady activity and bit-exact prefix parity. Full matched 330,800-draw replay queued."
+topics: generation, writer, c3-absent-truth, shortcut-leakage, eval-protocol
+code: scripts/editsearch/c3_neural_context_v2.py, scripts/editsearch/c3_neural_synth_run.sh, src/casmi/aligned/writer_synth.py
+scratch: data/tmp/c3_neural_writer_v4_20261126
+---
+
+## 2026-11-26 · Released 24k writer under blind formula selection
+
+The [v4 supplied-formula study](2026-11-25_writer-analog_stage2-v4-24k.md)
+reported .0612 C3 MRR@25 and 198/738 raw hits. The [measured
+blind baseline](2026-11-25_c3-iterate_neural-formula-scorer.md)
+with fitted K5, MSG, and external scoring reached 27/204 z_np
+and 30/534 z_other. Replay the exact 738 queries, original
+3,816 formula request prompts, 330,800 draws and Q64 RNG
+waves. Keep MSG and the original v2 verifier snapshot, model,
+permutation gate and two-unit geometry. Pair by family with
+2,000 replicates. Primary read is fitted Z pooled MRR@25 with
+each cohort, Top-25 query changes and raw outside-direct hits.
+Predict 10–30 additional outside-direct keys and +.010 to
++.040 pooled MRR@25 against v2. Require positive pooled MRR
+and neither subgroup decreasing for promotion.
+
+Pin release `422798947960718463bec63ef5c389360b834ca99e0db9244324e186d8d5aae8`.
+The sealed record and fit recipe both give 24,000 updates,
+WSD warmup 500, decay 6,000. Verify the full 15-role admission,
+the four synthetic neighbor arrays, eleven synthetic peak
+arrays, V4 teacher proof and V3 writer closure. Array digests
+were reconstructed after training. The model-bundle comparison
+includes the longer fit, training data and context architecture.
+
+For v4, preserve all existing prompt columns and add the
+measured slot-kind (zero) and reverse absent-weight fraction.
+Use native carrier preprocessing on each exact archived donor
+scan, with 128 acquired peaks and the native 64 merged cap.
+The reverse shift uses the requested neutral formula, so
+precursor-only and fitted prompts both get label-free evidence.
+The extra channel never changes which physical donor was read.
+
+CPU admission and projection each scan the bound files once.
+Forecast 10–45 CPU-s (floor 7 from file bytes and carrier bank),
+under 1.7 GiB anonymous. Profile exact real waves, max 13.25 GiB
+device at 3,900 MiB host, forecast 40–140 lease-s (floor 36 useful
+GPU-s) and ≥80% steady activity. Decode has the same 104 grouped
+rounds, expected 155–285 lease-s (floor 110 useful GPU-s), VRAM
+peak times 1.25 and 6 min cap. Assembly needs one 330,800-row
+attempt tape pass (4–16 CPU-s). Exact chemistry deduplicates
+canonical drawings and reuses the v2 key ledger. Forecast
+.6–1.3 CPU-h (floor .4) under 4.1 GiB anonymous, four CPUs,
+5,200 MiB and 25 min cap, informed by v3's 14 min interruption.
+The frozen verifier reuses exact v2 graph-scan and ordered-bag
+scores. Forecast 35–110 CPU-s for geometry (floor 25), 55–160
+lease-s for score (floor 30 useful GPU-s), 6 GiB VRAM. Two
+late signed reads need 4–20 CPU-s and under 1.4 GiB anonymous.
+
+CPU 27071 passed 15 tests. Admission 27073 verified all roles
+and array bytes in 14 wall seconds and .57 GiB anonymous.
+CPU 27075 projected 13,443 occupied slots in 24 wall seconds
+and .67 GiB anonymous, with nonzero absent weight in 11,752
+slots. The four archived features compare exactly at decoder
+entry and the new slot-kind is zero. The pinned verifier
+snapshot matches all five archived scoring module hashes.
+GPU 27078 is queued for the representative Q64 qualification.
+[Admission](../../data/tmp/c3_neural_writer_v4_20261126/admission.json),
+[measured feature seal](../../data/tmp/c3_neural_writer_v4_20261126/context-v2/features.json).
+
+GPU 27078 matched all 108,888 prefix log-probability terms
+exactly. The profile measured 98.625% steady activity and
+projected 169.0 seconds for the complete tape. The full
+profile lease used 50 seconds, 10.2 GiB device peak and 2.3
+GiB peak anonymous. Replay 27089 uses the qualified geometry
+and 13.3 GiB measured-margin reservation.
+[GPU qualification](../../data/tmp/c3_neural_writer_v4_20261126/profile.json).
