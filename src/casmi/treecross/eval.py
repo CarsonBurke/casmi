@@ -492,6 +492,7 @@ def run_eval_gate(
     mc = dict(ck["model_config"])
     mc.setdefault("use_cleaved_bond", False)
     mc.setdefault("use_intensity_budget", False)
+    mc.setdefault("grad_checkpoint_layers", False)
     mcfg = TreeCrossConfig(**mc)
     model = TreeCrossFormer(mcfg).to(device)
     model.load_state_dict(ck["model"])

@@ -82,6 +82,7 @@ class TreeCrossConfig:
     use_comparative: bool = False
     use_cleaved_bond: bool = True
     use_intensity_budget: bool = True
+    grad_checkpoint_layers: bool = True
     dropout: float = 0.10
 
 
@@ -797,6 +798,7 @@ class TreeCrossFormer(nn.Module):
         *,
         disable_tree_bias: bool = False,
         disable_mist_bias: bool = False,
+        checkpoint_layers: bool = False,
     ) -> torch.Tensor:
         B_q, P = mz.shape
         C = cand_mol.shape[1]
@@ -884,7 +886,16 @@ class TreeCrossFormer(nn.Module):
         a = a_init
 
         for layer in self.layers:
-            x, a = layer(x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, self.cross_rope, cos_p, sin_p, B_q, C, cand_valid)
+            if checkpoint_layers and self.training and torch.is_grad_enabled():
+                def _run_layer(_x, _a, _pv, _av, _ba, _fm, _pb, _c, _s, _cv, _lay=layer):
+                    return _lay(_x, _a, _pv, _av, _ba, _fm, _pb, self.cross_rope, _c, _s, B_q, C, _cv)
+
+                x, a = grad_checkpoint(
+                    _run_layer, x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, cos_p, sin_p, cand_valid,
+                    use_reentrant=False,
+                )
+            else:
+                x, a = layer(x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, self.cross_rope, cos_p, sin_p, B_q, C, cand_valid)
 
         x_ln = self.peak_ln(x)
         att = self.peak_pool(x_ln).masked_fill(~p_valid_pair[..., None], -1e9)
@@ -971,6 +982,7 @@ class TreeCrossFormer(nn.Module):
             batch["frag_atoms"],
             disable_tree_bias=disable_tree_bias,
             disable_mist_bias=disable_mist_bias,
+            checkpoint_layers=self.cfg.grad_checkpoint_layers,
         )
 
         # 3. Optional checkpointed wrong-formula swapped-spectrum pass (`B_perm` slice, zeroed `ann`, exact `match_fragments`)
