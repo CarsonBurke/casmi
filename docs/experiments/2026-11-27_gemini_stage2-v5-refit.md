@@ -3,7 +3,7 @@ date: 2026-11-27
 line: gemini
 arm: stage2-v5-refit
 status: completed
-result: "Kaggle-safe Stage2-v5.2 + IsoFormer-E2E v10-Cascade (ZERO pc_sids, 27678) shatters every W1 & H1 record: W1 disjoint shelf .63685 (+0.0262 CI [+0.0156,+0.0365] vs full_2q, heavy .76487 +0.0585; nopop .62442 +0.0138 SIG with ZERO pop; pure-4eng .63028), W1 strict shelf .69158 (+0.0361 CI [+0.0271,+0.0449] vs full_2q, heavy .76593, pub_C2 .83122, np_C2 .95027; nopop .68603), H1 zero-shot .49456 (heavy .55280 > stage2_score) / .50261 writer-masked (heavy .60049 +0.0498; 4-eng standalone .32530, stage2+4eng .52104, 27677/27698); NP500 v5.1/v7 ZS-noprov passes SwapGuard (.65523, perm .09888, rho .07482) while v10 lifts right .66326/.67716 with r_iso perm .11772 (ll_weighted clean .09405), motivating v10.1-clean-perm."
+result: "HEADLINE W1 disjoint_1713 shelf (853k, Kaggle-safe ZERO pc_sids): Stage2-v5.2 + E2E v10 hits .63685 (+0.0262 CI [+0.0156,+0.0365] vs full_2q, heavy .76487 +0.0585; nopop .62442 +0.0138 SIG ZERO pop; pure-4eng .63028) vs E2E v10.1 .63532 (+0.0247, noprov .55455 +0.0038 vs v10, non_np .58679; 27678/27705). Secondary W1 strict_2736 (incl. 1,023 donor-overlap): v10 .69158 vs v10.1 .69270 (+0.0373 vs full_2q). H1 DISCLOSURE: only v5.0/v5.1 were zero-shot on H1 (.391/.417); v5.2 W1->H1 (.49456 v10 / .48935 v10.1, writer-masked .50261) is H1-tuned (NOT zero-shot) because 27666 selected v5.2 features on H1. SERVING GATE: both v10 & v10.1 FAIL NP500 table_perm<=.100 on full score (zs_noprov perm .10785/.10770; ll_weighted PASS .09732/.09598, 27711; v5.1/v7 PASS .09888) -> hold Kaggle export until E2E v10.2 clears perm<=.100; export_bundle.py verified 10/10."
 topics: ranker-gbdt, catalogue-prior, popularity, prior-shift, decision-layer-2q, eval-protocol, shortcut-leakage
 ---
 
@@ -170,3 +170,33 @@ Dropped `IsoFormer-E2E v10-Cascade` (`e2e-v10-cascade/data/tmp/e2e_v10_cascade_2
 | `v5_nopop` / `v5_capped_prior` OOF | `.75018` / `.81342` | — | `.72442` / `.82907` | `perm .25012 / .30566`, `rho .50286 / .61090` |
 
 Next drop-in queued: **`IsoFormer-E2E v10.1-clean-perm`** (de-biasing `r_iso` so `NP500 table_perm <= .098`) and **`Forward-v4.5-hybrid-dag`**.
+
+---
+
+### 2026-11-27 Update: `E2E v10` vs `E2E v10.1` Comparison (`27705`, `27706`, `27711`), Epistemic Disclosures & Serving Gate
+
+#### Epistemic Disclosures
+1. **`H1` contamination disclosure:** Only `Stage2-v5.0` (`27612`) and `Stage2-v5.1` (`27635`) were strictly zero-shot on `H1-154`. Because `27666` (Probes 0–9) used `H1-154` results to select `Stage2-v5.2` design changes (`e2e_norag` fallback, `writer_drop_share=0.35`, `cap_syn_qgap/fgap`), **all `Stage2-v5.2` `W1 -> H1` transfer numbers (`27673`, `27678`, `27698`, `27705`) are H1-tuned (NOT zero-shot)**, even though no `H1` labels were fitted.
+2. **Headline panel:** Lead with **`W1 disjoint_1713`** (`1,713` donor-disjoint queries, `853,685` full-shelf rows). `W1 strict_2736` (`1,364,319` rows) is secondary because it includes `1,023` donor-overlapping queries.
+3. **Serving gate (`np500/table_perm <= 0.100`):** Both `E2E v10` and `E2E v10.1` fail `table_perm <= 0.100` on their full `score` (`r_iso` `+0.20 SD` S3 structural prior). Kaggle `Stage2V5Ranker` export is **held until `E2E v10.2` passes `table_perm <= 0.100`**. The export/verification harness (`scripts/stage2_v5/export_bundle.py`, matching `src/casmi/stage2_v5/serve.py` with zero `pc_sids`, bit-exact round-trip & row/query shuffle invariance) is implemented and unit-tested (`10/10` pytest).
+
+#### Side-by-Side `Stage2-v5.2` (`E2E v10` `27678` vs `E2E v10.1` `27705`) & `ll_weighted` `SwapGuard` (`27711`)
+- **4-engine frontier (`27706` vs `27677`, `eval_engines.py` `TC-v7b RAG`):** `W1 disjoint` `global/gated` `.47675/.47248` (`v10`, heavy `.44587`) vs `.47502/.47674` (`v10.1`, heavy `.43438`); `H1-154` `gated` `.30922` (heavy `.29003`, `stage2+gated .52104`) vs `.30087` (heavy `.23328`, `stage2+gated .52022`); `NP500` `gated` `.64229` (`perm .10296`) vs `.63431` (`perm .11691`).
+- **`NP500` `ll_weighted` `SwapGuard` check (`27711`, `57s`, `3.17 GB` anon):** Replacing `e2e_rag` with `ll_weighted` in `swap_clean=True` `ZS-W1 noprov` clears `SwapGuard` for BOTH models: **`v10`: `right .62710`, `perm .09732 <= .100`, `rho .08959 <= .25` (PASS)**; **`v10.1`: `right .62362`, `perm .09598 <= .100`, `rho .08321 <= .25` (PASS)** (OOF still fails `perm .11116 / .11590`).
+
+| Panel & Arm (`Stage2-v5.2`, ZERO `pc_sids`) | Legacy Control | `v5.2 + E2E v10` (`27678`) | `v5.2 + E2E v10.1` (`27705`) | Delta `v10.1 vs v10` |
+| :--- | :---: | :---: | :---: | :---: |
+| **HEADLINE: `W1 disjoint_1713` Full Shelf (`853,685` rows)** | | | | |
+| `v5_shelf_s1_capped_prior` (`heavy >=550` / `non_np`) | `.61066` (`.70637`) | **`.63685`** (`+.0262`, **`.76487`** / `.58451`) | `.63532` (`+.0247`, `.75141` / **`.58679`**) | `-.00153` (`-.0135` hvy, `+.0023` non_np) |
+| `v5_shelf4_capped_prior` (0 S1) | `.61066` | **`.63028`** (`+.0196`, `.73999`) | `.62852` (`+.0179`, `.73938`) | `-.00176` |
+| `v5_shelf_s1_nopop` (ZERO popularity) | `.61066` | **`.62442`** (`+.0138` SIG, `.72113`) | `.62356` (`+.0129` SIG, **`.72678`**) | `-.00086` |
+| `v5_shelf_s1_noprov` (pure physics, 0 DB) | `.47875` / `.54686` | `.55075` (`.57076` hvy) | **`.55455`** (**`.57870`** hvy) | **`+.00380`** |
+| **Secondary: `W1 strict_2736` Full Shelf (`1.36M`, incl. `1,023` overlap)** | | | | |
+| `v5_shelf_s1_capped_prior` (`disjoint` slice / `np_C2`) | `.65546` (`.61008`) | `.69158` (`+.0361`, `.63022` / `.95027`) | **`.69270`** (`+.0373`, **`.63219`** / **`.95487`**) | **`+.00112`** (`+.0020` disj) |
+| `v5_shelf_s1_nopop` (ZERO popularity) | `.65546` | `.68603` (`+.0306`) | **`.68877`** (`+.0333`) | **`+.00274`** |
+| **H1-154 (`W1 -> H1`, H1-tuned design, NOT zero-shot!)** | | | | |
+| `zs_w1s_s1_capped_prior` (`heavy >=550`) | `.50158` (`.55074`) | **`.49456`** (**`.55280`**) | `.48935` (`.55167`) | `-.00521` |
+| `zs_w1s_s1_nopop` / `zs_w1s_s1_noprov` | — | `.39032` / `.30758` | **`.40033`** / **`.32217`** | **`+.01001`** / **`+.01459`** |
+| **NP500 `SwapGuard` (`swap_clean=True`)** | | | | |
+| `zs_w1d_noprov` (full `score`) | `.65523` PASS (`v7`) | `.66326` (`perm .10785`, `rho .13626`, FAIL) | `.65945` (`perm .10770`, `rho .12246`, FAIL) | `-.00381` (`rho -.0138`) |
+| `zs_w1d_noprov` (`ll_weighted`, `27711`) | — | `.62710` (`perm .09732`, `rho .08959`, **PASS**) | `.62362` (`perm .09598`, `rho .08321`, **PASS**) | `-.00348` |
