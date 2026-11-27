@@ -133,6 +133,7 @@ def test_arm_feature_isolation_and_popularity_caps() -> None:
 
     # capped_prior caps extreme counts strictly at POPULARITY_LOG1P_CAPS, enforces +1 monotonicity, and bans pc_sids.
     assert not any("sid" in n for n in sp_cap.names)
+    assert "phys_max_z" not in sp_cap.names
     idx = {n: i for i, n in enumerate(sp_cap.names)}
     assert X_cap[:, idx["cap_pc_literature"]].max() == pytest.approx(POPULARITY_LOG1P_CAPS["pc_literature"], abs=1e-5)
     assert X_cap[:, idx["cap_pc_synonyms"]].max() == pytest.approx(POPULARITY_LOG1P_CAPS["pc_synonyms"], abs=1e-5)
@@ -140,6 +141,11 @@ def test_arm_feature_isolation_and_popularity_caps() -> None:
     assert X_cap[:, idx["cap_pc_n_cids"]].max() == pytest.approx(POPULARITY_LOG1P_CAPS["pc_n_cids"], abs=1e-5)
     assert X_cap[:, idx["cap_organisms"]].max() == pytest.approx(POPULARITY_LOG1P_CAPS["organisms"], abs=1e-5)
     for col in (
+        "e2e_rag_pct",
+        "fwd_ll_pct",
+        "tc_primary_pct",
+        "core_phys_mean_pct",
+        "core_phys_min_pct",
         "cap_pc_literature",
         "cap_pc_synonyms",
         "cap_pc_patents",
@@ -147,11 +153,14 @@ def test_arm_feature_isolation_and_popularity_caps() -> None:
         "cap_organisms",
         "cap_syn_qgap",
         "cap_syn_fgap",
+        "cap_syn_pct",
         "cap_lit_qgap",
         "cap_cid_qgap",
         "cap_pop_composite_delta",
         "cap_pop_composite_qgap",
         "cap_pop_composite_fgap",
+        "cap_prior_pct",
+        "cap_formula_syn_max",
     ):
         assert sp_cap.monotone[idx[col]] == 1
 
@@ -159,19 +168,28 @@ def test_arm_feature_isolation_and_popularity_caps() -> None:
     X_clr = clear_np_db_features(X_cap, sp_cap)
     assert np.all(X_clr[:, idx["in_coconut"]] == 0.0)
     assert np.all(X_clr[:, idx["n_curated_dbs"]] == 0.0)
+    assert np.all(X_clr[:, idx["formula_np_count"]] == 0.0)
     assert np.all(X_clr[:, idx["generated"]] == 0.0)
     assert np.all(np.isnan(X_clr[:, idx["np_likeness"]]))
     np.testing.assert_array_equal(X_clr[:, idx["in_pubchem"]], X_cap[:, idx["in_pubchem"]])
+    np.testing.assert_array_equal(X_clr[:, idx["formula_pub_share"]], X_cap[:, idx["formula_pub_share"]])
     np.testing.assert_array_equal(X_clr[:, idx["cap_pc_literature"]], X_cap[:, idx["cap_pc_literature"]])
     np.testing.assert_array_equal(X_clr[:, idx["e2e_rag_z"]], X_cap[:, idx["e2e_rag_z"]])
 
-    # drop_writer_features masks all writer_* channels to NaN while preserving all other engines and priors.
+    # drop_writer_features matches an all-NaN writer DataFrame bit-identically and never perturbs 3-engine core physics!
     X_dw = drop_writer_features(X_cap, sp_cap)
-    assert np.all(np.isnan(X_dw[:, idx["writer_z"]]))
-    assert np.all(np.isnan(X_dw[:, idx["writer_v5_z"]]))
-    assert np.all(np.isnan(X_dw[:, idx["writer_v4v5_mean_z"]]))
-    np.testing.assert_array_equal(X_dw[:, idx["e2e_rag_z"]], X_cap[:, idx["e2e_rag_z"]])
-    np.testing.assert_array_equal(X_dw[:, idx["cap_pc_synonyms"]], X_cap[:, idx["cap_pc_synonyms"]])
+    rows_nowr = rows.with_columns(
+        pl.lit(None, pl.Float64).alias("writer"),
+        pl.lit(None, pl.Float64).alias("writer_pmi"),
+        pl.lit(None, pl.Float64).alias("writer_v5"),
+        pl.lit(None, pl.Float64).alias("writer_v5_pmi"),
+    )
+    X_nowr, _ = build_features(rows_nowr, queries, floors, arm="capped_prior")
+    np.testing.assert_allclose(X_dw, X_nowr, equal_nan=True)
+    assert np.all(X_dw[:, idx["writer_any_finite"]] == 0.0)
+    assert np.all(X_dw[:, idx["writer_q_coverage"]] == 0.0)
+    for col in ("core_phys_mean_pct", "core_phys_min_pct", "core_phys_std_pct", "core_phys_mean_z", "core_phys_min_z"):
+        np.testing.assert_array_equal(X_cap[:, idx[col]], X_nowr[:, idx[col]])
 
 
 def test_spread_floor_suppresses_flat_perm_noise() -> None:
