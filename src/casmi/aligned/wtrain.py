@@ -65,6 +65,7 @@ from casmi.aligned.parent_context import SLOTS, ParentFit
 from casmi.aligned.score import BoardRead, ListReader, S1Read, log_s1, split_ranks
 from casmi.aligned.wdata import (
     BUCKETS,
+    HEAVY_SYNTH_BUCKETS,
     LIST_BUCKETS,
     SYNTH_BUCKETS,
     Batches,
@@ -122,6 +123,12 @@ class Recipe:
     synth_analog: str = ""  # path to leak-free SynthAnalogStore (`iso_nb`, `lib_nb`) for synth_v4_clean
     public_templates: bool = False  # mix guarded non-E180 public Orbitrap/QTOF templates into synth spectra (covers 550-1200 Da NPs)
     ce_drop_p: float = 0.0  # probability of masking s_ce -> NaN per training evidence row (for unknown-CE panels like H1)
+    formula_head: bool = False  # analog_v5: 2-layer autoregressive joint formula decoder P(F | S, clean_lib analogs, M_0)
+    formula_loss_weight: float = 0.25  # weight of auxiliary blind formula NLL in TrainStep
+    min_bucket2_p: float = 0.0  # floor on Bucket-2 (long/heavy >=450 Da NP) sampling probability
+    heavy_synth_buckets: bool = False  # use HEAVY_SYNTH_BUCKETS (fewer measured B1/B2 queries, more B1/B2 synth) + proportional q/s loss weighting
+    single_scan_p: float = 0.0  # probability of dropping a multi-scan query/synth to 1 random spectrum (for single-scan z_np)
+    aug_rate: float = 0.5  # peak density/floor dropout probability (>0.5 adds a p=0.15 hard cap=30 slice for top30 invariance)
     parent_store: str = ""  # sealed fit and selection tapes for the paired four-slot parent arms
     parent_store_sha256: str = ""
     parent_arm: str = ""  # measured, db or mixed
@@ -196,23 +203,40 @@ class TrainStep(GraphedStep):
     """A batch of `Bucket`: the writer's loss and its gradient; with `apply` also the update (without: the
     `BoardStep` that follows adds its gradient and updates)."""
 
-    def __init__(self, model: Writer, forward, opts, ema: EMA, shape: Shape, totals: torch.Tensor, pool, apply: bool = True):
+    def __init__(self, model: Writer, forward, opts, ema: EMA, shape: Shape, totals: torch.Tensor, pool,
+                 apply: bool = True, formula_fn=None, formula_weight: float = 0.0,
+                 formula_totals: torch.Tensor | None = None):
         super().__init__(StaticBatch(shape, totals.device), warmup=2, pool=pool)
         self.model, self.forward, self.opts, self.ema, self.totals, self.apply = model, forward, opts, ema, totals, apply
+        self.formula_fn, self.formula_weight, self.formula_totals = formula_fn, formula_weight, formula_totals
         self.bucket, self.params = shape.bucket, list(model.parameters())
 
     def _body(self) -> None:
         v = self.batch.views
         fields = (*evidence_fields(self.model.config), *context_fields(self.model.config))
+        ev_dict = {k: v[k] for k in fields}
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            logits = self.forward(v["tokens"][:, :-1], v["formula"], {k: v[k] for k in fields})
+            logits = self.forward(v["tokens"][:, :-1], v["formula"], ev_dict)
+            f_loss = self.formula_fn(v["formula"], ev_dict) if self.formula_fn is not None else None
         sums = teacher_sums(logits, v["tokens"][:, 1:].long(), self.model.config.pad)
         groups = group_losses(sums, self.bucket)
         if self.model.config.parent_context:
             loss = (sums[:, 0] / sums[:, 1].clamp(min=1)).mean()
         else:
-            # A group the bucket has no rows of adds 0.
-            loss = (groups[:, 0] / groups[:, 1].clamp(min=1)).sum()
+            # A group the bucket has no rows of adds 0. When queries != synth (HEAVY_SYNTH_BUCKETS), weight
+            # queries and synth proportionally to their share of evidence rows so scarce B2 measured queries
+            # never get 12x per-example gradient amplification and memorize.
+            per_grp = groups[:, 0] / groups[:, 1].clamp(min=1)
+            b = self.bucket
+            if b.synth > 0 and b.queries != b.synth:
+                ev_n = float(b.queries + b.synth)
+                loss = (2.0 * b.queries / ev_n) * per_grp[0] + (2.0 * b.synth / ev_n) * per_grp[1] + per_grp[2]
+            else:
+                loss = per_grp.sum()
+        if f_loss is not None:
+            loss = loss + self.formula_weight * f_loss
+            if self.formula_totals is not None:
+                self.formula_totals.add_(torch.stack([f_loss.detach().double(), f_loss.new_ones((), dtype=torch.float64)]))
         write_grads(self.params, loss)
         if self.apply:
             for opt in self.opts:
@@ -467,6 +491,12 @@ def run(args: argparse.Namespace) -> None:
         raise ValueError("--until must be a step the run reads (`eval_every`) and keeps (`keep_every`) at")
     if recipe.schedule == "wsd" and not 0 < recipe.decay <= recipe.steps - recipe.warmup:
         raise ValueError("a warmup-stable-decay schedule needs a decay inside its steps")
+    if not 0.0 <= recipe.min_bucket2_p <= 0.5:
+        raise ValueError("min_bucket2_p must lie in [0, 0.5]")
+    if not 0.0 <= recipe.single_scan_p <= 1.0:
+        raise ValueError("single_scan_p must lie in [0, 1]")
+    if not 0.0 <= recipe.aug_rate <= 1.0:
+        raise ValueError("aug_rate must lie in [0, 1]")
     focus = Path(recipe.synth_focus) if recipe.synth_focus else None
     if (focus is None) != (recipe.synth_focus_share == 0) or (focus is not None and (not recipe.synth or recipe.lists)):
         raise ValueError("a synthesised focus needs its rows, a share, a store and no lists")
@@ -479,7 +509,7 @@ def run(args: argparse.Namespace) -> None:
                 "sources": 2 if recipe.synth else 1, "board": BOARD if recipe.lists else 0,
                 "energies": MAX_CE_VALUES if (recipe.energies or recipe.lossless) else 1,
                 "lossless": recipe.lossless, "context": recipe.context, "context_v2": recipe.context_v2,
-                "parent_context": parents is not None}
+                "parent_context": parents is not None, "formula_head": recipe.formula_head}
     if recipe.lossless:
         base_cfg["peaks"] = LOSSLESS_PEAKS
     analog_store = Path(recipe.analog_store) if recipe.analog_store else None
@@ -541,10 +571,10 @@ def run(args: argparse.Namespace) -> None:
             raise ValueError("cannot warm-start context_v2 across incompatible non-zero context versions")
         if replace(start_cfg, board=config.board, context=config.context,
                    context_layers=config.context_layers, context_v2=config.context_v2,
-                   parent_context=config.parent_context) != config:
+                   parent_context=config.parent_context, formula_head=config.formula_head) != config:
             raise ValueError("the initial checkpoint is of another configuration")
         loaded = model.load_state_dict(start["model"], strict=False)
-        allowed_missing = ("board", "peak_analog", "ctx_")
+        allowed_missing = ("board", "peak_analog", "ctx_", "formula_unknown", "formula_head", "adduct_line")
         assert not loaded.unexpected_keys and all(k.startswith(allowed_missing) for k in loaded.missing_keys), loaded
         if "opts" in start and not loaded.missing_keys:  # a run's last.pt: its optimizers' moments carry over
             for opt, saved in zip(opts, start["opts"], strict=True):  # the moments; the rates are this recipe's
@@ -579,6 +609,14 @@ def run(args: argparse.Namespace) -> None:
         if step >= stop and stop < recipe.steps:  # a slice queued behind one that reached --until
             print(json.dumps({"paused": step, "until": stop}), flush=True)
             return
+    if config.formula_head and state is None:
+        ad_path = Path(recipe.synth) / "adduct_line.npy" if recipe.synth else None
+        if ad_path is not None and ad_path.exists():
+            model.set_adduct_lines(np.load(ad_path))
+        else:
+            from casmi.aligned.synth import adduct_lines
+            from casmi.spectra import SpectrumStore
+            model.set_adduct_lines(adduct_lines(SpectrumStore().adducts))
 
     def state() -> dict:
         return {"model": model.state_dict(), "opts": [o.state_dict() for o in opts], "ema": ema.state_dict(),
@@ -594,7 +632,7 @@ def run(args: argparse.Namespace) -> None:
     print(json.dumps({"parameters": parameters, "config": asdict(config), "recipe": asdict(recipe), "resumed_at": step,
                       "holdout": pack.holdout, **fit_binding}), flush=True)
 
-    buckets = SYNTH_BUCKETS if recipe.synth else BUCKETS
+    buckets = (HEAVY_SYNTH_BUCKETS if recipe.heavy_synth_buckets else SYNTH_BUCKETS) if recipe.synth else BUCKETS
     if parents is not None:
         buckets = tuple(replace(b, alone=0, queries=b.queries // 2 if inherited is not None else b.queries)
                         for b in buckets)
@@ -602,9 +640,18 @@ def run(args: argparse.Namespace) -> None:
         buckets = tuple(replace(b, queries=b.queries * 3 // 4, alone=b.alone * 3 // 4) for b in buckets)
     shapes = [Shape(b, config) for b in buckets]
     forward = compile_static(model, variants=len(shapes) + (0 if fixed_fit else len(BUCKETS)))
+    formula_fn = compile_static(model.formula_nll, variants=len(shapes)) if config.formula_head else None
     handle = torch.cuda.graph_pool_handle()
     totals = torch.zeros(len(GROUPS), 2, device=device, dtype=torch.float64)
-    train = [TrainStep(model, forward, opts, ema, s, totals, lambda: handle, apply=not recipe.lists) for s in shapes]
+    formula_totals = torch.zeros(2, device=device, dtype=torch.float64)
+    train = [
+        TrainStep(
+            model, forward, opts, ema, s, totals, lambda: handle, apply=not recipe.lists,
+            formula_fn=formula_fn, formula_weight=recipe.formula_loss_weight,
+            formula_totals=formula_totals if config.formula_head else None,
+        )
+        for s in shapes
+    ]
     list_totals = torch.zeros(len(BOARD_TOTALS), device=device, dtype=torch.float64)
     if recipe.lists:
         guess = compile_static(Guess(model).to(device), variants=len(LIST_BUCKETS))
@@ -620,7 +667,8 @@ def run(args: argparse.Namespace) -> None:
         return Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, start, holdout, focus,
                        recipe.synth_focus_share, analog_store=analog_store, parents=parents,
                        synth_analog=synth_analog, public_templates=recipe.public_templates,
-                       ce_drop_p=recipe.ce_drop_p)
+                       ce_drop_p=recipe.ce_drop_p, min_bucket2_p=recipe.min_bucket2_p,
+                       single_scan_p=recipe.single_scan_p, aug_rate=recipe.aug_rate)
 
     def load(dataset, workers: int) -> Waited:
         return Waited(torch.utils.data.DataLoader(dataset, batch_size=None, num_workers=workers,
@@ -667,6 +715,7 @@ def run(args: argparse.Namespace) -> None:
         halves = [load(batches(cursor + len(held)), recipe.workers)]
         stream = ([plain] for plain in halves[0])
     totals.zero_()
+    formula_totals.zero_()
     list_totals.zero_()
 
     def read() -> dict:
@@ -726,6 +775,13 @@ def run(args: argparse.Namespace) -> None:
             per_token = {name: nll / n for name, (nll, n) in zip(GROUPS, sums, strict=True) if n}
             for name, x in per_token.items():
                 writer.add_scalar(f"train/nll_per_token_{name}", x, step)
+            if config.formula_head:
+                f_sum, f_cnt = take(formula_totals)
+                if not np.isfinite(f_sum):
+                    raise FloatingPointError(f"non-finite formula_nll by step {step}")
+                if f_cnt > 0:
+                    per_token["formula_nll"] = float(f_sum / f_cnt)
+                    writer.add_scalar("train/formula_nll", per_token["formula_nll"], step)
             if recipe.lists:
                 x = dict(zip(BOARD_TOTALS, take(list_totals), strict=True))
                 if not np.isfinite(x["nll"]):
