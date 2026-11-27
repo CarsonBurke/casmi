@@ -13,6 +13,7 @@ from casmi import receipt, usage
 from casmi.metric import MAX_RANK
 from scripts.c3_rerank import w1
 from scripts.c3_rerank.report import check
+from scripts.editsearch.c3_evolve import _sealed_directory
 from scripts.editsearch.c3_w1_oof_placement import (
     ACTIONS,
     CAP,
@@ -424,7 +425,7 @@ def fit_scope(rows: pl.DataFrame, req: pl.DataFrame, bags: pl.DataFrame, prefix_
     return result
 
 
-def run(data: Path, root: Path, out: Path) -> None:
+def _report(data: Path, root: Path, out: Path) -> None:
     archive_root, archive, _, _ = w1._archives(data)
     paths, old = sources(data)
     labels = check(data / w1.LABELS, archive["inputs"]["labels"])
@@ -512,7 +513,6 @@ def run(data: Path, root: Path, out: Path) -> None:
             geometry["truth_level"].fill_null(0).to_numpy(), geometry["truth_width"].to_numpy(),
             req["legacy_2q"].to_numpy(),
         )
-        out.mkdir(parents=True, exist_ok=False)
         result = fit_scope(rows, req, bags, prefix_rows, ranks, damage, admit, out)
         exclude = set(veto_rows["qid"])
         keep_req = (~req["qid"].is_in(exclude)).to_numpy()
@@ -574,6 +574,12 @@ def run(data: Path, root: Path, out: Path) -> None:
     proof["outputs"] = {p.name: receipt.file_digest(p) for p in out.iterdir()}
     receipt.write(out / "report.json", proof)
     print(json.dumps(proof["summary"], indent=2), flush=True)
+
+
+def run(data: Path, root: Path, out: Path) -> None:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with _sealed_directory(out) as staged:
+        _report(data, root, staged)
 
 
 def main() -> None:
