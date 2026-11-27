@@ -318,3 +318,76 @@ def test_packed_run_sdpa_matches_dense_within_run_sdpa():
     got16 = _packed_run_sdpa(q.half(), k.half(), v.half(), run)
     assert torch.isfinite(got16).all()
     torch.testing.assert_close(got16.float(), ref, rtol=1e-2, atol=1e-2)
+
+
+def test_kaggle_serve_forwards_tuned_backbone_and_p_max_eval(tmp_path, monkeypatch):
+    """Verify `kaggle_serve.run` forwards `allow_tuned_backbone` & `p_max_eval` cleanly and rejects invalid types."""
+    import json
+
+    import polars as pl
+
+    from casmi.isoformer import kaggle_serve, serve
+    from casmi.isoformer.checkpoints import checkpoint_digest
+    from casmi.receipt import file_digest
+
+    with pytest.raises(ValueError, match="p_max_eval"):
+        serve.score_packed(tmp_path / "a.pt", tmp_path / "t", tmp_path / "o.parquet", p_max_eval=0)
+    with pytest.raises(ValueError, match="p_max_eval"):
+        serve.score_packed(tmp_path / "a.pt", tmp_path / "t", tmp_path / "o.parquet", p_max_eval=True)
+
+    release = tmp_path / "rel"
+    release.mkdir()
+    ckpt = release / "iso.pt"
+    bb = release / "omni.pt"
+    torch.save({"model": {}, "config": {}}, ckpt)
+    bb.write_bytes(b"omni-weights")
+    pack = tmp_path / "pack"
+    pack.mkdir()
+    proposals = tmp_path / "prop.parquet"
+    df_prop = pl.DataFrame({"qid": ["q1"], "ik14": ["AAAAAAAAAAAAAA"], "mkey": ["k1"],
+                            "omni_total": [1.0], "joint_mean": [1.0], "anb_wmean": [0.5],
+                            "lib_sim_max": [0.5], "fwd_ll": [1.0]})
+    df_prop.write_parquet(proposals)
+    pl.DataFrame({"qid": ["q1"], "ik14": ["AAAAAAAAAAAAAA"], "ok": [True]}).write_parquet(pack / "table.parquet")
+    manifest = {
+        "precision": "fp16",
+        "ckpt": "omni.pt",
+        "isoformer": {
+            "format": "casmi.isoformer.shared.v1",
+            "precision": "fp16",
+            "checkpoint": "iso.pt",
+            "checkpoint_sha256": checkpoint_digest(ckpt)["sha256"],
+            "backbone": "omni.pt",
+            "backbone_sha256": file_digest(bb)["sha256"],
+            "allow_tuned_backbone": True,
+            "p_max_eval": 256,
+        },
+    }
+    (release / "omni.json").write_text(json.dumps(manifest))
+
+    captured = {}
+    monkeypatch.setattr(kaggle_serve, "configure_fp16", lambda: None)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **kw: (7, 5))
+
+    def fake_score(*args, **kwargs):
+        captured.update(kwargs)
+        return {"ok": True}
+
+    monkeypatch.setattr(serve, "score_packed", fake_score)
+    out = kaggle_serve.run(pack, proposals, tmp_path / "out.parquet", release, workers=1)
+    assert out == {"ok": True}
+    assert captured["allow_tuned_backbone"] is True
+    assert captured["p_max_eval"] == 256
+    assert captured["compile_iso"] is False
+
+    # Reject non-bool allow_tuned_backbone and bool p_max_eval.
+    manifest["isoformer"]["allow_tuned_backbone"] = "yes"
+    (release / "omni.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="allow_tuned_backbone"):
+        kaggle_serve.run(pack, proposals, tmp_path / "out2.parquet", release, workers=1)
+
+    manifest["isoformer"]["allow_tuned_backbone"] = False
+    manifest["isoformer"]["p_max_eval"] = True
+    (release / "omni.json").write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="p_max_eval"):
+        kaggle_serve.run(pack, proposals, tmp_path / "out3.parquet", release, workers=1)

@@ -209,9 +209,21 @@ def run(pack: Path, proposals: Path, output: Path, release: Path, workers: int, 
                     counted_query_path=counted_query_store, donor_width=donor_width,
                 )
             configure_fp16()
+            serve_extra = {}
+            if "allow_tuned_backbone" in iso:
+                if not isinstance(iso["allow_tuned_backbone"], bool):
+                    raise ValueError("isoformer.allow_tuned_backbone must be a boolean")
+                if iso["allow_tuned_backbone"]:
+                    serve_extra["allow_tuned_backbone"] = True
+            if "p_max_eval" in iso and iso["p_max_eval"] is not None:
+                p_eval = iso["p_max_eval"]
+                if isinstance(p_eval, bool) or not isinstance(p_eval, int) or p_eval <= 0:
+                    raise ValueError("isoformer.p_max_eval must be a positive integer")
+                serve_extra["p_max_eval"] = p_eval
             report = score_packed(checkpoint, table, output, slate=nominees, backbone=backbone,
                                   backbone_sha=iso["backbone_sha256"], max_units=1, workers=workers,
-                                  compile_iso=torch.cuda.get_device_capability()[0] >= 8, **options)
+                                  compile_iso=torch.cuda.get_device_capability()[0] >= 8,
+                                  **serve_extra, **options)
             if beam_inputs is not None:
                 try:
                     report["beam_input_sha256"] = publish_live_inputs(
