@@ -212,11 +212,26 @@ def inspect(run: Path, require_parity: bool, expected_fault: str | None, log: Pa
             if (actions["qid"].is_duplicated().any()
                     or not actions.select("qid").join(route_queries, on="qid", how="anti").is_empty()):
                 raise ValueError("C3 actions contain duplicate or unrouted queries")
-            writer = root / "c3/writer"
-            inferred = writer / "features.parquet"
-            writer_binding = writer / "writer-inference.json"
-            if file_digest(inferred) != json.loads(writer_binding.read_text())["outputs"][inferred.name]:
-                raise ValueError("C3 writer features differ from the active inference receipt")
+            if active["stage"] == "widened issued":
+                inferred = root / "c3/k16.parquet"
+                writer_binding = root / "c3/verifier/scores.json"
+                for role, path in (("verified_nominees", inferred), ("verifier", writer_binding)):
+                    if file_digest(path) != proof["inputs"][role]:
+                        raise ValueError(f"widened C3 receipt differs at {role}")
+                verify = json.loads(writer_binding.read_text())
+                if (verify["inputs"]["nominees"] != proof["inputs"]["verified_nominees"]
+                        or verify["outputs"]["scores.parquet"] != file_digest(writer_binding.with_name("scores.parquet"))):
+                    raise ValueError("widened C3 score receipt lost its exact nominee binding")
+                suffix = root / "c3/suffix-route.parquet"
+                selected = actions.join(pl.read_parquet(suffix).select("qid"), on="qid", how="semi")
+                active["suffix_issued"] = int(selected["keys"].list.len().sum())
+                samples["c3_suffix_route"] = suffix
+            else:
+                writer = root / "c3/writer"
+                inferred = writer / "features.parquet"
+                writer_binding = writer / "writer-inference.json"
+                if file_digest(inferred) != json.loads(writer_binding.read_text())["outputs"][inferred.name]:
+                    raise ValueError("C3 writer features differ from the active inference receipt")
             features = pl.read_parquet(inferred, columns=["qid", "key", "smiles"])
             chosen = (actions.filter(pl.col("keys").list.len() > 0).select("qid", "keys")
                       .explode("keys", empty_as_null=False)
@@ -237,7 +252,7 @@ def inspect(run: Path, require_parity: bool, expected_fault: str | None, log: Pa
         samples["c3_pipeline"] = pipeline
         samples["c3_route_rows"] = route
         samples["c3_query_ids"] = query_path
-    if require_c3 and (active is None or active["stage"] != "issued" or active["requests"] <= 0
+    if require_c3 and (active is None or active["stage"] not in ("issued", "widened issued") or active["requests"] <= 0
                        or active["emitted"] <= 0):
         raise ValueError(f"the C3 path did not issue from live evidence: {active}")
     if log is not None:

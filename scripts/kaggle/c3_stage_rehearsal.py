@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from casmi import receipt
+from scripts.kaggle.c3_stage_bundle import LOCAL_MANIFEST, V6_FORMAT, v5_assets
 from scripts.kaggle.derive_bundle import derive
 
 ARCHIVE = Path("data/tmp")
@@ -57,8 +59,10 @@ def src_capture(out: Path) -> Path:
 
 
 def stage(directory: Path, live: Path) -> None:
-    if not (live / "casmi-c3-local.json").exists():
+    if not (live / LOCAL_MANIFEST).exists():
         raise ValueError("the local C3 asset bundle must be staged before deriving the kernel")
+    if "widened" in json.loads((live / LOCAL_MANIFEST).read_text()):
+        raise ValueError("widened rehearsal must reuse the signed v5 parent composition")
     directory.mkdir(parents=True)
     a, b = (json.loads((root / "casmi-release.json").read_text())["files"] for root in (INCUMBENT, SHADOW))
     model = {name: dig for name, dig in a.items() if name.startswith("data/models") and
@@ -172,9 +176,55 @@ def c3_publish(candidate, out, expected):
     })
 
 
+def stage_widened(directory: Path, live: Path, from_v5: Path) -> None:
+    """Reuse the qualified v5 launcher and parent mounts with a distinct v6 package."""
+    meta, old_package, old_manifest = v5_assets(from_v5)
+    marker = live / LOCAL_MANIFEST
+    current = json.loads(marker.read_text())
+    if (current["format"] != old_manifest["format"] or current["status"] != old_manifest["status"]
+            or current["checkpoint_sha256"] != old_manifest["checkpoint_sha256"]
+            or current["legacy_policy"] != old_manifest["legacy_policy"]
+            or current.get("widened", {}).get("format") != V6_FORMAT):
+        raise ValueError("v6 package and v5 composition must share the same qualified parent policy")
+    for name, digest in old_manifest["files"].items():
+        if not name.endswith(".py") and current["files"].get(name) != digest:
+            raise ValueError(f"v6 changed a signed v5 parent asset: {name}")
+    for key in ("overlay", "writer"):
+        expected = meta[f"{key}_manifest"]
+        if receipt.file_digest(Path(meta[key]) / "casmi-release.json") != expected:
+            raise ValueError(f"the original v5 {key} mount is no longer available")
+    template = from_v5 / "kernel.py"
+    if receipt.file_digest(template) != meta["kernel"]:
+        raise ValueError("the qualified v5 launcher changed")
+    parent, package = receipt.file_digest(old_package / LOCAL_MANIFEST), receipt.file_digest(marker)
+    if parent == package:
+        raise ValueError("v6 must be a distinct local C3 package")
+    kernel = replace_once(template.read_text(), f"    c3_check_file(marker, {parent!r})",
+                          f"    c3_check_file(marker, {package!r})")
+    compile(kernel, str(directory / "kernel.py"), "exec")
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    if directory.exists():
+        raise FileExistsError(directory)
+    with TemporaryDirectory(prefix=f".{directory.name}-", dir=directory.parent) as stage_root:
+        destination = Path(stage_root) / "rehearsal"
+        destination.mkdir()
+        path = destination / "kernel.py"
+        path.write_text(kernel)
+        receipt.write(destination / "composition.json", meta | {
+            "kernel": receipt.file_digest(path), "package": str(live.resolve()), "package_manifest": package,
+            "base_composition": receipt.file_digest(from_v5 / "composition.json"),
+            "variant": "active-v6", "widened_budget_pct": current["widened"]["budget_pct"],
+        })
+        destination.rename(directory)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--package", type=Path, default=LIVE / "package-v3")
+    parser.add_argument("--from-v5", type=Path, help="qualified v5 composition to reuse for active-v6")
     a = parser.parse_args()
-    stage(a.out, a.package)
+    if a.from_v5 is None:
+        stage(a.out, a.package)
+    else:
+        stage_widened(a.out, a.package, a.from_v5)
