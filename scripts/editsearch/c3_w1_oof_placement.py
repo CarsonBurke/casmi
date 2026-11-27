@@ -175,7 +175,8 @@ def summarize(bags: pl.DataFrame, after: np.ndarray, fixed: np.ndarray,
     return result
 
 
-def run(data: Path, features: Path, out: Path, guard: Path | None, writer_score: Path | None) -> None:
+def run(data: Path, features: Path, out: Path, guard: Path | None, writer_score: Path | None,
+        *, verifier=None) -> None:
     out.mkdir(parents=True)
     paths, old = sources(data)
     archive = data / "tmp/c3_open_20261126/issuance/full-read"
@@ -190,7 +191,7 @@ def run(data: Path, features: Path, out: Path, guard: Path | None, writer_score:
     rows = pl.read_parquet(prior_read).select("qid", "parent_hit", "requested", "issued_key", "legacy_2q", "slot_5")
     bags = (pl.read_parquet(label_path).filter("guarded").join(rows, on="qid", validate="1:1").sort("qid"))
     req = pl.read_parquet(requests_path).join(bags.select("qid", "fold_family", "family"), on="qid", validate="1:1").sort("qid")
-    scopes = [("basic", pl.read_parquet(feature_path))]
+    scopes = [("basic", pl.read_parquet(feature_path), False, False)]
     if writer_score is not None:
         writer_meta = writer_score.with_name("scores.json")
         signed(writer_score, read(writer_meta)["outputs"][writer_score.name])
@@ -199,7 +200,17 @@ def run(data: Path, features: Path, out: Path, guard: Path | None, writer_score:
         joined = base_features.join(score, on=["qid", "smiles"], how="left", validate="1:1")
         if len(score) != len(base_features) or len(joined) != len(score):
             raise ValueError("teacher-forced scores do not match candidate representatives")
-        scopes.append(("writer", joined))
+        scopes.append(("writer", joined, False, False))
+    if verifier is not None:
+        if writer_score is None or guard is None:
+            raise ValueError("verifier calibration requires the matched guarded writer control")
+        matched = joined.join(verifier.candidates, on=ID, how="left", validate="1:1")
+        scopes = [
+            scopes[-1],
+            ("verifier_candidate", matched, True, False),
+            ("verifier_action", matched, False, True),
+            ("verifier_joint", matched, True, True),
+        ]
     results = {}
     receipts = {"features": features / "features.json", "prior_read": prior_read,
                 "labels": label_path, "code": Path(__file__)}
@@ -209,6 +220,8 @@ def run(data: Path, features: Path, out: Path, guard: Path | None, writer_score:
     if guard_path is not None:
         receipts["guard"] = guard_path
         receipts["guard_receipt"] = guard_meta
+    if verifier is not None:
+        receipts.update(verifier.inputs)
     with usage.Scope() as usage_scope:
         full = baseline(paths, bags)
         exact = slate_rr(bags.drop("legacy_2q"), full, ("legacy_2q",))
@@ -247,7 +260,8 @@ def run(data: Path, features: Path, out: Path, guard: Path | None, writer_score:
             if admit_join["admit"].null_count():
                 raise ValueError("missing query guard decisions")
             admit = admit_join["admit"].to_numpy()
-        for scope, cand in scopes:
+        writer_reference = {}
+        for scope, cand, candidate_verifier, action_verifier in scopes:
             cand = cand.join(req.select("qid"), on="qid", how="semi").sort(ID)
             if cand.select(ID).is_duplicated().any():
                 raise ValueError("generated exact keys must be unique per query")
@@ -255,7 +269,14 @@ def run(data: Path, features: Path, out: Path, guard: Path | None, writer_score:
             labels = cand["key"].to_numpy() == targets[owner]
             if int(labels.sum()) != 149:
                 raise ValueError("the exact candidate coverage does not match the prior read")
-            cx, qx = feature_arrays(cand, req, extra=scope == "writer")
+            cx, qx = feature_arrays(cand, req, extra=scope != "basic")
+            if candidate_verifier:
+                cx = np.column_stack((cx, cand.select(pl.exclude(joined.columns)).to_numpy()))
+            if action_verifier:
+                query = req.select("qid").join(
+                    verifier.queries, on="qid", how="left", validate="1:1", maintain_order="left",
+                )
+                qx = np.column_stack((qx, query.drop("qid").to_numpy()))
             probabilities = np.full(len(cand), np.nan)
             costs = np.full_like(damage, np.nan)
             audit = []
@@ -306,7 +327,29 @@ def run(data: Path, features: Path, out: Path, guard: Path | None, writer_score:
                     nkeys[indices] = WIDTHS[actions]
                     ref = fixed.copy()
                     ref[indices[~allowed]] = base[indices[~allowed]]
+                    if verifier is not None and name == "multi":
+                        if scope == "writer":
+                            writer_reference[cover] = observed.copy(), actions.copy()
+                            archived = verifier.writer_plans[cover]
+                            if not deploy.cast(archived.schema).equals(archived):
+                                raise ValueError(f"writer-only replay changed the archived {cover} actions")
+                        old_rr, old_actions = writer_reference[cover]
+                        differences = bags.select("qid", "family", "cls", "pool", "any_candidate_identity_donor").with_columns(
+                            pl.Series("rr", observed), pl.Series("writer_rr", old_rr),
+                        )
+                        differences.write_parquet(out / f"{scope}-multi-{cover}-rr.parquet")
+                        matched_delta = {}
+                        for part, keep in {
+                            "strict": np.ones(len(bags), bool),
+                            "disjoint": ~bags["any_candidate_identity_donor"].to_numpy(),
+                            **{c: (bags["cls"] == c).to_numpy() for c in ("C1", "C2", "C3")},
+                        }.items():
+                            matched_delta[part] = paired((observed - old_rr)[keep], bags["family"].to_numpy()[keep])
+                    else:
+                        old_actions, matched_delta = actions, {}
                     report[f"{name}_{cover}"] = {
+                        "vs_writer": matched_delta,
+                        "changed_actions": int((actions != old_actions).sum()),
                         "action_counts": {str(ACTIONS[i]): int(n) for i, n in enumerate(
                             np.bincount(actions, minlength=len(ACTIONS))) if n},
                         "scopes": summarize(bags, observed, ref, deployed, nkeys),
@@ -315,7 +358,8 @@ def run(data: Path, features: Path, out: Path, guard: Path | None, writer_score:
             results[scope] = {"folds": audit, "policies": report}
     meta = receipt.receipt(receipts | {name: paths[name] for name in ("rows", "fit", "oof", "legacy")},
                            {"actions": ACTIONS, "regularization": PENALTY, "neighbors": NEIGHBORS,
-                            "scope": usage_scope.report()})
+                            "scope": usage_scope.report(),
+                            **({"verifier": verifier.scope} if verifier is not None else {})})
     meta["measurements"] = results
     meta["outputs"] = {p.name: receipt.file_digest(p) for p in out.iterdir()}
     receipt.write(out / "report.json", meta)

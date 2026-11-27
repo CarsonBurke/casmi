@@ -3616,6 +3616,20 @@ The builders are [runtime features](../scripts/editsearch/c3_w1_oof_features.py)
 [family-held-out placement](../scripts/editsearch/c3_w1_oof_placement.py).
 [Placement experiment](experiments/2026-11-26_codex-c3-open_w1-c3-oof-placement.md)
 
+### Frozen C3 proposal reranking
+
+`data/tmp/c3_rerank_20261126/pool/` binds 77,086 existing writer candidates
+and the raw acquisition rosters for NP500, clean_z and strict routed W1
+(2.9 MiB). [Pool admission](../scripts/c3_rerank/pool.py) projects the
+existing archives. [Exposure admission](../scripts/c3_rerank/exposure.py)
+binds the fixed reader checkpoints and panel vetoes.
+`native/` (6.7 GiB) contains 251,253 physical candidate–scan pairs with
+shared-cache graphs, acquisition tables, count replay and CountFP.
+[Native staging](../scripts/c3_rerank/native.py) builds it once for
+[Omni and E2E scoring](../scripts/c3_rerank/score.py).
+`report/` contains the exact slot-order and family-paired W1 comparisons
+plus the per-query C3 union ranks. [Experiment and receipts](experiments/2026-11-26_codex-c3-rerank_frozen-proposals.md)
+
 ### Blind clean-z neural formula portfolio
 
 `data/tmp/c3_neural_portfolio_20261125/portfolio/` (1.3 MiB) binds the
