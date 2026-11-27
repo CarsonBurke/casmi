@@ -661,6 +661,14 @@ def pack_shortlist_for_v7(
             {"shortlist": work_dir / "shortlist_k128.parquet"},
             workers=workers,
         )
+    # Bind deterministic `rows_id` into both `packed/packed.json` and `build.json` (required by `build_fp_sidecar` & `score_packed`)
+    packed_header = iso_pack / "packed/packed.json"
+    packed_meta = json.loads(packed_header.read_text())
+    if not packed_meta.get("rows_id"):
+        row_id = sha256_file(iso_pack / "table.parquet")
+        receipt.write(packed_header, packed_meta | {"rows_id": row_id})
+        build_meta = json.loads((iso_pack / "build.json").read_text())
+        receipt.write(iso_pack / "build.json", build_meta | {"rows_id": row_id})
     if run_count and not (iso_pack / "count.json").is_file():
         cfg, net, _ = oeval.network(e2e_backbone, None)
         net_adducts = tuple(net.cfg.adducts)
