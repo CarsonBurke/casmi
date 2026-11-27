@@ -771,6 +771,10 @@ def score_active_engines(
     workers: int = 4,
 ) -> dict:
     """Score ALL 4 active-v7 neural engines on the EXACT locked `shortlist_k128.parquet` (idempotent per engine)."""
+    from casmi.cuda_graph import use_expandable_segments
+
+    use_expandable_segments()
+
     import torch
 
     from casmi import receipt
