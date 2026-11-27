@@ -4015,3 +4015,22 @@ unavailable writer actions. Build with
 `python -m scripts.four_engine_regime.route`. The
 fold-offset replay is `python -m scripts.four_engine_regime.route_diagnose`.
 [Routing experiment](experiments/2026-11-26_codex-4eng-regime_c3-absence-routing.md)
+
+### E2E v7 C3 portfolio
+
+`data/tmp/codex_v7_c3_portfolio_20261127/db/` (44 MiB)
+binds the three-head family-held DB scores to the complete
+1,371,319 W1 parent rows, H1 K128, and NP500 right and
+swap candidate tapes. Its W1 query file retains all
+2,750 requests. Build with
+`python -m scripts.v7_c3_portfolio.db`.
+
+`route/` (1.1 MiB) binds Stage 3 V2 and E2E v7
+ABSENT ranks, exact-tier overlapping Omni K16 actions
+and frozen suffix calibration at 20%, 30% and 50%.
+Build with `python -m scripts.v7_c3_portfolio.route`.
+The root `joint.json` and `joint-query-rr.parquet`
+(84 KiB) hold independent full-shelf replay, per-query
+reciprocal ranks and guard outcomes. Build with
+`python -m scripts.v7_c3_portfolio.portfolio`.
+[Joint experiment](experiments/2026-11-27_codex-v7-c3-portfolio_joint-replay.md)
