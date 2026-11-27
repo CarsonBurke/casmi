@@ -3733,3 +3733,15 @@ directory contains the complete paired report, per-query reciprocal
 ranks, and fixed-pair score margins (about 612 KiB). Its builder is
 `scripts/forward_v3/report.py`.
 [Guarded fit](experiments/2026-11-26_forward-v3_guarded-full-model.md)
+
+### Guarded product-ion sub-spectrum read
+
+`data/tmp/codex_subspec_np_20261126/read/` (2.39 MiB) is built and
+consumed by `python -m scripts.subspec.run`. It holds 11,999 frozen
+top-five spectral and mass-only hits, discovery rows for H1 K128,
+NP500 K128, NP500 right and permuted K64, and the 204 z_np
+queries, plus candidate scores for the four ranking lanes.
+The retrieval and report receipts bind the measured V4 embargo,
+physical donor/query rows, existing exact drawn graphs and
+candidate score archives. The builder opens those stores in
+place. [Experiment and read](experiments/2026-11-26_codex-subspec-np_product-ion.md)
