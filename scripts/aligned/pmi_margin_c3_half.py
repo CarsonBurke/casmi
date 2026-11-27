@@ -50,13 +50,15 @@ def compare(left: pl.DataFrame, right: pl.DataFrame) -> dict:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path("data/tmp/codex_writer_pmi_20261126"))
-    root = parser.parse_args().root
+    parser.add_argument("--panel", choices=("np500", "clean_z"))
+    args = parser.parse_args()
+    root = args.root
     writer = Path("data/tmp/writer_analog_20261124")
     parent = writer / "c3_portfolio_v4_24k/portfolio"
     inputs, output = {}, {}
     with usage.Scope() as scope:
         tokens = WriterPack(writer / "wpack2_p128_guarded").vocab.tokens
-        for panel in ("np500", "clean_z"):
+        for panel in (args.panel,) if args.panel else ("np500", "clean_z"):
             shard = root / "c3-parts" / f"{panel}-0"
             meta = parent / f"{panel}_meta.parquet"
             a, b = (p / f"{panel}_w0p00.npz" for p in (parent, shard))
@@ -72,7 +74,8 @@ def main():
             output[panel] = compare(lhs, rhs)
             inputs[panel] = [a, b, meta, parent_seeds, shard_seeds, summary]
         result = receipt.receipt(inputs, {"draws": 256, "results": output})
-    receipt.write(root / "regenerated-256.json", result | {"usage": scope.report()})
+    suffix = f"-{args.panel}" if args.panel else ""
+    receipt.write(root / f"regenerated-256{suffix}.json", result | {"usage": scope.report()})
     print(json.dumps(output), flush=True)
 
 
