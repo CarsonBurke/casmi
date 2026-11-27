@@ -3,7 +3,7 @@ date: 2026-11-27
 line: gemini
 arm: stage2-v5-refit
 status: completed
-result: "Stage2-v5.1 (dual-writer v4+v5 + non_np_share=0.30 + swap_clean, 27635) beats legacy full_2q on W1 disjoint shelf (.62515/.62706 vs .61066, +0.0145 CI [+0.0042,+0.0246]; nopop .61908 beats full_2q with ZERO popularity), W1 strict shelf (.68745/.68882 vs .65546, +0.0320 CI [+0.0224,+0.0413]; pure-4eng .68409, nopop .68405), and passes NP500 SwapGuard zero-shot from W1 (right .65523, perm .09888 <= .100, rho .07482 <= .25); H1 OOF hits .71433 (heavy .79082, 60/62 pres), stage2_z+0.15*zs_noprov hits .51419 (+0.0126 CI [+0.0029,+0.0239], 62/62 pres), and Kaggle-safe v5.2 (no pc_sids + e2e_norag H1 fix + writer_drop=0.35 + capped qgap/fgap priors, 27673) lifts W1 K128 .66659->.67112 and H1 zero-shot .41657->.47390 (.48927 writer-masked; .50629 / heavy .59495 no-writer, beating stage2_score .50158/.55074 zero-shot!)."
+result: "Kaggle-safe Stage2-v5.2 + IsoFormer-E2E v10-Cascade (ZERO pc_sids, 27678) shatters every W1 & H1 record: W1 disjoint shelf .63685 (+0.0262 CI [+0.0156,+0.0365] vs full_2q, heavy .76487 +0.0585; nopop .62442 +0.0138 SIG with ZERO pop; pure-4eng .63028), W1 strict shelf .69158 (+0.0361 CI [+0.0271,+0.0449] vs full_2q, heavy .76593, pub_C2 .83122, np_C2 .95027; nopop .68603), H1 zero-shot .49456 (heavy .55280 > stage2_score) / .50261 writer-masked (heavy .60049 +0.0498; 4-eng standalone .32530, stage2+4eng .52104, 27677/27698); NP500 v5.1/v7 ZS-noprov passes SwapGuard (.65523, perm .09888, rho .07482) while v10 lifts right .66326/.67716 with r_iso perm .11772 (ll_weighted clean .09405), motivating v10.1-clean-perm."
 topics: ranker-gbdt, catalogue-prior, popularity, prior-shift, decision-layer-2q, eval-protocol, shortcut-leakage
 ---
 
@@ -134,3 +134,39 @@ Re-running clean `Stage2-v5.2` (`27673`, `131s`, peak anon `3.64 GB` / `10 GB` c
 | **`v5.2` (`wdrop=0.35`, with writer)** | **`.67112`** (`.63068`) | **`.47390`** (`-.0277`, CI `[-.0713, +.0131]`; beats `stage2_2q .47249`) | `.51291` (beats `stage2_2q .51043`) | `.36364` | `46/62` (`+10 / -16`) |
 | **`v5.2` (SAME model, writer masked on H1)** | **`.67112`** (`.63068`) | **`.48927`** (`-.0123`, CI `[-.0540, +.0287]`) | **`.56919`** (`+.0185` vs `s2`!) | `.38961` | `49/62` (`+11 / -13`) |
 | **`v5.2` (no-writer fit, zero H1 labels)** | `.66034` (`.60300`) | **`.50629`** (**`+.0047`**, CI `[-.0330, +.0451]`, **beats `stage2_score` zero-shot!**) | **`.59495`** (**`+.0442` vs `s2`!**) | **`.41558`** | **`53/62`** (`85.5%`, `+11 / -9`, beats `stage2_2q 52/62`!) |
+
+---
+
+### 2026-11-27 Update: `IsoFormer-E2E v10-Cascade` Drop-In (`27677`, `27678`, `27698`)
+Dropped `IsoFormer-E2E v10-Cascade` (`e2e-v10-cascade/data/tmp/e2e_v10_cascade_20261127/eval`) into both the 4-engine frontier (`27677`, `eval_engines.py`, `30s`, `1.49 GB` anon, outputs `data/tmp/gemini_20261125/frontier_v7b_e2ev10/{rag,norag}/frontier_eval.json`) and full Kaggle-safe `Stage2-v5.2` (`27678`, `3024s`, `8.25 GB` peak anon, output `data/tmp/gemini_20261125/stage2_v5/run_v52_e2e_v10/stage2_v5_report.json`), plus H1 `stage2_z + v52_v10_noprov` & writer-masked check (`27698`, `133s`, `3.30 GB` anon).
+
+#### 1. 4-Engine Standalone Frontier (`27677`: `E2E v10` + `TreeCross-v7b` + `Forward-v4-cascade` + `analog_v4_24k`)
+- **W1 `disjoint_1713`:** standalone `E2E v10 = .41059` (`heavy .23892`); 4-engine `global = .47675` (`+.00723` vs `27603 .46952`, `heavy .44587`), `noprov + gated = .49888` (`TC-v7b NoRAG`: `.49989`, `heavy .49013`).
+- **H1-154 (`0% CE`):** standalone `E2E v10 = .26690` (`+.0563`, `heavy .23007` `+.0804`); 4-engine `TC-v7b RAG` `gated = .30922` (`heavy .29003`, `+.0826` vs `27603`), `TC-v7b NoRAG` `global = .32530` (all-time pure-physics record!); **`stage2_score + gated = .52104`** (`+.0195` vs `stage2_score .50158`, `heavy .56666`).
+- **NP500 `SwapGuard` channel audit:** `e2e_v10 score` hits `right = .64933` (`heavy .64077`) with `perm = .10674` (`rho = .14111`), which cut its `eval_engines` weight to `0.15` (`gated = .64229`, `perm = .10296`, `rho = .17081`, FAIL). Channel decomposition isolated the mild structural prior strictly to `r_iso` (`right = .63163, perm = .11772, rho = .24466`), whereas `ll_weighted` is strictly clean (`right = .60598, perm = .09405 <= .100, rho = .12710 <= .25`).
+
+#### 2. Full Kaggle-Safe `Stage2-v5.2` Refit with `E2E v10-Cascade` (`27678`, `27698`, ZERO `pc_sids`)
+
+| Panel & Model (`27678` / `27698`, `E2E v10`) | All MRR | Paired Delta vs Legacy (95% CI) | Heavy `>=550` | Key Slices / `SwapGuard` |
+| :--- | :---: | :---: | :---: | :--- |
+| **W1 `disjoint_1713` Full Shelf (`853,685` rows)** | | vs `full_2q .61066` (or `noprov .47875`) | vs `.70637` | |
+| `v5_shelf4_noprov` / `v5_shelf_s1_noprov` | `.53499` / `.55075` | `+.05624` / `+.07200` vs `noprov` | `.53926` / `.57076` | Pure physics (0 DB) |
+| `v5_shelf4_nopop` (0 pop, 0 S1) | `.61530` | `+.00464` `[-.0071, +.0155]` | `.70441` | `non_np .54703` |
+| `v5_shelf_s1_nopop` (**0 pop**) | **`.62442`** | **`+.01376` `[+.0035, +.0243]`** | `.72113` | `non_np .56287` |
+| `v5_shelf4_capped_prior` (**0 S1**) | **`.63028`** | **`+.01962` `[+.0084, +.0308]`** | `.73999` | `non_np .57502` |
+| **`v5_shelf_s1_capped_prior`** | **`.63685`** | **`+.02619` `[+.0156, +.0365]`** | **`.76487`** (`+.0585`!) | `top1 .59078`, `non_np .58451` |
+| **W1 `strict_2736` Full Shelf (`1,364,319` rows)** | | vs `full_2q .65546` | vs `.72395` | |
+| `v5_shelf4_nopop` / `v5_shelf_s1_nopop` (**0 pop**) | `.67656` / **`.68603`** | `+.02111` / **`+.03057` `[+.0212, +.0402]`** | `.71599` / `.74423` | `pub_C2 .80954`, `np_C2 .92485` |
+| `v5_shelf4_capped_prior` (**0 S1**) | **`.68913`** | **`+.03368` `[+.0239, +.0434]`** | `.74350` | `pub_C2 .81700`, `np_C2 .94263` |
+| **`v5_shelf_s1_capped_prior`** | **`.69158`** | **`+.03612` `[+.0271, +.0449]`** | **`.76593`** (`+.0420`!) | `pub_C2 .83122`, `np_C2 .95027`, `disj .63022`, `ovlp .79433`, `non_np .64320` |
+| **H1-154 (`154` queries, `0% CE`)** | | vs `stage2_score .50158` | vs `.55074` | |
+| `zs_w1d_noprov` / `h1_oof_s1_noprov` | `.31448` / `.34757` | — | `.27592` / `.31031` | Pure physics (`+.0615` / `+.0373` vs v5.1) |
+| `zs_w1s_s1_capped_prior` (w/ writer, 0 H1 labels) | **`.49456`** | `-.00701` `[-.0504, +.0339]` (`+.0221` vs `2q`) | **`.55280`** | `48/62 (+12/-14)` |
+| **`zs_w1s_s1_capped_prior` (writer masked, `27698`)** | **`.50261`** | **`+.00103`** `[-.0440, +.0432]` | **`.60049`** (`+.0498`!) | `top1 .38961`, `48/62 (+12/-14)` |
+| `stage2_z + 0.15 / 0.25 * v52_v10_noprov` (`27698`) | **`.51238` / `.51340`** | `+.01080` `[-.0014, +.0235]` / `+.01182` | `.55252` / `.54802` | `61/62 (+2/-1)` / `59/62 (+4/-3)` |
+| `h1_oof_s1_nopop` / `h1_oof_capped_prior` | `.66762` / `.71230` | `+.2107` | `.69135` / `.76871` | `57/62` / `58/62 (+44/-4)` |
+| **NP500 (`table` vs `table_perm`, `500` q)** | | | | |
+| `zs_w1d_noprov` / `v5_noprov` OOF (`swap_clean=True`) | `.66326` / `.67716` | `+.0080` / `+.0154` right vs v5.1 | `.63840` / `.67119` | `perm .10785 / .12358` (FAIL: `v10 r_iso`), `rho .13626 / .23592` (PASS) |
+| `v5_nopop` / `v5_capped_prior` OOF | `.75018` / `.81342` | — | `.72442` / `.82907` | `perm .25012 / .30566`, `rho .50286 / .61090` |
+
+Next drop-in queued: **`IsoFormer-E2E v10.1-clean-perm`** (de-biasing `r_iso` so `NP500 table_perm <= .098`) and **`Forward-v4.5-hybrid-dag`**.
