@@ -644,14 +644,16 @@ def pack_shortlist_for_v7(
     qstore = SpectrumStore(qstore_dir)
 
     iso_pack = work_dir / "iso_pack"
-    cfg, _, _ = oeval.network(e2e_backbone, None)
+    cfg, net, _ = oeval.network(e2e_backbone, None)
+    net_adducts = tuple(net.cfg.adducts)
+    del net
     if not (iso_pack / "build.json").is_file():
         oeval.pack(
             iso_pack,
             sub.select("qid", "ik14", "smiles", "formula", "is_true"),
             queries.select("qid", "spectra"),
             qstore,
-            cfg.forward,
+            cfg.fwd,
             {"shortlist": work_dir / "shortlist_k128.parquet"},
             workers=workers,
         )
@@ -662,7 +664,7 @@ def pack_shortlist_for_v7(
             "spectra", empty_as_null=False
         )
         needed = np.unique(keys_of(terms["row"], terms["spectra"]))
-        oeval.count(iso_pack, cfg, tuple(qstore.adducts.names), needed, print)
+        oeval.count(iso_pack, cfg, net_adducts, needed, print)
 
     # Shared CSR CountFP sidecar (used by BOTH E2E v10.2 and TreeCross-v7b!)
     mat_tbl = pl.read_parquet(iso_pack / "table.parquet").sort(list(KEYS))
