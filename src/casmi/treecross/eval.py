@@ -15,6 +15,8 @@ Scores directly from existing packed eval stores (`packed/` + `spectra/` + `fp_s
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from collections import deque
 import json
 import sys
 import time
@@ -152,11 +154,10 @@ class PackedEvalMols:
                 if keep.any():
                     cuts = cuts[keep]
                     lo = np.asarray(self.frag_lo[fr0:fr1], dtype=np.uint64)[keep].view(np.int64)
-                    hi = np.asarray(self.frag_hi[fr0:fr1], dtype=np.uint64)[keep].view(np.int64)
                     ff = np.asarray(self.frag_formula[fr0:fr1], dtype=np.int64)[keep]
                     ms = np.asarray(self.formula_mass[fm0 + ff], dtype=np.float64)
-                    ord_m = np.argsort(ms, kind="mergesort")
-                    ms, cuts, lo, hi = ms[ord_m], cuts[ord_m], lo[ord_m], hi[ord_m]
+                    ord_m = np.argsort(ms, kind="quicksort")
+                    ms, cuts, lo = ms[ord_m], cuts[ord_m], lo[ord_m]
                     nf = len(ms)
                     f_start[i] = f_cur
                     f_len[i] = nf
@@ -164,7 +165,9 @@ class PackedEvalMols:
                     f_cuts_parts.append(cuts)
                     f_mass_parts.append(ms)
                     f_cur += nf
+                    # Only fault `frag_hi.npy` (17 GB on switch-pack!) for the <0.5% of molecules with >64 atoms!
                     if atoms[i] > 64:
+                        hi = np.asarray(self.frag_hi[fr0:fr1], dtype=np.uint64)[keep].view(np.int64)[ord_m]
                         f_hi_off[i] = h_cur
                         f_hi_parts.append(hi)
                         h_cur += nf
@@ -277,9 +280,11 @@ def score_panel_with_cache(
         rw = np.asarray(g_rows[gi], dtype=np.int64)
         for c0 in range(0, len(oi), eff_c):
             work_items.append((gi, oi[c0 : c0 + eff_c], rw[c0 : c0 + eff_c]))
+    # Sweep packed molecule stores monotonically by min row ID to prevent random-order page-cache thrashing!
+    if len(work_items) > batch_queries:
+        work_items.sort(key=lambda item: int(item[2].min()) if len(item[2]) > 0 else 0)
 
-    for w0 in range(0, len(work_items), batch_queries):
-        chunk = work_items[w0 : w0 + batch_queries]
+    def _prep_chunk(chunk: list[tuple[int, np.ndarray, np.ndarray]]) -> tuple:
         B_q = len(chunk)
         C = max(len(x[1]) for x in chunk)
 
@@ -401,7 +406,41 @@ def score_panel_with_cache(
                     ann[bi, sl] = ann_sub
                 p_cur += n_take
 
-            if need_cache:
+        return (
+            chunk, B_q, C, mol_pack, cand_mol, cand_valid, peak_sid_np, peak_lpos_np,
+            mz, pmz, w, peak_valid, scan_idx, adduct, polarity, ce, ann,
+            s_valid, s_add, s_pol, s_ce, s_energy, s_deltas,
+        )
+
+    chunks_all = [work_items[w0 : w0 + batch_queries] for w0 in range(0, len(work_items), batch_queries)]
+    n_chunks = len(chunks_all)
+    t_score0 = time.monotonic()
+    n_pref = 1 if (device.type == "cuda" and n_chunks >= 8) else 0
+
+    def _iter_prepared():
+        if n_pref == 0:
+            for ch in chunks_all:
+                yield _prep_chunk(ch)
+            return
+        with ThreadPoolExecutor(max_workers=n_pref) as ex:
+            q_futs: deque = deque()
+            it = iter(chunks_all)
+            for _ in range(min(2, n_chunks)):
+                q_futs.append(ex.submit(_prep_chunk, next(it)))
+            while q_futs:
+                res = q_futs.popleft().result()
+                nxt = next(it, None)
+                if nxt is not None:
+                    q_futs.append(ex.submit(_prep_chunk, nxt))
+                yield res
+
+    for ch_i, (
+        chunk, B_q, C, mol_pack, cand_mol, cand_valid, peak_sid_np, peak_lpos_np,
+        mz, pmz, w, peak_valid, scan_idx, adduct, polarity, ce, ann,
+        s_valid, s_add, s_pol, s_ce, s_energy, s_deltas,
+    ) in enumerate(_iter_prepared(), start=1):
+        if need_cache:
+            for bi, (gi, _oi, _rw) in enumerate(chunk):
                 qid_k = int(g_qids[gi])
                 if qid_k not in bag_peaks:
                     bag_peaks[qid_k] = (
@@ -504,6 +543,10 @@ def score_panel_with_cache(
             bi_scores[oi] = bi_np[bi, : len(oi)]
             if h_base_all is not None and hb_np is not None:
                 h_base_all[oi] = hb_np[bi, : len(oi)]
+
+        if n_chunks >= 200 and (ch_i % max(1, n_chunks // 5) == 0 or ch_i == n_chunks):
+            el = time.monotonic() - t_score0
+            print(f"  score_panel progress: {ch_i}/{n_chunks} chunks ({100.0 * ch_i / n_chunks:.0f}%) in {el:.1f}s", flush=True)
 
     out_df = cands_df.with_columns(pl.Series("tc_score", scores), pl.Series("tc_bi", bi_scores))
 

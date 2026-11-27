@@ -95,7 +95,7 @@ def run_train_rag(
             flush=True,
         )
 
-        # 2. Open V4-embargoed certified Flash v3 `fit-r25` sidecar & tables
+        # 2. Load V4-embargoed `fit-r25` tables first (defer opening 1.6 GB sidecar until Phase 2 to avoid page-cache clash!)
         roles = json.loads(fit_spec.read_text())
         spec_dir = fit_spec.parent
         def _res(p_str: str) -> Path:
@@ -106,9 +106,6 @@ def run_train_rag(
         spectra_dir = _res(roles["stores"]["packed"]["path"])
         packed_dir = _res(roles["stores"]["graph"]["path"])
 
-        sidecar = LibrarySidecar.open(
-            fit_sidecar, lists_path.parent, spectra_dir, packed_dir, donor_readout=True, flash_analog=True
-        )
         blk_df = pl.read_parquet(blocked_fit_path, columns=["bag_id"])
         blk_ids = blk_df["bag_id"].implode()
         bags_df = pl.read_parquet(bags_path).filter(
@@ -123,7 +120,7 @@ def run_train_rag(
             flush=True,
         )
 
-        # 3. Phase 1: Extract exact frozen-backbone `h_base` + per-bag peak layout ONCE (~60-80s GPU)
+        # 3. Phase 1: Extract exact frozen-backbone `h_base` + per-bag peak layout ONCE (row-sorted + prefetched!)
         t_p1 = time.monotonic()
         model.eval()
         scored_df, h_base_np, bag_peaks = score_panel_with_cache(
@@ -137,7 +134,7 @@ def run_train_rag(
             id_col="bag_id",
             row_col="row",
             chunk_cands=64,
-            batch_queries=8,
+            batch_queries=24,
             eval_s_max=eval_s_max,
             eval_p_max=eval_p_max,
             sort_scans=sort_scans,
@@ -148,6 +145,11 @@ def run_train_rag(
             f"Phase 1 backbone cache complete in {time.monotonic() - t_p1:.1f}s | "
             f"h_base={h_base_np.shape} ({h_base_np.nbytes / 1e6:.1f} MB)",
             flush=True,
+        )
+
+        # Open certified Flash v3 sidecar now that `switch-pack/packed` (94 GB) is closed!
+        sidecar = LibrarySidecar.open(
+            fit_sidecar, lists_path.parent, spectra_dir, packed_dir, donor_readout=True, flash_analog=True
         )
 
         # Group cached rows into contiguous per-bag slices for fast full-bag training!
