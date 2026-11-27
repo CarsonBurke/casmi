@@ -80,18 +80,20 @@ def run(bundle: Path, capture: Path, test: Path, parent: Path, legacy_answers: P
     baseline.write_parquet(out / "baseline.parquet")
     queries = test / "queries.parquet"
     spectra = test / "spectra_store"
+    full = read_queries(queries).select("qid", "spectra")
 
     route = out / "route.parquet"
     scope = () if config is None else ("--budget-pct", config["budget_pct"])
+    # The full-width ABSENT pass needs room for T4's slower cold and per-query reads.
+    router_timeout = 1800 if config is None else max(1800, 600 + 9 * len(full))
     subprocess_read(bundle, ("-m", "casmi.isoformer.c3_router"), "--pack", pack, "--proposals", proposals,
                     "--queries", queries, "--spectra", spectra, "--release", bundle / "router", "--out", route,
-                    "--workers", workers, *scope, timeout=1800)
+                    "--workers", workers, *scope, timeout=router_timeout)
     route_proof = read(route.with_suffix(".json"))
     checked(route, route_proof["output"])
     requests = pl.read_parquet(route)
     domains = pl.read_parquet(spectra / "meta.parquet", columns=["domain"]).to_series().to_numpy()
     ce = np.load(spectra / "ce.npy", mmap_mode="r", allow_pickle=False)
-    full = read_queries(queries).select("qid", "spectra")
     measured = readable_queries(full, SpectrumStore(spectra), full.schema["qid"])
     validated = acquire(requests, measured, domains, ce)
     if not validated["admit"].all():

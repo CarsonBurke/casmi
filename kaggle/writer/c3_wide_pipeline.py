@@ -134,9 +134,11 @@ def run_wide(bundle, cfg, test, parent_path, parent, baseline, route, admitted, 
     nominees.write_parquet(nominee_path)
     verify_out = out / "verifier"
     reader = cfg["reader"]
+    # Size the deadline from distinct whole bags, with a cold graph allowance.
+    verify_timeout = max(1200, 360 + 12 * nominees["qid"].n_unique())
     subprocess_read(bundle, ("-m", "casmi.omni.c3_live"), "--nominees", nominee_path, "--queries", test / "queries.parquet",
                     "--spectra", test / "spectra_store", "--route", route, "--checkpoint", bundle / reader["checkpoint"],
-                    "--sha256", reader["sha256"], "--out", verify_out, "--workers", workers, timeout=1200)
+                    "--sha256", reader["sha256"], "--out", verify_out, "--workers", workers, timeout=verify_timeout)
     proof = verify_out / "scores.json"
     result = verify_out / "scores.parquet"
     reader_meta = read(proof)

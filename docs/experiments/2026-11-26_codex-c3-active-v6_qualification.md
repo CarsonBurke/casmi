@@ -178,3 +178,39 @@ RTX 5090.
 
 [Verifier parity](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/verifier-parity.json) ·
 [Revised composition](../../data/tmp/kaggle_c3_live_20261126/active-v6-r2/composition.json)
+
+### Frozen-parent C3 replay
+
+While the full cold and fault jobs wait for their larger admissions,
+run the exact r2 C3 package on the previous fixture's signed native
+capture and pure +2q parent. This independently exercises live route
+widening, all writer waves, exact K16 scoring and issuance across the
+complete 16-query fixture. It uses the local project runtime; the
+full archived-image rehearsal still measures the complete chain.
+Forecast 300–450 wall s, 20–85 useful GPU-s, 8.6 GiB peak process
+device and 4.6 GiB anonymous host. Use 9m, 10.8 GiB device, 6 GiB host
+and four slots. If the full cold job starts first, stop this queued
+redundant read.
+
+### 400-query capacity and deadline correction
+
+The historical T4 archive processed 400 queries and 1,213 usable
+spectra in 14,080 s. Use that total as a parent proxy. From the
+local route, decoder and r2 verifier measurements, a worst-case
+400/200/120 routing, verification and new decoder workload needs
+378, 265 and 45 measured-rate online seconds, respectively. The
+projection allocates 1,200 s for extra setup and lets the added
+online stages run 6×, 8× or 10× slower. Totals are 5.39, 5.78
+and 6.16 h; the six-hour boundary is 9.18×. This is a scenario
+using a historical parent and a local measured-rate envelope.
+
+The fixed inherited router and verifier subprocess timeouts
+would cut off the projected 400-query path before its six-hour
+budget. Scale v6 deadlines from the actual number of bags,
+with the old deadlines as minima. At 400/200 the budgets are
+4,200/2,760 s. The 16-query qualification and v5 keep their
+original deadlines. Freeze r3; its K16 verifier bytes and the
+matched 48-bag score proof remain identical to r2. Superseded
+r2 full and fault jobs were cancelled before launch.
+
+[400-query capacity](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/capacity-400.json)
