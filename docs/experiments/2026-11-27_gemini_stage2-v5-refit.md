@@ -3,7 +3,7 @@ date: 2026-11-27
 line: gemini
 arm: stage2-v5-refit
 status: completed
-result: "HEADLINE W1 disjoint_1713 shelf (853k, Kaggle-safe ZERO pc_sids): Stage2-v5.2 + E2E v10 hits .63685 (+0.0262 CI [+0.0156,+0.0365] vs full_2q, heavy .76487 +0.0585; nopop .62442 +0.0138 SIG ZERO pop; pure-4eng .63028) vs E2E v10.1 .63532 (+0.0247, noprov .55455 +0.0038 vs v10, non_np .58679; 27678/27705). Secondary W1 strict_2736 (incl. 1,023 donor-overlap): v10 .69158 vs v10.1 .69270 (+0.0373 vs full_2q). H1 DISCLOSURE: only v5.0/v5.1 were zero-shot on H1 (.391/.417); v5.2 W1->H1 (.49456 v10 / .48935 v10.1, writer-masked .50261) is H1-tuned (NOT zero-shot) because 27666 selected v5.2 features on H1. SERVING GATE: both v10 & v10.1 FAIL NP500 table_perm<=.100 on full score (zs_noprov perm .10785/.10770; ll_weighted PASS .09732/.09598, 27711; v5.1/v7 PASS .09888) -> hold Kaggle export until E2E v10.2 clears perm<=.100; export_bundle.py verified 10/10."
+result: "HEADLINE W1 disjoint_1713 shelf (853k, Kaggle-safe ZERO pc_sids): Stage2-v5.3 (within-query _pct ranks + 3-engine writer-isolated core_phys_mean_pct + no phys_max_z + formula aggregates + non_np=0.45 / wdrop=0.50, 27737) hits .63646 (+0.0258 CI [+0.0152,+0.0361] vs full_2q, heavy .76072, pool/np .90367, non_np .58648 +0.0020 vs v5.2), NEW RECORD nopop .62541 (+0.0147 SIG ZERO pop, heavy .72512, non_np .56514), noprov .55264 (heavy .58397), boosts TreeCross gain 2.5-11x (1.1->11.7% K128, 3.1->7.7% shelf) and NP500 right .66705/.68043 with -35% cleaner rho (.08814). H1 DISCLOSURE: only v5.0/v5.1 were zero-shot on H1; v5.2/v5.3 W1->H1 (.52928 w/ writer, .54902 [+0.0029,+0.0901] writer-masked, heavy .62916; 27737/27739) are H1-informed (NOT zero-shot) — strict zero-shot held for sealed H2 once E2E v10.2 clears NP500 table_perm<=.100 (serving export gated until then)."
 topics: ranker-gbdt, catalogue-prior, popularity, prior-shift, decision-layer-2q, eval-protocol, shortcut-leakage
 ---
 
@@ -200,3 +200,37 @@ Next drop-in queued: **`IsoFormer-E2E v10.1-clean-perm`** (de-biasing `r_iso` so
 | **NP500 `SwapGuard` (`swap_clean=True`)** | | | | |
 | `zs_w1d_noprov` (full `score`) | `.65523` PASS (`v7`) | `.66326` (`perm .10785`, `rho .13626`, FAIL) | `.65945` (`perm .10770`, `rho .12246`, FAIL) | `-.00381` (`rho -.0138`) |
 | `zs_w1d_noprov` (`ll_weighted`, `27711`) | — | `.62710` (`perm .09732`, `rho .08959`, **PASS**) | `.62362` (`perm .09598`, `rho .08321`, **PASS**) | `-.00348` |
+
+---
+
+### 2026-11-27 Update: `Stage2-v5.3` Domain-Shift-Invariant Rank Consensus & Self-Contained Packaging (`27737`, `27739`)
+
+#### Structural Redesign (First-Principles Response to `27721` Autopsy)
+1. **Self-contained packaging:** Moved the full feature builder to `src/casmi/stage2_v5/features.py` (thin re-export in `scripts/stage2_v5/features.py`) and updated `src/casmi/stage2_v5/serve.py` to import `casmi.stage2_v5.features` directly — `Stage2V5Ranker` now works under bare `pytest` without `PYTHONPATH=.`.
+2. **Within-query average-tie percentile ranks (`_pct` in `(0, 1]`, NaN-preserving & row-order invariant):** Added `e2e_rag_pct`, `e2e_norag_pct`, `fwd_ll_pct`, `tc_norag_pct`, `tc_rag_pct`, `tc_primary_pct`, `writer_pct`, `writer_v5_pct`, `writer_v4v5_mean_pct` (`writer_pmi_pct` in `swap_clean`), `s1_*_pct`, `cap_syn_pct`, and `cap_prior_pct`.
+3. **3-engine bounded core physics consensus isolated from Writer (dropped `phys_max_z`):** Replaced `phys_max_z` with `core_phys_{mean,min,std}_{pct,z}` computed strictly over **`E2E`, `Forward`, and `TreeCross` ONLY**, keeping `Writer` isolated with explicit `writer_any_finite` / `writer_q_coverage` gating (bit-identical under `drop_writer_features` and `mask_writer=True`, verified by unit tests).
+4. **Formula-level aggregates & balanced regularization:** Added `formula_share`, `formula_pub_share`, `formula_pub_count`, `formula_np_count` (cleared in `clear_np_db_features`), and capped `cap_formula_{syn_sum,syn_max,lit_sum}`. Selected W1-optimal `non_np_share=0.45`, `writer_drop_share=0.50` (`27739`: beat `0.55` on W1 strict `.67149 vs .66914`, disjoint `.60304 vs .59965`, `pool/np .88130 vs .87950`, and `non_np .63293 vs .63280`).
+
+#### Results (`27737` `W1 disjoint` `853k` shelf + `H1` + `NP500`, `1365s`, `6.53 GB` anon; `27739` `W1 strict K128`, `219s`, `3.61 GB` anon; `E2E v10`)
+
+| Metric (`Stage2-v5.3` vs `v5.2`, `E2E v10`, ZERO `pc_sids`) | `v5.2` (`27678`) | **`v5.3` (`27737` / `27739`)** | Delta `v5.3 vs v5.2` |
+| :--- | :---: | :---: | :---: |
+| **HEADLINE: `W1 disjoint_1713` Full Shelf (`853,685` rows)** | | | |
+| `v5_shelf_s1_capped_prior` (`all` / `non_np` / `pool/np`) | `.63685` / `.58451` / `.90399` | **`.63646`** (`+.0258` `[+.0152, +.0361]`) / **`.58648`** / `.90367` | `-.0004` / **`+.0020`** / `-.0003` |
+| `v5_shelf4_capped_prior` (`all` / `non_np` / `pool/np`) | `.63028` / `.57502` / `.88907` | `.62874` / **`.57731`** / **`.90305`** | `-.0015` / `+.0023` / **`+.0140`** |
+| `v5_shelf_s1_nopop` (ZERO pop: `all` / `heavy` / `non_np` / `pool/np`) | `.62442` / `.72113` / `.56287` / `.87228` | **`.62541`** (`+.0147` SIG) / **`.72512`** / **`.56514`** / **`.87514`** | **`+.0010` / `+.0040` / `+.0023` / `+.0029`** |
+| `v5_shelf_s1_noprov` (pure physics: `all` / `heavy` / `pool/pub`) | `.55075` / `.57076` / `.55599` | **`.55264`** (`+.0739` vs `noprov`) / **`.58397`** / **`.56118`** | **`+.0019` / `+.0132` / `+.0052`** |
+| **Block Gain Rebalancing (`shelf_s1_capped_prior` / `K128`)** | | | |
+| `consensus_2cut` (`phys_max_z` -> `core_phys_mean_pct`) | `35.2%` / `34.4%` | **`15.9%` / `12.5%`** (100% writer-free!) | Hijack removed |
+| `TreeCross` gain (`shelf_s1_cap` / `shelf_s1_noprov` / `K128`) | `3.1%` / `1.8%` / `1.1%` | **`7.7%` / `10.2%` / `11.7%`** | **`2.5x–11x` lift!** |
+| `Writer` / `curated_db` gain (`K128`) | `55.5%` (v5.1) / `8.3%` | **`6.5%` / `4.9%`** | Balanced; no longer overrides physics |
+| `Forward-v4` direct gain (`shelf4` / `shelf_s1` / `K128`) | `3.2%` / `0.3%` / `0.5%` | `2.0%` / `0.3%` / `0.5%` (+ inside `core_phys_mean_pct 10.7%`) | Collinear w/ `s1_fwd_ll` & `core_phys` |
+| **H1-154 (`W1 -> H1`, H1-informed design — NOT zero-shot!)** | | | |
+| `zs_w1d_capped_prior` (`W1 disj` trained, w/ writer) | `.48324` (`hvy .53469`) | **`.52928`** (`+.0277` vs `s2`, `hvy .59919`, `52/62` pres) | **`+.04604` (`+.0645` hvy!)** |
+| `zs_w1d_s1_nopop` (ZERO pop, w/ writer) | `.39235` (`hvy .40069`) | **`.44495`** (`hvy .47175`, `47/62` pres) | **`+.05260` (`+.0711` hvy!)** |
+| `W1 strict K128` (`27739`, w/ writer / `mask_writer=True`) | `.49456` / `.50261` | **`.52548`** (`hvy .60683`) / **`.54902`** (`+.0474` `[+.0029, +.0901]`, `hvy .62916`) | **`+.0309` / `+.0464`!** |
+| **NP500 `SwapGuard` (`swap_clean=True`, `E2E v10`)** | | | |
+| `zs_w1d_noprov` (`right` / `perm` / `rho`) | `.66326` / `.10785` / `.13626` | **`.66705`** / `.10651` / **`.08814`** (`-35%` rho!) | **`+.00379` right, `-0.0481` rho** |
+| `v5_noprov` OOF (`right` / `perm` / `rho`) | `.67716` / `.12358` / `.23592` | **`.68043`** / `.12452` / **`.20383`** (`-14%` rho!) | **`+.00327` right, `-0.0321` rho** |
+
+Ready to refit `Stage2-v5.3` on **`E2E v10.2`** as soon as it clears `np500/table_perm <= 0.100`, run a **single strictly zero-shot evaluation on sealed `H2`**, and export the final Kaggle-safe `Stage2V5Ranker` bundle for `active-v7`.

@@ -152,7 +152,7 @@ def _block_gain_summary(boosters: list[lgb.Booster], names: tuple[str, ...]) -> 
             b = "stage1_shelf"
         elif n.startswith("cap_"):
             b = "capped_popularity"
-        elif n.startswith("in_") or n in (
+        elif n.startswith("in_") or n.startswith("formula_") or n in (
             "generated",
             "n_curated_dbs",
             "n_routes_log",
@@ -162,7 +162,7 @@ def _block_gain_summary(boosters: list[lgb.Booster], names: tuple[str, ...]) -> 
             "is_novel_only",
         ):
             b = "curated_db"
-        elif n.startswith(("phys_", "two_cut", "rag_agree", "n_engines")):
+        elif n.startswith(("core_phys_", "core_n_", "phys_", "two_cut", "rag_agree", "n_engines")):
             b = "consensus_2cut"
         else:
             b = "acq_context"
@@ -463,8 +463,8 @@ def run_stage2_v5(
     arms: tuple[str, ...] = ARMS,
     rounds: int = 300,
     lr: float = 0.04,
-    non_np_share: float = 0.30,
-    writer_drop_share: float = 0.35,
+    non_np_share: float = 0.45,
+    writer_drop_share: float = 0.50,
     include_w1_strict: bool = True,
 ) -> dict:
     out.mkdir(parents=True, exist_ok=True)
@@ -488,7 +488,7 @@ def run_stage2_v5(
         )
 
         report: dict = {
-            "format": "stage2-v5.2-dualwriter-nonnp-wdrop-v1",
+            "format": "stage2-v5.3-pct-corephys-v1",
             "config": {
                 "arms": list(arms),
                 "rounds": rounds,
@@ -972,8 +972,8 @@ def main() -> None:
     p.add_argument("--arms", type=str, default="noprov,nopop,capped_prior")
     p.add_argument("--rounds", type=int, default=300)
     p.add_argument("--lr", type=float, default=0.04)
-    p.add_argument("--non-np-share", type=float, default=0.30)
-    p.add_argument("--writer-drop-share", type=float, default=0.35)
+    p.add_argument("--non-np-share", type=float, default=0.45)
+    p.add_argument("--writer-drop-share", type=float, default=0.50)
     p.add_argument("--no-w1-strict", action="store_true")
     args = p.parse_args()
 

@@ -248,8 +248,8 @@ def export_all_bundles(
     targets: tuple[ExportTarget, ...] = DEFAULT_TARGETS,
     rounds: int = 300,
     lr: float = 0.04,
-    non_np_share: float = 0.30,
-    writer_drop_share: float = 0.35,
+    non_np_share: float = 0.45,
+    writer_drop_share: float = 0.50,
 ) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     threads = max(1, min(compile_cache.grant(), 8))
@@ -305,7 +305,7 @@ def export_all_bundles(
                 if "disjoint" in pan.get("slices", {}) and tgt.oof_key in pan["slices"]["disjoint"]["mrr"]:
                     oof_metrics["w1_disjoint_slice_mrr"] = pan["slices"]["disjoint"]["mrr"][tgt.oof_key]
             # Export initial bundle, verify bit-exact round-trip + H1 metrics, then seal with verified metrics.
-            tag = f"stage2-v5.2-{e2e_tag}-{tgt.name}"
+            tag = f"stage2-v5.3-{e2e_tag}-{tgt.name}"
             export_stage2_bundle(
                 sub_dir,
                 booster,
@@ -388,8 +388,8 @@ def main() -> None:
     p.add_argument("--oof-report", type=Path, default=None)
     p.add_argument("--rounds", type=int, default=300)
     p.add_argument("--lr", type=float, default=0.04)
-    p.add_argument("--non-np-share", type=float, default=0.30)
-    p.add_argument("--writer-drop-share", type=float, default=0.35)
+    p.add_argument("--non-np-share", type=float, default=0.45)
+    p.add_argument("--writer-drop-share", type=float, default=0.50)
     args = p.parse_args()
 
     data = args.data.resolve()
