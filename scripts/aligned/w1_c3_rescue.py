@@ -469,43 +469,63 @@ def _init_prep(tokens):
     _PREP_VOCAB = Vocab(tuple(tokens))
 
 
-def _canon_chunk(task):
-    """Canonicalize a chunk of `(qid, truth_key, ids_slice, sc_slice, f_per_draw)` -> per-query reach + top-48 rows."""
+def _parse_token_chunk(rows_u8: np.ndarray) -> list[tuple[str, str] | None]:
+    """Fast Stage A: decode unique token rows -> `(stereo_free_canon_smiles, formula)` or `None`."""
     from rdkit import Chem
     from rdkit.Chem import rdMolDescriptors
 
-    qids_c, tks_c, ids_c, sc_c = task
     vocab = _PREP_VOCAB
-    cache: dict[str, tuple[str, str, str] | None] = {}
-    reach_rows = []
-    cand_rows = []
-    for qi in range(len(qids_c)):
-        q = int(qids_c[qi])
-        tk = str(tks_c[qi])[:14]
-        by_ik: dict[str, tuple[float, str, str, int]] = {}  # ik14 -> (best_sc, canon_smi, formula, count)
+    out: list[tuple[str, str] | None] = []
+    for i in range(rows_u8.shape[0]):
+        smi = vocab.decode(rows_u8[i])
+        if not smi:
+            out.append(None)
+            continue
+        mol = Chem.MolFromSmiles(smi)
+        if mol is None:
+            out.append(None)
+            continue
+        Chem.RemoveStereochemistry(mol)
+        csmi = Chem.MolToSmiles(mol, isomericSmiles=False, canonical=True)
+        fm = rdMolDescriptors.CalcMolFormula(mol)
+        out.append((csmi, fm))
+    return out
+
+
+def _metric_key_chunk(csmis: list[str]) -> list[str | None]:
+    """Stage B: compute competition `metric_key` ONCE per unique stereo-free canonical SMILES."""
+    out: list[str | None] = []
+    for csmi in csmis:
+        mk = metric_key(csmi)
+        out.append(mk[:14] if mk else None)
+    return out
+
+
+def _assemble_arm(
+    aq: np.ndarray,
+    atk: list[str],
+    auid: np.ndarray,
+    asc: np.ndarray,
+    resolved: list[tuple[str, str, str] | None],
+) -> tuple[list[tuple[int, int, int, int]], list[tuple[int, str, str, str, float, int]]]:
+    """Assemble per-query reach & top-48 rows from pre-resolved global `uid -> (ik14, csmi, fm)` table."""
+    reach_rows: list[tuple[int, int, int, int]] = []
+    cand_rows: list[tuple[int, str, str, str, float, int]] = []
+    n_draws = auid.shape[1]
+    for qi in range(len(aq)):
+        q = int(aq[qi])
+        tk = str(atk[qi])[:14]
+        by_ik: dict[str, tuple[float, str, str, int]] = {}
         n_valid = 0
-        for d in range(ids_c.shape[1]):
-            smi = vocab.decode(ids_c[qi, d])
-            if not smi:
-                continue
-            if smi not in cache:
-                mol = Chem.MolFromSmiles(smi)
-                if mol is None:
-                    cache[smi] = None
-                else:
-                    mk = metric_key(smi)
-                    if mk:
-                        csmi = Chem.MolToSmiles(mol, isomericSmiles=False, canonical=True)
-                        fm = rdMolDescriptors.CalcMolFormula(mol)
-                        cache[smi] = (mk[:14], csmi, fm)
-                    else:
-                        cache[smi] = None
-            res = cache[smi]
+        row_u = auid[qi]
+        row_s = asc[qi]
+        for d in range(n_draws):
+            res = resolved[int(row_u[d])]
             if res is None:
                 continue
             n_valid += 1
             ik14, csmi, fm = res
-            sc = float(sc_c[qi, d])
+            sc = float(row_s[d])
             prev = by_ik.get(ik14)
             if prev is None:
                 by_ik[ik14] = (sc, csmi, fm, 1)
@@ -524,6 +544,87 @@ def _canon_chunk(task):
     return reach_rows, cand_rows
 
 
+def _resolve_unique_draws(
+    ids_list: list[np.ndarray],
+    tokens: tuple[str, ...],
+    workers: int,
+) -> tuple[list[np.ndarray], list[tuple[str, str, str] | None], dict]:
+    """Globally deduplicate token rows -> stereo-free `csmi` -> `metric_key` ONCE across all slices/arms."""
+    t0 = time.monotonic()
+    shapes = [a.shape[:-1] for a in ids_list]
+    seq_len = ids_list[0].shape[-1]
+    flat = np.concatenate([a.reshape(-1, seq_len) for a in ids_list], axis=0)
+    row_bytes = np.ascontiguousarray(flat).view(np.dtype((np.void, seq_len * flat.dtype.itemsize))).ravel()
+    _, uniq_idx, inv = np.unique(row_bytes, return_index=True, return_inverse=True)
+    uniq_rows = np.ascontiguousarray(flat[uniq_idx])
+    t_dedup = time.monotonic() - t0
+
+    # Stage A: fast parallel parse + stereo-free canonical SMILES + formula
+    t1 = time.monotonic()
+    parse_chunks = [uniq_rows[i : i + 2048] for i in range(0, len(uniq_rows), 2048)]
+    parsed: list[tuple[str, str] | None] = []
+    if workers <= 1:
+        _init_prep(tokens)
+        for ch in parse_chunks:
+            parsed.extend(_parse_token_chunk(ch))
+    else:
+        with ProcessPoolExecutor(workers, initializer=_init_prep, initargs=(tokens,)) as ex:
+            for out in ex.map(_parse_token_chunk, parse_chunks):
+                parsed.extend(out)
+    t_parse = time.monotonic() - t1
+
+    # Stage B: deduplicate unique stereo-free `csmi` -> dynamic chunked `metric_key` ONCE
+    t2 = time.monotonic()
+    uniq_csmis: list[str] = []
+    csmi_to_id: dict[str, int] = {}
+    uid_to_cid = np.full(len(parsed), -1, dtype=np.int32)
+    for uid, item in enumerate(parsed):
+        if item is None:
+            continue
+        csmi = item[0]
+        cid = csmi_to_id.get(csmi)
+        if cid is None:
+            cid = len(uniq_csmis)
+            csmi_to_id[csmi] = cid
+            uniq_csmis.append(csmi)
+        uid_to_cid[uid] = cid
+
+    mk_chunks = [uniq_csmis[i : i + 128] for i in range(0, len(uniq_csmis), 128)]
+    mk_out: list[str | None] = []
+    if workers <= 1:
+        for ch in mk_chunks:
+            mk_out.extend(_metric_key_chunk(ch))
+    else:
+        with ProcessPoolExecutor(workers, initializer=_init_prep, initargs=(tokens,)) as ex:
+            for out in ex.map(_metric_key_chunk, mk_chunks, chunksize=1):
+                mk_out.extend(out)
+    t_mk = time.monotonic() - t2
+
+    resolved: list[tuple[str, str, str] | None] = [None] * len(parsed)
+    for uid, item in enumerate(parsed):
+        cid = int(uid_to_cid[uid])
+        if cid >= 0:
+            ik14 = mk_out[cid]
+            if ik14:
+                resolved[uid] = (ik14, item[0], item[1])
+
+    inv_arrays: list[np.ndarray] = []
+    off = 0
+    for shp in shapes:
+        sz = int(np.prod(shp))
+        inv_arrays.append(inv[off : off + sz].reshape(shp))
+        off += sz
+    stats = {
+        "total_draws": int(flat.shape[0]),
+        "unique_token_rows": int(len(uniq_rows)),
+        "unique_csmi": int(len(uniq_csmis)),
+        "dedup_s": t_dedup,
+        "parse_s": t_parse,
+        "metric_key_s": t_mk,
+    }
+    return inv_arrays, resolved, stats
+
+
 def stage_prep(args: argparse.Namespace) -> None:
     pack = WriterPack(args.pack)
     meta = pl.read_parquet(args.out / "w1_rescue_meta.parquet")
@@ -534,39 +635,44 @@ def stage_prep(args: argparse.Namespace) -> None:
     sc_all = z["score_cond"]
     tks = meta["truth_key"].to_list()
 
+    oracle_p = args.out / "w1_oracle_extra.npz"
+    oz = np.load(oracle_p) if oracle_p.exists() else None
+
     def slice_arr(arr, sids):
         return np.concatenate([arr[:, s * dps : (s + 1) * dps] for s in sids], axis=1)
 
-    arms = {
-        "blind_top1": (qids, tks, slice_arr(ids_all, TOP1_SLICES), slice_arr(sc_all, TOP1_SLICES)),
-        "blind_top3": (qids, tks, slice_arr(ids_all, TOP3_SLICES), slice_arr(sc_all, TOP3_SLICES)),
-    }
-    oracle_p = args.out / "w1_oracle_extra.npz"
-    if oracle_p.exists():
-        oz = np.load(oracle_p)
-        o_map = {int(q): i for i, q in enumerate(oz["qids"].tolist())}
-        # Combine blind_top1 (where blind_f1 == truth_formula) + oracle_extra (where blind_f1 != truth_formula)
-        o_ids = slice_arr(ids_all, TOP1_SLICES).copy()
-        o_sc = slice_arr(sc_all, TOP1_SLICES).copy()
-        for qi, q in enumerate(qids.tolist()):
-            if int(q) in o_map:
-                oi = o_map[int(q)]
-                o_ids[qi] = oz["ids"][oi]
-                o_sc[qi] = oz["score_cond"][oi]
-        arms["oracle_top1"] = (qids, tks, o_ids, o_sc)
-
-    report = {}
+    report: dict = {}
     with usage.Scope() as scope:
-        for arm_name, (aq, atk, aids, asc) in arms.items():
+        ids_inputs = [ids_all] + ([oz["ids"]] if oz is not None else [])
+        inv_list, resolved, dedup_stats = _resolve_unique_draws(ids_inputs, pack.vocab.tokens, args.workers)
+        uid_all = inv_list[0]
+        print(
+            f"[prep/global] draws={dedup_stats['total_draws']:,} -> uniq_rows={dedup_stats['unique_token_rows']:,} "
+            f"-> uniq_csmi={dedup_stats['unique_csmi']:,} "
+            f"(dedup={dedup_stats['dedup_s']:.1f}s parse={dedup_stats['parse_s']:.1f}s mk={dedup_stats['metric_key_s']:.1f}s)",
+            flush=True,
+        )
+        report["global_dedup"] = dedup_stats
+
+        arms = {
+            "blind_top1": (qids, tks, slice_arr(uid_all, TOP1_SLICES), slice_arr(sc_all, TOP1_SLICES)),
+            "blind_top3": (qids, tks, slice_arr(uid_all, TOP3_SLICES), slice_arr(sc_all, TOP3_SLICES)),
+        }
+        if oz is not None:
+            o_uid_extra = inv_list[1]
+            o_map = {int(q): i for i, q in enumerate(oz["qids"].tolist())}
+            o_uid = slice_arr(uid_all, TOP1_SLICES).copy()
+            o_sc = slice_arr(sc_all, TOP1_SLICES).copy()
+            for qi, q in enumerate(qids.tolist()):
+                if int(q) in o_map:
+                    oi = o_map[int(q)]
+                    o_uid[qi] = o_uid_extra[oi]
+                    o_sc[qi] = oz["score_cond"][oi]
+            arms["oracle_top1"] = (qids, tks, o_uid, o_sc)
+
+        for arm_name, (aq, atk, auid, asc) in arms.items():
             t0 = time.monotonic()
-            n = len(aq)
-            chunks = np.array_split(np.arange(n), max(1, args.workers * 4))
-            tasks = [(aq[ch], [atk[i] for i in ch], aids[ch], asc[ch]) for ch in chunks if len(ch)]
-            r_rows, c_rows = [], []
-            with ProcessPoolExecutor(args.workers, initializer=_init_prep, initargs=(pack.vocab.tokens,)) as ex:
-                for rr, cr in ex.map(_canon_chunk, tasks):
-                    r_rows.extend(rr)
-                    c_rows.extend(cr)
+            r_rows, c_rows = _assemble_arm(aq, atk, auid, asc, resolved)
             rdf = pl.DataFrame(r_rows, schema=["qid", "rank_cond", "valid_draws", "distinct_keys"], orient="row").join(
                 meta.select("qid", "cohort", "pool", "cls"), on="qid", how="left"
             )
@@ -598,7 +704,6 @@ def stage_prep(args: argparse.Namespace) -> None:
                     "distinct_mean": float(sub["distinct_keys"].mean()),
                     "valid_share": float(sub["valid_draws"].mean() / 512.0),
                 }
-            # Also split parent_absent by C3 vs C2 and pool
             pa_c3 = rdf.filter((pl.col("cohort") == "parent_absent") & (pl.col("cls") == "C3"))
             rc3 = pa_c3["rank_cond"].to_numpy()
             arm_rep["parent_absent_C3"] = {
