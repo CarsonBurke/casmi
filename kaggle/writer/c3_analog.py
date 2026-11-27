@@ -140,11 +140,14 @@ class AnalogBank:
                     samples.append((int(carrier[acquired.s_adduct[r]]), acquired.p_mz[a:b], acquired.p_w[a:b],
                                     float(acquired.s_pmz[r])))
             packed.append(samples)
+        import numba
+
         arrays = self.arrays
-        set_num_threads(threads)
+        n_threads = max(1, min(int(threads), int(numba.config.NUMBA_NUM_THREADS)))
+        set_num_threads(n_threads)
         ids, sims = _query_batch_clean(
             *_pack_eval_queries(packed, max_s1=32), np.zeros(len(scans), np.uint64),
-            *(arrays[k] for k in (*INDEX, *NORM, "m_mass", "m_key", "m_e180")), False, 256, 16, threads,
+            *(arrays[k] for k in (*INDEX, *NORM, "m_mass", "m_key", "m_e180")), False, 256, 16, n_threads,
         )
         found = ids[ids >= 0]
         if not arrays["clean_lib"][found].all():
