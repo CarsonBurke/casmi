@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: gemini
 arm: treecross-v5-yield
-status: planned
-result: "unknown"
+status: stopped
+result: "MIXED S1 (all-time cleanest Spearman=0.1684, NP500 0.5090 +0.020 vs v4-s1, H1-154 0.1354 beats v4-s2, W1 disj 0.2445 +0.021 vs v4-s1; FAIL heavy >=550 Da mute sd=0.097 & H1 heavy 0.0224 & W1 np_c2 0.0487): 27351 (12,081 steps, 25.2m, 4.3G anon / 17.03G VRAM). Forensic autopsy (27452, 27458) exposed 4 exact causes: (1) multi-owner>=2 filter dropped 22,718 single-owner molecules (60.3% of 550-650 Da NPs, 11,259 >=400 Da NPs) & 550-650 Da got only 1.18% of steps (<400 Da 83.1%); (2) row_scale.clamp(min=0.5) broke scale-invariance for heavy queries with sd<0.5; (3) frag_dropout=0.20 slowed S1 (ce 0.717 vs v4 0.611); (4) bi_perm used random mass-mismatched spectra (rho_bi=0.814 on >=650 Da). Superseded by TreeCross-v6-fullcorpus (skip S2)."
 topics: architecture, inverse, forward-model, neural-ranker, np-chemistry, training-recipe, shortcut-leakage, spectrum-density, speed
 code: src/casmi/treecross/model.py, src/casmi/treecross/losses.py, src/casmi/treecross/data.py, src/casmi/treecross/train.py, src/casmi/treecross/eval.py, tests/test_treecross.py
 runs: runs/treecross/v5-yield
@@ -61,3 +61,35 @@ Forensic autopsy + ruthless red-team audit uncovered **FIVE** concrete root caus
 4. **Falsifiers:**
    - If `table_perm > 0.100` or `Spearman > 0.25` on Slice 1, STOP before Slice 2 and diagnose whether `YieldHead` or `L_perm_pair` weight needs tightening.
    - If `yield_kl` fails to drop below `1.2` nats or `>=650 Da tc_sd` stays `< 0.20`, diagnose `YieldHead` / anti-prior balance before scaling.
+
+### 2026-11-27: Slice 1 Results & Forensic Diagnosis (STOP before Slice 2 -> `TreeCross-v6-fullcorpus`)
+
+**Runs & Measured Compute/Memory:**
+- `27351` (`gemini-tc-v5-s1`): `12,081 / 24,000` steps (`stop_after_sec=1500`), wall `1,514 s` (`25.2 m`), CPU `1,636 s`, anon peak **`4.3 GiB`** (declared `7.5 GiB`), VRAM peak **`17.03 GiB`** (declared `17.5 GiB`, 97% tight!), GPU busy `79.2%`. Final train log (`step 12000`): `ce=0.7169`, `qce=0.1380`, `gauge=0.1638`, `poe=0.6269`, `pv=0.0111`, `pp=0.0005`, `pc=0.0005`, `xf=0.0225`, `bi=0.8221`, `bi_perm=0.1589`, `yield_kl=0.5847` (cleared `< 1.2` falsifier easily!), `yield_quartet=0.4118`, `top1_raw=0.7998`, `top1_cent=0.7906`.
+- `27352` (`gemini-tc-v5-s1-nph1`, `eval_s_max=8, eval_p_max=128`): wall `33.7 s`, anon `2.17 GiB`, VRAM `5.31 GiB`.
+- `27353` (`gemini-tc-v5-s1-w1`, `eval_s_max=8, eval_p_max=128`): wall `103.8 s`, anon `2.74 GiB`, VRAM `5.02 GiB`.
+
+**Measured Gate Metrics (`data/tmp/gemini_20261125/treecross_v5/gate_s1/` & `gate_s1_w1/`):**
+
+| Metric | `v4-s1` (~12k) | `v4-s2` (21.3k) | **`v5-s1` (12.1k)** | Notes |
+|---|---:|---:|---:|---|
+| `np500_table_k64` | 0.4891 | 0.52687 | **0.50902** | **+0.020** vs `v4-s1`; `>=5` scans **0.5026** (beats `v4-s2` 0.4826!), `>=650 Da` **0.5583** (beats `v4-s2` 0.5459!), `[M+Na]+` **0.4049** (+0.046 vs `v4-s1`), `other` **0.5740** (+0.048 vs `v4-s2`) |
+| `np500_table_k64_bi` | 0.2848 | 0.3510 | **0.32281** | **+0.038** vs `v4-s1` |
+| `np500_table_perm_k64` | 0.1003 | 0.09992 | **0.10289** | Exact analytical uniform-random null `E[rand] = 0.10099` (`2000 MC = 0.10081 +- 0.00630`, `+0.30 sigma` of pure random) |
+| `np500_table_perm_k64_bi` | 0.1014 | 0.1053 | 0.10703 | `>=650 Da rho_bi = 0.814` (FAIL vs `<=0.30` target) |
+| `np500_right_perm_spearman_med` | 0.215 | 0.20858 | **0.16841** | **ALL-TIME CLEANEST** (`<400: 0.079`, `400-550: 0.089`, `>=650: 0.200`) |
+| `NP500` 5-fold OOF (`ALL_BASE+tc+bi`) | 0.67476 | 0.67858 | 0.67394 | `tc` weight rose `0.261 -> 0.322`, `bi` weight dropped `0.260 -> 0.046` |
+| `h1_k128_primary_154` | 0.10281 | 0.12905 | **0.13542** | **Beats `v4-s2` in half the steps!** `<550 Da` **0.1882** (+0.021 vs `v4-s2`), `[M+H]+` **0.2673** (+0.088 vs `v4-s2`), `bi = 0.07826` (1.94x `v4-s2`) |
+| `h1_k128_heavy` (`>=550 Da`, n=49) | 0.0132 | 0.04801 | **0.02238** | Still muted (`sd_tf = 0.083`); triggered `>=650 Da tc_sd < 0.20` falsifier |
+| `W1 disjoint_1713` | 0.22395 | 0.26123 | **0.24450** | **+0.0206** vs `v4-s1`; `pub_c2` 0.21877 (`wf_loss` cut `-39%`: `0.0137 -> 0.0084`!), `full_plus_tc25` **0.57336** (`pub_c2` **0.73081** vs `0.72911`) |
+| `W1 np_c2_disj` (n=39) | 0.04657 | 0.06311 | **0.04872** | `>=550 Da` (n=14): `0.0278` (`sd=0.161` vs `e2e_v7_norag 0.1128`, `sd=1.459`) |
+
+**Forensic Diagnosis (`autopsy_v5.py`, `autopsy_v5_deep.py`, `27452`, `27458`):**
+1. **Did `>=650 Da tc_sd` un-mute?** **NO** — `NP500` `sd_rt` stayed `<400: 1.126 | 400-550: 0.448 | 550-650: 0.134 | >=650: 0.097` (vs `v4-s2`: `1.000 / 0.438 / 0.162 / 0.109` and `e2e_v7`: `4.30 / 4.99 / 4.38 / 1.99`). On `H1 heavy`, `v5-s1` had `sd_tf = 0.083` (`bag=124`: `v4-s1 0.042 -> v4-s2 1.499`, `v5-s1 0.086`; `bag=18`: `v4-s1 0.205 -> v4-s2 0.730`, `v5-s1 0.120`).
+2. **Root Cause #1 (SHOWSTOPPER CORPUS BUG + MASS STARVATION):** The `multi-owner >= 2` formula filter dropped **22,718 clean measured molecules** (`71.5%` non-`e180` NPs/public vs `27.0%` in multi-owner!), discarding **60.3% of all 550-650 Da NPs (`1,416`)**, **42.3% of 400-550 Da (`8,072`)**, and **31.9% of >=650 Da (`1,771`)** — **11,259 heavy NPs lost before training began!** Of those 22,718 dropped molecules, **22,363 (`98.4%`) already have clean same-formula DB/switch1/generated_far rivals** (`22,099` DB, `21,602` switch1, `9,693` gen_far). Worse, `grp_weights` sent **83.10%** of training steps to `<400 Da` and only **1.18%** to `550-650 Da` (`320` groups) and **4.46%** to `>=650 Da`!
+3. **Root Cause #2 (`row_scale.clamp(min=0.5)` non-scale-invariant floor):** Every heavy query (`>=400 Da`) started with `sd < 0.5`, so `clamp(min=0.5)` broke scale-invariance and let `L_perm_var` & `L_gauge` suppress heavy-NP variance.
+4. **Root Cause #3 (`frag_dropout=0.20`):** Wiped 20% of real fragment & `YieldHead` updates, slowing S1 (`ce 0.717` vs `v4-s1 0.611`) and compressing variance on sparse-hit heavy NPs.
+5. **Root Cause #4 (`bi_perm` mass-mismatched pairing):** `bi_perm` paired group `u` with random `(u+1)%U` / `(u+2)%U` (`83% <400 Da`), leaving `>=650 Da rho_bi = 0.814` and `np500_table_perm_bi = 0.10703`.
+6. **External Context (`27452`):** `e2e_v7` gains `+0.1649` on `np_c2_disj` (`0.2989` vs `0.1340` no-RAG) and `+0.1051` on `pub_c2_disj` (`0.3626` vs `0.2575`) from spectral-library RAG alone, while `NP500 oracle_max(v7, tc4, tc5) = 0.73040`.
+
+**Decision:** Do NOT burn Slice 2 compute on the truncated corpus. Launch **`TreeCross-v6-fullcorpus`** restoring all 22,363 rivaled single-owner molecules (+11,100 heavy NPs), mass-balanced MO+SO sampling, `row_scale.clamp(min=0.15)`, `frag_dropout=0.08`, closest-`pmz` `bi_perm`, and algebraic `S_perm`-centered single-owner CE!
