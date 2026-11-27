@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: codex-c3-active-v6
 arm: qualification
-status: planned
-result: unknown
+status: running
+result: "R3 staged. Single-reader 50% Omni K16 .70935 strict/.68319 disjoint with zero evictions on matched W1. Verifier top-1 parity 48/48 and archived-parent fault 16/16 byte-exact. Full local GPU qualification queued."
 topics: c3-absent-truth, eval-protocol, writer, speed
 scratch: data/tmp/kaggle_c3_live_20261126/active-v6
 ---
@@ -214,3 +214,30 @@ matched 48-bag score proof remain identical to r2. Superseded
 r2 full and fault jobs were cancelled before launch.
 
 [400-query capacity](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/capacity-400.json)
+
+### R3 frozen-parent fault transport
+
+Independently execute the exact staged R3 kernel's injected C3
+fault block against the retained signed v5 parent. Reconstruct
+the pure +2q output with the frozen submission reducer and
+compare the resulting bytes after the kernel's secure writer.
+This checks the actual exception handler with all 16 answers
+while the same-run GPU fault replay remains separately queued.
+Estimate .003 CPU-h, floor .001, under .6 GiB anonymous.
+
+CPU 27198 executed that staged block and retained all 16 pure
++2q answers byte for byte. It took 15 s and .74 GiB anonymous.
+The directly exercised 50% guarded router also yielded 0/154
+on each H1 physical view when all bags had high input absence
+probability. CPU 27197 froze the r3 private transfer files as
+separate package and transport-control paths.
+
+[R3 composition](../../data/tmp/kaggle_c3_live_20261126/active-v6-r3/composition.json) ·
+[R3 transfer](../../data/tmp/kaggle_c3_live_20261126/active-v6-transfer-r3/transfer.json) ·
+[Frozen-parent fault receipt](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/frozen-fault-parity.json)
+
+R3 jobs 27194 (retained-parent C3), 27195 (cold whole
+pipeline), and 27196 (same-run GPU fault) are on the shared
+GPU queue. The first became the protected job while live
+co-resident declarations still prevented admission. This
+entry will add the complete-run receipts after admission.
