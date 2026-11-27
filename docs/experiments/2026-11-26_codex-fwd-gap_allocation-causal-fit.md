@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: codex-fwd-gap
 arm: allocation-causal-fit
-status: running
-result: unknown
+status: completed
+result: Drawing and owner-weighting main effects are −0.03/+0.23 pp on W1 and −1.40/−0.70 pp on W1 NP. All four pass NP500 shortcut gates and miss H1 overall/heavy/Cl floors. Flat tight allocation does not improve.
 topics: forward-model, spectrum-density, training-recipe, shortcut-leakage, eval-protocol
 code: scripts/fwd_gap/fit.py
 scratch: data/tmp/codex_fwd_gap_20261126
@@ -60,3 +60,42 @@ Profile 27408 and the full queue use snapshot `558308313df7` and the explicit re
 | Original drawing, owner weighted | 27419 | 27420 | 27421 |
 
 The factorial metrics and tight allocation reads are 27422 and 27423.
+
+GPU 27408 completes 64 scheduled updates and 129,139 physical draws on both captured shapes, with all 117 optimizer and EMA counters exact and all 38 observation parameters bitwise equal. Event p50/p90 67.75/74.49 ms, 61.90 s fit wall including compilation, 5.70 GiB Torch reserve, 6.4 GiB measured device peak and 2.91 GB scoped anonymous. The last 32 updates use 2.226 s wall, with .124 s loader wait and a .9991 event interval share. The event share includes concurrent GPU scheduling and differs from exclusive SM occupancy. The measured 6.4 GiB profile supports a 7.5 GiB admission reservation on still-queued 27419. The first three arms already held leases under their original 9 GiB forecasts, and progress across 32-update windows shows the 480 s caps remain adequate.
+
+All four full arms sealed three passes of 1,601,698 physical scans and 2,436 AdamW and EMA updates each. All schedule digests and all 38 frozen parameter digests agree across fits. Independent post-reboot preflight 27429 reopened every original held slate and matching sidecar, covering the five expected native lanes plus the compact shape stage.
+
+| Arm | Fit wall, s | CUDA p50, ms | Torch reserve, GiB | Peak anonymous, GB | Checkpoint SHA prefix |
+|---|---:|---:|---:|---:|---|
+| Native × scan | 270.36 | 103.99 | 5.70 | 2.55 | `5ca68715a969` |
+| Native × owner | 270.29 | 104.01 | 5.70 | 2.56 | `28519c374c48` |
+| Original × scan | 263.08 | 103.85 | 5.70 | 2.50 | `4473e3b5c02c` |
+| Original × owner | 337.27 | 130.18 | 5.70 | 2.55 | `c7c2c0c0b9aa` |
+
+### Tight shared allocation read
+
+CPU 27423 validates the same 12,391 tight residual-equivalent product bins and 141 informative pairs from 125 families for all arms. At the flat kernel, parent wins 58.16% and legacy 63.83%. Native × scan is 58.16%, native × owner 56.03%, original × scan 57.45%, original × owner 55.32%. The paired main effects are −0.71 pp [−2.48, +1.06] for original drawings and −2.13 pp [−6.80, +2.26] for owner weighting. Interaction 0.00 pp [−3.57, +3.62]. This read supplies no positive tighter relative-yield effect for either intervention. It took 101.25 CPU-s and 1.42 GB peak anonymous. [Flat allocation replay](../../data/tmp/codex_fwd_gap_20261126/allocation-tight-shape/report.json)
+
+### Held ranks and factorial contrasts
+
+| Arm | W1 pairs | W1 NP pairs | H1 all | H1 heavy | H1 Na | H1 Cl | NP500 K128 | NP500 perm | Median rho |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| v3.1 parent | 64.24% | 50.35% | .20295 | .09971 | .12205 | .06000 | .57800 | .09436 | .20706 |
+| Native × scan | 64.63% | 55.24% | .19131 | .08859 | .18785 | .03409 | .56986 | .09371 | .20161 |
+| Native × owner | 65.02% | 53.85% | .18787 | .06332 | .16878 | .04103 | .57583 | .09816 | .22731 |
+| Original × scan | 64.76% | 53.15% | .19306 | .09700 | .18630 | .04103 | .57155 | .09313 | .21413 |
+| Original × owner | 64.83% | 53.15% | .19026 | .06838 | .18466 | .03333 | .57650 | .09879 | .22161 |
+
+| Paired effect | W1 clean, pp [95% family CI] | W1 NP, pp [95% family CI] | NP flat tight, pp [95% family CI] |
+|---|---:|---:|---:|
+| Original drawing main effect | −0.03 [−0.53, +0.50] | −1.40 [−3.47, +0.35] | −0.71 [−2.48, +1.06] |
+| Owner weighting main effect | +0.23 [−0.88, +1.36] | −0.70 [−5.00, +3.50] | −2.13 [−6.80, +2.26] |
+| Interaction | −0.32 [−1.33, +0.67] | +1.40 [−2.16, +5.56] | 0.00 [−3.57, +3.62] |
+
+The native scan-weighted continuation gives the best W1 NP rate at 55.24%, +4.90 pp [+.69, +9.79] over the archived parent. That recovers seven of the 23 excess legacy wins on the 143 pairs. Its tight flat result stays at 58.16%. This is a gain under the matched control's continuation package, which includes resetting the optimizer and freezing the conditioner. It leaves the measured tight relative-allocation gap intact. Native owner weighting gives the best all-W1 rate at 65.02%, +.78 pp [−.46, +2.19] over the parent. The two interventions fail to produce a positive paired W1 NP main effect, and the W1 intervals rule out the specified 6 pp effect under this recipe.
+
+All four pass both NP500 shortcut gates, with or without the frozen tail. All beat the H1 sodium floor and miss overall, heavy and chloride. All lose standalone NP500 versus the .57800 parent. Original × scan improves the fixed NP500 archived RAG-v7 blend to .64589 from the parent's .64205, with .63407 for unfused v7 RAG. The four W1 disjoint fixed full_2q blends span .58135–.58153 against unfused .58520. No promotion. The result applies to these continuation interventions on one clean initializer with a frozen acquisition encoder. It leaves cold starts, other weighting laws, and the graph/emission representation unresolved.
+
+All five native panels per arm preserve 1,750,180 candidate acquisition instances, exact native match counts and zero edge/hit overflows. Reopened checkpoints, fit configs, update counters, shared schedule and frozen digests match the factorial receipt. [Held factorial report](../../data/tmp/codex_fwd_gap_20261126/allocation-factorial/report.json) · [Native × scan report](../../data/tmp/codex_fwd_gap_20261126/allocation-native-scan-report/report.json) · [Native × owner report](../../data/tmp/codex_fwd_gap_20261126/allocation-native-owner-report/report.json) · [Original × scan report](../../data/tmp/codex_fwd_gap_20261126/allocation-original-scan-report/report.json) · [Original × owner report](../../data/tmp/codex_fwd_gap_20261126/allocation-original-owner-report/report.json)
+
+Summed held panel clocks are 370.48, 387.43, 385.24 and 136.98 s in table order, with the first three held lanes sharing the GPU during the fourth fit. Each held arm peaks at 3.22 GiB Torch reserve and 3.12–3.15 GB scoped anonymous. The factorial reducer takes .26 scoped CPU-s and .66 GB anonymous. Final digest checks reopened all released held tapes and both derived outputs, and record and Ruff checks passed.

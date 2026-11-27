@@ -3911,6 +3911,17 @@ every available archived content digest. Consumers are the allocation
 fit and report jobs that explicitly supply `CASMI_FILE_IDENTITY_REBIND`.
 The archived fit, feature and held manifests retain their original bytes.
 
+`runs/forward/v31-allocation-{native,original}-{scan,owner}/` holds four
+27 MiB fit packages with one EMA endpoint, signed training config and
+schedule per arm. Builders are `scripts/fwd_gap/fit.py` and the shared
+resident Forward-v3 trainer. The `allocation-*-scores/` directories
+under the scratch root hold four fixed five-panel tapes (8.9 MiB each),
+with sealed per-arm reports (632 KiB each). `allocation-factorial/`
+(280 KiB) binds 2,081 fixed pairs and query reciprocal ranks to the paired
+main effects and interaction. `allocation-tight-shape/` (32 KiB) binds
+143 NP pair records to the common flat fit read. `fit_eval.py` and
+`allocation_read.py` build the comparison artifacts.
+
 ### Shared-yield frozen diagnosis
 
 `data/tmp/codex_shared_yield_20261126/stage/` contains the signed compact
