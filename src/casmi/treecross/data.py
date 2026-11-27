@@ -27,7 +27,7 @@ from torch.utils.data import IterableDataset
 
 from casmi.chem import ELEMENT_MASSES
 from casmi.holdout import held_out_keys
-from casmi.inverse.annotate import N_ANN, N_ELEMENTS, TOL_ABS, TOL_PPM, ion_deltas
+from casmi.inverse.annotate import N_ANN, N_ELEMENTS, TOL_ABS, TOL_PPM, annotate, ion_deltas
 from casmi.inverse.collate import F_ELEMENT, F_HS, RELEASE_EVERY, MoleculeStore, SpectrumSide, _expand
 from casmi.inverse.data import pack_first_fit
 from casmi.inverse.fragments import M_H, N_FRAGMENT_STATS
@@ -441,6 +441,7 @@ class TreeCrossBatchDataset(IterableDataset):
         max_corpus_rivals: int = 4,
         n_switch_per_owner: int = 2,
         n_gen_per_owner: int = 1,
+        perm_queries: int = 12,
         seed: int = 0,
     ):
         super().__init__()
@@ -460,6 +461,7 @@ class TreeCrossBatchDataset(IterableDataset):
         self.max_corpus_rivals = max_corpus_rivals
         self.n_switch_per_owner = n_switch_per_owner
         self.n_gen_per_owner = n_gen_per_owner
+        self.perm_queries = int(perm_queries)
         self.seed = seed
 
     def _open_stores(self):
@@ -711,9 +713,33 @@ class TreeCrossBatchDataset(IterableDataset):
                         ann_rec[bq, sl] = p_an
                         p_cursor += n_take
 
+            # Compute REAL bit-exact `annotate(cand_formula[bp], mz[p_idx], deltas[p_idx])` for swapped-perm queries!
+            # Matches `eval.py` `table_perm` 100% bit-for-bit (eliminates the `ann_zero` 1-bit dead-switch cheat!).
+            B_p = min(self.perm_queries, B_q) if (self.perm_queries > 0 and B_q > K) else 0
+            perm_ann = None
+            if B_p > 0:
+                perm_ann = np.zeros((B_p, P, N_ANN), dtype=np.int16)
+                for bp in range(B_p):
+                    src_q = (bp + K) % B_q
+                    fvec = bag_formula[bp]
+                    if fvec.sum() <= 0:
+                        continue
+                    for s_i in range(S):
+                        if not s_valid[src_q, s_i]:
+                            continue
+                        dlt = s_deltas[src_q, s_i]
+                        if np.isnan(dlt[0]):
+                            continue
+                        m_s = peak_valid[src_q] & (scan_idx[src_q] == s_i)
+                        pos = np.flatnonzero(m_s)
+                        if len(pos) > 0:
+                            sub_ann = np.zeros((len(pos), N_ANN), dtype=np.int16)
+                            annotate(fvec, mz[src_q, pos], dlt, sub_ann)
+                            perm_ann[bp, pos] = sub_ann
+
             # Emit lightweight molecule IDs only — GPU-resident GpuMoleculeStore gathers FP/graph/fragments on device!
             n_mols = len(mol_src_list)
-            yield {
+            out_host = {
                 "n_mols": n_mols,
                 "mol_src": np.asarray(mol_src_list, dtype=np.int64),
                 "mol_row": np.asarray(mol_row_list, dtype=np.int64),
@@ -740,6 +766,9 @@ class TreeCrossBatchDataset(IterableDataset):
                 "s_energy": s_energy,
                 "s_deltas": s_deltas,
             }
+            if perm_ann is not None:
+                out_host["perm_ann"] = perm_ann
+            yield out_host
 
 
 class GpuMoleculeStore:

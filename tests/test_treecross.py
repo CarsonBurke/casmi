@@ -154,6 +154,8 @@ def _synthetic_batch(
     if perm_queries > 0 and B_q > k_mem:
         B_p = min(perm_queries, B_q)
         batch["perm_q_idx"] = (torch.arange(B_p, dtype=torch.int64) + k_mem) % B_q
+        batch["perm_ann"] = torch.zeros((B_p, p_max, N_ANN), dtype=torch.int16)
+        batch["perm_ann"][:, :2, A_MATCHED] = 1
         batch["perm_frag_code"] = torch.zeros((B_p, cands, p_max), dtype=torch.uint8)
         batch["perm_frag_stat"] = torch.zeros((B_p, cands, p_max, N_FRAGMENT_STATS), dtype=torch.float32)
         batch["perm_frag_atoms"] = torch.zeros((B_p, cands, p_max, a_max), dtype=torch.bool)
@@ -345,7 +347,15 @@ def test_donor_centered_gauge_and_perm_var_penalize_query_independent_prior():
         batch, u_groups=2, k_mem=2, bi_weight=0.0, aux_peak_weight=0.0,
     )
     assert l0.gauge.item() < 1e-6 and l0.perm_var.item() < 1e-6
-    assert l1.gauge.item() > 0.40 and l1.perm_var.item() > 1.0
+    assert l1.gauge.item() > 0.15 and l1.perm_var.item() > 0.50
+
+    # Verify scale invariance: scaling both score and score_perm by 3x leaves gauge & perm_var invariant!
+    l2 = compute_treecross_loss(
+        TreeCrossOut(score=3.0 * (base_score + bias), score_perm=3.0 * (base_score[:2] + bias[:2]), **dummy),
+        batch, u_groups=2, k_mem=2, bi_weight=0.0, aux_peak_weight=0.0,
+    )
+    assert abs(l1.gauge.item() - l2.gauge.item()) < 1e-4
+    assert abs(l1.perm_var.item() - l2.perm_var.item()) < 1e-4
 
 
 @pytest.mark.slow(reason="Muon inductor compile on CPU")

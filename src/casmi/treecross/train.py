@@ -77,15 +77,16 @@ class TreeCrossTrainConfig:
     use_intensity_budget: bool = True
     dropout: float = 0.10
 
-    # Loss weights (v3 red-teamed anti-shortcut + queued-bi recipe)
+    # Loss weights (v4: scale-invariant gauge/perm_var + bit-exact perm_ann + dual fresh bi_cross/bi_iso_cent)
     ce_cent_frac: float = 0.50
     qce_weight: float = 0.50
-    offdiag_gauge_weight: float = 0.40
-    truth_gauge_weight: float = 0.80
+    offdiag_gauge_weight: float = 0.20
+    truth_gauge_weight: float = 0.35
     poe_weight: float = 0.50
-    perm_var_weight: float = 0.60
-    bi_weight: float = 0.40
-    bi_queue_size: int = 2048
+    perm_var_weight: float = 0.50
+    bi_weight: float = 0.60
+    bi_iso_frac: float = 0.60
+    bi_queue_size: int = 0
     bi_queue_start_step: int = 400
     aux_peak_weight: float = 0.20
     max_log_tau: float = math.log(25.0)
@@ -251,6 +252,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             max_corpus_rivals=cfg.max_corpus_rivals,
             n_switch_per_owner=cfg.n_switch_per_owner if cfg.include_hard_rivals else 0,
             n_gen_per_owner=cfg.n_gen_per_owner if cfg.include_hard_rivals else 0,
+            perm_queries=cfg.perm_queries if cfg.perm_var_weight > 0.0 else 0,
             seed=cfg.seed + start_step,
         )
         loader = DataLoader(
@@ -336,7 +338,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             "g_bond_pos", "g_bond", "g_mol_tok", "g_tok", "g_len", "mol_bond_adj", "mol_n_frags",
             "cand_mol", "cand_valid", "frag_code", "frag_stat", "frag_atoms", "truth_slot",
         )
-        perm_keys = ("perm_q_idx", "perm_frag_code", "perm_frag_stat", "perm_frag_atoms")
+        perm_keys = ("perm_q_idx", "perm_ann", "perm_frag_code", "perm_frag_stat", "perm_frag_atoms")
 
         it = iter(loader)
         for step in range(start_step + 1, target_steps + 1):
@@ -352,7 +354,8 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             model_batch = {k: batch[k] for k in base_model_keys}
             if use_perm and "perm_q_idx" in batch:
                 for pk in perm_keys:
-                    model_batch[pk] = batch[pk]
+                    if pk in batch:
+                        model_batch[pk] = batch[pk]
 
             lrs = _lr_scale(step - 1, cfg)
             set_lr_scale(opts, lrs)
@@ -388,6 +391,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 poe_weight=cfg.poe_weight,
                 perm_var_weight=cfg.perm_var_weight,
                 bi_weight=cfg.bi_weight,
+                bi_iso_frac=cfg.bi_iso_frac,
                 aux_peak_weight=cfg.aux_peak_weight,
                 max_log_tau=cfg.max_log_tau,
                 bi_queue=active_q,
@@ -531,12 +535,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--e180-weight", type=float, default=0.25)
     p.add_argument("--ce-cent-frac", type=float, default=0.50)
     p.add_argument("--qce-weight", type=float, default=0.50)
-    p.add_argument("--offdiag-gauge-weight", type=float, default=0.40)
-    p.add_argument("--truth-gauge-weight", type=float, default=0.80)
+    p.add_argument("--offdiag-gauge-weight", type=float, default=0.20)
+    p.add_argument("--truth-gauge-weight", type=float, default=0.35)
     p.add_argument("--poe-weight", type=float, default=0.50)
-    p.add_argument("--perm-var-weight", type=float, default=0.60)
-    p.add_argument("--bi-weight", type=float, default=0.40)
-    p.add_argument("--bi-queue-size", type=int, default=2048)
+    p.add_argument("--perm-var-weight", type=float, default=0.50)
+    p.add_argument("--bi-weight", type=float, default=0.60)
+    p.add_argument("--bi-iso-frac", type=float, default=0.60)
+    p.add_argument("--bi-queue-size", type=int, default=0)
     p.add_argument("--bi-queue-start-step", type=int, default=400)
     p.add_argument("--aux-peak-weight", type=float, default=0.20)
     p.add_argument("--lr", type=float, default=5e-4)
@@ -585,6 +590,7 @@ def main(argv: list[str] | None = None) -> None:
         poe_weight=args.poe_weight,
         perm_var_weight=args.perm_var_weight,
         bi_weight=args.bi_weight,
+        bi_iso_frac=args.bi_iso_frac,
         bi_queue_size=args.bi_queue_size,
         bi_queue_start_step=args.bi_queue_start_step,
         aux_peak_weight=args.aux_peak_weight,

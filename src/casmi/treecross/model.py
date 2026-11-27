@@ -999,8 +999,12 @@ class TreeCrossFormer(nn.Module):
             pv_p = batch["peak_valid"][p_idx]
             si_p = batch["scan_idx"][p_idx]
             ce_p = batch["ce"][p_idx]
-            # Zeroed `ann` matches `table_perm` diff-formula annotation distribution (zero subformula/precursor hits)
-            ann_zero = torch.zeros((B_p, P, batch["ann"].shape[-1]), dtype=batch["ann"].dtype, device=mz.device)
+            # Use REAL bit-exact `perm_ann` (annotated against candidate formula!) to match `table_perm` 100%
+            # and eliminate the `ann_zero` 1-bit dead-switch cheat!
+            if "perm_ann" in batch:
+                ann_p = batch["perm_ann"]
+            else:
+                ann_p = torch.zeros((B_p, P, batch["ann"].shape[-1]), dtype=batch["ann"].dtype, device=mz.device)
 
             def _perm_fn(
                 _qp, _mz, _pmz, _w, _pv, _si, _ce, _ann,
@@ -1015,7 +1019,7 @@ class TreeCrossFormer(nn.Module):
 
             score_perm = grad_checkpoint(
                 _perm_fn,
-                qp_p, mz_p, pmz_p, w_p, pv_p, si_p, ce_p, ann_zero,
+                qp_p, mz_p, pmz_p, w_p, pv_p, si_p, ce_p, ann_p,
                 mol_atoms, mol_atom_valid, mol_bond_adj, mol_is_hetero, mol_n_frags,
                 cand_mol[:B_p], cand_valid[:B_p],
                 batch["perm_frag_code"], batch["perm_frag_stat"], batch["perm_frag_atoms"],
