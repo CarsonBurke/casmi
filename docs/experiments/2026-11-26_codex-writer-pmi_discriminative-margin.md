@@ -550,3 +550,20 @@ Recall@100 fell .1580 [-.1920,-.1280] on NP500 and
 therefore coexist with a large loss in sampled discovery at
 the completed matched budget. The 512-draw generation comparison
 has no treatment result. See [regenerated-256](../../data/tmp/codex_writer_pmi_20261126/regenerated-256.json).
+
+### 2026-11-26 · Restore the full regeneration after lead instruction
+
+Requeue only global slices 4–7 and the skipped reduction chain.
+Keep the exact same frozen decode snapshot and cached seed banks.
+The completed first halves are inputs. The 256-draw losses motivate
+a negative 512-draw recall prediction on both panels, without
+assuming the same absolute loss. Use the already registered
+runtime and memory bounds, including the revised 10.3 and
+11.2 GiB admission declarations from observed first-half peaks.
+
+### 2026-11-26 · Stop the full regeneration retries
+
+Both replacement tails (27044 and 27045) were cancelled before
+start. Their assembly and read dependants 27046–27049 skipped.
+The matched 256-draw diagnostic above is the final regeneration
+evidence for this arm. The full 512-draw estimate is unmeasured.
