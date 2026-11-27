@@ -2,7 +2,7 @@
 date: 2026-11-25
 line: c3-iterate
 arm: neural-synth-writer
-status: running
+status: completed
 result: "Blind fitted-K5 v3 nominated 6/204 z_np and 18/534 z_other outside-direct truths vs 5 and 27 for v2. Its z_other MRR ceiling .03933 is below v2's .04423, so the promotion gate is unreachable."
 topics: generation, writer, c3-absent-truth, shortcut-leakage, eval-protocol
 code: scripts/editsearch/c3_neural_synth.py, scripts/editsearch/c3_neural_synth_run.sh, src/casmi/aligned/writer_synth.py
@@ -171,3 +171,18 @@ no subgroup loss therefore fails before reranking. GPU 27090
 remains queued for the exact diagnostic MRR and Top-25 read.
 [V3 raw read](../../data/tmp/c3_neural_synth_20261125/writer-read/read.json),
 [v2 raw read](../../data/tmp/c3_neural_portfolio_20261125/writer-read/read.json).
+
+## 2026-11-26 · Promotion closed at the verified support bound
+
+GPU 27090 counted all 66 staged batches and timed out at the
+six-minute lease limit during native scoring of 75,490 rows.
+It logged 400 of 733 scoring batches at 223 seconds. The
+archived v2 comparison completed 75,310 rows in 78 lease
+seconds. Late 27090 process activity averaged only a few
+percent despite similar batch counts. GPU telemetry also
+shows low device activity during that phase, so contention
+from another GPU process alone cannot explain the slowdown.
+
+Close the experiment on the sealed .03933 z_other MRR upper
+bound against v2's measured .04423. There is no measured v3
+reranked MRR. The new writer's replay is the next comparison.
