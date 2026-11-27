@@ -149,10 +149,12 @@ def shared_backbone(net: OmniModel, v: dict[str, torch.Tensor], shape: OmniShape
 def iso_head(model: IsoFormer, bb: BackboneOut, v: dict[str, torch.Tensor], shape: OmniShape,
              pre: PrecomputedBagCPU, meta: CandidateMeta | None = None, *,
              active_rows: torch.Tensor | None = None, edge_limit: int | None = None,
-             library_features: LibraryEvidence | None = None) -> IsoFormerOut:
+             library_features: LibraryEvidence | None = None,
+             p_max: int | None = None) -> IsoFormerOut:
     """Apply the native readout with the same peak cap and hard-context mask as eval."""
     cfg = model.cfg
-    bag, _ = build_peak_bag(v, bb, shape, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
+    eff_p_max = cfg.p_max if p_max is None else p_max
+    bag, _ = build_peak_bag(v, bb, shape, p_max=eff_p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
                            compute_ann=cfg.use_subformula_ann, peak_dropout=0.0, pre=pre)
     if meta is not None:
         bag = bag._replace(cand_formula_id=meta.formula, cand_ev=meta.evidence, cand_ev_valid=meta.evidence_valid)
@@ -405,12 +407,15 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                  library_topology_sha: str | None = None,
                  library_bag_ids: Sequence[int] | None = None,
                  fp_sidecar: Path | None = None, fp_sidecar_sha: str | None = None,
-                 graph_backbone: bool = False) -> dict:
+                 graph_backbone: bool = False,
+                 p_max_eval: int | None = None) -> dict:
     """Joint fp16 read and optional numeric comparison to a native score table.
 
     Report timing by head with CUDA events, device/host peaks, preprocessing wall
     time and whole-call wall time. A nominated slate can bound the measured workload.
     """
+    if p_max_eval is not None and (isinstance(p_max_eval, bool) or not isinstance(p_max_eval, int) or p_max_eval <= 0):
+        raise ValueError("p_max_eval must be a positive integer when provided")
     if (guarded_evidence is None) != (guarded_evidence_sha is None):
         raise ValueError("candidate evidence requires both its directory and the trusted guard receipt SHA-256")
     if (library_sidecar, library_inputs, library_sha).count(None) not in (0, 3):
@@ -505,11 +510,13 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     del t, queries, ct
     prep_seconds = time.perf_counter() - started
 
+    eff_p_max = cfg.p_max if p_max_eval is None else p_max_eval
+
     def collate(i):
         bucket = int(buckets[i])
         collated = collators[bucket](rs, i, include_physical_slots=library is not None, include_mols=fp is not None)
         cpu = collated["buf"]
-        pre = precompute_peak_bag_cpu(cpu, shapes[bucket], p_max=cfg.p_max, s_max=cfg.s_max,
+        pre = precompute_peak_bag_cpu(cpu, shapes[bucket], p_max=eff_p_max, s_max=cfg.s_max,
                                       peak_dropout=0.0, compute_ann=cfg.use_subformula_ann,
                                       adduct_carrier=masses, layout=layouts[bucket],
                                       precompute_cell_slots=unique_scans, fp_sidecar=fp, mol_rows=collated.get("mols"))
@@ -583,7 +590,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                 midpoint.record()
                 limit = int(edge_limits[i])
                 out = iso_head(model, read.backbone, v, shape, pre, gpu_meta, active_rows=active_rows, edge_limit=limit,
-                               library_features=gpu_library)
+                               library_features=gpu_library, p_max=eff_p_max)
                 columns = _iso_columns(out)
                 end.record()
             overflow += read.omni.e.edge_overflow + read.omni.e.hit_overflow
@@ -609,7 +616,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                     ref = extract_backbone(net, v, shape, hits, read=True, carrier_product=cfg.use_carrier_product,
                                            intensity_physics=cfg.intensity_physics, omni_readout=cfg.use_omni_readout)
                     answer = iso_head(model, ref, v, shape, pre._replace(cell_slot_inst=None), gpu_meta,
-                                      library_features=gpu_library)
+                                      library_features=gpu_library, p_max=eff_p_max)
                     valid = v["q_prior"].reshape(out.score.shape).bool()
                     diffs = {}
                     for name, actual, expected in zip(names, columns, _iso_columns(answer), strict=True):
@@ -681,6 +688,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         "native_bucket_graph_replay": {bk: probe["graph_replay"] for bk, probe in checked_buckets.items()},
         "model": model_identity, "backbone": receipt.file_digest(backbone),
         **({"allow_tuned_backbone": True} if allow_tuned_backbone else {}),
+        **({"p_max_eval": eff_p_max} if p_max_eval is not None else {}),
         **({"fp_sidecar": fp_proof} if fp_proof is not None else {}),
         "table_build": receipt.file_digest(table / "build.json"),
         "edge_count": receipt.file_digest(table / "count.json"),
@@ -735,6 +743,7 @@ def main() -> None:
     parser.add_argument("--per-formula", action="store_true", help="reproduce native formula units")
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--max-units", type=int, choices=(1, 2, 3, 4), default=2)
+    parser.add_argument("--p-max-eval", type=int, default=None, help="override evaluation peak budget (default: cfg.p_max)")
     parser.add_argument("--graph-backbone", action="store_true", help="capture fixed-shape Omni backbone buckets")
     args = parser.parse_args()
     with usage.Scope() as scope:
@@ -747,7 +756,8 @@ def main() -> None:
                               guarded_evidence_sha=args.guarded_evidence_sha256, graph_backbone=args.graph_backbone,
                               library_sidecar=args.library_sidecar, library_inputs=args.library_inputs,
                               library_sha=args.library_sha256, library_query_key=args.library_query_key,
-                              library_topology_sha=args.library_topology_sha256)
+                              library_topology_sha=args.library_topology_sha256,
+                              p_max_eval=args.p_max_eval)
     print(json.dumps({**report, "usage": scope.report()}, indent=2))
 
 
