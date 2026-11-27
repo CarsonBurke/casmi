@@ -1,10 +1,11 @@
+import numpy as np
 import polars as pl
 import pytest
 
 from casmi import receipt
 from casmi.aligned.writer_synth import RELEASE, TEACHER_ZERO
 from casmi.isoformer.c3_router import request_table
-from kaggle.writer.c3_wide_infer import SYNTH_RELEASE, validate_teacher
+from kaggle.writer.c3_wide_infer import SYNTH_RELEASE, reduce_draws, validate_teacher
 from kaggle.writer.c3_wide_pipeline import RerankedPrefix, partition, seed_candidates
 
 
@@ -75,3 +76,12 @@ def test_wide_teacher_binds_the_shared_synthesis_receipt(tmp_path):
     synth.write_bytes(synth.read_bytes() + b" ")
     with pytest.raises(ValueError, match="signed v4 writer and its shared synthesis release"):
         validate_teacher(bank, run)
+
+
+def test_wide_reducer_rejects_a_tape_with_different_query_order(tmp_path):
+    receipt.write(tmp_path / "vocab.json", {"tokens": []})
+    tape = tmp_path / "draws.npz"
+    np.savez(tape, qids=[9, 8], ids=np.zeros((2, 512, 1), dtype=np.uint8),
+             scores=np.zeros((2, 512)), done=np.ones((2, 512), dtype=bool))
+    with pytest.raises(ValueError, match="does not cover the signed prediction plan"):
+        reduce_draws(tape, pl.DataFrame({"qid": [8, 9]}), pl.DataFrame(), tmp_path, 1)

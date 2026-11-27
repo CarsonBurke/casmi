@@ -385,3 +385,51 @@ do not qualify physical R4 T4 execution or memory.
 
 [Split R4 local receipt](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/recovered-native-r4-suffix/recovery.json) ·
 [R4 modeled capacity](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/capacity-400-r4.json)
+
+### Image-native skeleton failure
+
+Full warm R4 27284 completed the native parent, original C3
+prefix, and all eight widened decode waves. The Kaggle-style
+image then faulted in the Numba skeleton certificate while
+checking the actual generated set's novelty. The R4 package
+and capture remained valid. The optional failure path retained
+16/16 pure +2q at 12.5 GiB. The earlier retained C3 pass used
+the workstation environment. Reproduce the exact saved token
+tape under the pinned image and read the last certificate input.
+CPU only (expected .02 CPU-h or less, 1–2 GiB resident), using
+the existing cache identity or a private empty compiler cache.
+Use the reduced input to distinguish cache-specific failure
+from graph/runtime behavior before choosing a fix.
+
+CPU 27341 replayed the exact failed image's 2,560 decoded
+trajectories in Numba .60, NumPy 2.0.2 and RDKit 2026.3.3.
+With no preceding CUDA graph it found all 80 guarded keys.
+This probe did not reproduce a graph-specific certificate
+fault and does not establish the original crash mechanism.
+The probe ran in 29 s including its pinned image and wheel setup.
+
+R5 leaves the exact skeleton/metric-key comparison intact
+and executes it in the existing CPU coordinator after
+the decoder's CUDA subprocess has exited. Bind the saved
+QID-ordered tape, plan and reduced features. The size floor
+is one read of the saved token tape and the same exact-key
+work the original reducer did. Validate the exact old/new
+keys, ranks, scores and draw counts on the saved image fixture
+with private caches, then rerun the complete fixed package
+under local_e2e. The complete run uses the measured 12.5 GiB
+incumbent peak and the registered 21m warm margin.
+
+27343 passed 13/13 focused tests and delivered R5 package
+and transfer (manifest 5d1ff0ce, kernel 86e00bc0). CPU
+27345 matched all 80 K16 feature rows across all eight
+columns against the original CPU reducer on the exact
+pinned-image tape, in 16 s and .23 GiB peak anon. Full
+warm R5 job 27346 reads the sealed package under the same
+original image. Native fault job 27285 uses the R4 launcher
+and its identical injection block, which raises before
+the widened subpipeline. CPU 27347 checks the R5 launcher
+as transmitted against the captured native parent.
+
+[R5 composition](../../data/tmp/kaggle_c3_live_20261126/active-v6-r5/composition.json) ·
+[R5 transfer](../../data/tmp/kaggle_c3_live_20261126/active-v6-transfer-r5/transfer.json) ·
+[Image K16 exact parity](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/r5-image-reducer-parity.json)
