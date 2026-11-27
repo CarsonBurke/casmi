@@ -760,9 +760,82 @@ def stage_replay(out: Path) -> None:
     target = req["truth_key"].to_numpy()
     ordinal = np.arange(req.height)
 
-    scored = pl.read_parquet(out / "scores/top64_scored.parquet").join(
-        req.select("qid", "p_absent"), on="qid", how="left", validate="m:1"
+    # Blind top-1 DB v5_canon & v4_canon per query (from w1_all_q.parquet & frontier_w1_rows.parquet!)
+    db_v5_top = (
+        pl.scan_parquet(DATA / "eval/analog_v5_24k/panels/analog_mixed/w1_all_q.parquet")
+        .select(pl.col("qid").cast(pl.Int64), pl.col("q").cast(pl.Float64))
+        .filter(pl.col("qid").is_in(req["qid"].to_list()) & pl.col("q").is_finite())
+        .group_by("qid").agg(pl.col("q").max().alias("db_v5_top"))
+        .collect()
     )
+    db_v4_top = (
+        pl.scan_parquet(DEFAULT_FR_W1)
+        .select(pl.col("qid").cast(pl.Int64), pl.col("writer_analog_mixed").cast(pl.Float64))
+        .filter(pl.col("qid").is_in(req["qid"].to_list()) & pl.col("writer_analog_mixed").is_finite())
+        .group_by("qid").agg(pl.col("writer_analog_mixed").max().alias("db_v4_top"))
+        .collect()
+    )
+
+    scored = (
+        pl.read_parquet(out / "scores/top64_scored.parquet")
+        .join(req.select("qid", "p_absent"), on="qid", how="left", validate="m:1")
+        .join(db_v5_top, on="qid", how="left", validate="m:1")
+        .join(db_v4_top, on="qid", how="left", validate="m:1")
+        .with_columns(
+            v5_gap=pl.col("v5_canon") - pl.col("db_v5_top"),
+            v4_gap=pl.col("v4_canon") - pl.col("db_v4_top"),
+            in_v4=(pl.col("r_v4") < 999).cast(pl.Float64),
+            in_v5=(pl.col("r_v5") < 999).cast(pl.Float64),
+            in_cd2=(pl.col("r_cd2") < 999).cast(pl.Float64),
+        )
+        .with_columns(n_eng=pl.col("in_v4") + pl.col("in_v5") + pl.col("in_cd2"))
+    )
+
+    def rich_feature_arrays(rows: pl.DataFrame, requests: pl.DataFrame, readers: tuple[str, ...]) -> tuple[np.ndarray, np.ndarray]:
+        """Width-invariant Stage-3 3-engine calibrator features (100% blind): separate v5/v4 canon + PMI +
+        DB canon gaps (`v5_gap`, `v4_gap`) + multi-engine consensus (`n_eng`, per-engine counts/ranks) +
+        top-referenced score gaps (`(sc - top1) / std`, `1/(1+rank)`) that do NOT dilute as K grows 16->48->64."""
+        channels = ("v5_canon", "v4_canon", "v5_pmi", *readers)
+        rows = rows.with_columns(
+            *(pl.when(pl.col(s).is_finite()).then(pl.col(s).cast(pl.Float64)).alias(s) for s in channels),
+            log_dc_v4=pl.col("dc_v4").log1p(),
+            log_dc_v5=pl.col("dc_v5").log1p(),
+            log_dc_cd2=pl.col("dc_cd2").log1p(),
+            draw_share=pl.col("draw_count") / pl.col("draw_count").sum().over("qid"),
+            v5_gap_f=pl.col("v5_gap").fill_null(0.0),
+            v4_gap_f=pl.col("v4_gap").fill_null(0.0),
+            inv_r_v4=1.0 / (2.0 + pl.col("r_v4").clip(upper_bound=64)),
+            inv_r_v5=1.0 / (2.0 + pl.col("r_v5").clip(upper_bound=64)),
+            inv_r_cd2=1.0 / (2.0 + pl.col("r_cd2").clip(upper_bound=64)),
+        )
+        q_sum = [
+            pl.len().alias("num_cands"),
+            (-pl.col("draw_share") * pl.col("draw_share").log()).sum().alias("draw_entropy"),
+            pl.col("draw_share").max().alias("draw_peak"),
+            pl.col("v5_gap_f").max().alias("max_v5_gap"),
+            pl.col("v4_gap_f").max().alias("max_v4_gap"),
+            pl.col("n_eng").max().alias("max_n_eng"),
+        ]
+        c_cols = [
+            "p_absent", "log_dc_v4", "log_dc_v5", "log_dc_cd2", "draw_share",
+            "v5_gap_f", "v4_gap_f", "n_eng", "in_cd2", "inv_r_v4", "inv_r_v5", "inv_r_cd2",
+        ]
+        vals = []
+        for name in channels:
+            sc = pl.col(name)
+            top1 = sc.max().over("qid")
+            scale = sc.std(ddof=0).over("qid").clip(lower_bound=1e-8)
+            rank = sc.rank(method="average", descending=True).over("qid")
+            vals.extend([
+                ((sc - top1) / scale).alias(f"{name}_topz"),
+                (1.0 / (1.0 + rank)).alias(f"{name}_rr"),
+            ])
+            c_cols.extend([f"{name}_topz", f"{name}_rr"])
+            s_ord = sc.sort(descending=True, nulls_last=True)
+            q_sum.extend([s_ord.first().alias(f"{name}_top"), (s_ord.first() - s_ord.get(1, null_on_oob=True)).alias(f"{name}_gap")])
+        agg = requests.select("qid", "p_absent").join(rows.group_by("qid").agg(*q_sum), on="qid", how="left", validate="1:1", maintain_order="left")
+        return rows.with_columns(*vals).select(c_cols).to_numpy(), agg.drop("qid").to_numpy()
+
     # Define pool budgets (all exact subsets of the single scored Top-64 table!)
     pools = {
         "v4_16": pl.col("r_v4") <= 16,
@@ -773,11 +846,12 @@ def stage_replay(out: Path) -> None:
         "top_64": (pl.col("r_v4") <= 24) | (pl.col("r_v5") <= 24) | (pl.col("r_cd2") <= 16),
     }
     arms = {
-        "writer_v5": ("v5_canon", ()),
-        "writer_blend": ("writer_blend", ()),
-        "omni_only": ("writer_blend", ("omni",)),
-        "e2e_only": ("writer_blend", ("e2e",)),
-        "verifier": ("writer_blend", ("omni", "e2e")),
+        "wide_writer_v5": ("wide", "v5_canon", ()),
+        "wide_omni": ("wide", "writer_blend", ("omni",)),
+        "wide_verifier": ("wide", "writer_blend", ("omni", "e2e")),
+        "rich_writer_only": ("rich", "v5_canon", ()),
+        "rich_omni": ("rich", "writer_blend", ("omni",)),
+        "rich_verifier": ("rich", "writer_blend", ("omni", "e2e")),
     }
 
     # Baselines: active-v6 Omni K16 prefix (.709353 / .683187) & E2E K16 prefix (.709539 / .683874) & verifier (.711802 / .686190)
@@ -795,17 +869,17 @@ def stage_replay(out: Path) -> None:
 
     for pname, mask_expr in pools.items():
         sub_base = scored.filter(mask_expr).sort(["qid", "key"])
-        # Keep only rows with finite writer_blend (drop rare unspellable/null rows cleanly)
-        sub_base = sub_base.filter(pl.col("writer_blend").is_finite())
+        # Keep only rows with finite v5_canon & v4_canon (drop rare unspellable/null rows cleanly)
+        sub_base = sub_base.filter(pl.col("v5_canon").is_finite() & pl.col("v4_canon").is_finite())
         n_reach = int(sub_base.join(req.select("qid", "truth_key"), left_on=["qid", "key"], right_on=["qid", "truth_key"], how="semi")["qid"].n_unique())
         results[pname] = {"rows": sub_base.height, "truth_reach": n_reach, "arms": {}}
         print(f"=== POOL {pname:12s} (rows={sub_base.height:5d}, truth_reach={n_reach}/214 pa + pr) ===")
 
-        for aname, (wcol, readers) in arms.items():
-            rows = sub_base.with_columns(writer=pl.col(wcol)).filter(pl.col("writer").is_finite())
+        for aname, (fmode, wcol, readers) in arms.items():
+            rows = sub_base.with_columns(writer=pl.col(wcol))
             owner = np.searchsorted(req["qid"].to_numpy(), rows["qid"].to_numpy())
             truth = rows["key"].to_numpy() == target[owner]
-            cx, qx = wide_feature_arrays(rows, req, readers)
+            cx, qx = wide_feature_arrays(rows, req, readers) if fmode == "wide" else rich_feature_arrays(rows, req, readers)
             probs = np.full(len(rows), np.nan)
             ridge = np.full(damage.shape, np.nan)
             for fold in np.unique(folds):
@@ -864,11 +938,13 @@ def stage_replay(out: Path) -> None:
                     "total_evictions": evict_all,
                 }
                 results[pname]["arms"][aname][f"risk{int(risk)}"] = rec
-                if aname in ("writer_v5", "omni_only", "verifier"):
+                if aname in ("wide_omni", "wide_verifier", "rich_omni", "rich_verifier") and risk == 1.0:
+                    ci_s = vs_v6_s.get("ci95") or vs_v6_s.get("ci") or [vs_v6_s.get("lo", 0.0), vs_v6_s.get("hi", 0.0)]
+                    ci_d = vs_v6_d.get("ci95") or vs_v6_d.get("ci") or [vs_v6_d.get("lo", 0.0), vs_v6_d.get("hi", 0.0)]
                     print(
-                        f"  {aname:12s} r{int(risk)} | pref={rec['prefix_strict']:.5f}/{rec['prefix_disjoint']:.5f} "
-                        f"| +v6_omni_r2={rec['full_omni_r2_strict']:.5f} ({vs_v6_s['delta']:+.5f}) / "
-                        f"disj={rec['full_omni_r2_disjoint']:.5f} ({vs_v6_d['delta']:+.5f}) "
+                        f"  {aname:15s} r1 | pref={rec['prefix_strict']:.5f}/{rec['prefix_disjoint']:.5f} "
+                        f"| +v6_omni_r2={rec['full_omni_r2_strict']:.5f} ({vs_v6_s['delta']:+.5f} [{ci_s[0]:+.4f},{ci_s[1]:+.4f}]) "
+                        f"| disj={rec['full_omni_r2_disjoint']:.5f} ({vs_v6_d['delta']:+.5f} [{ci_d[0]:+.4f},{ci_d[1]:+.4f}]) "
                         f"| +v6_ver_r1={rec['full_ver_r1_strict']:.5f}/{rec['full_ver_r1_disjoint']:.5f} "
                         f"| hits={rec['prefix_true_issued']:3d} evict_c12={evict_c12}"
                     )
