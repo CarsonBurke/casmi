@@ -40,7 +40,6 @@ from casmi.spectra import SpectrumStore
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts.editsearch.c3_mixed_pack import copy_guard
 CORPUS_SPECTRA = ROOT / "data/corpus/spectra_store"
 NP500_DIR = ROOT / "data/tmp/verifier_20261122/np500"
 NP500_SPECTRA = ROOT / "data/bench/np-series/input-v1/input/spectra_store"
@@ -664,6 +663,8 @@ def _pack_eval_queries(scans_per_q, max_s1: int = 32):
 
 
 def main() -> None:
+    from scripts.editsearch.c3_mixed_pack import copy_guard
+
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--pack", type=Path, default=DEFAULT_PACK)
     ap.add_argument("--holdout", type=Path, default=DEFAULT_HOLDOUT)

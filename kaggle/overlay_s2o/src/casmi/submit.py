@@ -95,6 +95,7 @@ FALLBACK = "CCO"  # an answer for queries without candidates; scores nothing
 INVERSE_DOMAIN = "CASMI_INVERSE_DOMAIN"
 OMNI_DOMAIN = "CASMI_OMNI_DOMAIN"  # omni reads every query spectrum under this domain (`omni_store`); unset: its own
 ISOFORMER_MODE = "CASMI_ISOFORMER_MODE"  # shadow writes the replay; rerank also applies the replay's order
+C3_CAPTURE = "CASMI_C3_CAPTURE"
 C3_BEAM_SHADOW = "casmi.c3.served-only-shadow.v1"
 # The run's ledger, a JSON-lines file the kernel names (unset: none kept). Each line is an event:
 # - `reached`: a ranking level whose submission this process wrote (`interim`);
@@ -538,7 +539,6 @@ def peak_evidence(need: set[str], sub: pl.DataFrame, queries: pl.DataFrame, qsto
     `work` the fragment and formula evidence, the cross head's attributions (a second pass of the primary
     inverse model `inverse`, over the shortlist only) and the analog evidence (`casmi.peaks`)."""
     import torch
-
     from casmi.peaks import (
         analog_evidence,
         dump_max_peaks,
@@ -617,13 +617,14 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
     table = sub.select("qid", "ik14", "smiles")
     iso_mode = os.environ.get(ISOFORMER_MODE)
     iso_release = omni
+    c3_capture = os.environ.get(C3_CAPTURE)
     counted = None
     try:
         iso_binding = json.loads((omni / "omni.json").read_text()).get("isoformer") if omni is not None else None
         iso_mode = iso_mode or (iso_binding or {}).get("mode")
-        if iso_mode is not None:
-            if iso_mode not in {"shadow", "rerank"} or not iso_binding:
-                raise ValueError("IsoFormer requires a staged head and a shadow or rerank mode")
+        if iso_mode is not None and (iso_mode not in {"shadow", "rerank"} or not iso_binding):
+            raise ValueError("IsoFormer requires a staged head and a shadow or rerank mode")
+        if iso_mode is not None or (c3_capture is not None and omni is not None):
             counted = work / "iso-counted"
             if counted.exists():
                 shutil.rmtree(counted)
@@ -719,7 +720,28 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
         stage2 = fused_scores(omni["qid"].to_numpy(), stage2, omni["novel"].to_numpy(), omni["omni_score"].fill_null(float("nan")).to_numpy(),
                               fusion["a"], fusion["b"], TOP)
     score = above_shortlist(pool["score"].to_numpy(), short, stage2)
-    if counted is not None:
+    kept_counted = False
+    if counted is not None and c3_capture is not None:
+        try:
+            # Only runtime measurements and their physical row references reach the C3 router.
+            from hashlib import file_digest
+
+            def digest(path):
+                with path.open("rb") as stream:
+                    return {"bytes": path.stat().st_size, "sha256": file_digest(stream, "sha256").hexdigest()}
+
+            dest = Path(c3_capture)
+            dest.mkdir(parents=True, exist_ok=False)
+            columns = ["qid", "ik14", "smiles", "omni_total", "joint_mean", "anb_wmean", "lib_sim_max"]
+            exported = dest / "proposals.parquet"
+            sub.select(*columns).write_parquet(exported)
+            capture = {"format": "casmi-c3-producer-v1", "pack": str(counted.resolve()),
+                       "build": digest(counted / "build.json"), "proposals": digest(exported)}
+            (dest / "capture.json").write_text(json.dumps(capture) + "\n")
+            kept_counted = True
+        except Exception as error:
+            note("shadow_failed", "c3_capture", error=str(error)[:2000])
+    if counted is not None and iso_mode is not None:
         try:
             beam_incumbent = None
             if iso_mode == "shadow" and iso_binding.get("beam_shadow") == C3_BEAM_SHADOW:
@@ -735,8 +757,8 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
                 score[short] = isoformer_order(sub, score[short], iso)
         except Exception as error:
             isoformer_failure(iso_mode, error)
-        finally:
-            shutil.rmtree(counted, ignore_errors=True)
+    if counted is not None and not kept_counted:
+        shutil.rmtree(counted, ignore_errors=True)
     print(f"[{time.time() - t0:7.0f}s] reranked", flush=True)
     return pool.with_columns(pl.Series("score", score))
 

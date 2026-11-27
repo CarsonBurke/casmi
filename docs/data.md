@@ -3616,6 +3616,26 @@ The builders are [runtime features](../scripts/editsearch/c3_w1_oof_features.py)
 [family-held-out placement](../scripts/editsearch/c3_w1_oof_placement.py).
 [Placement experiment](experiments/2026-11-26_codex-c3-open_w1-c3-oof-placement.md)
 
+### Local Kaggle C3 serving qualification
+
+`data/tmp/kaggle_c3_live_20261126/` holds the local serving package and its
+qualification evidence. `package-v3/` contains 472 bound payload files
+(1,058,377,747 bytes), including the exact analog_v4_24k writer, the 608 MiB
+measured fit-only donor projection, the no-library ABSENT router, the fitted
+formula model, and the aggregate placement coefficients. The package builder is
+`scripts/kaggle/c3_stage_bundle.py`. The derived local kernel and legacy mounts
+are built by `scripts/kaggle/c3_stage_rehearsal.py`; their file and package
+bindings are in `active-v5/composition.json`.
+
+`lineage/analog_v4_24k_release.json` binds the guarded fit and writer checkpoint.
+`scripts/aligned/write_c3_v4_release_receipt.py` builds the release inventory.
+`lineage/package-v3-audit.json` verifies the local package files and matches the
+12 donor projection source files to the audited release. The `router/`,
+`writer/`, `placement/`, `h1/`, and `rehearsal/` directories hold evaluation-only
+receipts and comparisons. The serving package carries no evaluation rows or
+proposal tapes.
+[Serving qualification](experiments/2026-11-26_kaggle-c3-live_qualification.md)
+
 ### Blind clean-z neural formula portfolio
 
 `data/tmp/c3_neural_portfolio_20261125/portfolio/` (1.3 MiB) binds the

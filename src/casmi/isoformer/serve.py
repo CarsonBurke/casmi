@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 import polars as pl
@@ -45,16 +45,24 @@ from casmi.isoformer.data import (
     precompute_peak_bag_cpu,
     transfer_precomputed,
 )
-from casmi.isoformer.eval import _pack_read_batches, bag_absent_probabilities, load_isoformer
+from casmi.isoformer.eval import (
+    _pack_read_batches,
+    bag_absent_probabilities,
+    load_isoformer,
+    load_scoring_models,
+)
 from casmi.isoformer.library import LibraryEvidence
 from casmi.isoformer.library_data import LibrarySidecar, move_library, project_library
 from casmi.isoformer.library_route_plan import stage_native_routes
-from casmi.isoformer.model import IsoFormer, IsoFormerOut
+from casmi.isoformer.model import IsoFormer, IsoFormerConfig, IsoFormerOut
 from casmi.omni import data as odata
 from casmi.omni import evaluate as oeval
 from casmi.omni.contracts import OmniOut, OmniShape, cell_sum
 from casmi.omni.model import OmniModel
 from casmi.omni.readout import list_post, list_stats
+
+if TYPE_CHECKING:
+    from casmi.isoformer.fp_sidecar import FpSidecar
 
 KEY = ("qid", "ik14")
 SCORE_NAMES = ("score", "ll_weighted", "r_iso", "w_ll")
@@ -342,9 +350,53 @@ def _same_backbone(stored: Path, requested: Path | None, expected_sha: str | Non
     return requested
 
 
+def _scoring_models(ckpt: Path, device: torch.device, backbone: Path | None, backbone_sha: str | None,
+                    allow_tuned_backbone: bool) -> tuple[IsoFormer, IsoFormerConfig, OmniModel, Path]:
+    if allow_tuned_backbone:
+        if backbone is None or backbone_sha is None or receipt.file_digest(backbone)["sha256"] != backbone_sha:
+            raise ValueError("tuned serving requires the trusted SHA-256 of its exact base Omni backbone")
+        model, cfg, net = load_scoring_models(ckpt, device, backbone_ckpt=backbone)
+        return model, cfg, net, backbone
+    model, cfg, recorded = load_isoformer(ckpt, device, frozen_only=True)
+    backbone = _same_backbone(recorded, backbone, backbone_sha)
+    return model, cfg, load_frozen_omni(backbone, device), backbone
+
+
+def _bound_fingerprints(sidecar: Path, sha: str, packed: Path, records: int,
+                        selected: np.ndarray) -> tuple[FpSidecar, dict]:
+    from casmi.inverse.fingerprint import FP_DIM
+    from casmi.isoformer.fp_sidecar import FpSidecar
+
+    manifest_path = sidecar / "manifest.json"
+    witness = receipt.file_digest(manifest_path)
+    if witness["sha256"] != sha:
+        raise ValueError("fingerprint sidecar manifest does not match the trusted SHA-256")
+    manifest = json.loads(manifest_path.read_text())
+    if manifest.get("packed") != receipt.file_digest(packed / "packed.json"):
+        raise ValueError("fingerprint sidecar does not bind the trusted counted graph pack")
+    outputs = manifest.get("outputs", {})
+    for name in ("row_to_local.npy", "fp_off.npy", "fp_idx.npy", "fp_val.npy"):
+        if outputs.get(name) != receipt.file_digest(sidecar / name):
+            raise ValueError(f"fingerprint sidecar array does not match its manifest: {name}")
+    fp = FpSidecar(sidecar)
+    if fp.n_packed_mols != records or fp.fp_dim != FP_DIM:
+        raise ValueError("fingerprint rows or dimensions differ from the counted graph pack")
+    if (fp.row_to_local.ndim != 1 or fp.fp_off.ndim != 1 or fp.fp_idx.ndim != 1 or fp.fp_val.ndim != 1
+            or not len(fp.fp_off) or fp.fp_off[0] != 0 or np.any(fp.fp_off[1:] < fp.fp_off[:-1])
+            or fp.fp_off[-1] != len(fp.fp_idx) or len(fp.fp_idx) != len(fp.fp_val)):
+        raise ValueError("fingerprint sidecar has malformed CSR coordinates")
+    if ((selected < 0) | (selected >= records)).any():
+        raise ValueError("fingerprint candidates lie outside the counted graph pack")
+    locals_ = fp.row_to_local[selected]
+    if ((locals_ < 0) | (locals_ >= len(fp.fp_off) - 1)).any():
+        raise ValueError("fingerprint sidecar lacks one or more nominated molecules")
+    return fp, witness
+
+
 @torch.no_grad()
 def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = None,
                  backbone: Path | None = None, backbone_sha: str | None = None,
+                 allow_tuned_backbone: bool = False,
                  per_formula: bool = False, workers: int = 2, max_units: int = 2,
                  compile_iso: bool = True, compare: Path | None = None, native_parity: bool = False,
                  guarded_evidence: Path | None = None, guarded_evidence_sha: str | None = None,
@@ -352,6 +404,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                  library_sha: str | None = None, library_query_key: str = "qid",
                  library_topology_sha: str | None = None,
                  library_bag_ids: Sequence[int] | None = None,
+                 fp_sidecar: Path | None = None, fp_sidecar_sha: str | None = None,
                  graph_backbone: bool = False) -> dict:
     """Joint fp16 read and optional numeric comparison to a native score table.
 
@@ -366,6 +419,8 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         raise ValueError("library bag IDs and topology require signed library evidence")
     if library_sidecar is not None and per_formula:
         raise ValueError("library evidence requires whole-query units")
+    if (fp_sidecar is None) != (fp_sidecar_sha is None):
+        raise ValueError("fingerprint evidence requires both its directory and the trusted manifest SHA-256")
     model_identity = checkpoint_digest(ckpt)
     use_expandable_segments()
     torch._dynamo.config.recompile_limit = 32
@@ -384,7 +439,12 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     source = Path(build["store"]) if build.get("store") else None
     raw = np.load(raw_path) if raw_path.is_file() else odata.store_peak_counts(spectra, source)
 
-    model, cfg, recorded_bb = load_isoformer(ckpt, dev, frozen_only=True)
+    model, cfg, net, backbone = _scoring_models(ckpt, dev, backbone, backbone_sha, allow_tuned_backbone)
+    if cfg.mol_contrastive_fp != (fp_sidecar is not None):
+        raise ValueError("fingerprint evidence requires a matching checkpoint and signed fingerprint sidecar")
+    fp, fp_proof = (None, None) if fp_sidecar is None else _bound_fingerprints(
+        fp_sidecar, fp_sidecar_sha, table / "packed", len(store), rows["row"].unique().to_numpy()
+    )
     absent = getattr(cfg, "use_absent_head", False)
     with_evidence = getattr(cfg, "use_cand_ev", False)
     stage3 = absent or with_evidence or getattr(cfg, "use_fit_summary", False)
@@ -416,8 +476,6 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         query_to_bag = library_query_map(library_inputs, rows, queries, cells, library_query_key, library_bag_ids)
     meta = candidate_metadata(rows, evidence, getattr(cfg, "n_ev_channels", 0)) if stage3 else None
     names = SCORE_NAMES + (ABSENT_NAMES[:1] if absent else ())
-    backbone = _same_backbone(recorded_bb, backbone, backbone_sha)
-    net = load_frozen_omni(backbone, dev)
     if per_formula and net.cfg.readout_list:
         raise ValueError("the Omni list head requires an entire query in one unit")
     if compile_iso:
@@ -449,12 +507,12 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
 
     def collate(i):
         bucket = int(buckets[i])
-        collated = collators[bucket](rs, i, include_physical_slots=library is not None)
+        collated = collators[bucket](rs, i, include_physical_slots=library is not None, include_mols=fp is not None)
         cpu = collated["buf"]
         pre = precompute_peak_bag_cpu(cpu, shapes[bucket], p_max=cfg.p_max, s_max=cfg.s_max,
                                       peak_dropout=0.0, compute_ann=cfg.use_subformula_ann,
                                       adduct_carrier=masses, layout=layouts[bucket],
-                                      precompute_cell_slots=unique_scans)
+                                      precompute_cell_slots=unique_scans, fp_sidecar=fp, mol_rows=collated.get("mols"))
         ci, gi = rs.cells_of(i)
         grid = batch_metadata(meta, shapes[bucket], ci, gi, pin=True) if meta is not None else None
         features = None
@@ -622,6 +680,8 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         "native_bucket_max_abs": {bk: probe["max_abs"] for bk, probe in checked_buckets.items()},
         "native_bucket_graph_replay": {bk: probe["graph_replay"] for bk, probe in checked_buckets.items()},
         "model": model_identity, "backbone": receipt.file_digest(backbone),
+        **({"allow_tuned_backbone": True} if allow_tuned_backbone else {}),
+        **({"fp_sidecar": fp_proof} if fp_proof is not None else {}),
         "table_build": receipt.file_digest(table / "build.json"),
         "edge_count": receipt.file_digest(table / "count.json"),
         "slate": receipt.file_digest(slate) if slate else None,
@@ -657,6 +717,10 @@ def main() -> None:
     parser.add_argument("--slate", type=Path, help="frozen parquet of exact (qid, ik14) nominees")
     parser.add_argument("--backbone", type=Path, help="relocated copy of the ISO checkpoint's Omni weights")
     parser.add_argument("--backbone-sha256")
+    parser.add_argument("--allow-tuned-backbone", action="store_true",
+                        help="apply the IsoFormer checkpoint's trained overlay to the SHA-bound Omni base")
+    parser.add_argument("--fp-sidecar", type=Path, help="directory containing the signed CountFP arrays")
+    parser.add_argument("--fp-sidecar-sha256", help="trusted CountFP sidecar manifest SHA-256")
     parser.add_argument("--guarded-evidence", type=Path, help="directory containing trusted evidence.json and channels.parquet")
     parser.add_argument("--guarded-evidence-sha256", help="guard audit's independently pinned evidence.json SHA-256")
     parser.add_argument("--library-sidecar", type=Path, help="directory containing the signed library evidence arrays")
@@ -675,7 +739,9 @@ def main() -> None:
     args = parser.parse_args()
     with usage.Scope() as scope:
         report = score_packed(args.ckpt, args.table, args.out, slate=args.slate, backbone=args.backbone,
-                              backbone_sha=args.backbone_sha256, per_formula=args.per_formula,
+                              backbone_sha=args.backbone_sha256, allow_tuned_backbone=args.allow_tuned_backbone,
+                              fp_sidecar=args.fp_sidecar, fp_sidecar_sha=args.fp_sidecar_sha256,
+                              per_formula=args.per_formula,
                               compare=args.compare, workers=args.workers, max_units=args.max_units,
                               native_parity=args.native_parity, guarded_evidence=args.guarded_evidence,
                               guarded_evidence_sha=args.guarded_evidence_sha256, graph_backbone=args.graph_backbone,
