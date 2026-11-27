@@ -233,6 +233,7 @@ class IsoFormerOut(NamedTuple):
     s_int: torch.Tensor | None = None  # optional (B_q, K_cand) float32 pure-spectral intensity logit (for int_aux_ce)
     gen_loss: torch.Tensor | None = None  # optional () float32 bilateral generative MS2 anchor loss on truth scans
     s_con: torch.Tensor | None = None  # optional (B_q, K_cand) float32 contrastive Spectrum<->Graph cosine (for con_aux)
+    s_con_perm: torch.Tensor | None = None  # optional (B_q, K_cand) training-only cross-bag permuted-spectrum cosine
 
 
 def p_absent_from_scores(
@@ -2104,7 +2105,13 @@ class IsoFormer(nn.Module):
             if sub_out.s_con is not None:
                 sc_full = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
                 sc_full[idx] = sub_out.s_con.float()
-            return IsoFormerOut(score, ll_w, w_eff, r_iso, w_ll, gr, za, lib_full, si_full, sub_out.gen_loss, sc_full)
+            scp_full = None
+            if sub_out.s_con_perm is not None:
+                scp_full = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
+                scp_full[idx] = sub_out.s_con_perm.float()
+            return IsoFormerOut(
+                score, ll_w, w_eff, r_iso, w_ll, gr, za, lib_full, si_full, sub_out.gen_loss, sc_full, scp_full
+            )
 
         return self._forward_active(bb, bag, return_grounding=return_grounding,
                                     library_features=library_features, edge_limit=edge_limit,
@@ -2400,4 +2407,5 @@ class IsoFormer(nn.Module):
             s_int=s_int,
             gen_loss=gen_loss,
             s_con=con_out.s_con if con_out is not None else None,
+            s_con_perm=con_out.s_con_perm if con_out is not None else None,
         )

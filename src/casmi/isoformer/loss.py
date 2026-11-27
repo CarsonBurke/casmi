@@ -247,6 +247,7 @@ def stage3_bag_loss(
     ll_weighted: torch.Tensor | None = None,
     ll_att_weight: float = 0.0,
     ll_att_scale: float = 0.30,
+    s3_gauge_weight: float = 0.0,
 ) -> Stage3LossOut:
     """Unified Stage 3 `(K+1)`-way cross-entropy + explicit binary `P(ABSENT)` calibration loss.
 
@@ -325,6 +326,18 @@ def stage3_bag_loss(
         total = total + r_only_weight * r_only_rank_ce
     if ll_att_rank_ce is not None and ll_att_weight > 0.0:
         total = total + ll_att_weight * ll_att_rank_ce
+    if r_iso is not None and s3_gauge_weight > 0.0:
+        # Off-diagonal & absent-bag gauge on S3 r_iso: pins all non-truth decoy cells (and all cells of absent bags)
+        # toward 0 with zero downward shrinkage on true (spectrum, truth) cells.
+        rf = r_iso.float()
+        pos = torch.arange(K, device=sf.device)[None, :]
+        is_truth_cell = has_t[:, None] & (pos == truth_idx.clamp(0, K - 1)[:, None])
+        off_mask = act[:, None] & cand_valid & (~is_truth_cell)
+        off_cnt = off_mask.float().sum(dim=-1)
+        has_off = off_cnt > 0
+        bag_sq = torch.where(off_mask, rf * rf, 0.0).sum(dim=-1) / off_cnt.clamp(min=1.0)
+        s3_gauge = torch.where(has_off, bag_sq, 0.0).sum() / has_off.float().sum().clamp(min=1.0)
+        total = total + s3_gauge_weight * s3_gauge
     return Stage3LossOut(
         total=total,
         bag_ce=bag_ce,
@@ -405,3 +418,50 @@ def intensity_aux_loss(
     logits = (s_int.float() * tau_int).masked_fill(~cand_valid, -1e9)
     ce = torch.nn.functional.cross_entropy(logits, tgt, reduction="none")
     return (ce * has_t.float()).sum() / has_t.float().sum().clamp(min=1.0)
+
+
+def s3_con_perm_gauge_loss(
+    s_con_perm: torch.Tensor | None,
+    tau_c: torch.Tensor | float,
+    cand_mol: torch.Tensor,
+    cand_valid: torch.Tensor,
+    truth_idx: torch.Tensor,
+    bag_has_truth: torch.Tensor,
+    active: torch.Tensor,
+    *,
+    truth_mult: float = 1.5,
+) -> torch.Tensor:
+    """Cross-bag permuted-spectrum gauge on `MolContrastiveHead` `s_con_perm` `(B_q, K)`.
+
+    Pins `<z_spec(wrong_bag), z_mol(c)> * tau_c.detach()` toward 0 across all active bags (`B_q >= 2`),
+    with extra weight (`truth_mult`) on each present bag's own truth molecule (killing the global
+    NP-vs-PubChem CountFP cosine prior without shrinking true `(z_spec, z_mol_truth)` similarity).
+    Safely masks out any candidate whose `cand_mol` equals another active bag's truth molecule in the batch.
+    """
+    if s_con_perm is None:
+        return cand_valid.new_zeros((), dtype=torch.float32)
+    B_q, K = s_con_perm.shape
+    act = active.bool() & cand_valid.any(dim=-1)
+    if int(act.sum().item()) < 2:
+        return s_con_perm.new_zeros((), dtype=torch.float32)
+    dev = s_con_perm.device
+    has_t = act & bag_has_truth.bool() & (truth_idx >= 0) & (truth_idx < K)
+    tgt = truth_idx.clamp(0, K - 1)
+    # Guard: exclude any candidate whose molecule ID is the truth molecule of another active bag in the batch.
+    b_idx = torch.arange(B_q, device=dev)
+    t_mol = torch.where(has_t, cand_mol[b_idx, tgt], torch.full((B_q,), -1, device=dev, dtype=cand_mol.dtype))
+    other_bag = b_idx[:, None, None] != b_idx[None, None, :]  # (B_q, 1, B_q)
+    matches_other_truth = (cand_mol[:, :, None] == t_mol[None, None, :]) & has_t[None, None, :] & other_bag
+    safe_perm = act[:, None] & cand_valid & (~matches_other_truth.any(dim=-1))
+
+    tau_det = tau_c.detach().float() if isinstance(tau_c, torch.Tensor) else float(tau_c)
+    scaled_sq = (s_con_perm.float() * tau_det).square()
+    cnt = safe_perm.float().sum(dim=-1)
+    has_safe = cnt > 0
+    bag_sq = torch.where(safe_perm, scaled_sq, 0.0).sum(dim=-1) / cnt.clamp(min=1.0)
+    all_loss = torch.where(has_safe, bag_sq, 0.0).sum() / has_safe.float().sum().clamp(min=1.0)
+
+    truth_safe = has_t & safe_perm[b_idx, tgt]
+    truth_sq = torch.where(truth_safe, scaled_sq[b_idx, tgt], 0.0)
+    truth_loss = truth_sq.sum() / truth_safe.float().sum().clamp(min=1.0)
+    return all_loss + truth_mult * truth_loss

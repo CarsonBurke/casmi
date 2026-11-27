@@ -59,6 +59,7 @@ from casmi.isoformer.loss import (
     intensity_aux_loss,
     isoformer_loss,
     library_aux_loss,
+    s3_con_perm_gauge_loss,
     stage3_bag_loss,
 )
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig, p_absent_from_scores
@@ -164,6 +165,8 @@ class Stage3TrainConfig:
     shuffle_s2: bool = False
     gauge_weight: float = 0.03
     truth_gauge_weight: float = 0.0
+    s3_gauge_weight: float = 0.0
+    s3_con_perm_gauge_weight: float = 0.0
     ema_epochs: float = 0.25
     val_every_steps: int = 0
     log_every: int = 50
@@ -908,6 +911,7 @@ def _stage3_objective(model, out3, bag3, meta3, parts, cfg, mcfg, *, fast_anchor
         out3.score, out3.z_absent, bag3.cand_valid, meta3.truth_idx, meta3.bag_has_truth, meta3.active,
         absent_bce_weight=cfg.absent_bce_weight, r_iso=out3.r_iso, r_only_weight=cfg.s3_r_only_weight,
         ll_weighted=out3.ll_weighted, ll_att_weight=cfg.s3_ll_att_weight, ll_att_scale=cfg.s3_ll_att_scale,
+        s3_gauge_weight=cfg.s3_gauge_weight,
     )
     l3_tot = 0.5 * cfg.s3_loss_weight * lo3.total
     if cfg.int_aux_weight > 0.0 and out3.s_int is not None and model.intensity_physics is not None:
@@ -926,6 +930,12 @@ def _stage3_objective(model, out3, bag3, meta3, parts, cfg, mcfg, *, fast_anchor
         # Keep donor-centred S2 strictly dominant over un-centred S3 when CountFP is active (protects table_perm)
         s3_con_mult = 0.25 if mcfg.mol_contrastive_fp else 1.0
         l3_tot = l3_tot + 0.5 * s3_con_mult * cfg.s3_loss_weight * cfg.con_aux_weight * l_con_aux
+        if cfg.s3_con_perm_gauge_weight > 0.0 and out3.s_con_perm is not None:
+            l_con_perm = s3_con_perm_gauge_loss(
+                out3.s_con_perm, tau_c, bag3.cand_mol, bag3.cand_valid,
+                meta3.truth_idx, meta3.bag_has_truth, meta3.active,
+            )
+            l3_tot = l3_tot + 0.5 * cfg.s3_loss_weight * cfg.s3_con_perm_gauge_weight * l_con_perm
     if cfg.gen_loss_weight > 0.0 and out3.gen_loss is not None:
         l3_tot = l3_tot + 0.5 * cfg.s3_loss_weight * cfg.gen_loss_weight * out3.gen_loss
     if cfg.lib_aux_weight > 0.0 and out3.lib_out is not None and model.library_donor is not None:
@@ -1555,6 +1565,10 @@ def main(argv: list[str] | None = None) -> None:
         sp.add_argument("--gauge-weight", type=float, default=0.03)
         sp.add_argument("--truth-gauge-weight", type=float, default=0.0,
                         help="off-diagonal gauge weight focused on unit truth columns under non-matching same-formula donors")
+        sp.add_argument("--s3-gauge-weight", type=float, default=0.0,
+                        help="off-diagonal and absent-bag gauge weight on S3 r_iso (zero shrinkage on truth cells)")
+        sp.add_argument("--s3-con-perm-gauge-weight", type=float, default=0.0,
+                        help="cross-bag permuted-spectrum cosine gauge on S3 MolContrastiveHead (kills CountFP NP prior)")
         sp.add_argument("--ev-dropout", type=float, default=0.25)
         sp.add_argument("--no-cand-ev", action="store_true")
         sp.add_argument("--library-sidecar", default="")
@@ -1678,6 +1692,8 @@ def main(argv: list[str] | None = None) -> None:
         backbone_max_grad_norm=args.backbone_max_grad_norm,
         gauge_weight=args.gauge_weight,
         truth_gauge_weight=args.truth_gauge_weight,
+        s3_gauge_weight=args.s3_gauge_weight,
+        s3_con_perm_gauge_weight=args.s3_con_perm_gauge_weight,
         ev_dropout=args.ev_dropout,
         use_cand_ev=not args.no_cand_ev,
         library_sidecar=args.library_sidecar,

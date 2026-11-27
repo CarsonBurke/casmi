@@ -31,6 +31,7 @@ class MolContrastiveOut(NamedTuple):
     s_con: torch.Tensor  # (B_q, K) float32 raw cosine similarity in [-1, 1] (for aux CE + S2 donor-centred loss)
     r_con: torch.Tensor  # (B_q, K) float32 zero-init scaled direct logit skip into r_iso
     absent_delta: torch.Tensor | None  # optional (B_q,) zero-init C3 delta on z_absent
+    s_con_perm: torch.Tensor | None = None  # optional (B_q, K) training-only cross-bag rolled-spectrum cosine
 
 
 class MolContrastiveHead(nn.Module):
@@ -259,11 +260,16 @@ class MolContrastiveHead(nn.Module):
                         mol_raw = mol_raw + fp_delta
             z_mol = F.normalize(mol_raw, dim=-1, eps=1e-6)
 
-            # 3. Cosine similarity (B_q, K)
+            # 3. Cosine similarity (B_q, K) + training-only cross-bag permuted-spectrum cosine (0.02ms anti-prior probe)
             cm = cand_mol.clamp(0, M - 1)
             z_cand = F.embedding(cm, z_mol)  # (B_q, K, d_con)
             cv_f = cand_valid.float()
             s_con = (z_spec[:, None, :] * z_cand).sum(dim=-1).clamp(-1.0, 1.0) * cv_f
+            s_con_perm = (
+                (torch.roll(z_spec, shifts=1, dims=0)[:, None, :] * z_cand).sum(dim=-1).clamp(-1.0, 1.0) * cv_f
+                if self.training and B_q >= 2
+                else None
+            )
 
             # 4. Context-only relative margins (K-equivariant, tail-decoy immune!)
             ctx_ok = ctx_mask & cand_valid
@@ -304,4 +310,6 @@ class MolContrastiveHead(nn.Module):
                 has_q = ctx_ok.any(dim=1)
                 absent_delta = torch.where(has_q, self.absent_con_head(abs_in).squeeze(-1), torch.zeros(B_q, device=dev))
 
-        return MolContrastiveOut(pooled_delta=pooled_delta, s_con=s_con, r_con=r_con, absent_delta=absent_delta)
+        return MolContrastiveOut(
+            pooled_delta=pooled_delta, s_con=s_con, r_con=r_con, absent_delta=absent_delta, s_con_perm=s_con_perm
+        )
