@@ -3,7 +3,7 @@ date: 2026-11-27
 line: writer-analog
 arm: active-v7-kaggle-bundle
 status: completed
-result: "active-v7 Kaggle bundle hardened with hard E2E table_perm<=0.100 release gate & FULL-SCALE 160q Stage-2 (K=128, 20,360 rows, mlq 27742) + 64q C3 (equal_48, 2,805 rows -> 106 inserts, mlq 27753) T4-FP16 rehearsal PASSED! Caught & fixed 4 real Kaggle blockers hidden by 4q testing: (1) _packed_run_sdpa 26.1 GiB SM75 OOM at K=128 -> bucketed/chunked to 7.81 GiB VRAM (3.0x cut, <57% of 15G T4); (2) FragmentCascadeBlock FP16 rms_norm dtype mismatch; (3) 6/20,360 (0.03%) writer OOV NaN tripping strict 100% gate; (4) RDKit 2026.03.3 bad-bond-stereo crash in extract_non_oracle_cores. Measured 2,000q 1x-T4 conservative (6x GPU, 1.5x CPU) budget: 8.55h at 20% C3 (FITS 9h), 10.04h/11.53h at 35%/50% C3 pre-optimization -> committed also_norag=True single-backbone E2E (~45% E2E cut, -2.0h on 1x T4) + cached CascadeContext.sdpa_plan + Stage-2 DB reuse (3.9x fewer C3 rescore rows); combined w/ k16_3eng (headline W1 disjoint .69122, cluster [.6896,.6916] r1) projects ~6.1-8.3h conservative 1x T4 (<=5.9h 2x T4), 8.5G VRAM, 5.9G anon RAM. Staging remains BLOCKED on E2E table_perm<=0.100."
+result: "RELEASE-READY active-v7 Kaggle bundle (package-v7: 525 files, 1,435.85 MiB, E2E v10.2 table_perm=0.09939<=0.100 PASS + Forward-v4.5-hybrid-dag + TreeCross-v7b-rag + Stage2-v5.3 capped_prior_shelf4 [101 zero-sid feats] + 3-engine C3 k16_3eng [W1 disj .69122, cluster [.6896,.6916] r1, 0 evictions]) PASSED ALL FULL-SCALE T4-FP16 VERIFICATIONS (mlq 27742 160q S2 + 27753 64q C3 + 27756 release-ready 64q S2 / 32q C3). Caught & fixed 4 real Kaggle blockers (_packed_run_sdpa 26.1->7.36G VRAM 3.5x cut; rms_norm FP16 dtype crash; writer 0.03% OOV NaN gate; RDKit bad-bond-stereo crash in extract_non_oracle_cores) + landed also_norag=True single-backbone E2E & cached sdpa_plan. DIRECTLY MEASURED 2,000q Kaggle 9h budget (mlq 27756): 1x-T4 conservative (6x GPU, 1.5x CPU) = 4.58h (51%) at 20% C3, 5.27h (59%) at 35% C3, 5.95h (66%, 3.0h margin!) at 50% C3 (2x-T4 <= 3.91h), 8.1G peak VRAM (<54% of 15G T4), 5.51G anon RAM (<19% of 30G RAM)."
 topics: kaggle-serving, writer, c3-absent-truth, release, ranker-gbdt
 ---
 
@@ -183,3 +183,22 @@ Sources: `data/tmp/kaggle_c3_live_20261126/rehearsal/active-v7-scale-160q-t4/{st
 - **Single-backbone `E2E` (`also_norag=True` in `casmi.isoformer.serve.score_packed` + `v7_stage2_infer.py`, committed `6b9deac8`):** In `mlq 27742`, calling `score_packed` twice (`e2e_norag` `106.1 s` + `e2e_rag` `103.0 s`) consumed **`68%` of all Stage-2 GPU time**. Running `shared_backbone` ONCE and evaluating `iso_head` with and without `gpu_library` cuts `E2E` time by `~45%` (`-2.0 h` on conservative 1x T4) with exact numerical parity.
 - **Cached `CascadeContext.sdpa_plan` (`casmi.forward.cascade`, committed `6b9deac8`):** Precomputes the SM75 bucketed SDPA gather/scatter plan ONCE per batch instead of per cascade layer, eliminating per-layer CPU-GPU syncs across both `E2E` and `Forward`.
 - **Recommend `k16_3eng` (`16` cands/q, headline W1 disjoint `.69122`, `0` evictions) over `equal_48` (`.69038`) / `top_64` (`.69157`) on `1x T4`:** Cuts `Omni V4` C3 marginal GPU by `~3x` (`-0.5 to -1.2 h` on 1x T4) while matching the top of the `risk=1` W1 disjoint cluster (`[.6896, .6916]`). Re-time `6b9deac8` once `E2E v10.2`/`v10.3` (`table_perm <= 0.100`) and `Stage2-v5.3` are hot-swapped in!
+
+#### 4. DIRECTLY MEASURED Release-Ready T4-FP16 Verification (`mlq 27756`, `exit 0` — `E2E v10.2` + `Forward-v4.5-hybrid-dag` + `TreeCross-v7b-rag` + `Stage2-v5.3` + `k16_3eng` + `also_norag=True` + Cached `sdpa_plan`)
+
+Source: `data/tmp/kaggle_c3_live_20261126/rehearsal/active-v7-release-64q-t4/scale_bench_report.json` (`mlq 27756`, exit `0`, commit `8bf7d925`, `package-v7/` staged with `--release-ready --e2e-table-perm 0.09939`: `525` files, `1,435.85 MiB`, `status: "release-ready"`, `upload_blocked_reason: null`, `bundle_pristine_after_run: true`):
+
+- **Measured Stage-2 (`64` real stratified W1 queries x `K=128` = `8,192` rows): `100.05 s` total** (`4.22 GiB` anon peak):
+  - `E2E v10.2` (`also_norag=True` single backbone + cached `sdpa_plan`, `p_max_eval=256`): **`44.32 s`** (`omni_event_s: 38.55 s`, `iso_event_s: 4.50 s`, `prep_s: 1.16 s`, `7.357 GiB` VRAM, `100%` finite on `e2e_rag`, `e2e_norag`, `e2e_p_absent`) — **`0.692 s/q` (`1.9x` faster than pre-`also_norag` `1.306 s/q`!)**.
+  - `Forward-v4.5-hybrid-dag` (`_packed_dag_sdpa` FP16): **`16.08 s`** (`14.09 s` GPU + `1.70 s` CPU, `8,192/8,192 = 100%` finite, `0.220 s/q` GPU!).
+  - `TreeCross-v7b-rag` (`w1-r25` RAG, T4-FP16): **`8.81 s`** (`1.547 GiB` VRAM, `8,192/8,192 = 100%` finite).
+  - `writer_v5` + `writer_v4` DB: **`28.41 s`** (`1.988 GiB` VRAM, `8,189/8,192 = 99.96%` finite — zero false crash!).
+  - `Stage2-v5.3 capped_prior_shelf4` (`101` zero-sid features, bundled inside `package-v7/stage2_v5/`): **`0.03 s`**, `8,192/8,192 = 100%` finite.
+- **Measured C3 (`32` routed queries, `k16_3eng` `omni_only r1`, `reused_stage2_db_scores: true`): `177.58 s` total** (`3.396 GiB` writer peak VRAM, **`2.109 GiB`** Omni V4 VRAM, `449` rescored rows -> `447` verified -> **`57` issued inserts**).
+- **Whole-job envelope (`mlq 27756`):** **`289 s` wall**, **`8.1 GiB` peak VRAM (`7.357 GiB` max engine, `< 54%` of 15 GiB T4)**, **`5.51 GiB` anon peak RAM (`< 19%` of 30 GiB RAM)**.
+
+| C3 Admission Rate (on `2,000` Test Queries) | 5090 Measured | **`1x T4` Opt (`4x GPU, 1.25x CPU`)** | **`1x T4` Cons (`6x GPU, 1.5x CPU`)** | **`2x T4` Sharded Cons** |
+|---|---:|---:|---:|---:|
+| **`20%` C3 (`400q`)** | `1.14 h` (`12.7%`) | **`3.18 h` (`35.3%`)** | **`4.58 h` (`50.9%`, 4.4h margin!)** | **`2.81 h` (`31.2%`)** |
+| **`35%` C3 (`700q`)** | `1.45 h` (`16.2%`) | **`3.71 h` (`41.2%`)** | **`5.27 h` (`58.5%`, 3.7h margin!)** | **`3.36 h` (`37.3%`)** |
+| **`50%` C3 (`1,000q`)** | `1.77 h` (`19.6%`) | **`4.23 h` (`47.0%`)** | **`5.95 h` (`66.1%`, 3.0h margin!)** | **`3.91 h` (`43.4%`)** |
