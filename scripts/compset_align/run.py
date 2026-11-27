@@ -27,6 +27,19 @@ ARMS = (
     "competitive_corrected", "minority_corrected", "tight_linear_raw",
 )
 INPUT_ID = ["qid", "ik14"]
+COMPARISONS = (
+    ("tight_raw", "continuous_raw"),
+    ("tight_raw", "tight_linear_raw"),
+    ("continuous_raw", "competitive_raw"),
+    ("continuous_raw", "minority_raw"),
+    ("continuous_raw", "continuous_corrected"),
+    ("continuous_corrected", "competitive_corrected"),
+    ("continuous_corrected", "minority_corrected"),
+)
+FUSION_ARMS = (
+    "tight_raw", "continuous_raw", "spread_raw", "odds_raw", "competitive_raw", "minority_raw",
+    "continuous_corrected", "competitive_corrected", "minority_corrected",
+)
 
 
 def evidence_group(scans, position: np.ndarray, molecules: list, keys: np.ndarray, formula: str | None):
@@ -155,7 +168,15 @@ def read(data: Path, out: Path):
             other, sources = scores(perm)
             swap = (perm, other)
             paths.extend([*sources, *perm.inputs])
-        result, queries = evaluate(panel, own, ARMS, swap=swap, four_archive=archived[panel.name])
+        old = frontier_path.with_name(f"{panel.name}.json")
+        archive_seal = json.loads(old.read_text())
+        old_queries = signed(old.with_name(f"{panel.name}-queries.parquet"), archive_seal["inputs"]["outputs"][0])
+        paths.extend((old, old_queries))
+        result, queries = evaluate(
+            panel, own, ARMS, swap=swap, four_archive=archived[panel.name],
+            four_rr=pl.read_parquet(old_queries, columns=["qid", "four_engine_oof"]),
+            fusion_signals=FUSION_ARMS, comparisons=COMPARISONS,
+        )
         query_path = out / f"{panel.name}-queries.parquet"
         queries.write_parquet(query_path)
         reports[panel.name] = result
