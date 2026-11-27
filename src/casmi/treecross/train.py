@@ -59,6 +59,8 @@ class TreeCrossTrainConfig:
     include_hard_rivals: bool = True
     include_single_owners: bool = True
     mass_balanced: bool = True
+    mo_mass_bin_probs: tuple[float, float, float, float] = (0.70, 0.20, 0.035, 0.065)
+    so_mass_bin_probs: tuple[float, float, float, float] = (0.38, 0.32, 0.13, 0.17)
     minor_adduct_boost: float = 2.0
     n_switch_per_owner: int = 2
     n_gen_per_owner: int = 1
@@ -86,6 +88,9 @@ class TreeCrossTrainConfig:
     use_cleaved_bond: bool = True
     use_intensity_budget: bool = True
     use_yield_head: bool = True
+    use_ssmax: bool = False
+    use_p2a_hit_bias: bool = False
+    perm_scale_norm: bool = False
     frag_dropout: float = 0.08
     use_v4_copy_veto: bool = True
     dropout: float = 0.10
@@ -148,7 +153,7 @@ def _build_optimizers(model: TreeCrossFormer, cfg: TreeCrossTrainConfig):
             continue
         if p.ndim == 2 and min(p.shape) >= 32 and not any(s in name for s in skip_sub):
             muon_p.append(p)
-        elif p.ndim >= 2 and "emb" not in name and "fp_weight" not in name:
+        elif p.ndim >= 2 and not any(t in name for t in ("emb", "fp_weight", "hit_bias", "bond_bias")):
             adam_decay.append(p)
         else:
             adam_nodecay.append(p)
@@ -221,6 +226,8 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
         use_intensity_budget=cfg.use_intensity_budget,
         use_yield_head=cfg.use_yield_head,
         use_view_bridge=(cfg.bridge_pairs > 0 or cfg.cv_groups > 0 or cfg.view_bridge_weight > 0.0),
+        use_ssmax=cfg.use_ssmax,
+        use_p2a_hit_bias=cfg.use_p2a_hit_bias,
         frag_dropout=cfg.frag_dropout,
         dropout=cfg.dropout,
     )
@@ -237,8 +244,8 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             include_hard_rivals=cfg.include_hard_rivals,
             include_single_owners=cfg.include_single_owners,
             e180_weight=cfg.e180_weight,
-            mo_mass_bin_probs=(0.70, 0.20, 0.035, 0.065) if cfg.mass_balanced else None,
-            so_mass_bin_probs=(0.38, 0.32, 0.13, 0.17) if cfg.mass_balanced else None,
+            mo_mass_bin_probs=tuple(cfg.mo_mass_bin_probs) if cfg.mass_balanced else None,
+            so_mass_bin_probs=tuple(cfg.so_mass_bin_probs) if cfg.mass_balanced else None,
             minor_adduct_boost=cfg.minor_adduct_boost,
             use_clean_series_guard=True,
             v4_copy_scans_path=DEFAULT_V4_COPY_SCANS if cfg.use_v4_copy_veto else None,
@@ -469,6 +476,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 perm_var_weight=cfg.perm_var_weight,
                 perm_pair_weight=cfg.perm_pair_weight,
                 perm_cov_weight=cfg.perm_cov_weight,
+                perm_scale_norm=cfg.perm_scale_norm,
                 bi_weight=cfg.bi_weight,
                 bi_iso_frac=cfg.bi_iso_frac,
                 bi_perm_weight=cfg.bi_perm_weight,
@@ -632,6 +640,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--no-cleaved-bond", action="store_true")
     p.add_argument("--no-intensity-budget", action="store_true")
     p.add_argument("--no-yield-head", action="store_true")
+    p.add_argument("--use-ssmax", action="store_true")
+    p.add_argument("--use-p2a-hit-bias", action="store_true")
+    p.add_argument("--perm-scale-norm", action="store_true")
+    p.add_argument("--ce-dropout", type=float, default=0.50)
+    p.add_argument("--mo-mass-probs", type=str, default="0.70,0.20,0.035,0.065")
+    p.add_argument("--so-mass-probs", type=str, default="0.38,0.32,0.13,0.17")
     p.add_argument("--frag-dropout", type=float, default=0.08)
     p.add_argument("--no-v4-copy-veto", action="store_true")
     p.add_argument("--no-hard-rivals", action="store_true")
@@ -705,6 +719,12 @@ def main(argv: list[str] | None = None) -> None:
         use_cleaved_bond=not args.no_cleaved_bond,
         use_intensity_budget=not args.no_intensity_budget,
         use_yield_head=not args.no_yield_head,
+        use_ssmax=args.use_ssmax,
+        use_p2a_hit_bias=args.use_p2a_hit_bias,
+        perm_scale_norm=args.perm_scale_norm,
+        ce_dropout=args.ce_dropout,
+        mo_mass_bin_probs=tuple(float(x) for x in args.mo_mass_probs.split(",")),
+        so_mass_bin_probs=tuple(float(x) for x in args.so_mass_probs.split(",")),
         frag_dropout=args.frag_dropout,
         use_v4_copy_veto=not args.no_v4_copy_veto,
         include_hard_rivals=not args.no_hard_rivals,

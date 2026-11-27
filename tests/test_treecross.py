@@ -689,6 +689,73 @@ def test_treecross_v6b_library_rag_adapter_zero_init_and_aux_loss():
     assert model.lib_readout.analog_out.weight.grad.abs().sum().item() > 0.0
 
 
+def test_treecross_v7_ssmax_p2a_hit_bias_perm_scale_norm_and_ce_nan():
+    """Verify v7 SSMax small-N positivity, L1/L2 p2a_hit_bias grad flow, scale-normalized perm_pair, and ce=NaN parity."""
+    from casmi.treecross.model import _qk_ssmax_scale
+
+    # 1. Small-N SSMax positivity: strictly >= 0.25 even for N=1,2 and extreme alpha!
+    log_s = torch.zeros(4)
+    alpha_extreme = torch.full((4,), 10.0)
+    kv_small = torch.tensor([[True, False, False, False], [True, True, False, False], [True, True, True, True]])
+    sc_small = _qk_ssmax_scale(log_s, alpha_extreme, kv_small, torch.float32)
+    assert torch.isfinite(sc_small).all() and (sc_small >= 0.25).all()
+    kv_large = torch.ones((1, 64), dtype=torch.bool)
+    sc_large = _qk_ssmax_scale(log_s, torch.zeros(4), kv_large, torch.float32)
+    sc_tiny = _qk_ssmax_scale(log_s, torch.zeros(4), torch.tensor([[True, True] + [False] * 62]), torch.float32)
+    assert (sc_large > sc_tiny).all()
+
+    # 2. L0/L1/L2 p2a_hit_bias + SSMax forward/backward & finite grads + ce=NaN parity!
+    torch.manual_seed(31)
+    cfg = _tiny_cfg()
+    cfg.cross_layers = 3
+    cfg.use_yield_head = True
+    cfg.use_tree_bias = False
+    cfg.use_ssmax = True
+    cfg.use_p2a_hit_bias = True
+    model = TreeCrossFormer(cfg).train()
+    batch = _synthetic_batch(u_groups=2, k_mem=2, cands=4, p_max=12, perm_queries=4)
+    batch["frag_atoms"][:, :, :6, :4] = True
+    out = model(batch, compute_aux=True, compute_perm=True, k_mem=2)
+    lo = compute_treecross_loss(out, batch, u_groups=2, k_mem=2, perm_scale_norm=True)
+    assert torch.isfinite(lo.total)
+    lo.total.backward()
+    for li, layer in enumerate(model.layers):
+        assert layer.p2a_hit_bias is not None and layer.p2a_hit_bias.grad is not None
+        assert layer.p2a_hit_bias.grad.abs().sum().item() > 0.0, f"L{li}.p2a_hit_bias got zero grad"
+        assert layer.p2a.log_scale is not None and layer.p2a.log_scale.grad is not None
+        assert layer.p2a.log_scale.grad.abs().sum().item() > 0.0, f"L{li}.p2a.log_scale got zero grad"
+
+    # ce=NaN parity: masking all CE to NaN produces strictly finite scores (no NaN leak!)
+    model.eval()
+    batch_noce = {k: (v.clone() if isinstance(v, torch.Tensor) else v) for k, v in batch.items()}
+    batch_noce["ce"].fill_(float("nan"))
+    batch_noce["s_ce"].fill_(float("nan"))
+    with torch.no_grad():
+        out_noce = model(batch_noce)
+    assert torch.isfinite(out_noce.score).all()
+
+    # 3. Scale-normalized `perm_scale_norm=True` catches tiny 0.01-scale prior inside flat sd_p=0.011!
+    B_q, C = 4, 4
+    base = torch.randn((B_q, C), dtype=torch.float32) * 1.0
+    tiny_prior = torch.tensor([[0.015, -0.010, 0.005, -0.010]], dtype=torch.float32).expand(4, C)
+    dummy = dict(
+        poe_bias=torch.zeros((B_q, C)),
+        z_spec=torch.nn.functional.normalize(torch.randn(B_q, 8), dim=-1),
+        z_mol=torch.nn.functional.normalize(torch.randn(8, 8), dim=-1),
+        log_tau_bi=torch.tensor(2.0),
+        aux_peak_pred=None,
+    )
+    l_old = compute_treecross_loss(
+        TreeCrossOut(score=base, score_perm=tiny_prior, **dummy),
+        batch, u_groups=2, k_mem=2, bi_weight=0.0, aux_peak_weight=0.0, perm_scale_norm=False,
+    )
+    l_new = compute_treecross_loss(
+        TreeCrossOut(score=base, score_perm=tiny_prior, **dummy),
+        batch, u_groups=2, k_mem=2, bi_weight=0.0, aux_peak_weight=0.0, perm_scale_norm=True,
+    )
+    assert l_new.perm_pair.item() > 20.0 * l_old.perm_pair.item() and l_new.perm_pair.item() > 0.25
+
+
 @pytest.mark.slow(reason="Muon inductor compile on CPU")
 def test_treecross_optimizer_and_ema_step():
     from casmi.training import EMA, set_lr_scale

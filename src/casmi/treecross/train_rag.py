@@ -76,6 +76,9 @@ def run_train_rag(
         mc.setdefault("use_cleaved_bond", True)
         mc.setdefault("use_intensity_budget", True)
         mc.setdefault("use_yield_head", True)
+        mc.setdefault("use_view_bridge", False)
+        mc.setdefault("use_ssmax", False)
+        mc.setdefault("use_p2a_hit_bias", False)
         mc.setdefault("frag_dropout", 0.0)
         mc.setdefault("grad_checkpoint_layers", False)
         mc["use_library_rag"] = True
