@@ -600,6 +600,24 @@ def run_legacy_stage1_and_stage2(
     return rec
 
 
+def _load_v7_infer():
+    """Load local `kaggle/writer/v7_stage2_infer.py` directly (avoids shadowing by PyPI `kaggle` package)."""
+    import importlib.util
+
+    kw_dir = Path(__file__).resolve().parents[2] / "kaggle/writer"
+    if str(kw_dir) not in sys.path:
+        sys.path.insert(0, str(kw_dir))
+    mod_name = "_casmi_local_v7_stage2_infer"
+    if mod_name in sys.modules:
+        return sys.modules[mod_name]
+    spec = importlib.util.spec_from_file_location(mod_name, kw_dir / "v7_stage2_infer.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[mod_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def pack_shortlist_for_v7(
     work_dir: Path,
     e2e_backbone: Path = DEFAULT_E2E_BACKBONE,
@@ -614,7 +632,9 @@ def pack_shortlist_for_v7(
     from casmi.isoformer.library_live import build_live_library, hybrid_binding
     from casmi.omni import evaluate as oeval
     from casmi.spectra import SpectrumStore
-    from kaggle.writer.v7_stage2_infer import _upgrade_live_library_to_v3
+
+    v7_infer = _load_v7_infer()
+    _upgrade_live_library_to_v3 = v7_infer._upgrade_live_library_to_v3
 
     sub = pl.read_parquet(work_dir / "shortlist_k128.parquet").sort(list(KEYS))
     queries = pl.read_parquet(work_dir / "queries.parquet").filter(pl.col("spectra").is_not_null()).sort("qid")
@@ -735,11 +755,11 @@ def score_active_engines(
     from casmi import receipt
     from casmi.isoformer.serve import score_packed
     from casmi.spectra import SpectrumStore
-    from kaggle.writer.v7_stage2_infer import (
-        _score_forward_live,
-        _score_treecross_live,
-        _score_writers_db_live,
-    )
+
+    v7_infer = _load_v7_infer()
+    _score_forward_live = v7_infer._score_forward_live
+    _score_treecross_live = v7_infer._score_treecross_live
+    _score_writers_db_live = v7_infer._score_writers_db_live
 
     out_dir = work_dir / "active_scores"
     out_dir.mkdir(parents=True, exist_ok=True)
