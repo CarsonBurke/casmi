@@ -1,4 +1,9 @@
-"""Thin copy-closed spectral-library RAG adapter (`TreeCross-v6b`) reusing certified v3 `LibrarySidecar` & `LibraryDonorReadout`."""
+"""Copy-closed spectral-library RAG adapter (`TreeCross-v6b`) reusing certified v3 `LibrarySidecar` & `LibraryDonorReadout`.
+
+Key property: separates formula-grouped backbone encoding (`h_base`, 3D `ann`, exact multi-scan fragment match) from
+full-bag `LibraryDonorReadout` (all formulas & candidates of a bag together so `ctx_gap`/`ctx_fgap`/`tan_rel` have
+zero cross-formula chunk distortion and `norag` + `rag` scores come from ONE backbone pass!).
+"""
 
 from __future__ import annotations
 
@@ -25,16 +30,7 @@ def assemble_sidecar_for_treecross(
     peak_local_pos: np.ndarray,
     peak_valid: np.ndarray,
 ) -> LibraryEvidence:
-    """Assemble certified `LibraryEvidence` directly from a v3 `LibrarySidecar` in TreeCross batch layout.
-
-    Parameters
-    ----------
-    bag_ids : (B,) int64 native bag IDs (`-1` for padded bags)
-    cand_rows : (B, C) int64 native candidate row IDs (`-1` for padded candidates)
-    peak_sid : (B, P) int64 physical acquisition row IDs matching `sidecar.scan_keys` (`-1` for padded peaks)
-    peak_local_pos : (B, P) int64 local peak index inside each physical scan (`-1` for padded peaks)
-    peak_valid : (B, P) bool active peak mask
-    """
+    """Assemble certified `LibraryEvidence` directly from a v3 `LibrarySidecar` in TreeCross full-bag layout."""
     bag_ids = np.asarray(bag_ids, dtype=np.int64)
     cand_rows = np.asarray(cand_rows, dtype=np.int64)
     peak_sid = np.asarray(peak_sid, dtype=np.int64)
@@ -98,12 +94,56 @@ def assemble_sidecar_for_treecross(
     )
 
 
+def apply_rag_head(
+    model,
+    h_base: torch.Tensor,
+    library: LibraryEvidence,
+    peak_valid: torch.Tensor,
+    cand_valid: torch.Tensor,
+    w_peak: torch.Tensor,
+    cand_formula_id: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, LibraryReadoutOut]:
+    """Run full-bag `LibraryDonorReadout` + frozen `final_ln`/`score_head` directly on cached `h_base (B, C, d)`."""
+    assert model.lib_readout is not None
+    with torch.autocast(h_base.device.type, enabled=False):
+        lib_out = model.lib_readout.forward_detailed(
+            library, peak_valid, cand_valid, cand_valid, w_peak, cand_formula_id=cand_formula_id
+        )
+        h = h_base.float() + lib_out.pooled.float()
+        if model.post_cand is not None:
+            h = model.post_cand(h, cand_valid, cand_valid)
+        sc = model.score_head(model.final_ln(h)).squeeze(-1)
+        if lib_out.r_lib is not None:
+            sc = sc + lib_out.r_lib.float()
+        return sc, lib_out
+
+
+def multi_truth_list_ce(
+    logits: torch.Tensor,
+    is_true: torch.Tensor,
+    cand_valid: torch.Tensor,
+) -> torch.Tensor:
+    """Listwise cross-entropy supporting >=1 true candidates per bag (uniform target over true rows)."""
+    with torch.autocast(logits.device.type, enabled=False):
+        log_p = F.log_softmax(logits.float().masked_fill(~cand_valid, -1e9), dim=-1)
+        t_f = (is_true & cand_valid).float()
+        t_cnt = t_f.sum(dim=-1, keepdim=True)
+        has_t = (t_cnt.squeeze(-1) > 0.5) & (cand_valid.sum(dim=-1) >= 2)
+        if not has_t.any():
+            return logits.new_zeros((), dtype=torch.float32)
+        y = t_f / t_cnt.clamp(min=1.0)
+        ce_q = -(y * torch.where(is_true & cand_valid, log_p, 0.0)).sum(dim=-1)
+        return (ce_q * has_t.float()).sum() / has_t.float().sum().clamp(min=1.0)
+
+
 def compute_rag_aux_loss(
     lib_out: LibraryReadoutOut | None,
     readout: LibraryDonorReadout | None,
     elig: torch.Tensor,
     truth_slot: torch.Tensor,
     valid_q: torch.Tensor,
+    *,
+    is_true: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Compute decoupled analog + exact auxiliary ranking CE (`lib_aux_ce`) matching `isoformer`."""
     zero = elig.new_zeros((), dtype=torch.float32)
@@ -114,14 +154,20 @@ def compute_rag_aux_loss(
         ok_a = valid_q & lib_out.has_analog
         if ok_a.any():
             tau_a = torch.exp(readout.log_tau_analog.float().clamp(-2.0, 3.0))
-            logits_a = (tau_a * lib_out.s_analog.float()).masked_fill(~elig, -1e9)
-            ce_a = F.cross_entropy(logits_a, truth_slot, reduction="none")
-            loss = loss + (ce_a * ok_a.float()).sum() / ok_a.float().sum().clamp(min=1.0)
+            logits_a = tau_a * lib_out.s_analog.float()
+            if is_true is not None:
+                loss = loss + multi_truth_list_ce(logits_a[ok_a], is_true[ok_a], elig[ok_a])
+            else:
+                ce_a = F.cross_entropy(logits_a.masked_fill(~elig, -1e9), truth_slot, reduction="none")
+                loss = loss + (ce_a * ok_a.float()).sum() / ok_a.float().sum().clamp(min=1.0)
     if lib_out.has_exact is not None and readout.log_tau_exact is not None:
         ok_e = valid_q & lib_out.has_exact
         if ok_e.any():
             tau_e = torch.exp(readout.log_tau_exact.float().clamp(-2.0, 3.0))
-            logits_e = (tau_e * lib_out.s_exact.float()).masked_fill(~elig, -1e9)
-            ce_e = F.cross_entropy(logits_e, truth_slot, reduction="none")
-            loss = loss + (ce_e * ok_e.float()).sum() / ok_e.float().sum().clamp(min=1.0)
+            logits_e = tau_e * lib_out.s_exact.float()
+            if is_true is not None:
+                loss = loss + multi_truth_list_ce(logits_e[ok_e], is_true[ok_e], elig[ok_e])
+            else:
+                ce_e = F.cross_entropy(logits_e.masked_fill(~elig, -1e9), truth_slot, reduction="none")
+                loss = loss + (ce_e * ok_e.float()).sum() / ok_e.float().sum().clamp(min=1.0)
     return loss

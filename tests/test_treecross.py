@@ -630,7 +630,34 @@ def test_treecross_v6b_library_rag_adapter_zero_init_and_aux_loss():
     assert out_norag.lib_out is None and out_rag.lib_out is not None
     assert torch.allclose(out_norag.score, out_rag.score, atol=1e-6)
 
-    # 2. Training forward + main CE + compute_rag_aux_loss sends finite non-zero grads to lib_readout!
+    # 2. Exact equivalence between `model(batch, library=ev)` and frozen-backbone `return_h=True` + `apply_rag_head(...)`!
+    from casmi.treecross.rag import apply_rag_head, multi_truth_list_ce
+
+    with torch.no_grad():
+        for p in model.lib_readout.parameters():
+            p.add_(0.05)
+        out_full = model(batch, library=ev)
+        out_h = model(batch, library=None, return_h=True)
+        assert out_h.h_base is not None
+        sc_cached, lib_cached = apply_rag_head(
+            model, out_h.h_base, ev, batch["peak_valid"], batch["cand_valid"], batch["w"]
+        )
+        assert torch.allclose(out_full.score, sc_cached, atol=1e-5)
+        assert torch.allclose(out_full.lib_out.pooled, lib_cached.pooled, atol=1e-5)
+        if out_full.lib_out.r_lib is not None:
+            assert torch.allclose(out_full.lib_out.r_lib, lib_cached.r_lib, atol=1e-5)
+
+    # 3. `multi_truth_list_ce` matches single-positive F.cross_entropy and handles multi-positive bags cleanly
+    logits_mt = torch.tensor([[2.0, 1.0, -1.0, 0.0], [0.5, 1.5, 2.5, -2.0]])
+    cv_mt = torch.tensor([[True, True, True, False], [True, True, True, True]])
+    it_single = torch.tensor([[True, False, False, False], [False, True, False, False]])
+    ce_ref = torch.nn.functional.cross_entropy(logits_mt.masked_fill(~cv_mt, -1e9), torch.tensor([0, 1]))
+    assert torch.allclose(multi_truth_list_ce(logits_mt, it_single, cv_mt), ce_ref, atol=1e-6)
+    it_multi = torch.tensor([[True, False, False, False], [False, True, True, False]])
+    ce_multi = multi_truth_list_ce(logits_mt, it_multi, cv_mt)
+    assert torch.isfinite(ce_multi) and ce_multi.item() < ce_ref.item()
+
+    # 4. Training forward + main CE + compute_rag_aux_loss sends finite non-zero grads to lib_readout!
     model.train()
     model.zero_grad(set_to_none=True)
     out_tr = model(batch, library=ev, compute_perm=True)

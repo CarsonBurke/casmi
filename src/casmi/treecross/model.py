@@ -104,6 +104,7 @@ class TreeCrossOut(NamedTuple):
     yield_logits: torch.Tensor | None = None  # (B_q, C, P) intensity-free per-peak log-yield logits
     frag_dropped: torch.Tensor | None = None  # (B_q,) bool group-level frag_dropout mask
     lib_out: LibraryReadoutOut | None = None  # optional copy-closed spectral-library RAG readout (`v6b`)
+    h_base: torch.Tensor | None = None  # optional pre-RAG CrossHead representation `(B_q, C, d_cross)`
 
 
 class NormalizedFpEncoder(nn.Module):
@@ -890,7 +891,8 @@ class TreeCrossFormer(nn.Module):
         disable_tree_bias: bool = False,
         disable_mist_bias: bool = False,
         checkpoint_layers: bool = False,
-    ) -> tuple[torch.Tensor, torch.Tensor | None, LibraryReadoutOut | None]:
+        return_h: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor | None, LibraryReadoutOut | None, torch.Tensor | None]:
         B_q, P = mz.shape
         C = cand_mol.shape[1]
         N_mol = mol_atoms.shape[0]
@@ -1065,6 +1067,7 @@ class TreeCrossFormer(nn.Module):
             h_flat = h_flat + self.budget_proj(b_feat.to(h_flat.dtype))
 
         h = h_flat.view(B_q, C, -1)
+        h_base_out = h if return_h else None
         lib_out: LibraryReadoutOut | None = None
         if self.lib_readout is not None and library is not None:
             lib_out = self.lib_readout.forward_detailed(
@@ -1078,7 +1081,7 @@ class TreeCrossFormer(nn.Module):
             sc = self.score_head(self.final_ln(h.float())).squeeze(-1)
             if lib_out is not None and lib_out.r_lib is not None:
                 sc = sc + lib_out.r_lib.float()
-        return sc, yield_logits, lib_out
+        return sc, yield_logits, lib_out, h_base_out
 
     def forward(
         self,
@@ -1090,6 +1093,7 @@ class TreeCrossFormer(nn.Module):
         disable_mist_bias: bool = False,
         compute_aux: bool = False,
         compute_perm: bool = False,
+        return_h: bool = False,
         k_mem: int = 2,
     ) -> TreeCrossOut:
         mz = batch["mz"]
@@ -1140,7 +1144,7 @@ class TreeCrossFormer(nn.Module):
             frag_atoms_in = frag_atoms_in & keep_q[:, None, None, None]
 
         # 2. Score real `(B_q, C)` pairs
-        score, yield_logits, lib_out = self._score_cross(
+        score, yield_logits, lib_out, h_base_out = self._score_cross(
             qp,
             mz,
             batch["pmz"],
@@ -1168,6 +1172,7 @@ class TreeCrossFormer(nn.Module):
             disable_tree_bias=disable_tree_bias,
             disable_mist_bias=disable_mist_bias,
             checkpoint_layers=self.cfg.grad_checkpoint_layers,
+            return_h=return_h,
         )
 
         # 3. Optional checkpointed wrong-formula swapped-spectrum pass (`B_perm` slice, bit-exact `perm_ann`, exact `match_fragments`)
@@ -1193,7 +1198,7 @@ class TreeCrossFormer(nn.Module):
                 _qp, _mz, _pmz, _w, _pv, _si, _add, _pol, _ce, _ann,
                 _ma, _mav, _mba, _mhet, _mnf, _cm, _cv, _fc, _fs, _fa,
             ):
-                sc_p, _, _ = self._score_cross(
+                sc_p, _, _, _ = self._score_cross(
                     _qp, _mz, _pmz, _w, _pv, _si, _add, _pol, _ce, _ann, n_scans_cap,
                     _ma, _mav, _mba, _mhet, _mnf, _cm, _cv, _fc, _fs, _fa,
                     disable_tree_bias=disable_tree_bias,
@@ -1249,4 +1254,5 @@ class TreeCrossFormer(nn.Module):
             yield_logits=yield_logits,
             frag_dropped=frag_dropped,
             lib_out=lib_out,
+            h_base=h_base_out,
         )
