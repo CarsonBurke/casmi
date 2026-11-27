@@ -3871,6 +3871,57 @@ are independent of fitting and reuse the source
 checkpoint receipt and existing geometry stores.
 [Experiment](experiments/2026-11-26_codex-compset-align_competitive-peaks.md)
 
+### Frozen forward differential autopsy
+
+`data/tmp/codex_fwd_gap_20261126/autopsy/` holds a 1.15 MB pair table on
+2,622 signed W1, NP500 and H1 drawing pairs and a 147 KB report with
+source, exposure, acquisition, fragment geometry, intensity, likelihood
+counterfactuals, H1 reciprocal ranks, and input digests. Build with
+`python -m scripts.fwd_gap.analyze --out data/tmp/codex_fwd_gap_20261126/autopsy`.
+The audit reuses the recorded v2 and v3.1 pair and peak replays and the
+packed candidate graph and scan stores. The consumer is the
+[differential autopsy](experiments/2026-11-26_codex-fwd-gap_differential-autopsy.md).
+
+Its `np-kernel-exact/` follow-up holds 143 paired margin rows (26 KB) and
+a 10 KB receipt binding the two frozen checkpoints, compact W1 addresses,
+archived per-edge allocations and scores under common tight support.
+`scripts/fwd_gap/common_kernel.py` builds it using 702 original candidate
+acquisitions. [Common-kernel and corpus-coverage record](experiments/2026-11-26_codex-fwd-gap_np-kernel-density.md)
+
+`np-density/` holds 143 pair rows (193 KB) and a 46 KB receipt with
+owner-unique Morgan r2/2048 proximity and counts from the two exact fit
+inventories. `scripts/fwd_gap/corpus_density.py` reuses the archive ledgers,
+registered descriptors and flat-kernel pair read. The companion record
+reports both actual training drawing conventions and the same-spelling
+owner control.
+
+`drawing-fit/` holds 4.2 GiB of compressed, paired training tapes across
+240,400 guarded owners, 1,601,698 acquisitions and 812 physical updates.
+`scripts/fwd_gap/draw_fit.py` streams the source positive epoch and existing
+original corpus graph cache into common shape caps. `admission.json`
+binds owner, exact acquisition, overlap and step digests. The two
+representations share byte-identical packed spectral fields. The consumer
+is `scripts/fwd_gap/fit.py`.
+[Allocation causal fit](experiments/2026-11-26_codex-fwd-gap_allocation-causal-fit.md)
+
+`device-rebind.json` is a 67 KB, boot-local mapping of 171 exact source
+paths after the Btrfs device number changed from 33 to 55. The builder
+`scripts/fwd_gap/rebind.py` validates the four stable stamp fields and
+every available archived content digest. Consumers are the allocation
+fit and report jobs that explicitly supply `CASMI_FILE_IDENTITY_REBIND`.
+The archived fit, feature and held manifests retain their original bytes.
+
+`runs/forward/v31-allocation-{native,original}-{scan,owner}/` holds four
+27 MiB fit packages with one EMA endpoint, signed training config and
+schedule per arm. Builders are `scripts/fwd_gap/fit.py` and the shared
+resident Forward-v3 trainer. The `allocation-*-scores/` directories
+under the scratch root hold four fixed five-panel tapes (8.9 MiB each),
+with sealed per-arm reports (632 KiB each). `allocation-factorial/`
+(280 KiB) binds 2,081 fixed pairs and query reciprocal ranks to the paired
+main effects and interaction. `allocation-tight-shape/` (32 KiB) binds
+143 NP pair records to the common flat fit read. `fit_eval.py` and
+`allocation_read.py` build the comparison artifacts.
+
 ### Shared-yield frozen diagnosis
 
 `data/tmp/codex_shared_yield_20261126/stage/` contains the signed compact

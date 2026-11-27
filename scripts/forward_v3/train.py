@@ -41,28 +41,37 @@ class AugmentedForward(RaggedModel):
 
     def _forward_tensor(self, v):
         if self.training:
-            mask = torch.rand((self.shape.uspectra, 1), device=v["s_ce"].device) < CE_MISSING
+            mask = ((v["ce_drop"] > 0)[:, None] if "ce_drop" in v else
+                    torch.rand((self.shape.uspectra, 1), device=v["s_ce"].device) < CE_MISSING)
             v = v | {"s_ce": v["s_ce"].masked_fill(mask, torch.nan)}
         batch, matching = expand(v, self.shape)
         model = self.model
         indexed = {k: t.long() if k in INDEX_FIELDS else t for k, t in batch.items()}
         rows, glob, cond, _ = model._ion_logits(indexed)
         t = model.noise_logits(indexed, glob, cond)
-        return self.matcher(batch | matching, rows, t, model.offset_ppm, model.log_sigma_ppm,
-                            model.log_sigma_abs, edges=self.shape.edges, hits=self.hits, per_peak=model.per_peak_noise)
+        out = self.matcher(batch | matching, rows, t, model.offset_ppm, model.log_sigma_ppm,
+                           model.log_sigma_abs, edges=self.shape.edges, hits=self.hits, per_peak=model.per_peak_noise)
+        if "fit_weight" in v:
+            out["weighted_ll"] = (out["spec_ll"] * v["fit_weight"]).sum()
+        return out
 
 
 class Update(GraphedStep):
-    def __init__(self, model, kernel, optimizer, ema, batch, shape, average, pool):
+    def __init__(self, model, kernel, optimizer, ema, batch, shape, average, pool, *, fixed_observations=False):
         super().__init__(batch, 3, pool)
         self.model, self.kernel, self.optimizer, self.ema = model, kernel, optimizer, ema
         self.average = average
-        self.params = list(model.parameters())
+        self.params = ema.params
         self.peak = None
+        self.observations = None
         self.inputs = batch.views
         if model.per_peak_noise:
             self.peak = torch.empty((shape.upeaks, N_PEAK_FEATURES), device=batch.buf.device)
             self.inputs = batch.views | {"p_feat": self.peak}
+        if fixed_observations:
+            self.observations = torch.empty(shape.spectra + shape.uspectra, device=batch.buf.device)
+            fit_weight, ce_drop = self.observations.split((shape.spectra, shape.uspectra))
+            self.inputs = self.inputs | {"fit_weight": fit_weight, "ce_drop": ce_drop}
         self.totals = torch.zeros(8, device=batch.buf.device, dtype=torch.float64)
 
     def _prepare(self):
@@ -72,7 +81,7 @@ class Update(GraphedStep):
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
             out = self.kernel(self.inputs)
         valid = self.inputs["n"][1]
-        loss = -out["spec_ll"].sum()
+        loss = -out["spec_ll"].sum() if self.observations is None else -out["weighted_ll"]
         (loss / self.average).backward()
         with torch.no_grad():
             norm = torch.nn.utils.clip_grad_norm_(self.params, 1., foreach=True)
@@ -86,9 +95,11 @@ class Update(GraphedStep):
                 (~torch.isfinite(norm)).float(), gate, on.sum(),
             )).double())
 
-    def load_and_step(self, buf, peak):
+    def load_and_step(self, buf, peak, observations):
         if self.peak is not None:
             self.peak.copy_(peak, non_blocking=True)
+        if self.observations is not None:
+            self.observations.copy_(observations, non_blocking=True)
         self(buf)
 
 
@@ -109,7 +120,15 @@ def order_for(epoch, epoch_id, *, offset=0):
     return np.r_[first, order[~np.isin(order, first)]]
 
 
-def replay(epoch, sidecar, order, workers):
+def ce_drop_mask(scan_ids, epoch_id):
+    """Fixed 35% CE dropout keyed by physical scan and pass, independent of tiles."""
+    bits = np.asarray(scan_ids, dtype=np.uint64) + np.uint64((epoch_id + 1) * 0x9E3779B97F4A7C15 % (1 << 64))
+    bits = (bits ^ (bits >> 30)) * np.uint64(0xBF58476D1CE4E5B9)
+    bits = (bits ^ (bits >> 27)) * np.uint64(0x94D049BB133111EB)
+    return (bits ^ (bits >> 31)) < np.uint64(int(CE_MISSING * (1 << 64)))
+
+
+def replay(epoch, sidecar, order, workers, *, scan_weights=None, epoch_id=0):
     """Decompress the existing signed batch once and attach only its acquisition sidecar."""
     nphys = np.r_[0, np.cumsum(epoch.step_scan_count)]
     tape = epoch.steps
@@ -118,16 +137,23 @@ def replay(epoch, sidecar, order, workers):
         bucket = int(tape.bucket[idx])
         shape = epoch.shapes[bucket]
         buf = tape.load(idx, int(tape.nbytes[idx]))
-        if sidecar is None:
-            return idx, bucket, buf.pin_memory(), None
+        if sidecar is None and scan_weights is None:
+            return idx, bucket, buf.pin_memory(), None, None
         view = shape.views(buf)
         ids = epoch.roster[nphys[idx]:nphys[idx + 1], 1]
         scans, owners = np.unique(ids, return_inverse=True)
         if not np.array_equal(view["i_spec"][:len(ids)].numpy(), owners):
             raise ValueError("peak features do not bind the signed distinct scan ordering")
-        peak = torch.zeros((shape.upeaks, N_PEAK_FEATURES), dtype=torch.float32, pin_memory=True)
-        sidecar.copy(peak.numpy(), scans, view["s_peaks"][:len(scans)].numpy())
-        return idx, bucket, buf.pin_memory(), peak
+        peak, fixed = None, None
+        if sidecar is not None:
+            peak = torch.zeros((shape.upeaks, N_PEAK_FEATURES), dtype=torch.float32, pin_memory=True)
+            sidecar.copy(peak.numpy(), scans, view["s_peaks"][:len(scans)].numpy())
+        if scan_weights is not None:
+            fixed = torch.zeros(shape.spectra + shape.uspectra, dtype=torch.float32, pin_memory=True)
+            host = fixed.numpy()
+            host[:len(ids)] = scan_weights[nphys[idx]:nphys[idx + 1]]
+            host[shape.spectra:shape.spectra + len(scans)] = ce_drop_mask(scans, epoch_id)
+        return idx, bucket, buf.pin_memory(), peak, fixed
 
     jobs = iter(map(int, order))
     width = min(2, workers, grant())
@@ -221,20 +247,43 @@ def run(audit, epoch_path, features, out, workers, profile, admission, *, parent
         "lr": LR, "ce_missing": CE_MISSING, "peak_features": "native14" if cfg.noise_gate == "peak" else "none",
         "fit_peak_features": sidecar.digest,
     }
+    schedule = np.stack([order_for(epoch, e, offset=EPOCHS if parent is not None else 0) for e in range(epochs)])
+    return run_resident(epoch, sidecar, out, workers, profile, config, schedule, saved=saved)
+
+
+def run_resident(epoch, sidecar, out, workers, profile, config, schedule, *, saved=None, scan_weights=None,
+                 freeze=()):
+    """Execute the declared physical schedule with an optional shared acquisition replay."""
+    cfg = ForwardConfig(**config["model"])
+    max_updates = config["fixed_steps"]
+    epochs, per_epoch, scans = config["epochs"], config["steps_per_epoch"], config["fit_scans"]
+    if (schedule.shape != (epochs, per_epoch) or max_updates != epochs * per_epoch
+            or not np.array_equal(np.sort(schedule, axis=1), np.broadcast_to(np.arange(per_epoch), schedule.shape))
+            or (scan_weights is not None and scan_weights.shape != (scans,))):
+        raise ValueError("resident fit plan does not cover exactly one instance per signed acquisition and pass")
     out.mkdir(parents=True, exist_ok=False)
     receipt.write(out / "config.json", config)
     use_expandable_segments()
-    torch.manual_seed(SEED)
+    torch.manual_seed(config["seed"])
     torch.set_float32_matmul_precision("high")
     device = torch.device("cuda")
     if not torch.cuda.is_bf16_supported(including_emulation=False):
         raise RuntimeError("native BF16 is required")
     net = ForwardModel(cfg).to(device).train()
+    frozen_state = {}
     if saved is not None:
         load_parent(net, saved)
+        frozen_state = {name: saved["weights"][name] for name in freeze}
         del saved
-    params = list(net.parameters())
-    lr = torch.tensor(LR, device=device)
+    if freeze and set(frozen_state) != set(freeze):
+        raise ValueError("every frozen parameter needs a signed initializer")
+    for name in freeze:
+        net.get_parameter(name).requires_grad_(False)
+    active = {name: p for name, p in net.named_parameters() if p.requires_grad}
+    if freeze and sorted(active) != config["trainable"]:
+        raise ValueError("resident fit changed its declared trained parameter set")
+    params = list(active.values())
+    lr = torch.tensor(config["lr"], device=device)
     opt = torch.optim.AdamW(params, lr=lr, fused=True, capturable=True, weight_decay=.01)
     ema = EMA(params, decay=.994, fused=True)
     first = torch.cuda.graph_pool_handle()
@@ -243,10 +292,10 @@ def run(audit, epoch_path, features, out, workers, profile, admission, *, parent
         shape = replace(base, peak_feats=N_PEAK_FEATURES if net.per_peak_noise else 0)
         kernel = AugmentedForward(net, shape, epoch.hits)
         calls.append(Update(net, compile_static(kernel, variants=len(epoch.shapes), fullgraph=True),
-                            opt, ema, StaticBatch(base, device), shape, scans / per_epoch, lambda: first))
+                            opt, ema, StaticBatch(base, device), shape, scans / per_epoch, lambda: first,
+                            fixed_observations=scan_weights is not None))
 
     events = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(WINDOW)]
-    schedule = np.stack([order_for(epoch, e, offset=EPOCHS if parent is not None else 0) for e in range(epochs)])
     work = (schedule[0, :64],) if profile else schedule
     np.save(out / "schedule.npy", np.asarray(work), allow_pickle=False)
     step, warm, draws = 0, [], []
@@ -258,7 +307,9 @@ def run(audit, epoch_path, features, out, workers, profile, admission, *, parent
             window_start = before_next = time.monotonic()
             window_wait = 0.
             feature_reader = sidecar if net.per_peak_noise else None
-            for within, (idx, bucket, buf, peak) in enumerate(replay(epoch, feature_reader, order, workers)):
+            for within, (idx, bucket, buf, peak, observations) in enumerate(
+                replay(epoch, feature_reader, order, workers, scan_weights=scan_weights, epoch_id=e),
+            ):
                 window_wait += time.monotonic() - before_next
                 if idx != order[within]:
                     raise ValueError("physical replay moved a sealed training step")
@@ -267,10 +318,10 @@ def run(audit, epoch_path, features, out, workers, profile, admission, *, parent
                 if runner.calls == 0:
                     print(f"compile shape {bucket} at update {step}", flush=True)
                 cosine = .1 + .9 * (1 + math.cos(math.pi * step / max_updates)) / 2
-                lr.fill_(LR * min(1., (step + 1) / 120) * cosine)
+                lr.fill_(config["lr"] * min(1., (step + 1) / 120) * cosine)
                 begin, end = events[len(flags) - 1]
                 begin.record()
-                runner.load_and_step(buf, peak)
+                runner.load_and_step(buf, peak, observations)
                 end.record()
                 if runner.calls == runner.warmup and all(call.graph is None for call in calls):
                     torch.cuda.synchronize()
@@ -312,7 +363,7 @@ def run(audit, epoch_path, features, out, workers, profile, admission, *, parent
         if not warm or not all(call.graph is not None for call in calls):
             raise RuntimeError("both training shapes must execute a captured update")
         final = {
-            "format": FORMAT, "step": step, "guard": config["guard"], "epoch_tape": epoch.receipt,
+            "format": config["format"], "step": step, "guard": config["guard"], "epoch_tape": epoch.receipt,
             "epoch_draws": draws, "distinct_scans": scans if not profile else draws[0],
             "schedule": receipt.file_digest(out / "schedule.npy"), "wall_s": time.monotonic() - start,
             "cuda_p50_ms": float(np.median(warm)), "cuda_p90_ms": float(np.quantile(warm, .9)),
@@ -321,6 +372,11 @@ def run(audit, epoch_path, features, out, workers, profile, admission, *, parent
             "loader_wait_s": sum(waits), "profile": profile,
             "updates": updated,
         }
+        if freeze:
+            if any(not torch.equal(net.get_parameter(name).detach().cpu(), value)
+                   for name, value in frozen_state.items()):
+                raise RuntimeError("fit changed frozen observation parameters")
+            final["frozen"] = config["frozen"]
         if not profile:
             if step != max_updates or draws != [scans] * epochs:
                 raise RuntimeError("incomplete physical training schedule")
@@ -330,6 +386,7 @@ def run(audit, epoch_path, features, out, workers, profile, admission, *, parent
     final["usage"] = scope.report()
     receipt.write(out / "result.json", final)
     print(json.dumps(final), flush=True)
+    return final
 
 
 def main():
