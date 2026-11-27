@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
@@ -15,21 +14,31 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from casmi import receipt, usage  # noqa: E402
-from casmi.aligned.c3_placement import ACTIONS, CAP, SLOTS, WIDTHS, decide, positions, top_candidates  # noqa: E402
+from casmi.aligned.c3_placement import (  # noqa: E402
+    ACTIONS,
+    CAP,
+    SLOTS,
+    WIDTHS,
+    decide,
+    top_candidates,
+)
 from casmi.aligned.c3_v7_placement import FORMAT, V7Placement, feature_arrays, model_config  # noqa: E402
 from scripts.aligned.w1_active_v6_3eng import (  # noqa: E402
     ACTIVE_V6_Q,
     BAGS_P,
     DATA,
     DEFAULT_FR_W1,
-    DEFAULT_OUT as V7_REPLAY_DIR,
     PREFIX_GUARD,
     PREFIX_PRIOR,
+)
+from scripts.aligned.w1_active_v6_3eng import (  # noqa: E402
+    DEFAULT_OUT as V7_REPLAY_DIR,
 )
 from scripts.editsearch.c3_w1_oof_placement import exact_geometry, placements  # noqa: E402
 from scripts.editsearch.c3_w1_writer_issue import baseline, sources  # noqa: E402
 from scripts.iso_unified.evaluate import paired  # noqa: E402
-from scripts.kaggle.c3_live_placement import L2_KEY, L2_RISK, fit as fit_placement  # noqa: E402
+from scripts.kaggle.c3_live_placement import L2_KEY, L2_RISK  # noqa: E402
+from scripts.kaggle.c3_live_placement import fit as fit_placement  # noqa: E402
 
 DEFAULT_EXPORT = DATA / "w1_active_v6_3eng/placement_v7_export"
 

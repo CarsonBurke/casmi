@@ -152,18 +152,23 @@ def infer_v7(
         torch.backends.cuda.enable_flash_sdp(False)
         torch.backends.cuda.enable_cudnn_sdp(False)
 
-    from casmi.aligned.core_edit import MAX_CORE_ATOMS
     from casmi.aligned.decorator import CoreDecorator, DecoratorConfig
     from casmi.aligned.score import Candidates, ListReader, plan, write_candidates
     from casmi.aligned.wdata import fill_analog_slots, hypothesis_rows
-    from casmi.aligned.writer import N_ELEMENTS, c_feat_dim, config_of, context_len, evidence_fields
+    from casmi.aligned.writer import N_ELEMENTS, Writer, c_feat_dim, config_of, context_len, evidence_fields
     from casmi.chem import ELEMENT_MASSES, ELEMENTS, hill, keys_sharing
     from casmi.cuda_graph import use_expandable_segments
     from casmi.inverse.annotate import formula_counts
     from casmi.spectra import SpectrumStore
     from scripts.aligned.c3_portfolio_decode import _cast_decoder_bf16
     from scripts.aligned.eval_core_decorator import CONTEXT_KEYS, _worker_canon_queries, _worker_prep_cores
-    from scripts.aligned.w1_c3_rescue import SLICE_SPEC, TOP3_SLICES, _assemble_arm, _decode_slices, _resolve_unique_draws
+    from scripts.aligned.w1_c3_rescue import (
+        SLICE_SPEC,
+        TOP3_SLICES,
+        _assemble_arm,
+        _decode_slices,
+        _resolve_unique_draws,
+    )
 
     started = time.monotonic()
     out.mkdir(parents=True, exist_ok=True)
@@ -566,7 +571,7 @@ def infer_v7(
         for tag, ckpt_p in (("v5", v5_ckpt), ("v4", v4_ckpt)):
             mdl, _ = _load_writer_ckpt(ckpt_p, device)
             gpool = torch.cuda.graph_pool_handle()
-            reader = ListReader(mdl, device, lambda: gpool, prior=(tag == "v5"))
+            reader = ListReader(mdl, device, lambda g=gpool: g, prior=(tag == "v5"))
             sc = reader.read(plan(ctx_pack, mdl.config, rs_store, cand_idx, bounds, sp_ord, rs_store.formula[cand_idx],
                                   random=False, analogs=(an_store, an_ord, ctx_pack)))
             rescore_table = rescore_table.with_columns(pl.Series(f"{tag}_canon", np.asarray(sc["writer_canon"], dtype=np.float64)).fill_nan(None))

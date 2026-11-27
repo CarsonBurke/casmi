@@ -32,6 +32,7 @@ for _p in (str(ROOT), str(ROOT / "kaggle/writer")):
         sys.path.insert(0, _p)
 
 from c3_v7_pipeline import V7_MANIFEST_FORMAT, verify_v7_bundle  # noqa: E402
+
 from casmi import receipt  # noqa: E402
 from casmi.aligned.c3_v7_placement import V7Placement  # noqa: E402
 from casmi.stage2_v5.serve import Stage2V5Ranker, build_engine_registry, verify_engine_registry  # noqa: E402
