@@ -135,3 +135,13 @@ The minimum work is the remaining uncommitted keys plus one
 scan of the tape. Forecast .15–.45 CPU-h and 3.1 GiB peak anon.
 [Qualified profile](../../data/tmp/c3_neural_synth_20261125/profile.json),
 [sealed tape](../../data/tmp/c3_neural_synth_20261125/tape/draws.json).
+
+CPU 27069 finished certification and CPU 27077 staged the
+75,490 changed native rows. GPU 27080 stopped before CUDA
+because the verifier checkpoint names its base EMA by an
+expired absolute snapshot path. The canonical v4-joint EMA
+matches the archived verifier's exact 28,158,750 bytes and
+SHA-256 `7660bfeccb70370476c9bdc0d5981cc9cd834995916d6bdedb14e337aa93f691`.
+Restore that single path with a file symlink and rerun the
+unchanged verifier at the original CPU, GPU and memory
+forecast. The v4 blind arm uses this same verified model.

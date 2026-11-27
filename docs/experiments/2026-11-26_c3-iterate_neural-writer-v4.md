@@ -3,7 +3,7 @@ date: 2026-11-26
 line: c3-iterate
 arm: neural-writer-v4
 status: running
-result: "V4 passed 15-role admission and sealed six-column features for 3,816 frozen blind prompts and 2,202 exact measured donor scans. GPU qualification queued."
+result: "V4 Q64 qualification passed at 98.625% steady activity and bit-exact prefix parity. Full matched 330,800-draw replay queued."
 topics: generation, writer, c3-absent-truth, shortcut-leakage, eval-protocol
 code: scripts/editsearch/c3_neural_context_v2.py, scripts/editsearch/c3_neural_synth_run.sh, src/casmi/aligned/writer_synth.py
 scratch: data/tmp/c3_neural_writer_v4_20261126
@@ -67,3 +67,11 @@ snapshot matches all five archived scoring module hashes.
 GPU 27078 is queued for the representative Q64 qualification.
 [Admission](../../data/tmp/c3_neural_writer_v4_20261126/admission.json),
 [measured feature seal](../../data/tmp/c3_neural_writer_v4_20261126/context-v2/features.json).
+
+GPU 27078 matched all 108,888 prefix log-probability terms
+exactly. The profile measured 98.625% steady activity and
+projected 169.0 seconds for the complete tape. The full
+profile lease used 50 seconds, 10.2 GiB device peak and 2.3
+GiB peak anonymous. Replay 27089 uses the qualified geometry
+and 13.3 GiB measured-margin reservation.
+[GPU qualification](../../data/tmp/c3_neural_writer_v4_20261126/profile.json).
