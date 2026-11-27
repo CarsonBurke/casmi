@@ -3,7 +3,7 @@ date: 2026-11-26
 line: codex-c3-active-v6
 arm: qualification
 status: running
-result: "R3 staged. Single-reader 50% Omni K16 .70935 strict/.68319 disjoint with zero evictions on matched W1. Verifier top-1 parity 48/48 and archived-parent fault 16/16 byte-exact. Full local GPU qualification queued."
+result: "R4 split local rehearsal 16/16 (8 suffix keys issued), same-run Stage 2 8,000/8,000, fresh-parent fault byte-exact. Matched W1 .70935 strict/.68319 disjoint with zero evictions. Full warm/fault jobs queued; physical T4 unmeasured."
 topics: c3-absent-truth, eval-protocol, writer, speed
 scratch: data/tmp/kaggle_c3_live_20261126/active-v6
 ---
@@ -241,3 +241,147 @@ pipeline), and 27196 (same-run GPU fault) are on the shared
 GPU queue. The first became the protected job while live
 co-resident declarations still prevented admission. This
 entry will add the complete-run receipts after admission.
+
+27194 stopped before C3 scoring because the retained capture
+checks its graph row IDs against the absolute v5 cache root
+and generation. The first diagnostic supplied the project's
+shared cache. Retry the frozen diagnostic through a private
+bind mount of a reflink of the exact v5 cache at its original
+path. The cold whole-pipeline run creates a synchronized
+capture and cache in its own scratch tree.
+
+27195 exited at local image setup: the GPU snapshot omitted
+the tracked Kaggle image requirements, which local_e2e resolves
+relative to the snapshot. Include that exact file in the frozen
+run. It changes the rehearsal environment inputs only. Keep the
+R3 runtime package and release hashes.
+
+Replacement jobs use snapshot `0afe7d5d781f`: 27209 cold,
+27211 same-run fault after the cold exit, and 27212 independent
+retained-parent replay. The package and release hashes are the
+same as R3 above.
+
+### Full native path and qualification recovery
+
+27209 ran the full cold Stage 2 and pure +2q writer. The
+launcher failed closed at C3's signed package inventory
+because a diagnostic import had written 13 bytecode files
+inside that package. The 491 signed paths and the read-only
+transfer copy are intact. Quarantine the extra files, verify
+the signed inventory again, and admit all future diagnostic
+imports with the package mounted read-only. The original run
+stays available under rehearsal/active-v6. It answered 16/16
+at 12.5 GiB process peak and 632 s inside local_e2e. CPU 27240
+rescored the Stage 2 inputs using the managed legacy boosters:
+8,000/8,000 bitwise and all parent ranks matched. The older v5
+cold run shares the 8,000 identities and all 16 top Stage 2
+drawings, with 591 cross-run score differences, maximum .13457.
+This cross-run comparison has slightly different native reader
+outputs. The same-run rescore gates the actual incumbent.
+
+Use the original cold capture for an exact post-parent C3
+isolation, then rehearse all stages sequentially with reflinked
+warm compile and molecule caches in a distinct output root.
+Both routes use the unchanged R3 manifest and kernel. Reuse
+the predicted 9m post-parent and 19m warm leases; carry
+separate host/device declarations at the registered peaks.
+
+The post-parent, full warm and explicit fault jobs are
+27244–27246. CPU 27249 matched the size and SHA of every
+R3 file in both source and private transfer. Independently
+apply the frozen launcher fault to the *fresh* cold parent
+from 27209 and bind its 16 answers to the same-run pure +2q.
+As on the v5 capture, the CPU floor is one 16-row answer
+render, beneath .015 CPU-h and about .75 GiB anonymous peak.
+This CPU injection does not replace the external fault run.
+
+CPU 27250 ran the staged launcher fault on the fresh
+native parent and confirmed 16/16 published CSV answers
+byte-identical to independently reduced pure +2q. It took
+7 s, .40 GiB peak anonymous. The external fault run still
+has its own GPU, Stage 2 and writer invocation.
+
+[Same-run Stage 2 rescore](../../data/tmp/kaggle_c3_live_20261126/rehearsal/active-v6/rank_parity.json) ·
+[Fresh-parent injected fault](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/fresh-parent-fault-parity.json)
+
+The retained-parent 16-query job skips the 12.5-GiB native
+Stage 2. Its C3 workers run sequentially. For 27244 the measured
+references are 6.24 GiB Torch reserve on the larger router
+precision lane, 6.64 GiB on the larger W1 guarded writer, and
+2.9 GiB process on the held K16 reader. Use 7.45 GiB expected
+process peak including CUDA/runtime headroom and 9.4 GiB
+admission. The full warm and fault jobs keep their incumbent
+15.7 GiB admission.
+
+### R4 shared teacher ancestry
+
+R3 retained-parent 27244 passed the signed router (2,048
+physical rows, 16 readable, 3 original and 5 suffix bags)
+and generated the original prefix. The wider decoder
+stopped before loading the seed simulator. It asked the
+outer v4-24k independent writer release for fields in the
+shared synthetic writer's receipt. The outer release binds
+the inner receipt byte for byte and validates its shared
+synth/guard identities. The inner receipt seals the exact
+teacher and zero-overlap terminal ancestry. R4 stages this
+3,586-byte existing witness, validates both links during CPU
+staging, and binds it to the live writer receipt. The existing
+teacher weights, ancestor, placement and candidate code stay
+the same. Cancel redundant R3 full/fault jobs 27245–27246.
+
+R4 CPU gate verifies the already used real inputs and a
+returning regression that accepts the shared receipt and
+rejects one-byte tampering. Rehearse the exact retained
+suffix against cached R3 router and prefix artifacts before
+the complete warm and fault reruns. The suffix replay's
+floor is five measured/simulated context queries, 2,560
+trajectories and up to 128 physical K16 models, with 10–45
+useful GPU-s plus packing and compile startup. Declare 9m,
+6 GiB host, 9.4 GiB device as on comparable 27244. R4 warm
+and independent fault runs retain their registered whole-path
+limits. CPU package staging streams two new small manifests
+and one payload scan (floor .003 CPU-h, below 1 GiB anon).
+
+27279 passed 12/12 focused tests and sealed the R4 package
+and kernel. Its optional transfer helper needed the source
+root on PYTHONPATH, supplied in successful CPU 27280.
+Package SHA256 begins bf8f7c2e, kernel 7728892d. CPU 27281
+reflinked the reusable local caches. Jobs 27282 (real retained
+suffix), 27284 (full warm R4) and 27285 (fresh injected C3)
+use snapshot c179ac5c7552.
+
+[R4 composition](../../data/tmp/kaggle_c3_live_20261126/active-v6-r4/composition.json) ·
+[R4 transfer](../../data/tmp/kaggle_c3_live_20261126/active-v6-transfer-r4/transfer.json)
+
+CPU 27289 loaded the exact portable EMA teacher on the host,
+with 6,357,386 parameters and zero dropped or fresh tensors.
+The real suffix plan had five bags and 20 seed drawings,
+all already present in the graph cache. A second read
+confirmed 40 valid packed stepped acquisitions and exercised
+the context host arrays and full-parent novelty reducer.
+
+27282 passed widened decode, exact GPU scoring and placement
+on the cold parent with frozen router/prefix. It simulated
+40 seed acquisitions in 2.73 s and finished all 2,560 FP16
+trajectories in 36.67 s including package writer setup. Each
+suffix bag had all 16 novel entries. The verifier scored all
+128 entries over eight bags and 25 measured acquisitions.
+The published candidate returned 16/16 answers and issued 13
+keys, including eight from the suffix. Seven lists changed,
+all original top-1 strings remained, and retained parent
+order was exact. The test fixture is unlabeled. The full
+segmented C3 child cost 109 s, 6.9 GiB process peak and
+3.7 GiB anon; the completed native parent was 632 s and
+12.5 GiB. The split parts ran separately from the exact
+current same-run fallback check.
+
+CPU 27298 updated the 400-query envelope using real suffix
+decoder and seed time, extrapolating seven warm waves plus
+one estimated first warm wave linearly and leaving 1,200 s
+for fixed extra setup. This gives 5.55 h at 6× and 5.98 h
+at 8× shared slowdown over the local online stages. The six-hour
+boundary is 8.10×. Historical T4 latency and this extrapolation
+do not qualify physical R4 T4 execution or memory.
+
+[Split R4 local receipt](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/recovered-native-r4-suffix/recovery.json) ·
+[R4 modeled capacity](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/capacity-400-r4.json)
