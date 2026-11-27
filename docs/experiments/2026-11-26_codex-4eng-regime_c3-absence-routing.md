@@ -3,7 +3,7 @@ date: 2026-11-26
 line: codex-4eng-regime
 arm: c3-absence-routing
 status: completed
-result: "Physics OOF reaches 51/188 strict absences at 20/50% vs Stage-2 margin 104/249 and v7 ABSENT 172/274. Post-read intercept removal recovers 132/261 and improves fixed-slot MRR vs stage 2, still below v7 ABSENT."
+result: "Physics OOF reaches 51/188 strict absences at 20/50% vs Stage-2 margin 104/249 and Stage 3 V2 no-RAG ABSENT 172/274. Post-read intercept removal recovers 132/261."
 topics: c3-absent-truth, eval-protocol, writer, shortcut-leakage, forward-model
 code: scripts/four_engine_regime/route.py
 scratch: data/tmp/codex_4eng_regime_20261126/route
@@ -250,3 +250,17 @@ outcomes. The current 512-tape comparison supports
 retaining v7 ABSENT. CPU 27380 used 2.87 CPU-s,
 1.21 GiB anonymous peak and 2.05 GiB inclusive.
 [Signed fold-offset diagnostic](../../data/tmp/codex_4eng_regime_20261126/route/fold-offset.json).
+
+### 2026-11-27 · ABSENT checkpoint provenance correction
+
+The figures labeled v7 ABSENT above belong to the
+Stage 3 V2 no-RAG ABSENT head on its Omni V2 backbone.
+The route reader takes `legacy_absence` directly from
+the signed `gate_rows` loaded by `parent_scope`.
+That file's producer checks both V2 checkpoints.
+Active-v5 and active-v6 package the same V2 router.
+This changes the head attribution, with no changes to
+the measured reach, ranking, or fixed-slot replay.
+[Gate producer](../../scripts/editsearch/c3_w1_gate_replay.py) ·
+[Archived gate receipt](../../data/tmp/c3_w1_absent_replay_20261125/gate/gate.json) ·
+[Live bundle builder](../../scripts/kaggle/c3_stage_bundle.py).
