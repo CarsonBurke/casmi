@@ -3825,3 +3825,14 @@ These readers reuse the existing archived scores, family maps,
 acquisition, graph and fragment stores. The case and pair tables
 are the per-query inputs for follow-up controls.
 [Experiment and receipts](experiments/2026-11-26_codex-frontier-autopsy_frozen-frontier.md)
+
+### Shared-yield frozen diagnosis
+
+`data/tmp/codex_shared_yield_20261126/stage/` contains the signed compact
+pair inventory and three physical tile tapes (about 23 MB compressed).
+The source stores and exact graph, scan and occurrence IDs are reused.
+`replay/` holds gate-free observed-peak native and tight density, noise
+logits, original weights and frozen likelihood parity at the candidate and
+acquisition level. `report-exact/` records exact common-support and original
+likelihood decompositions. Builders are `scripts/shared_yield/stage.py`,
+`replay.py` and `diagnose.py`. [Matched yield experiment](experiments/2026-11-26_codex-shared-yield_frozen-conditional.md)
