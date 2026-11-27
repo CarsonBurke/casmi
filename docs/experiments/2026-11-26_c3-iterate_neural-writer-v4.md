@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: c3-iterate
 arm: neural-writer-v4
-status: running
-result: "Blind fitted-K5 v4 recovered 103 outside-direct truths vs 50 for v2, and nominated 71 vs 32. Issued z_np rose 5→9 and z_other 27→62. Independent ranks pending."
+status: completed
+result: "Blind fitted-K5 v4 passes promotion: MRR@25 .06002→.08411 (+.02409, 95% CI [.00889,.04235]) and Top-25 57→96/738. z_np 27→31 and z_other 30→65."
 topics: generation, writer, c3-absent-truth, shortcut-leakage, eval-protocol
 code: scripts/editsearch/c3_neural_context_v2.py, scripts/editsearch/c3_neural_synth_run.sh, src/casmi/aligned/writer_synth.py
 scratch: data/tmp/c3_neural_writer_v4_20261126
@@ -121,3 +121,46 @@ rank-one MRR ceilings are .15196 and .12172. Both subgroups
 can still pass the promotion gate. CPU 27136 prepares the
 changed slates for the original independent verifier.
 [Sealed v4 support](../../data/tmp/c3_neural_writer_v4_20261126/writer-read/read.json).
+
+## 2026-11-26 · Paired receipt label correction
+
+27142 compared the exact v4 writer read to v2, but its generic
+challenger key was `v3`. Replay only the signed paired CPU join
+to a separate receipt with the release-specific key `v4`. All
+counts, score inputs and paired estimates must match the first
+read bit for bit after renaming that key. Forecast 4–12 CPU-s,
+floor one signed join and family bootstrap, 1,600 MiB and one CPU.
+
+CPU 27143 finished in eight wall seconds at .63 GiB peak
+anonymous. All 1,476 per-query rows and paired estimates
+match after renaming. The independent calculation of the
+z_other v4 mean differed by 1.4e-17, one floating-point ULP.
+
+## 2026-11-26 · Independent rank conversion
+
+CPU 27136 staged 75,575 changed rows and 93,547 new
+graph/scan pairs in 42 wall seconds at 4.23 GiB peak anon.
+GPU 27138 reused 42,915 archived score rows and completed
+the exact 733-batch native read in 97 lease seconds at
+4.8 GiB device, 3.0 GiB peak anonymous and 27% lease GPU
+activity. Its measured memory stall was 7%. CPU 27141
+verified the signed native slate in 14 seconds at .75 GiB.
+
+| Cohort | Top-25 v2 → v4 | V4 gains / losses | MRR@25 v2 → v4 | Paired difference [95% CI] |
+|---|---:|---:|---:|---:|
+| All (738) | 57 → 96 | 47 / 8 | .06002 → .08411 | +.02409 [.00889, .04235] |
+| z_np (204) | 27 → 31 | 6 / 2 | .10135 → .10652 | +.00517 [−.01067, .02280] |
+| z_other (534) | 30 → 65 | 41 / 6 | .04423 → .07555 | +.03132 [.01195, .05337] |
+
+All 71 outside-direct truths nominated by v4 reached Top-25.
+The eight v2 Top-25 losses were absent from the v4 issued
+slate. The nominated support gain is distinct from the rank
+quality signal on shared truths. V4 also reached .08411
+pooled MRR compared with .06237 for its equal-attempt
+precursor-only control, with the same measured donors and
+independent scorer. The pooled estimate and both subgroup
+point estimates clear the registered release-replacement gate.
+The z_np interval includes zero. This experiment qualifies
+the fixed blind clean-z policy.
+[Corrected paired read](../../data/tmp/c3_neural_writer_v4_20261126/compare-v4/read.json),
+[native score seal](../../data/tmp/c3_neural_writer_v4_20261126/native/native.json).

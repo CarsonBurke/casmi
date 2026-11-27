@@ -47,20 +47,21 @@ def _open(root: Path, scores: Path, prompt: Path, released: dict,
     return judge, native, tape_control, ranks, raw
 
 
-def _summary(frame: pl.DataFrame) -> dict:
+def _summary(frame: pl.DataFrame, treatment: str) -> dict:
+    v2, challenger = frame["top25_v2"], frame[f"top25_{treatment}"]
     return {"queries": len(frame),
-            "mrr25": {arm: frame[f"rr_{arm}"].mean() for arm in ("v2", "v3")},
-            "top25": {arm: frame[f"top25_{arm}"].sum() for arm in ("v2", "v3")},
-            "raw_outside_direct": {arm: frame[f"raw_{arm}"].sum() for arm in ("v2", "v3")},
-            "paired": paired((frame["rr_v3"] - frame["rr_v2"]).to_numpy(), frame["family"].to_numpy()),
-            "top25_gains": (frame["top25_v3"] & ~frame["top25_v2"]).sum(),
-            "top25_losses": (frame["top25_v2"] & ~frame["top25_v3"]).sum()}
+            "mrr25": {arm: frame[f"rr_{arm}"].mean() for arm in ("v2", treatment)},
+            "top25": {arm: frame[f"top25_{arm}"].sum() for arm in ("v2", treatment)},
+            "raw_outside_direct": {arm: frame[f"raw_{arm}"].sum() for arm in ("v2", treatment)},
+            "paired": paired((frame[f"rr_{treatment}"] - frame["rr_v2"]).to_numpy(), frame["family"].to_numpy()),
+            "top25_gains": (challenger & ~v2).sum(), "top25_losses": (v2 & ~challenger).sum()}
 
 
 def compare(data: Path, baseline: Path, treatment: Path, admission: Path, out: Path) -> None:
     stamp = read_json(admission)
     if stamp["format"] != ADMISSION:
         raise ValueError("Writer comparison requires the paired CPU ancestry admission")
+    label = "v4" if stamp.get("context_v2") else "v3"
     prompt = baseline / "prompts/prompts.json"
     v2, native2, tape2, ranks2, raw2 = _open(baseline, baseline / "writer-verify", prompt, stamp["inputs"]["baseline"])
     v3, native3, tape3, ranks3, raw3 = _open(treatment, treatment, prompt, stamp["inputs"]["release"], admission)
@@ -80,22 +81,23 @@ def compare(data: Path, baseline: Path, treatment: Path, admission: Path, out: P
     comparisons, rows = {}, []
     for lane in ("fitted", "precursor"):
         pair = population
-        for arm, ranks, raw in (("v2", ranks2, raw2), ("v3", ranks3, raw3)):
+        for arm, ranks, raw in (("v2", ranks2, raw2), (label, ranks3, raw3)):
             branch = ranks.filter(arm=f"{lane}_writer").select("qid", "pool", "rr", "issued25").sort("qid")
             if not branch.select("qid", "pool").equals(population.select("qid", "pool").sort("qid")):
                 raise ValueError(f"Writer {arm} lost a held query")
             pair = pair.join(branch.rename({"rr": f"rr_{arm}", "issued25": f"top25_{arm}"}),
                              on=["qid", "pool"], validate="1:1").with_columns(
                                  pl.col("qid").is_in(raw.filter(lane=lane)["qid"].implode()).alias(f"raw_{arm}"))
-        comparisons[lane] = {"all": _summary(pair), **{pool: _summary(pair.filter(pool=pool)) for pool in PANELS}}
+        comparisons[lane] = {"all": _summary(pair, label),
+                             **{pool: _summary(pair.filter(pool=pool), label) for pool in PANELS}}
         rows.append(pair.with_columns(lane=pl.lit(lane)))
     out.parent.mkdir(exist_ok=True, parents=True)
     with _sealed_directory(out) as dest:
         payload = dest / "per-query.parquet"
         pl.concat(rows).sort("lane", "qid").write_parquet(payload)
         meta = receipt.receipt({"admission": admission, "v2": baseline / "writer-verify/read/read.json",
-                                "v3": treatment / "read/read.json", "families": family_path},
-                               {"comparison": comparisons, "primary": "fitted",
+                                label: treatment / "read/read.json", "families": family_path},
+                               {"comparison": comparisons, "primary": "fitted", "treatment": label,
                                 "input_identity_provenance": stamp["input_identity_provenance"]})
         receipt.write(dest / "read.json", meta | {"outputs": {payload.name: receipt.file_digest(payload)}})
     print(comparisons, flush=True)
