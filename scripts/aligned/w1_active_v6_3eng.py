@@ -423,37 +423,51 @@ def stage_canon_and_pack(out: Path, workers: int) -> None:
     tk_map = {int(q): str(k)[:14] for q, k in bags.select("qid", "truth_key").iter_rows()}
 
     with usage.Scope() as scope:
-        # 1) Jointly canonicalize miss_v4 + miss_v5 draws with global 2-stage dedup!
-        z4 = np.load(out / "miss_v4_draws.npz")
-        z5 = np.load(out / "miss_v5_draws.npz")
-        [u4, u5], resolved, dedup_st = _resolve_unique_draws([z4["ids"], z5["ids"]], pack.vocab.tokens, w)
-        print(f"[canon/v4+v5] {dedup_st}", flush=True)
-        q45 = z4["qids"]
-        tks45 = [tk_map[int(q)] for q in q45.tolist()]
-        _, c4_rows = _assemble_arm(q45, tks45, u4, z4["score_cond"], resolved)
-        _, c5_rows = _assemble_arm(q45, tks45, u5, z5["score_cond"], resolved)
-        miss_v4_df = pl.DataFrame(c4_rows, schema=["qid", "ik14", "smiles", "formula", "gen_score", "draw_count"], orient="row")
-        miss_v5_df = pl.DataFrame(c5_rows, schema=["qid", "ik14", "smiles", "formula", "gen_score", "draw_count"], orient="row")
+        # 1) Jointly canonicalize miss_v4 + miss_v5 draws with global 2-stage dedup (cached idempotently!)
+        p_m4, p_m5, p_mcd = out / "miss_v4_canon.parquet", out / "miss_v5_canon.parquet", out / "miss_cd2_canon.parquet"
+        dedup_st: dict = {}
+        if p_m4.exists() and p_m5.exists():
+            miss_v4_df = pl.read_parquet(p_m4)
+            miss_v5_df = pl.read_parquet(p_m5)
+            print(f"[canon/v4+v5] loaded cached ({miss_v4_df.height:,} / {miss_v5_df.height:,} rows)", flush=True)
+        else:
+            z4 = np.load(out / "miss_v4_draws.npz")
+            z5 = np.load(out / "miss_v5_draws.npz")
+            [u4, u5], resolved, dedup_st = _resolve_unique_draws([z4["ids"], z5["ids"]], pack.vocab.tokens, w)
+            print(f"[canon/v4+v5] {dedup_st}", flush=True)
+            q45 = z4["qids"]
+            tks45 = [tk_map[int(q)] for q in q45.tolist()]
+            _, c4_rows = _assemble_arm(q45, tks45, u4, z4["score_cond"], resolved)
+            _, c5_rows = _assemble_arm(q45, tks45, u5, z5["score_cond"], resolved)
+            miss_v4_df = pl.DataFrame(c4_rows, schema=["qid", "ik14", "smiles", "formula", "gen_score", "draw_count"], orient="row")
+            miss_v5_df = pl.DataFrame(c5_rows, schema=["qid", "ik14", "smiles", "formula", "gen_score", "draw_count"], orient="row")
+            miss_v4_df.write_parquet(p_m4)
+            miss_v5_df.write_parquet(p_m5)
 
-        # 2) Canonicalize miss_cd2 draws
-        with np.load(out / "miss_cd2_cores.npz", allow_pickle=True) as cz, np.load(out / "miss_cd2_draws.npz") as dz:
-            cd_qids = cz["qids"]
-            cd_formulas = cz["formulas"]
-            pair_qi = cz["pair_qi"]
-            core_smis = cz["core_smis"]
-            cd_ids = dz["ids"]
-            cd_dn = dz["done"]
-        by_qi: dict[int, list[tuple[str, np.ndarray, np.ndarray]]] = {}
-        for p_i in range(len(pair_qi)):
-            by_qi.setdefault(int(pair_qi[p_i]), []).append((str(core_smis[p_i]), cd_ids[p_i], cd_dn[p_i]))
-        q_items = [(int(cd_qids[qi]), cd_formulas[qi], by_qi.get(qi, [])) for qi in range(len(cd_qids))]
-        chunks = [(q_items[i::w], pack.vocab.tokens) for i in range(w)]
-        cd_rows = []
-        with ProcessPoolExecutor(max_workers=w, mp_context=mp.get_context("forkserver")) as ex:
-            for part_rows, _, _, _ in ex.map(_worker_canon_queries, chunks):
-                cd_rows.extend(part_rows)
-        miss_cd_df = pl.DataFrame(cd_rows, schema=["qid", "ik14", "smiles", "draws", "core_support"], orient="row")
-        print(f"[canon/cd2] {miss_cd_df.height:,} novel rows across {miss_cd_df['qid'].n_unique()} queries", flush=True)
+        # 2) Canonicalize miss_cd2 draws (cached idempotently!)
+        if p_mcd.exists():
+            miss_cd_df = pl.read_parquet(p_mcd)
+            print(f"[canon/cd2] loaded cached ({miss_cd_df.height:,} rows)", flush=True)
+        else:
+            with np.load(out / "miss_cd2_cores.npz", allow_pickle=True) as cz, np.load(out / "miss_cd2_draws.npz") as dz:
+                cd_qids = cz["qids"]
+                cd_formulas = cz["formulas"]
+                pair_qi = cz["pair_qi"]
+                core_smis = cz["core_smis"]
+                cd_ids = dz["ids"]
+                cd_dn = dz["done"]
+            by_qi: dict[int, list[tuple[str, np.ndarray, np.ndarray]]] = {}
+            for p_i in range(len(pair_qi)):
+                by_qi.setdefault(int(pair_qi[p_i]), []).append((str(core_smis[p_i]), cd_ids[p_i], cd_dn[p_i]))
+            q_items = [(int(cd_qids[qi]), cd_formulas[qi], by_qi.get(qi, [])) for qi in range(len(cd_qids))]
+            chunks = [(q_items[i::w], pack.vocab.tokens) for i in range(w)]
+            cd_rows = []
+            with ProcessPoolExecutor(max_workers=w, mp_context=mp.get_context("forkserver")) as ex:
+                for part_rows, _, _, _ in ex.map(_worker_canon_queries, chunks):
+                    cd_rows.extend(part_rows)
+            miss_cd_df = pl.DataFrame(cd_rows, schema=["qid", "ik14", "smiles", "draws", "core_support"], orient="row")
+            miss_cd_df.write_parquet(p_mcd)
+            print(f"[canon/cd2] {miss_cd_df.height:,} novel rows across {miss_cd_df['qid'].n_unique()} queries", flush=True)
 
         # 3) Merge existing + missing across all 549 prefix queries!
         v4_all = pl.concat([
@@ -482,18 +496,13 @@ def stage_canon_and_pack(out: Path, workers: int) -> None:
         # 4) Deduplicate strictly against the ENTIRE incumbent W1 shelf (exact active-v6 novelty contract!)
         paths, _ = sources(ROOT / "data")
         pref_bags = bags.filter(pl.col("qid").is_in(pref_qids))
-        incumbent = baseline(paths, pref_bags).select(pl.col("qid").cast(pl.Int64), "smiles")
-        all_gen = pl.concat([
-            v4_all.select("qid", key=pl.col("ik14"), smiles="smiles"),
-            v5_all.select("qid", key=pl.col("ik14"), smiles="smiles"),
-            cd_all.select("qid", key=pl.col("ik14"), smiles="smiles"),
-        ]).unique(["qid", "key"], keep="first")
-        inc_keys = keys_sharing(
-            incumbent["smiles"].to_list(), all_gen["smiles"].to_list(), w,
-            groups=incumbent["qid"].to_numpy(), target_groups=all_gen["qid"].to_numpy(),
-        ).astype(str)
-        known_inc = incumbent.select("qid", key=pl.Series(inc_keys)).filter(pl.col("key") != "").unique()
-        print(f"[novelty] incumbent matched {known_inc.height:,} (qid, key) pairs across 549 prefix queries", flush=True)
+        known_inc = (
+            baseline(paths, pref_bags)
+            .select(pl.col("qid").cast(pl.Int64), key=pl.col("key").str.slice(0, 14))
+            .filter(pl.col("key").is_not_null() & (pl.col("key") != ""))
+            .unique()
+        )
+        print(f"[novelty] incumbent holds {known_inc.height:,} distinct (qid, key) pairs across 549 prefix queries", flush=True)
 
         # Rank novel candidates within each engine
         def novel_rank(df: pl.DataFrame, score_col: str, cap: int, prefix_name: str) -> pl.DataFrame:
@@ -572,11 +581,11 @@ def stage_canon_and_pack(out: Path, workers: int) -> None:
         (wstore_dir / "build.json").write_text(json.dumps(written, indent=1) + "\n")
 
         # Quick reach diagnostics on Top-64 & Equal-48
-        u_hit = u_rows.join(bags.select("qid", tk=pl.col("truth_key").str.slice(0, 14)), on="qid", how="left").with_columns(
+        u_hit = u_rows.join(bags.select(pl.col("qid").cast(pl.Int64), tk=pl.col("truth_key").str.slice(0, 14)), on="qid", how="left").with_columns(
             is_true=pl.col("key") == pl.col("tk")
         )
-        t64_hits = int(u_hit.filter("is_true")["qid"].n_unique())
-        e48_hits = int(u_hit.filter("is_true" & ((pl.col("r_v4") <= 20) | (pl.col("r_v5") <= 20) | (pl.col("r_cd2") <= 8)))["qid"].n_unique())
+        t64_hits = int(u_hit.filter(pl.col("is_true"))["qid"].n_unique())
+        e48_hits = int(u_hit.filter(pl.col("is_true") & ((pl.col("r_v4") <= 20) | (pl.col("r_v5") <= 20) | (pl.col("r_cd2") <= 8)))["qid"].n_unique())
         print(
             f"[canon_and_pack] DONE in {time.monotonic()-t0:.1f}s | rows={u_rows.height:,} max_w={max_w} "
             f"| novel truth reach on 549 prefix: Equal-48={e48_hits} Top-64={t64_hits} (vs active-v6 old prefix 149)",
@@ -714,20 +723,20 @@ def stage_replay(out: Path) -> None:
     v6_suff_omni_r2_delta = v6_q["omni_only_ridge_risk2"].to_numpy() - v6_prefix
     v6_suff_ver_r1_delta = v6_q["verifier_ridge_risk1"].to_numpy() - v6_prefix
 
-    req_raw = pl.read_parquet(out / "pool/queries.parquet").sort("qid")
-    guard = pl.read_parquet(PREFIX_GUARD, columns=["qid", "admit"])
+    req_raw = pl.read_parquet(out / "pool/queries.parquet").with_columns(pl.col("qid").cast(pl.Int64)).sort("qid")
+    guard = pl.read_parquet(PREFIX_GUARD, columns=["qid", "admit"]).with_columns(pl.col("qid").cast(pl.Int64))
     req = (
-        req_raw.join(bags.select("qid", "truth_key", "family", "fold_family", "legacy_2q"), on="qid", validate="1:1")
+        req_raw.join(bags.select(pl.col("qid").cast(pl.Int64), "truth_key", "family", "fold_family", "legacy_2q"), on="qid", validate="1:1")
         .join(guard, on="qid", validate="1:1")
         .sort("qid")
     )
     assert req.height == 549 and int(req["admit"].sum()) == 468
-    idx = np.searchsorted(bags["qid"].to_numpy(), req["qid"].to_numpy())
+    idx = np.searchsorted(bags["qid"].cast(pl.Int64).to_numpy(), req["qid"].to_numpy())
     # Verify 100% disjointness between prefix idx and suffix delta!
     assert np.all(v6_suff_omni_r2_delta[idx] == 0.0) and np.all(v6_suff_ver_r1_delta[idx] == 0.0)
 
     paths, _ = sources(ROOT / "data")
-    full = baseline(paths, bags)
+    full = baseline(paths, bags).with_columns(pl.col("qid").cast(pl.Int64))
     geometry = exact_geometry(full.join(req.select("qid"), on="qid", how="semi"), req)
     del full
     ranks, damage = placements(
