@@ -3923,3 +3923,21 @@ per-query reciprocal ranks and the matched evaluation
 receipts. The full read includes the W1 disjoint and
 copy-guarded E180 scopes.
 [Experiment](experiments/2026-11-26_codex-tta-cal_frozen-acquisition.md)
+
+### LOTUS taxonomy batch prior
+
+`data/tmp/codex_lotus_eb_20261126/index/` (25 MiB)
+holds a ten-rank exact LOTUS index for 151,885 drawing
+InChIKey14s, extended to 479,944 keys with annotations
+from the existing collection-prior LOTUS/COCONUT
+table. It preserves exact and pooled annotations in
+separate fields. Build with `python -m scripts.lotus_eb.run index`.
+
+The `read/` directory (124 KiB) binds the frozen Forward-v3.1
+panels, public rehearsal prediction census and
+matched synthetic cohort experiment. It includes
+query-level reciprocal ranks and a separate labeled
+slot-bound diagnostic. Build with
+`python -m scripts.lotus_eb.run read` and
+`python -m scripts.lotus_eb.opportunity`.
+[Experiment](experiments/2026-11-26_codex-lotus-eb_batch-taxonomy.md)
