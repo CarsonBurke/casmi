@@ -312,3 +312,43 @@ precision lane, 6.64 GiB on the larger W1 guarded writer, and
 process peak including CUDA/runtime headroom and 9.4 GiB
 admission. The full warm and fault jobs keep their incumbent
 15.7 GiB admission.
+
+### R4 shared teacher ancestry
+
+R3 retained-parent 27244 passed the signed router (2,048
+physical rows, 16 readable, 3 original and 5 suffix bags)
+and generated the original prefix. The wider decoder
+stopped before loading the seed simulator. It asked the
+outer v4-24k independent writer release for fields in the
+shared synthetic writer's receipt. The outer release binds
+the inner receipt byte for byte and validates its shared
+synth/guard identities. The inner receipt seals the exact
+teacher and zero-overlap terminal ancestry. R4 stages this
+3,586-byte existing witness, validates both links during CPU
+staging, and binds it to the live writer receipt. The existing
+teacher weights, ancestor, placement and candidate code stay
+the same. Cancel redundant R3 full/fault jobs 27245–27246.
+
+R4 CPU gate verifies the already used real inputs and a
+returning regression that accepts the shared receipt and
+rejects one-byte tampering. Rehearse the exact retained
+suffix against cached R3 router and prefix artifacts before
+the complete warm and fault reruns. The suffix replay's
+floor is five measured/simulated context queries, 2,560
+trajectories and up to 128 physical K16 models, with 10–45
+useful GPU-s plus packing and compile startup. Declare 9m,
+6 GiB host, 9.4 GiB device as on comparable 27244. R4 warm
+and independent fault runs retain their registered whole-path
+limits. CPU package staging streams two new small manifests
+and one payload scan (floor .003 CPU-h, below 1 GiB anon).
+
+27279 passed 12/12 focused tests and sealed the R4 package
+and kernel. Its optional transfer helper needed the source
+root on PYTHONPATH, supplied in successful CPU 27280.
+Package SHA256 begins bf8f7c2e, kernel 7728892d. CPU 27281
+reflinked the reusable local caches. Jobs 27282 (real retained
+suffix), 27284 (full warm R4) and 27285 (fresh injected C3)
+use snapshot c179ac5c7552.
+
+[R4 composition](../../data/tmp/kaggle_c3_live_20261126/active-v6-r4/composition.json) ·
+[R4 transfer](../../data/tmp/kaggle_c3_live_20261126/active-v6-transfer-r4/transfer.json)
