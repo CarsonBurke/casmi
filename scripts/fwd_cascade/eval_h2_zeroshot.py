@@ -432,7 +432,9 @@ def run_legacy_stage1_and_stage2(
 
     # 1. Stage-1 neural inverse + library + analog evidence (strictly zero H2 exposure since H2 has 0 corpus/lib hits!)
     inv_map = {None: legacy_models / "inverse.pt"}
-    ev, analogs = stage1_evidence(pool, queries, qstore, inv_map, "enveda-np-examples", work_dir / "s1_work", workers, _done)
+    unseen_path = legacy_models / "unseen_lib"
+    unseen_lib = unseen_path.read_text().strip() if unseen_path.is_file() else "unknown"
+    ev, analogs = stage1_evidence(pool, queries, qstore, inv_map, unseen_lib, work_dir / "s1_work", workers, _done)
     ranked_s1 = aligned(pool, ev)
     threads = min(max(workers, 1), 8)
     s1_scores = predict(legacy_models / "ranker", ranked_s1, None, num_threads=threads)
