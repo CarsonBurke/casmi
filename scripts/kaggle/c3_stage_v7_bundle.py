@@ -59,6 +59,8 @@ V7_KAGGLE_SCRIPTS = (
     "kaggle/writer/c3_wide_pipeline.py",
     "kaggle/writer/c3_v7_infer.py",
     "kaggle/writer/c3_v7_pipeline.py",
+    "kaggle/writer/v7_handoff.py",
+    "kaggle/writer/v7_pipeline.py",
     "kaggle/writer/v7_stage2_infer.py",
 )
 V7_SCRIPT_DEPS = (

@@ -44,6 +44,7 @@ def _materialize_nominees_safe(source: Path, output: Path, nominees: pl.DataFram
     build = json.loads((source / "build.json").read_text())
     witness = build["graph_cache"]
     if mol_cache().root.resolve() == Path(witness["root"]):
+        output.mkdir(parents=True, exist_ok=True)
         materialize_nominees(source, output, nominees, workers, drawings=drawings)
         return
     # Read-only materialization from witness MolStore (keeps isolated scratch CASMI_CACHE_ROOT clean!)
@@ -605,7 +606,9 @@ def run_stage2_v7(
     t_prep = time.monotonic()
     table_all = pl.read_parquet(iso_pack / "table.parquet", columns=["qid", "ik14", "formula", "row", "ok"])
     queries_full = pl.read_parquet(iso_pack / "queries.parquet", columns=["qid", "spectra"]).sort("qid")
-    if stratified:
+    if n_queries <= 0:
+        queries_all = queries_full
+    elif stratified:
         ok_qids = set(table_all.filter(pl.col("ok"))["qid"].unique().to_list())
         avail = queries_full.filter(pl.col("qid").is_in(list(ok_qids))).sort("qid")
         if avail.height > n_queries:
@@ -672,10 +675,12 @@ def run_stage2_v7(
             pl.read_parquet(proposals_path)
             .filter(pl.col("qid").is_in(sel_qids))
             .sort(["qid", "score", "ik14"], descending=[False, True, False])
+            .unique(["qid", "ik14"], keep="first", maintain_order=True)
         )
         # Drop disallowed pc_sids immediately so Stage-2 never sees it
         if "pc_sids" in proposals_all.columns:
             proposals_all = proposals_all.drop("pc_sids")
+        proposals_all = _ensure_stage2_meta_defaults(proposals_all)
         nominees_full = (
             proposals_all.join(
                 readable_tbl.select(pl.col("qid").cast(proposals_all.schema["qid"]), "ik14"),
@@ -701,9 +706,10 @@ def run_stage2_v7(
             _materialize_nominees_safe(iso_pack, mat_dir, nominees_key, workers, drawings=proposals_all)
             mat_table = pl.read_parquet(mat_dir / "table.parquet")
             mat_queries = pl.read_parquet(mat_dir / "queries.parquet").filter(pl.col("qid").is_in(sel_qids)).sort("qid")
+            drop_overlap = [c for c in ("formula", "row", "ok") if c in nominees_full.columns]
             cands_df = (
                 mat_table.join(
-                    nominees_full.with_columns(pl.col("qid").cast(mat_table.schema["qid"])).drop("formula"),
+                    nominees_full.with_columns(pl.col("qid").cast(mat_table.schema["qid"])).drop(drop_overlap),
                     on=["qid", "ik14"],
                     how="inner",
                     validate="1:1",

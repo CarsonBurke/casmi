@@ -284,6 +284,8 @@ def test_transitive_script_closure_covers_v7_imports():
     for required in (
         "kaggle/writer/c3_v7_infer.py",
         "kaggle/writer/c3_v7_pipeline.py",
+        "kaggle/writer/v7_handoff.py",
+        "kaggle/writer/v7_pipeline.py",
         "kaggle/writer/v7_stage2_infer.py",
         "scripts/aligned/w1_c3_rescue.py",
         "scripts/aligned/eval_core_decorator.py",
@@ -420,3 +422,45 @@ def test_v7_stage2_preserves_stage1_s1_aliases_before_forward_overwrite():
     assert aliased["fwd_ll"].to_list() == [-4.0, -18.0]
     assert aliased["s1_fwd_explained"].to_list() == [0.65, 0.20]
     assert aliased["in_k128"].to_list() == [1.0, 1.0]
+
+
+def test_v7_pipeline_merge_stage2_parent_and_kernel_contract():
+    from v7_pipeline import _merge_stage2_parent
+
+    from scripts.kaggle.stage_arm_c3_v7 import KERNEL_SOURCE, V7_DATASET_SOURCES
+
+    # Kernel compiles cleanly and attaches all 5 required Kaggle datasets
+    compile(KERNEL_SOURCE, "casmi_arm_c3_v7.py", "exec")
+    assert set(V7_DATASET_SOURCES) == {
+        "marvintmb/casmi-assets",
+        "marvintmb/casmi-overlay-c3-v5",
+        "marvintmb/casmi-torch-site",
+        "marvintmb/casmi-isomers-morgan2",
+        "marvintmb/casmi-package-v7",
+    }
+
+    # Reranked K128 rows must sit strictly above tail rows; queries missing from Stage2 keep legacy order
+    all_cands = pl.DataFrame({
+        "qid": pl.Series([1, 1, 1, 2, 2], dtype=pl.UInt32),
+        "ik14": ["A", "B", "C", "D", "E"],
+        "smiles": ["CCO", "CCC", "CCN", "CCCC", "CCCO"],
+        "formula": ["C2H6O", "C3H8", "C2H7N", "C4H10", "C3H8O"],
+        "score": [10.0, 8.0, 5.0, 7.0, 2.0],
+    })
+    s2 = pl.DataFrame({
+        "qid": pl.Series([1, 1], dtype=pl.Int64),
+        "ik14": ["B", "A"],
+        "smiles": ["CCC", "CCO"],
+        "formula": ["C3H8", "C2H6O"],
+        "score": [-1.0, -2.5],
+        "writer_v5": [-3.0, -4.0],
+        "writer": [-3.5, -4.5],
+    })
+    merged = _merge_stage2_parent(s2, all_cands)
+    q1 = merged.filter(pl.col("qid") == 1)
+    assert q1["ik14"].to_list() == ["B", "A", "C"]
+    assert q1["score"][0] > q1["score"][1] > q1["score"][2]
+    assert q1["writer_v5"].to_list()[:2] == [-3.0, -4.0]
+    q2 = merged.filter(pl.col("qid") == 2)
+    assert q2["ik14"].to_list() == ["D", "E"]
+    assert q2["score"].to_list() == [7.0, 2.0]

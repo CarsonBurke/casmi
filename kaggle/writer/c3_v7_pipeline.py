@@ -89,6 +89,7 @@ def run_v7_c3(
 
     gen_out = out / "v7-writer"
     fp16_flag = ("--force-fp16",) if force_fp16 else ()
+    gen_timeout = max(2400, 600 + 35 * max(1, admitted.height))
     subprocess_read(
         bundle,
         (str(bundle / "kaggle/writer/c3_v7_infer.py"),),
@@ -105,7 +106,7 @@ def run_v7_c3(
         "--pool-name", c3_cfg["pool"],
         "--workers", workers,
         *fp16_flag,
-        timeout=2400,
+        timeout=gen_timeout,
     )
     gen_proof = gen_out / "writer-inference.json"
     feat_path = gen_out / "features.parquet"
