@@ -12,12 +12,21 @@ from casmi import receipt, usage
 from scripts.forward_v3 import report as native
 from scripts.forward_v3 import score as scorer
 from scripts.fwd_cascade.train import checked_endpoint
+from scripts.fwd_cascade.train_disc import FORMAT as DISC_FORMAT
+from scripts.fwd_cascade.train_disc import checked_disc_endpoint
 from scripts.fwd_gap import fit_eval
 from scripts.fwd_gap.analyze import CHECKPOINT as V31_CHECKPOINT
 from scripts.fwd_gap.analyze import LEGACY, wins
 from scripts.iso_unified.evaluate import paired
 
 FORMAT = "forward-v4-cascade-held-report-v1"
+
+
+def resolve_endpoint(run_dir: Path, audit: Path) -> tuple[dict, dict]:
+    finish = json.loads((run_dir / "result.json").read_text())
+    if finish.get("format") == DISC_FORMAT:
+        return checked_disc_endpoint(run_dir, audit)
+    return checked_endpoint(run_dir, audit)
 
 
 def score_held(data: Path, run_dir: Path, out: Path, workers: int) -> None:
@@ -29,13 +38,13 @@ def score_held(data: Path, run_dir: Path, out: Path, workers: int) -> None:
         peaks,
         out,
         workers,
-        endpoint_reader=checked_endpoint,
+        endpoint_reader=resolve_endpoint,
     )
 
 
 def report_held(data: Path, run_dir: Path, scores: Path, out: Path) -> dict:
     audit = data / fit_eval.GUARD
-    saved, finish = checked_endpoint(run_dir, audit)
+    saved, finish = resolve_endpoint(run_dir, audit)
     inputs = native.Inputs()
     with usage.Scope() as scope:
         stages = fit_eval.held_bindings(data, scores, run_dir, inputs)

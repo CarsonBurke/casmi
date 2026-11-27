@@ -15,13 +15,13 @@ from casmi.forward.refit import signed
 from scripts.frontier_autopsy.ranking import BASES, ENGINES, cross_fit
 from scripts.frontier_autopsy.run import quarantine
 from scripts.frontier_autopsy.sources import FORWARD, FORWARD_ENDPOINT, FORWARD_FIT, _read, panels
-from scripts.fwd_cascade.train import checked_endpoint
+from scripts.fwd_cascade.eval_run import resolve_endpoint
 from scripts.shared_yield.fusion import FOUR, FRONTIER, compare, np_gates, replace_forward, replay_weights
 
 
 def cascade_tape(data: Path, root: Path, run: Path):
     guard = data / FORWARD_FIT
-    saved, result = checked_endpoint(run, guard)
+    saved, result = resolve_endpoint(run, guard)
     seal = _read(root / "scores.json")
     key = seal["binding"]
     old = _read(data / FORWARD / "scores.json")
