@@ -49,6 +49,7 @@ DEFAULT_E2E_CKPT = ROOT / "runs/isoformer/e2e-v10-cascade-omni-v5/ema_fixed.pt"
 DEFAULT_E2E_BACKBONE = ROOT / "runs/omni/omni-np/v5-cascade/ema_5176.pt"
 DEFAULT_FWD_CKPT = ROOT / "runs/forward/v4-cascade-normuon/ema_fixed.pt"
 DEFAULT_TC_CKPT = ROOT / "runs/treecross/v7b-rag/ema_fixed.pt"
+E2E_TABLE_PERM_MAX = 0.100
 
 V7_KAGGLE_SCRIPTS = (
     "kaggle/writer/c3_analog.py",
@@ -127,6 +128,7 @@ def stage_v7(
     verifier_ckpt: Path = DEFAULT_OMNI_VERIFIER,
     e2e_ckpt: Path = DEFAULT_E2E_CKPT,
     e2e_version: str = "e2e-v10-cascade-omni-v5",
+    e2e_table_perm: float | None = None,
     e2e_backbone_ckpt: Path = DEFAULT_E2E_BACKBONE,
     e2e_backbone_version: str = "omni-v5-cascade-5176",
     fwd_ckpt: Path = DEFAULT_FWD_CKPT,
@@ -135,11 +137,18 @@ def stage_v7(
     tc_version: str = "treecross-v7b-rag",
     stage2_bundle: Path | None = None,
     overwrite: bool = False,
+    release_ready: bool = False,
     allow_unwired_e2e_verifier: bool = False,
 ) -> dict:
     if c3_arm != "omni_only" and not allow_unwired_e2e_verifier:
         raise ValueError(
             "run_v7_c3 currently wires only --c3-arm omni_only; pass --allow-unwired-e2e-verifier only for offline staging"
+        )
+    perm_passed = e2e_table_perm is not None and float(e2e_table_perm) <= E2E_TABLE_PERM_MAX
+    if release_ready and not perm_passed:
+        raise ValueError(
+            f"HARD RELEASE GATE FAILED: E2E np500/table_perm={e2e_table_perm} must be <= {E2E_TABLE_PERM_MAX:.3f} "
+            f"before serving (do NOT ship E2E v10/v10.1; wait for E2E v10.2 <= {E2E_TABLE_PERM_MAX:.3f})"
         )
     # 1) Verify BF16 writer exports, float64 adduct_line preservation, and E2E tuned-backbone SHA-256 binding
     v5_ckpt = bf16_dir / "analog_v5_24k/best_bf16.pt"
@@ -294,7 +303,17 @@ def stage_v7(
         v7_manifest = {
             "format": V7_MANIFEST_FORMAT,
             "variant": "active-v7",
-            "status": "local-qualification-ready",
+            "status": (
+                "release-ready"
+                if (release_ready and perm_passed)
+                else ("local-qualification-ready" if perm_passed else "staging-blocked-on-e2e-table-perm")
+            ),
+            "e2e_table_perm_gate": {
+                "threshold": E2E_TABLE_PERM_MAX,
+                "measured": None if e2e_table_perm is None else float(e2e_table_perm),
+                "passed": bool(perm_passed),
+                "e2e_version": e2e_version,
+            },
             "c3": {
                 "pool": c3_pool,
                 "arm": c3_arm,
@@ -302,8 +321,8 @@ def stage_v7(
                 "width": pool_info["width"],
                 "placement": "placement-v7/model.json",
                 "teacher": "writer/teacher/ema_16477.pt",
-                "w1_strict_mrr": pol["strict_mrr"],
                 "w1_disjoint_mrr": pol["disjoint_mrr"],
+                "w1_strict_mrr": pol["strict_mrr"],
                 "c12_evictions": pol["c12_evictions"],
             },
             "stage2_v5": {
@@ -331,6 +350,8 @@ def stage_v7(
 
     summary = {
         "staged": str(out),
+        "status": v7_manifest["status"],
+        "e2e_table_perm_gate": v7_manifest["e2e_table_perm_gate"],
         "total_files": v7_manifest["total_files"],
         "total_mib": v7_manifest["total_mib"],
         "engine_mib": registry["total_engine_mib"],
@@ -353,6 +374,7 @@ def main() -> None:
     ap.add_argument("--verifier-ckpt", type=Path, default=DEFAULT_OMNI_VERIFIER)
     ap.add_argument("--e2e-ckpt", type=Path, default=DEFAULT_E2E_CKPT)
     ap.add_argument("--e2e-version", type=str, default="e2e-v10-cascade-omni-v5")
+    ap.add_argument("--e2e-table-perm", type=float, default=None)
     ap.add_argument("--e2e-backbone-ckpt", type=Path, default=DEFAULT_E2E_BACKBONE)
     ap.add_argument("--e2e-backbone-version", type=str, default="omni-v5-cascade-5176")
     ap.add_argument("--fwd-ckpt", type=Path, default=DEFAULT_FWD_CKPT)
@@ -361,6 +383,7 @@ def main() -> None:
     ap.add_argument("--tc-version", type=str, default="treecross-v7b-rag")
     ap.add_argument("--stage2-bundle", type=Path, default=None)
     ap.add_argument("--overwrite", action="store_true")
+    ap.add_argument("--release-ready", action="store_true")
     ap.add_argument("--allow-unwired-e2e-verifier", action="store_true")
     args = ap.parse_args()
     stage_v7(**vars(args))

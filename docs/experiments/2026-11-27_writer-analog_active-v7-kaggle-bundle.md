@@ -51,20 +51,25 @@ An independent read-only red-team audit of the initial `active-v7` stack caught 
 
 #### 1. `V7Placement` W1 Qualification Matrix (`12/12` Eligible, Exact Runtime Parity, `0` Evictions)
 
-Source: `data/tmp/writer_analog_20261124/w1_active_v6_3eng/placement_v7_export/qualification.json` (post exact per-pool cap masking & `NaN`-gap parity fix). Baseline `active-v6 omni r2`: `.70954 strict / .68387 disjoint` (served baseline `.70935 / .68319`). All 12 models passed `runtime_action_parity = true`, `c12_evictions = 0`, `total_evictions = 0`, `eligible = true`:
+Source: `data/tmp/writer_analog_20261124/w1_active_v6_3eng/placement_v7_export/qualification.json` (post exact per-pool cap masking & `NaN`-gap parity fix). **Primary headline metric: W1 donor-disjoint MRR (`n=1,713`)**; W1 strict (`n=2,736`) is reported secondarily. Baseline `active-v6 omni r2`: **`.68387` disjoint** (`.70954` strict; served baseline **`.68319` disjoint** / `.70935` strict). All 12 models passed `runtime_action_parity = true`, `c12_evictions = 0`, `total_evictions = 0`, `eligible = true`:
 
-| Pool (width, rows) | Arm | Risk | W1 Strict MRR | W1 Disjoint MRR | vs `v6 omni r2` Disjoint |
+> [!IMPORTANT]
+> **Epistemic / selection-bias disclosure:** Twelve `(pool x arm x risk)` `V7Placement` configurations were evaluated on W1. Picking the single best of 12 configs (`top_64 omni_only r1 = .69157` disjoint, `+0.00769` vs `v6 omni r2`) introduces winner's-curse selection bias and overstates expected out-of-sample gain. Judge expected OOS lift by the full cluster distribution: all 6 `risk=1` configs sit tightly in **`[.6896, .6916]` disjoint** (`+0.0057` to `+0.0077` vs `v6 omni r2`), and all 6 `risk=2` configs sit in **`[.6888, .6905]` disjoint** (`+0.0049` to `+0.0066`).
+
+| Pool (width, rows) | Arm | Risk | **W1 Disjoint MRR (Headline)** | vs `v6 omni r2` Disjoint | W1 Strict MRR (Secondary) |
 |---|---|---:|---:|---:|---:|
-| `k16_3eng` (16, 7,698) | `omni_only` | 1 | `.71354` | `.69122` | `+0.00735` |
-| `k16_3eng` (16, 7,698) | `omni_only` | 2 | `.71219` | `.68887` | `+0.00499` |
-| `k16_3eng` (16, 7,698) | `verifier` | 1 | `.71342` | `.69101` | `+0.00713` |
-| `equal_48` (48, 23,740) | `omni_only` | 1 | `.71340` | `.69038` | `+0.00651` |
-| `equal_48` (48, 23,740) | `omni_only` | 2 | `.71325` | `.69052` | `+0.00665` |
-| `equal_48` (48, 23,740) | `verifier` | 1 | `.71325` | `.69012` | `+0.00625` |
-| `top_64` (64, 31,413) | `omni_only` | 1 | `.71416` | `.69157` | `+0.00769` |
-| `top_64` (64, 31,413) | `omni_only` | 2 | `.71243` | `.68949` | `+0.00561` |
+| `k16_3eng` (16, 7,698) | `omni_only` | 1 | **`.69122`** | `+0.00735` | `.71354` |
+| `k16_3eng` (16, 7,698) | `omni_only` | 2 | **`.68887`** | `+0.00499` | `.71219` |
+| `k16_3eng` (16, 7,698) | `verifier` | 1 | **`.69101`** | `+0.00713` | `.71342` |
+| `equal_48` (48, 23,740) | `omni_only` | 1 | **`.69038`** | `+0.00651` | `.71340` |
+| `equal_48` (48, 23,740) | `omni_only` | 2 | **`.69052`** | `+0.00665` | `.71325` |
+| `equal_48` (48, 23,740) | `verifier` | 1 | **`.69012`** | `+0.00625` | `.71325` |
+| `top_64` (64, 31,413) | `omni_only` | 1 | **`.69157`** | `+0.00769` | `.71416` |
+| `top_64` (64, 31,413) | `omni_only` | 2 | **`.68949`** | `+0.00561` | `.71243` |
 
-*Note:* `k16_3eng omni_only r1` (`.71354 / .69122`, only 16 candidates/query), `equal_48 omni_only r2` (`.71325 / .69052`, risk=2 safety margin), and `top_64 omni_only r1` (`.71416 / .69157`) all run on the single wired `Omni V4` verifier with zero evictions and are immediately selectable via `--c3-pool` / `--c3-risk`.
+*Note:* `k16_3eng omni_only r1` (`.69122` disjoint, only 16 candidates/query), `equal_48 omni_only r2` (`.69052` disjoint, risk=2 safety margin), and `top_64 omni_only r1` (`.69157` disjoint) all run on the single wired `Omni V4` verifier with zero evictions and are immediately selectable via `--c3-pool` / `--c3-risk`.
+
+**Hard E2E release gate (`table_perm <= 0.100`):** `E2E v10` (`0.1067`) and `E2E v10.1` (`0.1078`) carry a `+0.20 SD` NP-vs-PubChem structural prior in S3 `r_iso` and are **BLOCKED from Kaggle serving**. `c3_stage_v7_bundle.py --release-ready` and `stage_arm_c3_v7.py --release-ready` enforce `e2e_table_perm <= 0.100` as a hard release-time failure; `package-v7/` staged with `E2E v10` is marked `status: "staging-blocked-on-e2e-table-perm"` strictly for offline T4-FP16 timing rehearsal until `E2E v10.2` clears `<= 0.100`.
 
 #### 2. Staged `package-v7/` Footprint & Engine Registry
 

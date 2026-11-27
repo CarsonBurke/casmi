@@ -222,8 +222,12 @@ def _score_forward_live(
     model.load_state_dict(weights, strict=True)
     del state, weights
     model = model.to(device).eval()
+    load_s = time.monotonic() - t0
 
+    t_cs = time.monotonic()
     store, mol_idx = candidate_store(cands_df["smiles"].to_list(), workers)
+    cand_store_cpu_s = time.monotonic() - t_cs
+    t_gpu = time.monotonic()
     ok = store.status[mol_idx] != 2
     items = [
         (int(m), list(q_to_spectra[int(q)]))
@@ -263,6 +267,7 @@ def _score_forward_live(
         ll_full[ok] = ll_acc.cpu().numpy()
         ex_full[ok] = (ex_acc / n_spec).cpu().numpy()
 
+    gpu_infer_s = time.monotonic() - t_gpu
     peak_gib = torch.cuda.max_memory_reserved(device) / 2**30
     used_packed_fallback = not fwd_cascade._can_flex_cascade(device)
     del model
@@ -270,6 +275,9 @@ def _score_forward_live(
     torch.cuda.empty_cache()
     return ll_full, ex_full, {
         "wall_s": round(time.monotonic() - t0, 2),
+        "load_s": round(load_s, 2),
+        "cand_store_cpu_s": round(cand_store_cpu_s, 2),
+        "gpu_infer_s": round(gpu_infer_s, 2),
         "peak_vram_gib": round(peak_gib, 3),
         "rows_scored": int(np.isfinite(ll_full).sum()),
         "rows_total": len(cands_df),
@@ -304,6 +312,8 @@ def _score_treecross_live(
     model.load_state_dict(ck["model"], strict=True)
     del ck
     model = model.to(device).eval()
+    load_s = time.monotonic() - t0
+    t_inf = time.monotonic()
 
     tc_cands = cands_df.select(pl.col("qid").cast(pl.Int64), pl.col("row").cast(pl.Int64), "formula")
     tc_queries = queries_df.select(pl.col("qid").cast(pl.Int64), "spectra")
@@ -320,6 +330,7 @@ def _score_treecross_live(
         library_sidecar=library_sidecar,
         adducts_path=adducts_path,
     )
+    infer_s = time.monotonic() - t_inf
     tc_norag = scored["tc_score"].cast(pl.Float64).to_numpy()
     tc_bi = scored["tc_bi"].cast(pl.Float64).to_numpy()
     rag_col = "tc_rag_score" if "tc_rag_score" in scored.columns else ("tc_rag" if "tc_rag" in scored.columns else None)
@@ -330,6 +341,8 @@ def _score_treecross_live(
     torch.cuda.empty_cache()
     return tc_norag, tc_rag, tc_bi, {
         "wall_s": round(time.monotonic() - t0, 2),
+        "load_s": round(load_s, 2),
+        "infer_s": round(infer_s, 2),
         "peak_vram_gib": round(peak_gib, 3),
         "rows_scored": int(np.isfinite(tc_norag).sum()),
         "rag_rows_scored": int(np.isfinite(tc_rag).sum()),
@@ -376,7 +389,9 @@ def _score_writers_db_live(
         **{k: getattr(acquired, k) for k in ("peak_off", "p_mz", "p_w", "s_adduct", "s_ce", "s_pmz", "adduct_deltas")},
         **vars(analog.pack),
     )
+    analog_cpu_s = time.monotonic() - t0
 
+    t_wc = time.monotonic()
     rs_dir = scratch / "writer_db_cands"
     indexed = cands_df.with_row_index("__orig__").sort("qid", maintain_order=True)
     orig = indexed["__orig__"].to_numpy()
@@ -388,9 +403,12 @@ def _score_writers_db_live(
     q_ord = q_arr[bounds[:-1]]
     sp_ord = [own[q_to_pos[int(q)]] for q in q_ord.tolist()]
     an_ord = [an_list[q_to_pos[int(q)]] for q in q_ord.tolist()]
+    write_cands_cpu_s = time.monotonic() - t_wc
 
     out_cols: dict[str, np.ndarray] = {}
+    tag_wall: dict[str, float] = {}
     for tag, ckpt_p in (("v5", v5_ckpt), ("v4", v4_ckpt)):
+        t_tag = time.monotonic()
         st = torch.load(ckpt_p, map_location="cpu", weights_only=False)
         mdl = Writer(config_of(st["config"]), Vocab(tuple(st["vocab"])))
         mdl.load_state_dict(st["model"], strict=True)
@@ -413,6 +431,7 @@ def _score_writers_db_live(
         del mdl, reader
         gc.collect()
         torch.cuda.empty_cache()
+        tag_wall[f"{tag}_s"] = round(time.monotonic() - t_tag, 2)
 
     w_v5 = out_cols["v5_canon"]
     w_v5_pmi = out_cols["v5_pmi"]
@@ -421,6 +440,9 @@ def _score_writers_db_live(
     peak_gib = torch.cuda.max_memory_reserved(device) / 2**30
     return w_v4, w_v4_pmi, w_v5, w_v5_pmi, {
         "wall_s": round(time.monotonic() - t0, 2),
+        "analog_cpu_s": round(analog_cpu_s, 2),
+        "write_cands_cpu_s": round(write_cands_cpu_s, 2),
+        **tag_wall,
         "peak_vram_gib": round(peak_gib, 3),
         "v5_finite": int(np.isfinite(w_v5).sum()),
         "v4_finite": int(np.isfinite(w_v4).sum()),
@@ -473,17 +495,47 @@ def _build_acquisition_queries(
     return pl.DataFrame(rows).sort("qid")
 
 
+def _ensure_stage2_meta_defaults(df: pl.DataFrame) -> pl.DataFrame:
+    """Fill missing optional DB provenance/popularity metadata columns with neutral defaults for prebuilt eval packs."""
+    defaults = {
+        "in_pubchem": 1.0,
+        "in_coconut": 0.0,
+        "in_lotus": 0.0,
+        "in_hmdb": 0.0,
+        "in_chebi": 0.0,
+        "in_lipidmaps": 0.0,
+        "in_npatlas": 0.0,
+        "in_library": 0.0,
+        "generated": 0.0,
+        "np_likeness": 0.0,
+        "pc_literature": 0.0,
+        "pc_synonyms": 0.0,
+        "pc_patents": 0.0,
+        "pc_n_cids": 1.0,
+        "coconut_organisms": 0.0,
+        "lotus_organisms": 0.0,
+    }
+    missing = [pl.lit(v, dtype=pl.Float64).alias(k) for k, v in defaults.items() if k not in df.columns]
+    return df.with_columns(missing) if missing else df
+
+
 def run_stage2_v7(
     *,
     bundle: Path,
     iso_pack: Path,
-    proposals_path: Path,
+    proposals_path: Path | None,
     query_store_dir: Path,
     out_dir: Path,
     stage2_bundle: Path | None = None,
     reference_root: Path | None = None,
     hybrid_hits: Path | None = None,
     hybrid_queries: Path | None = None,
+    prebuilt_pack: bool = False,
+    drawings_path: Path | None = None,
+    library_sidecar: Path | None = None,
+    library_inputs: Path | None = None,
+    library_topology: Path | None = None,
+    stratified: bool = False,
     n_queries: int = 4,
     k_limit: int = 64,
     workers: int = 4,
@@ -525,53 +577,93 @@ def run_stage2_v7(
     if force_fp16:
         configure_fp16()
 
-    # 1) Select K candidates per query from incumbent proposals intersecting counted iso_pack
+    # 1) Select K candidates per query from incumbent proposals (or directly from prebuilt pack)
+    t_prep = time.monotonic()
     table_all = pl.read_parquet(iso_pack / "table.parquet", columns=["qid", "ik14", "formula", "row", "ok"])
-    queries_all = pl.read_parquet(iso_pack / "queries.parquet", columns=["qid", "spectra"]).sort("qid").head(n_queries)
+    queries_full = pl.read_parquet(iso_pack / "queries.parquet", columns=["qid", "spectra"]).sort("qid")
+    if stratified:
+        ok_qids = set(table_all.filter(pl.col("ok"))["qid"].unique().to_list())
+        avail = queries_full.filter(pl.col("qid").is_in(list(ok_qids))).sort("qid")
+        if avail.height > n_queries:
+            idx = np.linspace(0, avail.height - 1, n_queries, dtype=int).tolist()
+            queries_all = avail[idx]
+        else:
+            queries_all = avail
+    else:
+        queries_all = queries_full.head(n_queries)
     sel_qids = queries_all["qid"].to_list()
-    proposals_all = (
-        pl.read_parquet(proposals_path)
-        .filter(pl.col("qid").is_in(sel_qids))
-        .sort(["qid", "score", "ik14"], descending=[False, True, False])
-    )
-    # Drop disallowed pc_sids immediately so Stage-2 never sees it
-    if "pc_sids" in proposals_all.columns:
-        proposals_all = proposals_all.drop("pc_sids")
-
     readable_tbl = table_all.filter(pl.col("ok") & pl.col("qid").is_in(sel_qids))
-    nominees_full = (
-        proposals_all.join(
-            readable_tbl.select(pl.col("qid").cast(proposals_all.schema["qid"]), "ik14"),
-            on=["qid", "ik14"],
-            how="semi",
+
+    if prebuilt_pack:
+        if drawings_path is None:
+            raise ValueError("--prebuilt-pack requires --drawings parquet with (row, smiles)")
+        drawings = pl.read_parquet(drawings_path, columns=["row", "smiles"]).unique("row")
+        raw_tbl = pl.read_parquet(iso_pack / "table.parquet").filter(pl.col("ok") & pl.col("qid").is_in(sel_qids))
+        if "score" not in raw_tbl.columns:
+            raw_tbl = raw_tbl.with_columns(pl.lit(0.0, dtype=pl.Float64).alias("score"))
+        if "pc_sids" in raw_tbl.columns:
+            raw_tbl = raw_tbl.drop("pc_sids")
+        nominees_full = (
+            raw_tbl.sort(["qid", "score", "ik14"], descending=[False, True, False])
+            .unique(["qid", "ik14"], keep="first", maintain_order=True)
+            .group_by("qid", maintain_order=True)
+            .head(k_limit)
+            .join(drawings, on="row", how="inner", validate="m:1")
         )
-        .group_by("qid", maintain_order=True)
-        .head(k_limit)
-    )
-    nominees_key = nominees_full.select(pl.col("qid").cast(table_all.schema["qid"]), "ik14")
+        nominees_full = _ensure_stage2_meta_defaults(nominees_full)
+        nominees_key = nominees_full.select(pl.col("qid").cast(table_all.schema["qid"]), "ik14")
+        proposals_all = nominees_full
+    else:
+        if proposals_path is None:
+            raise ValueError("--proposals is required when --prebuilt-pack is not set")
+        proposals_all = (
+            pl.read_parquet(proposals_path)
+            .filter(pl.col("qid").is_in(sel_qids))
+            .sort(["qid", "score", "ik14"], descending=[False, True, False])
+        )
+        # Drop disallowed pc_sids immediately so Stage-2 never sees it
+        if "pc_sids" in proposals_all.columns:
+            proposals_all = proposals_all.drop("pc_sids")
+        nominees_full = (
+            proposals_all.join(
+                readable_tbl.select(pl.col("qid").cast(proposals_all.schema["qid"]), "ik14"),
+                on=["qid", "ik14"],
+                how="semi",
+            )
+            .group_by("qid", maintain_order=True)
+            .head(k_limit)
+        )
+        nominees_key = nominees_full.select(pl.col("qid").cast(table_all.schema["qid"]), "ik14")
 
     with usage.Scope() as scope, TemporaryDirectory(prefix="v7-s2-", dir=out_dir) as tmp:
         tmp_p = Path(tmp)
         slate_path = tmp_p / "slate.parquet"
         nominees_key.write_parquet(slate_path)
-        mat_dir = tmp_p / "materialized"
-        _materialize_nominees_safe(iso_pack, mat_dir, nominees_key, workers, drawings=proposals_all)
-
-        mat_table = pl.read_parquet(mat_dir / "table.parquet")
-        mat_queries = pl.read_parquet(mat_dir / "queries.parquet").filter(pl.col("qid").is_in(sel_qids)).sort("qid")
-        cands_df = (
-            mat_table.join(
-                nominees_full.with_columns(pl.col("qid").cast(mat_table.schema["qid"])).drop("formula"),
-                on=["qid", "ik14"],
-                how="inner",
-                validate="1:1",
+        if prebuilt_pack:
+            mat_dir = iso_pack
+            mat_queries = queries_all.sort("qid")
+            cands_df = nominees_full.sort(["qid", "ik14"])
+            n_packed = int(json.loads((mat_dir / "packed/packed.json").read_text())["molecules"])
+        else:
+            mat_dir = tmp_p / "materialized"
+            _materialize_nominees_safe(iso_pack, mat_dir, nominees_key, workers, drawings=proposals_all)
+            mat_table = pl.read_parquet(mat_dir / "table.parquet")
+            mat_queries = pl.read_parquet(mat_dir / "queries.parquet").filter(pl.col("qid").is_in(sel_qids)).sort("qid")
+            cands_df = (
+                mat_table.join(
+                    nominees_full.with_columns(pl.col("qid").cast(mat_table.schema["qid"])).drop("formula"),
+                    on=["qid", "ik14"],
+                    how="inner",
+                    validate="1:1",
+                )
+                .sort(["qid", "ik14"])
             )
-            .sort(["qid", "ik14"])
-        )
+            n_packed = int(mat_table["row"].max()) + 1
+        prep_pack_cpu_s = round(time.monotonic() - t_prep, 2)
 
         # Build shared CSR CountFP sidecar for BOTH E2E v10/v10.1 AND TreeCross-v7b!
+        t_fp = time.monotonic()
         uniq_mol = cands_df.select("row", "smiles").unique("row").sort("row")
-        n_packed = int(mat_table["row"].max()) + 1
         fp_dir = tmp_p / "fp_sidecar"
         fp_meta = build_fp_sidecar(
             fp_dir,
@@ -583,11 +675,39 @@ def run_stage2_v7(
             packed_header=mat_dir / "packed/packed.json",
         )
         fp_sha = receipt.file_digest(fp_dir / "manifest.json")["sha256"]
+        fp_sidecar_cpu_s = round(time.monotonic() - t_fp, 2)
 
-        # Optional live LibrarySidecar + iso-rag-topology-v2 companion (shared by E2E RAG + TreeCross RAG!)
+        # Optional LibrarySidecar + iso-rag-topology-v2 companion (prebuilt v3 OR live-built, shared by E2E + TreeCross!)
+        t_lib = time.monotonic()
         lib_opts: dict = {}
         tc_lib_sidecar = None
-        if reference_root is not None and hybrid_hits is not None and hybrid_queries is not None:
+        if library_sidecar is not None and library_inputs is not None:
+            lib_view = tmp_p / "lib_view"
+            lib_view.mkdir(parents=True, exist_ok=True)
+            for item in library_sidecar.iterdir():
+                if item.name != "topology":
+                    (lib_view / item.name).symlink_to(item.resolve())
+            topo_src = library_topology if library_topology is not None else (library_sidecar / "topology")
+            if topo_src.exists():
+                (lib_view / "topology").symlink_to(topo_src.resolve())
+            v3_sha = receipt.file_digest(lib_view / "manifest.json")["sha256"]
+            lib_opts = {
+                "library_sidecar": lib_view,
+                "library_inputs": library_inputs,
+                "library_sha": v3_sha,
+            }
+            if (lib_view / "topology/manifest.json").is_file():
+                lib_opts["library_topology_sha"] = receipt.file_digest(lib_view / "topology/manifest.json")["sha256"]
+            tc_lib_sidecar = LibrarySidecar.open(
+                lib_view,
+                library_inputs,
+                mat_dir / "spectra",
+                mat_dir / "packed",
+                donor_readout=True,
+                flash_analog=True,
+                topology=False,
+            )
+        elif reference_root is not None and hybrid_hits is not None and hybrid_queries is not None:
             lib_dir = tmp_p / "live_library"
             h_manifest = tmp_p / "hybrid_manifest.json"
             receipt.write(h_manifest, hybrid_binding(query_store_dir, reference_root / "spectra_store", hybrid_hits, hybrid_queries))
@@ -616,6 +736,7 @@ def run_stage2_v7(
                 flash_analog=True,
                 topology=False,
             )
+        library_prep_cpu_s = round(time.monotonic() - t_lib, 2)
 
         # Engine 1: IsoFormer-E2E v10 / v10.1 (allow_tuned_backbone=True, p_max_eval=256, compile_iso=False on T4)
         e2e_ckpt = bundle / eng["e2e"]["bundle_relpath"]
@@ -732,6 +853,7 @@ def run_stage2_v7(
         acq_queries = _build_acquisition_queries(mat_queries, spectra_store, panel)
 
         # Score via Kaggle-safe Stage2V5Ranker (bans pc_sids!)
+        t_s2r = time.monotonic()
         s2_dir = stage2_bundle or ((bundle / "stage2_v5") if (bundle / "stage2_v5/stage2_v5.json").is_file() else None)
         s2_rep = {"scored": False}
         if s2_dir is not None:
@@ -744,6 +866,7 @@ def run_stage2_v7(
                 "arm": ranker.spec.arm,
                 "n_features": len(ranker.spec.names),
                 "all_finite": bool(np.isfinite(s2_scores).all()),
+                "wall_s": round(time.monotonic() - t_s2r, 2),
             }
 
         out_parquet = out_dir / "stage2_ranked.parquet"
@@ -758,14 +881,21 @@ def run_stage2_v7(
         report = {
             "format": "casmi-v7-stage2-7eng-infer-v1",
             "force_fp16": force_fp16,
+            "prebuilt_pack": bool(prebuilt_pack),
             "n_queries": len(sel_qids),
             "n_rows": panel.height,
             "wall_s": round(time.monotonic() - t_all, 2),
+            "prep_pack_cpu_s": prep_pack_cpu_s,
+            "fp_sidecar_cpu_s": fp_sidecar_cpu_s,
+            "library_prep_cpu_s": library_prep_cpu_s,
             "all_engine_scores_finite": all(finite_report.values()),
             "finite_by_channel": finite_report,
             "fp_sidecar_rows": fp_meta.get("mapped_rows", len(uniq_mol)),
             "e2e_norag": {
                 "wall_s": round(float(e2e_norag_rep["wall_s"]), 2),
+                "prep_s": round(float(e2e_norag_rep.get("prep_seconds", 0.0)), 2),
+                "loader_wait_s": round(float(e2e_norag_rep.get("loader_wait_s", 0.0)), 2),
+                "gpu_s": round((float(e2e_norag_rep.get("backbone_ms", 0.0)) + float(e2e_norag_rep.get("iso_ms", 0.0))) / 1000.0, 2),
                 "reserved_gib": round(float(e2e_norag_rep["reserved_bytes"]) / 2**30, 3),
                 "allow_tuned_backbone": bool(e2e_norag_rep.get("allow_tuned_backbone")),
                 "p_max_eval": e2e_norag_rep.get("p_max_eval"),
@@ -773,6 +903,9 @@ def run_stage2_v7(
             "e2e_rag": (
                 {
                     "wall_s": round(float(e2e_rag_rep["wall_s"]), 2),
+                    "prep_s": round(float(e2e_rag_rep.get("prep_seconds", 0.0)), 2),
+                    "loader_wait_s": round(float(e2e_rag_rep.get("loader_wait_s", 0.0)), 2),
+                    "gpu_s": round((float(e2e_rag_rep.get("backbone_ms", 0.0)) + float(e2e_rag_rep.get("iso_ms", 0.0))) / 1000.0, 2),
                     "reserved_gib": round(float(e2e_rag_rep["reserved_bytes"]) / 2**30, 3),
                     "allow_tuned_backbone": bool(e2e_rag_rep.get("allow_tuned_backbone")),
                     "p_max_eval": e2e_rag_rep.get("p_max_eval"),
@@ -802,13 +935,19 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--bundle", type=Path, required=True)
     ap.add_argument("--iso-pack", type=Path, required=True)
-    ap.add_argument("--proposals", type=Path, required=True)
+    ap.add_argument("--proposals", type=Path, default=None)
     ap.add_argument("--query-store", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--stage2-bundle", type=Path, default=None)
     ap.add_argument("--reference-root", type=Path, default=None)
     ap.add_argument("--hybrid-hits", type=Path, default=None)
     ap.add_argument("--hybrid-queries", type=Path, default=None)
+    ap.add_argument("--prebuilt-pack", action="store_true")
+    ap.add_argument("--drawings", type=Path, default=None)
+    ap.add_argument("--library-sidecar", type=Path, default=None)
+    ap.add_argument("--library-inputs", type=Path, default=None)
+    ap.add_argument("--library-topology", type=Path, default=None)
+    ap.add_argument("--stratified", action="store_true")
     ap.add_argument("--n-queries", type=int, default=4)
     ap.add_argument("--k-limit", type=int, default=64)
     ap.add_argument("--workers", type=int, default=4)
@@ -824,6 +963,12 @@ def main() -> None:
         reference_root=args.reference_root,
         hybrid_hits=args.hybrid_hits,
         hybrid_queries=args.hybrid_queries,
+        prebuilt_pack=args.prebuilt_pack,
+        drawings_path=args.drawings,
+        library_sidecar=args.library_sidecar,
+        library_inputs=args.library_inputs,
+        library_topology=args.library_topology,
+        stratified=args.stratified,
         n_queries=args.n_queries,
         k_limit=args.k_limit,
         workers=args.workers,

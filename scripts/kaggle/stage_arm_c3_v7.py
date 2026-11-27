@@ -153,9 +153,16 @@ def stage_arm(
     out: Path = DEFAULT_OUT,
     base_meta: Path = DEFAULT_BASE_META,
     overwrite: bool = False,
+    release_ready: bool = False,
 ) -> dict:
     verify_v7_bundle = _load_verify(bundle)
     manifest = verify_v7_bundle(bundle)
+    perm_gate = manifest.get("e2e_table_perm_gate") or {"threshold": 0.100, "measured": None, "passed": False}
+    if release_ready and not perm_gate.get("passed"):
+        raise ValueError(
+            f"HARD RELEASE GATE FAILED: bundle {bundle} has e2e_table_perm_gate={perm_gate}; "
+            "do NOT upload or push until E2E v10.2 clears table_perm <= 0.100"
+        )
     base = json.loads(base_meta.read_text())
 
     # Build dataset-metadata.json for marvintmb/casmi-package-v7
@@ -203,6 +210,13 @@ def stage_arm(
             "arm_slug": ARM_SLUG,
             "dataset_slug": DATASET_SLUG,
             "bundle_path": str(bundle.resolve()),
+            "bundle_status": manifest.get("status"),
+            "e2e_table_perm_gate": perm_gate,
+            "upload_blocked_reason": (
+                None
+                if perm_gate.get("passed")
+                else "BLOCKED: E2E np500/table_perm must be <= 0.100 before Kaggle upload/push"
+            ),
             "bundle_manifest_digest": receipt.file_digest(bundle / "casmi-c3-v7.json"),
             "engines_digest": receipt.file_digest(bundle / "engines.json"),
             "bundle_files": manifest["total_files"],
@@ -214,12 +228,12 @@ def stage_arm(
             "commands": {
                 "hotswap_bundle": (
                     "python scripts/kaggle/c3_stage_v7_bundle.py "
-                    "--c3-pool top_64 --c3-arm omni_only --c3-risk 1 "
-                    "--e2e-ckpt <E2E_CKPT> --e2e-version <E2E_VER> "
+                    "--c3-pool equal_48 --c3-arm omni_only --c3-risk 1 "
+                    "--e2e-ckpt <E2E_V10.2_CKPT> --e2e-version e2e-v10.2 --e2e-table-perm <PERM_LE_0.100> "
                     "--fwd-ckpt <FWD_CKPT> --fwd-version <FWD_VER> "
-                    "--stage2-bundle <STAGE2_V52_DIR> --overwrite"
+                    "--stage2-bundle <STAGE2_V52_DIR> --release-ready --overwrite"
                 ),
-                "restage_arm": "python scripts/kaggle/stage_arm_c3_v7.py --overwrite",
+                "restage_arm": "python scripts/kaggle/stage_arm_c3_v7.py --release-ready --overwrite",
                 "upload_dataset_create_or_version": (
                     f"cp {out}/dataset/dataset-metadata.json {bundle}/dataset-metadata.json && "
                     f"kaggle datasets version -p {bundle} -r tar -m 'active-v7 release'"
@@ -250,6 +264,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--base-meta", type=Path, default=DEFAULT_BASE_META)
     ap.add_argument("--overwrite", action="store_true")
+    ap.add_argument("--release-ready", action="store_true")
     args = ap.parse_args()
     stage_arm(**vars(args))
 

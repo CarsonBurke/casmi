@@ -62,6 +62,36 @@ def _load_writer_ckpt(ckpt_path: Path, device):
 DB_GAP_K = 128
 
 
+def _extract_precomputed_db_tops(parent_df: pl.DataFrame, qids: list[int]) -> pl.DataFrame | None:
+    """Reuse exact Stage-2 K=128 `writer_v5` and `writer` (v4) max scores per query when completely present,
+    avoiding redundant K=128 `__DBREF_` rescoring on C3 queries while preserving 100% train/serve parity."""
+    if not {"writer_v5", "writer"}.issubset(parent_df.columns):
+        return None
+    ranked = (
+        parent_df.filter(
+            pl.col("qid").is_in(qids)
+            & pl.col("score").is_finite()
+            & pl.col("smiles").is_not_null()
+            & pl.col("formula").is_not_null()
+        )
+        .sort(["qid", "score", "ik14"], descending=[False, True, False])
+        .unique(["qid", "ik14"], keep="first", maintain_order=True)
+        .group_by("qid", maintain_order=True)
+        .head(DB_GAP_K)
+    )
+    if ranked.is_empty():
+        return None
+    q_with_db = set(int(q) for q in ranked["qid"].unique().to_list())
+    agg = ranked.group_by("qid").agg(
+        pl.col("writer_v5").cast(pl.Float64).filter(pl.col("writer_v5").cast(pl.Float64).is_finite()).max().alias("db_v5_top"),
+        pl.col("writer").cast(pl.Float64).filter(pl.col("writer").cast(pl.Float64).is_finite()).max().alias("db_v4_top"),
+    )
+    ok_rows = agg.filter(pl.col("db_v5_top").is_finite() & pl.col("db_v4_top").is_finite())
+    if set(int(q) for q in ok_rows["qid"].to_list()) != q_with_db:
+        return None
+    return ok_rows.select(pl.col("qid").cast(pl.Int64), "db_v5_top", "db_v4_top")
+
+
 def _blind_shelf_menus(
     parent: pl.DataFrame,
     qids: list[int],
@@ -191,13 +221,15 @@ def infer_v7(
         receipt.write(out / "writer-inference.json", proof)
         return proof["config"]
 
-    parent_df = (
-        pl.scan_parquet(ranked)
-        .select(pl.col("qid").cast(pl.UInt32), "ik14", "smiles", "formula", pl.col("score").cast(pl.Float64))
-        .filter(pl.col("qid").is_in(qids))
-        .collect()
-    )
+    t_setup = time.monotonic()
+    parent_schema = pl.scan_parquet(ranked).collect_schema().names()
+    p_cols: list = [pl.col("qid").cast(pl.UInt32), "ik14", "smiles", "formula", pl.col("score").cast(pl.Float64)]
+    for extra_c in ("writer_v5", "writer"):
+        if extra_c in parent_schema:
+            p_cols.append(pl.col(extra_c).cast(pl.Float64))
+    parent_df = pl.scan_parquet(ranked).select(p_cols).filter(pl.col("qid").is_in(qids)).collect()
     top3_k128, seeds_by_qf, donors_by_q, top_db = _blind_shelf_menus(parent_df, qids)
+    precomp_db_tops = _extract_precomputed_db_tops(parent_df, qids)
 
     analog = AnalogBank(bank, json.loads((bank / META).read_text())["config"]["cohort"])
     vocab = analog.vocab
@@ -218,12 +250,14 @@ def infer_v7(
 
     f_mass = np.load(formula_index_dir / "group_mass.npy", mmap_mode="r")
     f_formula = np.load(formula_index_dir / "group_formula.npy", mmap_mode="r")
+    timings: dict[str, float] = {"setup_analog_cpu_s": round(time.monotonic() - t_setup, 2)}
 
     with usage.Scope() as scope, torch.inference_mode(), TemporaryDirectory(prefix="c3-v7-", dir=out) as scratch:
         scratch_p = Path(scratch)
         dtype = precision.inference_autocast_dtype(device, fp32=False)
 
         # 1) FormulaHead blind routing (k128_plus_fh_slot3) using analog_v5_24k
+        t_fh = time.monotonic()
         model_v5, _ = _load_writer_ckpt(v5_ckpt, device)
         cfg = model_v5.config
         fields = evidence_fields(cfg)
@@ -271,8 +305,10 @@ def infer_v7(
                 if cand not in picked:
                     picked.append(cand)
             top3_fh_slot3[q] = picked[:3]
+        timings["formula_head_gpu_s"] = round(time.monotonic() - t_fh, 2)
 
         # 2) Build shared simulated DB seed bank for both v4 (K128) & v5 (k128_plus_fh_slot3)
+        t_sb = time.monotonic()
         def _slice_plan(top3_map):
             sf, sk, s_triples = [], [], []
             for sid in TOP3_SLICES:
@@ -316,6 +352,7 @@ def infer_v7(
             db_bank = None
             v4_k = ["lib" if k.startswith("db") else k for k in v4_k]
             v5_k = ["lib" if k.startswith("db") else k for k in v5_k]
+        timings["seed_bank_s"] = round(time.monotonic() - t_sb, 2)
 
         # 3) Decode analog_v5_24k & analog_v4_24k (q_batch=16 for 16G T4 headroom)
         qids_arr = np.asarray(qids, dtype=np.int64)
@@ -343,8 +380,11 @@ def infer_v7(
         del model_v4, db_bank
         gc.collect()
         torch.cuda.empty_cache()
+        timings["v5_decode_gpu_s"] = round(float(rep_v5["seconds"]), 2)
+        timings["v4_decode_gpu_s"] = round(float(rep_v4["seconds"]), 2)
 
         # 4) Build blind 2-tier CoreDecorator-v2 cores & decode
+        t_cd_prep = time.monotonic()
         toks = vocab.tokens
         cd_fstrs = [top3_k128.get(q, ["CH4"])[0] for q in qids]
         cd_formulas = formula_counts(cd_fstrs).astype(np.int16)
@@ -369,9 +409,13 @@ def infer_v7(
                 for part in ex.map(_worker_prep_cores, chunks):
                     core_rows.extend(part)
         core_rows.sort(key=lambda r: (r[0], -r[6], r[7]))
+        timings["cd2_prep_cpu_s"] = round(time.monotonic() - t_cd_prep, 2)
+        timings["cd2_decode_gpu_s"] = 0.0
+        timings["cd2_canon_cpu_s"] = 0.0
 
         cd_df = pl.DataFrame(schema={"qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "draws": pl.Int64, "formula": pl.String})
         if core_rows:
+            t_cd_dec = time.monotonic()
             pair_qi = np.array([r[0] for r in core_rows], dtype=np.int32)
             core_smis = [r[1] for r in core_rows]
             atom_z = np.stack([r[2] for r in core_rows], 0)
@@ -423,6 +467,8 @@ def infer_v7(
             del cd_model
             gc.collect()
             torch.cuda.empty_cache()
+            timings["cd2_decode_gpu_s"] = round(time.monotonic() - t_cd_dec, 2)
+            t_cd_can = time.monotonic()
 
             by_qi: dict[int, list[tuple[str, np.ndarray, np.ndarray]]] = {}
             for p_i in range(M):
@@ -448,8 +494,10 @@ def infer_v7(
                     m = Chem.MolFromSmiles(s)
                     fmap[s] = CalcMolFormula(m) if m is not None else ""
                 cd_df = cd_df.with_columns(formula=pl.col("smiles").replace_strict(fmap, return_dtype=pl.String)).filter(pl.col("formula") != "")
+            timings["cd2_canon_cpu_s"] = round(time.monotonic() - t_cd_can, 2)
 
         # 5) Global 2-stage dedup canon for v4 + v5 + incumbent novelty dedup via keys_sharing
+        t_dedup = time.monotonic()
         [u4, u5], resolved, dedup_st = _resolve_unique_draws([v4_ids, v5_ids], vocab.tokens, workers)
         dummy_tk = ["AAAAAAAAAAAAAA"] * len(qids)
         _, c4_rows = _assemble_arm(qids_arr, dummy_tk, u4, v4_sc, resolved)
@@ -543,20 +591,25 @@ def infer_v7(
         )
         if u_rows.is_empty():
             return _write_empty()
+        timings["dedup_canon_cpu_s"] = round(time.monotonic() - t_dedup, 2)
 
-        # 6) Score all novel candidates + top-K128 incumbent DB slate per query on BOTH v5_24k & v4_24k
-        #    so db_v5_top = max_K128(v5_canon) and db_v4_top = max_K128(v4_canon) match training calibration exactly!
-        db_ref_list = [
-            (int(q), f"__DBREF_{int(q)}_{j}", smi, fm)
-            for q in qids
-            for j, (smi, fm) in enumerate(top_db.get(q, []))
-        ]
-        db_ref_schema = {"qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "formula": pl.String}
-        db_ref_rows = pl.DataFrame(db_ref_list, schema=db_ref_schema, orient="row") if db_ref_list else pl.DataFrame(schema=db_ref_schema)
-        rescore_table = pl.concat([
-            u_rows.select("qid", pl.col("key").alias("ik14"), "smiles", "formula"),
-            db_ref_rows,
-        ]).sort("qid", maintain_order=True)
+        # 6) Score all novel candidates (+ K=128 DB refs ONLY if Stage-2 didn't already supply exact writer_v5/writer!)
+        t_rs_prep = time.monotonic()
+        reused_stage2_db = precomp_db_tops is not None
+        if reused_stage2_db:
+            rescore_table = u_rows.select("qid", pl.col("key").alias("ik14"), "smiles", "formula").sort("qid", maintain_order=True)
+        else:
+            db_ref_list = [
+                (int(q), f"__DBREF_{int(q)}_{j}", smi, fm)
+                for q in qids
+                for j, (smi, fm) in enumerate(top_db.get(q, []))
+            ]
+            db_ref_schema = {"qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "formula": pl.String}
+            db_ref_rows = pl.DataFrame(db_ref_list, schema=db_ref_schema, orient="row") if db_ref_list else pl.DataFrame(schema=db_ref_schema)
+            rescore_table = pl.concat([
+                u_rows.select("qid", pl.col("key").alias("ik14"), "smiles", "formula"),
+                db_ref_rows,
+            ]).sort("qid", maintain_order=True)
         rs_dir = scratch_p / "rescore_cands"
         write_candidates(rs_dir, rescore_table, vocab.tokens, 0, workers, formulas=True)
         rs_store = Candidates(rs_dir)
@@ -567,8 +620,10 @@ def infer_v7(
         q_to_pos = {int(q): i for i, q in enumerate(qids)}
         sp_ord = [own[q_to_pos[int(q)]] for q in q_ord.tolist()]
         an_ord = [an_list[q_to_pos[int(q)]] for q in q_ord.tolist()]
+        timings["rescore_write_cpu_s"] = round(time.monotonic() - t_rs_prep, 2)
 
         for tag, ckpt_p in (("v5", v5_ckpt), ("v4", v4_ckpt)):
+            t_tag = time.monotonic()
             mdl, _ = _load_writer_ckpt(ckpt_p, device)
             gpool = torch.cuda.graph_pool_handle()
             reader = ListReader(mdl, device, lambda g=gpool: g, prior=(tag == "v5"))
@@ -580,18 +635,24 @@ def infer_v7(
             del mdl, reader
             gc.collect()
             torch.cuda.empty_cache()
+            timings[f"rescore_{tag}_gpu_s"] = round(time.monotonic() - t_tag, 2)
 
-        db_scores = (
-            rescore_table.filter(pl.col("ik14").str.starts_with("__DBREF_"))
-            .group_by("qid")
-            .agg(
-                pl.col("v5_canon").filter(pl.col("v5_canon").is_finite()).max().alias("db_v5_top"),
-                pl.col("v4_canon").filter(pl.col("v4_canon").is_finite()).max().alias("db_v4_top"),
+        if reused_stage2_db:
+            assert precomp_db_tops is not None
+            db_scores = precomp_db_tops
+            gen_scores = rescore_table.select("qid", pl.col("ik14").alias("key"), "v5_canon", "v5_pmi", "v4_canon")
+        else:
+            db_scores = (
+                rescore_table.filter(pl.col("ik14").str.starts_with("__DBREF_"))
+                .group_by("qid")
+                .agg(
+                    pl.col("v5_canon").filter(pl.col("v5_canon").is_finite()).max().alias("db_v5_top"),
+                    pl.col("v4_canon").filter(pl.col("v4_canon").is_finite()).max().alias("db_v4_top"),
+                )
             )
-        )
-        gen_scores = rescore_table.filter(~pl.col("ik14").str.starts_with("__DBREF_")).select(
-            "qid", pl.col("ik14").alias("key"), "v5_canon", "v5_pmi", "v4_canon"
-        )
+            gen_scores = rescore_table.filter(~pl.col("ik14").str.starts_with("__DBREF_")).select(
+                "qid", pl.col("ik14").alias("key"), "v5_canon", "v5_pmi", "v4_canon"
+            )
         features = (
             u_rows.join(gen_scores, on=["qid", "key"], validate="1:1")
             .join(db_scores, on="qid", how="left", validate="m:1")
@@ -615,9 +676,12 @@ def infer_v7(
                 "queries": len(qids),
                 "rows": features.height,
                 "force_fp16": force_fp16,
+                "reused_stage2_db_scores": bool(reused_stage2_db),
+                "rescore_rows": rescore_table.height,
                 "wall_s": time.monotonic() - started,
                 "v5_decode_s": rep_v5["seconds"],
                 "v4_decode_s": rep_v4["seconds"],
+                "timings": timings,
                 "dedup": dedup_st,
                 "allocator_peak_gib": torch.cuda.max_memory_reserved() / 2**30,
                 "usage": scope.report(),

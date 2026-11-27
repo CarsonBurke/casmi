@@ -284,6 +284,7 @@ def test_transitive_script_closure_covers_v7_imports():
     for required in (
         "kaggle/writer/c3_v7_infer.py",
         "kaggle/writer/c3_v7_pipeline.py",
+        "kaggle/writer/v7_stage2_infer.py",
         "scripts/aligned/w1_c3_rescue.py",
         "scripts/aligned/eval_core_decorator.py",
         "scripts/aligned/build_synth_v4_clean.py",
@@ -292,3 +293,42 @@ def test_transitive_script_closure_covers_v7_imports():
         "scripts/stage2_v5/features.py",
     ):
         assert required in closure, f"missing transitive dependency: {required}"
+
+
+def test_e2e_table_perm_hard_release_gate(tmp_path):
+    from scripts.kaggle.c3_stage_v7_bundle import E2E_TABLE_PERM_MAX, stage_v7
+
+    assert E2E_TABLE_PERM_MAX == 0.100
+    # 1. Missing e2e_table_perm MUST fail under release_ready=True
+    with pytest.raises(ValueError, match="HARD RELEASE GATE FAILED"):
+        stage_v7(out=tmp_path / "pkg1", release_ready=True, e2e_table_perm=None)
+    # 2. E2E v10 / v10.1 (0.1067 / 0.1078) MUST fail under release_ready=True
+    with pytest.raises(ValueError, match="HARD RELEASE GATE FAILED"):
+        stage_v7(out=tmp_path / "pkg2", release_ready=True, e2e_table_perm=0.1067)
+    with pytest.raises(ValueError, match="HARD RELEASE GATE FAILED"):
+        stage_v7(out=tmp_path / "pkg3", release_ready=True, e2e_table_perm=0.1078)
+
+
+def test_c3_v7_precomputed_stage2_db_tops_reuse_and_fallback():
+    from c3_v7_infer import _extract_precomputed_db_tops
+
+    parent = pl.DataFrame({
+        "qid": [1, 1, 1, 2, 2],
+        "ik14": ["A", "B", "C", "D", "E"],
+        "smiles": ["CCO", "CCC", "CCN", "CCCC", "CCCO"],
+        "formula": ["C2H6O", "C3H8", "C2H7N", "C4H10", "C3H8O"],
+        "score": [3.0, 2.0, 1.0, 5.0, 4.0],
+        "writer_v5": [-5.0, -3.2, -4.1, -6.0, -2.5],
+        "writer": [-5.5, -3.8, -4.0, -6.2, -2.9],
+    })
+    res = _extract_precomputed_db_tops(parent, [1, 2])
+    assert res is not None
+    by_q = {int(r["qid"]): (r["db_v5_top"], r["db_v4_top"]) for r in res.to_dicts()}
+    assert by_q[1] == (-3.2, -3.8)
+    assert by_q[2] == (-2.5, -2.9)
+
+    # Missing column -> fallback (returns None)
+    assert _extract_precomputed_db_tops(parent.drop("writer_v5"), [1, 2]) is None
+    # Incomplete finite values for one query -> fallback (returns None)
+    bad = parent.with_columns(pl.when(pl.col("qid") == 2).then(float("nan")).otherwise(pl.col("writer_v5")).alias("writer_v5"))
+    assert _extract_precomputed_db_tops(bad, [1, 2]) is None
