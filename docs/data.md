@@ -3895,6 +3895,15 @@ registered descriptors and flat-kernel pair read. The companion record
 reports both actual training drawing conventions and the same-spelling
 owner control.
 
+`drawing-fit/` holds 4.2 GiB of compressed, paired training tapes across
+240,400 guarded owners, 1,601,698 acquisitions and 812 physical updates.
+`scripts/fwd_gap/draw_fit.py` streams the source positive epoch and existing
+original corpus graph cache into common shape caps. `admission.json`
+binds owner, exact acquisition, overlap and step digests. The two
+representations share byte-identical packed spectral fields. The consumer
+is `scripts/fwd_gap/fit.py`.
+[Allocation causal fit](experiments/2026-11-26_codex-fwd-gap_allocation-causal-fit.md)
+
 ### Shared-yield frozen diagnosis
 
 `data/tmp/codex_shared_yield_20261126/stage/` contains the signed compact

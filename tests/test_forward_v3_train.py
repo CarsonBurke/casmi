@@ -15,11 +15,13 @@ from casmi.forward.data import N_PEAK_FEATURES
 from casmi.forward.model import ForwardConfig, ForwardModel
 from scripts.forward_v3.train import (
     AugmentedForward,
+    ce_drop_mask,
     load_parent,
     order_for,
     require_fit_features,
     verify_update_counts,
 )
+from scripts.fwd_gap.fit import fit_weights, frozen_observation
 
 
 @pytest.mark.parametrize("gate", ["peak", "molecule"])
@@ -80,3 +82,44 @@ def test_optimizer_and_ema_counters_must_agree():
         verify_update_counts(opt, ema, [parameter], 1)
     with pytest.raises(RuntimeError, match="no update counter"):
         verify_update_counts(opt, ema, [torch.nn.Parameter(torch.ones(1))], 1)
+
+
+def test_fixed_observation_tracks_physical_acquisitions_and_preserves_epoch_mass():
+    scans = np.arange(19, 501, 3)
+    permuted = scans[::2]
+    mask = ce_drop_mask(scans, 0)
+    np.testing.assert_array_equal(mask[::2], ce_drop_mask(permuted, 0))
+    assert not np.array_equal(mask, ce_drop_mask(scans, 1))
+    owners = np.array([20, 10, 30, 20, 30, 30, 30])
+    weights = fit_weights(owners, "owner")
+    np.testing.assert_allclose([weights[owners == owner].sum() for owner in np.unique(owners)], 7 / 3)
+    np.testing.assert_array_equal(fit_weights(owners, "scan"), np.ones_like(owners))
+
+
+def test_observation_freeze_includes_the_gate_condition_and_kernel():
+    weights = {name: torch.zeros(()) for name in ("offset_ppm", "log_sigma_ppm", "log_sigma_abs",
+                                                "cond.adduct.weight", "peak_noise.out.bias", "item_out.weight")}
+    frozen = frozen_observation(weights)
+    weights["item_out.weight"].add_(1)
+    assert frozen == frozen_observation(weights)
+    weights["cond.adduct.weight"].add_(1)
+    assert frozen != frozen_observation(weights)
+
+
+def test_weighted_forward_uses_fixed_ce_and_live_scan_weights(packed):  # noqa: F811
+    store, spectra = packed
+    spec = PackedSpectra.build(spectra, max_peaks=64, features=True)
+    items = [(0, [0, 1]), (1, [3]), (2, [6])]
+    base = replace(_shape(store, spectra, items), peak_feats=N_PEAK_FEATURES)
+    shape = ragged_of(base, store, spec, items)
+    buf = RaggedCollator(store, spec, shape)(np.array([0, 0, 1, 2]), np.array([0, 1, 3, 6]))["buf"]
+    model = ForwardModel(ForwardConfig(d_model=32, n_layers=1, n_heads=4, d_pair=16, library=False,
+                                       noise_gate="peak", n_adducts=len(spectra.adducts)))
+    view = shape.views(buf)
+    drop = torch.arange(shape.uspectra) % 2 == 0
+    weights = torch.arange(shape.spectra, dtype=torch.float32)
+    with torch.no_grad():
+        actual = AugmentedForward(model, shape).train()(view | {"ce_drop": drop, "fit_weight": weights})
+        expected = AugmentedForward(model, shape).eval()(view | {"s_ce": view["s_ce"].masked_fill(drop[:, None], torch.nan)})
+    torch.testing.assert_close(actual["spec_ll"], expected["spec_ll"], atol=0., rtol=0.)
+    torch.testing.assert_close(actual["weighted_ll"], (weights * expected["spec_ll"]).sum(), atol=0., rtol=0.)
