@@ -3781,3 +3781,23 @@ shift arm built by `scripts/diffspec_align/prepare.py --measured-shift`.
 It has the same four held tapes and 5,972 fitted contexts. The
 two whole-shift feature names in its manifests prevent scoring
 this tape with the formula-shift weights. [Matched coordinate read](experiments/2026-11-26_codex-diffspec-align_measured-shift.md)
+
+### Four-engine frontier autopsy
+
+`data/tmp/codex_frontier_autopsy_20261126/` holds the original
+writer-qualified `read/` and the primary `copy-qualified/` read
+(about 1 MiB each). Each contains bound score-source receipts,
+family-OOF rankings, per-query support and ranks, and one row per
+jointly scored truth and its selected spectral blocker. The
+`treecross-exposure.json` and `treecross-copy-veto.json` receipts
+bind the original and panel-specific measured-positive eligibility
+audits. The `provenance/treecross-v4-step9212/` directory preserves
+the original signed config and one reflinked 120 MB checkpoint
+after the live training directory advanced.
+
+Build the ranking reads with `python -m scripts.frontier_autopsy.run`
+and the TreeCross receipts with `python -m scripts.frontier_autopsy.exposure`.
+These readers reuse the existing archived scores, family maps,
+acquisition, graph and fragment stores. The case and pair tables
+are the per-query inputs for follow-up controls.
+[Experiment and receipts](experiments/2026-11-26_codex-frontier-autopsy_frozen-frontier.md)
