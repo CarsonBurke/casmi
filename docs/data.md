@@ -259,6 +259,8 @@ The Stage 3 training builder `scripts/iso_unified/lists_s3.py` binds metric keys
 
 `w1-pair/` contains four- and five-reader K128 slates and their independent `eval/` and `evidence/` receipts. `scripts/iso_unified/w1_pair.py` reflinks the counted W1 prefix into `shared/` and appends 1.12 GB of cached graph payload. The common store holds 378,611 candidate draws and 926,700 counted instances. Each scorer view retains all 2,750 bags and 351,632 candidate rows at K128. [Paired W1 read](experiments/2026-11-24_iso-unified_w1-pair.md)
 
+`data/tmp/codex_s1_rescue_20261126/` holds a 3.8 MiB W1 nomination ledger and signed equal-K physical amendments, 224 KiB of H1/NP500 primary parent and cutoff audits, and 80 KiB of full-shelf W1 replay. `scripts/iso_unified/s1_rescue.py` and `s1_rescue_held.py` read the original stores and score tapes. `s1_rescue_replay.py` consumes the W1 amendment, sealed parent and frozen C3 actions. The ledgers describe an offline evaluation and carry no new model scores. [Stage-1 rescue record](experiments/2026-11-26_codex-s1-rescue_nomination-autopsy.md)
+
 ### W1 ranker feature-family autopsy
 
 `data/tmp/w1_autopsy_20261125/` binds the 351,632 W1 K128 candidates to the
