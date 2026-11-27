@@ -3759,3 +3759,19 @@ series veto. The driver opens the existing Morgan, drawn graph
 and native two-cut caches in place. The separate permutation
 audit corrects constant-vector correlation on the frozen
 feature tables. [Protocol and receipts](experiments/2026-11-26_codex-modifinder-align_site-diff.md)
+
+### Guarded learned differential alignment
+
+`data/tmp/codex_diffspec_align_20261126/` stores the four
+`staged/` signed held feature packs (165 MiB), `fitted_inputs/`
+(30 MiB) with 5,973 guarded measured right/swap contexts and up
+to eight same-formula rivals, plus `profile/`, `fit/`,
+`scored/` (2.3 MiB) and the family-OOF `read/` (4.7 MiB).
+Packing uses `scripts/diffspec_align/prepare.py` and reuses
+the measured V4, cached graphs, native two-cut masks and
+R25 copies/donor identities. `scripts/diffspec_align/fit.py`
+validates the compact feature digests and fits/scores the
+biasless interaction head. `scripts/diffspec_align/evaluate.py`
+binds geometry and candidate ordinals back to the exact
+historical panels and the full 853,685-row W1 disjoint shelf.
+[Experiment and receipts](experiments/2026-11-26_codex-diffspec-align_soft-difference.md)
