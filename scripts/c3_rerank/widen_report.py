@@ -440,7 +440,7 @@ def fit_scope(rows: pl.DataFrame, req: pl.DataFrame, bags: pl.DataFrame, prefix_
     return result
 
 
-def _report(data: Path, root: Path, out: Path) -> None:
+def _report(data: Path, root: Path, out: Path, *, active_v6: bool = False) -> None:
     archive_root, archive, _, _ = w1._archives(data)
     paths, old = sources(data)
     labels = check(data / w1.LABELS, archive["inputs"]["labels"])
@@ -518,12 +518,13 @@ def _report(data: Path, root: Path, out: Path) -> None:
         parent_has_truth = presence["is_true"].fill_null(False).to_numpy()
         if novel.join(shelf.select("qid", "key"), on=["qid", "key"], how="semi").height:
             raise ValueError("the signed full-novel roster contains an incumbent exact key")
-        raw = pl.read_parquet(raw_path)
-        if raw.select("qid", "smiles").is_duplicated().any() or raw.join(query.select("qid"), on="qid", how="anti").height:
-            raise ValueError("the signed spelling tape has duplicate or out-of-route identities")
-        all_hits = exact_draw_reach(raw, query, bags).join(shelf.select("qid", "key"), on=["qid", "key"], how="anti")
-        augmented = pl.concat([novel, all_hits.join(novel, on=["qid", "key"], how="anti")])
-        reaches = oracle_reach(augmented, req, parent_has_truth, admit)
+        if not active_v6:
+            raw = pl.read_parquet(raw_path)
+            if raw.select("qid", "smiles").is_duplicated().any() or raw.join(query.select("qid"), on="qid", how="anti").height:
+                raise ValueError("the signed spelling tape has duplicate or out-of-route identities")
+            all_hits = exact_draw_reach(raw, query, bags).join(shelf.select("qid", "key"), on=["qid", "key"], how="anti")
+            augmented = pl.concat([novel, all_hits.join(novel, on=["qid", "key"], how="anti")])
+            reaches = oracle_reach(augmented, req, parent_has_truth, admit)
         rows = candidates.join(shelf.select("qid", "key"), on=["qid", "key"], how="anti").sort("qid", "key")
         if not rows.height:
             raise ValueError("the proposed suffix has no novel exact keys")
@@ -534,12 +535,24 @@ def _report(data: Path, root: Path, out: Path) -> None:
             geometry["truth_level"].fill_null(0).to_numpy(), geometry["truth_width"].to_numpy(),
             req["legacy_2q"].to_numpy(),
         )
-        result = fit_scope(rows, req, bags, prefix_rows, ranks, damage, admit, out)
         exclude = set(veto_rows["qid"])
         keep_req = (~req["qid"].is_in(exclude)).to_numpy()
         keep_bags = (~bags["qid"].is_in(exclude)).to_numpy()
         accepted = req.filter(pl.Series(keep_req))
         supported = rows.join(accepted.select("qid"), on="qid", how="semi", maintain_order="left")
+        if active_v6:
+            from scripts.c3_rerank.active_v6_calibration import qualify
+
+            qualify(supported, accepted, bags, prefix_rows, geometry.filter(pl.Series(keep_req)),
+                    ranks[keep_req], damage[keep_req], admit[keep_req], keep_bags, out, h1, scope, {
+                        **{k: paths[k] for k in ("rows", "fit", "oof", "legacy", "physical", "gate", "gate_rows")},
+                        "labels": labels, "prior": prior, "prefix_report": prefix_receipt, "prefix": prefix,
+                        "writer_prefix_guarded_plan": writer_plan_path, "pool": pool_meta, "pool_rows": pool_path,
+                        "pool_queries": query_path, "acquisition_guard": physical_guard,
+                        **guard_inputs, **h1_inputs, **score_paths, **writer_exposure_paths,
+                    })
+            return
+        result = fit_scope(rows, req, bags, prefix_rows, ranks, damage, admit, out)
         qualified = fit_scope(supported, accepted, bags.filter(pl.Series(keep_bags)),
                               prefix_rows.filter(pl.Series(keep_bags)), ranks[keep_req],
                               damage[keep_req], admit[keep_req], out, stem="qualified-",
@@ -597,10 +610,10 @@ def _report(data: Path, root: Path, out: Path) -> None:
     print(json.dumps(proof["summary"], indent=2), flush=True)
 
 
-def run(data: Path, root: Path, out: Path) -> None:
+def run(data: Path, root: Path, out: Path, *, active_v6: bool = False) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     with _sealed_directory(out) as staged:
-        _report(data, root, staged)
+        _report(data, root, staged, active_v6=active_v6)
 
 
 def main() -> None:
@@ -608,8 +621,9 @@ def main() -> None:
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--active-v6", action="store_true")
     args = parser.parse_args()
-    run(args.data, args.root, args.out)
+    run(args.data, args.root, args.out, active_v6=args.active_v6)
 
 
 if __name__ == "__main__":
