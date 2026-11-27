@@ -495,6 +495,30 @@ def _build_acquisition_queries(
     return pl.DataFrame(rows).sort("qid")
 
 
+_S1_PROPOSAL_MAP = (
+    ("inv_max", "s1_inv_max"),
+    ("lib_sim_max", "s1_lib_sim_max"),
+    ("lib_frag_max", "s1_lib_frag_max"),
+    ("ana_max", "s1_ana_max"),
+    ("ana_wmean", "s1_ana_wmean"),
+    ("fwd_ll", "s1_fwd_ll"),
+    ("fwd_explained", "s1_fwd_explained"),
+)
+
+
+def _attach_stage1_aliases(df: pl.DataFrame) -> pl.DataFrame:
+    """Preserve live Kaggle Stage-1 proposal columns under the `s1_*` names expected by `Stage2-v5.3` `shelf_s1`
+    rankers BEFORE `Forward-v4.5-hybrid-dag` overwrites `fwd_ll`/`fwd_explained`."""
+    exprs = [
+        pl.col(src).cast(pl.Float64).alias(dst)
+        for src, dst in _S1_PROPOSAL_MAP
+        if src in df.columns and dst not in df.columns
+    ]
+    if "in_k128" not in df.columns:
+        exprs.append(pl.lit(1.0, dtype=pl.Float64).alias("in_k128"))
+    return df.with_columns(exprs) if exprs else df
+
+
 def _ensure_stage2_meta_defaults(df: pl.DataFrame) -> pl.DataFrame:
     """Fill missing optional DB provenance/popularity metadata columns with neutral defaults for prebuilt eval packs."""
     defaults = {
@@ -868,12 +892,13 @@ def run_stage2_v7(
             tmp_p,
         )
 
-        # Assemble Stage2-v5.2 feature panel (zero pc_sids!)
+        # Assemble Stage2-v5.3 feature panel (preserve live Stage-1 `s1_*` aliases BEFORE overwriting fwd_ll; zero pc_sids!)
+        cands_with_s1 = _attach_stage1_aliases(cands_df)
         drop_old = [c for c in ("fwd_ll", "fwd_explained", "e2e_rag", "e2e_norag", "e2e_p_absent",
                                 "tc_norag", "tc_rag", "tc_bi", "writer", "writer_pmi", "writer_v5", "writer_v5_pmi")
-                    if c in cands_df.columns]
+                    if c in cands_with_s1.columns]
         panel = (
-            cands_df.drop(drop_old)
+            cands_with_s1.drop(drop_old)
             .with_columns(
                 pl.Series("fwd_ll", fwd_ll),
                 pl.Series("fwd_explained", fwd_ex),

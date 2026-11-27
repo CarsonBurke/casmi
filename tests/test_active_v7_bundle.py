@@ -390,3 +390,33 @@ def test_extract_two_tier_cores_handles_ez_bond_stereo_cleanly():
     cores = extract_two_tier_cores(donors, f_q, max_cores=8, close_frac=0.40, deep_frac=0.25)
     assert len(cores) > 0
     assert all(isinstance(cs, str) and len(cs) > 0 for cs, _, _, _ in cores)
+
+
+def test_v7_stage2_preserves_stage1_s1_aliases_before_forward_overwrite():
+    from v7_stage2_infer import _attach_stage1_aliases
+
+    proposals = pl.DataFrame({
+        "qid": [1, 1],
+        "ik14": ["A", "B"],
+        "inv_max": [0.9, 0.4],
+        "lib_sim_max": [0.8, 0.1],
+        "lib_frag_max": [0.7, 0.2],
+        "ana_max": [0.6, 0.3],
+        "ana_wmean": [0.55, 0.25],
+        "fwd_ll": [-12.0, -25.0],
+        "fwd_explained": [0.65, 0.20],
+    })
+    aliased = _attach_stage1_aliases(proposals).drop(["fwd_ll", "fwd_explained"]).with_columns(
+        pl.Series("fwd_ll", [-4.0, -18.0]),
+        pl.Series("fwd_explained", [0.92, 0.35]),
+    )
+    assert aliased["s1_inv_max"].to_list() == [0.9, 0.4]
+    assert aliased["s1_lib_sim_max"].to_list() == [0.8, 0.1]
+    assert aliased["s1_lib_frag_max"].to_list() == [0.7, 0.2]
+    assert aliased["s1_ana_max"].to_list() == [0.6, 0.3]
+    assert aliased["s1_ana_wmean"].to_list() == [0.55, 0.25]
+    # Stage-1 forward values MUST remain distinct from new Forward-v4.5 values!
+    assert aliased["s1_fwd_ll"].to_list() == [-12.0, -25.0]
+    assert aliased["fwd_ll"].to_list() == [-4.0, -18.0]
+    assert aliased["s1_fwd_explained"].to_list() == [0.65, 0.20]
+    assert aliased["in_k128"].to_list() == [1.0, 1.0]
