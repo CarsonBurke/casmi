@@ -624,11 +624,17 @@ def pack_shortlist_for_v7(
     work_dir: Path,
     e2e_backbone: Path = DEFAULT_E2E_BACKBONE,
     workers: int = 4,
+    *,
+    run_count: bool = True,
 ) -> tuple[Path, Path, Path, dict, object]:
-    """Pack locked shortlist into an Omni/IsoFormer `iso_pack` (`packed/`, `spectra/`, `edges.npz`, `count.json`),
+    """Pack locked shortlist into an Omni/IsoFormer `iso_pack` (`packed/`, `spectra/`, optional GPU `edges.npz`/`count.json`),
     shared CSR `fp_sidecar`, and live `LibrarySidecar` (`donor_width=25`, v3+topology) for BOTH E2E v10.2 & TreeCross-v7b."""
+    import torch
+
     from casmi import receipt
+    from casmi.e2s.kgroups import FWD_V2
     from casmi.e2s.ktrain import keys_of
+    from casmi.forward.score import load_model as load_fwd_model
     from casmi.isoformer.fp_sidecar import build_fp_sidecar
     from casmi.isoformer.library_data import LibrarySidecar
     from casmi.isoformer.library_live import build_live_library, hybrid_binding
@@ -644,20 +650,21 @@ def pack_shortlist_for_v7(
     qstore = SpectrumStore(qstore_dir)
 
     iso_pack = work_dir / "iso_pack"
-    cfg, net, _ = oeval.network(e2e_backbone, None)
-    net_adducts = tuple(net.cfg.adducts)
-    del net
     if not (iso_pack / "build.json").is_file():
+        _, fwd_cfg = load_fwd_model(FWD_V2, torch.device("cpu"))
         oeval.pack(
             iso_pack,
             sub.select("qid", "ik14", "smiles", "formula", "is_true"),
             queries.select("qid", "spectra"),
             qstore,
-            cfg.fwd,
+            fwd_cfg,
             {"shortlist": work_dir / "shortlist_k128.parquet"},
             workers=workers,
         )
-    if not (iso_pack / "count.json").is_file():
+    if run_count and not (iso_pack / "count.json").is_file():
+        cfg, net, _ = oeval.network(e2e_backbone, None)
+        net_adducts = tuple(net.cfg.adducts)
+        del net
         tbl = pl.read_parquet(iso_pack / "table.parquet", columns=["qid", "row", "ok"]).filter(pl.col("ok"))
         q_df = pl.read_parquet(iso_pack / "queries.parquet")
         terms = tbl.select("qid", "row").join(q_df, on="qid", how="left", validate="m:1").explode(
@@ -1130,6 +1137,10 @@ def main() -> None:
     p_leg.add_argument("--workers", type=int, default=4)
     p_leg.add_argument("--no-generated", action="store_true")
 
+    p_pv7 = sub.add_parser("pack-v7-cpu")
+    p_pv7.add_argument("--work", type=Path, required=True)
+    p_pv7.add_argument("--workers", type=int, default=4)
+
     p_act = sub.add_parser("score-active")
     p_act.add_argument("--work", type=Path, required=True)
     p_act.add_argument("--fwd-ckpt", type=Path, default=DEFAULT_FWD_CKPT)
@@ -1164,6 +1175,9 @@ def main() -> None:
             args.work, legacy_models=args.legacy_models, topk=args.topk, workers=args.workers, with_generated=not args.no_generated
         )
         print(json.dumps(rec, indent=2))
+    elif args.cmd == "pack-v7-cpu":
+        iso_pack, fp_dir, slate_path, opts, _ = pack_shortlist_for_v7(args.work, workers=args.workers, run_count=False)
+        print(json.dumps({"iso_pack": str(iso_pack), "fp_dir": str(fp_dir), "slate": str(slate_path), "opts": {k: str(v) for k, v in opts.items()}}, indent=2))
     elif args.cmd == "score-active":
         rec = score_active_engines(
             args.work,
