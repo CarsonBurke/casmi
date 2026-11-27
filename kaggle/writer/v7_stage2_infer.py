@@ -50,7 +50,7 @@ def _materialize_nominees_safe(source: Path, output: Path, nominees: pl.DataFram
     wroot = Path(witness["root"])
     if generation_of(wroot) != witness["generation"] or receipt.file_digest(source / "row_refs.npy") != witness["rows"]:
         raise ValueError("witness graph cache generation or row_refs mismatch")
-    mols = MolStore(wroot)
+    mols = MolStore(mol_cache(wroot.parents[1]))
     refs = np.load(source / "row_refs.npy", mmap_mode="r")
     table = pl.read_parquet(source / "table.parquet", columns=[*KEYS, "formula", "row", "ok"])
     selected = nominees.select(KEYS).cast(table.select(KEYS).schema).join(
@@ -95,6 +95,64 @@ def _materialize_nominees_safe(source: Path, output: Path, nominees: pl.DataFram
     (output / "count.json").write_text(
         json.dumps({"widest": count["widest"], "instances": len(needed), "basis": count_basis(output, adducts)}) + "\n"
     )
+
+
+def _upgrade_live_library_to_v3(sidecar_dir: Path, inputs_dir: Path, workers: int) -> tuple[str, str]:
+    """Upgrade a live v2 `LibrarySidecar` into signed `iso-rag-sidecar-v3` (`flash_entropy` + `same_metric_key`)
+    and write its bound `iso-rag-topology-v2` companion, returning `(v3_manifest_sha, topology_manifest_sha)`."""
+    from casmi.chem import keys_sharing
+
+    manifest_path = sidecar_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    bag_ids = np.load(sidecar_dir / "bag_ids.npy", mmap_mode="r")
+    cand_keys = np.load(sidecar_dir / "candidate_keys.npy", mmap_mode="r")
+    presence = np.load(sidecar_dir / "donor_present.npy", mmap_mode="r")
+    width = int(manifest["width"])
+    shape = (len(bag_ids), width)
+
+    donors = pl.read_parquet(inputs_dir / "donors.parquet").sort("bag_id", "rank")
+    lists = pl.read_parquet(inputs_dir / "lists_s3.parquet").unique(["bag_id", "row"], keep="first").sort("bag_id", "row")
+    drawings = pl.read_parquet(inputs_dir / "drawings.parquet")
+    refs = pl.read_parquet(inputs_dir / "reference_structures.parquet", columns=["mol_id", "smiles", "metric_key"])
+
+    donor_bags = np.searchsorted(bag_ids, donors["bag_id"].to_numpy())
+    ranks = donors["rank"].to_numpy().astype(np.int64)
+    donor_keys = np.full(shape, b"", dtype="S14")
+    donor_keys[donor_bags, ranks] = donors["key"].to_numpy().astype("S14")
+
+    flash = np.zeros(shape, dtype=np.float32)
+    sim = np.clip(donors["sim"].cast(pl.Float32).to_numpy(), 0.0, 1.0)
+    flash[donor_bags, ranks] = sim
+    flash[~presence] = 0.0
+
+    # Exact literal same_metric_key across all (candidate, donor) pairs via keys_sharing
+    c_draw = lists.select("bag_id", "row").join(drawings, on="row", how="left", validate="m:1")
+    d_draw = donors.select("bag_id", "key").join(
+        refs.select(pl.col("metric_key").alias("key"), "smiles").unique("key"), on="key", how="inner"
+    )
+    if d_draw.height and c_draw.height:
+        ck = keys_sharing(
+            c_draw["smiles"].to_list(),
+            d_draw["smiles"].to_list(),
+            workers,
+            groups=c_draw["bag_id"].to_numpy(),
+            target_groups=d_draw["bag_id"].to_numpy(),
+        )
+    else:
+        ck = np.full(len(c_draw), b"", dtype="S14")
+    cand_bags = np.searchsorted(bag_ids, cand_keys[:, 0])
+    same_mk = (donor_keys[cand_bags] == ck[:, None]) & (ck[:, None] != b"")
+
+    for name, arr in (("flash_entropy.npy", flash), ("same_metric_key.npy", same_mk)):
+        p = sidecar_dir / name
+        np.save(p, arr, allow_pickle=False)
+        manifest["outputs"][name] = receipt.file_digest(p)
+    manifest["format"] = "iso-rag-sidecar-v3"
+    manifest["peak_width"] = manifest.get("peak_width", width)
+    receipt.write(manifest_path, manifest)
+    v3_sha = receipt.file_digest(manifest_path)["sha256"]
+    topo_sha = _write_live_topology_companion(sidecar_dir)
+    return v3_sha, topo_sha
 
 
 def _write_live_topology_companion(sidecar_dir: Path) -> str:
@@ -542,7 +600,8 @@ def run_stage2_v7(
                 hybrid_manifest=h_manifest,
                 donor_width=25,
             )
-            topo_sha = _write_live_topology_companion(lib_opts["library_sidecar"])
+            v3_sha, topo_sha = _upgrade_live_library_to_v3(lib_opts["library_sidecar"], lib_opts["library_inputs"], workers)
+            lib_opts["library_sha"] = v3_sha
             lib_opts["library_topology_sha"] = topo_sha
             tc_lib_sidecar = LibrarySidecar.open(
                 lib_opts["library_sidecar"],
