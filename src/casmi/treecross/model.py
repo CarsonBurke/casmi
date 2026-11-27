@@ -240,7 +240,10 @@ class MultiScanBagEncoder(nn.Module):
         both_ce = (has[:, :, None] & has[:, None, :]).float()
         dce = torch.where(both_ce > 0.5, (ce_m[:, None, :] - ce_m[:, :, None]) / 50.0, 0.0).clamp(-3.0, 3.0)
         feat = torch.stack([eye.expand(B, S, S).float(), same_add, same_pol, both_ce, dce, dce.abs()], dim=-1)
-        return self.scan_pair_mlp(feat).permute(0, 3, 1, 2)  # (B, H, S, S)
+        h = self.scan_pair_mlp[1](self.scan_pair_mlp[0](feat))  # (B, S, S, 32)
+        w2 = self.scan_pair_mlp[2].weight.to(h.dtype).expand(B, -1, -1)  # (B, H, 32)
+        b2 = self.scan_pair_mlp[2].bias.to(h.dtype)[None, :, None]
+        return (torch.bmm(w2, h.flatten(1, 2).transpose(1, 2)) + b2).view(B, self.cfg.spec_heads, S, S)
 
     def forward(
         self,
@@ -371,7 +374,11 @@ class MISTPairBias(nn.Module):
                 ],
                 dim=-1,
             )
-            return self.mlp(feat).permute(0, 3, 1, 2)
+            h = self.mlp[1](self.mlp[0](feat))  # (B, P, P, 32)
+            B, P = ann.shape[:2]
+            w2 = self.mlp[2].weight.to(h.dtype).expand(B, -1, -1)  # (B, H, 32)
+            b2 = self.mlp[2].bias.to(h.dtype)[None, :, None]
+            return (torch.bmm(w2, h.flatten(1, 2).transpose(1, 2)) + b2).view(B, -1, P, P)
 
 
 class FragTreePairBias(nn.Module):
@@ -396,7 +403,11 @@ class FragTreePairBias(nn.Module):
         disjoint = (overlap < 0.5).float()
         comp = disjoint * ((sz_i + sz_j) / n_atoms.float().clamp(min=1.0)[:, None, None]).clamp(max=1.5) * both
         feat = torch.stack([cont_ji, cont_ij, jacc, comp, both], dim=-1)
-        return self.mlp(feat).permute(0, 3, 1, 2)
+        h = self.mlp[1](self.mlp[0](feat))  # (N, P, P, 16)
+        N, P = frag_mask.shape[:2]
+        w2 = self.mlp[2].weight.to(h.dtype).expand(N, -1, -1)  # (N, H, 16)
+        b2 = self.mlp[2].bias.to(h.dtype)[None, :, None]
+        return (torch.bmm(w2, h.flatten(1, 2).transpose(1, 2)) + b2).view(N, -1, P, P)
 
 
 class CrossAttn(nn.Module):
@@ -534,7 +545,8 @@ class TreeCrossAxialLayer(nn.Module):
         x = x * peak_valid[..., None].to(x.dtype)
 
         if self.a2p is not None:
-            hit_bias = (self.a2p_hit_bias * frag_mask.transpose(1, 2)[:, None, :, :]).contiguous()
+            fm_t = frag_mask.transpose(1, 2).contiguous()  # (N, A, P) with stride-1 last dim
+            hit_bias = (self.a2p_hit_bias * fm_t[:, None, :, :]).contiguous()
             a = a + self.a2p(a, x, peak_valid, attn_bias=hit_bias)
             a = self.bond_prop(a, atom_valid, bond_adj)
             a = a + self.drop(self.ffn_a(self.ln_af(a)))
