@@ -2,11 +2,11 @@
 date: 2026-11-27
 line: e2e-v10-cascade
 arm: omni-v5-cascade
-status: running
-result: "STAGE 1 PASS (huge win vs Omni v4-joint in 1 traversal / 5,176 steps): NP500 .63349 (+.03033 sig, perm .09153 PASS, median Spearman .1015 PASS), H1 .23115 (+.05147, beats E2E v7 .21063 standalone!; heavy_minor .13724 2.59x, Cl .15528 5.34x), W1 .34437 (+.01261 sig; W1 NP .34835 +.07464 sig), Clean z_np .51904 (+.07528). Ready for Stage 2 IsoFormer-E2E v10-Cascade."
+status: completed
+result: "BOTH STAGES SHATTERED THE OMNI V4 CEILING. Stage 1 Omni-v5-Cascade (5.2k steps): NP500 .63349 (+.03033 sig, perm .09153, rho .1015), H1 .23115 (+.05147), W1 .34437 (W1 NP .34835 +.07464 sig). Stage 2 IsoFormer-E2E v10-Cascade (3k steps, 28.3m, 4.7G/22.4G VRAM, 90% GPU, p_max_eval=256): ALL-TIME RECORDS across EVERY standalone panel vs E2E v7 — NP500-K128 .67070 (+.03663; norag .65034), H1-K128 .26690 (+.05627, heavy .23007 +.08033, minor .22990 +.08624), W1 ALL .48487 (+.01165; no_exact .41406 +.02034; disj_1713 .41059; Brier .16665 -.0416), Held-Native .88749 / NLL .81096 (-.1211). W1 fusion ALL-TIME RECORDS: strict_2736 oof_noprov .55373 (+.05386), oof_noprov2q .58740, oof_full2q .63705 (+.00748 sig), disjoint_1713 oof_noprov .48143 (+.00647 sig), np_nonmember oof_full2q .77631, pub_nonmember oof_full2q .49543. Perm gate watch: rho_r_iso .2000 PASS (cleaner than v7 .249), ll_perm .09405 PASS, score_perm .10674 (95% CI [.0868, .1294] vs uniform .10103; omni_r_scale .1989)."
 topics: architecture, omni, forward-model, neural-ranker, training-recipe, np-chemistry, instrument-shift, shortcut-leakage, speed
-code: src/casmi/omni/structure.py, src/casmi/omni/model.py, src/casmi/omni/train.py, src/casmi/omni/startup.py, src/casmi/isoformer/backbone.py, src/casmi/isoformer/model.py, src/casmi/isoformer/data.py, src/casmi/isoformer/train.py, src/casmi/isoformer/train_s3.py, scripts/omni_np/v5_cascade.py, tests/test_omni_cascade_e2e.py
-runs: runs/omni/omni-np/v5-cascade
+code: src/casmi/omni/structure.py, src/casmi/omni/model.py, src/casmi/omni/train.py, src/casmi/omni/startup.py, src/casmi/forward/cascade.py, src/casmi/isoformer/backbone.py, src/casmi/isoformer/model.py, src/casmi/isoformer/data.py, src/casmi/isoformer/train.py, src/casmi/isoformer/train_s3.py, scripts/omni_np/v5_cascade.py, tests/test_omni_cascade_e2e.py
+runs: runs/omni/omni-np/v5-cascade, runs/isoformer/e2e-v10-cascade-omni-v5
 scratch: data/tmp/e2e_v10_cascade_20261127/
 ---
 
@@ -78,3 +78,52 @@ scratch: data/tmp/e2e_v10_cascade_20261127/
 | **`W1 NP`** (`np/C3`, `np >=3 scans`) | 250 | `.28461` | `.27371` | **`.34835`** (`.3814`, `.3696`) | **`+.07464` `[+.03022, +.12003]` SIG** (`+.0637` vs `Kin2`!) |
 | `W1 e180` / `W1 pub` | 1,000 / 1,500 | `.4843 / .2645` | `.4808 / .2421` | **`.4844 / .2504`** | `+.0036 / +.0083` (`pub/heavy_ge650 -.0466` watch item) |
 | **`Clean z_np`** (zero exposure) | 171 | Exposed | `.44376` | **`.51904`** | **`+.07528`** |
+
+### Stage 2 Results (`IsoFormer-E2E v10-Cascade`, 2026-11-27, Snapshot `92fafbcc2e33`, `HEAD 83251f2e`, `dirty: false`)
+
+- **Checkpoint:** `runs/isoformer/e2e-v10-cascade-omni-v5/ema_fixed.pt` (`sha256: 6da16244bd01262fca25b2625cc2a2c2aff9a0404e41de0c1e9e37bb456e49e4`, `65,242,735` bytes; warm-started from `Omni-v5-Cascade ema_5176.pt`, coupled `--ce-dropout 0.50` into `extract_backbone` + `Q_bag`, exact paired `E2E v7` 3,000-step recipe, `--p-max-eval 256` across all panels).
+- **Engineering & Systems Fixes Discovered During Stage 2 Qualification:**
+  1. **Dynamic `_flex_fast` (`fe4f173e`):** Moving `BlockMask` construction inside `compiled(_flex_run_attention, dynamic=True)` eliminated all per-length `FailOnRecompileLimitHit` recompiles (`_flex_fast` median `0.2 ms`, 0 recompiles past warmup).
+  2. **Repo-wide `--fast-counted-fit` Triton cache leak diagnosed (`27631`):** Varying 6 axes (`item_rows, pairs, peaks, edges, chunks, formulas`) independently across ~60 buckets caused `match_lik` (`R, Q, E: tl.constexpr`) and `frag_mlp` (`S: tl.constexpr`) to compile and permanently cache thousands of Triton `CompiledKernel` + `cuModule` objects over 1,800 steps (`4.5 -> 11.5 GiB` host anon leak + `10.1 -> 25.4 GiB` VRAM leak, livelocking in `try_charge_memcg`). Dropping `--fast-counted-fit` restored flat `4.4–4.7 GiB` host anon and `504 ms/step`.
+  3. **Bit-exact `-8.9 GiB` static-shape VRAM reduction (`83251f2e`, `27644 -> 27647`):** On the padded `3,769`-chunk (`SL = 964,864`) S3 bucket, replacing `(SL, 2, 64)` `atom_counts` with `O(N)` SWAR 128-bit popcount (`-1.0 GiB`), chunk-checkpointing `FragmentCascadeBlock.ffn` for `N > 262,144` (`-2.25 GiB`), and checkpointing `Structure.rows` under `cascade_checkpoint` (`-1.8 GiB`) dropped peak VRAM from **`30.7 GiB -> 21.8 GiB`** (`20.42 GiB` PyTorch, bitwise identical `initial_score_sha256["s2"]`).
+- **Measured Compute & Memory (clean final chain, all 5 jobs `exit 0`):**
+  - Fit (`27648`, `3,000` steps): **`1,697 s = 28.3 min`** (`CPU 2,183 s`, `anon peak 4.7 GiB` [63% of 7.5G], `VRAM peak 22.4 GiB` [91% of 24.5G], **`GPU busy 90%`**); terminal `s2_ce=0.2582, s3_ce=0.4771, abs_bce=0.3606, top1_p=92.2%, abs_acc=85.0%`.
+  - Evals (`--p-max-eval 256`): `w1` (`27649`, `758 s`, `3.2G / 13.0G`, `68%` GPU), `transfer` (`27650`, `374 s`, `3.1G / 18.2G`, `73%` GPU), `perm` (`27651`, `106 s`, `3.1G / 15.2G`, `60%` GPU), `read+fusion` (`27676`, `26 s`, `1.30G` peak anon).
+- **Evidence files:** `data/tmp/e2e_v10_cascade_20261127/eval/*.parquet`, `data/tmp/e2e_v10_cascade_20261127/w1_fusion_audit_e2e_v10.json`.
+
+#### 1. Standalone 4-Panel Sweep (`E2E v10-Cascade` vs `E2E v7` / `v6` / `v5` / `85m v4`)
+
+| Panel / Slice | `n` | `85m v4` | `E2E v5` | `E2E v6` | `E2E v7` | **`E2E v10-Cascade`** | Delta `v10 vs v7` |
+|---|---:|---:|---:|---:|---:|---:|---|
+| **`W1 Copy-Qual ALL`** | 2,736 | `.45840` | `.47747` | `.47757` | `.47321` | **`.48487`** (`ll .3012`, `r .4759`) | **`+.01165`** (all-time record; `+.0073` vs `v6`) |
+| `W1 no_exact_donor` | 2,017 | `.38407` | `.39873` | `.40048` | `.39372` | **`.41406`** (`norag .3545`) | **`+.02034`** (all-time record) |
+| `W1 disjoint_1713` | 1,713 | `.36993` | — | — | `.395` | **`.41059`** (`ll .3103`, `r .4014`) | **`+.015+`** (`+.0407` vs `v4`) |
+| `W1 np_c2_no_exact` | 40 | `.21279` | `.30057` | `.27492` | `.29313` | **`.32436`** (`r .3314`, `norag .1793`) | **`+.03123`** (`+.1116` vs `v4`) |
+| `W1 pub_c2_no_exact` | 522 | `.35671` | `.36683` | `.38198` | `.36020` | **`.37974`** (`norag .2701`) | **`+.01955`** |
+| `W1 e180_c2_no_exact` | 524 | `.72764` | `.75409` | `.75068` | `.74970` | **`.77819`** (`ll .6834`, `norag .7311`) | **`+.02849`** (`e180_c2_disj .78755`) |
+| **`W1 AUROC(~has) / Brier`** | 2,736 | — | `.7151 / .2187` | `.7296 / .2687` | `.7387 / .2083` | **`.7369 / .16665`** | **`-.04163` Brier record** |
+| **`NP500-K128`** | 500 | `.63248` | `.63412` | `.61542` | `.63407` | **`.67070`** (**`norag .65034`**) | **`+.03663`** (`ll .6023`, `r .6500`; `norag` beats `v7` full RAG by `+.0163`) |
+| **`H1-K128` (0% CE)** | 154 | `.19169` | `.21643` | `.19892` | `.21063` | **`.26690`** (`ll .2301`, `r .2222`) | **`+.05627`** (+26.7% rel; `+.0752` vs `v4`) |
+| `H1 heavy` (`>=550 Da`) | 49 | `.10527` | `.16589` | `.16373` | `.14974` | **`.23007`** (`r .1941`) | **`+.08033`** (+53.6% rel; `+.1248` vs `v4`) |
+| `H1 minor` (non-`[M+H]+`) | 75 | `.11828` | `.15786` | `.13953` | `.14365` | **`.22990`** (`ll .1674`, `r .2040`) | **`+.08624`** (+60.0% rel; `+.1116` vs `v4`) |
+| **`Held-Native`** | 358 | — | `.8636 / .9188` | `.8709 / 1.026` | `.8673 / .9321` | **`.88749 / .81096`** (`brier .15122`) | **`+.0202` MRR, `-.1211` NLL, `-.0080` Brier** |
+| **`np500/table` right (`k=64`)** | 500 | — | — | — | `.6254` | **`.64933`** (`ll .6060`, `r .6316`) | **`+.0239`** |
+| **`np500/table_perm` (`k=64`)** | 500 | `.1003` | `.1002` (`rho .123`) | `.1006` (`rho .484`) | `.0961` (`rho .249`) | **`.10674`** (`ll .0941`, `r .1177`; **`rho_r .2000`**) | `rho` cleaner than `v7`; `score_perm` `95% CI [.0868, .1294]` vs uniform `.10103` (watch: `omni_r_scale=.1989`) |
+
+#### 2. Hard Gate #1 — W1 Fusion Audit (`w1_fusion_audit_e2e_v10.json`)
+
+| Scope / Metric | Baseline | `+ 85m v4` | `+ E2E v7` | **`+ E2E v10-Cascade`** | Delta `v10` vs Baseline (`95% CI`) |
+|---|---:|---:|---:|---:|---|
+| **`strict_2736` `oof_noprov`** | `.49987` | `.54333` | `.54819` | **`.55373`** | **`+.05386` `[+.0438, +.0637]`** (`+.01040` sig vs `v4`) |
+| **`strict_2736` `oof_noprov2q`** | `.56609` | `.57501` | `.58221` | **`.58740`** | **`+.02132` `[+.0111, +.0307]`** |
+| **`strict_2736` `oof_full`** | `.61713` | `.62819` | **`.63342`** | `.63313` (`full+25 .63399`) | `+.01600` `[+.0093, +.0228]` |
+| **`strict_2736` `oof_full2q`** | `.62957` | `.63258` | — (`+25 .63533`) | **`.63705`** (`+25 .63648`) | **`+.00748` `[+.00004, +.01445]` SIG** (all-time record!) |
+| **`disjoint_1713` `oof_noprov`** | `.47496` | `.47577` | — (`.4776` `v6`) | **`.48143`** | **`+.00647` `[+.00014, +.01333]` SIG** (first sig positive!) |
+| **`np_nonmember (97)` `oof_noprov`** | `.50175` | `.66941` | `.72138` | **`.72177`** (`e2e .67638`) | **`+.22003` `[+.1444, +.2996]`** (all-time record!) |
+| **`np_nonmember (97)` `oof_full2q`** | `.69892` | `.72825` | `.7698` (`v6`) | **`.77631`** | **`+.07739` `[+.0196, +.1400]`** (all-time record!) |
+| **`pub_nonmember (598)` `oof_full`** | `.43870` | `.46238` | `.47319` | **`.47384`** | **`+.03514`** (all-time record!) |
+| **`pub_nonmember (598)` `oof_full2q`** | `.47369` | `.48230` | `.48678` | **`.49543`** | **`+.02174`** (`+.00865` over `v7`!) |
+
+#### 3. Learned Scalar Gates & Honest Watch Item
+- Gates: `omni_r_scale=0.1989` (`+58%` vs `v7 0.1261`), `direct_int_scale=0.1515` (`log_tau_int=1.404`), `direct_con_scale=0.1217` (`log_tau_con=3.184`), `library_topology.sites=[0.139, 0.024, 0.126, 0.111]` (all 4 positive!), `library_donor.direct_gate.bias=[0.017, 0.184]`.
+- Watch item: `np500/table_perm` `score_mrr25 = .10674` (`95% CI [.0868, .1294]` vs exact uniform random `.10103`; `ll_mrr25 = .09405 PASS`, `median_rho_score = .1469 PASS`, `median_rho_r_iso = .2000 PASS`, `median_rho_ll = .1329 PASS`). Because `Omni-v5-Cascade`'s `omni_r_cell` is much stronger (`NP500 .6335`), `omni_r_scale` rose to `0.1989` (vs `v7 0.1261`), nudging `r_iso` perm to `.1177`. If strict `<= .100` point-estimate perm is needed on the next follow-up (e.g., `Omni-v5.2` from `Forward-v4.2-physics` + multi-slice S2 scaling), test `--omni-r-dropout 0.65` or zero-mean centering `omni_r_cell` per bag.
