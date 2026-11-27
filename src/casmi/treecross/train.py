@@ -98,7 +98,7 @@ class TreeCrossTrainConfig:
     perm_cov_weight: float = 0.25
     bi_weight: float = 0.60
     bi_iso_frac: float = 0.60
-    bi_perm_weight: float = 0.30
+    bi_perm_weight: float = 0.40
     xform_weight: float = 0.15
     xform_margin: float = 2.5
     yield_kl_weight: float = 0.35
@@ -229,8 +229,8 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             include_hard_rivals=cfg.include_hard_rivals,
             include_single_owners=cfg.include_single_owners,
             e180_weight=cfg.e180_weight,
-            mo_mass_bin_probs=(0.56, 0.27, 0.05, 0.12) if cfg.mass_balanced else None,
-            so_mass_bin_probs=(0.25, 0.35, 0.18, 0.22) if cfg.mass_balanced else None,
+            mo_mass_bin_probs=(0.70, 0.20, 0.035, 0.065) if cfg.mass_balanced else None,
+            so_mass_bin_probs=(0.38, 0.32, 0.13, 0.17) if cfg.mass_balanced else None,
             minor_adduct_boost=cfg.minor_adduct_boost,
             use_clean_series_guard=True,
             v4_copy_scans_path=DEFAULT_V4_COPY_SCANS if cfg.use_v4_copy_veto else None,
@@ -607,7 +607,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--perm-cov-weight", type=float, default=0.25)
     p.add_argument("--bi-weight", type=float, default=0.60)
     p.add_argument("--bi-iso-frac", type=float, default=0.60)
-    p.add_argument("--bi-perm-weight", type=float, default=0.30)
+    p.add_argument("--bi-perm-weight", type=float, default=0.40)
     p.add_argument("--xform-weight", type=float, default=0.15)
     p.add_argument("--xform-margin", type=float, default=2.5)
     p.add_argument("--yield-kl-weight", type=float, default=0.35)

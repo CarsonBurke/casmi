@@ -473,65 +473,76 @@ def test_treecross_v5_unbiased_antiprior_and_xform_margin():
     assert l_xf_bad.xform.item() > 5.0 and l_xf_ok.xform.item() == 0.0
 
 
-def test_treecross_v6_single_owner_perm_centering_mass_weights_and_unmuted_scale():
-    """Verify v6 SO groups cancel static f(c) algebraically, train cleanly with MO groups, and mass balancing is exact."""
+def test_treecross_v6_single_owner_clean_antiprior_mass_weights_and_unmuted_scale():
+    """Verify v6.1 SO groups send ZERO CE grad into score_perm, ZERO bi_iso grad into SO decoys, and keep sd>=0.20 scale-invariant."""
     import numpy as np
     from casmi.treecross.data import _mass_balanced_weights
 
     # 1. Mass-balanced weights match requested bin totals exactly
     masses = np.array([250.0, 350.0, 450.0, 500.0, 600.0, 700.0, 800.0])
     raw_w = np.array([1.0, 3.0, 1.0, 1.0, 1.0, 2.0, 2.0])
-    probs = (0.50, 0.25, 0.10, 0.15)
+    probs = (0.62, 0.23, 0.06, 0.09)
     bw = _mass_balanced_weights(raw_w, masses, probs)
     assert abs(bw.sum() - 1.0) < 1e-9
-    assert abs(bw[masses < 400].sum() - 0.50) < 1e-9
-    assert abs(bw[(masses >= 400) & (masses < 550)].sum() - 0.25) < 1e-9
-    assert abs(bw[(masses >= 550) & (masses < 650)].sum() - 0.10) < 1e-9
-    assert abs(bw[masses >= 650].sum() - 0.15) < 1e-9
-    # Relative weighting preserved inside bin (<400: 1:3)
+    assert abs(bw[masses < 400].sum() - 0.62) < 1e-9
+    assert abs(bw[(masses >= 400) & (masses < 550)].sum() - 0.23) < 1e-9
+    assert abs(bw[(masses >= 550) & (masses < 650)].sum() - 0.06) < 1e-9
+    assert abs(bw[masses >= 650].sum() - 0.09) < 1e-9
     assert abs(bw[1] / bw[0] - 3.0) < 1e-9
 
     # 2. Mixed batch: group 0 = SO (same truth slot for k=0,1), groups 1..2 = MO (distinct truths)
     torch.manual_seed(23)
     batch = _synthetic_batch(u_groups=3, k_mem=2, cands=4, perm_queries=4)
     batch["group_is_mo"] = torch.tensor([False, True, True], dtype=torch.bool)
-    # Set group 0 to be a true single-owner group (same truth_slot=0 and truth_hash for both views k=0,1)
     batch["truth_slot"][0] = 0
     batch["truth_slot"][1] = 0
     batch["truth_hash"][1] = batch["truth_hash"][0]
-    # Give distinct group pmz values to test closest-pmz bi_perm
     batch["pmz"][0:2] = 650.0
     batch["pmz"][2:4] = 640.0
     batch["pmz"][4:6] = 280.0
 
-    # Verify EXACT algebraic f(c) invariance of SO ce_cent term:
-    # Adding arbitrary candidate-only prior `bias` to BOTH `score` and `score_perm` MUST leave SO centered CE unchanged!
+    # Regression guard for v6 S1 bug (`Spearman=-0.151`): `ce_match` MUST send strictly ZERO grad into `score_perm`!
     B_q, C = 6, 4
-    base = torch.randn((B_q, C), dtype=torch.float32)
-    p_base = torch.randn((4, C), dtype=torch.float32) * 0.2
-    bias = torch.tensor([[3.0, -2.0, 1.0, -2.0]], dtype=torch.float32)
+    base = torch.randn((B_q, C), dtype=torch.float32, requires_grad=True)
+    p_base = (torch.randn((4, C), dtype=torch.float32) * 0.2).detach().requires_grad_(True)
+    zm = torch.nn.functional.normalize(torch.randn(12, 8), dim=-1).detach().requires_grad_(True)
+    zs = torch.nn.functional.normalize(torch.randn(B_q, 8), dim=-1).detach().requires_grad_(True)
     dummy = dict(
         poe_bias=torch.zeros((B_q, C)),
-        z_spec=torch.nn.functional.normalize(torch.randn(B_q, 8), dim=-1),
-        z_mol=torch.nn.functional.normalize(torch.randn(12, 8), dim=-1),
+        z_spec=zs,
+        z_mol=zm,
         log_tau_bi=torch.tensor(2.0),
         aux_peak_pred=None,
     )
-    # With ce_cent_frac=1.0, ce_match is 100% centered (MO donor-centered + SO perm-centered) -> invariant to bias!
-    l0 = compute_treecross_loss(
+    l_ce = compute_treecross_loss(
         TreeCrossOut(score=base, score_perm=p_base, **dummy),
-        batch, u_groups=3, k_mem=2, ce_cent_frac=1.0, bi_weight=0.0, aux_peak_weight=0.0,
+        batch, u_groups=3, k_mem=2,
+        qce_weight=0.0, offdiag_gauge_weight=0.0, truth_gauge_weight=0.0, poe_weight=0.0,
+        perm_var_weight=0.0, perm_pair_weight=0.0, perm_cov_weight=0.0, xform_weight=0.0,
+        bi_weight=0.0, bi_perm_weight=0.0, aux_peak_weight=0.0,
     )
-    l1 = compute_treecross_loss(
-        TreeCrossOut(score=base + bias, score_perm=p_base + bias, **dummy),
-        batch, u_groups=3, k_mem=2, ce_cent_frac=1.0, bi_weight=0.0, aux_peak_weight=0.0,
-    )
-    assert abs(l0.ce_match.item() - l1.ce_match.item()) < 1e-5
-    # And anti-prior fires strongly on bias!
-    assert l1.perm_pair.item() > l0.perm_pair.item() + 0.2
+    l_ce.total.backward()
+    assert p_base.grad is None or p_base.grad.abs().max().item() == 0.0
 
-    # 3. Un-muted heavy scale invariance down to sd=0.20 (previously broken by clamp(min=0.5)!)
-    small_base = 0.20 * torch.tensor([[1.0, -1.0, 1.0, -1.0]], dtype=torch.float32).expand(B_q, C)
+    # Regression guard for v6 S1 `perm_bi=0.1395` bug: `bi` (with bi_perm=0) MUST send ZERO grad into SO decoy mols (1,2,3)!
+    zm2 = torch.nn.functional.normalize(torch.randn(12, 8), dim=-1).detach().requires_grad_(True)
+    zs2 = torch.nn.functional.normalize(torch.randn(B_q, 8), dim=-1).detach().requires_grad_(True)
+    l_bi = compute_treecross_loss(
+        TreeCrossOut(
+            score=base.detach(), score_perm=p_base.detach(),
+            poe_bias=torch.zeros((B_q, C)), z_spec=zs2, z_mol=zm2, log_tau_bi=torch.tensor(2.0), aux_peak_pred=None,
+        ),
+        batch, u_groups=3, k_mem=2, bi_weight=1.0, bi_iso_frac=0.60, bi_perm_weight=0.0,
+        perm_var_weight=0.0, perm_pair_weight=0.0, perm_cov_weight=0.0, xform_weight=0.0, aux_peak_weight=0.0,
+    )
+    l_bi.total.backward()
+    # Group 0 (SO) candidate mols are [0, 1, 2, 3], where 0 is truth (gets bi_cross grad) and 1,2,3 are SO decoys (MUST be 0!)
+    assert zm2.grad is not None
+    assert zm2.grad[0].abs().sum().item() > 0.0
+    assert zm2.grad[1:4].abs().max().item() == 0.0
+
+    # 3. Un-muted heavy scale invariance down to sd=0.25 (previously broken by clamp(min=0.5)!)
+    small_base = 0.25 * torch.tensor([[1.0, -1.0, 1.0, -1.0]], dtype=torch.float32).expand(B_q, C)
     small_p = 0.10 * torch.tensor([[1.0, -1.0, 1.0, -1.0]], dtype=torch.float32).expand(4, C)
     ls1 = compute_treecross_loss(
         TreeCrossOut(score=small_base, score_perm=small_p, **dummy),
