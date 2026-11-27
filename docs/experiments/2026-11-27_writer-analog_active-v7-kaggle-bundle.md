@@ -1,0 +1,103 @@
+---
+date: 2026-11-27
+line: writer-analog
+arm: active-v7-kaggle-bundle
+status: completed
+result: "active-v7 Kaggle bundle staged & verified (package-v7: 520 files, 1,405.56 MiB total / 596.53 MiB across all 7 neural engines, 12/12 V7Placement exact parity & 0 evictions: top_64 omni_only r1 .71416/.69157 [+0.00769 disj], k16_3eng omni_only r1 .71354/.69122 [+0.00735 disj], equal_48 omni_only r1/r2 .71340/.69038 & .71325/.69052); isolated T4-FP16 live rehearsal (mlq 27704) passed 100% finite (165/165 rows across v5+v4+cd2, K128 DB-gap 100% finite, 3.16 GiB writer / 1.39 GiB Omni VRAM, 5.1 GiB RSS, 12 issued inserts); Stage2-v5.2 serving seam bans pc_sids & verified bit-exact"
+topics: kaggle-serving, writer, c3-absent-truth, release, ranker-gbdt
+---
+
+## 2026-11-27: active-v7-kaggle-bundle (writer-analog)
+
+### Question & Design Goal
+
+Wire, red-team, and live-rehearse the next-generation **`active-v7`** Kaggle serving bundle uniting:
+
+1. **Stripped BF16 3-engine C3 writers (`357.37 MiB` total)** — `analog_v5_24k` (`116.82 MiB`, preserving exact-mass `adduct_line` in `float64` bit-exact + `FormulaHead` blind routing), `analog_v4_24k` (`113.34 MiB`), and `CoreDecorator-v2` (`127.21 MiB`, 2-tier 4-close + 4-deep graph-pointer editing).
+2. **Width-invariant 3-engine Stage-3 calibrator (`V7Placement`)** — drop-in replacement for `WidePlacement` inside `casmi.aligned.c3_issuance.issue(...)`, pre-qualified across all 12 `(pool x arm x risk)` configurations (`k16_3eng`, `equal_48`, `top_64` x `omni_only`, `verifier` x `risk1`, `risk2`) with exact runtime action parity and `0` evictions across all `2,736` W1 queries.
+3. **Kaggle-safe `Stage2-v5.2` serving seam (`casmi.stage2_v5.serve`)** — hard runtime ban on any `"sid"` / `pc_sids` feature at export AND load/scoring time, exact `SpreadFloors` + `FeatureSpec` + LightGBM `.txt` serialization (`Stage2V5Ranker`), sort-invariant bit-exact scoring parity.
+4. **Configurable SHA-256-verified multi-engine registry (`engines.json`)** — binds all 7 neural engines (`596.53 MiB` total) so `E2E v10.1`, `Forward-v4.5-hybrid-dag`, `TreeCross-v7b`, and trained `Stage2-v5.2` LightGBM artifacts slot in via 1 CLI flag (`--e2e-ckpt`, `--fwd-ckpt`, `--tc-ckpt`, `--stage2-bundle`) with zero code edits.
+
+### Predictions (Pre-Run) vs Measured
+
+- `V7Placement` qualification export (`scripts/aligned/export_v7_placement.py`): predicted 12/12 `runtime_action_parity == True`, `c12_evictions == 0`, `total_evictions == 0`. **Measured: 12/12 EXACT parity, 0 evictions, `40.4 CPU-s`, `1.09 GiB` anon peak.**
+- Staged `package-v7/` bundle (`scripts/kaggle/c3_stage_v7_bundle.py`): predicted `~1.4 GiB` (`< 600 MiB` across all 7 neural engines), `100%` SHA-256 verified, `python -I -B` isolated import clean. **Measured: `520` files, `1,405.56 MiB` total (`596.53 MiB` across all 7 engines), `verify_v7_bundle()` clean both pre- and post-rehearsal.**
+- Isolated live T4-FP16 end-to-end rehearsal (`mlq 27704`, `--force-fp16`, 4 real Kaggle-format test queries, `equal_48`, `Omni V4` verifier, `V7Placement`): predicted `<= 180 s` wall, `<= 7 GiB` VRAM, `<= 6 GiB` RSS (analytic minimum `~3.2 GiB` VRAM for FP16 weights + KV cache), `100%` finite scores, nonzero rows across all 3 engines. **Measured: `128.8 s` total (`68.4 s` 3-engine writer + `46.0 s` cold-compile Omni V4), `3.164 GiB` writer peak VRAM / `1.387 GiB` Omni peak VRAM (`3.9 GiB` job peak), `5.1 GiB` anon peak RSS, `165/165` rows `100%` finite across `v5_canon`/`v5_pmi`/`v4_canon`/`v5_gap`/`v4_gap`/`omni_score`, `12` issued inserts.**
+
+### Adversarial Red-Team Catches & Fixes (Applied Before Final Rehearsal)
+
+An independent read-only red-team audit of the initial `active-v7` stack caught critical train/serve parity and Kaggle-isolation defects, all fixed and regression-tested (`tests/test_active_v7_bundle.py`, `47/47` touched tests passing in `5.98 s`, `0` ruff errors):
+
+1. **Exact K=128 DB-gap train/serve parity (BLOCKER):** `export_v7_placement.py` computed `db_v5_top`/`db_v4_top` as `max` over the K=128 DB slate, whereas `c3_v7_infer.py` initially scored only rank-1 incumbent `top1_db` (measured W1 inflation: `+3.03 nats` mean / `+9.27` p90 / `+25.80` p99 on `53.5%` of queries). Fixed `c3_v7_infer.py` to score up to `K=128` incumbent DB rows (`__DBREF_<q>_<i>`) per query on both `v5_24k` and `v4_24k` and take `max`.
+2. **Missing gap indicator parity (BLOCKER):** `c3_v7_placement.py` replaced non-finite `v5_gap`/`v4_gap` with `0.0` (`+0.64..0.71 sigma` above mean -> spurious `+1.79` logit boost). Fixed to preserve `NaN` so `standardize()` activates its missingness indicator cleanly.
+3. **Exact per-pool cap masking parity (HIGH):** `export_v7_placement.py` now masks out-of-cap `r_v4`/`r_v5`/`r_cd2`/`dc_*` to `999`/`0` and recomputes `draw_count` before fitting `k16_3eng` `(6,6,4)` and `equal_48` `(20,20,8)` (lifted `k16_3eng omni_only r1` disjoint `.69072 -> .69122` and `equal_48 omni_only r2` disjoint `.69002 -> .69052`!).
+4. **Post-CUDA `forkserver` safety (BLOCKER):** Updated `_resolve_unique_draws` in `scripts/aligned/w1_c3_rescue.py` to pass `mp_context=mp.get_context("forkserver")` (zero post-CUDA `os.fork()`).
+5. **T4 16 GiB VRAM headroom (HIGH):** Reduced `CoreDecorator-v2` live batch step from `64` to `16` (`6.44 GiB -> 1.61 GiB` KV cache) and loaded writer checkpoints via `map_location="cpu"` before `.to(device)` -> measured `3.164 GiB` writer peak VRAM!
+6. **Read-only `/kaggle/input` & PyPI `kaggle` CLI isolation (BLOCKER):** Pinned `CASMI_CACHE_ROOT`, `NUMBA_CACHE_DIR`, and `PYTHONDONTWRITEBYTECODE=1` to writable scratch in `c3_v7_rehearsal.py`, computed exact AST transitive script closure (`520` files), loaded `c3_v7_pipeline.py` directly by path to avoid `site-packages/kaggle` namespace shadowing, guarded unwired `--c3-arm verifier`, enforced atomic `--overwrite` swap, and added sort-invariance in `Stage2V5Ranker.score_frame`.
+
+### Artifacts & Code
+
+- `src/casmi/aligned/c3_v7_placement.py` — `V7Placement` (`FORMAT = "casmi-c3-v7-3eng-placement-v1"`), widths `16/48/64`, readers `("omni",)` or `("omni", "e2e")`.
+- `src/casmi/stage2_v5/serve.py` — `validate_kaggle_safe_spec` (bans `"sid"`), `export_stage2_bundle`, `Stage2V5Ranker` (sort-invariant), `build_engine_registry`, `verify_engine_registry` (strict role, traversal, and cross-manifest SHA-256 verification).
+- `src/casmi/omni/c3_live.py` — backward-compatible `--max-width` flag (default `16`, enabling `equal_48`/`top_64` Omni verification).
+- `kaggle/writer/c3_v7_infer.py` — live BF16/T4-FP16 3-engine C3 inference (`FormulaHead` `k128_plus_fh_slot3`, `v5_24k`, `v4_24k`, `CoreDecorator-v2` `B=16`, global 2-stage dedup, `keys_sharing` novelty dedup, exact K=128 `__DBREF_` anchor rescoring).
+- `kaggle/writer/c3_v7_pipeline.py` — `verify_v7_bundle` (rejects unbound files, verifies `engines.json` + `V7Placement` + optional `Stage2V5Ranker`) + `run_v7_c3`.
+- `scripts/aligned/export_v7_placement.py` — W1 OOF qualification & SHA-256 export (`data/tmp/writer_analog_20261124/w1_active_v6_3eng/placement_v7_export/`).
+- `scripts/kaggle/c3_stage_v7_bundle.py` — atomic zero-copy btrfs reflink bundle stager with AST transitive import closure and `adduct_line == float64` release gate (`data/tmp/kaggle_c3_live_20261126/package-v7/`).
+- `scripts/kaggle/c3_v7_rehearsal.py` — isolated `python -I -B` live T4-FP16 rehearsal harness (`data/tmp/kaggle_c3_live_20261126/rehearsal/active-v7-t4-fp16/rehearsal_report.json`).
+- `tests/test_active_v7_bundle.py` — unit + red-team regression suite (`47/47` touched tests passing).
+
+### Results
+
+#### 1. `V7Placement` W1 Qualification Matrix (`12/12` Eligible, Exact Runtime Parity, `0` Evictions)
+
+Source: `data/tmp/writer_analog_20261124/w1_active_v6_3eng/placement_v7_export/qualification.json` (post exact per-pool cap masking & `NaN`-gap parity fix). Baseline `active-v6 omni r2`: `.70954 strict / .68387 disjoint` (served baseline `.70935 / .68319`). All 12 models passed `runtime_action_parity = true`, `c12_evictions = 0`, `total_evictions = 0`, `eligible = true`:
+
+| Pool (width, rows) | Arm | Risk | W1 Strict MRR | W1 Disjoint MRR | vs `v6 omni r2` Disjoint |
+|---|---|---:|---:|---:|---:|
+| `k16_3eng` (16, 7,698) | `omni_only` | 1 | `.71354` | `.69122` | `+0.00735` |
+| `k16_3eng` (16, 7,698) | `omni_only` | 2 | `.71219` | `.68887` | `+0.00499` |
+| `k16_3eng` (16, 7,698) | `verifier` | 1 | `.71342` | `.69101` | `+0.00713` |
+| `equal_48` (48, 23,740) | `omni_only` | 1 | `.71340` | `.69038` | `+0.00651` |
+| `equal_48` (48, 23,740) | `omni_only` | 2 | `.71325` | `.69052` | `+0.00665` |
+| `equal_48` (48, 23,740) | `verifier` | 1 | `.71325` | `.69012` | `+0.00625` |
+| `top_64` (64, 31,413) | `omni_only` | 1 | `.71416` | `.69157` | `+0.00769` |
+| `top_64` (64, 31,413) | `omni_only` | 2 | `.71243` | `.68949` | `+0.00561` |
+
+*Note:* `k16_3eng omni_only r1` (`.71354 / .69122`, only 16 candidates/query), `equal_48 omni_only r2` (`.71325 / .69052`, risk=2 safety margin), and `top_64 omni_only r1` (`.71416 / .69157`) all run on the single wired `Omni V4` verifier with zero evictions and are immediately selectable via `--c3-pool` / `--c3-risk`.
+
+#### 2. Staged `package-v7/` Footprint & Engine Registry
+
+Staged at `data/tmp/kaggle_c3_live_20261126/package-v7/` (`520` files, **`1,405.56 MiB` total**, **`596.53 MiB` across all 7 neural engines**, `verify_v7_bundle()` verified, `adduct_line == float64` verified, zero absolute workstation paths in `engines.json`):
+
+| Role | Default Staged Artifact | Precision | Size (MiB) | Hot-Swap Flag |
+|---|---|---|---:|---|
+| `writer_v5` | `analog_v5_24k/best_bf16.pt` | `bf16 + fp64 adduct_line` | `116.82` | `--bf16-dir` |
+| `writer_v4` | `analog_v4_24k/best_bf16.pt` | `bf16` | `113.34` | `--bf16-dir` |
+| `core_decorator` | `core_decorator_v2/best_bf16.pt` | `bf16` | `127.21` | `--bf16-dir` |
+| `verifier_omni` | `runs/omni/omni-np/v4-joint/ema_15528.pt` | `fp16` | `26.85` | `--verifier-ckpt` |
+| `e2e` | `runs/isoformer/e2e-v10-cascade-omni-v5/ema_fixed.pt` | `fp16` | `62.22` | `--e2e-ckpt` |
+| `forward` | `runs/forward/v4-cascade-normuon/ema_fixed.pt` | `fp16` | `29.59` | `--fwd-ckpt` |
+| `treecross` | `runs/treecross/v7b-rag/ema_fixed.pt` | `fp16` | `120.49` | `--tc-ckpt` |
+
+1-command hot-swap once `E2E v10.1`, `Forward-v4.5-hybrid-dag`, and `Stage2-v5.2` finish:
+```bash
+python scripts/kaggle/c3_stage_v7_bundle.py \
+  --c3-pool top_64 --c3-arm omni_only --c3-risk 1 \
+  --e2e-ckpt <e2e_v10.1_ckpt> --e2e-version e2e-v10.1 \
+  --fwd-ckpt <fwd_v4.5_ckpt> --fwd-version forward-v4.5-hybrid-dag \
+  --stage2-bundle <stage2_v52_bundle_dir> --overwrite
+```
+
+#### 3. Isolated Live T4-FP16 End-to-End Rehearsal (`mlq 27704`)
+
+Source: `data/tmp/kaggle_c3_live_20261126/rehearsal/active-v7-t4-fp16/rehearsal_report.json` (`mlq 27704`, exit `0`, commit `8d472285`, `--force-fp16`, Flash/CuDNN SDP disabled, `python -I -B` strictly from `package-v7/` with isolated `CASMI_CACHE_ROOT`/`NUMBA_CACHE_DIR`):
+
+- **Queries / pool:** `4` real Kaggle-format test queries (`equal_48`, `43,683` parent rows, `18` measured scans).
+- **Generated novel candidates:** `165` (`80` `v5_24k`, `80` `v4_24k`, `20` `CoreDecorator-v2`; `4,096` raw draws -> `2,444` unique token rows -> `1,366` unique `csmi` in `12.5 s` via `forkserver`).
+- **Scoring & finiteness:** `165/165` scored by `v5_24k`, `v4_24k`, and `Omni V4` (`casmi.omni.c3_live --max-width 48`). **`100%` finite** across `v5_canon`, `v5_pmi`, `v4_canon`, `v5_gap` (exact K=128 DB-max), `v4_gap` (exact K=128 DB-max), and `omni_score`.
+- **Issuance:** `V7Placement` + `casmi.aligned.c3_issuance.issue(...)` cleanly issued `12` novel C3 inserts across `4` ordered queries (`stage: "v7 3-engine issued"`).
+- **Resources (well inside 15 GiB T4 / 30 GiB RAM Kaggle envelope):**
+  - 3-engine writer peak VRAM: **`3.164 GiB`** (`68.4 s` wall; `v5` decode `6.05 s`, `v4` decode `4.18 s`, `complete=1.0000`).
+  - `Omni V4` FP16 verifier peak VRAM: **`1.387 GiB`** (`0.69 s` read, `46.0 s` incl. cold Inductor compile).
+  - Job totals (`mlq 27704`): `132 s` wall, `5.1 GiB` anon peak RSS (`5.3 GiB` memory peak), `3.9 GiB` peak VRAM.

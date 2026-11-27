@@ -1,0 +1,294 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import lightgbm as lgb
+import numpy as np
+import polars as pl
+import pytest
+
+_WRITER_DIR = str(Path(__file__).resolve().parents[1] / "kaggle/writer")
+if _WRITER_DIR not in sys.path:
+    sys.path.insert(0, _WRITER_DIR)
+
+from c3_v7_pipeline import V7_MANIFEST_FORMAT, verify_v7_bundle  # noqa: E402
+
+from casmi import receipt  # noqa: E402
+from casmi.aligned.c3_issuance import issue  # noqa: E402
+from casmi.aligned.c3_placement import ACTIONS  # noqa: E402
+from casmi.aligned.c3_v7_placement import (  # noqa: E402
+    FORMAT,
+    V7Placement,
+    feature_arrays,
+    feature_names,
+    model_config,
+)
+from casmi.stage2_v5.serve import (  # noqa: E402
+    REQUIRED_ENGINES,
+    Stage2V5Ranker,
+    build_engine_registry,
+    export_stage2_bundle,
+    validate_kaggle_safe_spec,
+    verify_engine_registry,
+)
+from scripts.kaggle.c3_live_placement import fit as fit_placement  # noqa: E402
+from scripts.stage2_v5.features import (  # noqa: E402
+    FeatureSpec,
+    SpreadFloors,
+    build_features,
+)
+
+
+def _synthetic_v7_candidates() -> tuple[pl.DataFrame, pl.DataFrame]:
+    req = pl.DataFrame({
+        "qid": [10, 20, 30],
+        "p_absent": [0.85, 0.72, 0.20],
+        "admit": [True, True, False],
+        "gap_1": [1, 1, 1],
+        "gap_2": [2, 2, 2],
+        "gap_3": [3, 3, 3],
+        "gap_5": [5, 5, 5],
+    })
+    rows = []
+    for q in (10, 20, 30):
+        for j in range(1, 5):
+            rows.append({
+                "qid": q,
+                "key": f"KEY{q:02d}{j:09d}"[:14],
+                "smiles": ["CCO", "CCC", "CCN", "CCCC"][j - 1],
+                "formula": ["C2H6O", "C3H8", "C2H7N", "C4H10"][j - 1],
+                "p_absent": 0.85 if q == 10 else (0.72 if q == 20 else 0.20),
+                "v5_canon": -2.0 - 1.5 * j,
+                "v4_canon": -2.1 - 1.4 * j,
+                "v5_pmi": 4.0 - 0.8 * j,
+                "v5_gap": 1.5 - 0.9 * j,
+                "v4_gap": 1.2 - 0.8 * j,
+                "omni": 3.0 - 0.7 * j,
+                "e2e": 2.5 - 0.6 * j,
+                "r_v4": j,
+                "r_v5": j if j <= 3 else 999,
+                "r_cd2": 1 if j == 1 else 999,
+                "dc_v4": 20 - 3 * j,
+                "dc_v5": 18 - 3 * j if j <= 3 else 0,
+                "dc_cd2": 10 if j == 1 else 0,
+                "draw_count": (20 - 3 * j) + (18 - 3 * j if j <= 3 else 0) + (10 if j == 1 else 0),
+            })
+    return pl.DataFrame(rows), req
+
+
+def test_v7_placement_roundtrip_and_issue_contract(tmp_path):
+    rows, req = _synthetic_v7_candidates()
+    owner = np.searchsorted(req["qid"].to_numpy(), rows["qid"].to_numpy())
+    truth = (rows["r_v4"] == 1).to_numpy()
+    damage = np.zeros((req.height, len(ACTIONS)), dtype=np.float64)
+    damage[:, 1:] = 0.05
+
+    cx, qx = feature_arrays(rows, req, ("omni",))
+    fitted = fit_placement(cx, qx, owner, truth, damage, np.ones(req.height, dtype=bool))
+    cfg = model_config(fitted, ("omni",), width=48, pool_name="equal_48", risk=1.0)
+    p_file = tmp_path / "model.json"
+    receipt.write(p_file, cfg)
+
+    mdl = V7Placement.load(p_file)
+    assert mdl.width == 48 and mdl.readers == ("omni",) and cfg["format"] == FORMAT
+    planned = mdl.plan(rows, req)
+    assert planned["qid"].to_list() == [10, 20, 30]
+    # Unadmitted query 30 MUST issue 0 keys!
+    assert planned.filter(pl.col("qid") == 30)["keys"][0].to_list() == []
+
+    # Check width overflow guard
+    small_cfg = model_config(fitted, ("omni",), width=16, pool_name="k16_3eng", risk=1.0)
+    big_rows = pl.concat([rows.filter(pl.col("qid") == 10).with_columns(key=pl.lit(f"A{k:013d}")) for k in range(20)]).unique(["qid", "key"])
+    with pytest.raises(ValueError, match="exceeds calibrated width"):
+        V7Placement(small_cfg).plan(big_rows, req)
+
+    # End-to-end integration with casmi.aligned.c3_issuance.issue()
+    plain = pl.DataFrame({"qid": [10, 20, 30], "smiles": [["O=C=O", "N#N"], ["O=C=O"], ["N#N"]]})
+    ranked = pl.DataFrame({
+        "qid": [10, 10, 20, 30],
+        "ik14": ["INC00000000001", "INC00000000002", "INC00000000001", "INC00000000002"],
+        "smiles": ["O=C=O", "N#N", "O=C=O", "N#N"],
+        "score": [2.0, 1.0, 2.0, 2.0],
+    })
+    new_ans, actions = issue(plain, ranked, rows.with_columns(pl.col("qid").cast(pl.Int64)), req.select("qid", "p_absent", "admit"), mdl, workers=1)
+    assert new_ans["qid"].to_list() == [10, 20, 30]
+    assert actions.filter(pl.col("qid") == 30)["keys"][0].to_list() == []
+
+
+def test_stage2_v52_bans_pc_sids_and_preserves_bitexact_scoring(tmp_path):
+    # 1. Runtime rejection of pc_sids
+    bad_spec = FeatureSpec(names=("e2e_rag", "cap_pc_sids"), monotone=(0, 1), arm="capped_prior", include_s1=False, include_shelf_flag=False)
+    with pytest.raises(ValueError, match="bans pc_sids"):
+        validate_kaggle_safe_spec(bad_spec)
+
+    # 2. Export & reload bit-exact scoring on synthetic panel
+    rng = np.random.default_rng(7)
+    n_q, n_c = 6, 8
+    rows = []
+    for q in range(n_q):
+        for c in range(n_c):
+            rows.append({
+                "qid": q,
+                "ik14": f"IK{q:02d}{c:010d}",
+                "formula": "C10H12O2" if c < 4 else "C10H14O2",
+                "is_true": c == 0,
+                "e2e_rag": float(rng.normal(2.0 if c == 0 else 0.0, 0.5)),
+                "e2e_norag": float(rng.normal(1.5 if c == 0 else 0.0, 0.5)),
+                "e2e_p_absent": 0.1,
+                "fwd_ll": float(rng.normal(-5.0 if c == 0 else -10.0, 1.0)),
+                "fwd_explained": 0.8 if c == 0 else 0.3,
+                "tc_norag": float(rng.normal(1.0 if c == 0 else 0.0, 0.5)),
+                "tc_rag": float(rng.normal(1.2 if c == 0 else 0.0, 0.5)),
+                "tc_bi": float(rng.normal(0.8 if c == 0 else 0.0, 0.5)),
+                "writer": float(rng.normal(-4.0 if c == 0 else -9.0, 1.0)),
+                "writer_pmi": float(rng.normal(3.0 if c == 0 else 0.0, 1.0)),
+                "writer_v5": float(rng.normal(-3.8 if c == 0 else -9.2, 1.0)),
+                "writer_v5_pmi": float(rng.normal(3.2 if c == 0 else 0.0, 1.0)),
+                "physical_neutral_mass": 300.0 + 10 * q,
+                "ce_present": 1.0,
+                "has_negative": 0.0,
+                "has_na": 0.0,
+                "has_cl": 0.0,
+                "max_two_cut_hit": 1.0 if c == 0 else 0.0,
+                "max_forward_explained": 0.8,
+                "n_scans": 3.0,
+                "median_peaks": 45.0,
+                "in_pubchem": 1.0,
+                "in_coconut": 1.0 if c < 2 else 0.0,
+                "in_lotus": 0.0,
+                "in_hmdb": 0.0,
+                "in_chebi": 0.0,
+                "in_lipidmaps": 0.0,
+                "in_npatlas": 0.0,
+                "in_library": 0.0,
+                "generated": 0.0,
+                "np_likeness": 0.5,
+                "pc_literature": 10.0 if c == 0 else 1.0,
+                "pc_synonyms": 12.0 if c == 0 else 2.0,
+                "pc_patents": 4.0,
+                "pc_n_cids": 2.0,
+                "coconut_organisms": 3.0,
+                "lotus_organisms": 1.0,
+            })
+    df = pl.DataFrame(rows)
+    qdf = pl.DataFrame({
+        "qid": list(range(n_q)),
+        "physical_neutral_mass": [300.0 + 10 * q for q in range(n_q)],
+        "ce_present": [1.0] * n_q,
+        "has_negative": [0.0] * n_q,
+        "has_na": [0.0] * n_q,
+        "has_cl": [0.0] * n_q,
+        "max_two_cut_hit": [1.0] * n_q,
+        "max_forward_explained": [0.8] * n_q,
+        "n_scans": [3.0] * n_q,
+        "median_peaks": [45.0] * n_q,
+    })
+    floor_cols = ("e2e_rag", "e2e_norag", "fwd_ll", "tc_norag", "tc_rag", "tc_bi", "writer", "writer_pmi", "writer_v5", "writer_v5_pmi")
+    floors = SpreadFloors(
+        cols=floor_cols,
+        floors=np.full(len(floor_cols), 0.5, dtype=np.float64),
+    )
+    X, spec = build_features(df, qdf, floors, arm="capped_prior", include_s1=False, include_shelf_flag=False)
+    validate_kaggle_safe_spec(spec)
+    y = df["is_true"].cast(pl.Int32).to_numpy()
+    dtrain = lgb.Dataset(X, label=y, group=[n_c] * n_q, feature_name=list(spec.names))
+    booster = lgb.train({"objective": "lambdarank", "num_leaves": 4, "min_child_samples": 2, "verbose": -1, "seed": 0}, dtrain, num_boost_round=5)
+    expected = booster.predict(X)
+
+    bdir = tmp_path / "s2_bundle"
+    export_stage2_bundle(bdir, booster, spec, floors, tag="test-v5.2")
+    ranker = Stage2V5Ranker(bdir)
+    got = ranker.score_frame(df, qdf)
+    np.testing.assert_allclose(got, expected, rtol=1e-7, atol=1e-7)
+    # Invariance to shuffled rows AND shuffled queries (regression test for _query_top_and_entropy)
+    perm = rng.permutation(len(df))
+    q_perm = rng.permutation(len(qdf))
+    got_shuffled = ranker.score_frame(df[perm.tolist()], qdf[q_perm.tolist()])
+    np.testing.assert_allclose(got_shuffled, expected[perm], rtol=1e-7, atol=1e-7)
+    got_masked = ranker.score_frame(df, qdf, mask_writer=True)
+    assert np.isfinite(got_masked).all()
+
+
+def test_engine_registry_hotswap_and_tamper_detection(tmp_path):
+    bundle = tmp_path / "pkg"
+    engines = {}
+    for role in REQUIRED_ENGINES:
+        p = bundle / f"engines/{role}/model.pt"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(f"weights-{role}-v1".encode())
+        engines[role] = {"path": p, "version": f"{role}-v1", "precision": "bf16", "bundle_relpath": f"engines/{role}/model.pt"}
+
+    reg = build_engine_registry(engines, c3_pool="equal_48", c3_width=48)
+    receipt.write(bundle / "engines.json", reg)
+    verify_engine_registry(bundle)
+
+    # Hot-swap E2E checkpoint -> new SHA-256 passes cleanly
+    e2e_v101 = bundle / "engines/e2e/model.pt"
+    e2e_v101.write_bytes(b"weights-e2e-v10.1-clean")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        verify_engine_registry(bundle)
+    engines["e2e"]["version"] = "e2e-v10.1"
+    reg2 = build_engine_registry(engines, c3_pool="equal_48", c3_width=48)
+    receipt.write(bundle / "engines.json", reg2)
+    verified = verify_engine_registry(bundle)
+    assert verified["engines"]["e2e"]["version"] == "e2e-v10.1"
+
+    # Full bundle manifest verification
+    rows, req = _synthetic_v7_candidates()
+    cx, qx = feature_arrays(rows, req, ("omni",))
+    fitted = fit_placement(cx, qx, np.searchsorted(req["qid"].to_numpy(), rows["qid"].to_numpy()),
+                           (rows["r_v4"] == 1).to_numpy(), np.zeros((req.height, len(ACTIONS))), np.ones(req.height, dtype=bool))
+    pm = bundle / "placement-v7/model.json"
+    pm.parent.mkdir(parents=True, exist_ok=True)
+    receipt.write(pm, model_config(fitted, ("omni",), width=48, pool_name="equal_48", risk=1.0))
+    hashes = {p.relative_to(bundle).as_posix(): receipt.file_digest(p) for p in sorted(bundle.rglob("*")) if p.is_file()}
+    receipt.write(bundle / "casmi-c3-v7.json", {
+        "format": V7_MANIFEST_FORMAT,
+        "c3": {"pool": "equal_48", "width": 48, "placement": "placement-v7/model.json"},
+        "files": hashes,
+    })
+    verify_v7_bundle(bundle)
+    # Unbound extra file must be rejected
+    (bundle / "rogue.txt").write_text("untracked")
+    with pytest.raises(ValueError, match="unbound files"):
+        verify_v7_bundle(bundle)
+    (bundle / "rogue.txt").unlink()
+
+
+def test_v7_placement_preserves_nan_gaps_and_checks_p_absent():
+    rows, req = _synthetic_v7_candidates()
+    rows_nan = rows.with_columns(
+        pl.when(pl.col("qid") == 10).then(None).otherwise(pl.col("v5_gap")).alias("v5_gap")
+    )
+    cx, qx = feature_arrays(rows_nan, req, ("omni",))
+    cand_names, q_names = feature_names(("omni",))
+    v5_gap_col = cand_names.index("v5_gap_f")
+    max_v5_col = q_names.index("max_v5_gap")
+    # Missing v5_gap must stay NaN (not 0.0!) so standardize uses its missingness indicator
+    assert np.isnan(cx[rows_nan["qid"].to_numpy() == 10, v5_gap_col]).all()
+    assert np.isnan(qx[0, max_v5_col])
+    # p_absent mismatch must raise
+    fitted = fit_placement(cx, qx, np.searchsorted(req["qid"].to_numpy(), rows_nan["qid"].to_numpy()),
+                           (rows_nan["r_v4"] == 1).to_numpy(), np.zeros((req.height, len(ACTIONS))), np.ones(req.height, dtype=bool))
+    mdl = V7Placement(model_config(fitted, ("omni",), width=48, pool_name="equal_48", risk=1.0))
+    bad_rows = rows_nan.with_columns((pl.col("p_absent") + 0.1).alias("p_absent"))
+    with pytest.raises(ValueError, match="p_absent disagrees"):
+        mdl.plan(bad_rows, req)
+
+
+def test_transitive_script_closure_covers_v7_imports():
+    from scripts.kaggle.c3_stage_v7_bundle import V7_KAGGLE_SCRIPTS, V7_SCRIPT_DEPS, _transitive_local_scripts
+
+    closure = set(_transitive_local_scripts((*V7_KAGGLE_SCRIPTS, *V7_SCRIPT_DEPS, "src/casmi/stage2_v5/serve.py")))
+    for required in (
+        "kaggle/writer/c3_v7_infer.py",
+        "kaggle/writer/c3_v7_pipeline.py",
+        "scripts/aligned/w1_c3_rescue.py",
+        "scripts/aligned/eval_core_decorator.py",
+        "scripts/aligned/build_synth_v4_clean.py",
+        "scripts/editsearch/c3_mixed_pack.py",
+        "scripts/omni_np/v4_likelihood.py",
+        "scripts/stage2_v5/features.py",
+    ):
+        assert required in closure, f"missing transitive dependency: {required}"

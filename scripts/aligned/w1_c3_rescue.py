@@ -559,7 +559,9 @@ def _resolve_unique_draws(
     uniq_rows = np.ascontiguousarray(flat[uniq_idx])
     t_dedup = time.monotonic() - t0
 
-    # Stage A: fast parallel parse + stereo-free canonical SMILES + formula
+    import multiprocessing as mp
+
+    # Stage A: fast parallel parse + stereo-free canonical SMILES + formula (forkserver safe post-CUDA)
     t1 = time.monotonic()
     parse_chunks = [uniq_rows[i : i + 2048] for i in range(0, len(uniq_rows), 2048)]
     parsed: list[tuple[str, str] | None] = []
@@ -568,7 +570,9 @@ def _resolve_unique_draws(
         for ch in parse_chunks:
             parsed.extend(_parse_token_chunk(ch))
     else:
-        with ProcessPoolExecutor(workers, initializer=_init_prep, initargs=(tokens,)) as ex:
+        with ProcessPoolExecutor(
+            workers, mp_context=mp.get_context("forkserver"), initializer=_init_prep, initargs=(tokens,)
+        ) as ex:
             for out in ex.map(_parse_token_chunk, parse_chunks):
                 parsed.extend(out)
     t_parse = time.monotonic() - t1
@@ -595,7 +599,9 @@ def _resolve_unique_draws(
         for ch in mk_chunks:
             mk_out.extend(_metric_key_chunk(ch))
     else:
-        with ProcessPoolExecutor(workers, initializer=_init_prep, initargs=(tokens,)) as ex:
+        with ProcessPoolExecutor(
+            workers, mp_context=mp.get_context("forkserver"), initializer=_init_prep, initargs=(tokens,)
+        ) as ex:
             for out in ex.map(_metric_key_chunk, mk_chunks, chunksize=1):
                 mk_out.extend(out)
     t_mk = time.monotonic() - t2
