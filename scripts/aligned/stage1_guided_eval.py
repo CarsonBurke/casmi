@@ -73,7 +73,7 @@ def _fast_key(smi: str, t_skel: bytes) -> str | None:
 
 
 def _decode_one(task: tuple) -> dict:
-    qid, ids, sc, sp, done, formula, truth_smiles, truth_key, keep = task
+    qid, ids, sc, sp, done, formula, truth_smiles, truth_key, keep, exclude_keys = task
     from casmi.chem import metric_key
     from casmi.structure.skeleton import skeleton_digest
 
@@ -115,17 +115,28 @@ def _decode_one(task: tuple) -> dict:
     kept_key: list[str] = []
     seen_s = set()
     seen_k = set()
-    seqs = (by_cond[:keep], by_pmi[:keep]) if has_prior else (by_cond[: int(1.5 * keep)],)
+    db_skipped = 0
+    target_n = int(1.5 * keep) if not has_prior else 2 * keep
+    seqs = (by_cond, by_pmi) if has_prior else (by_cond,)
     for seq in seqs:
+        added = 0
+        lim = keep if has_prior else target_n
         for _, _, _, smi in seq:
+            if added >= lim:
+                break
             if smi in seen_s:
                 continue
             seen_s.add(smi)
             k = _fast_key(smi, t_skel)
-            if k and k not in seen_k:
-                seen_k.add(k)
-                kept_smi.append(smi)
-                kept_key.append(k)
+            if not k or k in seen_k:
+                continue
+            if exclude_keys and k[:14] in exclude_keys:
+                db_skipped += 1
+                continue
+            seen_k.add(k)
+            kept_smi.append(smi)
+            kept_key.append(k)
+            added += 1
     return {
         "qid": int(qid),
         "rank_cond": rank_cond,
@@ -134,6 +145,7 @@ def _decode_one(task: tuple) -> dict:
         "distinct_spellings": len(spelled),
         "valid_spellings": valid,
         "distinct": len(items),
+        "db_skipped": db_skipped,
         "kept_smiles": kept_smi,
         "kept_keys": kept_key,
     }
@@ -164,13 +176,16 @@ def _summarize(df: pl.DataFrame) -> dict:
     return summary
 
 
-def _eval_npz(npz_path: Path, meta: pl.DataFrame, vocab: Vocab, workers: int, keep: int) -> tuple[pl.DataFrame, dict]:
+def _eval_npz(npz_path: Path, meta: pl.DataFrame, vocab: Vocab, workers: int, keep: int,
+              exclude_by_q: dict[int, frozenset[str]] | None = None) -> tuple[pl.DataFrame, dict]:
     z = np.load(npz_path)
     qids, ids, sc, sp, done = z["qids"], z["ids"], z["score_cond"], z["score_prior"], z["done"]
     meta_map = {int(r["qid"]): r for r in meta.iter_rows(named=True)}
+    empty = frozenset()
     tasks = [
         (int(qids[i]), ids[i], sc[i], sp[i], done[i],
-         meta_map[int(qids[i])]["formula"], meta_map[int(qids[i])]["smiles"], meta_map[int(qids[i])]["key"], keep)
+         meta_map[int(qids[i])]["formula"], meta_map[int(qids[i])]["smiles"], meta_map[int(qids[i])]["key"], keep,
+         exclude_by_q.get(int(qids[i]), empty) if exclude_by_q else empty)
         for i in range(len(qids))
     ]
     with ProcessPoolExecutor(workers, mp.get_context("forkserver"), _init_worker, (vocab.tokens,)) as ex:
@@ -252,6 +267,8 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=3)
     ap.add_argument("--prep-rescore", action="store_true")
     ap.add_argument("--with-canon", action="store_true")
+    ap.add_argument("--exclude-db-keys", action="store_true",
+                    help="Zero-distortion anti-verbatim-copying: exclude non-truth DB-slate ik14s from kept C3 rescore pool")
     args = ap.parse_args()
 
     t0 = time.monotonic()
@@ -275,7 +292,19 @@ def main() -> None:
                     df = pl.read_parquet(rows_p)
                     summary = _summarize(df)
                 else:
-                    df, summary = _eval_npz(npz, meta, vocab, args.workers, KEEP)
+                    exclude_by_q = None
+                    if args.exclude_db_keys:
+                        alias = {"mixed": "analog_mixed", "none": "blind", "noe180": "analog_noe180"}.get(arm, arm)
+                        db_dir = (args.db_eval / arm if (args.db_eval / arm).exists()
+                                  else (args.db_eval / alias if (args.db_eval / alias).exists() else args.db_eval))
+                        db_p = db_dir / ("clean_z.parquet" if panel == "clean_z" else "np500_db.parquet")
+                        if db_p.exists():
+                            db_sub = pl.read_parquet(db_p, columns=["qid", "ik14", "is_true"]).filter(~pl.col("is_true"))
+                            tmp: dict[int, set[str]] = {}
+                            for q_v, ik_v in db_sub.select("qid", "ik14").iter_rows():
+                                tmp.setdefault(int(q_v), set()).add(str(ik_v)[:14])
+                            exclude_by_q = {q_v: frozenset(ks) for q_v, ks in tmp.items()}
+                    df, summary = _eval_npz(npz, meta, vocab, args.workers, KEEP, exclude_by_q=exclude_by_q)
                     df.drop(["kept_smiles", "kept_keys"]).write_parquet(rows_p)
                     if args.prep_rescore:
                         _spell_rescore_store(df, arm_dir / "rescore_cands" / tag, vocab, args.workers)

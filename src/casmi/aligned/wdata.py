@@ -610,6 +610,13 @@ class Templates:
             return pool_all, strata_d
 
         self.all, self.strata = _build_pool(rows)
+        self.by_adduct: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        e_rows, e_masses = self.all
+        e_ads = s_ad[e_rows]
+        e_u, e_wh, e_sz = np.unique(e_ads, return_inverse=True, return_counts=True)
+        for k in np.flatnonzero(e_sz >= TEMPLATE_WINDOW):
+            m = e_wh == k
+            self.by_adduct[int(e_u[k])] = (e_rows[m], e_masses[m])
         self.pub_all = None
         self.pub_strata: dict = {}
         self.pub_by_adduct: dict[int, tuple[np.ndarray, np.ndarray]] = {}
@@ -646,7 +653,7 @@ class Templates:
         if use_pub:
             rows, masses = self.pub_strata.get(key) or self.pub_by_adduct.get(int(adduct), self.pub_all)
         else:
-            rows, masses = self.strata.get(key, self.all)
+            rows, masses = self.strata.get(key) or self.by_adduct.get(int(adduct), self.all)
         window = min(TEMPLATE_WINDOW, len(rows))
         first = min(max(int(np.searchsorted(masses, pmz)) - window // 2, 0), len(rows) - window)
         return int(rows[first + rng.integers(window)])
@@ -662,10 +669,14 @@ def no_aug(k: int, cap: int = PEAKS_LOSSLESS) -> tuple[np.ndarray, np.ndarray, b
     return np.full(k, cap, np.int64), np.zeros(k, np.float32), False
 
 
-def draw_aug(rng: np.random.Generator, k: int, cap: int = PEAKS_LOSSLESS) -> tuple[np.ndarray, np.ndarray, bool]:
-    """Training density/floor dropout (p=0.5: log-uniform k in [12, cap], intensity floor in [1e-4, 2e-2]) and
-    independent isotope-peak dropout (p=0.5)."""
-    if rng.random() < 0.5:
+def draw_aug(rng: np.random.Generator, k: int, cap: int = PEAKS_LOSSLESS, aug_rate: float = 0.5) -> tuple[np.ndarray, np.ndarray, bool]:
+    """Training density/floor dropout (log-uniform k in [12, cap] + optional hard cap-30 slice when aug_rate > 0.5
+    to protect `top30` density invariance) and independent isotope-peak dropout (p=0.5)."""
+    u = rng.random()
+    if aug_rate > 0.5 and u < 0.15:
+        caps = np.full(k, min(30, cap), np.int64)
+        floors = np.zeros(k, np.float32)
+    elif u < aug_rate:
         caps = np.rint(np.exp(rng.uniform(np.log(12.0), np.log(float(cap)), size=k))).astype(np.int64)
         floors = np.sqrt(np.exp(rng.uniform(np.log(1e-4), np.log(2e-2), size=k))).astype(np.float32)
     else:
@@ -723,7 +734,7 @@ class SynthRows:
         self.has = eligible & ~pack.synth_held
         self.ions = self.store.ion_mz.shape[1]
 
-    def plan(self, r: int, rng: np.random.Generator) -> list[tuple]:
+    def plan(self, r: int, rng: np.random.Generator, *, single_scan_p: float = 0.0) -> list[tuple]:
         """Pre-draw one prior row's synthetic slots (adduct, energies, pmz, template, at_idx, gumbel) using the exact
         RNG call sequence of `fill`, so the caller can issue parallel `posix_fadvise` prefetch before touching peaks."""
         store = self.store
@@ -731,7 +742,10 @@ class SynthRows:
         conds = np.flatnonzero(store.present[pos])
         if not len(conds):
             raise ValueError("the requested prior row has no synthetic acquisition")
-        selected = draw_synth_conditions(rng, self.counts, conds)
+        if single_scan_p > 0.0 and len(conds) > 1 and rng.random() < single_scan_p:
+            selected = np.array([conds[int(rng.integers(len(conds)))]], dtype=np.int64)
+        else:
+            selected = draw_synth_conditions(rng, self.counts, conds)
         slots = []
         for cond in selected:
             at_idx = int(store.at[pos, cond])
@@ -745,7 +759,8 @@ class SynthRows:
             slots.append((adduct, energies, pmz, template, at_idx, gumbel))
         return slots
 
-    def fill_planned(self, v: dict, i: int, slots: list[tuple], aug_rng: np.random.Generator | None = None) -> bool:
+    def fill_planned(self, v: dict, i: int, slots: list[tuple], aug_rng: np.random.Generator | None = None,
+                     aug_rate: float = 0.5) -> bool:
         """Fill batch row i from pre-drawn `slots` (`plan`); bitwise identical to `fill`."""
         store, pack = self.store, self.pack
         v["source"][i] = 1
@@ -759,7 +774,7 @@ class SynthRows:
                                gumbel, pack.p_mz[a:z], pack.p_w[a:z], pack.p_n[a:z], pack.p_err[a:z, 0],
                                *_acquired(v))
             return False
-        caps, floors, drop_iso = draw_aug(aug_rng, k) if aug_rng is not None else no_aug(k)
+        caps, floors, drop_iso = draw_aug(aug_rng, k, aug_rate=aug_rate) if aug_rng is not None else no_aug(k)
         max_cand = int(caps.sum())
         cand_slot = np.empty(max_cand, np.int64)
         cand_mz = np.empty(max_cand, np.float64)
@@ -1149,7 +1164,8 @@ class Batches(torch.utils.data.IterableDataset):
                  synth: Path | None = None, np_share: float = 0.0, start: int = 0, holdout: Path | None = None,
                  focus: Path | None = None, focus_share: float = 0.0, analog_store: Path | None = None,
                  parents: ParentFit | None = None, synth_analog: Path | None = None,
-                 public_templates: bool = False, ce_drop_p: float = 0.0):
+                 public_templates: bool = False, ce_drop_p: float = 0.0,
+                 min_bucket2_p: float = 0.0, single_scan_p: float = 0.0, aug_rate: float = 0.5):
         if (synth is None) != all(b.synth == 0 for b in buckets):
             raise ValueError("synthesised rows need a store, and a store buckets that hold them")
         if (focus is None) != (focus_share == 0) or (focus is not None and synth is None):
@@ -1168,6 +1184,9 @@ class Batches(torch.utils.data.IterableDataset):
         self.synth_analog = Path(synth_analog) if synth_analog is not None else None
         self.public_templates = bool(public_templates)
         self.ce_drop_p = float(ce_drop_p)
+        self.min_bucket2_p = float(min_bucket2_p)
+        self.single_scan_p = float(single_scan_p)
+        self.aug_rate = float(aug_rate)
         self.parents = parents
         bound_store(holdout, synth)
         self._ready = False
@@ -1175,7 +1194,8 @@ class Batches(torch.utils.data.IterableDataset):
     def __getstate__(self) -> dict:
         """What a worker is sent: the arguments, not the arrays a process prepares for itself."""
         keep = ("path", "config", "buckets", "seed", "synth", "np_share", "start", "holdout", "focus",
-                "focus_share", "analog_store", "synth_analog", "public_templates", "ce_drop_p", "parents")
+                "focus_share", "analog_store", "synth_analog", "public_templates", "ce_drop_p",
+                "min_bucket2_p", "single_scan_p", "aug_rate", "parents")
         return {k: self.__dict__[k] for k in keep} | {"_ready": False}
 
     def _prepare(self) -> None:
@@ -1237,6 +1257,14 @@ class Batches(torch.utils.data.IterableDataset):
         if (self.parent_arrays is not None or self.measured_prior) and not (share > 0).any():
             raise ValueError("the guarded parent fit has no queries within the writer length buckets")
         self.bucket_p = share / share.sum()
+        if (self.min_bucket2_p > 0.0 and len(self.bucket_p) >= 3
+                and self.query_p[2] > 0.0 and self.bucket_p[2] < self.min_bucket2_p):
+            # Floor Bucket-2 (>=550 Da heavy NPs) & Bucket-1 exposure so heavy NPs aren't starved by E180's Bucket-0 share
+            p2 = float(self.min_bucket2_p)
+            p1 = max(float(self.bucket_p[1]), min(0.35, 1.0 - p2 - 0.20))
+            p0 = max(0.05, 1.0 - p1 - p2)
+            bp = np.array([p0, p1, p2], dtype=np.float64)
+            self.bucket_p = bp / bp.sum()
         if self.synth is not None:
             n_focus = np.array([len(rows) for rows in self.synth_focus])
             self.focus_p = focus_shares(self.focus_share, self.bucket_p, np.array([b.synth for b in self.buckets]), n_focus)
@@ -1275,15 +1303,19 @@ class Batches(torch.utils.data.IterableDataset):
         q_chosen = []
         for j in js:
             own = self.rows[self.off[j]:self.off[j + 1]]
-            k = min(int(q.choice(len(self.counts), p=self.counts)), len(own))
+            if self.single_scan_p > 0.0 and len(own) > 1 and q.random() < self.single_scan_p:
+                k = 1
+            else:
+                k = min(int(q.choice(len(self.counts), p=self.counts)), len(own))
             q_chosen.append(np.sort(q.choice(own, k, replace=False)))
         self._prefetch.prefetch_query_scans(pack.peak_off, q_chosen)
         s_plan: list[tuple[int, list[tuple]]] = []
         if bucket.synth:
             s = rng["synth"]
             drawn = draw_rows(s, self.synth_rows[b], self.synth_np[b], bucket.synth, self.np_share)
+            s_single_p = min(1.0, 1.25 * self.single_scan_p) if self.single_scan_p > 0.0 else 0.0
             for r in focus_rows(rng["focus"], drawn, self.synth_focus[b], self.focus_p[b]):
-                s_plan.append((int(r), self.synth_source.plan(int(r), s)))
+                s_plan.append((int(r), self.synth_source.plan(int(r), s, single_scan_p=s_single_p)))
             self._prefetch.prefetch_synth_slots(pack.peak_off, s_plan)
         for i, (j, spelling, chosen) in enumerate(zip(js, spellings, q_chosen, strict=True)):
             mol = self.mols[j]
@@ -1291,7 +1323,7 @@ class Batches(torch.utils.data.IterableDataset):
             v["tokens"][i, :len(tok)] = tok
             v["formula"][i] = self.m_formula[mol]
             if c.lossless:
-                caps, floors, drop_iso = draw_aug(aug, len(chosen))
+                caps, floors, drop_iso = draw_aug(aug, len(chosen), aug_rate=self.aug_rate)
                 fill_query_lossless(i, chosen, caps, floors, drop_iso, *self.evidence, *_targets_lossless(v))
             else:
                 fill_query(i, chosen, c.peaks // len(chosen), *self.evidence, *_targets(v))
@@ -1363,7 +1395,7 @@ class Batches(torch.utils.data.IterableDataset):
                 tok = pack.prior_tok[self.prior_off[r]:self.prior_off[r + 1]]
                 v["tokens"][i, :len(tok)] = tok
                 v["formula"][i] = pack.prior_formula[r]
-                drop_iso = self.synth_source.fill_planned(v, i, slots, aug if c.lossless else None)
+                drop_iso = self.synth_source.fill_planned(v, i, slots, aug if c.lossless else None, aug_rate=self.aug_rate)
                 annotate(v, i, pack.prior_formula[r], self.deltas, isotopes=c.lossless)
                 if c.lossless and drop_iso:
                     drop_iso_row(i, v["p_slot"], v["p_mz"], v["p_w"], v["p_sw"], v["p_n"], v["p_alt"], v["p_err"], v["p_kind"])
