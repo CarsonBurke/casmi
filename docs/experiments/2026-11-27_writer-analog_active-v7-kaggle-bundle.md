@@ -3,7 +3,7 @@ date: 2026-11-27
 line: writer-analog
 arm: active-v7-kaggle-bundle
 status: completed
-result: "active-v7 Kaggle bundle staged & verified (package-v7: 520 files, 1,405.56 MiB total / 596.53 MiB across all 7 neural engines, 12/12 V7Placement exact parity & 0 evictions: top_64 omni_only r1 .71416/.69157 [+0.00769 disj], k16_3eng omni_only r1 .71354/.69122 [+0.00735 disj], equal_48 omni_only r1/r2 .71340/.69038 & .71325/.69052); isolated T4-FP16 live rehearsal (mlq 27704) passed 100% finite (165/165 rows across v5+v4+cd2, K128 DB-gap 100% finite, 3.16 GiB writer / 1.39 GiB Omni VRAM, 5.1 GiB RSS, 12 issued inserts); Stage2-v5.2 serving seam bans pc_sids & verified bit-exact"
+result: "active-v7 Kaggle bundle staged & FULL 7-engine + Stage2V5Ranker + 3-engine C3 T4-FP16 rehearsal PASSED (package-v7: 522 files, 1,435.0 MiB total / 625.93 MiB across all 8 ckpts incl. SHA256-bound e2e_backbone; mlq 27718 exit 0: E2E v10 allow_tuned_backbone+p_max_eval=256+live v3 RAG+topo [1.17 GiB], Forward-v4-cascade _packed_run_sdpa [1.64 GiB], TreeCross-v7b RAG [1.37 GiB], v5+v4 DB [1.16 GiB], Stage2V5Ranker 78 zero-sid feats, C3 3-eng [3.16 GiB] + Omni V4 [1.27 GiB] -> 100% finite across all 12 channels, 3.9 GiB job VRAM / 5.2 GiB anon RSS, 10 issued inserts); marvintmb/casmi-arm-c3-v7 Kaggle dataset/kernel layout staged"
 topics: kaggle-serving, writer, c3-absent-truth, release, ranker-gbdt
 ---
 
@@ -101,3 +101,33 @@ Source: `data/tmp/kaggle_c3_live_20261126/rehearsal/active-v7-t4-fp16/rehearsal_
   - 3-engine writer peak VRAM: **`3.164 GiB`** (`68.4 s` wall; `v5` decode `6.05 s`, `v4` decode `4.18 s`, `complete=1.0000`).
   - `Omni V4` FP16 verifier peak VRAM: **`1.387 GiB`** (`0.69 s` read, `46.0 s` incl. cold Inductor compile).
   - Job totals (`mlq 27704`): `132 s` wall, `5.1 GiB` anon peak RSS (`5.3 GiB` memory peak), `3.9 GiB` peak VRAM.
+
+
+### 2026-11-27 Update: Full 7-Engine + `Stage2V5Ranker` T4-FP16 Rehearsal (`mlq 27718`) & `marvintmb/casmi-arm-c3-v7` Staging
+
+#### 1. Critical Kaggle T4 / Offline Catches Fixed
+
+End-to-end live T4-FP16 testing (`--force-fp16`, `_can_flex_cascade=False`, `compile_iso=False`, Flash/CuDNN SDP disabled) uncovered and resolved 5 concrete Kaggle deployment blockers:
+
+1. **`e2e_backbone` custody gap (BLOCKER):** `E2E v10` and `E2E v10.1` (`allow_tuned_backbone=True`) require their exact SHA-256-bound Omni-v5 cascade base checkpoint (`runs/omni/omni-np/v5-cascade/ema_5176.pt`, `29.40 MiB`, `sha256=12f3d221...`). Added `e2e_backbone` to `REQUIRED_ENGINES` (`casmi.stage2_v5.serve`) and enforced a release-time `backbone_sha256` cross-check in `c3_stage_v7_bundle.py` (`package-v7`: `522` files, `1,435.0 MiB` total, `625.93 MiB` across all 8 checkpoints).
+2. **`TreeCross-v7b` T4 SM75 FP16 crashes (BLOCKER):** `src/casmi/treecross/eval.py` hardcoded `dtype=torch.bfloat16`, and `src/casmi/treecross/model.py` had 4 `c10::Half` `-1e9` overflow / `rms_norm` vs `torch.bmm` autocast dtype mismatches (`SpecEncoder` `p_bias` + `pool_q`, `CrossAttn`, `BondNeighborAttn`, `TreeCrossAxialLayer` `q/k/v` + `peak_pool`). Fixed all sites to use `inference_autocast_dtype(device)`, align `q/k` to `v.dtype`, clamp attention masks to `_neg_mask(dtype)`, and mask `pool_q`/`peak_pool` in FP32 (`19/19` `test_treecross.py` + `test_active_v7_bundle.py` passing).
+3. **`TreeCross-v7b` hardcoded repo corpus path (BLOCKER):** `casmi.treecross.eval._load_adduct_deltas()` hardcoded `ROOT / "data/corpus/spectra_store"`. Added optional `adducts_path` reading directly from live `adducts.txt`.
+4. **Live `v3` `LibrarySidecar` + `iso-rag-topology-v2` gap (BLOCKER):** `pack_live_library()` emitted a `v2` sidecar without `flash_entropy`/`same_metric_key` (`v3` required by `E2E v10`/`v10.1` + `TreeCross-v7b` RAG) and without `topology/manifest.json`. Added exact `_upgrade_live_library_to_v3` + `_write_live_topology_companion` in `kaggle/writer/v7_stage2_infer.py`.
+5. **Kaggle dataset/kernel staging (`marvintmb/casmi-arm-c3-v7`):** Built `scripts/kaggle/stage_arm_c3_v7.py`, staging `data/tmp/kaggle_c3_live_20261126/arm-c3-v7/` (`dataset/dataset-metadata.json` for `marvintmb/casmi-package-v7`, `kernel/kernel-metadata.json` + `kernel/casmi_arm_c3_v7.py` for `marvintmb/casmi-arm-c3-v7` on `NvidiaTeslaT4`, and `composition.json` with exact SHA-256 digests and 1-command hot-swap / upload / push sequence).
+
+#### 2. Isolated Full 7-Engine + `Stage2V5Ranker` + C3 T4-FP16 Rehearsal (`mlq 27718`)
+
+Source: `data/tmp/kaggle_c3_live_20261126/rehearsal/active-v7-full-7eng-t4/full_rehearsal_report.json` (`mlq 27718`, exit `0`, commit `8050177e`, `python -I -B` strictly from `package-v7/`, `--force-fp16`, `4` real Kaggle-format queries x `K=64` = `256` Stage-2 rows -> live C3 `equal_48`):
+
+| Stage / Engine | Mode / Guard Verified | Rows | Wall (s) | Peak VRAM (GiB) | Finite |
+|---|---|---:|---:|---:|---|
+| `E2E v10` (`norag` + `p_absent`) | `allow_tuned_backbone=True`, `p_max_eval=256`, `fp_sidecar`, `compile_iso=False` | 256 | 8.78 | 1.148 | 100% |
+| `E2E v10` (`rag`) | live `v3` `LibrarySidecar` + `iso-rag-topology-v2` + `_packed_run_sdpa` | 256 | 4.00 | 1.170 | 100% |
+| `Forward-v4-cascade` | `frag_cascade=True`, `noise_gate="peak"`, `_packed_run_sdpa` fallback | 256 | 2.29 | 1.639 | 100% |
+| `TreeCross-v7b-rag` | T4-FP16 autocast + shared `fp_sidecar` + full-bag `v3` RAG (`adducts_path`) | 256 | 2.56 | 1.371 | 100% |
+| `writer_v5` + `writer_v4` DB | BF16 weights (`float64` `adduct_line`) + `AnalogBank` | 256 | 49.61 | 1.164 | 100% |
+| `Stage2V5Ranker` | `capped_prior` (`78` zero-sid features, `SpreadFloors` + LightGBM `.txt`) | 256 | <0.1 | — | 100% |
+| 3-Engine C3 (`v5+FH`, `v4`, `CoreDec-v2`) | Fed live from `Stage2V5Ranker`, `B=16`, K=128 DB-gap, `forkserver` | 161 | 52.27 | 3.164 | 100% |
+| `Omni V4` C3 Verifier + `V7Placement` | `--max-width 48`, `issue()` -> `10` novel inserts across `4` queries | 161 | 37.05 | 1.270 | 100% |
+
+Whole-job envelope (`mlq 27718`): **`183.96 s` wall**, **`3.9 GiB` peak VRAM** (`< 26%` of 15 GiB T4), **`5.2 GiB` anon peak RSS** (`< 18%` of 30 GiB RAM), and **`bundle_pristine_after_run = true`** (`verify_v7_bundle()` passed post-run with zero writes to `package-v7/`).
