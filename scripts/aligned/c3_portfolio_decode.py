@@ -149,6 +149,14 @@ def _ik14_graph_rows(iks: list[str]) -> np.ndarray:
     return np.where(db_row.is_null().to_numpy(), -1, to_row[db_row.fill_null(0).to_numpy().astype(np.int64)]).astype(np.int64)
 
 
+
+def seed_inputs(keys: list[str], by_key: dict[str, np.ndarray], store: Candidates) -> tuple:
+    rows = store.rows(pl.Series("ik14", keys, dtype=pl.String))
+    formula = (store.formula[rows] if store.formula is not None
+               else np.asarray([by_key[k] for k in keys], np.int16).reshape(len(rows), len(ELEMENT_MASSES)))
+    graph_rows = _ik14_graph_rows(keys) if keys else np.empty(0, dtype=np.int64)
+    return rows, formula, graph_rows, SpectrumStore().adducts
+
 def _simulate_db_seed_bank(
     uniq_iks: list[str],
     ik_to_formula: dict[str, np.ndarray],
@@ -156,28 +164,17 @@ def _simulate_db_seed_bank(
     teacher_ckpt: Path,
     device: torch.device,
     top_k: int = 96,
+    inputs: tuple | None = None,
 ) -> dict[str, np.ndarray]:
     """Simulate monoisotopic `[M+H]+` (carrier 0) & `[M-H]-` (carrier 3) stepped 20/40/60 eV spectra for all unique
     DB seed molecules using guarded `v4-mle`, returning a mini carrier peak bank compatible with `fill_peak_analog`."""
     t0 = time.monotonic()
     n = len(uniq_iks)
-    cand_rows = cand_store.rows(pl.Series("ik14", uniq_iks))
-    formulas = np.zeros((n, len(ELEMENT_MASSES)), dtype=np.int16)
-    valid_cand = cand_rows >= 0
-    for i, ik in enumerate(uniq_iks):
-        if valid_cand[i]:
-            if cand_store.formula is not None:
-                formulas[i] = cand_store.formula[cand_rows[i]]
-            else:
-                formulas[i] = ik_to_formula[ik]
-    masses = (formulas.astype(np.float64) @ np.asarray(ELEMENT_MASSES, np.float64)).astype(np.float64)
-
-    gr = _ik14_graph_rows(uniq_iks)
-    ok_idx = np.flatnonzero((gr >= 0) & valid_cand)
+    cand_rows, formulas, gr, adducts = inputs if inputs is not None else seed_inputs(uniq_iks, ik_to_formula, cand_store)
+    masses = formulas.astype(np.float64) @ np.asarray(ELEMENT_MASSES, np.float64)
+    ok_idx = np.flatnonzero(gr >= 0)
     print(f"[db_sim] {n} unique DB seeds, {len(ok_idx)} with drawn graph records", flush=True)
 
-    spectra = SpectrumStore()
-    adducts = spectra.adducts
     ad_pos = adducts.names.index("[M+H]+")
     ad_neg = adducts.names.index("[M-H]-")
     lines = adduct_lines(adducts)
@@ -420,6 +417,7 @@ def decode_portfolio(
     draws_per_slice: int = 64,
     q_batch: int = 32,
     preset: str = "v1",
+    slice_range: tuple[int, int] | None = None,
 ) -> dict:
     device = next(model.parameters()).device
     dtype = inference_autocast_dtype(device, fp32=False)
@@ -427,8 +425,10 @@ def decode_portfolio(
         _cast_decoder_bf16(model, dtype)
     n = len(qids)
     slice_names, slice_temps, slice_kinds = PRESETS[preset]
-    n_slices = len(slice_names)
-    total_draws = n_slices * draws_per_slice
+    first, stop = slice_range or (0, len(slice_names))
+    if not 0 <= first < stop <= len(slice_names):
+        raise ValueError("portfolio slice interval is outside the preset")
+    total_draws = (stop - first) * draws_per_slice
     L = model.config.max_len
     fields = evidence_fields(model.config)
     peaks_start = 1 + model.config.spectra
@@ -439,7 +439,7 @@ def decode_portfolio(
     sc_out = np.empty((n, total_draws), dtype=np.float32)
     sp_out = np.zeros((n, total_draws), dtype=np.float32)
     done_out = np.empty((n, total_draws), dtype=bool)
-    slice_ids_arr = np.repeat(np.arange(n_slices, dtype=np.uint8), draws_per_slice)
+    slice_ids_arr = np.repeat(np.arange(first, stop, dtype=np.uint8), draws_per_slice)
 
     # Precompute base query evidence rows once across all 8 slices
     t0 = time.monotonic()
@@ -450,11 +450,12 @@ def decode_portfolio(
 
     # Group slices by temperature so we capture at most 1-2 CUDA graphs total!
     temp_groups: dict[float, list[int]] = {}
-    for sid, temp in enumerate(slice_temps):
-        temp_groups.setdefault(temp, []).append(sid)
+    for sid in range(first, stop):
+        temp_groups.setdefault(slice_temps[sid], []).append(sid)
 
     gws: GuidedDecodeWorkspace | None = None
     slice_timings: dict[str, float] = {}
+    cached_kind = None
     for temp, sids in temp_groups.items():
         if gws is not None:
             gws.close()
@@ -464,34 +465,38 @@ def decode_portfolio(
 
         for sid in sids:
             ts = time.monotonic()
-            mem_c_all, msk_c_all, cm_all, cmk_all = [], [], [], []
-            for a, z, rows in base_chunks:
-                ev_t = {k: torch.as_tensor(rows[k], device=device) for k in fields}
-                ctx_np = _fill_hybrid_context_chunk(
-                    rows, model.config, formula[a:z], slice_kinds[sid], an_store, an_list[a:z], ref_pack,
-                    db_seed_ids[a:z], db_bank, cand_store,
-                )
-                c_tok = torch.as_tensor(ctx_np["c_tok"], device=device)
-                c_f = torch.as_tensor(ctx_np["c_formula"], device=device)
-                c_feat = torch.as_tensor(ctx_np["c_feat"], device=device)
-                p_an = torch.as_tensor(ctx_np["p_analog"], device=device)
-                c_present = (c_tok != model.config.pad).any(-1)
-                with cuda_autocast(device, dtype):
-                    mc, mkc = model.encode(counts[a:z], **ev_t, p_analog=p_an, c_present=c_present)
-                    cm, cmk = model.encode_context(counts[a:z], mc[:, peaks_start:], c_tok, c_f, c_feat, p_an, p_w=ev_t["p_w"])
-                mem_c_all.append(mc.clone())
-                msk_c_all.append(mkc.clone())
-                cm_all.append(cm.clone())
-                cmk_all.append(cmk.clone())
-            mem_cond = torch.cat(mem_c_all, 0)
-            mask_cond = torch.cat(msk_c_all, 0)
-            ctx_mem = torch.cat(cm_all, 0)
-            ctx_mask = torch.cat(cmk_all, 0)
+            kind = slice_kinds[sid]
+            if kind != cached_kind:
+                cached_kind = kind
+                mem_c_all, msk_c_all, cm_all, cmk_all = [], [], [], []
+                for a, z, rows in base_chunks:
+                    ev_t = {k: torch.as_tensor(rows[k], device=device) for k in fields}
+                    ctx_np = _fill_hybrid_context_chunk(
+                        rows, model.config, formula[a:z], slice_kinds[sid], an_store, an_list[a:z], ref_pack,
+                        db_seed_ids[a:z], db_bank, cand_store,
+                    )
+                    c_tok = torch.as_tensor(ctx_np["c_tok"], device=device)
+                    c_f = torch.as_tensor(ctx_np["c_formula"], device=device)
+                    c_feat = torch.as_tensor(ctx_np["c_feat"], device=device)
+                    p_an = torch.as_tensor(ctx_np["p_analog"], device=device)
+                    c_present = (c_tok != model.config.pad).any(-1)
+                    with cuda_autocast(device, dtype):
+                        mc, mkc = model.encode(counts[a:z], **ev_t, p_analog=p_an, c_present=c_present)
+                        cm, cmk = model.encode_context(counts[a:z], mc[:, peaks_start:], c_tok, c_f, c_feat, p_an, p_w=ev_t["p_w"])
+                    mem_c_all.append(mc.clone())
+                    msk_c_all.append(mkc.clone())
+                    cm_all.append(cm.clone())
+                    cmk_all.append(cmk.clone())
+                mem_cond = torch.cat(mem_c_all, 0)
+                mask_cond = torch.cat(msk_c_all, 0)
+                ctx_mem = torch.cat(cm_all, 0)
+                ctx_mask = torch.cat(cmk_all, 0)
 
             if gws is not None:
                 gws.rng.manual_seed(sid * 10007)
 
-            dst = slice(sid * draws_per_slice, (sid + 1) * draws_per_slice)
+            offset = (sid - first) * draws_per_slice
+            dst = slice(offset, offset + draws_per_slice)
             for a in range(0, n, q_batch):
                 z = min(a + q_batch, n)
                 bs = z - a
@@ -536,12 +541,74 @@ def decode_portfolio(
         "queries": n,
         "total_draws": total_draws,
         "draws_per_slice": draws_per_slice,
-        "slices": list(slice_names),
-        "temps": list(slice_temps),
+        "slices": list(slice_names[first:stop]),
+        "temps": list(slice_temps[first:stop]),
+        "slice_range": [first, stop],
         "slice_seconds": slice_timings,
         "complete_share": float(done_out.mean()),
         "seconds": time.monotonic() - t0,
     }
+
+
+
+def graph_signature(rows: np.ndarray) -> str:
+    import hashlib
+
+    from casmi.cache import CSRCache
+    from casmi.structure.graph import GROUPS
+
+    digest = hashlib.sha256()
+    cache = graph_cache()
+    cols = CSRCache(cache.root, None, GROUPS).columns()
+    for row in np.unique(rows[rows >= 0]):
+        atom = slice(cols["atom_off"][row], cols["atom_off"][row + 1])
+        bond = slice(cols["bond_off"][row], cols["bond_off"][row + 1])
+        for key, at in (("atom", atom), ("bond", bond), ("bond_feat", bond)):
+            array = cols[key][at]
+            digest.update(np.asarray(array.shape, dtype=np.int64).tobytes())
+            digest.update(array.tobytes())
+    return digest.hexdigest()
+
+
+def cached_seed_bank(path: Path, teacher: Path, keys: list[str], formulas: dict,
+                     candidates: Candidates) -> dict[str, np.ndarray]:
+    from casmi import receipt
+    from casmi.cache import locked
+    from scripts.editsearch.c3_preference import atomic_output
+
+    inputs = seed_inputs(keys, formulas, candidates)
+    rows, effective_formula, graph_rows, adducts = inputs
+    identity = {
+        "keys": keys, "formula": effective_formula.tolist(), "candidate_rows": rows.tolist(),
+        "graph_rows": graph_rows.tolist(), "graph_payload": graph_signature(graph_rows),
+        "teacher": receipt.file_digest(teacher), "adduct_names": list(adducts.names),
+        "adduct_lines": adduct_lines(adducts).tolist(), "vocab": list(candidates.vocab),
+        "source": receipt.source_digests(),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = path.with_suffix(".json")
+    with locked(path.with_suffix(".lock")):
+        if stamp.exists():
+            saved = json.loads(stamp.read_text())
+            if saved != {"binding": identity, "arrays": receipt.file_digest(path)}:
+                raise ValueError("the stored C3 seed spectra bind a different set of physical candidates or teacher")
+            with np.load(path, allow_pickle=False) as bank:
+                return dict(bank)
+        data = _simulate_db_seed_bank(keys, formulas, candidates, teacher, torch.device("cuda"), inputs=inputs)
+        atomic_output(path, lambda f: np.savez(f, **data))
+        receipt.write(stamp, {"binding": identity, "arrays": receipt.file_digest(path)})
+        return data
+
+
+def archived_seeds(path: Path, qids: np.ndarray, held_keys: list[str]) -> tuple[list[list[str]], list[str]]:
+    frame = pl.read_parquet(path, columns=["qid", "seed_ik14"])
+    if not np.array_equal(frame["qid"].to_numpy(), qids):
+        raise ValueError("the original portfolio seed order differs from the current physical queries")
+    per_query = frame["seed_ik14"].to_list()
+    for keys, truth in zip(per_query, held_keys, strict=True):
+        if len(keys) > 4 or len(set(keys)) != len(keys) or any(k[:14] == truth for k in keys):
+            raise ValueError("the original portfolio seed roster contains a duplicate or held truth")
+    return per_query, sorted({key for keys in per_query for key in keys})
 
 
 def main() -> None:
@@ -556,8 +623,13 @@ def main() -> None:
     ap.add_argument("--q-batch", type=int, default=32)
     ap.add_argument("--preset", choices=tuple(PRESETS), default="v1")
     ap.add_argument("--db-scores", type=Path, default=None, help="Override DB decoy parquet (defaults to analog_v3_synth)")
+    ap.add_argument("--slice-range", type=int, nargs=2, metavar=("FIRST", "STOP"))
+    ap.add_argument("--seed-bank", type=Path, help="Reuse signed simulation arrays across disjoint portfolio slices")
+    ap.add_argument("--seed-roster", type=Path, help="Use an exact archived ordered seed menu for a paired regeneration")
     ap.add_argument("--selftest", action="store_true", help="CPU 4-query sanity check (no GPU, no writes)")
     args = ap.parse_args()
+    if args.slice_range and not 0 <= args.slice_range[0] < args.slice_range[1] <= len(PRESETS[args.preset][0]):
+        ap.error("slice range must be a nonempty half-open interval within the preset")
 
     pack = WriterPack(args.pack)
     an_store = AnalogStore(args.analog_store)
@@ -604,7 +676,11 @@ def main() -> None:
     torch.set_float32_matmul_precision("high")
     with usage.Scope() as scope, torch.inference_mode():
         t0 = time.monotonic()
-        per_q_iks, uniq_iks = _select_top4_db_seeds(args.panel, qids, meta["key"].to_list(), db_path, e2e_path, score_col)
+        truths = meta["key"].to_list()
+        if args.seed_roster is None:
+            per_q_iks, uniq_iks = _select_top4_db_seeds(args.panel, qids, truths, db_path, e2e_path, score_col)
+        else:
+            per_q_iks, uniq_iks = archived_seeds(args.seed_roster, qids, truths)
         ik_to_id = {ik: i for i, ik in enumerate(uniq_iks)}
         ik_to_formula = {ik: formula[qi] for qi, iks in enumerate(per_q_iks) for ik in iks}
         db_seed_ids = [[ik_to_id[ik] for ik in iks] for iks in per_q_iks]
@@ -613,15 +689,28 @@ def main() -> None:
         seed_df.write_parquet(args.out / f"{args.panel}_seeds.parquet")
         meta.write_parquet(args.out / f"{args.panel}_meta.parquet")
 
-        db_bank = _simulate_db_seed_bank(uniq_iks, ik_to_formula, cand_store, args.teacher_ckpt, torch.device("cuda"))
+        if args.seed_bank is None:
+            db_bank = _simulate_db_seed_bank(uniq_iks, ik_to_formula, cand_store, args.teacher_ckpt, torch.device("cuda"))
+        else:
+            db_bank = cached_seed_bank(args.seed_bank, args.teacher_ckpt, uniq_iks, ik_to_formula, cand_store)
         model, state, _ = _cuda(args.run)
         rep = decode_portfolio(
             model, pack.vocab, source_pack, pack, qids, formula, spectra,
             an_store, an_list, db_seed_ids, db_bank, cand_store,
             args.out, args.panel, draws_per_slice=args.draws_per_slice, q_batch=args.q_batch, preset=args.preset,
+            slice_range=args.slice_range,
         )
         rep["run"] = str(args.run)
         rep["step"] = int(state["step"])
+        if args.slice_range:
+            from casmi import receipt
+
+            rep["checkpoint"] = receipt.file_digest(args.run / "best.pt")
+            rep["draw_archive"] = receipt.file_digest(args.out / f"{args.panel}_w0p00.npz")
+            rep["q_batch"] = args.q_batch
+            rep["teacher"] = receipt.file_digest(args.teacher_ckpt)
+            rep["seed_bank"] = None if args.seed_bank is None else receipt.file_digest(args.seed_bank.with_suffix(".json"))
+            rep["analog_store"] = receipt.file_digest(args.analog_store / "meta.json")
         rep["unique_db_seeds"] = len(uniq_iks)
         rep["gpu_peak_gb"] = torch.cuda.max_memory_allocated() / 2**30
         rep["total_seconds"] = time.monotonic() - t0

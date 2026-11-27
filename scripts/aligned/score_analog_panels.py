@@ -152,7 +152,7 @@ def score_clean_z(model, pack: WriterPack, reader_prior: ListReader, mode: str,
 
 
 def score_np500(model, pack: WriterPack, cands_dir: Path, reader_prior: ListReader, reader_no_prior: ListReader,
-                mode: str, an_store: AnalogStore | None, store_path: Path | None, out: Path) -> dict:
+                mode: str, an_store: AnalogStore | None, store_path: Path | None, out: Path, *, perm_k64: bool = False) -> dict:
     t0 = time.monotonic()
     store = Candidates(cands_dir / "np500_db")
     t = pl.read_parquet(cands_dir / "np500_db/table.parquet")
@@ -165,7 +165,6 @@ def score_np500(model, pack: WriterPack, cands_dir: Path, reader_prior: ListRead
     q_perm = dict(pl.read_parquet(NP500_DIR / "queries_perm.parquet").select("qid", "spectra").iter_rows())
     qids_ord = [int(q) for q in qid[bounds[:-1]]]
     raw_right = [np.asarray(q_right[q], np.int64) for q in qids_ord]
-    raw_perm = [np.asarray(q_perm[q], np.int64) for q in qids_ord]
     cap = PEAKS_LOSSLESS if model.config.lossless else PEAKS
     analogs = _make_analogs_arg(mode, an_store, pack, "np500", qids_ord, store_path)
 
@@ -180,17 +179,32 @@ def score_np500(model, pack: WriterPack, cands_dir: Path, reader_prior: ListRead
         "writer_pmi": pl.Series(s_right["writer_pmi"]).fill_nan(None),
     }
     if mode in ("analog_mixed", "analog_noe180", "blind"):
+        use = np.arange(t.height)
+        if perm_k64:
+            from scripts.aligned.pmi_margin_eval import nominal_rows
+
+            table = NP500_DIR / "table_perm"
+            roster = nominal_rows(table / "table.parquet", table / "scores/kin2.parquet")
+            aligned = t.with_row_index("input_row").join(roster, on=["qid", "ik14"], how="semi")
+            use = aligned["input_row"].sort().to_numpy()
+            if not len(use) or len(use) != len(roster):
+                raise ValueError("strict permutation nomination is outside the NP500 writer roster")
+        perm_qid = qid[use]
+        perm_bounds = _bounds(perm_qid)
+        raw_perm = [np.asarray(q_perm[int(q)], np.int64) for q in perm_qid[perm_bounds[:-1]]]
         acq_perm, sp_perm = _external_acquired(sp_store, raw_perm, pack.vocab, peaks=cap)
         s_perm = reader_no_prior.read(
-            plan(acq_perm, model.config, store, cand, bounds, sp_perm, formula, random=False, analogs=None),
+            plan(acq_perm, model.config, store, cand[use], perm_bounds, sp_perm, formula[use], random=False, analogs=None),
             log=lambda m: print(f"[{mode}/np500 perm] {m}, {time.monotonic() - t0:.0f}s", flush=True),
         )
+        perm = np.full(t.height, np.nan, dtype=np.float64)
+        perm[use] = s_perm["writer_canon"]
         acq_t30, sp_t30 = _external_acquired(sp_store, raw_right, pack.vocab, peaks=30)
         s_t30 = reader_no_prior.read(
             plan(acq_t30, model.config, store, cand, bounds, sp_t30, formula, random=False, analogs=analogs),
             log=lambda m: print(f"[{mode}/np500 top30] {m}, {time.monotonic() - t0:.0f}s", flush=True),
         )
-        cols["writer_perm"] = pl.Series(s_perm["writer_canon"]).fill_nan(None)
+        cols["writer_perm"] = pl.Series(perm).fill_nan(None)
         cols["writer_top30"] = pl.Series(s_t30["writer_canon"]).fill_nan(None)
     t.with_columns(**cols).write_parquet(out / "np500_db.parquet")
     return {"rows": t.height, "queries": len(qids_ord), "scored": int(np.isfinite(s_right["writer_canon"]).sum()),
@@ -245,6 +259,8 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--modes", default="analog_mixed,analog_noe180,blind,placebo")
     ap.add_argument("--panels", default="w1_all,clean_z,np500,h1")
+    ap.add_argument("--np500-perm-k64", action="store_true",
+                    help="Score only actual permuted Kin2 K64 nominations on the NP500 swap pass")
     args = ap.parse_args()
 
     t0 = time.monotonic()
@@ -258,7 +274,8 @@ def main() -> None:
     pool = torch.cuda.graph_pool_handle()
     reader_prior = ListReader(model, device, lambda: pool, prior=True)
     reader_no_prior = ListReader(model, device, lambda: pool, prior=False)
-    report: dict = {"run": str(args.run), "step": int(state["step"]), "context": int(model.config.context), "modes": {}}
+    report: dict = {"run": str(args.run), "step": int(state["step"]), "context": int(model.config.context),
+                    "np500_perm_k64": args.np500_perm_k64, "modes": {}}
 
     with usage.Scope() as scope, torch.inference_mode():
         for mode in modes:
@@ -270,7 +287,8 @@ def main() -> None:
             if "clean_z" in panels:
                 mrep["clean_z"] = score_clean_z(model, pack, reader_prior, mode, an_store, args.analog_store, mode_dir)
             if "np500" in panels:
-                mrep["np500"] = score_np500(model, pack, args.cands, reader_prior, reader_no_prior, mode, an_store, args.analog_store, mode_dir)
+                mrep["np500"] = score_np500(model, pack, args.cands, reader_prior, reader_no_prior, mode,
+                                             an_store, args.analog_store, mode_dir, perm_k64=args.np500_perm_k64)
             if "h1" in panels:
                 mrep["h1"] = score_h1(model, pack, args.cands, reader_prior, reader_no_prior, mode, an_store, args.analog_store, mode_dir)
             report["modes"][mode] = mrep
