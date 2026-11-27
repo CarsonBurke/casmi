@@ -3904,6 +3904,13 @@ representations share byte-identical packed spectral fields. The consumer
 is `scripts/fwd_gap/fit.py`.
 [Allocation causal fit](experiments/2026-11-26_codex-fwd-gap_allocation-causal-fit.md)
 
+`device-rebind.json` is a 67 KB, boot-local mapping of 171 exact source
+paths after the Btrfs device number changed from 33 to 55. The builder
+`scripts/fwd_gap/rebind.py` validates the four stable stamp fields and
+every available archived content digest. Consumers are the allocation
+fit and report jobs that explicitly supply `CASMI_FILE_IDENTITY_REBIND`.
+The archived fit, feature and held manifests retain their original bytes.
+
 ### Shared-yield frozen diagnosis
 
 `data/tmp/codex_shared_yield_20261126/stage/` contains the signed compact

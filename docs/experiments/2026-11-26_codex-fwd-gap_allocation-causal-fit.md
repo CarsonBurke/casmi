@@ -43,3 +43,20 @@ While GPU admission drains, register four full fit jobs conditional on the succe
 | Original drawing, owner weighted | 27390 | 27391 | 27392 |
 
 All four depend on profile 27374. CPU 27393 is the factorial held reducer, and CPU 27394 is the paired tight flat-kernel mechanism read. The two earlier frozen autopsy records are banked in commit `15d1b982`.
+
+### Reboot recovery
+
+The host rebooted at 22:37. Profile 27374 exited before CUDA because the first signed epoch index's filesystem device field moved from 33 to 55. The inode, byte count, modification time, change time and archived SHA remained identical. Build a path-specific, boot-bound identity rebind from the existing signed manifests. Require exact equality of each stamp suffix and content equality wherever the old manifest supplies a digest, including the three compressed fit epochs and native peak-feature sidecars. Retain the original manifests and checkpoint lineage. A failed comparison aborts admission. The recovery floor is one sequential read of about 12.7 GB of digest-bearing arrays. Forecast 15–45 CPU-s, cap 3.5 GiB total with two slots and 150 s limit. No GPU in recovery.
+
+CPU 27404 identified that the archived compact replay predates the optional pair-admission digest field. Its signed checkpoint and W1 stage manifest agree directly with the compact stage receipt. CPU 27407 verifies 171 physical paths and 12,911,107,797 bytes from 18 archived SHA records. All changes are confined to device 33 → 55. The remaining archived paths have unchanged inode, size, mtime and ctime. Recorded CPU 7.78 s, peak .71 GB anonymous. The opt-in rebind is valid for the registered boot and exact absolute paths, and rechecks the full live stamp at each use. The update schedule remains `9bdaa0b42d3af4e1a9b8cf73e623f2793894bbd66957de63abb3357a4a6292c0`. Five receipt tests pass, including rejection after a same-size rewrite. [Recovery proof](../../data/tmp/codex_fwd_gap_20261126/device-rebind.json)
+
+Profile 27408 and the full queue use snapshot `558308313df7` and the explicit rebind path. The predecessor chain skipped when 27374 failed. The replacement chain uses the same four arms and scientific settings.
+
+| Arm | Fit | Held native scores | CPU metrics |
+|---|---:|---:|---:|
+| Native drawing, scan weighted | 27410 | 27411 | 27412 |
+| Native drawing, owner weighted | 27413 | 27414 | 27415 |
+| Original drawing, scan weighted | 27416 | 27417 | 27418 |
+| Original drawing, owner weighted | 27419 | 27420 | 27421 |
+
+The factorial metrics and tight allocation reads are 27422 and 27423.
