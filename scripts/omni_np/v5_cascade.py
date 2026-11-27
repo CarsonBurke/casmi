@@ -27,7 +27,7 @@ from torch.utils.data import DataLoader
 
 from casmi import receipt
 from casmi.compile_cache import grant
-from casmi.cuda_graph import StaticBatch, compile_static, use_blocking_sync, use_expandable_segments
+from casmi.cuda_graph import StaticBatch, compile_static, prewarm, use_blocking_sync, use_expandable_segments
 from casmi.forward.model import ForwardConfig
 from casmi.forward.train import TrainConfig
 from casmi.omni import startup, train
@@ -227,6 +227,7 @@ def run(args: argparse.Namespace) -> None:
     use_blocking_sync()
     train._Bypasses.installed()
     device = torch.device("cuda")
+    net.structure.encoder.cascade_checkpoint = args.cascade_checkpoint
     net = net.to(device)
 
     psets = net.param_sets()
@@ -292,6 +293,54 @@ def run(args: argparse.Namespace) -> None:
         ds = held.batches(begin, stop, shape_nbytes)
         return Waited(DataLoader(ds, batch_size=None, num_workers=1, pin_memory=True, prefetch_factor=4))
 
+    def prewarm_all_buckets(start_idx: int) -> dict:
+        """Warm all shape buckets eagerly largest-first before ANY graph captures (`cuda_graph.prewarm`),
+        then restore weights/opts/emas/totals/RNG in place so no eager warmup ever stacks beside a captured pool."""
+        calls: list[tuple[train.OmniStep, torch.Tensor]] = []
+        # Largest bucket first (2 -> 1 -> 0) so peak allocation happens once and smaller buckets reuse it.
+        for b in sorted(range(len(shapes)), reverse=True):
+            matches = np.flatnonzero(held.bucket[start_idx:] == b)
+            s = int(start_idx + matches[0]) if len(matches) else int(np.flatnonzero(held.bucket == b)[0])
+            buf = held.load(s, shape_nbytes[b])
+            calls.append((get_step(b), buf))
+        if not gauge_sized:
+            b0 = int(held.bucket[start_idx])
+            gw = size_gauge(b0, held.load(start_idx, shape_nbytes[b0]))
+            print(json.dumps({"event": "gauge_sized", "step": start_idx, "gauge_weight": round(gw, 6)}), flush=True)
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+
+        saved_net = {k: v.clone() for k, v in net.state_dict().items()}
+        saved_opts = [
+            {p: {k: v.clone() if torch.is_tensor(v) else v for k, v in st.items()} for p, st in o.state.items()}
+            for o in all_opts
+        ]
+        saved_emas = [([a.clone() for a in e.avg], e.n.clone()) for e in emas.values()]
+        saved_rng = torch.cuda.get_rng_state(device)
+        t0 = time.perf_counter()
+        try:
+            set_schedule_lrs(all_opts, lr_at(0, args.updates, args.warmup_steps, tcfg) / tcfg.lr)
+            secs = prewarm(calls)
+        finally:
+            with torch.no_grad():
+                for k, v in net.state_dict().items():
+                    v.copy_(saved_net[k])
+                for o, st_map in zip(all_opts, saved_opts, strict=True):
+                    for p, st in o.state.items():
+                        old = st_map.get(p)
+                        for k, v in st.items():
+                            if torch.is_tensor(v):
+                                v.copy_(old[k]) if (old is not None and k in old) else v.zero_()
+                for e, (avgs, n_t) in zip(emas.values(), saved_emas, strict=True):
+                    for a, old_a in zip(e.avg, avgs, strict=True):
+                        a.copy_(old_a)
+                    e.n.copy_(n_t)
+                totals.take_all()
+            torch.cuda.set_rng_state(saved_rng, device)
+            del saved_net, saved_opts, saved_emas
+            torch.cuda.empty_cache()
+        return {"buckets_s": [round(x, 1) for x in secs], "total_s": round(time.perf_counter() - t0, 1)}
+
     def save_ema(step_num: int) -> None:
         with ExitStack() as applied:
             for ema in emas.values():
@@ -330,15 +379,14 @@ def run(args: argparse.Namespace) -> None:
         stop = start + args.profile_steps
         if stop > cfg.steps:
             raise ValueError("profile range exceeds archive cycle length")
+        pw = prewarm_all_buckets(start)
+        print(json.dumps({"prewarm": pw}), flush=True)
         steady_ms: list[float] = []
         seen_bucket: dict[int, int] = {}
         windows: list[dict] = []
         torch.cuda.reset_peak_memory_stats(device)
         for i, (_, bucket, batch) in enumerate(make_loader(start, stop)):
             buf = batch["buf"]
-            if not gauge_sized:
-                gw = size_gauge(bucket, buf)
-                print(json.dumps({"event": "gauge_sized", "step": i, "gauge_weight": round(gw, 6)}), flush=True)
             graph = get_step(bucket)
             scale = lr_at(i, args.updates, args.warmup_steps, tcfg) / tcfg.lr
             set_schedule_lrs(all_opts, scale)
@@ -349,7 +397,7 @@ def run(args: argparse.Namespace) -> None:
             dt = (time.perf_counter() - t0) * 1000.0
             seen = seen_bucket.get(bucket, 0)
             seen_bucket[bucket] = seen + 1
-            if seen >= 4:
+            if seen >= 1:
                 steady_ms.append(dt)
             if (i + 1) % cfg.log_every == 0 or i + 1 == args.profile_steps:
                 tot, _ = totals.take_all()
@@ -411,6 +459,8 @@ def run(args: argparse.Namespace) -> None:
 
     initial = done
     end = min(done + args.slice_updates, args.updates)
+    pw = prewarm_all_buckets(done % cfg.steps)
+    print(json.dumps({"prewarm": pw}), flush=True)
     torch.cuda.reset_peak_memory_stats(device)
     marks = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(cfg.log_every)]
     with (args.run_dir / "log.jsonl").open("a") as log:
@@ -497,6 +547,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--every", type=int, default=2588)
     ap.add_argument("--frag-layers", type=int, default=2)
     ap.add_argument("--frag-cascade", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--cascade-checkpoint", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--ce-missing", type=float, default=0.35)
     ap.add_argument("--lr", type=float, default=4e-4)
     ap.add_argument("--muon-lr", type=float, default=4e-3)

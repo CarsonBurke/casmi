@@ -130,10 +130,12 @@ def test_frag_layers_zero_and_pair_emission_backward_parity():
 
 def test_omni_cascade_loss_forward_backward(units_case):  # noqa: F811
     """`OmniLoss` with `frag_layers=2, frag_cascade=True, ce_missing=0.35` produces finite, non-zero
-    gradients through `mol`, `frag_proj`, both `FragmentCascadeBlock`s, `rows`, `query`, `emission`, `readout`."""
+    gradients through `mol`, `frag_proj`, both `FragmentCascadeBlock`s, `rows`, `query`, `emission`, `readout`
+    (with exact gradient parity under `cascade_checkpoint=True`)."""
     names, shape, views = units_case
     net = _cascade_omni(names, frag_layers=2, frag_cascade=True)
     perturb(net)
+    net.structure.encoder.cascade_checkpoint = True
     loss_mod = OmniLoss(net, shape, 16, blocker_readout_weight=0.5, ce_missing=0.35).train()
     out = loss_mod(views)
     tot = out["nll"] / out["n_nll"].clamp(min=1) + (out["ce"] + out["qce"]) / out["units"].clamp(min=1)

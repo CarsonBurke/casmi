@@ -29,9 +29,10 @@ from __future__ import annotations
 import numpy as np
 import torch
 from torch import nn
+from torch.utils.checkpoint import checkpoint as rematerialize
 
 from casmi.chem import ELEMENT_MASSES, ELEMENTS
-from casmi.forward.cascade import FragmentCascadeBlock, _build_byte_table
+from casmi.forward.cascade import CascadeContext, FragmentCascadeBlock, _build_byte_table
 from casmi.forward.model import (
     ForwardConfig,
     FragmentEncoding,
@@ -60,6 +61,7 @@ class FragmentEncoder(FragmentEncoding, nn.Module):
         self.cfg = cfg
         self.frag_proj: nn.Linear | None = None
         self.frag_set: nn.ModuleList | None = None
+        self.cascade_checkpoint: bool = False
         if build:
             self.mol = MoleculeEncoder(cfg)
             self._build_pooling(cfg)
@@ -92,6 +94,17 @@ class FragmentEncoder(FragmentEncoding, nn.Module):
         return self.cfg.d_pair if self.frag_proj is not None else self.cfg.d_model
 
     def fragment_context(self, x: torch.Tensor, batch: dict[str, torch.Tensor], glob: torch.Tensor) -> torch.Tensor:
+        if self.cascade_checkpoint and self.cfg.frag_cascade and torch.is_grad_enabled():
+            fm, lo, hi = batch["frag_mol"], batch["frag_lo"], batch["frag_hi"]
+            chunk_len = lo.shape[0] // batch["chunk_row"].shape[0]
+            x = x.float()
+            ctx = CascadeContext.build(
+                fm, lo, hi, batch["mol_atoms"], batch["frag_formula"], batch["frag_cuts"],
+                chunk_len, glob.shape[0], batch["formula_vec"].shape[0], self.cascade_byte_table,
+            )
+            for block in self.frag_set:
+                x = rematerialize(block, x, ctx, use_reentrant=False, preserve_rng_state=False)
+            return x
         return PairHeading.fragment_context(self, x, batch, glob)
 
     def forward(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
