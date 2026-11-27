@@ -216,6 +216,9 @@ class PeakBag(NamedTuple):
     # Spectrum-inferred effective collision energy (B_q-indexed): [f_prec, mean_rel_mz, std_rel_mz, w_entropy]
     scan_energy: torch.Tensor | None = None  # (B_q, S_bag, 4) float32
     all_scan_energy: torch.Tensor | None = None  # (B_q, S_all, 4) float32
+    # True when query-level CE->NaN dropout was already applied to `v["s_ce"]` before `extract_backbone`
+    # (couples unfrozen Omni Query/Emission + IsoFormer Q_bag to the exact same draw without double-dropping).
+    ce_dropped: bool = False
 
 
 class IsoFormerOut(NamedTuple):
@@ -1705,7 +1708,7 @@ class IsoFormer(nn.Module):
         ce_pk = bag.ce
         ce_sc = bag.scan_ce
         ce_all = bag.all_scan_ce
-        if self.training and self.cfg.ce_dropout > 0.0:
+        if self.training and self.cfg.ce_dropout > 0.0 and not bag.ce_dropped:
             drop_ce = torch.rand((B_q, 1, 1), device=bag.ce.device) < self.cfg.ce_dropout
             ce_pk = torch.where(drop_ce, float("nan"), ce_pk)
             ce_sc = torch.where(drop_ce, float("nan"), ce_sc)
@@ -2046,10 +2049,10 @@ class IsoFormer(nn.Module):
                 gr = torch.zeros((B_q, K, P), dtype=torch.float32, device=dev) if return_grounding else None
                 za = torch.zeros((B_q,), dtype=torch.float32, device=dev) if self.absent_head is not None else None
                 return IsoFormerOut(z, z, z, z, w1, gr, za)
-            # Slice ONLY B_q-indexed tensors; keep shared lookup table `ann_table`, scalar `max_atoms`, and `None` fields intact!
+            # Slice ONLY B_q-indexed tensors; keep shared lookup table `ann_table`, scalars (`max_atoms`, `ce_dropped`), and `None` fields intact!
             sub_fields = []
             for fname, t in zip(PeakBag._fields, bag, strict=True):
-                if t is None or fname in ("ann_table", "max_atoms", "fp_idx", "fp_val", "fp_off"):
+                if t is None or not isinstance(t, torch.Tensor) or fname in ("ann_table", "max_atoms", "fp_idx", "fp_val", "fp_off", "ce_dropped"):
                     sub_fields.append(t)
                 else:
                     sub_fields.append(t.index_select(0, idx))

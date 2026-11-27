@@ -143,9 +143,12 @@ def backbone_trainable_parameters(net: OmniModel, mode: str) -> list[tuple[str, 
         raise ValueError("unfreezing requires Omni kinetics, query, and the native edge table")
     structure = net.structure
     encoder = structure.encoder
-    # Kinetics reads the row heads and acquisition/emission. Directed-cut features in the
-    # fragment encoder are the bond-cleavage contribution to each formula row.
-    modules = [structure.rows, structure.lattice, encoder.cut_mlp, encoder.bond_feat_emb, net.emission]
+    # Kinetics reads the row heads and acquisition/emission. Directed-cut features and any
+    # cascade fragment blocks in the fragment encoder are the bond-cleavage contribution to each formula row.
+    modules = [
+        structure.rows, structure.lattice, encoder.cut_mlp, encoder.bond_feat_emb,
+        encoder.frag_proj, encoder.frag_set, net.emission,
+    ]
     if mode == "top-gnn":
         modules.extend((*encoder.mol.layers[-2:], encoder.mol.ln))
     elif mode == "full":
