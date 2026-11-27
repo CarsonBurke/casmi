@@ -296,7 +296,12 @@ class Structure(nn.Module):
         frag, glob = self.encoder(batch)
         if self.rows is None:
             return StructureOut(frag, glob)
-        terms, state = self.rows(frag, glob, batch, index)
+        if self.encoder.cascade_checkpoint and torch.is_grad_enabled():
+            terms, state = rematerialize(
+                self.rows, frag, glob, batch, index, use_reentrant=False, preserve_rng_state=False
+            )
+        else:
+            terms, state = self.rows(frag, glob, batch, index)
         norm = None
         if self.lattice is not None:
             psi = self.lattice.factor(glob)

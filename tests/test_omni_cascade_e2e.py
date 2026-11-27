@@ -285,3 +285,17 @@ def test_real_v4_cascade_strict_load_and_v4_joint_eval_parity():
     assert info["loaded_qer_params"]["emission"] == 936
     assert info["loaded_qer_params"]["readout"] > 30_000
     assert new_net.structure.rows.d_frag == 128
+
+
+def test_swar_popcount_matches_atom_counts_exact():
+    """Verify O(N) SWAR 128-bit popcount matches `(N, 2, 64)` `atom_counts` bit-for-bit across signed int64 edges."""
+    from casmi.forward.cascade import _atom_counts_128
+    from casmi.forward.fragset import atom_counts
+
+    gen = torch.Generator().manual_seed(0)
+    edges = torch.tensor([0, 1, -1, 1 << 62, -(1 << 63), (1 << 63) - 1, 0x5555555555555555, -0x5555555555555555],
+                         dtype=torch.int64)
+    rand = torch.randint(-(1 << 63), (1 << 63) - 1, (512,), dtype=torch.int64, generator=gen)
+    lo = torch.cat((edges, rand))
+    hi = torch.cat((edges.flip(0), rand.flip(0)))
+    torch.testing.assert_close(_atom_counts_128(lo, hi), atom_counts(lo, hi), rtol=0, atol=0)

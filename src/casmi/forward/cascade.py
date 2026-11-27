@@ -20,9 +20,10 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 from torch.nn.attention.flex_attention import BlockMask, flex_attention
+from torch.utils.checkpoint import checkpoint as rematerialize
 
 from casmi.cuda_graph import compiled
-from casmi.forward.fragset import BLOCK, atom_counts, run_block_mask, runs
+from casmi.forward.fragset import BLOCK, run_block_mask, runs
 from casmi.kernels.gather import gather, segment_pool
 from casmi.transformer import ReLU2
 
@@ -78,6 +79,25 @@ def _hash_mask(mol: torch.Tensor, lo: torch.Tensor, hi: torch.Tensor) -> torch.T
     h = (h ^ lo) * _C2
     h = (h ^ hi) * _C3
     return h ^ (h >> 31)
+
+
+def _popcount_i64(x: torch.Tensor) -> torch.Tensor:
+    """Exact bit-count of signed int64 words via SWAR (avoids the (N, 2, 64) ~1 GiB expansion on padded batches)."""
+    lo32 = x & 0xFFFFFFFF
+    hi32 = (x >> 32) & 0xFFFFFFFF
+
+    def _pop32(v: torch.Tensor) -> torch.Tensor:
+        v = v - ((v >> 1) & 0x55555555)
+        v = (v & 0x33333333) + ((v >> 2) & 0x33333333)
+        v = (v + (v >> 4)) & 0x0F0F0F0F
+        return ((v * 0x01010101) >> 24) & 0xFF
+
+    return (_pop32(lo32) + _pop32(hi32)).to(torch.int32)
+
+
+def _atom_counts_128(lo: torch.Tensor, hi: torch.Tensor) -> torch.Tensor:
+    """(slots,) int32 exact bit-count across two 64-bit mask words in O(slots) memory."""
+    return _popcount_i64(lo) + _popcount_i64(hi)
 
 
 def _full_mol_masks(n_atoms: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -165,7 +185,7 @@ class CascadeContext:
     ) -> CascadeContext:
         sl = lo.shape[0]
         dev = lo.device
-        n_in = atom_counts(lo, hi)
+        n_in = _atom_counts_128(lo, hi)
         valid = n_in > 0
         valid_f = valid.float()
         run = runs(frag_mol, n_in, chunk_len, n_mols)
@@ -329,5 +349,22 @@ class FragmentCascadeBlock(nn.Module):
             a = _cpu_run_attention(q, k, v, ctx.run)
         x = x + self.out(a[0].transpose(0, 1).reshape(N, d)).float()
 
-        # 3. Pre-norm FFN (FP32 residual add)
+        # 3. Pre-norm FFN (FP32 residual add; chunk-checkpoint huge padded batches outside compile to cap FFN VRAM)
+        if N > 262144 and not torch.compiler.is_compiling():
+            chunks = []
+            use_ckpt = torch.is_grad_enabled() and x.requires_grad
+            for s in range(0, N, 262144):
+                xs = x[s : min(s + 262144, N)]
+                if use_ckpt:
+                    chunks.append(
+                        rematerialize(
+                            lambda t: t + self.ffn(self.ln3(t).to(act)).float(),
+                            xs,
+                            use_reentrant=False,
+                            preserve_rng_state=False,
+                        )
+                    )
+                else:
+                    chunks.append(xs + self.ffn(self.ln3(xs).to(act)).float())
+            return torch.cat(chunks, dim=0)
         return x + self.ffn(self.ln3(x).to(act)).float()
