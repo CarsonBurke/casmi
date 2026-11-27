@@ -11,7 +11,14 @@ from torch import nn
 
 from casmi.chem import ELEMENTS
 from casmi.data.domains import DOMAINS
-from casmi.forward.cascade import CascadeContext, FragmentCascadeBlock, _build_byte_table
+from casmi.forward.cascade import (
+    ION_MODES,
+    CascadeContext,
+    FragmentCascadeBlock,
+    IonModeCascadeHead,
+    _build_byte_table,
+    adduct_ion_modes,
+)
 from casmi.forward.data import (
     ITEMS,
     MAX_SPD,
@@ -65,6 +72,8 @@ class ForwardConfig:
     frag_layers: int = 0
     frag_heads: int = 4
     frag_cascade: bool = False
+    frag_cascade_scale: bool = False
+    frag_cascade_modes: int = 0
     # The likelihood's noise component (`NOISE_GATES`). "molecule" (fwd-v2): one noise share per (spectrum,
     # candidate) from the candidate's global state and the conditions, so each candidate hypothesis sets
     # how much of the observed spectrum it writes off as noise. "peak": a noise probability per observed peak
@@ -97,6 +106,18 @@ class ForwardConfig:
             raise ValueError("frag_cascade must be a bool")
         if self.frag_cascade and not self.frag_layers:
             raise ValueError("frag_cascade requires frag_layers > 0")
+        if not isinstance(self.frag_cascade_scale, bool):
+            raise ValueError("frag_cascade_scale must be a bool")
+        if self.frag_cascade_scale and not self.frag_cascade:
+            raise ValueError("frag_cascade_scale requires frag_cascade=True")
+        if (
+            not isinstance(self.frag_cascade_modes, int)
+            or isinstance(self.frag_cascade_modes, bool)
+            or self.frag_cascade_modes not in (0, ION_MODES)
+        ):
+            raise ValueError(f"frag_cascade_modes must be 0 or {ION_MODES}")
+        if self.frag_cascade_modes and not self.frag_cascade:
+            raise ValueError("frag_cascade_modes requires frag_cascade=True")
         if self.noise_gate not in NOISE_GATES:
             raise ValueError(f"noise_gate must be one of {sorted(NOISE_GATES)}")
         if not isinstance(self.rearrangement_terms, int) or self.rearrangement_terms < 0:
@@ -574,12 +595,23 @@ class PairHeading:
             # Match the existing query-pooling variant's initialization discipline:
             # added blocks do not alter shared module initialization/sampling streams.
             with torch.random.fork_rng(devices=[]):
-                block_cls = FragmentCascadeBlock if cfg.frag_cascade else FragmentSetBlock
-                self.frag_set = nn.ModuleList(
-                    block_cls(dp, cfg.frag_heads, cfg.ffn_mult, cfg.qk_norm, cfg.zero_init, cfg.relu2)
-                    for _ in range(cfg.frag_layers))
+                if cfg.frag_cascade:
+                    self.frag_set = nn.ModuleList(
+                        FragmentCascadeBlock(
+                            dp, cfg.frag_heads, cfg.ffn_mult, cfg.qk_norm, cfg.zero_init, cfg.relu2,
+                            ssmax=cfg.frag_cascade_scale,
+                        )
+                        for _ in range(cfg.frag_layers))
+                    if cfg.frag_cascade_modes:
+                        self.frag_mode_head = IonModeCascadeHead(dp, cfg.frag_cascade_modes, cfg.zero_init)
+                else:
+                    self.frag_set = nn.ModuleList(
+                        FragmentSetBlock(dp, cfg.frag_heads, cfg.ffn_mult, cfg.qk_norm, cfg.zero_init, cfg.relu2)
+                        for _ in range(cfg.frag_layers))
             if cfg.frag_cascade:
                 self.register_buffer("cascade_byte_table", _build_byte_table(), persistent=True)
+            if cfg.frag_cascade_modes:
+                self.register_buffer("adduct_ion_mode", torch.zeros(cfg.n_adducts, dtype=torch.long), persistent=True)
         else:
             self.frag_set = nn.ModuleList()
         self.film = nn.Linear(d, 2 * dp)  # bounded scale 1 + tanh(gamma); zero-init = identity modulation
@@ -599,6 +631,15 @@ class PairHeading:
         self.log_sigma_ppm = nn.Parameter(torch.full((len(DOMAINS),), math.log(4.0)))
         self.log_sigma_abs = nn.Parameter(torch.tensor(math.log(5e-4)))
 
+    def set_adduct_modes(self, adducts: tuple[str, ...] | list[str]) -> None:
+        """Populate the persistent chemical adduct-to-ionization-mode table from the adduct vocabulary."""
+        if not self.cfg.frag_cascade_modes:
+            return
+        if len(adducts) != self.cfg.n_adducts:
+            raise ValueError(f"adduct vocabulary length {len(adducts)} != n_adducts {self.cfg.n_adducts}")
+        modes = torch.tensor(adduct_ion_modes(adducts), dtype=torch.long, device=self.adduct_ion_mode.device)
+        self.adduct_ion_mode.copy_(modes)
+
     def fragment_context(self, x: torch.Tensor, batch: dict[str, torch.Tensor], glob: torch.Tensor) -> torch.Tensor:
         """Projected fragment states with molecule-local set/cascade attention, before FiLM."""
         fm, lo, hi = (batch['frag_mol'], batch['frag_lo'], batch['frag_hi'])
@@ -608,9 +649,12 @@ class PairHeading:
             ctx = CascadeContext.build(
                 fm, lo, hi, batch['mol_atoms'], batch['frag_formula'], batch['frag_cuts'],
                 chunk_len, glob.shape[0], batch['formula_vec'].shape[0], self.cascade_byte_table,
+                scale_invariant=self.cfg.frag_cascade_scale,
             )
             for block in self.frag_set:
                 x = block(x, ctx)
+            if self.cfg.frag_cascade_modes:
+                return self.frag_mode_head(x, ctx)
             return x
         x = x.float()
         n_in = atom_counts(lo, hi)
@@ -716,7 +760,17 @@ class ForwardModel(FragmentEncoding, PairHeading, nn.Module):
         projected = self.frag_proj(frag)
         if self.cfg.frag_layers:
             projected = self.fragment_context(projected, batch, glob)
-        h = projected[batch["pair_frag"]] * (1 + torch.tanh(gamma[pair_spec])) + beta[pair_spec]
+        if self.cfg.frag_cascade_modes:
+            aid = batch["adduct_id"][pair_spec]
+            n_add = self.adduct_ion_mode.shape[0]
+            fallback = torch.where(batch["mode"][pair_spec] > 0, 0, self.cfg.frag_cascade_modes - 1)
+            pair_mode = torch.where(
+                (aid >= 0) & (aid < n_add), self.adduct_ion_mode[aid.clamp(0, n_add - 1)], fallback
+            )
+            pair_x = projected.reshape(-1, projected.shape[-1])[batch["pair_frag"] * self.cfg.frag_cascade_modes + pair_mode]
+        else:
+            pair_x = projected[batch["pair_frag"]]
+        h = pair_x * (1 + torch.tanh(gamma[pair_spec])) + beta[pair_spec]
         hidden = self.item_hidden(h)
         with torch.autocast(h.device.type, enabled=False):
             raw_logits = self.item_out(hidden.float())  # (P, ITEMS), float32 logits

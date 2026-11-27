@@ -936,6 +936,8 @@ class FusedPairHead(PairHeading):
             gamma, beta = self.film(cond).chunk(2, -1)
         projected = self.frag_proj(frag)
         if self.cfg.frag_layers:
+            if self.cfg.frag_cascade_modes:
+                raise ValueError("FusedPairHead does not support frag_cascade_modes > 0; use ForwardModel")
             projected = self.fragment_context(projected, batch, glob)
         assert self.pair_lse_backend == "scatter"
         if read:
