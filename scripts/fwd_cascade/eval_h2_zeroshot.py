@@ -50,9 +50,11 @@ DEFAULT_H2_DIR = DATA / "splits/h2_frozen_20261127"
 DEFAULT_LEGACY_MODELS = DATA / "tmp/lead/h1e2e/run/tree/data/models"
 DEFAULT_FWD_CKPT = ROOT / "runs/forward/v4-cascade-normuon/ema_fixed.pt"
 DEFAULT_E2E_CKPT = ROOT / "runs/isoformer/e2e-v10-2-cascade-s3perm/ema_fixed.pt"
+DEFAULT_E2E_BACKBONE = ROOT / "runs/omni/omni-np/v5-cascade/ema_5176.pt"
 DEFAULT_TC_CKPT = ROOT / "runs/treecross/v7b-rag/ema_fixed.pt"
 DEFAULT_WRITER_V4_CKPT = DATA / "tmp/writer_analog_20261124/runs/analog_v4_24k/best.pt"
 DEFAULT_WRITER_V5_CKPT = DATA / "tmp/writer_analog_20261124/runs/analog_v5_24k/best.pt"
+DEFAULT_WRITER_BANK = DATA / "tmp/kaggle_c3_live_20261126/package-v4-r5/writer/bank"
 
 OMNI_CHANNELS = {
     "score": "omni_total",
@@ -453,178 +455,299 @@ def run_legacy_stage1_and_stage2(
     return rec
 
 
-def pack_shortlist_geometry(work_dir: Path, workers: int = 4) -> tuple[Path, Path, Path]:
-    """Pack unique shortlist molecules ONCE into `PackedStore` + `FpSidecar` shared by E2E v10.2 & TreeCross-v7b."""
-    from casmi.e2s.kpack import pack_store
-    from casmi.forward.score import candidate_store
+def pack_shortlist_for_v7(
+    work_dir: Path,
+    e2e_backbone: Path = DEFAULT_E2E_BACKBONE,
+    workers: int = 4,
+) -> tuple[Path, Path, Path, dict, object]:
+    """Pack locked shortlist into an Omni/IsoFormer `iso_pack` (`packed/`, `spectra/`, `edges.npz`, `count.json`),
+    shared CSR `fp_sidecar`, and live `LibrarySidecar` (`donor_width=25`, v3+topology) for BOTH E2E v10.2 & TreeCross-v7b."""
+    from casmi import receipt
+    from casmi.e2s.ktrain import keys_of
     from casmi.isoformer.fp_sidecar import build_fp_sidecar
-
-    pack_dir = work_dir / "shared_pack"
-    fp_dir = work_dir / "shared_fp_sidecar"
-    table_path = work_dir / "shared_table.parquet"
-    if (pack_dir / "header.json").is_file() and (fp_dir / "header.json").is_file() and table_path.is_file():
-        return pack_dir, fp_dir, table_path
+    from casmi.isoformer.library_data import LibrarySidecar
+    from casmi.isoformer.library_live import build_live_library, hybrid_binding
+    from casmi.omni import evaluate as oeval
+    from casmi.spectra import SpectrumStore
+    from kaggle.writer.v7_stage2_infer import _upgrade_live_library_to_v3
 
     sub = pl.read_parquet(work_dir / "shortlist_k128.parquet").sort(list(KEYS))
-    unique_smi = sub["smiles"].unique(maintain_order=True).to_list()
-    smi_to_u = {s: i for i, s in enumerate(unique_smi)}
-    store, mol_rows = candidate_store(unique_smi, workers=workers)
-    refs = [(store, int(r)) for r in mol_rows.tolist()]
-    pack_store(refs, pack_dir, threads=max(workers, 1), sort_formulas=False)
-    build_fp_sidecar(
-        fp_dir,
-        len(unique_smi),
-        np.arange(len(unique_smi), dtype=np.int64),
-        unique_smi,
-        compute_missing=True,
-        workers=workers,
-        packed_header=pack_dir / "header.json",
+    queries = pl.read_parquet(work_dir / "queries.parquet").filter(pl.col("spectra").is_not_null()).sort("qid")
+    qstore_dir = work_dir / "test_store/spectra_store"
+    qstore = SpectrumStore(qstore_dir)
+
+    iso_pack = work_dir / "iso_pack"
+    cfg, _, _ = oeval.network(e2e_backbone, None)
+    if not (iso_pack / "build.json").is_file():
+        oeval.pack(
+            iso_pack,
+            sub.select("qid", "ik14", "smiles", "formula", "is_true"),
+            queries.select("qid", "spectra"),
+            qstore,
+            cfg.forward,
+            {"shortlist": work_dir / "shortlist_k128.parquet"},
+            workers=workers,
+        )
+    if not (iso_pack / "count.json").is_file():
+        tbl = pl.read_parquet(iso_pack / "table.parquet", columns=["qid", "row", "ok"]).filter(pl.col("ok"))
+        q_df = pl.read_parquet(iso_pack / "queries.parquet")
+        terms = tbl.select("qid", "row").join(q_df, on="qid", how="left", validate="m:1").explode(
+            "spectra", empty_as_null=False
+        )
+        needed = np.unique(keys_of(terms["row"], terms["spectra"]))
+        oeval.count(iso_pack, cfg, tuple(qstore.adducts.names), needed, print)
+
+    # Shared CSR CountFP sidecar (used by BOTH E2E v10.2 and TreeCross-v7b!)
+    mat_tbl = pl.read_parquet(iso_pack / "table.parquet").sort(list(KEYS))
+    sub_with_row = mat_tbl.join(
+        sub.select("qid", "ik14", "smiles"), on=list(KEYS), how="left", validate="1:1"
     )
-    row_col = [smi_to_u[s] for s in sub["smiles"].to_list()]
-    sub.select(*KEYS, "smiles", "formula").with_columns(pl.Series("row", row_col, dtype=pl.Int64)).write_parquet(table_path)
-    return pack_dir, fp_dir, table_path
+    fp_dir = work_dir / "shared_fp_sidecar"
+    if not (fp_dir / "manifest.json").is_file():
+        uniq_mol = sub_with_row.select("row", "smiles").unique("row").sort("row")
+        n_packed = int(mat_tbl["row"].max()) + 1
+        build_fp_sidecar(
+            fp_dir,
+            n_packed,
+            uniq_mol["row"].to_numpy(),
+            uniq_mol["smiles"].to_list(),
+            compute_missing=True,
+            workers=workers,
+            packed_header=iso_pack / "packed/packed.json",
+        )
+    fp_sha = receipt.file_digest(fp_dir / "manifest.json")["sha256"]
+
+    slate_path = work_dir / "slate_ok.parquet"
+    mat_tbl.filter(pl.col("ok")).select(*KEYS).write_parquet(slate_path)
+
+    # Live LibrarySidecar (donor_width=25) using Stage-1 analog hits against data/corpus (0% exact H2 hits!)
+    lib_opts: dict = {}
+    tc_lib_sidecar = None
+    hits_path = work_dir / "s1_work/analogs.parquet"
+    ref_root = DATA / "corpus"
+    if hits_path.is_file() and (ref_root / "spectra_store").is_dir():
+        lib_dir = work_dir / "live_library"
+        lib_meta_p = work_dir / "live_library_opts.json"
+        if lib_meta_p.is_file():
+            saved = json.loads(lib_meta_p.read_text())
+            lib_opts = {
+                "library_sidecar": Path(saved["library_sidecar"]),
+                "library_inputs": Path(saved["library_inputs"]),
+                "library_sha": saved["library_sha"],
+                "library_topology_sha": saved["library_topology_sha"],
+            }
+        else:
+            q_an = work_dir / "analog_queries.parquet"
+            queries.select("qid", "spectra").write_parquet(q_an)
+            h_man = work_dir / "hybrid_manifest.json"
+            receipt.write(h_man, hybrid_binding(qstore_dir, ref_root / "spectra_store", hits_path, q_an))
+            lib_opts, _ = build_live_library(
+                iso_pack,
+                slate_path,
+                sub,
+                qstore_dir,
+                ref_root,
+                hits_path,
+                q_an,
+                lib_dir,
+                workers,
+                hybrid_manifest=h_man,
+                donor_width=25,
+            )
+            v3_sha, topo_sha = _upgrade_live_library_to_v3(lib_opts["library_sidecar"], lib_opts["library_inputs"], workers)
+            lib_opts["library_sha"] = v3_sha
+            lib_opts["library_topology_sha"] = topo_sha
+            lib_meta_p.write_text(
+                json.dumps({k: str(v) for k, v in lib_opts.items()}, indent=2) + "\n"
+            )
+        tc_lib_sidecar = LibrarySidecar.open(
+            lib_opts["library_sidecar"],
+            lib_opts["library_inputs"],
+            iso_pack / "spectra",
+            iso_pack / "packed",
+            donor_readout=True,
+            flash_analog=True,
+            topology=False,
+        )
+    return iso_pack, fp_dir, slate_path, (lib_opts | {"fp_sha": fp_sha}), tc_lib_sidecar
 
 
 def score_active_engines(
     work_dir: Path,
     *,
     fwd_ckpt: Path | None = DEFAULT_FWD_CKPT,
-    e2e_ckpt: Path | None = None,
-    tc_ckpt: Path | None = None,
-    writer_v4_ckpt: Path | None = None,
-    writer_v5_ckpt: Path | None = None,
+    e2e_ckpt: Path | None = DEFAULT_E2E_CKPT,
+    e2e_backbone: Path = DEFAULT_E2E_BACKBONE,
+    tc_ckpt: Path | None = DEFAULT_TC_CKPT,
+    writer_v4_ckpt: Path | None = DEFAULT_WRITER_V4_CKPT,
+    writer_v5_ckpt: Path | None = DEFAULT_WRITER_V5_CKPT,
+    writer_bank: Path = DEFAULT_WRITER_BANK,
     workers: int = 4,
 ) -> dict:
-    """Score active-v7 neural engines on the EXACT locked `shortlist_k128.parquet` (idempotent per engine)."""
+    """Score ALL 4 active-v7 neural engines on the EXACT locked `shortlist_k128.parquet` (idempotent per engine)."""
     import torch
 
-    from casmi.forward.score import forward_scores
+    from casmi import receipt
+    from casmi.isoformer.serve import score_packed
     from casmi.spectra import SpectrumStore
+    from kaggle.writer.v7_stage2_infer import (
+        _score_forward_live,
+        _score_treecross_live,
+        _score_writers_db_live,
+    )
 
     out_dir = work_dir / "active_scores"
     out_dir.mkdir(parents=True, exist_ok=True)
     sub = pl.read_parquet(work_dir / "shortlist_k128.parquet").sort(list(KEYS))
-    queries = pl.read_parquet(work_dir / "queries.parquet").sort("qid")
-    qstore = SpectrumStore(work_dir / "test_store/spectra_store")
-    spec_map = dict(queries.select("qid", "spectra").iter_rows())
+    queries = pl.read_parquet(work_dir / "queries.parquet").filter(pl.col("spectra").is_not_null()).sort("qid")
+    qstore_dir = work_dir / "test_store/spectra_store"
+    qstore = SpectrumStore(qstore_dir)
+    spec_map = {int(q): [int(x) for x in s] for q, s in queries.select("qid", "spectra").iter_rows()}
+    dev = torch.device("cuda")
     receipts: dict[str, dict] = {}
 
     # 1. Engine B: Forward-v4-cascade (native BF16)
     p_fwd = out_dir / "forward_v4.parquet"
     if fwd_ckpt is not None and fwd_ckpt.is_file() and not p_fwd.is_file():
-        t0 = time.monotonic()
-        df_fwd = forward_scores(fwd_ckpt, sub.select("qid", "ik14", "smiles"), spec_map, qstore, workers)
-        df_fwd = df_fwd.select(*KEYS, pl.col("fwd_ll").cast(pl.Float64), pl.col("fwd_explained").cast(pl.Float64))
-        df_fwd.write_parquet(p_fwd)
-        torch.cuda.empty_cache()
-        receipts["forward_v4"] = {
-            "ckpt": str(fwd_ckpt),
-            "ckpt_sha256": sha256_file(fwd_ckpt),
-            "out_sha256": sha256_file(p_fwd),
-            "rows": len(df_fwd),
-            "wall_s": round(time.monotonic() - t0, 1),
-        }
-
-    # Pack geometry + FP sidecar ONCE if TreeCross or E2E is requested
-    pack_dir = fp_dir = table_path = None
-    if (tc_ckpt is not None and tc_ckpt.is_file()) or (e2e_ckpt is not None and e2e_ckpt.is_file()):
-        pack_dir, fp_dir, table_path = pack_shortlist_geometry(work_dir, workers=workers)
-
-    # 2. Engine C: TreeCross-v7b on shared geometry pack + FP sidecar
-    p_tc = out_dir / "treecross_v7b.parquet"
-    if tc_ckpt is not None and tc_ckpt.is_file() and not p_tc.is_file():
-        from casmi.treecross.eval import score_panel
-        from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer
-
-        t0 = time.monotonic()
-        dev = torch.device("cuda")
-        ck = torch.load(tc_ckpt, map_location="cpu", weights_only=False)
-        mc = dict(ck["model_config"])
-        for k, v in (
-            ("use_cleaved_bond", False),
-            ("use_intensity_budget", False),
-            ("use_yield_head", False),
-            ("use_view_bridge", False),
-            ("use_ssmax", False),
-            ("use_p2a_hit_bias", False),
-            ("frag_dropout", 0.0),
-            ("use_library_rag", False),
-            ("rag_dropout", 0.25),
-            ("rag_direct_gate_scale", 2.0),
-        ):
-            mc.setdefault(k, v)
-        tc_model = TreeCrossFormer(TreeCrossConfig(**mc)).to(dev)
-        tc_model.load_state_dict(ck["model"])
-        tc_model.eval()
-        cands_row = pl.read_parquet(table_path)
-        tc_out = score_panel(
-            tc_model,
-            queries.select("qid", "spectra"),
-            cands_row,
-            qstore.path,
-            pack_dir,
-            fp_dir,
-            dev,
-            eval_s_max=8,
-            eval_p_max=128,
-            sort_scans=True,
+        ll, expl, fwd_rep = _score_forward_live(fwd_ckpt, sub, spec_map, qstore, dev, torch.bfloat16, workers)
+        df_fwd = sub.select(*KEYS).with_columns(
+            pl.Series("fwd_ll", ll, dtype=pl.Float64),
+            pl.Series("fwd_explained", expl, dtype=pl.Float64),
         )
-        del tc_model
-        torch.cuda.empty_cache()
-        rename_tc = {c: c for c in tc_out.columns}
-        if "score" in tc_out.columns and "tc_norag" not in tc_out.columns:
-            rename_tc["score"] = "tc_norag"
-        if "bi_score" in tc_out.columns and "tc_bi" not in tc_out.columns:
-            rename_tc["bi_score"] = "tc_bi"
-        tc_out = tc_out.rename(rename_tc)
-        keep_tc = [c for c in ("qid", "ik14", "tc_norag", "tc_rag", "tc_bi") if c in tc_out.columns]
-        tc_out.select(keep_tc).write_parquet(p_tc)
-        receipts["treecross_v7b"] = {
-            "ckpt": str(tc_ckpt),
-            "ckpt_sha256": sha256_file(tc_ckpt),
-            "out_sha256": sha256_file(p_tc),
-            "rows": len(tc_out),
-            "wall_s": round(time.monotonic() - t0, 1),
-        }
+        df_fwd.write_parquet(p_fwd)
+        receipts["forward_v4"] = fwd_rep | {"ckpt": str(fwd_ckpt), "out_sha256": sha256_file(p_fwd)}
 
-    # 3. Engine D: Writer v4 & Writer v5 (`casmi.aligned.serve.Served.load` + `likelihoods(..., prior=True)`)
-    for tag, ckpt, col_ll, col_pmi in (
-        ("writer_v4", writer_v4_ckpt, "writer", "writer_pmi"),
-        ("writer_v5", writer_v5_ckpt, "writer_v5", "writer_v5_pmi"),
-    ):
-        p_wr = out_dir / f"{tag}.parquet"
-        if ckpt is not None and ckpt.is_file() and not p_wr.is_file():
-            from casmi.aligned.serve import Served, likelihoods
+    # Build shared iso_pack + fp_sidecar + live LibrarySidecar ONCE if E2E or TreeCross needs scoring
+    p_e2e = out_dir / "e2e_v10.parquet"
+    p_tc = out_dir / "treecross_v7b.parquet"
+    need_e2e = e2e_ckpt is not None and e2e_ckpt.is_file() and not p_e2e.is_file()
+    need_tc = tc_ckpt is not None and tc_ckpt.is_file() and not p_tc.is_file()
+    if need_e2e or need_tc:
+        iso_pack, fp_dir, slate_path, opts, tc_lib_sidecar = pack_shortlist_for_v7(
+            work_dir, e2e_backbone=e2e_backbone, workers=workers
+        )
+        fp_sha = opts.pop("fp_sha")
 
-            t0 = time.monotonic()
-            served = Served.load(ckpt.parent if ckpt.name == "best.pt" else ckpt, queries, qstore)
-            wr_df, wr_rep = likelihoods(served, sub, work_dir / f"tmp_{tag}", workers=workers, prior=True)
-            del served
-            torch.cuda.empty_cache()
-            wr_out = wr_df.select(
-                *KEYS,
-                pl.col("writer").cast(pl.Float64).alias(col_ll),
-                (pl.col("writer").cast(pl.Float64) - pl.col("prior").cast(pl.Float64)).alias(col_pmi),
+        # 2. Engine A: IsoFormer-E2E v10.2 (`e2e_norag`, `e2e_p_absent`, AND live `e2e_rag`)
+        if need_e2e:
+            bb_sha = receipt.file_digest(e2e_backbone)["sha256"]
+            p_norag = work_dir / "e2e_norag_raw.parquet"
+            rep_norag = score_packed(
+                e2e_ckpt,
+                iso_pack,
+                p_norag,
+                slate=slate_path,
+                backbone=e2e_backbone,
+                backbone_sha=bb_sha,
+                allow_tuned_backbone=True,
+                p_max_eval=256,
+                max_units=1,
+                workers=workers,
+                compile_iso=True,
+                fp_sidecar=fp_dir,
+                fp_sidecar_sha=fp_sha,
             )
-            wr_out.write_parquet(p_wr)
-            receipts[tag] = {
-                "ckpt": str(ckpt),
-                "out_sha256": sha256_file(p_wr),
-                "rows": len(wr_out),
-                "wall_s": round(time.monotonic() - t0, 1),
-                "serve_report": wr_rep,
+            df_e2e = pl.read_parquet(p_norag).select(
+                pl.col("qid").cast(sub.schema["qid"]),
+                "ik14",
+                pl.col("score").cast(pl.Float64).alias("e2e_norag"),
+                pl.col("p_absent").cast(pl.Float64).alias("e2e_p_absent"),
+            )
+            rep_rag = None
+            if opts:
+                p_rag = work_dir / "e2e_rag_raw.parquet"
+                rep_rag = score_packed(
+                    e2e_ckpt,
+                    iso_pack,
+                    p_rag,
+                    slate=slate_path,
+                    backbone=e2e_backbone,
+                    backbone_sha=bb_sha,
+                    allow_tuned_backbone=True,
+                    p_max_eval=256,
+                    max_units=1,
+                    workers=workers,
+                    compile_iso=True,
+                    fp_sidecar=fp_dir,
+                    fp_sidecar_sha=fp_sha,
+                    **opts,
+                )
+                df_rag = pl.read_parquet(p_rag).select(
+                    pl.col("qid").cast(sub.schema["qid"]),
+                    "ik14",
+                    pl.col("score").cast(pl.Float64).alias("e2e_rag"),
+                )
+                df_e2e = df_e2e.join(df_rag, on=list(KEYS), how="left", validate="1:1")
+            else:
+                df_e2e = df_e2e.with_columns(pl.col("e2e_norag").alias("e2e_rag"))
+            df_e2e.write_parquet(p_e2e)
+            gc.collect()
+            torch.cuda.empty_cache()
+            receipts["e2e_v10"] = {
+                "ckpt": str(e2e_ckpt),
+                "backbone": str(e2e_backbone),
+                "out_sha256": sha256_file(p_e2e),
+                "rows": len(df_e2e),
+                "norag_wall_s": round(float(rep_norag["wall_s"]), 2),
+                "rag_wall_s": round(float(rep_rag["wall_s"]), 2) if rep_rag else None,
             }
 
-    # 4. Engine A: E2E v10.2 (records shared pack/fp_sidecar paths so either direct score_packed or RAG sidecar CLI attaches cleanly)
-    if e2e_ckpt is not None:
-        receipts["e2e_v10"] = {
-            "ckpt": str(e2e_ckpt),
-            "exists": e2e_ckpt.is_file(),
-            "shared_pack": str(pack_dir) if pack_dir else None,
-            "shared_fp_sidecar": str(fp_dir) if fp_dir else None,
-            "shared_table": str(table_path) if table_path else None,
-            "output": str(out_dir / "e2e_v10.parquet"),
-        }
+        # 3. Engine C: TreeCross-v7b (`tc_norag`, `tc_rag`, `tc_bi`)
+        if need_tc:
+            mat_tbl = pl.read_parquet(iso_pack / "table.parquet").filter(pl.col("ok")).sort(list(KEYS))
+            mat_q = pl.read_parquet(iso_pack / "queries.parquet").sort("qid")
+            tc_norag, tc_rag, tc_bi, tc_rep = _score_treecross_live(
+                tc_ckpt,
+                iso_pack / "packed",
+                iso_pack / "spectra",
+                fp_dir,
+                qstore_dir / "adducts.txt",
+                mat_tbl,
+                mat_q,
+                tc_lib_sidecar,
+                dev,
+            )
+            df_tc = mat_tbl.select(pl.col("qid").cast(sub.schema["qid"]), "ik14").with_columns(
+                pl.Series("tc_norag", tc_norag, dtype=pl.Float64),
+                pl.Series("tc_rag", tc_rag, dtype=pl.Float64),
+                pl.Series("tc_bi", tc_bi, dtype=pl.Float64),
+            )
+            df_tc.write_parquet(p_tc)
+            receipts["treecross_v7b"] = tc_rep | {"ckpt": str(tc_ckpt), "out_sha256": sha256_file(p_tc)}
+
+    # 4. Engine D: Analog-conditioned Writer v4 & Writer v5 (`writer`, `writer_pmi`, `writer_v5`, `writer_v5_pmi`)
+    p_wr = out_dir / "writers_v4_v5.parquet"
+    if (
+        writer_v4_ckpt is not None
+        and writer_v5_ckpt is not None
+        and writer_v4_ckpt.is_file()
+        and writer_v5_ckpt.is_file()
+        and writer_bank.is_dir()
+        and not p_wr.is_file()
+    ):
+        # Ensure kaggle/writer is importable for c3_analog
+        kw_dir = str(ROOT / "kaggle/writer")
+        if kw_dir not in sys.path:
+            sys.path.insert(0, kw_dir)
+        w4, w4_pmi, w5, w5_pmi, wr_rep = _score_writers_db_live(
+            writer_v5_ckpt,
+            writer_v4_ckpt,
+            writer_bank,
+            qstore,
+            sub,
+            queries,
+            dev,
+            workers,
+            work_dir / "writer_scratch",
+        )
+        df_wr = sub.select(*KEYS).with_columns(
+            pl.Series("writer", w4, dtype=pl.Float64),
+            pl.Series("writer_pmi", w4_pmi, dtype=pl.Float64),
+            pl.Series("writer_v5", w5, dtype=pl.Float64),
+            pl.Series("writer_v5_pmi", w5_pmi, dtype=pl.Float64),
+        )
+        df_wr.write_parquet(p_wr)
+        receipts["writers_v4_v5"] = wr_rep | {"out_sha256": sha256_file(p_wr)}
 
     (out_dir / "active_scores_receipt.json").write_text(json.dumps(receipts, indent=2) + "\n")
     return receipts
@@ -787,7 +910,15 @@ def attach_active_scores(shortlist_df: pl.DataFrame, scores_dir: Path) -> pl.Dat
     df = shortlist_df.sort(list(KEYS))
     if not scores_dir.is_dir():
         return df
-    for fname in ("e2e_v10.parquet", "e2e_v10_norag.parquet", "forward_v4.parquet", "treecross_v7b.parquet", "writer_v4.parquet", "writer_v5.parquet"):
+    for fname in (
+        "e2e_v10.parquet",
+        "e2e_v10_norag.parquet",
+        "forward_v4.parquet",
+        "treecross_v7b.parquet",
+        "writers_v4_v5.parquet",
+        "writer_v4.parquet",
+        "writer_v5.parquet",
+    ):
         fp = scores_dir / fname
         if not fp.is_file():
             continue
@@ -797,6 +928,8 @@ def attach_active_scores(shortlist_df: pl.DataFrame, scores_dir: Path) -> pl.Dat
         if drop_old:
             df = df.drop(drop_old)
         df = df.join(sc.select(*KEYS, *add_cols), on=list(KEYS), how="left", validate="1:1")
+    if "in_k128" not in df.columns:
+        df = df.with_columns(pl.lit(1.0, dtype=pl.Float64).alias("in_k128"))
     return df
 
 
@@ -826,10 +959,12 @@ def main() -> None:
     p_act = sub.add_parser("score-active")
     p_act.add_argument("--work", type=Path, required=True)
     p_act.add_argument("--fwd-ckpt", type=Path, default=DEFAULT_FWD_CKPT)
-    p_act.add_argument("--e2e-ckpt", type=Path, default=None)
-    p_act.add_argument("--tc-ckpt", type=Path, default=None)
-    p_act.add_argument("--writer-v4-ckpt", type=Path, default=None)
-    p_act.add_argument("--writer-v5-ckpt", type=Path, default=None)
+    p_act.add_argument("--e2e-ckpt", type=Path, default=DEFAULT_E2E_CKPT)
+    p_act.add_argument("--e2e-backbone", type=Path, default=DEFAULT_E2E_BACKBONE)
+    p_act.add_argument("--tc-ckpt", type=Path, default=DEFAULT_TC_CKPT)
+    p_act.add_argument("--writer-v4-ckpt", type=Path, default=DEFAULT_WRITER_V4_CKPT)
+    p_act.add_argument("--writer-v5-ckpt", type=Path, default=DEFAULT_WRITER_V5_CKPT)
+    p_act.add_argument("--writer-bank", type=Path, default=DEFAULT_WRITER_BANK)
     p_act.add_argument("--workers", type=int, default=4)
 
     p_rep = sub.add_parser("rank-and-report")
@@ -854,33 +989,80 @@ def main() -> None:
         print(json.dumps(rec, indent=2))
     elif args.cmd == "score-active":
         rec = score_active_engines(
-            args.work, fwd_ckpt=args.fwd_ckpt, e2e_ckpt=args.e2e_ckpt, tc_ckpt=args.tc_ckpt,
-            writer_v4_ckpt=args.writer_v4_ckpt, writer_v5_ckpt=args.writer_v5_ckpt, workers=args.workers,
+            args.work,
+            fwd_ckpt=args.fwd_ckpt,
+            e2e_ckpt=args.e2e_ckpt,
+            e2e_backbone=args.e2e_backbone,
+            tc_ckpt=args.tc_ckpt,
+            writer_v4_ckpt=args.writer_v4_ckpt,
+            writer_v5_ckpt=args.writer_v5_ckpt,
+            writer_bank=args.writer_bank,
+            workers=args.workers,
         )
         print(json.dumps(rec, indent=2))
     elif args.cmd == "rank-and-report":
         sub_df = pl.read_parquet(args.work / "shortlist_k128.parquet")
-        q_df = pl.read_parquet(args.work / "queries.parquet")
+        q_df = pl.read_parquet(args.work / "queries.parquet").sort("qid")
         sc_dir = args.scores_dir or (args.work / "active_scores")
         merged = attach_active_scores(sub_df, sc_dir)
-        score_cols = [c for c in ("prior_score", "pc_synonyms", "s1_inv_max", "s1_fwd_ll", "stage2_score", "e2e_rag", "fwd_ll", "tc_norag", "writer", "writer_v5") if c in merged.columns]
 
-        # If a saved Stage2V5Ranker bundle directory is provided, score all available arms strictly zero-shot!
+        # Populate live acquisition query context (`max_forward_explained`, `max_two_cut_hit`) matching production v7_stage2_infer!
+        if "fwd_explained" in merged.columns:
+            mfe = (
+                merged.group_by("qid")
+                .agg(pl.col("fwd_explained").filter(pl.col("fwd_explained").is_finite()).max().alias("_mfe"))
+            )
+            q_scored = q_df.join(mfe, on="qid", how="left").with_columns(
+                max_forward_explained=pl.col("_mfe").fill_null(0.0).cast(pl.Float64),
+                max_two_cut_hit=pl.when(pl.col("_mfe").is_finite() & (pl.col("_mfe") > 0.0))
+                .then(1.0)
+                .otherwise(0.0)
+                .cast(pl.Float64),
+            ).drop("_mfe")
+        else:
+            q_scored = q_df
+
+        score_cols = [
+            c
+            for c in (
+                "prior_score",
+                "pc_synonyms",
+                "s1_inv_max",
+                "s1_fwd_ll",
+                "omni_total",
+                "stage2_score",
+                "e2e_norag",
+                "e2e_rag",
+                "fwd_ll",
+                "tc_norag",
+                "tc_rag",
+                "tc_bi",
+                "writer",
+                "writer_pmi",
+                "writer_v5",
+                "writer_v5_pmi",
+            )
+            if c in merged.columns
+        ]
+
+        # Score ALL exported Stage2V5Ranker bundles strictly zero-shot (default & mask_writer=True)!
         if args.stage2_bundle_dir is not None and args.stage2_bundle_dir.is_dir():
             from casmi.stage2_v5.serve import Stage2V5Ranker
+
             for bdir in sorted(args.stage2_bundle_dir.iterdir()):
-                if not (bdir / "bundle.json").is_file():
+                if not (bdir / "stage2_v5.json").is_file():
                     continue
                 rk = Stage2V5Ranker(bdir)
                 col_name = f"s2v5_{bdir.name}"
-                merged = merged.with_columns(pl.Series(col_name, rk.score(merged, q_df)))
+                merged = merged.with_columns(pl.Series(col_name, rk.score_frame(merged, q_scored)))
                 score_cols.append(col_name)
                 col_mw = f"{col_name}_mw"
-                merged = merged.with_columns(pl.Series(col_mw, rk.score(merged, q_df, mask_writer=True)))
+                merged = merged.with_columns(pl.Series(col_mw, rk.score_frame(merged, q_scored, mask_writer=True)))
                 score_cols.append(col_mw)
 
         report = evaluate_paired_table(merged, q_df, score_cols, baseline_col="stage2_score")
         args.out.mkdir(parents=True, exist_ok=True)
+        merged.write_parquet(args.out / "h2_zeroshot_panel.parquet")
         (args.out / "h2_zeroshot_report.json").write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps(report["slices"]["all"], indent=2))
 
