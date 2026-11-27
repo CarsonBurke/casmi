@@ -6,7 +6,7 @@ status: running
 result: unknown
 topics: architecture, omni, forward-model, neural-ranker, training-recipe, shortcut-leakage, np-chemistry, instrument-shift
 code: src/casmi/isoformer/contrastive.py, src/casmi/isoformer/model.py, src/casmi/isoformer/loss.py, src/casmi/isoformer/train_s3.py, scripts/omni_np/v5_cascade.py, tests/test_omni_cascade_e2e.py
-runs: runs/omni/omni-np/v5-cascade-3ep, runs/isoformer/e2e-v10-2-cascade-3ep-s3gauge
+runs: runs/omni/omni-np/v5-cascade-3ep, runs/isoformer/e2e-v10-2-cascade-s3perm
 scratch: data/tmp/e2e_v10_2_20261127/
 ---
 
@@ -43,3 +43,25 @@ scratch: data/tmp/e2e_v10_2_20261127/
    - **HARD SERVING GATE (blocking promotion until ALL pass):** **`np500/table_perm <= .100`**, **`r_iso_perm <= .100`**, **`median_rho_score <= .25`**, **`median_rho_r_iso <= .25`** (predicted: `table_perm <= .095`, `r_iso_perm <= .096`, `median_rho_r_iso <= .12`, truth `r_iso` perm z-score cut from `+0.21` to `<= +0.05`!).
    - **Standalone & Fusion:** `NP500-K128 >= .675+`, `H1-K128 >= .270+` (`heavy >= .230+`), `W1 ALL >= .488+` (`no_exact >= .420+`), `Held-Native >= .890+`, `strict_2736 oof_full >= .635+` / `oof_full2q >= .638+`, `disjoint_1713 oof_noprov >= .485+`.
 - **Falsifier:** If direct wrong-spectrum `r_iso_perm` supervision (`--s3-perm-weight 0.25`) + `s3_gauge` + `s3_con_perm` still fails `r_iso_perm <= .100` or `table_perm <= .100`, measure per-term perm decomposition (`readout_head`, `r_con`, `r_int`, `carrier_delta`, `r_omni`) on `np500/table_perm` to isolate any remaining non-probed channel.
+
+### Stage 1 Results (`Omni-v5-Cascade-3ep`, 2026-11-27, `mlq 27707 -> 27709, 27710`, Snapshot `8bcc31636a66`, `HEAD a77d9f04`, `dirty: false`) — REJECTED (Overfit vs 1-Traversal `ema_5176.pt`)
+
+- **Checkpoint:** `runs/omni/omni-np/v5-cascade-3ep/ema_15528.pt` (`sha256: 58cd0b662c5a8331923932c584da5622ee38e0c9e2d03ed8edad18f0933c41ec`, `30,833,311` bytes).
+- **Measured Compute & Memory:**
+  - Fit (`27707`, `15,528` updates): `exit 0`, `1,961 s = 32.7 min` (`CPU 1,308 s`, `anon peak 5.7 GiB` [71% of 8.0G], `VRAM peak 12.8 GiB` [85% of 15.0G], `GPU busy 88%`, `stalled 0%`); terminal `top1 98.9%`, `raw_top1 97.4%`, `ce 0.0859`, `qce 0.0057`, `nll -0.520`.
+  - Evals: `27709` (`nph1`, `exit 0`, `278 s`, `3.6G / 13.5G`) and `27710` (`w1`, `exit 0`, `343 s`, `3.9G / 8.5G`, `stalled 0%`).
+- **Evidence files:** `data/tmp/e2e_v10_2_20261127/omni_3ep/{np500,h1,w1,z-np}.json`.
+
+| Frozen Panel (Metric-Key Expected-Tie MRR@25) | `Omni-v5-Cascade` (`5.2k`, `1ep`) | **`Omni-v5-Cascade-3ep` (`15.5k`)** | Paired Delta (`3ep - 1ep`, `95% CI`) |
+|---|---:|---:|---|
+| **`NP500 DB right`** | **`.63349`** | `.59593` | **`-.03755` `[-.05911, -.01477]` SIG LOSS** |
+| `NP500 table_perm` (`<= .100`) | `.09153` | `.08925` | `-.00228` `[-.01233, +.00794]` |
+| `NP500 median Spearman` (`<= .25`) | **`.1014`** | `.1400` | `+.0386` worse |
+| `NP500 >=3 scans` / `near >=0.8` | **`.66201 / .49595`** | `.61852 / .44551` | **`-.04349 SIG` / `-.05044`** |
+| **`H1 full` (`0% CE`)** | **`.23115`** | `.21048` | `-.02067` `[-.05886, +.01627]` (`>=550 Da +.0123`, `minor -.0336`) |
+| **`W1 current full`** | **`.34437`** | `.32639` | **`-.01798` `[-.02659, -.01019]` SIG LOSS** |
+| **`W1 NP`** (`np >=3 scans`) | **`.34835`** (`.36958`) | `.29430` (`.25355`) | **`-.05404` `[-.09008, -.01765]` SIG LOSS** (`-.11603 SIG`) |
+| `W1 e180` / `W1 pub` (`pub/heavy_ge650`) | **`.48439 / .25037`** (`.08567`) | `.47484 / .23277` (`.08240`) | `-.00955` / **`-.01759 SIG`** (`-.00327`) |
+| **`Clean z_np`** (zero exposure) | **`.51904`** | `.46671` | **`-.05233` LOSS** |
+
+- **Diagnosis & Stage 1 Gate Decision:** **REJECT `ema_15528.pt`!** Unlike `Omni v4-joint` (trained from scratch over 3 traversals), `Omni-v5-Cascade` warm-starts an already-3-epoch `Forward-v4-cascade` encoder + 3-epoch `v4-joint` `Q/E/R`, so 1 traversal (`5,176` steps, `ce 0.36..0.54`, `top1 86..92%`) converged the fresh `RowHead` cleanly while 3 more traversals (`15,528` steps) drove training `top1` to `98.9%` (`ce 0.086`) and memorised donor groups (`-3.8 pp` NP500, `-5.4 pp` W1 NP, `-5.2 pp` z_np). Per the pre-registered Stage 1 gate, **`IsoFormer-E2E v10.2` warm-starts from the strictly stronger `Omni-v5-Cascade` (`ema_5176.pt`)**, making `v10.2` vs `v10` a clean, single-variable paired test of `--s3-perm-weight 0.25 --s3-gauge-weight 0.10 --s3-con-perm-gauge-weight 0.12`.
