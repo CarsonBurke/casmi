@@ -399,6 +399,24 @@ def build_candidate_pool(
     return rec
 
 
+def _predict_legacy_boosters(model_dir: Path, cands: pl.DataFrame, *, num_threads: int = 4) -> np.ndarray:
+    """Bit-for-bit legacy fold-booster average (`fold*.txt` with legacy `contract.json` and no `manifest.json`)."""
+    import lightgbm as lgb
+
+    from casmi.rank import features as rank_features
+
+    boosters = [lgb.Booster(model_file=str(f)) for f in sorted(model_dir.glob("fold*.txt"))]
+    if not boosters:
+        raise FileNotFoundError(f"No fold*.txt boosters in {model_dir}")
+    expected = boosters[0].feature_name()
+    x, names = rank_features(cands)
+    missing = set(expected) - set(names)
+    if missing:
+        raise ValueError(f"Legacy ranker features missing: {sorted(missing)}")
+    m = x.select(expected).to_numpy()
+    return np.mean([b.predict(m, num_threads=num_threads) for b in boosters], axis=0)
+
+
 def run_legacy_stage1_and_stage2(
     work_dir: Path,
     *,
@@ -494,17 +512,37 @@ def run_legacy_stage1_and_stage2(
         )
     spec_map = dict(queries.select("qid", "spectra").iter_rows())
     peaks_dir = work_dir / "legacy_fwd_peaks"
-    fwd = forward_scores_with_peaks(
-        legacy_models / "forward.pt", sub.select("qid", "ik14", "smiles"), spec_map, qstore, workers, peaks=peaks_dir
-    )
+    if (peaks_dir / "complete.json").is_file() and (peaks_dir / "scores.parquet").is_file():
+        fwd = pl.read_parquet(peaks_dir / "scores.parquet")
+        _done(f"Reused cached legacy forward scores & peaks ({len(fwd):,} rows)")
+    else:
+        fwd = forward_scores_with_peaks(
+            legacy_models / "forward.pt", sub.select("qid", "ik14", "smiles"), spec_map, qstore, workers, peaks=peaks_dir
+        )
     sub = join_stage2_evidence(sub, fwd)
-    ro = readout_scores(legacy_models / "readout.pt", peaks_dir, fwd, held_out=None)
+    import torch
+
+    ro_dev = "cuda" if torch.cuda.is_available() else "cpu"
+    ro = readout_scores(legacy_models / "readout.pt", peaks_dir, fwd, device=ro_dev, held_out=None)
     sub = join_stage2_evidence(sub, ro)
 
     omni_dir = legacy_models / "omni"
+    omni_work = work_dir / "legacy_omni"
     omni_scored = False
-    if (omni_dir / "omni.json").is_file():
-        ch = score_legacy_omni(omni_dir, sub, queries, qstore.path, workers, work_dir / "legacy_omni")
+    if (omni_work / "channels.parquet").is_file():
+        ch = (
+            pl.read_parquet(omni_work / "channels.parquet", columns=["qid", "ik14", *OMNI_CHANNELS])
+            .rename(OMNI_CHANNELS)
+            .with_columns(pl.col("qid").cast(sub.schema["qid"]), pl.col("spec_n").cast(pl.Float64))
+        )
+        drop_old = [c for c in ch.columns if c not in KEYS and c in sub.columns]
+        if drop_old:
+            sub = sub.drop(drop_old)
+        sub = sub.join(ch, on=list(KEYS), how="left", validate="1:1")
+        omni_scored = True
+        _done("Reused cached legacy omni channels (full 184-feature v7-fix parity)")
+    elif (omni_dir / "omni.json").is_file():
+        ch = score_legacy_omni(omni_dir, sub, queries, qstore.path, workers, omni_work)
         drop_old = [c for c in ch.columns if c not in KEYS and c in sub.columns]
         if drop_old:
             sub = sub.drop(drop_old)
@@ -515,7 +553,7 @@ def run_legacy_stage1_and_stage2(
         sn = queries.select(["qid", pl.col("spectra").list.len().cast(pl.Float64).alias("spec_n")])
         sub = sub.join(sn, on="qid", how="left", validate="m:1")
 
-    leg_s2 = predict(legacy_models / "ranker_s2", sub, None, num_threads=threads)
+    leg_s2 = _predict_legacy_boosters(legacy_models / "ranker_s2", sub, num_threads=threads)
     sub = sub.with_columns(pl.Series("stage2_score", leg_s2))
     # Map legacy Stage-1 columns to Stage2-v5 `s1_*` names
     rename_s1 = {
