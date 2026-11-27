@@ -362,3 +362,9 @@ def test_packed_run_sdpa_bucketed_chunked_exact_parity_and_padding_skip():
     got_valid = _packed_run_sdpa(q, k, v, run, valid=valid)
     torch.testing.assert_close(got_valid[:, :, valid, :], ref[:, :, valid, :], atol=1e-5, rtol=1e-5)
     assert float(got_valid[:, :, ~valid, :].abs().max()) == 0.0
+
+    # 3. Mixed Half/Float dtypes (reproducing T4 FP16 autocast rms_norm mismatch) must stay aligned & finite
+    got_mixed = _packed_run_sdpa(q.half(), k.float(), v.half(), run, valid=valid)
+    assert got_mixed.dtype == torch.float16
+    assert torch.isfinite(got_mixed).all()
+    torch.testing.assert_close(got_mixed[:, :, valid, :].float(), ref[:, :, valid, :], atol=5e-3, rtol=5e-3)

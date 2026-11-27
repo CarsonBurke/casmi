@@ -359,10 +359,11 @@ def _packed_run_sdpa(
             return q.new_zeros(q.shape)
 
     # Bucket runs by power-of-2 length so one heavy molecule (L ~ 2000) never pads 100 small molecules (L ~ 64).
-    q_nhd = q[0].transpose(0, 1)  # (N, H, hd)
-    k_nhd = k[0].transpose(0, 1)
+    work_dtype = v.dtype
+    q_nhd = q[0].to(work_dtype).transpose(0, 1)  # (N, H, hd)
+    k_nhd = k[0].to(work_dtype).transpose(0, 1)
     v_nhd = v[0].transpose(0, 1)
-    out_nhd = q.new_zeros((N, H, hd))
+    out_nhd = torch.zeros((N, H, hd), device=dev, dtype=work_dtype)
 
     c_cpu = counts.cpu().tolist()
     s_cpu = starts.cpu().tolist()
@@ -389,9 +390,9 @@ def _packed_run_sdpa(
             src_idx = sub_starts[run_id] + local_pos
             flat_idx = run_id * l_max + local_pos
 
-            q_pad = q.new_zeros((n_sub * l_max, H, hd))
-            k_pad = k.new_zeros((n_sub * l_max, H, hd))
-            v_pad = v.new_zeros((n_sub * l_max, H, hd))
+            q_pad = torch.zeros((n_sub * l_max, H, hd), device=dev, dtype=work_dtype)
+            k_pad = torch.zeros((n_sub * l_max, H, hd), device=dev, dtype=work_dtype)
+            v_pad = torch.zeros((n_sub * l_max, H, hd), device=dev, dtype=work_dtype)
             q_pad[flat_idx] = q_nhd[src_idx]
             k_pad[flat_idx] = k_nhd[src_idx]
             v_pad[flat_idx] = v_nhd[src_idx]
@@ -409,8 +410,8 @@ def _packed_run_sdpa(
                     q1 = min(l_max, q0 + q_chunk)
                     out_b[:, :, q0:q1, :] = F.scaled_dot_product_attention(
                         q_b[:, :, q0:q1, :], k_b, v_b, attn_mask=attn_mask
-                    )
-            out_nhd[src_idx] = out_b.transpose(1, 2).reshape(n_sub * l_max, H, hd)[flat_idx]
+                    ).to(work_dtype)
+            out_nhd[src_idx] = out_b.to(work_dtype).transpose(1, 2).reshape(n_sub * l_max, H, hd)[flat_idx]
     return out_nhd.transpose(0, 1)[None]
 
 
@@ -503,7 +504,7 @@ class FragmentCascadeBlock(nn.Module):
         dk = self.geo_k(geo).view(N, H, hd).transpose(0, 1)[None]
         q, k = q + dq, k + dk
         if self.qk_norm:
-            q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
+            q, k = F.rms_norm(q, (hd,)).to(act), F.rms_norm(k, (hd,)).to(act)
         if self.ssmax and ctx.log_n_ratio is not None:
             with torch.autocast(dev, enabled=False):
                 s = F.softplus(self.ssmax_alpha.float()).clamp(max=2.5)
