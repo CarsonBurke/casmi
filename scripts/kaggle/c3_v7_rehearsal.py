@@ -8,6 +8,7 @@ matching Kaggle offline execution.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -20,16 +21,25 @@ import numpy as np
 import polars as pl
 
 ROOT = Path(__file__).resolve().parents[2]
-for _p in (str(ROOT), str(ROOT / "kaggle/writer")):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-from c3_v7_pipeline import run_v7_c3, verify_v7_bundle  # noqa: E402
 from casmi import receipt  # noqa: E402
 from casmi.aligned.c3_issuance import acquire, head  # noqa: E402
 from casmi.metric import MAX_RANK  # noqa: E402
 from casmi.omni.serve import readable_queries  # noqa: E402
 from casmi.spectra import SpectrumStore  # noqa: E402
+
+
+def _load_bundle_pipeline(bundle: Path):
+    """Load `c3_v7_pipeline.py` directly from the staged bundle (independent of repo `kaggle/` or PyPI `kaggle`)."""
+    mod_path = bundle / "kaggle/writer/c3_v7_pipeline.py"
+    spec = importlib.util.spec_from_file_location("_staged_c3_v7_pipeline", mod_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load c3_v7_pipeline from {mod_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 DEFAULT_BUNDLE = ROOT / "data/tmp/kaggle_c3_live_20261126/package-v7"
 DEFAULT_TEST = ROOT / "data/tmp/kaggle_c3_live_20261126/rehearsal/active-v6-r5-warm/tree/data/test"
@@ -87,7 +97,8 @@ def run_rehearsal(
     if out_dir.exists():
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    manifest = verify_v7_bundle(bundle)
+    v7_pipe = _load_bundle_pipeline(bundle)
+    manifest = v7_pipe.verify_v7_bundle(bundle)
 
     queries = pl.read_parquet(test_dir / "queries.parquet")
     if "qid" not in queries.columns and "mol_id" in queries.columns:
@@ -133,7 +144,7 @@ def run_rehearsal(
     if not sp_link.exists():
         sp_link.symlink_to((test_dir / "spectra_store").resolve())
 
-    ordered, summary, proofs = run_v7_c3(
+    ordered, summary, proofs = v7_pipe.run_v7_c3(
         bundle=bundle,
         test=q_fixed_dir,
         parent_path=parent_path,
