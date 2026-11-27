@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: gemini
 arm: treecross-v3-clean
-status: running
-result: "unknown"
+status: completed
+result: "MIXED (PASS table_perm 0.09641 & ALL-TIME NP500 OOF 0.67117 & >=650 Da +0.0626; FAIL bi collapse 0.108 -> W1/H1 regression): Slice 1 (27144, 12,621 steps, 25.2m, 116ms/step, 4.1G/18.4G). NP500: tc=0.49813 (notree 0.49324, >=650 Da 0.5794 vs v2 0.5168 +0.0626!, >=5 scans 0.4950 +0.0294), table_perm=0.09641 PASS (<=0.100), Spearman=0.3302 (diff-pmz 0.3105, same-pmz 0.6996), 5-fold OOF v7+k2+s1p+tc=0.67117 (+0.0122 ALL-TIME RECORD!). Regressions: bi collapsed to rank-1 mass ring (np500_bi=0.1079, w1 e180_bi=0.0173, diag_cos=0.9813) due to stale Q=2048 FIFO queue without EMA, unnormalized gauge shrank score std 2-3x, ann_zero created 1-bit perm cheat -> H1=0.0844, W1 disj=0.1781. Skipped Slice 2; all 3 bugs fixed in treecross-v4-dualbi."
 topics: architecture, inverse, neural-ranker, np-chemistry, training-recipe, shortcut-leakage, spectrum-density, speed
 code: src/casmi/treecross/model.py, src/casmi/treecross/losses.py, src/casmi/treecross/data.py, src/casmi/treecross/train.py, src/casmi/treecross/eval.py
 runs: runs/treecross/v3-clean
@@ -57,3 +57,22 @@ Our forensic autopsy + adversarial red-team audit (`0e8d54b5`) proved the **exac
 4. **Falsifiers:**
    - If `27034` profile exceeds `21.5 GiB` VRAM or `135 ms/step`, tune `U` or `a_max`/`p_max` BEFORE launching Slice 1.
    - If Slice 1 still fails `table_perm <= 0.100` or `Spearman <= 0.28`, stop before Slice 2 and diagnose whether `L_perm_var` weight (`0.60 -> 1.20`) or `budget_proj` is leaking.
+
+
+### Measured Results (Slice 1: `27144`, `27145`, `27148`; Slice 2 Skipped for `v4-dualbi`)
+
+- **Training (`27144`):** `12,621 / 24,000` steps (`stop_after_sec=1500`, `116 ms/step`, `4.1 GiB` anon / `18.4 GiB` VRAM, 83% GPU busy). Final step `12,600`: `ce_match=0.9262`, `qce=0.1716`, `gauge=0.3670`, `poe_ce=0.8360`, `perm_var=0.0002`, `bi=3.1335`, `top1_raw=0.7798`, `top1_cent=0.7690`.
+- **Eval (`27145` NP500/perm/H1 `94.5s` `2.1G/8.5G`, `27148` W1 `283.2s` `2.4G/8.5G`, `eval_s_max=8, eval_p_max=128`):**
+
+| Panel / Metric | `TreeCross-v2-hard` (16.5k) | `TreeCross-v3-s1` (12.6k) | Delta / Verdict |
+|---|---:|---:|---|
+| **`NP500` k=64 standalone (`tc_score`)** | `0.50685` | `0.49813` (`notree 0.49324`) | `-0.0087` overall, **BUT `>= 650 Da` jumped `+0.0626` (`0.5168 -> 0.5794`)** and **`>= 5 scans` jumped `+0.0294` (`0.4656 -> 0.4950`)**! |
+| **`NP500` k=64 (`tc_bi`)** | `0.32322` | **`0.10789`** | **FATAL BUG:** rank-1 mass-ring collapse (`diag_cos=0.9813`, `top1_sv=0.34`) from stale un-momentumized `Q=2048` FIFO queue! |
+| **`NP500/table_perm` k=64 (`<= 0.100`)** | `0.10764` | **`0.09641`** | **PASS (`-0.0112`, first clean native pass!)** |
+| **`NP500` median `Spearman(right, perm)`** | `0.4074` | **`0.33024`** (`diff 0.3105`, `same 0.6996`) | `-0.0772` better, still `> 0.300` due to `ann_zero` 1-bit dead-switch (`train sd_perm=0.01` vs `eval 0.103`) |
+| **`NP500` 5-fold family-OOF `v7+k2+s1p+tc`** | `0.66446` | **`0.67117`** | **`+0.0067` over `v2`, `+0.0122` over `v7+k2+s1p` (ALL-TIME RECORD!)** |
+| **`H1-154` (0% CE)** | `0.13504` | `0.08440` (`bi 0.01855`, `heavy 0.01534`) | Regressed due to collapsed `bi` + 2-3x score-scale shrinkage (`H1 heavy sd 0.127` vs `0.369`) |
+| **`W1 disjoint_1713` standalone** | `0.23793` | `0.17806` (`e180 0.4255`, `pub 0.1320`, `np 0.0228`) | Regressed due to 12.5x `bi` collapse (`e180_bi 0.0173` vs `0.2170`) + unnormalized gauge shrinkage (`sd 0.583` vs `1.001`) |
+
+### Decision
+Skip Slice 2 on `v3-clean` — all three verified bugs (`Q=2048` stale-queue rank-1 `bi` collapse -> dual fresh `bi_cross + bi_iso_cent`; `ann_zero` 1-bit cheat -> bit-exact `annotate()` `perm_ann`; unnormalized L2 gauge score shrinkage -> scale-invariant variance-ratio `gauge`/`perm_var`) are fixed in `2026-11-26_gemini_treecross-v4-dualbi.md`.
