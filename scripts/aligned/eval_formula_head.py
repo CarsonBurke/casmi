@@ -28,12 +28,13 @@ if str(ROOT) not in sys.path:
 from casmi import usage  # noqa: E402
 from casmi.aligned.analog_store import AnalogStore  # noqa: E402
 from casmi.aligned.pack import PEAKS_LOSSLESS, FormulaIndex, WriterPack  # noqa: E402
+from casmi.aligned.score import Candidates  # noqa: E402
 from casmi.aligned.wdata import fill_analog_slots, hypothesis_rows  # noqa: E402
 from casmi.aligned.writer import N_ELEMENTS, Writer, c_feat_dim, config_of, context_len, evidence_fields  # noqa: E402
 from casmi.chem import ELEMENT_MASSES  # noqa: E402
 from casmi.denovo.tokens import Vocab  # noqa: E402
 from casmi.device import cuda_autocast, inference_autocast_dtype  # noqa: E402
-from casmi.inverse.annotate import formula_counts  # noqa: E402
+from casmi.queries import read_queries  # noqa: E402
 from casmi.spectra import SpectrumStore  # noqa: E402
 from scripts.aligned.stage1_guided_decode import (  # noqa: E402
     _external_acquired,
@@ -44,19 +45,21 @@ from scripts.aligned.stage1_guided_decode import (  # noqa: E402
 
 DEFAULT_PACK = ROOT / "data/tmp/writer_analog_20261124/wpack2_p128_guarded"
 DEFAULT_ANALOG = ROOT / "data/tmp/writer_analog_20261124/analog_store_v4_clean"
+DEFAULT_CANDS = ROOT / "data/tmp/writer_lossless_20261123/cands"
 H1_DIR = ROOT / "data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/h1"
 
 
 def _load_h1(vocab, peaks_cap: int, max_spectra: int):
-    qdf = pl.read_parquet(H1_DIR / "queries.parquet").sort("qid")
-    tdf = pl.read_parquet(H1_DIR / "table.parquet", columns=["qid", "formula", "is_true"]).filter("is_true").unique("qid")
-    df = qdf.join(tdf.select("qid", "formula"), on="qid", how="inner").sort("qid")
-    sp_store = SpectrumStore()
+    store = Candidates(DEFAULT_CANDS / "h1")
+    tdf = pl.read_parquet(DEFAULT_CANDS / "h1/table.parquet").filter("is_true").unique("qid").sort("qid")
+    qdf = read_queries(H1_DIR / "input/test/queries.parquet")
+    df = qdf.select("qid", "spectra").join(tdf.select("qid", "ik14"), on="qid", how="inner").sort("qid")
+    sp_store = SpectrumStore(H1_DIR / "input/test/spectra_store")
     raw = [np.asarray(x, np.int64)[:max_spectra] for x in df["spectra"].to_list()]
     acq, spectra = _external_acquired(sp_store, raw, vocab, peaks=peaks_cap)
     qids = df["qid"].to_numpy().astype(np.int64)
-    formula = formula_counts(df["formula"].to_list())
-    meta = df.select("qid", "formula").with_columns(pool=pl.lit("h1"))
+    formula = np.asarray(store.formula[store.rows(df["ik14"])], dtype=np.int16)
+    meta = df.select("qid").with_columns(pool=pl.lit("h1"))
     return acq, qids, formula, spectra, meta
 
 
@@ -118,8 +121,8 @@ def eval_panel(
     K = cfg.context
     la = context_len(cfg.max_len)
 
-    f_mass = np.asarray(fidx.f_mass, dtype=np.float64)
-    f_formula = np.asarray(fidx.f_formula, dtype=np.int16)
+    f_mass = np.asarray(fidx.mass, dtype=np.float64)
+    f_formula = np.asarray(fidx.formula, dtype=np.int16)
 
     ad_pos_h = adduct_names.index("[M+H]+") if "[M+H]+" in adduct_names else -1
     ad_neg_h = adduct_names.index("[M-H]-") if "[M-H]-" in adduct_names else -1
