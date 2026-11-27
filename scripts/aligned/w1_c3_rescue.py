@@ -408,8 +408,8 @@ def _init_prep(tokens):
     _PREP_VOCAB = Vocab(tuple(tokens))
 
 
-def _canon_chunk(task):
-    """Canonicalize a chunk of `(qid, truth_key, ids_slice, sc_slice, f_per_draw)` -> per-query reach + top-48 rows."""
+def _canon_chunk(task, *, limit: int | None = 48):
+    """Return exact-key reach and up to `limit` canonical candidates per query."""
     from rdkit import Chem
     from rdkit.Chem import rdMolDescriptors
 
@@ -458,7 +458,7 @@ def _canon_chunk(task):
                 rank_t = r_i
                 break
         reach_rows.append((q, rank_t, n_valid, len(ranked)))
-        for ik14, (sc, csmi, fm, cnt) in ranked[:48]:
+        for ik14, (sc, csmi, fm, cnt) in ranked[:limit]:
             cand_rows.append((q, ik14, csmi, fm, sc, cnt))
     return reach_rows, cand_rows
 
