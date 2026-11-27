@@ -576,11 +576,15 @@ def prepare_bienc_plan(
     gr_ok = smi_map["g_row"].to_numpy().astype(np.int64)
     sm_lut = smi_map.select("smiles").with_columns(pl.Series("_uid", np.arange(n_uniq, dtype=np.int32)))
 
-    # Map owners -> uid (filter any owner missing from cache; should be 0!)
+    # Map owners -> uid; zero out sampling weight for any rare uncached owner (e.g. 1/238k unparseable SMILES)
     st_uid = st_act.join(sm_lut, on="smiles", how="left")
-    if st_uid["_uid"].null_count() > 0:
-        raise RuntimeError(f"{st_uid['_uid'].null_count()} clean owners missing from fp_cache/graph_cache!")
-    owner_uid = st_uid["_uid"].to_numpy().astype(np.int32)
+    n_owner_miss = int(st_uid["_uid"].null_count())
+    if n_owner_miss > 0:
+        miss_mask = st_uid["_uid"].is_null().to_numpy()
+        print(f"[prepare] Excluding {n_owner_miss} clean owner(s) absent from fp_cache/graph_cache", flush=True)
+        owner_w[miss_mask] = 0.0
+        owner_w /= owner_w.sum()
+    owner_uid = st_uid["_uid"].fill_null(0).to_numpy().astype(np.int32)
     owner_hash = _str_hashes(st_act["key"])
 
     # Verify ZERO overlap of ALL owner + decoy keys with W1, NP500, H1, and v4 blocked keys!
