@@ -3,7 +3,7 @@ date: 2026-11-25
 line: c3-iterate
 arm: neural-synth-writer
 status: running
-result: "V3 Q64 prefix parity was bit-exact in 26624, but 60.0% steady process activity under concurrent GPU load missed the 80% gate. Retry registered."
+result: "Blind fitted-K5 v3 nominated 6/204 z_np and 18/534 z_other outside-direct truths vs 5 and 27 for v2. Its z_other MRR ceiling .03933 is below v2's .04423, so the promotion gate is unreachable."
 topics: generation, writer, c3-absent-truth, shortcut-leakage, eval-protocol
 code: scripts/editsearch/c3_neural_synth.py, scripts/editsearch/c3_neural_synth_run.sh, src/casmi/aligned/writer_synth.py
 scratch: data/tmp/c3_neural_synth_20261125
@@ -145,3 +145,29 @@ SHA-256 `7660bfeccb70370476c9bdc0d5981cc9cd834995916d6bdedb14e337aa93f691`.
 Restore that single path with a file symlink and rerun the
 unchanged verifier at the original CPU, GPU and memory
 forecast. The v4 blind arm uses this same verified model.
+
+While the submitted verifier waits for VRAM, run the existing
+raw writer read on the sealed v3 attempts and the same direct
+catalogue tape. This obtains the registered outside-direct and
+issued endpoints independently of rank. The v2 read used
+under one CPU-s in the join at .75 GiB anon. Forecast 4–12
+CPU-s end to end, floor one ordered projection and exact join,
+under 1 GiB anonymous at two CPUs and a 1,600 MiB cap.
+
+CPU 27103 sealed the raw read in 12 wall seconds at .68 GiB
+anonymous. The signed v2 and v3 endpoints share identical
+truth and outside-direct query rows.
+
+| Cohort | Outside-direct raw v2 → v3 | V3 raw gains / losses | Outside-direct issued v2 → v3 | V3 issued gains / losses |
+|---|---:|---:|---:|---:|
+| z_np (204) | 6 → 10 | 6 / 2 | 5 → 6 | 4 / 3 |
+| z_other (534) | 44 → 35 | 15 / 24 | 27 → 18 | 7 / 16 |
+
+The fixed fitted-MSG slate contains three z_other truths.
+Even with a rank of one for every available truth, v3's
+18 additional nominees cap z_other MRR at 21/534 = .03933,
+below v2's verified .04423. The registered requirement for
+no subgroup loss therefore fails before reranking. GPU 27090
+remains queued for the exact diagnostic MRR and Top-25 read.
+[V3 raw read](../../data/tmp/c3_neural_synth_20261125/writer-read/read.json),
+[v2 raw read](../../data/tmp/c3_neural_portfolio_20261125/writer-read/read.json).
