@@ -40,7 +40,7 @@ from casmi.aligned.pack import WriterPack  # noqa: E402
 from casmi.aligned.score import CANDS, Candidates, ListReader, _cuda, plan, write_candidates  # noqa: E402
 from casmi.aligned.wdata import hypothesis_rows  # noqa: E402
 from casmi.aligned.writer import evidence_fields  # noqa: E402
-from casmi.chem import metric_key  # noqa: E402
+from casmi.chem import ELEMENTS, hill, metric_key  # noqa: E402
 from casmi.denovo.fast_decode import GuidedDecodeWorkspace  # noqa: E402
 from casmi.device import cuda_autocast, inference_autocast_dtype  # noqa: E402
 from casmi.e2s.evaluate import SPLIT_QUERIES  # noqa: E402
@@ -256,11 +256,71 @@ def _decode_slices(
     return ids_out, sc_out, done_out, {"seconds": time.monotonic() - t0, "slices": timings}
 
 
+def _norm_hill(f_str: str) -> str:
+    if not f_str:
+        return ""
+    cnt = formula_counts([f_str])[0]
+    return hill(dict(zip(ELEMENTS, map(int, cnt.tolist()), strict=True)))
+
+
+def _apply_formula_routing(
+    cohort_df: pl.DataFrame,
+    top3_f: dict[int, list[str]],
+    routing_path: Path,
+    mode: str,
+) -> tuple[pl.DataFrame, dict[int, list[str]]]:
+    """Override blind top-3 formulas using zero-leak `FormulaHead` routing (`w1_misses_formula_routing.parquet`)."""
+    rdf = pl.read_parquet(routing_path)
+    out_top3 = {k: list(v) for k, v in top3_f.items()}
+    for row in rdf.iter_rows(named=True):
+        q = int(row["qid"])
+        kf = [x for x in (row["k128_f1"], row["k128_f2"], row["k128_f3"]) if x]
+        ff = [x for x in (row["fh_f1"], row["fh_f2"], row["fh_f3"]) if x]
+        if mode == "k128_plus_fh_slot3":
+            picked = list(kf[:2])
+            for cand in ff:
+                if cand not in picked:
+                    picked.append(cand)
+                    break
+            for cand in kf[2:] + ff:
+                if len(picked) >= 3:
+                    break
+                if cand not in picked:
+                    picked.append(cand)
+        elif mode == "fused_logp":
+            picked = [x for x in (row["fused_logp_f1"], row["fused_logp_f2"], row["fused_logp_f3"]) if x]
+        elif mode == "fused_rrf":
+            picked = [x for x in (row["fused_rrf_f1"], row["fused_rrf_f2"], row["fused_rrf_f3"]) if x]
+        elif mode == "fh_only":
+            picked = ff[:3]
+        else:
+            raise ValueError(f"unknown routing mode {mode}")
+        if picked:
+            out_top3[q] = picked[:3]
+    qlist = cohort_df["qid"].to_list()
+    cohort_df = cohort_df.with_columns(
+        blind_f1=pl.Series([out_top3.get(int(q), [""])[0] if out_top3.get(int(q)) else "" for q in qlist]),
+        blind_f2=pl.Series([out_top3[int(q)][1] if len(out_top3.get(int(q), [])) > 1 else "" for q in qlist]),
+        blind_f3=pl.Series([out_top3[int(q)][2] if len(out_top3.get(int(q), [])) > 2 else "" for q in qlist]),
+    )
+    return cohort_df, out_top3
+
+
 def stage_decode(args: argparse.Namespace) -> None:
     pack = WriterPack(args.pack)
     an_store = AnalogStore(args.analog_store)
     cand_store = Candidates(CANDS["w1_all"])
     cohort_df, blind_info = _select_w1_cohort(args.eb_w1, args.fr_w1, n_ctrl=args.n_ctrl, seed=0)
+    top3_f = blind_info["top3_f"]
+    seeds_by_qf = blind_info["seeds_by_qf"]
+    # Also index seeds_by_qf under neutral Hill string so neutral FormulaHead formulas find charged K128 DB seeds!
+    for (q, fm), iks in list(seeds_by_qf.items()):
+        nf = _norm_hill(fm)
+        if nf and (q, nf) not in seeds_by_qf:
+            seeds_by_qf[(q, nf)] = iks
+    if args.formula_routing is not None and args.routing_mode != "k128":
+        cohort_df, top3_f = _apply_formula_routing(cohort_df, top3_f, args.formula_routing, args.routing_mode)
+        print(f"[routing] applied {args.routing_mode} from {args.formula_routing}", flush=True)
 
     ev = pack.queries.filter(set="eval")
     mol_id_map = dict(read_queries(SPLIT_QUERIES).select("qid", "mol_id").iter_rows())
@@ -275,9 +335,6 @@ def stage_decode(args: argparse.Namespace) -> None:
     pack_qids = np.array([by_mol_pq[int(mol_id_map[int(q)])] for q in qids.tolist()], dtype=np.int64)
     an_list = _load_analog_list(args.analog_store, "eval", "mixed", pack_qids)
     assert an_list is not None
-
-    top3_f = blind_info["top3_f"]
-    seeds_by_qf = blind_info["seeds_by_qf"]
 
     # Build per-slice formula strings + DB seed ik14 lists (strictly blind!)
     n = len(qids)
@@ -306,9 +363,13 @@ def stage_decode(args: argparse.Namespace) -> None:
         slice_kinds.append(skind)
         slice_seed_iks.append(s_list)
 
-    # Oracle extra cohort: only misses where blind_f1 != truth_formula (for exact oracle upper bound!)
-    oracle_mask = (cohort_df["cohort"] != "present_ctrl") & (cohort_df["blind_f1"] != cohort_df["truth_formula"])
-    oracle_idx = np.flatnonzero(oracle_mask.to_numpy())
+    # Oracle extra cohort: only misses where neutral(blind_f1) != neutral(truth_formula) (for exact oracle upper bound!)
+    bf1_norm = [_norm_hill(str(s)) for s in cohort_df["blind_f1"].to_list()]
+    tf_norm = [_norm_hill(str(s)) for s in cohort_df["truth_formula"].to_list()]
+    oracle_mask = (cohort_df["cohort"].to_numpy() != "present_ctrl") & np.array(
+        [a != b for a, b in zip(bf1_norm, tf_norm, strict=True)], dtype=bool
+    )
+    oracle_idx = np.flatnonzero(oracle_mask)
     oracle_seed_iks: list[list[str]] = []
     for qi in oracle_idx.tolist():
         q = int(qids[qi])
@@ -724,6 +785,8 @@ def main() -> None:
     ap.add_argument("--teacher-ckpt", type=Path, default=DEFAULT_TEACHER_CKPT)
     ap.add_argument("--eb-w1", type=Path, default=DEFAULT_EB_W1)
     ap.add_argument("--fr-w1", type=Path, default=DEFAULT_FR_W1)
+    ap.add_argument("--formula-routing", type=Path, default=None, help="Optional FormulaHead routing parquet (w1_misses_formula_routing.parquet)")
+    ap.add_argument("--routing-mode", choices=("k128", "k128_plus_fh_slot3", "fused_logp", "fused_rrf", "fh_only"), default="k128")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--draws-per-slice", type=int, default=64)
     ap.add_argument("--q-batch", type=int, default=32)

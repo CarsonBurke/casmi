@@ -95,6 +95,13 @@ PANEL_CFG = {
         "cands": ROOT / "data/tmp/writer_lossless_20261123/cands/np500_db",
         "baseline_port": ROOT / "data/tmp/writer_analog_20261124/c3_portfolio_v4_24k/portfolio/np500_w0p00_canon.parquet",
     },
+    "w1_pa": {
+        "analog_panel": "eval",
+        "db_parquet": ROOT / "data/tmp/lead_ideas_20261126/frontier_w1_rows.parquet",
+        "e2e_parquet": None,
+        "cands": CANDS["w1_all"],
+        "baseline_port": ROOT / "data/tmp/writer_analog_20261124/w1_c3_rescue_v4_24k/blind_top3_top48.parquet",
+    },
 }
 
 
@@ -103,6 +110,30 @@ def _mol_smiles(pack: WriterPack, mol_idx: int) -> str:
     a, b = int(pack.sp_off[sp]), int(pack.sp_off[sp + 1])
     toks = pack.vocab.tokens
     return "".join(toks[int(t)] for t in pack.sp_tok[a + 1 : b - 1])
+
+
+def _load_w1_pa(pack: WriterPack, max_spectra: int = 9):
+    """Load all 531 W1 strict parent-absent misses with strictly BLIND top-1 formula (zero truth-formula peeking!)."""
+    from casmi.e2s.evaluate import SPLIT_QUERIES
+    from casmi.inverse.annotate import formula_counts
+    from casmi.queries import read_queries
+    from scripts.aligned.w1_c3_rescue import DEFAULT_EB_W1, DEFAULT_FR_W1, _select_w1_cohort
+
+    cohort_df, _ = _select_w1_cohort(DEFAULT_EB_W1, DEFAULT_FR_W1, n_ctrl=0, seed=0)
+    pa = cohort_df.filter(pl.col("cohort") == "parent_absent").sort("qid")
+    qids = pa["qid"].to_numpy().astype(np.int64)
+    # Strictly BLIND top-1 formula from K128 full_analog_mixed (fallback CH4 if empty)
+    f_strs = [str(f) if f else "CH4" for f in pa["blind_f1"].to_list()]
+    formulas = formula_counts(f_strs).astype(np.int16)
+
+    ev = pack.queries.filter(set="eval")
+    mol_id_map = dict(read_queries(SPLIT_QUERIES).select("qid", "mol_id").iter_rows())
+    by_mol_sp = {int(m): np.asarray(rows, np.int64)[:max_spectra] for m, rows in ev.select("mol_id", "spectra").iter_rows()}
+    by_mol_pq = {int(m): int(pq) for m, pq in ev.select("mol_id", "qid").iter_rows()}
+    spectra = [by_mol_sp[int(mol_id_map[int(q)])] for q in qids.tolist()]
+    pack_qids = np.array([by_mol_pq[int(mol_id_map[int(q)])] for q in qids.tolist()], dtype=np.int64)
+    meta = pa.select("qid", pl.col("truth_key").alias("key")).with_columns(pack_qid=pl.Series(pack_qids))
+    return pack, qids, formulas, spectra, meta
 
 
 def _load_panel(panel: str, pack: WriterPack, max_spectra: int = 9):
@@ -114,6 +145,8 @@ def _load_panel(panel: str, pack: WriterPack, max_spectra: int = 9):
         spectra = [s for s, k in zip(spectra, keep.tolist(), strict=True) if k]
         meta = meta.filter(pl.col("pool") == "z_np")
         return pack, qids, formulas, spectra, meta
+    if panel == "w1_pa":
+        return _load_w1_pa(pack, max_spectra)
     return _load_np500(pack.vocab, PEAKS_LOSSLESS, max_spectra)
 
 
@@ -143,16 +176,24 @@ def stage_prep(args: argparse.Namespace) -> None:
         pcfg = PANEL_CFG[panel]
         _, qids, formulas, _, meta = _load_panel(panel, pack)
         truth_keys = meta["key"].to_list()
-        an_list = _load_analog_list(an_store.path, pcfg["analog_panel"], "mixed", qids)
+        an_qids = meta["pack_qid"].to_numpy() if "pack_qid" in meta.columns else qids
+        an_list = _load_analog_list(an_store.path, pcfg["analog_panel"], "mixed", an_qids)
         assert an_list is not None
 
-        db_df = pl.read_parquet(pcfg["db_parquet"], columns=["qid", "ik14", "is_true", "writer_canon"]).filter(~pl.col("is_true"))
-        if pcfg["e2e_parquet"] is not None and pcfg["e2e_parquet"].exists():
-            e2e = pl.read_parquet(pcfg["e2e_parquet"], columns=["qid", "ik14", "score"])
-            db_df = db_df.join(e2e, on=["qid", "ik14"], how="inner")
-            scol = "score"
+        if panel == "w1_pa":
+            db_df = (
+                pl.read_parquet(pcfg["db_parquet"], columns=["qid", "ik14", "is_true", "full_analog_mixed"])
+                .filter(~pl.col("is_true") & pl.col("qid").is_in(qids.tolist()))
+            )
+            scol = "full_analog_mixed"
         else:
-            scol = "writer_canon"
+            db_df = pl.read_parquet(pcfg["db_parquet"], columns=["qid", "ik14", "is_true", "writer_canon"]).filter(~pl.col("is_true"))
+            if pcfg["e2e_parquet"] is not None and pcfg["e2e_parquet"].exists():
+                e2e = pl.read_parquet(pcfg["e2e_parquet"], columns=["qid", "ik14", "score"])
+                db_df = db_df.join(e2e, on=["qid", "ik14"], how="inner")
+                scol = "score"
+            else:
+                scol = "writer_canon"
         top_db = (
             db_df.filter(pl.col(scol).is_not_null())
             .sort(["qid", scol], descending=[False, True], nulls_last=True)
@@ -423,8 +464,9 @@ def stage_decode(args: argparse.Namespace) -> None:
             qids, formulas = cz["qids"], cz["formulas"]
             evidence = _staged_evidence(args, panel, qids, formulas, selected, need_keys)
         else:
-            acquired, qids, formulas, spectra, _ = _load_panel(panel, pack, wcfg.spectra)
-            evidence = _query_evidence(pack, acquired, wcfg, an_store, panel, qids, formulas, spectra, selected)
+            acquired, qids, formulas, spectra, meta = _load_panel(panel, pack, wcfg.spectra)
+            an_qids = meta["pack_qid"].to_numpy() if "pack_qid" in meta.columns else qids
+            evidence = _query_evidence(pack, acquired, wcfg, an_store, panel, an_qids, formulas, spectra, selected)
 
         M = len(pair_qi)
         L = dcfg.max_edit_len
@@ -785,7 +827,7 @@ def main() -> None:
     ap.add_argument("--analog-store", type=Path, default=DEFAULT_ANALOG)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--query-roster", type=Path, help="blind panel/qid/spectra roster for a sealed Hop-2 core pack")
-    ap.add_argument("--panels", nargs="+", default=["z_np", "np500"], choices=["z_np", "np500"])
+    ap.add_argument("--panels", nargs="+", default=["z_np", "np500"], choices=["z_np", "np500", "w1_pa"])
     ap.add_argument("--max-cores", type=int, default=8)
     ap.add_argument("--min-frac", type=float, default=0.40)
     ap.add_argument("--deep-strip", action="store_true")
