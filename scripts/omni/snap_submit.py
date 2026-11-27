@@ -6,8 +6,8 @@ planned against while anyone keeps landing CPU-tested changes in the live tree.
         -- COMMAND ...
     snap_submit.py --prune
 
-The code (`FROZEN`: src, tests, scripts, configs, pyproject.toml, as git lists them) is copied to .snap/<hash>/ in
-the worktree (gitignored). <hash> is the first 12 hex digits of a SHA-256 over the code's relative paths and
+The files in `FROZEN` are copied to .snap/<hash>/ in the worktree (gitignored).
+This includes the image requirements used by local Kaggle rehearsals. <hash> is the first 12 hex digits of a SHA-256 over the code's relative paths and
 bytes, so an unchanged tree reuses its snapshot. The snapshot also holds `data` and `runs` as links to this
 worktree's targets. Modules find them as ROOT / "data" from their own file (ROOT = parents[N]), relative data/ and
 runs/ paths resolve, and outputs land where the live tree's would. The snapshots sit outside data/, so those links
@@ -74,7 +74,7 @@ from pathlib import Path
 
 _HOME = Path(__file__).resolve().parents[2]  # the worktree, or a snapshot of it at <worktree>/.snap/<hash>
 TREE = _HOME.parents[1] if _HOME.parent.name == ".snap" else _HOME
-FROZEN = ("src", "tests", "scripts", "configs", "pyproject.toml")
+FROZEN = ("src", "tests", "scripts", "configs", "pyproject.toml", "kaggle/image-requirements.txt")
 LINKS = ("data", "runs")
 SNAP = TREE / ".snap"
 KEEP = 24 * 3600  # seconds a snapshot no live job uses is kept

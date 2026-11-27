@@ -241,3 +241,22 @@ pipeline), and 27196 (same-run GPU fault) are on the shared
 GPU queue. The first became the protected job while live
 co-resident declarations still prevented admission. This
 entry will add the complete-run receipts after admission.
+
+27194 stopped before C3 scoring because the retained capture
+checks its graph row IDs against the absolute v5 cache root
+and generation. The first diagnostic supplied the project's
+shared cache. Retry the frozen diagnostic through a private
+bind mount of a reflink of the exact v5 cache at its original
+path. The cold whole-pipeline run creates a synchronized
+capture and cache in its own scratch tree.
+
+27195 exited at local image setup: the GPU snapshot omitted
+the tracked Kaggle image requirements, which local_e2e resolves
+relative to the snapshot. Include that exact file in the frozen
+run. It changes the rehearsal environment inputs only. Keep the
+R3 runtime package and release hashes.
+
+Replacement jobs use snapshot `0afe7d5d781f`: 27209 cold,
+27211 same-run fault after the cold exit, and 27212 independent
+retained-parent replay. The package and release hashes are the
+same as R3 above.
