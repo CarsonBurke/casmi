@@ -321,14 +321,14 @@ class MultiScanBagEncoder(nn.Module):
         pair_idx = (idx_i * S + idx_j).reshape(B * H, P * P)
         p_bias = sb.reshape(B * H, S * S).gather(1, pair_idx).view(B, H, P, P)
         eye_p = torch.eye(P, device=x.device, dtype=torch.bool)[None, None, :, :]
-        p_bias = p_bias.masked_fill(~(valid[:, None, None, :] | eye_p), _neg_mask(x.dtype))
+        p_bias = p_bias.masked_fill(~(valid[:, None, None, :] | eye_p), _neg_mask(p_bias.dtype))
 
         for blk in self.blocks:
             x = blk(x, self.rope, cos, sin, valid, si, sb, repeat_k=1, precomputed_attn_bias=p_bias)
         qp = self.ln(x) * valid[..., None].to(x.dtype)
 
-        att = self.pool_q(qp).masked_fill(~valid[..., None], -1e9)
-        pw = F.softmax(att.float(), dim=1).to(qp.dtype)  # (B, P, 4)
+        att = self.pool_q(qp).float().masked_fill(~valid[..., None], -1e9)
+        pw = F.softmax(att, dim=1).to(qp.dtype)  # (B, P, 4)
         pooled = torch.einsum("bph,bpd->bhd", pw, qp).reshape(B, -1)
         z_spec = F.normalize(self.embed_out(pooled.float()), dim=-1, eps=1e-6)
         return qp, z_spec, cos, sin, sb
@@ -1120,8 +1120,8 @@ class TreeCrossFormer(nn.Module):
                 x, a = layer(x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, self.cross_rope, cos_p, sin_p, B_q, C, cand_valid)
 
         x_ln = self.peak_ln(x)
-        att = self.peak_pool(x_ln).masked_fill(~p_valid_pair[..., None], -1e9)
-        pw = F.softmax(att.float(), dim=1).to(x_ln.dtype)
+        att = self.peak_pool(x_ln).float().masked_fill(~p_valid_pair[..., None], -1e9)
+        pw = F.softmax(att, dim=1).to(x_ln.dtype)
         h_peak = self.peak_out(torch.einsum("nph,npd->nhd", pw, x_ln).reshape(N_pair, -1))
         h_atom_delta = ((a - a_init) * a_valid[..., None].to(a.dtype)).sum(dim=1) / n_atoms.clamp(min=1.0)[:, None].to(a.dtype)
         h_flat = h_peak + self.atom_delta_proj(h_atom_delta)
