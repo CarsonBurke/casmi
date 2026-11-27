@@ -919,6 +919,9 @@ def score_active_engines(
         kw_dir = str(ROOT / "kaggle/writer")
         if kw_dir not in sys.path:
             sys.path.insert(0, kw_dir)
+        from casmi import compile_cache
+
+        wr_threads = min(max(workers, 1), compile_cache.grant())
         w4, w4_pmi, w5, w5_pmi, wr_rep = _score_writers_db_live(
             writer_v5_ckpt,
             writer_v4_ckpt,
@@ -927,7 +930,7 @@ def score_active_engines(
             sub,
             queries,
             dev,
-            workers,
+            wr_threads,
             work_dir / "writer_scratch",
         )
         df_wr = sub.select(*KEYS).with_columns(
