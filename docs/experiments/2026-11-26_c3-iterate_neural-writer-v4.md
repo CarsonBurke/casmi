@@ -75,3 +75,13 @@ profile lease used 50 seconds, 10.2 GiB device peak and 2.3
 GiB peak anonymous. Replay 27089 uses the qualified geometry
 and 13.3 GiB measured-margin reservation.
 [GPU qualification](../../data/tmp/c3_neural_writer_v4_20261126/profile.json).
+
+## 2026-11-26 · Raw endpoint before native ranking
+
+Once the v4 writer ledger seals, run the same exact outside-
+direct and issued-support read as v2 and v3. The v3 read took
+12 wall seconds and .68 GiB peak anonymous on two CPUs.
+Forecast 4–12 CPU-s, with one projection and exact join as
+the work floor, 1,600 MiB and a 60-second cap. Compute each
+subgroup's best possible MRR from its complete sealed roster
+before interpreting the independent scores.
