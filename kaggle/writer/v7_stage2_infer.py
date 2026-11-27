@@ -284,6 +284,7 @@ def _score_treecross_live(
     packed_dir: Path,
     spectra_dir: Path,
     fp_dir: Path,
+    adducts_path: Path,
     cands_df: pl.DataFrame,
     queries_df: pl.DataFrame,
     library_sidecar,
@@ -292,7 +293,7 @@ def _score_treecross_live(
     """Run live `TreeCross-v7b-rag` scoring (backbone + full-bag RAG) under T4-FP16 or BF16."""
     import torch
 
-    from casmi.treecross.eval import PackedEvalMols, score_panel
+    from casmi.treecross.eval import score_panel
     from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer
 
     t0 = time.monotonic()
@@ -304,25 +305,27 @@ def _score_treecross_live(
     del ck
     model = model.to(device).eval()
 
-    mols = PackedEvalMols(packed_dir, fp_dir)
     tc_cands = cands_df.select(pl.col("qid").cast(pl.Int64), pl.col("row").cast(pl.Int64), "formula")
     tc_queries = queries_df.select(pl.col("qid").cast(pl.Int64), "spectra")
     scored = score_panel(
         model,
-        mols,
-        spectra_dir,
-        tc_cands,
         tc_queries,
-        device=device,
+        tc_cands,
+        spectra_dir,
+        packed_dir,
+        fp_dir,
+        device,
         batch_queries=4,
         chunk_cands=64,
         library_sidecar=library_sidecar,
+        adducts_path=adducts_path,
     )
     tc_norag = scored["tc_score"].cast(pl.Float64).to_numpy()
     tc_bi = scored["tc_bi"].cast(pl.Float64).to_numpy()
-    tc_rag = scored["tc_rag"].cast(pl.Float64).to_numpy() if "tc_rag" in scored.columns else tc_norag.copy()
+    rag_col = "tc_rag_score" if "tc_rag_score" in scored.columns else ("tc_rag" if "tc_rag" in scored.columns else None)
+    tc_rag = scored[rag_col].cast(pl.Float64).to_numpy() if rag_col is not None else tc_norag.copy()
     peak_gib = torch.cuda.max_memory_reserved(device) / 2**30
-    del model, mols
+    del model
     gc.collect()
     torch.cuda.empty_cache()
     return tc_norag, tc_rag, tc_bi, {
@@ -330,7 +333,7 @@ def _score_treecross_live(
         "peak_vram_gib": round(peak_gib, 3),
         "rows_scored": int(np.isfinite(tc_norag).sum()),
         "rag_rows_scored": int(np.isfinite(tc_rag).sum()),
-        "rag_enabled": library_sidecar is not None,
+        "rag_enabled": rag_col is not None,
     }
 
 
@@ -680,12 +683,13 @@ def run_stage2_v7(
             workers,
         )
 
-        # Engine 3: TreeCross-v7b-rag (T4-FP16 + full-bag LibrarySidecar RAG)
+        # Engine 3: TreeCross-v7b-rag (T4-FP16 + full-bag LibrarySidecar RAG, zero repo corpus path!)
         tc_norag, tc_rag, tc_bi, tc_rep = _score_treecross_live(
             bundle / eng["treecross"]["bundle_relpath"],
             mat_dir / "packed",
             mat_dir / "spectra",
             fp_dir,
+            query_store_dir / "adducts.txt",
             cands_df,
             mat_queries,
             tc_lib_sidecar,

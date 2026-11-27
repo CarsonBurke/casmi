@@ -196,12 +196,17 @@ class PackedEvalMols:
         }
 
 
-def _load_adduct_deltas() -> np.ndarray:
-    sp = SpectrumStore(ROOT / "data/corpus/spectra_store")
-    n = len(sp.adducts.charge)
+def _load_adduct_deltas(adducts_path: Path | None = None) -> np.ndarray:
+    if adducts_path is not None:
+        from casmi.spectra import AdductVocab
+
+        adducts = AdductVocab([ln.strip() for ln in adducts_path.read_text().splitlines() if ln.strip()])
+    else:
+        adducts = SpectrumStore(ROOT / "data/corpus/spectra_store").adducts
+    n = len(adducts.charge)
     out = np.full((n + 1, 2), np.nan, dtype=np.float64)
     for a in range(n):
-        out[a] = ion_deltas(int(sp.adducts.charge[a]), float(sp.adducts.carrier_mass[a]))
+        out[a] = ion_deltas(int(adducts.charge[a]), float(adducts.carrier_mass[a]))
     return out
 
 
@@ -227,6 +232,7 @@ def score_panel_with_cache(
     disable_mist_bias: bool = False,
     library_sidecar: LibrarySidecar | None = None,
     return_h_base: bool = False,
+    adducts_path: Path | None = None,
 ) -> tuple[pl.DataFrame, np.ndarray | None, dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]]:
     """Score any eval panel with TreeCrossFormer, optionally caching `h_base` and running full-bag copy-closed RAG."""
     cfg = model.cfg
@@ -235,7 +241,7 @@ def score_panel_with_cache(
     A = max(cfg.a_max, 96)
     need_cache = bool(return_h_base or (library_sidecar is not None and model.lib_readout is not None))
     mols = PackedEvalMols(packed_dir, fp_sidecar_dir)
-    add_deltas = _load_adduct_deltas()
+    add_deltas = _load_adduct_deltas(adducts_path)
 
     sp_off = np.load(spectra_dir / "off.npy", mmap_mode="r")
     sp_mz = np.load(spectra_dir / "mz.npy", mmap_mode="r")
@@ -642,6 +648,7 @@ def score_panel(
     disable_tree_bias: bool = False,
     disable_mist_bias: bool = False,
     library_sidecar: LibrarySidecar | None = None,
+    adducts_path: Path | None = None,
 ) -> pl.DataFrame:
     df, _, _ = score_panel_with_cache(
         model,
@@ -663,6 +670,7 @@ def score_panel(
         disable_mist_bias=disable_mist_bias,
         library_sidecar=library_sidecar,
         return_h_base=False,
+        adducts_path=adducts_path,
     )
     return df
 
