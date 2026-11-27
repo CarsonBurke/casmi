@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: c3-iterate
 arm: neural-writer-v4
-status: planned
-result: unknown
+status: running
+result: "V4 passed 15-role admission and sealed six-column features for 3,816 frozen blind prompts and 2,202 exact measured donor scans. GPU qualification queued."
 topics: generation, writer, c3-absent-truth, shortcut-leakage, eval-protocol
 code: scripts/editsearch/c3_neural_context_v2.py, scripts/editsearch/c3_neural_synth_run.sh, src/casmi/aligned/writer_synth.py
 scratch: data/tmp/c3_neural_writer_v4_20261126
@@ -56,3 +56,14 @@ The frozen verifier reuses exact v2 graph-scan and ordered-bag
 scores. Forecast 35–110 CPU-s for geometry (floor 25), 55–160
 lease-s for score (floor 30 useful GPU-s), 6 GiB VRAM. Two
 late signed reads need 4–20 CPU-s and under 1.4 GiB anonymous.
+
+CPU 27071 passed 15 tests. Admission 27073 verified all roles
+and array bytes in 14 wall seconds and .57 GiB anonymous.
+CPU 27075 projected 13,443 occupied slots in 24 wall seconds
+and .67 GiB anonymous, with nonzero absent weight in 11,752
+slots. The four archived features compare exactly at decoder
+entry and the new slot-kind is zero. The pinned verifier
+snapshot matches all five archived scoring module hashes.
+GPU 27078 is queued for the representative Q64 qualification.
+[Admission](../../data/tmp/c3_neural_writer_v4_20261126/admission.json),
+[measured feature seal](../../data/tmp/c3_neural_writer_v4_20261126/context-v2/features.json).
