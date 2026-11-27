@@ -39,8 +39,7 @@ PLANS = Path(os.environ.get("CASMI_CACHE_ROOT") or ROOT / "data/cache") / "omni-
 
 
 def file_identity(path: Path) -> list[int]:
-    st = path.stat()
-    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+    return receipt.file_identity(path)
 
 
 def file_tree(path: Path) -> list[Path]:

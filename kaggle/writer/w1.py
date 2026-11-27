@@ -55,6 +55,7 @@ from pathlib import Path
 
 import polars as pl
 
+C3_PARENT = "CASMI_C3_PARENT"
 LEDGER = "CASMI_LEDGER"  # the kernel's ledger of the run's levels and fallbacks (`casmi.submit.LEDGER`'s format)
 KEYS = ["qid", "ik14"]
 FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "generated")  # provenance a slot-fill stage reads (casmi.aligned.serve)
@@ -319,6 +320,23 @@ def probed(chosen: pl.DataFrame, table: pl.DataFrame, cands: pl.DataFrame, probe
     return out
 
 
+def local_c3_parent(incumbent: pl.DataFrame, raw: pl.DataFrame, chosen: pl.DataFrame,
+                    args: argparse.Namespace) -> None:
+    """Seal the pure legacy handoff before this GPU-owning process exits."""
+    if os.environ.get(C3_PARENT) != "1":
+        return
+    policy = {"top": 500, "weight": 2, "policy": "fused"}
+    arguments = json.loads((args.release / "casmi-writer.json").read_text())["arguments"]
+    if any(arguments.get(k) != v for k, v in policy.items()):
+        raise ValueError("C3 requires the qualified pure legacy +2q parent")
+    parent = args.work / "c3-parent.parquet"
+    acquired = incumbent.join(raw.select(*KEYS, "formula"), on=KEYS, validate="1:1", maintain_order="left")
+    if len(acquired) != len(incumbent):
+        raise ValueError("legacy +2q parent lost candidate or formula identities")
+    acquired.write_parquet(parent)
+    chosen.write_parquet(args.work / "c3-baseline.parquet")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--release", type=Path, required=True, help="the writer release: casmi-writer.json, run/best.pt")
@@ -342,6 +360,7 @@ def main() -> None:
     def top_answers(cands: pl.DataFrame, score: str, workers: int) -> pl.DataFrame:
         if args.keep is not None:
             plain.append(answers(cands, score, workers))
+        writer_ready = False
         try:
             faults = os.environ.get("CASMI_FAULT", "").split(",")  # `casmi.submit.FAULT`'s injection, for the writer
             if "kill-writer" in faults:
@@ -349,11 +368,20 @@ def main() -> None:
             if "writer" in faults:
                 raise RuntimeError("writer: injected fault (CASMI_FAULT)")
             table = staged(cands, args)
+            writer_ready = True
         except Exception as error:
             fell_back("writer", error)
             table = cands
         chosen = answers(table, score, workers)
-        return chosen if probe is None else probed(chosen, table, cands, probe, args.test)
+        if probe is None:
+            if not writer_ready:
+                return chosen
+            try:
+                local_c3_parent(table, cands, chosen, args)
+            except Exception as error:
+                fell_back("c3_handoff", error)
+            return chosen
+        return probed(chosen, table, cands, probe, args.test)
 
     def write_submission(chosen: pl.DataFrame, queries: pl.DataFrame, sample: Path, out: Path) -> None:
         if args.keep is not None:

@@ -197,3 +197,38 @@ def test_stage3_receipt_rejects_legacy_r_only_objective_change():
     opt_tg = train_s3._stage3_optimizer_config(cfg_tg)
     assert opt_tg["truth_gauge_weight"] == 0.25
     assert opt_tg != opt_split
+
+
+def test_stage3_receipt_binds_fast_counted_fit():
+    slow = train_s3._stage3_optimizer_config(train_s3.Stage3TrainConfig())
+    fast = train_s3._stage3_optimizer_config(train_s3.Stage3TrainConfig(fast_counted_fit=True))
+    assert "fast_counted_fit" not in slow
+    assert fast == slow | {"fast_counted_fit": True}
+
+
+def test_counted_native_extents_preserve_graph_indices_and_transport():
+    from casmi.omni.contracts import OmniShape
+
+    shape = OmniShape(rows=32, row_len=256, chunks=256, chunk_len=16, mols=64, atoms=8192,
+                      bonds=64, formulas=512, frags=512, codes=128, uspectra=1, upeaks=1,
+                      spectra=2, item_rows=64, pairs=64, peaks=64, edges=64)
+    v = {
+        "chunk_row": torch.arange(shape.chunks),
+        "formulas": torch.arange(shape.formulas * 2).view(shape.formulas, 2),
+        "formula_mass": torch.arange(shape.formulas, dtype=torch.float64),
+        "m_tok0": torch.arange(shape.mols) * 128,
+        "m_slot0": torch.arange(shape.mols),
+        "frag_formula": torch.arange(shape.frags) % shape.formulas,
+    }
+    compact, live = train_s3._compact_native_extents(v, shape, 74, 91)
+    assert live == replace(shape, chunks=96, formulas=128)
+    for name, tensor in compact.items():
+        assert tensor.data_ptr() == v[name].data_ptr()
+    assert torch.equal(compact["chunk_row"], v["chunk_row"][:96])
+    assert torch.equal(compact["formulas"], v["formulas"][:128])
+    assert torch.equal(compact["formula_mass"], v["formula_mass"][:128])
+    assert compact["m_tok0"] is v["m_tok0"]
+    assert compact["m_slot0"] is v["m_slot0"]
+    assert compact["frag_formula"] is v["frag_formula"]
+    with pytest.raises(ValueError, match="live chunks"):
+        train_s3._compact_native_extents(v, shape, 257, 91)

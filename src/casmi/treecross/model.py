@@ -34,11 +34,10 @@ from casmi.forward.model import MoleculeEncoder as GraphEncoder
 from casmi.inverse.annotate import A_MATCHED, N_ELEMENTS, RDBE_WEIGHT
 from casmi.inverse.fingerprint import FP_DIM
 from casmi.inverse.fragments import N_FRAGMENT_CODES, N_FRAGMENT_STATS
-from casmi.inverse.model import Fourier, N_ANN_FEATURES, annotation_features
+from casmi.inverse.model import N_ANN_FEATURES, Fourier, annotation_features
 from casmi.isoformer.library import LibraryDonorReadout, LibraryEvidence, LibraryReadoutOut
 from casmi.isoformer.model import CandComparativeBlock, MassRoPE, PeakAttnBlock, ReLU2, _neg_mask
 from casmi.molgraph import graph_pairs
-from casmi.spectra import MAX_CE_VALUES
 
 # Indices of key organic/NP elements in `casmi.chem.ELEMENTS`:
 # ("C", "H", "N", "O", "P", "S", "F", "Cl", "Br", "I", ...)
@@ -85,6 +84,7 @@ class TreeCrossConfig:
     use_cleaved_bond: bool = True
     use_intensity_budget: bool = True
     use_yield_head: bool = False
+    use_view_bridge: bool = False
     frag_dropout: float = 0.0
     use_library_rag: bool = False
     rag_dropout: float = 0.25
@@ -105,6 +105,11 @@ class TreeCrossOut(NamedTuple):
     frag_dropped: torch.Tensor | None = None  # (B_q,) bool group-level frag_dropout mask
     lib_out: LibraryReadoutOut | None = None  # optional copy-closed spectral-library RAG readout (`v6b`)
     h_base: torch.Tensor | None = None  # optional pre-RAG CrossHead representation `(B_q, C, d_cross)`
+    z_bridge_a: torch.Tensor | None = None  # (B_br, d_embed) DualPol-Bridge view A embedding
+    z_bridge_b: torch.Tensor | None = None  # (B_br, d_embed) DualPol-Bridge view B embedding
+    z_spec_cv: torch.Tensor | None = None  # (B_cv, d_embed) disjoint cross-view embedding
+    score_cv: torch.Tensor | None = None  # (B_cv, C) disjoint cross-view CrossHead logits
+    log_tau_view: torch.Tensor | None = None  # () learnable DualPol-Bridge InfoNCE temperature
 
 
 class NormalizedFpEncoder(nn.Module):
@@ -454,7 +459,7 @@ class CrossAttn(nn.Module):
         any_kv = kv_valid.any(dim=-1, keepdim=True)
         safe_kv = kv_valid | (~any_kv & (torch.arange(kv.shape[1], device=kv.device)[None, :] == 0))
         if attn_bias is not None:
-            bias = attn_bias.to(q.dtype).masked_fill(~safe_kv[:, None, None, :], _neg_mask(q.dtype))
+            bias = attn_bias.to(q.dtype).masked_fill(~safe_kv[:, None, None, :], _neg_mask(q.dtype)).contiguous()
             a = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
         else:
             a = F.scaled_dot_product_attention(q, k, v, attn_mask=safe_kv[:, None, None, :])
@@ -675,6 +680,7 @@ class TreeCrossFormer(nn.Module):
 
         # Cross-formula InfoNCE learnable temperature (clamped <= log(25))
         self.log_tau_bi = nn.Parameter(torch.tensor(math.log(14.0)))
+        self.log_tau_view = nn.Parameter(torch.tensor(math.log(14.0))) if cfg.use_view_bridge else None
 
         # Upgraded training-only detached PoE structure-prior absorber (DISCARDED at eval!)
         # Reads `[z_mol, a_mean, log1p(n_atoms), log1p(n_frags)]` detached so it absorbs 100% of static priors.
@@ -969,7 +975,7 @@ class TreeCrossFormer(nn.Module):
             y_hat = self.yield_head(u_yield).squeeze(-1)  # (N_pair, P)
             yield_logits = y_hat.view(B_q, C, P)
 
-            with torch.autocast(x_dev := y_hat.device.type, enabled=False):
+            with torch.autocast(y_hat.device.type, enabled=False):
                 S_cap = max(1, int(n_scans_cap))
                 si_c = si_pair.clamp(0, S_cap - 1)
                 ar_s = torch.arange(S_cap, device=y_hat.device)
@@ -1215,6 +1221,73 @@ class TreeCrossFormer(nn.Module):
                 use_reentrant=False,
             )
 
+        # 3b. Optional DualPol-Bridge dedicated disjoint spectrum views (MultiScanBagEncoder ONLY -> ~4 ms/step!)
+        z_bridge_a = None
+        z_bridge_b = None
+        if "br_mz" in batch:
+            _, z_br, _, _, _ = self.spec(
+                batch["br_mz"],
+                batch["br_pmz"],
+                batch["br_w"],
+                batch["br_peak_valid"],
+                batch["br_scan_idx"],
+                batch["br_adduct"],
+                batch["br_polarity"],
+                batch["br_ce"],
+                batch["br_s_valid"],
+                batch["br_s_add"],
+                batch["br_s_pol"],
+                batch["br_s_ce"],
+                batch["br_s_energy"],
+            )
+            half_br = z_br.shape[0] // 2
+            z_bridge_a = z_br[:half_br]
+            z_bridge_b = z_br[half_br : 2 * half_br]
+
+        # 3c. Optional DualPol-Bridge disjoint cross-view CrossHead pass (`B_cv` partner views over same candidate slate!)
+        z_spec_cv = None
+        score_cv = None
+        if "cv_mz" in batch and "cv_q_idx" in batch:
+            cv_idx = batch["cv_q_idx"].long()
+            qp_cv, z_spec_cv, _, _, _ = self.spec(
+                batch["cv_mz"],
+                batch["cv_pmz"],
+                batch["cv_w"],
+                batch["cv_peak_valid"],
+                batch["cv_scan_idx"],
+                batch["cv_adduct"],
+                batch["cv_polarity"],
+                batch["cv_ce"],
+                batch["cv_s_valid"],
+                batch["cv_s_add"],
+                batch["cv_s_pol"],
+                batch["cv_s_ce"],
+                batch["cv_s_energy"],
+            )
+            cv_fc = batch["cv_frag_code"]
+            cv_fs = batch["cv_frag_stat"]
+            cv_fa = batch["cv_frag_atoms"]
+            cv_fd = frag_dropped[cv_idx] if frag_dropped is not None else None
+            if cv_fd is not None:
+                keep_cv = ~cv_fd
+                cv_fc = cv_fc * keep_cv[:, None, None].to(cv_fc.dtype)
+                cv_fs = cv_fs * keep_cv[:, None, None, None].to(cv_fs.dtype)
+                cv_fa = cv_fa & keep_cv[:, None, None, None]
+            cv_s_cap = int(batch["cv_s_valid"].shape[1])
+
+            score_cv, _, _, _ = self._score_cross(
+                qp_cv, batch["cv_mz"], batch["cv_pmz"], batch["cv_w"], batch["cv_peak_valid"],
+                batch["cv_scan_idx"], batch["cv_adduct"], batch["cv_polarity"], batch["cv_ce"], batch["cv_ann"],
+                cv_s_cap,
+                mol_atoms, mol_atom_valid, mol_bond_adj, mol_is_hetero, mol_n_frags,
+                cand_mol[cv_idx], cand_valid[cv_idx],
+                cv_fc, cv_fs, cv_fa,
+                frag_dropped=cv_fd,
+                disable_tree_bias=disable_tree_bias,
+                disable_mist_bias=disable_mist_bias,
+                checkpoint_layers=self.cfg.grad_checkpoint_layers,
+            )
+
         # 4. Training-only detached PoE prior absorber (reads `[z_mol, a_mean, log1p(n_atoms), log1p(n_frags)]`)
         flat_cm = cand_mol.clamp(0, N_mol - 1).reshape(-1)
         with torch.autocast(mz.device.type, enabled=False):
@@ -1255,4 +1328,9 @@ class TreeCrossFormer(nn.Module):
             frag_dropped=frag_dropped,
             lib_out=lib_out,
             h_base=h_base_out,
+            z_bridge_a=z_bridge_a,
+            z_bridge_b=z_bridge_b,
+            z_spec_cv=z_spec_cv,
+            score_cv=score_cv,
+            log_tau_view=self.log_tau_view if self.log_tau_view is not None else self.log_tau_bi,
         )

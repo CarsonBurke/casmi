@@ -15,11 +15,11 @@ Scores directly from existing packed eval stores (`packed/` + `spectra/` + `fp_s
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
-from collections import deque
 import json
 import sys
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -28,7 +28,7 @@ import torch
 from scipy.optimize import minimize
 from scipy.stats import spearmanr
 
-from casmi.inverse.annotate import N_ANN, N_ELEMENTS, TOL_ABS, TOL_PPM, annotate, formula_counts, ion_deltas
+from casmi.inverse.annotate import N_ANN, TOL_ABS, TOL_PPM, annotate, formula_counts, ion_deltas
 from casmi.inverse.data import pack_first_fit
 from casmi.inverse.fragments import N_FRAGMENT_STATS
 from casmi.isoformer.library_data import LibrarySidecar, move_library
@@ -318,7 +318,7 @@ def score_panel_with_cache(
             cand_mol[bi, :nc] = [r2m[int(r)] for r in rw.tolist()]
             cand_valid[bi, :nc] = True
             sids = list(q_map.get(g_qids[gi], ()))
-            # Sort by (pol, adduct, ce_mean, -n_peaks, sid) before striding so multi-CE / dual-pol bags span full spread!
+            # Sort by (pol, adduct, ce_mean, -n_peaks, sid) before striding so dual-pol / multi-CE bags span full spread!
             if sort_scans and len(sids) > 1:
                 def _sk(s_id: int) -> tuple[int, int, float, int, int]:
                     chg_x = int(sp_chg[s_id]) if sp_chg is not None else 1
@@ -689,6 +689,7 @@ def run_eval_gate(
     mc.setdefault("use_cleaved_bond", False)
     mc.setdefault("use_intensity_budget", False)
     mc.setdefault("use_yield_head", False)
+    mc.setdefault("use_view_bridge", False)
     mc.setdefault("frag_dropout", 0.0)
     mc.setdefault("use_library_rag", False)
     mc.setdefault("rag_dropout", 0.25)
@@ -784,14 +785,14 @@ def run_eval_gate(
                 en = np.r_[st[1:], len(qo)]
                 qf = folds[order[st]]
                 Xo, yo = X[order], y[order]
-                sl = [(s, e, qf[i]) for i, (s, e) in enumerate(zip(st, en)) if yo[s:e].any()]
+                sl = [(s, e, qf[i]) for i, (s, e) in enumerate(zip(st, en, strict=True)) if yo[s:e].any()]
                 oof = np.zeros(len(X))
                 for vf in np.unique(folds):
                     tr = [(s, e) for s, e, f in sl if f != vf]
-                    def lg(wv):
+                    def lg(wv, _tr=tr):
                         loss = 0.05 * float(np.dot(wv, wv))
                         g = 0.10 * wv.copy()
-                        for s, e in tr:
+                        for s, e in _tr:
                             z_ = Xo[s:e] @ wv
                             z_ -= z_.max()
                             p = np.exp(z_)
@@ -800,7 +801,7 @@ def run_eval_gate(
                             yt /= yt.sum()
                             loss -= float((yt * np.log(np.clip(p, 1e-12, 1.0))).sum())
                             g += Xo[s:e].T @ (p - yt)
-                        return loss / len(tr), g / len(tr)
+                        return loss / len(_tr), g / len(_tr)
                     wv = minimize(lg, np.zeros(len(use_cols)), jac=True, method="L-BFGS-B").x
                     msk = folds[order] == vf
                     oof[msk] = Xo[msk] @ wv

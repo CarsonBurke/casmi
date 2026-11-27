@@ -28,7 +28,12 @@ from casmi.training import EMA
 from casmi.treecross.data import ROOT
 from casmi.treecross.eval import score_panel_with_cache
 from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer
-from casmi.treecross.rag import apply_rag_head, assemble_sidecar_for_treecross, compute_rag_aux_loss, multi_truth_list_ce
+from casmi.treecross.rag import (
+    apply_rag_head,
+    assemble_sidecar_for_treecross,
+    compute_rag_aux_loss,
+    multi_truth_list_ce,
+)
 from casmi.usage import Scope
 
 DEFAULT_FIT_SPEC = ROOT / "data/tmp/iso_rag_20261125/wide-donors/fit-input/input.json"

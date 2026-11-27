@@ -9,8 +9,10 @@ import statistics
 import subprocess
 import time
 from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 from unittest.mock import patch
 
 import numpy as np
@@ -24,9 +26,15 @@ from casmi.checkpoint import save_atomic
 from casmi.cuda_graph import use_expandable_segments
 from casmi.device import require_fp32_matmul
 from casmi.e2s.ktrain import CostTables
+from casmi.forward import kinetics
 from casmi.isoformer import intensity as iphys
 from casmi.isoformer import model as imod
-from casmi.isoformer.data import adduct_carrier_array, load_kmine2_splits, transfer_precomputed
+from casmi.isoformer.backbone import extract_backbone
+from casmi.isoformer.data import (
+    adduct_carrier_array,
+    load_kmine2_splits,
+    transfer_precomputed,
+)
 from casmi.isoformer.fp_sidecar import FpSidecar
 from casmi.isoformer.library_data import LibrarySidecar
 from casmi.isoformer.stage3_data import Stage3BagDataset, load_stage3_splits, transfer_s3_meta
@@ -34,6 +42,7 @@ from casmi.isoformer.train import UnitBatchDataset, _epoch_batch_order, _load_or
 from casmi.isoformer.train_s3 import (
     Stage3TrainConfig,
     _build_stage3_model,
+    _compiled_stage2_objective,
     _joint_fit_parts,
     _make_s2_train_cfg,
     _s2_edge_limits,
@@ -41,6 +50,8 @@ from casmi.isoformer.train_s3 import (
     _stage2_objective,
     _stage3_objective,
 )
+from casmi.kernels import kinetic_rows
+from casmi.omni.contracts import OmniShape
 from casmi.training import EMA, GraphedUpdate, ema_decay, lr_at
 
 PACED_STEPS = 6
@@ -129,12 +140,64 @@ def prepare(root, config, out, steps):
         print(json.dumps(result), flush=True)
 
 
+class NativeStructureCounts(NamedTuple):
+    rows: int
+    chunks: int
+    atoms: int
+    bonds: int
+    formulas: int
+    frags: int
+    codes: int
+
+
+def native_structure_counts(v: dict[str, torch.Tensor], shape: OmniShape) -> NativeStructureCounts:
+    """Physical prefix lengths inside the packed CPU drawing buffer."""
+    n_mols = int(v["n"][0])
+    atoms = v["m_atoms"][:n_mols].numpy().astype(np.int64)
+    frags = v["m_frags"][:n_mols].numpy()
+    return NativeStructureCounts(
+        rows=int(v["m_tok0"][:n_mols].numpy().max(initial=0)) // shape.row_len + 1,
+        chunks=max(1, -(-int((v["m_slot0"][:n_mols].numpy() + frags).max(initial=0)) // shape.chunk_len)),
+        atoms=int(atoms.sum()),
+        bonds=int(v["m_bonds"][:n_mols].numpy().sum(dtype=np.int64)),
+        formulas=int(v["m_formulas"][:n_mols].numpy().sum(dtype=np.int64)),
+        frags=int(frags.sum(dtype=np.int64)),
+        codes=int(atoms @ atoms),
+    )
+
+
+def _tight_structure(v, shape, counts, axes=NativeStructureCounts._fields):
+    """Trim only complete trailing padding in the packed native drawing axes."""
+    if counts is None or shape.lattice or shape.edits:
+        return v, shape
+    limits = {}
+    for name in axes:
+        live = getattr(counts, name)
+        cap = getattr(shape, name)
+        if live > cap:
+            raise ValueError(f"live {name} count exceeds its signed capacity")
+        floor = {"rows": 4, "chunks": 32}.get(name, 64)
+        quantum = max(floor, 1 << max(0, live.bit_length() - 4))
+        limits[name] = min(cap, max(1, -(-live // quantum)) * quantum)
+    tight = replace(shape, **limits)
+    # Shape changes affect graph-side packed fields only. Physical live
+    # indices into these buffers and all acquisition and cell fields stay put.
+    cut = {name: t[:dims[0]] for name, (_, dims) in tight.fields().items()
+           if (t := v[name]).shape[0] != dims[0]}
+    return v | cut, tight
+
+
 class Replay:
-    def __init__(self, cfg, device, epoch_steps, *, compact_cell=False, tight_expansion=False, schedule_only=False):
+    def __init__(self, cfg, device, epoch_steps, *, compact_cell=False, tight_expansion=False,
+                 schedule_only=False, compile_loss=False, tight_structure=False,
+                 structure_axes=NativeStructureCounts._fields):
         self.cfg, self.device = cfg, device
         self.compact_cell = compact_cell
         self.tight_expansion = tight_expansion
+        self.tight_structure = tight_structure
+        self.structure_axes = structure_axes
         self.schedule_only = schedule_only
+        self.s2_objective = _compiled_stage2_objective() if compile_loss else _stage2_objective
         torch.manual_seed(cfg.seed)
         self.model, self.mcfg, _, self.backbone = _build_stage3_model(cfg, device)
         self.model.compile_hot_blocks()
@@ -177,23 +240,32 @@ class Replay:
         v2, pre2 = raw_2
         v3, pre3, meta3 = raw_3
         m = self.model
+        v2, sh2, counts2 = v2
+        v3, sh3, counts3 = v3
+        if self.tight_structure and not baseline:
+            v2, sh2 = _tight_structure(v2, sh2, counts2, self.structure_axes)
+            v3, sh3 = _tight_structure(v3, sh3, counts3, self.structure_axes)
         with record_function("replay/s2"):
             out2, bag2, units = _slice_forward(
-                m, self.backbone, v2[0], v2[1], pre2, cfg, self.mcfg, self.device, require_edges=True,
+                m, self.backbone, v2, sh2, pre2, cfg, self.mcfg, self.device, require_edges=True,
                 compact_cell=self.compact_cell and not baseline, tight_expansion=self.tight_expansion and not baseline,
             )
-            _, loss2 = _stage2_objective(m, out2, bag2, units, v2[1], cfg)
+            _, loss2 = self.s2_objective(m, out2, bag2, units, sh2, cfg)
             (0.5 * cfg.s2_loss_weight * loss2).backward()
-            score2 = out2.score.detach() if observe else None
+            if observe:
+                score2 = out2.score.detach()
+                channels2 = {name: getattr(out2, name).detach() for name in ("ll_weighted", "r_iso")}
             del out2, bag2, units
         with record_function("replay/s3"):
             out3, bag3, _ = _slice_forward(
-                m, self.backbone, v3[0], v3[1], pre3, cfg, self.mcfg, self.device, meta=meta3, require_edges=True,
+                m, self.backbone, v3, sh3, pre3, cfg, self.mcfg, self.device, meta=meta3, require_edges=True,
                 compact_cell=self.compact_cell and not baseline, tight_expansion=self.tight_expansion and not baseline,
             )
             _, loss3 = _stage3_objective(m, out3, bag3, meta3, self.parts, cfg, self.mcfg, fast_anchor=not baseline and not self.schedule_only)
             loss3.backward()
-            score3 = out3.score.detach() if observe else None
+            if observe:
+                score3 = out3.score.detach()
+                channels3 = {name: getattr(out3, name).detach() for name in ("ll_weighted", "r_iso", "z_absent")}
             del out3, bag3
         captured = None
         if observe:
@@ -201,6 +273,9 @@ class Replay:
                      **{f"omni/{n}": p for n, p in self.parts.selected.items()}}
             captured = {"loss": torch.stack((loss2.detach(), loss3.detach())).cpu(),
                         "scores": (score2.cpu(), score3.cpu()),
+                        "channels": {f"s{stage}/{name}": value.cpu()
+                                     for stage, channels in ((2, channels2), (3, channels3))
+                                     for name, value in channels.items()},
                         "grads": {n: p.grad.detach().cpu() for n, p in named.items() if p.grad is not None}}
         scale = lr_at(i, cfg.fixed_steps, self.warmup, cfg) / cfg.lr
         with record_function("replay/update"):
@@ -211,13 +286,33 @@ class Replay:
         return captured
 
 
+    @torch.no_grad()
+    def eval_channels(self, batch):
+        """Read fixed-weight eval channels on the same counted physical inputs."""
+        self.model.eval()
+        try:
+            result = {}
+            for i, ((v, shape, _), pre, *meta) in enumerate(batch, start=2):
+                out, _, _ = _slice_forward(
+                    self.model, self.backbone, v, shape, pre, self.cfg, self.mcfg, self.device,
+                    meta=meta[0] if meta else None, require_edges=True,
+                )
+                for name in ("score", "ll_weighted", "r_iso", "z_absent"):
+                    if (channel := getattr(out, name)) is not None:
+                        result[f"s{i}/{name}"] = channel.cpu()
+            return result
+        finally:
+            self.model.train()
+
+
 def on_device(batches, shapes, device):
     def move(sample, axis):
         bucket, buf, pre, *rest = sample
         shape = shapes[axis][bucket]
         layout = shape.layout()[0]
+        host = views(buf, layout)
+        structure = native_structure_counts(host, shape)
         if pre.native_peak_count is None:
-            host = views(buf, layout)
             counts = host["s_peaks"].numpy()
             slots = host["i_spec"][:pre.n_inst].numpy()
             mol = host["i_mol"][:pre.n_inst].numpy()
@@ -227,7 +322,7 @@ def on_device(batches, shapes, device):
                 native_pair_count=int(host["m_frags"].numpy()[mol].sum(dtype=np.int64)),
             )
         v = views(buf.to(device, non_blocking=True), layout)
-        out = ((v, shape), transfer_precomputed(pre, device))
+        out = ((v, shape, structure), transfer_precomputed(pre, device))
         return (*out, transfer_s3_meta(rest[0], device)) if rest else out
     return [(move(a, 0), move(b, 1)) for a, b in batches]
 
@@ -246,6 +341,7 @@ def compare(a, b):
     results = {
         "loss": stats(a["loss"], b["loss"]),
         "scores": [stats(x, y) for x, y in score_pairs],
+        "channels": {name: stats(x, b["channels"][name]) for name, x in a["channels"].items()},
         "top1_changes": [int((x.argmax(-1) != y.argmax(-1)).sum()) for x, y in score_pairs],
         "order_changes": [int((x.argsort(stable=True) != y.argsort(stable=True)).any(-1).sum()) for x, y in score_pairs],
     }
@@ -272,8 +368,8 @@ def power_samples(out):
         )
 
 
-def baseline_functions(module, path, names, owner=None):
-    source = subprocess.check_output(["git", "show", f"949651c9:{path}"], text=True)
+def baseline_functions(module, path, names, owner=None, revision="949651c9"):
+    source = subprocess.check_output(["git", "show", f"{revision}:{path}"], text=True)
     parsed = ast.parse(source)
     scope = parsed if owner is None else next(
         node for node in parsed.body if isinstance(node, ast.ClassDef) and node.name == owner
@@ -292,6 +388,23 @@ def baseline_patches():
     iso_model["compute_inst_peak_arrays"] = physics["compute_inst_peak_arrays"]
     stream_a = baseline_functions(imod, "src/casmi/isoformer/model.py", ("_stream_a_edges",), owner="IsoFormer")
     return {imod: iso_model, iphys: physics, imod.IsoFormer: stream_a}
+
+
+def round1_patches():
+    model = "src/casmi/isoformer/model.py"
+    intensity = "src/casmi/isoformer/intensity.py"
+
+    def load(module, path, method, owner=None):
+        return baseline_functions(module, path, (method,), owner=owner, revision="6a4a9150")
+
+    return {
+        imod.AxialLayer: load(imod, model, "forward", "AxialLayer"),
+        imod.IsoFormer: load(imod, model, "_forward_active", "IsoFormer"),
+        iphys: load(iphys, intensity, "compute_scan_distribution_stats"),
+        iphys.IntensityPhysics: load(iphys, intensity, "absent_delta", "IntensityPhysics"),
+        kinetics.Emission: load(kinetics, "src/casmi/forward/kinetics.py", "_fused_row_logits", "Emission"),
+        kinetic_rows._KineticRows: load(kinetic_rows, "src/casmi/kernels/kinetic_rows.py", "forward", "_KineticRows"),
+    }
 
 
 @contextmanager
@@ -316,29 +429,36 @@ def profile_counts(replay, batch, baseline, overrides, out):
 
 
 def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=False, schedule_only=False,
-        common_state=False):
+        common_state=False, round2=False, compile_loss=False, tight_structure=False, cumulative=False,
+        structure_axes=NativeStructureCounts._fields):
     import gc
 
     if receipt.file_digest(artifact)["sha256"] != expected:
         raise ValueError("the CPU geometry artifact differs from its signed digest")
-    cfg_dir = artifact.parent
+    cfg_dir = out.parent
     config = torch.load(artifact, map_location="cpu", weights_only=False, mmap=True)
     cfg = config["config"]
     use_expandable_segments()
     dev = torch.device("cuda")
     require_fp32_matmul(dev)
     torch._dynamo.config.recompile_limit = 32
-    baseline = baseline_patches()
+    if compile_loss and not round2:
+        raise ValueError("loss compilation needs the Round 2 arithmetic in both arms")
+    isolate_loss = compile_loss and not (tight_structure or cumulative)
+    baseline = {} if isolate_loss else (round1_patches() if round2 else baseline_patches())
     optimized = baseline if schedule_only else {}
+    base_legacy = not round2
 
     def staged(index):
         return on_device(config["batches"][index:index + 1], config["shapes"], dev)[0]
 
     with usage.Scope() as scope:
         n_batches = len(config["batches"])
-        for name, is_base, flex in (("baseline", True, baseline), ("optimized", False, optimized)):
+        for name, is_base, flex in (("baseline", base_legacy, baseline), ("optimized", False, optimized)):
             warm = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell and not is_base,
-                          tight_expansion=tight_expansion and not is_base, schedule_only=schedule_only)
+                          tight_expansion=tight_expansion and (isolate_loss or name == "optimized"),
+                          schedule_only=schedule_only, compile_loss=compile_loss and name == "optimized",
+                          tight_structure=tight_structure and name == "optimized", structure_axes=structure_axes)
             with use_patches(flex):
                 for i in range(n_batches):
                     warm.step(i, staged(i), baseline=is_base)
@@ -347,17 +467,24 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
             del warm
             gc.collect()
         torch.cuda.reset_peak_memory_stats()
-        a = Replay(cfg, dev, config["epoch_steps"])
+        a = Replay(cfg, dev, config["epoch_steps"], compact_cell=round2 and compact_cell,
+                   tight_expansion=isolate_loss and tight_expansion)
         b = Replay(cfg, dev, config["epoch_steps"], compact_cell=compact_cell, tight_expansion=tight_expansion,
-                   schedule_only=schedule_only)
+                   schedule_only=schedule_only, compile_loss=compile_loss, tight_structure=tight_structure,
+                   structure_axes=structure_axes)
         control = Replay(cfg, dev, config["epoch_steps"]) if schedule_only else None
-        parity, reference_repeat = {}, {}
+        parity, reference_repeat, fixed_weight_eval = {}, {}, {}
         for i in range(PACED_STEPS):
             if i == 5 and common_state:
                 b.copy_trajectory(a)
             resident = staged(i)
+            if cumulative and i in (0, 5):
+                with use_patches(baseline):
+                    eval_a = a.eval_channels(resident)
+                eval_b = b.eval_channels(resident)
+                fixed_weight_eval[i] = {key: float((value - eval_b[key]).abs().max()) for key, value in eval_a.items()}
             readings = []
-            for arm, is_base, flex in ((a, True, baseline), (b, False, optimized)):
+            for arm, is_base, flex in ((a, base_legacy, baseline), (b, False, optimized)):
                 with use_patches(flex):
                     readings.append(arm.step(i, resident, baseline=is_base, observe=i in (0, 5)))
             if control is not None:
@@ -379,7 +506,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
                 for i in range(n_batches):
                     i_step = PACED_STEPS + j * n_batches + i
                     resident = staged(i)
-                    order = ((a, True, baseline), (b, False, optimized))
+                    order = ((a, base_legacy, baseline), (b, False, optimized))
                     if (j * n_batches + i) % 2:
                         order = order[::-1]
                     row = {}
@@ -390,7 +517,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
                             begin = time.perf_counter()
                             arm.step(i_step, resident, baseline=is_base)
                             torch.cuda.synchronize()
-                            name = "baseline" if is_base else "optimized"
+                            name = "baseline" if arm is a else "optimized"
                             row[name] = (time.perf_counter() - begin) * 1000
                             power_windows[name].append((begin_epoch, time.time()))
                     windows_ms.append(row)
@@ -408,7 +535,7 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
                 if any(start <= now <= end for start, end in intervals):
                     samples[arm].append(float(watts))
         counted = {}
-        for name, arm, is_base, flex in (("baseline", a, True, baseline), ("optimized", b, False, optimized)):
+        for name, arm, is_base, flex in (("baseline", a, base_legacy, baseline), ("optimized", b, False, optimized)):
             counted[name] = profile_counts(arm, staged(5), is_base, flex, cfg_dir / f"{out.stem}-{name}-ops.json")
         result = {
             "artifact": receipt.file_digest(artifact), "model_sources": receipt.source_digests(),
@@ -416,6 +543,11 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
             "tight_expansion": tight_expansion,
             "schedule_only": schedule_only,
             "common_state": common_state,
+            "round2": round2,
+            "compile_loss": compile_loss,
+            "fixed_weight_eval_max_abs": fixed_weight_eval,
+            "tight_structure": tight_structure,
+            "structure_axes": structure_axes if tight_structure else (),
             "reference_repeat": reference_repeat,
             "windows_ms": windows_ms, "median_ms": {k: statistics.median(x[k] for x in windows_ms)
                                                    for k in ("baseline", "optimized")},
@@ -423,7 +555,9 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
             "near_exact_gate": all(
                 row["loss"][0] <= 1e-4 and row["grads"]["relative_l2"] <= 1e-3
                 and row["weights"]["relative_l2"] <= 1e-5 and all(score[0] <= 5e-4 for score in row["scores"])
-                and not any(row["top1_changes"]) for row in parity.values()
+                and not any(row["order_changes"] if round2 else row["top1_changes"])
+                and (not round2 or all(err[0] <= 5e-4 for err in row["channels"].values()))
+                for row in parity.values()
             ),
             "ops": counted, "power_samples": {k: len(v) for k, v in samples.items()},
             "whole_gpu_watts": {k: statistics.mean(v) if v else None for k, v in samples.items()},
@@ -433,6 +567,117 @@ def run(artifact, expected, out, windows, compact_cell=False, tight_expansion=Fa
         }
         receipt.write(out, result)
         print(json.dumps({k: v for k, v in result.items() if k not in ("ops", "model_sources", "windows_ms")}), flush=True)
+
+
+def trace(artifact, expected, out):
+    if receipt.file_digest(artifact)["sha256"] != expected:
+        raise ValueError("the CPU geometry artifact differs from its signed digest")
+    config = torch.load(artifact, map_location="cpu", weights_only=False, mmap=True)
+    use_expandable_segments()
+    dev = torch.device("cuda")
+    require_fp32_matmul(dev)
+    torch._dynamo.config.recompile_limit = 32
+    arm = Replay(config["config"], dev, config["epoch_steps"], compact_cell=True)
+    for i, pair in enumerate(config["batches"][:6]):
+        batch = on_device([pair], config["shapes"], dev)[0]
+        arm.step(i, batch)
+    torch.cuda.synchronize()
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA],
+                 record_shapes=True, with_stack=True) as profiler:
+        arm.step(8, batch)
+    profiler.export_chrome_trace(str(out))
+
+
+def structure_diagnosis(artifact, expected, out):
+    if receipt.file_digest(artifact)["sha256"] != expected:
+        raise ValueError("the CPU geometry artifact differs from its signed digest")
+    config = torch.load(artifact, map_location="cpu", weights_only=False, mmap=True)
+    use_expandable_segments()
+    dev = torch.device("cuda")
+    require_fp32_matmul(dev)
+    # One native forward is resident. Reserve allocator headroom for CUDA
+    # libraries and the context before admitting beside another trainer.
+    cap = 3.8 * (1024 ** 3)
+    torch.cuda.set_per_process_memory_fraction(min(1.0, cap / torch.cuda.get_device_properties(dev).total_memory))
+    cfg = config["config"]
+    _, _, _, backbone = _build_stage3_model(cfg, dev)
+    arms = {
+        "token_rows": {"rows"},
+        "fragment_chunks": {"chunks"},
+        "formula_rows": {"formulas"},
+        "compact_input_tapes": {"atoms", "bonds", "frags", "codes"},
+    }
+
+    def refuse_backward(_):
+        raise RuntimeError("the forward diagnosis does not retain backward activations")
+
+    @torch.autocast("cuda", dtype=torch.bfloat16)
+    def observe(v, sh, pre):
+        # Keep training's grad-mode dispatch while releasing activations that
+        # would only survive for a backward pass we never run in this assay.
+        with torch.autograd.graph.saved_tensors_hooks(lambda _: None, refuse_backward):
+            bb = extract_backbone(backbone, v, sh, cfg.hits, intensity_physics=True)
+        index = bb.tok_kind > 0
+        return {
+            "atom": bb.tok_h.detach()[index],
+            "row": bb.row_state.detach()[bb.formula_valid],
+            "ll": bb.spec_ll.detach()[:pre.n_inst],
+            "log_share": bb.table.log_share.detach()[:pre.edge_limit],
+        }, bb.table.n.item()
+
+    rows = []
+    for draw in (0, 5):
+        pair = on_device([config["batches"][draw]], config["shapes"], dev)[0]
+        for axis, ((v, sh, structure), pre, *_meta) in enumerate(pair, start=2):
+            ref, n = observe(v, sh, pre)
+            if n != pre.edge_limit:
+                raise ValueError("reference edge count differs from the signed draw")
+            result = {"draw": draw, "s": axis, "errors": {}}
+            for arm, fields in arms.items():
+                v_live, live = _tight_structure(v, sh, structure, fields)
+                pred, n_new = observe(v_live, live, pre)
+                if n_new != n:
+                    raise ValueError(f"{arm} changed the signed edge count")
+                result["errors"][arm] = {
+                    k: float((a.float() - pred[k].float()).abs().max()) for k, a in ref.items()
+                }
+            rows.append(result)
+            print(json.dumps(result), flush=True)
+    receipt.write(out, rows)
+
+
+def fixed_eval_repeat(artifact, expected, out):
+    if receipt.file_digest(artifact)["sha256"] != expected:
+        raise ValueError("the CPU geometry artifact differs from its signed digest")
+    config = torch.load(artifact, map_location="cpu", weights_only=False, mmap=True)
+    use_expandable_segments()
+    dev = torch.device("cuda")
+    require_fp32_matmul(dev)
+    cap = 4.0 * (1024 ** 3)
+    torch.cuda.set_per_process_memory_fraction(min(1.0, cap / torch.cuda.get_device_properties(dev).total_memory))
+    arm = Replay(config["config"], dev, config["epoch_steps"], compact_cell=True)
+    old = round1_patches()
+    batch = on_device(config["batches"][:1], config["shapes"], dev)[0]
+
+    def read(patches):
+        with use_patches(patches):
+            return arm.eval_channels(batch)
+
+    ref = read(old)
+    rows = []
+    for _ in range(3):
+        for label, patch_set in (("A/A", old), ("A/B", {})):
+            pred = read(patch_set)
+            rows.append({
+                "arm": label,
+                "max_abs": {key: float((value - pred[key]).abs().max()) for key, value in ref.items()},
+                "rank_changes": {
+                    key: int((value.argsort(stable=True) != pred[key].argsort(stable=True)).any(-1).sum())
+                    for key, value in ref.items() if key.endswith("/score")
+                },
+            })
+    receipt.write(out, rows)
+    print(json.dumps(rows), flush=True)
 
 
 def main():
@@ -452,12 +697,31 @@ def main():
     p.add_argument("--tight-expansion", action="store_true")
     p.add_argument("--schedule-only", action="store_true")
     p.add_argument("--common-state", action="store_true")
+    p.add_argument("--round2", action="store_true")
+    p.add_argument("--compile-loss", action="store_true")
+    p.add_argument("--tight-structure", action="store_true")
+    p.add_argument("--cumulative", action="store_true")
+    p.add_argument("--structure-axes", nargs="+", choices=NativeStructureCounts._fields,
+                   default=NativeStructureCounts._fields)
+    for name in ("trace", "structure-diagnosis", "fixed-eval-repeat"):
+        p = sub.add_parser(name)
+        p.add_argument("--input", type=Path, required=True)
+        p.add_argument("--sha256", required=True)
+        p.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.cmd == "prepare":
         prepare(args.repo, args.config, args.out, args.steps)
+    elif args.cmd == "trace":
+        trace(args.input, args.sha256, args.out)
+    elif args.cmd == "structure-diagnosis":
+        structure_diagnosis(args.input, args.sha256, args.out)
+    elif args.cmd == "fixed-eval-repeat":
+        fixed_eval_repeat(args.input, args.sha256, args.out)
     else:
         run(args.input, args.sha256, args.out, args.windows, compact_cell=args.compact_cell,
-            tight_expansion=args.tight_expansion, schedule_only=args.schedule_only, common_state=args.common_state)
+            tight_expansion=args.tight_expansion, schedule_only=args.schedule_only, common_state=args.common_state,
+            round2=args.round2, compile_loss=args.compile_loss, tight_structure=args.tight_structure,
+            cumulative=args.cumulative, structure_axes=args.structure_axes)
 
 
 if __name__ == "__main__":

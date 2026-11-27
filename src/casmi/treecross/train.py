@@ -65,6 +65,9 @@ class TreeCrossTrainConfig:
     n_switch_so: int = 4
     n_gen_so: int = 2
     e180_weight: float = 0.25
+    bridge_pairs: int = 0
+    bridge_s_max: int = 3
+    cv_groups: int = 0
 
     # Model knobs
     d_spec: int = 384
@@ -106,6 +109,10 @@ class TreeCrossTrainConfig:
     bi_queue_size: int = 0
     bi_queue_start_step: int = 400
     aux_peak_weight: float = 0.10
+    view_bridge_weight: float = 0.0
+    cv_ce_weight: float = 0.0
+    cv_kl_weight: float = 0.0
+    cv_kl_temp: float = 1.5
     max_log_tau: float = math.log(25.0)
 
     # Optimization & budget
@@ -213,6 +220,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
         use_cleaved_bond=cfg.use_cleaved_bond,
         use_intensity_budget=cfg.use_intensity_budget,
         use_yield_head=cfg.use_yield_head,
+        use_view_bridge=(cfg.bridge_pairs > 0 or cfg.cv_groups > 0 or cfg.view_bridge_weight > 0.0),
         frag_dropout=cfg.frag_dropout,
         dropout=cfg.dropout,
     )
@@ -290,6 +298,10 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             n_switch_so=cfg.n_switch_so if cfg.include_hard_rivals else 0,
             n_gen_so=cfg.n_gen_so if cfg.include_hard_rivals else 0,
             perm_queries=cfg.perm_queries if use_perm else 0,
+            bridge_pairs=cfg.bridge_pairs,
+            bridge_s_max=cfg.bridge_s_max,
+            cv_groups=cfg.cv_groups,
+            smart_so_split=(cfg.bridge_pairs > 0 or cfg.cv_groups > 0 or cfg.view_bridge_weight > 0.0 or cfg.cv_kl_weight > 0.0),
             seed=cfg.seed + start_step,
         )
         loader = DataLoader(
@@ -362,7 +374,8 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 "total", "ce_match", "qce", "gauge", "poe_ce",
                 "perm_var", "perm_pair", "perm_cov", "xform",
                 "bi", "bi_perm", "yield_kl", "yield_quartet",
-                "aux_peak", "top1_raw", "top1_cent", "tau_bi", "gnorm",
+                "aux_peak", "view_bridge", "cv_ce", "cv_kl", "br_dom_cos", "br_pol_cos",
+                "top1_raw", "top1_cent", "tau_bi", "gnorm",
             )
         }
         acc_n = 0
@@ -378,6 +391,15 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             "cand_mol", "cand_valid", "frag_code", "frag_stat", "frag_atoms", "truth_slot",
         )
         perm_keys = ("perm_q_idx", "perm_ann", "perm_frag_code", "perm_frag_stat", "perm_frag_atoms")
+        br_keys = (
+            "br_mz", "br_pmz", "br_w", "br_peak_valid", "br_scan_idx", "br_adduct", "br_polarity", "br_ce",
+            "br_s_valid", "br_s_add", "br_s_pol", "br_s_ce", "br_s_energy",
+        )
+        cv_keys = (
+            "cv_q_idx", "cv_mz", "cv_pmz", "cv_w", "cv_peak_valid", "cv_scan_idx", "cv_adduct", "cv_polarity", "cv_ce",
+            "cv_s_valid", "cv_s_add", "cv_s_pol", "cv_s_ce", "cv_s_energy", "cv_ann",
+            "cv_frag_code", "cv_frag_stat", "cv_frag_atoms",
+        )
 
         it = iter(loader)
         for step in range(start_step + 1, target_steps + 1):
@@ -395,6 +417,14 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 for pk in perm_keys:
                     if pk in batch:
                         model_batch[pk] = batch[pk]
+            if "br_mz" in batch:
+                for bk in br_keys:
+                    if bk in batch:
+                        model_batch[bk] = batch[bk]
+            if "cv_mz" in batch:
+                for ck_k in cv_keys:
+                    if ck_k in batch:
+                        model_batch[ck_k] = batch[ck_k]
 
             lrs = _lr_scale(step - 1, cfg)
             set_lr_scale(opts, lrs)
@@ -419,6 +449,11 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                     score_perm=out.score_perm,
                     yield_logits=out.yield_logits,
                     frag_dropped=out.frag_dropped,
+                    z_bridge_a=out.z_bridge_a,
+                    z_bridge_b=out.z_bridge_b,
+                    z_spec_cv=out.z_spec_cv,
+                    score_cv=out.score_cv,
+                    log_tau_view=out.log_tau_view,
                 )
             active_q = bi_queue if (bi_queue is not None and step >= cfg.bi_queue_start_step) else None
             loss_out = compute_treecross_loss(
@@ -442,6 +477,10 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 yield_kl_weight=cfg.yield_kl_weight,
                 yield_quartet_weight=cfg.yield_quartet_weight,
                 aux_peak_weight=cfg.aux_peak_weight,
+                view_bridge_weight=cfg.view_bridge_weight,
+                cv_ce_weight=cfg.cv_ce_weight,
+                cv_kl_weight=cfg.cv_kl_weight,
+                cv_kl_temp=cfg.cv_kl_temp,
                 max_log_tau=cfg.max_log_tau,
                 bi_queue=active_q,
             )
@@ -502,6 +541,11 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             acc["yield_kl"] += float(loss_out.yield_kl.item())
             acc["yield_quartet"] += float(loss_out.yield_quartet.item())
             acc["aux_peak"] += float(loss_out.aux_peak.item())
+            acc["view_bridge"] += float(loss_out.view_bridge.item())
+            acc["cv_ce"] += float(loss_out.cv_ce.item())
+            acc["cv_kl"] += float(loss_out.cv_kl.item())
+            acc["br_dom_cos"] += float(loss_out.br_dom_cos.item())
+            acc["br_pol_cos"] += float(loss_out.br_pol_cos.item())
             acc["top1_raw"] += float(loss_out.top1_raw.item())
             acc["top1_cent"] += float(loss_out.top1_cent.item())
             acc["tau_bi"] += float(loss_out.tau_bi.item())
@@ -615,6 +659,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--bi-queue-size", type=int, default=0)
     p.add_argument("--bi-queue-start-step", type=int, default=400)
     p.add_argument("--aux-peak-weight", type=float, default=0.10)
+    p.add_argument("--bridge-pairs", type=int, default=0)
+    p.add_argument("--bridge-s-max", type=int, default=3)
+    p.add_argument("--cv-groups", type=int, default=0)
+    p.add_argument("--view-bridge-weight", type=float, default=0.0)
+    p.add_argument("--cv-ce-weight", type=float, default=0.0)
+    p.add_argument("--cv-kl-weight", type=float, default=0.0)
+    p.add_argument("--cv-kl-temp", type=float, default=1.5)
     p.add_argument("--lr", type=float, default=5e-4)
     p.add_argument("--muon-lr", type=float, default=4e-3)
     p.add_argument("--weight-decay", type=float, default=0.03)
@@ -681,6 +732,13 @@ def main(argv: list[str] | None = None) -> None:
         bi_queue_size=args.bi_queue_size,
         bi_queue_start_step=args.bi_queue_start_step,
         aux_peak_weight=args.aux_peak_weight,
+        bridge_pairs=args.bridge_pairs,
+        bridge_s_max=args.bridge_s_max,
+        cv_groups=args.cv_groups,
+        view_bridge_weight=args.view_bridge_weight,
+        cv_ce_weight=args.cv_ce_weight,
+        cv_kl_weight=args.cv_kl_weight,
+        cv_kl_temp=args.cv_kl_temp,
         lr=args.lr,
         muon_lr=args.muon_lr,
         weight_decay=args.weight_decay,

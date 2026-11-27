@@ -11,6 +11,7 @@ from torch import nn
 
 from casmi.chem import ELEMENTS
 from casmi.data.domains import DOMAINS
+from casmi.forward.cascade import CascadeContext, FragmentCascadeBlock, _build_byte_table
 from casmi.forward.data import (
     ITEMS,
     MAX_SPD,
@@ -63,6 +64,7 @@ class ForwardConfig:
     disc_hidden: int = 64
     frag_layers: int = 0
     frag_heads: int = 4
+    frag_cascade: bool = False
     # The likelihood's noise component (`NOISE_GATES`). "molecule" (fwd-v2): one noise share per (spectrum,
     # candidate) from the candidate's global state and the conditions, so each candidate hypothesis sets
     # how much of the observed spectrum it writes off as noise. "peak": a noise probability per observed peak
@@ -91,6 +93,10 @@ class ForwardConfig:
         if (not isinstance(self.frag_heads, int) or isinstance(self.frag_heads, bool)
                 or self.frag_heads <= 0 or (self.frag_layers and self.d_pair % self.frag_heads)):
             raise ValueError("frag_heads must divide d_pair")
+        if not isinstance(self.frag_cascade, bool):
+            raise ValueError("frag_cascade must be a bool")
+        if self.frag_cascade and not self.frag_layers:
+            raise ValueError("frag_cascade requires frag_layers > 0")
         if self.noise_gate not in NOISE_GATES:
             raise ValueError(f"noise_gate must be one of {sorted(NOISE_GATES)}")
         if not isinstance(self.rearrangement_terms, int) or self.rearrangement_terms < 0:
@@ -568,9 +574,12 @@ class PairHeading:
             # Match the existing query-pooling variant's initialization discipline:
             # added blocks do not alter shared module initialization/sampling streams.
             with torch.random.fork_rng(devices=[]):
+                block_cls = FragmentCascadeBlock if cfg.frag_cascade else FragmentSetBlock
                 self.frag_set = nn.ModuleList(
-                    FragmentSetBlock(dp, cfg.frag_heads, cfg.ffn_mult, cfg.qk_norm, cfg.zero_init, cfg.relu2)
+                    block_cls(dp, cfg.frag_heads, cfg.ffn_mult, cfg.qk_norm, cfg.zero_init, cfg.relu2)
                     for _ in range(cfg.frag_layers))
+            if cfg.frag_cascade:
+                self.register_buffer("cascade_byte_table", _build_byte_table(), persistent=True)
         else:
             self.frag_set = nn.ModuleList()
         self.film = nn.Linear(d, 2 * dp)  # bounded scale 1 + tanh(gamma); zero-init = identity modulation
@@ -591,15 +600,20 @@ class PairHeading:
         self.log_sigma_abs = nn.Parameter(torch.tensor(math.log(5e-4)))
 
     def fragment_context(self, x: torch.Tensor, batch: dict[str, torch.Tensor], glob: torch.Tensor) -> torch.Tensor:
-        """Projected fragment states with molecule-local set attention, before FiLM.
-
-        The context/block body matches the archived v3 source. Main's fragment-query
-        pooling, formula projection, likelihood law and operational reduction stay intact.
-        """
-        x = x.float()
+        """Projected fragment states with molecule-local set/cascade attention, before FiLM."""
         fm, lo, hi = (batch['frag_mol'], batch['frag_lo'], batch['frag_hi'])
-        n_in = atom_counts(lo, hi)
         chunk_len = lo.shape[0] // batch['chunk_row'].shape[0]
+        if self.cfg.frag_cascade:
+            x = x.float()
+            ctx = CascadeContext.build(
+                fm, lo, hi, batch['mol_atoms'], batch['frag_formula'], batch['frag_cuts'],
+                chunk_len, glob.shape[0], batch['formula_vec'].shape[0], self.cascade_byte_table,
+            )
+            for block in self.frag_set:
+                x = block(x, ctx)
+            return x
+        x = x.float()
+        n_in = atom_counts(lo, hi)
         ctx = FragmentContext(runs(fm, n_in, chunk_len, glob.shape[0]), lo, hi, n_in, batch['mol_atoms'][fm], batch['frag_formula'])
         for block in self.frag_set:
             x = block(x, ctx)
@@ -684,13 +698,8 @@ class ForwardModel(FragmentEncoding, PairHeading, nn.Module):
         self._validate_forward(batch)
         return self._forward_tensor(batch)
 
-    def _forward_tensor(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        """Internal tensor body: caller must use forward/compile_static/GraphedForward.
-
-        Host policy/hardware checks do not belong in this compiled/captured body.
-        This private method is not an independent public inference API.
-        """
-        batch = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
+    def _ion_logits(self, batch: dict[str, torch.Tensor]):
+        """Aggregate fragment pathways by ion formula and item before acquisition matching."""
         frag, glob = self.fragment_states(batch)
         # The condition and its FiLM in float32 whatever the caller's autocast: one row per spectrum, but every pair
         # of the spectrum is shifted by beta, and the item head's LayerNorm does not remove that shift per item.
@@ -718,7 +727,13 @@ class ForwardModel(FragmentEncoding, PairHeading, nn.Module):
         else:
             row_logits = dense_segment_lse(logits, batch["pair_row"], batch["pair_segment_order"],
                                            batch["pair_segment_lengths"])
+        return row_logits, glob, cond, raw_logits.detach().abs().amax()
+
+    def _forward_tensor(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        """Tensor body reached after the public forward or capture admission check."""
+        batch = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
+        row_logits, glob, cond, logit_absmax = self._ion_logits(batch)
         t = self.noise_logits(batch, glob, cond)
         residual = None if self.residual is None else self.residual(glob[batch["spec_mol"]], cond, batch["res_term"].long())
         return mixture_likelihood(batch, row_logits, t, self.offset_ppm, self.log_sigma_ppm, self.log_sigma_abs,
-                                  per_peak=self.per_peak_noise, residual=residual) | {"logit_absmax": raw_logits.detach().abs().amax()}
+                                  per_peak=self.per_peak_noise, residual=residual) | {"logit_absmax": logit_absmax}

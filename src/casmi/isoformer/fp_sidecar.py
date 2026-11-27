@@ -7,9 +7,12 @@ copied once from the shared `fp_cache()` (`casmi.inverse.fingerprint.fp_cache`),
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Sequence
+from contextlib import nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import polars as pl
@@ -111,20 +114,35 @@ def build_fp_sidecar(
     *,
     compute_missing: bool = False,
     workers: int = 4,
+    packed_header: Path | None = None,
 ) -> dict:
-    """Build a compact CSR CountFP sidecar from the shared `fp_cache()` (zero RDKit when all cached)."""
+    """Build CSR CountFP; a bound build needs the pack's authoritative row-to-drawing projection."""
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    packed = None
+    if packed_header is not None:
+        header = packed_header.read_bytes()
+        metadata = json.loads(header)
+        if (not isinstance(metadata.get("rows_id"), str) or not metadata["rows_id"]
+                or metadata.get("molecules") != n_packed_mols):
+            raise ValueError("fingerprint sidecar requires a counted graph row identity and matching molecule count")
+        packed = {"sha256": hashlib.sha256(header).hexdigest(), "bytes": len(header)}
     rows_arr = np.asarray(mol_rows, dtype=np.int64)
     if len(rows_arr) != len(smiles):
         raise ValueError(f"mol_rows ({len(rows_arr)}) and smiles ({len(smiles)}) length mismatch")
     if rows_arr.size and (rows_arr.min() < 0 or rows_arr.max() >= n_packed_mols):
         raise ValueError(f"mol_rows out of bounds [0, {n_packed_mols})")
 
-    df = pl.DataFrame({"mol_row": rows_arr, "smiles": list(smiles)}).unique(subset=["mol_row"]).sort("mol_row")
+    df = pl.DataFrame({"mol_row": rows_arr, "smiles": list(smiles)}, schema_overrides={"smiles": pl.String})
+    if packed is not None:
+        df = df.unique(["mol_row", "smiles"])
+        if df["mol_row"].is_duplicated().any() or df["smiles"].null_count():
+            raise ValueError("a bound fingerprint sidecar needs one exact drawing per packed row")
+    else:
+        df = df.unique(subset=["mol_row"])
+    df = df.sort("mol_row")
     fc = fp_cache()
     if compute_missing:
-        uniq_sm = df["smiles"].unique().to_list()
+        uniq_sm = df["smiles"].unique()
         c_rows = fc.rows(uniq_sm, workers=workers)
         found = pl.DataFrame({"smiles": uniq_sm, "row": c_rows.astype(np.int64)})
     else:
@@ -156,12 +174,6 @@ def build_fp_sidecar(
         "fp_idx.npy": dst_idx,
         "fp_val.npy": dst_val,
     }
-    outputs = {}
-    for name, arr in files.items():
-        p = out_dir / name
-        np.save(p, arr)
-        outputs[name] = receipt.file_digest(p)
-
     manifest = {
         "format": FORMAT,
         "fp_dim": FP_DIM,
@@ -172,7 +184,25 @@ def build_fp_sidecar(
         "nnz": int(nnz),
         "mean_nnz": round(float(nnz / max(1, len(active_mol))), 2),
         "fp_cache_root": str(fc.root),
-        "outputs": outputs,
     }
-    (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    if packed is None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        publication = nullcontext(out_dir)
+    else:
+        out_dir.parent.mkdir(parents=True, exist_ok=True)
+        publication = TemporaryDirectory(dir=out_dir.parent, prefix=".countfp-")
+        manifest["packed"] = packed
+    with publication as path:
+        stage = Path(path)
+        outputs = {}
+        for name, arr in files.items():
+            p = stage / name
+            np.save(p, arr)
+            outputs[name] = receipt.file_digest(p)
+        manifest["outputs"] = outputs
+        (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        if packed_header is not None:
+            if receipt.file_digest(packed_header) != packed:
+                raise ValueError("counted graph row identity changed during fingerprint build")
+            stage.rename(out_dir)
     return manifest

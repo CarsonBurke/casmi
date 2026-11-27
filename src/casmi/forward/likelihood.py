@@ -34,7 +34,7 @@ def measurement_log_density(mz, dmz, domain, mode, offset_ppm, log_sigma_ppm, lo
 def mixture_likelihood(batch: dict[str, torch.Tensor], row_logits: torch.Tensor, t: torch.Tensor,
                        offset_ppm: torch.Tensor, log_sigma_ppm: torch.Tensor, log_sigma_abs: torch.Tensor,
                        *, per_peak: bool = False, log_extra: torch.Tensor | None = None,
-                       residual: tuple[torch.Tensor, torch.Tensor] | None = None) -> dict:
+                       residual: tuple[torch.Tensor, torch.Tensor] | None = None, peak_signal: bool = False) -> dict:
     """Per-spectrum weighted peak log-likelihood under the item/noise mixture and the measurement model.
 
     `row_logits` (rows, ITEMS) are each (spectrum, fragment formula) row's item logits; `t` the bounded
@@ -105,4 +105,7 @@ def mixture_likelihood(batch: dict[str, torch.Tensor], row_logits: torch.Tensor,
     explained = torch.zeros(S, device=w.device).index_add_(0, peak_spec, w * torch.sigmoid(peak_items - peak_noise))
     noise = "peak_log_noise" if per_peak else "log_noise"
     result = {"spec_ll": spec_ll, "explained": explained, noise: log_noise, "log_item": log_item, "noise_gate": t.detach()}
+    if peak_signal:
+        log_gate = F.logsigmoid(-t)
+        result["peak_signal"] = peak_items - (log_gate if per_peak else log_gate[peak_spec])
     return result if residual is None else result | {"residual_log_item": residual_item}

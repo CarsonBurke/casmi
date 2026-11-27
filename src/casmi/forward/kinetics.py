@@ -556,6 +556,7 @@ class Emission(nn.Module):
             self.register_buffer(f"adduct_{k}", torch.as_tensor(t), persistent=False)
         self.register_buffer("isotopes", torch.as_tensor(ISOTOPES, dtype=torch.float32), persistent=False)
         self.register_buffer("isotopes64", torch.as_tensor(ISOTOPES), persistent=False)
+        self.register_buffer("isotope_weights", torch.tensor(WEIGHT_SUMS), persistent=False)
 
     def forward(self, terms: torch.Tensor, spec: SpectrumTerms, gate: torch.Tensor,
                 measure: tuple[torch.Tensor, torch.Tensor, torch.Tensor], b: dict[str, torch.Tensor],
@@ -746,14 +747,14 @@ class Emission(nn.Module):
             carrier_mass = torch.where(torch.isnan(carrier_mass), 0.0, carrier_mass)
             # The isotope sums (`isotope_shares`): per table row its composition's, per instance its precursor's and
             # its carrier's (signed, H apart), an H's and an O's.
-            tab, q = self.isotopes, list(WEIGHT_SUMS)
+            tab, q = self.isotopes, self.isotope_weights
             ad = b["adduct_id"].long()
             carrier = self.adduct_carrier[ad].float()
             noh = carrier * (torch.arange(carrier.shape[1], device=rs.device) != I_H)
             prec = _sum_rows(tab, b["formula_vec"][b["inst_mol_formula"]].float() + self.adduct_delta[ad].float())
-            iso = torch.cat([prec[:, q], (noh.to(tab.dtype) @ tab)[:, q], torch.sign(charge)[:, None],
+            iso = torch.cat([prec.index_select(1, q), (noh.to(tab.dtype) @ tab).index_select(1, q), torch.sign(charge)[:, None],
                              carrier[:, I_H, None], self.adduct_has_carrier[ad].float()[:, None]], 1)
-            sform = _sum_rows(tab, composition(b).float())[:, q].contiguous()
+            sform = _sum_rows(tab, composition(b).float()).index_select(1, q).contiguous()
             # The rows in table-key order (table row, then adduct class): where the backward writes their table
             # gradients, so the sums over each key read contiguous rows.
             key = fidx * len(ADDUCT_CLASSES) + cls[rs]
@@ -763,7 +764,7 @@ class Emission(nn.Module):
         logits, absmax, cap = kinetic_row_logits(
             terms.contiguous(), per_u.contiguous(), rs, b["inst_spec"].long(), fidx, cls[rs], vbits, pbits,
             b["row_mass"].float(), charge, carrier_mass, b["spec_pmz"].clamp(min=1.0).float(), iso, sform,
-            tab[I_H, q].contiguous(), tab[I_O, q].contiguous(), rows["iso_inv"], key_sorted, key_pos,
+            tab[I_H].index_select(0, q), tab[I_O].index_select(0, q), rows["iso_inv"], key_sorted, key_pos,
             b.get("row_price"))
         return rows, logits, None, absmax, cap
 

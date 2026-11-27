@@ -259,6 +259,8 @@ The Stage 3 training builder `scripts/iso_unified/lists_s3.py` binds metric keys
 
 `w1-pair/` contains four- and five-reader K128 slates and their independent `eval/` and `evidence/` receipts. `scripts/iso_unified/w1_pair.py` reflinks the counted W1 prefix into `shared/` and appends 1.12 GB of cached graph payload. The common store holds 378,611 candidate draws and 926,700 counted instances. Each scorer view retains all 2,750 bags and 351,632 candidate rows at K128. [Paired W1 read](experiments/2026-11-24_iso-unified_w1-pair.md)
 
+`data/tmp/codex_s1_rescue_20261126/` holds a 3.8 MiB W1 nomination ledger and signed equal-K physical amendments, 224 KiB of H1/NP500 primary parent and cutoff audits, and 80 KiB of full-shelf W1 replay. `scripts/iso_unified/s1_rescue.py` and `s1_rescue_held.py` read the original stores and score tapes. `s1_rescue_replay.py` consumes the W1 amendment, sealed parent and frozen C3 actions. The ledgers describe an offline evaluation and carry no new model scores. [Stage-1 rescue record](experiments/2026-11-26_codex-s1-rescue_nomination-autopsy.md)
+
 ### W1 ranker feature-family autopsy
 
 `data/tmp/w1_autopsy_20261125/` binds the 351,632 W1 K128 candidates to the
@@ -615,6 +617,12 @@ in the library.
 | `c2tables/v1/eval` (2026-11-20) | ~0.4G | 1,382,499 (query, drawing) pairs of `data/eval_lists/v1`: every key-rep row (`is_key_rep`, `q_smiles` present) of the query's truth formula (1,358,707) or W1's first formula, 2,732 queries; 1,311,635 distinct drawings, all spelled **V** | `cands/` (a `Candidates` store keyed by drawing id, the `q_smiles` spelling), `folds.parquet` (qid, formula, fold: hash(0) of the truth formula % 5, `head.py folds`; bind to the file), `pairs.parquet` (table order: qid = bag, drawing_id, metric_key, is_true, source, formula, q_cond, q_prior, w1/weight2 scores, issued_smiles, generated, listed, admitted50, truth_formula), `tok.npy` ((targets, 2) fp16: c2 step-3000 per-token NLL with the query's q_spectra, with the formula alone; NaN unread) + `tok_off.npy`, `tanimoto.parquet` (Morgan r2/2048 of issued_smiles to the truth, row-aligned), `spell.json`/`read.json` (cost, parity with q_cond/q_prior) | `scripts/c2rank/tables.py spell-eval` (40 CPU-s, 2.0 GB anon) **V**, `read eval` (GPU, mlq), `tanimoto eval` (52 CPU-s) **V** | `scripts/c2rank/head.py` (the c2 head read), `data/tmp/c2rank_20261119/selfpref/` | current (c2-rank) |
 | `c2tables/v1/kgroups5k` (2026-11-20) | ~0.4G | the 5,000 kgroups list groups of lowest `hash(1)`: 300,700 candidates (one record per metric key a group, truth records first; 72 unspelled dropped) x 27,683 bags (a list member's known-adduct spectra of one library, first 9; 32 bags sharing a mirror copy group with another member of their group dropped) = 1,658,727 pairs, 27,675 true **V** | as `eval`: `cands/` (keyed by kgroups record), `bags.parquet` (bag, mol_id, group, lib, spectra), `pairs.parquet` (bag, group, mol_id, lib, c, row, kind, drawn, formula, metric_key, is_true), `tok.npy` + `tok_off.npy` | `scripts/c2rank/tables.py spell-kg` (663 CPU-s, 3.3 GB anon) **V**, `read kgroups5k` (GPU) | `scripts/c2rank/head.py` (row and column terms; lists of an S2 (`ksel` held-out) formula never train: 21,995 row and 18,992 column lists remain) | current (c2-rank). Members are c2 training molecules: their cond reads are on fitted spectra |
 | `c2tables/v1/s2scan` (2026-11-20) | <10M | physics2's S2 base requests (`data/tmp/physics_20261119/base_requests/requests.parquet`): 22,071 (kgroups row, spectrum_row) pairs, 4,206 structures (all spelled), 7,923 one-spectrum bags **V** | as `kgroups5k`: `cands/` (keyed by kgroups record), `bags.parquet` (bag, spectra: one row), `pairs.parquet` (bag, c, row, spectrum_row, formula, instance), `folds.parquet` (row, spectrum_row, formula, fold), `tok.npy` + `tok_off.npy` | `scripts/c2rank/tables.py spell-scan` (6.6 CPU-s, 0.84 GB anon) **V**, `read s2scan` (GPU), `head.py folds` | `scripts/c2rank/head.py` (scored out of fold, never trained; `export` writes the arms for physics' `compare_base.py`) | current (c2-rank). Every request spectrum is a c2 training spectrum: c2's read there is in-sample for the writer |
+| `data/tmp/codex_writer_pmi_20261126/fit.npz` | 76 MiB | 2,048 fit + 128 development writer queries, 8 canonical roles each and 5,351 signed physical scans **V** | immutable dense tokens, formulas and evidence, physical scan/owner and candidate-row witnesses, formula-disjoint split; sibling `admission.json` binds the V4 copy/series embargo and canonical `kgroups5k` token cache | `python -m scripts.aligned.pmi_margin_pack --out .../admission.json --bundle .../fit.npz` (CPU 26970, 29.26 CPU-s, 1.04 GB anon) | `scripts/aligned/pmi_margin_fit.py` | experiment fit for the frozen parent-null writer |
+| `data/tmp/codex_writer_pmi_20261126/v2/fit.npz` | 9.3 MiB | 256 fit and 16 development NP writer queries, 782 scans **V** | cached canonical truth, its measured NP peer, one signed NP catalogue rival and one exact direct switch per query. The admission receipt binds the shared series screen and zero key overlap under the parent/outer guards. No analog context enters either acquisition in a pair. | `python -m scripts.aligned.pmi_margin_np --out .../v2` (CPU 27059, 13.27 scoped CPU-s, 0.88 GiB anon) | `scripts.aligned.pmi_margin_fit.py --objective v2` | paired spectrum rejection with a frozen formula null |
+| `data/tmp/codex_writer_pmi_20261126/v2/{run,run-graphed,eval,fixed-c3,c3-parts}` | 517 + 743 + 82 + 2.1 + 52 MiB | matched 28-update profiles, graph-parity audit and 64-step writer, locked held score tapes, fixed C3 scores and two verified 256-draw halves **V** | profile, step-64 fit reports and data receipts cited from the v2 experiment record | native writer scorers and `scripts.aligned.pmi_margin_{fit,c3_half}` | completed negative treatment with the original guard and C3 seed banks |
+| `data/tmp/codex_writer_pmi_20261126/v2/w1-prior.parquet` | 2.7 MiB | 215,091 canonical drawings from the W1 disjoint 1,713-query window **V** | formula-only logp under writer v4 24k, shared by both arms. The JSON binds the W1 window, writer weights, and candidate files. | `scripts.aligned.pmi_margin_w1_prior` (GPU 27092, 114 lease-s, 1.5 GiB VRAM) | same module, `--parent ... --treatment ... --out ...` | frozen-PMI score on the exact comparison window |
+| `data/tmp/codex_writer_pmi_20261126/frozen-rank` | 50 MiB | 1,088 certified fit roles, two 24,787-role NP500 K64 slates and 58,120 fixed generated roles **V** | signed per-token support/contradiction features with original writer weight and physical candidate bindings, plus held ranks and weights in `read.json` | `scripts.aligned.pmi_frozen_rank --stage features` (GPU 27124, 174 lease-s, 3.2 GiB VRAM) | same module, `--stage read` (CPU 27129) | rank-only scorer with source portfolio archives shared by digest |
+| `data/tmp/codex_writer_pmi_20261126/{run,c3-parts,eval,fixed-c3}` | 743 + 60 + 83 + 2.1 MiB | Guarded Writer-PMI checkpoint (step 640), bound step-28 continuation, native held score tapes, fixed C3 scores, and both 256-draw first halves with shared seed banks | `run/fit.json`, `run/profile.json`, `run/report.json`, `c3-parts/*/*_summary.json`, and per-panel score receipts in the experiment record | `scripts.aligned.pmi_margin_{fit,c3,c3_half}` and native writer scorers | held experiment. The final draw halves were cancelled and no 512-draw treatment tape exists |
 | `wpack` formula index (`f_*.npy`, `prior_f.npy`, `m_f.npy`, `prior_key.npy`, `m_key.npy`, `index.json`, inside `data/aligned/wpack`) | 0.2G | the pack's 8,378,423 prior rows grouped by their 493,353 distinct formulas (ascending mass), each molecule's formula in that order (264,202 of 266,527 have one), and u64 ids of the prior rows' InChIKey14 and the molecules' metric keys **V** | `casmi.aligned.pack.FormulaIndex` | `python -m casmi.aligned.pack index` (31 s, 0.01 CPU-h, peak RSS 1.9 GiB) **V** | `casmi.aligned.wdata.Lists` (a truth's rivals: same-formula rows, rows of formulas within 5 ppm) | current; rebuild with the pack |
 | `synth` | 8.2G | per pack prior row (8,378,423) x 2 drawn conditions: the 64 most probable fwd-v2 ions. 2,358,885 rows simulated so far (a uniform sample: rows run in random order), 6,019,332 pending **V** | `ion_mz` f32 (n,2,64), `ion_logp` f16, the present conditions alone as `c_ion_mz`, `c_ion_logp`, `c_at` (1.9 GB: what the loader reads, pre-read into the page cache), `cond_adduct`/`cond_ce`/`cond_pmz` (the exact ion m/z; the loader adds a measured template's precursor error), `adduct_line` (adducts,2: each adduct's ion m/z as a line in the neutral mass, written 2026-11-17 from `SpectrumStore().adducts` and checked against `cond_pmz`), `ok`, `present` (n,2), `state` (resume record), `build.json` | `python -m casmi.aligned.synth build --minutes 11` through mlq, resumable slices (closing alone: `--minutes 0`, CPU, 56 s); fidelity `synth real` | `casmi.aligned.wdata.SynthStore` (the writer's synthesised rows, `wtrain --recipe '{"synth": ...}'`) | partial; more slices only if the synth arm earns them |
 | `wpack2` | 7.4G | as `wpack` (1,873,102 spectra, 266,527 molecules), prior 8,380,876 rows: the corpus's 8,378,423 usable rows, then 2,453 catalogued query truths (`prior_added.parquet`: 536 e180 C2, 40 + 113 np C1/C2, 136 + 774 pub C1/C2, 292 + 562 S1 e180/other; 1,546 flagged natural products), 383,442 natural products in all **V** | `wpack` with the query truths the competition's database holds as formula-only prior rows (their canonical spelling; no measured spectrum of theirs trains; C3 truths stay out), and its formula index | `python -m casmi.aligned.pack build` then `index` (2026-11-17: 153 s, 0.17 CPU-h, 8 workers, anon peak 5.9 GiB; index 23 s) **V** | `casmi.aligned.wtrain`, `score`, `synth` (the default pack) | current; the evaluation aligned with the competition. `wpack` remains for runs through b1 and is removable once nothing reads it |
@@ -3583,6 +3591,73 @@ bags, 2,048 candidate rows and a signed count reuse/missing partition.
 rival and joint-geometry receipts without creating a new packed store.
 [Capacity read](experiments/2026-11-25_foundations_stage3-bag-capacity.md)
 
+### Full-slate W1 C3 writer qualification
+
+`data/tmp/c3_open_20261126/w1/` holds the 550 label-free ABSENT routes, the measured 20 ppm formula posterior,
+2,741 blind and 550 supplied-formula prompts, two 24k v4 token tapes, exact-formula proposal ledgers and the late
+formula and pool read (17 MiB). [The writer driver](../scripts/aligned/w1_c3_writer.py) builds route, plans, tapes
+and formula-checked spellings. The existing fitted formula predictor builds the bound formula rank table.
+`issuance/full-read/` joins sealed single-key slot policies to the frozen 1,371,319-row W1 stage2 + legacy 2q
+parent, with strict/full, disjoint and class outcomes. The [issue reader](../scripts/editsearch/c3_w1_writer_issue.py)
+builds the nomination receipts and full-slate outcomes (the containing `issuance/` tree is about 2.4 MiB).
+`w1-lineage/` (24 KiB) has an independent precursor, donor and training ancestry replay. These evaluation
+artifacts carry no fit inputs or deployment configuration.
+[W1 writer read](experiments/2026-11-26_codex-c3-open_w1-writer-issuance.md)
+
+`data/tmp/c3_open_20261126/z_np/` holds the equal-budget archived allocations and a physically bound blind
+five-formula run over 203 active and 204 total z_np bags. Its `blind_v4/` subdirectory holds 1,015 sealed prompts,
+103,936 generated sequences, canonical proposal ranks, and the late truth-key read (about 20 MiB).
+[The blind writer driver](../scripts/aligned/z_np_c3_writer.py) builds the plans and ranks, and the
+grouped sampler in `z_np/tail.py` completes the remaining formula ranks. `z_refine/` holds the same-panel
+256+256 continuation and donor-core experiment with parent plans, decode tapes, and exact-key readouts (25 MiB).
+Its [driver](../data/tmp/c3_open_20261126/z_refine/refine.py) reuses the signed acquisition and the shared
+structure annotation cache. Both are evaluation-only.
+[Formula and donor allocation](experiments/2026-11-26_codex-c3-open_z-np-branch-replay.md) ·
+[Continuation and donor cores](experiments/2026-11-26_codex-c3-open_z-np-v4-refinement.md)
+
+The W1 family-held-out follow-up under `data/tmp/c3_open_20261126/` stores novel-key features and the
+signed request tape in `oof_features/` (876 KiB), matched teacher-forced writer scores in `oof_q/` (2.8 MiB),
+and acquisition-only guard decisions and incumbent parity in `oof_h1/` (40 KiB). The OOF action and score
+tape is `oof_final/` (828 KiB). The independent full-slate reconstruction is in `oof_verify/` (88 KiB).
+The builders are [runtime features](../scripts/editsearch/c3_w1_oof_features.py),
+[writer score reads](../scripts/editsearch/c3_w1_oof_writer_scores.py), and
+[family-held-out placement](../scripts/editsearch/c3_w1_oof_placement.py).
+[Placement experiment](experiments/2026-11-26_codex-c3-open_w1-c3-oof-placement.md)
+
+### Local Kaggle C3 serving qualification
+
+`data/tmp/kaggle_c3_live_20261126/` holds the local serving package and its
+qualification evidence. `package-v3/` contains 472 bound payload files
+(1,058,377,747 bytes), including the exact analog_v4_24k writer, the 608 MiB
+measured fit-only donor projection, the no-library ABSENT router, the fitted
+formula model, and the aggregate placement coefficients. The package builder is
+`scripts/kaggle/c3_stage_bundle.py`. The derived local kernel and legacy mounts
+are built by `scripts/kaggle/c3_stage_rehearsal.py`; their file and package
+bindings are in `active-v5/composition.json`.
+
+`lineage/analog_v4_24k_release.json` binds the guarded fit and writer checkpoint.
+`scripts/aligned/write_c3_v4_release_receipt.py` builds the release inventory.
+`lineage/package-v3-audit.json` verifies the local package files and matches the
+12 donor projection source files to the audited release. The `router/`,
+`writer/`, `placement/`, `h1/`, and `rehearsal/` directories hold evaluation-only
+receipts and comparisons. The serving package carries no evaluation rows or
+proposal tapes.
+[Serving qualification](experiments/2026-11-26_kaggle-c3-live_qualification.md)
+
+### Frozen C3 proposal reranking
+
+`data/tmp/c3_rerank_20261126/pool/` binds 77,086 existing writer candidates
+and the raw acquisition rosters for NP500, clean_z and strict routed W1
+(2.9 MiB). [Pool admission](../scripts/c3_rerank/pool.py) projects the
+existing archives. [Exposure admission](../scripts/c3_rerank/exposure.py)
+binds the fixed reader checkpoints and panel vetoes.
+`native/` (6.7 GiB) contains 251,253 physical candidate–scan pairs with
+shared-cache graphs, acquisition tables, count replay and CountFP.
+[Native staging](../scripts/c3_rerank/native.py) builds it once for
+[Omni and E2E scoring](../scripts/c3_rerank/score.py).
+`report/` contains the exact slot-order and family-paired W1 comparisons
+plus the per-query C3 union ranks. [Experiment and receipts](experiments/2026-11-26_codex-c3-rerank_frozen-proposals.md)
+
 ### Blind clean-z neural formula portfolio
 
 `data/tmp/c3_neural_portfolio_20261125/portfolio/` (1.3 MiB) binds the
@@ -3624,7 +3699,338 @@ graph/scan pairs and scores for identical ordered bags. The paired read in
 chain runs through `scripts/editsearch/c3_neural_synth_run.sh`.
 [Synthetic writer experiment](experiments/2026-11-25_c3-iterate_neural-synth-writer.md).
 
+`data/tmp/c3_neural_writer_v4_20261126/` replays the same blind roster
+using the released 24k writer. `context-v2/` adds a roughly 0.35 MiB
+six-column context array bound to the original prompts, exact measured
+donors and release. The script `scripts/editsearch/c3_neural_context_v2.py`
+applies the native reverse carrier matcher on the signed physical donor
+scans. Other stages share the geometry and receipt layout of the v3 replay.
+[24k blind writer experiment](experiments/2026-11-26_c3-iterate_neural-writer-v4.md).
+
 `data/tmp/c3_iterate_20261125/dispatch/guarded-context/` (25 MiB)
 projects the supplied-formula two-round inputs onto the V3-closed measured
 donor bank with slot four empty. The receipt binds the original physical
 queries, exact writer release and guard.
+
+### Guarded Forward-v3 peak features
+
+`data/tmp/forward_v3_20261126/fit-peak-features/` adds 14 native float32
+peak-noise columns over the 1,601,698 signed PathIon fit scans. The feature
+matrix is 6,240,993,376 bytes and its physical scan offsets are 17,478,344
+bytes. It uses the original retained peaks and raw intensities.
+`held-peak-features/` holds four analogous matrices and offsets (67,888,248
+bytes total) for the five held lanes. K128 and native K64 NP500 share a
+matrix. `scripts/forward_v3/peak_features.py` builds and reads the mmap
+columns. The trainer and held scorer attach them by physical scan ordinal.
+The existing graph, fragment, acquisition and match-count tapes are reused.
+`runs/forward/v3-guarded-full/` holds the sealed 28.2 MB terminal EMA,
+positive-pass schedule, update and resource logs, and exact fit receipt.
+The endpoint, fit guard and acquisition features are verified again by
+`scripts/forward_v3/score.py` before it reads the held tapes.
+The same script seals five panel score tables (about 8.9 MB combined)
+in `data/tmp/forward_v3_20261126/held-scores/`. The `held-report/`
+directory contains the complete paired report, per-query reciprocal
+ranks, and fixed-pair score margins (about 612 KiB). Its builder is
+`scripts/forward_v3/report.py`.
+[Guarded fit](experiments/2026-11-26_forward-v3_guarded-full-model.md)
+
+The continuation arms reuse the same positive epoch and feature columns.
+`runs/forward/v31-{peak,molecule}-long/` holds the continued fit schedules,
+weights and terminal receipts. The matched monoisotopic and isotope-only
+held reads are under `data/tmp/forward_v31_20261126/`.
+[Continuation ablation](experiments/2026-11-26_forward-v3_continuation-ablation.md)
+
+`data/tmp/forward_v3_20261126/c3-k16/prep/` holds the independent candidate
+and acquisition admission for the frozen writer's NP500 and clean-z K16
+prefixes (about 205 MiB). `scripts/forward_v3/c3.py` projects the existing
+native features, candidates, counts and scans. The native forward scorer
+consumes the signed packs. The CPU C3 report reuses their exact candidate
+and query identities for matching, exposure reads, and reciprocal ranks.
+[C3 K16 diagnostic](experiments/2026-11-26_forward-v3_c3-k16.md)
+
+`data/tmp/forward_v31_20261126/full-spectrum/` holds the zero-retrain
+monoisotopic distribution replay on the same signed five panels. The
+score rows keep candidate/scan counts, native LL and eleven fixed features.
+Per-scan moments are pooled in memory. The full predictive ion table and
+any dense m/z grid are absent from the stored output. Builders are
+`scripts/forward_v3/score.py --spectrum-readout` and
+`scripts/forward_v3/distribution_report.py`. The CPU report binds the
+native score tape and records paired ranks, margins, and CE coverage.
+[Full-spectrum readout](experiments/2026-11-26_forward-v3_full-spectrum-readout.md)
+
+### Guarded product-ion sub-spectrum read
+
+`data/tmp/codex_subspec_np_20261126/read/` (2.39 MiB) is built and
+consumed by `python -m scripts.subspec.run`. It holds 11,999 frozen
+top-five spectral and mass-only hits, discovery rows for H1 K128,
+NP500 K128, NP500 right and permuted K64, and the 204 z_np
+queries, plus candidate scores for the four ranking lanes.
+The retrieval and report receipts bind the measured V4 embargo,
+physical donor/query rows, existing exact drawn graphs and
+candidate score archives. The builder opens those stores in
+place. [Experiment and read](experiments/2026-11-26_codex-subspec-np_product-ion.md)
+
+### Guarded differential peak-shift localization
+
+`data/tmp/codex_modifinder_align_20261126/read/` (4.3 MiB)
+contains physical coverage, fixed candidate localization and
+analog scores, and per-query reciprocal ranks for the two
+NP500 K64 lanes, H1 K128 and W1 disjoint. The W1 report also
+binds the 853,685-row full and noprov shelf. Build and read with
+`python -m scripts.modifinder_align.run`, using the signed
+analog-ctx donor ledgers and original V4 measured copy and
+series veto. The driver opens the existing Morgan, drawn graph
+and native two-cut caches in place. The separate permutation
+audit corrects constant-vector correlation on the frozen
+feature tables. [Protocol and receipts](experiments/2026-11-26_codex-modifinder-align_site-diff.md)
+
+### Guarded learned differential alignment
+
+`data/tmp/codex_diffspec_align_20261126/` stores the four
+`staged/` signed held feature packs (165 MiB), `fitted_inputs/`
+(30 MiB) with 5,973 guarded measured right/swap contexts and up
+to eight same-formula rivals, plus `profile/`, `fit/`,
+`scored/` (2.3 MiB) and the family-OOF `read/` (4.7 MiB).
+Packing uses `scripts/diffspec_align/prepare.py` and reuses
+the measured V4, cached graphs, native two-cut masks and
+R25 copies/donor identities. `scripts/diffspec_align/fit.py`
+validates the compact feature digests and fits/scores the
+biasless interaction head. `scripts/diffspec_align/evaluate.py`
+binds geometry and candidate ordinals back to the exact
+historical panels and the full 853,685-row W1 disjoint shelf.
+[Experiment and receipts](experiments/2026-11-26_codex-diffspec-align_soft-difference.md)
+
+The `measured/` child (201 MiB) records the observed-precursor
+shift arm built by `scripts/diffspec_align/prepare.py --measured-shift`.
+It has the same four held tapes and 5,972 fitted contexts. The
+two whole-shift feature names in its manifests prevent scoring
+this tape with the formula-shift weights. [Matched coordinate read](experiments/2026-11-26_codex-diffspec-align_measured-shift.md)
+
+### Four-engine frontier autopsy
+
+`data/tmp/codex_frontier_autopsy_20261126/` holds the original
+writer-qualified `read/` and the primary `copy-qualified/` read
+(about 1 MiB each). Each contains bound score-source receipts,
+family-OOF rankings, per-query support and ranks, and one row per
+jointly scored truth and its selected spectral blocker. The
+`treecross-exposure.json` and `treecross-copy-veto.json` receipts
+bind the original and panel-specific measured-positive eligibility
+audits. The `provenance/treecross-v4-step9212/` directory preserves
+the original signed config and one reflinked 120 MB checkpoint
+after the live training directory advanced.
+
+Build the ranking reads with `python -m scripts.frontier_autopsy.run`
+and the TreeCross receipts with `python -m scripts.frontier_autopsy.exposure`.
+These readers reuse the existing archived scores, family maps,
+acquisition, graph and fragment stores. The case and pair tables
+are the per-query inputs for follow-up controls.
+[Experiment and receipts](experiments/2026-11-26_codex-frontier-autopsy_frozen-frontier.md)
+
+### Fixed-pair multistep product-ion attribution
+
+`data/tmp/codex_multistep_tic_20261126/` contains the signed
+packed census and `pairs/` (8.5 MiB) for the same 962
+four-engine consensus truth/blocker pairs. It holds per-pair
+broad/tight operator recovery and discrimination, including
+carrier strata and both raw and retained product TIC. The
+`isotope/` read (392 KiB) further qualifies the residual
+among the 952 same-formula pairs with exact atom-bounded
+isotope masses. `permutation/` (24 MiB) stores the two
+complete NP500 K64 score slates, exact per-query RR and
+the right/swap report. Build with
+`python -m scripts.multistep_tic.census`,
+`python -m scripts.multistep_tic.run pairs`,
+`python -m scripts.multistep_tic.run permutation` and
+`python -m scripts.multistep_tic.isotope_read`. The audit
+opens the existing signed graph, fragment and acquisition
+stores in place. The receipts and pair tapes support
+physics-model operator selection and finite-pool reads.
+[Experiment](experiments/2026-11-26_codex-multistep-tic_frontier-residue.md)
+
+### Candidate-set continuous peak contrast
+
+`data/tmp/codex_compset_align_20261126/` binds exact
+geometry and fixed candidate-set scores to the two
+24,787-row NP500 K64 lanes, 19,703 H1 rows and
+218,896 W1 disjoint native rows. `geometry/` (21 MiB)
+contains physical score rows and coverage manifests
+with capped two-cut mass evidence and a scoped
+precursor-residual sensitivity. `read/` (720 KiB)
+holds standalone and fixed-base family-OOF results,
+NP500 permutation gates and per-query reciprocal ranks.
+Build with `python -m scripts.compset_align.run geometry`
+and `python -m scripts.compset_align.run read`.
+
+`emission/` (272 KiB) binds a selected 1,668-pair
+Forward-v3.1 contrast and the existing CPU peak
+replay. `density/` reports NP500 partial rank
+correlations against native fragment formula counts.
+The builders are `scripts.compset_align.emission`
+and `scripts.compset_align.density`. These audits
+are independent of fitting and reuse the source
+checkpoint receipt and existing geometry stores.
+[Experiment](experiments/2026-11-26_codex-compset-align_competitive-peaks.md)
+
+### Frozen forward differential autopsy
+
+`data/tmp/codex_fwd_gap_20261126/autopsy/` holds a 1.15 MB pair table on
+2,622 signed W1, NP500 and H1 drawing pairs and a 147 KB report with
+source, exposure, acquisition, fragment geometry, intensity, likelihood
+counterfactuals, H1 reciprocal ranks, and input digests. Build with
+`python -m scripts.fwd_gap.analyze --out data/tmp/codex_fwd_gap_20261126/autopsy`.
+The audit reuses the recorded v2 and v3.1 pair and peak replays and the
+packed candidate graph and scan stores. The consumer is the
+[differential autopsy](experiments/2026-11-26_codex-fwd-gap_differential-autopsy.md).
+
+Its `np-kernel-exact/` follow-up holds 143 paired margin rows (26 KB) and
+a 10 KB receipt binding the two frozen checkpoints, compact W1 addresses,
+archived per-edge allocations and scores under common tight support.
+`scripts/fwd_gap/common_kernel.py` builds it using 702 original candidate
+acquisitions. [Common-kernel and corpus-coverage record](experiments/2026-11-26_codex-fwd-gap_np-kernel-density.md)
+
+`np-density/` holds 143 pair rows (193 KB) and a 46 KB receipt with
+owner-unique Morgan r2/2048 proximity and counts from the two exact fit
+inventories. `scripts/fwd_gap/corpus_density.py` reuses the archive ledgers,
+registered descriptors and flat-kernel pair read. The companion record
+reports both actual training drawing conventions and the same-spelling
+owner control.
+
+`drawing-fit/` holds 4.2 GiB of compressed, paired training tapes across
+240,400 guarded owners, 1,601,698 acquisitions and 812 physical updates.
+`scripts/fwd_gap/draw_fit.py` streams the source positive epoch and existing
+original corpus graph cache into common shape caps. `admission.json`
+binds owner, exact acquisition, overlap and step digests. The two
+representations share byte-identical packed spectral fields. The consumer
+is `scripts/fwd_gap/fit.py`.
+[Allocation causal fit](experiments/2026-11-26_codex-fwd-gap_allocation-causal-fit.md)
+
+`device-rebind.json` is a 67 KB, boot-local mapping of 171 exact source
+paths after the Btrfs device number changed from 33 to 55. The builder
+`scripts/fwd_gap/rebind.py` validates the four stable stamp fields and
+every available archived content digest. Consumers are the allocation
+fit and report jobs that explicitly supply `CASMI_FILE_IDENTITY_REBIND`.
+The archived fit, feature and held manifests retain their original bytes.
+
+`runs/forward/v31-allocation-{native,original}-{scan,owner}/` holds four
+27 MiB fit packages with one EMA endpoint, signed training config and
+schedule per arm. Builders are `scripts/fwd_gap/fit.py` and the shared
+resident Forward-v3 trainer. The `allocation-*-scores/` directories
+under the scratch root hold four fixed five-panel tapes (8.9 MiB each),
+with sealed per-arm reports (632 KiB each). `allocation-factorial/`
+(280 KiB) binds 2,081 fixed pairs and query reciprocal ranks to the paired
+main effects and interaction. `allocation-tight-shape/` (32 KiB) binds
+143 NP pair records to the common flat fit read. `fit_eval.py` and
+`allocation_read.py` build the comparison artifacts.
+
+### Shared-yield frozen diagnosis
+
+`data/tmp/codex_shared_yield_20261126/stage/` contains the signed compact
+pair inventory and three physical tile tapes (about 23 MB compressed).
+The source stores and exact graph, scan and occurrence IDs are reused.
+`replay/` holds gate-free observed-peak native and tight density, noise
+logits, original weights and frozen likelihood parity at the candidate and
+acquisition level. `report-exact/` records exact common-support and original
+likelihood decompositions. Builders are `scripts/shared_yield/stage.py`,
+`replay.py` and `diagnose.py`. [Matched yield experiment](experiments/2026-11-26_codex-shared-yield_frozen-conditional.md)
+
+`data/tmp/codex_shared_yield_20261126/train-stage/` packs 8,699
+measured same-formula acquisition swaps into 151 guarded tiles
+(52.1 MB compressed). The data pair measured owners only. The pack
+reuses the signed parent positive epoch, exact geometry counts for all
+four candidate–scan roles, and the original packed peak features.
+`scripts/shared_yield/train_stage.py` seals the exact quartet order and
+instance mapping. The fit and held builders live in `scripts/shared_yield/`.
+[Quartet-fit record](experiments/2026-11-26_codex-shared-yield_quartet-fit.md)
+
+`runs/forward/v4-yield-quartet/` holds the 28.2 MB trained EMA checkpoint,
+signed stage and parent bindings, exact optimizer and epoch counts, and
+fit window logs. The treatment uses the archived independent candidate
+slates with the same native likelihood law. Its held scores and report
+are under the shared-yield scratch directory as `treatment-scores/`
+and `treatment-report/`.
+
+The follow-up `treatment-conditional-replay/` and
+`treatment-conditional-report/` reuse the compact diagnostic tape,
+compare exact common support with the parent via
+`scripts/shared_yield/compare.py`, and write `conditional-comparison-exact.json`.
+`quartet-frontier/` contains the paired fixed-weight and family-OOF
+replacement replay built by `scripts/shared_yield/fusion.py`.
+
+### Frozen Forward-v3.1 acquisition calibration
+
+`data/tmp/codex_tta_cal_20261126/sealed-patches/` (1.3 MiB)
+contains the copy-closed reference fit and overrides for
+1,997 H1, 3,569 unioned NP500 and 6,759 W1 physical
+acquisitions, built by `scripts.tta_cal.stage`.
+`scores/` (19 MiB), built by `scripts.tta_cal.replay`,
+binds native, constant-CE, inferred-CE, and combined
+observation scores to the existing signed Forward-v3.1
+physical candidate tapes (19,703 H1, 24,787 per NP500
+lane and 351,632 W1 rows). These scores support the
+reuse of label-free observation interventions on the
+unchanged scorer. `read/` (112 KiB) and `h1-read/`
+(28 KiB), built by `scripts.tta_cal.read`, retain
+per-query reciprocal ranks and the matched evaluation
+receipts. The full read includes the W1 disjoint and
+copy-guarded E180 scopes.
+[Experiment](experiments/2026-11-26_codex-tta-cal_frozen-acquisition.md)
+
+### LOTUS taxonomy batch prior
+
+`data/tmp/codex_lotus_eb_20261126/index/` (25 MiB)
+holds a ten-rank exact LOTUS index for 151,885 drawing
+InChIKey14s, extended to 479,944 keys with annotations
+from the existing collection-prior LOTUS/COCONUT
+table. It preserves exact and pooled annotations in
+separate fields. Build with `python -m scripts.lotus_eb.run index`.
+
+The `read/` directory (124 KiB) binds the frozen Forward-v3.1
+panels, public rehearsal prediction census and
+matched synthetic cohort experiment. It includes
+query-level reciprocal ranks and a separate labeled
+slot-bound diagnostic. Build with
+`python -m scripts.lotus_eb.run read` and
+`python -m scripts.lotus_eb.opportunity`.
+[Experiment](experiments/2026-11-26_codex-lotus-eb_batch-taxonomy.md)
+
+### Four-engine physics fusion and C3 routing
+
+`data/tmp/codex_4eng_regime_20261126/fusion.json`
+binds the frozen engine scores, lane-specific physical
+features, whole-family fits and exact metric-key
+outcomes. `fusion-scores.parquet` and
+`fusion-query-rr.parquet` (9.5 MiB together with the
+receipt) carry the held score and rank comparisons on
+218,896 W1 disjoint native rows, 19,703 H1 rows and
+24,787 drawings per NP500 lane. The W1 residual read
+also uses all 853,685 disjoint parent rows. Build with
+`python -m scripts.four_engine_regime.read`.
+[Fusion experiment](experiments/2026-11-26_codex-4eng-regime_physics-fusion.md)
+
+`route/` (360 KiB) contains the held absence probabilities,
+fixed-budget selection masks and archived action
+replay for 2,750 W1 requests. The receipt reports
+copy-guarded and donor-disjoint views and bounds
+unavailable writer actions. Build with
+`python -m scripts.four_engine_regime.route`. The
+fold-offset replay is `python -m scripts.four_engine_regime.route_diagnose`.
+[Routing experiment](experiments/2026-11-26_codex-4eng-regime_c3-absence-routing.md)
+
+### E2E v7 C3 portfolio
+
+`data/tmp/codex_v7_c3_portfolio_20261127/db/` (44 MiB)
+binds the three-head family-held DB scores to the complete
+1,371,319 W1 parent rows, H1 K128, and NP500 right and
+swap candidate tapes. Its W1 query file retains all
+2,750 requests. Build with
+`python -m scripts.v7_c3_portfolio.db`.
+
+`route/` (1.1 MiB) binds Stage 3 V2 and E2E v7
+ABSENT ranks, exact-tier overlapping Omni K16 actions
+and frozen suffix calibration at 20%, 30% and 50%.
+Build with `python -m scripts.v7_c3_portfolio.route`.
+The root `joint.json` and `joint-query-rr.parquet`
+(84 KiB) hold independent full-shelf replay, per-query
+reciprocal ranks and guard outcomes. Build with
+`python -m scripts.v7_c3_portfolio.portfolio`.
+[Joint experiment](experiments/2026-11-27_codex-v7-c3-portfolio_joint-replay.md)

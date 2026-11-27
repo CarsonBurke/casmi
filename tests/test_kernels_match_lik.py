@@ -919,3 +919,26 @@ def _reference_compact(
     total = ends[-1].to(torch.int64)
     info = torch.stack((total, (total - edges).clamp(min=0), count[:, 1].sum(dtype=torch.int64)))
     return iv, ep, ei, dm, emz, info
+
+
+@pytest.mark.parametrize("ll_weight", [0., .4])
+def test_gate_free_peak_signal_partition_gradients(ll_weight):
+    b = fixture()
+    x = inputs(b, per_peak=False)
+    got = match_likelihood(b, *x, per_peak=False, edges=10000, hits=8, peak_signal=True)
+    fields, _ = match(b, 10000, 8)
+    fields.update(e_dmz=fields["e_dmz"].float(), e_mz=fields["e_mz"].float())
+    ref = mixture_likelihood(b | fields, *x, per_peak=False, peak_signal=True)
+    real = b["spec_valid"][b["peak_spec"].long()]
+    active = real & ref["peak_signal"].isfinite()
+    assert torch.equal(got["peak_signal"].isfinite()[real], active[real])
+    torch.testing.assert_close(got["peak_signal"][active], ref["peak_signal"][active], atol=3e-5, rtol=2e-5)
+    w = torch.linspace(-.3, .6, len(real), device="cuda")
+
+    def loss(y):
+        peak = torch.where(active, w * y["peak_signal"], 0).sum()
+        return peak if ll_weight == 0 else peak + ll_weight * y["spec_ll"].sum()
+
+    for a, r in zip(torch.autograd.grad(loss(got), x), torch.autograd.grad(loss(ref), x), strict=True):
+        assert torch.isfinite(a).all() and torch.isfinite(r).all()
+        torch.testing.assert_close(a, r, atol=3e-4, rtol=4e-4)

@@ -6,7 +6,33 @@ import sys
 import polars as pl
 import pytest
 
-from casmi.receipt import differences, receipt, require
+from casmi.receipt import (
+    BOOT_ID,
+    IDENTITY_REBIND,
+    differences,
+    file_identity,
+    raw_file_identity,
+    receipt,
+    require,
+)
+
+
+def test_device_rebind_requires_exact_live_stamp_and_path(tmp_path, monkeypatch):
+    recorded = tmp_path / "recorded"
+    recorded.write_bytes(b"unchanged")
+    ordinary = tmp_path / "ordinary"
+    ordinary.write_bytes(b"unlisted")
+    current = raw_file_identity(recorded)
+    original = [current[0] + 1, *current[1:]]
+    proof = tmp_path / "proof.json"
+    proof.write_text(json.dumps({"format": "casmi-file-identity-rebind-v1", "boot_id": BOOT_ID.read_text().strip(),
+                                 "files": {str(recorded): {"original": original, "current": current}}}))
+    monkeypatch.setenv(IDENTITY_REBIND, str(proof))
+    assert file_identity(recorded) == original
+    assert file_identity(ordinary) == raw_file_identity(ordinary)
+    recorded.write_bytes(b"rewritten")
+    with pytest.raises(ValueError, match="rebound physical artifact changed"):
+        file_identity(recorded)
 
 
 def test_receipt_binds_content_config_and_tables(tmp_path):

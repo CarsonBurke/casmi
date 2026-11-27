@@ -26,6 +26,7 @@ import os
 import sys
 import tempfile
 from collections.abc import Iterable, Mapping
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,36 @@ import polars as pl
 
 VERSIONS = ("numpy", "polars", "lightgbm", "rdkit", "torch")
 CHUNK = 1 << 24
+IDENTITY_REBIND = "CASMI_FILE_IDENTITY_REBIND"
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+
+
+def raw_file_identity(path: Path) -> list[int]:
+    stat = path.stat()
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+
+
+@lru_cache(maxsize=1)
+def _rebound_files(proof: str) -> dict:
+    value = json.loads(Path(proof).read_bytes())
+    if value["format"] != "casmi-file-identity-rebind-v1" or value["boot_id"] != BOOT_ID.read_text().strip():
+        raise ValueError("artifact rebind is outside its verified system boot")
+    return value["files"]
+
+
+def file_identity(path: Path) -> list[int]:
+    """Use the original device ID only for individually audited, unchanged files."""
+    live = raw_file_identity(path)
+    proof = os.environ.get(IDENTITY_REBIND)
+    if not proof:
+        return live
+    entry = _rebound_files(proof).get(str(path.resolve()))
+    if entry is None:
+        return live
+    recorded, rebound = entry["original"], entry["current"]
+    if live != rebound or rebound[1:] != recorded[1:]:
+        raise ValueError(f"rebound physical artifact changed: {path}")
+    return recorded
 
 
 def file_digest(path: Path) -> dict[str, Any]:

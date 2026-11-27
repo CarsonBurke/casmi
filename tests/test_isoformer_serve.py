@@ -27,6 +27,7 @@ from casmi.isoformer.eval import bag_absent_probabilities
 from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES, LibraryEvidence
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig
 from casmi.isoformer.serve import (
+    _bound_fingerprints,
     _iso_columns,
     _omni_batch,
     batch_metadata,
@@ -282,6 +283,96 @@ def test_serving_rejects_original_and_copied_stage2_weights_before_cuda(tmp_path
     with pytest.raises(ValueError, match="retracted IsoFormer Stage 2"):
         _build_stage3_model(Stage3TrainConfig(init_stage2=str(checkpoint)), torch.device("cpu"))
     assert not output.exists()
+
+
+def test_serving_binds_fingerprint_arrays_to_nominated_graph_rows(tmp_path):
+    from casmi.inverse.fingerprint import FP_DIM
+    from casmi.isoformer.fp_sidecar import FORMAT
+
+    sidecar, graph = tmp_path / "fp", tmp_path / "packed"
+    sidecar.mkdir()
+    graph.mkdir()
+    header = graph / "packed.json"
+    header.write_text('{"rows_id": "candidate-graph-rows"}')
+    files = {
+        "row_to_local.npy": np.array([-1, 0, 1], dtype=np.int32),
+        "fp_off.npy": np.array([0, 2, 3], dtype=np.int64),
+        "fp_idx.npy": np.array([11, 22, 71], dtype=np.uint16),
+        "fp_val.npy": np.array([2, 3, 4], dtype=np.uint8),
+    }
+    for name, arr in files.items():
+        np.save(sidecar / name, arr)
+    manifest = sidecar / "manifest.json"
+    receipt.write(manifest, {
+        "format": FORMAT, "fp_dim": FP_DIM, "packed": receipt.file_digest(header),
+        "outputs": {name: receipt.file_digest(sidecar / name) for name in files},
+    })
+    witness = receipt.file_digest(manifest)
+    rows = np.array([2, 1], dtype=np.int64)
+    fp, proof = _bound_fingerprints(sidecar, witness["sha256"], graph, 3, rows)
+    assert proof == witness
+    assert [arr.tolist() for arr in fp.gather(rows)] == [[71, 11, 22], [4, 2, 3], [0, 1, 3]]
+    with pytest.raises(ValueError, match="lacks one or more nominated molecules"):
+        _bound_fingerprints(sidecar, witness["sha256"], graph, 3, np.array([0], dtype=np.int64))
+    with pytest.raises(ValueError, match="trusted SHA-256"):
+        _bound_fingerprints(sidecar, "wrong", graph, 3, rows)
+    np.save(sidecar / "fp_val.npy", np.zeros_like(files["fp_val.npy"]))
+    with pytest.raises(ValueError, match="array does not match"):
+        _bound_fingerprints(sidecar, witness["sha256"], graph, 3, rows)
+    header.write_text('{"rows_id": "other-graph-rows"}')
+    with pytest.raises(ValueError, match="trusted counted graph pack"):
+        _bound_fingerprints(sidecar, witness["sha256"], graph, 3, rows)
+    np.save(sidecar / "fp_off.npy", np.array([0, 2, 11], dtype=np.int64))
+    receipt.write(manifest, {
+        "format": FORMAT, "fp_dim": FP_DIM, "packed": receipt.file_digest(header),
+        "outputs": {name: receipt.file_digest(sidecar / name) for name in files},
+    })
+    with pytest.raises(ValueError, match="malformed CSR"):
+        _bound_fingerprints(sidecar, receipt.file_digest(manifest)["sha256"], graph, 3, rows)
+
+
+def test_bound_fingerprint_producer_publishes_one_graph_in_order(tmp_path, monkeypatch):
+    from casmi.isoformer import fp_sidecar
+
+    graph = tmp_path / "packed"
+    graph.mkdir()
+    header = graph / "packed.json"
+    receipt.write(header, {"rows_id": "first", "molecules": 3})
+    out = tmp_path / "fingerprints"
+    arrays = (np.array([11, 22, 71], dtype=np.uint16), np.array([2, 3, 4], dtype=np.uint8),
+              np.array([0, 2, 3], dtype=np.int64))
+    fake = SimpleNamespace(
+        root=tmp_path,
+        found=lambda _: pl.DataFrame({"smiles": ["first", "second"], "row": [0, 1]}),
+        rows=lambda smiles, workers: (smiles == "second").to_numpy().astype(np.int64),
+        arrays=lambda: arrays,
+    )
+    monkeypatch.setattr(fp_sidecar, "fp_cache", lambda: fake)
+    rows = np.array([2, 1, 1], dtype=np.int64)
+    manifest = fp_sidecar.build_fp_sidecar(out, 3, rows, ["second", "first", "first"],
+                                          packed_header=header, compute_missing=True)
+    assert manifest["packed"] == receipt.file_digest(header)
+    assert manifest["n_requested"] == 2
+    trusted = receipt.file_digest(out / "manifest.json")["sha256"]
+    fp, _ = _bound_fingerprints(out, trusted, graph, 3, rows)
+    assert [values.tolist() for values in fp.gather(rows)] == [[71, 11, 22, 11, 22], [4, 2, 3, 2, 3], [0, 1, 3, 5]]
+
+    other = tmp_path / "rejected"
+    with pytest.raises(ValueError, match="one exact drawing"):
+        fp_sidecar.build_fp_sidecar(other, 3, rows, ["second", "first", "second"], packed_header=header)
+    with pytest.raises(ValueError, match="matching molecule count"):
+        fp_sidecar.build_fp_sidecar(other, 4, rows, ["second", "first", "first"], packed_header=header)
+
+    found = fake.found
+
+    def changed(smiles):
+        receipt.write(header, {"rows_id": "other", "molecules": 3})
+        return found(smiles)
+
+    fake.found = changed
+    with pytest.raises(ValueError, match="row identity changed"):
+        fp_sidecar.build_fp_sidecar(other, 3, rows, ["second", "first", "first"], packed_header=header)
+    assert not other.exists()
 
 
 def test_flex_score_modifiers_allow_half_under_float_inputs(monkeypatch):
