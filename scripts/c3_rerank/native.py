@@ -24,7 +24,7 @@ DRAW = ("qid", "ik14")
 ROWS = (*DRAW, "key", "smiles", "formula", "writer_rank")
 
 
-def panel_inputs(pool: pl.DataFrame, queries: pl.DataFrame, panel: str) -> tuple[pl.DataFrame, pl.DataFrame]:
+def panel_inputs(pool: pl.DataFrame, queries: pl.DataFrame, panel: str, width: int = WIDTH) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Select one panel without importing any truth labels into the scorer."""
     rows = pool.filter(panel=panel).select(*ROWS).sort("qid", "writer_rank")
     q = queries.filter(panel=panel).select("qid", "spectra").sort("qid")
@@ -35,7 +35,7 @@ def panel_inputs(pool: pl.DataFrame, queries: pl.DataFrame, panel: str) -> tuple
             or rows.select("qid", "key").is_duplicated().any()
             or rows.select("qid", "writer_rank").is_duplicated().any()
             or not rows["key"].str.contains(r"^[A-Z]{14}$").all()
-            or not rows["writer_rank"].is_between(1, WIDTH).all()):
+            or not rows["writer_rank"].is_between(1, width).all()):
         raise ValueError(f"{panel} repeats a query, drawing, metric key or rank, or has an invalid identity")
     if rows.join(q.select("qid"), on="qid", how="anti").height:
         raise ValueError(f"{panel} c3 drawing has no acquisition roster")
@@ -92,7 +92,10 @@ def pack(pool: Path, panel: str, spectrum_store: Path, out: Path, *, fp: bool = 
         path = manifests[name]
         if signed["outputs"][path.name] != receipt.file_digest(path):
             raise ValueError(f"frozen proposal roster changed: {path.name}")
-    rows, raw_q = panel_inputs(*(pl.read_parquet(manifests[k]) for k in ("pool", "queries")), panel)
+    width = signed["config"].get("native_width", WIDTH)
+    if type(width) is not int or width < 1:
+        raise ValueError("invalid frozen native width")
+    rows, raw_q = panel_inputs(*(pl.read_parquet(manifests[k]) for k in ("pool", "queries")), panel, width)
     if workers < 1:
         raise ValueError("native packing needs at least one worker")
     workers = min(grant(), workers)

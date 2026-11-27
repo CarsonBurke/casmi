@@ -102,7 +102,8 @@ def run(
         raise ValueError("reader checkpoint differs from the exposure audit")
     if receipt.file_digest(inputs["pool"]) != admitted["inputs"]["pool"]:
         raise ValueError("pool generation differs from the exposure audit")
-    packs = checked_packs(packed, scope, read(inputs["pool"]), reader)
+    source = read(inputs["pool"])
+    packs = checked_packs(packed, scope, source, reader)
     exclusions = admitted["config"].get("excluded", {}).get(reader, {})
     if reader == "omni" and any(exclusions.values()):
         raise ValueError("Omni full-panel read requires full exposure admission")
@@ -151,7 +152,7 @@ def run(
         "format": "frozen-c3-scores-v1", "reader": reader, "panels": measurements, "scope": device_scope.report(),
         "device": props.name, "device_capability": [props.major, props.minor], "sm75_head_dispatch": sm75,
         "cuda_reserved_gib": torch.cuda.max_memory_reserved() / 2**30, "cuda_allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
-        "prelude_s": prelude_s, "scored_s": scored_s, "width": 48, "excluded_qids": exclusions,
+        "prelude_s": prelude_s, "scored_s": scored_s, "width": source["config"].get("native_width", 48), "excluded_qids": exclusions,
     })
     note["outputs"] = outputs
     receipt.write(out / "scores.json", note)
