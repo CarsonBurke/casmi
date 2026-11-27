@@ -3,7 +3,7 @@ date: 2026-11-26
 line: c3-iterate
 arm: neural-writer-v4
 status: running
-result: "V4 Q64 qualification passed at 98.625% steady activity and bit-exact prefix parity. Full matched 330,800-draw replay queued."
+result: "V4 sealed all 330,800 blind attempts in 194 GPU lease seconds with 329,384 EOS completions. Exact chemistry is running."
 topics: generation, writer, c3-absent-truth, shortcut-leakage, eval-protocol
 code: scripts/editsearch/c3_neural_context_v2.py, scripts/editsearch/c3_neural_synth_run.sh, src/casmi/aligned/writer_synth.py
 scratch: data/tmp/c3_neural_writer_v4_20261126
@@ -85,3 +85,15 @@ Forecast 4–12 CPU-s, with one projection and exact join as
 the work floor, 1,600 MiB and a 60-second cap. Compute each
 subgroup's best possible MRR from its complete sealed roster
 before interpreting the independent scores.
+
+## 2026-11-26 · Matched v4 draw tape sealed
+
+GPU 27089 sealed all three blocks in 194 lease seconds at
+10.2 GiB device and 2.2 GiB anonymous peaks. GPU activity was
+76% over the whole lease. CPU 27123 assembled 330,800
+attempts in 19 wall seconds at .68 GiB peak anonymous.
+Checksum-verified EOS completion was 329,384/330,800 for v4,
+329,537 for v2 and 329,766 for v3. CPU 27126 is certifying
+the v4 chemistry ledger, with 145,979 novel drawing identities
+and 144,526 inherited measured-writer identities available.
+[Draw tape](../../data/tmp/c3_neural_writer_v4_20261126/tape/draws.json).
