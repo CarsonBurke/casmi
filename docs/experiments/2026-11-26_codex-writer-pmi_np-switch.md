@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: codex-writer-pmi
 arm: np-switch
-status: running
-result: unknown
+status: completed
+result: "V2 fails NP500 permutation (.17850 canonical, .14311 live, .16210 frozen), W1 disjoint remains flat (+.00004), and 256-draw recall@100 drops .354 to .280 NP500 and .23848 to .15718 clean_z. Fixed-pool PMI improves on W1 (+.10538) and C3 (+.02585 NP500, +.00898 clean_z)."
 topics: writer, training-recipe, shortcut-leakage, c3-absent-truth, generation
 scratch: data/tmp/codex_writer_pmi_20261126/v2
 ---
@@ -302,3 +302,38 @@ canonical reader on this window. This standalone result uses
 the disjoint window directly. The full-shelf locked canonical
 fusion above remains flat. See
 [W1 PMI](../../data/tmp/codex_writer_pmi_20261126/v2/held-w1-pmi.json).
+
+Read each 256-draw lane as soon as its tape closes, so a queued
+clean_z GPU lease does not delay the NP500 recall result. Keep
+the same recorded seed and query contract. The two capped CPU
+reducers replace the combined wait and perform exactly the
+same decode work. Expect about 35 CPU-s for NP500 and 50 for
+clean_z, peak below the prior combined 2.46 GiB. Declare
+3,350 MiB, four CPUs and 110 s maximum per lane.
+
+### 2026-11-26 · NP500 sampled recall falls
+
+GPU 27087 decoded the 256 original draw slots with the matched
+parent seed roster and forward bank. CPU 27117 found NP500
+recall@25 .326 → .264, recall@100 .354 → .280 (−.074
+[−.104,−.046]), and sample conditional MRR@25 .17314 → .14449.
+Recall@256 was .354 → .282. This triggers the
+[frozen-generator rank-only arm](2026-11-26_codex-writer-pmi_frozen-rank.md).
+See [matched regeneration](../../data/tmp/codex_writer_pmi_20261126/v2/regenerated-256-np500.json).
+
+### 2026-11-26 · clean_z sampled recall and decision
+
+GPU 27088 completed the matched clean_z half. CPU 27118 found
+recall@100 .23848 → .15718 (−.08130 [−.10298,−.06098]),
+recall@25 .17480 → .13415 and sample conditional MRR@25
+.06611 → .05449. Recall@100 falls on z_np (.10784 → .08824)
+and z_other (.28839 → .18352). The common parent draw budget
+is 256. There is no v2 512-draw treatment estimate. See
+[clean_z regeneration](../../data/tmp/codex_writer_pmi_20261126/v2/regenerated-256-clean_z.json).
+
+The treatment misses the .100 permutation gate, yields no
+measurable locked W1 fusion lift, and weakens sampling on both
+panels. The positive fixed-pool PMI reads do not offset those
+failures. Keep the parent generator fixed and test relative
+wrong-spectrum discrimination in the
+[frozen rank arm](2026-11-26_codex-writer-pmi_frozen-rank.md).
