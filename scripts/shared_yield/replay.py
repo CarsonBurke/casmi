@@ -95,7 +95,7 @@ def score_tile(model, packed, sidecar, hits):
     scored = mixture_likelihood(batch | observed, logits, gate, model.offset_ppm,
                                 model.log_sigma_ppm, model.log_sigma_abs, per_peak=True, peak_signal=True)
     tight = tight_signal(batch, fields, scored, model)
-    return batch, scored, tight, len(fields["e_peak"])
+    return batch, scored, tight, fields
 
 
 def score_panel(model, stage, sidecar):
@@ -117,7 +117,7 @@ def score_panel(model, stage, sidecar):
         packed = stage.batch(idx)
         a, b = stage.inst_off[idx:idx + 2]
         lo, hi = starts[a], starts[b]
-        batch, scored, tight, tile_edges = score_tile(model, packed, sidecar, stage.hits)
+        batch, scored, tight, fields = score_tile(model, packed, sidecar, stage.hits)
         live_peaks = hi - lo
         expected_owner = np.repeat(np.arange(b - a), peak_counts[a:b])
         if (int(batch["spec_valid"].sum()) != b - a
@@ -129,7 +129,7 @@ def score_panel(model, stage, sidecar):
         log_fields[:, lo:hi] = np.stack([x[:live_peaks].numpy() for x in (scored["peak_signal"], tight, scored["noise_gate"])])
         mz[lo:hi] = batch["peak_mz"][:live_peaks].numpy()
         weights[lo:hi] = batch["peak_w"][:live_peaks].numpy()
-        edges += tile_edges
+        edges += len(fields["e_peak"])
         if first_step_s is None:
             first_step_s = time.monotonic() - started
             print(f"{stage.panel}: first real tile {first_step_s:.3f} s, {len(stage)} tiles", flush=True)

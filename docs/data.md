@@ -3871,6 +3871,30 @@ are independent of fitting and reuse the source
 checkpoint receipt and existing geometry stores.
 [Experiment](experiments/2026-11-26_codex-compset-align_competitive-peaks.md)
 
+### Frozen forward differential autopsy
+
+`data/tmp/codex_fwd_gap_20261126/autopsy/` holds a 1.15 MB pair table on
+2,622 signed W1, NP500 and H1 drawing pairs and a 147 KB report with
+source, exposure, acquisition, fragment geometry, intensity, likelihood
+counterfactuals, H1 reciprocal ranks, and input digests. Build with
+`python -m scripts.fwd_gap.analyze --out data/tmp/codex_fwd_gap_20261126/autopsy`.
+The audit reuses the recorded v2 and v3.1 pair and peak replays and the
+packed candidate graph and scan stores. The consumer is the
+[differential autopsy](experiments/2026-11-26_codex-fwd-gap_differential-autopsy.md).
+
+Its `np-kernel-exact/` follow-up holds 143 paired margin rows (26 KB) and
+a 10 KB receipt binding the two frozen checkpoints, compact W1 addresses,
+archived per-edge allocations and scores under common tight support.
+`scripts/fwd_gap/common_kernel.py` builds it using 702 original candidate
+acquisitions. [Common-kernel and corpus-coverage record](experiments/2026-11-26_codex-fwd-gap_np-kernel-density.md)
+
+`np-density/` holds 143 pair rows (193 KB) and a 46 KB receipt with
+owner-unique Morgan r2/2048 proximity and counts from the two exact fit
+inventories. `scripts/fwd_gap/corpus_density.py` reuses the archive ledgers,
+registered descriptors and flat-kernel pair read. The companion record
+reports both actual training drawing conventions and the same-spelling
+owner control.
+
 ### Shared-yield frozen diagnosis
 
 `data/tmp/codex_shared_yield_20261126/stage/` contains the signed compact
