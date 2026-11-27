@@ -3870,3 +3870,22 @@ and `scripts.compset_align.density`. These audits
 are independent of fitting and reuse the source
 checkpoint receipt and existing geometry stores.
 [Experiment](experiments/2026-11-26_codex-compset-align_competitive-peaks.md)
+
+### Frozen Forward-v3.1 acquisition calibration
+
+`data/tmp/codex_tta_cal_20261126/sealed-patches/` (1.3 MiB)
+contains the copy-closed reference fit and overrides for
+1,997 H1, 3,569 unioned NP500 and 6,759 W1 physical
+acquisitions, built by `scripts.tta_cal.stage`.
+`scores/` (19 MiB), built by `scripts.tta_cal.replay`,
+binds native, constant-CE, inferred-CE, and combined
+observation scores to the existing signed Forward-v3.1
+physical candidate tapes (19,703 H1, 24,787 per NP500
+lane and 351,632 W1 rows). These scores support the
+reuse of label-free observation interventions on the
+unchanged scorer. `read/` (112 KiB) and `h1-read/`
+(28 KiB), built by `scripts.tta_cal.read`, retain
+per-query reciprocal ranks and the matched evaluation
+receipts. The full read includes the W1 disjoint and
+copy-guarded E180 scopes.
+[Experiment](experiments/2026-11-26_codex-tta-cal_frozen-acquisition.md)

@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: codex-tta-cal
 arm: frozen-acquisition
-status: planned
-result: unknown
+status: completed
+result: Inferred CE missed the frozen Forward-v3.1 gate on H1 (.19562 vs .20295) and W1 disjoint (.28010 vs .28339). Adding observation calibration reached .18865 and .28117. Both arms passed NP500 permutation and E180 safety.
 topics: forward-model, formula-adduct, eval-protocol, shortcut-leakage, np-chemistry
 code: scripts/tta_cal/stage.py
 scratch: data/tmp/codex_tta_cal_20261126
@@ -173,3 +173,125 @@ numeric census only as a diagnostic, and require the new
 manifest's exact calibrator digest before frozen scoring.
 Same 6 GiB cap, two cores and 360 wall-s. The first measured
 calibration stage required 9.19 CPU-s.
+
+### 2026-11-26 · Exact H1 native parity and outer lease sizing
+
+CPU 27328 resealed every numerical patch byte-for-byte
+against the first run with the correct source digest.
+It measured 7.30 CPU-s and .63 GiB scoped anon. GPU
+27330 on snapshot `cc6ee880610c` completed all 1,181 H1
+tiles and 255,562 candidate-scan instances in 69.0
+scoring wall-s, 81.7 wrapper seconds, 2.42 GiB host anon
+and 2.76 GiB measured VRAM. Full native parity covers
+32,567,582 monoisotope edges with zero overflow and
+max LL difference 4.95e-6 (mean 6.26e-8).
+GPU busy was 34.6% including host launch and first
+compilation. Both new CE forwards touch every H1 tile,
+and the observation likelihood shares the inferred ion
+logits. Reuse the frozen source and compiler cache.
+
+For both NP500 lanes the native time was 40.7 s and
+peak 3.22 GiB. With H1's measured memory multiplier,
+expect device peak up to 4.4 GiB, host anon 2.7–3.4
+GiB, useful minimum 45 GPU-s and 80–230 scoring wall-s.
+Declare 4.5 GiB host, 5.25 GiB VRAM, four CPU slots
+and 315 wall-s. For signed W1 full geometry's 5,737
+tiles, skip the redundant CE paths on known-only tiles.
+Native 72.6 s and peak 3.23 GiB. Expect host anon
+2.8–3.6 GiB, VRAM 4.1–4.6 GiB, useful minimum 74
+GPU-s and 140–335 scoring wall-s. Declare 4.5 GiB host,
+5.5 GiB VRAM, four slots and 435 wall-s. Priority 2
+for both leases. Use the full read cap of 6 GiB
+inclusive because the matched W1 frame and page
+cache previously reached 5.20 GiB in a related read.
+
+### 2026-11-26 · H1 directional read
+
+CPU 27333 reproduced archive MRR exactly on all 154 H1
+queries. The signed slate has 126 supported truth keys.
+Inference improves over constant 40 on the same 1,997
+missing-energy scans, but neither improves on the
+checkpoint's native missing-energy configuration.
+
+| H1 K128 full-population MRR@25 | Score | Difference from native [95% family CI] |
+|---|---:|---:|
+| Native missing energy | .20295 | .00000 |
+| Constant 40 | .15045 | −.05250 [−.09195, −.01518] |
+| Scan-dependent inferred energy | .19562 | −.00733 [−.03727, +.02197] |
+| Inferred energy plus observation patch | .18865 | −.01430 [−.04554, +.01430] |
+
+Inferred minus constant is +.04517 [+.01858,+.07547].
+The H1 gate already fails on point estimate. Complete
+the independently registered NP500, W1 and E180 reads
+to distinguish the safety behavior of the two settings.
+[H1 directional read](../../data/tmp/codex_tta_cal_20261126/h1-read/report.json).
+
+### 2026-11-26 · Additional E180 safety scope
+
+Read all copy-guarded W1 E180 bags along with the
+registered disjoint E180 safety gate. The full W1 GPU
+tape already covers this cohort. Use the frozen W1
+guard and exact candidate rows, and keep this scope
+as a sensitivity with no threshold or selection change.
+Expected additional <=5 CPU-s and <=.25 GiB anon,
+within the same 6 GiB inclusive cap and 200 wall-s.
+
+### 2026-11-26 · Final four-lane read
+
+| MRR@25 unless specified | Queries | Native | Constant 40 | Inferred CE | Inferred CE + observation |
+|---|---:|---:|---:|---:|---:|
+| H1 K128 | 154 | .20295 | .15045 | .19562 | .18865 |
+| NP500 right | 500 | .57976 | .57555 | .57959 | .57876 |
+| NP500 table_perm | 500 | .09436 | .09397 | .09402 | .09292 |
+| NP500 right–swap median Spearman | 415–416 | .20706 | .17649 | .16783 | .18035 |
+| W1 disjoint | 1,713 | .28339 | .27639 | .28010 | .28117 |
+| W1 disjoint E180 | 810 | .39444 | .39444 | .39444 | .39639 |
+| W1 all copy-guarded E180 | 1,000 | .40679 | .40679 | .40679 | .40821 |
+
+On W1 disjoint, the inferred and combined arms lost
+.00329 [−.00788,+.00113] and .00222 [−.00690,+.00235].
+Inferred CE left E180 unchanged. The observation patch
+added .00195 [+.00009,+.00437] on disjoint E180 and
+.00142 [−.00005,+.00325] on the full guarded E180 slice.
+The NP500 right deltas were −.00017 [−.01389,+.01340]
+and −.00100 [−.01474,+.01278]. These are paired 95%
+family-bootstrap intervals. See the H1 directional
+read above for its intervals and the contrast with
+constant 40. Both treatment arms cleared the two
+shortcut gates and E180 safety. Both missed H1 and W1
+disjoint, so the tested calibration is closed.
+
+The frozen checkpoint already learned a missing-CE
+route. A scan-dependent posterior mean recovered
+.04517 H1 MRR@25 over a constant fill, suggesting that
+the spectral proxy carries useful conditional variation.
+That mean is a single input to a nonlinear model.
+Integrating the native likelihood over the grid or
+calibrating absolute ppm against independent lock masses
+remains untested. The H1 width and noise shifts hit
+their bounds and reduced ranking with energy held
+fixed across the two treatment arms. The individual
+observation terms were varied jointly.
+
+GPU 27331 replayed 1,860 NP500 right/swap tiles and
+339,200 instances in 177.4 scoring wall-s, with
+2.95 GiB host anon and 4.46 GiB sampled VRAM.
+GPU 27332 replayed all 5,737 W1 tiles and 864,784
+instances in 225.7 scoring wall-s, with 2.49 GiB
+host anon and 4.73 GiB maximum reserved VRAM.
+All three GPU leases together took 513 wrapper
+seconds. NP500 and W1 busy sampled over the lease
+were 27.8% and 47.4% under shared execution and
+shape compilation. This measurement includes startup
+and leaves throughput headroom for repeat scoring.
+Native MRR was reproduced exactly in every lane.
+The max absolute replay error was 5.49e-6 and no
+native monoisotopic edge overflowed.
+
+CPU 27336 produced the full read in 24 job wall-s,
+10.05 CPU-s, 1.24 GiB peak anon and 2.53 GiB inclusive.
+Calibration, replay and read fixture jobs 27327,
+27325 and 27323 passed 12 tests in total.
+[Calibration receipt](../../data/tmp/codex_tta_cal_20261126/sealed-patches/report.json).
+[Replay receipt](../../data/tmp/codex_tta_cal_20261126/scores/scores.json).
+[Final report](../../data/tmp/codex_tta_cal_20261126/read/report.json).

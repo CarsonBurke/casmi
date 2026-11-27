@@ -11,11 +11,13 @@ import polars as pl
 
 from casmi import receipt, usage
 from casmi.forward.refit import signed
+from casmi.forward.resident_data import sealed_stamp
 from scripts.compset_align.read import _rhos
 from scripts.frontier_autopsy.ranking import Layout, values
 from scripts.frontier_autopsy.sources import FORWARD, forward_fit
 from scripts.iso_unified.evaluate import paired
 from scripts.multistep_tic.inputs import lanes
+from scripts.w1_autopsy.inputs import GUARD_ID, WIDE_GUARD
 
 ARMS = ("constant_ll", "ce_ll", "tta_ll")
 ARCHIVED = "archived"
@@ -58,9 +60,41 @@ def bind_replay(native: pl.DataFrame, replay: pl.DataFrame, lane: str) -> tuple[
     return new.with_columns(old[ARCHIVED]), stats
 
 
+def _guarded_e180(data: Path, stage_path: Path, stage: dict, scores: pl.DataFrame):
+    root = data / "tmp/iso_unified_20261124/eval/w1"
+    evaluation = root / "eval.json"
+    bags_path = signed(root / "bags.parquet", _json(evaluation)["outputs"]["bags.parquet"])
+    guard = data / WIDE_GUARD / "manifest.json"
+    config = _json(guard)
+    if config["format"] != "iso-rag-fit-impact-v1" or config["inputs"]["w1_bags"] != receipt.file_digest(bags_path):
+        raise ValueError("guarded E180 query scope is outside the frozen W1 acquisition ledger")
+    name = "w1-query-flags.parquet"
+    flags_path = signed(guard.with_name(name), config["outputs"][name])
+    accepted = pl.read_parquet(flags_path, columns=[*GUARD_ID, "exclude_from_strict_w1"]).filter(
+        (pl.col("pool") == "e180") & ~pl.col("exclude_from_strict_w1")
+    )
+    queries = (pl.read_parquet(bags_path, columns=[*GUARD_ID, "family", "variant"])
+               .filter(variant="primary").join(accepted.select(GUARD_ID), on=GUARD_ID,
+                                                how="inner", validate="1:1").sort("qid"))
+    if queries.height != accepted.height or not queries.height or queries["qid"].n_unique() != queries.height:
+        raise ValueError("guarded E180 roster did not bind exactly to the original W1")
+    candidate_path = stage_path.with_name("rows.parquet")
+    if sealed_stamp(candidate_path) != stage["outputs"]["rows.parquet"]:
+        raise ValueError("the E180 candidate ordinal tape changed")
+    expected = (pl.scan_parquet(candidate_path).select(*DRAWINGS, "key")
+                .join(queries.select("bag_id", "qid", "truth_key").lazy(), on=["bag_id", "qid"], validate="m:1")
+                .collect().with_columns(is_true=pl.col("key") == pl.col("truth_key")))
+    actual = scores.join(queries.select("bag_id"), on="bag_id", how="semi")
+    if not expected.select(DRAWINGS).sort(DRAWINGS).equals(actual.select(DRAWINGS).sort(DRAWINGS)):
+        raise ValueError("guarded E180 physical candidate scores have incomplete support")
+    rows = expected.join(actual, on=DRAWINGS, validate="1:1").sort("qid", "ik14")
+    diagnostic = panel_metrics(rows, queries, "w1-e180-guarded")
+    return diagnostic, [evaluation, bags_path, guard, flags_path, candidate_path]
+
+
 def _open_lane(
     data: Path, root: Path, panel, archive: dict, replay: dict,
-) -> tuple[pl.DataFrame, dict, list[Path]]:
+) -> tuple[pl.DataFrame, dict, list[Path], tuple | None]:
     lane = "w1" if panel.name == "w1-disjoint" else panel.name
     native_root = data / FORWARD
     native_meta = signed(native_root / f"{lane}.json", archive["panels"][lane])
@@ -84,13 +118,18 @@ def _open_lane(
     if (parity["candidate_rows"] != stage["counts"]["candidates"]
             or parity["candidate_scan_instances"] != stage["counts"]["instances"]):
         raise ValueError(f"{lane}: native archive does not cover its staged candidate/scan census")
+    sources = [*panel.inputs, native_meta, replay_meta, stage_path, archived_path, replay_path]
+    extra = None
+    if lane == "w1":
+        extra, paths = _guarded_e180(data, stage_path, stage, table)
+        sources.extend(paths)
     table = table.join(panel.queries.select("bag_id"), on="bag_id", how="semi")
     slots = panel.rows.select(DRAWINGS).sort(DRAWINGS)
     if not slots.equals(table.select(DRAWINGS).sort(DRAWINGS)):
         raise ValueError(f"{lane}: registered evaluation panel differs from the replay drawing slate")
     rows = panel.rows.drop(NATIVE, strict=False).join(table.select(*DRAWINGS, ARCHIVED, NATIVE, *ARMS), on=DRAWINGS,
                            validate="1:1").sort("qid", "ik14")
-    return rows, parity, [*panel.inputs, native_meta, replay_meta, stage_path, archived_path, replay_path]
+    return rows, parity, sources, extra
 
 
 def panel_metrics(rows: pl.DataFrame, queries: pl.DataFrame, lane: str) -> tuple[dict, pl.DataFrame]:
@@ -154,11 +193,14 @@ def read(data: Path, scores: Path, out: Path, *, h1_only: bool = False) -> dict:
     sources.append(replay_manifest)
     panel_results, parities, per, np500 = {}, {}, [], {}
     for panel in lanes(data, {"h1-k128"} if h1_only else PANELS):
-        rows, parity, paths = _open_lane(data, scores, panel, archive, replay)
+        rows, parity, paths, extra = _open_lane(data, scores, panel, archive, replay)
         parities[panel.name] = parity
         sources.extend(paths)
         panel_results[panel.name], query_scores = panel_metrics(rows, panel.queries, panel.name)
         per.append(query_scores)
+        if extra is not None:
+            panel_results["w1-e180-guarded"], all_e180 = extra
+            per.append(all_e180)
         if panel.name.startswith("np500"):
             cols = ["qid", "ik14", "key", ARCHIVED, NATIVE, *ARMS]
             np500[panel.name] = rows.select(cols), panel.queries.sort("qid")

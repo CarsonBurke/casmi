@@ -98,7 +98,7 @@ def test_h1_only_receipt_leaves_full_gate_unread(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(reader, "forward_fit", lambda data: ({}, []))
     monkeypatch.setattr(reader, "lanes", lambda data, names: iter([panel]) if names == {"h1-k128"} else iter([]))
-    monkeypatch.setattr(reader, "_open_lane", lambda *args: (rows, {}, []))
+    monkeypatch.setattr(reader, "_open_lane", lambda *args: (rows, {}, [], None))
     config = reader.read(tmp_path, scores, out, h1_only=True)["config"]
     assert config["gates"] is None
     assert config["gate_status"] == "H1 only, full gate not evaluated"
