@@ -21,14 +21,121 @@ import math
 import torch
 import torch.nn.functional as F
 from torch import nn
-from torch.nn.attention.flex_attention import flex_attention
+from torch.nn.attention.flex_attention import BlockMask, flex_attention
 
 from casmi.cuda_graph import compiled
-from casmi.forward.fragset import atom_counts, run_block_mask, runs
+from casmi.forward.fragset import BLOCK, atom_counts, band_width, run_block_mask, runs
 from casmi.kernels.gather import gather, segment_pool
 from casmi.transformer import ReLU2
 
-_flex_fast = compiled(flex_attention, variants=16, fullgraph=True)
+
+def run_all_partial_blocks(run: torch.Tensor, width: int | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+    """All reachable intra-run blocks `[first_i..last_i]` marked partial so head-specific `mask_mod` runs everywhere."""
+    nb = -(-run.shape[0] // BLOCK)
+    pad = run[-1:] + 1
+    r = torch.cat([run, pad.expand(nb * BLOCK - run.shape[0])]).view(nb, BLOCK)
+    lo, hi = r[:, 0].contiguous(), r[:, -1].contiguous()
+    first = torch.searchsorted(hi, lo)
+    last = torch.searchsorted(lo, hi, right=True) - 1
+    w = width or band_width(run.shape[0])
+    n_tot = (last - first + 1).clamp(min=0, max=w)
+    t = torch.arange(w, device=run.device)
+    indices = torch.where(t < n_tot[:, None], first[:, None] + t, 0)
+    return n_tot.to(torch.int32)[None, None].contiguous(), indices.to(torch.int32)[None, None].contiguous()
+
+
+def dag_head_mask(
+    run: torch.Tensor,
+    lo: torch.Tensor,
+    hi: torch.Tensor,
+    h: torch.Tensor,
+    qi: torch.Tensor,
+    ki: torch.Tensor,
+) -> torch.Tensor:
+    """Exact 128-bit 4-head structural DAG attention mask (`score_mod=None`, zero atomics, 100% N_mol-invariant).
+
+    Head types (`h & 3`):
+      - 0: exact subgraph children (`k <= q`, downward fragmentation cascade) + self
+      - 1: exact subgraph parents (`q <= k`, upward precursor cascade, incl. 2-cut ring cleavages) + self
+      - 2: exact disjoint / opposite-side competitors (`(m_q & m_k) == 0`, Stevenson charge-retention) + self
+      - 3: full molecule global competition (`same_run`)
+    """
+    same = run[qi] == run[ki]
+    lq, hq, lk, hk = lo[qi], hi[qi], lo[ki], hi[ki]
+    is_child = ((lk & ~lq) == 0) & ((hk & ~hq) == 0)
+    is_parent = ((lq & ~lk) == 0) & ((hq & ~hk) == 0)
+    is_disj = ((lq & lk) == 0) & ((hq & hk) == 0)
+    ht = h & 3
+    ok = ((ht == 0) & is_child) | ((ht == 1) & is_parent) | ((ht == 2) & is_disj) | (ht == 3) | (qi == ki)
+    return same & ok
+
+
+def _flex_run_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    run: torch.Tensor,
+    kv_num_blocks: torch.Tensor,
+    kv_indices: torch.Tensor,
+    full_kv_num_blocks: torch.Tensor,
+    full_kv_indices: torch.Tensor,
+) -> torch.Tensor:
+    """Dynamic-length intra-run flex_attention (constructs BlockMask inside compiled region for zero recompiles)."""
+    n = q.shape[2]
+
+    def same_run(b, h, q_idx, k_idx):
+        return run[q_idx] == run[k_idx]
+
+    mask = BlockMask(
+        seq_lengths=(n, n),
+        kv_num_blocks=kv_num_blocks,
+        kv_indices=kv_indices,
+        full_kv_num_blocks=full_kv_num_blocks,
+        full_kv_indices=full_kv_indices,
+        q_num_blocks=kv_num_blocks,
+        q_indices=kv_indices,
+        full_q_num_blocks=full_kv_num_blocks,
+        full_q_indices=full_kv_indices,
+        BLOCK_SIZE=(BLOCK, BLOCK),
+        mask_mod=same_run,
+    )
+    return flex_attention(q, k, v, block_mask=mask)
+
+
+def _flex_dag_mask_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    run: torch.Tensor,
+    lo: torch.Tensor,
+    hi: torch.Tensor,
+    kv_num_blocks: torch.Tensor,
+    kv_indices: torch.Tensor,
+) -> torch.Tensor:
+    """Dynamic-length zero-atomic BF16 flex_attention with exact 128-bit 4-head DAG `mask_mod` (`score_mod=None`)."""
+    n = q.shape[2]
+
+    def mask_mod(b, h, qi, ki):
+        return dag_head_mask(run, lo, hi, h, qi, ki)
+
+    mask = BlockMask(
+        seq_lengths=(n, n),
+        kv_num_blocks=kv_num_blocks,
+        kv_indices=kv_indices,
+        full_kv_num_blocks=None,
+        full_kv_indices=None,
+        q_num_blocks=kv_num_blocks,
+        q_indices=kv_indices,
+        full_q_num_blocks=None,
+        full_q_indices=None,
+        BLOCK_SIZE=(BLOCK, BLOCK),
+        mask_mod=mask_mod,
+    )
+    return flex_attention(q, k, v, block_mask=mask)
+
+
+_flex_fast = compiled(_flex_run_attention, variants=16, fullgraph=True, dynamic=True)
+_flex_dag = compiled(_flex_dag_mask_attention, variants=16, fullgraph=True, dynamic=True)
 
 # Positive signed int64 mixing constants (< 2**63) for deterministic 128-bit mask hashing.
 _C1 = 0x517CC1B727220A95
@@ -118,9 +225,13 @@ class CascadeContext:
         iso_denom: torch.Tensor,
         has_iso: torch.Tensor,
         struct_feat: torch.Tensor,
-        geo_feat: torch.Tensor,
+        geo_feat: torch.Tensor | None,
         mask,
         log_n_ratio: torch.Tensor | None = None,
+        lo: torch.Tensor | None = None,
+        hi: torch.Tensor | None = None,
+        dag_kv_num_blocks: torch.Tensor | None = None,
+        dag_kv_indices: torch.Tensor | None = None,
     ):
         self.run = run
         self.comp_idx = comp_idx
@@ -135,6 +246,10 @@ class CascadeContext:
         self.geo_feat = geo_feat
         self.mask = mask
         self.log_n_ratio = log_n_ratio
+        self.lo = lo
+        self.hi = hi
+        self.dag_kv_num_blocks = dag_kv_num_blocks
+        self.dag_kv_indices = dag_kv_indices
 
     @classmethod
     def build(
@@ -148,10 +263,11 @@ class CascadeContext:
         chunk_len: int,
         n_mols: int,
         n_formulas: int,
-        byte_table: torch.Tensor,
+        byte_table: torch.Tensor | None,
         *,
         scale_invariant: bool = False,
         asymmetric: bool = False,
+        exact_dag: bool = False,
     ) -> CascadeContext:
         sl = lo.shape[0]
         dev = lo.device
@@ -188,13 +304,31 @@ class CascadeContext:
         has_iso = valid & (other_cnt > 0.5)
         iso_denom = other_cnt.clamp(min=1.0)
 
-        # 3. Structural cascade coordinates (8-dim, aligned) + exact 128-bit atom-mask containment projection.
+        # 3. Structural cascade coordinates (8-dim, aligned) + exact 128-bit atom-mask containment geometry.
         n_in_f = n_in.float()
         n_mol_f = n_mol.float().clamp(min=1.0)
         cuts = frag_cuts.long()
-        u = project_masks(lo, hi, byte_table)
         log_n_ratio = None
-        if scale_invariant:
+        geo_feat: torch.Tensor | None = None
+        if exact_dag:
+            # Exact v4.0 absolute structural features (preserving absolute log1p(n_in) and exact isomer log(K)
+            # with zero N_mol distortion); attention routing uses exact 128-bit bitmask DAG relations in score_mod.
+            struct_feat = torch.stack(
+                (
+                    n_in_f / n_mol_f,
+                    torch.log1p(n_in_f) / 4.0,
+                    (cuts == 0).float(),
+                    (cuts == 1).float(),
+                    (cuts == 2).float(),
+                    (cuts == 3).float(),
+                    torch.log1p(other_cnt) / 3.0,
+                    has_comp.float(),
+                ),
+                dim=-1,
+            ) * valid_f[:, None]
+        elif scale_invariant:
+            assert byte_table is not None
+            u = project_masks(lo, hi, byte_table)
             # Exact per-molecule fragment count for scale-invariant isomer fractions and SSMax temperature.
             fm_long = frag_mol.long()
             mol_frags = segment_pool(valid_f[:, None], fm_long, n_mols)[:, 0]
@@ -229,6 +363,8 @@ class CascadeContext:
             # Strictly positive smooth SSMax ratio: 0.25 at N<=4, 0.50 at N=16, 1.00 at N=256, 1.58 at N=6440.
             log_n_ratio = (torch.log(n_frags_mol.clamp(min=2.0)) / _SSMAX_REF_LOG_N).clamp(min=0.25)
         else:
+            assert byte_table is not None
+            u = project_masks(lo, hi, byte_table)
             struct_feat = torch.stack(
                 (
                     n_in_f / n_mol_f,
@@ -250,7 +386,12 @@ class CascadeContext:
         def same_run(b, h, q, k):
             return run[q] == run[k]
 
-        mask = run_block_mask(run, same_run) if dev.type == "cuda" else None
+        if exact_dag:
+            mask = None
+            dag_nb, dag_idx = run_all_partial_blocks(run) if dev.type == "cuda" else (None, None)
+        else:
+            mask = run_block_mask(run, same_run) if dev.type == "cuda" else None
+            dag_nb, dag_idx = None, None
         return cls(
             run=run,
             comp_idx=comp_idx,
@@ -265,6 +406,10 @@ class CascadeContext:
             geo_feat=geo_feat,
             mask=mask,
             log_n_ratio=log_n_ratio,
+            lo=lo if exact_dag else None,
+            hi=hi if exact_dag else None,
+            dag_kv_num_blocks=dag_nb,
+            dag_kv_indices=dag_idx,
         )
 
 
@@ -272,6 +417,16 @@ def _cpu_run_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, run: t
     """Exact CPU reference for within-run SDPA (used in CPU unit tests; CUDA runs `_flex_fast`)."""
     same = run[:, None] == run[None, :]
     return F.scaled_dot_product_attention(q, k, v, attn_mask=same[None, None])
+
+
+def _cpu_dag_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, ctx: CascadeContext) -> torch.Tensor:
+    """Exact CPU reference for 4-head exact 128-bit DAG masked SDPA."""
+    _, h_cnt, n, _ = q.shape
+    idx = torch.arange(n, device=q.device)
+    hs = torch.arange(h_cnt, device=q.device)[:, None, None]
+    assert ctx.lo is not None and ctx.hi is not None
+    mask = dag_head_mask(ctx.run, ctx.lo, ctx.hi, hs, idx[None, :, None], idx[None, None, :])
+    return F.scaled_dot_product_attention(q, k, v, attn_mask=mask[None])
 
 
 def _local_competition(h: torch.Tensor, ctx: CascadeContext, dev: str, act: torch.dtype) -> torch.Tensor:
@@ -306,22 +461,26 @@ class FragmentCascadeBlock(nn.Module):
         zero_init: bool = True,
         relu2: bool = True,
         ssmax: bool = False,
+        exact_dag: bool = False,
     ):
         super().__init__()
-        self.heads, self.qk_norm, self.ssmax = heads, qk_norm, ssmax
+        self.heads, self.qk_norm, self.ssmax, self.exact_dag = heads, qk_norm, ssmax, exact_dag
         # 1. Local exact complement + isomer-group competition
         self.ln1 = nn.LayerNorm(d)
         self.local_in = nn.Linear(3 * d + STRUCT_DIM, d)
         self.local_out = nn.Linear(d, d)
-        # 2. Global intra-molecule BF16 cascade self-attention (pure block_mask, no score_mod atomics)
+        # 2. Global intra-molecule BF16 cascade self-attention
         self.ln2 = nn.LayerNorm(d)
         self.qkv = nn.Linear(d, 3 * d)
-        self.geo_q = nn.Linear(GEO_FEAT_DIM, d, bias=False)
-        self.geo_k = nn.Linear(GEO_FEAT_DIM, d, bias=False)
-        if ssmax:
-            # Per-head smooth exponent s_h = softplus(ssmax_alpha) initialized to 1.0 so
-            # q_scale = (log(max(N_mol, 2)) / log(256)) ** s_h is strictly positive for all N >= 2.
-            self.ssmax_alpha = nn.Parameter(torch.full((heads,), _SSMAX_INIT_ALPHA))
+        if not exact_dag:
+            self.geo_q = nn.Linear(GEO_FEAT_DIM, d, bias=False)
+            self.geo_k = nn.Linear(GEO_FEAT_DIM, d, bias=False)
+            nn.init.zeros_(self.geo_q.weight)
+            nn.init.zeros_(self.geo_k.weight)
+            if ssmax:
+                # Per-head smooth exponent s_h = softplus(ssmax_alpha) initialized to 1.0 so
+                # q_scale = (log(max(N_mol, 2)) / log(256)) ** s_h is strictly positive for all N >= 2.
+                self.ssmax_alpha = nn.Parameter(torch.full((heads,), _SSMAX_INIT_ALPHA))
         self.out = nn.Linear(d, d)
         # 3. FFN
         self.ln3 = nn.LayerNorm(d)
@@ -330,8 +489,6 @@ class FragmentCascadeBlock(nn.Module):
             ReLU2() if relu2 else nn.GELU(),
             nn.Linear(ffn_mult * d, d),
         )
-        nn.init.zeros_(self.geo_q.weight)
-        nn.init.zeros_(self.geo_k.weight)
         if zero_init:
             for lin in (self.local_out, self.out, self.ffn[-1]):
                 nn.init.zeros_(lin.weight)
@@ -348,24 +505,35 @@ class FragmentCascadeBlock(nn.Module):
         local_feat = _local_competition(h, ctx, dev, act)
         x = x + self.local_out(F.gelu(self.local_in(local_feat))).float()
 
-        # 2. Pure BF16 intra-molecule cascade self-attention (zero score_mod atomics; QK-norm + optional SSMax)
+        # 2. Pure BF16 intra-molecule cascade self-attention (exact 128-bit DAG score_mod OR factorized geo Q/K)
         h2 = self.ln2(x).to(act)
         q, k, v = self.qkv(h2).view(N, 3, H, hd).permute(1, 2, 0, 3)[:, None].unbind(0)
-        geo = ctx.geo_feat.to(act)
-        dq = self.geo_q(geo).view(N, H, hd).transpose(0, 1)[None]
-        dk = self.geo_k(geo).view(N, H, hd).transpose(0, 1)[None]
-        q, k = q + dq, k + dk
+        if not self.exact_dag:
+            assert ctx.geo_feat is not None
+            geo = ctx.geo_feat.to(act)
+            dq = self.geo_q(geo).view(N, H, hd).transpose(0, 1)[None]
+            dk = self.geo_k(geo).view(N, H, hd).transpose(0, 1)[None]
+            q, k = q + dq, k + dk
         if self.qk_norm:
             q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
-        if self.ssmax and ctx.log_n_ratio is not None:
+        if not self.exact_dag and self.ssmax and ctx.log_n_ratio is not None:
             with torch.autocast(dev, enabled=False):
                 s = F.softplus(self.ssmax_alpha.float()).clamp(max=2.5)
                 q_scale = ctx.log_n_ratio[:, None].pow(s[None, :]).transpose(0, 1)[None, :, :, None]
                 q = (q.float() * q_scale).to(act)
-        if dev == "cuda":
-            a = _flex_fast(q, k, v, block_mask=ctx.mask)
+        if self.exact_dag:
+            if dev == "cuda":
+                a = _flex_dag(q, k, v, ctx.run, ctx.lo, ctx.hi, ctx.dag_kv_num_blocks, ctx.dag_kv_indices)
+            else:
+                a = _cpu_dag_attention(q, k, v, ctx)
         else:
-            a = _cpu_run_attention(q, k, v, ctx.run)
+            if dev == "cuda":
+                m = ctx.mask
+                a = _flex_fast(
+                    q, k, v, ctx.run, m.kv_num_blocks, m.kv_indices, m.full_kv_num_blocks, m.full_kv_indices
+                )
+            else:
+                a = _cpu_run_attention(q, k, v, ctx.run)
         x = x + self.out(a[0].transpose(0, 1).reshape(N, d)).float()
 
         # 3. Pre-norm FFN (FP32 residual add)

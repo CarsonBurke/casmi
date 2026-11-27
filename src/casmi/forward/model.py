@@ -74,6 +74,7 @@ class ForwardConfig:
     frag_cascade: bool = False
     frag_cascade_scale: bool = False
     frag_cascade_asym: bool = False
+    frag_cascade_dag: bool = False
     frag_cascade_modes: int = 0
     # The likelihood's noise component (`NOISE_GATES`). "molecule" (fwd-v2): one noise share per (spectrum,
     # candidate) from the candidate's global state and the conditions, so each candidate hypothesis sets
@@ -115,6 +116,12 @@ class ForwardConfig:
             raise ValueError("frag_cascade_asym must be a bool")
         if self.frag_cascade_asym and not self.frag_cascade_scale:
             raise ValueError("frag_cascade_asym requires frag_cascade_scale=True")
+        if not isinstance(self.frag_cascade_dag, bool):
+            raise ValueError("frag_cascade_dag must be a bool")
+        if self.frag_cascade_dag and not self.frag_cascade:
+            raise ValueError("frag_cascade_dag requires frag_cascade=True")
+        if self.frag_cascade_dag and self.frag_cascade_scale:
+            raise ValueError("frag_cascade_dag and frag_cascade_scale are mutually exclusive")
         if (
             not isinstance(self.frag_cascade_modes, int)
             or isinstance(self.frag_cascade_modes, bool)
@@ -605,6 +612,7 @@ class PairHeading:
                         FragmentCascadeBlock(
                             dp, cfg.frag_heads, cfg.ffn_mult, cfg.qk_norm, cfg.zero_init, cfg.relu2,
                             ssmax=cfg.frag_cascade_scale,
+                            exact_dag=cfg.frag_cascade_dag,
                         )
                         for _ in range(cfg.frag_layers))
                     if cfg.frag_cascade_modes:
@@ -613,7 +621,7 @@ class PairHeading:
                     self.frag_set = nn.ModuleList(
                         FragmentSetBlock(dp, cfg.frag_heads, cfg.ffn_mult, cfg.qk_norm, cfg.zero_init, cfg.relu2)
                         for _ in range(cfg.frag_layers))
-            if cfg.frag_cascade:
+            if cfg.frag_cascade and not cfg.frag_cascade_dag:
                 self.register_buffer("cascade_byte_table", _build_byte_table(), persistent=True)
             if cfg.frag_cascade_modes:
                 self.register_buffer("adduct_ion_mode", torch.zeros(cfg.n_adducts, dtype=torch.long), persistent=True)
@@ -653,9 +661,11 @@ class PairHeading:
             x = x.float()
             ctx = CascadeContext.build(
                 fm, lo, hi, batch['mol_atoms'], batch['frag_formula'], batch['frag_cuts'],
-                chunk_len, glob.shape[0], batch['formula_vec'].shape[0], self.cascade_byte_table,
+                chunk_len, glob.shape[0], batch['formula_vec'].shape[0],
+                None if self.cfg.frag_cascade_dag else self.cascade_byte_table,
                 scale_invariant=self.cfg.frag_cascade_scale,
                 asymmetric=self.cfg.frag_cascade_asym,
+                exact_dag=self.cfg.frag_cascade_dag,
             )
             for block in self.frag_set:
                 x = block(x, ctx)

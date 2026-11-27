@@ -143,10 +143,12 @@ def fit_config(
     frag_cascade: bool = True,
     frag_cascade_scale: bool = False,
     frag_cascade_asym: bool = False,
+    frag_cascade_dag: bool = False,
     frag_cascade_modes: int = 0,
 ) -> ForwardConfig:
     cascade = frag_cascade if frag_layers > 0 else False
-    scale = frag_cascade_scale if cascade else False
+    dag = frag_cascade_dag if cascade else False
+    scale = (frag_cascade_scale if cascade else False) and not dag
     return ForwardConfig(
         n_adducts=len(adducts),
         library=False,
@@ -156,6 +158,7 @@ def fit_config(
         frag_cascade=cascade,
         frag_cascade_scale=scale,
         frag_cascade_asym=frag_cascade_asym if scale else False,
+        frag_cascade_dag=dag,
         frag_cascade_modes=frag_cascade_modes if cascade else 0,
     )
 
@@ -216,6 +219,7 @@ def run(
     frag_cascade: bool = True,
     frag_cascade_scale: bool = False,
     frag_cascade_asym: bool = False,
+    frag_cascade_dag: bool = False,
     frag_cascade_modes: int = 0,
     heavy_weight: float = 1.0,
     minor_weight: float = 1.0,
@@ -231,6 +235,7 @@ def run(
         frag_cascade=frag_cascade,
         frag_cascade_scale=frag_cascade_scale,
         frag_cascade_asym=frag_cascade_asym,
+        frag_cascade_dag=frag_cascade_dag,
         frag_cascade_modes=frag_cascade_modes,
     )
     opt_cfg = OptCfg()
@@ -457,6 +462,7 @@ def main():
     p.add_argument("--no-cascade", action="store_true")
     p.add_argument("--cascade-scale", action="store_true")
     p.add_argument("--cascade-asym", action="store_true")
+    p.add_argument("--cascade-dag", action="store_true")
     p.add_argument("--cascade-modes", type=int, choices=(0, ION_MODES), default=0)
     p.add_argument("--heavy-weight", type=float, default=1.0)
     p.add_argument("--minor-weight", type=float, default=1.0)
@@ -477,6 +483,7 @@ def main():
         frag_cascade=not args.no_cascade,
         frag_cascade_scale=args.cascade_scale,
         frag_cascade_asym=args.cascade_asym,
+        frag_cascade_dag=args.cascade_dag,
         frag_cascade_modes=args.cascade_modes,
         heavy_weight=args.heavy_weight,
         minor_weight=args.minor_weight,

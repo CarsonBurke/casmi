@@ -14,7 +14,9 @@ from casmi.forward.cascade import (
     _build_byte_table,
     _full_mol_masks,
     adduct_ion_modes,
+    dag_head_mask,
     project_masks,
+    run_all_partial_blocks,
 )
 from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.forward.train import hidden_matrices
@@ -335,3 +337,117 @@ def test_asymmetric_bounded_cascade_geometry():
     p_to_disj = (b1[2] * b2[4]).sum().item()
     assert abs(p_to_c1 - p_to_c) < 1e-5
     assert p_to_partial < p_to_c * 0.6 and abs(p_to_disj) < 1e-5
+
+
+def test_exact_dag_head_mask_128bit():
+    """Verify exact 128-bit 4-head DAG attention mask across all 4 head types including bit 63 & bit 127."""
+    # Molecule 0 (slots 0..5, 128 atoms) + Molecule 1 (slot 6, separate run):
+    #   slot 0: full mol {0..127}
+    #   slot 1: bits {0..63}  (child of 0, disjoint from 2)
+    #   slot 2: bits {64..127} (child of 0, disjoint from 1 & 3)
+    #   slot 3: bit {63} only (child of 0, 1, 4; disjoint from 2 & 5)
+    #   slot 4: bits {63, 127} (child of 0, parent of 3 & 5, partial overlap with 1 & 2)
+    #   slot 5: bit {127} only (child of 0, 2, 4; disjoint from 1 & 3)
+    #   slot 6: separate molecule run (must NEVER attend to/from slots 0..5 on ANY head!)
+    sign_bit = -(1 << 63)
+    run = torch.tensor([0, 0, 0, 0, 0, 0, 1], dtype=torch.int32)
+    lo = torch.tensor([-1, -1, 0, sign_bit, sign_bit, 0, -1], dtype=torch.int64)
+    hi = torch.tensor([-1, 0, -1, 0, sign_bit, sign_bit, 0], dtype=torch.int64)
+
+    idx = torch.arange(7, dtype=torch.long)
+    hs = torch.arange(4, dtype=torch.long)[:, None, None]
+    mask = dag_head_mask(run, lo, hi, hs, idx[None, :, None], idx[None, None, :])
+    assert mask.shape == (4, 7, 7)
+    # Diagonal (self) always True on all 4 heads; cross-molecule always False on all 4 heads!
+    for h in range(4):
+        assert mask[h].diag().all()
+        assert not mask[h, :6, 6].any() and not mask[h, 6, :6].any()
+
+    # Head 0 (exact children k <= q + self): slot 0 sees all 0..5; slot 1 sees {1, 3}; slot 4 sees {3, 4, 5}; slot 3 sees {3}
+    assert mask[0, 0, :6].all()
+    assert mask[0, 1, :6].tolist() == [False, True, False, True, False, False]
+    assert mask[0, 4, :6].tolist() == [False, False, False, True, True, True]
+    assert mask[0, 3, :6].tolist() == [False, False, False, True, False, False]
+
+    # Head 1 (exact parents q <= k + self): slot 3 sees {0, 1, 3, 4}; slot 5 sees {0, 2, 4, 5}; slot 0 sees {0}
+    assert mask[1, 3, :6].tolist() == [True, True, False, True, True, False]
+    assert mask[1, 5, :6].tolist() == [True, False, True, False, True, True]
+    assert mask[1, 0, :6].tolist() == [True, False, False, False, False, False]
+
+    # Head 2 (exact disjoint competitors + self): slot 1 sees {1, 2, 5}; slot 3 sees {2, 3, 5}; slot 4 sees only {4}
+    assert mask[2, 1, :6].tolist() == [False, True, True, False, False, True]
+    assert mask[2, 3, :6].tolist() == [False, False, True, True, False, True]
+    assert mask[2, 4, :6].tolist() == [False, False, False, False, True, False]
+
+    # Head 3 (global molecule context): all slots 0..5 attend to all 0..5
+    assert mask[3, :6, :6].all()
+
+    # Verify run_all_partial_blocks covers full multi-block run without dropping interior blocks
+    big_run = torch.cat((torch.zeros(300, dtype=torch.int32), torch.ones(20, dtype=torch.int32)))
+    nb, bidx = run_all_partial_blocks(big_run)
+    assert nb.shape == (1, 1, 3) and nb[0, 0].tolist() == [3, 3, 3]
+    assert bidx[0, 0, 1, :3].tolist() == [0, 1, 2]  # interior block 1 sees blocks 0, 1, 2!
+
+
+def test_exact_dag_block_identity_grad_and_n_invariance(deny_cuda):
+    """Verify exact-DAG zero-init identity, dense grad parity, no geo_q/geo_k blowup, and N_mol invariance."""
+    torch.manual_seed(7)
+    frag_mol = torch.tensor([0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1], dtype=torch.int32)
+    lo = torch.tensor([0b1111, 0b0011, 0b1100, 0b0001, 0b1111, 0b0011, 0b1100, 0b0001, 0b0010, 0b0100, 0b1000, 0b0110], dtype=torch.int64)
+    hi = torch.zeros_like(lo)
+    mol_atoms = torch.tensor([4, 4], dtype=torch.int32)
+    frag_formula = torch.tensor([0, 1, 2, 3, 4, 5, 6, 7, 7, 8, 9, 10], dtype=torch.int32)
+    frag_cuts = torch.tensor([0, 1, 1, 2, 0, 1, 1, 2, 2, 2, 2, 1], dtype=torch.uint8)
+
+    ctx = CascadeContext.build(
+        frag_mol, lo, hi, mol_atoms, frag_formula, frag_cuts,
+        chunk_len=12, n_mols=2, n_formulas=11, byte_table=None, exact_dag=True,
+    )
+    assert ctx.geo_feat is None and ctx.log_n_ratio is None
+    # Strict N_mol invariance: identical first 3 fragments of mol 0 (4 frags) and mol 1 (8 frags) have IDENTICAL struct_feat!
+    torch.testing.assert_close(ctx.struct_feat[:3], ctx.struct_feat[4:7], atol=0.0, rtol=0.0)
+
+    # Zero-init identity check
+    blk = FragmentCascadeBlock(d=16, heads=4, ffn_mult=2, exact_dag=True)
+    assert not hasattr(blk, "geo_q") and not hasattr(blk, "geo_k")
+    x = torch.randn(12, 16)
+    torch.testing.assert_close(blk(x, ctx), x, atol=0.0, rtol=0.0)
+
+    # Non-zero output weights: verify exact forward + backward gradient parity against explicit manual 4-head masked softmax!
+    with torch.no_grad():
+        blk.out.weight.normal_(0.0, 0.2)
+    x1 = x.clone().requires_grad_(True)
+    y1 = blk(x1, ctx)
+    w_loss = torch.randn_like(y1)
+    (y1 * w_loss).sum().backward()
+    g_x = x1.grad.clone()
+
+    blk.zero_grad(set_to_none=True)
+    x2 = x.clone().requires_grad_(True)
+    h1 = blk.ln1(x2)
+    h_comp = h1[ctx.comp_idx] * ctx.has_comp[:, None].float()
+    h_iso = torch.zeros_like(h1)
+    h_iso[7], h_iso[8] = h1[8], h1[7]
+    xa = x2 + blk.local_out(torch.nn.functional.gelu(blk.local_in(torch.cat((h1, h_comp, h_iso, ctx.struct_feat), dim=-1))))
+    q, k, v = blk.qkv(blk.ln2(xa)).view(12, 3, 4, 4).permute(1, 2, 0, 3).unbind(0)
+    q, k = torch.nn.functional.rms_norm(q, (4,)), torch.nn.functional.rms_norm(k, (4,))
+    idx = torch.arange(12)
+    hs = torch.arange(4)[:, None, None]
+    hmask = dag_head_mask(ctx.run, lo, hi, hs, idx[None, :, None], idx[None, None, :])
+    scores = (torch.einsum("hqd,hkd->hqk", q, k) * (4.0**-0.5)).masked_fill(~hmask, float("-inf"))
+    a = torch.einsum("hqk,hkd->qhd", torch.softmax(scores, dim=-1), v).reshape(12, 16)
+    xb = xa + blk.out(a)
+    y2 = xb + blk.ffn(blk.ln3(xb))
+    (y2 * w_loss).sum().backward()
+    torch.testing.assert_close(y1, y2, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(g_x, x2.grad, atol=1e-5, rtol=1e-5)
+
+    # Verify ForwardConfig & optimizer split cleanly with zero cascade_byte_table buffer
+    cfg = ForwardConfig(
+        d_model=32, n_layers=1, n_heads=4, d_pair=16, n_adducts=4, library=False,
+        noise_gate="peak", frag_layers=2, frag_heads=4, frag_cascade=True, frag_cascade_dag=True,
+    )
+    net = ForwardModel(cfg)
+    assert not hasattr(net, "cascade_byte_table")
+    opts = make_optimizers(net, hidden_matrices(net), OptCfg())
+    assert len(opts) == 2
