@@ -20,19 +20,24 @@ from casmi.compile_cache import grant
 from casmi.cuda_graph import GraphedStep, StaticBatch, compile_static, use_expandable_segments
 from casmi.e2s.gpumatch import RaggedModel, expand
 from casmi.forward.data import N_PEAK_FEATURES
-from casmi.forward.model import INDEX_FIELDS, ForwardConfig, ForwardModel
+from casmi.forward.model import INDEX_FIELDS, NOISE_GATE_BOUND, ForwardConfig, ForwardModel
 from casmi.kernels.match_lik import match_likelihood
 from casmi.training import EMA
 from scripts.path_ion_full.train import open_fit
 
 EPOCHS, SEED, WINDOW = 3, 2603, 32
+CONTINUATION_EPOCHS = 9
 LR, CE_MISSING = .0004, .35
 FORMAT = "casmi-forward-v3-guarded-positive-v1"
 PACKED_SPECTRA = Path("data/e2s/kgroups/spectra")
 
 
 class AugmentedForward(RaggedModel):
-    """Full graph and ion head with the sparse monoisotopic likelihood kernel."""
+    """Full graph and ion head with sparse matching and optional isotope support."""
+
+    def __init__(self, model, shape, hits=4, *, isotope=None):
+        super().__init__(model, shape, hits)
+        self.matcher = isotope if isotope is not None else match_likelihood
 
     def _forward_tensor(self, v):
         if self.training:
@@ -43,8 +48,8 @@ class AugmentedForward(RaggedModel):
         indexed = {k: t.long() if k in INDEX_FIELDS else t for k, t in batch.items()}
         rows, glob, cond, _ = model._ion_logits(indexed)
         t = model.noise_logits(indexed, glob, cond)
-        return match_likelihood(batch | matching, rows, t, model.offset_ppm, model.log_sigma_ppm,
-                                model.log_sigma_abs, edges=self.shape.edges, hits=self.hits, per_peak=True)
+        return self.matcher(batch | matching, rows, t, model.offset_ppm, model.log_sigma_ppm,
+                            model.log_sigma_abs, edges=self.shape.edges, hits=self.hits, per_peak=model.per_peak_noise)
 
 
 class Update(GraphedStep):
@@ -53,8 +58,11 @@ class Update(GraphedStep):
         self.model, self.kernel, self.optimizer, self.ema = model, kernel, optimizer, ema
         self.average = average
         self.params = list(model.parameters())
-        self.peak = torch.empty((shape.upeaks, N_PEAK_FEATURES), device=batch.buf.device)
-        self.inputs = batch.views | {"p_feat": self.peak}
+        self.peak = None
+        self.inputs = batch.views
+        if model.per_peak_noise:
+            self.peak = torch.empty((shape.upeaks, N_PEAK_FEATURES), device=batch.buf.device)
+            self.inputs = batch.views | {"p_feat": self.peak}
         self.totals = torch.zeros(8, device=batch.buf.device, dtype=torch.float64)
 
     def _prepare(self):
@@ -70,7 +78,8 @@ class Update(GraphedStep):
             norm = torch.nn.utils.clip_grad_norm_(self.params, 1., foreach=True)
             self.optimizer.step()
             self.ema.update()
-            on = torch.arange(len(out["noise_gate"]), device=loss.device) < self.inputs["s_peaks"].sum()
+            gate_count = self.inputs["s_peaks"].sum() if self.model.per_peak_noise else valid
+            on = torch.arange(len(out["noise_gate"]), device=loss.device) < gate_count
             gate = torch.where(on, out["noise_gate"].sigmoid(), 0.).sum()
             self.totals.add_(torch.stack((
                 loss.detach(), valid, out["explained"].sum(), out["edge_overflow"], out["hit_overflow"],
@@ -78,7 +87,8 @@ class Update(GraphedStep):
             )).double())
 
     def load_and_step(self, buf, peak):
-        self.peak.copy_(peak, non_blocking=True)
+        if self.peak is not None:
+            self.peak.copy_(peak, non_blocking=True)
         self(buf)
 
 
@@ -86,10 +96,10 @@ def fit_config(adducts):
     return ForwardConfig(n_adducts=len(adducts), library=False, noise_gate="peak")
 
 
-def order_for(epoch, epoch_id):
+def order_for(epoch, epoch_id, *, offset=0):
     """Compile both occupied shapes before either starts sharing the capture pool."""
     steps = len(epoch.step_scan_count)
-    order = np.random.default_rng(SEED + epoch_id).permutation(steps)
+    order = np.random.default_rng(SEED + offset + epoch_id).permutation(steps)
     if epoch_id:
         return order
     peak = epoch.steps.bucket[order]
@@ -108,6 +118,8 @@ def replay(epoch, sidecar, order, workers):
         bucket = int(tape.bucket[idx])
         shape = epoch.shapes[bucket]
         buf = tape.load(idx, int(tape.nbytes[idx]))
+        if sidecar is None:
+            return idx, bucket, buf.pin_memory(), None
         view = shape.views(buf)
         ids = epoch.roster[nphys[idx]:nphys[idx + 1], 1]
         scans, owners = np.unique(ids, return_inverse=True)
@@ -163,16 +175,50 @@ def verify_update_counts(opt, ema, params, step):
     return {"adamw": step, "ema": step, "parameters": len(counts)}
 
 
-def run(audit, epoch_path, features, out, workers, profile, admission):
+def continuation(parent, audit, epoch, admission, sidecar):
+    from scripts.forward_v3.score import checked_endpoint
+
+    saved, finish = checked_endpoint(parent, audit, fresh_only=True)
+    config = saved["config"]
+    if (config["epoch_tape"] != epoch.receipt or config["fit_peak_features"] != sidecar.digest
+            or config["endpoint_admission"] != receipt.file_digest(admission)
+            or saved["step"] != EPOCHS * len(epoch.step_scan_count)):
+        raise ValueError("continuation checkpoint uses a different physical fit inventory")
+    return saved, {
+        "run": str(parent.resolve()), "checkpoint": finish["checkpoint"],
+        "result": receipt.file_digest(parent / "result.json"), "prior_updates": saved["step"],
+    }
+
+
+def load_parent(net, saved):
+    weights = saved["weights"]
+    if net.per_peak_noise:
+        net.load_state_dict(weights, strict=True)
+        return
+    missing, unexpected = net.load_state_dict(
+        {key: value for key, value in weights.items() if not key.startswith("peak_noise.")}, strict=False,
+    )
+    if unexpected or set(missing) != {key for key in net.state_dict() if key.startswith("noise_head.")}:
+        raise ValueError("continuation must load all parameters outside the new molecule noise head")
+    with torch.no_grad():
+        last = net.noise_head[-1]
+        last.weight.zero_()
+        t = math.log(.47 / .53)
+        last.bias.fill_(NOISE_GATE_BOUND * math.atanh(t / NOISE_GATE_BOUND))
+
+
+def run(audit, epoch_path, features, out, workers, profile, admission, *, parent=None, noise_gate="peak"):
     epoch, per_epoch, scans, sidecar = check_admission(audit, epoch_path, features, admission)
-    max_updates = EPOCHS * per_epoch
-    cfg = fit_config(epoch.adducts)
+    epochs = EPOCHS if parent is None else CONTINUATION_EPOCHS
+    max_updates = epochs * per_epoch
+    cfg = replace(fit_config(epoch.adducts), noise_gate=noise_gate)
+    saved, initializer = (None, None) if parent is None else continuation(parent, audit, epoch, admission, sidecar)
     config = {
-        "format": FORMAT, "model": asdict(cfg), "initializer": None, "adducts": epoch.adducts,
+        "format": FORMAT, "model": asdict(cfg), "initializer": initializer, "adducts": epoch.adducts,
         "guard": receipt.file_digest(audit), "endpoint_admission": receipt.file_digest(admission),
         "epoch_tape": epoch.receipt, "fit_scans": scans, "steps_per_epoch": per_epoch,
-        "epochs": EPOCHS, "fixed_steps": max_updates, "seed": SEED,
-        "lr": LR, "ce_missing": CE_MISSING, "peak_features": "native14",
+        "epochs": epochs, "fixed_steps": max_updates, "seed": SEED,
+        "lr": LR, "ce_missing": CE_MISSING, "peak_features": "native14" if cfg.noise_gate == "peak" else "none",
         "fit_peak_features": sidecar.digest,
     }
     out.mkdir(parents=True, exist_ok=False)
@@ -184,6 +230,9 @@ def run(audit, epoch_path, features, out, workers, profile, admission):
     if not torch.cuda.is_bf16_supported(including_emulation=False):
         raise RuntimeError("native BF16 is required")
     net = ForwardModel(cfg).to(device).train()
+    if saved is not None:
+        load_parent(net, saved)
+        del saved
     params = list(net.parameters())
     lr = torch.tensor(LR, device=device)
     opt = torch.optim.AdamW(params, lr=lr, fused=True, capturable=True, weight_decay=.01)
@@ -191,13 +240,13 @@ def run(audit, epoch_path, features, out, workers, profile, admission):
     first = torch.cuda.graph_pool_handle()
     calls = []
     for base in epoch.shapes:
-        shape = replace(base, peak_feats=N_PEAK_FEATURES)
+        shape = replace(base, peak_feats=N_PEAK_FEATURES if net.per_peak_noise else 0)
         kernel = AugmentedForward(net, shape, epoch.hits)
         calls.append(Update(net, compile_static(kernel, variants=len(epoch.shapes), fullgraph=True),
                             opt, ema, StaticBatch(base, device), shape, scans / per_epoch, lambda: first))
 
     events = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(WINDOW)]
-    schedule = np.stack([order_for(epoch, e) for e in range(EPOCHS)])
+    schedule = np.stack([order_for(epoch, e, offset=EPOCHS if parent is not None else 0) for e in range(epochs)])
     work = (schedule[0, :64],) if profile else schedule
     np.save(out / "schedule.npy", np.asarray(work), allow_pickle=False)
     step, warm, draws = 0, [], []
@@ -208,7 +257,8 @@ def run(audit, epoch_path, features, out, workers, profile, admission):
             count, expected, flags = 0, 0, []
             window_start = before_next = time.monotonic()
             window_wait = 0.
-            for within, (idx, bucket, buf, peak) in enumerate(replay(epoch, sidecar, order, workers)):
+            feature_reader = sidecar if net.per_peak_noise else None
+            for within, (idx, bucket, buf, peak) in enumerate(replay(epoch, feature_reader, order, workers)):
                 window_wait += time.monotonic() - before_next
                 if idx != order[within]:
                     raise ValueError("physical replay moved a sealed training step")
@@ -272,7 +322,7 @@ def run(audit, epoch_path, features, out, workers, profile, admission):
             "updates": updated,
         }
         if not profile:
-            if step != max_updates or draws != [scans] * EPOCHS:
+            if step != max_updates or draws != [scans] * epochs:
                 raise RuntimeError("incomplete physical training schedule")
             with ema.applied():
                 save_atomic({"config": config, "step": step, "weights": to_cpu(net.state_dict())}, out / "ema_fixed.pt")
@@ -291,15 +341,22 @@ def main():
     p.add_argument("--out", type=Path)
     p.add_argument("--workers", type=int, choices=(1, 2), default=2)
     p.add_argument("--profile", action="store_true")
+    p.add_argument("--parent", type=Path)
+    p.add_argument("--noise-gate", choices=("peak", "molecule"), default="peak")
     p.add_argument("--check", action="store_true")
     args = p.parse_args()
+    if args.parent is None and args.noise_gate != "peak":
+        p.error("a new noise gate requires the guarded continuation parent")
     if args.check:
-        epoch, count, scans, _ = check_admission(args.audit, args.epoch, args.features, args.admission)
+        epoch, count, scans, sidecar = check_admission(args.audit, args.epoch, args.features, args.admission)
+        if args.parent is not None:
+            continuation(args.parent, args.audit, epoch, args.admission, sidecar)
         print(json.dumps({"epoch": epoch.receipt, "batches": count, "scans": scans}))
     elif args.out is None:
         p.error("--out is required for GPU execution")
     else:
-        run(args.audit, args.epoch, args.features, args.out, args.workers, args.profile, args.admission)
+        run(args.audit, args.epoch, args.features, args.out, args.workers, args.profile, args.admission,
+            parent=args.parent, noise_gate=args.noise_gate)
 
 
 if __name__ == "__main__":

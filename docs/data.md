@@ -3703,3 +3703,9 @@ directory contains the complete paired report, per-query reciprocal
 ranks, and fixed-pair score margins (about 612 KiB). Its builder is
 `scripts/forward_v3/report.py`.
 [Guarded fit](experiments/2026-11-26_forward-v3_guarded-full-model.md)
+
+The continuation arms reuse the same positive epoch and feature columns.
+`runs/forward/v31-{peak,molecule}-long/` holds the continued fit schedules,
+weights and terminal receipts. The matched monoisotopic and isotope-only
+held reads are under `data/tmp/forward_v31_20261126/`.
+[Continuation ablation](experiments/2026-11-26_forward-v3_continuation-ablation.md)
