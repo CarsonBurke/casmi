@@ -20,7 +20,8 @@ KEY = ("qid", "ik14")
 READERS = ("omni_total", "joint_mean", "anb_wmean", "lib_sim_max")
 MODEL_SHA = "39e867c654a4beda05a9495370a7cde86d9c7fed6ee892c83e75e688e2217fc8"
 BACKBONE_SHA = "f07f0c89c9b07407beef21fb67e3765b7cdca5748a3f62986ec82336d5a1d3ea"
-BUDGET_DENOMINATOR = 5
+DEFAULT_BUDGET_PCT = 20
+WIDE_BUDGETS = (35, 50)
 
 
 def acquisition_guard(queries: pl.DataFrame, spectra: Path) -> pl.DataFrame:
@@ -54,8 +55,11 @@ def acquisition_guard(queries: pl.DataFrame, spectra: Path) -> pl.DataFrame:
     )
 
 
-def request_table(predicted: pl.DataFrame, queries: pl.DataFrame, guard: pl.DataFrame) -> pl.DataFrame:
-    """First allot a fifth of the full roster, then reject unsafe acquisitions."""
+def request_table(predicted: pl.DataFrame, queries: pl.DataFrame, guard: pl.DataFrame,
+                  budget_pct: int = DEFAULT_BUDGET_PCT) -> pl.DataFrame:
+    """Allot a fraction of the full roster before applying the acquisition guard."""
+    if budget_pct not in (DEFAULT_BUDGET_PCT, *WIDE_BUDGETS):
+        raise ValueError("unsupported C3 request budget")
     q = queries.select("qid", "spectra")
     p = predicted.select("qid", pl.col("p_absent").cast(pl.Float64)).cast({"qid": q.schema["qid"]})
     if p["qid"].is_duplicated().any() or p["qid"].null_count() or p.join(
@@ -67,8 +71,10 @@ def request_table(predicted: pl.DataFrame, queries: pl.DataFrame, guard: pl.Data
     ranked = (
         p.filter(pl.col("p_absent").is_finite())
         .sort(["p_absent", "qid"], descending=[True, False])
-        .head(len(q) // BUDGET_DENOMINATOR)
+        .head(len(q) * budget_pct // 100)
     )
+    if budget_pct != DEFAULT_BUDGET_PCT:
+        ranked = ranked.with_row_index("route_rank", offset=1)
     return (
         ranked.join(q, on="qid", validate="1:1", maintain_order="left")
         .join(guard.select("qid", "admit"), on="qid", validate="1:1", maintain_order="left")
@@ -128,7 +134,8 @@ def load_queries(path: Path) -> pl.DataFrame:
     return read_queries(path).select("qid", "spectra")
 
 
-def run(pack: Path, proposals: Path, queries: Path, spectra: Path, release: Path, out: Path, workers: int) -> dict:
+def run(pack: Path, proposals: Path, queries: Path, spectra: Path, release: Path, out: Path, workers: int,
+        budget_pct: int = DEFAULT_BUDGET_PCT) -> dict:
     """Score a label-free live counted slate, then export only guarded requests."""
     import torch
 
@@ -137,15 +144,20 @@ def run(pack: Path, proposals: Path, queries: Path, spectra: Path, release: Path
     from casmi.omni.serve import readable_queries
     from casmi.spectra import SpectrumStore
 
+    if budget_pct not in (DEFAULT_BUDGET_PCT, *WIDE_BUDGETS):
+        raise ValueError("unsupported C3 request budget")
+    widened = budget_pct != DEFAULT_BUDGET_PCT
     checkpoint, backbone = model_paths(release)
     raw_queries = load_queries(queries)
     q = readable_queries(raw_queries, SpectrumStore(spectra), raw_queries.schema["qid"])
     guard = acquisition_guard(q, spectra)
     inputs = {"roster": queries, "spectra": spectra / "meta.parquet", "ce": spectra / "ce.npy",
               "router": release / "router.json"}
+    slate = pl.DataFrame(schema={"qid": q.schema["qid"], "ik14": pl.String, "nomination_rank": pl.UInt32})
     if not guard["admit"].any():
         report = {"requests": 0, "admitted": 0, "bypass": "acquisition guard"}
-        requests = pl.DataFrame(schema={"qid": q.schema["qid"], "p_absent": pl.Float64, "spectra": q.schema["spectra"]})
+        empty = pl.DataFrame(schema=q.schema)
+        requests = request_table(empty.with_columns(p_absent=pl.lit(None, pl.Float64)), q, guard, budget_pct)
     else:
         complete = json.loads((pack / "build.json").read_text())
         if complete.get("store") is None or Path(complete["store"]).resolve() != spectra.resolve():
@@ -178,10 +190,16 @@ def run(pack: Path, proposals: Path, queries: Path, spectra: Path, release: Path
                 backbone_sha=BACKBONE_SHA, workers=workers, max_units=1, compile_iso=False,
             )
             p = probabilities(pl.read_parquet(scores, columns=["qid", "score", "z_absent"]))
-        requests = request_table(p, q, guard)
+        requests = request_table(p, q, guard, budget_pct)
         report.update(requests=len(requests), score=score_report)
     out.parent.mkdir(parents=True, exist_ok=True)
     requests.write_parquet(out)
+    if widened:
+        nominees = out.with_name(f"{out.stem}-nominees.parquet")
+        slate.join(requests.select("qid").cast({"qid": slate.schema["qid"]}), on="qid", how="semi",
+                   maintain_order="left").write_parquet(nominees)
+        report.update(budget_pct=budget_pct, prefix_budget=len(q) * DEFAULT_BUDGET_PCT // 100,
+                      route_nominees=file_digest(nominees))
     proof = receipt(inputs | {"checkpoint": checkpoint, "backbone": backbone}, report)
     proof["output"] = file_digest(out)
     write(out.with_suffix(".json"), proof)
@@ -193,8 +211,9 @@ def main() -> None:
     for name in ("pack", "proposals", "queries", "spectra", "release", "out"):
         cli.add_argument(f"--{name}", type=Path, required=True)
     cli.add_argument("--workers", type=int, default=2)
+    cli.add_argument("--budget-pct", type=int, choices=(DEFAULT_BUDGET_PCT, *WIDE_BUDGETS), default=DEFAULT_BUDGET_PCT)
     args = cli.parse_args()
-    print(run(args.pack, args.proposals, args.queries, args.spectra, args.release, args.out, args.workers), flush=True)
+    print(run(**vars(args)), flush=True)
 
 
 if __name__ == "__main__":
