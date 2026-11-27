@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: codex-writer-pmi
 arm: frozen-rank
-status: running
-result: unknown
+status: completed
+result: "Frozen rank weights preserve the original 512 draws, improve NP500 K64 right PMI .47957 to .48699 and fixed C3 PMI +.00715 NP500, +.00212 clean_z, but worsen NP500 K64 table_perm .13409 to .14380 (cap .100)."
 topics: writer, training-recipe, shortcut-leakage, c3-absent-truth, generation
 scratch: data/tmp/codex_writer_pmi_20261126/frozen-rank
 ---
@@ -65,3 +65,41 @@ the relative veto touches the swapped truth and matched NP
 rival while the wrong acquisition's own truth has no veto
 gradient. The live frozen reader will exercise the real role
 shapes and the original parent candidate archive.
+
+GPU 27124 uses snapshot `3214b786f298`. The dependent CPU
+job uses two threads, 1,850 MiB and an 85 s cap. It fits only
+the admitted roles and publishes NP500 and fixed-pool C3 reads
+from the precomputed frozen evidence.
+
+### 2026-11-26 · Held result
+
+GPU 27124 read 24,787 nominal right and 24,787 nominal swap
+roles, plus 23,523 NP500 and 34,597 clean_z generated roles.
+Its 174-s lease used 2.7 GiB anonymous, 3.2 GiB VRAM, and 7%
+whole-lease GPU activity. First compile and host-side list
+preparation dominated. CPU 27129 converged in 19 L-BFGS-B
+iterations, using 9.91 CPU-s and 0.68 GiB anonymous. It bound
+the unchanged native spectral inputs, score identities, and
+all eight original portfolio files. The fit changed 41 token
+coefficients by more than .01. Internal listwise loss fell
+.9324 → .7350 and wrong-truth relative veto .9184 → .5117.
+The reciprocal row loss rose .2707 → .3786.
+
+| Matched blind read | Parent canonical | Parent PMI | Rank head |
+| --- | ---: | ---: | ---: |
+| NP500 right K64, 500 queries | .51174 | .47957 | .48699 |
+| NP500 permutation K64, 500 queries | .17620 | .13409 | .14380 |
+| NP500 fixed C3 self-rank | .16009 | .03833 | .04548 |
+| clean_z fixed C3 self-rank | .06317 | .03988 | .04201 |
+
+The fixed C3 changes over PMI are +.00715
+[−.00097,+.01490] and +.00212 [−.00555,+.00995].
+Generation uses the same raw 512-draw archive, with parent
+recall@100 .408 for NP500 and .26016 for clean_z. Those
+values describe the original generator, with byte-identical
+inputs for both scoring modes. The learned token reweighting
+regresses the permutation read by .00971 and remains above
+the .100 cap. The full-shelf W1 lease was gated on this
+control. Close the arm and retain the parent generator.
+See [frozen feature manifest](../../data/tmp/codex_writer_pmi_20261126/frozen-rank/features.json)
+and [fixed-pool and held read](../../data/tmp/codex_writer_pmi_20261126/frozen-rank/read.json).

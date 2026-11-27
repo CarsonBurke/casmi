@@ -123,3 +123,27 @@ def test_np_switch_menu_uses_distinct_owner_specific_roles():
     switches = {7: [peer, near], 8: [far]}
     assert np_switch_menu(owner, peer, switches) == [far, near]
     assert np_switch_menu(owner, peer, {8: [far]}) is None
+
+
+def test_frozen_rank_has_no_formula_only_score():
+    import numpy as np
+
+    from scripts.aligned.pmi_frozen_rank import reduce_tokens
+
+    target = np.array([1, 1, 3, 4])
+    nll = np.array([[2., 3.], [4., 1.], [5., 5.], [np.nan, 0.]])
+    rows, canon = reduce_tokens(target, nll, np.array([0, 0, 1, 2]), 4, 5)
+    np.testing.assert_array_equal(rows[0, 2:4], [1., -3.])
+    np.testing.assert_array_equal(canon[:2], [-6., -5.])
+    assert (rows[1] @ np.arange(10)) == 0.
+    assert np.isnan(rows[2:]).all()
+
+
+def test_frozen_rank_veto_compares_the_wrong_truth_to_the_np_rival():
+    from scripts.aligned.pmi_frozen_rank import loss_terms
+
+    scores = torch.tensor([[[10., 2., 0., 20.], [10., 3., 1., 20.]]], requires_grad=True)
+    _, _, veto = loss_terms(scores)
+    (grad,) = torch.autograd.grad(veto, scores)
+    assert (grad[..., 1] > 0).all() and (grad[..., 2] < 0).all()
+    assert (grad[..., (0, 3)] == 0).all()
