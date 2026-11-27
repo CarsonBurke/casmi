@@ -10,6 +10,8 @@ import numpy as np
 import polars as pl
 
 from casmi import receipt, usage
+from casmi.chem import keys_sharing
+from casmi.compile_cache import grant
 from casmi.metric import MAX_RANK
 from scripts.c3_rerank import w1
 from scripts.c3_rerank.report import check
@@ -272,6 +274,19 @@ def scope_table(bags: pl.DataFrame, after: np.ndarray, ref: np.ndarray, true_iss
     return result
 
 
+def exact_draw_reach(raw: pl.DataFrame, query: pl.DataFrame, bags: pl.DataFrame) -> pl.DataFrame:
+    """Read all-draw target reach only after the blinded K16 nomination is sealed."""
+    targets = (bags.select("qid", "truth_smiles", "truth_formula", "truth_key")
+               .join(query.select("qid", "formula"), on="qid", validate="1:1")
+               .filter(pl.col("truth_formula") == pl.col("formula")))
+    eligible = raw.join(targets.select("qid"), on="qid", how="semi", maintain_order="left")
+    found = keys_sharing(eligible["smiles"], targets["truth_smiles"], grant(),
+                         groups=eligible["qid"], target_groups=targets["qid"])
+    return (eligible.select("qid").with_columns(key=pl.Series(found.astype(str)))
+            .join(targets.select("qid", pl.col("truth_key").alias("key")), on=["qid", "key"], how="semi")
+            .unique().with_columns(writer_rank=pl.lit(WIDTH + 1, dtype=pl.UInt32)))
+
+
 def oracle_reach(novel: pl.DataFrame, req: pl.DataFrame, parent_has_truth: np.ndarray,
                  admit: np.ndarray) -> dict:
     """Count exact keys before and after nomination, exclusively as a held diagnostic."""
@@ -466,6 +481,7 @@ def _report(data: Path, root: Path, out: Path) -> None:
     pool_path = check(root / "pool/pool.parquet", deck["outputs"]["pool.parquet"])
     candidates = pl.read_parquet(pool_path).filter(panel="w1")
     novel_path = check(root / "pool/novel-ranks.parquet", deck["outputs"]["novel-ranks.parquet"])
+    raw_path = check(root / "pool/raw-spellings.parquet", deck["outputs"]["raw-spellings.parquet"])
     novel = pl.read_parquet(novel_path).select("qid", "key", "writer_rank")
     if (novel.select("qid", "key").is_duplicated().any()
             or novel.select("qid", "writer_rank").is_duplicated().any()
@@ -502,7 +518,12 @@ def _report(data: Path, root: Path, out: Path) -> None:
         parent_has_truth = presence["is_true"].fill_null(False).to_numpy()
         if novel.join(shelf.select("qid", "key"), on=["qid", "key"], how="semi").height:
             raise ValueError("the signed full-novel roster contains an incumbent exact key")
-        reaches = oracle_reach(novel, req, parent_has_truth, admit)
+        raw = pl.read_parquet(raw_path)
+        if raw.select("qid", "smiles").is_duplicated().any() or raw.join(query.select("qid"), on="qid", how="anti").height:
+            raise ValueError("the signed spelling tape has duplicate or out-of-route identities")
+        all_hits = exact_draw_reach(raw, query, bags).join(shelf.select("qid", "key"), on=["qid", "key"], how="anti")
+        augmented = pl.concat([novel, all_hits.join(novel, on=["qid", "key"], how="anti")])
+        reaches = oracle_reach(augmented, req, parent_has_truth, admit)
         rows = candidates.join(shelf.select("qid", "key"), on=["qid", "key"], how="anti").sort("qid", "key")
         if not rows.height:
             raise ValueError("the proposed suffix has no novel exact keys")
@@ -523,14 +544,14 @@ def _report(data: Path, root: Path, out: Path) -> None:
                               prefix_rows.filter(pl.Series(keep_bags)), ranks[keep_req],
                               damage[keep_req], admit[keep_req], out, stem="qualified-",
                               fallback=(bags, prefix_rows, keep_bags))
-        qualified_reaches = oracle_reach(novel, accepted, parent_has_truth[keep_req], admit[keep_req])
+        qualified_reaches = oracle_reach(augmented, accepted, parent_has_truth[keep_req], admit[keep_req])
 
     primary = result["verifier"]["policies"]["50"]["prefixes"]["e2e_rrf_at16_guarded"]
     proof = receipt.receipt({
         **{k: paths[k] for k in ("rows", "fit", "oof", "legacy", "physical", "gate", "gate_rows")},
         "labels": labels, "prior": prior, "prefix_report": prefix_receipt, "prefix": prefix,
         "writer_prefix_guarded_plan": writer_plan_path, "pool": pool_meta, "pool_rows": pool_path,
-        "pool_queries": query_path, "full_novel_ranks": novel_path, "acquisition_guard": physical_guard,
+        "pool_queries": query_path, "novel_k16_ranks": novel_path, "raw_spellings": raw_path, "acquisition_guard": physical_guard,
         **guard_inputs, **h1_inputs, **score_paths, **writer_exposure_paths,
     }, {
         "route_scope": route_scope, "route_budgets_pct": BUDGETS, "score_only_routing": True,

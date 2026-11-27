@@ -154,3 +154,23 @@ guarded analog requests and all 1,965 raw acquisitions. No suffix
 truth or acquisition overlapped either neural verifier's audited fit
 or validation roles. K16 reuses the original true-width native
 reader contract. CPU 27116 passed all 10 rerank tests.
+
+### Decode and exact-key preparation
+
+27115 completed all 420,864 blind draws, with .9966 completing the
+grammar. There were 1,849 graph-backed DB seed contexts among 3,278
+distinct seed IDs. Seed simulation took 136.3 s and the eight sampled
+waves took 278.8 s. The whole lease took 447 s at 40% GPU busy,
+9.0 GiB device peak and 2.5 GiB anonymous host peak. The fixed budget
+and identical rule on all 822 routes were preserved.
+
+To avoid canonicalizing every spelling after nominal rank 16, resolve
+draws in descending score until 16 distinct, formula-valid keys survive
+the full parent anti-join. Use cached keys with a text/skeleton gate to
+count all same-key supporting draws. The reader sees the highest scoring
+exact spelling for each nominated key. Audit the untrimmed truth reach
+after the raw tape and K16 shortlist are signed, via the same exact
+text/skeleton key lookup against the held truth drawing. This measures
+all-draw reach even though nonmatching lower-scored keys have no rank.
+Truth geometry enters this late reach count only. The writer arm and
+verifier arm use the same fixed K16 pool.

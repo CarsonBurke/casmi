@@ -5,8 +5,6 @@ from __future__ import annotations
 import argparse
 import os
 import time
-from concurrent.futures import ProcessPoolExecutor
-from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -171,18 +169,69 @@ def decode(data: Path, plan: Path, out: Path) -> None:
     print(meta["config"], flush=True)
 
 
-def nominate(rows: pl.DataFrame, q: pl.DataFrame, incumbent: pl.DataFrame) -> pl.DataFrame:
-    """Select exact-formula novel keys before limiting the native comparison width."""
-    return (rows.filter(pl.col("writer").is_finite() & pl.col("key").str.contains(r"^[A-Z]{14}$"))
-            .join(q.select("qid", "formula"), on=["qid", "formula"], how="semi")
-            .join(incumbent, on=["qid", "key"], how="anti")
-            .sort("qid", "writer", "key", descending=[False, True, False])
-            .with_columns(writer_rank=pl.col("key").cum_count().over("qid")))
+def spellings(qids, ids, scores, valid, vocab) -> pl.DataFrame:
+    """Collapse identical token sequences without asking RDKit to enumerate tautomers."""
+    rows = []
+    decoded = {}
+    for query, tokens, logits, done in zip(qids, ids, scores, valid, strict=True):
+        for tok, value in zip(tokens[done], logits[done], strict=True):
+            fingerprint = tok.tobytes()
+            if fingerprint not in decoded:
+                decoded[fingerprint] = vocab.decode(tok)
+            if draw := decoded[fingerprint]:
+                rows.append((int(query), draw, float(value)))
+    return (pl.DataFrame(rows, schema={"qid": pl.UInt32, "smiles": pl.String, "writer": pl.Float64}, orient="row")
+            .group_by("qid", "smiles").agg(pl.col("writer").max(), pl.len().alias("draw_count"))
+            .sort("qid", "writer", "smiles", descending=[False, True, False]))
+
+
+def exact_prefix(raw: pl.DataFrame, q: pl.DataFrame, incumbent: pl.DataFrame, workers: int) -> tuple[pl.DataFrame, int]:
+    """Resolve ordered spellings only until the 16th novel metric key is proven."""
+    from rdkit import Chem, RDLogger
+    from rdkit.Chem.rdMolDescriptors import CalcMolFormula
+
+    from casmi.chem import keys_sharing, metric_keys
+
+    RDLogger.DisableLog("rdApp.*")
+    pending = (raw.join(q.select("qid", "formula").rename({"formula": "blind_formula"}), on="qid", validate="m:1",
+                        maintain_order="left").with_row_index("draw_row"))
+    output = pending.head(0).with_columns(key=pl.lit(None, pl.String), formula=pl.lit(None, pl.String))
+    formulas = {}
+    seen = 0
+    while pending.height:
+        batch = pending.group_by("qid", maintain_order=True).head(24)
+        new = batch.filter(~pl.col("smiles").is_in(list(formulas))).get_column("smiles").unique()
+        for smiles in new:
+            mol = Chem.MolFromSmiles(smiles)
+            formulas[smiles] = None if mol is None else CalcMolFormula(mol)
+        tested = batch.with_columns(formula=pl.col("smiles").replace_strict(formulas, return_dtype=pl.String))
+        tested = tested.filter(pl.col("formula") == pl.col("blind_formula"))
+        keys = metric_keys(tested["smiles"].to_list(), workers=workers)
+        tested = tested.with_columns(key=pl.Series(keys.astype(str)))
+        seen += len(tested)
+        output = (pl.concat([output, tested.select(output.columns)])
+                  .filter(pl.col("key").str.contains(r"^[A-Z]{14}$"))
+                  .join(incumbent, on=["qid", "key"], how="anti", maintain_order="left")
+                  .sort("qid", "writer", "draw_row", descending=[False, True, False])
+                  .unique(["qid", "key"], keep="first", maintain_order=True)
+                  .group_by("qid", maintain_order=True).head(WIDTH))
+        complete = output.group_by("qid").len().filter(pl.col("len") == WIDTH).select("qid")
+        pending = (pending.join(batch.select("draw_row"), on="draw_row", how="anti", maintain_order="left")
+                   .join(complete, on="qid", how="anti", maintain_order="left"))
+    if output.is_empty():
+        raise ValueError("no exact-formula novel nominations")
+    output = output.with_columns(writer_rank=pl.col("key").cum_count().over("qid"))
+    # Same-key mass includes all spellings that could belong to a nominated key.
+    keyed = keys_sharing(raw["smiles"], output["smiles"], workers, groups=raw["qid"], target_groups=output["qid"])
+    exact_draws = (raw.select("qid", "draw_count").with_columns(key=pl.Series(keyed.astype(str)))
+                   .join(output.select("qid", "key"), on=["qid", "key"], how="semi")
+                   .group_by("qid", "key").agg(pl.col("draw_count").sum()))
+    return (output.drop("draw_count", "blind_formula", "draw_row")
+            .join(exact_draws, on=["qid", "key"], validate="1:1", maintain_order="left")), seen
 
 
 def prepare(data: Path, plan: Path, decoded: Path, out: Path) -> None:
     from casmi.aligned.pack import WriterPack
-    from scripts.aligned.w1_c3_rescue import _canon_chunk, _init_prep
 
     path, dec = plan / "requests.json", decoded / "decode.json"
     qpath = signed(plan / "requests.parquet", read(path)["outputs"]["requests.parquet"])
@@ -192,43 +241,29 @@ def prepare(data: Path, plan: Path, decoded: Path, out: Path) -> None:
     tape = signed(decoded / "draws.npz", meta["outputs"]["draws.npz"])
     paths, _ = sources(data)
     wr = WriterPack(data / WRITER)
-    workers = grant()
     with usage.Scope() as scope, np.load(tape, allow_pickle=False) as arrays:
         qids = arrays["qids"]
         if not np.array_equal(qids, q.filter(pl.col("formula").is_not_null())["qid"].to_numpy()):
             raise ValueError("blind decode output has different routed queries")
         ids, scores, done = (arrays[k] for k in ("ids", "scores", "done"))
         valid = done & np.isfinite(scores)
-        ids[~valid] = wr.vocab.pad
-        scores[~valid] = -np.inf
-        chunks = np.array_split(np.arange(len(ids)), min(len(ids), workers * 4))
-        tasks = ((qids[chunk], [None] * len(chunk), ids[chunk], scores[chunk]) for chunk in chunks)
-        rows = []
-        with ProcessPoolExecutor(workers, initializer=_init_prep, initargs=(wr.vocab.tokens,)) as pool:
-            for _, canonical in pool.map(partial(_canon_chunk, limit=None), tasks):
-                rows.extend(canonical)
-        unique = pl.DataFrame(rows, schema={
-            "qid": pl.UInt32, "key": pl.String, "smiles": pl.String, "formula": pl.String,
-            "writer": pl.Float64, "draw_count": pl.UInt32,
-        }, orient="row")
-        if unique.select("qid", "key").is_duplicated().any():
-            raise ValueError("unexpected duplicate exact keys before nomination")
+        raw = spellings(qids, ids, scores, valid, wr.vocab)
         incumbent = (pl.scan_parquet(paths["rows"]).select("qid", key=pl.col("mkey").cast(pl.String))
                      .join(q.select("qid").lazy(), on="qid", how="semi").unique().collect())
-        novel = nominate(unique, q, incumbent)
-        pool = (novel.filter(pl.col("writer_rank") <= WIDTH)
-                .with_columns(panel=pl.lit("w1"), ik14=pl.col("key")))
+        novel, keyed_count = exact_prefix(raw, q, incumbent, grant())
+        pool = novel.with_columns(panel=pl.lit("w1"), ik14=pl.col("key"))
         with _sealed_directory(out) as dest:
             pool.write_parquet(dest / "pool.parquet")
-            q.select("panel", "qid", "spectra", "route_rank", "p_absent").write_parquet(dest / "queries.parquet")
+            q.select("panel", "qid", "spectra", "route_rank", "p_absent", "formula").write_parquet(dest / "queries.parquet")
             novel.select("qid", "key", "writer_rank").write_parquet(dest / "novel-ranks.parquet")
+            raw.select("qid", "smiles").write_parquet(dest / "raw-spellings.parquet")
             proof = receipt.receipt({
                 "plan": path, "decode": dec, "tape": tape, "full_incumbent": paths["rows"],
             }, {
                 "format": "frozen-c3-proposals-v1", "lane": "w1-widen-score-only", "width": WIDTH,
                 "queries": q.height, "rows": pool.height, "geometry_queries": pool["qid"].n_unique(),
-                "finished_draws": int(valid.sum()), "novel_keys": novel.height,
-                "canonical_keys_before_parent_and_formula": unique.height, "usage": scope.report(),
+                "finished_draws": int(valid.sum()), "ordered_rows_keyed": keyed_count,
+                "distinct_query_spellings": raw.height, "usage": scope.report(),
             })
             proof["outputs"] = {f.name: receipt.file_digest(f) for f in dest.iterdir()}
             receipt.write(dest / "pool.json", proof)
