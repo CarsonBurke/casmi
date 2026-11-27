@@ -358,6 +358,121 @@ def test_donor_centered_gauge_and_perm_var_penalize_query_independent_prior():
     assert abs(l1.perm_var.item() - l2.perm_var.item()) < 1e-4
 
 
+def test_treecross_v5_yield_head_intensity_invariance_detach_and_quartet():
+    """Verify YieldHead is 100% intensity-free, detached from score, and trains cleanly with KL + quartet."""
+    torch.manual_seed(11)
+    cfg = _tiny_cfg()
+    cfg.use_yield_head = True
+    cfg.use_tree_bias = False
+    model = TreeCrossFormer(cfg)
+    batch = _synthetic_batch(u_groups=3, k_mem=2, cands=4, perm_queries=4)
+
+    # 1. Strict intensity invariance of yield_logits (0.000000 diff when w & s_energy are scrambled!)
+    model.eval()
+    with torch.no_grad():
+        out_a = model(batch)
+        b_scr = dict(batch)
+        b_scr["w"] = torch.rand_like(batch["w"])
+        b_scr["s_energy"] = torch.rand_like(batch["s_energy"])
+        out_b = model(b_scr)
+    assert out_a.yield_logits is not None and out_b.yield_logits is not None
+    assert out_a.yield_logits.shape == (6, 4, 12)
+    assert torch.allclose(out_a.yield_logits, out_b.yield_logits, atol=1e-6)
+
+    # 2. Strict detachment isolation: out.score NEVER backpropagates into yield_head or peak_coord_mlp!
+    model.train()
+    model.zero_grad(set_to_none=True)
+    out_sc = model(batch, compute_perm=True)
+    out_sc.score.sum().backward()
+    assert model.yield_head[-1].weight.grad is None
+    assert model.peak_coord_mlp[-1].weight.grad is None
+
+    # 3. Full v5 forward + loss + backward (finite, non-zero grads to yield_head, yield_res_in, budget_proj!)
+    model.zero_grad(set_to_none=True)
+    out_full = model(batch, compute_aux=True, compute_perm=True, k_mem=2)
+    lo = compute_treecross_loss(out_full, batch, u_groups=3, k_mem=2)
+    assert torch.isfinite(lo.total)
+    assert lo.yield_kl.item() > 0.0
+    assert lo.yield_quartet.item() >= 0.0
+    assert lo.perm_pair.item() >= 0.0 and lo.perm_cov.item() >= 0.0
+    assert lo.bi_perm.item() >= 0.0 and lo.xform.item() >= 0.0
+    lo.total.backward()
+    assert model.yield_head[-1].weight.grad is not None and model.yield_head[-1].weight.grad.abs().sum() > 0
+    assert model.peak_coord_mlp[-1].weight.grad is not None and model.peak_coord_mlp[-1].weight.grad.abs().sum() > 0
+    assert model.yield_res_in[-1].weight.grad is not None and model.yield_res_in[-1].weight.grad.abs().sum() > 0
+    assert model.budget_proj[-1].weight.grad is not None and model.budget_proj[-1].weight.grad.abs().sum() > 0
+
+
+def test_treecross_v5_group_frag_dropout_and_zero_nfrags_leak():
+    """Verify group-level frag_dropout masks YieldHead cleanly and w_2c_excess never leaks -n_frags(c)."""
+    torch.manual_seed(17)
+    cfg = _tiny_cfg()
+    cfg.use_yield_head = True
+    cfg.use_tree_bias = False
+    cfg.frag_dropout = 1.0  # force 100% drop
+    model = TreeCrossFormer(cfg).train()
+    batch = _synthetic_batch(u_groups=2, k_mem=2, cands=4, perm_queries=2)
+    out = model(batch, compute_perm=True, k_mem=2)
+    assert out.frag_dropped is not None and out.frag_dropped.all()
+    lo = compute_treecross_loss(out, batch, u_groups=2, k_mem=2)
+    assert torch.isfinite(lo.total)
+    assert lo.yield_kl.item() == 0.0 and lo.yield_quartet.item() == 0.0
+
+    # Verify _intensity_budget_features w_2c_excess == 0 regardless of mol_n_frags when frag_code == 0!
+    B_q, C, P = 4, 4, 12
+    fc_zero = torch.zeros((B_q * C, P), dtype=torch.long)
+    fs_zero = torch.zeros((B_q * C, P, N_FRAGMENT_STATS))
+    w_p = batch["w"][:, None, :].expand(B_q, C, P).reshape(B_q * C, P)
+    pmz_p = batch["pmz"][:, None, :].expand(B_q, C, P).reshape(B_q * C, P)
+    pv_p = batch["peak_valid"][:, None, :].expand(B_q, C, P).reshape(B_q * C, P)
+    si_p = batch["scan_idx"][:, None, :].expand(B_q, C, P).reshape(B_q * C, P)
+    am_p = (batch["ann"][..., A_MATCHED] > 0)[:, None, :].expand(B_q, C, P).reshape(B_q * C, P)
+    b_lo = model._intensity_budget_features(w_p, pmz_p, pv_p, si_p, 2, am_p, fc_zero, fs_zero, torch.full((B_q * C,), 10.0))
+    b_hi = model._intensity_budget_features(w_p, pmz_p, pv_p, si_p, 2, am_p, fc_zero, fs_zero, torch.full((B_q * C,), 5000.0))
+    assert torch.allclose(b_lo, b_hi, atol=1e-6)
+
+
+def test_treecross_v5_unbiased_antiprior_and_xform_margin():
+    """Verify perm_pair is bounded >= 0 on anti-correlated p1=-p2, fires on f(c), and xform lifts truth above sp_mean."""
+    batch = _synthetic_batch(u_groups=2, k_mem=2, cands=4, perm_queries=4)
+    B_q, C = 4, 4
+    base = torch.tensor(
+        [[2.0, -1.0, -0.5, -0.5], [-1.0, 2.0, -0.5, -0.5], [2.0, -1.0, -0.5, -0.5], [-1.0, 2.0, -0.5, -0.5]],
+        dtype=torch.float32,
+    )
+    bias = torch.tensor([[1.5, -1.0, 0.5, -1.0]], dtype=torch.float32).expand(B_q, C)
+    # Anti-correlated p1 = -p2 (pure noise, zero f(c)): perm_pair MUST be strictly 0.0!
+    p_anti = torch.stack([bias[0], -bias[0], bias[0], -bias[0]], dim=0)
+    dummy = dict(
+        poe_bias=torch.zeros((B_q, C)),
+        z_spec=torch.nn.functional.normalize(torch.randn(B_q, 8), dim=-1),
+        z_mol=torch.nn.functional.normalize(torch.randn(8, 8), dim=-1),
+        log_tau_bi=torch.tensor(2.0),
+        aux_peak_pred=None,
+    )
+    l_anti = compute_treecross_loss(
+        TreeCrossOut(score=base, score_perm=p_anti, **dummy),
+        batch, u_groups=2, k_mem=2, bi_weight=0.0, aux_peak_weight=0.0,
+    )
+    l_bias = compute_treecross_loss(
+        TreeCrossOut(score=base + bias, score_perm=bias, **dummy),
+        batch, u_groups=2, k_mem=2, bi_weight=0.0, aux_peak_weight=0.0,
+    )
+    assert l_anti.perm_pair.item() == 0.0
+    assert l_bias.perm_pair.item() > 0.30 and l_bias.perm_cov.item() > 0.05
+
+    # Cross-formula margin: truth=-3.0 below sp_mean=0.0 -> xform > 0; truth=+5.0 well above sp_mean=-2.0 -> xform == 0!
+    l_xf_bad = compute_treecross_loss(
+        TreeCrossOut(score=base - 5.0, score_perm=torch.zeros((4, C)), **dummy),
+        batch, u_groups=2, k_mem=2, bi_weight=0.0, aux_peak_weight=0.0,
+    )
+    l_xf_ok = compute_treecross_loss(
+        TreeCrossOut(score=base + 5.0, score_perm=torch.full((4, C), -2.0), **dummy),
+        batch, u_groups=2, k_mem=2, bi_weight=0.0, aux_peak_weight=0.0,
+    )
+    assert l_xf_bad.xform.item() > 5.0 and l_xf_ok.xform.item() == 0.0
+
+
 @pytest.mark.slow(reason="Muon inductor compile on CPU")
 def test_treecross_optimizer_and_ema_step():
     from casmi.training import EMA, set_lr_scale

@@ -26,6 +26,7 @@ import torch
 from torch.utils.data import IterableDataset
 
 from casmi.chem import ELEMENT_MASSES
+from casmi.data.held_panels import CLEAN_SERIES, exclusion as held_panel_exclusion
 from casmi.holdout import held_out_keys
 from casmi.inverse.annotate import N_ANN, N_ELEMENTS, TOL_ABS, TOL_PPM, annotate, ion_deltas
 from casmi.inverse.collate import F_ELEMENT, F_HS, RELEASE_EVERY, MoleculeStore, SpectrumSide, _expand
@@ -44,6 +45,7 @@ DEFAULT_MOLS5 = DEFAULT_INVERSE_STORE / "mols5-107e1a45f54adf834589"
 DEFAULT_MOLS6 = DEFAULT_INVERSE_STORE / "mols6-721b779eb3f9cd10ad07"
 DEFAULT_SPECTRA_PART = DEFAULT_INVERSE_STORE / "spectra-3568efedfe5270271ac5"
 DEFAULT_S1P_EXCL = ROOT / "data/tmp/inverse2_20261121/refit/s1-novel-z/inverse-prepared/splits/train_excluded_mols.npy"
+DEFAULT_V4_COPY_SCANS = ROOT / "data/tmp/omni_np_v4_20261125/corpus/blocked-copy-scans.npy"
 
 
 def build_blocked_keys(root: Path = ROOT) -> tuple[set[str], dict]:
@@ -236,11 +238,38 @@ def build_corpus_index(
     mols6_dir: Path | None = DEFAULT_MOLS6,
     include_hard_rivals: bool = True,
     e180_weight: float = 0.25,
-    e180_cap_per_owner: int = 8,
+    use_clean_series_guard: bool = True,
+    v4_copy_scans_path: Path | None = DEFAULT_V4_COPY_SCANS,
 ) -> CorpusIndex:
     """Build airtight leak-safe multi-owner formula index from existing disk tables (takes ~2 s on CPU)."""
     blocked, blk_rec = build_blocked_keys(root)
     sp_excl = set(np.load(s1p_excl_path).tolist()) if s1p_excl_path.is_file() else set()
+
+    # Strictest V4 zero-exposure closure: CLEAN_SERIES (series-guard-v2 + weights-v3 + WFSR/Tuebingen) + Omni-V4 copy veto!
+    cs_excl = None
+    cs_rec: dict = {}
+    if use_clean_series_guard and (root / "data/bench/series-guard/v2/held-corpus.parquet").is_file():
+        cs_excl = held_panel_exclusion(CLEAN_SERIES, corpus=root / "data/corpus", bench=root / "data/bench")
+        cs_keys = cs_excl.keys.drop_nulls().to_list()
+        blocked.update(cs_keys)
+        sp_excl.update(cs_excl.mols.tolist())
+        cs_rec = {
+            "panels": list(CLEAN_SERIES),
+            "n_held_mols": int(len(cs_excl.mols)),
+            "n_held_keys": int(len(cs_keys)),
+            "n_held_spectra": int(cs_excl.spectra.sum()),
+        }
+
+    v4_copy_scans: np.ndarray | None = None
+    v4_copy_rec: dict = {}
+    if v4_copy_scans_path is not None and Path(v4_copy_scans_path).is_file():
+        v4_p = Path(v4_copy_scans_path)
+        v4_copy_scans = np.load(v4_p).astype(np.int64)
+        v4_copy_rec = {
+            "path": str(v4_p),
+            "n_scans": int(len(v4_copy_scans)),
+            "sha256": hashlib.sha256(v4_p.read_bytes()).hexdigest(),
+        }
 
     struct = pl.read_parquet(root / "data/corpus/structures.parquet", columns=["mol_id", "key", "formula", "libs"])
     n_corpus = struct.height
@@ -263,8 +292,12 @@ def build_corpus_index(
     meta_mol = meta["mol_id"].to_numpy().astype(np.int64)
     el_mol = meta_mol[el_spec]
 
-    # Filter to clean training molecules
+    # Filter to clean training molecules AND clean physical scans (CLEAN_SERIES + Omni-V4 copy veto)
     in_clean = np.isin(el_mol, clean_mols)
+    if cs_excl is not None:
+        in_clean &= ~cs_excl.spectra[el_spec]
+    if v4_copy_scans is not None:
+        in_clean &= ~np.isin(el_spec, v4_copy_scans)
     # Build per-owner CSR of SpectrumPart row indices `p` (0..len(el_spec)-1)
     p_clean = np.flatnonzero(in_clean).astype(np.int64)
     m_clean = el_mol[p_clean]
@@ -382,6 +415,8 @@ def build_corpus_index(
 
     rec = {
         "blocked": blk_rec,
+        "clean_series": cs_rec,
+        "v4_copy_scans": v4_copy_rec,
         "s1p_excluded_mols": len(sp_excl),
         "n_clean_owners": len(has_spec),
         "n_clean_spectra": int(len(p_sorted)),
@@ -651,7 +686,6 @@ class TreeCrossBatchDataset(IterableDataset):
 
                     drop_ce_bag = rng.random() < self.ce_dropout
                     trunc_bag = rng.random() < self.trunc_prob
-                    quota = P // n_sc
                     p_cursor = 0
                     for s_i, p_row in enumerate(picked_p.tolist()):
                         o_s, e_s = int(sp_part.peak_off[p_row]), int(sp_part.peak_off[p_row + 1])
@@ -667,31 +701,33 @@ class TreeCrossBatchDataset(IterableDataset):
 
                         if len(p_in) == 0:
                             continue
-                        p_lin = np.maximum(p_in, 0.0)
-                        if float(p_lin.sum()) <= 0.0:
+                        # `SpectrumPart.inten` ALREADY stores `sqrt(I / I_max)` (casmi/inverse/store.py:265,347)!
+                        p_sqrt = np.maximum(p_in, 0.0)
+                        if float(p_sqrt.sum()) <= 0.0:
                             continue
 
-                        # Density-shift hardening on LINEAR intensity BEFORE sqrt (matches real 1% MS/MS floor!)
-                        if trunc_bag and len(p_lin) > 30:
-                            top_idx = np.argpartition(p_lin, -30)[-30:]
-                            keep = top_idx[p_lin[top_idx] >= 0.01 * p_lin.max()]
+                        # Density-shift hardening at exact 1% linear floor (`0.10 * max(sqrt(I))`)!
+                        if trunc_bag and len(p_sqrt) > 30:
+                            top_idx = np.argpartition(p_sqrt, -30)[-30:]
+                            keep = top_idx[p_sqrt[top_idx] >= 0.10 * p_sqrt.max()]
                             if len(keep) < 2:
                                 keep = top_idx
                             keep.sort()
-                            p_mz, p_lin, p_an = p_mz[keep], p_lin[keep], p_an[keep]
+                            p_mz, p_sqrt, p_an = p_mz[keep], p_sqrt[keep], p_an[keep]
 
-                        # Unified sqrt(I)/sum(sqrt(I)) weights — 100% bit-exact parity with packed/spectra/w.npy!
-                        p_w = np.sqrt(p_lin)
-                        p_w = p_w / max(float(p_w.sum()), 1e-8)
-
-                        take = min(len(p_w), quota if s_i < n_sc - 1 else (P - p_cursor))
-                        if len(p_w) > take:
-                            sel = np.argpartition(p_w, -take)[-take:]
+                        # Water-filling dynamic quota redistributes unused peak slots evenly across remaining scans
+                        rem_scans = max(1, n_sc - s_i)
+                        quota_i = (P - p_cursor) // rem_scans if s_i < n_sc - 1 else (P - p_cursor)
+                        take = min(len(p_sqrt), quota_i)
+                        if len(p_sqrt) > take:
+                            sel = np.argpartition(p_sqrt, -take)[-take:]
                             sel.sort()
-                            p_mz, p_w, p_an = p_mz[sel], p_w[sel], p_an[sel]
-                        n_take = len(p_w)
+                            p_mz, p_sqrt, p_an = p_mz[sel], p_sqrt[sel], p_an[sel]
+                        n_take = len(p_sqrt)
                         if n_take == 0 or p_cursor + n_take > P:
                             continue
+                        # Normalize `sqrt(I)` AFTER `take` so every scan sums strictly to 1.0 (matches eval.py 100%!)
+                        p_w = p_sqrt / max(float(p_sqrt.sum()), 1e-8)
 
                         s_valid[bq, s_i] = True
                         s_add[bq, s_i] = max(add_s, 0)
@@ -713,14 +749,42 @@ class TreeCrossBatchDataset(IterableDataset):
                         ann_rec[bq, sl] = p_an
                         p_cursor += n_take
 
-            # Compute REAL bit-exact `annotate(cand_formula[bp], mz[p_idx], deltas[p_idx])` for swapped-perm queries!
-            # Matches `eval.py` `table_perm` 100% bit-for-bit (eliminates the `ann_zero` 1-bit dead-switch cheat!).
+            # Build single-source-of-truth `perm_q_idx` for paired unbiased anti-prior (`src_1 = closest-pmz`, `src_2 = random`):
+            # Each formula group `u < U_p` gets TWO distinct wrong-formula spectra from two distinct other formula groups!
             B_p = min(self.perm_queries, B_q) if (self.perm_queries > 0 and B_q > K) else 0
+            if K >= 2:
+                B_p = (B_p // K) * K
+            perm_q_idx = None
             perm_ann = None
             if B_p > 0:
+                perm_q_idx = np.zeros((B_p,), dtype=np.int64)
+                if K >= 2 and U >= 2:
+                    # Mean precursor m/z per formula group
+                    q_pmz = np.where(peak_valid, pmz, 0.0).sum(axis=1) / np.maximum(peak_valid.sum(axis=1), 1)
+                    grp_pmz = q_pmz.reshape(U, K).mean(axis=1)
+                    U_p = B_p // K
+                    for u in range(U_p):
+                        diffs = np.abs(grp_pmz - grp_pmz[u])
+                        diffs[u] = np.inf
+                        src_g1 = int(np.argmin(diffs))
+                        if U >= 3:
+                            others = [g_i for g_i in range(U) if g_i != u and g_i != src_g1]
+                            src_g2 = int(others[int(rng.integers(0, len(others)))])
+                        else:
+                            src_g2 = src_g1
+                        k1 = int(rng.integers(0, K))
+                        k2 = (k1 + 1) % K
+                        perm_q_idx[u * K + 0] = src_g1 * K + k1
+                        perm_q_idx[u * K + 1] = src_g2 * K + k2
+                        for kk in range(2, K):
+                            perm_q_idx[u * K + kk] = ((u + kk) % U) * K + (kk % K)
+                else:
+                    perm_q_idx = (np.arange(B_p, dtype=np.int64) + K) % B_q
+
+                # Bit-exact `annotate(cand_formula[bp], mz[src_q], deltas[src_q])` matching `eval.py` `table_perm` 100%!
                 perm_ann = np.zeros((B_p, P, N_ANN), dtype=np.int16)
                 for bp in range(B_p):
-                    src_q = (bp + K) % B_q
+                    src_q = int(perm_q_idx[bp])
                     fvec = bag_formula[bp]
                     if fvec.sum() <= 0:
                         continue
@@ -766,6 +830,8 @@ class TreeCrossBatchDataset(IterableDataset):
                 "s_energy": s_energy,
                 "s_deltas": s_deltas,
             }
+            if perm_q_idx is not None:
+                out_host["perm_q_idx"] = perm_q_idx
             if perm_ann is not None:
                 out_host["perm_ann"] = perm_ann
             yield out_host
@@ -1182,7 +1248,11 @@ class GpuFragmentAssembler:
         frag_atoms = torch.zeros((B_q * C, P, A), dtype=torch.uint8, device=dev)
 
         if B_p > 0:
-            perm_q_np = (np.arange(B_p, dtype=np.int64) + self.k_mem) % B_q
+            if "perm_q_idx" in host_batch:
+                perm_q_np = np.asarray(host_batch["perm_q_idx"], dtype=np.int64)[:B_p]
+                B_p = len(perm_q_np)
+            else:
+                perm_q_np = (np.arange(B_p, dtype=np.int64) + self.k_mem) % B_q
             out["perm_q_idx"] = torch.from_numpy(perm_q_np).to(dev)
             perm_frag_code = torch.zeros((B_p * C, P), dtype=torch.int32, device=dev)
             perm_frag_stat = torch.zeros((B_p * C, P, N_FRAGMENT_STATS), dtype=torch.float32, device=dev)

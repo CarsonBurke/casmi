@@ -315,7 +315,6 @@ def score_panel(
             n_sc = len(sids)
             if n_sc == 0:
                 continue
-            quota = P // n_sc
             p_cur = 0
             fvec = f_vecs[gi]
             for s_i, sid in enumerate(sids):
@@ -324,20 +323,23 @@ def score_panel(
                     continue
                 p_mz = np.asarray(sp_mz[lo:hi], dtype=np.float64)
                 p_w = np.asarray(sp_w[lo:hi], dtype=np.float32)
+                p_w = np.maximum(p_w, 0.0)
                 w_sum = float(p_w.sum())
                 if w_sum <= 0:
                     continue
-                p_w = p_w / w_sum
                 if trunc_top30 and len(p_w) > 30:
                     top_i = np.argpartition(p_w, -30)[-30:]
-                    keep = top_i[p_w[top_i] >= 0.01 * p_w.max()]
+                    # Exact 1% linear floor on sqrt(I) weights is `0.10 * max(sqrt(I))`!
+                    keep = top_i[p_w[top_i] >= 0.10 * p_w.max()]
                     if len(keep) < 2:
                         keep = top_i
                     keep.sort()
                     p_mz, p_w = p_mz[keep], p_w[keep]
-                    p_w = p_w / max(float(p_w.sum()), 1e-8)
 
-                take = min(len(p_w), quota if s_i < n_sc - 1 else (P - p_cur))
+                # Water-filling dynamic quota + post-take renormalization (100% bit-exact parity with data.py!)
+                rem_scans = max(1, n_sc - s_i)
+                quota_i = (P - p_cur) // rem_scans if s_i < n_sc - 1 else (P - p_cur)
+                take = min(len(p_w), quota_i)
                 if len(p_w) > take:
                     sel = np.argpartition(p_w, -take)[-take:]
                     sel.sort()
@@ -345,6 +347,7 @@ def score_panel(
                 n_take = len(p_w)
                 if n_take == 0 or p_cur + n_take > P:
                     continue
+                p_w = p_w / max(float(p_w.sum()), 1e-8)
 
                 pmz_s = float(sp_pmz[sid])
                 add_s = int(sp_add[sid])
@@ -493,6 +496,8 @@ def run_eval_gate(
     mc = dict(ck["model_config"])
     mc.setdefault("use_cleaved_bond", False)
     mc.setdefault("use_intensity_budget", False)
+    mc.setdefault("use_yield_head", False)
+    mc.setdefault("frag_dropout", 0.0)
     mc.setdefault("grad_checkpoint_layers", False)
     mcfg = TreeCrossConfig(**mc)
     model = TreeCrossFormer(mcfg).to(device)
