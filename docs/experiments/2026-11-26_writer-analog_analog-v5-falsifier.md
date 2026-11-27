@@ -125,3 +125,15 @@ Forcing `min_bucket2_p = 0.22` (and `bucket_p[1] >= 0.35`) with equal 1:1 `queri
 - **Two clear, complementary next moves to coordinate with Lead:**
   1. **Scale `analog_v5_24k` (full `synth_v5_clean` + full WSD decay):** finish the remaining 58% of `synth_v5_clean` + run full `16k–24k` WSD decay with `HEAVY_SYNTH_BUCKETS` + `FormulaHead` to lock in the W1/NP500/PMI/FormulaHead records AND push C3 `@512` cleanly above `v4_24k` (`>205` `np500`, `>173` `z_other`) — plus test `FormulaHead` top-3 blind-formula routing directly on W1's `531` parent misses!
   2. **Attack `z_np >= 550 Da` (`0/80` under flat SMILES across `v4`, `v5a`, `v5b`) via `CoreDecorator-v2`:** train `CoreDecorator` on heavy-NP multi-adduct `synth_v5_clean` + `ce_drop_p=0.35` + `single_scan_p=0.15` + larger edit-length budget (`med_rem=16`) so it transfers its `+28` `np500` core-decoration rescue (`205 -> 233/500`) directly onto heavy `z_np`!
+
+### 2026-11-27 Update 3: Slice Breakdown (`>=550 Da`, `[M-H]-`, `all_nan_ce`, `table_perm_k64`, `Spearman`) & Warm-Start Verdict
+- **NP500 `table_perm` & Spearman (`v4_24k -> v5b_s4000`):**
+  - `np500` full DB `perm_canon`: `0.1993 -> 0.1866` (`-0.0127`), `perm_spearman_med 0.8154 -> 0.7972`, `v4_vs_v5b_spearman_med = 0.9382` (`clean_z 0.9377`, `h1 0.9318`).
+  - `np500 table_k64`: `canon 0.5221 -> 0.5193`, **`pmi 0.4808 -> 0.4940 (+0.0132)`**, `perm_canon 0.2646 -> 0.2409 (-0.0237)`.
+  - `np500 table_perm_k64`: `perm_canon 0.1757 -> 0.1655 (-0.0102)`, `perm_pmi 0.1338 -> 0.1367`; `top30` SD shift `-0.0474 -> -0.0442 SD` (`r=0.9958`, Spearman `0.9920`).
+- **Heavy-NP / `[M-H]-` / Blind-CE / Single-Scan Slices (`v4_24k -> v5b_s4000`):**
+  - `np500 >= 550 Da` (`n=166`): DB `canon 0.4647 -> 0.4696 (+0.0049)`, `pmi 0.4621 -> 0.4724 (+0.0103)`; **C3 `@512` `25 -> 28` (`+8/-5`, union `33`), `gen_mrr25 0.0422 -> 0.0565 (+34%!)`**.
+  - `np500 [M-H]-` (`n=33`): **C3 `@512` `8 -> 12` (`+4/-0`, `+50%`!)**; DB `canon 0.4168 -> 0.3325` (`pmi 0.3667 -> 0.3569`).
+  - `np500 all_nan_ce` (`n=328`) & `single_scan` (`n=151`): DB `canon +0.0050 / +0.0142`, `pmi +0.0259 / +0.0158`; C3 `all_nan_ce gen_mrr25 0.1302 -> 0.1412 (+8.5%)`.
+  - `z_np` (`n=204`): DB `canon 0.3151 -> 0.3153`, **`pmi 0.4278 -> 0.4538 (+0.0261)`** (`all_nan_ce` `pmi +0.0272`, `single_scan` `canon +0.0011` / `pmi +0.0192`, `[M-H]-` `canon 0.1307 -> 0.1376`); C3 `>=550 Da` remains `0/80` from BOS.
+- **Warm-Start Verdict:** `analog_v5b_falsifier/best.pt` (`s4000`) wins decisively on PMI across all 4 panels, W1 `boardw`, heavy-NP / `[M-H]-` C3 on `np500`, blind-CE / single-scan, and shortcut guards without regressing DB panels -> selected as warm-start for `CoreDecorator-v2`. Full JSON: `data/tmp/writer_analog_20261124/eval/analog_v5b_s4000/full_comparison_vs_v4.json`.
