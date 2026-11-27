@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: codex-c3-rerank
 arm: widened-w1
-status: planned
-result: unknown
+status: completed
+result: "Guarded 50% routing with K16 verifiers lifts full W1 .69240→.71165 (+.01925 [.01460,.02435]) and disjoint .66206→.68614, with zero top-25 evictions and 0/154 H1 admitted. Selection-negative fallback .71173."
 topics: c3-absent-truth, eval-protocol, writer, shortcut-leakage
 code: scripts/c3_rerank/widen.py
 scratch: data/tmp/c3_rerank_20261126/widened-w1
@@ -174,3 +174,101 @@ text/skeleton key lookup against the held truth drawing. This measures
 all-draw reach even though nonmatching lower-scored keys have no rank.
 Truth geometry enters this late reach count only. The writer arm and
 verifier arm use the same fixed K16 pool.
+
+### Results on the complete strict parent
+
+All rows use the same 2,736 strict W1 queries, 1,371,319-row
+incumbent source, family folds, acquisition guard and physical
+K16 writer–E2E prefix. The 35% and 50% budgets add 410 and 822
+strict requests. The primary, verifier 50%, issues 999 keys in
+451 of 681 eligible suffix bags. It issues 85 exact truths.
+
+| Suffix placement | Routing | Strict W1 | Disjoint W1 | Suffix truths issued | Top-25 truth evictions |
+|---|---:|---:|---:|---:|---:|
+| Frozen writer–E2E prefix | 20% | .69240 | .66206 | — | 0 |
+| Writer only | 35% | .70299 | .67523 | 48 | 1 C2 |
+| Omni and E2E | 35% | .70350 | .67606 | 51 | 0 |
+| Writer only | 50% | .71011 | .68414 | 83 | 1 C2 |
+| Omni and E2E | 50% | .71165 | .68614 | 85 | 0 |
+| Omni and E2E, 2× displacement | 50% | .70592 | .67933 | 84 | 0 |
+| Omni and E2E, 4× displacement | 50% | .70500 | .67783 | 84 | 0 |
+
+Versus the physical K16 prefix, the primary adds +.01925 strict
+(family 95% CI [.01460,.02435]) and +.02408 disjoint
+([.01784,.03099]). On the frozen guarded writer-only prefix, the
+same suffix actions lift strict .69035 to .70960 and disjoint
+.65937 to .68345. The primary reaches .71165 versus the brief's
+nominal .6915, a delta of +.02015, and misses .715 by .00335.
+
+C1 changes −.00016 across 175 queries. C2 changes −.00059
+across 1,420. C3 gains +.04693 across 1,141. The strict replay
+has 85 gains and 36 losses, all losses retaining at least some
+top-25 rank mass under the exact tie evaluator. H1 rejects all
+154 acquisitions on both full and K128 views. The guarded 50%
+verifier posterior improves held categorical NLL from .33318
+to .29471, Brier from .14491 to .13243, and none-of-the-K16
+Brier from .06272 to .05899.
+
+Excluding all 15 audited S1 validation negatives from fit and
+suffix actions gives .71235 strict/.68674 disjoint on the
+2,721-query qualified roster. Falling back to the original
+prefix on those 15 gives .71173 strict/.68626 disjoint over
+all 2,736. Both reads preserve zero top-25 evictions. The
+same-action comparison uses archived upstream ABSENT, formula
+and incumbent scores. The family-held guarantee applies to
+the newly fitted placement models. Literal prior-key audit does
+not resolve every alternative drawing.
+
+### Reach and transfer
+
+The complete held score-only tape reaches 52/68 guard-admitted
+parent absences at K16 in the 35% arm and 93/127 in the 50% arm.
+Across all draws these counts rise to 54 and 96. Oracle slot-one
+placement of all reachable K16 keys caps strict W1 at .71141
+and .72639 for the two routing budgets on this prefix. The
+primary converts 85/93 selected truth keys into issues. The
+remaining K16 margin is mostly rank and placement. All-draw
+reach beyond K16 adds at most .00110 at 50%.
+
+Enveda-180 accounts for 74/85 exact issues, PubChem for 11/85
+and the held NP cell for 0/85. Within these cells, mean deltas
+are +.04738, +.00357 and −.00007, respectively. This W1 lift
+primarily measures transfer to the Enveda-180 cohort. H1
+demonstrates guard preservation.
+
+### Compute and independent verification
+
+27132 examined ordered prefixes of 69,286 of 250,285 distinct
+query spellings, then resolved additional exact same-key
+support only when the text/skeleton gate matched. It produced
+12,630 nominees in 818 nonempty bags, with all 822 requests in
+the denominator. The nomination took 914 CPU-s and 1.09 GiB
+anonymous peak. Native packing took 40.1 s across 30,156
+candidate–scan pairs. The combined CPU job peaked at 1.8 GiB
+anonymous memory. Exposure checks found zero true-key or
+acquisition overlaps in the fixed verification roles.
+
+GPU 27134 scored all 12,630 candidates in both readers.
+Isotope counting took 9.59 s, Omni 92.23 s (including 88.15 s
+of graph preparation), and E2E 57.54 s. The 172-s lease used
+3.4 GiB peak device and 4.1 GiB anonymous host memory. It spent
+11% of the lease in GPU kernels. Cold graph compilation
+dominated that number. This supports measuring the wider route
+without establishing live latency or T4 dispatch parity.
+
+CPU 27139 fitted and evaluated the family-OOF actions, then
+independently reconstructed nine emitted slates. Their expected
+RR differs by at most 2.22e-16 from analytic placement. Report
+and verification used 33.7 CPU-s and peaked at .79 GiB
+anonymous memory. The 10-test rerank suite passed in 27116
+and the revised exact-prefix tests passed 3/3 in 27133.
+The 50% arm clears both W1 research advance gates and
+retains the acquisition fallback. Physical T4 qualification
+and staging are pending.
+
+[Signed replay](../../data/tmp/c3_rerank_20261126/widened-w1/report/report.json) ·
+[Materialized slate check](../../data/tmp/c3_rerank_20261126/widened-w1/materialized-verification.json) ·
+[Decode receipt](../../data/tmp/c3_rerank_20261126/widened-w1/decoded/decode.json) ·
+[Nomination receipt](../../data/tmp/c3_rerank_20261126/widened-w1/pool/pool.json) ·
+[Native admission](../../data/tmp/c3_rerank_20261126/widened-w1/exposure.json) ·
+[K16 scores](../../data/tmp/c3_rerank_20261126/widened-w1/scores/scores.json)
