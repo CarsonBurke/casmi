@@ -29,7 +29,16 @@ from scripts.stage2_v5.features import (
 STAGE2_FORMAT = "casmi-stage2-v52-serving-v1"
 REGISTRY_FORMAT = "casmi-active-v7-engines-v1"
 DISALLOWED_FEATURES = ("pc_sids", "cap_pc_sids", "cap_sid_qgap", "cap_sid_fgap")
-REQUIRED_ENGINES = ("writer_v5", "writer_v4", "core_decorator", "verifier_omni", "e2e", "forward", "treecross")
+REQUIRED_ENGINES = (
+    "writer_v5",
+    "writer_v4",
+    "core_decorator",
+    "verifier_omni",
+    "e2e",
+    "e2e_backbone",
+    "forward",
+    "treecross",
+)
 
 
 def validate_kaggle_safe_spec(spec: FeatureSpec) -> None:

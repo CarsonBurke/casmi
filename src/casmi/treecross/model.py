@@ -321,14 +321,14 @@ class MultiScanBagEncoder(nn.Module):
         pair_idx = (idx_i * S + idx_j).reshape(B * H, P * P)
         p_bias = sb.reshape(B * H, S * S).gather(1, pair_idx).view(B, H, P, P)
         eye_p = torch.eye(P, device=x.device, dtype=torch.bool)[None, None, :, :]
-        p_bias = p_bias.masked_fill(~(valid[:, None, None, :] | eye_p), _neg_mask(x.dtype))
+        p_bias = p_bias.masked_fill(~(valid[:, None, None, :] | eye_p), _neg_mask(p_bias.dtype))
 
         for blk in self.blocks:
             x = blk(x, self.rope, cos, sin, valid, si, sb, repeat_k=1, precomputed_attn_bias=p_bias)
         qp = self.ln(x) * valid[..., None].to(x.dtype)
 
-        att = self.pool_q(qp).masked_fill(~valid[..., None], -1e9)
-        pw = F.softmax(att.float(), dim=1).to(qp.dtype)  # (B, P, 4)
+        att = self.pool_q(qp).float().masked_fill(~valid[..., None], -1e9)
+        pw = F.softmax(att, dim=1).to(qp.dtype)  # (B, P, 4)
         pooled = torch.einsum("bph,bpd->bhd", pw, qp).reshape(B, -1)
         z_spec = F.normalize(self.embed_out(pooled.float()), dim=-1, eps=1e-6)
         return qp, z_spec, cos, sin, sb
@@ -478,13 +478,14 @@ class CrossAttn(nn.Module):
         H, hd = self.heads, self.hd
         q = self.q(self.ln_q(x)).view(N, Lq, H, hd).transpose(1, 2)
         k, v = self.kv(self.ln_kv(kv)).view(N, -1, 2, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
-        q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
+        q, k = F.rms_norm(q, (hd,)).to(v.dtype), F.rms_norm(k, (hd,)).to(v.dtype)
         if self.log_scale is not None and self.ssmax_alpha is not None:
             q = q * _qk_ssmax_scale(self.log_scale, self.ssmax_alpha, kv_valid, q.dtype)
         any_kv = kv_valid.any(dim=-1, keepdim=True)
         safe_kv = kv_valid | (~any_kv & (torch.arange(kv.shape[1], device=kv.device)[None, :] == 0))
         if attn_bias is not None:
-            bias = attn_bias.to(q.dtype).masked_fill(~safe_kv[:, None, None, :], _neg_mask(q.dtype)).contiguous()
+            bias = attn_bias.clamp(min=_neg_mask(q.dtype)).to(q.dtype)
+            bias = bias.masked_fill(~safe_kv[:, None, None, :], _neg_mask(bias.dtype)).contiguous()
             a = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
         else:
             a = F.scaled_dot_product_attention(q, k, v, attn_mask=safe_kv[:, None, None, :])
@@ -519,14 +520,15 @@ class BondNeighborAttn(nn.Module):
         N, A, d = a.shape
         H, hd = self.heads, self.hd
         q, k, v = self.qkv(self.ln(a)).view(N, A, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
-        q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
+        q, k = F.rms_norm(q, (hd,)).to(v.dtype), F.rms_norm(k, (hd,)).to(v.dtype)
         if self.log_scale is not None and self.ssmax_alpha is not None:
             q = q * _qk_ssmax_scale(self.log_scale, self.ssmax_alpha, atom_valid, q.dtype)
         codes = torch.arange(6, device=a.device)[None, :, None, None]
         onehot = (bond_adj.clamp(0, 5)[:, None] == codes).to(q.dtype)
         bias = torch.bmm(self.bond_bias.weight.T.to(q.dtype).expand(N, -1, -1), onehot.flatten(2)).view(N, H, A, A)
+        bias = bias.to(q.dtype)
         eye = torch.eye(A, device=a.device, dtype=torch.bool)[None, None, :, :]
-        bias = bias.masked_fill(~(atom_valid[:, None, None, :] | eye), _neg_mask(q.dtype))
+        bias = bias.masked_fill(~(atom_valid[:, None, None, :] | eye), _neg_mask(bias.dtype))
         out = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
         return a + self.drop(self.out(out.transpose(1, 2).reshape(N, A, d))) * atom_valid[..., None].to(a.dtype)
 
@@ -612,12 +614,12 @@ class TreeCrossAxialLayer(nn.Module):
             x = x + self.p2a(x, a, atom_valid)
 
         q, k, v = self.qkv_p(self.ln_p(x)).view(N, P, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
-        q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
+        q, k = F.rms_norm(q, (hd,)).to(v.dtype), F.rms_norm(k, (hd,)).to(v.dtype)
         if self.p_log_scale is not None and self.p_ssmax_alpha is not None:
             q = q * _qk_ssmax_scale(self.p_log_scale, self.p_ssmax_alpha, peak_valid, q.dtype)
-        q = rope.apply(q, cos, sin)
-        k = rope.apply(k, cos, sin)
-        pa = F.scaled_dot_product_attention(q, k, v, attn_mask=peak_pair_bias.to(q.dtype))
+        q = rope.apply(q, cos, sin).to(v.dtype)
+        k = rope.apply(k, cos, sin).to(v.dtype)
+        pa = F.scaled_dot_product_attention(q, k, v, attn_mask=peak_pair_bias.clamp(min=_neg_mask(q.dtype)).to(q.dtype))
         x = x + self.drop(self.out_p(pa.transpose(1, 2).reshape(N, P, d)))
         x = x + self.drop(self.ffn_p(self.ln_pf(x)))
         x = x * peak_valid[..., None].to(x.dtype)
@@ -1120,8 +1122,8 @@ class TreeCrossFormer(nn.Module):
                 x, a = layer(x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, self.cross_rope, cos_p, sin_p, B_q, C, cand_valid)
 
         x_ln = self.peak_ln(x)
-        att = self.peak_pool(x_ln).masked_fill(~p_valid_pair[..., None], -1e9)
-        pw = F.softmax(att.float(), dim=1).to(x_ln.dtype)
+        att = self.peak_pool(x_ln).float().masked_fill(~p_valid_pair[..., None], -1e9)
+        pw = F.softmax(att, dim=1).to(x_ln.dtype)
         h_peak = self.peak_out(torch.einsum("nph,npd->nhd", pw, x_ln).reshape(N_pair, -1))
         h_atom_delta = ((a - a_init) * a_valid[..., None].to(a.dtype)).sum(dim=1) / n_atoms.clamp(min=1.0)[:, None].to(a.dtype)
         h_flat = h_peak + self.atom_delta_proj(h_atom_delta)
