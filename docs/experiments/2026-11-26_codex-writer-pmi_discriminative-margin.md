@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: codex-writer-pmi
 arm: discriminative-margin
-status: running
-result: "Step 640 fails NP500 table_perm (.17314 canonical, .16489 live PMI, .17546 frozen PMI); frozen full-DB NP500 PMI +.06522 and fixed NP500 C3 PMI +.06625 without a positive W1 disjoint lift. Regeneration pending."
+status: stopped
+result: "Step 640 fails NP500 table_perm (.17314 canonical, .16489 live PMI, .17546 frozen PMI) and W1 disjoint fusion (-.00196); frozen full-DB NP500 PMI +.06522 and fixed NP500 C3 PMI +.06625, but matched 256-draw recall@100 falls .354 to .196 NP500 and .23848 to .10569 clean_z. Full 512-draw read cancelled."
 topics: writer, training-recipe, shortcut-leakage, c3-absent-truth, generation
 scratch: data/tmp/codex_writer_pmi_20261126
 ---
@@ -478,3 +478,75 @@ uses canonical, live PMI and frozen PMI and reports common
 generated-only and DB-rival denominators. Budget .025 CPU-h and
 1.7 GiB anonymous against .012 CPU-h and roughly 1.2 GiB for the
 matched frames. Transfer and recall predictions above apply.
+
+### 2026-11-26 · Read the completed matched half-portfolios
+
+GPU 27000 and 27002 were cancelled before start. The 512-draw
+generation chain 27029–27032 was skipped. The first halves
+completed in 26999 and 27001, preserving ordered slices 0–3,
+the exact seed menus and 256 draws per query. Compare those
+tapes to the untouched parent’s exact first four slices, with
+no further GPU work. Report @25, @100 and @256 sampled reach
+and sampled conditional MRR@25. This partial-dose result has
+a different draw budget from the full release. Predict a
+negative recall@100 change on at least one panel, as above.
+Parent CPU 26712 canonically processed the same aggregate
+number of draws in one 512-draw arm. Budget .075 CPU-h,
+2.7 GiB peak anon and 120 wall-s for bounded canonicalization
+and paired reduction. The approximate minimum is .065 CPU-h
+to canonicalize the completed draws.
+
+CPU 27038 failed at import because a scratch script was invoked by
+path. Run the same read as a repository module under the previously
+registered cap.
+
+### 2026-11-26 · Parent permutation score components
+
+The scorer disables analog context on the swapped pass. Verify
+the archived mixed/control swap tapes agree on the exact permuted
+Kin2 K64 support, and price the parent formula-only score on
+that same common support. Predict the swap signal survives
+removing analogs and its PMI residual remains structured across
+isomers. Budget .004 CPU-h and .6 GiB anonymous for the tape joins
+and two reductions.
+
+CPU 27040 found bitwise-identical swapped scores under the two
+analog-mode labels over 24,771 jointly finite K64 roles. The
+control swaps are blind by construction. On that exact permuted
+support, formula-only MRR@25 was .17294, raw swapped .17620,
+and the swapped-minus-formula-only residual .13409. The residual
+retains candidate rank information even without analogs. This
+comparison does not by itself attribute the residual to NP
+catalogue membership. See [parent-perm-components](../../data/tmp/codex_writer_pmi_20261126/parent-perm-components.json).
+
+The fit already paired copy-disjoint same-ion and same-formula
+acquisitions, including both directions of each spectrum contrast.
+The matched held-in gap rose from 44.44 to 139.00 nats, but the
+external swapped PMI gate worsened. Drawing-only shifts cancel
+in the paired loss; the register's listwise term still has only
+0.86% NP-member decoy roles. The observed result is specific to
+this objective and cohort. A matched NP rival arm remains distinct.
+The [ancestry audit](2026-11-24_iso-unified_lists-s3-ancestry.md)
+gives an existing direct-parent switch route. The legacy
+`switch1` key and original z veto alone do not certify writer
+outer and series exclusions.
+
+### 2026-11-26 · Matched 256-draw generation result
+
+CPU 27039 finished in 59 s at 2.46 GiB peak anonymous. The
+ordered seed menus matched both parent panels and both regenerated
+tapes covered original slices 0–3. Sample ranks use the original
+canonicalization and metric-key read.
+
+| Panel | Recall@25, parent → treatment | Recall@100, parent → treatment | Recall@256, parent → treatment | Sample conditional MRR@25, parent → treatment |
+| --- | --- | --- | --- | --- |
+| NP500 (500) | .3260 → .1920 | .3540 → .1960 | .3540 → .1960 | .17314 → .12567 |
+| clean_z (738) | .17480 → .10569 | .23848 → .10569 | .24119 → .10569 | .06611 → .05566 |
+| z_np (204) | .09314 → .05392 | .10784 → .05392 | .10784 → .05392 | .03770 → .02273 |
+| z_other (534) | .20599 → .12547 | .28839 → .12547 | .29213 → .12547 | .07696 → .06824 |
+
+Recall@100 fell .1580 [-.1920,-.1280] on NP500 and
+.13279 [-.15718,-.10705] on clean_z. The fixed-pool PMI gains
+therefore coexist with a large loss in sampled discovery at
+the completed matched budget. The 512-draw generation comparison
+has no treatment result. See [regenerated-256](../../data/tmp/codex_writer_pmi_20261126/regenerated-256.json).
