@@ -31,14 +31,17 @@ def _memmap(path: Path, shape: tuple, dtype: np.dtype) -> np.memmap:
     return np.lib.format.open_memmap(path, mode="w+", dtype=dtype, shape=shape)
 
 
-def manifest(path: Path, audit: dict, *, files: list[Path], upstream: list[Path]) -> None:
+def manifest(path: Path, audit: dict, *, files: list[Path], upstream: list[Path], measured_shift: bool) -> None:
+    feature_names = [f"measured_{name}" if measured_shift and name.startswith("whole_shift") else name
+                     for name in FEATURE_NAMES]
     signed = receipt.receipt({"upstream": sorted(set(upstream)), "scripts": sorted(Path(__file__).parent.glob("*.py"))},
-                             audit | {"feature_names": FEATURE_NAMES})
+                             audit | {"feature_names": feature_names})
     receipt.write(path / "pack.json", signed | {"outputs": {p.name: receipt.file_digest(p) for p in files}})
 
 
 class Physical:
-    def __init__(self, bank: DonorBank, graph: GraphStore):
+    def __init__(self, bank: DonorBank, graph: GraphStore, measured_shift: bool):
+        self.measured_shift = measured_shift
         self.bank = bank
         self.graph = graph
         self.reference = PeakStore(bank.store)
@@ -115,7 +118,8 @@ def interactions(physical: Physical, candidates: pl.DataFrame, plan: list,
             selection = geom[at:at + len(chosen)]
             at += len(chosen)
             formula = [formulas[j] for j in chosen]
-            raw, ok = interaction(q, rn, peaks_, selection, formula, donor.formula)
+            raw, ok = interaction(q, rn, peaks_, selection, formula, donor.formula,
+                                  measured_shift=physical.measured_shift)
             output["geometry_pairs"] += int(ok.sum())
             observed = np.any(raw != 0., axis=(1, 2))
             output["observed_pairs"] += int((ok & observed).sum())
@@ -123,7 +127,8 @@ def interactions(physical: Physical, candidates: pl.DataFrame, plan: list,
                 x[chosen, slot] = raw
                 valid[chosen, slot] = ok & observed
             else:
-                other, other_ok = interaction(swap, rn, peaks_, selection, formula, donor.formula)
+                other, other_ok = interaction(swap, rn, peaks_, selection, formula, donor.formula,
+                                              measured_shift=physical.measured_shift)
                 pos = np.asarray(chosen) - offset
                 x[slot, pos] = raw
                 swap_x[slot, pos] = other
@@ -176,7 +181,7 @@ def held(panel, bank: DonorBank, physical: Physical, out: Path) -> dict:
     aligned.write_parquet(out / "rows.parquet")
     coverage.write_parquet(out / "coverage.parquet")
     manifest(out, audit, files=[out / f for f in ("x.npy", "valid.npy", "rows.parquet", "coverage.parquet")],
-             upstream=[*panel.inputs, *bank.inputs])
+             upstream=[*panel.inputs, *bank.inputs], measured_shift=physical.measured_shift)
     return audit
 
 
@@ -245,7 +250,7 @@ def train(data: Path, bank: DonorBank, physical: Physical, out: Path) -> dict:
     ctx.write_parquet(out / "contexts.parquet")
     audit |= {"contexts_before_geometry": len(plan), "contexts": len(ctx), "candidate_width": FIT_CANDIDATES,
               "fit_roster": roster.audit}
-    manifest(out, audit, files=[*files, out / "contexts.parquet"], upstream=[*roster.inputs, *bank.inputs])
+    manifest(out, audit, files=[*files, out / "contexts.parquet"], upstream=[*roster.inputs, *bank.inputs], measured_shift=physical.measured_shift)
     return audit
 
 
@@ -254,6 +259,7 @@ def main() -> None:
     p.add_argument("--data", type=Path, default=Path("data"))
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--only", choices=("fit", "held"))
+    p.add_argument("--measured-shift", action="store_true")
     a = p.parse_args()
     a.out.mkdir(exist_ok=False, parents=True)
     data = a.data.resolve()
@@ -263,7 +269,7 @@ def main() -> None:
         frozen = list(panels(data))
         keys = {key for panel in frozen for key in panel.queries["truth_key"].drop_nulls()}
         bank = DonorBank(data, keys)
-        physical = Physical(bank, GraphStore())
+        physical = Physical(bank, GraphStore(), a.measured_shift)
         if a.only != "fit":
             for panel in frozen:
                 report[panel.name] = held(panel, bank, physical, a.out / panel.name)

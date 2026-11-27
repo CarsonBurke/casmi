@@ -3775,3 +3775,9 @@ biasless interaction head. `scripts/diffspec_align/evaluate.py`
 binds geometry and candidate ordinals back to the exact
 historical panels and the full 853,685-row W1 disjoint shelf.
 [Experiment and receipts](experiments/2026-11-26_codex-diffspec-align_soft-difference.md)
+
+The `measured/` child (201 MiB) records the observed-precursor
+shift arm built by `scripts/diffspec_align/prepare.py --measured-shift`.
+It has the same four held tapes and 5,972 fitted contexts. The
+two whole-shift feature names in its manifests prevent scoring
+this tape with the formula-shift weights. [Matched coordinate read](experiments/2026-11-26_codex-diffspec-align_measured-shift.md)
