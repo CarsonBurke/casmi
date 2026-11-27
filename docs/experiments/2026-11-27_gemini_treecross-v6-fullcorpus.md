@@ -2,7 +2,7 @@
 date: 2026-11-27
 line: gemini
 arm: treecross-v6-fullcorpus
-status: planned
+status: running
 result: "unknown"
 topics: architecture, inverse, forward-model, neural-ranker, np-chemistry, training-recipe, shortcut-leakage, spectrum-density, speed
 code: src/casmi/treecross/data.py, src/casmi/treecross/losses.py, src/casmi/treecross/train.py, src/casmi/treecross/model.py, tests/test_treecross.py
@@ -42,6 +42,11 @@ Diagnostics `27452` and `27458` isolated **FOUR** concrete defects fixed simulta
 - `GpuMoleculeStore`: `~3.79M` active clean molecules (`238k` owners + `1.90M` DB decoys + `1.41M` switch1 + `248k` gen_far) -> predicted **`~5.4 GiB` VRAM** (`+1.5 GiB` vs `v5`).
 - Batch geometry: `U=24 (18 MO + 6 SO), K=2, C=16, P=96, A=80, S=6`, `perm_queries=20` (`U_p=10`), static caps raised (`static_rows=160, static_fp=261,120`) for zero recompiles on heavy-rich batches.
 - Predicted GPU step time: **`110–130 ms/step`** (`+12 ms` from `perm_queries 12 -> 20` and denser heavy graphs), **`~4.8 GiB` anon / `~19.0–20.0 GiB` VRAM** -> verify exact peaks & zero recompiles in a 20-step GPU profile before launching Slice 1!
+- **Measured 20-step GPU profile (`27460`, snapshot `857ead00a89d`, commit `124a2038`):**
+  - `GpuMoleculeStore`: `3,792,326` active clean molecules (`10.38 GiB` VRAM in `21.9 s`).
+  - **ZERO recompiles** after step 1 cold compile (`149.1 s`, cached): **`123.69 ms/step` median** (`mean 124.64 ms`, `data=0.44, asm=3.45, fwd=31.62, bwd=79.65, opt=8.29 ms`), `~11.9k` steps per `1500 s` slice.
+  - Peaks: `torch.cuda.max_memory_allocated = 19.73 GiB`, `nvidia-smi` VRAM peak **`21.7 GiB`**, host anon peak **`5.61 GiB`** (cold compile).
+  - Slice 1 declarations: `--memory-max 7.5G --vram 23.0 --cpus 4`, time limit `28m`, `stop_after_sec = 1500`, chained evals `nph1` (`6m`, `5.0G / 8.5G`) and `w1` (`8m`, `5.0G / 8.5G`).
 
 ### Pre-Registered Predictions & Falsifiers
 
