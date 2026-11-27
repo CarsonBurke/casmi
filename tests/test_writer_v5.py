@@ -258,3 +258,17 @@ def test_draw_aug_cap30_slice_and_default_compat():
             n_untouched += 1
     assert 115 <= n_cap30 <= 185, f"expected ~150 cap30 slices, got {n_cap30}"
     assert 300 <= n_untouched <= 400, f"expected ~350 untouched, got {n_untouched}"
+
+
+def test_heavy_synth_buckets_invariants():
+    from casmi.aligned.wdata import HEAVY_SYNTH_BUCKETS, SYNTH_BUCKETS
+    assert len(HEAVY_SYNTH_BUCKETS) == len(SYNTH_BUCKETS) == 3
+    for hb, sb in zip(HEAVY_SYNTH_BUCKETS, SYNTH_BUCKETS, strict=True):
+        assert hb.length == sb.length
+        assert hb.evidence == sb.evidence
+        assert hb.alone == sb.alone
+        assert hb.ctx_rows >= 32, f"bucket {hb} has ctx_rows={hb.ctx_rows} < 32"
+    # Bucket 0: 1.0 / 1.0; Bucket 2: 0.25 / 1.75
+    b2 = HEAVY_SYNTH_BUCKETS[2]
+    assert np.isclose(2.0 * b2.queries / b2.evidence, 0.25)
+    assert np.isclose(2.0 * b2.synth / b2.evidence, 1.75)

@@ -65,6 +65,7 @@ from casmi.aligned.parent_context import SLOTS, ParentFit
 from casmi.aligned.score import BoardRead, ListReader, S1Read, log_s1, split_ranks
 from casmi.aligned.wdata import (
     BUCKETS,
+    HEAVY_SYNTH_BUCKETS,
     LIST_BUCKETS,
     SYNTH_BUCKETS,
     Batches,
@@ -125,6 +126,7 @@ class Recipe:
     formula_head: bool = False  # analog_v5: 2-layer autoregressive joint formula decoder P(F | S, clean_lib analogs, M_0)
     formula_loss_weight: float = 0.25  # weight of auxiliary blind formula NLL in TrainStep
     min_bucket2_p: float = 0.0  # floor on Bucket-2 (long/heavy >=450 Da NP) sampling probability
+    heavy_synth_buckets: bool = False  # use HEAVY_SYNTH_BUCKETS (fewer measured B1/B2 queries, more B1/B2 synth) + proportional q/s loss weighting
     single_scan_p: float = 0.0  # probability of dropping a multi-scan query/synth to 1 random spectrum (for single-scan z_np)
     aug_rate: float = 0.5  # peak density/floor dropout probability (>0.5 adds a p=0.15 hard cap=30 slice for top30 invariance)
     parent_store: str = ""  # sealed fit and selection tapes for the paired four-slot parent arms
@@ -221,8 +223,16 @@ class TrainStep(GraphedStep):
         if self.model.config.parent_context:
             loss = (sums[:, 0] / sums[:, 1].clamp(min=1)).mean()
         else:
-            # A group the bucket has no rows of adds 0.
-            loss = (groups[:, 0] / groups[:, 1].clamp(min=1)).sum()
+            # A group the bucket has no rows of adds 0. When queries != synth (HEAVY_SYNTH_BUCKETS), weight
+            # queries and synth proportionally to their share of evidence rows so scarce B2 measured queries
+            # never get 12x per-example gradient amplification and memorize.
+            per_grp = groups[:, 0] / groups[:, 1].clamp(min=1)
+            b = self.bucket
+            if b.synth > 0 and b.queries != b.synth:
+                ev_n = float(b.queries + b.synth)
+                loss = (2.0 * b.queries / ev_n) * per_grp[0] + (2.0 * b.synth / ev_n) * per_grp[1] + per_grp[2]
+            else:
+                loss = per_grp.sum()
         if f_loss is not None:
             loss = loss + self.formula_weight * f_loss
             if self.formula_totals is not None:
@@ -622,7 +632,7 @@ def run(args: argparse.Namespace) -> None:
     print(json.dumps({"parameters": parameters, "config": asdict(config), "recipe": asdict(recipe), "resumed_at": step,
                       "holdout": pack.holdout, **fit_binding}), flush=True)
 
-    buckets = SYNTH_BUCKETS if recipe.synth else BUCKETS
+    buckets = (HEAVY_SYNTH_BUCKETS if recipe.heavy_synth_buckets else SYNTH_BUCKETS) if recipe.synth else BUCKETS
     if parents is not None:
         buckets = tuple(replace(b, alone=0, queries=b.queries // 2 if inherited is not None else b.queries)
                         for b in buckets)

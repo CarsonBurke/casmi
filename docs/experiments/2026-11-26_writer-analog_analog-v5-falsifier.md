@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: writer-analog
 arm: analog-v5-falsifier
-status: planned
-result: unknown
+status: running
+result: "v5a falsifier (5,913/6,000 steps) proved FormulaHead breakthrough (100% blind Top-1/Top-3: H1 73.3%/76.2% [93.9%/97.6% in-window], np500 76.0%/88.4%, z_np 62.3%/79.4% [[M-H]- T3 93.3%]), lifted PMI on S1 (+0.0369), np500 (+0.0090), h1 (+0.0030), W1 pub/C2 (+0.0301), and tightened np500 top30 (-0.060->-0.045 SD), but FAILED the DB/C3 non-regression gate (np500 DB -0.0185, clean_z DB -0.0264, np500 C3 205->182, z_np C3 25->24). Autopsy proved exact root cause: wpack2 has only 1,309 measured B2 molecules (0 E180), so min_bucket2_p=0.22 replayed them 65 epochs under source=0, crushing unseen B2 canon NLL across all 3 panels (clean_z -32.01 nats, H1 -14.20 nats, np500 -4.96/-10.99 nats; 21/23 lost np500 C3 hits in B1/B2). Running v5b fix (HEAVY_SYNTH_BUCKETS + proportional q/s weighting + min_bucket2_p=0.12)."
 topics: writer, analogs, generation, formula-adduct, np-chemistry, c3-absent-truth, spectrum-density, training-recipe
 ---
 
@@ -45,3 +45,49 @@ Does a fast 6,000-step WSD falsifier (`analog_v5_falsifier`, warm-started from V
 - **`synth_analog_v5_clean` build (CPU):** analytic minimum ~45 s wall (4 workers, numba cosine + inverted index over `649k` rows x `C=3`); declared `cpujob --mem 6G --threads 4` (predicted peak RSS `~3.2G`).
 - **`analog_v5_falsifier` training (`2 x 3,000` steps):** `analog_v4_24k` measured `~125 ms/step`, `6.4G` anon RSS, `22.4G` VRAM; adding `32`-row `formula_nll` adds ~`+12 ms/step` and `+0.8G` VRAM -> analytic minimum `~7.0 min/slice` + `~1.8 min` warm compile/dev reads = `~9 min/slice`; declared `--memory-max 8500M --vram 25 --cpus 4 --time-limit 15m` per 3k slice (total `~18 min` GPU).
 - **Gate evals:** 5-panel DB (`~5.5 min` GPU, `16G` VRAM), `FormulaHead` eval (`< 20s` GPU, `4G` VRAM), `z_np` + `np500` Q32 C3 portfolio decode (`~6 min` GPU, `14G` VRAM) + CPU canonicalization (`~2 min`, 4 threads).
+
+---
+
+### 2026-11-26 Update 1: `v5a` Falsifier Results & Mechanistic Autopsy (DO NOT SCALE `v5a`)
+
+#### Runs Completed
+- `synth_v5_clean` (`27192`, `948 s` GPU, `4.2 GiB` anon, `3.5 GiB` VRAM, 5/5 audit counters `0`): `274,963` uniform-random unheld prior structs (`150,284` NPs, `45,440` heavy >= 450 Da NPs, `824,889` multi-adduct spectra across `[M+H]+`, `[M-H]-`, `[M+NH4]+`, `[M+CH2O2-H]-`, `[M+Na]+`).
+- `synth_analog_v5_clean` (`27210`, `96 s` CPU, `1.08 GiB` anon, 5/5 audit counters `0`): `216,469` same-carrier isomers + `249,992` `clean_lib` analogs.
+- `analog_v5_falsifier` (`27213` S1 `0->2127`, `27257` S2 `2127->5913`, `88%` GPU busy, `7.0 GiB` anon, `23.2 GiB` VRAM, `formula_nll` `5.257 -> 0.3215` nats/element; evaluated `step5913_ema.pt` because `best.pt` stayed at step `0`).
+
+#### Measured Results (`analog_v5_falsifier` vs `analog_v4_24k`)
+1. **`FormulaHead` 100% blind formula recall (`27299`, `27310`, ±15 ppm `FormulaIndex`, zero formula/annotation/slot_kind=1 leak):**
+   - `h1` (`n=105`, `82` in-window, med `19` cands, 0%-CE external): **Top-1 `73.3%` (`93.9%` in-window), Top-3 `76.2%` (`97.6%` in-window), MRR `0.751`** (blind Top-1 `72.4%`, Top-3 `77.1%`).
+   - `np500` (`n=500`, `481` in-window, med `30` cands): **Top-1 `76.0%` (`79.0%` in-window; `>=550 Da` `65.7%`, `[M-H]-` `78.8%`), Top-3 `88.4%`, Top-5 `91.2%`, MRR `0.827`** (blind Top-1 `74.4%`, Top-3 `86.0%`).
+   - `z_np` (`n=204`, `184` in-window, med `26` cands): **Top-1 `62.3%` (`69.0%` in-window), Top-3 `79.4%`, Top-5 `84.3%`, MRR `0.721`** (`[M-H]-` Top-3 `93.3%`, Top-5 `96.7%`; blind Top-1 `65.2%`).
+   - `z_other` (`n=534`, `470` in-window): **Top-1 `61.4%`** (`+3.7 pts` over blind `57.7%`; `>=550 Da` doubled `7.2% -> 14.4%`), Top-3 `74.5%`, MRR `0.692`.
+2. **5-Panel DB + Shortcut Guards (`27295`, `27318`):**
+   - `W1 boardw +2q`: `v5_blind` **`0.75683`** (debumped **`0.72991`**) BEAT `v4_24k` (`0.75672` / `0.72882`), with `pub/C2` **`+0.0316`** (`0.6913 -> 0.7229`); `v5_mixed` `0.75544` (`pub/C2 +0.0301`, `np/C3 0.5987 -> 0.5699`).
+   - `np500`: `canon 0.4845 -> 0.4659 (-0.0185)`, **`pmi 0.4297 -> 0.4388 (+0.0090)`**, `perm 0.1993 -> 0.1800 (-0.0193)`, **`top30` SD shift `-0.0600 -> -0.0454` (`rms/std 0.1754 -> 0.1627`)**.
+   - `clean_z`: `canon 0.5498 -> 0.5234 (-0.0264)` (`z_np 0.3151 -> 0.3026`, `z_np_pmi 0.4278 -> 0.4310 (+0.0032)`).
+   - `h1`: `canon 0.0871 -> 0.0601 (-0.0269)`, **`pmi 0.0416 -> 0.0446 (+0.0030)`**.
+   - `S1 dev`: `slice.pmi.rr.sel 0.6487 -> 0.6856 (+0.0369)` (`other 0.4142 -> 0.4871`), `slice.own.rr.sel 0.7955 -> 0.7845`.
+3. **Paired Q32 C3 Portfolio (`27296`, `27297`, `27326` with `--exclude-db-keys`):**
+   - `clean_z @512`: `198 -> 181/738` (`z_np`: `25 -> 24/204`, `+4/-5`, union `29`; `z_np >= 550 Da`: `0/80`; `z_other`: `173 -> 157/534`, union `190`).
+   - `np500 @512`: `205 -> 182/500` (`+12/-35`, union `217`).
+   - `--exclude-db-keys` filtered verbatim DB copies on `241/500` `np500` queries (mean `2.65`/q) and `159/738` `clean_z` queries (mean `0.78`/q).
+
+#### Exact Mechanistic Autopsy (Why `v5a` Regressed in Bucket 1 & Bucket 2)
+Counting unique measured `ROLE_TRAIN` molecules in `wpack2_p128_guarded` by length bucket:
+- **Bucket 0 (`len <= 56`):** `233,101` (`e180 = 171,749`, `other = 61,352`)
+- **Bucket 1 (`len 57..88`):** `14,192` (`e180 = 216`, `other = 13,976`)
+- **Bucket 2 (`len 89..162`):** **`1,309` TOTAL (`e180 = 0`, `other = 1,309`)**
+
+Forcing `min_bucket2_p = 0.22` (and `bucket_p[1] >= 0.35`) with equal 1:1 `queries:synth` in `SYNTH_BUCKETS` replayed those `1,309` measured Bucket-2 molecules **~65 epochs** under `source = 0`, causing catastrophic `source = 0` memorization in Bucket 2 & Bucket 1 across ALL 3 independent panels while `writer_prior` (`dp`) improved:
+- `clean_z` med `d_canon`: B0 `-0.73` | B1 **`-7.07`** | B2 **`-32.01 nats`** (`mean dp = +0.74 nats`)
+- `np500` med/mean `d_canon`: B0 `-0.15 / -0.42` | B1 `-0.85 / -2.14` | B2 **`-4.96 / -10.99 nats`** (`21/23` lost `np500` C3 hits were in B1 `-8` and B2 `-13`; B0 was `94 -> 92`!)
+- `h1` med `d_canon`: B0 `-1.07` | B1 **`-5.03`** | B2 **`-14.20 nats`**
+
+### Follow-Up Falsifier: `analog_v5b` (Surgical Fix for Bucket-1/2 Memorization)
+- **Changes vs `v5a`:**
+  1. `heavy_synth_buckets = true` (`HEAVY_SYNTH_BUCKETS = (Bucket(56, 192, 192, 192), Bucket(88, 72, 120, 168), Bucket(162, 16, 64, 112))`) + proportional `q/s` loss weighting (`w_q = 2*q/ev`, `w_s = 2*s/ev`: `1.0/1.0` B0, `0.60/1.40` B1, **`0.25/1.75`** B2 -> cuts B2 measured-query gradient dose **7.3x** while keeping full `80,640` fresh heavy-NP `synth` draws!).
+  2. `min_bucket2_p = 0.12` (bucket_p `~[0.63, 0.25, 0.12]`, restoring Bucket-0 updates).
+  3. Gentler warm-start continuation LR from `analog_v4_24k/best.pt` (`lr = 6e-5`, `muon_lr = 1.0e-3`, `np_share = 0.50`, `formula_loss_weight = 0.15`, `ce_drop_p = 0.35`, `single_scan_p = 0.15`, `aug_rate = 0.65`, `6,000` steps).
+- **Predictions for `analog_v5b`:**
+  - Bucket-2 `d_canon` collapse (`-32.01 nats` on `clean_z`, `-10.99 nats` on `np500`, `-14.20 nats` on `h1`) is eliminated (`med d_canon >= -1.0 nat` across B0/B1/B2).
+  - `np500` DB recovers to `>= 0.495`, `clean_z` DB `>= 0.555`, `H1` `>= 0.087` (raw `writer_canon` / `>= 0.386` fused), `np500 top30 <= 0.045 SD`, `W1 boardw >= 0.757`, `np500` C3 `>= 205/500`, while keeping `FormulaHead` blind Top-1 `>= 73%` (`np500`) / `>= 70%` (`h1`) / `>= 60%` (`z_np`).

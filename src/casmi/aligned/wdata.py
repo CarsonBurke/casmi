@@ -111,6 +111,9 @@ class Bucket:
 BUCKETS = (Bucket(56, 256, 384), Bucket(88, 160, 240), Bucket(162, 88, 128))
 # With synthesised rows: the same token mass, evidence rows split evenly between measured and synthesised.
 SYNTH_BUCKETS = (Bucket(56, 192, 192, 192), Bucket(88, 120, 120, 120), Bucket(162, 64, 64, 64))
+# Heavy-NP synth buckets (`analog_v5b`): decouple Bucket-1/2 heavy-NP synth volume (39.6k unique B2 mols) from
+# scarce measured Bucket-1/2 queries (only 1,309 measured B2 mols!) so raising `min_bucket2_p` does not memorize B2.
+HEAVY_SYNTH_BUCKETS = (Bucket(56, 192, 192, 192), Bucket(88, 72, 120, 168), Bucket(162, 16, 64, 112))
 TEMPLATE_WINDOW = 129  # a template is drawn among this many training spectra nearest in precursor m/z
 MAX_ERR = TOL_PPM * 1e-6 / ERR_UNIT  # a transferred mass error stays inside the annotator's relative tolerance
 
@@ -1259,9 +1262,9 @@ class Batches(torch.utils.data.IterableDataset):
         self.bucket_p = share / share.sum()
         if (self.min_bucket2_p > 0.0 and len(self.bucket_p) >= 3
                 and self.query_p[2] > 0.0 and self.bucket_p[2] < self.min_bucket2_p):
-            # Floor Bucket-2 (>=550 Da heavy NPs) & Bucket-1 exposure so heavy NPs aren't starved by E180's Bucket-0 share
+            # Floor Bucket-2 (>=550 Da heavy NPs) & Bucket-1 exposure without starving Bucket-0
             p2 = float(self.min_bucket2_p)
-            p1 = max(float(self.bucket_p[1]), min(0.35, 1.0 - p2 - 0.20))
+            p1 = max(float(self.bucket_p[1]), min(0.25, 1.0 - p2 - 0.50))
             p0 = max(0.05, 1.0 - p1 - p2)
             bp = np.array([p0, p1, p2], dtype=np.float64)
             self.bucket_p = bp / bp.sum()
