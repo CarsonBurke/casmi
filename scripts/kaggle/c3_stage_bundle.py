@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from casmi import receipt
 from casmi.aligned.c3_wide_placement import WidePlacement
 from casmi.isoformer.c3_router import FORMAT, READERS, model_paths
+from kaggle.writer.c3_wide_infer import SYNTH_RELEASE, validate_teacher
 
 ROOT = Path("data/tmp/kaggle_c3_live_20261126")
 WRITER = Path("data/tmp/writer_analog_20261124/runs/analog_v4_24k/best.pt")
@@ -40,6 +41,7 @@ OMNI_V4_SHA = "7660bfeccb70370476c9bdc0d5981cc9cd834995916d6bdedb14e337aa93f691"
 TEACHER = Path("runs/omni/omni-np/v4-mle/ema_16477.pt")
 TEACHER_SHA = "461597de5b22b8bad65d6ad31d43a98cff6296ece70404b43d99da1acfa6f1a0"
 ANCESTRY = "likelihood-ancestry.json"
+TEACHER_RELEASE = Path("data/tmp/writer_analog_20261124/runs/analog_v3_synth") / SYNTH_RELEASE
 ADDUCTS = Path("data/corpus/spectra_store/adducts.txt")
 WIDE_PLACEMENT = "placement-v6/model.json"
 WIDE_READER = "verifier/omni.pt"
@@ -182,9 +184,9 @@ def stage_widened(out: Path, from_v5: Path, placement: Path, budget_pct: int) ->
         raise ValueError("v6 verifier differs from the qualified fixed Omni V4 joint checkpoint")
 
     teacher_root = "writer/teacher"
-    teacher_files = {f"{teacher_root}/{path.name}": path for path in (TEACHER, ancestry, ADDUCTS)}
+    teacher_files = {f"{teacher_root}/{path.name}": path for path in (TEACHER, ancestry, ADDUCTS, TEACHER_RELEASE)}
     expected = {WIDE_READER: verifier, WIDE_PLACEMENT: calibration, f"{teacher_root}/{TEACHER.name}": teacher}
-    expected.update({f"{teacher_root}/{path.name}": receipt.file_digest(path) for path in (ancestry, ADDUCTS)})
+    expected.update({f"{teacher_root}/{path.name}": receipt.file_digest(path) for path in (ancestry, ADDUCTS, TEACHER_RELEASE)})
     extras = {WIDE_PLACEMENT: placement, WIDE_READER: OMNI_V4, **teacher_files}
     runtime = v6_runtime()
     retained = {name: dig for name, dig in previous["files"].items() if not name.endswith(".py")}
@@ -217,6 +219,7 @@ def stage_widened(out: Path, from_v5: Path, placement: Path, budget_pct: int) ->
             raise ValueError("an inherited asset differs from its exact signed v5 parent")
         if any(hashes[name] != dig for name, dig in expected.items()):
             raise ValueError("a v6 calibrated model or teacher input changed while staging")
+        validate_teacher(destination / teacher_root, destination / "writer/run")
         receipt.write(destination / LOCAL_MANIFEST, {
             "format": previous["format"], "status": previous["status"],
             "checkpoint_sha256": previous["checkpoint_sha256"], "legacy_policy": LEGACY_POLICY,
@@ -228,6 +231,7 @@ def stage_widened(out: Path, from_v5: Path, placement: Path, budget_pct: int) ->
                     "checkpoint": f"{teacher_root}/{TEACHER.name}",
                     "ancestry": f"{teacher_root}/{ANCESTRY}",
                     "adducts": f"{teacher_root}/{ADDUCTS.name}",
+                    "shared_release": f"{teacher_root}/{SYNTH_RELEASE}",
                 },
             },
             "files": hashes,

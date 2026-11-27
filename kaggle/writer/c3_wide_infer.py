@@ -24,6 +24,7 @@ else:
 
 WAVES = ("lib", "lib", "db1", "db2", "db_all4", "lib", "db3", "db4")
 WAVE_WIDTH, BATCH, K = 64, 32, 16
+SYNTH_RELEASE = "writer_synth_release.json"
 FEATURES = {
     "qid": pl.UInt32, "key": pl.String, "smiles": pl.String, "formula": pl.String,
     "writer_rank": pl.UInt32, "writer": pl.Float64, "draw_count": pl.UInt32, "p_absent": pl.Float64,
@@ -62,7 +63,7 @@ def seed_plan(query: pl.DataFrame, formulas: pl.DataFrame, seed_path: Path) -> t
 
 def validate_teacher(teacher: Path, writer_run: Path) -> tuple[Path, Path, Path, dict]:
     """Bind the portable teacher to the completed v4 writer's release, not a fit-tree pathname."""
-    from casmi.aligned.writer_synth import RELEASE_V4, TEACHER_ZERO
+    from casmi.aligned.writer_synth import RELEASE, TEACHER_ZERO
 
     lineage_path = writer_run.parent / "lineage.json"
     lineage = json.loads(lineage_path.read_text())
@@ -70,14 +71,24 @@ def validate_teacher(teacher: Path, writer_run: Path) -> tuple[Path, Path, Path,
     ckpt = teacher / "ema_16477.pt" if teacher.is_dir() else teacher
     ancestry_path = ckpt.with_name("likelihood-ancestry.json")
     vocab_path = ckpt.with_name("adducts.txt")
-    if (lineage["format"] != RELEASE_V4 or names["checkpoint"] != receipt.file_digest(writer_run / "best.pt")
-            or names["synth_teacher_checkpoint"] != receipt.file_digest(ckpt)
-            or names["synth_teacher_ancestry"] != receipt.file_digest(ancestry_path)):
-        raise ValueError("wide C3 decoder requires the teacher in the signed v4 writer release")
+    synth_path = ckpt.with_name(SYNTH_RELEASE)
+    if (lineage["format"] != "c3-writer-v4-24k-release-v1"
+            or names["checkpoint"] != receipt.file_digest(writer_run / "best.pt")
+            or names["shared_synth_release"] != receipt.file_digest(synth_path)):
+        raise ValueError("wide C3 decoder requires the signed v4 writer and its shared synthesis release")
+    synth = json.loads(synth_path.read_text())
+    witness = synth["inputs"]
+    if (synth["format"] != RELEASE or synth["config"]["cohort_sha256"] != lineage["config"]["cohort_sha256"]
+            or names["shared_synth_manifest"] != witness["synth_manifest"]
+            or any(names[role] != witness[role] for role in ("fit_guard", "analog_guard", "synth_build"))
+            or witness["synth_teacher_checkpoint"] != receipt.file_digest(ckpt)
+            or witness["synth_teacher_ancestry"] != receipt.file_digest(ancestry_path)):
+        raise ValueError("portable seed teacher is outside the writer's shared synthesis release")
     proof = json.loads(ancestry_path.read_text())
-    if (proof["checkpoint"] != names["synth_teacher_checkpoint"] or proof["checkpoint_name"] != ckpt.name
+    if (proof["format"] != "omni-v4-mle-v1" or proof["checkpoint"] != witness["synth_teacher_checkpoint"]
+            or proof["checkpoint_name"] != ckpt.name
             or not proof["stage_complete"] or proof["initializer"] is not None or proof["step"] != proof["schedule"]
-            or proof["copy_closure"]["sha256"] != lineage["config"]["teacher_copy_closure_sha256"]
+            or proof["copy_closure"]["sha256"] != synth["config"]["teacher_copy_closure_sha256"]
             or any(proof["audit"]["overlap"].get(k) != 0 for k in TEACHER_ZERO)):
         raise ValueError("portable seed teacher lacks its guarded terminal receipt")
     return ckpt, ancestry_path, vocab_path, lineage
@@ -345,6 +356,7 @@ def infer(test: Path, route: Path, formulas: Path, seed_candidates: Path, ranked
     paths = {"route": route, "formulas": formulas, "seed_candidates": seed_candidates, "ranked": ranked,
              "checkpoint": run / "best.pt", "writer_release": run.parent / "lineage.json", "bank": bank / META,
              "teacher": ckpt, "teacher_ancestry": ancestry, "teacher_adducts": adducts,
+             "teacher_synthesis_release": ckpt.with_name(SYNTH_RELEASE),
              "queries": test / "queries.parquet", "code": Path(__file__)}
     paths.update({f"store/{p.name}": p for p in (test / "spectra_store").iterdir() if p.is_file()})
     proof = receipt.receipt(paths, stats | {"wall_s": time.monotonic() - started, "usage": scope.report()})

@@ -1,7 +1,10 @@
 import polars as pl
 import pytest
 
+from casmi import receipt
+from casmi.aligned.writer_synth import RELEASE, TEACHER_ZERO
 from casmi.isoformer.c3_router import request_table
+from kaggle.writer.c3_wide_infer import SYNTH_RELEASE, validate_teacher
 from kaggle.writer.c3_wide_pipeline import RerankedPrefix, partition, seed_candidates
 
 
@@ -39,3 +42,36 @@ def test_prefix_preserves_skip_count_and_slots_while_verifier_reorders_keys():
     out = RerankedPrefix(FixedPlacement(), verified, ("omni",)).plan(pl.DataFrame(), pl.DataFrame())
     assert out.select("qid", "slots").equals(selected.select("qid", "slots"))
     assert out["keys"].to_list() == [["one", "three"], []]
+
+
+def test_wide_teacher_binds_the_shared_synthesis_receipt(tmp_path):
+    run = tmp_path / "writer/run"
+    bank = tmp_path / "writer/teacher"
+    run.mkdir(parents=True)
+    bank.mkdir()
+    writer, teacher = run / "best.pt", bank / "ema_16477.pt"
+    writer.write_bytes(b"writer")
+    teacher.write_bytes(b"teacher")
+    ancestry = bank / "likelihood-ancestry.json"
+    receipt.write(ancestry, {
+        "format": "omni-v4-mle-v1", "checkpoint": receipt.file_digest(teacher), "checkpoint_name": teacher.name,
+        "stage_complete": True, "initializer": None, "step": 16477, "schedule": 16477,
+        "copy_closure": {"sha256": "closure"}, "audit": {"overlap": dict.fromkeys(TEACHER_ZERO, 0)},
+    })
+    common = {role: {"sha256": role, "bytes": 8} for role in ("fit_guard", "analog_guard", "synth_build")}
+    synth = bank / SYNTH_RELEASE
+    receipt.write(synth, {
+        "format": RELEASE, "config": {"cohort_sha256": "cohort", "teacher_copy_closure_sha256": "closure"},
+        "inputs": {**common, "synth_manifest": {"sha256": "manifest", "bytes": 8},
+                   "synth_teacher_checkpoint": receipt.file_digest(teacher),
+                   "synth_teacher_ancestry": receipt.file_digest(ancestry)},
+    })
+    receipt.write(run.parent / "lineage.json", {
+        "format": "c3-writer-v4-24k-release-v1", "config": {"cohort_sha256": "cohort"},
+        "inputs": {**common, "checkpoint": receipt.file_digest(writer), "shared_synth_release": receipt.file_digest(synth),
+                   "shared_synth_manifest": {"sha256": "manifest", "bytes": 8}},
+    })
+    assert validate_teacher(bank, run)[:3] == (teacher, ancestry, bank / "adducts.txt")
+    synth.write_bytes(synth.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="signed v4 writer and its shared synthesis release"):
+        validate_teacher(bank, run)

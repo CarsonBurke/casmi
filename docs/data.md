@@ -3826,6 +3826,51 @@ acquisition, graph and fragment stores. The case and pair tables
 are the per-query inputs for follow-up controls.
 [Experiment and receipts](experiments/2026-11-26_codex-frontier-autopsy_frozen-frontier.md)
 
+### Fixed-pair multistep product-ion attribution
+
+`data/tmp/codex_multistep_tic_20261126/` contains the signed
+packed census and `pairs/` (8.5 MiB) for the same 962
+four-engine consensus truth/blocker pairs. It holds per-pair
+broad/tight operator recovery and discrimination, including
+carrier strata and both raw and retained product TIC. The
+`isotope/` read (392 KiB) further qualifies the residual
+among the 952 same-formula pairs with exact atom-bounded
+isotope masses. `permutation/` (24 MiB) stores the two
+complete NP500 K64 score slates, exact per-query RR and
+the right/swap report. Build with
+`python -m scripts.multistep_tic.census`,
+`python -m scripts.multistep_tic.run pairs`,
+`python -m scripts.multistep_tic.run permutation` and
+`python -m scripts.multistep_tic.isotope_read`. The audit
+opens the existing signed graph, fragment and acquisition
+stores in place. The receipts and pair tapes support
+physics-model operator selection and finite-pool reads.
+[Experiment](experiments/2026-11-26_codex-multistep-tic_frontier-residue.md)
+
+### Candidate-set continuous peak contrast
+
+`data/tmp/codex_compset_align_20261126/` binds exact
+geometry and fixed candidate-set scores to the two
+24,787-row NP500 K64 lanes, 19,703 H1 rows and
+218,896 W1 disjoint native rows. `geometry/` (21 MiB)
+contains physical score rows and coverage manifests
+with capped two-cut mass evidence and a scoped
+precursor-residual sensitivity. `read/` (720 KiB)
+holds standalone and fixed-base family-OOF results,
+NP500 permutation gates and per-query reciprocal ranks.
+Build with `python -m scripts.compset_align.run geometry`
+and `python -m scripts.compset_align.run read`.
+
+`emission/` (272 KiB) binds a selected 1,668-pair
+Forward-v3.1 contrast and the existing CPU peak
+replay. `density/` reports NP500 partial rank
+correlations against native fragment formula counts.
+The builders are `scripts.compset_align.emission`
+and `scripts.compset_align.density`. These audits
+are independent of fitting and reuse the source
+checkpoint receipt and existing geometry stores.
+[Experiment](experiments/2026-11-26_codex-compset-align_competitive-peaks.md)
+
 ### Shared-yield frozen diagnosis
 
 `data/tmp/codex_shared_yield_20261126/stage/` contains the signed compact
