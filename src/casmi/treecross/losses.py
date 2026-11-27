@@ -101,11 +101,49 @@ class TreeCrossLossOut(NamedTuple):
     gauge: torch.Tensor
     poe_ce: torch.Tensor
     perm_var: torch.Tensor
+    perm_pair: torch.Tensor
+    perm_cov: torch.Tensor
     bi: torch.Tensor
+    bi_perm: torch.Tensor
+    xform: torch.Tensor
+    yield_kl: torch.Tensor
+    yield_quartet: torch.Tensor
     aux_peak: torch.Tensor
     top1_raw: torch.Tensor
     top1_cent: torch.Tensor
     tau_bi: torch.Tensor
+
+
+def _shared_peak_margin(
+    y_own: torch.Tensor,  # (U, P)
+    y_riv: torch.Tensor,  # (U, P)
+    shared: torch.Tensor,  # (U, P) bool
+    scan_idx: torch.Tensor,  # (U, P) long
+    p_obs: torch.Tensor,  # (U, P) float32
+    s_cap: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Per-group conditional shared-peak log-likelihood margin `ll_shared(own) - ll_shared(riv)`."""
+    dev = y_own.device
+    si_c = scan_idx.clamp(0, s_cap - 1)
+    ar_s = torch.arange(s_cap, device=dev)
+    in_sh = shared[:, :, None] & (si_c[:, :, None] == ar_s[None, None, :])  # (U, P, S)
+    n_sh = in_sh.sum(dim=1)  # (U, S)
+    tic_sh = (p_obs[:, :, None] * in_sh.float()).sum(dim=1)  # (U, S)
+    sc_ok = (n_sh >= 2) & (tic_sh >= 0.05)  # (U, S)
+
+    # Masked logsumexp over ONLY shared peaks of each scan (safe even when in_sh is empty)
+    has_any = in_sh.any(dim=1)  # (U, S)
+    y_o_m = y_own[:, :, None].masked_fill(~in_sh, -1e9)
+    y_r_m = y_riv[:, :, None].masked_fill(~in_sh, -1e9)
+    lse_o = torch.where(has_any, torch.logsumexp(y_o_m, dim=1), 0.0)
+    lse_r = torch.where(has_any, torch.logsumexp(y_r_m, dim=1), 0.0)
+    lq_o = torch.where(in_sh, y_own[:, :, None] - lse_o[:, None, :], 0.0).clamp(min=-20.0)
+    lq_r = torch.where(in_sh, y_riv[:, :, None] - lse_r[:, None, :], 0.0).clamp(min=-20.0)
+    p_sh = torch.where(in_sh, p_obs[:, :, None] / tic_sh.clamp(min=1e-6)[:, None, :], 0.0)
+    m_s = (p_sh * (lq_o - lq_r)).sum(dim=1).clamp(-10.0, 10.0)  # (U, S)
+    has_u = sc_ok.any(dim=1)
+    m_u = torch.where(sc_ok, m_s, 0.0).sum(dim=1) / sc_ok.float().sum(dim=1).clamp(min=1.0)
+    return m_u, has_u
 
 
 def compute_treecross_loss(
@@ -119,14 +157,21 @@ def compute_treecross_loss(
     offdiag_gauge_weight: float = 0.20,
     truth_gauge_weight: float = 0.35,
     poe_weight: float = 0.50,
-    perm_var_weight: float = 0.50,
+    perm_var_weight: float = 0.05,
+    perm_pair_weight: float = 0.40,
+    perm_cov_weight: float = 0.25,
     bi_weight: float = 0.60,
     bi_iso_frac: float = 0.60,
-    aux_peak_weight: float = 0.20,
+    bi_perm_weight: float = 0.30,
+    xform_weight: float = 0.15,
+    xform_margin: float = 2.5,
+    yield_kl_weight: float = 0.35,
+    yield_quartet_weight: float = 0.20,
+    aux_peak_weight: float = 0.10,
     max_log_tau: float = math.log(25.0),
     bi_queue: SymmetricBiQueue | None = None,
 ) -> TreeCrossLossOut:
-    """Compute full TreeCrossFormer v4 loss in fp32 for numerical stability."""
+    """Compute full TreeCrossFormer v6 loss (MO donor-centered + SO perm-centered + closest-pmz bi_perm) in fp32."""
     dev = out.score.device
     with torch.autocast(dev.type, enabled=False):
         score = out.score.float()  # (B_q, C)
@@ -144,11 +189,11 @@ def compute_treecross_loss(
         valid_q = elig.gather(1, truth_slot[:, None]).squeeze(1) & (elig.sum(dim=1) >= 2)
         denom_q = valid_q.float().sum().clamp(min=1.0)
 
-        # Per-query detached real-score scale (makes gauge & perm_var scale-invariant -> ZERO score-scale collapse!)
+        # Per-query detached real-score scale (floor 0.15 keeps heavy >=550 Da NPs truly scale-invariant!)
         r_cnt_q = cand_valid.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
         r_mean_q = torch.where(cand_valid, score, 0.0).sum(dim=-1, keepdim=True) / r_cnt_q
         r_var_q = (torch.where(cand_valid, (score - r_mean_q).square(), 0.0).sum(dim=-1, keepdim=True) / r_cnt_q).clamp(min=0.0)
-        row_scale = torch.sqrt(r_var_q + 1e-6).detach().clamp(min=0.5)  # (B_q, 1)
+        row_scale = torch.sqrt(r_var_q + 1e-6).detach().clamp(min=0.15)  # (B_q, 1)
 
         # 1. Upgraded detached PoE logit adjustment (ZERO uncentered raw CE into `score`!)
         s_mask = score.masked_fill(~elig, -1e9)
@@ -160,8 +205,37 @@ def compute_treecross_loss(
         ce_adj = (ce_poe_adj_q * valid_q.float()).sum() / denom_q
         top1_raw = ((s_mask.argmax(dim=1) == truth_slot).float() * valid_q.float()).sum() / denom_q
 
-        # 2. Donor-centered group matching + qce + scale-invariant off-diag/truth gauge
-        if u_groups * k_mem == B_q and k_mem >= 2:
+        # Group partition: multi-owner (`is_mo=True`) vs single-owner (`is_mo=False`)
+        has_group_struct = (u_groups * k_mem == B_q) and (k_mem >= 2)
+        if has_group_struct:
+            if "group_is_mo" in batch:
+                is_mo = batch["group_is_mo"].bool().to(dev)
+            else:
+                is_mo = torch.ones((u_groups,), dtype=torch.bool, device=dev)
+            is_mo_q = is_mo[:, None].expand(u_groups, k_mem).reshape(B_q)
+        else:
+            is_mo = None
+            is_mo_q = None
+
+        # Precompute row-centered `S_perm` if present (used for BOTH unbiased anti-prior AND SO algebraic centering!)
+        sp_has = out.score_perm is not None
+        sp_raw = out.score_perm.float() if sp_has else None
+        B_p = int(sp_raw.shape[0]) if sp_raw is not None else 0
+        U_p = (B_p // k_mem) if (has_group_struct and B_p >= k_mem and B_p % k_mem == 0) else 0
+        sp_mean = None
+        P_rc_raw = None
+        if sp_raw is not None:
+            vp = cand_valid[:B_p]
+            vc = vp.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
+            sp_mean = torch.where(vp, sp_raw, 0.0).sum(dim=-1, keepdim=True) / vc
+            if U_p > 0:
+                V_p = vp.view(U_p, k_mem, C)
+                P_rc_raw = torch.where(V_p, sp_raw.view(U_p, k_mem, C) - sp_mean.view(U_p, k_mem, 1), 0.0)
+
+        # 2. Donor-centered MO + Paired-Perm-centered SO matching, MO qce, and MO scale-invariant gauge
+        grp_scale: torch.Tensor | None = None
+        S_norm: torch.Tensor | None = None
+        if has_group_struct and is_mo is not None and is_mo_q is not None:
             S3 = score.view(u_groups, k_mem, C)
             V3 = cand_valid.view(u_groups, k_mem, C)
             E3 = elig.view(u_groups, k_mem, C)
@@ -177,65 +251,111 @@ def compute_treecross_loss(
             loo_cnt = (k_cnt - V3.float()).clamp(min=1.0)
             col_loo = (k_sum - S_rc) / loo_cnt
             has_peer = k_cnt >= 2.0
-            S_cent = torch.where(has_peer, S_rc - col_loo, S_rc)
+            S_mo_cent = torch.where(has_peer, S_rc - col_loo, S_rc)
+
+            # Single-owner algebraic centering: `S_rc - 0.5*(P_rc0 + P_rc1)` cancels ANY static `f(c)` identically!
+            S_cent = S_mo_cent
+            use_cent_q = is_mo_q
+            if P_rc_raw is not None and U_p > 0 and (~is_mo[:U_p]).any():
+                p_avg_rc = 0.5 * (P_rc_raw[:, 0:1] + P_rc_raw[:, 1:2])  # (U_p, 1, C)
+                so_pad = torch.zeros_like(S_rc)
+                so_pad[:U_p] = S_rc[:U_p] - p_avg_rc
+                in_up_u = torch.arange(u_groups, device=dev) < U_p
+                not_drop_q = (~out.frag_dropped) if out.frag_dropped is not None else torch.ones_like(valid_q)
+                so_cent_u = (~is_mo) & in_up_u & not_drop_q.view(u_groups, k_mem).all(dim=1)
+                S_cent = torch.where(so_cent_u[:, None, None], so_pad, S_mo_cent)
+                use_cent_q = is_mo_q | so_cent_u[:, None].expand(u_groups, k_mem).reshape(B_q)
 
             sc_mask = S_cent.masked_fill(~E3, -1e9).reshape(B_q, C)
             ce_cent_q = F.cross_entropy(sc_mask, truth_slot, reduction="none")
-            ce_cent = (ce_cent_q * valid_q.float()).sum() / denom_q
+            ce_comb_q = torch.where(
+                use_cent_q,
+                float(ce_cent_frac) * ce_cent_q + (1.0 - float(ce_cent_frac)) * ce_poe_adj_q,
+                ce_poe_adj_q,
+            )
+            ce_match = (ce_comb_q * valid_q.float()).sum() / denom_q
             top1_cent = ((sc_mask.argmax(dim=1) == truth_slot).float() * valid_q.float()).sum() / denom_q
-            ce_match = float(ce_cent_frac) * ce_cent + (1.0 - float(ce_cent_frac)) * ce_adj
 
-            if qce_weight > 0.0:
+            if qce_weight > 0.0 and is_mo.any():
                 t_cols = T3[:, None, :].expand(u_groups, k_mem, k_mem)
                 sub_mat = S_rc.gather(2, t_cols)
                 col_logits = sub_mat.transpose(1, 2)
                 targets = torch.arange(k_mem, device=dev)[None, :].expand(u_groups, k_mem)
-                grp_ok = VQ3.all(dim=1)
+                grp_ok = VQ3.all(dim=1) & is_mo
                 qce_u = F.cross_entropy(col_logits.reshape(-1, k_mem), targets.reshape(-1), reduction="none").view(u_groups, k_mem).mean(dim=1)
                 qce = (qce_u * grp_ok.float()).sum() / grp_ok.float().sum().clamp(min=1.0)
             else:
                 qce = score.new_zeros(())
 
-            # Scale-invariant gauge: normalize S_rc by detached group scale so shrinking score magnitude gives 0 gain!
+            # Shared detached group scale for gauge, unbiased anti-prior, and xform margin!
             grp_scale = row_scale.view(u_groups, k_mem, 1).mean(dim=1, keepdim=True)  # (U, 1, 1)
             S_norm = S_rc / grp_scale
-            is_t3 = is_truth.view(u_groups, k_mem, C)
-            off_ok = V3 & (~is_t3)
-            off_cnt = off_ok.float().sum(dim=1)
-            off_mean = torch.where(off_ok, S_norm, 0.0).sum(dim=1) / off_cnt.clamp(min=1.0)
-            has_off2 = off_cnt >= 2.0
-            l_off_gauge = (off_mean.square() * has_off2.float()).sum() / has_off2.float().sum().clamp(min=1.0)
+            if is_mo.any():
+                mo3 = is_mo[:, None, None]
+                is_t3 = is_truth.view(u_groups, k_mem, C)
+                off_ok = V3 & (~is_t3) & mo3
+                off_cnt = off_ok.float().sum(dim=1)
+                off_mean = torch.where(off_ok, S_norm, 0.0).sum(dim=1) / off_cnt.clamp(min=1.0)
+                has_off2 = off_cnt >= 2.0
+                l_off_gauge = (off_mean.square() * has_off2.float()).sum() / has_off2.float().sum().clamp(min=1.0)
 
-            t_any = is_t3.any(dim=1)
-            t_off = V3 & (~is_t3) & t_any[:, None, :]
-            t_off_cnt = t_off.float().sum(dim=1)
-            t_off_mean = torch.where(t_off, S_norm, 0.0).sum(dim=1) / t_off_cnt.clamp(min=1.0)
-            has_toff = t_off_cnt >= 1.0
-            l_t_gauge = (t_off_mean.square() * has_toff.float()).sum() / has_toff.float().sum().clamp(min=1.0)
-            gauge = offdiag_gauge_weight * l_off_gauge + truth_gauge_weight * l_t_gauge
+                t_any = is_t3.any(dim=1)
+                t_off = V3 & (~is_t3) & t_any[:, None, :] & mo3
+                t_off_cnt = t_off.float().sum(dim=1)
+                t_off_mean = torch.where(t_off, S_norm, 0.0).sum(dim=1) / t_off_cnt.clamp(min=1.0)
+                has_toff = t_off_cnt >= 1.0
+                l_t_gauge = (t_off_mean.square() * has_toff.float()).sum() / has_toff.float().sum().clamp(min=1.0)
+                gauge = offdiag_gauge_weight * l_off_gauge + truth_gauge_weight * l_t_gauge
+            else:
+                gauge = score.new_zeros(())
         else:
             ce_match = ce_adj
             top1_cent = top1_raw
             qce = score.new_zeros(())
             gauge = score.new_zeros(())
 
-        # 3. Scale-invariant wrong-formula swapped-spectrum variance penalty (`Var(S_perm) / Var_detach(S_right)`)
-        if perm_var_weight > 0.0 and out.score_perm is not None:
-            sp = out.score_perm.float()  # (B_perm, C)
-            B_p = sp.shape[0]
+        # 3. Unbiased Anti-Prior (`L_perm_pair` + `L_perm_cov` + mild `L_perm_var`) & Cross-Formula Margin (`L_xform`)
+        perm_var = score.new_zeros(())
+        perm_pair = score.new_zeros(())
+        perm_cov = score.new_zeros(())
+        xform = score.new_zeros(())
+        if sp_raw is not None and sp_mean is not None:
             vp = cand_valid[:B_p]
-            vc = vp.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
-            sp_mean = torch.where(vp, sp, 0.0).sum(dim=-1, keepdim=True) / vc
-            sp_dev = torch.where(vp, (sp - sp_mean) / row_scale[:B_p], 0.0)
-            perm_var = sp_dev.square().sum() / vp.float().sum().clamp(min=1.0)
-        else:
-            perm_var = score.new_zeros(())
+            if grp_scale is not None and S_norm is not None and U_p > 0:
+                gs_p = grp_scale[:U_p]  # (U_p, 1, 1) — SAME shared scale across r1, r2, p1, p2!
+                gs_flat = gs_p.expand(U_p, k_mem, 1).reshape(B_p, 1)
+                sp_dev = torch.where(vp, (sp_raw - sp_mean) / gs_flat, 0.0)
+                perm_var = sp_dev.square().sum() / vp.float().sum().clamp(min=1.0)
 
-        # 4. Dual Fresh In-Batch `bi`:
-        #    (a) Cross-formula owner-to-owner InfoNCE (`B_q x B_q`, zero staleness, zero mols1 prior!)
-        #    (b) Donor-centered 16-way SAME-FORMULA isomer `bi_iso_cent` over ALL `(U, K_mem, C)` candidates!
-        #        Makes rank-1 mass-ring collapse mathematically impossible & gives GraphTower+SpecEncoder 16x harder signal!
+                P3 = sp_dev.view(U_p, k_mem, C)
+                R3 = S_norm[:U_p]  # (U_p, K, C), already row-centered & normalized by gs_p!
+                V_p = vp.view(U_p, k_mem, C)
+                v_u = V_p[:, 0] & V_p[:, 1]
+                vc_u = v_u.float().sum(dim=-1).clamp(min=1.0)
+                p1, p2 = P3[:, 0], P3[:, 1]
+                r1, r2 = R3[:, 0].detach(), R3[:, 1].detach()
+
+                # ReLU OUTSIDE mean_c, inside mean_u -> bounded >= 0, exact O(f) grad, 10:1 Signal:Bias!
+                perm_pair = F.relu((p1 * p2 * v_u.float()).sum(dim=-1) / vc_u).mean()
+                # Squared covariance against DETACHED real scores -> zero L1 mute derivative, 16x less Var(g) bias!
+                cov1 = (r1 * p1 * v_u.float()).sum(dim=-1) / vc_u
+                cov2 = (r2 * p2 * v_u.float()).sum(dim=-1) / vc_u
+                perm_cov = 0.5 * (cov1.square() + cov2.square()).mean()
+            else:
+                gs_flat = row_scale[:B_p]
+                sp_dev = torch.where(vp, (sp_raw - sp_mean) / gs_flat, 0.0)
+                perm_var = sp_dev.square().sum() / vp.float().sum().clamp(min=1.0)
+
+            # Cross-formula mean margin: lift true-formula truth above wrong-formula mean (fixes W1/H1 wrong-formula blockers!)
+            if xform_weight > 0.0:
+                t_sc_p = score[:B_p].gather(1, truth_slot[:B_p, None]).squeeze(1)
+                vq_p = valid_q[:B_p].float()
+                xf_gap = (sp_mean.squeeze(-1) - t_sc_p) / gs_flat.squeeze(-1) + float(xform_margin)
+                xform = (F.relu(xf_gap).square() * vq_p).sum() / vq_p.sum().clamp(min=1.0)
+
+        # 4. Dual Fresh In-Batch `bi` (MO + SO perm-centered!) + Closest-pmz Unbiased `bi_perm` across ALL `U` groups!
         tau = torch.exp(out.log_tau_bi.float().clamp(0.0, float(max_log_tau)))
+        bi_perm = score.new_zeros(())
         if bi_weight > 0.0:
             zs = out.z_spec.float()  # (B_q, d_e)
             zm = out.z_mol.float()  # (N_mol, d_e)
@@ -261,9 +381,10 @@ def compute_treecross_loss(
                 bi_m2s = F.cross_entropy(logits_bi.T.masked_fill(same_in, -1e9), diag_idx, reduction="none")
             bi_cross = (0.5 * (bi_s2m + bi_m2s) * valid_q.float()).sum() / denom_q
 
-            if bi_iso_frac > 0.0 and u_groups * k_mem == B_q and k_mem >= 2:
+            if bi_iso_frac > 0.0 and has_group_struct and is_mo is not None:
                 zm_cand = zm[cand_mol_l]  # (B_q, C, d_e)
-                s_bi = tau * (zs[:, None, :] * zm_cand).sum(dim=-1)  # (B_q, C)
+                cos_bi = (zs[:, None, :] * zm_cand).sum(dim=-1)  # (B_q, C) raw cosine (NO tau!)
+                s_bi = tau * cos_bi
                 B3 = s_bi.view(u_groups, k_mem, C)
                 V3 = cand_valid.view(u_groups, k_mem, C)
                 E3 = elig.view(u_groups, k_mem, C)
@@ -275,24 +396,127 @@ def compute_treecross_loss(
                 bk_sum = B_rc.sum(dim=1, keepdim=True)
                 bk_cnt = V3.float().sum(dim=1, keepdim=True)
                 b_loo = (bk_sum - B_rc) / (bk_cnt - V3.float()).clamp(min=1.0)
-                B_cent = torch.where(bk_cnt >= 2.0, B_rc - b_loo, B_rc)
+                B_mo_cent = torch.where(bk_cnt >= 2.0, B_rc - b_loo, B_rc)
+
+                # Closest-pmz + random distinct wrong-formula spectra across ALL `U` groups!
+                B_cent = B_mo_cent
+                if u_groups >= 2:
+                    C3 = cos_bi.view(u_groups, k_mem, C)
+                    cr_mean = torch.where(V3, C3, 0.0).sum(dim=-1, keepdim=True) / br_cnt
+                    C_rc = torch.where(V3, C3 - cr_mean, 0.0)
+                    c_var = (torch.where(V3, C_rc.square(), 0.0).sum(dim=-1, keepdim=True) / br_cnt).clamp(min=0.0)
+                    grp_sc_cos = torch.sqrt(c_var + 1e-8).detach().mean(dim=1, keepdim=True).clamp(min=0.02)  # (U, 1, 1)
+                    C_norm = C_rc / grp_sc_cos
+
+                    u_ar = torch.arange(u_groups, device=dev)
+                    pv_f = batch["peak_valid"].float()
+                    q_pmz = (batch["pmz"].float() * pv_f).sum(dim=1) / pv_f.sum(dim=1).clamp(min=1.0)
+                    g_pmz = q_pmz.view(u_groups, k_mem).mean(dim=1)
+                    diffs = (g_pmz[:, None] - g_pmz[None, :]).abs()
+                    diffs.fill_diagonal_(1e9)
+                    g1 = diffs.argmin(dim=1)  # closest-pmz distinct formula group!
+                    if u_groups >= 3:
+                        r_off = torch.randint(1, u_groups, (u_groups,), device=dev)
+                        g2 = (u_ar + r_off) % u_groups
+                        g2 = torch.where(g2 == g1, (g2 + 1) % u_groups, g2)
+                        g2 = torch.where(g2 == u_ar, (g2 + 1) % u_groups, g2)
+                    else:
+                        g2 = g1
+                    s1_idx = g1 * k_mem + 0
+                    s2_idx = g2 * k_mem + 1
+
+                    zm_u = zm_cand.view(u_groups, k_mem, C, -1)[:, 0]  # (U, C, d_e) shared slate!
+                    v_u = V3[:, 0] & V3[:, 1]
+                    vc_u = v_u.float().sum(dim=-1).clamp(min=1.0)
+                    cp1_raw = (zs[s1_idx][:, None, :] * zm_u).sum(dim=-1)
+                    cp2_raw = (zs[s2_idx][:, None, :] * zm_u).sum(dim=-1)
+                    cp1_rc = torch.where(v_u, cp1_raw - (torch.where(v_u, cp1_raw, 0.0).sum(-1, keepdim=True) / vc_u[:, None]), 0.0)
+                    cp2_rc = torch.where(v_u, cp2_raw - (torch.where(v_u, cp2_raw, 0.0).sum(-1, keepdim=True) / vc_u[:, None]), 0.0)
+
+                    # Single-owner algebraic centering for `tc_bi`: `B_rc - 0.5*tau*(cp1_rc + cp2_rc)` cancels `f_bi(c)`!
+                    if (~is_mo).any():
+                        B_so_cent = B_rc - 0.5 * tau * (cp1_rc[:, None, :] + cp2_rc[:, None, :])
+                        B_cent = torch.where(is_mo[:, None, None], B_mo_cent, B_so_cent)
+
+                    if bi_perm_weight > 0.0:
+                        cp1 = cp1_rc / grp_sc_cos[:, 0]
+                        cp2 = cp2_rc / grp_sc_cos[:, 0]
+                        bi_p_pair = F.relu((cp1 * cp2 * v_u.float()).sum(dim=-1) / vc_u).mean()
+                        bi_cov1 = (C_norm[:, 0].detach() * cp1 * v_u.float()).sum(dim=-1) / vc_u
+                        bi_cov2 = (C_norm[:, 1].detach() * cp2 * v_u.float()).sum(dim=-1) / vc_u
+                        bi_p_cov = 0.5 * (bi_cov1.square() + bi_cov2.square()).mean()
+                        bi_p_var = 0.5 * ((cp1.square() + cp2.square()) * v_u.float()).sum() / v_u.float().sum().clamp(min=1.0)
+                        bi_perm = bi_p_pair + 0.5 * bi_p_cov + 0.15 * bi_p_var
+
                 bi_iso_ce = (F.cross_entropy(B_cent.masked_fill(~E3, -1e9).reshape(B_q, C), truth_slot, reduction="none") * valid_q.float()).sum() / denom_q
-                # Column-wise sibling contrast on `bi` too
-                t_cols = T3[:, None, :].expand(u_groups, k_mem, k_mem)
-                b_sub = B_rc.gather(2, t_cols).transpose(1, 2)
-                targets = torch.arange(k_mem, device=dev)[None, :].expand(u_groups, k_mem)
-                grp_ok = VQ3.all(dim=1)
-                bi_iso_qce = (
-                    F.cross_entropy(b_sub.reshape(-1, k_mem), targets.reshape(-1), reduction="none").view(u_groups, k_mem).mean(dim=1)
-                    * grp_ok.float()
-                ).sum() / grp_ok.float().sum().clamp(min=1.0)
-                bi = (1.0 - float(bi_iso_frac)) * bi_cross + float(bi_iso_frac) * (0.70 * bi_iso_ce + 0.30 * bi_iso_qce)
+                if is_mo.any():
+                    t_cols = T3[:, None, :].expand(u_groups, k_mem, k_mem)
+                    b_sub = B_rc.gather(2, t_cols).transpose(1, 2)
+                    targets = torch.arange(k_mem, device=dev)[None, :].expand(u_groups, k_mem)
+                    grp_ok = VQ3.all(dim=1) & is_mo
+                    bi_iso_qce = (
+                        F.cross_entropy(b_sub.reshape(-1, k_mem), targets.reshape(-1), reduction="none").view(u_groups, k_mem).mean(dim=1)
+                        * grp_ok.float()
+                    ).sum() / grp_ok.float().sum().clamp(min=1.0)
+                    bi_iso = 0.70 * bi_iso_ce + 0.30 * bi_iso_qce
+                else:
+                    bi_iso = bi_iso_ce
+                bi = (1.0 - float(bi_iso_frac)) * bi_cross + float(bi_iso_frac) * bi_iso
             else:
                 bi = bi_cross
         else:
             bi = score.new_zeros(())
 
-        # 5. Truth-only cut-free peak intensity & subformula presence anchor
+        # 5. Intensity-Free YieldHead Supervision: Truth per-scan KL (MO + SO!) + (U_mo, K=2) Shared-Peak Quartet!
+        yield_kl = score.new_zeros(())
+        yield_quartet = score.new_zeros(())
+        if out.yield_logits is not None and (yield_kl_weight > 0.0 or yield_quartet_weight > 0.0):
+            y_all = out.yield_logits.float()  # (B_q, C, P)
+            pv = batch["peak_valid"].bool()  # (B_q, P)
+            si = batch["scan_idx"].long()  # (B_q, P)
+            S_cap = max(1, int(batch["s_valid"].shape[1]))
+            si_c = si.clamp(0, S_cap - 1)
+            ar_s = torch.arange(S_cap, device=dev)
+            keep_y = valid_q & (~out.frag_dropped if out.frag_dropped is not None else torch.ones_like(valid_q))
+
+            # True linear TIC per scan: p_obs = w^2 / sum_{p in s} w^2
+            w2 = batch["w"].float().clamp(min=0.0).square() * pv.float()
+            sc_w2 = torch.zeros((B_q, S_cap), dtype=torch.float32, device=dev).scatter_add_(1, si_c, w2)
+            p_obs = torch.where(pv, w2 / sc_w2.gather(1, si_c).clamp(min=1e-8), 0.0)
+
+            if yield_kl_weight > 0.0:
+                y_t = y_all[torch.arange(B_q, device=dev), truth_slot]  # (B_q, P)
+                in_s = pv[:, :, None] & (si_c[:, :, None] == ar_s[None, None, :])
+                n_pk_s = in_s.sum(dim=1)  # (B_q, S)
+                sc_ok = (n_pk_s >= 2) & (sc_w2 > 1e-8) & keep_y[:, None]
+                lse_s = torch.where(in_s.any(dim=1), torch.logsumexp(y_t[:, :, None].masked_fill(~in_s, -1e9), dim=1), 0.0)
+                log_q_t = torch.where(pv, y_t - lse_s.gather(1, si_c), 0.0).clamp(min=-20.0)
+                kl_p = torch.where(pv, p_obs * (torch.log(p_obs.clamp(min=1e-6)) - log_q_t), 0.0)
+                sc_kl = torch.zeros((B_q, S_cap), dtype=torch.float32, device=dev).scatter_add_(1, si_c, kl_p).clamp(min=0.0)
+                if sc_ok.any():
+                    yield_kl = (sc_kl * sc_ok.float()).sum() / sc_ok.float().sum().clamp(min=1.0)
+
+            if yield_quartet_weight > 0.0 and has_group_struct and is_mo is not None and is_mo.any():
+                u_ar = torch.arange(u_groups, device=dev)
+                idx_a = u_ar * k_mem + 0
+                idx_b = u_ar * k_mem + 1
+                slot_A = truth_slot[idx_a]
+                slot_B = truth_slot[idx_b]
+                diff_owner = is_mo & (truth_hash[idx_a] != truth_hash[idx_b]) & keep_y[idx_a] & keep_y[idx_b]
+                fc = batch["frag_code"]
+                sh_a = pv[idx_a] & (fc[idx_a, slot_A] > 0) & (fc[idx_a, slot_B] > 0)
+                sh_b = pv[idx_b] & (fc[idx_b, slot_B] > 0) & (fc[idx_b, slot_A] > 0)
+                m_a, has_a = _shared_peak_margin(y_all[idx_a, slot_A], y_all[idx_a, slot_B], sh_a, si[idx_a], p_obs[idx_a], S_cap)
+                m_b, has_b = _shared_peak_margin(y_all[idx_b, slot_B], y_all[idx_b, slot_A], sh_b, si[idx_b], p_obs[idx_b], S_cap)
+                ok_a = has_a & diff_owner
+                ok_b = has_b & diff_owner
+                ok_both = ok_a & ok_b
+                l_a = (F.softplus(-2.0 * m_a) * ok_a.float()).sum() / ok_a.float().sum().clamp(min=1.0) if ok_a.any() else score.new_zeros(())
+                l_b = (F.softplus(-2.0 * m_b) * ok_b.float()).sum() / ok_b.float().sum().clamp(min=1.0) if ok_b.any() else score.new_zeros(())
+                l_dd = (F.softplus(-1.0 * (m_a + m_b)) * ok_both.float()).sum() / ok_both.float().sum().clamp(min=1.0) if ok_both.any() else score.new_zeros(())
+                yield_quartet = 0.25 * (l_a + l_b) + 0.50 * l_dd
+
+        # 6. Truth-only cut-free peak intensity & subformula presence anchor
         if aux_peak_weight > 0.0 and out.aux_peak_pred is not None:
             pv = batch["peak_valid"].bool() & valid_q[:, None]
             p_cnt = pv.float().sum().clamp(min=1.0)
@@ -312,7 +536,13 @@ def compute_treecross_loss(
             + gauge
             + poe_weight * poe_ce
             + perm_var_weight * perm_var
+            + perm_pair_weight * perm_pair
+            + perm_cov_weight * perm_cov
+            + xform_weight * xform
             + bi_weight * bi
+            + bi_perm_weight * bi_perm
+            + yield_kl_weight * yield_kl
+            + yield_quartet_weight * yield_quartet
             + aux_peak_weight * aux_peak
         )
         return TreeCrossLossOut(
@@ -322,7 +552,13 @@ def compute_treecross_loss(
             gauge=gauge.detach(),
             poe_ce=poe_ce.detach(),
             perm_var=perm_var.detach(),
+            perm_pair=perm_pair.detach(),
+            perm_cov=perm_cov.detach(),
             bi=bi.detach(),
+            bi_perm=bi_perm.detach(),
+            xform=xform.detach(),
+            yield_kl=yield_kl.detach(),
+            yield_quartet=yield_quartet.detach(),
             aux_peak=aux_peak.detach(),
             top1_raw=top1_raw.detach(),
             top1_cent=top1_cent.detach(),

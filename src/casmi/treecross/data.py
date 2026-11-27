@@ -26,6 +26,7 @@ import torch
 from torch.utils.data import IterableDataset
 
 from casmi.chem import ELEMENT_MASSES
+from casmi.data.held_panels import CLEAN_SERIES, exclusion as held_panel_exclusion
 from casmi.holdout import held_out_keys
 from casmi.inverse.annotate import N_ANN, N_ELEMENTS, TOL_ABS, TOL_PPM, annotate, ion_deltas
 from casmi.inverse.collate import F_ELEMENT, F_HS, RELEASE_EVERY, MoleculeStore, SpectrumSide, _expand
@@ -44,6 +45,7 @@ DEFAULT_MOLS5 = DEFAULT_INVERSE_STORE / "mols5-107e1a45f54adf834589"
 DEFAULT_MOLS6 = DEFAULT_INVERSE_STORE / "mols6-721b779eb3f9cd10ad07"
 DEFAULT_SPECTRA_PART = DEFAULT_INVERSE_STORE / "spectra-3568efedfe5270271ac5"
 DEFAULT_S1P_EXCL = ROOT / "data/tmp/inverse2_20261121/refit/s1-novel-z/inverse-prepared/splits/train_excluded_mols.npy"
+DEFAULT_V4_COPY_SCANS = ROOT / "data/tmp/omni_np_v4_20261125/corpus/blocked-copy-scans.npy"
 
 
 def build_blocked_keys(root: Path = ROOT) -> tuple[set[str], dict]:
@@ -191,7 +193,7 @@ def _pack_graph_records_host(
 
 @dataclass
 class CorpusIndex:
-    """In-memory compact index over clean multi-owner same-formula groups, spectra, and leak-safe decoys."""
+    """In-memory compact index over clean multi-owner + single-owner same-formula groups, spectra, and leak-safe decoys."""
 
     # Multi-owner formula groups (each has >= 2 clean owners with >= 1 eligible spectrum)
     grp_owner_off: np.ndarray  # (G+1,)
@@ -199,7 +201,7 @@ class CorpusIndex:
     grp_decoy_off: np.ndarray  # (G+1,)
     grp_decoys: np.ndarray  # (N_dec,) decoy rows (source=1)
     grp_formula: np.ndarray  # (G, N_ELEMENTS) int16
-    grp_weights: np.ndarray  # (G,) float64 sampling probs (sqrt-balanced across huge formulas!)
+    grp_weights: np.ndarray  # (G,) float64 sampling probs (mass/NP-balanced!)
 
     # Per-owner eligible spectrum lists (indices into SpectrumPart rows 0..N_el-1)
     owner_spec_off: np.ndarray  # (N_corpus+1,)
@@ -224,6 +226,37 @@ class CorpusIndex:
     adduct_deltas: np.ndarray  # (N_adducts, 2) float64
     receipt: dict
 
+    # Single-owner formula groups (v6: restores all ~22.4k clean single-owner molecules with >=1 same-formula rival!)
+    so_owners: np.ndarray | None = None  # (G_so,) corpus mol_ids (source=0)
+    so_decoy_off: np.ndarray | None = None  # (G_so+1,)
+    so_decoys: np.ndarray | None = None  # (N_so_dec,) decoy rows (source=1)
+    so_formula: np.ndarray | None = None  # (G_so, N_ELEMENTS) int16
+    so_weights: np.ndarray | None = None  # (G_so,) float64 mass/NP-balanced sampling probs
+    sp_adduct_weight: np.ndarray | None = None  # (N_el,) float32 mild minor-adduct boost
+
+
+def _mass_balanced_weights(
+    raw_w: np.ndarray,
+    masses: np.ndarray,
+    bin_probs: tuple[float, float, float, float] | None,
+) -> np.ndarray:
+    """Reweight groups across `<400`, `400-550`, `550-650`, `>=650` Da while preserving relative weights inside each bin."""
+    w = np.maximum(np.asarray(raw_w, dtype=np.float64), 1e-12)
+    if len(w) == 0:
+        return w
+    if bin_probs is None:
+        return w / w.sum()
+    edges = ((0.0, 400.0), (400.0, 550.0), (550.0, 650.0), (650.0, 1e18))
+    out = np.zeros_like(w)
+    for (lo, hi), p_bin in zip(edges, bin_probs, strict=True):
+        m = (masses >= lo) & (masses < hi)
+        if m.any() and p_bin > 0.0:
+            s = float(w[m].sum())
+            if s > 0.0:
+                out[m] = float(p_bin) * (w[m] / s)
+    tot = float(out.sum())
+    return out / tot if tot > 0.0 else w / w.sum()
+
 
 def build_corpus_index(
     mols0_dir: Path = DEFAULT_MOLS0,
@@ -235,20 +268,56 @@ def build_corpus_index(
     mols5_dir: Path | None = DEFAULT_MOLS5,
     mols6_dir: Path | None = DEFAULT_MOLS6,
     include_hard_rivals: bool = True,
+    include_single_owners: bool = True,
     e180_weight: float = 0.25,
-    e180_cap_per_owner: int = 8,
+    mo_mass_bin_probs: tuple[float, float, float, float] | None = (0.56, 0.27, 0.05, 0.12),
+    so_mass_bin_probs: tuple[float, float, float, float] | None = (0.25, 0.35, 0.18, 0.22),
+    minor_adduct_boost: float = 2.0,
+    use_clean_series_guard: bool = True,
+    v4_copy_scans_path: Path | None = DEFAULT_V4_COPY_SCANS,
 ) -> CorpusIndex:
-    """Build airtight leak-safe multi-owner formula index from existing disk tables (takes ~2 s on CPU)."""
+    """Build airtight leak-safe multi-owner + single-owner formula index from existing disk tables (~3 s on CPU)."""
     blocked, blk_rec = build_blocked_keys(root)
     sp_excl = set(np.load(s1p_excl_path).tolist()) if s1p_excl_path.is_file() else set()
+
+    # Strictest V4 zero-exposure closure: CLEAN_SERIES (series-guard-v2 + weights-v3 + WFSR/Tuebingen) + Omni-V4 copy veto!
+    cs_excl = None
+    cs_rec: dict = {}
+    if use_clean_series_guard and (root / "data/bench/series-guard/v2/held-corpus.parquet").is_file():
+        cs_excl = held_panel_exclusion(CLEAN_SERIES, corpus=root / "data/corpus", bench=root / "data/bench")
+        cs_keys = cs_excl.keys.drop_nulls().to_list()
+        blocked.update(cs_keys)
+        sp_excl.update(cs_excl.mols.tolist())
+        cs_rec = {
+            "panels": list(CLEAN_SERIES),
+            "n_held_mols": int(len(cs_excl.mols)),
+            "n_held_keys": int(len(cs_keys)),
+            "n_held_spectra": int(cs_excl.spectra.sum()),
+        }
+
+    v4_copy_scans: np.ndarray | None = None
+    v4_copy_rec: dict = {}
+    if v4_copy_scans_path is not None and Path(v4_copy_scans_path).is_file():
+        v4_p = Path(v4_copy_scans_path)
+        v4_copy_scans = np.load(v4_p).astype(np.int64)
+        v4_copy_rec = {
+            "path": str(v4_p),
+            "n_scans": int(len(v4_copy_scans)),
+            "sha256": hashlib.sha256(v4_p.read_bytes()).hexdigest(),
+        }
 
     struct = pl.read_parquet(root / "data/corpus/structures.parquet", columns=["mol_id", "key", "formula", "libs"])
     n_corpus = struct.height
     owner_hash = _str_hashes(struct["key"])
     is_e180_only = np.fromiter((libs == ["enveda-180"] for libs in struct["libs"].to_list()), dtype=np.bool_, count=n_corpus)
     owner_weight = np.where(is_e180_only, float(e180_weight), 1.0).astype(np.float64)
+
+    # Guarantee every active owner exists in prebuilt `mols0` and every DB decoy exists in prebuilt `mols1`
+    m0_rows = np.asarray(MoleculePart.open(Path(mols0_dir)).rows, dtype=np.int64)
+    in_m0 = np.zeros(n_corpus, dtype=np.bool_)
+    in_m0[m0_rows[(m0_rows >= 0) & (m0_rows < n_corpus)]] = True
     st_clean = struct.filter(
-        (~pl.col("key").is_in(list(blocked))) & (~pl.col("mol_id").is_in(list(sp_excl)))
+        pl.Series(in_m0) & (~pl.col("key").is_in(list(blocked))) & (~pl.col("mol_id").is_in(list(sp_excl)))
     )
     clean_mols = np.sort(st_clean["mol_id"].to_numpy().astype(np.int64))
 
@@ -263,8 +332,12 @@ def build_corpus_index(
     meta_mol = meta["mol_id"].to_numpy().astype(np.int64)
     el_mol = meta_mol[el_spec]
 
-    # Filter to clean training molecules
+    # Filter to clean training molecules AND clean physical scans (CLEAN_SERIES + Omni-V4 copy veto)
     in_clean = np.isin(el_mol, clean_mols)
+    if cs_excl is not None:
+        in_clean &= ~cs_excl.spectra[el_spec]
+    if v4_copy_scans is not None:
+        in_clean &= ~np.isin(el_spec, v4_copy_scans)
     # Build per-owner CSR of SpectrumPart row indices `p` (0..len(el_spec)-1)
     p_clean = np.flatnonzero(in_clean).astype(np.int64)
     m_clean = el_mol[p_clean]
@@ -275,10 +348,11 @@ def build_corpus_index(
     owner_spec_off = np.zeros(n_corpus + 1, dtype=np.int64)
     np.cumsum(counts, out=owner_spec_off[1:])
 
-    # Keep only clean owners with >= 1 eligible spectrum and group by formula (>= 2 owners)
+    # Keep only clean owners with >= 1 eligible spectrum and partition into multi-owner (>=2) and single-owner (==1)
     has_spec = np.flatnonzero(counts > 0)
     st_active = st_clean.filter(pl.col("mol_id").is_in(has_spec.tolist()))
-    f_counts = st_active.group_by("formula").len().filter(pl.col("len") >= 2).sort("formula")
+    f_all_cnt = st_active.group_by("formula").len()
+    f_counts = f_all_cnt.filter(pl.col("len") >= 2).sort("formula")
     formulas_keep = f_counts["formula"].to_list()
     f_to_g = {f: i for i, f in enumerate(formulas_keep)}
     G = len(formulas_keep)
@@ -292,37 +366,19 @@ def build_corpus_index(
     grp_owner_off = np.zeros(G + 1, dtype=np.int64)
     np.cumsum(mo_cnt, out=grp_owner_off[1:])
 
-    # Extract each formula group's (16,) int16 element vector directly from sp_part.formula!
+    # Extract each multi-owner formula group's (16,) int16 element vector directly from sp_part.formula!
     grp_formula = np.zeros((G, N_ELEMENTS), dtype=np.int16)
     for g in range(G):
         mid0 = mo_mids_s[grp_owner_off[g]]
         p0 = p_sorted[owner_spec_off[mid0]]
         grp_formula[g] = sp_part.formula[p0]
 
-    # Load leak-safe decoys (source=1 = data/decoys/decoys.parquet) matching multi-owner formulas
-    dec = pl.read_parquet(root / "data/decoys/decoys.parquet", columns=["formula", "key", "source"])
-    decoy_hash = _str_hashes(dec["key"])
-    # Exclude ALL blocked keys AND exclude corpus-duplicated rows (source == "db" only, since corpus owners come from mols0!)
-    dec_ok = (
-        dec.with_row_index("_row")
-        .filter((pl.col("source") == "db") & (~pl.col("key").is_in(list(blocked))) & pl.col("formula").is_in(formulas_keep))
-    )
-    d_rows = dec_ok["_row"].to_numpy().astype(np.int64)
-    d_grps = np.fromiter((f_to_g[f] for f in dec_ok["formula"].to_list()), dtype=np.int64, count=dec_ok.height)
-    d_ord = np.argsort(d_grps, kind="mergesort")
-    d_rows_s = d_rows[d_ord]
-    d_cnt = np.bincount(d_grps[d_ord], minlength=G)
-    grp_decoy_off = np.zeros(G + 1, dtype=np.int64)
-    np.cumsum(d_cnt, out=grp_decoy_off[1:])
-
-    # Downweight e180-only synthetic chemistry so NPs & public chemistry get ~65% of training updates!
-    grp_w_raw = np.add.reduceat(owner_weight[mo_mids_s], grp_owner_off[:-1])
-    w_g = np.power(np.maximum(grp_w_raw, 1e-6), 0.75)
-    w_g /= w_g.sum()
-
-    # Optional leak-safe hard near-isomer rivals: switch1 (src=6, 100% same-formula 1-2-switches) & generated_far (src=5)
-    mo_clean_mask = np.zeros(n_corpus, dtype=np.bool_)
-    mo_clean_mask[mo_mids_s] = True
+    # Active clean owner mask for hard near-isomer rivals (`switch1` & `generated_far`): MO + (optional) SO!
+    active_clean_mask = np.zeros(n_corpus, dtype=np.bool_)
+    if include_single_owners:
+        active_clean_mask[st_active["mol_id"].to_numpy().astype(np.int64)] = True
+    else:
+        active_clean_mask[mo_mids_s] = True
 
     def _build_owned_csr(pq_rel: str, part_dir: Path | None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         empty_off = np.zeros(n_corpus + 1, dtype=np.int64)
@@ -342,12 +398,12 @@ def build_corpus_index(
             h_all = np.where(tbl["key"].is_not_null().to_numpy(), k_h, wl_h)
         else:
             h_all = _str_hashes(tbl["key"].fill_null(""))
-        # Filter strictly to: in prebuilt part, same_formula, owner in clean multi-owner set, and NOT in blocked keys!
+        # Filter strictly to: in prebuilt part, same_formula, owner in clean active set, and NOT in blocked keys!
         part_mask = np.zeros(tbl.height, dtype=np.bool_)
         in_rng = (part_rows >= 0) & (part_rows < tbl.height)
         part_mask[part_rows[in_rng]] = True
         mids_all = tbl["mol_id"].to_numpy().astype(np.int64)
-        owner_ok = (mids_all >= 0) & (mids_all < n_corpus) & mo_clean_mask[np.clip(mids_all, 0, n_corpus - 1)]
+        owner_ok = (mids_all >= 0) & (mids_all < n_corpus) & active_clean_mask[np.clip(mids_all, 0, n_corpus - 1)]
         sf_ok = tbl["same_formula"].fill_null(False).to_numpy().astype(np.bool_)
         not_blk = (~tbl["key"].fill_null("").is_in(list(blocked))).to_numpy().astype(np.bool_)
         keep = part_mask & owner_ok & sf_ok & not_blk
@@ -366,6 +422,82 @@ def build_corpus_index(
     owner_sw_off, owner_sw_rows, sw_hash = _build_owned_csr("data/decoys/switch1.parquet", mols6_dir)
     owner_gen_off, owner_gen_rows, gen_hash = _build_owned_csr("data/decoys/generated_far.parquet", mols5_dir)
 
+    # Load leak-safe DB decoys (source=1 = data/decoys/decoys.parquet) verified present in prebuilt `mols1`!
+    dec = pl.read_parquet(root / "data/decoys/decoys.parquet", columns=["formula", "key", "source"])
+    decoy_hash = _str_hashes(dec["key"])
+    m1_rows = np.asarray(MoleculePart.open(Path(mols1_dir)).rows, dtype=np.int64)
+    in_m1 = np.zeros(dec.height, dtype=np.bool_)
+    in_m1[m1_rows[(m1_rows >= 0) & (m1_rows < dec.height)]] = True
+    dec_clean = dec.with_row_index("_row").filter(
+        pl.Series(in_m1) & (pl.col("source") == "db") & (~pl.col("key").is_in(list(blocked)))
+    )
+
+    dec_mo = dec_clean.filter(pl.col("formula").is_in(formulas_keep))
+    d_rows = dec_mo["_row"].to_numpy().astype(np.int64)
+    d_grps = np.fromiter((f_to_g[f] for f in dec_mo["formula"].to_list()), dtype=np.int64, count=dec_mo.height)
+    d_ord = np.argsort(d_grps, kind="mergesort")
+    d_rows_s = d_rows[d_ord]
+    d_cnt = np.bincount(d_grps[d_ord], minlength=G)
+    grp_decoy_off = np.zeros(G + 1, dtype=np.int64)
+    np.cumsum(d_cnt, out=grp_decoy_off[1:])
+
+    # Mass-balanced + NP-balanced sampling weights for MO groups
+    em = np.asarray(ELEMENT_MASSES, dtype=np.float64)
+    grp_mass = grp_formula.astype(np.float64) @ em
+    grp_w_raw = np.add.reduceat(owner_weight[mo_mids_s], grp_owner_off[:-1])
+    w_g = _mass_balanced_weights(np.power(np.maximum(grp_w_raw, 1e-6), 0.75), grp_mass, mo_mass_bin_probs)
+
+    # Single-owner groups (v6): restore ALL clean single-owner molecules with >= 1 same-formula rival (DB/switch1/gen_far)!
+    so_owners = np.zeros(0, dtype=np.int64)
+    so_decoy_off = np.zeros(1, dtype=np.int64)
+    so_decoys = np.zeros(0, dtype=np.int64)
+    so_formula = np.zeros((0, N_ELEMENTS), dtype=np.int16)
+    so_weights = np.zeros(0, dtype=np.float64)
+    so_mass_counts: dict[str, int] = {}
+    if include_single_owners:
+        so_forms_all = f_all_cnt.filter(pl.col("len") == 1).sort("formula")["formula"].to_list()
+        if so_forms_all:
+            st_so_raw = st_active.filter(pl.col("formula").is_in(so_forms_all)).sort("formula")
+            raw_mids = st_so_raw["mol_id"].to_numpy().astype(np.int64)
+            raw_forms = st_so_raw["formula"].to_list()
+            raw_f2i = {f: i for i, f in enumerate(raw_forms)}
+            G_so_raw = len(raw_forms)
+
+            dec_so_raw = dec_clean.filter(pl.col("formula").is_in(so_forms_all))
+            sd_rows = dec_so_raw["_row"].to_numpy().astype(np.int64)
+            sd_grps = np.fromiter((raw_f2i[f] for f in dec_so_raw["formula"].to_list()), dtype=np.int64, count=dec_so_raw.height)
+            sd_ord = np.argsort(sd_grps, kind="mergesort")
+            sd_rows_s = sd_rows[sd_ord]
+            sd_cnt = np.bincount(sd_grps[sd_ord], minlength=G_so_raw)
+            sd_off_raw = np.zeros(G_so_raw + 1, dtype=np.int64)
+            np.cumsum(sd_cnt, out=sd_off_raw[1:])
+
+            sw_cnt_so = owner_sw_off[raw_mids + 1] - owner_sw_off[raw_mids]
+            gn_cnt_so = owner_gen_off[raw_mids + 1] - owner_gen_off[raw_mids]
+            has_rival = (sd_cnt + sw_cnt_so + gn_cnt_so) >= 1
+            keep_so = np.flatnonzero(has_rival)
+            G_so = len(keep_so)
+            if G_so > 0:
+                so_owners = raw_mids[keep_so]
+                so_formula = np.zeros((G_so, N_ELEMENTS), dtype=np.int16)
+                so_dec_chunks: list[np.ndarray] = []
+                so_dec_lens = np.zeros(G_so, dtype=np.int64)
+                for j, raw_i in enumerate(keep_so.tolist()):
+                    mid_j = int(raw_mids[raw_i])
+                    p0 = p_sorted[owner_spec_off[mid_j]]
+                    so_formula[j] = sp_part.formula[p0]
+                    c0, c1 = int(sd_off_raw[raw_i]), int(sd_off_raw[raw_i + 1])
+                    if c1 > c0:
+                        so_dec_chunks.append(sd_rows_s[c0:c1])
+                        so_dec_lens[j] = c1 - c0
+                so_decoy_off = np.zeros(G_so + 1, dtype=np.int64)
+                np.cumsum(so_dec_lens, out=so_decoy_off[1:])
+                so_decoys = np.concatenate(so_dec_chunks) if so_dec_chunks else np.zeros(0, dtype=np.int64)
+                so_mass = so_formula.astype(np.float64) @ em
+                so_weights = _mass_balanced_weights(owner_weight[so_owners], so_mass, so_mass_bin_probs)
+                for lo, hi, lbl in ((0.0, 400.0, "<400"), (400.0, 550.0, "400-550"), (550.0, 650.0, "550-650"), (650.0, 1e18, ">=650")):
+                    so_mass_counts[lbl] = int(((so_mass >= lo) & (so_mass < hi)).sum())
+
     # Compact per-spectrum arrays indexed by SpectrumPart row `p`
     sp_pmz = meta["precursor_mz"].to_numpy().astype(np.float64)[el_spec]
     sp_add = meta["adduct_id"].to_numpy().astype(np.int32)[el_spec]
@@ -375,6 +507,16 @@ def build_corpus_index(
     sp_pol = np.where(sp_chg > 0, 1, np.where(sp_chg < 0, 0, 2)).astype(np.int8)
     sp_ce = np.asarray(sp_store.ce[el_spec], dtype=np.float32)
 
+    # Mild adduct boost on multi-adduct owners so [M+Na]+/[M+NH4]+/[M+CH2O2-H]-/[M+Cl]- aren't drowned by [M+H]+!
+    add_names = list(sp_store.adducts.names)
+    add_w_lut = np.full(len(add_names) + 1, float(minor_adduct_boost), dtype=np.float32)
+    for a_i, nm in enumerate(add_names):
+        if nm == "[M+H]+":
+            add_w_lut[a_i] = 1.0
+        elif nm == "[M-H]-":
+            add_w_lut[a_i] = 1.4
+    sp_add_w = add_w_lut[np.clip(sp_add, 0, len(add_names))]
+
     n_add = len(sp_store.adducts.charge)
     add_deltas = np.full((n_add + 1, 2), np.nan, dtype=np.float64)
     for a in range(n_add):
@@ -382,15 +524,23 @@ def build_corpus_index(
 
     rec = {
         "blocked": blk_rec,
+        "clean_series": cs_rec,
+        "v4_copy_scans": v4_copy_rec,
         "s1p_excluded_mols": len(sp_excl),
         "n_clean_owners": len(has_spec),
         "n_clean_spectra": int(len(p_sorted)),
         "n_multi_owner_groups": G,
         "n_multi_owner_mols": int(len(mo_mids_s)),
-        "n_clean_db_decoys": int(len(d_rows_s)),
+        "n_single_owner_mols": int(len(so_owners)),
+        "so_mass_counts": so_mass_counts,
+        "n_clean_db_decoys_mo": int(len(d_rows_s)),
+        "n_clean_db_decoys_so": int(len(so_decoys)),
         "n_clean_switch1": int(len(owner_sw_rows)),
         "n_clean_generated": int(len(owner_gen_rows)),
         "e180_weight": float(e180_weight),
+        "mo_mass_bin_probs": list(mo_mass_bin_probs) if mo_mass_bin_probs is not None else None,
+        "so_mass_bin_probs": list(so_mass_bin_probs) if so_mass_bin_probs is not None else None,
+        "minor_adduct_boost": float(minor_adduct_boost),
     }
     return CorpusIndex(
         grp_owner_off=grp_owner_off,
@@ -416,11 +566,17 @@ def build_corpus_index(
         sp_ce=sp_ce,
         adduct_deltas=add_deltas,
         receipt=rec,
+        so_owners=so_owners,
+        so_decoy_off=so_decoy_off,
+        so_decoys=so_decoys,
+        so_formula=so_formula,
+        so_weights=so_weights,
+        sp_adduct_weight=sp_add_w,
     )
 
 
 class TreeCrossBatchDataset(IterableDataset):
-    """Infinite donor-centered multi-scan batch generator (runs in DataLoader worker with zero GPU usage)."""
+    """Infinite donor-centered + single-owner multi-scan batch generator (runs in DataLoader worker with zero GPU usage)."""
 
     def __init__(
         self,
@@ -430,6 +586,7 @@ class TreeCrossBatchDataset(IterableDataset):
         spectra_part_dir: Path = DEFAULT_SPECTRA_PART,
         *,
         u_groups: int = 32,
+        u_single_owner: int = 6,
         k_mem: int = 2,
         cands: int = 16,
         p_max: int = 96,
@@ -441,6 +598,8 @@ class TreeCrossBatchDataset(IterableDataset):
         max_corpus_rivals: int = 4,
         n_switch_per_owner: int = 2,
         n_gen_per_owner: int = 1,
+        n_switch_so: int = 4,
+        n_gen_so: int = 2,
         perm_queries: int = 12,
         seed: int = 0,
     ):
@@ -450,6 +609,7 @@ class TreeCrossBatchDataset(IterableDataset):
         self.mols1_dir = Path(mols1_dir)
         self.spectra_part_dir = Path(spectra_part_dir)
         self.u_groups = u_groups
+        self.u_single_owner = int(u_single_owner)
         self.k_mem = k_mem
         self.cands = cands
         self.p_max = p_max
@@ -461,6 +621,8 @@ class TreeCrossBatchDataset(IterableDataset):
         self.max_corpus_rivals = max_corpus_rivals
         self.n_switch_per_owner = n_switch_per_owner
         self.n_gen_per_owner = n_gen_per_owner
+        self.n_switch_so = int(n_switch_so)
+        self.n_gen_so = int(n_gen_so)
         self.perm_queries = int(perm_queries)
         self.seed = seed
 
@@ -476,7 +638,21 @@ class TreeCrossBatchDataset(IterableDataset):
         U, K, C, P, S, A = self.u_groups, self.k_mem, self.cands, self.p_max, self.s_max, self.a_max
         B_q = U * K
         G = len(idx.grp_weights)
+        G_so = len(idx.so_owners) if (idx.so_owners is not None and idx.so_weights is not None) else 0
+        U_so = min(self.u_single_owner, U - 1, G_so) if (self.u_single_owner > 0 and G_so > 0) else 0
+        U_mo = U - U_so
+        sp_add_w = idx.sp_adduct_weight
         step_i = 0
+
+        def _pick_scans(avail_p: np.ndarray, n_sc: int) -> np.ndarray:
+            if n_sc >= len(avail_p):
+                return avail_p
+            if sp_add_w is not None:
+                aw = sp_add_w[avail_p].astype(np.float64)
+                s = float(aw.sum())
+                if s > 0.0:
+                    return rng.choice(avail_p, size=n_sc, replace=False, p=aw / s)
+            return rng.choice(avail_p, size=n_sc, replace=False)
 
         while True:
             step_i += 1
@@ -485,8 +661,10 @@ class TreeCrossBatchDataset(IterableDataset):
 
                 release_random()
 
-            # Sample U distinct multi-owner formula groups
-            grps = rng.choice(G, size=U, replace=False, p=idx.grp_weights)
+            # Sample U_so distinct single-owner groups (placed FIRST at u=0..U_so-1 so S_perm covers 100% of them!)
+            # and U_mo distinct multi-owner formula groups (u=U_so..U-1).
+            so_grps = rng.choice(G_so, size=U_so, replace=False, p=idx.so_weights) if U_so > 0 else np.zeros(0, dtype=np.int64)
+            mo_grps = rng.choice(G, size=U_mo, replace=False, p=idx.grp_weights)
 
             # Build unique molecule list + (B_q, C) candidate index table
             mol_map: dict[tuple[int, int], int] = {}
@@ -510,6 +688,7 @@ class TreeCrossBatchDataset(IterableDataset):
             cand_hash = np.zeros((B_q, C), dtype=np.int64)
             truth_slot = np.zeros((B_q,), dtype=np.int64)
             truth_hash = np.zeros((B_q,), dtype=np.int64)
+            group_is_mo = np.zeros((U,), dtype=np.bool_)
 
             mz = np.zeros((B_q, P), dtype=np.float64)
             pmz = np.zeros((B_q, P), dtype=np.float32)
@@ -529,10 +708,170 @@ class TreeCrossBatchDataset(IterableDataset):
             s_energy = np.zeros((B_q, S, 4), dtype=np.float32)
             s_deltas = np.full((B_q, S, 2), np.nan, dtype=np.float64)
 
-            for u, g in enumerate(grps.tolist()):
+            def _fill_query_scans(bq: int, picked_p: np.ndarray) -> None:
+                n_sc = len(picked_p)
+                drop_ce_bag = rng.random() < self.ce_dropout
+                trunc_bag = rng.random() < self.trunc_prob
+                p_cursor = 0
+                for s_i, p_row in enumerate(picked_p.tolist()):
+                    o_s, e_s = int(sp_part.peak_off[p_row]), int(sp_part.peak_off[p_row + 1])
+                    p_mz = np.asarray(sp_part.mz[o_s:e_s], dtype=np.float64)
+                    p_in = np.asarray(sp_part.inten[o_s:e_s], dtype=np.float32)
+                    p_an = np.asarray(sp_part.ann[o_s:e_s], dtype=np.uint8)
+                    pmz_s = float(idx.sp_precursor_mz[p_row])
+                    add_s = int(idx.sp_adduct_id[p_row])
+                    pol_s = int(idx.sp_polarity[p_row])
+                    ce_s = idx.sp_ce[p_row].copy()
+                    if drop_ce_bag:
+                        ce_s[:] = np.nan
+
+                    if len(p_in) == 0:
+                        continue
+                    # `SpectrumPart.inten` ALREADY stores `sqrt(I / I_max)` (casmi/inverse/store.py:265,347)!
+                    p_sqrt = np.maximum(p_in, 0.0)
+                    if float(p_sqrt.sum()) <= 0.0:
+                        continue
+
+                    # Density-shift hardening at exact 1% linear floor (`0.10 * max(sqrt(I))`)!
+                    if trunc_bag and len(p_sqrt) > 30:
+                        top_idx = np.argpartition(p_sqrt, -30)[-30:]
+                        keep = top_idx[p_sqrt[top_idx] >= 0.10 * p_sqrt.max()]
+                        if len(keep) < 2:
+                            keep = top_idx
+                        keep.sort()
+                        p_mz, p_sqrt, p_an = p_mz[keep], p_sqrt[keep], p_an[keep]
+
+                    # Water-filling dynamic quota redistributes unused peak slots evenly across remaining scans
+                    rem_scans = max(1, n_sc - s_i)
+                    quota_i = (P - p_cursor) // rem_scans if s_i < n_sc - 1 else (P - p_cursor)
+                    take = min(len(p_sqrt), quota_i)
+                    if len(p_sqrt) > take:
+                        sel = np.argpartition(p_sqrt, -take)[-take:]
+                        sel.sort()
+                        p_mz, p_sqrt, p_an = p_mz[sel], p_sqrt[sel], p_an[sel]
+                    n_take = len(p_sqrt)
+                    if n_take == 0 or p_cursor + n_take > P:
+                        continue
+                    # Normalize `sqrt(I)` AFTER `take` so every scan sums strictly to 1.0 (matches eval.py 100%!)
+                    p_w = p_sqrt / max(float(p_sqrt.sum()), 1e-8)
+
+                    s_valid[bq, s_i] = True
+                    s_add[bq, s_i] = max(add_s, 0)
+                    s_pol[bq, s_i] = pol_s
+                    s_ce[bq, s_i] = ce_s
+                    s_energy[bq, s_i] = _scan_energy_features(p_mz, p_w, pmz_s)
+                    if 0 <= add_s < len(idx.adduct_deltas):
+                        s_deltas[bq, s_i] = idx.adduct_deltas[add_s]
+
+                    sl = slice(p_cursor, p_cursor + n_take)
+                    mz[bq, sl] = p_mz
+                    pmz[bq, sl] = pmz_s
+                    w[bq, sl] = p_w
+                    peak_valid[bq, sl] = True
+                    scan_idx[bq, sl] = s_i
+                    adduct[bq, sl] = max(add_s, 0)
+                    polarity[bq, sl] = pol_s
+                    ce[bq, sl] = ce_s
+                    ann_rec[bq, sl] = p_an
+                    p_cursor += n_take
+
+            # 1. Single-owner groups (`u = 0 .. U_so - 1`): 1 owner + switch1 + gen_far + DB decoys, shared slate across K views!
+            for u in range(U_so):
+                sg = int(so_grps[u])
+                m_id = int(idx.so_owners[sg])
+                h_own = int(idx.owner_hash[m_id])
+                slate_src: list[int] = [0]
+                slate_row: list[int] = [m_id]
+                slate_h: list[int] = [h_own]
+                seen_h: set[int] = {h_own}
+
+                if self.n_switch_so > 0 and len(idx.owner_sw_rows) > 0:
+                    sw0, sw1 = int(idx.owner_sw_off[m_id]), int(idx.owner_sw_off[m_id + 1])
+                    if sw1 > sw0 and len(slate_src) < C:
+                        sw_pool = idx.owner_sw_rows[sw0:sw1]
+                        pick_sw = rng.choice(sw_pool, size=min(len(sw_pool), self.n_switch_so * 2), replace=False)
+                        added = 0
+                        for r_sw in pick_sw.tolist():
+                            h = int(idx.sw_hash[r_sw])
+                            if h not in seen_h:
+                                slate_src.append(6)
+                                slate_row.append(r_sw)
+                                slate_h.append(h)
+                                seen_h.add(h)
+                                added += 1
+                                if added >= self.n_switch_so or len(slate_src) >= C:
+                                    break
+
+                if self.n_gen_so > 0 and len(idx.owner_gen_rows) > 0:
+                    gn0, gn1 = int(idx.owner_gen_off[m_id]), int(idx.owner_gen_off[m_id + 1])
+                    if gn1 > gn0 and len(slate_src) < C:
+                        gn_pool = idx.owner_gen_rows[gn0:gn1]
+                        pick_gn = rng.choice(gn_pool, size=min(len(gn_pool), self.n_gen_so * 2), replace=False)
+                        added = 0
+                        for r_gn in pick_gn.tolist():
+                            h = int(idx.gen_hash[r_gn])
+                            if h not in seen_h:
+                                slate_src.append(5)
+                                slate_row.append(r_gn)
+                                slate_h.append(h)
+                                seen_h.add(h)
+                                added += 1
+                                if added >= self.n_gen_so or len(slate_src) >= C:
+                                    break
+
+                d0, d1 = int(idx.so_decoy_off[sg]), int(idx.so_decoy_off[sg + 1])
+                n_need = C - len(slate_src)
+                if n_need > 0 and d1 > d0:
+                    decs = idx.so_decoys[d0:d1]
+                    pick_d = rng.choice(decs, size=min(len(decs), n_need * 2), replace=False)
+                    for d_row in pick_d.tolist():
+                        h = int(idx.decoy_hash[d_row])
+                        if h not in seen_h:
+                            slate_src.append(1)
+                            slate_row.append(d_row)
+                            slate_h.append(h)
+                            seen_h.add(h)
+                            if len(slate_src) >= C:
+                                break
+
+                n_sl = len(slate_src)
+                slot_perm = rng.permutation(n_sl)
+                inv_slot = np.empty(n_sl, dtype=np.int64)
+                inv_slot[slot_perm] = np.arange(n_sl, dtype=np.int64)
+                m_indices = [add_mol(slate_src[p_i], slate_row[p_i], slate_h[p_i]) for p_i in slot_perm.tolist()]
+                h_perm = [slate_h[p_i] for p_i in slot_perm.tolist()]
+                t_slot_u = int(inv_slot[0])
+
+                sp0, sp1 = int(idx.owner_spec_off[m_id]), int(idx.owner_spec_off[m_id + 1])
+                avail_p = idx.owner_spec_rows[sp0:sp1]
+                # Draw disjoint scan partitions across K views when >= K scans exist (true multi-view diversity!)
+                if len(avail_p) >= K:
+                    perm_sp = _pick_scans(avail_p, min(len(avail_p), K * S))
+                    view_pools = [perm_sp[k::K] for k in range(K)]
+                else:
+                    view_pools = [avail_p for _ in range(K)]
+
+                for k in range(K):
+                    bq = u * K + k
+                    cand_mol[bq, :n_sl] = m_indices
+                    cand_valid[bq, :n_sl] = True
+                    cand_hash[bq, :n_sl] = h_perm
+                    truth_slot[bq] = t_slot_u
+                    truth_hash[bq] = h_own
+                    bag_formula[bq] = idx.so_formula[sg]
+                    vp_k = view_pools[k]
+                    if len(vp_k) == 1 or rng.random() < self.single_scan_prob:
+                        n_sc = 1
+                    else:
+                        n_sc = int(rng.integers(2, min(S, len(vp_k)) + 1))
+                    _fill_query_scans(bq, _pick_scans(vp_k, n_sc))
+
+            # 2. Multi-owner groups (`u = U_so .. U - 1`): full symmetric `(K=2)` donor-centered + quartet contrast!
+            for i_mo, g in enumerate(mo_grps.tolist()):
+                u = U_so + i_mo
+                group_is_mo[u] = True
                 o0, o1 = int(idx.grp_owner_off[g]), int(idx.grp_owner_off[g + 1])
                 owners = idx.grp_owners[o0:o1]
-                # Pick K distinct owners weighted by owner_weight (downweighting e180-only synthetic chemistry!)
                 if len(owners) > K:
                     ow = idx.owner_weight[owners]
                     ow_p = ow / ow.sum()
@@ -548,12 +887,10 @@ class TreeCrossBatchDataset(IterableDataset):
                     chosen = owners[perm_o[:K]]
                     other_corpus = owners[perm_o[K:]]
 
-                # Build SYMMETRIC shared C-candidate slate:
-                # K truths (src=0) + symmetric switch1 (src=6) + symmetric generated_far (src=5) + corpus (src=0) + DB decoys (src=1)
-                slate_src: list[int] = []
-                slate_row: list[int] = []
-                slate_h: list[int] = []
-                seen_h: set[int] = set()
+                slate_src = []
+                slate_row = []
+                slate_h = []
+                seen_h = set()
                 for m_id in chosen.tolist():
                     h = int(idx.owner_hash[m_id])
                     slate_src.append(0)
@@ -561,7 +898,6 @@ class TreeCrossBatchDataset(IterableDataset):
                     slate_h.append(h)
                     seen_h.add(h)
 
-                # Symmetric 1-switch near-isomer rivals (same count per owner!)
                 if self.n_switch_per_owner > 0 and len(idx.owner_sw_rows) > 0:
                     for m_id in chosen.tolist():
                         sw0, sw1 = int(idx.owner_sw_off[m_id]), int(idx.owner_sw_off[m_id + 1])
@@ -580,7 +916,6 @@ class TreeCrossBatchDataset(IterableDataset):
                                     if added >= self.n_switch_per_owner or len(slate_src) >= C:
                                         break
 
-                # Symmetric generated_far near-isomer rivals (same count per owner!)
                 if self.n_gen_per_owner > 0 and len(idx.owner_gen_rows) > 0:
                     for m_id in chosen.tolist():
                         gn0, gn1 = int(idx.owner_gen_off[m_id]), int(idx.owner_gen_off[m_id + 1])
@@ -623,7 +958,6 @@ class TreeCrossBatchDataset(IterableDataset):
                                 break
 
                 n_sl = len(slate_src)
-                # Randomize candidate slot permutation per formula group (shared across the K queries!)
                 slot_perm = rng.permutation(n_sl)
                 inv_slot = np.empty(n_sl, dtype=np.int64)
                 inv_slot[slot_perm] = np.arange(n_sl, dtype=np.int64)
@@ -639,7 +973,6 @@ class TreeCrossBatchDataset(IterableDataset):
                     truth_hash[bq] = int(slate_h[k])
                     bag_formula[bq] = idx.grp_formula[g]
 
-                    # Sample 1..S scans for owner `chosen[k]`
                     owner_id = int(chosen[k])
                     sp0, sp1 = int(idx.owner_spec_off[owner_id]), int(idx.owner_spec_off[owner_id + 1])
                     avail_p = idx.owner_spec_rows[sp0:sp1]
@@ -647,80 +980,43 @@ class TreeCrossBatchDataset(IterableDataset):
                         n_sc = 1
                     else:
                         n_sc = int(rng.integers(2, min(S, len(avail_p)) + 1))
-                    picked_p = rng.choice(avail_p, size=n_sc, replace=False)
+                    _fill_query_scans(bq, _pick_scans(avail_p, n_sc))
 
-                    drop_ce_bag = rng.random() < self.ce_dropout
-                    trunc_bag = rng.random() < self.trunc_prob
-                    quota = P // n_sc
-                    p_cursor = 0
-                    for s_i, p_row in enumerate(picked_p.tolist()):
-                        o_s, e_s = int(sp_part.peak_off[p_row]), int(sp_part.peak_off[p_row + 1])
-                        p_mz = np.asarray(sp_part.mz[o_s:e_s], dtype=np.float64)
-                        p_in = np.asarray(sp_part.inten[o_s:e_s], dtype=np.float32)
-                        p_an = np.asarray(sp_part.ann[o_s:e_s], dtype=np.uint8)
-                        pmz_s = float(idx.sp_precursor_mz[p_row])
-                        add_s = int(idx.sp_adduct_id[p_row])
-                        pol_s = int(idx.sp_polarity[p_row])
-                        ce_s = idx.sp_ce[p_row].copy()
-                        if drop_ce_bag:
-                            ce_s[:] = np.nan
-
-                        if len(p_in) == 0:
-                            continue
-                        p_lin = np.maximum(p_in, 0.0)
-                        if float(p_lin.sum()) <= 0.0:
-                            continue
-
-                        # Density-shift hardening on LINEAR intensity BEFORE sqrt (matches real 1% MS/MS floor!)
-                        if trunc_bag and len(p_lin) > 30:
-                            top_idx = np.argpartition(p_lin, -30)[-30:]
-                            keep = top_idx[p_lin[top_idx] >= 0.01 * p_lin.max()]
-                            if len(keep) < 2:
-                                keep = top_idx
-                            keep.sort()
-                            p_mz, p_lin, p_an = p_mz[keep], p_lin[keep], p_an[keep]
-
-                        # Unified sqrt(I)/sum(sqrt(I)) weights — 100% bit-exact parity with packed/spectra/w.npy!
-                        p_w = np.sqrt(p_lin)
-                        p_w = p_w / max(float(p_w.sum()), 1e-8)
-
-                        take = min(len(p_w), quota if s_i < n_sc - 1 else (P - p_cursor))
-                        if len(p_w) > take:
-                            sel = np.argpartition(p_w, -take)[-take:]
-                            sel.sort()
-                            p_mz, p_w, p_an = p_mz[sel], p_w[sel], p_an[sel]
-                        n_take = len(p_w)
-                        if n_take == 0 or p_cursor + n_take > P:
-                            continue
-
-                        s_valid[bq, s_i] = True
-                        s_add[bq, s_i] = max(add_s, 0)
-                        s_pol[bq, s_i] = pol_s
-                        s_ce[bq, s_i] = ce_s
-                        s_energy[bq, s_i] = _scan_energy_features(p_mz, p_w, pmz_s)
-                        if 0 <= add_s < len(idx.adduct_deltas):
-                            s_deltas[bq, s_i] = idx.adduct_deltas[add_s]
-
-                        sl = slice(p_cursor, p_cursor + n_take)
-                        mz[bq, sl] = p_mz
-                        pmz[bq, sl] = pmz_s
-                        w[bq, sl] = p_w
-                        peak_valid[bq, sl] = True
-                        scan_idx[bq, sl] = s_i
-                        adduct[bq, sl] = max(add_s, 0)
-                        polarity[bq, sl] = pol_s
-                        ce[bq, sl] = ce_s
-                        ann_rec[bq, sl] = p_an
-                        p_cursor += n_take
-
-            # Compute REAL bit-exact `annotate(cand_formula[bp], mz[p_idx], deltas[p_idx])` for swapped-perm queries!
-            # Matches `eval.py` `table_perm` 100% bit-for-bit (eliminates the `ann_zero` 1-bit dead-switch cheat!).
+            # Build single-source-of-truth `perm_q_idx` for paired unbiased anti-prior (`src_1 = closest-pmz`, `src_2 = random`):
+            # Covers 100% of single-owner groups (`u = 0..U_so-1`) plus `U_p - U_so` multi-owner groups!
             B_p = min(self.perm_queries, B_q) if (self.perm_queries > 0 and B_q > K) else 0
+            if K >= 2:
+                B_p = (B_p // K) * K
+            perm_q_idx = None
             perm_ann = None
             if B_p > 0:
+                perm_q_idx = np.zeros((B_p,), dtype=np.int64)
+                if K >= 2 and U >= 2:
+                    q_pmz = np.where(peak_valid, pmz, 0.0).sum(axis=1) / np.maximum(peak_valid.sum(axis=1), 1)
+                    grp_pmz = q_pmz.reshape(U, K).mean(axis=1)
+                    U_p = B_p // K
+                    for u in range(U_p):
+                        diffs = np.abs(grp_pmz - grp_pmz[u])
+                        diffs[u] = np.inf
+                        src_g1 = int(np.argmin(diffs))
+                        if U >= 3:
+                            others = [g_i for g_i in range(U) if g_i != u and g_i != src_g1]
+                            src_g2 = int(others[int(rng.integers(0, len(others)))])
+                        else:
+                            src_g2 = src_g1
+                        k1 = int(rng.integers(0, K))
+                        k2 = (k1 + 1) % K
+                        perm_q_idx[u * K + 0] = src_g1 * K + k1
+                        perm_q_idx[u * K + 1] = src_g2 * K + k2
+                        for kk in range(2, K):
+                            perm_q_idx[u * K + kk] = ((u + kk) % U) * K + (kk % K)
+                else:
+                    perm_q_idx = (np.arange(B_p, dtype=np.int64) + K) % B_q
+
+                # Bit-exact `annotate(cand_formula[bp], mz[src_q], deltas[src_q])` matching `eval.py` `table_perm` 100%!
                 perm_ann = np.zeros((B_p, P, N_ANN), dtype=np.int16)
                 for bp in range(B_p):
-                    src_q = (bp + K) % B_q
+                    src_q = int(perm_q_idx[bp])
                     fvec = bag_formula[bp]
                     if fvec.sum() <= 0:
                         continue
@@ -749,6 +1045,7 @@ class TreeCrossBatchDataset(IterableDataset):
                 "cand_hash": cand_hash,
                 "truth_slot": truth_slot,
                 "truth_hash": truth_hash,
+                "group_is_mo": group_is_mo,
                 "mz": mz,
                 "pmz": pmz,
                 "w": w,
@@ -766,13 +1063,15 @@ class TreeCrossBatchDataset(IterableDataset):
                 "s_energy": s_energy,
                 "s_deltas": s_deltas,
             }
+            if perm_q_idx is not None:
+                out_host["perm_q_idx"] = perm_q_idx
             if perm_ann is not None:
                 out_host["perm_ann"] = perm_ann
             yield out_host
 
 
 class GpuMoleculeStore:
-    """Compact device-resident store holding ONLY active clean corpus + decoy molecules (~3.9 GiB VRAM, 0 disk seeks)."""
+    """Compact device-resident store holding ALL active clean MO + SO corpus + decoy molecules (~5.4 GiB VRAM, 0 disk seeks)."""
 
     def __init__(
         self,
@@ -786,9 +1085,19 @@ class GpuMoleculeStore:
         chunk_mols: int = 128_000,
     ):
         self.device = device
+        act0 = (
+            np.concatenate([index.grp_owners.astype(np.int64), index.so_owners.astype(np.int64)])
+            if index.so_owners is not None and len(index.so_owners) > 0
+            else index.grp_owners.astype(np.int64)
+        )
+        act1 = (
+            np.concatenate([index.grp_decoys.astype(np.int64), index.so_decoys.astype(np.int64)])
+            if index.so_decoys is not None and len(index.so_decoys) > 0
+            else index.grp_decoys.astype(np.int64)
+        )
         active: dict[int, np.ndarray] = {
-            0: np.unique(index.grp_owners.astype(np.int64)),
-            1: np.unique(index.grp_decoys.astype(np.int64)),
+            0: np.unique(act0),
+            1: np.unique(act1),
         }
         parts: dict[int, MoleculePart] = {
             0: MoleculePart.open(Path(mols0_dir)),
@@ -1182,7 +1491,11 @@ class GpuFragmentAssembler:
         frag_atoms = torch.zeros((B_q * C, P, A), dtype=torch.uint8, device=dev)
 
         if B_p > 0:
-            perm_q_np = (np.arange(B_p, dtype=np.int64) + self.k_mem) % B_q
+            if "perm_q_idx" in host_batch:
+                perm_q_np = np.asarray(host_batch["perm_q_idx"], dtype=np.int64)[:B_p]
+                B_p = len(perm_q_np)
+            else:
+                perm_q_np = (np.arange(B_p, dtype=np.int64) + self.k_mem) % B_q
             out["perm_q_idx"] = torch.from_numpy(perm_q_np).to(dev)
             perm_frag_code = torch.zeros((B_p * C, P), dtype=torch.int32, device=dev)
             perm_frag_stat = torch.zeros((B_p * C, P, N_FRAGMENT_STATS), dtype=torch.float32, device=dev)
