@@ -17,6 +17,7 @@ from casmi.aligned.core_edit import (
     encode_core_edit,
     extract_non_oracle_cores,
     mol_element_counts,
+    sample_self_cores,
 )
 from casmi.aligned.decorator import CoreDecorator, DecoratorConfig
 from casmi.aligned.writer import N_ELEMENTS, Writer, WriterConfig, c_feat_dim, evidence_fields
@@ -316,4 +317,81 @@ def test_sample_batch_bf16_and_branched_carbonyl() -> None:
     seqs = ids[0]
     has_lp_eq = bool(((seqs[:, :-1] == lp) & (seqs[:, 1:] == eq)).any())
     assert has_lp_eq, "sample_batch must allow `=` right after `(` for branched carbonyls `C(=O)O`!"
+
+
+def test_sample_self_cores_deep_cuts_and_roundtrip() -> None:
+    """CoreDecorator-v2: verify `deep_cuts=True` extracts deeper cores (rem >= 10) on a heavy NP glycoside
+    and every extracted core round-trips losslessly through `encode_core_edit` -> `apply_edit_program`."""
+    # Quercetin-3-rutinoside (rutin, 43 heavy atoms, 610 Da): aglycone + disaccharide!
+    rutin = "O=c1c(OC2OC(COC3OC(C)C(O)C(O)C3O)C(O)C(O)C2O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12"
+    tmol = Chem.MolFromSmiles(rutin)
+    assert tmol is not None
+    rng = np.random.default_rng(123)
+    cores = sample_self_cores(tmol, rng, max_cores=4, min_frac=0.35, deep_cuts=True)
+    assert len(cores) == 4
+    rems = [tmol.GetNumHeavyAtoms() - c.GetNumHeavyAtoms() for c in cores]
+    assert max(rems) >= 12, f"deep_cuts should extract at least one deep rem>=12 core on rutin, got rems={rems}"
+    n_ok = 0
+    for cm in cores:
+        items = encode_core_edit(tmol, cm)
+        if items is not None:
+            recon = apply_edit_program(cm, items)
+            assert recon is not None
+            assert metric_key(Chem.MolToSmiles(recon, isomericSmiles=False)) == metric_key(rutin)
+            n_ok += 1
+    assert n_ok >= 3, f"expected >=3/4 deep cores to encode cleanly, got {n_ok}/4"
+
+    # Also verify `extract_non_oracle_cores(deep_strip=True, min_frac=0.35)` recovers deeper stripped cores
+    donors = [(0, "COc1cc(O)c2c(=O)c(OC3OC(CO)C(O)C(O)C3O)c(-c3ccc(O)c(OC)c3)oc2c1")]
+    f_q = mol_element_counts(tmol)
+    c_shallow = extract_non_oracle_cores(donors, f_q, max_cores=16, min_frac=0.40, deep_strip=False)
+    c_deep = extract_non_oracle_cores(donors, f_q, max_cores=16, min_frac=0.35, deep_strip=True)
+    assert len(c_deep) >= len(c_shallow)
+    assert len(c_deep) >= 1
+
+
+def test_load_writer_for_decorator_strips_formula_head() -> None:
+    """CoreDecorator-v2: warm-starting from an `analog_v5` checkpoint (`formula_head=True`) strips
+    `formula_head.*`, `formula_unknown`, and `adduct_line` cleanly with zero unused parameters."""
+    from dataclasses import asdict
+    from scripts.aligned.train_core_decorator import load_writer_for_decorator
+
+    vocab = _small_vocab()
+    base_cfg = WriterConfig(
+        vocab=len(vocab.tokens),
+        pad=vocab.pad,
+        d=64,
+        heads=4,
+        enc_layers=2,
+        dec_layers=2,
+        ffn_mult=2,
+        max_len=64,
+        spectra=2,
+        peaks=8,
+        d_alt=16,
+        mass_bands=8,
+        sources=2,
+        energies=4,
+        lossless=True,
+        context=2,
+        context_layers=1,
+        context_v2=True,
+        formula_head=True,
+    )
+    w_v5 = Writer(base_cfg, vocab)
+    fake_ckpt = {"config": asdict(base_cfg), "model": w_v5.state_dict()}
+
+    loaded, wcfg = load_writer_for_decorator(fake_ckpt, vocab)
+    assert wcfg.formula_head is False
+    assert loaded.formula_head is None
+    assert loaded.formula_unknown is None
+    assert not hasattr(loaded, "adduct_line")
+    # Every surviving parameter matches w_v5 bitwise!
+    v5_sd = w_v5.state_dict()
+    for k, v in loaded.state_dict().items():
+        assert torch.equal(v, v5_sd[k]), f"mismatch on parameter {k}"
+    # And CoreDecorator builds cleanly on top!
+    dec = CoreDecorator(loaded, vocab, DecoratorConfig(core_layers=1, max_core=16, max_edit_len=24))
+    assert dec.writer.config.formula_head is False
+
 

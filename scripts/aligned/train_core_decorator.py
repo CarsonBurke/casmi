@@ -17,7 +17,7 @@ import mmap
 import os
 import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -61,6 +61,7 @@ from casmi.aligned.writer import (  # noqa: E402
 from casmi.chem import ELEMENT_MASSES  # noqa: E402
 from casmi.checkpoint import save_atomic  # noqa: E402
 from casmi.cuda_graph import use_expandable_segments  # noqa: E402
+from casmi.denovo.tokens import Vocab  # noqa: E402
 from casmi.optim import Muon  # noqa: E402
 from casmi.training import EMA, Waited, device_lrs, lr_at, param_groups, set_lr_scale  # noqa: E402
 
@@ -73,6 +74,24 @@ DEFAULT_INIT = ROOT / "data/tmp/writer_analog_20261124/runs/analog_v4_24k/best.p
 DEFAULT_OUT = ROOT / "data/tmp/writer_analog_20261124/runs/core_decorator_v1"
 
 CTX_LEN = 128  # matches `context_len(162)` at eval time so 97..128-token heavy NP analogs are never dropped!
+STRIP_FOR_DECORATOR_PREFIXES = ("formula_head.", "formula_unknown", "adduct_line")
+
+
+def load_writer_for_decorator(init_ckpt: dict, vocab: Vocab) -> tuple[Writer, WriterConfig]:
+    """Load a pretrained `Writer` checkpoint for `CoreDecorator`, stripping any unused `FormulaHead` weights
+    (e.g. when warm-starting from `analog_v5b_falsifier/best.pt`) so Muon/compile see zero unused parameters."""
+    wcfg = config_of(init_ckpt["config"])
+    state = init_ckpt["model"]
+    if wcfg.formula_head:
+        wcfg = replace(wcfg, formula_head=False)
+        state = {
+            k: v
+            for k, v in state.items()
+            if not any(k == p or k.startswith(p) for p in STRIP_FOR_DECORATOR_PREFIXES)
+        }
+    writer = Writer(wcfg, vocab)
+    writer.load_state_dict(state, strict=True)
+    return writer, wcfg
 
 
 @dataclass
@@ -92,14 +111,19 @@ class TrainRecipe:
     eval_every: int = 500
     log_every: int = 100
     ce_drop_p: float = 0.15
+    single_scan_p: float = 0.0
+    aug_rate: float = 0.50
     ctx_keep_p: float = 0.65
+    synth_share: float = 0.50
+    heavy_share: float = 0.0
+    deep_rem_share: float = 0.0
     seed: int = 20261126
     workers: int = 4
     core_layers: int = 3
 
 
 class CoreEditStore:
-    """Memory-mapped reader for `core_edit_v1_clean`."""
+    """Memory-mapped reader for `core_edit_v1_clean` / `core_edit_v2_clean`."""
 
     def __init__(self, path: Path):
         self.path = Path(path)
@@ -114,6 +138,10 @@ class CoreEditStore:
         self.train_src_row = np.load(self.path / "train_src_row.npy", mmap_mode="r")
         self.train_core_id = np.load(self.path / "train_core_id.npy", mmap_mode="r")
         self.train_edit_tok = np.load(self.path / "train_edit_tok.npy", mmap_mode="r")
+        rem_p = self.path / "train_rem_heavy.npy"
+        mass_p = self.path / "train_mass.npy"
+        self.train_rem_heavy = np.load(rem_p, mmap_mode="r") if rem_p.exists() else None
+        self.train_mass = np.load(mass_p, mmap_mode="r") if mass_p.exists() else None
         self.s1_q_idx = np.load(self.path / "s1_q_idx.npy", mmap_mode="r")
         self.s1_core_id = np.load(self.path / "s1_core_id.npy", mmap_mode="r")
         self.s1_edit_tok = np.load(self.path / "s1_edit_tok.npy", mmap_mode="r")
@@ -167,7 +195,12 @@ class CoreEditBatches(torch.utils.data.IterableDataset):
         seed: int,
         start: int = 0,
         ce_drop_p: float = 0.15,
+        single_scan_p: float = 0.0,
+        aug_rate: float = 0.50,
         ctx_keep_p: float = 0.65,
+        synth_share: float = 0.50,
+        heavy_share: float = 0.0,
+        deep_rem_share: float = 0.0,
     ):
         self.pack_path = pack_path
         self.synth_path = synth_path
@@ -179,7 +212,12 @@ class CoreEditBatches(torch.utils.data.IterableDataset):
         self.seed = seed
         self.start = start
         self.ce_drop_p = ce_drop_p
+        self.single_scan_p = single_scan_p
+        self.aug_rate = aug_rate
         self.ctx_keep_p = ctx_keep_p
+        self.synth_share = synth_share
+        self.heavy_share = heavy_share
+        self.deep_rem_share = deep_rem_share
         self._ready = False
 
     def _prepare(self) -> None:
@@ -213,6 +251,18 @@ class CoreEditBatches(torch.utils.data.IterableDataset):
             if self.cfg.context > 0
             else None
         )
+        if self.synth_an is not None:
+            n_synth_rows = len(self.synth_source.store.present)
+            assert len(self.synth_an.iso_nb) == n_synth_rows and len(self.synth_an.lib_nb) == n_synth_rows, (
+                f"synth/synth_analog row count mismatch: {n_synth_rows} vs iso={len(self.synth_an.iso_nb)} lib={len(self.synth_an.lib_nb)}"
+            )
+            sb_dig = self.synth_an.meta.get("synth_build_digest")
+            sb_path = self.synth_path / "build.json"
+            if sb_dig and sb_path.exists():
+                from casmi import receipt
+                assert sb_dig == receipt.file_digest(sb_path), (
+                    f"synth_analog {self.synth_analog_path} was not built from synth store {self.synth_path}!"
+                )
 
         # Partition train pairs into measured (kind=0, split e180 vs other!) and synth NP (kind=1)
         sk = np.asarray(self.edit.train_src_kind)
@@ -223,6 +273,44 @@ class CoreEditBatches(torch.utils.data.IterableDataset):
         self.meas_e180 = meas_idx[meas_e180_flag]
         self.meas_other = meas_idx[~meas_e180_flag]
         self.synth_idx = np.flatnonzero(sk == 1)
+
+        # Optional heavy-NP (>=450 Da) and deep-edit (rem >= 10) stratification pools on synth_idx
+        self._synth_pools: list[tuple[np.ndarray, float]] = []
+        use_h = self.heavy_share > 0.0 and self.edit.train_mass is not None
+        use_d = self.deep_rem_share > 0.0 and self.edit.train_rem_heavy is not None
+        if use_h or use_d:
+            s_heavy = (
+                np.asarray(self.edit.train_mass[self.synth_idx]) >= 450.0
+                if use_h
+                else np.ones(len(self.synth_idx), dtype=bool)
+            )
+            s_deep = (
+                np.asarray(self.edit.train_rem_heavy[self.synth_idx]) >= 10
+                if use_d
+                else np.ones(len(self.synth_idx), dtype=bool)
+            )
+            if use_h and use_d:
+                cand = [
+                    (self.synth_idx[s_heavy & s_deep], self.heavy_share * self.deep_rem_share),
+                    (self.synth_idx[s_heavy & ~s_deep], self.heavy_share * (1.0 - self.deep_rem_share)),
+                    (self.synth_idx[~s_heavy & s_deep], (1.0 - self.heavy_share) * self.deep_rem_share),
+                    (self.synth_idx[~s_heavy & ~s_deep], (1.0 - self.heavy_share) * (1.0 - self.deep_rem_share)),
+                ]
+            elif use_h:
+                cand = [
+                    (self.synth_idx[s_heavy], self.heavy_share),
+                    (self.synth_idx[~s_heavy], 1.0 - self.heavy_share),
+                ]
+            else:
+                cand = [
+                    (self.synth_idx[s_deep], self.deep_rem_share),
+                    (self.synth_idx[~s_deep], 1.0 - self.deep_rem_share),
+                ]
+            non_empty = [(p, w) for p, w in cand if len(p) > 0 and w > 0.0]
+            w_tot = sum(w for _, w in non_empty)
+            if non_empty and w_tot > 0.0:
+                self._synth_pools = [(p, w / w_tot) for p, w in non_empty]
+
         self._prefetch = _BatchPrefetcher(pack, self.synth_source.store, self.analog)
         self._adj_fd: tuple[int, int, int] | None = None
         if hasattr(os, "posix_fadvise"):
@@ -232,21 +320,43 @@ class CoreEditBatches(torch.utils.data.IterableDataset):
                 self._adj_fd = (os.open(p, os.O_RDONLY), self.edit.adj.strides[0], hdr)
         self._ready = True
 
+    def __del__(self) -> None:
+        adj_fd = getattr(self, "_adj_fd", None)
+        if adj_fd is not None:
+            try:
+                os.close(adj_fd[0])
+            except OSError:
+                pass
+            self._adj_fd = None
+
+    def _draw_synth(self, rng: np.random.Generator, n_synth: int) -> np.ndarray:
+        if not self._synth_pools:
+            return self.synth_idx[rng.integers(len(self.synth_idx), size=n_synth)]
+        picks = []
+        rem = n_synth
+        for k_i, (pool, w) in enumerate(self._synth_pools):
+            cnt = rem if k_i == len(self._synth_pools) - 1 else min(rem, int(round(n_synth * w)))
+            if cnt > 0:
+                picks.append(pool[rng.integers(len(pool), size=cnt)])
+                rem -= cnt
+        return np.concatenate(picks) if picks else self.synth_idx[rng.integers(len(self.synth_idx), size=n_synth)]
+
     def _make_batch(self, step_n: int) -> dict[str, np.ndarray]:
         rng = np.random.default_rng([self.seed, step_n])
         B = self.batch_size
-        n_meas = B // 2
-        n_synth = B - n_meas
+        n_synth = int(round(B * self.synth_share))
+        n_meas = B - n_synth
         v = _alloc_batch(B, self.cfg, self.pad)
         ev_tgt = _targets_lossless(v)
         c = self.cfg
 
-        # Pick measured pairs (50% e180, 50% other) and synth NP pairs
-        n_e = n_meas // 2
-        p_e = self.meas_e180[rng.integers(len(self.meas_e180), size=n_e)] if len(self.meas_e180) else np.empty(0, np.int64)
-        p_o = self.meas_other[rng.integers(len(self.meas_other), size=n_meas - len(p_e))]
+        # Pick measured pairs (35% e180 / 65% other when heavy-stratified so scarce heavy E180 isn't replayed; else 50/50)
+        e180_frac = 0.35 if self.heavy_share > 0.0 else 0.50
+        n_e = int(round(n_meas * e180_frac))
+        p_e = self.meas_e180[rng.integers(len(self.meas_e180), size=n_e)] if len(self.meas_e180) and n_e > 0 else np.empty(0, np.int64)
+        p_o = self.meas_other[rng.integers(len(self.meas_other), size=n_meas - len(p_e))] if n_meas > len(p_e) else np.empty(0, np.int64)
         meas_picks = np.concatenate([p_e, p_o])
-        synth_picks = self.synth_idx[rng.integers(len(self.synth_idx), size=n_synth)]
+        synth_picks = self._draw_synth(rng, n_synth)
         all_picks = np.concatenate([meas_picks, synth_picks])
         cids = np.asarray(self.edit.train_core_id[all_picks], dtype=np.int64)
 
@@ -260,11 +370,14 @@ class CoreEditBatches(torch.utils.data.IterableDataset):
             mi = int(np.searchsorted(self.train_mols, int(meas_mols[i])))
             a, b = int(self.train_off[mi]), int(self.train_off[mi + 1])
             avail = self.train_rows[a:b]
-            k_want = int(rng.choice(len(self.counts), p=self.counts))
-            k = max(1, min(k_want, len(avail), c.spectra))
+            if self.single_scan_p > 0.0 and rng.random() < self.single_scan_p:
+                k = 1
+            else:
+                k_want = int(rng.choice(len(self.counts), p=self.counts))
+                k = max(1, min(k_want, len(avail), c.spectra))
             chosen = avail if k == len(avail) else avail[rng.choice(len(avail), size=k, replace=False)]
             meas_chosen.append(chosen)
-            meas_aug.append(draw_aug(rng, k))
+            meas_aug.append(draw_aug(rng, k, aug_rate=self.aug_rate))
 
         synth_prs = np.asarray(self.edit.train_src_row[synth_picks], dtype=np.int64)
         synth_plans: list[tuple[int, list[tuple]]] = []
@@ -273,7 +386,7 @@ class CoreEditBatches(torch.utils.data.IterableDataset):
         synth_ctx_lib = rng.random(n_synth) < 0.50
         for j in range(n_synth):
             pr = int(synth_prs[j])
-            synth_plans.append((pr, self.synth_source.plan(pr, rng)))
+            synth_plans.append((pr, self.synth_source.plan(pr, rng, single_scan_p=self.single_scan_p)))
 
         # Parallel NVMe prefetch: core adj + measured scans + synth ions/templates + analog neighbors
         if self._adj_fd is not None:
@@ -285,6 +398,15 @@ class CoreEditBatches(torch.utils.data.IterableDataset):
         self._prefetch.prefetch_synth_slots(self.pack.peak_off, synth_plans)
         if self.analog is not None:
             self._prefetch.prefetch_train_nb(meas_mols[meas_do_ctx])
+            an_mols: list[np.ndarray] = []
+            for m in meas_mols[meas_do_ctx].tolist():
+                an_mols.append(np.asarray(self.analog.train_nb[m], dtype=np.int32))
+            if self.synth_an is not None:
+                for j in np.flatnonzero(synth_do_ctx & synth_ctx_lib).tolist():
+                    pos = self.synth_source.store.position(int(synth_prs[j]))
+                    an_mols.append(np.asarray(self.synth_an.lib_nb[pos], dtype=np.int32))
+            if an_mols:
+                self._prefetch.prefetch_analog_mols(self.analog.cc_off, an_mols)
 
         # Copy core graphs + edit tokens in vectorized bulk
         v["atom_z"][:] = self.edit.atom_z[cids]
@@ -318,7 +440,7 @@ class CoreEditBatches(torch.utils.data.IterableDataset):
             i = n_meas + j
             pr, slots = synth_plans[j]
             v["formula"][i] = self.prior_formula[pr]
-            drop_iso = self.synth_source.fill_planned(v, i, slots, rng)
+            drop_iso = self.synth_source.fill_planned(v, i, slots, rng, aug_rate=self.aug_rate)
             annotate(v, i, v["formula"][i], self.deltas, isotopes=True)
             if drop_iso:
                 drop_iso_row(i, v["p_slot"], v["p_mz"], v["p_w"], v["p_sw"], v["p_n"], v["p_alt"], v["p_err"], v["p_kind"])
@@ -528,6 +650,12 @@ def main() -> None:
     ap.add_argument("--backbone-lr-mult", type=float, default=0.15)
     ap.add_argument("--decay", type=int, default=1_500)
     ap.add_argument("--eval-every", type=int, default=500)
+    ap.add_argument("--ce-drop-p", type=float, default=0.15)
+    ap.add_argument("--single-scan-p", type=float, default=0.0)
+    ap.add_argument("--aug-rate", type=float, default=0.50)
+    ap.add_argument("--synth-share", type=float, default=0.50)
+    ap.add_argument("--heavy-share", type=float, default=0.0)
+    ap.add_argument("--deep-rem-share", type=float, default=0.0)
     ap.add_argument("--no-compile", action="store_true")
     args = ap.parse_args()
 
@@ -542,6 +670,12 @@ def main() -> None:
         backbone_lr_mult=args.backbone_lr_mult,
         decay=args.decay,
         eval_every=args.eval_every,
+        ce_drop_p=args.ce_drop_p,
+        single_scan_p=args.single_scan_p,
+        aug_rate=args.aug_rate,
+        synth_share=args.synth_share,
+        heavy_share=args.heavy_share,
+        deep_rem_share=args.deep_rem_share,
         workers=min(args.workers, max(1, compile_cache.grant())),
     )
 
@@ -554,9 +688,8 @@ def main() -> None:
     analog = AnalogStore(args.analog_store)
 
     init_ckpt = torch.load(args.init, map_location="cpu", weights_only=False)
-    wcfg = config_of(init_ckpt["config"])
-    writer = Writer(wcfg, pack.vocab)
-    writer.load_state_dict(init_ckpt["model"], strict=True)
+    writer, wcfg = load_writer_for_decorator(init_ckpt, pack.vocab)
+    del init_ckpt
     dcfg = DecoratorConfig(core_layers=recipe.core_layers, max_core=MAX_CORE_ATOMS, max_edit_len=MAX_EDIT_LEN)
     model = CoreDecorator(writer, pack.vocab, dcfg).to(device)
 
@@ -636,7 +769,10 @@ def main() -> None:
 
     ds = CoreEditBatches(
         args.pack, args.synth, args.analog_store, args.synth_analog, args.edit_store,
-        wcfg, recipe.batch_size, recipe.seed, start=step, ce_drop_p=recipe.ce_drop_p, ctx_keep_p=recipe.ctx_keep_p,
+        wcfg, recipe.batch_size, recipe.seed, start=step,
+        ce_drop_p=recipe.ce_drop_p, single_scan_p=recipe.single_scan_p, aug_rate=recipe.aug_rate,
+        ctx_keep_p=recipe.ctx_keep_p, synth_share=recipe.synth_share,
+        heavy_share=recipe.heavy_share, deep_rem_share=recipe.deep_rem_share,
     )
     loader = torch.utils.data.DataLoader(
         ds,
