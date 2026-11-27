@@ -150,6 +150,7 @@ class IsoFormerConfig:
     q_strip_density: bool = False  # True: strip raw_peaks, rank_frac, log_rank from peak_in (blocks e180 density shortcut!)
     d_con: int = 256  # MolContrastiveHead embedding dim (256 legacy; 512 matches S1-P)
     fp_hidden: int = 0  # >0: dense bf16 GEMM 2-layer CountFP MLP hidden dim (e.g. 1536); 0 = legacy embedding_bag
+    fp_mlp_dropout: float = 0.0  # >0: hidden dropout inside fp_mlp (matches S1-P MoleculeEncoder regularization)
     con_zero_init_mol: bool = False  # True: zero-init mol_proj[-1] so pretrained FP contrastive is bit-exact at step 0
     con_init_scale: float = 0.0  # initial scalar value of MolContrastiveHead.direct_con_scale
     use_omni_readout: bool = False  # True: fuse frozen pretrained Omni v4 Readout R_cell as gated anchor + ctx gaps
@@ -1319,6 +1320,7 @@ class IsoFormer(nn.Module):
                     use_absent=cfg.use_absent_head,
                     use_count_fp=cfg.mol_contrastive_fp,
                     fp_hidden=cfg.fp_hidden,
+                    fp_mlp_dropout=cfg.fp_mlp_dropout,
                     con_zero_init_mol=cfg.con_zero_init_mol,
                     con_init_scale=cfg.con_init_scale,
                 )

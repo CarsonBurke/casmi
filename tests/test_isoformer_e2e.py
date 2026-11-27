@@ -723,3 +723,93 @@ def test_wide_qbag_density_strip_dense_fp_omni_readout_and_scalar_lr():
         o_eval_ro = m_drop(bb_ro, bag_fp)
         o_eval_none = m_drop(bb, bag_fp)
         assert (o_eval_ro.score - o_eval_none.score).abs().max() > 1e-3, "omni_r_dropout must NOT fire in eval()"
+
+
+def test_decoupled_backbone_grad_clip_and_s2_accum_hygiene():
+    """Verify backbone_max_grad_norm clips backbone independently so huge backbone spikes never starve IsoFormer."""
+    from casmi.isoformer.train import EMA, _FitParts, _update
+    from casmi.isoformer.train_s3 import Stage3TrainConfig, _stage3_optimizer_config
+
+    # Legacy receipt hygiene
+    opt0 = _stage3_optimizer_config(Stage3TrainConfig())
+    for k in ("backbone_max_grad_norm", "s2_accum", "shuffle_s2"):
+        assert k not in opt0
+    opt1 = _stage3_optimizer_config(Stage3TrainConfig(backbone_max_grad_norm=0.5, s2_accum=2, shuffle_s2=True))
+    assert opt1["backbone_max_grad_norm"] == 0.5 and opt1["s2_accum"] == 2 and opt1["shuffle_s2"] is True
+
+    # Decoupled vs joint clipping: bb grad=100.0, iso grad=0.5
+    def _run_step(bb_clip: float) -> tuple[float, float]:
+        iso_p = torch.nn.Parameter(torch.zeros(4))
+        bb_p = torch.nn.Parameter(torch.zeros(4))
+        iso_p.grad = torch.full((4,), 0.25)  # norm = 0.5
+        bb_p.grad = torch.full((4,), 50.0)   # norm = 100.0
+        opt = torch.optim.SGD([iso_p, bb_p], lr=1.0)
+        from casmi.training import device_lrs
+        device_lrs([opt])
+        parts = _FitParts(
+            model=torch.nn.Linear(1, 1),
+            backbone=None,
+            params=[iso_p, bb_p],
+            opts=[opt],
+            selected={"structure.encoder.mol.w": bb_p},
+            anchors=(),
+            sha256=None,
+        )
+        ema = EMA(parts.params, decay=0.9)
+        cfg = Stage3TrainConfig(lr=1.0, max_grad_norm=1.0, backbone_max_grad_norm=bb_clip)
+        _update(parts, ema, cfg, 1.0, diagnostics=True)
+        return float(iso_p.detach().norm()), float(bb_p.detach().norm())
+
+    iso_joint, bb_joint = _run_step(0.0)
+    iso_dec, bb_dec = _run_step(0.5)
+    # Under joint clip: iso_p step was crushed ~100x to 0.005!
+    assert iso_joint < 0.01
+    # Under decoupled clip: iso_p takes its FULL uncrushed 0.5 step while bb_p is cleanly capped at 0.5!
+    assert abs(iso_dec - 0.5) < 1e-5, f"Decoupled clip starved IsoFormer: {iso_dec}"
+    assert abs(bb_dec - 0.5) < 1e-5, f"Decoupled clip failed to cap backbone at 0.5: {bb_dec}"
+
+
+def test_pretrain_qbag_v2_dropout_sigreg_max_tau_and_csr_gather():
+    """Verify fp_mlp_dropout, SIGReg isotropy loss, max_log_tau cap, and Numba decoy CSR gather."""
+    import numpy as np
+
+    from casmi.inverse.objectives import SIGReg
+    from casmi.isoformer.contrastive import MolContrastiveHead
+    from casmi.isoformer.pretrain_qbag import _gather_csr_numba, compute_pretrain_loss
+
+    # 1. fp_mlp_dropout=0 keeps exact 7-layer legacy Sequential; >0 inserts 2 Dropout layers cleanly
+    h0 = MolContrastiveHead(64, 64, d_con=32, use_count_fp=True, fp_hidden=64, fp_mlp_dropout=0.0)
+    h1 = MolContrastiveHead(64, 64, d_con=32, use_count_fp=True, fp_hidden=64, fp_mlp_dropout=0.15)
+    assert len(h0.fp_mlp) == 7 and len(h1.fp_mlp) == 9
+
+    # 2. _gather_csr_numba exactness
+    off = np.array([0, 2, 2, 5], dtype=np.int64)
+    idx = np.array([3, 9, 1, 4, 7], dtype=np.uint16)
+    val = np.array([2, 1, 5, 3, 2], dtype=np.uint8)
+    g_idx, g_val, g_off = _gather_csr_numba(np.array([2, 1, 0], dtype=np.int64), off, idx, val)
+    assert g_off.tolist() == [0, 3, 3, 5]
+    assert g_idx.tolist() == [1, 4, 7, 3, 9]
+    assert g_val.tolist() == [5, 3, 2, 2, 1]
+
+    # 3. compute_pretrain_loss with csls_alpha=0.0, SIGReg, and max_log_tau=3.2
+    torch.manual_seed(0)
+    raw_s = torch.randn(8, 32, requires_grad=True)
+    raw_m = torch.randn(16, 32, requires_grad=True)
+    z_s = torch.nn.functional.normalize(raw_s, dim=-1)
+    z_m = torch.nn.functional.normalize(raw_m, dim=-1)
+    log_tau = torch.tensor(5.0, requires_grad=True)  # above max_log_tau=3.2
+    pg = torch.tensor([0, 0, 1, 1, 2, 2, 3, 3])
+    ph = torch.arange(8)
+    mg = torch.cat([pg, pg])
+    mh = torch.arange(16)
+    loss, stats = compute_pretrain_loss(
+        z_s, raw_s, z_m, log_tau, pg, ph, mg, mh,
+        csls_alpha=0.0, iso_weight=0.5, gauge_weight=0.25,
+        max_log_tau=3.2, raw_mol=raw_m, sigreg=SIGReg(slices=16), sigreg_weight=0.05,
+        bit_head=None, bit_weight=0.0,
+    )
+    assert torch.isfinite(loss)
+    assert abs(float(stats["tau"].item()) - float(torch.exp(torch.tensor(3.2)).item())) < 1e-3
+    assert float(stats["sig"].item()) > 0.0
+    loss.backward()
+    assert raw_s.grad is not None and raw_m.grad is not None and torch.isfinite(raw_s.grad).all()
