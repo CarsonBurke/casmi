@@ -3709,3 +3709,11 @@ The continuation arms reuse the same positive epoch and feature columns.
 weights and terminal receipts. The matched monoisotopic and isotope-only
 held reads are under `data/tmp/forward_v31_20261126/`.
 [Continuation ablation](experiments/2026-11-26_forward-v3_continuation-ablation.md)
+
+`data/tmp/forward_v3_20261126/c3-k16/prep/` holds the independent candidate
+and acquisition admission for the frozen writer's NP500 and clean-z K16
+prefixes (about 205 MiB). `scripts/forward_v3/c3.py` projects the existing
+native features, candidates, counts and scans. The native forward scorer
+consumes the signed packs. The CPU C3 report reuses their exact candidate
+and query identities for matching, exposure reads, and reciprocal ranks.
+[C3 K16 diagnostic](experiments/2026-11-26_forward-v3_c3-k16.md)
