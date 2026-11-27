@@ -284,6 +284,7 @@ def test_transitive_script_closure_covers_v7_imports():
     for required in (
         "kaggle/writer/c3_v7_infer.py",
         "kaggle/writer/c3_v7_pipeline.py",
+        "kaggle/writer/v7_stage2_infer.py",
         "scripts/aligned/w1_c3_rescue.py",
         "scripts/aligned/eval_core_decorator.py",
         "scripts/aligned/build_synth_v4_clean.py",
@@ -292,3 +293,130 @@ def test_transitive_script_closure_covers_v7_imports():
         "scripts/stage2_v5/features.py",
     ):
         assert required in closure, f"missing transitive dependency: {required}"
+
+
+def test_e2e_table_perm_hard_release_gate(tmp_path):
+    from scripts.kaggle.c3_stage_v7_bundle import E2E_TABLE_PERM_MAX, stage_v7
+
+    assert E2E_TABLE_PERM_MAX == 0.100
+    # 1. Missing e2e_table_perm MUST fail under release_ready=True
+    with pytest.raises(ValueError, match="HARD RELEASE GATE FAILED"):
+        stage_v7(out=tmp_path / "pkg1", release_ready=True, e2e_table_perm=None)
+    # 2. E2E v10 / v10.1 (0.1067 / 0.1078) MUST fail under release_ready=True
+    with pytest.raises(ValueError, match="HARD RELEASE GATE FAILED"):
+        stage_v7(out=tmp_path / "pkg2", release_ready=True, e2e_table_perm=0.1067)
+    with pytest.raises(ValueError, match="HARD RELEASE GATE FAILED"):
+        stage_v7(out=tmp_path / "pkg3", release_ready=True, e2e_table_perm=0.1078)
+
+
+def test_c3_v7_precomputed_stage2_db_tops_reuse_and_fallback():
+    from c3_v7_infer import _extract_precomputed_db_tops
+
+    parent = pl.DataFrame({
+        "qid": [1, 1, 1, 2, 2],
+        "ik14": ["A", "B", "C", "D", "E"],
+        "smiles": ["CCO", "CCC", "CCN", "CCCC", "CCCO"],
+        "formula": ["C2H6O", "C3H8", "C2H7N", "C4H10", "C3H8O"],
+        "score": [3.0, 2.0, 1.0, 5.0, 4.0],
+        "writer_v5": [-5.0, -3.2, -4.1, -6.0, -2.5],
+        "writer": [-5.5, -3.8, -4.0, -6.2, -2.9],
+    })
+    res = _extract_precomputed_db_tops(parent, [1, 2])
+    assert res is not None
+    by_q = {int(r["qid"]): (r["db_v5_top"], r["db_v4_top"]) for r in res.to_dicts()}
+    assert by_q[1] == (-3.2, -3.8)
+    assert by_q[2] == (-2.5, -2.9)
+
+    # Missing column -> fallback (returns None)
+    assert _extract_precomputed_db_tops(parent.drop("writer_v5"), [1, 2]) is None
+    # Incomplete finite values for one query -> fallback (returns None)
+    bad = parent.with_columns(pl.when(pl.col("qid") == 2).then(float("nan")).otherwise(pl.col("writer_v5")).alias("writer_v5"))
+    assert _extract_precomputed_db_tops(bad, [1, 2]) is None
+
+
+def test_packed_run_sdpa_bucketed_chunked_exact_parity_and_padding_skip():
+    import torch
+    import torch.nn.functional as F
+
+    from casmi.forward.cascade import _packed_run_sdpa
+
+    torch.manual_seed(0)
+    # Heterogeneous run lengths: small (5, 19), medium (73), large (310), plus a huge padding run (400)
+    lens = [5, 19, 73, 310, 400]
+    run = torch.cat([torch.full((c,), i, dtype=torch.int32) for i, c in enumerate(lens)])
+    valid = run != 4  # last run is pure padding
+    N, H, hd = int(run.numel()), 4, 16
+    q = torch.randn(1, H, N, hd)
+    k = torch.randn(1, H, N, hd)
+    v = torch.randn(1, H, N, hd)
+
+    # Dense exact reference
+    mask = (run[:, None] == run[None, :])[None, None]
+    ref = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+
+    # 1. valid=None matches dense reference on EVERY slot (including padding run)
+    got_all = _packed_run_sdpa(q, k, v, run)
+    torch.testing.assert_close(got_all, ref, atol=1e-5, rtol=1e-5)
+
+    # 2. valid=mask matches dense reference on ALL valid slots and zeroes padding run
+    got_valid = _packed_run_sdpa(q, k, v, run, valid=valid)
+    torch.testing.assert_close(got_valid[:, :, valid, :], ref[:, :, valid, :], atol=1e-5, rtol=1e-5)
+    assert float(got_valid[:, :, ~valid, :].abs().max()) == 0.0
+
+    # 3. Mixed Half/Float dtypes (reproducing T4 FP16 autocast rms_norm mismatch) must stay aligned & finite
+    got_mixed = _packed_run_sdpa(q.half(), k.float(), v.half(), run, valid=valid)
+    assert got_mixed.dtype == torch.float16
+    assert torch.isfinite(got_mixed).all()
+    torch.testing.assert_close(got_mixed[:, :, valid, :].float(), ref[:, :, valid, :], atol=5e-3, rtol=5e-3)
+
+    # 4. Cached sdpa_plan built once per batch produces bit-exact identical output across layers
+    from casmi.forward.cascade import _build_packed_sdpa_plan
+
+    plan = _build_packed_sdpa_plan(run, valid=valid, h_ref=H)
+    got_planned = _packed_run_sdpa(q, k, v, run, valid=valid, plan=plan)
+    torch.testing.assert_close(got_planned, got_valid, atol=0.0, rtol=0.0)
+
+
+def test_extract_two_tier_cores_handles_ez_bond_stereo_cleanly():
+    from casmi.aligned.core_edit import extract_two_tier_cores
+    from casmi.inverse.annotate import formula_counts
+
+    donors = [
+        (0, r"C/C=C/c1ccc(OC)cc1"),
+        (1, r"CC(=O)O/C=C\c1ccc(O)c(OC)c1"),
+        (2, r"CC1=C/C=C/C(C)=C\C=C\C(C)=C\C(=O)O1"),
+    ]
+    f_q = formula_counts(["C16H20O4"])[0].astype(np.int16)
+    cores = extract_two_tier_cores(donors, f_q, max_cores=8, close_frac=0.40, deep_frac=0.25)
+    assert len(cores) > 0
+    assert all(isinstance(cs, str) and len(cs) > 0 for cs, _, _, _ in cores)
+
+
+def test_v7_stage2_preserves_stage1_s1_aliases_before_forward_overwrite():
+    from v7_stage2_infer import _attach_stage1_aliases
+
+    proposals = pl.DataFrame({
+        "qid": [1, 1],
+        "ik14": ["A", "B"],
+        "inv_max": [0.9, 0.4],
+        "lib_sim_max": [0.8, 0.1],
+        "lib_frag_max": [0.7, 0.2],
+        "ana_max": [0.6, 0.3],
+        "ana_wmean": [0.55, 0.25],
+        "fwd_ll": [-12.0, -25.0],
+        "fwd_explained": [0.65, 0.20],
+    })
+    aliased = _attach_stage1_aliases(proposals).drop(["fwd_ll", "fwd_explained"]).with_columns(
+        pl.Series("fwd_ll", [-4.0, -18.0]),
+        pl.Series("fwd_explained", [0.92, 0.35]),
+    )
+    assert aliased["s1_inv_max"].to_list() == [0.9, 0.4]
+    assert aliased["s1_lib_sim_max"].to_list() == [0.8, 0.1]
+    assert aliased["s1_lib_frag_max"].to_list() == [0.7, 0.2]
+    assert aliased["s1_ana_max"].to_list() == [0.6, 0.3]
+    assert aliased["s1_ana_wmean"].to_list() == [0.55, 0.25]
+    # Stage-1 forward values MUST remain distinct from new Forward-v4.5 values!
+    assert aliased["s1_fwd_ll"].to_list() == [-12.0, -25.0]
+    assert aliased["fwd_ll"].to_list() == [-4.0, -18.0]
+    assert aliased["s1_fwd_explained"].to_list() == [0.65, 0.20]
+    assert aliased["in_k128"].to_list() == [1.0, 1.0]

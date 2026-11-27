@@ -231,9 +231,11 @@ def run_full_rehearsal(
     route_df.write_parquet(route_path)
     admitted = acquire(route_df, readable, domains, ce).with_columns(pl.lit(True).alias("admit"))
 
-    parent_for_c3 = s2_ranked.select(
-        pl.col("qid").cast(pl.UInt32), "ik14", "smiles", "formula", pl.col("score").cast(pl.Float64)
-    )
+    parent_cols = [
+        pl.col("qid").cast(pl.UInt32), "ik14", "smiles", "formula", pl.col("score").cast(pl.Float64),
+        *(pl.col(c).cast(pl.Float64) for c in ("writer_v5", "writer") if c in s2_ranked.columns),
+    ]
+    parent_for_c3 = s2_ranked.select(parent_cols)
     parent_c3_path = out_dir / "stage2_parent_for_c3.parquet"
     parent_for_c3.write_parquet(parent_c3_path)
     incumbent = head(parent_for_c3, admitted, workers)

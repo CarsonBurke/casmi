@@ -408,7 +408,8 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                  library_bag_ids: Sequence[int] | None = None,
                  fp_sidecar: Path | None = None, fp_sidecar_sha: str | None = None,
                  graph_backbone: bool = False,
-                 p_max_eval: int | None = None) -> dict:
+                 p_max_eval: int | None = None,
+                 also_norag: bool = False) -> dict:
     """Joint fp16 read and optional numeric comparison to a native score table.
 
     Report timing by head with CUDA events, device/host peaks, preprocessing wall
@@ -537,7 +538,8 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         return bucket, cpu.pin_memory(), pinned, ci, torch.from_numpy(gi).pin_memory(), grid, active, features
 
     n = rows.height
-    ids, iso, omni, rc, rl, raw_ll, mol_ids, priors, timing = [], [], [], [], [], [], [], [], []
+    ids, iso, iso_nr_list, omni, rc, rl, raw_ll, mol_ids, priors, timing = [], [], [], [], [], [], [], [], [], []
+    emit_norag = bool(also_norag and library is not None)
     overflow = torch.zeros((), dtype=torch.int64, device=dev)
     checked_buckets = {}
     last_in_bucket = {int(bucket): i for i, bucket in enumerate(buckets)}
@@ -592,6 +594,12 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                 out = iso_head(model, read.backbone, v, shape, pre, gpu_meta, active_rows=active_rows, edge_limit=limit,
                                library_features=gpu_library, p_max=eff_p_max)
                 columns = _iso_columns(out)
+                columns_nr = None
+                if emit_norag:
+                    pre_nr = pre._replace(route_plan=None) if pre.route_plan is not None else pre
+                    out_nr = iso_head(model, read.backbone, v, shape, pre_nr, gpu_meta, active_rows=active_rows,
+                                      edge_limit=limit, library_features=None, p_max=eff_p_max)
+                    columns_nr = _iso_columns(out_nr)
                 end.record()
             overflow += read.omni.e.edge_overflow + read.omni.e.hit_overflow
             overflow += (read.backbone.table.n > limit).to(overflow.dtype)
@@ -600,6 +608,9 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
             if len(columns) != len(names):
                 raise RuntimeError("checkpoint did not supply its configured ABSENT output")
             iso.append(torch.stack(columns, dim=-1).reshape(-1, len(names))[pos])
+            if emit_norag:
+                assert columns_nr is not None
+                iso_nr_list.append(torch.stack(columns_nr, dim=-1).reshape(-1, len(names))[pos])
             omni.append(a[pos])
             rc.append(b[pos])
             rl.append(c[pos])
@@ -660,6 +671,17 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         logits = dict(zip(qids[first].tolist(), iso_cols[first, -1].tolist(), strict=True))
         _, probabilities = bag_absent_probabilities(iso_cols[:, 0], qids, logits)
         result = result.with_columns(p_absent=pl.Series(probabilities.astype(np.float32)))
+    if emit_norag:
+        nr_cols = torch.cat(iso_nr_list).cpu().numpy()[restore]
+        if not np.isfinite(nr_cols).all():
+            raise RuntimeError("joint read produced a nonfinite norag score")
+        result = result.with_columns(score_norag=pl.Series(nr_cols[:, 0]))
+        if absent:
+            qids = rows["qid"].to_numpy()
+            _, first = np.unique(qids, return_index=True)
+            nr_logits = dict(zip(qids[first].tolist(), nr_cols[first, -1].tolist(), strict=True))
+            _, nr_probs = bag_absent_probabilities(nr_cols[:, 0], qids, nr_logits)
+            result = result.with_columns(p_absent_norag=pl.Series(nr_probs.astype(np.float32)))
     parity = None
     if compare is not None:
         ref = pl.read_parquet(compare, columns=[*KEY, *SCORE_NAMES, *(ABSENT_NAMES if absent else ())])
