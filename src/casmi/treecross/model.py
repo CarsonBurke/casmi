@@ -546,8 +546,10 @@ class TreeCrossAxialLayer(nn.Module):
         x = x * peak_valid[..., None].to(x.dtype)
 
         if self.a2p is not None:
-            fm_t = frag_mask.transpose(1, 2).contiguous()  # (N, A, P) with stride-1 last dim
-            hit_bias = (self.a2p_hit_bias * fm_t[:, None, :, :]).contiguous()
+            # Head-major bmm guarantees stride-1 last dim P for Inductor efficient attention in fwd + ckpt bwd
+            fm_t = frag_mask.transpose(1, 2).contiguous().view(N, 1, -1).to(x.dtype)
+            w_hit = self.a2p_hit_bias.view(1, H, 1).to(x.dtype).expand(N, -1, -1)
+            hit_bias = torch.bmm(w_hit, fm_t).view(N, H, a.shape[1], P)
             a = a + self.a2p(a, x, peak_valid, attn_bias=hit_bias)
             a = self.bond_prop(a, atom_valid, bond_adj)
             a = a + self.drop(self.ffn_a(self.ln_af(a)))
