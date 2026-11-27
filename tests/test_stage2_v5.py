@@ -294,3 +294,33 @@ def test_shelf_k128_boundary() -> None:
     )
     assert fit["mrr"] > 0.70
     assert np.all(np.isfinite(fit["scores"]))
+
+
+def test_export_bundle_roundtrip_parity_and_shuffle_invariance(tmp_path: Path) -> None:
+    from casmi.stage2_v5.serve import export_stage2_bundle
+    from scripts.stage2_v5.export_bundle import fit_full_booster, verify_exported_bundle
+
+    rows, queries = _synthetic_panel(n_queries=24, n_cands=10, seed=19)
+    for arm in ("capped_prior", "nopop"):
+        booster, spec, floors = fit_full_booster(
+            rows,
+            queries,
+            arm=arm,
+            include_s1=False,
+            include_shelf_flag=True,
+            rounds=15,
+            num_leaves=7,
+            min_child_samples=10,
+            lr=0.1,
+            threads=1,
+            non_np_share=0.30,
+            writer_drop_share=0.35,
+        )
+        bdir = tmp_path / f"bundle_{arm}"
+        export_stage2_bundle(bdir, booster, spec, floors, tag=f"test-{arm}")
+        ver = verify_exported_bundle(bdir, booster, spec, floors, rows, queries)
+        assert ver["roundtrip_bitexact"] is True
+        assert ver["shuffle_invariant"] is True
+        assert ver["mask_writer_bitexact"] is True
+        assert ver["zero_pc_sids"] is True
+        assert ver["eval_mrr"] > 0.75
