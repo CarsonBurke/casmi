@@ -627,7 +627,7 @@ def run_stage2_v7(
                 .group_by("qid", maintain_order=True)
                 .head(k_limit)
                 .drop("__tbl_ord__", "__rank__")
-                .join(drawings, on="row", how="inner", validate="m:1")
+                .join(drawings, on="row", how="left", validate="m:1", maintain_order="left")
             )
         else:
             nominees_full = (
@@ -636,7 +636,7 @@ def run_stage2_v7(
                 .group_by("qid", maintain_order=True)
                 .head(k_limit)
                 .drop("__tbl_ord__")
-                .join(drawings, on="row", how="inner", validate="m:1")
+                .join(drawings, on="row", how="left", validate="m:1", maintain_order="left")
             )
         nominees_full = _ensure_stage2_meta_defaults(nominees_full)
         nominees_key = nominees_full.select(pl.col("qid").cast(table_all.schema["qid"]), "ik14")
