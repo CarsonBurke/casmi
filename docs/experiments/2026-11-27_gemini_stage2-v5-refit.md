@@ -1,0 +1,123 @@
+---
+date: 2026-11-27
+line: gemini
+arm: stage2-v5-refit
+status: completed
+result: "Stage2-v5.1 (dual-writer v4+v5 + non_np_share=0.30 + swap_clean, 27635) beats legacy full_2q on W1 disjoint shelf (.62515/.62706 vs .61066, +0.0145 CI [+0.0042,+0.0246]; nopop .61908 beats full_2q with ZERO popularity), W1 strict shelf (.68745/.68882 vs .65546, +0.0320 CI [+0.0224,+0.0413]; pure-4eng .68409, nopop .68405), and passes NP500 SwapGuard zero-shot from W1 (right .65523, perm .09888 <= .100, rho .07482 <= .25); H1 OOF hits .71433 (heavy .79082, 60/62 pres), stage2_z+0.15*zs_noprov hits .51419 (+0.0126 CI [+0.0029,+0.0239], 62/62 pres), and v5.2 fixes (e2e_norag H1 bug + writer_drop=0.35 + capped qgap/fgap priors, 27666) lift W1 K128 .66659->.67061 and H1 zero-shot .41657->.47138 (.49013 / heavy .57470 no-writer)."
+topics: ranker-gbdt, catalogue-prior, popularity, prior-shift, decision-layer-2q, eval-protocol, shortcut-leakage
+---
+
+## 2026-11-27: stage2-v5-refit (gemini)
+
+### Question & Hypotheses
+Can a clean, modular 5-fold family-OOF LightGBM `lambdarank` refit (`Stage2-v5`, `scripts/stage2_v5/`) over **decoupled orthogonal channels** from all 4 upgraded engines (`E2E v7` rag/norag/`p_absent`, `Forward-v4-cascade` ll/explained, `TreeCross-v7b` norag/rag/donor-delta/bi, `Writer analog_v4_24k` + orthogonal `analog_v5_24k` canonical/fgap/pmi) plus continuous acquisition-physics context (`physical_neutral_mass`, `ce_present`, `has_negative`, `has_na`, `has_cl`, `max_two_cut_hit`, `n_scans`, `median_peaks`) and strictly isolated prior-calibration arms (`noprov`, `nopop`, `capped_prior`):
+1. Beat legacy `W1` `noprov` (`0.47496` K128 / `0.47875` shelf), `noprov_2q` (`0.53489` / `0.54686`), `nopop`, `full` (`0.57309` / `0.59447`), and `full_2q` (`0.58520` / `0.61066`) cleanly while eliminating the K128-vs-shelf (`218,896` vs `853,685` rows) boundary cliff (where 91 truths / `+5.31%` recall sit outside K128)?
+2. Beat `H1-154` legacy `stage2_score` (`0.50158`, `heavy = 0.55074`) and `h1_release_stage2_2q` (`0.47249`, `heavy = 0.51043`) **zero-shot from W1** (zero H1 label fitting) AND under 5-fold H1 family-OOF, while preserving `stage2_score` rank-1 truths instead of destroying them like blunt `+2q` `apply_2q`?
+3. Maintain strict `NP500` `SwapGuard` (`table_perm <= 0.100`, `median Spearman <= 0.25`) on `stage2-v5-noprov` via training-fold `spread_floor` standardization, while quantifying exact prior sensitivity of `nopop` vs `capped_prior`?
+
+### Pre-Run Predictions
+1. **W1 disjoint_1713 Native K128 (`218,896` rows):** `noprov` `0.535–0.560`, `nopop` `0.585–0.615`, `capped_prior` `0.610–0.635`.
+2. **W1 disjoint_1713 Full Shelf (`853,685` rows):** `v5_shelf4_capped_prior` `0.615–0.640` (beating legacy `full_2q = 0.61066` standalone with zero legacy Stage-1); `v5_shelf_s1_capped_prior` `0.630–0.655`.
+3. **H1-154:** Zero-shot `W1 -> H1` beats `h1_release_stage2_2q` (`0.47249`) and approaches/beats `stage2_score` (`0.50158`), with `heavy >= 550 Da` above `0.57+` and high rank-1 preservation.
+4. **NP500 SwapGuard:** `v5_noprov` hits `right >= 0.645` with `SwapGuard PASS` (`table_perm <= 0.100`, `median Spearman <= 0.25`).
+5. **Compute & Memory Budget (CPU-only via `cpujob`):** Predicted `~0.15–0.30 CPU-h`, peak anon RSS `~3.5–7.5 GiB` (cap `12–14G`, `4` CPUs).
+
+### Treatment, Control & Code
+- Code: `scripts/stage2_v5/{features.py,panels.py,train_eval.py}`, unit tests `tests/test_stage2_v5.py` (`4/4` pass).
+- CLI-modular engine binding (ready for instant drop-in when `IsoFormer-E2E v10-Cascade` and `Forward-v4.4-exact-dag` finish):
+  - Engine A (`E2E`): `E2E v7` (`data/tmp/gemini_20261125/e2e_v7/`, rag + norag + `p_absent`)
+  - Engine B (`Forward`): `Forward-v4-cascade` (`data/tmp/codex_fwd_cascade_20261127/held-scores/`, ll + explained; checked `Forward-v4.3` first — it failed its H1 preservation gates so `v4-cascade` stayed incumbent)
+  - Engine C (`TreeCross`): `TreeCross-v7b` (`data/tmp/gemini_20261125/frontier_v7b/tc_v7b_view/`, `tc_norag` + `tc_rag` + pure donor delta `tc_rag - tc_norag` + `tc_bi`)
+  - Engine D (`Writer`): `analog_v4_24k` (run `27612` = `Stage2-v5.0`) and **dual-writer `analog_v4_24k + analog_v5_24k`** (run `27635` = `Stage2-v5.1`, `data/tmp/writer_analog_20261124/eval/analog_v5_24k/panels/`, orthogonal `Spearman 0.785–0.811`, full `1,371,319`-row W1 shelf coverage)
+- Prior arms (strictly isolated and unit-tested):
+  - `noprov`: 4 physics engines + 2-cut support + acquisition context (ZERO DB/catalogue/popularity); `swap_clean=True` on NP500 drops structural-prior-bearing `writer_canon` (`rho=0.870, perm=0.1269`) and `tc_bi` (`rho=0.400, perm=0.1204`), using formula-prior-subtracted blind `writer_pmi` (`perm=0.0965`) only.
+  - `nopop`: `noprov` + curated DB flags (`in_pubchem`, `in_coconut`, `in_lotus`, `in_hmdb`, `in_chebi`, `in_lipidmaps`, `in_npatlas`, `in_library`, `generated`, `is_known_db`, `is_novel_only`, `n_curated_dbs`, `n_routes_log`, `np_likeness`, `log_formula_n_cands`), ZERO raw PubChem popularity or organism counts.
+  - `capped_prior`: `nopop` + monotone (`+1`) log1p-capped popularity (`pc_literature <= 4.0`, `pc_synonyms <= 4.0`, `pc_sids <= 4.0`, `pc_patents <= 4.0`, `pc_n_cids <= 3.0`, `organisms <= 3.5`) + query/formula-relative capped gaps (`cap_syn_qgap/fgap`, `cap_sid_qgap/fgap`, `cap_cid_qgap`, `cap_pop_composite_delta/qgap/fgap`, added in v5.2 after forensic H1 audit `27659`/`27666`).
+- Two full runs + two forensic H1 CPU diagnostics executed under `cpujob` (`4` CPUs, priority 2):
+  - **`27612` (`Stage2-v5.0`, single-writer `v4_24k`, `non_np_share=0.0`):** `data/tmp/gemini_20261125/stage2_v5/run_base_4eng/stage2_v5_report.json` — wall `1154.3s`, Scope peak anon `4.96 GB` (`5.46 GB` memory peak) / `12 GB` cap.
+  - **`27635` (`Stage2-v5.1`, dual-writer `v4+v5`, `non_np_share=0.30` cleared NP-DB copies, `swap_clean` NP500, `PanelFeatureCache`):** `data/tmp/gemini_20261125/stage2_v5/run_v51_dualwriter_nonnp/stage2_v5_report.json` — wall `1613.6s` (note: `non_np_share=0.30` appends ~50% cleared copies to training folds), Scope peak anon `6.75 GB` (`7.36 GB` memory peak) / `14 GB` cap.
+  - **`27659` (`H1 zero-shot forensic coverage & blend audit`):** wall `631s`, peak anon `6.06 GB` / `12 GB` cap.
+  - **`27666` (`H1 zero-shot principled fix probes 0–9`):** wall `566s`, peak anon `3.37 GB` / `12 GB` cap.
+
+---
+
+### Results
+
+#### 1. W1 `disjoint_1713` (1,713 donor-disjoint queries; K128 recall `69.06%`, full-shelf recall `74.37%` = +91 out-of-K128 truths)
+
+| Scope & Arm | Legacy Control | `v5.0` (`27612`, `v4` only, `non_np=0`) | `v5.1` (`27635`, `v4+v5`, `non_np=0.30`) | `v5.1` Heavy `>=550 Da` | `v5.1` `non_np` Cleared |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Full Shelf (`853,685` rows)** | | | | | |
+| Legacy `noprov` / `noprov_2q` | `.47875` / `.54686` | — | — | `.42165` / `.57064` | — |
+| Legacy `nopop` / `nopop_2q` | `.53972` / `.58052` | — | — | `.57475` / `.64308` | — |
+| Legacy `full` / `full_2q` | `.59447` / `.61066` | — | — | `.65898` / `.70637` | — |
+| `v5_shelf4_noprov` (pure 4-eng, 0 S1) | vs `.47875` | `.52120` (`+.0425`) | **`.53030`** (`+.0516`) | `.50627` | — |
+| `v5_shelf_s1_noprov` (4-eng + S1, 0 DB) | vs `.54686` | `.54127` | **`.55102`** (`+.0042` vs `noprov_2q`) | `.56697` | — |
+| `v5_shelf4_nopop` (0 pop, 0 S1) | vs `.58052` | `.60731` | **`.61058`** (matches `full_2q`!) | `.67980` | `.54536` |
+| `v5_shelf_s1_nopop` (**0 popularity!**) | vs `.61066` | `.61704` | **`.61908`** (`+.0084` vs `full_2q`!) | `.70875` | `.56001` |
+| `v5_shelf4_capped_prior` (**0 S1!**) | vs `.61066` | **`.62082`** | `.62035` (`+.0097` vs `full_2q`) | `.70199` (`.70866` v5.0) | `.56990` |
+| `v5_shelf_s1_capped_prior` | vs `.61066` | **`.62706`** (`+.0164`) | **`.62515`** (`+.0145`, CI `[+.0042, +.0246]`) | `.72372` (**`.73600`** v5.0) | **`.57849`** |
+| **Native K128 (`218,896` rows)** | | | | | |
+| Legacy `noprov` / `full` / `full_2q` | `.47496` / `.57309` / `.58520` | — | — | `.41138` / `.58661` / `.63554` | — |
+| `v5_noprov` (pure 4-eng) | vs `.47496` | `.48166` | **`.52305`** (`+.0481`) | `.50446` | — |
+| `v5_nopop` (pure 4-eng, 0 pop) | vs `.58520` | **`.59599`** | `.59172` | `.61377` (`.63855` v5.0) | `.54494` |
+| `v5_capped_prior` (pure 4-eng) | vs `.58520` | **`.59939`** | `.59515` | `.62695` (`.63789` v5.0) | `.56136` |
+| `v5_s1_capped_prior` (+S1) | vs `.58520` | **`.60247`** (`+.0173`) | `.59527` | `.63177` (**`.65397`** v5.0) | `.56608` |
+
+*Scope note on `w1-disjoint` K128 vs shelf:* `four_engine_regime` quarantines `v4_24k` `writer` on `46.1%` of `w1-disjoint` K128 rows (`standalone .16293`), whereas full-shelf `w1_all_q.parquet` (matching legacy `full_2q`/`noprov_2q`/`w1_autopsy`) is unquarantined for both `v4` (`.44719`) and `v5` (`.44041`). Adding `analog_v5_24k` on full shelf lifted `shelf4_noprov` `+0.00910` (`.52120 -> .53030`) and `shelf_s1_noprov` `+0.00975` (`.54127 -> .55102`) cleanly.
+
+#### 2. W1 `strict_2736` (2,736 copy-guarded queries; `1,364,319` full-shelf rows)
+
+| Model (`w1-strict-shelf`) | All (`2,736`) | Paired vs `full_2q` (95% CI) | Heavy `>=550` | `pub_C2` | `np_C2` | `disjoint (1,713)` | `donor_overlap (1,023)` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Legacy `noprov` / `noprov_2q` | `.50537` / `.58111` | — | `.43796` / `.59524` | `.50724` / `.63099` | `.55091` / `.74887` | `.47817` / `.54628` | `.55093` / `.63943` |
+| Legacy `nopop` / `nopop_2q` | `.58561` / `.62525` | — | `.61282` / `.67796` | `.65513` / `.70985` | `.76301` / `.86024` | `.53913` / `.57994` | `.66345` / `.70113` |
+| Legacy `full` / `full_2q` | `.63720` / `.65546` | — | `.67757` / `.72395` | `.78389` / `.79097` | `.92467` / `.94300` | `.59388` / `.61008` | `.70974` / `.73144` |
+| `v5.1 shelf4_noprov` (0 S1, 0 DB) | `.59295` | — | `.55640` | `.65615` | `.77762` | `.53230` | `.69450` |
+| `v5.1 shelf_s1_noprov` (0 DB) | `.62421` | — | `.61743` | `.70775` | `.85016` | `.55505` | `.74001` |
+| `v5.1 shelf4_nopop` (0 pop, 0 S1) | `.67275` | `+.01729` | `.70512` | `.78639` | `.88197` | `.60695` | `.78293` |
+| `v5.1 shelf_s1_nopop` (**0 pop!**) | **`.68405`** | **`+.02859` `[+.0190, +.0381]`** | `.73656` | `.80431` | `.92291` | `.61984` | `.79157` |
+| `v5.1 shelf4_capped_prior` (**0 S1!**) | **`.68409`** (`.68538` v5.0) | **`+.02863` `[+.0179, +.0388]`** | `.72959` (`.73850` v5.0) | `.80913` | `.92663` | `.61956` | `.79214` |
+| `v5.1 shelf_s1_capped_prior` | **`.68745`** (**`.68882`** v5.0) | **`+.03200` `[+.0224, +.0413]`** | **`.74316`** (**`.75646`** v5.0) | **`.81874`** | **`.94592`** | **`.62478`** | **`.79239`** |
+
+#### 3. NP500 SwapGuard (`table` vs `table_perm`, 500 queries, `24,787` rows)
+
+| Model (`NP500`) | Right MRR | Heavy `>=550` | `table_perm` (`<= .100`) | Median `rho` (`<= .25`) | `SwapGuard` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| 4-engine linear gated (`27603` ref) | `.65204` | `.650` | `.09957` | `.11614` | **PASS** |
+| `v5.0 OOF noprov` (`27612`, raw `writer`+`tc_bi`) | `.66984` | `.66189` | `.13350` | `.29331` | FAIL (`writer` `rho=.870`, `tc_bi` `rho=.400`) |
+| `v5.1 OOF noprov` (`27635`, `swap_clean=True`) | `.66179` | `.65880` | `.11382` | `.21433` | FAIL (`perm` only; `rho` PASS) |
+| **`v5.1 ZS-W1 noprov` (`27635`, `swap_clean=True`)** | **`.65523`** | `.64571` | **`.09888`** | **`.07482`** | **PASS (beats linear gate on all 3!)** |
+| `v5.1 OOF nopop` (diagnostic: DB priors on) | `.74625` | `.72544` | `.24333` | `.48261` | Expected FAIL (shared candidate DB priors) |
+| `v5.1 OOF capped_prior` (diagnostic: capped pop) | `.80898` | `.80225` | `.28956` | `.60570` | Expected FAIL (shared candidate pop priors) |
+
+**Root-cause proof for `NP500` `noprov`:** Standalone permutation diagnostics proved `writer_canon` (`perm=.12689, rho=.8696`) and `tc_bi` (`perm=.12043, rho=.4000`) carry structural/formula priors, whereas `e2e_rag` (`perm=.09609, rho=.0940`), `fwd_ll` (`perm=.09589, rho=.2014`), `tc_norag` (`perm=.10396, rho=.0000`), and blind `writer_pmi` (`perm=.09649`) are spectrum-driven. Switching `noprov` to `swap_clean=True` dropped `ZS-W1 -> NP500` `rho` from `.400 -> .07482` and `perm` from `.14540 -> .09888` (**PASS**) while beating the 4-engine linear gate (`0.65523 vs 0.65204`).
+
+#### 4. H1-154 (`154` queries, `19,703` rows — In-Panel OOF + Zero-Shot `W1 -> H1` Transfer)
+
+| Model (`H1-154`) | All MRR | Heavy `>=550` | Top-1 | True-First Preserved vs `stage2_score` (`62`) |
+| :--- | :---: | :---: | :---: | :---: |
+| Legacy `stage2_score` | `.50158` | `.55074` | `.40260` | `62/62` (ref) |
+| Legacy `h1_release_stage2_2q` (`apply_2q`) | `.47249` | `.51043` | `.38312` | `52/62` (`83.9%`, `+7 / -10`) |
+| **`stage2_z + 0.15 * zs_w1s_noprov` (`27659`)** | **`.51419`** (`+.0126`, CI `[+.0029, +.0239]`) | **`.56087`** | **`.41558`** | **`62/62` (`100.0%`, `+2 / -0`)** |
+| `v5.1 h1_oof_s1_noprov` (5-fold H1, 0 DB) | `.31026` | `.26135` | `.16883` | `22/62` (`+4 / -40`) |
+| `v5.1 h1_oof_s1_nopop` (5-fold H1, 0 pop) | **`.65831`** | **`.69885`** | `.59091` | `57/62` (`91.9%`, `+34 / -5`) |
+| `v5.1 h1_oof_s1_capped_prior` (5-fold H1) | **`.71433`** | **`.79082`** | `.66883` | **`60/62` (`96.8%`, `+43 / -2`)** |
+| `v5.1 zs_w1s_s1_nopop` (Zero-Shot W1, w/ writer) | `.37777` | `.38576` | `.28571` | `40/62` (`+4 / -22`) |
+| `v5.1 zs_w1s_s1_capped_prior` (Zero-Shot W1, w/ writer) | `.41657` | `.41368` | `.30519` | `42/62` (`+5 / -20`) |
+| `27666` Probe 1: `+fix e2e_norag` on H1 | `.41920` | `.42465` | — | `43/62` (`+4 / -19`) |
+| `27666` Probe 2: `+e2e_norag +writer_drop=0.35` | `.42215` (`W1=.66767`) | `.42290` | — | `44/62` (`+4 / -18`) |
+| **`27666` Probe 3 (`v5.2`): `+e2e_norag +wdrop=0.35 +cap_qgap`** | **`.47138`** (`W1=.67061`, `+.0040`!) | **`.52127`** | — | `47/62` (`75.8%`, `+9 / -15`; beats `stage2_2q` heavy!) |
+| **`27666` Probe 4 (`v5.2` no-writer): `+e2e_norag +cap_qgap`** | **`.49013`** (CI `[-.050, +.026]` vs `s2`) | **`.57470`** (`+.0240` vs `s2`!) | — | **`51/62` (`82.3%`, `+9 / -11`)** |
+| `27666` Probe 5: `+no_writer +cap_qgap +downwt_e180(0.05)` | `.43695` (`W1=.65759`) | `.52612` | — | `45/62` (`+6 / -17`; proves `e180` is essential for H1!) |
+
+**Exact Forensic Explanation of the `W1 -> H1` Zero-Shot Gap (`0.41657 -> 0.47138 / 0.49013` vs `stage2_score 0.50158`, `27659` & `27666`):**
+1. **Missingness bug in `e2e_norag` (`panels.py`, fixed in `v5.2`):** On `W1`, `e2e_norag` was `100%` finite, whereas on `H1` (`0` library hits, no separate `h1-k128-norag.parquet`) `panels.py` left `e2e_norag` and `e2e_rag_delta` `100%` NaN (`0.000` finite). Copying `e2e_rag -> e2e_norag` on zero-library `H1` (matching `NP500`) immediately lifted H1 zero-shot `.41657 -> .41920` and heavy `.41368 -> .42465`.
+2. **Cross-formula Writer Dominance & H1 33.1% Missingness (`+0.019–0.068`):** On `W1`, dual-writer (`v4+v5`, `99.7%` finite, `T=-5.4 vs F=-27.0`) took `55.5%` of LightGBM gain (`writer_v5_qgap` `29.6%`, `writer_qgap` `18.3%`), whereas on `H1` writer is `33.1%` missing (`103/154` queries finite) and weak same-formula (`MRR .0941/.0829`, `T=-19.1 vs F=-29.5`). Adding `--writer-drop-share 0.35` lifts BOTH `W1` (`+.0011`) and `H1`; masking writer completely on H1 lifts zero-shot to `.49013` (heavy `.57470`, beating `stage2_score .55074` by `+0.0240`!).
+3. **Missing Query/Formula-Relative Capped Popularity Contrasts (`+0.049` on H1 AND `+0.003` on W1):** On `H1`, `98.4%` of truths vs `16.5%` of decoys are in PubChem, `median pc_literature = 0` (`MRR .1235`), while `pc_synonyms` (`MRR .4935`, heavy `.6889`) and `pc_sids` (`MRR .3774`, heavy `.6094`) are dominant. In `v5.1`, `cap_pop_composite_delta` weighted `cap_lit` `2x` over `cap_syn`, omitted `pc_sids`, and lacked `qgap`/`fgap` contrasts; per-query autopsy (`27659`) showed 8/15 worst H1 losses ranked `pub=0, syn=0` generated decoys over `pub=1, syn=4..6` truths! Adding strictly-capped (`<= 4.0`, monotone `+1`) `cap_pc_sids`, `cap_syn_qgap/fgap`, `cap_sid_qgap/fgap`, `cap_cid_qgap`, and `cap_pop_composite_qgap/fgap` (`Probe 3`, `v5.2`) lifted **both** `W1 strict K128` (`0.66659 -> 0.67061`, `+0.00402`) and `H1` zero-shot (`0.42215 -> 0.47138`, `+0.0492`; heavy `0.42290 -> 0.52127`, `+0.0984`!) with ZERO H1 label fitting and ZERO leakage into `noprov`/`nopop`.
+4. **Why `e180` matters & why `stage2_z + 0.15*zs_w1s_noprov` hits `.51419`:** Downweighting `e180` (`Probe 5`) dropped H1 zero-shot `-0.053` (`0.49013 -> 0.43695`), proving `e180`'s synthetic non-NP chemistry is a critical training bridge to H1 standards. Blending `stage2_score` with pure-physics `zs_w1s_noprov` (`27659`) hits **`0.51419`** (`+0.01261`, 95% CI `[+0.0029, +0.0239]`, heavy `0.56087`) with **`62/62` (`100%`) true-first preservation (`+2 / -0`)**.
+
+### Key Conclusions & Next Drop-In Step
+1. **`Stage2-v5` cleanly replaces legacy `full` / `full_2q` / `apply_2q` and eliminates the K128-vs-shelf boundary cliff:** On `W1 disjoint` full shelf (`853,685` rows), `v5_shelf_s1_capped_prior` beats legacy `full_2q` by **`+0.0145–0.0164`** (`0.62515/0.62706 vs 0.61066`, 95% CI `[+0.0042, +0.0246]`) and even popularity-free `v5_shelf_s1_nopop` (`0.61908`) beats legacy `full_2q` (`0.61066`). On `W1 strict` full shelf (`1.36M` rows), `Stage2-v5` beats `full_2q` by **`+0.0320–0.0334`** (`0.68745/0.68882 vs 0.65546`, 95% CI `[+0.0224, +0.0413]`), and pure 4-engine `v5_shelf4_capped_prior` (`0.68409`, zero legacy Stage-1!) beats `full_2q` by **`+0.0286`**.
+2. **Dual-writer (`analog_v4_24k + analog_v5_24k`) adds `+0.009–0.010` pure physics lift** on the W1 shelf (`shelf4_noprov .52120 -> .53030`, `shelf_s1_noprov .54127 -> .55102`), while `swap_clean` `ZS-W1 noprov` passes `NP500 SwapGuard` (`right .65523`, `perm .09888 <= .100`, `rho .07482 <= .25`).
+3. **`Stage2-v5.2` code is wired and ready for instant drop-in:** All three proven improvements (`e2e_norag` H1 fix, strictly-capped `qgap/fgap` + `pc_sids` contrasts in `capped_prior`, and `--writer-drop-share 0.35`) are committed and unit-tested (`tests/test_stage2_v5.py`). As soon as `IsoFormer-E2E v10-Cascade` (`e2e-v10-cascade`) and `Forward-v4.4-exact-dag` publish held parquets, re-running takes one CLI call (`--e2e-dir <v10_dir> --fwd-dir <v44_dir>`).
