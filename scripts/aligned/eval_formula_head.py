@@ -51,7 +51,7 @@ H1_DIR = ROOT / "data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fres
 
 def _load_h1(vocab, peaks_cap: int, max_spectra: int):
     store = Candidates(DEFAULT_CANDS / "h1")
-    tdf = pl.read_parquet(DEFAULT_CANDS / "h1/table.parquet").filter("is_true").unique("qid").sort("qid")
+    tdf = pl.read_parquet(DEFAULT_CANDS / "h1/table.parquet").filter(pl.col("is_true").cast(pl.Boolean)).unique("qid").sort("qid")
     qdf = read_queries(H1_DIR / "input/test/queries.parquet")
     df = qdf.select("qid", "spectra").join(tdf.select("qid", "ik14"), on="qid", how="inner").sort("qid")
     sp_store = SpectrumStore(H1_DIR / "input/test/spectra_store")
