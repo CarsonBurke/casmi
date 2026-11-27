@@ -205,3 +205,30 @@ VRAM against the native scorer's measured bounds. The two W1
 reducers scan the archived full shelf and the projected window.
 Use .05 CPU-h combined against about .02 CPU-h for their joins
 and family bootstrap, and allow 2.4 GiB anonymous.
+
+### 2026-11-26 · Held NP500 permutation gate fails
+
+CPU 27095 read all 500 NP500 queries under the frozen Kin2
+permutation nominations, with the same 246 finite truth rows.
+The independently matched K64 read misses .100 under every
+score. CPU 27096 replayed the fixed v7 coefficients on 500
+NP500 queries.
+
+| NP500 read | Analog v4 24k | V2 | Change |
+| --- | ---: | ---: | ---: |
+| K64 permuted canonical | .17620 | .17850 | +.00231 |
+| K64 permuted live PMI | .13409 | .14311 | +.00902 |
+| K64 permuted frozen PMI | .13409 | .16210 | +.02801 |
+| Full-DB right canonical | .49014 | .47259 | −.01756 |
+| Full-DB right live PMI | .43280 | .45654 | +.02374 |
+| Full-DB right frozen PMI | .43280 | .47712 | +.04432 |
+| Locked E2E v7 + writer K128 | .67012 | .66207 | −.00805 |
+
+The fusion interval is [−.01853,+.00312]. Relative to v1,
+frozen permutation MRR improves .01336 but still worsens the
+untouched parent by .02801. An absolute 9.54-nat suppression
+on the internal swaps therefore fails to transfer to held
+permutation order. The experiment changes cohort, objective and
+fit dose together, so it does not isolate the contribution of
+each. See [permutation](../../data/tmp/codex_writer_pmi_20261126/v2/held-perm.json)
+and [NP500 replay](../../data/tmp/codex_writer_pmi_20261126/v2/held-np500-fusion.json).
