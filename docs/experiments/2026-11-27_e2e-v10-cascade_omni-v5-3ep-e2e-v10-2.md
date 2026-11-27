@@ -23,15 +23,16 @@ scratch: data/tmp/e2e_v10_2_20261127/
 2. **Stage 2 — `IsoFormer-E2E v10.2` (`3,000` steps, gated on Stage 1):**
    - Warm-start from `Omni-v5-Cascade-3ep` (`ema_15528.pt`, or `ema_5176.pt` if `3ep` overfits).
    - Keep `--omni-r-dropout 0.50` and `--gauge-weight 0.12 --truth-gauge-weight 0.18` (preserving `v10`'s full `NP500` & `H1 heavy` power!).
-   - Add **source-level `S3` anti-prior regularization** (`<0.1 ms/step`, zero inference overhead, zero shrinkage on true cells):
-     - `--s3-gauge-weight 0.12`: off-diagonal (`c != truth_idx`) & absent-bag (`~bag_has_truth`) `r_iso^2` gauge in `stage3_bag_loss`.
-     - `--s3-con-perm-gauge-weight 0.18`: cross-bag rolled-spectrum `s_con_perm` gauge (`<z_spec_wrong, z_mol> * tau_c.detach()`) with `truth_mult=1.5` and exact shared-truth-molecule exclusion in `s3_con_perm_gauge_loss`.
+   - Add **source-level `S3` anti-prior regularization** (zero inference overhead, zero shrinkage on true right-spectrum cells):
+     - `--s3-perm-weight 0.25`: direct wrong-spectrum `r_iso_perm` pass (`_forward_perm_r_iso`, up to `K_p=32` candidates per active S3 bag always including `truth_idx`, reusing rolled `Q_bag` & detached `mol_tokens`, 50% zero peak-match / 50% realistic permuted decoy peak-match grids to defeat any `has_grid==0` dead-switch cheat!) supervised by `TreeCross-v7`-style `s3_r_iso_perm_loss` (`l_var` normalized by detached right-spectrum std + `l_truth` truth-vs-decoy perm contrast + `l_cov` squared correlation with detached right-spectrum `r_iso`, with exact shared-truth-molecule exclusion).
+     - `--s3-gauge-weight 0.10`: off-diagonal (`c != truth_idx`) & absent-bag (`~bag_has_truth`) `r_iso^2` gauge in `stage3_bag_loss`.
+     - `--s3-con-perm-gauge-weight 0.12`: cross-bag rolled-spectrum `s_con_perm` gauge (`<z_spec_wrong, z_mol> * tau_c.detach()`) with `truth_mult=1.5` and exact shared-truth-molecule exclusion in `s3_con_perm_gauge_loss`.
 
 ### Analytic Compute & Memory Minimums (Pre-Run Estimate)
 - **Stage 1 (`Omni-v5-Cascade-3ep`, `15,528` steps):**
   - Analytic minimum: `~1,630 GPU-s` (`105 ms/step x 15,528`, measured `27568`); predicted wall `27–33 min` (`8.0G` host / `15.0G` VRAM declared vs `4.5G / 13.1G` measured in `27570`; Priority 2). Evals `27709` (`nph1`, `~3 min`, `9.5G / 14.5G`) & `27710` (`w1`, `~6.5 min`, `9.5G / 12.0G`).
 - **Stage 2 (`IsoFormer-E2E v10.2`, `3,000` steps):**
-  - Analytic minimum: `~1,510 GPU-s` (`504 ms/step x 3,000`, measured `27648`/`27686`); predicted wall `28 min` (`7.5G` host / `24.5G` VRAM vs `4.5G / 21.4G` measured; Priority 2). Evals `--p-max-eval 256` (`~18 min` total across `w1`, `transfer`, `perm`).
+  - Analytic minimum: `~1,650 GPU-s` (`~550 ms/step x 3,000`, `v10`'s `504 ms/step` + `~45 ms/step` for `K_p=32` wrong-spectrum `r_iso_perm` probe on S3); predicted wall `29–32 min` (`7.5G` host / `25.0G` VRAM declared after 30-step profile; Priority 2). Evals `--p-max-eval 256` (`~18 min` total across `w1`, `transfer`, `perm`).
 
 ### Pre-Registered Predictions & Falsifiers
 1. **Stage 1 (`Omni-v5-Cascade-3ep` vs `ema_5176.pt` `.6335 / .2312 / .3444`):**
@@ -39,6 +40,6 @@ scratch: data/tmp/e2e_v10_2_20261127/
    - `W1 current full >= .355+` (recovering `W1 pub` from `.250 -> .262+` and `W1 NP >= .355+`).
    - `H1 full >= .235+`.
 2. **Stage 2 (`IsoFormer-E2E v10.2` vs `v10` / `v10.1`):**
-   - **Hard Perm Gate:** **`np500/table_perm <= .098 PASS`**, **`median_rho_r_iso <= .15 PASS`**, truth `r_iso` perm z-score cut from `+0.21` toward `<= +0.08`!
+   - **HARD SERVING GATE (blocking promotion until ALL pass):** **`np500/table_perm <= .100`**, **`r_iso_perm <= .100`**, **`median_rho_score <= .25`**, **`median_rho_r_iso <= .25`** (predicted: `table_perm <= .095`, `r_iso_perm <= .096`, `median_rho_r_iso <= .12`, truth `r_iso` perm z-score cut from `+0.21` to `<= +0.05`!).
    - **Standalone & Fusion:** `NP500-K128 >= .675+`, `H1-K128 >= .270+` (`heavy >= .230+`), `W1 ALL >= .488+` (`no_exact >= .420+`), `Held-Native >= .890+`, `strict_2736 oof_full >= .635+` / `oof_full2q >= .638+`, `disjoint_1713 oof_noprov >= .485+`.
-- **Falsifier:** If `S3` `r_iso` + `s_con_perm` gauges still leave truth `r_iso` perm z-score `> +0.15`, then the residual perm prior resides in `readout_head(pooled)` on `truth_idx` itself (requiring a cross-bag swapped-spectrum forward pass on `truth_idx` rather than `s_con_perm` alone).
+- **Falsifier:** If direct wrong-spectrum `r_iso_perm` supervision (`--s3-perm-weight 0.25`) + `s3_gauge` + `s3_con_perm` still fails `r_iso_perm <= .100` or `table_perm <= .100`, measure per-term perm decomposition (`readout_head`, `r_con`, `r_int`, `carrier_delta`, `r_omni`) on `np500/table_perm` to isolate any remaining non-probed channel.

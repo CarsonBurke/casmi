@@ -234,6 +234,8 @@ class IsoFormerOut(NamedTuple):
     gen_loss: torch.Tensor | None = None  # optional () float32 bilateral generative MS2 anchor loss on truth scans
     s_con: torch.Tensor | None = None  # optional (B_q, K_cand) float32 contrastive Spectrum<->Graph cosine (for con_aux)
     s_con_perm: torch.Tensor | None = None  # optional (B_q, K_cand) training-only cross-bag permuted-spectrum cosine
+    r_iso_perm: torch.Tensor | None = None  # optional (B_q, K_p) training-only wrong-spectrum S3 r_iso anti-prior probe
+    perm_cols: torch.Tensor | None = None  # optional (B_q, K_p) int64 candidate column indices for r_iso_perm
 
 
 def p_absent_from_scores(
@@ -2020,6 +2022,8 @@ class IsoFormer(nn.Module):
         truth_inst_mask: torch.Tensor | None = None,
         gen_lin_weight: float = 0.5,
         gen_miss_weight: float = 0.5,
+        compute_s3_perm: bool = False,
+        perm_truth_idx: torch.Tensor | None = None,
     ) -> IsoFormerOut:
         B_q, K, P = bag.inst_peak.shape
         dev = bag.mz.device
@@ -2061,11 +2065,13 @@ class IsoFormer(nn.Module):
             sub_library = None if library_features is None else LibraryEvidence(
                 *(None if field is None else field.index_select(0, idx) for field in library_features)
             )
+            sub_perm_truth = None if perm_truth_idx is None else perm_truth_idx.index_select(0, idx)
             sub_out = self._forward_active(bb, sub_bag, return_grounding=return_grounding,
                                            library_features=sub_library, edge_limit=edge_limit,
                                            route_plan=route_plan, route_rows=idx, route_bags=B_q,
                                            truth_inst_mask=truth_inst_mask,
-                                           gen_lin_weight=gen_lin_weight, gen_miss_weight=gen_miss_weight)
+                                           gen_lin_weight=gen_lin_weight, gen_miss_weight=gen_miss_weight,
+                                           compute_s3_perm=compute_s3_perm, perm_truth_idx=sub_perm_truth)
             score = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
             ll_w = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
             w_eff = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
@@ -2109,15 +2115,24 @@ class IsoFormer(nn.Module):
             if sub_out.s_con_perm is not None:
                 scp_full = torch.zeros((B_q, K), dtype=torch.float32, device=dev)
                 scp_full[idx] = sub_out.s_con_perm.float()
+            rp_full = pc_full = None
+            if sub_out.r_iso_perm is not None and sub_out.perm_cols is not None:
+                K_p = sub_out.r_iso_perm.shape[1]
+                rp_full = torch.zeros((B_q, K_p), dtype=torch.float32, device=dev)
+                pc_full = torch.zeros((B_q, K_p), dtype=torch.long, device=dev)
+                rp_full[idx] = sub_out.r_iso_perm.float()
+                pc_full[idx] = sub_out.perm_cols
             return IsoFormerOut(
-                score, ll_w, w_eff, r_iso, w_ll, gr, za, lib_full, si_full, sub_out.gen_loss, sc_full, scp_full
+                score, ll_w, w_eff, r_iso, w_ll, gr, za, lib_full, si_full, sub_out.gen_loss,
+                sc_full, scp_full, rp_full, pc_full,
             )
 
         return self._forward_active(bb, bag, return_grounding=return_grounding,
                                     library_features=library_features, edge_limit=edge_limit,
                                     route_plan=route_plan,
                                     truth_inst_mask=truth_inst_mask,
-                                    gen_lin_weight=gen_lin_weight, gen_miss_weight=gen_miss_weight)
+                                    gen_lin_weight=gen_lin_weight, gen_miss_weight=gen_miss_weight,
+                                    compute_s3_perm=compute_s3_perm, perm_truth_idx=perm_truth_idx)
 
     def _forward_active(
         self, bb: BackboneOut, bag: PeakBag, *, return_grounding: bool = False,
@@ -2128,6 +2143,8 @@ class IsoFormer(nn.Module):
         truth_inst_mask: torch.Tensor | None = None,
         gen_lin_weight: float = 0.5,
         gen_miss_weight: float = 0.5,
+        compute_s3_perm: bool = False,
+        perm_truth_idx: torch.Tensor | None = None,
     ) -> IsoFormerOut:
         B_q, K, P = bag.inst_peak.shape
         d, H = self.cfg.d_model, self.cfg.n_heads
@@ -2394,6 +2411,14 @@ class IsoFormer(nn.Module):
                 )
                 score = ll_weighted + r_iso
 
+        r_iso_perm = perm_cols = None
+        if compute_s3_perm and self.training and B_q >= 2:
+            r_iso_perm, perm_cols = self._forward_perm_r_iso(
+                bag, mol_tokens.detach(), mol_valid, mol_n_tok,
+                q_peak, q_peak_q, q_sum_q, cos, sin, ax_scan_bias,
+                stream_a.detach(), has_grid, lm_grid, perm_truth_idx,
+            )
+
         grounding = a_w.mean(dim=-1) if return_grounding else None
         return IsoFormerOut(
             score=score,
@@ -2408,4 +2433,166 @@ class IsoFormer(nn.Module):
             gen_loss=gen_loss,
             s_con=con_out.s_con if con_out is not None else None,
             s_con_perm=con_out.s_con_perm if con_out is not None else None,
+            r_iso_perm=r_iso_perm,
+            perm_cols=perm_cols,
         )
+
+    def _forward_perm_r_iso(
+        self,
+        bag: PeakBag,
+        mol_tokens_det: torch.Tensor,
+        mol_valid: torch.Tensor,
+        mol_n_tok: torch.Tensor,
+        q_peak: torch.Tensor,
+        q_peak_q: torch.Tensor,
+        q_sum_q: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+        ax_scan_bias: torch.Tensor,
+        stream_a_det: torch.Tensor,
+        has_grid: torch.Tensor,
+        lm_grid: torch.Tensor,
+        perm_truth_idx: torch.Tensor | None,
+        max_k_perm: int = 32,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Wrong-spectrum `r_iso` probe over up to `max_k_perm` candidates per active S3 bag (always including truth).
+
+        Pairs bag `b`'s candidate molecules with rolled bag `(b - 1) % B_q`'s spectrum (reusing Q_bag & detached
+        backbone mol_tokens: zero backbone re-run). Half the bags receive zero peak matches and half receive
+        randomly permuted decoy peak-match grids from bag `(b - 1) % B_q` (defeating any `has_grid==0` dead-switch
+        cheat while staying 100% independent of bag `b`'s truth vs decoys).
+        """
+        B_q, K, P = bag.inst_peak.shape
+        d, H = self.cfg.d_model, self.cfg.n_heads
+        dev = q_peak.device
+        K_p = min(K, max_k_perm)
+
+        # Select K_p columns per bag: always include truth_idx (if present), then ctx_mask rivals, then other valid.
+        prio = bag.cand_valid.float() * (1.0 + bag.ctx_mask.float())
+        if perm_truth_idx is not None:
+            has_t = (perm_truth_idx >= 0) & (perm_truth_idx < K)
+            b_ar = torch.arange(B_q, device=dev)
+            t_pos = perm_truth_idx.clamp(0, K - 1)
+            prio = prio.clone()
+            prio[b_ar[has_t], t_pos[has_t]] = 4.0
+        perm_cols = prio.topk(K_p, dim=1).indices  # (B_q, K_p)
+
+        cand_mol_p = bag.cand_mol.gather(1, perm_cols)
+        cand_valid_p = bag.cand_valid.gather(1, perm_cols)
+        ctx_mask_p = bag.ctx_mask.gather(1, perm_cols)
+        cand_fid_p = bag.cand_formula_id.gather(1, perm_cols) if bag.cand_formula_id is not None else None
+
+        # Rolled spectrum tensors from bag (b - 1) % B_q
+        q_peak_p = q_peak.roll(1, dims=0)
+        q_peak_qp = q_peak_q.roll(1, dims=0)
+        q_sum_qp = q_sum_q.roll(1, dims=0)
+        valid_p = bag.valid.roll(1, dims=0)
+        w_p = bag.w.roll(1, dims=0)
+        scan_idx_p = bag.scan_idx.roll(1, dims=0)
+        scan_valid_p = bag.scan_valid.roll(1, dims=0)
+        cos_p = cos.roll(1, dims=0)
+        sin_p = sin.roll(1, dims=0)
+        ax_scan_bias_p = ax_scan_bias.roll(1, dims=0)
+        ok_p = cand_valid_p[:, :, None] & valid_p[:, None, :]  # (B_q, K_p, P)
+
+        # 50% realistic sparse decoy peak-match grids from rolled bag's non-truth columns / 50% zero-match
+        decoy_ok = bag.cand_valid.clone()
+        if perm_truth_idx is not None:
+            has_t = (perm_truth_idx >= 0) & (perm_truth_idx < K)
+            decoy_ok[torch.arange(B_q, device=dev)[has_t], perm_truth_idx.clamp(0, K - 1)[has_t]] = False
+        decoy_prio = torch.where(decoy_ok, 1.0 + torch.rand((B_q, K), device=dev), torch.full((B_q, K), -1.0, device=dev))
+        donor_cols = decoy_prio.topk(K_p, dim=1).indices.roll(1, dims=0)  # (B_q, K_p) in rolled bag's frame
+        sa_src = stream_a_det.roll(1, dims=0)
+        hg_src = has_grid.roll(1, dims=0)
+        lm_src = lm_grid.roll(1, dims=0)
+        sa_donor = sa_src.gather(1, donor_cols[:, :, None, None].expand(B_q, K_p, P, d))
+        hg_donor = hg_src.gather(1, donor_cols[:, :, None].expand(B_q, K_p, P))
+        lm_donor = lm_src.gather(1, donor_cols[:, :, None].expand(B_q, K_p, P))
+        use_sparse = torch.rand((B_q, 1, 1), device=dev) < 0.5
+        has_grid_p = use_sparse & ok_p & hg_donor
+        stream_a_p = torch.where((use_sparse & ok_p)[..., None], sa_donor, torch.zeros_like(sa_donor))
+        lm_grid_p = torch.where(has_grid_p, lm_donor, torch.zeros_like(lm_donor))
+
+        stream_b_p = self.peak_atom(
+            q_peak_p, mol_tokens_det, mol_valid, mol_n_tok, cand_mol_p, cand_valid_p,
+            frag_prob=None, peak_has=has_grid_p,
+        )
+        cell_p = self.cell_q(q_peak_p)[:, None, :, :] + stream_a_p + stream_b_p
+        if self.comp_proj is not None:
+            comp_p = self._hard_ctx_competition(has_grid_p, lm_grid_p, ctx_mask_p, ok_p)
+            cell_p = cell_p + self.comp_proj(comp_p.to(cell_p.dtype))
+        h_p = F.gelu(self.cell_ln(cell_p)) * ok_p[..., None].to(cell_p.dtype)
+
+        if self.training and cos_p.is_cuda and K_p > 1 and not (cos_p.requires_grad or sin_p.requires_grad):
+            cos_rp, sin_rp = cos_p, sin_p
+        else:
+            cos_rp = cos_p.repeat_interleave(K_p, dim=0)
+            sin_rp = sin_p.repeat_interleave(K_p, dim=0)
+        struct_bias_p = self._compute_struct_bias(mol_tokens_det, cand_mol_p, cand_fid_p)
+        ax_sb_p = struct_bias_p.detach() if struct_bias_p is not None else None
+        for layer in self.ax_layers:
+            if self.cfg.grad_checkpoint and self.training:
+                h_p = checkpoint(
+                    layer, h_p, self.rope, cos_rp, sin_rp, valid_p, scan_idx_p, ax_scan_bias_p,
+                    cand_valid_p, ctx_mask_p, ax_sb_p,
+                    mol_tokens_det if layer.atom_cross is not None else None,
+                    mol_valid if layer.atom_cross is not None else None,
+                    mol_n_tok if layer.atom_cross is not None else None,
+                    cand_mol_p if layer.atom_cross is not None else None,
+                    use_reentrant=False,
+                )
+            else:
+                h_p = layer(
+                    h_p, self.rope, cos_rp, sin_rp, valid_p, scan_idx_p, ax_scan_bias_p,
+                    cand_valid_p, ctx_mask_p, ax_sb_p,
+                    mol_tokens=mol_tokens_det if layer.atom_cross is not None else None,
+                    mol_valid=mol_valid if layer.atom_cross is not None else None,
+                    mol_n_tok=mol_n_tok if layer.atom_cross is not None else None,
+                    cand_mol=cand_mol_p if layer.atom_cross is not None else None,
+                )
+        h_p = self.ax_ln(h_p)
+
+        with torch.autocast(dev.type, enabled=False):
+            hf = h_p.float()
+            log_w = torch.log(w_p.clamp(min=1e-8))[:, None, :]
+            a_logits = self.pool_attn(hf) + self.pool_attn_w[None, None, None, :] * log_w[..., None]
+            a_logits = a_logits.masked_fill(~ok_p[..., None], -1e9)
+            a_w = torch.softmax(a_logits, dim=2) * ok_p[..., None].float()
+            val = self.pool_val(hf).view(B_q, K_p, P, H, d // H)
+            peak_pool = (a_w[..., None] * val).sum(dim=2).reshape(B_q, K_p, d)
+
+            S_bag = scan_valid_p.shape[1]
+            s_emb = self.scan_score(hf)
+            s_idx = scan_idx_p[:, None, :, None].expand(B_q, K_p, P, 1)
+            s_onehot = F.one_hot(s_idx.squeeze(-1).clamp(0, S_bag - 1), S_bag).float() * ok_p[..., None].float()
+            s_cnt = s_onehot.sum(dim=2).clamp(min=1.0)
+            s_has = (s_onehot.sum(dim=2) > 0) & cand_valid_p[:, :, None]
+            s_mean_emb = torch.matmul(s_onehot.transpose(-1, -2), s_emb) / s_cnt[..., None]
+            n_s = s_has.sum(dim=2, keepdim=True).clamp(min=1).float()
+            scan_mean = (s_mean_emb * s_has[..., None].float()).sum(dim=2) / n_s
+            s_for_min = torch.where(s_has[..., None], s_mean_emb, torch.full_like(s_mean_emb, 1e4))
+            s_for_max = torch.where(s_has[..., None], s_mean_emb, torch.full_like(s_mean_emb, -1e4))
+            has_any_s = s_has.any(dim=2, keepdim=True).float()
+            scan_smin = -torch.logsumexp(-s_for_min, dim=2) * has_any_s
+            scan_smax = torch.logsumexp(s_for_max, dim=2) * has_any_s
+
+            pooled_p = self.post_pool_proj(torch.cat([peak_pool, scan_mean, scan_smin, scan_smax], dim=-1))
+            if self.fit_summary_proj is not None:
+                bag_p_fit = bag._replace(w=w_p, cand_valid=cand_valid_p, ann_table=None, cand_ann_idx=None)
+                fit_p = self._compute_fit_summary(bag_p_fit, has_grid_p, ok_p)
+                pooled_p = pooled_p + self.fit_summary_proj(fit_p) * cand_valid_p[..., None].float()
+            con_p = None
+            if self.mol_contrastive is not None:
+                con_p = self.mol_contrastive(
+                    q_peak_qp, q_sum_qp, valid_p, mol_tokens_det, mol_valid,
+                    cand_mol_p, cand_valid_p, ctx_mask_p, cand_fid_p,
+                    fp_idx=bag.fp_idx, fp_val=bag.fp_val, fp_off=bag.fp_off,
+                )
+                pooled_p = pooled_p + con_p.pooled_delta
+            if self.post_cand is not None:
+                pooled_p = self.post_cand(pooled_p, cand_valid_p, ctx_mask_p, struct_bias=struct_bias_p)
+            r_p = self.readout_head(pooled_p).squeeze(-1)
+            if con_p is not None:
+                r_p = r_p + con_p.r_con
+            r_p = r_p * cand_valid_p.float()
+        return r_p, perm_cols

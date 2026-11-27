@@ -465,3 +465,84 @@ def s3_con_perm_gauge_loss(
     truth_sq = torch.where(truth_safe, scaled_sq[b_idx, tgt], 0.0)
     truth_loss = truth_sq.sum() / truth_safe.float().sum().clamp(min=1.0)
     return all_loss + truth_mult * truth_loss
+
+
+def s3_r_iso_perm_loss(
+    r_iso_right: torch.Tensor,
+    r_iso_perm: torch.Tensor | None,
+    perm_cols: torch.Tensor | None,
+    cand_mol: torch.Tensor,
+    cand_valid: torch.Tensor,
+    truth_idx: torch.Tensor,
+    bag_has_truth: torch.Tensor,
+    active: torch.Tensor,
+    *,
+    truth_contrast_weight: float = 1.0,
+    cov_weight: float = 0.5,
+) -> torch.Tensor:
+    """Scale-normalized wrong-spectrum anti-prior loss on S3 `r_iso_perm` `(B_q, K_p)` (TreeCross-v7 `perm_scale_norm`).
+
+    Zero downward shrinkage on real `r_iso_right` (scales are detached). Combines:
+      1. `l_var`: wrong-spectrum variance + offset normalized by detached real `r_iso_right` per-bag std (floor 0.35).
+      2. `l_truth`: wrong-spectrum truth-vs-decoy z-score squared normalized by detached `r_iso_perm` std (floor 0.05),
+         directly driving the NP-vs-PubChem truth z-score under wrong spectra from +0.21 SD toward 0.00 SD.
+      3. `l_cov`: squared correlation between normalized `r_iso_right` (detached) and normalized `r_iso_perm`,
+         directly suppressing right-vs-permuted Spearman correlation (`median_rho_r_iso`).
+    Excludes any candidate whose `cand_mol` equals another active bag's truth molecule in the batch.
+    """
+    if r_iso_perm is None or perm_cols is None:
+        return cand_valid.new_zeros((), dtype=torch.float32)
+    B_q, K = cand_valid.shape
+    act = active.bool() & cand_valid.any(dim=-1)
+    if int(act.sum().item()) < 2:
+        return r_iso_perm.new_zeros((), dtype=torch.float32)
+    dev = r_iso_perm.device
+    has_t = act & bag_has_truth.bool() & (truth_idx >= 0) & (truth_idx < K)
+    tgt = truth_idx.clamp(0, K - 1)
+
+    r_r = r_iso_right.detach().float().gather(1, perm_cols)
+    r_p = r_iso_perm.float()
+    cv_p = cand_valid.gather(1, perm_cols)
+    cm_p = cand_mol.gather(1, perm_cols)
+
+    # Guard: exclude any candidate whose molecule ID is another active bag's truth molecule.
+    b_idx = torch.arange(B_q, device=dev)
+    t_mol = torch.where(has_t, cand_mol[b_idx, tgt], torch.full((B_q,), -1, device=dev, dtype=cand_mol.dtype))
+    other_bag = b_idx[:, None, None] != b_idx[None, None, :]
+    matches_other_truth = (cm_p[:, :, None] == t_mol[None, None, :]) & has_t[None, None, :] & other_bag
+    safe = act[:, None] & cv_p & (~matches_other_truth.any(dim=-1))
+
+    cnt = safe.float().sum(dim=-1, keepdim=True)
+    has_two = (cnt.squeeze(-1) >= 2.0)
+    cnt_c = cnt.clamp(min=1.0)
+    r_mean = torch.where(safe, r_r, 0.0).sum(dim=-1, keepdim=True) / cnt_c
+    r_var = (torch.where(safe, (r_r - r_mean).square(), 0.0).sum(dim=-1, keepdim=True) / cnt_c).clamp(min=0.0)
+    row_scale = torch.sqrt(r_var + 1e-6).detach().clamp(min=0.35)
+
+    p_mean = torch.where(safe, r_p, 0.0).sum(dim=-1, keepdim=True) / cnt_c
+    p_var = (torch.where(safe, (r_p - p_mean).square(), 0.0).sum(dim=-1, keepdim=True) / cnt_c).clamp(min=0.0)
+    p_sd = torch.sqrt(p_var + 1e-8).detach().clamp(min=0.05)
+
+    # 1. Scale-normalized variance & offset (against detached real scale)
+    dev_sq = torch.where(safe, ((r_p - p_mean) / row_scale).square(), 0.0).sum(dim=-1) / cnt_c.squeeze(-1)
+    off_sq = torch.where(safe, (r_p / row_scale).square(), 0.0).sum(dim=-1) / cnt_c.squeeze(-1)
+    has_any = cnt.squeeze(-1) > 0
+    l_var = torch.where(has_any, dev_sq + 0.25 * off_sq, 0.0).sum() / has_any.float().sum().clamp(min=1.0)
+
+    # 2. Scale-normalized truth-vs-decoy contrast under wrong spectrum
+    is_t_p = has_t[:, None] & (perm_cols == tgt[:, None]) & safe
+    is_d_p = safe & (~is_t_p)
+    d_cnt = is_d_p.float().sum(dim=-1)
+    has_td = is_t_p.any(dim=-1) & (d_cnt >= 1.0)
+    t_val = torch.where(is_t_p, r_p, 0.0).sum(dim=-1) / is_t_p.float().sum(dim=-1).clamp(min=1.0)
+    d_mean = torch.where(is_d_p, r_p, 0.0).sum(dim=-1) / d_cnt.clamp(min=1.0)
+    z_t = (t_val - d_mean) / p_sd.squeeze(-1)
+    l_truth = torch.where(has_td, z_t.square(), 0.0).sum() / has_td.float().sum().clamp(min=1.0)
+
+    # 3. Squared correlation between normalized right (detached) and normalized permuted r_iso
+    r_z = torch.where(safe, (r_r - r_mean) / row_scale, 0.0)
+    p_z = torch.where(safe, (r_p - p_mean) / p_sd, 0.0)
+    corr = (r_z * p_z).sum(dim=-1) / cnt_c.squeeze(-1)
+    l_cov = torch.where(has_two, corr.square(), 0.0).sum() / has_two.float().sum().clamp(min=1.0)
+
+    return l_var + truth_contrast_weight * l_truth + cov_weight * l_cov

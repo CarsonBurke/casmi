@@ -60,6 +60,7 @@ from casmi.isoformer.loss import (
     isoformer_loss,
     library_aux_loss,
     s3_con_perm_gauge_loss,
+    s3_r_iso_perm_loss,
     stage3_bag_loss,
 )
 from casmi.isoformer.model import IsoFormer, IsoFormerConfig, p_absent_from_scores
@@ -167,6 +168,7 @@ class Stage3TrainConfig:
     truth_gauge_weight: float = 0.0
     s3_gauge_weight: float = 0.0
     s3_con_perm_gauge_weight: float = 0.0
+    s3_perm_weight: float = 0.0
     ema_epochs: float = 0.25
     val_every_steps: int = 0
     log_every: int = 50
@@ -864,7 +866,13 @@ def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg:
         else:
             bag = bag._replace(cand_formula_id=meta.cand_formula_id, cand_ev=meta.cand_ev,
                                cand_ev_valid=meta.cand_ev_valid)
-            out = model(bb, bag, library_features=meta.library_features, route_plan=route_plan, **model_kw, **gen_kw)
+            perm_kw = (
+                {"compute_s3_perm": True, "perm_truth_idx": torch.where(meta.bag_has_truth & meta.active, meta.truth_idx, -1)}
+                if cfg.s3_perm_weight > 0.0 and model.training
+                else {}
+            )
+            out = model(bb, bag, library_features=meta.library_features, route_plan=route_plan,
+                        **model_kw, **gen_kw, **perm_kw)
     if cfg.native_gen_physics:
         out = out._replace(gen_loss=bb.native_gen_loss)
     return out, bag, units
@@ -938,6 +946,12 @@ def _stage3_objective(model, out3, bag3, meta3, parts, cfg, mcfg, *, fast_anchor
             l3_tot = l3_tot + 0.5 * cfg.s3_loss_weight * cfg.s3_con_perm_gauge_weight * l_con_perm
     if cfg.gen_loss_weight > 0.0 and out3.gen_loss is not None:
         l3_tot = l3_tot + 0.5 * cfg.s3_loss_weight * cfg.gen_loss_weight * out3.gen_loss
+    if cfg.s3_perm_weight > 0.0 and out3.r_iso_perm is not None:
+        l_s3_perm = s3_r_iso_perm_loss(
+            out3.r_iso, out3.r_iso_perm, out3.perm_cols,
+            bag3.cand_mol, bag3.cand_valid, meta3.truth_idx, meta3.bag_has_truth, meta3.active,
+        )
+        l3_tot = l3_tot + 0.5 * cfg.s3_loss_weight * cfg.s3_perm_weight * l_s3_perm
     if cfg.lib_aux_weight > 0.0 and out3.lib_out is not None and model.library_donor is not None:
         tau_a = torch.exp(model.library_donor.log_tau_analog.clamp(-2.0, 3.0))
         tau_e = torch.exp(model.library_donor.log_tau_exact.clamp(-2.0, 3.0))
@@ -1569,6 +1583,8 @@ def main(argv: list[str] | None = None) -> None:
                         help="off-diagonal and absent-bag gauge weight on S3 r_iso (zero shrinkage on truth cells)")
         sp.add_argument("--s3-con-perm-gauge-weight", type=float, default=0.0,
                         help="cross-bag permuted-spectrum cosine gauge on S3 MolContrastiveHead (kills CountFP NP prior)")
+        sp.add_argument("--s3-perm-weight", type=float, default=0.0,
+                        help="scale-normalized wrong-spectrum S3 r_iso anti-prior weight (truth contrast + var + cov)")
         sp.add_argument("--ev-dropout", type=float, default=0.25)
         sp.add_argument("--no-cand-ev", action="store_true")
         sp.add_argument("--library-sidecar", default="")
@@ -1694,6 +1710,7 @@ def main(argv: list[str] | None = None) -> None:
         truth_gauge_weight=args.truth_gauge_weight,
         s3_gauge_weight=args.s3_gauge_weight,
         s3_con_perm_gauge_weight=args.s3_con_perm_gauge_weight,
+        s3_perm_weight=args.s3_perm_weight,
         ev_dropout=args.ev_dropout,
         use_cand_ev=not args.no_cand_ev,
         library_sidecar=args.library_sidecar,
