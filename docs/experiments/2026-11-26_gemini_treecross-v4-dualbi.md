@@ -2,8 +2,8 @@
 date: 2026-11-26
 line: gemini
 arm: treecross-v4-dualbi
-status: running
-result: "unknown"
+status: completed
+result: "Slice 2 (21,328 steps) PASSES BOTH anti-shortcut gates (np500/table_perm=0.09992<=0.100, median Spearman=0.20858 all-time cleanest); NP500 k=64 standalone 0.52687 (+0.0378 vs S1), ALL_BASE+tc+bi 5-fold OOF 0.67858 (+0.01450 all-time record); W1 disjoint_1713 tc=0.26123, noprov+tc OOF 0.48009 (+0.00514, 2.2x e2e_v7; pub_c2 +0.0194), e2e_v7+tc 0.40219 (+0.0116), full+tc 0.57435 (+0.0013); H1-154 0.12905 (heavy 0.04801, 3.6x S1). FragTreePairBias confirmed dead (+0.00053). Forensic autopsy exposed L_perm_var variance-collapse over-muting on heavy/minor-adduct/low-w_hit NPs -> fixed in TreeCross-v5."
 topics: architecture, inverse, neural-ranker, np-chemistry, training-recipe, shortcut-leakage, spectrum-density, speed
 code: src/casmi/treecross/model.py, src/casmi/treecross/losses.py, src/casmi/treecross/data.py, src/casmi/treecross/train.py, src/casmi/treecross/eval.py
 runs: runs/treecross/v4-dualbi
@@ -57,3 +57,28 @@ HOWEVER, our 5-second forensic check on `27144`/`27145` exposed **three exact, s
   - `H1-154`: `0.10281` (`bi = 0.04089`, 2.2x `v3`; `heavy = 0.01318` — to test `eval_s_max=4, p_max=96` vs `8, 128` on Slice 2!).
   - `W1 disjoint_1713`: `tc_score = 0.22395` (`e180_c2 0.4859`, `pub_c2 0.2019`, `e180_bi 0.2157` 12.5x `v3`!), 5-fold family-OOF `full+v7+tc = 0.57417` (`pub_c2 0.7291 -> 0.7341`, `+0.0049`!), `noprov+tc = 0.47673` (`pub_c2 +0.0107`, `np_c2 +0.0057`).
 - **Decision: ALL ANTI-SHORTCUT GATES PASSED -> Launching Slice 2 (`--resume ckpt_last.pt`, `9,212 -> 24,000` steps, full cosine annealing tail) immediately!**
+
+### Slice 2 Final Results (`27237`, `27238`, `27239`; Step `21,328 / 24,000`, `lr_scale = 0.082`)
+
+- **Training (`27237`, `28m`, `4.6 GiB` anon / `18.5 GiB` VRAM, 75% GPU busy):** Resumed `9,212 -> 21,328` steps cleanly. Final step `21,300`: `ce_match = 0.4153`, `qce = 0.0772`, `gauge = 0.1048`, `poe_ce = 0.3612`, `perm_var = 0.0094`, `bi = 0.5962`, `top1_raw = 0.8802` vs `top1_cent = 0.8752` (only `0.005` gap!).
+- **Anti-Shortcut Gates (`27238`, `62.5s`, `2.0G / 8.5G`, `eval_s_max=8, eval_p_max=128`) — ALL-TIME CLEANEST:**
+  - **`np500/table_perm = 0.09992 <= 0.100` (`PASS`)** (bi: `0.10525`, `>=650 Da rho_bi = 0.5475`).
+  - **`median Spearman(right, perm) = 0.20858`** (`<400: 0.1899`, `400-550: 0.2157`, `550-650: 0.2167`, `>=650: 0.2086`; `perm/right std ratio = 0.1133`).
+  - **Decisive `FragTreePairBias` ablation:** `np500_table_k64 = 0.52687` vs `notree = 0.52634` (`+0.00053` noise -> drop `--no-tree-bias` in `v5` to save compute & VRAM!).
+- **`NP500` k=64 Standalone & 5-Fold Family-OOF Fusion (`27238`):**
+  - Standalone `tc_score = 0.52687` (`+0.0378` vs S1, `+0.0200` vs `v2-hard`; `<400: 0.5113`, `400-550: 0.5267`, `550-650: 0.5426`, `>=650: 0.5459`; `[M+Na]+: 0.3911` beats `e2e_v7 0.3798`!). `tc_bi = 0.35421` (`+0.070` vs S1).
+  - `e2e_v7 + tc`: **`0.64266`** (`+0.01768` over `e2e_v7 0.62498`).
+  - `e2e_v7 + kin2 + tc`: **`0.65616`** (`+0.01148` over `v7+k2`).
+  - **`ALL_BASE (e2e_v7 + kin2 + s1p_xe + rearrangement + analog_ctx) + tc_score + tc_bi`: `0.67858`** (**`+0.01450` ALL-TIME RECORD**, weights `tc_score=0.261, tc_bi=0.260`).
+- **`H1-154` (0% CE, `27238`):** `tc_score = 0.12905` (`+0.0262` vs S1; true-formula-only `0.13371`), `tc_bi = 0.04025`, **`H1 heavy >= 550 Da = 0.04801`** (3.6x jump from S1 `0.01318`).
+- **`W1 disjoint_1713` (`27239`, `163.8s`, `2.5G / 8.5G`) & 5-Fold Family-OOF Fusion:**
+  - Standalone: `disjoint_1713 = 0.26123` (`+0.0373` vs S1, `+0.0233` vs `v2-hard`; true-formula-only `0.2685`), `e180_c2 = 0.54512`, `pub_c2 = 0.22666` (true-formula-only `0.2403`), `np_c2 = 0.06311`, `c3_disj = 0.13327`; `tc_bi = 0.13221`.
+  - `e2e_v7 + tc` OOF: `0.39064 -> 0.40219` (**`+0.01155`**, `e180_c2 +0.0183`, `pub_c2 +0.0124`, `c3 +0.0081`; `+bi -> 0.40239`).
+  - **`noprov + tc` OOF: `0.47495 -> 0.48009` (`+0.00514`, 2.2x `e2e_v7`'s `+0.00238`! `pub_c2 0.49034 -> 0.50977` `+0.01943`!, `np_c2 +0.00258`, `c3 +0.00353`)**; `noprov + v7 + tc + bi = 0.48066` (`+0.00571`, `pub_c2 +0.02121`).
+  - `full + tc` OOF: `0.57309 -> 0.57435` (`+0.00126`, `w_tc = 0.371` > `w_v7 = 0.269`); `full + v7 + tc + bi = 0.57578`.
+- **Forensic Autopsy of Remaining Gaps (`NP500 0.527 vs v7 0.625`, `W1 np_c2 0.063`, `H1 0.129`):**
+  1. **Blunt `L_perm_var = 0.50 * Var(S_perm)` over-muted `CrossHead` on hard/heavy/minor-adduct queries:** `tc_sd` collapsed **8.1x** from `<400 Da` (`1.008`) to `>=650 Da` (`0.124`), and 13/19 worst NP500 failures (`v7<=3, tc>=15`) sat at the `-4.1` mute floor (`tc_sd = 0.047–0.161`) even when `hit2_w = 0.59–0.74` AND our own `tc_bi` ranked them `#1–#5` (e.g. `qid=1446`: `v2 rk=2, sd=0.610 -> v4 rk=42, sd=0.069`; `W1 bag=2481`: `v2 rk=6, sd=0.955 -> v4 rk=34, sd=0.070`). Algebraically, `Var(f(c) + g(S_perm, c))` penalizes `Var(g)` alongside `Var(f)`, teaching a mute switch whenever `w_unm` or minor-adduct overlap resembles `S_perm`.
+  2. **Missing cross-formula margin:** `10.1%` of W1 disjoint (`15.9%` `pub_c2`, `-0.0136` MRR) had wrong-formula blockers above truth because `TreeCross` only trained within-formula slates and `L_perm_var` left wrong-formula mean at `-4.0`.
+  3. **Missing dense per-peak shared-fragment yield supervision:** `codex-frontier-autopsy` + `codex-shared-yield` confirmed `78.7%` (W1) / `69.2%` (H1) / `47.2%` (NP500) of severe-miss TIC is shared between truth & rival, where relative cleavage yield is the key missing signal, whereas `TreeCross-v4` only received 1 scalar candidate-CE bit per 16-candidate slate.
+  4. **Exposure closure:** `codex-frontier-autopsy` (`27261`) verified zero exact positive exposure on corrected keys, 3 NP500 / 12 W1 registered copy-root scans, and 45,048 broad V4-veto scans -> `TreeCross-v5` adopts `casmi.data.held_panels.exclusion(CLEAN_SERIES)` directly for 100% certified zero-exposure.
+- **Next:** Proceed to **`TreeCross-v5`** with (a) `CLEAN_SERIES` exclusion, (b) `frag_dropout = 0.25` on real `S_right` queries, (c) unbiased cross-covariance `L_perm_cov` + paired-perm `E[p1*p2]` anti-prior (applied to BOTH `score` and `bi`, replacing blunt `0.50 * L_perm_var`), (d) `--no-tree-bias`, (e) cross-formula mean margin on `S_perm`, and (f) intensity-free **`YieldHead`** with truth KL + `(U, K=2)` shared-peak quartet relative-yield supervision + yield-residual peak features!
