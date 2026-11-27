@@ -193,7 +193,9 @@ def report(stage, replay, out):
     pairs_path = stage / "pairs.parquet"
     admission, tape = stage / "receipt.json", replay / "replay.json"
     staged, scored = (json.loads(path.read_text()) for path in (admission, tape))
-    if (staged["pairs"] != receipt.file_digest(pairs_path) or scored["checkpoint"] != staged["checkpoint"]
+    if (staged["pairs"] != receipt.file_digest(pairs_path)
+            or scored.get("pair_checkpoint", scored["checkpoint"]) != staged["checkpoint"]
+            or ("pair_admission" in scored and scored["pair_admission"] != receipt.file_digest(admission))
             or scored["format"] != "shared-yield-cpu-replay-v1"):
         raise ValueError("CPU replay or pair inventory differs from staged admission")
     pairs = pl.read_parquet(pairs_path)

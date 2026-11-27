@@ -211,10 +211,11 @@ def pool_spectral_readout(panel, rows, spectra, names, counts):
 
 
 def score(run: Path, audit: Path, inputs: tuple[Path, ...], peaks: dict[str, Path], out: Path, workers: int,
-          *, matching: str = "monoisotopic", spectrum_readout: bool = False) -> None:
+          *, matching: str = "monoisotopic", spectrum_readout: bool = False,
+          endpoint_reader=checked_endpoint) -> None:
     from scripts.forward_v3.peak_features import PeakFeatureSidecar, packed_eval_path
 
-    saved, finish = checked_endpoint(run, audit)
+    saved, finish = endpoint_reader(run, audit)
     vocab = tuple(saved["config"]["adducts"])
     device = torch.device("cuda")
     use_expandable_segments()
@@ -296,7 +297,7 @@ def score(run: Path, audit: Path, inputs: tuple[Path, ...], peaks: dict[str, Pat
     })
 
 
-def main():
+def main(endpoint_reader=checked_endpoint):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--run", type=Path, required=True)
     cli.add_argument("--audit", type=Path, required=True)
@@ -311,7 +312,7 @@ def main():
     if any(len(pair) != 2 or not all(pair) for pair in pairs) or len({pair[0] for pair in pairs}) != len(pairs):
         cli.error("--peaks must supply one PANEL=PATH per requested panel")
     score(args.run, args.audit, tuple(args.inputs), {name: Path(path) for name, path in pairs}, args.out, args.workers,
-          matching=args.matching, spectrum_readout=args.spectrum_readout)
+          matching=args.matching, spectrum_readout=args.spectrum_readout, endpoint_reader=endpoint_reader)
 
 
 if __name__ == "__main__":

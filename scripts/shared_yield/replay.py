@@ -159,12 +159,12 @@ def score_panel(model, stage, sidecar):
     return scan_values, peak_values, summary
 
 
-def archive_panel(root, panel, release):
+def archive_panel(root, panel, release, checkpoint):
     marker = root / f"{panel}.json"
     table = root / f"{panel}.parquet"
     meta = json.loads(marker.read_text())
     if (receipt.file_digest(marker) != release["panels"][panel] or receipt.file_digest(table) != meta["output"]
-            or meta["binding"]["matching_law"] != "monoisotopic" or meta["binding"]["checkpoint"]["sha256"] != CHECKPOINT):
+            or meta["binding"]["matching_law"] != "monoisotopic" or meta["binding"]["checkpoint"] != checkpoint):
         raise ValueError(f"archived {panel} forward baseline changed")
     return table, meta
 
@@ -188,9 +188,19 @@ def parity(scans, archive):
 def replay(args):
     torch.set_num_threads(grant())
     torch.set_num_interop_threads(1)
-    saved, finish = checked_endpoint(args.run, args.audit)
-    if finish["checkpoint"]["sha256"] != CHECKPOINT or saved["config"]["model"]["noise_gate"] != "peak":
-        raise ValueError("shared yield requires the frozen native peak checkpoint")
+    if args.treatment:
+        from scripts.shared_yield.train import checked_yield_endpoint
+
+        saved, finish = checked_yield_endpoint(args.run, args.audit)
+        pair_checkpoint = saved["config"]["initializer"]["checkpoint"]
+    else:
+        saved, finish = checked_endpoint(args.run, args.audit)
+        pair_checkpoint = finish["checkpoint"]
+    admission_path = args.stage / "receipt.json"
+    admission = json.loads(admission_path.read_text())
+    if (pair_checkpoint["sha256"] != CHECKPOINT or admission["checkpoint"] != pair_checkpoint
+            or saved["config"]["model"]["noise_gate"] != "peak"):
+        raise ValueError("shared yield requires the original frozen native peak pair admission")
     if "avx512_bf16" not in Path("/proc/cpuinfo").read_text():
         raise RuntimeError("shared-yield reference replay requires native CPU BF16")
     model = ForwardModel(ForwardConfig(**saved["config"]["model"])).eval()
@@ -206,7 +216,7 @@ def replay(args):
         if stage.panel != name or tuple(stage.adducts) != tuple(saved["config"]["adducts"]):
             raise ValueError("stage does not reproduce the checkpoint's acquisition vocabulary")
         sidecar = PeakFeatureSidecar.open(args.features / name, packed_eval_path(stage_path))
-        baseline, meta = archive_panel(args.archive, name, archive)
+        baseline, meta = archive_panel(args.archive, name, archive, finish["checkpoint"])
         if meta["binding"]["peaks"] != sidecar.digest or meta["binding"]["guard"] != finish["guard"]:
             raise ValueError("peak features or fit guard differ from the frozen archive")
         scans, peaks, counts = score_panel(model, stage, sidecar)
@@ -221,6 +231,7 @@ def replay(args):
                          "cpu_gpu_parity": drift, "wall_s": time.monotonic() - started}
         print(json.dumps({"panel": name, **results[name]}), flush=True)
     return {"format": FORMAT, "checkpoint": finish["checkpoint"], "fit_guard": finish["guard"],
+            "pair_checkpoint": pair_checkpoint, "pair_admission": receipt.file_digest(admission_path),
             "arithmetic": "CPU native BF16 matmuls with float32 likelihood", "code": receipt.file_digest(Path(__file__)),
             "archive": receipt.file_digest(archive_path), "panels": results}
 
@@ -233,6 +244,7 @@ def main():
     cli.add_argument("--audit", type=Path, default=Path("data/tmp/path_ion_full_20261126/audit.json"))
     cli.add_argument("--features", type=Path, default=Path("data/tmp/forward_v3_20261126/held-peak-features"))
     cli.add_argument("--archive", type=Path, default=Path("data/tmp/forward_v31_20261126/peak-mono-scores"))
+    cli.add_argument("--treatment", action="store_true", help="Require a sealed shared-yield treatment and its native score tape.")
     args = cli.parse_args()
     with usage.Scope() as scope:
         result = replay(args)

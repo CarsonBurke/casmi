@@ -3836,3 +3836,26 @@ logits, original weights and frozen likelihood parity at the candidate and
 acquisition level. `report-exact/` records exact common-support and original
 likelihood decompositions. Builders are `scripts/shared_yield/stage.py`,
 `replay.py` and `diagnose.py`. [Matched yield experiment](experiments/2026-11-26_codex-shared-yield_frozen-conditional.md)
+
+`data/tmp/codex_shared_yield_20261126/train-stage/` packs 8,699
+measured same-formula acquisition swaps into 151 guarded tiles
+(52.1 MB compressed). The data pair measured owners only. The pack
+reuses the signed parent positive epoch, exact geometry counts for all
+four candidate–scan roles, and the original packed peak features.
+`scripts/shared_yield/train_stage.py` seals the exact quartet order and
+instance mapping. The fit and held builders live in `scripts/shared_yield/`.
+[Quartet-fit record](experiments/2026-11-26_codex-shared-yield_quartet-fit.md)
+
+`runs/forward/v4-yield-quartet/` holds the 28.2 MB trained EMA checkpoint,
+signed stage and parent bindings, exact optimizer and epoch counts, and
+fit window logs. The treatment uses the archived independent candidate
+slates with the same native likelihood law. Its held scores and report
+are under the shared-yield scratch directory as `treatment-scores/`
+and `treatment-report/`.
+
+The follow-up `treatment-conditional-replay/` and
+`treatment-conditional-report/` reuse the compact diagnostic tape,
+compare exact common support with the parent via
+`scripts/shared_yield/compare.py`, and write `conditional-comparison-exact.json`.
+`quartet-frontier/` contains the paired fixed-weight and family-OOF
+replacement replay built by `scripts/shared_yield/fusion.py`.
