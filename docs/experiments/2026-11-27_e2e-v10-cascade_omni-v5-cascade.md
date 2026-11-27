@@ -2,10 +2,12 @@
 date: 2026-11-27
 line: e2e-v10-cascade
 arm: omni-v5-cascade
-status: planned
-result: unknown
+status: running
+result: "STAGE 1 PASS (huge win vs Omni v4-joint in 1 traversal / 5,176 steps): NP500 .63349 (+.03033 sig, perm .09153 PASS, median Spearman .1015 PASS), H1 .23115 (+.05147, beats E2E v7 .21063 standalone!; heavy_minor .13724 2.59x, Cl .15528 5.34x), W1 .34437 (+.01261 sig; W1 NP .34835 +.07464 sig), Clean z_np .51904 (+.07528). Ready for Stage 2 IsoFormer-E2E v10-Cascade."
 topics: architecture, omni, forward-model, neural-ranker, training-recipe, np-chemistry, instrument-shift, shortcut-leakage, speed
 code: src/casmi/omni/structure.py, src/casmi/omni/model.py, src/casmi/omni/train.py, src/casmi/omni/startup.py, src/casmi/isoformer/backbone.py, src/casmi/isoformer/model.py, src/casmi/isoformer/data.py, src/casmi/isoformer/train.py, src/casmi/isoformer/train_s3.py, scripts/omni_np/v5_cascade.py, tests/test_omni_cascade_e2e.py
+runs: runs/omni/omni-np/v5-cascade
+scratch: data/tmp/e2e_v10_cascade_20261127/
 ---
 
 ## 2026-11-27 · Pre-Run Registration: Breaking the `Omni v4` Ceiling (`Omni-v5-Cascade` -> `IsoFormer-E2E v10-Cascade`)
@@ -51,3 +53,28 @@ code: src/casmi/omni/structure.py, src/casmi/omni/model.py, src/casmi/omni/train
    - `H1-K128 (0% CE) >= .235+` (`>= +.024` over `v7 .2106`, heavy `>= .185+`).
    - `W1 disjoint_1713 >= .410+` (`no_exact_donor >= .405+`).
    - New all-time W1 fusion records on `strict_2736 oof_full` (`>= .638+`) and `full2q` (`>= .640+`).
+
+### Stage 1 Results (`Omni-v5-Cascade`, 2026-11-27, Snapshot `368eea172f3d`, `HEAD 9cf6b28a`, `dirty: false`)
+
+- **Checkpoint:** `runs/omni/omni-np/v5-cascade/ema_5176.pt` (`sha256: 12f3d221af959ad0e904056f213ea2ddd0523d6e5497c43f47c70ae78e310337`, `7,553,772` params, `frag_layers=2, frag_cascade=True, neutral_domain=True, d_frag=128`; `load_frozen_omni` verified).
+- **Measured Compute & Memory:**
+  - Profile 1 (`27550`): OOM at `20.03 GiB` VRAM because un-prewarmed buckets stacked eager warmup beside captured CUDA graph pool. Fixed by `cascade_checkpoint=True` + largest-first `prewarm_all_buckets` (`9cf6b28a`).
+  - Profile 2 (`27568`): `exit 0`, `105.06 ms/step` median (`9.06 min` steady est), `5.59 GiB` anon peak, `10.58 GiB` PyTorch / `13.13 GiB` NVML VRAM peak, zero NaNs/overflows.
+  - Full 1-traversal fit (`27570`, `5,176` updates): `exit 0`, `1,222.2 s` wall under 2-way GPU sharing (`99.9%` event duty, `1.5%` loader wait, `4.49 GiB` anon peak, `13.12 GiB` VRAM peak); terminal `nll -0.41..-0.54`, `ce 0.36..0.54`, `top1 86%..92%`.
+  - Evals: `27571` OOM-killed at `6.0G` cap right after caching all 3 graphs; retried cleanly as `27580` (`score-nph1-r`, `exit 0`, `172.3 s`, `3.00 GiB` anon / `13.50 GiB` VRAM) and `27572` (`score-w1`, `exit 0`, `388.7 s`, `4.10 GiB` anon / `8.83 GiB` VRAM).
+- **Evidence files:** `data/tmp/e2e_v10_cascade_20261127/{np500,h1,w1,z-np}.json`.
+
+| Frozen Panel (Metric-Key Expected-Tie MRR@25) | `n` | `Kin2` | `Omni v4-joint` (15.5k) | **`Omni-v5-Cascade` (5.2k)** | Delta vs `v4-joint` (`95% CI`) |
+|---|---:|---:|---:|---:|---|
+| **`NP500 DB right`** | 500 | `.60017` | `.60316` | **`.63349`** | **`+.03033` `[+.00295, +.05647]` SIG** |
+| **`NP500 table_perm`** (`<= .100`) | 500 | `.09022` | `.09644` | **`.09153` PASS** | `-.00491` `[-.01754, +.00751]` |
+| **`NP500 median Spearman`** (`<= .25`) | 482 | — | `.1105` | **`.1015` PASS** | `-.0090` |
+| `NP500 >=3 scans` / `near >=0.8` | 264 / 96 | `.6189 / .4419` | `.6272 / .4425` | **`.6620 / .4960`** | **`+.0348` / `+.0535`** |
+| **`H1 full` (0% CE)** | 154 | `.16450` | `.17968` | **`.23115`** | **`+.05147` `[-.00119, +.10205]`** (beats `E2E v7 .21063` standalone!) |
+| `H1 minor_adducts` / `heavy_minor` | 75 / 34 | `.0968 / .0926` | `.0840 / .0531` | **`.1690 / .1372`** | **`+.0850` / `+.0842` SIG (2.01x / 2.59x)** |
+| `H1 [M+CH2O2-H]-` / `[M+Cl]-` / `[M+NH4]+` / `[M+Na]+` | 17/10/27/21 | `.124/.059/.109/.077` | `.050/.029/.103/.113` | **`.182/.155/.221/.098`** | `+.132 SIG / +.126 SIG / +.118 / -.015` |
+| `H1 mass >=550 Da` / `<550 Da` | 49 / 105 | `.0729 / .2072` | `.0663 / .2326` | **`.1151 / .2853`** | `+.0487 / +.0528` |
+| **`W1 current full`** | 2,750 | `.34624` | `.33176` | **`.34437`** | **`+.01261` `[+.00049, +.02617]` SIG** |
+| **`W1 NP`** (`np/C3`, `np >=3 scans`) | 250 | `.28461` | `.27371` | **`.34835`** (`.3814`, `.3696`) | **`+.07464` `[+.03022, +.12003]` SIG** (`+.0637` vs `Kin2`!) |
+| `W1 e180` / `W1 pub` | 1,000 / 1,500 | `.4843 / .2645` | `.4808 / .2421` | **`.4844 / .2504`** | `+.0036 / +.0083` (`pub/heavy_ge650 -.0466` watch item) |
+| **`Clean z_np`** (zero exposure) | 171 | Exposed | `.44376` | **`.51904`** | **`+.07528`** |
