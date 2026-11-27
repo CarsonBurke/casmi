@@ -172,6 +172,7 @@ def configure_unfreeze(net: OmniModel, mode: str, *, checkpoint: bool = False) -
             p.grad = None
     net._iso_unfrozen = bool(active)
     net._iso_rematerialize = checkpoint and bool(active)
+    net.structure.encoder.cascade_checkpoint = checkpoint and bool(active)
     return active
 
 
