@@ -14,6 +14,8 @@ masking at decode time.
 
 from __future__ import annotations
 
+import contextlib
+
 import numpy as np
 from rdkit import Chem
 from rdkit.Chem.Scaffolds import MurckoScaffold
@@ -322,7 +324,7 @@ def encode_core_edit(target_mol: Chem.Mol, core_mol: Chem.Mol) -> list[tuple[int
         frags = Chem.GetMolFrags(em, asMols=True, sanitizeFrags=True, fragsMolAtomMapping=frags_map)
         items: list[tuple[int, str, str]] = []
         valid = True
-        for f, fmap in zip(frags, frags_map):
+        for f, fmap in zip(frags, frags_map, strict=True):
             # Core fragment is uniquely identified by containing original core atom indices in `mset`
             if any(orig_idx < n_target and orig_idx in mset for orig_idx in fmap):
                 continue
@@ -427,10 +429,8 @@ def sample_self_cores(
             candidates.append(cm)
 
     # 1. Murcko scaffold
-    try:
+    with contextlib.suppress(Exception):
         add(MurckoScaffold.GetScaffoldForMol(mol))
-    except Exception:
-        pass
 
     # 1b. Leaf-stripped cores (1-layer, and 2-layer under deep_cuts)
     add(_peel_leaves(mol, rounds=1, min_nh=min_nh))
@@ -542,18 +542,24 @@ def extract_non_oracle_cores(
     votes: dict[str, list] = {}  # cs -> [count, best_rank, nh, mol]
 
     def register(cm: Chem.Mol | None, dr: int, seen_in_donor: set[str]) -> None:
-        cm = canonical_core_mol(cm)
         if cm is None:
             return
-        nh = cm.GetNumHeavyAtoms()
-        if nh < min_nh or nh >= nh_q:
+        try:
+            Chem.RemoveStereochemistry(cm)
+            cm = canonical_core_mol(cm)
+            if cm is None:
+                return
+            nh = cm.GetNumHeavyAtoms()
+            if nh < min_nh or nh >= nh_q:
+                return
+            cc = mol_element_counts(cm)
+            if (cc[list(HEAVY_IDX)] > f_q[list(HEAVY_IDX)]).any():
+                return
+            if rdbe_of(cc) > rdbe_q + 0.5:
+                return
+            cs = Chem.MolToSmiles(cm, isomericSmiles=False, canonical=True)
+        except Exception:
             return
-        cc = mol_element_counts(cm)
-        if (cc[list(HEAVY_IDX)] > f_q[list(HEAVY_IDX)]).any():
-            return
-        if rdbe_of(cc) > rdbe_q + 0.5:
-            return
-        cs = Chem.MolToSmiles(cm, isomericSmiles=False, canonical=True)
         if cs in seen_in_donor:
             return
         seen_in_donor.add(cs)
@@ -564,22 +570,30 @@ def extract_non_oracle_cores(
             votes[cs][1] = min(votes[cs][1], dr)
 
     for dr, smi in donor_smiles:
-        dm = Chem.MolFromSmiles(smi)
-        if dm is None:
+        try:
+            dm = Chem.MolFromSmiles(smi)
+            if dm is None:
+                continue
+            Chem.RemoveStereochemistry(dm)
+        except Exception:
             continue
         seen_d: set[str] = set()
-        try:
+        with contextlib.suppress(Exception):
             register(MurckoScaffold.GetScaffoldForMol(dm), dr, seen_d)
-        except Exception:
-            pass
-        register(_peel_leaves(dm, rounds=1, min_nh=min_nh), dr, seen_d)
+        with contextlib.suppress(Exception):
+            register(_peel_leaves(dm, rounds=1, min_nh=min_nh), dr, seen_d)
         if deep_strip:
-            register(_peel_leaves(dm, rounds=2, min_nh=min_nh), dr, seen_d)
+            with contextlib.suppress(Exception):
+                register(_peel_leaves(dm, rounds=2, min_nh=min_nh), dr, seen_d)
         for b in dm.GetBonds():
             if b.IsInRing() or b.GetBondType() != Chem.BondType.SINGLE:
                 continue
-            em = Chem.FragmentOnBonds(dm, [b.GetIdx()], addDummies=True)
-            for f in Chem.GetMolFrags(em, asMols=True, sanitizeFrags=True):
+            try:
+                em = Chem.FragmentOnBonds(dm, [b.GetIdx()], addDummies=True)
+                frags = Chem.GetMolFrags(em, asMols=True, sanitizeFrags=True)
+            except Exception:
+                continue
+            for f in frags:
                 if f.GetNumHeavyAtoms() < min_nh:
                     continue
                 rw = Chem.RWMol(f)
@@ -588,6 +602,7 @@ def extract_non_oracle_cores(
                     rw.RemoveAtom(d_idx)
                     try:
                         cm = rw.GetMol()
+                        Chem.RemoveStereochemistry(cm)
                         Chem.SanitizeMol(cm)
                         register(cm, dr, seen_d)
                     except Exception:

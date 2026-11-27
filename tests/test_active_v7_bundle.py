@@ -375,3 +375,18 @@ def test_packed_run_sdpa_bucketed_chunked_exact_parity_and_padding_skip():
     plan = _build_packed_sdpa_plan(run, valid=valid, h_ref=H)
     got_planned = _packed_run_sdpa(q, k, v, run, valid=valid, plan=plan)
     torch.testing.assert_close(got_planned, got_valid, atol=0.0, rtol=0.0)
+
+
+def test_extract_two_tier_cores_handles_ez_bond_stereo_cleanly():
+    from casmi.aligned.core_edit import extract_two_tier_cores
+    from casmi.inverse.annotate import formula_counts
+
+    donors = [
+        (0, r"C/C=C/c1ccc(OC)cc1"),
+        (1, r"CC(=O)O/C=C\c1ccc(O)c(OC)c1"),
+        (2, r"CC1=C/C=C/C(C)=C\C=C\C(C)=C\C(=O)O1"),
+    ]
+    f_q = formula_counts(["C16H20O4"])[0].astype(np.int16)
+    cores = extract_two_tier_cores(donors, f_q, max_cores=8, close_frac=0.40, deep_frac=0.25)
+    assert len(cores) > 0
+    assert all(isinstance(cs, str) and len(cs) > 0 for cs, _, _, _ in cores)
