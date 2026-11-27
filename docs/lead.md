@@ -11,124 +11,60 @@ index, and pushes.
 
 ## User directives (binding; newest first)
 
-- 2026-11-24 (pm): Use all available intellectual labor (`codex/system` 99% weekly, Claude Ultra accounts, `agy` leads) aggressively. Maintain a concrete, ambitious, detailed end-to-end path toward ~100% accuracy without obsessing over theoretical ceiling bounds. Keep runs and hardware utilization highly optimal and efficient (no CPU-heavy idle GPU leases; tight VRAM/memory declarations; pack GPU work).
-- 2026-11-24: Ambition means step changes. Don't frame the plan as a portfolio of small bets (">= .01 each"). Measure
-  headroom from the top, against what a perfect ranker would get, not from the incumbent up.
-- 2026-11-24: Any part of the repo may be refactored or rewritten if that is what the problem needs. Be anxious about
-  everything, the stack included.
-- 2026-11-24: The lead works directly: analysis, docs, and fixing the stack. It isn't only a relay. Subagent use is
-  light because usage is limited. Gemini leads (agy) take the heavy lines.
-- 2026-11-24: No timeline predictions anywhere, in briefs, records or reports. They silo the work.
-- 2026-11-23: A second Gemini lead takes some of the hardest work.
+- 2026-11-27 (review `cfb7d2fd`):
+  - **Treat `E2E`'s `+0.20 SD` NP-vs-PubChem structural prior in `S3` `r_iso` (`table_perm = .1067/.1078 > .100`) as an OPEN FAILURE, NOT a merged "record":** fix at the training source (direct wrong-spectrum truth+decoy `r_iso_perm` penalty) and **HARD-GATE on `np500/table_perm <= 0.100` (and `r_iso_perm <= 0.100`, `median_rho <= 0.25`) BEFORE serving.** `E2E v10` / `v10.1` are BLOCKED from Kaggle serving.
+  - **Explain why `Stage2-v5.2` is FLAT on `H1` (`.495–.506` vs legacy `stage2_score = .5016`, CI `±.04`) despite `+.026` on `W1 disjoint` and `+.073` on pure-physics `H1 noprov` (`.241 -> .314`):** do NOT dismiss — run a query-by-query mechanistic autopsy before shipping.
+  - **Epistemic discipline & Kaggle push gates:**
+    - Disclose explicitly that `27666` probes 0–9 tuned `Stage2-v5.2` on `H1`, so **`H1` is NO LONGER zero-shot** for `v5.2` (only `v5.0`/`v5.1` were zero-shot). Audit & freeze a **fresh, untouched, zero-exposure H1-like holdout panel**.
+    - Always report **`W1 disjoint_1713`** as the headline metric, NEVER `W1 strict_2736` (which includes 1,023 donor-overlapping queries). Flag the 12-config `V7Placement` selection bias on W1.
+    - Before EVERY Kaggle push, write down an explicit **board prediction with an interval** calibrated with historical `0.2–0.3x` dev-to-board transfer (`v7`: `+.037` dev -> `+.008` board).
+    - Time a **full-scale `active-v7` rehearsal (100–200 queries across all 7 engines + `Stage2V5Ranker`)** — never extrapolate from 4 queries — before pushing at quota reset.
+    - Keep `docs/lead.md` current (it had drifted to 2026-11-24).
+- 2026-11-26: Be mindful of widening and scaling — genuine ideas take us further and preserve iteration speed. Zero NIST, zero third-party pretrained weights (DreaMS/ICEBERG/GLACIER vetoed), strict V4 zero-exposure copy closure, zero `pc_sids` (removed; predates Kaggle DB & carried disallowed depositors).
+- 2026-11-24 (pm): Use all available intellectual labor aggressively. Maintain an ambitious path toward ceiling accuracy without obsessing over theoretical bounds. Keep runs and hardware utilization tight and efficient (no CPU-heavy idle GPU leases; accurate VRAM/memory declarations; pack GPU work).
+- 2026-11-24: Ambition means step changes. Measure headroom from the top, against a perfect ranker, not from the incumbent up. Any part of the repo may be refactored or rewritten when the problem needs it.
+- 2026-11-24: The lead works directly (analysis, docs, stack fixes), not only as a relay. No timeline predictions anywhere in briefs, records or reports.
 - Standing:
-  - Never run multi-worker `omni.serve` (`--workers 6`) or unthrottled 8-worker pools beside other jobs. Cap workers
-    and memory strictly.
-  - GPU runs stay within 30 minutes each.
-  - Close dead agents.
-  - Don't scale for its own sake.
-  - Don't over-index on CASMI 2022.
-- Unchanged from history/lead-2026-11-20.md:
-  - The lead owns every decision, Kaggle included.
-  - Aim for one model with a smart architecture, judged by its structural ceiling.
-  - The writer for novel truths matters most.
-  - No self-attribution in commits.
+  - Never run multi-worker `omni.serve` (`--workers 6`) or unthrottled 8-worker pools beside other jobs. Cap workers and memory strictly (`cpujob` / `gpuscope`, Priority 2, no `--max-parallel-runs`).
+  - GPU runs stay within 30 minutes each. Close dead agents. Don't scale for its own sake. Don't over-index on CASMI 2022.
+  - The lead owns every decision, Kaggle included. Aim for one principled model judged by its structural ceiling; the writer for novel truths matters most. No self-attribution in commits.
 
-## Handoff / Active state (2026-11-24 late pm, Gemini lead 4518d661)
+## Handoff / Active state (2026-11-27, Gemini lead)
 
-Trunk `main` is pushed at `dca321b8` (`records: ok`, all tests passing; 1h `gpulog` 474–498 W / 83–87% TDP, 1–2% idle).
-All 7 full-access lines are running in parallel in channel `c6fbf78b-6180-45f1-8278-804bad4d729f`:
-- `IsoFormer` (`c4477d33`, agy, `.worktrees/gemini-lead`): `casmi.isoformer` Stage 1B merged on `main` (`fa8d95ad`).
-  Stage 2 perf cut VRAM `16.7 -> 9.7 GiB`, compile `138 -> 57 s`, step `706 -> 205 ms` (3.4×); kernel profile `25022`
-  pinpointed 57.1% in 4 indexing/gather bwd kernels (`25029` re-profile running, Stage 2 Slice 1 `25030` queued; will use
-  `setrank`'s K=128 four-reader union `--nomination`).
-- `writer-analog` (`a3d7ff73`, agy, `.worktrees/writer-analog`): 9k `analog-s0-p3` (`24870`, 82% GPU busy) finished
-  (`evidence 7.096`, `other pmi_rr +.0157` vs `k=0`); split scoring (`24952`) + FP-retriever (`24975`/`25027`) running.
-- `spec2fp` (`b61b422b`, codex/system, `.worktrees/spec2fp`, brief `data/tmp/lead/briefs/spec2fp.md`): pivoted from
-  closed `analog-ctx` Stage 1 (`deca3b37`). Subformula-Transformer -> Formula-Residual Multi-Fingerprint Bayesian
-  Log-Odds + Contrastive reader; verified 1,626,517 guarded fit scans (320,230 public NP), implemented signed
-  subformula-diff attention + exact cross-formula LLR, packing resident tensors -> GPU profile -> gates.
-- `omni-np` (`821d9dbe`, codex/system, `.worktrees/omni-np`, brief `data/tmp/lead/briefs/omni-np.md`): pivoted from
-  paused `gems-pl` (`06afd100`: mainline 1B had 5.8% open-window FA -> 32% precision at 10% prevalence). NP-rebalanced,
-  sparse/single-scan-hardened, strictly-held-out `Omni` kinetic backbone refit attacking `Kin2`'s 71%-e180 bias.
-- `setrank` (`6e6d16ce`, codex/system, `.worktrees/setrank`): merged `7c399ff8` (primitives + 4-panel oracle),
-  `480ab4ca` (certified cache + 5-fold contract + current W1 roster), `e0922e8f` (**K=128 four-reader union nominator**,
-  95.0% reach, `+176` vs `Kin2/64`, `NP C2 94->106`, `NP C3 85->92`, `pub C1 105->131`), and `a55e34f0` (clean `Kin2/64`
-  `1B` control `+.0117 W1`, `+.0392 >=650 Da`). Now running 5-fold cross-fitted SetRank + C1/C2/C3 portfolio on clean
-  `np500`, clean W1 union-128, and zero-shot `H1`.
-- `c3-search` (`a0cb2d41`, codex/system, `.worktrees/c3-search`): strict holdout audit + exact-delta/round-1/2 beam
-  (`24994` round-1 done; `25009` round-2 pack done; `25031` round-2 switch scoring queued; rebasing `28acf083` onto
-  `main` preserving `d180b017` `analogs.py`).
-- `hwopt` (`987d2d1c`, codex/system, `.worktrees/hwopt`): merged `6e9b3292` (-84% reduced-commit mirroring + dual-GPU
-  Stage 2 overlap), `32e9fd81` (compact Morgan 23.61 -> 4.74 GB, 0 bit mismatches across 2.03M rows), and `3482504a`
-  (CPU-staged compact mmap NPneg scoring, GPU lease `-54%`, `MemoryHigh` `-99.2%`). Finishing split/whole e2e parity.
+Trunk `main` is pushed at `5c1c484e` (`records: ok`, focused tests passing).
 
-**Merge process.** Agents send `merge request: BRANCH COMMIT`. Check `git merge-tree`, run `python -m casmi.records check`,
-review the diff, merge with `--no-ff`, regenerate the experiments index (`python -m casmi.records index`), and push.
+**Board reality:** currently **35th at `.518`** (`fsi-fix` / `v7-fix`), vs **top of the board `.562`** (`+0.044` ahead). Historical dev-to-board transfer is **`0.2–0.3x`** (`v7`: `+.037` dev -> `+.008` board). Chasing `+0.02` on famous W1 dev will not close `+0.044` on the board; solving the `E2E` structural prior, the `H1` flat mystery, obscure-NP popularity mispricing (`nopop` vs `capped_prior`), and absent-from-DB C3 ranking is what moves the board. Kaggle weekly 30h GPU quota resets Saturday 00:00 UTC.
 
-**Jobs and open reads.**
-- `24696` / `24763` / `24778` (H1 e2e, v7-fix on Astra's 154 CASMI-2022 standards, Bet A falsifier): **CLOSED**
-  (`docs/experiments/2026-11-24_lead_h1-e2e-bet-a-falsifier.md`, `data/tmp/lead/h1e2e/score.json`). Shortlist recall
-  `145/154` (94.2%), 0 in library. `stage2_plain` = **.5272** (top1 .4221); `stage2_2q` = **.5025** (`-.0247 [-.057,+.008]`,
-  `+2q` hurts); Bet A falsifier `omni_2q` = **.3154** (`-.2118 [-.264,-.158]` vs `stage2_plain`, `P(>=+.03)=.000`).
-  Key diagnosis: (1) H1 is **not** provenance-free despite median `pc_literature=0` — `pc_synonyms` alone gets `.3091`
-  within formula (median 6 vs 0) and `pc_sids` `.2482` (median 7 vs 0); (2) pure spectral readers without provenance
-  score only `.0565–.1645` (`omni_total .1645`, `fwd_readout .1634`, `writer_pmi .1013`, `inv_mean .0565`; 5-reader
-  unweighted spectral sum `.2245`). Huge pure-spectral headroom exposed.
-- `fsi-fix` Kaggle (`58840975`): **completed, public .518** (exact parity with `v7-fix 58811858`, on-target vs `.518 [.508,.527]`).
-- `24638`/`24639` (gen-zero `(d)` npex-510 halves): **CLOSED on h1 (`n = 116`)** (`2026-11-23_gen_zero-stratum-b-c-d.md`,
-  `24734`). Both halves hit the 30-min wall, but `24639` (h1) completed both stage-2 `ranked.parquet` and writer top-500
-  `rows.parquet` before timing out in final inserts. Scored directly (`data/tmp/lead/score_npex_h1.py`): **0/116
-  `e2e_zero_dev_hit`** on both W1 plain (.9145) and W1+2q top-500 (.9345, vs dev .7394), 0 `cco_top1`, 0 `f1_wrong`,
-  0 `unknown_adduct_stamp`, 0 `short_lists` (95% bound < 2.6%). Hypothesis `(d)` is closed without re-running `h0`.
-  (Note: `npex-510` tests `.510` on in-catalogue `enveda-np-examples` with no exclusions, so it checks format/pipeline
-  failures only and does not estimate absent-truth RR `r`.)
-- `24518`/`24519` (D1 e2e and stress): `24518` passed (`0440d376ec10a0dc`, `548 s`, `4%` GPU busy); `24519` (`stress-ood`)
-  failed because D1's older `kernel.py` predates `harden()` (crashed on unparseable OOD adduct) — swap to hardened
-  `kaggle/writer/casmi_w1_writer.py` before pushing after quota reset.
-- `casmi1617` metric-key recompute (`data/tmp/lead/casmi1617_mk.py`): **DONE (24713, 14 s, 0.88 GB anon)**. Fixed missing
-  `if __name__ == "__main__":` (which had fork-bombed 24702) and switched to `casmi.chem.keys_sharing`. Result: CASMI2016
-  catalogue membership rises 0.989 -> **1.000** (+2 gained, 188/188), CASMI2017 rises 0.935 -> **0.988** (+9 gained,
-  168/170), 0 lost, 0 drawing-vs-key mismatches.
-- `editft` (inverse2): **CLOSED & MERGED** (`docs/experiments/2026-11-23_inverse2_inverse-editft.md`, `24719`/`24720`/`24766`).
-  All leakage checks pass; featcache parity exact (`0.0` on `b_edit_pmi`). On the registered `b_edit_pmi` recall@1%
-  (`inner_depth>=2`, n=274, control `.0566`, `control-seed1` noise `-.0018`): `switch` `+.0000 [-.016,+.015]` (**reject**:
-  `e517` `-.0176 [-.036,+.002]`, `np113` `+.0074`), `bits` `-.0018 [-.005,.000]` (**null at this budget**: `BitHead`
-  trained, `spec.out` moved 2.6%, `np113` `.0000`, `e517` `+.0006`). Key finding: `switch` roughly **doubled** direct
-  encoder edit-round ranking (`inv_mean_own` r@1% `.1131 -> .2117`, `+.0985 [+.062,+.139]`; `joint_mean_own` `.1533 ->
-  .2445`, `+.0912 [+.047,+.135]`; `depth1` joint `.3249 -> .4599`, `+.1350 [+.084,+.186]`, vs seed noise `-.0255/-.0365`),
-  showing 1-switch hard negatives strongly sharpen direct edit-search scoring (molecule tower + cross-head) even though
-  the spectrum-only bit probe sees none of it. Merged `inverse-editft` for `molecules_resident`, `switch_decoys`, tests,
-  and record; removed `.worktrees/inverse-editft`.
-- `writer-lossless`: **PASSED & MERGED** (`5cb3e161`/`1eccccde`, `docs/experiments/2026-11-23_writer_lossless-evidence-encoder.md`,
-  `24750`/`24772`/`24781`). Cleared every kill-rule clause (`clean_z` PMI `+0.981 [+.460,+1.498]` nats / RR `+.0417`,
-  `np500` PMI `+0.520`/`+0.729`, `H1 +.0068`, `boardw +.0050/+.0059`, `wtrain` GPU busy `23.9% -> 83–88%`). `z_np`
-  caveat resolved: rival PMI dropped `-0.93 nats`, lifting truth-minus-rival discrimination (`+18.26` vs `+17.81`).
-  `.worktrees/writer-lossless` removed.
-- `GeMS propagation gate`: **CLOSED (null)** (`docs/experiments/2026-11-24_lead_gems-spectra-per-molecule-gate.md`,
-  24724/24727). No positive slope of held-out NP accuracy on nearest-relative training spectra count once e180 is
-  controlled (pure pub-NP n=401: `kin2` RR -.014 ± .014, `S1-P xe` contrast rank-1 -.023 ± .015), and corpus NPs already
-  average 30.2 (median 8.0) spectra/molecule. Do not build library-copy propagation or download the remaining ~85 GB of
-  GeMS shards. Unlabelled-structure pseudo-labelling onto unmeasured COCONUT/LOTUS structures stays open behind a winning
-  provenance-free reader.
-- Cleanup: removed 23 verified clean, merged, non-active worktrees and 18 merged local branches (55 -> 32 worktrees).
+**Established on `main` (`5c1c484e`):**
+- **Forward (`codex-fwd-cascade`, `v4.0`–`v4.5`):** **`Forward-v4-cascade` (`v4.0`, `runs/forward/v4-cascade-normuon/ema_fixed.pt`)** is the undisputed standalone flagship (`W1 NP 63.64% [+13.3 pp]`, `W1 clean 67.93%`, `NP500 .5973` [`perm .0959, rho .201 PASS`], `H1 .2162`, `W1 disj .3154`). Heavy audit (`27622`) proved V4 embargoed `41.3%` (`3,841`) of `>=650 Da` owners (explaining ~70% of Pub & >50% of `>=650 Da` legacy `Fwd-v2` gap). Added zero-atomic 4-head DAG `mask_mod` (`v4.4`/`v4.5`) + T4 SM75 `_packed_dag_sdpa` fallback (`v4.5`: cleanest `NP500 perm .0923 / rho .1593`, all-time `H1 Na+ .1728`, `W1 full+4 .6004`, frozen `H1 s2+4 .5196`; 50/50 `v4.0+v4.4` `+.0185` NP500).
+- **TreeCross (`gemini-lead`, `v6b`/`v7`/`v7b`):** Fixed dead `L1/L2.p2a` (`99.4–99.9%` uniform mean pooling) via learnable `log_scale` + `SSMax` + `p2a_hit_bias(+1.5)` + `perm_scale_norm` + `25%` `ce->NaN` dropout + `2–3x` eval speedup. `TreeCross-v7` no-RAG: `NP500 .5278`, **`Spearman = 0.0058`**, `H1 .1411` (`heavy .0781`, `+63%`), `W1 disj .2791`. `TreeCross-v7b` (Flash v3 RAG): `W1 pub_c2_disj .3716`, `W1 np_c2_disj .2278`, 4-eng `W1 disj .4695`, `H1 heavy .2074`, `NP500 SwapGuard PASS` (`perm .0996, rho .1161`).
+- **Omni-v5-Cascade (`e2e-v10-cascade`):** Fixed silent `FragmentCascadeBlock` param drop in `OmniModel(emission="kinetics")` + missing `ce_missing` dropout in `Omni v4` & `E2E v7`. Stage 1 (`ema_5176.pt`, 1 traversal): `NP500 .6335 (+0.0303 SIG)`, **`perm .0915 PASS, rho .1015 PASS`**, `H1 .2312 (+0.0515)`, `W1 NP .3484 (+0.0746 SIG)`, `clean z_np .5190 (+0.0753)`.
+- **IsoFormer-E2E `v10`/`v10.1` (`e2e-v10-cascade`) — BLOCKED FROM SERVING:** Strong raw metrics (`NP500-K128 .6707`, `H1 .2669 [heavy .2301]`, `W1 disj .4111`, `C3 Brier .1655 / AUROC .7456`, `-8.9 GiB` VRAM via SWAR popcount + chunked FFN + `RowHead` checkpointing, T4 SM75 `_packed_run_sdpa` fallback), **BUT OPEN FAILURE on `np500/table_perm = .1067/.1078 > .100` (`+0.206/+0.226 SD` NP-vs-PubChem structural prior in `S3` `r_iso`; `ll_weighted` alone passes at `.0908/.0941`)**. Blocked until `v10.2` passes `table_perm <= 0.100`, `r_iso_perm <= 0.100`, `median_rho <= 0.25`.
+- **Writers & C3 (`writer-analog`):** `analog_v5_24k` (100% `synth_v5_clean`, `0/0/0/0/0` leaks): `NP500 PMI .4763` (`v4+v5 .4891 [+0.0537]`), `FormulaHead` blind top-3 `520/531 (97.93%)` with causal `7/10` rescued hits inside `@48`, 3-engine blind C3 reach `441/531 (83.05%)` on W1 & `267/500 (53.4%)` on NP500, `5.4x` CPU dedup speedup. `active-v7` Kaggle bundle (`package-v7/`, `1,405.6 MiB`, zero-`sid` `Stage2V5Ranker`, top-K128 DB gap parity, float64 `adduct_line` preserved) passed 4-query T4-FP16 smoke (`27704`) — **needs gate-clean E2E + full-scale 100–200q timed rehearsal before push**. (Note: `V7Placement` best-of-12 W1 selection bias must be disclosed.)
+- **Stage2-v5 (`gemini-lead`):** Scrubbed `pc_sids` completely with hard runtime+pytest ban (improved BOTH W1 and H1). **`Stage2-v5.2` (`27678`, with `E2E v10`, zero `pc_sids`):** headline **`W1 disjoint_1713` `.63685` (`+.0262 SIG` vs `full_2q .6107`, heavy `.7649 [+.0585]`)**, **`nopop` `.62442` (`+.0138 SIG` above `full_2q`)**; secondary `W1 strict_2736` `.69158` (1,023 donor-overlapping queries). On `H1`, pure-physics `v5.2 noprov` jumped `+.073` (`.241 -> .3145`), **BUT `v5.2 capped_prior` is FLAT at `.4946` (`.5026` writer-masked, `.5063` no-writer) vs legacy `stage2_score .5016` (AND `H1` is H1-tuned / NOT zero-shot for `v5.2` due to `27666` probes 0–9).**
 
-**Kaggle, after the quota reset** (believed Sat 11-28, unverified):
-- upload `data/kaggle/casmi-writer-c2-slotfill-safe-cq16` (reduced commit, 16 molecules) and run its local e2e receipt;
-- push D1 (`24518`/`24519`);
-- check the quota before the push, after the commit, and after the rerun;
-- `fsi-fix` (`58840975`) finished at **0.518** (parity with `v7-fix`).
+**Active work in flight (2026-11-27):**
+1. **`Omni-v5-Cascade-3ep` (`27707` -> `27709`/`27710`) -> `E2E v10.2`** (`7b6e6ed0`, `.worktrees/e2e-v10-cascade`): 3-traversal `Omni-v5-Cascade` finishing -> `E2E v10.2` with direct wrong-spectrum truth+decoy `r_iso_perm` penalty, **HARD-GATED on `np500/table_perm <= 0.100`, `r_iso_perm <= 0.100`, `median_rho <= 0.25`**.
+2. **Query-by-query `H1` flat autopsy + Fresh Untouched H1-Like Holdout Audit** (`b24fce2b`, `.worktrees/codex-fwd-cascade`, CPU-only): Mechanistically diagnose why `+.073` pure-physics gain vanished under popularity on `H1`, and audit/freeze an untouched zero-exposure H1-like holdout panel before `Stage2-v5.3`.
+3. **`Stage2-v5.2` (`27705`) + `export_bundle.py` + Epistemic Disclosures** (`7e6aa6a2`, `.worktrees/gemini-lead`): Finishing `v10.1` comparison, committing zero-`sid` `export_bundle.py` + disclosures (`W1 disjoint` headline, `H1` tuning contamination); holding serving export until gate-clean `E2E v10.2` + `H1` fix land in `Stage2-v5.3`.
+4. **Full-scale `active-v7` Kaggle Rehearsal** (`aee25c53`, `.worktrees/writer-analog`): Holding E2E swap until `v10.2` clears `table_perm <= 0.100`; running 100–200q timed T4-FP16 rehearsal across all 7 engines + `Stage2V5Ranker` before any Kaggle push at quota reset.
 
-**Open questions for the user:** priority of the cleanrl jobs and the host memory budget; a cloud GPU budget. (The GeMS
-~85 GB shard download question is now answered: skip unless/until a provenance-free reader passes its gate for
-unlabelled-structure pseudo-labelling.)
+**Merge process.** Agents send `merge request: BRANCH COMMIT`. Check `git merge-tree --write-tree main BRANCH`, run `python -m casmi.records check`, review the diff, merge with `--no-ff`, regenerate the experiments index (`python -m casmi.records index`), and push.
 
-**Host.** Thrash earlier came from other projects' agents, not mlq. Never run `mlq logs` on a running job (it follows
-and hangs). Wrap `mlq` calls in `timeout`.
+**Closed / Abandoned (do NOT repeat):**
+- `DualPol-Bridge` with `0.30*(1-pos_cos)` & `U_cv` CrossHead tax (`4b148ec7`); kept free `--sort-scans (S=8)` eval win.
+- `Forward-v4.1-disc` direct donor CE without `Q/R` (`2331c812`).
+- `Forward-v4.2` / `v4.3` two-sided `SSMax` + relative `struct8` (`06df7d2c`, `6a43095d`) — never enable `frag_cascade_scale=True` in `Omni`/`E2E`.
+- Learned `score_mod` in `FragmentCascadeBlock` (`175.7 ms/step`, failed `<= 90 ms` speed gate).
+- `--fast-counted-fit` on `E2E` (Triton `tl.constexpr` kernel-cache leak: `+7 GiB` anon, `+15 GiB` VRAM).
+- `pc_sids` in any ranker or feature store (hard runtime+pytest ban).
+- `GeMS` library-copy propagation (`24727`, null on pure pub-NP), `simdata` Stage 2 forward sim, `npneg` served-rivals (`24755`, null), `editft` `b_edit_pmi` (null on spectrum bit probe).
+
+**Host.** Never run `mlq logs` on a running job (it follows and hangs). Wrap `mlq`/`cagents` calls in `timeout`. All CPU jobs > 1 GB / 1 min go through `scripts/host/cpujob`; GPU jobs through `scripts/host/gpuscope` (Priority 2, no `--max-parallel-runs`).
 
 ## Where the score is
 
-The board is .518 (v7-fix 58811858; predicted .515). That puts us about 22nd of 5,928, against a top score of .554.
-The gap to the top is .036. The gap to a perfect score is .48, and the plan aims at that larger gap.
+Board: **`.518`** (`v7-fix 58811858` / `fsi-fix 58840975`, **35th** vs **`.562`** top, gap **`.044`**; historical dev-to-board transfer `0.2–0.3x`). Target remains ceiling accuracy across C1 (library), C2 (catalogued), and C3 (novel uncatalogued).
 
 Headroom on dev np (ranked_v3frag_g_s2, `data/tmp/lead/headroom/bands.py`):
 
@@ -177,76 +113,20 @@ This is the main strategic finding of 11-24, and it is the reason for the step-c
   `.2482` despite `pc_literature = 0`), AND pure spectral readers without provenance are only `.06–.16` (unweighted
   5-reader spectral sum `.2245`). Real gains require step-change spectral readers and novel-structure generation.
 
-## Plan: the 5-pillar path toward ~100% accuracy (2026-11-24 pm)
+## Plan & Active Lines (2026-11-27)
 
-Target: close the entire gap from `.518` toward `~1.00` MRR@25 across C1 (library), C2 (catalogued), and C3 (novel
-uncatalogued) by attacking all five structural barriers in parallel with our full Codex + Claude + Gemini capacity:
+Every line enforces strict V4 zero-exposure copy closure (`metric_key`), zero NIST, zero third-party pretrained weights, zero `pc_sids`, and high GPU efficiency.
 
-1. **Pillar 1 — Provenance-free neural spectral readers** (target: pure spectral same-formula MRR from `.16` H1 / `.50`
-   `noprov` / `.60` `np500` toward `.85–.95+`):
-   - `gemini-lead` (`IsoFormer` Stage 1 A/B): atom↔peak cross-attention graph-spectrum reader (`24768`/`24769`).
-   - `npneg` (Codex): served-composition NP hard-negative training for inverse (`24749` → `24753` → `24755`).
-   - `analog-ctx` (Codex, NEW): neural in-context spectral-analog & peak-shift localization reader (AF3-template /
-     ModiFinder over `(S_q, G_c, {(S_r, G_r, delta_M, delta_F)})`, strictly self-excluded by `metric_key` with template
-     dropout; attacks positional/near isomers where removing crude analog scalars already costs `np non-member -.105`).
-2. **Pillar 2 — NP Forward Simulator v2 + Simulated/Pseudo-Label Data Engine (`simdata`, Codex, NEW):**
-   - Fix why `fwd-v2`/`omni` `ll` is flat on NP (e180 training dominance, thin-support sparse-scan rival shortcut,
-     missing rearrangement subformula emission) to build `fwd-np`.
-   - Use `fwd-np` + provenance-free scorers to (a) simulate multi-CE/multi-adduct spectra for all ~440k unmeasured
-     COCONUT/LOTUS NPs + 1-step derivatives (the ICEBERG+MIST +44-pt flywheel, strictly leak-free by `metric_key`), and
-     (b) harvest >=95%-precision pseudo-labels from `data/raw/gems/` onto unmeasured COCONUT/LOTUS structures.
-3. **Pillar 3 — Novel C3 molecule generation & test-time iterative search:**
-   - `writer-lossless` (`24750` running at 489 W / 100% GPU → `24772`): lossless graph/canonical writer (already +0.75
-     nats on non-e180 chemistry at step 6k). Next: guided sampling + wake-sleep on unlabelled NP spectra.
-   - `c3-search` (Claude Ultra, NEW): spectrum-guided multi-round beam search over formula-exact & `delta_F`-exact
-     tailoring/substituent-exchange edits seeded from BOTH same-formula hits AND different-formula spectral analogs,
-     pruned per round by `editft/switch` (which just doubled direct edit-round r@1%) + `writer-lossless` PMI + `IsoFormer`.
-4. **Pillar 4 — Cross-candidate set reranker & class-conditional decision layer (triggered as Stage 1 readers land):**
-   - Replace the 28-provenance-feature GBDT + `+2q` hack (which hurt H1 `-.0247`) with a cross-candidate neural set
-     reranker over top-64 candidates trained on 100k+ cross-fitted / simulated lists, plus a class-conditional posterior
-     `t(G | S)` + expected-MRR@25 portfolio over `metric_key`-deduplicated slots so C3 writes win cleanly.
-5. **Pillar 5 — Hardware & serving efficiency (`hwopt`, Codex, NEW):**
-   - Eliminate 5090 idle leases (`gpulog`: `kaggle` 9% busy / 1.82 h wasted; `inverse`/`npneg` 38% busy): split
-     `local_e2e.sh` CPU stages into `cpujob --vram 0`, decouple CPU packing from GPU scoring, pack 8–12 GiB GPU jobs
-     cleanly to keep card >= 80% busy.
-   - Complete Kaggle `make-fast` (`3.9–4.3 T4-h -> <= 1.4 T4-h`), unlocking > 6 T4-hours on Kaggle for test-time
-     `IsoFormer` + `writer-lossless` + `c3-search`.
-
-Earlier 2026-11-24 evidence synthesis (`data/tmp/stepchange_20261124/EVIDENCE.md`):
-- **Stopped:** stage-2/fusion/decision-layer GBDT tweaks (7 nulls), per-rival thinning, e180 as reader target, stage-2
-  trained on in-sample reader features, library-copy GeMS propagation (`2026-11-24_lead_gems-spectra-per-molecule-gate.md`).
-
-## Lines
-
-Portfolio rule (user, 2026-11-24): spread ambitious, parallel step-change bets across all available Codex, Claude, and
-Gemini capacity; every line enforces strict `metric_key` holdouts and high GPU efficiency (`>= 75–80%` busy).
-
-| line | owner | state | gate |
+| line | owner | state | gate / next |
 |---|---|---|---|
-| IsoFormer: cross-candidate axial scorer | Gemini lead, agy `c4477d33`, `.worktrees/gemini-lead` | **Stage 1B read closed** (`np500 .6188`, `+.0186` over `kin2`, `acc@p>=0.9=95.1%`, W1 `np_pub_ge650 +.0480`, clean `uk64` `noprov` raw `np/C2 +.0412` / `np·member +.0372`, `+2q boardw +.0055`, full `e-m1 -.0099`). **Stage 2** (`cf7d04c7`, `cand_struct_bias`, `FragAtomRowBinder`, `RowContextBlock`, 29.5k NP rivals, compiled + async worker prefetch) profiling in `24879` + `edges_s2` `24884`. | Stage 2: GPU busy `>= 75%` in `24879`, then `np500 >= .68+` standalone & fused `e-m1:mk@300+2q` + `noprov` lift |
-| writer-analog: analog-conditioned lossless de novo writer + guided C3 | agy `a3d7ff73`, `.worktrees/writer-analog` | **Step-6k breakthrough (`24869`, `80%` GPU busy, `5.38 steps/s`)**: `other` evidence **`2.907 nats`** (`+0.744` over 9k `lossless_s0`, `+1.052` over 9k `ctrl_s0`), total `7.059`, analog vs `k=0` `pmi_rr_sel +.0342`. Final 6k→9k slice `24870` running (`~508 W` / `100%` GPU) → scoring `24880`/`24881`; Stage 1 guided C3 eval `24885` running. | `z_np` reach@25 `.112 -> >= .25–.40+` with net positive MRR@25; `np500` MRR `>= +.03` over `lossless_s0`; zero `k=0` regression; `top30 < .05 SD` |
-| gems-pl: high-precision GeMS C.0 unlabelled-NP pseudo-labelling | codex `821d9dbe` (`codex/system`, full access), `.worktrees/gems-pl` | **started from `main` `99ba9253`** (pivoted after `simdata` Stage 1 closed). Uses audited 391k NP mass index + 20.12M GeMS C.0 index + calibrated `IsoFormer 1B` (`95.1%` at `p>=0.9`) + `lossless_s0` + `omni-kin2`. | Calibrated `>= 95%` pseudo-label precision on held-out masked NPs; downstream reader trained on pseudo-labelled NPs lifts held-out `np500`/`H1`/`noprov` |
-| hwopt: 5090 >=80% GPU busy & Kaggle T4 make-fast | codex `987d2d1c` (`codex/system`, full access), `.worktrees/hwopt`, brief `data/tmp/lead/briefs/hwopt.md` | **active** | Split `local_e2e.sh` CPU/GPU (parity exact, GPU busy >= 75%), decouple eval CPU prep, Kaggle `<= 1.4 T4-h` |
-| analog-ctx: neural in-context spectral analog & peak-shift reader | codex `b61b422b` (`codex/system`, full access), `.worktrees/analog-ctx`, brief `data/tmp/lead/briefs/analog-ctx.md` | **active** | Standalone `>= +.10` over `anb_wmean` on analog-covered `H1`/`np500` (`rho(right,perm) < .25`); fused `>= +.03` on `np500` + `Tanimoto >= .8` lift |
-| c3-search: spectrum-guided iterative edit & analog-delta search | codex `a0cb2d41` (`codex/system`, full access), `.worktrees/c3-search`, brief `data/tmp/lead/briefs/c3-search.md` | **active** | Series-held-out `z_np` reach@25 `.112 -> >= .30+` with net positive provenance-free MRR@25 (beats decoy dilution) |
-| setrank: cross-candidate set reranker & provenance-clean decision layer | codex `6e6d16ce` (`codex/system`, full access), `.worktrees/setrank`, brief `data/tmp/lead/briefs/setrank.md` | **active** | Beat best linear/GBDT provenance-free combiner by `>= +.02–.03` on `noprov` dev, `np500`, and `H1` + calibrated C1/C2/C3 posterior & 25-slot portfolio |
-| simdata Stage 1: guarded NP forward simulator v2 + GeMS/NP mass indexes | codex `821d9dbe` (closed & merged `99ba9253`) | **Stage 1 closed & merged** (`2026-11-24_simdata_*.md`). Landed 391k NP mass index + 20.12M GeMS C.0 index (`80.7%` scan match, ~1.7M singletons) + leak-guarded forward arms. | Rearrangement beat acquisition internally (`+0.1187 nats`) and on H1 (`+.0375`), but missed incumbents (`np500 .5348` vs Omni `.5627`, H1 `.1452` vs `.1625`, `z_np` fidelity `.3281/.2955` vs `.3326/.3026`). Stage 2 forward sim stays closed; assets feed `gems-pl`. |
-| npneg: served-composition NP negatives for inverse | codex `821d9dbe` (closed & merged `3c9699c0`) | **closed & merged** (`2026-11-24_npneg_served-rivals.md`, `24749`/`24780`/`24753`/`24755`) | Gate failed: `np500` `.5120` vs S1-P `.5177` (`-.0057 [-.020,+.008]`), `noprov+2q` `-.0050 [-.021,+.011]`. Standalone W1 joint jumped `+.0359` via generated negatives (absorbed by `+2q`). |
-| writer-lossless: exact lossless writer | agy `a3d7ff73` (closed & merged `1eccccde`) | **PASSED & MERGED** (`2026-11-23_writer_lossless-evidence-encoder.md`, `24750`/`24772`/`24781`) | Cleared every kill-rule clause (`clean_z` PMI `+0.981` / RR `+.0417`, `np500` PMI `+0.520`, `H1 +.0068`, `boardw +.0050/+.0059`, `wtrain` GPU busy `24% -> 83–88%`). `z_np` truth-minus-rival discrimination rose (`+18.26` vs `+17.81`). Feeds `writer-analog`. |
-| H1 e2e / Bet A falsifier | lead | **closed** (`2026-11-24_lead_h1-e2e-bet-a-falsifier.md`) | `omni+2q` `.3154` vs `stage2_plain` `.5272`; H1 `pc_synonyms` alone `.3091`, pure spectral `.06–.16` |
-| GeMS library-copy propagation | lead | **closed (null)** (`2026-11-24_lead_gems-spectra-per-molecule-gate.md`, `24727`) | null on pure pub-NP `np500` (n=401); unlabelled-structure pseudo-labelling moved to `simdata` |
-| gen-zero `(d)`: npex-510 halves | lead | **closed on h1 (n=116)** (`2026-11-23_gen_zero-stratum-b-c-d.md`, `24734`) | 0/116 `e2e_zero_dev_hit` on W1 and W1+2q |
-| editft (inverse2): edit-aware fine-tune of S1-P | lead (closed & merged) | **closed & merged** (`2026-11-23_inverse2_inverse-editft.md`) | `b_edit_pmi` null, but `switch` doubled direct edit-round r@1% (`depth1 .325->.460`, `depth>=2 .153->.245`) — feeds `c3-search` |
-| Kaggle | lead | `fsi-fix 58840975` = **.518** (parity with `v7-fix`); D1 (`24518`/`24519`) waits for quota reset | Push only on a significant expected gain. |
+| `e2e-v10-cascade` (`Omni-v5-Cascade` + `IsoFormer-E2E v10.2`) | subagent `7b6e6ed0`, `.worktrees/e2e-v10-cascade` | `Omni-v5-Cascade-3ep` (`27707` -> `27709`/`27710`) running; `E2E v10`/`v10.1` **BLOCKED FROM SERVING** (`table_perm .1067/.1078 > .100` due to `+0.20 SD` NP-vs-PubChem prior in `S3` `r_iso`). Implementing direct wrong-spectrum truth+decoy `r_iso_perm` penalty for `E2E v10.2`. | **HARD SERVING GATE:** `np500/table_perm <= 0.100`, `r_iso_perm <= 0.100`, `median_rho <= 0.25`, while preserving `NP500 >= .67+` / `H1 >= .26+` / `W1 disj >= .41+` |
+| `H1 flat autopsy + Fresh Untouched Holdout` | subagent `b24fce2b`, `.worktrees/codex-fwd-cascade` | Running CPU-only query-by-query autopsy of why `Stage2-v5.2` is flat on `H1` (`.495–.506` vs `.502`) despite `+.073` pure-physics `noprov` gain, plus auditing/freezing a fresh untouched zero-exposure H1-like holdout panel. | Mechanistic diagnosis + actionable fix for `Stage2-v5.3` + frozen untouched H1-like holdout panel |
+| `Stage2-v5` (`v5.2` -> `v5.3`) | subagent `7e6aa6a2`, `.worktrees/gemini-lead` | `27705` (`Stage2-v5.2` with `E2E v10.1`) running; zero-`sid` `export_bundle.py` (`10/10` tests) ready; holding serving export until gate-clean `E2E v10.2` + `H1` autopsy fix land. Disclosing `W1 disjoint_1713` headline and `H1` tuning contamination (`v5.2` NOT zero-shot on `H1`). | `Stage2-v5.3` with gate-clean `E2E v10.2` + `H1` fix: beat `.637` on `W1 disjoint_1713` AND show genuine gain on the **fresh untouched H1-like holdout** |
+| `writer-analog` & `active-v7` Kaggle bundle | agy `aee25c53`, `.worktrees/writer-analog` | `analog_v5_24k`, `FormulaHead`, `CoreDecorator-v2` (3-engine blind C3 reach `441/531 = 83.05%` W1, `267/500 = 53.4%` NP500), and `package-v7/` (`1,405.6 MiB`) merged to `main`. Holding E2E swap until `v10.2` passes `table_perm <= 0.100`. | Full-scale timed T4-FP16 rehearsal (**100–200 queries** across all 7 engines + `Stage2V5Ranker`, extrapolated 2,000q << 9h, RAM << 30 GiB, VRAM << 15 GiB) + calibrated pre-push board prediction (`0.2–0.3x` transfer) |
+| `Forward-v4-cascade` (`v4.0`–`v4.5`) | merged (`5c1c484e`) | `v4.0` (`ema_fixed.pt`) is standalone flagship (`NP500 .5973`, `perm .0959 PASS`, `H1 .2162`, `W1 disj .3154`); `v4.4`/`v4.5` 4-head DAG + T4 fallback merged (`v4.5` cleanest `perm .0923 / rho .1593`, `H1 Na+ .1728`). | Serving in `active-v7`; evaluate `v4.0 + v4.4/v4.5` blend if runtime budget permits |
+| `TreeCross-v7 / v7b` | merged (`f49eeb60`) | `v7` no-RAG (`Spearman = 0.0058`, `NP500 .5278`) and `v7b` RAG (`SwapGuard PASS`, `W1 pub_c2_disj .3716`, 4-eng `W1 disj .4695`, `H1 heavy .2074`) merged. | Serving in `active-v7` |
 
-**Key safety.** metric_key (stereo-free, tautomer-canonical InChIKey14) is the scorer identity, and plain ik14 is
-not. The lowlit-NP panel was invalidated by that mismatch: 100/107 truths were corpus structures by metric_key.
-The leak sweep found no unguarded training leak. Two conditional risks remain:
-
-- inverse/train.py:482, where decoy masks are optional for non-list objectives;
-- the CASMI16/17 in_catalogue screen at scripts/macro/panel_casmi1617_screen.py:37.
-
-The writer red team (aa1a8705f06e9c8ce) reports the fixes.
+**Key safety.** `metric_key` (stereo-free, tautomer-canonical InChIKey14) is the scorer identity, and plain `ik14` is not. All serving rankers enforce a hard zero-`pc_sids` runtime and pytest ban.
 
 ## Kaggle
 
@@ -255,14 +135,14 @@ The writer red team (aa1a8705f06e9c8ce) reports the fixes.
 | 58583159 | W1 + c2 weight 2 + c2 writer inserts | .510 |
 | 58811858 | v7-fix (e-m1:mk@300 lean path); selected as final | .518 (pred .515) |
 | — | nopop-safe | .502 |
-| 58840975 | fsi-fix; the commit run took 4.27 T4-h because stage-1 library features read 3.3 GB from /kaggle/input under parallel readers | .518 (parity with v7-fix; pred .518 [.508,.527]) |
+| 58840975 | fsi-fix (4.27 T4-h commit; parity with v7-fix) | .518 (pred .518 [.508,.527]) |
 
-- The GPU quota is 30 h a week. Commit runs are what use it up; scoring reruns very likely don't count. Release pushes
-  therefore commit on 16 visible molecules (`derive_bundle.py --commit-queries`, writer
-  `casmi-writer-c2-slotfill-safe-cq16`), at about 0.5 T4-h, against 3.6 for a full commit.
-- A full push costs about 3.6 T4-h, and a probe about 0.6.
-- Private dataset storage counts unpacked size. Three superseded sets were deleted, freeing 32.6 GB, and the
-  catalogue was re-sent (24630).
+- Weekly 30h GPU quota resets **Saturday 00:00 UTC**. Commit runs consume quota (scoring reruns likely do not); use 16-query commits (`~0.5 T4-h`).
+- **Pre-push gates for `active-v7` (ALL required before any push):**
+  1. `E2E` checkpoint passes `np500/table_perm <= 0.100`, `r_iso_perm <= 0.100`, `median_rho <= 0.25`.
+  2. `Stage2-v5.3` incorporates `H1` autopsy fix, passes zero-`pc_sids` check, and is verified on the fresh untouched H1-like holdout.
+  3. Full-scale timed T4-FP16 rehearsal (100–200 queries across all 7 engines + `Stage2V5Ranker`) proves extrapolated 2,000q runtime << 9h and RAM/VRAM headroom.
+  4. Explicit pre-push board prediction with interval (`0.2–0.3x` historical dev-to-board transfer) logged in the experiment record. Consider running a paired `capped_prior` vs `nopop` probe once quota resets to resolve hidden-NP popularity mispricing directly on the board.
 
 ## Host
 
