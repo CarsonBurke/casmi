@@ -3825,3 +3825,24 @@ These readers reuse the existing archived scores, family maps,
 acquisition, graph and fragment stores. The case and pair tables
 are the per-query inputs for follow-up controls.
 [Experiment and receipts](experiments/2026-11-26_codex-frontier-autopsy_frozen-frontier.md)
+
+### Fixed-pair multistep product-ion attribution
+
+`data/tmp/codex_multistep_tic_20261126/` contains the signed
+packed census and `pairs/` (8.5 MiB) for the same 962
+four-engine consensus truth/blocker pairs. It holds per-pair
+broad/tight operator recovery and discrimination, including
+carrier strata and both raw and retained product TIC. The
+`isotope/` read (392 KiB) further qualifies the residual
+among the 952 same-formula pairs with exact atom-bounded
+isotope masses. `permutation/` (24 MiB) stores the two
+complete NP500 K64 score slates, exact per-query RR and
+the right/swap report. Build with
+`python -m scripts.multistep_tic.census`,
+`python -m scripts.multistep_tic.run pairs`,
+`python -m scripts.multistep_tic.run permutation` and
+`python -m scripts.multistep_tic.isotope_read`. The audit
+opens the existing signed graph, fragment and acquisition
+stores in place. The receipts and pair tapes support
+physics-model operator selection and finite-pool reads.
+[Experiment](experiments/2026-11-26_codex-multistep-tic_frontier-residue.md)
