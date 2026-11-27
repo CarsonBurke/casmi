@@ -43,21 +43,27 @@ class TreeCrossTrainConfig:
     spectra_part_dir: str = str(DEFAULT_SPECTRA_PART)
     s1p_excl_path: str = str(DEFAULT_S1P_EXCL)
 
-    # Batch & sampling (U=24, K=2, C=16 -> N_pair=768, P=96, A=80, S=6!)
+    # Batch & sampling (U=24 [18 MO + 6 SO], K=2, C=16 -> N_pair=768, P=96, A=80, S=6!)
     u_groups: int = 24
+    u_single_owner: int = 6
     k_mem: int = 2
     cands: int = 16
     p_max: int = 96
     s_max: int = 6
     a_max: int = 80
-    perm_queries: int = 12
+    perm_queries: int = 20
     single_scan_prob: float = 0.35
     ce_dropout: float = 0.50
     trunc_prob: float = 0.40
     max_corpus_rivals: int = 4
     include_hard_rivals: bool = True
+    include_single_owners: bool = True
+    mass_balanced: bool = True
+    minor_adduct_boost: float = 2.0
     n_switch_per_owner: int = 2
     n_gen_per_owner: int = 1
+    n_switch_so: int = 4
+    n_gen_so: int = 2
     e180_weight: float = 0.25
 
     # Model knobs
@@ -77,11 +83,11 @@ class TreeCrossTrainConfig:
     use_cleaved_bond: bool = True
     use_intensity_budget: bool = True
     use_yield_head: bool = True
-    frag_dropout: float = 0.20
+    frag_dropout: float = 0.08
     use_v4_copy_veto: bool = True
     dropout: float = 0.10
 
-    # Loss weights (v5: unbiased anti-prior + intensity-free YieldHead + quartet shared-peak contrast + xform margin)
+    # Loss weights (v6: full-corpus MO+SO, mass-balanced, un-muted heavy scale, closest-pmz bi_perm, YieldHead+quartet)
     ce_cent_frac: float = 0.50
     qce_weight: float = 0.50
     offdiag_gauge_weight: float = 0.20
@@ -92,8 +98,9 @@ class TreeCrossTrainConfig:
     perm_cov_weight: float = 0.25
     bi_weight: float = 0.60
     bi_iso_frac: float = 0.60
-    bi_perm_weight: float = 0.20
+    bi_perm_weight: float = 0.30
     xform_weight: float = 0.15
+    xform_margin: float = 2.5
     yield_kl_weight: float = 0.35
     yield_quartet_weight: float = 0.20
     bi_queue_size: int = 0
@@ -220,7 +227,11 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             mols5_dir=Path(cfg.mols5_dir) if cfg.include_hard_rivals else None,
             mols6_dir=Path(cfg.mols6_dir) if cfg.include_hard_rivals else None,
             include_hard_rivals=cfg.include_hard_rivals,
+            include_single_owners=cfg.include_single_owners,
             e180_weight=cfg.e180_weight,
+            mo_mass_bin_probs=(0.56, 0.27, 0.05, 0.12) if cfg.mass_balanced else None,
+            so_mass_bin_probs=(0.25, 0.35, 0.18, 0.22) if cfg.mass_balanced else None,
+            minor_adduct_boost=cfg.minor_adduct_boost,
             use_clean_series_guard=True,
             v4_copy_scans_path=DEFAULT_V4_COPY_SCANS if cfg.use_v4_copy_veto else None,
         )
@@ -264,6 +275,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             Path(cfg.mols1_dir),
             Path(cfg.spectra_part_dir),
             u_groups=cfg.u_groups,
+            u_single_owner=cfg.u_single_owner if cfg.include_single_owners else 0,
             k_mem=cfg.k_mem,
             cands=cfg.cands,
             p_max=cfg.p_max,
@@ -275,6 +287,8 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             max_corpus_rivals=cfg.max_corpus_rivals,
             n_switch_per_owner=cfg.n_switch_per_owner if cfg.include_hard_rivals else 0,
             n_gen_per_owner=cfg.n_gen_per_owner if cfg.include_hard_rivals else 0,
+            n_switch_so=cfg.n_switch_so if cfg.include_hard_rivals else 0,
+            n_gen_so=cfg.n_gen_so if cfg.include_hard_rivals else 0,
             perm_queries=cfg.perm_queries if use_perm else 0,
             seed=cfg.seed + start_step,
         )
@@ -299,8 +313,9 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             flush=True,
         )
         static_mols = cfg.u_groups * cfg.cands
-        static_rows = max(128, ((static_mols * 42) // 136 + 31) // 32 * 32)
-        static_fp = max(131072, static_mols * 520)
+        # Generous static caps for heavy-NP mass-balanced batches so torch.compile NEVER recompiles!
+        static_rows = max(160, ((static_mols * 52) // 136 + 31) // 32 * 32)
+        static_fp = max(131072, static_mols * 680)
         assembler = GpuFragmentAssembler(
             device,
             mol_store=mol_store,
@@ -423,6 +438,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 bi_iso_frac=cfg.bi_iso_frac,
                 bi_perm_weight=cfg.bi_perm_weight,
                 xform_weight=cfg.xform_weight,
+                xform_margin=cfg.xform_margin,
                 yield_kl_weight=cfg.yield_kl_weight,
                 yield_quartet_weight=cfg.yield_quartet_weight,
                 aux_peak_weight=cfg.aux_peak_weight,
@@ -551,12 +567,16 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--steps", type=int, default=26000)
     p.add_argument("--warmup-steps", type=int, default=1000)
     p.add_argument("--u-groups", type=int, default=24)
+    p.add_argument("--u-single-owner", type=int, default=6)
+    p.add_argument("--no-single-owners", action="store_true")
+    p.add_argument("--no-mass-balanced", action="store_true")
+    p.add_argument("--minor-adduct-boost", type=float, default=2.0)
     p.add_argument("--k-mem", type=int, default=2)
     p.add_argument("--cands", type=int, default=16)
     p.add_argument("--p-max", type=int, default=96)
     p.add_argument("--s-max", type=int, default=6)
     p.add_argument("--a-max", type=int, default=80)
-    p.add_argument("--perm-queries", type=int, default=12)
+    p.add_argument("--perm-queries", type=int, default=20)
     p.add_argument("--mol-hidden", type=int, default=1024)
     p.add_argument("--no-fp-seed", action="store_true")
     p.add_argument("--fp-bit-dropout", type=float, default=0.30)
@@ -568,11 +588,13 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--no-cleaved-bond", action="store_true")
     p.add_argument("--no-intensity-budget", action="store_true")
     p.add_argument("--no-yield-head", action="store_true")
-    p.add_argument("--frag-dropout", type=float, default=0.20)
+    p.add_argument("--frag-dropout", type=float, default=0.08)
     p.add_argument("--no-v4-copy-veto", action="store_true")
     p.add_argument("--no-hard-rivals", action="store_true")
     p.add_argument("--n-switch-per-owner", type=int, default=2)
     p.add_argument("--n-gen-per-owner", type=int, default=1)
+    p.add_argument("--n-switch-so", type=int, default=4)
+    p.add_argument("--n-gen-so", type=int, default=2)
     p.add_argument("--max-corpus-rivals", type=int, default=4)
     p.add_argument("--e180-weight", type=float, default=0.25)
     p.add_argument("--ce-cent-frac", type=float, default=0.50)
@@ -585,8 +607,9 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--perm-cov-weight", type=float, default=0.25)
     p.add_argument("--bi-weight", type=float, default=0.60)
     p.add_argument("--bi-iso-frac", type=float, default=0.60)
-    p.add_argument("--bi-perm-weight", type=float, default=0.20)
+    p.add_argument("--bi-perm-weight", type=float, default=0.30)
     p.add_argument("--xform-weight", type=float, default=0.15)
+    p.add_argument("--xform-margin", type=float, default=2.5)
     p.add_argument("--yield-kl-weight", type=float, default=0.35)
     p.add_argument("--yield-quartet-weight", type=float, default=0.20)
     p.add_argument("--bi-queue-size", type=int, default=0)
@@ -611,6 +634,10 @@ def main(argv: list[str] | None = None) -> None:
         steps=args.steps,
         warmup_steps=args.warmup_steps,
         u_groups=args.u_groups,
+        u_single_owner=args.u_single_owner,
+        include_single_owners=not args.no_single_owners,
+        mass_balanced=not args.no_mass_balanced,
+        minor_adduct_boost=args.minor_adduct_boost,
         k_mem=args.k_mem,
         cands=args.cands,
         p_max=args.p_max,
@@ -632,6 +659,8 @@ def main(argv: list[str] | None = None) -> None:
         include_hard_rivals=not args.no_hard_rivals,
         n_switch_per_owner=args.n_switch_per_owner,
         n_gen_per_owner=args.n_gen_per_owner,
+        n_switch_so=args.n_switch_so,
+        n_gen_so=args.n_gen_so,
         max_corpus_rivals=args.max_corpus_rivals,
         e180_weight=args.e180_weight,
         ce_cent_frac=args.ce_cent_frac,
@@ -646,6 +675,7 @@ def main(argv: list[str] | None = None) -> None:
         bi_iso_frac=args.bi_iso_frac,
         bi_perm_weight=args.bi_perm_weight,
         xform_weight=args.xform_weight,
+        xform_margin=args.xform_margin,
         yield_kl_weight=args.yield_kl_weight,
         yield_quartet_weight=args.yield_quartet_weight,
         bi_queue_size=args.bi_queue_size,
