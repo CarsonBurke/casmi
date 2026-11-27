@@ -186,6 +186,7 @@ def run_scale_bench(
     w1_lib_topo: Path = DEFAULT_W1_LIB_TOPO,
     corpus_spectra: Path = DEFAULT_CORPUS_SPECTRA,
     stage2_bundle: Path | None = None,
+    reuse_stage2: Path | None = None,
     n_queries: int = 160,
     n_c3_queries: int = 64,
     k_limit: int = 128,
@@ -193,7 +194,8 @@ def run_scale_bench(
     force_fp16: bool = True,
 ) -> dict:
     t0 = time.monotonic()
-    if out_dir.exists():
+    reusing = reuse_stage2 is not None
+    if out_dir.exists() and not reusing:
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     v7_pipe = _load_bundle_pipeline(bundle)
@@ -202,29 +204,30 @@ def run_scale_bench(
     runner = _isolated_runner(out_dir / ".casmi-cache", out_dir / ".numba-cache")
 
     with usage.Scope() as scope:
-        # Phase 1: Full 4-engine Stage-2 + Stage2V5Ranker on N stratified W1 queries x K=128
-        s2_out = out_dir / "stage2-7eng"
-        fp16_args = () if force_fp16 else ("--native-bf16",)
-        runner(
-            bundle,
-            (str(bundle / "kaggle/writer/v7_stage2_infer.py"),),
-            "--bundle", bundle,
-            "--iso-pack", w1_pack,
-            "--query-store", corpus_spectra,
-            "--out", s2_out,
-            "--stage2-bundle", s2_bundle,
-            "--prebuilt-pack",
-            "--drawings", w1_drawings,
-            "--library-sidecar", w1_lib_sidecar,
-            "--library-inputs", w1_lib_inputs,
-            "--library-topology", w1_lib_topo,
-            "--stratified",
-            "--n-queries", n_queries,
-            "--k-limit", k_limit,
-            "--workers", workers,
-            *fp16_args,
-            timeout=2400,
-        )
+        # Phase 1: Full 4-engine Stage-2 + Stage2V5Ranker on N stratified W1 queries x K=128 (or reuse verified pass)
+        s2_out = reuse_stage2 if reuse_stage2 is not None else (out_dir / "stage2-7eng")
+        if reuse_stage2 is None:
+            fp16_args = () if force_fp16 else ("--native-bf16",)
+            runner(
+                bundle,
+                (str(bundle / "kaggle/writer/v7_stage2_infer.py"),),
+                "--bundle", bundle,
+                "--iso-pack", w1_pack,
+                "--query-store", corpus_spectra,
+                "--out", s2_out,
+                "--stage2-bundle", s2_bundle,
+                "--prebuilt-pack",
+                "--drawings", w1_drawings,
+                "--library-sidecar", w1_lib_sidecar,
+                "--library-inputs", w1_lib_inputs,
+                "--library-topology", w1_lib_topo,
+                "--stratified",
+                "--n-queries", n_queries,
+                "--k-limit", k_limit,
+                "--workers", workers,
+                *fp16_args,
+                timeout=2400,
+            )
         s2_proof = json.loads((s2_out / "stage2-inference.json").read_text())
         s2_ranked_path = s2_out / "stage2_ranked.parquet"
         if receipt.file_digest(s2_ranked_path) != s2_proof["outputs"]["stage2_ranked.parquet"]:
@@ -265,9 +268,14 @@ def run_scale_bench(
         baseline = incumbent.group_by("qid", maintain_order=True).agg(pl.col("smiles").head(MAX_RANK)).sort("qid")
 
         q_view = out_dir / "test_view"
+        if q_view.exists():
+            shutil.rmtree(q_view)
         q_view.mkdir(parents=True, exist_ok=True)
         queries_c3.write_parquet(q_view / "queries.parquet")
         (q_view / "spectra_store").symlink_to(corpus_spectra.resolve())
+        c3_out_dir = out_dir / "c3-lane"
+        if c3_out_dir.exists():
+            shutil.rmtree(c3_out_dir)
 
         def _read_json(p: Path) -> dict:
             return json.loads(p.read_text())
@@ -358,6 +366,7 @@ def main() -> None:
     ap.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--stage2-bundle", type=Path, default=None)
+    ap.add_argument("--reuse-stage2", type=Path, default=None)
     ap.add_argument("--n-queries", type=int, default=160)
     ap.add_argument("--n-c3-queries", type=int, default=64)
     ap.add_argument("--k-limit", type=int, default=128)
@@ -368,6 +377,7 @@ def main() -> None:
         bundle=args.bundle,
         out_dir=args.out,
         stage2_bundle=args.stage2_bundle,
+        reuse_stage2=args.reuse_stage2,
         n_queries=args.n_queries,
         n_c3_queries=args.n_c3_queries,
         k_limit=args.k_limit,

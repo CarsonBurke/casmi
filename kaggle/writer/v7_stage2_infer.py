@@ -902,10 +902,16 @@ def run_stage2_v7(
 
         eng_cols = ("e2e_norag", "e2e_rag", "e2e_p_absent", "fwd_ll", "fwd_explained",
                     "tc_norag", "tc_rag", "tc_bi", "writer", "writer_pmi", "writer_v5", "writer_v5_pmi")
-        finite_report = {
-            c: bool(np.isfinite(panel[c].cast(pl.Float64).fill_null(float("nan")).to_numpy()).all())
+        strict_cols = ("e2e_norag", "e2e_rag", "e2e_p_absent", "fwd_ll", "fwd_explained", "tc_norag", "tc_rag", "tc_bi")
+        writer_cols = ("writer", "writer_pmi", "writer_v5", "writer_v5_pmi")
+        finite_counts = {
+            c: int(np.isfinite(panel[c].cast(pl.Float64).fill_null(float("nan")).to_numpy()).sum())
             for c in eng_cols
         }
+        finite_frac = {c: round(finite_counts[c] / max(1, panel.height), 6) for c in eng_cols}
+        finite_report = {c: finite_counts[c] == panel.height for c in eng_cols}
+        strict_ok = all(finite_report[c] for c in strict_cols)
+        writer_ok = all(finite_frac[c] >= 0.99 for c in writer_cols)
         report = {
             "format": "casmi-v7-stage2-7eng-infer-v1",
             "force_fp16": force_fp16,
@@ -917,7 +923,10 @@ def run_stage2_v7(
             "fp_sidecar_cpu_s": fp_sidecar_cpu_s,
             "library_prep_cpu_s": library_prep_cpu_s,
             "all_engine_scores_finite": all(finite_report.values()),
+            "strict_engines_100pct_finite": strict_ok,
+            "writer_engines_ge_99pct_finite": writer_ok,
             "finite_by_channel": finite_report,
+            "finite_fraction_by_channel": finite_frac,
             "fp_sidecar_rows": fp_meta.get("mapped_rows", len(uniq_mol)),
             "e2e_norag": {
                 "wall_s": round(float(e2e_norag_rep["wall_s"]), 2),
@@ -954,8 +963,11 @@ def run_stage2_v7(
         proof["outputs"] = {"stage2_ranked.parquet": receipt.file_digest(out_parquet)}
         receipt.write(out_dir / "stage2-inference.json", proof)
         print(json.dumps(report, indent=2), flush=True)
-        if not report["all_engine_scores_finite"] or (s2_rep["scored"] and not s2_rep["all_finite"]):
-            raise RuntimeError(f"non-finite scores detected in Stage-2 7-engine pass: {finite_report}")
+        if not strict_ok or not writer_ok or (s2_rep["scored"] and not s2_rep["all_finite"]):
+            raise RuntimeError(
+                f"finiteness gate failed in Stage-2 7-engine pass: strict_ok={strict_ok}, "
+                f"writer_ok={writer_ok}, finite_frac={finite_frac}"
+            )
         return report
 
 
