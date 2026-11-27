@@ -617,22 +617,25 @@ def stage_score_verifiers(out: Path) -> None:
 
     timings = {}
     with usage.Scope() as scope, torch.inference_mode():
-        # 1) Omni V4 (FP16)
-        t0 = time.monotonic()
-        native.count(native_dir, omni_ckpt)
-        timings["omni_count_s"] = time.monotonic() - t0
-        t1 = time.monotonic()
-        omni_score([native_dir], [Read.parse(f"c3_omni={omni_ckpt}@fp16")])
-        torch.cuda.synchronize()
-        timings["omni_score_s"] = time.monotonic() - t1
-        omni_raw = pl.read_parquet(native_dir / "scores/c3_omni_channels.parquet").select(
+        # 1) Omni V4 (FP16) — reuse if already written cleanly
+        omni_out = native_dir / "scores/c3_omni_channels.parquet"
+        if not omni_out.exists():
+            t0 = time.monotonic()
+            native.count(native_dir, omni_ckpt)
+            timings["omni_count_s"] = time.monotonic() - t0
+            t1 = time.monotonic()
+            omni_score([native_dir], [Read.parse(f"c3_omni={omni_ckpt}@fp16")])
+            torch.cuda.synchronize()
+            timings["omni_score_s"] = time.monotonic() - t1
+        omni_raw = pl.read_parquet(omni_out).select(
             pl.col("qid").cast(pl.Int64), "ik14", pl.col("score").cast(pl.Float64).alias("omni"),
             pl.col("ll").cast(pl.Float64).alias("omni_ll"),
         )
         gc.collect()
         torch.cuda.empty_cache()
 
-        # 2) E2E v7 (exact active-v6 verifier, cands=64, ctx_k=32)
+        # 2) E2E v7 (exact active-v6 verifier, cands=64, ctx_k=32; requires highest matmul precision)
+        torch.set_float32_matmul_precision("highest")
         t2 = time.monotonic()
         e2e_raw_path = sc_dir / "e2e_raw.parquet"
         score_suite(e2e_ckpt, [{
@@ -648,6 +651,7 @@ def stage_score_verifiers(out: Path) -> None:
         )
         gc.collect()
         torch.cuda.empty_cache()
+        torch.set_float32_matmul_precision("high")
 
         # 3) Unified analog_v5_24k & analog_v4_24k writer_canon rescoring on every novel candidate!
         pack = WriterPack(DEFAULT_PACK)
