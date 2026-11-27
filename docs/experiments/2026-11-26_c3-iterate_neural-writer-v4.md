@@ -3,7 +3,7 @@ date: 2026-11-26
 line: c3-iterate
 arm: neural-writer-v4
 status: running
-result: "V4 sealed all 330,800 blind attempts in 194 GPU lease seconds with 329,384 EOS completions. Exact chemistry is running."
+result: "Blind fitted-K5 v4 recovered 103 outside-direct truths vs 50 for v2, and nominated 71 vs 32. Issued z_np rose 5→9 and z_other 27→62. Independent ranks pending."
 topics: generation, writer, c3-absent-truth, shortcut-leakage, eval-protocol
 code: scripts/editsearch/c3_neural_context_v2.py, scripts/editsearch/c3_neural_synth_run.sh, src/casmi/aligned/writer_synth.py
 scratch: data/tmp/c3_neural_writer_v4_20261126
@@ -97,3 +97,27 @@ Checksum-verified EOS completion was 329,384/330,800 for v4,
 the v4 chemistry ledger, with 145,979 novel drawing identities
 and 144,526 inherited measured-writer identities available.
 [Draw tape](../../data/tmp/c3_neural_writer_v4_20261126/tape/draws.json).
+
+## 2026-11-26 · Sealed matched support
+
+CPU 27126 certified the shared tape in 990 wall seconds,
+3,143 CPU-s and 3.14 GiB peak anonymous. Its two formula
+arms address 359,000 logical attempts through the shared
+330,800 physical tape. CPU 27137 read the exact support in
+seven wall seconds at .71 GiB peak anonymous. The v4 and v2
+receipts bind identical truth and outside-direct query rows.
+
+| Cohort | Outside-direct raw v2 → v4 | V4 raw gains / losses | Outside-direct issued v2 → v4 | V4 issued gains / losses |
+|---|---:|---:|---:|---:|
+| z_np (204) | 6 → 12 | 9 / 3 | 5 → 9 | 6 / 2 |
+| z_other (534) | 44 → 91 | 54 / 7 | 27 → 62 | 41 / 6 |
+
+The v4 fitted menu recovers 103 outside-direct truths, 16
+more than its equal-attempt precursor-only writer control.
+Of the 103, 52 have a wrong incumbent precursor formula.
+The issued slate has 31 available truths on z_np and 65 on
+z_other including the frozen fitted-MSG hits. The resulting
+rank-one MRR ceilings are .15196 and .12172. Both subgroups
+can still pass the promotion gate. CPU 27136 prepares the
+changed slates for the original independent verifier.
+[Sealed v4 support](../../data/tmp/c3_neural_writer_v4_20261126/writer-read/read.json).
