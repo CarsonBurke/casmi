@@ -431,42 +431,53 @@ def run_legacy_stage1_and_stage2(
         print(f"[{time.monotonic() - t0:6.1f}s] {msg}", flush=True)
 
     # 1. Stage-1 neural inverse + library + analog evidence (strictly zero H2 exposure since H2 has 0 corpus/lib hits!)
-    inv_map = {None: legacy_models / "inverse.pt"}
-    unseen_path = legacy_models / "unseen_lib"
-    unseen_lib = unseen_path.read_text().strip() if unseen_path.is_file() else "unknown"
-    ev, analogs = stage1_evidence(pool, queries, qstore, inv_map, unseen_lib, work_dir / "s1_work", workers, _done)
-    ranked_s1 = aligned(pool, ev)
+    p_s1_short = work_dir / "shortlist_s1.parquet"
+    analogs_path = work_dir / "s1_work/analogs.parquet"
     threads = min(max(workers, 1), 8)
-    s1_scores = predict(legacy_models / "ranker", ranked_s1, None, num_threads=threads)
-    ranked_s1 = ranked_s1.with_columns(pl.Series("score", s1_scores))
-    _done(f"Stage-1 ranked {len(ranked_s1):,} rows")
-
-    # 2. LOCK the exact paired K=128 shortlist shared by BOTH legacy Stage-2 AND active-v7!
-    short_mask = ranked_s1.select(shortlist(topk, "score"))["score"].to_numpy()
-    sub = ranked_s1.filter(pl.Series(short_mask)).sort(list(KEYS))
-    # Fill exact tautomer-canonical `mkey` for any generated shortlist rows that didn't come from DB
-    if "mkey" not in sub.columns:
-        sub = sub.with_columns(pl.lit(None, pl.String).alias("mkey"))
-    miss_mk = sub.filter(pl.col("mkey").is_null())
-    if len(miss_mk) > 0:
-        from casmi import chem
-
-        usmi = miss_mk["smiles"].drop_nulls().unique().to_list()
-        mks = chem.metric_keys(usmi, workers=workers)
-        mk_df = pl.DataFrame({"smiles": usmi, "_mk": [x.decode() if isinstance(x, bytes) else (x or "") for x in mks]})
-        sub = sub.join(mk_df, on="smiles", how="left").with_columns(
-            mkey=pl.when(pl.col("mkey").is_not_null())
-            .then(pl.col("mkey"))
-            .when(pl.col("_mk").is_not_null() & (pl.col("_mk") != ""))
-            .then("_mk")
-            .otherwise(pl.col("ik14"))
-        ).drop("_mk")
+    if p_s1_short.is_file() and analogs_path.is_file():
+        sub = pl.read_parquet(p_s1_short).sort(list(KEYS))
+        analogs = pl.read_parquet(analogs_path)
+        _done(f"Reused cached K={topk} Stage-1 shortlist ({len(sub):,} rows)")
     else:
-        sub = sub.with_columns(mkey=pl.col("mkey").fill_null(pl.col("ik14")))
-    _done(f"Locked exact paired K={topk} shortlist: {len(sub):,} rows across {sub['qid'].n_unique()} queries")
+        inv_map = {None: legacy_models / "inverse.pt"}
+        unseen_path = legacy_models / "unseen_lib"
+        unseen_lib = unseen_path.read_text().strip() if unseen_path.is_file() else "unknown"
+        existing_analogs = pl.read_parquet(analogs_path) if analogs_path.is_file() else None
+        ev, analogs = stage1_evidence(
+            pool, queries, qstore, inv_map, unseen_lib, work_dir / "s1_work", workers, _done, analogs=existing_analogs
+        )
+        ranked_s1 = aligned(pool, ev)
+        s1_scores = predict(legacy_models / "ranker", ranked_s1, None, num_threads=threads)
+        ranked_s1 = ranked_s1.with_columns(pl.Series("score", s1_scores))
+        _done(f"Stage-1 ranked {len(ranked_s1):,} rows")
+
+        # 2. LOCK the exact paired K=128 shortlist shared by BOTH legacy Stage-2 AND active-v7!
+        short_mask = ranked_s1.select(shortlist(topk, "score"))["score"].to_numpy()
+        sub = ranked_s1.filter(pl.Series(short_mask)).sort(list(KEYS))
+        # Fill exact tautomer-canonical `mkey` for any generated shortlist rows that didn't come from DB
+        if "mkey" not in sub.columns:
+            sub = sub.with_columns(pl.lit(None, pl.String).alias("mkey"))
+        miss_mk = sub.filter(pl.col("mkey").is_null())
+        if len(miss_mk) > 0:
+            from casmi import chem
+
+            usmi = miss_mk["smiles"].drop_nulls().unique().to_list()
+            mks = chem.metric_keys(usmi, workers=workers)
+            mk_df = pl.DataFrame({"smiles": usmi, "_mk": [x.decode() if isinstance(x, bytes) else (x or "") for x in mks]})
+            sub = sub.join(mk_df, on="smiles", how="left").with_columns(
+                mkey=pl.when(pl.col("mkey").is_not_null())
+                .then(pl.col("mkey"))
+                .when(pl.col("_mk").is_not_null() & (pl.col("_mk") != ""))
+                .then("_mk")
+                .otherwise(pl.col("ik14"))
+            ).drop("_mk")
+        else:
+            sub = sub.with_columns(mkey=pl.col("mkey").fill_null(pl.col("ik14")))
+        sub.write_parquet(p_s1_short)
+        _done(f"Locked exact paired K={topk} shortlist: {len(sub):,} rows across {sub['qid'].n_unique()} queries")
 
     # Compute withhold-own analog features (`anb_*`) required by legacy Stage-2 ranker_s2
-    mol_smiles = reference_structures(["mol_id", "smiles"]).cast({"mol_id": pl.Int64})
+    mol_smiles = reference_structures(["mol_id", "smiles", "key"]).cast({"mol_id": pl.Int64})
     anb = analog_features(sub.select("qid", "ik14", "smiles"), analogs, mol_smiles, workers, withhold_own=True)
     anb_cols = [c for c in anb.columns if c not in KEYS and c not in sub.columns]
     if anb_cols:
