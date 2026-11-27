@@ -260,3 +260,55 @@ Replacement jobs use snapshot `0afe7d5d781f`: 27209 cold,
 27211 same-run fault after the cold exit, and 27212 independent
 retained-parent replay. The package and release hashes are the
 same as R3 above.
+
+### Full native path and qualification recovery
+
+27209 ran the full cold Stage 2 and pure +2q writer. The
+launcher failed closed at C3's signed package inventory
+because a diagnostic import had written 13 bytecode files
+inside that package. The 491 signed paths and the read-only
+transfer copy are intact. Quarantine the extra files, verify
+the signed inventory again, and admit all future diagnostic
+imports with the package mounted read-only. The original run
+stays available under rehearsal/active-v6. It answered 16/16
+at 12.5 GiB process peak and 632 s inside local_e2e. CPU 27240
+rescored the Stage 2 inputs using the managed legacy boosters:
+8,000/8,000 bitwise and all parent ranks matched. The older v5
+cold run shares the 8,000 identities and all 16 top Stage 2
+drawings, with 591 cross-run score differences, maximum .13457.
+This cross-run comparison has slightly different native reader
+outputs. The same-run rescore gates the actual incumbent.
+
+Use the original cold capture for an exact post-parent C3
+isolation, then rehearse all stages sequentially with reflinked
+warm compile and molecule caches in a distinct output root.
+Both routes use the unchanged R3 manifest and kernel. Reuse
+the predicted 9m post-parent and 19m warm leases; carry
+separate host/device declarations at the registered peaks.
+
+The post-parent, full warm and explicit fault jobs are
+27244–27246. CPU 27249 matched the size and SHA of every
+R3 file in both source and private transfer. Independently
+apply the frozen launcher fault to the *fresh* cold parent
+from 27209 and bind its 16 answers to the same-run pure +2q.
+As on the v5 capture, the CPU floor is one 16-row answer
+render, beneath .015 CPU-h and about .75 GiB anonymous peak.
+This CPU injection does not replace the external fault run.
+
+CPU 27250 ran the staged launcher fault on the fresh
+native parent and confirmed 16/16 published CSV answers
+byte-identical to independently reduced pure +2q. It took
+7 s, .40 GiB peak anonymous. The external fault run still
+has its own GPU, Stage 2 and writer invocation.
+
+[Same-run Stage 2 rescore](../../data/tmp/kaggle_c3_live_20261126/rehearsal/active-v6/rank_parity.json) ·
+[Fresh-parent injected fault](../../data/tmp/kaggle_c3_live_20261126/active-v6-evidence/fresh-parent-fault-parity.json)
+
+The retained-parent 16-query job skips the 12.5-GiB native
+Stage 2. Its C3 workers run sequentially. For 27244 the measured
+references are 6.24 GiB Torch reserve on the larger router
+precision lane, 6.64 GiB on the larger W1 guarded writer, and
+2.9 GiB process on the held K16 reader. Use 7.45 GiB expected
+process peak including CUDA/runtime headroom and 9.4 GiB
+admission. The full warm and fault jobs keep their incumbent
+15.7 GiB admission.
