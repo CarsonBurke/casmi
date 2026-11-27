@@ -12,6 +12,9 @@ Clean CPU/GPU separation (ZERO RDKit inside GPU leases -> >=85% GPU busy, <2m to
   - `--stage rescore` (GPU, ~25s, 5G VRAM): core-size-agnostic canonical rescoring via `analog_v4_24k` (`slot_kind=0`,
                       `rescorer.read`), merge with DB decoys & `c3_portfolio_v4_24k`, report exact standalone & union
                       reach + canonical C3 MRR@25 (canon & PMI).
+
+For a sealed Hop-2 core pack, pass --query-roster to evidence (CPU), decode (GPU), then canon (CPU).
+These stages use the core pack's formula prompts and measured scan roster and emit unlabelled candidates.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
@@ -33,8 +37,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from casmi import usage  # noqa: E402
-from casmi.aligned.analog_store import AnalogStore  # noqa: E402
+from casmi import receipt  # noqa: E402
+from casmi.aligned.analog_store import AnalogStore, adduct_carrier_table  # noqa: E402
 from casmi.aligned.core_edit import (  # noqa: E402
     MAX_CORE_ATOMS,
     DecVocab,
@@ -44,7 +48,7 @@ from casmi.aligned.core_edit import (  # noqa: E402
     mol_element_counts,
 )
 from casmi.aligned.decorator import CoreDecorator, DecoratorConfig  # noqa: E402
-from casmi.aligned.pack import PEAKS_LOSSLESS, WriterPack  # noqa: E402
+from casmi.aligned.pack import PEAKS, PEAKS_LOSSLESS, WriterPack  # noqa: E402
 from casmi.aligned.score import CANDS, Candidates  # noqa: E402
 from casmi.aligned.wdata import fill_analog_slots, hypothesis_rows  # noqa: E402
 from casmi.aligned.writer import (  # noqa: E402
@@ -55,10 +59,19 @@ from casmi.aligned.writer import (  # noqa: E402
     context_len,
     evidence_fields,
 )
-from casmi.chem import ELEMENT_MASSES, metric_key  # noqa: E402
+from casmi.chem import ELEMENT_MASSES, ELEMENTS, hill, metric_key  # noqa: E402
+from casmi.compile_cache import grant  # noqa: E402
 from casmi.denovo.tokens import Vocab  # noqa: E402
 from casmi.device import cuda_autocast, inference_autocast_dtype  # noqa: E402
-from scripts.aligned.stage1_guided_decode import _load_analog_list, _load_clean_z, _load_np500  # noqa: E402
+from casmi.omni.startup import file_identity  # noqa: E402
+from casmi.spectra import SpectrumStore  # noqa: E402
+from scripts.aligned.stage1_guided_decode import (  # noqa: E402
+    NP500_SPECTRA,
+    _external_acquired,
+    _load_analog_list,
+    _load_clean_z,
+    _load_np500,
+)
 
 DEFAULT_PACK = ROOT / "data/tmp/writer_analog_20261124/wpack2_p128_guarded"
 DEFAULT_ANALOG = ROOT / "data/tmp/writer_analog_20261124/analog_store_v4_clean"
@@ -97,7 +110,7 @@ def _load_panel(panel: str, pack: WriterPack, max_spectra: int = 9):
         keep = (meta["pool"] == "z_np").to_numpy()
         qids = qids[keep]
         formulas = formulas[keep]
-        spectra = [s for s, k in zip(spectra, keep.tolist()) if k]
+        spectra = [s for s, k in zip(spectra, keep.tolist(), strict=True) if k]
         meta = meta.filter(pl.col("pool") == "z_np")
         return pack, qids, formulas, spectra, meta
     return _load_np500(pack.vocab, PEAKS_LOSSLESS, max_spectra)
@@ -203,62 +216,214 @@ def stage_prep(args: argparse.Namespace) -> None:
         print(f"[prep {panel}] {q_cov}/{len(qids)} queries covered | {M} query-core pairs in {time.monotonic()-t0:.1f}s", flush=True)
 
 
+CONTEXT_KEYS = ("c_tok", "c_formula", "c_feat", "p_analog")
+CORE_FIELDS = {"qids", "formulas", "pair_qi", "core_smis", "atom_z", "atom_feat", "adj", "core_formula"}
+
+
+def _verified_cores(out: Path, panel: str) -> dict[str, np.ndarray]:
+    manifest = json.loads((out / "pack.json").read_text())
+    path = out / f"{panel}_cores.npz"
+    if (manifest["config"]["format"] != "c3-core-search-pack-v1"
+            or manifest["outputs"].get(path.name) != receipt.file_digest(path)):
+        raise ValueError(f"{panel}: cores differ from the sealed Gate 0 pack")
+    with np.load(path, allow_pickle=False) as archive:
+        if set(archive.files) != CORE_FIELDS:
+            raise ValueError(f"{panel}: invalid blind core pack fields")
+        cores = {name: archive[name] for name in CORE_FIELDS}
+    qids, formulas, pair = (cores[name] for name in ("qids", "formulas", "pair_qi"))
+    if (qids.ndim != 1 or qids.dtype != np.int64 or len(qids) == 0
+            or np.any(qids[1:] <= qids[:-1])
+            or formulas.shape != (len(qids), N_ELEMENTS) or formulas.dtype != np.int16
+            or np.any((formulas < 0) | (formulas > np.iinfo(np.uint8).max))
+            or pair.ndim != 1 or not np.issubdtype(pair.dtype, np.integer)
+            or np.any((pair < 0) | (pair >= len(qids))) or np.any(pair[1:] < pair[:-1])
+            or not np.all(formulas[pair].any(axis=1))
+            or cores["core_smis"].shape != pair.shape or cores["core_smis"].dtype.kind != "U"
+            or cores["atom_z"].shape != (len(pair), MAX_CORE_ATOMS)
+            or cores["atom_feat"].shape != (len(pair), MAX_CORE_ATOMS, 5)
+            or cores["adj"].shape != (len(pair), MAX_CORE_ATOMS, MAX_CORE_ATOMS)
+            or cores["core_formula"].shape != (len(pair), N_ELEMENTS)):
+        raise ValueError(f"{panel}: formula prompts and core graph rows are misaligned")
+    return cores
+
+
+def _roster_scans(path: Path, panel: str, qids: np.ndarray) -> list[np.ndarray]:
+    source_panel = PANEL_CFG[panel]["analog_panel"]
+    rows = pl.read_parquet(path, columns=["panel", "qid", "spectra"]).filter(
+        pl.col("panel").is_in([panel, source_panel])
+    )
+    if (not rows.schema["qid"].is_integer() or not isinstance(rows.schema["spectra"], pl.List)
+            or not rows.schema["spectra"].inner.is_integer()
+            or rows["qid"].null_count() or not np.array_equal(rows["qid"].to_numpy(), qids)):
+        raise ValueError(f"{panel}: measured scan roster differs from the formula-prompt order")
+    scan_rows = rows["spectra"].to_list()
+    if any(not scans or None in scans or len(set(scans)) != len(scans) for scans in scan_rows):
+        raise ValueError(f"{panel}: missing or duplicate acquisition rows")
+    return [np.asarray(scans, dtype=np.int64) for scans in scan_rows]
+
+
+def _blind_vocab(path: Path) -> Vocab:
+    return Vocab(tuple(json.loads((path / "vocab.json").read_text())["tokens"]))
+
+
+def _query_evidence(pack, acquired, wcfg, an_store, panel, qids, formulas, spectra, selected):
+    an_list = _load_analog_list(an_store.path, PANEL_CFG[panel]["analog_panel"], "mixed", qids)
+    if an_list is None:
+        raise ValueError(f"{panel}: missing guarded analog list")
+    la = context_len(wcfg.max_len)
+    m_sp, sp_off, sp_tok, m_f = np.asarray(pack.m_sp), np.asarray(pack.sp_off), pack.sp_tok, np.asarray(pack.m_formula)
+    v = hypothesis_rows(acquired, wcfg, [spectra[int(qi)] for qi in selected], formulas[selected])
+    n = len(selected)
+    v.update(
+        c_tok=np.full((n, wcfg.context, la), wcfg.pad, dtype=np.uint8),
+        c_formula=np.zeros((n, wcfg.context, N_ELEMENTS), dtype=np.int16),
+        c_feat=np.zeros((n, wcfg.context, c_feat_dim(wcfg)), dtype=np.float32),
+        p_analog=np.zeros((n, wcfg.peaks, wcfg.context, 4), dtype=np.float32),
+        c_idx=np.zeros(n, dtype=np.int64),
+    )
+    for i, qi in enumerate(selected):
+        nb_m, nb_s = an_list[qi]
+        q_mass = float(formulas[qi].astype(np.float64) @ ELEMENT_MASSES)
+        fill_analog_slots(v, i, i, q_mass, nb_m, nb_s, m_sp, sp_off, sp_tok, m_f, an_store, slot_kind=0.0)
+    return {name: v[name] for name in (*evidence_fields(wcfg), *CONTEXT_KEYS)}
+
+
+def _bind_file(manifest: dict, role: str, path: Path) -> None:
+    if manifest.get("inputs", {}).get(role) != receipt.file_digest(path):
+        raise ValueError(f"{path}: differs from sealed {role}")
+
+
+def _assert_writer_fit(ckpt: dict, vocab: Vocab, guard_path: Path) -> None:
+    guard = json.loads(guard_path.read_text())
+    if (tuple(ckpt["vocab"]) != vocab.tokens
+            or not guard["cohort_sha256"] or ckpt["cohort_sha256"] != guard["cohort_sha256"]):
+        raise ValueError("the decoder checkpoint differs from the guarded writer vocabulary or fit cohort")
+
+
+def stage_evidence(args: argparse.Namespace) -> None:
+    fields = ("m_sp", "sp_off", "sp_tok", "m_formula")
+    context = [args.pack / f"{name}.npy" for name in fields]
+    context += [args.analog_store / f"{name}.npy" for name in
+                ("adduct_carrier", "clean_lib", "cc_off", "cc_mz", "cc_w", "m_mass", "m_e180", "m_canon_len")]
+    context_files = {str(path): file_identity(path) for path in context}
+    pack = SimpleNamespace(vocab=_blind_vocab(args.pack),
+                           **{name: np.load(args.pack / f"{name}.npy", mmap_mode="r") for name in fields})
+    an_store = AnalogStore(args.analog_store)
+    guard_path = args.pack / "fit_guard.json"
+    guard = json.loads(guard_path.read_text())
+    if (an_store.meta["pack_cohort_sha256"] != guard["cohort_sha256"]
+            or an_store.meta["audit"]["eval_analogs_embargo_hits"] != 0):
+        raise ValueError("the analog context belongs to a different writer fit guard")
+    ckpt = torch.load(args.ckpt, map_location="cpu", mmap=True, weights_only=True)
+    _assert_writer_fit(ckpt, pack.vocab, guard_path)
+    wcfg = config_of(ckpt["writer_config"])
+    del ckpt
+    cap = PEAKS_LOSSLESS if wcfg.lossless else PEAKS
+
+    for panel in args.panels:
+        cores = _verified_cores(args.out, panel)
+        qids, formulas, pair = (cores[k] for k in ("qids", "formulas", "pair_qi"))
+        raw = _roster_scans(args.query_roster, panel, qids)
+        source = NP500_SPECTRA if panel == "np500" else ROOT / "data/corpus/spectra_store"
+        raw_inputs = {name: file_identity(source / name) for name in
+                      ("meta.parquet", "adducts.txt", "ce.npy", "peak_off.npy", "mz.npy", "intensity.npy")}
+        store = SpectrumStore(source)
+        if (len(store.adducts) != wcfg.adducts
+                or not np.array_equal(adduct_carrier_table(store.adducts.names), an_store.adduct_carrier)):
+            raise ValueError(f"{panel}: acquisition adduct order differs from guarded writer context")
+        if any(len(s) > wcfg.spectra or np.any((s < 0) | (s >= len(store))) for s in raw):
+            raise ValueError(f"{panel}: acquisition roster exceeds checkpoint shape or store bounds")
+        acquired, scans = _external_acquired(store, raw, pack.vocab, peaks=cap)
+        if any(len(used) != len(requested) for used, requested in zip(scans, raw, strict=True)):
+            raise ValueError(f"{panel}: measured roster contains an unsupported adduct")
+        selected = np.unique(pair)
+        ev = _query_evidence(pack, acquired, wcfg, an_store, panel, qids, formulas, scans, selected)
+        if (any(file_identity(source / name) != stamp for name, stamp in raw_inputs.items())
+                or any(file_identity(Path(name)) != stamp for name, stamp in context_files.items())):
+            raise ValueError("a measured spectrum or analog context changed during evidence packing")
+        path = args.out / f"{panel}_evidence.npz"
+        np.savez(path, **ev, qids=qids[selected], formulas=formulas[selected])
+        inputs = {
+            "query_roster": args.query_roster, "pack": args.out / "pack.json", "checkpoint": args.ckpt,
+            "writer_vocab": args.pack / "vocab.json",
+            "analog_list": an_store.path / "eval_analogs" / f"{PANEL_CFG[panel]['analog_panel']}.parquet",
+            "analog_meta": an_store.path / "meta.json", "writer_fit_guard": guard_path,
+            "acquisition_adducts": source / "adducts.txt",
+        }
+        manifest = receipt.receipt(inputs, {"format": "c3-hop2-evidence-v1", "panel": panel,
+                                            "source_store": source, "queries": len(selected),
+                                            "raw_files": raw_inputs, "context_files": context_files})
+        receipt.write(path.with_suffix(".json"), manifest | {"output": receipt.file_digest(path)})
+        print(f"[evidence {panel}] {len(selected)}/{len(qids)} formula prompts, {len(pair)} cores", flush=True)
+
+
+def _staged_evidence(args, panel, qids, formulas, selected, need_keys):
+    path = args.out / f"{panel}_evidence.npz"
+    manifest = json.loads(path.with_suffix(".json").read_text())
+    if (manifest["config"]["format"] != "c3-hop2-evidence-v1" or manifest["config"]["panel"] != panel
+            or manifest["output"] != receipt.file_digest(path)):
+        raise ValueError(f"{panel}: staged evidence fails its receipt")
+    _bind_file(manifest, "query_roster", args.query_roster)
+    _bind_file(manifest, "pack", args.out / "pack.json")
+    _bind_file(manifest, "checkpoint", args.ckpt)
+    _bind_file(manifest, "writer_vocab", args.pack / "vocab.json")
+    _bind_file(manifest, "writer_fit_guard", args.pack / "fit_guard.json")
+    with np.load(path, allow_pickle=False) as ev:
+        if (set(ev.files) != {"qids", "formulas", *need_keys}
+                or not np.array_equal(ev["qids"], qids[selected])
+                or not np.array_equal(ev["formulas"], formulas[selected])):
+            raise ValueError(f"{panel}: staged evidence does not match the selected formula prompts")
+        values = {name: ev[name] for name in need_keys}
+    if any(value.shape[0] != len(selected) for value in values.values()):
+        raise ValueError(f"{panel}: staged evidence has inconsistent query counts")
+    return values
+
+
 def stage_decode(args: argparse.Namespace) -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if args.query_roster and device.type != "cuda":
+        raise ValueError("Hop-2 decode requires a GPU")
     dtype = inference_autocast_dtype(device, fp32=False)
-    pack = WriterPack(args.pack)
-    an_store = AnalogStore(args.analog_store)
+    pack = None if args.query_roster else WriterPack(args.pack)
+    vocab = _blind_vocab(args.pack) if args.query_roster else pack.vocab
+    an_store = None if args.query_roster else AnalogStore(args.analog_store)
 
-    ckpt = torch.load(args.ckpt, map_location="cpu", weights_only=False)
+    ckpt = torch.load(args.ckpt, map_location="cpu", mmap=bool(args.query_roster), weights_only=bool(args.query_roster))
+    if args.query_roster:
+        _assert_writer_fit(ckpt, vocab, args.pack / "fit_guard.json")
     wcfg = config_of(ckpt["writer_config"])
     dcfg = DecoratorConfig(**ckpt["dec_config"])
-    writer = Writer(wcfg, pack.vocab)
-    model = CoreDecorator(writer, pack.vocab, dcfg)
+    writer = Writer(wcfg, vocab)
+    model = CoreDecorator(writer, vocab, dcfg)
     model.load_state_dict(ckpt["model"], strict=True)
+    del ckpt
     model.to(device).eval()
 
-    ev_keys = evidence_fields(wcfg)
-    la = context_len(wcfg.max_len)
-    el_mass = np.asarray(ELEMENT_MASSES, np.float64)
-    m_sp, sp_off, sp_tok, m_f = np.asarray(pack.m_sp), np.asarray(pack.sp_off), pack.sp_tok, np.asarray(pack.m_formula)
+    need_keys = (*evidence_fields(wcfg), *CONTEXT_KEYS)
 
     for panel in args.panels:
         t0 = time.monotonic()
-        pcfg = PANEL_CFG[panel]
-        cz = np.load(args.out / f"{panel}_cores.npz", allow_pickle=True)
-        pair_qi = cz["pair_qi"]
-        atom_z = cz["atom_z"]
-        atom_feat = cz["atom_feat"]
-        adj = cz["adj"]
-        core_formula = cz["core_formula"]
-        source_pack, qids, formulas, spectra, _ = _load_panel(panel, pack, wcfg.spectra)
-        an_list = _load_analog_list(an_store.path, pcfg["analog_panel"], "mixed", qids)
-        assert an_list is not None
-
-        # Pre-encode query evidence once per unique query
-        q_ev_cache: dict[int, dict[str, np.ndarray]] = {}
-        for qi in sorted(set(pair_qi.tolist())):
-            rows = hypothesis_rows(source_pack, wcfg, [spectra[qi]], formulas[qi : qi + 1])
-            ctx = {
-                "c_tok": np.full((1, wcfg.context, la), wcfg.pad, dtype=np.uint8),
-                "c_formula": np.zeros((1, wcfg.context, N_ELEMENTS), dtype=np.int16),
-                "c_feat": np.zeros((1, wcfg.context, c_feat_dim(wcfg)), dtype=np.float32),
-                "p_analog": np.zeros((1, wcfg.peaks, wcfg.context, 4), dtype=np.float32),
-                "c_idx": np.zeros(1, dtype=np.int64),
-            }
-            v = {**rows, **ctx}
-            nb_m, nb_s = an_list[qi]
-            q_mass = float(formulas[qi].astype(np.float64) @ el_mass)
-            fill_analog_slots(v, 0, 0, q_mass, nb_m, nb_s, m_sp, sp_off, sp_tok, m_f, an_store, slot_kind=0.0)
-            q_ev_cache[qi] = v
+        if args.query_roster:
+            cz = _verified_cores(args.out, panel)
+        else:
+            with np.load(args.out / f"{panel}_cores.npz", allow_pickle=True) as archive:
+                cz = {name: archive[name] for name in ("pair_qi", "atom_z", "atom_feat", "adj", "core_formula")}
+        pair_qi, atom_z, atom_feat, adj, core_formula = (
+            cz[name] for name in ("pair_qi", "atom_z", "atom_feat", "adj", "core_formula")
+        )
+        selected, evidence_row = np.unique(pair_qi, return_inverse=True)
+        if args.query_roster:
+            qids, formulas = cz["qids"], cz["formulas"]
+            evidence = _staged_evidence(args, panel, qids, formulas, selected, need_keys)
+        else:
+            acquired, qids, formulas, spectra, _ = _load_panel(panel, pack, wcfg.spectra)
+            evidence = _query_evidence(pack, acquired, wcfg, an_store, panel, qids, formulas, spectra, selected)
 
         M = len(pair_qi)
         L = dcfg.max_edit_len
         D = args.draws_per_core
         ids_out = np.zeros((M, D, L), dtype=np.uint8)
         done_out = np.zeros((M, D), dtype=bool)
-        need_keys = (*ev_keys, "c_tok", "c_formula", "c_feat", "p_analog")
-
         for s0 in range(0, M, args.q_batch):
             s1 = min(M, s0 + args.q_batch)
             qis = pair_qi[s0:s1].tolist()
@@ -267,10 +432,8 @@ def stage_decode(args: argparse.Namespace) -> None:
             az_t = torch.as_tensor(atom_z[s0:s1], device=device)
             af_t = torch.as_tensor(atom_feat[s0:s1], device=device)
             adj_t = torch.as_tensor(adj[s0:s1], device=device)
-            ev_t = {
-                k: torch.as_tensor(np.concatenate([q_ev_cache[qi][k] for qi in qis], 0), device=device)
-                for k in need_keys
-            }
+            ev_t = {name: torch.as_tensor(value[evidence_row[s0:s1]], device=device)
+                    for name, value in evidence.items()}
             with cuda_autocast(device, dtype):
                 ids_b, _, done_b = model.sample_batch(
                     f_t, ev_t, cf_t, az_t, af_t, adj_t,
@@ -279,23 +442,33 @@ def stage_decode(args: argparse.Namespace) -> None:
             ids_out[s0:s1] = ids_b
             done_out[s0:s1] = done_b
 
-        np.savez(args.out / f"{panel}_draws.npz", ids=ids_out, done=done_out)
+        path = args.out / f"{panel}_draws.npz"
+        np.savez(path, ids=ids_out, done=done_out)
+        if args.query_roster:
+            inputs = {"pack": args.out / "pack.json", "query_roster": args.query_roster,
+                      "evidence": args.out / f"{panel}_evidence.json", "writer_vocab": args.pack / "vocab.json"}
+            manifest = receipt.receipt(inputs, {"format": "c3-hop2-draws-v1", "panel": panel,
+                                                "draws_per_core": D, "q_batch": args.q_batch,
+                                                "temperature": args.temperature, "max_edit_len": L})
+            receipt.write(path.with_suffix(".json"), manifest | {"output": receipt.file_digest(path)})
         vram = torch.cuda.max_memory_allocated(device) / 2**30 if device.type == "cuda" else 0.0
         print(
             f"[decode {panel}] {M} pairs x {D} draws = {M*D:,} draws in {time.monotonic()-t0:.1f}s | "
-            f"done={done_out.mean():.4f} vram={vram:.2f}G",
+            f"done={done_out.sum() / max(1, done_out.size):.4f} vram={vram:.2f}G",
             flush=True,
         )
 
 
-def _worker_canon_queries(task: tuple[list[tuple[int, np.ndarray, str, list[tuple[str, np.ndarray, np.ndarray]]]], tuple[str, ...]]):
+def _worker_canon_queries(
+    task: tuple[list[tuple[int, np.ndarray, list[tuple[str, np.ndarray, np.ndarray]]]], tuple[str, ...]],
+):
     """Deduplicate `(core_smi, edit_bytes)` BEFORE calling RDKit -> 5-15x faster!"""
     q_items, vocab_toks = task
     dvoc = DecVocab(Vocab(vocab_toks), MAX_CORE_ATOMS)
     out_rows = []
     n_tot = n_valid = n_uniq_prog = 0
-    for qid, f_q, tk14, pair_draws in q_items:
-        bucket: dict[str, tuple[str, int]] = {}  # mk14 -> (canon_smi, count)
+    for qid, f_q, pair_draws in q_items:
+        bucket: dict[str, tuple[str, int, set[str]]] = {}
         for csmi, ids_p, done_p in pair_draws:
             cmol = Chem.MolFromSmiles(csmi)
             if cmol is None:
@@ -320,7 +493,8 @@ def _worker_canon_queries(task: tuple[list[tuple[int, np.ndarray, str, list[tupl
                 recon = apply_edit_program(cmol, items)
                 if recon is None:
                     continue
-                if not np.array_equal(mol_element_counts(recon), f_q):
+                if (not np.array_equal(mol_element_counts(recon), f_q)
+                        or any(atom.GetSymbol() not in ELEMENTS for atom in recon.GetAtoms())):
                     continue
                 smi = Chem.MolToSmiles(recon, isomericSmiles=False, canonical=True)
                 if "." in smi:
@@ -330,70 +504,95 @@ def _worker_canon_queries(task: tuple[list[tuple[int, np.ndarray, str, list[tupl
                     continue
                 n_valid += cnt
                 mk14 = mk[:14]
-                if mk14 in bucket:
-                    bucket[mk14] = (bucket[mk14][0], bucket[mk14][1] + cnt)
-                else:
-                    bucket[mk14] = (smi, cnt)
-        for mk14, (smi, cnt) in bucket.items():
-            out_rows.append((int(qid), mk14, smi, int(cnt), mk14 == tk14))
+                first, support, core_support = bucket.get(mk14, (smi, 0, set()))
+                core_support.add(csmi)
+                bucket[mk14] = (first, support + cnt, core_support)
+        for mk14, (smi, cnt, cores) in bucket.items():
+            out_rows.append((qid, mk14, smi, cnt, len(cores)))
     return out_rows, n_tot, n_valid, n_uniq_prog
 
 
 def stage_canon(args: argparse.Namespace) -> None:
-    pack = WriterPack(args.pack)
+    vocab = _blind_vocab(args.pack) if args.query_roster else WriterPack(args.pack).vocab
     ctx = mp.get_context("forkserver")
+    workers = min(args.workers, grant())
 
     for panel in args.panels:
         t0 = time.monotonic()
-        pcfg = PANEL_CFG[panel]
-        cz = np.load(args.out / f"{panel}_cores.npz", allow_pickle=True)
-        dz = np.load(args.out / f"{panel}_draws.npz")
-        qids = cz["qids"]
-        formulas = cz["formulas"]
-        truth_keys = cz["truth_keys"].tolist()
-        pair_qi = cz["pair_qi"]
-        core_smis = cz["core_smis"].tolist()
-        ids = dz["ids"]
-        done = dz["done"]
+        draw_path = args.out / f"{panel}_draws.npz"
+        if args.query_roster:
+            cz = _verified_cores(args.out, panel)
+            _roster_scans(args.query_roster, panel, cz["qids"])
+            draw_receipt = draw_path.with_suffix(".json")
+            manifest = json.loads(draw_receipt.read_text())
+            if (manifest["config"]["format"] != "c3-hop2-draws-v1" or manifest["config"]["panel"] != panel
+                    or manifest["output"] != receipt.file_digest(draw_path)):
+                raise ValueError(f"{panel}: draws fail their receipt")
+            _bind_file(manifest, "pack", args.out / "pack.json")
+            _bind_file(manifest, "query_roster", args.query_roster)
+            _bind_file(manifest, "writer_vocab", args.pack / "vocab.json")
+            _bind_file(manifest, "evidence", args.out / f"{panel}_evidence.json")
+        else:
+            with np.load(args.out / f"{panel}_cores.npz", allow_pickle=True) as archive:
+                cz = {name: archive[name] for name in ("qids", "formulas", "truth_keys", "pair_qi", "core_smis")}
+        qids, formulas, pair_qi, core_smis = (cz[name] for name in ("qids", "formulas", "pair_qi", "core_smis"))
+        with np.load(draw_path, allow_pickle=False) as dz:
+            ids, done = dz["ids"], dz["done"]
+        if args.query_roster:
+            shape = (len(pair_qi), manifest["config"]["draws_per_core"], manifest["config"]["max_edit_len"])
+            if ids.shape != shape or done.shape != shape[:2] or ids.dtype != np.uint8 or done.dtype != bool:
+                raise ValueError(f"{panel}: draw array shape or dtype differs from sealed cores")
 
         by_qi: dict[int, list[tuple[str, np.ndarray, np.ndarray]]] = {}
-        for idx, qi in enumerate(pair_qi.tolist()):
-            by_qi.setdefault(qi, []).append((str(core_smis[idx]), ids[idx], done[idx]))
+        for idx, qi in enumerate(pair_qi):
+            by_qi.setdefault(int(qi), []).append((str(core_smis[idx]), ids[idx], done[idx]))
 
-        q_items = [(int(qids[qi]), formulas[qi], str(truth_keys[qi]), by_qi.get(qi, [])) for qi in range(len(qids))]
-        chunks = [(q_items[i:: args.workers], pack.vocab.tokens) for i in range(args.workers)]
+        q_items = [(int(qids[qi]), formulas[qi], pairs) for qi, pairs in by_qi.items()]
+        chunks = [(q_items[i::workers], vocab.tokens) for i in range(workers)]
 
         rows = []
         n_tot = n_valid = n_uniq_prog = 0
-        with ProcessPoolExecutor(max_workers=args.workers, mp_context=ctx) as ex:
+        with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as ex:
             for r, nt, nv, nu in ex.map(_worker_canon_queries, chunks):
                 rows.extend(r)
                 n_tot += nt
                 n_valid += nv
                 n_uniq_prog += nu
 
-        df = pl.DataFrame(rows, schema=["qid", "ik14", "smiles", "draws", "is_true"], orient="row") if rows else pl.DataFrame(
-            schema={"qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "draws": pl.Int64, "is_true": pl.Boolean}
-        )
-        df.write_parquet(args.out / f"{panel}_cands.parquet")
+        schema = {"qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "draws": pl.Int64, "core_count": pl.Int64}
+        df = pl.DataFrame(rows, schema=schema, orient="row")
+        candidate_path = args.out / f"{panel}_cands.parquet"
+        info = {
+            "panel": panel, "n_q": len(qids), "queries_with_cores": len(by_qi), "total_draws": n_tot,
+            "unique_edit_programs": n_uniq_prog, "valid_exact_formula_draws": n_valid,
+            "valid_rate": round(n_valid / max(1, n_tot), 4), "unique_valid_mols": len(df),
+        }
+        if args.query_roster:
+            f_by_q = {int(qids[qi]): hill(dict(zip(ELEMENTS, map(int, formulas[qi]), strict=True))) for qi in by_qi}
+            df = df.with_columns(formula=pl.col("qid").replace_strict(f_by_q, return_dtype=pl.String))
+            df = df.sort("qid", "draws", "core_count", "ik14", descending=[False, True, True, False])
+            df.write_parquet(candidate_path)
+            inputs = {"pack": args.out / "pack.json", "query_roster": args.query_roster, "draws": draw_receipt}
+            manifest = receipt.receipt(inputs, {"format": "c3-hop2-candidates-v1", "panel": panel})
+            receipt.write(candidate_path.with_suffix(".json"), manifest | {"output": receipt.file_digest(candidate_path)})
+            info["seconds"] = round(time.monotonic() - t0, 2)
+            receipt.write(args.out / f"{panel}_canon_summary.json", info)
+            print(f"[canon {panel}] {json.dumps(info)}", flush=True)
+            continue
 
-        e_hits = set(df.filter("is_true")["qid"].to_list())
+        truth_keys = cz["truth_keys"].tolist()
         truth_by_q = {int(q): str(tk)[:14] for q, tk in zip(qids.tolist(), truth_keys, strict=True)}
-        b_path = pcfg["baseline_port"]
+        df = df.drop("core_count").with_columns(is_true=pl.col("ik14") == pl.col("qid").replace_strict(truth_by_q))
+        df.write_parquet(candidate_path)
+        e_hits = set(df.filter("is_true")["qid"].to_list())
+        b_path = PANEL_CFG[panel]["baseline_port"]
         b_hits: set[int] = set()
         if b_path is not None and b_path.exists():
             b_df = pl.read_parquet(b_path).with_columns(qid=pl.col("qid").cast(pl.Int64)).filter(pl.col("qid").is_in(qids.tolist()))
             b_hits = set(b_df.filter(pl.col("ik14") == pl.col("qid").replace_strict(truth_by_q))["qid"].to_list())
         rescued = e_hits - b_hits
         union_hits = b_hits | e_hits
-        info = {
-            "panel": panel,
-            "n_q": int(len(qids)),
-            "total_draws": int(n_tot),
-            "unique_edit_programs": int(n_uniq_prog),
-            "valid_exact_formula_draws": int(n_valid),
-            "valid_rate": round(n_valid / max(1, n_tot), 4),
-            "unique_valid_mols": int(len(df)),
+        info.update({
             "core_edit_hits": len(e_hits),
             "core_edit_reach": round(len(e_hits) / len(qids), 4),
             "baseline_v4_24k_hits": len(b_hits),
@@ -401,7 +600,7 @@ def stage_canon(args: argparse.Namespace) -> None:
             "union_hits": len(union_hits),
             "union_reach": round(len(union_hits) / len(qids), 4),
             "seconds": round(time.monotonic() - t0, 2),
-        }
+        })
         (args.out / f"{panel}_canon_summary.json").write_text(json.dumps(info, indent=2) + "\n")
         print(f"[canon {panel}] {json.dumps(info)}", flush=True)
 
@@ -506,8 +705,7 @@ def stage_rescore(args: argparse.Namespace) -> None:
             .filter(pl.col("qid").is_in(qids.tolist()))
         )
 
-        def _c3(cand_df: pl.DataFrame, scol: str) -> dict:
-            n_q = len(qids)
+        def _c3(cand_df: pl.DataFrame, scol: str, n_q: int, db_decoys: pl.DataFrame) -> dict:
             comb = pl.concat([
                 cand_df.select("qid", "ik14", "is_true", pl.col(scol).alias("s")),
                 db_decoys.select("qid", "ik14", "is_true", pl.col(scol).alias("s")),
@@ -555,10 +753,10 @@ def stage_rescore(args: argparse.Namespace) -> None:
             "unique_rescored": int(len(df_edit)),
             "standalone_canon": _c3(df_edit, "writer_canon"),
             "standalone_pmi": _c3(df_edit, "pmi"),
-            "baseline_canon": _c3(b_df, "writer_canon"),
-            "baseline_pmi": _c3(b_df, "pmi"),
-            "union_canon": _c3(u_df, "writer_canon"),
-            "union_pmi": _c3(u_df, "pmi"),
+            "baseline_canon": _c3(b_df, "writer_canon", len(qids), db_decoys),
+            "baseline_pmi": _c3(b_df, "pmi", len(qids), db_decoys),
+            "union_canon": _c3(u_df, "writer_canon", len(qids), db_decoys),
+            "union_pmi": _c3(u_df, "pmi", len(qids), db_decoys),
             "baseline_hits": len(b_hits),
             "edit_hits": len(e_hits),
             "rescued_from_baseline_misses": len(e_hits - b_hits),
@@ -573,12 +771,13 @@ def stage_rescore(args: argparse.Namespace) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--stage", required=True, choices=["prep", "decode", "canon", "rescore"])
+    ap.add_argument("--stage", required=True, choices=["prep", "evidence", "decode", "canon", "rescore"])
     ap.add_argument("--ckpt", type=Path, default=DEFAULT_CKPT)
     ap.add_argument("--rescorer", type=Path, default=DEFAULT_RESCORER)
     ap.add_argument("--pack", type=Path, default=DEFAULT_PACK)
     ap.add_argument("--analog-store", type=Path, default=DEFAULT_ANALOG)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--query-roster", type=Path, help="blind panel/qid/spectra roster for a sealed Hop-2 core pack")
     ap.add_argument("--panels", nargs="+", default=["z_np", "np500"], choices=["z_np", "np500"])
     ap.add_argument("--max-cores", type=int, default=8)
     ap.add_argument("--draws-per-core", type=int, default=64)
@@ -586,10 +785,19 @@ def main() -> None:
     ap.add_argument("--temperature", type=float, default=1.0)
     ap.add_argument("--workers", type=int, default=4)
     args = ap.parse_args()
+    if (args.stage == "evidence" and not args.query_roster
+            or args.query_roster and args.stage not in ("evidence", "decode", "canon")):
+        ap.error("--query-roster is required for evidence and only accepted by evidence, decode, and canon")
+    if not args.query_roster and (args.out / "pack.json").is_file():
+        ap.error("a sealed Hop-2 pack requires --query-roster")
+    if min(args.workers, args.draws_per_core, args.q_batch) < 1 or len(set(args.panels)) != len(args.panels):
+        ap.error("workers, draws-per-core, and q-batch must be positive and panels unique")
 
     args.out.mkdir(parents=True, exist_ok=True)
     if args.stage == "prep":
         stage_prep(args)
+    elif args.stage == "evidence":
+        stage_evidence(args)
     elif args.stage == "decode":
         stage_decode(args)
     elif args.stage == "canon":

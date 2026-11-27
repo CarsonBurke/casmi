@@ -101,7 +101,7 @@ def native_geometry(folder, panel, source, bindings, frozen=None):
     return native
 
 
-def native_panel(root, panel, source, roster, selected, bindings):
+def native_panel(root, panel, source, roster, selected, bindings, *, max_rank=TILING["cands"]):
     folder = root / "native" / panel
     native = native_geometry(folder, panel, source, bindings)
     cfg = native["config"]
@@ -121,10 +121,10 @@ def native_panel(root, panel, source, roster, selected, bindings):
     physical = pl.read_parquet(folder / "table.parquet")
     queries = pl.read_parquet(folder / "queries.parquet")
     same_rows(queries, roster, ["qid", "spectra"], panel)
-    chosen = physical.filter(pl.col("writer_rank") <= TILING["cands"])
+    chosen = physical.filter(pl.col("writer_rank") <= max_rank)
     same_rows(chosen, selected, IDS, panel)
     if chosen["ok"].null_count() or not chosen["ok"].all() or (chosen["row"] < 0).any():
-        raise ValueError(f"{panel} has a rejected K16 physical drawing")
+        raise ValueError(f"{panel} has a rejected physical drawing")
     clipped = chosen.join(selected.select(*IDS, "writer", "fit_seen"), on=IDS, validate="1:1").rename(
         {"writer_rank": "rank"}
     ).with_columns(bag_id=pl.col("qid")).sort("bag_id", "rank", "ik14")
