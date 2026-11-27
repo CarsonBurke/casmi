@@ -352,11 +352,17 @@ def build_candidate_pool(
     else:
         pool = db_cands.with_columns(generated=pl.lit(False), n_routes=pl.lit(0, pl.UInt32))
 
-    # Re-apply exact frozen truth labeling on merged pool (in case generated candidate hits a C3 truth!)
-    q_truth = queries.select(["qid", pl.col("key").alias("_tkey"), pl.col("formula").alias("_tform")])
+    # Re-apply exact frozen truth labeling ONLY on newly generated rows of C3 queries (truth absent from DB)
+    # whose formula matches the true formula (~hundreds of SMILES -> <1s instead of 500k SMILES!).
+    # Shortlist-level tautomer `mkey` for all remaining generated rows is filled after locking K=128.
+    q_truth = queries.select(
+        ["qid", pl.col("key").alias("_tkey"), pl.col("formula").alias("_tform"), pl.col("in_db_10ppm").alias("_in_db")]
+    )
     pool = pool.join(q_truth, on="qid", how="left")
     need_mk = pool.filter(
-        (pl.col("ik14") != pl.col("_tkey"))
+        pl.col("mkey").is_null()
+        & (~pl.col("_in_db").fill_null(False))
+        & (pl.col("ik14") != pl.col("_tkey"))
         & (pl.col("formula") == pl.col("_tform"))
         & (~pl.col("is_true").fill_null(False))
     )
@@ -365,14 +371,17 @@ def build_candidate_pool(
         mks = chem.metric_keys(usmi, workers=workers)
         mk_df = pl.DataFrame({"smiles": usmi, "_mk": [x.decode() if isinstance(x, bytes) else (x or "") for x in mks]})
         pool = pool.join(mk_df, on="smiles", how="left").with_columns(
-            mkey=pl.when(pl.col("_mk").is_not_null() & (pl.col("_mk") != ""))
+            mkey=pl.when(pl.col("mkey").is_not_null())
+            .then(pl.col("mkey"))
+            .when(pl.col("_mk").is_not_null() & (pl.col("_mk") != ""))
             .then("_mk")
-            .otherwise(pl.col("mkey").fill_null(pl.col("ik14")))
+            .otherwise(pl.lit(None, pl.String))
         ).drop("_mk")
     pool = pool.with_columns(
-        mkey=pl.col("mkey").fill_null(pl.col("ik14")),
-        is_true=pl.col("is_true").fill_null(False) | (pl.col("ik14") == pl.col("_tkey")) | (pl.col("mkey") == pl.col("_tkey")),
-    ).drop(["_tkey", "_tform"]).sort(list(KEYS))
+        is_true=pl.col("is_true").fill_null(False)
+        | (pl.col("ik14") == pl.col("_tkey"))
+        | (pl.col("mkey").fill_null("") == pl.col("_tkey")),
+    ).drop(["_tkey", "_tform", "_in_db"]).sort(list(KEYS))
 
     p_pool = work_dir / "pool.parquet"
     pool.write_parquet(p_pool)
@@ -433,6 +442,25 @@ def run_legacy_stage1_and_stage2(
     # 2. LOCK the exact paired K=128 shortlist shared by BOTH legacy Stage-2 AND active-v7!
     short_mask = ranked_s1.select(shortlist(topk, "score"))["score"].to_numpy()
     sub = ranked_s1.filter(pl.Series(short_mask)).sort(list(KEYS))
+    # Fill exact tautomer-canonical `mkey` for any generated shortlist rows that didn't come from DB
+    if "mkey" not in sub.columns:
+        sub = sub.with_columns(pl.lit(None, pl.String).alias("mkey"))
+    miss_mk = sub.filter(pl.col("mkey").is_null())
+    if len(miss_mk) > 0:
+        from casmi import chem
+
+        usmi = miss_mk["smiles"].drop_nulls().unique().to_list()
+        mks = chem.metric_keys(usmi, workers=workers)
+        mk_df = pl.DataFrame({"smiles": usmi, "_mk": [x.decode() if isinstance(x, bytes) else (x or "") for x in mks]})
+        sub = sub.join(mk_df, on="smiles", how="left").with_columns(
+            mkey=pl.when(pl.col("mkey").is_not_null())
+            .then(pl.col("mkey"))
+            .when(pl.col("_mk").is_not_null() & (pl.col("_mk") != ""))
+            .then("_mk")
+            .otherwise(pl.col("ik14"))
+        ).drop("_mk")
+    else:
+        sub = sub.with_columns(mkey=pl.col("mkey").fill_null(pl.col("ik14")))
     _done(f"Locked exact paired K={topk} shortlist: {len(sub):,} rows across {sub['qid'].n_unique()} queries")
 
     # Compute withhold-own analog features (`anb_*`) required by legacy Stage-2 ranker_s2
