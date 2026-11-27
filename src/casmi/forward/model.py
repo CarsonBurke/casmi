@@ -73,6 +73,7 @@ class ForwardConfig:
     frag_heads: int = 4
     frag_cascade: bool = False
     frag_cascade_scale: bool = False
+    frag_cascade_asym: bool = False
     frag_cascade_modes: int = 0
     # The likelihood's noise component (`NOISE_GATES`). "molecule" (fwd-v2): one noise share per (spectrum,
     # candidate) from the candidate's global state and the conditions, so each candidate hypothesis sets
@@ -110,6 +111,10 @@ class ForwardConfig:
             raise ValueError("frag_cascade_scale must be a bool")
         if self.frag_cascade_scale and not self.frag_cascade:
             raise ValueError("frag_cascade_scale requires frag_cascade=True")
+        if not isinstance(self.frag_cascade_asym, bool):
+            raise ValueError("frag_cascade_asym must be a bool")
+        if self.frag_cascade_asym and not self.frag_cascade_scale:
+            raise ValueError("frag_cascade_asym requires frag_cascade_scale=True")
         if (
             not isinstance(self.frag_cascade_modes, int)
             or isinstance(self.frag_cascade_modes, bool)
@@ -650,6 +655,7 @@ class PairHeading:
                 fm, lo, hi, batch['mol_atoms'], batch['frag_formula'], batch['frag_cuts'],
                 chunk_len, glob.shape[0], batch['formula_vec'].shape[0], self.cascade_byte_table,
                 scale_invariant=self.cfg.frag_cascade_scale,
+                asymmetric=self.cfg.frag_cascade_asym,
             )
             for block in self.frag_set:
                 x = block(x, ctx)

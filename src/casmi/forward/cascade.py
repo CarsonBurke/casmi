@@ -151,6 +151,7 @@ class CascadeContext:
         byte_table: torch.Tensor,
         *,
         scale_invariant: bool = False,
+        asymmetric: bool = False,
     ) -> CascadeContext:
         sl = lo.shape[0]
         dev = lo.device
@@ -213,12 +214,18 @@ class CascadeContext:
                 ),
                 dim=-1,
             ) * valid_f[:, None]
-            # Unit-norm fragment mask u / sqrt(n_in) + molecule-normalized u / sqrt(n_mol):
-            # strictly bounded norms at every molecule mass (5..128 atoms), giving exact cosine overlap
-            # |m_q & m_k| / sqrt(|m_q||m_k|) and whole-molecule shared fraction |m_q & m_k| / |M|.
+            # Bounded-norm geometry (every block norm <= 1.0 for all n_in in 1..128):
+            # - asymmetric=True (v4.3): (u / sqrt(n_in), u / n_in) gives exact symmetric cosine overlap, exact
+            #   child-in-parent indicator (|m_q & m_k| / n_k) / sqrt(n_q) constant over all children k <= q, and
+            #   immediate-parent routing (|m_q & m_k| / n_q) / sqrt(n_k), with zero sqrt(n_in) blowup.
+            # - asymmetric=False (v4.2): (u / sqrt(n_in), u / sqrt(n_mol)).
             inv_sqrt_in = n_in_f.clamp(min=1.0).rsqrt()[:, None]
-            inv_sqrt_mol = n_mol_f.rsqrt()[:, None]
-            geo_feat = torch.cat((u * inv_sqrt_in, u * inv_sqrt_mol, struct_feat), dim=-1) * valid_f[:, None]
+            second_scale = (
+                n_in_f.clamp(min=1.0).reciprocal()[:, None]
+                if asymmetric
+                else n_mol_f.rsqrt()[:, None]
+            )
+            geo_feat = torch.cat((u * inv_sqrt_in, u * second_scale, struct_feat), dim=-1) * valid_f[:, None]
             # Strictly positive smooth SSMax ratio: 0.25 at N<=4, 0.50 at N=16, 1.00 at N=256, 1.58 at N=6440.
             log_n_ratio = (torch.log(n_frags_mol.clamp(min=2.0)) / _SSMAX_REF_LOG_N).clamp(min=0.25)
         else:
