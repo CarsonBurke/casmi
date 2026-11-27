@@ -16,7 +16,6 @@ Exclusion contract (verified at startup and written into checkpoint `fit_exclusi
 from __future__ import annotations
 
 import hashlib
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,10 +25,11 @@ import torch
 from torch.utils.data import IterableDataset
 
 from casmi.chem import ELEMENT_MASSES
-from casmi.data.held_panels import CLEAN_SERIES, exclusion as held_panel_exclusion
+from casmi.data.held_panels import CLEAN_SERIES
+from casmi.data.held_panels import exclusion as held_panel_exclusion
 from casmi.holdout import held_out_keys
 from casmi.inverse.annotate import N_ANN, N_ELEMENTS, TOL_ABS, TOL_PPM, annotate, ion_deltas
-from casmi.inverse.collate import F_ELEMENT, F_HS, RELEASE_EVERY, MoleculeStore, SpectrumSide, _expand
+from casmi.inverse.collate import F_ELEMENT, F_HS, RELEASE_EVERY, _expand
 from casmi.inverse.data import pack_first_fit
 from casmi.inverse.fragments import M_H, N_FRAGMENT_STATS
 from casmi.inverse.store import ANN_BYTES, MoleculePart, SpectrumPart
@@ -728,7 +728,7 @@ class TreeCrossBatchDataset(IterableDataset):
         rng = np.random.default_rng(self.seed + 10007 * (wid + 1))
         sp_part = self._open_stores()
         idx = self.index
-        U, K, C, P, S, A = self.u_groups, self.k_mem, self.cands, self.p_max, self.s_max, self.a_max
+        U, K, C, P, S = self.u_groups, self.k_mem, self.cands, self.p_max, self.s_max
         B_q = U * K
         G = len(idx.grp_weights)
         G_so = len(idx.so_owners) if (idx.so_owners is not None and idx.so_weights is not None) else 0
@@ -765,15 +765,23 @@ class TreeCrossBatchDataset(IterableDataset):
             mol_row_list: list[int] = []
             mol_hash_list: list[int] = []
 
-            def add_mol(src: int, row: int, h: int) -> int:
+            def add_mol(
+                src: int,
+                row: int,
+                h: int,
+                _map=mol_map,
+                _srcs=mol_src_list,
+                _rows=mol_row_list,
+                _hashes=mol_hash_list,
+            ) -> int:
                 key = (src, row)
-                mid = mol_map.get(key)
+                mid = _map.get(key)
                 if mid is None:
-                    mid = len(mol_src_list)
-                    mol_map[key] = mid
-                    mol_src_list.append(src)
-                    mol_row_list.append(row)
-                    mol_hash_list.append(h)
+                    mid = len(_srcs)
+                    _map[key] = mid
+                    _srcs.append(src)
+                    _rows.append(row)
+                    _hashes.append(h)
                 return mid
 
             cand_mol = np.zeros((B_q, C), dtype=np.int64)
@@ -891,11 +899,15 @@ class TreeCrossBatchDataset(IterableDataset):
                         o_ann[row_i, sl] = p_an
                     p_cursor += n_take
 
-            def _fill_query_scans(bq: int, picked_p: np.ndarray) -> None:
-                _fill_bag_into(
-                    bq, picked_p, mz, pmz, w, peak_valid, scan_idx, adduct, polarity, ce,
+            def _fill_query_scans(
+                bq: int,
+                picked_p: np.ndarray,
+                _bufs=(
+                    mz, pmz, w, peak_valid, scan_idx, adduct, polarity, ce,
                     s_valid, s_add, s_pol, s_ce, s_energy, ann_rec, s_deltas,
-                )
+                ),
+            ) -> None:
+                _fill_bag_into(bq, picked_p, *_bufs)
 
             so_view_disjoint = np.zeros((U_so,), dtype=np.bool_)
 

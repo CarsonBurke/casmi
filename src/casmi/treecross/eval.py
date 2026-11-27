@@ -18,6 +18,8 @@ import argparse
 import json
 import sys
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -26,14 +28,16 @@ import torch
 from scipy.optimize import minimize
 from scipy.stats import spearmanr
 
-from casmi.inverse.annotate import N_ANN, N_ELEMENTS, TOL_ABS, TOL_PPM, annotate, formula_counts, ion_deltas
+from casmi.inverse.annotate import N_ANN, TOL_ABS, TOL_PPM, annotate, formula_counts, ion_deltas
 from casmi.inverse.data import pack_first_fit
 from casmi.inverse.fragments import N_FRAGMENT_STATS
+from casmi.isoformer.library_data import LibrarySidecar, move_library
 from casmi.molgraph import BONDS_PER_TOKEN, MAX_ATOMS
 from casmi.molstore import N_ATOM_FEAT
 from casmi.spectra import MAX_CE_VALUES, SpectrumStore
 from casmi.treecross.data import ROOT, _scan_energy_features
 from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer
+from casmi.treecross.rag import apply_rag_head, assemble_sidecar_for_treecross
 
 
 class PackedEvalMols:
@@ -150,11 +154,10 @@ class PackedEvalMols:
                 if keep.any():
                     cuts = cuts[keep]
                     lo = np.asarray(self.frag_lo[fr0:fr1], dtype=np.uint64)[keep].view(np.int64)
-                    hi = np.asarray(self.frag_hi[fr0:fr1], dtype=np.uint64)[keep].view(np.int64)
                     ff = np.asarray(self.frag_formula[fr0:fr1], dtype=np.int64)[keep]
                     ms = np.asarray(self.formula_mass[fm0 + ff], dtype=np.float64)
-                    ord_m = np.argsort(ms, kind="mergesort")
-                    ms, cuts, lo, hi = ms[ord_m], cuts[ord_m], lo[ord_m], hi[ord_m]
+                    ord_m = np.argsort(ms, kind="quicksort")
+                    ms, cuts, lo = ms[ord_m], cuts[ord_m], lo[ord_m]
                     nf = len(ms)
                     f_start[i] = f_cur
                     f_len[i] = nf
@@ -162,7 +165,9 @@ class PackedEvalMols:
                     f_cuts_parts.append(cuts)
                     f_mass_parts.append(ms)
                     f_cur += nf
+                    # Only fault `frag_hi.npy` (17 GB on switch-pack!) for the <0.5% of molecules with >64 atoms!
                     if atoms[i] > 64:
+                        hi = np.asarray(self.frag_hi[fr0:fr1], dtype=np.uint64)[keep].view(np.int64)[ord_m]
                         f_hi_off[i] = h_cur
                         f_hi_parts.append(hi)
                         h_cur += nf
@@ -201,7 +206,7 @@ def _load_adduct_deltas() -> np.ndarray:
 
 
 @torch.no_grad()
-def score_panel(
+def score_panel_with_cache(
     model: TreeCrossFormer,
     queries_df: pl.DataFrame,
     cands_df: pl.DataFrame,
@@ -217,15 +222,18 @@ def score_panel(
     eval_s_max: int = 8,
     eval_p_max: int = 128,
     trunc_top30: bool = False,
+    sort_scans: bool = True,
     disable_tree_bias: bool = False,
     disable_mist_bias: bool = False,
-    sort_scans: bool = False,
-) -> pl.DataFrame:
-    """Score any eval panel with TreeCrossFormer (exact multi-scan + multi-adduct GPU fragment matching)."""
+    library_sidecar: LibrarySidecar | None = None,
+    return_h_base: bool = False,
+) -> tuple[pl.DataFrame, np.ndarray | None, dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]]:
+    """Score any eval panel with TreeCrossFormer, optionally caching `h_base` and running full-bag copy-closed RAG."""
     cfg = model.cfg
     P = max(cfg.p_max, int(eval_p_max))
     S = max(cfg.s_max, int(eval_s_max))
     A = max(cfg.a_max, 96)
+    need_cache = bool(return_h_base or (library_sidecar is not None and model.lib_readout is not None))
     mols = PackedEvalMols(packed_dir, fp_sidecar_dir)
     add_deltas = _load_adduct_deltas()
 
@@ -244,14 +252,12 @@ def score_panel(
     else:
         log1p_t = None
 
-    # Group candidates by (query, formula) so same-formula candidates compete directly inside CandComparativeBlock!
     q_map = {row[id_col]: row["spectra"] for row in queries_df.select(id_col, "spectra").iter_rows(named=True)}
     cands_with_idx = cands_df.with_row_index("_out_idx")
     has_formula = "formula" in cands_with_idx.columns
     if not has_formula:
         cands_with_idx = cands_with_idx.with_columns(pl.lit("").alias("formula"))
 
-    # Group into units: (qid, formula) -> list of (_out_idx, row)
     groups = (
         cands_with_idx.group_by([id_col, "formula"], maintain_order=True)
         .agg(pl.col("_out_idx"), pl.col(row_col))
@@ -264,9 +270,9 @@ def score_panel(
 
     scores = np.full(cands_df.height, np.nan, dtype=np.float32)
     bi_scores = np.full(cands_df.height, np.nan, dtype=np.float32)
+    h_base_all = np.zeros((cands_df.height, cfg.d_cross), dtype=np.float16) if need_cache else None
+    bag_peaks: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
 
-    # Process groups in microbatches of `batch_queries`
-    # Split any group with > chunk_cands into chunks of `chunk_cands` (e.g. 64 -> 2x32 or 128 -> 4x32; keep C<=64 in one chunk!)
     eff_c = max(16, chunk_cands)
     work_items: list[tuple[int, np.ndarray, np.ndarray]] = []
     for gi in range(len(g_qids)):
@@ -274,19 +280,22 @@ def score_panel(
         rw = np.asarray(g_rows[gi], dtype=np.int64)
         for c0 in range(0, len(oi), eff_c):
             work_items.append((gi, oi[c0 : c0 + eff_c], rw[c0 : c0 + eff_c]))
+    # Sweep packed molecule stores monotonically by min row ID to prevent random-order page-cache thrashing!
+    if len(work_items) > batch_queries:
+        work_items.sort(key=lambda item: int(item[2].min()) if len(item[2]) > 0 else 0)
 
-    for w0 in range(0, len(work_items), batch_queries):
-        chunk = work_items[w0 : w0 + batch_queries]
+    def _prep_chunk(chunk: list[tuple[int, np.ndarray, np.ndarray]]) -> tuple:
         B_q = len(chunk)
         C = max(len(x[1]) for x in chunk)
 
-        # Unique molecules across this microbatch
         all_rows = np.unique(np.concatenate([x[2] for x in chunk]))
         r2m = {int(r): i for i, r in enumerate(all_rows.tolist())}
         mol_pack = mols.gather_molecules(all_rows, a_max=A, max_cuts=2)
 
         cand_mol = np.zeros((B_q, C), dtype=np.int64)
         cand_valid = np.zeros((B_q, C), dtype=np.bool_)
+        peak_sid_np = np.full((B_q, P), -1, dtype=np.int64)
+        peak_lpos_np = np.full((B_q, P), -1, dtype=np.int64)
         mz = np.zeros((B_q, P), dtype=np.float64)
         pmz = np.zeros((B_q, P), dtype=np.float32)
         w = np.zeros((B_q, P), dtype=np.float32)
@@ -309,24 +318,19 @@ def score_panel(
             cand_mol[bi, :nc] = [r2m[int(r)] for r in rw.tolist()]
             cand_valid[bi, :nc] = True
             sids = list(q_map.get(g_qids[gi], ()))
-            # Evenly stride up to S scans if query has > S scans; optionally sort by (pol, adduct, CE, -peaks, sid)
-            # so striding strictly preserves dual-polarity coverage and full collision-energy spread!
-            if len(sids) > S:
-                if sort_scans:
-                    def _scan_sort_key(sid_x: int) -> tuple:
-                        chg_x = int(sp_chg[sid_x]) if sp_chg is not None else 1
-                        pol_x = 1 if chg_x > 0 else (0 if chg_x < 0 else 2)
-                        add_x = int(sp_add[sid_x])
-                        ce_x = sp_ce[sid_x]
-                        if np.ndim(ce_x) == 0:
-                            ce_val = float(ce_x) if np.isfinite(ce_x) else -1.0
-                        else:
-                            fin = ce_x[np.isfinite(ce_x)]
-                            ce_val = float(fin.mean()) if len(fin) > 0 else -1.0
-                        n_pk = int(sp_off[sid_x + 1] - sp_off[sid_x])
-                        return (pol_x, add_x, ce_val, -n_pk, int(sid_x))
+            # Sort by (pol, adduct, ce_mean, -n_peaks, sid) before striding so dual-pol / multi-CE bags span full spread!
+            if sort_scans and len(sids) > 1:
+                def _sk(s_id: int) -> tuple[int, int, float, int, int]:
+                    chg_x = int(sp_chg[s_id]) if sp_chg is not None else 1
+                    pol_x = 1 if chg_x > 0 else (0 if chg_x < 0 else 2)
+                    ce_v = sp_ce[s_id]
+                    ce_arr = np.atleast_1d(np.asarray(ce_v, dtype=np.float64))
+                    fin = ce_arr[np.isfinite(ce_arr)]
+                    n_pk = int(sp_off[s_id + 1] - sp_off[s_id])
+                    return (pol_x, int(sp_add[s_id]), float(fin.mean()) if len(fin) else -1.0, -n_pk, int(s_id))
 
-                    sids = sorted(sids, key=_scan_sort_key)
+                sids = sorted(sids, key=_sk)
+            if len(sids) > S:
                 pick = np.linspace(0, len(sids) - 1, S).round().astype(np.int64)
                 sids = [sids[int(k)] for k in pick]
             n_sc = len(sids)
@@ -341,26 +345,25 @@ def score_panel(
                 p_mz = np.asarray(sp_mz[lo:hi], dtype=np.float64)
                 p_w = np.asarray(sp_w[lo:hi], dtype=np.float32)
                 p_w = np.maximum(p_w, 0.0)
+                lpos = np.arange(hi - lo, dtype=np.int64)
                 w_sum = float(p_w.sum())
                 if w_sum <= 0:
                     continue
                 if trunc_top30 and len(p_w) > 30:
                     top_i = np.argpartition(p_w, -30)[-30:]
-                    # Exact 1% linear floor on sqrt(I) weights is `0.10 * max(sqrt(I))`!
                     keep = top_i[p_w[top_i] >= 0.10 * p_w.max()]
                     if len(keep) < 2:
                         keep = top_i
                     keep.sort()
-                    p_mz, p_w = p_mz[keep], p_w[keep]
+                    p_mz, p_w, lpos = p_mz[keep], p_w[keep], lpos[keep]
 
-                # Water-filling dynamic quota + post-take renormalization (100% bit-exact parity with data.py!)
                 rem_scans = max(1, n_sc - s_i)
                 quota_i = (P - p_cur) // rem_scans if s_i < n_sc - 1 else (P - p_cur)
                 take = min(len(p_w), quota_i)
                 if len(p_w) > take:
                     sel = np.argpartition(p_w, -take)[-take:]
                     sel.sort()
-                    p_mz, p_w = p_mz[sel], p_w[sel]
+                    p_mz, p_w, lpos = p_mz[sel], p_w[sel], lpos[sel]
                 n_take = len(p_w)
                 if n_take == 0 or p_cur + n_take > P:
                     continue
@@ -395,13 +398,58 @@ def score_panel(
                 adduct[bi, sl] = max(add_s, 0)
                 polarity[bi, sl] = pol_s
                 ce[bi, sl] = ce_s
+                peak_sid_np[bi, sl] = int(sid)
+                peak_lpos_np[bi, sl] = lpos
                 if fvec.sum() > 0:
                     ann_sub = np.zeros((n_take, N_ANN), dtype=np.int16)
                     annotate(fvec, p_mz, dlt, ann_sub)
                     ann[bi, sl] = ann_sub
                 p_cur += n_take
 
-        # Move to device & run GPU Triton fragment_match
+        return (
+            chunk, B_q, C, mol_pack, cand_mol, cand_valid, peak_sid_np, peak_lpos_np,
+            mz, pmz, w, peak_valid, scan_idx, adduct, polarity, ce, ann,
+            s_valid, s_add, s_pol, s_ce, s_energy, s_deltas,
+        )
+
+    chunks_all = [work_items[w0 : w0 + batch_queries] for w0 in range(0, len(work_items), batch_queries)]
+    n_chunks = len(chunks_all)
+    t_score0 = time.monotonic()
+    n_pref = 1 if (device.type == "cuda" and n_chunks >= 8) else 0
+
+    def _iter_prepared():
+        if n_pref == 0:
+            for ch in chunks_all:
+                yield _prep_chunk(ch)
+            return
+        with ThreadPoolExecutor(max_workers=n_pref) as ex:
+            q_futs: deque = deque()
+            it = iter(chunks_all)
+            for _ in range(min(2, n_chunks)):
+                q_futs.append(ex.submit(_prep_chunk, next(it)))
+            while q_futs:
+                res = q_futs.popleft().result()
+                nxt = next(it, None)
+                if nxt is not None:
+                    q_futs.append(ex.submit(_prep_chunk, nxt))
+                yield res
+
+    for ch_i, (
+        chunk, B_q, C, mol_pack, cand_mol, cand_valid, peak_sid_np, peak_lpos_np,
+        mz, pmz, w, peak_valid, scan_idx, adduct, polarity, ce, ann,
+        s_valid, s_add, s_pol, s_ce, s_energy, s_deltas,
+    ) in enumerate(_iter_prepared(), start=1):
+        if need_cache:
+            for bi, (gi, _oi, _rw) in enumerate(chunk):
+                qid_k = int(g_qids[gi])
+                if qid_k not in bag_peaks:
+                    bag_peaks[qid_k] = (
+                        peak_sid_np[bi].copy(),
+                        peak_lpos_np[bi].copy(),
+                        w[bi].copy(),
+                        peak_valid[bi].copy(),
+                    )
+
         batch = {
             "n_mols": mol_pack["n_mols"],
             "cand_mol": torch.from_numpy(cand_mol).to(device),
@@ -480,15 +528,140 @@ def score_panel(
         batch["frag_atoms"] = frag_atoms
 
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
-            out = model(batch, disable_tree_bias=disable_tree_bias, disable_mist_bias=disable_mist_bias)
+            out = model(
+                batch,
+                disable_tree_bias=disable_tree_bias,
+                disable_mist_bias=disable_mist_bias,
+                return_h=need_cache,
+            )
         sc_np = out.score.float().cpu().numpy()
         zm_c = out.z_mol[batch["cand_mol"].clamp(0, out.z_mol.shape[0] - 1)]
         bi_np = (out.z_spec[:, None, :] * zm_c).sum(dim=-1).float().cpu().numpy()
+        hb_np = out.h_base.to(torch.float16).cpu().numpy() if (need_cache and out.h_base is not None) else None
         for bi, (_gi, oi, _rw) in enumerate(chunk):
             scores[oi] = sc_np[bi, : len(oi)]
             bi_scores[oi] = bi_np[bi, : len(oi)]
+            if h_base_all is not None and hb_np is not None:
+                h_base_all[oi] = hb_np[bi, : len(oi)]
 
-    return cands_df.with_columns(pl.Series("tc_score", scores), pl.Series("tc_bi", bi_scores))
+        if n_chunks >= 200 and (ch_i % max(1, n_chunks // 5) == 0 or ch_i == n_chunks):
+            el = time.monotonic() - t_score0
+            print(f"  score_panel progress: {ch_i}/{n_chunks} chunks ({100.0 * ch_i / n_chunks:.0f}%) in {el:.1f}s", flush=True)
+
+    out_df = cands_df.with_columns(pl.Series("tc_score", scores), pl.Series("tc_bi", bi_scores))
+
+    # Full-bag copy-closed RAG pass over ALL candidates & formulas of each bag (zero chunk-boundary distortion!)
+    if library_sidecar is not None and model.lib_readout is not None and h_base_all is not None:
+        rag_scores = np.full(cands_df.height, np.nan, dtype=np.float32)
+        b_all = cands_df[id_col].to_numpy().astype(np.int64)
+        r_all = cands_df[row_col].to_numpy().astype(np.int64)
+        f_list = cands_df["formula"].fill_null("").to_list() if "formula" in cands_df.columns else [""] * cands_df.height
+        f2i: dict[str, int] = {}
+        f_all = np.empty(len(f_list), dtype=np.int64)
+        for i, fv in enumerate(f_list):
+            v = f2i.get(fv)
+            if v is None:
+                v = len(f2i)
+                f2i[fv] = v
+            f_all[i] = v
+        ord_b = np.argsort(b_all, kind="mergesort")
+        b_s = b_all[ord_b]
+        st = np.flatnonzero(np.r_[True, np.diff(b_s) != 0])
+        en = np.r_[st[1:], len(b_s)]
+        bag_groups = [(int(b_s[s_i]), ord_b[s_i:e_i]) for s_i, e_i in zip(st.tolist(), en.tolist(), strict=True)]
+
+        rag_bs = 16
+        for g0 in range(0, len(bag_groups), rag_bs):
+            sub_g = bag_groups[g0 : g0 + rag_bs]
+            B = len(sub_g)
+            C_b = max(len(idx) for _, idx in sub_g)
+            bag_ids_np = np.full((B,), -1, dtype=np.int64)
+            cand_rows_np = np.full((B, C_b), -1, dtype=np.int64)
+            cand_valid_np = np.zeros((B, C_b), dtype=bool)
+            fid_np = np.full((B, C_b), -1, dtype=np.int64)
+            h_np = np.zeros((B, C_b, cfg.d_cross), dtype=np.float16)
+            p_sid_np = np.full((B, P), -1, dtype=np.int64)
+            p_lpos_np = np.full((B, P), -1, dtype=np.int64)
+            p_w_np = np.zeros((B, P), dtype=np.float32)
+            p_val_np = np.zeros((B, P), dtype=bool)
+            for j, (bid, idx) in enumerate(sub_g):
+                nc = len(idx)
+                bag_ids_np[j] = bid
+                cand_rows_np[j, :nc] = r_all[idx]
+                cand_valid_np[j, :nc] = True
+                fid_np[j, :nc] = f_all[idx]
+                h_np[j, :nc] = h_base_all[idx]
+                if bid in bag_peaks:
+                    ps, plp, pw, pv = bag_peaks[bid]
+                    p_sid_np[j, : len(ps)] = ps
+                    p_lpos_np[j, : len(plp)] = plp
+                    p_w_np[j, : len(pw)] = pw
+                    p_val_np[j, : len(pv)] = pv
+            ev = move_library(
+                assemble_sidecar_for_treecross(library_sidecar, bag_ids_np, cand_rows_np, p_sid_np, p_lpos_np, p_val_np),
+                device,
+            )
+            sc_r, _ = apply_rag_head(
+                model,
+                torch.from_numpy(h_np).to(device),
+                ev,
+                torch.from_numpy(p_val_np).to(device),
+                torch.from_numpy(cand_valid_np).to(device),
+                torch.from_numpy(p_w_np).to(device),
+                cand_formula_id=torch.from_numpy(fid_np).to(device),
+            )
+            sc_r_np = sc_r.float().cpu().numpy()
+            for j, (_bid, idx) in enumerate(sub_g):
+                rag_scores[idx] = sc_r_np[j, : len(idx)]
+        out_df = out_df.with_columns(pl.Series("tc_rag_score", rag_scores))
+
+    return out_df, (h_base_all if return_h_base else None), bag_peaks
+
+
+@torch.no_grad()
+def score_panel(
+    model: TreeCrossFormer,
+    queries_df: pl.DataFrame,
+    cands_df: pl.DataFrame,
+    spectra_dir: Path,
+    packed_dir: Path,
+    fp_sidecar_dir: Path,
+    device: torch.device,
+    *,
+    id_col: str = "qid",
+    row_col: str = "row",
+    chunk_cands: int = 32,
+    batch_queries: int = 8,
+    eval_s_max: int = 8,
+    eval_p_max: int = 128,
+    trunc_top30: bool = False,
+    sort_scans: bool = True,
+    disable_tree_bias: bool = False,
+    disable_mist_bias: bool = False,
+    library_sidecar: LibrarySidecar | None = None,
+) -> pl.DataFrame:
+    df, _, _ = score_panel_with_cache(
+        model,
+        queries_df,
+        cands_df,
+        spectra_dir,
+        packed_dir,
+        fp_sidecar_dir,
+        device,
+        id_col=id_col,
+        row_col=row_col,
+        chunk_cands=chunk_cands,
+        batch_queries=batch_queries,
+        eval_s_max=eval_s_max,
+        eval_p_max=eval_p_max,
+        trunc_top30=trunc_top30,
+        sort_scans=sort_scans,
+        disable_tree_bias=disable_tree_bias,
+        disable_mist_bias=disable_mist_bias,
+        library_sidecar=library_sidecar,
+        return_h_base=False,
+    )
+    return df
 
 
 def _mrr25_denom(df: pl.DataFrame, q_col: str, t_col: str, sc_col: str, denom: int) -> float:
@@ -506,7 +679,8 @@ def run_eval_gate(
     include_h1: bool = True,
     eval_s_max: int = 8,
     eval_p_max: int = 128,
-    sort_scans: bool = False,
+    sort_scans: bool = True,
+    rag_eval: bool = False,
 ) -> dict:
     t0 = time.monotonic()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -517,22 +691,28 @@ def run_eval_gate(
     mc.setdefault("use_yield_head", False)
     mc.setdefault("use_view_bridge", False)
     mc.setdefault("frag_dropout", 0.0)
+    mc.setdefault("use_library_rag", False)
+    mc.setdefault("rag_dropout", 0.25)
+    mc.setdefault("rag_direct_gate_scale", 2.0)
     mc.setdefault("grad_checkpoint_layers", False)
     mcfg = TreeCrossConfig(**mc)
     model = TreeCrossFormer(mcfg).to(device)
     model.load_state_dict(ck["model"])
     model.eval()
+    use_rag = bool(rag_eval and model.lib_readout is not None)
     out_dir.mkdir(parents=True, exist_ok=True)
     fp_root = ROOT / "data/tmp/gemini_20261125/fp_sidecars"
+    flash_root = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars"
     results: dict = {
         "ckpt": str(ckpt_path),
         "step": ck.get("step"),
         "eval_s_max": eval_s_max,
         "eval_p_max": eval_p_max,
         "sort_scans": bool(sort_scans),
+        "rag_eval": use_rag,
     }
 
-    # 1. NP500/table & NP500/table_perm (kin2 top-64) + B_tree=0 ablation + 5-fold OOF fusion with e2e_v7!
+    # 1. NP500/table & NP500/table_perm (kin2 top-64, strictly no-RAG for anti-shortcut gate) + B_tree=0 + 5-fold OOF fusion!
     if include_np500:
         arch = ROOT / "data/tmp/verifier_20261122/np500"
         np500_scored = {}
@@ -557,7 +737,7 @@ def run_eval_gate(
                 sc_notree = score_panel(
                     model, qdf, sub, tdir / "spectra", tdir / "packed", fp_root / "np500", device,
                     chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max,
-                    disable_tree_bias=True, sort_scans=sort_scans,
+                    sort_scans=sort_scans, disable_tree_bias=True,
                 )
                 results["np500_table_k64_notree"] = round(_mrr25_denom(sc_notree, "qid", "is_true", "tc_score", 500), 5)
 
@@ -605,14 +785,14 @@ def run_eval_gate(
                 en = np.r_[st[1:], len(qo)]
                 qf = folds[order[st]]
                 Xo, yo = X[order], y[order]
-                sl = [(s, e, qf[i]) for i, (s, e) in enumerate(zip(st, en)) if yo[s:e].any()]
+                sl = [(s, e, qf[i]) for i, (s, e) in enumerate(zip(st, en, strict=True)) if yo[s:e].any()]
                 oof = np.zeros(len(X))
                 for vf in np.unique(folds):
                     tr = [(s, e) for s, e, f in sl if f != vf]
-                    def lg(wv):
+                    def lg(wv, _tr=tr):
                         loss = 0.05 * float(np.dot(wv, wv))
                         g = 0.10 * wv.copy()
-                        for s, e in tr:
+                        for s, e in _tr:
                             z_ = Xo[s:e] @ wv
                             z_ -= z_.max()
                             p = np.exp(z_)
@@ -621,7 +801,7 @@ def run_eval_gate(
                             yt /= yt.sum()
                             loss -= float((yt * np.log(np.clip(p, 1e-12, 1.0))).sum())
                             g += Xo[s:e].T @ (p - yt)
-                        return loss / len(tr), g / len(tr)
+                        return loss / len(_tr), g / len(_tr)
                     wv = minimize(lg, np.zeros(len(use_cols)), jac=True, method="L-BFGS-B").x
                     msk = folds[order] == vf
                     oof[msk] = Xo[msk] @ wv
@@ -631,7 +811,40 @@ def run_eval_gate(
             results["np500_oof_v7_k2_tc"] = _oof(["e2e_v7", "kin2", "tc_score"])
             results["np500_oof_v7_k2_s1p_tc"] = _oof(["e2e_v7", "kin2", "s1p_xe", "tc_score"])
 
-    # 2. H1-K128 (0% CE, official 154 primary bags)
+        # 1b. NP500-K128 copy-closed Flash v3 RAG eval (500 primary bags, BOTH norag & rag in one pass!)
+        if use_rag:
+            np_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/np500-k128-input"
+            np_ev = ROOT / "data/tmp/iso_unified_20261124/eval/np500-k128"
+            np_b = pl.read_parquet(np_in / "bags.parquet")
+            np_c = pl.read_parquet(np_in / "lists_s3.parquet")
+            np_lbl_b = pl.read_parquet(np_ev / "bags.parquet").filter(pl.col("variant") == "primary")
+            np_lbl_c = pl.read_parquet(np_ev / "lists_s3.parquet", columns=["bag_id", "qid", "ik14", "is_true"])
+            p_ids = np_lbl_b["bag_id"].implode()
+            np_b = np_b.filter(pl.col("bag_id").is_in(p_ids))
+            np_c = (
+                np_c.filter(pl.col("bag_id").is_in(p_ids))
+                .join(np_lbl_c, on=["bag_id", "qid", "ik14"], how="left")
+                .with_columns(pl.col("is_true").fill_null(False))
+            )
+            np_sc_lib = LibrarySidecar.open(
+                flash_root / "np500-k128-r25",
+                np_in,
+                np_in / "read-table/spectra",
+                np_in / "read-table/packed",
+                donor_readout=True,
+                flash_analog=True,
+            )
+            np_k128_sc = score_panel(
+                model, np_b, np_c, np_in / "read-table/spectra", np_in / "read-table/packed", fp_root / "np500", device,
+                id_col="bag_id", chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max,
+                sort_scans=sort_scans, library_sidecar=np_sc_lib,
+            )
+            np_k128_sc.write_parquet(out_dir / "np500_k128.parquet")
+            results["np500_k128_norag"] = round(_mrr25_denom(np_k128_sc, "bag_id", "is_true", "tc_score", np_lbl_b.height), 5)
+            results["np500_k128_rag"] = round(_mrr25_denom(np_k128_sc, "bag_id", "is_true", "tc_rag_score", np_lbl_b.height), 5)
+            results["np500_k128_bi"] = round(_mrr25_denom(np_k128_sc, "bag_id", "is_true", "tc_bi", np_lbl_b.height), 5)
+
+    # 2. H1-K128 (0% CE, official 154 primary bags; norag + optional copy-closed Flash v3 RAG in one pass)
     if include_h1:
         h1_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/h1-k128-input"
         h1_ev = ROOT / "data/tmp/iso_unified_20261124/eval/h1-k128"
@@ -639,22 +852,37 @@ def run_eval_gate(
         h1_c = pl.read_parquet(h1_in / "lists_s3.parquet")
         h1_lbl_b = pl.read_parquet(h1_ev / "bags.parquet").filter(pl.col("variant") == "primary")
         h1_lbl_c = pl.read_parquet(h1_ev / "lists_s3.parquet", columns=["bag_id", "qid", "ik14", "is_true"])
-        # Filter to primary 154 bags for fast, exact official H1-K128 read
         prim_ids = h1_lbl_b["bag_id"].implode()
         h1_b = h1_b.filter(pl.col("bag_id").is_in(prim_ids))
         h1_c = h1_c.filter(pl.col("bag_id").is_in(prim_ids)).join(h1_lbl_c, on=["bag_id", "qid", "ik14"], how="left").with_columns(pl.col("is_true").fill_null(False))
+        h1_lib = (
+            LibrarySidecar.open(
+                flash_root / "h1-k128-r25",
+                h1_in,
+                h1_in / "read-table/spectra",
+                h1_in / "read-table/packed",
+                donor_readout=True,
+                flash_analog=True,
+            )
+            if use_rag
+            else None
+        )
         h1_sc = score_panel(
             model, h1_b, h1_c, h1_in / "read-table/spectra", h1_in / "read-table/packed", fp_root / "h1-k128", device,
             id_col="bag_id", chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max,
-            sort_scans=sort_scans,
+            sort_scans=sort_scans, library_sidecar=h1_lib,
         )
         h1_sc.write_parquet(out_dir / "h1_k128.parquet")
         results["h1_k128_primary_154"] = round(_mrr25_denom(h1_sc, "bag_id", "is_true", "tc_score", h1_lbl_b.height), 5)
         results["h1_k128_primary_154_bi"] = round(_mrr25_denom(h1_sc, "bag_id", "is_true", "tc_bi", h1_lbl_b.height), 5)
         heavy_ids = h1_lbl_b.filter(pl.col("mass") >= 550)["bag_id"].implode()
-        results["h1_k128_heavy"] = round(_mrr25_denom(h1_sc.filter(pl.col("bag_id").is_in(heavy_ids)), "bag_id", "is_true", "tc_score", h1_lbl_b.filter(pl.col("mass") >= 550).height), 5)
+        n_heavy = h1_lbl_b.filter(pl.col("mass") >= 550).height
+        results["h1_k128_heavy"] = round(_mrr25_denom(h1_sc.filter(pl.col("bag_id").is_in(heavy_ids)), "bag_id", "is_true", "tc_score", n_heavy), 5)
+        if use_rag and "tc_rag_score" in h1_sc.columns:
+            results["h1_k128_primary_154_rag"] = round(_mrr25_denom(h1_sc, "bag_id", "is_true", "tc_rag_score", h1_lbl_b.height), 5)
+            results["h1_k128_heavy_rag"] = round(_mrr25_denom(h1_sc.filter(pl.col("bag_id").is_in(heavy_ids)), "bag_id", "is_true", "tc_rag_score", n_heavy), 5)
 
-    # 3. W1 (2,736 strict + 1,713 disjoint + W1 full/spec4_omni OOF lift + top30 density-shift check!)
+    # 3. W1 (2,736 strict + 1,713 disjoint + W1 full/spec4_omni lift; norag + optional copy-closed Flash v3 RAG in one pass)
     if include_w1:
         w1_in = ROOT / "data/tmp/iso_rag_20261125/wide-donors/w1-input"
         w1_pk = ROOT / "data/tmp/iso_unified_20261124/w1-packed"
@@ -663,10 +891,22 @@ def run_eval_gate(
         if "formula" not in w1_c.columns:
             rt_f = pl.read_parquet(w1_pk / "table.parquet", columns=["qid", "row", "formula"]).unique(subset=["qid", "row"])
             w1_c = w1_c.join(rt_f.cast({"qid": w1_c.schema["qid"], "row": w1_c.schema["row"]}), on=["qid", "row"], how="left")
+        w1_lib = (
+            LibrarySidecar.open(
+                flash_root / "w1-r25",
+                w1_in,
+                w1_pk / "spectra",
+                w1_pk / "packed",
+                donor_readout=True,
+                flash_analog=True,
+            )
+            if use_rag
+            else None
+        )
         w1_sc = score_panel(
             model, w1_b, w1_c, w1_pk / "spectra", w1_pk / "packed", fp_root / "w1", device,
             id_col="bag_id", chunk_cands=64, batch_queries=8, eval_s_max=eval_s_max, eval_p_max=eval_p_max,
-            sort_scans=sort_scans,
+            sort_scans=sort_scans, library_sidecar=w1_lib,
         )
         w1_sc.write_parquet(out_dir / "w1.parquet")
 
@@ -676,24 +916,30 @@ def run_eval_gate(
         from scripts.w1_autopsy.report import rank
 
         pack = load(ROOT / "data", include_v3=True)
-        agg = w1_sc.group_by(["bag_id", "ik14"]).agg(pl.col("tc_score").max().alias("tc_score"))
         e2e_v7 = pl.read_parquet(ROOT / "data/tmp/gemini_20261125/e2e_v7/w1.parquet", columns=["bag_id", "qid", "ik14", "score"]).rename({"score": "e2e_v7"})
-        df = pack.rows.join(e2e_v7, on=["bag_id", "qid", "ik14"], how="inner").join(agg, on=["bag_id", "ik14"], how="left").with_columns(pl.col("tc_score").fill_null(-10.0))
-        z_tc = (pl.col("tc_score") - pl.col("tc_score").mean().over("bag_id")) / pl.col("tc_score").std(ddof=0).over("bag_id").clip(lower_bound=1e-6)
-        df = df.with_columns(
-            (pl.col("e2e_v7") + 0.5 * pl.col("e2e_v7").std(ddof=0).over("bag_id") * z_tc).alias("v7_plus_tc50"),
-            (pl.col("full") + 0.25 * pl.col("full").std(ddof=0).over("bag_id") * z_tc).alias("full_plus_tc25"),
-            (pl.col("noprov") + 0.5 * pl.col("noprov").std(ddof=0).over("bag_id") * z_tc).alias("noprov_plus_tc50"),
-        )
-        per = rank(pack.queries, df, ("tc_score", "e2e_v7", "v7_plus_tc50", "noprov", "noprov_plus_tc50", "full", "full_plus_tc25"))
-        strict = per.filter("guarded")
-        disj = strict.filter(~pl.col("any_candidate_identity_donor"))
-        results["w1"] = {
-            "strict_2736": {c: round(float(strict[c].mean()), 5) for c in ("tc_score", "e2e_v7", "v7_plus_tc50", "noprov", "noprov_plus_tc50", "full", "full_plus_tc25")},
-            "disjoint_1713": {c: round(float(disj[c].mean()), 5) for c in ("tc_score", "e2e_v7", "v7_plus_tc50", "noprov", "noprov_plus_tc50", "full", "full_plus_tc25")},
-            "pub_c2_disj": {c: round(float(disj.filter((pl.col("pool") == "pub") & (pl.col("cls") == "C2"))[c].mean()), 5) for c in ("tc_score", "e2e_v7", "v7_plus_tc50", "full", "full_plus_tc25")},
-            "np_c2_disj": {c: round(float(disj.filter((pl.col("pool") == "np") & (pl.col("cls") == "C2"))[c].mean()), 5) for c in ("tc_score", "e2e_v7", "v7_plus_tc50", "full", "full_plus_tc25")},
-        }
+
+        def _eval_w1_col(col_name: str) -> dict:
+            agg = w1_sc.group_by(["bag_id", "ik14"]).agg(pl.col(col_name).max().alias("tc_score"))
+            df = pack.rows.join(e2e_v7, on=["bag_id", "qid", "ik14"], how="inner").join(agg, on=["bag_id", "ik14"], how="left").with_columns(pl.col("tc_score").fill_null(-10.0))
+            z_tc = (pl.col("tc_score") - pl.col("tc_score").mean().over("bag_id")) / pl.col("tc_score").std(ddof=0).over("bag_id").clip(lower_bound=1e-6)
+            df = df.with_columns(
+                (pl.col("e2e_v7") + 0.5 * pl.col("e2e_v7").std(ddof=0).over("bag_id") * z_tc).alias("v7_plus_tc50"),
+                (pl.col("full") + 0.25 * pl.col("full").std(ddof=0).over("bag_id") * z_tc).alias("full_plus_tc25"),
+                (pl.col("noprov") + 0.5 * pl.col("noprov").std(ddof=0).over("bag_id") * z_tc).alias("noprov_plus_tc50"),
+            )
+            per = rank(pack.queries, df, ("tc_score", "e2e_v7", "v7_plus_tc50", "noprov", "noprov_plus_tc50", "full", "full_plus_tc25"))
+            strict = per.filter("guarded")
+            disj = strict.filter(~pl.col("any_candidate_identity_donor"))
+            return {
+                "strict_2736": {c: round(float(strict[c].mean()), 5) for c in ("tc_score", "e2e_v7", "v7_plus_tc50", "noprov", "noprov_plus_tc50", "full", "full_plus_tc25")},
+                "disjoint_1713": {c: round(float(disj[c].mean()), 5) for c in ("tc_score", "e2e_v7", "v7_plus_tc50", "noprov", "noprov_plus_tc50", "full", "full_plus_tc25")},
+                "pub_c2_disj": {c: round(float(disj.filter((pl.col("pool") == "pub") & (pl.col("cls") == "C2"))[c].mean()), 5) for c in ("tc_score", "e2e_v7", "v7_plus_tc50", "full", "full_plus_tc25")},
+                "np_c2_disj": {c: round(float(disj.filter((pl.col("pool") == "np") & (pl.col("cls") == "C2"))[c].mean()), 5) for c in ("tc_score", "e2e_v7", "v7_plus_tc50", "full", "full_plus_tc25")},
+            }
+
+        results["w1"] = _eval_w1_col("tc_score")
+        if use_rag and "tc_rag_score" in w1_sc.columns:
+            results["w1_rag"] = _eval_w1_col("tc_rag_score")
 
     results["elapsed_s"] = round(time.monotonic() - t0, 1)
     (out_dir / "gate.json").write_text(json.dumps(results, indent=2) + "\n")
@@ -710,7 +956,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--no-h1", action="store_true")
     p.add_argument("--eval-s-max", type=int, default=8)
     p.add_argument("--eval-p-max", type=int, default=128)
-    p.add_argument("--sort-scans", action="store_true")
+    p.add_argument("--sort-scans", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument("--rag-eval", action="store_true")
     args = p.parse_args(argv)
     run_eval_gate(
         args.ckpt,
@@ -720,7 +967,8 @@ def main(argv: list[str] | None = None) -> None:
         include_h1=not args.no_h1,
         eval_s_max=args.eval_s_max,
         eval_p_max=args.eval_p_max,
-        sort_scans=args.sort_scans,
+        sort_scans=bool(args.sort_scans),
+        rag_eval=bool(args.rag_eval),
     )
 
 

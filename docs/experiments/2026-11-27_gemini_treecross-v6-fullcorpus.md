@@ -2,8 +2,8 @@
 date: 2026-11-27
 line: gemini
 arm: treecross-v6-fullcorpus
-status: running
-result: "unknown"
+status: stopped
+result: "MIXED S1 — BREAKTHROUGH heavy-NP un-muting (H1 heavy 2.75x 0.0224->0.0615 beats v4-s2, NP500 >=650 sd 8.8x 0.097->0.853, H1 >=550 sd 5.35x 0.083->0.444, W1 np_c2 0.0487->0.0598, h1_bi 0.078->0.1004); FAIL negative anti-prior bug (Spearman=-0.1509, perm_bi=0.1395, NP500 0.4827, H1 0.1054, W1 disj 0.2356): 27467 (12,224 steps, 25.2m, 4.4G anon / 21.58G VRAM, 84% GPU busy). Root cause proven (27499): un-detached P_rc in S_so_cent pushed score_perm(truth) negative (rho=-0.290 on 550-650 Da), un-detached SO bi_so_cent leaked mols0-vs-mols1 prior into z_mol (rho_bi=+0.919, perm_bi=0.409 on >=650 Da), and <400 Da cut too sharply (83%->48%). Skip S2 -> fixed in TreeCross-v6.1."
 topics: architecture, inverse, forward-model, neural-ranker, np-chemistry, training-recipe, shortcut-leakage, spectrum-density, speed
 code: src/casmi/treecross/data.py, src/casmi/treecross/losses.py, src/casmi/treecross/train.py, src/casmi/treecross/model.py, tests/test_treecross.py
 runs: runs/treecross/v6-fullcorpus
@@ -60,3 +60,22 @@ Diagnostics `27452` and `27458` isolated **FOUR** concrete defects fixed simulta
 3. **Falsifiers:**
    - If `table_perm > 0.105` or `Spearman > 0.25` on Slice 1, diagnose SO anti-prior balance before Slice 2.
    - If `>=650 Da tc_sd < 0.20` or `h1_heavy < 0.05` despite 3.3–7x more heavy sampling + full corpus + `row_scale` floor fix, inspect heavy-NP `w_hit` & `poe_bias` saturation before scaling.
+
+### 2026-11-27: Slice 1 Results & Exact Bug Autopsy (`27467`, `27468`, `27469`, `27499` -> STOP before S2)
+
+**Runs & Measured Compute/Memory:**
+- `27467` (`gemini-tc-v6-s1`, snapshot `857ead00a89d`, commit `124a2038`): `12,224 / 24,000` steps (`stop_after_sec=1500`), wall `1,510 s` (`25.2 m`), CPU `1,638 s`, anon peak **`4.44 GiB`** (declared `7.5 GiB`), VRAM peak **`21.58 GiB`** (declared `23.0 GiB`, 94% tight), GPU busy **`83.8%`**. Final train log (`step 12200`): `ce=0.9283` (degraded vs `v5` `0.7169`!), `qce=0.2207`, `poe=0.8315`, `bi=1.1651`, `bi_perm=0.2291`, `yield_kl=0.5598`, `top1_raw=0.7233`, `top1_cent=0.7088`.
+- `27468` (`gemini-tc-v6-s1-nph1`): wall `71.4 s`, anon `2.05 GiB`, VRAM `5.91 GiB`.
+- `27469` (`gemini-tc-v6-s1-w1`): wall `305.0 s`, anon `2.64 GiB`, VRAM `5.02 GiB`.
+
+**Measured Gate Metrics (`data/tmp/gemini_20261125/treecross_v6/gate_s1/` & `gate_s1_w1/`, diag `27499`):**
+- **Heavy-NP Un-Muting Breakthrough:**
+  - **`h1_k128_heavy = 0.06145`** (**2.75x** `v5-s1`'s `0.02238`, already beats `v4-s2`'s `0.04801` by `+28%` at halfway!), `H1 >=550 sd = 0.444` (**5.35x** `v5-s1`'s `0.083`!).
+  - **`NP500 >=650 Da sd_rt = 0.853`** (**8.8x** `v5-s1`'s `0.097`!, with `sd_perm = 0.007`), `550-650 Da rt = 0.4784` (`+0.030` vs `v5-s1`, `sd = 0.243` 1.8x!).
+  - **`h1_k128_primary_154_bi = 0.1004`** (`+28%` vs `v5-s1` `0.0783`), **`W1 np_c2_disj = 0.05979`** (`+23%` vs `v5-s1` `0.04872`), **`pub_c2_disj = 0.22197`** (`+0.003` vs `v5-s1`).
+- **Two Exact Bugs Exposed (`27499`):**
+  1. **Un-detached `P_rc` in `S_so_cent = S_rc - 0.5*(P_rc0 + P_rc1)`:** Because SO truths only appear as truths in `S_rc` and never in `P_rc`, `CE(S_so_cent)` pushed `P_rc(truth)` negative, creating a **negative anti-prior** that tracked SO share bin-for-bin: `<400 rho=-0.059`, `400-550 rho=-0.133`, `550-650 rho=-0.290`, `>=650 rho=-0.190` (`median Spearman = -0.1509`, `np500_table_perm = 0.08492` below uniform random `0.10099`!), fighting `ce_match` (`0.928` vs `0.717`) and hurting overall `NP500` (`0.48267`), `H1` (`0.10535`, `<550: 0.1258`), and `W1 disj` (`0.23557`).
+  2. **SO `bi_so_cent` + `bi_iso_ce` without a second owner / `poe_bias`:** Leaked a massive `mols0`-vs-`mols1` prior into `z_mol` (`np500_table_perm_k64_bi = 0.13952` FAIL; `>=650 Da bi_pm = 0.4092`, `rho_bi = +0.919`!).
+  3. **Aggressive `<400 Da` down-sampling (`83% -> 48%`):** Combined with bug #1, depressed `<400` (`0.4587`) and `H1 <550` (`0.1258`).
+
+**Decision:** STOP before Slice 2. Launch **`TreeCross-v6.1`** (`2026-11-27_gemini_treecross-v6-1-clean-so.md`) keeping the full 22.4k SO corpus & heavy un-muting while fixing all 3 bugs (`ce_adj`-only on SO with zero CE grad into `score_perm`, MO-only `bi_iso` + all-`U` closest-`pmz` `bi_perm=0.40`, and softened `~62/23/6/9%` mass mix).
