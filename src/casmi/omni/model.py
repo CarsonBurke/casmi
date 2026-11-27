@@ -201,18 +201,21 @@ class OmniModel(nn.Module):
         intensity = cfg.intensity_scale > 0
         encoder, pair = FragmentEncoder(cfg.model, build=False), PairHead(cfg.model, build=False)
         build_forward(cfg.model, encoder, pair)
+        if kinetics and cfg.model.frag_layers:
+            encoder.attach_cascade(pair)
         self.structure = Structure(cfg.model, kinetics, cfg.lattice, cfg.readout or cfg.edit or intensity,
                                    cfg.d_row, cfg.d_psi,
                                    adduct_tables(cfg.adducts) if cfg.lattice else None, encoder)
         d = cfg.model.d_model
+        d_frag = encoder.out_dim
         self.prior = Prior(d, cfg.prior_hidden) if cfg.prior == "head" else None
         self.scalar_prior = _fresh(cfg.prior == "scalar", ScalarPrior)
         if cfg.query and not kinetics:
             pair.drop_gate()  # Q's per-peak gate replaces it
         # The kinetics emission keeps its own per-peak gate (fwd-v2's config) only with Q off: Q's replaces it.
         pathway = _fresh(cfg.fragment_pathways in ("early", "late"), FragmentPathways,
-                         d, cfg.adducts, cfg.fragment_pathways == "early")
-        energy_pathway = _fresh(cfg.fragment_pathways == "energy", FragmentEnergyPathways, d, cfg.adducts)
+                         d_frag, cfg.adducts, cfg.fragment_pathways == "early")
+        energy_pathway = _fresh(cfg.fragment_pathways == "energy", FragmentEnergyPathways, d_frag, cfg.adducts)
         self.emission = (_fresh(True, Emission, cfg.adducts, cfg.lattice, cfg.readout or intensity,
                                 None if cfg.query else cfg.model, price=pathway, floor=cfg.floor,
                                 bilateral=bool(cfg.bilateral_scale), veto=bool(cfg.missing_peak_scale),
@@ -398,6 +401,85 @@ def _check(cfg: OmniConfig, shape: OmniShape) -> None:
         raise ValueError("lattice rows on: the shape needs a lattice capacity")
 
 
+def mask_ce_by_query(
+    v: dict[str, torch.Tensor], p: float, n_queries: int = 0
+) -> dict[str, torch.Tensor]:
+    """Randomly mask `v["s_ce"]` to `NaN` with probability `p` per query (falling back to per-slot for solo scans).
+
+    Zero host syncs and CUDA-graph safe (on-device Philox RNG). Drops all scans belonging to the same query
+    together so training matches 0%-CE held-out queries (H1 / NP500).
+    """
+    if p <= 0.0:
+        return v
+    ce = v["s_ce"]
+    dev = ce.device
+    if p >= 1.0:
+        return v | {"s_ce": torch.full_like(ce, float("nan"))}
+    slot_drop = torch.rand(ce.shape[0], device=dev) < p
+    if n_queries > 0 and "s_query" in v:
+        q_drop = torch.rand(n_queries, device=dev) < p
+        sq = v["s_query"].long()
+        in_q = (sq >= 0) & (sq < n_queries)
+        slot_drop = torch.where(in_q, q_drop[sq.clamp(0, n_queries - 1)], slot_drop)
+    return v | {"s_ce": torch.where(slot_drop[:, None], float("nan"), ce)}
+
+
+def load_cascade_warm_start(
+    net: OmniModel,
+    fwd_state: dict[str, torch.Tensor],
+    omni_state: dict[str, torch.Tensor] | None = None,
+) -> dict[str, int | dict[str, int] | list[str]]:
+    """Strictly load 100% of `structure.encoder` (`mol`, pooling, `frag_proj`, `frag_set`, `cascade_byte_table`)
+    from a `Forward-v4-cascade` / `Forward-v4.1-disc` state dict, and optionally load `query`/`emission`/`readout`
+    from an existing kinetic `OmniModel` state dict while leaving `structure.rows` (`RowHead(d_frag=d_pair)`) fresh."""
+    if net.cfg.emission != "kinetics" or not net.cfg.model.frag_layers:
+        raise ValueError("Omni-v5-Cascade requires emission='kinetics' and frag_layers > 0")
+    enc_keys = set(net.structure.encoder.state_dict())
+    if missing := sorted(enc_keys - set(fwd_state)):
+        raise ValueError(f"forward checkpoint missing encoder/cascade keys: {missing[:5]}")
+    net.load_forward(fwd_state)
+    loaded_enc = sum(t.numel() for t in net.structure.encoder.state_dict().values())
+
+    loaded_qer: dict[str, int] = {}
+    if omni_state is not None:
+        for name in ("query", "emission", "readout"):
+            mod = getattr(net, name)
+            if mod is None:
+                continue
+            prefix = f"{name}."
+            sub = {k.removeprefix(prefix): v for k, v in omni_state.items() if k.startswith(prefix)}
+            mod.load_state_dict(sub, strict=True)
+            loaded_qer[name] = sum(t.numel() for t in mod.state_dict().values())
+    return {
+        "loaded_encoder_params": loaded_enc,
+        "n_encoder_keys": len(enc_keys),
+        "loaded_qer_params": loaded_qer,
+        "fresh_modules": ["structure.rows"] + ([] if omni_state is not None else ["query", "emission", "readout"]),
+    }
+
+
+def cascade_optimizers(
+    net: OmniModel,
+    tcfg,
+    *,
+    encoder_lr_scale: float = 0.15,
+    qer_lr_scale: float = 0.50,
+    warm_qer: bool = True,
+) -> dict[str, list[torch.optim.Optimizer]]:
+    """Build NorMuon + AdamW optimizer sets with differential LR scales for `Omni-v5-Cascade`:
+    loaded `structure.encoder.*` at `encoder_lr_scale`, fresh `structure.rows.*` at `1.0`,
+    and warm-loaded `query`/`emission`/`readout` at `qer_lr_scale` (or `1.0` when fresh)."""
+    if not (0.0 < encoder_lr_scale <= 1.0 and 0.0 < qer_lr_scale <= 1.0):
+        raise ValueError("encoder_lr_scale and qer_lr_scale must be in (0, 1]")
+    lr_scale: dict[int, float] = {}
+    for name, p in net.named_parameters():
+        if name.startswith("structure.encoder."):
+            lr_scale[id(p)] = encoder_lr_scale
+        elif warm_qer and name.startswith(("query.", "emission.", "readout.")):
+            lr_scale[id(p)] = qer_lr_scale
+    return net.optimizers(tcfg, lr_scale or None)
+
+
 class OmniLoss(RaggedModel):
     """The training step's forward on an `OmniShape` batch (`KLoss`'s, generalised): sums of the NLL over the
     likelihood's instances, the matching CEs (`objective.list_ce` or `objective.matching`), rung 1's prior CE, G's
@@ -408,11 +490,13 @@ class OmniLoss(RaggedModel):
 
     def __init__(self, net: OmniModel, shape: OmniShape, hits: int, donor_readout_weight: float = 0,
                  blocker_readout_weight: float = 0, *, broader_challengers: bool = False,
-                 intensity_only: bool = False):
+                 intensity_only: bool = False, ce_missing: float = 0.0):
         super().__init__(net, shape, hits)
         _check(net.cfg, shape)
         if net.cfg.matching == "donor" and shape.units and shape.members < 2:
             raise ValueError("donor matching needs units of k >= 2 members: a members = 1 shape trains nothing")
+        if not 0.0 <= ce_missing <= 1.0:
+            raise ValueError("ce_missing must be a probability in [0, 1]")
         self.gate_detach = net.cfg.gate_detach and bool(shape.units)
         self.donor_readout_weight = donor_readout_weight
         self.blocker_readout_weight = blocker_readout_weight
@@ -420,9 +504,12 @@ class OmniLoss(RaggedModel):
         if intensity_only and (net.intensity is None or shape.units or net.query is not None):
             raise ValueError("mark-only likelihood requires a positive-only kinetic shape with Q off")
         self.intensity_only = intensity_only
+        self.ce_missing = float(ce_missing)
 
     def _forward_tensor(self, v):
         net, sh = self.model, self.shape
+        if self.ce_missing > 0.0 and self.training:
+            v = mask_ce_by_query(v, self.ce_missing, sh.queries)
         valid = torch.arange(sh.spectra, device=v["n"].device) < v["n"][1]
         # The rank instances' gates read their molecules' states detached: the CE's path into the gate stops there.
         detach = valid & (v["i_nll"] == 0) if self.gate_detach else None

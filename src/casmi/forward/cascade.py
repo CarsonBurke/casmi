@@ -21,14 +21,49 @@ import math
 import torch
 import torch.nn.functional as F
 from torch import nn
-from torch.nn.attention.flex_attention import flex_attention
+from torch.nn.attention.flex_attention import BlockMask, flex_attention
+from torch.utils.checkpoint import checkpoint as rematerialize
 
 from casmi.cuda_graph import compiled
-from casmi.forward.fragset import atom_counts, run_block_mask, runs
+from casmi.forward.fragset import BLOCK, run_block_mask, runs
 from casmi.kernels.gather import gather, segment_pool
 from casmi.transformer import ReLU2
 
-_flex_fast = compiled(flex_attention, variants=16, fullgraph=True)
+
+def _flex_run_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    run: torch.Tensor,
+    kv_num_blocks: torch.Tensor,
+    kv_indices: torch.Tensor,
+    full_kv_num_blocks: torch.Tensor,
+    full_kv_indices: torch.Tensor,
+) -> torch.Tensor:
+    """Dynamic-length intra-run flex_attention (constructs `BlockMask` inside the compiled region so `seq_lengths`
+    tracks `q.shape[2]` symbolically without per-length recompiles under compacted training / eval batches)."""
+    n = q.shape[2]
+
+    def same_run(b, h, q_idx, k_idx):
+        return run[q_idx] == run[k_idx]
+
+    mask = BlockMask(
+        seq_lengths=(n, n),
+        kv_num_blocks=kv_num_blocks,
+        kv_indices=kv_indices,
+        full_kv_num_blocks=full_kv_num_blocks,
+        full_kv_indices=full_kv_indices,
+        q_num_blocks=kv_num_blocks,
+        q_indices=kv_indices,
+        full_q_num_blocks=full_kv_num_blocks,
+        full_q_indices=full_kv_indices,
+        BLOCK_SIZE=(BLOCK, BLOCK),
+        mask_mod=same_run,
+    )
+    return flex_attention(q, k, v, block_mask=mask)
+
+
+_flex_fast = compiled(_flex_run_attention, variants=16, fullgraph=True, dynamic=True)
 
 # Positive signed int64 mixing constants (< 2**63) for deterministic 128-bit mask hashing.
 _C1 = 0x517CC1B727220A95
@@ -63,6 +98,25 @@ def _hash_mask(mol: torch.Tensor, lo: torch.Tensor, hi: torch.Tensor) -> torch.T
     h = (h ^ lo) * _C2
     h = (h ^ hi) * _C3
     return h ^ (h >> 31)
+
+
+def _popcount_i64(x: torch.Tensor) -> torch.Tensor:
+    """Exact bit-count of signed int64 words via SWAR (avoids the (N, 2, 64) ~1 GiB expansion on padded batches)."""
+    lo32 = x & 0xFFFFFFFF
+    hi32 = (x >> 32) & 0xFFFFFFFF
+
+    def _pop32(v: torch.Tensor) -> torch.Tensor:
+        v = v - ((v >> 1) & 0x55555555)
+        v = (v & 0x33333333) + ((v >> 2) & 0x33333333)
+        v = (v + (v >> 4)) & 0x0F0F0F0F
+        return ((v * 0x01010101) >> 24) & 0xFF
+
+    return (_pop32(lo32) + _pop32(hi32)).to(torch.int32)
+
+
+def _atom_counts_128(lo: torch.Tensor, hi: torch.Tensor) -> torch.Tensor:
+    """(slots,) int32 exact bit-count across two 64-bit mask words in O(slots) memory."""
+    return _popcount_i64(lo) + _popcount_i64(hi)
 
 
 def _full_mol_masks(n_atoms: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -155,7 +209,7 @@ class CascadeContext:
     ) -> CascadeContext:
         sl = lo.shape[0]
         dev = lo.device
-        n_in = atom_counts(lo, hi)
+        n_in = _atom_counts_128(lo, hi)
         valid = n_in > 0
         valid_f = valid.float()
         run = runs(frag_mol, n_in, chunk_len, n_mols)
@@ -250,7 +304,7 @@ class CascadeContext:
         def same_run(b, h, q, k):
             return run[q] == run[k]
 
-        mask = run_block_mask(run, same_run) if dev.type == "cuda" else None
+        mask = run_block_mask(run, same_run) if _can_flex_cascade(dev) else None
         return cls(
             run=run,
             comp_idx=comp_idx,
@@ -268,10 +322,49 @@ class CascadeContext:
         )
 
 
+def _can_flex_cascade(device: torch.device) -> bool:
+    """FlexAttention requires Ampere+ (SM80+); Kaggle T4 (SM75) and CPU use packed per-run SDPA."""
+    return device.type == "cuda" and torch.cuda.get_device_capability(device)[0] >= 8
+
+
+def _packed_run_sdpa(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, run: torch.Tensor) -> torch.Tensor:
+    """Exact deterministic O(N * L_max) within-run SDPA fallback for CPU and pre-Ampere GPUs (e.g. Kaggle T4 SM75).
+
+    Packs contiguous runs into `(R, H, L_max, hd)` where `L_max <= MAX_FRAGMENTS` (256), avoiding an O(N^2) mask
+    while staying 100% deterministic and FP16-safe under `torch.use_deterministic_algorithms(True)`.
+    """
+    _, H, N, hd = q.shape
+    if N == 0:
+        return q.new_empty(q.shape)
+    dev = q.device
+    _, counts = torch.unique_consecutive(run, return_counts=True)
+    n_runs = int(counts.shape[0])
+    l_max = int(counts.max().item())
+    starts = torch.cumsum(counts, 0) - counts
+    run_id = torch.repeat_interleave(torch.arange(n_runs, device=dev, dtype=torch.long), counts)
+    local_pos = torch.arange(N, device=dev, dtype=torch.long) - starts[run_id]
+    flat_idx = run_id * l_max + local_pos
+    q_pad = q.new_zeros((n_runs * l_max, H, hd))
+    k_pad = k.new_zeros((n_runs * l_max, H, hd))
+    v_pad = v.new_zeros((n_runs * l_max, H, hd))
+    q_pad[flat_idx] = q[0].transpose(0, 1)
+    k_pad[flat_idx] = k[0].transpose(0, 1)
+    v_pad[flat_idx] = v[0].transpose(0, 1)
+    q_b = q_pad.view(n_runs, l_max, H, hd).transpose(1, 2)
+    k_b = k_pad.view(n_runs, l_max, H, hd).transpose(1, 2)
+    v_b = v_pad.view(n_runs, l_max, H, hd).transpose(1, 2)
+    pos = torch.arange(l_max, device=dev)[None, :]
+    valid_k = pos < counts[:, None]  # (R, L_max)
+    # Allow every padding query row to attend to column 0 (masked out on unpack) so softmax never sees all -inf.
+    attn_mask = valid_k[:, None, None, :]  # (R, 1, 1, L_max)
+    out_b = F.scaled_dot_product_attention(q_b, k_b, v_b, attn_mask=attn_mask)
+    out_flat = out_b.transpose(1, 2).reshape(n_runs * l_max, H, hd)[flat_idx]
+    return out_flat.transpose(0, 1)[None]
+
+
 def _cpu_run_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, run: torch.Tensor) -> torch.Tensor:
-    """Exact CPU reference for within-run SDPA (used in CPU unit tests; CUDA runs `_flex_fast`)."""
-    same = run[:, None] == run[None, :]
-    return F.scaled_dot_product_attention(q, k, v, attn_mask=same[None, None])
+    """Exact CPU / SM75 reference for within-run SDPA (SM80+ CUDA runs `_flex_fast`)."""
+    return _packed_run_sdpa(q, k, v, run)
 
 
 def _local_competition(h: torch.Tensor, ctx: CascadeContext, dev: str, act: torch.dtype) -> torch.Tensor:
@@ -362,13 +455,33 @@ class FragmentCascadeBlock(nn.Module):
                 s = F.softplus(self.ssmax_alpha.float()).clamp(max=2.5)
                 q_scale = ctx.log_n_ratio[:, None].pow(s[None, :]).transpose(0, 1)[None, :, :, None]
                 q = (q.float() * q_scale).to(act)
-        if dev == "cuda":
-            a = _flex_fast(q, k, v, block_mask=ctx.mask)
+        if _can_flex_cascade(x.device):
+            m = ctx.mask
+            a = _flex_fast(
+                q, k, v, ctx.run, m.kv_num_blocks, m.kv_indices, m.full_kv_num_blocks, m.full_kv_indices
+            )
         else:
             a = _cpu_run_attention(q, k, v, ctx.run)
         x = x + self.out(a[0].transpose(0, 1).reshape(N, d)).float()
 
-        # 3. Pre-norm FFN (FP32 residual add)
+        # 3. Pre-norm FFN (FP32 residual add; chunk-checkpoint huge padded batches outside compile to cap FFN VRAM)
+        if N > 262144 and not torch.compiler.is_compiling():
+            chunks = []
+            use_ckpt = torch.is_grad_enabled() and x.requires_grad
+            for s in range(0, N, 262144):
+                xs = x[s : min(s + 262144, N)]
+                if use_ckpt:
+                    chunks.append(
+                        rematerialize(
+                            lambda t: t + self.ffn(self.ln3(t).to(act)).float(),
+                            xs,
+                            use_reentrant=False,
+                            preserve_rng_state=False,
+                        )
+                    )
+                else:
+                    chunks.append(xs + self.ffn(self.ln3(xs).to(act)).float())
+            return torch.cat(chunks, dim=0)
         return x + self.ffn(self.ln3(x).to(act)).float()
 
 

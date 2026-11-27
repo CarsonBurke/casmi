@@ -90,6 +90,7 @@ from casmi.isoformer.train import (
 from casmi.omni.contracts import OmniShape
 from casmi.omni.contracts import units as native_units
 from casmi.omni.data import unit_instances
+from casmi.omni.model import mask_ce_by_query
 from casmi.training import EMA, GraphedUpdate, anchored_l2, device_lrs, ema_decay, lr_at, require_saved_order
 
 
@@ -794,12 +795,16 @@ def _compact_native_extents(v, shape, chunks, formulas):
 
 def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg: IsoFormerConfig, device,
                    *, meta: Stage3MetaBatch | None = None, require_edges: bool = False, compact_cell: bool = False,
-                   tight_expansion: bool = False, compact_native: bool = False):
+                   tight_expansion: bool = False, compact_native: bool = False, apply_ce_dropout: bool = False):
     if require_edges and pre is not None:
         if tight_expansion:
             shape = _tight_expansion(shape, pre)
         if compact_native:
             v, shape = _compact_native_extents(v, shape, pre.native_chunk_count, pre.native_formula_count)
+    ce_dropped = False
+    if apply_ce_dropout and mcfg.ce_dropout > 0.0:
+        v = mask_ce_by_query(v, mcfg.ce_dropout, shape.queries)
+        ce_dropped = True
     with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
         legacy_gen = cfg.gen_loss_weight > 0.0 and not cfg.native_gen_physics
         bb_kw = {}
@@ -831,7 +836,8 @@ def _slice_forward(model, backbone, v, shape, pre, cfg: Stage3TrainConfig, mcfg:
         hard = {"hard_k": cfg.hard_k} if meta is None else {}
         bag, units = build_peak_bag(
             v, bb, shape, p_max=cfg.p_max, s_max=cfg.s_max, ctx_k=cfg.ctx_k,
-            peak_dropout=cfg.peak_dropout, compute_ann=mcfg.use_subformula_ann, pre=pre, **hard,
+            peak_dropout=cfg.peak_dropout, compute_ann=mcfg.use_subformula_ann, pre=pre,
+            ce_dropped=ce_dropped, **hard,
         )
         t_mask = None
         if legacy_gen and bag.inst_for_all is not None:
@@ -1351,8 +1357,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
                     v2 = views(buf2, s2_layouts[bk2])
                     call2 = (model, backbone, v2, sh2, pre2, cfg, mcfg, device)
                     if check_initial and s2_sub == 0:
-                        ref2 = _frozen_reference(partial(_slice_forward, *call2, require_edges=True, **fast_geometry), backbone, device)
-                    out2, bag2, u2 = _slice_forward(*call2, require_edges=binding is not None, **fast_geometry)
+                        ref2 = _frozen_reference(partial(_slice_forward, *call2, require_edges=True, apply_ce_dropout=True, **fast_geometry), backbone, device)
+                    out2, bag2, u2 = _slice_forward(*call2, require_edges=binding is not None, apply_ce_dropout=True, **fast_geometry)
                     if check_initial and s2_sub == 0:
                         initial_parity["s2"] = _compare_initial_scores(ref2, out2, bag2)
                         del ref2
@@ -1370,8 +1376,8 @@ def run_train_s3(cfg: Stage3TrainConfig, *, profile_steps: int = 0, verify_initi
             v3 = views(buf3, s3_layouts[bk3])
             call3 = (model, backbone, v3, sh3, pre3, cfg, mcfg, device)
             if check_initial:
-                ref3 = _frozen_reference(partial(_slice_forward, *call3, meta=meta3, require_edges=True, **fast_geometry), backbone, device)
-            out3, bag3, _u3 = _slice_forward(*call3, meta=meta3, require_edges=binding is not None, **fast_geometry)
+                ref3 = _frozen_reference(partial(_slice_forward, *call3, meta=meta3, require_edges=True, apply_ce_dropout=True, **fast_geometry), backbone, device)
+            out3, bag3, _u3 = _slice_forward(*call3, meta=meta3, require_edges=binding is not None, apply_ce_dropout=True, **fast_geometry)
             if check_initial:
                 initial_parity["s3"] = _compare_initial_scores(ref3, out3, bag3)
                 del ref3

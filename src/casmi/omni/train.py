@@ -258,6 +258,9 @@ class OConfig(KConfig):
     # draw as it was. Trains Q's domain-free path (its calibration offsets, r(x)'s unknown domain) for a test
     # acquisition no training domain's row describes.
     drop_domain: float = 0.0
+    ce_missing: float = 0.0  # training-only query-level CE->NaN dropout (bridges 92%-CE train to 0%-CE H1)
+    frag_layers: int = 0  # >0: override base ForwardConfig.frag_layers (e.g. 2 for Omni-v5-Cascade)
+    frag_cascade: bool = False  # True: use FragmentCascadeBlock inside FragmentEncoder
     neutral_domain: bool = False  # one calibration row in training and scoring
     # The kinetics acquisition's detection floor (`OmniConfig.floor`): "domain" rung 2's per-domain rows, "density"
     # a function of the raw peak count alone (seeded from the warm start's domain rows: `load_kinetics`).
@@ -404,8 +407,10 @@ class OConfig(KConfig):
 
     def __post_init__(self):
         super().__post_init__()
-        if not (0 <= self.cond_dropout <= 1 and 0 <= self.drop_domain <= 1):
-            raise ValueError("cond_dropout and drop_domain are probabilities")
+        if not (0 <= self.cond_dropout <= 1 and 0 <= self.drop_domain <= 1 and 0 <= self.ce_missing <= 1):
+            raise ValueError("cond_dropout, drop_domain and ce_missing are probabilities")
+        if self.frag_layers < 0:
+            raise ValueError("frag_layers must be nonnegative")
         if self.sealed_fit and (self.init or self.cull or self.control_dir or self.exclude or self.prior != "none"
                                 or self.phase_b or len(self.alphas) != 1 or not self.mined):
             raise ValueError("sealed fit requires projected mined lists, fresh weights, one loss weight, "
@@ -526,6 +531,8 @@ class OConfig(KConfig):
         network's: `OmniConfig` reads none, so the recorded config is the one built), under the kinetics emission with rung 2's gate: the peak gate at
         `noise_dim` / `noise_ffn` (`ktrain`'s kinetics head's)."""
         cfg = replace(super().model(base), library=False)
+        if self.frag_layers:
+            cfg = replace(cfg, frag_layers=self.frag_layers, frag_cascade=self.frag_cascade)
         if self.emission != "kinetics":
             return cfg
         return replace(cfg, noise_gate="peak", noise_dim=self.noise_dim, noise_ffn=self.noise_ffn)
@@ -2014,7 +2021,7 @@ class Run:
 
     def loss(self, shape: OmniShape) -> OmniLoss:
         return OmniLoss(self.net, shape, self.inp.hits, self.cfg.donor_readout_weight,
-                        self.cfg.blocker_readout_weight)
+                        self.cfg.blocker_readout_weight, ce_missing=self.cfg.ce_missing)
 
     def step_graph(self, key: tuple, shape: OmniShape):
         """The step graph of `shape` and (shapes with units, `diag_every` > 0) its gradient-cosine graph."""
@@ -2053,7 +2060,7 @@ class Run:
         value cannot size it: at `gauge_share` of L0 it is that share of the loss once R's member mean reaches
         about 1 nat RMS over the columns). Fixed after."""
         step.batch.load(buf)
-        loss = self.loss(shape)
+        loss = self.loss(shape).eval()
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
             out = loss(step.batch.views)
         l0 = float((out["ce"] + self.cfg.qce_weight * out["qce"]) / out["units"].clamp(min=1))

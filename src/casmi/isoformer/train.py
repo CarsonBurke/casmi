@@ -558,7 +558,7 @@ def _optimizer_parts(model: IsoFormer, backbone: OmniModel, selected: dict[str, 
         if em_lr_scale > 0.0:
             for name, p in selected.items():
                 scales[id(p)] = (
-                    cfg.backbone_lr_scale if name.startswith("structure.encoder.mol.") else em_lr_scale
+                    cfg.backbone_lr_scale if name.startswith("structure.encoder.") else em_lr_scale
                 )
         else:
             scales.update((id(p), cfg.backbone_lr_scale) for p in selected.values())

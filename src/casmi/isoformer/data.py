@@ -713,6 +713,7 @@ def build_peak_bag(
     peak_dropout: float = 0.0,
     compute_ann: bool = False,
     pre: PrecomputedBagCPU | None = None,
+    ce_dropped: bool = False,
 ) -> tuple[PeakBag, Units]:
     """Assemble the dense multi-scan `PeakBag` `(B_q, K, P)` from a collated `OmniShape` batch on device.
 
@@ -1088,5 +1089,6 @@ def build_peak_bag(
         fp_off=pre.fp_off if pre is not None else None,
         scan_energy=scan_energy_t,
         all_scan_energy=all_scan_energy_t,
+        ce_dropped=ce_dropped,
     )
     return bag, u
