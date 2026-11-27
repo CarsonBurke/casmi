@@ -34,7 +34,6 @@ from casmi.omni import startup, train
 from casmi.omni.contracts import OmniShape
 from casmi.omni.model import OmniLoss, OmniModel, cascade_optimizers, load_cascade_warm_start
 from casmi.training import EMA, Waited, ema_decay, lr_at
-from scripts.omni_np.fresh import recipe
 
 FORMAT = "omni-v5-cascade-v1"
 DEFAULT_RECIPE = Path("data/tmp/omni_np_v4_20261125/joint/recipe.json")
@@ -44,6 +43,13 @@ DEFAULT_JOINT_DIR = Path(
 DEFAULT_PLAN_PROOF = Path("data/tmp/omni_np_v4_20261125/joint-plan-audit.json")
 DEFAULT_OMNI_INIT = Path("runs/omni/omni-np/v4-joint/ema_15528.pt")
 DEFAULT_HITS = 17
+
+
+def load_recipe(path: Path, *, workers: int) -> train.OConfig:
+    """Load an `OConfig` JSON recipe directly (works under both `python -m` and script invocation)."""
+    raw = json.loads(path.read_text())
+    clean = {k: tuple(v) if isinstance(v, list) else v for k, v in raw.items()}
+    return train.OConfig(**(clean | {"workers": workers}))
 
 
 def extract_forward_state(path: Path) -> tuple[dict[str, torch.Tensor], dict]:
@@ -118,7 +124,7 @@ def verified_v4_inputs(args: argparse.Namespace):
     if len(held.bucket) != sum(audit["shape_counts"]):
         raise ValueError("joint startup step count differs from audited shape counts")
 
-    cfg = recipe(args.recipe, workers=min(4, grant()))
+    cfg = load_recipe(args.recipe, workers=min(4, grant()))
     fit_path = Path(cfg.sealed_fit)
     fit_digest = receipt.file_digest(fit_path)
     if fit_digest != audit["fit_binding"]:
@@ -324,12 +330,15 @@ def run(args: argparse.Namespace) -> None:
         stop = start + args.profile_steps
         if stop > cfg.steps:
             raise ValueError("profile range exceeds archive cycle length")
-        times_ms: list[float] = []
+        steady_ms: list[float] = []
+        seen_bucket: dict[int, int] = {}
+        windows: list[dict] = []
         torch.cuda.reset_peak_memory_stats(device)
         for i, (_, bucket, batch) in enumerate(make_loader(start, stop)):
             buf = batch["buf"]
             if not gauge_sized:
-                size_gauge(bucket, buf)
+                gw = size_gauge(bucket, buf)
+                print(json.dumps({"event": "gauge_sized", "step": i, "gauge_weight": round(gw, 6)}), flush=True)
             graph = get_step(bucket)
             scale = lr_at(i, args.updates, args.warmup_steps, tcfg) / tcfg.lr
             set_schedule_lrs(all_opts, scale)
@@ -338,22 +347,43 @@ def run(args: argparse.Namespace) -> None:
             graph(buf)
             torch.cuda.synchronize()
             dt = (time.perf_counter() - t0) * 1000.0
-            if i >= 6:
-                times_ms.append(dt)
+            seen = seen_bucket.get(bucket, 0)
+            seen_bucket[bucket] = seen + 1
+            if seen >= 4:
+                steady_ms.append(dt)
             if (i + 1) % cfg.log_every == 0 or i + 1 == args.profile_steps:
                 tot, _ = totals.take_all()
                 if tot["edge_overflow"] or tot["hit_overflow"] or tot["nonfinite"]:
                     raise RuntimeError(f"profile overflow/nonfinite at step {i + 1}: {tot}")
+                n_s = max(tot["steps"], 1.0)
+                n_u = max(tot["units"], 1.0)
+                rec = {
+                    "step": i + 1,
+                    "nll": round(tot["nll"] / max(tot["n_nll"], 1.0), 5),
+                    "unit_nll": round(tot["unit_nll"] / max(tot["n_unit_nll"], 1.0), 5),
+                    "ce": round(tot["ce"] / n_u, 5),
+                    "qce": round(tot["qce"] / n_u, 5),
+                    "top1": round(tot["top1"] / n_u, 5),
+                    "raw_top1": round(tot["raw_top1"] / n_u, 5),
+                    "grad_norm": round(tot["grad_norm"] / n_s, 4),
+                    "readout_grad_norm": round(tot["readout_grad_norm"] / n_s, 4),
+                }
+                windows.append(rec)
+                print(json.dumps({"profile_window": rec}), flush=True)
         vram = torch.cuda.max_memory_allocated(device) / (1024**3)
-        med = float(np.median(times_ms)) if times_ms else 0.0
+        med = float(np.median(steady_ms)) if steady_ms else 0.0
         print(
             json.dumps({
                 "profile_steps": args.profile_steps,
+                "steady_samples": len(steady_ms),
+                "bucket_counts": seen_bucket,
                 "median_step_ms": round(med, 2),
+                "mean_step_ms": round(float(np.mean(steady_ms)), 2) if steady_ms else 0.0,
                 "est_5176_min": round(med * 5176 / 60000.0, 2),
                 "peak_vram_gib": round(vram, 3),
                 "gauge_weight": round(float(gauge_weight), 6),
                 "wall_s": round(time.monotonic() - started, 1),
+                "windows": windows,
             }),
             flush=True,
         )
