@@ -3941,3 +3941,26 @@ slot-bound diagnostic. Build with
 `python -m scripts.lotus_eb.run read` and
 `python -m scripts.lotus_eb.opportunity`.
 [Experiment](experiments/2026-11-26_codex-lotus-eb_batch-taxonomy.md)
+
+### Four-engine physics fusion and C3 routing
+
+`data/tmp/codex_4eng_regime_20261126/fusion.json`
+binds the frozen engine scores, lane-specific physical
+features, whole-family fits and exact metric-key
+outcomes. `fusion-scores.parquet` and
+`fusion-query-rr.parquet` (9.5 MiB together with the
+receipt) carry the held score and rank comparisons on
+218,896 W1 disjoint native rows, 19,703 H1 rows and
+24,787 drawings per NP500 lane. The W1 residual read
+also uses all 853,685 disjoint parent rows. Build with
+`python -m scripts.four_engine_regime.read`.
+[Fusion experiment](experiments/2026-11-26_codex-4eng-regime_physics-fusion.md)
+
+`route/` (360 KiB) contains the held absence probabilities,
+fixed-budget selection masks and archived action
+replay for 2,750 W1 requests. The receipt reports
+copy-guarded and donor-disjoint views and bounds
+unavailable writer actions. Build with
+`python -m scripts.four_engine_regime.route`. The
+fold-offset replay is `python -m scripts.four_engine_regime.route_diagnose`.
+[Routing experiment](experiments/2026-11-26_codex-4eng-regime_c3-absence-routing.md)
