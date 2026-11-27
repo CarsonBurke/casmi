@@ -165,6 +165,7 @@ def compute_treecross_loss(
     perm_var_weight: float = 0.05,
     perm_pair_weight: float = 0.40,
     perm_cov_weight: float = 0.25,
+    perm_scale_norm: bool = False,
     bi_weight: float = 0.60,
     bi_iso_frac: float = 0.60,
     bi_perm_weight: float = 0.40,
@@ -328,7 +329,16 @@ def compute_treecross_loss(
                 sp_dev = torch.where(vp, (sp_raw - sp_mean) / gs_flat, 0.0)
                 perm_var = sp_dev.square().sum() / vp.float().sum().clamp(min=1.0)
 
-                P3 = sp_dev.view(U_p, k_mem, C)
+                if perm_scale_norm:
+                    # Normalize S_perm by detached per-row perm std (floor 0.02) so tiny 0.005-logit rank orderings
+                    # inside a flat sd_p=0.011 floor STILL get full O(1) anti-prior gradients during S2 cosine decay!
+                    vp_cnt = vp.float().sum(dim=-1, keepdim=True).clamp(min=1.0)
+                    sp_var = (torch.where(vp, (sp_raw - sp_mean).square(), 0.0).sum(dim=-1, keepdim=True) / vp_cnt).clamp(min=0.0)
+                    sp_sd = torch.sqrt(sp_var + 1e-8).detach().clamp(min=0.02)
+                    sp_rank = torch.where(vp, (sp_raw - sp_mean) / sp_sd, 0.0)
+                    P3 = sp_rank.view(U_p, k_mem, C)
+                else:
+                    P3 = sp_dev.view(U_p, k_mem, C)
                 R3 = S_norm[:U_p]  # (U_p, K, C), already row-centered & normalized by gs_p!
                 V_p = vp.view(U_p, k_mem, C)
                 v_u = V_p[:, 0] & V_p[:, 1]

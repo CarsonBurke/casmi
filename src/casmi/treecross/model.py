@@ -85,6 +85,8 @@ class TreeCrossConfig:
     use_intensity_budget: bool = True
     use_yield_head: bool = False
     use_view_bridge: bool = False
+    use_ssmax: bool = False
+    use_p2a_hit_bias: bool = False
     frag_dropout: float = 0.0
     use_library_rag: bool = False
     rag_dropout: float = 0.25
@@ -427,19 +429,40 @@ class FragTreePairBias(nn.Module):
         return (torch.bmm(w2, h.flatten(1, 2).transpose(1, 2)) + b2).view(N, -1, P, P)
 
 
-class CrossAttn(nn.Module):
-    """Pre-norm multi-head cross-attention with QK RMSNorm and optional additive pair bias."""
+def _qk_ssmax_scale(
+    log_scale: torch.Tensor,
+    ssmax_alpha: torch.Tensor,
+    valid_kv: torch.Tensor,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    """Per-head learnable logit scale + positive-clamped SSMax (`(1 + softplus(a)*log(N/32)).clamp(0.25)`)."""
+    n_kv = valid_kv.float().sum(dim=-1).clamp(min=2.0)  # (N,)
+    log_ratio = torch.log(n_kv / 32.0)[:, None]  # (N, 1)
+    ss = (1.0 + F.softplus(ssmax_alpha.float())[None, :] * log_ratio).clamp(min=0.25)  # (N, H)
+    base = torch.exp(log_scale.float().clamp(-1.0, 3.0))[None, :]  # (1, H)
+    return (base * ss)[:, :, None, None].to(dtype)
 
-    def __init__(self, d: int, heads: int, dropout: float = 0.0):
+
+class CrossAttn(nn.Module):
+    """Pre-norm multi-head cross-attention with QK RMSNorm, optional learnable SSMax scale, and optional pair bias."""
+
+    def __init__(self, d: int, heads: int, dropout: float = 0.0, *, use_ssmax: bool = False):
         super().__init__()
         self.heads = heads
         self.hd = d // heads
+        self.use_ssmax = bool(use_ssmax)
         self.ln_q = nn.LayerNorm(d)
         self.ln_kv = nn.LayerNorm(d)
         self.q = nn.Linear(d, d)
         self.kv = nn.Linear(d, 2 * d)
         self.out = nn.Linear(d, d)
         self.drop = nn.Dropout(dropout)
+        if self.use_ssmax:
+            self.log_scale = nn.Parameter(torch.zeros(heads))
+            self.ssmax_alpha = nn.Parameter(torch.full((heads,), -2.0))
+        else:
+            self.log_scale = None
+            self.ssmax_alpha = None
         nn.init.normal_(self.out.weight, std=0.02)
         nn.init.zeros_(self.out.bias)
 
@@ -456,6 +479,8 @@ class CrossAttn(nn.Module):
         q = self.q(self.ln_q(x)).view(N, Lq, H, hd).transpose(1, 2)
         k, v = self.kv(self.ln_kv(kv)).view(N, -1, 2, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
         q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
+        if self.log_scale is not None and self.ssmax_alpha is not None:
+            q = q * _qk_ssmax_scale(self.log_scale, self.ssmax_alpha, kv_valid, q.dtype)
         any_kv = kv_valid.any(dim=-1, keepdim=True)
         safe_kv = kv_valid | (~any_kv & (torch.arange(kv.shape[1], device=kv.device)[None, :] == 0))
         if attn_bias is not None:
@@ -470,14 +495,21 @@ class CrossAttn(nn.Module):
 class BondNeighborAttn(nn.Module):
     """1-layer bond-biased atom self-attention propagating corroboration/falsification along chemical bonds."""
 
-    def __init__(self, d: int, heads: int, dropout: float = 0.0):
+    def __init__(self, d: int, heads: int, dropout: float = 0.0, *, use_ssmax: bool = False):
         super().__init__()
         self.heads = heads
         self.hd = d // heads
+        self.use_ssmax = bool(use_ssmax)
         self.ln = nn.LayerNorm(d)
         self.qkv = nn.Linear(d, 3 * d)
         self.bond_bias = nn.Embedding(6, heads)  # 0=no bond, 1..4=bond type, 5=self
         nn.init.zeros_(self.bond_bias.weight)
+        if self.use_ssmax:
+            self.log_scale = nn.Parameter(torch.zeros(heads))
+            self.ssmax_alpha = nn.Parameter(torch.full((heads,), -2.0))
+        else:
+            self.log_scale = None
+            self.ssmax_alpha = None
         self.out = nn.Linear(d, d)
         self.drop = nn.Dropout(dropout)
         nn.init.normal_(self.out.weight, std=0.02)
@@ -488,6 +520,8 @@ class BondNeighborAttn(nn.Module):
         H, hd = self.heads, self.hd
         q, k, v = self.qkv(self.ln(a)).view(N, A, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
         q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
+        if self.log_scale is not None and self.ssmax_alpha is not None:
+            q = q * _qk_ssmax_scale(self.log_scale, self.ssmax_alpha, atom_valid, q.dtype)
         codes = torch.arange(6, device=a.device)[None, :, None, None]
         onehot = (bond_adj.clamp(0, 5)[:, None] == codes).to(q.dtype)
         bias = torch.bmm(self.bond_bias.weight.T.to(q.dtype).expand(N, -1, -1), onehot.flatten(2)).view(N, H, A, A)
@@ -500,13 +534,31 @@ class BondNeighborAttn(nn.Module):
 class TreeCrossAxialLayer(nn.Module):
     """One factorized bidirectional layer: Peak->Atom -> Peak<->Peak (B_mist+B_tree) -> [Atom<-Peak+Bond] -> [CandAxial]."""
 
-    def __init__(self, d: int, heads: int, ffn_mult: int, dropout: float, *, atom_update: bool, comparative: bool):
+    def __init__(
+        self,
+        d: int,
+        heads: int,
+        ffn_mult: int,
+        dropout: float,
+        *,
+        atom_update: bool,
+        comparative: bool,
+        use_ssmax: bool = False,
+        use_p2a_hit_bias: bool = False,
+    ):
         super().__init__()
         self.heads = heads
         self.hd = d // heads
-        self.p2a = CrossAttn(d, heads, dropout)
+        self.p2a = CrossAttn(d, heads, dropout, use_ssmax=use_ssmax)
+        self.p2a_hit_bias = nn.Parameter(torch.full((1, heads, 1, 1), 1.5)) if use_p2a_hit_bias else None
         self.ln_p = nn.LayerNorm(d)
         self.qkv_p = nn.Linear(d, 3 * d)
+        if use_ssmax:
+            self.p_log_scale = nn.Parameter(torch.zeros(heads))
+            self.p_ssmax_alpha = nn.Parameter(torch.full((heads,), -2.0))
+        else:
+            self.p_log_scale = None
+            self.p_ssmax_alpha = None
         self.out_p = nn.Linear(d, d)
         nn.init.normal_(self.out_p.weight, std=0.02)
         nn.init.zeros_(self.out_p.bias)
@@ -516,9 +568,10 @@ class TreeCrossAxialLayer(nn.Module):
         nn.init.zeros_(self.ffn_p[-1].bias)
         self.drop = nn.Dropout(dropout)
 
-        self.a2p = CrossAttn(d, heads, dropout) if atom_update else None
-        self.a2p_hit_bias = nn.Parameter(torch.zeros(1, heads, 1, 1)) if atom_update else None
-        self.bond_prop = BondNeighborAttn(d, heads, dropout) if atom_update else None
+        self.a2p = CrossAttn(d, heads, dropout, use_ssmax=use_ssmax) if atom_update else None
+        a2p_init = 1.5 if use_p2a_hit_bias else 0.0
+        self.a2p_hit_bias = nn.Parameter(torch.full((1, heads, 1, 1), a2p_init)) if atom_update else None
+        self.bond_prop = BondNeighborAttn(d, heads, dropout, use_ssmax=use_ssmax) if atom_update else None
         self.ln_af = nn.LayerNorm(d) if atom_update else None
         self.ffn_a = (
             nn.Sequential(nn.Linear(d, 2 * d), ReLU2(), nn.Dropout(dropout), nn.Linear(2 * d, d))
@@ -550,10 +603,18 @@ class TreeCrossAxialLayer(nn.Module):
         N, P, d = x.shape
         H, hd = self.heads, self.hd
 
-        x = x + self.p2a(x, a, atom_valid)
+        if self.p2a_hit_bias is not None:
+            fm_p2a = frag_mask.contiguous().view(N, 1, -1).to(x.dtype)
+            w_p2a = self.p2a_hit_bias.view(1, H, 1).to(x.dtype).expand(N, -1, -1)
+            p2a_bias = torch.bmm(w_p2a, fm_p2a).view(N, H, P, a.shape[1])
+            x = x + self.p2a(x, a, atom_valid, attn_bias=p2a_bias)
+        else:
+            x = x + self.p2a(x, a, atom_valid)
 
         q, k, v = self.qkv_p(self.ln_p(x)).view(N, P, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)
         q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
+        if self.p_log_scale is not None and self.p_ssmax_alpha is not None:
+            q = q * _qk_ssmax_scale(self.p_log_scale, self.p_ssmax_alpha, peak_valid, q.dtype)
         q = rope.apply(q, cos, sin)
         k = rope.apply(k, cos, sin)
         pa = F.scaled_dot_product_attention(q, k, v, attn_mask=peak_pair_bias.to(q.dtype))
@@ -617,6 +678,8 @@ class TreeCrossFormer(nn.Module):
                 cfg.dropout,
                 atom_update=cfg.use_atom_update and (i < cfg.cross_layers - 1),
                 comparative=cfg.use_comparative and (i >= 1),
+                use_ssmax=cfg.use_ssmax,
+                use_p2a_hit_bias=cfg.use_p2a_hit_bias,
             )
             for i in range(cfg.cross_layers)
         )

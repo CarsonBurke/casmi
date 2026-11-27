@@ -690,6 +690,8 @@ def run_eval_gate(
     mc.setdefault("use_intensity_budget", False)
     mc.setdefault("use_yield_head", False)
     mc.setdefault("use_view_bridge", False)
+    mc.setdefault("use_ssmax", False)
+    mc.setdefault("use_p2a_hit_bias", False)
     mc.setdefault("frag_dropout", 0.0)
     mc.setdefault("use_library_rag", False)
     mc.setdefault("rag_dropout", 0.25)
