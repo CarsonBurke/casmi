@@ -3,7 +3,7 @@ date: 2026-11-28
 line: makefast-eval
 arm: f0-resident-attribution
 status: running
-result: On 21,151 NP500 pairs, exact unpadded trunk FFNs cost 17.16 TFLOP by shape. A 7-pair CPU fixture matched ragged likelihood to 7.16e-7 nat and all 528 device-matcher edges bitwise. Paired GPU and py-spy measurements are queued.
+result: On 21,151 NP500 pairs, host-only collation took 12.09 s including 5.64 s read-ahead, 3.82 s match and pack, and 2.39 s record projection. Unpadded trunk FFNs require 17.16 TFLOP. The 7-pair fixture passed ragged parity. Paired CUDA profiling is queued.
 topics: speed, forward-model, kaggle-serving
 ---
 
@@ -97,3 +97,22 @@ plain trace only. The full matched device and host attribution jobs are
 [Device matcher](../../data/tmp/makefast_eval_20261128/f0_ragged_match.py) ·
 [CPU fixture verification](../../data/tmp/makefast_eval_20261128/verify_f0_ragged.py) ·
 [Ragged CUDA driver](../../data/tmp/makefast_eval_20261128/profile_f0_ragged.py).
+
+### 2026-11-28 — Host-only attribution
+
+Job 29554 produced all 115 wire batches for 21,151 NP500 pairs in 12.09 s
+with 6.93 CPU-s and .492 GiB peak anonymous memory. It was a separate
+process with no GPU pinning or backpressure. Worker clocks recorded 5.64 s
+in MolStore page advice, 3.82 s in F0 match and pack, 2.39 s in record
+projection and .078 s allocating buffers. The MolStore reported
+`computed=False`.
+
+py-spy captured 624 samples with zero errors. Of those samples, 150 were
+in read-ahead, 195 were under batch addition and 93 were under record
+projection. Numba specialization or cache setup accounted for 99 of the
+addition samples and 13 of the projection samples. This is host evidence
+under that job's page residency and compiler state. The 6.50 s warm GPU
+run's 5.55 s of loader wait is a separate measurement.
+
+[Host receipt](../../data/tmp/makefast_eval_20261128/f0-host-attribution.json) ·
+[py-spy samples](../../data/tmp/makefast_eval_20261128/f0-host-pyspy.raw).
