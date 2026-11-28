@@ -144,3 +144,31 @@ The held identity check bound 132,312 W1 drawings in the registered
 1,181 bags and 24,787 drawings in each 500-bag NP500 lane. Their
 physical acquisition counts match the registered preparation
 floors. It read no analog scores.
+
+### 2026-11-28 — Fit residency and iteration time
+
+The signed fold has 239 tiles and occupies 14.66 GiB in the dense
+training layout. A compact copy retains every live donor lane in
+its original dtype. The compiled step predicts measured donor lanes
+in compact form and restores the fixed slate shape for attention and
+evidence reduction. One real tile preserved all 11,486 live lanes and owner fields
+bit for bit. At the signed maximum of 13,992 live lanes per tile,
+the compact stack occupies 3.91 GiB. Cap the GPU share at 3 GiB and
+pin the remainder once before the fit. The queued job 29397 declares
+6.5 GiB device, 5 GiB host and two CPU slots. Its device forecast
+includes the tiles, CUDA context and fixed-shape training workspace.
+The actual peak awaits the fit. Job 29398 still depends on it.
+
+| Completed stage | Scoped wall time |
+| --- | ---: |
+| Fold-0 fit geometry, 29385 | 2 h 28 min 10 s |
+| Reserve geometry, 29396 | 22 s |
+| W1 geometry, 29387 | 15 min 12 s |
+| NP500 right geometry, 29388 | 2 min 43 s |
+| NP500 permuted geometry, 29389 | 3 min |
+| Earlier GPU qualifier, 29377 | 29 s |
+
+Fold geometry exceeded the 30-minute launch-to-read budget by itself.
+This attempt reuses that signed preparation. Any future full rebuild
+needs a cheaper retrieval and projection path before the entire read
+can meet the budget.
