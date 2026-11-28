@@ -24,7 +24,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--steps", type=int, default=1200)
     parser.add_argument("--profile", action="store_true", help="measure 20 representative updates after warmup")
-    parser.add_argument("--reward", choices=("v1", "v2"), default="v1")
+    parser.add_argument("--reward", choices=("v1", "v2", "v3"), default="v1")
     parser.add_argument("--temperature", type=float, default=0.95)
     parser.add_argument("--top-p", type=float, default=0.95)
     parser.add_argument("--beta", type=float)
@@ -32,11 +32,11 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
     if args.beta is None:
-        args.beta = 0.05 if args.reward == "v2" else 0.03
+        args.beta = 0.05 if args.reward != "v1" else 0.03
     if args.lr is None:
-        args.lr = 2.5e-6 if args.reward == "v2" else 1e-5
-    if args.reward == "v2" and args.beta != 0.05:
-        parser.error("v2 fixes the reverse-KL weight at 0.05")
+        args.lr = 2.5e-6 if args.reward != "v1" else 1e-5
+    if args.reward != "v1" and args.beta != 0.05:
+        parser.error("v2 and v3 fix the reverse-KL weight at 0.05")
     if (args.steps < 1 or args.workers < 1 or args.temperature <= 0 or not 0 < args.top_p <= 1
             or not 0.02 <= args.beta <= 0.05 or args.lr <= 0):
         parser.error("invalid profile or optimizer parameters")
@@ -90,9 +90,9 @@ def train(args):
     prefix_compiled = compiled(sampled_prefix, variants=8, fullgraph=True)
     loss_compiled = compiled(policy_loss, variants=8, fullgraph=True)
     width, prompts, passes, clip = 16, 4, 2, 0.2
-    v2 = args.reward == "v2"
-    kl_cap = 0.04 if v2 else None
-    kl_audit = compiled(legal_reverse_kl, variants=8, fullgraph=True) if v2 else None
+    bounded_kl = args.reward != "v1"
+    kl_cap = 0.04 if bounded_kl else None
+    kl_audit = compiled(legal_reverse_kl, variants=8, fullgraph=True) if bounded_kl else None
 
     buckets = tuple(Bucket(length, prompts, 0) for length in (56, 88, c.max_len))
     data = Batches(
@@ -106,7 +106,7 @@ def train(args):
     }
     run = receipt.receipt(sources, settings | {"fit": clearance})
     receipt.require(args.out / "run.json", run)
-    rewards = RewardPool(min(args.workers, max(1, grant() - 1)), vocab, dense=not v2)
+    rewards = RewardPool(min(args.workers, max(1, grant() - 1)), vocab, reward=args.reward)
     workspaces = {}
     owner = torch.arange(prompts, device=device).repeat_interleave(width)
     amp = lambda: torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False)  # noqa: E731
@@ -213,21 +213,21 @@ def train(args):
                         "rollout_ms": decode_ms, "reward_and_ref_ms": reward_ref_ms,
                         "peak_vram_gib": torch.cuda.max_memory_reserved() / 2**30,
                     }), flush=True)
-                    if v2 and step % 20 == 0:
+                    if bounded_kl and step % 20 == 0:
                         kl_windows.append(kl)
                         if len(kl_windows) >= 5:
                             rolling = sum(kl_windows[-5:]) / 5
                             if not np.isfinite(rolling) or rolling > kl_cap:
-                                raise RuntimeError(f"v2 100-update sampled reverse KL {rolling:.5f} exceeded {kl_cap}")
+                                raise RuntimeError(f"{args.reward} 100-update sampled reverse KL {rolling:.5f} exceeded {kl_cap}")
                     stats.clear()
                     updates.clear()
                     timings.clear()
-            if v2:
+            if bounded_kl:
                 model.requires_grad_(False)
                 final_kl = torch.stack([update(next_batch(), audit=True) for _ in range(20)]).mean().item()
                 print(json.dumps({"post_update_reverse_kl": final_kl, "audit_batches": 20, "kl_cap": kl_cap}), flush=True)
                 if not np.isfinite(final_kl) or final_kl > kl_cap:
-                    raise RuntimeError(f"v2 post-update sampled reverse KL {final_kl:.5f} exceeded {kl_cap}")
+                    raise RuntimeError(f"{args.reward} post-update sampled reverse KL {final_kl:.5f} exceeded {kl_cap}")
         if not args.profile:
             saved = args.out / "best.pt"
             staging = saved.with_suffix(".tmp")

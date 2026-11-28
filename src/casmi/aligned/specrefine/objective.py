@@ -27,20 +27,23 @@ def group_rewards(
     return np.where(valid, positive / divisor, -0.5).astype(np.float32)
 
 
-def exact_rewards(keys: np.ndarray, valid: np.ndarray, exact_formula: np.ndarray, truth_key: bytes) -> np.ndarray:
+def exact_rewards(
+    keys: np.ndarray, valid: np.ndarray, exact_formula: np.ndarray, truth_key: bytes, *,
+    exact_bonus: float = 3.0, duplicate_penalty: float = -0.3,
+) -> np.ndarray:
     """Reward every exact hit and penalize repeated wrong keys among admissible draws."""
     if not truth_key:
         raise ValueError("group reward requires a keyed training truth")
     admissible = valid & exact_formula
     truth = valid & (keys == truth_key)
     reward = np.where(admissible, 0.0, -0.5).astype(np.float32)
-    reward[truth] = 3.0
+    reward[truth] = exact_bonus
     seen = set()
     for i in np.flatnonzero(admissible & ~truth):
         key = keys[i]
         if key:
             if key in seen:
-                reward[i] = -0.3
+                reward[i] = duplicate_penalty
             seen.add(key)
     return reward
 
