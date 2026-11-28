@@ -51,7 +51,10 @@ def score(prep, encoded, calibration, laws, out, *, max_perm=.095, include_direc
     inputs.bind(prep / "spectral-inputs.npz", logged["spectra"])
     inputs.bind(encoded / "query-weights.npy", logged["weights"])
     _, index, weights = lookup_queries(prep, encoded)
-    report = fixed(prep, weights, index, out)
+    candidate_l2 = logged.get("candidate_l2", False)
+    report = fixed(prep, weights, index, out, candidate_l2=candidate_l2)
+    if candidate_l2:
+        report["candidate_l2"] = True
     rho = report["rho"]["expanded"]
     perm = report["mrr"][ACQUISITIONS[1]]["expanded"]
     report["pure_gate"] = perm <= max_perm and rho is not None and rho <= .12

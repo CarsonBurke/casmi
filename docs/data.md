@@ -4366,3 +4366,9 @@ Replay uses the five registered lanes of 464,268 candidate drawings and
 1,750,180 physical candidate–acquisition pairs. The assay writes no new
 persistent graph or spectrum store.
 [Experiment record](experiments/2026-11-27_specworld_physics-v5.md)
+
+### SpecWorld substructure v7 normalized K32 retrieval
+
+`data/tmp/specworld_substructure_v7_20261127/roles/` contains 413 MiB of signed K32 rival, six acquisition and swap tapes, and exact cached fingerprint indices. Its CSR uses 315 MiB for 648,363 nonempty drawings and 162,367,054 on-bit indices. `scripts.specworld.pack_substructure_v5 --bag-size 32 --passes 6` adds two guarded view plans without duplicating the resident peak store. V7 obtains the fixed per-candidate inverse norm from the signed offsets in fit and from packed/CSR presence in held scoring. The 8,261,601-drawing scorer uses no additional persistent fingerprint store. [Role record](experiments/2026-11-27_specworld_substructure-v7-roles.md)
+
+The same run directory holds the fit EMA, its held and calibration slope arrays, the fixed-slate and whole-catalogue tape, and the frozen V6 L2 check in `frozen/`. `scripts.specworld.train_substructure_v5 --recipe v7` emits a checkpoint that binds the candidate normalization to all trained and held score paths. [V7 fit record](experiments/2026-11-27_specworld_substructure-v7.md) · [Frozen read](experiments/2026-11-27_specworld_substructure-v7-frozen.md)

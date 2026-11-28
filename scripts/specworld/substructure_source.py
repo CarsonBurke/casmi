@@ -27,7 +27,7 @@ from scripts.specworld.evaluate_stage1 import (
     rank_slice,
     result_row,
 )
-from scripts.specworld.evaluate_substructure_families import catalogue_extra, encode
+from scripts.specworld.evaluate_substructure_families import candidate_scale, catalogue_extra, encode
 from scripts.specworld.evaluate_substructure_v2 import (
     DENSE_NAMES,
     FIT_PACK,
@@ -43,6 +43,7 @@ from scripts.specworld.substructure_families import (
     ExtraCatalogue,
     expanded_fingerprints,
     pack_presence,
+    packed_nnz,
 )
 
 RAG = Path("data/tmp/iso_rag_20261124")
@@ -263,7 +264,7 @@ def estimate(logits, qpos, source, truth):
                              "frozen_nll": float(objective(np.zeros(source.shape[1]))[0])}
 
 
-def scoring_rows(catalogue, tape, index, weights, feature, beta, *, direct=None):
+def scoring_rows(catalogue, tape, index, weights, feature, beta, *, direct=None, candidate_l2=False):
     roster = tape.filter(~pl.col("panel").is_in(ACQUISITIONS))
     plan, missing = [], []
     for (formula,), group_bags in roster.group_by("truth_formula", maintain_order=True):
@@ -274,7 +275,9 @@ def scoring_rows(catalogue, tape, index, weights, feature, beta, *, direct=None)
             missing.extend(bags)
     slopes = [weights[[index[b["panel"], b["qid"]] for b in many]] for _, many in plan]
     store = catalogue.store
-    extra, row_off, score_off = catalogue_extra(store, ExtraCatalogue(store), plan, slopes)
+    extra, row_off, score_off, *counts = catalogue_extra(
+        store, ExtraCatalogue(store), plan, slopes, count_extra=candidate_l2,
+    )
     if row_off[-1] != 8261601:
         raise ValueError("whole-slice drawing denominator changed")
     output = []
@@ -293,8 +296,11 @@ def scoring_rows(catalogue, tape, index, weights, feature, beta, *, direct=None)
     output.extend(row(b, 0, (None, 0, 0.), (None, 0, 0.)) for b in missing)
     for i, ((g, bags), coefficient) in enumerate(zip(plan, slopes, strict=True)):
         size = g.stop - g.start
-        pure = packed_score(store.fp[g.start:g.stop], coefficient[:, :2048])
+        fp = store.fp[g.start:g.stop]
+        pure = packed_score(fp, coefficient[:, :2048])
         pure += extra[score_off[i]:score_off[i + 1]].reshape(size, len(bags))
+        if candidate_l2:
+            pure *= candidate_scale(packed_nnz(fp) + counts[0][row_off[i]:row_off[i + 1]])[:, None]
         source = feature(store, np.arange(g.start, g.stop))
         add = source @ beta
         ids = catalogue.identities(g)
@@ -325,6 +331,9 @@ def evaluate(calibration, laws, held, encoded, out, *, include_direct=True):
     held_meta = json.loads(inputs.bind(encoded / "encode.json").read_text())
     if fit_meta["checkpoint"] != held_meta["checkpoint"]:
         raise ValueError("source fit and outer query logits use different checkpoint weights")
+    candidate_l2 = held_meta.get("candidate_l2", False)
+    if fit_meta.get("candidate_l2", False) != candidate_l2:
+        raise ValueError("source fit and outer scoring use different candidate laws")
     if outputs is not None and fit_meta.get("spectra") != outputs["spectral-inputs.npz"]:
         raise ValueError("source query logits do not bind the declared calibration spectra")
     fit_path = inputs.bind(laws / "query-weights.npy", fit_meta.get("weights"))
@@ -336,6 +345,8 @@ def evaluate(calibration, laws, held, encoded, out, *, include_direct=True):
         indices = np.r_[0, np.flatnonzero(np.diff(q)) + 1, len(q)]
         raw = np.concatenate([packed_score(packed[a:b], fit[q[a]][None])[:, 0]
                               for a, b in zip(indices[:-1], indices[1:], strict=True)])
+        if candidate_l2:
+            raw *= candidate_scale(packed_nnz(packed))
     beta, audit = estimate(raw, q, source, truth)
     if audit["competitive_queries"] != 352:
         raise ValueError("signed calibration lost competitive roles")
@@ -363,7 +374,8 @@ def evaluate(calibration, laws, held, encoded, out, *, include_direct=True):
         panels.update({p: open_panel(DATA, p, inputs) for p in ACQUISITIONS})
         keys = {b["truth_key"] for bags in signed.values() for b in bags}
         direct = (Direct(HeldAnalogs(DATA, keys, panels, inputs), inputs), pure_analog_coef[-1], joint_coef)
-    rows = scoring_rows(catalogue, tape, index, weights, SourceFeatures(inputs), beta, direct=direct)
+    rows = scoring_rows(catalogue, tape, index, weights, SourceFeatures(inputs), beta, direct=direct,
+                        candidate_l2=candidate_l2)
     rel = compare_recall(rows)
     pure_rows = rows.with_columns(*[pl.col("pure_" + k).alias(k) for k in ("r48", "r128", "rr")])
     pure = compare_recall(pure_rows)
@@ -372,6 +384,8 @@ def evaluate(calibration, laws, held, encoded, out, *, include_direct=True):
     report = {"features": list(FEATURES), "coef": beta.tolist(), "fit": audit, "drawings": 8261601,
               "pure": pure, "source_adjusted": rel, "inverse_sha": CATALOGUE_SHA,
               "wall_s": time.perf_counter() - started, "inputs": inputs.digests}
+    if candidate_l2:
+        report["candidate_l2"] = True
     if direct is not None:
         report["direct_coef"] = float(direct[1] * DIRECT_SCALE)
         report["source_direct_coef"] = direct[2].tolist()

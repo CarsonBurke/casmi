@@ -119,8 +119,13 @@ def test_empirical_null_standardization_matches_direct_drawing_scores():
 
 
 def test_sparse_extra_families_match_packed_msb_and_restore_drawing_order():
-    from scripts.specworld.evaluate_substructure_families import stream_shard
-    from scripts.specworld.substructure_families import EXTRA_BITS, pack_presence
+    from scripts.specworld.evaluate_substructure_families import candidate_scale, stream_shard
+    from scripts.specworld.substructure_families import (
+        CANDIDATE_L2_SCALE,
+        EXTRA_BITS,
+        pack_presence,
+        packed_nnz,
+    )
 
     ind = np.array([0, 15, 2048, 5, 4096, EXTRA_BITS + 9, 33], dtype=np.uint16)
     off = np.array([0, 3, 6, 7], dtype=np.int64)
@@ -135,6 +140,11 @@ def test_sparse_extra_families_match_packed_msb_and_restore_drawing_order():
     stream_shard(ind, off, np.arange(3), np.argsort(rows), group, row_off, query_off, score_off, weights, out)
     expected = np.r_[(bits[:2] @ weights[:2].T).ravel(), bits[-1] @ weights[-1]]
     np.testing.assert_allclose(out, expected, atol=1e-7)
+    counts = np.empty(len(rows), dtype=np.uint16)
+    stream_shard(ind, off, np.arange(3), np.argsort(rows), group, row_off, query_off, score_off, weights, out, counts)
+    np.testing.assert_array_equal(counts, packed_nnz(np.packbits(bits, axis=1)))
+    np.testing.assert_allclose(out, expected, atol=1e-7)
+    np.testing.assert_allclose(candidate_scale(counts), CANDIDATE_L2_SCALE / np.linalg.norm(bits, axis=1))
 
 
 def test_projected_exact_null_variance_agrees_with_direct_projected_bits():

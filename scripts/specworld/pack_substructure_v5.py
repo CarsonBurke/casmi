@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
@@ -17,7 +18,9 @@ from casmi.fingerprint_bits import _popcount
 from casmi.inverse.fingerprint import fp_cache
 from casmi.specworld.data import check_unsealed
 from scripts.neuralms.fitdata import SEED, V4_CORPUS, open_signed_fit
+from scripts.specworld.analog_stage1 import FitAnalogs
 from scripts.specworld.evaluate_stage1 import FormulaCatalogue
+from scripts.specworld.pack_substructure_v2 import role_rows
 from scripts.specworld.substructure_families import EXTRA_BITS, ExtraCatalogue, pack_presence
 
 K = 17
@@ -25,7 +28,7 @@ BATCH = 192
 FILES = ("rival", "fp_off", "fp_idx", "visit", "swap")
 
 
-def rival_roles(members, rivals):
+def rival_roles(members, rivals, bag_size=K):
     """Mine hard same-group lists and fill from distinct signed measured owners of the exact formula."""
     owner = members["mol_id"].to_numpy()
     key = members["key"].to_list()
@@ -34,12 +37,15 @@ def rival_roles(members, rivals):
     by_formula = {}
     for i, f in enumerate(formula):
         by_formula.setdefault(f, []).append(i)
-    by_group, near = {}, {}
+    by_group, near, by_formula_rivals = {}, {}, {}
+    wider = bag_size > K
     for group, f, row, k, n in rivals.select("group", "formula", "row", "key", "near").iter_rows():
         by_group.setdefault((group, f), []).append((k, row))
         if n >= 0:
             near.setdefault((group, f, n), []).append((k, row))
-    ranked = np.full((len(owner), K), -1, np.int64)
+        if wider:
+            by_formula_rivals.setdefault(f, {}).setdefault(k, row)
+    ranked = np.full((len(owner), bag_size), -1, np.int64)
     ranked[:, 0] = np.arange(len(owner))
     pos = np.empty(len(owner), np.int64)
     for v in by_formula.values():
@@ -50,7 +56,8 @@ def rival_roles(members, rivals):
         # Measured representatives supplement structurally hard mined draws in every group.
         seen = {key[i]}
         fill = 1
-        for j in range(1, min(len(f_members), K)):
+        measured = len(f_members) if wider else min(len(f_members), K)
+        for j in range(1, measured):
             m = f_members[(pos[i] + j) % len(f_members)]
             if key[m] not in seen:
                 seen.add(key[m])
@@ -60,20 +67,28 @@ def rival_roles(members, rivals):
                     break
         for pool in (near.get((group, f, owner[i]), ()), by_group.get((group, f), ())):
             for k, row in pool:
-                if fill == K:
+                if fill == bag_size:
                     break
                 if k not in seen:
                     seen.add(k)
                     ranked[i, fill] = len(owner) + row
                     fill += 1
-        for j in range(1, min(len(f_members), K)):
-            if fill == K:
+        for j in range(1, measured):
+            if fill == bag_size:
                 break
             m = f_members[(pos[i] + j) % len(f_members)]
             if key[m] not in seen:
                 seen.add(key[m])
                 ranked[i, fill] = m
                 fill += 1
+        if wider and fill < bag_size:
+            for k, row in by_formula_rivals.get(f, {}).items():
+                if k in seen:
+                    continue
+                ranked[i, fill] = len(owner) + row
+                fill += 1
+                if fill == bag_size:
+                    break
     return ranked
 
 
@@ -84,7 +99,7 @@ def cached_rows(smiles, morgan, inverse):
     return a.fill_null(-1).to_numpy(), b.fill_null(-1).to_numpy()
 
 
-def resolve_mined(packed_rows, proof, catalogue):
+def mined_locations(packed_rows, proof, store):
     base_path = Path("data/e2s/kgroups/smiles.parquet")
     pool_path = Path("data/e2s/kmine2/pool.parquet")
     for path in (base_path, pool_path):
@@ -104,43 +119,55 @@ def resolve_mined(packed_rows, proof, catalogue):
               .with_columns(spelling=pl.coalesce("smiles", pl.when(pl.col("n_smiles") == 1).then("pool_smiles"))))
     m, inv = morgan_cache(), fp_cache()
     ms, es = cached_rows(chosen["spelling"].fill_null(""), m, inv)
-    mid, _, moff = m.arrays()
-    ei, _, eoff = inv.arrays()
+    _, _, moff = m.arrays()
+    _, _, eoff = inv.arrays()
     exact = ((ms >= 0) & (es >= 0) & (moff[ms.clip(min=0) + 1] > moff[ms.clip(min=0)])
              & (eoff[es.clip(min=0) + 1] > eoff[es.clip(min=0)]))
     direct = chosen.with_columns(pl.Series("_missing", ~exact)).with_row_index("_at").filter(
         pl.col("_missing") & (pl.col("n_prow") == 1) & (pl.col("spelling") == pl.col("pool_smiles"))
     )
-    store = catalogue.store
     physical = direct["prow"].to_numpy()
     if len(physical) and (physical.min() < 0 or physical.max() >= len(store)):
         raise ValueError("mined mapping addresses another catalogue")
     ok = np.asarray(store.smiles(physical)) == np.asarray(direct["spelling"].to_list()) if len(physical) else np.zeros(0, bool)
     mapped = direct["_at"].to_numpy()[ok]
     physical = physical[ok]
-    good = exact.copy()
-    good[mapped] = True
-    lookup = np.full(len(good), -1, np.int32)
-    lookup[good] = np.arange(int(good.sum()), dtype=np.int32)
-    packed = np.empty((int(good.sum()), (MORGAN_BITS + EXTRA_BITS) // 8), np.uint8)
-    for i in range(0, len(good), 8192):
-        end = min(i + 8192, len(good))
-        keep = np.flatnonzero(exact[i:end]) + i
-        packed[lookup[keep], :MORGAN_BITS // 8] = pack_morgan(mid, moff, ms[keep]).view(np.uint8)
-        packed[lookup[keep], MORGAN_BITS // 8:] = pack_presence(ei, eoff, es[keep])
+    catalogue_rows = np.full(len(exact), -1, np.int64)
+    catalogue_rows[mapped] = physical
+    return np.where(exact, ms, -1), es, catalogue_rows
+
+
+def pack_mined(ms, es, catalogue_rows, store):
+    mid, _, moff = morgan_cache().arrays()
+    ei, _, eoff = fp_cache().arrays()
+    packed = np.empty((len(ms), (MORGAN_BITS + EXTRA_BITS) // 8), np.uint8)
+    exact = np.flatnonzero(ms >= 0)
+    # Each mmap is much larger than the job's page cache. Gather by its
+    # own physical order, then scatter to the original signed row order.
+    for columns, cache_rows, indices, offsets, pack in (
+        (slice(None, MORGAN_BITS // 8), ms, mid, moff, pack_morgan),
+        (slice(MORGAN_BITS // 8, None), es, ei, eoff, pack_presence),
+    ):
+        order = exact[np.argsort(cache_rows[exact], kind="stable")]
+        for start in range(0, len(order), 8192):
+            keep = order[start:start + 8192]
+            packed[keep, columns] = pack(indices, offsets, cache_rows[keep]).view(np.uint8)
+    mapped = np.flatnonzero(catalogue_rows >= 0)
     if len(mapped):
         staged = ExtraCatalogue(store)
+        physical = catalogue_rows[mapped]
+        by_physical = np.argsort(physical, kind="stable")
+        packed[mapped[by_physical], :MORGAN_BITS // 8] = store.fp[physical[by_physical]].view(np.uint8)
         db = store.db_row[physical]
         which = np.searchsorted(staged.ends, db, side="right")
         for shard in np.unique(which):
             at = np.flatnonzero(which == shard)
+            at = at[np.argsort(db[at], kind="stable")]
             cols = staged.columns(shard)
             base = staged.ends[shard - 1] if shard else 0
-            ids = lookup[mapped[at]]
-            packed[ids, :MORGAN_BITS // 8] = store.fp[physical[at]].view(np.uint8)
+            ids = mapped[at]
             packed[ids, MORGAN_BITS // 8:] = pack_presence(cols["idx"], cols["off"], db[at].astype(np.int64) - base)
-    return packed, lookup, {"mined_requested": len(lookup), "cache_exact": int(exact.sum()),
-                            "catalogue_physical": len(mapped), "uncached": int((~good).sum())}
+    return packed
 
 
 @njit(cache=True, nogil=True)
@@ -205,12 +232,55 @@ def match_pairs(order, strata, key, formula, roots, donor_roots, donor_keys):
     return matched
 
 
-def visit_plans(fit, pack, meta):
+def pack_array(pack, name, meta=None):
+    path = pack / f"{name}.npy"
+    if meta is not None and receipt.file_digest(path) != meta["files"][name]:
+        raise ValueError(f"resident acquisition role changed: {name}")
+    return np.load(path, mmap_mode="r", allow_pickle=False)
+
+
+def extend_acquisition_roles(fit, pack, meta, passes):
+    """Append newly visited owner scans without repacking the resident peak bank."""
+    current = meta["passes"]
+    if passes <= current:
+        raise ValueError(f"extended plan must exceed the resident {current} passes")
+    views, donors = (pack_array(pack, name, meta) for name in ("views", "donors"))
+    scan_ids = pack_array(pack, "scan_ids", meta)
+    members = fit.members
+    owners, rows, keys = (members[k].to_numpy() for k in ("mol_id", "row", "key"))
+    counts = members["spectra"].list.len().to_numpy().astype(np.int64)
+    starts = np.r_[0, counts.cumsum()[:-1]]
+    scans = members["spectra"].explode(empty_as_null=False).to_numpy()
+    if not np.array_equal(scan_ids[1:], np.sort(scans)):
+        raise ValueError("resident scan ordinals differ from signed acquisition inventory")
+    local = np.zeros(len(fit.raw), np.int32)
+    local[scan_ids[1:]] = np.arange(1, len(scan_ids), dtype=np.int32)
+    scan_member = np.full(len(fit.raw), -1, np.int32)
+    positions = np.arange(len(owners), dtype=np.int32)
+    scan_member[scans] = np.repeat(positions, counts)
+    data = SimpleNamespace(raw=fit.raw, binding=fit.binding, vocab=meta["vocab"], owners=owners,
+                           rows=rows, keys=keys, scan_counts=counts, scan_starts=starts,
+                           scans=scans, scan_member=scan_member)
+    data.analogs = FitAnalogs(data)
+    if data.analogs.binding != meta["binding"]["analogs"]:
+        raise ValueError("fresh analog roles differ from the resident guarded sources")
+    offsets = np.random.default_rng(SEED).integers(counts)
+    last_primary = scans[starts + (offsets + current - 1) % counts]
+    if not np.array_equal(local[last_primary], views[-1, :, 0]):
+        raise ValueError("resident primary visits differ from the signed owner cycle")
+    data.analogs.rng = np.random.default_rng(SEED + 21 + current)
+    new = [role_rows(data, positions, scans[starts + (offsets + epoch) % counts], local, dropout=True)
+           for epoch in range(current, passes)]
+    extra_views, extra_donors = zip(*new, strict=True)
+    return np.concatenate((views, np.stack(extra_views))), np.concatenate((donors, np.stack(extra_donors)))
+
+
+def visit_plans(fit, pack, meta, acquisition=None):
     def read(key):
-        return np.load(pack / f"{key}.npy", mmap_mode="r", allow_pickle=False)
+        return pack_array(pack, key, meta if acquisition is not None else None)
     scan = read("scan_ids")
     owner = read("owner")
-    origins, analog = read("views"), read("donors")
+    origins, analog = acquisition if acquisition is not None else (read("views"), read("donors"))
     receipt_path = V4_CORPUS / "copy-components.npz"
     expected = meta["binding"]["analogs"]["v4_copy_groups"]
     if receipt.file_digest(receipt_path) != expected:
@@ -253,7 +323,7 @@ def visit_plans(fit, pack, meta):
     return np.concatenate(visits), np.concatenate(swaps), audit
 
 
-def build(pack, targets, out):
+def build(pack, targets, out, *, bag_size=K, passes=None):
     from scripts.frag_physics.roster import Inputs
 
     fit = open_signed_fit()
@@ -264,32 +334,70 @@ def build(pack, targets, out):
     source = V4_CORPUS.parent / "rivals/manifest.json"
     if receipt.file_digest(source) != fit.binding["rival_archive"]:
         raise ValueError("signed rival manifest address changed")
-    candidates = rival_roles(fit.members, fit.candidates)
     n = len(fit.members)
-    masked = candidates >= n
-    miners = np.unique(candidates[masked] - n)
-    packed, rows, cover = resolve_mined(miners, json.loads(source.read_text()), FormulaCatalogue(Inputs()))
-    decoded = rows[np.searchsorted(miners, candidates[masked] - n)]
+    rivals = fit.candidates
+    if bag_size == K:
+        candidates = rival_roles(fit.members, rivals)
+        masked = candidates >= n
+        miners = np.unique(candidates[masked] - n)
+    else:
+        miners = rivals["row"].unique().sort().to_numpy()
+    store = FormulaCatalogue(Inputs()).store
+    ms, es, catalogue_rows = mined_locations(miners, json.loads(source.read_text()), store)
+    usable = (ms >= 0) | (catalogue_rows >= 0)
+    if bag_size != K:
+        cached = pl.DataFrame({"row": miners[usable]})
+        admitted = rivals.join(cached, on="row", how="semi").sort("group", "row", "key", "near")
+        candidates = rival_roles(fit.members, admitted, bag_size)
+        masked = candidates >= n
+    nominated = np.searchsorted(miners, candidates[masked] - n)
+    chosen = np.unique(nominated[usable[nominated]])
+    rows = np.full(len(miners), -1, np.int32)
+    rows[chosen] = np.arange(len(chosen), dtype=np.int32)
+    decoded = rows[nominated]
     candidates[masked] = np.where(decoded >= 0, n + decoded, -1)
+    cover = {"mined_requested": len(miners), "cache_exact": int((ms >= 0).sum()),
+             "catalogue_physical": int((catalogue_rows >= 0).sum()), "uncached": int((~usable).sum())}
 
     out.mkdir(parents=True, exist_ok=True)
     positive = np.load(pack / "target.npy", mmap_mode="r", allow_pickle=False)
     plus = np.load(targets / "extra-targets.npy", mmap_mode="r", allow_pickle=False)
     if receipt.file_digest(targets / "extra-targets.npy") != more["file"]:
         raise ValueError("expanded fit positives changed")
+    packed = pack_mined(ms[chosen], es[chosen], catalogue_rows[chosen], store)
     maximum = write_csr(positive, plus, packed, out)
     del packed
-    visits, swaps, audit = visit_plans(fit, pack, meta)
+    paths = FILES
+    acquisition = extend_acquisition_roles(fit, pack, meta, passes) if passes is not None else None
+    visits, swaps, audit = visit_plans(fit, pack, meta, acquisition)
+    if acquisition is not None:
+        paths += ("views", "donors")
+        for name, value in zip(paths[-2:], acquisition, strict=True):
+            np.save(out / f"{name}.npy", value, allow_pickle=False)
     np.save(out / "rival.npy", candidates.astype(np.int32), allow_pickle=False)
     np.save(out / "visit.npy", visits, allow_pickle=False)
     np.save(out / "swap.npy", swaps, allow_pickle=False)
     count = (candidates >= 0).sum(-1)
-    counts = {"competitive": int((count > 1).sum()), "k17": int((count == 17).sum()),
+    counts = {"competitive": int((count > 1).sum()), f"k{bag_size}": int((count == bag_size).sum()),
               "owners": n, "k_median": float(np.median(count)), "max_bits": maximum,
               **cover, "swaps": audit}
+    if bag_size != K:
+        counts["packed_mined"] = len(chosen)
+        counts["bag_histogram"] = np.bincount(count, minlength=bag_size + 1).tolist()
+        for stats, plan, partner in zip(audit, np.split(visits, len(audit)), np.split(swaps, len(audit)), strict=True):
+            live = count[plan[partner >= 0] % n]
+            active = live[live >= 3]
+            stats["pearson_rows"] = len(active)
+            stats["pearson_chance_sq"] = float(np.mean(1 / (active - 1))) if len(active) else None
+    if acquisition is not None:
+        additive = acquisition[0][meta["passes"]:, :, 0]
+        former = acquisition[0][:meta["passes"], :, 0]
+        counts["distinct_primary_scans"] = int(np.unique(acquisition[0][..., 0]).size)
+        counts["new_primary_scans"] = int(np.setdiff1d(additive, former).size)
     manifest = {"format": 1, "binding": fit.binding["corpus"], "pack_sha": receipt.file_digest(pack / "pack.json"),
                 "expanded_sha": more["file"], "counts": counts,
-                "files": {k: receipt.file_digest(out / f"{k}.npy") for k in FILES}}
+                "bag_size": bag_size, "passes": len(audit),
+                "files": {k: receipt.file_digest(out / f"{k}.npy") for k in paths}}
     (out / "roles.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps(counts), flush=True)
 
@@ -298,5 +406,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("pack", "targets", "out"):
         parser.add_argument("--" + key, required=True, type=lambda s: check_unsealed(Path(s)))
+    parser.add_argument("--bag-size", type=int, choices=(K, 32), default=K)
+    parser.add_argument("--passes", type=int, choices=(6, 8))
     args = parser.parse_args()
-    build(args.pack, args.targets, args.out)
+    build(args.pack, args.targets, args.out, bag_size=args.bag_size, passes=args.passes)
