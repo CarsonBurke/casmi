@@ -189,3 +189,19 @@ Failure locus: unexplained. The standalone endpoint missed all four replacement 
 The [v6 geometry audit](../experiments/2026-11-28_specworld_physics-v6-ceiling.md) gained 9.33 pp raw product-ion TIC on NP500 versus cascade support, with +14.01 pp for sodium and +13.94 pp for precursors at or above 550 Da. A [cut-free graph-conditioned fit](../experiments/2026-11-28_specworld_physics-v6-lattice.md) covered 19.22M V4-embargoed visits in twelve passes, each under 437 s. The probe selected pass 11 as best at 2.38133 NLL and had one stale pass at the resource boundary.
 
 Failure locus: budget. Two stale passes were required for endpoint release. A signed ranking, E2E fusion and SwapGuard verdict still needs a qualified endpoint.
+
+### 2026-11-28: C3 routing and catalogue depth on the masked W1 archive
+
+First-formula V7 at K512 adds 53 catalogue-present truths to
+the historical W1 legacy shelf. Its total recall is .72154
+on 1,713 donor-disjoint queries after masking every archived
+C3 catalogue truth. The Writer V5 blind top-16 archive adds
+302 exact keys, 291 on C3, and raises proposal recall to .89784.
+Chemistry weighting changes that incremental effect to +.05402
+[.04117,.07074]. This separates the catalogue-depth effect from
+repeatable candidate issuance on the subset the writer covered.
+Failure locus: comparison. The writer roster was outcome-selected.
+The archive cannot establish the quality or cost of all-query
+writer issuance, or what a learned candidate verifier would select.
+
+[W1 archive union](../experiments/2026-11-28_ranker-union_w1-archive-union.md).

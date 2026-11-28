@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ranker-union
 arm: w1-archive-union
-status: running
-result: "Signed W1 prep covers 1,713 queries; mask 739 exact C3 catalogue keys. All 301 legacy C3 hits independently generated or guided. Actual V7 union recall pending."
+status: completed
+result: "Masked W1 disjoint archive legacy .69060 → V7 K512 union .72154 (+.03094 [.02329,.03955], n=1,713); archived Writer V5 K16 overlay .89784 (+.17630 [.15718,.19615], 302 incremental truths)."
 topics: retrieval-recall, c3-absent-truth, shortcut-leakage, eval-protocol
 scratch: data/tmp/ranker_union_20261128/w1-archive-union/
 ---
@@ -106,3 +106,58 @@ whole 1,713-query denominator retained. A full writer replay
 requires a fresh label-free query roster, independent generation
 witnesses and the frozen blind formula/donor policy.
 [Writer V5 experiment](2026-11-27_writer-analog_w1-c3-rescue-v5-24k.md).
+
+### Archive Writer V5 overlay admission
+
+On the exact W1 archive union, late-join the already-issued
+blind V5 top-16 scored prefix over its available query support.
+Use the archive's original row order for exact score ties and a
+single per-query metric key. Preserve the 1,713 denominator,
+three classes, six chemistry cells and five thousand paired
+family draws. Within the old selected 892-query cohort, W1
+signals suggest perhaps .04–.08 recall increment on the total
+denominator. This is realized retrospective archive support;
+the original query selection used diagnostic outcomes.
+Budget 8–30 CPU-s (one projected nomination read and paired
+resamples), two CPUs, 1.5 GiB host and 75 s under cpujob.
+No new model inference enters this overlay.
+
+## 2026-11-28 · Masked W1 and Writer overlay results
+
+The first readable archive formula matched 1,609 of 1,713
+truth formulas. Encode 28756 processed 1,712 eligible roles
+in 8.4 s, at 1.43 GiB anon and 1.05 GiB device peak. CPU
+28765 required 134.50 s of scorer wall and 140 lease seconds
+with 1.38 GB peak anon. Four shared-cache frontier batches
+resolved 1,730 cold metric keys. It issued 676,182 offers
+across 1,703 queries in a 12.76 MB tape. Read 28770 used
+11 lease seconds and .80 GB peak anon.
+
+| V7 depth | Legacy K128 + V7 | Paired gain vs legacy K128 | Chemistry-weighted union | Union with archived Writer V5 K16 |
+| --- | ---: | ---: | ---: | ---: |
+| 128 | .71629 | +.02569 [.01864,.03330] | .87013 | .89259 |
+| 256 | .71979 | +.02919 | .87399 | .89609 |
+| 512 | .72154 | +.03094 [.02329,.03955] | .87592 | .89784 |
+
+Legacy all-source recall is .69060, including its 301
+proven generated C3 truths. K512 adds 53 keys (5 C1, 48 C2)
+and zero catalogue C3 truths. The catalogue-only union is
+.54407 across all 1,713 queries. Widening V7 from K128 to
+K512 adds nine truths on this set. The W1 chemistry-weighted
+K512 difference against legacy is +.04987 [.03030,.07405].
+The separate class standardization moves .71185 to .74761.
+
+The signed Writer V5 prefix supplies 10,832 offers on 677 of
+the 1,713 queries. It adds 302 truths at each V7 cap, 291 C3
+and 11 C2. At K512 the archive overlay gain is +.17630
+[.15718,.19615] plain, +.05402 [.04117,.07074] on the
+chemistry-weighted read and +.15903 [.14258,.17482] under the
+class mix. The original writer roster selected historical
+misses, historical truncation cases, and present controls.
+These numbers measure available archived support rather
+than the output of issuing Writer V5 on every query. No
+ranking change, all-query runtime or V4 fit follows from this
+proposal-only late join.
+
+[Exact nominations](../../data/tmp/ranker_union_20261128/w1-archive-union/score/nomination.json) ·
+[Paired read](../../data/tmp/ranker_union_20261128/w1-archive-union/score/w1-recall.json).

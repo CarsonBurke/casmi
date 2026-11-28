@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ranker-union
 arm: h1-component-replay
-status: running
-result: unknown
+status: stopped
+result: "On 9,107 exact shared H1 drawings Physics .56841 vs archived legacy Stage-2 .56738, +.00103 [−.04170,+.04278]; Forward timed out at 450 s on both backends and E2E waits on K512 device qualification."
 topics: neural-ranker, retrieval-recall, forward-model, eval-protocol
 scratch: data/tmp/ranker_union_20261128/h1-component-replay/
 ---
@@ -186,3 +186,11 @@ Dense job 28735 reached the registered 450 s cap and emitted
 no score tape. Corrected ragged FP16 job 28755 was submitted
 at the same priority and caps. No change was made to the
 stock checkpoint, candidate set or acquisitions.
+
+The correctly configured ragged FP16 attempt 28755 also
+reached the 450 s cap without a score tape. The comparable
+K128 timing did not bound the full H1 K512 replay under the
+observed shared load. Neither full Forward run logged
+per-tile progress, so no defensible completion-time forecast
+or partial score read can be recovered. The endpoint and
+physical pack remain bound for a future instrumented replay.

@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ranker-union
 arm: producer-crossfit
-status: running
-result: "H1 fixed legacy-first V7 K512 Physics-v5 MRR@25 .57580 vs V7 .18863 (+.38717 [.31272,.46402], 154 queries); equal 128/154 recall. Native 5090 score 576,125 pairs in 101.8s. Signed V4 routes cover 240,400 owners; joint ranker blocked on full scored tapes."
+status: completed
+result: "All four V7 and Physics-v5 complement checkpoints sealed on 240,400 signed V4 owners. Fixed H1 V7 slate Physics MRR@25 .57580 vs .18863 (+.38717 [.31272,.46402]). No full paired ranker tape issued."
 topics: neural-ranker, training-recipe, retrieval-recall, eval-protocol, shortcut-leakage
 parent: 2026-11-28_ranker-union_served-slate.md
 scratch: data/tmp/ranker_union_20261128/
@@ -615,3 +615,19 @@ guarded Physics-v5 teacher endpoints. These are fixed-dose
 producer fits. No candidate score tape or ranker plateau
 was inferred from them.
 [Fold 3 result](../../data/tmp/ranker_union_20261128/physics-v5/fit3/result.json).
+
+### Four V7 teachers sealed
+
+All four V7 sequences and blind source calibrations are
+hash-verified. Across 16 accepted fits they used 69,512
+updates and 2,471.74 captured GPU-s (3,058.6 scoped seconds
+excluding failed setup attempts and source encodes). Each
+final V7 endpoint used six complete complement passes. Its
+warm wall averaged 28.57 / 46.81 / 35.68 / 48.12 ms/update
+across folds, with sampled GPU busy 38.4 / 25.1 / 31.7 /
+25.2% and 4.43 GiB peak device memory each. The source
+calibrations used 259 / 264 / 262 / 251 guarded query bags.
+No recipient V7 candidate score tape or joint ranker fit
+was issued from these producer endpoints.
+[Teacher manifest](../../data/tmp/ranker_union_20261128/v7-teachers/manifest.json) ·
+[Runtime summary](../../data/tmp/ranker_union_20261128/v7-teachers/runtime-summary.json).

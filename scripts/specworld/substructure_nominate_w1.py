@@ -152,14 +152,35 @@ def truth_rows(rows: pl.DataFrame, queries: pl.DataFrame, rank: pl.Expr) -> pl.D
             .group_by("qid", "metric_key").agg(rank.cast(pl.UInt32).min().alias("rank")))
 
 
+def archived_writer(queries: pl.DataFrame, inputs: Inputs) -> pl.DataFrame:
+    """Read the existing blind Writer V5 prefix on the archived query support."""
+    from scripts.specworld.w1_c3_seed_roles import V5_SHA, V5_TAPE
+
+    path = inputs.bind(Path("data") / V5_TAPE, V5_SHA)
+    rows = (pl.read_parquet(path, columns=["qid", "ik14", "gen_score"])
+            .with_row_index("archive_row").with_columns(pl.col("qid").cast(queries.schema["qid"]))
+            .join(queries.select("qid"), on="qid", how="semi")
+            .filter(pl.col("gen_score").is_finite())
+            .rename({"ik14": "metric_key"})
+            .sort(["qid", "gen_score", "archive_row"], descending=[False, True, False])
+            .unique(["qid", "metric_key"], keep="first", maintain_order=True)
+            .with_columns(source_rank=pl.col("metric_key").cum_count().over("qid").cast(pl.UInt32))
+            .filter(pl.col("source_rank") <= 16))
+    if not rows.select(pl.col("metric_key").str.contains(r"^[A-Z]{14}$").fill_null(False).all()).item():
+        raise ValueError("archived Writer V5 offer lacks a valid exact metric key")
+    return rows.select("qid", "metric_key", "source_rank")
+
+
 def proposal_reports(
     queries: pl.DataFrame, legacy: pl.DataFrame, v7: pl.DataFrame, weights: pl.DataFrame, draws: int = 5000,
+    *, writer: pl.DataFrame | None = None,
 ) -> dict:
     legacy = legacy.filter("ok")
     archived = truth_rows(legacy, queries, pl.col("rank") + 1)
     catalogue = truth_rows(legacy.filter("catalogue"), queries, pl.col("rank") + 1)
     generated = truth_rows(legacy.filter("generated_offer"), queries, pl.col("rank") + 1)
     source_truth = truth_rows(v7, queries, pl.col("source_rank"))
+    writer_truth = None if writer is None else truth_rows(writer, queries, pl.col("source_rank"))
     keys = ["qid", "metric_key"]
     results = {}
     for limit in LIMITS:
@@ -184,11 +205,24 @@ def proposal_reports(
         report["class_recall"] = by_class.group_by("cls").agg(
             pl.len().alias("queries"), *(pl.col(arm).sum().alias(f"{arm}_hits") for arm in ("union", *controls)),
         ).sort("cls").to_dicts()
+        if writer_truth is not None:
+            additions = writer_truth.join(union, on=keys, how="anti").with_columns(pl.col("rank") + limit + 128)
+            combined = pl.concat((union, additions))
+            overlay = paired_report(queries, combined, {"without_writer": union}, chemistry_weights=weights,
+                                    board_class_mix=True, cohort="w1-disj", draws=draws,
+                                    rank_columns={"candidate": "rank", "without_writer": "rank"})
+            report["writer_v5_archive_overlay"] = {
+                "covered_queries": writer["qid"].n_unique(), "offers": len(writer),
+                "incremental_truths": additions.join(queries.select("qid", "cls"), on="qid", validate="1:1")
+                .group_by("cls").len().sort("cls").to_dicts(),
+                **{endpoint: {k: v for k, v in overlay[endpoint]["metrics"].items() if "recall" in k}
+                   for endpoint in ("plain", "board_class_mix", "board_chemistry")},
+            }
         results[str(limit)] = report
     return results
 
 
-def read_w1(prep: Path, nomination: Path) -> dict:
+def read_w1(prep: Path, nomination: Path, *, writer_archive: bool = False) -> dict:
     inputs = Inputs()
     queries, archive_rows = archive(inputs)
     archive_digests = inputs.digests.copy()
@@ -226,13 +260,14 @@ def read_w1(prep: Path, nomination: Path) -> dict:
         raise ValueError("W1 nomination offer tally differs from the score seal")
     validate_v7(v7, prepared, mask, seal["limit"])
     weights = pl.read_parquet(inputs.bind(CHEMISTRY, CHEMISTRY_SHA))
+    writer = archived_writer(queries, inputs) if writer_archive else None
     matches = prepared.join(queries.select(*QUERY, "truth_formula"), on=QUERY, validate="1:1")
     result = {
         "archive_nomination": "frozen historical multi-reader W1 K128",
         "scope": "W1 donor-disjoint held proposal diagnostic",
         "queries": queries.height, "queries_without_v7_formula": prepared["formula"].null_count(),
         "formula_matches": matches.select((pl.col("formula") == pl.col("truth_formula")).sum()).item(),
-        "legacy_c3_generated_hits": hits, "recall": proposal_reports(queries, legal, v7, weights),
+        "legacy_c3_generated_hits": hits, "recall": proposal_reports(queries, legal, v7, weights, writer=writer),
         "inputs": inputs.digests,
     }
     receipt.write(nomination / "w1-recall.json", result)
@@ -247,6 +282,7 @@ def main() -> None:
     read = stages.add_parser("read")
     read.add_argument("--prep", required=True, type=unsealed_path)
     read.add_argument("--nomination", required=True, type=unsealed_path)
+    read.add_argument("--writer-archive", action="store_true", help="measure support of the historical blind V5 prefix")
     args = vars(parser.parse_args())
     stage = args.pop("stage")
     report = (prepare_w1 if stage == "prepare" else read_w1)(**args)

@@ -4625,3 +4625,10 @@ cited by the experiment. `scripts.specworld.train_physics_v6` and
 receipt, per-window telemetry, exact schedule and 22.46 MB best probe EMA as
 research artifacts. The endpoint guard requires two stale probe passes.
 This run exited at one stale pass and supplied no held score release.
+
+The W1 archive's sealed `encoded/` output stores 56.10 MB of frozen
+V7 bit slopes for 1,712 physical formula lanes. `score/` contains
+12.76 MB of V7 candidate offers and a proposal-only paired recall
+receipt with the independently issued archival Writer V5 support.
+The score pass uses the shared metric-key store.
+[Paired receipt](../data/tmp/ranker_union_20261128/w1-archive-union/score/w1-recall.json).
