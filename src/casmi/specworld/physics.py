@@ -1,19 +1,27 @@
 """Exact ion evidence, residual peak compatibility, and atom-level discrepancy."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import torch
 from torch import nn
 from torch.nn import functional as F
 
 from casmi.chem import ELECTRON, ELEMENT_INDEX, ELEMENT_MASSES
-from casmi.forward.data import MATCH_ABS, MATCH_PPM
+from casmi.data.domains import DOMAIN_INDEX, DOMAINS
+from casmi.forward.data import MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES
+from casmi.forward.model import LOGIT_CAP, NOISE_GATE_BOUND, ForwardConfig, PeakNoise
 from casmi.neuralms.isotopes import IsotopeEnvelope
-from casmi.specworld.contracts import MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
+from casmi.specworld.contracts import MolBatch, MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
+from casmi.specworld.fragment_cascade import CutCascadeEncoder
+from casmi.specworld.ion_match import aggregate_ions, project_peak_credit
 
 N_ELEMENTS = len(ELEMENT_MASSES)
-H = ELEMENT_INDEX["H"]
+HYDROGEN = ELEMENT_INDEX["H"]
+OXYGEN = ELEMENT_INDEX["O"]
+N_VARIANTS = 5 * 3 * 2
 SCAN_STRIDE = 65_536
 
 
@@ -31,6 +39,9 @@ class PhysicsChemistry:
     scan_charge: torch.Tensor
     scan_pmz: torch.Tensor
     scan_delta: torch.Tensor
+    scan_ce: torch.Tensor | None = None
+    peak_features: torch.Tensor | None = None
+    scan_domain: torch.Tensor | None = None
 
     def validate(self, b, k, f, p) -> None:
         if self.scan_charge.ndim != 2 or self.scan_charge.shape[0] != b or self.scan_charge.shape[1] < 1:
@@ -48,8 +59,30 @@ class PhysicsChemistry:
         for tensor in (self.frag_counts, self.peak_scan_id, self.scan_charge, self.scan_delta):
             if tensor.dtype not in (torch.int8, torch.int16, torch.int32, torch.int64, torch.uint8):
                 raise ValueError("element counts, scan IDs, and charge require integer tensors")
+        if self.scan_ce is not None and (
+            self.scan_ce.ndim != 3 or self.scan_ce.shape[:2] != (b, s) or not self.scan_ce.is_floating_point()
+        ):
+            raise ValueError("collision energies must have shape (B,S,C)")
+        if self.peak_features is not None and (
+            self.peak_features.shape != (b, p, N_PEAK_FEATURES) or not self.peak_features.is_floating_point()
+        ):
+            raise ValueError("peak noise features must have shape (B,P,N_PEAK_FEATURES)")
+        if self.scan_domain is not None and (
+            self.scan_domain.shape != (b, s) or self.scan_domain.is_floating_point() or self.scan_domain.dtype == torch.bool
+        ):
+            raise ValueError("scan domain requires integer shape (B,S)")
         if not self.scan_pmz.is_floating_point():
             raise ValueError("scan precursor m/z requires a floating tensor")
+
+
+class EncodedFragments(NamedTuple):
+    mass: torch.Tensor
+    membership: torch.Tensor
+    valid: torch.Tensor
+    key: torch.Tensor
+
+    def select(self, rows: torch.Tensor) -> EncodedFragments:
+        return EncodedFragments(*(value.index_select(0, rows) for value in self))
 
 
 def nearest_centroids(peak_mz, peak_scan, peak_valid, ion_mz):
@@ -83,6 +116,28 @@ def nearest_centroids(peak_mz, peak_scan, peak_valid, ion_mz):
 
 
 
+class PaddedPeakNoise(PeakNoise):
+    """V4 noise head over padded physical scans, excluding masked centroids from pooling."""
+
+    def forward(self, features, scan, condition, valid):
+        with torch.autocast(features.device.type, enabled=False):
+            dim = self.peak_in.out_features
+            index = scan[..., None].expand(-1, -1, dim)
+            h = self.peak_in(features.float()) + self.cond_in(condition.float()).gather(1, index)
+            count = h.new_zeros(condition.shape[:2]).scatter_add(1, scan, valid.float()).clamp_min(1.)
+            for norm, mlp in zip(self.norms, self.mlps, strict=True):
+                x = norm(h)
+                pool_shape = (*condition.shape[:2], dim)
+                mean = x.new_zeros(pool_shape).scatter_add(1, index, x.masked_fill(~valid[..., None], 0.))
+                mean = mean / count[..., None]
+                top = x.new_full(pool_shape, -torch.inf).scatter_reduce(
+                    1, index, x.masked_fill(~valid[..., None], -torch.inf), "amax",
+                )
+                top = top.masked_fill(~top.isfinite(), 0.)
+                h = h + mlp(torch.cat((x, mean.gather(1, index), top.gather(1, index)), -1))
+            return self.out(self.ln(h)).squeeze(-1)
+
+
 class HybridFragPhysics(nn.Module):
     """Standalone Module 2 operating on the shared MolState and SpecAnalogState."""
 
@@ -93,20 +148,30 @@ class HybridFragPhysics(nn.Module):
         self.cfg = cfg
         self.width = width
         self.frag_key = nn.Linear(cfg.d_model, width, bias=False)
-        self.scan_query = nn.Linear(cfg.d_model, width, bias=False)
+        self.cut_cascade = CutCascadeEncoder(cfg.d_model, width)
+        self.acquisition = nn.Sequential(nn.Linear(N_ELEMENTS + 8, width), nn.SiLU(), nn.Linear(width, width))
+        self.acq_domain = nn.Embedding(len(DOMAINS), width)
+        nn.init.zeros_(self.acq_domain.weight)
+        self.offset_ppm = nn.Parameter(torch.zeros(len(DOMAINS), 2))
+        self.log_sigma_ppm = nn.Parameter(torch.full((len(DOMAINS),), math.log(4.)))
+        self.log_sigma_abs = nn.Parameter(torch.tensor(math.log(5e-4)))
         self.fragment_bias = nn.Linear(width, 1)
-        self.carrier_query = nn.Linear(N_ELEMENTS + 1, width, bias=False)
-        self.carrier_bias = nn.Parameter(torch.tensor(0.))
-        self.noise_logit = nn.Parameter(torch.tensor(-1.5))
+        self.variant = nn.Linear(width, N_VARIANTS)
+        self.modulate = nn.Linear(width, width)
+        self.peak_noise = PaddedPeakNoise(ForwardConfig(d_model=width, noise_dim=24, noise_layers=1))
+        items = torch.arange(N_VARIANTS)
+        self.register_buffer("carrier_ix", items.remainder(2), persistent=False)
+        self.register_buffer("h_shift", items // 6 - 2, persistent=False)
+        self.register_buffer("water_loss", items // 2 % 3, persistent=False)
         self.atom_key = nn.Linear(cfg.d_model, width, bias=False)
         self.peak_query = nn.Linear(cfg.d_model, width, bias=False)
         self.atom_value = nn.Linear(cfg.d_model, width, bias=False)
         self.register_buffer("mass_table", torch.tensor(ELEMENT_MASSES), persistent=False)
-        self.register_buffer("proton", F.one_hot(torch.tensor(H), N_ELEMENTS), persistent=False)
+        self.register_buffer("proton", F.one_hot(torch.tensor(HYDROGEN), N_ELEMENTS), persistent=False)
         self.register_buffer("frequencies", torch.logspace(-2.7, -.6, width // 2), persistent=False)
         self.isotopes = IsotopeEnvelope()
 
-    def validate_inputs(self, mol, spec, frag_mass, frag_mask, frag_valid, chemistry):
+    def validate_inputs(self, mol, spec, frag_mass, frag_mask, frag_valid, chemistry, geometry):
         mol.validate(self.cfg)
         spec.validate(self.cfg)
         b, k, a = mol.atom_mask.shape
@@ -138,61 +203,144 @@ class HybridFragPhysics(nn.Module):
         if chemistry is not None:
             chemistry.validate(b, k, f, p)
 
+        if geometry is not None:
+            fields = (geometry.frag_formula, geometry.frag_cut_edges, geometry.frag_parent, geometry.frag_complement)
+            if geometry.frag_cuts is None:
+                if any(value is not None for value in fields):
+                    raise ValueError("partial fragment cascade geometry")
+            elif (geometry.frag_cuts.shape != (b, k, f)
+                  or any(value is None or value.shape[:3] != (b, k, f) for value in fields)):
+                raise ValueError("fragment cascade geometry must align with fragment slots")
+
+    @staticmethod
+    def domain(chemistry):
+        if chemistry.scan_domain is None:
+            return torch.full_like(chemistry.scan_charge, DOMAIN_INDEX["unknown"], dtype=torch.long)
+        domain = chemistry.scan_domain.long()
+        return torch.where((domain >= 0) & (domain < len(DOMAINS)), domain, DOMAIN_INDEX["unknown"])
+
+    def measurement(self, chemistry):
+        if chemistry is None:
+            return None
+        domain = self.domain(chemistry)
+        mode = (chemistry.scan_charge > 0).long()
+        offset = self.offset_ppm[domain, mode].clamp(-25., 25.)
+        sigma_ppm = self.log_sigma_ppm[domain].clamp(math.log(.25), math.log(40.))
+        sigma_abs = self.log_sigma_abs.clamp(math.log(5e-5), math.log(.01)).expand_as(offset)
+        return offset, sigma_ppm, sigma_abs
+
+    def acquisition_context(self, charge, pmz, delta, ce=None):
+        """Candidate- and observation-independent physical acquisition features."""
+        pmz = pmz.float().clamp_min(0.)
+        charge = charge.float()
+        if ce is None:
+            energy = pmz.new_zeros((*pmz.shape, 4))
+        else:
+            known = ce.isfinite()
+            count = known.sum(-1).float()
+            x = ce.float().masked_fill(~known, 0.) / 100
+            mean = x.sum(-1) / count.clamp_min(1.)
+            square = x.square().sum(-1) / count.clamp_min(1.)
+            energy = torch.stack((mean, (square - mean.square()).clamp_min(0.), count / 6, count > 0), -1)
+        features = torch.stack((charge / 2, charge.sign(), pmz / 500, pmz.log1p() / 8), -1)
+        return self.acquisition(torch.cat((delta.float(), features, energy), -1))
+
     def spectrum_context(self, spec, chemistry):
         if chemistry is None:
             peak_scan = torch.zeros_like(spec.peak_mz, dtype=torch.long)
             scan_pmz = spec.precursor_mz[:, None]
+            charge = torch.ones_like(scan_pmz, dtype=torch.long)
+            delta = torch.zeros((*scan_pmz.shape, N_ELEMENTS), device=scan_pmz.device)
+            acq = self.acquisition_context(charge, scan_pmz, delta)
         else:
             peak_scan = chemistry.peak_scan_id.long()
             scan_pmz = chemistry.scan_pmz
+            acq = self.acquisition_context(chemistry.scan_charge, scan_pmz, chemistry.scan_delta, chemistry.scan_ce)
+            acq = acq + self.acq_domain(self.domain(chemistry)).to(acq.dtype)
         s = scan_pmz.shape[1]
         peak_scan = peak_scan.clamp(0, s - 1)
         w = spec.peak_intensity.float().clamp_min(0).masked_fill(~spec.peak_valid, 0.)
         totals = w.new_zeros((len(w), s)).scatter_add(1, peak_scan, w)
         w = w / totals.gather(1, peak_scan).clamp_min(1e-12)
-        weighted = (spec.h_peak.float() * w[..., None]).masked_fill(~spec.peak_valid[..., None], 0.)
-        context = weighted.new_zeros((len(w), s, weighted.shape[-1])).scatter_add(
-            1, peak_scan[..., None].expand_as(weighted), weighted,
-        )
         active = totals > 0
-        return peak_scan, scan_pmz, w, context, active
+        return peak_scan, scan_pmz, w, acq, active
 
-    def ions(self, frag_mass, frag_key, context, frag_valid, active, chemistry):
-        # Condition-specific logits over neutral-fragment pathways, before carrier and isotope splitting.
-        logits = self.fragment_bias(frag_key).squeeze(-1)[:, :, None].float()
-        q = self.scan_query(context)
-        logits = logits + torch.einsum("bsd,bkfd->bksf", q, frag_key).float() / self.width**.5
-        valid = frag_valid[:, :, None, :] & active[:, None, :, None]
+    def ions(self, frag_mass, frag_key, acquisition, frag_valid, chemistry):
+        """Monoisotopic item geometry plus a factorized fixed isotope envelope."""
+        gate = self.modulate(acquisition).tanh()
+        state = frag_key[:, :, None] * (1 + gate[:, None, :, None])
+        logits = self.fragment_bias(state).float()
         if chemistry is None:
-            mass = frag_mass.double()[:, :, None, :, None, None]
-            isotope_p = torch.ones_like(mass, dtype=torch.float32)
-            lex = logits[..., None]
-            item_valid = valid[..., None]
+            mass = frag_mass.double()[:, :, None, :, None]
+            valid = frag_valid[:, :, None, :, None]
+            isotope = logits.new_ones((*mass.shape[:-1], 2, 1))
+            shifts = frag_mass.new_zeros((mass.shape[0], 1, 1))
         else:
             charge = chemistry.scan_charge
             z = charge.abs().clamp_min(1)
-            default = charge[..., None] * self.proton
-            distinct = (default != chemistry.scan_delta).any(-1)
-            delta = torch.stack((default, chemistry.scan_delta), -2)
-            counts = chemistry.frag_counts[:, :, None, :, None] + delta[:, None, :, None]
-            item_valid = (counts >= 0).all(-1) & valid[..., None] & (charge != 0)[:, None, :, None, None]
-            retained = torch.stack((torch.ones_like(distinct), distinct), -1)
-            item_valid = item_valid & retained[:, None, :, None]
-            carrier = torch.cat((chemistry.scan_delta.float(), charge[..., None].float()), -1)
-            carrier = torch.einsum("bsd,bkfd->bksf", self.carrier_query(carrier), frag_key).float()
-            retain = carrier / self.width**.5 + self.carrier_bias
-            lex = logits[..., None] + torch.stack((torch.zeros_like(retain), retain), -1)
-            mass = frag_mass.double()[:, :, None, :, None] + (delta.double() * self.mass_table).sum(-1)[:, None, :, None]
-            mass = (mass - charge[:, None, :, None, None] * ELECTRON) / z[:, None, :, None, None]
-            mass = mass[..., None] + self.isotopes.shift.double() / z[:, None, :, None, None, None]
-            isotope_p = self.isotopes(counts.clamp_min(0))
-        item_valid = item_valid & (mass[..., 0] > 0)
-        b, k, s = lex.shape[:3]
-        logits = lex.masked_fill(~item_valid, -torch.inf).flatten(-2)
-        background = self.noise_logit.expand(b, k, s, 1)
-        normalized = torch.cat((logits, background), dim=-1).softmax(-1)
-        intensity = normalized[..., :-1].view_as(lex)
-        return mass, intensity[..., None] * isotope_p, intensity.sum(-1), normalized[..., -1]
+            proton = charge[..., None] * self.proton
+            delta = torch.stack((proton, chemistry.scan_delta), -2)
+            distinct = (proton != chemistry.scan_delta).any(-1)
+            carrier_ok = torch.stack((torch.ones_like(distinct), distinct), -1)
+            carrier_counts = chemistry.frag_counts[:, :, None, :, None] + delta[:, None, :, None]
+            carrier_h = carrier_counts[..., HYDROGEN].index_select(-1, self.carrier_ix)
+            carrier_o = carrier_counts[..., OXYGEN].index_select(-1, self.carrier_ix)
+            item_h = carrier_h + self.h_shift - 2 * self.water_loss
+            item_o = carrier_o - self.water_loss
+            other_ok = ((carrier_counts[..., :HYDROGEN] >= 0).all(-1)
+                        & (carrier_counts[..., HYDROGEN + 1:OXYGEN] >= 0).all(-1)
+                        & (carrier_counts[..., OXYGEN + 1:] >= 0).all(-1))
+            valid = ((item_h >= 0) & (item_o >= 0) & other_ok.index_select(-1, self.carrier_ix)
+                     & carrier_ok.index_select(-1, self.carrier_ix)[:, None, :, None]
+                     & frag_valid[:, :, None, :, None] & (charge != 0)[:, None, :, None, None])
+            carrier_mass = (delta.double() * self.mass_table).sum(-1).index_select(-1, self.carrier_ix)
+            neutral_loss = self.water_loss * (2 * self.mass_table[HYDROGEN] + self.mass_table[OXYGEN])
+            offset = carrier_mass + self.h_shift * self.mass_table[HYDROGEN] - neutral_loss
+            mass = (frag_mass.double()[:, :, None, :, None] + offset[:, None, :, None]
+                    - charge[:, None, :, None, None] * ELECTRON) / z[:, None, :, None, None]
+            pmz = chemistry.scan_pmz[:, None, :, None, None]
+            limit = pmz + (MATCH_PPM * 1e-6 * pmz).clamp_min(MATCH_ABS)
+            valid = valid & (mass > 1.) & (mass <= limit)
+            logits = logits + self.variant(state).float()
+            # H transfer and water loss preserve exactly the modeled C/S/Cl/Br counts.
+            isotope = self.isotopes(carrier_counts.clamp_min(0))
+            shifts = self.isotopes.shift.double() / z[..., None]
+        logits = LOGIT_CAP * (logits / LOGIT_CAP).tanh()
+        flat_valid = valid.flatten(-2)
+        soft_logits = logits.flatten(-2).masked_fill(~flat_valid, -torch.inf)
+        soft_logits = torch.where(flat_valid.any(-1, keepdim=True), soft_logits, 0.)
+        probs = soft_logits.softmax(-1).masked_fill(~flat_valid, 0.).view_as(logits)
+        return mass, probs, isotope, shifts
+
+    def noise_features(self, spec, pmz, w, scan, s):
+        """Contract-only fallback when the canonical registered peak sidecar is unavailable."""
+        peak = spec.peak_mz.float().masked_fill(~spec.peak_valid, 0.)
+        mass = pmz.gather(1, scan).float().clamp_min(1.)
+        loss = mass - peak
+        top = w.new_zeros((len(w), s)).scatter_reduce(1, scan, w, "amax").gather(1, scan).clamp_min(1e-8)
+        rel = (w / top).square()
+        count = w.new_zeros((len(w), s)).scatter_add(1, scan, spec.peak_valid.float()).gather(1, scan).clamp_min(1)
+        phase, loss_phase = (peak * (2 * torch.pi)), (loss * (2 * torch.pi))
+        tol = (mass * (MATCH_PPM * 1e-6)).clamp_min(MATCH_ABS)
+        zero = torch.zeros_like(peak)
+        return torch.stack((
+            peak / mass, loss / 100, (peak.clamp_min(1.) / 100).log(), rel, rel.clamp_min(1e-6).log() / 5,
+            1 - rel, count.log() / 5, zero, zero, phase.sin(), phase.cos(), loss_phase.sin(), loss_phase.cos(),
+            loss.abs() <= tol,
+        ), -1)
+
+    def calibrated_likelihood(self, spec, peak_density, scan, pmz, w, acq, active, chemistry):
+        s = pmz.shape[1]
+        features = None if chemistry is None else chemistry.peak_features
+        if features is None:
+            features = self.noise_features(spec, pmz, w, scan, s)
+        features = features.masked_fill(~spec.peak_valid[..., None], 0.)
+        gate = self.peak_noise(features, scan, acq, spec.peak_valid)
+        gate = NOISE_GATE_BOUND * (gate / NOISE_GATE_BOUND).tanh()
+        log_range = (pmz.gather(1, scan).float() + 2).clamp_min(2).log()
+        signal = peak_density.clamp_min(1e-30).log() + log_range[:, None]
+        log_bf = torch.logaddexp(signal + F.logsigmoid(-gate[:, None]), F.logsigmoid(gate[:, None]))
+        return (log_bf * w[:, None]).sum(-1) / active.sum(-1, keepdim=True).clamp_min(1.)
 
     def rope(self, x, mass):
         phase = mass.float()[..., None] * self.frequencies
@@ -200,7 +348,7 @@ class HybridFragPhysics(nn.Module):
         left, right = x.chunk(2, -1)
         return torch.cat((left * cos - right * sin, right * cos + left * sin), -1)
 
-    def continuous(self, mol, spec, frag_mass, membership, peak_scan, scan_pmz, residual, active):
+    def continuous(self, mol, spec, frag_mass, membership, peak_scan, scan_pmz, residual, w, active):
         # Fragment incidence provides a mass coordinate per atom without learned candidate metadata.
         # Compute fragment->atom mass sum strictly outside FP16 autocast (sum of ~500 Da x 500 frags overflows FP16 max 65504!).
         with torch.amp.autocast(device_type=frag_mass.device.type, enabled=False):
@@ -222,15 +370,19 @@ class HybridFragPhysics(nn.Module):
             query, key, self.atom_value(atom), attn_mask=safe_atom_mask[:, :, None],
         )
         # A normalized cross-read prevents larger molecules getting credit merely for more atom slots.
-        affinity = (attended.float() * read[:, None].float()).sum(-1) / self.width**.5
-        value = 2 * affinity.tanh() * residual.clamp_min(0)
+        affinity = ((attended.float() * read[:, None].float()).sum(-1) / self.width**.5).tanh()
+        peak_valid = spec.peak_valid[:, None]
+        scan = peak_scan[:, None].expand_as(affinity)
+        # TIC weighting makes an entirely unexplained scan neutral for each candidate.
+        mean = affinity.new_zeros((*affinity.shape[:2], scan_pmz.shape[1])).scatter_add(
+            -1, scan, affinity * w[:, None],
+        )
+        centered = (affinity - mean.gather(-1, scan)).masked_fill(~peak_valid, 0.)
+        value = 2 * centered * residual.clamp_min(0)
         return value.sum(-1) / active.sum(-1, keepdim=True).clamp_min(1)
 
-    def forward(
-        self, mol: MolState, spec: SpecAnalogState, frag_mass: torch.Tensor,
-        frag_mask: torch.Tensor, frag_valid: torch.Tensor, *, chemistry: PhysicsChemistry | None = None,
-    ) -> PhysicsOut:
-        self.validate_inputs(mol, spec, frag_mass, frag_mask, frag_valid, chemistry)
+    def encode_fragments(self, mol, frag_mass, frag_mask, frag_valid, counts=None, geometry=None):
+        """All candidate-side fragment computation shared by real and null acquisitions."""
         membership = frag_mask & mol.atom_mask[:, :, None]
         valid = frag_valid & mol.cand_valid[..., None] & membership.any(-1) & (frag_mass > 0)
         if mol.frag_valid is not None:
@@ -246,34 +398,42 @@ class HybridFragPhysics(nn.Module):
             h = mol.h_frag
         h = h.masked_fill(~valid[..., None], 0.)
         key = self.frag_key(h)
-        peak_scan, scan_pmz, w, context, active = self.spectrum_context(spec, chemistry)
-        ion_mz, ion_p, frag_p, noise_p = self.ions(frag_mass, key, context, valid, active, chemistry)
-        indexes, hits = nearest_centroids(spec.peak_mz, peak_scan, spec.peak_valid, ion_mz)
-        peak_p = ion_p.new_zeros((*mol.cand_valid.shape, w.shape[-1])).scatter_add(
-            -1, indexes.flatten(2), (ion_p * hits).flatten(2),
-        )
-        w = w[:, None].expand_as(peak_p)
-        residual = w - peak_p
-        exposure = active.sum(-1, keepdim=True).clamp_min(1)
-        matched = (ion_p * hits).sum((-1, -2))
-        missing_frag = (frag_p - matched).clamp_min(0.)
+        if geometry is not None and geometry.frag_cuts is not None:
+            key = self.cut_cascade(key, mol, membership, valid, counts, geometry)
+        return EncodedFragments(frag_mass, membership, valid, key)
+
+    def forward(
+        self, mol: MolState, spec: SpecAnalogState, frag_mass: torch.Tensor,
+        frag_mask: torch.Tensor, frag_valid: torch.Tensor, *, chemistry: PhysicsChemistry | None = None,
+        atom_map: bool = True, geometry: MolBatch | None = None, fragments: EncodedFragments | None = None,
+    ) -> PhysicsOut:
+        self.validate_inputs(mol, spec, frag_mass, frag_mask, frag_valid, chemistry, geometry)
+        if fragments is None:
+            counts = None if chemistry is None else chemistry.frag_counts
+            fragments = self.encode_fragments(mol, frag_mass, frag_mask, frag_valid, counts, geometry)
+        frag_mass, membership, valid, key = fragments
+
+        peak_scan, scan_pmz, w, acquisition, active = self.spectrum_context(spec, chemistry)
+        ion_mz, ion_p, isotope, isotope_shift = self.ions(frag_mass, key, acquisition, valid, chemistry)
+        ion_inputs = (ion_mz, ion_p, isotope, isotope_shift, spec.peak_mz, peak_scan, spec.peak_valid)
+        peak_p, matched, density = aggregate_ions(*ion_inputs, measurement=self.measurement(chemistry))
+        residual = w[:, None] - peak_p
+        exposure = active.sum(-1, keepdim=True).clamp_min(1.)
+        frag_p = ion_p.sum(-1)
+        missing_frag = (frag_p - matched.sum(-1)).clamp_min(0.) * active[:, None, :, None]
         missing = missing_frag.sum((-1, -2)) / exposure
-
-        # Credit an atom only for the observed part of a matched ion's prediction.
-        credit = (w / peak_p.clamp_min(1e-12)).clamp_max(1.)
-        credit = credit.gather(-1, indexes.flatten(2)).view_as(ion_p)
-        explained = (ion_p * hits * credit).sum((-1, -2))
-        with torch.amp.autocast(device_type=mol.h_atom.device.type, enabled=False):
-            atom_share = membership.float() / membership.sum(-1, keepdim=True).clamp_min(1.)
-            fragment_error = (missing_frag.float() - explained.float()).sum(2) / exposure[..., None].float()
-            atom_error = (fragment_error.unsqueeze(-2) @ atom_share).squeeze(-2).float()
-
-        pmz = scan_pmz.gather(1, peak_scan).float()
-        tolerance = (spec.peak_mz.float() * (MATCH_PPM * 1e-6)).clamp_min(MATCH_ABS)
-        noise_width = (2 * tolerance / pmz.clamp_min(1.)).clamp_max(1.).masked_fill(~spec.peak_valid, 0.)
-        noise = noise_p.gather(-1, peak_scan[:, None].expand_as(peak_p)) * noise_width[:, None]
-        ll_2cut = ((peak_p + noise).clamp_min(1e-20).log() * w).sum(-1) / exposure
-        ll_unexplained = self.continuous(mol, spec, frag_mass, membership, peak_scan, scan_pmz, residual, active)
+        if atom_map:
+            supported = peak_p > 0
+            credit = (w[:, None] / torch.where(supported, peak_p, 1.)).clamp_max(1.).masked_fill(~supported, 0.)
+            explained = project_peak_credit(*ion_inputs, credit).sum(-1)
+            with torch.amp.autocast(device_type=mol.h_atom.device.type, enabled=False):
+                atom_share = membership.float() / membership.sum(-1, keepdim=True).clamp_min(1.)
+                fragment_error = (missing_frag.float() - explained.float()).sum(2) / exposure[..., None].float()
+                atom_error = (fragment_error.unsqueeze(-2) @ atom_share).squeeze(-2).float()
+        else:
+            atom_error = torch.zeros_like(mol.atom_mask, dtype=torch.float32)
+        ll_2cut = self.calibrated_likelihood(spec, density, peak_scan, scan_pmz, w, acquisition, active, chemistry)
+        ll_unexplained = self.continuous(mol, spec, frag_mass, membership, peak_scan, scan_pmz, residual, w, active)
         valid_cand = mol.cand_valid
         ll_2cut = ll_2cut.masked_fill(~valid_cand, 0.)
         ll_unexplained = ll_unexplained.masked_fill(~valid_cand, 0.)
@@ -283,22 +443,27 @@ class HybridFragPhysics(nn.Module):
 
 def physics_loss(
     real: PhysicsOut, wrong: PhysicsOut | None, cand_valid: torch.Tensor, target: torch.Tensor,
-    *, wrong_valid: torch.Tensor | None = None, swap_weight: float = .5,
+    *, wrong_valid: torch.Tensor | None = None, wrong_rows: torch.Tensor | None = None, swap_weight: float = 1.5,
 ) -> dict[str, torch.Tensor]:
-    """Joint physical NLL, same-formula discrimination, and a wrong-spectrum null."""
+    """Joint exact NLL, same-formula discrimination, and signed wrong-spectrum control."""
     l_gen = -real.ll_2cut.gather(1, target[:, None]).mean()
     l_contrast = F.cross_entropy(real.ll_total.masked_fill(~cand_valid, -torch.inf), target)
     l_swap = l_contrast.new_zeros(())
     if wrong is not None:
+        true_scores, true_residual = real.ll_total.detach(), real.ll_unexplained.detach()
+        if wrong_rows is not None:
+            cand_valid = cand_valid[wrong_rows]
+            true_scores, true_residual = true_scores[wrong_rows], true_residual[wrong_rows]
         valid = cand_valid if wrong_valid is None else cand_valid & wrong_valid
+        count = valid.sum(-1).clamp_min(1)
 
         def variance(values):
-            count = valid.sum(-1).clamp_min(1)
             mean = values.masked_fill(~valid, 0.).sum(-1) / count
             return (values - mean[:, None]).square().masked_fill(~valid, 0.).sum(-1) / count
 
         eligible = valid.sum(-1) > 1
-        ratio = variance(wrong.ll_total) / variance(real.ll_total.detach()).clamp_min(.25)
-        l_swap = (ratio.log1p() * eligible).sum() / eligible.sum().clamp_min(1)
+        total = (variance(wrong.ll_total) / variance(true_scores).clamp_min(.25)).log1p()
+        residual = (variance(wrong.ll_unexplained) / variance(true_residual).clamp_min(.05)).log1p()
+        l_swap = ((total + residual) * eligible).sum() / eligible.sum().clamp_min(1)
     return {"loss": l_gen + l_contrast + swap_weight * l_swap, "l_gen": l_gen,
             "l_contrast": l_contrast, "l_swap": l_swap}

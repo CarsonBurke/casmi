@@ -1,4 +1,4 @@
-"""Profile and fit the isolated SpecWorld physics component on the signed V4 corpus."""
+"""Fit the SpecWorld trunks and hybrid physics on the signed V4 corpus."""
 
 from __future__ import annotations
 
@@ -18,119 +18,76 @@ import polars as pl
 import torch
 from torch import nn
 
-from casmi import receipt, usage
+from casmi import compile_cache, receipt, usage
 from casmi.checkpoint import save_atomic, to_cpu
-from casmi.chem import ELEMENTS
 from casmi.cuda_graph import use_blocking_sync, use_expandable_segments
-from casmi.forward.data import N_BOND_CODES
-from casmi.specworld.contracts import MolState, SpecAnalogState, SpecWorldConfig
+from casmi.specworld.contracts import SpecWorldConfig
+from casmi.specworld.fragment_geometry import FRAGMENT_GEOMETRY_FIELDS
 from casmi.specworld.physics import HybridFragPhysics, PhysicsChemistry, physics_loss
+from casmi.specworld.trunk import MolTrunk, SpecAnalogTrunk
 from casmi.training import EMA, lr_at
 from scripts.forward_v3.report import within_query_spearman
 from scripts.frag_physics.roster import Inputs
 from scripts.iso_unified.evaluate import expected_rr, paired
 
-FORMAT = "casmi-specworld-physics-component-v1"
-ADAPTER = "isolated-bond-message-and-peak-token-adapter"
+FORMAT = "casmi-specworld-physics-v3"
+ENCODERS = "shared-MolTrunk-and-SpecAnalogTrunk"
 PANELS = ("w1", "np500-table", "np500-table_perm", "np500-k128", "h1-k128")
 FORWARD_COLUMN = "forward_v3_ll"
 METRICS = ("l_gen", "l_contrast", "l_swap", "loss")
 PROFILE_STEPS = 20
 WARM_STEPS = 5
-ATOM_VOCAB = (len(ELEMENTS), 7, 5, 5, 2, 4, 10, 5, 7)
-
-
-def mean_valid(values, valid, dim):
-    return (values * valid.unsqueeze(-1)).sum(dim) / valid.sum(dim).clamp_min(1).unsqueeze(-1)
-
-
-class BondLayer(nn.Module):
-    def __init__(self, dim):
-        super().__init__()
-        self.norm = nn.LayerNorm(dim)
-        self.message = nn.Linear(dim, dim, bias=False)
-        self.update = nn.Sequential(nn.Linear(2 * dim, dim), nn.SiLU(), nn.Linear(dim, dim))
-        self.bond = nn.Embedding(N_BOND_CODES, 1)
-        nn.init.zeros_(self.bond.weight)
-
-    def forward(self, state, bond, atom_mask):
-        norm = self.norm(state)
-        usable = (bond > 0) & (bond < N_BOND_CODES - 1) & atom_mask[..., None, :]
-        w = self.bond(bond).squeeze(-1).float().exp().masked_fill(~usable, 0.)
-        w = w / w.sum(-1, keepdim=True).clamp_min(1.)
-        message = w.to(norm.dtype) @ self.message(norm)
-        return state + self.update(torch.cat((norm, message), -1))
-
-
-class ComponentInputs(nn.Module):
-    """Small randomly initialized encoders for a standalone Module 2 read."""
-
-    def __init__(self, cfg):
-        super().__init__()
-        d = cfg.d_model
-        self.cfg = cfg
-        self.atom = nn.ModuleList(nn.Embedding(v, d) for v in ATOM_VOCAB)
-        self.bonds = nn.ModuleList(BondLayer(d) for _ in range(2))
-        self.atom_norm = nn.LayerNorm(d)
-        self.peak = nn.Sequential(nn.Linear(25 + len(ELEMENTS), d), nn.SiLU(),
-                                  nn.Linear(d, d), nn.LayerNorm(d))
-        self.register_buffer("frequency", 2. ** torch.arange(4), persistent=False)
-
-    def molecules(self, batch):
-        x = sum(emb(batch.atom_feat[..., i].long()) for i, emb in enumerate(self.atom))
-        x = x / math.sqrt(len(self.atom))
-        bond = batch.bond_type.long() % N_BOND_CODES
-        for layer in self.bonds:
-            x = layer(x, bond, batch.atom_mask)
-        atoms = self.atom_norm(x) * batch.atom_mask[..., None]
-        pooling = mean_valid(atoms, batch.atom_mask, 2)
-        slots = pooling.new_zeros((*pooling.shape[:2], self.cfg.k_slots, self.cfg.d_slot))
-        return MolState(atoms, pooling, slots, batch.atom_mask, batch.cand_valid,
-                        batch.formula_id, batch.wl_hash)
-
-    def spectra(self, batch, charge, delta, native_ce):
-        index = batch.peak_scan_id.long()
-        primary = batch.scan_pmz.gather(1, index).float()
-        mz = batch.peak_mz.float().masked_fill(~batch.peak_valid, 0.)
-        nl = (primary - mz).clamp_min(0.)
-        finite = native_ce.isfinite()
-        values = native_ce.masked_fill(~finite, 0.)
-        n = finite.sum(-1)
-        ce = (values.sum(-1) / n.clamp_min(1)).gather(1, index) * .01
-        nce = n.gather(1, index).float()
-        z = charge.gather(1, index).float()
-        carrier = delta.gather(1, index[..., None].expand(-1, -1, len(ELEMENTS))).float()
-        angles = torch.stack((mz, nl), -1)[..., None] * self.frequency * .01
-        auxiliary = torch.stack((mz * .002, nl * .002, primary * .002, mz / primary.clamp_min(1.),
-                                 batch.peak_intensity.float(), ce, (nce == 0).float(), nce * .25, z), -1)
-        peak = self.peak(torch.cat((auxiliary, angles.sin().flatten(-2), angles.cos().flatten(-2), carrier), -1))
-        peak = peak * batch.peak_valid[..., None]
-        pooled = mean_valid(peak, batch.peak_valid, 1)
-        return SpecAnalogState(peak, pooled, peak.new_zeros((*peak.shape[:2], self.cfg.d_slot)),
-                               peak.new_zeros((*peak.shape[:2], 4)), batch.peak_valid,
-                               batch.peak_mz, batch.peak_intensity, batch.scan_pmz[:, 0])
 
 
 class PhysicsComponent(nn.Module):
     def __init__(self, cfg, width):
         super().__init__()
-        self.adapter = ComponentInputs(cfg)
+        self.mol_trunk = MolTrunk(cfg)
+        self.spec_trunk = SpecAnalogTrunk(cfg)
         self.physics = HybridFragPhysics(cfg, width=width)
 
-    def emit(self, state, batch):
+    def emit(self, state, batch, rows=None, *, query=None, atom_map=False, fragments=None):
         mol, spec = batch.mol, batch.spec
-        query = self.adapter.spectra(spec, batch.scan_charge, batch.scan_delta, batch.native_ce)
+        if query is None:
+            query = self.spec_trunk(spec)
+        counts = batch.frag_counts
+        frag_mass, frag_mask, frag_valid = mol.frag_mass, mol.frag_mask, mol.frag_valid
+        if rows is not None:
+            counts = counts.index_select(0, rows)
+            frag_mass = frag_mass.index_select(0, rows)
+            frag_mask = frag_mask.index_select(0, rows)
+            frag_valid = frag_valid.index_select(0, rows)
+            state = replace(
+                state, h_atom=state.h_atom.index_select(0, rows), h_mol=state.h_mol.index_select(0, rows),
+                psi_slots=state.psi_slots.index_select(0, rows), wl_hash=state.wl_hash.index_select(0, rows),
+                atom_mask=state.atom_mask.index_select(0, rows), cand_valid=state.cand_valid.index_select(0, rows),
+                formula_id=state.formula_id.index_select(0, rows),
+                h_frag=state.h_frag.index_select(0, rows), frag_valid=frag_valid,
+            )
+            if fragments is None:
+                mol = replace(mol, **{
+                    name: values.index_select(0, rows)
+                    for name in FRAGMENT_GEOMETRY_FIELDS if (values := getattr(mol, name)) is not None
+                })
+            else:
+                fragments = fragments.select(rows)
         chemistry = PhysicsChemistry(
-            frag_counts=batch.frag_counts,
+            frag_counts=counts,
             peak_scan_id=spec.peak_scan_id,
             scan_charge=batch.scan_charge,
             scan_pmz=spec.scan_pmz,
             scan_delta=batch.scan_delta,
+            scan_ce=batch.native_ce,
+            peak_features=batch.peak_features,
+            scan_domain=batch.scan_domain,
         )
-        return self.physics(state, query, mol.frag_mass, mol.frag_mask, mol.frag_valid, chemistry=chemistry)
+        return self.physics(
+            state, query, frag_mass, frag_mask, frag_valid, chemistry=chemistry, atom_map=atom_map,
+            geometry=mol if fragments is None else None, fragments=fragments,
+        )
 
     def forward(self, batch):
-        return self.emit(self.adapter.molecules(batch.mol), batch)
+        return self.emit(self.mol_trunk(batch.mol), batch)
 
 
 class Objective(nn.Module):
@@ -141,12 +98,16 @@ class Objective(nn.Module):
 
     def forward(self, batch):
         mol = replace(batch.real.mol, cand_valid=batch.rank_valid)
-        state = self.model.adapter.molecules(mol)
-        real = self.model.emit(state, batch.real)
-        wrong = self.model.emit(state, batch.wrong)
+        state = self.model.mol_trunk(mol)
+        fragments = self.model.physics.encode_fragments(
+            state, mol.frag_mass, mol.frag_mask, mol.frag_valid, batch.real.frag_counts, mol,
+        )
+        real = self.model.emit(state, batch.real, fragments=fragments)
+        wrong = self.model.emit(state, batch.wrong, batch.wrong_rows, fragments=fragments)
         target = torch.zeros_like(batch.rank_valid[:, 0], dtype=torch.long)
         values = physics_loss(real, wrong, batch.rank_valid, target,
-                              wrong_valid=batch.wrong_valid, swap_weight=self.swap_weight)
+                              wrong_valid=batch.wrong_valid, wrong_rows=batch.wrong_rows,
+                              swap_weight=self.swap_weight)
         return values["loss"], torch.stack(tuple(values[name].detach() for name in METRICS))
 
 
@@ -185,8 +146,9 @@ def swap_report(swaps, scores):
         stats = within_query_spearman(right, wrong)
         mrr = scores[names[1]]["all"]["mrr_at_25"][arm]
         rho = stats["median_rho"]
-        guards[arm] = {"table_perm_mrr_at_25": mrr, **stats, "pass": mrr <= .095,
-                       "joint_system_rho_pass": rho is not None and rho <= .15}
+        rho_pass = rho is not None and rho <= .15
+        guards[arm] = {"table_perm_mrr_at_25": mrr, **stats, "table_perm_pass": mrr <= .095,
+                       "joint_system_rho_pass": rho_pass, "pass": mrr <= .095 and rho_pass}
     return guards
 
 
@@ -200,6 +162,34 @@ def compiled_graphs():
     return torch._dynamo.utils.counters["stats"]["unique_graphs"]
 
 
+def mark_geometry(batch, *, shared_molecules=False, rows_vary=False):
+    # An initial tile can coincidentally have equal atom, fragment and peak
+    # capacities. They are independent shape variables across later tiles.
+    def mark(tensor, *widths):
+        axes = (0, *widths) if rows_vary and tensor.size(0) > 1 else widths
+        if axes:
+            torch._dynamo.mark_dynamic(tensor, axes)
+
+    if not shared_molecules:
+        mol = batch.mol
+        for tensor in (mol.atom_feat, mol.atom_mask, mol.wl_hash, mol.frag_mass, mol.frag_valid, batch.frag_counts):
+            mark(tensor, 2)
+        for tensor in (mol.frag_cuts, mol.frag_formula, mol.frag_cut_edges, mol.frag_parent, mol.frag_complement):
+            if tensor is not None:
+                mark(tensor, 2)
+        for tensor in (mol.bond_type, mol.frag_mask):
+            mark(tensor, 2, 3)
+        for tensor in (mol.cand_valid, mol.formula_id):
+            mark(tensor)
+    spec = batch.spec
+    for tensor in (spec.peak_mz, spec.peak_intensity, spec.peak_scan_id, spec.peak_valid, batch.peak_features):
+        mark(tensor, 1)
+    for tensor in (spec.scan_ce, spec.scan_adduct, spec.scan_pmz, spec.scan_polarity,
+                   batch.native_ce, batch.scan_delta, batch.scan_charge, batch.scan_domain):
+        if tensor is not None:
+            mark(tensor)
+
+
 def report_sizes(batch):
     mol, spec = batch.mol, batch.spec
     return {
@@ -210,12 +200,36 @@ def report_sizes(batch):
     }
 
 
+def encoder_cost(batch, cfg):
+    """Major train-step FLOPs for the shared attention blocks, including backward."""
+    mol = batch.real.mol
+    real, wrong = batch.real.spec, batch.wrong.spec
+    d = cfg.d_model
+
+    def cost(lengths, layers):
+        return 3 * layers * (24 * d * d * lengths.sum() + 4 * d * np.square(lengths).sum())
+
+    atom_lengths = mol.atom_mask.sum(-1).numpy()
+    peak_lengths = np.r_[real.peak_valid.sum(-1).numpy(), wrong.peak_valid.sum(-1).numpy()]
+    live = cost(atom_lengths, cfg.mol_layers) + cost(peak_lengths, cfg.spec_layers)
+    atom_capacity = np.full(atom_lengths.size, mol.atom_mask.size(-1))
+    peak_capacity = np.repeat(
+        [real.peak_valid.size(-1), wrong.peak_valid.size(-1)],
+        [real.peak_valid.size(0), wrong.peak_valid.size(0)],
+    )
+    padded = cost(atom_capacity, cfg.mol_layers) + cost(peak_capacity, cfg.spec_layers)
+    pooling = 6 * d * mol.frag_mask.numel()
+    return {"encoder_live_gflops": float(live) / 1e9, "encoder_padded_gflops": float(padded + pooling) / 1e9,
+            "wrong_peaks": int(wrong.peak_valid.sum()), "wrong_active": int((batch.wrong_valid.sum(-1) >= 2).sum()),
+            "wrong_shape": list(wrong.peak_valid.shape)}
+
+
 def train(args, scope):
     from scripts.specworld.physics_data import FitData
 
     setup_start = time.perf_counter()
-    data = FitData()
-    cfg = SpecWorldConfig(d_model=args.dim)
+    data = FitData(max_cuts=args.max_cuts)
+    cfg = SpecWorldConfig()
     model = PhysicsComponent(cfg, args.physics_width).cuda()
     objective = torch.compile(Objective(model, args.swap_weight), dynamic=not args.static, fullgraph=True)
     parameters = list(model.parameters())
@@ -223,20 +237,34 @@ def train(args, scope):
     ema = EMA(parameters, decay=.996)
     schedule = SimpleNamespace(lr=args.lr, min_lr_frac=.1)
     limits = caps_from(args)
-    steps = PROFILE_STEPS + WARM_STEPS if args.profile else args.steps
-    stream = prefetch(data.batches(args.batch_size, args.candidates - 1, steps, caps=limits))
+    owner_visits = len(data.owners)
+    epoch_steps = math.ceil(owner_visits / args.batch_size)
+    steps = min(PROFILE_STEPS + WARM_STEPS, epoch_steps) if args.profile else epoch_steps
+    warmup = max(1, round(.05 * epoch_steps))
+    workers = max(1, min(3, compile_cache.grant() - 1))
+    stream = data.batches(args.batch_size, args.candidates - 1, steps, caps=limits, workers=workers)
     print(json.dumps({"setup_s": time.perf_counter() - setup_start, "binding": data.binding,
-                      "train_parameters": sum(x.numel() for x in parameters), "caps": asdict(limits)}), flush=True)
+                      "train_parameters": sum(x.numel() for x in parameters), "caps": asdict(limits),
+                      "epoch_steps": epoch_steps, "epoch_owner_visits": owner_visits,
+                      "loader_workers": workers}), flush=True)
     profile = []
     train_started = time.perf_counter()
     intervals = []
+    consumed = 0
     for step in range(steps):
         begin = time.perf_counter()
         batch = next(stream)
+        consumed += batch.rank_valid.size(0)
         wait_ms = 1000 * (time.perf_counter() - begin)
         inputs = batch.to("cuda")
+        if not args.static:
+            mark_geometry(inputs.real, rows_vary=owner_visits % args.batch_size != 0)
+            mark_geometry(inputs.wrong, shared_molecules=True, rows_vary=True)
+            if inputs.wrong_rows.size(0) > 1:
+                torch._dynamo.mark_dynamic(inputs.wrong_rows, 0)
+                torch._dynamo.mark_dynamic(inputs.wrong_valid, 0)
         for group in optimizer.param_groups:
-            group["lr"] = lr_at(step, args.steps, max(1, round(.05 * args.steps)), schedule)
+            group["lr"] = lr_at(step, epoch_steps, warmup, schedule)
         timed = args.profile and step >= WARM_STEPS
         if timed:
             graphs_before = compiled_graphs()
@@ -253,7 +281,7 @@ def train(args, scope):
         if timed:
             finish.record()
             finish.synchronize()
-            profile.append(report_sizes(batch.real) | {
+            profile.append(report_sizes(batch.real) | encoder_cost(batch, cfg) | {
                 "cuda_ms": start.elapsed_time(finish), "wall_ms": 1000 * (time.perf_counter() - begin),
                 "loader_ms": wait_ms, "unique_compiled_graphs": compiled_graphs(),
                 "compiled_during_step": compiled_graphs() != graphs_before,
@@ -269,12 +297,17 @@ def train(args, scope):
             intervals.append(interval)
             print(json.dumps(interval), flush=True)
     stream.close()
+    if not args.profile and consumed != owner_visits:
+        raise RuntimeError(f"fit consumed {consumed} primary acquisitions for {owner_visits} signed owners")
     end = time.perf_counter()
     info = {
-        "format": FORMAT, "adapter": ADAPTER, "fit_binding": data.binding,
+        "format": FORMAT, "encoders": ENCODERS, "fit_binding": data.binding,
         "config": asdict(cfg), "physics_width": args.physics_width, "swap_weight": args.swap_weight,
+        "max_cuts": args.max_cuts,
         "static_compile": args.static, "caps": asdict(limits), "steps": steps, "batch_size": args.batch_size,
-        "candidates": args.candidates, "wall_s": end - setup_start, "train_elapsed_s": end - train_started,
+        "candidates": args.candidates, "loader_workers": workers, "primary_acquisitions": consumed,
+        "epoch_owner_visits": owner_visits,
+        "wall_s": end - setup_start, "train_elapsed_s": end - train_started,
         "unique_compiled_graphs": compiled_graphs(), "intervals": intervals, "scope": scope.report(),
         "allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
         "reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
@@ -288,14 +321,16 @@ def train(args, scope):
             raise ValueError("no profile updates reused a compiled graph")
         info["median_stable_updates"] = len(stable)
         info["medians"] = {key: statistics.median(p[key] for p in stable)
-                           for key in ("cuda_ms", "wall_ms", "loader_ms", "atoms", "fragments", "peaks")}
+                           for key in ("cuda_ms", "wall_ms", "loader_ms", "atoms", "fragments", "peaks",
+                                       "wrong_peaks", "wrong_active", "encoder_live_gflops", "encoder_padded_gflops")}
         receipt.write(args.out / "profile.json", info)
         print(json.dumps(info["medians"]), flush=True)
     else:
         with ema.applied():
             save_atomic({"format": FORMAT, "model": to_cpu(model.state_dict()),
                          "config": asdict(cfg), "physics_width": args.physics_width, "fit_binding": data.binding,
-                         "steps": steps, "adapter": ADAPTER}, args.out / "ema.pt")
+                         "steps": steps, "primary_acquisitions": consumed, "max_cuts": args.max_cuts,
+                         "encoders": ENCODERS}, args.out / "ema.pt")
         info["checkpoint"] = receipt.file_digest(args.out / "ema.pt")
         receipt.write(args.out / "fit.json", info)
 
@@ -311,8 +346,11 @@ def score_panel(scorer, panel, args):
         physical = cell[cell >= 0].numpy()
         np.add.at(counts, physical, 1)
         at = cell.flatten().to("cuda", non_blocking=True)
+        inputs = batch.to("cuda")
+        if not args.static:
+            mark_geometry(inputs)
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            output = scorer(batch.to("cuda"))
+            output = scorer(inputs)
         pair = torch.stack((output.ll_total, output.ll_2cut), -1).flatten(0, 1).double()
         scores.index_add_(0, at.clamp_min(0), pair.masked_fill(at[:, None] < 0, 0.))
         if index % 2048 == 0:
@@ -339,6 +377,17 @@ def eval_report(panel, rows):
     return witness_summary(result), result
 
 
+def chemistry_gates(panels):
+    gates = {}
+    for panel, slice_name, target in (
+        ("w1", "all", .310), ("np500-table", "all", .600), ("h1-k128", "all", .215),
+    ):
+        value = panels[panel][slice_name]["mrr_at_25"]["physics"]
+        gates[panel] = {"slice": slice_name, "mrr_at_25": value, "threshold": target,
+                        "pass": value is not None and value >= target}
+    return gates
+
+
 def evaluate(args, scope):
     from scripts.specworld.physics_data import AUDIT, open_panel
 
@@ -346,10 +395,12 @@ def evaluate(args, scope):
     saved = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
     fit_path = args.checkpoint.with_name("fit.json")
     fit = json.loads(fit_path.read_text())
-    if (saved["format"] != FORMAT or saved["adapter"] != ADAPTER or fit["adapter"] != ADAPTER
+    if (saved["format"] != FORMAT or saved["encoders"] != ENCODERS or fit["encoders"] != ENCODERS
             or fit["checkpoint"] != checkpoint or saved["fit_binding"] != fit["fit_binding"]
-            or saved["steps"] != fit["steps"] or "profile" in fit):
-        raise ValueError("evaluation requires the completed signed isolated component fit")
+            or saved["steps"] != fit["steps"] or "profile" in fit or saved["max_cuts"] != fit["max_cuts"]
+            or not saved["primary_acquisitions"] == fit["primary_acquisitions"] == fit["epoch_owner_visits"]):
+        raise ValueError("evaluation requires the completed signed full-owner fit")
+    max_cuts = saved["max_cuts"]
     model = PhysicsComponent(SpecWorldConfig(**saved["config"]), saved["physics_width"]).cuda().eval()
     model.load_state_dict(saved["model"], strict=True)
     del saved
@@ -363,7 +414,7 @@ def evaluate(args, scope):
     summaries = {}
     paths = []
     for name in PANELS:
-        panel = open_panel(name, inputs)
+        panel = open_panel(name, inputs, max_cuts=max_cuts)
         rows = score_panel(scorer, panel, args)
         summary, query = eval_report(panel, rows)
         summaries[name] = summary
@@ -376,8 +427,11 @@ def evaluate(args, scope):
         paths.extend((path, query_path))
         print(json.dumps({name: summary}), flush=True)
     swap = swap_report(slots, summaries)
+    gates = chemistry_gates(summaries)
     report = {
-        "format": FORMAT, "adapter": ADAPTER, "checkpoint": checkpoint, "panels": summaries, "swap_guard": swap,
+        "format": FORMAT, "encoders": ENCODERS, "checkpoint": checkpoint, "panels": summaries, "swap_guard": swap,
+        "chemistry_gates": gates, "max_cuts": max_cuts,
+        "pass": swap["physics"]["table_perm_pass"] and all(x["pass"] for x in gates.values()),
         "unique_compiled_graphs": compiled_graphs(), "scope": scope.report(),
         "exact_only": "ll_2cut readout of the joint fit", "allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
         "reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
@@ -394,20 +448,21 @@ def main():
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--checkpoint", type=Path, help="score the frozen final fit on all five panels")
     mode.add_argument("--profile", action="store_true", help="measure 20 updates after five startup updates")
-    p.add_argument("--steps", type=int, default=6000)
     p.add_argument("--batch-size", type=int, default=8)
     p.add_argument("--candidates", type=int, default=4, help="rows per bag or per evaluation tile")
     p.add_argument("--atoms", type=int, default=0, help="fixed atom capacity (0 for bounded power-of-two lanes)")
     p.add_argument("--fragments", type=int, default=0, help="fixed fragment capacity (0 for bounded power-of-two lanes)")
     p.add_argument("--peaks", type=int, default=0, help="fixed peak capacity (0 for bounded power-of-two lanes)")
     p.add_argument("--static", action="store_true", help="require fixed atom, fragment and peak capacities")
-    p.add_argument("--dim", type=int, default=128)
-    p.add_argument("--physics-width", type=int, default=64)
+    p.add_argument("--physics-width", type=int, default=128)
+    p.add_argument("--max-cuts", type=int, choices=(2, 3), default=3)
     p.add_argument("--lr", type=float, default=3e-4)
-    p.add_argument("--swap-weight", type=float, default=.5)
+    p.add_argument("--swap-weight", type=float, default=1.5)
     args = p.parse_args()
-    if min(args.steps, args.batch_size, args.candidates, args.dim, args.physics_width) < 1:
-        p.error("steps, batch size, candidate count and latent widths must be positive")
+    if min(args.batch_size, args.candidates, args.physics_width) < 1:
+        p.error("batch size, candidate count and latent widths must be positive")
+    if not math.isfinite(args.swap_weight) or args.swap_weight < 1.5:
+        p.error("--swap-weight must be finite and at least 1.5")
     if args.static and min(args.atoms, args.fragments, args.peaks) <= 0:
         p.error("--static requires positive --atoms, --fragments, and --peaks")
     if args.out.exists():

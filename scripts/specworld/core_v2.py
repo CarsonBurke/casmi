@@ -12,6 +12,7 @@ from casmi.forward.data import N_BOND_CODES
 from casmi.neuralms.data import collate_graphs
 from casmi.specworld.contracts import SpecAnalogBatch
 from casmi.specworld.retrieve import (
+    CenteredSlotReadout,
     CosineSlots,
     null_covariance_penalty,
     peak_weights,
@@ -183,6 +184,35 @@ class CosineCompetitiveStage1(CompetitiveStage1):
             raw_slots.detach().float().norm(dim=-1).mean(),
         )).detach()
         return rank + self.perm_weight * anti, rank, anti, diagnostics
+
+
+class CenteredCompetitiveStage1(CompetitiveStage1):
+    """Score signed roles against a reference collected from earlier fit queries."""
+
+    def __init__(self, cfg, n_adducts, perm_weight):
+        super().__init__(cfg, n_adducts, perm_weight)
+        self.cosine = CenteredSlotReadout(cfg.d_slot, cfg.k_slots)
+        self.register_buffer("cov_weight", torch.zeros(()), persistent=False)
+
+    def forward(self, atom, bond, atom_mask, candidate, analog, donor, safe, *inputs):
+        raw_phi, _, weights, raw_slots = self.encode_roles(atom, bond, atom_mask, candidate, analog, *inputs)
+        features = self.cosine.query_features(raw_phi, weights)
+        phi = self.cosine.center(features, weights)
+        slots = self.cosine.molecules(raw_slots)
+        scale = self.cosine.scale()
+        right = self.cosine.score(phi, slots, scale)
+        wrong = self.cosine.score(phi[donor], slots, scale)
+        truth = torch.zeros(len(candidate), dtype=torch.long, device=atom.device)
+        rank = F.cross_entropy(right, truth)
+        anti, right_var, null_var = null_covariance_penalty(right, wrong, safe)
+        with torch.no_grad():
+            before = self.cosine.score(features, slots, scale)
+            before_null = self.cosine.score(features[donor], slots, scale)
+            uncentered, _, _ = null_covariance_penalty(before, before_null, safe)
+            valid = weights.any(-1)
+            stats = torch.stack((scale, right_var.mean().sqrt(), null_var.mean().sqrt(),
+                                 uncentered, self.cov_weight, self.cosine.reference.norm()))
+        return rank + self.cov_weight * anti, rank, anti, stats, features.detach().sum(0), valid.sum()
 
 
 def null_rank_penalty(right, wrong, safe):

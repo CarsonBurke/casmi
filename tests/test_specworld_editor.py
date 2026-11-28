@@ -9,7 +9,7 @@ from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
 from casmi.chem import ELEMENTS, formula_vector, metric_key, parse_formula
 from casmi.specworld.contracts import EditProposal, MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
-from casmi.specworld.editor import SpecWorldEditor, pack_actions, score_proposals
+from casmi.specworld.editor import SpecWorldGenerator, pack_actions, score_proposals, supervised_edit_loss
 from casmi.specworld.editor_graph import ACTION_DIM, EditorAction, build_editor_actions, pack_proposal
 from casmi.specworld.judge import ComplexJudge
 from casmi.specworld.physics import HybridFragPhysics, PhysicsChemistry
@@ -55,7 +55,7 @@ def editor_fixture():
 
 
 def test_atom_error_and_mapped_analog_shift_change_site():
-    model = SpecWorldEditor(CFG)
+    model = SpecWorldGenerator(CFG)
     spec, mol, physics, formula, options = editor_fixture()
     actions = pack_actions([options], formula)
     first = replace(physics, atom_error=torch.tensor([[[4., 0., 0., 0.]]]))
@@ -70,14 +70,14 @@ def test_atom_error_and_mapped_analog_shift_change_site():
 
 
 def test_positive_peak_residual_changes_substituent_choice():
-    model = SpecWorldEditor(CFG)
+    model = SpecWorldGenerator(CFG)
     spec, mol, physics, formula, options = editor_fixture()
     alternative = replace(options[1], atom_index=0, features=(*options[1].features[:-1], 1.))
     actions = pack_actions([[options[0], alternative]], formula)
     with torch.no_grad():
         model.peak_evidence.weight.zero_()
         model.residual_value.weight.zero_()
-        for layer in (model.action[0], model.action[2], model.context):
+        for layer in (model.action[0], model.action[2], model.context, *(b.output for b in model.graft_blocks)):
             layer.weight.zero_()
             layer.bias.zero_()
         model.action[0].weight[0, -1] = 1
@@ -91,7 +91,7 @@ def test_positive_peak_residual_changes_substituent_choice():
 
 
 def test_site_mass_is_invariant_to_action_count_and_unsupported_rows_pad():
-    model = SpecWorldEditor(CFG)
+    model = SpecWorldGenerator(CFG)
     spec, mol, physics, formula, options = editor_fixture()
     actions = pack_actions([[options[0], options[0], options[1]]], formula)
     p = model.action_logits(spec, mol, physics, formula, actions=actions).softmax(-1)
@@ -100,8 +100,6 @@ def test_site_mass_is_invariant_to_action_count_and_unsupported_rows_pad():
                            generator=torch.Generator().manual_seed(1))
     assert rollout.valid.all()
     assert set(rollout.keys[0]) == {o.key for o in options}
-    edited = rollout.proposals(16, incumbent_keys=[{options[0].key}])
-    assert edited.valid.sum() == 1 and edited.smiles[0][0] == options[1].smiles
     unsupported = model.sample(spec, mol, physics, formula, actions=pack_actions([[]], formula), draws=16)
     assert not unsupported.valid.any() and (unsupported.log_probs == 0).all()
     assert not model(spec, mol, physics, counts("C4H10O")[None], actions=actions).valid.any()
@@ -155,3 +153,39 @@ def test_generated_molecules_enter_one_physics_and_judge_bag():
     assert result.judge.spec_logits.shape == (1, 3)
     assert result.physics.peak_residual.shape == (1, 3, 2)
     assert torch.isfinite(result.judge.total_logits).all()
+
+
+
+def test_supervised_nll_marginalizes_all_exact_paths_and_excludes_unreachable_rows():
+    _, _, _, seed_formula, options = editor_fixture()
+    seed_formula = seed_formula.expand(2, -1, -1)
+    actions = pack_actions([[options[0], options[1], options[0]], [options[1]]], seed_formula)
+    logits = torch.tensor([[.2, .5, .3], [1., 1., 1.]]).log().requires_grad_()
+    loss, covered = supervised_edit_loss(logits, actions, [options[0].key, options[0].key])
+    assert covered.tolist() == [True, False]
+    torch.testing.assert_close(loss, -torch.tensor(.5).log())
+    loss.backward()
+    torch.testing.assert_close(logits.grad, torch.tensor([[-.2, .5, -.3], [0., 0., 0.]]))
+
+
+def test_single_pass_selects_one_complete_graph_per_novel_key(monkeypatch):
+    spec, mol, physics, formula, options = editor_fixture()
+    editor = SpecWorldGenerator(CFG)
+    prepared = pack_actions([[options[0], options[1], options[0]]], formula)
+    forwards = []
+    compute = editor.action_logits
+
+    def counted(*args, **kwargs):
+        forwards.append(1)
+        return compute(*args, **kwargs)
+
+    monkeypatch.setattr(editor, "action_logits", counted)
+    offered = editor(spec, mol, physics, formula, actions=prepared, incumbent_keys=[{options[0].key}],
+                     generator=torch.Generator().manual_seed(3))
+    assert forwards == [1]
+    assert offered.valid.sum() == 1
+    assert offered.smiles[0][0] == options[1].smiles and not offered.log_probs.requires_grad
+    assert torch.isneginf(offered.log_probs[~offered.valid]).all()
+    both = editor(spec, mol, physics, formula, actions=prepared, generator=torch.Generator().manual_seed(4))
+    assert both.valid.sum() == 2
+    assert set(both.smiles[0][:2]) == {option.smiles for option in options}

@@ -28,7 +28,6 @@ from scipy.stats import spearmanr
 from casmi import usage
 from casmi.cuda_graph import use_expandable_segments
 from casmi.device import amp_dtype, cuda_autocast
-from casmi.e2s.kpack import PackedStore
 from casmi.spectra import SpectrumStore
 from casmi.specworld import (
     AnalogIndex,
@@ -61,6 +60,7 @@ def load_specworld(ckpt_path: Path, device: torch.device) -> tuple[SpecWorld, di
         n_adducts=int(state.get("n_adducts", 128)),
         physics_width=int(state.get("physics_width", 64)),
         use_fidelity_head=any(k.startswith("fidelity_head.") for k in state["model"]),
+        use_judge_confidence="judge.confidence.weight" in state["model"],
     )
     model.load_state_dict(state["model"], strict=True)
     model = model.to(device).eval()
@@ -693,7 +693,7 @@ def main(argv: list[str] | None = None) -> None:
 
         if "w1" in scored_cache:
             w1_sc = scored_cache["w1"]
-            w1_bags_p = Path("data/tmp/frontier_w1_bags.parquet")
+            w1_bags_p = Path("data/tmp/lead_ideas_20261126/frontier_w1_bags.parquet")
             if w1_bags_p.is_file():
                 fb = pl.read_parquet(w1_bags_p).filter("guarded").with_columns(pl.col("qid").cast(w1_sc.schema["qid"]))
                 disj_qids = fb.filter(~pl.col("any_candidate_identity_donor"))["qid"]

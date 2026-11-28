@@ -20,6 +20,7 @@ from casmi.generate.cuts import HYDROGEN, Cut, complement, couple, cut_pieces, s
 from casmi.generate.edits import GROUPS
 from casmi.molstore import N_ATOM_FEAT, MolStore, atom_features, bond_features, mol_cache
 from casmi.specworld.contracts import EditProposal, MolBatch
+from casmi.specworld.fragment_geometry import FragmentBatchArrays, read_fragments
 
 _FP_WIDTH = 64
 _MORGAN = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=_FP_WIDTH)
@@ -60,6 +61,29 @@ def _formula_ids(formulas: Sequence[str]) -> dict[str, int]:
         _element_counts(formula)
         groups.setdefault(hill(parse_formula(formula)), i)
     return groups
+
+
+def joint_formula_ids(
+    menu: Sequence[Sequence[str]], db_formulas: Sequence[Sequence[str]], valid: torch.Tensor,
+) -> torch.Tensor:
+    """Use the same physical formula groups for DB and generated candidates."""
+    if len(menu) != len(valid) or len(db_formulas) != len(valid):
+        raise ValueError("DB formula groups must align with the bag batch")
+    labels = torch.full(valid.shape, -1, dtype=torch.long)
+    for i, (targets, formulas, mask) in enumerate(zip(menu, db_formulas, valid.detach().cpu().tolist(), strict=True)):
+        if len(formulas) != len(mask):
+            raise ValueError("DB formulas must align with the candidate axis")
+        groups = _formula_ids(targets)
+        next_id = len(targets)
+        for j, (formula, present) in enumerate(zip(formulas, mask, strict=True)):
+            if present:
+                _element_counts(formula)
+                key = hill(parse_formula(formula))
+                if key not in groups:
+                    groups[key] = next_id
+                    next_id += 1
+                labels[i, j] = groups[key]
+    return labels.to(valid.device)
 
 
 def _formula(mol: Chem.Mol) -> str:
@@ -304,16 +328,6 @@ def build_editor_actions(
     return result
 
 
-def _packed_fragments(store: MolStore, row: int, atoms: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    lo, hi, order, _, formulas = store.fragments(row)
-    keep = order <= 2
-    words = (lo[keep], hi[keep]) if atoms > 64 else (lo[keep],)
-    bits = np.stack(words, axis=-1).astype("<u8", copy=False)
-    mask = np.unpackbits(bits.view(np.uint8), axis=-1, bitorder="little")[:, :atoms].view(bool)
-    counts, mass = store.formula_table(row)
-    return mask, counts[formulas[keep]], mass[formulas[keep]]
-
-
 def _pack_width(value: int | None, seen: int, name: str) -> int:
     if value is None:
         return max(1, seen)
@@ -376,7 +390,7 @@ def pack_proposal(
             codes = _pair_matrix(atoms, bonds, bond_feats[:, 0])
             wl = wl_hashes(atoms, np.asarray(bonds, np.int64), np.asarray(bond_feats[:, 0], np.int64),
                            wl_radii - 1).view(np.int64)
-            physics = _packed_fragments(store, row, len(atoms)) if fragments else None
+            physics = read_fragments(store, row, len(atoms), 2, (bonds, bond_feats)) if fragments else None
             records[smiles] = atoms, codes, wl, physics
 
     a = _pack_width(atom_width, max((len(r[0]) for r in records.values()), default=0), "atom")
@@ -385,31 +399,27 @@ def pack_proposal(
     bond = np.zeros((b, k, a, a), np.int64)
     wl_hash = np.zeros((b, k, a, wl_radii), np.int64)
     source = np.zeros((b, k, 3), np.float32)
-    masks = masses = frag_valid = frag_counts = None
+    geometry = None
     if fragments:
-        f = _pack_width(fragment_width, max((len(r[3][2]) for r in records.values()), default=0), "fragment")
-        masks = np.zeros((b, k, f, a), bool)
-        masses = np.zeros((b, k, f), np.float64)
-        frag_valid = np.zeros((b, k, f), bool)
-        frag_counts = np.zeros((b, k, f, len(ELEMENTS)), np.int16)
+        f = _pack_width(fragment_width, max((len(r[3].mass) for r in records.values()), default=0), "fragment")
+        geometry = FragmentBatchArrays(b, k, f, a)
     for (i, j), smiles in eligible.items():
         atoms, codes, wl, physics = records[smiles]
         n = len(atoms)
         atom_feat[i, j, :n], atom_mask[i, j, :n] = atoms, True
         bond[i, j, :n, :n], wl_hash[i, j, :n] = codes, wl
-        if physics is not None:
-            mask, counts, mass = physics
-            g = len(mass)
-            masks[i, j, :g, :n], masses[i, j, :g] = mask, mass
-            frag_valid[i, j, :g], frag_counts[i, j, :g] = True, counts
+        if geometry is not None:
+            geometry.write(i, j, physics)
 
+    dev = device or proposal.valid.device
     def tensor(values):
-        return None if values is None else torch.from_numpy(values).to(device or proposal.valid.device)
+        return torch.from_numpy(values).to(dev)
 
     packed = MolBatch(tensor(atom_feat), tensor(atom_mask), tensor(bond), tensor(wl_hash), tensor(valid),
-                      tensor(formula_id), tensor(masks), tensor(masses), tensor(frag_valid), tensor(source))
+                      tensor(formula_id), source_feat=tensor(source),
+                      **(geometry.mol_fields(dev) if geometry is not None else {}))
     packed.validate()
-    return packed, tensor(frag_counts)
+    return packed, tensor(geometry.counts) if geometry is not None else None
 
 
 def proposal_to_molbatch(

@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-from typing import Callable, Protocol
+from collections.abc import Collection, Sequence
+from dataclasses import fields, replace
+from typing import Protocol
 
-import numpy as np
 import torch
 from torch import nn
 from torch.nn import functional as F
@@ -23,64 +23,37 @@ from casmi.specworld.contracts import (
     SpecWorldOut,
 )
 from casmi.specworld.data import merge_mol_batches
+from casmi.specworld.editor import DEFAULT_CONFIG, EditorActions, GeneratorInputs
 from casmi.specworld.judge import ComplexJudge, complex_judge_loss, truth_deleted_valid
 from casmi.specworld.physics import HybridFragPhysics, PhysicsChemistry, physics_loss
-from casmi.specworld.retrieve import retrieve, retrieval_loss
+from casmi.specworld.retrieve import retrieval_loss, retrieve
 from casmi.specworld.trunk import MolTrunk, SpecAnalogTrunk
+
+DEFAULT_CONFIG = SpecWorldConfig()
 
 
 class EditorProtocol(Protocol):
-    """Frozen Module 4 (`SpecWorldEditor`) interface accepting error-map & shift-guided states."""
+    """Sample detached proposals from the shared spectrum, seed, and physics states."""
 
     def __call__(
-        self,
-        spec: SpecAnalogState,
-        seed_mol: MolState,
-        seed_physics: PhysicsOut,
-        *,
-        seed_smiles: list[list[str]] | None = None,
-        k_gen: int = 24,
+        self, spec: SpecAnalogState, seed_mol_state: MolState, seed_physics: PhysicsOut,
+        target_formulas: torch.Tensor, *, actions: EditorActions,
+        seed_analog_index: torch.Tensor | None = None, analog_atom_index: torch.Tensor | None = None,
+        incumbent_keys: Sequence[Collection[str]] | None = None, generator: torch.Generator | None = None,
+        query_valid: torch.Tensor | None = None,
     ) -> EditProposal: ...
 
 
 class NoOpEditor(nn.Module):
-    """Clean zero-parameter Module 4 stub enabling end-to-end SpecWorld integration before editor lands."""
-
-    def forward(
-        self,
-        spec: SpecAnalogState,
-        seed_mol: MolState,
-        seed_physics: PhysicsOut,
-        *,
-        seed_smiles: list[list[str]] | None = None,
-        k_gen: int = 24,
-    ) -> EditProposal:
-        b = spec.h_query.shape[0]
-        dev = spec.h_query.device
-        return EditProposal(
-            smiles=[[] for _ in range(b)],
-            seed_indices=torch.zeros((b, 0), dtype=torch.long, device=dev),
-            log_probs=torch.zeros((b, 0), dtype=torch.float32, device=dev),
-            valid=torch.zeros((b, 0), dtype=torch.bool, device=dev),
-        )
+    """Parameter-free placeholder for fits of Modules 1–3."""
 
 
 def _gather_candidates_molbatch(batch: MolBatch, idx: torch.Tensor) -> MolBatch:
     """Gather top-K candidates `(B, K_sel)` along candidate axis `K`."""
-    b, k_sel = idx.shape
+    b = idx.shape[0]
     b_idx = torch.arange(b, device=idx.device)[:, None]
-    return MolBatch(
-        atom_feat=batch.atom_feat[b_idx, idx],
-        atom_mask=batch.atom_mask[b_idx, idx],
-        bond_type=batch.bond_type[b_idx, idx],
-        wl_hash=batch.wl_hash[b_idx, idx],
-        cand_valid=batch.cand_valid[b_idx, idx],
-        formula_id=batch.formula_id[b_idx, idx],
-        frag_mask=batch.frag_mask[b_idx, idx] if batch.frag_mask is not None else None,
-        frag_mass=batch.frag_mass[b_idx, idx] if batch.frag_mass is not None else None,
-        frag_valid=batch.frag_valid[b_idx, idx] if batch.frag_valid is not None else None,
-        source_feat=batch.source_feat[b_idx, idx] if batch.source_feat is not None else None,
-    )
+    return replace(batch, **{f.name: value[b_idx, idx] for f in fields(batch)
+                            if (value := getattr(batch, f.name)) is not None})
 
 
 def _gather_candidates_molstate(state: MolState, idx: torch.Tensor) -> MolState:
@@ -145,21 +118,24 @@ class SpecWorld(nn.Module):
 
     def __init__(
         self,
-        cfg: SpecWorldConfig = SpecWorldConfig(),
+        cfg: SpecWorldConfig = DEFAULT_CONFIG,
         *,
         atom_dim: int = N_ATOM_FEAT,
         n_adducts: int = 128,
         physics_width: int = 64,
-        editor: nn.Module | None = None,
+        editor: EditorProtocol | None = None,
         use_fidelity_head: bool = True,
+        use_judge_confidence: bool = False,
+        use_tanimoto_confidence: bool = False,
     ):
         super().__init__()
         self.cfg = cfg
         self.mol_trunk = MolTrunk(cfg, atom_dim=atom_dim)
         self.spec_trunk = SpecAnalogTrunk(cfg, n_adducts=n_adducts)
         self.physics = HybridFragPhysics(cfg, width=physics_width)
-        self.judge = ComplexJudge(cfg)
-        self.editor: nn.Module = NoOpEditor() if editor is None else editor
+        self.judge = ComplexJudge(cfg, confidence=use_judge_confidence, tanimoto_confidence=use_tanimoto_confidence)
+        self.register_load_state_dict_pre_hook(self._restore_confidence_width)
+        self.editor = NoOpEditor() if editor is None else editor
         self.fidelity_head: nn.Module | None = (
             nn.Sequential(nn.Linear(cfg.d_model * 2 + 4, 64), nn.SiLU(), nn.Linear(64, 1))
             if use_fidelity_head
@@ -169,6 +145,27 @@ class SpecWorld(nn.Module):
     def encode_molecules(self, mol_batch: MolBatch) -> MolState:
         """Module 1 molecule encoder (spectrum-independent, cacheable across whole formula slices)."""
         return self.mol_trunk(mol_batch)
+
+    def enable_judge_confidence(self) -> None:
+        """Enable both native confidence targets for the sampled-rollout fit."""
+        head = self.judge.confidence
+        if head is not None and head.out_features == 2:
+            return
+        weight = self.judge.point[0].weight if head is None else head.weight
+        confidence = nn.Linear(self.cfg.d_model, 2, device=weight.device, dtype=weight.dtype)
+        if head is not None:
+            with torch.no_grad():
+                confidence.weight[-1:].copy_(head.weight)
+                confidence.bias[-1:].copy_(head.bias)
+        self.judge.confidence = confidence
+
+    @staticmethod
+    def _restore_confidence_width(model, state, prefix, *_):
+        # Historical rollout checkpoints include both targets. Default judge
+        # checkpoints carry a single exact head.
+        weight = state.get(prefix + "judge.confidence.weight")
+        if model.judge.confidence is not None and weight is not None and weight.shape[0] == 2:
+            model.enable_judge_confidence()
 
     def encode_spectrum(
         self,
@@ -196,15 +193,20 @@ class SpecWorld(nn.Module):
         _, top_idx = logits.topk(k_use, dim=-1)
         return logits, top_idx
 
-    def _predict_fidelity(
+    def with_confidence(
         self,
         mol_state: MolState,
         spec_state: SpecAnalogState,
         phys_out: PhysicsOut,
         judge_out: JudgeOut,
-    ) -> torch.Tensor | None:
+    ) -> JudgeOut:
+        if judge_out.pred_tanimoto_residual is not None:
+            # The integrated generator-rollout fit uses a zero Morgan baseline.
+            if judge_out.pred_tanimoto is None:
+                return replace(judge_out, pred_tanimoto=judge_out.pred_tanimoto_residual.clamp(0., 1.))
+            return judge_out
         if self.fidelity_head is None:
-            return None
+            return judge_out
         cand = mol_state.cand_valid
         q = spec_state.h_query[:, None, :].expand_as(mol_state.h_mol)
         phys_s = torch.stack(
@@ -212,8 +214,8 @@ class SpecWorld(nn.Module):
             dim=-1,
         )
         feat = torch.cat((mol_state.h_mol.float(), q.float(), phys_s.float()), dim=-1)
-        pred = torch.sigmoid(self.fidelity_head(feat.to(next(self.fidelity_head.parameters()).dtype)).squeeze(-1).float())
-        return pred.masked_fill(~cand, 0.0)
+        pred = self.fidelity_head(feat.to(self.fidelity_head[0].weight.dtype)).squeeze(-1).float().sigmoid()
+        return replace(judge_out, pred_tanimoto=pred.masked_fill(~cand, 0))
 
     def score_bag(
         self,
@@ -236,13 +238,11 @@ class SpecWorld(nn.Module):
             mol_batch.frag_mask,
             mol_batch.frag_valid,
             chemistry=chemistry,
+            geometry=mol_batch,
         )
         src = mol_batch.source_feat if use_source_prior else None
         judge_out = self.judge(mol_state, spec_state, phys_out, source_feat=src)
-        pred_tan = self._predict_fidelity(mol_state, spec_state, phys_out, judge_out)
-        if pred_tan is not None:
-            judge_out = replace(judge_out, pred_tanimoto=pred_tan)
-        return mol_state, phys_out, judge_out
+        return mol_state, phys_out, self.with_confidence(mol_state, spec_state, phys_out, judge_out)
 
     def score_bag_chunked(
         self,
@@ -272,24 +272,24 @@ class SpecWorld(nn.Module):
         states: list[MolState] = []
         phys_parts: list[PhysicsOut] = []
         ret_parts: list[torch.Tensor] = []
+        from dataclasses import fields as _dc_fields
+
         for k0 in range(0, k, k_step):
             k1 = min(k0 + k_step, k)
-            mb_c = MolBatch(
-                atom_feat=mol_batch.atom_feat[:, k0:k1],
-                atom_mask=mol_batch.atom_mask[:, k0:k1],
-                bond_type=mol_batch.bond_type[:, k0:k1],
-                wl_hash=mol_batch.wl_hash[:, k0:k1],
-                cand_valid=mol_batch.cand_valid[:, k0:k1],
-                formula_id=mol_batch.formula_id[:, k0:k1],
-                frag_mask=mol_batch.frag_mask[:, k0:k1],
-                frag_mass=mol_batch.frag_mass[:, k0:k1],
-                frag_valid=mol_batch.frag_valid[:, k0:k1],
-                source_feat=mol_batch.source_feat[:, k0:k1] if mol_batch.source_feat is not None else None,
+            mb_c = replace(
+                mol_batch,
+                **{
+                    fld.name: val[:, k0:k1]
+                    for fld in _dc_fields(mol_batch)
+                    if torch.is_tensor(val := getattr(mol_batch, fld.name))
+                },
             )
             ch_c = replace(chemistry, frag_counts=chemistry.frag_counts[:, k0:k1]) if chemistry is not None else None
             ms_c = self.encode_molecules(mb_c)
             ret_parts.append(retrieve(ms_c, spec_state))
-            ph_c = self.physics(ms_c, spec_state, mb_c.frag_mass, mb_c.frag_mask, mb_c.frag_valid, chemistry=ch_c)
+            ph_c = self.physics(
+                ms_c, spec_state, mb_c.frag_mass, mb_c.frag_mask, mb_c.frag_valid, chemistry=ch_c, geometry=mb_c
+            )
             # Drop h_frag/frag_valid after physics: ComplexJudge never touches fragments
             states.append(replace(ms_c, h_frag=None, frag_valid=None))
             phys_parts.append(ph_c)
@@ -317,9 +317,7 @@ class SpecWorld(nn.Module):
         ret_logits = torch.cat(ret_parts, dim=1)
         src = mol_batch.source_feat if use_source_prior else None
         judge_out = self.judge(mol_state, spec_state, phys_out, source_feat=src)
-        pred_tan = self._predict_fidelity(mol_state, spec_state, phys_out, judge_out)
-        if pred_tan is not None:
-            judge_out = replace(judge_out, pred_tanimoto=pred_tan)
+        judge_out = self.with_confidence(mol_state, spec_state, phys_out, judge_out)
         return mol_state, phys_out, judge_out, ret_logits
 
     def forward(
@@ -330,13 +328,17 @@ class SpecWorld(nn.Module):
         *,
         analog_mol_batch: MolBatch | None = None,
         db_budget: int | None = None,
-        run_editor: bool = False,
+        generator_inputs: GeneratorInputs | None = None,
         editor_trigger: float = 0.35,
-        seed_smiles: list[list[str]] | None = None,
-        gen_packer: Callable[[list[list[str]], np.ndarray], tuple[MolBatch, torch.Tensor]] | None = None,
+        generator: torch.Generator | None = None,
         use_source_prior: bool = True,
     ) -> SpecWorldOut:
         """Full unified SpecWorld pass: MolTrunk + SpecAnalogTrunk -> Retrieve -> Physics -> Judge -> [Editor -> Re-Judge]."""
+        if generator_inputs is not None:
+            from casmi.specworld.editor_graph import joint_formula_ids
+
+            ids = joint_formula_ids(generator_inputs.target_formulas, generator_inputs.db_formulas, mol_batch.cand_valid)
+            mol_batch = replace(mol_batch, formula_id=ids)
         spec_state = self.encode_spectrum(spec_batch, analog_mol_batch=analog_mol_batch)
         mol_state = self.encode_molecules(mol_batch)
 
@@ -357,44 +359,42 @@ class SpecWorld(nn.Module):
         )
 
         edits: EditProposal | None = None
-        triggered = judge_out.p_absent >= editor_trigger
-        if run_editor and not isinstance(self.editor, NoOpEditor) and bool(triggered.any()):
-            edits = self.editor(spec_state, cur_mol_state, phys_out, seed_smiles=seed_smiles, k_gen=self.cfg.top_k_gen)
-            edits = replace(edits, valid=edits.valid & triggered[:, None].to(edits.valid.device))
-            if edits.valid.any() and gen_packer is not None:
-                b = cur_mol_batch.cand_valid.shape[0]
-                k_gen = edits.valid.shape[1]
-                # Inherit primary formula_id from each bag's top-scoring DB candidate (or 0)
-                top_db = judge_out.spec_logits.argmax(dim=-1)
-                top_fid = cur_mol_batch.formula_id.gather(1, top_db[:, None]).clamp_min(0).cpu().numpy()
-                gen_fids = np.broadcast_to(top_fid, (b, k_gen))
-                gen_mol_cpu, gen_counts_cpu = gen_packer(edits.smiles, gen_fids)
-                dev = cur_mol_batch.atom_feat.device
-                gen_mol = replace(
-                    gen_mol_cpu,
-                    atom_feat=gen_mol_cpu.atom_feat.to(dev),
-                    atom_mask=gen_mol_cpu.atom_mask.to(dev),
-                    bond_type=gen_mol_cpu.bond_type.to(dev),
-                    wl_hash=gen_mol_cpu.wl_hash.to(dev),
-                    cand_valid=gen_mol_cpu.cand_valid.to(dev) & edits.valid.to(dev),
-                    formula_id=gen_mol_cpu.formula_id.to(dev),
-                    frag_mask=gen_mol_cpu.frag_mask.to(dev) if gen_mol_cpu.frag_mask is not None else None,
-                    frag_mass=gen_mol_cpu.frag_mass.to(dev) if gen_mol_cpu.frag_mass is not None else None,
-                    frag_valid=gen_mol_cpu.frag_valid.to(dev) if gen_mol_cpu.frag_valid is not None else None,
-                    source_feat=gen_mol_cpu.source_feat.to(dev) if gen_mol_cpu.source_feat is not None else None,
-                )
-                gen_state = self.encode_molecules(gen_mol)
-                joint_batch, joint_counts = merge_mol_batches(
-                    cur_mol_batch,
-                    gen_mol,
-                    cur_chem.frag_counts if cur_chem is not None else None,
-                    gen_counts_cpu.to(dev) if cur_chem is not None else None,
-                )
-                joint_state = _merge_mol_states(cur_mol_state, gen_state)
-                joint_chem = replace(cur_chem, frag_counts=joint_counts) if (cur_chem is not None and joint_counts is not None) else None
-                cur_mol_state, phys_out, judge_out = self.score_bag(
-                    joint_batch, spec_state, joint_chem, mol_state=joint_state, use_source_prior=use_source_prior
-                )
+        if generator_inputs is not None:
+            from casmi.specworld.editor_graph import pack_proposal
+
+            if isinstance(self.editor, NoOpEditor):
+                raise ValueError("generator inputs require a trained SpecWorldGenerator")
+            eligible = judge_out.p_absent >= editor_trigger
+            if bool(eligible.any()):
+                conditions = generator_inputs
+                seeds = conditions.seed_batch
+                if seeds.frag_mask is None or seeds.frag_mass is None or seeds.frag_valid is None:
+                    raise ValueError("generator seeds require exact physics fragments")
+                with torch.no_grad():
+                    seed_state = self.encode_molecules(seeds)
+                    seed_physics = self.physics(seed_state, spec_state, seeds.frag_mass, seeds.frag_mask,
+                                                seeds.frag_valid, chemistry=conditions.seed_chemistry, geometry=seeds)
+                    edits = self.editor(
+                        spec_state, seed_state, seed_physics, conditions.target_counts, actions=conditions.actions,
+                        seed_analog_index=conditions.seed_analog_index, analog_atom_index=conditions.analog_atom_index,
+                        incumbent_keys=conditions.incumbent_keys, query_valid=eligible, generator=generator,
+                    )
+                if edits.valid.any():
+                    gen_mol, gen_counts = pack_proposal(
+                        edits, conditions.target_formulas, wl_radii=self.cfg.wl_radii, fragments=True,
+                        device=cur_mol_batch.atom_feat.device,
+                    )
+                    gen_state = self.encode_molecules(gen_mol)
+                    joint_batch, joint_counts = merge_mol_batches(
+                        cur_mol_batch, gen_mol,
+                        cur_chem.frag_counts if cur_chem is not None else None,
+                        gen_counts if cur_chem is not None else None,
+                    )
+                    joint_state = _merge_mol_states(cur_mol_state, gen_state)
+                    joint_chem = replace(cur_chem, frag_counts=joint_counts) if cur_chem is not None else None
+                    cur_mol_state, phys_out, judge_out = self.score_bag(
+                        joint_batch, spec_state, joint_chem, mol_state=joint_state, use_source_prior=use_source_prior
+                    )
 
         return SpecWorldOut(
             spec_state=spec_state,
@@ -454,13 +454,13 @@ def specworld_joint_loss(
     # 2) Module 2 HybridFragPhysics + SwapGuard (call physics directly — never double-run ComplexJudge!)
     phys_real = model.physics(
         mol_state, spec_state, mol_batch.frag_mass, mol_batch.frag_mask, mol_batch.frag_valid,
-        chemistry=chemistry,
+        chemistry=chemistry, geometry=mol_batch,
     )
     phys_wrong = None
     if wrong_spec_state is not None and wrong_chemistry is not None:
         phys_wrong = model.physics(
             mol_state, wrong_spec_state, mol_batch.frag_mass, mol_batch.frag_mask, mol_batch.frag_valid,
-            chemistry=wrong_chemistry,
+            chemistry=wrong_chemistry, geometry=mol_batch,
         )
     p_losses = physics_loss(
         phys_real, phys_wrong, mol_state.cand_valid, truth_idx, wrong_valid=wrong_valid, swap_weight=swap_weight
@@ -474,9 +474,7 @@ def specworld_joint_loss(
     )
     del_mol_state = replace(mol_state, cand_valid=judge_valid)
     judge_real = model.judge(del_mol_state, spec_state, phys_real, source_feat=None)
-    pred_tan = model._predict_fidelity(del_mol_state, spec_state, phys_real, judge_real)
-    if pred_tan is not None:
-        judge_real = replace(judge_real, pred_tanimoto=pred_tan)
+    judge_real = model.with_confidence(del_mol_state, spec_state, phys_real, judge_real)
 
     judge_perm = None
     if wrong_spec_state is not None and phys_wrong is not None and wrong_valid is not None:
@@ -491,12 +489,17 @@ def specworld_joint_loss(
         swap_weight=swap_weight,
         isodiff_weight=isodiff_weight,
         rank_cov_weight=rank_cov_weight if judge_perm is not None else 0.0,
+        confidence_swap_weight=float(judge_perm is not None),
     )
 
-    # 4) Optional AF3-style supervised structural-fidelity regression (`pred_tanimoto`)
+    # 4) Optional AF3-style supervised structural fidelity.
     l_fid = l_judge.new_zeros(())
-    if true_tanimoto is not None and judge_real.pred_tanimoto is not None and judge_valid.any():
-        l_fid = F.smooth_l1_loss(judge_real.pred_tanimoto[judge_valid], true_tanimoto[judge_valid].float())
+    if true_tanimoto is not None and judge_valid.any():
+        predicted = judge_real.pred_tanimoto_residual
+        if predicted is not None:
+            l_fid = F.mse_loss(predicted[judge_valid], true_tanimoto[judge_valid].float())
+        elif judge_real.pred_tanimoto is not None:
+            l_fid = F.smooth_l1_loss(judge_real.pred_tanimoto[judge_valid], true_tanimoto[judge_valid].float())
 
     total = retrieval_weight * l_ret + physics_weight * p_losses["loss"] + judge_weight * l_judge + fidelity_weight * l_fid
     return {

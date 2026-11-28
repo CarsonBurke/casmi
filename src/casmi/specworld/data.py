@@ -22,12 +22,19 @@ from casmi.compile_cache import pool_size
 from casmi.e2s.kpack import PackedStore
 from casmi.forward.data import N_BOND_CODES, shortest_paths
 from casmi.forward.reference import wl_hashes
-from casmi.molstore import N_ATOM_FEAT, MolStore, mol_cache
+from casmi.molstore import MAX_K, N_ATOM_FEAT, MolStore, mol_cache
 from casmi.spectra import SpectrumStore
 from casmi.specworld.contracts import MolBatch, SpecAnalogBatch, SpecWorldConfig
+from casmi.specworld.fragment_geometry import (
+    FRAGMENT_GEOMETRY_FIELDS,
+    FragmentBatchArrays,
+    FragmentRecord,
+    read_fragments,
+)
 from casmi.specworld.physics import PhysicsChemistry
 
 N_ELEMENTS = len(ELEMENTS)
+DEFAULT_CONFIG = SpecWorldConfig()
 
 
 def check_unsealed(path: Path) -> Path:
@@ -56,6 +63,8 @@ class PadCaps:
         if min(self.atoms, self.fragments, self.peaks, self.analog_peaks) < 0 or self.wl_radii < 1:
             raise ValueError("invalid SpecWorld padding caps")
 
+
+DEFAULT_PAD_CAPS = PadCaps()
 
 def _pad_width(name: str, cap: int, observed: int, minimum: int) -> int:
     if cap and observed > cap:
@@ -98,9 +107,7 @@ class _MolRecord(NamedTuple):
     atoms: np.ndarray        # (A, F_a) float32/int8
     pair_code: np.ndarray    # (A, A) int64
     wl: np.ndarray           # (A, R) int64
-    frag_mask: np.ndarray    # (F, A) bool
-    frag_counts: np.ndarray  # (F, E) int16
-    frag_mass: np.ndarray    # (F,) float64
+    fragments: FragmentRecord | None
 
 
 class SpecWorldMolCollator:
@@ -121,6 +128,8 @@ class SpecWorldMolCollator:
         self.stores = (stores,) if isinstance(stores, PackedStore) else tuple(stores)
         if not self.stores:
             raise ValueError("SpecWorldMolCollator requires at least one PackedStore")
+        if not 0 <= max_cuts <= MAX_K:
+            raise ValueError(f"cut limit must be in [0, {MAX_K}]")
         self.ends = np.cumsum([len(st.atom_off) - 1 for st in self.stores]).tolist()
         self.wl_radii = int(wl_radii)
         self.max_cuts = int(max_cuts)
@@ -138,7 +147,7 @@ class SpecWorldMolCollator:
         local = row - (self.ends[idx - 1] if idx > 0 else 0)
         return self.stores[idx], local
 
-    def _load_record(self, row: int) -> _MolRecord:
+    def _load_record(self, row: int, include_fragments: bool) -> _MolRecord:
         st, loc = self._locate(row)
         atoms = np.asarray(st.atoms(loc))
         na = len(atoms)
@@ -152,21 +161,8 @@ class SpecWorldMolCollator:
         bt_wl = np.asarray(bfeat[:, 0], dtype=np.int64) if len(bfeat) else np.zeros((0,), dtype=np.int64)
         wl = wl_hashes(atoms, np.asarray(bonds, dtype=np.int64), bt_wl, self.wl_radii - 1).view(np.int64)
 
-        lo, hi, cuts, _, formula = st.fragments(loc)
-        use = cuts <= self.max_cuts
-        f_idx = formula[use]
-        counts, masses = st.formula_table(loc)
-        if na > 0 and len(f_idx) > 0:
-            words = (lo[use], hi[use]) if na > 64 else (lo[use],)
-            packed = np.stack(words, axis=-1).astype("<u8", copy=False)
-            frag_mask = np.unpackbits(packed.view(np.uint8), axis=-1, bitorder="little")[:, :na].view(bool)
-            frag_counts = np.asarray(counts[f_idx], dtype=np.int16)
-            frag_mass = np.asarray(masses[f_idx], dtype=np.float64)
-        else:
-            frag_mask = np.zeros((0, na), dtype=bool)
-            frag_counts = np.zeros((0, N_ELEMENTS), dtype=np.int16)
-            frag_mass = np.zeros((0,), dtype=np.float64)
-        return _MolRecord(atoms, pair_code, wl, frag_mask, frag_counts, frag_mass)
+        fragments = read_fragments(st, loc, na, self.max_cuts, (bonds, bfeat)) if include_fragments else None
+        return _MolRecord(atoms, pair_code, wl, fragments)
 
     def collate(
         self,
@@ -175,7 +171,7 @@ class SpecWorldMolCollator:
         cand_valid: np.ndarray,
         *,
         source_feat: np.ndarray | None = None,
-        caps: PadCaps = PadCaps(),
+        caps: PadCaps = DEFAULT_PAD_CAPS,
         include_fragments: bool = True,
     ) -> tuple[MolBatch, torch.Tensor]:
         """Pack `(B, K)` molecule row IDs into `MolBatch` + `frag_counts (B, K, F, E)`."""
@@ -185,25 +181,20 @@ class SpecWorldMolCollator:
         b, k = rows.shape
 
         uniq = np.unique(rows[cand_valid]) if cand_valid.any() else np.zeros((0,), dtype=np.int64)
-        recs = {int(r): self._get_record(int(r)) for r in uniq.tolist()}
+        recs = {r: self._get_record(r, include_fragments) for r in uniq.tolist()}
         max_a = max((len(rec.atoms) for rec in recs.values()), default=0)
-        max_f = max((len(rec.frag_mass) for rec in recs.values()), default=0) if include_fragments else 0
         a = _pad_width("atom", caps.atoms, max_a, 8)
-        f = _pad_width("fragment", caps.fragments, max_f, 16) if include_fragments else 0
 
         atom_feat = np.zeros((b, k, a, self.atom_dim), dtype=np.float32)
         atom_mask = np.zeros((b, k, a), dtype=bool)
         bond_type = np.zeros((b, k, a, a), dtype=np.int64)
         wl_arr = np.zeros((b, k, a, self.wl_radii), dtype=np.int64)
 
+        fragments = None
         if include_fragments:
-            frag_mask = np.zeros((b, k, f, a), dtype=bool)
-            frag_mass = np.zeros((b, k, f), dtype=np.float64)
-            frag_valid = np.zeros((b, k, f), dtype=bool)
-            frag_counts = np.zeros((b, k, f, N_ELEMENTS), dtype=np.int16)
-        else:
-            frag_mask = frag_mass = frag_valid = None
-            frag_counts = np.zeros((b, k, 0, N_ELEMENTS), dtype=np.int16)
+            max_f = max((len(rec.fragments.mass) for rec in recs.values()), default=0)
+            f = _pad_width("fragment", caps.fragments, max_f, 16)
+            fragments = FragmentBatchArrays(b, k, f, a)
 
         for bi, ki in np.argwhere(cand_valid):
             rec = recs[int(rows[bi, ki])]
@@ -214,12 +205,8 @@ class SpecWorldMolCollator:
             atom_mask[bi, ki, :na] = True
             bond_type[bi, ki, :na, :na] = rec.pair_code
             wl_arr[bi, ki, :na] = rec.wl
-            if include_fragments and len(rec.frag_mass) > 0:
-                nf = len(rec.frag_mass)
-                frag_mask[bi, ki, :nf, :na] = rec.frag_mask
-                frag_mass[bi, ki, :nf] = rec.frag_mass
-                frag_valid[bi, ki, :nf] = True
-                frag_counts[bi, ki, :nf] = rec.frag_counts
+            if fragments is not None:
+                fragments.write(bi, ki, rec.fragments)
 
         t = torch.from_numpy
         src_t = t(np.asarray(source_feat, dtype=np.float32)) if source_feat is not None else None
@@ -230,12 +217,11 @@ class SpecWorldMolCollator:
             wl_hash=t(wl_arr),
             cand_valid=t(cand_valid),
             formula_id=t(formula_id),
-            frag_mask=t(frag_mask) if include_fragments else None,
-            frag_mass=t(frag_mass) if include_fragments else None,
-            frag_valid=t(frag_valid) if include_fragments else None,
             source_feat=src_t,
+            **(fragments.mol_fields() if fragments is not None else {}),
         )
-        return mol, t(frag_counts)
+        count = t(fragments.counts) if fragments is not None else torch.zeros((b, k, 0, N_ELEMENTS), dtype=torch.int16)
+        return mol, count
 
 
 def pack_smiles_to_molbatch(
@@ -245,7 +231,7 @@ def pack_smiles_to_molbatch(
     wl_radii: int = 3,
     max_cuts: int = 2,
     workers: int = 4,
-    caps: PadCaps = PadCaps(),
+    caps: PadCaps = DEFAULT_PAD_CAPS,
     source_feat: np.ndarray | None = None,
 ) -> tuple[MolBatch, torch.Tensor]:
     """Pack novel generated SMILES (`C_Gen`, `list[list[str]]`) via shared persistent `mol_cache()`.
@@ -257,6 +243,8 @@ def pack_smiles_to_molbatch(
     k = max((len(row) for row in smiles_nested), default=0)
     if b == 0 or k == 0:
         raise ValueError("pack_smiles_to_molbatch requires non-empty batch and candidate dimensions")
+    if not 0 <= max_cuts <= MAX_K:
+        raise ValueError(f"cut limit must be in [0, {MAX_K}]")
 
     flat_smiles = [s for row in smiles_nested for s in row if s]
     uniq = sorted(set(flat_smiles))
@@ -278,33 +266,17 @@ def pack_smiles_to_molbatch(
         bt = np.asarray(bfeat[:, 0], dtype=np.int64) if len(bfeat) else np.zeros((0,), dtype=np.int64)
         pair_code = _pair_codes_from_bonds(na, np.asarray(bonds, dtype=np.int64), bt)
         wl = wl_hashes(atoms, np.asarray(bonds, dtype=np.int64), bt, wl_radii - 1).view(np.int64)
-        lo, hi, cuts, _, formula = store.fragments(r)
-        use = cuts <= max_cuts
-        f_idx = formula[use]
-        counts, masses = store.formula_table(r)
-        if na > 0 and len(f_idx) > 0:
-            words = (lo[use], hi[use]) if na > 64 else (lo[use],)
-            packed = np.stack(words, axis=-1).astype("<u8", copy=False)
-            frag_mask = np.unpackbits(packed.view(np.uint8), axis=-1, bitorder="little")[:, :na].view(bool)
-            frag_counts = np.asarray(counts[f_idx], dtype=np.int16)
-            frag_mass = np.asarray(masses[f_idx], dtype=np.float64)
-        else:
-            frag_mask = np.zeros((0, na), dtype=bool)
-            frag_counts = np.zeros((0, N_ELEMENTS), dtype=np.int16)
-            frag_mass = np.zeros((0,), dtype=np.float64)
-        recs[r] = _MolRecord(atoms, pair_code, wl, frag_mask, frag_counts, frag_mass)
+        frag = read_fragments(store, r, na, max_cuts, (bonds, bfeat))
+        recs[r] = _MolRecord(atoms, pair_code, wl, frag)
 
     a = _pad_width("atom", caps.atoms, max((len(rc.atoms) for rc in recs.values()), default=0), 8)
-    f = _pad_width("fragment", caps.fragments, max((len(rc.frag_mass) for rc in recs.values()), default=0), 16)
+    f = _pad_width("fragment", caps.fragments, max((len(rc.fragments.mass) for rc in recs.values()), default=0), 16)
 
     atom_feat = np.zeros((b, k, a, N_ATOM_FEAT), dtype=np.float32)
     atom_mask = np.zeros((b, k, a), dtype=bool)
     bond_type = np.zeros((b, k, a, a), dtype=np.int64)
     wl_arr = np.zeros((b, k, a, wl_radii), dtype=np.int64)
-    frag_mask = np.zeros((b, k, f, a), dtype=bool)
-    frag_mass = np.zeros((b, k, f), dtype=np.float64)
-    frag_valid = np.zeros((b, k, f), dtype=bool)
-    frag_counts = np.zeros((b, k, f, N_ELEMENTS), dtype=np.int16)
+    fragments = FragmentBatchArrays(b, k, f, a)
     cand_valid = np.zeros((b, k), dtype=bool)
 
     for bi, row_s in enumerate(smiles_nested):
@@ -321,12 +293,7 @@ def pack_smiles_to_molbatch(
             atom_mask[bi, ki, :na] = True
             bond_type[bi, ki, :na, :na] = rec.pair_code
             wl_arr[bi, ki, :na] = rec.wl
-            nf = len(rec.frag_mass)
-            if nf > 0:
-                frag_mask[bi, ki, :nf, :na] = rec.frag_mask
-                frag_mass[bi, ki, :nf] = rec.frag_mass
-                frag_valid[bi, ki, :nf] = True
-                frag_counts[bi, ki, :nf] = rec.frag_counts
+            fragments.write(bi, ki, rec.fragments)
 
     fids = np.where(cand_valid, np.asarray(formula_ids, dtype=np.int64), -1)
     src = (
@@ -342,12 +309,10 @@ def pack_smiles_to_molbatch(
         wl_hash=t(wl_arr),
         cand_valid=t(cand_valid),
         formula_id=t(fids),
-        frag_mask=t(frag_mask),
-        frag_mass=t(frag_mass),
-        frag_valid=t(frag_valid),
         source_feat=t(src),
+        **fragments.mol_fields(),
     )
-    return mol, t(frag_counts)
+    return mol, t(fragments.counts)
 
 
 def merge_mol_batches(
@@ -389,6 +354,7 @@ def merge_mol_batches(
         source_feat = None
 
     frag_mask = frag_mass = frag_valid = merged_counts = None
+    geometry = {}
     if left.frag_mask is not None and right.frag_mask is not None:
         f = max(left.frag_mask.shape[2], right.frag_mask.shape[2])
 
@@ -408,6 +374,10 @@ def merge_mol_batches(
             frag_valid = torch.cat((_pad_f(left.frag_valid, 2, False), _pad_f(right.frag_valid, 2, False)), dim=1)
         if left_counts is not None and right_counts is not None:
             merged_counts = torch.cat((_pad_f(left_counts, 2, 0), _pad_f(right_counts, 2, 0)), dim=1)
+        if left.frag_cuts is not None and right.frag_cuts is not None:
+            for name in FRAGMENT_GEOMETRY_FIELDS:
+                lval, rval = getattr(left, name), getattr(right, name)
+                geometry[name] = torch.cat((_pad_f(lval, 2, -1), _pad_f(rval, 2, -1)), dim=1)
 
     merged = MolBatch(
         atom_feat=atom_feat,
@@ -420,6 +390,7 @@ def merge_mol_batches(
         frag_mass=frag_mass,
         frag_valid=frag_valid,
         source_feat=source_feat,
+        **geometry,
     )
     return merged, merged_counts
 
@@ -588,7 +559,7 @@ class SpecWorldSpecCollator:
         rng: np.random.Generator | None = None,
         analog_drop_prob: float = 0.15,
         radius_drop_prob: float = 0.35,
-        caps: PadCaps = PadCaps(),
+        caps: PadCaps = DEFAULT_PAD_CAPS,
     ) -> tuple[SpecAnalogBatch, torch.Tensor, torch.Tensor]:
         """Pack multi-scan queries + optional top-L analogs into `(SpecAnalogBatch, scan_delta, scan_charge)`."""
         raw = self.store
@@ -608,6 +579,8 @@ class SpecWorldSpecCollator:
         peak_valid = np.zeros((b, p_width), dtype=bool)
 
         scan_adduct = np.full((b, s_width), -1, dtype=np.int64)
+        scan_domain = np.zeros((b, s_width), dtype=np.int64)
+        domain = getattr(raw, "domain_id", None)
         scan_ce = np.full((b, s_width, 3), np.nan, dtype=np.float32)
         scan_pmz = np.zeros((b, s_width), dtype=np.float64)
         scan_polarity = np.zeros((b, s_width), dtype=np.int64)
@@ -647,6 +620,8 @@ class SpecWorldSpecCollator:
                     scan_polarity[bi, sj] = int(np.sign(chg))
                     scan_delta[bi, sj] = self._deltas[aid]
                 ce_row = raw.ce[sid]
+                if domain is not None:
+                    scan_domain[bi, sj] = domain[sid]
                 n_ce = min(3, len(ce_row)) if np.ndim(ce_row) > 0 else 1
                 if np.ndim(ce_row) == 0:
                     scan_ce[bi, sj, 0] = float(ce_row)
@@ -721,6 +696,7 @@ class SpecWorldSpecCollator:
             analog_peak_int=an_int,
             analog_pmz=an_pmz,
             analog_valid=an_valid,
+            scan_domain=t(scan_domain) if domain is not None else None,
         )
         return spec, t(scan_delta), t(scan_charge)
 
@@ -767,6 +743,8 @@ def make_physics_chemistry(
         scan_charge=scan_charge,
         scan_pmz=spec.scan_pmz,
         scan_delta=scan_delta,
+        scan_ce=spec.scan_ce,
+        scan_domain=spec.scan_domain,
     )
 
 
@@ -776,7 +754,7 @@ class SpecWorldV4Dataset:
     def __init__(
         self,
         *,
-        cfg: SpecWorldConfig = SpecWorldConfig(),
+        cfg: SpecWorldConfig = DEFAULT_CONFIG,
         max_scans: int = 3,
         max_peaks_per_scan: int = 64,
         analog_donors_path: Path | None = None,
@@ -891,7 +869,7 @@ class SpecWorldV4Dataset:
         rivals: int,
         steps: int,
         *,
-        caps: PadCaps = PadCaps(),
+        caps: PadCaps = DEFAULT_PAD_CAPS,
         training: bool = True,
         bucket_window: int = 16,
         max_frag_cells: int = 65_536,
@@ -966,7 +944,8 @@ class SpecWorldV4Dataset:
             for idx in indices.tolist():
                 sel = self._select_bag_rivals(idx, rivals)
                 for mrow in sel.values():
-                    nf = len(self.mol_collator._get_record(int(mrow)).frag_mass)
+                    rec = self.mol_collator._get_record(int(mrow), True)
+                    nf = len(rec.fragments.mass) if rec.fragments is not None else 0
                     if nf > max_f:
                         max_f = nf
             f_pad = _pad_width("fragment", caps.fragments, max_f, 16)

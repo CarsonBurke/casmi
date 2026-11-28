@@ -2,8 +2,8 @@
 date: 2026-11-27
 line: specworld
 arm: editor-v1
-status: planned
-result: unknown
+status: stopped
+result: "Superseded by one-shot supervised generation before the editor RL fit or held read."
 topics: writer, generation, training-recipe, metric-key, c3-absent-truth, eval-protocol
 scratch: data/tmp/specworld_editor_20261127
 ---
@@ -27,3 +27,17 @@ The available Physics and Judge component fits use the standalone bond-message a
 ### Implementation verification
 
 Job 28057 passed 38 editor, shared contract, trunk, physics and judge tests. Independent fixtures cover positive and negative formula deltas, same-formula relocation, changed atom-error site selection, changed peak-residual substituent choice under autocast, and a mixed DB/generated bag with unequal graph and fragment widths. The current editor policy samples a bounded menu of local grafts, relocations and bond-order changes. Unreachable truths remain misses. Sparse menus can yield fewer than 16 distinct candidates under the same draw budget. Held reach is unmeasured until the compatible bound provider is available.
+
+### Writer RL objective amendment
+
+Use [MaxRL Eq. 9 and Theorem 2](https://arxiv.org/html/2602.02710v3) for exact-key correctness. The behavior group contains 16 independent draws with replacement over latent editor actions. If K draws hit the exact key, each contributes 1/K to the correctness term. An all-miss group contributes zero to that term. At the behavior policy this estimates the order-16 harmonic mixture of pass gradients, whose population weight is the geometric sum in the failure probability. Average across queries after summing within each group. Keep the wrong-repeat and invalid penalties and the detached joint-judge preference as separate per-draw auxiliary coefficients.
+
+Apply [RIPO Eq. 11 and Eq. 15](https://arxiv.org/html/2607.10169v2) to the complete categorical edit action, with delta .05. Freeze actions, behavior log probabilities, chemistry and judge coefficients for two optimizer passes. The first pass is on-policy. The second re-scores those actions after the update and uses the probability-dependent clipped surrogate. This adapts the paper's clipping equation and uses no additional experimental dual clip. The second pass needs one extra editor forward/backward with the same already-encoded evidence and judge output, and uses no extra draws. The compatible provider and checkpoint dependency still applies.
+
+### Centered MaxRL directive
+
+Use the centered [MaxRL Algorithm 1](https://arxiv.org/html/2602.02710v3) estimator in place of Eq. 9. For groups with at least one exact hit, assign each active draw the binary advantage `r / mean(r) - 1`, divided by the active draw count before summing the surrogate. Drop the exact-hit term on an all-miss group. There is no standard-deviation normalization. Appendix D shows that this choice has effective order 15 on the on-policy pass with 16 draws. The auxiliary chemistry and judge coefficients stay separate. RIPO still applies to each complete categorical edit action using its frozen behavior probability on two optimizer passes.
+
+### Superseded before training
+
+The user switched Module 4 to purely supervised one-shot generation. No editor-v1 RL fit or held performance was measured. The active comparison moved to [generator-v1](2026-11-27_specworld_generator-v1.md).

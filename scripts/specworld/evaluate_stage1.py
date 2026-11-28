@@ -23,7 +23,7 @@ from casmi.molstore import N_ATOM_FEAT
 from casmi.neuralms.data import collate_graphs
 from casmi.specworld.contracts import SpecAnalogBatch, SpecWorldConfig
 from casmi.specworld.data import check_unsealed
-from casmi.specworld.retrieve import CosineSlots, peak_weights, score_slots
+from casmi.specworld.retrieve import CenteredSlotReadout, CosineSlots, peak_weights, score_slots
 from casmi.specworld.trunk import MolTrunk, SpecAnalogTrunk
 from casmi.structure.graph import CHARGE, HS, graph_cache
 from scripts.frag_physics.roster import Inputs
@@ -195,8 +195,8 @@ def checkpoint_trunks(payload):
     mol.load_state_dict(mol_params, strict=True)
     spec.load_state_dict(spec_params, strict=True)
     cosine = None
-    if payload.get("arm") in {"v2b", "v2c"}:
-        cosine = CosineSlots()
+    if not joint and payload.get("arm") in {"v2b", "v2c", "centered"}:
+        cosine = CenteredSlotReadout(cfg.d_slot, cfg.k_slots) if payload["arm"] == "centered" else CosineSlots()
         cosine.load_state_dict(subtree("cosine."), strict=True)
     return cfg, mol, spec, cosine
 
@@ -206,6 +206,7 @@ class Scorer:
         self.cfg, mol, spec, cosine = checkpoint_trunks(payload)
         self.vocab = payload["adduct_vocab"]
         self.shortest_path = payload["format"] == JOINT_FORMAT
+        centered = isinstance(cosine, CenteredSlotReadout)
         self.analog_atoms_enabled = not self.shortest_path
         self.analog_peaks = (args.analog_peaks or 48) if self.shortest_path else 96
         if self.shortest_path:
@@ -215,17 +216,25 @@ class Scorer:
             self.max_scans, self.max_peaks = payload["max_scans"], payload["max_peaks"]
         mol, spec = mol.cuda().eval(), spec.cuda().eval()
         cosine = cosine.cuda().eval() if cosine is not None else None
+        self.centered_score = cosine.score if centered else None
         self.scale = cosine.scale() if cosine is not None else None
 
         def encode(atom, bond, mask):
             state = mol(molecule_batch(atom, bond, mask, self.cfg))
-            slots = state.psi_slots if cosine is None else cosine.unit(state.psi_slots)
+            if centered:
+                slots = cosine.molecules(state.psi_slots)
+            else:
+                slots = state.psi_slots if cosine is None else cosine.unit(state.psi_slots)
             return slots.half()
 
         def spectrum(*arrays):
             state = spec(SpecAnalogBatch(*arrays))
-            phi = state.phi_query if cosine is None else cosine.unit(state.phi_query)
-            return phi, peak_weights(state)
+            weights = peak_weights(state)
+            if centered:
+                phi = cosine.center(cosine.query_features(state.phi_query, weights), weights)
+            else:
+                phi = state.phi_query if cosine is None else cosine.unit(state.phi_query)
+            return phi, weights
 
         def encode_atoms(atom, bond, mask):
             return mol(molecule_batch(atom, bond, mask, self.cfg)).h_atom[0].bfloat16()
@@ -235,9 +244,13 @@ class Scorer:
         self.analogs = None
         # The joint read interleaves optional donor inputs and many small acquisition
         # shapes. Keep those calls eager while compiling the catalogue hot path.
-        self.spectrum = spectrum if self.shortest_path else torch.compile(spectrum, dynamic=True, fullgraph=True)
+        self.spectrum = spectrum if self.shortest_path or centered else torch.compile(
+            spectrum, dynamic=True, fullgraph=True,
+        )
 
     def score(self, phi, weights, slots, *, chunk_size=512):
+        if self.centered_score is not None:
+            return self.centered_score(phi, slots, self.scale)
         return score_slots(phi, weights, slots, chunk_size=chunk_size, scale=self.scale)
 
     def cache_analogs(self, analogs):
@@ -466,7 +479,7 @@ def evaluate(args):
     payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
     model = Scorer(payload, args)
     analog_enabled = (
-        args.joint_analogs != "off" if model.shortest_path else payload.get("arm") in {"v2", "v2b", "v2c"}
+        args.joint_analogs != "off" if model.shortest_path else payload.get("arm") in {"v2", "v2b", "v2c", "centered"}
     )
     analog_panels = {} if analog_enabled else None
     sources, requests = load_roster(inputs, analog_panels)
@@ -510,7 +523,7 @@ def evaluate(args):
     perm = readouts[ACQUISITIONS[1]]
     matched_perm = readouts["np500-perm-on-right"]["mrr25"]
     median = rho["rho"].median()
-    if model.shortest_path:
+    if model.shortest_path or model.centered_score is not None:
         perm_limit, rho_limit = .095, .15
     else:
         perm_limit, rho_limit = (.098, .15) if model.analogs is not None else (.100, .25)
