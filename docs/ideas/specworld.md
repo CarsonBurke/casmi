@@ -316,3 +316,19 @@ the v7-fix release as the paired control.
 Failure locus: comparison. The masked reach tape ends before the
 new ranker and placement policy. The release comparison needs paired
 issued RR@25, including misses and changes to previously ranked truths.
+
+### 2026-11-28: Clean K16 frozen-recipe SwapGuard
+
+The 123-feature refit retained the original capped-prior
+channels. On the official 500-query NP500 right and
+permutation bags, relearning with clean Writer features and
+issuing K16 offers independently on both views gave .76033
+right MRR@25, .32178 permuted MRR@25, and .84242 median
+Spearman on 429 usable queries. Both SwapGuard thresholds
+failed. [Diagnostic record](../experiments/2026-11-28_kaggle_active-v8-clean-writer.md)
+
+Failure locus: inputs. The shuffled view remains highly
+rankable on the retained incumbent channels. Missing clean
+Writer channels gave permuted MRR .32459, and adding their
+measured values gave .32178. The test identifies residual
+order stability at the whole-recipe level.

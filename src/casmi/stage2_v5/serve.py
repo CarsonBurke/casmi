@@ -58,11 +58,15 @@ def validate_kaggle_safe_spec(spec: FeatureSpec) -> None:
 
 
 def _validate_feature_extension(spec: FeatureSpec, extension: str) -> None:
+    from casmi.stage2_v5 import clean_writer_features
     from casmi.stage2_v5.union_features import FEATURE_VERSION, UNION_FEATURE_NAMES, UNION_MONOTONE
 
-    width = len(UNION_FEATURE_NAMES)
-    if (extension != FEATURE_VERSION or spec.names[-width:] != UNION_FEATURE_NAMES
-            or spec.monotone[-width:] != UNION_MONOTONE):
+    suffixes = {
+        FEATURE_VERSION: (UNION_FEATURE_NAMES, UNION_MONOTONE),
+        clean_writer_features.FEATURE_VERSION: (clean_writer_features.FEATURE_NAMES, clean_writer_features.MONOTONE),
+    }
+    names, monotone = suffixes.get(extension, ((), ()))
+    if not names or spec.names[-len(names):] != names or spec.monotone[-len(names):] != monotone:
         raise ValueError("unknown or inconsistent Stage2 feature extension")
 
 
@@ -186,9 +190,14 @@ class Stage2V5Ranker:
             cache=cache,
         )
         if self.feature_extension is not None:
+            from casmi.stage2_v5 import clean_writer_features
             from casmi.stage2_v5.union_features import augment_features
 
-            X, built_spec = augment_features(r_sorted, X, built_spec)
+            transform = (
+                clean_writer_features.clean_features
+                if self.feature_extension == clean_writer_features.FEATURE_VERSION else augment_features
+            )
+            X, built_spec = transform(r_sorted, X, built_spec)
         if built_spec.names != self.spec.names:
             raise ValueError("runtime Stage2-v5 feature list differs from signed model contract")
         if mask_writer:
