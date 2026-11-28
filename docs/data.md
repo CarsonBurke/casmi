@@ -4804,3 +4804,12 @@ builds the 2.8 MiB bank and reads the scored offsets back onto the
 fixed NP500 menus. Native scoring reuses the signed NP500 fragment
 store and writes likelihoods and count receipts beside the bank.
 [Candidate null experiment](experiments/2026-11-28_ranker-union_native-candidate-null.md).
+
+`data/tmp/ranker_union_20261128/incumbent-shelf-replay/` contains
+the signed 853,685-row archived W1 Stage 2 candidate replay, its
+same-key and literal-drawing projections, and the C2 component read.
+`scripts.specworld.read_union_incumbent` rebuilds them from the
+historical Stage 2 producer tapes. The archive, replay, and compare
+folders occupy about 24 MiB together. These folds and signed
+replayed scores are the incumbent-plus experiment's control.
+[Incumbent replay](experiments/2026-11-28_ranker-union_incumbent-shelf-replay.md).
