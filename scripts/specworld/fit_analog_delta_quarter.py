@@ -12,6 +12,7 @@ import torch
 
 from casmi import receipt, usage
 from casmi.cuda_graph import StaticBatch, compiled, prewarm
+from casmi.metric import MAX_RANK, TIE_RTOL
 from casmi.specworld.analog_delta import AnalogDeltaReader, exact_key_loss
 from casmi.specworld.analog_delta_training import (
     AnalogBatch,
@@ -24,11 +25,14 @@ from casmi.specworld.training import BucketStep, FitThroughput, training_device
 from casmi.training import EMA
 from scripts.frag_physics.roster import Inputs, read
 from scripts.specworld.profile_analog_delta import QUARTER_FORMAT, RESERVE_FORMAT
+from scripts.specworld.read_analog_delta_quarter import score_panel
+from scripts.specworld.read_fragment_reader import _ranks
 
 QUOTAS = (6, 3, 3)
 OWNERS = 60_941
 MIN_DELTA = .003
 STALE = 2
+MAX_RESERVE_W1_GAP = .10
 RESIDENT_LIMIT = 3 * 2**30
 
 
@@ -76,31 +80,68 @@ def open_tiles(root, device, role, owners):
 
 @torch.no_grad()
 def reserve_nll(model, scorer, tiles, shape):
-    numerator = torch.zeros((), device=tiles[0].device)
-    denominator = torch.zeros_like(numerator)
+    numerator = torch.zeros(2, device=tiles[0].device)
+    denominator = torch.zeros((), device=tiles[0].device)
+    steps = torch.arange(shape.candidates, device=tiles[0].device)
     for tile in tiles:
         values = shape.views(tile)
         score = scorer(model, values, shape.owners)
         valid = values["eligible"]
         competitive = valid.sum(-1) > 1
         count = competitive.sum()
-        loss = exact_key_loss(score, values["positive"], valid & competitive.unsqueeze(-1))
-        numerator.add_(loss * count)
+        positive = values["positive"]
+        loss = exact_key_loss(score, positive, valid & competitive.unsqueeze(-1))
+        exact_scores = score.double()
+        truth = exact_scores.masked_fill(~positive, 0.).sum(-1, keepdim=True)
+        delta = exact_scores - truth
+        tolerance = TIE_RTOL * truth.abs().clamp_min(1.)
+        greater = ((delta > tolerance) & valid).sum(-1, keepdim=True)
+        ties = ((delta.abs() <= tolerance) & valid).sum(-1, keepdim=True)
+        rank = greater + steps + 1
+        rr = ((steps < ties) & (rank <= MAX_RANK)) / rank
+        rr = (rr.sum(-1) / ties.squeeze(-1).clamp_min(1)).masked_fill(~competitive, 0.)
+        numerator.add_(torch.stack((loss * count, rr.sum())))
         denominator.add_(count)
     count = int(denominator.item())
     if count == 0:
         raise ValueError("selection requires competitive independent reserve bags")
-    result = float(numerator.item() / count)
-    if not np.isfinite(result):
-        raise ValueError("independent reserve NLL is nonfinite")
-    return result, count
+    nll, mrr = (numerator / count).tolist()
+    if not np.isfinite([nll, mrr]).all():
+        raise ValueError("independent reserve scores are nonfinite")
+    return nll, mrr, count
 
 
 def evaluation(model, values, owners):
     return score_slate(model, values, owners)[0]
 
 
-def fit(geometry, reserve, out, max_epochs):
+def epoch_one_gate(model, scorer, shape, w1, device, out, checkpoint, reserve_mrr, bags, row):
+    started = time.perf_counter()
+    inputs = Inputs()
+    w1_scorer = compiled(lambda values, owners: scorer(model, values, owners),
+                         variants=1, fullgraph=True, dynamic=False)
+    drawn, queries = score_panel(w1, "w1", w1_scorer, device, inputs)
+    ranks, _ = _ranks(drawn, ("forward_v4", "reader"))
+    if len(ranks["reader"]) != len(queries) or len(queries) != 1181:
+        raise ValueError("epoch-one gate lost the registered W1 bags")
+    w1_mrr = float(ranks["reader"].mean())
+    gap = reserve_mrr - w1_mrr
+    out.mkdir(parents=True, exist_ok=False)
+    endpoint = out / "epoch-one.pt"
+    torch.save(checkpoint | {"model": {name: value.detach().cpu() for name, value in model.state_dict().items()},
+                             "edit_channels": shape.edit_channels, "condition_channels": shape.condition_channels,
+                             "epoch": 1, "scope": "quarter-data"}, endpoint)
+    report = {"epoch": 1, "reserve_mrr_at_25": reserve_mrr, "reserve_bags": bags,
+              "w1_mrr_at_25": w1_mrr, "w1_bags": len(queries), "w1_forward_v4": float(ranks["forward_v4"].mean()),
+              "gap": gap, "threshold": MAX_RESERVE_W1_GAP, "passed": gap <= MAX_RESERVE_W1_GAP,
+              "wall_s": time.perf_counter() - started, "fit_epoch": row,
+              "checkpoint": receipt.file_digest(endpoint), "inputs": inputs.digests}
+    receipt.write(out / "epoch-one.json", report)
+    print({"stage": "epoch_one_gate", **{k: v for k, v in report.items() if k != "inputs"}}, flush=True)
+    return report
+
+
+def fit(geometry, reserve, w1, out, max_epochs):
     if not os.environ.get("MLQ_JOB_ID"):
         raise RuntimeError("quarter fit must run under mlq and gpuscope")
     device = training_device()
@@ -165,23 +206,32 @@ def fit(geometry, reserve, out, max_epochs):
                 windows.append((window_start, warm_wall, len(order), start.elapsed_time(end)))
                 mining = metrics[3:].to(torch.int64).tolist()
                 with ema.applied(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-                    nll, bags = reserve_nll(model, scorer, validation, selected)
+                    nll, mrr, bags = reserve_nll(model, scorer, validation, selected)
                     if nll < best - MIN_DELTA:
                         stale, best, best_epoch = 0, nll, epoch
                         checkpoints = {name: value.detach().cpu().clone() for name, value in model.state_dict().items()}
                     else:
                         stale += 1
                 row = {"epoch": epoch, "owners": OWNERS, "steps": len(tiles), "wall_s": warm_wall,
-                       "ms_per_step": 1000. * warm_wall / len(tiles), "reserve_nll": nll,
+                       "ms_per_step": 1000. * warm_wall / len(tiles), "reserve_nll": nll, "reserve_mrr_at_25": mrr,
                        "competitive_reserve_bags": bags, "stale": stale, "last_tile_mined": mining}
                 reports.append(row)
                 print(row, flush=True)
+                if epoch == 1:
+                    with ema.applied():
+                        gate = epoch_one_gate(model, evaluation, shape, w1, device, out,
+                                              {"fit": fit_seal, "reserve": reserve_seal}, mrr, bags, row)
+                    if not gate["passed"]:
+                        telemetry = timing.packed_report(windows)
+                        receipt.write(out / "stopped.json", {"reason": "epoch-one reserve/W1 shift", "epochs": 1,
+                                      "gate": receipt.file_digest(out / "epoch-one.json"), "telemetry": telemetry,
+                                      "usage": usage_scope.report(), "run_wall_s": time.perf_counter() - began})
+                        raise RuntimeError("epoch-one reserve/W1 gap exceeds 0.10; diagnose the candidate pools")
                 if epoch >= 3 and stale >= STALE:
                     break
             telemetry = timing.packed_report(windows)
         reached_plateau = stale >= STALE
         warm_busy = telemetry["warm_gpu_busy_pct"]
-        out.mkdir(parents=True, exist_ok=False)
         endpoint = None
         if reached_plateau:
             endpoint = out / "best.pt"
@@ -191,6 +241,7 @@ def fit(geometry, reserve, out, max_epochs):
         report = {"format": "casmi-specreader-analog-quarter-fit-v1", "fit": fit_seal, "reserve": reserve_seal,
                   "scope": "quarter-data", "fit_owners": OWNERS, "epochs": epoch, "v4_epoch_equivalents": 0.,
                   "plateau": reached_plateau, "selected_epoch": best_epoch, "selected_nll": best,
+                  "epoch_one_gate": receipt.file_digest(out / "epoch-one.json"),
                   "gpu_busy_gate": warm_busy is not None and warm_busy >= 70.,
                   "load_wall_s": load_seconds, "capture_wall_s": capture_seconds,
                   "run_wall_s": time.perf_counter() - began, "resident_fit_bytes": device_bytes,
@@ -209,12 +260,13 @@ def main():
     parser.add_argument("geometry", type=Path)
     parser.add_argument("reserve", type=Path)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--w1", type=Path, required=True)
     parser.add_argument("--max-epochs", type=int, default=40)
     args = parser.parse_args()
     out = check_unsealed(args.out)
     if out.exists() or args.max_epochs < 3:
         parser.error("need a new output and at least three possible epochs")
-    fit(check_unsealed(args.geometry), check_unsealed(args.reserve), out, args.max_epochs)
+    fit(check_unsealed(args.geometry), check_unsealed(args.reserve), check_unsealed(args.w1), out, args.max_epochs)
 
 
 if __name__ == "__main__":
