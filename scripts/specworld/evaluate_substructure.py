@@ -40,7 +40,7 @@ from scripts.specworld.train_substructure import FORMAT, logits
 METHODS = ("calibrated", "formula_odds", "posterior", "no_analog")
 
 
-def held_donor_fingerprints(analogs, inputs, structure_receipt):
+def held_donor_fingerprints(analogs, inputs, structure_receipt, fp_reader=cached_fingerprints):
     owners = analogs.donors.owners
     active = np.unique([row for lane in analogs.lanes.values() for pairs in lane.values() for row, _ in pairs])
     # The roll-up and target bank both use corpus drawings keyed by physical mol_id.
@@ -51,7 +51,7 @@ def held_donor_fingerprints(analogs, inputs, structure_receipt):
                 .sort("packed_row"))
     if selected["smiles"].null_count() or not np.array_equal(selected["packed_row"].to_numpy(), active):
         raise ValueError("held analog fingerprint ordinals disagree with signed owners")
-    return active, cached_fingerprints(selected["smiles"])
+    return active, fp_reader(selected["smiles"])
 
 
 class PosteriorScorer:
@@ -133,7 +133,7 @@ def whole_read(catalogue, sources, requests, model):
     return pl.DataFrame(result), drawings
 
 
-def fixed_fingerprints(panel, inputs):
+def fixed_fingerprints(panel, inputs, fp_reader=cached_fingerprints):
     layout = json.loads((DATA / STAGES / "eval-bounded" / panel.name / "manifest.json").read_text())
     path, = (Path(p) for p in layout["bindings"] if p.endswith("/np500-native/panel.parquet"))
     native = pl.read_parquet(inputs.bind(path, layout["bindings"][str(path)]), columns=["qid", "ik14", "smiles"])
@@ -146,7 +146,7 @@ def fixed_fingerprints(panel, inputs):
     ).item()
     if not same_formula:
         raise ValueError("K64 contains a candidate outside the query formula")
-    return cached_fingerprints(rows["smiles"])
+    return fp_reader(rows["smiles"])
 
 
 def fixed_read(panel, coeffs, inputs):

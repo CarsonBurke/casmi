@@ -161,8 +161,27 @@ def fit(args):
     order = visit_order(meta["owners"], meta["passes"], args.batch_size)
     plan = torch.from_numpy(order).cuda()
     budget = args.profile_steps or len(order)
+    format_id = FORMAT
+    extra_proof = None
+    if args.extra_targets is not None:
+        from scripts.specworld.substructure_families import BITS, EXTRA_BITS
+        from scripts.specworld.substructure_families import FORMAT as FAMILY_FORMAT
+
+        extra_proof = json.loads((args.extra_targets / "extra.json").read_text())
+        source = args.extra_targets / "extra-targets.npy"
+        if (extra_proof["format"] != FAMILY_FORMAT or extra_proof["scan_corpus"] != meta["binding"]["corpus"]
+                or extra_proof["file"] != receipt.file_digest(source)):
+            raise ValueError("extra fingerprint targets differ from signed resident owners")
+        extra = np.load(source, mmap_mode="c", allow_pickle=False)
+        if extra.shape != (meta["owners"], EXTRA_BITS // 8) or extra.dtype != np.uint8:
+            raise ValueError("unexpected extra fingerprint target array shape or dtype")
+        bank["target"] = torch.cat((bank["target"], torch.from_numpy(extra).cuda()), dim=-1)
+        if bank["target"].size(1) * 8 != BITS:
+            raise ValueError("expanded fingerprint dimension mismatch")
+        format_id = FAMILY_FORMAT
+    bit_count = bank["target"].size(1) * 8
     cfg = SpecWorldConfig()
-    model = SubstructureTrunk(cfg, n_adducts=len(meta["vocab"]), aligned_donors=True).cuda()
+    model = SubstructureTrunk(cfg, n_adducts=len(meta["vocab"]), bits=bit_count, aligned_donors=True).cuda()
     params = list(model.parameters())
     lr = torch.zeros((), device="cuda")
     opt = torch.optim.AdamW(param_groups(params, model, .02), lr=lr, capturable=True, fused=True)
@@ -220,7 +239,8 @@ def fit(args):
             print(json.dumps(row), flush=True)
     end_event.record()
     end_event.synchronize()
-    report = {"format": FORMAT, "config": asdict(cfg), "adduct_vocab": meta["vocab"], "fit_binding": meta["binding"],
+    report = {"format": format_id, "config": asdict(cfg), "adduct_vocab": meta["vocab"], "fit_binding": meta["binding"],
+              "bits": bit_count, "extra_families": extra_proof,
               "max_peaks": PEAKS, "max_scans": SCANS, "analog_peaks": ANALOG_PEAKS, "steps": budget,
               "owner_visits": int(np.count_nonzero(order[:budget] >= 0)),
               "epochs_completed": budget // math.ceil(meta["owners"] / args.batch_size),
@@ -230,11 +250,13 @@ def fit(args):
     if not args.profile_steps:
         del graph
         with ema.applied():
-            coef, basis, audit = freeze_calibration(model, bank)
-            report["calibration"] = audit
-            save_atomic({**report, "model": model.state_dict(), "calibration_coef": coef, "swap_basis": basis},
-                        args.out / "ema.pt")
-            print(json.dumps({"calibration": audit}), flush=True)
+            payload = {**report, "model": model.state_dict()}
+            if extra_proof is None:
+                coef, basis, audit = freeze_calibration(model, bank)
+                report["calibration"] = audit
+                payload.update(calibration=audit, calibration_coef=coef, swap_basis=basis)
+                print(json.dumps({"calibration": audit}), flush=True)
+            save_atomic(payload, args.out / "ema.pt")
     (args.out / "fit.json").write_text(json.dumps(report, indent=2) + "\n")
 
 
@@ -244,8 +266,11 @@ if __name__ == "__main__":
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--batch-size", type=int, default=192)
     parser.add_argument("--profile-steps", type=int, default=0)
+    parser.add_argument("--extra-targets", type=Path)
     args = parser.parse_args()
     args.pack, args.out = check_unsealed(args.pack), check_unsealed(args.out)
+    if args.extra_targets is not None:
+        args.extra_targets = check_unsealed(args.extra_targets)
     use_expandable_segments()
     use_blocking_sync()
     if not os.getenv("MLQ_JOB_ID") or not torch.cuda.is_bf16_supported(including_emulation=False):
