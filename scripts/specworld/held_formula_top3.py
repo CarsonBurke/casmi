@@ -35,6 +35,12 @@ PANEL_SPEC = {
 RESERVE = "plateau-reserve"
 RESERVE_SHA = "76ce72fced1fbc54cb354f5b00829e66c1119f15bcf216f3ecd23d07b0f2999f"
 STOCK_FORMULA = Path("tmp/c3_formula_fit_20261125")
+SELECTOR_READ_FORMAT = "casmi-formula-selector-score-v1"
+SELECTOR_FEATURE_FORMAT = "casmi-formula-selector-features-v1"
+SELECTOR_MASS = ROOT / "isotope-lattice-selector/held-mass"
+SELECTOR_MASS_SHA = "91373c3ffc61945dec7134a316143b87c218c1a18b2bd0643967cfbe53114088"
+SELECTOR_LANES = {"h1-k128": "h1-k128", "w1-raw": "w1", "w1-legacy-mass": "w1"}
+RANK_FIELDS = ("qid", "formula", "rank", "posterior")
 
 
 def _bound(inputs: Inputs, path: Path, expected: dict | str | None = None) -> Path:
@@ -45,24 +51,80 @@ def _read(inputs: Inputs, path: Path, expected: dict | str | None = None) -> dic
     return json.loads(_bound(inputs, path, expected).read_text())
 
 
-def _panel_roles(data: Path, panel: str, inputs: Inputs):
+def _selector_ranks(data: Path, read: Path, panel: str, roster: pl.DataFrame, observation: dict, inputs: Inputs):
+    """Project the blind formula tape and prove its held geometry independently."""
+    score = _read(inputs, read)
+    lane = score.get("lane")
+    if score.get("format") != SELECTOR_READ_FORMAT or SELECTOR_LANES.get(lane) != panel:
+        raise ValueError("selector read does not address the requested held panel and mass regime")
+    authority = check_unsealed(data / SELECTOR_MASS / "manifest.json")
+    roles = _read(inputs, authority, SELECTOR_MASS_SHA)
+    role = roles["panels"][lane]
+    if any(role[key] != observation[key] for key in ("raw_store", "physical")):
+        raise ValueError("selector mass authority has different raw physical evidence")
+    expected_window = "signed_query_mass" if lane == "w1-legacy-mass" else "measured_acquisitions"
+    refs = [(Path(path), digest) for path, digest in score["inputs"].items()
+            if Path(path).name == "manifest.json" and digest == score["feature_lane"]]
+    if len(refs) != 1:
+        raise ValueError("selector read does not bind one feature geometry witness")
+    feature_path, digest = refs[0]
+    features = _read(inputs, feature_path, digest)
+    raw = {"raw": role["raw_store"], "files": role["physical"]}
+    authority_query = check_unsealed(authority.parent / lane / "queries.parquet")
+    query_digest = role["outputs"]["queries.parquet"]
+    if ((features["format"], features["lane"], features["feature_scope"], features["neutral_window"], features["ppm"])
+            != (SELECTOR_FEATURE_FORMAT, lane, "label-free-deterministic", expected_window, 20.)
+            or features["queries"] != len(roster) or features["physical_source"] != raw
+            or Path(features["role_receipt"]) != authority or Path(features["query_roster"]) != authority_query
+            or features["inputs"].get(str(authority)) != receipt.file_digest(authority)
+            or features["inputs"].get(str(authority_query)) != query_digest
+            or score["inputs"].get(str(authority_query)) != query_digest):
+        raise ValueError("selector features do not bind the signed physical roster and neutral window")
+    columns = [*roster.columns, "query_mass"]
+    signed = pl.read_parquet(_bound(inputs, authority_query, query_digest), columns=columns).sort("qid")
+    witness = pl.read_parquet(_bound(inputs, feature_path.parent / "queries.parquet",
+                                    features["outputs"]["queries.parquet"]), columns=columns).sort("qid")
+    if not witness.equals(signed) or not signed.select(roster.columns).equals(roster):
+        raise ValueError("selector feature roster changed the ordered physical scans")
+    owners_path = _bound(inputs, read.parent / "queries.parquet", score["outputs"]["queries.parquet"])
+    if not pl.read_parquet(owners_path).equals(roster.select("qid")):
+        raise ValueError("selector rank issuance must retain every held owner")
+    path = _bound(inputs, read.parent / "ranks.parquet", score["outputs"]["ranks.parquet"])
+    fields = set(pl.read_parquet_schema(path))
+    if not set(RANK_FIELDS).issubset(fields) or fields - {*RANK_FIELDS, "score"}:
+        raise ValueError("selector rank tape contains columns outside the blind formula contract")
+    ranks = pl.read_parquet(path, columns=RANK_FIELDS)
+    if (ranks.join(roster.select("qid"), on="qid", how="anti").height
+            or lane == "w1-legacy-mass"
+            and ranks.join(signed.filter(pl.col("query_mass").is_null()).select("qid"), on="qid", how="semi").height):
+        raise ValueError("selector emitted a formula outside the signed measured window")
+    return ranks, {"lane": lane, "read": inputs.digests[str(read.resolve())],
+                   "features": digest, "geometry": query_digest, "mass_window": expected_window}
+
+
+def _panel_roles(data: Path, panel: str, inputs: Inputs, selector_read: Path | None = None):
     formula_dir, formula_sha, stage_dir, stage_sha = PANEL_SPEC[panel]
     expected, wide_sha, raw, _ = ARCHIVES[panel]
     raw = check_unsealed(data / raw)
     observations = data / ROOT / "formula-picker-panels/score"
     observation = _read(inputs, observations / "manifest.json",
                         "db0ca1451566ebff55b4de50a588442232125cb5dae781102bd206ea0b4b393e")["panels"][panel]
-    reference = data / ROOT / "formula-picker" / formula_dir
-    predictor = _read(inputs, reference / "prediction.json", formula_sha)
-    if (predictor["inputs"]["query_roster"] != observation["outputs"]["queries.parquet"]
-            or predictor["config"]["queries"] != expected or Path(observation["raw_store"]) != raw):
+    if Path(observation["raw_store"]) != raw:
         raise ValueError("formula prediction differs from the signed physical query roster")
-    for name, stamp in predictor["config"]["physical"].items():
+    if selector_read is None:
+        reference = data / ROOT / "formula-picker" / formula_dir
+        predictor = _read(inputs, reference / "prediction.json", formula_sha)
+        if (predictor["inputs"]["query_roster"] != observation["outputs"]["queries.parquet"]
+                or predictor["config"]["queries"] != expected):
+            raise ValueError("archived formula prediction differs from the signed physical query roster")
+        stamps = predictor["config"]["physical"]
+        if any(stamps[name] != stamp for name, stamp in observation["physical"].items()):
+            raise ValueError("formula and signed observations use differing acquisition input")
+    else:
+        stamps = observation["physical"]
+    for name, stamp in stamps.items():
         if receipt.raw_file_identity(check_unsealed(raw / name)) != stamp:
             raise ValueError(f"the matched raw precursor or scan file changed: {name}")
-    for name, stamp in observation["physical"].items():
-        if predictor["config"]["physical"][name] != stamp:
-            raise ValueError(f"formula and signed observations use differing acquisition input: {name}")
     roster_file = _bound(inputs, observations / panel / "queries.parquet", observation["outputs"]["queries.parquet"])
     roster = pl.read_parquet(roster_file, columns=["qid", "bag_id", "spectra"]).sort("qid")
     if len(roster) != expected or roster["qid"].n_unique() != expected or roster["bag_id"].n_unique() != expected:
@@ -87,11 +149,15 @@ def _panel_roles(data: Path, panel: str, inputs: Inputs):
     for name, stamp in stage["spectra_stamps"].items():
         if receipt.file_identity(check_unsealed(spectra / name)) != stamp:
             raise ValueError(f"native scorer physical acquisition array changed: {name}")
-    ranks = pl.read_parquet(_bound(inputs, reference / "ranks.parquet", predictor["outputs"]["ranks.parquet"]),
-                            columns=["qid", "formula", "rank", "posterior"])
     stage_binding = {"raw": str(raw), "packed_spectra": str(spectra),
-                     "raw_stamps": predictor["config"]["physical"], "packed_stamps": stage["spectra_stamps"],
+                     "raw_stamps": stamps, "packed_stamps": stage["spectra_stamps"],
                      "stock_stage": receipt.file_digest(stage_path)}
+    if selector_read is None:
+        ranks = pl.read_parquet(_bound(inputs, reference / "ranks.parquet", predictor["outputs"]["ranks.parquet"]),
+                                columns=RANK_FIELDS)
+    else:
+        ranks, source = _selector_ranks(data, selector_read, panel, roster, observation, inputs)
+        stage_binding["formula_selector"] = source
     return roster.with_columns(panel=pl.lit(panel)).select(*QUERY, "spectra"), ranks, stage_binding
 
 
@@ -293,7 +359,7 @@ def prepare_reserve(data: Path, limit: int, out: Path) -> dict:
     return info
 
 
-def prepare(data: Path, panel: str, limit: int, out: Path) -> dict:
+def prepare(data: Path, panel: str, limit: int, out: Path, selector_read: Path | None = None) -> dict:
     from scripts.specworld.evaluate_substructure_v2 import DENSE_NAMES
     from scripts.specworld.substructure_nominate import V7_ROLES_SHA
 
@@ -301,7 +367,7 @@ def prepare(data: Path, panel: str, limit: int, out: Path) -> dict:
     data, out = check_unsealed(data), check_unsealed(out)
     if not 1 <= limit <= 512 or out.exists():
         raise ValueError("choose one new held output directory and shared K up to 512")
-    roster, ranks, physical = _panel_roles(data, panel, inputs)
+    roster, ranks, physical = _panel_roles(data, panel, inputs, selector_read)
     active, lanes = held_requests(roster, ranks)
     if lanes.is_empty():
         raise ValueError("no stock formula hypothesis on the frozen evaluation panel")
@@ -478,6 +544,7 @@ def main() -> None:
     prep.add_argument("--panel", choices=(*PANEL_SPEC, RESERVE), required=True)
     prep.add_argument("--limit", type=int, choices=range(1, 513), required=True, metavar="1–512")
     prep.add_argument("--out", type=unsealed_path, required=True)
+    prep.add_argument("--selector-read", type=unsealed_path, help="optional signed lattice-selector score manifest")
     run = commands.add_parser("issue")
     for name in ("prep", "nomination", "out"):
         run.add_argument(f"--{name}", type=unsealed_path, required=True)
@@ -488,6 +555,8 @@ def main() -> None:
     args = vars(parser.parse_args())
     command = args.pop("command")
     if command == "prepare" and args["panel"] == RESERVE:
+        if args.pop("selector_read") is not None:
+            parser.error("a held selector read cannot be used on the independent reserve")
         args.pop("panel")
         result = prepare_reserve(**args)
     elif command == "reuse-h1":

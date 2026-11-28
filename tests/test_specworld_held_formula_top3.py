@@ -1,6 +1,9 @@
 import polars as pl
 import pytest
 
+from casmi import receipt
+from scripts.frag_physics.roster import Inputs
+from scripts.specworld import held_formula_top3 as held
 from scripts.specworld.held_formula_top3 import (
     _reserve_guard,
     held_requests,
@@ -9,6 +12,67 @@ from scripts.specworld.held_formula_top3 import (
 )
 
 A, B, C = (c * 14 for c in "ABC")
+
+
+def _selector_fixture(tmp_path, monkeypatch, *, change_geometry=False, add_label=False):
+    lane = "w1-legacy-mass"
+    mass = tmp_path / held.SELECTOR_MASS
+    features = tmp_path / "features" / lane
+    read = tmp_path / "reads" / lane
+    for path in (mass / lane, features, read):
+        path.mkdir(parents=True)
+    roster = pl.DataFrame({"qid": [2, 3], "bag_id": [64, 65], "spectra": [[20, 21], [30]]})
+    masses = roster.with_columns(query_mass=pl.Series([99.99, None], dtype=pl.Float64))
+    query_path = mass / lane / "queries.parquet"
+    masses.write_parquet(query_path)
+    authority = mass / "manifest.json"
+    role = {"raw_store": str(tmp_path / "raw"), "physical": {}, "outputs": {"queries.parquet": receipt.file_digest(query_path)}}
+    receipt.write(authority, {"panels": {lane: role}})
+    monkeypatch.setattr(held, "SELECTOR_MASS_SHA", receipt.file_digest(authority)["sha256"])
+    observations = masses.with_columns(spectra=pl.col("spectra").list.reverse()) if change_geometry else masses
+    observations.write_parquet(features / "queries.parquet")
+    feature_manifest = features / "manifest.json"
+    source_inputs = {str(path): receipt.file_digest(path) for path in (authority, query_path)}
+    receipt.write(feature_manifest, {
+        "format": held.SELECTOR_FEATURE_FORMAT, "lane": lane, "feature_scope": "label-free-deterministic",
+        "neutral_window": "signed_query_mass", "ppm": 20., "queries": 2, "query_roster": str(query_path),
+        "role_receipt": str(authority), "physical_source": {"raw": role["raw_store"], "files": {}},
+        "inputs": source_inputs, "outputs": {"queries.parquet": receipt.file_digest(features / "queries.parquet")},
+    })
+    ranks = pl.DataFrame({"qid": [2], "formula": ["C2H4"], "rank": [1], "posterior": [.7], "score": [1.]})
+    if add_label:
+        ranks = ranks.with_columns(truth_formula=pl.lit("C2H4"))
+    ranks.write_parquet(read / "ranks.parquet")
+    roster.select("qid").write_parquet(read / "queries.parquet")
+    score = read / "manifest.json"
+    feature_digest = receipt.file_digest(feature_manifest)
+    receipt.write(score, {
+        "format": held.SELECTOR_READ_FORMAT, "lane": lane, "feature_lane": feature_digest,
+        "inputs": source_inputs | {str(feature_manifest): feature_digest},
+        "outputs": {name: receipt.file_digest(read / name) for name in ("queries.parquet", "ranks.parquet")},
+    })
+    return score, roster, role
+
+
+def test_selector_ingress_keeps_empty_owner_and_rejects_wrong_panel(tmp_path, monkeypatch):
+    score, roster, role = _selector_fixture(tmp_path, monkeypatch)
+    ranks, source = held._selector_ranks(tmp_path, score, "w1", roster, role, Inputs())
+    active, lanes = held_requests(roster.with_columns(panel=pl.lit("w1")), ranks)
+    assert active["qid"].to_list() == [2]
+    assert lanes.select("formula", "formula_posterior").rows() == [("C2H4", .7)]
+    assert source["lane"] == "w1-legacy-mass"
+    with pytest.raises(ValueError, match="requested held panel"):
+        held._selector_ranks(tmp_path, score, "h1-k128", roster, role, Inputs())
+
+
+@pytest.mark.parametrize(("options", "message"), [
+    ({"change_geometry": True}, "changed the ordered physical scans"),
+    ({"add_label": True}, "outside the blind formula contract"),
+])
+def test_selector_ingress_rejects_resealed_geometry_or_target_columns(tmp_path, monkeypatch, options, message):
+    score, roster, role = _selector_fixture(tmp_path, monkeypatch, **options)
+    with pytest.raises(ValueError, match=message):
+        held._selector_ranks(tmp_path, score, "w1", roster, role, Inputs())
 
 
 def test_top3_retains_full_roster_but_encodes_each_available_query_once():

@@ -154,3 +154,44 @@ denominator. The signed selection tape (CPU 29032) retains all
 The full production tapes are jobs 29028–29031, complement and
 stock fits 29033–29037, held reads 29038–29040, and the OOF read
 29041. The 32 focused tests passed in CPU job 29042.
+
+Before fitting, the complete W1 menu contains the exact
+formula for 1666/1713 (.97256) raw and 1700/1713 (.99241)
+archived-mass owners. All 34 coverage changes favor the archive
+context, paired delta +.01985 [.01328,.02711]. The analogous
+chemistry-weighted reach is .97657 and .99489, delta +.01832
+[.01200,.02533]. The raw and archived top-one nearest-mass
+controls are 431 and 300 queries, respectively. The two contexts
+change which candidates compete for rank even when both admit
+the truth. No held read changes the fitting recipe.
+
+### 2026-11-28 · Fixed V7 hedge
+
+After the formula read, run the first three raw formula lanes
+through the stock V7 encoder on W1 disjoint and H1. Keep one
+global K128 after exact-key deduplication and reuse the same
+posterior-rank allocation as the older Top3 arm. Use the W1
+catalogue exclusion ledger for all 739 C3 owners, including
+for any proposed matching exact key. Compare against the signed
+old raw Top3 and first-legacy-formula V7 at K128. Expect to
+improve on old Top3 only if enough additional correct formulas
+surface in the three lanes without diluting the key budget.
+Predict that H1's old .584 R@128 will rise by at most .03 and
+that first-legacy-formula V7 will remain stronger on H1.
+
+H1/W1 previously ran 455/5093 formula lanes. A held prep costs
+about 1–6 CPU-s (1 CPU-s floor), about .6 GiB anonymous,
+two CPUs, a 1.5 GiB cap and 60s. Prior GPU encodes took
+9.79/24.96 seconds including setup; budget H1 10–35 and W1
+23–60 GPU-s, with a 4/12 GPU-s floor for the physical spectra
+and batched formula heads. Use gpuscope 2.5 GiB host and 2 GiB
+VRAM, two CPUs and per-attempt limits of 75/105 seconds. The
+same old K512 source scored about .34M/8.29M drawing comparisons
+in 4.96/374.87 wall seconds. A smaller K cuts key lookups
+while the formula pools can change the dense comparison work.
+Allow H1 15–135 CPU-s and W1 240–1500 CPU-s, floors 7/60 CPU-s
+for cached comparisons and exact key reads. Allocate four CPUs,
+2.5/3.5 GiB, and 110/660 wall seconds for scoring, issuance
+and the paired family read. Expect about .9/1.6 GiB anonymous.
+This is a proposal and fixed source-order test, with no learned
+set ranker or release step.

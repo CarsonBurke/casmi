@@ -10,13 +10,20 @@ import polars as pl
 
 from casmi import receipt, usage
 from casmi.specworld.data import check_unsealed
-from casmi.specworld.union_metrics import query_outcomes
-from scripts.specworld.held_formula_top3 import POLICY, RESERVE, SLATE_FORMAT
+from casmi.specworld.union_metrics import paired_report, query_outcomes
+from scripts.frag_physics.roster import Inputs
+from scripts.specworld.build_union_reduced_held import NOMINATION_SHA, PARTS
+from scripts.specworld.held_formula_top3 import POLICY, RESERVE, ROOT, SLATE_FORMAT
 from scripts.specworld.pack_union_ranker import SELECTION_FORMAT, SELECTION_OWNERS, SELECTION_SHA
+from scripts.specworld.substructure_nominate_w1 import CHEMISTRY, CHEMISTRY_SHA
 
 TRUTH_FORMAT = "casmi.specworld.formula-picker-truth-panels.v1"
 TRUTH_SHA256 = "24e82f08542defe36c87f8f55d5087ef4a0c2ebf400d93026c217f36d744bbfd"
 CAPS = (16, 32, 64, 96, 128, 256, 512)
+FIXED_CONTROLS = {
+    "h1-k128": ("h1", "e70079512cb355a829659e98c45f9d05ddcb1f364f914c750f611b7d2598532e"),
+    "w1": ("w1-disj", "419104a81119219653ce8d03bfda80857fced0a6ddb93dc16c9ecac689eabcbf"),
+}
 
 
 def _caps(queries: pl.DataFrame, rows: pl.DataFrame, limit: int) -> pl.DataFrame:
@@ -45,7 +52,36 @@ def _caps(queries: pl.DataFrame, rows: pl.DataFrame, limit: int) -> pl.DataFrame
     return pl.concat(results).sort("cap", "cls", "pool")
 
 
-def read(slate_root: Path, truth: Path, out: Path) -> dict:
+def _fixed_hedge_report(data: Path, panel: str, queries: pl.DataFrame, candidates: pl.DataFrame,
+                        limit: int) -> dict:
+    """Pair the new formula hedge with the old raw picker and first-legacy-formula V7."""
+    if panel not in FIXED_CONTROLS:
+        raise ValueError("fixed V7 hedge controls exist on W1 disjoint and H1")
+    cohort, stock_sha = FIXED_CONTROLS[panel]
+    inputs = Inputs()
+    stock = data / ROOT / "matched-formula-stack/held" / panel / "slate"
+    legacy = data / ROOT / PARTS[cohort][1] / "score"
+    stock_seal = json.loads(inputs.bind(stock / "manifest.json", stock_sha).read_text())
+    legacy_seal = json.loads(inputs.bind(legacy / "nomination.json", NOMINATION_SHA[cohort]).read_text())
+    if (stock_seal["panel"] != panel or stock_seal["policy"] != POLICY
+            or any(s["queries"] != len(queries) or s["limit"] < limit for s in (stock_seal, legacy_seal))):
+        raise ValueError("the fixed V7 controls must cover the signed roster and cap")
+    cols = ("qid", "metric_key", "source_rank")
+    tables = {
+        "old_picker_top3": inputs.bind(stock / "slate.parquet", stock_seal["outputs"]["slate.parquet"]),
+        "legacy_first_formula": inputs.bind(legacy / "nominations.parquet", legacy_seal["nominations"]),
+    }
+    controls = {name: pl.scan_parquet(path).select(cols).filter(pl.col("source_rank") <= limit).collect()
+                for name, path in tables.items()}
+    weighted = cohort == "w1-disj"
+    weights = pl.read_parquet(inputs.bind(data / CHEMISTRY.relative_to("data"), CHEMISTRY_SHA)) if weighted else None
+    report = paired_report(queries, candidates, controls, chemistry_weights=weights, board_class_mix=weighted,
+                           cohort=cohort, rank_columns=dict.fromkeys(("candidate", *controls), "source_rank"))
+    return {"cap": limit, "inputs": inputs.digests, "report": report}
+
+
+def read(slate_root: Path, truth: Path, out: Path, *, compare_controls: bool = False,
+         data: Path = Path("data")) -> dict:
     with usage.Scope() as scope:
         slate_root, truth, out = map(check_unsealed, (slate_root, truth, out))
         manifest = check_unsealed(slate_root / "manifest.json")
@@ -83,8 +119,11 @@ def read(slate_root: Path, truth: Path, out: Path) -> dict:
         result = {
             "panel": cohort, "scope": "catalogue proposal and fixed source order", "inputs": stamps,
             "slate_manifest": receipt.file_digest(manifest), "truth_manifest": receipt.file_digest(truth),
-            "prefixes": _caps(queries, candidates, plan["limit"]).to_dicts(), "usage": scope.report(),
+            "prefixes": _caps(queries, candidates, plan["limit"]).to_dicts(),
         }
+        if compare_controls:
+            result["paired"] = _fixed_hedge_report(check_unsealed(data), cohort, queries, candidates, plan["limit"])
+        result["usage"] = scope.report()
         receipt.write(out, result)
         return result
 
@@ -93,6 +132,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("slate-root", "truth", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--compare-controls", action="store_true")
+    parser.add_argument("--data", type=Path, default=Path("data"))
     print(json.dumps(read(**vars(parser.parse_args()))), flush=True)
 
 
