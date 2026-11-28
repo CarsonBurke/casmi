@@ -350,3 +350,19 @@ supplies structures and Writer evidence. The frozen noprov
 model depends on physical reader scores absent on the novel
 drawings. The comparison measures the registered sparse
 policy and associated query-relative changes.
+
+### 2026-11-28: Frozen v7-fix Stage-2 clean K16 append
+
+On the native 154-query H1 shortlist, all archived control
+answers reproduced. Reusing the .518 boosters and their
+existing feature schema, the append scored 1,841 new
+drawings with frozen readers and rebuilt the comparative
+Forward readout. H1 MRR@25 changed −.00686
+[−.02771,+.01159]. The lower bound failed the
+−.01 noninferiority limit.
+[Frozen incumbent append record](../experiments/2026-11-28_kaggle_active-v8-v7fix-append.md)
+
+Failure locus: inputs. The clean issue added no H1 truth
+keys. Additional distractors and changed query-relative
+features moved the order. This comparison stops at native
+Stage 2, before the archived C2 placement policy.
