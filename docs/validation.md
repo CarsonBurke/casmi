@@ -110,6 +110,16 @@ has its own denominator and decision. Keep exact-reference, catalogue-present an
 effects separate, with acquisition and chemistry strata where sample size permits. Report
 composition sensitivity when the mixture can change the sign.
 
+For v8, use `scripts.kaggle.protocol_panel --require-pass` for each component's
+paired issued-RR tape against v7-fix (.518). The primary comparison uses the
+host's timsTOF domain and probe-weighted W1 protocol cells. It requires the
+95% family-bootstrap envelope across the declared C1 and mass mixtures to
+have a positive lower bound. The host-median and visible-placeholder
+scenarios show composition sensitivity. The statistical gate depends on a
+separate receipt binding serving configuration, acquisition roster, metric
+and the one-component change. See the
+[protocol-cell record](experiments/2026-11-28_kaggle_board-protocol-cell-panel.md).
+
 Apply the historical 0.2–0.3× transfer range to a supported *paired* development delta on its
 calibration population. For W1, `scripts.kaggle.board_forecast` also reports a separate sensitivity
 using source and PubChem-presence mixtures inferred from scored board probes. Keep that estimate

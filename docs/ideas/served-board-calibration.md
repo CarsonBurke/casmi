@@ -32,3 +32,12 @@ to explicit rosters and prescribes a complete serving control, stage
 counterfactuals and mixture sensitivity.
 
 [Active-v7 board autopsy](../experiments/2026-11-28_kaggle_active-v7-board-autopsy.md)
+
+### 2026-11-28: Protocol-cell weighting with scored-cohort constraints
+
+Failure locus: data. The visible placeholder contains no ≥550 Da molecules.
+The host's full scored cohort extends to 1,159 Da. Conditioning W1 on timsTOF
+and the host median yields a nominal .111 heavy share. The public heavy
+share remains unidentified, and only four matched W1 families support the
+heavy C1 block. Positive nominal effects can fail the mixture confidence
+gate. [Protocol-cell panel](../experiments/2026-11-28_kaggle_board-protocol-cell-panel.md)
