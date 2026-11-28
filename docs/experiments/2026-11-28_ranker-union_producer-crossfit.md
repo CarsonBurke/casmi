@@ -605,3 +605,13 @@ CPU 28724 rechecked the pinned Physics fold-3 source and input:
 epoch digest `5ee10ade`, peak sidecar digest `e5399065`, and
 .80 GiB peak anon. GPU retry 28725 is queued in that detached
 tree under the same registered resource limits.
+
+Pinned GPU 28725 sealed Physics-v5 fold 3 with 1,800 updates
+and three passes over 1,201,274 acquisitions. Fit took 551.23 s.
+Warm wall and device times were 224.66 and 224.37 ms/update,
+warm sampled GPU busy 32.45%, peak anon 3.43 GiB and Torch
+reserve 11.39 GiB. Checkpoint `72f56237` completes all four
+guarded Physics-v5 teacher endpoints. These are fixed-dose
+producer fits. No candidate score tape or ranker plateau
+was inferred from them.
+[Fold 3 result](../../data/tmp/ranker_union_20261128/physics-v5/fit3/result.json).

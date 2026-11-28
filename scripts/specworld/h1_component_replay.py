@@ -371,6 +371,7 @@ def score(data: Path, pack: Path, out: Path, engine: str, workers: int, library:
         stage.mkdir()
         lib = None
         if engine == "forward":
+            os.environ.setdefault("CASMI_FORWARD_RAGGED_FP16", "1")
             rows = (pl.read_parquet(pack / "table.parquet")
                     .join(pl.read_parquet(pack / "drawings.parquet"), on="row", validate="m:1")
                     .sort("qid", "ik14"))
@@ -411,7 +412,12 @@ def score(data: Path, pack: Path, out: Path, engine: str, workers: int, library:
         if (not result.select("qid", "ik14").equals(table)
                 or not result.select(pl.all_horizontal(pl.col(score_columns).is_finite()).fill_null(False).all()).item()):
             raise ValueError(f"{engine} did not score every exact H1 slate row once")
-        result = result.select(pl.col("qid").cast(pl.Int64), pl.col("ik14").alias("metric_key"), *score_columns)
+        exact = pl.read_parquet(src["offer_tape"], columns=[*KEY, "isomer_row"])
+        result = (result.select(pl.col("qid").cast(pl.Int64), pl.col("ik14").alias("metric_key"), *score_columns)
+                  .join(exact, on=KEY, how="left", validate="1:1", maintain_order="left")
+                  .select(*KEY, "isomer_row", *score_columns))
+        if result["isomer_row"].null_count():
+            raise ValueError(f"{engine} score key lacks its original V7 drawing receipt")
         result.write_parquet(stage / "scores.parquet")
         manifest = {
             "format": SCORE_FORMAT, "component": engine, "pack": _ref(pack / "manifest.json"),

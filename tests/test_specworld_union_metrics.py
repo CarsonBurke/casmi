@@ -61,6 +61,11 @@ def test_component_read_binds_the_exact_drawings(tmp_path):
     read(args)
     result = json.loads(args.out.read_text())
     assert result["report"]["plain"]["metrics"]["candidate_mrr25"]["estimate"] == .25
+    args.score[1] = ("forward", str(e2e), "score")
+    read(args)
+    result = json.loads(args.out.read_text())
+    assert result["candidate"] == "physics"
+    assert result["report"]["plain"]["metrics"]["forward_delta_mrr25"]["estimate"] == 0
     candidates.with_columns(isomer_row=pl.col("isomer_row") + 1).write_parquet(e2e)
     with pytest.raises(ValueError, match="exact fixed drawing slate"):
         read(args)
