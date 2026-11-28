@@ -45,5 +45,7 @@ def test_two_inserts_at_the_same_gap_preserve_the_action_order():
     plan = pl.DataFrame({"qid": [1], "keys": [["second", "third"]], "slots": [[2, 3]]})
     geometry = pl.DataFrame({"qid": [1], "gap_1": [1], "gap_2": [3], "gap_3": [3], "gap_5": [4]})
     generated = plan.explode("keys", "slots", empty_as_null=False).select("qid", pl.col("keys").alias("key"))
-    order = apply_actions(shelf, plan, geometry, generated).sort("score", descending=True)["key"].to_list()
-    assert order == ["a", "b", "second", "third", "c"]
+    ranked = apply_actions(shelf, plan, geometry, generated).sort("score", descending=True)
+    assert set(ranked["key"][:2]) == {"a", "b"}
+    assert ranked["score"][0] == ranked["score"][1]
+    assert ranked["key"][2:].to_list() == ["second", "third", "c"]
