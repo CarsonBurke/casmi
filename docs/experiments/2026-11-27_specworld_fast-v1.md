@@ -3,7 +3,7 @@ date: 2026-11-27
 line: specworld
 arm: fast-v1
 status: completed
-result: "All six fit telemetry paths profiled; signed BF16 joint eager and resident B192 compiled parity passed. Fixed joint B1/B2 took 7.35/18.97 ms active CUDA per step, below full-V4 target rate. Resident B192 replay reached 16.81 ms wall per update on a warm cache. No six-trainer 12-minute and 70% target pass."
+result: "Exact joint bucketing cut padded fragment cells 16.5% and updates 19.5% over 8,192 signed owners. On matched B16, Inductor cut warm wall 120.77 to 54.42 ms, still below 334 owners/s. Signed joint eager and resident compiled BF16 parity passed; no six-trainer target pass."
 ---
 
 ## 2026-11-27 · SpecWorld training throughput
@@ -369,3 +369,20 @@ fragment-level missing mass and atom credit by multiplying each
 fragment's own probability by the match or credit factor of its formula
 item. This is an arithmetic opportunity, with no measured speedup yet.
 [Ion audit source](../../data/tmp/specworld_fast_20261127/joint-ion-geometry-audit.py)
+
+The matched B16 Inductor profile (28296) finished on the same first planned
+batch. Median warm wall fell from 120.77 to 54.42 ms, and the active kernel
+union fell from 88.72 to 54.64 ms/update. The trace added zero Dynamo graphs.
+`cudaLaunchKernel` fell from 15,645 to 657 calls over three updates, with
+another 393 `cudaLaunchKernelExC` calls in the compiled trace. The warmed
+path implies 294 owners/s on that shape. It misses the 334 owners/s target
+before setup or varying-shape costs. Cold fit-process wall was 450.60 s,
+including 17 updates, and sampled process GPU busy was 11.28%. PyTorch
+reserve was 3.52 GiB and mlq measured 4.2 GiB process VRAM. Both arms
+performed 338.23 padded versus 205.91 live encoder GFLOP per update.
+The profile supports fast warm fixed shapes and continued compiler work.
+It does not establish compiled loss parity or a full-epoch fit.
+
+After rebasing onto `70065ae6`, 137 SpecWorld CPU tests (28305), three
+SpecWorld GPU tests (28308), and the record check passed.
+[Matched B16 profiles and traces](../../data/tmp/specworld_fast_20261127/)
