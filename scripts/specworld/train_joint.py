@@ -206,6 +206,8 @@ def run(args: argparse.Namespace) -> dict:
                     judge_weight=args.w_judge,
                     swap_weight=args.w_swap,
                     pair_weight=args.w_pair,
+                    isodiff_weight=args.w_isodiff,
+                    rank_cov_weight=args.w_rank_cov,
                     generator=loss_gen,
                 )
             scaler.scale(losses["loss"]).backward()
@@ -325,6 +327,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--w-judge", type=float, default=1.0)
     ap.add_argument("--w-swap", type=float, default=0.5)
     ap.add_argument("--w-pair", type=float, default=1.0)
+    ap.add_argument("--w-isodiff", type=float, default=0.0)
+    ap.add_argument("--w-rank-cov", type=float, default=0.0)
     ap.add_argument("--no-truth-deletion", action="store_true")
     ap.add_argument("--no-analogs", action="store_true")
     ap.add_argument("--use-fidelity-head", action="store_true")

@@ -8,6 +8,14 @@ object whose `batches(split, epoch)` iterator emits `(qids, JudgeBatch)`.
 It computes or gathers shared trunk and physics outputs on the admitted
 device, with no persistent per-query-by-candidate atom-state cache.
 Candidate slots are zero-based within qid. Padded slots follow valid ones.
+
+The confidence run supervises exact metric keys on the same signed roles.
+Its backend emits host `slot_rows` addressing candidates in the sorted
+per-split ledger. The raw `generator_rollouts` ledger has
+`split, qid, draw, ik14, key, valid, issued` columns. `issued` identifies the
+usable distinct proposals after deduplication and budget selection. The
+`generator_rollout_receipt` binds the `generator_checkpoint` input digest
+and `generator_rollouts` output digest.
 """
 
 from __future__ import annotations
@@ -52,6 +60,17 @@ TRAIN_SPLITS = ("fit", "source-calibration")
 PERM_CAP, RHO_CAP = .095, .15
 QUERY_COLUMNS = ("qid", "family", "truth_key", "heavy")
 CANDIDATE_COLUMNS = ("qid", "slot", "ik14", "key", "from_db", "is_true", "baseline")
+TARGET_IDS = ("qid", "slot", "ik14", "key", "is_true", "from_db")
+CONFIDENCE_CONFIG = {
+    "target": "exact-metric-key",
+    "tanimoto_residual_weight": 0.,
+    "weight": 1.,
+    "swap_weight": 1.,
+    "rank_weight": 1.,
+    "isodiff_weight": 1.,
+    "rank_cov_weight": 1.,
+    "rho_cap": .12,
+}
 
 
 @dataclass(frozen=True)
@@ -67,6 +86,7 @@ class JudgeBatch:
     wrong_spec: SpecAnalogState | None = None
     wrong_physics: PhysicsOut | None = None
     wrong_valid: torch.Tensor | None = None
+    slot_rows: np.ndarray | None = None  # Flat (qid, slot) ordinals on host; -1 for padding.
 
 
 class JudgeData(Protocol):
@@ -86,6 +106,69 @@ class Plan:
     upstream_inputs: dict[str, Path]
     bindings: dict
     witnesses: dict[str, pl.Series]
+    confidence_roles: dict[str, ConfidenceRoles] | None = None
+
+
+def _slot_layout(queries: pl.DataFrame, rows: pl.DataFrame, split: str) -> tuple[np.ndarray, np.ndarray]:
+    ids = queries["qid"].to_numpy()
+    if not len(ids) or queries["qid"].n_unique() != len(ids) or queries["qid"].null_count():
+        raise ValueError(f"{split}: query roster must contain unique qids")
+    qids = rows["qid"].to_numpy()
+    q_lookup = np.searchsorted(ids, qids)
+    if (q_lookup == len(ids)).any() or not np.array_equal(ids[q_lookup], qids):
+        raise ValueError(f"{split}: candidates address another query roster")
+    ends = np.r_[0, np.bincount(q_lookup, minlength=len(ids)).cumsum()]
+    if not np.array_equal(rows["slot"].to_numpy(), np.arange(len(rows)) - ends[q_lookup]):
+        raise ValueError(f"{split}: candidate slots must be unique and contiguous")
+    if not rows["is_true"].equals(
+        rows["key"].eq(queries["truth_key"].gather(q_lookup)).fill_null(False)
+    ):
+        raise ValueError(f"{split}: candidate labels differ from the registered metric key")
+    return ids, ends
+
+
+@dataclass(frozen=True)
+class ConfidenceRoles:
+    qids: np.ndarray
+    ends: np.ndarray
+    exact: np.ndarray
+    from_db: np.ndarray
+
+    @classmethod
+    def open(cls, split: str, roles: Split) -> ConfidenceRoles:
+        queries = pl.read_parquet(roles.queries, columns=["qid", "truth_key"]).sort("qid")
+        rows = pl.read_parquet(roles.candidates, columns=TARGET_IDS).sort("qid", "slot")
+        ids, ends = _slot_layout(queries, rows, split)
+        if (rows.is_empty() or rows.select("ik14", "key", "is_true", "from_db").null_count().row(0) != (0, 0, 0, 0)
+                or rows.schema["from_db"] != pl.Boolean):
+            raise ValueError(f"{split}: confidence requires complete signed candidate roles")
+        return cls(ids, ends, rows["is_true"].to_numpy(), rows["from_db"].to_numpy())
+
+    def slots(self, qids: np.ndarray, batch: JudgeBatch) -> tuple[np.ndarray, np.ndarray]:
+        if batch.slot_rows is None:
+            raise ValueError("confidence backend must bind actual tensor candidates via slot_rows")
+        groups = np.searchsorted(self.qids, qids)
+        if not np.array_equal(self.qids[groups.clip(max=len(self.qids) - 1)], qids):
+            raise ValueError("confidence batch addresses an unregistered query")
+        batch_size, width = batch.mol.cand_valid.shape
+        counts = self.ends[groups + 1] - self.ends[groups]
+        if batch_size != len(qids) or (counts > width).any():
+            raise ValueError("confidence batch lacks registered candidate slots")
+        cols = np.arange(width)[None, :]
+        valid = cols < counts[:, None]
+        slots = np.where(valid, self.ends[groups, None] + cols, -1)
+        if not np.array_equal(slots, batch.slot_rows):
+            raise ValueError("confidence batch candidate order differs from the signed slot ledger")
+        return valid, slots[valid]
+
+    def pack(self, qids: np.ndarray, batch: JudgeBatch) -> tuple[torch.Tensor, int, int]:
+        valid, take = self.slots(qids, batch)
+        label = np.zeros((3, *valid.shape), dtype=bool)
+        label[0] = valid
+        label[1, valid] = self.exact[take]
+        label[2, valid] = self.from_db[take]
+        db = int(self.from_db[take].sum())
+        return torch.from_numpy(label).to(batch.correct.device, non_blocking=True), db, len(take) - db
 
 
 def _unsealed(path: Path) -> Path:
@@ -139,7 +222,44 @@ def _witnesses(split: Split, name: str) -> pl.Series:
     return severe.cast(actual.schema["qid"])
 
 
-def _train_roles(splits: dict[str, Split], corpus: dict, audit: dict) -> None:
+def _verify_wrong_scans(queries: pl.LazyFrame, members: pl.LazyFrame, owner_keys: pl.LazyFrame) -> None:
+    scans = queries.select(
+        pl.col("owner").cast(pl.Int64),
+        "truth_key",
+        pl.col("scans").cast(pl.List(pl.Int64)),
+        pl.col("wrong_scans").cast(pl.List(pl.Int64)),
+    )
+    invalid = scans.filter(
+        pl.col("wrong_scans").is_null()
+        | (pl.col("wrong_scans").list.len() == 0)
+        | pl.col("wrong_scans").list.eval(pl.element().is_null()).list.any()
+        | (pl.col("wrong_scans").list.set_intersection("scans").list.len() > 0)
+    ).select(pl.len()).collect(engine="streaming").item()
+    if invalid:
+        raise ValueError("confidence fit requires nonempty wrong scans disjoint from the observed scans")
+    scan_owners = members.select(
+        wrong_owner=pl.col("owner"), wrong_scans=pl.col("measured")
+    ).explode("wrong_scans", empty_as_null=False).drop_nulls("wrong_scans")
+    measured_pairs = (
+        scans.select("owner", "truth_key", "wrong_scans").explode("wrong_scans", empty_as_null=False)
+        .join(scan_owners, on="wrong_scans", how="inner")
+    )
+    wrong_keys = owner_keys.select(wrong_owner="owner", wrong_key="measured_key")
+    collisions = (
+        measured_pairs.join(wrong_keys, on="wrong_owner", how="left")
+        .select(
+            (pl.col("owner") == pl.col("wrong_owner")).any().alias("owner"),
+            (pl.col("truth_key") == pl.col("wrong_key")).any().alias("key"),
+        )
+        .collect(engine="streaming").row(0, named=True)
+    )
+    if collisions["owner"]:
+        raise ValueError("confidence fit right and wrong scans must have different measured owners")
+    if collisions["key"]:
+        raise ValueError("confidence fit right and wrong scans must have different metric keys")
+
+
+def _train_roles(splits: dict[str, Split], corpus: dict, audit: dict, *, confidence: bool = False) -> None:
     """Verify all measured fit roles and close held owners, keys and scan copies."""
     def corpus_file(name):
         return _bind({"path": str(V4_CORPUS / name), "digest": corpus["outputs"][name]})
@@ -184,6 +304,8 @@ def _train_roles(splits: dict[str, Split], corpus: dict, audit: dict) -> None:
         ).select(pl.len()).collect().item()
         if invalid:
             raise ValueError(f"{name}: query scans are outside their V4 measured owner")
+        if confidence and name == "fit":
+            _verify_wrong_scans(q, members, owner_keys)
         for col in ("scans", "donor_scans", *(("wrong_scans",) if name == "fit" else ())):
             active = q.select(pl.col(col).explode().drop_nulls().unique()).collect(engine="streaming")[col]
             if np.isin(active.to_numpy(), blocked_scans).any():
@@ -208,7 +330,54 @@ def _train_roles(splits: dict[str, Split], corpus: dict, audit: dict) -> None:
         raise ValueError("fit and source calibration share a family or measured owner")
 
 
-def open_plan(path: Path) -> Plan:
+def _verify_rollouts(splits: dict[str, Split], upstream: dict[str, Path], bindings: dict) -> None:
+    required = {"generator_rollouts", "generator_checkpoint", "generator_rollout_receipt"}
+    if not required <= upstream.keys():
+        raise ValueError("confidence fit requires a bound generator checkpoint, raw draw ledger and receipt")
+    proof = _read(upstream["generator_rollout_receipt"])
+    if (proof.get("inputs", {}).get("generator_checkpoint") != bindings["generator_checkpoint"]["digest"]
+            or proof.get("outputs", {}).get("generator_rollouts") != bindings["generator_rollouts"]["digest"]):
+        raise ValueError("generator rollout receipt does not bind the current checkpoint and draw ledger")
+    identity = ("qid", "ik14", "key")
+    draws = ("split", "qid", "draw")
+    rollout = pl.read_parquet(upstream["generator_rollouts"], columns=[*draws, "valid", "issued", "ik14", "key"])
+    if (rollout.schema["valid"] != pl.Boolean or rollout.schema["issued"] != pl.Boolean
+            or not rollout.schema["draw"].is_integer()
+            or any(rollout.select(*draws, "valid", "issued").null_count().row(0))
+            or (rollout["draw"] < 0).any()
+            or rollout.select(draws).is_duplicated().any()
+            or (rollout["issued"] & ~rollout["valid"]).any()):
+        raise ValueError("each registered generator draw must have a unique valid attempt ordinal")
+    issued = rollout.filter("issued")
+    if any(issued.select(*identity).null_count().row(0)):
+        raise ValueError("issued generator draws require exact drawing and metric keys")
+    for split in TRAIN_SPLITS:
+        candidates = pl.read_parquet(splits[split].candidates, columns=[*identity, "from_db"])
+        generated = candidates.filter(~pl.col("from_db")).select(*identity)
+        sampled = issued.filter(pl.col("split") == split).select(*identity).cast(generated.schema).unique()
+        if (generated.is_duplicated().any()
+                or generated.height != sampled.height
+                or generated.join(sampled, on=list(identity), how="anti").height):
+            raise ValueError(f"{split}: generated roles differ from the issued sampled rollouts")
+        if split == "fit" and (generated.is_empty() or generated.height == candidates.height):
+            raise ValueError("confidence fit requires both usable generator samples and DB roles")
+
+
+def _verify_perm_generated(splits: dict[str, Split]) -> None:
+    identities = ("qid", "ik14", "key")
+
+    def generated(name: str) -> pl.DataFrame:
+        return (
+            pl.read_parquet(splits[name].candidates, columns=[*identities, "from_db"])
+            .filter(~pl.col("from_db")).select(identities).sort(identities)
+        )
+
+    right, wrong = generated("np500-table"), generated(PERM)
+    if right.is_empty() or not right.equals(wrong.cast(right.schema)):
+        raise ValueError("confidence SwapGuard requires the same nonempty generated drawings on both NP500 lanes")
+
+
+def open_plan(path: Path, *, confidence: bool = False) -> Plan:
     path = _unsealed(path)
     plan = _read(path)
     if plan["format"] != FORMAT or set(plan["splits"]) != {*PANELS, *TRAIN_SPLITS}:
@@ -229,10 +398,16 @@ def open_plan(path: Path) -> Plan:
         name: Split(_bind(roles["queries"]), _bind(roles["candidates"]))
         for name, roles in plan["splits"].items()
     }
-    _train_roles(splits, corpus, audit)
+    _train_roles(splits, corpus, audit, confidence=confidence)
     witnesses = {name: _witnesses(splits[name], name) for name in PANELS}
     bindings = {"plan": receipt.file_digest(path), "v4_audit": plan["v4_audit"]["digest"]}
-    return Plan(provider, splits, upstream, bindings, witnesses)
+    targets = None
+    if confidence:
+        _verify_rollouts(splits, upstream, plan["upstream_inputs"])
+        _verify_perm_generated(splits)
+        targets = {name: ConfidenceRoles.open(name, splits[name]) for name in ("fit", *PANELS)}
+        bindings["confidence"] = CONFIDENCE_CONFIG.copy()
+    return Plan(provider, splits, upstream, bindings, witnesses, targets)
 
 
 def static_candidate_bag(mol: MolState) -> None:
@@ -243,26 +418,38 @@ def static_candidate_bag(mol: MolState) -> None:
 class Objective(nn.Module):
     """Fit pure spectrum logits, including wrong-spectrum finalists and absence."""
 
-    def __init__(self, judge: nn.Module, pair_weight: float):
+    def __init__(self, judge: nn.Module, pair_weight: float, *, confidence: bool = False):
         super().__init__()
         self.judge = judge
         self.pair_weight = pair_weight
+        self.confidence = confidence
 
-    def forward(self, batch: JudgeBatch, keep: torch.Tensor, correct: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, batch: JudgeBatch, keep: torch.Tensor, correct: torch.Tensor,
+    ) -> torch.Tensor:
         from casmi.specworld.judge import complex_judge_loss
 
         mol = replace(batch.mol, cand_valid=keep)
         output = self.judge(mol, batch.spec, batch.physics)
         wrong_mol = mol if batch.wrong_valid is None else replace(mol, cand_valid=keep & batch.wrong_valid)
         wrong = self.judge(wrong_mol, batch.wrong_spec, batch.wrong_physics)
+        if self.confidence:
+            return complex_judge_loss(
+                output, correct, perm=wrong, pair_weight=self.pair_weight,
+                confidence_weight=CONFIDENCE_CONFIG["weight"],
+                confidence_swap_weight=CONFIDENCE_CONFIG["swap_weight"],
+                isodiff_weight=CONFIDENCE_CONFIG["isodiff_weight"],
+                rank_cov_weight=CONFIDENCE_CONFIG["rank_cov_weight"],
+                tanimoto_residual_weight=CONFIDENCE_CONFIG["tanimoto_residual_weight"],
+            )
         return complex_judge_loss(output, correct, perm=wrong, pair_weight=self.pair_weight)
 
 
-def train(judge: nn.Module, backend: JudgeData, args) -> list[dict]:
+def train(judge: nn.Module, backend: JudgeData, args, *, targets: ConfidenceRoles | None = None) -> list[dict]:
     from casmi.specworld.judge import truth_deleted_valid
 
     optimizer = torch.optim.AdamW(judge.parameters(), lr=args.lr, fused=True)
-    objective = torch.compile(Objective(judge, args.pair_weight), dynamic=True, fullgraph=True)
+    objective = torch.compile(Objective(judge, args.pair_weight, confidence=targets is not None), dynamic=True, fullgraph=True)
     generator = torch.Generator(device="cuda").manual_seed(args.seed)
     report = []
     for epoch in range(args.epochs):
@@ -271,8 +458,11 @@ def train(judge: nn.Module, backend: JudgeData, args) -> list[dict]:
         count = 0
         timings = []
         wall = []
+        source_db = source_gen = 0
+        mismatches = torch.zeros((), device="cuda", dtype=torch.int32) if targets is not None else None
+        wrong_roles = torch.zeros_like(mismatches) if mismatches is not None else None
         tick = time.monotonic()
-        for _, batch in backend.batches("fit", epoch):
+        for qids, batch in backend.batches("fit", epoch):
             if batch.wrong_spec is None or batch.wrong_physics is None:
                 raise ValueError("registered V4 fit must supply matched wrong spectra and their physics")
             timed = getattr(args, "profile", False) and count >= 5
@@ -283,6 +473,17 @@ def train(judge: nn.Module, backend: JudgeData, args) -> list[dict]:
                 begin.record()
             static_candidate_bag(batch.mol)
             keep = truth_deleted_valid(batch.mol.cand_valid, batch.correct, batch.from_db, generator=generator)
+            if targets is not None:
+                if batch.wrong_valid is None or batch.wrong_valid.shape != keep.shape:
+                    raise ValueError("confidence fit requires a matched wrong-spectrum role mask")
+                labels, db_count, gen_count = targets.pack(qids, batch)
+                source_db += db_count
+                source_gen += gen_count
+                # Report role errors before writing an artifact without syncing each CUDA batch.
+                valid, exact, from_db = labels.unbind(0)
+                bad_role = ((batch.correct != exact) | (batch.from_db != from_db)) & valid
+                mismatches += (bad_role | (batch.mol.cand_valid != valid)).sum(dtype=torch.int32)
+                wrong_roles += (keep & batch.wrong_valid).sum(dtype=torch.int32)
             optimizer.zero_grad(set_to_none=True)
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 loss = objective(batch, keep, batch.correct & keep)
@@ -306,6 +507,13 @@ def train(judge: nn.Module, backend: JudgeData, args) -> list[dict]:
         mean_loss = float(aggregate / count)
         if not np.isfinite(mean_loss):
             raise ValueError("judge fit produced a nonfinite objective")
+        if targets is not None:
+            if int(mismatches):
+                raise ValueError("confidence fit emitted labels or masks inconsistent with the signed slots")
+            if not source_db or not source_gen:
+                raise ValueError("confidence fit streamed no DB rows or no generated rows")
+            if not int(wrong_roles):
+                raise ValueError("confidence fit streamed no usable wrong-spectrum roles")
         summary = {
             "epoch": epoch + 1, "steps": count, "mean_loss": mean_loss,
             "compiled_graphs": torch._dynamo.utils.counters["stats"]["unique_graphs"],
@@ -313,6 +521,9 @@ def train(judge: nn.Module, backend: JudgeData, args) -> list[dict]:
         if timings:
             summary.update(median_judge_update_ms=statistics.median(timings),
                            median_pipeline_ms=statistics.median(wall))
+        if targets is not None:
+            summary.update(confidence_db_roles=source_db, confidence_generated_roles=source_gen,
+                           confidence_wrong_roles=int(wrong_roles))
         report.append(summary)
         print(json.dumps(summary), flush=True)
     return report
@@ -494,41 +705,53 @@ def fit_source_prior(judge: nn.Module, backend: JudgeData, max_slots: int) -> No
 
 
 def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False):
+    from casmi.specworld.judge import confidence_score
+
     queries = pl.read_parquet(plan.splits[split].queries, columns=QUERY_COLUMNS).sort("qid")
     rows = pl.read_parquet(plan.splits[split].candidates, columns=CANDIDATE_COLUMNS).sort("qid", "slot")
-    ids = queries["qid"].to_numpy()
-    q_lookup = np.searchsorted(ids, rows["qid"].to_numpy())
-    if (q_lookup == len(ids)).any() or not np.array_equal(ids[q_lookup], rows["qid"].to_numpy()):
-        raise ValueError(f"{split}: candidates address another query roster")
-    ends = np.r_[0, np.bincount(q_lookup, minlength=len(ids)).cumsum()]
-    pos = rows["slot"].to_numpy()
-    if not np.array_equal(pos, np.arange(len(rows)) - ends[q_lookup]):
-        raise ValueError(f"{split}: candidate slots must be unique and contiguous")
-    if not rows["is_true"].equals(
-        rows["key"].eq(queries["truth_key"].gather(q_lookup)).fill_null(False)
-    ):
-        raise ValueError(f"{split}: candidate labels differ from the registered metric key")
+    ids, ends = _slot_layout(queries, rows, split)
+    targets = None if plan.confidence_roles is None else plan.confidence_roles[split]
 
     seen = np.zeros(len(ids), dtype=bool)
     columns = ("spec_logits", "total_logits", "stage_a") if with_stage_a else ("spec_logits", "total_logits")
+    if targets is not None:
+        columns += ("confidence_logits", "pred_exact_match")
     n_score = len(columns)
     result = np.full((n_score, len(rows)), np.nan, dtype=np.float32)
     p_absent = np.zeros(len(ids), dtype=np.float32)
+    isodiff = np.zeros((2, len(ids)), dtype=np.float32) if targets is not None and with_stage_a else None
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
-        for qids, batch in backend.batches(split, 0):
+        for tile, (qids, batch) in enumerate(backend.batches(split, 0), start=1):
             indices = np.searchsorted(ids, qids)
             if (indices == len(ids)).any() or not np.array_equal(ids[indices], qids):
                 raise ValueError(f"{split}: backend emitted an unknown query")
             if seen[indices].any() or len(np.unique(indices)) != len(indices):
                 raise ValueError(f"{split}: backend emitted duplicate queries")
             seen[indices] = True
+            if targets is not None:
+                targets.slots(qids, batch)
+                static_candidate_bag(batch.mol)
             scored = score(batch.mol, batch.spec, batch.physics, batch.source_feat)
             out, additional = (scored[0], (scored[1],)) if with_stage_a else (scored, ())
+            if targets is not None:
+                additional += (
+                    confidence_score(out, weight=CONFIDENCE_CONFIG["rank_weight"]),
+                    out.pred_exact_match.float(),
+                )
             stacked = torch.stack((
                 out.spec_logits.float(), out.total_logits.float(), *additional,
                 batch.mol.cand_valid.float(), batch.correct.float(), batch.from_db.float(),
             ), dim=0).cpu().numpy()
-            p_absent[indices] = out.p_absent.cpu().float().numpy()
+            query_values = [out.p_absent.float()]
+            if isodiff is not None:
+                present = (batch.correct & batch.mol.cand_valid).gather(1, out.diff_indices)
+                edges = out.diff_valid & present.unsqueeze(-1) & ~present.unsqueeze(-2)
+                delta = (out.spec_logits - scored[1]).masked_fill(~batch.mol.cand_valid, 0.)
+                query_values.extend((edges.any(dim=(-1, -2)).float(), delta.abs().amax(dim=-1)))
+            query_data = torch.stack(query_values).cpu().numpy()
+            p_absent[indices] = query_data[0]
+            if isodiff is not None:
+                isodiff[:, indices] = query_data[1:]
             for j, i in enumerate(indices):
                 take = slice(ends[i], ends[i + 1])
                 n = ends[i + 1] - ends[i]
@@ -539,10 +762,19 @@ def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False):
                 if not np.isfinite(stacked[:n_score, j, :n]).all():
                     raise ValueError(f"{split} qid {ids[i]}: registered candidates reached nonfinite logits")
                 result[:, take] = stacked[:n_score, j, :n]
+            if tile % 256 == 0:
+                print(json.dumps({"panel": split, "scored": int(seen.sum()), "queries": len(ids)}), flush=True)
     if not seen.all():
         raise ValueError(f"{split}: backend did not cover every registered query")
     rows = rows.with_columns(pl.Series(name, values) for name, values in zip(columns, result, strict=True))
+    if targets is not None and not rows["pred_exact_match"].is_between(0., 1.).all():
+        raise ValueError(f"{split}: exact probability is out of range")
     queries = queries.with_columns(pl.Series("p_absent", p_absent))
+    if isodiff is not None:
+        queries = queries.with_columns(
+            pl.Series("truth_has_isodiff_rival", isodiff[0].astype(bool)),
+            pl.Series("max_isodiff_delta", isodiff[1]),
+        )
     rows.write_parquet(outdir / f"{split}-scores.parquet")
     queries.write_parquet(outdir / f"{split}-queries.parquet")
     return rows, queries
@@ -550,7 +782,8 @@ def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False):
 
 def _summarize(rows, query, severe):
     layout = Layout.from_rows(rows, query)
-    columns = [col for col in ("spec_logits", "total_logits", "baseline", "stage_a") if col in rows.columns]
+    columns = [col for col in ("spec_logits", "total_logits", "baseline", "stage_a", "confidence_logits",
+                               "pred_exact_match") if col in rows.columns]
     scores = {col: layout.read(rows[col].to_numpy()) for col in columns}
     available = layout.read(np.zeros(len(rows), dtype=np.float32))[3]
     family = query["family"].to_numpy()
@@ -578,29 +811,73 @@ def _summarize(rows, query, severe):
             report[name]["isodiff_delta"] = paired(
                 (scores["spec_logits"][0] - scores["stage_a"][0])[mask], family[mask],
             )
+        if "truth_has_isodiff_rival" in query.columns:
+            report[name]["isodiff_coverage"] = {
+                "truth_with_rival": int(query["truth_has_isodiff_rival"].to_numpy()[mask].sum()),
+                "median_max_delta": float(np.median(query["max_isodiff_delta"].to_numpy()[mask])),
+            }
+        if "confidence_logits" in scores:
+            report[name]["confidence_delta"] = paired(
+                (scores["confidence_logits"][0] - scores["spec_logits"][0])[mask], family[mask],
+            )
     return report
+
+
+def _confidence_calibration(rows: pl.DataFrame, *, wrong_spectra: bool = False) -> dict:
+    """Candidate-weighted calibration, separating the proposed and catalogue draws."""
+    result = {}
+    for name, roles in (("all", rows), ("db", rows.filter("from_db")), ("generated", rows.filter(~pl.col("from_db")))):
+        if roles.is_empty():
+            continue
+        exact = roles["pred_exact_match"].to_numpy().astype(np.float64)
+        result[name] = stats = {"n": len(roles), "mean_pred_exact": float(exact.mean())}
+        if wrong_spectra:
+            stats["exact_brier_null"] = float(np.mean(exact ** 2))
+        else:
+            correct = roles["is_true"].to_numpy()
+            stats.update(exact_brier=float(np.mean(np.square(exact - correct))), exact_rate=float(correct.mean()))
+    return result
 
 
 def evaluate(judge, backend, plan: Plan, outdir: Path):
     judge.eval()
-    score_model = torch.compile(judge, dynamic=True)
+    with_stage_a = plan.confidence_roles is not None
+    score_model = torch.compile(judge.with_stage_a if with_stage_a else judge, dynamic=True)
     report = {}
     np_lanes = {}
     for split in PANELS:
-        rows, queries = _scores(score_model, backend, split, plan, outdir)
+        rows, queries = _scores(score_model, backend, split, plan, outdir, with_stage_a=with_stage_a)
         report[split] = _summarize(rows, queries, plan.witnesses[split])
+        if plan.confidence_roles is not None:
+            report[split]["confidence_calibration"] = _confidence_calibration(rows, wrong_spectra=split == PERM)
         if split in ("np500-table", PERM):
             np_lanes[split] = rows, queries
     right, right_q = np_lanes["np500-table"]
     wrong, _ = np_lanes[PERM]
-    rho = _rhos(right, wrong, ("spec_logits", "total_logits"), right_q)[0]
+    score_names = ("spec_logits", "total_logits")
+    if plan.confidence_roles is not None:
+        score_names += ("confidence_logits", "pred_exact_match")
+    rho = _rhos(right, wrong, score_names, right_q)[0]
+    rho_cap = CONFIDENCE_CONFIG["rho_cap"] if plan.confidence_roles is not None else RHO_CAP
     report["swapguard"] = {}
     for score, result in rho.items():
         perm_mrr = report[PERM]["all"][score]["mrr25"]
         median_rho = result["median_rho"]
         report["swapguard"][score] = result | {
             "perm_mrr": perm_mrr,
-            "passed": perm_mrr <= PERM_CAP and median_rho is not None and median_rho <= RHO_CAP,
+            "perm_cap": PERM_CAP,
+            "rho_cap": rho_cap,
+            "passed": perm_mrr <= PERM_CAP and median_rho is not None and median_rho <= rho_cap,
+        }
+    if plan.confidence_roles is not None:
+        native = ("qid", "key")
+        common_native = (
+            right.filter("from_db").select(native).unique()
+            .join(wrong.filter("from_db").select(native).unique(), on=list(native), how="inner").height
+        )
+        report["swapguard_roster"] = {
+            "common_native_keys": common_native,
+            "generated_roles_on_each_lane": right.filter(~pl.col("from_db")).height,
         }
     return report
 
@@ -622,9 +899,12 @@ def main():
     p.add_argument("--epochs", type=int, default=1)
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--pair-weight", type=float, default=1.)
+    p.add_argument("--confidence", action="store_true", help="use exact confidence on signed DB+Gen roles")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
     if args.mode == "component-fit":
+        if args.confidence:
+            p.error("confidence requires the signed joint plan; component-fit is catalogue-only")
         if args.physics_checkpoint is None or min(args.batch_size, args.candidates, args.steps) < 1:
             p.error("component-fit requires --physics-checkpoint and positive batch, candidate and step counts")
         if args.profile:
@@ -650,7 +930,7 @@ def main():
         if args.mode == "component-fit":
             component_fit(args, scope)
             return
-        plan = open_plan(args.plan)
+        plan = open_plan(args.plan, confidence=args.confidence)
         if args.mode == "verify":
             print(json.dumps({"verified": plan.bindings, "panels": list(PANELS), "usage": scope.report()}))
             return
@@ -659,11 +939,12 @@ def main():
         cfg = SpecWorldConfig()
         device = torch.device("cuda")
         backend = importlib.import_module(plan.provider).open_judge_data(plan, cfg, device)
-        judge = ComplexJudge(cfg).to(device)
+        judge = ComplexJudge(cfg, confidence=args.confidence).to(device)
         args.out.mkdir(parents=True, exist_ok=False)
         output = {"config": asdict(cfg), "inputs": plan.bindings}
         if args.mode == "fit":
-            output["train"] = train(judge, backend, args)
+            fit_targets = None if plan.confidence_roles is None else plan.confidence_roles["fit"]
+            output["train"] = train(judge, backend, args, targets=fit_targets)
             fit_source_prior(judge, backend, cfg.top_k_db + 32)
             save_atomic(to_cpu({
                 "format": FORMAT, "state": judge.state_dict(),

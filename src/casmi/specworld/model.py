@@ -425,6 +425,8 @@ def specworld_joint_loss(
     fidelity_weight: float = 0.25,
     swap_weight: float = 0.5,
     pair_weight: float = 1.0,
+    isodiff_weight: float = 0.0,
+    rank_cov_weight: float = 0.0,
     generator: torch.Generator | None = None,
 ) -> dict[str, torch.Tensor]:
     """Unified multi-task training objective for Modules 1 + 2 + 3 with 30% truth deletion & SwapGuard.
@@ -482,7 +484,13 @@ def specworld_joint_loss(
         judge_perm = model.judge(w_mol_state, wrong_spec_state, phys_wrong, source_feat=None)
 
     l_judge = complex_judge_loss(
-        judge_real, correct & judge_valid, perm=judge_perm, pair_weight=pair_weight, swap_weight=swap_weight
+        judge_real,
+        correct & judge_valid,
+        perm=judge_perm,
+        pair_weight=pair_weight,
+        swap_weight=swap_weight,
+        isodiff_weight=isodiff_weight,
+        rank_cov_weight=rank_cov_weight if judge_perm is not None else 0.0,
     )
 
     # 4) Optional AF3-style supervised structural-fidelity regression (`pred_tanimoto`)

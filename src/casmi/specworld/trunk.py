@@ -114,7 +114,7 @@ class MolTrunk(nn.Module):
                         batch.wl_hash, h_frag, frag_valid)
 
 
-def _align_peaks(batch: SpecAnalogBatch, pmz: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def _align_peaks(batch: SpecAnalogBatch, pmz: torch.Tensor, compatible: torch.Tensor):
     """Align by nearest centroid at each hypothesis without a P-by-P_a mass matrix."""
     mz, intensity = batch.analog_peak_mz, batch.analog_peak_int
     tol = torch.maximum(pmz.new_tensor(MATCH_ABS), batch.peak_mz * (MATCH_PPM * 1e-6))
@@ -130,7 +130,7 @@ def _align_peaks(batch: SpecAnalogBatch, pmz: torch.Tensor) -> tuple[torch.Tenso
     left = (right - 1).clamp_min(0)
     right = right.clamp_max(mass.shape[-1] - 1)
     width = torch.cat((tol, tol), dim=-1)[:, None, :]
-    valid_target = batch.peak_valid.repeat(1, 2)[:, None, :]
+    valid_target = torch.cat((compatible, compatible), dim=-1)
 
     def evidence(index):
         error = (mass.gather(-1, index) - targets).abs()
@@ -158,7 +158,7 @@ class SpecAnalogTrunk(nn.Module):
         self.norm = nn.LayerNorm(d)
         self.phi = nn.Linear(d, cfg.d_slot, bias=False)
 
-    def _analog_context(self, batch, h, pmz, weights):
+    def _analog_context(self, batch, h, pmz, weights, adduct):
         b, p = weights.shape
         if batch.analog_peak_mz is None or not all(batch.analog_peak_mz.shape[1:]):
             ev = h.new_zeros((b, p, 4))
@@ -167,9 +167,13 @@ class SpecAnalogTrunk(nn.Module):
                 return h, ev, None
             return h, ev, h.new_zeros(batch.analog_atom_mask.shape)
 
-        zero, shifted = _align_peaks(batch, pmz)
+        compatible = batch.analog_valid[..., None] & batch.peak_valid[:, None, :]
+        if batch.analog_adduct is not None:
+            donor_adduct = batch.analog_adduct[..., None] + 1
+            compatible = compatible & (adduct[:, None, :] == donor_adduct) & (donor_adduct > 0)
+        zero, shifted = _align_peaks(batch, pmz, compatible)
         support = torch.maximum(zero, shifted)
-        count = batch.analog_valid.sum(-1, keepdim=True).clamp_min(1)
+        count = compatible.sum(1).clamp_min(1)
         best = support.amax(1)
         ev = torch.stack((zero.amax(1), shifted.amax(1), (support > 0).sum(1) / count, 1 - best), dim=-1)
         ev = _mask(ev, batch.peak_valid)
@@ -225,7 +229,7 @@ class SpecAnalogTrunk(nn.Module):
         )
         for block in self.blocks:
             h = block(h, safe_peak[:, None, None, :], (self.rope, cos, sin))
-        h, ev, atom_shift = self._analog_context(batch, h, pmz, weights)
+        h, ev, atom_shift = self._analog_context(batch, h, pmz, weights, adduct)
         h = _mask(self.norm(h + self.shift_proj(ev.to(h.dtype))), batch.peak_valid)
         query = _pool(h, weights)
         phi = self.phi(h)

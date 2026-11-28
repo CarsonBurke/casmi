@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import time
-from bisect import bisect_right
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -21,6 +21,7 @@ from casmi.cache import generation_of
 from casmi.chem import ELEMENTS, hill
 from casmi.cuda_graph import use_blocking_sync, use_expandable_segments
 from casmi.e2s.kpack import PackedStore, pack_store
+from casmi.forward.reference import molecule_formula
 from casmi.molstore import MolStore, mol_cache
 from casmi.specworld.contracts import PhysicsOut, SpecAnalogState
 from casmi.specworld.judge import ComplexJudge
@@ -57,9 +58,10 @@ from scripts.specworld.train_physics import prefetch
 
 WRITER = Path("data/tmp/writer_analog_20261124")
 W1_GENERATED = WRITER / "w1_active_v6_3eng"
-NP_GENERATED = WRITER / "joint_verifier_20261127"
 NP_POOL = WRITER / "c3_autopsy_20261127/np500_k16_pool.parquet"
-SUPPLEMENT = Path("data/tmp/specworld_judge_20261127/np500-gen-supplement")
+NP_PACK = Path("data/tmp/specworld_judge_20261127/np500-gen-packed")
+NP_POOL_SHA = "fbd2457a4bf85f9a3ed08edefa958d82f856bad204be7fd4d6bf8154ae6f5fe1"
+W1_PROOF_SHA = "11d225a93b28d9aa1973a79b318b61c0fdeb86f607ad18814fa061b0702d4426"
 SCAN_TILE = 8
 NATIVE = {"w1-disjoint": "w1", "np500-table": "np500-table",
           PERM: PERM, "h1-k128": "h1-k128"}
@@ -68,30 +70,31 @@ NATIVE = {"w1-disjoint": "w1", "np500-table": "np500-table",
 @dataclass(frozen=True)
 class Generated:
     rows: pl.DataFrame
-    stores: tuple[PackedStore, ...]
+    store: PackedStore
     inputs: dict
 
 
 class JointGraphs(WLGraphFragments):
     """Read native and generated graphs directly from their immutable packs."""
 
-    def __init__(self, native: PackedStore, generated: tuple[PackedStore, ...]):
+    def __init__(self, native: PackedStore, generated: PackedStore | None):
         super().__init__(native)
-        self.stores = (native, *generated)
-        self.ends = np.cumsum([len(store.atom_off) - 1 for store in self.stores]).tolist()
-        self.additional = tuple(GraphFragments(store) for store in generated)
-
-    def _position(self, row: int) -> tuple[int, int]:
-        index = bisect_right(self.ends, row)
-        return index, row - (self.ends[index - 1] if index else 0)
+        self.offset = len(native.atom_off) - 1
+        self.gen = GraphFragments(generated) if generated is not None else None
 
     def store_row(self, row: int):
-        index, local = self._position(row)
-        return self.stores[index], local
+        if row < self.offset:
+            return self.store, row
+        if self.gen is None:
+            raise ValueError("generated role has no packed source")
+        return self.gen.store, row - self.offset
 
     def _record(self, row: int):
-        index, local = self._position(row)
-        return self.additional[index - 1].record(local) if index else super()._record(local)
+        if row < self.offset:
+            return super()._record(row)
+        if self.gen is None:
+            raise ValueError("generated role has no packed source")
+        return self.gen.record(row - self.offset)
 
 
 def _gen_pack(frame: pl.DataFrame, path: Path) -> Generated:
@@ -110,7 +113,7 @@ def _gen_pack(frame: pl.DataFrame, path: Path) -> Generated:
     if bound["_cache"].null_count() or not np.array_equal(index[roles], bound["_cache"].to_numpy()):
         raise ValueError("generated candidate smiles do not address the recorded graph rows")
     return Generated(
-        frame.drop("smiles"), (PackedStore(path),),
+        frame.drop("smiles"), PackedStore(path),
         {"packed_header": receipt.file_digest(path / "packed.json"),
          "source_rows": receipt.file_digest(path / "source_rows.npy"),
          "graph_files": {p.name: receipt.file_identity(p) for p in sorted(path.glob("*.npy"))}},
@@ -120,6 +123,9 @@ def _gen_pack(frame: pl.DataFrame, path: Path) -> Generated:
 def _w1_generated() -> Generated:
     pool_dir = W1_GENERATED / "pool"
     native_dir = W1_GENERATED / "native/w1"
+    binding = receipt.file_digest(native_dir / "native.json")
+    if binding["sha256"] != W1_PROOF_SHA:
+        raise ValueError("registered W1 generation receipt changed")
     proof = _read(native_dir / "native.json")
     for path, expected in (
         (pool_dir / "pool.json", proof["inputs"]["pool_manifest"]),
@@ -136,59 +142,40 @@ def _w1_generated() -> Generated:
     packed = _gen_pack(bound.filter("ok").drop("ok").rename({"writer_rank": "gen_rank"}), native_dir / "packed")
     return replace(packed, inputs=packed.inputs | {
         "pool": receipt.file_digest(pool_dir / "pool.parquet"),
-        "binding": receipt.file_digest(native_dir / "native.json"),
+        "binding": binding,
     })
 
 
-def _cached_formula(store: MolStore, row: int) -> str:
-    counts, masses = store.formula_table(row)
-    if not len(masses):
-        raise ValueError("generated drawing lacks its cached whole-molecule formula")
-    return hill(dict(zip(ELEMENTS, counts[int(masses.argmax())].tolist(), strict=True)))
-
-
 def _np_generated() -> Generated:
-    # The original frozen candidate pool is the selection source. The later
-    # PA/PP branch is label-conditioned; use its pack only for row lookup.
+    # Start with the original frozen proposal pool before PA/PP labelling;
+    # prepare exact cached drawings without the transient PA/PP pack.
+    pool_digest = receipt.file_digest(NP_POOL)
+    if pool_digest["sha256"] != NP_POOL_SHA:
+        raise ValueError("registered NP500 generated roster changed")
     pool = (
         pl.scan_parquet(NP_POOL).with_row_index("gen_rank")
         .select("qid", "key", "smiles", "gen_rank", ik14=pl.col("key")).collect()
     )
-    lookup = pl.concat([
-        pl.read_parquet(NP_GENERATED / f"prep/np500_{lane}_in.parquet", columns=["smiles", "row", "formula"])
-        for lane in ("pa", "pp")
-    ]).unique()
-    covered = pool.join(lookup, on="smiles", how="inner", validate="m:1", maintain_order="left")
-    packed = _gen_pack(covered, NP_GENERATED / "np500_pack/packed")
-    uncovered = pool.join(lookup.select("smiles"), on="smiles", how="anti")
-    if uncovered.is_empty():
-        return replace(packed, inputs=packed.inputs | {"pool": receipt.file_digest(NP_POOL)})
-
     cache = mol_cache()
     source = MolStore(cache)
-    found = cache.found(uncovered["smiles"]).sort("row").unique("smiles", maintain_order=True)
-    if found.height != uncovered["smiles"].n_unique():
+    found = cache.found(pool["smiles"]).sort("row").unique("smiles", maintain_order=True)
+    if found.height != pool["smiles"].n_unique():
         raise ValueError("frozen NP500 candidates are missing from the shared graph cache")
     refs = found["row"].to_list()
-    gen_formulas = [_cached_formula(source, row) for row in refs]
-    if not SUPPLEMENT.exists():
-        SUPPLEMENT.parent.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(prefix=".np500-supplement-", dir=SUPPLEMENT.parent) as temporary:
+    gen_formulas = [
+        hill(dict(zip(ELEMENTS, molecule_formula(source, row).tolist(), strict=True)))
+        for row in refs
+    ]
+    if not NP_PACK.exists():
+        NP_PACK.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".np500-gen-", dir=NP_PACK.parent) as temporary:
             staging = Path(temporary) / "packed"
             pack_store([(source, row) for row in refs], staging, threads=min(compile_cache.grant(), 2))
             with suppress(FileExistsError):
-                staging.rename(SUPPLEMENT)
-    supplement_rows = found.select("smiles").with_row_index("row").with_columns(formula=pl.Series("formula", gen_formulas))
-    supplemental = _gen_pack(
-        uncovered.join(supplement_rows, on="smiles", how="left", validate="m:1"), SUPPLEMENT,
-    )
-    offset = len(packed.stores[0].atom_off) - 1
-    missing = supplemental.rows.with_columns(pl.col("row") + offset).select(*packed.rows.columns)
-    return Generated(
-        pl.concat((packed.rows, missing), how="vertical_relaxed"),
-        (*packed.stores, *supplemental.stores),
-        packed.inputs | {"pool": receipt.file_digest(NP_POOL), "supplement": supplemental.inputs},
-    )
+                staging.rename(NP_PACK)
+    index = found.select("smiles").with_row_index("row").with_columns(formula=pl.Series("formula", gen_formulas))
+    verified = _gen_pack(pool.join(index, on="smiles", how="left", validate="m:1"), NP_PACK)
+    return replace(verified, inputs=verified.inputs | {"pool": pool_digest})
 
 
 def _signed_queries(name: str, panel: Panel) -> pl.DataFrame:
@@ -358,7 +345,7 @@ def held_inputs(args, cfg):
         query.write_parquet(split.queries)
         candidates.write_parquet(split.candidates)
         shapes[name] = (
-            JointGraphs(panel.graph.store, gen.stores if gen else ()),
+            JointGraphs(panel.graph.store, gen.store if gen else None),
             cfg.top_k_db + (args.gen_count if gen else 0),
             Caps(wl_radii=cfg.wl_radii),
         )
@@ -388,6 +375,7 @@ def run(args) -> None:
         scorer = torch.compile(judge.with_stage_a, dynamic=True, fullgraph=True)
         summary, results = {}, {}
         for name in PANELS:
+            print(json.dumps({"panel": name, "queries": len(queries[name]), "slots": len(roles[name])}), flush=True)
             rows, qs = _scores(scorer, backend, name, plan, args.out, with_stage_a=True)
             summary[name] = _summarize(rows, qs, plan.witnesses[name])
             summary[name]["generated_rows"] = rows.filter(~pl.col("from_db")).height
