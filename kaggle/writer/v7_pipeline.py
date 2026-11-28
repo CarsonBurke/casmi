@@ -1,14 +1,15 @@
 """End-to-end `active-v7` Kaggle submission pipeline: 7-engine Stage-2 + `Stage2-v5.3` + 3-engine C3 (`k16_3eng`).
 
 Runs strictly from a verified `package-v7/` bundle in isolated child subprocesses so GPU memory is cleanly
-reclaimed between Stage-2, the C3 absent-truth router, the 3-engine C3 writers, and the Omni V4 verifier:
+reclaimed between Stage-2, the 3-engine C3 writers, and the Omni V4 verifier:
   1. `v7_stage2_infer.py` (all queries, `K=128`, T4-FP16): `E2E v10.2` (`also_norag=True` + live v3 RAG),
      `Forward-v4.0`, `TreeCross-v7b-rag`, `writer_v5` + `writer_v4` DB, and `Stage2-v5.3 capped_prior_shelf_s1`.
   2. Merges reranked K=128 rows strictly above any tail candidates in `v7-all-cands.parquet` (preserving
      legacy answers for any query with 0 readable K=128 rows) and writes an interim `stage2_candidate.csv`
      so a C3 fault never loses Stage-2-v7's gains.
-  3. Runs `casmi.isoformer.c3_router` (`--budget-pct 20`, matching `V7Placement`'s exact training calibration
-     and acquisition guard) -> `c3_v7_pipeline.run_v7_c3` (`k16_3eng` + `Omni V4` + `V7Placement`) ->
+  3. Routes top `c3_budget_pct` queries at ZERO GPU cost via `casmi.aligned.c3_s2_router.route_stage2_c3`
+     (`(pct(e2e_p_absent) + pct(-writer_v5_top1/mass) + pct(-writer_v4_top1/mass)) / 3`, zero fitted weights,
+     identical acquisition guard) -> `c3_v7_pipeline.run_v7_c3` (`k16_3eng` + `Omni V4` + `V7Placement`) ->
      `answers.parquet`, `candidate.csv`, and SHA-256 `pipeline.json`.
 """
 
@@ -130,6 +131,8 @@ def run_v7_pipeline(
     force_fp16: bool = True,
 ) -> dict:
     from casmi.aligned.c3_issuance import acquire
+    from casmi.aligned.c3_s2_router import ROUTER_NAME as S2_ROUTER_NAME
+    from casmi.aligned.c3_s2_router import route_stage2_c3
     from casmi.omni.serve import readable_queries
     from casmi.queries import read_queries
     from casmi.spectra import SpectrumStore
@@ -142,9 +145,7 @@ def run_v7_pipeline(
     if record.get("format") != "casmi-c3-producer-v1":
         raise ValueError("active-v7 requires a live casmi-c3-producer-v1 capture")
     pack = Path(record["pack"])
-    router_proposals = capture / "proposals.parquet"
     checked(pack / "build.json", record["build"])
-    checked(router_proposals, record["proposals"])
 
     out.mkdir(parents=True, exist_ok=True)
     queries_path = test / "queries.parquet"
@@ -189,32 +190,24 @@ def run_v7_pipeline(
     stage2_csv = out / "stage2_candidate.csv"
     write_submission(v7_baseline, full_queries, sample, stage2_csv)
 
-    # 2) 3-engine C3 lane (`c3_router` at budget_pct=20 matching V7Placement + `run_v7_c3` k16_3eng)
+    # 2) 3-engine C3 lane (zero-compute Stage-2-native per-Dalton router at budget_pct=20 -> `run_v7_c3` k16_3eng)
     c3_artifacts: dict[str, Path] = {}
-    c3_stats: dict = {"stage": "skipped", "requests": 0, "issued": 0}
+    c3_stats: dict = {"stage": "skipped", "requests": 0, "issued": 0, "router": S2_ROUTER_NAME}
     c3_error: str | None = None
     result = v7_baseline
     try:
         if "c3" in os.environ.get("CASMI_FAULT", "").split(","):
             raise RuntimeError("c3: injected fault")
         route_path = out / "route.parquet"
-        router_timeout = max(1800, 600 + 9 * n_queries)
-        subprocess_read(
-            bundle,
-            ("-m", "casmi.isoformer.c3_router"),
-            "--pack", pack,
-            "--proposals", router_proposals,
-            "--queries", queries_path,
-            "--spectra", spectra_dir,
-            "--release", bundle / "router",
-            "--out", route_path,
-            "--workers", workers,
-            "--budget-pct", c3_budget_pct,
-            timeout=router_timeout,
+        requests, route_proof = route_stage2_c3(
+            s2_df,
+            full_queries,
+            spectra_dir,
+            route_path,
+            budget_pct=c3_budget_pct,
+            stage2_proof=s2_proof_path,
         )
-        route_proof = read_json(route_path.with_suffix(".json"))
         checked(route_path, route_proof["output"])
-        requests = pl.read_parquet(route_path)
         domains = pl.read_parquet(spectra_dir / "meta.parquet", columns=["domain"]).to_series().to_numpy()
         ce = np.load(spectra_dir / "ce.npy", mmap_mode="r", allow_pickle=False)
         measured = readable_queries(full_queries.select("qid", "spectra"), SpectrumStore(spectra_dir), full_queries.schema["qid"])
@@ -222,7 +215,7 @@ def run_v7_pipeline(
         if not validated["admit"].all():
             raise ValueError("an unsafe acquisition reached the active-v7 C3 writer")
         if requests.is_empty():
-            c3_stats = {"requests": 0, "issued": 0, "stage": "acquisition bypass"}
+            c3_stats = {"requests": 0, "issued": 0, "stage": "acquisition bypass", "router": S2_ROUTER_NAME}
         else:
             result, c3_stats, c3_artifacts = c3_v7_pipe.run_v7_c3(
                 bundle,
@@ -239,6 +232,7 @@ def run_v7_pipeline(
                 checked,
                 force_fp16=force_fp16,
             )
+            c3_stats["router"] = S2_ROUTER_NAME
             c3_artifacts["route"] = route_path.with_suffix(".json")
     except Exception as error:  # noqa: BLE001 - preserve Stage-2-v7 submission if C3 raises on hidden rerun
         c3_error = f"{type(error).__name__}: {str(error)[:2000]}"

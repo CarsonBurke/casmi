@@ -8,9 +8,11 @@ import numpy as np
 import polars as pl
 import pytest
 
+_ROOT_DIR = str(Path(__file__).resolve().parents[1])
 _WRITER_DIR = str(Path(__file__).resolve().parents[1] / "kaggle/writer")
-if _WRITER_DIR not in sys.path:
-    sys.path.insert(0, _WRITER_DIR)
+for _d in (_ROOT_DIR, _WRITER_DIR):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
 
 from c3_v7_pipeline import V7_MANIFEST_FORMAT, verify_v7_bundle  # noqa: E402
 
@@ -464,3 +466,90 @@ def test_v7_pipeline_merge_stage2_parent_and_kernel_contract():
     q2 = merged.filter(pl.col("qid") == 2)
     assert q2["ik14"].to_list() == ["D", "E"]
     assert q2["score"].to_list() == [7.0, 2.0]
+
+
+def test_s2_native_router_per_dalton_parity_invariance_and_guard(tmp_path):
+    from casmi.aligned.c3_s2_router import FORMAT as ROUTER_FMT
+    from casmi.aligned.c3_s2_router import ROUTER_NAME, pct_rank, route_stage2_c3, s2_router_scores
+
+    # 1) pct_rank: tie-averaged, NaN-safe, and strictly order-invariant
+    x = np.array([10.0, 2.0, 2.0, float("nan"), 30.0])
+    r = pct_rank(x)
+    assert np.all((r >= 0.0) & (r <= 1.0))
+    assert r[1] == r[2]  # tied values receive identical rank
+    assert r[4] == 1.0 and r[1] < r[0] < r[4]
+    perm = np.array([4, 2, 0, 3, 1])
+    np.testing.assert_allclose(pct_rank(x[perm]), r[perm], rtol=0.0, atol=0.0)
+
+    # 2) s2_router_scores: exact per-Dalton formula, mass-floor clamp, missing-query NaN exclusion, order invariance
+    # Construct 10 queries (qid 0..9); qid 9 has 0 rows in stage2_df -> MUST get NaN!
+    # qid 0 is light (200 Da) with terrible writer_v5/v4 (-10 -> +0.05/Da) + high e2e_p_absent (0.95) -> MUST rank #1!
+    # qid 1 is heavy (800 Da) with raw -12 (-12/800 = +0.015/Da, MUCH lower per-Dalton surprisal than qid 0!) -> must rank below qid 0!
+    queries = pl.DataFrame({
+        "qid": pl.Series(list(range(10)), dtype=pl.UInt32),
+        "spectra": [[i] for i in range(10)],
+    })
+    s2_rows = []
+    masses = [200.0, 800.0, 300.0, 350.0, 400.0, 250.0, 500.0, 320.0, 20.0]  # qid 8 tests MASS_FLOOR=50 Da clamp
+    e2e_vals = [0.95, 0.20, 0.85, 0.40, 0.30, 0.50, 0.15, 0.60, 0.10]
+    v5_vals = [-10.0, -12.0, -9.0, -4.0, -3.5, -5.0, -2.5, -6.0, -1.0]
+    v4_vals = [-11.0, -13.0, -9.5, -4.2, -3.8, -5.1, -2.2, -5.8, float("nan")]  # qid 8 tests single-channel NaN fallback
+    for q in range(9):
+        # 2 candidates per query: second candidate is worse so max() picks the first!
+        s2_rows.append({"qid": q, "ik14": f"A{q}", "e2e_p_absent": e2e_vals[q], "writer_v5": v5_vals[q], "writer": v4_vals[q], "query_mass": masses[q]})
+        s2_rows.append({"qid": q, "ik14": f"B{q}", "e2e_p_absent": e2e_vals[q], "writer_v5": v5_vals[q] - 5.0, "writer": v4_vals[q] - 5.0 if np.isfinite(v4_vals[q]) else float("nan"), "query_mass": masses[q]})
+    s2_df = pl.DataFrame(s2_rows)
+
+    scored = s2_router_scores(s2_df, queries)
+    assert scored["qid"].to_list() == list(range(10))
+    # qid 9 unreadable -> NaN; qid 8 clamped to 50 Da & finite despite NaN writer_v4
+    assert np.isnan(scored["p_absent"][9])
+    assert scored["mass"][8] == 50.0 and np.isfinite(scored["p_absent"][8])
+    # qid 0 (light high per-Dalton surprisal + high e2e) strictly beats qid 1 (heavy raw -12)
+    assert scored["p_absent"][0] > scored["p_absent"][2] > scored["p_absent"][1]
+    assert scored["p_absent"][0] == pytest.approx(1.0)
+    # Strict invariance to shuffled input rows & shuffled queries
+    rng = np.random.default_rng(123)
+    s2_shuf = s2_df[rng.permutation(s2_df.height).tolist()]
+    q_shuf = queries[rng.permutation(queries.height).tolist()]
+    scored_shuf = s2_router_scores(s2_shuf, q_shuf)
+    np.testing.assert_allclose(scored["p_absent"].to_numpy(), scored_shuf["p_absent"].to_numpy(), equal_nan=True, rtol=0.0, atol=0.0)
+
+    # 3) route_stage2_c3: exact 20% budget BEFORE acquisition guard + custody receipt
+    spectra_dir = tmp_path / "spectra_store"
+    spectra_dir.mkdir()
+    # Scans 0..9: qid 0 has orbitrap WITHOUT measured CE -> MUST be vetoed by acquisition_guard!
+    # qid 2 has qtof WITHOUT CE -> MUST be admitted! (20% of 10 = 2 pre-guard slots: qids 0 and 2 -> 1 admitted: qid 2)
+    domains = ["orbitrap", "timstof", "qtof", "timstof", "timstof", "qtof", "timstof", "qtof", "timstof", "timstof"]
+    pl.DataFrame({"domain": domains}).write_parquet(spectra_dir / "meta.parquet")
+    ce = np.full((10, 1), np.nan, dtype=np.float32)
+    ce[1, 0] = 35.0
+    np.save(spectra_dir / "ce.npy", ce)
+
+    route_path = tmp_path / "route.parquet"
+    reqs, proof = route_stage2_c3(s2_df, queries, spectra_dir, route_path, budget_pct=20)
+    assert proof["format"] == ROUTER_FMT and proof["router"] == ROUTER_NAME
+    assert proof["budget_slots"] == 2 and proof["admitted"] == 1
+    assert receipt.file_digest(route_path) == proof["output"]
+    assert reqs["qid"].to_list() == [2]
+    assert reqs.columns == ["qid", "p_absent", "spectra"]
+
+    # 4) V7Placement router tag roundtrip + legacy active-v7 router removal check
+    rows_syn, req_syn = _synthetic_v7_candidates()
+    cx, qx = feature_arrays(rows_syn, req_syn, ("omni",))
+    fitted = fit_placement(cx, qx, np.searchsorted(req_syn["qid"].to_numpy(), rows_syn["qid"].to_numpy()),
+                           (rows_syn["r_v4"] == 1).to_numpy(), np.zeros((req_syn.height, len(ACTIONS))), np.ones(req_syn.height, dtype=bool))
+    cfg = model_config(fitted, ("omni",), width=16, pool_name="k16_3eng", risk=1.0, router=ROUTER_NAME)
+    mdl = V7Placement(cfg)
+    assert mdl.router == ROUTER_NAME
+    # Legacy configs without "router" key default cleanly to "legacy"
+    cfg_old = {k: v for k, v in cfg.items() if k != "router"}
+    assert V7Placement(cfg_old).router == "legacy"
+
+    # Active-v7 pipeline & bundler must no longer invoke legacy c3_router or inherit router/ weights
+    v7_pipe_src = (Path(__file__).resolve().parents[1] / "kaggle/writer/v7_pipeline.py").read_text()
+    assert "casmi.isoformer.c3_router" not in v7_pipe_src
+    assert "route_stage2_c3" in v7_pipe_src
+    bundler_src = (Path(__file__).resolve().parents[1] / "scripts/kaggle/c3_stage_v7_bundle.py").read_text()
+    assert '"router/"' not in bundler_src
+

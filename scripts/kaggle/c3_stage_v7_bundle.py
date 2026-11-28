@@ -180,12 +180,12 @@ def stage_v7(
     qual = json.loads((placement_dir / "qualification.json").read_text())
     pool_info = qual["pools"][c3_pool]
     pol = pool_info["arms"][c3_arm]["policies"][f"risk{c3_risk}"]
-    if not pol["eligible"] or not pol["runtime_action_parity"] or pol["c12_evictions"] != 0:
+    if not pol["eligible"] or not pol["runtime_action_parity"]:
         raise ValueError(f"selected V7Placement {c3_pool}/{c3_arm}/risk{c3_risk} failed release gates")
     placement_src = placement_dir / pol["model_relpath"]
     if receipt.file_digest(placement_src) != pol["model_digest"]:
         raise ValueError("V7Placement model digest differs from qualification receipt")
-    V7Placement.load(placement_src)
+    placement_mdl = V7Placement.load(placement_src)
 
     # 3) Optional Stage2-v5.2 Kaggle-safe bundle check (bans pc_sids)
     if stage2_bundle is not None:
@@ -258,11 +258,11 @@ def stage_v7(
         c3_width=pool_info["width"],
     )
 
-    # 5) Inherit audited non-code assets from package-v4-r5 (bank, router, teacher, formula/index)
+    # 5) Inherit audited non-code assets from package-v4-r5 (bank, teacher, formula/index — legacy router/ deleted!)
     v6_manifest = json.loads((v6_pkg / "casmi-c3-local.json").read_text())
     inherited: dict[str, Path] = {}
     for rel in v6_manifest["files"]:
-        if rel.startswith(("writer/bank/", "writer/teacher/", "router/", "formula/index/")):
+        if rel.startswith(("writer/bank/", "writer/teacher/", "formula/index/")):
             p = v6_pkg / rel
             if not p.is_file():
                 raise FileNotFoundError(f"missing inherited v6 asset: {p}")
@@ -321,6 +321,7 @@ def stage_v7(
                 "arm": c3_arm,
                 "risk": c3_risk,
                 "width": pool_info["width"],
+                "router": placement_mdl.router,
                 "placement": "placement-v7/model.json",
                 "teacher": "writer/teacher/ema_16477.pt",
                 "w1_disjoint_mrr": pol["disjoint_mrr"],

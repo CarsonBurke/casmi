@@ -135,6 +135,7 @@ def model_config(
     width: int,
     pool_name: str,
     risk: float = 1.0,
+    router: str = "legacy",
 ) -> dict:
     if width not in SUPPORTED_WIDTHS:
         raise ValueError(f"unsupported v7 placement width: {width} (expected one of {SUPPORTED_WIDTHS})")
@@ -147,6 +148,7 @@ def model_config(
         "format": FORMAT,
         "width": int(width),
         "pool": str(pool_name),
+        "router": str(router),
         "readers": list(readers),
         "risk": float(risk),
         "candidate_features": list(c),
@@ -164,6 +166,7 @@ class V7Placement:
         if self.width not in SUPPORTED_WIDTHS:
             raise ValueError(f"unsupported v7 placement width: {self.width}")
         self.pool = str(config.get("pool", f"w{self.width}"))
+        self.router = str(config.get("router", "legacy"))
         self.readers = tuple(config["readers"])
         c, q = feature_names(self.readers)
         if tuple(config["candidate_features"]) != c or tuple(config["query_features"]) != q:

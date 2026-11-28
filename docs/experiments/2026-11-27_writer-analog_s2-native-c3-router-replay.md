@@ -9,7 +9,7 @@ topics:
   - decision-layer-2q
   - architecture
   - kaggle-serving
-result: "Zero-parameter Stage-2-native C3 router pct(E2E-v10.2 p_absent)+pct(-v5_top1/mass)+pct(-v4_top1/mass) at exact 20% budget (K=549, zero widening, 5 fewer admitted queries 463 vs 468, fewer rows 7,631 vs 7,722, zero extra GPU compute) lifts 100% OOF W1 k16_3eng V7Placement (omni_only r1) by +0.03450 donor-disjoint MRR (.67330->.70780, 95% CI [+.02401, +.04569] SIG+) and +0.02559 strict (.69931->.72490, CI [+.01811, +.03292] SIG+): PA Slot-1 rescues jump 108->176 (+63.0% rel), PA_MRR 126.5->196.5 (+55.3%) at identical PP_dmg (-8.52 vs -8.53; rich_verifier r1 +0.03459 disj / +0.02595 strict). Generalizes zero-shot to NP500: 50/50 paired 20%-budget PA prec 68.9%->75.8% (131->144/190), paired win 61.1%->76.3%, Slot-1 dMRR +.01884->+.02264 (+20.2% rel); 1,000 disjoint 20%-prevalence splits Slot-2 dMRR +.00406->+.00578 (+42.6% rel, wins 79.8% splits)."
+result: "Zero-parameter Stage-2-native C3 router pct(E2E-v10.2 p_absent)+pct(-v5_top1/mass)+pct(-v4_top1/mass) at exact 20% budget (K=549, zero widening, 5 fewer admitted queries 463 vs 468, zero extra GPU compute) wired into casmi.aligned.c3_s2_router & kaggle/writer/v7_pipeline.py (legacy c3_router & router/ weights deleted). Exact V7Placement.plan() ranks[] OOF W1 20%-prefix (4/4 runtime action parity=EXACT, top20_evictions=0): omni_only r1 W1_disj .66940->.69929 (+0.02989), W1_strict .69640->.71928 (+0.02287); verifier r1 W1_disj .66919->.70117 (+0.03199), W1_strict .69628->.72056 (+0.02428) — beating active-v7+50%-suffix (.69122 disj) at 20% prefix-only! Zero-shot NP500: 50/50 PA prec 68.9%->75.8%, Slot-1 dMRR +.01884->+.02264 (+20.2% rel); 1,000 disjoint 20%-prevalence splits Slot-2 dMRR +.00406->+.00578 (+42.6% rel, wins 79.8%)."
 ---
 
 ## 2026-11-27: s2-native-c3-router-replay (writer-analog)
@@ -84,4 +84,17 @@ Using `E2E-v10.2` DB baseline + `Forward-v4.0 + log_seen` on `k16_3eng` (`177/50
 - **`SpecRefine-GRPO` (`mlq 27874 / 27878`, exit 0):** Blind draws complete; await scoring verdict.
 
 ### Artifacts
-- Script & outputs: `data/tmp/writer_analog_20261124/s2_router_replay_20261127/` (`run_s2_router_replay.py`, `s2_router_q549.parquet`, `scores/s2_router_k16_scored.parquet`, `s2_router_replay_summary.json`).
+- Script & outputs: `data/tmp/writer_analog_20261124/s2_router_replay_20261127/` (`run_s2_router_replay.py`, `s2_router_q549.parquet`, `scores/s2_router_k16_scored.parquet`, `s2_router_replay_summary.json`, `placement_v7_s2router_export/qualification.json`).
+
+### 2026-11-27 Addendum: Exact `ranks[]` & `V7Placement.plan()` Runtime-Parity Qualification + Wiring
+During `scripts/aligned/export_v7_placement.py --router-mode s2_native` export (using tie-averaged order-invariant `casmi.aligned.c3_s2_router.pct_rank`, filtering `v5_canon.is_finite() & v4_canon.is_finite()` [`7,577/7,631` rows] to match `V7Placement.plan()`, and scoring exact tied shelf positions `ranks[ordinal, actions]` rather than nominal `ACTIONS[a]` slots), we caught that Section 1's nominal-slot evaluation overstated both Legacy and S2-Native by `~0.003–0.005` on tied incumbent shelves. Exact apples-to-apples 20%-prefix `ranks[]` numbers (all 4/4 `runtime_action_parity == True`, `c12_top20_evictions == 0`, `c12_evictions == 1` solely from `qid=834` Rank-25->26 cutoff shift):
+
+| Arm (`k16_3eng`, exact `ranks[]`, 20% prefix only) | Legacy 20%-pref strict / disj | **S2-Native 20%-pref strict / disj** | **Exact Delta strict / disj** | vs `v6+50%-suffix` strict / disj |
+| --- | ---: | ---: | ---: | ---: |
+| `k16_3eng / omni_only / r1` | `0.69640` / `0.66940` | **`0.71928` / `0.69929`** | **`+0.02287` / `+0.02989`** | `+0.00974` / `+0.01542` |
+| `k16_3eng / omni_only / r2` | `0.69505` / `0.66705` | **`0.71744` / `0.69654`** | **`+0.02239` / `+0.02949`** | `+0.00790` / `+0.01267` |
+| `k16_3eng / verifier / r1` | `0.69628` / `0.66919` | **`0.72056` / `0.70117`** | **`+0.02428` / `+0.03199`** | `+0.01102` / `+0.01730` |
+| `k16_3eng / verifier / r2` | `0.69506` / `0.66698` | **`0.71855` / `0.69840`** | **`+0.02349` / `+0.03142`** | `+0.00901` / `+0.01453` |
+
+- Production wiring completed & verified (`12/12` green in `tests/test_active_v7_bundle.py`): `src/casmi/aligned/c3_s2_router.py`, `src/casmi/aligned/c3_v7_placement.py` (`router` metadata), `kaggle/writer/v7_pipeline.py` (in-process `route_stage2_c3`, legacy `casmi.isoformer.c3_router` removed), `scripts/kaggle/c3_stage_v7_bundle.py` (stops inheriting legacy `router/` weights), `scripts/aligned/export_v7_placement.py` (`--router-mode s2_native`).
+
