@@ -35,7 +35,7 @@ if str(ROOT) not in sys.path:
 from casmi import receipt, usage  # noqa: E402
 from casmi.aligned.analog_store import N_CARRIERS  # noqa: E402
 from casmi.aligned.pack import WriterPack, key_ids  # noqa: E402
-from casmi.chem import ELEMENT_MASSES  # noqa: E402
+from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES  # noqa: E402
 
 DEFAULT_PACK = ROOT / "data/tmp/writer_analog_20261124/wpack2_p128_guarded"
 DEFAULT_SYNTH = ROOT / "data/tmp/writer_analog_20261124/synth_v4_clean"
@@ -47,6 +47,8 @@ K_NB = 8
 BIN_DA = 0.05  # 50 mDa bins for fast Stage-1 spectral cosine over v4-mle ions & clean_lib
 TOP_Q_PEAKS = 24
 MAX_GROUP = 128
+V4_FORMAT = "writer-synth-analog-v5-v4-v1"
+INDEX_FILES = ("iso_nb.npy", "iso_sim.npy", "lib_nb.npy", "lib_sim.npy")
 
 
 @njit(cache=True, nogil=True)
@@ -164,7 +166,17 @@ def _prep_sorted_ions(mz_row, logp_row, top_k=48):
 
 
 @njit(cache=True, nogil=True)
-def _build_iso_group(members, keys, slot_cc, mz_mat, logp_mat, out_nb, out_sim):
+def _different_isomer(a, b, keys, normalized, skeletons, strict):
+    if keys[a] == keys[b]:
+        return False
+    if normalized[a] and normalized[b]:
+        return normalized[a] != normalized[b]
+    # Distinct heavy skeletons certify separation even without the metric key.
+    return (not strict) or (skeletons[a] and skeletons[b] and skeletons[a] != skeletons[b])
+
+
+@njit(cache=True, nogil=True)
+def _build_iso_group(members, keys, normalized, skeletons, strict, slot_cc, mz_mat, logp_mat, out_nb, out_sim):
     """Compute top-K same-formula, same-carrier isomer neighbors within `members` (`C` conditions per member)."""
     m = len(members)
     if m < 2:
@@ -186,7 +198,6 @@ def _build_iso_group(members, keys, slot_cc, mz_mat, logp_mat, out_nb, out_sim):
     stride = 1 if m <= MAX_GROUP else max(1, m // MAX_GROUP)
     for i in range(m):
         pi = members[i]
-        ki = keys[pi]
         best_s = np.full(K_NB, -1.0, np.float32)
         best_n = np.full(K_NB, -1, np.int32)
         start = i % stride
@@ -194,7 +205,7 @@ def _build_iso_group(members, keys, slot_cc, mz_mat, logp_mat, out_nb, out_sim):
             if j == i:
                 continue
             pj = members[j]
-            if keys[pj] == ki:
+            if not _different_isomer(pi, pj, keys, normalized, skeletons, strict):
                 continue
             # Strictly compare only same-carrier condition pairs (never mix [M+H]+ with [M-H]- or [M+Na]+!)
             s = -1.0
@@ -224,9 +235,9 @@ def _build_iso_group(members, keys, slot_cc, mz_mat, logp_mat, out_nb, out_sim):
 
 @njit(cache=True, nogil=True)
 def _query_inv_index(
-    s_keys, s_masses, slot_cc, mz_mat, logp_mat, n_bins_per_cc,
+    s_keys, s_norm, s_heavy, s_masses, slot_cc, mz_mat, logp_mat, n_bins_per_cc,
     inv_off, inv_mol, inv_w,
-    m_keys, m_masses, cc_off, cc_mz, cc_w,
+    m_keys, m_heavy, m_masses, cc_off, cc_mz, cc_w,
     out_nb, out_sim,
 ):
     """Retrieve top-K clean_lib measured analogs strictly within each present condition's carrier class."""
@@ -238,6 +249,7 @@ def _query_inv_index(
 
     for pos in range(len(s_keys)):
         q_key = s_keys[pos]
+        q_norm = s_norm[pos]
         q_mass = s_masses[pos]
         best_comb = np.full(K_NB, -1.0, np.float32)
         best_nb = np.full(K_NB, -1, np.int32)
@@ -280,7 +292,9 @@ def _query_inv_index(
                 m = touched[ti]
                 sc = scores[m]
                 scores[m] = 0.0
-                if m_keys[m] == q_key:
+                if m_keys[m] == q_key or (q_norm != 0 and m_keys[m] == q_norm):
+                    continue
+                if q_norm == 0 and s_heavy[pos] == m_heavy[m]:
                     continue
                 if abs(q_mass - m_masses[m]) > 250.0:
                     continue
@@ -419,12 +433,41 @@ def _lib_chunk_task(pos_chunk: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.n
     sub_keys = st["s_keys"][pos_chunk]
     sub_masses = st["s_masses"][pos_chunk]
     _query_inv_index(
-        sub_keys, sub_masses, slot_cc, mz_mat, logp_mat, st["n_bins_per_cc"],
+        sub_keys, st["s_norm"][pos_chunk], st["s_heavy"][pos_chunk], sub_masses,
+        slot_cc, mz_mat, logp_mat, st["n_bins_per_cc"],
         st["inv_off"], st["inv_mol"], st["inv_w"],
-        st["m_keys"], st["m_masses"], st["cc_off"], st["cc_mz"], st["cc_w"],
+        st["m_keys"], st["m_heavy"], st["m_masses"], st["cc_off"], st["cc_mz"], st["cc_w"],
         out_nb, out_sim,
     )
     return pos_chunk, out_nb, out_sim
+
+
+def _normalized_keys(roles, pack, rows):
+    prior = np.load(roles / "normalized_prior.npy", mmap_mode="r", allow_pickle=False)
+    added = pl.read_parquet(pack / "prior_added.parquet", columns=["key"])["key"].to_numpy().astype("S14")
+    base = rows < len(prior)
+    keys = np.empty(len(rows), dtype="S14")
+    keys[base], keys[~base] = prior[rows[base]], added[rows[~base] - len(prior)]
+    for name in ("heavy-prior-certificate.parquet", "light-prior-certificate.parquet"):
+        path = roles / name
+        if path.exists():
+            resolved = pl.read_parquet(path, columns=["prior_row", "key"]).filter(pl.col("key").bin.size() == 14)
+            k = resolved.join(pl.DataFrame({"prior_row": rows}).with_row_index("pos"),
+                              on="prior_row", how="inner")
+            keys[k["pos"].to_numpy()] = np.asarray(k["key"].to_list(), dtype="S14")
+    known = keys != b""
+    ids = np.zeros(len(rows), dtype=np.uint64)
+    ids[known] = key_ids(pl.Series(keys[known].astype(str)))
+    return ids
+
+
+def _heavy_composition(formulas):
+    """Same composition always collides, including at different hydrogen counts."""
+    codes = np.zeros(len(formulas), dtype=np.uint64)
+    for element, count in enumerate(formulas.T):
+        if element != ELEMENT_INDEX["H"]:
+            codes = 257 * codes + count.astype(np.uint64)
+    return codes
 
 
 def main() -> None:
@@ -437,8 +480,10 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--non-np-lib-sample", type=int, default=100_000, help="Also index this many non-NP synth rows against clean_lib")
     ap.add_argument("--selftest", action="store_true", help="Fast 200-row CPU sanity check (no writes)")
-    args = ap.parse_args()
+    build(ap.parse_args())
 
+
+def build(args, *, v4_roles: dict | None = None) -> None:
     t0 = time.monotonic()
     with usage.Scope() as scope:
         pack = WriterPack(args.pack)
@@ -449,7 +494,9 @@ def main() -> None:
         assert synth_build["pack_cohort_sha256"] == cohort_sha
         assert an_meta["pack_cohort_sha256"] == cohort_sha
 
-        g_keys = key_ids(pl.read_parquet(args.guard_keys)["mkey"].drop_nulls().unique())
+        held_keys = (pl.read_parquet(args.guard_keys)["mkey"].drop_nulls().unique() if v4_roles is None
+                     else pl.Series(np.load(args.guard_keys, allow_pickle=False).astype(str)))
+        g_keys = key_ids(held_keys)
         rows = np.load(args.synth / "rows.npy")
         present = np.load(args.synth / "present.npy").any(1)
         c_at = np.load(args.synth / "c_at.npy", mmap_mode="r")
@@ -464,6 +511,9 @@ def main() -> None:
         prior_f = np.load(args.pack / "prior_f.npy", mmap_mode="r")
 
         s_keys = np.asarray(prior_key[rows])
+        strict_self = v4_roles is not None
+        normalized = _normalized_keys(args.pack.parent, args.pack, rows) if strict_self else s_keys
+        skeletons = np.load(args.synth / "skeletons.npy") if strict_self else np.zeros(len(rows), dtype=np.uint64)
         s_np = prior_np[rows]
         s_f = np.asarray(prior_f[rows])
         s_masses = (prior_formula[rows].astype(np.float64) @ np.asarray(ELEMENT_MASSES, np.float64)).astype(np.float64)
@@ -495,7 +545,8 @@ def main() -> None:
                 )
                 ok_m = (slot_cc >= 0).any(axis=1)
                 if int(ok_m.sum()) >= 2:
-                    _build_iso_group(mems[ok_m], s_keys, slot_cc[ok_m], mz_mat[ok_m], logp_mat[ok_m], iso_nb, iso_sim)
+                    _build_iso_group(mems[ok_m], s_keys, normalized, skeletons, strict_self,
+                                     slot_cc[ok_m], mz_mat[ok_m], logp_mat[ok_m], iso_nb, iso_sim)
                     n_groups += 1
         iso_has = (iso_nb[:, 0] >= 0)
         print(f"[iso] {int(iso_has.sum()):,}/{len(active_pos):,} rows matched same-carrier isomers across {n_groups:,} formula groups ({time.monotonic()-t1:.1f}s), mean top1_cos={iso_sim[iso_has, 0].mean():.3f}", flush=True)
@@ -507,6 +558,12 @@ def main() -> None:
             dst_i = iso_nb[valid_iso]
             assert not (s_keys[src_i] == s_keys[dst_i]).any(), "LEAK: self-key in iso_nb!"
             assert not pack.prior_held[rows[dst_i]].any(), "LEAK: prior_held in iso_nb!"
+            if strict_self:
+                both = (normalized[src_i] != 0) & (normalized[dst_i] != 0)
+                alias = both & (normalized[src_i] == normalized[dst_i])
+                ambiguous = ~both & ((skeletons[src_i] == skeletons[dst_i]) |
+                                     (skeletons[src_i] == 0) | (skeletons[dst_i] == 0))
+                assert not (alias | ambiguous).any(), "LEAK: synthetic self-alias in iso_nb!"
 
         # 2. Build 4-carrier clean_lib ModiFinder spectral analog index for all unheld synth NPs + non-NP sample
         t2 = time.monotonic()
@@ -514,6 +571,8 @@ def main() -> None:
         print(f"[lib] built 4-carrier inverted clean_lib index ({len(inv_mol):,} entries) in {time.monotonic()-t2:.1f}s", flush=True)
 
         m_keys = np.load(args.pack / "m_key.npy")
+        m_heavy = _heavy_composition(pack.m_formula) if strict_self else np.zeros(len(m_keys), dtype=np.uint64)
+        s_heavy = _heavy_composition(prior_formula[rows]) if strict_self else np.zeros(n_synth, dtype=np.uint64)
         m_masses = np.load(args.analog / "m_mass.npy")
         clean_lib_mask = np.load(args.analog / "clean_lib.npy")
 
@@ -537,17 +596,20 @@ def main() -> None:
             "adduct_carrier": adduct_carrier,
             "n_bins_per_cc": n_bins_per_cc,
             "s_keys": s_keys,
+            "s_norm": normalized,
+            "s_heavy": s_heavy,
             "s_masses": s_masses,
             "inv_off": inv_off,
             "inv_mol": inv_mol,
             "inv_w": inv_w,
             "m_keys": m_keys,
+            "m_heavy": m_heavy,
             "m_masses": m_masses,
         }
         t3 = time.monotonic()
         if args.workers <= 1 or args.selftest:
             _init_lib_worker(init_args)
-            for ci, ch in enumerate(chunks):
+            for ch in chunks:
                 p_ch, nb_ch, sim_ch = _lib_chunk_task(ch)
                 lib_nb[p_ch] = nb_ch
                 lib_sim[p_ch] = sim_ch
@@ -575,6 +637,11 @@ def main() -> None:
             assert clean_lib_mask[dst_m].all(), "LEAK: non-clean_lib molecule in lib_nb!"
             assert not (s_keys[src_i] == m_keys[dst_m]).any(), "LEAK: self-key in lib_nb!"
             assert not np.isin(m_keys[dst_m], g_keys).any(), "LEAK: guard_keys in lib_nb!"
+            if strict_self:
+                known = normalized[src_i] != 0
+                alias = known & (normalized[src_i] == m_keys[dst_m])
+                ambiguous = ~known & (s_heavy[src_i] == m_heavy[dst_m])
+                assert not (alias | ambiguous).any(), "LEAK: synthetic self-alias in lib_nb!"
 
         if args.selftest:
             print("[selftest] PASS")
@@ -589,7 +656,6 @@ def main() -> None:
             "format": "writer-synth-analog-v4-clean-v1",
             "pack": str(args.pack),
             "pack_cohort_sha256": cohort_sha,
-            "v3_copy_closure_sha256": pack.guard["inputs"]["v3_copy_closure"]["v3_proof"]["sha256"],
             "synth_build_digest": receipt.file_digest(args.synth / "build.json"),
             "analog_guard_digest": receipt.file_digest(args.analog / "meta.json"),
             "rows": n_synth,
@@ -608,6 +674,12 @@ def main() -> None:
             "seconds": time.monotonic() - t0,
             "scope": scope.report(),
         }
+        if v4_roles is None:
+            meta["v3_copy_closure_sha256"] = pack.guard["inputs"]["v3_copy_closure"]["v3_proof"]["sha256"]
+        else:
+            meta |= {"format": V4_FORMAT, "roles": v4_roles,
+                     "outputs": {name: receipt.file_digest(args.out / name) for name in INDEX_FILES}}
+            meta["audit"] |= {"iso_normalized_self_aliases": 0, "lib_normalized_self_aliases": 0}
         receipt.write(args.out / "meta.json", meta)
         print(json.dumps({k: meta[k] for k in ("rows", "iso_matched_rows", "iso_matched_np", "lib_matched_rows", "lib_matched_np", "audit", "seconds")}, indent=1), flush=True)
 
