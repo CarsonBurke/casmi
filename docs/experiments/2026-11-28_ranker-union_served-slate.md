@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ranker-union
 arm: served-slate
-status: running
-result: "H1 first-legacy-formula catalogue union R@128 .91558 vs .81818 (+.09740 [.04667,.15287]); at V7 K512 .95455 (+.13636 [.07895,.19634]), 154 queries. The 240,400-owner V4 route has zero family or copy crossings. Fold-safe producer score tapes and ranker gates pending."
+status: stopped
+result: "H1 archive legacy K128 + V7 K512 recall .95455 vs .81818 (+.13636 [.07895,.19634]); W1 masked archive .72154 vs .69060 (+.03094 [.02329,.03955]). Strict V4 ranker blocked before fit on family-safe producer tapes."
 topics: retrieval-recall, neural-ranker, c3-absent-truth, shortcut-leakage, eval-protocol, kaggle-serving
 code: scripts/specworld/substructure_nominate.py, scripts/specworld/union_family_routes.py, scripts/specworld/pack_union_ranker.py, scripts/specworld/train_union_ranker.py, scripts/specworld/read_union_ranker.py
 scratch: data/tmp/ranker_union_20261128/
@@ -146,3 +146,12 @@ Physics-v6's first lattice fit stopped before held-loss
 plateau, and its held scoring prerequisite did not seal. A
 fold-safe Physics-v6 score tape remains unavailable.
 [Physics-v6 record](2026-11-28_specworld_physics-v6-lattice.md).
+
+The signed catalogue proposal, generator-provenance and
+attention-ranker code is staged. The exact original fit
+stopped at producer admission. A formula-picker training
+slate and a reduced feature set would alter the requested
+serving distribution, so those separate fit designs were
+left unexecuted. No ranker checkpoint, full V4 epoch time,
+plateau, matched panel MRR, SwapGuard, shuffled control, or
+400-query physical T4 time was produced. H2 stayed sealed.

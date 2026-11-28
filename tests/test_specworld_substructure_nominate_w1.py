@@ -79,7 +79,8 @@ def test_recall_reads_both_catalogue_only_and_all_sources_without_dropping_empty
     weights = queries.select("qid", "pool").with_columns(
         absent=pl.Series([False, True, True, False]), weight=pl.lit(.25),
     )
-    report = proposal_reports(queries, legacy, v7, weights, draws=32)["512"]
+    writer = pl.DataFrame({"qid": [3, 4], "metric_key": ["C" * 14, "D" * 14], "source_rank": [1, 1]})
+    report = proposal_reports(queries, legacy, v7, weights, draws=32, writer=writer)["512"]
     assert report["queries"] == 4
     assert report["plain"]["metrics"]["candidate_recall"]["estimate"] == .75
     assert report["plain"]["metrics"]["catalogue_union_recall"]["estimate"] == .50
@@ -87,6 +88,9 @@ def test_recall_reads_both_catalogue_only_and_all_sources_without_dropping_empty
     assert report["board_chemistry"]["metrics"]["candidate_recall"]["estimate"] == .75
     c3 = next(row for row in report["class_recall"] if row["cls"] == "C3")
     assert (c3["union_hits"], c3["catalogue_union_hits"], c3["legacy_generated_hits"]) == (1, 0, 1)
+    overlay = report["writer_v5_archive_overlay"]
+    assert overlay["covered_queries"] == 2 and overlay["incremental_truths"] == [{"cls": "C2", "len": 1}]
+    assert overlay["plain"]["candidate_recall"]["estimate"] == 1.
 
 
 def test_read_rebinds_archive_and_rejects_wrong_score_tally(tmp_path, monkeypatch, sealed_scope):
@@ -115,7 +119,7 @@ def test_read_rebinds_archive_and_rejects_wrong_score_tally(tmp_path, monkeypatc
     monkeypatch.setattr(adapter, "CHEMISTRY_SHA", receipt.file_digest(chemistry)["sha256"])
     monkeypatch.setattr(adapter, "EXPECTED_GENERATED_HITS", 1)
     report = adapter.proposal_reports
-    monkeypatch.setattr(adapter, "proposal_reports", lambda *args: report(*args, draws=32))
+    monkeypatch.setattr(adapter, "proposal_reports", lambda *args, **kwargs: report(*args, draws=32, **kwargs))
     prep, score = tmp_path / "prep", tmp_path / "score"
     adapter.prepare_w1(prep)
     score.mkdir()
