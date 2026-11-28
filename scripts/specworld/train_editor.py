@@ -507,6 +507,8 @@ def main(argv=None):
         }}), flush=True)
         return
     args.out = unsealed(args.out)
+    if args.out.exists():
+        raise FileExistsError(args.out)
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
     if args.mode in ("profile", "train") and (min(args.steps, args.epochs) < 1 or not 0 < args.lr < float("inf")):

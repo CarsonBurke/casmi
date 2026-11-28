@@ -285,6 +285,8 @@ def fit_confidence(args, plan, device, scope) -> None:
         loss.backward()
         opt.step()
         score += torch.stack([v.detach() for v in losses])
+        if step == 0 or (step + 1) % 32 == 0 or step + 1 == args.steps:
+            print(json.dumps({"step": step + 1, "steps": args.steps}), flush=True)
     out = check_unsealed(args.out)
     out.mkdir(parents=True, exist_ok=False)
     metrics = dict(zip(("joint_rank", "confidence_morgan_mse_plus_exact_brier"),
