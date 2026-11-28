@@ -2,8 +2,8 @@
 date: 2026-11-27
 line: specworld
 arm: fast-v1
-status: running
-result: unknown
+status: completed
+result: "All six fit telemetry paths profiled; signed BF16 joint eager and resident B192 compiled parity passed. Fixed joint B1/B2 took 7.35/18.97 ms active CUDA per step, below full-V4 target rate. Resident B192 replay reached 16.81 ms wall per update on a warm cache. No six-trainer 12-minute and 70% target pass."
 ---
 
 ## 2026-11-27 · SpecWorld training throughput
@@ -200,3 +200,124 @@ model, batch size, optimizer and schedule. Check v3's standard profile
 receipt with the same exact 25-update signed path as 28195. Its analytic
 work is unchanged. The 28195 cap was 6 GiB host and device, and the
 warm-cache retry needs under 5 GPU-s plus graph setup.
+
+### Joint capacity and parity limits
+
+The nominal B16 profile (28262) split to actual B2 in the selected signed
+shape. It measured 47.15 ms warm wall, 25.75 ms CUDA span, 18.97 ms active
+kernels, and 10.37% lease GPU busy. The .92 GiB allocator reserve and 1.6 GiB
+process VRAM peak show that this case was constrained by the shape planner,
+rather than by the card's capacity. Encoder work was 42.28 padded versus
+32.54 live GFLOP. The ion head was 2.34 padded versus 1.89 live GFLOP.
+Neither fixed shape reached 334 owners/s even using only kernel time.
+
+Signed compiled parity 28258 expired after 480 s with 4.8 GiB peak host
+anon and 3.2 GiB process VRAM. Run signed BF16 parity for the production eager
+path against independently computed right/wrong fragments. Parity uses the
+CLI's explicit `--compile` selector, so eager parity does not imply evidence
+for Inductor. Two passes on the fixed batch should use under 1 GPU-s,
+about .01 CPU-h, with 4 GiB host and 5 GiB device reservations.
+
+### Shared CUDA replay in the resident substructure trainer
+
+The concurrent substructure-v2/v3 trainer already has a signed resident
+bank and static B192 visit plan. Replace its local capture with the shared
+BucketStep without changing the bank, batch size, LR or loss. Two warm
+updates precede capture and replay of the third update on its original
+visit row. Predict signed 48-update steady timing similar to the prior
+resident profile, under 3 GPU-s for updates and up to .15 CPU-h to compile.
+Reserve 4 GiB host and 5 GiB device from the resident profile and full-fit
+receipts. This profile reruns neither calibration nor a quality read.
+
+The judge, generator, Stage 1, and v1 substructure instrumentation changes
+add timing and owner counts to their existing profiles and fit reports.
+Their after-profiles use the original recipes and work counts. No optimizer
+or data change is predicted. Budget under 5 GPU-s each plus compile,
+and 4/4/4/3.5 GiB host and 4/4/3/3 GiB device respectively based on the
+baseline peaks. Run the SpecWorld GPU unit checks under a 3.5 GiB host
+cap and 3 GiB device reservation. The alternating-bucket fixture plus
+isotope reference tests need under 15 GPU-s including compile probes.
+
+Predicted resident fixed-batch parity uses B192 signed visits, both losses
+evaluated at the same weights with dropout disabled and native BF16. The
+analytic work is two forward passes, under 1 GPU-s plus compile probes
+and .15 CPU-h. Declare 4 GiB host and 4 GiB device. Loss tolerance is
+rtol .01 plus atol .002.
+
+### Fixed loss and telemetry measurements
+
+Signed joint eager parity (28266) matched on 8 owners. Total loss was
+5.22538662 with independent fragments and 5.22538471 with shared fragments.
+The maximum absolute gradient delta was .00079346. This verifies eager
+BF16 only.
+
+The instrumentation profiles produced the expected receipt and log fields
+for physics (28265), v2 catalogue judge (28269), generator (28270),
+Stage 1 (28271) and v1 substructure (28272). Their measured common scope
+was a short signed profile, with compilation, startup and shared-card
+contention. Wall and CUDA below are warm step observations, and the GPU
+busy column includes startup over the short lease.
+
+| Trainer | Actual B | Warm wall ms | CUDA span ms | Lease GPU busy | Peak CUDA reserve GiB |
+|---|---:|---:|---:|---:|---:|
+| Physics v3 | 8 | 53.05 | 44.34 | 0.42% | 3.87 |
+| Judge v2 catalogue | 4 | 155.44 | 154.74 incl frozen physics | 3.65% | 3.97 |
+| Generator | 32 | 28.49 | 19.71 | 0.00% sampled | .42 |
+| Stage 1 | 12 | 17.97 | 11.77 | 1.33% | .67 |
+| Substructure v1 | 64 | 19.31 | 12.96 | 0.35% | .74 |
+
+The resident v2/v3 substructure now uses the shared BucketStep. Job 28267
+ran 9,216 visits and 45 timed B192 replays. The full synchronized replay
+interval was .8340 s wall and .8317 s CUDA span, averaging 18.53 and
+18.48 ms/update. Cold startup was 96.52 s on the shared card and lease
+GPU busy was 10.56%, with 2.74 GiB reserved. This checks replay throughput
+on signed rows without a full-fit measurement. The previously merged
+four-epoch v2 fit took 174.7 s at 36.9% job GPU busy (28222).
+
+When reducing the rate from asynchronously queued steps, use wall between
+completed-update observations divided by the number of updates, rather
+than attributing all pending device work to the last update. The replay
+interval exposed the latter measurement error (138 ms for a sampled final
+synchronization). Fix the shared meter and keep CUDA spans separate. The
+warm wall column above is the earlier sampled read and can include backlog.
+
+The signed fit rosters were 169,998 joint before validation, 236,660
+generator, and 79,054 for the isolated matched-control judge. A literal
+240,400-owner pass for these exact recipes would require changing which
+owners are eligible. Existing fits keep their signed policy.
+
+Resident signed B192 parity passed (28281) with maximum absolute loss
+delta 4.77e-7. The reference and compiled posterior BCE were .64229536
+and .64229584. All profiles stayed on fit roles with H2 sealed.
+
+The final reporter denotes whether its visits count owners or queries.
+Only plans with one registered query per owner use native judge query
+visits as owner visits. Warm wall uses inter-completion measurements and
+can include in-loop fit bookkeeping. CUDA spans and allocator reserve
+remain separate from sampled process utilization and mlq process VRAM.
+
+Repeat the same signed 48-step resident profile with the corrected
+inter-completion meter. It has the same input/state work as 28267 with a
+warm compiler cache, under 3 GPU-s and .05 CPU-h expected. Use the same
+4 GiB host and 5 GiB device caps. Repeat the SpecWorld GPU fixtures after
+the final reporting changes with the same resource budget as 28273.
+
+Final resident profile 28287 confirmed the corrected report on a warmed
+compiler cache. It measured 16.81 ms per B192 replay on both completed-wall
+and CUDA timelines, 2.74 GiB allocator reserve, and 6.07% sampled process
+busy over a 4.34 s fit-process window. The short utilization sample does
+not establish the full-fit gate. Final SpecWorld checks passed 134 CPU
+tests (28286) and three GPU tests (28288).
+
+The measurement series is complete. The six-trainer throughput target
+remains open. Joint and physics need materially less candidate–fragment
+work per signed visit, and judge needs a faster frozen-physics path.
+Dense Inductor joint compilation is opt-in because its signed fixed-batch
+compile parity timed out and the variable-shape warm profile did not
+complete. Production joint keeps eager BF16 with verified fragment reuse.
+Some unchanged fit rosters cannot produce 240,400 distinct measured
+owners. The target flag remains false for such fits even with repeats.
+
+[Profile and parity artifacts](../../data/tmp/specworld_fast_20261127/) ·
+[Joint shape audit](../../data/tmp/specworld_fast_20261127/joint-slate-cost.py) ·
+[Resident parity command](../../data/tmp/specworld_fast_20261127/substructure-resident-parity.py)
