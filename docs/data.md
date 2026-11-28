@@ -40,6 +40,19 @@ row group alongside its signed database frontier. [Generator record](experiments
 checkpoint (33 MiB) and manifest for this rollout export. The checkpoint includes the frozen shared
 model weights. [Generator record](experiments/2026-11-27_specworld_generator-v1.md)
 
+## Development ceiling audit
+
+`data/tmp/ceiling_audit_20261128/` holds the four-panel audit of W1 disjoint, NP500, H1 and z_np.
+`scripts.ceiling_audit.proposals` writes one row per query in `proposals.parquet` and a small signed
+`proposals.json` reduction. `scripts.ceiling_audit.physics` writes the 10,203 physical scan rows in
+`physics-scans.parquet` (1.9 MiB) and `physics.json` (1.2 MiB) with per-adduct and mass-bin intervals.
+`scripts.ceiling_audit.identifiability` writes `identifiability_queries.parquet` for 2,571 queries,
+`identifiability_pairs.parquet` (553 KiB) keyed by panel, query and measured rival key, and its readout JSON.
+`scripts.ceiling_audit.losses` writes H1 and W1 query, rival and attribution tables, replay receipts and
+`loss-summary.json` with family intervals by adduct, mass and class, and the W1 pre-C3 OOF comparison.
+They reuse the same-formula index, graph cache and physical acquisition stores. The audit record reads these
+supports and losses as dev evidence. [Audit record](experiments/2026-11-28_lead_ceiling-audit.md)
+
 ## Guarded NP simulator inputs
 
 `data/tmp/simdata_20261124/guard-v2/` (17 MiB) holds an audited exact-key and acquisition embargo for the np500,

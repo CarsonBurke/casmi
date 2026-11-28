@@ -135,3 +135,12 @@ projected keys at K16. Masking four positive donor bonds reduced those K16
 counts to 16 and 27. [Experiment record](../experiments/2026-11-28_specworld_gen-v3-bridge-diagnostics.md)
 
 Failure locus: implementation (the first learned field deleted 39.7% of observed truth-donor bonds even with identity alignment, before stochastic resampling or projection).
+### 2026-11-28: Catalogue-absent proposal envelope
+
+On z_np, the native catalogue has zero of 204 truth keys [0.00, 1.85%]. The tested catalogue, fixed graft menu and guarded eight-donor two-edit routes leave 194/204 out (95.10% [92.04, 98.03]). Even if the nearest V4 analog can take any sequence of four registered tailoring actions, formula arithmetic alone admits at most 51.96% [44.77, 58.83]. Covering the remainder requires different seeds or a proposal grammar with broader support. The archived 48-attempt V5 and autoregressive results reach 3/204 and 0/204, respectively, so representational access alone has yet to yield useful probability on these truths.
+
+Failure locus: inputs
+
+[Ceiling audit](../experiments/2026-11-28_lead_ceiling-audit.md)
+
+The same audit's expanded approved catalogue lookup reaches 24/204 z_np truths. Combining it with the local menus still leaves 173/204 out (84.80% [79.60, 89.22]). This gives the remaining proposal gap against the wider audited universe.
