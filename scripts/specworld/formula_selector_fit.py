@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+from functools import lru_cache
+from importlib.util import find_spec
 from pathlib import Path
+from time import monotonic
 
 import lightgbm as lgb
 import numpy as np
@@ -28,6 +31,7 @@ from scripts.editsearch.c3_formula_fit_read import (
     _temperature,
 )
 from scripts.frag_physics.roster import Inputs
+from scripts.specworld.formula_selector_features import INDEX_FILES, STOCK_FEATURE_ARCHIVE, STOCK_FEATURE_SHA
 from scripts.specworld.read_union_incumbent import ROOT, WEIGHTS, _artifact, _read
 from scripts.specworld.substructure_nominate_w1 import CHEMISTRY_SHA
 from scripts.specworld.union_selection_roles import SELECTION, SELECTION_SHA256
@@ -39,8 +43,12 @@ OOF_FORMAT = "casmi-formula-selector-oof-read-v1"
 FOLDS = tuple(f"fold{i}" for i in range(4))
 HELD_PANELS = {"w1-raw": "w1", "w1-legacy-mass": "w1", "h1-k128": "h1-k128"}
 ROLES = ("qid", "metric_key", "group", "family", "fold")
+ANCESTRY = (*ROLES, "role")
 KEY = ("qid", "formula")
 GEOMETRY = ("qid", "spectra")
+SOURCE_MODULES = (
+    "scripts.specworld.formula_selector_features", "casmi.specworld.formula_selector", "casmi.specworld.lattice_geometry",
+)
 V4_SHA = "166df7f11aea7267e1d4d0eb927dbddfc3524ae36c2f94b8212c30a55d12828e"
 PLATEAU_SHA = "76ce72fced1fbc54cb354f5b00829e66c1119f15bcf216f3ecd23d07b0f2999f"
 RECIPIENTS_SHA = "4da759de861514938e123c421aca790f0ab146787bd37c7c115197206a4e33e7"
@@ -116,19 +124,54 @@ def _internal_labels(data: Path, folds: pl.DataFrame, selection: pl.DataFrame, i
     return labels
 
 
-def _physical(data: Path, lane: str, inputs: Inputs) -> tuple[pl.DataFrame, dict]:
+def _authority(data: Path, lane: str, inputs: Inputs) -> tuple[Path, Path, dict, tuple[str, ...]]:
     if lane in (*FOLDS, "select"):
         root = data / ROOT / "formula-recipients"
-        stamp = _read(inputs, root / "manifest.json", RECIPIENTS_SHA)
+        role = root / "manifest.json"
+        stamp = _read(inputs, role, RECIPIENTS_SHA)
         name = "fold4.parquet" if lane == "select" else f"{lane}.parquet"
-        source = inputs.bind(root / name, stamp["outputs"][name]["digest"])
+        path, proof = root / name, stamp["outputs"][name]["digest"]
         columns = GEOMETRY
     else:
         root = data / ROOT / "isotope-lattice-selector/held-mass"
-        stamp = _read(inputs, root / "manifest.json", HELD_MASS_SHA)
-        source = _artifact(inputs, root / lane, stamp["panels"][lane], "queries.parquet")
+        role = root / "manifest.json"
+        stamp = _read(inputs, role, HELD_MASS_SHA)
+        path, proof = root / lane / "queries.parquet", stamp["panels"][lane]["outputs"]["queries.parquet"]
         columns = (*GEOMETRY, "bag_id", "query_mass")
-    return pl.read_parquet(source, columns=columns).sort("qid"), inputs.digests[str(source)]
+    return role, path, proof, columns
+
+
+def _physical(data: Path, lane: str, inputs: Inputs) -> tuple[pl.DataFrame, dict]:
+    _, path, proof, columns = _authority(data, lane, inputs)
+    return pl.read_parquet(inputs.bind(path, proof), columns=columns).sort("qid"), proof
+
+
+@lru_cache(maxsize=1)
+def _source_fingerprints() -> dict:
+    return {name: receipt.file_digest(Path(find_spec(name).origin))["sha256"] for name in SOURCE_MODULES}
+
+
+def _feature_provenance(data: Path, lane: str, stamp: dict, inputs: Inputs) -> dict:
+    role, query_path, query_proof, _ = _authority(data, lane, inputs)
+    archive = (data / STOCK_FEATURE_ARCHIVE.relative_to("data")).resolve()
+    stock = _read(inputs, archive, STOCK_FEATURE_SHA)
+    expected_index = {name: stock["inputs"][name] for name in INDEX_FILES}
+    expected_sources = _source_fingerprints()
+    seen = stamp["inputs"]
+    source_lane = "fold4" if lane == "select" else lane
+    if ((stamp["format"], stamp["lane"], stamp["feature_scope"])
+            != (FEATURE_FORMAT, source_lane, "label-free-deterministic")
+            or tuple(stamp["feature_names"]) != FEATURE_NAMES
+            or stamp["role_receipt"] != str(role) or seen.get(str(role)) != inputs.digests[str(role)]
+            or stamp["query_roster"] != str(query_path) or seen.get(str(query_path)) != query_proof
+            or seen.get(str(archive)) != inputs.digests[str(archive)]
+            or any(seen.get(str(data / "e2s/isomers" / file)) != expected_index[key] for key, file in INDEX_FILES.items())
+            or any(stamp["source"].get(name) != digest for name, digest in expected_sources.items())
+            or stamp["ppm"] != 20.0
+            or stamp["neutral_window"] != ("signed_query_mass" if lane == "w1-legacy-mass" else "measured_acquisitions")):
+        raise ValueError("selector feature lane lacks exact source, role, index or acquisition provenance")
+    return {"role": inputs.digests[str(role)], "query_roster": query_proof,
+            "native_index": expected_index, "source": expected_sources}
 
 
 def _check_features(rows: pl.DataFrame, owners: pl.DataFrame, columns: tuple[str, ...]) -> None:
@@ -146,18 +189,11 @@ def _feature_lane(data: Path, root: Path, lane: str, allowed: pl.DataFrame | Non
     folder = root / source_lane
     path = folder / "manifest.json"
     stamp = _read(inputs, path)
-    physical, physical_digest = _physical(data, lane, inputs)
+    binding = _feature_provenance(data, lane, stamp, inputs)
+    physical, _ = _physical(data, lane, inputs)
     names = tuple(stamp["feature_names"])
-    if ((stamp["format"], stamp["lane"], stamp["feature_scope"])
-            != (FEATURE_FORMAT, source_lane, "label-free-deterministic")
-            or names != FEATURE_NAMES or len(names) != len(set(names))
-            or any(name in {*KEY, "group", "family", "fold", "rank", "target", "label", "posterior"}
-                   or name.startswith(("truth", "is_true")) for name in names)
-            or (feature_names is not None and names != feature_names)
-            or stamp["inputs"].get(stamp["query_roster"]) != physical_digest
-            or stamp["ppm"] != 20.0
-            or stamp["neutral_window"] != ("signed_query_mass" if lane == "w1-legacy-mass" else "measured_acquisitions")):
-        raise ValueError("expected identical, deterministic target-free formula feature columns on every lane")
+    if feature_names is not None and names != feature_names:
+        raise ValueError("formula feature schema differs from the stock model")
     q = pl.read_parquet(_artifact(inputs, folder, stamp, "queries.parquet")).sort("qid")
     if not q.select(physical.columns).equals(physical):
         raise ValueError("formula feature lane changed its signed ordered physical acquisitions")
@@ -172,7 +208,7 @@ def _feature_lane(data: Path, root: Path, lane: str, allowed: pl.DataFrame | Non
     _check_features(rows, q, names)
     if lane == "w1-legacy-mass" and rows["qid"].eq(910).any():
         raise ValueError("the W1 owner without an archived neutral mass must retain an empty menu")
-    return rows, q.select("qid"), names, inputs.digests[str(path)]
+    return rows, q.select("qid"), names, {"path": str(path), "manifest": inputs.digests[str(path)], **binding}
 
 
 def label_menus(rows: pl.DataFrame, labels: pl.DataFrame, pool: str) -> pl.DataFrame:
@@ -206,11 +242,10 @@ def _precursor(rows: pl.DataFrame) -> pl.DataFrame:
     )
 
 
-def _fixed_spectral(rows: pl.DataFrame) -> pl.DataFrame:
+def _tic_only(rows: pl.DataFrame) -> pl.DataFrame:
     frame = rows.sort("qid", "abs_ppm", "formula").with_columns(pool=pl.lit("right"))
-    isotope = pl.mean_horizontal(pl.col("isotope1_abs_log_error", "isotope2_abs_log_error").fill_nan(None)).fill_null(0.0)
-    score = frame.select(pl.col("fragment_tic").fill_nan(None).fill_null(0.0) - isotope).to_series().to_numpy()
-    return _order(frame, score, np.zeros(len(score)), "fixed_tic_isotopes").select(*KEY, "rank")
+    score = frame["fragment_tic"].fill_nan(None).fill_null(-1.0).to_numpy()
+    return _order(frame, score, np.zeros(len(score)), "tic_only").select(*KEY, "rank")
 
 
 def _predict(rows: pl.DataFrame, model, features: tuple[str, ...], temperature: float, threads: int) -> pl.DataFrame:
@@ -220,7 +255,7 @@ def _predict(rows: pl.DataFrame, model, features: tuple[str, ...], temperature: 
     ranks = _score(ordered, model, "selector", features, temperature, threads).drop("pool", "arm")
     if not ranks["score"].is_finite().all() or not ranks["posterior"].is_finite().all():
         raise ValueError("formula selector scores and menu posteriors must be finite")
-    return ranks
+    return ranks.with_columns(pl.col("posterior").clip(lower_bound=np.finfo(np.float64).tiny))
 
 
 def read_metrics(queries: pl.DataFrame, arms: dict[str, pl.DataFrame], *, draws: int = 0,
@@ -292,13 +327,19 @@ def _fit_model(train: pl.DataFrame, select: pl.DataFrame, names: tuple[str, ...]
     training = lgb.Dataset(_matrix(train, names), label=train["label"].to_numpy(), group=train_groups,
                            feature_name=list(names), free_raw_data=True)
     dev = lgb.Dataset(dev_matrix, label=truth, group=select_groups, reference=training, feature_name=list(names))
+    evaluation = {}
+    start = monotonic()
     model = lgb.train(
         {**MODEL_PARAMS, "num_threads": threads}, training, num_boost_round=MAX_ROUNDS,
         valid_sets=[dev], valid_names=["independent_selection"], feval=measure,
-        callbacks=[lgb.early_stopping(PATIENCE, first_metric_only=True, verbose=False)],
+        callbacks=[lgb.log_evaluation(25), lgb.record_evaluation(evaluation),
+                   lgb.early_stopping(PATIENCE, first_metric_only=True, verbose=True)],
     )
+    wall = monotonic() - start
     if not 0 < model.best_iteration <= MAX_ROUNDS - PATIENCE:
-        raise ValueError("formula ranker did not reach the signed selection plateau")
+        trace = evaluation["independent_selection"]["formula_listwise_nll"]
+        raise ValueError(f"formula ranker did not plateau: {model.best_iteration=} {len(trace)=} "
+                         f"best_nll={min(trace):.8f} last_nll={trace[-1]:.8f} wall_s={wall:.2f}")
     logits = model.predict(dev_matrix, num_threads=threads)
     temperature, nll = _temperature(logits, select_groups, truth)
     if not np.isfinite(temperature) or temperature <= 0:
@@ -306,6 +347,7 @@ def _fit_model(train: pl.DataFrame, select: pl.DataFrame, names: tuple[str, ...]
     return model, {name: value for name, value, _ in measure(logits, None)} | {
         "rounds": model.best_iteration, "temperature": temperature, "selection_calibrated_nll": nll,
         "fit_covered_competitive": len(train_groups), "selection_covered": len(select_groups),
+        "tree_fit_wall_s": wall,
     }
 
 
@@ -319,6 +361,12 @@ def _fit_config(lane: str):
 
 def _outputs(path: Path) -> dict:
     return {file.name: receipt.file_digest(file) for file in sorted(path.iterdir())}
+
+
+def _ancestry(train: pl.DataFrame, select: pl.DataFrame) -> pl.DataFrame:
+    return pl.concat((train.with_columns(role=pl.lit("fit")), select.with_columns(role=pl.lit("select")))).select(
+        ANCESTRY,
+    ).sort("qid")
 
 
 def fit(data: Path, features: Path, out: Path, lane: str) -> dict:
@@ -345,8 +393,7 @@ def fit(data: Path, features: Path, out: Path, lane: str) -> dict:
         model, selected_metrics = _fit_model(training, selected, FEATURE_NAMES, len(selection), threads)
         del training, selected
         model.save_model(str(stage / "full.txt"))
-        history = pl.concat((fit_owners.with_columns(role=pl.lit("fit")), selection.with_columns(role=pl.lit("select"))))
-        history.select("qid", "group", "family", "fold", "role").sort("qid").write_parquet(stage / "ancestry.parquet")
+        _ancestry(fit_owners, selection).write_parquet(stage / "ancestry.parquet")
         selected_ranks = _predict(reserve_rows, model, FEATURE_NAMES, selected_metrics["temperature"], threads)
         selected_ranks.write_parquet(stage / "selection-ranks.parquet")
         report = {
@@ -355,6 +402,7 @@ def fit(data: Path, features: Path, out: Path, lane: str) -> dict:
             "implementation": receipt.file_digest(Path(__file__)),
             "initializer": None, "params": MODEL_PARAMS, "max_rounds": MAX_ROUNDS, "patience": PATIENCE,
             "selection_objective": "exact formula listwise NLL on fixed independent selection; report all-owner recall",
+            "posterior_policy": "full menu temperature softmax; floor subnormal outputs at float64 tiny",
             "selection": selected_metrics,
         }
         if held is not None:
@@ -362,7 +410,7 @@ def fit(data: Path, features: Path, out: Path, lane: str) -> dict:
             ranks = _predict(rows, model, FEATURE_NAMES, selected_metrics["temperature"], threads)
             q = held_owners.join(labels, on="qid", validate="1:1").select("qid", "family", "truth_formula")
             report["held"], target_ranks = read_metrics(q, {
-                "selector": ranks, "precursor": _precursor(rows), "fixed_tic_isotopes": _fixed_spectral(rows),
+                "selector": ranks, "precursor": _precursor(rows), "tic_only": _tic_only(rows),
             })
             ranks.write_parquet(stage / "held-ranks.parquet")
             target_ranks.write_parquet(stage / "held-query-ranks.parquet")
@@ -417,23 +465,46 @@ def _stock_archive(data: Path, lane: str, q: pl.DataFrame, inputs: Inputs) -> pl
     return pl.read_parquet(_artifact(inputs, root, stamp, "ranks.parquet"), columns=[*KEY, "rank"])
 
 
+def _fit_receipt(data: Path, root: Path, lane: str, routes: pl.DataFrame, reserve: pl.DataFrame, inputs: Inputs):
+    stamp = _read(inputs, root / "manifest.json")
+    held_lane, active = _fit_config(lane)
+    train, select, held = split_roles(routes, reserve, held_lane)
+    if ((stamp["format"], stamp["lane"], stamp["held_lane"], stamp["fit_lanes"], stamp["feature_names"])
+            != (FIT_FORMAT, lane, held_lane, list(active), list(FEATURE_NAMES))
+            or (stamp["fit_owners"], stamp["selection_owners"]) != (len(train), len(select))
+            or stamp["initializer"] is not None
+            or (stamp["params"], stamp["max_rounds"], stamp["patience"]) != (MODEL_PARAMS, MAX_ROUNDS, PATIENCE)
+            or set(stamp["feature_lanes"]) != {*FOLDS, "select"}):
+        raise ValueError("sealed selector fit changed its recipe, exact complement or independent selection")
+    actual = pl.read_parquet(_artifact(inputs, root, stamp, "ancestry.parquet"))
+    expected = _ancestry(train, select)
+    if actual.schema != expected.schema or not actual.equals(expected):
+        raise ValueError("selector fit ancestry differs from the canonical independent owner and selection roles")
+    for name, ref in stamp["feature_lanes"].items():
+        path = check_unsealed(Path(ref["path"]))
+        if path.name != "manifest.json" or path.parent.name != ("fold4" if name == "select" else name):
+            raise ValueError("selector model points at an unrelated feature lane")
+        feature = _read(inputs, path, ref["manifest"])
+        bound = _feature_provenance(data, name, feature, inputs)
+        if ref != {"path": str(path), "manifest": inputs.digests[str(path)], **bound}:
+            raise ValueError("selector fit feature provenance differs from the sealed physical lane")
+    return stamp, held
+
+
 def score(data: Path, features: Path, model: Path, out: Path, lane: str, *, draws: int = 5000) -> dict:
     data, features, model, out = map(check_unsealed, (data, features, model, out))
     out.parent.mkdir(parents=True, exist_ok=True)
     inputs = Inputs()
     with _sealed_directory(out) as stage, usage.Scope() as scope:
-        stamp = _read(inputs, model / "manifest.json")
-        if ((stamp["format"], stamp["lane"], stamp["held_lane"], stamp["fit_lanes"])
-                != (FIT_FORMAT, "stock", None, list(FOLDS)) or stamp["fit_owners"] != FIT_OWNERS
-                or stamp["selection_owners"] != PLATEAU_OWNERS or stamp["initializer"] is not None):
-            raise ValueError("held panels require the complete independent-selection all-V4 predictor")
+        routes, reserve = _internal_roles(data, inputs)
+        stamp, _ = _fit_receipt(data, model, "stock", routes, reserve, inputs)
         rows, owners, names, bound = _feature_lane(data, features, lane, None, inputs, tuple(stamp["feature_names"]))
         booster = lgb.Booster(model_file=str(_artifact(inputs, model, stamp, "full.txt")))
         ranks = _predict(rows, booster, names, stamp["selection"]["temperature"], min(4, grant()))
         ranks.write_parquet(stage / "ranks.parquet")
         owners.write_parquet(stage / "queries.parquet")
         q = _external_labels(data, lane, owners, inputs)
-        arms = {"selector": ranks, "precursor": _precursor(rows), "fixed_tic_isotopes": _fixed_spectral(rows),
+        arms = {"selector": ranks, "precursor": _precursor(rows), "tic_only": _tic_only(rows),
                 "legacy_first": _legacy(data, lane, q, inputs)}
         if lane != "w1-legacy-mass":
             arms["archived_stock_raw"] = _stock_archive(data, lane, q, inputs)
@@ -460,22 +531,10 @@ def read_oof(data: Path, fits: Path, out: Path) -> dict:
         blocks = []
         for lane in FOLDS:
             root = fits / lane
-            stamp = _read(inputs, root / "manifest.json")
-            _, active = _fit_config(lane)
-            train, selection, held = split_roles(routes, reserve, lane)
-            if ((stamp["format"], stamp["lane"], stamp["held_lane"], stamp["fit_lanes"], stamp["feature_names"])
-                    != (FIT_FORMAT, lane, lane, list(active), list(FEATURE_NAMES))
-                    or (stamp["fit_owners"], stamp["selection_owners"]) != (len(train), len(selection))
-                    or stamp["initializer"] is not None
-                    or set(stamp["feature_lanes"]) != {*FOLDS, "select"}):
-                raise ValueError("OOF fit changed its signed fold, complement or independent selection")
+            stamp, held = _fit_receipt(data, root, lane, routes, reserve, inputs)
             for name, reference in stamp["feature_lanes"].items():
                 if references.setdefault(name, reference) != reference:
                     raise ValueError("OOF fits used different feature bytes for the same physical lane")
-            expected = pl.concat((train.with_columns(role=pl.lit("fit")), selection.with_columns(role=pl.lit("select"))))
-            ancestry = pl.read_parquet(_artifact(inputs, root, stamp, "ancestry.parquet"))
-            if not ancestry.equals(expected.select(ancestry.columns).sort("qid")):
-                raise ValueError("OOF fit ancestry changed recipients or selection roles")
             ranks = pl.read_parquet(_artifact(inputs, root, stamp, "held-query-ranks.parquet"))
             expected_q = held.join(labels, on="qid", validate="1:1").select("qid", "family", "truth_formula").sort("qid")
             if not ranks.select(expected_q.columns).equals(expected_q):
@@ -484,7 +543,7 @@ def read_oof(data: Path, fits: Path, out: Path) -> dict:
         q = pl.concat(blocks).sort("qid")
         if len(q) != len(routes) or q["qid"].is_duplicated().any():
             raise ValueError("each complete V4 query needs exactly one held prediction row")
-        arms = ("selector", "precursor", "fixed_tic_isotopes")
+        arms = ("selector", "precursor", "tic_only")
 
         def counts(frame):
             result = {}

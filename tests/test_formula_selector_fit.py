@@ -102,22 +102,28 @@ def test_oof_read_requires_one_complete_same_source_held_tape_per_fold(monkeypat
     labels = pl.DataFrame({"qid": range(5), "truth_formula": ["C"] * 5})
     monkeypatch.setattr(selector, "_internal_roles", lambda *_: (routes, reserve))
     monkeypatch.setattr(selector, "_internal_labels", lambda *_: labels)
+    monkeypatch.setattr(selector, "_feature_provenance", lambda _, lane, stamp, __: {"source": stamp["source"]})
     fits = tmp_path / "fits"
-    refs = {name: {"role": name} for name in (*selector.FOLDS, "select")}
+    refs = {}
+    for name in (*selector.FOLDS, "select"):
+        path = tmp_path / "features" / ("fold4" if name == "select" else name) / "manifest.json"
+        path.parent.mkdir(parents=True)
+        receipt.write(path, {"source": name})
+        refs[name] = {"path": str(path), "manifest": receipt.file_digest(path), "source": name}
     for lane in selector.FOLDS:
         path = fits / lane
         path.mkdir(parents=True)
         train, select, held = selector.split_roles(routes, reserve, lane)
-        ancestry = pl.concat((train.with_columns(role=pl.lit("fit")), select.with_columns(role=pl.lit("select"))))
-        ancestry.select("qid", "group", "family", "fold", "role").sort("qid").write_parquet(path / "ancestry.parquet")
+        selector._ancestry(train, select).write_parquet(path / "ancestry.parquet")
         held = held.join(labels, on="qid").select("qid", "family", "truth_formula").with_columns(
-            selector_rank=pl.lit(1), precursor_rank=pl.lit(4), fixed_tic_isotopes_rank=pl.lit(None, pl.Int32),
+            selector_rank=pl.lit(1), precursor_rank=pl.lit(4), tic_only_rank=pl.lit(None, pl.Int32),
         )
         held.write_parquet(path / "held-query-ranks.parquet")
         receipt.write(path / "manifest.json", {
             "format": selector.FIT_FORMAT, "lane": lane, "held_lane": lane, "initializer": None,
             "fit_lanes": [f for f in selector.FOLDS if f != lane], "fit_owners": len(train),
             "selection_owners": len(select), "feature_lanes": refs, "feature_names": list(selector.FEATURE_NAMES),
+            "params": selector.MODEL_PARAMS, "max_rounds": selector.MAX_ROUNDS, "patience": selector.PATIENCE,
             "outputs": selector._outputs(path),
         })
     result = selector.read_oof(tmp_path, fits, tmp_path / "read")
@@ -133,17 +139,52 @@ def test_w1_legacy_mass_empty_owner_and_physical_digest_are_enforced(monkeypatch
     q = pl.DataFrame({"qid": [909, 910], "spectra": [[2], [3]], "query_mass": [100., None]})
     proof = {"sha256": "physical-roster"}
     monkeypatch.setattr(selector, "_physical", lambda *_: (q, proof))
+    role = tmp_path / "physical-role.json"
+    source = tmp_path / "signed-queries.parquet"
+    q.write_parquet(source)
+    receipt.write(role, {"queries": receipt.file_digest(source)})
+    proof = receipt.file_digest(source)
+
+    def authority(_, __, inputs):
+        inputs.bind(role)
+        return role, source, proof, q.columns
+
+    monkeypatch.setattr(selector, "_authority", authority)
+    index = {key: {"sha256": key} for key in selector.INDEX_FILES}
+    source_hash = {name: f"digest-{name}" for name in selector.SOURCE_MODULES}
+    monkeypatch.setattr(selector, "_source_fingerprints", lambda: source_hash)
+    stock = tmp_path / selector.STOCK_FEATURE_ARCHIVE.relative_to("data")
+    stock.parent.mkdir(parents=True)
+    receipt.write(stock, {"inputs": index})
+    stock_proof = receipt.file_digest(stock)
+    monkeypatch.setattr(selector, "STOCK_FEATURE_SHA", stock_proof["sha256"])
     q.write_parquet(folder / "queries.parquet")
     rows = pl.DataFrame({"qid": [909, 910], "formula": ["C", "CH2"],
                          **{name: [.5, .7] for name in selector.FEATURE_NAMES}})
     rows.write_parquet(folder / "features.parquet")
+    seen = {str(source): proof, str(role): receipt.file_digest(role), str(stock): stock_proof,
+            **{str(tmp_path / "e2s/isomers" / path): index[key] for key, path in selector.INDEX_FILES.items()}}
     meta = {"format": selector.FEATURE_FORMAT, "lane": lane, "feature_scope": "label-free-deterministic",
-            "feature_names": list(selector.FEATURE_NAMES), "query_roster": "physical", "inputs": {"physical": proof},
-            "ppm": 20.0, "neutral_window": "signed_query_mass", "outputs": selector._outputs(folder)}
+            "feature_names": list(selector.FEATURE_NAMES), "query_roster": str(source), "role_receipt": str(role),
+            "inputs": seen, "source": source_hash, "ppm": 20.0, "neutral_window": "signed_query_mass",
+            "outputs": selector._outputs(folder)}
     path = folder / "manifest.json"
     receipt.write(path, meta)
     with pytest.raises(ValueError, match="empty menu"):
         selector._feature_lane(tmp_path, tmp_path, lane, None, Inputs())
-    receipt.write(path, meta | {"inputs": {"physical": {"sha256": "wrong-roster"}}})
-    with pytest.raises(ValueError, match="deterministic target-free"):
+    receipt.write(path, meta | {"inputs": seen | {str(source): {"sha256": "wrong-roster"}}})
+    with pytest.raises(ValueError, match="exact source, role, index"):
         selector._feature_lane(tmp_path, tmp_path, lane, None, Inputs())
+
+
+def test_tic_diagnostic_preserves_missingness_and_posterior_underflow_is_positive():
+    rows = pl.DataFrame({"qid": [0, 0, 0], "formula": ["C", "H2", "O"],
+                         "abs_ppm": [0.1, .2, .3], "fragment_tic": [float("nan"), 0.0, .3]})
+    assert selector._tic_only(rows)["formula"].to_list() == ["O", "H2", "C"]
+
+    class Booster:
+        def predict(self, values, num_threads):
+            return np.array([100., 0., -100.])
+
+    ranks = selector._predict(rows, Booster(), ("abs_ppm",), .01, 1)
+    assert (ranks["posterior"] > 0).all() and ranks["posterior"].sum() == pytest.approx(1.)
