@@ -4086,3 +4086,19 @@ the gate stop. `rho_pairs.json` uses the shared per-query Spearman cohort.
 `diagnostics/` holds the standalone and hybrid receipts with their keyed
 score and query tapes, produced by `python -m scripts.stage2_v6.diagnostics`.
 [Experiment](experiments/2026-11-27_stage2-v6_consensus-tcv8b.md)
+
+### SpecWorld judge component assay
+
+`data/tmp/specworld_judge_20261127/` holds the signed V4 isolated ComplexJudge
+profile and fit receipts, the held proposal projections, and held score outputs.
+`scripts.specworld.train_judge component-fit` uses the registered V4 physics
+checkpoint, closed V4 catalogue roles and matching wrong acquisitions.
+`scripts.specworld.judge_panels` projects W1 and NP500 archived generated slates
+alongside the signed native rows. `projection-v3/` holds four query and slot ledgers
+(roughly 3.6 MiB), keyed by panel, qid and candidate slot. The 428 MiB
+`np500-gen-packed/` holds the exact drawings in the 7,139-role frozen NP500
+generated slate, copied by existing molecule-cache row, with `source_rows.npy`
+and `packed.json` binding the shared cache generation. It replaces the transient
+PA/PP pack dependency. The held reader verifies
+its ranks and graph addresses. No generated structures from these panels enter fit.
+[Experiment](experiments/2026-11-27_specworld_judge-v1.md)
