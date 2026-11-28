@@ -108,3 +108,15 @@ from the existing outputs with .596 GiB peak anon. H2 stayed sealed.
 
 Focused integration verification budgets 10–25 CPU-s, 2 GiB peak anon, two CPUs and a 3 GiB cap.
 The verification reads small fixtures and performs no training.
+
+## 2026-11-28 · Exact training-slate dependency
+
+The archive audit found no complete family-safe ancestry for the incumbent
+inverse model. It found a historical negative exposure on a frozen C2
+target, and the release Stage-1 boosters lack family-disjoint training
+roles. The complete E2E v10.2 stack also requires fresh exclusion-aware
+producer checkpoints. The signed routes alone cannot make these scores
+out of fold. Native Forward-v4.0, Judge-v2, absence, Stage-2 and generated
+candidate tapes still lack full matched issuance on this roster. No
+final ranker, panel MRR, SwapGuard result or T4 runtime is available.
+See [producer crossfit](2026-11-28_ranker-union_producer-crossfit.md).

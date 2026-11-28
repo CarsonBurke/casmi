@@ -5,7 +5,7 @@ import polars as pl
 
 from scripts.specworld.analog_stage1 import FitAnalogs
 from scripts.specworld.substructure_fold_roles import make_fold_visits, permitted_candidates, remap_bags
-from scripts.specworld.substructure_source import reserve_nodes
+from scripts.specworld.substructure_source import allowed_reserve_donors, reserve_nodes
 from scripts.specworld.train_substructure_v2 import visit_order
 
 
@@ -86,3 +86,10 @@ def test_source_reserve_requires_served_formula_and_disjoint_recipient_family():
         scaffold_folds=pl.DataFrame({"scaffold": ["c1ccccc1"], "family_fold": [2]}),
     )
     assert reserve_nodes(roster, folded)["qid"].to_list() == [1, 4]
+
+
+def test_source_donor_must_clear_both_physical_owner_and_exact_key_veto():
+    roles = pl.DataFrame({"lib_row": [0, 1, 2], "key": ["ok", "alias", "held"]})
+    blocked = pl.DataFrame({"qid": [12], "metric_key": ["held"]})
+    got = allowed_reserve_donors(roles, np.array([8, 12, 10]), blocked)
+    assert got["lib_row"].to_list() == [0]

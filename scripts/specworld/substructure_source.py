@@ -53,6 +53,7 @@ REFERENCE_SHA = "cf7eea7ef8593f2bef359bd9a843cb3d22637a01e069103a4f06d48360476ef
 FEATURES = ("is_db", "is_np_db", "log1p_curated_count")
 RIDGE = .005
 DIRECT_SCALE = 16.
+FOLDED_FORMULA_FORMAT = "casmi-v7-formula-calibration-nominees-v1"
 
 
 class SourceFeatures:
@@ -127,7 +128,11 @@ def fold_guard(inputs, folder, routes_path, held, legacy):
     scaffold = inputs.bind(Path("data") / SCAFFOLDS, route["inputs"]["scaffolds"])
     owner_scaffold = pl.read_parquet(scaffold, columns=["mol_id", "scaffold"])
     key_folds, scaffold_folds = family_folds(routes)
-    offers = pl.read_parquet(inputs.bind(legacy), columns=["qid", "bag_id", "rank", "ok", "formula"])
+    nominee = json.loads(inputs.bind(legacy.parent / "manifest.json").read_text())
+    if nominee["format"] != FOLDED_FORMULA_FORMAT or legacy.name != f"fold{held}.parquet":
+        raise ValueError("source calibration needs the matching blind folded formula nominations")
+    offer_file = inputs.bind(legacy, nominee["outputs"][legacy.name]["output"])
+    offers = pl.read_parquet(offer_file, columns=["qid", "bag_id", "rank", "ok", "formula"])
     return SimpleNamespace(scope=scope, routes=routes, scaffold=owner_scaffold,
                            key_folds=key_folds, scaffold_folds=scaffold_folds, offers=offers)
 
@@ -153,7 +158,6 @@ def reserve_nodes(bags, folded):
 
 
 def reserve_candidates(rows, store, canonical, folded):
-    from casmi.compile_cache import grant
     from scripts.specworld.substructure_fold_roles import attach_scaffolds
 
     physical = rows.select("isomer_row", "key").unique()
@@ -161,13 +165,19 @@ def reserve_candidates(rows, store, canonical, folded):
         raise ValueError("a calibration drawing carries two exact metric keys")
     known = canonical.join(folded.scaffold, on="mol_id", validate="1:1").select("smiles", "scaffold").unique()
     physical = physical.with_columns(smiles=pl.Series(store.smiles(physical["isomer_row"].to_numpy())))
-    physical = attach_scaffolds(physical, known, min(4, grant()))
+    # This bounded reserve shares one process's Torch imports and chemical caches.
+    physical = attach_scaffolds(physical, known, workers=1)
     fold = folded.scope["excluded_fold"]
     valid = (physical.join(folded.key_folds, left_on="key", right_on="metric_key", how="left", validate="m:1")
              .join(folded.scaffold_folds, on="scaffold", how="left", validate="m:1")
              .filter(pl.col("scaffold").is_not_null() & pl.col("key_fold").ne(fold).fill_null(True)
                      & pl.col("family_fold").ne(fold).fill_null(True)))
     return rows.join(valid.select("isomer_row"), on="isomer_row", how="semi", maintain_order="left")
+
+
+def allowed_reserve_donors(references, reference_owner, withheld):
+    same_owner = np.isin(reference_owner[references["lib_row"].to_numpy()], withheld["qid"].to_numpy())
+    return references.filter(pl.Series(~same_owner), ~pl.col("key").is_in(withheld["metric_key"].implode()))
 
 
 def prepare(out, *, with_direct=False, fold_roles=None, hold_fold=None, routes_path=None, legacy=None):
@@ -245,9 +255,7 @@ def prepare(out, *, with_direct=False, fold_roles=None, hold_fold=None, routes_p
                   .sort("qid", "rank"))
     if folded is not None:
         withheld = folded.routes.filter(pl.col("fold") == hold_fold)
-        references = references.filter(~np.isin(
-            rraw.mol_id[references["lib_row"].to_numpy()], withheld["qid"].to_numpy(),
-        ) & ~pl.col("key").is_in(withheld["metric_key"].implode()))
+        references = allowed_reserve_donors(references, rraw.mol_id, withheld)
     lib = references["lib_row"].to_numpy()
     qscan = references["query_row"].to_numpy()
     # Verify the reference's physical prefix on every used donor, and never widen its admitted population.

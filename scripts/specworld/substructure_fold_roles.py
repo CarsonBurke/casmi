@@ -334,7 +334,8 @@ def upload_fold(folder, held, pack, meta, expanded, *, width=None, passes=BCE_PA
     if len(views) != V7_PASSES or donors.shape != (*views.shape[:2], 8):
         raise ValueError("the signed complement changed acquisition geometry")
     values = {
-        "views": upload(views[:passes]), "donors": upload(donors[:passes]), "pad_owner": int(active[0]),
+        "views": upload(views[:passes]), "donors": upload(donors[:passes]),
+        "pad_owner": torch.tensor(int(active[0]), dtype=torch.int32, device="cuda"),
     }
     if width is not None:
         from scripts.specworld.pack_substructure_v5 import BATCH

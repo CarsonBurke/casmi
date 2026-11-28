@@ -3,7 +3,7 @@ date: 2026-11-28
 line: ranker-union
 arm: joint-formula-slate
 status: completed
-result: "H1 posterior-ordinal top-five R@128 .63636 vs .69481, delta −.05844 [−.10494,−.01351]. At K512 .81818 vs .83117, delta −.01299 [−.04516,+.01370]. Round-robin loses at all depths. Same-formula encoding preserves all truth hits."
+result: "H1 top-five posterior-ordinal R@128 .63636 and normalized score merge .64286 vs legacy-first .69481. Score delta −.05195 [−.09617,−.01282], K512 −.02597 [−.06369,+.00676]. No merge policy beats legacy-first point recall at any cap."
 topics: formula-adduct, shortlist, retrieval-recall, eval-protocol
 parent: 2026-11-28_ranker-union_formula-picker.md
 scratch: data/tmp/ranker_union_20261128/h1-multiformula/
@@ -89,3 +89,33 @@ H2 stayed sealed.
 
 [Signed fixed-cap read](../../data/tmp/ranker_union_20261128/h1-multiformula/read/manifest.json) ·
 [Usage](../../data/tmp/ranker_union_20261128/h1-multiformula/usage.jsonl).
+
+## 2026-11-28 · Score-merge follow-up admission
+
+Keep the five-formula offers, exact H1 inputs and cutoffs fixed. Score each candidate
+with log formula probability plus its within-formula log softmax over the issued
+prefix. Use the V7 listwise temperature eight. Also read unnormalized source-adjusted
+V7 score divided by eight plus log formula probability as a score-offset sensitivity.
+Compare both within the exact archived prefixes and keep the original allocation
+read immutable. Predict normalized merging helps over the raw-score diagnostic,
+with K128 remaining below legacy-first because the picker has too many ambiguous
+formula hypotheses. Neither analysis knows the tail normalization beyond the prefix.
+
+Read 104,546 keyed offers and the archived comparator once. Predict 4–9 scoped
+CPU-s (floor 2.5), .60–.85 GiB peak anon, 1.5 GiB cap and two CPUs, 40 s bound.
+Zero GPU. Write a separate `h1-multiformula/score-merge-read` receipt.
+
+### Score-merge result
+
+The initial read is unchanged. On the same 154 H1 queries the prefix-normalized
+score merge reaches .64286/.77273/.80519 at total caps 128/256/512. Paired gain
+versus legacy-first V7 is −.05195 [−.09617,−.01282], −.03247 [−.07237,+.00637],
+and −.02597 [−.06369,+.00676]. Raw unnormalized scores reach .64286/.74675/.79221.
+At K512 both issue 55,585 rows against 38,814 for legacy-first V7. Both recover
+two new truths and lose at least six there. Temperature eight comes from the
+residual listwise objective. The source-adjusted scale is uncalibrated across
+formula lanes, and the normalizer covers only the issued prefix. This test
+supports keeping these score merges out of replacement serving.
+
+CPU 28613 used 6.57 CPU-s, .624 GiB peak anon and zero GPU.
+[Separate score-merge manifest](../../data/tmp/ranker_union_20261128/h1-multiformula/score-merge-read/manifest.json).

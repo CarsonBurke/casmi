@@ -58,3 +58,12 @@ def test_crossfit_holds_selection_out_of_every_teacher():
     with pytest.raises(ValueError, match="ancestry.*family"):
         admit_union_fold(roster, {"test": offers}, {"test": pl.concat((exposed, leak))},
                          held_fold=None, selection_fold=4, required=required)
+
+
+def test_admission_retains_queries_without_a_physical_swap():
+    roster, offers, exposed = roles()
+    partial = offers.with_columns(swap_qid=pl.when(pl.col("qid") == 0).then(None).otherwise(pl.col("swap_qid")))
+    admit(roster, partial, exposed)
+    invalid = partial.with_columns(swap_qid=pl.when(pl.col("qid") == 0).then(100).otherwise(pl.col("swap_qid")))
+    with pytest.raises(ValueError, match="wrong-spectrum"):
+        admit(roster, invalid, exposed)

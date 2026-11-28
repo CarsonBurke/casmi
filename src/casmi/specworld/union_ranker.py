@@ -73,6 +73,7 @@ def union_objective(
     valid: torch.Tensor,
     target: torch.Tensor,
     *,
+    has_swap: torch.Tensor | None = None,
     swap_weight: float = 2.,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Fit the exact target index, plus fixed-slate wrong-spectrum supervision.
@@ -95,9 +96,11 @@ def union_objective(
     wrong_nll = wrong.masked_fill(~mask, -torch.inf).logsumexp(-1) - wrong.gather(-1, slot).squeeze(-1)
     nll = torch.where(competitive, right_nll, 0).sum() / competitive.sum().clamp_min(1)
     above_chance = F.relu(count.float().log() - wrong_nll)
-    wrong_target = torch.where(competitive, above_chance, 0).sum() / competitive.sum().clamp_min(1)
-    spread, _, _ = relative_null_penalty(right, wrong, valid)
-    covariance_mask = valid & (count[:, None] >= 3)
+    swap_target = competitive if has_swap is None else competitive & has_swap
+    swap_mask = valid if has_swap is None else valid & has_swap[:, None]
+    wrong_target = torch.where(swap_target, above_chance, 0).sum() / swap_target.sum().clamp_min(1)
+    spread, _, _ = relative_null_penalty(right, wrong, swap_mask)
+    covariance_mask = swap_mask & (count[:, None] >= 3)
     covariance, _, _ = null_covariance_penalty(right, wrong, covariance_mask)
     loss = nll + swap_weight * (spread + covariance + wrong_target)
     return loss, torch.stack((nll, spread, covariance, wrong_target))

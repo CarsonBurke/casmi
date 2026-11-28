@@ -60,3 +60,11 @@ def test_inference_transforms_match_packing_scale():
                   "membership_ranks": ["substructure_rank"]}
     expected = np.asarray([[np.log(2), -.3, 1], [np.nan, .8, 0]], dtype=np.float16)
     np.testing.assert_array_equal(score_features(raw, transforms), expected)
+
+
+def test_unpaired_queries_keep_supervision_without_null_penalty():
+    logits = torch.tensor([[1., 0., -2.]])
+    valid = torch.ones_like(logits, dtype=torch.bool)
+    _, terms = union_objective(logits, logits, valid, torch.tensor([0]), has_swap=torch.tensor([False]))
+    assert terms[0] > 0
+    assert terms[1:].eq(0).all()
