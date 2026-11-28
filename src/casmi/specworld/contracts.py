@@ -1,0 +1,302 @@
+"""Frozen tensor contracts connecting SpecWorld's four mutually reinforcing modules.
+
+All four SpecWorld modules share one `MolTrunk` and one `SpecAnalogTrunk` and communicate
+strictly through these typed dataclasses:
+  - Module 1 (`trunk.py`, `retrieve.py`): `MolBatch -> MolState`, `SpecAnalogBatch -> SpecAnalogState`,
+    whole-formula-slice retrieval `Psi(M) · Phi(Q) -> Top-K_DB`.
+  - Module 2 (`physics.py`): `(MolState, SpecAnalogState) -> PhysicsOut` (exact 2-cut + isotope cascade
+    plus continuous unexplained-TIC residual channel + per-peak residual & per-atom error maps).
+  - Module 3 (`judge.py`): `(MolState, SpecAnalogState, PhysicsOut) -> JudgeOut` (unified `{C_DB U C_Gen}`
+    peak-atom complex + same-formula peak competition + top-16 antisymmetric subgraph-diff `IsoDiff` +
+    truth-deleted unified softmax & calibrated `p_absent`).
+  - Module 4 (`editor.py`): `(SpecAnalogState, seed MolState, seed PhysicsOut) -> EditProposal` (error-map
+    and analog-shift guided exact-formula molecular editing feeding `C_Gen` straight back into Modules 2 & 3).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import torch
+
+
+@dataclass(frozen=True)
+class SpecWorldConfig:
+    """Shared dimensions and serving budgets for one unified SpecWorld model."""
+
+    d_model: int = 256
+    n_heads: int = 8
+    mol_layers: int = 4
+    spec_layers: int = 4
+    judge_layers: int = 3
+    k_slots: int = 8
+    d_slot: int = 64
+    max_analogs: int = 8
+    top_k_db: int = 48
+    top_k_gen: int = 24
+    top_k_diff: int = 16
+    wl_radii: int = 3
+    dropout: float = 0.05
+
+    def __post_init__(self) -> None:
+        if self.d_model % self.n_heads != 0:
+            raise ValueError(f"d_model ({self.d_model}) must be divisible by n_heads ({self.n_heads})")
+        if self.k_slots <= 0 or self.d_slot <= 0:
+            raise ValueError("k_slots and d_slot must be positive")
+        if self.top_k_diff <= 1:
+            raise ValueError("top_k_diff must be >= 2 for pairwise antisymmetric comparison")
+
+
+@dataclass(frozen=True)
+class MolBatch:
+    """Batched candidate molecular graphs (DB or generated, identical representation).
+
+    Shapes:
+      atom_feat:  (B, K, A, F_a) float32/bf16 cached atom features (zero RDKit in hot path)
+      atom_mask:  (B, K, A)      bool valid atom mask
+      bond_type:  (B, K, A, A)   int64 bond/distance code matrix (0 = no bond)
+      wl_hash:    (B, K, A, R)   int64 canonical WL radius-0..R-1 local environment hashes
+      frag_mask:  (B, K, F, A)   bool atom membership for up to F 2-cut subgraphs (optional)
+      frag_mass:  (B, K, F)      float64/float32 exact monoisotopic fragment mass (optional)
+      frag_valid: (B, K, F)      bool valid fragment mask (optional)
+      cand_valid: (B, K)         bool valid candidate mask
+      formula_id: (B, K)         int64 per-query same-formula group id (-1 for pad)
+      source_feat:(B, K, 3)      float32 strictly separated source indicators [is_db, is_np_db, log1p_curated_dbs]
+    """
+
+    atom_feat: torch.Tensor
+    atom_mask: torch.Tensor
+    bond_type: torch.Tensor
+    wl_hash: torch.Tensor
+    cand_valid: torch.Tensor
+    formula_id: torch.Tensor
+    frag_mask: torch.Tensor | None = None
+    frag_mass: torch.Tensor | None = None
+    frag_valid: torch.Tensor | None = None
+    source_feat: torch.Tensor | None = None
+
+    def validate(self) -> None:
+        B, K, A = self.atom_mask.shape
+        if self.atom_feat.shape[:3] != (B, K, A):
+            raise ValueError(f"atom_feat shape {self.atom_feat.shape} mismatches atom_mask {(B, K, A)}")
+        if self.bond_type.shape != (B, K, A, A):
+            raise ValueError(f"bond_type shape {self.bond_type.shape} != {(B, K, A, A)}")
+        if self.wl_hash.shape[:3] != (B, K, A):
+            raise ValueError(f"wl_hash shape {self.wl_hash.shape} mismatches {(B, K, A)}")
+        if self.cand_valid.shape != (B, K) or self.formula_id.shape != (B, K):
+            raise ValueError("cand_valid and formula_id must have shape (B, K)")
+        if self.source_feat is not None and self.source_feat.shape != (B, K, 3):
+            raise ValueError(f"source_feat must have shape (B, K, 3), got {self.source_feat.shape}")
+
+
+@dataclass(frozen=True)
+class MolState:
+    """Shared spectrum-independent molecular representation from Module 1 (`MolTrunk`).
+
+    Shapes:
+      h_atom:     (B, K, A, D)   per-atom latent states
+      h_mol:      (B, K, D)      pooled molecular latent state
+      psi_slots:  (B, K, S, D_s) compact factorized retrieval slots (cacheable in fp16)
+      atom_mask:  (B, K, A)      bool valid atom mask
+      cand_valid: (B, K)         bool valid candidate mask
+      formula_id: (B, K)         int64 same-formula group id
+      wl_hash:    (B, K, A, R)   int64 carried forward for exact antisymmetric subgraph-diff in Module 3
+      h_frag:     (B, K, F, D)   optional per-2-cut-fragment latent states for Module 2
+      frag_valid: (B, K, F)      optional valid fragment mask
+    """
+
+    h_atom: torch.Tensor
+    h_mol: torch.Tensor
+    psi_slots: torch.Tensor
+    atom_mask: torch.Tensor
+    cand_valid: torch.Tensor
+    formula_id: torch.Tensor
+    wl_hash: torch.Tensor
+    h_frag: torch.Tensor | None = None
+    frag_valid: torch.Tensor | None = None
+
+    def validate(self, cfg: SpecWorldConfig) -> None:
+        B, K, A, D = self.h_atom.shape
+        if D != cfg.d_model:
+            raise ValueError(f"h_atom dim {D} != cfg.d_model {cfg.d_model}")
+        if self.h_mol.shape != (B, K, D):
+            raise ValueError(f"h_mol shape {self.h_mol.shape} != {(B, K, D)}")
+        if self.psi_slots.shape != (B, K, cfg.k_slots, cfg.d_slot):
+            raise ValueError(
+                f"psi_slots shape {self.psi_slots.shape} != {(B, K, cfg.k_slots, cfg.d_slot)}"
+            )
+        if self.atom_mask.shape != (B, K, A) or self.cand_valid.shape != (B, K):
+            raise ValueError("mask shapes mismatch h_atom")
+
+
+@dataclass(frozen=True)
+class SpecAnalogBatch:
+    """Multi-scan query spectrum + retrieved in-context library analogs.
+
+    Shapes:
+      peak_mz:        (B, P)       float64/float32 m/z across all scans of query Q
+      peak_intensity: (B, P)       float32 sqrt-normalized intensity
+      peak_scan_id:   (B, P)       int64 scan ordinal (0..S_max-1)
+      peak_valid:     (B, P)       bool valid peak mask
+      scan_adduct:    (B, S_max)   int64 adduct id per scan
+      scan_ce:        (B, S_max, 3)float32 CE triplet (supports single, ramped [20,40,60], or NaN missing)
+      scan_pmz:       (B, S_max)   float64/float32 precursor m/z per scan
+      scan_polarity:  (B, S_max)   int64 (+1 / -1 / 0 pad)
+      analog_peak_mz: (B, L, P_a)  float32 peak m/z of top-L library analogs (optional)
+      analog_peak_int:(B, L, P_a)  float32 intensity of analog peaks (optional)
+      analog_pmz:     (B, L)       float32 analog precursor m/z (for exact Delta_M shift alignment)
+      analog_valid:   (B, L)       bool valid analog mask (supports radius dropout during training)
+      analog_h_atom:  (B, L, A_a, D) optional cached MolTrunk atom states of the L analogs
+      analog_atom_mask:(B, L, A_a) optional valid atom mask for analogs
+    """
+
+    peak_mz: torch.Tensor
+    peak_intensity: torch.Tensor
+    peak_scan_id: torch.Tensor
+    peak_valid: torch.Tensor
+    scan_adduct: torch.Tensor
+    scan_ce: torch.Tensor
+    scan_pmz: torch.Tensor
+    scan_polarity: torch.Tensor
+    analog_peak_mz: torch.Tensor | None = None
+    analog_peak_int: torch.Tensor | None = None
+    analog_pmz: torch.Tensor | None = None
+    analog_valid: torch.Tensor | None = None
+    analog_h_atom: torch.Tensor | None = None
+    analog_atom_mask: torch.Tensor | None = None
+
+    def validate(self) -> None:
+        B, P = self.peak_mz.shape
+        if self.peak_intensity.shape != (B, P) or self.peak_scan_id.shape != (B, P) or self.peak_valid.shape != (B, P):
+            raise ValueError("peak tensor shapes mismatch")
+        if self.scan_adduct.shape[0] != B or self.scan_ce.shape[:2] != self.scan_adduct.shape:
+            raise ValueError("scan metadata shapes mismatch")
+
+
+@dataclass(frozen=True)
+class SpecAnalogState:
+    """Shared spectrum + analog-shift representation from Module 1 (`SpecAnalogTrunk`).
+
+    Shapes:
+      h_peak:         (B, P, D)      peak tokens enriched with multi-scan neutral-loss & analog-shift context
+      h_query:        (B, D)         pooled query spectrum representation
+      phi_query:      (B, P, D_s)    per-peak query slot projections for whole-slice retrieval `Psi(M) · Phi(Q)`
+      peak_shift_ev:  (B, P, 4)      explicit analog alignment evidence [max_zero_shift, max_delta_shift,
+                                     analog_support_frac, unexplained_by_analogs]
+      peak_valid:     (B, P)         bool valid peak mask
+      peak_mz:        (B, P)         carried exact m/z for physical matching in Modules 2 & 3
+      peak_intensity: (B, P)         carried peak weights
+      precursor_mz:   (B,)           primary precursor m/z
+      analog_atom_shift: (B, L, A_a) optional per-analog-atom shift score (direct edit-site pointer for Module 4)
+    """
+
+    h_peak: torch.Tensor
+    h_query: torch.Tensor
+    phi_query: torch.Tensor
+    peak_shift_ev: torch.Tensor
+    peak_valid: torch.Tensor
+    peak_mz: torch.Tensor
+    peak_intensity: torch.Tensor
+    precursor_mz: torch.Tensor
+    analog_atom_shift: torch.Tensor | None = None
+
+    def validate(self, cfg: SpecWorldConfig) -> None:
+        B, P, D = self.h_peak.shape
+        if D != cfg.d_model:
+            raise ValueError(f"h_peak dim {D} != cfg.d_model {cfg.d_model}")
+        if self.h_query.shape != (B, D):
+            raise ValueError(f"h_query shape {self.h_query.shape} != {(B, D)}")
+        if self.phi_query.shape != (B, P, cfg.d_slot):
+            raise ValueError(f"phi_query shape {self.phi_query.shape} != {(B, P, cfg.d_slot)}")
+        if self.peak_shift_ev.shape != (B, P, 4):
+            raise ValueError(f"peak_shift_ev shape {self.peak_shift_ev.shape} != {(B, P, 4)}")
+
+
+@dataclass(frozen=True)
+class PhysicsOut:
+    """Dual-channel fragmentation physics + residual error maps from Module 2 (`HybridFragPhysics`).
+
+    Shapes:
+      ll_2cut:        (B, K)         exact 2-cut + isotope cascade log-likelihood
+      ll_unexplained: (B, K)         continuous unexplained-TIC / neutral-loss compatibility score
+      ll_total:       (B, K)         combined physical score (strictly candidate-prior-free)
+      peak_hit_prob:  (B, K, P)      predicted 2-cut explanation probability per observed peak
+      peak_residual:  (B, K, P)      signed unexplained observed peak residual (feeds Modules 3 & 4!)
+      atom_error:     (B, K, A)      per-atom discrepancy map (predicted-missing vs explained; guides Module 4!)
+      missing_mass:   (B, K)         total predicted ion probability absent from observed spectrum
+    """
+
+    ll_2cut: torch.Tensor
+    ll_unexplained: torch.Tensor
+    ll_total: torch.Tensor
+    peak_hit_prob: torch.Tensor
+    peak_residual: torch.Tensor
+    atom_error: torch.Tensor
+    missing_mass: torch.Tensor
+
+    def validate(self, B: int, K: int, P: int, A: int) -> None:
+        if self.ll_2cut.shape != (B, K) or self.ll_unexplained.shape != (B, K) or self.ll_total.shape != (B, K):
+            raise ValueError("physics log-likelihood shapes mismatch (B, K)")
+        if self.peak_hit_prob.shape != (B, K, P) or self.peak_residual.shape != (B, K, P):
+            raise ValueError("peak physics shapes mismatch (B, K, P)")
+        if self.atom_error.shape != (B, K, A):
+            raise ValueError("atom_error shape mismatch (B, K, A)")
+        if self.missing_mass.shape != (B, K):
+            raise ValueError("missing_mass shape mismatch (B, K)")
+
+
+@dataclass(frozen=True)
+class JudgeOut:
+    """Unified `{C_DB U C_Gen}` comparative verdict from Module 3 (`ComplexJudge`).
+
+    Shapes:
+      spec_logits:    (B, K)         pure-spectrum unified logits (strictly SwapGuard-clean: no source prior)
+      total_logits:   (B, K)         spec_logits + calibrated 3-param source prior (when source_feat provided)
+      absent_logit:   (B,)           calibrated logit for `truth not in C_DB U C_Gen`
+      p_absent:       (B,)           probability truth is absent from current bag (triggers Module 4!)
+      diff_matrix:    (B, T, T)      strictly antisymmetric pairwise subgraph-diff logits on Top-T (`A = -A^T`)
+      diff_indices:   (B, T)         candidate indices in `0..K-1` participating in `diff_matrix`
+    """
+
+    spec_logits: torch.Tensor
+    total_logits: torch.Tensor
+    absent_logit: torch.Tensor
+    p_absent: torch.Tensor
+    diff_matrix: torch.Tensor
+    diff_indices: torch.Tensor
+
+    def validate(self, B: int, K: int, T: int, *, atol: float = 1e-5) -> None:
+        if self.spec_logits.shape != (B, K) or self.total_logits.shape != (B, K):
+            raise ValueError("judge logit shapes mismatch (B, K)")
+        if self.absent_logit.shape != (B,) or self.p_absent.shape != (B,):
+            raise ValueError("absent shapes mismatch (B,)")
+        if self.diff_matrix.shape != (B, T, T) or self.diff_indices.shape != (B, T):
+            raise ValueError(f"diff_matrix/diff_indices must match (B={B}, T={T})")
+        skew_err = (self.diff_matrix + self.diff_matrix.transpose(-1, -2)).abs().max().item()
+        if skew_err > atol:
+            raise ValueError(f"diff_matrix violates antisymmetry A = -A^T (max err {skew_err:.2e} > {atol})")
+
+
+@dataclass(frozen=True)
+class EditProposal:
+    """Exact-formula novel candidate proposals emitted by Module 4 (`SpecWorld-Editor`).
+
+    Each proposed candidate enters `MolBatch` with `source_feat = [0, 0, 0]` and is scored
+    jointly alongside `C_DB` by Modules 2 & 3 on the exact same physical scale.
+    """
+
+    smiles: list[list[str]]
+    seed_indices: torch.Tensor  # (B, K_gen) int64 index of analog/DB seed
+    log_probs: torch.Tensor     # (B, K_gen) float32 editor log-probability
+    valid: torch.Tensor         # (B, K_gen) bool formula-valid unique candidate mask
+
+
+@dataclass(frozen=True)
+class SpecWorldOut:
+    """Full end-to-end SpecWorld forward output uniting all four modules."""
+
+    spec_state: SpecAnalogState
+    mol_state: MolState
+    physics: PhysicsOut
+    judge: JudgeOut
+    edits: EditProposal | None = None
