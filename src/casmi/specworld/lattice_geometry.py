@@ -146,7 +146,7 @@ class _HeavyIndex:
         return sum(a.nbytes for a in (self.mass, self.buckets, self.residue, self.radix, self.elements))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _heavy_table(counts, heavy, combinations):
     """Count-sort heavy masses into circular residue buckets, as in omni.lattice."""
     mass = np.empty(combinations, np.float64)
