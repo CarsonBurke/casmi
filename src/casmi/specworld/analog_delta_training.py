@@ -61,15 +61,18 @@ def mine_hard(scores, eligible, positive, source, quotas):
     """Refresh hard negatives from the current reader while preserving exact-key uniqueness."""
     negative = eligible & ~positive
     chosen = positive
+    admitted = []
     for flag, count in zip((CATALOGUE, WRITER, EDIT), quotas, strict=True):
         if not count:
+            admitted.append(scores.new_zeros(()))
             continue
         pool = negative & (source.bitwise_and(flag) != 0)
         rank = scores.detach().masked_fill(~pool, -torch.inf)
         picked = rank.topk(count, dim=-1, sorted=False).indices
-        selected = torch.zeros_like(pool).scatter_(-1, picked, True)
-        chosen = chosen | (selected & pool)
-    return chosen & eligible
+        selected = torch.zeros_like(pool).scatter_(-1, picked, True) & pool
+        admitted.append(selected.sum().float())
+        chosen = chosen | selected
+    return chosen & eligible, torch.stack(admitted)
 
 
 def score_slate(model, values, owners):
@@ -83,7 +86,7 @@ def analog_objective(model, values, owners, quotas):
     scores, wrong = score_slate(model, values, owners)
     eligible = values["eligible"]
     positive = values["positive"]
-    chosen = mine_hard(scores, eligible, positive, values["source"], quotas)
+    chosen, admitted = mine_hard(scores, eligible, positive, values["source"], quotas)
     nll = exact_key_loss(scores, positive, chosen)
     # The permuted spectrum gets the same slate, acquisitions and independent
     # null references. Penalize nonuniform ranks even among unmined rows.
@@ -96,4 +99,5 @@ def analog_objective(model, values, owners, quotas):
     guard = (lse - mean - count.float().log()).masked_fill(~paired, 0.)
     guard = guard.sum() / paired.sum().clamp_min(1)
     loss = nll + .25 * guard
-    return loss, torch.stack((nll.detach(), guard.detach(), (chosen & ~positive).sum().float()))
+    summary = torch.stack((nll.detach(), guard.detach(), (chosen & ~positive).sum().float()))
+    return loss, torch.cat((summary, admitted))
