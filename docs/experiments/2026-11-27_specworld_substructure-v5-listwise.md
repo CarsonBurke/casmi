@@ -77,3 +77,7 @@ The objective jointly changes the discriminative ranking and swap losses relativ
 ### Replay integrity
 
 Review found that a reused calibration directory could enable a stale direct file by filename alone. Add receipt verification for role contents, ordered calibration choices, declared direct values, and the encoded spectral inputs and weights. Replay with the existing EMA and identical calibrated data. Expect identical scores. The narrow replay requires one held and reserve forward pass (4,743 acquisitions; 12.1 s measured including setup) and the existing 50 s scoped CPU score. Use 2G host, 1.75 GiB device and two CPUs for encoding, followed by the same 3G/2-CPU score stage.
+
+CPU 28331 rebuilt the reserve proof, GPU 28334 re-encoded in 13.2 s, and CPU 28337 reproduced the held score tables in 50 s scoped at 1.41 GiB anon. Both query-weight files and all four held score parquets were byte-identical. All five fit role-array digests matched their original receipt. A same-size replacement of a calibration candidate tape was rejected. The 31 focused tests and both registries passed.
+
+The 11 shared-card samples during 28321 averaged 91.4% utilization and 404.6 W, with two other jobs visible in SM sampling. The fit's job-attributed 57.9% is the throughput figure for this fit. Its recorded CPU time was 99.3 s (.0276 CPU-hours).
