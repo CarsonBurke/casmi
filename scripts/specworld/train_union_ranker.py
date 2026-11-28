@@ -27,7 +27,7 @@ from casmi.specworld.training import (
 from casmi.specworld.union_admission import selection_fold_for
 from casmi.specworld.union_ranker import UnionRanker, union_objective
 from scripts.neuralms.fitdata import SEED
-from scripts.specworld.pack_union_ranker import FORMAT, SELECTION_FOLD, SELECTION_OWNERS
+from scripts.specworld.pack_union_ranker import FILES, FORMAT, SELECTION_FOLD, SELECTION_OWNERS
 
 BUCKETS = (16, 32, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048)
 BATCH_QUERIES = 64
@@ -46,26 +46,27 @@ def admitted_pack(root: Path):
         raise ValueError("invalid or disallowed union feature schema")
 
     paths = {}
-    for name in ("features.npy", "offsets.npy", "target.npy", "fold.npy", "queries.parquet", "candidates.parquet"):
+    for name in FILES:
         path = check_unsealed(root / name)
         if receipt.file_digest(path) != manifest["files"][name]:
             raise ValueError(f"union pack integrity failure: {name}")
         paths[name] = path
-    features, offsets, target, folds = (
+    features, offsets, target, folds, has_swap = (
         np.load(paths[name], mmap_mode="c", allow_pickle=False)
-        for name in ("features.npy", "offsets.npy", "target.npy", "fold.npy")
+        for name in ("features.npy", "offsets.npy", "target.npy", "fold.npy", "has_swap.npy")
     )
     n = manifest["count_queries"]
     if (features.shape != (manifest["count_candidates"], 2, len(names)) or features.dtype != np.float16
             or offsets.shape != (n + 1,) or offsets.dtype != np.int64
             or target.shape != (n,) or folds.shape != (n,)
             or target.dtype != np.int32 or folds.dtype != np.int32
+            or has_swap.shape != (n,) or has_swap.dtype != np.bool_
             or offsets[0] != 0 or offsets[-1] != len(features)):
         raise ValueError("invalid union pack shapes or dtypes")
     widths = np.diff(offsets)
     if np.any((widths < 0) | (widths > BUCKETS[-1]) | (target < -1) | (target >= widths)):
         raise ValueError("invalid slate lengths or exact-key targets")
-    return manifest, features, offsets, target, folds
+    return manifest, features, offsets, target, folds, has_swap
 
 
 def plans(widths, fit, selection, oof):
@@ -87,7 +88,7 @@ def visits(rows, batch, device, rng=None):
 
 
 def fit(pack: Path, out: Path, *, resident_gib: float, learning_rate: float = .001, patience: int = 5):
-    manifest, features, offsets, target, folds = admitted_pack(pack)
+    manifest, features, offsets, target, folds, has_swap = admitted_pack(pack)
     out = check_unsealed(out)
     outer = manifest["held_fold"]
     selection_fold = SELECTION_FOLD if outer is None else selection_fold_for(np.unique(folds), outer)
@@ -96,7 +97,7 @@ def fit(pack: Path, out: Path, *, resident_gib: float, learning_rate: float = .0
     fit_rows = ~(held | selection)
     fit_count = int(fit_rows.sum())
     plan = plans(np.diff(offsets), fit_rows, selection, held)
-    resident_bytes = features.nbytes + offsets.nbytes + target.nbytes + features[0].nbytes
+    resident_bytes = features.nbytes + offsets.nbytes + target.nbytes + has_swap.nbytes + features[0].nbytes
     if not np.isfinite(resident_gib) or resident_bytes > resident_gib * 2**30:
         raise ValueError(f"resident tape needs {resident_bytes / 2**30:.3f} GiB before model and bucket workspace")
     device = training_device()
@@ -106,6 +107,7 @@ def fit(pack: Path, out: Path, *, resident_gib: float, learning_rate: float = .0
     model = UnionRanker(features.shape[-1]).to(device)
     resident = PackedRows.upload(offsets, (features,), device)
     targets = torch.from_numpy(target).to(device)
+    swap_rows = torch.from_numpy(has_swap).to(device)
     metrics = torch.empty(4, device=device)
     opt = torch.optim.AdamW(model.parameters(), lr=torch.tensor(learning_rate, device=device),
                             weight_decay=.02, fused=True, capturable=True)
@@ -119,7 +121,8 @@ def fit(pack: Path, out: Path, *, resident_gib: float, learning_rate: float = .0
         return scores[:, 0], scores[:, 1], valid, label
 
     def objective(rows, axis):
-        return union_objective(*read(rows, axis))
+        has_partner = swap_rows[rows.clamp_min(0)] & (rows >= 0)
+        return union_objective(*read(rows, axis), has_swap=has_partner)
 
     def held_loss(rows, axis):
         valid, (views,) = resident.bucket(rows, axis)

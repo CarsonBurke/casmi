@@ -35,7 +35,7 @@ from scripts.specworld.union_family_routes import COPY_RECEIPT_SHA256, SCAFFOLD_
 from scripts.specworld.union_family_routes import FORMAT as V4_FOLD_FORMAT
 
 INPUT_FORMAT = "casmi-union-ranker-fold-input-v1"
-FORMAT = "casmi-union-ranker-fold-v1"
+FORMAT = "casmi-union-ranker-fold-v2"
 V4_OWNERS = 240_400
 SELECTION_FORMAT = "casmi.specworld.union-v4-selection-roles.v1"
 SELECTION_OWNERS = 134
@@ -44,7 +44,8 @@ SELECTION_SHA = "3b16a288f8700935fb45e8343400a01364c56f3c209f3d769586eebb4b687c0
 FORMULA_PICKER_PRODUCERS = frozenset({"formula-picker", "substructure-v7", "physics-v5"})
 ROSTER_COLUMNS = ("qid", "truth_key", "group", "family", "fold")
 KEY_PATTERN = r"^[A-Z]{14}$"
-FILES = ("features.npy", "offsets.npy", "target.npy", "fold.npy", "candidates.parquet", "queries.parquet")
+FILES = ("features.npy", "offsets.npy", "target.npy", "fold.npy", "has_swap.npy",
+         "candidates.parquet", "queries.parquet")
 FEATURE_ROLES = {
     "legacy-stage1": ("legacy_rank",),
     "formula-picker": ("formula_rank", "formula_logp"),
@@ -140,7 +141,7 @@ def _feature_names(spec: dict) -> tuple[tuple[str, ...], frozenset[str], tuple[s
 def _admit_producers(
     roster: pl.DataFrame, producers: dict, root: Path, bound: dict[Path, list[int]],
     held_fold: int | None, required: frozenset[str],
-) -> None:
+) -> np.ndarray:
     if required - producers.keys() or not producers:
         raise ValueError(f"missing union producer roles: {sorted(required - producers.keys())}")
     partners = None
@@ -158,6 +159,7 @@ def _admit_producers(
         if partners is not None and not partners.equals(partner):
             raise ValueError(f"{name}: wrong-spectrum partners differ across producers")
         partners = partner
+    return partners["swap_qid"].is_not_null().to_numpy()
 
 
 def _production_proofs(
@@ -225,6 +227,7 @@ def _verify_rows(batch: pa.RecordBatch, qids: pa.Array, keys: pa.Array) -> None:
 def pack_rows(
     roster: pl.DataFrame, scores: Path, stage: Path, names: tuple[str, ...],
     ranks: frozenset[str], membership: tuple[str, ...], *, batch_size: int = 65_536,
+    has_swap: np.ndarray | None = None,
     proofs: _Proofs | None = None,
 ) -> int:
     """Write row-aligned tensors in bounded batches from a previously admitted tape."""
@@ -294,6 +297,8 @@ def pack_rows(
             for view, view_columns in enumerate(feature_columns):
                 for feature, (name, col) in enumerate(zip(names, view_columns, strict=True)):
                     values = _numeric(batch.column(col), col)
+                    if view == 1 and has_swap is not None and np.isfinite(values[~has_swap[owner]]).any():
+                        raise ValueError(f"{col}: wrong-spectrum score without an admitted partner")
                     if offers is not None:
                         if not np.array_equal(values, _numeric(bound[name].column(col), col), equal_nan=True):
                             raise ValueError(f"{col}: combined score differs from signed producer output")
@@ -372,7 +377,7 @@ def pack(
         else:
             _validate_v4(roster, path, bound)
         proofs = _production_proofs(spec, roster, root, bound, names, ranks)
-    _admit_producers(roster, spec["producers"], root, bound, held_fold, required)
+    has_swap = _admit_producers(roster, spec["producers"], root, bound, held_fold, required)
     scores = _read_signed(root, spec["scores"], bound)
 
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -382,7 +387,9 @@ def pack(
         with TemporaryDirectory(dir=out.parent, prefix=f".{out.name}-") as scratch:
             stage = Path(scratch) / "fold"
             stage.mkdir()
-            n_rows = pack_rows(roster, scores, stage, names, ranks, membership, batch_size=batch_size, proofs=proofs)
+            n_rows = pack_rows(roster, scores, stage, names, ranks, membership, batch_size=batch_size,
+                               has_swap=has_swap, proofs=proofs)
+            np.save(stage / "has_swap.npy", has_swap, allow_pickle=False)
             report = {
                 "format": FORMAT, "held_fold": held_fold, "count_queries": roster.height,
                 "recipe": recipe,

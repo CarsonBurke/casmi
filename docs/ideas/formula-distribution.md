@@ -40,3 +40,13 @@ truths. Both policies use an ordinal allocation across the formula lanes.
 
 Failure locus: implementation. These allocation rules trade within-formula list
 depth for formula coverage and fail to convert the added hypotheses to proposal gains.
+
+### 2026-11-28: Prefix-normalized score merge
+
+The [separate score read](../experiments/2026-11-28_ranker-union_joint-formula-slate.md#score-merge-result)
+uses the same H1 formula offers and V7 scores. Combining log formula probability with
+within-formula log softmax reaches .64286 at K128 and .80519 at K512. The paired differences
+from legacy-first V7 are −.05195 [−.09617,−.01282] and −.02597 [−.06369,+.00676].
+
+Failure locus: implementation. Score averaging with a borrowed temperature and
+prefix normalization still spends candidate budget on less useful formulas.

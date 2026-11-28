@@ -20,7 +20,15 @@ FORMAT = "casmi-h1-v7-multiformula-v1"
 PANEL = "h1-k128"
 LANE = [*QUERY, "formula"]
 LIMITS = (128, 256, 512)
-POLICIES = ("round_robin", "posterior_rank")
+POLICIES = {
+    "round_robin": "posterior rank order, skip duplicate keys before yielding the lane turn",
+    "posterior_rank": "descending formula probability / (lane rank × (lane rank + 1))",
+}
+SCORE_POLICIES = {
+    "conditional_prefix": "log formula probability plus log softmax of served V7 score / 8 over its issued prefix",
+    "unnormalized_diagnostic": "log formula probability plus served V7 score / 8, without a lane normalizer",
+}
+V7_LISTWISE_TEMPERATURE = 8.
 RAW_FILES = ("meta.parquet", "peak_off.npy", "mz.npy", "intensity.npy")
 
 
@@ -98,8 +106,7 @@ def prepare(reference: Path, panels: Path, formula: Path, out: Path) -> dict:
     return info
 
 
-def allocate(lanes: pl.DataFrame, offers: pl.DataFrame, *, limit: int = 512) -> dict[str, pl.DataFrame]:
-    """Issue fixed-size unique-key prefixes under two label-free lane policies."""
+def _allocation_rows(lanes: pl.DataFrame, offers: pl.DataFrame, limit: int) -> pl.DataFrame:
     if (not 1 <= limit <= 512 or lanes.select(LANE).is_duplicated().any()
             or lanes.select(*QUERY, "formula_rank").is_duplicated().any()):
         raise ValueError("formula lanes require unique IDs and a positive shared budget up to 512")
@@ -117,6 +124,25 @@ def allocate(lanes: pl.DataFrame, offers: pl.DataFrame, *, limit: int = 512) -> 
     )
     if rows.filter(pl.col("lane_rank") != pl.col("metric_key").cum_count().over(LANE)).height:
         raise ValueError("each formula source must supply a contiguous within-lane prefix")
+    return rows
+
+
+def _issue(rows: pl.DataFrame) -> pl.DataFrame:
+    return rows.with_columns(source_rank=pl.col("metric_key").cum_count().over(QUERY)).drop("_row")
+
+
+def _pick_score(rows: pl.DataFrame, score: str, limit: int) -> pl.DataFrame:
+    return (
+        rows.sort(*QUERY, score, "formula_rank", "lane_rank", "metric_key",
+                  descending=[False] * len(QUERY) + [True, False, False, False])
+        .unique([*QUERY, "metric_key"], keep="first", maintain_order=True)
+        .group_by(QUERY, maintain_order=True).head(limit)
+    )
+
+
+def allocate(lanes: pl.DataFrame, offers: pl.DataFrame, *, limit: int = 512) -> dict[str, pl.DataFrame]:
+    """Issue fixed-size unique-key prefixes under two label-free lane policies."""
+    rows = _allocation_rows(lanes, offers, limit)
     picked = []
     for group in rows.partition_by(QUERY, maintain_order=True):
         queues = [
@@ -137,20 +163,40 @@ def allocate(lanes: pl.DataFrame, offers: pl.DataFrame, *, limit: int = 512) -> 
                     break
             queues = live
 
-    def final(frame):
-        return frame.with_columns(source_rank=pl.col("metric_key").cum_count().over(QUERY)).drop("_row")
-
-    ordinal = (
-        rows.with_columns(
-            _utility=pl.col("formula_posterior") / (pl.col("lane_rank").cast(pl.Float64) * (pl.col("lane_rank") + 1)),
-        )
-        .sort(*QUERY, "_utility", "formula_rank", "lane_rank", "metric_key",
-              descending=[False] * len(QUERY) + [True, False, False, False])
-        .unique([*QUERY, "metric_key"], keep="first", maintain_order=True)
-        .group_by(QUERY, maintain_order=True).head(limit)
-        .drop("_utility")
+    ordinal = rows.with_columns(
+        _utility=pl.col("formula_posterior") / (pl.col("lane_rank").cast(pl.Float64) * (pl.col("lane_rank") + 1)),
     )
-    return {"round_robin": final(rows[np.asarray(picked, dtype=np.int64)]), "posterior_rank": final(ordinal)}
+    return {
+        "round_robin": _issue(rows[np.asarray(picked, dtype=np.int64)]),
+        "posterior_rank": _issue(_pick_score(ordinal, "_utility", limit).drop("_utility")),
+    }
+
+
+def allocate_scores(lanes: pl.DataFrame, offers: pl.DataFrame, *, limit: int = 512) -> dict[str, pl.DataFrame]:
+    """Merge source-adjusted scores, normalizing on each full issued lane prefix.
+
+    Conditional probabilities give all issued candidates in a lane its formula
+    probability mass regardless of unissued candidates. The raw diagnostic
+    retains the served score's cross-formula offsets.
+    """
+    rows = _allocation_rows(lanes, offers, limit)
+    if not rows.select(
+        pl.col("substructure_score").is_finite() & pl.col("formula_posterior").is_between(0., 1.),
+    ).to_series().fill_null(False).all():
+        raise ValueError("score allocation requires finite served scores and valid formula probabilities")
+    served = pl.col("substructure_score").cast(pl.Float64) / V7_LISTWISE_TEMPERATURE
+    centered = served - served.max().over(LANE)
+    log_p = pl.col("formula_posterior").cast(pl.Float64).log()
+    selected = rows.with_columns(
+        _centered=centered, _raw=log_p + served,
+    ).with_columns(
+        _conditional=log_p + pl.col("_centered") - pl.col("_centered").exp().sum().over(LANE).log(),
+    )
+    return {
+        name: _issue(_pick_score(selected, score, limit)
+                     .with_columns(joint_score=pl.col(score)).drop("_centered", "_raw", "_conditional"))
+        for name, score in (("conditional_prefix", "_conditional"), ("unnormalized_diagnostic", "_raw"))
+    }
 
 
 def _nomination(inputs: Inputs, root: Path, expected_prep: Path, exact_lanes: dict):
@@ -187,7 +233,8 @@ def _slope_parity(inputs, reference, base_prep, prep, requests, encoded, score_i
             "mean_abs_slope_delta": float(np.abs(a - b).mean()), "different_bits": int((a != b).sum())}
 
 
-def read(data: Path, reference: Path, prep: Path, encoded: Path, score: Path, out: Path) -> dict:
+def read(data: Path, reference: Path, prep: Path, encoded: Path, score: Path, out: Path,
+         *, score_merge: bool = False) -> dict:
     """Open truth only after both fixed-budget candidate policies have issued."""
     inputs = Inputs()
     base = _read(inputs, reference / "prep/prep.json")
@@ -201,7 +248,10 @@ def read(data: Path, reference: Path, prep: Path, encoded: Path, score: Path, ou
             or prepared["outputs"]["spectral-inputs.npz"] != base["outputs"]["spectral-inputs.npz"]
             or any(score_info["inputs"].get(name) != digest for name, digest in frozen_inputs.items())):
         raise ValueError("fixed-budget arms bind different physical or catalogue scoring inputs")
-    arms = allocate(requests, offers)
+    arms = (allocate_scores if score_merge else allocate)(requests, offers)
+    policies = SCORE_POLICIES if score_merge else POLICIES
+    if score_merge:
+        inputs.bind(Path(__file__))
     parity = _slope_parity(inputs, reference, base, prepared, requests, encoded, score_info)
 
     archive = data / H1.relative_to("data")
@@ -282,13 +332,16 @@ def read(data: Path, reference: Path, prep: Path, encoded: Path, score: Path, ou
             "queried_families": labels["family"].n_unique(), "queries": len(labels),
             "formula_lanes": len(requests), "lane_offers": len(offers), "shared_encoder_parity": parity,
             "formula_coverage": {name: len(frame) for name, frame in formula_qids.items()},
-            "policies": {
-                "round_robin": "posterior rank order, skip duplicate keys before yielding the lane turn",
-                "posterior_rank": "descending formula probability / (lane rank × (lane rank + 1))",
-            },
+            "policies": policies,
             "recall": reports, "inputs": inputs.digests,
-            "outputs": {f"{name}.parquet": receipt.file_digest(folder / f"{name}.parquet") for name in POLICIES},
+            "outputs": {f"{name}.parquet": receipt.file_digest(folder / f"{name}.parquet") for name in policies},
         }
+        if score_merge:
+            result["score_merge"] = {
+                "temperature": V7_LISTWISE_TEMPERATURE, "lane_prefix_cap": score_info["limit"],
+                "score": "source-adjusted V7; temperature borrowed from the V7 residual loss",
+                "normalizer_scope": "all issued distinct keys in each lane before the shared cutoff",
+            }
         receipt.write(folder / "manifest.json", result)
         folder.rename(out)
     return result
@@ -299,6 +352,7 @@ def main():
     commands = parser.add_subparsers(dest="stage", required=True)
     prep = commands.add_parser("prepare")
     late = commands.add_parser("read")
+    late.add_argument("--score-merge", action="store_true", help="replay the fixed temperature-8 score policies")
     for command, names in (
         (prep, ("reference", "panels", "formula", "out")),
         (late, ("data", "reference", "prep", "encoded", "score", "out")),

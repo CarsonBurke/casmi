@@ -36,8 +36,10 @@ PAIR_SCHEMA = {"spectrum_row": pl.Int64, "foreign_row": pl.Int64, "foreign_precu
 
 
 def predict(queries: Path, spectra: Path, fitted: Path, features: Path, index: Path, out: Path,
-            *, controls: bool = False) -> None:
+            *, controls: bool = False, prefix: int | None = None) -> None:
     """Predict from measured scan ordinals and immutable learned coefficients."""
+    if prefix is not None and (prefix < 1 or controls):
+        raise ValueError("a positive issuance prefix requires a prediction-only run")
     fit_path, feature_path = fitted / "manifest.json", features / "manifest.json"
     fit = read_json(fit_path)
     tape = read_json(require_digest(feature_path, fit["inputs"]["features"]))
@@ -90,8 +92,10 @@ def predict(queries: Path, spectra: Path, fitted: Path, features: Path, index: P
                 frames, _, _, _ = _batch(part, scans_part, no_foreign, spectra, mass, formula, name, workers)
                 block = frames.get("right")
             if block is not None and block.height:
-                scores.append(_score(block.sort("pool", "qid", "abs_ppm", "formula"),
-                                     model, "fitted", columns, t, workers))
+                ranked = _score(block.sort("pool", "qid", "abs_ppm", "formula"), model, "fitted", columns, t, workers)
+                if prefix is not None:
+                    ranked = ranked.filter(pl.col("rank") <= prefix)
+                scores.append(ranked.select("qid", "formula", "score", "posterior", "rank"))
                 if controls:
                     precursor.append(block.select("qid", "formula", "abs_ppm")
                                      .sort("qid", "abs_ppm", "formula")
@@ -113,6 +117,8 @@ def predict(queries: Path, spectra: Path, fitted: Path, features: Path, index: P
         q.select("qid", "query_mass").write_parquet(dest / "queries.parquet")
         config = {"format": FORMAT, "rows": len(order), "queries": len(q), "ppm": PPM, "workers": workers,
                   "physical": before, "scope": scope.report()}
+        if prefix is not None:
+            config["prefix"] = prefix
         meta = receipt.receipt(src | {"code": Path(__file__)}, config)
         meta["outputs"] = {p.name: receipt.file_digest(p) for p in sorted(dest.iterdir())}
         receipt.write(dest / "prediction.json", meta)
@@ -124,6 +130,7 @@ def main() -> None:
     for name in ("queries", "spectra", "fitted", "features", "index", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--controls", action="store_true", help="seal right and exact mass-only ranks on the same menu")
+    parser.add_argument("--prefix", type=int, help="seal at most this many hypotheses per query")
     predict(**vars(parser.parse_args()))
 
 

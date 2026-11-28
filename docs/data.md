@@ -4551,3 +4551,17 @@ and the scorer writes 104,546 per-lane exact-key offers. The two merged output s
 fit at most 512 keys per query. `scripts.specworld.substructure_multiformula` builds
 the lane plan and computes the paired recall and arithmetic parity reads.
 [Manifest](../data/tmp/ranker_union_20261128/h1-multiformula/read/manifest.json).
+
+`data/tmp/ranker_union_20261128/formula-recipients/` stores signed physical scan
+ordinals for the 240,400 V4 query bags and 134 plateau bags, the native formula
+window census and the copy/family-safe reciprocal swap roles. `formula_picker_oof`
+projects, checks and issues the fold-specific formula prefixes while leaving the
+raw spectrum store untouched. The [role manifest](../data/tmp/ranker_union_20261128/formula-recipients/manifest.json)
+and [swap receipt](../data/tmp/ranker_union_20261128/formula-recipients/swap.json) bind the inputs.
+
+`data/tmp/ranker_union_20261128/physics-v5/fold[1-3]/` adds the other three
+physical complements at roughly 1.59–1.63 GB compressed each. Teacher `fitN`
+directories use the prepared partition and bind the fresh checkpoint and complete
+group/family ancestry. `v7-teachers/` holds the corresponding V7 precursor
+and continuation receipts. Fixed source doses and the ranker plateau have separate
+qualification.
