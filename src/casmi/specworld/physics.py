@@ -11,7 +11,7 @@ from torch.nn import functional as F
 
 from casmi.chem import ELECTRON, ELEMENT_INDEX, ELEMENT_MASSES
 from casmi.data.domains import DOMAIN_INDEX, DOMAINS
-from casmi.forward.data import MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES
+from casmi.forward.data import ITEMS, MATCH_ABS, MATCH_PPM, N_CARRIER, N_H, N_LOSS, N_PEAK_FEATURES
 from casmi.forward.model import LOGIT_CAP, NOISE_GATE_BOUND, ForwardConfig, PeakNoise
 from casmi.neuralms.isotopes import IsotopeEnvelope
 from casmi.specworld.contracts import MolBatch, MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
@@ -21,7 +21,7 @@ from casmi.specworld.ion_match import aggregate_ions, project_peak_credit
 N_ELEMENTS = len(ELEMENT_MASSES)
 HYDROGEN = ELEMENT_INDEX["H"]
 OXYGEN = ELEMENT_INDEX["O"]
-N_VARIANTS = 5 * 3 * 2
+V3_H_SHIFTS = 5
 SCAN_STRIDE = 65_536
 
 
@@ -141,12 +141,15 @@ class PaddedPeakNoise(PeakNoise):
 class HybridFragPhysics(nn.Module):
     """Standalone Module 2 operating on the shared MolState and SpecAnalogState."""
 
-    def __init__(self, cfg: SpecWorldConfig, width=64):
+    def __init__(self, cfg: SpecWorldConfig, width=64, *, head_version: int = 3):
         super().__init__()
         if width < 4 or width % 2:
             raise ValueError("physics width must be even and at least four")
+        if head_version not in (3, 4):
+            raise ValueError("physics head version must be 3 or 4")
         self.cfg = cfg
         self.width = width
+        self.head_version = head_version
         self.frag_key = nn.Linear(cfg.d_model, width, bias=False)
         self.cut_cascade = CutCascadeEncoder(cfg.d_model, width)
         self.acquisition = nn.Sequential(nn.Linear(N_ELEMENTS + 8, width), nn.SiLU(), nn.Linear(width, width))
@@ -155,20 +158,29 @@ class HybridFragPhysics(nn.Module):
         self.offset_ppm = nn.Parameter(torch.zeros(len(DOMAINS), 2))
         self.log_sigma_ppm = nn.Parameter(torch.full((len(DOMAINS),), math.log(4.)))
         self.log_sigma_abs = nn.Parameter(torch.tensor(math.log(5e-4)))
-        self.fragment_bias = nn.Linear(width, 1)
-        self.variant = nn.Linear(width, N_VARIANTS)
-        self.modulate = nn.Linear(width, width)
-        self.peak_noise = PaddedPeakNoise(ForwardConfig(d_model=width, noise_dim=24, noise_layers=1))
-        items = torch.arange(N_VARIANTS)
-        self.register_buffer("carrier_ix", items.remainder(2), persistent=False)
-        self.register_buffer("h_shift", items // 6 - 2, persistent=False)
-        self.register_buffer("water_loss", items // 2 % 3, persistent=False)
-        self.atom_key = nn.Linear(cfg.d_model, width, bias=False)
-        self.peak_query = nn.Linear(cfg.d_model, width, bias=False)
-        self.atom_value = nn.Linear(cfg.d_model, width, bias=False)
+        if head_version == 3:
+            self.fragment_bias = nn.Linear(width, 1)
+            self.variant = nn.Linear(width, V3_H_SHIFTS * N_LOSS * N_CARRIER)
+            self.modulate = nn.Linear(width, width)
+            self.peak_noise = PaddedPeakNoise(ForwardConfig(d_model=width, noise_dim=24, noise_layers=1))
+            self.atom_key = nn.Linear(cfg.d_model, width, bias=False)
+            self.peak_query = nn.Linear(cfg.d_model, width, bias=False)
+            self.atom_value = nn.Linear(cfg.d_model, width, bias=False)
+            self.register_buffer("frequencies", torch.logspace(-2.7, -.6, width // 2), persistent=False)
+        else:
+            self.modulate = nn.Linear(width, 2 * width)
+            nn.init.zeros_(self.modulate.weight)
+            nn.init.zeros_(self.modulate.bias)
+            self.item_hidden = nn.Sequential(nn.GELU(), nn.Linear(width, width), nn.LayerNorm(width), nn.GELU())
+            self.variant = nn.Linear(width, ITEMS)
+            self.peak_noise = PaddedPeakNoise(ForwardConfig(d_model=width))
+        n_h = V3_H_SHIFTS if head_version == 3 else N_H
+        items = torch.arange(n_h * N_LOSS * N_CARRIER)
+        self.register_buffer("carrier_ix", items.remainder(N_CARRIER), persistent=False)
+        self.register_buffer("h_shift", items // (N_LOSS * N_CARRIER) - n_h // 2, persistent=False)
+        self.register_buffer("water_loss", items // N_CARRIER % N_LOSS, persistent=False)
         self.register_buffer("mass_table", torch.tensor(ELEMENT_MASSES), persistent=False)
         self.register_buffer("proton", F.one_hot(torch.tensor(HYDROGEN), N_ELEMENTS), persistent=False)
-        self.register_buffer("frequencies", torch.logspace(-2.7, -.6, width // 2), persistent=False)
         self.isotopes = IsotopeEnvelope()
 
     def validate_inputs(self, mol, spec, frag_mass, frag_mask, frag_valid, chemistry, geometry):
@@ -259,17 +271,32 @@ class HybridFragPhysics(nn.Module):
             acq = acq + self.acq_domain(self.domain(chemistry)).to(acq.dtype)
         s = scan_pmz.shape[1]
         peak_scan = peak_scan.clamp(0, s - 1)
+        # Collators already apply a square root to the raw peak intensities.
         w = spec.peak_intensity.float().clamp_min(0).masked_fill(~spec.peak_valid, 0.)
         totals = w.new_zeros((len(w), s)).scatter_add(1, peak_scan, w)
         w = w / totals.gather(1, peak_scan).clamp_min(1e-12)
         active = totals > 0
         return peak_scan, scan_pmz, w, acq, active
 
+    def ion_logits(self, frag_key, acquisition, exact_items):
+        if self.head_version == 3:
+            gate = self.modulate(acquisition).tanh()
+            state = frag_key[:, :, None] * (1 + gate[:, None, :, None])
+            logits = self.fragment_bias(state).float()
+            return logits + self.variant(state).float() if exact_items else logits
+
+        # As in Forward-v4, keep the acquisition perturbation and output logits in FP32.
+        with torch.autocast(frag_key.device.type, enabled=False):
+            scale, shift = self.modulate(acquisition.float()).chunk(2, -1)
+            state = frag_key[:, :, None].float() * (1 + scale[:, None, :, None].tanh()) + shift[:, None, :, None]
+        hidden = self.item_hidden(state)
+        with torch.autocast(frag_key.device.type, enabled=False):
+            logits = self.variant(hidden.float())
+        return logits if exact_items else logits.mean(-1, keepdim=True)
+
     def ions(self, frag_mass, frag_key, acquisition, frag_valid, chemistry):
         """Monoisotopic item geometry plus a factorized fixed isotope envelope."""
-        gate = self.modulate(acquisition).tanh()
-        state = frag_key[:, :, None] * (1 + gate[:, None, :, None])
-        logits = self.fragment_bias(state).float()
+        logits = self.ion_logits(frag_key, acquisition, chemistry is not None)
         if chemistry is None:
             mass = frag_mass.double()[:, :, None, :, None]
             valid = frag_valid[:, :, None, :, None]
@@ -301,7 +328,6 @@ class HybridFragPhysics(nn.Module):
             pmz = chemistry.scan_pmz[:, None, :, None, None]
             limit = pmz + (MATCH_PPM * 1e-6 * pmz).clamp_min(MATCH_ABS)
             valid = valid & (mass > 1.) & (mass <= limit)
-            logits = logits + self.variant(state).float()
             # H transfer and water loss preserve exactly the modeled C/S/Cl/Br counts.
             isotope = self.isotopes(carrier_counts.clamp_min(0))
             shifts = self.isotopes.shift.double() / z[..., None]
@@ -429,7 +455,9 @@ class HybridFragPhysics(nn.Module):
         else:
             atom_error = torch.zeros_like(mol.atom_mask, dtype=torch.float32)
         ll_2cut = self.calibrated_likelihood(spec, density, peak_scan, scan_pmz, w, acquisition, active, chemistry)
-        ll_unexplained = self.continuous(mol, spec, frag_mass, membership, peak_scan, scan_pmz, residual, w, active)
+        ll_unexplained = torch.zeros_like(ll_2cut)
+        if self.head_version == 3:
+            ll_unexplained = self.continuous(mol, spec, frag_mass, membership, peak_scan, scan_pmz, residual, w, active)
         valid_cand = mol.cand_valid
         ll_2cut = ll_2cut.masked_fill(~valid_cand, 0.)
         ll_unexplained = ll_unexplained.masked_fill(~valid_cand, 0.)

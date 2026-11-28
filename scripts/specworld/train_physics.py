@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -30,7 +31,11 @@ from scripts.forward_v3.report import within_query_spearman
 from scripts.frag_physics.roster import Inputs
 from scripts.iso_unified.evaluate import expected_rr, paired
 
+# Kept for callers that pin the historical protocol.
 FORMAT = "casmi-specworld-physics-v3"
+V4_FORMAT = "casmi-specworld-physics-v4"
+HEAD_VERSION = {FORMAT: 3, V4_FORMAT: 4}
+RESUME_FORMAT = "casmi-specworld-physics-resume-1"
 ENCODERS = "shared-MolTrunk-and-SpecAnalogTrunk"
 PANELS = ("w1", "np500-table", "np500-table_perm", "np500-k128", "h1-k128")
 FORWARD_COLUMN = "forward_v3_ll"
@@ -40,11 +45,11 @@ WARM_STEPS = 5
 
 
 class PhysicsComponent(nn.Module):
-    def __init__(self, cfg, width):
+    def __init__(self, cfg, width, *, head_version=3):
         super().__init__()
         self.mol_trunk = MolTrunk(cfg)
         self.spec_trunk = SpecAnalogTrunk(cfg)
-        self.physics = HybridFragPhysics(cfg, width=width)
+        self.physics = HybridFragPhysics(cfg, width=width, head_version=head_version)
 
     def emit(self, state, batch, rows=None, *, query=None, atom_map=False, fragments=None):
         mol, spec = batch.mol, batch.spec
@@ -138,7 +143,7 @@ def witness_summary(query):
     }
 
 
-def swap_report(swaps, scores):
+def swap_report(swaps, scores, *, perm_threshold=.095):
     names = ("np500-table", "np500-table_perm")
     guards = {}
     for arm in ("physics", "forward_v4", "exact_only"):
@@ -147,8 +152,9 @@ def swap_report(swaps, scores):
         mrr = scores[names[1]]["all"]["mrr_at_25"][arm]
         rho = stats["median_rho"]
         rho_pass = rho is not None and rho <= .15
-        guards[arm] = {"table_perm_mrr_at_25": mrr, **stats, "table_perm_pass": mrr <= .095,
-                       "joint_system_rho_pass": rho_pass, "pass": mrr <= .095 and rho_pass}
+        perm_pass = mrr <= perm_threshold
+        guards[arm] = {"table_perm_mrr_at_25": mrr, **stats, "table_perm_threshold": perm_threshold,
+                       "table_perm_pass": perm_pass, "joint_system_rho_pass": rho_pass, "pass": perm_pass and rho_pass}
     return guards
 
 
@@ -200,28 +206,136 @@ def report_sizes(batch):
     }
 
 
-def encoder_cost(batch, cfg):
-    """Major train-step FLOPs for the shared attention blocks, including backward."""
+def encoder_cost(batch, cfg, width):
+    """Major v4 projection FLOPs including backward, excluding the unused spectrum trunk."""
     mol = batch.real.mol
     real, wrong = batch.real.spec, batch.wrong.spec
     d = cfg.d_model
-
-    def cost(lengths, layers):
-        return 3 * layers * (24 * d * d * lengths.sum() + 4 * d * np.square(lengths).sum())
-
     atom_lengths = mol.atom_mask.sum(-1).numpy()
-    peak_lengths = np.r_[real.peak_valid.sum(-1).numpy(), wrong.peak_valid.sum(-1).numpy()]
-    live = cost(atom_lengths, cfg.mol_layers) + cost(peak_lengths, cfg.spec_layers)
     atom_capacity = np.full(atom_lengths.size, mol.atom_mask.size(-1))
-    peak_capacity = np.repeat(
-        [real.peak_valid.size(-1), wrong.peak_valid.size(-1)],
-        [real.peak_valid.size(0), wrong.peak_valid.size(0)],
-    )
-    padded = cost(atom_capacity, cfg.mol_layers) + cost(peak_capacity, cfg.spec_layers)
+
+    def molecule(lengths):
+        return 3 * cfg.mol_layers * (24 * d * d * lengths.sum() + 4 * d * np.square(lengths).sum())
+
     pooling = 6 * d * mol.frag_mask.numel()
-    return {"encoder_live_gflops": float(live) / 1e9, "encoder_padded_gflops": float(padded + pooling) / 1e9,
-            "wrong_peaks": int(wrong.peak_valid.sum()), "wrong_active": int((batch.wrong_valid.sum(-1) >= 2).sum()),
-            "wrong_shape": list(wrong.peak_valid.shape)}
+    fragment_slots = mol.frag_valid.numel()
+    live_fragments = int(mol.frag_valid.sum())
+    active = batch.wrong_valid.sum(-1) >= 2
+    wrong_fragments = int(mol.frag_valid[batch.wrong_rows[active]].sum())
+    wrong_slots = batch.wrong_rows.numel() * mol.frag_valid[0].numel()
+    live_peaks = int(real.peak_valid.sum() + wrong.peak_valid.sum())
+    peak_slots = real.peak_valid.numel() + wrong.peak_valid.numel()
+    # Two cascade blocks, initial fragment projections, and one item MLP per scan.
+    fragment_cost = 6 * (22 * width * width + (d + min(width, 32) + 32) * width)
+    item_cost = 6 * width * (width + 42)
+    noise_cost = 6 * 2 * (3 * 128 * 4 * 128 + 4 * 128 * 128)
+    live_physics = fragment_cost * live_fragments + item_cost * (live_fragments + wrong_fragments) + noise_cost * live_peaks
+    padded_physics = fragment_cost * fragment_slots + item_cost * (fragment_slots + wrong_slots) + noise_cost * peak_slots
+    return {
+        "encoder_live_gflops": float(molecule(atom_lengths)) / 1e9,
+        "encoder_padded_gflops": float(molecule(atom_capacity) + pooling) / 1e9,
+        "physics_live_gflops": live_physics / 1e9, "physics_padded_gflops": padded_physics / 1e9,
+        "wrong_peaks": int(wrong.peak_valid.sum()), "wrong_active": int(active.sum()),
+        "wrong_shape": list(wrong.peak_valid.shape),
+    }
+
+
+def owner_partition(data, probe_owners):
+    """Reserve whole formulas so neither positives, same-formula rivals nor matched donors cross the split."""
+    size = len(data.owners)
+    if probe_owners == 0:
+        return None, np.empty(0, dtype=np.int64), {"train_owners": size, "probe_owners": 0}
+    if not 0 < probe_owners < size:
+        raise ValueError("the signed convergence probe must be smaller than the owner roster")
+    _, inverse, counts = np.unique(data.formulas, return_inverse=True, return_counts=True)
+    order = np.random.default_rng(2663).permutation(np.flatnonzero(counts <= probe_owners))
+    cumulative = counts[order].cumsum()
+    groups = order[cumulative <= probe_owners]
+    reserved = np.isin(inverse, groups)
+    train, probe = np.flatnonzero(~reserved), np.flatnonzero(reserved)
+    if not len(probe):
+        raise ValueError("the owner budget could not reserve a whole signed formula")
+    return train, probe, {
+        "train_owners": len(train), "probe_owners": len(probe), "probe_formulas": len(groups),
+        "probe_owner_sha256": hashlib.sha256(data.owners[probe].astype("<i8").tobytes()).hexdigest(),
+    }
+
+
+def make_train_plan(data, args):
+    train_rows, probe_rows, partition = owner_partition(data, args.probe_owners)
+    owner_visits = partition["train_owners"]
+    epoch_steps = math.ceil(owner_visits / args.batch_size)
+    budget = epoch_steps * args.epochs
+    plan = {
+        "schedule": "cosine", "batch_size": args.batch_size, "candidates": args.candidates,
+        "head_version": args.head_version, "physics_width": args.physics_width, "max_cuts": args.max_cuts,
+        "epochs": args.epochs, "min_epochs": args.min_epochs, "epoch_steps": epoch_steps,
+        "probe_patience": args.probe_patience, "probe_min_delta": args.probe_min_delta,
+        "lr": args.lr, "swap_weight": args.swap_weight, "caps": asdict(caps_from(args)),
+        "static_compile": args.static, "fragment_bucketing": args.head_version == 4, "partition": partition,
+    }
+    return train_rows, probe_rows, epoch_steps, budget, plan
+
+
+@torch.inference_mode()
+def score_probe(scorer, data, owner_rows, args, workers):
+    """Score the same measured acquisition per reserved owner at every epoch boundary."""
+    count = math.ceil(len(owner_rows) / args.batch_size)
+    batches = data.batches(args.batch_size, args.candidates - 1, count, caps=caps_from(args), workers=workers,
+                           owner_indices=owner_rows, bucket_fragments=args.head_version == 4)
+    total = torch.zeros(3, device="cuda", dtype=torch.float64)
+    visited = 0
+    try:
+        for batch in batches:
+            inputs = batch.real.to("cuda")
+            if not args.static:
+                mark_geometry(inputs, rows_vary=len(owner_rows) % args.batch_size != 0)
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                out = scorer(inputs)
+            score = out.ll_total.masked_fill(~inputs.mol.cand_valid, -torch.inf)
+            truth = score[:, :1]
+            beat = (score > truth).sum(-1)
+            ties = (score == truth).sum(-1)
+            positions = torch.arange(score.shape[1], device=score.device)[None]
+            rr = ((positions < ties[:, None]) / (1 + beat[:, None] + positions)).sum(-1) / ties
+            total += torch.stack((-out.ll_2cut[:, 0].double().sum(), rr.double().sum(),
+                                  ((beat == 0) / ties).double().sum()))
+            visited += score.shape[0]
+    finally:
+        batches.close()
+    nll, mrr, hit1 = (total / visited).tolist()
+    if visited != len(owner_rows) or not all(math.isfinite(x) for x in (nll, mrr, hit1)):
+        raise ValueError("signed convergence probe was incomplete or nonfinite")
+    return {"owners": visited, "nll": nll, "mrr": mrr, "hit1": hit1}
+
+
+def load_fit_checkpoint(path):
+    """Verify a final signed physics checkpoint and recover the exact fitted head protocol."""
+    digest = receipt.file_digest(path)
+    saved = torch.load(path, map_location="cpu", weights_only=True)
+    fit = json.loads(path.with_name("fit.json").read_text())
+    version = HEAD_VERSION.get(saved.get("format"))
+    if (version is None or saved["format"] != fit.get("format") or saved["encoders"] != ENCODERS
+            or fit["encoders"] != ENCODERS or fit["checkpoint"] != digest or "profile" in fit
+            or any(saved[k] != fit[k] for k in ("fit_binding", "config", "max_cuts", "physics_width"))
+            or saved["max_cuts"] != saved["fit_binding"]["max_cuts"]):
+        raise ValueError("physics checkpoint disagrees with its signed fit")
+    if version == 3:
+        valid = (saved["steps"] == fit["steps"]
+                 and saved["primary_acquisitions"] == fit["primary_acquisitions"] == fit["epoch_owner_visits"])
+    else:
+        selected, completed = fit["selected_epoch"], fit["completed_epochs"]
+        planned = fit["train_plan"]["epochs"]
+        valid = (fit["stop_reason"] in {"budget", "probe_plateau"}
+                 and (completed == planned or fit["stop_reason"] == "probe_plateau")
+                 and 1 <= selected <= completed <= planned and saved["selected_epoch"] == selected
+                 and saved["steps"] == selected * fit["train_plan"]["epoch_steps"]
+                 and fit["steps"] == completed * fit["train_plan"]["epoch_steps"]
+                 and saved["primary_acquisitions"] == selected * fit["epoch_owner_visits"]
+                 and fit["primary_acquisitions"] == completed * fit["epoch_owner_visits"])
+    if not valid:
+        raise ValueError("evaluation requires a completed signed owner-epoch fit")
+    return saved, fit, digest, version
 
 
 def train(args, scope):
@@ -229,91 +343,153 @@ def train(args, scope):
 
     setup_start = time.perf_counter()
     data = FitData(max_cuts=args.max_cuts)
+    train_rows, probe_rows, epoch_steps, budget, plan = make_train_plan(data, args)
+    owner_visits = plan["partition"]["train_owners"]
+    steps = min(PROFILE_STEPS + WARM_STEPS, epoch_steps) if args.profile else budget
     cfg = SpecWorldConfig()
-    model = PhysicsComponent(cfg, args.physics_width).cuda()
+    model = PhysicsComponent(cfg, args.physics_width, head_version=args.head_version).cuda()
     objective = torch.compile(Objective(model, args.swap_weight), dynamic=not args.static, fullgraph=True)
     parameters = list(model.parameters())
     optimizer = torch.optim.AdamW(parameters, lr=args.lr, weight_decay=.02, fused=True)
     ema = EMA(parameters, decay=.996)
     schedule = SimpleNamespace(lr=args.lr, min_lr_frac=.1)
-    limits = caps_from(args)
-    owner_visits = len(data.owners)
-    epoch_steps = math.ceil(owner_visits / args.batch_size)
-    steps = min(PROFILE_STEPS + WARM_STEPS, epoch_steps) if args.profile else epoch_steps
     warmup = max(1, round(.05 * epoch_steps))
     workers = max(1, min(3, compile_cache.grant() - 1))
-    stream = data.batches(args.batch_size, args.candidates - 1, steps, caps=limits, workers=workers)
+    if not args.resume:
+        args.out.mkdir(parents=True, exist_ok=False)
+    path = args.out / "last.pt"
+    start_step, consumed, prior_elapsed, stale = 0, 0, 0., 0
+    intervals, epochs = [], []
+    best = None
+    stop_reason = None
+    if args.resume:
+        saved = torch.load(path, weights_only=True, map_location="cpu")
+        if (saved["format"] != RESUME_FORMAT or saved["plan"] != plan or saved["fit_binding"] != data.binding
+                or saved["config"] != asdict(cfg)):
+            raise ValueError("resume state belongs to a different signed fit plan")
+        start_step, consumed = saved["steps"], saved["primary_acquisitions"]
+        if start_step % epoch_steps or consumed != (start_step // epoch_steps) * owner_visits:
+            raise ValueError("resume state is not a completed owner epoch")
+        model.load_state_dict(saved["model"], strict=True)
+        optimizer.load_state_dict(saved["optimizer"])
+        ema.load_state_dict(saved["ema"])
+        torch.set_rng_state(saved["rng"])
+        torch.cuda.set_rng_state(saved["cuda_rng"])
+        prior_elapsed, stale, best = saved["elapsed_s"], saved["stale"], saved["best"]
+        intervals, epochs, stop_reason = saved["intervals"], saved["epochs"], saved["stop_reason"]
+        del saved
+
+    run_steps = 0 if stop_reason else steps - start_step
+    # The prefetched loader does not pack any skipped owner batches on resume.
+    stream = data.batches(args.batch_size, args.candidates - 1, run_steps, caps=caps_from(args), workers=workers,
+                          owner_indices=train_rows, start_step=start_step, bucket_fragments=plan["fragment_bucketing"])
+    probe_scorer = torch.compile(model, dynamic=not args.static, fullgraph=True) if len(probe_rows) else None
     print(json.dumps({"setup_s": time.perf_counter() - setup_start, "binding": data.binding,
-                      "train_parameters": sum(x.numel() for x in parameters), "caps": asdict(limits),
-                      "epoch_steps": epoch_steps, "epoch_owner_visits": owner_visits,
-                      "loader_workers": workers}), flush=True)
+                      "train_parameters": sum(x.numel() for x in parameters), "train_plan": plan,
+                      "resume_step": start_step, "loader_workers": workers}), flush=True)
     profile = []
     train_started = time.perf_counter()
-    intervals = []
-    consumed = 0
-    for step in range(steps):
-        begin = time.perf_counter()
-        batch = next(stream)
-        consumed += batch.rank_valid.size(0)
-        wait_ms = 1000 * (time.perf_counter() - begin)
-        inputs = batch.to("cuda")
-        if not args.static:
-            mark_geometry(inputs.real, rows_vary=owner_visits % args.batch_size != 0)
-            mark_geometry(inputs.wrong, shared_molecules=True, rows_vary=True)
-            if inputs.wrong_rows.size(0) > 1:
-                torch._dynamo.mark_dynamic(inputs.wrong_rows, 0)
-                torch._dynamo.mark_dynamic(inputs.wrong_valid, 0)
-        for group in optimizer.param_groups:
-            group["lr"] = lr_at(step, epoch_steps, warmup, schedule)
-        timed = args.profile and step >= WARM_STEPS
-        if timed:
-            graphs_before = compiled_graphs()
-            start = torch.cuda.Event(enable_timing=True)
-            finish = torch.cuda.Event(enable_timing=True)
-            start.record()
-        optimizer.zero_grad(set_to_none=True)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            loss, values = objective(inputs)
-        loss.backward()
-        grad = torch.nn.utils.clip_grad_norm_(parameters, 5., foreach=True)
-        optimizer.step()
-        ema.update()
-        if timed:
-            finish.record()
-            finish.synchronize()
-            profile.append(report_sizes(batch.real) | encoder_cost(batch, cfg) | {
-                "cuda_ms": start.elapsed_time(finish), "wall_ms": 1000 * (time.perf_counter() - begin),
-                "loader_ms": wait_ms, "unique_compiled_graphs": compiled_graphs(),
-                "compiled_during_step": compiled_graphs() != graphs_before,
-            })
-        if step == 0 or (step + 1) % (5 if args.profile else 100) == 0 or step + 1 == steps:
-            losses = torch.cat((values, grad.detach().reshape(1))).tolist()
-            if not all(math.isfinite(x) for x in losses):
-                raise ValueError(f"nonfinite loss or gradient at update {step + 1}")
-            interval = dict(zip((*METRICS, "grad"), losses, strict=True)) | {
-                "step": step + 1, "wall_s": time.perf_counter() - train_started,
-                "unique_compiled_graphs": compiled_graphs(), "shape": report_sizes(batch.real)["shape"],
-            }
-            intervals.append(interval)
-            print(json.dumps(interval), flush=True)
-    stream.close()
-    if not args.profile and consumed != owner_visits:
-        raise RuntimeError(f"fit consumed {consumed} primary acquisitions for {owner_visits} signed owners")
+    completed_steps = start_step
+    try:
+        for step in range(start_step, start_step + run_steps):
+            begin = time.perf_counter()
+            batch = next(stream)
+            consumed += batch.rank_valid.size(0)
+            wait_ms = 1000 * (time.perf_counter() - begin)
+            inputs = batch.to("cuda")
+            if not args.static:
+                mark_geometry(inputs.real, rows_vary=owner_visits % args.batch_size != 0)
+                mark_geometry(inputs.wrong, shared_molecules=True, rows_vary=True)
+                if inputs.wrong_rows.size(0) > 1:
+                    torch._dynamo.mark_dynamic(inputs.wrong_rows, 0)
+                    torch._dynamo.mark_dynamic(inputs.wrong_valid, 0)
+            for group in optimizer.param_groups:
+                group["lr"] = lr_at(step, budget, warmup, schedule)
+            timed = args.profile and step >= WARM_STEPS
+            if timed:
+                graphs_before = compiled_graphs()
+                start = torch.cuda.Event(enable_timing=True)
+                finish = torch.cuda.Event(enable_timing=True)
+                start.record()
+            optimizer.zero_grad(set_to_none=True)
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                loss, values = objective(inputs)
+            loss.backward()
+            grad = torch.nn.utils.clip_grad_norm_(parameters, 5., foreach=True)
+            optimizer.step()
+            ema.update()
+            completed_steps = step + 1
+            if timed:
+                finish.record()
+                finish.synchronize()
+                profile.append(report_sizes(batch.real) | encoder_cost(batch, cfg, args.physics_width) | {
+                    "cuda_ms": start.elapsed_time(finish), "wall_ms": 1000 * (time.perf_counter() - begin),
+                    "loader_ms": wait_ms, "unique_compiled_graphs": compiled_graphs(),
+                    "compiled_during_step": compiled_graphs() != graphs_before,
+                })
+            epoch_end = completed_steps % epoch_steps == 0
+            if step == start_step or completed_steps % (5 if args.profile else 100) == 0 or epoch_end or completed_steps == steps:
+                losses = torch.cat((values, grad.detach().reshape(1))).tolist()
+                if not all(math.isfinite(x) for x in losses):
+                    raise ValueError(f"nonfinite loss or gradient at update {completed_steps}")
+                interval = dict(zip((*METRICS, "grad"), losses, strict=True)) | {
+                    "step": completed_steps, "wall_s": prior_elapsed + time.perf_counter() - train_started,
+                    "unique_compiled_graphs": compiled_graphs(), "shape": report_sizes(batch.real)["shape"],
+                }
+                intervals.append(interval)
+                print(json.dumps(interval), flush=True)
+            if args.profile or not epoch_end:
+                continue
+            epoch = completed_steps // epoch_steps
+            if consumed != owner_visits * epoch:
+                raise RuntimeError(f"fit consumed {consumed} primary acquisitions after {epoch} owner epochs")
+            with ema.applied():
+                if probe_scorer is not None:
+                    model.eval()
+                    try:
+                        probe = score_probe(probe_scorer, data, probe_rows, args, workers)
+                    finally:
+                        model.train()
+                else:
+                    probe = None
+                improved = (probe is None or best is None or probe["nll"] < best["probe"]["nll"] - args.probe_min_delta)
+                if improved:
+                    best = {"epoch": epoch, "probe": probe, "model": to_cpu(model.state_dict())}
+                stale = 0 if improved else stale + 1
+            stop_reason = ("budget" if epoch == args.epochs else
+                           "probe_plateau" if probe is not None and epoch >= args.min_epochs
+                           and stale >= args.probe_patience else None)
+            summary = {"epoch": epoch, "steps": completed_steps, "primary_acquisitions": consumed,
+                       "probe": probe, "selected_epoch": best["epoch"], "stop_reason": stop_reason}
+            epochs.append(summary)
+            print(json.dumps(summary), flush=True)
+            save_atomic(to_cpu({
+                "format": RESUME_FORMAT, "plan": plan, "fit_binding": data.binding, "config": asdict(cfg),
+                "model": model.state_dict(), "optimizer": optimizer.state_dict(), "ema": ema.state_dict(),
+                "rng": torch.get_rng_state(), "cuda_rng": torch.cuda.get_rng_state(),
+                "steps": completed_steps, "primary_acquisitions": consumed, "intervals": intervals, "epochs": epochs,
+                "elapsed_s": prior_elapsed + time.perf_counter() - train_started, "stale": stale, "best": best,
+                "stop_reason": stop_reason,
+            }), path)
+            if stop_reason:
+                break
+    finally:
+        stream.close()
     end = time.perf_counter()
     info = {
-        "format": FORMAT, "encoders": ENCODERS, "fit_binding": data.binding,
+        "format": V4_FORMAT, "encoders": ENCODERS, "fit_binding": data.binding,
         "config": asdict(cfg), "physics_width": args.physics_width, "swap_weight": args.swap_weight,
         "max_cuts": args.max_cuts,
-        "static_compile": args.static, "caps": asdict(limits), "steps": steps, "batch_size": args.batch_size,
-        "candidates": args.candidates, "loader_workers": workers, "primary_acquisitions": consumed,
-        "epoch_owner_visits": owner_visits,
-        "wall_s": end - setup_start, "train_elapsed_s": end - train_started,
-        "unique_compiled_graphs": compiled_graphs(), "intervals": intervals, "scope": scope.report(),
+        "static_compile": args.static, "caps": asdict(caps_from(args)), "steps": completed_steps,
+        "batch_size": args.batch_size, "candidates": args.candidates, "loader_workers": workers,
+        "primary_acquisitions": consumed, "epoch_owner_visits": owner_visits, "train_plan": plan,
+        "wall_s": end - setup_start, "train_elapsed_s": prior_elapsed + end - train_started,
+        "resume_step": start_step, "unique_compiled_graphs": compiled_graphs(),
+        "intervals": intervals, "scope": scope.report(),
         "allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
         "reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
         "source": receipt.source_digests(),
     }
-    args.out.mkdir(parents=True, exist_ok=False)
     if args.profile:
         info["profile"] = profile
         stable = [row for row in profile if not row["compiled_during_step"]]
@@ -322,17 +498,22 @@ def train(args, scope):
         info["median_stable_updates"] = len(stable)
         info["medians"] = {key: statistics.median(p[key] for p in stable)
                            for key in ("cuda_ms", "wall_ms", "loader_ms", "atoms", "fragments", "peaks",
-                                       "wrong_peaks", "wrong_active", "encoder_live_gflops", "encoder_padded_gflops")}
+                                       "wrong_peaks", "wrong_active", "encoder_live_gflops", "encoder_padded_gflops",
+                                       "physics_live_gflops", "physics_padded_gflops")}
         receipt.write(args.out / "profile.json", info)
         print(json.dumps(info["medians"]), flush=True)
-    else:
-        with ema.applied():
-            save_atomic({"format": FORMAT, "model": to_cpu(model.state_dict()),
-                         "config": asdict(cfg), "physics_width": args.physics_width, "fit_binding": data.binding,
-                         "steps": steps, "primary_acquisitions": consumed, "max_cuts": args.max_cuts,
-                         "encoders": ENCODERS}, args.out / "ema.pt")
-        info["checkpoint"] = receipt.file_digest(args.out / "ema.pt")
-        receipt.write(args.out / "fit.json", info)
+        return
+
+    if not stop_reason or best is None:
+        raise RuntimeError("the signed fit did not finish a complete owner epoch")
+    selected = best["epoch"]
+    save_atomic({"format": V4_FORMAT, "model": best["model"], "config": asdict(cfg),
+                 "physics_width": args.physics_width, "fit_binding": data.binding, "max_cuts": args.max_cuts,
+                 "steps": selected * epoch_steps, "primary_acquisitions": selected * owner_visits,
+                 "selected_epoch": selected, "encoders": ENCODERS}, args.out / "ema.pt")
+    info.update(epoch_reports=epochs, completed_epochs=completed_steps // epoch_steps, selected_epoch=selected,
+                stop_reason=stop_reason, checkpoint=receipt.file_digest(args.out / "ema.pt"))
+    receipt.write(args.out / "fit.json", info)
 
 
 @torch.inference_mode()
@@ -377,11 +558,13 @@ def eval_report(panel, rows):
     return witness_summary(result), result
 
 
-def chemistry_gates(panels):
+def chemistry_gates(panels, *, head_version=3):
     gates = {}
-    for panel, slice_name, target in (
-        ("w1", "all", .310), ("np500-table", "all", .600), ("h1-k128", "all", .215),
-    ):
+    targets = [("w1", .310), ("np500-table", .600), ("h1-k128", .220 if head_version == 4 else .215)]
+    if head_version == 4:
+        targets.append(("np500-k128", .600))
+    for panel, target in targets:
+        slice_name = "all"
         value = panels[panel][slice_name]["mrr_at_25"]["physics"]
         gates[panel] = {"slice": slice_name, "mrr_at_25": value, "threshold": target,
                         "pass": value is not None and value >= target}
@@ -391,18 +574,12 @@ def chemistry_gates(panels):
 def evaluate(args, scope):
     from scripts.specworld.physics_data import AUDIT, open_panel
 
-    checkpoint = receipt.file_digest(args.checkpoint)
-    saved = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
+    saved, fit, checkpoint, version = load_fit_checkpoint(args.checkpoint)
     fit_path = args.checkpoint.with_name("fit.json")
-    fit = json.loads(fit_path.read_text())
-    if (saved["format"] != FORMAT or saved["encoders"] != ENCODERS or fit["encoders"] != ENCODERS
-            or fit["checkpoint"] != checkpoint or saved["fit_binding"] != fit["fit_binding"]
-            or saved["steps"] != fit["steps"] or "profile" in fit or saved["max_cuts"] != fit["max_cuts"]
-            or not saved["primary_acquisitions"] == fit["primary_acquisitions"] == fit["epoch_owner_visits"]):
-        raise ValueError("evaluation requires the completed signed full-owner fit")
     max_cuts = saved["max_cuts"]
-    model = PhysicsComponent(SpecWorldConfig(**saved["config"]), saved["physics_width"]).cuda().eval()
+    model = PhysicsComponent(SpecWorldConfig(**saved["config"]), saved["physics_width"], head_version=version).cuda()
     model.load_state_dict(saved["model"], strict=True)
+    model.eval()
     del saved
     scorer = torch.compile(model, dynamic=not args.static, fullgraph=True)
     out = args.out
@@ -426,10 +603,10 @@ def evaluate(args, scope):
         query.write_parquet(query_path)
         paths.extend((path, query_path))
         print(json.dumps({name: summary}), flush=True)
-    swap = swap_report(slots, summaries)
-    gates = chemistry_gates(summaries)
+    swap = swap_report(slots, summaries, perm_threshold=.090 if version == 4 else .095)
+    gates = chemistry_gates(summaries, head_version=version)
     report = {
-        "format": FORMAT, "encoders": ENCODERS, "checkpoint": checkpoint, "panels": summaries, "swap_guard": swap,
+        "format": fit["format"], "encoders": ENCODERS, "checkpoint": checkpoint, "panels": summaries, "swap_guard": swap,
         "chemistry_gates": gates, "max_cuts": max_cuts,
         "pass": swap["physics"]["table_perm_pass"] and all(x["pass"] for x in gates.values()),
         "unique_compiled_graphs": compiled_graphs(), "scope": scope.report(),
@@ -458,14 +635,30 @@ def main():
     p.add_argument("--max-cuts", type=int, choices=(2, 3), default=3)
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--swap-weight", type=float, default=1.5)
+    p.add_argument("--epochs", type=int, default=4, help="maximum complete signed owner epochs")
+    p.add_argument("--min-epochs", type=int, default=2, help="earliest signed-probe plateau stop")
+    p.add_argument("--probe-owners", type=int, default=2048, help="budget of fitted-corpus owners reserved by formula")
+    p.add_argument("--probe-patience", type=int, default=1, help="complete epochs without a sufficient probe-NLL gain")
+    p.add_argument("--probe-min-delta", type=float, default=.01, help="required gain in signed-probe NLL per owner")
+    p.add_argument("--resume", action="store_true", help="continue the same signed fit from its durable last.pt")
     args = p.parse_args()
+    args.head_version = 4
     if min(args.batch_size, args.candidates, args.physics_width) < 1:
         p.error("batch size, candidate count and latent widths must be positive")
     if not math.isfinite(args.swap_weight) or args.swap_weight < 1.5:
         p.error("--swap-weight must be finite and at least 1.5")
     if args.static and min(args.atoms, args.fragments, args.peaks) <= 0:
         p.error("--static requires positive --atoms, --fragments, and --peaks")
-    if args.out.exists():
+    if not 1 <= args.min_epochs <= args.epochs or args.probe_owners < 0 or args.probe_patience < 1:
+        p.error("invalid owner epoch or convergence probe budget")
+    if not math.isfinite(args.probe_min_delta) or args.probe_min_delta < 0:
+        p.error("--probe-min-delta must be finite and nonnegative")
+    if not math.isfinite(args.lr) or args.lr <= 0:
+        p.error("--lr must be finite and positive")
+    if args.resume:
+        if args.profile or args.checkpoint or (args.out / "fit.json").exists() or not (args.out / "last.pt").is_file():
+            p.error("--resume requires an unfinished fit with a durable last.pt in --out")
+    elif args.out.exists():
         raise FileExistsError(args.out)
     if not os.getenv("MLQ_JOB_ID"):
         raise RuntimeError("SpecWorld CUDA work requires mlq and gpuscope")

@@ -185,8 +185,8 @@ def test_missing_query_and_padding_are_finite_and_neutral():
         assert (getattr(out, field.name) == 0).all()
 
 
-@pytest.mark.parametrize("with_chemistry", [False, True])
-def test_fixed_shapes_compile_once_when_peak_and_fragment_masks_change(with_chemistry, monkeypatch):
+@pytest.mark.parametrize(("with_chemistry", "version"), [(False, 3), (True, 3), (True, 4)])
+def test_fixed_shapes_compile_once_when_peak_and_fragment_masks_change(with_chemistry, version, monkeypatch):
     # Dynamo's host trace should not initialize CUDA to snapshot its RNG.
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     calls = []
@@ -196,7 +196,8 @@ def test_fixed_shapes_compile_once_when_peak_and_fragment_masks_change(with_chem
         return graph.forward
 
     torch._dynamo.reset()
-    model = torch.compile(HybridFragPhysics(CFG, width=8), backend=backend, fullgraph=True, dynamic=False)
+    model = torch.compile(HybridFragPhysics(CFG, width=8, head_version=version),
+                          backend=backend, fullgraph=True, dynamic=False)
     mol, spec, mass, member, valid = fixture()
     chemistry = None
     if with_chemistry:
@@ -304,3 +305,42 @@ def test_cut_and_parent_messages_change_ion_evidence_and_preserve_candidate_symm
     out.ll_2cut.sum().backward()
     force = model.cut_cascade.bond[0].weight.grad
     assert force is not None and force.isfinite().all() and force[1].norm() > 0
+
+
+def test_v4_full_ion_support_affine_head_and_exact_readout():
+    hydrogen = MONOISOTOPIC["H"]
+    neutral = 5 * MONOISOTOPIC["C"] + 4 * hydrogen
+    low = neutral - 2 * hydrogen - ELECTRON
+    high = neutral + 4 * hydrogen - ELECTRON
+    mol, spec, mass, member, valid = fixture((low, high, high + 13.))
+    mass = torch.full_like(mass, neutral)
+    counts = torch.zeros((*mass.shape, len(ELEMENTS)), dtype=torch.int16)
+    counts[..., ELEMENT_INDEX["C"]] = 5
+    counts[..., ELEMENT_INDEX["H"]] = 4
+    delta = torch.zeros(1, 1, len(ELEMENTS), dtype=torch.int16)
+    delta[..., ELEMENT_INDEX["H"]] = 1
+    chemistry = PhysicsChemistry(
+        counts, torch.zeros_like(spec.peak_mz, dtype=torch.long), torch.ones(1, 1, dtype=torch.long),
+        spec.precursor_mz[:, None], delta,
+    )
+    model = HybridFragPhysics(CFG, width=8, head_version=4)
+    assert model.variant.out_features == 42
+    assert model.peak_noise.peak_in.out_features == 128 and len(model.peak_noise.mlps) == 2
+    out = model(mol, spec, mass, member, valid, chemistry=chemistry)
+    out.ll_total.sum().backward()
+    affine_gradient = model.modulate.bias.grad
+    assert affine_gradient.isfinite().all()
+    assert (affine_gradient.unflatten(0, (2, model.width)).norm(dim=-1) > 0).all()
+
+    with torch.no_grad():
+        for param in model.parameters():
+            param.zero_()
+        chosen = (model.h_shift.abs() == 3) & (model.water_loss == 0) & (model.carrier_ix == 0)
+        model.variant.bias.fill_(-80.)
+        model.variant.bias[chosen] = 0.
+    exact = model(mol, spec, mass, member, valid, chemistry=chemistry)
+    abundance = NUCLIDES["C"][0][1] ** 5
+    torch.testing.assert_close(exact.peak_hit_prob[..., :2], torch.full((1, 2, 2), abundance / 2))
+    torch.testing.assert_close(exact.peak_hit_prob[..., -1], torch.zeros(1, 2), atol=1e-7, rtol=0)
+    torch.testing.assert_close(exact.ll_total, exact.ll_2cut, atol=0, rtol=0)
+    assert exact.atom_error.abs().max() > 0 and exact.peak_residual.abs().max() > 0
