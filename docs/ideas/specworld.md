@@ -61,3 +61,33 @@ All three scoring modules completed fast isolated component reads before joint t
 Failure locus: implementation (isolated component adapters: singleton bags & disabled analogs in core-v1; missing
 H-transfers & peak leakage in physics-v1; judge-v1 fed frozen physics-v1 without auxiliary IsoDiff loss or AF3
 Tanimoto regression)
+
+### 2026-11-27: Core v2 competitive and analog-enabled fit stopped after ranking plateau
+
+[Core v2](../experiments/2026-11-27_specworld_core-v2.md) gave every one of the 240,400 signed owners 16 distinct rivals and a copy-disjoint wrong-spectrum view. The fitted analog path used guarded measured nominations on 136,704 visits after radius dropout. The 20,034-step fit took 300.3 s. Final-window median ranking CE was 2.83012 against the K17 uniform reference of 2.83321, with median null loss .00295. The lead stopped evaluation before scores. No new held recall or SwapGuard number was measured.
+
+Failure locus: objective. Full supervision coverage did not prevent near-uniform training preference under the v2 null penalty. The observed losses are consistent with low score amplitude, with no direct slot-norm measurement.
+
+### 2026-11-27: Core v2b cosine learning gate
+
+[Core v2b](../experiments/2026-11-27_specworld_core-v2b.md) used unit slot/query directions, learned tau and detached relative-null variance on the v2 roles. Its final-100 median ranking CE was 2.81125 against the 1.80 gate and 2.83321 uniform reference. Raw vector norms grew while tau stayed near 16 and both score spreads remained below .08 in the final-window medians. The full fit and held read were withheld.
+
+Failure locus: objective. Removing raw norm shrinkage from retrieval scoring did not yield strong learned preference in the signed K17 diagnostic.
+
+### 2026-11-27: Core v2c covariance-only learning gate
+
+[Core v2c](../experiments/2026-11-27_specworld_core-v2c.md) replaced v2b's variance ratio with squared correlation on the same signed K17 prefix. At 500 steps, final-window median ranking CE reached 2.76448 and right-score SD .21239, missing the 1.80 and .50 gates. The covariance term passed the radial scale check. The full fit and held read were withheld.
+
+Failure locus: objective. Removing the incentive to shrink null-score amplitude increased the observed score spread, with limited rank learning on this prefix.
+
+### 2026-11-27: Held retrieval from the joint EMA
+
+The [step-4,000 joint EMA read](../experiments/2026-11-27_specworld_core-joint-read.md) evaluated 8.26M catalogue drawings. W1 donor-disjoint R@128 was .32166 versus core v1's .37264, with 53/111 versus 65/111 legacy-pruned recoveries overall. Same-checkpoint analog conditioning added .00409 to donor-disjoint R@128. The archived NP500 perm MRR .09193 passed, while the fixed-right replay .13318 and median rho .67875 failed.
+
+Failure locus: unexplained. The checkpoint paired lower recall with better but still insufficient wrong-spectrum behavior. The experiment changes joint supervision, budget and input conventions together, so it cannot identify a causal effect of the physics or judge gradients.
+
+### 2026-11-27: Core centered slot retrieval
+
+[Core centered](../experiments/2026-11-27_specworld_core-centered.md) applied a signed fit-only centering vector to a bilinear routed-slot score. Frozen initialization r² fell from .78254 to .51720 across 384 independent signed audit queries. Ranking stayed near uniform during 100 updates with rank loss alone. At 500 updates the final-window medians were CE 2.83519, right SD .09198 and r² .65290. The held read was withheld.
+
+Failure locus: unexplained. Global centering removed measurable common-mode correlation at initialization. The remaining correlation and weak learning leave the roles, candidate-space geometry and moving-reference effects unresolved.

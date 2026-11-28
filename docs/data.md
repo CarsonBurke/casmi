@@ -19,6 +19,27 @@ Conventions:
 - The mount is `noatime`, so access times say nothing. Staleness here comes from mtime and from a grep for
   readers.
 
+## SpecWorld supervised generator
+
+`data/tmp/specworld_generator_20261127/prepared/` (1.7 MiB) is the per-query action ledger built by
+`scripts/specworld/editor_data.py prepare`. `fit.parquet` names the measured V4 fit owners and their
+acquisitions. `menus.parquet` holds 1,024 fit queries and 1,143 blind W1 disjoint,
+NP500, and z_np queries, with at most 128 formula-compatible actions per query. Seed graphs and spectra
+address the existing V4 packed graph and measured-spectrum stores. Fit-only actions are filtered against
+the V4 key embargo. `prepare.json` binds the inputs and files. The generator fit, paired blind evaluation,
+and supervised confidence rollout export consume the ledger through a plan that also binds the shared
+SpecWorld checkpoint and NP500 acquisition store. [Generator record](experiments/2026-11-27_specworld_generator-v1.md)
+
+`data/tmp/specworld_generator_20261127/guarded_graft/rollouts/` holds the sampled measured offers (783 KiB
+Parquet plus manifest) from `scripts/specworld/editor_rollouts.py export`. The manifest binds the checkpoint,
+V4 fit and source drawings. The detached rows carry owner, seed slot, product SMILES and metric key, log
+probability, exact-key label, and Morgan Tanimoto target. `editor_rollouts.py fit-confidence` consumes each
+row group alongside its signed database frontier. [Generator record](experiments/2026-11-27_specworld_generator-v1.md)
+
+`data/tmp/specworld_generator_20261127/guarded_graft/confidence/` holds the trained native judge
+checkpoint (33 MiB) and manifest for this rollout export. The checkpoint includes the frozen shared
+model weights. [Generator record](experiments/2026-11-27_specworld_generator-v1.md)
+
 ## Guarded NP simulator inputs
 
 `data/tmp/simdata_20261124/guard-v2/` (17 MiB) holds an audited exact-key and acquisition embargo for the np500,
@@ -4153,3 +4174,27 @@ scores, exact-only and hybrid reads, and the .095 swap gate.
 ### SpecWorld Core v1
 
 `data/tmp/specworld_core_20261127/` holds about 26 MiB of Stage 1 fit and evaluation artifacts. `fit/{ema.pt,train.json}` binds the signed V4 roles, one pass over 240,400 owners, trunk config and sampled-list objective. `profile*/profile.json` and `usage.jsonl` retain compute and peak measurements. `eval/queries.parquet` records placement and incumbent retention for 3,390 frozen W1, NP500 and H1 queries over 8,261,601 catalogue drawings. Three `eval/*-k64.parquet` tapes carry the archived NP500 nomination reads and the fixed-right-slate permutation replay. Builders are `scripts.specworld.train_stage1` and `scripts.specworld.evaluate_stage1`. No permanent catalogue slot cache was built. [Experiment](experiments/2026-11-27_specworld_core-v1.md)
+
+### SpecWorld Core v2 stopped evaluation
+
+`data/tmp/specworld_core_v2_20261127/` (26 MiB) contains the signed-fit final EMA and update log, the guarded analog role and held coverage audits, launcher resource receipts, and file digests. `scripts.specworld.train_stage1 --arm v2` reads original signed V4 rows and guarded K32 writer nominations in place. `scripts.specworld.evaluate_stage1` opened five held acquisition views and cached their donor atom latents in device memory. The cancelled job wrote no score arrays. [Record](experiments/2026-11-27_specworld_core-v2.md)
+
+### SpecWorld Core v2b learning gate
+
+`data/tmp/specworld_core_v2b_20261127/` (36 KiB before resource and checksum receipts) retains `probe/train.json`, the signed V4 binding and logged score-spread, vector-norm and ranking diagnostics for 500 actual fit updates. `scripts.specworld.train_stage1 --arm v2b --probe` built the report. The failed gate produced no EMA or held score arrays. [Record](experiments/2026-11-27_specworld_core-v2b.md)
+
+### SpecWorld Core v2c covariance-only learning gate
+
+`data/tmp/specworld_core_v2c_20261127/` contains the signed 500-update `probe/train.json` (33 KiB), usage receipt and digests. The report records role binding, ranking CE, right and null score spread, and covariance diagnostics from `scripts.specworld.train_stage1 --arm v2c --probe`. The failed gate produced no EMA or held tape. [Record](experiments/2026-11-27_specworld_core-v2c.md)
+
+### SpecWorld joint EMA whole-slice retrieval
+
+`data/tmp/specworld_core_joint_read_20261127/` contains 1.4 MiB of held tapes plus usage and digests. `scripts.specworld.evaluate_stage1` loads the shared towers from the step-4,000 joint EMA and writes `eval/queries.parquet` with 3,390 signed query placements, paired no-analog placements and the frozen W1 pruning flags. The three NP500 K64 tapes retain archive and fixed-right replay scores. `eval/report.json` records the input bindings and aggregate metrics. No catalogue graph or slot cache was written. [Record](experiments/2026-11-27_specworld_core-joint-read.md)
+
+### SpecWorld Generator v1
+
+`data/tmp/specworld_generator_20261127/` holds the shared model retry and the one-shot generator experiment. The signed preparation writes a measured fit ledger and bounded action menus for V4 fit and the three blind panels. It uses existing molecular, metric-key and physical acquisition stores. The plan binds the preparation, provider and shared checkpoint. The supervised fitter writes an editor checkpoint, and the confidence exporter writes detached fit offers, exact-key labels, Morgan similarity and custody digests. The joint confidence reader consumes that export. Builders are `scripts.specworld.editor_data`, `train_editor` and `editor_rollouts`. [Experiment record](experiments/2026-11-27_specworld_generator-v1.md)
+
+### SpecWorld Core centered learning gate
+
+`data/tmp/specworld_core_centered_20261127/` retains the 500-update signed role and initialization audit report `probe/train.json` (about 36 KiB), the usage receipt and digests. `scripts.specworld.train_stage1 --arm centered --probe` built the report. There is no persistent reference cache, EMA or held score tape from this failed gate. [Record](experiments/2026-11-27_specworld_core-centered.md)

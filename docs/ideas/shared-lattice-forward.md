@@ -1,7 +1,7 @@
 ---
 idea: shared-lattice-forward
 title: Shared-lattice structure-conditioned forward model
-status: building
+status: open
 since: 2026-11-27
 pitch: calibrated intensities over the precursor formula's subformula lattice, shared by every candidate of a query, with structure the only path into the logits
 topics: forward-model, architecture
@@ -48,5 +48,12 @@ with the lattice side shared across the query.
 ### 2026-11-27: LatticeFrag-v1 built (codex worker, `.worktrees/latticefrag`, f0119272)
 
 Built from this design; not yet evaluated.
+
+Failure locus: pending
+
+
+### 2026-11-27: LatticeFrag-v1 stopped unevaluated; isotope and adduct parts folded into physics v3
+
+LatticeFrag-v1 was not run after the architecture consolidated into SpecWorld; its isotope convolution and adduct/charge-carrier ideas were folded into SpecWorld `HybridFragPhysics v3` (`28101`/`28102`), while the full shared precursor subformula lattice + learned neutral-loss closure remains untested.
 
 Failure locus: pending
