@@ -16,7 +16,13 @@ import torch
 
 from casmi import receipt, usage
 from casmi.aligned.feedback_contract import require_digest
-from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_blocking_sync
+from casmi.cuda_graph import (
+    GraphedForward,
+    StaticBatch,
+    compile_static,
+    use_blocking_sync,
+    use_expandable_segments,
+)
 from casmi.e2s.gpumatch import RaggedModel, expand
 from casmi.e2s.kpack import (
     Costs,
@@ -430,8 +436,9 @@ def prepare(args):
     checkpoint = finish["checkpoint"]
     if checkpoint["sha256"] != CHECKPOINT:
         raise ValueError("the hybrid requires the immutable stock v5 checkpoint")
-    device = training_device()
+    use_expandable_segments()
     use_blocking_sync()
+    device = training_device()
     vocab = tuple(saved["config"]["adducts"])
     model = PackedHybridFragPhysics(ForwardConfig(**saved["config"]["model"])).to(device).eval()
     model.load_state_dict(saved["weights"], strict=True)

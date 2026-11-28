@@ -69,3 +69,14 @@ reduction. Predict 20–65 CUDA-s, with up to 420 s for remaining cold
 compilation and CUDA capture. Declare 13 GiB VRAM, 8 GiB scope and
 9 GiB mlq host, four CPUs with two compiler workers, and 510 s admitted
 wall. No sampled checkpoint is eligible for held replay.
+
+The first 28943 attempt stopped before CUDA work because blocking
+synchronization was set after the device opened. Initialize allocator
+and scheduling flags before selecting the device, and retry the
+same profile. Its dependent jobs were skipped by the queue.
+
+Retain the full-lane frozen replay dependencies on the corrected
+profile. The historical five-panel isotope replay used up to 5.02 GiB
+host anon and 691 s including first-use compiles, so give that lane
+7 GiB mlq host, 6 GiB scope and 590 s wall. The output dimensions and
+checkpoint stay fixed.
