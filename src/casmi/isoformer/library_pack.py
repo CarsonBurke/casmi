@@ -356,7 +356,7 @@ def pack_live_library(
     Candidate drawings contribute structure features after the donor slots are fixed.
     The returned paths and manifest digest are the shared scorer's library inputs.
     """
-    from casmi.isoformer.serve import KEY, select_slate
+    from casmi.isoformer.serve import KEY, MAX_CANDIDATES, select_slate
     from casmi.omni.startup import file_identity
 
     peak_width = _peak_width(donor_width, peak_width)
@@ -383,7 +383,7 @@ def pack_live_library(
 
     candidates = pl.read_parquet(native["native/table.parquet"], columns=[*KEY, "formula", "row", "ok"])
     queries = pl.read_parquet(native["native/queries.parquet"], columns=["qid", "spectra"])
-    rows, _, _ = select_slate(candidates, queries, pl.read_parquet(slate), False)
+    rows, _, _ = select_slate(candidates, queries, pl.read_parquet(slate), False, max_candidates=MAX_CANDIDATES)
     bags = (queries.cast({"qid": rows.schema["qid"]}).join(rows.select("qid").unique(), on="qid", how="semi")
             .rename({"qid": "bag_id"}).with_columns(pl.col("spectra").list.sort()).sort("bag_id"))
     ordered, drawings = _live_drawings(rows, proposals)
