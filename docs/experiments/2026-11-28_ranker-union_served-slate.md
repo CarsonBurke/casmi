@@ -130,3 +130,19 @@ chemistry protocol requires the full 2,750-query W1 population and
 reads the instrument-matched regime. A W1-disjoint report cannot be
 used as that gate by assigning zeros to the other queries.
 [Release panel protocol](../../data/tmp/kaggle_v8_20261128/protocol_panel/report.json).
+
+The NP500 archive confirms the nomination blocker directly. All
+43,359 readable primary draws across 500 queries have the truth
+formula, so it cannot supply a blind first legacy formula.
+The signed 3,569 physical scans are available for a fresh
+pre-Stage-2 replay. A 10 ppm neutral-mass index census has
+33,850 hypothesis lanes, 2.31M isomer drawing/query pairs and
+14.55M drawing/acquisition pairs before legacy library, guided
+generation or model features. This is a catalogue proxy for
+work, not an exact runtime. A fresh replay must also close
+the independently unresolved processed-copy exclusions.
+
+Physics-v6's first lattice fit stopped before held-loss
+plateau, and its held scoring prerequisite did not seal. A
+fold-safe Physics-v6 score tape remains unavailable.
+[Physics-v6 record](2026-11-28_specworld_physics-v6-lattice.md).

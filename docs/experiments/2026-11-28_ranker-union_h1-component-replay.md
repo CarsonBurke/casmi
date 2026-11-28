@@ -132,3 +132,57 @@ candidate-relative pair values and exact/substructure flags
 match the archived values bit for bit. Forward job 28735 depends
 on the signed Physics complement completing.
 [Donor projection](../../data/tmp/ranker_union_20261128/h1-component-replay/library/manifest.json).
+
+### Archived Stage-2 overlap admission
+
+Read the 9,107 archived legacy Stage-2 scores on exact
+query/key/drawing matches. Score the identical partial slate
+with Physics. Retain the full 154-query denominator and the
+overlap's recall. Predict the point gap is within .03 in
+either direction. Because the legacy model calculated these
+values in its original parent context, label this read as
+archived support. Stage2-v5.3 still needs native feature
+issuance on every new candidate. Budget 1–6 CPU-s, two CPUs,
+1.5 GiB cap and no GPU.
+
+CPU 28743 measured .56841 for Physics-v5 and .56738 for the
+archived legacy Stage-2 scores on the 9,107 shared drawings.
+The matched difference is +.00103 [−.04170,+.04278], with
+117/154 truths in the shared support. The read used 6 lease
+seconds and .57 GB peak anon.
+[Exact drawing overlap](../../data/tmp/ranker_union_20261128/h1-component-replay/legacy-stage2-overlap.json).
+
+Predict Forward-v4.0 MRR@25 .55–.62 on the complete H1 V7 slate.
+The prior K128 H1 difference favored Forward-v4.0, while the
+current candidate distributions differ enough that a clear
+ranker ordering may move. Compare architectures on this exact
+replay and retain a separate partial archive comparison.
+
+### E2E capacity check
+
+The release owner's 24-query tiled K128 parity run (28714)
+preserved the top four on those archived slate queries.
+Its 9.28 GiB reserved device
+peak applies only to that measured K128 case. The subsequent
+wide W1 lifetime run (28723) exhausted the 13 GiB PyTorch
+allocator on a 1,024 MiB readout gather. It used 13.5 GiB
+device memory before stopping. The H1 fixed comparison has
+a larger maximum tile. Its signed shapes and donors are
+ready, with the full E2E replay awaiting the release
+qualification.
+
+### Forward backend correction
+
+Inspection of job 28735's environment found that it had not
+enabled `CASMI_FORWARD_RAGGED_FP16`, although the registered
+resident timing reference used it. The comparator now explicitly
+enables the release's ragged FP16 backend. If the initial dense
+read misses its cap, retry once on that measured backend with
+the same signed physical roster, 3 GiB host, 3.5 GiB VRAM,
+two CPUs, and 450 s. The initial attempt cannot establish the
+qualified backend's runtime.
+
+Dense job 28735 reached the registered 450 s cap and emitted
+no score tape. Corrected ragged FP16 job 28755 was submitted
+at the same priority and caps. No change was made to the
+stock checkpoint, candidate set or acquisitions.

@@ -75,3 +75,34 @@ is 25 MiB. The comparable H1 one-batch job took 10.6 s scoped
 including startup. Predict 10–25 scoped s and about 1.5 GiB anon
 and 1.5 GiB VRAM. Declare 2.25 GiB host, 1.75 GiB VRAM, two CPUs
 and 75 s. Queue at priority 2 after the H1 Forward job.
+
+GPU encoder 28738 is queued behind H1 Forward job 28735. After
+the signed slopes seal, score the 6,328,539 exact right drawing
+pairs with the shared vocabulary, frozen source coefficients and
+739 key exclusions. The previously measured V7 score rate
+gives about 40 s of pair arithmetic. Key frontier resolution
+and Parquet output add work for at most 676,380 unique offers.
+Predict 40–300 s wall, 200–600 CPU-s and up to 2.5 GiB anon.
+Declare 3.5 GiB host, four CPUs and 380 s through cpujob.
+The late-label recall read uses projected exact-key hits and
+the immutable chemistry reference, predicting 3–15 CPU-s,
+less than 1 GiB anon, two CPUs and 1.5 GiB cap.
+
+The dense H1 Forward attempt timed out. Its dependent 28738
+was skipped before start. Encoder 28756 has the same declared
+budget and waits for corrected H1 Forward job 28755 to reach
+a terminal state.
+
+### Writer V5 archive scope
+
+The proven blind score tape comes from an 892-query decode.
+That roster selected parent misses, pruned truths and sampled
+present controls with W1 outcomes. The blind branches use
+label-free formula proposals within that roster. They do not
+supply the all-query serving policy requested for this line.
+After scoring the catalogue side, the archive can measure its
+incremental exact-key support on the covered queries with the
+whole 1,713-query denominator retained. A full writer replay
+requires a fresh label-free query roster, independent generation
+witnesses and the frozen blind formula/donor policy.
+[Writer V5 experiment](2026-11-27_writer-analog_w1-c3-rescue-v5-24k.md).

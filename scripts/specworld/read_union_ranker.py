@@ -32,9 +32,9 @@ def read(args):
         keys = ["qid", "metric_key", "isomer_row"]
         slate = table("slate").select(keys).sort(keys)
         names = [name for name, _, _ in args.score]
-        if (len(set(names)) != len(names) or not {"physics", "e2e"}.issubset(names)
+        if (len(set(names)) != len(names) or len(names) < 2 or "physics" not in names
                 or {"blend", "candidate"}.intersection(names)):
-            raise ValueError("component read needs distinct Physics and E2E score tapes")
+            raise ValueError("component read needs a Physics tape and at least one distinct comparator")
         controls = {}
         for arm, path, column in args.score:
             rows = table(f"score:{arm}", Path(path)).select(
@@ -43,8 +43,13 @@ def read(args):
             if not rows.select(keys).equals(slate):
                 raise ValueError(f"{arm}: component tape changed the exact fixed drawing slate")
             controls[arm] = rows.select("qid", "metric_key", "score")
-        report = paired_report(roster, fixed_score_blend(controls["physics"], controls["e2e"]), controls,
-                               cohort=args.cohort, draws=5000)
+        if "e2e" in controls:
+            candidate = fixed_score_blend(controls["physics"], controls["e2e"])
+            component = "equal-weight query-z Physics and E2E"
+        else:
+            candidate = controls.pop("physics")
+            component = "physics"
+        report = paired_report(roster, candidate, controls, cohort=args.cohort, draws=5000)
     elif args.panel == "np500-swapguard":
         candidate = table("candidate")
         report = swapguard_report(roster, candidate, table("perm"), table("matched_wrong"))
@@ -60,7 +65,7 @@ def read(args):
         )
     output = {"panel": args.panel, "inputs": bound, "report": report}
     if args.panel == "components":
-        output.update(cohort=args.cohort, candidate="equal-weight query-z Physics and E2E")
+        output.update(cohort=args.cohort, candidate=component)
     receipt.write(check_unsealed(args.out), output)
 
 
