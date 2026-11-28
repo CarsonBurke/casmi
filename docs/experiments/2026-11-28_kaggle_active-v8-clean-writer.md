@@ -3,7 +3,7 @@ date: 2026-11-28
 line: kaggle
 arm: active-v8-clean-writer
 status: running
-result: 'Clean K16 adds .09846 [.07922,.12296] weighted proposal recall on 881 masked timsTOF W1 disjoint queries. 400-query 5090 FP16 issuance 145.68 s. Ranked contrast and physical T4 time pending.'
+result: 'Clean K16 gains weighted W1-disjoint OOF MRR@25 +.01373 [.00446,.02289] versus archived v5.3. 400-query 5090 FP16 issuance 145.68 s. Issued v7-fix comparison and physical T4 time pending.'
 topics: kaggle-serving, writer, generation, speed, eval-protocol
 scratch: data/tmp/kaggle_v8_20261128/runtime/v5-issuance/clean-v8
 ---
@@ -93,3 +93,22 @@ The pre-link hashes bind the exact staged bytes. A fresh
 reflink build in MLQ 29104 reproduced bundle SHA
 `6042680f71ecdfdca8e4ee1304cd77044c4c91b33425117de3d7cb4604129899`.
 The portable bundle and issuer use these byte receipts.
+
+### 2026-11-28: Family-held Stage-2 result
+
+The clean K16 append and ranker refit lifted chemistry-weighted
+MRR@25 from .80782 to .82156 on the frozen 1,713-query W1
+disjoint roster. The paired family-bootstrap delta was
++.01373 [.00446,.02289]. Newly reachable keys contributed
++.02516 and shared-key ordering contributed −.01143
+[−.01954,−.00430]. This uses the archived Stage2-v5.3
+family-OOF control and expected ties. The released .518
+v7-fix policy is still the control for the board forecast.
+
+The remaining comparison requires issued ranks on all 2,750
+W1 protocol IDs, including the 1,250 timsTOF primary queries.
+The 1,037 IDs outside the development roster remain unmeasured.
+The positive development interval leaves the board forecast,
+shuffle gates and full T4 timing open.
+[Ranker-union record](2026-11-28_ranker-union_clean-writer-reach-and-order.md) ·
+[Comparator scope](2026-11-28_ranker-union_latent-formula-top5.md)
