@@ -90,7 +90,7 @@ def np_menu(name, pack, roster, source, scans, bank, neighbors, path):
         z_np.require(FORMULAS, meta["outputs"]["formulas.parquet"])
         menu = pl.read_parquet(FORMULAS).filter(
             (pl.col("menu") == "fitted") & (pl.col("formula_rank") <= 3),
-        ).select("qid", "formula_rank", "formula")
+        ).select("qid", "formula_rank", "formula").join(roster.select("qid"), on="qid", how="semi")
     else:
         with torch.inference_mode():
             route, _, device = _cuda(CHECKPOINT.parent)
