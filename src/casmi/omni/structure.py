@@ -123,7 +123,8 @@ class FragmentEncoder(FragmentEncoding, nn.Module):
     def forward(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
         frag, glob = self.fragment_states(batch)
         if self.frag_proj is not None:
-            frag = self.fragment_context(self.frag_proj(frag), batch, glob)
+            frag = self.frag_proj(frag)
+            frag = self.fragment_context(frag, batch, glob)
         return frag, glob
 
 

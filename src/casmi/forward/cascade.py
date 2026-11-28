@@ -457,6 +457,7 @@ class CascadeContext:
             use_ragged = _can_ragged_fp16(dev, head_dim)
             if use_ragged:
                 ragged_plan = run_attention_plan(run, valid, n_mols + sl // chunk_len)
+                geo_feat = geo_feat.to(torch.float16)
             mask = run_block_mask(run, same_run) if can_flex and not use_ragged else None
             dag_nb, dag_idx = None, None
             sdpa_plan = None if can_flex or use_ragged else _build_packed_sdpa_plan(run, valid=valid)
@@ -796,10 +797,12 @@ class FragmentCascadeBlock(nn.Module):
         h = self.ln1(x).to(act)
         local_feat = _local_competition(h, ctx, dev, act)
         x = x + self.local_out(F.gelu(self.local_in(local_feat))).float()
+        del h, local_feat
 
         # 2. Pure BF16 intra-molecule cascade self-attention
         h2 = self.ln2(x).to(act)
         q, k, v = self.qkv(h2).view(N, 3, H, hd).permute(1, 2, 0, 3)[:, None].unbind(0)
+        del h2
         if self.exact_dag == "hybrid":
             assert ctx.geo_feat is not None
             geo = ctx.geo_feat.to(act)
@@ -819,9 +822,9 @@ class FragmentCascadeBlock(nn.Module):
         elif not self.exact_dag:
             assert ctx.geo_feat is not None
             geo = ctx.geo_feat.to(act)
-            dq = self.geo_q(geo).view(N, H, hd).transpose(0, 1)[None]
-            dk = self.geo_k(geo).view(N, H, hd).transpose(0, 1)[None]
-            q, k = q + dq, k + dk
+            q = q + self.geo_q(geo).view(N, H, hd).transpose(0, 1)[None]
+            k = k + self.geo_k(geo).view(N, H, hd).transpose(0, 1)[None]
+            del geo
         if self.qk_norm:
             q, k = F.rms_norm(q, (hd,)).to(v.dtype), F.rms_norm(k, (hd,)).to(v.dtype)
         if not self.exact_dag and self.ssmax and ctx.log_n_ratio is not None:
@@ -850,10 +853,16 @@ class FragmentCascadeBlock(nn.Module):
                 )
             else:
                 a = _cpu_run_attention(q, k, v, ctx.run, valid=ctx.valid, plan=ctx.sdpa_plan)
+        del q, k, v
         x = x + self.out(a[0].transpose(0, 1).reshape(N, d)).float()
+        del a
 
         # 3. Pre-norm FFN (FP32 residual add; chunk-checkpoint huge padded batches outside compile to cap FFN VRAM)
         if N > 262144 and not torch.compiler.is_compiling():
+            if not torch.is_grad_enabled():
+                for xs in x.split(262144):
+                    xs.add_(self.ffn(self.ln3(xs).to(act)).float())
+                return x
             chunks = []
             use_ckpt = torch.is_grad_enabled() and x.requires_grad
             for s in range(0, N, 262144):
