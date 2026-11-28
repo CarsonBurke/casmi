@@ -271,9 +271,10 @@ def _score_forward_live(
 
             if train_cfg.architecture != "graph":
                 raise ValueError("resident Forward serving requires the graph checkpoint architecture")
+            resident_profile = {} if profile else None
             ds = resident_batches(
                 store, spectra_store, shape, units, costs, device, max_peaks=train_cfg.max_peaks,
-                intensity_power=train_cfg.intensity_power, workers=workers,
+                intensity_power=train_cfg.intensity_power, workers=workers, profile=resident_profile,
             )
         else:
             collator = make_collator(spectra_store, shape, train_cfg)
@@ -315,6 +316,8 @@ def _score_forward_live(
                 "transfer_stream_s": round(sum(start.elapsed_time(copied) for start, copied, _ in events) / 1000, 2),
                 "model_stream_s": round(sum(copied.elapsed_time(done) for _, copied, done in events) / 1000, 2),
             }
+            if resident_forward:
+                details["resident"] = resident_profile
 
     gpu_infer_s = time.monotonic() - t_gpu
     peak_gib = torch.cuda.max_memory_reserved(device) / 2**30
@@ -943,6 +946,7 @@ def run_stage2_v7(
         )
         if profile_forward:
             print(f"Stage 2 Forward complete in {fwd_rep['wall_s']:.2f} s", flush=True)
+            print(json.dumps(fwd_rep, sort_keys=True), flush=True)
 
         # Engine 3: TreeCross-v7b-rag (T4-FP16 + full-bag LibrarySidecar RAG, zero repo corpus path!)
         tc_norag, tc_rag, tc_bi, tc_rep = _score_treecross_live(

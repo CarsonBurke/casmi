@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from math import prod
 from types import SimpleNamespace
 
@@ -54,7 +55,7 @@ def _graph_page(store: MolStore, rows: np.ndarray, threads: int, budget: int):
 
 def resident_batches(store: MolStore, spectra, shape: BatchShape, units, costs: np.ndarray, device, *,
                      max_peaks: int, intensity_power: float, workers: int,
-                     max_record_bytes: int = 128 << 20):
+                     max_record_bytes: int = 128 << 20, profile: dict | None = None):
     """Yield native Forward views and owners in the original PackedItems order.
 
     Each page gathers its distinct graphs in native formula order and expands the scheduled inputs on the GPU.
@@ -64,6 +65,7 @@ def resident_batches(store: MolStore, spectra, shape: BatchShape, units, costs: 
         return
     if max_record_bytes < 1 or workers < 1:
         raise ValueError("resident graph memory and worker count must be positive")
+    started = time.monotonic()
     m = np.fromiter((row for _, row, _ in units), dtype=np.int64, count=len(units))
     owners = np.fromiter((owner for owner, _, _ in units), dtype=np.int64, count=len(units))
     lengths = np.fromiter((len(ids) for _, _, ids in units), dtype=np.int64, count=len(units))
@@ -78,6 +80,10 @@ def resident_batches(store: MolStore, spectra, shape: BatchShape, units, costs: 
     if packed.mz.max(initial=0) >= SCALE / 2:
         raise ValueError("resident peak m/z exceeds the matching stride")
     resident_spectra = ResidentSpectra(packed, device)
+    if profile is not None:
+        profile.update(scan_setup_s=time.monotonic() - started, pages=0, page_setup_s=0.0, batch_attempts=0,
+                       split_attempts=0, edge_overflows=0, window_overflows=0, expansion_wall_s=0.0,
+                       first_expansion_s=0.0)
 
     capacity = 8 * shape.peaks
     ragged = ragged_shape(shape)
@@ -92,11 +98,22 @@ def resident_batches(store: MolStore, spectra, shape: BatchShape, units, costs: 
     def read(collator, mol_rows, scan_rows, scan_lengths, item_owners):
         try:
             desc, n = collator.descriptor_arrays(mol_rows, scan_rows, scan_lengths)
+            started = time.monotonic()
             fields, overflow = gpu_expand(collator.compact(torch.from_numpy(desc).to(device)))
             edges, windows = overflow.tolist()
+            if profile is not None:
+                elapsed = time.monotonic() - started
+                if profile["batch_attempts"] == 0:
+                    profile["first_expansion_s"] = elapsed
+                profile["batch_attempts"] += 1
+                profile["expansion_wall_s"] += elapsed
+                profile["edge_overflows"] += int(bool(edges))
+                profile["window_overflows"] += int(bool(windows))
             if edges or windows:
                 raise BatchOverflow("resident peak matching")
         except BatchOverflow:
+            if profile is not None:
+                profile["split_attempts"] += 1
             if len(mol_rows) == 1:
                 if len(scan_rows) <= 1:
                     raise
@@ -112,11 +129,15 @@ def resident_batches(store: MolStore, spectra, shape: BatchShape, units, costs: 
         yield {"views": fields, "owner": torch.from_numpy(np.repeat(item_owners, scan_lengths)), "n_spectra": n}
 
     for start, page_ends in _pages(store, m, pack_greedy(costs, shape.limits()), max_record_bytes):
+        started = time.monotonic()
         stop = int(page_ends[-1])
         rows, compact_rows = np.unique(m[start:stop], return_inverse=True)
         graph = _graph_page(store, rows, workers, max_record_bytes)
         collator = ResidentCollator(graph, resident_spectra, shape, device, window_capacity=capacity)
         del graph
+        if profile is not None:
+            profile["pages"] += 1
+            profile["page_setup_s"] += time.monotonic() - started
         for end in page_ends:
             yield from read(collator, compact_rows[:end - start], acquisitions[starts[start]:starts[end]],
                             lengths[start:end], owners[start:end])
