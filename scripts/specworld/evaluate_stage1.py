@@ -11,16 +11,18 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import torch
+from numba import njit
 
 from casmi import receipt
 from casmi.chem import metric_keys, skeletons
 from casmi.e2s.isomers import IsomerStore
 from casmi.forward.data import N_BOND_CODES
 from casmi.metric import expected_rr, place
+from casmi.molstore import N_ATOM_FEAT
 from casmi.neuralms.data import collate_graphs
 from casmi.specworld.contracts import SpecAnalogBatch, SpecWorldConfig
-from casmi.specworld.retrieve import score_slots
-from casmi.structure.graph import clipped, graph_cache
+from casmi.specworld.retrieve import peak_weights, score_slots
+from casmi.structure.graph import CHARGE, HS, graph_cache
 from scripts.frag_physics.roster import Inputs
 from scripts.neuralms.evaluate import open_panel
 from scripts.neuralms.fitdata import REBIND
@@ -32,6 +34,20 @@ PANELS = ("w1", "np500-k128", "h1-k128")
 ACQUISITIONS = ("np500-table", "np500-table_perm")
 W1_LEDGER = DATA / "tmp/lead_ideas_20261126/error_budget_w1.parquet"
 W1_SHA = "c33ec6a1ae824c054a0ccee927d26b609953c8798b51fc7664fa06668e9cced5"
+
+
+@njit(cache=True, nogil=True)
+def _fill_catalogue(rows, atom_off, atom, bond_off, bond, bond_type, feat, code, mask):
+    for i, row in enumerate(rows):
+        lo, hi = atom_off[row], atom_off[row + 1]
+        for a in range(hi - lo):
+            feat[i, a] = atom[lo + a]
+            feat[i, a, HS] = min(feat[i, a, HS], 4)
+            feat[i, a, CHARGE] = min(max(feat[i, a, CHARGE], -2), 2) + 2
+            mask[i, a] = True
+        for e in range(bond_off[row], bond_off[row + 1]):
+            u, v = bond[e]
+            code[i, u, v] = code[i, v, u] = bond_type[e, 0]
 
 
 class Catalogue:
@@ -46,17 +62,6 @@ class Catalogue:
         self.atoms = self.graph["atom_off"]
         if len(self.atoms) <= len(self.store):
             raise ValueError("drawn graph cache does not cover the catalogue")
-
-    def graph_at(self, row):
-        g = self.graph
-        lo, hi = self.atoms[row:row + 2]
-        e0, e1 = g["bond_off"][row:row + 2]
-        atom = clipped(g["atom"][lo:hi])
-        bond = np.zeros((len(atom), len(atom)), np.uint8)
-        left, right = g["bond"][e0:e1].T
-        kind = g["bond_feat"][e0:e1, 0]
-        bond[left, right] = bond[right, left] = kind
-        return atom, bond
 
     def identities(self, group):
         # Representatives are first, then alternate drawings. The store's
@@ -76,20 +81,6 @@ class Catalogue:
             ident = canonical[ident]
         return ident
 
-    def truth_id(self, group, ident, truth_key, skeleton):
-        # The skeleton filter limits canonical key reads to chemically possible
-        # truth rows. The shared key cache handles any first-seen drawing once.
-        store = self.store
-        sl = slice(group.start, group.stop)
-        exact = np.flatnonzero(store.ik14[sl] == truth_key)
-        possible = np.flatnonzero(store.skel[sl] == skeleton) if skeleton else exact
-        if len(possible):
-            keys = metric_keys(store.smiles(possible + group.start))
-            matched = possible[keys == truth_key]
-            if len(matched):
-                return int(ident[matched[0]])
-        return -1
-
     def slots(self, model, group, chunk=192):
         rows = np.arange(group.start, group.stop)
         widths = self.atoms[rows + 1] - self.atoms[rows]
@@ -99,7 +90,13 @@ class Catalogue:
         order = np.argsort(widths, kind="stable")
         for start in range(0, len(rows), chunk):
             ix = order[start:start + chunk]
-            atoms, bond, mask = collate_graphs([self.graph_at(row) for row in rows[ix]])
+            width = (int(widths[ix[-1]]) + 15) // 16 * 16
+            atoms = np.zeros((len(ix), width, N_ATOM_FEAT), np.int8)
+            bond = np.zeros((len(ix), width, width), np.uint8)
+            mask = np.zeros((len(ix), width), bool)
+            g = self.graph
+            _fill_catalogue(rows[ix], g["atom_off"], g["atom"], g["bond_off"], g["bond"], g["bond_feat"],
+                            atoms, bond, mask)
             slots = model.encode(*to_cuda((atoms, bond, mask)))
             out[:, torch.from_numpy(ix).to("cuda")] = slots
         return out
@@ -157,19 +154,20 @@ class Scorer:
         self.max_scans, self.max_peaks = payload["max_scans"], payload["max_peaks"]
         model = Stage1(self.cfg, len(self.vocab), 0).cuda().eval()
         model.load_state_dict(payload["model"], strict=True)
-        self.mol = torch.compile(model.mol, dynamic=True, fullgraph=True)
-        self.spec = torch.compile(model.spec, dynamic=True, fullgraph=True)
+        def encode(atom, bond, mask):
+            state = model.mol(molecule_batch(atom, bond, mask, self.cfg))
+            return state.psi_slots.half()
 
-    def encode(self, atom, bond, mask):
-        state = self.mol(molecule_batch(atom, bond, mask, self.cfg))
-        return state.psi_slots.half()
+        def spectrum(*arrays):
+            state = model.spec(SpecAnalogBatch(*arrays))
+            return state.phi_query, peak_weights(state)
+
+        self.encode = torch.compile(encode, dynamic=True, fullgraph=True)
+        self.spectrum = torch.compile(spectrum, dynamic=True, fullgraph=True)
 
     def query(self, store, scans):
         arrays = spectrum_arrays(store, scans, self.vocab, max_scans=self.max_scans, max_peaks=self.max_peaks)
-        state = self.spec(SpecAnalogBatch(*to_cuda(arrays)))
-        total = state.peak_intensity.sum(-1, keepdim=True)
-        weights = state.peak_intensity / torch.where(total > 0, total, 1)
-        return state.phi_query, weights
+        return self.spectrum(*to_cuda(arrays))
 
 
 def rank_slice(scores, ident, num_ids, truth):
@@ -182,11 +180,38 @@ def rank_slice(scores, ident, num_ids, truth):
     return better, tied, float(expected_rr(np.asarray(better), np.asarray(tied)))
 
 
+def freeze_truth_rows(catalogue, requests):
+    """Resolve the small truth-equivalence projection before scoring any slice."""
+    bags = [b for group in requests.values() for b in group]
+    skeleton = skeletons([b["truth_smiles"] for b in bags], workers=2)
+    for bag, skel in zip(bags, skeleton, strict=True):
+        bag["skeleton"] = skel
+    candidates = []
+    for formula, same_formula in requests.items():
+        try:
+            group = catalogue.store.group(formula)
+        except KeyError:
+            continue
+        store = catalogue.store
+        sl = slice(group.start, group.stop)
+        for bag in same_formula:
+            truth = bag["truth_key"].encode()
+            exact = store.ik14[sl] == truth
+            near = (store.skel[sl] == bag["skeleton"]) if bag["skeleton"] else exact
+            possible = np.flatnonzero(exact | near) + group.start
+            candidates.append((bag, possible))
+    if not candidates:
+        return
+    rows = np.unique(np.concatenate([possible for _, possible in candidates]))
+    keys = metric_keys(catalogue.store.smiles(rows), workers=2) if len(rows) else []
+    ids = dict(zip(rows, keys, strict=True))
+    for bag, possible in candidates:
+        target = bag["truth_key"].encode()
+        bag["truth_row"] = next((int(r) for r in possible if ids[r] == target), -1)
+
+
 def full_read(model, catalogue, sources, requests):
-    all_bags = [b for group in requests.values() for b in group]
-    # Resolve each truth's skeleton once up front through the shared structure cache.
-    for bag, skel in zip(all_bags, skeletons([b["truth_smiles"] for b in all_bags]), strict=True):
-        bag["skeleton"] = int(skel)
+    freeze_truth_rows(catalogue, requests)
     result = []
     for formula, bags in requests.items():
         try:
@@ -196,8 +221,6 @@ def full_read(model, catalogue, sources, requests):
                 result.append(result_row(bag, 0, None, 0, 0.))
             continue
         ident = catalogue.identities(group)
-        for bag in bags:
-            bag["truth_id"] = catalogue.truth_id(group, ident, bag["truth_key"].encode(), bag["skeleton"])
         slots = catalogue.slots(model, group)
         batches = defaultdict(list)
         for bag in bags:
@@ -207,9 +230,11 @@ def full_read(model, catalogue, sources, requests):
                 tile = same_store[start:start + 4]
                 phi, weights = model.query(sources[path], [bag["spectra"] for bag in tile])
                 # A single conversion per formula preserves our serving cache ABI.
-                scores = score_slots(phi, weights, slots.expand(len(tile), -1, -1, -1)).cpu().numpy()
+                scores = score_slots(phi, weights, slots.expand(len(tile), -1, -1, -1), chunk_size=2048).cpu().numpy()
                 for bag, row in zip(tile, scores, strict=True):
-                    above, tied, rr = rank_slice(row, ident, group.reps, bag["truth_id"])
+                    truth_row = bag["truth_row"]
+                    truth = int(ident[truth_row - group.start]) if truth_row >= group.start else -1
+                    above, tied, rr = rank_slice(row, ident, group.reps, truth)
                     result.append(result_row(bag, group.stop - group.start, above, tied, rr))
     return pl.DataFrame(result)
 

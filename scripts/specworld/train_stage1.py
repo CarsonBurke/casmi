@@ -25,7 +25,7 @@ from casmi.cuda_graph import use_expandable_segments
 from casmi.forward.data import N_BOND_CODES
 from casmi.neuralms.data import collate_graphs
 from casmi.specworld.contracts import MolBatch, SpecAnalogBatch, SpecWorldConfig
-from casmi.specworld.retrieve import retrieval_loss, score_slots
+from casmi.specworld.retrieve import peak_weights, retrieval_loss, score_slots
 from casmi.specworld.trunk import MolTrunk, SpecAnalogTrunk
 from casmi.training import EMA, lr_at, param_groups
 from scripts.neuralms.fitdata import SEED, FitData
@@ -144,9 +144,7 @@ class Stage1(nn.Module):
         truth = torch.zeros(b, dtype=torch.long, device=atom.device)
         candidates = torch.cat((graph_index, graph_index[wrong_bag]), dim=0)
         slots = molecules.psi_slots[0, candidates]
-        total = views.peak_intensity.sum(-1, keepdim=True)
-        weights = views.peak_intensity / torch.where(total > 0, total, 1)
-        scored = score_slots(views.phi_query, weights, slots)
+        scored = score_slots(views.phi_query, peak_weights(views), slots)
         right = scored[:b]
         wrong = torch.zeros_like(right).index_copy(0, wrong_bag, scored[b:])
         safe = wrong_valid & (wrong_valid.sum(-1, keepdim=True) >= 2)
@@ -184,6 +182,7 @@ def fit(args):
             begin.record()
         with torch.autocast("cuda", dtype=torch.bfloat16):
             loss, rank, anti = objective(*tensors)
+        torch._assert_async(torch.isfinite(loss), "nonfinite Stage 1 retrieval loss")
         loss.backward()
         grad = torch.nn.utils.clip_grad_norm_(params, 4., foreach=True)
         optimizer.step()

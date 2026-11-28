@@ -162,3 +162,16 @@ def test_sampled_stage1_objective_excludes_empty_graph():
     assert anti == 0 and loss == rank
     loss.backward()
     assert torch.isfinite(model.mol.atom_proj.weight.grad).all()
+
+
+def test_formula_drawing_dedup_and_ties():
+    import numpy as np
+
+    from scripts.specworld.evaluate_stage1 import rank_slice
+
+    scores = np.asarray([1., 2., 3., 3., 4.], dtype=np.float32)
+    identities = np.asarray([0, 1, 0, 2, 3])
+    better, tied, rr = rank_slice(scores, identities, 4, 0)
+    assert (better, tied) == (1, 1)
+    assert rr == pytest.approx((1 / 2 + 1 / 3) / 2)
+    assert rank_slice(scores, identities, 4, -1) == (None, 0, 0.)

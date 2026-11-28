@@ -13,6 +13,8 @@ from casmi.isoformer.model import MassRoPE
 from casmi.molstore import N_ATOM_FEAT
 from casmi.specworld.contracts import MolBatch, MolState, SpecAnalogBatch, SpecAnalogState, SpecWorldConfig
 
+DEFAULT_CONFIG = SpecWorldConfig()
+
 
 def _mask(x: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
     return torch.where(valid[..., None], x, 0)
@@ -54,7 +56,7 @@ class _AttentionBlock(nn.Module):
 class MolTrunk(nn.Module):
     """Encode each cached graph independently of spectrum, rival order and provenance."""
 
-    def __init__(self, cfg: SpecWorldConfig = SpecWorldConfig(), *, atom_dim: int = N_ATOM_FEAT):
+    def __init__(self, cfg: SpecWorldConfig = DEFAULT_CONFIG, *, atom_dim: int = N_ATOM_FEAT):
         super().__init__()
         self.cfg = cfg
         d = cfg.d_model
@@ -137,7 +139,7 @@ def _align_peaks(batch: SpecAnalogBatch, pmz: torch.Tensor) -> tuple[torch.Tenso
 class SpecAnalogTrunk(nn.Module):
     """Encode ragged multi-scan evidence with mass-relative attention and analog cues."""
 
-    def __init__(self, cfg: SpecWorldConfig = SpecWorldConfig(), *, n_adducts: int = 128):
+    def __init__(self, cfg: SpecWorldConfig = DEFAULT_CONFIG, *, n_adducts: int = 128):
         super().__init__()
         self.cfg = cfg
         d = cfg.d_model
