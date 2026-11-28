@@ -4925,3 +4925,13 @@ K128 comparisons. `scripts.specworld.held_formula_top3` prepares
 and issues the exact-key slates and `scripts.specworld.read_held_formula_caps`
 pairs their signed prefixes against the older Top3 and first legacy
 formula V7 controls.
+
+`data/tmp/ranker_union_20261128/latent-formula-top5/` contains
+the signed five-lane K128 V7 reads on W1 (303 MiB) and NP500 (89 MiB),
+with the historical full-roster formula posterior kept by reference.
+`plateau/` (24 MiB) retains the 134-owner independent slate.
+`v7-fold0-profile/` (896 MiB) holds three signed encoder parts.
+`v7-fold0-k128-profile/`, `physics-fold0-prep/` and
+`physics-fold0-profile/` (3.6, 3.9 and 11 MiB) bind one complete
+960-owner production-cost probe with 671808 paired terms.
+[Five-formula experiment](experiments/2026-11-28_ranker-union_latent-formula-top5.md).

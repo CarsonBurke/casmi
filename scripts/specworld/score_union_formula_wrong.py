@@ -26,10 +26,10 @@ from scripts.editsearch.c3_formula_fit_features import PPM, _batch, _vector_form
 from scripts.editsearch.c3_formula_fit_read import FIT_FORMAT, _score
 from scripts.editsearch.c3_formula_predict import CHUNK, PAIR_SCHEMA
 from scripts.specworld.formula_picker_fit import DOSE_FORMAT
+from scripts.specworld.nominate_union_v7_fold import FORMULA_LIMIT, FORMULA_LIMITS
 from scripts.specworld.union_spectrum_views import open_v4_slots
 
 FORMAT = "casmi-union-formula-picker-wrong-v1"
-ISSUE = 3
 KEY = ("qid", "formula")
 RANK_FIELDS = ("rank", "score", "posterior")
 LANES = {
@@ -77,11 +77,11 @@ def _ordered(block: pl.DataFrame, model, columns, temperature, workers, view: st
     return _score(block.sort("pool", "qid", "abs_ppm", "formula"), model, view, columns, temperature, workers)
 
 
-def score_views(frames, archived, model, columns, temperature, workers, prefix):
+def score_views(frames, archived, model, columns, temperature, workers, prefix, *, formula_limit=FORMULA_LIMIT):
     """Score both full menus, then project onto the exact right-issued lanes."""
     right = frames["right"]
     _verify_right(archived, _ordered(right, model, columns, temperature, workers, "right"), prefix)
-    order = archived.filter(pl.col("rank") <= ISSUE).select(
+    order = archived.filter(pl.col("rank") <= formula_limit).select(
         *KEY, right_rank="rank", right_posterior="posterior",
     )
     perm = frames.get("perm")
@@ -158,11 +158,14 @@ def run(
     *,
     profile_owners: int | None = None,
     owner_shard: Path | None = None,
+    formula_limit: int = FORMULA_LIMIT,
 ) -> dict:
     if fold not in range(4) or (profile_owners is not None and profile_owners < 1):
         raise ValueError("expected a V4 fit fold (0–3) and a positive optional profile size")
     if profile_owners is not None and owner_shard is not None:
         raise ValueError("choose either a signed owner shard or a spread profile size")
+    if formula_limit not in FORMULA_LIMITS:
+        raise ValueError("wrong formula replay requires a Top3 or Top5 right prefix")
     recipients, roles, prediction, teacher, features, index, out = map(
         check_unsealed, (recipients, roles, prediction, teacher, features, index, out),
     )
@@ -180,7 +183,7 @@ def run(
         predicted = read_json(prediction_file)
         config, inputs = predicted["config"], predicted["inputs"]
         prefix = config.get("prefix", 0)
-        if (config["format"] != c3_formula_predict.FORMAT or prefix < ISSUE or config["ppm"] != PPM
+        if (config["format"] != c3_formula_predict.FORMAT or prefix < formula_limit or config["ppm"] != PPM
                 or inputs["query_roster"] != binding["queries"]
                 or config["physical"] != binding["physical"] or before != binding["physical"]):
             raise ValueError("right formula prediction differs from the exact signed first physical view")
@@ -244,7 +247,7 @@ def run(
             coverage = profile[take]
         if owner_shard is not None or profile_owners is not None:
             archived = archived.join(coverage.select("qid"), on="qid", how="semi", maintain_order="left")
-        count = archived.filter(pl.col("rank") <= ISSUE).group_by("qid").len(name="issued_formulas")
+        count = archived.filter(pl.col("rank") <= formula_limit).group_by("qid").len(name="issued_formulas")
         coverage = coverage.join(count, on="qid", how="left", validate="1:1", maintain_order="left").with_columns(
             pl.col("issued_formulas").fill_null(0),
         )
@@ -277,7 +280,8 @@ def run(
             )
             if "right" not in frames:
                 raise ValueError("the native full menu omitted a recipient with a right-issued formula")
-            compared.append(score_views(frames, right_rows, model, columns, temperature, workers, prefix))
+            compared.append(score_views(frames, right_rows, model, columns, temperature, workers, prefix,
+                                        formula_limit=formula_limit))
             matched.append(count.select("qid", pl.col("matched").cast(pl.UInt32).alias("used_peers")))
             digest.update(peaks.encode())
             combos += work
@@ -287,7 +291,7 @@ def run(
             pairs.group_by("qid").len(name="usable_precursor_pairs"), on="qid", how="left", validate="1:1",
         ).join(used, on="qid", how="left", validate="1:1")
             .with_columns(pl.col("usable_precursor_pairs", "used_peers").fill_null(0)).sort("qid"))
-        lanes = archived.filter(pl.col("rank") <= ISSUE).select(
+        lanes = archived.filter(pl.col("rank") <= formula_limit).select(
             *KEY, right_rank="rank", right_posterior="posterior",
         ).join(scores.select(*KEY, "wrong_rank", "wrong_posterior"), on=KEY, how="left", validate="1:1",
                maintain_order="left")
@@ -305,7 +309,7 @@ def run(
             table.write_parquet(dest / filename)
         report = {
             "format": FORMAT, "fold": fold, "profile_owners": profile_owners, "owner_shard": owner_proof,
-            "formula_limit": ISSUE,
+            "formula_limit": formula_limit,
             "right_prediction": receipt.file_digest(prediction_file), "physical": binding,
             "inputs": inputs, "peaks": digest.hexdigest(), "heavy_partitions": combos, "workers": workers,
             "counts": {
@@ -317,7 +321,7 @@ def run(
             "scope": scope.report(),
             "code": receipt.file_digest(Path(__file__)),
             "semantics": (
-                "fixed recipient native 20 ppm menu; right-issued Top3; both paired peak sets clipped at "
+                f"fixed recipient native 20 ppm menu; right-issued Top{formula_limit}; both paired peak sets clipped at "
                 "the lower raw precursor; recipient adduct and residuals; full-menu wrong ranks and probabilities"
             ),
             "outputs": {file: receipt.file_digest(dest / file) for file in paths},
@@ -331,6 +335,7 @@ def main() -> None:
     for name in ("recipients", "roles", "prediction", "teacher", "features", "index", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--fold", type=int, required=True)
+    parser.add_argument("--formula-limit", type=int, choices=FORMULA_LIMITS, default=FORMULA_LIMIT)
     subset = parser.add_mutually_exclusive_group()
     subset.add_argument("--profile-owners", type=int)
     subset.add_argument("--owner-shard", type=Path)

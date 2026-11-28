@@ -23,6 +23,7 @@ CAPS = (16, 32, 64, 96, 128, 256, 512)
 FIXED_CONTROLS = {
     "h1-k128": ("h1", "e70079512cb355a829659e98c45f9d05ddcb1f364f914c750f611b7d2598532e"),
     "w1": ("w1-disj", "419104a81119219653ce8d03bfda80857fced0a6ddb93dc16c9ecac689eabcbf"),
+    "np500-k128": (None, "4d5fa682bb4a90e82669b764e497fefdaa8394badc6645dc5a5a7745af0ceacd"),
 }
 
 
@@ -56,21 +57,22 @@ def _fixed_hedge_report(data: Path, panel: str, queries: pl.DataFrame, candidate
                         limit: int) -> dict:
     """Pair the new formula hedge with the old raw picker and first-legacy-formula V7."""
     if panel not in FIXED_CONTROLS:
-        raise ValueError("fixed V7 hedge controls exist on W1 disjoint and H1")
+        raise ValueError("fixed V7 hedge controls exist on W1 disjoint, H1 and NP500")
     cohort, stock_sha = FIXED_CONTROLS[panel]
     inputs = Inputs()
     stock = data / ROOT / "matched-formula-stack/held" / panel / "slate"
-    legacy = data / ROOT / PARTS[cohort][1] / "score"
     stock_seal = json.loads(inputs.bind(stock / "manifest.json", stock_sha).read_text())
-    legacy_seal = json.loads(inputs.bind(legacy / "nomination.json", NOMINATION_SHA[cohort]).read_text())
     if (stock_seal["panel"] != panel or stock_seal["policy"] != POLICY
-            or any(s["queries"] != len(queries) or s["limit"] < limit for s in (stock_seal, legacy_seal))):
+            or stock_seal["queries"] != len(queries) or stock_seal["limit"] < limit):
         raise ValueError("the fixed V7 controls must cover the signed roster and cap")
     cols = ("qid", "metric_key", "source_rank")
-    tables = {
-        "old_picker_top3": inputs.bind(stock / "slate.parquet", stock_seal["outputs"]["slate.parquet"]),
-        "legacy_first_formula": inputs.bind(legacy / "nominations.parquet", legacy_seal["nominations"]),
-    }
+    tables = {"old_picker_top3": inputs.bind(stock / "slate.parquet", stock_seal["outputs"]["slate.parquet"])}
+    if cohort is not None:
+        legacy = data / ROOT / PARTS[cohort][1] / "score"
+        legacy_seal = json.loads(inputs.bind(legacy / "nomination.json", NOMINATION_SHA[cohort]).read_text())
+        if legacy_seal["queries"] != len(queries) or legacy_seal["limit"] < limit:
+            raise ValueError("legacy V7 control must cover the signed roster and cap")
+        tables["legacy_first_formula"] = inputs.bind(legacy / "nominations.parquet", legacy_seal["nominations"])
     controls = {name: pl.scan_parquet(path).select(cols).filter(pl.col("source_rank") <= limit).collect()
                 for name, path in tables.items()}
     weighted = cohort == "w1-disj"

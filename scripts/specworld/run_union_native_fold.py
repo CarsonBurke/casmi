@@ -1,4 +1,4 @@
-"""Plan and score one complete Top32+8 fold with native GPU sessions.
+"""Plan and score one complete V4 fold with native GPU sessions.
 
 The plan consumes a complete nomination and the sealed preparation manifests
 in the immediate child directories of --prepared-root. It reads the owner
@@ -23,7 +23,9 @@ from casmi import receipt
 from casmi.cache import locked
 from casmi.specworld.data import check_unsealed
 from scripts.specworld.nominate_union_v7_fold import FORMAT as NOMINATION
+from scripts.specworld.nominate_union_v7_fold import FORMULA_LIMIT
 from scripts.specworld.nominate_union_v7_fold import TRAINING_SAMPLING as SAMPLING
+from scripts.specworld.prepare_union_native_shard import MAX_TERMS, fold_candidate_width
 from scripts.specworld.score_union_forward_v4 import PAIRED_REQUEST, RECIPIENT_SHA, SESSION
 from scripts.specworld.score_union_physics_v5 import H1_ROOT, _pinned, _ref, _signed
 
@@ -38,10 +40,9 @@ def _read(path: Path) -> dict:
 
 def _nomination_parts(manifest: dict, fold: int) -> dict[int, dict]:
     if (manifest["format"] != NOMINATION or manifest["scope"]["excluded_fold"] != fold
-            or manifest["limit"] != 512 or manifest["formula_limit"] != 3
-            or manifest.get("training_sampling") != SAMPLING
             or manifest["paired_queries"] is None or not manifest["parts"]):
-        raise ValueError("expected a complete signed paired Top32+8 nomination from ranks through 512")
+        raise ValueError("expected a complete signed paired V4 nomination")
+    fold_candidate_width(manifest)
     position = 0
     parts = {}
     for number, part in enumerate(manifest["parts"]):
@@ -55,14 +56,16 @@ def _nomination_parts(manifest: dict, fold: int) -> dict[int, dict]:
     return parts
 
 
-def _prepared_paths(root: Path, fold: int) -> dict[int, tuple[Path, dict]]:
+def _prepared_paths(root: Path, fold: int, nomination: dict) -> dict[int, tuple[Path, dict]]:
     tables = {}
     for path in sorted(root.glob("*/manifest.json")):
         spec = _read(path)
-        if (spec["format"] != PREPARED or spec["fold"] != fold or spec["cap"] != 512
-                or spec["checkpoint_scope"] != "fold_paired" or spec.get("training_sampling") != SAMPLING
+        if (spec["format"] != PREPARED or spec["fold"] != fold or spec["cap"] != nomination["limit"]
+                or spec.get("formula_limit", FORMULA_LIMIT) != nomination["formula_limit"]
+                or spec["checkpoint_scope"] != "fold_paired"
+                or spec.get("training_sampling") != nomination.get("training_sampling")
                 or spec["part"] in tables):
-            raise ValueError(f"invalid or duplicate signed Top32+8 preparation manifest: {path}")
+            raise ValueError(f"invalid or duplicate signed Top32+8 or exact K128 preparation manifest: {path}")
         tables[spec["part"]] = (path, spec)
     return tables
 
@@ -118,7 +121,8 @@ def plan(data: Path, nomination: Path, prepared_root: Path, fold: int, out: Path
     nominal = check_unsealed(nomination / "manifest.json")
     nom = _read(nominal)
     expected = _nomination_parts(nom, fold)
-    products = _prepared_paths(prepared_root, fold)
+    candidate_width = fold_candidate_width(nom)
+    products = _prepared_paths(prepared_root, fold, nom)
     if products.keys() != expected.keys():
         raise ValueError(f"prepared parts differ from nomination coverage: missing {sorted(expected.keys() - products.keys())}, "
                          f"extra {sorted(products.keys() - expected.keys())}")
@@ -147,9 +151,9 @@ def plan(data: Path, nomination: Path, prepared_root: Path, fold: int, out: Path
         first = owner_range["query_start"]
         for sub in product["parts"]:
             width = sub["owners"]
-            if (width <= 0 or not 0 < sub["rows"] <= width * SAMPLING["max_emitted"]
-                    or not sub["rows"] <= sub["physical_terms"] <= 500_000):
-                raise ValueError(f"prepared part {number} exceeds the sampled candidate or physical-term bounds")
+            if (width <= 0 or not 0 < sub["rows"] <= width * candidate_width
+                    or not sub["rows"] <= sub["physical_terms"] <= MAX_TERMS):
+                raise ValueError(f"prepared part {number} exceeds the signed candidate or physical-term bounds")
             requests, qids_path, invariants = _real_requests(path, sub, fold, producers)
             if bound is not None and invariants != bound:
                 raise ValueError(f"prepared part {number} changed the fold checkpoint or fragment generation")
@@ -173,8 +177,9 @@ def plan(data: Path, nomination: Path, prepared_root: Path, fold: int, out: Path
             path = stage / f"{producer}.json"
             receipt.write(path, {"format": SESSION, "requests": sessions[producer]})
             bindings[producer] = {"path": path.name, **receipt.file_digest(path)}
-        seal = {"format": FORMAT, "fold": fold, "training_sampling": SAMPLING, "nomination": _ref(nominal),
-                "parts": parts, "sessions": bindings, "invariants": bound, "source": receipt.source_digests()}
+        seal = {"format": FORMAT, "fold": fold, "cap": nom["limit"], "formula_limit": nom["formula_limit"],
+                "training_sampling": nom.get("training_sampling"), "nomination": _ref(nominal), "parts": parts,
+                "sessions": bindings, "invariants": bound, "source": receipt.source_digests()}
         receipt.write(stage / "manifest.json", seal)
         stage.rename(out)
     return seal
@@ -203,15 +208,20 @@ def score(data: Path, plan_path: Path, out: Path) -> dict:
 def _score_fold(data: Path, plan_path: Path, out: Path) -> dict:
     spec = _read(plan_path)
     selected = set(spec.get("sessions", ()))
-    if (spec["format"] != FORMAT or spec["training_sampling"] != SAMPLING
-            or spec["fold"] not in range(4) or selected not in ({"physics-v5"}, set(PRODUCERS))
+    if (spec["format"] != FORMAT or spec["fold"] not in range(4)
+            or selected not in ({"physics-v5"}, set(PRODUCERS))
             or set(spec["invariants"]["checkpoints"]) != selected
             or not spec["parts"]):
-        raise ValueError("expected one signed complete K40 fold plan")
+        raise ValueError("expected one signed complete V4 fold plan")
     paths = {producer: _signed(plan_path.parent, spec["sessions"][producer])
              for producer in PRODUCERS if producer in selected}
     nominal = _signed(plan_path.parent, spec["nomination"])
-    expected = _nomination_parts(_read(nominal), spec["fold"])
+    nomination = _read(nominal)
+    expected = _nomination_parts(nomination, spec["fold"])
+    if ((spec.get("cap", SAMPLING["tail_last_rank"]), spec.get("formula_limit", FORMULA_LIMIT),
+         spec["training_sampling"])
+            != (nomination["limit"], nomination["formula_limit"], nomination.get("training_sampling"))):
+        raise ValueError("score plan changed the signed candidate budget or formula prefix")
     if [part["number"] for part in spec["parts"]] != list(expected):
         raise ValueError("score plan changed the complete ordered nomination part set")
     for part in spec["parts"]:

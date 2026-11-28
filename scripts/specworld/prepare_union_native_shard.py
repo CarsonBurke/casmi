@@ -16,16 +16,29 @@ from casmi.e2s.isomers import IsomerStore
 from casmi.molstore import MolStore, mol_cache
 from casmi.specworld.data import check_unsealed
 from scripts.frag_physics.roster import Inputs
-from scripts.specworld.nominate_union_v7_fold import FORMAT
+from scripts.specworld.nominate_union_v7_fold import FORMAT, FORMULA_LIMIT, FORMULA_LIMITS, PREFIX
 from scripts.specworld.pack_union_ranker import TRAINING_SAMPLING
 from scripts.specworld.score_union_forward_v4 import PAIRED_REQUEST
 from scripts.specworld.score_union_physics_v5 import DRAWING, KEY, _exact_drawing_map, _ref
 
 PRODUCERS = {"physics-v5": "physics-v5", "forward-v4.0": "forward-v4"}
 MAX_TERMS = 500_000
+MATCHED_CAP = 128
 STOCK_PANELS = {"stock_plateau": "plateau-reserve", "stock_external_h1": "h1-k128",
                 "stock_external_np500": "np500-k128", "stock_external_np500_raw_fixed": "np500-k128",
                 "stock_external_w1_disj": "w1"}
+
+
+def fold_candidate_width(manifest: dict) -> int:
+    """Admit the exact Top5 K128 shelf or the registered sampled shelf."""
+    cap, formula_limit = manifest["limit"], manifest["formula_limit"]
+    sampling = manifest.get("training_sampling")
+    if (formula_limit in FORMULA_LIMITS and sampling == TRAINING_SAMPLING
+            and cap == sampling["tail_last_rank"]):
+        return sampling["max_emitted"]
+    if formula_limit == PREFIX and cap == MATCHED_CAP and sampling is None:
+        return cap
+    raise ValueError("expected exact Top5 K128 or a Top32+8 training nomination through rank 512")
 
 
 def _nomination(root: Path, number: int, cap: int, inputs: Inputs):
@@ -33,9 +46,9 @@ def _nomination(root: Path, number: int, cap: int, inputs: Inputs):
     if len(manifests) != 1:
         raise ValueError("expected one complete nomination or profile receipt")
     manifest = json.loads(inputs.bind(manifests[0]).read_text())
-    if (manifest["format"] != FORMAT or manifest["formula_limit"] != 3
+    if (manifest["format"] != FORMAT or manifest["formula_limit"] not in FORMULA_LIMITS
             or manifest["paired_queries"] is None or not 1 <= cap <= manifest["limit"]):
-        raise ValueError("expected a fixed paired Top3 prefix")
+        raise ValueError("expected a fixed paired Top3 or Top5 prefix")
     part = next((row for row in manifest["parts"] if row["source_part"]["number"] == number), None)
     if part is None:
         raise ValueError("part is not sealed in the nomination receipt")
@@ -46,11 +59,19 @@ def _nomination(root: Path, number: int, cap: int, inputs: Inputs):
     rows = pl.read_parquet(path, columns=[*KEY, "isomer_row", "source_rank"])
     if len(rows) != part["offers"] or rows.select(KEY).is_duplicated().any():
         raise ValueError("nomination part changed the fixed exact-key rows")
+    if (not rows.schema["source_rank"].is_integer()
+            or rows.filter(~pl.col("source_rank").is_between(1, manifest["limit"]).fill_null(False)).height
+            or rows.select("qid", "source_rank").is_duplicated().any()):
+        raise ValueError("nomination source ranks must be unique and within the signed budget")
     if "training_sampling" in manifest:
         sampling = manifest["training_sampling"]
         if (sampling != TRAINING_SAMPLING or cap != sampling["tail_last_rank"]
                 or rows.group_by("qid").len()["len"].max() > sampling["max_emitted"]):
             raise ValueError("sampled training slates must retain the signed absolute rank cap and actual K40 width")
+    elif cap == manifest["limit"] == MATCHED_CAP and rows.group_by("qid").agg(
+        last=pl.col("source_rank").max(), rows=pl.len(),
+    ).filter(pl.col("last") != pl.col("rows")).height:
+        raise ValueError("exact K128 nomination must have contiguous source ranks")
     return manifest, part["source_part"], rows.filter(pl.col("source_rank") <= cap).select(*KEY, "isomer_row")
 
 
@@ -231,6 +252,8 @@ def prepare(root: Path, nomination: Path, out: Path, *, number: int, cap: int, a
                   "inputs": inputs.digests, "spectra": spectra, "usage": scope.report(), "parts": parts}
         if len(parts) == 1:
             result["requests"] = {name: receipt.file_digest(stage / f"{name}.json") for name in PRODUCERS}
+        if checkpoint_scope == "fold_paired":
+            result["formula_limit"] = manifest["formula_limit"]
         if "training_sampling" in manifest:
             result["training_sampling"] = manifest["training_sampling"]
         receipt.write(stage / "manifest.json", result)
@@ -244,7 +267,7 @@ def main() -> None:
         parser.add_argument(f"--{name}", type=Path, required=True)
     scope = parser.add_mutually_exclusive_group(required=True)
     scope.add_argument("--number", type=int)
-    scope.add_argument("--all-parts", action="store_true", help="prepare every signed part of one complete K40 fold")
+    scope.add_argument("--all-parts", action="store_true", help="prepare every signed part of one complete V4 fold")
     parser.add_argument("--cap", type=int, required=True)
     parser.add_argument("--allow-fill", action="store_true")
     parser.add_argument("--checkpoint-scope", choices=("fold_paired", *STOCK_PANELS), default="fold_paired")
@@ -257,8 +280,10 @@ def main() -> None:
     nomination, out = map(check_unsealed, (params["nomination"], params.pop("out")))
     manifest_file = check_unsealed(nomination / "manifest.json")
     manifest = json.loads(manifest_file.read_text())
-    if manifest.get("training_sampling") != TRAINING_SAMPLING or params["cap"] != 512:
-        parser.error("use complete signed K40 training nominations with their absolute 512 rank limit")
+    fold_candidate_width(manifest)
+    cap, formula_limit = manifest["limit"], manifest["formula_limit"]
+    if params["cap"] != cap:
+        parser.error("whole-fold preparation requires the exact signed training cap")
     stamp = receipt.file_digest(manifest_file)
     fold = manifest["scope"]["excluded_fold"]
     for part in manifest["parts"]:
@@ -266,9 +291,10 @@ def main() -> None:
         shard = out / f"part-{number:06d}"
         if shard.is_dir():
             old = json.loads(check_unsealed(shard / "manifest.json").read_text())
-            if ((old["fold"], old["part"], old["cap"]) != (fold, number, 512)
+            if ((old["fold"], old["part"], old["cap"]) != (fold, number, cap)
                     or old["inputs"].get(str(manifest_file)) != stamp
-                    or old.get("training_sampling") != TRAINING_SAMPLING):
+                    or old.get("formula_limit", FORMULA_LIMIT) != formula_limit
+                    or old.get("training_sampling") != manifest.get("training_sampling")):
                 raise ValueError("resume cannot substitute a prepared part or training-fold nomination")
             continue
         params["number"] = number

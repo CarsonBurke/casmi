@@ -5,26 +5,31 @@ import polars as pl
 import pytest
 
 from casmi import receipt
+from scripts.frag_physics.roster import Inputs
+from scripts.specworld import prepare_union_native_shard as prep
 from scripts.specworld import run_union_native_fold as fold
 from scripts.specworld import score_union_forward_v4 as native
 
 
-def _fixture(tmp_path: Path, monkeypatch, producers=fold.PRODUCERS):
+def _fixture(tmp_path: Path, monkeypatch, producers=fold.PRODUCERS, *, sampled=True):
     nomination = tmp_path / "nomination"
     preparation = tmp_path / "prepared"
     nominal = nomination / "manifest.json"
     labelled = {}
+    cap, formula_limit = (512, 3) if sampled else (128, 5)
+    sampling = {"training_sampling": fold.SAMPLING} if sampled else {}
     for number in range(2):
         part = nomination / f"{number:06d}"
         part.mkdir(parents=True)
         candidates = part / "nominations.parquet"
-        pl.DataFrame({"qid": [number + 1], "source_rank": [150 + number]}).write_parquet(candidates)
+        pl.DataFrame({"qid": [number + 1], "metric_key": ["A" * 14], "isomer_row": [number],
+                      "source_rank": [150 + number if sampled else 1]}).write_parquet(candidates)
         row = {"folder": part.name, "source_part": {"number": number, "query_start": number, "query_stop": number + 1},
                "offers": 1, "output": receipt.file_digest(candidates)}
         receipt.write(part / "part.json", row)
         labelled[number] = (row, part, candidates)
-    receipt.write(nominal, {"format": fold.NOMINATION, "scope": {"excluded_fold": 0}, "limit": 512, "formula_limit": 3,
-                            "training_sampling": fold.SAMPLING, "paired_queries": 2, "queries": 2,
+    receipt.write(nominal, {"format": fold.NOMINATION, "scope": {"excluded_fold": 0}, "limit": cap,
+                            "formula_limit": formula_limit, **sampling, "paired_queries": 2, "queries": 2,
                             "parts": [row for row, _, _ in labelled.values()]})
     registry = pl.DataFrame({"qid": [1, 2]})
     raw = {"bytes": 2, "sha256": "canonical"}
@@ -49,8 +54,8 @@ def _fixture(tmp_path: Path, monkeypatch, producers=fold.PRODUCERS):
             requests[producer] = {"path": request.name, **receipt.file_digest(request)}
         terms = {"owners": 1, "rows": 1, "physical_terms": 2}
         receipt.write(out / "manifest.json", {
-            "format": fold.PREPARED, "fold": 0, "part": number, "cap": 512, "checkpoint_scope": "fold_paired",
-            "training_sampling": fold.SAMPLING, "spectra": {"queries": raw}, **terms,
+            "format": fold.PREPARED, "fold": 0, "part": number, "cap": cap, "checkpoint_scope": "fold_paired",
+            **({"formula_limit": 5} if not sampled else sampling), "spectra": {"queries": raw}, **terms,
             "inputs": {str(nominal): receipt.file_digest(nominal), str(candidates): nominee["output"],
                        str(source / "part.json"): receipt.file_digest(source / "part.json")},
             "parts": [{**terms, "requests": requests}],
@@ -59,15 +64,20 @@ def _fixture(tmp_path: Path, monkeypatch, producers=fold.PRODUCERS):
 
 
 @pytest.mark.parametrize("physics_only", [False, True])
-def test_plan_preserves_sampled_absolute_ranks_and_complete_serial_order(tmp_path, monkeypatch, physics_only):
-    nomination, prepared = _fixture(tmp_path, monkeypatch)
+@pytest.mark.parametrize("sampled", [True, False])
+def test_plan_preserves_signed_candidate_policy_and_complete_serial_order(tmp_path, monkeypatch, physics_only, sampled):
+    nomination, prepared = _fixture(tmp_path, monkeypatch, sampled=sampled)
     verified = tmp_path / "plan"
     spec = fold.plan(tmp_path, nomination, prepared, 0, verified, physics_only=physics_only)
     producers = ["physics-v5"] if physics_only else list(fold.PRODUCERS)
     assert set(spec["invariants"]["checkpoints"]) == set(producers)
     assert [row["number"] for row in spec["parts"]] == [0, 1]
     assert [row["physical_terms"] for row in spec["parts"]] == [2, 2]
-    assert spec["training_sampling"]["max_emitted"] == 40
+    if sampled:
+        assert spec["training_sampling"]["max_emitted"] == 40
+    else:
+        assert spec["training_sampling"] is None
+        assert (spec["formula_limit"], spec["cap"]) == (5, 128)
     scored = tmp_path / "scores"
     calls = []
 
@@ -97,6 +107,22 @@ def test_plan_preserves_sampled_absolute_ranks_and_complete_serial_order(tmp_pat
     split.write_text("changed")
     with pytest.raises(ValueError, match="digest|integrity|receipt"):
         fold._score_fold(tmp_path, verified / "manifest.json", scored)
+
+
+def test_exact_top5_nomination_rejects_a_gap_in_issued_ranks(tmp_path, monkeypatch):
+    root, _ = _fixture(tmp_path, monkeypatch, sampled=False)
+    manifest, _, issued = prep._nomination(root, 0, 128, Inputs())
+    assert prep.fold_candidate_width(manifest) == 128
+    assert issued["qid"].to_list() == [1]
+    part = manifest["parts"][0]
+    slot = root / part["folder"]
+    path = slot / "nominations.parquet"
+    pl.read_parquet(path).with_columns(source_rank=pl.lit(2)).write_parquet(path)
+    part["output"] = receipt.file_digest(path)
+    receipt.write(slot / "part.json", part)
+    receipt.write(root / "manifest.json", manifest)
+    with pytest.raises(ValueError, match="contiguous source ranks"):
+        prep._nomination(root, 0, 128, Inputs())
 
 
 def test_physics_only_preparation_cannot_feed_a_dual_plan(tmp_path, monkeypatch):

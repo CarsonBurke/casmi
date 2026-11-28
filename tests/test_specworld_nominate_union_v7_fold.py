@@ -238,10 +238,18 @@ def test_profile_accepts_only_its_signed_subset_of_encoder_parts():
     part = {"number": 2, "folder": "parts/000002", "query_start": 4, "query_stop": 6,
             "lane_start": 9, "lane_stop": 14}
     parts_from_manifest([part], 8, 19, profile=[2], queries_per_part=2)
-    with pytest.raises(ValueError, match="planned query and lane bounds"):
+    with pytest.raises(ValueError, match="split or omit"):
         parts_from_manifest([part | {"lane_stop": 16}], 8, 19, profile=[2], queries_per_part=2)
     with pytest.raises(ValueError, match="split or omit"):
         parts_from_manifest([part], 8, 19)
+
+
+def test_parts_bind_complete_fifth_formula_lane():
+    part = {"number": 0, "folder": "parts/000000", "query_start": 0, "query_stop": 1,
+            "lane_start": 0, "lane_stop": 5}
+    parts_from_manifest([part], 1, 5, formula_limit=5)
+    with pytest.raises(ValueError, match="split or omit"):
+        parts_from_manifest([part], 1, 5, formula_limit=3)
 
 
 def test_grouped_formula_pass_preserves_each_part_and_its_fixed_wrong_view(candidate_views, monkeypatch):
@@ -249,13 +257,14 @@ def test_grouped_formula_pass_preserves_each_part_and_its_fixed_wrong_view(candi
     earlier = {"query_start": 0, "query_stop": 1, "lane_start": 0, "lane_stop": 2}
     later = {"query_start": 1, "query_stop": 2, "lane_start": 2, "lane_stop": 3}
 
-    def load(encoder, part, queries, paired, inputs):
+    def load(encoder, part, queries, paired, inputs, *, formula_limit):
+        assert formula_limit == 5
         first, end = part["lane_start"], part["lane_stop"]
         local = lanes.slice(first, end - first).drop("index").with_row_index("index")
         return local, (right[first:end], wrong[first:end])
 
     monkeypatch.setattr(nominate_union_v7_fold, "load_part", load)
-    pieces, combined, views, offsets = _blocks((earlier, later), physical, None, True, None)
+    pieces, combined, views, offsets = _blocks((earlier, later), physical, None, True, None, formula_limit=5)
     plan = _plans(catalogue.store, combined)
     assert [len(lanes) for _, lanes in plan] == [2, 1]
     names = ("qid", "swap_qid")
@@ -264,7 +273,7 @@ def test_grouped_formula_pass_preserves_each_part_and_its_fixed_wrong_view(candi
     assert count == 8
     for part, q, (result, pairs) in zip((earlier, later), pieces, _partition_result(merged, pieces, offsets, plan),
                                        strict=True):
-        local, arrays = load(None, part, q, True, None)
+        local, arrays = load(None, part, q, True, None, formula_limit=5)
         expected, expected_pairs = nominate_part(q, local, arrays, {}, catalogue, _Extra(), _source, beta, 2, 1)
         assert result.equals(expected)
         assert pairs == expected_pairs
