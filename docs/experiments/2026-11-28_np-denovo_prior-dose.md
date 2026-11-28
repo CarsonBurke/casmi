@@ -208,3 +208,50 @@ priority two as of this entry. The transient `casmi-np-denovo-suite`
 controller follows those jobs and logs its subsequent submissions in
 `data/tmp/np_denovo_20261128/run-suite.log`. No plateau, matched-budget
 recall or serving gain has been measured yet.
+
+### 2026-11-28 · Wall-clock gate and first profiles
+
+Job 29343 waited 58m15s and stopped after 10.7s on an unused physics
+peak-feature identity check. The posterior consumes the signed resident
+acquisition pack, so reopen the identical custody with physics peak
+features disabled. Job 29345 waited 35m06s, took 144s end to end after
+admission and replayed 128 graph-only updates in 8.58s at 67.0 ms/update,
+79.5% warm GPU busy, 2.39 GiB peak anon and 8.0 GiB device including CUDA
+context. The cold capture and data setup are outside that warm interval.
+Job 29359 waited 24m55s and spent 660s decoding before its cap, leaving
+two absent z_np routes. The W1 budget decodes took 30.1/57.4/111.2/226.4s.
+These are incomplete blind timing receipts with no truth join.
+
+The two graph-only fits reuse the captured program and the existing
+admitted row pointers. Live decoder projections at 36M targets require
+about 6.3 PFLOP. At the measured 314k live target positions/s, predict
+115 GPU-s plus 50–110s to reopen, warm, select and publish each arm.
+Use four CPUs for warm compilation, 3.5 GiB host (above the 2.39 GiB
+profile peak) and 9 GiB VRAM (above the 8.0 GiB process peak). Each fit
+keeps the 12M and 36M endpoints from one continuous trajectory. Use a
+5-minute attempt cap.
+
+Run the CPU custody check separately before another spectral lease. It
+opens the signed owner and copy roles and validates the resident scan
+ordinal projection without executing a model forward. Floor is one
+read of its six signed scan columns (about 630 MB), one raw scan/order
+join, and compact 48-peak views. Predict 12–35 CPU-s and up to 1.8 GiB
+anon. Use two CPUs, 2.5 GiB host and a 75s limit.
+
+The spectral profile reuses the same 512-wide decoder at up to 256 rows
+versus 512 in the 8 GiB prior profile. Additional peak costs are
+approximately 0.8 GiB for eight layers of conditional cross projections,
+0.6 GiB for the resident scan columns and up to 1.5 GiB for frozen
+encoder/context temporaries. Predict 10–12 GiB process peak. Declare
+12.5 GiB VRAM, 7 GiB host and four CPUs, with six minutes for custody,
+capture and 128 timed updates including a held pass. Capture and held
+wall times are separate from replay in the receipt. The CPU check
+must pass before the GPU job starts.
+
+CPU job 29434 passed. Its signed custody and resident projection took
+3.86s inside the process, 11.6s launch-to-exit, with 1.00 GiB peak anon.
+It checked 1,601,698 acquisitions and the empty sentinel. It read no
+native physics feature sidecar. GPU prior jobs 29432 and 29433 and
+replacement spectral profile 29435 carry measured or analytically
+bounded caps. The suite watcher records admission, admitted execution
+and end-to-end wall times separately.

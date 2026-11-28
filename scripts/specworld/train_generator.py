@@ -106,7 +106,8 @@ class GeneratorData:
     """View signed targets in packed graph order and preserve physical scan ownership."""
 
     def __init__(self):
-        self.source = source = open_signed_fit()
+        # Graph and posterior readers use the signed raw acquisition tape.
+        self.source = source = open_signed_fit(read_peak_features=False)
         members = source.members
         self.rows = members["row"].to_numpy().astype(np.int64)
         self.counts = formula_counts(members["formula"].to_list())

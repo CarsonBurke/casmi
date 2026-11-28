@@ -204,6 +204,7 @@ def selection_batches(model, pack, donor_path):
 def fit(args, scope):
     from scripts.specworld.np_denovo_donors import open_far_analogs
 
+    began = time.perf_counter()
     native_roles = CLEAN / "roles-fit"
     open_roles(native_roles)
     donor_path = args.donors / "analog"
@@ -215,6 +216,7 @@ def fit(args, scope):
     bank = ScanBank(pack, flow, device)
     del flow
     conditioner.to(device)
+    custody_wall_s = time.perf_counter() - began
     role_binding = {
         "native_roles": receipt.file_digest(native_roles / "roles.json"),
         "clean_writer": clean_checkpoint, "donors": donors,
@@ -321,6 +323,8 @@ def fit(args, scope):
     with torch.no_grad():
         examples = {b: buf for b, buf in reversed(dev)}
         prewarm([(dev_steps[b], buf) for b, buf in sorted(examples.items())])
+    warmup_wall_s = time.perf_counter() - began - custody_wall_s
+    print(json.dumps({"custody_wall_s": custody_wall_s, "capture_wall_s": warmup_wall_s}), flush=True)
     loaded = torch.utils.data.DataLoader(
         stream(step), batch_size=None, num_workers=args.workers, prefetch_factor=3, pin_memory=True,
         multiprocessing_context="forkserver",
@@ -329,6 +333,8 @@ def fit(args, scope):
     horizon = step + (128 if args.mode == "profile" else args.epochs * steps_per_epoch)
     first_epoch_wall = None
     plateau = False
+    read_elapsed = 0.
+    update_elapsed = 0.
     with FitThroughput() as throughput:
         for start in range(step, horizon, steps_per_epoch):
             stop = min(start + steps_per_epoch, horizon)
@@ -341,9 +347,12 @@ def fit(args, scope):
                 step += 1
             end.record()
             end.synchronize()
+            update_wall_s = time.perf_counter() - start_wall
+            update_elapsed += update_wall_s
             throughput.record_interval(start_wall, begin, end, stop - start)
             if first_epoch_wall is None and stop - start == steps_per_epoch:
                 first_epoch_wall = time.perf_counter() - start_wall
+            held_started = time.perf_counter()
             with ema.applied():
                 loss = read()
                 if loss < best and args.mode != "profile":
@@ -358,7 +367,10 @@ def fit(args, scope):
             else:
                 stale += 1
             plateau = step >= 5 * steps_per_epoch and stale >= 4
-            row = {"step": step, "held_loss": loss, "plateau": plateau}
+            held_wall_s = time.perf_counter() - held_started
+            read_elapsed += held_wall_s
+            row = {"step": step, "held_loss": loss, "plateau": plateau,
+                   "update_wall_s": update_wall_s, "held_wall_s": held_wall_s}
             reads.append(row)
             print(json.dumps(row), flush=True)
             if args.mode != "profile" and not plateau:
@@ -377,7 +389,10 @@ def fit(args, scope):
                    throughput_target_met=(first_epoch_wall or projected) <= 720
                    and (metrics["gpu_busy_pct"] or 0.) >= 70)
     report = binding | {"steps": step, "reads": reads, "best_loss": best, "plateau": plateau,
-                        "performance": metrics, "scope": scope.report()}
+                        "performance": metrics, "scope": scope.report(),
+                        "wall_s_by_stage": {"custody": custody_wall_s, "capture": warmup_wall_s,
+                                            "updates": update_elapsed, "held": read_elapsed,
+                                            "total": time.perf_counter() - began}}
     if plateau:
         report["checkpoint"] = receipt.file_digest(args.out / "best.pt")
         report["shared_dose_checkpoint"] = receipt.file_digest(args.out / "shared-dose.pt")
