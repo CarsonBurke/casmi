@@ -190,8 +190,13 @@ def sample_graphs(model, spec, posterior, analog, formulas, *, draws, generator,
     if not max_length:
         return GeneratorRollout(smiles, ik14, keys, ids, parse_valid, formula_valid, completed)
     cap = 32 * ((max_length + 31) // 32)
-    dtype = (torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16) if dtype is None and device.type == "cuda" else dtype
-    dtype = model.token.weight.dtype if dtype is None else dtype
+    if dtype is None:
+        if device.type == "cuda":
+            with torch.cuda.device(device):
+                bf16 = torch.cuda.is_bf16_supported(including_emulation=False)
+            dtype = torch.bfloat16 if bf16 else torch.float16
+        else:
+            dtype = model.token.weight.dtype
     count_tensor = torch.from_numpy(counts.reshape(-1, len(_MAX_VALENCE))).to(device)
     with torch.autocast("cuda", dtype=dtype, enabled=device.type == "cuda", cache_enabled=False):
         memory = model.condition(spec.h_query, spec.h_peak, spec.peak_valid, posterior, atoms, valid)
