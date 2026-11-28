@@ -9,6 +9,13 @@ from casmi.specworld.analog_delta import (
     exact_key_loss,
     peak_response,
 )
+from casmi.specworld.analog_delta_training import (
+    LANE_FIELDS,
+    AnalogBatch,
+    CompactAnalogBatch,
+    score_compact_slate,
+    score_slate,
+)
 from casmi.specworld.analog_neighbors import NeighbourIndex, closest_controls, condition_scans
 
 
@@ -105,6 +112,38 @@ def test_exact_key_nll_ignores_padding_and_confidence_is_uniform_without_evidenc
     torch.testing.assert_close(exact_key_loss(scores, key, live), wanted.squeeze(0))
     torch.testing.assert_close(calibrated_confidence(scores * 0., live, torch.tensor(2.)),
                                torch.tensor([[1 / 3, 1 / 3, 1 / 3, 0.], [0., 0., 0., 0.]]))
+
+
+def test_compact_batch_preserves_measured_lanes_and_owner_fields():
+    shape = AnalogBatch(2, 2, 3, 2, 2, 1, 1, 1)
+    buffer = torch.zeros(shape.layout()[1], dtype=torch.uint8)
+    source = shape.views(buffer)
+    live = torch.zeros_like(source["coverage"], dtype=torch.bool)
+    live[0, 2, 0] = live[1, 0, 1] = True
+    for name in LANE_FIELDS:
+        source[name][live] = 2
+    source["donor_peaks"][0, 0, 0] = 3  # Measured peaks with no support.
+    source["coverage"][0, 0, 1] = 1  # A supported lane with no measured peaks.
+    source["owner"].copy_(torch.tensor([0, 1]))
+    source["source"][1, 0] = 7
+    source["positive"][0, 2] = True
+    compact = CompactAnalogBatch(shape, 4)
+    packed = compact.views(compact.pack(buffer, 2))
+    lane = packed["lane"].long()
+    for name, value in source.items():
+        if name in LANE_FIELDS:
+            torch.testing.assert_close(packed[name][lane[live]], value[live], rtol=0, atol=0)
+            assert torch.count_nonzero(packed[name][lane[~live]]) == 0
+        else:
+            torch.testing.assert_close(packed[name], value, rtol=0, atol=0)
+    model = AnalogDeltaReader(edit_channels=1, condition_channels=1, width=8)
+    dense_score = score_slate(model, source, shape.owners)
+    compact_score = score_compact_slate(model, packed, shape.owners)
+    torch.testing.assert_close(compact_score, dense_score)
+    parameters = list(model.parameters())
+    dense_grad = torch.autograd.grad(dense_score[0].sum(), parameters)
+    compact_grad = torch.autograd.grad(compact_score[0].sum(), parameters)
+    torch.testing.assert_close(compact_grad, dense_grad)
 
 
 def test_projected_shifts_stay_on_native_peak_axis():

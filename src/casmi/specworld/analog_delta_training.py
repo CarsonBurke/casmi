@@ -24,11 +24,11 @@ class AnalogBatch:
     edit_channels: int
     condition_channels: int
 
-    def layout(self):
+    def fields(self):
         pairs = self.scans, self.candidates, self.neighbours
         peak = (*pairs, self.donor_peaks)
         slate = self.owners, self.candidates
-        return batchbuf.layout({
+        return {
             "donor_peaks": (np.float32, (*peak, 2)),
             "edit": (np.float16, (*peak, self.edit_channels)),
             "centres": (np.float32, (*peak, 3)),
@@ -43,10 +43,51 @@ class AnalogBatch:
             "eligible": (np.bool_, slate),
             "wrong_eligible": (np.bool_, slate),
             "source": (np.uint8, slate),
-        })
+        }
+
+    def layout(self):
+        return batchbuf.layout(self.fields())
 
     def views(self, buffer):
         return batchbuf.views(buffer, self.layout()[0])
+
+
+@dataclass(frozen=True)
+class CompactAnalogBatch:
+    """Store the measured donor lanes and a fixed scatter map for slate reduction."""
+
+    dense: AnalogBatch
+    capacity: int
+
+    def layout(self):
+        lanes = self.dense.scans, self.dense.candidates, self.dense.neighbours
+        fields = {}
+        for name, (dtype, shape) in self.dense.fields().items():
+            if name in LANE_FIELDS:
+                shape = (self.capacity + 1, *shape[3:])
+            fields[name] = dtype, shape
+        return batchbuf.layout(fields | {"lane": (np.int32, lanes)})
+
+    def views(self, buffer):
+        return batchbuf.views(buffer, self.layout()[0])
+
+    def pack(self, buffer, live_count):
+        source = self.dense.views(buffer)
+        live = (source["donor_peaks"][..., 1] > 0.).any(-1) & (source["coverage"] > 0.)
+        picks = live.flatten().nonzero().flatten()
+        if len(picks) != live_count or len(picks) > self.capacity:
+            raise ValueError("resident donor lanes disagree with their sealed occupancy")
+        output = torch.zeros(self.layout()[1], dtype=torch.uint8)
+        dest = self.views(output)
+        dest["lane"].flatten()[picks] = torch.arange(1, len(picks) + 1, dtype=torch.int32)
+        for name, value in source.items():
+            if name in LANE_FIELDS:
+                dest[name][1:len(picks) + 1].copy_(value.flatten(0, 2)[picks])
+            else:
+                dest[name].copy_(value)
+        return output
+
+LANE_FIELDS = frozenset((*AnalogGeometry._fields, "response", "wrong_response"))
 
 
 def pool_scans(scores, owner, n_owners):
@@ -82,8 +123,18 @@ def score_slate(model, values, owners):
                  for name in ("response", "wrong_response"))
 
 
+def score_compact_slate(model, values, owners):
+    geometry = AnalogGeometry(*(values[name] for name in AnalogGeometry._fields))
+    _, weight, logits, live = model.predict_lanes(geometry)
+    lane = values["lane"].long()
+    attention = model.neighbour_attention(logits[lane], live[lane], geometry.coverage[lane])
+    return tuple(pool_scans(model.evidence_from_lanes(attention, (weight * values[name]).sum(-1)[lane]),
+                            values["owner"], owners) for name in ("response", "wrong_response"))
+
+
 def analog_objective(model, values, owners, quotas):
-    scores, wrong = score_slate(model, values, owners)
+    scorer = score_compact_slate if "lane" in values else score_slate
+    scores, wrong = scorer(model, values, owners)
     eligible = values["eligible"]
     positive = values["positive"]
     chosen, admitted = mine_hard(scores, eligible, positive, values["source"], quotas)

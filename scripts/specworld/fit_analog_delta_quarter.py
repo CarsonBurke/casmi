@@ -11,9 +11,14 @@ import numpy as np
 import torch
 
 from casmi import receipt, usage
-from casmi.cuda_graph import StaticBatch, compiled
+from casmi.cuda_graph import StaticBatch, compiled, prewarm
 from casmi.specworld.analog_delta import AnalogDeltaReader, exact_key_loss
-from casmi.specworld.analog_delta_training import AnalogBatch, analog_objective, score_slate
+from casmi.specworld.analog_delta_training import (
+    AnalogBatch,
+    CompactAnalogBatch,
+    analog_objective,
+    score_slate,
+)
 from casmi.specworld.data import check_unsealed
 from casmi.specworld.training import BucketStep, FitThroughput, training_device
 from casmi.training import EMA
@@ -24,6 +29,7 @@ QUOTAS = (6, 3, 3)
 OWNERS = 60_941
 MIN_DELTA = .003
 STALE = 2
+RESIDENT_LIMIT = 3 * 2**30
 
 
 def open_tiles(root, device, role, owners):
@@ -39,7 +45,10 @@ def open_tiles(root, device, role, owners):
         raise ValueError("quarter fitting must consume all three pools and every fold-0 owner")
     shape = AnalogBatch(**spec["shape"])
     _, capacity = shape.layout()
-    tiles, visited = [], 0
+    compact = None
+    if role == QUARTER_FORMAT:
+        compact = CompactAnalogBatch(shape, max(item["live_donors"] for item in spec["files"]))
+    tiles, visited, resident_bytes = [], 0, 0
     for index, ref in enumerate(spec["files"]):
         take = ref["owners"]
         if ref["name"] != f"tile-{index}.npy" or not 0 < take <= shape.owners:
@@ -48,15 +57,21 @@ def open_tiles(root, device, role, owners):
                         allow_pickle=False)
         if array.shape != (capacity,) or array.dtype != np.uint8:
             raise ValueError("tile does not match its geometry ABI")
-        values = shape.views(torch.from_numpy(array))
+        buffer = torch.from_numpy(array)
+        values = shape.views(buffer)
         real = values["eligible"].any(-1)
         if int(real.sum()) != take or not torch.equal(values["positive"].sum(-1), real.long()):
             raise ValueError("tile lost an owner or has ambiguous exact-key supervision")
-        tiles.append(torch.from_numpy(array).to(device))
+        resident = buffer if compact is None else compact.pack(buffer, ref["live_donors"])
+        if compact is None or resident_bytes + resident.numel() <= RESIDENT_LIMIT:
+            tiles.append(resident.to(device))
+            resident_bytes += resident.numel()
+        else:
+            tiles.append(resident.pin_memory())
         visited += take
     if visited != owners:
         raise ValueError("signed tile counts do not sum to the role inventory")
-    return shape, tiles, spec, receipt.file_digest(path)
+    return compact or shape, tiles, spec, receipt.file_digest(path)
 
 
 @torch.no_grad()
@@ -90,9 +105,16 @@ def fit(geometry, reserve, out, max_epochs):
         raise RuntimeError("quarter fit must run under mlq and gpuscope")
     device = training_device()
     torch.manual_seed(20261128)
+    began = time.perf_counter()
     with usage.Scope() as usage_scope:
-        shape, tiles, spec, fit_seal = open_tiles(geometry, device, QUARTER_FORMAT, OWNERS)
+        compact, tiles, spec, fit_seal = open_tiles(geometry, device, QUARTER_FORMAT, OWNERS)
+        shape = compact.dense
         selected, validation, held, reserve_seal = open_tiles(reserve, device, RESERVE_FORMAT, 134)
+        load_seconds = time.perf_counter() - began
+        device_bytes = sum(tile.numel() for tile in tiles if tile.is_cuda)
+        host_bytes = sum(tile.numel() for tile in tiles if not tile.is_cuda)
+        print({"stage": "compact_tiles", "wall_s": load_seconds,
+               "device_bytes": device_bytes, "pinned_host_bytes": host_bytes}, flush=True)
         if set(spec["owners"]) & set(held["owners"]):
             raise ValueError("fit and selection owners overlap")
         if (shape.edit_channels, shape.condition_channels) != (selected.edit_channels, selected.condition_channels):
@@ -104,11 +126,11 @@ def fit(geometry, reserve, out, max_epochs):
         metrics = torch.zeros(6, device=device)
         objective = compiled(lambda values: analog_objective(model, values, shape.owners, QUOTAS),
                              variants=1, fullgraph=True, dynamic=False)
-        opt = BucketStep(StaticBatch(shape, device), objective, optimizer, metrics, clip=1., ema=ema)
+        opt = BucketStep(StaticBatch(compact, device), objective, optimizer, metrics, clip=1., ema=ema)
         scorer = compiled(evaluation, variants=1, fullgraph=True, dynamic=False)
         model.train()
-        for _ in range(5):
-            opt(tiles[0])
+        prewarm(((opt, tiles[0]),))
+        opt(tiles[0])
         if opt.graph is None:
             raise RuntimeError("fit update did not capture a CUDA graph")
         # Erase the zero-LR capture's optimizer statistics before any fit update.
@@ -121,6 +143,9 @@ def fit(geometry, reserve, out, max_epochs):
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
             reserve_nll(model, scorer, validation, selected)
         torch.cuda.synchronize()
+        capture_seconds = time.perf_counter() - began - load_seconds
+        print({"stage": "compiled_capture", "wall_s": capture_seconds,
+               "torch_reserved_gib": torch.cuda.max_memory_reserved() / 2**30}, flush=True)
 
         rng = np.random.default_rng(20261128)
         best, best_epoch, stale = np.inf, None, 0
@@ -167,6 +192,10 @@ def fit(geometry, reserve, out, max_epochs):
                   "scope": "quarter-data", "fit_owners": OWNERS, "epochs": epoch, "v4_epoch_equivalents": 0.,
                   "plateau": reached_plateau, "selected_epoch": best_epoch, "selected_nll": best,
                   "gpu_busy_gate": warm_busy is not None and warm_busy >= 70.,
+                  "load_wall_s": load_seconds, "capture_wall_s": capture_seconds,
+                  "run_wall_s": time.perf_counter() - began, "resident_fit_bytes": device_bytes,
+                  "pinned_fit_bytes": host_bytes,
+                  "torch_peak_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
                   "epochs_log": reports, "telemetry": telemetry, "usage": usage_scope.report(),
                   "checkpoint": receipt.file_digest(endpoint) if endpoint else None,
                   "source": receipt.source_digests()}

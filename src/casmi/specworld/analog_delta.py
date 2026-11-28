@@ -76,7 +76,7 @@ class AnalogDeltaReader(nn.Module):
         self.attention = nn.Linear(width, 1)
         self.scale = nn.Parameter(torch.tensor(4.))
 
-    def predict(self, geometry: AnalogGeometry) -> Transport:
+    def predict_lanes(self, geometry: AnalogGeometry):
         peaks, edit, centres, allowed, births, condition, coverage = geometry
         mz, intensity = peaks.unbind(-1)
         live_donor = coverage > 0.
@@ -119,14 +119,23 @@ class AnalogDeltaReader(nn.Module):
         masses = torch.cat((centres.masked_fill(~allowed, 0.).flatten(-2),
                             births[..., 0].masked_fill(~birth_valid, 0.)), dim=-1)
         live = live_donor & peak_valid.any(-1)
-        attention = _masked_softmax(self.attention(summary).squeeze(-1), live)
+        return masses, weight, self.attention(summary).squeeze(-1), live
+
+    def neighbour_attention(self, logits, live, coverage):
         # Attenuate evidence without renormalizing away the lack of close donors.
-        attention = attention * coverage
+        return _masked_softmax(logits, live) * coverage
+
+    def predict(self, geometry: AnalogGeometry) -> Transport:
+        masses, weight, logits, live = self.predict_lanes(geometry)
+        attention = self.neighbour_attention(logits, live, geometry.coverage)
         return Transport(masses, weight, attention, attention.sum(-1))
+
+    def evidence_from_lanes(self, attention, per_donor):
+        return self.scale.exp() * (attention * per_donor).sum(-1)
 
     def evidence(self, transport: Transport, response: torch.Tensor) -> torch.Tensor:
         per_donor = (transport.weight * response).sum(-1)
-        return self.scale.exp() * (transport.attention * per_donor).sum(-1)
+        return self.evidence_from_lanes(transport.attention, per_donor)
 
     def forward(
         self, geometry: AnalogGeometry, observed: PeakView, references: tuple[PeakView, ...],
