@@ -4333,3 +4333,5 @@ spectrum cache was built.
 ### SpecWorld substructure v6 frozen projection diagnostic
 
 `data/tmp/specworld_substructure_v6_20261127/projection/` holds the 512 KiB fit-only shared basis, 2.2 MiB of signed NP500 K64 score tapes and five-arm placements for 3,390 whole-slice queries (100 KiB). `scripts.specworld.substructure_projection` reads the existing resident V4 contrast controls and the frozen V5 EMA and held weights. It streams the existing packed/CSR catalogue and persists no projected candidate features. [Projection record](experiments/2026-11-27_specworld_substructure-v6-projection.md)
+
+`data/tmp/specworld_substructure_v6_20261127/` also contains the 54 MiB native v6 EMA, 138 MiB of held coefficient vectors, 12 MiB of independent V4 reserve coefficient vectors, and the fixed and whole-slice score tapes. The fit reads v5's sealed CSR roles and resident spectra through `scripts.specworld.train_substructure_v5 --recipe v6`. The calibration reuses the v5 reserve candidates and acquisitions, whose bytes match v4's. The source-only evaluator skips the optional direct channel. [Native record](experiments/2026-11-27_specworld_substructure-v6.md)

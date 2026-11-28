@@ -138,3 +138,11 @@ Failure locus: objective. The common subspace contains substantial useful rankin
 [Substructure v5](../experiments/2026-11-27_specworld_substructure-v5-listwise.md) optimized exact same-formula rival scores, signed wrong-spectrum penalties and dense bit BCE through the same 8,192-bit inference head. Source adjustment reached .87756 W1, .84472 W1 donor-disjoint and .92000 NP500. H1 fell to .74675. The native pure score improved archived permutation MRR from .12120 to .095157 and matched rho from .55765 to .28203. Both still miss the .095/.12 gates. [Exact guarded Tanimoto](../experiments/2026-11-27_specworld_substructure-v5-direct.md) found complementary analog hits, but reserve-fitted addition gained one net NP500 hit and reduced W1 and H1 recall.
 
 Failure locus: objective. The combined training substantially improves W1 recall and weakens the common mode without projection, while residual within-bag agreement remains. This comparison leaves the independent effects of listwise ranking and wrong-spectrum penalties unresolved.
+
+### 2026-11-27: Light shared-mode projection and stronger native swaps
+
+[Light V5 projection](../experiments/2026-11-27_specworld_substructure-v6-projection.md) removed 4–16 shared directions without mean subtraction or per-drawing rescaling. K8 retained NP500 at .83600 and gained .04545 H1, but lost .02102 W1 donor-disjoint. Its archive permutation MRR and rho were .10346/.28727. All four depths missed both SwapGuard gates and the W1 recall retention allowance.
+
+[Substructure V6](../experiments/2026-11-27_specworld_substructure-v6.md) continued V5 with 3.5× relative null-dispersion and Pearson weights, complete CE dropout and independent analog-slot dropout. Source R@128 reached .89474 W1, .86457 donor-disjoint and .92800 NP500. H1 stayed .74675. Pure archive permutation MRR and rho improved to .09336/.25449, still above .090/.12. The signed progress rule stopped after four epochs, with final-window squared Pearson .17666.
+
+Failure locus: objective. Stronger native suppression modestly reduced matched agreement while improving right MRR and W1 retrieval. The CE-present group accounted for most source-calibrated gains. Neither the light linear projections nor the joint V6 treatment resolved the missing-acquisition performance gap.
