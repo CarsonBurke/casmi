@@ -30,6 +30,16 @@ the V4 key embargo. `prepare.json` binds the inputs and files. The generator fit
 and supervised confidence rollout export consume the ledger through a plan that also binds the shared
 SpecWorld checkpoint and NP500 acquisition store. [Generator record](experiments/2026-11-27_specworld_generator-v1.md)
 
+`data/tmp/specworld_generator_20261127/guarded_graft/rollouts/` holds the sampled measured offers (783 KiB
+Parquet plus manifest) from `scripts/specworld/editor_rollouts.py export`. The manifest binds the checkpoint,
+V4 fit and source drawings. The detached rows carry owner, seed slot, product SMILES and metric key, log
+probability, exact-key label, and Morgan Tanimoto target. `editor_rollouts.py fit-confidence` consumes each
+row group alongside its signed database frontier. [Generator record](experiments/2026-11-27_specworld_generator-v1.md)
+
+`data/tmp/specworld_generator_20261127/guarded_graft/confidence/` holds the trained native judge
+checkpoint (33 MiB) and manifest for this rollout export. The checkpoint includes the frozen shared
+model weights. [Generator record](experiments/2026-11-27_specworld_generator-v1.md)
+
 ## Guarded NP simulator inputs
 
 `data/tmp/simdata_20261124/guard-v2/` (17 MiB) holds an audited exact-key and acquisition embargo for the np500,

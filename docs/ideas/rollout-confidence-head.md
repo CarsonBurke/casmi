@@ -65,3 +65,12 @@ Per-atom MCS correctness and per-slate OLS residuals remain untested graded
 targets.
 
 Failure locus: training-signal (spectrum-free centrality remains after unit subtraction)
+### 2026-11-27: supervised confidence on SpecWorld graft rollouts
+
+The native judge trained on 8,867 detached V4-signed offers, including 333 exact-key hits, in joint bags
+with the database shortlist. Mean training Morgan MSE plus exact Brier loss was 0.1501 in one pass.
+The export contains wrong-key candidates with Morgan Tanimoto 1.0, which verifies the need for separate
+exact and structural-fidelity targets. The fit establishes the measured joint-bag training path. Held
+confidence calibration and spectrum-shuffled controls are pending. [Generator record](../experiments/2026-11-27_specworld_generator-v1.md)
+
+Failure locus: pending (held ranking and confidence controls).
