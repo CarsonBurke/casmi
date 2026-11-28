@@ -23,14 +23,12 @@ import polars as pl
 import torch
 
 from casmi.specworld import specreader as sr
-from casmi.specworld.specreader_batch import MOL_BUCKETS, Graphs, Pools, Units, pretrain_view
-from casmi.specworld.specreader_data import PEAKS
+from casmi.specworld.specreader_batch import MOL_BUCKETS, Graphs, Pools, Units, deployment_view, pretrain_view
+from casmi.specworld.specreader_data import PEAKS, validation_owners
 from casmi.specworld.training import FitThroughput, training_device
 
 ROOT = Path("data/tmp/specreader_cross_20261128")
 POOL = 192
-# per-source caps: legacy catalogue, measured V4 truths, shared V7 catalogue (K40), Writer V5 (<= 8), graph edits (<= 3)
-CAPS = {0: 64, 1: 32, 3: 40, 4: 8, 5: 3}
 
 
 # --------------------------------------------------------------------------------------------- data
@@ -43,34 +41,32 @@ class V4:
         self.n = len(owners)
         self.fold = owners["fold"].to_numpy().astype(np.int64)
         self.formula = owners["formula"].to_numpy() if "formula" in owners.columns else np.zeros(self.n, str)
-        fam = owners["family"].to_list()
-        self.val = np.asarray([int(hashlib.blake2b(f.encode(), digest_size=4).hexdigest(), 16) % 50 == 0
-                               for f in fam])
-        cand = pl.read_parquet(root / "pack/candidates.parquet")
-        # Exposure rule for rivals that are themselves V4 truths (from any source): keep one only inside the
-        # owner's own family fold, so prior b_k never meets a fold-k truth (as positive or negative) and fold-k
-        # pools hold no truth any b_k trained on; and never put a validation owner's truth in a training pool.
-        truths = owners.select(key="key", t_fold=pl.col("fold").cast(pl.Int64),
-                               t_val=pl.Series(self.val)).unique("key", keep="first")
-        meta = owners.select(owner="owner", o_fold=pl.col("fold").cast(pl.Int64), o_val=pl.Series(self.val))
-        cand = cand.join(truths, on="key", how="left").join(meta, on="owner", how="left", validate="m:1")
-        is_truth = pl.col("t_fold").is_not_null()
-        dropped = cand.filter(is_truth & ((pl.col("t_fold") != pl.col("o_fold")) | (pl.col("t_val") & ~pl.col("o_val"))))
-        self.exposure = {"truth_rivals": int(cand.filter(is_truth).height), "dropped": dropped.height}
-        cand = cand.join(dropped.select("owner", "key"), on=["owner", "key"], how="anti")
-        # per-source caps keep a seeded random subset, not the pack-order prefix
-        counts = np.bincount(cand["owner"].to_numpy(), minlength=self.n)
-        off = np.r_[0, np.cumsum(counts)]
+        self.val = validation_owners(owners["family"].to_list())
+        cache = _pool_cache(root, self.val)
+        self.pool_id = cache.stem  # priors are per pool entry: they are valid only for the pools they scored
+        if cache.exists():  # the joins below are pure functions of their inputs: reuse them across launches
+            z = np.load(cache)
+            off, pack, source, sim = z["off"], z["pack"], z["source"], z["sim"]
+            self.exposure = json.loads(str(z["exposure"]))
+        else:
+            off, pack, source, sim, self.exposure = _build_pools(root, owners, self.val, self.n)
+            np.savez(cache.with_suffix(".tmp.npz"), off=off, pack=pack, source=source, sim=sim,
+                     exposure=json.dumps(self.exposure))
+            cache.with_suffix(".tmp.npz").rename(cache)  # atomic: an interrupted write never looks complete
+        counts = np.diff(off)
         truth = np.load(root / "pack/truth_pack.npy")
-        self.pools = Pools(off, cand["pack"].to_numpy(), cand["source"].to_numpy(), truth, device, POOL)
+        self.pools = Pools(off, pack, source, truth, device, POOL, hint=sim)
         self.counts = counts
         tokens = self.graphs.tokens
         own_tok = tokens[truth]
         pool_max = np.zeros(self.n, np.int64)
-        np.maximum.at(pool_max, cand["owner"].to_numpy(), tokens[cand["pack"].to_numpy()])
+        np.maximum.at(pool_max, np.repeat(np.arange(self.n), counts), tokens[pack])
         need = np.maximum(own_tok, pool_max)
         self.bucket = np.searchsorted(np.asarray(MOL_BUCKETS), need)  # == len(MOL_BUCKETS) -> too large
         self.truth_bucket = np.searchsorted(np.asarray(MOL_BUCKETS), own_tok)
+        self._units(root, device)
+
+    def _units(self, root: Path, device):
         # units with no peak carry no spectrum: a reader trained on them learns a pure structure function
         item = self.units.item
         spectral = np.flatnonzero(np.load(root / "units/v4/n_peaks.npy") > 0)
@@ -80,7 +76,7 @@ class V4:
         self.unit_off = torch.from_numpy(np.r_[0, np.cumsum(ucount)]).to(device)
         self.has_unit = ucount > 0
         self.usable = self.has_unit & (self.bucket < len(MOL_BUCKETS))
-        self.ranked = self.usable & (counts > 0)
+        self.ranked = self.usable & (self.counts > 0)
         self.empty_units = int(self.units.n - len(spectral))
         self.device = device
 
@@ -95,8 +91,33 @@ class V4:
                 "pool_entries": int(self.counts.sum()), "median_pool": float(np.median(self.counts)),
                 "no_rival": int((self.counts == 0).sum()), "empty_units": self.empty_units,
                 "exposure": self.exposure,
-                "source_entries": np.bincount(self.pools.source.cpu().numpy(), minlength=6).tolist(),
+                "source_entries": np.bincount(self.pools.source.cpu().numpy(), minlength=7).tolist(),
                 "bucket_owners": np.bincount(self.bucket, minlength=len(MOL_BUCKETS) + 1).tolist()}
+
+
+POOL_CACHE_VERSION = 5  # bump when the pool layout changes
+
+
+def _pool_cache(root: Path, val: np.ndarray) -> Path:
+    h = hashlib.blake2b(digest_size=8)
+    for name in ("pools.parquet", "owners.parquet", "truth_pack.npy"):
+        st = (root / "pack" / name).stat()
+        h.update(f"{name}:{st.st_size}:{st.st_mtime_ns}".encode())
+    h.update(json.dumps({"pool": POOL, "v": POOL_CACHE_VERSION}).encode())
+    h.update(np.packbits(val).tobytes())
+    return root / "pack" / f"pools-{h.hexdigest()}.npz"
+
+
+def _build_pools(root: Path, owners: pl.DataFrame, val: np.ndarray, n: int):
+    """Per-owner pools in CSR from prep's `remine` stage (near-first, exposure rule applied there)."""
+    cand = pl.read_parquet(root / "pack/pools.parquet", columns=["owner", "pack", "source", "sim"]).sort(
+        "owner", "source", "pack")
+    counts = np.bincount(cand["owner"].to_numpy(), minlength=n)
+    if counts.max() > POOL:
+        raise ValueError(f"a pool holds {counts.max()} entries, over the width {POOL}")
+    exposure = json.loads((root / "pack/pools.json").read_text())["exposure"]
+    return (np.r_[0, np.cumsum(counts)].astype(np.int64), cand["pack"].to_numpy(), cand["source"].to_numpy(),
+            cand["sim"].to_numpy(), exposure)
 
 
 def schedule(owners: np.ndarray, bucket: np.ndarray, sizes: dict[int, int], rng: np.random.Generator):
@@ -287,7 +308,8 @@ def fit_prior(args):
         model.load_state_dict(torch.load(out / f"fold{fold}.pt"))
         own = np.flatnonzero(data.fold == fold)
         score_priors(data, model, own, sizes)
-    torch.save({"entry": data.pools.prior.cpu(), "truth": data.pools.truth_prior.cpu()}, out / "priors.pt")
+    torch.save({"entry": data.pools.prior.cpu(), "truth": data.pools.truth_prior.cpu(), "pools": data.pool_id},
+               out / "priors.pt")
     (out / "report.json").write_text(json.dumps(report, indent=1, default=float))
 
 
@@ -401,6 +423,8 @@ def fit_reader(args):
     data = V4(args.data, device, decoys=True)
     if args.prior and not args.profile and args.phase != "pretrain":
         priors = torch.load(args.out / "prior/priors.pt")
+        if priors.get("pools") != data.pool_id:
+            raise ValueError(f"prior/priors.pt scored pools {priors.get('pools')}, not the current {data.pool_id}")
         data.pools.prior.copy_(priors["entry"].to(device))
         data.pools.truth_prior.copy_(priors["truth"].to(device))
     cfg = sr.ReaderConfig(joint_layers=args.joint_layers)
@@ -504,27 +528,47 @@ def fit_reader(args):
 
     def rank_objective(units, packs, valid, prior, offset, length):
         u = data.units.gather(units)
+        if args.query_mix:
+            u = deployment_view(u, SINGLE, BLANK)
         m = data.graphs.gather(packs.reshape(-1), length)
         f, _ = model(u, m, packs.shape[1])
         z = f.float() + model.prior_scale * prior
         loss = sr.listwise_loss(z, torch.zeros_like(z), valid, offset)
         return loss.mean(), f, z
 
+    def screen_objective(units, packs, length):
+        """f of drawn pool entries under the current weights, without gradients (the hardness screen)."""
+        u = data.units.gather(units)
+        if args.query_mix:
+            u = deployment_view(u, SINGLE, BLANK)
+        f, _ = model(u, data.graphs.gather(packs.reshape(-1), length), packs.shape[1])
+        return f
+
     def rank_run(b, owners_np):
+        """Online hardest-k: draw SCREEN pool entries (near-first while unseen, then by remembered score), score
+        them under the current model, remember every score, and train listwise on the truth against the hardest
+        k - 1. The softmax is a hard-negative one by design (no sampling offsets): it spends the step on the near
+        tail that held slates are made of, which a priority sample of a mostly far pool rarely reaches."""
         owners = torch.from_numpy(owners_np).to(device, non_blocking=True)
         units = data.pick_units(owners, gen)
-        chosen, offset = data.pools.mine(owners, k - 1, gen)
+        drawn, _ = data.pools.mine(owners, SCREEN, gen)
+        live_d = drawn >= 0
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+            fs = screen_fn(units, torch.where(live_d, data.pools.pack[drawn.clamp_min(0)], -1), MOL_BUCKETS[b])
+        zs = fs.float() + model.prior_scale.detach() * data.pools.prior[drawn.clamp_min(0)]
+        data.pools.remember(drawn, zs)
+        hard = zs.masked_fill(~live_d, -math.inf).topk(k - 1, dim=1).indices
+        chosen = torch.gather(drawn, 1, hard)
         packs = torch.cat([data.pools.truth[owners][:, None],
                            torch.where(chosen >= 0, data.pools.pack[chosen.clamp_min(0)], -1)], 1)
         valid = packs >= 0
         prior = torch.cat([data.pools.truth_prior[owners][:, None], data.pools.prior[chosen.clamp_min(0)]], 1)
-        offset = torch.cat([torch.zeros_like(offset[:, :1]), offset], 1)
+        offset = torch.zeros_like(prior)
         with torch.autocast("cuda", dtype=torch.bfloat16):
             loss, f, z = rank_fn(units, packs, valid, prior, offset, MOL_BUCKETS[b])
         trainer.step(loss)
         with torch.no_grad():
             z = z.detach()
-            data.pools.remember(chosen, z[:, 1:])  # proposal weights: the current posterior f + a*b
             live = chosen >= 0
             top1 = z[:, 0] >= z[:, 1:].masked_fill(~live, -1e9).max(1).values
         return torch.stack([loss.detach().float(), top1.float().mean(), live.float().sum(1).mean(),
@@ -536,10 +580,22 @@ def fit_reader(args):
         wrong_units(data, val, data.formula, np.random.default_rng(3))).to(device)
 
     rank_fn = torch.compile(rank_objective, dynamic=False, fullgraph=True)
+    screen_fn = torch.compile(screen_objective, dynamic=False, fullgraph=True)
     reader = torch.compile(lambda u, m: model(u, m, k)[0], dynamic=False, fullgraph=True)
 
     def score_f(m, n, units_t):
         return reader(data.units.gather(units_t), m)
+
+    def score_single(m, n, units_t):
+        """One acquisition, as half the W1 queries are. pool_scores calls this once per k-chunk of the same
+        owners, so the generator restarts each call: every chunk of an owner sees the same acquisition."""
+        g = torch.Generator(device).manual_seed(123)
+        return reader(deployment_view(data.units.gather(units_t), 1., 0., g), m)
+
+    @torch.no_grad()
+    def val_single():
+        rr = [reciprocal_rank(sc).cpu() for _, sc in pool_scores(data, val, score_single, k, sizes, units=first_unit)]
+        return float(torch.cat(rr).mean())
 
     if args.profile:
         report["phases"]["rank"] = profile_phase(rank_run, train, data.bucket, sizes, rng, PEAKS + 1, k)
@@ -569,7 +625,7 @@ def fit_reader(args):
             batches = schedule(train, data.bucket, sizes, rng)
             wall, (loss, top1, negs, scale), ms = timed_epoch(tp, batches, rank_run)
             trainer.swap_ema()
-            v = val_guard(data, val, score_f, k, sizes, first_unit, swapped)
+            v = val_guard(data, val, score_f, k, sizes, first_unit, swapped) | {"mrr_single": val_single()}
             held = w1_monitor(w1, w1_read, args.data)  # read each epoch at the lead's request; never selects
             trainer.swap_ema()
             if selector.update(epoch, v["mrr"]):
@@ -598,6 +654,10 @@ def fit_reader(args):
 
 
 RHO_CAP = .12
+# deployment mix of training queries (see deployment_view): V4 7% single-acquisition / 10% CE-missing becomes
+# about 50% / 37%, between W1 (51% / 26%) and NP500 (CE missing 41%)
+SINGLE, BLANK = .46, .3
+SCREEN = 24  # pool entries scored per owner and step for the online hardest-k (k - 1 of them are trained on)
 
 
 @torch.no_grad()
@@ -886,6 +946,8 @@ def main():
     ap.add_argument("--max-epochs", type=int, default=20)
     ap.add_argument("--pretrain-epochs", type=int, default=30)
     ap.add_argument("--pretrain-minutes", type=float, default=20, help="pretraining wall budget")
+    ap.add_argument("--query-mix", action="store_true", help="resample training queries to the held mix "
+                    "(single acquisitions, missing CE); off: the 2x2 put the W1 gap in the rivals, not the queries")
     ap.add_argument("--prior", action="store_true", help="train inside softmax(f + a*b) with the fitted priors")
     ap.add_argument("--rank-epochs", type=int, default=20)
     ap.add_argument("--checkpoint", default="reader.pt", help="score: fit/ checkpoint (reader-unconstrained.pt is "

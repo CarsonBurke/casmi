@@ -82,3 +82,27 @@ def test_ion_mass_exact_under_autocast():
         got = ion_mass(counts, charge)
     assert got.dtype == torch.float32
     assert torch.allclose(got.double(), exact, atol=1e-4)
+
+
+def test_deployment_view_keeps_one_acquisition_in_slot_zero():
+    import math
+
+    import torch
+
+    from casmi.specworld.specreader_batch import deployment_view
+
+    inten = torch.tensor([[[1., .5, 0, 0], [0, .2, 0, 0], [.3, 0, 0, 0]]])
+    ce = torch.tensor([[[20., 20, 1], [40, 40, 1], [math.nan] * 3, [math.nan] * 3]])
+    u = {"intensity": inten, "slot_ce": ce, "n_slots": torch.tensor([2], dtype=torch.int8),
+         "valid": torch.ones(1, 3, dtype=torch.bool)}
+    seen = set()
+    for seed in range(20):
+        v = deployment_view(u, 1., 0., torch.Generator().manual_seed(seed))
+        assert v["n_slots"].item() == 1 and v["intensity"][..., 1:].abs().sum() == 0
+        assert torch.equal(v["valid"], v["intensity"][..., 0] > 0)
+        assert torch.isnan(v["slot_ce"][0, 1:]).all()
+        seen.add(v["slot_ce"][0, 0, 0].item())
+    assert seen == {20., 40.}
+    same = deployment_view(u, 0., 0.)
+    assert torch.equal(same["intensity"], inten) and torch.equal(same["valid"], u["valid"])
+    assert torch.isnan(deployment_view(u, 0., 1.)["slot_ce"]).all()

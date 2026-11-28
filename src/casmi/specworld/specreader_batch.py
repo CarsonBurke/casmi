@@ -8,6 +8,7 @@ Entries never scored take a fixed high priority, so the first pass explores the 
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +21,7 @@ UNIT_FIELDS = ("mz", "intensity", "ann_index", "ann_err", "ann_count", "n_peaks"
                "adduct", "slot_ce", "slot_scan")
 MOL_BUCKETS = (63, 95, 127, 191, 255)
 UNSEEN = 10.0
+HINT_SCALE = 12.0  # unseen entries are explored near-first: log w = UNSEEN + HINT_SCALE * (WL similarity to truth)
 _ION_MASSES = np.asarray(MASSES, np.float64)
 
 
@@ -95,6 +97,35 @@ def pretrain_view(u: dict, gen: torch.Generator | None = None) -> tuple[dict, to
     return view, masked, target
 
 
+def deployment_view(u: dict, single: float, blank: float, gen: torch.Generator | None = None) -> dict:
+    """Resample training queries toward the deployment mix of acquisitions and collision-energy metadata.
+
+    V4 units merge up to four acquisitions (7% have one) and carry CE in 90%; held W1 queries are single
+    acquisitions half the time and lack CE in a quarter (NP500 41%, H1 all). With probability `single` a
+    multi-acquisition unit keeps one random acquisition: its intensities and CE move to slot 0 (where native
+    single units hold theirs), peaks absent from it drop out, and n_slots becomes 1. Independently, with
+    probability `blank` every CE becomes NaN, the encoding of missing metadata."""
+    b, p, slots = u["intensity"].shape
+    dev = u["intensity"].device
+    n = u["n_slots"].long()
+    pick = (torch.rand(b, device=dev, generator=gen) * n).long().clamp_max(n - 1).clamp_min(0)
+    one = (torch.rand(b, device=dev, generator=gen) < single) & (n > 1)
+    kept = u["intensity"].gather(2, pick[:, None, None].expand(b, p, 1))
+    first = torch.arange(slots, device=dev) == 0
+    inten = torch.where(one[:, None, None], torch.where(first, kept, torch.zeros_like(kept)), u["intensity"])
+    ce_kept = u["slot_ce"].gather(1, pick[:, None, None].expand(b, 1, 3))
+    nan = torch.full_like(u["slot_ce"], math.nan)
+    ce = torch.where(one[:, None, None], torch.where(first[:, None], ce_kept, nan), u["slot_ce"])
+    off = torch.rand(b, device=dev, generator=gen) < blank
+    ce = torch.where(off[:, None, None], nan, ce)
+    view = dict(u)
+    view["intensity"] = inten
+    view["slot_ce"] = ce
+    view["valid"] = u["valid"] & ~(one[:, None] & (kept[..., 0] <= 0))
+    view["n_slots"] = torch.where(one, torch.ones_like(u["n_slots"]), u["n_slots"])
+    return view
+
+
 def _exact_mass(index: torch.Tensor, ion: torch.Tensor, charge: torch.Tensor) -> torch.Tensor:
     m = ion_mass(decode_counts(index, ion[:, None, :]), charge[:, None].expand(index.shape))
     return torch.where(index >= 0, m, torch.zeros_like(m))
@@ -141,13 +172,14 @@ class Pools:
     """Per-owner candidate pools in CSR on the device, with the reader's score memory and frozen priors."""
 
     def __init__(self, owner_off: np.ndarray, pack: np.ndarray, source: np.ndarray, truth: np.ndarray, device,
-                 width: int):
+                 width: int, hint: np.ndarray | None = None):
         self.off = _t(owner_off.astype(np.int64), device)
         self.pack = _t(pack.astype(np.int64), device)
         self.source = _t(source.astype(np.int8), device)
         self.truth = _t(truth.astype(np.int64), device)
         self.memory = torch.full((len(pack) + 1,), float("nan"), device=device)  # last slot: write sink
         self.prior = torch.zeros(len(pack), device=device)
+        self.hint = _t(np.zeros(len(pack), np.float32) if hint is None else hint.astype(np.float32), device)
         self.truth_prior = torch.zeros(len(truth), device=device)
         self.width = width
 
@@ -169,7 +201,7 @@ class Pools:
         Returns entry ids (B, k) with -1 where the pool is short, and offsets (B, k)."""
         e, live = self.entries(owners)
         mem = self.memory[e]
-        logw = torch.where(mem.isnan(), torch.full_like(mem, UNSEEN), mem)
+        logw = torch.where(mem.isnan(), UNSEEN + HINT_SCALE * self.hint[e], mem)
         u = torch.rand(logw.shape, device=logw.device, generator=gen).clamp_min(1e-12)
         key = torch.where(live, logw - u.log(), torch.full_like(logw, -1e9))
         top = key.topk(k + 1, dim=1)

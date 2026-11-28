@@ -4,6 +4,7 @@
   units-held  held panels' bags -> units under the truth formula, plus their same-formula candidate rows
   shared      featurise ranker-union's sealed hard-negative roster (V7 catalogue, Writer V5, graph edits)
   pools       per-owner candidate lists over one training graph pack (legacy lists + the shared roster)
+  remine      near-first per-owner pools from each formula's whole union, by WL similarity to the truth
 
 Every product lands in `--out` (the experiment's scratch). Peaks, graphs and keys are read from the signed stores;
 nothing here parses a SMILES except `shared`, once per roster graph.
@@ -367,6 +368,301 @@ def shared(args):
     print(json.dumps({k: v for k, v in report.items() if k != "roster_parts"}, default=str), flush=True)
 
 
+
+# --------------------------------------------------------------------------------------------- similarity
+
+def wl_fingerprints(atom_feat, atom_off, bonds, bond_feat, bond_off, radius: int = 2):
+    """Sorted unique 32-bit Weisfeiler-Lehman environment hashes per graph (radius `radius`) in CSR, from the
+    shared featurisation: element, degree, H count, charge, aromaticity, ring membership; bond type on edges."""
+    from numba import njit, prange
+
+    @njit(cache=False)
+    def mix(h, x):
+        h ^= x + np.uint64(0x9E3779B97F4A7C15) + (h << np.uint64(6)) + (h >> np.uint64(2))
+        h *= np.uint64(0xBF58476D1CE4E5B9)
+        return h ^ (h >> np.uint64(31))
+
+    @njit(cache=False, parallel=True)
+    def run(af, ao, bd, bf, bo, radius):
+        g = len(ao) - 1
+        count = np.zeros(g, np.int64)
+        per = (radius + 1) * np.diff(ao)
+        start = np.zeros(g + 1, np.int64)
+        start[1:] = np.cumsum(per)
+        buf = np.empty(start[-1], np.uint32)
+        for i in prange(g):
+            n = ao[i + 1] - ao[i]
+            lab = np.empty(n, np.uint64)
+            for a in range(n):
+                h = np.uint64(1469598103934665603)
+                for c in range(6):
+                    h = mix(h, np.uint64(af[ao[i] + a, c] + 7))
+                lab[a] = h
+            nb = bo[i + 1] - bo[i]
+            # per-graph adjacency in CSR, so each refinement round is O(atoms + bonds)
+            deg = np.zeros(n + 1, np.int64)
+            for e in range(nb):
+                deg[bd[bo[i] + e, 0] + 1] += 1
+                deg[bd[bo[i] + e, 1] + 1] += 1
+            for a in range(n):
+                deg[a + 1] += deg[a]
+            fill = deg[:n].copy()
+            nbr = np.empty(2 * nb, np.int64)
+            typ = np.empty(2 * nb, np.uint64)
+            for e in range(nb):
+                u, v, t = bd[bo[i] + e, 0], bd[bo[i] + e, 1], np.uint64(bf[bo[i] + e, 0] + 1)
+                nbr[fill[u]], typ[fill[u]] = v, t
+                fill[u] += 1
+                nbr[fill[v]], typ[fill[v]] = u, t
+                fill[v] += 1
+            out = buf[start[i]:start[i + 1]]
+            k = 0
+            for a in range(n):
+                out[k] = np.uint32(lab[a] & np.uint64(0xFFFFFFFF))
+                k += 1
+            acc = np.empty(max(1, 2 * nb), np.uint64)
+            for _ in range(radius):
+                new = np.empty(n, np.uint64)
+                for a in range(n):
+                    m = deg[a + 1] - deg[a]
+                    for j in range(m):
+                        acc[j] = mix(lab[nbr[deg[a] + j]], typ[deg[a] + j])
+                    srt = np.sort(acc[:m])
+                    h = mix(lab[a], np.uint64(m))
+                    for j in range(m):
+                        h = mix(h, srt[j])
+                    new[a] = h
+                lab = new
+                for a in range(n):
+                    out[k] = np.uint32(lab[a] & np.uint64(0xFFFFFFFF))
+                    k += 1
+            u = np.unique(out[:k])
+            out[:len(u)] = u
+            count[i] = len(u)
+        return buf, start, count
+
+    buf, start, count = run(atom_feat, atom_off.astype(np.int64), bonds, bond_feat, bond_off.astype(np.int64), radius)
+    return buf, start, count
+
+
+def jaccard_pairs(buf, start, count, a, b):
+    from numba import njit, prange
+
+    @njit(cache=False, parallel=True)
+    def run(buf, start, count, a, b):
+        out = np.empty(len(a), np.float32)
+        for t in prange(len(a)):
+            i, j = a[t], b[t]
+            x, y = buf[start[i]:start[i] + count[i]], buf[start[j]:start[j] + count[j]]
+            p = q = inter = 0
+            while p < len(x) and q < len(y):
+                if x[p] == y[q]:
+                    inter += 1
+                    p += 1
+                    q += 1
+                elif x[p] < y[q]:
+                    p += 1
+                else:
+                    q += 1
+            out[t] = inter / max(1, len(x) + len(y) - inter)
+        return out
+
+    return run(buf, start, count, a.astype(np.int64), b.astype(np.int64))
+
+
+# pool composition: an owner's own targeted rivals whole, then its NEAR most truth-similar rivals from its formula's
+# whole union, then FAR seeded-random others so the far tail stays represented (NP500 slates are far: median .12)
+OWN_SOURCES = (4, 5)  # Writer V5 (<= 8) and graph edits (<= 3) generated for this owner's truth
+MATE_GENERATED = 6  # a Writer or edit isomer generated for a formula-mate's truth
+NEAR, FAR = 161, 31  # mined from the union; with the owner's own rivals the pool is trimmed to POOL, nearest kept
+POOL = 192
+DERIVED = (3, 4, 5)  # per-owner sources derived from that owner's truth
+
+
+def _mine(o_group, o_truth, o_key, o_fold, o_val, g_off, u_pack, u_key, u_tfold, u_tval, u_generic, u_gfmin,
+          u_gfmax, u_gval, u_tie, buf, start, count):
+    from numba import njit, prange
+
+    @njit(cache=False, parallel=True)
+    def run(o_group, o_truth, o_key, o_fold, o_val, g_off, u_pack, u_key, u_tfold, u_tval, u_generic, u_gfmin,
+            u_gfmax, u_gval, u_tie, buf, start, count):
+        n = len(o_group)
+        idx = np.full((n, NEAR + FAR), -1, np.int64)
+        sim = np.zeros((n, NEAR + FAR), np.float32)
+        dropped = np.zeros(n, np.int64)
+        for o in prange(n):
+            lo, hi = g_off[o_group[o]], g_off[o_group[o] + 1]
+            t = o_truth[o]
+            x = buf[start[t]:start[t] + count[t]]
+            s = np.full(hi - lo, -1.0, np.float32)  # -1: not admissible
+            for j in range(lo, hi):
+                if u_key[j] == o_key[o]:
+                    continue
+                # exposure rule: a V4 truth stays a rival only inside its own fold, and a validation truth
+                # never enters a training owner's pool
+                if u_tfold[j] >= 0 and (u_tfold[j] != o_fold[o] or (u_tval[j] and not o_val[o])):
+                    dropped[o] += 1
+                    continue
+                # the same rule for rivals derived from a truth (V7 K40, Writer, edits): unless the molecule is
+                # also in the formula's generic catalogue, every owner it was generated for must share this
+                # owner's fold, and none may be a validation owner when this owner trains
+                if not u_generic[j] and (u_gfmin[j] != o_fold[o] or u_gfmax[j] != o_fold[o]
+                                         or (u_gval[j] and not o_val[o])):
+                    dropped[o] += 1
+                    continue
+                c = u_pack[j]
+                y = buf[start[c]:start[c] + count[c]]
+                p = q = inter = 0
+                while p < len(x) and q < len(y):
+                    if x[p] == y[q]:
+                        inter += 1
+                        p += 1
+                        q += 1
+                    elif x[p] < y[q]:
+                        p += 1
+                    else:
+                        q += 1
+                s[j - lo] = inter / max(1, len(x) + len(y) - inter)
+            # union entries are in seeded-random order, so the stable sort breaks similarity ties randomly
+            order = np.argsort(-s, kind="mergesort")
+            near = np.zeros(hi - lo, np.bool_)
+            k = 0
+            for r in order:
+                if k == NEAR or s[r] < 0:
+                    break
+                idx[o, k], sim[o, k] = lo + r, s[r]
+                near[r] = True
+                k += 1
+            # FAR: admissible entries beyond the NEAR in an owner-specific random order
+            h = np.empty(hi - lo, np.uint64)
+            salt = np.uint64(o) * np.uint64(0x9E3779B97F4A7C15)
+            for r in range(hi - lo):
+                z = u_tie[lo + r] ^ salt
+                z = (z ^ (z >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+                h[r] = z ^ (z >> np.uint64(27))
+            f = 0
+            for r in np.argsort(h):
+                if f == FAR:
+                    break
+                if s[r] >= 0 and not near[r]:
+                    idx[o, k], sim[o, k] = lo + r, s[r]
+                    k += 1
+                    f += 1
+        return idx, sim, dropped
+
+    return run(o_group, o_truth, o_key, o_fold, o_val, g_off, u_pack, u_key, u_tfold, u_tval, u_generic, u_gfmin,
+               u_gfmax, u_gval, u_tie, buf, start, count)
+
+
+def remine(args):
+    """Re-mine every owner's pool toward the deployment distribution of rivals.
+
+    Held same-formula slates are truth-near (WL radius-2 Jaccard to the truth: W1 median .39, H1 .36) while an
+    owner's own lists are mostly far (median .15): the legacy lists are already the formula's whole catalogue,
+    and the near isomers are the few Writer and edit rivals generated for that truth. So the candidates come from
+    the union, per formula, of every owner's lists (any source; another owner's generated isomers become source
+    MATE_GENERATED), ranked by similarity to this owner's truth. Writes pack/pools.parquet and pools.json."""
+    t0 = time.time()
+    pack = args.out / "pack"
+    # integer identities only (a 64-bit key hash, an owner-derived formula id): string joins over 57M candidate
+    # rows exhaust memory
+    own = pl.read_parquet(pack / "owners.parquet")
+    val = sd.validation_owners(own["family"].to_list())
+    own = own.select(owner=pl.col("owner").cast(pl.Int64), kid=pl.col("key").hash(seed=3),
+                     fid=pl.col("formula").rank("dense").cast(pl.Int64) - 1, fold=pl.col("fold").cast(pl.Int64),
+                     o_val=pl.Series(val)).sort("owner")
+    if own["kid"].n_unique() != own.height:
+        raise ValueError("owner key hash collision")
+    truth = np.load(pack / "truth_pack.npy")
+    cand = pl.read_parquet(pack / "candidates.parquet").select(
+        owner=pl.col("owner").cast(pl.Int64), kid=pl.col("key").hash(seed=3), pack="pack", source="source")
+    cand = cand.with_columns(fid=pl.Series(own["fid"].to_numpy()[cand["owner"].to_numpy()]))
+    truths = own.select("kid", t_fold="fold", t_val="o_val").unique("kid", keep="first")
+    gen = own.select("owner", g_fold="fold", g_val="o_val")
+    derived = pl.col("source").is_in(DERIVED)
+    union = (cand.join(gen, on="owner")
+             .with_columns(source=pl.when(pl.col("source").is_in(OWN_SOURCES)).then(MATE_GENERATED)
+                           .otherwise(pl.col("source")).cast(pl.Int8))
+             .group_by("fid", "kid").agg(pl.col("source").min(), pl.col("pack").sort_by("source").first(),
+                                          generic=(~derived).any(),
+                                          gfmin=pl.col("g_fold").filter(derived).min().fill_null(-1),
+                                          gfmax=pl.col("g_fold").filter(derived).max().fill_null(-1),
+                                          gval=pl.col("g_val").filter(derived).any())
+             .join(truths, on="kid", how="left")
+             .with_columns(pl.col("t_fold").fill_null(-1), pl.col("t_val").fill_null(False),
+                           tie=pl.col("kid").hash(seed=17))
+             .sort("fid", "tie"))
+    n_formula = int(own["fid"].max()) + 1
+    g_off = np.r_[0, np.cumsum(np.bincount(union["fid"].to_numpy(), minlength=n_formula))].astype(np.int64)
+    own_rows = cand.filter(pl.col("source").is_in(OWN_SOURCES)).drop("fid")
+    del cand
+    u_pack, u_kid, u_source = union["pack"].to_numpy(), union["kid"].to_numpy(), union["source"].to_numpy()
+    u_tfold, u_tval = union["t_fold"].to_numpy(), union["t_val"].to_numpy()
+    u_generic, u_gfmin, u_gfmax = union["generic"].to_numpy(), union["gfmin"].to_numpy(), union["gfmax"].to_numpy()
+    u_gval, u_tie = union["gval"].fill_null(False).to_numpy(), union["tie"].to_numpy()
+    n_union = union.height
+    del union
+    t_prep = time.time() - t0
+    arrays = {n: np.load(pack / f"{n}.npy") for n in ("atom_feat", "atom_off", "bonds", "bond_feat", "bond_off")}
+    buf, start, count = wl_fingerprints(arrays["atom_feat"], arrays["atom_off"], arrays["bonds"], arrays["bond_feat"],
+                                        arrays["bond_off"])
+    del arrays
+    t_fp = time.time() - t0 - t_prep
+    idx, sim, dropped = _mine(own["fid"].to_numpy(), truth, own["kid"].to_numpy(), own["fold"].to_numpy(),
+                              own["o_val"].to_numpy(), g_off, u_pack, u_kid, u_tfold, u_tval, u_generic, u_gfmin,
+                              u_gfmax, u_gval, u_tie, buf, start, count)
+    t_mine = time.time() - t0 - t_prep - t_fp
+    live = idx >= 0
+    sel = idx[live]
+    rank = np.broadcast_to(np.arange(NEAR + FAR), idx.shape)[live]
+    mined = pl.DataFrame({"owner": np.repeat(np.arange(own.height), live.sum(1)), "kid": u_kid[sel],
+                          "pack": u_pack[sel], "source": u_source[sel], "sim": sim[live],
+                          "priority": np.where(rank < NEAR, 2, 1).astype(np.int8), "order": rank.astype(np.int16)})
+    # the owner's own generated rivals, whole, under the same exposure rule (they are never V4 truths in practice)
+    own_rows = own_rows.join(truths, on="kid", how="left").join(
+        own.select("owner", o_fold="fold", o_val="o_val", own_kid="kid"), on="owner")
+    bad = pl.col("t_fold").is_not_null() & ((pl.col("t_fold") != pl.col("o_fold")) | (pl.col("t_val") & ~pl.col("o_val")))
+    own_rows = own_rows.filter(~bad & (pl.col("kid") != pl.col("own_kid")))
+    own_sim = jaccard_pairs(buf, start, count, truth[own_rows["owner"].to_numpy()], own_rows["pack"].to_numpy())
+    own_rows = own_rows.select("owner", "kid", "pack", "source").with_columns(
+        sim=pl.Series(own_sim), priority=pl.lit(0, pl.Int8), order=pl.lit(0, pl.Int16))
+    # the owner's own rivals, then the FAR draw, then the NEAR by similarity, up to POOL
+    pools_ = (pl.concat([own_rows, mined], how="vertical_relaxed")
+              .unique(["owner", "kid"], keep="first", maintain_order=True)
+              .sort("owner", "priority", "order")
+              .filter(pl.int_range(pl.len()).over("owner") < POOL)
+              .select(pl.col("owner").cast(pl.UInt32), "pack", "source", "sim").sort("owner", "source", "pack"))
+    pools_.write_parquet(pack / "pools.parquet")
+    c = np.bincount(pools_["owner"].to_numpy(), minlength=own.height)
+    q = [.1, .25, .5, .75, .9]
+    report = {"near": NEAR, "far": FAR, "union_entries": n_union, "formulas": n_formula,
+              "exposure": {"dropped_pairs": int(dropped.sum())},
+              "pool_size_quantiles": np.quantile(c, [.1, .5, .9, 1]).tolist(), "mean_pool": float(c.mean()),
+              "sim_quantiles": np.quantile(pools_["sim"].to_numpy(), q).round(3).tolist(),
+              "near_sim_quantiles": np.quantile(sim[:, :NEAR][idx[:, :NEAR] >= 0], q).round(3).tolist(),
+              "per_source": pools_.group_by("source").agg(n=pl.len(), sim=pl.col("sim").mean()).sort("source").to_dicts(),
+              "wall_s": {"prep": t_prep, "fingerprints": t_fp, "mine": t_mine}}
+    for name in ("w1", "np500-table", "h1-k128"):  # the deployment targets, measured alike
+        root = args.out / "units" / name
+        g = Path(json.loads((root / "manifest.json").read_text())["graph"])
+        h = {n: np.load(g / f"{n}.npy", mmap_mode="r") for n in ("atom_feat", "atom_off", "bonds", "bond_feat", "bond_off")}
+        rows = pl.read_parquet(root / "rows.parquet")
+        tr = rows.filter("is_true").group_by("bag_id").agg(t_row=pl.col("row").first())
+        rows = rows.join(tr, on="bag_id", how="inner").filter(~pl.col("is_true"))
+        used = np.unique(np.r_[rows["row"].to_numpy(), rows["t_row"].to_numpy()])
+        ao, bo = np.asarray(h["atom_off"]), np.asarray(h["bond_off"])
+        ai = np.concatenate([np.arange(ao[r], ao[r + 1]) for r in used])
+        bi = np.concatenate([np.arange(bo[r], bo[r + 1]) for r in used])
+        hb, hs, hc = wl_fingerprints(np.asarray(h["atom_feat"])[ai], np.r_[0, np.cumsum(np.diff(ao)[used])],
+                                     np.asarray(h["bonds"])[bi], np.asarray(h["bond_feat"])[bi],
+                                     np.r_[0, np.cumsum(np.diff(bo)[used])])
+        hsim = jaccard_pairs(hb, hs, hc, np.searchsorted(used, rows["t_row"].to_numpy()),
+                             np.searchsorted(used, rows["row"].to_numpy()))
+        report[f"{name}_sim_quantiles"] = np.quantile(hsim, q).round(3).tolist()
+    report["wall_s"]["total"] = time.time() - t0
+    (pack / "pools.json").write_text(json.dumps(report, indent=1, default=float))
+    print(json.dumps(report, default=float), flush=True)
+
 # --------------------------------------------------------------------------------------------- isomer decoys
 
 def decoys(args):
@@ -422,13 +718,13 @@ def decoys(args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("stage", choices=("units-v4", "units-held", "decoys", "shared", "pools"))
+    ap.add_argument("stage", choices=("units-v4", "units-held", "decoys", "shared", "pools", "remine"))
     ap.add_argument("--shared", type=Path, help="sealed ranker-union SpecReader negative roster")
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--folds", type=int, nargs="+", default=[0, 1, 2, 3], help="shared roster folds to read")
     ap.add_argument("--threads", type=int, default=4)
     args = ap.parse_args()
-    {"units-v4": units_v4, "units-held": units_held, "decoys": decoys, "shared": shared,
+    {"units-v4": units_v4, "units-held": units_held, "decoys": decoys, "shared": shared, "remine": remine,
      "pools": pools}[args.stage](args)
 
 

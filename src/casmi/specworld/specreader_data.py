@@ -13,10 +13,17 @@ so every same-formula candidate sees identical spectrum tokens.
 
 from __future__ import annotations
 
+import hashlib
+
 import numpy as np
 from numba import njit, prange
 
 from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS
+
+
+def validation_owners(families) -> np.ndarray:
+    """The validation split: a 2% hash of the owner's family, so a family never straddles it."""
+    return np.asarray([int(hashlib.blake2b(f.encode(), digest_size=4).hexdigest(), 16) % 50 == 0 for f in families])
 
 N_EL = len(ELEMENTS)
 H = ELEMENT_INDEX["H"]
