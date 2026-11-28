@@ -1,0 +1,36 @@
+---
+idea: one-step-deep-generator
+title: One-step structure generation with depth in the network, not in edit rounds
+status: open
+since: 2026-11-27
+pitch: write the whole structure in one forward pass (or a few distilled latent-diffusion steps) from a deep spectrum-and-analog trunk, so capacity buys accuracy without inference rounds
+topics: generation, architecture, writer
+---
+
+# One-step structure generation with depth in the network, not in edit rounds
+
+## Claim
+
+From the user (2026-11-27): "not sure if we need a bunch of edits, feels like we should be able to one-step this
+stuff (though that may need depth). And maybe latent diffusion or such will help. We don't want to increase
+inference a bunch of marginal gains."
+
+Iterative editors (SpecWorld's Editor, EditSearch, GRPO-refined writers) pay for accuracy with inference rounds:
+propose, score, edit, rescore. Each round re-reads the spectrum through the same trunk, so the rounds mostly
+re-derive what a deep enough network could compute once. Put the depth in the network instead. A deep trunk reads
+the query's scans and its aligned library analogs, and a generator writes the whole structure in one pass, as a
+graph or as a latent decoded once. If the posterior over structures is multimodal, generate in a learned molecular
+latent with diffusion or flow matching, then distil to one or a few steps (consistency or rectified-flow
+distillation) so serving stays one pass. The samples are drawn in parallel, not in sequence, and ranked by a
+confidence head trained on them (`rollout-confidence-head`).
+
+At the ceiling this replaces the writers, the CoreDecorator and the edit loop with one generator whose inference
+cost is a fixed number of passes. It also makes the samples diverse by construction (latent noise) rather than by
+temperature on a token sequence, which spends samples on invalid SMILES and tautomer copies.
+
+## First test
+
+The generator at matched serving cost against the incumbent writers and the editor: distinct metric-key hits at
+K = 16 and 48 on W1 disjoint, NP500 and H1. Inference time per query is reported with every number.
+
+## Attempts

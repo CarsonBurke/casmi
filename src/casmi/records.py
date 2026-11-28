@@ -14,9 +14,9 @@ A record is `docs/experiments/<date>_<line>_<arm>.md`, written by its line, and 
 
 `status` and `result` are the only fields rewritten in place, and only by the record's owner; everything below the
 header is appended to, never edited (a correction is a new dated section citing its evidence). Optional fields:
-topics (comma-separated tags from `TOPICS`), brief, code, runs, scratch, receipts. `find TERM...` searches the records
-and the lead's notes. The index (docs/experiments/README.md) is generated from the headers; a merge
-conflict in it is resolved by regenerating it.
+topics (comma-separated tags from `TOPICS`), brief, code, runs, scratch, receipts. `find TERM...` searches the records,
+the ideas (docs/ideas/, `casmi.ideas`) and the lead's notes; `check` checks the ideas too. The index
+(docs/experiments/README.md) is generated from the headers; a merge conflict in it is resolved by regenerating it.
 
     python -m casmi.records new maint cpufast-key-gate   # a record's skeleton, today's date
     python -m casmi.records index                        # regenerate the index
@@ -62,8 +62,8 @@ TOPICS = ("domain-token", "instrument-shift", "spectrum-density", "catalogue-pri
           "np-chemistry", "e180", "data-sources", "training-recipe", "architecture", "checkpoints-ema",
           "kaggle-serving", "release", "compute-infra", "speed", "toy")  # `topics:` tags; `check` rejects others
 # what `find` searches besides the records: the lead's notes, the project docs and the advisors' reports
-NOTES = ("data/tmp/handoff_20261121/*.md", "data/tmp/handoff_20261121/inbox/*.md", "docs/*.md", "data/tmp/astra2/*.md",
-         "data/tmp/neon/*.md")
+NOTES = ("data/tmp/handoff_20261121/*.md", "data/tmp/handoff_20261121/inbox/*.md", "docs/*.md", "docs/ideas/*.md",
+         "data/tmp/astra2/*.md", "data/tmp/neon/*.md")
 STATUSES = ("planned", "running", "completed", "stopped", "invalidated", "legacy", "unknown")
 CONTAINERS = ("Completed ablations", "Planned, in order")  # "##" sections whose "###" entries are records
 STAY = ("Current state", "Queued", "Planned, in order")  # "##" sections ABLATIONS.md keeps
@@ -457,7 +457,8 @@ def index() -> None:
 
 def problems(root: Path | None = None) -> list[str]:
     """What `check` reports: a stale index, a record without a well-formed header, an ABLATIONS.md section that
-    belongs in a record, and a cited record that does not exist."""
+    belongs in a record, a cited record that does not exist, and what `casmi.ideas.problems` reports."""
+    from casmi import ideas  # it reads this module's parser
     root = root or ROOT
     d = root / DIR
     out = []
@@ -494,7 +495,7 @@ def problems(root: Path | None = None) -> list[str]:
             if p.suffix == ".md":
                 out += [f"{p.relative_to(root)} links ABLATIONS.md#{a}, which is no heading there: link the record"
                         for a in sorted(set(LINK.findall(text))) if a not in kept]
-    return out
+    return out + ideas.problems(root)
 
 
 def topics_of(fields: dict[str, str]) -> list[str]:
@@ -531,7 +532,7 @@ def find(terms: list[str], topic: str | None = None, limit: int = 15, context: i
     if not topic:
         for pattern in NOTES:
             for p in sorted(root.glob(pattern)):
-                if p.name == "README.md" and p.parent == root / DIR:
+                if p.name == "README.md" and p.parent in (root / DIR, root / "docs/ideas"):
                     continue
                 body = p.read_text(errors="replace")
                 if not all(q.search(body) for q in pats):
@@ -546,8 +547,14 @@ def find(terms: list[str], topic: str | None = None, limit: int = 15, context: i
                 mtime = dt.date.fromtimestamp(p.stat().st_mtime).isoformat()
                 hits.append(Hit(str(p.relative_to(root)), date[1] if date else mtime,
                                 5 * sum(bool(q.search(p.name)) for q in pats) + min(len(matched), 20),
-                                f"(note) {heading}", matched[:context]))
+                                idea_head(body) or f"(note) {heading}", matched[:context]))
     return sorted(hits, key=lambda h: (h.score, h.date), reverse=True)[:limit]
+
+
+def idea_head(text: str) -> str | None:
+    """An idea's line in `find`: its status, title and pitch (docs/ideas/, `casmi.ideas`)."""
+    f, _ = parse(text)
+    return f"(idea, {f.get('status')}) {f['title']}: {f.get('pitch', '')}" if "idea" in f and "title" in f else None
 
 
 def check() -> int:

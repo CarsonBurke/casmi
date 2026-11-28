@@ -1,0 +1,38 @@
+---
+idea: query-networks
+title: Queries are not independent: molecular networks
+status: open
+since: 2026-11-09
+pitch: test queries form families: networking them with the libraries seeds unknowns from identified neighbours and constrains answers along edges
+topics: analogs, c3-absent-truth
+---
+
+# Queries are not independent: molecular networks
+
+## Claim
+
+**Queries are not independent: molecular networks.**
+Natural-product samples contain families. Two query spectra with high modified-cosine similarity and a
+precursor difference of 14.016 are a compound and its methyl homologue. So: build the network over all
+test queries and library spectra; an unknown next to a confidently identified neighbour gets that
+neighbour's answer as its seed and the mass difference as the edit (the substituent to exchange). This is
+seed retrieval for the 43% from evidence we have never used, and it also constrains ranking: answers
+along an edge should differ by the edge's formula difference. Joint inference over the graph (belief
+propagation over candidate lists).
+
+Source: [notepad](../history/ideas-notepad-2026-11-23.md), verbatim.
+
+## First test
+
+- Fails if: test queries have few similar neighbours; measurable today on the evaluation queries without any training.
+
+## Attempts
+
+### 2026-11-10: tested (notepad tag, migrated verbatim)
+
+`[tested 2026-11-10: query-to-query links give no usable seeds (e180: best neighbour median Tanimoto .17, none within 6 edits); library links do carry structure (one exchange from the truth for .34-.45 of linked C3 queries) but 81-91% are rows the analog search already returns. What survives: analog rows of any formula as generator seeds.]`
+
+Query-to-query links fail on the data (e180's queries are not families); library links carry structure but mostly
+duplicate what the analog search already returns. Joint inference over the graph was not tried.
+
+Failure locus: data

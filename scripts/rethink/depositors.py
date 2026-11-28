@@ -1,6 +1,6 @@
 """Does a PubChem depositor signal separate hidden-like truths from their real competitors beyond popularity?
 
-Hypothesis (ideas.md #33, never measured as such): every hidden truth is a physical sample, so a truth is
+Hypothesis (docs/ideas/physical-sample-prior.md, never measured as such): every hidden truth is a physical sample, so a truth is
 in some sample collection (Enamine HLL for e180-like, NP-standard vendors for NP standards). A depositor
 membership prior is then a selection model, not popularity.
 
