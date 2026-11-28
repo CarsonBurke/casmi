@@ -462,12 +462,13 @@ def test_slot_identity_cache_preserves_order_and_written_tautomer_dedup(monkeypa
 
 
 def test_frozen_metric_key_adapter_delegates_only_metric_key(tmp_path, monkeypatch):
+    import hashlib
     import sys
     from pathlib import Path
 
     from casmi.aligned import frozen_metric_keys
     from casmi.cache import CACHE
-    from casmi.chem import metric_key, scorer_key
+    from casmi.chem import MetricKeys, metric_key, scorer_key
 
     sentinel = object()
 
@@ -483,13 +484,20 @@ def test_frozen_metric_key_adapter_delegates_only_metric_key(tmp_path, monkeypat
     monkeypatch.chdir(tmp_path)
     with frozen_metric_keys.use_shared_metric_keys(
         released, metric_key, python=Path(sys.executable), source=source, cache_root=CACHE.parent, scratch=tmp_path,
-    ):
+    ) as receipt:
         assert released.keyed(["CCO"], scorer_key, 1) is sentinel
-        raw = ["Oc1ccccn1", "O=c1cccc[nH]1", "Oc1ccccn1"]
+        assert receipt["calls"] == 0
+        raw = ["Oc1ccccn1", "O=c1cccc[nH]1", "Oc1ccccn1", "not a smiles"]
         keys = released.keyed(raw, metric_key, 1)
         want = sorted(set(raw))
         assert keys.rows() == [(smiles, metric_key(smiles)) for smiles in want]
+        assert (receipt["calls"], receipt["hits"], receipt["misses"]) == (1, 0, 3)
+        assert released.keyed(raw, metric_key, 1).equals(keys)
     assert released.keyed is frozen_keyed
+    assert (receipt["calls"], receipt["hits"], receipt["misses"]) == (2, 3, 3)
+    assert receipt["wall_s"] > 0
+    assert receipt["store_generation"] == MetricKeys().generation()
+    assert receipt["source_sha256"] == hashlib.sha256(Path(frozen_metric_keys.__file__).read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("a, b", [("Oc1ccccn1", "O=c1cccc[nH]1"),  # tautomers
