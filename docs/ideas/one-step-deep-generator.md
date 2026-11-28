@@ -164,3 +164,9 @@ Failure locus: training-signal. The fixed-point probe preserved most correct bon
 Among 220 historical C3 shortlist misses, the oracle nearest of the archived acquisition-admitted generator candidates and V4 measured analogs was certified within six graph changes for 60, beyond six for 142 and unresolved for 18. A separate standalone Writer V5 archive already contains 107 exact truth keys. Its oracle nearest was within six in 55 of the 113 cases where its prefix lacked the truth. [W1 distance experiment](../experiments/2026-11-28_specworld_w1-c3-seed-distance.md)
 
 Failure locus: inputs. Under the audited routing and seed sources, local repair has limited reach across the W1 misses. Wider archived candidates put substantially more truths and near graphs within reach when their queries and candidates can be selected. The historical audit supplies no permission or clean ancestry for a new training tape.
+
+### 2026-11-28: Gen-v5 combined keep and three-pass repair
+
+A single supervised fit with visible wrong labels and self-fed graph states passed the locked identity and switch gates. It copied 736/768 oracle seeds and recovered 146/377 dose-four switches at raw K1, versus 73/377 for Gen-v4. On the 55 historical W1 oracle near seeds at K16, Gen-v5 recovered zero raw and projected truths, versus one and two for Gen-v4. Warm query latency was 18.67 ms including projection on the historical cohort. [Experiment record](../experiments/2026-11-28_specworld_gen-v5-combined-repair.md)
+
+Failure locus: training-signal. The keep decision retained 45 non-exact historical seeds and reduced exploration on those queries to one distinct structure. The observed switch gain measures synthetic local repair. The historical comparison supplies no evidence on broad de novo reach.

@@ -4257,6 +4257,24 @@ build the bound report from existing drawn graph records. This is a historical
 diagnostic tape.
 [W1 distance experiment](experiments/2026-11-28_specworld_w1-c3-seed-distance.md)
 
+`data/tmp/specworld_gen_v5_combined_repair_20261128/` holds the combined
+bridge fit and its post-fit diagnostics. `corruption-profile.json` (118 KiB)
+records the visible error mix over 30,174 accepted signed seed pairs.
+`scripts.specworld.combined_repair_data` derives it from the Gen-v4 role
+archives. `scripts.specworld.train_combined_repair` reads the existing
+236,586-owner fit data in place and writes `profile/` and the plateau-selected
+`fit-15200/` checkpoint, resume state and calibration (about 45 MiB).
+`scripts.specworld.evaluate_combined_repair` decodes and scores the locked
+768 identity and 377 observed-switch cases. The qualified
+`locked-labels-signed/` (196 KiB) and `locked-read-signed/` (108 KiB) bind the
+raw labels, exact keys, edit counts and timing to that checkpoint.
+`scripts.specworld.evaluate_w1_near_repair` compares the archived and new
+checkpoints on 55 historical W1 cases. `w1-parent/` and `w1-combined/` hold
+880 categorical score draws and their roles per arm (13.1 MiB each).
+`w1-read/` preserves the exact-key and chemistry comparison. The W1 inputs
+serve a retrospective oracle assay after fitting and calibration.
+[Combined repair experiment](experiments/2026-11-28_specworld_gen-v5-combined-repair.md)
+
 `data/tmp/specworld_generator_20261127/` holds the signed V4 generator assay.
 `profile/profile.json` is the warm 5090 update profile (about 30 KiB).
 `fit/{generator.pt,train.json}` holds the first phase's 19 MiB selected EMA and

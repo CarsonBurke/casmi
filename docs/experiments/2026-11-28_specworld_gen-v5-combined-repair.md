@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: specworld
 arm: gen-v5-combined-repair
-status: planned
-result: unknown
+status: completed
+result: "Locked raw K1 passed identity (736/768, 95.83%, Wilson 95% [94.18, 97.03]) and switches (146/377 vs parent 73/377, +19.36 pp, paired 95% [14.06, 24.67]). Historical W1 failed at K16 (0/55 vs 1/55 raw and 2/55 projected)."
 topics: generation, eval-protocol, architecture, training-recipe
 scratch: data/tmp/specworld_gen_v5_combined_repair_20261128
 ---
@@ -43,3 +43,47 @@ Census `28719` stopped at the physical peak source guard before reading the pair
 The K1 locked assay has 1,145 graph conditions and 3,435 field calls across the 768 identity and 377 frozen observed-switch rows. Share 768 spectrum and posterior reads. Rebind all archived seed, target and mask bytes, and retain the same draw for both the unconditional repair and graph-gated lanes. The graph work covers 27,861 occupied atom, 729,031 pair and 21,208,485 triangle positions, with an unpadded field matmul floor of about 0.637 TFLOP. The shared spectrum floor is up to another 0.762 TFLOP at the padded 144-peak cap. Two hard-label fields occupy about 1.514 MB. Predict 0.5–3 device seconds of warm work, 25–120 wall seconds including provenance and first compile, 2–3 GiB anon and up to 2.6 GiB VRAM. Admit B8, four CPUs, 4 GiB host and 3 GiB VRAM at priority two with a 150 s limit. Certify five matched raw outputs in a separate four-worker CPU job, deduplicating coincident outputs within rows. The floor is one 16.6 MB parent-score digest/read and at most 5,725 graph certifications. Predict 10–45 CPU-s, up to 1.8 GiB anon, and use 3 GiB host with a 75 s limit.
 
 The archived fixed-point read used 3.045 GiB anonymous memory with four workers. Worker imports recur in this smaller chemistry workload. Revise the four-worker locked chemistry admission to 4 GiB while keeping the 75 s cap. Before the fit arrives, reopen the signed archive and reproduce every prior gate comparator on CPU. This checks up to 3,000 distinct row-level raw certifications with no new inference. Predict 8–25 CPU-s and below 1.2 GiB anon. Admit one CPU, 2 GiB host and a 60 s cap.
+
+### 2026-11-28 · warm profile read
+
+MLQ `28727` completed 72 real B64 updates over 4,608 distinct signed gradient-owner visits. There were zero unsupported targets on either role. The 60 warm updates had median 135.41 ms wall and 105.55 ms CUDA, with 154.79/126.09 ms interval means. Warm p95 was 297.30 ms wall, 199.49 ms CUDA and 61.34 ms loader wait. Attributed warm GPU activity was 24.39% across 33 process samples amid shared-device work, below the 70% target. CUDA stream spans covered 81.46% of warm wall. The 23 replay updates had 98.31/69.20 ms median wall/CUDA and 9.23 ms loader wait. The remaining 37 trained via compiled blocks at 157.36/138.73 ms and 0.034 ms loader wait. The widest recurrent fallback buckets dominate the missed efficiency target. The projected signed pass is 501 s at the median and 572 s at the interval mean, below 720 s on this profile.
+
+The 72 updates required 8.116 TFLOP occupied and 9.221 TFLOP padded in block/trunk matmuls. Mean inputs had 1,576 occupied atom positions, 44,571 pair positions, 1,573,460 triangle positions and 7,135 spectral peaks per update. The fit process used 107.35 CPU-s during the 85.54 s observation, 3.035 GiB anonymous peak and 4.646 GiB Torch reserve. The source ledger records 834 identity, 543 masked, 265 synthetic switched, 282 analog, 14 engine and 2,670 visible synthetic owners. The profile is `data/tmp/specworld_gen_v5_combined_repair_20261128/profile/profile.json` (SHA-256 `139df9be632324c270577ba3b060ea42a4b845fca276b07e3dc0222dbb498910`).
+
+### 2026-11-28 · fit registration after warm profile
+
+Fit one B64 tranche of up to 15,200 AdamW updates at learning rate .0002 after 400 linear warmup updates. Hold the signed selection tape and its sampled reveal RNG fixed. Read selection every 800 updates and stop after four looks with no 0.2% relative held loss improvement beyond update 4,000. Carry the fixed loss, gradient cursor, head and field weights, optimizer, EMA and RNG forward exactly if the held criterion remains open. At the cap this tranche makes up to 972,800 gradient-owner visits, about 4.11 signed passes. Select the lowest EMA held loss and calibrate the common 98% identity keep quantile only once the held criterion closes.
+
+At the measured average geometry the gradient portion needs about 1.71 PFLOP occupied and 1.95 PFLOP padded in field and spectrum matmuls; the 38.56 MB trainable-state floor counts parameters, gradients, Adam moments and EMA before activations, static graphs and frozen posterior. The raw BF16 matmul floor is about 8.2 GPU-s at a 209 TFLOP/s dense peak. Shared-card profile timings imply about 2,058–2,353 s warm wall and about 1,604–1,917 s of CUDA stream spans for this cap, including GPU scheduling gaps. Attributed kernel activity would be about 574 GPU-s at the measured warm share. Projection from the profile scope gives about 0.83 CPU-h, before held reads and checkpoint writes. The fit uses priority two, 5 GiB host, 6 GiB VRAM, four CPUs and a 50 minute limit including the measured cold tail plus held validation and checkpoint writes. The 70% activity target remains open. Complete-pass wall and activity will be read from fit rather than inferred from this warm profile.
+
+### 2026-11-28 · held-plateau fit and calibration
+
+MLQ `28749` stopped at update 13,600 after four consecutive held looks failed to improve by 0.2%. It selected the EMA from update 10,400 at 0.05142594 held loss. The last four losses were 0.05486869, 0.05451739, 0.05421966 and 0.05196739. The 967-owner held acquisition and corruption tape retained SHA-256 `91ece59f6cdefa4dd2219575d981a12d19d513d391549d355e1c5d66c96b6347` throughout. No continuation was needed. Identity calibration kept 948 of 967 clean seeds with zero ineligible cases at the common score threshold 0.1416015774011612. Calibration used the exact held-selected checkpoint and took 1.14 s.
+
+Fit completed 869,595 gradient-owner visits, including three verified complete signed passes (3.676 pass equivalents total). The first complete pass was bounded by 331.3 s from the start of the fit loop to the durable update-4,000 checkpoint. Total fit wall was 1,007.93 s, or 274.22 s per pass-equivalent including compile and held looks. Warm wall/CUDA medians were 67.63/67.35 ms, with sampled p95 of 256.85/146.81 ms and 50.49 ms loader wait. Process activity was 25.47% across 3,554 samples on the shared card, below the 70% target. Of 13,600 updates, 5,789 replayed the common static geometry. The cgroup used 1,230.78 CPU-s and 3.085 GiB peak anonymous memory, with 4.648 GiB Torch reserve. Fit admitted 41,577 measured analog and 2,638 engine visits and no unsupported graph targets. No W1 or sealed role participated in loss, selection or calibration.
+
+The selected artifacts are under `data/tmp/specworld_gen_v5_combined_repair_20261128/fit-15200/`. SHA-256 values are `96bbfedf519da180717c2ae751459f42eb9601685c6735d1a5007e003d58b7a2` for `repair.pt`, `f9bbe39cfe0c35bed840536536f909f8a572c76ab6ceb8ccbd41c43290315460` for `train.json` and `765c8d061250cbdeabfb5f87590d30e28b46eefea4c91104eded431994623bb5` for `calibration.json`.
+
+### 2026-11-28 · historical W1 oracle near-seed gate
+
+The K16 gate failed. The archived parent recovered 1/55 exact keys raw and 2/55 after projection. The combined fit recovered 0/55 in both lanes (Wilson 95% CI [0, 6.53%]). Paired changes were −1.82 pp [−5.45, 0] raw and −3.64 pp [−9.09, 0] projected. Both parent hits were in the 51 same-formula queries, where the differences were −1.96 pp [−5.88, 0] and −3.92 pp [−9.80, 0]. All 55 owners were available. Two carry the historical copy-exposure flag.
+
+The combined gate kept 45 known non-exact seeds, including both parent-hit owners. Those 45 produce 720 identical-within-query draws and account for 720 of the 740 raw valid graphs. The ten repaired queries yielded 20 raw valid draws and 144 valid after projection, with zero exact keys. Across both arms, raw valid draws were 70/880 parent and 740/880 combined. Projected valid draws were 860/880 and 864/880. Warm median query latency with raw chemistry was 11.95 ms parent and 16.86 ms combined. With projection it was 24.39 ms and 18.67 ms. The GPU decode jobs took 22.47 s and 18.23 s including signed input opens. The one-worker chemistry read took 23 s with 0.62 GiB peak anonymous memory.
+
+The high keep rate is evidence that the calibrated keep policy does not discriminate real Writer V5 near misses under this oracle input. The comparison leaves open the exact reach of the combined repair trajectory on those 45 retained seeds. The cohort uses retrospectively selected seed graphs and the truth formula. It supplies no serving recall estimate. [Paired receipt](../../data/tmp/specworld_gen_v5_combined_repair_20261128/w1-read/report.json) (jobs `28775`, `28777`, `28780`, SHA-256 `6630f7058540583609e7ea9a50033bd7fd3ed37eb0e2d6ebeeaaa4f6b9bc5eb1`)
+
+### 2026-11-28 · locked raw K1 identity and switch gates
+
+| Model output | Identity exact / 768 | Observed dose-four switch exact / 377 |
+| --- | ---: | ---: |
+| Original seed | 768 | 9 |
+| Gen-v4 parent, three calls | 312 | 73 |
+| Frozen one-pass keep probe | 757 | 12 |
+| Combined unconditional repair | 638 | 146 |
+| Combined calibrated keep or repair | 736 | 146 |
+
+Both locked gates passed. The identity point estimate was 95.83% (Wilson 95% CI [94.18, 97.03]). The identity gate kept 736 and recovered zero of the 32 routed to repair. On switches the combined gated arm reached 38.73% raw exact (Wilson 95% CI [33.95, 43.73]), a paired +19.36 pp [14.06, 24.67] versus the parent, with 93 gains and 20 losses. The gated arm repaired 1,402 of 1,508 incorrect observed bonds and changed 955 correct bonds. The parent repaired 1,396 and changed 1,832. The synthetic exact-key gain coincides with fewer collateral label changes. Raw chemistry accepted 167/377 gated switch graphs and 156/377 unconditional repair graphs.
+
+The warm field device mean was 0.86 ms per identity and 1.72 ms per switch at B8. The warm end-to-end mean including raw chemistry was 10.67 ms and 10.64 ms. Archive preflight `28737` reproduced every prior comparator from its raw labels. Decode `28776` completed and CPU read `28778` failed to write the receipt because sorted JSON received mixed integer and string keys. The corrected evaluator replayed the same registered draw under its new source digest. No weights, settings or decision thresholds changed. The qualified GPU replay took 19.88 s including archive verification. The four-worker chemistry stage took 8.78 s in the evaluator scope and peaked at 3.05 GiB anonymous memory. [Locked receipt](../../data/tmp/specworld_gen_v5_combined_repair_20261128/locked-read-signed/report.json) (jobs `28781`, `28783`, SHA-256 `db0cc7425c4cc445ecd9b892cac6b5e2b52c670c79d1a8acd55bdd67ffee0abe`)
+
+The historical near-seed gate blocks a serving claim despite the controlled repair gain. NP500, z_np and H2 were kept sealed. This run supplies diagnostic receipts and did not qualify a sampled Judge rollout ledger.
