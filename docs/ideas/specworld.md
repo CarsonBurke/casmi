@@ -332,3 +332,21 @@ rankable on the retained incumbent channels. Missing clean
 Writer channels gave permuted MRR .32459, and adding their
 measured values gave .32178. The test identifies residual
 order stability at the whole-recipe level.
+
+### 2026-11-28: Sparse K16 on the historical noprov control
+
+The 52-feature no-provenance parent reproduced the archived
+NP500 SwapGuard pass. Its models split on E2E, Forward,
+TreeCross and measured two-cut support. They make zero
+Writer splits. Appending clean K16 keys with null reader
+inputs gave NP500 permuted MRR .08264 and rho .09091.
+W1 chemistry-weighted MRR fell .00170 [−.00508,.00154].
+The H1 and NP500 right lower confidence bounds both
+fell below −.01.
+[Fallback record](../experiments/2026-11-28_kaggle_active-v8-noprov.md)
+
+Failure locus: inputs. The archived clean offer tape
+supplies structures and Writer evidence. The frozen noprov
+model depends on physical reader scores absent on the novel
+drawings. The comparison measures the registered sparse
+policy and associated query-relative changes.
