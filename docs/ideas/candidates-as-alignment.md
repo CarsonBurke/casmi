@@ -187,3 +187,31 @@ NP500 supplied-formula shelf. Restricting the full scores back
 to parent keys recovers .03945 on H1, locating most of its loss
 in placement of appended false rivals.
 [Formula-relative Writer experiment](../experiments/2026-11-28_ranker-union_clean-writer-formula-center.md).
+
+### 2026-11-28: Mask prior and Writer blocks on the matched guard
+
+The frozen exact 123-feature ranker gives permuted .32178 and
+rho .84242. Masking only the clean Writer fields gives
+.32419/.84034. Masking capped popularity gives .20669/.57298,
+and masking broader catalogue provenance and both Writer
+generations gives .10143/.08571.
+
+Failure locus: inputs. The stage's original structure-derived
+inputs dominate the permuted read in this intervention. A score-
+free refit still needs independent evidence on the appended
+drawings to test their ranking.
+[Matched guard attribution](../experiments/2026-11-28_ranker-union_clean-writer-guard-attribution.md).
+
+### 2026-11-28: Score clean Writer rivals with fresh independent readers
+
+The family-held refit uses fresh E2E no-RAG, Physics, Forward
+and guarded measured references on the shared shelf. W1 C3
+gains .13177 [.07146,.18877] against the wider archive.
+H1 loses .25447 at unchanged recall. NP500 permuted MRR is
+.01670 and rank rho .16705, above the strict .12 limit.
+
+Failure locus: inputs. The score-only recipe retained genuine
+C3 proposal gains and lost ordering on shared truths. Coverage
+from the four measured channels did not restore incumbent
+ordering in this refit.
+[Independent-evidence refit](../experiments/2026-11-28_ranker-union_clean-writer-independent-evidence.md).

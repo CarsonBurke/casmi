@@ -4977,3 +4977,24 @@ uses the earlier sealed K16 shelf and the five original family folds.
 `scripts.specworld.read_clean_writer_formula_guard` reuses the signed
 right/perm clean Writer tapes to score both guard assignments.
 [Formula-relative Writer read](experiments/2026-11-28_ranker-union_clean-writer-formula-center.md).
+
+`data/tmp/ranker_union_20261128/clean-writer-guard-attribution/guard/`
+(3.6 MiB) stores the exact 500-query right/perm guard scores from
+one frozen booster under the prior and Writer block masks.
+`scripts.specworld.read_clean_writer_guard_attribution` reproduces
+the original base tape bit for bit before scoring the masks.
+[Attribution result](experiments/2026-11-28_ranker-union_clean-writer-guard-attribution.md).
+
+`data/tmp/ranker_union_20261128/clean-writer-independent-evidence/`
+binds fresh measurements for the exact W1, H1 and supplied-formula
+NP500 right/permuted clean Writer K16 extension. `targets/` and
+`parent-targets/` (8 MiB) bind 40,209 append and 288,173 original
+drawings with physical acquisition witnesses. `e2e-pool/` (16 MiB)
+and `e2e-pack-verified/` (25 GiB) store signed comparative inputs
+and counted arrays used by `score_clean_writer_e2e`. `e2e/`
+(26 MiB), `native{,-parent}/` (61 MiB) and `reference{,-parent}/`
+(9.2 MiB) hold the scored E2E, Physics/Forward and guarded donor
+joins. Builders and scope are named in each receipt. The signed
+`refit/` outputs (13 MiB) are diagnostics produced by
+`scripts/specworld/fit_clean_writer_evidence.py`.
+[Matched refit result](experiments/2026-11-28_ranker-union_clean-writer-independent-evidence.md).
