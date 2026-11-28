@@ -380,18 +380,18 @@ def complex_judge_loss(
     if perm is not None:
         p_valid = perm.spec_logits.isfinite()
         active = p_valid.sum(dim=-1) >= 2
-        if active.any():
-            loss = loss + pair_weight * perm.diff_matrix[active].square().mean()
-            if swap_weight > 0.0:
-                s = perm.spec_logits[active].float()
-                v = p_valid[active]
-                n_v = v.sum(dim=-1).float()
-                lse = s.logsumexp(dim=-1)
-                mean_v = s.masked_fill(~v, 0.0).sum(dim=-1) / n_v
-                l_unif = (lse - mean_v - n_v.log()).clamp_min(0.0).mean()
-                loss = loss + swap_weight * l_unif
-        else:
-            loss = loss + 0.0 * perm.diff_matrix.sum()
+        pairs = perm.diff_matrix.masked_fill(~active[:, None, None], 0.).square().float()
+        n_active = active.sum().clamp_min(1)
+        l_pair = (pairs.sum() / (n_active * pairs.shape[-1] * pairs.shape[-2])).to(perm.diff_matrix.dtype)
+        loss = loss + pair_weight * l_pair
+        if swap_weight > 0.0:
+            # Replace entire inactive rows before logsumexp so all-invalid rows
+            # cannot create NaNs in its backward, even with a zero cotangent.
+            scores = perm.spec_logits.float().masked_fill(~active[:, None], 0.)
+            n_v = p_valid.sum(dim=-1).float().clamp_min(1)
+            mean_v = scores.masked_fill(~p_valid, 0.).sum(dim=-1) / n_v
+            l_unif = (scores.logsumexp(dim=-1) - mean_v - n_v.log()).clamp_min(0.)
+            loss = loss + swap_weight * (l_unif.masked_fill(~active, 0.).sum() / n_active)
     if isodiff_weight:
         loss = loss + isodiff_weight * _isodiff_ranking_loss(out, present)
     if rank_cov_weight:

@@ -337,3 +337,27 @@ def test_compact_component_wrong_views_preserve_judge_loss(monkeypatch):
     full_loss = obj(full, keep, correct)
     loss = obj(compact, keep, correct)
     torch.testing.assert_close(loss, full_loss, atol=1e-7, rtol=1e-6)
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_swap_loss_matches_gathered_reference(active):
+    model, mol, spec, phys = _fixture()
+    right = model(mol, spec, phys)
+    correct = torch.zeros_like(right.spec_logits, dtype=torch.bool)
+    correct[:, 0] = True
+    scores = torch.tensor([[.5, -.25, -torch.inf], [-torch.inf, -torch.inf, -torch.inf]], requires_grad=True)
+    if not active:
+        scores = scores.masked_fill(torch.tensor([[False, True, False], [False, False, False]]), -torch.inf)
+    pairs = torch.arange(8, dtype=torch.bfloat16).reshape(2, 2, 2).requires_grad_()
+    perm = replace(right, spec_logits=scores, diff_matrix=pairs)
+    base = complex_judge_loss(right, correct)
+    expected = base + .0 * pairs.sum()
+    if active:
+        expected = (base + .8 * pairs[:1].square().mean()
+                    + 1.2 * (scores[0, :2].logsumexp(0) - scores[0, :2].mean() - torch.tensor(2.).log()))
+    actual = complex_judge_loss(right, correct, perm=perm, pair_weight=.8, swap_weight=1.2)
+    torch.testing.assert_close(actual, expected)
+    dp, ds = torch.autograd.grad(actual, (pairs, scores), retain_graph=True)
+    dp_ref, ds_ref = torch.autograd.grad(expected, (pairs, scores), allow_unused=True)
+    torch.testing.assert_close(dp, dp_ref)
+    torch.testing.assert_close(ds, torch.zeros_like(ds) if ds_ref is None else ds_ref)
