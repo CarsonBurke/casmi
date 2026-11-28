@@ -146,3 +146,9 @@ Failure locus: objective. The combined training substantially improves W1 recall
 [Substructure V6](../experiments/2026-11-27_specworld_substructure-v6.md) continued V5 with 3.5× relative null-dispersion and Pearson weights, complete CE dropout and independent analog-slot dropout. Source R@128 reached .89474 W1, .86457 donor-disjoint and .92800 NP500. H1 stayed .74675. Pure archive permutation MRR and rho improved to .09336/.25449, still above .090/.12. The signed progress rule stopped after four epochs, with final-window squared Pearson .17666.
 
 Failure locus: objective. Stronger native suppression modestly reduced matched agreement while improving right MRR and W1 retrieval. The CE-present group accounted for most source-calibrated gains. Neither the light linear projections nor the joint V6 treatment resolved the missing-acquisition performance gap.
+
+### 2026-11-28: Candidate L2 normalization and K32 signed formula lists
+
+[Frozen V6 L2](../experiments/2026-11-27_specworld_substructure-v7-frozen.md) lowered nnz association with absolute null score from .18158 to .07049. Matched rho increased .25449→.28407. [V7](../experiments/2026-11-27_specworld_substructure-v7.md) normalized exact binary candidate norms in both fit and serving score paths, used wider signed formula lists and six guarded views, and masked complete CE in half of fit acquisitions. Source R@128 rose to .90936 W1, .88616 donor-disjoint and .94000 NP500. H1 fell to .71429. Native right K64 MRR .36839 and matched rho .21818 improved over V6, while archive perm .10503 worsened.
+
+Failure locus: objective. Null scale and shared order do not move together under frozen L2. The native joint treatment improved retrieval on W1 and the CE-present NP500 subset, with both SwapGuard thresholds and the H1 target still unmet. A broader K lowered the training r² permutation baseline to .0730, above the full K32 value of .03226 due to short lists.
