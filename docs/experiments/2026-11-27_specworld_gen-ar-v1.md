@@ -70,3 +70,7 @@ Job 28346 completed its first 236,582-owner pass in 70.51 s with 12,125,692 supe
 ### Continuation budget
 
 Selection NLL fell from 0.77785 to 0.49949 by pass seven and improved 2.92% on the last completed pass. No run can satisfy the three-pass plateau rule by pass eight after that improvement. Resume the exact fit from its atomic epoch-eight optimizer, EMA and CUDA RNG checkpoint. Allow passes 9–24 as the next administrative lease, at most 29,584 updates and 194.0 million supervised tokens. The measured 8.32–25.71 kernel ms/update implies about 246–761 GPU kernel seconds, with warm wall of 22.2–70.5 s/pass under varying contention. Declare 5 GiB host and 5 GiB VRAM with four CPUs and a 21-minute attempt cap, covering the observed upper rate, setup, held checks and checkpoint I/O. The locked read still requires the registered plateau receipt.
+
+After the shared SpecWorld training layer landed, its packed-row view gained an exact ragged gather and the AR loader switched to it. Verify byte parity on one B128 signed group per traversal against the archived tape, without any fit or held decode. The check touches about 26,000 tokens after mapping the existing roles and spectrum bank. Expect under 20 CPU-s and 1.8 GiB resident anon. Declare 3 GiB and two CPUs.
+
+Shared gather job 28367 reproduced every token and offset on B128 batches from all four signed traversals. Peak anon was 993 MiB. The fit continuation was already loaded against the equivalent pre-merge gather. The integration changes the normal loader path and keeps the same signed input format.

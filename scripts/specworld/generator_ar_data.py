@@ -26,6 +26,7 @@ from casmi.forward.data import N_BOND_CODES
 from casmi.specworld.contracts import SpecWorldConfig
 from casmi.specworld.data import check_unsealed
 from casmi.specworld.substructure import SubstructureTrunk, unpack_bits
+from casmi.specworld.training import PackedRows
 from casmi.training import EMA, param_groups
 from scripts.specworld.flow_data import FlowData, _digest, _pick_donors
 from scripts.specworld.pack_substructure_v2 import SCANS, view_rows
@@ -319,7 +320,12 @@ class GeneratorARData:
         self.device = torch.device(device)
         self.spectra = {name: self.tensor(_mmap(bank, name, self.bank_meta)) for name in SCAN_ARRAYS}
         self.extra_proof = append_targets(self.spectra, self.bank_meta, check_unsealed(extra))
-        self.arrays = {name: self.tensor(self.host[name]) for name in ROLE_ARRAYS if name != "owner" and (tokens or name not in {"tokens", "offsets"})}
+        self.arrays = {name: self.tensor(self.host[name]) for name in ("views", "donors", "formula")}
+        self.packed_tokens = None
+        if tokens:
+            offsets = self.host["offsets"]
+            offsets = np.r_[offsets[:, :-1].ravel(), offsets[-1, -1]]
+            self.packed_tokens = PackedRows.upload(offsets, (self.host["tokens"],), self.device)
         self.fit, self.selection, self.locked = self.flow.fit, self.flow.selection, self.flow.locked
         nonempty = np.diff(self.host["offsets"], axis=-1)[0] > 0
         self.targets = self.fit[nonempty[self.fit]]
@@ -356,15 +362,11 @@ class GeneratorARData:
         return torch.from_numpy(np.asarray(array)).to(self.device)
 
     def visit(self, owners, tape, total_tokens):
-        starts = self.arrays["offsets"][tape, owners]
-        length = self.arrays["offsets"][tape, owners + 1] - starts
-        end = length.cumsum(0)
-        offsets = F.pad(end, (1, 0)).to(torch.int32)
-        positions = torch.arange(total_tokens, device=owners.device)
-        owner_index = torch.searchsorted(end, positions, right=True)
-        indices = starts[owner_index] + positions - offsets[owner_index]
+        if self.packed_tokens is None:
+            raise ValueError("signed training tokens were not loaded")
+        offsets, (tokens,) = self.packed_tokens.ragged(owners + tape * len(self.flow.owners), total_tokens)
         return DeviceVisit(owners, self.arrays["views"][tape, owners], self.arrays["donors"][tape, owners],
-                           self.arrays["tokens"][indices].long(), offsets, self.arrays["formula"][owners].long())
+                           tokens.long(), offsets, self.arrays["formula"][owners].long())
 
     def resident_query(self, views, donors):
         return resident_inputs(self.spectra, views, donors)
