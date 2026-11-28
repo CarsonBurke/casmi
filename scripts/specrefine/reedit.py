@@ -28,9 +28,9 @@ from casmi.denovo.tokens import Vocab  # noqa: E402
 from casmi.device import inference_autocast_dtype  # noqa: E402
 from casmi.e2s.evaluate import SPLIT_QUERIES  # noqa: E402
 from casmi.inverse.annotate import formula_counts  # noqa: E402
-from casmi.molstore import graph_cache  # noqa: E402
 from casmi.queries import read_queries  # noqa: E402
 from casmi.spectra import SpectrumStore  # noqa: E402
+from casmi.structure.graph import graph_cache  # noqa: E402
 from scripts.aligned import w1_c3_rescue as w1  # noqa: E402
 from scripts.aligned.c3_portfolio_decode import _cast_decoder_bf16, _simulate_db_seed_bank  # noqa: E402
 from scripts.aligned.stage1_guided_decode import _load_analog_list  # noqa: E402
