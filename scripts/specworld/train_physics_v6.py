@@ -24,6 +24,7 @@ from casmi.training import EMA
 from scripts.forward_v3.train import CE_MISSING, SEED, WINDOW, verify_update_counts
 from scripts.path_ion_full.audit import open_audit
 from scripts.specworld.lattice_batches import LatticeTape, expand_graph
+from scripts.specworld.lattice_capacity import rebucket_replay
 from scripts.specworld.lattice_probe import guarded_probe
 from scripts.specworld.physics_data import REBIND
 from scripts.specworld.prepare_physics_v6 import add_fit_paths, fit_sources
@@ -100,6 +101,17 @@ def schedule_for(tape, e):
     return order
 
 
+def profile_fit_schedule(tape, cycles):
+    """Capture every full-fit bucket at a representative real tile."""
+    work = np.asarray([8 * s.prefixes + 2 * s.nodes + s.edges for s in tape.actual])
+    sample = []
+    for i in range(len(tape.shapes)):
+        ids = np.flatnonzero(tape.steps.bucket == i)
+        sorted_ids = ids[np.argsort(work[ids], kind="stable")]
+        sample.append(sorted_ids[len(ids) // 2])
+    return np.tile(sample, cycles)
+
+
 class Objective(torch.nn.Module):
     def __init__(self, model, shape, average):
         super().__init__()
@@ -162,8 +174,10 @@ def read_tape(tape, readers, workers, *, device):
 
 def fit(args, throughput):
     epoch, steps, scans, _, binding = fit_sources(args.audit, args.epoch, args.features, args.admission)
-    tape = LatticeTape(args.tape, binding | {"role": "profile" if args.profile else "fit"})
-    verify_fit_tiles(tape, epoch, profile=args.profile)
+    sampled_tape = args.profile and not args.full_geometry
+    tape = LatticeTape(args.tape, binding | {"role": "profile" if sampled_tape else "fit"})
+    verify_fit_tiles(tape, epoch, profile=sampled_tape)
+    capacity = {} if sampled_tape else rebucket_replay({"fit": tape})["fit"]
     if tape.adducts != epoch.adducts:
         raise ValueError("lattice tape changed the admitted adduct vocabulary")
     carriers = tape.shapes[0].carriers
@@ -183,6 +197,7 @@ def fit(args, throughput):
         "carriers": carriers, "adducts": list(epoch.adducts), "fit_scans": scans, "steps_per_epoch": steps,
         "epoch_tape": epoch.receipt, "guard": binding["guard"], "projection": tape.digest,
         "probe_binding": probe_binding, "probe_projection": probe.digest if probe is not None else None,
+        "read_capacity": capacity, "read_shapes": [asdict(sh) for sh in tape.shapes],
         "lr": LR, "ce_weight": CE_WEIGHT, "ce_missing": CE_MISSING, "informative_weight": INFORMATIVE_WEIGHT,
         "probe_patience": PLATEAU_PATIENCE, "probe_min_delta": PLATEAU_DELTA,
         "seed": SEED, "sources": receipt.source_digests(),
@@ -210,6 +225,7 @@ def fit(args, throughput):
     probe_calls = None if probe is None else reader_for(net, probe, device)
     events = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(WINDOW)]
     schedule, epoch_draws, warm_windows, history = [], [], [], []
+    warm_buckets = [[] for _ in tape.shapes]
     stale, step, best, best_epoch = 0, 0, math.inf, 0
     started = time.monotonic()
     updates, end_reason = {}, "profile" if args.profile else "budget_before_plateau"
@@ -218,8 +234,8 @@ def fit(args, throughput):
             epoch_start = time.monotonic()
             order = schedule_for(tape, e)
             if args.profile:
-                # Repeat the real four-tile geometry only to amortize capture and time the full kernel.
-                order = np.tile(order, args.profile_cycles)
+                order = (profile_fit_schedule(tape, args.profile_cycles) if args.full_geometry
+                         else np.tile(order, args.profile_cycles))
             schedule.append(order)
             left, draws, ready, count_edges = 0, 0, [], 0
             window_start = loader_start = time.monotonic()
@@ -231,7 +247,7 @@ def fit(args, throughput):
                 call = train_calls[bucket]
                 if call.calls == 0:
                     print(f"compile lattice bucket {bucket} at step {step}", flush=True)
-                ready.append(call.graph is not None)
+                ready.append((call.graph is not None, bucket))
                 lr.fill_(LR * min(1., (step + 1) / max(1, steps // 4)))
                 begin, end = events[len(ready) - 1]
                 begin.record()
@@ -248,15 +264,20 @@ def fit(args, throughput):
                 if (count != left or edge != count_edges or any(not math.isfinite(x) for x in (nll, signal, ce, gate))):
                     raise RuntimeError(f"lattice fit lost physical instances or edges: {step}, {count}/{left}, {edge}")
                 wall = time.monotonic() - window_start
-                cuda_ms = sum(a.elapsed_time(b) for a, b in events[:len(ready)])
-                if all(ready):
+                elapsed = [a.elapsed_time(b) for a, b in events[:len(ready)]]
+                for (captured, b), duration in zip(ready, elapsed, strict=True):
+                    if captured:
+                        warm_buckets[b].append(duration)
+                cuda_ms = sum(elapsed)
+                reused = sum(captured for captured, _ in ready)
+                if reused == len(ready):
                     warm_windows.append((window_start, wall, len(ready), cuda_ms))
                 row = {"epoch": e + 1, "step": step, "visits": int(count), "loss": nll / count,
                        "informative_nll": nll_informative / count, "ce_loss": ce / len(ready),
                        "signal_tic": signal / count, "mean_gate": gate / ns,
                        "match_edges": int(edge), "wall_ms": 1000 * wall / len(ready),
                        "cuda_ms": cuda_ms / len(ready), "loader_ms": 1000 * loader / len(ready),
-                       "captured": sum(ready)}
+                       "captured": reused}
                 print(json.dumps(row), flush=True)
                 log.write(json.dumps(row) + "\n")
                 log.flush()
@@ -295,7 +316,13 @@ def fit(args, throughput):
     result = {"format": FORMAT, "guard": binding["guard"], "epoch_tape": epoch.receipt,
               "projection": tape.digest,
               "schedule": receipt.file_digest(args.out / "schedule.npy"), "step": step,
-              "epoch_draws": epoch_draws, "distinct_scans": scans if not args.profile else len(tape.scan_ids),
+              "epoch_draws": epoch_draws,
+              "distinct_scans": scans if not args.profile else sum(tape.actual[i].scans for i in np.unique(schedule[0])),
+              "full_fit_bucket_tiles": np.bincount(tape.steps.bucket, minlength=len(tape.shapes)).tolist(),
+              "warm_buckets": [
+                  {"steps": len(b), "mean_cuda_ms": float(np.mean(b)), "p90_cuda_ms": float(np.quantile(b, .9))}
+                  if b else {"steps": 0} for b in warm_buckets
+              ],
               "selected_epoch": best_epoch, "probe_history": history, "stop_reason": end_reason,
               "updates": updates, "wall_s": time.monotonic() - started, "usage": scope.report(),
               "reserved_gib": torch.cuda.max_memory_reserved(device) / 2**30,
@@ -324,8 +351,11 @@ def main():
     p.add_argument("--workers", type=int, choices=(1, 2, 3, 4), default=2)
     p.add_argument("--max-epochs", type=int, default=12)
     p.add_argument("--profile", action="store_true")
+    p.add_argument("--full-geometry", action="store_true", help="Profile shapes from the complete fit tape.")
     p.add_argument("--profile-cycles", type=int, default=24)
     a = p.parse_args()
+    if a.full_geometry and not a.profile:
+        p.error("--full-geometry is a profiling mode")
     if a.max_epochs < EARLIEST_PLATEAU or a.profile_cycles < 12:
         p.error("must allow for the fixed probe patience and at least one warm profile window")
     with FitThroughput() as timing:
