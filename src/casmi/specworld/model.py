@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from dataclasses import replace
-from typing import Callable, Protocol
+from typing import Protocol
 
 import numpy as np
 import torch
@@ -25,12 +26,14 @@ from casmi.specworld.contracts import (
 from casmi.specworld.data import merge_mol_batches
 from casmi.specworld.judge import ComplexJudge, complex_judge_loss, truth_deleted_valid
 from casmi.specworld.physics import HybridFragPhysics, PhysicsChemistry, physics_loss
-from casmi.specworld.retrieve import retrieve, retrieval_loss
+from casmi.specworld.retrieve import retrieval_loss, retrieve
 from casmi.specworld.trunk import MolTrunk, SpecAnalogTrunk
+
+DEFAULT_CONFIG = SpecWorldConfig()
 
 
 class EditorProtocol(Protocol):
-    """Frozen Module 4 (`SpecWorldEditor`) interface accepting error-map & shift-guided states."""
+    """Module 4 interface accepting shared evidence and optional target formula hypotheses."""
 
     def __call__(
         self,
@@ -40,6 +43,7 @@ class EditorProtocol(Protocol):
         *,
         seed_smiles: list[list[str]] | None = None,
         k_gen: int = 24,
+        target_formulas: Sequence[Sequence[str]] | None = None,
     ) -> EditProposal: ...
 
 
@@ -54,6 +58,7 @@ class NoOpEditor(nn.Module):
         *,
         seed_smiles: list[list[str]] | None = None,
         k_gen: int = 24,
+        target_formulas: Sequence[Sequence[str]] | None = None,
     ) -> EditProposal:
         b = spec.h_query.shape[0]
         dev = spec.h_query.device
@@ -145,7 +150,7 @@ class SpecWorld(nn.Module):
 
     def __init__(
         self,
-        cfg: SpecWorldConfig = SpecWorldConfig(),
+        cfg: SpecWorldConfig = DEFAULT_CONFIG,
         *,
         atom_dim: int = N_ATOM_FEAT,
         n_adducts: int = 128,
@@ -255,6 +260,7 @@ class SpecWorld(nn.Module):
         run_editor: bool = False,
         editor_trigger: float = 0.35,
         seed_smiles: list[list[str]] | None = None,
+        target_formulas: Sequence[Sequence[str]] | None = None,
         gen_packer: Callable[[list[list[str]], np.ndarray], tuple[MolBatch, torch.Tensor]] | None = None,
         use_source_prior: bool = True,
     ) -> SpecWorldOut:
@@ -280,15 +286,26 @@ class SpecWorld(nn.Module):
 
         edits: EditProposal | None = None
         if run_editor and not isinstance(self.editor, NoOpEditor) and bool((judge_out.p_absent >= editor_trigger).any()):
-            edits = self.editor(spec_state, cur_mol_state, phys_out, seed_smiles=seed_smiles, k_gen=self.cfg.top_k_gen)
-            if edits.valid.any() and gen_packer is not None:
-                b = cur_mol_batch.cand_valid.shape[0]
-                k_gen = edits.valid.shape[1]
-                # Inherit primary formula_id from each bag's top-scoring DB candidate (or 0)
-                top_db = judge_out.spec_logits.argmax(dim=-1)
-                top_fid = cur_mol_batch.formula_id.gather(1, top_db[:, None]).clamp_min(0).cpu().numpy()
-                gen_fids = np.broadcast_to(top_fid, (b, k_gen))
-                gen_mol_cpu, gen_counts_cpu = gen_packer(edits.smiles, gen_fids)
+            options = {} if target_formulas is None else {"target_formulas": target_formulas}
+            edits = self.editor(spec_state, cur_mol_state, phys_out, seed_smiles=seed_smiles,
+                                k_gen=self.cfg.top_k_gen, **options)
+            if edits.valid.any() and (gen_packer is not None or edits.formula_id is not None):
+                if gen_packer is None:
+                    from casmi.specworld.editor_graph import pack_proposal
+
+                    if target_formulas is None:
+                        raise ValueError("explicit generated formula IDs require target formulas")
+                    gen_mol_cpu, gen_counts_cpu = pack_proposal(
+                        edits, target_formulas, wl_radii=self.cfg.wl_radii, fragments=True, device="cpu",
+                    )
+                else:
+                    if edits.formula_id is not None:
+                        gen_fids = edits.formula_id.cpu().numpy()
+                    else:
+                        top_db = judge_out.spec_logits.argmax(dim=-1)
+                        top_fid = cur_mol_batch.formula_id.gather(1, top_db[:, None]).clamp_min(0).cpu().numpy()
+                        gen_fids = np.broadcast_to(top_fid, tuple(edits.valid.shape))
+                    gen_mol_cpu, gen_counts_cpu = gen_packer(edits.smiles, gen_fids)
                 dev = cur_mol_batch.atom_feat.device
                 gen_mol = replace(
                     gen_mol_cpu,
@@ -301,7 +318,7 @@ class SpecWorld(nn.Module):
                     frag_mask=gen_mol_cpu.frag_mask.to(dev) if gen_mol_cpu.frag_mask is not None else None,
                     frag_mass=gen_mol_cpu.frag_mass.to(dev) if gen_mol_cpu.frag_mass is not None else None,
                     frag_valid=gen_mol_cpu.frag_valid.to(dev) if gen_mol_cpu.frag_valid is not None else None,
-                    source_feat=gen_mol_cpu.source_feat.to(dev) if gen_mol_cpu.source_feat is not None else None,
+                    source_feat=torch.zeros((*edits.valid.shape, 3), device=dev),
                 )
                 gen_state = self.encode_molecules(gen_mol)
                 joint_batch, joint_counts = merge_mol_batches(

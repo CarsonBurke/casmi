@@ -24,6 +24,7 @@ from casmi.specworld.data import (
     move_dataclass,
     pack_smiles_to_molbatch,
 )
+from casmi.specworld.generator import SpecWorldGenerator
 from casmi.specworld.model import EditorProtocol, NoOpEditor, SpecWorld, specworld_joint_loss
 
 __all__ = [
@@ -41,6 +42,7 @@ __all__ = [
     "SpecWorld",
     "SpecWorldBatch",
     "SpecWorldConfig",
+    "SpecWorldGenerator",
     "SpecWorldMolCollator",
     "SpecWorldOut",
     "SpecWorldSpecCollator",

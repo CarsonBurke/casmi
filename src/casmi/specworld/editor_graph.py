@@ -344,23 +344,33 @@ def pack_proposal(
         raise ValueError("proposal drawings, tensor axes and target formulas do not agree")
     valid = proposal.valid.cpu().numpy()
     owners = proposal.seed_indices.cpu().numpy()
+    declared = proposal.formula_id
+    if declared is not None:
+        if declared.shape != (b, k) or declared.dtype != torch.long:
+            raise ValueError("proposal formula IDs must have shape (B, K) and dtype int64")
+        declared = declared.cpu().numpy()
     if not proposal.log_probs[proposal.valid].isfinite().all():
         raise ValueError("valid proposals require finite log probabilities")
     eligible = {(i, j): proposal.smiles[i][j] for i, j in np.argwhere(valid)}
     drawings = list(dict.fromkeys(eligible.values()))
     keys = dict(zip(drawings, metric_keys(drawings, workers).astype(str), strict=True)) if drawings else {}
     formula_id = np.full((b, k), -1, np.int64)
-    groups = [_formula_ids(fs) for fs in target_formulas]
+    groups = [_formula_ids(fs) for fs in target_formulas] if declared is None else None
     seen = [set() for _ in range(b)]
     for (i, j), smiles in eligible.items():
         key = keys[smiles]
-        if not key or key in seen[i] or owners[i, j] < 0:
+        if not key or key in seen[i] or (owners[i, j] < 0 and declared is None):
             raise ValueError(f"proposal ({i}, {j}) has an invalid or repeated key or an invalid seed")
         seen[i].add(key)
         formula = product_formula(smiles)
-        group = groups[i].get(formula)
-        if group is None:
-            raise ValueError(f"proposal ({i}, {j}) has a formula outside the query menu")
+        if groups is None:
+            group = declared[i, j]
+            if not 0 <= group < len(target_formulas[i]) or hill(parse_formula(target_formulas[i][group])) != formula:
+                raise ValueError(f"proposal ({i}, {j}) disagrees with its declared formula ID")
+        else:
+            group = groups[i].get(formula)
+            if group is None:
+                raise ValueError(f"proposal ({i}, {j}) has a formula outside the query menu")
         formula_id[i, j] = group
 
     records = {}
