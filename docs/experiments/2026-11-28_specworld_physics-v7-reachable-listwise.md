@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: specworld
 arm: physics-v7-reachable-listwise
-status: planned
-result: unknown
+status: completed
+result: "One plateau-qualified fit improved W1 .07565 to .10530, NP500 table .30666 to .42041 and H1 K512 .19044 to .27301, still below both incumbents. Conditional W1 gain +.03920 [.02327, .05461]. SwapGuard perm .09945 fails and rho .12089 passes."
 ---
 
 ## 2026-11-28: physics-v7-reachable-listwise (specworld)
@@ -136,3 +136,70 @@ Late-join the held reports only after their score processes finish.
 The archived reduction used under 1 GiB anon. Forecast 5–30 CPU-s
 and a 2 GiB cap on two CPUs for the registered reporter, and up to
 5 CPU-s under 1.25 GiB on one CPU for K512.
+
+### One-fit plateau
+
+Fit 28890 completed ten passes and selected pass 8. Its independent
+joint loss was 2.30973, with truth NLL 2.11665 and listwise CE .77233.
+Passes 9 and 10 were stale at 2.32796 and 2.32929. The endpoint therefore
+met the two-stale rule at the resource cap. Each pass replayed all
+1,601,698 signed positives and 88,629 rank targets, yielding 16,016,980
+positive draws plus 3,534,230 listwise candidate acquisitions total.
+The signed counters reached 17,360 optimizer and EMA updates.
+
+Fit wall time was 1,140.95 s. The first pass took 169.88 s through its
+training portion, with later passes taking 98.08–119.96 s. The 17,200
+captured updates averaged 60.133 ms wall and 60.129 ms CUDA-event span,
+with 91.79% warm sampled process SM and 85.81% including setup. Host
+anon peaked at 5.33 GiB. The bounded profile ran alongside GPU work,
+while most of the fit ran without another large GPU process. Timing
+differences between those scopes include contention.
+
+[Fit receipt](../../data/tmp/specworld_physics_v7_20261128/fit/result.json).
+
+### Held ranking and SwapGuard
+
+| Panel | v6 | Reachable v7 | Forward-v4.0 | Paired v7 − v6, 95% interval |
+|---|---:|---:|---:|---:|
+| W1 disjoint | .07565 | .10530 | .31537 | +.02965 [.01867, .04046] |
+| NP500 table | .30666 | .42041 | .59727 | +.11375 [.08250, .14446] |
+| NP500 K128 | .29439 | .41164 | .59651 | +.11725 [.08742, .14742] |
+| H1 K128 | .05726 | .07404 | .21624 | +.01677 [−.01329, .04437] |
+
+The registered SwapGuard permutation arm is .09945, above the .090
+ceiling and below v6 .10193. Wrong-spectrum median Spearman is .12089,
+under the .15 cap and above v6 .08404. The frozen E2E blend gains
++.00627 MRR@25 on NP500 table (top-1 hits −.01172, misses +.02514).
+On W1 it changes MRR@25 by −.00592 (hits −.02350, misses +.00218).
+NP500 K128 and H1 K128 change −.00411 and −.00785. NP500 K128 sodium
+is .31727 versus Forward-v4.0 .46842, with 174 queries. All five
+lanes were scored, including the permutation arm.
+
+### Same-formula mechanism and fixed H1 K512
+
+On 1,181 W1 disjoint bags with a genuine same-formula rival, the
+within-query to between-query score variance ratio rises from .05348
+to .10279 per acquisition. The truth beats 75.22% of decoys instead
+of 69.77%, and its average lead over the mean decoy rises from
++.19716 to +.33931. The truth-minus-best deficit improves by only
+.01118 nats per acquisition, from −.19053 to −.17935, versus −.09111
+for Forward-v4.0. Conditional MRR@25 rises from .11497 to .15417,
+paired +.03920 [.02327, .05461]. It misses the registered +.05
+point prediction and remains below the incumbent's .45740.
+
+On the same 38,814 H1 K512 offers, v7 scores .27301 [.21127, .33750].
+It improves +.08257 [.03510, .12988] against the pass-11 v6 EMA and
+trails Physics-v5 .57580 by −.30279 [−.37334, −.23480]. All models share
+128/154 available truths. Formula-family resampling keeps the same
+queries and drawing identities paired.
+
+The treatment strengthened average same-formula discrimination and
+reduced the NP500 gap. The weak gain at the strongest W1 decoys and
+failed permutation gate still prevent replacement. This single joint
+fit changes both the graph feasibility input and rank loss. It cannot
+identify which component accounts for the effect. H2 stayed sealed.
+
+[Five-panel report](../../data/tmp/specworld_physics_v7_20261128/held-eval/report.json) ·
+[Same-formula report](../../data/tmp/specworld_physics_v7_20261128/structure-spread-metric-ties.json) ·
+[Paired v6 deltas](../../data/tmp/specworld_physics_v7_20261128/paired-v6.json) ·
+[Fixed H1 K512 report](../../data/tmp/specworld_physics_v7_20261128/h1-k512-report.json).

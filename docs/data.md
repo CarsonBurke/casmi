@@ -4677,6 +4677,11 @@ signed raw cut witnesses (0.698 GB). `h1-k512-cut/` covers the frozen
 `scripts.specworld.prepare_lattice_reach` and
 `scripts.specworld.replay_reach_h1`. The consumers reuse the base
 exact lattice tiles through `scripts.specworld.lattice_reach_tape`.
+`fit/` records the plateau-qualified 22.46 MB checkpoint and training
+receipt. `held-scores/` and `held-eval/` hold 7.15 and 24.46 MB of sealed
+score tables and witnesses. `h1-k512-score/` stores 0.59 MB of fixed-slate
+scores. The paired and same-formula reports are small JSON artifacts
+linked from the experiment record.
 [Reachability fit record](experiments/2026-11-28_specworld_physics-v7-reachable-listwise.md)
 
 The W1 archive's sealed `encoded/` output stores 56.10 MB of frozen
