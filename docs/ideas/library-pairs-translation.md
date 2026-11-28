@@ -53,3 +53,15 @@ The wider replay used 2.242 ms per update and 31.13% warm GPU activity.
 This engineering run selected zero checkpoints and measured no ranking
 outcome. Full-slate learning and throughput remain unmeasured pending
 the shared three-source roster. [Fold-0 record](../experiments/2026-11-28_specworld_analog-delta-fit.md).
+
+### 2026-11-28: Candidate-side transport with the original fold-0 roster
+
+Failure locus: negatives. Epoch-one MRR was .52243
+on the short reserve and .16129 on the 1,181 W1-disjoint bags where
+Forward-v4 scored .45740. A matched-width control over 11 formulas cut
+formula-balanced W1 MRR from .688 to .505 when the rivals came from real
+W1 formula pools. W1 rival donor coverage moved from .526 to .718. The
+reserve cells changed in the other direction. The tiny crossed sample
+leaves the query interaction unresolved. The next attempt uses shared
+near-first pools and a validation cell with 63 truth-near rivals.
+[Quarter-data read](../experiments/2026-11-28_specworld_analog-delta-quarter.md)

@@ -48,6 +48,7 @@ ROSTER_FORMAT = "casmi-specreader-v4-hard-negatives-v1"
 GEOMETRY_FORMAT = "casmi-specreader-analog-training-geometry-v1"
 QUARTER_FORMAT = "casmi-specreader-analog-quarter-geometry-v1"
 RESERVE_FORMAT = "casmi-specreader-analog-reserve-v1"
+NEAR63_FORMAT = "casmi-analog-val-nearest63-geometry-v1"
 ROOT = Path("data/tmp/ranker_union_20261128")
 DATA = Path("data")
 K = 4
@@ -205,7 +206,7 @@ def prepare_reserve(out, owners_per_tile):
     return stage | {"format": RESERVE_FORMAT, "slots": proof, "shelf": receipt.file_digest(receipt_path)}
 
 
-def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development=False, quarter=False):
+def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development=False, quarter=False, near=None):
     """Consume a signed shard of the shared release or a fold-0 development source."""
     from scripts.specworld.fragment_reader_roster import open_fold
 
@@ -254,11 +255,23 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development
         marker = store.path / "meta.json"
         inputs.bind(marker, manifest["inputs"][str(marker.resolve())])
     width = int(addresses.slice(first, len(truth))["negative_count"].max()) + 1
-    context = geometry_context(source, inputs, fold)
+    forbidden_components = []
+    near_rows = near_digest = near_validation = None
+    if near is not None:
+        tape, tape_sha256, validation = near
+        near_rows, near_digest, near_validation, forbidden_components = near_candidates(
+            tape, tape_sha256, validation, truth, source, inputs, fold,
+        )
+        sizes = near_rows.group_by("qid").len().sort("qid")
+        if not sizes["qid"].equals(truth["qid"].cast(pl.Int64)):
+            raise ValueError("near-first rows must leave a rival for each ordered training owner")
+        near_offsets = np.r_[0, np.cumsum(sizes["len"].to_numpy(), dtype=np.int64)]
+        width = int(sizes["len"].max()) + 1
+    context = geometry_context(source, inputs, fold, forbidden_components=forbidden_components)
     binding = {
         "roster": receipt.file_digest(roster_manifest), "candidate_width": width, "tile_owners": owners_per_tile,
         "code": receipt.file_digest(Path(__file__)), "first": first, "stop": stop,
-        "input_files": dict(inputs.digests),
+        "input_files": dict(inputs.digests), "near_roster": near_digest,
     }
     progress_path = out / "progress.json"
     tiles, unsupported = [], 0
@@ -278,16 +291,21 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development
     columns = ["qid", "key", "formula", "smiles", "source_flags", "positive"]
     for offset in range(completed, len(truth), stride):
         count = min(stride, len(truth) - offset)
-        begin, end = (int(checked.owner_offsets[i]) for i in (first + offset, first + offset + count))
-        negatives = checked.negatives.slice(begin, end - begin).rename({"metric_key": "key"})
+        owners = truth.slice(offset, count)
+        if near_rows is None:
+            begin, end = (int(checked.owner_offsets[i]) for i in (first + offset, first + offset + count))
+            negatives = checked.negatives.slice(begin, end - begin).rename({"metric_key": "key"})
+            isomer_rows = negatives["isomer_row"].drop_nulls().unique().to_numpy()
+        else:
+            begin, end = near_offsets[offset], near_offsets[offset + count]
+            negatives = near_rows.slice(int(begin), int(end - begin))
+            isomer_rows = np.empty(0, np.int64)
         candidates = pl.concat((
-            truth.slice(offset, count).with_columns(source_flags=pl.lit(0, dtype=pl.UInt8),
-                                                   positive=pl.lit(True)).select(columns),
+            owners.with_columns(source_flags=pl.lit(0, dtype=pl.UInt8), positive=pl.lit(True)).select(columns),
             negatives.with_columns(positive=pl.lit(False)).select(columns),
         )).sort("qid", "key")
         stage = pack_geometry(
-            out, source, route.slice(offset, count), candidates, native_drawings, store,
-            negatives["isomer_row"].drop_nulls().unique().to_numpy(), inputs,
+            out, source, route.slice(offset, count), candidates, native_drawings, store, isomer_rows, inputs,
             fold=fold, owners_per_tile=owners_per_tile, candidate_width=width, context=context,
             first_tile=len(tiles),
         )
@@ -306,11 +324,48 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development
                     "unsupported_native_pairs": unsupported,
                     "slots": route_proof, "code": receipt.source_digests(), "pools": sorted(manifest["sources"]),
                     "fold": fold, "first": first, "stop": stop, "roster": receipt.file_digest(roster_manifest),
-                    "checked_roster": checked.binding}
+                    "checked_roster": checked.binding, "near_roster": near_digest, "near_validation": near_validation,
+                    "forbidden_components": forbidden_components}
 
 
-def geometry_context(source, inputs, fold, *, forbidden_components=()):
+def near_candidates(tape, tape_sha256, validation, truth, source, inputs, fold):
+    proof = inputs.bind(validation / "manifest.json")
+    val = read(proof)
+    if val["format"] != NEAR63_FORMAT or not val["forbidden_components"] or set(val["owners"]) & set(truth["qid"]):
+        raise ValueError("nearest-63 validation must be outside the training owners")
+    if val["fit"] != source.binding:
+        raise ValueError("nearest-63 and training geometry must bind the same V4 fit")
+    rows = pl.read_parquet(inputs.bind(tape, tape_sha256)).select(
+        pl.col("qid").cast(pl.Int64), key="metric_key", smiles="smiles", formula="formula",
+        source_flags=pl.col("source_flags").cast(pl.UInt8),
+    )
+    truth_ids = truth.select(pl.col("qid").cast(pl.Int64), truth_key="key", truth_formula="formula")
+    joined = rows.join(truth_ids, on="qid", how="left", validate="m:1")
+    if (rows.select("qid", "key").is_duplicated().any() or rows["qid"].n_unique() != len(truth)
+            or joined.filter(pl.col("truth_key").is_null() | (pl.col("key") == pl.col("truth_key"))
+                             | (pl.col("formula") != pl.col("truth_formula"))).height
+            or rows.null_count().sum_horizontal().item() or not rows["source_flags"].is_between(1, 7).all()):
+        raise ValueError("shared near-first rows must cover the signed owners, exact keys, formulas and source bits")
+    audit = read(inputs.bind(V4_CORPUS / "manifest.json", source.binding["corpus"]))
+    blocked = pl.read_parquet(inputs.bind(V4_CORPUS / "blocked-keys.parquet", audit["outputs"]["blocked-keys.parquet"]))
+    if not rows.join(blocked.select(key="metric_key"), on="key", how="semi").is_empty():
+        raise ValueError("shared near-first rows contain an embargoed key")
+    _, donors, _, _ = donor_bank(DATA, inputs)
+    siblings = donors.filter(pl.col("component").is_in(val["forbidden_components"]))
+    if not siblings.join(truth_ids, on="qid", how="semi").is_empty():
+        raise ValueError("nearest-63 family/copy closure overlaps training targets")
+    banned = donors.filter((pl.col("fold") != fold) | pl.col("component").is_in(val["forbidden_components"]))
+    rows = rows.join(banned.select(key="metric_key"), on="key", how="anti")
+    return rows.sort("qid", "key"), receipt.file_digest(tape), receipt.file_digest(proof), val["forbidden_components"]
+
+
+def geometry_context(source, inputs, fold, *, forbidden_components=(), forbidden_qids=()):
     bank, owners, signed, _ = donor_bank(DATA, inputs)
+    if forbidden_qids:
+        veto = owners.filter(pl.col("qid").is_in(list(forbidden_qids)))
+        if len(veto) != len(set(forbidden_qids)):
+            raise ValueError("a held owner is absent from the signed donor inventory")
+        forbidden_components = set(forbidden_components) | set(veto["component"].to_list())
     library = DATA / "library/spectra_store"
     metadata = pl.read_parquet(inputs.bind(library / "meta.parquet"),
                                columns=["adduct", "mode", "precursor_mz", "spec_id", "mol_id"])
@@ -633,6 +688,9 @@ def main():
     shared.add_argument("--owners-per-tile", type=int, default=128)
     shared.add_argument("--development", action="store_true", help="read one sealed fold-0 source partition")
     shared.add_argument("--quarter", action="store_true", help="admit the full three-source fold 0 for fitting")
+    shared.add_argument("--near-tape", type=Path)
+    shared.add_argument("--near-tape-sha256")
+    shared.add_argument("--near-validation", type=Path)
     reserve = parsers.add_parser("prepare-reserve")
     reserve.add_argument("out", type=Path)
     reserve.add_argument("--owners-per-tile", type=int, default=32)
@@ -643,6 +701,10 @@ def main():
     run.add_argument("--debug-updates", type=int, default=8)
     run.add_argument("--resident", action="store_true")
     args = cli.parse_args()
+    if args.command == "prepare-shared-shard":
+        near_args = (args.near_tape, args.near_tape_sha256, args.near_validation)
+        if any(near_args) and (not all(near_args) or not args.quarter):
+            cli.error("near-first quarter geometry requires a pinned candidate tape and nearest-63 validation")
     out = check_unsealed(args.out)
     if out.exists():
         raise FileExistsError(out)
@@ -656,6 +718,9 @@ def main():
         if args.command == "prepare-shared-shard" and args.quarter:
             if args.development:
                 cli.error("quarter fitting and development are distinct roles")
+            near = None
+            if args.near_tape is not None:
+                near = check_unsealed(args.near_tape), args.near_tape_sha256, check_unsealed(args.near_validation)
             with locked(out.with_name(f".{out.name}.lock")):
                 if out.exists():
                     raise FileExistsError(out)
@@ -663,7 +728,7 @@ def main():
                 stage.mkdir(exist_ok=True)
                 with usage.Scope() as scope:
                     result = shared_shard(stage, check_unsealed(args.roster), args.fold, args.first,
-                                          args.stop, args.owners_per_tile, quarter=True)
+                                          args.stop, args.owners_per_tile, quarter=True, near=near)
                     receipt.write(stage / "manifest.json", result | {"usage": scope.report()})
                 stage.rename(out)
                 (out / "progress.json").unlink()

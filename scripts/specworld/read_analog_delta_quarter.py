@@ -23,9 +23,10 @@ from casmi.specworld.data import check_unsealed
 from casmi.specworld.training import training_device
 from scripts.forward_v3.report import LL, within_query_spearman
 from scripts.frag_physics.roster import Inputs, read
+from scripts.neuralms.fitdata import V4_CORPUS
 from scripts.specworld.analog_delta_coverage import REPLAY, WIDE
 from scripts.specworld.physics_data import open_panel, open_signed_fit
-from scripts.specworld.profile_analog_delta import DATA, ROOT, geometry_context, pack_geometry
+from scripts.specworld.profile_analog_delta import DATA, NEAR63_FORMAT, ROOT, geometry_context, pack_geometry
 from scripts.specworld.read_fragment_reader import (
     PERM,
     RIGHT,
@@ -185,6 +186,49 @@ def prepare(name, out):
             "files": outputs, "counts": dict(occupancy), "inputs": inputs.digests}
 
 
+def prepare_nearest63(tape, tape_sha256, out):
+    from numba import set_num_threads
+
+    set_num_threads(compile_cache.grant())
+    inputs = Inputs()
+    data = pl.read_parquet(inputs.bind(tape, tape_sha256))
+    candidates = data.select(
+        pl.col("qid").cast(pl.Int64), key="metric_key", smiles="smiles", formula="formula", positive="is_true",
+    )
+    source = open_signed_fit(read_peak_features=False)
+    audit = read(inputs.bind(V4_CORPUS / "manifest.json", source.binding["corpus"]))
+    forbidden = pl.read_parquet(inputs.bind(V4_CORPUS / "blocked-keys.parquet", audit["outputs"]["blocked-keys.parquet"]))
+    if not candidates.join(forbidden.select(key="metric_key"), on="key", how="semi").is_empty():
+        raise ValueError("nearest-63 carries a V4 embargoed key")
+    exact = source.members.select(pl.col("mol_id").cast(pl.Int64).alias("qid"), "key", "formula", "spectra")
+    truth = candidates.filter("positive").select("qid", "key", "formula")
+    members = truth.join(exact, on=["qid", "key", "formula"], validate="1:1")
+    sizes = candidates.group_by("qid").agg(pl.col("positive").sum().alias("truths"), pl.len().alias("width"))
+    if (not len(members) or len(members) != len(sizes) or len(truth) != len(sizes)
+            or not sizes.filter((pl.col("truths") != 1) | ~pl.col("width").is_between(2, 64)).is_empty()
+            or candidates.select("qid", "key").is_duplicated().any()
+            or not candidates.join(truth.select("qid", "formula"), on=["qid", "formula"], how="anti").is_empty()):
+        raise ValueError("nearest-63 requires one signed V4 truth, its exact formula and at most 63 distinct rivals")
+    native = pl.read_parquet(inputs.bind(source.packed.parent / "smiles.parquet"), columns=["row", "smiles"])
+    if "scan" in data.columns:
+        requested = data.select(pl.col("qid").cast(pl.Int64), pl.col("scan").cast(pl.Int64).alias("condition_scan"))
+        requested = requested.unique().join(members.select("qid", "spectra"), on="qid", validate="1:1")
+        if not requested["spectra"].list.contains(requested["condition_scan"]).fill_null(False).all():
+            raise ValueError("nearest-63 scan is absent from its signed V4 owner")
+        route = requested.select("qid", "condition_scan")
+    else:
+        route = members.select("qid", condition_scan=pl.col("spectra").list.first())
+    route = route.with_columns(swap_qid=pl.lit(None, dtype=pl.Int64), peak_scan=pl.lit(None, dtype=pl.Int64))
+    context = geometry_context(source, inputs, fold=4, forbidden_qids=route["qid"].to_list())
+    components = sorted(context[1].join(route.select("qid"), on="qid", how="semi")["component"].unique().to_list())
+    if not components:
+        raise ValueError("nearest-63 has no signed family/copy components")
+    rows = candidates.sort("qid", "key").with_columns(source_flags=pl.lit(0, dtype=pl.UInt8))
+    stage = pack_geometry(out, source, route, rows, native, None, np.empty(0, np.int64), inputs,
+                          fold=4, owners_per_tile=16, candidate_width=64, context=context)
+    return stage | {"format": NEAR63_FORMAT, "panel": "val-nearest63", "width": 64, "forbidden_components": components}
+
+
 @torch.no_grad()
 def score_panel(folder, name, scorer, device, inputs):
     spec = read(inputs.bind(folder / "manifest.json"))
@@ -218,6 +262,24 @@ def score_panel(folder, name, scorer, device, inputs):
             or not joined["reader"].is_finite().all()):
         raise ValueError("held scores do not bind every physical drawing and acquisition")
     return joined, bags
+
+
+def paired_w1_gate(rows, queries, sample=None):
+    """Compare the reader with Forward on the exact same W1 drawing rows."""
+    if sample is not None:
+        identity = ["bag_id", "row", "key", "is_true"]
+        witnesses = sample.select(identity).cast(rows.select(identity).schema)
+        if witnesses.is_duplicated().any() or not len(witnesses):
+            raise ValueError("the frozen W1 sample must identify distinct drawing rows")
+        pool = rows.join(witnesses, on=identity, how="semi")
+        if len(pool) != len(witnesses):
+            raise ValueError("W1 replay and the frozen sample use different drawing rows")
+        rows = pool
+        queries = queries.join(rows.select("bag_id").unique(), on="bag_id", how="semi")
+    result = _conditional(rows, queries, ("forward_v4", "reader"))
+    if result["bags"] != len(queries):
+        raise ValueError("W1 sample lost a competitive exact-key bag")
+    return result
 
 
 @torch.inference_mode()
@@ -270,6 +332,10 @@ def main():
     prep = commands.add_parser("prepare")
     prep.add_argument("panel", choices=PANELS)
     prep.add_argument("out", type=Path)
+    near = commands.add_parser("prepare-nearest63")
+    near.add_argument("tape", type=Path)
+    near.add_argument("out", type=Path)
+    near.add_argument("--tape-sha256", required=True)
     gpu = commands.add_parser("score")
     gpu.add_argument("fit", type=Path)
     gpu.add_argument("geometry", type=Path)
@@ -279,11 +345,12 @@ def main():
     if out.exists():
         raise FileExistsError(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    if args.action == "prepare":
+    if args.action in {"prepare", "prepare-nearest63"}:
         with TemporaryDirectory(dir=out.parent) as temp, usage.Scope() as scope:
-            stage = Path(temp) / args.panel
+            stage = Path(temp) / "geometry"
             stage.mkdir()
-            report = prepare(args.panel, stage)
+            report = (prepare(args.panel, stage) if args.action == "prepare"
+                      else prepare_nearest63(check_unsealed(args.tape), args.tape_sha256, stage))
             receipt.write(stage / "manifest.json", report | {"usage": scope.report()})
             stage.rename(out)
     else:
