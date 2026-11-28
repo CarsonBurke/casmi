@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import torch
@@ -428,6 +428,6 @@ def score_proposals(
         batch.atom_mask, batch.cand_valid, batch.formula_id, batch.wl_hash,
         join(db_state.h_frag, gen_state.h_frag, frag_feature_pad, gen_frag_feature_pad), batch.frag_valid,
     )
-    chemistry = replace(chemistry, frag_counts=frag_counts)
+    chemistry = chemistry.with_fragment_counts(frag_counts)
     read = physics(state, spec, batch.frag_mass, batch.frag_mask, batch.frag_valid, chemistry=chemistry, geometry=batch)
     return JointEditRead(batch, state, read, judge(state, spec, read, batch.source_feat))

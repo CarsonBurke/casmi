@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import NamedTuple
 
 import torch
@@ -16,7 +16,7 @@ from casmi.forward.model import LOGIT_CAP, NOISE_GATE_BOUND, ForwardConfig, Peak
 from casmi.neuralms.isotopes import IsotopeEnvelope
 from casmi.specworld.contracts import MolBatch, MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
 from casmi.specworld.fragment_cascade import CutCascadeEncoder
-from casmi.specworld.ion_match import aggregate_ions, project_peak_credit
+from casmi.specworld.ion_match import aggregate_ions, grouped_ion_evidence, project_peak_credit
 
 N_ELEMENTS = len(ELEMENT_MASSES)
 HYDROGEN = ELEMENT_INDEX["H"]
@@ -42,6 +42,20 @@ class PhysicsChemistry:
     scan_ce: torch.Tensor | None = None
     peak_features: torch.Tensor | None = None
     scan_domain: torch.Tensor | None = None
+    formula_groups: torch.Tensor | None = None
+    formula_representatives: torch.Tensor | None = None
+
+    def select_candidates(self, batch, candidates):
+        groups = self.formula_groups
+        representatives = self.formula_representatives
+        return replace(
+            self, frag_counts=self.frag_counts[batch, candidates],
+            formula_groups=None if groups is None else groups[batch, candidates],
+            formula_representatives=None if representatives is None else representatives[batch, candidates],
+        )
+
+    def with_fragment_counts(self, counts):
+        return replace(self, frag_counts=counts, formula_groups=None, formula_representatives=None)
 
     def validate(self, b, k, f, p) -> None:
         if self.scan_charge.ndim != 2 or self.scan_charge.shape[0] != b or self.scan_charge.shape[1] < 1:
@@ -71,6 +85,14 @@ class PhysicsChemistry:
             self.scan_domain.shape != (b, s) or self.scan_domain.is_floating_point() or self.scan_domain.dtype == torch.bool
         ):
             raise ValueError("scan domain requires integer shape (B,S)")
+        if (self.formula_groups is None) != (self.formula_representatives is None):
+            raise ValueError("formula matching requires both groups and representative slots")
+        if self.formula_groups is not None:
+            rep = self.formula_representatives
+            if (self.formula_groups.shape != (b, k, f) or self.formula_groups.dtype != torch.int32
+                    or rep.ndim != 3 or rep.shape[:2] != (b, k) or not 1 <= rep.size(-1) <= f
+                    or rep.dtype != torch.int32):
+                raise ValueError("formula matching requires int32 groups (B,K,F) and representatives (B,K,U)")
         if not self.scan_pmz.is_floating_point():
             raise ValueError("scan precursor m/z requires a floating tensor")
 
@@ -437,21 +459,34 @@ class HybridFragPhysics(nn.Module):
         if fragments is None:
             counts = None if chemistry is None else chemistry.frag_counts
             fragments = self.encode_fragments(mol, frag_mass, frag_mask, frag_valid, counts, geometry)
+        raw_frag_mass = frag_mass
         frag_mass, membership, valid, key = fragments
 
         peak_scan, scan_pmz, w, acquisition, active = self.spectrum_context(spec, chemistry)
-        ion_mz, ion_p, isotope, isotope_shift = self.ions(frag_mass, key, acquisition, valid, chemistry)
+        grouped = chemistry is not None and chemistry.formula_groups is not None
+        # A representative can be masked out by the molecular state while
+        # another fragment with the same formula remains live.
+        ion_mass = raw_frag_mass if grouped else frag_mass
+        ion_mz, ion_p, isotope, isotope_shift = self.ions(ion_mass, key, acquisition, valid, chemistry)
         ion_inputs = (ion_mz, ion_p, isotope, isotope_shift, spec.peak_mz, peak_scan, spec.peak_valid)
-        peak_p, matched, density = aggregate_ions(*ion_inputs, measurement=self.measurement(chemistry))
+        measurement = self.measurement(chemistry)
+        if grouped:
+            peak_p, matched, density, explained = grouped_ion_evidence(
+                *ion_inputs, groups=chemistry.formula_groups, representatives=chemistry.formula_representatives,
+                measurement=measurement, peak_weight=w if atom_map else None,
+            )
+        else:
+            peak_p, matched, density = aggregate_ions(*ion_inputs, measurement=measurement)
         residual = w[:, None] - peak_p
         exposure = active.sum(-1, keepdim=True).clamp_min(1.)
         frag_p = ion_p.sum(-1)
         missing_frag = (frag_p - matched.sum(-1)).clamp_min(0.) * active[:, None, :, None]
         missing = missing_frag.sum((-1, -2)) / exposure
         if atom_map:
-            supported = peak_p > 0
-            credit = (w[:, None] / torch.where(supported, peak_p, 1.)).clamp_max(1.).masked_fill(~supported, 0.)
-            explained = project_peak_credit(*ion_inputs, credit).sum(-1)
+            if not grouped:
+                supported = peak_p > 0
+                credit = (w[:, None] / torch.where(supported, peak_p, 1.)).clamp_max(1.).masked_fill(~supported, 0.)
+                explained = project_peak_credit(*ion_inputs, credit).sum(-1)
             with torch.amp.autocast(device_type=mol.h_atom.device.type, enabled=False):
                 atom_share = membership.float() / membership.sum(-1, keepdim=True).clamp_min(1.)
                 fragment_error = (missing_frag.float() - explained.float()).sum(2) / exposure[..., None].float()

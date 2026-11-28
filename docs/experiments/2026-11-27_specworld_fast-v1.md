@@ -3,7 +3,7 @@ date: 2026-11-27
 line: specworld
 arm: fast-v1
 status: completed
-result: "Exact joint bucketing cut padded fragment cells 16.5% and updates 19.5% over 8,192 signed owners. On matched B16, Inductor cut warm wall 120.77 to 54.42 ms, still below 334 owners/s. Signed joint eager and resident compiled BF16 parity passed; no six-trainer target pass."
+result: "Exact joint formula grouping matched signed B16 BF16 loss (absolute delta 1.43e-6), cut matcher lanes 42.0%, and reduced the profiled isotope kernel 23.07 to 10.62 ms/update. Exact-width planning cut padded fragment cells 16.5%; the six-trainer epoch/utilization target remains unmet."
 ---
 
 ## 2026-11-27 · SpecWorld training throughput
@@ -386,3 +386,60 @@ It does not establish compiled loss parity or a full-epoch fit.
 After rebasing onto `70065ae6`, 137 SpecWorld CPU tests (28305), three
 SpecWorld GPU tests (28308), and the record check passed.
 [Matched B16 profiles and traces](../../data/tmp/specworld_fast_20261127/)
+
+### Exact formula-item matching follow-up
+
+After the original fragment softmax, sum positive fragment probabilities by
+neutral formula and variant. Match the summed probability once per formula
+item. Reuse its fixed isotope match and detached credit factors at the
+original fragment slots, with each fragment's own probability and atom
+membership. Calibration density and its gradients add linearly over the same
+geometry. Both matcher calls reuse the same peak index. The emitter still
+computes dense fragment logits, validity and softmax.
+
+Predict agreement for peak probability, fragment matches, density, atom
+credit and the fixed-batch objective and gradients, up to FP32 summation
+order. The offset audit predicts at most 44.92% of the old live neutral item
+rows before accounting for batch width padding. Actual speed depends on the
+compact width and scatter/gather overhead. Compare eager tight B16/K16 on one
+signed shape in A-B-B-A order under one gaugeable shared-card lease.
+Each arm performs 17 updates. Estimate under 9 GPU-s across four arms,
+.03 CPU-h, 6 GiB host and 12 GiB process VRAM. Signed eager parity requires
+two passes with dropout off and common truth deletion, under 1 GPU-s,
+.01 CPU-h, 4 GiB host and 5 GiB VRAM. Use the same resource bounds as 28308
+for the CUDA fixture suite, allowing under 20 GPU-s including the new grouped
+matcher compile probes.
+
+The signed B8 eager parity check (28311) matched dense independent
+fragment physics at total loss 5.22538614 vs 5.22540092, with maximum
+parameter-gradient absolute delta .00091553. The CUDA fixture also passed
+under fullgraph compilation (28312), including calibrated-density
+gradients, fragment-level matches, detached credit, unused groups, and
+zero-probability member variants. Full joint compiled loss parity is
+outside this read.
+
+The initial B16 A-B-B-A eager profile (28314) used 13.69M padded matcher
+item slots with grouping versus 23.59M dense (42.0% fewer). Warm wall
+was 156.24 and 109.54 ms for the two dense arms and 116.79 and 104.58 ms
+for the grouped arms. Active kernels were 119.50 and 90.57 ms dense and
+86.04 and 94.84 ms grouped. The isolated matcher shrank, but neighboring
+GPU work varied enough to limit a whole-step speedup claim. No arm
+established a V4-epoch throughput pass.
+
+The final loader copies formula representatives from the existing graph
+record's unique-ID compaction, instead of scanning the padded fragment
+axis during collation. Recheck signed B16 eager loss and gradients with
+the exact same prepared shape as the profile. Two passes need under
+2 GPU-s and .02 CPU-h, with a 5 GiB host cap and 8 GiB device reservation.
+Re-run the focused CUDA suite at the same limits as 28312.
+
+Final signed B16 parity (28318) matched loss 5.39987373 dense versus
+5.39987516 grouped (absolute delta 1.43e-6), with maximum parameter
+gradient absolute delta .00048828. In the B16 paired traces, the reported
+`_sparse_match` kernel time averaged 23.07 ms/update dense and 10.62 ms
+grouped across the two three-update windows, a 2.17x kernel speedup.
+This isolates one kernel family on a shared card. The eager whole-step
+windows remain above the target. The final SpecWorld checks passed
+155 CPU tests (28320) and four GPU tests (28319).
+
+[Signed parity and formula matching profiles](../../data/tmp/specworld_fast_20261127/)

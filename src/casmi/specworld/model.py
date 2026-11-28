@@ -290,7 +290,7 @@ class SpecWorld(nn.Module):
                     if torch.is_tensor(val := getattr(mol_batch, fld.name))
                 },
             )
-            ch_c = replace(chemistry, frag_counts=chemistry.frag_counts[:, k0:k1]) if chemistry is not None else None
+            ch_c = chemistry.select_candidates(slice(None), slice(k0, k1)) if chemistry is not None else None
             ms_c = self.encode_molecules(mb_c)
             ret_parts.append(retrieve(ms_c, spec_state))
             ph_c = self.physics(
@@ -358,7 +358,7 @@ class SpecWorld(nn.Module):
             cur_mol_state = _gather_candidates_molstate(mol_state, top_idx)
             if cur_chem is not None:
                 b_idx = torch.arange(top_idx.shape[0], device=top_idx.device)[:, None]
-                cur_chem = replace(cur_chem, frag_counts=cur_chem.frag_counts[b_idx, top_idx])
+                cur_chem = cur_chem.select_candidates(b_idx, top_idx)
 
         cur_mol_state, phys_out, judge_out = self.score_bag(
             cur_mol_batch, spec_state, cur_chem, mol_state=cur_mol_state, use_source_prior=use_source_prior
@@ -406,7 +406,7 @@ class SpecWorld(nn.Module):
                         gen_counts if cur_chem is not None else None,
                     )
                     joint_state = _merge_mol_states(cur_mol_state, gen_state)
-                    joint_chem = replace(cur_chem, frag_counts=joint_counts) if cur_chem is not None else None
+                    joint_chem = cur_chem.with_fragment_counts(joint_counts) if cur_chem is not None else None
                     cur_mol_state, phys_out, judge_out = self.score_bag(
                         joint_batch, spec_state, joint_chem, mol_state=joint_state, use_source_prior=use_source_prior
                     )

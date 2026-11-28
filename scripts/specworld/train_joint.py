@@ -61,7 +61,7 @@ def _geometry_cost(batch, cfg: SpecWorldConfig, physics_width: int, ion_variants
     live = encoder_flops(int(atom_lengths.sum()), int(atom_lengths.square().sum()), cfg.d_model, cfg.mol_layers)
     padded = encoder_flops(mol.atom_mask.numel(), mol.bond_type.numel(), cfg.d_model, cfg.mol_layers)
     fragments = mol.frag_valid.sum(-1)
-    ion_live = ion_padded = 0
+    ion_live = ion_padded = matcher_slots = 0
     for spec, chemistry in ((batch.spec, batch.chemistry), (batch.wrong_spec, batch.wrong_chemistry)):
         if spec is None:
             continue
@@ -71,21 +71,27 @@ def _geometry_cost(batch, cfg: SpecWorldConfig, physics_width: int, ion_variants
         padded += encoder_flops(peaks.numel(), peaks.numel() * peaks.size(-1), cfg.d_model, cfg.spec_layers)
         ion_live += int((fragments.sum(-1) * chemistry.scan_charge.ne(0).sum(-1)).sum())
         ion_padded += mol.frag_valid.numel() * chemistry.scan_charge.size(-1)
+        representatives = chemistry.formula_representatives
+        width = mol.frag_valid.size(-1) if representatives is None else representatives.size(-1)
+        matcher_slots += fragments.numel() * width * chemistry.scan_charge.size(-1) * ion_variants
     ion_flops = 6 * physics_width * (ion_variants + 1)
     return {
         "encoder_live_gflops": live / 1e9,
         "encoder_padded_gflops": padded / 1e9,
         "ion_head_live_gflops": ion_live * ion_flops / 1e9,
         "ion_head_padded_gflops": ion_padded * ion_flops / 1e9,
+        "matcher_item_slots": matcher_slots,
     }
 
 
 def _fixed_batch_parity(model, objective, reference, batch, deletion, out_dir, execution):
     """Compare the selected BF16 path to independently computed right/wrong physics."""
     model.eval()  # Freeze dropout; the caller binds the same truth deletion in both paths.
-    independent = batch._replace(wrong_chemistry=replace(
-        batch.wrong_chemistry, frag_counts=batch.wrong_chemistry.frag_counts.clone(),
-    ))
+    independent = batch._replace(
+        chemistry=replace(batch.chemistry, formula_groups=None, formula_representatives=None),
+        wrong_chemistry=replace(batch.wrong_chemistry, frag_counts=batch.wrong_chemistry.frag_counts.clone(),
+                                formula_groups=None, formula_representatives=None),
+    )
     params = tuple(param for param in model.parameters() if param.requires_grad)
     with torch.autocast("cuda", dtype=torch.bfloat16):
         expected = reference(independent, deletion)
@@ -129,6 +135,7 @@ def _run(args: argparse.Namespace, throughput: FitThroughput) -> dict:
         max_cuts=args.max_cuts,
         analog_donors_path=donors_path,
         val_owners=args.val_owners if args.mode == "train" and args.val_every > 0 else 0,
+        group_ions=not args.no_formula_grouping,
         seed=args.seed,
     )
 
@@ -162,6 +169,7 @@ def _run(args: argparse.Namespace, throughput: FitThroughput) -> dict:
         "batch_size": args.batch_size,
         "rivals": args.rivals,
         "tight_fragment_buckets": args.tight_fragment_buckets,
+        "formula_grouping": not args.no_formula_grouping,
         "budget": budget,
         "amp_dtype": str(torch.bfloat16),
         "execution": "inductor" if args.compile else "eager",
@@ -380,6 +388,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--max-frag-cells", type=int, default=65536)
     ap.add_argument("--tight-fragment-buckets", action="store_true",
                     help="group owners by the exact fragment width of their selected slates")
+    ap.add_argument("--no-formula-grouping", action="store_true",
+                    help="profile the independent-fragment isotope matcher")
     ap.add_argument("--d-model", type=int, default=256)
     ap.add_argument("--n-heads", type=int, default=8)
     ap.add_argument("--mol-layers", type=int, default=4)

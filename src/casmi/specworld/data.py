@@ -255,6 +255,18 @@ class SpecWorldMolCollator:
         count = t(fragments.counts) if fragments is not None else torch.zeros((b, k, 0, N_ELEMENTS), dtype=torch.int16)
         return mol, count
 
+    def formula_item_representatives(self, rows, valid, fragment_width):
+        """Copy compact formula representatives from the cached graph records."""
+        positions = np.argwhere(valid)
+        records = [self._get_record(int(rows[i, j]), True).fragments.formula_representatives for i, j in positions]
+        width = max(map(len, records), default=0)
+        if width == 0 or width == fragment_width:
+            return None
+        representatives = np.full((*rows.shape, width), -1, dtype=np.int32)
+        for (i, j), record in zip(positions, records, strict=True):
+            representatives[i, j, :len(record)] = record
+        return torch.from_numpy(representatives)
+
 
 def pack_smiles_to_molbatch(
     smiles_nested: list[list[str]],
@@ -792,6 +804,9 @@ def make_physics_chemistry(
     spec: SpecAnalogBatch,
     scan_delta: torch.Tensor,
     scan_charge: torch.Tensor,
+    *,
+    formula_groups: torch.Tensor | None = None,
+    formula_representatives: torch.Tensor | None = None,
 ) -> PhysicsChemistry:
     """Assemble validated `PhysicsChemistry` directly from collator outputs."""
     return PhysicsChemistry(
@@ -802,6 +817,8 @@ def make_physics_chemistry(
         scan_delta=scan_delta,
         scan_ce=spec.scan_ce,
         scan_domain=spec.scan_domain,
+        formula_groups=formula_groups,
+        formula_representatives=formula_representatives,
     )
 
 
@@ -818,6 +835,7 @@ class SpecWorldV4Dataset:
         analog_donors_path: Path | None = None,
         min_rivals: int = 1,
         val_owners: int = 0,
+        group_ions: bool = True,
         seed: int = 2603,
     ):
         from scripts.specworld.physics_data import bag_rows, matched_controls, open_signed_fit
@@ -828,6 +846,7 @@ class SpecWorldV4Dataset:
         self.seed = int(seed)
         self.min_rivals = int(min_rivals)
         self.max_cuts = int(max_cuts)
+        self.group_ions = group_ions
         self.binding = dict(source.binding)
         self.mol_collator = SpecWorldMolCollator(PackedStore(source.packed), wl_radii=cfg.wl_radii, max_cuts=self.max_cuts)
         self.spec_collator = SpecWorldSpecCollator(
@@ -1152,8 +1171,15 @@ class SpecWorldV4Dataset:
             rng=rng,
             caps=caps,
         )
-        chem = make_physics_chemistry(frag_counts, spec, s_delta, s_charge)
-        w_chem = make_physics_chemistry(frag_counts, w_spec, w_delta, w_charge)
+        representatives = (
+            self.mol_collator.formula_item_representatives(rows, valid, mol.frag_formula.size(-1))
+            if self.group_ions else None
+        )
+        groups = mol.frag_formula if representatives is not None else None
+        chem = make_physics_chemistry(frag_counts, spec, s_delta, s_charge, formula_groups=groups,
+                                      formula_representatives=representatives)
+        w_chem = make_physics_chemistry(frag_counts, w_spec, w_delta, w_charge, formula_groups=groups,
+                                        formula_representatives=representatives)
         return SpecWorldBatch(
             mol=mol,
             spec=spec,
