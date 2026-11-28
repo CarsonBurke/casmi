@@ -440,6 +440,7 @@ def main() -> None:
     args = p.parse_args()
     if min(args.graphs_per_batch, args.scans_per_batch) < 2:
         p.error("graph and scan batches must hold at least two rows")
+    use_expandable_segments()
     if not os.getenv("MLQ_JOB_ID") or not torch.cuda.is_bf16_supported(including_emulation=False):
         raise RuntimeError("NeuralMS evaluation requires a native BF16 GPU under mlq")
     from casmi.neuralms.model import NeuralMS
@@ -447,7 +448,6 @@ def main() -> None:
     data = Path("data")
     rebind = data / FORWARD.parent / "device-rebind.json"
     os.environ.setdefault(receipt.IDENTITY_REBIND, str(rebind.resolve()))
-    use_expandable_segments()
     checkpoint = receipt.file_digest(args.checkpoint)
     saved = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
     fit_path = args.checkpoint.with_name("fit.json")
