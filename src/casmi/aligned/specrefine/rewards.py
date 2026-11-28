@@ -11,7 +11,7 @@ import polars as pl
 from rdkit import Chem, RDLogger
 from rdkit.Chem import rdFingerprintGenerator, rdMolDescriptors
 
-from casmi.aligned.specrefine.objective import group_rewards
+from casmi.aligned.specrefine.objective import exact_rewards, group_rewards
 from casmi.chem import (
     KEY,
     MORGAN_BITS,
@@ -27,22 +27,26 @@ from casmi.denovo.tokens import Vocab
 
 
 @cache
-def generator():
+def quiet_rdkit():
     RDLogger.DisableLog("rdApp.*")
+
+
+@cache
+def generator():
     return rdFingerprintGenerator.GetMorganGenerator(radius=MORGAN_RADIUS, fpSize=MORGAN_BITS)
 
 
-def describe(smiles: str, key: bytes | None, bits: np.ndarray | None):
-    morgan = generator()
+def describe(smiles: str, key: bytes | None, bits: np.ndarray | None, dense: bool = True):
+    quiet_rdkit()
     mol = Chem.MolFromSmiles(smiles) if smiles else None
     if mol is None or not mol.GetNumAtoms():
-        return None, b"", np.zeros(MORGAN_BITS // 64, np.uint64)
+        return None, b"", np.zeros(MORGAN_BITS // 64, np.uint64) if dense else None
     try:
         formula = formula_vector(parse_formula(rdMolDescriptors.CalcMolFormula(mol)))
     except (KeyError, ValueError):
         formula = np.zeros(0, np.int16)
-    if bits is None:
-        fp = morgan.GetFingerprintAsNumPy(mol)
+    if dense and bits is None:
+        fp = generator().GetFingerprintAsNumPy(mol)
         bits = np.packbits(fp).view(np.uint64)
     if key is None:
         key = (metric_key_mol(mol) or "").encode("ascii")
@@ -54,10 +58,11 @@ def describe_many(rows):
 
 
 class RewardPool:
-    def __init__(self, workers: int, vocab: Vocab):
+    def __init__(self, workers: int, vocab: Vocab, *, dense: bool = True):
         self.vocab = vocab
         self.keys = MetricKeys()
-        self.morgan = morgan_cache()
+        self.dense = dense
+        self.morgan = morgan_cache() if dense else None
         self.workers = ProcessPoolExecutor(workers, mp.get_context("forkserver"))
         self.coordinator = ThreadPoolExecutor(1)
         self.resolved = {}
@@ -69,17 +74,19 @@ class RewardPool:
         if missing:
             series = pl.Series("smiles", missing)
             keys = dict(self.keys.held(series).iter_rows())
-            found = self.morgan.found(series)
-            idx, _, off = self.morgan.arrays()
-            fps = dict(zip(found["smiles"], pack_morgan(idx, off, found["row"].to_numpy()), strict=True))
-            jobs = [(s, keys.get(s), fps.get(s)) for s in missing]
+            fps = {}
+            if self.morgan is not None:
+                found = self.morgan.found(series)
+                idx, _, off = self.morgan.arrays()
+                fps = dict(zip(found["smiles"], pack_morgan(idx, off, found["row"].to_numpy()), strict=True))
+            jobs = [(s, keys.get(s), fps.get(s), self.dense) for s in missing]
             jobs = [jobs[i:i + 4] for i in range(0, len(jobs), 4)]
             for s, row in zip(missing, (r for chunk in self.workers.map(describe_many, jobs) for r in chunk), strict=True):
                 self.resolved[s] = row
                 if row[0] is not None:
                     if s not in keys:
                         self.new_keys[s] = row[1]
-                    if s not in fps:
+                    if self.dense and s not in fps:
                         self.new_morgan[s] = row[2]
         return [self.resolved[s] for s in spellings]
 
@@ -97,7 +104,10 @@ class RewardPool:
             valid = np.array([f is not None for f in formula])
             match = np.array([np.array_equal(f, target_formula) for f in formula])
             keys = np.asarray(keys, dtype=KEY)
-            reward[i] = group_rewards(keys, np.stack(fp), valid, match, target_key, target_fp)
+            if self.dense:
+                reward[i] = group_rewards(keys, np.stack(fp), valid, match, target_key, target_fp)
+            else:
+                reward[i] = exact_rewards(keys, valid, match, target_key)
             stats[i] = match.mean(), len(set(keys) - {b""}), (keys == target_key).any()
         return reward, stats
 

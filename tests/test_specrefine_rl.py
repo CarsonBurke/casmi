@@ -127,6 +127,9 @@ def test_reward_chemistry_matches_registered_definitions():
     assert key.decode() == metric_key(smiles)
     np.testing.assert_array_equal(fp, morgan_fingerprints([smiles])[0])
     assert describe("C(", None, None)[0] is None
+    f2, key2, fp2 = describe(smiles, key, None, dense=False)
+    np.testing.assert_array_equal(f2, f)
+    assert key2 == key and fp2 is None
 
 
 def test_blind_prefix_dedupes_keys_at_each_actual_draw_budget():
@@ -154,3 +157,15 @@ def test_blind_draw_resolution_reuses_the_identity_cache():
     assert inv[0, 0] == inv[0, 2]
     assert rows[inv[0, 0]] == rows[inv[0, 1]] == (metric_key("CCO"), "CCO", "C2H6O")
     assert resolve_draws(tokens, ids, 1)[1] == rows
+
+
+def test_v2_exact_hits_get_full_credit_and_only_admissible_wrong_keys_repeat():
+    from casmi.aligned.specrefine.objective import exact_rewards
+
+    keys = np.array([b"truth", b"truth", b"wrong", b"wrong", b"wrong", b"", b"", b"", b"other"])
+    valid = np.array([True, True, True, True, True, False, True, True, True])
+    formula = np.array([True, False, False, True, True, True, True, True, True])
+    np.testing.assert_allclose(
+        exact_rewards(keys, valid, formula, b"truth"),
+        [3, 3, -0.5, 0, -0.3, -0.5, 0, 0, 0],
+    )
