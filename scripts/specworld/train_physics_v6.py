@@ -36,6 +36,7 @@ INFORMATIVE_WEIGHT = .25
 PLATEAU_DELTA = .003
 PLATEAU_PATIENCE = 2
 EARLIEST_PLATEAU = 3
+CONTINUATION_WARMUP = 64
 
 
 def model_for(config):
@@ -58,6 +59,48 @@ def verify_fit_tiles(tape, epoch, *, profile):
             raise ValueError("staged positive tile changed the admitted scan ordinals")
 
 
+
+def load_continuation(parent, parent_sha, ema_sha, config):
+    """Bind the selected EMA from a capped fit to the identical signed inputs."""
+    result_path = parent / "result.json"
+    ema_path = parent / "best_probe_ema.pt"
+    result_digest = receipt.file_digest(result_path)
+    ema_digest = receipt.file_digest(ema_path)
+    if (result_digest["sha256"], ema_digest["sha256"]) != (parent_sha, ema_sha):
+        raise ValueError("lattice continuation parent digests differ from the registered inputs")
+    result = json.loads(result_path.read_text())
+    saved = torch.load(ema_path, map_location="cpu", weights_only=True)
+    epochs = len(result["epoch_draws"])
+    best = result["selected_epoch"]
+    steps = config["steps_per_epoch"]
+    fields = ("format", "model", "carriers", "adducts", "fit_scans", "steps_per_epoch", "epoch_tape",
+              "guard", "projection", "probe_binding", "probe_projection", "ce_missing", "lr",
+              "ce_weight", "informative_weight", "probe_patience", "probe_min_delta")
+    schedule_path = parent / "schedule.npy"
+    if receipt.file_digest(schedule_path) != result["schedule"]:
+        raise ValueError("lattice continuation parent schedule changed")
+    schedule = np.load(schedule_path, allow_pickle=False)
+    if (result["stop_reason"] != "budget_before_plateau"
+            or any(saved["config"][field] != config[field] for field in fields)
+            or result["guard"] != config["guard"] or result["epoch_tape"] != config["epoch_tape"]
+            or result["projection"] != config["projection"]
+            or result["epoch_draws"] != [config["fit_scans"]] * epochs
+            or result["step"] != epochs * steps
+            or any(result["updates"][key] != result["step"] for key in ("adamw", "ema"))
+            or schedule.shape != (epochs, steps)
+            or not np.equal(np.sort(schedule, axis=1), np.arange(steps)).all()
+            or len(result["probe_history"]) != epochs
+            or not 1 <= best <= epochs or saved["step"] != best * steps):
+        raise ValueError("lattice continuation requires a complete capped parent with the same signed tapes")
+    baseline = result["probe_history"][best - 1]["nll"]
+    if not math.isfinite(baseline) or result["probe_history"][-1]["best_epoch"] != best:
+        raise ValueError("lattice continuation parent probe selection is invalid")
+    return saved["weights"], {
+        "parent_result": result_digest, "parent_ema": ema_digest, "parent_best_epoch": best,
+        "parent_passes": epochs, "baseline_nll": baseline, "warmup_steps": CONTINUATION_WARMUP,
+        "optimizer": "fresh_adamw",
+    }
+
 def checked_endpoint(run, audit_path):
     """Only a complete, finite, probe-selected endpoint can score sealed lanes."""
     audit = open_audit(audit_path)
@@ -79,12 +122,24 @@ def checked_endpoint(run, audit_path):
     schedule = np.load(run / "schedule.npy", mmap_mode="r", allow_pickle=False)
     if schedule.shape != (len(draws), steps) or not np.equal(np.sort(schedule, axis=1), np.arange(steps)).all():
         raise ValueError("v6 endpoint schedule does not cover whole admitted passes")
-    if (config["guard"] != result["guard"] or config["epoch_tape"] != result["epoch_tape"]
+    continuation = config.get("continuation")
+    incumbent = math.inf if continuation is None else continuation["baseline_nll"]
+    selected, stale = 0, 0
+    for i, row in enumerate(history, 1):
+        if row["nll"] < incumbent - PLATEAU_DELTA:
+            incumbent, selected, stale = row["nll"], i, 0
+        else:
+            stale += 1
+        if row["epoch"] != i or row["best_epoch"] != selected or row["stale"] != stale:
+            raise ValueError("lattice endpoint probe history violates its selection rule")
+    if (config.get("continuation") != result.get("continuation")
+            or selected != best or stale < PLATEAU_PATIENCE
+            or config["guard"] != result["guard"] or config["epoch_tape"] != result["epoch_tape"]
             or not config["fit_scans"] == fit_scans == result["distinct_scans"]
             or config["steps_per_epoch"] != steps or any(n != fit_scans for n in draws)
             or not len(draws) == len(history) == result["step"] // steps
             or result["updates"]["adamw"] != result["step"] or result["updates"]["ema"] != result["step"]
-            or not (1 <= best <= len(draws) - PLATEAU_PATIENCE)
+            or not ((1 if continuation is None else 0) <= best <= len(draws) - PLATEAU_PATIENCE)
             or len(draws) < EARLIEST_PLATEAU or saved["step"] != best * steps
             or any(not math.isfinite(row["nll"]) for row in history)
             or config["probe_binding"]["fit_overlap"] != {"owners": 0, "keys": 0, "formulas": 0, "scan_copies": 0}):
@@ -92,8 +147,8 @@ def checked_endpoint(run, audit_path):
     return saved, result
 
 
-def schedule_for(tape, e):
-    order = np.random.default_rng(SEED + e).permutation(len(tape))
+def schedule_for(tape, e, *, epoch_offset=0):
+    order = np.random.default_rng(SEED + e + epoch_offset).permutation(len(tape))
     if e == 0:
         buckets = tape.steps.bucket[order]
         warmup = np.concatenate([order[buckets == b][:2] for b in range(len(tape.shapes))])
@@ -233,6 +288,12 @@ def fit(args, throughput):
         "probe_patience": PLATEAU_PATIENCE, "probe_min_delta": PLATEAU_DELTA,
         "seed": SEED, "sources": receipt.source_digests(),
     }
+    weights, continuation = None, None
+    if args.continue_from is not None:
+        weights, continuation = load_continuation(args.continue_from, args.parent_sha, args.ema_sha, config)
+        config["continuation"] = continuation
+    epoch_offset = 0 if continuation is None else continuation["parent_passes"]
+    warmup = max(1, steps // 4) if continuation is None else CONTINUATION_WARMUP
     args.out.mkdir(exist_ok=False, parents=True)
     receipt.write(args.out / "config.json", config)
     use_expandable_segments()
@@ -241,6 +302,10 @@ def fit(args, throughput):
     torch.manual_seed(SEED)
     random.seed(SEED)
     net = model_for(config).to(device).train()
+    if weights is not None:
+        net.load_state_dict(weights, strict=True)
+        save_atomic({"config": config, "step": 0, "weights": weights}, args.out / "best_probe_ema.pt")
+        del weights
     params = list(net.parameters())
     lr = torch.tensor(LR, device=device)
     opt = torch.optim.AdamW(params, lr=lr, fused=True, capturable=True, weight_decay=.02)
@@ -261,12 +326,14 @@ def fit(args, throughput):
     schedule, epoch_draws, warm_windows, history = [], [], [], []
     warm_buckets = [[] for _ in tape.shapes]
     stale, step, best, best_epoch = 0, 0, math.inf, 0
+    if continuation is not None:
+        best = continuation["baseline_nll"]
     started = time.monotonic()
     updates, end_reason = {}, "profile" if args.profile else "budget_before_plateau"
     with usage.Scope() as scope, (args.out / "steps.jsonl").open("w") as log:
         for e in range(1 if args.profile else args.max_epochs):
             epoch_start = time.monotonic()
-            order = schedule_for(tape, e)
+            order = schedule_for(tape, e, epoch_offset=epoch_offset)
             if args.profile:
                 order = (profile_fit_schedule(tape, args.profile_cycles) if args.full_geometry
                          else np.tile(order, args.profile_cycles))
@@ -274,7 +341,7 @@ def fit(args, throughput):
             left, draws, ready, count_edges = 0, 0, [], 0
             window_start = loader_start = time.monotonic()
             loader = 0.
-            for k, (idx, bucket, buf) in enumerate(page_batches(tape, order, args.workers, epoch=e)):
+            for k, (idx, bucket, buf) in enumerate(page_batches(tape, order, args.workers, epoch=e + epoch_offset)):
                 loader += time.monotonic() - loader_start
                 if order[k] != idx:
                     raise ValueError("lattice replay moved a sealed physical tile")
@@ -282,7 +349,7 @@ def fit(args, throughput):
                 if call.calls == 0:
                     print(f"compile lattice bucket {bucket} at step {step}", flush=True)
                 ready.append((call.graph is not None, bucket))
-                lr.fill_(LR * min(1., (step + 1) / max(1, steps // 4)))
+                lr.fill_(LR * min(1., (step + 1) / warmup))
                 begin, end = events[len(ready) - 1]
                 begin.record()
                 ingress.transfer(buf, call.batch)
@@ -367,6 +434,8 @@ def fit(args, throughput):
               "updates": updates, "wall_s": time.monotonic() - started, "usage": scope.report(),
               "reserved_gib": torch.cuda.max_memory_reserved(device) / 2**30,
               "allocated_gib": torch.cuda.max_memory_allocated(device) / 2**30}
+    if continuation is not None:
+        result["continuation"] = continuation
     result.update(throughput.packed_report(warm_windows))
     if end_reason == "probe_plateau":
         terminal = args.out / "ema_fixed.pt"
@@ -389,11 +458,17 @@ def main():
     p.add_argument("--probe", type=Path)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--workers", type=int, choices=(1, 2, 3, 4), default=2)
+    p.add_argument("--continue-from", type=Path)
+    p.add_argument("--parent-sha")
+    p.add_argument("--ema-sha")
     p.add_argument("--max-epochs", type=int, default=12)
     p.add_argument("--profile", action="store_true")
     p.add_argument("--full-geometry", action="store_true", help="Profile shapes from the complete fit tape.")
     p.add_argument("--profile-cycles", type=int, default=24)
     a = p.parse_args()
+    if ((a.continue_from is not None and (a.profile or not a.parent_sha or not a.ema_sha))
+            or (a.continue_from is None and (a.parent_sha or a.ema_sha))):
+        p.error("continuation requires a full fit and both registered parent hashes")
     if a.full_geometry and not a.profile:
         p.error("--full-geometry is a profiling mode")
     if a.max_epochs < EARLIEST_PLATEAU or a.profile_cycles < 12:
