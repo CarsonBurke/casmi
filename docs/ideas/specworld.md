@@ -366,3 +366,18 @@ Failure locus: inputs. The clean issue added no H1 truth
 keys. Additional distractors and changed query-relative
 features moved the order. This comparison stops at native
 Stage 2, before the archived C2 placement policy.
+
+### 2026-11-28: Clean K16 in the frozen v7-fix hypothesis slots
+
+Keep the released C2 interleave and fixed member slots.
+Give new clean hypotheses the same C2, A′ and F0 reads
+as existing written hypotheses. On the complete 154-owner
+H1 output, both arms had MRR@25 .48523 and identical
+per-query reciprocal ranks. Clean hypotheses occupied
+441 issued slots across 102 owners.
+[Frozen slot-fill append record](../experiments/2026-11-28_kaggle_active-v8-v7fix-slotfill-append.md)
+
+Failure locus: none. This catalogue panel had no new truth from the
+clean source. It measures whether the hypotheses disturb
+issued truth ranks. W1 C3 is needed to measure gain where
+the clean source adds truth keys.
