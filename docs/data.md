@@ -4250,3 +4250,11 @@ across five native lanes to the matching Physics v3 and Forward-v4 scores.
 The held output stores the query rosters, candidate roles, score tables
 and separate exact-head and blended SwapGuard reads.
 [Experiment](experiments/2026-11-27_specworld_judge-v2-physics-v3.md)
+
+### SpecWorld training throughput
+
+`data/tmp/specworld_fast_20261127/` retains the six trainer baseline profile
+reports and bounded CUDA/CPU operator summaries from
+`python -m scripts.specworld.profile_step` (under 1 MiB). The profiles read
+each trainer's existing signed fit and write no checkpoint or new feature
+store. [Experiment](experiments/2026-11-27_specworld_fast-v1.md)
