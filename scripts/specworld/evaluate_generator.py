@@ -279,12 +279,16 @@ def sample(args, scope):
     }
     receipt.write(args.out / STAMP, stamp)
     metrics, labels = _read_panels(ledger, args.seed)
+    truth_keys = pl.scan_parquet(role_path).select("split", "qid", truth_key=pl.col("key"))
     training = (
         pl.scan_parquet(ledger).filter(pl.col("split").is_in(TRAIN_SPLITS))
+        .join(truth_keys, on=["split", "qid"], how="inner", validate="m:1")
+        .with_columns(exact=pl.col("key").eq(pl.col("truth_key")).fill_null(False))
         .group_by("split").agg(
             queries=pl.col("qid").n_unique(), attempts=pl.len(),
             valid=pl.col("valid").sum(), issued=pl.col("issued").sum(),
             queries_with_issued=pl.col("qid").filter(pl.col("issued")).n_unique(),
+            issued_exact=pl.col("qid").filter(pl.col("issued") & pl.col("exact")).n_unique(),
         ).sort("split").collect(engine="streaming").to_dicts()
     )
     report = receipt.receipt({"blind_rollouts": args.out / STAMP, **labels}, {"seed": args.seed}) | {
