@@ -23,7 +23,7 @@ from casmi.specworld.contracts import (
     SpecWorldOut,
 )
 from casmi.specworld.data import merge_mol_batches
-from casmi.specworld.editor import DEFAULT_CONFIG, GeneratorInputs
+from casmi.specworld.editor import GeneratorInputs
 from casmi.specworld.judge import ComplexJudge, complex_judge_loss, truth_deleted_valid
 from casmi.specworld.physics import HybridFragPhysics, PhysicsChemistry, physics_loss
 from casmi.specworld.retrieve import retrieval_loss, retrieve
@@ -48,6 +48,14 @@ class WholeStructureInputs:
     target_formulas: Sequence[Sequence[str]]
     db_formulas: Sequence[Sequence[str]]
     incumbent_keys: Sequence[Collection[str]] | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class AutoregressiveInputs(WholeStructureInputs):
+    """Shared substructure posterior and admitted donor atom memory for Module 4."""
+
+    posterior: torch.Tensor
+    analog_atoms: MolState | None = None
 
 
 class NoOpEditor(nn.Module):
@@ -373,7 +381,18 @@ class SpecWorld(nn.Module):
             eligible = judge_out.p_absent >= editor_trigger
             if bool(eligible.any()):
                 with torch.no_grad():
-                    if isinstance(generator_inputs, WholeStructureInputs):
+                    if isinstance(generator_inputs, AutoregressiveInputs):
+                        if generator_inputs.posterior.ndim == 2 and any(
+                            len(menu) > 1 for menu in generator_inputs.target_formulas
+                        ):
+                            raise ValueError("multi-formula AR proposals require one posterior per hypothesis")
+                        edits = self.editor(
+                            spec_state, generator_inputs.posterior, generator_inputs.analog_atoms,
+                            target_formulas=generator_inputs.target_formulas,
+                            k_gen=self.cfg.top_k_gen, incumbent_keys=generator_inputs.incumbent_keys,
+                            query_valid=eligible, generator=generator,
+                        )
+                    elif isinstance(generator_inputs, WholeStructureInputs):
                         edits = self.editor(
                             spec_state, cur_mol_state, phys_out, target_formulas=generator_inputs.target_formulas,
                             k_gen=self.cfg.top_k_gen, incumbent_keys=generator_inputs.incumbent_keys,

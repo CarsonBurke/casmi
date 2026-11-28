@@ -119,3 +119,13 @@ def test_warm_wall_uses_completed_update_interval(monkeypatch):
     assert len(fit.samples) == 1
     wall, cuda = fit.samples[0]
     assert (wall, cuda) == pytest.approx((100., 2.))
+
+
+def test_packed_rows_ragged_preserves_variable_sequences_and_empty_rows():
+    offsets = np.array([0, 2, 2, 5, 6])
+    column = np.array([10, 11, 20, 21, 22, 30], dtype=np.int16)
+    rows = PackedRows.upload(offsets, (column,), torch.device("cpu"))
+    starts, (values,) = rows.ragged(torch.tensor([2, 1, 0, 3]), records=6)
+    assert starts.dtype == torch.int32
+    assert starts.tolist() == [0, 3, 3, 5, 6]
+    assert values.tolist() == [20, 21, 22, 10, 11, 30]

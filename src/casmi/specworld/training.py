@@ -87,6 +87,16 @@ class PackedRows:
         return valid, tuple(values[index] for values in self.columns)
 
 
+    def ragged(self, rows: torch.Tensor, records: int) -> tuple[torch.Tensor, tuple[torch.Tensor, ...]]:
+        """Gather exact sequences into one packed stream and its int32 offsets."""
+        begin, end = self.offsets[rows], self.offsets[rows + 1]
+        cumulative = (end - begin).cumsum(0)
+        offsets = torch.nn.functional.pad(cumulative, (1, 0)).to(torch.int32)
+        positions = torch.arange(records, device=rows.device)
+        owner = torch.searchsorted(cumulative, positions, right=True)
+        index = begin[owner] + positions - offsets[owner] + 1  # zero record is reserved
+        return offsets, tuple(values[index] for values in self.columns)
+
 @dataclass(frozen=True)
 class OwnerRows:
     """Static input for an update that gathers a resident owner-visit tape."""
