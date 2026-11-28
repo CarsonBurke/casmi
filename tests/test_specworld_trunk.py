@@ -89,6 +89,9 @@ def test_zero_and_delta_shift_localization():
         torch.tensor([[1., 0., 1., 0.], [0., 1., 1., 0.], [0., 0., 0., 1.], [0., 0., 0., 0.]]),
     )
     torch.testing.assert_close(state.analog_atom_shift, torch.tensor([[[.75 / 2.25, 0.], [0., 0.]]]))
+    other = model(replace(batch, analog_adduct=torch.tensor([[1, 0]])))
+    assert other.peak_shift_ev[0, :2, :3].count_nonzero() == 0
+    assert other.analog_atom_shift.count_nonzero() == 0
     absent = model(replace(batch, analog_valid=torch.zeros(1, 2, dtype=torch.bool)))
     torch.testing.assert_close(absent.h_peak, model(spectrum()).h_peak)
     assert absent.analog_atom_shift.count_nonzero() == 0
@@ -175,3 +178,143 @@ def test_formula_drawing_dedup_and_ties():
     assert (better, tied) == (1, 1)
     assert rr == pytest.approx((1 / 2 + 1 / 3) / 2)
     assert rank_slice(scores, identities, 4, -1) == (None, 0, 0.)
+
+
+def test_v2_derangement_distinct_keys_and_formulas():
+    import numpy as np
+
+    from scripts.specworld.core_v2 import derangement
+
+    key = np.asarray(["a", "b", "c", "d"])
+    form = np.asarray(["F1", "F1", "F2", "F3"])
+    mass = np.asarray([100., 100., 100.01, 101.])
+    donor = derangement(key, form, mass, np.zeros(4))
+    assert sorted(donor) == list(range(4))
+    assert np.all(key[donor] != key) and np.all(form[donor] != form)
+    with pytest.raises(ValueError, match="derangement"):
+        derangement(key, np.repeat("F1", 4), mass, np.zeros(4))
+
+
+def test_v2_rank_penalty_detaches_right_and_excludes_invalid_cells():
+    from scripts.specworld.core_v2 import null_rank_penalty
+
+    right = torch.tensor([[1., 0., -1., 7.]], requires_grad=True)
+    wrong = torch.tensor([[.4, .2, -.1, 99.]], requires_grad=True)
+    safe = torch.tensor([[True, True, True, False]])
+    high = null_rank_penalty(right, wrong, safe)
+    low = null_rank_penalty(right, wrong / 1.2, safe)
+    torch.testing.assert_close(high, low)
+    high.backward()
+    assert right.grad is None
+    assert wrong.grad[0, 0] > 0 and wrong.grad[0, 3] == 0
+
+
+def test_v2_analog_objective_feeds_both_trunks():
+    from scripts.specworld.core_v2 import CompetitiveStage1
+
+    batch = molecules()
+    inputs = spectrum()
+    spectrum_fields = tuple(getattr(inputs, name).repeat(2, *([1] * (getattr(inputs, name).ndim - 1)))
+                            for name in ("peak_mz", "peak_intensity", "peak_scan_id", "peak_valid",
+                                         "scan_adduct", "scan_ce", "scan_pmz", "scan_polarity"))
+    analogs = (torch.tensor([[[50., 62.]], [[50., 62.]]]), torch.ones(2, 1, 2),
+               torch.tensor([[110.], [110.]]), torch.ones(2, 1, dtype=torch.bool), torch.zeros(2, 1, dtype=torch.long))
+    model = CompetitiveStage1(CFG, 2, .5)
+    loss, rank, anti = model(
+        batch.atom_feat.flatten(0, 1), batch.bond_type.flatten(0, 1), batch.atom_mask.flatten(0, 1),
+        torch.tensor([[0, 1], [1, 0]]), torch.zeros(2, 1, dtype=torch.long), torch.tensor([1, 0]),
+        torch.ones(2, 2, dtype=torch.bool), *spectrum_fields, *analogs,
+    )
+    assert torch.isfinite(loss) and rank > 0 and anti > 0
+    loss.backward()
+    assert model.mol.atom_proj.weight.grad.abs().sum() > 0
+    assert model.spec.analog_key_value.weight.grad.abs().sum() > 0
+    assert model.spec.shift_proj.weight.grad.abs().sum() > 0
+
+
+def test_scaled_cosine_scores_are_radially_invariant_and_match_cached_slots():
+    from casmi.specworld.retrieve import CosineSlots
+
+    readout = CosineSlots(initial_scale=8.)
+    phi = torch.randn(1, 3, 8)
+    psi = torch.randn(1, 4, 2, 8)
+    weight = torch.full((1, 3), 1 / 3)
+    scale = readout.scale()
+    ref = (torch.einsum("bpd,bksd->bksp", readout.unit(phi), readout.unit(psi)) * scale).logsumexp(2).mean(-1)
+    actual = score_slots(readout.unit(phi * 0.1), weight, readout.unit(psi * 30), scale=scale, chunk_size=2)
+    cached = score_slots(readout.unit(phi), weight, readout.unit(psi).half(), scale=scale, chunk_size=1)
+    torch.testing.assert_close(actual, ref)
+    torch.testing.assert_close(cached, ref, atol=.002, rtol=.001)
+    actual.mean().backward()
+    assert readout.raw_scale.grad.abs() > 0
+    with torch.no_grad():
+        readout.raw_scale.fill_(-100)
+    assert readout.scale() >= 2
+
+
+def test_relative_null_variance_detaches_reference_and_masks_padded_scores():
+    from casmi.specworld.retrieve import relative_null_penalty
+
+    right = torch.tensor([[3., 1., -torch.inf], [0., 0., -torch.inf]], requires_grad=True)
+    wrong = torch.tensor([[2., 1., -torch.inf], [.5, 0., -torch.inf]], requires_grad=True)
+    mask = torch.tensor([[True, True, False], [True, True, False]])
+    penalty, rv, nv = relative_null_penalty(right, wrong, mask)
+    torch.testing.assert_close(rv, torch.tensor([1., 0.]))
+    torch.testing.assert_close(nv, torch.tensor([.25, .0625]))
+    assert penalty.item() == pytest.approx(torch.log1p(torch.tensor(.25)).item())
+    penalty.backward()
+    assert right.grad is None
+    assert torch.isfinite(wrong.grad).all()
+    assert wrong.grad[:, 2].count_nonzero() == 0
+
+
+def test_load_joint_checkpoint_reads_only_strict_trunks():
+    from dataclasses import asdict
+
+    from scripts.specworld.evaluate_stage1 import JOINT_FORMAT, checkpoint_trunks
+
+    mol, spec = MolTrunk(CFG), SpecAnalogTrunk(CFG, n_adducts=2)
+    checkpoint = {
+        "format": JOINT_FORMAT, "config": asdict(CFG), "adduct_vocab": {"positive": 0, "negative": 1},
+        "model": {**{f"mol_trunk.{k}": v for k, v in mol.state_dict().items()},
+                  **{f"spec_trunk.{k}": v for k, v in spec.state_dict().items()},
+                  "judge.unrecognized_downstream_head": torch.ones(1)},
+    }
+    cfg, restored_mol, restored_spec, cosine = checkpoint_trunks(checkpoint)
+    assert cfg == CFG and cosine is None
+    torch.testing.assert_close(restored_mol(molecules()).psi_slots, mol(molecules()).psi_slots)
+    torch.testing.assert_close(restored_spec(spectrum()).phi_query, spec(spectrum()).phi_query)
+    del checkpoint["model"]["mol_trunk.atom_proj.bias"]
+    with pytest.raises(RuntimeError, match="Missing key"):
+        checkpoint_trunks(checkpoint)
+
+
+def test_catalogue_pair_codes_match_packed_disconnected_graph():
+    import numpy as np
+
+    from scripts.specworld.evaluate_stage1 import _fill_catalogue
+
+    feat = np.zeros((1, 4, 9), np.int8)
+    code = np.zeros((1, 4, 4), np.uint8)
+    mask = np.zeros((1, 4), bool)
+    _fill_catalogue(np.array([0]), np.array([0, 4]), np.zeros((4, 9), np.int8),
+                    np.array([0, 2]), np.array([[0, 1], [1, 2]], np.uint8),
+                    np.array([[1], [2]], np.int8), feat, code, mask, True)
+    np.testing.assert_array_equal(code[0], [[0, 7, 12, 102], [7, 0, 8, 102], [12, 8, 0, 102], [102, 102, 102, 0]])
+    assert mask.all()
+
+
+def test_null_covariance_has_no_radial_shrink_gradient():
+    from casmi.specworld.retrieve import null_covariance_penalty
+
+    right = torch.tensor([[2., 1., -1., -torch.inf]], requires_grad=True)
+    wrong = torch.tensor([[.2, .3, -.5, -torch.inf]], requires_grad=True)
+    safe = torch.tensor([[True, True, True, False]])
+    loss, _, _ = null_covariance_penalty(right, wrong, safe)
+    scaled, _, _ = null_covariance_penalty(right * 5, wrong * 0.01, safe)
+    torch.testing.assert_close(loss, scaled)
+    grad, = torch.autograd.grad(loss, wrong)
+    assert grad[0, 3] == 0
+    assert grad[0, :3].norm() > 0
+    assert abs((grad[0, :3] * wrong[0, :3]).sum()) < 1e-6
+    assert right.grad is None

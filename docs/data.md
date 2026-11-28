@@ -4147,3 +4147,19 @@ issued SMILES, using the shared molecule cache. The plan binds the physics
 release, generator checkpoint and both rollout receipts, and is consumed
 by `scripts/specworld/train_judge.py --confidence`. Profile and fit outputs
 are separate siblings. Live sizes are pending the upstream release.
+
+### SpecWorld Core v2 stopped evaluation
+
+`data/tmp/specworld_core_v2_20261127/` (26 MiB) contains the signed-fit final EMA and update log, the guarded analog role and held coverage audits, launcher resource receipts, and file digests. `scripts.specworld.train_stage1 --arm v2` reads original signed V4 rows and guarded K32 writer nominations in place. `scripts.specworld.evaluate_stage1` opened five held acquisition views and cached their donor atom latents in device memory. The cancelled job wrote no score arrays. [Record](experiments/2026-11-27_specworld_core-v2.md)
+
+### SpecWorld Core v2b learning gate
+
+`data/tmp/specworld_core_v2b_20261127/` (36 KiB before resource and checksum receipts) retains `probe/train.json`, the signed V4 binding and logged score-spread, vector-norm and ranking diagnostics for 500 actual fit updates. `scripts.specworld.train_stage1 --arm v2b --probe` built the report. The failed gate produced no EMA or held score arrays. [Record](experiments/2026-11-27_specworld_core-v2b.md)
+
+### SpecWorld Core v2c covariance-only learning gate
+
+`data/tmp/specworld_core_v2c_20261127/` contains the signed 500-update `probe/train.json` (33 KiB), usage receipt and digests. The report records role binding, ranking CE, right and null score spread, and covariance diagnostics from `scripts.specworld.train_stage1 --arm v2c --probe`. The failed gate produced no EMA or held tape. [Record](experiments/2026-11-27_specworld_core-v2c.md)
+
+### SpecWorld joint EMA whole-slice retrieval
+
+`data/tmp/specworld_core_joint_read_20261127/` contains 1.4 MiB of held tapes plus usage and digests. `scripts.specworld.evaluate_stage1` loads the shared towers from the step-4,000 joint EMA and writes `eval/queries.parquet` with 3,390 signed query placements, paired no-analog placements and the frozen W1 pruning flags. The three NP500 K64 tapes retain archive and fixed-right replay scores. `eval/report.json` records the input bindings and aggregate metrics. No catalogue graph or slot cache was written. [Record](experiments/2026-11-27_specworld_core-joint-read.md)
