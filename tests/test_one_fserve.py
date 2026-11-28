@@ -4,7 +4,7 @@ import pytest
 
 import casmi.e2s.kgroups as kgroups
 import casmi.molstore as molstore
-from casmi.one import fread, fserve
+from casmi.one import fdata, fread, fserve
 from casmi.spectra import MAX_CE_VALUES, AdductVocab
 
 
@@ -55,14 +55,22 @@ def test_rows_are_read_once_a_structure_and_spectrum_and_summed_over_their_query
     assert report["spectra_unknown_adduct"] == 2
 
 
-def test_the_read_batches_every_instance_from_the_molecule_cache(tmp_path, cache):
+@pytest.mark.parametrize("wire", [False, True])
+def test_the_read_batches_every_instance_from_the_molecule_cache(tmp_path, cache, wire):
     rows = pl.DataFrame({"qid": [0, 0, 1], "ik14": ["a", "b", "d"], "smiles": ["CCO", "Oc1ccccc1", "CCO"]})
     queries = pl.DataFrame({"qid": [1, 0], "spectra": [[2], [0, 1]]})
     fserve.prepare(rows, queries, Spectra(), tmp_path / "work", 1)
     with np.load(tmp_path / "work/instances.npz") as d:
         n = len(d["row"])
         jobs = fread.chunks(d["row"], np.asarray(molstore.MolStore(cache()).atom_off))
-    stream = fread.Stream(tmp_path / "work", jobs, wire=False)
+    stream = fread.Stream(tmp_path / "work", jobs, wire=wire)
     stream.molstore_rows = True
-    slots = np.concatenate([b["inst"][b["inst"] >= 0] for b in stream])
-    assert sorted(slots.tolist()) == list(range(n)) == list(range(5))
+    slots = []
+    for batch in stream:
+        if wire:
+            shape = fdata.SHAPES[int(batch["bucket"])]
+            inst = fdata.wire_of(shape).views(batch["buf"])["slot"]
+        else:
+            inst = batch["inst"]
+        slots.extend(inst[inst >= 0].tolist())
+    assert sorted(slots) == list(range(n)) == list(range(5))

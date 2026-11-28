@@ -9,9 +9,9 @@ formulas in stable mass order (`casmi.one.fread_runtime.SortedRecords`). These a
 packs (`kpack.pack_store`) and the offline F0 read. In the notebook every stage resolves one `casmi.cache.ROOT`, so
 one cache: the shortlist omni scored is already in it, and only the writes are featurised here. F0 reads the cache
 in place, with no copy on the notebook's disk. The spectra
-are packed with fwd-v2's peak settings, as `fread.prepare` packs them. The read is fread's plain path,
-`torch.compile`d per bucket under autocast at the device's precision (`casmi.device.amp_dtype`: bf16 where native,
-fp16 on a T4). F's normalisers are max-shifted (`casmi.one.forward`), so fp16's range holds them.
+are packed with fwd-v2's peak settings, as `fread.prepare` packs them. The reader uses compiled wire batches
+and a CUDA graph per bucket on native BF16 devices. FP16 uses the plain compiled reader.
+F's normalisers are max-shifted (`casmi.one.forward`), so FP16's range holds them.
 
     python -m casmi.one.fserve export --run runs/one/forward/f0/step4737 --out F0.pt   # EMA weights alone
 """
@@ -22,6 +22,7 @@ import argparse
 import hashlib
 import json
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -111,26 +112,36 @@ def read(work: Path, model: torch.nn.Module, device: torch.device, workers: int)
     """Every instance's log-likelihood (instances.npz order; NaN where its record is unusable)."""
     from casmi.device import amp_dtype
     from casmi.molstore import MolStore, mol_cache
-    from casmi.one.fread_runtime import batch_loader, instance_arrays
+    from casmi.one.fread_runtime import batch_loader, instance_arrays, raw_functions, wire_graphs
     from casmi.one.ftrain import read_fn, to_device
 
     tic = time.monotonic()
     torch.set_float32_matmul_precision("high")
     (rows,) = instance_arrays(work / "instances.npz", "row")
     jobs = fread.chunks(np.asarray(rows), np.asarray(MolStore(mol_cache()).atom_off))
-    stream = fread.Stream(work, jobs, wire=False)
-    stream.molstore_rows = True  # instances name molecule-cache rows: `SortedRecords` over the shared store
-    dtype = amp_dtype(device)
-    compiled = {k: compile_fn(read_fn, variants=2) for k in sorted({k for k, _ in jobs})}  # a region per bucket shape
+    buckets = sorted({k for k, _ in jobs})
+    cuda = device.type == "cuda"
+    with torch.cuda.device(device) if cuda else nullcontext():
+        dtype = amp_dtype(device)
+        wire = cuda and bool(buckets) and dtype == torch.bfloat16
+        stream = fread.Stream(work, jobs, wire=wire)
+        stream.molstore_rows = True  # instances name molecule-cache rows
+        loader = batch_loader(stream, workers, optimized=wire)
+        if wire:
+            functions, _ = raw_functions(model, buckets, device)
+            out = fread.score_batches(loader, len(rows), device, graphs=wire_graphs(functions, device))
+        else:
+            compiled = {k: compile_fn(read_fn, variants=2) for k in buckets}
 
-    def plain(bucket: int, batch: dict) -> tuple[dict, torch.Tensor]:
-        inst = batch.pop("inst").to(device, non_blocking=True)
-        with torch.autocast(device.type, dtype=dtype):
-            return compiled[bucket](model, to_device(batch, device)), inst
+            def plain(bucket: int, batch: dict) -> tuple[dict, torch.Tensor]:
+                inst = batch.pop("inst").to(device, non_blocking=True)
+                with torch.autocast(device.type, dtype=dtype):
+                    return compiled[bucket](model, to_device(batch, device)), inst
 
-    out = fread.score_batches(batch_loader(stream, workers, optimized=False), len(rows), device, plain=plain)
+            out = fread.score_batches(loader, len(rows), device, plain=plain)
     ll = out["values"]
     report = {"instances": len(rows), "unread": int((~np.isfinite(ll)).sum()), "precision": str(dtype).removeprefix("torch."),
+              "wire_graph": wire, "capture_s": {int(k): v for k, v in out["capture"].items()},
               "batches": {int(k): int(v["batches"]) for k, v in out["counts"].items()},
               "first_call_s": {int(k): v for k, v in out["first_call"].items()},
               "gpu_batch_ms_median": {int(k): float(np.median(v)) for k, v in out["service"].items() if v},
