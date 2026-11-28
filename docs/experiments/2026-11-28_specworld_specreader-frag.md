@@ -279,3 +279,26 @@ check, with two CPUs, a 3G cap and 45 s admitted wall.
 CPU job 29341 verified both stage inputs against the exact-edit
 producer and sealed the drawing stores and generation. Its two tiles
 were byte-identical to the update inputs. [Bound input receipt](../../data/tmp/specreader_frag_20261128/fold0-edit-bound/manifest.json).
+
+### Shared fold 0 V7 stage debug
+
+Use ranker-union's uniform catalogue stage after its producer
+completes. Stage 32 routed owners with one truth, the two highest
+eligible catalogue ranks and one eligible scored-tail candidate per
+owner. Preserve canonical key order for mining tie breaks and all
+right acquisitions. The development update checks the same capture,
+finite weights, EMA, and two-source-eligible-rivals assertion as the
+edit test, using catalogue bit 1. It supplies no held or fit evidence.
+
+The CPU floor is one receipt and owner-range admission pass over
+the shared stage, 128 drawing lookups and copies, and one annotation
+pass per virtual acquisition. Forecast 8–35 CPU-s and 1.5–3 GiB anon.
+Use two CPUs, 5G cap and 90 s admitted wall. Budget eight CUDA
+updates and under 0.5 warm GPU-s. Allow 105 s for fresh compilation
+and execution, with three CPUs, 4G host scope, 5G mlq and 3 GiB device.
+
+The source audit reproduced 2,400,686 catalogue negatives across
+60,889 owners, with no wrong-fold, wrong-formula, self-key or blocked
+key rows. Maximum dense and physical ranks are 40 and 512.
+The bounded CPU stage (29355) depends on ranker-union's uniform
+stage (29316), and the CUDA check (29356) depends on 29355.
