@@ -93,6 +93,25 @@ class TreeCrossConfig:
     rag_direct_gate_scale: float = 2.0
     grad_checkpoint_layers: bool = True
     dropout: float = 0.10
+    use_peak_comp: bool = False
+    comp_same_formula_only: bool = True
+
+    @classmethod
+    def from_checkpoint(cls, config: dict) -> TreeCrossConfig:
+        config = dict(config)
+        config.setdefault("comp_same_formula_only", False)
+        return cls(**config)
+
+
+def load_warm_start(model: nn.Module, state_dict: dict[str, torch.Tensor]) -> None:
+    """Load the pretrained scorer while retaining the new residual initializers."""
+    missing, unexpected = model.load_state_dict(state_dict, strict=False)
+    missing_base = [
+        k for k in missing
+        if not (k.startswith(("peak_comp.", "post_cand.")) or (k.startswith("layers.") and ".cand." in k))
+    ]
+    if missing_base or unexpected:
+        raise RuntimeError(f"Incompatible warm start: missing base keys={missing_base}, unexpected keys={unexpected}")
 
 
 class TreeCrossOut(NamedTuple):
@@ -484,9 +503,11 @@ class CrossAttn(nn.Module):
         any_kv = kv_valid.any(dim=-1, keepdim=True)
         safe_kv = kv_valid | (~any_kv & (torch.arange(kv.shape[1], device=kv.device)[None, :] == 0))
         if attn_bias is not None:
-            bias = attn_bias.clamp(min=_neg_mask(q.dtype)).to(q.dtype)
-            bias = bias.masked_fill(~safe_kv[:, None, None, :], _neg_mask(bias.dtype)).contiguous()
-            a = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
+            neg = _neg_mask(q.dtype)
+            bias = torch.where(safe_kv[:, None, None, :], attn_bias.to(q.dtype).clamp(min=neg), neg)
+            scores = torch.matmul(q, k.transpose(-2, -1)) * (hd**-0.5) + bias
+            probs = F.softmax(scores, dim=-1, dtype=torch.float32).to(v.dtype)
+            a = torch.matmul(probs, v)
         else:
             a = F.scaled_dot_product_attention(q, k, v, attn_mask=safe_kv[:, None, None, :])
         out = self.drop(self.out(a.transpose(1, 2).reshape(N, Lq, d)))
@@ -533,6 +554,126 @@ class BondNeighborAttn(nn.Module):
         return a + self.drop(self.out(out.transpose(1, 2).reshape(N, A, d))) * atom_valid[..., None].to(a.dtype)
 
 
+def _formula_group_mask(cand_valid: torch.Tensor, cand_formula_id: torch.Tensor | None) -> torch.Tensor:
+    peers = cand_valid[:, :, None] & cand_valid[:, None, :]
+    if cand_formula_id is not None:
+        peers = peers & (cand_formula_id[:, :, None] == cand_formula_id[:, None, :])
+    return peers
+
+
+def _allow_self(peers: torch.Tensor) -> torch.Tensor:
+    return peers | torch.eye(peers.shape[-1], device=peers.device, dtype=torch.bool)
+
+
+class PeakCompHead(nn.Module):
+    """Summarize the same-formula rivals' evidence at each peak."""
+
+    def __init__(self, d: int):
+        super().__init__()
+        self.proj = nn.Sequential(nn.Linear(6, 32), nn.GELU(), nn.Linear(32, d))
+        nn.init.zeros_(self.proj[-1].weight)
+        nn.init.zeros_(self.proj[-1].bias)
+
+    def forward(
+        self,
+        frag_code: torch.Tensor,
+        frag_stat: torch.Tensor,
+        valid: torch.Tensor,
+        log_q: torch.Tensor | None,
+        peers: torch.Tensor | None,
+        dtype: torch.dtype,
+    ) -> torch.Tensor:
+        hit = (frag_code > 0) & valid
+        cuts = torch.where(hit, (frag_code.long() - 1) // 10, 3).float()
+        unambig = torch.where(hit, torch.exp(-frag_stat[..., 0].float().clamp(min=0)), 0.0)
+        if peers is None:
+            count = valid.sum(dim=1, keepdim=True)
+            hits = hit.sum(dim=1, keepdim=True)
+            total_unambig = unambig.double().sum(dim=1, keepdim=True).float()
+            min_cuts = cuts.masked_fill(~valid, torch.inf).amin(dim=1, keepdim=True)
+        else:
+            # Address each group by its first valid candidate. Only the lookup uses C x C storage.
+            slots = torch.arange(peers.shape[-1], device=peers.device)
+            group = torch.where(peers, slots, peers.shape[-1]).amin(dim=-1).clamp_max(peers.shape[-1] - 1)
+            group = group[..., None].expand_as(frag_code)
+            count = peers.sum(dim=-1, keepdim=True)
+            hits = torch.zeros_like(frag_code, dtype=torch.int32).scatter_add(1, group, hit.int()).gather(1, group)
+            unambig64 = unambig.double()
+            total_unambig = torch.zeros_like(unambig64).scatter_add(1, group, unambig64).gather(1, group).float()
+            min_cuts = torch.full_like(cuts, torch.inf).scatter_reduce(
+                1, group, cuts.masked_fill(~valid, torch.inf), reduce="amin",
+            ).gather(1, group)
+
+        reach = hits / count.clamp(min=1)
+        yield_margin = torch.zeros_like(unambig)
+        if log_q is not None:
+            log_q = log_q.detach().float()
+            if peers is not None:
+                empty = torch.full_like(log_q, -torch.inf)
+                best = empty.scatter_reduce(
+                    1, group, log_q.masked_fill(~valid, -torch.inf), reduce="amax",
+                ).gather(1, group)
+                at_best = valid & (log_q == best)
+                n_best = torch.zeros_like(hits).scatter_add(1, group, at_best.int()).gather(1, group)
+                second = empty.scatter_reduce(
+                    1, group, log_q.masked_fill(~(valid & ~at_best), -torch.inf), reduce="amax",
+                ).gather(1, group)
+                best_other = torch.where(at_best & (n_best == 1), second, best)
+                yield_margin = torch.where(count > 1, ((log_q - best_other) / 4).clamp(-2, 2), 0.0)
+            elif log_q.shape[1] > 1:
+                best, idx = log_q.masked_fill(~valid, -torch.inf).topk(2, dim=1)
+                slot = torch.arange(log_q.shape[1], device=log_q.device)[None, :, None]
+                best_other = torch.where(slot == idx[:, :1], best[:, 1:], best[:, :1])
+                yield_margin = torch.where(count > 1, ((log_q - best_other) / 4).clamp(-2, 2), 0.0)
+
+        features = torch.stack((
+            reach.expand_as(unambig),
+            hit * (1 - reach),
+            ~hit * reach,
+            yield_margin,
+            (min_cuts - cuts) / 2,
+            unambig - total_unambig / count.clamp(min=1),
+        ), dim=-1)
+        features = features.masked_fill(~valid[..., None], 0)
+        return self.proj(features.to(dtype)).masked_fill(~valid[..., None], 0)
+
+
+class FormulaCandComparativeBlock(nn.Module):
+    """Zero-init candidate attention and FFN over a formula-local context."""
+
+    def __init__(self, d: int, heads: int):
+        super().__init__()
+        self.heads = heads
+        self.hd = d // heads
+        self.ln = nn.LayerNorm(d)
+        self.qkv = nn.Linear(d, 3 * d)
+        self.out = nn.Linear(d, d)
+        self.ln_ffn = nn.LayerNorm(d)
+        self.ffn = nn.Sequential(nn.Linear(d, 2 * d), ReLU2(), nn.Linear(2 * d, d))
+        for projection in (self.out, self.ffn[-1]):
+            nn.init.zeros_(projection.weight)
+            nn.init.zeros_(projection.bias)
+
+    def forward(self, x: torch.Tensor, cand_valid: torch.Tensor, attn_mask: torch.Tensor) -> torch.Tensor:
+        has_peaks = x.ndim == 4
+        x = x.transpose(1, 2) if has_peaks else x.unsqueeze(1)
+        B, P, C, d = x.shape
+        valid = cand_valid[:, None, :, None]
+        h = self.ln(x.masked_fill(~valid, 0)).reshape(B * P, C, d)
+        q, k, v = self.qkv(h).view(B * P, C, 3, self.heads, self.hd).permute(2, 0, 3, 1, 4).unbind(0)
+        q = F.rms_norm(q, (self.hd,)).to(v.dtype)
+        k = F.rms_norm(k, (self.hd,)).to(v.dtype)
+        mask = attn_mask[:, None].repeat_interleave(P, dim=0)
+        attn_bias = torch.zeros(mask.shape, device=q.device, dtype=q.dtype).masked_fill(~mask, _neg_mask(q.dtype)).contiguous()
+        a = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_bias)
+        residual = self.out(a.transpose(1, 2).reshape(B, P, C, d)).to(x.dtype)
+        x = x + residual.masked_fill(~valid, 0)
+        # Keep the backbone's dropout RNG sequence identical at warm start.
+        residual = self.ffn(self.ln_ffn(x)).to(x.dtype)
+        x = x + residual.masked_fill(~valid, 0)
+        return x.transpose(1, 2).contiguous() if has_peaks else x.squeeze(1)
+
+
 class TreeCrossAxialLayer(nn.Module):
     """One factorized bidirectional layer: Peak->Atom -> Peak<->Peak (B_mist+B_tree) -> [Atom<-Peak+Bond] -> [CandAxial]."""
 
@@ -545,6 +686,7 @@ class TreeCrossAxialLayer(nn.Module):
         *,
         atom_update: bool,
         comparative: bool,
+        comp_same_formula_only: bool = True,
         use_ssmax: bool = False,
         use_p2a_hit_bias: bool = False,
     ):
@@ -584,7 +726,12 @@ class TreeCrossAxialLayer(nn.Module):
             nn.init.normal_(self.ffn_a[-1].weight, std=0.02)
             nn.init.zeros_(self.ffn_a[-1].bias)
 
-        self.cand = CandComparativeBlock(d, heads, dropout) if comparative else None
+        self.cand = None
+        if comparative:
+            self.cand = (
+                FormulaCandComparativeBlock(d, heads)
+                if comp_same_formula_only else CandComparativeBlock(d, heads, dropout)
+            )
 
     def forward(
         self,
@@ -601,6 +748,7 @@ class TreeCrossAxialLayer(nn.Module):
         B_q: int,
         C: int,
         cand_valid: torch.Tensor,
+        cand_attn_mask: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         N, P, d = x.shape
         H, hd = self.heads, self.hd
@@ -619,7 +767,8 @@ class TreeCrossAxialLayer(nn.Module):
             q = q * _qk_ssmax_scale(self.p_log_scale, self.p_ssmax_alpha, peak_valid, q.dtype)
         q = rope.apply(q, cos, sin).to(v.dtype)
         k = rope.apply(k, cos, sin).to(v.dtype)
-        pa = F.scaled_dot_product_attention(q, k, v, attn_mask=peak_pair_bias.clamp(min=_neg_mask(q.dtype)).to(q.dtype))
+        pa_bias = peak_pair_bias.clamp(min=_neg_mask(q.dtype)).to(q.dtype).contiguous()
+        pa = F.scaled_dot_product_attention(q, k, v, attn_mask=pa_bias)
         x = x + self.drop(self.out_p(pa.transpose(1, 2).reshape(N, P, d)))
         x = x + self.drop(self.ffn_p(self.ln_pf(x)))
         x = x * peak_valid[..., None].to(x.dtype)
@@ -636,7 +785,9 @@ class TreeCrossAxialLayer(nn.Module):
 
         if self.cand is not None:
             x4 = x.view(B_q, C, P, d)
-            x4 = self.cand(x4, cand_valid, cand_valid)
+            if cand_attn_mask is None and isinstance(self.cand, FormulaCandComparativeBlock):
+                cand_attn_mask = _allow_self(_formula_group_mask(cand_valid, None))
+            x4 = self.cand(x4, cand_valid, cand_valid if cand_attn_mask is None else cand_attn_mask)
             x = x4.reshape(N, P, d) * peak_valid[..., None].to(x.dtype)
         return x, a
 
@@ -680,6 +831,7 @@ class TreeCrossFormer(nn.Module):
                 cfg.dropout,
                 atom_update=cfg.use_atom_update and (i < cfg.cross_layers - 1),
                 comparative=cfg.use_comparative and (i >= 1),
+                comp_same_formula_only=cfg.comp_same_formula_only,
                 use_ssmax=cfg.use_ssmax,
                 use_p2a_hit_bias=cfg.use_p2a_hit_bias,
             )
@@ -726,7 +878,13 @@ class TreeCrossFormer(nn.Module):
             self.yield_head = None
             self.yield_res_in = None
 
-        self.post_cand = CandComparativeBlock(d, cfg.cross_heads, cfg.dropout) if cfg.use_comparative else None
+        self.peak_comp = PeakCompHead(d) if cfg.use_peak_comp else None
+        self.post_cand = None
+        if cfg.use_comparative:
+            self.post_cand = (
+                FormulaCandComparativeBlock(d, cfg.cross_heads)
+                if cfg.comp_same_formula_only else CandComparativeBlock(d, cfg.cross_heads, cfg.dropout)
+            )
         self.lib_readout = (
             LibraryDonorReadout(
                 d_model=d,
@@ -957,6 +1115,7 @@ class TreeCrossFormer(nn.Module):
         frag_atoms: torch.Tensor,  # (B_q, C, P, A) bool/uint8
         *,
         frag_dropped: torch.Tensor | None = None,  # (B_q,) bool
+        peak_comp_dropped: torch.Tensor | None = None,  # optional perm-pass dropout on the target slate
         library: LibraryEvidence | None = None,
         cand_formula_id: torch.Tensor | None = None,
         disable_tree_bias: bool = False,
@@ -1030,6 +1189,7 @@ class TreeCrossFormer(nn.Module):
         yield_logits: torch.Tensor | None = None
         yield_budget: torch.Tensor | None = None
         yield_res_emb: torch.Tensor | None = None
+        lq_d: torch.Tensor | None = None
         if self.cfg.use_yield_head and self.yield_head is not None and self.yield_res_in is not None:
             pc_q = self._peak_coord_embed(mz, pmz, adduct, polarity, ce, peak_valid)  # (B_q, P, d)
             pc_pair = pc_q.unsqueeze(1).expand(B_q, C, P, -1).reshape(N_pair, P, -1)
@@ -1109,17 +1269,41 @@ class TreeCrossFormer(nn.Module):
         a_init = self.atom_in(a_raw) * a_valid[..., None].to(x.dtype)
         a = a_init
 
+        formula_attention = self.cfg.use_comparative and self.cfg.comp_same_formula_only
+        peers = (
+            _formula_group_mask(cand_valid, cand_formula_id)
+            if formula_attention or (self.peak_comp is not None and cand_formula_id is not None)
+            else None
+        )
+        cand_attn_mask = _allow_self(peers) if formula_attention else None
+
+        if self.peak_comp is not None:
+            valid = cand_valid[..., None] & p_valid_pair.view(B_q, C, P)
+            dropped = frag_dropped if peak_comp_dropped is None else peak_comp_dropped
+            if dropped is not None:
+                valid = valid & ~dropped[:, None, None]
+            comp = self.peak_comp(
+                frag_code, frag_stat, valid, None if lq_d is None else lq_d.view(B_q, C, P),
+                peers if cand_formula_id is not None else None, x.dtype,
+            )
+            x = x + comp.reshape_as(x).to(x.dtype)
+
         for layer in self.layers:
             if checkpoint_layers and self.training and torch.is_grad_enabled():
                 def _run_layer(_x, _a, _pv, _av, _ba, _fm, _pb, _c, _s, _cv, _lay=layer):
-                    return _lay(_x, _a, _pv, _av, _ba, _fm, _pb, self.cross_rope, _c, _s, B_q, C, _cv)
+                    return _lay(
+                        _x, _a, _pv, _av, _ba, _fm, _pb, self.cross_rope, _c, _s, B_q, C, _cv, cand_attn_mask,
+                    )
 
                 x, a = grad_checkpoint(
                     _run_layer, x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, cos_p, sin_p, cand_valid,
                     use_reentrant=False,
                 )
             else:
-                x, a = layer(x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, self.cross_rope, cos_p, sin_p, B_q, C, cand_valid)
+                x, a = layer(
+                    x, a, p_valid_pair, a_valid, b_adj, frag_mask, pair_bias, self.cross_rope,
+                    cos_p, sin_p, B_q, C, cand_valid, cand_attn_mask,
+                )
 
         x_ln = self.peak_ln(x)
         att = self.peak_pool(x_ln).float().masked_fill(~p_valid_pair[..., None], -1e9)
@@ -1145,14 +1329,29 @@ class TreeCrossFormer(nn.Module):
                 library, peak_valid, cand_valid, cand_valid, w, cand_formula_id=cand_formula_id
             )
             h = h + lib_out.pooled.to(h.dtype)
-        if self.post_cand is not None:
-            h = self.post_cand(h, cand_valid, cand_valid)
+        h = self.apply_post_cand(h, cand_valid, cand_attn_mask=cand_attn_mask)
 
         with torch.autocast(x.device.type, enabled=False):
             sc = self.score_head(self.final_ln(h.float())).squeeze(-1)
             if lib_out is not None and lib_out.r_lib is not None:
                 sc = sc + lib_out.r_lib.float()
         return sc, yield_logits, lib_out, h_base_out
+
+    def apply_post_cand(
+        self,
+        h: torch.Tensor,
+        cand_valid: torch.Tensor,
+        cand_formula_id: torch.Tensor | None = None,
+        *,
+        cand_attn_mask: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if self.post_cand is None:
+            return h
+        if self.cfg.comp_same_formula_only:
+            if cand_attn_mask is None:
+                cand_attn_mask = _allow_self(_formula_group_mask(cand_valid, cand_formula_id))
+            return self.post_cand(h, cand_valid, cand_attn_mask)
+        return self.post_cand(h, cand_valid, cand_valid)
 
     def forward(
         self,
@@ -1171,6 +1370,8 @@ class TreeCrossFormer(nn.Module):
         B_q, P = mz.shape
         cand_mol = batch["cand_mol"].long()
         cand_valid = batch["cand_valid"].bool()
+        if cand_formula_id is None:
+            cand_formula_id = batch.get("cand_formula_id")
         C = cand_mol.shape[1]
         N_mol = batch["g_len"].shape[0]
         n_scans_cap = int(batch["s_valid"].shape[1])
@@ -1251,6 +1452,10 @@ class TreeCrossFormer(nn.Module):
         if compute_perm and "perm_q_idx" in batch:
             p_idx = batch["perm_q_idx"].long()  # (B_perm,) source spectrum index (different formula group!)
             B_p = p_idx.shape[0]
+            perm_formula_id = cand_formula_id[:B_p] if cand_formula_id is not None else None
+            perm_comp_dropped = (
+                frag_dropped[:B_p] if self.peak_comp is not None and frag_dropped is not None else None
+            )
             qp_p = qp[p_idx]
             mz_p = mz[p_idx]
             pmz_p = batch["pmz"][p_idx]
@@ -1272,6 +1477,8 @@ class TreeCrossFormer(nn.Module):
                 sc_p, _, _, _ = self._score_cross(
                     _qp, _mz, _pmz, _w, _pv, _si, _add, _pol, _ce, _ann, n_scans_cap,
                     _ma, _mav, _mba, _mhet, _mnf, _cm, _cv, _fc, _fs, _fa,
+                    cand_formula_id=perm_formula_id,
+                    peak_comp_dropped=perm_comp_dropped,
                     disable_tree_bias=disable_tree_bias,
                     disable_mist_bias=disable_mist_bias,
                 )
@@ -1348,6 +1555,7 @@ class TreeCrossFormer(nn.Module):
                 cand_mol[cv_idx], cand_valid[cv_idx],
                 cv_fc, cv_fs, cv_fa,
                 frag_dropped=cv_fd,
+                cand_formula_id=cand_formula_id[cv_idx] if cand_formula_id is not None else None,
                 disable_tree_bias=disable_tree_bias,
                 disable_mist_bias=disable_mist_bias,
                 checkpoint_layers=self.cfg.grad_checkpoint_layers,

@@ -308,7 +308,7 @@ def _score_treecross_live(
     t0 = time.monotonic()
     torch.cuda.reset_peak_memory_stats(device)
     ck = torch.load(tc_ckpt, map_location="cpu", weights_only=False)
-    cfg = TreeCrossConfig(**ck["model_config"])
+    cfg = TreeCrossConfig.from_checkpoint(ck["model_config"])
     model = TreeCrossFormer(cfg)
     model.load_state_dict(ck["model"], strict=True)
     del ck

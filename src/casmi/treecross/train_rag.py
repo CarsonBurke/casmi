@@ -84,7 +84,7 @@ def run_train_rag(
         mc["use_library_rag"] = True
         mc["rag_dropout"] = float(rag_dropout)
         mc["rag_direct_gate_scale"] = float(rag_direct_gate_scale)
-        mcfg = TreeCrossConfig(**mc)
+        mcfg = TreeCrossConfig.from_checkpoint(mc)
 
         model = TreeCrossFormer(mcfg).to(device)
         missing, unexpected = model.load_state_dict(ck["model"], strict=False)

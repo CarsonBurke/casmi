@@ -36,7 +36,7 @@ from casmi.molgraph import BONDS_PER_TOKEN, MAX_ATOMS
 from casmi.molstore import N_ATOM_FEAT
 from casmi.spectra import MAX_CE_VALUES, SpectrumStore
 from casmi.treecross.data import ROOT, _scan_energy_features
-from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer
+from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer, load_warm_start
 from casmi.treecross.rag import apply_rag_head, assemble_sidecar_for_treecross
 
 
@@ -280,12 +280,14 @@ def score_panel_with_cache(
     bag_peaks: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
 
     eff_c = max(16, chunk_cands)
+    formula_context = cfg.use_peak_comp or (cfg.use_comparative and cfg.comp_same_formula_only)
     work_items: list[tuple[int, np.ndarray, np.ndarray]] = []
     for gi in range(len(g_qids)):
         oi = np.asarray(g_oidx[gi], dtype=np.int64)
         rw = np.asarray(g_rows[gi], dtype=np.int64)
-        for c0 in range(0, len(oi), eff_c):
-            work_items.append((gi, oi[c0 : c0 + eff_c], rw[c0 : c0 + eff_c]))
+        group_chunk = len(oi) if formula_context else eff_c
+        for c0 in range(0, len(oi), group_chunk):
+            work_items.append((gi, oi[c0 : c0 + group_chunk], rw[c0 : c0 + group_chunk]))
     # Sweep packed molecule stores monotonically by min row ID to prevent random-order page-cache thrashing!
     if len(work_items) > batch_queries:
         work_items.sort(key=lambda item: int(item[2].min()) if len(item[2]) > 0 else 0)
@@ -418,7 +420,22 @@ def score_panel_with_cache(
             s_valid, s_add, s_pol, s_ce, s_energy, s_deltas,
         )
 
-    chunks_all = [work_items[w0 : w0 + batch_queries] for w0 in range(0, len(work_items), batch_queries)]
+    if formula_context:
+        chunks_all = []
+        pending = []
+        width = 0
+        for item in work_items:
+            item_width = len(item[1])
+            padded_pairs = max(width, item_width) * (len(pending) + 1)
+            if pending and (len(pending) == batch_queries or padded_pairs > eff_c * batch_queries):
+                chunks_all.append(pending)
+                pending, width = [], 0
+            pending.append(item)
+            width = max(width, item_width)
+        if pending:
+            chunks_all.append(pending)
+    else:
+        chunks_all = [work_items[w0 : w0 + batch_queries] for w0 in range(0, len(work_items), batch_queries)]
     n_chunks = len(chunks_all)
     t_score0 = time.monotonic()
     n_pref = 1 if (device.type == "cuda" and n_chunks >= 8) else 0
@@ -536,9 +553,15 @@ def score_panel_with_cache(
         from casmi.device import inference_autocast_dtype
 
         amp_dt = inference_autocast_dtype(device, fp32=False)
+        cand_formula_id = None
+        if formula_context and has_formula:
+            # Each work item holds one complete (query, formula) group.
+            group_ids = torch.tensor([gi for gi, _, _ in chunk], device=device)
+            cand_formula_id = group_ids[:, None].expand(B_q, C)
         with torch.autocast(device.type, dtype=amp_dt, enabled=(device.type == "cuda" and amp_dt is not None)):
             out = model(
                 batch,
+                cand_formula_id=cand_formula_id,
                 disable_tree_bias=disable_tree_bias,
                 disable_mist_bias=disable_mist_bias,
                 return_h=need_cache,
@@ -692,6 +715,10 @@ def run_eval_gate(
     eval_p_max: int = 128,
     sort_scans: bool = True,
     rag_eval: bool = False,
+    warm_start: bool = False,
+    use_peak_comp: bool | None = None,
+    use_comparative: bool | None = None,
+    comp_same_formula_only: bool | None = None,
 ) -> dict:
     t0 = time.monotonic()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -708,11 +735,21 @@ def run_eval_gate(
     mc.setdefault("rag_dropout", 0.25)
     mc.setdefault("rag_direct_gate_scale", 2.0)
     mc.setdefault("grad_checkpoint_layers", False)
-    mcfg = TreeCrossConfig(**mc)
+    if use_peak_comp is not None:
+        mc["use_peak_comp"] = use_peak_comp
+    if use_comparative is not None:
+        mc["use_comparative"] = use_comparative
+    if comp_same_formula_only is not None or (warm_start and "comp_same_formula_only" not in mc):
+        mc["comp_same_formula_only"] = True if comp_same_formula_only is None else comp_same_formula_only
+    mcfg = TreeCrossConfig.from_checkpoint(mc)
     model = TreeCrossFormer(mcfg).to(device)
-    model.load_state_dict(ck["model"])
+    if warm_start:
+        load_warm_start(model, ck["model"])
+    else:
+        model.load_state_dict(ck["model"])
     model.eval()
     use_rag = bool(rag_eval and model.lib_readout is not None)
+    formula_context = mcfg.use_peak_comp or (mcfg.use_comparative and mcfg.comp_same_formula_only)
     out_dir.mkdir(parents=True, exist_ok=True)
     fp_root = ROOT / "data/tmp/gemini_20261125/fp_sidecars"
     flash_root = ROOT / "data/tmp/iso_rag_20261125/v4-flash-sidecars"
@@ -863,6 +900,14 @@ def run_eval_gate(
         h1_ev = ROOT / "data/tmp/iso_unified_20261124/eval/h1-k128"
         h1_b = pl.read_parquet(h1_in / "bags.parquet")
         h1_c = pl.read_parquet(h1_in / "lists_s3.parquet")
+        if formula_context and "formula" not in h1_c.columns:
+            h1_form = pl.read_parquet(h1_in / "read-table/table.parquet", columns=["qid", "row", "formula"]).unique(
+                subset=["qid", "row"]
+            )
+            h1_c = h1_c.join(
+                h1_form.cast({"qid": h1_c.schema["qid"], "row": h1_c.schema["row"]}),
+                on=["qid", "row"], how="left",
+            )
         h1_lbl_b = pl.read_parquet(h1_ev / "bags.parquet").filter(pl.col("variant") == "primary")
         h1_lbl_c = pl.read_parquet(h1_ev / "lists_s3.parquet", columns=["bag_id", "qid", "ik14", "is_true"])
         prim_ids = h1_lbl_b["bag_id"].implode()
@@ -962,8 +1007,16 @@ def run_eval_gate(
 
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description="Evaluate TreeCrossFormer standalone & fusion gate")
-    p.add_argument("--ckpt", type=Path, required=True)
+    checkpoints = p.add_mutually_exclusive_group(required=True)
+    checkpoints.add_argument("--ckpt", type=Path)
+    checkpoints.add_argument(
+        "--init-from", type=Path, help="Evaluate a pretrained checkpoint with zero-initialized additions",
+    )
     p.add_argument("--out-dir", type=Path, required=True)
+    p.add_argument("--use-peak-comp", action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument("--use-comparative", action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument("--comp-same-formula-only", action=argparse.BooleanOptionalAction, default=None)
+    p.add_argument("--l2sp-weight", type=float, default=0.0, help="Training-only weight, must be zero for evaluation")
     p.add_argument("--no-np500", action="store_true")
     p.add_argument("--no-w1", action="store_true")
     p.add_argument("--no-h1", action="store_true")
@@ -972,8 +1025,10 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--sort-scans", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--rag-eval", action="store_true")
     args = p.parse_args(argv)
+    if args.l2sp_weight != 0.0:
+        p.error("--l2sp-weight applies to training only")
     run_eval_gate(
-        args.ckpt,
+        args.ckpt if args.init_from is None else args.init_from,
         args.out_dir,
         include_np500=not args.no_np500,
         include_w1=not args.no_w1,
@@ -982,6 +1037,10 @@ def main(argv: list[str] | None = None) -> None:
         eval_p_max=args.eval_p_max,
         sort_scans=bool(args.sort_scans),
         rag_eval=bool(args.rag_eval),
+        warm_start=args.init_from is not None,
+        use_peak_comp=args.use_peak_comp,
+        use_comparative=args.use_comparative,
+        comp_same_formula_only=args.comp_same_formula_only,
     )
 
 

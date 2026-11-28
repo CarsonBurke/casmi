@@ -110,8 +110,7 @@ def apply_rag_head(
             library, peak_valid, cand_valid, cand_valid, w_peak, cand_formula_id=cand_formula_id
         )
         h = h_base.float() + lib_out.pooled.float()
-        if model.post_cand is not None:
-            h = model.post_cand(h, cand_valid, cand_valid)
+        h = model.apply_post_cand(h, cand_valid, cand_formula_id)
         sc = model.score_head(model.final_ln(h)).squeeze(-1)
         if lib_out.r_lib is not None:
             sc = sc + lib_out.r_lib.float()

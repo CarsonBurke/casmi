@@ -6,7 +6,7 @@ import argparse
 import json
 import math
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -29,8 +29,37 @@ from casmi.treecross.data import (
     build_corpus_index,
 )
 from casmi.treecross.losses import SymmetricBiQueue, compute_treecross_loss
-from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer, TreeCrossOut
+from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer, TreeCrossOut, load_warm_start
 from casmi.usage import Scope
+
+
+def _patch_inductor_sdpa_bias_constraint() -> None:
+    """Fix PyTorch Inductor sdpa_constraint bug where aligned transposed attn_bias skips stride[-1]==1."""
+    import torch._inductor.ir as ir
+    import torch._inductor.lowering as L
+    from torch._inductor.virtualized import V
+
+    op = torch.ops.aten._scaled_dot_product_efficient_attention.default
+    orig = L._maybe_layout_constraints.get(op)
+    if orig is None or getattr(orig, "_casmi_bias_dense_patched", False):
+        return
+
+    def _wrapped(fx_node, *args, **kwargs):
+        out_args, out_kwargs = orig(fx_node, *args, **kwargs)
+        if len(out_args) > 3 and isinstance(out_args[3], ir.TensorBox):
+            b = out_args[3]
+            if len(b.get_size()) in (3, 4):
+                st = b.maybe_get_stride()
+                if st is None or not V.graph.sizevars.statically_known_equals(st[-1], 1):
+                    out_args = list(out_args)
+                    out_args[3] = ir.ExternKernel.require_stride_order(
+                        b, list(reversed(range(len(b.get_size()))))
+                    )
+                    out_args = tuple(out_args)
+        return out_args, out_kwargs
+
+    _wrapped._casmi_bias_dense_patched = True
+    L._maybe_layout_constraints[op] = _wrapped
 
 
 @dataclass
@@ -85,13 +114,15 @@ class TreeCrossTrainConfig:
     use_mist_bias: bool = True
     use_atom_update: bool = True
     use_comparative: bool = False
+    use_peak_comp: bool = False
+    comp_same_formula_only: bool | None = None
     use_cleaved_bond: bool = True
     use_intensity_budget: bool = True
     use_yield_head: bool = True
     use_ssmax: bool = False
     use_p2a_hit_bias: bool = False
     perm_scale_norm: bool = False
-    frag_dropout: float = 0.08
+    frag_dropout: float | None = None
     use_v4_copy_veto: bool = True
     dropout: float = 0.10
 
@@ -136,6 +167,8 @@ class TreeCrossTrainConfig:
     stop_after_sec: float = 0.0
     profile_steps: int = 0
     resume: str = ""
+    init_from: str = ""
+    l2sp_weight: float = 0.0
     compile: bool = True
     seed: int = 0
 
@@ -192,7 +225,20 @@ def _collate_identity(items):
     return items[0]
 
 
+def _l2sp(anchors: list[tuple[torch.Tensor, torch.Tensor]]) -> torch.Tensor:
+    return sum((p - p0).square().sum() for p, p0 in anchors) * 0.5
+
+
 def run_train(cfg: TreeCrossTrainConfig) -> None:
+    if not math.isfinite(cfg.l2sp_weight) or cfg.l2sp_weight < 0:
+        raise ValueError("l2sp_weight must be finite and nonnegative")
+    if cfg.l2sp_weight and not cfg.init_from:
+        raise ValueError("L2-SP requires --init-from pointing to the pretrained checkpoint")
+    initial = torch.load(cfg.init_from, map_location="cpu", weights_only=False) if cfg.init_from else None
+    resume = (
+        torch.load(cfg.resume, map_location="cpu", weights_only=False)
+        if cfg.resume and Path(cfg.resume).is_file() else None
+    )
     torch.manual_seed(cfg.seed)
     np.random.seed(cfg.seed)
     if torch.cuda.is_available():
@@ -222,15 +268,31 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
         use_mist_bias=cfg.use_mist_bias,
         use_atom_update=cfg.use_atom_update,
         use_comparative=cfg.use_comparative,
+        use_peak_comp=cfg.use_peak_comp,
+        comp_same_formula_only=cfg.comp_same_formula_only if cfg.comp_same_formula_only is not None else True,
         use_cleaved_bond=cfg.use_cleaved_bond,
         use_intensity_budget=cfg.use_intensity_budget,
         use_yield_head=cfg.use_yield_head,
         use_view_bridge=(cfg.bridge_pairs > 0 or cfg.cv_groups > 0 or cfg.view_bridge_weight > 0.0),
         use_ssmax=cfg.use_ssmax,
         use_p2a_hit_bias=cfg.use_p2a_hit_bias,
-        frag_dropout=cfg.frag_dropout,
+        frag_dropout=0.08 if cfg.frag_dropout is None else cfg.frag_dropout,
         dropout=cfg.dropout,
     )
+    checkpoint = resume if resume is not None else initial
+    if checkpoint is not None:
+        base = TreeCrossConfig.from_checkpoint(checkpoint["model_config"])
+        mcfg = replace(
+            base,
+            a_max=mcfg.a_max,
+            p_max=mcfg.p_max,
+            s_max=mcfg.s_max,
+            frag_dropout=base.frag_dropout if cfg.frag_dropout is None else cfg.frag_dropout,
+            use_comparative=mcfg.use_comparative if resume is None else base.use_comparative,
+            use_peak_comp=mcfg.use_peak_comp if resume is None else base.use_peak_comp,
+            comp_same_formula_only=mcfg.comp_same_formula_only if resume is None else base.comp_same_formula_only,
+        )
+    del checkpoint
 
     with Scope() as scope:
         t0 = time.monotonic()
@@ -256,6 +318,16 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
         )
 
         model = TreeCrossFormer(mcfg).to(device)
+        anchors = []
+        if initial is not None:
+            source = initial["model"]
+            load_warm_start(model, source)
+            if cfg.l2sp_weight:
+                anchors = [
+                    (p, source[name].to(device=p.device, dtype=p.dtype, copy=True))
+                    for name, p in model.named_parameters() if p.requires_grad and name in source
+                ]
+            del source, initial
         n_params = sum(p.numel() for p in model.parameters())
         print(f"TreeCrossFormer params={n_params:,} device={device}", flush=True)
         opts = _build_optimizers(model, cfg)
@@ -263,8 +335,8 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
         bi_queue = SymmetricBiQueue(cfg.bi_queue_size, mcfg.d_embed, device) if cfg.bi_queue_size > 0 else None
 
         start_step = 0
-        if cfg.resume and Path(cfg.resume).is_file():
-            ck = torch.load(cfg.resume, map_location="cpu", weights_only=False)
+        if resume is not None:
+            ck = resume
             model.load_state_dict(ck["model"])
             if "ema" in ck:
                 ema.load_state_dict(ck["ema"])
@@ -275,8 +347,12 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 bi_queue.load_state_dict(ck["bi_queue"])
             start_step = int(ck.get("step", 0))
             print(f"Resumed cleanly from {cfg.resume} at step {start_step}/{cfg.steps}", flush=True)
+            del ck, resume
 
+        if cfg.compile and device.type == "cuda":
+            _patch_inductor_sdpa_bias_constraint()
         train_model = torch.compile(model) if (cfg.compile and device.type == "cuda") else model
+        l2sp_penalty = torch.compile(_l2sp, fullgraph=True) if anchors and cfg.compile and device.type == "cuda" else _l2sp
 
         use_perm = cfg.perm_queries > 0 and (
             cfg.perm_var_weight > 0.0
@@ -441,6 +517,7 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
                 out = train_model(
                     model_batch,
+                    cand_formula_id=batch.get("cand_formula_id"),
                     compute_aux=cfg.aux_peak_weight > 0.0,
                     compute_perm=use_perm and ("perm_q_idx" in model_batch),
                     k_mem=cfg.k_mem,
@@ -492,10 +569,13 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                 max_log_tau=cfg.max_log_tau,
                 bi_queue=active_q,
             )
+            total = loss_out.total
+            if anchors:
+                total = total + cfg.l2sp_weight * l2sp_penalty(anchors)
             if is_prof and device.type == "cuda":
                 torch.cuda.synchronize()
             t_f1 = time.perf_counter()
-            loss_out.total.backward()
+            total.backward()
             if is_prof and device.type == "cuda":
                 torch.cuda.synchronize()
             t_b1 = time.perf_counter()
@@ -529,13 +609,13 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
                     print(
                         f"profile step {step - start_step}/{cfg.profile_steps}: {dt_ms:.1f}ms "
                         f"(data={(t_d1-t_s0)*1e3:.1f} asm={(t_a1-t_d1)*1e3:.1f} fwd={(t_f1-t_a1)*1e3:.1f} bwd={(t_b1-t_f1)*1e3:.1f} opt={(t_o1-t_b1)*1e3:.1f}) "
-                        f"tot={loss_out.total.item():.3f} ce={loss_out.ce_match.item():.3f} pv={loss_out.perm_var.item():.3f} "
+                        f"tot={total.item():.3f} ce={loss_out.ce_match.item():.3f} pv={loss_out.perm_var.item():.3f} "
                         f"t1r={loss_out.top1_raw.item():.3f} t1c={loss_out.top1_cent.item():.3f} vram={vram:.2f}GiB",
                         flush=True,
                     )
                 continue
 
-            acc["total"] += float(loss_out.total.item())
+            acc["total"] += float(total.item())
             acc["ce_match"] += float(loss_out.ce_match.item())
             acc["qce"] += float(loss_out.qce.item())
             acc["gauge"] += float(loss_out.gauge.item())
@@ -637,6 +717,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--no-atom-update", action="store_true")
     p.add_argument("--use-comparative", action="store_true")
     p.add_argument("--no-comparative", action="store_true")
+    p.add_argument("--use-peak-comp", action="store_true")
+    p.add_argument("--comp-same-formula-only", action=argparse.BooleanOptionalAction, default=None)
     p.add_argument("--no-cleaved-bond", action="store_true")
     p.add_argument("--no-intensity-budget", action="store_true")
     p.add_argument("--no-yield-head", action="store_true")
@@ -646,7 +728,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--ce-dropout", type=float, default=0.50)
     p.add_argument("--mo-mass-probs", type=str, default="0.70,0.20,0.035,0.065")
     p.add_argument("--so-mass-probs", type=str, default="0.38,0.32,0.13,0.17")
-    p.add_argument("--frag-dropout", type=float, default=0.08)
+    p.add_argument("--frag-dropout", type=float, default=None, help="Default: pretrained value, or 0.08 for a fresh run")
     p.add_argument("--no-v4-copy-veto", action="store_true")
     p.add_argument("--no-hard-rivals", action="store_true")
     p.add_argument("--n-switch-per-owner", type=int, default=2)
@@ -690,6 +772,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--stop-after-sec", type=float, default=0.0)
     p.add_argument("--profile-steps", type=int, default=0)
     p.add_argument("--resume", default="")
+    p.add_argument("--init-from", default="", help="Warm-start from a pretrained TreeCross checkpoint")
+    p.add_argument("--l2sp-weight", type=float, default=0.0, help="Weight on half the squared distance to pretrained weights")
     p.add_argument("--no-compile", action="store_true")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args(argv)
@@ -716,6 +800,8 @@ def main(argv: list[str] | None = None) -> None:
         use_mist_bias=not args.no_mist_bias,
         use_atom_update=not args.no_atom_update,
         use_comparative=use_comp,
+        use_peak_comp=args.use_peak_comp,
+        comp_same_formula_only=args.comp_same_formula_only,
         use_cleaved_bond=not args.no_cleaved_bond,
         use_intensity_budget=not args.no_intensity_budget,
         use_yield_head=not args.no_yield_head,
@@ -769,6 +855,8 @@ def main(argv: list[str] | None = None) -> None:
         stop_after_sec=args.stop_after_sec,
         profile_steps=args.profile_steps,
         resume=args.resume,
+        init_from=args.init_from,
+        l2sp_weight=args.l2sp_weight,
         compile=not args.no_compile,
         seed=args.seed,
     )
