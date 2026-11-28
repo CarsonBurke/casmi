@@ -204,3 +204,19 @@ certification. [Speed and custody record](../experiments/2026-11-28_np-denovo_pr
 Failure locus: implementation and resource scheduling. The larger draw
 batch fixes repeated autoregressive work at measured cost, while the
 true-key join and NP treatment comparison are still sealed.
+
+### 2026-11-28: overlap exact issuance with grouped GPU sampling
+
+Warm replay of the signed clean tape preserved all 20 issued artifacts
+byte for byte. Four CPUs took 96.34 s admitted, including 88.36 s to
+produce and publish offers, with 82.86% shared key-cache hits. The first
+issuance took 1,081.95 s admitted. In the streamed implementation,
+each completed query batch enters the same exact-key frontier while
+the GPU samples the next batch. The GPU reservation drops before
+the CPU-only drain.
+[Replay and streaming record](../experiments/2026-11-28_np-denovo_prefix-decode.md)
+
+Failure locus: implementation and measurement. Warm keys remove most
+of the exact-chemistry work on repeated draws. Previously unseen
+spellings require exact normalization. The replay establishes output
+parity and the warm floor. The cold treatment wall and reach are pending.

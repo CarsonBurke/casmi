@@ -3,7 +3,7 @@ date: 2026-11-28
 line: np-denovo
 arm: prefix-decode
 status: completed
-result: Width 32 ran 2.31× faster than width 8 in ABBA. Grouped clean V5 sealed both W1 C3 (410) and z_np (204) blind controls in 21m00s from launch, with 168s decode and 1,082s CPU issuance.
+result: "Grouped clean draw and blind issuance completed in 21m00s on W1 far C3 (410) and z_np (204). Cached chemistry replay preserved all 20 outputs byte for byte in 96.34 s admitted and 11m55s from launch."
 topics: writer, generation, speed, eval-protocol
 scratch: data/tmp/np_denovo_20261128
 ---
@@ -201,3 +201,23 @@ context it measures. This leaves CPU admission in force for chemistry.
 The archived serial control remains the reference for the first
 matched-draw read. Match per-query time only when both issue receipts
 use the same pipeline, and record the cache hit rates beside the costs.
+
+## 2026-11-28 · Warm replay of the frozen clean tape
+
+In CPU job 29551, all 20 signed outputs matched the first issuance
+byte for byte, including every offer and count table at all four budgets.
+Exact issuance took 88.36 s (W1 53.36 s, z_np 34.76 s), compared with
+1,081.95 s admitted for the clean original job. The replay used
+135.59 CPU-s and peaked at 2.90 GiB anonymous. Admission took 618.41 s,
+the full attempt 96.34 s, and launch to receipt plus exit 714.75 s
+(11m55s). The shared store served 96,423 of 116,366 distinct per-panel
+lookup spellings (82.86%, below the predicted 95%). This compares a
+warm replay and the original issuance of the same draws. Fresh NP
+generation can still incur cold chemistry. Parallel GPU/CPU stage
+walls remain to be measured on the first plateau-qualified read.
+
+The 11 focused tests passed in 7.20 s (10 s admitted) in job 29550.
+They cover exact rank invariance to batch order and size, cached versus
+uncached key/formula/canonical output, cache generation checks, and
+unmodified clean ranking.
+[Replay receipt](../../data/tmp/np_denovo_20261128/issue-clean-cached/issue.json)
