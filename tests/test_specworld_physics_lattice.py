@@ -5,7 +5,16 @@ import itertools
 import torch
 
 from casmi.chem import ELEMENT_INDEX, ELEMENTS
-from casmi.forward.data import N_BOND_CODES, N_PEAK_FEATURES, NO_BOND, SPD_GLOBAL_IN, SPD_GLOBAL_OUT, SPD_SELF
+from casmi.forward.data import (
+    MATCH_ABS,
+    MATCH_PPM,
+    N_BOND_CODES,
+    N_PEAK_FEATURES,
+    NO_BOND,
+    SPD_GLOBAL_IN,
+    SPD_GLOBAL_OUT,
+    SPD_SELF,
+)
 from casmi.forward.model import ATOM_VOCAB, ForwardConfig
 from casmi.spectra import MAX_CE_VALUES
 from casmi.specworld.physics_lattice import H, LatticePhysics, count_log_prob
@@ -158,3 +167,15 @@ def test_unmatched_observations_need_no_sparse_rows():
     torch.testing.assert_close(sparse, full, rtol=0, atol=0)
     a = model(dict(b, edge_valid=torch.zeros_like(b["edge_valid"]), obs_valid=torch.zeros_like(b["obs_valid"])))
     assert a["spec_ll"].item() < sparse.item()
+
+
+def test_mass_density_integrates_over_calibrated_observation_window():
+    model = _model()
+    theoretical = torch.tensor([125., 1010.])[:, None]
+    model.offset_ppm.data.fill_(.3)
+    ppm = MATCH_PPM * 1.e-6
+    low = -torch.maximum(theoretical * (ppm / (1 + ppm)), theoretical.new_full((), MATCH_ABS))
+    high = torch.maximum(theoretical * (ppm / (1 - ppm)), theoretical.new_full((), MATCH_ABS))
+    delta = low + torch.linspace(0., 1., 1025)[None] * (high - low)
+    density = model._gaussian(delta, theoretical).exp()
+    torch.testing.assert_close(torch.trapezoid(density, delta), torch.ones(2), atol=2.e-6, rtol=0)

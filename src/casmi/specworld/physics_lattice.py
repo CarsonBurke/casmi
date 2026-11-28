@@ -100,6 +100,8 @@ class LatticePhysics(nn.Module):
 
         self.peak_proj = nn.Sequential(nn.Linear(N_PEAK_FEATURES, width), nn.GELU(), nn.Linear(width, width))
         self.scan_features = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, len(ENERGIES) + 1))
+        self.ce_distribution = nn.Linear(len(ENERGIES), d, bias=False)
+        nn.init.zeros_(self.ce_distribution.weight)
         self.peak_noise = PeakNoise(cfg)
         self.offset_ppm = nn.Parameter(torch.zeros(()))
         self.log_sigma_ppm = nn.Parameter(torch.tensor(math.log(4.)))
@@ -143,7 +145,8 @@ class LatticePhysics(nn.Module):
         support = known.sum(-1, keepdim=True)
         distribution = (soft_label * known[..., None]).sum(-2) / support.clamp_min(1)
         ce_loss = -(prior.log_softmax(-1) * distribution).sum() / known.any(-1).sum().clamp_min(1)
-        predict = (prior.softmax(-1) * self.energy_grid).sum(-1, keepdim=True)
+        posterior = prior.softmax(-1)
+        predict = (posterior * self.energy_grid).sum(-1, keepdim=True)
         seen = batch.get("ce_visible", known.any(-1))[:, None] & known.any(-1, keepdim=True)
         inferred = torch.where(
             seen, ce, torch.cat((predict, ce.new_full((nspec, ce.size(-1) - 1), torch.nan)), dim=-1),
@@ -151,6 +154,7 @@ class LatticePhysics(nn.Module):
         cond = self.acquire(
             batch["s_adduct"].long(), batch["s_adduct"].new_zeros(nspec).long(), batch["s_domain"].long(),
             batch["s_mode"].long(), inferred, batch["s_pmz"],
+            extra=self.ce_distribution(posterior).masked_fill(seen, 0.),
         )
         noise = self.peak_noise(batch["p_feat"], pspec, cond).float()
         return cond, scan_logit, noise, ce_loss, predict.squeeze(-1)
