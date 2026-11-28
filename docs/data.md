@@ -4683,3 +4683,10 @@ Forward-v4.0 audit, shape, and native14 peak inputs.
 `scripts.specworld.forward_v4_fold` reuses those stores
 without copying their physical step payloads.
 [Refit record](experiments/2026-11-28_ranker-union_forward-crossfit.md).
+
+`data/tmp/specworld_physics_v6_20261128/structure-spread/report.json`
+is the pass-11 same-formula likelihood dispersion report from
+`scripts.specworld.lattice_structure_spread`. It reuses the released
+panel drawing and query scores. It records 2,252 competitive query
+bags across four development panels and occupies under 24 KB.
+[Diagnostic record](experiments/2026-11-28_specworld_physics-v6-structure-spread.md)

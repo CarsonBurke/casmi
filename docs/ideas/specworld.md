@@ -235,3 +235,13 @@ Pass-11 lattice v6 scored .19044 MRR@25 against Physics-v5 .57580 on
 
 Failure locus: unexplained. The control fixes proposal coverage and
 drawing identity, so the measured deficit is in ranking.
+
+### 2026-11-28: Candidate discrimination at fixed formula
+
+W1 lattice v6 beat 69.8% of true-formula rivals, while the incumbent
+beat 88.3%. The mean truth-to-best-rival deficit was −.1905 vs −.0911
+per acquisition.
+[Structure-spread diagnostic](../experiments/2026-11-28_specworld_physics-v6-structure-spread.md)
+
+Failure locus: unexplained. The likelihood distinguishes structures
+to some degree. The extreme rival scores still suppress rank.
