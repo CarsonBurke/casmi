@@ -431,12 +431,13 @@ def profile(root, out, updates, debug_updates):
     params = list(model.parameters())
     optimizer = torch.optim.AdamW(params, lr=0., weight_decay=0., capturable=True, fused=True)
     ema = EMA(params, .99)
+    pool_names = ("catalogue", "writer", "edits")
     pools = spec.get("pools", ["catalogue"])
     quotas = tuple(min(shape.candidates, n) if pool in pools else 0
-                   for pool, n in (("catalogue", 6), ("writer", 3), ("edits", 3)))
+                   for pool, n in zip(pool_names, (6, 3, 3), strict=True))
     objective = compiled(lambda x: analog_objective(model, x, shape.owners, quotas),
                          variants=1, fullgraph=True, dynamic=False)
-    metrics = torch.zeros(3, device=device)
+    metrics = torch.zeros(6, device=device)
     run = BucketStep(StaticBatch(shape, device), objective, optimizer, metrics, clip=1., ema=ema)
     with FitThroughput() as timing, usage.Scope() as scope:
         for _ in range(5):
@@ -464,15 +465,20 @@ def profile(root, out, updates, debug_updates):
             average = [p.clone() for p in ema.avg]
             steps = int(ema.n.item())
             optimizer.param_groups[0]["lr"].fill_(.0003)
+            doses = torch.empty((debug_updates, len(pool_names)), device=device)
             for i in range(debug_updates):
                 run(tiles[i % len(tiles)])
+                doses[i].copy_(metrics[3:])
             finite = all(bool(p.isfinite().all()) for p in (*params, *ema.avg))
             changed = sum(not torch.equal(p, v) for p, v in zip(params, before, strict=True))
             avg_changed = sum(not torch.equal(p, v) for p, v in zip(ema.avg, average, strict=True))
             if not finite or not changed or not avg_changed or ema.n.item() != steps + debug_updates:
                 raise RuntimeError("debug updates failed to change finite model and EMA weights as planned")
+            mined = dict(zip(pool_names, doses.sum(0).to(torch.int64).tolist(), strict=True))
+            if any(mined[name] == 0 for name in pools):
+                raise RuntimeError("a present proposal pool was never mined during debug")
             report["debug"] = {"updates": debug_updates, "finite": finite, "tensors_changed": changed,
-                               "ema_tensors_changed": avg_changed}
+                               "ema_tensors_changed": avg_changed, "mined_by_pool": mined}
     receipt.write(out, report)
 
 

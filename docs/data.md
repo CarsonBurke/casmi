@@ -5047,6 +5047,13 @@ the ranker-union edit partition and packs 64 truths and 192 edits.
 The development role authorizes an adapter check with zero updates.
 [Engineering record](experiments/2026-11-28_specworld_analog-delta-fit.md).
 
+`data/tmp/specreader_analog_20261128/fold0-shared-catalogue-debug/`
+holds two 25.97 MB development tiles for 256 owners on the exact
+shared V7 shelf. `fold0-three-source-debug/` holds two 8.23 MB tiles
+for 64 owners from the combined catalogue, Writer and edit pack.
+Both use `scripts.specworld.profile_analog_delta prepare-shared-shard`.
+[Engineering record](experiments/2026-11-28_specworld_analog-delta-fit.md).
+
 ### Natural-product Writer formula-only roles
 
 `data/tmp/np_denovo_20261128/roles/` (26 MiB) binds 324,195 catalogue
