@@ -205,3 +205,18 @@ The archive cannot establish the quality or cost of all-query
 writer issuance, or what a learned candidate verifier would select.
 
 [W1 archive union](../experiments/2026-11-28_ranker-union_w1-archive-union.md).
+
+### 2026-11-28: Exposure check before fresh all-query Writer V5
+
+The stock Writer V5 synthetic and formula-only eligibility
+pools include 350 and 786 W1 donor-disjoint truth keys,
+respectively. The current V4 copy embargo also intersects
+101,890 scans admitted to its measured writer pack. The
+shipped synthetic emission teacher uses the whole V4 fit
+population, so filtering evaluation donors cannot turn it
+into a family-out-of-fold producer.
+Failure locus: data. The shipped V3 ancestry can't qualify
+the strict V4 evaluation. The earlier .89784 W1 proposal
+result remains a read of the specified historical offers.
+
+[Writer audit](../experiments/2026-11-28_ranker-union_writer-all-query.md).
