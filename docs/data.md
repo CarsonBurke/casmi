@@ -4947,3 +4947,13 @@ the signed W1 and NP500 offers. `scripts.specworld.held_union_shift`
 constructs the paired H1 feature geometries. The fourth fold and
 full-fold candidate and Physics tapes were stopped before fitting.
 [Joint ranker record](experiments/2026-11-28_ranker-union_latent-formula-joint-ranker.md).
+
+`data/tmp/ranker_union_20261128/clean-writer-reach-and-order/`
+holds the incumbent-relative proposal receipt, the 27341-row
+signed canonical K16 Writer tape (1.1 MiB), the 876213-row
+incumbent append shelf (58 MiB), and the exact W1 family-OOF
+per-drawing and per-key scores (35 MiB). `score_clean_writer_incumbent`
+binds the guarded checkpoint, analog donors and pre-link content
+proofs. `fit_clean_writer_incumbent` preserves historical
+reader values and fits the frozen Stage2-v5.3 family recipe.
+[W1 read](experiments/2026-11-28_ranker-union_clean-writer-reach-and-order.md).
