@@ -38,8 +38,8 @@ def _fixture(k: int = 7, top_k: int = 4):
         torch.rand(b, k, p, generator=rng), torch.randn(b, k, p, generator=rng) * .05,
         torch.randn(b, k, a, generator=rng) * .05, torch.rand(b, k, generator=rng),
     )
-    with torch.random.fork_rng():
-        torch.manual_seed(139)
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(139)
         judge = ComplexJudge(cfg).eval()
     return judge, mol, spec, phys
 
