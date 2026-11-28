@@ -586,7 +586,7 @@ def run_stage2_v7(
         if hasattr(fwd_cascade, "_can_flex_dag"):
             fwd_cascade._can_flex_dag = lambda _dev: False
 
-    from casmi.isoformer.fp_sidecar import build_fp_sidecar
+    from casmi.isoformer.fp_sidecar import FpSidecar, build_fp_sidecar
     from casmi.isoformer.kaggle_serve import configure_fp16
     from casmi.isoformer.library_data import LibrarySidecar
     from casmi.isoformer.library_live import build_live_library, hybrid_binding
@@ -927,7 +927,9 @@ def run_stage2_v7(
         s2_rep = {"scored": False}
         if s2_dir is not None:
             ranker = Stage2V5Ranker(s2_dir)
-            s2_scores = ranker.score_frame(panel, acq_queries)
+            s2_scores = ranker.score_frame(
+                panel, acq_queries, fp_sidecar=FpSidecar(fp_dir) if ranker.uses_graph else None,
+            )
             panel = panel.with_columns(pl.Series("stage2_v5_score", s2_scores), pl.Series("score", s2_scores))
             s2_rep = {
                 "scored": True,

@@ -23,6 +23,7 @@ import numpy as np
 import polars as pl
 
 from casmi import compile_cache, receipt, usage
+from casmi.stage2_v5.features import GRAPH_PREFIX, masked_graph_features
 from scripts.compset_align.read import _rhos
 from scripts.four_engine_regime import fusion
 from scripts.frontier_autopsy.ranking import Layout, values
@@ -148,6 +149,8 @@ def _block_gain_summary(boosters: list[lgb.Booster], names: tuple[str, ...]) -> 
             b = "treecross"
         elif n.startswith("writer_"):
             b = "writer"
+        elif n.startswith(GRAPH_PREFIX):
+            b = "structural_consensus"
         elif n.startswith("s1_"):
             b = "stage1_shelf"
         elif n.startswith("cap_"):
@@ -243,11 +246,13 @@ def fit_oof_panel(
         use_nnp = arm != "noprov" and non_np_share > 0.0
         use_wd = writer_drop_share > 0.0 and not swap_clean
 
+        wd_graph = masked_graph_features(cache, floors) if use_wd else None
         if use_nnp or use_wd:
             w_orig = np.where(member_q[q_idx[tr_ix]], 1.0 - non_np_share, 1.0) if use_nnp else np.ones(len(tr_ix), dtype=np.float64)
             w_tr_parts: list[np.ndarray] = [w_orig * (1.0 - writer_drop_share) if use_wd else w_orig]
             if use_wd:
-                X_tr_parts.append(drop_writer_features(X[tr_ix], spec))
+                graph = wd_graph[tr_ix] if wd_graph is not None else None
+                X_tr_parts.append(drop_writer_features(X_tr_parts[0], spec, graph=graph))
                 y_tr_parts.append(y_all[tr_ix])
                 g_tr_parts.append(tr_groups)
                 w_tr_parts.append(w_orig * writer_drop_share)
@@ -264,7 +269,8 @@ def fit_oof_panel(
                     g_tr_parts.append(mem_groups)
                     w_tr_parts.append(w_copy * (1.0 - writer_drop_share) if use_wd else w_copy)
                     if use_wd:
-                        X_tr_parts.append(drop_writer_features(X_cleared, spec))
+                        graph = wd_graph[mem_ix] if wd_graph is not None else None
+                        X_tr_parts.append(drop_writer_features(X_cleared, spec, graph=graph))
                         y_tr_parts.append(y_all[mem_ix])
                         g_tr_parts.append(mem_groups)
                         w_tr_parts.append(w_copy * writer_drop_share)
