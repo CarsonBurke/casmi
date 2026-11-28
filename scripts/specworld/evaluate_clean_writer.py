@@ -29,6 +29,9 @@ KEY = ("qid", "metric_key")
 FIT_FORMAT = "casmi-writer-v5-v4-fit-v1"
 DECODE_FORMAT = "casmi-writer-v5-v4-blind-decode-v1"
 ISSUE_FORMAT = "casmi-writer-v5-v4-blind-issue-v1"
+ISSUE_BEFORE_QID_NORMALIZATION = {
+    "bytes": 38346, "sha256": "d3d3ad1f0cbc0a54409c4889fb177b345f2883e778adce7044c59dd654499e00",
+}
 NP_V7 = Path("data/tmp/specworld_substructure_v7_20261127/eval/queries.parquet")
 NP_V7_SHA = "2814ec5ae1026023beb0617b750f2dec888b6f648813c4521bbf9aa318344cb5"
 W1_PREP_SHA = "b4fccbbd93b8b9f72ab9168f347c8eb484fb795e250b6826007cd4b7ac609a2d"
@@ -465,7 +468,9 @@ def _rank_queries(qids, ids, done, scores, predicted, resolve):
 
 def _stage(inputs: Inputs, root: Path, filename: str, fmt: str) -> dict:
     meta = _open_json(inputs, root / filename)
-    if meta.get("format") != fmt or meta.get("source") != receipt.file_digest(Path(__file__)):
+    source = meta.get("source")
+    known_issuance = fmt == ISSUE_FORMAT and source == ISSUE_BEFORE_QID_NORMALIZATION
+    if meta.get("format") != fmt or not (known_issuance or source == receipt.file_digest(Path(__file__))):
         raise ValueError(f"{filename} uses another writer evaluator")
     return meta
 
@@ -578,8 +583,8 @@ def _baseline(inputs: Inputs, panel: str, truth: pl.DataFrame) -> tuple[pl.DataF
     from scripts.specworld.substructure_nominate_w1 import truth_rows
 
     if panel == "np500-k128":
-        native = pl.read_parquet(_bound(inputs, NP_V7, NP_V7_SHA),
-                                 columns=[*QUERY, "r128", "legacy_retained"]).filter(pl.col("panel") == panel)
+        native = (pl.read_parquet(_bound(inputs, NP_V7, NP_V7_SHA), columns=[*QUERY, "r128", "legacy_retained"])
+                  .filter(pl.col("panel") == panel).with_columns(pl.col("qid", "bag_id").cast(pl.Int64)))
         if (len(native) != len(truth) or native.select(QUERY).is_duplicated().any()
                 or native.join(truth.select(QUERY), on=QUERY, how="anti").height
                 or native.filter(~pl.col("r128").is_in([0., 1.])).height):
@@ -591,7 +596,9 @@ def _baseline(inputs: Inputs, panel: str, truth: pl.DataFrame) -> tuple[pl.DataF
     directory, stamp = NOMINATION[panel]
     root = ROOT / directory
     signed = _open_json(inputs, root / "score/nomination.json", stamp)
-    v7 = pl.read_parquet(_bound(inputs, root / "score/nominations.parquet", signed["nominations"]))
+    v7 = pl.read_parquet(_bound(inputs, root / "score/nominations.parquet", signed["nominations"])).with_columns(
+        pl.col("qid", "bag_id").cast(pl.Int64),
+    )
     if (signed["limit"] != 512 or signed["queries"] != len(truth)
             or v7.join(truth.select(QUERY), on=QUERY, how="anti").height):
         raise ValueError("fixed V7 K512 roster changed")
@@ -602,10 +609,11 @@ def _baseline(inputs: Inputs, panel: str, truth: pl.DataFrame) -> tuple[pl.DataF
         from scripts.specworld.substructure_nominate_h1 import archive
 
         roles, legacy = archive(inputs)
-        if not roles.select(QUERY).sort("qid").equals(truth.select(QUERY).sort("qid")):
+        native_roles = roles.select(QUERY).with_columns(pl.col("qid", "bag_id").cast(pl.Int64)).sort("qid")
+        if not native_roles.equals(truth.select(QUERY).sort("qid")):
             raise ValueError("legacy H1 archived query roster changed")
         legacy = legacy.rename({"key": "metric_key"})
-    left = truth_rows(legacy.filter("ok"), truth, pl.col("rank") + 1)
+    left = truth_rows(legacy.filter("ok").with_columns(pl.col("qid").cast(pl.Int64)), truth, pl.col("rank") + 1)
     right = truth_rows(v7, truth, pl.col("source_rank") + 128)
     scope = "archived legacy K128 + masked V7 K512" if panel == "w1" else "archived legacy K128 + V7 K512"
     return pl.concat((left, right.join(left, on=KEY, how="anti"))), scope
