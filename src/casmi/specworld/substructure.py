@@ -6,9 +6,12 @@ import torch
 from torch import nn
 
 from casmi.chem import ELEMENTS, MORGAN_BITS
+from casmi.inverse.fingerprint import FP_MORGAN, FP_PAIR
 from casmi.spec2fp.odds import bit_loss
-from casmi.specworld.contracts import SpecAnalogBatch, SpecWorldConfig
+from casmi.specworld.contracts import SpecAnalogBatch, SpecAnalogState, SpecWorldConfig
 from casmi.specworld.trunk import SpecAnalogTrunk
+
+EXPANDED_FINGERPRINT_BITS = MORGAN_BITS + FP_MORGAN + FP_PAIR
 
 
 def unpack_bits(packed: torch.Tensor) -> torch.Tensor:
@@ -82,3 +85,41 @@ class SubstructureTrunk(SpecAnalogTrunk):
         _, prior, residual = self(spec, formula, unpack_bits(donor_packed))
         prior_loss, posterior_loss = bit_loss(prior, residual, unpack_bits(target))
         return prior_loss, posterior_loss
+
+
+class FrozenSubstructure(SpecAnalogTrunk):
+    """Measured-spectrum and formula Bernoulli posterior over signed fingerprint bits."""
+
+    def __init__(self, cfg: SpecWorldConfig, n_adducts: int):
+        super().__init__(cfg, n_adducts=n_adducts)
+        d = cfg.d_model
+        self.formula = nn.Linear(len(ELEMENTS), d, bias=False)
+        self.bit_predictor = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 2 * d), nn.SiLU(),
+                                           nn.Linear(2 * d, EXPANDED_FINGERPRINT_BITS))
+        self.register_buffer("calibration", torch.tensor([1., 0.]))
+
+    def encode(self, spec: SpecAnalogBatch, *, with_analog=False) -> tuple[SpecAnalogState, SpecAnalogState]:
+        """Return the query-only state and optional analog-context state from one query pass."""
+        encoded = self._encode_query(spec)
+        query = self._contextualize(spec, encoded, with_analog=False)
+        has_analog = spec.analog_peak_mz is not None or spec.analog_atom_mask is not None
+        context = self._contextualize(spec, encoded) if with_analog and has_analog else query
+        return query, context
+
+    def bit_logits(self, query: SpecAnalogState, formulas: torch.Tensor) -> torch.Tensor:
+        context = query.h_query[:, None] if formulas.ndim == 3 else query.h_query
+        return self.bit_predictor(context + self.formula(torch.log1p(formulas.float()))).float()
+
+    def probabilities(self, query: SpecAnalogState, formulas: torch.Tensor) -> torch.Tensor:
+        """Read out one or many formula hypotheses per spectrum from the query-only state."""
+        return (self.bit_logits(query, formulas) * self.calibration[0] + self.calibration[1]).sigmoid()
+
+    def logits(self, spec: SpecAnalogBatch, formulas: torch.Tensor):
+        query, _ = self.encode(spec)
+        return self.bit_logits(query, formulas)
+
+    def forward(self, spec: SpecAnalogBatch, formulas: torch.Tensor | None = None, *, with_analog=False):
+        if formulas is None:
+            return super().forward(spec)
+        query, state = self.encode(spec, with_analog=with_analog)
+        return state, self.probabilities(query, formulas)

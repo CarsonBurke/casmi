@@ -127,7 +127,7 @@ def _rows(split, queries, rollout, cap, blocked, incumbent=None):
 
 
 def _sample_split(writer, generator, trunk, payload, store, split, queries, args,
-                  blocked=frozenset(), incumbent=None):
+                  blocked=frozenset(), incumbent=None, *, condition=None):
     timings = []
     rng = torch.Generator(device="cuda").manual_seed(args.seed)
     # Warm the full batch path on an independent random tape.
@@ -144,11 +144,12 @@ def _sample_split(writer, generator, trunk, payload, store, split, queries, args
         inputs = SpecAnalogBatch(*to_cuda(spectra))
         if record:
             encoding_start.record()
-        spec = trunk(inputs)
+        menus = [q.formulas for q in batch]
+        spec, kwargs = (trunk(inputs), {}) if condition is None else condition(trunk, inputs, menus)
         if record:
             encoded.record()
         began = time.perf_counter()
-        rollout = generator.sample(spec, [q.formulas for q in batch], draws=max(PREFIXES), generator=random)
+        rollout = generator.sample(spec, menus, draws=max(PREFIXES), generator=random, **kwargs)
         return rollout, (time.perf_counter() - began) * 1000
 
     compute(warm, warm_rng, False)
@@ -266,17 +267,22 @@ def sample(args, scope):
             queries = [Query(q, tuple(s), (f,)) for q, s, f in rows.select("qid", "scans", "formula").iter_rows()]
             result[split] = _sample_split(writer, generator, trunk, payload, raw, split, queries, args, blocked, incumbent)
             print(json.dumps({split: result[split]}), flush=True)
-    role_path = args.out / "training-queries.parquet"
-    pl.concat(selected_roles).write_parquet(role_path)
-    stamp = receipt.receipt(input_paths, {
+    config = {
         "format": FORMAT, "draws": max(PREFIXES), "issue_cap": args.issue_cap,
         "seed": args.seed, "batch_size": args.batch_size, "fit_binding": payload["fit_binding"],
         "max_scans": payload["max_scans"], "max_peaks_per_scan": payload["max_peaks"],
         "fit_queries": len(selected_roles[0]), "calibration_queries": len(selected_roles[1]),
         "deduplicated_against_judge_catalogue": judge_plan is not None,
-    })
-    if stamp["inputs"]["generator_checkpoint"] != digest:
-        raise ValueError("checkpoint changed during rollout sampling")
+    }
+    _write_rollouts(args, scope, ledger, selected_roles, result, input_paths, config, {"generator_checkpoint": digest})
+
+
+def _write_rollouts(args, scope, ledger, selected_roles, result, input_paths, config, pinned):
+    role_path = args.out / "training-queries.parquet"
+    pl.concat(selected_roles).write_parquet(role_path)
+    stamp = receipt.receipt(input_paths, config)
+    if any(stamp["inputs"][name] != digest for name, digest in pinned.items()):
+        raise ValueError("bound rollout input changed during sampling")
     stamp["outputs"] = {
         "generator_rollouts": receipt.file_digest(ledger), "training_queries": receipt.file_digest(role_path),
     }
@@ -330,40 +336,65 @@ def _editor_reference(args, generator_proof):
 
 
 def _train_scaffold_reference(proof):
-    """Resolve the actual V4 packed target spellings, reusing the corpus scaffold table where exact."""
-    from casmi.cache import CACHE, cached_values
-    from scripts.bench import refit_rank_data
-    from scripts.specworld.physics_data import AUDIT, V4_CORPUS
+    binding = proof["config"]["fit_binding"]
+    if proof["config"].get("generator") == "gen-v3-discrete-bridge":
+        from scripts.specworld.flow_data import FlowData
+
+        options = ("max_scans", "max_peaks", "max_analogs", "analog_peaks")
+        flow = FlowData(**{name: binding[name] for name in options})
+        if binding != flow.binding:
+            raise ValueError("training scaffold comparison must use the signed copy-clean graph roster")
+        return packed_fit_scaffolds(flow.graph_data.source, flow.fit, binding["flow_gradient_owners"],
+                                    Path(__file__).with_name("flow_data.py"))
+
     from scripts.specworld.train_generator import open_data
 
     data = open_data()
-    if proof["config"]["fit_binding"] != data.binding:
+    if binding != data.binding:
         raise ValueError("training scaffold comparison must use the generator's signed fit population")
-    fit = data.source.members[data.fit].select("mol_id", "row").sort("mol_id")
-    if fit.height != data.binding["fit_owners"] or fit["mol_id"].n_unique() != fit.height:
-        raise ValueError("signed training scaffold reference has missing or repeated owners")
+    return packed_fit_scaffolds(data.source, data.fit, data.binding["fit_owners"],
+                                Path(__file__).with_name("train_generator.py"))
 
-    audit = signed(check_unsealed(AUDIT), data.binding["audit"])
+
+def signed_packed_drawings(source):
+    from scripts.specworld.physics_data import AUDIT, V4_CORPUS
+
+    audit = signed(check_unsealed(AUDIT), source.binding["audit"])
     audit_proof = json.loads(audit.read_text())
-    manifest = signed(check_unsealed(V4_CORPUS / "manifest.json"), data.binding["corpus"])
+    manifest = signed(check_unsealed(V4_CORPUS / "manifest.json"), source.binding["corpus"])
     corpus_proof = json.loads(manifest.read_text())
     members = signed(check_unsealed(V4_CORPUS / "members.parquet"), audit_proof["fit_binding"]["members"])
-    archive = signed(check_unsealed(SCAFFOLD_ARCHIVE), SCAFFOLD_ARCHIVE_DIGEST)
-    representatives = signed(check_unsealed(REPRESENTATIVES), audit_proof["inputs"][str(REPRESENTATIVES)])
-    packed = check_unsealed(data.source.packed.parent / "smiles.parquet")
+    packed = check_unsealed(source.packed.parent / "smiles.parquet")
     signed(packed, corpus_proof["inputs"][str(packed.relative_to(Path("data").resolve()))])
     inputs = {
         "train_role_audit": audit,
         "train_corpus_receipt": manifest,
         "train_signed_members": members,
+        "train_packed_drawings": packed,
+    }
+    return packed, inputs, audit_proof
+
+
+def packed_fit_scaffolds(source, indices, expected_owners, role_builder):
+    """Resolve a signed gradient roster against its exact packed target spellings."""
+    from casmi.cache import CACHE, cached_values
+    from scripts.bench import refit_rank_data
+
+    fit = source.members[indices].select("mol_id", "row").sort("mol_id")
+    if fit.height != expected_owners or fit["mol_id"].n_unique() != fit.height:
+        raise ValueError("signed training scaffold reference has missing or repeated owners")
+
+    packed, inputs, audit_proof = signed_packed_drawings(source)
+    archive = signed(check_unsealed(SCAFFOLD_ARCHIVE), SCAFFOLD_ARCHIVE_DIGEST)
+    representatives = signed(check_unsealed(REPRESENTATIVES), audit_proof["inputs"][str(REPRESENTATIVES)])
+    inputs.update({
         "train_corpus_scaffold_archive": archive,
         "train_corpus_representative_drawings": representatives,
-        "train_packed_drawings": packed,
         "train_archive_builder": check_unsealed(archive.with_name("lookups.py")),
         "train_archive_scaffold_function": check_unsealed(archive.with_name("sweep.py")),
         "train_runtime_scaffold_function": check_unsealed(Path(refit_rank_data.__file__)),
-        "train_role_builder": check_unsealed(Path(__file__).with_name("train_generator.py")),
-    }
+        "train_role_builder": check_unsealed(role_builder),
+    })
     same_drawing = pl.col("representative").eq(pl.col("smiles")).fill_null(False)
     roster = (
         fit.lazy()

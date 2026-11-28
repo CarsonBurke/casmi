@@ -4146,6 +4146,28 @@ and development consume those roles directly from the signed arrays and the
 existing archive. Job 28232 generated the audit without a new index or peak
 store. [Flow experiment](experiments/2026-11-27_specworld_gen-v2-flow.md)
 
+`data/cache/specworld_v4_bond_order_v1/` is the packed graph bond-order sidecar
+for `scripts.specworld.discrete_data` and gen-v3. It stores sorted distinct
+packed drawing rows from the copy-clean V4 fit and internal held roles, plus a
+native-edge CSR offset, one uint8 integral order per bond, and a representable
+drawing mask. The manifest binds the V4 corpus, copy closure, gradient and held
+roles, signed graph arrays, builder, and output SHA-256. The builder uses packed
+atoms and bonds and Kekulizes each aromatic drawing once. It reads no SMILES
+table and stores no duplicate endpoints. The expected payload is about 10 MiB.
+[Discrete generator experiment](experiments/2026-11-27_specworld_gen-v3.md)
+
+`data/tmp/specworld_gen_v3_20261127/posterior-fit/` holds the signed, frozen
+8,192-bit substructure posterior for `scripts.specworld.train_discrete`.
+`scripts.specworld.discrete_posterior fit` builds `ema.pt` and
+`posterior-receipt.json` from the existing resident measured peaks, packed
+fingerprints and V4 copy closure. The receipt binds 232,490 gradient owners,
+3,072 calibration keys and 1,024 audit keys to their acquisitions and source
+digests. `posterior-profile/profile.json` records the optimizer profile and
+`posterior-fit/resources.jsonl` records the scoped fit metrics. The checkpoint
+is under 30 MiB. The live generator uses the same trunk encoding for the
+fingerprint posterior and observed analog peak-shift state.
+[Guarded fit and profile](experiments/2026-11-27_specworld_gen-v3.md)
+
 `data/tmp/specworld_generator_20261127/` holds the signed V4 generator assay.
 `profile/profile.json` is the warm 5090 update profile (about 30 KiB).
 `fit/{generator.pt,train.json}` holds the first phase's 19 MiB selected EMA and

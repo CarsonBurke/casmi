@@ -1,0 +1,25 @@
+---
+idea: structure-prior-pretraining
+title: Pretrain a whole-graph generator on spectrum-free structures
+status: open
+since: 2026-11-28
+pitch: Pretrain whole-graph topology on admitted spectrum-free structures, then learn how measured spectra select among formula-compatible graphs.
+---
+
+# Pretrain a whole-graph generator on spectrum-free structures
+
+## Claim
+
+Every molecular structure supplies supervision for its complete bond and charge configuration. A formula-conditioned graph denoiser can learn connectivity, ring construction, and valence from far more structures than have measured spectra. Supervised fine-tuning then learns which of those configurations explain the spectrum and its admitted analogs. The denoiser predicts over all heavy-atom pairs, so the pretraining corpus teaches reusable chemistry without imposing a candidate catalogue or edit menu at inference.
+
+## 2026-11-28 design and deciding read
+
+The measured-only [AR control](../experiments/2026-11-27_specworld_gen-ar-v1.md) reached 1.14% and 2.05% exact W1-disjoint recall at K16 and K48. V5 reached 59.68% and 64.46% on the same comparison. Gen-v3 reached 5 raw and 10 projected exact hits at K16 on the [locked development panel](../experiments/2026-11-27_specworld_gen-v3.md). These reads motivate isolating structure exposure. V5 also differs in representations, conditioning, and training recipe.
+
+Reuse the exact packed graph reader and Kekulé labels for the signed copy-clean 236,586-owner population. Train from scratch with the formula as the only condition and the same categorical mask/corruption objective. Compare a continuation pretrained on this measured-owner graph roster with an expanded-roster continuation at matched graph token budgets. Give both the same supervised measured-spectrum fine-tuning, frozen posterior, dropout, selection, and stopping rules. Keep the prior-only checkpoints and the measured-only control. Read the measured-only control at the same paired spectral dose and at equal useful compute. This separates additional structural diversity from extra graph optimization and from the compute allocation between phases.
+
+The first expansion candidate is the documented 391,095-row measured-free COCONUT/LOTUS representative pool in `data/tmp/simdata_20261124/pool-v2/np-catalogue.parquet`. Requalify its physical row identities against the current V4 normalized keys, blocked owners, and copy closure. Exclude the complete internal selection and locked keys and their copy roots before any graph objective. Open only admitted source rows and require a digest-bound zero-exposure witness covering all embargoes while H2 remains sealed. Use a separately signed structure-only selection roster to stop the prior fit. The existing aligned prior pack deliberately adds catalogued evaluation truths, so it requires a newly qualified source view.
+
+The deciding comparison is paired K16 on the fixed locked development roster after plateau. Read raw connectivity, exact formula validity, and exact-key reach ahead of repair, and then the same projected metrics and total latency. Use a shuffled-spectrum control for the fine-tuned writer to check that any exact-reach gain depends on spectral evidence. Check prior-only samples and scaffold-disjoint exact hits to distinguish a generalizing chemical prior from a roster memorization effect. Require improvement in raw graph validity and spectrum-conditioned exact reach at fixed inference cost. Reserve a fixed unused subset of the remaining locked owners for confirmation. W1, NP500, and z_np remain sealed during these development reads.
+
+## Attempts
