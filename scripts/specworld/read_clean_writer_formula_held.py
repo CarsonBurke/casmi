@@ -17,7 +17,7 @@ from scripts.editsearch.c3_evolve import _sealed_directory
 from scripts.frag_physics.roster import Inputs
 from scripts.specworld.evaluate_clean_writer import SCORE_SHA
 from scripts.specworld.fit_clean_writer_incumbent import CAP, EVIDENCE, ISSUE, ISSUE_SHA, ISSUED, append_clean
-from scripts.specworld.fit_union_incumbent_plus import ARCHIVE, ARCHIVE_SHA
+from scripts.specworld.fit_union_incumbent_plus import ARCHIVE, ARCHIVE_SHA, RECIPE
 from scripts.specworld.read_union_incumbent import DRAW, KEY, ROOT, _artifact, _read
 from scripts.specworld.read_union_incumbent_transfer import PANEL_COUNTS, SHELF_FORMAT
 from scripts.specworld.score_clean_writer_incumbent import FORMAT as CANONICAL_FORMAT
@@ -34,6 +34,7 @@ TRANSFERS = {
 FORMULA_SCOPE = {"h1-k128": "archived_h1_k128", "np500-table": "archived_known_truth_formula"}
 FORMAT = "casmi-clean-writer-formula-held-read-v1"
 OWNER = ("qid", "bag_id")
+PREFLIGHT_SHA = "4949e11d113d9d00962b8c99d0be40d1eba5abb203870fbb4803bd39cd3e34fc"
 
 
 def _receipt_binding(inputs: Inputs, source: Path, manifest: dict) -> None:
@@ -91,8 +92,26 @@ def _key_scores(rows: pl.DataFrame, raw_scores: np.ndarray) -> pl.DataFrame:
     return rows.select(*KEY).with_columns(score=pl.Series(raw_scores)).group_by(KEY).agg(pl.col("score").max()).sort(KEY)
 
 
-def run(data: Path, panel: str, canonical: Path, predictor: Path, out: Path) -> dict:
-    from scripts.specworld.fit_clean_writer_formula import load_predictor
+def _predictor(path: Path, inputs: Inputs, kind: str):
+    if kind == "formula":
+        from scripts.specworld.fit_clean_writer_formula import load_predictor
+
+        return load_predictor(path, inputs)
+    from casmi.stage2_v5.clean_writer_features import FEATURE_VERSION
+    from casmi.stage2_v5.serve import Stage2V5Ranker
+
+    manifest = _read(inputs, path / "preflight.json", PREFLIGHT_SHA)
+    for name in ("ranker/stage2_v5.json", "ranker/model.txt"):
+        _artifact(inputs, path, manifest, name)
+    ranker = Stage2V5Ranker(path / "ranker")
+    if (manifest["format"] != "casmi-clean-writer-fixed-np500-preflight-v1"
+            or manifest["recipe"] != RECIPE or len(ranker.spec.names) != 123
+            or list(ranker.spec.names) != manifest["features"] or ranker.feature_extension != FEATURE_VERSION):
+        raise ValueError("expected the exact query-centered release-recipe diagnostic export")
+    return ranker.score_frame
+
+
+def run(data: Path, panel: str, canonical: Path, predictor: Path, out: Path, predictor_kind: str = "formula") -> dict:
 
     data, canonical, predictor, out = map(check_unsealed, (data, canonical, predictor, out))
     inputs = Inputs()
@@ -140,7 +159,7 @@ def run(data: Path, panel: str, canonical: Path, predictor: Path, out: Path) -> 
         if queries["truth_key"].is_in(train_queries["truth_key"].implode()).any():
             raise ValueError("held transfer truth overlaps the W1 evaluation-ranker training keys")
         queries = queries.with_columns(w1_family_seen=pl.col("family").is_in(train_queries["family"].implode()))
-        evaluate = load_predictor(predictor, inputs)
+        evaluate = _predictor(predictor, inputs, predictor_kind)
         context = queries.select("qid", *ACQ_CONTEXT_COLS)
         candidate = _key_scores(rows, evaluate(rows, context))
         controls = {"all_w1_incumbent": archive_scores}
@@ -164,6 +183,7 @@ def run(data: Path, panel: str, canonical: Path, predictor: Path, out: Path) -> 
         result = {
             "format": FORMAT, "panel": held_panel, "blind_writer_panel": blind_panel,
             "incumbent_formula_scope": FORMULA_SCOPE[held_panel], "diagnostic_only": True,
+            "predictor_kind": predictor_kind,
             "description": "Blind clean Writer append to original historical candidate geometry.",
             "rows": {"parent": len(parent), "issued_clean_k16": len(evidence), "new_clean_keys": added,
                      "shared_clean_keys": len(evidence) - added, "scored": len(rows)},
@@ -180,6 +200,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--panel", choices=tuple(SHELVES), required=True)
+    parser.add_argument("--predictor-kind", choices=("formula", "query-centered-preflight"), default="formula")
     for name in ("canonical", "predictor", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     result = run(**vars(parser.parse_args()))
