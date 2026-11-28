@@ -282,21 +282,35 @@ def whole(prep, encoded, out):
         ids = catalogue.identities(group)
         count = group.stop - group.start
         drawings += count
-        slopes = np.concatenate([weights[query_index[b["panel"], b["qid"]], [0, 3]] for b in bags])
+        slopes = np.concatenate([weights[query_index[b["panel"], b["qid"]]] for b in bags])
         fp = catalogue.store.fp[group.start:group.stop]
-        score, _ = formula_geometry(fp, None, slopes)
+        geometry, raw = formula_geometry(fp, None, slopes)
+        lanes = geometry.reshape(count, len(bags), len(METHODS))
+        raw_lane = METHODS.index("formula_odds")
+        lanes[:, :, raw_lane] = raw.reshape(count, len(bags), len(METHODS))[:, :, raw_lane]
         for i, b in enumerate(bags):
             t = b["truth_row"]
             truth = int(ids[t - group.start]) if t is not None and t >= group.start else -1
-            primary = rank_slice(score[:, 2 * i], ids, group.reps, truth)
-            bare = rank_slice(score[:, 2 * i + 1], ids, group.reps, truth)
-            rows.append(result_row(b, count, *primary, bare))
+            scores = {method: rank_slice(lanes[:, i, j], ids, group.reps, truth)
+                      for j, method in enumerate(METHODS)}
+            row = result_row(b, count, *scores["swap_projected"], scores["no_analog"])
+            for method in ("geometry", "formula_odds", "swap_centered"):
+                controls = result_row(b, count, *scores[method])
+                row.update({f"{method}_{k}": controls[k] for k in ("r48", "r128", "rr")})
+            rows.append(row)
     if drawings != 8261601 or len(rows) != 3390:
         raise ValueError("signed whole-slice roster changed")
-    table = pl.DataFrame(rows)
+    table = pl.DataFrame(rows, infer_schema_length=None).with_columns(
+        pl.col([f"{m}_{k}" for m in ("geometry", "formula_odds", "swap_centered")
+                for k in ("r48", "r128", "rr")]).fill_null(0)
+    )
     out.mkdir(parents=True, exist_ok=True)
     table.write_parquet(out / "queries.parquet")
-    result = {"drawings": drawings, "whole_slice": compare_recall(table), "wall_s": time.perf_counter() - started}
+    result = {
+        "drawings": drawings, "whole_slice": compare_recall(table),
+        "paired_readouts": table.group_by("panel").agg(pl.col("^.*_(r48|r128|rr)$").mean()).to_dicts(),
+        "wall_s": time.perf_counter() - started,
+    }
     (out / "whole.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result), flush=True)
 
