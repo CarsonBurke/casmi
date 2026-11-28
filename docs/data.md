@@ -4070,3 +4070,20 @@ benchmark.
 `reedit/` stores the 528 blind top-draft selections, their registered drawn-graph row IDs, and 32 token draws per draft (2.7 MiB). The per-query ledger and summary compare them with W1 one-shot continuation. [Re-edit driver](../scripts/specrefine/reedit.py)
 
 `data/tmp/specrefine_rl_20261127/v2/` holds the exact-hit reward revision. `grpo/run.json` binds the guarded inputs and objective, and `grpo/best.pt` contains the 234 MiB checkpoint after the measured sampled-KL gate. `eval` stores three treatment tapes and references the existing frozen SFT menus. `recall.json` is the paired exact-key read against the original SFT tapes, and `recall_parity.json` reproduces the original v1 recall counts as a check of the targeted-key reader. [V2 experiment](experiments/2026-11-27_specrefine-rl_grpo-v2.md) · [Recall reader](../scripts/specrefine/read_recall.py)
+
+### SpecWorld HybridFragPhysics component test
+
+`data/tmp/specworld_physics_20261127/` holds the 27 kB GPU profile
+and 871 kB fit checkpoint and receipt. Build with
+`python -m scripts.specworld.train_physics`. The isolated adapter fit
+uses 48,000 measured owner visits from the signed V4 role set.
+`scripts.specworld.physics_data` reads existing packed graph, exact
+formula, 0–2-cut fragment and raw acquisition arrays. It creates no
+derived persistent graph or fragment store.
+[Experiment record](experiments/2026-11-27_specworld_physics-v1.md)
+
+`eval/` (16.71 MB) contains one drawing score table and one query rank
+table per registered panel, plus `report.json`. The 464,268 candidate
+rows replay 1,750,180 physical candidate–scan pairs. The report binds
+the final EMA, signed packed/source inputs, archived Forward-v4.0
+scores, exact-only and hybrid reads, and the .095 swap gate.
