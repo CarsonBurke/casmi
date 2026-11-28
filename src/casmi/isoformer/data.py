@@ -575,17 +575,16 @@ def precompute_peak_bag_cpu(
     ann_table_t: torch.Tensor | None = None
     cand_ann_idx_t: torch.Tensor | None = None
     if compute_ann and adduct_carrier is not None:
-        nu = v["m_formulas"].numpy().astype(np.int64, copy=False)
+        nu = v["m_formulas"].numpy()[:min(n_mols, shape.mols)].astype(np.int64, copy=False)
         f_all = v["formulas"].numpy()
         M_cap = shape.mols
         E_el = f_all.shape[1]
         mol_fvec_cpu = np.zeros((M_cap, E_el), dtype=np.int16)
-        ustart = np.cumsum(nu) - nu
-        for m in range(min(n_mols, M_cap)):
-            cnt = int(nu[m])
-            if cnt > 0:
-                st = int(ustart[m])
-                mol_fvec_cpu[m] = f_all[st : st + cnt].max(axis=0)
+        present = np.flatnonzero(nu > 0)
+        if present.size:
+            ends = nu.cumsum()
+            starts = (ends - nu)[present]
+            mol_fvec_cpu[present] = np.maximum.reduceat(f_all[:ends[-1]], starts, axis=0)
 
         cand_mol_cpu = u.mol[:, None, :].expand(U, K_mem, C).reshape(B_q, C).numpy()
         cand_valid_cpu = u.live.reshape(B_q, C).numpy()
@@ -605,22 +604,17 @@ def precompute_peak_bag_cpu(
             vp = np.flatnonzero(bag_valid[b])
             ls_arr = bag_scan_idx[b, vp]
             uniq_ls = np.unique(ls_arr)
-            vc = np.flatnonzero(cand_valid_cpu[b])
-            f_groups: dict[bytes, tuple[np.ndarray, list[int]]] = {}
-            for c_idx in vc:
-                m_idx = int(cand_mol_cpu[b, c_idx])
-                if m_idx < 0 or m_idx >= M_cap:
-                    continue
-                fv = mol_fvec_cpu[m_idx]
+            mol_ids = cand_mol_cpu[b]
+            vc = np.flatnonzero(cand_valid_cpu[b] & (mol_ids >= 0) & (mol_ids < M_cap))
+            formulas = mol_fvec_cpu[mol_ids[vc]]
+            _, first, group = np.unique(formulas, axis=0, return_index=True, return_inverse=True)
+            order = np.argsort(group, kind="stable")
+            offsets = np.r_[0, np.bincount(group, minlength=len(first)).cumsum()]
+            for f_idx in np.argsort(first):
+                fv = formulas[first[f_idx]]
                 fb = fv.tobytes()
-                if fb not in f_groups:
-                    f_groups[fb] = (fv, [int(c_idx)])
-                else:
-                    f_groups[fb][1].append(int(c_idx))
-
-            for fb, (fv, c_list) in f_groups.items():
                 fv64 = fv.astype(np.int64)
-                c_arr = np.asarray(c_list, dtype=np.int64)
+                c_arr = vc[order[offsets[f_idx]:offsets[f_idx + 1]]]
                 for ls in uniq_ls:
                     ls_i = int(ls)
                     slot = int(scan_slot[b, ls_i])

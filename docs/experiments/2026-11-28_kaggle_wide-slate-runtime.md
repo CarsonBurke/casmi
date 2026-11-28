@@ -1,0 +1,203 @@
+---
+date: 2026-11-28
+line: kaggle
+arm: wide-slate-runtime
+status: running
+result: 'Ragged FP16 Forward took 31.67 s vs 61.13 s archived on 39,808 H1 candidate–scan pairs, with identical complete ranks. The 400-query physical T4 run is pending.'
+topics: speed, kaggle-serving, forward-model, shortlist
+scratch: data/tmp/kaggle_v8_20261128/runtime
+---
+
+## 2026-11-28: wide-slate-runtime (kaggle)
+
+Qualify an exact 512-candidate inference path over 400 queries with at most five formulas per query.
+
+Baseline and prediction
+
+- The archived 400-query, dual-T4 v7-fix run spent 9,796 s from Stage 1 start through guided retrieval and 841 s on legacy Stage 2. The 16-query physical T4 active-v7 run spent 270 s on the seven new Stage 2 engines. Local FP16 on the frozen H1 parent did not finish Forward-v4.0 within the 16-minute replay limit after E2E completed. See the active-v7 autopsy and the historical kernel profile.
+- Profile the archived Forward on a fixed H1 sample stratified by scan count. Carry each immutable candidate key and its ordered scan IDs into both executions. Score parity is same finite support, per-candidate log-likelihood and explained-fraction differences, and same within-query ordering within numerical ties. Use FP16 in both. Hold H2 sealed.
+- Forward baseline profile prediction: 60–300 GPU s, under 3 CPU minutes, 2.1 GiB anon minimum for Python/Torch and mapped stores, 3.5 GiB predicted peak, 5 GiB cap. The minimum GPU work is one graph encoding per packed molecule unit and one fragment/scan decode per real pair. Time input packing and GPU execution separately on this same sample. Physical T4 is unavailable on the local host.
+
+Ragged attention qualification
+
+- The Forward-v4.0 cascade can split only query positions into at most 64-slot tiles and continue to read each query's whole key run. The native CUDA CUTLASS path uses the same full within-run softmax and has shape-static offsets. The packed SDPA path is the reference on identical slots. Direct Triton `tl.dot` was dropped from this path after offline SM75 codegen showed FP32 scalar FMA in place of tensor cores.
+- The differential fixture uses unequal runs, a 549-slot long run, query-tile boundaries and padding. The gate is exact zeros on padding and `atol=.001`, `rtol=.002` on FP16 attention. Verify cold Inductor and CUDA graph replay on the 5090. Predicted cold CPU cost 5–45 s, GPU active time under 3 s, anon minimum 1.1 GiB for the test/runtime, estimated peak 1.7 GiB, and 2 GiB GPU cap. The kernel's minimum work is one QK and PV per attended pair and linear slot-state storage (approximately 1.2 MiB for the fixture's inputs and result).
+
+The native FP16 attention pass uses GPU-built run boundaries and CUTLASS
+variable-length attention. Compare eager and full-graph compiled model scores
+on the same H1 rows. Predict 30–65 s eager and 30–120 s with a cold compiler on
+the RTX 5090. Announce cold-start cost separately from packed inference once
+measured. Expected anon peak 3.5 GiB and VRAM peak 3 GiB. Single graph
+encoding and within-run attention over each real fragment remain the GPU floor.
+
+Prepare a 400-query W1 capacity roster from the existing timsTOF cell
+ledger, served formula order and immutable legacy rank. Use five formulas at
+most, up to 512 native candidates per query, no truth fields. Price the roster
+selection at 24–100 CPU s and 2.5 GiB anon, against one projected scan through
+the three candidate tables. Before building graph packs, measure exact
+candidate and scan counts and cache coverage. This cohort tests capacity.
+H1 on the archived parent tests implementation parity.
+
+- Job 28626 passed the FP16 differential, exact padding zeros and bitwise CUDA graph replay with Inductor fullgraph on the RTX 5090. Pytest took 8.05 s and job peak anon was 1.2 GiB. The pinned PyTorch 2.14.1+cu130 binary contains the `fmha_cutlassF_f16_aligned_64x64_rf_sm75` kernel with `HMMA.1688.F32` instructions. This verifies SM75 tensor-core code is present in the wheel. Physical T4 timing remains unmeasured.
+
+### Bounded Forward resident collation
+
+The native-order device matcher already has field-level parity in the guarded refit path. Test the live adapter with repeated molecule rows, overlapping scan groups across bounded pages and peak features enabled. Predict exact discrete fields and Float32 fields within 1e-7 of native collation. The analytic minimum is one shared scan table, three unique graph and scan tiles and one exact expansion/match per tile. The fixture needs under 2 GPU-s and under 2.5 GiB anon including compilation, with the first compile dominating wall and CPU time. Give a 4 GiB host cap and 2 GiB VRAM. Keep candidate scoring admission separate pending fixed-slate FP16 parity and a representative T4 benchmark.
+
+Compare the resident packed preprocessing route on the same 24 H1 queries.
+It gathers bounded pages of structure records, shares one scan table and runs
+exact peak matching in a compiled GPU graph. Predict 25–100 s including cold
+compile, 3.5 GiB anon and 4 GiB VRAM. The minimum stages each distinct graph
+once per page, each requested scan once across the roster and matches each
+real fragment/formula instance within its mass window. T4 FP64 throughput
+can reverse the local preprocessing benefit.
+
+The lazy whole-archive join exceeded the 4 GiB job limit (28629). Retain only
+per-query top-K winners per 65,536-row archive batch, verify keyed alignment
+before transferring scores by offset, and reduce those winners once. Updated
+prediction 30–110 CPU s and 2.4 GiB peak, with the same one-scan minimum.
+
+Repeat the existing 24-query, 39,808-pair Forward compilation with Inductor's
+`TORCHINDUCTOR_EMULATE_PRECISION_CASTS=1`. The default compilation can remove
+intermediate FP16 roundings. Predict this switch brings maximum absolute
+per-candidate log-likelihood error below .01 while holding all 24 top-four lists,
+from .02496 with default compilation. Preserve candidate order, model and batch
+shape. Expected cold cost 40–95 s wall, 2.5 GiB host anon and 1.5 GiB VRAM.
+The analytic floor is the same 372 packed-buffer transfers and one model read
+per real pair. This profile only addresses compile arithmetic on the RTX 5090.
+
+The first streamed attempt (28639) retained Arrow backing buffers for winners
+until concatenation and approached the same memory cap. Flush completed query
+groups to a temporary Parquet stream, retain only the tail query, and reopen the
+compacted winners. This bounds retained archive batch data to the overlapping
+query. The scratch file is removed on exit.
+
+28642 froze 400 W1 timsTOF queries at exactly 512 candidates each,
+1084 acquisitions, 555,008 candidate–scan pairs and 200,601 distinct drawings.
+322 queries use five formulas, and 78 use fewer. It peaked at 2.5 GiB anon.
+The roster is for capacity only and does not consume truth or H2. Build the
+matching graph/scan pack by gathering existing molecule records from the
+shared cache and preparing only missing drawings. The graph gathering has a
+floor of one read and one packed write per selected structure, plus one
+spectrum preparation per acquisition. Predict 1–6 CPU minutes (conditional
+on at least 95% cache hits), 2.5 GiB anon peak, and 0 GPU s. The store
+copy streams directly into disk mmaps.
+
+### Paired Forward read
+
+| Implementation | Wall s | Reserved GiB | Max absolute log-likelihood delta | Rank changes |
+|---|---:|---:|---:|---:|
+| Archived packed SDPA | 61.13 | 1.508 | Reference | Reference |
+| Shared scan cache and flat transfer, packed SDPA | 62.24 | 1.516 | 8.58e-6 | Top four identical |
+| Shared scan cache and CUTLASS ragged FP16 | 31.67 | 1.516 | 1.10e-5 | All ranks identical |
+| Full Forward Inductor, cold | 46.88 | 0.742 | .02496 | 102 rows moved by up to two ranks |
+
+The 24 H1 queries had 3,072 candidate keys and 39,808 candidate–scan pairs.
+All four ran FP16 on the RTX 5090 with the same ordered candidates and scans.
+All 24 top-four lists and the entire finite support were preserved. CUTLASS
+max explained-intensity delta was 1.79e-7. Separate jobs shared the GPU, so
+the wall comparison measures these runs and has no controlled timing interval.
+The CUDA stream intervals on the current packed fallback were 54.40 s for
+model/aggregation and 0.70 s for transfer. CPU packing took 8.07 s.
+The one-buffer change alone showed no clear wall-time gain.
+Profiles and scores are in `data/tmp/kaggle_v8_20261128/runtime/`.
+
+### Stage 1 and E2E changes
+
+The C3 launcher admits an inverse catalogue only when the overlay pins it
+and the database receipt matches. It mirrors candidate mass windows into
+local storage before the frozen handoff. Existing native and sparse cache
+fixtures, mirror failure tests, and six launcher admission checks passed in
+CPU job 28621. The expected 400-query mirror wall is 211–267 s, estimated
+from 54 of 92 shards under the archived mount I/O model. Stage 1 timings
+above are from the archived physical runs.
+
+The E2E reader admits intact 512-candidate lists. On the T4 fallback,
+candidate-axis attention reads the context candidates plus self using
+the existing mask. Peak-axis attention broadcasts the same per-query
+scan bias, avoiding a 512 MiB repeat at 512 candidates, eight heads and
+256 peaks. These changes preserve the full list in the comparative heads.
+
+- Job 28640 preserved 24 top-four lists, but fell short of the predicted .01
+  likelihood tolerance. The archive comparison had maximum absolute deltas
+  .02187 log-likelihood and .00012202 explained fraction, with 116 of 3,072
+  candidates moving by up to two ranks. Default whole-model compilation moved
+  102, with maxima .02496 and .00014896. Eager Forward with compiled CUTLASS
+  attention preserved all 3,072 ranks with .00001097 max likelihood error.
+  Precision-cast emulation took 32.07 s, 2.1 GiB job peak anon and .857 GiB
+  Torch reserved VRAM. The fused kernel remains the better-supported FP16 path
+  for fixed-slate parity.
+
+Test the resident preprocessing path with an eager model and native ragged
+attention so whole-model compile drift cannot mask preprocessing parity.
+The input, checkpoint, and batch shape are the same 24-query H1 witness.
+With the GPU collation compile warmed, predict 20–55 s, under 3 GiB anon and
+2 GiB VRAM. The work floor remains one shared scan table and one exact
+matching pass per packed unit.
+
+Resident CUDA fixture 28635 passed all three focused cases. The live fixture covered three graph pages with repeated molecule slots, six scan requests mapping to exactly three scan reads, non-contiguous source scan IDs, and the Forward peak features. All discrete packed fields agreed exactly and floating-point fields agreed at absolute tolerance 1e-7. The process reached 944 MiB anon. The cold CUDA fixture consumed 12.38 CPU-s.
+
+The resident local model replay (28636) scored all 3,072 H1 candidates and 39,808 candidate-scan pairs in 28.86 s wall and 0.631 GiB PyTorch reserved VRAM. Against compiled Forward with the cached host collator, the maximum absolute differences were 1.0e-5 nats in summed candidate log-likelihood and 1.79e-7 in explained fraction. Against archived eager FP16 the corresponding maxima were .02496 nats and .000149, with all 24 top candidates unchanged. The separate jobs included different compile and contention conditions. Physical T4 uses a different FP64 rate for exact matching, so this is a parity receipt and a local wall measurement.
+
+### Comparative E2E block read
+
+28624 used released v10.2 axial weights and SM75-style dispatch on an RTX
+5090. At K512/P256/H8, the context-plus-self path took median 17.08 ms vs
+25.04 ms for dense masked attention. The block allocated 1.55 GiB vs
+3.85 GiB. The same-slate tolerance passed (.002 absolute, .0005 relative).
+Maximum absolute output difference was .003906 and mean absolute difference
+was 1.58e-5. Broadcasting the scan bias saved a further 512 MiB with the
+same attention outputs. Receipt:
+`data/tmp/kaggle_v8_20261128/runtime-iso-attention/results.json`.
+
+Combined CPU gate covers existing Forward, bundle, catalogue, resident and
+E2E interfaces. Expect 20–55 CPU s and 1.5 GiB anon based on the component
+suites. The minimum is one process importing Torch/RDKit and one execution
+per fixed fixture.
+
+The W1 pack build reused 194,929 of 200,601 drawings in the shared cache.
+Next count exact Omni matches for each unique readable candidate–scan pair.
+Predict 30–180 GPU s, 2.5 GiB anon and 5 GiB VRAM for one counted pass through
+555,008 or fewer pairs, against a floor of gathering each registered graph
+and counting its mass windows once. This count is reusable by the wide read.
+
+Resident collation passed same-slate parity with whole-model compilation
+disabled (28648). It scored all 3,072 rows in 25.03 s on the RTX 5090,
+reserved 1.564 GiB and preserved all ranks. The largest differences from
+archived eager FP16 were 1.05e-5 nats and 2.38e-7 explained fraction.
+Enabling eager precision-cast emulation inside whole-model Inductor still
+moved 116 ranks, so the wide qualification uses eager model orchestration
+and the compiled matching and attention kernels. The GPU resident path is
+opt-in pending physical SM75 timing.
+
+The prepared W1 pack has 204,728 readable rows and 554,827 readable
+candidate–scan pairs. Sixty-five unsupported drawings account for the 72
+rows omitted by the existing scorer. The Stage 2 capacity replay uses the
+released engine checkpoints on this fixed pack. Its W1 arm has no live RAG
+sidecar and cannot establish a whole-recipe timing. Keep separate E2E,
+Forward, TreeCross, writer and Stage 2 ranker receipts. Predict 450–1,800
+GPU s on the local 5090, plus 60–300 CPU s for shared feature setup, 5 GiB
+anon and 12 GiB GPU reserve. The work floor is one shared Omni read and
+one per-model encoder wherever their weights differ, one decode per real
+pair and one ranker row evaluation per readable candidate.
+
+The combined CPU gate passed 112 tests and skipped 10 CUDA tests. The
+unchanged fork-after-Polars kpack test hung in its 60 s deadline in job 28649.
+Check the identical fixture on main to separate a pre-existing fork issue
+from the serving changes. This fixture runs one graph gather on each side
+of one pipe and should take under 12 CPU s and 1.2 GiB anon without the
+hang. Keep the test's own deadline unchanged.
+
+Reduce the queued count declaration from 7 to 4 GiB VRAM. CountShape
+transfers only formulas, scan conditions and peaks. It allocates neither
+fragment tensors nor model activations. The 1M-pair packing target caps the
+per-step arrays, and the result vector is 2.2 MB. Revised peak estimate is
+2–3 GiB including context, compiled workspace and graph pool. This replaces
+the unadmitted oversized declaration.
+
+The unmodified main fixture also hung (28655). The old test waited for the
+child before draining an 8,192-byte pipe. The result contains 57,830 bytes.
+Writing the result into the fixture's temporary directory preserves the
+fork check and removes the pipe deadlock. The combined CPU rerun passed
+113 tests with 10 CUDA skips (28656). Dedicated CUDA fixtures cover the
+new attention and resident paths.

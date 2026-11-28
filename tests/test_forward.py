@@ -11,6 +11,7 @@ from casmi.data.domains import DOMAIN_INDEX
 from casmi.forward.data import (
     COSTS,
     ITEMS,
+    N_PEAK_FEATURES,
     BatchOverflow,
     BatchShape,
     Collator,
@@ -147,6 +148,29 @@ def _collate(store, spectra, items, shape=None):
     shape = shape or _shape(store, spectra, items)
     out = Collator(spectra, shape, max_peaks=64)([(MoleculeSource(store, m), specs) for m, specs in items])
     return shape, out["n_spectra"], shape.views(out["buf"])
+
+
+def test_shared_scan_cache_preserves_packed_input(setup, monkeypatch):
+    store, spectra = setup
+    items = [(i, [0, 1, 2]) for i in range(len(store))]
+    shape = _shape(store, spectra, items)
+    shape = BatchShape(**(vars(shape) | {"peak_feats": N_PEAK_FEATURES}))
+    batch = [(MoleculeSource(store, m), specs) for m, specs in items]
+    collator = Collator(spectra, shape, max_peaks=16)
+    expected = collator(batch)
+    reads = []
+    peaks = spectra.peaks
+
+    def count_peaks(s):
+        reads.append(s)
+        return peaks(s)
+
+    monkeypatch.setattr(spectra, "peaks", count_peaks)
+    collator.cache_scans(s for _, specs in items for s in specs)
+    actual = collator(batch)
+    assert reads == [0, 1, 2]
+    assert actual["n_spectra"] == expected["n_spectra"]
+    assert torch.equal(actual["buf"], expected["buf"])
 
 
 def test_forward_normalised_and_trainable(setup):

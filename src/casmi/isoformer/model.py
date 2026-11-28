@@ -776,7 +776,10 @@ def _peak_attention_with_scan_bias(
     eye = torch.eye(P, device=q.device, dtype=torch.bool)[None, None, :, :]
     allowed = valid[:, None, None, :] | eye
     bias = bias.masked_fill(~allowed, _neg_mask(q.dtype))
-    if repeat_k > 1:
+    if B_q == 1 and repeat_k > 128:
+        # A wide serving unit shares one query bias across all candidates.
+        bias = bias.expand(repeat_k, -1, -1, -1)
+    elif repeat_k > 1:
         bias = bias.repeat_interleave(repeat_k, dim=0)
     out = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
     v_mask = valid.repeat_interleave(repeat_k, dim=0) if repeat_k > 1 else valid
@@ -835,6 +838,44 @@ class PeakAttnBlock(nn.Module):
         return x
 
 
+def _compact_candidate_attention(
+    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, context: torch.Tensor, context_size: int,
+    struct_bias: torch.Tensor | None,
+) -> torch.Tensor:
+    """Exact per-peak attention over the shared hard context and one distinct self key."""
+    bags, width = context.shape
+    _, heads, _, hd = q.shape
+    mask_dtype = q.dtype
+    device_type = q.device.type
+    if torch.is_autocast_enabled(device_type) and q.dtype != torch.float64:
+        # Native SDPA casts its inputs even when autocast keeps RMSNorm in fp32.
+        amp = torch.get_autocast_dtype(device_type)
+        q, k, v = q.to(amp), k.to(amp), v.to(amp)
+    q, k, v = (x.reshape(bags, -1, heads, width, hd) for x in (q, k, v))
+    cols = torch.arange(width, device=q.device)
+    # Stable column order follows the original softmax. Missing context slots are masked.
+    indices = torch.where(context, cols, width).topk(context_size, largest=False).values
+    safe = indices.clamp_max(width - 1)
+    gather = safe[:, None, None, :, None].expand(bags, q.size(1), heads, context_size, hd)
+    dtype = torch.float32 if q.dtype in (torch.float16, torch.bfloat16) else q.dtype
+    scale = hd ** -0.5
+    with torch.autocast(device_type, enabled=False):
+        q_scaled = q.to(dtype) * scale
+        scores = q_scaled @ k.gather(-2, gather).to(dtype).transpose(-2, -1)
+        own = (q_scaled * k.to(dtype)).sum(-1, keepdim=True)
+        if struct_bias is not None:
+            bias = struct_bias.to(mask_dtype).to(q.dtype)
+            selected = bias.gather(-1, safe[:, None, None, :].expand(bags, heads, width, context_size))
+            scores += selected[:, None]
+            own += bias.diagonal(dim1=-2, dim2=-1)[:, None, :, :, None]
+        scores.masked_fill_(indices[:, None, None, None, :] == width, -torch.inf)
+        own.masked_fill_(context[:, None, None, :, None], -torch.inf)
+        weights = torch.cat((scores, own), dim=-1).softmax(-1)
+        out = weights[..., :-1] @ v.gather(-2, gather).to(dtype)
+        out += weights[..., -1:] * v.to(dtype)
+    return out.reshape(-1, heads, width, hd).to(v.dtype)
+
+
 class CandComparativeBlock(nn.Module):
     """Permutation-equivariant candidate-axis comparative self-attention block at every peak `p` (or post-pool).
 
@@ -847,10 +888,11 @@ class CandComparativeBlock(nn.Module):
         train cleanly with zero contention (exact same pattern as `scan_pair_mlp` in `Q_bag` vs `AxialLayer`).
     """
 
-    def __init__(self, d: int, heads: int, dropout: float = 0.0):
+    def __init__(self, d: int, heads: int, dropout: float = 0.0, *, context_size: int | None = None):
         super().__init__()
         self.heads = heads
         self.hd = d // heads
+        self.context_size = context_size
         self.ln = nn.LayerNorm(d)
         self.qkv = nn.Linear(d, 3 * d)
         self.out = nn.Linear(d, d)
@@ -878,19 +920,24 @@ class CandComparativeBlock(nn.Module):
         q, k, v = self.qkv(h).view(B_q * P, K, 3, H, hd).permute(2, 0, 3, 1, 4).unbind(0)  # (B_q*P, H, K, hd)
         q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
 
-        eye = torch.eye(K, device=x.device, dtype=torch.bool)[None, :, :]
-        kv_ok = (ctx_mask & cand_valid)[:, None, :] | eye  # (B_q, K, K)
-
-        if has_p and struct_bias is not None and _can_flex(x) and K >= 16:
-            q_of_b = torch.arange(B_q * P, device=x.device, dtype=torch.int32) // P
-            a = _compiled_flex_cand(q, k, v, kv_ok, struct_bias.detach(), q_of_b)
-        elif struct_bias is not None:
-            bias = struct_bias.to(q.dtype).masked_fill(~kv_ok[:, None, :, :], _neg_mask(q.dtype))
-            attn_mask = bias.repeat_interleave(P, dim=0) if has_p else bias
-            a = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+        context = ctx_mask & cand_valid
+        use_flex = has_p and struct_bias is not None and K >= 16 and _can_flex(x)
+        if (has_p and K > 128 and not self.training and not use_flex
+                and self.context_size is not None and 0 < self.context_size < K):
+            a = _compact_candidate_attention(q, k, v, context, self.context_size, struct_bias)
         else:
-            attn_mask = kv_ok[:, None, :, :].repeat_interleave(P, dim=0) if has_p else kv_ok[:, None, :, :]
-            a = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+            eye = torch.eye(K, device=x.device, dtype=torch.bool)[None, :, :]
+            kv_ok = context[:, None, :] | eye  # (B_q, K, K)
+            if use_flex:
+                q_of_b = torch.arange(B_q * P, device=x.device, dtype=torch.int32) // P
+                a = _compiled_flex_cand(q, k, v, kv_ok, struct_bias.detach(), q_of_b)
+            else:
+                attn_mask = kv_ok[:, None]
+                if struct_bias is not None:
+                    attn_mask = struct_bias.to(q.dtype).masked_fill(~attn_mask, _neg_mask(q.dtype))
+                if has_p:
+                    attn_mask = attn_mask.repeat_interleave(P, dim=0)
+                a = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
 
         out = self.drop(self.out(a.transpose(1, 2).reshape(B_q * P, K, d)))
         if has_p:

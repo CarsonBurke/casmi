@@ -613,3 +613,40 @@ def test_packed_sdpa_fp16_mixed_dtype_safety(deny_cuda):
     )
     out_dag = _packed_dag_sdpa(q, k, v, ctx, hybrid=True)
     assert out_dag.dtype == torch.float16 and torch.isfinite(out_dag).all()
+
+
+@pytest.mark.gpu
+@pytest.mark.slow(reason="cold Inductor compilation of the ragged attention plan")
+def test_fp16_run_attention_matches_packed_sdpa():
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    from casmi.forward.cascade import _packed_run_sdpa
+    from casmi.kernels.run_attention import fp16_run_attention, run_attention_plan
+
+    device = torch.device("cuda")
+    if torch.cuda.get_device_capability(device) < (7, 5):
+        pytest.skip("ragged FP16 attention requires SM75+")
+    # These runs cross query and key tile boundaries and include a complete padding tile.
+    lengths = (1, 37, 11, 549, 2, 67)
+    n = sum(lengths)
+    run = torch.repeat_interleave(torch.arange(len(lengths), device=device, dtype=torch.int32),
+                                 torch.tensor(lengths, device=device), output_size=n)
+    valid = (run != 2) & (run != 5)
+    values = torch.randn(n, 3, 4, 32, device=device, dtype=torch.float16,
+                         generator=torch.Generator(device=device).manual_seed(4))
+    q, k, v = values.unbind(1)
+
+    @torch.compile(fullgraph=True)
+    def score(q, k, v, run, valid):
+        return fp16_run_attention(q, k, v, valid, *run_attention_plan(run, valid, len(lengths) + 5))
+
+    with torch.inference_mode(), sdpa_kernel(SDPBackend.MATH):
+        expected = _packed_run_sdpa(*(x.transpose(0, 1)[None] for x in (q, k, v)), run, valid=valid)
+        actual = score(q, k, v, run, valid)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            captured = score(q, k, v, run, valid)
+        graph.replay()
+    assert torch.count_nonzero(actual[~valid]) == 0
+    torch.testing.assert_close(actual, expected[0].transpose(0, 1), rtol=2e-3, atol=1e-3)
+    torch.testing.assert_close(captured, actual, rtol=0, atol=0)
