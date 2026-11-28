@@ -49,6 +49,7 @@ GEOMETRY_FORMAT = "casmi-specreader-analog-training-geometry-v1"
 QUARTER_FORMAT = "casmi-specreader-analog-quarter-geometry-v1"
 RESERVE_FORMAT = "casmi-specreader-analog-reserve-v1"
 NEAR63_FORMAT = "casmi-analog-val-nearest63-geometry-v1"
+FULL_NEAR_FORMAT = "casmi-analog-v4-near-geometry-v1"
 ROOT = Path("data/tmp/ranker_union_20261128")
 DATA = Path("data")
 K = 4
@@ -232,6 +233,8 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development
         raise ValueError("invalid shard of the signed fit roster")
     if quarter and (fold, first, stop, manifest["owners"]) != (0, 0, 60_941, 60_941):
         raise ValueError("the quarter-data fit must cover the entire signed fold 0")
+    if near is not None and (first, stop) != (0, manifest["owners"]):
+        raise ValueError("near-first geometry must account for its complete signed fold")
     checked = open_fold(DATA, subdir, fold, development=development)
     addresses = checked.owners
     source = open_signed_fit(read_peak_features=False)
@@ -257,16 +260,26 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development
     width = int(addresses.slice(first, len(truth))["negative_count"].max()) + 1
     forbidden_components = []
     near_rows = near_digest = near_validation = None
+    withheld = []
+    withheld_swaps = 0
+    near_source_owners = {}
     if near is not None:
-        tape, tape_sha256, validation = near
-        near_rows, near_digest, near_validation, forbidden_components = near_candidates(
-            tape, tape_sha256, validation, truth, source, inputs, fold,
+        tape, tape_sha256, validation, width = near
+        near_rows, near_digest, near_validation, forbidden_components, withheld = near_candidates(
+            tape, tape_sha256, validation, truth, source, inputs, fold, width,
         )
+        truth = truth.filter(~pl.col("qid").is_in(withheld))
+        route = route.join(truth.select("qid"), on="qid", how="semi", maintain_order="left")
+        held_swap = pl.col("swap_qid").is_in(withheld).fill_null(False)
+        withheld_swaps = int(route.select(held_swap.sum()).item())
+        route = route.with_columns(pl.when(held_swap).then(None).otherwise(pl.col(name)).alias(name)
+                                   for name in ("swap_qid", "peak_scan"))
         sizes = near_rows.group_by("qid").len().sort("qid")
         if not sizes["qid"].equals(truth["qid"].cast(pl.Int64)):
             raise ValueError("near-first rows must leave a rival for each ordered training owner")
         near_offsets = np.r_[0, np.cumsum(sizes["len"].to_numpy(), dtype=np.int64)]
-        width = int(sizes["len"].max()) + 1
+        near_source_owners = {name: near_rows.filter((pl.col("source_flags") & bit) != 0)["qid"].n_unique()
+                              for name, bit in (("catalogue", 1), ("writer", 2), ("edits", 4))}
     context = geometry_context(source, inputs, fold, forbidden_components=forbidden_components)
     binding = {
         "roster": receipt.file_digest(roster_manifest), "candidate_width": width, "tile_owners": owners_per_tile,
@@ -276,7 +289,8 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development
     progress_path = out / "progress.json"
     tiles, unsupported = [], 0
     completed, shape = 0, None
-    if quarter and progress_path.exists():
+    recoverable = quarter or near is not None
+    if recoverable and progress_path.exists():
         progress = read(progress_path)
         if progress["binding"] != binding:
             raise ValueError("the recoverable quarter geometry belongs to another input or projection")
@@ -287,7 +301,7 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development
         for item in tiles:
             path = out / item["name"]
             inputs.bind(path, {name: item[name] for name in ("bytes", "sha256")})
-    stride = 4 * owners_per_tile if quarter else len(truth)
+    stride = 4 * owners_per_tile if recoverable else len(truth)
     columns = ["qid", "key", "formula", "smiles", "source_flags", "positive"]
     for offset in range(completed, len(truth), stride):
         count = min(stride, len(truth) - offset)
@@ -312,36 +326,42 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development
         tiles.extend(stage["files"])
         shape = stage["shape"]
         unsupported += stage["unsupported_native_pairs"]
-        if quarter:
+        if recoverable:
             receipt.write(progress_path, {
                 "binding": binding, "files": tiles, "unsupported_native_pairs": unsupported,
                 "owners": offset + count, "shape": shape,
             })
             print(f"packed {offset + count}/{len(truth)} owners ({len(tiles)} tiles)", flush=True)
-    kind = QUARTER_FORMAT if quarter else FORMAT if development else GEOMETRY_FORMAT
+    kind = FULL_NEAR_FORMAT if near is not None else QUARTER_FORMAT if quarter else FORMAT if development else GEOMETRY_FORMAT
     return {"format": kind, "shape": shape, "files": tiles, "owners": route["qid"].to_list(),
                     "fit": source.binding, "inputs": inputs.digests,
                     "unsupported_native_pairs": unsupported,
                     "slots": route_proof, "code": receipt.source_digests(), "pools": sorted(manifest["sources"]),
                     "fold": fold, "first": first, "stop": stop, "roster": receipt.file_digest(roster_manifest),
                     "checked_roster": checked.binding, "near_roster": near_digest, "near_validation": near_validation,
-                    "forbidden_components": forbidden_components}
+                    "forbidden_components": forbidden_components, "withheld": withheld,
+                    "withheld_swap_recipients": withheld_swaps, "near_source_owners": near_source_owners}
 
 
-def near_candidates(tape, tape_sha256, validation, truth, source, inputs, fold):
+def near_candidates(tape, tape_sha256, validation, truth, source, inputs, fold, width):
     proof = inputs.bind(validation / "manifest.json")
     val = read(proof)
-    if val["format"] != NEAR63_FORMAT or not val["forbidden_components"] or set(val["owners"]) & set(truth["qid"]):
-        raise ValueError("nearest-63 validation must be outside the training owners")
+    if val["format"] != NEAR63_FORMAT or not val["forbidden_components"]:
+        raise ValueError("near-first preparation requires the signed nearest-63 validation roles")
     if val["fit"] != source.binding:
         raise ValueError("nearest-63 and training geometry must bind the same V4 fit")
     rows = pl.read_parquet(inputs.bind(tape, tape_sha256)).select(
-        pl.col("qid").cast(pl.Int64), key="metric_key", smiles="smiles", formula="formula",
+        pl.col("qid").cast(pl.Int64), pl.col("rank").cast(pl.Int32), key="metric_key", smiles="smiles", formula="formula",
         source_flags=pl.col("source_flags").cast(pl.UInt8),
     )
     truth_ids = truth.select(pl.col("qid").cast(pl.Int64), truth_key="key", truth_formula="formula")
+    _, donors, _, _ = donor_bank(DATA, inputs)
+    siblings = donors.filter(pl.col("component").is_in(val["forbidden_components"]))
+    withheld = sorted(siblings.join(truth_ids, on="qid", how="semi")["qid"].to_list())
+    rows = rows.filter(~pl.col("qid").is_in(withheld))
+    truth_ids = truth_ids.filter(~pl.col("qid").is_in(withheld))
     joined = rows.join(truth_ids, on="qid", how="left", validate="m:1")
-    if (rows.select("qid", "key").is_duplicated().any() or rows["qid"].n_unique() != len(truth)
+    if (rows.select("qid", "key").is_duplicated().any() or rows["qid"].n_unique() != len(truth_ids)
             or joined.filter(pl.col("truth_key").is_null() | (pl.col("key") == pl.col("truth_key"))
                              | (pl.col("formula") != pl.col("truth_formula"))).height
             or rows.null_count().sum_horizontal().item() or not rows["source_flags"].is_between(1, 7).all()):
@@ -350,13 +370,10 @@ def near_candidates(tape, tape_sha256, validation, truth, source, inputs, fold):
     blocked = pl.read_parquet(inputs.bind(V4_CORPUS / "blocked-keys.parquet", audit["outputs"]["blocked-keys.parquet"]))
     if not rows.join(blocked.select(key="metric_key"), on="key", how="semi").is_empty():
         raise ValueError("shared near-first rows contain an embargoed key")
-    _, donors, _, _ = donor_bank(DATA, inputs)
-    siblings = donors.filter(pl.col("component").is_in(val["forbidden_components"]))
-    if not siblings.join(truth_ids, on="qid", how="semi").is_empty():
-        raise ValueError("nearest-63 family/copy closure overlaps training targets")
     banned = donors.filter((pl.col("fold") != fold) | pl.col("component").is_in(val["forbidden_components"]))
-    rows = rows.join(banned.select(key="metric_key"), on="key", how="anti")
-    return rows.sort("qid", "key"), receipt.file_digest(tape), receipt.file_digest(proof), val["forbidden_components"]
+    rows = (rows.join(banned.select(key="metric_key"), on="key", how="anti").sort("qid", "rank", "key")
+            .group_by("qid", maintain_order=True).head(width - 1).sort("qid", "key"))
+    return rows, receipt.file_digest(tape), receipt.file_digest(proof), val["forbidden_components"], withheld
 
 
 def geometry_context(source, inputs, fold, *, forbidden_components=(), forbidden_qids=()):
@@ -691,6 +708,7 @@ def main():
     shared.add_argument("--near-tape", type=Path)
     shared.add_argument("--near-tape-sha256")
     shared.add_argument("--near-validation", type=Path)
+    shared.add_argument("--near-width", type=int, help="total candidates per owner, including the exact truth")
     reserve = parsers.add_parser("prepare-reserve")
     reserve.add_argument("out", type=Path)
     reserve.add_argument("--owners-per-tile", type=int, default=32)
@@ -702,9 +720,11 @@ def main():
     run.add_argument("--resident", action="store_true")
     args = cli.parse_args()
     if args.command == "prepare-shared-shard":
-        near_args = (args.near_tape, args.near_tape_sha256, args.near_validation)
-        if any(near_args) and (not all(near_args) or not args.quarter):
-            cli.error("near-first quarter geometry requires a pinned candidate tape and nearest-63 validation")
+        near_args = (args.near_tape, args.near_tape_sha256, args.near_validation, args.near_width)
+        if any(item is not None for item in near_args) and (
+            not all(near_args) or args.quarter or args.development or args.near_width < 13
+        ):
+            cli.error("near-first geometry needs a pinned tape, nearest-63 validation, and width of at least 13")
     out = check_unsealed(args.out)
     if out.exists():
         raise FileExistsError(out)
@@ -715,12 +735,13 @@ def main():
         set_num_threads(compile_cache.grant())
         if args.owners_per_tile < 1:
             cli.error("owners per tile must be positive")
-        if args.command == "prepare-shared-shard" and args.quarter:
+        if args.command == "prepare-shared-shard" and (args.quarter or args.near_tape is not None):
             if args.development:
                 cli.error("quarter fitting and development are distinct roles")
             near = None
             if args.near_tape is not None:
-                near = check_unsealed(args.near_tape), args.near_tape_sha256, check_unsealed(args.near_validation)
+                near = (check_unsealed(args.near_tape), args.near_tape_sha256,
+                        check_unsealed(args.near_validation), args.near_width)
             with locked(out.with_name(f".{out.name}.lock")):
                 if out.exists():
                     raise FileExistsError(out)
@@ -728,7 +749,7 @@ def main():
                 stage.mkdir(exist_ok=True)
                 with usage.Scope() as scope:
                     result = shared_shard(stage, check_unsealed(args.roster), args.fold, args.first,
-                                          args.stop, args.owners_per_tile, quarter=True, near=near)
+                                          args.stop, args.owners_per_tile, quarter=args.quarter, near=near)
                     receipt.write(stage / "manifest.json", result | {"usage": scope.report()})
                 stage.rename(out)
                 (out / "progress.json").unlink()

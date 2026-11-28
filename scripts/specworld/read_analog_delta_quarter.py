@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import time
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -286,22 +287,26 @@ def paired_w1_gate(rows, queries, sample=None):
 def score(fit, geometry, out):
     if not os.environ.get("MLQ_JOB_ID"):
         raise RuntimeError("held scoring must run under mlq and gpuscope")
+    began = time.perf_counter()
     device = training_device()
     inputs = Inputs()
     report = read(inputs.bind(fit / "fit.json"))
-    if report["scope"] != "quarter-data" or not report["plateau"]:
-        raise ValueError("held scoring requires a selected quarter-data plateau")
+    full = report["scope"] == "all-folds-v4"
+    if report["scope"] not in {"quarter-data", "all-folds-v4"} or not report["plateau"]:
+        raise ValueError("held scoring requires a selected plateau")
     gate = read(inputs.bind(fit / "epoch-one.json", report["epoch_one_gate"]))
-    if gate["epoch"] != 1 or not gate["passed"]:
-        raise ValueError("held scoring requires a passed epoch-one W1 gate")
+    if gate["epoch"] != 1 or (not full and not gate["passed"]) or (full and gate["rule"] != "paired_forward"):
+        raise ValueError("held scoring requires the registered epoch-one W1 read")
     checkpoint = torch.load(inputs.bind(fit / "best.pt", report["checkpoint"]), weights_only=True, map_location="cpu")
     model = AnalogDeltaReader(checkpoint["edit_channels"], checkpoint["condition_channels"]).to(device)
     model.load_state_dict(checkpoint["model"])
     model.eval()
     scorer = compiled(lambda view, owners: score_slate(model, view, owners)[0],
                       variants=4, fullgraph=True, dynamic=False)
-    scores = {}
+    scores, panel_wall_s = {}, {}
+    paired_sample = None
     for name in PANELS:
+        started = time.perf_counter()
         joined, bags = score_panel(geometry / name, name, scorer, device, inputs)
         scores[name] = joined
         if name == "w1":
@@ -314,6 +319,11 @@ def score(fit, geometry, out):
             if len(merged) != len(joined):
                 raise ValueError("the Physics-v5 comparator uses different exact W1 rows")
             result = _conditional(merged, bags, ("forward_v4", "physics_v5", "reader"))
+            if full:
+                sample = gate["w1_sample"]
+                witness = pl.read_parquet(inputs.bind(check_unsealed(Path(sample["path"])), sample["sha256"]))
+                paired_sample = paired_w1_gate(joined, bags, witness)
+        panel_wall_s[name] = time.perf_counter() - started
     perm, _ = _ranks(scores[PERM], ("reader",))
     if len(perm["reader"]) != 500:
         raise ValueError("registered SwapGuard permutation denominator changed")
@@ -322,7 +332,11 @@ def score(fit, geometry, out):
     mrr = float(np.nan_to_num(perm["reader"]).mean())
     rho = guard["median_rho"]
     guard.update(perm_mrr_at_25=mrr, passed=mrr <= .090 and rho is not None and rho <= .12)
-    receipt.write(out, {"scope": "quarter-data", "w1": result, "swapguard": guard,
+    receipt.write(out, {"scope": report["scope"], "w1": result, "swapguard": guard,
+                        "w1_paired_sample": paired_sample, "fit_dose": report.get("dose"),
+                        "selected_dose": report.get("selected_dose"), "fit_telemetry": report["telemetry"],
+                        "gpu_busy_gate": report["gpu_busy_gate"], "epoch_budget_gate": report.get("epoch_budget_gate"),
+                        "wall_s": time.perf_counter() - began, "panel_wall_s": panel_wall_s,
                         "fit": receipt.file_digest(fit / "fit.json"), "inputs": inputs.digests})
 
 
