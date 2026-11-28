@@ -164,8 +164,9 @@ def infer_v7(
     workers: int = 4,
     force_fp16: bool = False,
     allocator_gib: float = 13.5,
+    alternate_v5_ckpt: Path | None = None,
 ) -> dict:
-    """Run live 3-engine C3 generation, global-dedup canonicalization, novelty filtering & unified writer scoring."""
+    """Run live C3. An alternate decoder saves paired sampling tapes for offline replay."""
     import torch
 
     import casmi.device as precision
@@ -211,6 +212,8 @@ def infer_v7(
     q_df = pl.read_parquet(route).select(pl.col("qid").cast(pl.UInt32), "spectra", pl.col("p_absent").cast(pl.Float64)).sort("qid")
     qids = q_df["qid"].to_list()
     if not qids:
+        if alternate_v5_ckpt is not None:
+            raise ValueError("a paired replay requires a nonempty frozen route")
         empty = pl.DataFrame(schema={"qid": pl.UInt32, "key": pl.String, "smiles": pl.String, "formula": pl.String})
         empty.write_parquet(out / "features.parquet")
         proof = receipt.receipt(
@@ -358,15 +361,32 @@ def infer_v7(
         qids_arr = np.asarray(qids, dtype=np.int64)
         if dtype is not None:
             _cast_decoder_bf16(model_v5, dtype)
-        v5_ids, v5_sc, _, rep_v5 = _decode_slices(
-            model_v5, vocab, ctx_pack, qids_arr, own, an_store, an_list,
+        v5_plan = (
+            vocab, ctx_pack, qids_arr, own, an_store, an_list,
             [formula_counts(fl) for fl in v5_f], v5_k,
-            [[[t_to_id[t] for t in row] for row in sl] for sl in v5_st],
-            db_bank, seed_cands, draws_per_slice=WAVE_WIDTH, q_batch=Q_BATCH, tag="v7_live_v5",
+            [[[t_to_id[t] for t in row] for row in sl] for sl in v5_st], db_bank, seed_cands,
+        )
+        v5_ids, v5_sc, _, rep_v5 = _decode_slices(
+            model_v5, *v5_plan, draws_per_slice=WAVE_WIDTH, q_batch=Q_BATCH, tag="v7_live_v5",
         )
         del model_v5
         gc.collect()
         torch.cuda.empty_cache()
+
+        if alternate_v5_ckpt is not None:
+            alternative, alt_meta = _load_writer_ckpt(alternate_v5_ckpt, device)
+            if alternative.config != cfg or tuple(alt_meta["vocab"]) != vocab.tokens:
+                raise ValueError("alternate V5 decoder is incompatible with the frozen V5 formula/context plan")
+            if dtype is not None:
+                _cast_decoder_bf16(alternative, dtype)
+            alt_ids, alt_sc, _, alt_report = _decode_slices(
+                alternative, *v5_plan, draws_per_slice=WAVE_WIDTH, q_batch=Q_BATCH, tag="v7_replay_alt_v5",
+            )
+            del alternative
+            gc.collect()
+            torch.cuda.empty_cache()
+            timings["alternate_v5_decode_gpu_s"] = round(float(alt_report["seconds"]), 2)
+        del v5_plan
 
         model_v4, _ = _load_writer_ckpt(v4_ckpt, device)
         if dtype is not None:
@@ -414,10 +434,12 @@ def infer_v7(
         timings["cd2_canon_cpu_s"] = 0.0
 
         cd_df = pl.DataFrame(schema={"qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "draws": pl.Int64, "formula": pl.String})
+        pair_qi = np.asarray([r[0] for r in core_rows], dtype=np.int32)
+        core_smis = [r[1] for r in core_rows]
+        cd_ids = np.empty((0, WAVE_WIDTH, 0), dtype=np.uint8)
+        cd_dn = np.empty((0, WAVE_WIDTH), dtype=bool)
         if core_rows:
             t_cd_dec = time.monotonic()
-            pair_qi = np.array([r[0] for r in core_rows], dtype=np.int32)
-            core_smis = [r[1] for r in core_rows]
             atom_z = np.stack([r[2] for r in core_rows], 0)
             atom_feat = np.stack([r[3] for r in core_rows], 0)
             adj = np.stack([r[4] for r in core_rows], 0)
@@ -468,10 +490,32 @@ def infer_v7(
             gc.collect()
             torch.cuda.empty_cache()
             timings["cd2_decode_gpu_s"] = round(time.monotonic() - t_cd_dec, 2)
+
+        if alternate_v5_ckpt is not None:
+            path = out / "paired-draws.npz"
+            np.savez(path, qids=qids_arr, vocab=np.asarray(vocab.tokens),
+                     v4_ids=v4_ids, v4_scores=v4_sc, v5_ids=v5_ids, v5_scores=v5_sc,
+                     alt_v5_ids=alt_ids, alt_v5_scores=alt_sc, v4_formulas=np.asarray(v4_f), v5_formulas=np.asarray(v5_f),
+                     cd2_ids=cd_ids, cd2_done=cd_dn, cd2_pair_qi=pair_qi,
+                     cd2_cores=np.asarray(core_smis, dtype=str), cd2_formulas=cd_formulas)
+            proof = receipt.receipt(
+                {"route": route, "ranked": ranked, "v5_ckpt": v5_ckpt, "alternate_v5_ckpt": alternate_v5_ckpt,
+                 "v4_ckpt": v4_ckpt, "cd2_ckpt": cd2_ckpt, "bank": bank / META,
+                 "formula_index": formula_index_dir / "meta.json", "code": Path(__file__)},
+                {"format": "casmi-c3-v7-paired-draws-v1", "pool": pool_name, "max_width": max_w,
+                 "queries": len(qids), "wall_s": time.monotonic() - started,
+                 "allocator_peak_gib": torch.cuda.max_memory_reserved() / 2**30,
+                 "timings": timings, "usage": scope.report()},
+            )
+            proof["outputs"] = {path.name: receipt.file_digest(path)}
+            receipt.write(out / "paired-draws.json", proof)
+            return proof["config"]
+
+        if core_rows:
             t_cd_can = time.monotonic()
 
             by_qi: dict[int, list[tuple[str, np.ndarray, np.ndarray]]] = {}
-            for p_i in range(M):
+            for p_i in range(len(pair_qi)):
                 by_qi.setdefault(int(pair_qi[p_i]), []).append((core_smis[p_i], cd_ids[p_i], cd_dn[p_i]))
             q_items = [(int(qids[qi]), cd_formulas[qi], by_qi.get(qi, [])) for qi in range(len(qids))]
             cd_c_rows = []
@@ -507,8 +551,8 @@ def infer_v7(
         v5_df = pl.DataFrame(c5_rows, schema=gen_schema, orient="row") if c5_rows else pl.DataFrame(schema=gen_schema)
 
         all_gen = pl.concat([
-            v4_df.select(pl.col("qid").cast(pl.Int64), key=pl.col("ik14"), smiles="smiles"),
-            v5_df.select(pl.col("qid").cast(pl.Int64), key=pl.col("ik14"), smiles="smiles"),
+            v4_df.select("qid", key=pl.col("ik14"), smiles="smiles"),
+            v5_df.select("qid", key=pl.col("ik14"), smiles="smiles"),
             cd_df.select(pl.col("qid").cast(pl.Int64), key=pl.col("ik14"), smiles="smiles"),
         ]).unique(["qid", "key"], keep="first")
 

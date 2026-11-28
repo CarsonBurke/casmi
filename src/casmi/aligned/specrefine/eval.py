@@ -27,7 +27,9 @@ def prefix_metrics(keys, formula_ok, truth, budgets):
 
 
 def paired_difference(control, treatment, rng, replicates=2000):
-    delta = np.asarray(treatment, dtype=np.float64) - np.asarray(control, dtype=np.float64)
+    control = np.asarray(control, dtype=np.float64)
+    treatment = np.asarray(treatment, dtype=np.float64)
+    delta = treatment - control
     samples = rng.integers(len(delta), size=(replicates, len(delta)))
     interval = np.quantile(delta[samples].mean(1), [0.025, 0.975]).tolist()
     return {"control": float(np.mean(control)), "treatment": float(np.mean(treatment)),
