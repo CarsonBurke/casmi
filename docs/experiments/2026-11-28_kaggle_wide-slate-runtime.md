@@ -231,3 +231,27 @@ CUDA graph callers retain three shapes.
 The replay sets a 13 GiB Torch allocator limit in addition to declaring
 its host GPU lease. An RTX 5090 run can test the width and memory cap under
 SM75-style dispatch. Its timings remain local, with no physical T4 claim.
+
+### 13 GiB cap failure and fragment encoder fix
+
+28670 failed during the shared Omni backbone at 187.7 s, with 11.74 GiB
+allocated and a further 2.14 GiB requested by the fragment MLP's GELU.
+The archived FP16 fallback had tiled the cut gathers while retaining the
+whole-slot FP32 sum and full-size hidden activations. Tile the first affine,
+the FP32 sum, the FP16 cast and the pointwise MLP tail together, retaining a
+single final output and at most a 64 MiB FP16 hidden tile. Training,
+compiled callers and the other precision kernels take their existing paths.
+
+Predict a bounded tile drops more than 4 GiB of peak activations at the
+former failing shape. First measure FP16 score parity with strongly
+different tile widths in the fixture, then replay the 24-query H1 witness.
+Fixture minimum is one pair of three-graph reads and resident buffers.
+Predict under 3 GPU s and 1.5 GiB anon. Fixed H1 replay minimum is the
+original 39,808 candidate–scan pairs, with 20–60 s wall and 3 GiB VRAM.
+Repeat the 400-query capped run with the same pack, roster and sidecar.
+
+The forced-small-tile FP16 CUDA fixture passed (28698). The H1 archived
+comparison (28697) preserved all 3,072 candidate ranks. Maximum absolute
+differences were .00284 nats and 1.23e-5 explained fraction. The reshape can
+change the cuBLAS algorithm while retaining each mathematical operation and
+FP16 cast boundary. The capped 400-query retry is 28699.

@@ -405,6 +405,9 @@ class PeakNoise(nn.Module):
             return self.out(self.ln(h)).squeeze(-1)
 
 
+_FP16_FRAGMENT_HIDDEN_TILE_BYTES = 64 << 20
+
+
 def _bounded_fragment_sum(h, per_cut, directed, per_form, formula, per_mol, molecule, cuts_table, cuts,
                           *, max_cut_bytes: int = 256 << 20) -> torch.Tensor:
     """Keep the eager FP16 inference gather temporary bounded while retaining each slot's FP32 sum."""
@@ -577,18 +580,34 @@ class FragmentEncoding:
                                 second.weight, second.bias, norm.weight, norm.bias, directed,
                                 batch["frag_formula"], fm, batch["frag_cuts"], eps=norm.eps)
             return frag, glob
-        # The same function on the CPU and in fp16 (a T4 has no bf16), which the fused kernel does not cover.
-        h = F.linear(pooled, torch.cat([w_mean_in, w_attn_in, w_mean_out], 1).to(act), first.bias.to(act))
+        # The fused kernel covers BF16 and FP32. Keep the FP16 inference temporaries bounded through GELU.
+        weight = torch.cat([w_mean_in, w_attn_in, w_mean_out], 1).to(act)
+        bias = first.bias.to(act)
+        tail = self.frag_mlp[1:]
+        formula, cuts = batch["frag_formula"], batch["frag_cuts"]
+        if pooled.is_cuda and act == torch.float16 and not torch.is_grad_enabled() and not torch.compiler.is_compiling():
+            rows_per_tile = max(1, _FP16_FRAGMENT_HIDDEN_TILE_BYTES // (first.out_features * pooled.element_size()))
+            frag = None
+            for start in range(0, SL, rows_per_tile):
+                rows = slice(start, start + rows_per_tile)
+                h = F.linear(pooled[rows], weight, bias)
+                with torch.autocast(dev, enabled=False):
+                    summed = _bounded_fragment_sum(h, per_cut, directed[rows], per_form, formula[rows],
+                                                   per_mol, fm[rows], cuts_table, cuts[rows])
+                out = tail(summed.to(act))
+                if frag is None:
+                    frag = out.new_empty((SL, out.shape[-1]))
+                frag[rows] = out
+                del h, summed, out
+            assert frag is not None
+            return frag, glob
+        h = F.linear(pooled, weight, bias)
         with torch.autocast(dev, enabled=False):
             # A lookup, not a one-hot GEMM: inductor folds the running sum into such a GEMM as addmm's (slots, 2d)
             # bias, which cuBLAS copies into the output before a K=4 SIMT GEMM (~2.5 ms a 450k-slot batch).
-            if h.is_cuda and act == torch.float16 and not torch.is_grad_enabled() and not torch.compiler.is_compiling():
-                h = _bounded_fragment_sum(h, per_cut, directed, per_form, batch["frag_formula"],
-                                          per_mol, fm, cuts_table, batch["frag_cuts"])
-            else:
-                h = (h.float() + gather(per_cut, directed) + gather(per_form, batch["frag_formula"]).float()
-                     + gather(per_mol, fm) + gather(cuts_table, batch["frag_cuts"]))
-        frag = self.frag_mlp[1:](h.to(act))
+            h = (h.float() + gather(per_cut, directed) + gather(per_form, formula).float()
+                 + gather(per_mol, fm) + gather(cuts_table, cuts))
+        frag = tail(h.to(act))
         return frag, glob
 
 
