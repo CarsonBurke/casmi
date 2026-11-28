@@ -147,3 +147,16 @@ proposal gap on W1. The exact Physics tape exceeds the registered
 fit budget. The sealed H1 geometries leave learned joint ordering
 and robustness to the serving union unresolved.
 [Calibrated merge and joint ranker record](../experiments/2026-11-28_ranker-union_latent-formula-joint-ranker.md).
+
+### 2026-11-28: Preserve incumbent drawings and append the clean Writer's candidates
+
+On signed W1 family folds, the exact clean Writer K16 append raises
+chemistry-weighted MRR from .808 to .822, paired +.014 [.004,.023].
+C3 rises from .360 to .578. Chemistry-weighted proposal adds .025
+while the ordering of shared truths contributes −.011.
+
+Failure locus: comparison. The development fit preserves
+archived reader values and reads fresh Writer evidence on appended
+keys. The complete released shelf and the external guard remain
+separate validation requirements.
+[Clean Writer reach and order](../experiments/2026-11-28_ranker-union_clean-writer-reach-and-order.md).
