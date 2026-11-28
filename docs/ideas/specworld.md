@@ -102,3 +102,9 @@ Failure locus: implementation & physics backbone (pre-`physics-v3` 2-cut module 
 [Substructure v1](../experiments/2026-11-27_specworld_substructure-v1.md) trained the spectrum trunk on all 240,400 signed V4 owners using cached Morgan targets and guarded analog fingerprint transfer. Against Core v1, R@128 rose from .37264 to .65149 on W1 donor-disjoint and from .68200 to .81400 on NP500, while H1 was .71429 versus .72078. It recovered 72/111 legacy W1 K128-pruned truths versus 65/111. Disabling donor context on the same EMA lowered W1 donor-disjoint R@128 to .52638.
 
 Failure locus: objective. Fit-only conditional residualization reduced archive permutation MRR relative to formula-prior odds (.14161 to .12019), while increasing matched rank agreement (.47652 to .53172). The model failed the fixed-right replay too (.17257). Dense bit supervision and donor transfer produced a usable recall diagnostic, with a remaining correlated-swap failure.
+
+### 2026-11-27: Substructure v2 signed-swap projection
+
+[Substructure v2](../experiments/2026-11-27_specworld_substructure-v2.md) fit four resident epochs and weighted each guarded donor's cached Morgan bits by measured alignment. Removing shared directions estimated from the signed swap controls reduced matched fixed-right rho from .53260 with formula odds to .12946. Archived permutation MRR .11346 and fixed-right replay .14697 stayed too high for serving. V2 formula odds reached .68512 W1 donor-disjoint R@128, versus .63730 after projection and .65149 in v1. V1's exact depth-128 union with legacy reached .89803 W1, .86573 W1 donor-disjoint, .97200 NP500 and .92857 H1.
+
+Failure locus: objective. The projection removes substantial cross-acquisition agreement alongside some retrieval signal. It does not make the wrong spectrum incompatible enough to meet the archive MRR gate.
