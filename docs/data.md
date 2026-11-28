@@ -4614,11 +4614,12 @@ records the source exposure requirements on top of these routes.
 `data/tmp/ranker_union_20261128/specreader-hard-negatives/` holds the shared
 training-only SpecReader roster. `packed/fold-N/` contains a signed negative
 Parquet partition and a full V4 owner/offset Parquet, with catalogue, clean
-Writer V5 and graph edit bits 1, 2 and 4. Fold 0 holds 2,836,988 deduplicated
-negatives and 60,941 owners in 75 MiB. `stages/` exposes immutable
-source-only fold-0 views. `v7-encoded/` (7.4 GiB) binds the single exact
-training formula slopes from the four complemented V7 fits. The
-per-fold catalogue rank sources are under `v7/`. `writer/` keeps admitted
+Writer V5 and graph edit bits 1, 2 and 4. The complete `packed/manifest.json`
+binds four partitions (295 MiB) with 11,190,696 distinct negatives and all
+240,400 routed owners. `stages/` exposes immutable source-only fold-0 views
+(78 MiB). `v7-encoded/` (7.4 GiB) binds the single exact training formula
+slopes from the four complemented V7 fits. The per-fold catalogue ranks
+and part receipts are in `v7/` (231 MiB). `writer/` (33 MiB) keeps admitted
 offers and owners. `writer-raw/`, `writer-fallback-raw/` and
 `writer-complete-raw/` bind original tokens, the signed raw-acquisition
 complement and the bridged token views. `edits-exact/` (18 MiB) contains

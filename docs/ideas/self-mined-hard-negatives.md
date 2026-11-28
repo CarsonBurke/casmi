@@ -18,3 +18,16 @@ round's top wrong answers.
 Source: [notepad](../history/ideas-notepad-2026-11-23.md), verbatim.
 
 ## Attempts
+
+### 2026-11-28: Share Writer V5 rollouts with the SpecReader arms
+
+The clean Writer decoded all 240,400 V4 owners. Its
+1,115,174 exact-key negatives join same-formula V7 rivals
+and one- to three-move edits in an 11,190,696-row shared
+roster. Exact truth keys and V4 blocked keys are excluded.
+Source bits preserve overlaps within the owner slates.
+
+Failure locus: none. All four input partitions passed
+independent admission. This build measures coverage and
+cost. The three reader arms own the training and held reads.
+[Shared roster record](../experiments/2026-11-28_ranker-union_specreader-hard-negatives.md).
