@@ -97,3 +97,18 @@ sampled owner visits. The profile predicts roughly 395 seconds with
 warm graphs before wider-bag and contention variance. Job 28363 waits
 for the fit and scores the same five native panels using the released
 Physics v4 drawing scores as the matched comparator.
+
+### 2026-11-27 · Throughput recovery
+
+Fit 28361 logged 2,000 updates with four compiled graphs. The second
+1,000-update block took 184 seconds on the shared GPU, much slower than
+the brief profile. Host pmon attributed 4.7% mean SM activity to the
+process across 450 seconds of samples. Cancelled the attempt before
+its time cap and cancelled its dependent held read. No weights were
+published.
+
+The recovery uses the merged exact formula-grouped isotope kernel and
+ordered two-worker collation inside the width buckets. It preserves
+sample selection, batch order and objective. CPU job 28385 passed 39
+tests including signed selection parity, physics receipts and isotope
+matching. Profile 28384 remeasures the admitted path.
