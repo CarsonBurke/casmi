@@ -7,6 +7,8 @@ from casmi.specworld.contracts import MolState, PhysicsOut, SpecAnalogState, Spe
 from casmi.specworld.judge import (
     ComplexJudge,
     _competition,
+    _isodiff_ranking_loss,
+    _swap_rank_covariance,
     _unique_motifs,
     complex_judge_loss,
     truth_deleted_valid,
@@ -86,6 +88,7 @@ def test_exact_ties_across_the_shortlist_cutoff_are_neutral():
         model.point_score.bias.zero_()
         out = model(mol, spec, phys)
     assert torch.count_nonzero(out.diff_matrix) == 0
+    assert not out.diff_valid.any()
     assert torch.count_nonzero(out.spec_logits) == 0
 
 
@@ -98,6 +101,48 @@ def test_other_formulas_supply_no_competition_or_pair_evidence():
     torch.testing.assert_close(with_decoys.spec_logits[:, :5], base.spec_logits, atol=1e-7, rtol=1e-6)
     torch.testing.assert_close(_full_diff(with_decoys, 7)[:, :5, :5], _full_diff(base, 5), atol=1e-7, rtol=1e-6)
     assert torch.count_nonzero(_full_diff(with_decoys, 7)[:, :5, 5:]) == 0
+
+
+def test_isodiff_loss_supervises_zero_edges_without_cross_formula_or_deleted_gradients():
+    model, mol, spec, phys = _fixture(top_k=7)
+    truth = torch.zeros_like(mol.cand_valid)
+    truth[:, :2] = True
+    valid = mol.cand_valid.clone()
+    valid[1, :2] = False
+    out = model(replace(mol, cand_valid=valid), spec, phys)
+    diff = torch.zeros_like(out.diff_matrix, requires_grad=True)
+    loss = _isodiff_ranking_loss(replace(out, diff_matrix=diff), truth & valid)
+    torch.testing.assert_close(loss, loss.new_tensor(2.).log())
+    (gradient,) = torch.autograd.grad(loss, diff)
+
+    positive = truth.gather(1, out.diff_indices[0:1])
+    eligible = out.diff_valid[:1] & positive[:, :, None] & ~positive[:, None, :]
+    assert eligible.sum() == 6
+    torch.testing.assert_close(gradient[0:1], eligible * (-.5 / 6))
+    assert gradient[1].count_nonzero() == 0
+
+
+def test_swap_rank_covariance_uses_common_slots_ties_and_only_wrong_gradients():
+    right = torch.tensor([[0., 1., 1., 3., 100.], [1., 1., 1., 1., 1.]], requires_grad=True)
+    wrong = torch.tensor([[0., 1., 1., 3., -torch.inf], [4., 3., 2., 1., 0.]], requires_grad=True)
+    aligned = _swap_rank_covariance(right, wrong)
+    assert _swap_rank_covariance(right, wrong[:, [2, 1, 0, 3, 4]]) < aligned
+    order = [3, 2, 0, 4, 1]
+    torch.testing.assert_close(_swap_rank_covariance(right[:, order], wrong[:, order]), aligned)
+    flipped = wrong.detach().clone()
+    flipped[0, :4].neg_()
+    torch.testing.assert_close(_swap_rank_covariance(right, flipped), aligned)
+    flat = torch.where(wrong.isfinite(), 0., wrong.detach())
+    assert _swap_rank_covariance(right, flat) == 0.
+
+    aligned.backward()
+    assert right.grad is None
+    assert wrong.grad.isfinite().all()
+    assert wrong.grad[0, :4].count_nonzero() > 0
+    assert wrong.grad[0, 4] == 0.
+    assert wrong.grad[1].count_nonzero() == 0
+    improved = _swap_rank_covariance(right, wrong.detach() - .01 * wrong.grad)
+    assert improved < aligned
 
 
 def test_source_prior_affects_only_total_logits():
@@ -183,7 +228,7 @@ def test_confidence_is_optional_source_free_and_permutation_equivariant():
     from casmi.specworld.judge import confidence_score
 
     v1, mol, spec, phys = _fixture()
-    v2 = ComplexJudge(v1.cfg, confidence=True).eval()
+    v2 = ComplexJudge(v1.cfg, confidence=True, tanimoto_confidence=True).eval()
     missing, unknown = v2.load_state_dict(v1.state_dict(), strict=False)
     assert missing == ["confidence.weight", "confidence.bias"]
     assert not unknown
@@ -232,10 +277,17 @@ def test_confidence_loss_matches_dense_detached_targets_and_wrong_spectrum_null(
     out = JudgeOut(scores, scores, absent, absent, diff, ix,
                    pred_exact_match=real_exact, pred_tanimoto_residual=real_struct)
     wrong = replace(out, pred_tanimoto_residual=wrong_struct, pred_exact_match=wrong_exact)
-    ce = complex_judge_loss(out, positive)
+    ce = complex_judge_loss(out, positive, confidence_weight=0., confidence_swap_weight=0.)
     with pytest.raises(ValueError, match="matched wrong-spectrum"):
         complex_judge_loss(out, positive, tanimoto_residual_target=similarity)
-    loss = complex_judge_loss(out, positive, perm=wrong, tanimoto_residual_target=similarity)
+    exact_only = complex_judge_loss(out, positive, perm=wrong, tanimoto_residual_target=similarity * torch.nan)
+    exact_loss = (.2**2 + (.6 - 1.)**2 + .1**2 + .4**2) / 2.
+    torch.testing.assert_close(exact_only, ce + exact_loss)
+    isolate = torch.autograd.grad(exact_only, (real_struct, wrong_struct), allow_unused=True)
+    assert isolate == (None, None)
+    loss = complex_judge_loss(
+        out, positive, perm=wrong, tanimoto_residual_target=similarity, tanimoto_residual_weight=1.,
+    )
     dense = ((-.3 + .25)**2 + (.2 - .42)**2 + .2**2 + (.6 - 1.)**2) / 2.
     null = (.3**2 + .2**2 + .1**2 + .4**2) / 2.
     torch.testing.assert_close(loss, ce + dense + null)
@@ -246,3 +298,15 @@ def test_confidence_loss_matches_dense_detached_targets_and_wrong_spectrum_null(
     assert wrong_struct.grad[0, :2].gt(0).all()
     assert wrong_exact.grad[0, :2].gt(0).all()
     assert torch.count_nonzero(real_struct.grad[1]) == 0
+
+
+def test_default_confidence_has_one_exact_projection():
+    v1, mol, spec, phys = _fixture()
+    exact_judge = ComplexJudge(v1.cfg, confidence=True)
+    out = exact_judge(mol, spec, phys)
+    assert exact_judge.confidence.out_features == 1
+    assert out.pred_tanimoto is None and out.pred_tanimoto_residual is None
+    assert out.pred_exact_match.shape == mol.cand_valid.shape
+    loss = complex_judge_loss(out, mol.cand_valid, perm=out)
+    loss.backward()
+    assert exact_judge.confidence.weight.grad.abs().sum() > 0.

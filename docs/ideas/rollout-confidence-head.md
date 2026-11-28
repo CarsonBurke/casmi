@@ -53,3 +53,15 @@ confidence/ranking target must be exact metric-key match (`pred_exact_match`), k
 auxiliary and centrality-residualized (or per-atom MCS correctness) and gated by spectrum-shuffled controls.
 
 Failure locus: training-signal (raw shortlist Tanimoto is confounded by spectrum-free candidate centrality)
+
+### 2026-11-27: Unit centrality subtraction (ed97bc12)
+
+The follow-up probe on truth-present same-formula top-50 slates found a
+median within-query OLS slope of 1.92 for Tanimoto-to-truth on centrality.
+The unit-subtracted target still had median Spearman .51 with centrality.
+[Judge v2](../experiments/2026-11-27_specworld_judge-v2.md) now uses
+exact-key confidence alone and reports its own spectrum-shuffled gate.
+Per-atom MCS correctness and per-slate OLS residuals remain untested graded
+targets.
+
+Failure locus: training-signal (spectrum-free centrality remains after unit subtraction)

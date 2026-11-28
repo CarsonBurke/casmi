@@ -9,13 +9,9 @@ It computes or gathers shared trunk and physics outputs on the admitted
 device, with no persistent per-query-by-candidate atom-state cache.
 Candidate slots are zero-based within qid. Padded slots follow valid ones.
 
-The confidence run also binds a target ledger in each split's
-`confidence_targets` entry. Its role columns are `qid, slot, ik14, key,
-is_true, from_db`, with `tanimoto` from the measured owner's cached Morgan r2/2048
-fingerprint and `morgan_centrality` for the original bag plus
-`morgan_centrality_deleted` with DB truth roles removed. A v2 backend
-emits host `slot_rows` addressing its candidates in the sorted per-split
-ledger. The raw `generator_rollouts` ledger has
+The confidence run supervises exact metric keys on the same signed roles.
+Its backend emits host `slot_rows` addressing candidates in the sorted
+per-split ledger. The raw `generator_rollouts` ledger has
 `split, qid, draw, ik14, key, valid, issued` columns. `issued` identifies the
 usable distinct proposals after deduplication and budget selection. The
 `generator_rollout_receipt` binds the `generator_checkpoint` input digest
@@ -65,12 +61,15 @@ PERM_CAP, RHO_CAP = .095, .15
 QUERY_COLUMNS = ("qid", "family", "truth_key", "heavy")
 CANDIDATE_COLUMNS = ("qid", "slot", "ik14", "key", "from_db", "is_true", "baseline")
 TARGET_IDS = ("qid", "slot", "ik14", "key", "is_true", "from_db")
-TARGET_VALUES = ("tanimoto", "morgan_centrality", "morgan_centrality_deleted")
 CONFIDENCE_CONFIG = {
-    "target": "morgan-r2-2048-minus-within-bag-centrality",
+    "target": "exact-metric-key",
+    "tanimoto_residual_weight": 0.,
     "weight": 1.,
     "swap_weight": 1.,
     "rank_weight": 1.,
+    "isodiff_weight": 1.,
+    "rank_cov_weight": 1.,
+    "rho_cap": .12,
 }
 
 
@@ -107,7 +106,7 @@ class Plan:
     upstream_inputs: dict[str, Path]
     bindings: dict
     witnesses: dict[str, pl.Series]
-    confidence_targets: dict[str, ConfidenceTargets] | None = None
+    confidence_roles: dict[str, ConfidenceRoles] | None = None
 
 
 def _slot_layout(queries: pl.DataFrame, rows: pl.DataFrame, split: str) -> tuple[np.ndarray, np.ndarray]:
@@ -129,31 +128,21 @@ def _slot_layout(queries: pl.DataFrame, rows: pl.DataFrame, split: str) -> tuple
 
 
 @dataclass(frozen=True)
-class ConfidenceTargets:
+class ConfidenceRoles:
     qids: np.ndarray
     ends: np.ndarray
-    similarity: np.ndarray
-    centrality: np.ndarray
-    centrality_deleted: np.ndarray
     exact: np.ndarray
     from_db: np.ndarray
 
     @classmethod
-    def open(cls, split: str, roles: Split, path: Path) -> ConfidenceTargets:
+    def open(cls, split: str, roles: Split) -> ConfidenceRoles:
         queries = pl.read_parquet(roles.queries, columns=["qid", "truth_key"]).sort("qid")
         rows = pl.read_parquet(roles.candidates, columns=TARGET_IDS).sort("qid", "slot")
         ids, ends = _slot_layout(queries, rows, split)
-        labels = pl.read_parquet(path, columns=[*TARGET_IDS, *TARGET_VALUES]).sort("qid", "slot")
-        if not rows.select(TARGET_IDS).equals(labels.select(TARGET_IDS).cast(rows.select(TARGET_IDS).schema)):
-            raise ValueError(f"{split}: confidence targets differ from the signed candidate slots")
         if (rows.is_empty() or rows.select("ik14", "key", "is_true", "from_db").null_count().row(0) != (0, 0, 0, 0)
-                or rows.schema["from_db"] != pl.Boolean
-                or not all(labels[c].dtype.is_float() and labels[c].is_between(0., 1.).fill_null(False).all()
-                           for c in TARGET_VALUES)):
-            raise ValueError(f"{split}: confidence targets must cover all valid roles with finite [0, 1] values")
-        values = [labels[c].cast(pl.Float32).to_numpy() for c in TARGET_VALUES]
-        return cls(ids, ends, *values,
-                   rows["is_true"].to_numpy(), rows["from_db"].to_numpy())
+                or rows.schema["from_db"] != pl.Boolean):
+            raise ValueError(f"{split}: confidence requires complete signed candidate roles")
+        return cls(ids, ends, rows["is_true"].to_numpy(), rows["from_db"].to_numpy())
 
     def slots(self, qids: np.ndarray, batch: JudgeBatch) -> tuple[np.ndarray, np.ndarray]:
         if batch.slot_rows is None:
@@ -174,12 +163,10 @@ class ConfidenceTargets:
 
     def pack(self, qids: np.ndarray, batch: JudgeBatch) -> tuple[torch.Tensor, int, int]:
         valid, take = self.slots(qids, batch)
-        label = np.zeros((5, *valid.shape), dtype=np.float32)
-        label[0, valid] = self.similarity[take] - self.centrality[take]
-        label[1, valid] = self.similarity[take] - self.centrality_deleted[take]
-        label[2] = valid
-        label[3, valid] = self.exact[take]
-        label[4, valid] = self.from_db[take]
+        label = np.zeros((3, *valid.shape), dtype=bool)
+        label[0] = valid
+        label[1, valid] = self.exact[take]
+        label[2, valid] = self.from_db[take]
         db = int(self.from_db[take].sum())
         return torch.from_numpy(label).to(batch.correct.device, non_blocking=True), db, len(take) - db
 
@@ -418,12 +405,7 @@ def open_plan(path: Path, *, confidence: bool = False) -> Plan:
     if confidence:
         _verify_rollouts(splits, upstream, plan["upstream_inputs"])
         _verify_perm_generated(splits)
-        targets = {}
-        for name in ("fit", *PANELS):
-            slot = plan["splits"][name].get("confidence_targets")
-            if slot is None:
-                raise ValueError(f"{name}: missing registered Morgan confidence targets")
-            targets[name] = ConfidenceTargets.open(name, splits[name], _bind(slot))
+        targets = {name: ConfidenceRoles.open(name, splits[name]) for name in ("fit", *PANELS)}
         bindings["confidence"] = CONFIDENCE_CONFIG.copy()
     return Plan(provider, splits, upstream, bindings, witnesses, targets)
 
@@ -436,14 +418,14 @@ def static_candidate_bag(mol: MolState) -> None:
 class Objective(nn.Module):
     """Fit pure spectrum logits, including wrong-spectrum finalists and absence."""
 
-    def __init__(self, judge: nn.Module, pair_weight: float):
+    def __init__(self, judge: nn.Module, pair_weight: float, *, confidence: bool = False):
         super().__init__()
         self.judge = judge
         self.pair_weight = pair_weight
+        self.confidence = confidence
 
     def forward(
         self, batch: JudgeBatch, keep: torch.Tensor, correct: torch.Tensor,
-        tanimoto_residual_target: torch.Tensor | None = None,
     ) -> torch.Tensor:
         from casmi.specworld.judge import complex_judge_loss
 
@@ -451,20 +433,23 @@ class Objective(nn.Module):
         output = self.judge(mol, batch.spec, batch.physics)
         wrong_mol = mol if batch.wrong_valid is None else replace(mol, cand_valid=keep & batch.wrong_valid)
         wrong = self.judge(wrong_mol, batch.wrong_spec, batch.wrong_physics)
-        if tanimoto_residual_target is not None:
+        if self.confidence:
             return complex_judge_loss(
                 output, correct, perm=wrong, pair_weight=self.pair_weight,
-                tanimoto_residual_target=tanimoto_residual_target, confidence_weight=CONFIDENCE_CONFIG["weight"],
+                confidence_weight=CONFIDENCE_CONFIG["weight"],
                 confidence_swap_weight=CONFIDENCE_CONFIG["swap_weight"],
+                isodiff_weight=CONFIDENCE_CONFIG["isodiff_weight"],
+                rank_cov_weight=CONFIDENCE_CONFIG["rank_cov_weight"],
+                tanimoto_residual_weight=CONFIDENCE_CONFIG["tanimoto_residual_weight"],
             )
         return complex_judge_loss(output, correct, perm=wrong, pair_weight=self.pair_weight)
 
 
-def train(judge: nn.Module, backend: JudgeData, args, *, targets: ConfidenceTargets | None = None) -> list[dict]:
+def train(judge: nn.Module, backend: JudgeData, args, *, targets: ConfidenceRoles | None = None) -> list[dict]:
     from casmi.specworld.judge import truth_deleted_valid
 
     optimizer = torch.optim.AdamW(judge.parameters(), lr=args.lr, fused=True)
-    objective = torch.compile(Objective(judge, args.pair_weight), dynamic=True, fullgraph=True)
+    objective = torch.compile(Objective(judge, args.pair_weight, confidence=targets is not None), dynamic=True, fullgraph=True)
     generator = torch.Generator(device="cuda").manual_seed(args.seed)
     report = []
     for epoch in range(args.epochs):
@@ -488,23 +473,20 @@ def train(judge: nn.Module, backend: JudgeData, args, *, targets: ConfidenceTarg
                 begin.record()
             static_candidate_bag(batch.mol)
             keep = truth_deleted_valid(batch.mol.cand_valid, batch.correct, batch.from_db, generator=generator)
-            target = None
             if targets is not None:
                 if batch.wrong_valid is None or batch.wrong_valid.shape != keep.shape:
                     raise ValueError("confidence fit requires a matched wrong-spectrum role mask")
                 labels, db_count, gen_count = targets.pack(qids, batch)
-                removed = (batch.mol.cand_valid & ~keep).any(dim=-1, keepdim=True)
-                target = torch.where(removed, labels[1], labels[0])
                 source_db += db_count
                 source_gen += gen_count
                 # Report role errors before writing an artifact without syncing each CUDA batch.
-                valid = labels[2].bool()
-                bad_role = ((batch.correct != labels[3].bool()) | (batch.from_db != labels[4].bool())) & valid
+                valid, exact, from_db = labels.unbind(0)
+                bad_role = ((batch.correct != exact) | (batch.from_db != from_db)) & valid
                 mismatches += (bad_role | (batch.mol.cand_valid != valid)).sum(dtype=torch.int32)
                 wrong_roles += (keep & batch.wrong_valid).sum(dtype=torch.int32)
             optimizer.zero_grad(set_to_none=True)
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                loss = objective(batch, keep, batch.correct & keep, target)
+                loss = objective(batch, keep, batch.correct & keep)
             loss.backward()
             optimizer.step()
             aggregate += loss.detach()
@@ -728,15 +710,16 @@ def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False):
     queries = pl.read_parquet(plan.splits[split].queries, columns=QUERY_COLUMNS).sort("qid")
     rows = pl.read_parquet(plan.splits[split].candidates, columns=CANDIDATE_COLUMNS).sort("qid", "slot")
     ids, ends = _slot_layout(queries, rows, split)
-    targets = None if plan.confidence_targets is None else plan.confidence_targets[split]
+    targets = None if plan.confidence_roles is None else plan.confidence_roles[split]
 
     seen = np.zeros(len(ids), dtype=bool)
     columns = ("spec_logits", "total_logits", "stage_a") if with_stage_a else ("spec_logits", "total_logits")
     if targets is not None:
-        columns += ("confidence_logits", "pred_tanimoto_residual", "pred_exact_match")
+        columns += ("confidence_logits", "pred_exact_match")
     n_score = len(columns)
     result = np.full((n_score, len(rows)), np.nan, dtype=np.float32)
     p_absent = np.zeros(len(ids), dtype=np.float32)
+    isodiff = np.zeros((2, len(ids)), dtype=np.float32) if targets is not None and with_stage_a else None
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
         for tile, (qids, batch) in enumerate(backend.batches(split, 0), start=1):
             indices = np.searchsorted(ids, qids)
@@ -751,17 +734,24 @@ def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False):
             scored = score(batch.mol, batch.spec, batch.physics, batch.source_feat)
             out, additional = (scored[0], (scored[1],)) if with_stage_a else (scored, ())
             if targets is not None:
-                if out.pred_tanimoto_residual is None or out.pred_exact_match is None:
-                    raise ValueError("confidence model did not emit the residual and exact-match heads")
                 additional += (
                     confidence_score(out, weight=CONFIDENCE_CONFIG["rank_weight"]),
-                    out.pred_tanimoto_residual.float(), out.pred_exact_match.float(),
+                    out.pred_exact_match.float(),
                 )
             stacked = torch.stack((
                 out.spec_logits.float(), out.total_logits.float(), *additional,
                 batch.mol.cand_valid.float(), batch.correct.float(), batch.from_db.float(),
             ), dim=0).cpu().numpy()
-            p_absent[indices] = out.p_absent.cpu().float().numpy()
+            query_values = [out.p_absent.float()]
+            if isodiff is not None:
+                present = (batch.correct & batch.mol.cand_valid).gather(1, out.diff_indices)
+                edges = out.diff_valid & present.unsqueeze(-1) & ~present.unsqueeze(-2)
+                delta = (out.spec_logits - scored[1]).masked_fill(~batch.mol.cand_valid, 0.)
+                query_values.extend((edges.any(dim=(-1, -2)).float(), delta.abs().amax(dim=-1)))
+            query_data = torch.stack(query_values).cpu().numpy()
+            p_absent[indices] = query_data[0]
+            if isodiff is not None:
+                isodiff[:, indices] = query_data[1:]
             for j, i in enumerate(indices):
                 take = slice(ends[i], ends[i + 1])
                 n = ends[i + 1] - ends[i]
@@ -777,15 +767,14 @@ def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False):
     if not seen.all():
         raise ValueError(f"{split}: backend did not cover every registered query")
     rows = rows.with_columns(pl.Series(name, values) for name, values in zip(columns, result, strict=True))
-    if targets is not None:
-        if (not rows["pred_tanimoto_residual"].is_between(-1., 1.).all()
-                or not rows["pred_exact_match"].is_between(0., 1.).all()):
-            raise ValueError(f"{split}: confidence residual or exact probability is out of range")
-        rows = rows.with_columns(
-            pl.Series("tanimoto_target", targets.similarity),
-            pl.Series("morgan_centrality", targets.centrality),
-        )
+    if targets is not None and not rows["pred_exact_match"].is_between(0., 1.).all():
+        raise ValueError(f"{split}: exact probability is out of range")
     queries = queries.with_columns(pl.Series("p_absent", p_absent))
+    if isodiff is not None:
+        queries = queries.with_columns(
+            pl.Series("truth_has_isodiff_rival", isodiff[0].astype(bool)),
+            pl.Series("max_isodiff_delta", isodiff[1]),
+        )
     rows.write_parquet(outdir / f"{split}-scores.parquet")
     queries.write_parquet(outdir / f"{split}-queries.parquet")
     return rows, queries
@@ -794,7 +783,7 @@ def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False):
 def _summarize(rows, query, severe):
     layout = Layout.from_rows(rows, query)
     columns = [col for col in ("spec_logits", "total_logits", "baseline", "stage_a", "confidence_logits",
-                               "pred_tanimoto_residual", "pred_exact_match") if col in rows.columns]
+                               "pred_exact_match") if col in rows.columns]
     scores = {col: layout.read(rows[col].to_numpy()) for col in columns}
     available = layout.read(np.zeros(len(rows), dtype=np.float32))[3]
     family = query["family"].to_numpy()
@@ -822,6 +811,11 @@ def _summarize(rows, query, severe):
             report[name]["isodiff_delta"] = paired(
                 (scores["spec_logits"][0] - scores["stage_a"][0])[mask], family[mask],
             )
+        if "truth_has_isodiff_rival" in query.columns:
+            report[name]["isodiff_coverage"] = {
+                "truth_with_rival": int(query["truth_has_isodiff_rival"].to_numpy()[mask].sum()),
+                "median_max_delta": float(np.median(query["max_isodiff_delta"].to_numpy()[mask])),
+            }
         if "confidence_logits" in scores:
             report[name]["confidence_delta"] = paired(
                 (scores["confidence_logits"][0] - scores["spec_logits"][0])[mask], family[mask],
@@ -835,57 +829,47 @@ def _confidence_calibration(rows: pl.DataFrame, *, wrong_spectra: bool = False) 
     for name, roles in (("all", rows), ("db", rows.filter("from_db")), ("generated", rows.filter(~pl.col("from_db")))):
         if roles.is_empty():
             continue
-        residual = roles["pred_tanimoto_residual"].to_numpy().astype(np.float64)
         exact = roles["pred_exact_match"].to_numpy().astype(np.float64)
-        result[name] = stats = {
-            "n": len(roles), "mean_pred_tanimoto_residual": float(residual.mean()),
-            "mean_abs_pred_tanimoto_residual": float(np.abs(residual).mean()), "mean_pred_exact": float(exact.mean()),
-        }
-        if not wrong_spectra:
-            target = roles["tanimoto_target"].to_numpy()
-            centrality = roles["morgan_centrality"].to_numpy()
-            residual_target = target - centrality
-            reconstructed = np.clip(residual + centrality, 0., 1.)
+        result[name] = stats = {"n": len(roles), "mean_pred_exact": float(exact.mean())}
+        if wrong_spectra:
+            stats["exact_brier_null"] = float(np.mean(exact ** 2))
+        else:
             correct = roles["is_true"].to_numpy()
-            stats.update(
-                tanimoto_residual_rmse=float(np.sqrt(np.mean(np.square(residual - residual_target)))),
-                tanimoto_residual_mae=float(np.mean(np.abs(residual - residual_target))),
-                centrality_only_rmse=float(np.sqrt(np.mean(np.square(residual_target)))),
-                reconstructed_tanimoto_rmse=float(np.sqrt(np.mean(np.square(reconstructed - target)))),
-                mean_target_tanimoto=float(target.mean()),
-                exact_brier=float(np.mean(np.square(exact - correct))),
-                exact_rate=float(correct.mean()),
-            )
+            stats.update(exact_brier=float(np.mean(np.square(exact - correct))), exact_rate=float(correct.mean()))
     return result
 
 
 def evaluate(judge, backend, plan: Plan, outdir: Path):
     judge.eval()
-    score_model = torch.compile(judge, dynamic=True)
+    with_stage_a = plan.confidence_roles is not None
+    score_model = torch.compile(judge.with_stage_a if with_stage_a else judge, dynamic=True)
     report = {}
     np_lanes = {}
     for split in PANELS:
-        rows, queries = _scores(score_model, backend, split, plan, outdir)
+        rows, queries = _scores(score_model, backend, split, plan, outdir, with_stage_a=with_stage_a)
         report[split] = _summarize(rows, queries, plan.witnesses[split])
-        if plan.confidence_targets is not None:
+        if plan.confidence_roles is not None:
             report[split]["confidence_calibration"] = _confidence_calibration(rows, wrong_spectra=split == PERM)
         if split in ("np500-table", PERM):
             np_lanes[split] = rows, queries
     right, right_q = np_lanes["np500-table"]
     wrong, _ = np_lanes[PERM]
     score_names = ("spec_logits", "total_logits")
-    if plan.confidence_targets is not None:
-        score_names += ("confidence_logits", "pred_tanimoto_residual", "pred_exact_match")
+    if plan.confidence_roles is not None:
+        score_names += ("confidence_logits", "pred_exact_match")
     rho = _rhos(right, wrong, score_names, right_q)[0]
+    rho_cap = CONFIDENCE_CONFIG["rho_cap"] if plan.confidence_roles is not None else RHO_CAP
     report["swapguard"] = {}
     for score, result in rho.items():
         perm_mrr = report[PERM]["all"][score]["mrr25"]
         median_rho = result["median_rho"]
         report["swapguard"][score] = result | {
             "perm_mrr": perm_mrr,
-            "passed": perm_mrr <= PERM_CAP and median_rho is not None and median_rho <= RHO_CAP,
+            "perm_cap": PERM_CAP,
+            "rho_cap": rho_cap,
+            "passed": perm_mrr <= PERM_CAP and median_rho is not None and median_rho <= rho_cap,
         }
-    if plan.confidence_targets is not None:
+    if plan.confidence_roles is not None:
         native = ("qid", "key")
         common_native = (
             right.filter("from_db").select(native).unique()
@@ -915,7 +899,7 @@ def main():
     p.add_argument("--epochs", type=int, default=1)
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--pair-weight", type=float, default=1.)
-    p.add_argument("--confidence", action="store_true", help="use signed DB+Gen Morgan residual and exactness targets")
+    p.add_argument("--confidence", action="store_true", help="use exact confidence on signed DB+Gen roles")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
     if args.mode == "component-fit":
@@ -959,7 +943,7 @@ def main():
         args.out.mkdir(parents=True, exist_ok=False)
         output = {"config": asdict(cfg), "inputs": plan.bindings}
         if args.mode == "fit":
-            fit_targets = None if plan.confidence_targets is None else plan.confidence_targets["fit"]
+            fit_targets = None if plan.confidence_roles is None else plan.confidence_roles["fit"]
             output["train"] = train(judge, backend, args, targets=fit_targets)
             fit_source_prior(judge, backend, cfg.top_k_db + 32)
             save_atomic(to_cpu({

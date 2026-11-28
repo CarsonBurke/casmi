@@ -3,7 +3,7 @@ date: 2026-11-27
 line: specworld
 arm: judge-v2
 status: planned
-result: "Exact confidence and centrality-adjusted Morgan supervision pass 33 focused tests. Joint fit and held gates await signed Module 4 rollouts."
+result: "Exact-key confidence with Morgan auxiliary weight zero passes 42 focused tests. Joint fit and head-level SwapGuard await signed generator rollouts."
 topics: neural-ranker, training-recipe, shortcut-leakage, eval-protocol
 ---
 
@@ -83,3 +83,49 @@ The upstream shared-model fit (28068) has started. The bound Module 4
 checkpoint, issued rollout ledger and joint V4 provider are pending. No
 v2 fit, paired delta, confidence calibration read or held SwapGuard result
 is available. H2 stayed sealed.
+
+### 2026-11-27 · Direct IsoDiff and rank-covariance objectives
+
+The v1 native diagnostics put median maximum IsoDiff at .004–.011 against
+a Stage A span of 1.88–4.07. Add unit-weight logistic loss on the surviving
+exact truths against false finalists with eligible same-formula IsoDiff
+edges. Average across edges per usable bag. The original squared null loss
+on wrong-spectrum pair logits still applies. Record finalist truth coverage
+alongside median maximum IsoDiff contribution and the paired Stage A
+comparison. A truth below the finalist cutoff supplies no direct pair gradient.
+
+Add unit-weight squared rank covariance on matched finite slots. The right
+ordering uses detached exact midranks, including ties. The wrong ordering
+uses smooth pairwise ranks with a detached score scale. The penalty uses the
+locked spectrum-plus-exact-confidence score and updates the wrong-spectrum
+branch. Keep the perm MRR ceiling at .095 and tighten the v2 median rho
+ceiling to .12. An unchanged v1 score retains its .15 ceiling.
+
+The direct objective reduces B × T² edges. The soft ranks need B × K² score
+comparisons, 41,472 at B8 K72, or about 162 KiB per float32 pair array. Reuse
+the two scored spectrum views and perform no additional trunk or physics
+pass. CPU job 28078 passed 41 tests, including gradient direction at zero
+IsoDiff, formula and truth-deletion masks, exact ties, slot permutations,
+wrong-only rank gradients and held diagnostic coverage.
+
+The upstream Physics v2 fit and held jobs (28038 and 28039) completed with
+perm MRR .08138 and median rho .22694 on 425 usable queries. This measures
+Physics v2 alone. The signed Module 4 checkpoint, issued rollout ledger and
+joint V4 provider are still needed for the Judge v2 fit and held read.
+
+### 2026-11-27 · Exact confidence only
+
+The [follow-up probe](../../data/tmp/tanimoto_proxy_20261127/probe3.py)
+reports a median within-slate OLS slope of 1.92 for raw Morgan Tanimoto on
+centrality and median Spearman .51 after unit subtraction. These are
+target-level statistics on truth-present same-formula top-50 slates.
+The unit subtraction leaves a substantial spectrum-free association.
+
+Set `tanimoto_residual_weight` to zero. The default signed fit trains one
+confidence projection with the exact metric-key label already in each
+signed DB or generated role. The NP500 perm read reports exact confidence
+independently of the locked score blend. Wrong-spectrum null supervision,
+direct IsoDiff loss and the .095 perm MRR and .12 median rho caps remain in
+the signed protocol. CPU job 28085 passed 42 focused tests, including a
+head-only shuffled-gate failure and the exact fit path without Morgan
+targets. Joint fit and held results still await signed generator rollouts.
