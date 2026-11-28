@@ -139,3 +139,8 @@ owner and candidate order. This removes one parallel dispatch
 per owner without changing any neighbour or control ordering.
 Fit job 29397 depends on the corrected fold and reserve packs.
 Held replay 29398 also requires all three signed held geometry jobs.
+
+The held identity check bound 132,312 W1 drawings in the registered
+1,181 bags and 24,787 drawings in each 500-bag NP500 lane. Their
+physical acquisition counts match the registered preparation
+floors. It read no analog scores.

@@ -91,8 +91,8 @@ def held_tables(name, inputs):
         exact = bags.select("qid", key="truth_key").join(official, on=["qid", "key"], validate="1:1")
         families = exact.with_columns(scaffold=pl.Series(_scaffolds(exact["smiles"].to_list())))
         wrong, _ = open_np500_archive(DATA / NP)
-        if name == PERM and not bags.select("qid", "spectra").sort("qid").equals(
-                wrong.select("qid", "spectra").sort("qid"), check_dtypes=False):
+        physical = bags.select("qid", "spectra").sort("qid")
+        if name == PERM and not physical.equals(wrong.select(physical.columns).cast(physical.schema).sort("qid")):
             raise ValueError("NP500 held permutation does not use the archived raw donor scans")
         if len(bags) != 500:
             raise ValueError("NP500 SwapGuard requires its complete 500-bag denominator")
