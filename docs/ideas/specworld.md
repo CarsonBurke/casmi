@@ -91,3 +91,9 @@ Failure locus: unexplained. The checkpoint paired lower recall with better but s
 [Core centered](../experiments/2026-11-27_specworld_core-centered.md) applied a signed fit-only centering vector to a bilinear routed-slot score. Frozen initialization r² fell from .78254 to .51720 across 384 independent signed audit queries. Ranking stayed near uniform during 100 updates with rank loss alone. At 500 updates the final-window medians were CE 2.83519, right SD .09198 and r² .65290. The held read was withheld.
 
 Failure locus: unexplained. Global centering removed measurable common-mode correlation at initialization. The remaining correlation and weak learning leave the roles, candidate-space geometry and moving-reference effects unresolved.
+
+### 2026-11-27: Bernoulli substructure posterior over whole formula slices
+
+[Substructure v1](../experiments/2026-11-27_specworld_substructure-v1.md) trained the spectrum trunk on all 240,400 signed V4 owners using cached Morgan targets and guarded analog fingerprint transfer. Against Core v1, R@128 rose from .37264 to .65149 on W1 donor-disjoint and from .68200 to .81400 on NP500, while H1 was .71429 versus .72078. It recovered 72/111 legacy W1 K128-pruned truths versus 65/111. Disabling donor context on the same EMA lowered W1 donor-disjoint R@128 to .52638.
+
+Failure locus: objective. Fit-only conditional residualization reduced archive permutation MRR relative to formula-prior odds (.14161 to .12019), while increasing matched rank agreement (.47652 to .53172). The model failed the fixed-right replay too (.17257). Dense bit supervision and donor transfer produced a usable recall diagnostic, with a remaining correlated-swap failure.
