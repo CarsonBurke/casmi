@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import os
 import time
+from collections import defaultdict
 from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
@@ -16,19 +17,19 @@ import torch
 
 from casmi import compile_cache, receipt, usage
 from casmi.analog_ctx.alignment import FragmentIndex
+from casmi.cache import locked, random_access
 from casmi.chem import morgan_cache, pack_morgan, parse_adduct
 from casmi.cuda_graph import StaticBatch, compiled
 from casmi.e2s.isomers import IsomerStore
 from casmi.e2s.kpack import PackedStore
 from casmi.forward.refit import require_reference_prefix
-from casmi.molstore import MolStore, mol_cache
 from casmi.specworld.analog_delta import AnalogDeltaReader
 from casmi.specworld.analog_delta_training import CATALOGUE, AnalogBatch, analog_objective
 from casmi.specworld.analog_neighbors import closest_controls, condition_scans
 from casmi.specworld.data import check_unsealed
 from casmi.specworld.training import BucketStep, FitThroughput, training_device
 from casmi.specworld.union_library import CE_GAP, acquisition_conditions
-from casmi.structure.graph import MAX_ATOMS
+from casmi.structure.graph import MAX_ATOMS, graph_cache
 from casmi.training import EMA
 from scripts.ceiling_audit.identifiability import versioned_ce
 from scripts.diffspec_align.geometry import GEOMETRY, GraphStore
@@ -45,6 +46,8 @@ from scripts.specworld.union_spectrum_views import open_v4_slots
 FORMAT = "casmi-specreader-analog-fold0-profile-v2"
 ROSTER_FORMAT = "casmi-specreader-v4-hard-negatives-v1"
 GEOMETRY_FORMAT = "casmi-specreader-analog-training-geometry-v1"
+QUARTER_FORMAT = "casmi-specreader-analog-quarter-geometry-v1"
+RESERVE_FORMAT = "casmi-specreader-analog-reserve-v1"
 ROOT = Path("data/tmp/ranker_union_20261128")
 DATA = Path("data")
 K = 4
@@ -108,7 +111,8 @@ def profile_slate(inputs, source, physical, slots, count):
 
 
 def signed_slots(source, inputs, fold):
-    slots, route_proof = open_v4_slots(ROOT / "formula-recipients", ROOT / "family-routes", fold)
+    roles = "selection-roles" if fold == 4 else "family-routes"
+    slots, route_proof = open_v4_slots(ROOT / "formula-recipients", ROOT / roles, fold)
     if Path(route_proof["raw"]).resolve() != source.raw.path.resolve():
         raise ValueError("fold-0 controls use different physical acquisition ordinals")
     for filename, stamp in route_proof["physical"].items():
@@ -139,14 +143,76 @@ def prep(out, owners_per_tile):
     return result | {"format": FORMAT, "slots": route_proof, "code": receipt.source_digests()}
 
 
-def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development=False):
+def prepare_reserve(out, owners_per_tile):
+    """Project the existing independent reserve for criterion-only checkpoint selection."""
+    from scripts.specworld.union_native_stock import SELECTION_SHA
+    from scripts.specworld.union_selection_roles import SELECTION
+
+    inputs = Inputs()
+    source = open_signed_fit(read_peak_features=False)
+    slots, physical, proof = signed_slots(source, inputs, 4)
+    folder = ROOT / "selection-roles"
+    selected_path = inputs.bind(folder / "manifest.json", SELECTION_SHA)
+    selected = read(selected_path)
+    keys = pl.read_parquet(inputs.bind(folder / "keys.parquet", selected["outputs"]["keys.parquet"]))
+    selections = pl.read_parquet(
+        inputs.bind(DATA / SELECTION / "roster.parquet", selected["inputs"]["selection_roster"]),
+        columns=["mol_id", "metric_key", "formula"],
+    )
+    truth = keys.select("qid", "metric_key").join(
+        selections.rename({"mol_id": "qid"}), on=["qid", "metric_key"], validate="1:1",
+    )
+    corpus = pl.read_parquet(inputs.bind(DATA / "corpus/structures.parquet"),
+                             columns=["mol_id", "smiles", "formula"])
+    truth = truth.join(corpus.rename({"mol_id": "qid"}).cast({"qid": pl.Int64}),
+                       on=["qid", "formula"], validate="1:1")
+    if len(truth) != 134 or not truth.select("qid").sort("qid").equals(physical.select("qid")):
+        raise ValueError("reserve truths differ from the signed independent owner order")
+    shelf = ROOT / "matched-formula-stack/reserve/slate"
+    receipt_path = inputs.bind(shelf / "manifest.json")
+    manifest = read(receipt_path)
+    if (manifest["panel"] != "plateau-reserve"
+            or manifest["physical_sources"]["selection"] != receipt.file_digest(selected_path)):
+        raise ValueError("reserve candidate slate belongs to a different owner inventory")
+    nominated = pl.read_parquet(
+        inputs.bind(shelf / "slate.parquet", manifest["outputs"]["slate.parquet"]),
+        columns=["qid", "metric_key", "formula", "isomer_row", "source_rank"],
+    )
+    negative = nominated.join(truth.select("qid", "formula"), on=["qid", "formula"], how="semi").join(
+        truth.select("qid", "metric_key"), on=["qid", "metric_key"], how="anti",
+    ).sort("qid", "source_rank").group_by("qid", maintain_order=True).head(12)
+    print(f"quarter reserve exact independent shelf: {len(truth)} truths plus {len(negative)} rivals", flush=True)
+    store = IsomerStore(unmasked=True)
+    inputs.bind(store.path / "meta.json")
+    ids = negative["isomer_row"].to_numpy()
+    negative = negative.with_columns(smiles=pl.Series(store.smiles(ids)))
+    columns = ["qid", "metric_key", "formula", "smiles", "positive", "source_flags"]
+    candidates = pl.concat((
+        truth.with_columns(positive=pl.lit(True), source_flags=pl.lit(0, dtype=pl.UInt8)).select(columns),
+        negative.with_columns(positive=pl.lit(False),
+                              source_flags=pl.lit(CATALOGUE, dtype=pl.UInt8)).select(columns),
+    )).rename({"metric_key": "key"}).sort("qid", "key")
+    if candidates.select("qid", "key").is_duplicated().any():
+        raise ValueError("reserve candidates require one drawing per exact key")
+    route = physical.select("qid", condition_scan=pl.col("spectra").list.first(),
+                            component=pl.lit(-1, dtype=pl.Int32))
+    route = route.join(slots.select("qid", "condition_scan", "swap_qid", "peak_scan"),
+                       on=["qid", "condition_scan"], how="left", validate="1:1")
+    native = inputs.bind(source.packed.parent / "smiles.parquet")
+    stage = pack_geometry(out, source, route, candidates, native, store, np.unique(ids), inputs, fold=4,
+                          owners_per_tile=owners_per_tile,
+                          candidate_width=int(candidates.group_by("qid").len()["len"].max()))
+    return stage | {"format": RESERVE_FORMAT, "slots": proof, "shelf": receipt.file_digest(receipt_path)}
+
+
+def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development=False, quarter=False):
     """Consume a signed shard of the shared release or a fold-0 development source."""
     from scripts.specworld.fragment_reader_roster import open_fold
 
     inputs = Inputs()
     roster_manifest = inputs.bind(roster / "manifest.json")
     publication = read(roster_manifest)
-    if development:
+    if development or quarter:
         # A producer may publish a development partition before the
         # aggregate ledger exists. Its role cannot be used for a real fit.
         subdir, manifest = roster, publication
@@ -163,53 +229,87 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development
             raise ValueError("partition differs from the signed aggregate release")
     if manifest["fold"] != fold or not 0 <= first < stop <= manifest["owners"]:
         raise ValueError("invalid shard of the signed fit roster")
+    if quarter and (fold, first, stop, manifest["owners"]) != (0, 0, 60_941, 60_941):
+        raise ValueError("the quarter-data fit must cover the entire signed fold 0")
     checked = open_fold(DATA, subdir, fold, development=development)
     addresses = checked.owners
     source = open_signed_fit(read_peak_features=False)
     slots, physical, route_proof = signed_slots(source, inputs, fold)
     if not addresses.select("qid").equals(physical.select("qid")):
         raise ValueError("candidate and acquisition owner orders disagree")
-    own = addresses.slice(first, stop - first)
-    start, limit = (int(checked.owner_offsets[i]) for i in (first, stop))
-    negatives = checked.negatives.slice(start, limit - start).select(
-        "qid", "formula", "smiles", "source_flags", "isomer_row", key="metric_key",
-    )
     native = inputs.bind(source.packed.parent / "smiles.parquet")
-    truth = own.select("qid", "formula", key="truth_key").join(
-        source.members.select("row", "formula", "key", qid="mol_id"),
-        on=["qid", "formula", "key"], how="inner", validate="1:1",
-    ).join(pl.scan_parquet(native).select("row", "smiles").collect(), on="row", validate="m:1")
-    if len(truth) != len(own):
+    native_drawings = pl.read_parquet(native, columns=["row", "smiles"])
+    truth = (addresses.slice(first, stop - first).select("qid", "formula", key="truth_key").join(
+        source.members.select("row", "formula", "key", qid="mol_id"), on=["qid", "formula", "key"],
+        how="inner", validate="1:1", maintain_order="left",
+    ).join(native_drawings, on="row", validate="m:1", maintain_order="left"))
+    if len(truth) != stop - first:
         raise ValueError("candidate shard truth is inconsistent with the V4 graph store")
-    columns = ["qid", "key", "formula", "smiles", "source_flags", "positive"]
-    candidates = pl.concat((
-        truth.with_columns(source_flags=pl.lit(0, dtype=pl.UInt8), positive=pl.lit(True)).select(columns),
-        negatives.with_columns(positive=pl.lit(False)).select(columns),
-    )).sort("qid", "key")
-    route = physical.slice(first, stop - first).select("qid", condition_scan=pl.col("spectra").list.first())
+    route = physical.slice(first, len(truth)).select("qid", condition_scan=pl.col("spectra").list.first())
     route = route.join(slots.select("qid", "condition_scan", "swap_qid", "peak_scan"),
-                       on=["qid", "condition_scan"], how="left", validate="1:1")
-    # All source rows are keyed by SMILES. Only rows whose spelling matches
-    # the catalogue are eligible to use its direct cached fingerprint.
-    rows = negatives["isomer_row"].drop_nulls().unique().to_numpy()
+                       on=["qid", "condition_scan"], how="left", validate="1:1", maintain_order="left")
     store = None
-    if len(rows):
+    if "catalogue" in manifest["sources"]:
         store = IsomerStore(unmasked=True)
         marker = store.path / "meta.json"
         inputs.bind(marker, manifest["inputs"][str(marker.resolve())])
-    width = int(own["negative_count"].max()) + 1
-    stage = pack_geometry(out, source, route, candidates, native, store, rows, inputs,
-                          fold=fold, owners_per_tile=owners_per_tile, candidate_width=width)
-    return stage | {"format": FORMAT if development else GEOMETRY_FORMAT,
+    width = int(addresses.slice(first, len(truth))["negative_count"].max()) + 1
+    context = geometry_context(source, inputs, fold)
+    binding = {
+        "roster": receipt.file_digest(roster_manifest), "candidate_width": width, "tile_owners": owners_per_tile,
+        "code": receipt.file_digest(Path(__file__)), "first": first, "stop": stop,
+        "input_files": dict(inputs.digests),
+    }
+    progress_path = out / "progress.json"
+    tiles, unsupported = [], 0
+    completed, shape = 0, None
+    if quarter and progress_path.exists():
+        progress = read(progress_path)
+        if progress["binding"] != binding:
+            raise ValueError("the recoverable quarter geometry belongs to another input or projection")
+        tiles, unsupported = progress["files"], progress["unsupported_native_pairs"]
+        completed, shape = progress["owners"], progress["shape"]
+        if not 0 <= completed <= len(truth) or completed != sum(item["owners"] for item in tiles):
+            raise ValueError("quarter partial tile counts do not cover the committed owner prefix")
+        for item in tiles:
+            path = out / item["name"]
+            inputs.bind(path, {name: item[name] for name in ("bytes", "sha256")})
+    stride = 4 * owners_per_tile if quarter else len(truth)
+    columns = ["qid", "key", "formula", "smiles", "source_flags", "positive"]
+    for offset in range(completed, len(truth), stride):
+        count = min(stride, len(truth) - offset)
+        begin, end = (int(checked.owner_offsets[i]) for i in (first + offset, first + offset + count))
+        negatives = checked.negatives.slice(begin, end - begin).rename({"metric_key": "key"})
+        candidates = pl.concat((
+            truth.slice(offset, count).with_columns(source_flags=pl.lit(0, dtype=pl.UInt8),
+                                                   positive=pl.lit(True)).select(columns),
+            negatives.with_columns(positive=pl.lit(False)).select(columns),
+        )).sort("qid", "key")
+        stage = pack_geometry(
+            out, source, route.slice(offset, count), candidates, native_drawings, store,
+            negatives["isomer_row"].drop_nulls().unique().to_numpy(), inputs,
+            fold=fold, owners_per_tile=owners_per_tile, candidate_width=width, context=context,
+            first_tile=len(tiles),
+        )
+        tiles.extend(stage["files"])
+        shape = stage["shape"]
+        unsupported += stage["unsupported_native_pairs"]
+        if quarter:
+            receipt.write(progress_path, {
+                "binding": binding, "files": tiles, "unsupported_native_pairs": unsupported,
+                "owners": offset + count, "shape": shape,
+            })
+            print(f"packed {offset + count}/{len(truth)} owners ({len(tiles)} tiles)", flush=True)
+    kind = QUARTER_FORMAT if quarter else FORMAT if development else GEOMETRY_FORMAT
+    return {"format": kind, "shape": shape, "files": tiles, "owners": route["qid"].to_list(),
+                    "fit": source.binding, "inputs": inputs.digests,
+                    "unsupported_native_pairs": unsupported,
                     "slots": route_proof, "code": receipt.source_digests(), "pools": sorted(manifest["sources"]),
                     "fold": fold, "first": first, "stop": stop, "roster": receipt.file_digest(roster_manifest),
                     "checked_roster": checked.binding}
 
 
-def pack_geometry(out, source, route, candidates, native, store, isomer_rows, inputs, *,
-                  fold, owners_per_tile, candidate_width):
-    """Project fixed slates and their physical acquisition slots into compiled inputs."""
-    expected_owners = route["qid"].sort()
+def geometry_context(source, inputs, fold, *, forbidden_components=()):
     bank, owners, signed, _ = donor_bank(DATA, inputs)
     library = DATA / "library/spectra_store"
     metadata = pl.read_parquet(inputs.bind(library / "meta.parquet"),
@@ -221,30 +321,12 @@ def pack_geometry(out, source, route, candidates, native, store, isomer_rows, in
     energies = versioned_ce(library, DATA, inputs)
     lanes = ["adduct", "mode", "unit"]
     scans = acquisition_conditions(metadata, signed.select("scan", "owner"), "scan", energies)
-    scans = scans.join(owners.select("owner", "fold"), on="owner", validate="m:1").filter(pl.col("fold") != fold)
-    route = (acquisition_conditions(metadata, route.rename({"condition_scan": "scan"}), "scan", energies)
-             .join(owners.select("qid", "component"), on="qid", validate="m:1").sort("qid"))
-    if not route["qid"].equals(expected_owners):
-        raise ValueError("geometry projection changed the signed acquisition owners")
-    candidates = (candidates.join(owners.select("owner", key="metric_key"), on="key", how="left", validate="m:1")
-                  .with_columns(pl.col("owner").cast(pl.Int32).fill_null(-1)))
-    names = candidates["smiles"].unique().sort()
-    fps = (dict(zip(store.smiles(isomer_rows), store.fp[isomer_rows], strict=True))
-           if store is not None else {})
-    missing = names.filter(~names.is_in(pl.Series(list(fps), dtype=pl.String).implode()))
-    if len(missing):
-        cache = morgan_cache()
-        rows = cache.rows(missing, workers=compile_cache.grant())
-        idx, _, offsets = cache.arrays()
-        fps.update(zip(missing, pack_morgan(idx, offsets, rows), strict=True))
-    slots_by_owner = {qid: rows for (qid,), rows in candidates.group_by("qid", maintain_order=True)}
-    members = source.members.select("row", "formula", "key", qid="mol_id").join(
-        owners.select("qid", "owner", key="metric_key"), on=["qid", "key"], validate="1:1")
-    if len(members) != len(owners):
-        raise ValueError("analogue molecules must bind to the signed V4 owner and exact-key roster")
-    owner_keys = dict(owners.select("qid", "metric_key").iter_rows())
+    allowed = pl.col("fold") != fold
+    if forbidden_components:
+        allowed &= ~pl.col("component").is_in(list(forbidden_components))
+    eligible = owners.filter(allowed).select("owner")
+    scans = scans.join(eligible, on="owner", how="semi")
     copies = owners["group"].rank("dense").to_numpy()
-    packed = PackedStore(source.packed)
     donor_tables = scans.partition_by(lanes, as_dict=True)
 
     @lru_cache(maxsize=64)
@@ -262,36 +344,101 @@ def pack_geometry(out, source, route, candidates, native, store, isomer_rows, in
         order = finite[np.lexsort((scan[finite], mass[finite]))]
         return chosen, (mass[order], scan[order], copies[owner[order]])
 
-    plans, live = [], []
+    packed = PackedStore(source.packed)
+    for array in (source.raw.mz, source.raw.intensity, packed.atom_feat, packed.bonds,
+                  packed.bond_feat, packed.frag_lo, packed.formula_mass):
+        random_access(array)
+    return bank, owners, metadata, energies, lanes, copies, conditioned, packed
+
+
+def pack_geometry(out, source, route, candidates, native, store, isomer_rows, inputs, *,
+                  fold, owners_per_tile, candidate_width, context=None, first_tile=0, observation_store=None):
+    """Project fixed slates and their physical acquisition slots into compiled inputs."""
+    expected_owners = route["qid"].sort()
+    started = time.perf_counter()
+    bank, owners, metadata, energies, lanes, copies, conditioned, packed = (
+        geometry_context(source, inputs, fold) if context is None else context
+    )
+    route = route.rename({"condition_scan": "scan"})
+    if observation_store is None:
+        route = acquisition_conditions(metadata, route, "scan", energies)
+    if "component" not in route.columns:
+        route = route.join(owners.select("qid", "component"), on="qid", validate="m:1")
+    route = route.sort("qid")
+    if not route["qid"].equals(expected_owners):
+        raise ValueError("geometry projection changed the signed acquisition owners")
+    candidates = (candidates.join(owners.select("owner", key="metric_key"), on="key", how="left",
+                                  validate="m:1", maintain_order="left")
+                  .with_columns(pl.col("owner").cast(pl.Int32).fill_null(-1)))
+    names = candidates["smiles"].unique().sort()
+    fps = (dict(zip(store.smiles(isomer_rows), store.fp[isomer_rows], strict=True))
+           if store is not None else {})
+    missing = names.filter(~names.is_in(pl.Series(list(fps), dtype=pl.String).implode()))
+    if len(missing):
+        cache = morgan_cache()
+        rows = cache.rows(missing, workers=compile_cache.grant())
+        idx, _, offsets = cache.arrays()
+        fps.update(zip(missing, pack_morgan(idx, offsets, rows), strict=True))
+    slots_by_owner = {qid: rows for (qid,), rows in candidates.group_by("qid", maintain_order=True)}
+    members = source.members.select("row", "formula", "key", qid="mol_id").join(
+        owners.select("qid", "owner", key="metric_key"), on=["qid", "key"], validate="1:1")
+    if len(members) != len(owners):
+        raise ValueError("analogue molecules must bind to the signed V4 owner and exact-key roster")
+    owner_keys = dict(owners.select("qid", "metric_key").iter_rows())
+    owner_keys.update(candidates.filter("positive").select("qid", "key").iter_rows())
+
+    conditions = defaultdict(list)
     for view in route.iter_rows(named=True):
         slate = slots_by_owner[view["qid"]]
         energy = view["energy"]
-        chosen, controls = conditioned(tuple(view[key] for key in lanes),
-                                       energy if energy is not None and np.isfinite(energy) else None)
-        candidate_fp = np.stack([fps[name].view(np.uint64) for name in slate["smiles"]])
-        width = len(slate)
-        near, physical, quality = bank.query(candidate_fp, chosen, np.full(width, view["component"], np.int32),
-                                             np.full(width, fold, np.uint8), slate["owner"].to_numpy(),
-                                             k=K, minimum=MINIMUM)
-        # The signed wrong scan also belongs to fold 0. Both views and every
-        # candidate-selected donor owner are excluded from independent controls.
-        exclude = np.r_[near.ravel(), slate["owner"].to_numpy()]
-        excluded_groups = copies[exclude[exclude >= 0]]
-        null = closest_controls(*controls, view["precursor_mz"], excluded_groups, NULLS)
-        plans.append((view, slate, near, physical, quality, null))
-        live.extend(near[near >= 0].tolist())
+        energy = energy if energy is not None and np.isfinite(energy) else None
+        conditions[(tuple(view[key] for key in lanes), energy)].append((view, slate))
+    plans, live = [], []
+    for (lane, energy), views in conditions.items():
+        chosen, controls = conditioned(lane, energy)
+        lookup = {}
+        rows = []
+        for view, slate in views:
+            indices = []
+            for name, exact in slate.select("smiles", "owner").iter_rows():
+                key = (name, exact, view["component"])
+                indices.append(lookup.setdefault(key, len(lookup)))
+            rows.append(np.asarray(indices, np.int32))
+        fp = np.stack([fps[name].view(np.uint64) for name, _, _ in lookup])
+        exact = np.fromiter((key[1] for key in lookup), np.int32, count=len(lookup))
+        blocked = np.fromiter((key[2] for key in lookup), np.int32, count=len(lookup))
+        near_all, scans_all, quality_all = bank.query(
+            fp, chosen, blocked, np.full(len(lookup), fold, dtype=np.uint8), exact, k=K, minimum=MINIMUM,
+        )
+        for (view, slate), index in zip(views, rows, strict=True):
+            near, physical, quality = near_all[index], scans_all[index], quality_all[index]
+            # The signed wrong scan also belongs to the recipient fold. Both views
+            # and candidate-selected donor owners are excluded from the controls.
+            exclude = np.r_[near.ravel(), slate["owner"].to_numpy()]
+            excluded_groups = copies[exclude[exclude >= 0]]
+            null = closest_controls(*controls, view["precursor_mz"], excluded_groups, NULLS)
+            plans.append((view, slate, near, physical, quality, null))
+            live.extend(near[near >= 0].tolist())
+    plans.sort(key=lambda plan: plan[0]["qid"])
+    drawings = native if isinstance(native, pl.DataFrame) else pl.read_parquet(native, columns=["row", "smiles"])
     members = (members.filter(pl.col("owner").is_in(pl.Series(sorted(set(live)), dtype=pl.UInt32).implode()))
-               .join(pl.scan_parquet(native).select("row", "smiles").collect(), on="row", validate="m:1"))
+               .join(drawings, on="row", validate="m:1"))
+    print(f"retrieved {len(live)} donor lanes for {len(expected_owners)} owners "
+          f"in {time.perf_counter() - started:.2f}s", flush=True)
     donors = {row["owner"]: row for row in members.iter_rows(named=True)}
-    cache = mol_cache()
-    candidate_fragments = dict(zip(names, cache.rows(names, workers=compile_cache.grant()), strict=True))
-    # Cache preparation can append graph rows. Open the immutable mmap view afterwards.
+    # Appearance hypotheses come from complements of transferred donor
+    # fragments. A cold candidate needs only its shared drawn graph.
+    cache = graph_cache()
+    cache.rows(names, workers=compile_cache.grant())
+    print(f"resolved shared drawn graphs in {time.perf_counter() - started:.2f}s", flush=True)
     graph = GraphStore()
+    for array in graph.columns.values():
+        random_access(array)
     names = pl.concat((members["smiles"], names)).unique()
     graph_rows = dict(zip(names, graph.rows(names), strict=True))
     atom_counts = {name: graph.atom_count(row) for name, row in graph_rows.items()}
     peak_store = PeakStore(source.raw)
-    mols = MolStore(cache)
+    observation = peak_store if observation_store is None else PeakStore(observation_store)
 
     @lru_cache(maxsize=256)
     def fragment(drawing):
@@ -302,23 +449,6 @@ def pack_geometry(out, source, route, candidates, native, store, isomer_rows, in
         if not graph.donor_order(row, packed, drawing):
             return None
         return reference_peaks(peak_store.read(scan), fragment(drawing), graph.atom_count(row))
-
-    @lru_cache(maxsize=512)
-    def birth_mass(candidate, drawing, adduct):
-        row = candidate_fragments.get(candidate)
-        if row is None or mols.status[row] == 2:
-            return np.empty(0)
-        _, masses = mols.formula_table(row)
-        masses = np.asarray(masses)
-        donor = fragment(drawing).by_mass
-        if not len(donor) or not len(masses):
-            return np.empty(0)
-        index = np.searchsorted(donor, masses)
-        left = donor[(index - 1).clip(0, len(donor) - 1)]
-        right = donor[index.clip(0, len(donor) - 1)]
-        new = masses[(np.minimum(abs(masses - left), abs(masses - right)) > .045) & (masses < masses.max() - 1.)]
-        masses = new[np.linspace(0, len(new) - 1, min(BIRTHS, len(new)), dtype=np.int64)]
-        return parse_adduct(adduct).ion_mz(masses)
 
     condition_channels = 5
     shape = AnalogBatch(owners_per_tile, owners_per_tile, candidate_width, K, PEAKS, BIRTHS,
@@ -337,13 +467,13 @@ def pack_geometry(out, source, route, candidates, native, store, isomer_rows, in
             dest["eligible"][owner, :width].fill_(True)
             dest["positive"][owner, :width].copy_(torch.from_numpy(slate["positive"].to_numpy().copy()))
             dest["source"][owner, :width].copy_(torch.from_numpy(slate["source_flags"].to_numpy().copy()))
-            obs = peak_store.read(view["scan"])
+            obs = observation.read(view["scan"])
             if len(null) < NULLS or not obs.polarity:
                 continue
             swap = view["swap_qid"]
             wrong = None
             if swap is not None:
-                wrong = peak_store.read(view["peak_scan"])
+                wrong = observation.read(view["peak_scan"])
                 dest["wrong_eligible"][owner, :width].copy_(
                     torch.from_numpy((slate["key"] != owner_keys[swap]).to_numpy().copy()),
                 )
@@ -372,16 +502,20 @@ def pack_geometry(out, source, route, candidates, native, store, isomer_rows, in
             mz = np.stack([p.mz for p in peaks])
             shift = project_shifts(
                 graph, crows, drows, context, mz, np.stack([p.low for p in peaks]), np.stack([p.high for p in peaks]),
-                exact_mass(slate["formula"][0]) - np.array([exact_mass(d["formula"]) for d in selected]),
+                np.array([exact_mass(formula) for formula in slate["formula"].to_numpy()[c]])
+                - np.array([exact_mass(d["formula"]) for d in selected]),
                 np.full(len(c), obs.polarity),
             )
             weight = np.stack([p.weight for p in peaks])[context] ** 2
-            birth = np.zeros((len(c), BIRTHS, 2), np.float32)
-            for i, (name, donor) in enumerate(zip(cand, selected, strict=True)):
-                masses = birth_mass(name, donor["row"], obs.adduct)
-                mass = masses[(masses > 1.) & (masses < obs.precursor)]
-                birth[i, :len(mass), 0] = mass
-                birth[i, :len(mass), 1] = shift.mapped_fraction[i]
+            carrier = parse_adduct(obs.adduct).ion_mz(0.)
+            complement = obs.precursor + carrier - shift.centres[..., 2]
+            support = shift.edit[..., GEOMETRY.index("support")]
+            live_birth = (shift.allowed[..., 2] & (complement > 1.) & (complement < obs.precursor))
+            support = np.where(live_birth, support, 0.)
+            indices = np.argsort(-support * weight, axis=-1, kind="stable")[:, :BIRTHS]
+            birth_support = np.take_along_axis(support, indices, axis=-1)
+            birth_mass = np.take_along_axis(complement, indices, axis=-1)
+            birth = np.stack((np.where(birth_support > 0., birth_mass, 0.), birth_support), axis=-1)
             centres = np.concatenate((shift.centres.reshape(len(c), -1), birth[..., 0]), axis=-1)
             monitor = np.mean([soft_observed(ref, centres) for ref in controls], axis=0)
             lo, hi = energies[1][scans], energies[2][scans]
@@ -400,7 +534,7 @@ def pack_geometry(out, source, route, candidates, native, store, isomer_rows, in
                 values["wrong_response"] = soft_observed(wrong, centres) - monitor
             for name, value in values.items():
                 dest[name].numpy()[owner, c, k] = value
-        name = f"tile-{len(files)}.npy"
+        name = f"tile-{first_tile + len(files)}.npy"
         path = out / name
         np.save(path, byte_buffer.numpy(), allow_pickle=False)
         live_peaks = dest["donor_peaks"][..., 1] > 0.
@@ -415,7 +549,7 @@ def pack_geometry(out, source, route, candidates, native, store, isomer_rows, in
             "owners": route["qid"].to_list(), "unsupported_native_pairs": unsupported_pairs}
 
 
-def profile(root, out, updates, debug_updates):
+def profile(root, out, updates, debug_updates, *, resident=False):
     if not os.environ.get("MLQ_JOB_ID"):
         raise RuntimeError("the CUDA profile must run under mlq and gpuscope")
     device = training_device()
@@ -426,7 +560,8 @@ def profile(root, out, updates, debug_updates):
         raise ValueError("expected the signed fold-0 debug pack")
     shape = AnalogBatch(**spec["shape"])
     tiles = [torch.from_numpy(np.load(inputs.bind(root / f["name"], {k: f[k] for k in ("bytes", "sha256")}),
-                                      allow_pickle=False)).pin_memory() for f in spec["files"]]
+                                      allow_pickle=False)) for f in spec["files"]]
+    tiles = [tile.to(device) if resident else tile.pin_memory() for tile in tiles]
     model = AnalogDeltaReader(shape.edit_channels, shape.condition_channels).to(device)
     params = list(model.parameters())
     optimizer = torch.optim.AdamW(params, lr=0., weight_decay=0., capturable=True, fused=True)
@@ -458,6 +593,7 @@ def profile(root, out, updates, debug_updates):
         report = timing.report(updates * shape.owners, 240_400, profile=True)
         busy = [value for stamp, value in timing.busy if warm <= stamp <= stop]
         report.update(epochs_reached=0., v4_epoch_equivalents=0., updates=updates,
+                      resident=resident,
                       warm_gpu_busy_pct=float(np.mean(busy)) if busy else None, warm_gpu_busy_samples=len(busy),
                       usage=scope.report(), input=inputs.digests[str(path.resolve())])
         if debug_updates:
@@ -496,11 +632,16 @@ def main():
     shared.add_argument("--stop", type=int, required=True)
     shared.add_argument("--owners-per-tile", type=int, default=128)
     shared.add_argument("--development", action="store_true", help="read one sealed fold-0 source partition")
+    shared.add_argument("--quarter", action="store_true", help="admit the full three-source fold 0 for fitting")
+    reserve = parsers.add_parser("prepare-reserve")
+    reserve.add_argument("out", type=Path)
+    reserve.add_argument("--owners-per-tile", type=int, default=32)
     run = parsers.add_parser("profile")
     run.add_argument("source", type=Path)
     run.add_argument("out", type=Path)
     run.add_argument("--updates", type=int, default=2048)
     run.add_argument("--debug-updates", type=int, default=8)
+    run.add_argument("--resident", action="store_true")
     args = cli.parse_args()
     out = check_unsealed(args.out)
     if out.exists():
@@ -512,11 +653,28 @@ def main():
         set_num_threads(compile_cache.grant())
         if args.owners_per_tile < 1:
             cli.error("owners per tile must be positive")
+        if args.command == "prepare-shared-shard" and args.quarter:
+            if args.development:
+                cli.error("quarter fitting and development are distinct roles")
+            with locked(out.with_name(f".{out.name}.lock")):
+                if out.exists():
+                    raise FileExistsError(out)
+                stage = out.with_name(f".{out.name}.incomplete")
+                stage.mkdir(exist_ok=True)
+                with usage.Scope() as scope:
+                    result = shared_shard(stage, check_unsealed(args.roster), args.fold, args.first,
+                                          args.stop, args.owners_per_tile, quarter=True)
+                    receipt.write(stage / "manifest.json", result | {"usage": scope.report()})
+                stage.rename(out)
+                (out / "progress.json").unlink()
+            return
         with TemporaryDirectory(dir=out.parent) as tmp, usage.Scope() as scope:
             stage = Path(tmp) / "tiles"
             stage.mkdir()
             if args.command == "prepare":
                 result = prep(stage, args.owners_per_tile)
+            elif args.command == "prepare-reserve":
+                result = prepare_reserve(stage, args.owners_per_tile)
             else:
                 result = shared_shard(stage, check_unsealed(args.roster), args.fold, args.first,
                                       args.stop, args.owners_per_tile, development=args.development)
@@ -525,7 +683,7 @@ def main():
     else:
         if args.updates < 1 or args.debug_updates < 0:
             cli.error("updates must be positive and debug updates nonnegative")
-        profile(check_unsealed(args.source), out, args.updates, args.debug_updates)
+        profile(check_unsealed(args.source), out, args.updates, args.debug_updates, resident=args.resident)
 
 
 if __name__ == "__main__":
