@@ -444,6 +444,7 @@ def specworld_joint_loss(
     rank_cov_weight: float = 1.0,
     confidence_weight: float = 1.0,
     generator: torch.Generator | None = None,
+    delete_db_truth: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
     """Unified multi-task training objective for Modules 1 + 2 + 3 with 30% truth deletion & SwapGuard.
 
@@ -468,26 +469,32 @@ def specworld_joint_loss(
         l_ret = l_ret_rank
 
     # 2) Module 2 HybridFragPhysics + SwapGuard (call physics directly — never double-run ComplexJudge!)
+    fragments = model.physics.encode_fragments(
+        mol_state, mol_batch.frag_mass, mol_batch.frag_mask, mol_batch.frag_valid, chemistry.frag_counts, mol_batch,
+    )
     phys_real = model.physics(
         mol_state, spec_state, mol_batch.frag_mass, mol_batch.frag_mask, mol_batch.frag_valid,
-        chemistry=chemistry, geometry=mol_batch,
+        chemistry=chemistry, geometry=mol_batch, fragments=fragments,
     )
     phys_wrong = None
     if wrong_spec_state is not None and wrong_chemistry is not None:
         phys_wrong = model.physics(
             mol_state, wrong_spec_state, mol_batch.frag_mass, mol_batch.frag_mask, mol_batch.frag_valid,
             chemistry=wrong_chemistry, geometry=mol_batch,
+            fragments=fragments if wrong_chemistry.frag_counts is chemistry.frag_counts else None,
         )
     p_losses = physics_loss(
         phys_real, phys_wrong, mol_state.cand_valid, truth_idx, wrong_valid=wrong_valid, swap_weight=swap_weight
     )
 
     # 3) Module 3 ComplexJudge with 30% DB truth deletion + SwapGuard pair antisymmetry penalty
-    judge_valid = (
-        truth_deleted_valid(mol_state.cand_valid, correct, from_db, generator=generator)
-        if apply_truth_deletion
-        else mol_state.cand_valid
-    )
+    judge_valid = mol_state.cand_valid
+    if delete_db_truth is not None:
+        if delete_db_truth.shape != (correct.shape[0], 1) or delete_db_truth.dtype != torch.bool:
+            raise ValueError("truth deletion requires one Boolean decision per bag")
+        judge_valid = judge_valid & ~(delete_db_truth & correct & from_db)
+    elif apply_truth_deletion:
+        judge_valid = truth_deleted_valid(judge_valid, correct, from_db, generator=generator)
     del_mol_state = replace(mol_state, cand_valid=judge_valid)
     judge_real = model.judge(del_mol_state, spec_state, phys_real, source_feat=None)
     judge_real = model.with_confidence(del_mol_state, spec_state, phys_real, judge_real)

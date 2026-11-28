@@ -83,3 +83,108 @@ The alternating-bucket BF16 test passed on 5090 (28215). It compared ten
 updates, including three replays per bucket, to eager with the same
 learning-rate sequence and fused optimizer. The SpecWorld CPU suite passed
 119 tests (28216). No production trainer uses a captured step yet.
+
+### Joint compiled-path prediction
+
+Keep B8, K16, learning rate and the signed sampler for the before/after
+comparison. Move truth-deletion decisions outside the compiled objective
+while retaining its dedicated generator. Reuse right and wrong candidate
+fragment features only when their formula arrays are shared. Prediction:
+fusing the dense objective and removing that duplicate fragment encoder
+substantially reduces kernel launches. The isotope matching kernels and
+geometry padding remain. Fixed-batch GPU work has the same live forward and
+adjoint bound as the baseline, minus the duplicate fragment encoder. Expect
+under 2 GPU-s for the 17 updates once compiled and up to 20 GPU-s for tuning,
+with up to 0.6 CPU-h for compile and setup. Reserve 8.5 GiB host and 10 GiB GPU.
+
+A judge baseline retry uses the shared static-mask reduction plus the
+[profile-only patch](../../data/tmp/specworld_fast_20261127/judge-baseline-shape-hints.patch)
+to allow dimension specialization when the compact wrong rows and the real batch
+happen to have the same size. Workload and input tensors are unchanged.
+The second retry has the same analytic work as 28210. Its measured 2.7 GiB
+host peak and 1.7 GiB device before the initial backward support a 4 GiB
+host cap and a 4 GiB device reservation for the full profile.
+
+Joint compile 28225 failed before its first update. Triton gave the WL
+membership binary search incompatible loop-carried tile shapes. Replace
+per-rival search by a Boolean occupancy table indexed by the same exact
+lexicographically compressed WL tuple IDs. Retry with ATen-only GEMM
+selection to isolate compile and fusion from Triton GEMM autotune. Same live
+work and reservations, under 2 GPU-s for updates plus compile probes.
+
+To choose a geometry layout, count live and padded candidate–fragment slots
+in 32 signed windows through the existing batch-size and exact fragment
+limits. Offset differences recover the exact 0–3 cut lengths without
+reading fragment records. Compare current padding, a capped active
+candidate prefix, and independent per-candidate fragment widths rounded to
+64. This audit needs one signed manifest open and about 4,096 candidate
+slate lookups, roughly 0.01 CPU-h, zero GPU-s, and a 4 GiB host cap.
+
+### Baseline corrections and signed shape audit
+
+Judge 28236 completed 25 B4/K16 steps with frozen physics v3 after the two
+compile-only repairs. It measured 120.21 ms median pipeline wall, 12.60 ms
+median judge update stream span, and 76.26 ms per update of active CUDA
+kernels across the three-step window, including frozen physics. The trace
+added zero Dynamo graphs. The result applies to the v1 catalogue component
+path before the merged judge-v2 trainer.
+
+Audit 28242 found 169,998 signed owners eligible for the joint sampled rank
+objective before its optional validation split. Its first 4,096 owner
+visits produced 1,224 updates, for 3.35 actual owners/update at a nominal
+B8. The 65,099 valid candidate slots out of 65,536 mean candidate-prefix
+compaction alone would save at most 1.4% of fragment slots. Existing
+padding used 48.62M fragment slots for 33.88M live. Independent per-candidate
+64-aligned lanes would use 36.05M. Fragment–atom cells were 1.708B padded
+against .872B live within molecule extents. At the measured 3.35 owners/update,
+an all-V4 epoch needs wall below 10.02 ms/update even with zero startup.
+
+The signed joint parity check uses the first emitted batch with at least two
+owners, BF16 on both paths, dropout off, and one shared draw from the signed
+truth-deletion generator. Compare all reported loss components and parameter
+gradients with shared versus independently computed wrong fragments. Predict
+loss agreement within rtol .01 plus atol .002 and elementwise gradient
+agreement within rtol .025 plus atol .005. Analytic work is two forward and
+backward passes on the fixed batch. Expect under 1 GPU-s for the passes and
+compile-probe work, up to 0.4 CPU-h for the cold compile, and 6 GiB host and
+6 GiB device reservation based on the compile retry's observed envelope.
+
+Job 28240 compiled and ran its first signed update after 353.86 s, then
+continued compiling the next shape without reaching warm steps. Stop the
+varying-shape run and its dependent parity check. The next diagnostic repeats
+the same real B1/K16 signed shape to reuse its compiled code and measure
+steady execution. This removes selection/collation variance from the result.
+Its 16 candidate-slot workload, widths and model match the first update of
+28240. Expect under 2 GPU-s for the updates, with cold startup remaining
+possible on a cache miss. Reserve 5.5 GiB host and 5 GiB device, based on
+28240's approximately 4 GiB anon peak and baseline reserve.
+
+Fixed signed B1/K16 shape job 28254 completed 17 updates with no new Dynamo
+graph in its warm trace. Across the five warm timings it measured 33.22 ms
+wall and 30.25 ms CUDA span, while the three-step trace isolated 7.35 ms
+active kernels and about 197 CUDA launches per update. Encoder work was
+21.14 padded vs 16.40 live GFLOP per update. Ion-head matmuls were 1.024
+padded vs .976 live GFLOP. Other physics and judge work are outside those
+FLOP estimates. Cold/setup still took 64.1 s for the profile. It reserved
+.56 GiB in PyTorch, with a 1.2 GiB process VRAM peak and 3.4 GiB host anon.
+The shared-card lease recorded 3.76% process GPU busy. This single repeated
+shape cannot be extrapolated to the V4 epoch or used for a matched speedup
+ratio against the varying-shape baseline.
+
+The fixed signed shape runs successfully, so queue parity independently of
+the cancelled varying-shape job using the previously registered protocol.
+
+The fixed-shape result has substantial device headroom. Test the original
+model and K16 slate at nominal B16 with a 262,144 fragment-cell cap
+(previously B8 and 65,536). The profile scales the 4e-4 LR by sqrt(16/8)
+to 5.657e-4 and keeps the signed sampler. This is a recipe change for the
+diagnostic only. Expect potential loader splits, so measure actual B and
+owners/s. Predict under 6 GPU-s for 17 warm/trace updates following
+compilation and up to 0.6 CPU-h for setup/compile. Reserve 6.5 GiB host and
+12 GiB device for the larger activations. The analytic GPU work is the
+same live per-owner objective, with only the batch size and padding changed.
+
+The production joint entry point retains its eager execution by default.
+Compiled comparisons explicitly pass `--compile` (parity mode always compiles)
+because 28240 did not establish a stable multi-shape fit. Both paths report the
+actual execution mode and owner throughput. No batch-size or LR default changed.

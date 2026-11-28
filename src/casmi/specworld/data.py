@@ -742,19 +742,34 @@ class SpecWorldBatch(NamedTuple):
     wrong_valid: torch.Tensor | None = None
     true_tanimoto: torch.Tensor | None = None
 
+    def _map_tensors(self, convert) -> SpecWorldBatch:
+        # Spectrum and chemistry share acquisition arrays. Both views also
+        # reference the same neutral fragment formulas.
+        cache = {}
+
+        def tensor(value):
+            key = id(value)
+            if key not in cache:
+                cache[key] = convert(value)
+            return cache[key]
+
+        def item(value):
+            if value is None:
+                return None
+            if isinstance(value, torch.Tensor):
+                return tensor(value)
+            return type(value)(**{
+                field.name: tensor(entry) if isinstance(entry := getattr(value, field.name), torch.Tensor) else entry
+                for field in fields(value)
+            })
+
+        return SpecWorldBatch(*(item(value) for value in self))
+
+    def pin_memory(self) -> SpecWorldBatch:
+        return self._map_tensors(lambda value: value.pin_memory())
+
     def to(self, device: torch.device | str) -> SpecWorldBatch:
-        return SpecWorldBatch(
-            mol=move_dataclass(self.mol, device),
-            spec=move_dataclass(self.spec, device),
-            chemistry=move_dataclass(self.chemistry, device),
-            correct=self.correct.to(device, non_blocking=True),
-            from_db=self.from_db.to(device, non_blocking=True),
-            truth_idx=self.truth_idx.to(device, non_blocking=True),
-            wrong_spec=move_dataclass(self.wrong_spec, device) if self.wrong_spec is not None else None,
-            wrong_chemistry=move_dataclass(self.wrong_chemistry, device) if self.wrong_chemistry is not None else None,
-            wrong_valid=self.wrong_valid.to(device, non_blocking=True) if self.wrong_valid is not None else None,
-            true_tanimoto=self.true_tanimoto.to(device, non_blocking=True) if self.true_tanimoto is not None else None,
-        )
+        return self._map_tensors(lambda value: value.to(device, non_blocking=True))
 
 
 def make_physics_chemistry(
@@ -945,7 +960,7 @@ class SpecWorldV4Dataset:
             primary_scans = self.scans[self.scan_starts + offsets]
             offsets = (offsets + 1) % self.scan_counts
             order = pool[rng.permutation(len(pool))]
-            for w0 in range(0, len(order) - batch_size + 1, win):
+            for w0 in range(0, len(order), win):
                 chunk = order[w0 : min(w0 + win, len(order))]
                 # Sort within local window by owner fragment count so heavy molecules group together,
                 # then pack with a fragment-cell cap so heavy cyclic bags shrink B instead of spiking VRAM!

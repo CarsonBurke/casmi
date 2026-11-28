@@ -347,3 +347,53 @@ def test_joint_save_checkpoint_round_trip(tmp_path):
     assert state["format"] == FORMAT and state["step"] == 25
     assert state["fit_binding"] == {"fixture": "signed"}
     torch.testing.assert_close(state["model"]["weight"], torch.tensor([3.]))
+
+
+def test_joint_reuses_shared_fragment_encoding_and_external_truth_draw():
+    from casmi.specworld.fragment_geometry import CUT_EDGE_WIDTH, MAX_K, PARENT_WIDTH
+
+    cfg = _tiny_cfg()
+    model = SpecWorld(cfg, n_adducts=16, physics_width=16, use_judge_confidence=True)
+    mol, spec, chem = _synthetic_inputs(cfg)
+    geometry = mol.frag_valid.shape
+    cuts = torch.ones(geometry, dtype=torch.int8)
+    edges = torch.full((*geometry, MAX_K, CUT_EDGE_WIDTH), -1, dtype=torch.int16)
+    edges[..., 0, :] = torch.tensor([0, 1, 1, 0, 0], dtype=torch.int16)
+    parent = torch.full((*geometry, PARENT_WIDTH), -1, dtype=torch.int16)
+    parent[..., 1:, 0] = 0
+    mol = replace(mol, frag_cuts=cuts, frag_formula=torch.zeros_like(cuts, dtype=torch.int32),
+                  frag_cut_edges=edges, frag_parent=parent, frag_complement=torch.full_like(cuts, -1, dtype=torch.int16))
+    wrong = replace(spec, peak_mz=spec.peak_mz + 7.5)
+    correct = torch.zeros_like(mol.cand_valid)
+    correct[:, 0] = True
+    truth = torch.zeros(len(correct), dtype=torch.long)
+    inputs = (model, mol, spec, chem, correct, mol.cand_valid, truth)
+    options = dict(wrong_spec=wrong, wrong_valid=mol.cand_valid)
+    mask = torch.rand((len(correct), 1), generator=torch.Generator().manual_seed(7)) < .30
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        independent = specworld_joint_loss(*inputs, **options,
+                                           wrong_chemistry=replace(chem, frag_counts=chem.frag_counts.clone()),
+                                           generator=torch.Generator().manual_seed(7))
+        shared = specworld_joint_loss(*inputs, **options, wrong_chemistry=chem, delete_db_truth=mask)
+    for name in independent:
+        torch.testing.assert_close(shared[name], independent[name])
+    parameters = tuple(model.parameters())
+    expected = torch.autograd.grad(independent["loss"], parameters, allow_unused=True)
+    actual = torch.autograd.grad(shared["loss"], parameters, allow_unused=True)
+    for grad, reference in zip(actual, expected, strict=True):
+        torch.testing.assert_close(grad, reference, rtol=.02, atol=.002)
+
+
+def test_joint_epoch_keeps_final_short_window():
+    from casmi.specworld.data import SpecWorldV4Dataset
+
+    data = object.__new__(SpecWorldV4Dataset)
+    data.seed = 7
+    data.train_indices = np.arange(5)
+    data.scan_counts = np.ones(5, dtype=np.int64)
+    data.scan_starts = data.scans = np.arange(5)
+    data.owner_frag_cost = np.ones(5)
+    data._make_bounded_batches = lambda indices, *args, **kwargs: iter((indices,))
+
+    batches = list(data.batches(2, 1, 3, bucket_window=2, max_frag_cells=0))
+    np.testing.assert_array_equal(np.sort(np.concatenate(batches)), data.train_indices)
