@@ -127,7 +127,7 @@ def _rows(split, queries, rollout, cap, blocked, incumbent=None):
 
 
 def _sample_split(writer, generator, trunk, payload, store, split, queries, args,
-                  blocked=frozenset(), incumbent=None):
+                  blocked=frozenset(), incumbent=None, *, condition=None):
     timings = []
     rng = torch.Generator(device="cuda").manual_seed(args.seed)
     # Warm the full batch path on an independent random tape.
@@ -144,11 +144,12 @@ def _sample_split(writer, generator, trunk, payload, store, split, queries, args
         inputs = SpecAnalogBatch(*to_cuda(spectra))
         if record:
             encoding_start.record()
-        spec = trunk(inputs)
+        menus = [q.formulas for q in batch]
+        spec, kwargs = (trunk(inputs), {}) if condition is None else condition(trunk, inputs, menus)
         if record:
             encoded.record()
         began = time.perf_counter()
-        rollout = generator.sample(spec, [q.formulas for q in batch], draws=max(PREFIXES), generator=random)
+        rollout = generator.sample(spec, menus, draws=max(PREFIXES), generator=random, **kwargs)
         return rollout, (time.perf_counter() - began) * 1000
 
     compute(warm, warm_rng, False)
@@ -266,17 +267,22 @@ def sample(args, scope):
             queries = [Query(q, tuple(s), (f,)) for q, s, f in rows.select("qid", "scans", "formula").iter_rows()]
             result[split] = _sample_split(writer, generator, trunk, payload, raw, split, queries, args, blocked, incumbent)
             print(json.dumps({split: result[split]}), flush=True)
-    role_path = args.out / "training-queries.parquet"
-    pl.concat(selected_roles).write_parquet(role_path)
-    stamp = receipt.receipt(input_paths, {
+    config = {
         "format": FORMAT, "draws": max(PREFIXES), "issue_cap": args.issue_cap,
         "seed": args.seed, "batch_size": args.batch_size, "fit_binding": payload["fit_binding"],
         "max_scans": payload["max_scans"], "max_peaks_per_scan": payload["max_peaks"],
         "fit_queries": len(selected_roles[0]), "calibration_queries": len(selected_roles[1]),
         "deduplicated_against_judge_catalogue": judge_plan is not None,
-    })
-    if stamp["inputs"]["generator_checkpoint"] != digest:
-        raise ValueError("checkpoint changed during rollout sampling")
+    }
+    _write_rollouts(args, scope, ledger, selected_roles, result, input_paths, config, {"generator_checkpoint": digest})
+
+
+def _write_rollouts(args, scope, ledger, selected_roles, result, input_paths, config, pinned):
+    role_path = args.out / "training-queries.parquet"
+    pl.concat(selected_roles).write_parquet(role_path)
+    stamp = receipt.receipt(input_paths, config)
+    if any(stamp["inputs"][name] != digest for name, digest in pinned.items()):
+        raise ValueError("bound rollout input changed during sampling")
     stamp["outputs"] = {
         "generator_rollouts": receipt.file_digest(ledger), "training_queries": receipt.file_digest(role_path),
     }
@@ -330,10 +336,21 @@ def _editor_reference(args, generator_proof):
 
 
 def _train_scaffold_reference(proof):
+    binding = proof["config"]["fit_binding"]
+    if proof["config"].get("generator") == "gen-v3-discrete-bridge":
+        from scripts.specworld.flow_data import FlowData
+
+        options = ("max_scans", "max_peaks", "max_analogs", "analog_peaks")
+        flow = FlowData(**{name: binding[name] for name in options})
+        if binding != flow.binding:
+            raise ValueError("training scaffold comparison must use the signed copy-clean graph roster")
+        return packed_fit_scaffolds(flow.graph_data.source, flow.fit, binding["flow_gradient_owners"],
+                                    Path(__file__).with_name("flow_data.py"))
+
     from scripts.specworld.train_generator import open_data
 
     data = open_data()
-    if proof["config"]["fit_binding"] != data.binding:
+    if binding != data.binding:
         raise ValueError("training scaffold comparison must use the generator's signed fit population")
     return packed_fit_scaffolds(data.source, data.fit, data.binding["fit_owners"],
                                 Path(__file__).with_name("train_generator.py"))
