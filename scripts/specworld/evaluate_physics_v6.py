@@ -210,7 +210,7 @@ def report(run: Path, data: Path, scores: Path, out: Path) -> dict:
                 raise ValueError(f"{name}: v6 replay departed from the registered scope")
             check_matching(name, marker["matching"])
             panel_usage[name] = {field: marker[field] for field in ("rows", "instances", "matching", "wall_s")}
-            panel = open_panel(name, inputs, data, max_cuts=3)
+            panel = open_panel(name, inputs, data, max_cuts=3, load_native_features=False)
             scored = pl.read_parquet(inputs.bind(scores / f"{name}.parquet", marker["output"]))
             rows = verified_drawings(panel, scored)
             if len(rows) != marker["rows"] or len(panel.cell) != marker["instances"] or len(panel.bags) != COUNT[name]:
