@@ -5,6 +5,7 @@ import itertools
 import json
 import math
 import pickle
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -13,7 +14,16 @@ import torch
 from test_aligned_writer import SMALL, VOCAB, small_config, write_pack
 
 from casmi.aligned.paired import POWER, bootstrap_se, compare, paired
-from casmi.aligned.wdata import Batches, Bucket, OwnerEpoch, Shape, bucket_of, query_buckets, spelling_draws
+from casmi.aligned.wdata import (
+    Batches,
+    Bucket,
+    OwnerEpoch,
+    Shape,
+    bucket_of,
+    query_batches,
+    query_buckets,
+    spelling_draws,
+)
 from casmi.aligned.wtrain import Recipe, branches, per_query_reads
 from casmi.optim import Muon
 from casmi.training import EMA, Rewind, lr_at
@@ -82,6 +92,21 @@ def test_owner_epoch_batch_stream_resumes_with_shards_and_no_evaluation_queries(
         monkeypatch.setattr(torch.utils.data, "get_worker_info", lambda worker=worker: SimpleNamespace(id=worker, num_workers=3))
         own = checkpoints[2 + worker::3]
         assert [(b, bytes(buf.numpy())) for b, buf in itertools.islice(ds, len(own))] == own
+
+
+def test_selection_batches_can_skip_the_formula_only_lane(pack):
+    config = small_config()
+    queries, mols = [np.array([0, 1]), np.array([7])], np.array([0, 4])
+    evidence_only = tuple(replace(bucket, alone=0) for bucket in SMALL)
+    with_prior = query_batches(pack, config, queries, mols, SMALL)
+    no_prior = query_batches(pack, config, queries, mols, evidence_only)
+    for (bucket, expected, rows), (b, actual, actual_rows) in zip(with_prior, no_prior, strict=True):
+        assert b == bucket
+        np.testing.assert_array_equal(rows, actual_rows)
+        want = Shape(SMALL[b], config).views(expected.numpy())
+        got = Shape(evidence_only[b], config).views(actual.numpy())
+        for key, values in got.items():
+            np.testing.assert_array_equal(values, want[key][:len(values)])
 
 
 def test_a_treatment_of_the_prior_rows_leaves_the_queries_alone(pack):
