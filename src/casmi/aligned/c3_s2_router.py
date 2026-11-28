@@ -86,38 +86,28 @@ def query_neutral_mass(
             break
 
     missing = [q for q in qids if q not in mass_map]
-    if (
-        missing
-        and spectra_dir is not None
-        and "spectra" in queries.columns
-        and (spectra_dir / "mz.npy").is_file()
-        and (spectra_dir / "precursor_mz.npy").is_file()
-    ):
-        from casmi.spectra import SpectrumStore
+    if missing and spectra_dir is not None and "spectra" in queries.columns:
+        meta = spectra_dir / "meta.parquet"
+        if meta.is_file() and {"adduct", "precursor_mz"} <= set(pl.read_parquet_schema(meta)):
+            from casmi.chem import parse_adduct
 
-        store = SpectrumStore(spectra_dir)
-        charge = np.asarray(store.adducts.charge, dtype=np.float64)
-        delta = np.asarray(store.adducts.delta_mass, dtype=np.float64)
-        pmz = np.asarray(store.precursor_mz, dtype=np.float64)
-        aid = np.asarray(store.adduct_id, dtype=np.int64)
-        sp_map = {int(q): sp for q, sp in queries.select(pl.col("qid").cast(pl.Int64), "spectra").iter_rows()}
-        for q in missing:
-            s_ids = [int(s) for s in (sp_map.get(q) or []) if 0 <= int(s) < len(pmz)]
-            if not s_ids:
-                continue
-            vals = []
-            for s in s_ids:
-                mz = float(pmz[s])
-                if not np.isfinite(mz) or mz <= 0:
-                    continue
-                a = int(aid[s])
-                if 0 <= a < len(charge) and np.isfinite(delta[a]):
-                    m_est = mz * abs(float(charge[a])) - float(delta[a])
-                    vals.append(m_est if np.isfinite(m_est) and m_est > 10.0 else mz)
-                else:
-                    vals.append(mz)
-            if vals:
-                mass_map[q] = float(np.median(vals))
+            requested = (queries.filter(pl.col("qid").is_in(missing))
+                         .select("qid", pl.col("spectra").cast(pl.List(pl.Int64)))
+                         .explode("spectra", empty_as_null=False).rename({"spectra": "row"}))
+            scans = (
+                pl.scan_parquet(meta).with_row_index("row")
+                .select(pl.col("row").cast(pl.Int64), "adduct", "precursor_mz")
+                .join(requested.lazy(), on="row", how="inner")
+                .filter(pl.col("precursor_mz").is_finite() & (pl.col("precursor_mz") > 0))
+                .collect()
+            )
+            parsed = {name: parse_adduct(name) for name in scans["adduct"].drop_nulls().unique()}
+            estimates: dict[int, list[float]] = {}
+            for q, name, mz in scans.select("qid", "adduct", "precursor_mz").iter_rows():
+                adduct = parsed.get(name)
+                neutral = adduct.neutral_mass(mz) if adduct is not None else mz
+                estimates.setdefault(int(q), []).append(neutral if np.isfinite(neutral) and neutral > 10.0 else mz)
+            mass_map.update((q, float(np.median(values))) for q, values in estimates.items())
 
     return np.array([max(MASS_FLOOR, float(mass_map.get(q, 300.0))) for q in qids], dtype=np.float64)
 
