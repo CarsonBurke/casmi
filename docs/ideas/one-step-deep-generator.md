@@ -146,3 +146,9 @@ Failure locus: inputs
 The same audit's expanded approved catalogue lookup reaches 24/204 z_np truths. Combining it with the local menus still leaves 173/204 out (84.80% [79.60, 89.22]). This gives the remaining proposal gap against the wider audited universe.
 
 The released Gen-v3 bridge initialization measured by the audit places 61.81% [58.76, 64.98] of retained z_np bonds in conflicting atom slots. This measures the released fixed-slot alignment and can include ordering error between equivalent atoms. The model can overwrite all transferred bonds. The result motivates assessing information transfer after an element-preserving alignment under the same held donor guard.
+
+### 2026-11-28: Gen-v4 learned seed preservation
+
+A three-evaluation seeded Pairformer reached its fixed selection plateau at 24,000 updates. Raw exact copy was 312/768 at K1 (40.63%, Wilson 95% CI [37.21%, 44.14%]). On 56 retrospectively selected near analogs, the bridge reached 3/56 exact after projection at K16 versus 5/56 for the frozen posterior-only read. The paired difference was −3.57 pp [−14.29, +5.36]. The measured/AR-proxy mixture and existing archive do not supply the deployed C3 comparison. [Experiment record](../experiments/2026-11-28_specworld_gen-v4-c3-seeded.md)
+
+Failure locus: implementation. The final learned field changed 4,681 correct bond labels on oracle identity seeds, with zero charge errors. The positive-only corruption control disclosed missing edge locations, yielding a nonmonotone dose curve. The copy gate keeps blind evaluation and structure-prior pretraining sealed.

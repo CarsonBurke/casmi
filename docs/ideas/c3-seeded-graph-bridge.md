@@ -21,3 +21,9 @@ Represent seed atom identities and bond orders explicitly, including observed ab
 The next read starts with exact and masked oracle copies, then real donor distance strata. The deciding comparison for a new fit holds the seed slate, formula and spectrum inputs fixed and measures incremental exact-key reach at matched latency. Report the raw graph and repaired lanes, scaffold-disjoint hits, and paired rank rescues and losses. Candidate retention guarantees oracle recall of the untruncated union. The ranker and any final list cap can still lose an incumbent exact hit, so the scoring comparison needs its own paired read. No structure-prior pretraining before the copy and distance diagnostics.
 
 ## Attempts
+
+### 2026-11-28: Seeded Pairformer with learned copy residual
+
+Train a three-evaluation full-graph bridge on 236,586 signed fit owners with unchanged targets, positive-bond masks, valence-preserving synthetic switches, measured near analogs and issued AR-proxy graphs. The deployed C3 checkpoint inventories overlap the locked role. The fit used the AR tape as an explicitly in-sample engine proxy and reached its fixed held-loss plateau after 24,000 updates. The model copied 312/768 exact oracle seeds at K1 and recovered 3/56 real near truths after projection, versus 5/56 for the frozen posterior-only baseline. None of the three development gates passed. [Experiment and receipts](../experiments/2026-11-28_specworld_gen-v4-c3-seeded.md)
+
+Failure locus: implementation. The final graph field changed 4,681 correct observed bond labels with an exact seed, including 2,993 added and 1,629 deleted bonds. Positive-only masks exposed missing edge locations and made the synthetic dose curve easier at doses one to three. The real near cohort also contains pairs whose seed-slot alignment exceeds the fit distance cap. The experiment measures this copy and corruption objective and the measured/AR proxy seed mixture.
