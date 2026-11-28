@@ -6,7 +6,7 @@ import argparse
 import json
 import os
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,6 +30,9 @@ from scripts.specworld.train_substructure_v2 import load_bank, resident_inputs
 TEMP = 8.
 BCE_WEIGHT = 4.
 SWAP_WEIGHT = .5
+V6_SWAP_WEIGHT = 1.75
+V6_CE_DROP = .35
+V6_ANALOG_DROP = .30
 
 
 def sparse_scores(weights, choices, offsets, indices, width):
@@ -67,11 +70,20 @@ def contrastive_terms(real, wrong, valid, active, has_swap):
     return rank, spread, drift, truth
 
 
-def objective(model, bank, roles, visits, partners, width, anti_weight):
+def mask_acquisition(spec, drop_ce, drop_analog):
+    """Mask entire CE triplets and use one donor validity mask for both towers."""
+    return replace(spec, scan_ce=spec.scan_ce.masked_fill(drop_ce[:, None, None], float("nan")),
+                   analog_valid=spec.analog_valid & ~drop_analog)
+
+
+def objective(model, bank, roles, visits, partners, width, anti_weight, *, v6=False):
     size = bank["target"].size(0)
     i = visits.clamp_min(0)
     owners = i % size
     spec, donors = resident_inputs(bank, bank["views"].flatten(0, 1)[i], bank["donors"].flatten(0, 1)[i])
+    if v6:
+        spec = mask_acquisition(spec, torch.rand_like(spec.scan_ce[:, 0, 0]) < V6_CE_DROP,
+                                torch.rand(spec.analog_valid.shape, device=i.device) < V6_ANALOG_DROP)
     formula = bank["formula"][owners]
     state, prior, residual = model(spec, formula, donors)
     perm = partners.clamp_min(0).long()
@@ -89,8 +101,9 @@ def objective(model, bank, roles, visits, partners, width, anti_weight):
         return (F.binary_cross_entropy_with_logits(law, target, reduction="none").mean(-1) * active).sum() / n
 
     prior_bce, post_bce = bce(prior), bce(prior.detach() + residual)
-    anti = .5 * spread + .5 * drift + .25 * truth
-    val = rank + BCE_WEIGHT * (prior_bce + post_bce) + anti_weight * anti
+    truth_weight = .25 * (SWAP_WEIGHT if v6 else anti_weight)
+    val = (rank + BCE_WEIGHT * (prior_bce + post_bce)
+           + anti_weight * (.5 * spread + .5 * drift) + truth_weight * truth)
     return val, torch.stack((rank, spread, drift, truth, prior_bce, post_bce)).detach()
 
 
@@ -113,6 +126,7 @@ def load_roles(args, bank_meta, positive_proof):
 
 def fit(args):
     start = time.perf_counter()
+    v6 = args.recipe == "v6"
     torch.manual_seed(SEED)
     meta, bank = load_bank(args.pack)
     extra = append_targets(bank, meta, args.targets)
@@ -120,6 +134,9 @@ def fit(args):
     payload = torch.load(args.warmstart, map_location="cpu", weights_only=True)
     if payload["format"] != FORMAT or payload["fit_binding"] != meta["binding"] or payload["extra_families"] != extra:
         raise ValueError("model warmstart differs from the V4 expanded-bit checkpoint recipe")
+    role_digest = receipt.file_digest(args.roles / "roles.json")
+    if v6 and (payload.get("arm") != "listwise-v5" or payload.get("role_receipt") != role_digest):
+        raise ValueError("v6 continuation requires the verified v5 checkpoint and its signed role tape")
     cfg = SpecWorldConfig(**payload["config"])
     model = SubstructureTrunk(cfg, n_adducts=len(meta["vocab"]), bits=BITS, aligned_donors=True).cuda()
     model.load_state_dict(payload["model"])
@@ -128,18 +145,25 @@ def fit(args):
     lr, ctl = torch.zeros((), device="cuda"), torch.zeros((), device="cuda")
     opt = torch.optim.AdamW(param_groups(params, model, .02), lr=lr, capturable=True, fused=True)
     ema = EMA(params, .996, fused=True)
-    budget = args.profile_steps or len(roles["visit"])
+    signed_steps = len(roles["visit"])
+    steps_per_epoch, rem = divmod(signed_steps, meta["passes"])
+    if rem:
+        raise ValueError("signed visit tape does not contain complete epochs")
+    epochs_requested = args.epochs if v6 else meta["passes"]
+    total_steps = epochs_requested * steps_per_epoch
+    budget = args.profile_steps or total_steps
     v, p = torch.empty_like(roles["visit"][0]), torch.empty_like(roles["swap"][0])
     observed = torch.empty(len(names), device="cuda")
     width = census["max_bits"]
-    run = torch.compile(lambda: objective(model, bank, roles, v, p, width, ctl), fullgraph=True)
-    schedule = SimpleNamespace(lr=.00015, min_lr_frac=.1)
+    run = torch.compile(lambda: objective(model, bank, roles, v, p, width, ctl, v6=v6), fullgraph=True)
+    schedule = SimpleNamespace(lr=.00010 if v6 else .00015, min_lr_frac=.1)
 
     def load_step(step):
-        v.copy_(roles["visit"][step])
-        p.copy_(roles["swap"][step])
-        lr.fill_(lr_at(step, len(roles["visit"]), 100, schedule))
-        ctl.fill_(SWAP_WEIGHT * min(step / 300., 1.))
+        v.copy_(roles["visit"][step % signed_steps])
+        p.copy_(roles["swap"][step % signed_steps])
+        lr.fill_(lr_at(step, total_steps, 100, schedule))
+        ramp = min(step / 300., 1.)
+        ctl.fill_(SWAP_WEIGHT + (V6_SWAP_WEIGHT - SWAP_WEIGHT) * ramp if v6 else SWAP_WEIGHT * ramp)
 
     def update():
         opt.zero_grad(set_to_none=True)
@@ -166,28 +190,34 @@ def fit(args):
     for step in range(3, budget):
         load_step(step)
         graph.replay()
-        if (step + 1) % (8 if args.profile_steps else 250) == 0 or step + 1 == budget:
+        cadence = 8 if args.profile_steps else (50 if v6 else 250)
+        if (step + 1) % cadence == 0 or step + 1 == budget:
             row = {"step": step + 1, "wall_s": time.perf_counter() - ready,
                    **dict(zip(names, observed.tolist(), strict=True))}
             stats.append(row)
             print(json.dumps(row), flush=True)
     end.record()
     end.synchronize()
-    live = roles["visit"][:budget] >= 0
-    visits = int(live.sum())
-    epochs = budget // (len(roles["visit"]) // meta["passes"])
-    if not args.profile_steps and (visits != meta["owners"] * meta["passes"] or epochs != meta["passes"]):
-        raise ValueError("signed visit plan lost owners across the four passes")
+    cycles, end_step = divmod(budget, signed_steps)
+    live_per_cycle = int((roles["visit"] >= 0).sum()) if cycles else 0
+    visits = cycles * live_per_cycle + int((roles["visit"][:end_step] >= 0).sum())
+    epochs = budget // steps_per_epoch
+    if not args.profile_steps and (visits != meta["owners"] * epochs_requested or epochs != epochs_requested):
+        raise ValueError("signed visit plan lost owners across complete passes")
     report = {
-        "format": FORMAT, "arm": "listwise-v5", "bits": BITS,
+        "format": FORMAT, "arm": f"listwise-{args.recipe}", "bits": BITS,
         "config": asdict(cfg), "adduct_vocab": meta["vocab"], "fit_binding": meta["binding"],
         "extra_families": extra, "warmstart": receipt.file_digest(args.warmstart),
-        "role_receipt": receipt.file_digest(args.roles / "roles.json"), "coverage": census,
+        "role_receipt": role_digest, "coverage": census,
         "max_peaks": PEAKS, "max_scans": SCANS, "analog_peaks": ANALOG_PEAKS,
         "steps": budget, "owner_visits": visits, "epochs_completed": epochs,
         "startup_s": ready - start, "replay_wall_s": time.perf_counter() - ready,
         "replay_cuda_s": begin.elapsed_time(end) / 1000, "metrics": stats,
     }
+    if v6:
+        report["treatment"] = {"ce_dropout": V6_CE_DROP, "analog_slot_dropout": V6_ANALOG_DROP,
+                               "swap_weight": V6_SWAP_WEIGHT, "null_truth_weight": .25 * SWAP_WEIGHT,
+                               "signed_views": meta["passes"], "lr": schedule.lr}
     args.out.mkdir(parents=True, exist_ok=True)
     if not args.profile_steps:
         with ema.applied():
@@ -200,6 +230,8 @@ if __name__ == "__main__":
     for key in ("pack", "targets", "roles", "warmstart", "out"):
         parser.add_argument("--" + key, type=lambda s: check_unsealed(Path(s)), required=True)
     parser.add_argument("--profile-steps", type=int, default=0)
+    parser.add_argument("--recipe", choices=("v5", "v6"), default="v5")
+    parser.add_argument("--epochs", type=int, choices=(4, 6), default=6)
     args = parser.parse_args()
     use_expandable_segments()
     use_blocking_sync()

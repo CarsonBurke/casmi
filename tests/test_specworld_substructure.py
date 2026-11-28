@@ -53,6 +53,8 @@ def test_analog_bce_is_masked_and_supervises_spectrum():
 def test_alignment_weights_distinguish_own_donor_fingerprints():
     from dataclasses import replace
 
+    from scripts.specworld.train_substructure_v5 import mask_acquisition
+
     cfg = SpecWorldConfig(d_model=32, n_heads=4, spec_layers=1, d_slot=8, dropout=0.)
     model = SubstructureTrunk(cfg, n_adducts=2, bits=8, aligned_donors=True)
     spec = SpecAnalogBatch(
@@ -73,6 +75,13 @@ def test_alignment_weights_distinguish_own_donor_fingerprints():
     _, same = model.bit_logits(replace(state, analog_support=None), spec, formula, donor)
     _, other = model.bit_logits(replace(state, analog_support=None), spec, formula, donor.flip(1))
     torch.testing.assert_close(same, other)
+    dropped = mask_acquisition(spec, torch.tensor([True]), torch.tensor([[True, False]]))
+    assert dropped.scan_ce.isnan().all()
+    assert torch.equal(dropped.analog_valid, torch.tensor([[False, True]]))
+    assert spec.scan_ce.isfinite().all() and spec.analog_valid.all()
+    _, _, without_dropped_fp = model(dropped, formula, donor)
+    _, _, with_changed_dropped_fp = model(dropped, formula, torch.ones_like(donor))
+    torch.testing.assert_close(without_dropped_fp, with_changed_dropped_fp)
 
 
 def test_formula_geometry_uses_the_same_projection_on_fixed_and_whole():
