@@ -297,6 +297,8 @@ class JudgeOut:
       p_absent:       (B,)           probability truth is absent from current bag (triggers Module 4!)
       diff_matrix:    (B, T, T)      strictly antisymmetric pairwise subgraph-diff logits on Top-T (`A = -A^T`)
       diff_indices:   (B, T)         candidate indices in `0..K-1` participating in `diff_matrix`
+      pred_tanimoto:  (B, K)         optional AF3-style supervised structural-fidelity estimate in `[0, 1]`
+                                     trained by regression on true Tanimoto/exactness over DB + sampled generations
     """
 
     spec_logits: torch.Tensor
@@ -305,6 +307,7 @@ class JudgeOut:
     p_absent: torch.Tensor
     diff_matrix: torch.Tensor
     diff_indices: torch.Tensor
+    pred_tanimoto: torch.Tensor | None = None
 
     def validate(self, B: int, K: int, T: int, *, atol: float = 1e-5) -> None:
         if self.spec_logits.shape != (B, K) or self.total_logits.shape != (B, K):
@@ -316,6 +319,11 @@ class JudgeOut:
         skew_err = (self.diff_matrix + self.diff_matrix.transpose(-1, -2)).abs().max().item()
         if skew_err > atol:
             raise ValueError(f"diff_matrix violates antisymmetry A = -A^T (max err {skew_err:.2e} > {atol})")
+        if self.pred_tanimoto is not None:
+            if self.pred_tanimoto.shape != (B, K):
+                raise ValueError(f"pred_tanimoto shape {self.pred_tanimoto.shape} != {(B, K)}")
+            if not torch.isfinite(self.pred_tanimoto).all():
+                raise ValueError("pred_tanimoto contains non-finite values")
 
 
 @dataclass(frozen=True)
