@@ -4136,3 +4136,14 @@ physical candidate–scan pairs. It uses the existing signed packed
 graph, raw acquisition and peak-feature arrays. The experiment writes
 no new molecular or spectral cache.
 [Experiment record](experiments/2026-11-27_specworld_physics-v2.md)
+
+### SpecWorld Judge v2 signed joint plan
+
+`data/tmp/specworld_judge_v2_20261127/plan/` is written by
+`scripts/specworld/judge_rollouts.py`. It contains signed candidate-slot and
+query-role Parquets for V4 fit and calibration, W1 disjoint, NP500 table and
+perm, and H1 native. Its generated graph pack is indexed once by distinct
+issued SMILES, using the shared molecule cache. The plan binds the physics
+release, generator checkpoint and both rollout receipts, and is consumed
+by `scripts/specworld/train_judge.py --confidence`. Profile and fit outputs
+are separate siblings. Live sizes are pending the upstream release.
