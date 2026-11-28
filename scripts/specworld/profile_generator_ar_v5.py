@@ -35,10 +35,10 @@ from scripts.aligned.stage1_guided_decode import (
     decode_panel,
 )
 from scripts.specrefine.eval_blind import ROUTING, signed_panel
-from scripts.specworld.evaluate_generator import LEDGER
 from scripts.specworld.evaluate_generator_ar import (
-    BLIND_FORMAT,
-    BLIND_STAMP,
+    ARMS,
+    DEV_FORMAT,
+    DEV_STAMP,
     V5_TIMING_FORMAT,
     _query_archive_ids,
 )
@@ -157,13 +157,11 @@ def _np_timing(model, pack, bank, name, queries, bound, draws, q_batch, out):
 
 @torch.inference_mode()
 def run(args, out, scope):
-    stamp, _, blind = read_run(args.blind_run, BLIND_STAMP, "blind_draws")
-    if blind["config"]["format"] != BLIND_FORMAT:
-        raise ValueError("V5 serving profile requires the AR blind run following locked development")
+    stamp, ledger, locked = read_run(args.dev_run, DEV_STAMP, "locked_draws")
+    if locked["config"]["format"] != DEV_FORMAT or tuple(locked["config"]["arms"]) != ARMS:
+        raise ValueError("V5 serving profile requires a completed locked development ladder")
     gpu = torch.cuda.get_device_name()
-    if gpu != blind["gpu"]:
-        raise ValueError("V5 timing requires the same GPU model as the AR blind run")
-    inputs = {"ar_blind_receipt": stamp, "ar_blind_tape": stamp.with_name(LEDGER), "checkpoint": CHECKPOINT,
+    inputs = {"ar_locked_receipt": stamp, "ar_locked_tape": ledger, "checkpoint": CHECKPOINT,
               "w1_db_teacher": w1.DEFAULT_TEACHER_CKPT, "w1_stage2_frontier": w1.DEFAULT_FR_W1, "w1_router": ROUTING}
     model, _, device = _cuda(CHECKPOINT.parent)
     dtype = inference_autocast_dtype(device, fp32=False)
@@ -201,7 +199,7 @@ def run(args, out, scope):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--blind-run", type=Path, required=True)
+    parser.add_argument("--dev-run", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--batch-size", type=int, default=32)
     args = parser.parse_args()

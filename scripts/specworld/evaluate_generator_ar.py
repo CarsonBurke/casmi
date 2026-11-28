@@ -398,9 +398,13 @@ def _sample_split(provider, writer, roles, *, name, draws, arm, store, batch_siz
         before = {id(value) for value in getattr(provider.model, "_samplers", {}).values()}
         start = time.perf_counter()
         start_cuda.record()
-        rollout = provider.sample(part, draws, rng, arm=arm, store=store)
-        end_cuda.record()
-        end_cuda.synchronize()
+        try:
+            rollout = provider.sample(part, draws, rng, arm=arm, store=store)
+            end_cuda.record()
+            end_cuda.synchronize()
+        except torch.AcceleratorError as error:
+            error.add_note(f"{name}/{arm}, {draws} draws, queries {[role.qid for role in part]}")
+            raise
         elapsed = (time.perf_counter() - start) * 1000
         wall += elapsed
         cuda += start_cuda.elapsed_time(end_cuda)
@@ -645,8 +649,8 @@ def read(args, out, scope):
         timing_path = check_unsealed(args.v5_timing)
         timing = json.loads(timing_path.read_text())
         if (timing["gpu"] != proof["gpu"] or timing["config"]["format"] != V5_TIMING_FORMAT
-                or timing["inputs"]["ar_blind_receipt"] != receipt.file_digest(stamp)):
-            raise ValueError("equal-time comparison requires V5 timing on the same GPU model and signed AR cohort")
+                or timing["inputs"]["ar_locked_receipt"] != proof["inputs"]["locked_result"]):
+            raise ValueError("equal-time comparison requires the same GPU model and locked AR receipt")
         v5_timing = timing["full_query_mean_ms"]
         timed_keys = signed(check_unsealed(timing_path.with_name("v5-timing-keys.parquet")),
                             timing["outputs"]["timed_keys"])
@@ -669,6 +673,11 @@ def read(args, out, scope):
         v5, parse = _v5_keys(name, qids, panel_inputs["sft_draws"])
         timed = {}
         if v5_timed_keys is not None:
+            checkpoint = json.loads(check_unsealed(panel_inputs["sft_bindings"]).read_text())["inputs"]["checkpoint"]
+            if (timing["inputs"]["checkpoint"] != checkpoint
+                    or any(timing["inputs"][f"{name}_{role}"] != proof["inputs"][f"{name}_{role}"]
+                           for role in panel_inputs)):
+                raise ValueError(f"{name}: V5 timing uses a different signed checkpoint or blind cohort")
             for cap in PREFIXES:
                 rows = v5_timed_keys.filter((pl.col("split") == name) & (pl.col("budget") == cap)).sort("qid")
                 if not np.array_equal(rows["qid"], qids) or (rows["keys"].list.len() != cap).any():
