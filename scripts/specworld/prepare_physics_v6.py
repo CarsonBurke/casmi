@@ -15,7 +15,7 @@ from scripts.forward_v3.train import check_admission
 from scripts.frag_physics.roster import Inputs
 from scripts.fwd_gap.fit_eval import registered_inputs
 from scripts.path_ion_fit.inputs import open_staged
-from scripts.specworld.lattice_batches import stage
+from scripts.specworld.lattice_batches import MatchCache, project_native, stage, write_stage
 from scripts.specworld.physics_data import REBIND
 from scripts.specworld.train_physics_v5 import EPOCH_ROOT, FEATURE_ROOT
 
@@ -58,7 +58,33 @@ def held_sources(data):
     }) for p in stages)
 
 
-def prepare_held(data, out, workers, *, selected=None):
+def held_profile_indices(panel):
+    """Take a median and a wide archived-edge tile in each registered native shape."""
+    work = np.add.reduceat(panel.edges, panel.inst_off[:-1])
+    selected = []
+    for b in np.unique(panel.bucket):
+        group = np.flatnonzero(panel.bucket == b)
+        ids = group[np.argsort(work[group], kind="stable")]
+        selected.extend(ids[0:1] if len(ids) == 1 else ids[[(len(ids) - 1) // 2, -1]])
+    return np.asarray(sorted(selected), np.int64)
+
+
+def stage_held_profile(out, panel, sidecar, binding, workers):
+    indices = held_profile_indices(panel)
+    match = MatchCache(panel.adducts)
+
+    def project(i, _):
+        # Use the same repeated-formula/scan reuse as the complete held tape.
+        shape = panel.shapes[int(panel.bucket[i])]
+        raw = panel.steps.load(i, int(panel.steps.nbytes[i]))
+        a, b = panel.inst_off[i:i + 2]
+        return project_native(shape, shape.views(raw.numpy()), panel.i_spec[a:b], sidecar, match)
+
+    return write_stage(out, indices, project, panel.adducts, binding | {"role": "held-profile"},
+                       workers, buckets=3)
+
+
+def prepare_held(data, out, workers, *, selected=None, profile=False):
     selected = set(selected or ())
     artifacts = {}
     out.mkdir(parents=True, exist_ok=True)
@@ -69,8 +95,11 @@ def prepare_held(data, out, workers, *, selected=None):
         sidecar = PeakFeatureSidecar.open(peaks, packed_eval_path(path))
         if sidecar.digest != binding["peaks"]:
             raise ValueError("held peak features changed after admission")
-        artifacts[path.name] = stage(out / path.name, panel, np.arange(len(panel)), panel.inst_off,
-                                     panel.i_spec, sidecar, panel.adducts, binding, workers)
+        if profile:
+            artifacts[path.name] = stage_held_profile(out / path.name, panel, sidecar, binding, workers)
+        else:
+            artifacts[path.name] = stage(out / path.name, panel, np.arange(len(panel)), panel.inst_off,
+                                         panel.i_spec, sidecar, panel.adducts, binding, workers)
     if not artifacts or (selected and selected != set(artifacts)):
         raise ValueError("held request leaves the registered five-panel scope")
     return artifacts
@@ -95,11 +124,12 @@ def main():
             arm.add_argument("--data", type=Path, default=Path("data"))
         if role == "held":
             arm.add_argument("--panel", action="append")
+            arm.add_argument("--profile", action="store_true")
         else:
             add_fit_paths(arm)
     args = parser.parse_args()
     if args.role == "held":
-        result = prepare_held(args.data, args.out, args.workers, selected=args.panel)
+        result = prepare_held(args.data, args.out, args.workers, selected=args.panel, profile=args.profile)
     elif args.role == "probe":
         from scripts.specworld.lattice_probe import prepare_probe
 
