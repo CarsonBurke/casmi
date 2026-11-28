@@ -1,4 +1,6 @@
 import numpy as np
+import polars as pl
+import pytest
 import torch
 
 from casmi.specworld.analog_delta import (
@@ -144,6 +146,21 @@ def test_compact_batch_preserves_measured_lanes_and_owner_fields():
     dense_grad = torch.autograd.grad(dense_score[0].sum(), parameters)
     compact_grad = torch.autograd.grad(compact_score[0].sum(), parameters)
     torch.testing.assert_close(compact_grad, dense_grad)
+
+
+def test_paired_w1_gate_requires_the_frozen_physical_drawings():
+    from scripts.specworld.read_analog_delta_quarter import paired_w1_gate
+
+    rows = pl.DataFrame({
+        "bag_id": [2, 2, 2], "row": [3, 4, 5], "key": ["a", "b", "c"], "is_true": [True, False, False],
+        "formula": ["C3H8O"] * 3, "reader": [2., 1., 3.], "forward_v4": [1., 2., 0.],
+    })
+    queries = pl.DataFrame({"bag_id": [2], "truth_formula": ["C3H8O"]})
+    sample = rows.head(2).select("bag_id", "row", "key", "is_true")
+    report = paired_w1_gate(rows, queries, sample)
+    assert report["mrr_at_25"] == {"forward_v4": .5, "reader": 1.}
+    with pytest.raises(ValueError, match="different drawing rows"):
+        paired_w1_gate(rows, queries, sample.with_columns(pl.col("row") + 1))
 
 
 def test_projected_shifts_stay_on_native_peak_axis():

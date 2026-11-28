@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: specworld
 arm: analog-delta-quarter
-status: running
-result: unknown
+status: stopped
+result: Epoch-one reserve .52243 and W1 .16129 vs Forward-v4 .45740 across 1,181 identical bags. The .36114 gap stopped fitting. The matched-width CPU probe found a roster advantage on a small W1 subset.
 topics: analogs, library-matching, training-recipe, shortcut-leakage, eval-protocol, speed
 code: scripts/specworld/profile_analog_delta.py, src/casmi/specworld/analog_delta_training.py
 scratch: data/tmp/specreader_analog_20261128/quarter
@@ -212,3 +212,35 @@ CPU-s at up to 3.5 GiB peak anon. Declare 5 GiB, four CPUs, zero VRAM and
 a 300 s wall cap. Job 29448 runs the gate. Job 29449 runs the held replay
 after a successful gated fit. Job 29458 activates the CPU diagnostic
 when the fit writes a distribution-stop receipt.
+
+### 2026-11-28 — Old-roster read and stop
+
+Job 29448 stopped after one fold-0 epoch. The epoch-one EMA scored
+.52243 MRR@25 on 125 competitive reserve bags and .16129 on the
+1,181 W1-disjoint same-formula bags. Forward-v4 scored .45740 on the
+same W1 rows. The gap was .36114, above the registered .10 stop.
+This diagnostic did not select a plateau endpoint, so the dependent
+SwapGuard replay was skipped.
+
+Tile loading took 12.76 s, compile and capture 5.90 s, epoch one
+.77 s (3.24 ms per step), and W1 scoring and checkpoint publication
+9.40 s. The complete fit stage took 28.84 s. Torch reserved 3.60 GiB
+at capture and peak host anon was 2.35 GiB. Process GPU activity
+was 12.67% over three warm samples, below the 70% gate. CUDA event
+spans covered 99.99% of the step window, a separate measurement.
+
+CPU job 29458 ran for 12.72 s and used 12.37 CPU-s with 1.40 GiB peak
+anon. Matching took 2.01 s, packing reserve and W1 took 5.67 s and
+5.00 s, and scoring each took .02 s and .01 s. This control covers
+11 common formulas, 11 reserve queries and 13 W1 queries, with 12
+rivals per query. Formula-balanced MRR was .578 roster and .634
+release on reserve queries, and .688 roster and .505 release on W1
+queries. The W1 pool change was −.183 on this subset. Usable donor
+coverage rose from .526 to .718 among the W1 rivals. The two reserve
+cells show a smaller effect in the other direction. The matched-width
+comparison has limited formula support and cannot reconstruct the
+full-slate .361 gap.
+
+Receipts are `data/tmp/specreader_analog_20261128/quarter/gated-fit/epoch-one.json`,
+`gated-fit/stopped.json` in the same quarter directory, and
+`data/tmp/specreader_analog_20261128/quarter/epoch-one-shift.json`.

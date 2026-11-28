@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+import polars as pl
 import torch
 
 from casmi import receipt, usage
@@ -24,9 +25,8 @@ from casmi.specworld.data import check_unsealed
 from casmi.specworld.training import BucketStep, FitThroughput, training_device
 from casmi.training import EMA
 from scripts.frag_physics.roster import Inputs, read
-from scripts.specworld.profile_analog_delta import QUARTER_FORMAT, RESERVE_FORMAT
-from scripts.specworld.read_analog_delta_quarter import score_panel
-from scripts.specworld.read_fragment_reader import _ranks
+from scripts.specworld.profile_analog_delta import NEAR63_FORMAT, QUARTER_FORMAT, RESERVE_FORMAT
+from scripts.specworld.read_analog_delta_quarter import paired_w1_gate, score_panel
 
 QUOTAS = (6, 3, 3)
 OWNERS = 60_941
@@ -115,33 +115,46 @@ def evaluation(model, values, owners):
     return score_slate(model, values, owners)[0]
 
 
-def epoch_one_gate(model, scorer, shape, w1, device, out, checkpoint, reserve_mrr, bags, row):
+def epoch_one_gate(model, scorer, shape, w1, device, out, checkpoint, reserve_mrr, bags, row, nearest, sample):
     started = time.perf_counter()
     inputs = Inputs()
     w1_scorer = compiled(lambda values, owners: scorer(model, values, owners),
                          variants=1, fullgraph=True, dynamic=False)
     drawn, queries = score_panel(w1, "w1", w1_scorer, device, inputs)
-    ranks, _ = _ranks(drawn, ("forward_v4", "reader"))
-    if len(ranks["reader"]) != len(queries) or len(queries) != 1181:
+    if len(queries) != 1181:
         raise ValueError("epoch-one gate lost the registered W1 bags")
-    w1_mrr = float(ranks["reader"].mean())
+    full = paired_w1_gate(drawn, queries)
+    w1_mrr = full["mrr_at_25"]["reader"]
     gap = reserve_mrr - w1_mrr
+    report = {"epoch": 1, "reserve_mrr_at_25": reserve_mrr, "reserve_bags": bags, "w1_full": full,
+              "gap": gap, "fit_epoch": row}
+    if nearest is None:
+        report.update(rule="reserve_gap", threshold=MAX_RESERVE_W1_GAP, passed=gap <= MAX_RESERVE_W1_GAP)
+    else:
+        nearest_shape, nearest_tiles, nearest_digest = nearest
+        near_scorer = compiled(evaluation, variants=1, fullgraph=True, dynamic=False)
+        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            near_nll, near_mrr, near_bags = reserve_nll(model, near_scorer, nearest_tiles, nearest_shape)
+        tape, tape_sha = sample
+        same_slates = paired_w1_gate(drawn, queries, pl.read_parquet(inputs.bind(tape, tape_sha)))
+        if same_slates["bags"] != 200:
+            raise ValueError("paired Forward gate requires Arm B's frozen 200-bag W1 sample")
+        delta = same_slates["mrr_at_25"]["reader"] - same_slates["mrr_at_25"]["forward_v4"]
+        report.update(rule="paired_forward", threshold=0., passed=delta >= 0., w1_paired=same_slates,
+                      w1_minus_forward=delta, val_nearest63={"mrr_at_25": near_mrr, "bags": near_bags,
+                                                             "nll": near_nll, "geometry": nearest_digest})
     out.mkdir(parents=True, exist_ok=False)
     endpoint = out / "epoch-one.pt"
     torch.save(checkpoint | {"model": {name: value.detach().cpu() for name, value in model.state_dict().items()},
                              "edit_channels": shape.edit_channels, "condition_channels": shape.condition_channels,
                              "epoch": 1, "scope": "quarter-data"}, endpoint)
-    report = {"epoch": 1, "reserve_mrr_at_25": reserve_mrr, "reserve_bags": bags,
-              "w1_mrr_at_25": w1_mrr, "w1_bags": len(queries), "w1_forward_v4": float(ranks["forward_v4"].mean()),
-              "gap": gap, "threshold": MAX_RESERVE_W1_GAP, "passed": gap <= MAX_RESERVE_W1_GAP,
-              "wall_s": time.perf_counter() - started, "fit_epoch": row,
-              "checkpoint": receipt.file_digest(endpoint), "inputs": inputs.digests}
+    report.update(wall_s=time.perf_counter() - started, inputs=inputs.digests, checkpoint=receipt.file_digest(endpoint))
     receipt.write(out / "epoch-one.json", report)
     print({"stage": "epoch_one_gate", **{k: v for k, v in report.items() if k != "inputs"}}, flush=True)
     return report
 
 
-def fit(geometry, reserve, w1, out, max_epochs):
+def fit(geometry, reserve, w1, out, max_epochs, nearest63=None, w1_sample=None):
     if not os.environ.get("MLQ_JOB_ID"):
         raise RuntimeError("quarter fit must run under mlq and gpuscope")
     device = training_device()
@@ -151,6 +164,22 @@ def fit(geometry, reserve, w1, out, max_epochs):
         compact, tiles, spec, fit_seal = open_tiles(geometry, device, QUARTER_FORMAT, OWNERS)
         shape = compact.dense
         selected, validation, held, reserve_seal = open_tiles(reserve, device, RESERVE_FORMAT, 134)
+        nearest = None
+        if bool(spec.get("near_roster")) != (nearest63 is not None):
+            raise ValueError("near-first geometry and the nearest-63 evaluation must be supplied together")
+        if nearest63 is not None:
+            requested = read(nearest63 / "manifest.json")
+            near_shape, near_tiles, near_spec, near_digest = open_tiles(
+                nearest63, device, NEAR63_FORMAT, len(requested["owners"]),
+            )
+            if set(spec["owners"]) & set(near_spec["owners"]) or near_shape.candidates != 64:
+                raise ValueError("nearest-63 must use validation owners outside this fit and width 64")
+            veto = set(near_spec["forbidden_components"])
+            if not veto or not veto <= set(spec.get("forbidden_components", [])):
+                raise ValueError("fit geometry must exclude nearest-63 family/copy components from donors and controls")
+            if spec["near_validation"] != near_digest:
+                raise ValueError("fit geometry was packed against another nearest-63 validation receipt")
+            nearest = near_shape, near_tiles, near_digest
         load_seconds = time.perf_counter() - began
         device_bytes = sum(tile.numel() for tile in tiles if tile.is_cuda)
         host_bytes = sum(tile.numel() for tile in tiles if not tile.is_cuda)
@@ -220,13 +249,14 @@ def fit(geometry, reserve, w1, out, max_epochs):
                 if epoch == 1:
                     with ema.applied():
                         gate = epoch_one_gate(model, evaluation, shape, w1, device, out,
-                                              {"fit": fit_seal, "reserve": reserve_seal}, mrr, bags, row)
+                                              {"fit": fit_seal, "reserve": reserve_seal}, mrr, bags, row,
+                                              nearest, w1_sample)
                     if not gate["passed"]:
                         telemetry = timing.packed_report(windows)
-                        receipt.write(out / "stopped.json", {"reason": "epoch-one reserve/W1 shift", "epochs": 1,
+                        receipt.write(out / "stopped.json", {"reason": gate["rule"], "epochs": 1,
                                       "gate": receipt.file_digest(out / "epoch-one.json"), "telemetry": telemetry,
                                       "usage": usage_scope.report(), "run_wall_s": time.perf_counter() - began})
-                        raise RuntimeError("epoch-one reserve/W1 gap exceeds 0.10; diagnose the candidate pools")
+                        raise RuntimeError(f"epoch-one {gate['rule']} gate failed")
                 if epoch >= 3 and stale >= STALE:
                     break
             telemetry = timing.packed_report(windows)
@@ -261,12 +291,20 @@ def main():
     parser.add_argument("reserve", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--w1", type=Path, required=True)
+    parser.add_argument("--nearest63", type=Path)
+    parser.add_argument("--w1-sample", type=Path)
+    parser.add_argument("--w1-sample-sha256")
     parser.add_argument("--max-epochs", type=int, default=40)
     args = parser.parse_args()
     out = check_unsealed(args.out)
     if out.exists() or args.max_epochs < 3:
         parser.error("need a new output and at least three possible epochs")
-    fit(check_unsealed(args.geometry), check_unsealed(args.reserve), check_unsealed(args.w1), out, args.max_epochs)
+    if len({item is None for item in (args.w1_sample, args.w1_sample_sha256, args.nearest63)}) != 1:
+        parser.error("supply the independent nearest-63 cell and the frozen W1 sample with its digest together")
+    nearest = check_unsealed(args.nearest63) if args.nearest63 else None
+    sample = (check_unsealed(args.w1_sample), args.w1_sample_sha256) if args.w1_sample else None
+    fit(check_unsealed(args.geometry), check_unsealed(args.reserve), check_unsealed(args.w1), out, args.max_epochs,
+        nearest, sample)
 
 
 if __name__ == "__main__":
