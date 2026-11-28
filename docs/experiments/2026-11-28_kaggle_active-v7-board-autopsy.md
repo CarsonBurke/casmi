@@ -3,7 +3,7 @@ date: 2026-11-28
 line: kaggle
 arm: active-v7-board-autopsy
 status: running
-result: '59026911 .509 vs v7-fix .518; forecast mixed an unserved C3 suffix, W1 full shelf and H2 strata with opposite deltas. Visible T4 n=16 delta −.01042 [−.14583,+.12500]; hidden component attribution unidentified. C3 probe misses .004 noise gate. H1 live replay running.'
+result: '59026911 .509 vs v7-fix .518; forecast mixed an unserved C3 suffix, W1 full shelf and H2 strata with opposite deltas. Visible T4 n=16 delta −.01042 [−.14583,+.12500]; hidden component attribution unidentified. C3 probe misses .004 noise gate. H1 same-nominee E2E +.06661 [+.02067,+.11411]; T4-FP16 combined read timed out in Forward. Native Forward diagnostic queued.'
 topics: kaggle-serving, release, eval-protocol, prior-shift
 scratch: data/tmp/kaggle_v8_20261128/
 ---
@@ -190,3 +190,61 @@ structures with no truth candidate row as PubChem-absent, so the cell is
 an archived presence proxy. H2 remained sealed.
 
 [Weighted forecast receipt](../../data/tmp/kaggle_v8_20261128/forecast/forecast.json)
+
+### Correction to the v6 W1 union ceiling
+
+The preceding .89842/.91886 W1 union ceilings use v6's **unmasked**
+catalogue, as recorded by `FormulaCatalogue`. Of the 404 new truth
+hits, **349 are W1 C3**. The exact catalogue rows for C3 are excluded
+under the W1 validation policy. The remaining 55 gains are 4 C1 and
+51 C2. Retaining the legacy slate and counting only v6's eligible C1/C2
+recoveries changes the conditional W1 union ceilings to **.71454** using
+the first nominated formula, **.72096** using four, and **.72271** with
+the truth formula (all at the generous per-formula K128 budget). The
+H1 bound still describes a catalogue-present evaluation. These are
+recall ceilings for the archived v6 scores, preceding any rescoring or
+ranker refit.
+[Class-stratified receipt](../../data/tmp/kaggle_v8_20261128/c3_masked_retrieval_ceiling.json)
+
+### Frozen-parent Stage-2 replay
+
+The full cold H1 replay spent over 15 minutes before the inverse
+scores returned from a 2,295,090-row candidate pool. Most of the job was
+legacy CPU featurization. This blocked other GPU work and left insufficient
+lease for the new Stage-2 read. Stop job 28494 and use the archived H1
+v7-fix Stage-2 dump and full ranked table as a frozen parent. Both arms
+now share the legacy pool. The treatment runs the original active-v7
+Stage-2 readers and booster on the first 128 legacy Stage-2 nominees and
+uses the production shelf merge. H1 has no C3 intervention in this read.
+
+Prediction against the archived Stage-2 list is Δ −.01 [−.06, +.04].
+Reuse its 1,997 spectra and metadata. Pack at most 19,703 drawings once,
+count one row-acquisition edge tape, and run each served reader once.
+Expected 200–350 GPU-s and 0.2 CPU-h, with around 5.5 GiB host and
+8–10 GiB VRAM. Admit 7 GiB host, 13.5 GiB GPU, four CPUs and an
+11-minute lease. This answers the paired Stage-2 question, with the
+legacy generation frozen to the incumbent archive. Run with FP16 T4
+kernels on the local 5090.
+
+On the exact frozen 19,703 nominees, the standalone E2E read is
+**.23159 versus .16498** for legacy Omni, issued-order Δ **+.06661**
+[+.02067, +.11411] (154 molecules, paired 95% bootstrap). The fixed
+keys are behind the production ranker selection proxy, with no added
+truth rows. This reproduces the E2E gain on both archive geometries.
+[Fixed-nominee E2E receipt](../../data/tmp/kaggle_v8_20261128/h1/same_slate/score/summary.json)
+
+The combined frozen-parent replay's 255,562 candidate–spectrum pairs
+overran the packed Forward FP16 lease. E2E finished and its score
+tape was saved. A follow-up reuses those exact E2E scores, all packed
+geometry and spectra, and switches only Forward attention to the
+available native FlexAttention backend on the 5090. The dtype and model
+are unchanged. This can answer the Stage-2 score question and does not
+qualify T4 runtime. Predict 200–430 GPU-s including cold compile and
+two writers, .15 CPU-h and 5 GiB host peak, with a 7 GiB host, 13.5 GiB
+VRAM and 10-minute lease. It skips if the full packed replay completed.
+
+The cold handoff cancellation had 4.9 GiB peak anon. MLQ 28545 timed
+out at the updated 16-minute lease with 3.2 GiB peak anon in MLQ's
+outer accounting. Sampled VRAM was 10.9 GiB while packed Forward
+was still running. No combined score was emitted. The native
+diagnostic is MLQ 28573.
