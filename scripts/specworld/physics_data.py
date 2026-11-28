@@ -765,13 +765,13 @@ def open_panel(name: str, inputs: Inputs, data: Path = Path("data"), *, max_cuts
     if scan.min() < 0 or scan.max() >= len(raw) or list(raw.adducts.names) != layout["adducts"]:
         raise ValueError(f"{name}: inconsistent raw scan ordinals or adduct vocabulary")
     selected = np.unique(scan)
-    for field in ("ce", "adduct_id"):
+    for field in ("ce", "adduct_id", "domain_id"):
         file = f"{field}.npy"
         match_identity(packed_scan / file, layout["spectra_stamps"][file], witness)
         archived = np.load(packed_scan / file, mmap_mode="r", allow_pickle=False)
         if not np.array_equal(getattr(raw, field)[selected], archived[selected], equal_nan=True):
             raise ValueError(f"{name}: physical {field} changed")
-    for file in ("ce.npy", "adducts.txt"):
+    for file in ("ce.npy", "meta.parquet", "adducts.txt"):
         inputs.bind(raw_path / file)
     bags = _slices(_panel_bags(data, name, inputs, bindings, ledger, archive, release), raw)
     forward = pl.read_parquet(inputs.bind(archive / f"{name}.parquet", marker["output"]))

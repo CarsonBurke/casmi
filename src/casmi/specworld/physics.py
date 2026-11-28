@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import torch
 from torch import nn
@@ -72,6 +73,16 @@ class PhysicsChemistry:
             raise ValueError("scan domain requires integer shape (B,S)")
         if not self.scan_pmz.is_floating_point():
             raise ValueError("scan precursor m/z requires a floating tensor")
+
+
+class EncodedFragments(NamedTuple):
+    mass: torch.Tensor
+    membership: torch.Tensor
+    valid: torch.Tensor
+    key: torch.Tensor
+
+    def select(self, rows: torch.Tensor) -> EncodedFragments:
+        return EncodedFragments(*(value.index_select(0, rows) for value in self))
 
 
 def nearest_centroids(peak_mz, peak_scan, peak_valid, ion_mz):
@@ -368,12 +379,8 @@ class HybridFragPhysics(nn.Module):
         value = 2 * centered * residual.clamp_min(0)
         return value.sum(-1) / active.sum(-1, keepdim=True).clamp_min(1)
 
-    def forward(
-        self, mol: MolState, spec: SpecAnalogState, frag_mass: torch.Tensor,
-        frag_mask: torch.Tensor, frag_valid: torch.Tensor, *, chemistry: PhysicsChemistry | None = None,
-        atom_map: bool = True, geometry: MolBatch | None = None,
-    ) -> PhysicsOut:
-        self.validate_inputs(mol, spec, frag_mass, frag_mask, frag_valid, chemistry, geometry)
+    def encode_fragments(self, mol, frag_mass, frag_mask, frag_valid, counts=None, geometry=None):
+        """All candidate-side fragment computation shared by real and null acquisitions."""
         membership = frag_mask & mol.atom_mask[:, :, None]
         valid = frag_valid & mol.cand_valid[..., None] & membership.any(-1) & (frag_mass > 0)
         if mol.frag_valid is not None:
@@ -389,8 +396,20 @@ class HybridFragPhysics(nn.Module):
         h = h.masked_fill(~valid[..., None], 0.)
         key = self.frag_key(h)
         if geometry is not None and geometry.frag_cuts is not None:
-            counts = None if chemistry is None else chemistry.frag_counts
             key = self.cut_cascade(key, mol, membership, valid, counts, geometry)
+        return EncodedFragments(frag_mass, membership, valid, key)
+
+    def forward(
+        self, mol: MolState, spec: SpecAnalogState, frag_mass: torch.Tensor,
+        frag_mask: torch.Tensor, frag_valid: torch.Tensor, *, chemistry: PhysicsChemistry | None = None,
+        atom_map: bool = True, geometry: MolBatch | None = None, fragments: EncodedFragments | None = None,
+    ) -> PhysicsOut:
+        self.validate_inputs(mol, spec, frag_mass, frag_mask, frag_valid, chemistry, geometry)
+        if fragments is None:
+            counts = None if chemistry is None else chemistry.frag_counts
+            fragments = self.encode_fragments(mol, frag_mass, frag_mask, frag_valid, counts, geometry)
+        frag_mass, membership, valid, key = fragments
+
         peak_scan, scan_pmz, w, acquisition, active = self.spectrum_context(spec, chemistry)
         ion_mz, ion_p, isotope, isotope_shift = self.ions(frag_mass, key, acquisition, valid, chemistry)
         ion_inputs = (ion_mz, ion_p, isotope, isotope_shift, spec.peak_mz, peak_scan, spec.peak_valid)

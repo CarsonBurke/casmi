@@ -22,6 +22,7 @@ from casmi import compile_cache, receipt, usage
 from casmi.checkpoint import save_atomic, to_cpu
 from casmi.cuda_graph import use_blocking_sync, use_expandable_segments
 from casmi.specworld.contracts import SpecWorldConfig
+from casmi.specworld.fragment_geometry import FRAGMENT_GEOMETRY_FIELDS
 from casmi.specworld.physics import HybridFragPhysics, PhysicsChemistry, physics_loss
 from casmi.specworld.trunk import MolTrunk, SpecAnalogTrunk
 from casmi.training import EMA, lr_at
@@ -45,7 +46,7 @@ class PhysicsComponent(nn.Module):
         self.spec_trunk = SpecAnalogTrunk(cfg)
         self.physics = HybridFragPhysics(cfg, width=width)
 
-    def emit(self, state, batch, rows=None, *, query=None, atom_map=False):
+    def emit(self, state, batch, rows=None, *, query=None, atom_map=False, fragments=None):
         mol, spec = batch.mol, batch.spec
         if query is None:
             query = self.spec_trunk(spec)
@@ -63,11 +64,13 @@ class PhysicsComponent(nn.Module):
                 formula_id=state.formula_id.index_select(0, rows),
                 h_frag=state.h_frag.index_select(0, rows), frag_valid=frag_valid,
             )
-            mol = replace(mol, **{
-                name: values.index_select(0, rows)
-                for name in ("frag_cuts", "frag_formula", "frag_cut_edges", "frag_parent", "frag_complement")
-                if (values := getattr(mol, name)) is not None
-            })
+            if fragments is None:
+                mol = replace(mol, **{
+                    name: values.index_select(0, rows)
+                    for name in FRAGMENT_GEOMETRY_FIELDS if (values := getattr(mol, name)) is not None
+                })
+            else:
+                fragments = fragments.select(rows)
         chemistry = PhysicsChemistry(
             frag_counts=counts,
             peak_scan_id=spec.peak_scan_id,
@@ -79,7 +82,8 @@ class PhysicsComponent(nn.Module):
             scan_domain=batch.scan_domain,
         )
         return self.physics(
-            state, query, frag_mass, frag_mask, frag_valid, chemistry=chemistry, atom_map=atom_map, geometry=mol,
+            state, query, frag_mass, frag_mask, frag_valid, chemistry=chemistry, atom_map=atom_map,
+            geometry=mol if fragments is None else None, fragments=fragments,
         )
 
     def forward(self, batch):
@@ -95,8 +99,11 @@ class Objective(nn.Module):
     def forward(self, batch):
         mol = replace(batch.real.mol, cand_valid=batch.rank_valid)
         state = self.model.mol_trunk(mol)
-        real = self.model.emit(state, batch.real)
-        wrong = self.model.emit(state, batch.wrong, batch.wrong_rows)
+        fragments = self.model.physics.encode_fragments(
+            state, mol.frag_mass, mol.frag_mask, mol.frag_valid, batch.real.frag_counts, mol,
+        )
+        real = self.model.emit(state, batch.real, fragments=fragments)
+        wrong = self.model.emit(state, batch.wrong, batch.wrong_rows, fragments=fragments)
         target = torch.zeros_like(batch.rank_valid[:, 0], dtype=torch.long)
         values = physics_loss(real, wrong, batch.rank_valid, target,
                               wrong_valid=batch.wrong_valid, wrong_rows=batch.wrong_rows,
