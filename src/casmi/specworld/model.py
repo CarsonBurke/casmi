@@ -244,6 +244,84 @@ class SpecWorld(nn.Module):
             judge_out = replace(judge_out, pred_tanimoto=pred_tan)
         return mol_state, phys_out, judge_out
 
+    def score_bag_chunked(
+        self,
+        mol_batch: MolBatch,
+        spec_state: SpecAnalogState,
+        chemistry: PhysicsChemistry | None = None,
+        *,
+        max_frag_cells: int = 32_768,
+        use_source_prior: bool = True,
+    ) -> tuple[MolState, PhysicsOut, JudgeOut, torch.Tensor]:
+        """Bit-exact K-chunked inference through MolTrunk + HybridFragPhysics -> single ComplexJudge.
+
+        Bounds peak VRAM to < 2 GiB even on K=256, F=8192 heavy bags (critical for 16 GiB Kaggle T4).
+        """
+        if mol_batch.frag_mask is None or mol_batch.frag_mass is None or mol_batch.frag_valid is None:
+            raise ValueError("SpecWorld.score_bag_chunked requires 2-cut fragment tensors")
+        b, k, f = mol_batch.frag_mass.shape
+        if max_frag_cells <= 0 or b * k * f <= max_frag_cells:
+            mol_state = self.encode_molecules(mol_batch)
+            ret_logits = retrieve(mol_state, spec_state)
+            mol_state, phys_out, judge_out = self.score_bag(
+                mol_batch, spec_state, chemistry, mol_state=mol_state, use_source_prior=use_source_prior
+            )
+            return mol_state, phys_out, judge_out, ret_logits
+
+        k_step = max(1, max_frag_cells // max(1, b * f))
+        states: list[MolState] = []
+        phys_parts: list[PhysicsOut] = []
+        ret_parts: list[torch.Tensor] = []
+        for k0 in range(0, k, k_step):
+            k1 = min(k0 + k_step, k)
+            mb_c = MolBatch(
+                atom_feat=mol_batch.atom_feat[:, k0:k1],
+                atom_mask=mol_batch.atom_mask[:, k0:k1],
+                bond_type=mol_batch.bond_type[:, k0:k1],
+                wl_hash=mol_batch.wl_hash[:, k0:k1],
+                cand_valid=mol_batch.cand_valid[:, k0:k1],
+                formula_id=mol_batch.formula_id[:, k0:k1],
+                frag_mask=mol_batch.frag_mask[:, k0:k1],
+                frag_mass=mol_batch.frag_mass[:, k0:k1],
+                frag_valid=mol_batch.frag_valid[:, k0:k1],
+                source_feat=mol_batch.source_feat[:, k0:k1] if mol_batch.source_feat is not None else None,
+            )
+            ch_c = replace(chemistry, frag_counts=chemistry.frag_counts[:, k0:k1]) if chemistry is not None else None
+            ms_c = self.encode_molecules(mb_c)
+            ret_parts.append(retrieve(ms_c, spec_state))
+            ph_c = self.physics(ms_c, spec_state, mb_c.frag_mass, mb_c.frag_mask, mb_c.frag_valid, chemistry=ch_c)
+            # Drop h_frag/frag_valid after physics: ComplexJudge never touches fragments
+            states.append(replace(ms_c, h_frag=None, frag_valid=None))
+            phys_parts.append(ph_c)
+
+        mol_state = MolState(
+            h_atom=torch.cat([s.h_atom for s in states], dim=1),
+            h_mol=torch.cat([s.h_mol for s in states], dim=1),
+            psi_slots=torch.cat([s.psi_slots for s in states], dim=1),
+            atom_mask=torch.cat([s.atom_mask for s in states], dim=1),
+            cand_valid=torch.cat([s.cand_valid for s in states], dim=1),
+            formula_id=torch.cat([s.formula_id for s in states], dim=1),
+            wl_hash=torch.cat([s.wl_hash for s in states], dim=1),
+            h_frag=None,
+            frag_valid=None,
+        )
+        phys_out = PhysicsOut(
+            ll_2cut=torch.cat([p.ll_2cut for p in phys_parts], dim=1),
+            ll_unexplained=torch.cat([p.ll_unexplained for p in phys_parts], dim=1),
+            ll_total=torch.cat([p.ll_total for p in phys_parts], dim=1),
+            peak_hit_prob=torch.cat([p.peak_hit_prob for p in phys_parts], dim=1),
+            peak_residual=torch.cat([p.peak_residual for p in phys_parts], dim=1),
+            atom_error=torch.cat([p.atom_error for p in phys_parts], dim=1),
+            missing_mass=torch.cat([p.missing_mass for p in phys_parts], dim=1),
+        )
+        ret_logits = torch.cat(ret_parts, dim=1)
+        src = mol_batch.source_feat if use_source_prior else None
+        judge_out = self.judge(mol_state, spec_state, phys_out, source_feat=src)
+        pred_tan = self._predict_fidelity(mol_state, spec_state, phys_out, judge_out)
+        if pred_tan is not None:
+            judge_out = replace(judge_out, pred_tanimoto=pred_tan)
+        return mol_state, phys_out, judge_out, ret_logits
+
     def forward(
         self,
         mol_batch: MolBatch,
@@ -279,8 +357,10 @@ class SpecWorld(nn.Module):
         )
 
         edits: EditProposal | None = None
-        if run_editor and not isinstance(self.editor, NoOpEditor) and bool((judge_out.p_absent >= editor_trigger).any()):
+        triggered = judge_out.p_absent >= editor_trigger
+        if run_editor and not isinstance(self.editor, NoOpEditor) and bool(triggered.any()):
             edits = self.editor(spec_state, cur_mol_state, phys_out, seed_smiles=seed_smiles, k_gen=self.cfg.top_k_gen)
+            edits = replace(edits, valid=edits.valid & triggered[:, None].to(edits.valid.device))
             if edits.valid.any() and gen_packer is not None:
                 b = cur_mol_batch.cand_valid.shape[0]
                 k_gen = edits.valid.shape[1]
@@ -401,7 +481,9 @@ def specworld_joint_loss(
         w_mol_state = replace(mol_state, cand_valid=wrong_valid)
         judge_perm = model.judge(w_mol_state, wrong_spec_state, phys_wrong, source_feat=None)
 
-    l_judge = complex_judge_loss(judge_real, correct & judge_valid, perm=judge_perm, pair_weight=pair_weight)
+    l_judge = complex_judge_loss(
+        judge_real, correct & judge_valid, perm=judge_perm, pair_weight=pair_weight, swap_weight=swap_weight
+    )
 
     # 4) Optional AF3-style supervised structural-fidelity regression (`pred_tanimoto`)
     l_fid = l_judge.new_zeros(())

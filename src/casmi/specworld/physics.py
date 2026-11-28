@@ -202,9 +202,11 @@ class HybridFragPhysics(nn.Module):
 
     def continuous(self, mol, spec, frag_mass, membership, peak_scan, scan_pmz, residual, active):
         # Fragment incidence provides a mass coordinate per atom without learned candidate metadata.
-        incidence = membership.float()
-        atom_mass = (frag_mass.float().unsqueeze(-2) @ incidence).squeeze(-2)
-        atom_mass = atom_mass / incidence.sum(-2).clamp_min(1.)
+        # Compute fragment->atom mass sum strictly outside FP16 autocast (sum of ~500 Da x 500 frags overflows FP16 max 65504!).
+        with torch.amp.autocast(device_type=frag_mass.device.type, enabled=False):
+            incidence = membership.float()
+            atom_mass = (frag_mass.float().unsqueeze(-2) @ incidence).squeeze(-2)
+            atom_mass = atom_mass / incidence.sum(-2).clamp_min(1.)
         atom = mol.h_atom.masked_fill(~mol.atom_mask[..., None], 0.)
         key = self.rope(self.atom_key(atom), -atom_mass)
         pmz = scan_pmz.gather(1, peak_scan).float()
@@ -236,9 +238,10 @@ class HybridFragPhysics(nn.Module):
         membership = membership & valid[..., None]
         frag_mass = frag_mass.masked_fill(~valid, 0.)
         if mol.h_frag is None:
-            mask = membership.float()
-            h = mask.to(mol.h_atom.dtype) @ mol.h_atom
-            h = h / mask.sum(-1, keepdim=True).clamp_min(1).to(h.dtype)
+            with torch.amp.autocast(device_type=mol.h_atom.device.type, enabled=False):
+                mask = membership.float()
+                h = (mask @ mol.h_atom.float()) / mask.sum(-1, keepdim=True).clamp_min(1.)
+            h = h.to(mol.h_atom.dtype)
         else:
             h = mol.h_frag
         h = h.masked_fill(~valid[..., None], 0.)
@@ -260,9 +263,10 @@ class HybridFragPhysics(nn.Module):
         credit = (w / peak_p.clamp_min(1e-12)).clamp_max(1.)
         credit = credit.gather(-1, indexes.flatten(2)).view_as(ion_p)
         explained = (ion_p * hits * credit).sum((-1, -2))
-        atom_share = membership.float() / membership.sum(-1, keepdim=True).clamp_min(1.)
-        fragment_error = (missing_frag - explained).sum(2) / exposure[..., None]
-        atom_error = (fragment_error.unsqueeze(-2) @ atom_share).squeeze(-2).float()
+        with torch.amp.autocast(device_type=mol.h_atom.device.type, enabled=False):
+            atom_share = membership.float() / membership.sum(-1, keepdim=True).clamp_min(1.)
+            fragment_error = (missing_frag.float() - explained.float()).sum(2) / exposure[..., None].float()
+            atom_error = (fragment_error.unsqueeze(-2) @ atom_share).squeeze(-2).float()
 
         pmz = scan_pmz.gather(1, peak_scan).float()
         tolerance = (spec.peak_mz.float() * (MATCH_PPM * 1e-6)).clamp_min(MATCH_ABS)

@@ -208,15 +208,19 @@ def test_mol_collator_pack_and_merge_roundtrip(tmp_path: Path) -> None:
 
 def test_analog_index_leave_self_out_and_h2_seal() -> None:
     donors = pl.DataFrame({
-        "bag_id": [1, 1, 1],
-        "lib_row": [10, 20, 30],
-        "key": ["SELFKEYAAAAAAA", "CLOSEKEYBBBBBB", "FARKEYCCCCCCCC"],
-        "sim": [0.99, 0.85, 0.62],
+        "bag_id": [1, 1, 1, 2, 2],
+        "lib_row": [10, 20, 30, 20, 40],
+        "key": ["SELFKEYAAAAAAA", "CLOSEKEYBBBBBB", "FARKEYCCCCCCCC", "CLOSEKEYBBBBBB", "BESTKEYDDDDDDD"],
+        "sim": [0.99, 0.85, 0.62, 0.80, 0.92],
     })
     idx = AnalogIndex(donors, None, id_col="bag_id", max_analogs=4)  # type: ignore[arg-type]
     # Leave-self-out excludes SELFKEYAAAAAAA
     hits = idx.select(1, exclude_key="SELFKEYAAAAAAA")
     assert [r for r, _ in hits] == [20, 30]
+    # Multi-scan merge deduplicates lib_row=20 (keeping max sim 0.85) and ranks 40 > 20 > 30
+    multi = idx.select_any([1, 2], exclude_key="SELFKEYAAAAAAA")
+    assert [r for r, _ in multi] == [40, 20, 30]
+    assert multi[1][1] == pytest.approx(0.85)
     # Radius dropout at max_sim=0.80 drops 0.85 and keeps 0.62
     hits_r = idx.select(1, exclude_key="SELFKEYAAAAAAA", max_sim=0.80)
     assert [r for r, _ in hits_r] == [30]
@@ -225,6 +229,63 @@ def test_analog_index_leave_self_out_and_h2_seal() -> None:
     # Sealed H2 path is strictly rejected
     with pytest.raises(ValueError, match="sealed H2"):
         check_unsealed(Path("data/splits/h2_frozen_20261127/queries.parquet"))
+
+
+def test_checkpoint_save_and_load_roundtrip(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+    from scripts.specworld.eval_replace import load_specworld
+    from scripts.specworld.train_joint import _save_ckpt
+
+    cfg = _tiny_cfg()
+    model = SpecWorld(cfg, n_adducts=16, physics_width=16)
+    fake_ds = SimpleNamespace(
+        mol_collator=SimpleNamespace(atom_dim=N_ATOM_FEAT),
+        n_adducts=16,
+        spec_collator=SimpleNamespace(adduct_vocab={"[M+H]+": 0}),
+    )
+    ckpt_path = tmp_path / "ema_fixed.pt"
+    _save_ckpt(ckpt_path, model, None, cfg, fake_ds, step=123, header={"fit_binding": {"v": 1}})  # type: ignore[arg-type]
+    loaded, state = load_specworld(ckpt_path, torch.device("cpu"))
+    assert state["step"] == 123
+    assert state["adduct_vocab"] == {"[M+H]+": 0}
+    for k, v in model.state_dict().items():
+        assert torch.equal(v, loaded.state_dict()[k]), f"mismatch on {k}"
+
+
+def test_score_bag_chunked_bit_exact_and_swap_anti_prior() -> None:
+    cfg = _tiny_cfg()
+    model = SpecWorld(cfg, n_adducts=16, physics_width=16, use_fidelity_head=False).eval()
+    mol, spec, chem = _synthetic_inputs(cfg, b=2, k=6, f=8)
+    with torch.no_grad():
+        ss = model.encode_spectrum(spec)
+        ms = model.encode_molecules(mol)
+        _, ph_ref, j_ref = model.score_bag(mol, ss, chem, mol_state=ms, use_source_prior=False)
+        _, ph_ch, j_ch, ret_ch = model.score_bag_chunked(mol, ss, chem, max_frag_cells=32, use_source_prior=False)
+    torch.testing.assert_close(ph_ch.ll_total, ph_ref.ll_total, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(j_ch.spec_logits, j_ref.spec_logits, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(j_ch.p_absent, j_ref.p_absent, atol=1e-5, rtol=1e-5)
+    assert ret_ch.shape == (2, 6)
+
+    # Verify SwapGuard uniform-KL penalty in complex_judge_loss directly penalizes non-uniform wrong-spec logits
+    from casmi.specworld.judge import complex_judge_loss
+
+    model.train()
+    w_spec = SpecAnalogBatch(
+        spec.peak_mz + 7.5, spec.peak_intensity, spec.peak_scan_id, spec.peak_valid,
+        spec.scan_adduct, spec.scan_ce, spec.scan_pmz, spec.scan_polarity,
+    )
+    ss_r = model.encode_spectrum(spec)
+    ss_w = model.encode_spectrum(w_spec)
+    ms_t = model.encode_molecules(mol)
+    ph_r = model.physics(ms_t, ss_r, mol.frag_mass, mol.frag_mask, mol.frag_valid, chemistry=chem)
+    ph_w = model.physics(ms_t, ss_w, mol.frag_mass, mol.frag_mask, mol.frag_valid, chemistry=chem)
+    j_r = model.judge(ms_t, ss_r, ph_r)
+    j_w = model.judge(ms_t, ss_w, ph_w)
+    correct = torch.zeros((2, 6), dtype=torch.bool)
+    correct[:, 0] = True
+    l_no_swap = complex_judge_loss(j_r, correct, perm=j_w, pair_weight=1.0, swap_weight=0.0)
+    l_with_swap = complex_judge_loss(j_r, correct, perm=j_w, pair_weight=1.0, swap_weight=1.0)
+    assert float(l_with_swap.item()) > float(l_no_swap.item())
 
 
 def test_default_specworld_param_budget() -> None:

@@ -195,7 +195,7 @@ class ComplexJudge(nn.Module):
             context = layer(state, peaks, conditioning, peak)
             state = atoms + context
         context = context.masked_fill(~atom.unsqueeze(-1), 0.)
-        pooled = context.sum(dim=-2) / atom.sum(dim=-1, keepdim=True).clamp_min(1)
+        pooled = (context.float().sum(dim=-2) / atom.sum(dim=-1, keepdim=True).clamp_min(1).float()).to(context.dtype)
         phys = torch.stack((physics.ll_2cut, physics.ll_unexplained, physics.ll_total, physics.missing_mass), dim=-1)
         scalar = torch.cat((phys.masked_fill(~cand.unsqueeze(-1), 0.), competition), dim=-1).to(pooled.dtype)
         hidden = self.point(torch.cat((pooled, scalar), dim=-1))
@@ -259,6 +259,7 @@ def complex_judge_loss(
     *,
     perm: JudgeOut | None = None,
     pair_weight: float = 1.,
+    swap_weight: float = 0.,
 ) -> torch.Tensor:
     """Joint marginal likelihood of every surviving true role or the absent class.
 
@@ -272,5 +273,18 @@ def complex_judge_loss(
     target = torch.cat((present, ~present.any(dim=-1, keepdim=True)), dim=-1)
     loss = (joint.logsumexp(dim=-1) - joint.masked_fill(~target, -torch.inf).logsumexp(dim=-1)).mean()
     if perm is not None:
-        loss = loss + pair_weight * perm.diff_matrix.square().mean()
+        p_valid = perm.spec_logits.isfinite()
+        active = p_valid.sum(dim=-1) >= 2
+        if active.any():
+            loss = loss + pair_weight * perm.diff_matrix[active].square().mean()
+            if swap_weight > 0.0:
+                s = perm.spec_logits[active].float()
+                v = p_valid[active]
+                n_v = v.sum(dim=-1).float()
+                lse = s.logsumexp(dim=-1)
+                mean_v = s.masked_fill(~v, 0.0).sum(dim=-1) / n_v
+                l_unif = (lse - mean_v - n_v.log()).clamp_min(0.0).mean()
+                loss = loss + swap_weight * l_unif
+        else:
+            loss = loss + 0.0 * perm.diff_matrix.sum()
     return loss

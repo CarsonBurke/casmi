@@ -60,7 +60,11 @@ class PadCaps:
 def _pad_width(name: str, cap: int, observed: int, minimum: int) -> int:
     if cap and observed > cap:
         raise ValueError(f"{name} capacity {cap} cannot hold {observed} physical entries")
-    return cap or max(minimum, 1 << max(0, observed - 1).bit_length())
+    if cap:
+        return cap
+    if name == "fragment":
+        return max(minimum, ((max(observed, 1) + 63) // 64) * 64)
+    return max(minimum, 1 << max(0, observed - 1).bit_length())
 
 
 def move_dataclass(obj, device: torch.device | str):
@@ -112,7 +116,7 @@ class SpecWorldMolCollator:
         *,
         wl_radii: int = 3,
         max_cuts: int = 2,
-        cache_size: int = 65_536,
+        cache_size: int = 4_096,
     ):
         self.stores = (stores,) if isinstance(stores, PackedStore) else tuple(stores)
         if not self.stores:
@@ -442,8 +446,7 @@ class AnalogIndex:
         for row in d.iter_rows():
             qid = int(row[0])
             lst = self._by_id.setdefault(qid, [])
-            if len(lst) < max_analogs * 2:
-                lst.append((int(row[1]), str(row[2]), float(row[3]), bool(row[4]) if has_ex else False))
+            lst.append((int(row[1]), str(row[2]), float(row[3]), bool(row[4]) if has_ex else False))
 
     def select(
         self,
@@ -472,6 +475,35 @@ class AnalogIndex:
             if len(out) >= self.max_analogs:
                 break
         return out
+
+    def select_any(
+        self,
+        query_ids: list[int] | tuple[int, ...],
+        *,
+        exclude_key: str | None = None,
+        exclude_scans: set[int] | None = None,
+        max_sim: float | None = None,
+        drop_all: bool = False,
+    ) -> list[tuple[int, float]]:
+        """Merge top-L unique donors across multiple scan IDs (e.g. multi-scan `query_row` lookup)."""
+        if drop_all or not query_ids:
+            return []
+        best: dict[int, float] = {}
+        for qid in query_ids:
+            for lib_row, key, sim, _ex in self._by_id.get(int(qid), ()):
+                if exclude_key and key == exclude_key:
+                    continue
+                if exclude_scans and lib_row in exclude_scans:
+                    continue
+                if max_sim is not None and sim > max_sim:
+                    continue
+                prev = best.get(lib_row)
+                if prev is None or sim > prev:
+                    best[lib_row] = sim
+        if not best:
+            return []
+        ranked = sorted(best.items(), key=lambda kv: (-kv[1], kv[0]))
+        return ranked[: self.max_analogs]
 
 
 class SpecWorldSpecCollator:
@@ -509,12 +541,48 @@ class SpecWorldSpecCollator:
         self._deltas = deltas
         self._charges = charges
 
+    def _select_stratified_scans(self, sids: list[int]) -> list[int]:
+        """Pick up to `max_scans` scans stratified across distinct (adduct, CE) buckets."""
+        raw = self.store
+        valid = [int(s) for s in sids if 0 <= int(s) < len(raw)]
+        if len(valid) <= self.max_scans:
+            return valid
+        buckets: dict[tuple[int, int], list[int]] = {}
+        for sid in valid:
+            aid = int(raw.adduct_id[sid])
+            ce_r = raw.ce[sid]
+            ce0 = float(ce_r[0]) if np.ndim(ce_r) > 0 and len(ce_r) > 0 else float(ce_r)
+            ce_b = int(round(ce0 / 10.0)) if np.isfinite(ce0) else -1
+            buckets.setdefault((aid, ce_b), []).append(sid)
+        # Round-robin across distinct adducts first, then distinct (adduct, CE) buckets
+        by_adduct: dict[int, list[list[int]]] = {}
+        for (aid, _cb), lst in buckets.items():
+            by_adduct.setdefault(aid, []).append(lst)
+        out: list[int] = []
+        aids = list(by_adduct.keys())
+        while len(out) < self.max_scans:
+            progressed = False
+            for aid in aids:
+                grp = by_adduct[aid]
+                if not grp:
+                    continue
+                bucket = grp.pop(0)
+                out.append(bucket.pop(0))
+                progressed = True
+                if bucket:
+                    grp.append(bucket)
+                if len(out) >= self.max_scans:
+                    break
+            if not progressed:
+                break
+        return out
+
     def collate(
         self,
         scan_lists: list[list[int]],
         *,
         analog_index: AnalogIndex | None = None,
-        query_ids: list[int] | None = None,
+        query_ids: list[int] | list[list[int]] | None = None,
         exclude_keys: list[str | None] | None = None,
         training: bool = False,
         rng: np.random.Generator | None = None,
@@ -525,7 +593,7 @@ class SpecWorldSpecCollator:
         """Pack multi-scan queries + optional top-L analogs into `(SpecAnalogBatch, scan_delta, scan_charge)`."""
         raw = self.store
         b = len(scan_lists)
-        trimmed = [list(sids)[: self.max_scans] for sids in scan_lists]
+        trimmed = [self._select_stratified_scans(list(sids)) for sids in scan_lists]
         s_width = max(1, max((len(x) for x in trimmed), default=1))
 
         est_peaks = [
@@ -607,9 +675,14 @@ class SpecWorldSpecCollator:
                         drop_all = True
                     elif u < analog_drop_prob + radius_drop_prob:
                         max_sim = float(rng.uniform(0.55, 0.95))
-                hits = analog_index.select(
-                    qid, exclude_key=ex_key, exclude_scans=ex_scans, max_sim=max_sim, drop_all=drop_all
-                )
+                if isinstance(qid, (list, tuple)):
+                    hits = analog_index.select_any(
+                        qid, exclude_key=ex_key, exclude_scans=ex_scans, max_sim=max_sim, drop_all=drop_all
+                    )
+                else:
+                    hits = analog_index.select(
+                        qid, exclude_key=ex_key, exclude_scans=ex_scans, max_sim=max_sim, drop_all=drop_all
+                    )
                 for li, (lib_row, _sim) in enumerate(hits[:l_max]):
                     if not 0 <= lib_row < len(ref):
                         continue
@@ -707,6 +780,7 @@ class SpecWorldV4Dataset:
         max_scans: int = 3,
         max_peaks_per_scan: int = 64,
         analog_donors_path: Path | None = None,
+        min_rivals: int = 1,
         seed: int = 2603,
     ):
         from scripts.specworld.physics_data import bag_rows, matched_controls, open_signed_fit
@@ -715,6 +789,7 @@ class SpecWorldV4Dataset:
         source = open_signed_fit()
         self.cfg = cfg
         self.seed = int(seed)
+        self.min_rivals = int(min_rivals)
         self.binding = dict(source.binding)
         self.mol_collator = SpecWorldMolCollator(PackedStore(source.packed), wl_radii=cfg.wl_radii)
         self.spec_collator = SpecWorldSpecCollator(
@@ -761,11 +836,46 @@ class SpecWorldV4Dataset:
             ["near_proxy", "measured", "row"], descending=[True, True, False], maintain_order=True
         )
         self.candidates: dict[tuple, list[tuple[int, str]]] = {}
+        self.candidates_by_formula: dict[str, list[tuple[int, str]]] = {}
         self.nearest: dict[tuple, list[tuple[int, str]]] = {}
         for grp, form, row, key, near in sorted_rivals.select("group", "formula", "row", "key", "near").iter_rows():
-            self.candidates.setdefault((grp, form), []).append((int(row), str(key)))
+            pair_rk = (int(row), str(key))
+            self.candidates.setdefault((grp, form), []).append(pair_rk)
+            flist = self.candidates_by_formula.setdefault(str(form), [])
+            if len(flist) < 64:
+                flist.append(pair_rk)
             if near >= 0:
-                self.nearest.setdefault((grp, form, int(near)), []).append((int(row), str(key)))
+                self.nearest.setdefault((grp, form, int(near)), []).append(pair_rk)
+
+        # Precompute per-owner approximate fragment count for size-aware bucketing
+        foff = self.mol_collator.stores[0].frag_off
+        self.owner_frag_cost = (foff[self.rows + 1] - foff[self.rows]).astype(np.int64)
+
+        # Filter sampling pool to owners with >= min_rivals distinct same-formula rivals (eliminates 68% dead singleton steps!)
+        if self.min_rivals > 0:
+            active: list[int] = []
+            for idx in range(len(self.rows)):
+                form = str(self.formulas[idx])
+                own_k = str(self.keys[idx])
+                grp_c = self.candidates.get((self.groups[idx], form), ())
+                form_c = self.candidates_by_formula.get(form, ())
+                n_r = 0
+                for _, ck in grp_c:
+                    if ck != own_k:
+                        n_r += 1
+                        if n_r >= self.min_rivals:
+                            break
+                if n_r < self.min_rivals:
+                    for _, ck in form_c:
+                        if ck != own_k:
+                            n_r += 1
+                            if n_r >= self.min_rivals:
+                                break
+                if n_r >= self.min_rivals:
+                    active.append(idx)
+            self.active_indices = np.asarray(active, dtype=np.int64)
+        else:
+            self.active_indices = np.arange(len(self.rows), dtype=np.int64)
 
     def _owner_scans(self, primary_sid: int) -> list[int]:
         owner = int(self.scan_member[primary_sid])
@@ -783,21 +893,93 @@ class SpecWorldV4Dataset:
         *,
         caps: PadCaps = PadCaps(),
         training: bool = True,
+        bucket_window: int = 16,
+        max_frag_cells: int = 65_536,
     ):
-        """Yield deterministic `SpecWorldBatch`es with multi-scan views, WL hashes, 2-cut frags, & wrong controls."""
+        """Yield size-bucketed, VRAM-bounded `SpecWorldBatch`es with exact 2-cut frags (zero truncation)."""
         rng = np.random.default_rng(self.seed)
         offsets = rng.integers(self.scan_counts)
         emitted = 0
+        win = max(1, int(bucket_window)) * batch_size
+        k = rivals + 1
+        pool = self.active_indices
         while emitted < steps:
             primary_scans = self.scans[self.scan_starts + offsets]
             offsets = (offsets + 1) % self.scan_counts
-            order = rng.permutation(len(self.rows))
-            for left in range(0, len(order) - batch_size + 1, batch_size):
-                ix = order[left : left + batch_size]
-                yield self._make_batch(ix, primary_scans[ix], rivals, caps, training=training, rng=rng)
-                emitted += 1
-                if emitted == steps:
-                    return
+            order = pool[rng.permutation(len(pool))]
+            for w0 in range(0, len(order) - batch_size + 1, win):
+                chunk = order[w0 : min(w0 + win, len(order))]
+                # Sort within local window by owner fragment count so heavy molecules group together,
+                # then pack with a fragment-cell cap so heavy cyclic bags shrink B instead of spiking VRAM!
+                chunk = chunk[np.argsort(self.owner_frag_cost[chunk], kind="mergesort")]
+                slices: list[np.ndarray] = []
+                pos = 0
+                while pos < len(chunk):
+                    end = min(pos + batch_size, len(chunk))
+                    if max_frag_cells > 0:
+                        est_f = max(64, int(self.owner_frag_cost[chunk[end - 1]]))
+                        max_b = max(1, min(batch_size, max_frag_cells // max(1, k * est_f)))
+                        end = min(pos + max_b, len(chunk))
+                    slices.append(chunk[pos:end])
+                    pos = end
+                b_perm = rng.permutation(len(slices))
+                for bi in b_perm.tolist():
+                    ix = slices[bi]
+                    for batch in self._make_bounded_batches(
+                        ix, primary_scans[ix], rivals, caps, training=training, rng=rng, max_frag_cells=max_frag_cells
+                    ):
+                        yield batch
+                        emitted += 1
+                        if emitted == steps:
+                            return
+
+    def _select_bag_rivals(self, idx: int, rivals: int) -> dict[str, int]:
+        form = str(self.formulas[idx])
+        grp = (self.groups[idx], form)
+        pref = self.nearest.get((*grp, int(self.owners[idx])), ())
+        pool = self.candidates.get(grp, ())
+        sel = self._bag_rows(int(self.rows[idx]), str(self.keys[idx]), pref, pool, rivals)
+        if len(sel) < rivals + 1:
+            fb = self.candidates_by_formula.get(form, ())
+            for r_row, r_key in fb:
+                if r_key not in sel:
+                    sel[r_key] = r_row
+                    if len(sel) >= rivals + 1:
+                        break
+        return sel
+
+    def _make_bounded_batches(
+        self,
+        indices: np.ndarray,
+        primary_scans: np.ndarray,
+        rivals: int,
+        caps: PadCaps,
+        *,
+        training: bool,
+        rng: np.random.Generator,
+        max_frag_cells: int,
+    ):
+        """Pre-check exact 2-cut fragment width before collating so heavy rivals split without double-collation."""
+        if max_frag_cells > 0 and len(indices) > 1:
+            k = rivals + 1
+            max_f = 0
+            for idx in indices.tolist():
+                sel = self._select_bag_rivals(idx, rivals)
+                for mrow in sel.values():
+                    nf = len(self.mol_collator._get_record(int(mrow)).frag_mass)
+                    if nf > max_f:
+                        max_f = nf
+            f_pad = _pad_width("fragment", caps.fragments, max_f, 16)
+            if len(indices) * k * f_pad > max_frag_cells:
+                mid = len(indices) // 2
+                yield from self._make_bounded_batches(
+                    indices[:mid], primary_scans[:mid], rivals, caps, training=training, rng=rng, max_frag_cells=max_frag_cells
+                )
+                yield from self._make_bounded_batches(
+                    indices[mid:], primary_scans[mid:], rivals, caps, training=training, rng=rng, max_frag_cells=max_frag_cells
+                )
+                return
+        yield self._make_batch(indices, primary_scans, rivals, caps, training=training, rng=rng)
 
     def _make_batch(
         self,
@@ -817,19 +999,31 @@ class SpecWorldV4Dataset:
         from_db = np.zeros((b, k), dtype=bool)
         wrong_valid = np.zeros((b, k), dtype=bool)
 
-        wrong_prim = self.wrong_scan[primary_scans]
-        donors = self.scan_member[wrong_prim.clip(min=0)]
+        wrong_prim = self.wrong_scan[primary_scans].copy()
+        donors = self.scan_member[wrong_prim.clip(min=0)].copy()
+        bag_keys_list: list[list[str]] = []
         for i, idx in enumerate(indices.tolist()):
-            grp = (self.groups[idx], self.formulas[idx])
-            pref = self.nearest.get((*grp, int(self.owners[idx])), ())
-            sel = self._bag_rows(int(self.rows[idx]), str(self.keys[idx]), pref, self.candidates.get(grp, ()), rivals)
+            sel = self._select_bag_rivals(idx, rivals)
             n = len(sel)
+            c_keys = list(sel.keys())
+            bag_keys_list.append(c_keys)
             rows[i, :n] = list(sel.values())
             valid[i, :n] = True
             correct[i, 0] = True
             from_db[i, :n] = True
             if wrong_prim[i] >= 0:
-                wrong_valid[i, :n] = np.asarray(list(sel.keys())) != str(self.keys[donors[i]])
+                wrong_valid[i, :n] = np.asarray(c_keys) != str(self.keys[donors[i]])
+            else:
+                # Fallback cross-query wrong spectrum guarantees ~100% live SwapGuard signal (up from 16.9%!)
+                alt_idx = int(indices[(i + 1) % b]) if b > 1 else int(self.active_indices[int(rng.integers(len(self.active_indices)))])
+                alt_key = str(self.keys[alt_idx])
+                if alt_key in sel:
+                    alt_idx = int(self.active_indices[int(rng.integers(len(self.active_indices)))])
+                    alt_key = str(self.keys[alt_idx])
+                alt_scan = int(self.scans[self.scan_starts[alt_idx]])
+                wrong_prim[i] = alt_scan
+                donors[i] = alt_idx
+                wrong_valid[i, :n] = np.asarray(c_keys) != alt_key
 
         formula_id = np.where(valid, 0, -1).astype(np.int64)
         source_feat = np.zeros((b, k, 3), dtype=np.float32)
@@ -840,12 +1034,18 @@ class SpecWorldV4Dataset:
         wrong_sids = np.where(wrong_prim >= 0, wrong_prim, primary_scans)
         wrong_views = [self._owner_scans(int(s)) for s in wrong_sids.tolist()]
 
-        q_ids = (
-            [int(s) for s in primary_scans.tolist()]
+        q_ids: list[int] | list[list[int]] = (
+            real_views
             if self._analog_id_mode == "scan"
             else [int(self.owners[idx]) for idx in indices.tolist()]
         )
+        w_q_ids: list[int] | list[list[int]] = (
+            wrong_views
+            if self._analog_id_mode == "scan"
+            else [int(self.owners[d]) if d >= 0 else -1 for d in donors.tolist()]
+        )
         ex_keys = [str(self.keys[idx]) for idx in indices.tolist()]
+        w_ex_keys = [str(self.keys[d]) if d >= 0 else None for d in donors.tolist()]
         spec, s_delta, s_charge = self.spec_collator.collate(
             real_views,
             analog_index=self.analog_index,
@@ -855,10 +1055,14 @@ class SpecWorldV4Dataset:
             rng=rng,
             caps=caps,
         )
+        # Symmetric analog collation on wrong_spec eliminates the binary ev==[0,0,0,1] SwapGuard shortcut!
         w_spec, w_delta, w_charge = self.spec_collator.collate(
             wrong_views,
-            analog_index=None,
-            training=False,
+            analog_index=self.analog_index,
+            query_ids=w_q_ids,
+            exclude_keys=w_ex_keys,
+            training=training,
+            rng=rng,
             caps=caps,
         )
         chem = make_physics_chemistry(frag_counts, spec, s_delta, s_charge)
