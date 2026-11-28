@@ -79,3 +79,9 @@ Failure locus: objective. Removing raw norm shrinkage from retrieval scoring did
 [Core v2c](../experiments/2026-11-27_specworld_core-v2c.md) replaced v2b's variance ratio with squared correlation on the same signed K17 prefix. At 500 steps, final-window median ranking CE reached 2.76448 and right-score SD .21239, missing the 1.80 and .50 gates. The covariance term passed the radial scale check. The full fit and held read were withheld.
 
 Failure locus: objective. Removing the incentive to shrink null-score amplitude increased the observed score spread, with limited rank learning on this prefix.
+
+### 2026-11-27: Held retrieval from the joint EMA
+
+The [step-4,000 joint EMA read](../experiments/2026-11-27_specworld_core-joint-read.md) evaluated 8.26M catalogue drawings. W1 donor-disjoint R@128 was .32166 versus core v1's .37264, with 53/111 versus 65/111 legacy-pruned recoveries overall. Same-checkpoint analog conditioning added .00409 to donor-disjoint R@128. The archived NP500 perm MRR .09193 passed, while the fixed-right replay .13318 and median rho .67875 failed.
+
+Failure locus: unexplained. The checkpoint paired lower recall with better but still insufficient wrong-spectrum behavior. The experiment changes joint supervision, budget and input conventions together, so it cannot identify a causal effect of the physics or judge gradients.

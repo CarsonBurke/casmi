@@ -2,8 +2,8 @@
 date: 2026-11-27
 line: specworld
 arm: core-joint-read
-status: planned
-result: unknown
+status: completed
+result: Joint EMA whole-slice retrieval trails Core v1 (W1 disjoint R@128 .32166 vs .37264, 53/111 vs 65/111 W1 prune recoveries). NP500 archived perm .09193 passes, fixed-right replay .13318 and median rho .67875 fail.
 topics: architecture, neural-ranker, retrieval-recall, shortcut-leakage, analogs
 code: scripts/specworld/evaluate_stage1.py, scripts/specworld/train_stage1.py, scripts/specworld/analog_stage1.py
 scratch: data/tmp/specworld_core_joint_read_20261127/
@@ -28,3 +28,29 @@ The CPU preflight loaded both real trunk trees and verified the 22 recorded addu
 ### 2026-11-27 · Query shape handling
 
 Job 28112 finished the fixed K64 read. The whole-slice query path then exceeded Dynamo's guarded recompile limit when interleaving bare scans and peak-only analog calls across variable acquisition shapes. Keep joint query encoding eager. It runs on the 3,390 held acquisitions, while the 8.26M-drawing molecular hot path remains compiled. Rerun the same registered checkpoint and slate without changing scoring or the protocol.
+
+## 2026-11-27 · Held read
+
+Job 28113 completed using snapshot `b4ac70d0865e` (commit `42e48bc6`). It evaluated 8,261,601 catalogue drawings across distinct true-formula slices. All 3,390 held query IDs, per-query drawing counts and legacy flags matched v1 one-to-one. [Score report](../../data/tmp/specworld_core_joint_read_20261127/eval/report.json) · [Resources](../../data/tmp/specworld_core_joint_read_20261127/usage.jsonl) · [Digests](../../data/tmp/specworld_core_joint_read_20261127/SHA256SUMS)
+
+| Panel | Queries | Core v1 R@48 | Joint R@48 | Core v1 R@128 | Joint R@128 | Joint without analogs R@128 | Joint R@128 gains / losses vs v1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| W1 strict | 2,736 | .26011 | .20938 | .38568 | .33634 | .33242 | 142 / 280 |
+| W1 donor-disjoint | 1,713 | .25926 | .22012 | .37264 | .32166 | .31757 | 74 / 162 |
+| W1 K128-pruned | 111 | 49/111 | 40/111 | 65/111 | 53/111 | 52/111 | 4 / 16 |
+| W1 K128-pruned, donor-disjoint | 91 | 42/91 | 34/91 | 53/91 | 45/91 | 45/91 | 3 / 11 |
+| NP500 | 500 | .52600 | .51700 | .68200 | .67400 | .66600 | 38 / 42 |
+| H1 | 154 | .55844 | .47403 | .72078 | .66883 | .66883 | 6 / 14 |
+
+Gains and losses count query-level differences in tie-aware credit. Expected-tie MRR@25 changed from .04290 to .03013 on W1 strict, .04863 to .03720 on W1 disjoint, .13076 to .11450 on NP500, and .15635 to .12888 on H1. Adding analog peaks to the same joint EMA recovered 12 W1 queries (8 donor-disjoint) and 4 NP500 queries at 128. It recovered one legacy-pruned W1 truth, outside the donor-disjoint cohort. Across ranks the analog effects were mixed, including lower W1 R@48 and no change at H1 R@128. The comparison used at least one guarded donor on 2,049 W1, 434 NP500 and 143 H1 queries.
+
+| Fixed NP500 K64 · 500 queries | Core v1 | Joint | Joint gate |
+|---|---:|---:|---|
+| Right MRR@25 | .17367 | .16170 | — |
+| Archived perm MRR@25 | .11077 | .09193 | Pass at .095 |
+| Permuted acquisitions on the right nominees | .14986 | .13318 | Fail at .095 |
+| Matched median Spearman (495 usable) | .75165 | .67875 | Fail at .15 |
+
+The eager query retry changed fixed MRRs by at most .00035 relative to the interrupted compiled attempt. The final run kept the same data and score equations. Joint training did not yield the predicted held retrieval lift for this checkpoint. The comparison does not isolate shared-gradient effects from training budget, sampled slates or input settings. The fixed-right replay still shows substantial ranking agreement under the wrong acquisition. Do not promote the checkpoint on this read. H2 remained sealed.
+
+The completed run took 256.0 s wall and 657.4 CPU-s, with 2.49 GiB peak anon, .91 GiB VRAM and 12.1% GPU busy under co-tenancy. The v1 replay took 122.4 s wall and 279.8 CPU-s under a different mix of concurrent jobs. The new path adds shortest-path packing and two query lanes. The gap from the dense arithmetic floor is largely host work and is measured for this diagnostic path. The GPU power log had no exclusive samples for the completed job, so board power could not be attributed.

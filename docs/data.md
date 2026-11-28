@@ -4135,3 +4135,7 @@ scores, exact-only and hybrid reads, and the .095 swap gate.
 ### SpecWorld Core v2c covariance-only learning gate
 
 `data/tmp/specworld_core_v2c_20261127/` contains the signed 500-update `probe/train.json` (33 KiB), usage receipt and digests. The report records role binding, ranking CE, right and null score spread, and covariance diagnostics from `scripts.specworld.train_stage1 --arm v2c --probe`. The failed gate produced no EMA or held tape. [Record](experiments/2026-11-27_specworld_core-v2c.md)
+
+### SpecWorld joint EMA whole-slice retrieval
+
+`data/tmp/specworld_core_joint_read_20261127/` contains 1.4 MiB of held tapes plus usage and digests. `scripts.specworld.evaluate_stage1` loads the shared towers from the step-4,000 joint EMA and writes `eval/queries.parquet` with 3,390 signed query placements, paired no-analog placements and the frozen W1 pruning flags. The three NP500 K64 tapes retain archive and fixed-right replay scores. `eval/report.json` records the input bindings and aggregate metrics. No catalogue graph or slot cache was written. [Record](experiments/2026-11-27_specworld_core-joint-read.md)
