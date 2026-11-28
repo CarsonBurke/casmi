@@ -80,8 +80,8 @@ def _geometry_cost(batch, cfg: SpecWorldConfig, physics_width: int, ion_variants
     }
 
 
-def _fixed_batch_parity(model, objective, reference, batch, deletion, out_dir):
-    """Compare compiled BF16 to the independent right/wrong physics path."""
+def _fixed_batch_parity(model, objective, reference, batch, deletion, out_dir, execution):
+    """Compare the selected BF16 path to independently computed right/wrong physics."""
     model.eval()  # Freeze dropout; the caller binds the same truth deletion in both paths.
     independent = batch._replace(wrong_chemistry=replace(
         batch.wrong_chemistry, frag_counts=batch.wrong_chemistry.frag_counts.clone(),
@@ -97,13 +97,13 @@ def _fixed_batch_parity(model, objective, reference, batch, deletion, out_dir):
     losses = {}
     for name, value in expected.items():
         torch.testing.assert_close(actual[name], value, rtol=.01, atol=.002)
-        losses[name] = {"reference": float(value.detach()), "compiled": float(actual[name].detach())}
+        losses[name] = {"reference": float(value.detach()), "actual": float(actual[name].detach())}
     gradient_deltas = []
     for gradient, wanted in zip(optimized, gradients, strict=True):
         torch.testing.assert_close(gradient, wanted, rtol=.025, atol=.005)
         if gradient is not None:
             gradient_deltas.append((gradient - wanted).abs().max())
-    result = {"owners": len(batch.truth_idx), "losses": losses,
+    result = {"owners": len(batch.truth_idx), "execution": execution, "losses": losses,
               "max_gradient_abs_delta": float(torch.stack(gradient_deltas).amax())}
     (out_dir / "parity.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result), flush=True)
@@ -163,7 +163,7 @@ def _run(args: argparse.Namespace, throughput: FitThroughput) -> dict:
         "rivals": args.rivals,
         "budget": budget,
         "amp_dtype": str(torch.bfloat16),
-        "execution": "inductor" if args.compile or args.mode == "parity" else "eager",
+        "execution": "inductor" if args.compile else "eager",
         "fit_binding": dataset.binding,
         "fit_roster_owners": len(dataset.train_indices),
     }
@@ -194,14 +194,14 @@ def _run(args: argparse.Namespace, throughput: FitThroughput) -> dict:
             confidence_weight=args.w_confidence,
         )
 
-    objective = (compile_objective(loss_on_batch, buckets=8, dynamic=True)
-                 if args.compile or args.mode == "parity" else loss_on_batch)
+    objective = compile_objective(loss_on_batch, buckets=8, dynamic=True) if args.compile else loss_on_batch
     if args.mode == "parity":
         raw = next((batch for batch in batches if len(batch.truth_idx) > 1), None)
         if raw is None:
             raise ValueError("no multi-owner fixed batch emitted for parity")
         batch = raw.to(device)
-        return _fixed_batch_parity(model, objective, loss_on_batch, batch, decisions(batch, loss_gen), out_dir)
+        return _fixed_batch_parity(model, objective, loss_on_batch, batch, decisions(batch, loss_gen), out_dir,
+                                   header["execution"])
     owner_visits = 0
 
     step_times_ms: list[float] = []
