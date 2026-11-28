@@ -95,7 +95,7 @@ def test_component_held_roles_do_not_duplicate_keys_or_select_by_truth():
     gen = Generated(pl.DataFrame({
         "qid": [1, 1], "key": ["A", "C"], "ik14": ["dup", "novel"],
         "formula": ["C", "C"], "row": [9, 8], "gen_rank": [0, 1],
-    }), (), {})
+    }), SimpleNamespace(), {})
     query = pl.DataFrame({"qid": [1], "truth_key": ["C"]})
     roles = _roles(panel, query, gen, db_count=2, gen_count=1)
     assert roles.select("key", "row", "from_db", "is_true", "slot").rows() == [

@@ -515,7 +515,7 @@ def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False):
     result = np.full((n_score, len(rows)), np.nan, dtype=np.float32)
     p_absent = np.zeros(len(ids), dtype=np.float32)
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
-        for qids, batch in backend.batches(split, 0):
+        for tile, (qids, batch) in enumerate(backend.batches(split, 0), start=1):
             indices = np.searchsorted(ids, qids)
             if (indices == len(ids)).any() or not np.array_equal(ids[indices], qids):
                 raise ValueError(f"{split}: backend emitted an unknown query")
@@ -539,6 +539,8 @@ def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False):
                 if not np.isfinite(stacked[:n_score, j, :n]).all():
                     raise ValueError(f"{split} qid {ids[i]}: registered candidates reached nonfinite logits")
                 result[:, take] = stacked[:n_score, j, :n]
+            if tile % 256 == 0:
+                print(json.dumps({"panel": split, "scored": int(seen.sum()), "queries": len(ids)}), flush=True)
     if not seen.all():
         raise ValueError(f"{split}: backend did not cover every registered query")
     rows = rows.with_columns(pl.Series(name, values) for name, values in zip(columns, result, strict=True))
