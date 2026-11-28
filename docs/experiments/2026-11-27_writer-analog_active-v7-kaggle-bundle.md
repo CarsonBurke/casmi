@@ -237,3 +237,15 @@ Source: `data/tmp/kaggle_c3_live_20261126/rehearsal/active-v7-release-64q-t4/sca
   - C2 lift from `Stage2-v5.3 capped_prior_shelf_s1` + 7-engine stack (`E2E v10.2` + `Forward-v4.0` + `TreeCross-v7b-rag` + `writer_v5`/`v4`): **`+0.005..+0.008`** (calibrated from `0.2-0.3x` offline-to-board transfer & sealed zero-shot H2 `+0.0054..+0.0072`).
   - 3-engine C3 `k16_3eng` (`v5+FH`, `v4`, `CoreDec-v2` + `Omni V4` + `V7Placement`, `0` evictions): **`+0.004..+0.010`** (W1 disjoint `+0.0080` over legacy served baseline, `+0.0074` over `active-v6`).
   - Key uncertainty: hidden-set C3 share & transfer ratio of `v5.3` popularity-capped features on unseen acquisition instruments.
+
+#### 4. Real Kaggle `Tesla T4 (sm_75)` Commit Run & Competition Submission `59026911` (`2026-11-28T00:01–00:48Z`)
+
+- **Dataset:** `marvintmb/casmi-package-v7` (`ready`, `527` files, `1,435.77 MiB`, `casmi-c3-v7.json` SHA-256 `301de7fa5e0a66f59850630e72d536d94e2b20f2240ca8e31cd8d2a43d576b07`).
+- **Kernel:** `marvintmb/casmi-arm-c3-v7` v1 pushed at `2026-11-28T00:01:33Z`, **PASSED `KernelWorkerStatus.COMPLETE` on first try** (`2,268 s` / `37.8 min` total; downloaded receipt `data/tmp/kaggle_c3_live_20261126/arm-c3-v7/kaggle_out_v1/{casmi-arm-c3-v7.log,submission.csv}`):
+  - Submission guard: `rows=400, answered=400, fell_back=[], reached=["prior","stage1","guided","stage2","v7"]` (`16` commit-answered molecules x `25` SMILES each).
+  - Mount & handoff: `8.0 GB` localized in `123 s` (`65 MB/s`), `23.6 GB` isomers loaded in `375 s` in parallel, `v7_handoff` exported `8,000` shortlist proposals (`59` cols, `has_s1_fwd=True`).
+  - `active-v7` pipeline (`907.25 s`, `c3_fell_back=false`, peak VRAM `3.10 GiB`, peak anon RAM `6.33 GiB`):
+    - 7-engine Stage-2 (`16q x K=128 = 2,048` rows, `100.0%` finite all 12 channels): `269.72 s` (`4.10 GiB` anon, `2.13 GiB` VRAM) — `E2E v10.2` single-backbone + live v3 RAG `57.64 s` (`3.60 s/q`), `Forward-v4.0` `15.99 s` (`1.00 s/q`), `TreeCross-v7b-rag` `25.49 s` (`1.59 s/q`), `writer_v5+v4` DB `146.20 s` (`1.20 GiB` VRAM), `Stage2-v5.3 capped_prior_shelf_s1` `0.09 s`.
+    - `c3_router --budget-pct 20` -> `3` admitted queries -> 3-engine C3 `k16_3eng` (`303.2 s`, `reused_stage2_db_scores=true`, `3.10 GiB` VRAM) -> `43` novel structures verified by `Omni V4` (`133.7 s` incl. `96.3 s` cold compile, `1.28 s` read, `0.355 GiB` VRAM) -> `V7Placement` issued **`7` novel C3 inserts**.
+  - Real `Tesla T4` scoring-rerun projection (`~450–500` hidden molecules based on prior `3.3 h` visible 400 vs `3.4–3.7 h` hidden rerun parity): **`~3.6–4.1 h`** (`< 46%` of 9h limit).
+- **Competition submission:** **`59026911`** submitted `2026-11-28T00:46:57Z` (`SubmissionStatus.PENDING`; awaiting hidden scoring rerun result against pre-push prediction `.528 [.518, .538]`).
