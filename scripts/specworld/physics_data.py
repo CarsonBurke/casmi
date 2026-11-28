@@ -78,7 +78,7 @@ class SignedFit(NamedTuple):
     raw: SpectrumStore
     pairs: dict[str, np.ndarray]
     binding: dict
-    peak_features: NativePeakFeatures
+    peak_features: NativePeakFeatures | None
 
 
 @dataclass(frozen=True)
@@ -108,7 +108,7 @@ class NativePeakFeatures:
         return self.sidecar.features[lo:hi]
 
 
-def open_signed_fit() -> SignedFit:
+def open_signed_fit(*, read_peak_features: bool = True) -> SignedFit:
     """Open the V4 roster, graph layout, and acquisition-matched donor archive as a unit."""
     os.environ.setdefault(receipt.IDENTITY_REBIND, str(REBIND.resolve()))
     rebind = json.loads(REBIND.read_text())
@@ -224,8 +224,8 @@ def open_signed_fit() -> SignedFit:
         "adduct_vocab": receipt.file_digest(RAW / "adducts.txt"),
         "owners": len(members), "scans": len(scans), "rivals": len(candidates),
     }
-    return SignedFit(members, candidates, packed, raw, pairs, binding,
-                     NativePeakFeatures.open(feature_path, packed_path))
+    features = NativePeakFeatures.open(feature_path, packed_path) if read_peak_features else None
+    return SignedFit(members, candidates, packed, raw, pairs, binding, features)
 
 
 def matched_controls(pairs, scan_member, owners, keys, formulas, raw):
@@ -462,8 +462,9 @@ class Spectra:
 
 
 class FitData:
-    def __init__(self, *, max_cuts: int = 2):
-        source = open_signed_fit()
+    def __init__(self, *, max_cuts: int = 2, source: SignedFit | None = None):
+        if source is None:
+            source = open_signed_fit()
         self.spectra = Spectra(source.raw, source.peak_features)
         self.graph = GraphFragments(PackedStore(source.packed), max_cuts=max_cuts)
         self.binding = source.binding
