@@ -105,3 +105,17 @@ The measured contrast isolates candidate support. Whether the
 set ranker can learn from these rivals remains open until the
 fresh legacy fold tape qualifies.
 [Reduced held read](../experiments/2026-11-28_ranker-union_reduced-legacy-v7-physics.md).
+
+### 2026-11-28: Replace the first-formula dependency using isotope and lattice evidence
+
+The blind measured menu reaches .973 of W1 disjoint and .994 of H1.
+The fitted selector's top three reach .767 and .760 against the first
+legacy formula's .939 and .974. The V7 three-formula hedge at K128 has
+paired recall losses of .138 on chemistry-weighted W1 [.095,.180] and
+.104 on H1 [.032,.182] against the previous Top3 selector.
+
+Failure locus: inputs. The tested formula ordering removes many reachable
+truths before the set ranker can compare structures. The observed menu
+keeps most exact formulas. The read compares complete selector recipes and
+leaves the isolated contributions of isotope and fragment TIC unresolved.
+[Selector experiment](../experiments/2026-11-28_ranker-union_isotope-lattice-selector.md).

@@ -4859,3 +4859,27 @@ legacy archives and first-legacy-formula V7 nominations. The H1 and
 W1 tables occupy 1.2 and 15 MiB. `read_fixed.py` in their experiment
 scratch reads the fixed Physics control with signed panel weights.
 [Reduced union experiment](experiments/2026-11-28_ranker-union_reduced-legacy-v7-physics.md).
+
+`data/tmp/ranker_union_20261128/isotope-lattice-selector/` contains
+the signed isotope and fragment-lattice formula tapes. The
+`fold0`–`fold4` feature lanes occupy 643 MiB with 17,672,522
+formula rows on 240,400 V4 owners and 134 independent selection
+owners. `scripts.specworld.formula_selector_features` reads the
+native formula index and signed scans by reference.
+`scripts.specworld.formula_selector_held_mass` binds the observed
+H1 and W1 raw windows and the same-scan historical W1 mass
+replay. Their feature lanes occupy 576 KiB, 5.5 MiB and 5.3 MiB
+respectively. `h1-parity/h1-k128` reproduces H1 with the
+production extraction fingerprints. `scripts.specworld.formula_selector_fit`
+consumes these tapes with the signed independent selection and
+held truth receipts.
+[Selector experiment](experiments/2026-11-28_ranker-union_isotope-lattice-selector.md).
+
+The selector's `fits/` (388 MiB) contains five cold-start tree
+models, selection receipts and four complete excluded-fold rank
+tapes. `reads/` (10 MiB) holds the three outer formula results and
+the full 240,400-owner OOF read. `v7/` (210 MiB) holds the two fixed
+K128 comparisons. `scripts.specworld.held_formula_top3` prepares
+and issues the exact-key slates and `scripts.specworld.read_held_formula_caps`
+pairs their signed prefixes against the older Top3 and first legacy
+formula V7 controls.

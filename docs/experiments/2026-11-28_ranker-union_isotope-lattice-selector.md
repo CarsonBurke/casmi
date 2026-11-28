@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ranker-union
 arm: isotope-lattice-selector
-status: planned
-result: unknown
+status: completed
+result: "Selector replacement fails: raw formula top-3 .767 W1 and .760 H1 against legacy top-1 .939 and .974. Versus old raw Top3, V7 K128 recall falls .138 [-.180,-.095] on chemistry-weighted W1 and .104 [-.182,-.032] on H1."
 topics: formula-adduct, retrieval-recall, forward-model, training-recipe, eval-protocol, speed
 parent: 2026-11-28_ranker-union_formula-picker.md
 scratch: data/tmp/ranker_union_20261128/isotope-lattice-selector/
@@ -236,3 +236,103 @@ complement anonymous, with a .789/.59 GiB bare feature-matrix
 minimum. The exact registered binning and full-row tree passes
 must be repeated once because the first attempt published no
 checkpoint. Read the held panels only from proven plateau fits.
+
+### 2026-11-28 · Held formula result
+
+CPU 29057 selected stock round 1211 after 1241 complete full-row
+rounds, with NLL 1.01760 on the 126 covered selection owners.
+Tree fitting took 610.68 wall seconds, including bin construction.
+The complete fit used 2301.85 CPU-s and 3.465 GiB anonymous.
+The fit selected no parameter from held queries. The held reads
+29062–29064 use the sealed stock model.
+
+| Signed panel | Menu reach | Selector top 1 | Selector top 3 | First legacy formula | Old raw picker top 3 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| W1 raw, 1713 queries | .97256 | .56976 | .76708 | .93929 | .90601 |
+| W1 raw, board chemistry | .97657 | .50359 | .69906 | .94193 | .91121 |
+| W1 raw, board class mix | .96300 | .56344 | .75114 | .94487 | .89729 |
+| W1 archived mass, 1713 queries | .99241 | .47869 | .71687 | .93929 | — |
+| H1 raw, 154 queries | .99351 | .42857 | .75974 | .97403 | .92208 |
+
+Raw selector top-three minus old raw picker is −.13894
+[−.15756,−.12105] on W1 and −.16234 [−.23721,−.09150]
+on H1. The chemistry-weighted W1 delta is −.21215
+[−.26505,−.15819]. All intervals are paired 95% family
+bootstrap. Against first-legacy-formula accuracy, top-three
+deltas are −.17221 [−.19320,−.14997] raw W1, −.22242
+[−.24620,−.19883] W1 archived mass, and −.21429
+[−.28481,−.14283] H1. Archived mass replay raises menu
+reach by 34 W1 queries and puts 86 fewer formulas in the
+top three. The raw W1 menu misses 47 truths and ranks 352
+present truths below three. H1 misses one in the menu and
+ranks 36 present truths below three.
+
+The registered improvement did not materialize. Formula
+ordering accounts for most misses in this arm. The held
+comparison changes the feature set, fit distribution and
+scorer together. It does not isolate an effect from isotope
+or fragment evidence. The replacement gate failed.
+
+[Raw W1](../../data/tmp/ranker_union_20261128/isotope-lattice-selector/reads/w1-raw/manifest.json) ·
+[Archived-mass W1](../../data/tmp/ranker_union_20261128/isotope-lattice-selector/reads/w1-legacy-mass/manifest.json) ·
+[H1](../../data/tmp/ranker_union_20261128/isotope-lattice-selector/reads/h1-k128/manifest.json).
+
+### 2026-11-28 · V7 proposal and fixed source order
+
+The 455 H1 and 5098 W1 lanes used the same stock V7 checkpoint
+and the sealed Top3 receiver. Both issue one global K128. H1
+issued 13492 unique query-key rows and W1 188128. The W1 catalogue
+mask covered all 739 C3 owners with zero exact truth hits
+from those rows. Ranks are the issued ordinal, including the
+fixed posterior-rank allocation, and ties use the issued order.
+
+| Signed panel | Selector V7 R@128 | Old Top3 V7 R@128 | First-legacy-formula V7 R@128 | Selector V7 MRR@25 | Old Top3 V7 MRR@25 | First-legacy-formula V7 MRR@25 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| W1 disjoint | .38762 | .45417 | .48511 | .17427 | .23500 | .26708 |
+| W1 board chemistry | .48360 | .62131 | .65123 | .21601 | .35979 | .40278 |
+| W1 board class mix | .40701 | .48816 | .53148 | .18229 | .24855 | .28904 |
+| H1 | .48052 | .58442 | .69481 | .09360 | .12195 | .18863 |
+
+Against the old Top3 picker on W1 chemistry, the K128 recall
+delta is −.13771 [−.18050,−.09526]. Its MRR delta is −.14378
+[−.18132,−.10880], with −.09292 [−.12996,−.05912] due to
+changed coverage and −.05086 [−.07334,−.03306] on jointly
+covered truths. On H1 the recall delta is −.10390
+[−.18239,−.03226] and MRR delta −.02835 [−.05574,−.00494],
+with point contributions −.02067 and −.00768. Against
+first-legacy-formula V7, MRR changes by −.18677
+[−.22338,−.14982] on W1 chemistry and −.09504
+[−.13620,−.05534] on H1.
+
+The local GPU V7 encode attempts took 10.13 seconds on H1
+and 11.66 seconds on W1, including setup and publication.
+CPU nomination took 8.54 and 74.65 wall seconds respectively.
+The 26.03 and 90.51 second CPU jobs include issuance and the
+paired family read. This is local component timing. The formula
+replacement gate stopped the learned set ranker and its end-to-end
+Kaggle eligibility read. H2 stayed sealed.
+
+[H1 V7](../../data/tmp/ranker_union_20261128/isotope-lattice-selector/v7/h1-k128/read.json) ·
+[W1 V7](../../data/tmp/ranker_union_20261128/isotope-lattice-selector/v7/w1-raw/read.json).
+
+### 2026-11-28 · Complete family/copy-routed OOF
+
+| Fold | Best round | Rounds run | Tree fit wall seconds | Full-job CPU-s | Peak anon (GiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | 978 | 1008 | 393.08 | 1641.75 | 3.237 |
+| 1 | 1437 | 1467 | 555.10 | 2341.72 | 2.959 |
+| 2 | 1427 | 1457 | 522.80 | 2198.06 | 3.063 |
+| 3 | 1350 | 1380 | 467.84 | 1930.07 | 3.273 |
+
+The four complements score 240400 unique excluded owners with
+240391 covered formula menus. CPU 29065 verified each fit's exact
+owner, key, copy group and family ancestry. Exact formula top-one
+is 164994/240400 (.68633) and top-three is 212310/240400 (.88315).
+Nearest absolute precursor error is .29086/.49243 and fragment
+TIC alone is .11281/.18277. No model used a legacy Stage-1 value
+or held-panel outcome for fitting. All five fits reached the
+independent loss plateau before the safety limit. These are CPU
+tree fits, with full-row rounds averaging .34–.49 wall seconds.
+
+[OOF receipt](../../data/tmp/ranker_union_20261128/isotope-lattice-selector/reads/oof/manifest.json) ·
+[Stock fit](../../data/tmp/ranker_union_20261128/isotope-lattice-selector/fits/stock/manifest.json).
