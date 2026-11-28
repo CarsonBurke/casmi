@@ -113,5 +113,5 @@ def append_targets(bank, meta, directory):
     extra = np.load(path, mmap_mode="c", allow_pickle=False)
     if extra.shape != (meta["owners"], EXTRA_BITS // 8) or extra.dtype != np.uint8:
         raise ValueError("unexpected extra fingerprint target shape or dtype")
-    bank["target"] = torch.cat((bank["target"], torch.from_numpy(extra).cuda()), dim=-1)
+    bank["target"] = torch.cat((bank["target"], torch.from_numpy(extra).to(bank["target"].device)), dim=-1)
     return proof

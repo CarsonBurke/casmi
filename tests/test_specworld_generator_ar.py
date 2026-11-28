@@ -235,3 +235,21 @@ def test_separate_formula_posteriors_keep_draw_order():
     assert result.formula_ids.tolist() == [[0, 1, 0, 1], [0, 0, 0, 0]]
     assert result.smiles == [["C", "O", "C", "O"], ["O"] * 4]
     assert result.formula_valid.all()
+
+
+def test_cached_decoder_matches_packed_causal_layer():
+    model = _decoder().eval()
+    layer = model.blocks[0]
+    spec, posterior, donors = _condition()
+    memory = model.condition(spec.h_query, spec.h_peak, spec.peak_valid, posterior, donors.h_atom, donors.atom_mask)
+    hidden = torch.randn(2, 5, 16)
+    offsets = torch.tensor([0, 5, 10], dtype=torch.int32)
+    full = layer(hidden.flatten(0, 1), memory, offsets, max_length=5).reshape_as(hidden)
+    # Widen the KV storage beyond the prefix to exercise its causal mask.
+    key, value = (torch.zeros(2, 2, 8, 8) for _ in range(2))
+    cache = layer.memory_kv(memory)
+    positions = torch.arange(8)
+    cached = torch.stack(
+        [layer.decode(hidden[:, t], cache, key, value, torch.tensor([t]), positions) for t in range(5)], dim=1,
+    )
+    torch.testing.assert_close(full, cached)
