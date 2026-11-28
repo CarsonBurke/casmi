@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ranker-union
 arm: joint-formula-slate
-status: planned
-result: unknown
+status: completed
+result: "H1 posterior-ordinal top-five R@128 .63636 vs .69481, delta −.05844 [−.10494,−.01351]. At K512 .81818 vs .83117, delta −.01299 [−.04516,+.01370]. Round-robin loses at all depths. Same-formula encoding preserves all truth hits."
 topics: formula-adduct, shortlist, retrieval-recall, eval-protocol
 parent: 2026-11-28_ranker-union_formula-picker.md
 scratch: data/tmp/ranker_union_20261128/h1-multiformula/
@@ -52,3 +52,40 @@ Score the 456,754 draw pairs once and use a shared exact-key prefix. Predict
 45–240 CPU-s including cold lookups (floor about 16), .9–2.2 GiB anon,
 3 GiB cap, four CPUs and 180 s attempt wall limit. Preserve archived matching
 formula slopes as an inference parity control without a separate encoder run.
+
+## 2026-11-28 · Fixed-total-cap H1 result
+
+All 154 queries and 143 families contribute. Five posterior formulas cover 151
+truths and the first legacy formula covers 150. The scopes are proposal recall
+before structure reranking.
+
+| Total cap | V7, legacy first formula | Top five round-robin | Paired delta [95% CI] | Top five posterior ordinal | Paired delta [95% CI] |
+| --- | ---: | ---: | --- | ---: | --- |
+| 128 | .69481 | .57792 | −.11688 [−.17419,−.06135] | .63636 | −.05844 [−.10494,−.01351] |
+| 256 | .80519 | .66883 | −.13636 [−.19595,−.07792] | .74675 | −.05844 [−.10596,−.01342] |
+| 512 | .83117 | .76623 | −.06494 [−.11111,−.01987] | .81818 | −.01299 [−.04516,+.01370] |
+
+The posterior rule gains two truths and loses four at 512. It issues 55,585 rows
+against the one-formula policy's 38,814 under the same cap. Against legacy Stage-1
+K128 it ties .81818 at K512, [−.08387,+.08000] paired. The earlier legacy K128 plus
+V7 union still reaches .95455 with both source slates retained. The two tested
+allocations spend within-formula depth faster than the extra hypotheses recover
+truths. Neither measures the value of a learned cross-formula ranker or different
+partition of the structure budget.
+
+The shared encoder runs the spectrum trunk once per acquisition. On 150 shared
+formula queries, its slope deviation from the fused path is at most .03125
+and averages .000106. At K512 the within-formula prefixes share 38,612 of 38,615
+keys. The same physical truth hits survive across all three cutoffs. The replay
+preserves the original single-lane encoder as the exact-comparator path.
+
+CPU 28598 prepared 753 lanes. GPU 28599 encoded in 25.8 s scoped, 31.63 CPU-s,
+1.13 GiB peak VRAM, 1.645 GiB peak anon and 4.1% job-attributed GPU busy for
+the whole one-batch replay. CPU 28601 issued 104,546 per-lane keys in 84.5 s
+wall and 293.66 CPU-s with 1.231 GiB peak anon. Cold exact-key resolution
+spent about 71.6 s and drove CPU above the registered range. CPU 28604
+read all late labels and pairs in 4.71 CPU-s with .668 GiB peak anon.
+H2 stayed sealed.
+
+[Signed fixed-cap read](../../data/tmp/ranker_union_20261128/h1-multiformula/read/manifest.json) ·
+[Usage](../../data/tmp/ranker_union_20261128/h1-multiformula/usage.jsonl).
