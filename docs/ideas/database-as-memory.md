@@ -22,3 +22,11 @@ substructure seen under every peak formula) that generation assembles from (17).
 Source: [notepad](../history/ideas-notepad-2026-11-23.md), verbatim.
 
 ## Attempts
+
+### 2026-11-28: Truth-formula catalogue and nomination audit
+
+W1 disjoint legacy R@128 reaches 70.42% [68.38, 72.51] of catalogue-present truths. Substructure-v6 reads the whole truth-formula slice and reaches 88.68% [87.21, 90.15]. The NP500 and H1 legacy comparators retain more exact keys at K128. Whole-slice access removes the legacy parent restriction, while the learned reader still has to rank the relevant keys. The native catalogue contains zero of 204 z_np metric keys. The architecture needs a writable proposal path for that regime.
+
+Failure locus: inputs
+
+[Ceiling audit](../experiments/2026-11-28_lead_ceiling-audit.md)

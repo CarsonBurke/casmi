@@ -57,3 +57,11 @@ Failure locus: pending
 LatticeFrag-v1 was not run after the architecture consolidated into SpecWorld; its isotope convolution and adduct/charge-carrier ideas were folded into SpecWorld `HybridFragPhysics v3` (`28101`/`28102`), while the full shared precursor subformula lattice + learned neutral-loss closure remains untested.
 
 Failure locus: pending
+
+### 2026-11-28: Measured mass-support gap on signed development spectra
+
+The monoisotopic lattice admits 91.23% [90.30, 92.08] of W1 TIC and 90.89% [89.08, 92.49] on z_np. It adds 6.77 [6.28, 7.31] and 12.10 [9.53, 14.97] percentage points over the actual Forward-v4 support, respectively. The cascade shares that support. Isotope feasibility raises W1 to 93.19% [92.40, 93.90]. Since the same-formula box is shared across isomers, a useful reader needs structure-specific mass probabilities and non-emission evidence from within the added support.
+
+Failure locus: inputs
+
+[Ceiling audit](../experiments/2026-11-28_lead_ceiling-audit.md)
