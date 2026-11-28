@@ -47,7 +47,7 @@ KEY_PATTERN = r"^[A-Z]{14}$"
 FILES = ("features.npy", "offsets.npy", "target.npy", "fold.npy", "has_swap.npy",
          "candidates.parquet", "queries.parquet")
 FEATURE_ROLES = {
-    "legacy-stage1": ("legacy_rank",),
+    "legacy-stage1": ("legacy_rank", "legacy_generated_rank"),
     "formula-picker": ("formula_rank", "formula_logp"),
     "substructure-v7": ("substructure_rank", "substructure_ll"),
     "c3-engines": ("c3_v5_rank", "c3_v4_rank", "c3_core_rank"),
@@ -61,7 +61,7 @@ FEATURE_ROLES = {
     "gen-v3": ("gen_v3_rank",),
 }
 CATALOGUE_RANKS = frozenset({"legacy_rank", "substructure_rank"})
-GENERATED_RANKS = frozenset({"c3_v5_rank", "c3_v4_rank", "c3_core_rank", "gen_v3_rank"})
+GENERATED_RANKS = frozenset({"legacy_generated_rank", "c3_v5_rank", "c3_v4_rank", "c3_core_rank", "gen_v3_rank"})
 
 
 @dataclass(frozen=True)

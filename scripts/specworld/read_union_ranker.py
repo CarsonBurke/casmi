@@ -9,7 +9,7 @@ import polars as pl
 
 from casmi import receipt
 from casmi.specworld.data import check_unsealed
-from casmi.specworld.union_metrics import paired_report, swapguard_report
+from casmi.specworld.union_metrics import fixed_score_blend, paired_report, swapguard_report
 
 PANELS = ("w1-disj", "np500", "h1", "z_np")
 
@@ -17,8 +17,8 @@ PANELS = ("w1-disj", "np500", "h1", "z_np")
 def read(args):
     bound = {}
 
-    def table(name: str) -> pl.DataFrame:
-        path = check_unsealed(getattr(args, name))
+    def table(name: str, path: Path | None = None) -> pl.DataFrame:
+        path = check_unsealed(path if path is not None else getattr(args, name))
         before = receipt.raw_file_identity(path)
         digest = receipt.file_digest(path)
         frame = pl.read_parquet(path)
@@ -27,10 +27,29 @@ def read(args):
         bound[name] = {"path": str(path), **digest}
         return frame
 
-    roster, candidate = table("queries"), table("candidate")
-    if args.panel == "np500-swapguard":
+    roster = table("queries")
+    if args.panel == "components":
+        keys = ["qid", "metric_key", "isomer_row"]
+        slate = table("slate").select(keys).sort(keys)
+        names = [name for name, _, _ in args.score]
+        if (len(set(names)) != len(names) or not {"physics", "e2e"}.issubset(names)
+                or {"blend", "candidate"}.intersection(names)):
+            raise ValueError("component read needs distinct Physics and E2E score tapes")
+        controls = {}
+        for arm, path, column in args.score:
+            rows = table(f"score:{arm}", Path(path)).select(
+                *keys, score=pl.col(column).cast(pl.Float64),
+            ).sort(keys)
+            if not rows.select(keys).equals(slate):
+                raise ValueError(f"{arm}: component tape changed the exact fixed drawing slate")
+            controls[arm] = rows.select("qid", "metric_key", "score")
+        report = paired_report(roster, fixed_score_blend(controls["physics"], controls["e2e"]), controls,
+                               cohort=args.cohort, draws=5000)
+    elif args.panel == "np500-swapguard":
+        candidate = table("candidate")
         report = swapguard_report(roster, candidate, table("perm"), table("matched_wrong"))
     else:
+        candidate = table("candidate")
         if args.chemistry is not None and args.panel != "w1-disj":
             raise ValueError("the W1 chemistry reference applies only to the W1 development panel")
         report = paired_report(
@@ -39,7 +58,10 @@ def read(args):
             chemistry_weights=table("chemistry") if args.chemistry is not None else None,
             board_class_mix=args.board_class_mix,
         )
-    receipt.write(check_unsealed(args.out), {"panel": args.panel, "inputs": bound, "report": report})
+    output = {"panel": args.panel, "inputs": bound, "report": report}
+    if args.panel == "components":
+        output.update(cohort=args.cohort, candidate="equal-weight query-z Physics and E2E")
+    receipt.write(check_unsealed(args.out), output)
 
 
 def main():
@@ -58,6 +80,12 @@ def main():
             command.add_argument("--v7-fix", type=Path, required=True)
             command.add_argument("--chemistry", type=Path)
             command.add_argument("--board-class-mix", action="store_true")
+    components = panels.add_parser("components")
+    components.add_argument("--cohort", required=True, choices=PANELS)
+    components.add_argument("--queries", required=True, type=Path)
+    components.add_argument("--slate", required=True, type=Path)
+    components.add_argument("--score", action="append", required=True, nargs=3, metavar=("ARM", "TAPE", "COLUMN"))
+    components.add_argument("--out", required=True, type=Path)
     read(parser.parse_args())
 
 

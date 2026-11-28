@@ -569,3 +569,39 @@ the two complete H1 reads differ. Drawings and packed shape can
 still differ for a metric key, and the overlap does not isolate
 which alternative candidates caused the difference.
 [Overlap receipt](../../data/tmp/ranker_union_20261128/physics-v5/h1-native/score/h1-fixed-slate-overlap.json).
+
+### V7 complement timing correction
+
+V7 fold 1 sealed all 5,658 updates and 1,086,180 visits in 285.3
+scoped seconds. It used 264.72 captured seconds, 46.81 ms per
+update average, 51.5 ms late under different active jobs, 1.87 GiB
+anon and 4.43 GiB device peak. It finished within the 290 s limit.
+For the similarly sized folds 2 and 3, predict up to 306 s at the
+late observed rate and permit 335 s to cover observed variation.
+Existing host and device declarations hold. This times producer
+refits, separate from ranking or issuance.
+
+### Physics fold 3 source pin
+
+The fold-3 fit in 28703 failed at admission before training when
+the shared tree moved to the current `casmi.forward.data` full
+source digest. Use the detached gitignored replay of commit
+`46d61740`, the source tree of folds 0–2. It contains the signed
+peak-law digest `bf6ef382` and peak-sidecar builder `782ee1db`.
+The main checkout and archived inputs stay intact. Rehash the role
+tapes and compare retained physical ordinals first (3–12 CPU-s,
+floor 1, .85–1.1 GiB anon, two CPUs and 1.5 GiB cap, 60 s).
+If those agree, use the original fit declaration and limits.
+
+Fold-2 V3 BCE job 28716 reached its first valid captured window
+after 108.25 s of shared-card startup. The first 250 updates
+averaged 64.74 ms. The remaining complete four-pass dose projects
+about 243 s of replay at that rate. Amend this attempt's limit
+to 400 s including about 49 s variance, with the existing
+resource declarations and no duplicate fit.
+
+CPU 28724 rechecked the pinned Physics fold-3 source and input:
+600 scheduled steps per pass, 1,201,274 signed retained scans,
+epoch digest `5ee10ade`, peak sidecar digest `e5399065`, and
+.80 GiB peak anon. GPU retry 28725 is queued in that detached
+tree under the same registered resource limits.
