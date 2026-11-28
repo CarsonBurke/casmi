@@ -3,7 +3,7 @@ date: 2026-11-27
 line: specworld
 arm: gen-ar-v1
 status: running
-result: unknown
+result: Blind paired R@16/@48 after metric-key dedupe AR vs V5 W1 disjoint 1.14%/2.05% vs 59.68%/64.46% (n=439), NP500 0.20%/0.60% vs 12.40%/15.40% (n=500), z_np 0%/0% vs 1.47%/1.47% (n=204).
 topics: writer, generation, metric-key, c3-absent-truth, training-recipe, eval-protocol
 scratch: data/tmp/specworld_gen_ar_20261127
 ---
@@ -95,3 +95,53 @@ Job 28403 opened the fixed 768-query gate with the selected checkpoint and proce
 | Full with analog spectra and atoms | 29/768 | 84.68% | 13.43 | 38.77 |
 
 The full branch adds both analog spectral evidence and structural donor memory. This comparison measures their joint effect. The presentation order reuses captured graph shapes and runs under shared-5090 contention, so the elapsed times are an end-to-end cost read, with cold capture reported separately. [Locked receipt](../../data/tmp/specworld_gen_ar_20261127/locked/locked-report.json)
+
+Blind job 28404 faulted at CUDA graph replay on a serving shape absent from the locked BF16 run. The FP16 sample, which restricts attention backends, completed. Retry the same blind checkpoint and tape budget with cuDNN SDPA disabled for the AR sampler, retaining PyTorch's other enabled backends and logging failing panel/query ordinals if the fault recurs. Resource predictions remain as registered because the grammar, model dimensions and workload are identical.
+
+FP16 timing job 28405 processed 128 fixed locked queries, 48 attempts each, on the 5090 using the T4-compatible attention scope. Mean wall was 104.93 ms/query including captures, with 79.79 ms over the 96 warm queries and 180.35 ms over 32 capture queries. The preregistered conservative 12× multiplier estimates 503.7 seconds for 400 queries on one T4. The run used 2.26 GiB CUDA reserve. [FP16 receipt](../../data/tmp/specworld_gen_ar_20261127/fp16/fp16-report.json)
+
+The cuDNN-free blind retry reproduced the illegal address at W1 48 draws for the eight-query group beginning qid 397. Run the bound production shape under Compute Sanitizer with 16 draws followed by two 48-draw replays. This checks the exact replay lifetime and kernel path. The minimum is approximately 45,000 decoder actions on this group, plus one load of the signed conditioning and role data. Predict less than 120 wall seconds under instrumentation, with 4.5 GiB host and 5 GiB VRAM caps. The diagnostic does not replace the blind metric read.
+
+The isolated Compute Sanitizer job reached the offending group's inputs and hit its diagnostic time limit before finishing even the first instrumented read. The next production attempt keeps the same BF16 checkpoint, draws, graph grammar and random stream, using portable math SDPA inside the saved CUDA replay and the equivalent CDF threshold count in place of batched searchsorted. This removes both specialized fused attention dispatch and segmented search from the replay. Treat the original illegal access's kernel attribution as unresolved unless it is isolated by a follow-up. The registered caps cover the MATH path's small attention matrices at these sequence widths.
+
+## 2026-11-28 · Locked donor coverage check
+
+Compared with spectrum plus posterior, full conditioning rescued 19 locked queries and lost three. The paired gain was 2.08 pp (query bootstrap 95% CI +1.04 to +3.26 pp). The net lift came from the 452 donor-covered queries (10 to 26 exact hits). The 316 without an admitted donor stayed at three hits. This localizes the gains to the arm receiving donor evidence and leaves the relative share of donor peaks, fingerprint transfer and atom memory unresolved.
+
+### 2026-11-28 · V5 replay stages
+
+The first V5 timing submission (28417) recovered its module import and shared teacher path. The third attempt completed the W1 GPU routes at both budgets. The W1 chemistry reader took the combined process to 4.9 GiB anon under a 5 GiB cap. Cancelled at memory pressure above 60%. The attempt had published no signed tape.
+
+Run the V5 GPU decode and CPU keying separately. The neural leg does 73,152 attempts at the six existing panel and draw-budget pairs. The W1 route setup simulates 1,765 drawing-backed seed structures under two registered carriers once for both budgets. W1 used 42 s of writer decode at each budget in 28417. Including shared setup, NP500 and z_np, predict 155–325 wall seconds and 2.3–3.5 GiB peak anon. Admit 5 GiB host, 8 GiB VRAM and four CPUs with an eight-minute cap. The minimum durable transfer is one uint8 token tape per budget and cohort, plus completion masks and formula rows.
+
+The CPU job reads the six signed raw tapes and certifies one key per distinct completed spelling with the shared exact-input key cache. The cancelled run used about 60 wall seconds for W1 at 16 draws, including worker startup and cache access. Predict 95–400 wall seconds for all six chemistry reads and 3–4.2 GiB anon with four workers after releasing the GPU process. Admit 5 GiB host and four CPUs for nine minutes. Sum measured GPU-side setup and decode with measured CPU chemistry at each budget. Bind the CPU ledger to the neural tape digests and keep the same locked checkpoint and blind rosters.
+
+Portable math SDPA and dense CDF thresholding reproduced the fault on the same W1 group and exact shape B8 × 16 per formula, 192 cache positions. The earlier fault therefore survives both attention dispatch and segmented-search changes. Compare a fresh replay of just those eight W1 rows against the corresponding synchronized eager steps. Each diagnostic performs at most 49,152 positions before early exits. The startup and timing evidence from prior runs support 4 GiB host / 4 GiB VRAM and a 90-second cap per diagnostic. The metrics remain gated on full blind evaluation.
+
+The isolated synchronized diagnostics completed identically in graph and eager modes (28450/28451, 294/384 exact-formula completions). The replay fault requires history absent from those isolated checks. The next run keeps all workspaces for each panel and draw budget live until synchronization, so CUDA graph pools cannot be recycled partway through a panel. It also explicitly drains the device around cold capture and graph eviction. A frozen role-shape census bounds persistent self KV at 2.21 GiB for the largest panel-budget pair (NP500 @48, 28 shapes) and 1.20 GiB for the failed W1 @48 case (13 shapes), before replay workspaces, conditioner and CUDA context. The declared 6 GiB VRAM and 4 GiB host caps cover that census plus observed startup and measured working sets.
+
+The V5 CUDA replay published all six fixed-budget tapes (28447). CPU certification took 167 ms/query at W1 @48 and 405 ms/query at NP500 @48 on the admitted four-CPU lane. The archived-key report needs a separate 48-attempt tape for each panel, with different attempts from the newly timed tapes. Allow 8 minutes for job 28460, covering those measured panel costs, the z_np read, receipts and paired bootstrap. Keep the 4 GiB CPU-only declaration.
+
+V5 decoder 28447 finished in 125 wall seconds with 2.72 GiB host anon and 3.82 GiB CUDA reserved. CPU certification 28448 took 407 wall seconds, 1,557 CPU-s and 3.08 GiB anon. All 73,152 attempts are present in the certified ledger. Measured mean panel ms/query at 16/48 draws, including prompt setup, 5090 generation and CPU chemistry, were W1 **95.55/167.17**, NP500 **187.83/405.30**, and z_np **186.88/407.99**. Timing reflects the admitted hosts and cache state of these sequential stages. [GPU receipt](../../data/tmp/specworld_gen_ar_20261127/v5-decode/v5-decode.json) and [CPU receipt](../../data/tmp/specworld_gen_ar_20261127/v5-timing/v5-timing.json).
+
+The certified V5 times in the preceding budget note include CUDA setup and decode. The CPU-only parts at 48 were 88.81 ms/query for W1 and 362.50 for NP500. The same 8-minute report cap covers the independent archived attempt tape. [V5 timing receipt](../../data/tmp/specworld_gen_ar_20261127/v5-timing/v5-timing.json)
+
+Repeat the fixed 128-query FP16 timing on the scoped replay path after the blind receipt. The work is the same 6,144 attempts already timed in job 28405. Retain the 4 GiB host / 6 GiB VRAM declaration and four-minute cap to cover graph workspace staging and shared-GPU variation.
+
+At ten scoped wall minutes the portable-math blind replay had finished both W1 and NP500 budgets and z_np @16, with z_np @48 publishing its final staged row groups. The original 11-minute estimate preceded the portable attention change. Extend only this attempt to 13 minutes to cover the observed last-panel rate and receipt publication. The workload and panels are unchanged.
+
+## 2026-11-28 · Blind paired recall and serving cost
+
+The scoped replay completed all 73,152 attempts in job 28404 (612 scoped wall s, 3.48 GiB peak anon, 5.96 GiB reserved CUDA). Job 28460 certified the matched query and draw ledgers. K is the first K unique metric keys available from the fixed 48 raw attempts. The 48-draw parse and exact-formula rates were equal for AR, with no RDKit rejection after a completed tape.
+
+| Panel | n | AR unique K16 / K48 | V5 unique K16 / K48 | AR valid draws | Mean AR / V5 unique keys | AR exact outside archived graft menu K16 / K48 |
+|---|---:|---:|---:|---:|---:|---:|
+| W1 disjoint | 439 | 1.14% / 2.05% | 59.68% / 64.46% | 81.98% | 39.25 / 25.62 | 4 / 6 |
+| NP500 | 500 | 0.20% / 0.60% | 12.40% / 15.40% | 63.81% | 30.58 / 24.88 | 1 / 3 |
+| z_np | 204 | 0% / 0% | 1.47% / 1.47% | 63.96% | 30.70 / 22.21 | 0 / 0 |
+
+At 48, paired AR minus V5 differences were −62.41 pp [−66.98, −57.86] W1, −14.80 pp [−18.00, −11.60] NP500 and −1.47 pp [−3.43, 0.00] z_np. The raw 16-attempt W1 prediction missed by over 50 points (1.14% measured vs 53% predicted); NP500 yielded 1/500 and 3/500 hits at the raw 16/48 budgets. The mean AR distinct keys outside the frozen graft menu were 39.23, 30.58 and 30.67. Broad support and high yield among completed tapes coexist with weak exact structure selection under blind prompts. The comparison jointly varies training corpus, target representation and V5 donor routes. It isolates the control recipe's deficit, with the learned conditional distribution and representation still coupled. [Blind report](../../data/tmp/specworld_gen_ar_20261127/report/blind-report.json)
+
+AR 5090 panel elapsed ms/query at 16/48 draws were 102.74/179.63 for W1, 206.95/467.93 for NP500 and 205.39/501.97 for z_np. Warm 48-draw times were 158.08, 471.77 and 491.35 ms/query. FP16 with the same scoped replay measured 126.63 ms/query including captures and 96.68 ms/query warm over 128 fixed gate queries. The registered 12× multiplier estimates 607.8 s for 400 T4 queries. [Scoped BF16 receipt](../../data/tmp/specworld_gen_ar_20261127/blind/blind-draw-receipt.json) and [scoped FP16 receipt](../../data/tmp/specworld_gen_ar_20261127/fp16-scoped/fp16-report.json)
+
+The two original AR budgets bracket the V5 48-draw costs and exceed the V5 16-draw costs. Verify two supplementary AR budgets, 8 and 32, on the same signed cohorts and checkpoint. Those budgets use only observed timings as selection inputs. The 45,720 attempts require approximately 23 TFLOP of decoder work at 45 live actions and 11 MFLOP/action, plus CPU chemistry for completed graphs. The paired 64-attempt benchmark took 612 s at the same B8 and replay arithmetic. Expect about 320–480 wall seconds including short-budget captures. Admit 4.5 GiB host, 6 GiB VRAM and four CPUs for 10 minutes, then rerun the signed CPU report to select the largest measured AR budget under each V5 cost.
