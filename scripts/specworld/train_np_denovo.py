@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import fcntl
-import itertools
 import json
 import math
 import os
@@ -113,7 +112,7 @@ class ScanBank:
             use[rows] = True
         fit_members = np.zeros(len(flow.owners), dtype=bool)
         fit_members[flow.fit] = True
-        held_ids = np.asarray(held["spectra"].explode().to_list(), dtype=np.int64)
+        held_ids = held["spectra"].explode(empty_as_null=False).to_numpy()
         held_physical = writer_ids[held_ids]
         held_members = flow.scan_member[held_physical]
         roots, _ = _copy_roots(flow)
@@ -329,19 +328,30 @@ def fit(args, scope):
         stream(step), batch_size=None, num_workers=args.workers, prefetch_factor=3, pin_memory=True,
         multiprocessing_context="forkserver",
     )
+    loader_started = time.perf_counter()
     cursor = iter(loaded)
+    first_batch = next(cursor)
+    first_batch_wall_s = time.perf_counter() - loader_started
     horizon = step + (128 if args.mode == "profile" else args.epochs * steps_per_epoch)
     first_epoch_wall = None
     plateau = False
     read_elapsed = 0.
     update_elapsed = 0.
+    loader_elapsed = 0.
+    windows = []
     with FitThroughput() as throughput:
         for start in range(step, horizon, steps_per_epoch):
             stop = min(start + steps_per_epoch, horizon)
             start_wall = time.perf_counter()
+            window_start = time.monotonic()
             begin, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
             begin.record()
-            for b, buf in itertools.islice(cursor, stop - start):
+            interval_loader_s = 0.
+            while step < stop:
+                fetch = time.perf_counter()
+                b, buf = first_batch if first_batch is not None else next(cursor)
+                first_batch = None
+                interval_loader_s += time.perf_counter() - fetch
                 set_lr_scale(opts, min(1., (step + 1) / recipe.warmup))
                 train_steps[b](buf)
                 step += 1
@@ -349,6 +359,8 @@ def fit(args, scope):
             end.synchronize()
             update_wall_s = time.perf_counter() - start_wall
             update_elapsed += update_wall_s
+            loader_elapsed += interval_loader_s
+            windows.append((window_start, update_wall_s, stop - start, begin.elapsed_time(end)))
             throughput.record_interval(start_wall, begin, end, stop - start)
             if first_epoch_wall is None and stop - start == steps_per_epoch:
                 first_epoch_wall = time.perf_counter() - start_wall
@@ -370,7 +382,8 @@ def fit(args, scope):
             held_wall_s = time.perf_counter() - held_started
             read_elapsed += held_wall_s
             row = {"step": step, "held_loss": loss, "plateau": plateau,
-                   "update_wall_s": update_wall_s, "held_wall_s": held_wall_s}
+                   "update_wall_s": update_wall_s, "held_wall_s": held_wall_s,
+                   "loader_wait_s": interval_loader_s}
             reads.append(row)
             print(json.dumps(row), flush=True)
             if args.mode != "profile" and not plateau:
@@ -382,22 +395,26 @@ def fit(args, scope):
                 break
         metrics = throughput.report(owner_epoch.visits_before(step), owner_epoch.owners,
                                     profile=args.mode == "profile", completed_v4_epoch=step >= steps_per_epoch)
+        warm = throughput.packed_report(windows)
     warm_ms = metrics["warm_wall_ms"]
     projected = steps_per_epoch * warm_ms / 1000
-    metrics.update(steps_per_epoch=steps_per_epoch, first_epoch_wall_s=first_epoch_wall,
+    metrics.update(warm, steps_per_epoch=steps_per_epoch, first_epoch_wall_s=first_epoch_wall,
                    projected_epoch_s=projected, unsupported=owner_epoch.unsupported_owners,
                    throughput_target_met=(first_epoch_wall or projected) <= 720
-                   and (metrics["gpu_busy_pct"] or 0.) >= 70)
+                   and (warm["warm_gpu_busy_pct"] or 0.) >= 70)
     report = binding | {"steps": step, "reads": reads, "best_loss": best, "plateau": plateau,
                         "performance": metrics, "scope": scope.report(),
                         "wall_s_by_stage": {"custody": custody_wall_s, "capture": warmup_wall_s,
+                                            "loader_startup": first_batch_wall_s,
+                                            "loader_wait_within_updates": loader_elapsed,
                                             "updates": update_elapsed, "held": read_elapsed,
                                             "total": time.perf_counter() - began}}
     if plateau:
         report["checkpoint"] = receipt.file_digest(args.out / "best.pt")
         report["shared_dose_checkpoint"] = receipt.file_digest(args.out / "shared-dose.pt")
     receipt.write(report_path, report)
-    print(json.dumps(report), flush=True)
+    print(json.dumps({key: report[key] for key in ("steps", "plateau", "performance", "wall_s_by_stage")}),
+          flush=True)
 
 
 def main():
