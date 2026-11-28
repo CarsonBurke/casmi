@@ -8,6 +8,7 @@ import math
 import time
 from functools import cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import polars as pl
@@ -167,7 +168,7 @@ def proposals() -> None:
     rows = []
     attempts = completed = complete_positions = incomplete_positions = 0
     max_len = meta["config"]["max_len"]
-    with usage.Scope() as scope:
+    with usage.Scope() as scope, TemporaryDirectory(prefix=".proposal-keys-", dir=OUT) as temporary:
         for name, quota, data in grouped(prompts):
             tape = f"{name}_w0p00.npz"
             with np.load(require(OUT / tape, meta["outputs"][tape]), allow_pickle=False) as draw:
@@ -198,29 +199,40 @@ def proposals() -> None:
                 for drawing, scores in by_drawing.items():
                     logp = float(np.logaddexp.reduce(scores))
                     rows.append((qid, rank, formula, drawing, logp, logp + math.log(posterior)))
-    if attempts != 203 * sum(QUOTA):
-        raise ValueError(f"mismatched draw budget: {attempts}")
-    table = pl.DataFrame(rows, schema={
-        "qid": pl.Int64, "formula_rank": pl.UInt32, "formula": pl.String, "smiles": pl.String,
-        "logp": pl.Float64, "log_joint": pl.Float64,
-    }, orient="row")
-    paths = []
-    for field in ("logp", "log_joint"):
-        ordered = table.sort(["qid", field, "formula_rank", "smiles"],
-                             descending=[False, True, False, False]).with_columns(
-            drawing_rank=pl.int_range(1, pl.len() + 1).over("qid"))
-        path = OUT / f"{field}.parquet"
-        ordered.write_parquet(path)
-        paths.append(path)
+        if attempts != 203 * sum(QUOTA):
+            raise ValueError(f"mismatched draw budget: {attempts}")
+        table = pl.DataFrame(rows, schema={
+            "qid": pl.Int64, "formula_rank": pl.UInt32, "formula": pl.String, "smiles": pl.String,
+            "logp": pl.Float64, "log_joint": pl.Float64,
+        }, orient="row")
+        from casmi.compile_cache import pool_size
+        from casmi.eval.pool_keys import prepare as prepare_keys
+
+        paths = []
+        keys_by_tape = {}
+        workers = pool_size(4, 4)
+        for field in ("logp", "log_joint"):
+            ordered = table.sort(["qid", field, "formula_rank", "smiles"],
+                                 descending=[False, True, False, False]).with_columns(
+                drawing_rank=pl.int_range(1, pl.len() + 1).over("qid"))
+            path = Path(temporary) / f"{field}.parquet"
+            ordered.write_parquet(path)
+            # Both orders contain the same drawings. Only the first may compute keys.
+            keys_by_tape[path.name] = prepare_keys(path, workers, require_cached=bool(paths))
+            paths.append(path)
+        paths = [path.replace(OUT / path.name) for path in paths]
     stats = {"attempts": attempts, "completed": completed, "completed_tokens": complete_positions,
              "active_positions_upper": complete_positions + incomplete_positions,
-             "max_positions": attempts * (max_len - 1), "drawings": len(table), "scope": scope.report()}
+             "max_positions": attempts * (max_len - 1), "drawings": len(table), "scope": scope.report(),
+             "metric_keys": keys_by_tape}
     seal("proposals.json", {"decode": spec, "vocab": vocab_path}, paths, stats)
     print(stats, flush=True)
 
 
 def read() -> None:
-    from casmi.chem import metric_key
+    import rdkit
+
+    from casmi.chem import MetricKeys
     from casmi.structure.skeleton import skeleton_digest
 
     spec = OUT / "proposals.json"
@@ -241,18 +253,28 @@ def read() -> None:
     live = pl.read_parquet(require(OUT / "plan.parquet", plan_meta["outputs"]["plan.parquet"]))["qid"].unique().implode()
     base = (comparator["rank_cond"].is_not_null() & comparator["qid"].is_in(live)).to_numpy()
     assert base.sum() == 25
-    skeleton, key = cache(skeleton_digest), cache(metric_key)
+    skeleton, store = cache(skeleton_digest), MetricKeys()
     boot = np.random.default_rng(20261126).integers(204, size=(5000, 204))
     results = {}
     for field in ("logp", "log_joint"):
         name = f"{field}.parquet"
+        proof = meta["config"].get("metric_keys", {}).get(name)
+        if proof is not None and (proof["input"] != meta["outputs"][name]
+                                  or proof["store_generation"] != store.generation()
+                                  or proof["rdkit"] != rdkit.__version__):
+            raise ValueError(f"candidate metric-key receipt mismatch: {name}")
         visible = pl.read_parquet(require(OUT / name, meta["outputs"][name])).join(
             truth, on=["qid", "formula"], maintain_order="left").select(
             "qid", "drawing_rank", "smiles", "truth_smiles", "key")
+        matching = visible.filter(pl.Series([
+            skeleton(drawing) == skeleton(t_smiles)
+            for drawing, t_smiles in visible.select("smiles", "truth_smiles").iter_rows()
+        ], dtype=pl.Boolean))
+        keys = store.keys(matching["smiles"].to_list(), require_cached=True)
         rank = {}
-        for qid, place, drawing, t_smiles, t_key in visible.iter_rows():
-            if qid not in rank and skeleton(drawing) == skeleton(t_smiles) and key(drawing) == t_key:
-                rank[qid] = place
+        for (qid, place, truth_key), key in zip(matching.select("qid", "drawing_rank", "key").iter_rows(), keys, strict=True):
+            if key.decode("ascii") == truth_key:
+                rank.setdefault(qid, place)
         ranks = np.array([rank.get(q, 0) for q in comparator["qid"]])
         raw, issued = ranks > 0, (ranks > 0) & (ranks <= 25)
         rr = np.divide(1, ranks, out=np.zeros_like(ranks, dtype=float), where=issued)

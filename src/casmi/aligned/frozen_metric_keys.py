@@ -23,7 +23,8 @@ import rdkit
 
 
 @contextmanager
-def use_shared_metric_keys(serve, metric_key, *, python: Path, source: Path, cache_root: Path, scratch: Path):
+def use_shared_metric_keys(serve, metric_key, *, python: Path, source: Path, cache_root: Path, scratch: Path,
+                           require_cached: bool = False):
     """Resolve the frozen metric-key calls in the current checkout, by original SMILES.
 
     The caller supplies the authenticated frozen module and metric-key function.
@@ -58,6 +59,7 @@ def use_shared_metric_keys(serve, metric_key, *, python: Path, source: Path, cac
             subprocess.run([
                 str(python), "-P", "-m", "casmi.aligned.frozen_metric_keys",
                 str(request), str(result), str(workers), rdkit.__version__, "--receipt", str(report),
+                *(("--require-cached",) if require_cached else ()),
             ], env=env, check=True)
             out = pl.read_ipc(result)
             batch = json.loads(report.read_text())
@@ -87,6 +89,7 @@ def main() -> None:
     parser.add_argument("workers", type=int)
     parser.add_argument("rdkit_version")
     parser.add_argument("--receipt", type=Path)
+    parser.add_argument("--require-cached", action="store_true")
     args = parser.parse_args()
     if args.rdkit_version != rdkit.__version__:
         raise ValueError(f"RDKit mismatch ({args.rdkit_version} frozen, {rdkit.__version__} cache)")
@@ -96,12 +99,13 @@ def main() -> None:
 
     want = pl.read_ipc(args.request)["smiles"]
     if args.receipt is None:
-        metric_keys(want.to_list(), args.workers).sort("smiles").write_ipc(args.result)
+        metric_keys(want.to_list(), args.workers, require_cached=args.require_cached).sort("smiles").write_ipc(args.result)
         return
     store = MetricKeys()
     before = store.generation()
     counts = {}
-    keys = metric_keys(want.to_list(), args.workers, store=store.root, counts=counts)
+    keys = metric_keys(want.to_list(), args.workers, store=store.root, counts=counts,
+                       require_cached=args.require_cached)
     generation = store.generation()
     if before is not None and generation != before:
         raise ValueError("shared metric-key store generation changed during lookup")
