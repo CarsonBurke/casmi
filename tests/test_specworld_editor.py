@@ -155,3 +155,25 @@ def test_generated_molecules_enter_one_physics_and_judge_bag():
     assert result.judge.spec_logits.shape == (1, 3)
     assert result.physics.peak_residual.shape == (1, 3, 2)
     assert torch.isfinite(result.judge.total_logits).all()
+
+
+def test_policy_pass_rescores_same_actions_under_updated_weights():
+    from scripts.specworld.train_editor import EditorInputs, rescore_rollout
+
+    spec, mol, physics, formula, options = editor_fixture()
+    physics = replace(physics, atom_error=torch.tensor([[[1., 0., 0., 0.]]]))
+    editor = SpecWorldEditor(CFG)
+    actions = pack_actions([options], formula)
+    inputs = EditorInputs((10,), spec, mol, physics, actions)
+    rollout = editor.sample(spec, mol, physics, formula, actions=actions, draws=16,
+                            generator=torch.Generator().manual_seed(3))
+    old_log_probs = rollout.log_probs.detach().clone()
+    torch.testing.assert_close(rescore_rollout(editor, inputs, formula, rollout), old_log_probs)
+    with torch.no_grad():
+        editor.site_gains[0] += 2
+    new_log_probs = rescore_rollout(editor, inputs, formula, rollout)
+    first = rollout.indices.eq(0)
+    assert first.any() and (~first).any()
+    assert (new_log_probs[first] > old_log_probs[first]).all()
+    assert (new_log_probs[~first] < old_log_probs[~first]).all()
+    torch.testing.assert_close(rollout.log_probs, old_log_probs)

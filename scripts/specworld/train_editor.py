@@ -351,9 +351,19 @@ def verify_rollout(queries: Sequence[EditorQuery], data: EditorData, inputs: Edi
     return JointVerification(result.batch, result.judge, tuple(keys)), mapping
 
 
+def rescore_rollout(editor, inputs: EditorInputs, targets: torch.Tensor, rollout):
+    """Re-score fixed behavior action IDs under the updated editor."""
+    logits = editor.action_logits(
+        inputs.spec, inputs.seed, inputs.physics, targets, actions=inputs.actions,
+        seed_analog_index=inputs.seed_analog_index, analog_atom_index=inputs.analog_atom_index,
+    )
+    log_probs = logits.masked_fill(~rollout.valid.any(-1, keepdim=True), 0).log_softmax(-1)
+    return log_probs.gather(1, rollout.indices.clamp_min(0)).masked_fill(~rollout.valid, 0)
+
+
 def train(args, plan, scope):
     from casmi.specworld.editor import SpecWorldEditor
-    from casmi.specworld.editor_reward import asymmetric_rewards, editor_policy_loss
+    from casmi.specworld.editor_reward import asymmetric_rewards, editor_policy_credit, ripo_surrogate
 
     fit, v4 = open_fit(plan)
     if len(fit) < args.batch_size:
@@ -376,21 +386,26 @@ def train(args, plan, scope):
         for offset in range(0, len(fit), args.batch_size):
             indices = permutation[offset:offset + args.batch_size]
             queries, truth = zip(*(fit[i] for i in indices), strict=True)
-            optimizer.zero_grad(set_to_none=True)
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 inputs, rollout = sample(editor, backend, queries, args.draws, generator)
                 checked, draw_to_bag = verify_rollout(queries, backend, inputs, rollout, plan.config.top_k_gen)
-                reward = asymmetric_rewards(rollout.keys, rollout.valid, rollout.valid, truth)
-                loss = editor_policy_loss(
-                    rollout.log_probs, reward,
-                    judge=checked.output, draw_to_bag=draw_to_bag, draw_keys=rollout.keys,
-                    bag_keys=checked.keys, candidate_valid=checked.batch.cand_valid, judge_weight=args.judge_weight,
-                    active=rollout.valid,
-                )
-            torch._assert_async(torch.isfinite(loss), "nonfinite editor policy loss")
-            loss.backward()
-            optimizer.step()
-            losses.append(loss.detach())
+            reward = asymmetric_rewards(rollout.keys, rollout.valid, rollout.valid, truth)
+            credit = editor_policy_credit(
+                reward, active=rollout.valid, judge=checked.output, draw_to_bag=draw_to_bag, draw_keys=rollout.keys,
+                bag_keys=checked.keys, candidate_valid=checked.batch.cand_valid, judge_weight=args.judge_weight,
+            )
+            targets = target_tensor(queries, rollout.log_probs.device)
+            behavior_log_probs = rollout.log_probs.detach()
+            for policy_pass in range(args.policy_passes):
+                optimizer.zero_grad(set_to_none=True)
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    log_probs = rollout.log_probs if policy_pass == 0 else rescore_rollout(editor, inputs, targets, rollout)
+                    surrogate = ripo_surrogate(log_probs, behavior_log_probs, credit, args.ripo_delta)
+                    loss = -surrogate.sum(dim=-1).mean()
+                torch._assert_async(torch.isfinite(loss), "nonfinite editor policy loss")
+                loss.backward()
+                optimizer.step()
+                losses.append(loss.detach())
             step += 1
             if step % 50 == 0 or step == args.steps:
                 print(json.dumps({"step": step, "loss": float(torch.stack(losses).mean())}), flush=True)
@@ -402,7 +417,9 @@ def train(args, plan, scope):
     args.out.mkdir(parents=True, exist_ok=False)
     record = receipt.receipt(plan.inputs, {"format": FORMAT, "config": asdict(plan.config), "steps": step,
                                             "fit_roles": v4, "draws": args.draws, "lr": args.lr,
-                                            "judge_weight": args.judge_weight, "seed": args.seed})
+                                            "judge_weight": args.judge_weight, "seed": args.seed,
+                                            "objective": "maxrl-ripo", "maxrl_order": args.draws,
+                                            "ripo_delta": args.ripo_delta, "policy_passes": args.policy_passes})
     checkpoint = args.out / "editor.pt"
     save_atomic(to_cpu({"format": FORMAT, "model": editor.state_dict(), "run": record}), checkpoint)
     receipt.write(args.out / "fit.json", record | {
@@ -487,6 +504,8 @@ def main(argv=None):
     fit.add_argument("--epochs", type=int, default=1)
     fit.add_argument("--draws", type=int, default=16)
     fit.add_argument("--lr", type=float, default=2.5e-4)
+    fit.add_argument("--policy-passes", type=int, default=2, help="optimizer passes per fixed rollout group")
+    fit.add_argument("--ripo-delta", type=float, default=.05, help="RIPO Eq. 11 clipping parameter")
     fit.add_argument("--judge-weight", type=float, default=.05)
     sub.choices["eval"].add_argument("--checkpoint", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -500,8 +519,11 @@ def main(argv=None):
     args.out = unsealed(args.out)
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
-    if args.mode == "train" and (min(args.steps, args.epochs, args.draws) < 1 or args.lr <= 0 or not 0 < args.judge_weight <= 1):
-        parser.error("steps, epochs, draws, learning rate and judge weight must be positive")
+    if args.mode == "train":
+        if min(args.steps, args.epochs, args.draws) < 1 or not 0 < args.lr < float("inf") or not 0 < args.judge_weight <= 1:
+            parser.error("steps, epochs, draws, learning rate and judge weight must be positive")
+        if args.policy_passes < 2 or not 0 < args.ripo_delta < float("inf"):
+            parser.error("RIPO requires at least two policy passes and a finite positive clipping parameter")
     if "MLQ_JOB_ID" not in os.environ:
         parser.error("training and evaluation require an admitted mlq GPU job")
     use_expandable_segments()

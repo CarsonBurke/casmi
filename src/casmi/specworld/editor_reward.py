@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 import numpy as np
@@ -98,8 +99,34 @@ def judge_draw_posterior(
     return posterior.gather(-1, draw_to_bag.clamp_min(0)).masked_fill(draw_to_bag < 0, 0.0)
 
 
-def editor_policy_loss(
-    log_probs: torch.Tensor,
+def maxrl_credit(success: torch.Tensor) -> torch.Tensor:
+    """MaxRL Eq. 9. Average successful latent paths, with zero credit on an all-miss group."""
+    return success.float() / success.sum(dim=-1, keepdim=True).clamp_min(1)
+
+
+def ripo_surrogate(
+    log_probs: torch.Tensor, behavior_log_probs: torch.Tensor, credit: torch.Tensor, delta: float,
+) -> torch.Tensor:
+    """RIPO Eq. 11/15 over one categorical editor action per draw."""
+    if not 0 < delta < math.inf:
+        raise ValueError("RIPO delta must be finite and positive")
+    if (log_probs.shape != behavior_log_probs.shape or log_probs.shape != credit.shape
+            or log_probs.device != behavior_log_probs.device or log_probs.device != credit.device):
+        raise ValueError("RIPO log probabilities and credit must align")
+    credit = credit.detach()
+    used = credit.ne(0)
+    old = behavior_log_probs.detach().float().masked_fill(~used, 0)
+    log_ratio = log_probs.float().masked_fill(~used, 0) - old
+    log_epsilon = 0.5 * (math.log(delta) - old)
+    # Evaluate min(ratio * credit, clipped_ratio * credit) in log-ratio
+    # space. For a negative coefficient the lower boundary is the active one.
+    upper = torch.logaddexp(torch.zeros_like(log_epsilon), log_epsilon)
+    lower = (-log_epsilon.clamp_max(0).expm1()).log()
+    pessimistic = torch.where(credit > 0, torch.minimum(log_ratio, upper), torch.maximum(log_ratio, lower))
+    return pessimistic.exp() * credit
+
+
+def editor_policy_credit(
     rewards: torch.Tensor,
     *,
     active: torch.Tensor | None = None,
@@ -110,35 +137,29 @@ def editor_policy_loss(
     candidate_valid: torch.Tensor | None = None,
     judge_weight: float = 0.0,
 ) -> torch.Tensor:
-    """On-policy normalized group REINFORCE plus optional exact-hit judge preference.
+    """Freeze MaxRL exact-hit and chemistry auxiliary coefficients for one rollout group.
 
-    Use live trajectory log probabilities and fixed chemical rewards from the same sampled group.
-    Reserve `active=False` for padding, leaving sampled invalid draws active. The auxiliary term
-    weights each eligible exact hit individually by its detached judge posterior. It provides
-    no positive score to wrong decoys and preserves the raw chemistry reward for every draw.
+    Exact-hit credit is the uncentered MaxRL estimator at order G. The repeat
+    and invalid penalties and the detached judge preference have separate
+    per-draw normalization. Every query retains equal weight in the reduction.
     """
-    if log_probs.ndim != 2 or log_probs.shape != rewards.shape or not all(log_probs.shape):
-        raise ValueError("log_probs and rewards must share nonempty shape (B, G)")
-    if rewards.device != log_probs.device:
-        raise ValueError("log_probs and rewards must be on the same device")
-    if not 0.0 <= judge_weight <= 1.0:
+    if rewards.ndim != 2 or not all(rewards.shape):
+        raise ValueError("rewards must have nonempty shape (B, G)")
+    if not 0 <= judge_weight <= 1:
         raise ValueError("judge_weight must be in [0, 1]")
     if active is None:
-        active = torch.ones_like(log_probs, dtype=torch.bool)
-    elif active.shape != log_probs.shape or active.device != log_probs.device or active.dtype != torch.bool:
+        active = torch.ones_like(rewards, dtype=torch.bool)
+    elif active.shape != rewards.shape or active.device != rewards.device or active.dtype != torch.bool:
         raise ValueError("active must align with the rollout tensor as a boolean mask")
 
-    weights = active.sum(-1, keepdim=True).clamp_min(1)
-    reward = rewards.detach().float().masked_fill(~active, 0.0)
-    centered = (reward - reward.sum(-1, keepdim=True) / weights).masked_fill(~active, 0.0)
-    advantage = centered / ((centered.square().sum(-1, keepdim=True) / weights).sqrt() + 1e-6)
+    reward = rewards.detach().float().masked_fill(~active, 0)
+    success = reward.eq(1)
+    auxiliary = reward.clamp_max(0)
     if judge_weight:
         if judge is None or draw_to_bag is None or draw_keys is None or bag_keys is None or candidate_valid is None:
             raise ValueError("judge weighting requires the joint output, candidate mask, keys, and rollout mapping")
-        if draw_to_bag.shape != log_probs.shape or draw_to_bag.device != log_probs.device:
+        if draw_to_bag.shape != rewards.shape or draw_to_bag.device != rewards.device:
             raise ValueError("judge rollout indices must align with trajectory log probabilities")
         posterior = judge_draw_posterior(judge, draw_to_bag, draw_keys, bag_keys, candidate_valid)
-        verified_truth = (reward == 1.0) & active
-        advantage = advantage + judge_weight * posterior.masked_fill(~verified_truth, 0.0)
-    safe_log_probs = log_probs.float().masked_fill(~active, 0.0)
-    return -(safe_log_probs * advantage).sum() / active.sum().clamp_min(1)
+        auxiliary = auxiliary + judge_weight * posterior.masked_fill(~success, 0)
+    return maxrl_credit(success) + auxiliary / active.sum(dim=-1, keepdim=True).clamp_min(1)
