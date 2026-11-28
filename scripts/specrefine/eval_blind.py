@@ -104,9 +104,7 @@ def np_menu(name, pack, roster, source, scans, bank, neighbors, path):
              for rank, (formula, _) in enumerate(choices, 1)],
             schema=["qid", "formula_rank", "formula"], orient="row",
         )
-    menus = roster.select("qid").join(
-        menu.sort("formula_rank").group_by("qid").agg("formula"), on="qid", maintain_order="left",
-    ).sort("qid")
+    menus = menu.sort("formula_rank").group_by("qid").agg("formula").sort("qid")
     menus.write_parquet(path)
     return menus
 
@@ -148,9 +146,10 @@ def draw_np(args, name):
         receipt.write(menu_receipt, receipt.receipt(stamp, {"ranks": 3}) | {
             "menu": receipt.file_digest(menu_path),
         })
+    if menus.join(roster.select("qid"), on="qid", how="anti").height:
+        raise ValueError("frozen formula menu contains queries outside the signed roster")
+    menus = roster.select("qid").join(menus, on="qid", how="left", validate="1:1", maintain_order="left")
     qids = menus["qid"].to_numpy()
-    if not np.array_equal(qids, roster["qid"].to_numpy()):
-        raise ValueError("frozen formula menu differs from the signed roster")
     menu = [m if m is not None else [] for m in menus["formula"].to_list()]
     active = np.asarray([i for i, (m, rows) in enumerate(zip(menu, scans, strict=True)) if m and len(rows)])
     if not len(active):
