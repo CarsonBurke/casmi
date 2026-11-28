@@ -19,6 +19,9 @@ from dataclasses import dataclass
 
 import torch
 
+from casmi.molstore import MAX_K
+from casmi.specworld.fragment_geometry import CUT_EDGE_WIDTH, PARENT_WIDTH
+
 
 def _tensor(value: torch.Tensor, shape: tuple[int, ...], name: str, dtype: torch.dtype | None = None) -> None:
     if value.shape != shape:
@@ -63,9 +66,14 @@ class MolBatch:
       atom_mask:  (B, K, A)      bool valid atom mask
       bond_type:  (B, K, A, A)   int64 bond/distance code matrix (0 = no bond)
       wl_hash:    (B, K, A, R)   int64 canonical WL radius-0..R-1 local environment hashes
-      frag_mask:  (B, K, F, A)   bool atom membership for up to F 2-cut subgraphs (optional)
+      frag_mask:  (B, K, F, A)   bool atom membership for up to F packed subgraphs (optional)
       frag_mass:  (B, K, F)      float64/float32 exact monoisotopic fragment mass (optional)
       frag_valid: (B, K, F)      bool valid fragment mask (optional)
+      frag_cuts:  (B, K, F)      int8 native cut count (-1 for pad)
+      frag_formula: (B, K, F)    int32 molecule-local subformula group (-1 for pad)
+      frag_cut_edges: (B, K, F, MAX_K, 5) int16 (endpoints, order, conjugation, ring) per cut
+      frag_parent: (B, K, F, 4)  int16 closest strict supersets using no more cuts (-1 if absent)
+      frag_complement: (B,K,F)   int16 exact complement slot (-1 if absent)
       cand_valid: (B, K)         bool valid candidate mask
       formula_id: (B, K)         int64 per-query same-formula group id (-1 for pad)
       source_feat:(B, K, 3)      float32 strictly separated source indicators [is_db, is_np_db, log1p_curated_dbs]
@@ -81,6 +89,11 @@ class MolBatch:
     frag_mass: torch.Tensor | None = None
     frag_valid: torch.Tensor | None = None
     source_feat: torch.Tensor | None = None
+    frag_cuts: torch.Tensor | None = None
+    frag_formula: torch.Tensor | None = None
+    frag_cut_edges: torch.Tensor | None = None
+    frag_parent: torch.Tensor | None = None
+    frag_complement: torch.Tensor | None = None
 
     def validate(self) -> None:
         b, k, a = self.atom_mask.shape
@@ -92,8 +105,9 @@ class MolBatch:
         _tensor(self.formula_id, (b, k), "formula_id", torch.int64)
         if self.source_feat is not None:
             _tensor(self.source_feat, (b, k, 3), "source_feat")
+        geometry = (self.frag_cuts, self.frag_formula, self.frag_cut_edges, self.frag_parent, self.frag_complement)
         if self.frag_mask is None:
-            if self.frag_mass is not None or self.frag_valid is not None:
+            if self.frag_mass is not None or self.frag_valid is not None or any(x is not None for x in geometry):
                 raise ValueError("fragment metadata requires frag_mask")
             return
         f = self.frag_mask.size(-2)
@@ -102,6 +116,14 @@ class MolBatch:
             _tensor(self.frag_mass, (b, k, f), "frag_mass")
         if self.frag_valid is not None:
             _tensor(self.frag_valid, (b, k, f), "frag_valid", torch.bool)
+        if any(x is not None for x in geometry):
+            if any(x is None for x in geometry):
+                raise ValueError("cut and cascade geometry must be supplied together")
+            _tensor(self.frag_cuts, (b, k, f), "frag_cuts", torch.int8)
+            _tensor(self.frag_formula, (b, k, f), "frag_formula", torch.int32)
+            _tensor(self.frag_cut_edges, (b, k, f, MAX_K, CUT_EDGE_WIDTH), "frag_cut_edges", torch.int16)
+            _tensor(self.frag_parent, (b, k, f, PARENT_WIDTH), "frag_parent", torch.int16)
+            _tensor(self.frag_complement, (b, k, f), "frag_complement", torch.int16)
 
 
 @dataclass(frozen=True)
@@ -164,6 +186,7 @@ class SpecAnalogBatch:
       analog_h_atom:  (B, L, A_a, D) optional cached MolTrunk atom states of the L analogs
       analog_atom_mask:(B, L, A_a) optional valid atom mask for analogs
       analog_adduct:   (B, L)     optional same-vocabulary adduct ID (-1 for pad)
+      scan_domain:    (B, S_max)   optional int64 acquisition domain for mass calibration
     """
 
     peak_mz: torch.Tensor
@@ -181,6 +204,7 @@ class SpecAnalogBatch:
     analog_h_atom: torch.Tensor | None = None
     analog_atom_mask: torch.Tensor | None = None
     analog_adduct: torch.Tensor | None = None
+    scan_domain: torch.Tensor | None = None
 
     def validate(self) -> None:
         b, p = self.peak_mz.shape
@@ -193,6 +217,8 @@ class SpecAnalogBatch:
         _tensor(self.scan_ce, (b, s, 3), "scan_ce")
         _tensor(self.scan_pmz, (b, s), "scan_pmz")
         _tensor(self.scan_polarity, (b, s), "scan_polarity", torch.int64)
+        if self.scan_domain is not None:
+            _tensor(self.scan_domain, (b, s), "scan_domain", torch.int64)
         if p and not s:
             raise ValueError("peaks require at least one scan")
         required = (self.analog_peak_int, self.analog_pmz, self.analog_valid)

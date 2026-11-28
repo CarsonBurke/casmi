@@ -4128,7 +4128,7 @@ its ranks and graph addresses. No generated structures from these panels enter f
 
 `data/tmp/specworld_physics_20261127/` holds the 27 kB GPU profile
 and 871 kB fit checkpoint and receipt. Build with
-`python -m scripts.specworld.train_physics`. The isolated adapter fit
+`python -m scripts.specworld.train_physics` at `59766e94`. The isolated adapter fit
 uses 48,000 measured owner visits from the signed V4 role set.
 `scripts.specworld.physics_data` reads existing packed graph, exact
 formula, 0–2-cut fragment and raw acquisition arrays. It creates no
@@ -4168,3 +4168,28 @@ scores, exact-only and hybrid reads, and the .095 swap gate.
 ### SpecWorld Core centered learning gate
 
 `data/tmp/specworld_core_centered_20261127/` retains the 500-update signed role and initialization audit report `probe/train.json` (about 36 KiB), the usage receipt and digests. `scripts.specworld.train_stage1 --arm centered --probe` built the report. There is no persistent reference cache, EMA or held score tape from this failed gate. [Record](experiments/2026-11-27_specworld_core-centered.md)
+
+### SpecWorld HybridFragPhysics shared-trunk assay
+
+`data/tmp/specworld_physics_v2_20261127/` holds two sampled GPU profiles
+(30 KiB apiece), the full signed owner fit with a 25.3 MiB EMA and
+`fit.json`, and five-panel score and query tables with `report.json`
+(16.6 MiB). Build and replay with
+`python -m scripts.specworld.train_physics` at `756299ad`. The fit visits 240,400
+measured owners. The replay covers 464,268 drawings and 1,750,180
+physical candidate–scan pairs. It uses the existing signed packed
+graph, raw acquisition and peak-feature arrays. The experiment writes
+no new molecular or spectral cache.
+[Experiment record](experiments/2026-11-27_specworld_physics-v2.md)
+
+### SpecWorld HybridFragPhysics cut-cascade assay
+
+`data/tmp/specworld_physics_v3_20261127/` holds the 32 KiB
+`profile-shared` report, 28 MiB signed fit, and 17 MiB score and query
+tables for the five held panels. Build and replay with
+`python -m scripts.specworld.train_physics`. The fit uses 240,400 signed
+owner acquisitions and the replay covers 464,268 drawings and
+1,750,180 physical candidate–scan pairs. The 0–3-cut geometry is derived
+in bounded memory from existing packed fragment, cut-bond, formula and
+bond-chemistry arrays. No persistent fragment cache is added.
+[Experiment record](experiments/2026-11-27_specworld_physics-v3.md)

@@ -1,4 +1,5 @@
-from dataclasses import replace
+from dataclasses import fields, replace
+from pathlib import Path
 
 import pytest
 import torch
@@ -310,3 +311,29 @@ def test_default_confidence_has_one_exact_projection():
     loss = complex_judge_loss(out, mol.cand_valid, perm=out)
     loss.backward()
     assert exact_judge.confidence.weight.grad.abs().sum() > 0.
+
+
+def test_compact_component_wrong_views_preserve_judge_loss(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from scripts.specworld.train_judge import JudgeBatch, Objective
+
+    model, mol, spec, phys = _fixture()
+    keep = mol.cand_valid.clone()
+    keep[1, 0] = False
+    correct = torch.arange(keep.shape[1]).eq(1).expand_as(keep)
+    wrong_valid = torch.zeros_like(keep)
+    wrong_valid[1] = True
+    wrong_spec = replace(spec, h_peak=spec.h_peak.flip(1))
+    wrong_phys = replace(phys, peak_residual=phys.peak_residual.flip(-1))
+    source = torch.zeros(*keep.shape, 3)
+    full = JudgeBatch(mol, spec, phys, correct, mol.cand_valid, source, wrong_spec, wrong_phys, wrong_valid)
+    compact = replace(full, wrong_rows=torch.tensor([1]), wrong_valid=wrong_valid[1:])
+    compact = replace(compact, **{
+        attr: replace(view, **{field.name: getattr(view, field.name)[1:] for field in fields(view)
+                              if getattr(view, field.name) is not None})
+        for attr, view in (("wrong_spec", wrong_spec), ("wrong_physics", wrong_phys))
+    })
+    obj = Objective(model, pair_weight=.5)
+    full_loss = obj(full, keep, correct)
+    loss = obj(compact, keep, correct)
+    torch.testing.assert_close(loss, full_loss, atol=1e-7, rtol=1e-6)

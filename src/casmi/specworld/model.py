@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
-from dataclasses import replace
+from dataclasses import fields, replace
 from typing import Protocol
 
 import torch
@@ -29,6 +29,8 @@ from casmi.specworld.physics import HybridFragPhysics, PhysicsChemistry, physics
 from casmi.specworld.retrieve import retrieval_loss, retrieve
 from casmi.specworld.trunk import MolTrunk, SpecAnalogTrunk
 
+DEFAULT_CONFIG = SpecWorldConfig()
+
 
 class EditorProtocol(Protocol):
     """Sample detached proposals from the shared spectrum, seed, and physics states."""
@@ -48,20 +50,10 @@ class NoOpEditor(nn.Module):
 
 def _gather_candidates_molbatch(batch: MolBatch, idx: torch.Tensor) -> MolBatch:
     """Gather top-K candidates `(B, K_sel)` along candidate axis `K`."""
-    b, k_sel = idx.shape
+    b = idx.shape[0]
     b_idx = torch.arange(b, device=idx.device)[:, None]
-    return MolBatch(
-        atom_feat=batch.atom_feat[b_idx, idx],
-        atom_mask=batch.atom_mask[b_idx, idx],
-        bond_type=batch.bond_type[b_idx, idx],
-        wl_hash=batch.wl_hash[b_idx, idx],
-        cand_valid=batch.cand_valid[b_idx, idx],
-        formula_id=batch.formula_id[b_idx, idx],
-        frag_mask=batch.frag_mask[b_idx, idx] if batch.frag_mask is not None else None,
-        frag_mass=batch.frag_mass[b_idx, idx] if batch.frag_mass is not None else None,
-        frag_valid=batch.frag_valid[b_idx, idx] if batch.frag_valid is not None else None,
-        source_feat=batch.source_feat[b_idx, idx] if batch.source_feat is not None else None,
-    )
+    return replace(batch, **{f.name: value[b_idx, idx] for f in fields(batch)
+                            if (value := getattr(batch, f.name)) is not None})
 
 
 def _gather_candidates_molstate(state: MolState, idx: torch.Tensor) -> MolState:
@@ -246,6 +238,7 @@ class SpecWorld(nn.Module):
             mol_batch.frag_mask,
             mol_batch.frag_valid,
             chemistry=chemistry,
+            geometry=mol_batch,
         )
         src = mol_batch.source_feat if use_source_prior else None
         judge_out = self.judge(mol_state, spec_state, phys_out, source_feat=src)
@@ -383,13 +376,13 @@ def specworld_joint_loss(
     # 2) Module 2 HybridFragPhysics + SwapGuard (call physics directly — never double-run ComplexJudge!)
     phys_real = model.physics(
         mol_state, spec_state, mol_batch.frag_mass, mol_batch.frag_mask, mol_batch.frag_valid,
-        chemistry=chemistry,
+        chemistry=chemistry, geometry=mol_batch,
     )
     phys_wrong = None
     if wrong_spec_state is not None and wrong_chemistry is not None:
         phys_wrong = model.physics(
             mol_state, wrong_spec_state, mol_batch.frag_mass, mol_batch.frag_mask, mol_batch.frag_valid,
-            chemistry=wrong_chemistry,
+            chemistry=wrong_chemistry, geometry=mol_batch,
         )
     p_losses = physics_loss(
         phys_real, phys_wrong, mol_state.cand_valid, truth_idx, wrong_valid=wrong_valid, swap_weight=swap_weight
