@@ -719,10 +719,11 @@ class GpuFpStore:
         off_np = np.load(fp_dir / "off.npy")
 
         # Stream directly to GPU in <=128 MB chunks so host anon never spikes by 4.6 GB!
-        self.idx = torch.empty(len(idx_np), dtype=torch.uint16, device=device)
+        # Store uint16 bitwise as int16 (CUDA supports int16 indexing; mask & 0xFFFF recovers exact 0..65535).
+        self.idx = torch.empty(len(idx_np), dtype=torch.int16, device=device)
         for a in range(0, len(idx_np), chunk_elems):
             b = min(a + chunk_elems, len(idx_np))
-            self.idx[a:b].copy_(torch.from_numpy(np.array(idx_np[a:b], copy=True)), non_blocking=True)
+            self.idx[a:b].copy_(torch.from_numpy(np.array(idx_np[a:b], copy=True).view(np.int16)), non_blocking=True)
         self.val = torch.empty(len(val_np), dtype=torch.uint8, device=device)
         for a in range(0, len(val_np), chunk_elems):
             b = min(a + chunk_elems, len(val_np))
@@ -744,7 +745,7 @@ class GpuFpStore:
         ar_n = torch.arange(uids.shape[0], device=self.device, dtype=torch.long)
         fp_row = torch.repeat_interleave(ar_n, lens)
         pos = torch.arange(tot, device=self.device, dtype=torch.long) + torch.repeat_interleave(starts - off_out, lens)
-        return self.idx[pos].to(torch.int64), self.val[pos], fp_row
+        return self.idx[pos].to(torch.int64) & 0xFFFF, self.val[pos], fp_row
 
 
 def pack_bienc_molecules(
