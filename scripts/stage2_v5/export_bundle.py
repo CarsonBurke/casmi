@@ -17,12 +17,14 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
+from typing import TYPE_CHECKING
 
 import lightgbm as lgb
 import numpy as np
 import polars as pl
 
 from casmi import compile_cache, receipt, usage
+from casmi.stage2_v5.features import masked_graph_features
 from casmi.stage2_v5.serve import Stage2V5Ranker, export_stage2_bundle, validate_kaggle_safe_spec
 from scripts.frontier_autopsy.ranking import Layout, values
 from scripts.stage2_v5.features import (
@@ -49,6 +51,9 @@ from scripts.stage2_v5.train_eval import (
     _member_truth_queries,
     _query_groups,
 )
+
+if TYPE_CHECKING:
+    from casmi.isoformer.fp_sidecar import FpSidecar
 
 
 @dataclass(frozen=True)
@@ -114,6 +119,7 @@ def fit_full_booster(
     use_nnp = arm != "noprov" and non_np_share > 0.0
     use_wd = writer_drop_share > 0.0
     member_q = _member_truth_queries(rows, q_idx, n_q) if use_nnp else np.zeros(n_q, dtype=bool)
+    wd_graph = masked_graph_features(cache, floors) if use_wd else None
 
     X_parts: list[np.ndarray] = [X[tr_ix]]
     y_parts: list[np.ndarray] = [y_all[tr_ix]]
@@ -124,7 +130,8 @@ def fit_full_booster(
         w_orig = np.where(member_q[q_idx[tr_ix]], 1.0 - non_np_share, 1.0) if use_nnp else np.ones(len(tr_ix), dtype=np.float64)
         w_parts: list[np.ndarray] = [w_orig * (1.0 - writer_drop_share) if use_wd else w_orig]
         if use_wd:
-            X_parts.append(drop_writer_features(X[tr_ix], spec))
+            graph = wd_graph[tr_ix] if wd_graph is not None else None
+            X_parts.append(drop_writer_features(X_parts[0], spec, graph=graph))
             y_parts.append(y_all[tr_ix])
             g_parts.append(tr_groups)
             w_parts.append(w_orig * writer_drop_share)
@@ -137,7 +144,8 @@ def fit_full_booster(
             g_parts.append(mem_groups)
             w_parts.append(w_copy * (1.0 - writer_drop_share) if use_wd else w_copy)
             if use_wd:
-                X_parts.append(drop_writer_features(X_cl, spec))
+                graph = wd_graph[mem_ix] if wd_graph is not None else None
+                X_parts.append(drop_writer_features(X_cl, spec, graph=graph))
                 y_parts.append(y_all[mem_ix])
                 g_parts.append(mem_groups)
                 w_parts.append(w_copy * writer_drop_share)
@@ -172,6 +180,7 @@ def verify_exported_bundle(
     eval_queries: pl.DataFrame,
     *,
     seed: int = 0,
+    fp_sidecar: FpSidecar | None = None,
 ) -> dict:
     """Verify round-trip load, bit-exact parity, row/query shuffle invariance, and mask_writer finiteness."""
     rows_s = eval_rows.sort("qid", "ik14")
@@ -179,29 +188,43 @@ def verify_exported_bundle(
     if spec.include_shelf_flag and "in_k128" not in rows_s.columns:
         rows_s = rows_s.with_columns(pl.lit(1.0).alias("in_k128"))
 
+    ranker = Stage2V5Ranker(bundle_dir)
+    reference_rows = rows_s
+    if ranker.uses_graph:
+        if fp_sidecar is None:
+            raise ValueError("graph bundle verification requires a packed fingerprint sidecar")
+        from casmi.stage2_v5.consensus_panel import attach_consensus
+
+        reference_rows = attach_consensus(
+            rows_s, sidecar=fp_sidecar, swap_clean=spec.swap_clean, include_writer_mask=True,
+        )
+    cache = PanelFeatureCache.from_panel(reference_rows, queries_s)
     X_ref, built_spec = build_features(
-        rows_s,
+        reference_rows,
         queries_s,
         floors,
         arm=spec.arm,
         include_s1=spec.include_s1,
         include_shelf_flag=spec.include_shelf_flag,
         swap_clean=spec.swap_clean,
+        cache=cache,
     )
     assert built_spec.names == spec.names
     expected = np.asarray(booster.predict(X_ref), dtype=np.float64)
-    expected_mw = np.asarray(booster.predict(drop_writer_features(X_ref, spec)), dtype=np.float64)
+    graph = masked_graph_features(cache, floors)
+    expected_mw = np.asarray(booster.predict(drop_writer_features(X_ref, spec, graph=graph)), dtype=np.float64)
 
-    ranker = Stage2V5Ranker(bundle_dir)
-    got = ranker.score_frame(rows_s, queries_s, mask_writer=False)
-    got_mw = ranker.score_frame(rows_s, queries_s, mask_writer=True)
+    got = ranker.score_frame(rows_s, queries_s, mask_writer=False, fp_sidecar=fp_sidecar)
+    got_mw = ranker.score_frame(rows_s, queries_s, mask_writer=True, fp_sidecar=fp_sidecar)
     np.testing.assert_allclose(got, expected, rtol=1e-7, atol=1e-7)
     np.testing.assert_allclose(got_mw, expected_mw, rtol=1e-7, atol=1e-7)
 
     rng = np.random.default_rng(seed)
     r_perm = rng.permutation(len(rows_s))
     q_perm = rng.permutation(len(queries_s))
-    got_shuf = ranker.score_frame(rows_s[r_perm.tolist()], queries_s[q_perm.tolist()], mask_writer=False)
+    got_shuf = ranker.score_frame(
+        rows_s[r_perm.tolist()], queries_s[q_perm.tolist()], fp_sidecar=fp_sidecar,
+    )
     np.testing.assert_allclose(got_shuf, expected[r_perm], rtol=1e-7, atol=1e-7)
     assert np.isfinite(got).all() and np.isfinite(got_mw).all()
 

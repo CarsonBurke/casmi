@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import lightgbm as lgb
 import numpy as np
@@ -19,12 +20,16 @@ import polars as pl
 from casmi import receipt
 from casmi.stage2_v5.features import (
     ARMS,
+    GRAPH_PREFIX,
     FeatureSpec,
     PanelFeatureCache,
     SpreadFloors,
     build_features,
     drop_writer_features,
 )
+
+if TYPE_CHECKING:
+    from casmi.isoformer.fp_sidecar import FpSidecar
 
 STAGE2_FORMAT = "casmi-stage2-v52-serving-v1"
 REGISTRY_FORMAT = "casmi-active-v7-engines-v1"
@@ -124,7 +129,14 @@ class Stage2V5Ranker:
         if tuple(self.booster.feature_name()) != self.spec.names:
             raise ValueError("LightGBM booster feature names differ from signed FeatureSpec")
 
-    def score_frame(self, rows: pl.DataFrame, queries: pl.DataFrame, *, mask_writer: bool = False) -> np.ndarray:
+    @property
+    def uses_graph(self) -> bool:
+        return any(name.startswith(GRAPH_PREFIX) for name in self.spec.names)
+
+    def score_frame(
+        self, rows: pl.DataFrame, queries: pl.DataFrame, *,
+        mask_writer: bool = False, fp_sidecar: FpSidecar | None = None,
+    ) -> np.ndarray:
         """Build exact Stage2-v5.2 features using bound `SpreadFloors` and predict ranker scores.
 
         Safe against unsorted `rows` or unsorted `queries`: sorts stably by `qid` internally and restores
@@ -133,9 +145,18 @@ class Stage2V5Ranker:
         if rows.is_empty():
             return np.empty(0, dtype=np.float64)
         q_sorted = queries.sort("qid")
-        indexed = rows.with_row_index("__orig_idx__").sort("qid", maintain_order=True)
+        sort_keys = ["qid", "ik14"] if self.uses_graph else ["qid"]
+        indexed = rows.with_row_index("__orig_idx__").sort(*sort_keys, maintain_order=True)
         orig_idx = indexed["__orig_idx__"].to_numpy()
         r_sorted = indexed.drop("__orig_idx__")
+        if self.uses_graph:
+            if fp_sidecar is None:
+                raise ValueError("Stage2 structural consensus requires a packed fingerprint sidecar")
+            from casmi.stage2_v5.consensus_panel import attach_consensus
+
+            r_sorted = attach_consensus(
+                r_sorted, sidecar=fp_sidecar, swap_clean=self.spec.swap_clean, mask_writer=mask_writer,
+            )
         cache = PanelFeatureCache.from_panel(r_sorted, q_sorted)
         X, built_spec = build_features(
             r_sorted,

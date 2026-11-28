@@ -342,3 +342,44 @@ def test_export_bundle_roundtrip_parity_and_shuffle_invariance(tmp_path: Path) -
         assert ver["mask_writer_bitexact"] is True
         assert ver["zero_pc_sids"] is True
         assert ver["eval_mrr"] > 0.75
+
+
+def test_graph_bundle_uses_packed_fingerprints_and_masks_writer(tmp_path: Path) -> None:
+    from casmi.isoformer.fp_sidecar import FORMAT, FpSidecar
+    from casmi.stage2_v5.consensus_panel import GRAPH_COLUMNS, attach_consensus
+    from casmi.stage2_v5.serve import Stage2V5Ranker, export_stage2_bundle
+    from scripts.stage2_v5.export_bundle import fit_full_booster, verify_exported_bundle
+
+    rows, queries = _synthetic_panel(n_queries=12, n_cands=10, seed=25)
+    rows = rows.with_row_index("row").drop("pc_sids")
+    fp_dir = tmp_path / "fps"
+    fp_dir.mkdir()
+    (fp_dir / "manifest.json").write_text(f'{{"format":"{FORMAT}","fp_dim":7168}}')
+    mol_rows = np.arange(len(rows), dtype=np.int32)
+    fp_idx = np.column_stack([mol_rows % 3, 10 + mol_rows % 5]).astype(np.uint16).ravel()
+    np.save(fp_dir / "row_to_local.npy", mol_rows)
+    np.save(fp_dir / "fp_idx.npy", fp_idx)
+    np.save(fp_dir / "fp_val.npy", np.ones(len(fp_idx), dtype=np.uint8))
+    np.save(fp_dir / "fp_off.npy", np.arange(0, len(fp_idx) + 1, 2, dtype=np.int64))
+    fp = FpSidecar(fp_dir)
+
+    featured = attach_consensus(rows, sidecar=fp, swap_clean=False, include_writer_mask=True)
+    assert featured.filter(pl.col("in_k128") == 0)[GRAPH_COLUMNS[0]].is_nan().all()
+    assert featured.filter(pl.col("in_k128") > 0)["graph_delta_writer"].abs().max() > 0
+    assert featured.filter(pl.col("in_k128") > 0)["masked_graph_delta_writer"].abs().max() == 0
+    reversed_graph = attach_consensus(rows.reverse(), sidecar=fp, swap_clean=False)
+    np.testing.assert_array_equal(featured.select(*GRAPH_COLUMNS), reversed_graph.select(*GRAPH_COLUMNS).reverse())
+
+    booster, spec, floors = fit_full_booster(
+        featured, queries, arm="noprov", include_s1=False, include_shelf_flag=True,
+        rounds=5, num_leaves=7, min_child_samples=3, lr=.1, threads=1, writer_drop_share=.5,
+    )
+    bundle = tmp_path / "bundle"
+    export_stage2_bundle(bundle, booster, spec, floors, tag="graph-fixture")
+    ranker = Stage2V5Ranker(bundle)
+    with pytest.raises(ValueError, match="packed fingerprint sidecar"):
+        ranker.score_frame(rows, queries)
+    verified = verify_exported_bundle(bundle, booster, spec, floors, rows, queries, fp_sidecar=fp)
+    assert verified["max_abs_diff"] == 0
+    assert verified["max_shuffle_diff"] == 0
+    assert verified["mask_writer_bitexact"]

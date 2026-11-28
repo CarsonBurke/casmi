@@ -25,6 +25,8 @@ import numpy as np
 import polars as pl
 
 ARMS = ("noprov", "nopop", "capped_prior")
+GRAPH_PREFIX = "graph_"
+MASK_PREFIX = "masked_"
 
 # Raw continuous engine scores that receive training-fold spread_floor standardization & within-query _pct ranks.
 ENGINE_STD_COLS = (
@@ -159,6 +161,8 @@ class PanelFeatureCache:
     acq_rows: dict[str, np.ndarray]
     flags: dict[str, np.ndarray]
     pop_raw: dict[str, np.ndarray]
+    graph: dict[str, np.ndarray]
+    graph_writer_masked: dict[str, np.ndarray]
 
     @classmethod
     def from_panel(cls, rows: pl.DataFrame, queries: pl.DataFrame) -> PanelFeatureCache:
@@ -195,6 +199,11 @@ class PanelFeatureCache:
             acq_rows=acq_rows,
             flags=flags,
             pop_raw=pop_raw,
+            graph={c: _col_f64(rows, c) for c in rows.columns if c.startswith(GRAPH_PREFIX)},
+            graph_writer_masked={
+                c.removeprefix(MASK_PREFIX): _col_f64(rows, c)
+                for c in rows.columns if c.startswith(MASK_PREFIX + GRAPH_PREFIX)
+            },
         )
 
 
@@ -237,10 +246,11 @@ def fit_spread_floors(
     """Compute per-engine median positive within-query std strictly over training queries."""
     if cache is None:
         cache = PanelFeatureCache.from_panel(rows, queries)
-    cols = ENGINE_STD_COLS + (S1_STD_COLS if include_s1 else ())
+    cols = ENGINE_STD_COLS + (S1_STD_COLS if include_s1 else ()) + tuple(cache.graph)
     floors = np.zeros(len(cols), dtype=np.float64)
+    channels = cache.raw_engines | cache.raw_s1 | cache.graph
     for i, col in enumerate(cols):
-        vals = cache.raw_engines[col] if col in cache.raw_engines else cache.raw_s1[col]
+        vals = channels[col]
         _, stds = _query_mean_std(vals, cache.q_idx, cache.n_q)
         pos = train_query_mask & (stds > 0.0)
         if np.any(pos):
@@ -358,7 +368,9 @@ def clear_np_db_features(X: np.ndarray, spec: FeatureSpec) -> np.ndarray:
     return Xc
 
 
-def drop_writer_features(X: np.ndarray, spec: FeatureSpec) -> np.ndarray:
+def drop_writer_features(
+    X: np.ndarray, spec: FeatureSpec, *, graph: np.ndarray | None = None,
+) -> np.ndarray:
     """Return a copy of X with all Writer channels masked (matching an all-NaN writer query identically)."""
     Xc = X.copy()
     zero_cols = set(WRITER_ZERO_MASK_COLS)
@@ -367,7 +379,22 @@ def drop_writer_features(X: np.ndarray, spec: FeatureSpec) -> np.ndarray:
             Xc[:, i] = 0.0
         elif name.startswith("writer_"):
             Xc[:, i] = np.nan
+    if graph is not None:
+        cols = [i for i, name in enumerate(spec.names) if name.startswith(GRAPH_PREFIX)]
+        Xc[:, cols] = graph
     return Xc
+
+
+def masked_graph_features(cache: PanelFeatureCache, floors: SpreadFloors) -> np.ndarray | None:
+    """Standardize the graph recomputed with Writer absent for augmentation."""
+    if not cache.graph:
+        return None
+    if cache.graph.keys() != cache.graph_writer_masked.keys():
+        raise ValueError("Writer dropout requires a graph computed with Writer scores masked")
+    return np.column_stack([
+        _standardize(cache.graph_writer_masked[name], cache.q_idx, cache.n_q, floors.floor_for(name))
+        for name in cache.graph
+    ]).astype(np.float32)
 
 
 def build_features(
@@ -619,6 +646,9 @@ def build_features(
         add("cap_formula_syn_sum", 0, np.log1p(_group_sum(cap_syn, fg_ids, n_fg)))
         add("cap_formula_syn_max", 1, _group_max(cap_syn, fg_ids, n_fg))
         add("cap_formula_lit_sum", 0, np.log1p(_group_sum(cap_lit, fg_ids, n_fg)))
+
+    for name, vals in cache.graph.items():
+        add(name, 0, _standardize(vals, q_idx, n_q, floors.floor_for(name)))
 
     names = tuple(c[0] for c in cols_list)
     mono = tuple(c[1] for c in cols_list)
