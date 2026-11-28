@@ -20,7 +20,20 @@ from casmi.specworld.fragment_reader import (
     mine_candidates,
 )
 from scripts.specworld.fragment_reader_roster import check_offsets
-from scripts.specworld.profile_fragment_reader import catalogue_debug_positions
+from scripts.specworld.profile_fragment_reader import (
+    ProfileShape,
+    catalogue_debug_positions,
+    mixed_debug_positions,
+)
+
+
+def test_combined_debug_selects_two_exclusive_rivals_per_source_per_owner():
+    flags = np.array([1, 7, 2, 4, 4, 1, 2, 3, 1, 2, 4, 1, 2, 4])
+    starts, counts = np.array([0, 7]), np.array([7, 7])
+    rows = mixed_debug_positions(flags, starts, counts, (1, 2, 4))
+    np.testing.assert_array_equal(rows, [[0, 2, 3, 4, 5, 6], [8, 9, 10, 11, 12, 13]])
+    with pytest.raises(ValueError, match="exclusive rivals"):
+        mixed_debug_positions(flags, starts, np.array([7, 6]), (1, 2, 4))
 
 
 def test_catalogue_debug_preserves_canonical_key_order_with_a_scored_tail():
@@ -98,6 +111,12 @@ def test_native_reader_gradients_and_padding(packed):  # noqa: F811
     items = [(0, [0, 1]), (1, [3]), (2, [6])]
     base = replace(_shape(store, spectra, items), peak_feats=N_PEAK_FEATURES)
     shape = ragged_of(base, store, spec, items)
+    qualified = ProfileShape(shape, 1, 4, 16, shape.peaks * ITEMS * 16, with_source_flags=True)
+    layout, size = qualified.layout()
+    assert all(layout[name] == field for name, field in shape.layout()[0].items())
+    staged = qualified.views(torch.zeros(size, dtype=torch.uint8))
+    staged["source_flags"][0] = torch.tensor([0, 1, 2, 4], dtype=torch.uint8)
+    assert staged["source_flags"].tolist() == [[0, 1, 2, 4]]
     buf = RaggedCollator(store, spec, shape)(np.array([0, 0, 1, 2]), np.array([0, 1, 3, 6]))["buf"]
     raw = shape.views(buf)
     peaks = int(raw["s_peaks"].sum())

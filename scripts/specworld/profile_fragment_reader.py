@@ -60,17 +60,21 @@ class ProfileShape:
     width: int
     hits: int
     windows: int
+    with_source_flags: bool = False
 
     def layout(self):
         q, k = self.owners, self.width
-        return batchbuf.layout(self.raw.fields() | {
+        fields = self.raw.fields() | {
             "annotations": (np.float32, (self.raw.upeaks, 2 * len(ELEMENTS) + 1)),
             "cell_right": (np.int32, (self.raw.spectra,)),
             "cell_wrong": (np.int32, (self.raw.spectra,)),
             "valid": (np.bool_, (q, k)),
             "wrong_valid": (np.bool_, (q, k)),
             "positive": (np.bool_, (q, k)),
-        })
+        }
+        if self.with_source_flags:
+            fields["source_flags"] = (np.uint8, (q, k))
+        return batchbuf.layout(fields)
 
     def views(self, buffer):
         return batchbuf.views(buffer, self.layout()[0])
@@ -96,6 +100,8 @@ def objective(reader, shape, values, *, mining=None, expected_rivals=None):
     valid = values["valid"]
     if mining is not None:
         sources, limits = mining
+        if sources is None:
+            sources = values["source_flags"]
         valid = mine_candidates(right, values["positive"], valid, sources, limits)
     if expected_rivals is not None:
         rivals = (valid & ~values["positive"]).sum(-1)
@@ -112,43 +118,84 @@ def catalogue_debug_positions(positions, ranks):
     return np.sort(np.take_along_axis(positions, order[:, [0, 1, 32]], axis=1), axis=-1)
 
 
+def mixed_debug_positions(flags, starts, counts, bits):
+    """Return two exclusive rivals per active source in canonical key order."""
+    picked = []
+    for start, count in zip(starts, counts, strict=True):
+        row = flags[start:start + count]
+        lanes = [np.flatnonzero(row == bit)[:2] for bit in bits]
+        if any(len(lane) != 2 for lane in lanes):
+            raise ValueError("mixed debug owner lacks a pair of exclusive rivals from each active source")
+        picked.append(start + np.sort(np.concatenate(lanes)))
+    return np.stack(picked)
+
+
 def shared_slates(out, folder, store, native_owners, allowed):
-    """Stage a bounded debug slice of one shared source using the drawing cache."""
+    """Stage a bounded debug slice from sealed proposals using the drawing cache."""
     roster = open_fold(Path("data"), folder, 0, development=True)
     stage = json.loads(check_unsealed(folder / "manifest.json").read_text())
-    name, = stage["sources"]
-    flag = POOLS[name]
-    if not (roster.negatives["source_flags"] == flag).all():
-        raise ValueError("shared debug slates require exactly one proposal source")
-    if name not in ("catalogue", "edits"):
-        raise ValueError("the signed native debug path supports catalogue and edit stages")
-    suffix = "/v7/fold0" if name == "catalogue" else "/edits-exact/fold-0"
+    sources = stage["sources"]
+    locations = {
+        "catalogue": ("/v7/fold0", "negatives.parquet"),
+        "writer": ("/writer/fold-0", "offers.parquet"),
+        "edits": ("/edits-exact/fold-0", "negatives.parquet"),
+    }
     producer = {}
-    for filename in ("manifest.json", "negatives.parquet"):
-        path, = (Path(p) for p in stage["inputs"] if p.endswith(f"{suffix}/{filename}"))
-        require_digest(check_unsealed(path), stage["inputs"][str(path)])
-        producer[filename] = stage["inputs"][str(path)]
-    pool_width = 40 if name == "catalogue" else 3
-    owners = (
-        roster.owners.filter(pl.col("negative_count") == pool_width)
-        .join(native_owners, on="qid", validate="1:1")
-        .filter(pl.col("qid").is_in(allowed.tolist())).sort("qid")
-    )
+    for name in sources:
+        suffix, table = locations[name]
+        producer[name] = {}
+        for filename in ("manifest.json", table):
+            path, = (Path(p) for p in stage["inputs"] if p.endswith(f"{suffix}/{filename}"))
+            require_digest(check_unsealed(path), stage["inputs"][str(path)])
+            producer[name][filename] = stage["inputs"][str(path)]
+
+    mixed = len(sources) > 1
+    source_mask = sum(POOLS[name] for name in sources)
+    owners = roster.owners.join(native_owners, on="qid", validate="1:1").filter(pl.col("qid").is_in(allowed.tolist()))
+    if mixed:
+        # Exercise one independent quota per source. Require two exclusive
+        # rivals in each source to make the expected selected count exact.
+        bits = [POOLS[name] for name in sources]
+        exclusive = roster.negatives.group_by("qid").agg(
+            (pl.col("source_flags") == bit).sum().alias(f"source_{bit}") for bit in bits
+        ).filter(pl.all_horizontal(pl.col(f"source_{bit}") >= 2 for bit in bits))
+        owners = owners.join(exclusive.select("qid"), on="qid", how="semi")
+    else:
+        if not (roster.negatives["source_flags"] == source_mask).all():
+            raise ValueError("single-source debug slate contains inconsistent proposal flags")
+        if "catalogue" in sources:
+            owners = owners.filter(pl.col("negative_count") == 40)
+        else:
+            owners = owners.filter(pl.col("negative_count") >= 3)
+    owners = owners.sort("qid")
     rows = owners["row"].to_numpy()
     owners = owners.filter(store.status[rows] == 0)
     rows = owners["row"].to_numpy()
     lengths = store.frag_off[rows + 1] - store.frag_off[rows]
     order = np.argsort(lengths, kind="stable")
-    width, tile_owners = 4, 16
+    width, tile_owners = (1 + 2 * len(sources) if mixed else 4), 16
     start = len(order) // 2
     pick = owners[order[start:start + 2 * tile_owners]]
     if len(pick) != 2 * tile_owners:
         raise ValueError("missing complete matched proposal debug bags")
-    positions = pick["negative_offset"].to_numpy().astype(np.int64)[:, None] + np.arange(pool_width)
-    if name == "catalogue":
+    starts = pick["negative_offset"].to_numpy().astype(np.int64)
+    n = pick["negative_count"].to_numpy().astype(np.int64)
+    if mixed:
+        positions = mixed_debug_positions(roster.negatives["source_flags"].to_numpy(), starts, n, bits)
+    elif "catalogue" in sources:
+        positions = starts[:, None] + np.arange(40)
         ranks = roster.negatives["catalogue_rank"].to_numpy()[positions]
         positions = catalogue_debug_positions(positions, ranks)
+    elif "writer" in sources:
+        ranks = roster.negatives["writer_rank"].to_numpy()
+        positions = np.stack([
+            start + np.sort(np.argsort(ranks[start:start + count], kind="stable")[:3])
+            for start, count in zip(starts, n, strict=True)
+        ])
+    else:
+        positions = starts[:, None] + np.arange(3)
     candidates = roster.negatives[positions.ravel()]
+    flags = np.pad(candidates["source_flags"].to_numpy().reshape(-1, width - 1), ((0, 0), (1, 0)))
     refs = []
     cache = mol_cache()
     generation = cache.generation()
@@ -167,10 +214,10 @@ def shared_slates(out, folder, store, native_owners, allowed):
     keys = np.column_stack((pick["truth_key"].to_numpy(), candidates["metric_key"].to_numpy().reshape(-1, width - 1)))
     tags = np.column_stack((pick["row"].to_numpy(), proposal_rows.reshape(-1, width - 1)))
     binding = roster.binding | {
-        "proposal_producer": producer, "source": name, "source_flag": flag, "truth_row_store": str(store.path),
+        "proposal_producer": producer, "source_flags": source_mask, "truth_row_store": str(store.path),
         "proposal_row_store": str(cache.root.resolve()), "proposal_row_generation": generation,
     }
-    return packed, rows, keys, tags, pick["qid"].to_numpy(), tile_owners, binding
+    return packed, rows, keys, tags, flags, pick["qid"].to_numpy(), tile_owners, binding
 
 
 def prepare(out, overflow=None, proposals=None):
@@ -180,12 +227,15 @@ def prepare(out, overflow=None, proposals=None):
     route = check_unsealed(root / "family-routes/manifest.json")
     slots, binding = open_v4_slots(root / "formula-recipients", route.parent, 0)
     proposal = None
+    flags = None
     repaired_count = 0
     overflow_stamp = None
     if proposals is not None:
         native_owners = source.members.select(qid="mol_id", row="row")
         allowed = slots["qid"].unique().sort().to_numpy()
-        store, rows, keys, native_rows, qids, owners, proposal = shared_slates(out, proposals, store, native_owners, allowed)
+        store, rows, keys, native_rows, flags, qids, owners, proposal = shared_slates(
+            out, proposals, store, native_owners, allowed,
+        )
         width = rows.shape[1]
         equal_formulas(store, rows, np.ones_like(rows, dtype=bool))
     else:
@@ -335,7 +385,7 @@ def prepare(out, overflow=None, proposals=None):
             right = torch.searchsorted(row_key, base + width_mz, right=True)
             total += int((right - left).sum())
         window_cap = max(window_cap, total)
-    spec = ProfileShape(replace(raw, edges=window_cap), owners, width, 1, window_cap)
+    spec = ProfileShape(replace(raw, edges=window_cap), owners, width, 1, window_cap, flags is not None)
     native_layout, native_bytes = raw.layout()
     combined, total_bytes = spec.layout()
     if any(combined[name] != field for name, field in native_layout.items()):
@@ -357,6 +407,8 @@ def prepare(out, overflow=None, proposals=None):
         views["valid"].fill_(True)
         views["positive"][:, 0] = True
         views["wrong_valid"].copy_(torch.from_numpy(wrong_valid))
+        if flags is not None:
+            views["source_flags"].copy_(torch.from_numpy(flags[i * owners:(i + 1) * owners]))
         for name, mask in (("right", ~swapped), ("wrong", swapped)):
             views[f"cell_{name}"].fill_(owners * width)
             views[f"cell_{name}"][:len(mol)].copy_(torch.from_numpy(np.where(mask, cells, owners * width)))
@@ -370,7 +422,7 @@ def prepare(out, overflow=None, proposals=None):
             "owner_ids": qids.tolist(), "candidate_rows": native_rows.tolist(), "candidate_keys": keys.tolist(),
             "acquisitions": bank.slots.select("qid", "condition_scan", "peak_scan").rows(),
             "overflow": overflow_stamp, "repaired_drawings": repaired_count,
-            "proposals": proposal, "proposal_source_flag": proposal["source_flag"] if proposal is not None else 1,
+            "proposals": proposal, "proposal_source_flag": proposal["source_flags"] if proposal is not None else 1,
             "max_full_peaks": maximum,
             "three_cut_slots": [
                 int((view["frag_cuts"][:int(view["m_frags"].sum())] == 3).sum())
