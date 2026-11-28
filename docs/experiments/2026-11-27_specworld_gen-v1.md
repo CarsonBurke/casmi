@@ -2,8 +2,8 @@
 date: 2026-11-27
 line: specworld
 arm: gen-v1
-status: running
-result: unknown
+status: completed
+result: Signed one-NFE CVAE reached held plateau at 133,600 updates (loss .512936), but blind R@16/@48 was 0/0 on W1 absent-disjoint (439), NP500 (500), and z_np (204), with 17/54,864 exact-formula-valid draws and 0.996–1.085 ms/query on 5090. Signed ledger has one issued fit positive and zero calibration positives.
 topics: writer, generation, training-recipe, metric-key, c3-absent-truth, eval-protocol
 scratch: data/tmp/specworld_generator_20261127
 ---
@@ -41,3 +41,31 @@ The fit continued in process at 24,000 updates when held loss reached 0.69869. A
 The first fit ended at 48,000 updates with held loss 0.60963 on 3,740 signed owners, down from 1.60984 at its first look. The plateau rule had zero stale looks at the boundary. It visited 1,535,265 training bags. Warm training medians were 11.13 ms device and 17.02 ms wall. The full phase used 1,007 CPU-s and peaked at 3.244 GiB host anon and 0.516 GiB reserved CUDA memory. The scope reported file-cache reclaim under the 5 GiB cap. The selected checkpoint digest starts with `388008d3a05e`. Job 28140 binds that checkpoint and its training report before constructing fresh optimizer moments. The 5 GiB host and 2 GiB VRAM declarations preserve the measured anonymous and context margins.
 
 The structural read will also compare nonempty Murcko scaffolds against all packed training drawings. The existing corpus representative archive covers all 236,660 fit owners, but a check found 38/1,024 scaffold disagreements between distinct packed and representative spellings. Use the archive only where spellings match, and the shared stereo-free Murcko cache for the rest. CPU job 28148 found 55,014 actual cache misses out of 222,731 differing spellings, with 1.11 GiB peak anon during the lookup. A 1,024-miss sample used 0.127 CPU-s, predicting 6.83 CPU-s of chemistry work for the remainder, plus I/O and reporting. The bounded editor comparison was verified against the complete blind roster by job 28115.
+
+### 2026-11-27: second continuation condition
+
+The best fixed-held loss reached 0.54691 at 90,400 updates, with another significant gain in that look. If the 96,000-update boundary leaves the registered plateau criterion open, use one further signed continuation of up to 48,000 updates with the same optimizer restart and minimum of 3,200 phase-local updates. The held protocol, learning rate, issuance protocol and blind panels stay fixed. For the 48,000 maximum, reuse the first-phase budget of up to approximately 832 device seconds plus held evaluations and the 5 GiB host, 2 GiB VRAM envelope. Keep blind sampling pending until selection.
+
+Job 28140 reached 96,000 cumulative updates with held loss 0.54194 and zero stale looks. This phase took 579 CPU-s. Warm device and wall medians were 6.36 and 8.69 ms, peak host anon was 3.089 GiB and peak CUDA reserved was 0.496 GiB. The selected checkpoint digest starts with `836acbdee6e4`. Job 28152 continues from that exact checkpoint and report under the registered rule.
+
+Job 28152 failed before its first update in Inductor's symbolic split. CPU replay 28153 found that this phase's first real batch has 32 rows and pads to 32 atom slots. Dynamo had treated the two sizes as the same symbol. The driver now marks batch axes dynamic independently of atom axes. Retry 28154 uses the exact same parent, draw order and schedule in a fresh output directory.
+
+### 2026-11-27: registered plateau and blind results (28154, 28157, 28162)
+
+Training stopped at 133,600 cumulative updates and 4,273,168 owner visits. The selected EMA reached held loss 0.512936, a 0.188% improvement from the last significant best of 0.513900 over four looks. This met the registered 0.2% threshold. The third phase used 434 CPU-s, with warm medians of 4.49 ms device and 6.09 ms wall, peak host anon 3.121 GiB, and peak CUDA reserve 0.535 GiB. The three training phases used 1,847 wall seconds in total. The selected checkpoint is `continue-2-retry/generator.pt` (SHA-256 `5ddfb15ba58e50e5a3056e545d1af6e2664c59882ca96d15055f7b3ea7636f65`).
+
+| Panel | Exact hits @16 / @48 | SFT hits @16 / @48 | Valid draws @16 / @48 | Mean unique valid keys @16 / @48 | Warm ms/query |
+|---|---:|---:|---:|---:|---:|
+| W1 absent-disjoint (439) | 0 / 0 | 239 / 283 | 3 / 9 | .00683 / .02050 | .996 |
+| NP500 (500) | 0 / 0 | 51 / 77 | 0 / 6 | 0 / .01200 | 1.085 |
+| z_np (204) | 0 / 0 | 2 / 3 | 0 / 2 | 0 / .00980 | 1.030 |
+
+At @48 the respective validity rates were .0427%, .0250% and .0204%. The paired 95% recall-difference intervals were [−.5900, −.4966] and [−.6879, −.6014] for W1 @16/@48, [−.1281, −.0760] and [−.1860, −.1220] for NP500, and [−.0245, 0] and [−.0343, 0] for z_np. Latency includes spectrum preparation, one shared-trunk encode, one batched decoder pass and chemical readout. Peak reserved CUDA memory was .303 GiB. The latency window ends before candidate graph packing and joint scoring. This hardware read covers an RTX 5090.
+
+All 17 valid blind draws fell outside the frozen editor's seed and action keys. The editor witness contained 97, 30 and 2 exact truths on W1, NP500 and z_np. Five W1 candidates and three NP500 candidates had Murcko scaffolds absent from their query's frozen analogs. Four W1 candidates and one NP500 candidate had scaffolds absent from all 236,660 packed training owners (114,566 distinct nonempty scaffolds). Both novelty reads produced zero exact hits. The CPU structural read used 23.65 CPU-s and 2.31 GiB peak anon.
+
+`read/generator-rollout-receipt.json` binds the checkpoint to `read/generator-rollouts.parquet` (SHA-256 `80efb5080567066998f0c7e0a5ff1f7550b847911922c4cae84972304bb38195`). The registered population yields 276,048 attempts, correcting the earlier arithmetic. The ledger includes 196,608 fit attempts with 112 valid and 107 issued keys across 70 prompts, and 24,576 calibration attempts with 24 valid and 18 issued keys across 11 prompts. There was one issued fit positive and zero calibration positives. This tape verifies the V4 handoff but does not supply enough positives for the intended confidence fit. Issuance drops repeats and blocked keys. No signed downstream DB slate was supplied for catalogue deduplication.
+
+### 2026-11-27: held diagnostic protocol
+
+Use 768 deterministic V4 held owners and their exact formulas. Compare rendering the packed target itself, one posterior-mean decode, and two independent prior draws per query under the unchanged renderer. Count disconnected, sanitizer, radical, formula, identity and valid outcomes together with exact-key hits, raw duplicate graphs and edge precision/recall. The floor is one shared spectrum encode, one posterior pass, a batched two-draw prior decode and at most 3,072 validations, about 0.93 TFLOP on the checked shapes. Admit under 3 GiB host, 1.5 GiB VRAM and two CPUs with priority 2. No blind read informs the failure diagnosis.

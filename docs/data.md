@@ -4093,9 +4093,17 @@ score and query tapes, produced by `python -m scripts.stage2_v6.diagnostics`.
 `profile/profile.json` is the warm 5090 update profile (about 30 KiB).
 `fit/{generator.pt,train.json}` holds the first phase's 19 MiB selected EMA and
 training receipt. A continuation binds that pair and records its own selected
-checkpoint and trajectory in `continue/`. These weights bind the decoder to the
+checkpoint and trajectory in `continue/` and `continue-2-retry/` (about 20 MiB
+each). These weights bind the decoder to the
 trained shared spectrum trunk. The builder is `scripts.specworld.train_generator`.
 It reads the measured V4 graph and spectrum arrays in place.
+
+`read/` (1.4 MiB) holds 276,048 raw draws keyed by split, qid and draw,
+4,608 signed training/calibration prompts, and the corresponding receipt
+and blind and novelty reports. `scripts.specworld.evaluate_generator` binds
+the exact checkpoint and ledger SHA-256. Judge-side consumers use issued
+rows keyed by split, qid, ik14 and key. The scaffold read extends the existing
+`murcko_stereo_free_v1` cache for missing packed training spellings.
 
 `prepared/{prepare.json,menus.parquet}` is the 1.7 MiB signed bounded editor
 comparison with up to four analogs and 128 actions per query. It carries 1,024
