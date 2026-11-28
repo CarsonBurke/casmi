@@ -11,6 +11,7 @@ from scripts.specworld.score_union_physics_v5 import (
     aggregate,
     bounded_chunks,
     h1_count_keys,
+    h1_order,
     h1_tables,
     pair_instances,
     query_views,
@@ -138,6 +139,11 @@ def test_h1_right_only_keeps_exact_candidate_drawing_and_native_scan_keys(tmp_pa
     slate.write_parquet(path)
     right = query_views(physical, None)
     np.testing.assert_array_equal(h1_count_keys(path, bridge, right), [4, 6, 9, 2**32 + 4, 2**32 + 6])
+    rows, = bounded_chunks(path, bridge, right)
+    mol, scan, cells, wrong = pair_instances(rows)
+    order = h1_order(mol, scan)
+    score = (mol + scan).astype(np.float32)
+    assert aggregate(rows, score, cells, wrong).equals(aggregate(rows, score[order], cells[order], wrong[order]))
     with pytest.raises(ValueError, match="only signed right"):
         query_views(physical.with_columns(swap_qid=pl.lit(2)), None)
     with pytest.raises(ValueError, match="archived scoring acquisition"):
