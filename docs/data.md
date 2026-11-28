@@ -4232,7 +4232,21 @@ publishes `locked-scores/` (83 MiB compact score arrays and roles) and
 768 owners. `copy-diagnostic.py` and `copy-errors.json` replay the observed and
 masked bond-label errors from those scores. These artifacts address internal
 locked evaluation.
+`static-time-scores-replay/` (about 4.5 MiB) binds the archived trajectory to
+two static hard-label tapes on the same 768 owners at doses 0–8.
+`static-time-read/` (about 140 KiB) retains all 13,824 raw chemistry reads and
+the paired report. The producer is `scripts.specworld.diagnose_seed_timestep`
+with the historical checkpoint-compatible source described in the record.
 [Bridge experiment](experiments/2026-11-28_specworld_gen-v4-c3-seeded.md)
+
+`data/tmp/specworld_gen_v4_fixed_point_20261128/` holds the signed one-pass
+copy probe. `head-fit/` (35 KiB) binds the 6,411 learned head weights to the
+frozen Gen-v4 backbone, 8,192 sampled fit owners and 967-owner threshold
+calibration. `locked-labels/` (582 KiB) carries 6,912 one-pass categorical
+predictions for the nine locked doses. `locked-read/` (123 KiB) holds paired
+raw chemistry and edit outcomes. `scripts.specworld.train_fixed_point_bridge`
+builds these artifacts. The transient BF16 feature cache is released at exit.
+[Fixed-point experiment](experiments/2026-11-28_specworld_gen-v4-fixed-point.md)
 
 `data/tmp/specworld_generator_20261127/` holds the signed V4 generator assay.
 `profile/profile.json` is the warm 5090 update profile (about 30 KiB).

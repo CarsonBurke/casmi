@@ -148,3 +148,31 @@ Warm oracle inference with shared collation and conditioning took 7.58 ms/query 
 Job 28630 attributed errors using the [signed saved-logit diagnostic](../../data/tmp/specworld_gen_v4_c3_seeded_20261128/copy-errors.json), SHA-256 `314caaed4a99ea3a91f5f1982980f3186a02b1f27e2a859e06f8b6a66432147c`, in 11 s wall and 0.95 GiB anon. At dose zero the raw field reproduced all integral labels on 305/768 owners. Among 238,374 correct observed bond labels it added 2,993 nonexistent bonds, removed 1,629 true bonds and changed 59 existing orders. Charges had zero errors. At doses one through three, errors on still-correct observed bond labels fell to 1,629, 1,212 and 838. The corresponding masked-label errors were 1/768, 5/1,536 and 6/2,304. Positive-only masking supplied the location of every missing bond. These data identify preservation of observed bond labels as the copy failure, with a separate intervention shortcut in the synthetic curve. The saved final scores do not isolate the contribution of intermediate sampling, copy supervision, or the spectrum features to those errors.
 
 Stop this branch at the failed identity and near gates. Expanded structure-prior training remains gated. The measured-free COCONUT/LOTUS pool has no present digest-bound witness for the current V4, internal held and sealed H2 exclusions. The existing 236,586 signed graph labels could support a later graph-only curriculum control on the same owners.
+
+### 2026-11-28 · frozen-field timestep intervention
+
+Hold each observed seed and its unknown masks fixed. Run the plateau-selected Gen-v4 field once at t=0 and once at t=2/3 on every dose 0–8 for the same 768 signed owners. Each call receives the original seed state, the same formula, frozen posterior, and identical seed-only mismatch evidence. Compare to the bound archived three-call K1 trajectory on the same owner and corruption. Report raw formula-valid connected yield, exact-key reach, paired gains and losses with intervals, and errors on correct observed, altered observed and masked bond labels. A deficit at t=2/3 relative to t=0 isolates the learned time input conditional on the fixed seed. A further deficit of the scheduled trajectory measures the effect of changing the input states at its final field. The later static field deliberately receives the original seed even where training generally supplies some revealed labels. This is a diagnostic on the opened development set. The original acceptance gates and outer seals stay in place.
+
+The floor is two separate field evaluations per seed and dose, 13,824 field rows in total, with 6,912 seed residual reads and 768 shared spectrum/posterior reads. The locked atom counts give 2.590 TFLOP of unpadded field matmuls and at most 0.761 TFLOP for the spectrum trunk's peak cap. Store the predicted charge and upper-triangle bond classes only, a 4,628,736-byte payload plus a small per-owner ledger. One raw certification per prediction is sufficient for the already registered raw copy criterion. The earlier identity chemistry averaged about 1.55 ms per owner, predicting 21.4 CPU-s at that rate before startup and I/O. Allow 65 CPU-s under 4 GiB and four CPUjob workers with a 100 s attempt limit. Decode with the earlier B8 and compiled blocks at priority 2, four CPUs, 4 GiB host and 2.5 GiB VRAM, with a 100 s attempt limit. Predict under 3 GiB host anon and under 1.5 GiB device including context, up to 8 warm device seconds with separate setup and wall measurements.
+
+Timestep decode 28653 stopped at the frozen model source guard before any field call. A later source-family qualification changed `substructure.py` from the checkpoint's SHA-256 `6fb82a3e9310…` to `c99c7fed1270…`. The scheduled checkpoint, posterior, plan, projection and remaining model source hashes still match. Replay the same registration from isolated worktree `specworld-gen-timestep-replay` at `56fd21f7` with the exact predecessor file from `fabc27c0^`, which restores the signed hash. This preserves the source guard and the active fixed-point development tree. Failed setup used 7.38 CPU-s and 1.13 GiB peak anon.
+
+### 2026-11-28 · frozen-field result
+
+| Dose | Original seed, t=0 | Original seed, t=2/3 | Scheduled final field |
+|---:|---:|---:|---:|
+| 0 | 530 | 678 | 312 |
+| 1 | 615 | 751 | 487 |
+| 2 | 646 | 752 | 561 |
+| 3 | 670 | 753 | 608 |
+| 4 | 439 | 575 | 394 |
+| 5 | 496 | 598 | 509 |
+| 6 | 507 | 601 | 535 |
+| 7 | 529 | 598 | 549 |
+| 8 | 396 | 423 | 410 |
+
+Counts are raw exact keys out of 768. With the seed fixed, advancing time raised identity by 19.27 points (paired 95% CI [16.67, 22.14]) and dose-three recovery by 10.81 points [8.72, 13.15]. Holding both the late time and the spectrum/seed condition constant, replacing the scheduled intermediate states with the original seed raised identity by 47.66 points [44.14, 51.04]. This state contrast encompasses the schedule's stochastic resampling and commitments. At dose eight the late static field's difference against the schedule was 1.69 points [−0.52, 3.91]. The late static field still fell short of 95% identity and the nonincreasing recovery gate.
+
+At identity, errors on correct observed bonds were 2,287 at t=0, 323 at frozen t=2/3, and 4,681 in the scheduled final field. The late original-seed field had 679 formula-valid graphs, with 678 matching the exact key. At dose three the two static reads had 253 and 20 errors on correct observed bonds, and five and four on masked bonds. Both rendering and the packed labels locate the low-dose failure in observed-bond preservation under the scheduled states.
+
+Decode job 28663 spent 34.41 s in the field program, with 44.18 CPU-s for the complete scope, 2.59 GiB sampled peak anon and .111 GiB reserved CUDA. Process-visible card windows averaged 306 W and peaked at 21.08 GiB total across concurrent workloads. Raw chemistry job 28667 spent about 20 s wall, used 71.87 CPU-s, and reached 2.80 GiB peak anon. The [report](../../data/tmp/specworld_gen_v4_c3_seeded_20261128/static-time-read/report.json) binds both score and archive receipts (SHA-256 `10243e3c9d0996d64557e880d05e173c56dcab6986f6bffbbfd698a901ac896e`). Outer and H2 seals stayed in place.
