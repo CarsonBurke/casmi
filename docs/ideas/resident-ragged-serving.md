@@ -24,3 +24,16 @@ default precision settings. The physical T4 capacity read is open.
 [Runtime experiment](../experiments/2026-11-28_kaggle_wide-slate-runtime.md)
 
 Failure locus: implementation
+
+### 2026-11-28: 400-query Stage 2 capacity
+
+The 400-query FP16 replay on RTX 5090 finished in 1,898.70 s at K512
+with 10.857 GiB reserved. Streaming the fragment and edge MLPs kept
+intact query lists within the allocator cap. Forward's resident
+matcher matched the host path bitwise on the 7,168-row tail. It
+retried 148 batches after edge overflow and incurred a status
+synchronization each time, so the capacity replay used host packing.
+The T4 runtime gate remains open.
+[Runtime experiment](../experiments/2026-11-28_kaggle_wide-slate-runtime.md)
+
+Failure locus: implementation
