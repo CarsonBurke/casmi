@@ -5176,3 +5176,9 @@ reuses their nested prefixes during blind exact-key issuance.
 exact-key offers, counts and cumulative chemistry timing for all four
 nested budgets on the 410 W1 and 204 z_np queries. The evaluator
 verifies the exact-key tape before its paired truth join.
+
+`data/tmp/np_denovo_20261128/clean-baseline-read.json` binds the signed
+clean offers to the frozen 410-query W1 C3 and 204-query z_np truth
+rosters. It stores aggregate exact-key counts and family-bootstrap
+intervals at K16/K48. The separate reader uses the existing evaluator
+and `casmi.specworld.union_metrics.paired_report`.
