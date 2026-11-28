@@ -89,3 +89,40 @@ def test_formula_geometry_uses_the_same_projection_on_fixed_and_whole():
     np.testing.assert_allclose(actual.mean(0), 0, atol=1e-10)
     np.testing.assert_allclose((bits.sum(1) - bits.sum(1).mean()) @ actual, 0, atol=1e-10)
     np.testing.assert_allclose(fixed, actual[[8, 13, 15, 37]], atol=1e-10)
+
+
+def test_empirical_null_standardization_matches_direct_drawing_scores():
+    from scripts.specworld.null_standardize import covariance, quadratic_variance
+
+    rng = torch.Generator().manual_seed(81)
+    wrong = torch.randn(33, 12, generator=rng) * torch.arange(1, 13)
+    bits = torch.randint(0, 2, (15, 12), generator=rng).float()
+    bits[:, 0] = 1
+    weights, cov = covariance(wrong)
+    mu = weights @ bits.T
+    sd = quadratic_variance(bits, cov).sqrt()
+    observed = wrong @ bits.T
+    torch.testing.assert_close(mu, observed.mean(0))
+    torch.testing.assert_close(sd, observed.std(0, correction=0))
+    projected = (observed - mu) / sd
+    torch.testing.assert_close(projected.mean(0), torch.zeros(15), atol=1e-6, rtol=0)
+    torch.testing.assert_close(projected.std(0, correction=0), torch.ones(15))
+
+
+def test_sparse_extra_families_match_packed_msb_and_restore_drawing_order():
+    from scripts.specworld.evaluate_substructure_families import stream_shard
+    from scripts.specworld.substructure_families import EXTRA_BITS, pack_presence
+
+    ind = np.array([0, 15, 2048, 5, 4096, EXTRA_BITS + 9, 33], dtype=np.uint16)
+    off = np.array([0, 3, 6, 7], dtype=np.int64)
+    rows = np.array([2, 0, 1], dtype=np.int64)
+    bits = np.unpackbits(pack_presence(ind, off, rows), axis=1)
+    weights = np.random.default_rng(7).normal(size=(3, EXTRA_BITS)).astype(np.float32)
+    group = np.array([0, 0, 1], dtype=np.int32)
+    row_off = np.array([0, 2, 3], dtype=np.int64)
+    query_off = np.array([0, 2, 3], dtype=np.int64)
+    score_off = np.array([0, 4, 5], dtype=np.int64)
+    out = np.full(5, np.nan)
+    stream_shard(ind, off, np.arange(3), np.argsort(rows), group, row_off, query_off, score_off, weights, out)
+    expected = np.r_[(bits[:2] @ weights[:2].T).ravel(), bits[-1] @ weights[-1]]
+    np.testing.assert_allclose(out, expected, atol=1e-7)

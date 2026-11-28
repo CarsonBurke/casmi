@@ -38,7 +38,7 @@ from scripts.specworld.evaluate_stage1 import (
 )
 from scripts.specworld.evaluate_substructure import fixed_fingerprints, held_donor_fingerprints
 from scripts.specworld.pack_substructure_v2 import ANALOG_PEAKS, PEAKS, SCANS
-from scripts.specworld.substructure_data import formula_features
+from scripts.specworld.substructure_data import cached_fingerprints, formula_features
 from scripts.specworld.train_stage1 import spectrum_arrays
 from scripts.specworld.train_substructure import logits
 from scripts.specworld.train_substructure_v2 import FORMAT
@@ -67,12 +67,12 @@ def query_rows(store, bags, analogs, donor_rows, fingerprints, vocab):
             bits = fingerprints[at]
             bits[rows < 0] = 0
         else:
-            bits = np.zeros((*rows.shape, MORGAN_BITS // 8), dtype=np.uint8)
+            bits = np.zeros((*rows.shape, fingerprints.shape[1]), dtype=np.uint8)
         parts.append((formula_features([b["truth_formula"] for b in chunk]), bits, *spec, *analog))
     return [np.concatenate(x) for x in zip(*parts, strict=True)]
 
 
-def prepare(out):
+def prepare(out, *, fp_reader=cached_fingerprints):
     started = time.perf_counter()
     inputs, panels = Inputs(), {}
     pack = json.loads(inputs.bind(FIT_PACK).read_text())
@@ -83,7 +83,7 @@ def prepare(out):
     freeze_truth_rows(catalogue, requests)
     keys = {b["truth_key"] for group in requests.values() for b in group}
     analogs = HeldAnalogs(DATA, keys, panels, inputs, max_peaks=ANALOG_PEAKS)
-    owner, fp = held_donor_fingerprints(analogs, inputs, pack["binding"]["structures"])
+    owner, fp = held_donor_fingerprints(analogs, inputs, pack["binding"]["structures"], fp_reader)
     buckets = defaultdict(list)
     for bags in requests.values():
         for b in bags:
@@ -105,7 +105,7 @@ def prepare(out):
              **dict(zip(DENSE_NAMES, [np.concatenate(x) for x in zip(*parts, strict=True)], strict=True)))
     for panel in (right, perm):
         panel.rows.select(*PHYSICAL, "formula").write_parquet(out / f"{panel.name}-rows.parquet")
-        np.save(out / f"{panel.name}-fingerprints.npy", fixed_fingerprints(panel, inputs), allow_pickle=False)
+        np.save(out / f"{panel.name}-fingerprints.npy", fixed_fingerprints(panel, inputs, fp_reader), allow_pickle=False)
     (out / "prep.json").write_text(json.dumps(
         {"queries": len(query_meta), "analog_coverage": analogs.binding, "inputs": inputs.digests,
          "whole_fp_stamp": receipt.file_identity(catalogue.store.path / "fp.npy"),
