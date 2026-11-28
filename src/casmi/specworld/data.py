@@ -35,6 +35,23 @@ from casmi.specworld.physics import PhysicsChemistry
 
 N_ELEMENTS = len(ELEMENTS)
 DEFAULT_CONFIG = SpecWorldConfig()
+DEFAULT_LIBRARY_SPECTRA = Path("data/library/spectra_store")
+
+
+def resolve_donor_reference_store(donors_path: Path) -> Path:
+    """Resolve the exact reference `SpectrumStore` that `donors.parquet` `lib_row` IDs address."""
+    import json
+
+    dp = check_unsealed(donors_path)
+    manifest = dp.parent / "input.json"
+    if manifest.is_file():
+        meta = json.loads(manifest.read_text())
+        ref_str = meta.get("stores", {}).get("reference_store", {}).get("path")
+        if ref_str:
+            ref_p = check_unsealed(Path(ref_str))
+            if ref_p.is_dir():
+                return ref_p
+    return check_unsealed(DEFAULT_LIBRARY_SPECTRA)
 
 
 def check_unsealed(path: Path) -> Path:
@@ -630,7 +647,7 @@ class SpecWorldSpecCollator:
                 pmz_v = float(raw.precursor_mz[sid])
                 scan_pmz[bi, sj] = pmz_v if np.isfinite(pmz_v) and pmz_v > 0 else 0.0
 
-        an_mz = an_int = an_pmz = an_valid = None
+        an_mz = an_int = an_pmz = an_valid = an_add = None
         if analog_index is not None and query_ids is not None:
             l_max = min(self.max_analogs, analog_index.max_analogs)
             pa = caps.analog_peaks if caps.analog_peaks > 0 else self.analog_peaks
@@ -638,7 +655,11 @@ class SpecWorldSpecCollator:
             an_int_a = np.zeros((b, l_max, pa), dtype=np.float32)
             an_pmz_a = np.zeros((b, l_max), dtype=np.float32)
             an_val_a = np.zeros((b, l_max), dtype=bool)
+            an_add_a = np.full((b, l_max), -1, dtype=np.int64)
             ref = analog_index.ref_store
+            ref_add_map = np.asarray(
+                [self.adduct_vocab.get(name, -1) for name in ref.adducts.names], dtype=np.int64
+            )
             for bi, qid in enumerate(query_ids):
                 ex_key = exclude_keys[bi] if exclude_keys is not None else None
                 ex_scans = set(trimmed[bi]) if ref.path.resolve() == raw.path.resolve() else None
@@ -678,9 +699,14 @@ class SpecWorldSpecCollator:
                     an_int_a[bi, li, :n_a] = (lw / lw_sum).astype(np.float32)
                     r_pmz = float(ref.precursor_mz[lib_row])
                     an_pmz_a[bi, li] = r_pmz if np.isfinite(r_pmz) and r_pmz > 0 else 0.0
+                    r_aid = int(ref.adduct_id[lib_row])
+                    if 0 <= r_aid < len(ref_add_map):
+                        an_add_a[bi, li] = int(ref_add_map[r_aid])
                     an_val_a[bi, li] = an_pmz_a[bi, li] > 0.0
             t = torch.from_numpy
-            an_mz, an_int, an_pmz, an_valid = t(an_mz_a), t(an_int_a), t(an_pmz_a), t(an_val_a)
+            an_mz, an_int, an_pmz, an_valid, an_add = (
+                t(an_mz_a), t(an_int_a), t(an_pmz_a), t(an_val_a), t(an_add_a)
+            )
 
         t = torch.from_numpy
         spec = SpecAnalogBatch(
@@ -696,6 +722,7 @@ class SpecWorldSpecCollator:
             analog_peak_int=an_int,
             analog_pmz=an_pmz,
             analog_valid=an_valid,
+            analog_adduct=an_add,
             scan_domain=t(scan_domain) if domain is not None else None,
         )
         return spec, t(scan_delta), t(scan_charge)
@@ -757,8 +784,10 @@ class SpecWorldV4Dataset:
         cfg: SpecWorldConfig = DEFAULT_CONFIG,
         max_scans: int = 3,
         max_peaks_per_scan: int = 64,
+        max_cuts: int = 3,
         analog_donors_path: Path | None = None,
         min_rivals: int = 1,
+        val_owners: int = 0,
         seed: int = 2603,
     ):
         from scripts.specworld.physics_data import bag_rows, matched_controls, open_signed_fit
@@ -768,8 +797,9 @@ class SpecWorldV4Dataset:
         self.cfg = cfg
         self.seed = int(seed)
         self.min_rivals = int(min_rivals)
+        self.max_cuts = int(max_cuts)
         self.binding = dict(source.binding)
-        self.mol_collator = SpecWorldMolCollator(PackedStore(source.packed), wl_radii=cfg.wl_radii)
+        self.mol_collator = SpecWorldMolCollator(PackedStore(source.packed), wl_radii=cfg.wl_radii, max_cuts=self.max_cuts)
         self.spec_collator = SpecWorldSpecCollator(
             source.raw,
             max_scans=max_scans,
@@ -790,7 +820,8 @@ class SpecWorldV4Dataset:
             else:
                 id_col = "bag_id"
                 self._analog_id_mode = "bag"
-            self.analog_index = AnalogIndex(donors_df, source.raw, id_col=id_col, max_analogs=cfg.max_analogs)
+            ref_store = SpectrumStore(resolve_donor_reference_store(analog_donors_path))
+            self.analog_index = AnalogIndex(donors_df, ref_store, id_col=id_col, max_analogs=cfg.max_analogs)
 
         members = source.members
         self.owners = members["mol_id"].to_numpy()
@@ -855,6 +886,35 @@ class SpecWorldV4Dataset:
         else:
             self.active_indices = np.arange(len(self.rows), dtype=np.int64)
 
+        # Deterministic held-out V4 validation split (cleanly disjoint from train sampling pool for plateau stopping)
+        if val_owners > 0 and len(self.active_indices) > val_owners * 2:
+            split_rng = np.random.default_rng(self.seed + 7919)
+            perm_all = self.active_indices[split_rng.permutation(len(self.active_indices))]
+            self.val_indices = np.sort(perm_all[: int(val_owners)])
+            self.train_indices = np.sort(perm_all[int(val_owners) :])
+        else:
+            self.val_indices = np.zeros((0,), dtype=np.int64)
+            self.train_indices = self.active_indices
+
+    def val_batches(
+        self,
+        batch_size: int,
+        rivals: int,
+        *,
+        caps: PadCaps = DEFAULT_PAD_CAPS,
+        max_frag_cells: int = 65_536,
+    ):
+        """Deterministic held-out V4 validation batches (disjoint from training pool) for plateau checking."""
+        if len(self.val_indices) == 0:
+            return
+        rng = np.random.default_rng(self.seed + 9973)
+        primary_scans = self.scans[self.scan_starts]
+        for pos in range(0, len(self.val_indices), batch_size):
+            ix = self.val_indices[pos : pos + batch_size]
+            yield from self._make_bounded_batches(
+                ix, primary_scans[ix], rivals, caps, training=False, rng=rng, max_frag_cells=max_frag_cells
+            )
+
     def _owner_scans(self, primary_sid: int) -> list[int]:
         owner = int(self.scan_member[primary_sid])
         if owner < 0:
@@ -880,7 +940,7 @@ class SpecWorldV4Dataset:
         emitted = 0
         win = max(1, int(bucket_window)) * batch_size
         k = rivals + 1
-        pool = self.active_indices
+        pool = self.train_indices
         while emitted < steps:
             primary_scans = self.scans[self.scan_starts + offsets]
             offsets = (offsets + 1) % self.scan_counts

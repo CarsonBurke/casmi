@@ -102,7 +102,7 @@ def _synthetic_inputs(cfg: SpecWorldConfig, b: int = 2, k: int = 6, a: int = 8, 
 
 def test_specworld_e2e_forward_and_contracts() -> None:
     cfg = _tiny_cfg()
-    model = SpecWorld(cfg, n_adducts=16, physics_width=16)
+    model = SpecWorld(cfg, n_adducts=16, physics_width=16, use_judge_confidence=True)
     mol, spec, chem = _synthetic_inputs(cfg, b=2, k=8)
     out = model(mol, spec, chem, db_budget=6)
 
@@ -113,8 +113,9 @@ def test_specworld_e2e_forward_and_contracts() -> None:
     assert k == 6  # retrieved down to db_budget=6
     out.physics.validate(b, k, p, a)
     out.judge.validate(b, k, min(k, cfg.top_k_diff))
-    assert out.judge.pred_tanimoto is not None
-    assert ((out.judge.pred_tanimoto >= 0.0) & (out.judge.pred_tanimoto <= 1.0)).all()
+    assert model.fidelity_head is None
+    assert out.judge.pred_exact_match is not None
+    assert ((out.judge.pred_exact_match >= 0.0) & (out.judge.pred_exact_match <= 1.0)).all()
     assert out.edits is None
 
 
@@ -131,24 +132,24 @@ def test_specworld_joint_loss_gradients_and_source_isolation(with_wrong_spectrum
     correct[:, 0] = True
     from_db = mol.cand_valid.clone()
     truth_idx = torch.zeros(2, dtype=torch.long)
-    true_tan = torch.linspace(1.0, 0.2, 6).unsqueeze(0).expand(2, 6).clone()
 
     wrong = dict(wrong_spec=w_spec, wrong_chemistry=chem, wrong_valid=mol.cand_valid) if with_wrong_spectrum else {}
     losses = specworld_joint_loss(
         model, mol, spec, chem, correct, from_db, truth_idx, **wrong,
-        true_tanimoto=true_tan, apply_truth_deletion=True,
+        apply_truth_deletion=True,
         generator=torch.Generator().manual_seed(7),
     )
     assert torch.isfinite(losses["loss"])
     losses["loss"].backward()
 
-    # Every core trunk/physics/judge/fidelity branch must receive finite gradients
+    # Every core trunk/physics/judge/confidence branch must receive finite gradients
     for name, mod in (
         ("mol_trunk", model.mol_trunk),
         ("spec_trunk", model.spec_trunk),
         ("physics", model.physics),
-        ("fidelity_head", model.fidelity_head),
+        ("judge_confidence", model.judge.confidence),
     ):
+        assert mod is not None
         grads = [p.grad for p in mod.parameters() if p.requires_grad and p.grad is not None]
         assert grads and all(torch.isfinite(g).all() for g in grads), f"missing/non-finite grad in {name}"
     # Strictly separated 3-param source prior MUST NOT receive gradients during spectrum training!
@@ -234,6 +235,20 @@ def test_analog_index_leave_self_out_and_h2_seal() -> None:
     # Sealed H2 path is strictly rejected
     with pytest.raises(ValueError, match="sealed H2"):
         check_unsealed(Path("data/splits/h2_frozen_20261127/queries.parquet"))
+
+
+def test_resolve_donor_reference_store(tmp_path: Path) -> None:
+    import json
+    from casmi.specworld import resolve_donor_reference_store
+
+    ref_dir = tmp_path / "lib_store"
+    ref_dir.mkdir()
+    d_dir = tmp_path / "donors"
+    d_dir.mkdir()
+    dp = d_dir / "donors.parquet"
+    dp.write_bytes(b"")
+    (d_dir / "input.json").write_text(json.dumps({"stores": {"reference_store": {"path": str(ref_dir)}}}))
+    assert resolve_donor_reference_store(dp) == ref_dir.resolve()
 
 
 def test_checkpoint_save_and_load_roundtrip(tmp_path: Path) -> None:

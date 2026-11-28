@@ -23,6 +23,7 @@ from casmi.specworld.data import (
     merge_mol_batches,
     move_dataclass,
     pack_smiles_to_molbatch,
+    resolve_donor_reference_store,
 )
 from casmi.specworld.editor import GeneratorInputs, SpecWorldGenerator
 from casmi.specworld.model import NoOpEditor, SpecWorld, specworld_joint_loss
@@ -52,5 +53,6 @@ __all__ = [
     "merge_mol_batches",
     "move_dataclass",
     "pack_smiles_to_molbatch",
+    "resolve_donor_reference_store",
     "specworld_joint_loss",
 ]

@@ -113,7 +113,9 @@ def run(args: argparse.Namespace) -> dict:
         cfg=cfg,
         max_scans=args.max_scans,
         max_peaks_per_scan=args.max_peaks_per_scan,
+        max_cuts=args.max_cuts,
         analog_donors_path=donors_path,
+        val_owners=args.val_owners if args.mode == "train" and args.val_every > 0 else 0,
         seed=args.seed,
     )
 
@@ -123,7 +125,9 @@ def run(args: argparse.Namespace) -> dict:
         atom_dim=dataset.mol_collator.atom_dim,
         n_adducts=dataset.n_adducts,
         physics_width=args.physics_width,
-        use_fidelity_head=args.use_fidelity_head,
+        use_fidelity_head=False,
+        use_judge_confidence=not args.no_judge_confidence,
+        use_tanimoto_confidence=False,
     ).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     params = [p for p in model.parameters() if p.requires_grad]
@@ -168,6 +172,49 @@ def run(args: argparse.Namespace) -> dict:
     step_times_ms: list[float] = []
     wait_times_ms: list[float] = []
     last_metrics: dict[str, float] = {}
+    val_history: list[dict[str, float]] = []
+    best_val_loss = float("inf")
+    no_improve = 0
+    stopped_early_step: int | None = None
+
+    def _eval_held_val(step_now: int) -> dict[str, float]:
+        model.eval()
+        totals = {"val_loss": 0.0, "val_ret": 0.0, "val_phys_gen": 0.0, "val_judge": 0.0}
+        n_b = 0
+        ctx = ema.applied() if ema is not None else torch.no_grad()
+        with torch.inference_mode(), ctx:
+            for vb in dataset.val_batches(args.batch_size, args.rivals, caps=caps, max_frag_cells=args.max_frag_cells):
+                vb_gpu = vb.to(device)
+                with cuda_autocast(device, dt):
+                    vl = specworld_joint_loss(
+                        model,
+                        vb_gpu.mol,
+                        vb_gpu.spec,
+                        vb_gpu.chemistry,
+                        vb_gpu.correct,
+                        vb_gpu.from_db,
+                        vb_gpu.truth_idx,
+                        wrong_spec=vb_gpu.wrong_spec,
+                        wrong_chemistry=vb_gpu.wrong_chemistry,
+                        wrong_valid=vb_gpu.wrong_valid,
+                        apply_truth_deletion=not args.no_truth_deletion,
+                        retrieval_weight=args.w_ret,
+                        physics_weight=args.w_phys,
+                        judge_weight=args.w_judge,
+                        swap_weight=args.w_swap,
+                        pair_weight=args.w_pair,
+                        isodiff_weight=args.w_isodiff,
+                        rank_cov_weight=args.w_rank_cov,
+                        confidence_weight=args.w_confidence,
+                    )
+                totals["val_loss"] += float(vl["loss"].item())
+                totals["val_ret"] += float(vl["l_ret"].item())
+                totals["val_phys_gen"] += float(vl["l_phys_gen"].item())
+                totals["val_judge"] += float(vl["l_judge"].item())
+                n_b += 1
+        model.train()
+        out = {"step": step_now, **{k: round(v / max(1, n_b), 4) for k, v in totals.items()}}
+        return out
 
     torch.cuda.reset_peak_memory_stats(device)
     t_wall0 = time.monotonic()
@@ -208,6 +255,7 @@ def run(args: argparse.Namespace) -> dict:
                     pair_weight=args.w_pair,
                     isodiff_weight=args.w_isodiff,
                     rank_cov_weight=args.w_rank_cov,
+                    confidence_weight=args.w_confidence,
                     generator=loss_gen,
                 )
             scaler.scale(losses["loss"]).backward()
@@ -247,6 +295,23 @@ def run(args: argparse.Namespace) -> dict:
             if args.mode == "train" and args.save_every > 0 and step % args.save_every == 0 and step < budget:
                 _save_ckpt(out_dir / f"step_{step:06d}.pt", model, ema, cfg, dataset, step, header)
 
+            if args.mode == "train" and args.val_every > 0 and len(dataset.val_indices) > 0 and step % args.val_every == 0:
+                vrow = _eval_held_val(step)
+                val_history.append(vrow)
+                log_f.write(json.dumps(vrow) + "\n")
+                log_f.flush()
+                print(f"[VAL] {json.dumps(vrow)}", flush=True)
+                if vrow["val_loss"] < best_val_loss - args.plateau_tol:
+                    best_val_loss = vrow["val_loss"]
+                    no_improve = 0
+                    _save_ckpt(out_dir / "best_ema.pt", model, ema, cfg, dataset, step, header)
+                else:
+                    no_improve += 1
+                    if args.patience > 0 and no_improve >= args.patience:
+                        stopped_early_step = step
+                        print(f"[VAL] held-loss plateau reached at step {step} (best={best_val_loss:.4f})", flush=True)
+                        break
+
         if args.mode == "train":
             _save_ckpt(out_dir / "last.pt", model, None, cfg, dataset, budget, header)
             if ema is not None:
@@ -261,6 +326,8 @@ def run(args: argparse.Namespace) -> dict:
             "mean_wait_ms": round(float(sum(wait_times_ms) / max(1, len(wait_times_ms))), 2),
             "peak_vram_gib": round(torch.cuda.max_memory_reserved(device) / 2**30, 3),
             "last_metrics": last_metrics,
+            "val_history": val_history,
+            "stopped_early_step": stopped_early_step,
             "scope": scope.report(),
         }
 
@@ -279,6 +346,8 @@ def _save_ckpt(path: Path, model: SpecWorld, ema: EMA | None, cfg: SpecWorldConf
             "n_adducts": dataset.n_adducts,
             "adduct_vocab": dataset.spec_collator.adduct_vocab,
             "physics_width": model.physics.width,
+            "max_cuts": getattr(dataset, "max_cuts", 2),
+            "use_judge_confidence": getattr(getattr(model, "judge", None), "confidence", None) is not None,
             "model": {k: v.detach().cpu() for k, v in model.state_dict().items()},
             "fit_binding": header["fit_binding"],
         }
@@ -325,13 +394,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--w-ret", type=float, default=0.5)
     ap.add_argument("--w-phys", type=float, default=1.0)
     ap.add_argument("--w-judge", type=float, default=1.0)
-    ap.add_argument("--w-swap", type=float, default=0.5)
-    ap.add_argument("--w-pair", type=float, default=1.0)
-    ap.add_argument("--w-isodiff", type=float, default=0.0)
-    ap.add_argument("--w-rank-cov", type=float, default=0.0)
+    ap.add_argument("--w-swap", type=float, default=0.20)
+    ap.add_argument("--w-pair", type=float, default=1.5)
+    ap.add_argument("--w-isodiff", type=float, default=1.0)
+    ap.add_argument("--w-rank-cov", type=float, default=1.0)
+    ap.add_argument("--w-confidence", type=float, default=1.0)
+    ap.add_argument("--max-cuts", type=int, default=3)
     ap.add_argument("--no-truth-deletion", action="store_true")
     ap.add_argument("--no-analogs", action="store_true")
-    ap.add_argument("--use-fidelity-head", action="store_true")
+    ap.add_argument("--no-judge-confidence", action="store_true")
+    ap.add_argument("--val-owners", type=int, default=256)
+    ap.add_argument("--val-every", type=int, default=2000)
+    ap.add_argument("--patience", type=int, default=3)
+    ap.add_argument("--plateau-tol", type=float, default=1e-3)
     ap.add_argument("--fit-donors", type=Path, default=DEFAULT_FIT_DONORS)
     ap.add_argument("--log-every", type=int, default=50)
     ap.add_argument("--save-every", type=int, default=500)
