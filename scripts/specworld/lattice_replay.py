@@ -15,7 +15,13 @@ from casmi.specworld.training import training_device
 from scripts.forward_v3.score import LL
 from scripts.fwd_gap.fit_eval import GUARD
 from scripts.path_ion_fit.inputs import open_staged
-from scripts.specworld import lattice_batches, lattice_probe, prepare_physics_v6, train_physics_v6
+from scripts.specworld import (
+    lattice_batches,
+    lattice_capacity,
+    lattice_probe,
+    prepare_physics_v6,
+    train_physics_v6,
+)
 from scripts.specworld.evaluate_physics_v6 import score_release
 from scripts.specworld.lattice_batches import LatticeTape
 from scripts.specworld.physics_data import REBIND
@@ -38,19 +44,19 @@ def regroup(panel, values):
     )
 
 
-def score_panel(net, panel, tape, workers, device):
+def score_panel(net, panel, tape, readers, capacities, workers, device):
     tape.full_order(len(panel))
     for i, shape in enumerate(tape.actual):
         lo, hi = panel.inst_off[i:i + 2]
         a, b = tape.scan_off[i:i + 2]
         if shape.instances != hi - lo or not np.array_equal(np.unique(tape.scan_ids[a:b]), np.unique(panel.i_spec[lo:hi])):
             raise ValueError("lattice projection changed a held physical tile's acquisitions")
-    readers = reader_for(net, tape, device)
     values = read_tape(tape, readers, workers, device=device)
     return regroup(panel, values), {
         "projection": tape.digest, "isotope_edges": tape.counts["edges"]["total"],
         "edge_overflow": 0, "hit_overflow": 0,
         "nodes": tape.counts["nodes"]["total"], "prefixes": tape.counts["prefixes"]["total"],
+        "capacity": capacities,
     }
 
 
@@ -61,16 +67,18 @@ def run_score(run, geometry, data, out, workers):
     model = model_for(conf).to(device).eval()
     model.load_state_dict(saved["weights"], strict=True)
     bindings = {x[0].name: x[2] for x in prepare_physics_v6.held_sources(data)}
+    tapes = {name: LatticeTape(geometry / name, binding) for name, binding in bindings.items()}
+    capacities = lattice_capacity.rebucket_replay(tapes)
+    readers = reader_for(model, next(iter(tapes.values())), device)
 
     def perform(name, stage, _peaks):
-        panel = open_staged(stage)
-        tape = LatticeTape(geometry / name, bindings[name])
+        panel, tape = open_staged(stage), tapes[name]
         if (panel.adducts != tape.adducts or tuple(conf["adducts"]) != tape.adducts
                 or not all(sh.carriers == conf["carriers"] for sh in tape.shapes)):
             raise ValueError(f"{name}: lattice replay changed the signed adduct vocabulary")
-        return score_panel(model, panel, tape, workers, device)
+        return score_panel(model, panel, tape, readers, capacities[name], workers, device)
 
-    code = tuple(Path(m.__file__) for m in (physics_lattice, lattice_geometry, lattice_batches, lattice_probe,
+    code = tuple(Path(m.__file__) for m in (physics_lattice, lattice_geometry, lattice_batches, lattice_capacity, lattice_probe,
                                            prepare_physics_v6, train_physics_v6)) + (Path(__file__),)
     score_release(run, data, out, perform, code)
 
