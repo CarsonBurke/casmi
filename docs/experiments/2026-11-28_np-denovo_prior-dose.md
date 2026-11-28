@@ -197,3 +197,14 @@ clean Writer projected 7,800 CPU-s for 1.21M draws and one frontier
 per query. Scale by the fixed prefix and score-frontier work, allowing
 2,200–4,700 CPU-s, up to 4 GiB anonymous memory and a 1,800 s cap
 at four granted CPUs. Retain and reuse the shared metric-key cache.
+
+### CPU regression and run state
+
+Job 29351 passed 80 focused CPU tests on the rebased sources. Two
+GPU-marked tests were excluded from its CPU scope. The role and cohort
+releases are merged in `5c8d911f`. GPU jobs 29343 (spectral profile),
+29345 (graph-only profile) and 29359 (clean baseline) are queued at
+priority two as of this entry. The transient `casmi-np-denovo-suite`
+controller follows those jobs and logs its subsequent submissions in
+`data/tmp/np_denovo_20261128/run-suite.log`. No plateau, matched-budget
+recall or serving gain has been measured yet.
