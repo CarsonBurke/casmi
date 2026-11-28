@@ -156,14 +156,18 @@ def fixed(prep, weights, index, out, *, candidate_l2=False):
             qid = int(rows["qid"][int(at[0])])
             packed = bytes_[at].view(np.uint64)
             r2 = packed[:, :MORGAN_BITS // 64]
+            if candidate_l2:
+                expanded_scale = candidate_scale(packed_nnz(packed))
+                r2_scale = candidate_scale(packed_nnz(r2))
             for lane in values:
                 coefficient = weights[index[lane, qid]][None]
-                values[lane][at, 0] = packed_score(packed, coefficient)[:, 0]
-                values[lane][at, 1] = packed_score(r2, coefficient[:, :MORGAN_BITS])[:, 0]
-            if candidate_l2:
-                scales = np.column_stack((candidate_scale(packed_nnz(packed)), candidate_scale(packed_nnz(r2))))
-                for value in values.values():
-                    value[at] *= scales
+                expanded_scores = packed_score(packed, coefficient)[:, 0]
+                r2_scores = packed_score(r2, coefficient[:, :MORGAN_BITS])[:, 0]
+                if candidate_l2:
+                    expanded_scores *= expanded_scale
+                    r2_scores *= r2_scale
+                values[lane][at, 0] = expanded_scores
+                values[lane][at, 1] = r2_scores
         for lane, score in values.items():
             key = panel if lane == panel else "np500-perm-on-right"
             tables[key] = rows.select(PHYSICAL).with_columns(*(pl.Series(k, score[:, i])
