@@ -160,3 +160,16 @@ archived reader values and reads fresh Writer evidence on appended
 keys. The complete released shelf and the external guard remain
 separate validation requirements.
 [Clean Writer reach and order](../experiments/2026-11-28_ranker-union_clean-writer-reach-and-order.md).
+
+### 2026-11-28: Trace clean Writer losses before ranking
+
+[C3 routing trace](../experiments/2026-11-28_ranker-union_clean-writer-c3-routing.md)
+shows that the clean Writer K16 introduces 295 exact keys on the
+438 masked-parent misses. The old query policy would admit 192
+on the same draw stream. Among the remaining all-query K16 misses,
+33 more truths occur in compatible draws and 110 are absent from
+them. Family-held ranking on the extended shelf reaches .57831 MRR.
+
+Failure locus: inputs. The route and offer cap determine which
+generated hypotheses reach the ranker. Within-shelf ranking
+improvements cannot recover those removed upstream.

@@ -2,7 +2,7 @@
 date: 2026-11-28
 line: ranker-union
 arm: matched-formula-stack
-status: running
+status: stopped
 result: "Appending legacy formula V7 K128 raises the fixed blend from .370 to .385 MRR on chemistry-weighted W1 (+.016 [.009,.023]), and .424 to .503 on H1 (+.079 [.031,.137]). Fixed blend NP500 SwapGuard fails rho .13843."
 topics: neural-ranker, formula-adduct, retrieval-recall, shortcut-leakage, eval-protocol, speed
 scratch: data/tmp/ranker_union_20261128/matched-formula-stack/
@@ -934,3 +934,11 @@ not address the dominant reached-query gap. Under class weights
 the gap is .27939 and C3 contributes .14051.
 `matched-formula-stack/held/w1/incumbent-class-gap.json`.
 [Incumbent shelf replay](2026-11-28_ranker-union_incumbent-shelf-replay.md).
+
+### 2026-11-28 · Close the wide fit
+
+The lead shelved the V4-wide set-ranker fit after the
+[incumbent-plus comparison](2026-11-28_ranker-union_incumbent-plus.md).
+MLQ 28918–28921 were cancelled before their first attempts.
+No legacy Stage 1 crossfit was started. The clean Writer V5
+ranking and route audit use separate C3 evidence.

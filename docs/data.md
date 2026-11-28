@@ -4957,3 +4957,11 @@ binds the guarded checkpoint, analog donors and pre-link content
 proofs. `fit_clean_writer_incumbent` preserves historical
 reader values and fits the frozen Stage2-v5.3 family recipe.
 [W1 read](experiments/2026-11-28_ranker-union_clean-writer-reach-and-order.md).
+
+`data/tmp/ranker_union_20261128/clean-writer-c3-routing/` (32 KiB)
+holds the signed raw-draw frontier, historical route and held ranking
+outcomes for 739 C3 owners. `scripts.specworld.read_clean_writer_c3_routing`
+reads the already-issued clean Writer token arrays and the incumbent
+replay without regenerating spectra or candidates. The paired read
+binds the archived acquisition guard files and reports family intervals.
+[C3 route read](experiments/2026-11-28_ranker-union_clean-writer-c3-routing.md).
