@@ -228,7 +228,7 @@ def test_confidence_is_optional_source_free_and_permutation_equivariant():
     from casmi.specworld.judge import confidence_score
 
     v1, mol, spec, phys = _fixture()
-    v2 = ComplexJudge(v1.cfg, confidence=True).eval()
+    v2 = ComplexJudge(v1.cfg, confidence=True, tanimoto_confidence=True).eval()
     missing, unknown = v2.load_state_dict(v1.state_dict(), strict=False)
     assert missing == ["confidence.weight", "confidence.bias"]
     assert not unknown
@@ -277,10 +277,17 @@ def test_confidence_loss_matches_dense_detached_targets_and_wrong_spectrum_null(
     out = JudgeOut(scores, scores, absent, absent, diff, ix,
                    pred_exact_match=real_exact, pred_tanimoto_residual=real_struct)
     wrong = replace(out, pred_tanimoto_residual=wrong_struct, pred_exact_match=wrong_exact)
-    ce = complex_judge_loss(out, positive)
+    ce = complex_judge_loss(out, positive, confidence_weight=0., confidence_swap_weight=0.)
     with pytest.raises(ValueError, match="matched wrong-spectrum"):
         complex_judge_loss(out, positive, tanimoto_residual_target=similarity)
-    loss = complex_judge_loss(out, positive, perm=wrong, tanimoto_residual_target=similarity)
+    exact_only = complex_judge_loss(out, positive, perm=wrong, tanimoto_residual_target=similarity * torch.nan)
+    exact_loss = (.2**2 + (.6 - 1.)**2 + .1**2 + .4**2) / 2.
+    torch.testing.assert_close(exact_only, ce + exact_loss)
+    isolate = torch.autograd.grad(exact_only, (real_struct, wrong_struct), allow_unused=True)
+    assert isolate == (None, None)
+    loss = complex_judge_loss(
+        out, positive, perm=wrong, tanimoto_residual_target=similarity, tanimoto_residual_weight=1.,
+    )
     dense = ((-.3 + .25)**2 + (.2 - .42)**2 + .2**2 + (.6 - 1.)**2) / 2.
     null = (.3**2 + .2**2 + .1**2 + .4**2) / 2.
     torch.testing.assert_close(loss, ce + dense + null)
@@ -291,3 +298,15 @@ def test_confidence_loss_matches_dense_detached_targets_and_wrong_spectrum_null(
     assert wrong_struct.grad[0, :2].gt(0).all()
     assert wrong_exact.grad[0, :2].gt(0).all()
     assert torch.count_nonzero(real_struct.grad[1]) == 0
+
+
+def test_default_confidence_has_one_exact_projection():
+    v1, mol, spec, phys = _fixture()
+    exact_judge = ComplexJudge(v1.cfg, confidence=True)
+    out = exact_judge(mol, spec, phys)
+    assert exact_judge.confidence.out_features == 1
+    assert out.pred_tanimoto is None and out.pred_tanimoto_residual is None
+    assert out.pred_exact_match.shape == mol.cand_valid.shape
+    loss = complex_judge_loss(out, mol.cand_valid, perm=out)
+    loss.backward()
+    assert exact_judge.confidence.weight.grad.abs().sum() > 0.

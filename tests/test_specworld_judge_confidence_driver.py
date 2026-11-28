@@ -11,7 +11,7 @@ import torch
 from casmi import receipt
 from scripts.specworld.train_judge import (
     PERM,
-    ConfidenceTargets,
+    ConfidenceRoles,
     Split,
     _confidence_calibration,
     _verify_perm_generated,
@@ -36,19 +36,13 @@ def _roles():
     })
 
 
-def test_confidence_targets_address_signed_order_and_mask(tmp_path):
+def test_exact_confidence_addresses_signed_order_without_morgan_targets(tmp_path):
     rows = _roles()
     split = Split(
         _write(pl.DataFrame({"qid": [3, 5], "truth_key": ["b", "c"]}), tmp_path / "queries.parquet"),
         _write(rows, tmp_path / "roles.parquet"),
     )
-    labels = rows.with_columns(
-        tanimoto=pl.Series([.3, .93, 1.]),
-        morgan_centrality=pl.Series([.1, .4, .8]),
-        morgan_centrality_deleted=pl.Series([.2, 0., .2]),
-    )
-    path = _write(labels.reverse(), tmp_path / "targets.parquet")
-    targets = ConfidenceTargets.open("fit", split, path)
+    targets = ConfidenceRoles.open("fit", split)
     batch = SimpleNamespace(
         mol=SimpleNamespace(cand_valid=torch.tensor([[True, False], [True, True]])),
         slot_rows=np.array([[2, -1], [0, 1]]),
@@ -56,10 +50,10 @@ def test_confidence_targets_address_signed_order_and_mask(tmp_path):
     )
     posed = np.array([5, 3])
     packed, db, gen = targets.pack(posed, batch)
-    torch.testing.assert_close(packed[0], torch.tensor([[.2, 0.], [.2, .53]]))
-    torch.testing.assert_close(packed[1], torch.tensor([[.8, 0.], [.1, .93]]))
     assert (db, gen) == (2, 1)
-    torch.testing.assert_close(packed[3].bool(), batch.correct)
+    torch.testing.assert_close(packed[0], batch.mol.cand_valid)
+    torch.testing.assert_close(packed[1], batch.correct)
+    torch.testing.assert_close(packed[2], torch.tensor([[True, False], [True, False]]))
 
     batch.slot_rows[1] = [1, 0]
     with pytest.raises(ValueError, match="candidate order"):
@@ -67,12 +61,9 @@ def test_confidence_targets_address_signed_order_and_mask(tmp_path):
     with pytest.raises(ValueError, match="unregistered query"):
         targets.pack(np.array([3, 100]), batch)
 
-    _write(labels.with_columns(pl.lit(float("nan")).alias("tanimoto")), path)
-    with pytest.raises(ValueError, match=r"finite \[0, 1\]"):
-        ConfidenceTargets.open("fit", split, path)
-    _write(labels.with_columns(pl.col("ik14").reverse()), path)
-    with pytest.raises(ValueError, match="signed candidate slots"):
-        ConfidenceTargets.open("fit", split, path)
+    _write(rows.with_columns(pl.lit(False).alias("is_true")), split.candidates)
+    with pytest.raises(ValueError, match="differ from the registered metric key"):
+        ConfidenceRoles.open("fit", split)
 
 
 def test_rollouts_bind_checkpoint_and_issued_roles(tmp_path):
@@ -150,19 +141,14 @@ def test_confidence_swapguard_matches_generated_drawing_set_and_reports_sources(
         _verify_perm_generated(splits)
 
     policy = right.with_columns(
-        pred_tanimoto_residual=pl.Series([0., 0., 0.]),
         pred_exact_match=pl.Series([0., .5, 1.]),
-        tanimoto_target=pl.Series([0., .75, 1.]),
-        morgan_centrality=pl.Series([0., .5, 1.]),
     )
     calibration = _confidence_calibration(policy)
     assert calibration["generated"]["exact_brier"] == pytest.approx(.25)
-    assert calibration["generated"]["tanimoto_residual_rmse"] == pytest.approx(.25)
-    assert calibration["generated"]["reconstructed_tanimoto_rmse"] == pytest.approx(.25)
     assert calibration["db"]["exact_brier"] == 0.
     wrong_report = _confidence_calibration(policy, wrong_spectra=True)
     assert wrong_report["generated"] == {
-        "n": 1, "mean_pred_tanimoto_residual": 0., "mean_abs_pred_tanimoto_residual": 0., "mean_pred_exact": .5,
+        "n": 1, "mean_pred_exact": .5, "exact_brier_null": .25,
     }
 
 
@@ -174,12 +160,7 @@ def test_held_predictions_keep_residual_out_of_the_locked_fusion(tmp_path, monke
     rows = _roles().with_columns(pl.lit(0.).alias("baseline"))
     queries = pl.DataFrame({"qid": [3, 5], "family": ["a", "b"], "truth_key": ["b", "c"], "heavy": [False, False]})
     split = Split(_write(queries, tmp_path / "queries.parquet"), _write(rows, tmp_path / "roles.parquet"))
-    labels = rows.with_columns(
-        tanimoto=pl.Series([.3, .93, 1.]),
-        morgan_centrality=pl.Series([.1, .4, .8]),
-        morgan_centrality_deleted=pl.Series([.2, 0., .2]),
-    )
-    targets = ConfidenceTargets.open("held", split, _write(labels, tmp_path / "targets.parquet"))
+    targets = ConfidenceRoles.open("held", split)
     plan = train_judge.Plan("stub", {"held": split}, {}, {}, {}, {"held": targets})
     batch = SimpleNamespace(
         mol=SimpleNamespace(cand_valid=torch.tensor([[True, True], [True, False]])),
@@ -208,7 +189,21 @@ def test_held_predictions_keep_residual_out_of_the_locked_fusion(tmp_path, monke
         lambda *_: (out, stage_a), backend, "held", plan, tmp_path, with_stage_a=True,
     )
     np.testing.assert_allclose(scored["confidence_logits"].to_numpy(), [.2, .5, .8])
-    np.testing.assert_allclose(scored["pred_tanimoto_residual"].to_numpy(), [.7, -.2, .3])
-    assert "pred_tanimoto" not in scored.columns
+    np.testing.assert_allclose(scored["pred_exact_match"].to_numpy(), [0., .4, .5])
+    assert not {"pred_tanimoto", "pred_tanimoto_residual"}.intersection(scored.columns)
     assert scored_queries["truth_has_isodiff_rival"].to_list() == [True, False]
     np.testing.assert_allclose(scored_queries["max_isodiff_delta"].to_numpy(), [.1, 0.])
+
+    panels = ("np500-table", PERM)
+    report_plan = train_judge.Plan(
+        "stub", {}, {}, {}, {name: pl.Series("qid", [99]) for name in panels},
+        {name: targets for name in panels},
+    )
+    judge = SimpleNamespace(eval=lambda: None, with_stage_a=lambda: None)
+    monkeypatch.setattr(train_judge, "PANELS", panels)
+    monkeypatch.setattr(torch, "compile", lambda fn, **_: fn)
+    monkeypatch.setattr(train_judge, "_scores", lambda *_, **__: (scored, scored_queries))
+    report = train_judge.evaluate(judge, backend, report_plan, tmp_path)
+    gate = report["swapguard"]["pred_exact_match"]
+    assert gate["median_rho"] == pytest.approx(1.) and gate["rho_cap"] == .12
+    assert gate["perm_mrr"] == 1. and gate["passed"] is False

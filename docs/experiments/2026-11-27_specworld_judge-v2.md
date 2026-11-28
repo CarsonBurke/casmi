@@ -3,7 +3,7 @@ date: 2026-11-27
 line: specworld
 arm: judge-v2
 status: planned
-result: "Confidence, direct IsoDiff supervision and wrong-spectrum rank covariance pass 41 focused tests. Joint fit and held gates await signed Module 4 rollouts."
+result: "Exact-key confidence with Morgan auxiliary weight zero passes 42 focused tests. Joint fit and head-level SwapGuard await signed generator rollouts."
 topics: neural-ranker, training-recipe, shortcut-leakage, eval-protocol
 ---
 
@@ -112,3 +112,20 @@ The upstream Physics v2 fit and held jobs (28038 and 28039) completed with
 perm MRR .08138 and median rho .22694 on 425 usable queries. This measures
 Physics v2 alone. The signed Module 4 checkpoint, issued rollout ledger and
 joint V4 provider are still needed for the Judge v2 fit and held read.
+
+### 2026-11-27 · Exact confidence only
+
+The [follow-up probe](../../data/tmp/tanimoto_proxy_20261127/probe3.py)
+reports a median within-slate OLS slope of 1.92 for raw Morgan Tanimoto on
+centrality and median Spearman .51 after unit subtraction. These are
+target-level statistics on truth-present same-formula top-50 slates.
+The unit subtraction leaves a substantial spectrum-free association.
+
+Set `tanimoto_residual_weight` to zero. The default signed fit trains one
+confidence projection with the exact metric-key label already in each
+signed DB or generated role. The NP500 perm read reports exact confidence
+independently of the locked score blend. Wrong-spectrum null supervision,
+direct IsoDiff loss and the .095 perm MRR and .12 median rho caps remain in
+the signed protocol. CPU job 28085 passed 42 focused tests, including a
+head-only shuffled-gate failure and the exact fit path without Morgan
+targets. Joint fit and held results still await signed generator rollouts.
