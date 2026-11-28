@@ -17,9 +17,7 @@ class WLGraphFragments(GraphFragments):
     def __init__(
         self, store: PackedStore, capacity: int = 1024, wl_capacity: int = 65_536, *, max_cuts: int = 2,
     ):
-        # The original two-cut reader has no configurable geometry argument.
-        cut_config = {"max_cuts": max_cuts} if max_cuts != 2 else {}
-        super().__init__(store, capacity, **cut_config)
+        super().__init__(store, capacity, max_cuts=max_cuts)
         self.wl_record = lru_cache(maxsize=wl_capacity)(self._wl_record)
 
     def store_row(self, row: int) -> tuple[PackedStore, int]:

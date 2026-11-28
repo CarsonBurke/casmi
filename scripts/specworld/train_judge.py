@@ -28,7 +28,7 @@ import os
 import statistics
 import time
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -60,6 +60,7 @@ TRAIN_SPLITS = ("fit", "source-calibration")
 PERM_CAP, RHO_CAP = .095, .15
 QUERY_COLUMNS = ("qid", "family", "truth_key", "heavy")
 CANDIDATE_COLUMNS = ("qid", "slot", "ik14", "key", "from_db", "is_true", "baseline")
+_MOL_STATE_FIELDS = tuple(field.name for field in fields(MolState))
 TARGET_IDS = ("qid", "slot", "ik14", "key", "is_true", "from_db")
 CONFIDENCE_CONFIG = {
     "target": "exact-metric-key",
@@ -87,6 +88,7 @@ class JudgeBatch:
     wrong_physics: PhysicsOut | None = None
     wrong_valid: torch.Tensor | None = None
     slot_rows: np.ndarray | None = None  # Flat (qid, slot) ordinals on host; -1 for padding.
+    wrong_rows: torch.Tensor | None = None
 
 
 class JudgeData(Protocol):
@@ -429,6 +431,7 @@ def open_plan(path: Path, *, confidence: bool = False) -> Plan:
 def static_candidate_bag(mol: MolState) -> None:
     """Specialize K so finalist count stays constant, with atom and peak widths dynamic."""
     torch._dynamo.mark_static(mol.h_atom, 1)
+    torch._dynamo.mark_static(mol.psi_slots, 2)
 
 
 class Objective(nn.Module):
@@ -447,7 +450,14 @@ class Objective(nn.Module):
 
         mol = replace(batch.mol, cand_valid=keep)
         output = self.judge(mol, batch.spec, batch.physics)
-        wrong_mol = mol if batch.wrong_valid is None else replace(mol, cand_valid=keep & batch.wrong_valid)
+        wrong_mol = mol
+        if (rows := batch.wrong_rows) is not None:
+            wrong_mol = replace(mol, **{
+                name: value.index_select(0, rows)
+                for name in _MOL_STATE_FIELDS if (value := getattr(mol, name)) is not None
+            })
+        if batch.wrong_valid is not None:
+            wrong_mol = replace(wrong_mol, cand_valid=wrong_mol.cand_valid & batch.wrong_valid)
         wrong = self.judge(wrong_mol, batch.wrong_spec, batch.wrong_physics)
         if self.confidence:
             return complex_judge_loss(
@@ -458,7 +468,9 @@ class Objective(nn.Module):
                 rank_cov_weight=CONFIDENCE_CONFIG["rank_cov_weight"],
                 tanimoto_residual_weight=CONFIDENCE_CONFIG["tanimoto_residual_weight"],
             )
-        return complex_judge_loss(output, correct, perm=wrong, pair_weight=self.pair_weight)
+        # Compact controls omit inactive bags but retain the original denominator.
+        weight = self.pair_weight * wrong_mol.cand_valid.shape[0] / keep.shape[0]
+        return complex_judge_loss(output, correct, perm=wrong, pair_weight=weight)
 
 
 def train(judge: nn.Module, backend: JudgeData, args, *, targets: ConfidenceRoles | None = None) -> list[dict]:
@@ -568,14 +580,17 @@ class ComponentEmit(nn.Module):
         )
         return state, fragments
 
-    def forward(self, inputs, state: MolState | None = None, *, fragments=None) -> tuple[
+    def forward(self, inputs, state: MolState | None = None, *, fragments=None, rows=None) -> tuple[
         MolState, SpecAnalogState, PhysicsOut,
     ]:
         if state is None:
             state, fragments = self.encode_molecules(inputs)
         if self.shared_trunks:
             query = self.component.spec_trunk(inputs.spec)
-            result = self.component.emit(state, inputs, query=query, atom_map=True, fragments=fragments)
+            if rows is None:
+                result = self.component.emit(state, inputs, query=query, atom_map=True, fragments=fragments)
+            else:
+                result = self.component.emit(state, inputs, rows, query=query, atom_map=True, fragments=fragments)
             return state, query, result
         from casmi.specworld.physics import PhysicsChemistry
 
@@ -667,15 +682,17 @@ class ComponentFitData:
                     return
 
     def batches(self, split: str, epoch: int) -> Iterator[tuple[np.ndarray, JudgeBatch]]:
-        from scripts.specworld.train_physics import prefetch
+        from scripts.specworld.train_physics import mark_geometry, prefetch
 
         if split != "fit":
             raise ValueError("isolated component fit has no calibrated source prior")
         for owners, raw in prefetch(self._physical(epoch)):
             loaded = raw.to("cuda")
+            mark_geometry(loaded.real)
+            mark_geometry(loaded.wrong, shared_molecules=True, rows_vary=True)
             with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
                 state, spec, physics = self.emit(loaded.real)
-                _, wrong_spec, wrong_physics = self.emit(loaded.wrong, state)
+                _, wrong_spec, wrong_physics = self.emit(loaded.wrong, state, rows=loaded.wrong_rows)
             valid = state.cand_valid
             correct = torch.zeros_like(valid)
             correct[:, 0] = True
@@ -683,6 +700,7 @@ class ComponentFitData:
             source[..., 0] = valid
             yield owners, JudgeBatch(
                 state, spec, physics, correct, valid, source, wrong_spec, wrong_physics, loaded.wrong_valid,
+                wrong_rows=loaded.wrong_rows,
             )
 
 
@@ -692,7 +710,8 @@ def component_fit(args, scope: usage.Scope) -> None:
     from scripts.specworld.physics_data import FitData, match_identity
 
     start = time.monotonic()
-    data = FitData()
+    fit_proof = _read(args.physics_checkpoint.with_name("fit.json"))
+    data = FitData(max_cuts=fit_proof["max_cuts"])
     store = data.graph.store
     policy = V4_CORPUS.parent / "joint-donors/pairs.json"
     proof = _read(_bind({"path": str(policy), "digest": data.binding["pair_policy"]}))
@@ -702,7 +721,7 @@ def component_fit(args, scope: usage.Scope) -> None:
     witness = Path(layout["spectra"]) / "off.npy", layout["spectrum_files"]["off.npy"]
     for name in ("bonds.npy", "bond_off.npy", "bond_feat.npy"):
         match_identity(store.path / name, packed[name], witness)
-    data.graph = WLGraphFragments(store)
+    data.graph = WLGraphFragments(store, max_cuts=fit_proof["max_cuts"])
     device = torch.device("cuda")
     cfg, emit, component_digest = open_component(args.physics_checkpoint, device, fit_binding=data.binding)
     backend = ComponentFitData(data, emit, args)

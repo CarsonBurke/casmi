@@ -55,7 +55,7 @@ from scripts.specworld.train_judge import (
     open_component,
     static_candidate_bag,
 )
-from scripts.specworld.train_physics import prefetch
+from scripts.specworld.train_physics import mark_geometry, prefetch
 
 WRITER = Path("data/tmp/writer_analog_20261124")
 W1_GENERATED = WRITER / "w1_active_v6_3eng"
@@ -81,8 +81,7 @@ class JointGraphs(WLGraphFragments):
     def __init__(self, native: PackedStore, generated: PackedStore | None, *, max_cuts: int = 2):
         super().__init__(native, max_cuts=max_cuts)
         self.offset = len(native.atom_off) - 1
-        cut_config = {"max_cuts": max_cuts} if max_cuts != 2 else {}
-        self.gen = GraphFragments(generated, **cut_config) if generated is not None else None
+        self.gen = GraphFragments(generated, max_cuts=max_cuts) if generated is not None else None
 
     def store_row(self, row: int):
         if row < self.offset:
@@ -314,7 +313,7 @@ def _acquisitions(spectra, groups: list[np.ndarray], caps: Caps):
 def _merge_views(
     reads: list[tuple[SpecAnalogState, PhysicsOut]], scan_counts: list[int],
 ) -> tuple[SpecAnalogState, PhysicsOut]:
-    """Exactly factor the isolated physical adapter's per-scan sums."""
+    """Pool contextual scan tiles while keeping each peak localized."""
     views, physics = zip(*reads, strict=True)
     first = views[0]
     peak_counts = torch.stack([spec.peak_valid.sum(dim=1) for spec in views])
@@ -375,6 +374,7 @@ class Held:
     def batches(self, split: str, epoch: int):
         for qid, mol, counts, views, scan_counts, correct, from_db, slots in prefetch(self._physical(split)):
             first = PhysicsInputs(mol, views[0][0], counts, *views[0][1:]).to(self.device)
+            mark_geometry(first)
             if self.encode is None or len(views) == 1:
                 state, spectrum, phys = self.emit(first)
                 fragments = None
@@ -386,6 +386,7 @@ class Held:
                 for spec, *scan_features in views[1:]:
                     raw = PhysicsInputs(first.mol, spec, first.frag_counts, *scan_features)
                     loaded = raw._replace(**raw.scan_to(self.device))
+                    mark_geometry(loaded, shared_molecules=True)
                     _, spectrum, phys = self.emit(loaded, state, fragments=fragments)
                     reads.append((spectrum, phys))
                 spectrum, phys = _merge_views(reads, scan_counts)
@@ -461,12 +462,14 @@ class JointJudgeData:
             return
         for qids, real, wrong, (slots, exact, from_db, wrong_valid) in prefetch(self._physical(split, epoch)):
             real = real.to(self.device)
+            mark_geometry(real, rows_vary=True)
             with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
                 if wrong is None:
                     state, spec, physics = self.emit(real)
                     wrong_spec = wrong_physics = wrong_mask = None
                 else:
                     control = wrong._replace(mol=real.mol, frag_counts=real.frag_counts, **wrong.scan_to(self.device))
+                    mark_geometry(control, shared_molecules=True, rows_vary=True)
                     state, fragments = self.encode(real)
                     _, spec, physics = self.emit(real, state, fragments=fragments)
                     _, wrong_spec, wrong_physics = self.emit(control, state, fragments=fragments)
@@ -513,14 +516,14 @@ def open_judge_data(plan: Plan, cfg, device) -> JointJudgeData:
     )
 
 
-def held_inputs(args, cfg):
+def held_inputs(args, cfg, max_cuts=2):
     inputs = Inputs()
     w1 = _w1_generated()
     np500 = _np_generated()
     generated = {"w1-disjoint": w1, "np500-table": np500, PERM: np500}
     panels, queries, roles, shapes, splits = {}, {}, {}, {}, {}
     args.out.mkdir(parents=True, exist_ok=False)
-    native = {name: open_panel(NATIVE[name], inputs) for name in PANELS}
+    native = {name: open_panel(NATIVE[name], inputs, max_cuts=max_cuts) for name in PANELS}
     query_rosters = {name: _signed_queries(name, panel) for name, panel in native.items()}
     # Deduplicate against either signed NP ensemble slate so generated roles
     # remain identical between the two acquisitions.
@@ -540,7 +543,7 @@ def held_inputs(args, cfg):
         query.write_parquet(split.queries)
         candidates.write_parquet(split.candidates)
         shapes[name] = (
-            JointGraphs(panel.graph.store, gen.store if gen else None),
+            JointGraphs(panel.graph.store, gen.store if gen else None, max_cuts=max_cuts),
             cfg.top_k_db + (args.gen_count if gen else 0),
             Caps(wl_radii=cfg.wl_radii),
         )
@@ -565,7 +568,7 @@ def run(args) -> None:
             raise ValueError("component checkpoint and signed physics inputs disagree")
         judge = ComplexJudge(cfg).to(device).eval()
         judge.load_state_dict(ckpt["state"])
-        panels, queries, roles, shapes, generated, plan = held_inputs(args, cfg)
+        panels, queries, roles, shapes, generated, plan = held_inputs(args, cfg, emit.max_cuts)
         backend = Held(panels, queries, roles, shapes, emit)
         scorer = torch.compile(judge.with_stage_a, dynamic=True, fullgraph=True)
         summary, results = {}, {}

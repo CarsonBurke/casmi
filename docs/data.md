@@ -4107,7 +4107,7 @@ its ranks and graph addresses. No generated structures from these panels enter f
 
 `data/tmp/specworld_physics_20261127/` holds the 27 kB GPU profile
 and 871 kB fit checkpoint and receipt. Build with
-`python -m scripts.specworld.train_physics`. The isolated adapter fit
+`python -m scripts.specworld.train_physics` at `59766e94`. The isolated adapter fit
 uses 48,000 measured owner visits from the signed V4 role set.
 `scripts.specworld.physics_data` reads existing packed graph, exact
 formula, 0–2-cut fragment and raw acquisition arrays. It creates no
@@ -4123,3 +4123,16 @@ scores, exact-only and hybrid reads, and the .095 swap gate.
 ### SpecWorld Core v1
 
 `data/tmp/specworld_core_20261127/` holds about 26 MiB of Stage 1 fit and evaluation artifacts. `fit/{ema.pt,train.json}` binds the signed V4 roles, one pass over 240,400 owners, trunk config and sampled-list objective. `profile*/profile.json` and `usage.jsonl` retain compute and peak measurements. `eval/queries.parquet` records placement and incumbent retention for 3,390 frozen W1, NP500 and H1 queries over 8,261,601 catalogue drawings. Three `eval/*-k64.parquet` tapes carry the archived NP500 nomination reads and the fixed-right-slate permutation replay. Builders are `scripts.specworld.train_stage1` and `scripts.specworld.evaluate_stage1`. No permanent catalogue slot cache was built. [Experiment](experiments/2026-11-27_specworld_core-v1.md)
+
+### SpecWorld HybridFragPhysics shared-trunk assay
+
+`data/tmp/specworld_physics_v2_20261127/` holds two sampled GPU profiles
+(30 KiB apiece), the full signed owner fit with a 25.3 MiB EMA and
+`fit.json`, and five-panel score and query tables with `report.json`
+(16.6 MiB). Build and replay with
+`python -m scripts.specworld.train_physics`. The fit visits 240,400
+measured owners. The replay covers 464,268 drawings and 1,750,180
+physical candidate–scan pairs. It uses the existing signed packed
+graph, raw acquisition and peak-feature arrays. The experiment writes
+no new molecular or spectral cache.
+[Experiment record](experiments/2026-11-27_specworld_physics-v2.md)

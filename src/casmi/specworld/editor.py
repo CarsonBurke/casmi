@@ -305,6 +305,7 @@ def score_proposals(
     DB atom states come from the existing MolTrunk pass. Only the new graphs
     enter the trunk here. Formula IDs on both inputs address the same menu.
     """
+    from casmi.specworld.data import merge_mol_batches, move_dataclass
     from casmi.specworld.editor_graph import pack_proposal
 
     db.validate()
@@ -321,12 +322,9 @@ def score_proposals(
     if counts is None:
         raise ValueError("generated molecules require exact fragment counts")
     device = db.atom_feat.device
-    gen = MolBatch(
-        gen.atom_feat.to(device), gen.atom_mask.to(device), gen.bond_type.to(device), gen.wl_hash.to(device),
-        gen.cand_valid.to(device), gen.formula_id.to(device), gen.frag_mask.to(device), gen.frag_mass.to(device),
-        gen.frag_valid.to(device), gen.source_feat.to(device),
-    )
+    gen = move_dataclass(gen, device)
     gen_state = mol_trunk(gen)
+    batch, frag_counts = merge_mol_batches(db, gen, chemistry.frag_counts, counts.to(device))
     a = max(db.atom_mask.shape[-1], gen.atom_mask.shape[-1])
 
     def join(left: torch.Tensor, right: torch.Tensor, padding_left=(), padding_right=()) -> torch.Tensor:
@@ -339,23 +337,12 @@ def score_proposals(
     frag_feature_pad, gen_frag_feature_pad = (0, 0, *frag_pad), (0, 0, *gen_frag_pad)
     atom_pad, gen_pad = (0, da), (0, ga)
     atom_feature_pad, gen_feature_pad = (0, 0, *atom_pad), (0, 0, *gen_pad)
-    batch = MolBatch(
-        join(db.atom_feat, gen.atom_feat, atom_feature_pad, gen_feature_pad),
-        join(db.atom_mask, gen.atom_mask, atom_pad, gen_pad),
-        join(db.bond_type, gen.bond_type, (*atom_pad, *atom_pad), (*gen_pad, *gen_pad)),
-        join(db.wl_hash, gen.wl_hash, atom_feature_pad, gen_feature_pad),
-        join(db.cand_valid, gen.cand_valid), join(db.formula_id, gen.formula_id),
-        join(db.frag_mask, gen.frag_mask, (*atom_pad, *frag_pad), (*gen_pad, *gen_frag_pad)),
-        join(db.frag_mass, gen.frag_mass, frag_pad, gen_frag_pad),
-        join(db.frag_valid, gen.frag_valid, frag_pad, gen_frag_pad), join(db.source_feat, gen.source_feat),
-    )
     state = MolState(
         join(db_state.h_atom, gen_state.h_atom, atom_feature_pad, gen_feature_pad),
         join(db_state.h_mol, gen_state.h_mol), join(db_state.psi_slots, gen_state.psi_slots),
         batch.atom_mask, batch.cand_valid, batch.formula_id, batch.wl_hash,
         join(db_state.h_frag, gen_state.h_frag, frag_feature_pad, gen_frag_feature_pad), batch.frag_valid,
     )
-    chemistry = replace(chemistry, frag_counts=join(chemistry.frag_counts, counts.to(device),
-                                                      frag_feature_pad, gen_frag_feature_pad))
-    read = physics(state, spec, batch.frag_mass, batch.frag_mask, batch.frag_valid, chemistry=chemistry)
+    chemistry = replace(chemistry, frag_counts=frag_counts)
+    read = physics(state, spec, batch.frag_mass, batch.frag_mask, batch.frag_valid, chemistry=chemistry, geometry=batch)
     return JointEditRead(batch, state, read, judge(state, spec, read, batch.source_feat))

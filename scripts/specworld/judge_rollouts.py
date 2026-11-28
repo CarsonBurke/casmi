@@ -307,13 +307,21 @@ def prepare(args) -> None:
             candidates[name] = attach_draws(db, db.head(0), queries[name], 0)
     verify_projection(rollouts, queries, candidates)
     splits, counts = {}, {}
+    sampled = dict(rollouts.draws.group_by("split").agg(pl.col("qid").n_unique()).iter_rows())
     for name, query in queries.items():
         roster, slots = out / f"{name}-roster.parquet", out / f"{name}-slots.parquet"
         query.write_parquet(roster)
         candidates[name].write_parquet(slots)
         splits[name] = {"queries": binding(roster), "candidates": binding(slots)}
-        counts[name] = {"queries": len(query), "db": int(candidates[name]["from_db"].sum()),
-                        "generated": candidates[name].filter(~pl.col("from_db")).height}
+        generated = candidates[name].filter(~pl.col("from_db"))
+        counts[name] = {
+            "queries": len(query),
+            "generator_queries": sampled.get(HELD_SPLITS.get(name, name), 0),
+            "db": int(candidates[name]["from_db"].sum()),
+            "generated": len(generated),
+            "generated_exact_queries": generated.filter("is_true")["qid"].n_unique(),
+        }
+    counts["fit"]["matched_acquisition_pairs"] = int(queries["fit"]["scans"].list.len().sum())
     receipt.write(out / "plan.json", {
         "format": FORMAT, "v4_audit": binding(AUDIT),
         "provider": binding(Path(__file__).with_name("judge_panels.py")) | {"module": "scripts.specworld.judge_panels"},
