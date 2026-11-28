@@ -4620,3 +4620,8 @@ autoregressive count-trie geometry. `parent-probe-tape/` (2.1 MB) contains
 cited by the experiment. `scripts.specworld.train_physics_v6` and
 `scripts.specworld.lattice_replay` consume the compact tapes.
 [Experiment record](experiments/2026-11-28_specworld_physics-v6-lattice.md)
+
+`data/tmp/specworld_physics_v6_20261128/fit/` holds the 12-pass execution
+receipt, per-window telemetry, exact schedule and 22.46 MB best probe EMA as
+research artifacts. The endpoint guard requires two stale probe passes.
+This run exited at one stale pass and supplied no held score release.

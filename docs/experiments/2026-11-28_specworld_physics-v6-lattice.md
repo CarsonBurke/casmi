@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: specworld
 arm: physics-v6-lattice
-status: running
-result: unknown
+status: completed
+result: "Twelve full passes (19,220,376 draws) in 3,421.54 s, 344 ms warm wall per update. Best independent probe NLL 2.38133 at pass 11; 2.38806 at pass 12 left one stale pass of two required. Budget stopped before plateau; held replay skipped."
 topics: forward-model, architecture, shortcut-leakage, eval-protocol, formula-adduct, speed
 code: src/casmi/specworld/physics_lattice.py, src/casmi/specworld/lattice_geometry.py
 scratch: data/tmp/specworld_physics_v6_20261128
@@ -78,3 +78,13 @@ Run a fresh fit on every signed acquisition until the independent probe's two st
 Prepare five-panel GPU replay only after the fit job publishes a probe-selected endpoint. The full held work is about 1.55B padded prefixes under the shared bucket schedule, with 1.4375B live isotope edges. A forward-only pass should use less than half the corresponding fit kernel work. Plan 225–400 CUDA-s and 125–500 s of compilation, decode, capture and contention variance. Declare 11 GiB device, 6G scope host (forecast 4.5 GiB anon), 7G mlq host, four CPU slots and an 1,100 s cap. The analytical floor is one candidate-graph read per tile, one conditional remap per live prefix and leaf, and one mass-density read per live edge. The CPU report has a one-pass 464,268-drawing reduction floor (~3 CPU-s), with 3–25 CPU-s and 1–2 GiB anon forecast. Use 3G, two slots and 120 s.
 
 The admitted chain is plateau fit 28617 → signed five-panel GPU replay 28618. An immediately cancelled submission 28614 had an incorrect runtime-directory environment and performed no work.
+
+### 2026-11-28 fit verdict
+
+Fit 28617 completed all 9,744 updates and 19,220,376 physical draws. Every pass covered the 1,601,698 signed acquisitions and took 222.81–436.49 s including its probe and first-use costs, within 720 s. Fit wall was 3,421.54 s. The 9,648 updates in fully captured windows averaged 343.96 ms wall and 343.51 ms CUDA-event span with a 99.87% event interval share. PID pmon averaged 39.06% warm SM utilization and 38.81% over the process, with concurrent jobs on the device during the fit. The event-interval and SM measurements describe different quantities. Torch reserved 7.25 GiB, allocated 6.69 GiB and host anon peaked at 4.21 GiB. By the final two windows the mean learned scan gate on training scans was above .9999.
+
+The independent 167-acquisition probe improved from 3.19223 at the first pass to 2.38133 at pass 11 and worsened to 2.38806 at pass 12. The registered fit limit ended the run with one stale pass, one fewer than the two required. The best EMA is retained as research evidence. The strict endpoint was not released and dependent held replay 28618 skipped. Standalone, E2E v10.2 fusion and SwapGuard remain unmeasured for v6. The early held-input custody check 28623 independently verified all 464,268 E2E drawing rows and the 1,713-query W1 disjoint witness. H2 stayed sealed.
+
+The [coverage assay](2026-11-28_specworld_physics-v6-ceiling.md) quantified a 4.65 pp W1 disjoint, 9.33 pp NP500 and 6.17 pp H1 lattice support gain over the cascade. On heavy H1 the shifted-mass control is substantial, so support alone gives no ranking verdict.
+
+[Bounded profile](../../data/tmp/specworld_physics_v6_20261128/gpu-bounded-profile/result.json) · [Fit receipt](../../data/tmp/specworld_physics_v6_20261128/fit/result.json)

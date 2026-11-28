@@ -183,3 +183,9 @@ to V7-issued rivals even when the endpoint and physical spectra match.
 [Three complete passes](../experiments/2026-11-27_specworld_physics-v5.md) processed 4,805,094 signed scans in 281.66 s. SwapGuard passed with .08965 perm and .13939 median rho. The stronger exact branch reached .58418 NP500 table, .26997 W1 and .18006 H1 MRR@25. Its paired W1 difference to Forward-v4.0 was −.03974 [−.04953, −.03066]. The merge adds an isolated physics scorer and leaves joint training for a separate measured run.
 
 Failure locus: unexplained. The standalone endpoint missed all four replacement gates. The [lattice coverage assay](../experiments/2026-11-28_specworld_physics-v6-ceiling.md) measures how much intensity remains outside the cascade support. The v5 comparison changes architecture, exposure, loss and duration together, so it does not isolate the contribution of support to ranking.
+
+### 2026-11-28: Physics v6 precursor lattice
+
+The [v6 geometry audit](../experiments/2026-11-28_specworld_physics-v6-ceiling.md) gained 9.33 pp raw product-ion TIC on NP500 versus cascade support, with +14.01 pp for sodium and +13.94 pp for precursors at or above 550 Da. A [cut-free graph-conditioned fit](../experiments/2026-11-28_specworld_physics-v6-lattice.md) covered 19.22M V4-embargoed visits in twelve passes, each under 437 s. The probe selected pass 11 as best at 2.38133 NLL and had one stale pass at the resource boundary.
+
+Failure locus: budget. Two stale passes were required for endpoint release. A signed ranking, E2E fusion and SwapGuard verdict still needs a qualified endpoint.
