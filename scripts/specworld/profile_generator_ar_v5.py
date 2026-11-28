@@ -56,8 +56,8 @@ def _exact_keys(vocab, ids, complete, formula):
     return output
 
 
-def _w1_timing(model, pack, bank, queries, bound, draws, q_batch):
-    """Decode only the frozen eight routes, skipping unused oracle and top-one work."""
+def _w1_prompt(pack, queries, bound):
+    """Build the frozen eight-route schedule and its shared simulated seed bank."""
     before = time.perf_counter()
     crosswalk = _query_archive_ids("w1", queries, bound)
     qids = np.array([q.qid for q in queries], dtype=np.int64)
@@ -86,20 +86,25 @@ def _w1_timing(model, pack, bank, queries, bound, draws, q_batch):
     native = Candidates(w1.CANDS["w1_all"])
     seed_bank = w1._simulate_db_seed_bank(keys, {}, native, w1.DEFAULT_TEACHER_CKPT, torch.device("cuda"))
 
-    ids, _, complete, details = w1._decode_slices(
-        model, pack.vocab, pack, qids, scans, bank, analogs,
-        [formula_counts(row.tolist()) for row in formula],
-        [spec[2] for spec in w1.SLICE_SPEC], prompt, seed_bank, native,
-        draws // len(called), q_batch, f"w1-v5-{draws}", slice_indices=w1.TOP3_SLICES,
+    counts = [formula_counts(row.tolist()) for row in formula]
+    return (qids, scans, analogs, formula, counts, prompt, seed_bank, native), time.perf_counter() - before
+
+
+def _w1_timing(model, pack, bank, inputs, draws, q_batch):
+    prompt, setup_s = inputs
+    qids, scans, analogs, formula, counts, seeds, seed_bank, native = prompt
+    before = time.perf_counter()
+    width = draws // len(w1.TOP3_SLICES)
+    ids, _, done, details = w1._decode_slices(
+        model, pack.vocab, pack, qids, scans, bank, analogs, counts,
+        [spec[2] for spec in w1.SLICE_SPEC], seeds, seed_bank, native, width, q_batch,
+        f"w1-v5-{draws}", slice_indices=w1.TOP3_SLICES,
     )
-    width = draws // len(called)
-    order = round_robin(range(len(called)), width, draws)
+    order = round_robin(range(len(w1.TOP3_SLICES)), width, draws)
     slots = np.asarray(w1.TOP3_SLICES)[order // width]
-    keys = _exact_keys(pack.vocab, ids[:, order], complete[:, order], formula[slots].T)
-    return keys, {
-        "queries": len(queries), "wall_mean_ms": 1000 * (time.perf_counter() - before) / len(queries),
-        "stage_times_s": details,
-    }
+    tape = dict(qids=qids, ids=ids[:, order], done=done[:, order], formula=formula[slots].T)
+    return tape, {"queries": len(qids), "wall_mean_ms": 1000 * (setup_s + time.perf_counter() - before) / len(qids),
+                  "setup_s": setup_s, "stage_times_s": details}
 
 
 def _np_timing(model, pack, bank, name, queries, bound, draws, q_batch, out):
@@ -118,7 +123,8 @@ def _np_timing(model, pack, bank, name, queries, bound, draws, q_batch, out):
         analogs = [nominations.get(q, empty) for q in qids]
     else:
         raise ValueError(f"unsupported fixed V5 panel {name}")
-    active = np.asarray([i for i, (q, spectrum) in enumerate(zip(queries, scans, strict=True)) if q.formulas and len(spectrum)])
+    active = np.asarray([i for i, (q, spectrum) in enumerate(zip(queries, scans, strict=True))
+                         if q.formulas and len(spectrum)], dtype=np.int64)
     with np.load(check_unsealed(bound["sft_draws"]), allow_pickle=False) as archive:
         where = {int(q): i for i, q in enumerate(archive["qids"])}
         formulas = archive["formulas"][:, [where[q] for q in qids[active]]]
@@ -126,7 +132,9 @@ def _np_timing(model, pack, bank, name, queries, bound, draws, q_batch, out):
         allocation = np.bincount(routes, minlength=len(formulas))
 
     stage, workspace = [], {}
-    keys = np.full((len(qids), draws), "", dtype="U14")
+    ids = np.full((len(qids), draws, model.config.max_len), pack.vocab.pad, dtype=np.uint8)
+    done = np.zeros((len(qids), draws), dtype=np.bool_)
+    prompts = np.full((len(qids), draws), "", dtype=formulas.dtype)
     try:
         for rank, width in enumerate(allocation):
             width = int(width)
@@ -140,23 +148,28 @@ def _np_timing(model, pack, bank, name, queries, bound, draws, q_batch, out):
                 an_store=bank, an_list=[analogs[i] for i in active], seed=rank * 10007, grouped_cross=True,
             ))
             path = out / f"{label}_w0p00.npz"
-            with np.load(path, allow_pickle=False) as tape:
-                ids, done = tape["ids"], tape["done"]
             columns = np.flatnonzero(routes == rank)
-            keys[np.ix_(active, columns)] = _exact_keys(
-                pack.vocab, ids, done, np.broadcast_to(row[:, None], done.shape),
-            )
+            cell = np.ix_(active, columns)
+            with np.load(path, allow_pickle=False) as tape:
+                ids[cell], done[cell] = tape["ids"], tape["done"]
+            prompts[cell] = row[:, None]
             path.unlink()
     finally:
         for key, instance in workspace.items():
             if isinstance(key, tuple) and key[0] == "gws":
                 instance.close()
-    return keys, {"queries": len(queries), "wall_mean_ms": 1000 * (time.perf_counter() - before) / len(queries),
-                  "stage_times_s": stage}
+    return dict(qids=qids, ids=ids, done=done, formula=prompts), {
+        "queries": len(queries), "wall_mean_ms": 1000 * (time.perf_counter() - before) / len(queries),
+        "stage_times_s": stage,
+    }
+
+
+V5_DECODE_FORMAT = "casmi-specworld-gen-ar-v5-decode-v1"
+V5_DECODE_STAMP = "v5-decode.json"
 
 
 @torch.inference_mode()
-def run(args, out, scope):
+def decode(args, out, scope):
     stamp, ledger, locked = read_run(args.dev_run, DEV_STAMP, "locked_draws")
     if locked["config"]["format"] != DEV_FORMAT or tuple(locked["config"]["arms"]) != ARMS:
         raise ValueError("V5 serving profile requires a completed locked development ladder")
@@ -168,45 +181,88 @@ def run(args, out, scope):
     if dtype is not None:
         w1._cast_decoder_bf16(model, dtype)
     bank, pack = AnalogStore(ANALOG), WriterPack(PACK)
-    reports = {}
-    ledgers = []
+    reports, outputs = {}, {}
     for name in PANELS:
         queries, _, _, bound = blind_panel(name)
         inputs |= {f"{name}_{role}": path for role, path in bound.items()}
         checkpoint = json.loads(check_unsealed(bound["sft_bindings"]).read_text())["inputs"]["checkpoint"]
         signed(check_unsealed(CHECKPOINT), checkpoint)
         reports[name] = {}
+        prompt = _w1_prompt(pack, queries, bound) if name == "w1" else None
         for cap in PREFIXES:
-            keys, reports[name][str(cap)] = (
-                _w1_timing(model, pack, bank, queries, bound, cap, args.batch_size) if name == "w1"
+            tape, details = (
+                _w1_timing(model, pack, bank, prompt, cap, args.batch_size) if name == "w1"
                 else _np_timing(model, pack, bank, name, queries, bound, cap, args.batch_size, out)
             )
+            reports[name][str(cap)] = details
+            path = out / f"{name}-{cap}.npz"
+            np.savez(path, **tape)
+            outputs[path.name] = receipt.file_digest(path)
+            print(json.dumps({name: {str(cap): details}}), flush=True)
+    proof = receipt.receipt(inputs, {"format": V5_DECODE_FORMAT, "draws": PREFIXES, "batch_size": args.batch_size})
+    proof.update(gpu=gpu, details=reports, outputs=outputs, peak_vram_bytes=torch.cuda.max_memory_reserved(),
+                 scope=scope.report())
+    receipt.write(out / V5_DECODE_STAMP, proof)
+
+
+def certify(args, out, scope):
+    root = check_unsealed(args.gpu_run)
+    stamp = check_unsealed(root / V5_DECODE_STAMP)
+    timing = json.loads(stamp.read_text())
+    if timing["config"]["format"] != V5_DECODE_FORMAT or tuple(timing["config"]["draws"]) != PREFIXES:
+        raise ValueError("expected a complete fixed-budget V5 neural receipt")
+    vocab = WriterPack(PACK).vocab
+    details, ledgers = timing["details"], []
+    for name, size in PANELS.items():
+        for cap in PREFIXES:
+            path = check_unsealed(root / f"{name}-{cap}.npz")
+            signed(path, timing["outputs"][path.name])
+            with np.load(path, allow_pickle=False) as tape:
+                qids, ids, done, formulas = (tape[field] for field in ("qids", "ids", "done", "formula"))
+            if (qids.shape != (size,) or len(np.unique(qids)) != size or ids.shape[:2] != (size, cap)
+                    or done.shape != ids.shape[:2] or formulas.shape != done.shape):
+                raise ValueError("V5 raw fixed-budget tape lacks the complete query and draw roster")
+            before = time.perf_counter()
+            keys = _exact_keys(vocab, ids, done, formulas)
+            chemistry = 1000 * (time.perf_counter() - before) / size
+            phase = details[name][str(cap)]
+            phase["chemistry_wall_mean_ms"] = chemistry
+            phase["full_wall_mean_ms"] = phase["wall_mean_ms"] + chemistry
             ledgers.append(pl.DataFrame({
-                "split": name, "budget": cap, "qid": [q.qid for q in queries], "keys": keys.tolist(),
+                "split": name, "budget": cap, "qid": qids, "keys": keys.tolist(),
             }))
-            print(json.dumps({name: {str(cap): reports[name][str(cap)]}}), flush=True)
+            print(json.dumps({name: {str(cap): phase["full_wall_mean_ms"]}}), flush=True)
     timed_keys = out / "v5-timing-keys.parquet"
     pl.concat(ledgers).write_parquet(timed_keys)
-    proof = receipt.receipt(inputs, {"format": V5_TIMING_FORMAT, "draws": PREFIXES, "batch_size": args.batch_size,
-                                     "timing_scope": "panel wall, including acquisition prep, generation, and chemistry"})
+    proof = receipt.receipt({"v5_decode_receipt": stamp}, {
+        "format": V5_TIMING_FORMAT, "draws": PREFIXES, "batch_size": timing["config"]["batch_size"],
+        "timing_scope": "same-roster sum of acquisition setup, GPU decode, and CPU chemistry",
+    })
+    proof["inputs"].update(timing["inputs"])
     proof.update(
-        gpu=gpu, details=reports, outputs={"timed_keys": receipt.file_digest(timed_keys)}, peak_vram_bytes=torch.cuda.max_memory_reserved(), scope=scope.report(),
-        full_query_mean_ms={name: {k: item["wall_mean_ms"] for k, item in panel.items()}
-                            for name, panel in reports.items()},
+        gpu=timing["gpu"], details=details, outputs={"timed_keys": receipt.file_digest(timed_keys)},
+        peak_vram_bytes=timing["peak_vram_bytes"], gpu_scope=timing["scope"], scope=scope.report(),
+        full_query_mean_ms={name: {k: phase["full_wall_mean_ms"] for k, phase in panel.items()}
+                            for name, panel in details.items()},
     )
     receipt.write(out / "v5-timing.json", proof)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dev-run", type=Path, required=True)
+    stage = parser.add_mutually_exclusive_group(required=True)
+    stage.add_argument("--dev-run", type=Path, help="decode fixed budgets after locked development")
+    stage.add_argument("--gpu-run", type=Path, help="certify a digest-bound decode on admitted CPU workers")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--batch-size", type=int, default=32)
     args = parser.parse_args()
-    use_expandable_segments()
-    if "MLQ_JOB_ID" not in os.environ or not torch.cuda.is_available() or args.batch_size <= 0:
-        parser.error("fixed-budget V5 timing requires an admitted GPU job and positive batch width")
-    use_blocking_sync()
+    if "MLQ_JOB_ID" not in os.environ or args.batch_size <= 0:
+        parser.error("fixed-budget V5 timing requires mlq and positive batch width")
+    if args.dev_run is not None:
+        use_expandable_segments()
+        if not torch.cuda.is_available():
+            parser.error("V5 decode requires an admitted CUDA device")
+        use_blocking_sync()
     out = check_unsealed(args.out)
     if out.exists():
         raise FileExistsError(out)
@@ -214,7 +270,8 @@ def main():
     with usage.Scope() as scope, tempfile.TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as stage:
         result = Path(stage) / "result"
         result.mkdir()
-        run(args, result, scope)
+        stage = decode if args.dev_run is not None else certify
+        stage(args, result, scope)
         result.rename(out)
 
 
