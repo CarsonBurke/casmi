@@ -758,7 +758,7 @@ def score_held(args):
     device = training_device()
     cfg = sr.ReaderConfig(joint_layers=args.joint_layers)
     model = sr.SpecReader(cfg).to(device).eval()
-    model.load_state_dict(torch.load(args.out / "fit/reader.pt"))
+    model.load_state_dict(torch.load(args.out / "fit" / args.checkpoint))
     read = reader_fn(model)
     base = None
     if (args.out / "prior/priors.pt").exists():
@@ -777,7 +777,7 @@ def score_held(args):
             scored = scored.join(panel.prior_scores(base), on="row", how="left", validate="m:1")
         if scored["prior"].null_count():
             raise ValueError(f"{name}: a same-formula row has no prior score")
-        out_dir = args.out / "held" / name
+        out_dir = args.out / args.held / name
         out_dir.mkdir(parents=True, exist_ok=True)
         scored.sort("cell_index").write_parquet(out_dir / "scores.parquet")
         print(json.dumps({"panel": name, "rows": scored.height, "pairs": len(panel.pairs),
@@ -834,7 +834,7 @@ def report(args):
     columns = ("reader", "forward_v4", "v5", "reader_prior")
     out = {"panels": {}}
     for name in ("w1", "np500-table", "np500-k128", "h1-k128"):
-        scores = pl.read_parquet(args.out / "held" / name / "scores.parquet").select("cell_index", "f", "prior")
+        scores = pl.read_parquet(args.out / args.held / name / "scores.parquet").select("cell_index", "f", "prior")
         rr, family, sizes = _mrr_table(name, scores, columns, args.data)
         n = len(rr)
         series = np.column_stack([rr, rr[:, :1] - rr[:, 1:2], rr[:, :1] - rr[:, 2:3]])
@@ -851,7 +851,7 @@ def report(args):
     summaries, swaps = {}, {}
     for name in ("np500-table", "np500-table_perm"):
         panel = open_panel(name, Inputs(), load_native_features=False)
-        scores = pl.read_parquet(args.out / "held" / name / "scores.parquet").select("cell_index", "f", "prior")
+        scores = pl.read_parquet(args.out / args.held / name / "scores.parquet").select("cell_index", "f", "prior")
         rows = (pl.read_parquet(V5_EVAL / f"{name}.parquet").drop("physics", "exact_only")
                 .join(scores, on="cell_index", validate="1:1")
                 .with_columns(physics=pl.col("f").cast(pl.Float64),
@@ -867,7 +867,8 @@ def report(args):
     for line in ("reader", "reader_prior"):
         g = out["swapguard"][line]
         g["pass_rho_12"] = g["median_rho"] is not None and g["median_rho"] <= RHO_CAP and g["table_perm_pass"]
-    (args.out / "held" / "report.json").write_text(json.dumps(out, indent=1, default=float))
+    out["checkpoint"] = args.checkpoint
+    (args.out / args.held / "report.json").write_text(json.dumps(out, indent=1, default=float))
     print(json.dumps(out["swapguard"], default=float), flush=True)
 
 
@@ -887,6 +888,9 @@ def main():
     ap.add_argument("--pretrain-minutes", type=float, default=20, help="pretraining wall budget")
     ap.add_argument("--prior", action="store_true", help="train inside softmax(f + a*b) with the fitted priors")
     ap.add_argument("--rank-epochs", type=int, default=20)
+    ap.add_argument("--checkpoint", default="reader.pt", help="score: fit/ checkpoint (reader-unconstrained.pt is "
+                    "diagnosis only)")
+    ap.add_argument("--held", default="held", help="score/report: output directory under --out")
     ap.add_argument("--profile", action="store_true", help="time real batches per bucket, then stop")
     ap.add_argument("--trace", action="store_true", help="with --profile: CUDA kernel table for bucket 0")
     args = ap.parse_args()

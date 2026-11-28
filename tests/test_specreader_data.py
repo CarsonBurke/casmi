@@ -67,3 +67,18 @@ def test_negative_mode_electron_sign():
     frag = formula_vector(parse_formula("C3H5O3"))
     mz, _, aidx, _, _, _, _, _ = _build([[(_mass(frag, -1), 10.0)]], ion, charge=-1)
     assert (sd.decode(aidx[0, 0, :1], ion)[0] == frag).all()
+
+
+def test_ion_mass_exact_under_autocast():
+    """Regression: a matmul under bf16 autocast rounded precursor m/z to 2 Da steps above 256 Da."""
+    import torch
+
+    from casmi.specworld.specreader_batch import ion_mass
+
+    counts = torch.as_tensor(np.stack([formula_vector(parse_formula(f)) for f in ("C22H25N2O8", "C40H57O20")]))
+    charge = torch.tensor([1, 1])  # [M+H]+ ions of 444 and 872 Da
+    exact = (counts.double() * torch.as_tensor(np.asarray(sd.MASSES, np.float64))).sum(-1) - sd.ELECTRON
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        got = ion_mass(counts, charge)
+    assert got.dtype == torch.float32
+    assert torch.allclose(got.double(), exact, atol=1e-4)

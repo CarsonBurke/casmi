@@ -20,7 +20,15 @@ UNIT_FIELDS = ("mz", "intensity", "ann_index", "ann_err", "ann_count", "n_peaks"
                "adduct", "slot_ce", "slot_scan")
 MOL_BUCKETS = (63, 95, 127, 191, 255)
 UNSEEN = 10.0
-_ION_MASSES = np.asarray(MASSES, np.float32)
+_ION_MASSES = np.asarray(MASSES, np.float64)
+
+
+def ion_mass(counts: torch.Tensor, charge: torch.Tensor) -> torch.Tensor:
+    """m/z of ions with element `counts` (..., N_EL) and `charge` (...), exact in float64 and returned as float32.
+
+    An element-wise sum, not a matmul: autocast runs matmuls in bf16, which rounds a 400 Da mass to 2 Da."""
+    m = (counts.double() * torch.as_tensor(_ION_MASSES, device=counts.device)).sum(-1)
+    return (m - charge.double() * ELECTRON).float()
 
 
 def _t(a: np.ndarray, device) -> torch.Tensor:
@@ -45,7 +53,7 @@ class Units:
 
     def gather(self, idx: torch.Tensor) -> dict:
         u = {k: v[idx] for k, v in self.t.items()}
-        u["pmz"] = (u["ion"].float() @ torch.as_tensor(_ION_MASSES, device=idx.device)) - u["charge"].float() * ELECTRON
+        u["pmz"] = ion_mass(u["ion"], u["charge"])
         u["valid"] = torch.arange(PEAKS, device=idx.device) < u["n_peaks"][:, None]
         return u
 
@@ -88,8 +96,7 @@ def pretrain_view(u: dict, gen: torch.Generator | None = None) -> tuple[dict, to
 
 
 def _exact_mass(index: torch.Tensor, ion: torch.Tensor, charge: torch.Tensor) -> torch.Tensor:
-    c = decode_counts(index, ion[:, None, :]).float()
-    m = c @ torch.as_tensor(_ION_MASSES, device=index.device) - charge.float()[:, None] * ELECTRON
+    m = ion_mass(decode_counts(index, ion[:, None, :]), charge[:, None].expand(index.shape))
     return torch.where(index >= 0, m, torch.zeros_like(m))
 
 
