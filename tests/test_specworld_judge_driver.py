@@ -46,6 +46,7 @@ def test_wl_adapter_projects_cached_native_bonds_and_keeps_padding_zero() -> Non
     import numpy as np
 
     from casmi.chem import ELEMENTS
+    from casmi.specworld.fragment_geometry import CUT_EDGE_WIDTH, PARENT_WIDTH, FragmentRecord
     from scripts.specworld.judge_graphs import WLGraphFragments
     from scripts.specworld.physics_data import Caps
 
@@ -62,8 +63,20 @@ def test_wl_adapter_projects_cached_native_bonds_and_keeps_padding_zero() -> Non
 
     class FixtureGraph(WLGraphFragments):
         def _record(self, row):
-            return (self.store.atoms(row), np.zeros((3, 3), dtype=np.uint8),
-                    np.ones((1, 3), dtype=bool), np.zeros((1, len(ELEMENTS)), dtype=np.int16), np.ones(1))
+            mask = np.ones((1, 3), dtype=bool)
+            counts = np.zeros((1, len(ELEMENTS)), dtype=np.int16)
+            mass = np.ones(1, dtype=np.float64)
+            frag = FragmentRecord(
+                mask=mask,
+                mass=mass,
+                counts=counts,
+                cuts=np.zeros(1, dtype=np.int8),
+                formula=np.zeros(1, dtype=np.int32),
+                cut_edges=np.full((1, 3, CUT_EDGE_WIDTH), -1, dtype=np.int16),
+                parent=np.full((1, PARENT_WIDTH), -1, dtype=np.int16),
+                complement=np.full(1, -1, dtype=np.int16),
+            )
+            return self.store.atoms(row), np.zeros((3, 3), dtype=np.uint8), mask, counts, mass, frag
 
     graph = FixtureGraph(FixtureStore())
     rows = np.array([[0, 1, 0]])
@@ -106,6 +119,7 @@ def test_component_held_roles_do_not_duplicate_keys_or_select_by_truth():
 def test_component_compacts_multiscan_peaks_without_moving_acquisition_identity():
     from types import SimpleNamespace
 
+    from casmi.forward.data import N_PEAK_FEATURES
     from casmi.specworld.contracts import SpecAnalogBatch
     from scripts.specworld.judge_panels import _acquisition
     from scripts.specworld.physics_data import Caps
@@ -124,10 +138,12 @@ def test_component_compacts_multiscan_peaks_without_moving_acquisition_identity(
                 mz, mz / 20, torch.zeros_like(mz, dtype=torch.long), mz > 0,
                 meta, ce, meta.float() * 100, torch.ones_like(meta),
             )
-            return spec, meta.unsqueeze(-1), meta, ce
+            features = torch.zeros(2, width, N_PEAK_FEATURES)
+            return spec, meta.unsqueeze(-1), meta, ce, features
 
     panel = SimpleNamespace(spectra=SpectraFixture())
-    spectrum, delta, charge, ce = _acquisition(panel, np.array([11, 12]), Caps())
+    spectrum, delta, charge, ce, features = _acquisition(panel, np.array([11, 12]), Caps())
+    assert features.shape == (1, spectrum.peak_mz.shape[1], N_PEAK_FEATURES)
     assert spectrum.peak_mz[spectrum.peak_valid].tolist() == [10., 12., 20.]
     assert spectrum.peak_scan_id[spectrum.peak_valid].tolist() == [0, 0, 1]
     assert spectrum.scan_pmz.tolist() == [[100., 200.]]
