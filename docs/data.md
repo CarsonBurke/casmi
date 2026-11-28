@@ -4339,6 +4339,13 @@ attempts on 2,367 outer queries. `scripts.specworld.evaluate_clean_writer`
 produces this tape and resolves its ranked exact-key prefixes before the
 late-label comparison.
 
+`data/tmp/writer_v5_v4_20261128/outer-issue/` (3.9 MiB) contains the
+verified label-free K48 offers, query roles, native draw-prefix controls
+and signed issuance receipt consumed by ranker-union.
+`outer-read/` (48 KiB) holds the three paired exact-hit tables and the
+late-label recall receipt produced by the same evaluator. The read joins
+only the archived masked W1, H1 and NP500 roles.
+
 `data/tmp/specworld_generator_20261127/` holds the signed V4 generator assay.
 `profile/profile.json` is the warm 5090 update profile (about 30 KiB).
 `fit/{generator.pt,train.json}` holds the first phase's 19 MiB selected EMA and

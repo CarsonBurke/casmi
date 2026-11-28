@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: writer-analog
 arm: writer-v5-v4
-status: planned
-result: unknown
+status: completed
+result: Clean all-query Writer V5 raised masked W1 union recall from 1236/1713 to 1540 at K16 (+17.75 pp, 95% CI 15.81–19.75) and 1563 at K48 (+19.09 pp, 17.07–21.16). H1 and the supplied-formula NP500 reference gained zero hits.
 topics: writer, analogs, generation, eval-protocol, shortcut-leakage, training-recipe
 scratch: data/tmp/writer_v5_v4_20261128
 ---
@@ -127,3 +127,19 @@ Attempt `29052` stopped before any draw when the blind formula input tried to re
 ### 2026-11-28 · fresh outer proposal sampling
 
 Job `29054` sampled 512 attempts on each of all 2,367 outer queries. The raw tape has 877,056 W1, 78,848 H1 and 256,000 NP500 attempts. The guarded bank supplied donors for 1,709/1,713 W1, 154/154 H1 and 499/500 NP500 queries. Formula routing produced eligible prompts on all queries. Decode wall including physical prompt packing, retrieval and formula routing averaged 219.77 ms/query W1, 257.36 H1 and 228.46 NP500. Total evaluator wall was 531.15 s, with 2.36 GiB peak anon and 9.25 GiB Torch reserve. The label-free [decode receipt](../../data/tmp/writer_v5_v4_20261128/outer-decode/decode.json) has SHA-256 `29ee723031b894276eb9835b7322217c56ea5be0a44d1099950d255a6b3172fb`. CPU job `29055` resolves the exact offer prefixes from this tape before the late-label read.
+
+### 2026-11-28 · exact issuance and blind recall
+
+Job `29055` sealed the signed offers before the evaluator opened the labels. All 2,367 queries issued at least one valid offer. Exact K16/K48 coverage was 1,707/1,683 on W1, 152/144 on H1 and 499/493 on NP500. CPU certification used 7,074.67 CPU-s and 3.31 GiB peak anon. Decode plus certification took 684.58 ms/query on W1, 2,025.73 on H1 and 1,847.61 on NP500, measured over each panel with the shared 512-draw pool. The aggregate was 1,018.20 ms/query before 0.76 s of bulk cache publication. In rank order, the evaluator certified 381,901 of 467,542 checked draws on W1, 18,800 of 28,297 on H1 and 61,489 of 91,701 on NP500. These rates describe the checked prefix and include repeated exact keys. [Issue receipt](../../data/tmp/writer_v5_v4_20261128/outer-issue/issue.json) SHA-256 `dca095f63af61418210e2f49c63ad867376c172dd541397fe47a67d2b7243255`.
+
+Job `29083` stopped on incompatible archived query-ID types. The late read now normalizes the signed archive IDs and accepts the exact previously recorded issuer source digest. Successful read `29089` reused the identical offers, took 4.85 CPU-s and used 0.77 GiB peak anon.
+
+| Panel | Fixed legacy+V7 hits | Writer alone K16 / K48 | Union K16 / K48 | Paired gain at K16 / K48, pp with 95% CI |
+| --- | ---: | ---: | ---: | --- |
+| Masked W1 (1,713) | 1,236 | 1,146 / 1,222 | 1,540 / 1,563 | +17.75 [15.81, 19.75] / +19.09 [17.07, 21.16] |
+| H1 (154) | 147 | 17 / 22 | 147 / 147 | 0 [0, 0] / 0 [0, 0] |
+| NP500 (500, supplied-formula reference) | 496 | 136 / 158 | 496 / 496 | 0 [0, 0] / 0 [0, 0] |
+
+The masked W1 union reached 89.90% [88.38, 91.36] at K16 and 91.24% [89.81, 92.62] at K48. C3 accounts for 295/304 and 317/327 additional exact keys, respectively. Native draw-prefix recall was 887/1,044 hits on W1, 9/10 on H1 and 80/107 on NP500. Blind formula routes contained the truth formula on 1,612 W1, 110 H1 and 445 NP500 queries. The 14 W1, 28 H1 and one NP500 nearest-formula fallbacks contained zero true formulas. The archived NP500 reference used supplied truth formulas, while Writer inferred formulas from acquisitions on all three panels. The read measures exact proposal recall before ranking. H2 stayed sealed.
+
+Ranker-union received the checkpoint and the label-free offers to replay. The [late read receipt](../../data/tmp/writer_v5_v4_20261128/outer-read/report.json) has SHA-256 `ef245a03d51a16c46288f5d1c863c459b3b29ca8ffa21cbf26967538e7b538be`.
