@@ -131,7 +131,7 @@ class ComplexJudge(nn.Module):
     affect candidate scores by displacing a finalist from the shared budget.
     """
 
-    def __init__(self, cfg: SpecWorldConfig | None = None):
+    def __init__(self, cfg: SpecWorldConfig | None = None, *, confidence: bool = False):
         super().__init__()
         cfg = SpecWorldConfig() if cfg is None else cfg
         if cfg.judge_layers < 1:
@@ -147,6 +147,7 @@ class ComplexJudge(nn.Module):
         self.absent = nn.Sequential(nn.Linear(d + 2, d), nn.SiLU(), nn.Linear(d, 1))
         self.source = nn.Linear(3, 1, bias=False)
         nn.init.zeros_(self.source.weight)
+        self.confidence = nn.Linear(d, 2) if confidence else None
 
     def forward(
         self,
@@ -154,8 +155,10 @@ class ComplexJudge(nn.Module):
         spec: SpecAnalogState,
         physics: PhysicsOut,
         source_feat: torch.Tensor | None = None,
+        *,
+        morgan_centrality: torch.Tensor | None = None,
     ) -> JudgeOut:
-        return self.with_stage_a(mol, spec, physics, source_feat)[0]
+        return self.with_stage_a(mol, spec, physics, source_feat, morgan_centrality=morgan_centrality)[0]
 
     def with_stage_a(
         self,
@@ -163,6 +166,8 @@ class ComplexJudge(nn.Module):
         spec: SpecAnalogState,
         physics: PhysicsOut,
         source_feat: torch.Tensor | None = None,
+        *,
+        morgan_centrality: torch.Tensor | None = None,
     ) -> tuple[JudgeOut, torch.Tensor]:
         """Return the shared-pass pre-IsoDiff logits for a matched ablation."""
         b, k, a, _ = mol.h_atom.shape
@@ -250,7 +255,42 @@ class ComplexJudge(nn.Module):
             prior = self.source(source.to(self.source.weight.dtype)).squeeze(-1).float()
             total_logits = spec_logits + prior
 
-        return JudgeOut(spec_logits, total_logits, absent_logit, p_absent, diff, indices), stage_a
+        tanimoto = exact_match = tanimoto_residual = None
+        if self.confidence is not None:
+            # Exactness is key-level. A Morgan collision or an equivalent
+            # drawing can disagree with it.
+            heads = self.confidence
+            logits = (hidden.float().unsqueeze(-2) * heads.weight.float()).sum(dim=-1) + heads.bias.float()
+            structural, exact = logits.unbind(-1)
+            tanimoto_residual = structural.tanh().masked_fill(~cand, 0.)
+            exact_match = exact.sigmoid().masked_fill(~cand, 0.)
+            if morgan_centrality is not None:
+                if morgan_centrality.shape != cand.shape:
+                    raise ValueError("Morgan centrality must align with candidate slots")
+                tanimoto = (tanimoto_residual + morgan_centrality.detach().float()).clamp(0., 1.).masked_fill(~cand, 0.)
+
+        return JudgeOut(
+            spec_logits, total_logits, absent_logit, p_absent, diff, indices,
+            tanimoto, exact_match, tanimoto_residual,
+        ), stage_a
+
+
+def confidence_score(out: JudgeOut, weight: float = 1.) -> torch.Tensor:
+    """Combine the spectrum-side ranking and independently supervised exact probability."""
+    if out.pred_exact_match is None:
+        raise ValueError("confidence scoring requires a fitted exact-match head")
+    return out.spec_logits + weight * out.pred_exact_match
+
+
+def _confidence_error(out: JudgeOut, similarity: torch.Tensor, exact: torch.Tensor) -> torch.Tensor:
+    if out.pred_tanimoto_residual is None or out.pred_exact_match is None:
+        raise ValueError("confidence supervision requires both confidence heads")
+    valid = out.spec_logits.isfinite()
+    similarity = similarity.detach().float().masked_fill(~valid, 0.)
+    exact = exact.float().masked_fill(~valid, 0.)
+    error = (out.pred_tanimoto_residual - similarity).square() + (out.pred_exact_match - exact).square()
+    by_bag = error.masked_fill(~valid, 0.).sum(dim=-1) / valid.sum(dim=-1).clamp_min(1)
+    return by_bag.sum() / valid.any(dim=-1).sum().clamp_min(1)
 
 
 def complex_judge_loss(
@@ -259,11 +299,16 @@ def complex_judge_loss(
     *,
     perm: JudgeOut | None = None,
     pair_weight: float = 1.,
+    tanimoto_residual_target: torch.Tensor | None = None,
+    confidence_weight: float = 1.,
+    confidence_swap_weight: float = 1.,
 ) -> torch.Tensor:
     """Joint marginal likelihood of every surviving true role or the absent class.
 
     Train the spectrum branch independently. A separately calibrated source
     prior does not participate in the spectrum loss or the absence decision.
+    Detached centrality-adjusted Morgan regression and exactness Brier loss supervise every valid
+    DB and generated role. Wrong-spectrum confidence targets are both zero.
     """
     if correct.shape != out.spec_logits.shape:
         raise ValueError("correct must align with candidate logits")
@@ -273,4 +318,13 @@ def complex_judge_loss(
     loss = (joint.logsumexp(dim=-1) - joint.masked_fill(~target, -torch.inf).logsumexp(dim=-1)).mean()
     if perm is not None:
         loss = loss + pair_weight * perm.diff_matrix.square().mean()
+    if tanimoto_residual_target is not None:
+        if tanimoto_residual_target.shape != correct.shape:
+            raise ValueError("Tanimoto targets must align with candidate logits")
+        if confidence_swap_weight > 0. and perm is None:
+            raise ValueError("confidence supervision requires a matched wrong-spectrum output")
+        loss = loss + confidence_weight * _confidence_error(out, tanimoto_residual_target, correct)
+        if perm is not None:
+            no_evidence = torch.zeros_like(perm.spec_logits)
+            loss = loss + confidence_swap_weight * _confidence_error(perm, no_evidence, no_evidence)
     return loss

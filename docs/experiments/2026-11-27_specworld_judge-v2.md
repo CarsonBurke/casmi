@@ -1,0 +1,85 @@
+---
+date: 2026-11-27
+line: specworld
+arm: judge-v2
+status: planned
+result: "Exact confidence and centrality-adjusted Morgan supervision pass 33 focused tests. Joint fit and held gates await signed Module 4 rollouts."
+topics: neural-ranker, training-recipe, shortcut-leakage, eval-protocol
+---
+
+## 2026-11-27 · Rollout structural confidence
+
+[Judge v1](2026-11-27_specworld_judge-v1.md) kept injected generated roles
+out of V4 fit. Its matched native NP500 MRR fell from .320595 to .209857
+when archived generated candidates joined the rank order. Its perm MRR
+was .064878, with .464969 median rho. Stage A had the same rho as the full
+judge. The [rollout-confidence idea](../ideas/rollout-confidence-head.md)
+proposes dense supervision on the current generator's own mistakes.
+
+Use one joint V4 bag of nominated DB candidates and detached samples
+from the trained Module 4 generator. Supervise two contextual readouts
+with squared loss, Morgan r2/2048 Tanimoto against the exact truth drawing
+and exact evaluation-key probability. Keep the targets distinct. A
+Tanimoto collision can be an exact-key miss. Use the existing truth-deleted
+joint softmax and IsoDiff wrong-spectrum penalty. Matched wrong spectra
+also target zero on both confidence channels. The sampled structures and
+target vectors carry no gradients.
+
+Compare spectrum-only exact logits with those same logits plus one unit
+of predicted Tanimoto, on identical candidate slots. Measure conditional
+calibration by source, W1 disjoint, NP500 right and perm, and all 154 native
+H1 bags. Directional prediction is higher MRR among reachable generated
+truths and fewer generated decoys ahead of matched DB truths. A head
+that shrinks under perm can still leave the inherited exact-logit ordering
+intact. Use perm MRR <= .095 and median rho <= .15 to decide whether
+either score qualifies. Hold the blend weight fixed before any held read.
+
+The confidence projection adds two dot products per candidate. At
+B4, K72, d256 that is about .15 million multiply-adds for both head outputs in one
+forward, before the two masked reductions. Fingerprint supervision is
+one packed Morgan intersection per candidate and matched truth. The
+minimum excludes the upstream sampled generation and joint physics
+path. Profile those on the actual signed V4 rollouts before committing
+a fit budget. H2 remains sealed.
+
+### 2026-11-27 · Target correction before fit
+
+The lead's [centrality probe](../../data/tmp/tanimoto_proxy_20261127/) reports
+MRR@25 .616 versus .412 for the incumbent on truth-present DB top-50 lists
+after restricting to the truth formula. Median within-query Spearman between
+spectrum-free centrality and Morgan similarity to truth among rivals was .77.
+This is a shortcut diagnostic on those selected lists. It does not measure
+v2 on the NP500 permutation panel.
+
+The locked v2 candidate score is `spec_logits + pred_exact_match`. Keep
+Morgan fidelity auxiliary and target the signed residual from each structure's
+mean Morgan Tanimoto to the other candidates. The candidate-only mean is
+computed once on each registered slate and once on the DB-truth-deleted
+view. This keeps the target baseline aligned with the candidates visible
+to the judge. A singleton has centrality zero. Both channels are supervised
+on the issued DB or generated roles, and matched wrong spectra target zero
+exact confidence and zero excess similarity. Raw Morgan similarity can be
+reconstructed by adding slate centrality for calibration diagnostics. It
+has no role in the locked score. Check SwapGuard on the combined score and
+each learned head. Neither residualization nor null supervision establishes
+the numerical gate by construction.
+
+For K72, preparing a slate computes 2,556 triangular Morgan intersections
+across 32 uint64 words each. The same pair weights produce both centrality
+views. The preparer uses the existing exact-drawing Morgan cache; new
+rollout structures can fill that cache once outside training. No fit or
+held read used the superseded raw-Tanimoto blend.
+
+### 2026-11-27 · Implementation and input status
+
+CPU job 28069 passed 33 tests covering v1 compatibility, confidence masking,
+truth deletion, the two target views, rollout provenance, and paired
+SwapGuard scoring. The signed fit path checks the exact candidate slots
+against the issued generator attempts and checks that wrong-spectrum
+measured roles differ by scan, owner, and metric key. H1 uses all 154
+native bags.
+
+The upstream shared-model fit (28068) has started. The bound Module 4
+checkpoint, issued rollout ledger and joint V4 provider are pending. No
+v2 fit, paired delta, confidence calibration read or held SwapGuard result
+is available. H2 stayed sealed.

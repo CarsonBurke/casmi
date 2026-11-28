@@ -1,0 +1,207 @@
+"""Signed role, target, and wrong-spectrum checks for the confidence runner."""
+
+import json
+from types import SimpleNamespace
+
+import numpy as np
+import polars as pl
+import pytest
+import torch
+
+from casmi import receipt
+from scripts.specworld.train_judge import (
+    PERM,
+    ConfidenceTargets,
+    Split,
+    _confidence_calibration,
+    _verify_perm_generated,
+    _verify_rollouts,
+    _verify_wrong_scans,
+)
+
+
+def _write(frame, path):
+    frame.write_parquet(path)
+    return path
+
+
+def _roles():
+    return pl.DataFrame({
+        "qid": [3, 3, 5],
+        "slot": [0, 1, 0],
+        "ik14": ["alternate", "sampled", "reference"],
+        "key": ["a", "b", "c"],
+        "is_true": [False, True, True],
+        "from_db": [True, False, True],
+    })
+
+
+def test_confidence_targets_address_signed_order_and_mask(tmp_path):
+    rows = _roles()
+    split = Split(
+        _write(pl.DataFrame({"qid": [3, 5], "truth_key": ["b", "c"]}), tmp_path / "queries.parquet"),
+        _write(rows, tmp_path / "roles.parquet"),
+    )
+    labels = rows.with_columns(
+        tanimoto=pl.Series([.3, .93, 1.]),
+        morgan_centrality=pl.Series([.1, .4, .8]),
+        morgan_centrality_deleted=pl.Series([.2, 0., .2]),
+    )
+    path = _write(labels.reverse(), tmp_path / "targets.parquet")
+    targets = ConfidenceTargets.open("fit", split, path)
+    batch = SimpleNamespace(
+        mol=SimpleNamespace(cand_valid=torch.tensor([[True, False], [True, True]])),
+        slot_rows=np.array([[2, -1], [0, 1]]),
+        correct=torch.tensor([[True, False], [False, True]]),
+    )
+    posed = np.array([5, 3])
+    packed, db, gen = targets.pack(posed, batch)
+    torch.testing.assert_close(packed[0], torch.tensor([[.2, 0.], [.2, .53]]))
+    torch.testing.assert_close(packed[1], torch.tensor([[.8, 0.], [.1, .93]]))
+    assert (db, gen) == (2, 1)
+    torch.testing.assert_close(packed[3].bool(), batch.correct)
+
+    batch.slot_rows[1] = [1, 0]
+    with pytest.raises(ValueError, match="candidate order"):
+        targets.pack(posed, batch)
+    with pytest.raises(ValueError, match="unregistered query"):
+        targets.pack(np.array([3, 100]), batch)
+
+    _write(labels.with_columns(pl.lit(float("nan")).alias("tanimoto")), path)
+    with pytest.raises(ValueError, match=r"finite \[0, 1\]"):
+        ConfidenceTargets.open("fit", split, path)
+    _write(labels.with_columns(pl.col("ik14").reverse()), path)
+    with pytest.raises(ValueError, match="signed candidate slots"):
+        ConfidenceTargets.open("fit", split, path)
+
+
+def test_rollouts_bind_checkpoint_and_issued_roles(tmp_path):
+    rows = _roles()
+    splits = {
+        "fit": Split(tmp_path, _write(rows, tmp_path / "fit.parquet")),
+        "source-calibration": Split(tmp_path, _write(rows.filter("from_db"), tmp_path / "calib.parquet")),
+    }
+    draws = pl.DataFrame({
+        "split": ["fit", "fit", "fit"],
+        "qid": [3, 3, 3],
+        "draw": [0, 1, 2],
+        "ik14": ["sampled", "alias", None],
+        "key": ["b", "b", None],
+        "valid": [True, True, False],
+        "issued": [True, False, False],
+    })
+    checkpoint = tmp_path / "generator.pt"
+    checkpoint.write_bytes(b"generator")
+    proof = tmp_path / "receipt.json"
+    tape = tmp_path / "rollout.parquet"
+    upstream = {"generator_checkpoint": checkpoint, "generator_rollout_receipt": proof, "generator_rollouts": tape}
+
+    def bind_draws(frame):
+        _write(frame, tape)
+        checks = {name: {"digest": receipt.file_digest(path)} for name, path in upstream.items() if path.exists()}
+        proof.write_text(json.dumps({
+            "inputs": {"generator_checkpoint": checks["generator_checkpoint"]["digest"]},
+            "outputs": {"generator_rollouts": checks["generator_rollouts"]["digest"]},
+        }))
+        return checks
+
+    bindings = bind_draws(draws)
+    _verify_rollouts(splits, upstream, bindings)
+    proof.write_text("{}")
+    with pytest.raises(ValueError, match="does not bind"):
+        _verify_rollouts(splits, upstream, bindings)
+
+    bad = bind_draws(draws.with_columns((pl.col("draw") == 2).alias("issued")))
+    with pytest.raises(ValueError, match="valid attempt ordinal"):
+        _verify_rollouts(splits, upstream, bad)
+    bad = bind_draws(draws.with_columns((pl.col("draw") == 1).alias("issued")))
+    with pytest.raises(ValueError, match="issued sampled"):
+        _verify_rollouts(splits, upstream, bad)
+
+
+def test_confidence_guard_rejects_missing_or_same_owner_wrong_scan():
+    members = pl.LazyFrame({"owner": [1, 2], "measured": [[10, 11], [20]]})
+    owner_keys = pl.LazyFrame({"owner": [1, 2], "measured_key": ["a", "b"]})
+    queries = pl.LazyFrame({"owner": [1], "truth_key": ["a"], "scans": [[10]], "wrong_scans": [[20]]})
+    _verify_wrong_scans(queries, members, owner_keys)
+
+    for wrong in ([], [10], [None], None):
+        bad = queries.with_columns(pl.lit(wrong, dtype=pl.List(pl.Int64)).alias("wrong_scans"))
+        with pytest.raises(ValueError, match="nonempty wrong scans disjoint"):
+            _verify_wrong_scans(bad, members, owner_keys)
+    bad = queries.with_columns(pl.lit([11]).alias("wrong_scans"))
+    with pytest.raises(ValueError, match="different measured owners"):
+        _verify_wrong_scans(bad, members, owner_keys)
+    alias_keys = owner_keys.with_columns(pl.lit("a").alias("measured_key"))
+    with pytest.raises(ValueError, match="metric keys"):
+        _verify_wrong_scans(queries, members, alias_keys)
+
+
+def test_confidence_swapguard_matches_generated_drawing_set_and_reports_sources(tmp_path):
+    right = _roles()
+    wrong = right.with_columns(pl.when(pl.col("from_db")).then(pl.lit("other")).otherwise(pl.col("ik14")).alias("ik14"))
+    splits = {
+        "np500-table": Split(tmp_path, _write(right, tmp_path / "right.parquet")),
+        PERM: Split(tmp_path, _write(wrong.reverse(), tmp_path / "perm.parquet")),
+    }
+    _verify_perm_generated(splits)
+    _write(wrong.filter("from_db"), splits[PERM].candidates)
+    with pytest.raises(ValueError, match="same nonempty generated drawings"):
+        _verify_perm_generated(splits)
+
+    policy = right.with_columns(
+        pred_tanimoto_residual=pl.Series([0., 0., 0.]),
+        pred_exact_match=pl.Series([0., .5, 1.]),
+        tanimoto_target=pl.Series([0., .75, 1.]),
+        morgan_centrality=pl.Series([0., .5, 1.]),
+    )
+    calibration = _confidence_calibration(policy)
+    assert calibration["generated"]["exact_brier"] == pytest.approx(.25)
+    assert calibration["generated"]["tanimoto_residual_rmse"] == pytest.approx(.25)
+    assert calibration["generated"]["reconstructed_tanimoto_rmse"] == pytest.approx(.25)
+    assert calibration["db"]["exact_brier"] == 0.
+    wrong_report = _confidence_calibration(policy, wrong_spectra=True)
+    assert wrong_report["generated"] == {
+        "n": 1, "mean_pred_tanimoto_residual": 0., "mean_abs_pred_tanimoto_residual": 0., "mean_pred_exact": .5,
+    }
+
+
+def test_held_predictions_keep_residual_out_of_the_locked_fusion(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    from scripts.specworld import train_judge
+
+    rows = _roles().with_columns(pl.lit(0.).alias("baseline"))
+    queries = pl.DataFrame({"qid": [3, 5], "family": ["a", "b"], "truth_key": ["b", "c"], "heavy": [False, False]})
+    split = Split(_write(queries, tmp_path / "queries.parquet"), _write(rows, tmp_path / "roles.parquet"))
+    labels = rows.with_columns(
+        tanimoto=pl.Series([.3, .93, 1.]),
+        morgan_centrality=pl.Series([.1, .4, .8]),
+        morgan_centrality_deleted=pl.Series([.2, 0., .2]),
+    )
+    targets = ConfidenceTargets.open("held", split, _write(labels, tmp_path / "targets.parquet"))
+    plan = train_judge.Plan("stub", {"held": split}, {}, {}, {}, {"held": targets})
+    batch = SimpleNamespace(
+        mol=SimpleNamespace(cand_valid=torch.tensor([[True, True], [True, False]])),
+        slot_rows=np.array([[0, 1], [2, -1]]),
+        correct=torch.tensor([[False, True], [True, False]]),
+        from_db=torch.tensor([[True, False], [True, False]]),
+        spec=None,
+        physics=None,
+        source_feat=None,
+    )
+    backend = SimpleNamespace(batches=lambda *_: iter([(np.array([3, 5]), batch)]))
+    exact_logits = torch.tensor([[.2, .1], [.3, -torch.inf]])
+    out = SimpleNamespace(
+        spec_logits=exact_logits,
+        total_logits=exact_logits + .25,
+        pred_tanimoto_residual=torch.tensor([[.7, -.2], [.3, 0.]]),
+        pred_exact_match=torch.tensor([[0., .4], [.5, 0.]]),
+        p_absent=torch.tensor([.1, .2]),
+    )
+    monkeypatch.setattr(torch, "autocast", lambda *_, **__: nullcontext())
+    monkeypatch.setattr(train_judge, "static_candidate_bag", lambda _: None)
+    scored, _ = train_judge._scores(lambda *_: out, backend, "held", plan, tmp_path)
+    np.testing.assert_allclose(scored["confidence_logits"].to_numpy(), [.2, .5, .8])
+    np.testing.assert_allclose(scored["pred_tanimoto_residual"].to_numpy(), [.7, -.2, .3])
+    assert "pred_tanimoto" not in scored.columns
