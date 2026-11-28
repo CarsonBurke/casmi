@@ -112,3 +112,12 @@ ordered two-worker collation inside the width buckets. It preserves
 sample selection, batch order and objective. CPU job 28385 passed 39
 tests including signed selection parity, physics receipts and isotope
 matching. Profile 28384 remeasures the admitted path.
+
+Recovery measured 139.98 ms warm wall at B4 (28384), while B8 (28402)
+measured 283.37 ms and used 7.42 GiB reserved. Doubling B did not reduce
+wall per owner under the sampled contention. Before any held Judge
+results, fix the admitted budget at B4 K16 and 3,000 updates (12,000
+owner visits) to fit the 12-minute wall constraint using the slower
+observed long-block rate. The objective, candidate and spectrum policies,
+and held gates are unchanged. The smaller exposure limits direct
+learning-quality comparisons with the 6,000-update v3 assay.
