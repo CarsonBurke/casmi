@@ -21,6 +21,7 @@ from casmi.cuda_graph import capture, eager, use_blocking_sync, use_expandable_s
 from casmi.specworld.contracts import SpecAnalogBatch, SpecWorldConfig
 from casmi.specworld.data import check_unsealed
 from casmi.specworld.substructure import SubstructureTrunk, acquisition_features, unpack_bits
+from casmi.specworld.training import FitThroughput
 from casmi.training import EMA, lr_at, param_groups
 from scripts.neuralms.fitdata import SEED
 from scripts.specworld.pack_substructure_v2 import ANALOG_PEAKS, ARRAYS, CAL_FIT, PEAKS, SCANS
@@ -155,6 +156,11 @@ def freeze_calibration(model, bank):
 
 
 def fit(args):
+    with FitThroughput() as throughput:
+        return _fit(args, throughput)
+
+
+def _fit(args, throughput):
     started = time.perf_counter()
     torch.manual_seed(SEED)
     meta, bank = load_bank(args.pack)
@@ -231,6 +237,7 @@ def fit(args):
         if watch:
             sample_end.record()
             sample_end.synchronize()
+            throughput.record(started_step, sample_start, sample_end)
             prior, posterior = telemetry.tolist()
             row = {"step": step + 1, "prior_bce": prior, "posterior_bce": posterior,
                    "device_ms": sample_start.elapsed_time(sample_end),
@@ -257,6 +264,10 @@ def fit(args):
                 payload.update(calibration=audit, calibration_coef=coef, swap_basis=basis)
                 print(json.dumps({"calibration": audit}), flush=True)
             save_atomic(payload, args.out / "ema.pt")
+    report["throughput"] = throughput.report(
+        report["owner_visits"], meta["owners"], profile=bool(args.profile_steps), completed_v4_epoch=report["epochs_completed"] >= 1,
+    )
+    print(json.dumps({"throughput": report["throughput"]}), flush=True)
     (args.out / "fit.json").write_text(json.dumps(report, indent=2) + "\n")
 
 
