@@ -321,3 +321,51 @@ owners. The target flag remains false for such fits even with repeats.
 [Profile and parity artifacts](../../data/tmp/specworld_fast_20261127/) ·
 [Joint shape audit](../../data/tmp/specworld_fast_20261127/joint-slate-cost.py) ·
 [Resident parity command](../../data/tmp/specworld_fast_20261127/substructure-resident-parity.py)
+
+### Exact fragment-width scheduler follow-up
+
+The nominal B16 diagnostic selected only two owners despite a 1.6 GiB
+process VRAM peak. Compare the original planner with greedy prefix packing
+after sorting by each slate's exact padded fragment width. The candidate
+slate, owner roster, atom arrays and loss stay fixed. Changing minibatches
+can change fallback null donors and radius-dropout draws, so the scheduler
+is opt-in and its use is logged as a recipe change. Predict fewer updates
+and fewer padded fragment cells at the same cap. Count 32 B16 windows
+from signed offsets without loading fragment records: about .01 CPU-h,
+zero GPU-s, and a 3 GiB host cap.
+
+CPU audit 28292 compared the same 8,192 signed owners at B16/K16 and a
+262,144-cell cap. The exact planner used 577 updates versus 717, with
+93.54M padded fragment cells versus 112.03M. Mean effective B rose from
+11.43 to 14.20. A matched batch-recipe comparison would scale 4e-4 by
+sqrt(14.20/11.43) to 4.46e-4. The diagnostics below use that rate.
+[Audit source](../../data/tmp/specworld_fast_20261127/tight-joint-audit.py)
+
+Profile 17 updates on the first exact planned slate shape, with eager
+and Inductor BF16 as separately declared modes. Expect at most 8 GPU-s
+of updates per arm plus compile probes. The analytic GPU lower bound
+moves with the actual signed owners and live fragment/scan count.
+Reserve 6 GiB host and 12 GiB process VRAM, allowing for the larger B.
+Inductor can use up to .6 CPU-h for the new specialization. The experiment
+does not assume that one warmed shape represents a full epoch.
+
+The eager exact B16 profile (28295) held all 16 signed owners and took
+120.77 ms warm wall, 118.19 ms CUDA stream span and 88.72 ms active
+kernels per update. The isotope-matcher family dominates the active
+trace. Before proposing a duplicate-geometry redesign, count candidate
+fragment occurrences and neutral-formula table capacities for the same
+8,192 owners, using signed offsets and weighting each distinct drawing
+by its slate occurrences. Predict a meaningful reduction in repeated
+mass searches after summing probabilities for fragments with the same
+formula. The audit uses .01 CPU-h, zero GPU-s and a 3 GiB host cap.
+
+Ion geometry audit 28298 counted 69.29M fragment occurrences and 31.12M
+neutral formula slots over 130,304 candidate visits. The formula count
+is 44.92% of the fragment count and includes any unused formula slots.
+That bounds the mass-search work after grouping in the same molecules.
+Normalize fragment probabilities at the original resolution, then sum
+them by formula and variant for peak probability and density. Preserve
+fragment-level missing mass and atom credit by multiplying each
+fragment's own probability by the match or credit factor of its formula
+item. This is an arithmetic opportunity, with no measured speedup yet.
+[Ion audit source](../../data/tmp/specworld_fast_20261127/joint-ion-geometry-audit.py)

@@ -161,6 +161,7 @@ def _run(args: argparse.Namespace, throughput: FitThroughput) -> dict:
         "analog_donors": str(donors_path) if donors_path is not None else None,
         "batch_size": args.batch_size,
         "rivals": args.rivals,
+        "tight_fragment_buckets": args.tight_fragment_buckets,
         "budget": budget,
         "amp_dtype": str(torch.bfloat16),
         "execution": "inductor" if args.compile else "eager",
@@ -171,7 +172,7 @@ def _run(args: argparse.Namespace, throughput: FitThroughput) -> dict:
 
     log_path = out_dir / "log.jsonl"
     batches = dataset.batches(args.batch_size, args.rivals, budget, caps=caps, training=True,
-                              max_frag_cells=args.max_frag_cells)
+                              max_frag_cells=args.max_frag_cells, tight_fragment_buckets=args.tight_fragment_buckets)
     if args.repeat_profile_batch:
         # Isolate the signed batch's warm kernels from recompilation and row selection.
         fixed = next(batches).pin_memory()
@@ -377,6 +378,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--cap-frags", type=int, default=0)
     ap.add_argument("--cap-peaks", type=int, default=0)
     ap.add_argument("--max-frag-cells", type=int, default=65536)
+    ap.add_argument("--tight-fragment-buckets", action="store_true",
+                    help="group owners by the exact fragment width of their selected slates")
     ap.add_argument("--d-model", type=int, default=256)
     ap.add_argument("--n-heads", type=int, default=8)
     ap.add_argument("--mol-layers", type=int, default=4)

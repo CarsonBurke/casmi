@@ -93,6 +93,21 @@ def _pad_width(name: str, cap: int, observed: int, minimum: int) -> int:
     return max(minimum, 1 << max(0, observed - 1).bit_length())
 
 
+def _fragment_buckets(indices, widths, batch_size, candidates, max_cells):
+    """Group similar slates and use the largest feasible prefix of each group."""
+    order = np.argsort(widths, kind="stable")
+    indices, widths = indices[order], widths[order]
+    start = 0
+    while start < len(widths):
+        stop = min(start + batch_size, len(widths))
+        if max_cells > 0:
+            allowed = np.arange(1, stop - start + 1) * candidates * widths[start:stop]
+            # A single indivisible slate keeps the legacy oversized-slate path.
+            stop = start + max(1, np.searchsorted(allowed, max_cells, side="right"))
+        yield indices[start:stop]
+        start = stop
+
+
 def move_dataclass(obj, device: torch.device | str):
     """Move all tensor fields of a frozen dataclass to `device`."""
     return replace(
@@ -948,6 +963,7 @@ class SpecWorldV4Dataset:
         training: bool = True,
         bucket_window: int = 16,
         max_frag_cells: int = 65_536,
+        tight_fragment_buckets: bool = False,
     ):
         """Yield size-bucketed, VRAM-bounded `SpecWorldBatch`es with exact 2-cut frags (zero truncation)."""
         rng = np.random.default_rng(self.seed)
@@ -956,30 +972,38 @@ class SpecWorldV4Dataset:
         win = max(1, int(bucket_window)) * batch_size
         k = rivals + 1
         pool = self.train_indices
+        slate_widths = np.zeros(len(self.rows), dtype=np.int64) if tight_fragment_buckets else None
         while emitted < steps:
             primary_scans = self.scans[self.scan_starts + offsets]
             offsets = (offsets + 1) % self.scan_counts
             order = pool[rng.permutation(len(pool))]
             for w0 in range(0, len(order), win):
                 chunk = order[w0 : min(w0 + win, len(order))]
-                # Sort within local window by owner fragment count so heavy molecules group together,
-                # then pack with a fragment-cell cap so heavy cyclic bags shrink B instead of spiking VRAM!
-                chunk = chunk[np.argsort(self.owner_frag_cost[chunk], kind="mergesort")]
-                slices: list[np.ndarray] = []
-                pos = 0
-                while pos < len(chunk):
-                    end = min(pos + batch_size, len(chunk))
-                    if max_frag_cells > 0:
-                        est_f = max(64, int(self.owner_frag_cost[chunk[end - 1]]))
-                        max_b = max(1, min(batch_size, max_frag_cells // max(1, k * est_f)))
-                        end = min(pos + max_b, len(chunk))
-                    slices.append(chunk[pos:end])
-                    pos = end
+                if slate_widths is not None:
+                    missing = chunk[slate_widths[chunk] == 0]
+                    slate_widths[missing] = np.fromiter(
+                        (self._slate_fragment_width(idx, rivals, caps) for idx in missing),
+                        dtype=np.int64, count=len(missing),
+                    )
+                    slices = list(_fragment_buckets(chunk, slate_widths[chunk], batch_size, k, max_frag_cells))
+                else:
+                    chunk = chunk[np.argsort(self.owner_frag_cost[chunk], kind="mergesort")]
+                    slices = []
+                    pos = 0
+                    while pos < len(chunk):
+                        end = min(pos + batch_size, len(chunk))
+                        if max_frag_cells > 0:
+                            est_f = max(64, int(self.owner_frag_cost[chunk[end - 1]]))
+                            max_b = max(1, min(batch_size, max_frag_cells // max(1, k * est_f)))
+                            end = min(pos + max_b, len(chunk))
+                        slices.append(chunk[pos:end])
+                        pos = end
                 b_perm = rng.permutation(len(slices))
                 for bi in b_perm.tolist():
                     ix = slices[bi]
                     for batch in self._make_bounded_batches(
-                        ix, primary_scans[ix], rivals, caps, training=training, rng=rng, max_frag_cells=max_frag_cells
+                        ix, primary_scans[ix], rivals, caps, training=training, rng=rng,
+                        max_frag_cells=0 if tight_fragment_buckets else max_frag_cells,
                     ):
                         yield batch
                         emitted += 1
@@ -1000,6 +1024,15 @@ class SpecWorldV4Dataset:
                     if len(sel) >= rivals + 1:
                         break
         return sel
+
+    def _slate_fragment_width(self, idx, rivals, caps):
+        rows = self._select_bag_rivals(int(idx), rivals).values()
+        if self.max_cuts == MAX_K:
+            offsets = self.mol_collator.stores[0].frag_off
+            count = max((int(offsets[row + 1] - offsets[row]) for row in rows), default=0)
+        else:
+            count = max((len(self.mol_collator._get_record(row, True).fragments.mass) for row in rows), default=0)
+        return _pad_width("fragment", caps.fragments, count, 16)
 
     def _make_bounded_batches(
         self,

@@ -397,3 +397,12 @@ def test_joint_epoch_keeps_final_short_window():
 
     batches = list(data.batches(2, 1, 3, bucket_window=2, max_frag_cells=0))
     np.testing.assert_array_equal(np.sort(np.concatenate(batches)), data.train_indices)
+
+
+def test_tight_fragment_buckets_use_largest_prefix_and_preserve_tail():
+    from casmi.specworld.data import _fragment_buckets
+
+    widths = np.array([128, 64, 256, 64, 2048, 64, 64, 128])
+    batches = list(_fragment_buckets(np.arange(len(widths)), widths, 4, 16, 4096))
+    assert [b.tolist() for b in batches] == [[1, 3, 5, 6], [0, 7], [2], [4]]
+    np.testing.assert_array_equal(np.sort(np.concatenate(batches)), np.arange(len(widths)))
