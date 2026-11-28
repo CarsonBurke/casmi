@@ -169,3 +169,15 @@ def test_v2_exact_hits_get_full_credit_and_only_admissible_wrong_keys_repeat():
         exact_rewards(keys, valid, formula, b"truth"),
         [3, 3, -0.5, 0, -0.3, -0.5, 0, 0, 0],
     )
+
+
+def test_v3_changes_bonus_and_wrong_duplicate_penalty_without_discounting_truth():
+    from casmi.aligned.specrefine.objective import exact_rewards
+
+    keys = np.array([b"truth", b"truth", b"wrong", b"wrong", b"wrong", b""])
+    valid = np.array([True, True, True, True, True, False])
+    formula = np.array([True, False, True, True, False, False])
+    np.testing.assert_allclose(
+        exact_rewards(keys, valid, formula, b"truth", exact_bonus=1.0, duplicate_penalty=-0.25),
+        [1, 1, 0, -0.25, -0.5, -0.5],
+    )
