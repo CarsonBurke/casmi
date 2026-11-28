@@ -17,13 +17,13 @@ from casmi.specworld import (
     AnalogIndex,
     EditProposal,
     GeneratorInputs,
+    GraftSpecWorldGenerator,
     MolBatch,
     NoOpEditor,
     PadCaps,
     SpecAnalogBatch,
     SpecWorld,
     SpecWorldConfig,
-    SpecWorldGenerator,
     SpecWorldMolCollator,
     check_unsealed,
     merge_mol_batches,
@@ -157,7 +157,7 @@ def test_specworld_joint_loss_gradients_and_source_isolation(with_wrong_spectrum
 
 def test_specworld_conditional_editor_merges_db_and_gen() -> None:
     cfg = replace(_tiny_cfg(), top_k_gen=16)
-    editor = SpecWorldGenerator(cfg)
+    editor = GraftSpecWorldGenerator(cfg)
     model = SpecWorld(cfg, n_adducts=16, physics_width=16, editor=editor)
     mol, spec, chem = _synthetic_inputs(cfg, b=2, k=4)
     seed = EditProposal([["CCCO"], ["CCCO"]], torch.zeros(2, 1, dtype=torch.long),

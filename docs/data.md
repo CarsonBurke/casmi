@@ -4108,6 +4108,36 @@ the gate stop. `rho_pairs.json` uses the shared per-query Spearman cohort.
 score and query tapes, produced by `python -m scripts.stage2_v6.diagnostics`.
 [Experiment](experiments/2026-11-27_stage2-v6_consensus-tcv8b.md)
 
+### SpecWorld whole-graph generator
+
+`data/tmp/specworld_generator_20261127/` holds the signed V4 generator assay.
+`profile/profile.json` is the warm 5090 update profile (about 30 KiB).
+`fit/{generator.pt,train.json}` holds the first phase's 19 MiB selected EMA and
+training receipt. A continuation binds that pair and records its own selected
+checkpoint and trajectory in `continue/` and `continue-2-retry/` (about 20 MiB
+each). These weights bind the decoder to the
+trained shared spectrum trunk. The builder is `scripts.specworld.train_generator`.
+It reads the measured V4 graph and spectrum arrays in place.
+
+`read/` (1.4 MiB) holds 276,048 raw draws keyed by split, qid and draw,
+4,608 signed training/calibration prompts, and the corresponding receipt
+and blind and novelty reports. `scripts.specworld.evaluate_generator` binds
+the exact checkpoint and ledger SHA-256. Judge-side consumers use issued
+rows keyed by split, qid, ik14 and key. The scaffold read extends the existing
+`murcko_stereo_free_v1` cache for missing packed training spellings.
+
+`development_diagnosis.json` and `diagnose_development.py` total about 20 KiB.
+They bind the selected checkpoint and a fixed 768-owner development projection,
+with validity-stage counts for packed targets, posterior means and prior draws.
+
+`prepared/{prepare.json,menus.parquet}` is the 1.7 MiB signed bounded editor
+comparison with up to four analogs and 128 actions per query. It carries 1,024
+fit prompts plus W1 absent-disjoint, NP500 and z_np (1,143 held prompts).
+`scripts.specworld.editor_data prepare` produced it and
+`scripts.specworld.evaluate_generator novelty` verifies its held prompts against
+the generator's frozen population.
+[Experiment](experiments/2026-11-27_specworld_gen-v1.md)
+
 ### SpecWorld judge component assay
 
 `data/tmp/specworld_judge_20261127/` holds the signed V4 isolated ComplexJudge

@@ -35,6 +35,29 @@ K = 16 and 48 on W1 disjoint, NP500 and H1. Inference time per query is reported
 
 ## Attempts
 
+### 2026-11-27: conditional whole-graph VAE (gen-v1)
+
+The formula fixes heavy-atom slots, and a continuous latent correlates the charges and every bond
+in a single six-block decoder pass. The decoder reads shared spectrum and peak-shift states. It
+uses a graph posterior for supervised training and samples the prior in serving. A controlled
+fixture emits cyclohexane from C6H12, outside the bounded edit menu from 1-hexene. Its weights
+were constructed for the fixture, so the result establishes graph reach in the implementation.
+The [experiment](../experiments/2026-11-27_specworld_gen-v1.md) records the signed fit and blind reads.
+
+Failure locus: pending (held validity and exact-key recall determine the first learned read).
+
+### 2026-11-27: gen-v1 completed
+
+After 133,600 signed updates the held loss plateaued at .512936. The checkpoint
+sampled five Murcko scaffold keys absent from the packed fit, but only 17 of
+54,864 blind draws passed exact-formula validation and none hit the truth. All
+768 packed targets rendered exactly in the held control. The posterior mean
+disconnected 672/768 graphs and the prior disconnected 1,519/1,536. Prior edge
+recall dropped from .726 to .427 relative to reconstruction. See the
+[experiment](../experiments/2026-11-27_specworld_gen-v1.md).
+
+Failure locus: implementation (marginal bond readout rarely produces a connected
+whole graph, with a further loss of bond accuracy when sampling the prior).
 ### 2026-11-27: supervised fixed-menu graft generator
 
 On matched blind raw draws, the graft generator reached 19.59%/20.96% at @16/@48 on W1 disjoint

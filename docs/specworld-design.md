@@ -89,11 +89,11 @@ Because each component operates on a disconnected representation, improving one 
 - **Truth-Deletion Joint Softmax + AF3-Style Supervised Confidence Head + 3-Param Source Prior:** On `30%` of training steps, deletes the truth from `C_DB` so the truth exists only in `C_Gen` (or nowhere -> `absent` class). Trains ONE unified softmax over `C_DB U C_Gen U {absent}` PLUS an **AlphaFold-3 style supervised structural-fidelity head (`pred_tanimoto`)** regressed directly against true Morgan Tanimoto / exactness on EVERY DB candidate and EVERY sampled generation from Module 4 (stop-grad through sampling — dense supervision on near-misses with zero RL required!), guarded by exact `S_perm` antisymmetry loss (`table_perm <= 0.095`, `median_rho <= 0.10` by construction!). Adds only a strictly separated, OOF-calibrated 3-parameter source prior (`is_db`, `is_np_db`, `log1p(n_curated_dbs)`; **zero `pc_sids`**, **zero GBDT**).
 - **Reinforcement:** Eliminates the `57.6%` C3 router loss AND `56%` generative-decoy FP trap because DB and generated candidates compete directly peak-for-peak in one bag, while graded Tanimoto regression gives `ComplexJudge` dense signal on Module 4's near-misses!
 
-### Module 4 — `SpecWorld-Generator`: Deep One-Step / Few-Step Supervised Generator (`src/casmi/specworld/editor.py`)
-- Shares `MolTrunk`, `SpecAnalogTrunk`, and Module 2's `(atom_error, peak_residual)` — NO separate blind SMILES encoder, NO multi-round sequential edit loop at inference, and NO RL required.
-- Fires automatically whenever `SpecWorld`'s own calibrated `p_absent` (or per-Dalton residual) triggers — retiring `c3_router`.
-- Buys generative capacity through **network depth** (deep single-shot / one-step or 2–4 step distilled latent-flow / diffusion / conditional generator) rather than slow multi-step inference edits: attends over seed `H_atom(M_l)` weighted by **`atom_error` + analog shift localization** AND `H_peak(Q)` weighted by **`peak_residual`**, emitting `K_gen = 16..24` complete exact-formula structures `C_Gen` in ONE pass.
-- **AF3-Style Supervised Sampling -> Judge Confidence Regression:** Trained purely by supervised generation/flow-matching on V4 embargoed `(analog_seed, spectrum, residual) -> truth` pairs; at training time, its sampled rollouts `C_Gen` (stop-grad) feed directly into Module 2 + Module 3 (`ComplexJudge`) for both unified `{C_DB U C_Gen}` ranking and supervised Tanimoto/exactness confidence regression! (MaxRL + RIPO remain optional for later, not required.)
+### Module 4 — `SpecWorldGenerator` in `src/casmi/specworld/generator.py`
+
+- The target formula defines the atom slots. The generator reads query and peak latents from `SpecAnalogTrunk`, including analog shift evidence when present. It can also read Module 2 peak residuals.
+- The first implementation is a supervised conditional graph VAE with six decoder blocks. One batched pass predicts the entire bond graph for each latent draw. Any atom pair can bond. Serving checks connectivity, valence and exact formula, then offers up to 24 distinct keys as generated rows in the joint bag.
+- The component checkpoint includes its trained shared spectrum trunk. A joint fit must preserve or retrain this binding. The signed V4 rollout receipt connects raw sampled attempts to the exact checkpoint. Issued draws supervise the judge's exact-match confidence head.
 
 ---
 
@@ -108,7 +108,7 @@ Because each component operates on a disconnected representation, improving one 
 | `Stage2-v5.3` LightGBM (119 feats) | **RETIRED** -> Module 3 + 3-param calibrated source prior |
 | `c3_router` + `V7Placement` | **RETIRED** -> Module 3 joint `C_DB U C_Gen` softmax + `p_absent` |
 | `Omni V4` pointwise C3 verifier | **RETIRED** -> Module 3 `ComplexJudge` |
-| `writer_v4` + `writer_v5` + `CoreDecorator-v2` | **RETIRED** -> Module 4 `SpecWorld-Editor` |
+| `writer_v4` + `writer_v5` + `CoreDecorator-v2` | Target replacement by Module 4 `SpecWorldGenerator`, pending blind reach |
 | *Cached stores (`molstore`, `spectra_store`, `2-cut frags`, `V4 embargo`, `FormulaHead`)* | **KEPT** (pure data/chemistry infrastructure) |
 
 ---

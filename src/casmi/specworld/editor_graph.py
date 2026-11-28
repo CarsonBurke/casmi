@@ -358,6 +358,11 @@ def pack_proposal(
         raise ValueError("proposal drawings, tensor axes and target formulas do not agree")
     valid = proposal.valid.cpu().numpy()
     owners = proposal.seed_indices.cpu().numpy()
+    declared = proposal.formula_id
+    if declared is not None:
+        if declared.shape != (b, k) or declared.dtype != torch.long:
+            raise ValueError("proposal formula IDs must have shape (B, K) and dtype int64")
+        declared = declared.cpu().numpy()
     if not proposal.log_probs[proposal.valid].isfinite().all():
         raise ValueError("valid proposals require finite log probabilities")
     eligible = {(i, j): proposal.smiles[i][j] for i, j in np.argwhere(valid)}
@@ -368,13 +373,17 @@ def pack_proposal(
     seen = [set() for _ in range(b)]
     for (i, j), smiles in eligible.items():
         key = keys[smiles]
-        if not key or key in seen[i] or owners[i, j] < 0:
+        if not key or key in seen[i] or (owners[i, j] < 0 and (declared is None or owners[i, j] != -1)):
             raise ValueError(f"proposal ({i}, {j}) has an invalid or repeated key or an invalid seed")
         seen[i].add(key)
         formula = product_formula(smiles)
         group = groups[i].get(formula)
         if group is None:
             raise ValueError(f"proposal ({i}, {j}) has a formula outside the query menu")
+        if declared is not None:
+            requested = declared[i, j]
+            if not 0 <= requested < len(target_formulas[i]) or hill(parse_formula(target_formulas[i][requested])) != formula:
+                raise ValueError(f"proposal ({i}, {j}) disagrees with its declared formula ID")
         formula_id[i, j] = group
 
     records = {}

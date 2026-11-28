@@ -9,8 +9,7 @@ strictly through these typed dataclasses:
   - Module 3 (`judge.py`): `(MolState, SpecAnalogState, PhysicsOut) -> JudgeOut` (unified `{C_DB U C_Gen}`
     peak-atom complex + same-formula peak competition + top-16 antisymmetric subgraph-diff `IsoDiff` +
     truth-deleted unified softmax & calibrated `p_absent`).
-  - Module 4 (`editor.py`): `(SpecAnalogState, seed MolState, seed PhysicsOut) -> EditProposal` (error-map
-    and analog-shift guided exact-formula molecular editing feeding `C_Gen` straight back into Modules 2 & 3).
+  - Module 4 (`generator.py`): whole-structure proposals from shared spectral states and target formulas.
 """
 
 from __future__ import annotations
@@ -374,16 +373,17 @@ class JudgeOut:
 
 @dataclass(frozen=True)
 class EditProposal:
-    """Exact-formula novel candidate proposals emitted by Module 4 (`SpecWorld-Editor`).
+    """Exact-formula candidate proposals emitted by Module 4.
 
     Each proposed candidate enters `MolBatch` with `source_feat = [0, 0, 0]` and is scored
     jointly alongside `C_DB` by Modules 2 & 3 on the exact same physical scale.
     """
 
     smiles: list[list[str]]
-    seed_indices: torch.Tensor  # (B, K_gen) int64 index of analog/DB seed
-    log_probs: torch.Tensor     # (B, K_gen) float32 editor log-probability
+    seed_indices: torch.Tensor  # (B, K_gen) int64 index of analog/DB seed, -1 without a seed
+    log_probs: torch.Tensor     # (B, K_gen) finite score on valid proposals, 0 when probability is unavailable
     valid: torch.Tensor         # (B, K_gen) bool formula-valid unique candidate mask
+    formula_id: torch.Tensor | None = None  # (B, K_gen) explicit formula-menu index, -1 for pad
 
 
 @dataclass(frozen=True)

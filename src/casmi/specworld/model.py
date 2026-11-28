@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
-from dataclasses import fields, replace
+from dataclasses import dataclass, fields, replace
 from typing import Protocol
 
 import torch
@@ -23,7 +23,7 @@ from casmi.specworld.contracts import (
     SpecWorldOut,
 )
 from casmi.specworld.data import merge_mol_batches
-from casmi.specworld.editor import DEFAULT_CONFIG, EditorActions, GeneratorInputs
+from casmi.specworld.editor import DEFAULT_CONFIG, GeneratorInputs
 from casmi.specworld.judge import ComplexJudge, complex_judge_loss, truth_deleted_valid
 from casmi.specworld.physics import HybridFragPhysics, PhysicsChemistry, physics_loss
 from casmi.specworld.retrieve import retrieval_loss, retrieve
@@ -32,16 +32,22 @@ from casmi.specworld.trunk import MolTrunk, SpecAnalogTrunk
 DEFAULT_CONFIG = SpecWorldConfig()
 
 
-class EditorProtocol(Protocol):
-    """Sample detached proposals from the shared spectrum, seed, and physics states."""
+class EditorProtocol[**Conditions](Protocol):
+    """Sample detached proposals from shared states and decoder-specific conditions."""
 
     def __call__(
         self, spec: SpecAnalogState, seed_mol_state: MolState, seed_physics: PhysicsOut,
-        target_formulas: torch.Tensor, *, actions: EditorActions,
-        seed_analog_index: torch.Tensor | None = None, analog_atom_index: torch.Tensor | None = None,
-        incumbent_keys: Sequence[Collection[str]] | None = None, generator: torch.Generator | None = None,
-        query_valid: torch.Tensor | None = None,
+        /, *args: Conditions.args, **kwargs: Conditions.kwargs,
     ) -> EditProposal: ...
+
+
+@dataclass(frozen=True)
+class WholeStructureInputs:
+    """Blind formula hypotheses and catalogue identities for one whole-graph pass."""
+
+    target_formulas: Sequence[Sequence[str]]
+    db_formulas: Sequence[Sequence[str]]
+    incumbent_keys: Sequence[Collection[str]] | None = None
 
 
 class NoOpEditor(nn.Module):
@@ -328,7 +334,7 @@ class SpecWorld(nn.Module):
         *,
         analog_mol_batch: MolBatch | None = None,
         db_budget: int | None = None,
-        generator_inputs: GeneratorInputs | None = None,
+        generator_inputs: GeneratorInputs | WholeStructureInputs | None = None,
         editor_trigger: float = 0.35,
         generator: torch.Generator | None = None,
         use_source_prior: bool = True,
@@ -366,22 +372,31 @@ class SpecWorld(nn.Module):
                 raise ValueError("generator inputs require a trained SpecWorldGenerator")
             eligible = judge_out.p_absent >= editor_trigger
             if bool(eligible.any()):
-                conditions = generator_inputs
-                seeds = conditions.seed_batch
-                if seeds.frag_mask is None or seeds.frag_mass is None or seeds.frag_valid is None:
-                    raise ValueError("generator seeds require exact physics fragments")
                 with torch.no_grad():
-                    seed_state = self.encode_molecules(seeds)
-                    seed_physics = self.physics(seed_state, spec_state, seeds.frag_mass, seeds.frag_mask,
-                                                seeds.frag_valid, chemistry=conditions.seed_chemistry, geometry=seeds)
-                    edits = self.editor(
-                        spec_state, seed_state, seed_physics, conditions.target_counts, actions=conditions.actions,
-                        seed_analog_index=conditions.seed_analog_index, analog_atom_index=conditions.analog_atom_index,
-                        incumbent_keys=conditions.incumbent_keys, query_valid=eligible, generator=generator,
-                    )
+                    if isinstance(generator_inputs, WholeStructureInputs):
+                        edits = self.editor(
+                            spec_state, cur_mol_state, phys_out, target_formulas=generator_inputs.target_formulas,
+                            k_gen=self.cfg.top_k_gen, incumbent_keys=generator_inputs.incumbent_keys,
+                            query_valid=eligible, generator=generator,
+                        )
+                    else:
+                        seeds = generator_inputs.seed_batch
+                        if seeds.frag_mask is None or seeds.frag_mass is None or seeds.frag_valid is None:
+                            raise ValueError("generator seeds require exact physics fragments")
+                        seed_state = self.encode_molecules(seeds)
+                        seed_physics = self.physics(
+                            seed_state, spec_state, seeds.frag_mass, seeds.frag_mask,
+                            seeds.frag_valid, chemistry=generator_inputs.seed_chemistry, geometry=seeds,
+                        )
+                        edits = self.editor(
+                            spec_state, seed_state, seed_physics, generator_inputs.target_counts,
+                            actions=generator_inputs.actions, seed_analog_index=generator_inputs.seed_analog_index,
+                            analog_atom_index=generator_inputs.analog_atom_index,
+                            incumbent_keys=generator_inputs.incumbent_keys, query_valid=eligible, generator=generator,
+                        )
                 if edits.valid.any():
                     gen_mol, gen_counts = pack_proposal(
-                        edits, conditions.target_formulas, wl_radii=self.cfg.wl_radii, fragments=True,
+                        edits, generator_inputs.target_formulas, wl_radii=self.cfg.wl_radii, fragments=True,
                         device=cur_mol_batch.atom_feat.device,
                     )
                     gen_state = self.encode_molecules(gen_mol)
