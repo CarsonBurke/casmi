@@ -231,3 +231,29 @@ end-to-end qualification is claimed.
 [Exact K128 nomination profile](../../data/tmp/ranker_union_20261128/latent-formula-top5/v7-fold0-k128-profile/profile.json) ·
 [Physics profile](../../data/tmp/ranker_union_20261128/latent-formula-top5/physics-fold0-profile/manifest.json) ·
 [Independent slate](../../data/tmp/ranker_union_20261128/latent-formula-top5/plateau/slate/manifest.json).
+
+### 2026-11-28 · Release comparison scope
+
+The release owner found an exact issued active-v7 and v7-fix pair
+only on the 16 common visible training-copy IDs. That pair is a
+serving replay. The W1 disjoint archive is a different-roster
+family-OOF Stage-2 comparison. The NP500 receipts bind engine
+scores and controls. H1 has an archived v7-fix output and
+standalone same-slate scores. The combined active Stage-2 H1
+attempt timed out. The available z_np result is a standalone
+backbone comparison. The five-formula reads above therefore
+retain the matched V7 proposal controls and exact panel
+denominators.
+
+The release protocol requires paired issued reciprocal ranks on
+all 2750 W1 IDs and its primary family bootstrap uses the 1250
+timsTOF queries. The six-cell disjoint chemistry read above is a
+development comparison. Preserve the unsupported queries as
+unmeasured for the release gate. The historical protocol-panel
+pair measures the .498 to .510 release comparison.
+
+[Exact cloud replay](../../data/tmp/kaggle_v8_20261128/remote/summary.json) ·
+[Release protocol receipt](../../data/tmp/kaggle_v8_20261128/protocol_panel/report.json) ·
+[W1 historical Stage-2 read](../../data/tmp/gemini_20261125/stage2_v5/run_v53_w1d_e2e_v10_2/stage2_v5_report.json) ·
+[NP500 engine scope](../../data/tmp/kaggle_v8_20261128/standalone_readers.json) ·
+[z_np standalone read](../../data/tmp/e2e_v10_2_20261127/omni_3ep/z-np.json).
