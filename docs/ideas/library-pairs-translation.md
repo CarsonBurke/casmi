@@ -42,3 +42,14 @@ restores local witnesses for 625 of 1,181 truths and 470 rivals.
 Learning to exploit preservation, disappearance and appearance remains
 untested because the complete guarded hard-negative pools were unavailable.
 [Arm C record](../experiments/2026-11-28_specworld_analog-delta.md).
+
+### 2026-11-28: Fold-0 compiled transport debug
+
+Failure locus: pending
+
+Compiled listwise mining and the shared right/wrong transport step
+passed the finite AdamW and EMA update check on signed fold-0 sources.
+The wider replay used 2.242 ms per update and 31.13% warm GPU activity.
+This engineering run selected zero checkpoints and measured no ranking
+outcome. Full-slate learning and throughput remain unmeasured pending
+the shared three-source roster. [Fold-0 record](../experiments/2026-11-28_specworld_analog-delta-fit.md).

@@ -5013,6 +5013,14 @@ comparator receipt from archived v5 and v6 releases. These receipts
 contain no model checkpoint or fitted scores.
 [Experiment record](experiments/2026-11-28_specworld_specreader-frag.md).
 
+For the fold 0 development path, `fold0-overflow/` in the same root
+holds 562 replacement truth drawings, 7.37M native packed fragments,
+a native-row bridge and a receipt (227 MiB). The builder is
+`scripts.specworld.pack_fragment_reader_overflow`. The reader's tile
+builder consumes the bridge for repaired-geometry update checks.
+`fold0-gradient-debug.json` and `fold0-overflow-debug.json` contain
+optimizer checks with zero fit epochs.
+
 ### Candidate-side analog delta preflight
 
 `data/tmp/specreader_analog_20261128/` holds five JSON receipts (130 KB)
@@ -5024,10 +5032,10 @@ drawing and fragment arrays and shared Morgan and drawn graph caches.
 The summary receipts register the coverage, atom-order correction and
 direction comparison. [Arm C experiment](experiments/2026-11-28_specworld_analog-delta.md).
 
-For the fold 0 development path, `fold0-overflow/` in the same root
-holds 562 replacement truth drawings, 7.37M native packed fragments,
-a native-row bridge and a receipt (227 MiB). The builder is
-`scripts.specworld.pack_fragment_reader_overflow`. The reader's tile
-builder consumes the bridge for repaired-geometry update checks.
-`fold0-gradient-debug.json` and `fold0-overflow-debug.json` contain
-optimizer checks with zero fit epochs.
+`data/tmp/specreader_analog_20261128/fold0-debug{,-wide}/` holds
+two pairs of signed development tiles (25.34 MB total) prepared by
+`scripts.specworld.profile_analog_delta`. They bind available fold-0
+exact-formula slates, reciprocal wrong views, V4 donors and independent
+null scans. The update profiler consumes fixed mass responses and
+shared geometry from these tiles. Two JSON receipts describe captured
+timing and finite updates at zero V4 epochs. [Fold-0 engineering record](experiments/2026-11-28_specworld_analog-delta-fit.md).
