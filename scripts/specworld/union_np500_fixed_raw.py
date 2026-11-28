@@ -96,7 +96,7 @@ def prepare(data: Path, slate: Path, out: Path) -> dict:
     return report
 
 
-def _donor_formula(data: Path, inputs: Inputs, details: pl.DataFrame, owners: pl.DataFrame, swap: dict) -> pl.DataFrame:
+def _donor_formula(data: Path, inputs: Inputs, details: pl.DataFrame, owners: pl.DataFrame, swap: dict):
     folder, stamp, _, _ = PANEL_SPEC[PANEL]
     model = data / ROOT / "formula-picker" / folder
     proof = _read(inputs, model / "prediction.json", stamp)
@@ -107,10 +107,11 @@ def _donor_formula(data: Path, inputs: Inputs, details: pl.DataFrame, owners: pl
     full = pl.read_parquet(_artifact(inputs, model, proof, "ranks.parquet"),
                            columns=["qid", "formula", "rank", "posterior"])
     donor = partners.join(full.rename({"qid": "partner"}), on="partner", how="inner")
-    return (details.select("qid", "formula").unique().join(
+    evidence = details.select("qid", "formula").unique().join(
         donor.select("qid", "formula", wrong_rank="rank", wrong_posterior="posterior"),
         on=["qid", "formula"], how="left", validate="1:1",
-    ).sort("qid", "formula"))
+    ).sort("qid", "formula")
+    return evidence, partners.rename({"partner": "swap_qid"})
 
 
 def assemble(data: Path, slate: Path, prep: Path, encoded: Path, native: Path, out: Path) -> dict:
@@ -144,7 +145,7 @@ def assemble(data: Path, slate: Path, prep: Path, encoded: Path, native: Path, o
         raise ValueError("wrong-spectrum V7 slope geometry changed")
     raw, served = paired_scores(catalogue, ExtraCatalogue(catalogue), rows["isomer_row"].to_numpy(),
                                rows["lane"].to_numpy(), weights, SourceFeatures(inputs), beta)
-    formula = _donor_formula(data, inputs, details, owners, swap)
+    formula, partners = _donor_formula(data, inputs, details, owners, swap)
     # A lane outside the donor's measured formula window has no posterior evidence.
     # During rank allocation only, give these lanes zero mass when any lane is supported.
     order = formula.with_columns(
@@ -152,8 +153,10 @@ def assemble(data: Path, slate: Path, prep: Path, encoded: Path, native: Path, o
         wrong_posterior=pl.when(pl.col("wrong_posterior").is_not_null().any().over("qid"))
         .then(pl.col("wrong_posterior").fill_null(0.)).otherwise(1. / pl.len().over("qid")),
     )
-    rows = conditioned_v7_ranks(rows.with_columns(wrong_substructure_score=pl.Series(served),
-                                                  swap_qid=pl.lit(0, pl.Int64)), order)
+    rows = rows.with_columns(wrong_substructure_score=pl.Series(served)).join(
+        partners, on="qid", validate="m:1", maintain_order="left",
+    )
+    rows = conditioned_v7_ranks(rows, order)
     features = rows.select(*DRAWING, substructure_rank="wrong_source_rank").with_columns(
         substructure_ll=pl.Series(raw),
     )

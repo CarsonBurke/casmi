@@ -14,7 +14,7 @@ import polars as pl
 from casmi import receipt
 from casmi.e2s.kpack import PackedSpectra
 from casmi.specworld.data import check_unsealed
-from scripts.forward_v3.peak_features import PeakFeatureSidecar
+from scripts.forward_v3.peak_features import PEAK_LAW_SOURCE, PeakFeatureSidecar
 from scripts.specworld.score_union_physics_v5 import (
     H1_QUERY_ROOT,
     H1_ROOT,
@@ -24,17 +24,20 @@ from scripts.specworld.score_union_physics_v5 import (
     _signed,
     query_views,
 )
-from scripts.specworld.union_spectrum_views import open_np500_archive, open_v4_slots
+from scripts.specworld.union_spectrum_views import MAX_SCANS, open_np500_archive, open_v4_slots
 
 PLATEAU_SCOPE = "stock_plateau"
 NP500_RAW_SCOPE = "stock_external_np500_raw_fixed"
+NP500_NULL_SCOPE = "stock_external_np500_candidate_null"
+NP500_NULL_FORMAT = "casmi-union-candidate-null-bank-v1"
+NP500_NULL_ROOT = H1_ROOT / "candidate-null/np500"
 NP500_ARCHIVE = Path("tmp/verifier_20261122/np500")
 HELD_SCOPES = {
     "stock_external_h1": ("h1-k128", "h1-k128", "eval-bounded", 154),
     "stock_external_np500": ("np500-k128", "np500-table", "eval-bounded", 500),
     "stock_external_w1_disj": ("w1", "w1", "eval", 1713),
 }
-SCOPES = frozenset(HELD_SCOPES) | {PLATEAU_SCOPE, NP500_RAW_SCOPE}
+SCOPES = frozenset(HELD_SCOPES) | {PLATEAU_SCOPE, NP500_RAW_SCOPE, NP500_NULL_SCOPE}
 SELECTION_SHA = "76ce72fced1fbc54cb354f5b00829e66c1119f15bcf216f3ecd23d07b0f2999f"
 QUERY_EXPORT_SHA = "db0ca1451566ebff55b4de50a588442232125cb5dae781102bd206ea0b4b393e"
 STOCK_RELEASES = {
@@ -187,27 +190,112 @@ def _plateau_veto(fit: pl.DataFrame, reserve: pl.DataFrame, scans: np.ndarray, c
         raise ValueError("plateau recipient overlaps stock fit identity, family, copy or acquisition roles")
 
 
-def _plateau_bank(raw_path: Path, scans: np.ndarray, vocab: tuple[str, ...], source: dict):
+def _compact_bank(raw_path: Path, scans: np.ndarray, vocab: tuple[str, ...], digest: dict,
+                  shift: np.ndarray | None = None):
     from casmi.spectra import SpectrumStore
 
     raw = SpectrumStore(raw_path)
     if tuple(raw.adducts.names) != vocab or scans.min() < 0 or scans.max() >= len(raw):
-        raise ValueError("plateau scans are outside the stock adduct vocabulary or raw acquisition map")
+        raise ValueError("compact scans are outside the stock adduct vocabulary or raw acquisition map")
+
+    def peaks(i):
+        mz, intensity = raw.peaks(scans[i])
+        return (mz if shift is None else mz + shift[i]), intensity
+
     compact = SimpleNamespace(
-        adducts=raw.adducts, peaks=lambda i: raw.peaks(scans[i]),
+        adducts=raw.adducts, peaks=peaks,
         **{name: getattr(raw, name)[scans] for name in ("ce", "precursor_mz", "adduct_id", "lib_id", "domain_id")},
     )
     if (np.any(compact.adduct_id < 0) or not np.isfinite(compact.precursor_mz).all()
             or (compact.precursor_mz <= 0).any()):
-        raise ValueError("plateau requires measured recipient precursor and native acquisition context")
+        raise ValueError("compact replay requires measured precursor and native acquisition context")
+    if shift is not None:
+        compact.precursor_mz += shift
+        if not np.isfinite(compact.precursor_mz).all() or (compact.precursor_mz <= 0).any():
+            raise ValueError("aligned candidate-null precursor must stay finite and positive")
     packed = PackedSpectra.build(compact, max_peaks=128, power=.5, features=True)
     if (np.diff(packed.off) <= 0).any() or not np.isfinite(packed.feat).all() or not np.isfinite(packed.w).all():
-        raise ValueError("signed plateau has a scan outside the stock retained-peak law")
-    sidecar = PeakFeatureSidecar(packed.off, packed.feat, {
+        raise ValueError("signed compact bank has a scan outside the stock retained-peak law")
+    if shift is not None and (not np.isfinite(packed.mz).all() or (packed.mz <= 0).any()):
+        raise ValueError("aligned candidate-null retained product m/z must stay finite and positive")
+    sidecar = PeakFeatureSidecar(packed.off, packed.feat, digest)
+    return replace(packed, feat=None), sidecar
+
+
+def _plateau_bank(raw_path: Path, scans: np.ndarray, vocab: tuple[str, ...], source: dict):
+    return _compact_bank(raw_path, scans, vocab, {
         "selection": source, "scan_ids": receipt.frame_digest(pl.DataFrame({"scan": scans})),
         "peak_law": "stock native14, top 128 measured, sqrt intensity",
     })
-    return replace(packed, feat=None), sidecar
+
+
+def _null_layout(physical: pl.DataFrame, bags: pl.DataFrame, owners: pl.DataFrame, slate: pl.DataFrame) -> None:
+    if (not 0 < len(physical) <= MAX_SCANS or any(physical.null_count().row(0))
+            or physical.schema != {"null_scan": pl.Int64, "source_scan": pl.Int64, "precursor_shift": pl.Float64}
+            or not np.array_equal(physical["null_scan"].to_numpy(), np.arange(len(physical)))
+            or physical["source_scan"].min() < 0 or not physical["precursor_shift"].is_finite().all()
+            or physical.select("source_scan", "precursor_shift").is_duplicated().any()):
+        raise ValueError("invalid bounded candidate-null physical scan ordinals or transform")
+    qids = bags.select("qid")
+    if (bags.schema != {"qid": pl.Int64, "spectra": pl.List(pl.Int64)} or bags.is_empty()
+            or any(bags.null_count().row(0)) or bags["qid"].min() < 0 or not bags["qid"].is_sorted()
+            or bags["qid"].is_duplicated().any() or not owners.equals(qids) or not slate.select("qid").equals(qids)
+            or any(slate.null_count().row(0)) or not slate.schema["isomer_row"].is_integer()
+            or slate["isomer_row"].min() < 0 or not slate["metric_key"].str.contains(r"^[A-Z]{14}$").all()):
+        raise ValueError("candidate-null bags, owners and drawing slate must bind the same exact ordered keys")
+    widths = bags["spectra"].list.len()
+    used = bags["spectra"].explode(empty_as_null=False)
+    if (widths.min() < 1 or widths.max() > 8 or used.null_count()
+            or not widths.equals(bags["spectra"].list.n_unique())
+            or not np.array_equal(used.unique().sort().to_numpy(), physical["null_scan"].to_numpy())):
+        raise ValueError("candidate-null bags must consume all virtual scans with one to eight distinct rows each")
+
+
+def _candidate_null(data: Path, vocab: tuple[str, ...]) -> PhysicalSource:
+    from scripts.specworld.forward_v4_fold import ARCHIVED_INPUTS
+
+    root = check_unsealed(data / NP500_NULL_ROOT)
+    manifest = check_unsealed(root / "manifest.json")
+    spec = json.loads(manifest.read_text())
+    if spec["format"] != NP500_NULL_FORMAT or not isinstance(spec["inputs"], dict) or not spec["inputs"]:
+        raise ValueError("candidate-null read requires the canonical signed NP500 bank")
+    for name, digest in spec["inputs"].items():
+        path = Path(name)
+        if not path.is_absolute() or set(digest) != {"bytes", "sha256"}:
+            raise ValueError("candidate-null bank must bind its absolute input receipts")
+        check_unsealed(path)
+    fields = {
+        "physical": ["null_scan", "source_scan", "precursor_shift"], "queries": ["qid", "spectra"],
+        "slate": ["qid", "metric_key", "isomer_row"], "query_owners": ["qid"],
+    }
+    paths = {role: _signed(root, {"path": f"{role}.parquet", **spec["outputs"][f"{role}.parquet"]}) for role in fields}
+    frames = {role: pl.read_parquet(paths[role], columns=cols) for role, cols in fields.items()}
+    physical, bags = frames["physical"], frames["queries"]
+    _null_layout(physical, bags, frames["query_owners"], frames["slate"])
+    peak = _pinned(data / "tmp/forward_v3_20261126/fit-peak-features/manifest.json", ARCHIVED_INPUTS["fit_peak_features"])
+    basis = json.loads(peak.read_text())
+    if receipt.file_digest(PEAK_LAW_SOURCE) != basis["peak_law"]:
+        raise ValueError("candidate-null replay requires the archived native14 peak extraction law")
+    source = spec["physical_source"]
+    raw = check_unsealed(Path(source["raw"]))
+    required = {"meta.parquet", "mz.npy", "intensity.npy", "peak_off.npy", "ce.npy", "adducts.txt"}
+    if (raw != check_unsealed(data / "corpus/spectra_store") or raw != check_unsealed(Path(basis["raw_path"]))
+            or not required.issubset(source["files"])
+            or any(receipt.raw_file_identity(check_unsealed(raw / name)) != stamp
+                   for name, stamp in source["files"].items())):
+        raise ValueError("candidate-null bank has a changed signed raw corpus source")
+    _physical_stamps(raw, basis["raw"], {"intensity.npy", "meta.parquet", "mz.npy", "peak_off.npy"})
+    bindings = {"candidate_null_bank": _ref(manifest), "stock_peak_source": _ref(peak), "spectra": source["files"],
+                **{role: _ref(path) for role, path in paths.items()}}
+    scans, shift = (physical[col].to_numpy() for col in ("source_scan", "precursor_shift"))
+    packed, sidecar = _compact_bank(raw, scans, vocab, {
+        "candidate_null_bank": bindings["candidate_null_bank"], "physical": bindings["physical"],
+        "peak_law": "stock native14, top 128 shifted measured peaks, sqrt intensity",
+        "peak_law_source": basis["peak_law"],
+        "transform": "add the signed shift to precursor and product m/z",
+    }, shift)
+    views = bags.select("qid", right=pl.col("spectra").list.sort())
+    return PhysicalSource(views, bags, None, None, packed, sidecar, bindings)
 
 
 def _plateau(data: Path, proof: Path, vocab: tuple[str, ...]) -> PhysicalSource:
@@ -275,6 +363,10 @@ def open_stock(data: Path, ckpt: Path, proof: Path, producer: str, scope: str):
         raise ValueError("unsupported stock V4 physical scope")
     model_type, saved, finish, release, stock = _stock_endpoint(data, ckpt, proof, producer)
     vocab = tuple(saved["config"]["adducts"])
-    physical = (_plateau(data, proof, vocab) if scope == PLATEAU_SCOPE else
-                _external(data, scope, release, stock, vocab))
+    if scope == PLATEAU_SCOPE:
+        physical = _plateau(data, proof, vocab)
+    elif scope == NP500_NULL_SCOPE:
+        physical = _candidate_null(data, vocab)
+    else:
+        physical = _external(data, scope, release, stock, vocab)
     return model_type, saved, finish, physical, _ref(release)

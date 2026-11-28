@@ -31,3 +31,31 @@ Failure locus: inputs. The tested proposal policy displaced reachable targets
 before the set ranker could compare them. This read measures candidate
 support and V7 order. The learned attention comparison is pending.
 [Matched stack experiment](../experiments/2026-11-28_ranker-union_matched-formula-stack.md).
+
+### 2026-11-28: Widen the serving formula menu
+
+Keeping the Top3 drawings and appending the first legacy formula lane
+improved the fixed likelihood blend by .01564 MRR on chemistry-weighted
+W1 [.00858,.02298] and .07936 on H1 [.03073,.13704]. Proposal
+contributed .01912 and .08593. Ranking where both policies contained the
+truth changed by −.00347 and −.00657, respectively.
+
+Failure locus: inputs. The first formula menu excluded recoverable truths.
+The wider control also shows that added rivals can displace existing truths
+under the simple blend. The same fitted set ranker still has to be compared
+on both menus.
+[Matched stack experiment](../experiments/2026-11-28_ranker-union_matched-formula-stack.md).
+
+### 2026-11-28: Condition on independent measured acquisitions
+
+On chemistry-weighted W1, the fixed exact-reference term changed MRR
+by −.00158 [−.01353,.01063] and the fixed candidate-withheld analogue
+term changed it by −.04740 [−.08664,−.00955]. Exact independent,
+adduct- and CE-matched reference evidence covered 5 of 63 offered C1
+truths and zero offered C2 truths. The broad simulation supplied far
+denser positive support than the independent public held profile.
+
+Failure locus: inputs. The fixed comparison measures sparse public
+exact-reference coverage and this specific analogue fusion. A matched
+reference regime with learned attention remains an open comparison.
+[Reference experiment](../experiments/2026-11-28_ranker-union_library-reference-stack.md).
