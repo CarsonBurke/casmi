@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import math
 from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import fields
 
 import numpy as np
 import torch
 from rdkit import rdBase
+from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from casmi.cuda_graph import capture, eager
 from casmi.specworld.generator import GeneratorRollout, _formula_slots
@@ -70,8 +72,8 @@ class _Sampler:
         logits = (model.output(x).float() * self.inverse_temperature).masked_fill(~legal, -torch.inf)
         # Inverse-CDF sampling uses one random number per draw and token step.
         cdf = logits.softmax(-1).cumsum(-1)
-        u = self.uniform.index_select(0, self.position).T.contiguous()
-        token = torch.searchsorted(cdf.contiguous(), u, right=True).squeeze(1)
+        u = self.uniform.index_select(0, self.position).T
+        token = (cdf <= u).sum(-1)
         # A rounded CDF may finish below the largest possible uniform draw.
         last_legal = legal.shape[-1] - 1 - legal.flip(-1).long().argmax(-1)
         token = torch.minimum(token, last_legal)
@@ -89,9 +91,12 @@ class _Sampler:
         self.uniform.uniform_(generator=generator)
         self.reset(counts, memory, temperature)
         if self.token.is_cuda and self.graph is None:
+            torch.cuda.synchronize(self.token.device)
             eager(self.chunk, torch.cuda.Stream(device=self.token.device))
+            torch.cuda.synchronize(self.token.device)
             self.reset(counts, memory, temperature)
             self.graph = capture(self.chunk)
+            torch.cuda.synchronize(self.token.device)
         end = 0
         while end < self.cap:
             end += _REPLAY_STEPS
@@ -104,18 +109,37 @@ class _Sampler:
         return self.output[:end].T.cpu().numpy()
 
 
-def _sampler_for(model, memory, counts, cap, dtype):
+@contextmanager
+def sampler_scope(model):
+    """Keep all shapes for a bounded panel live until its CUDA stream drains."""
+    previous = getattr(model, "_samplers", None)
+    was_scoped = getattr(model, "_scoped_samplers", False)
+    model._samplers = OrderedDict()
+    model._scoped_samplers = True
+    try:
+        yield
+        if model.token.weight.is_cuda:
+            torch.cuda.synchronize(model.token.weight.device)
+    finally:
+        model._samplers = previous
+        model._scoped_samplers = was_scoped
+
+
+def _sampler_for(model, memory, counts, cap, dtype, backends):
     cache = getattr(model, "_samplers", None)
     if cache is None:
         model._samplers = cache = OrderedDict()
     # Separate different model/autocast allocations after moves or weight reloads.
-    key = (counts.device, counts.shape[0], memory.shape[0], cap, dtype, model.token.weight.data_ptr())
+    key = (counts.device, counts.shape[0], memory.shape[0], cap, dtype, backends, model.token.weight.data_ptr())
     sampler = cache.pop(key, None)
     if sampler is None:
         sampler = _Sampler(model, memory, counts, cap, dtype)
     cache[key] = sampler
-    if len(cache) > 4:
-        cache.popitem(last=False)
+    if len(cache) > 4 and not getattr(model, "_scoped_samplers", False):
+        _, old = cache.popitem(last=False)
+        if old.graph is not None:
+            torch.cuda.synchronize(old.token.device)
+            old.graph.reset()
     return sampler
 
 
@@ -198,10 +222,18 @@ def sample_graphs(model, spec, posterior, analog, formulas, *, draws, generator,
         else:
             dtype = model.token.weight.dtype
     count_tensor = torch.from_numpy(counts.reshape(-1, len(_MAX_VALENCE))).to(device)
-    with torch.autocast("cuda", dtype=dtype, enabled=device.type == "cuda", cache_enabled=False):
+    # Use one portable SDPA backend for the captured decode across draw
+    # group widths and cache bands.
+    backends = (SDPBackend.MATH,)
+    with (sdpa_kernel(list(backends)),
+          torch.autocast("cuda", dtype=dtype, enabled=device.type == "cuda", cache_enabled=False)):
         memory = model.condition(spec.h_query, spec.h_peak, spec.peak_valid, posterior, atoms, valid)
-        sampler = _sampler_for(model, memory, count_tensor, cap, dtype)
-        tape = sampler.run(count_tensor, memory, generator, temperature)
+        sampler = _sampler_for(model, memory, count_tensor, cap, dtype, backends)
+        try:
+            tape = sampler.run(count_tensor, memory, generator, temperature)
+        except torch.AcceleratorError as error:
+            error.add_note(f"AR replay shape batch={batch}, draws={draws}, positions={cap}, dtype={dtype}")
+            raise
     with rdBase.BlockLogs():
         for row, graph in enumerate(tape):
             b, draw = divmod(row, draws)

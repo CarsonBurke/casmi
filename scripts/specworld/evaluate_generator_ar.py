@@ -27,6 +27,7 @@ from casmi.spectra import SpectrumStore
 from casmi.specworld.contracts import MolState, SpecAnalogBatch, SpecAnalogState
 from casmi.specworld.data import check_unsealed
 from casmi.specworld.generator import GeneratorRollout
+from casmi.specworld.generator_ar_decode import sampler_scope
 from scripts.aligned.stage1_guided_decode import NP500_SPECTRA
 from scripts.specworld.analog_stage1 import BANK, V4_CORPUS
 from scripts.specworld.evaluate_generator import EDITOR_PREPARATION, LEDGER, Query, _storage_inputs
@@ -41,6 +42,9 @@ BLIND_FORMAT = "casmi-specworld-gen-ar-blind-v1"
 DEV_STAMP = "locked-report.json"
 BLIND_STAMP = "blind-draw-receipt.json"
 SHORT_LEDGER = "timed-16-draws.parquet"
+BUDGET_FORMAT = "casmi-specworld-gen-ar-supplementary-budget-v1"
+BUDGET_STAMP = "budget-report.json"
+EXTRA_DRAW_BUDGETS = (8, 32)
 V5_TIMING_FORMAT = "casmi-specworld-gen-ar-v5-timing-v1"
 ARMS = ("formula", "spectrum", "spectrum_substructure", "full")
 DRAW_STATUS = ("completed", "parse_valid", "formula_valid")
@@ -394,34 +398,35 @@ def _sample_split(provider, writer, roles, *, name, draws, arm, store, batch_siz
     count = wall = cuda = output_ms = warm_count = warm_ms = capture_count = capture_ms = 0
     began = time.perf_counter()
     status = dict.fromkeys(DRAW_STATUS, 0)
-    for part in batched(roles, batch_size):
-        before = {id(value) for value in getattr(provider.model, "_samplers", {}).values()}
-        start = time.perf_counter()
-        start_cuda.record()
-        try:
-            rollout = provider.sample(part, draws, rng, arm=arm, store=store)
-            end_cuda.record()
-            end_cuda.synchronize()
-        except torch.AcceleratorError as error:
-            error.add_note(f"{name}/{arm}, {draws} draws, queries {[role.qid for role in part]}")
-            raise
-        elapsed = (time.perf_counter() - start) * 1000
-        wall += elapsed
-        cuda += start_cuda.elapsed_time(end_cuda)
-        count += len(part)
-        after = {id(value) for value in getattr(provider.model, "_samplers", {}).values()}
-        if after - before:
-            capture_count += len(part)
-            capture_ms += elapsed
-        else:
-            warm_count += len(part)
-            warm_ms += elapsed
-        for flag in status:
-            status[flag] += int(getattr(rollout, flag).sum())
-        if writer is not None:
-            writing = time.perf_counter()
-            write_draws(writer, name, [Query(q.qid, q.scans, q.formulas) for q in part], rollout, draws=draws)
-            output_ms += (time.perf_counter() - writing) * 1000
+    with sampler_scope(provider.model):
+        for part in batched(roles, batch_size):
+            before = {id(value) for value in getattr(provider.model, "_samplers", {}).values()}
+            start = time.perf_counter()
+            start_cuda.record()
+            try:
+                rollout = provider.sample(part, draws, rng, arm=arm, store=store)
+                end_cuda.record()
+                end_cuda.synchronize()
+            except torch.AcceleratorError as error:
+                error.add_note(f"{name}/{arm}, {draws} draws, queries {[role.qid for role in part]}")
+                raise
+            elapsed = (time.perf_counter() - start) * 1000
+            wall += elapsed
+            cuda += start_cuda.elapsed_time(end_cuda)
+            count += len(part)
+            after = {id(value) for value in getattr(provider.model, "_samplers", {}).values()}
+            if after - before:
+                capture_count += len(part)
+                capture_ms += elapsed
+            else:
+                warm_count += len(part)
+                warm_ms += elapsed
+            for flag in status:
+                status[flag] += int(getattr(rollout, flag).sum())
+            if writer is not None:
+                writing = time.perf_counter()
+                write_draws(writer, name, [Query(q.qid, q.scans, q.formulas) for q in part], rollout, draws=draws)
+                output_ms += (time.perf_counter() - writing) * 1000
     setup_and_run = (time.perf_counter() - began) * 1000 - output_ms
     return {
         "queries": count, "wall_mean_ms": wall / count, "cuda_stream_span_mean_ms": cuda / count,
@@ -545,6 +550,40 @@ def blind(args, out, scope):
     print(json.dumps(timings, indent=2), flush=True)
 
 
+@torch.inference_mode()
+def budget(args, out, scope):
+    blind_stamp, blind_tape, proof = read_run(args.blind_run, BLIND_STAMP, "blind_draws")
+    provider = ARServing.open(args.checkpoint, dtype=torch.bfloat16)
+    if (proof["config"]["format"] != BLIND_FORMAT or proof["config"]["fit_binding"] != provider.fit_binding
+            or proof["inputs"]["generator_checkpoint"] != receipt.file_digest(args.checkpoint)
+            or proof["config"]["batch_size"] != args.batch_size):
+        raise ValueError("budget replay must match the frozen blind checkpoint and query width")
+    provider.np500 = SpectrumStore(check_unsealed(NP500_SPECTRA))
+    paths = {count: out / f"budget-{count}.parquet" for count in EXTRA_DRAW_BUDGETS}
+    timing = {}
+    with ExitStack() as stack:
+        writers = {count: stack.enter_context(parquet_writer(path)) for count, path in paths.items()}
+        for name in PANELS:
+            start = time.perf_counter()
+            roles, store, bound = _blind_roles(provider, name)
+            if any(receipt.file_digest(path) != proof["inputs"][role] for role, path in bound.items()):
+                raise ValueError(f"{name}: the supplementary draw budget has different query roles")
+            prompt_ms = (time.perf_counter() - start) * 1000 / len(roles)
+            timing[name] = {}
+            for count, writer in writers.items():
+                sample = _sample_split(provider, writer, roles, name=name, draws=count, arm="full",
+                                       store=store, batch_size=args.batch_size, seed=SEED)
+                sample["prompt_setup_ms"] = prompt_ms
+                sample["panel_wall_mean_ms"] += prompt_ms
+                timing[name][count] = sample
+            print(json.dumps({name: timing[name]}), flush=True)
+    stamp = receipt.receipt(provider.inputs | {"ar_blind_receipt": blind_stamp, "ar_blind_tape": blind_tape},
+                            {"format": BUDGET_FORMAT, "draws": EXTRA_DRAW_BUDGETS})
+    stamp.update(timing=timing, gpu=torch.cuda.get_device_name(), scope=scope.report(),
+                 outputs={str(count): receipt.file_digest(path) for count, path in paths.items()})
+    receipt.write(out / BUDGET_STAMP, stamp)
+
+
 def _v5_keys(name, qids, tape_path):
     from casmi.aligned.pack import WriterPack
     from casmi.aligned.specrefine.admission import PACK
@@ -615,7 +654,7 @@ def _latency_comparison(v5, ar, truth, rng, v5_timing, ar_timing):
         budget = v5_timing.get(str(cap))
         if budget is None:
             continue
-        eligible = [p for p in PREFIXES if ar_timing[str(p)]["panel_wall_mean_ms"] <= budget]
+        eligible = [p for p in ar if ar_timing[str(p)]["panel_wall_mean_ms"] <= budget]
         if not eligible:
             result[str(cap)] = {"budget_ms": budget, "v5_raw_draws": cap, "ar_raw_draws": None}
             continue
@@ -660,6 +699,20 @@ def read(args, out, scope):
     short_path = signed(check_unsealed(stamp.with_name(SHORT_LEDGER)), proof["outputs"]["timed_16_draws"])
     short = pl.read_parquet(short_path)
     inputs["timed_16_draws"] = short_path
+    extra_keys, extra_timing = {}, {}
+    if args.budget_run is not None:
+        root = check_unsealed(args.budget_run)
+        combined = check_unsealed(root / BUDGET_STAMP)
+        extra = json.loads(combined.read_text())
+        if (extra["config"]["format"] != BUDGET_FORMAT or extra["gpu"] != proof["gpu"]
+                or extra["inputs"]["ar_blind_receipt"] != receipt.file_digest(stamp)):
+            raise ValueError("supplementary budgets differ from the signed blind run")
+        inputs["supplementary_budget_report"] = combined
+        extra_timing = extra["timing"]
+        for count in EXTRA_DRAW_BUDGETS:
+            path = signed(check_unsealed(root / f"budget-{count}.parquet"), extra["outputs"][str(count)])
+            inputs[f"supplementary_{count}_draws"] = path
+            extra_keys[count] = pl.read_parquet(path)
     rng = np.random.default_rng(SEED)
     metrics = {}
     for name in PANELS:
@@ -690,8 +743,9 @@ def read(args, out, scope):
             "v5": _validity(v5) | {"parse_valid_rate": float(parse.mean())},
             "comparison": _comparison(v5, ar, truth, rng),
             "matched_serving_ms": _latency_comparison(
-                timed, {16: _matrix(short, name, qids, 16), 48: ar}, truth, rng,
-                v5_timing.get(name, {}), proof["timing"][name],
+                timed, {16: _matrix(short, name, qids, 16), 48: ar,
+                        **{count: _matrix(frame, name, qids, count) for count, frame in extra_keys.items()}}, truth, rng,
+                v5_timing.get(name, {}), proof["timing"][name] | extra_timing.get(name, {}),
             ),
             "outside_graft": _off_menu(name, queries, ar, truth, editor),
         }
@@ -706,7 +760,7 @@ def read(args, out, scope):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
-    for mode in ("dev", "blind", "fp16", "read"):
+    for mode in ("dev", "blind", "fp16", "budget", "read"):
         sub = modes.add_parser(mode)
         sub.add_argument("--out", type=Path, required=True)
         if mode != "read":
@@ -718,6 +772,8 @@ def main():
     modes.choices["read"].add_argument("--blind-run", type=Path, required=True)
     modes.choices["read"].add_argument("--editor-menu", type=Path, default=EDITOR_PREPARATION)
     modes.choices["read"].add_argument("--v5-timing", type=Path)
+    modes.choices["read"].add_argument("--budget-run", type=Path)
+    modes.choices["budget"].add_argument("--blind-run", required=True, type=Path)
     args = parser.parse_args()
     if "MLQ_JOB_ID" not in os.environ:
         parser.error("submit evaluation work through mlq")
@@ -730,7 +786,7 @@ def main():
     if out.exists():
         raise FileExistsError(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    run = {"dev": development, "blind": blind, "fp16": fp16, "read": read}[args.mode]
+    run = {"dev": development, "blind": blind, "fp16": fp16, "budget": budget, "read": read}[args.mode]
     with usage.Scope() as scope, tempfile.TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as stage:
         result = Path(stage) / "result"
         result.mkdir()

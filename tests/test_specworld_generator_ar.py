@@ -257,3 +257,33 @@ def test_cached_decoder_matches_packed_causal_layer():
         [layer.decode(hidden[:, t], cache, key, value, torch.tensor([t]), positions) for t in range(5)], dim=1,
     )
     torch.testing.assert_close(full, cached)
+
+
+def test_sampler_scope_retains_shape_stable_workspaces():
+    from torch.nn.attention import SDPBackend
+
+    from casmi.specworld.generator_ar_decode import _sampler_for, sampler_scope
+
+    model = _decoder()
+    counts = torch.tensor([_formula_slots("CH4")[1]])
+    memory = torch.zeros(1, len(model.probes), model.token.embedding_dim)
+    backends = (SDPBackend.MATH,)
+    with sampler_scope(model):
+        workspaces = [_sampler_for(model, memory, counts, cap, torch.float32, backends)
+                      for cap in (8, 16, 24, 32, 40)]
+        assert len(model._samplers) == 5
+        assert _sampler_for(model, memory, counts, 8, torch.float32, backends) is workspaces[0]
+    assert model._samplers is None
+
+
+def test_matched_time_uses_the_largest_measured_budget_that_fits():
+    from scripts.specworld.evaluate_generator_ar import _latency_comparison
+
+    rng = np.random.default_rng(1)
+    truth = np.array(["truth", "other"])
+    v5 = {16: np.full((2, 16), ""), 48: np.full((2, 48), "")}
+    ar = {k: np.full((2, k), "") for k in (8, 16, 32, 48)}
+    timing = {str(k): {"panel_wall_mean_ms": float(k)} for k in ar}
+    result = _latency_comparison(v5, ar, truth, rng, {"16": 12., "48": 40.}, timing)
+    assert result["16"]["ar_raw_draws"] == 8
+    assert result["48"]["ar_raw_draws"] == 32
