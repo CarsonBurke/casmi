@@ -2,7 +2,7 @@
 date: 2026-11-27
 line: specworld
 arm: gen-ar-v1
-status: running
+status: completed
 result: Blind paired R@16/@48 after metric-key dedupe AR vs V5 W1 disjoint 1.14%/2.05% vs 59.68%/64.46% (n=439), NP500 0.20%/0.60% vs 12.40%/15.40% (n=500), z_np 0%/0% vs 1.47%/1.47% (n=204).
 topics: writer, generation, metric-key, c3-absent-truth, training-recipe, eval-protocol
 scratch: data/tmp/specworld_gen_ar_20261127
@@ -155,3 +155,15 @@ Verify the final export through the downstream Judge reader and recompute blocke
 Job 28459 exported 48 attempts each for 4,096 signed fit owners and 512 source-calibration owners, with 97,621 and 12,204 issued distinct-key offers and 218 and 26 exact-positive queries, respectively. It also carries the complete 54,864 blind attempts, for 276,048 ledger rows. Job 28482 opened all rows with the downstream Judge reader and verified the signed embargo intersection is zero for issued training offers. The ledger contains one identity per issued key and no sequence likelihood. Export used 404 CPU-s and 2.42 GiB peak anonymous host memory. [Ledger receipt](../../data/tmp/specworld_gen_ar_20261127/rollouts/generator-rollout-receipt.json)
 
 The exact eight-query replay tools are retained with this record's [sanitizer diagnostic](../../data/tmp/specworld_gen_ar_20261127/cuda_fault.py) and [synchronized eager/graph diagnostic](../../data/tmp/specworld_gen_ar_20261127/cuda_trace.py).
+
+### Matched serving budgets
+
+Jobs 28472/28473 closed the time comparison. For each V5 budget, select the largest measured AR draw count with mean panel wall time at or below V5. The tested AR counts were 8, 16, 32 and 48. This selected 8 and 32 against V5 16 and 48 on all panels. Compare the exact metric keys from the separate timing runs. The published V5 cost sums the separately measured 5090 and CPU stages.
+
+| Panel | Mean AR / V5 ms at lower budget | Paired R AR / V5 | Mean AR / V5 ms at higher budget | Paired R AR / V5 |
+|---|---:|---:|---:|---:|
+| W1 disjoint | 82.77 / 95.55 | 1.14% / 53.08% | 137.99 / 167.17 | 1.37% / 64.92% |
+| NP500 | 137.53 / 187.83 | 0.40% / 9.80% | 309.71 / 405.30 | 0.40% / 16.60% |
+| z_np | 124.57 / 186.88 | 0% / 0.49% | 324.89 / 407.99 | 0% / 2.94% |
+
+Higher-budget paired differences were −63.55 pp [−67.88, −59.23] W1, −16.20 pp [−19.60, −13.00] NP500 and −2.94 pp [−5.39, −0.98] z_np. The supplementary job completed all 45,720 attempts in 417 scoped wall seconds at 3.47 GiB peak anon. [Final time-matched comparison](../../data/tmp/specworld_gen_ar_20261127/report-timed/blind-report.json)
