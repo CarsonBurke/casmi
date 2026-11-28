@@ -152,3 +152,9 @@ The released Gen-v3 bridge initialization measured by the audit places 61.81% [5
 A three-evaluation seeded Pairformer reached its fixed selection plateau at 24,000 updates. Raw exact copy was 312/768 at K1 (40.63%, Wilson 95% CI [37.21%, 44.14%]). On 56 retrospectively selected near analogs, the bridge reached 3/56 exact after projection at K16 versus 5/56 for the frozen posterior-only read. The paired difference was −3.57 pp [−14.29, +5.36]. The measured/AR-proxy mixture and existing archive do not supply the deployed C3 comparison. [Experiment record](../experiments/2026-11-28_specworld_gen-v4-c3-seeded.md)
 
 Failure locus: implementation. The final learned field changed 4,681 correct bond labels on oracle identity seeds, with zero charge errors. The positive-only corruption control disclosed missing edge locations, yielding a nonmonotone dose curve. The copy gate keeps blind evaluation and structure-prior pretraining sealed.
+
+### 2026-11-28: Frozen-field timestep and keep/change probe
+
+The frozen late field recovered 678/768 exact keys on untouched oracle seeds, versus 312/768 after scheduled draws fed back into the model. A one-field keep/change head cleared the identity threshold at 757/768. The positive-only mask case at dose one reached 764/768, so the full observed curve missed the registered monotonicity requirement. Fully observed synthetic switches yielded a net gain of three exact structures over keeping the seed among 377 cases. [Experiment record](../experiments/2026-11-28_specworld_gen-v4-fixed-point.md)
+
+Failure locus: training-signal. The fixed-point probe preserved most correct bonds and left observed switch repair weak. The corruption fixture still exposed the missing bond positions at low doses. The one-pass frozen-backbone result keeps a long fit gated.
