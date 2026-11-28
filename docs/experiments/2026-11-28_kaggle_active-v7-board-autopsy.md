@@ -3,7 +3,7 @@ date: 2026-11-28
 line: kaggle
 arm: active-v7-board-autopsy
 status: running
-result: '59026911 .509 vs v7-fix .518; forecast mixed an unserved C3 suffix, W1 full shelf and H2 strata with opposite deltas. Visible T4 n=16 delta −.01042 [−.14583,+.12500]; hidden component attribution unidentified. H1 live replay queued.'
+result: '59026911 .509 vs v7-fix .518; forecast mixed an unserved C3 suffix, W1 full shelf and H2 strata with opposite deltas. Visible T4 n=16 delta −.01042 [−.14583,+.12500]; hidden component attribution unidentified. C3 probe misses .004 noise gate. H1 live replay running.'
 topics: kaggle-serving, release, eval-protocol, prior-shift
 scratch: data/tmp/kaggle_v8_20261128/
 ---
@@ -129,3 +129,64 @@ scores issued order with competition keys, and reports paired intervals.
 `docs/validation.md` defines the forecast comparison and mixture read.
 The digested T4 comparison is in
 [`remote/summary.json`](../../data/tmp/kaggle_v8_20261128/remote/summary.json).
+
+## 2026-11-28 · Probe power and chemistry weighting
+
+The lead set a public paired SD gate of .004 for the Stage-2-only probe. For
+a paired contrast with mean Δ and at most a fraction f of queries changed,
+E[d²] ≥ Δ²/f. The archived 20%-prefix exact-ranks C3 replay on the legacy
+parent gave Δ +.04021 strict and +.05874 donor-disjoint. At most 549 queries
+could change in either stratum. At 133 public queries this gives **SD floors
+.00696 strict and .00742 disjoint** under those respective mixtures, before
+run jitter. These floors describe the archive, and hidden mixture and parent
+effects remain unknown. The mismatched visible 16 lack the coverage to
+justify a lower floor for the submitted C3. **The probe failed the
+authorization gate.** The kernel is staged locally and its publisher passed
+the signed 16-row intermediate file check. No Kaggle write was made.
+
+On the same 154 H1 IDs, the frozen reader K128 and a K128 selected by the
+archived incumbent's final Stage-2 score share just **13,206/19,703** rows
+(67.0%) and differ on 153 IDs. The latter is a production nomination proxy
+before the readability join. This shows why rescoring the archived K128
+alone cannot reproduce the live stage. See the
+[nomination receipt](../../data/tmp/kaggle_v8_20261128/h1_nomination_overlap.json).
+
+The [v6 retrieval record](2026-11-27_specworld_substructure-v6.md) reports
+.86457 W1 donor-disjoint recall and .74675 H1. Both its spectrum encoder and
+its whole-catalogue scorer receive the query's truth formula in that
+experiment. Before using v6 for the next submission, evaluate the shortlist
+union on the measured mass-window formulas. Formula selection and
+cross-formula allocation within the same K budget are parts of that test.
+A union built with the archived truth-formula weights would leak labels.
+In an archived selector diagnostic, order each query's formulas by their first readable
+legacy nominee. The first formula covers 93.93% of donor-disjoint W1 and 97.40% of H1.
+Intersecting that selection with v6's archived true-formula per-formula R@128 gives
+union ceilings .89842 and .92208 against legacy .69060 and .81818. Four formulas
+raise the W1 ceiling to .91886, with H1 unchanged. These are conditional upper
+bounds for that selector and per-formula budget. The single global K cap, production
+query inputs and all engine scores remain to be tested.
+[Formula selector receipt](../../data/tmp/kaggle_v8_20261128/formula_nomination_ceiling.json)
+
+The new `scripts/kaggle/board_forecast.py` uses the .510 release, the
+PubChem-absent mask (.063), and the NP-headed mask (.390) to infer a mixture
+over W1's three sources and two archived PubChem-presence strata. It
+requires a complete paired rank tape, including misses, and saves the
+weight of every W1 query. It reports the historical 0.2–0.3× transfer on
+the **unweighted** delta for which the historical slope was fitted. The
+probe-weighted mixture is a separate sensitivity calculation. Multiplying
+by .25 after weighting would shrink twice if the old slope already
+captured much of the composition shift.
+
+On the archived .498→.510 contrast (2,750 queries), dev Δ +.05580 becomes
+**+.01385 [.00444, .02959]** under the chemistry-mixture model (median and
+90% interval). Historical transfer gives **.5120 [.4883, .5346]**. Direct
+transfer under the chemistry mix gives **.5113 [.4935, .5369]**, against
+.510 observed. The weighted public paired SD was **.01023** [.00714,
+.01372]. These intervals are model-based sensitivity results. The fits
+omit the explicit .012 contrast but use .510 and two probes from the
+same board, so the exercise is partly in sample. The six cells inherit W1
+coverage and C1/C2/C3 composition within each cell. The archive marks
+structures with no truth candidate row as PubChem-absent, so the cell is
+an archived presence proxy. H2 remained sealed.
+
+[Weighted forecast receipt](../../data/tmp/kaggle_v8_20261128/forecast/forecast.json)
