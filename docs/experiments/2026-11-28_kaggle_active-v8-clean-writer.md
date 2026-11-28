@@ -295,3 +295,25 @@ place. The independently approved private V5 issuance sizing
 remains queued behind H1 v3.
 [H1 transfer](../../data/tmp/ranker_union_20261128/clean-writer-formula-center/held-query-centered/h1/manifest.json) ·
 [NP500 transfer](../../data/tmp/ranker_union_20261128/clean-writer-formula-center/held-query-centered/np500/manifest.json)
+
+### Physical 400-query V5 issuance
+
+After H1 v3 completed, the approved private V5 notebook
+ran once as `marvintmb/casmi-v5-wide-issuance-t4` v1.
+The runtime verified two Tesla T4s and stopped in 131.09 s
+before the decoder ran. The source archive omitted
+`scripts.editsearch`, imported through the decoder helper.
+Its next import also needs `scripts.omni_np`. The run
+produced no physical issuance timing.
+
+The corrected local archive preserves the served source
+and adds both script namespaces from source commit
+`8ae14478bcaa33de9310ef4b87d3ee85854fe2ca`. An isolated
+Python import check from a fresh extraction verified seven
+required modules and every loaded project module's origin.
+The staged notebook binds the corrected source archive
+SHA-256 `06e7c9ec471f30126dab9f617bb3a79c7a8232129f5351990859e364e0b232d1`.
+The one approved execution was used. A physical retry
+requires fresh authorization.
+[Private run receipt](../../data/tmp/kaggle_v8_20261128/runtime/v5-issuance/t4-output/v5-t4-benchmark.json)
+[Repacked import receipt](../../data/tmp/kaggle_v8_20261128/runtime/v5-issuance/clean-v8-repacked/import-check.json)

@@ -529,3 +529,22 @@ flags are all false. SHA-256
 `4ad1531991baccab8ed35581b9845c01c8c7942d355fa9073e5be6db15596eaa`.
 Notebook v3 runs both arms on separate Tesla T4s of the same model
 with the 7,200 s cap.
+
+### Physical H1 implementation parity
+
+Private v3 completed on two Tesla T4s in 926.85 s,
+including 179.79 s of setup. On the same 24 owners,
+3,072 drawings and 39,808 candidate–scan pairs, the
+Forward wall time was 173.54 s for the stock FP16
+reader and 119.35 s for ragged FP16. Reserved Torch
+memory peaked at 9.082 GiB. Both arms scored every
+reader channel on every drawing.
+
+E2E, Forward and both Writer DB channels matched
+bit for bit. TreeCross RAG and no-RAG differed by at
+most .00342. Final Stage 2 preserved 3,052 of 3,072
+candidate positions and all 24 first answers. The largest
+final score difference was .06690. This receipt binds
+the fixed H1 Stage-2 slate on matching physical cards.
+[T4 runtime](../../data/tmp/kaggle_v8_20261128/runtime/v5-issuance/h1-output-3/wide-t4-benchmark.json)
+[T4 parity](../../data/tmp/kaggle_v8_20261128/runtime/v5-issuance/h1-output-3/wide-t4-parity.json)

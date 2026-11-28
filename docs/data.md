@@ -61,6 +61,13 @@ offers (176,071 bytes) from `kaggle/writer/c3_v7_infer.py
 digests. The tape is a runtime witness under the shipped writer's
 ancestry. [Issuance record](experiments/2026-11-28_kaggle_v5-wide-issuance.md)
 
+Under `runtime/v5-issuance/`, `h1-output-3/` contains the
+24-owner physical T4 implementation comparison and scored hash
+receipts. `t4-output/` is the failed 400-owner guarded V5 issuance
+run and its startup report. `clean-v8-repacked/` holds the corrected
+local source archive, notebook and isolated import check. Its model
+bundle and route share extents with the original fixture. [Clean V5 runtime record](experiments/2026-11-28_kaggle_active-v8-clean-writer.md)
+
 ## SpecWorld supervised generator
 
 `data/tmp/specworld_generator_20261127/prepared/` (1.7 MiB) is the per-query action ledger built by
