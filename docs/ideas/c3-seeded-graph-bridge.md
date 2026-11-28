@@ -1,0 +1,23 @@
+---
+idea: c3-seeded-graph-bridge
+title: Refine the actual C3 engine slate with a whole-graph bridge
+status: open
+since: 2026-11-28
+pitch: Train a joint seed-to-truth graph transition on the incumbent C3 outputs and their measured spectral residuals, retaining all original candidates.
+---
+
+# Refine the actual C3 engine slate with a whole-graph bridge
+
+## Claim
+
+C3 engines already propose chemically plausible structures from complementary evidence. A supervised whole-graph bridge can use each proposed structure as a starting graph and the spectrum's disagreement with that graph to decide which bonds to preserve and which to change. An unrestricted all-pairs readout can reconstruct bonds, rings and fragments missing from a seed. Keeping the incumbent graphs in the candidate union preserves their oracle reach and exposes the refinements to the same judge.
+
+## 2026-11-28 design and deciding read
+
+Use a signed replay of the deployed engine routes as the source distribution. Record the exact engine checkpoint, route, rank, formula, drawing and its physical spectrum acquisitions before joining a target. Require key-disjoint and copy-disjoint engine exposure for held evidence. For the measured training roster, use out-of-fold or otherwise independently qualified engine outputs with the same per-route caps and formula hypotheses as serving. Include high-ranked near misses and exact seeds at their observed rates. Synthetic corruption can supply a controlled copy curriculum alongside this tape.
+
+Represent seed atom identities and bond orders explicitly, including observed absences. Reindex paired training targets into seed slots by an element-preserving structural alignment using the target only for label construction. Seed-only inference defines the same slots and allows extra formula atoms. Preserve confident seed bonds during early denoising and allow revision across every candidate pair. Retain the original candidates as a separate path so the denoiser can abstain. Compute peak residual and unmatched predicted fragment evidence from the candidate and its measured scans. Supply that evidence with the spectrum, the frozen substructure posterior and admitted analog context. Use supervised clean-graph denoising with an explicit copy target on unchanged pairs, including exact-seed cases.
+
+The next read starts with exact and masked oracle copies, then real donor distance strata. The deciding comparison for a new fit holds the seed slate, formula and spectrum inputs fixed and measures incremental exact-key reach at matched latency. Report the raw graph and repaired lanes, scaffold-disjoint hits, and paired rank rescues and losses. Candidate retention guarantees oracle recall of the untruncated union. The ranker and any final list cap can still lose an incumbent exact hit, so the scoring comparison needs its own paired read. No structure-prior pretraining before the copy and distance diagnostics.
+
+## Attempts

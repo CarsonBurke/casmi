@@ -4168,6 +4168,20 @@ is under 30 MiB. The live generator uses the same trunk encoding for the
 fingerprint posterior and observed analog peak-shift state.
 [Guarded fit and profile](experiments/2026-11-27_specworld_gen-v3.md)
 
+`data/tmp/specworld_gen_v3_oracle_20261128/` holds the locked Gen-v3 copy assay.
+`tape/` (682 MiB) contains score arrays and a role receipt for 768 owners with
+five donor mask doses, including a direct truth certificate. The GPU builder
+is `scripts/specworld/diagnose_discrete_bridge.py decode` run against the
+checkpoint's historical source tree. Its `evaluate` mode writes `read/`
+(128 KiB), the bound raw and projected outcomes. These are oracle diagnostics.
+`real-donor-distance/` (124 KiB) holds certified lower and feasible upper
+distance bounds for the 1,363 real signed donor pairs, built by
+`scripts.specworld.evaluate_discrete_donor_distance`. The corresponding
+`data/tmp/specworld_gen_v3_20261127/locked-c3-control/` (68 KiB) binds the
+native AR and Gen-v3 draw archives and the legacy C3 exposure audit. Its
+reader is `scripts.specworld.compare_locked_c3`. The experiment record
+consumes all three reports. [Bridge diagnostics](experiments/2026-11-28_specworld_gen-v3-bridge-diagnostics.md)
+
 `data/tmp/specworld_generator_20261127/` holds the signed V4 generator assay.
 `profile/profile.json` is the warm 5090 update profile (about 30 KiB).
 `fit/{generator.pt,train.json}` holds the first phase's 19 MiB selected EMA and
