@@ -55,3 +55,15 @@ edit rivals from the same signed roster. Five captured calls averaged
 Failure locus: implementation. The check reused two fixed tiles and ran
 zero V4 epochs. A full fit still needs the all-fold seal, compact
 acquisition and drawing staging, and a measured live refresh path.
+
+### 2026-11-28: Quarter-data fit preparation
+
+The [quarter-data record](../experiments/2026-11-28_specworld_specreader-frag-quarter.md)
+binds the fold 0 drawing and acquisition banks and the locked W1
+and SwapGuard replay. The drawing bank has exact three-cut geometry
+for every selected proposal. The epoch descriptor census covers
+59,741 training owners, with 1,200 separate selection owners.
+
+Failure locus: pending. Input preparation is complete and the live
+GPU qualification and plateau fit are queued. Ranking, throughput,
+and the shortcut gates still need measurements on this path.

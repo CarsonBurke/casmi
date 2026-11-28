@@ -134,6 +134,21 @@ tiles with a median 16 owners and 492 heavy tiles including 112
 split tails. The 182.52 s scaled budget implies 37.81 ms per step
 including host staging on that schedule. GPU qualification is pending.
 
-The focused engineering suite passed all 20 cases. Acquisition
-and locked held preparation remain in host admission. The final
-CPU read is job 29395 and depends on held scoring.
+The focused engineering suite passed all 20 cases. The fit-specific
+suite then passed five cases including the live admission check.
+The final CPU read is job 29395 and depends on held scoring.
+
+### Acquisition and held-plan receipts
+
+CPU job 29380 staged all 400,425 right acquisitions and 167,034
+signed wrong slots. It retained 91,180,795 peaks including every
+peak of the longest 512-peak scans. Four CPU slots used 340.74
+CPU-s and 1.19 GiB peak anon.
+[Acquisition manifest](../../data/tmp/specreader_frag_quarter_20261128/acquisitions/manifest.json).
+
+CPU job 29381 used one available CPU slot, 32.31 CPU-s and .89 GiB
+peak anon. The W1 replay binds 327,674 candidate/acquisition terms
+on the 1,181 competitive bags. The right and permuted NP500 views
+bind 171,915 and 167,285 terms. All three lanes now have exact
+three-cut geometry and every measured peak.
+[Held-plan manifest](../../data/tmp/specreader_frag_quarter_20261128/held-plan/manifest.json).
