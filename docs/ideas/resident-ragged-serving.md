@@ -61,3 +61,15 @@ spectrum likelihood computation. The wire reader still uploads batches.
 [Experiment](../experiments/2026-11-28_makefast-eval_f0-scorer.md)
 
 Failure locus: implementation
+
+### 2026-11-28: Packed F0 likelihood and matching
+
+The signed 21,151-pair NP500 tape uses 8,238 drawings already present in
+the digest-keyed MolStore. Its F0 trunk requires 17.16 TFLOP for the
+unpadded atom and pair FFNs alone, equivalent to 811 TFLOP/s at 1M pairs/s.
+A seven-pair CPU fixture passed the ragged likelihood comparison to
+7.16e-7 nat and matched all 528 device-matcher edges bitwise. The resident
+replay and fixed-batch CUDA profiles are queued.
+[Experiment](../experiments/2026-11-28_makefast-eval_f0-resident-attribution.md)
+
+Failure locus: implementation
