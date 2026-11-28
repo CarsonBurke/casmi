@@ -4304,8 +4304,6 @@ checkpoints on 55 historical W1 cases. `w1-parent/` and `w1-combined/` hold
 serve a retrospective oracle assay after fitting and calibration.
 [Combined repair experiment](experiments/2026-11-28_specworld_gen-v5-combined-repair.md)
 
-### Clean V4 Writer V5 refit
-
 `data/tmp/writer_v5_v4_20261128/roles-fit/` contains the signed Writer
 role and prior overlay. The receipt binds 236,189 measured fit owners,
 3,736 selection owners and 2,563,670 admitted prior rows. It reuses the
@@ -4328,6 +4326,18 @@ synthetic analog index use `scripts.specworld.build_clean_writer_synth`.
 and 451,594 measured context matches. Its receipt binds the full store
 and clean measured bank. The native Writer consumes the published ion
 and analog arrays without regenerating them during fitting.
+
+`data/tmp/writer_v5_v4_20261128/fit/` holds the 233.5 MiB selected
+Writer EMA, 709 MiB resume state and signed plateau receipt.
+`scripts.specworld.train_clean_writer` profiles, fits and publishes these
+from the measured, simulated and analog inputs. `profile/` retains the
+128-update native timing study with its receipt.
+
+`data/tmp/writer_v5_v4_20261128/outer-decode/` holds 199 MiB of signed
+prompts, donor roles and native draw tapes for 1,211,904 label-free
+attempts on 2,367 outer queries. `scripts.specworld.evaluate_clean_writer`
+produces this tape and resolves its ranked exact-key prefixes before the
+late-label comparison.
 
 `data/tmp/specworld_generator_20261127/` holds the signed V4 generator assay.
 `profile/profile.json` is the warm 5090 update profile (about 30 KiB).
