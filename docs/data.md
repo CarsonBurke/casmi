@@ -4318,6 +4318,17 @@ certificate. Clean measured analogs are produced by
 `scripts.aligned.writer_v5_v4_analogs` and bound to the final overlay.
 [Experiment](experiments/2026-11-28_writer-analog_writer-v5-v4.md)
 
+`data/tmp/writer_v5_v4_20261128/synth/` (1.2 GiB) contains 1,915,857
+simulated acquisitions for 638,619 admitted structures. Its complete build
+receipt binds the role pack, physical condition draws, fragment cache and
+signed Forward-v4.0 teacher. `synth-profile/` (31 MiB) retains the measured
+simulation profile and is rejected by the fit loader. The simulator and
+synthetic analog index use `scripts.specworld.build_clean_writer_synth`.
+`synth-analog/` (98 MiB) indexes 526,969 synthetic same-formula matches
+and 451,594 measured context matches. Its receipt binds the full store
+and clean measured bank. The native Writer consumes the published ion
+and analog arrays without regenerating them during fitting.
+
 `data/tmp/specworld_generator_20261127/` holds the signed V4 generator assay.
 `profile/profile.json` is the warm 5090 update profile (about 30 KiB).
 `fit/{generator.pt,train.json}` holds the first phase's 19 MiB selected EMA and
