@@ -47,7 +47,7 @@ from casmi.specworld.fragment_reader import (
 from casmi.specworld.lattice_geometry import LatticeGeometry
 from casmi.specworld.training import BucketStep, FitThroughput, training_device
 from scripts.forward_v3.peak_features import PeakFeatureSidecar, scan_features
-from scripts.specworld.fragment_reader_roster import open_fold
+from scripts.specworld.fragment_reader_roster import POOLS, open_fold
 from scripts.specworld.physics_data import FitData, open_signed_fit
 from scripts.specworld.prepare_lattice_reach import equal_formulas
 from scripts.specworld.union_spectrum_views import SLOT_COLUMNS, _pack_slots, open_v4_slots
@@ -104,21 +104,35 @@ def objective(reader, shape, values, *, mining=None, expected_rivals=None):
     return loss, torch.stack((loss.detach(), *(v.float() for v in counters.values())))
 
 
-def edit_slates(out, folder, store, native_owners, allowed):
-    """Stage a bounded debug slice of the shared edits using the existing drawing cache."""
+def catalogue_debug_positions(positions, ranks):
+    """Pick dense V7 ranks 1, 2 and 33, returning canonical key order."""
+    order = np.argsort(ranks, axis=-1, kind="stable")
+    if not (np.take_along_axis(ranks, order, axis=-1) == np.arange(1, 41)).all():
+        raise ValueError("catalogue debug requires two heads and a tail from each complete V7 draw")
+    return np.sort(np.take_along_axis(positions, order[:, [0, 1, 32]], axis=1), axis=-1)
+
+
+def shared_slates(out, folder, store, native_owners, allowed):
+    """Stage a bounded debug slice of one shared source using the drawing cache."""
     roster = open_fold(Path("data"), folder, 0, development=True)
-    if not (roster.negatives["source_flags"] == 4).all():
-        raise ValueError("edit debug expects a shared edit-only fold")
     stage = json.loads(check_unsealed(folder / "manifest.json").read_text())
+    name, = stage["sources"]
+    flag = POOLS[name]
+    if not (roster.negatives["source_flags"] == flag).all():
+        raise ValueError("shared debug slates require exactly one proposal source")
+    if name not in ("catalogue", "edits"):
+        raise ValueError("the signed native debug path supports catalogue and edit stages")
+    suffix = "/v7/fold0" if name == "catalogue" else "/edits-exact/fold-0"
     producer = {}
-    for name in ("manifest.json", "negatives.parquet"):
-        path, = (Path(p) for p in stage["inputs"] if p.endswith(f"/edits-exact/fold-0/{name}"))
+    for filename in ("manifest.json", "negatives.parquet"):
+        path, = (Path(p) for p in stage["inputs"] if p.endswith(f"{suffix}/{filename}"))
         require_digest(check_unsealed(path), stage["inputs"][str(path)])
-        producer[name] = stage["inputs"][str(path)]
+        producer[filename] = stage["inputs"][str(path)]
+    pool_width = 40 if name == "catalogue" else 3
     owners = (
-        roster.owners.filter(pl.col("negative_count") >= 3)
+        roster.owners.filter(pl.col("negative_count") == pool_width)
         .join(native_owners, on="qid", validate="1:1")
-        .filter(pl.col("qid").is_in(allowed.tolist()))
+        .filter(pl.col("qid").is_in(allowed.tolist())).sort("qid")
     )
     rows = owners["row"].to_numpy()
     owners = owners.filter(store.status[rows] == 0)
@@ -129,34 +143,37 @@ def edit_slates(out, folder, store, native_owners, allowed):
     start = len(order) // 2
     pick = owners[order[start:start + 2 * tile_owners]]
     if len(pick) != 2 * tile_owners:
-        raise ValueError("missing complete matched edit debug bags")
-    positions = pick["negative_offset"].to_numpy().astype(np.int64)[:, None] + np.arange(width - 1)
-    edits = roster.negatives[positions.ravel()]
+        raise ValueError("missing complete matched proposal debug bags")
+    positions = pick["negative_offset"].to_numpy().astype(np.int64)[:, None] + np.arange(pool_width)
+    if name == "catalogue":
+        ranks = roster.negatives["catalogue_rank"].to_numpy()[positions]
+        positions = catalogue_debug_positions(positions, ranks)
+    candidates = roster.negatives[positions.ravel()]
     refs = []
     cache = mol_cache()
     generation = cache.generation()
-    edit_rows = cache.rows(edits["smiles"], workers=2)
+    proposal_rows = cache.rows(candidates["smiles"], workers=2)
     # CACHE commits can extend the mmap. Reopen after assigning every row.
     drawing = MolStore(cache)
-    if cache.generation() != generation or (edit_rows < 0).any() or drawing.status[edit_rows].any():
-        raise ValueError("the bounded edit slice needs a graph with complete three-cut support")
-    for row, rivals in zip(pick["row"], edit_rows.reshape(-1, width - 1), strict=True):
+    if cache.generation() != generation or (proposal_rows < 0).any() or drawing.status[proposal_rows].any():
+        raise ValueError("the bounded proposal slice needs a graph with complete three-cut support")
+    for row, rivals in zip(pick["row"], proposal_rows.reshape(-1, width - 1), strict=True):
         refs.append((store, row))
         refs.extend((drawing, r) for r in rivals)
     with TemporaryDirectory(prefix=".drawings-", dir=out.parent) as work:
         pack_store(refs, Path(work), threads=2)
         packed = PackedStore(Path(work))
     rows = np.arange(len(refs)).reshape(-1, width)
-    keys = np.column_stack((pick["truth_key"].to_numpy(), edits["metric_key"].to_numpy().reshape(-1, width - 1)))
-    tags = np.column_stack((pick["row"].to_numpy(), edit_rows.reshape(-1, width - 1)))
+    keys = np.column_stack((pick["truth_key"].to_numpy(), candidates["metric_key"].to_numpy().reshape(-1, width - 1)))
+    tags = np.column_stack((pick["row"].to_numpy(), proposal_rows.reshape(-1, width - 1)))
     binding = roster.binding | {
-        "edit_producer": producer, "truth_row_store": str(store.path),
-        "edit_row_store": str(cache.root.resolve()), "edit_row_generation": generation,
+        "proposal_producer": producer, "source": name, "source_flag": flag, "truth_row_store": str(store.path),
+        "proposal_row_store": str(cache.root.resolve()), "proposal_row_generation": generation,
     }
     return packed, rows, keys, tags, pick["qid"].to_numpy(), tile_owners, binding
 
 
-def prepare(out, overflow=None, edits=None):
+def prepare(out, overflow=None, proposals=None):
     source = open_signed_fit(read_peak_features=False)
     store = PackedStore(source.packed)
     root = Path("data/tmp/ranker_union_20261128")
@@ -165,10 +182,10 @@ def prepare(out, overflow=None, edits=None):
     proposal = None
     repaired_count = 0
     overflow_stamp = None
-    if edits is not None:
+    if proposals is not None:
         native_owners = source.members.select(qid="mol_id", row="row")
         allowed = slots["qid"].unique().sort().to_numpy()
-        store, rows, keys, native_rows, qids, owners, proposal = edit_slates(out, edits, store, native_owners, allowed)
+        store, rows, keys, native_rows, qids, owners, proposal = shared_slates(out, proposals, store, native_owners, allowed)
         width = rows.shape[1]
         equal_formulas(store, rows, np.ones_like(rows, dtype=bool))
     else:
@@ -353,7 +370,7 @@ def prepare(out, overflow=None, edits=None):
             "owner_ids": qids.tolist(), "candidate_rows": native_rows.tolist(), "candidate_keys": keys.tolist(),
             "acquisitions": bank.slots.select("qid", "condition_scan", "peak_scan").rows(),
             "overflow": overflow_stamp, "repaired_drawings": repaired_count,
-            "proposals": proposal, "proposal_source_flag": 4 if proposal is not None else 1,
+            "proposals": proposal, "proposal_source_flag": proposal["source_flag"] if proposal is not None else 1,
             "max_full_peaks": maximum,
             "three_cut_slots": [
                 int((view["frag_cuts"][:int(view["m_frags"].sum())] == 3).sum())
@@ -434,7 +451,7 @@ def main():
     prep.add_argument("out", type=Path)
     variant = prep.add_mutually_exclusive_group()
     variant.add_argument("--overflow", type=Path)
-    variant.add_argument("--edits", type=Path)
+    variant.add_argument("--roster", "--edits", dest="roster", type=Path)
     run = sub.add_parser("profile")
     run.add_argument("source", type=Path)
     run.add_argument("out", type=Path)
@@ -448,7 +465,7 @@ def main():
         with TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as tmp, usage.Scope() as scope:
             stage = Path(tmp) / "tiles"
             result = prepare(stage, overflow=check_unsealed(args.overflow) if args.overflow else None,
-                             edits=check_unsealed(args.edits) if args.edits else None)
+                             proposals=check_unsealed(args.roster) if args.roster else None)
             receipt.write(stage / "manifest.json", result | {"usage": scope.report()})
             stage.rename(out)
     else:

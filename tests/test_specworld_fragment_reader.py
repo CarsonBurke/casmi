@@ -20,6 +20,17 @@ from casmi.specworld.fragment_reader import (
     mine_candidates,
 )
 from scripts.specworld.fragment_reader_roster import check_offsets
+from scripts.specworld.profile_fragment_reader import catalogue_debug_positions
+
+
+def test_catalogue_debug_preserves_canonical_key_order_with_a_scored_tail():
+    positions = np.arange(80).reshape(2, 40)
+    ranks = np.stack((np.arange(1, 41)[::-1], np.roll(np.arange(1, 41), 3)))
+    selected = catalogue_debug_positions(positions, ranks)
+    np.testing.assert_array_equal(selected, [[7, 38, 39], [43, 44, 75]])
+    ranks[0, 7] = 32
+    with pytest.raises(ValueError, match="complete V7 draw"):
+        catalogue_debug_positions(positions, ranks)
 
 
 def test_shared_roster_offsets_keep_empty_owners_and_reject_cross_owner_rows():
