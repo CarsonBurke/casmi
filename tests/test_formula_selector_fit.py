@@ -49,6 +49,16 @@ def test_selection_loss_uses_top1_top3_ties_and_total_denominator():
     assert top3[1] == pytest.approx(2 / 3)
 
 
+def test_real_lightgbm_fit_records_selection_loss_and_issued_accuracy():
+    rows = pl.DataFrame({"qid": np.repeat(np.arange(160), 2), "label": np.tile([1, 0], 160),
+                         "abs_ppm": np.tile([.5, 2.], 160)})
+    select = rows.head(8)
+    _, report = selector._fit_model(rows.tail(312), select, ("abs_ppm",), 5, 1)
+    assert 0 < report["rounds"] <= selector.MAX_ROUNDS - selector.PATIENCE
+    assert report["formula_recall_at_1"] == report["formula_recall_at_3"] == .8
+    assert report["formula_listwise_nll"] < np.log(2.)
+
+
 @pytest.mark.parametrize("lane", ["fold2", "stock"])
 def test_fit_passes_only_admitted_complement_and_independent_selection(monkeypatch, tmp_path, lane):
     routes, reserve = _roles()
@@ -130,6 +140,14 @@ def test_oof_read_requires_one_complete_same_source_held_tape_per_fold(monkeypat
     assert result["overall"]["queries"] == 4
     assert result["overall"]["counts"]["selector"] == {"covered": 4, "top1": 4, "top3": 4}
     assert result["overall"]["counts"]["precursor"] == {"covered": 4, "top1": 0, "top3": 0}
+    path = fits / "fold0"
+    invalid = path / "ancestry.parquet"
+    pl.read_parquet(invalid).drop("metric_key").write_parquet(invalid)
+    stamp = selector._read(Inputs(), path / "manifest.json")
+    stamp["outputs"][invalid.name] = receipt.file_digest(invalid)
+    receipt.write(path / "manifest.json", stamp)
+    with pytest.raises(ValueError, match="canonical independent"):
+        selector.read_oof(tmp_path, fits, tmp_path / "invalid-read")
 
 
 def test_w1_legacy_mass_empty_owner_and_physical_digest_are_enforced(monkeypatch, tmp_path):
