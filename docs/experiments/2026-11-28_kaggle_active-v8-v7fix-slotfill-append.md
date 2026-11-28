@@ -242,6 +242,56 @@ The work floor is the two list reads and one lookup per
 distinct spelling. Expect 30–200 CPU-s and at most 2 GiB.
 Reserve four CPUs and 4 GiB.
 
+### Blind NP500 prewriter result
+
+The blind NP500 prewriter completed all four stages in
+5,215 s on the RTX 5090. Stage 1 took 2,986 s and guided
+ranking finished at 4,658 s. Stage 2 took 556 s and
+retained 249,305 candidates across 500 owners. Forward
+took 293 s. Omni left 96 candidates unscored and read
+every owner. Peak anonymous memory was 12.5 GiB and
+VRAM reached 15.2 GiB, exceeding the 12 GiB declaration.
+CPU job 29248 projected the sealed full candidate blocks
+to the 500 official permuted owners in 2 s, using
+2.73 GiB anonymous memory. The right and permutation
+lanes both passed the native Omni coverage checks.
+[Right prewriter receipt](../../data/tmp/kaggle_v8_20261128/v7fix-slotfill-append/np500-ranked-right/manifest.json)
+[Permutation prewriter receipt](../../data/tmp/kaggle_v8_20261128/v7fix-slotfill-append/np500-ranked-perm/manifest.json)
+
+The blind whole-pool filter retained 6,574 right offers
+and 6,636 permutation offers before C2 deduplication.
+Preparation consumed 378 and 101 CPU-s respectively.
+Writer jobs 29254 and 29323 score the two views in
+independent processes. The measured right C2 dedup had
+4.62 GiB anonymous memory with four CPU workers busy.
+That left room to admit the permutation view while
+right dedup ran. Both use the same frozen source and
+the isolated, lock-protected structure caches.
+[Right writer inputs](../../data/tmp/kaggle_v8_20261128/v7fix-slotfill-append/np500-right/plan.json)
+[Permutation writer inputs](../../data/tmp/kaggle_v8_20261128/v7fix-slotfill-append/np500-perm/plan.json)
+
+The right writer passed the initial wall-time estimate
+during exact-key chemistry. The scorer reached the final
+answer reader with complete paired answer tables at
+about 2,830 s. The reader had 81 of 98 base key batches
+remaining at roughly 6 s per recent batch. Allow for that
+tail, the append's additional keys, and the output seal by
+extending job 29254's local lease from 3,550 to 3,900 s.
+The job's output contract and compute inputs are identical.
+
+Both native writer views decoded and issued all 500
+owners. The right and permutation arms retained 6,053
+and 6,082 clean hypotheses after C2 deduplication.
+C2 and A′ read 6,045 and 6,072 respectively, and F0 read
+all of them. Through frozen answer issuance, the runs
+took 3,566 s and 2,614 s, with 12,326 and 8,709 CPU-s
+and 8.16 and 8.31 GiB peak anonymous memory. The
+permutation answer reader reused keys from the right
+view in the shared structure cache. The timings include
+that cache ordering and overlapping execution.
+[Right score receipt](../../data/tmp/kaggle_v8_20261128/v7fix-slotfill-append/np500-right/scores/scores.json)
+[Permutation score receipt](../../data/tmp/kaggle_v8_20261128/v7fix-slotfill-append/np500-perm/scores/scores.json)
+
 ### Full W1 forecast acquisition binding
 
 Project only query IDs, bag IDs and ordered scan indices
@@ -288,3 +338,14 @@ remain closed. The independently requested blind
 NP500 relative guard is still running.
 [W1 paired result](../../data/tmp/kaggle_v8_20261128/v7fix-slotfill-append/w1-c3/paired/manifest.json)
 [W1 serving receipt](../../data/tmp/kaggle_v8_20261128/v7fix-slotfill-append/w1-c3/shard-000/scores/manifest.json)
+
+As a post hoc sensitivity, renormalize the frozen chemistry
+weights within this measured C3 cohort. The host-median
+weights retain 400 owners in 380 families and give
+−.00736 [−.03289,+.00960]. The visible-placeholder
+weights retain 394 owners and give −.00239
+[−.02066,+.01190]. On the host-median weights, the
+proposal contribution is +.00897 and shared ordering
+is −.01633. These estimates condition on C3 and its
+observed support.
+[Conditional chemistry diagnostic](../../data/tmp/kaggle_v8_20261128/v7fix-slotfill-append/w1-c3/conditional-c3-chemistry.json)
