@@ -303,3 +303,16 @@ received the clean checkpoint and label-free offers.
 Failure locus: budget. Exact chemistry took 465 of the 685 ms/query
 measured on W1 for the shared 512-draw pool. The proposal recall result
 does not measure selection by the final ranker.
+
+### 2026-11-28: Chemistry-weighted clean K16 reach
+
+On 881 timsTOF W1-disjoint queries, clean Writer V5 lifted
+host-median-weighted masked-union recall from .85447 to .95293,
++.09846 [.07922, .12296] by paired family bootstrap. Of the
+266 newly reachable truths, 257 were C3. The candidate retains
+the v7-fix release as the paired control.
+[Issuance and forecast record](../experiments/2026-11-28_kaggle_active-v8-clean-writer.md)
+
+Failure locus: comparison. The masked reach tape ends before the
+new ranker and placement policy. The release comparison needs paired
+issued RR@25, including misses and changes to previously ranked truths.
