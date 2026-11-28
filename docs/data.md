@@ -4325,3 +4325,7 @@ parity check and recoverable prototype patch for an alternative replay
 schedule. It did not supply the final scores. No new persistent graph or
 spectrum cache was built.
 [Experiment record](experiments/2026-11-27_specworld_physics-v4.md)
+
+### SpecWorld substructure v5 listwise and direct assays
+
+`data/tmp/specworld_substructure_v5_20261127/` holds 215 MiB of signed fit roles and exact sparse fingerprint indices from `scripts.specworld.pack_substructure_v5`, a 54 MiB EMA from `scripts.specworld.train_substructure_v5`, 138 MiB of held query weights and 12 MiB of frozen reserve weights. The 28 MiB independent calibration tape adds guarded analog Tanimoto values to the previous source-calibration rows. Direct and combined held reads take about 3 MiB, including signed NP500 K64 pairings and all 3,390 whole-slice query placements. `scripts.specworld.evaluate_substructure_v5` consumes these alongside the existing packed and sparse catalogue fingerprints. [Listwise record](experiments/2026-11-27_specworld_substructure-v5-listwise.md)

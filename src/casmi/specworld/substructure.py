@@ -54,16 +54,18 @@ class SubstructureTrunk(SpecAnalogTrunk):
                                            nn.SiLU(), nn.Linear(2 * cfg.d_model, bits))
 
     def bit_logits(self, state, spec, formula, donor_bits):
+        return self.bit_logits_from_query(state.h_query, state.analog_support, spec.analog_valid, formula, donor_bits)
+
+    def bit_logits_from_query(self, query, support, valid, formula, donor_bits):
         prior = self.prior(formula)
-        valid = spec.analog_valid
         live = valid.any(-1, keepdim=True)
         mass = valid.float()
-        if state.analog_support is not None:
-            support = state.analog_support.square() * mass
-            mass = torch.where(support.sum(-1, keepdim=True) > 0, support, mass)
+        if support is not None:
+            aligned = support.square() * mass
+            mass = torch.where(aligned.sum(-1, keepdim=True) > 0, aligned, mass)
         donor = (donor_bits.float() * mass[..., None]).sum(1) / mass.sum(1, keepdim=True).clamp_min(1e-8)
-        context = state.h_query + self.chemistry(formula) + self.donor_structure(donor)
-        transfer = self.transfer(state.h_query).float().sigmoid() * (donor - prior.detach().float().sigmoid())
+        context = query + self.chemistry(formula) + self.donor_structure(donor)
+        transfer = self.transfer(query).float().sigmoid() * (donor - prior.detach().float().sigmoid())
         residual = self.bit_predictor(context).float() + transfer * live
         return prior.float(), residual
 
