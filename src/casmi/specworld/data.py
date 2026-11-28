@@ -196,6 +196,16 @@ class SpecWorldMolCollator:
         fragments = read_fragments(st, loc, na, self.max_cuts, (bonds, bfeat)) if include_fragments else None
         return _MolRecord(atoms, pair_code, wl, fragments)
 
+    def prefetch(self, rows: np.ndarray) -> None:
+        """Start reading candidate records from the same mapped stores used by collation."""
+        unique = np.unique(rows)
+        begin = 0
+        for store, end in zip(self.stores, self.ends, strict=True):
+            local = unique[np.searchsorted(unique, begin):np.searchsorted(unique, end)] - begin
+            if len(local):
+                store.read_ahead(local)
+            begin = end
+
     def collate(
         self,
         rows: np.ndarray,
@@ -836,6 +846,7 @@ class SpecWorldV4Dataset:
         min_rivals: int = 1,
         val_owners: int = 0,
         group_ions: bool = True,
+        read_ahead: bool = False,
         seed: int = 2603,
     ):
         from scripts.specworld.physics_data import bag_rows, matched_controls, open_signed_fit
@@ -847,6 +858,7 @@ class SpecWorldV4Dataset:
         self.min_rivals = int(min_rivals)
         self.max_cuts = int(max_cuts)
         self.group_ions = group_ions
+        self.read_ahead = read_ahead
         self.binding = dict(source.binding)
         self.mol_collator = SpecWorldMolCollator(PackedStore(source.packed), wl_radii=cfg.wl_radii, max_cuts=self.max_cuts)
         self.spec_collator = SpecWorldSpecCollator(
@@ -1134,7 +1146,8 @@ class SpecWorldV4Dataset:
         formula_id = np.where(valid, 0, -1).astype(np.int64)
         source_feat = np.zeros((b, k, 3), dtype=np.float32)
         source_feat[valid, 0] = 1.0  # is_db=1 for V4 catalogue candidates
-        mol, frag_counts = self.mol_collator.collate(rows, formula_id, valid, source_feat=source_feat, caps=caps)
+        if self.read_ahead:
+            self.mol_collator.prefetch(rows[valid])
 
         real_views = [self._owner_scans(int(s)) for s in primary_scans.tolist()]
         wrong_sids = np.where(wrong_prim >= 0, wrong_prim, primary_scans)
@@ -1171,6 +1184,7 @@ class SpecWorldV4Dataset:
             rng=rng,
             caps=caps,
         )
+        mol, frag_counts = self.mol_collator.collate(rows, formula_id, valid, source_feat=source_feat, caps=caps)
         representatives = (
             self.mol_collator.formula_item_representatives(rows, valid, mol.frag_formula.size(-1))
             if self.group_ions else None

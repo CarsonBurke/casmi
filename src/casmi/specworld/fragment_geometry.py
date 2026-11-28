@@ -64,22 +64,34 @@ def _cascade_parents(lo, hi, member, cuts, sizes, order):
     return result
 
 
+@njit(cache=True, nogil=True)
+def _low_bits(n):
+    if n == 64:
+        return np.uint64(0xFFFFFFFFFFFFFFFF)
+    return (np.uint64(1) << np.uint64(n)) - np.uint64(1)
+
+
+@njit(cache=True, nogil=True)
 def _complement(lo: np.ndarray, hi: np.ndarray, n_atom: int) -> np.ndarray:
-    pairs = list(zip(lo.tolist(), hi.tolist(), strict=True))
     slots = {}
-    for i, words in enumerate(pairs):
-        slots.setdefault(words, i)
-    full_lo = (1 << min(n_atom, 64)) - 1
-    full_hi = (1 << max(0, n_atom - 64)) - 1
-    return np.fromiter((slots.get((full_lo ^ a, full_hi ^ b), -1) for a, b in pairs),
-                       dtype=np.int16, count=len(pairs))
+    for i in range(len(lo)):
+        words = lo[i], hi[i]
+        if words not in slots:
+            slots[words] = i
+    full_lo = _low_bits(min(n_atom, 64))
+    full_hi = _low_bits(max(0, n_atom - 64))
+    result = np.empty(len(lo), dtype=np.int16)
+    for i in range(len(lo)):
+        result[i] = slots.get((full_lo ^ lo[i], full_hi ^ hi[i]), -1)
+    return result
 
 
 def read_fragments(store, row: int, n_atom: int, max_cuts: int, bonds=None) -> FragmentRecord:
     """Resolve packed cut bond IDs against the very same molecule's native bond order."""
     low, high, cuts, cut_ids, formula_ids = store.fragments(row)
-    use = cuts <= max_cuts
-    low, high, cuts, cut_ids, formula_ids = low[use], high[use], cuts[use], cut_ids[use], formula_ids[use]
+    if max_cuts != MAX_K:
+        use = cuts <= max_cuts
+        low, high, cuts, cut_ids, formula_ids = low[use], high[use], cuts[use], cut_ids[use], formula_ids[use]
     if len(cuts) > np.iinfo(np.int16).max:
         raise ValueError("fragment slots exceed the signed native slot range")
     if n_atom > 128:

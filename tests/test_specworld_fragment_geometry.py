@@ -11,8 +11,8 @@ import torch
 
 from casmi.chem import ELEMENTS
 from casmi.specworld.contracts import MolBatch
-from casmi.specworld.data import merge_mol_batches
-from casmi.specworld.fragment_geometry import FRAGMENT_GEOMETRY_FIELDS, FragmentBatchArrays, read_fragments
+from casmi.specworld.data import SpecWorldMolCollator, merge_mol_batches
+from casmi.specworld.fragment_geometry import FRAGMENT_GEOMETRY_FIELDS, FragmentBatchArrays, _complement, read_fragments
 from casmi.specworld.model import _gather_candidates_molbatch
 
 
@@ -72,6 +72,24 @@ def test_native_cut_pairs_and_128_bit_cascade():
             assert [int(i) for i in record.parent[frag] if i >= 0] == nearest
             other = set(range(66)) - atoms
             assert record.complement[frag] == (retained.index(other) if other in retained else -1)
+
+
+@pytest.mark.parametrize("n_atoms", [0, 64, 128])
+def test_complements_at_packed_word_boundaries(n_atoms):
+    full_lo = (1 << min(n_atoms, 64)) - 1
+    full_hi = (1 << max(0, n_atoms - 64)) - 1
+    lo = np.array([0, 0, full_lo], np.uint64)
+    hi = np.array([0, 0, full_hi], np.uint64)
+    expected = [2, 2, 0] if n_atoms else [0, 0, 0]
+    np.testing.assert_array_equal(_complement(lo, hi, n_atoms), expected)
+
+
+def test_prefetch_translates_global_rows_to_store_local_rows():
+    visits = []
+    stores = tuple(SimpleNamespace(atom_off=np.zeros(n + 1), atom_feat=np.zeros((0, 1)),
+                                   read_ahead=visits.append) for n in (3, 4))
+    SpecWorldMolCollator(stores).prefetch(np.array([6, 0, 4, 4, 2]))
+    assert [rows.tolist() for rows in visits] == [[0, 2], [1, 3]]
 
 
 def _molecule(record, width):
