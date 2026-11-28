@@ -185,6 +185,41 @@ def prepare(name, out):
             "files": outputs, "counts": dict(occupancy), "inputs": inputs.digests}
 
 
+@torch.no_grad()
+def score_panel(folder, name, scorer, device, inputs):
+    spec = read(inputs.bind(folder / "manifest.json"))
+    if spec["format"] != FORMAT or spec["panel"] != name:
+        raise ValueError("held geometry has a substituted role")
+    shape = AnalogBatch(**spec["shape"])
+    values, offset = [], 0
+    with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+        for item in spec["files"]:
+            path = inputs.bind(folder / item["name"], {key: item[key] for key in ("sha256", "bytes")})
+            tile = torch.from_numpy(np.load(path, allow_pickle=False)).to(device)
+            matrix = scorer(shape.views(tile), shape.owners).float().cpu().numpy()[:item["owners"]]
+            values.append(matrix)
+            offset += len(matrix)
+    if offset != len(spec["owners"]):
+        raise ValueError("held GPU replay skipped acquisition views")
+    dense = np.concatenate(values)
+    positions = {qid: i for i, qid in enumerate(spec["owners"])}
+    maps = {item["map"]: item["map_digest"] for item in spec["files"]}
+    sparse = []
+    for filename, digest in maps.items():
+        slots = pl.read_parquet(inputs.bind(folder / filename, digest))
+        owners = np.fromiter((positions[qid] for qid in slots["qid"]), dtype=np.int64, count=len(slots))
+        sparse.append(slots.select("cell_index").with_columns(
+            reader=pl.Series(dense[owners, slots["slot"].to_numpy()]),
+        ))
+    summed = pl.concat(sparse).group_by("cell_index").agg(pl.col("reader").sum(), pl.len().alias("n"))
+    drawn, bags, _ = held_tables(name, inputs)
+    joined = drawn.join(summed, on="cell_index", validate="1:1")
+    if (len(joined) != len(drawn) or (joined["n"] != joined["scan_count"]).any()
+            or not joined["reader"].is_finite().all()):
+        raise ValueError("held scores do not bind every physical drawing and acquisition")
+    return joined, bags
+
+
 @torch.inference_mode()
 def score(fit, geometry, out):
     if not os.environ.get("MLQ_JOB_ID"):
@@ -194,6 +229,9 @@ def score(fit, geometry, out):
     report = read(inputs.bind(fit / "fit.json"))
     if report["scope"] != "quarter-data" or not report["plateau"]:
         raise ValueError("held scoring requires a selected quarter-data plateau")
+    gate = read(inputs.bind(fit / "epoch-one.json", report["epoch_one_gate"]))
+    if gate["epoch"] != 1 or not gate["passed"]:
+        raise ValueError("held scoring requires a passed epoch-one W1 gate")
     checkpoint = torch.load(inputs.bind(fit / "best.pt", report["checkpoint"]), weights_only=True, map_location="cpu")
     model = AnalogDeltaReader(checkpoint["edit_channels"], checkpoint["condition_channels"]).to(device)
     model.load_state_dict(checkpoint["model"])
@@ -202,37 +240,7 @@ def score(fit, geometry, out):
                       variants=4, fullgraph=True, dynamic=False)
     scores = {}
     for name in PANELS:
-        folder = geometry / name
-        spec = read(inputs.bind(folder / "manifest.json"))
-        if spec["format"] != FORMAT or spec["panel"] != name:
-            raise ValueError("held geometry has a substituted role")
-        shape = AnalogBatch(**spec["shape"])
-        values, offset = [], 0
-        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            for item in spec["files"]:
-                path = inputs.bind(folder / item["name"], {key: item[key] for key in ("sha256", "bytes")})
-                tile = torch.from_numpy(np.load(path, allow_pickle=False)).to(device)
-                matrix = scorer(shape.views(tile), shape.owners).float().cpu().numpy()[:item["owners"]]
-                values.append(matrix)
-                offset += len(matrix)
-        if offset != len(spec["owners"]):
-            raise ValueError("held GPU replay skipped acquisition views")
-        dense = np.concatenate(values)
-        positions = {qid: i for i, qid in enumerate(spec["owners"])}
-        maps = {item["map"]: item["map_digest"] for item in spec["files"]}
-        sparse = []
-        for filename, digest in maps.items():
-            slots = pl.read_parquet(inputs.bind(folder / filename, digest))
-            owners = np.fromiter((positions[qid] for qid in slots["qid"]), dtype=np.int64, count=len(slots))
-            sparse.append(slots.select("cell_index").with_columns(
-                reader=pl.Series(dense[owners, slots["slot"].to_numpy()]),
-            ))
-        summed = pl.concat(sparse).group_by("cell_index").agg(pl.col("reader").sum(), pl.len().alias("n"))
-        drawn, bags, _ = held_tables(name, inputs)
-        joined = drawn.join(summed, on="cell_index", validate="1:1")
-        if (len(joined) != len(drawn) or (joined["n"] != joined["scan_count"]).any()
-                or not joined["reader"].is_finite().all()):
-            raise ValueError("held scores do not bind every physical drawing and acquisition")
+        joined, bags = score_panel(geometry / name, name, scorer, device, inputs)
         scores[name] = joined
         if name == "w1":
             physics_path = DATA / "tmp/specworld_physics_v5_20261127/eval"

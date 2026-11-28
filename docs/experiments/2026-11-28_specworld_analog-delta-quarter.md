@@ -172,3 +172,43 @@ Fold geometry exceeded the 30-minute launch-to-read budget by itself.
 This attempt reuses that signed preparation. Any future full rebuild
 needs a cheaper retrieval and projection path before the entire read
 can meet the budget.
+
+### 2026-11-28 — Epoch-one distribution gate
+
+The original job 29397 loaded the compact tiles in 13.22 s, compiled
+and captured in 31.07 s, and reported 3.70 GiB peak Torch reserve at
+capture. Its first epoch took 1.01 s (4.23 ms per step). It was stopped
+after the lead requested an epoch-one comparison, since the old job
+retained no checkpoint for that epoch. Its dependent read was skipped.
+
+Reuse the sealed geometry to compare the epoch-one EMA on the independent
+reserve and all 1,181 W1 bags before any second epoch. Predict a positive
+gap; the reserve has at most 12 negatives per bag and uses archive-ordered
+catalogue rivals. A gap above .10 stops the fit and publishes the epoch-one
+checkpoint for CPU diagnosis. The crossed comparison must control for
+pool width because rank alone depends on the number of rivals. W1 is a
+stop gate here. Reserve NLL still selects an eventual plateau checkpoint.
+
+Reuse the measured 13 s load, 31 s warm capture and about 1 s per epoch.
+The gate adds one inference on each sealed W1 drawing-acquisition and
+streaming reads of 1.8 GiB of geometry. Forecast 5–50 s for the gate and
+under 180 s for the admitted fit, with 6 GiB VRAM, 5 GiB host and two CPUs.
+Nothing is rebuilt for this gate.
+
+The CPU 2×2 is conditional on an epoch-one stop. Cross reserve and W1
+queries with two equal-width, exact-key pools restricted to shared
+formulas. Use six catalogue, three Writer and three graph-edit rivals
+from the signed fold-0 tapes for the training-style pool and archived
+W1 rivals for the release-style pool. Both cells for one query share its
+first acquisition, truth drawing and null controls. Score the union of
+both pools once per query, then rank each pool separately. Report raw and formula-balanced
+MRR and measured donor coverage for truths and rivals. The pooled rivals
+test source and formula-pool effects on common support. The diagnostic
+approximates the fit's per-owner proposals at 12 rivals per query.
+
+At most 34,190 drawing/acquisition comparisons are needed for the four
+cells. Common formula and quota support reduce that count. Forecast 60–270
+CPU-s at up to 3.5 GiB peak anon. Declare 5 GiB, four CPUs, zero VRAM and
+a 300 s wall cap. Job 29448 runs the gate. Job 29449 runs the held replay
+after a successful gated fit. Job 29458 activates the CPU diagnostic
+when the fit writes a distribution-stop receipt.
