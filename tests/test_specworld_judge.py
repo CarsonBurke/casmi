@@ -177,3 +177,72 @@ def test_truth_deletion_preserves_gen_truth_negatives_and_padding():
     assert 0.23 < (~retained[:, 0]).float().mean() < 0.37
     with pytest.raises(ValueError, match="aligned"):
         truth_deleted_valid(valid, correct[:, :2], db)
+
+
+def test_confidence_is_optional_source_free_and_permutation_equivariant():
+    from casmi.specworld.judge import confidence_score
+
+    v1, mol, spec, phys = _fixture()
+    v2 = ComplexJudge(v1.cfg, confidence=True).eval()
+    missing, unknown = v2.load_state_dict(v1.state_dict(), strict=False)
+    assert missing == ["confidence.weight", "confidence.bias"]
+    assert not unknown
+
+    perm = torch.tensor([4, 0, 6, 3, 1, 5, 2])
+    reordered, reordered_physics = _select(mol, phys, perm)
+    source = torch.ones(2, 7, 3) * 2.
+    centrality = torch.linspace(.1, .7, 7).expand(2, -1)
+    with torch.no_grad():
+        v2.source.weight.fill_(.5)
+        exact = v1(mol, spec, phys)
+        conf = v2(mol, spec, phys, source, morgan_centrality=centrality)
+        equiv = v2(reordered, spec, reordered_physics, morgan_centrality=centrality[:, perm])
+        source_free = v2(mol, spec, phys)
+    assert exact.pred_tanimoto is None and exact.pred_exact_match is None
+    torch.testing.assert_close(exact.spec_logits, conf.spec_logits, rtol=0, atol=0)
+    torch.testing.assert_close(exact.p_absent, conf.p_absent, rtol=0, atol=0)
+    assert conf.pred_tanimoto is not None and conf.pred_exact_match is not None
+    torch.testing.assert_close(conf.pred_tanimoto[:, perm], equiv.pred_tanimoto, rtol=0, atol=0)
+    torch.testing.assert_close(conf.pred_exact_match[:, perm], equiv.pred_exact_match, rtol=0, atol=0)
+    torch.testing.assert_close(conf.pred_tanimoto, (conf.pred_tanimoto_residual + centrality).clamp(0., 1.))
+    torch.testing.assert_close(conf.pred_tanimoto_residual[:, perm], equiv.pred_tanimoto_residual, rtol=0, atol=0)
+    assert source_free.pred_tanimoto is None
+    torch.testing.assert_close(confidence_score(conf), conf.spec_logits + conf.pred_exact_match)
+    torch.testing.assert_close(confidence_score(conf), confidence_score(source_free), rtol=0, atol=0)
+    conf.validate(2, 7, 4, atol=0)
+    with pytest.raises(ValueError, match="finite values"):
+        replace(conf, pred_tanimoto=conf.pred_tanimoto + 1.).validate(2, 7, 4)
+    with pytest.raises(ValueError, match="requires a fitted"):
+        confidence_score(exact)
+
+
+def test_confidence_loss_matches_dense_detached_targets_and_wrong_spectrum_null():
+    from casmi.specworld.contracts import JudgeOut
+
+    scores = torch.tensor([[.5, 1.2, -torch.inf], [-torch.inf, -torch.inf, -torch.inf]])
+    absent = torch.zeros(2)
+    positive = torch.tensor([[False, True, False], [False, False, False]])
+    similarity = torch.tensor([[-.25, .42, float("nan")], [float("nan")] * 3], requires_grad=True)
+    real_struct = torch.tensor([[-.3, .2, 0.], [0., 0., 0.]], requires_grad=True)
+    real_exact = torch.tensor([[.2, .6, 0.], [0., 0., 0.]], requires_grad=True)
+    wrong_struct = torch.tensor([[.3, .2, 0.], [0., 0., 0.]], requires_grad=True)
+    wrong_exact = torch.tensor([[.1, .4, 0.], [0., 0., 0.]], requires_grad=True)
+    diff = torch.zeros(2, 2, 2)
+    ix = torch.zeros(2, 2, dtype=torch.long)
+    out = JudgeOut(scores, scores, absent, absent, diff, ix,
+                   pred_exact_match=real_exact, pred_tanimoto_residual=real_struct)
+    wrong = replace(out, pred_tanimoto_residual=wrong_struct, pred_exact_match=wrong_exact)
+    ce = complex_judge_loss(out, positive)
+    with pytest.raises(ValueError, match="matched wrong-spectrum"):
+        complex_judge_loss(out, positive, tanimoto_residual_target=similarity)
+    loss = complex_judge_loss(out, positive, perm=wrong, tanimoto_residual_target=similarity)
+    dense = ((-.3 + .25)**2 + (.2 - .42)**2 + .2**2 + (.6 - 1.)**2) / 2.
+    null = (.3**2 + .2**2 + .1**2 + .4**2) / 2.
+    torch.testing.assert_close(loss, ce + dense + null)
+    loss.backward()
+    assert similarity.grad is None
+    assert real_struct.grad[0, :2].lt(0).all()
+    assert real_exact.grad[0, 0] > 0 and real_exact.grad[0, 1] < 0
+    assert wrong_struct.grad[0, :2].gt(0).all()
+    assert wrong_exact.grad[0, :2].gt(0).all()
+    assert torch.count_nonzero(real_struct.grad[1]) == 0
