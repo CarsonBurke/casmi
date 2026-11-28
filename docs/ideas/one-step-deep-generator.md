@@ -45,3 +45,16 @@ were constructed for the fixture, so the result establishes graph reach in the i
 The [experiment](../experiments/2026-11-27_specworld_gen-v1.md) records the signed fit and blind reads.
 
 Failure locus: pending (held validity and exact-key recall determine the first learned read).
+
+### 2026-11-27: gen-v1 completed
+
+After 133,600 signed updates the held loss plateaued at .512936. The checkpoint
+sampled five Murcko scaffold keys absent from the packed fit, but only 17 of
+54,864 blind draws passed exact-formula validation and none hit the truth. All
+768 packed targets rendered exactly in the held control. The posterior mean
+disconnected 672/768 graphs and the prior disconnected 1,519/1,536. Prior edge
+recall dropped from .726 to .427 relative to reconstruction. See the
+[experiment](../experiments/2026-11-27_specworld_gen-v1.md).
+
+Failure locus: implementation (marginal bond readout rarely produces a connected
+whole graph, with a further loss of bond accuracy when sampling the prior).

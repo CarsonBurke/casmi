@@ -4105,6 +4105,10 @@ the exact checkpoint and ledger SHA-256. Judge-side consumers use issued
 rows keyed by split, qid, ik14 and key. The scaffold read extends the existing
 `murcko_stereo_free_v1` cache for missing packed training spellings.
 
+`development_diagnosis.json` and `diagnose_development.py` total about 20 KiB.
+They bind the selected checkpoint and a fixed 768-owner development projection,
+with validity-stage counts for packed targets, posterior means and prior draws.
+
 `prepared/{prepare.json,menus.parquet}` is the 1.7 MiB signed bounded editor
 comparison with up to four analogs and 128 actions per query. It carries 1,024
 fit prompts plus W1 absent-disjoint, NP500 and z_np (1,143 held prompts).
