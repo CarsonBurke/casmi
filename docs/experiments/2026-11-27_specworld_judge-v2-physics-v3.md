@@ -2,8 +2,8 @@
 date: 2026-11-27
 line: specworld
 arm: judge-v2-physics-v3
-status: running
-result: unknown
+status: completed
+result: "Native Judge v2 gains +.030739 [.006571,.053858] NP500-table MRR@25 over Physics v3 and passes rho .098361, but the blend fails the .090 shuffled-MRR gate at .111585. The exact head alone narrowly fails at .090225. W1 disjoint +.003701 and H1 -.007809 have CIs spanning zero."
 topics: neural-ranker, shortcut-leakage, forward-model, eval-protocol
 ---
 
@@ -59,3 +59,45 @@ H1 aggregates, including Physics v3 perm .086050 and rho .182573 on 426
 usable queries. For W1 disjoint the matched baseline is .191462 for
 Physics v3 and .315368 for Forward-v4. The W1 comparison uses these
 disjoint metrics. Focused tests passed 45/45 in job 28175.
+
+### 2026-11-27 · Fit and locked NP500 pair
+
+Job 28166 completed 6,000 updates in 631 wall seconds with four compiled
+graphs, 2.90 GB peak anon and 4.05 GiB reserved VRAM. Final mean objective
+was 1.97512. Checkpoint SHA-256 begins `18e4e381ec97`.
+
+The locked blend rose from Physics v3 .512608 to .543347 on NP500-table
+(paired delta +.030739, 95% CI [.006571,.053858]). Its median rho was
+.098361 versus .182573 for Physics v3, passing .12. Shuffled MRR was
+.111585, failing .090. The standalone exact head scored .544382 right,
+.090225 shuffled and .087441 rho. Its shuffled MRR exceeds the cap by
+.000225. Stage A scored .542605 right, .111511 shuffled and .098987 rho.
+IsoDiff changed right MRR by -.000011 (95% CI [-.000034,0]).
+
+### 2026-11-27 · Five-panel result
+
+Held job 28173 completed all 331,532 native rows. These are paired
+query MRR@25 differences relative to same-drawing Physics v3. Confidence
+intervals resample query families.
+
+| Panel | Physics v3 | Stage A | Exact head | Locked blend | Blend delta [95% CI] |
+|---|---:|---:|---:|---:|---:|
+| NP500-table | .512608 | .542605 | .544382 | .543347 | +.030739 [.006571,.053858] |
+| NP500-table perm | .086050 | .111511 | .090225 | .111585 | +.025535 [.007059,.043384] |
+| NP500 K128 | .507141 | .537974 | .539148 | .535979 | +.028838 [.004061,.052806] |
+| W1 disjoint 1713 | .191462 | .194474 | .184989 | .195163 | +.003701 [-.005630,.013272] |
+| H1-154 | .118632 | .111181 | .108998 | .110823 | -.007809 [-.038691,.027345] |
+
+Stage A accounts for the right-spectrum NP500 gain and most of the perm
+MRR increase. On NP500-table 409 of 500 truths have an eligible IsoDiff
+rival, yet the median maximum contribution is .000091. W1 IsoDiff changes
+MRR by -.000177 [-.000387,-.000018]. Both confidence scores clear the rho
+limit, with median .098361 for the blend and .087441 for the exact head.
+Neither clears the preregistered .090 perm MRR gate. The exact head's
+excess is .000225 and the blend's is .021585.
+
+The [held report](../../data/tmp/specworld_judge_v2_20261127/physics-v3-native-held/report.json)
+contains separate head gates and paired score outputs. Scoring took 715
+wall seconds and 670 CPU seconds, with 5.72 GB peak anon and 5.67 GiB
+reserved VRAM. Held output is 24.11 MiB. H2 stayed sealed. This is a
+native catalogue assay of a frozen physics checkpoint.
