@@ -148,3 +148,23 @@ GiB peak anon, with a 2.5 GiB cap, three CPUs and a 180 s limit. Only
 selected qids and their blind donor ordinals are published to decoding.
 Cancel the superseded full-W1 timed baseline before running this reduced
 cohort.
+
+CPU job 29348 froze 410 of 739 W1 C3 queries. It found an admitted donor
+within six edits on 119 and could not decide at least one remaining donor
+on 210. Two of the 410 have empty donor prefixes. The scoped read used
+11.11 CPU-s and 0.594 GiB peak anon. Both decode arms will verify the
+16-slot prefix against the signed census and time only these 410 W1
+queries. The other panel is the complete 204-query z_np set.
+[W1 cohort receipt](../../data/tmp/np_denovo_20261128/cohort/cohort.json)
+
+The reduced clean baseline now calls at most 589,440 attempts. At the
+archived 2,184 draws/s, the decoder floor is about 270 GPU-s. Predict
+300–490 wall seconds including formula, retrieval, capture and I/O. Use
+four CPUs, 9 GiB host, 11 GiB VRAM and an 11-minute limit.
+
+The clean decode receipt reports 2.36 GiB anon and 9.25 GiB Torch reserve
+at Q32/width64. This comparison uses width8. At that width the eight-layer
+self-KV tensors cost about 0.63 GiB versus 5.06 GiB for width64. Keep a
+margin for grouped cross-KV, capture and model state and use 4.5 GiB host
+and 8 GiB VRAM. Cancel the superseded 9/11 GiB reservation 29358 before
+admission. The sampling budget and 11-minute limit stay fixed.

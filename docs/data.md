@@ -5074,3 +5074,10 @@ content digests. `fit-identity.json` also carries the existing V4 corpus
 identity proof. The spectral trainer reuses the signed resident scan bank
 and posterior in memory and writes no duplicate peak or fingerprint store.
 [Prior-dose record](experiments/2026-11-28_np-denovo_prior-dose.md)
+
+`data/tmp/np_denovo_20261128/cohort/` binds the 410 W1 C3 queries with
+certified absence of a <=6-edit donor in the frozen 16-slot context.
+`scripts.specworld.evaluate_np_denovo cohort` reads the clean Writer
+donor archive and shared graph cache, publishing only the qid/bag map,
+blind donor ordinals and distance census. Both timed arms read the same
+map. The 204 z_np denominator comes from the existing score panel.
