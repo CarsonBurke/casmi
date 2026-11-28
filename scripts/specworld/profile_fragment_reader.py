@@ -35,6 +35,7 @@ from casmi.e2s.kpack import (
 )
 from casmi.forward.data import MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES
 from casmi.forward.model import ForwardConfig
+from casmi.molstore import MolStore, mol_cache
 from casmi.specworld.data import check_unsealed
 from casmi.specworld.fragment_reader import (
     FragmentReader,
@@ -46,6 +47,7 @@ from casmi.specworld.fragment_reader import (
 from casmi.specworld.lattice_geometry import LatticeGeometry
 from casmi.specworld.training import BucketStep, FitThroughput, training_device
 from scripts.forward_v3.peak_features import PeakFeatureSidecar, scan_features
+from scripts.specworld.fragment_reader_roster import open_fold
 from scripts.specworld.physics_data import FitData, open_signed_fit
 from scripts.specworld.prepare_lattice_reach import equal_formulas
 from scripts.specworld.union_spectrum_views import SLOT_COLUMNS, _pack_slots, open_v4_slots
@@ -84,7 +86,7 @@ def annotations_for(spectra, scan, formula, adducts, geometry):
                               torch.from_numpy(error), torch.ones(len(error), dtype=torch.bool), len(mz))
 
 
-def objective(reader, shape, values, *, mining=None):
+def objective(reader, shape, values, *, mining=None, expected_rivals=None):
     scores, counters = reader(values, shape.raw, values["annotations"], hits=shape.hits, window_capacity=shape.windows)
     torch._assert_async((counters["edge_overflow"] == 0) & (counters["hit_overflow"] == 0),
                         "profile native matching overflow")
@@ -95,65 +97,132 @@ def objective(reader, shape, values, *, mining=None):
     if mining is not None:
         sources, limits = mining
         valid = mine_candidates(right, values["positive"], valid, sources, limits)
+    if expected_rivals is not None:
+        rivals = (valid & ~values["positive"]).sum(-1)
+        torch._assert_async((rivals == expected_rivals).all(), "debug mining admitted an unexpected rival count")
     loss = listwise_loss(right, values["positive"], valid, wrong=wrong, wrong_valid=values["wrong_valid"])
     return loss, torch.stack((loss.detach(), *(v.float() for v in counters.values())))
 
 
-def prepare(out, overflow=None):
+def edit_slates(out, folder, store, native_owners, allowed):
+    """Stage a bounded debug slice of the shared edits using the existing drawing cache."""
+    roster = open_fold(Path("data"), folder, 0, development=True)
+    if not (roster.negatives["source_flags"] == 4).all():
+        raise ValueError("edit debug expects a shared edit-only fold")
+    stage = json.loads(check_unsealed(folder / "manifest.json").read_text())
+    producer = {}
+    for name in ("manifest.json", "negatives.parquet"):
+        path, = (Path(p) for p in stage["inputs"] if p.endswith(f"/edits-exact/fold-0/{name}"))
+        require_digest(check_unsealed(path), stage["inputs"][str(path)])
+        producer[name] = stage["inputs"][str(path)]
+    owners = (
+        roster.owners.filter(pl.col("negative_count") >= 3)
+        .join(native_owners, on="qid", validate="1:1")
+        .filter(pl.col("qid").is_in(allowed.tolist()))
+    )
+    rows = owners["row"].to_numpy()
+    owners = owners.filter(store.status[rows] == 0)
+    rows = owners["row"].to_numpy()
+    lengths = store.frag_off[rows + 1] - store.frag_off[rows]
+    order = np.argsort(lengths, kind="stable")
+    width, tile_owners = 4, 16
+    start = len(order) // 2
+    pick = owners[order[start:start + 2 * tile_owners]]
+    if len(pick) != 2 * tile_owners:
+        raise ValueError("missing complete matched edit debug bags")
+    positions = pick["negative_offset"].to_numpy().astype(np.int64)[:, None] + np.arange(width - 1)
+    edits = roster.negatives[positions.ravel()]
+    refs = []
+    cache = mol_cache()
+    generation = cache.generation()
+    edit_rows = cache.rows(edits["smiles"], workers=2)
+    # CACHE commits can extend the mmap. Reopen after assigning every row.
+    drawing = MolStore(cache)
+    if cache.generation() != generation or (edit_rows < 0).any() or drawing.status[edit_rows].any():
+        raise ValueError("the bounded edit slice needs a graph with complete three-cut support")
+    for row, rivals in zip(pick["row"], edit_rows.reshape(-1, width - 1), strict=True):
+        refs.append((store, row))
+        refs.extend((drawing, r) for r in rivals)
+    with TemporaryDirectory(prefix=".drawings-", dir=out.parent) as work:
+        pack_store(refs, Path(work), threads=2)
+        packed = PackedStore(Path(work))
+    rows = np.arange(len(refs)).reshape(-1, width)
+    keys = np.column_stack((pick["truth_key"].to_numpy(), edits["metric_key"].to_numpy().reshape(-1, width - 1)))
+    tags = np.column_stack((pick["row"].to_numpy(), edit_rows.reshape(-1, width - 1)))
+    binding = roster.binding | {
+        "edit_producer": producer, "truth_row_store": str(store.path),
+        "edit_row_store": str(cache.root.resolve()), "edit_row_generation": generation,
+    }
+    return packed, rows, keys, tags, pick["qid"].to_numpy(), tile_owners, binding
+
+
+def prepare(out, overflow=None, edits=None):
     source = open_signed_fit(read_peak_features=False)
-    fit = FitData(max_cuts=3, source=source)
     store = PackedStore(source.packed)
     root = Path("data/tmp/ranker_union_20261128")
     route = check_unsealed(root / "family-routes/manifest.json")
     slots, binding = open_v4_slots(root / "formula-recipients", route.parent, 0)
-    # Select two realistic fixed windows of signed fit owners, before scoring.
-    owner_ix = slots["qid"].unique().sort().to_numpy()
-    ix = np.searchsorted(fit.owners, owner_ix)
-    if not np.array_equal(fit.owners[ix], owner_ix):
-        raise ValueError("profile donors do not belong to signed V4")
-    rivals = 1 if overflow is not None else 3
-    lists = fit._select_slates(ix, rivals)
-    has_four = lists.valid[:, -1]
-    repairs = {}
-    if overflow is not None:
-        ref = check_unsealed(overflow / "manifest.json")
-        seal = json.loads(ref.read_text())
-        if (seal.get("format") != "casmi-specreader-frag-exact-overflow-v1" or seal.get("fold") != 0
-                or seal["fit"]["packed_rows"] != source.binding["packed_rows"]):
-            raise ValueError("overflow records belong to a different fold or native drawing table")
-        replacement_root = check_unsealed(overflow / "packed")
-        for name, stamp in seal["packed"].items():
-            if receipt.file_identity(check_unsealed(replacement_root / name)) != stamp:
-                raise ValueError("overflow pack changed after sealing")
-        replacement = PackedStore(replacement_root)
-        bridge = pl.read_parquet(require_digest(check_unsealed(overflow / "row-map.parquet"), seal["row_map"]))
-        repairs = dict(bridge.iter_rows())
-        status = store.status[lists.rows]
-        covered = np.isin(lists.rows, bridge["row"].to_numpy())
-        has_four &= covered[:, 0] & ((status == 0) | covered).all(axis=-1)
-    eligible = np.flatnonzero(has_four)
-    candidate_rows = lists.rows[eligible]
-    sizes = (store.frag_off[candidate_rows + 1] - store.frag_off[candidate_rows]).sum(-1)
-    ordered = eligible[np.argsort(sizes, kind="stable")]
-    width, owners = rivals + 1, min(4, len(ordered) // 2) if overflow is not None else 32
-    if owners == 0:
-        raise ValueError("fewer than two repaired truths have a complete legacy pair")
-    latter = min(4 * len(ordered) // 5, len(ordered) - owners)
-    former = min(len(ordered) // 2, latter - owners)
-    chosen = np.concatenate((ordered[former:former + owners], ordered[latter:latter + owners]))
-    rows, keys, valid = (v[chosen] for v in lists)
-    qids = owner_ix[chosen]
-    equal_formulas(store, rows, valid)
-    if not valid.all() or len(chosen) != 2 * owners:
-        raise ValueError("missing competitive profile bags")
-    native_rows = rows
-    if repairs:
-        selected, mapping = np.unique(rows, return_inverse=True)
-        refs = [(replacement, repairs[r]) if r in repairs else (store, r) for r in selected]
-        with TemporaryDirectory(prefix=".drawings-", dir=out.parent) as cache:
-            pack_store(refs, Path(cache), threads=2)
-            store = PackedStore(Path(cache))
-        rows = mapping.reshape(rows.shape)
+    proposal = None
+    repaired_count = 0
+    overflow_stamp = None
+    if edits is not None:
+        native_owners = source.members.select(qid="mol_id", row="row")
+        allowed = slots["qid"].unique().sort().to_numpy()
+        store, rows, keys, native_rows, qids, owners, proposal = edit_slates(out, edits, store, native_owners, allowed)
+        width = rows.shape[1]
+        equal_formulas(store, rows, np.ones_like(rows, dtype=bool))
+    else:
+        fit = FitData(max_cuts=3, source=source)
+        # Select two realistic fixed windows of signed fit owners, before scoring.
+        owner_ix = slots["qid"].unique().sort().to_numpy()
+        ix = np.searchsorted(fit.owners, owner_ix)
+        if not np.array_equal(fit.owners[ix], owner_ix):
+            raise ValueError("profile donors do not belong to signed V4")
+        rivals = 1 if overflow is not None else 3
+        lists = fit._select_slates(ix, rivals)
+        has_four = lists.valid[:, -1]
+        repairs = {}
+        if overflow is not None:
+            ref = check_unsealed(overflow / "manifest.json")
+            seal = json.loads(ref.read_text())
+            if (seal.get("format") != "casmi-specreader-frag-exact-overflow-v1" or seal.get("fold") != 0
+                    or seal["fit"]["packed_rows"] != source.binding["packed_rows"]):
+                raise ValueError("overflow records belong to a different fold or native drawing table")
+            replacement_root = check_unsealed(overflow / "packed")
+            for name, stamp in seal["packed"].items():
+                if receipt.file_identity(check_unsealed(replacement_root / name)) != stamp:
+                    raise ValueError("overflow pack changed after sealing")
+            replacement = PackedStore(replacement_root)
+            bridge = pl.read_parquet(require_digest(check_unsealed(overflow / "row-map.parquet"), seal["row_map"]))
+            repairs = dict(bridge.iter_rows())
+            status = store.status[lists.rows]
+            covered = np.isin(lists.rows, bridge["row"].to_numpy())
+            has_four &= covered[:, 0] & ((status == 0) | covered).all(axis=-1)
+        eligible = np.flatnonzero(has_four)
+        candidate_rows = lists.rows[eligible]
+        sizes = (store.frag_off[candidate_rows + 1] - store.frag_off[candidate_rows]).sum(-1)
+        ordered = eligible[np.argsort(sizes, kind="stable")]
+        width, owners = rivals + 1, min(4, len(ordered) // 2) if overflow is not None else 32
+        if owners == 0:
+            raise ValueError("fewer than two repaired truths have a complete legacy pair")
+        latter = min(4 * len(ordered) // 5, len(ordered) - owners)
+        former = min(len(ordered) // 2, latter - owners)
+        chosen = np.concatenate((ordered[former:former + owners], ordered[latter:latter + owners]))
+        rows, keys, valid = (v[chosen] for v in lists)
+        qids = owner_ix[chosen]
+        equal_formulas(store, rows, valid)
+        if not valid.all() or len(chosen) != 2 * owners:
+            raise ValueError("missing competitive profile bags")
+        native_rows = rows
+        if repairs:
+            selected, mapping = np.unique(rows, return_inverse=True)
+            refs = [(replacement, repairs[r]) if r in repairs else (store, r) for r in selected]
+            with TemporaryDirectory(prefix=".drawings-", dir=out.parent) as cache:
+                pack_store(refs, Path(cache), threads=2)
+                store = PackedStore(Path(cache))
+            rows = mapping.reshape(rows.shape)
+        overflow_stamp = receipt.file_digest(ref) if repairs else None
+        repaired_count = sum(row in repairs for row in np.unique(native_rows))
     # Reuse signed recipient conditions with donor peaks, the guard's
     # training control. Compact virtual slots keep recipient formulas distinct.
     views = slots.filter(pl.col("qid").is_in(qids.tolist()))
@@ -283,8 +352,8 @@ def prepare(out, overflow=None):
             "swaps": binding, "files": files, "owners": len(qids), "right_scans": total_scans,
             "owner_ids": qids.tolist(), "candidate_rows": native_rows.tolist(), "candidate_keys": keys.tolist(),
             "acquisitions": bank.slots.select("qid", "condition_scan", "peak_scan").rows(),
-            "overflow": receipt.file_digest(ref) if repairs else None,
-            "repaired_drawings": sum(row in repairs for row in np.unique(native_rows)),
+            "overflow": overflow_stamp, "repaired_drawings": repaired_count,
+            "proposals": proposal, "proposal_source_flag": 4 if proposal is not None else 1,
             "max_full_peaks": maximum,
             "three_cut_slots": [
                 int((view["frag_cuts"][:int(view["m_frags"].sum())] == 3).sum())
@@ -363,7 +432,9 @@ def main():
     sub = cli.add_subparsers(dest="command", required=True)
     prep = sub.add_parser("prepare")
     prep.add_argument("out", type=Path)
-    prep.add_argument("--overflow", type=Path)
+    variant = prep.add_mutually_exclusive_group()
+    variant.add_argument("--overflow", type=Path)
+    variant.add_argument("--edits", type=Path)
     run = sub.add_parser("profile")
     run.add_argument("source", type=Path)
     run.add_argument("out", type=Path)
@@ -376,7 +447,8 @@ def main():
         out.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as tmp, usage.Scope() as scope:
             stage = Path(tmp) / "tiles"
-            result = prepare(stage, check_unsealed(args.overflow) if args.overflow is not None else None)
+            result = prepare(stage, overflow=check_unsealed(args.overflow) if args.overflow else None,
+                             edits=check_unsealed(args.edits) if args.edits else None)
             receipt.write(stage / "manifest.json", result | {"usage": scope.report()})
             stage.rename(out)
     else:
