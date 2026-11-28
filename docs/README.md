@@ -19,7 +19,7 @@ measurements go in a record of their own under [experiments/](experiments/README
 | Candidate scorer bench and transfer diagnostic | [bench.md](bench.md) |
 | Maintainer workflow, artifact lifecycle and current handoff | [maintenance.md](maintenance.md) |
 | Experiment lookup and record schema | [history/README.md](history/README.md) |
-| Ideas notepad: ambitious accuracy and speed ideas, before filtering | [ideas.md](ideas.md) |
+| Ideas: one file per idea at full strength, its attempts appended below it; read before proposing | [ideas/](ideas/README.md) |
 | The one model: design, plan to 100%, milestones | [one.md](one.md) |
 | Golden path toward 1.0: the posterior's four parts, what's short, the order that unblocks the ceiling (red-teamed) | [golden-path.md](golden-path.md) |
 | Lead role: current directives, agents, decisions, next steps | [lead.md](lead.md) |

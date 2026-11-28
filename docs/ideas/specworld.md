@@ -1,0 +1,63 @@
+---
+idea: specworld
+title: SpecWorld, one spectral-molecular model in place of the component stack
+status: building
+since: 2026-11-27
+pitch: one shared molecule trunk and one spectrum-and-analog trunk feed whole-slice retrieval, hybrid fragmentation physics, a joint judge and a generator, replacing 8 of the served stack's 10 components
+topics: architecture, neural-ranker, retrieval-recall, forward-model, generation
+code: src/casmi/specworld/
+---
+
+# SpecWorld, one spectral-molecular model in place of the component stack
+
+## Claim
+
+The served stack stitches 10 models and heuristics together across scalar bottlenecks: Stage-1 retrieval, E2E,
+Forward-v4, TreeCross, two writers, CoreDecorator, Omni V4, the Stage-2 LightGBM, and the C3 router. Each reads
+its own representation, so improving one rarely lifts the whole, and adding a strong engine's score to the GBDT
+breaks the permutation gate. SpecWorld replaces 8 of them with one complex
+([design](../specworld-design.md)) of four modules on two shared trunks:
+
+1. `MolTrunk` (a graph transformer over each structure, giving atom, fragment and retrieval-slot states) and
+   `SpecAnalogTrunk` (all of a query's scans with neutral-loss attention, aligned to its library analogs at zero
+   and Delta-M shift), with whole-slice retrieval over the formula's catalogue.
+2. `HybridFragPhysics`: an exact 2-cut and isotope cascade likelihood, plus a continuous channel for the
+   intensity the cascade leaves unexplained, with signed peak residuals and a per-atom error map.
+3. `ComplexJudge`: joint attention over database and generated candidates, with a same-formula peak comparison
+   and an antisymmetric pairwise difference head (`antisymmetric-pair-arbitrator`).
+4. A generator for candidates no database holds, guided by the error map and the analog shift.
+
+The parts synergise: every module's gradient trains the shared trunks, so a better judge raises retrieval recall
+and analog alignment tells the generator which atoms changed. That is the reason to replace the pieces together
+rather than one at a time.
+
+## Attempts
+
+### 2026-11-27: modules 1 and 2 merged (c133c084, c0556553); 3 and 4 in progress
+
+The trunks, whole-slice retrieval and the physics module are on main with unit tests and an isolated physics-v1
+baseline record. The judge and the generator are being built. The user directed (2026-11-27) that the generator
+be one-step rather than an edit loop (`one-step-deep-generator`), and that any training on its own samples follow
+AF3's supervised confidence route (`rollout-confidence-head`); RL is optional.
+
+Failure locus: pending
+
+### 2026-11-27: isolated component baselines (core-v1 87c4073f, physics-v1 59766e94, judge-v1 28044)
+
+All three scoring modules completed fast isolated component reads before joint trunk training:
+- `core-v1` (28013/28020, 355s fit, 122s eval over 8.26M drawings, analog context disabled): recovered `65/111`
+  (`58.6%`, `53/91` donor-disjoint) of legacy Stage-1 `k128_pruned` misses, while W1 disj R@128 was `.3726` and
+  NP500 perm `.1499 / rho .752` because `63.1%` (`151,771/240,400`) of training bags were singletons (`K=1`) and
+  only `21.6%` had wrong-spectrum pairs ([record](../experiments/2026-11-27_specworld_core-v1.md)).
+- `physics-v1` (27993/27994, 191s isolated 833 KB adapter): `NP500 .3084`, `W1 .0294`, `H1 .0201`, `perm .1287`;
+  code audit isolated 4 exact defects (missing `-2H..+2H` H-transfers, observed-peak leakage into generative prior,
+  scalar `noise_logit`, candidate bias in `ll_unexplained`), all fixed in `physics-v2` (28038 running;
+  [record](../experiments/2026-11-27_specworld_physics-v1.md)).
+- `judge-v1` (28030/28044, 122s held eval on frozen `physics-v1` states): lifted every panel over frozen `physics-v1`
+  (`NP500 .3163 -> .3206`, `W1 .0631 -> .0658`, `H1 .0487 -> .0533`) and dropped `table_perm` to `.0649`, while
+  inheriting `physics-v1`'s weak baseline and `rho .465` and leaving `IsoDiff` near zero (`median_max_isodiff .008`
+  vs Stage-A span `4.07`; [record](../experiments/2026-11-27_specworld_judge-v1.md)).
+
+Failure locus: implementation (isolated component adapters: singleton bags & disabled analogs in core-v1; missing
+H-transfers & peak leakage in physics-v1; judge-v1 fed frozen physics-v1 without auxiliary IsoDiff loss or AF3
+Tanimoto regression)

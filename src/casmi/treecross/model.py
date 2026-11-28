@@ -429,7 +429,13 @@ class FragTreePairBias(nn.Module):
         nn.init.zeros_(self.mlp[-1].bias)
 
     def forward(self, frag_mask: torch.Tensor, n_atoms: torch.Tensor) -> torch.Tensor:
-        m_bf = frag_mask.to(torch.bfloat16) if frag_mask.device.type == "cuda" else frag_mask.float()
+        if frag_mask.device.type == "cuda":
+            from casmi.device import amp_dtype
+
+            dt = amp_dtype(frag_mask.device) or torch.float32
+            m_bf = frag_mask.to(dt)
+        else:
+            m_bf = frag_mask.float()
         overlap = torch.bmm(m_bf, m_bf.transpose(1, 2)).float()
         sz = frag_mask.float().sum(dim=-1)
         sz_i = sz[:, :, None]

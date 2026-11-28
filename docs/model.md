@@ -208,7 +208,7 @@ parameters constrained by the board identity; one red team fixed nine issues (BU
   intervals. Its weakest number is C2-lost-past-25 recoverability (unmeasured; it drives the C2 headroom .05-.12).
 - **B's absent share (.20-.27) is higher than A's (.19) but overlaps;** both exclude the macro large-a branch's
   point (.35-.4) at their centres but not at their tails.
-- **Superseded:** the old "non-database share .43" in `docs/ideas.md` and "non-database share .3" are not supported:
+- **Superseded:** the old "non-database share .43" in the ideas notepad (`docs/history/ideas-notepad-2026-11-23.md`) and "non-database share .3" are not supported:
   96% of e180 truths are PubChem-only rows in the 90.8M store and only 7 of 2,750 truths lack a formula group
   (M, x:2026-11-11_legacy_truth-membership-in-the-90-8m-store-by-source).
 - **Dev versus cross-lab on where present truths are lost.** Compare like with like: the stage-1 cut loses ~0 on
@@ -685,7 +685,7 @@ displacement at about 2:1.
 | Regime-aware decision layer | ...regime-aware-decision-layer-under-kaggle-s; -closed | +.001 to +.006, CIs incl 0 | signal (class not identifiable from inputs) | a class signal with AUC well above .815 |
 | Write gate | x:2026-11-20_legacy_write-gate-one-distribution-over-catalogue-rows-writes-and | −.0080 panel held out | membership hurts across labs | none |
 | EM prior / prior shift | docs/golden-path.md; macro-bets | −.008 to −.015 | objective: shifts toward shortcut | none |
-| Transductive / test-set networking | golden-path; macro-bets; ideas.md #7 | −.0004; no seeds | signal: no seeds in the test set | none |
+| Transductive / test-set networking | golden-path; macro-bets; ideas/query-networks.md | −.0004; no seeds | signal: no seeds in the test set | none |
 | Inverse ensembles | macro-bets | not better | redundant errors | a decorrelated (token-free) member |
 | Novelty through inverse | x:2026-10-25_legacy_october26-novelty-through-inverse-killed-at-stage-2-diffms | −.0097 | signal | none |
 | DiffMS / GeMS / DreaMS | same; macro-bets | 0/26 top-10 | reach | a formula-constrained generator with measured reach |

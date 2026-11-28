@@ -88,6 +88,7 @@ def test_specworld_contracts_roundtrip() -> None:
         p_absent=torch.full((B,), 0.2),
         diff_matrix=skew,
         diff_indices=torch.arange(T).expand(B, T),
+        pred_tanimoto=torch.full((B, K), 0.5),
     )
     judge.validate(B, K, T)
 

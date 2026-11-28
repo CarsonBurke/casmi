@@ -318,8 +318,8 @@ def rr(scores, truth):
                             np.array(list(scores.values())))[0])
 
 
-def fixed_portfolio(args):
-    """Compare SFT-to-GRPO substitution within 16+16+16 raw draws, on W1 parent misses."""
+def fixed_portfolio_hits(args):
+    """Resolve archived V4 and CoreDecorator hits in their 16-draw prefixes."""
     from scripts.aligned.eval_core_decorator import _worker_canon_queries
 
     out = args.out / "w1"
@@ -353,11 +353,17 @@ def fixed_portfolio(args):
         ids, done = draws["ids"][np.ix_(j, order)], draws["done"][np.ix_(j, order)]
     ids[~done] = vocab.pad
     u, table = resolve_draws(vocab, ids, pool_size(args.workers))
-    incumbent = pl.DataFrame({
+    return pl.DataFrame({
         "qid": qids,
         "fixed_hit": [((q, k) in core_hits or any(table[i][0] == k for i in row))
                       for q, k, row in zip(qids, truth, u, strict=True)],
     })
+
+
+def fixed_portfolio(args):
+    """Compare SFT-to-GRPO substitution within 16+16+16 raw draws, on W1 parent misses."""
+    out = args.out / "w1"
+    incumbent = fixed_portfolio_hits(args)
     result = {}
     for arm in ("sft", "grpo"):
         hits = pl.read_parquet(out / arm / "blind_top3_prefix.parquet").join(incumbent, on="qid", validate="1:1")

@@ -132,7 +132,7 @@ class MolState:
 
     def validate(self, cfg: SpecWorldConfig) -> None:
         B, K, A, D = self.h_atom.shape
-        if D != cfg.d_model:
+        if cfg.d_model != D:
             raise ValueError(f"h_atom dim {D} != cfg.d_model {cfg.d_model}")
         if self.h_mol.shape != (B, K, D):
             raise ValueError(f"h_mol shape {self.h_mol.shape} != {(B, K, D)}")
@@ -201,17 +201,17 @@ class SpecAnalogBatch:
             return
         if any(x is None for x in required):
             raise ValueError("analog peaks require intensities, precursor m/z and a validity mask")
-        _, l, pa = self.analog_peak_mz.shape
-        _tensor(self.analog_peak_mz, (b, l, pa), "analog_peak_mz")
-        _tensor(self.analog_peak_int, (b, l, pa), "analog_peak_int")
-        _tensor(self.analog_pmz, (b, l), "analog_pmz")
-        _tensor(self.analog_valid, (b, l), "analog_valid", torch.bool)
+        _, n_analogs, pa = self.analog_peak_mz.shape
+        _tensor(self.analog_peak_mz, (b, n_analogs, pa), "analog_peak_mz")
+        _tensor(self.analog_peak_int, (b, n_analogs, pa), "analog_peak_int")
+        _tensor(self.analog_pmz, (b, n_analogs), "analog_pmz")
+        _tensor(self.analog_valid, (b, n_analogs), "analog_valid", torch.bool)
         if (self.analog_h_atom is None) != (self.analog_atom_mask is None):
             raise ValueError("analog atom states and masks must be supplied together")
         if self.analog_h_atom is not None:
             _, _, a, d = self.analog_h_atom.shape
-            _tensor(self.analog_h_atom, (b, l, a, d), "analog_h_atom")
-            _tensor(self.analog_atom_mask, (b, l, a), "analog_atom_mask", torch.bool)
+            _tensor(self.analog_h_atom, (b, n_analogs, a, d), "analog_h_atom")
+            _tensor(self.analog_atom_mask, (b, n_analogs, a), "analog_atom_mask", torch.bool)
 
 
 @dataclass(frozen=True)
@@ -243,7 +243,7 @@ class SpecAnalogState:
 
     def validate(self, cfg: SpecWorldConfig) -> None:
         B, P, D = self.h_peak.shape
-        if D != cfg.d_model:
+        if cfg.d_model != D:
             raise ValueError(f"h_peak dim {D} != cfg.d_model {cfg.d_model}")
         if self.h_query.shape != (B, D):
             raise ValueError(f"h_query shape {self.h_query.shape} != {(B, D)}")
@@ -297,6 +297,8 @@ class JudgeOut:
       p_absent:       (B,)           probability truth is absent from current bag (triggers Module 4!)
       diff_matrix:    (B, T, T)      strictly antisymmetric pairwise subgraph-diff logits on Top-T (`A = -A^T`)
       diff_indices:   (B, T)         candidate indices in `0..K-1` participating in `diff_matrix`
+      pred_tanimoto:  (B, K)         optional AF3-style supervised structural-fidelity estimate in `[0, 1]`
+                                     trained by regression on true Tanimoto/exactness over DB + sampled generations
     """
 
     spec_logits: torch.Tensor
@@ -305,6 +307,7 @@ class JudgeOut:
     p_absent: torch.Tensor
     diff_matrix: torch.Tensor
     diff_indices: torch.Tensor
+    pred_tanimoto: torch.Tensor | None = None
 
     def validate(self, B: int, K: int, T: int, *, atol: float = 1e-5) -> None:
         if self.spec_logits.shape != (B, K) or self.total_logits.shape != (B, K):
@@ -316,6 +319,11 @@ class JudgeOut:
         skew_err = (self.diff_matrix + self.diff_matrix.transpose(-1, -2)).abs().max().item()
         if skew_err > atol:
             raise ValueError(f"diff_matrix violates antisymmetry A = -A^T (max err {skew_err:.2e} > {atol})")
+        if self.pred_tanimoto is not None:
+            if self.pred_tanimoto.shape != (B, K):
+                raise ValueError(f"pred_tanimoto shape {self.pred_tanimoto.shape} != {(B, K)}")
+            if not torch.isfinite(self.pred_tanimoto).all():
+                raise ValueError("pred_tanimoto contains non-finite values")
 
 
 @dataclass(frozen=True)

@@ -58,11 +58,12 @@ def describe_many(rows):
 
 
 class RewardPool:
-    def __init__(self, workers: int, vocab: Vocab, *, dense: bool = True):
+    def __init__(self, workers: int, vocab: Vocab, *, reward: str = "v1"):
         self.vocab = vocab
         self.keys = MetricKeys()
-        self.dense = dense
-        self.morgan = morgan_cache() if dense else None
+        self.dense = reward == "v1"
+        self.exact_terms = {"exact_bonus": 1.0, "duplicate_penalty": -0.25} if reward == "v3" else {}
+        self.morgan = morgan_cache() if self.dense else None
         self.workers = ProcessPoolExecutor(workers, mp.get_context("forkserver"))
         self.coordinator = ThreadPoolExecutor(1)
         self.resolved = {}
@@ -107,7 +108,7 @@ class RewardPool:
             if self.dense:
                 reward[i] = group_rewards(keys, np.stack(fp), valid, match, target_key, target_fp)
             else:
-                reward[i] = exact_rewards(keys, valid, match, target_key)
+                reward[i] = exact_rewards(keys, valid, match, target_key, **self.exact_terms)
             stats[i] = match.mean(), len(set(keys) - {b""}), (keys == target_key).any()
         return reward, stats
 

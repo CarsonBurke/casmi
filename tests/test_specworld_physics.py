@@ -126,7 +126,9 @@ def test_missing_query_and_padding_are_finite_and_neutral():
 
 
 @pytest.mark.parametrize("with_chemistry", [False, True])
-def test_fixed_shapes_compile_once_when_peak_and_fragment_masks_change(with_chemistry):
+def test_fixed_shapes_compile_once_when_peak_and_fragment_masks_change(with_chemistry, monkeypatch):
+    # Dynamo's host trace should not initialize CUDA to snapshot its RNG.
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     calls = []
 
     def backend(graph, _):

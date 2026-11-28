@@ -279,7 +279,7 @@ structure, plus a verifier:
      - two-step combinations pruned by the verifier after step one.
 3. **Sites from peak shifts.** Between query and seed spectra, fragments that shift by the substituent's mass contain
    the site, and fragments that don't, don't. That's ModiFinder's single-pair insight. Done over the bag and
-   several seeds, it often leaves fewer positions than 25 slots (`docs/ideas.md` 32).
+   several seeds, it often leaves fewer positions than 25 slots (`docs/ideas/slots-cover-positions.md`).
 4. **Verification by Pillar A's likelihood,** and ranking by the same decision layer as catalogue rows. The AF3
    lesson applies: more diverse conditioning helped, more samples per seed didn't.
 5. **The writer as an evidence term** (K1: PMI +.08 over F on series-held-out rows) and as one proposal source
@@ -337,7 +337,7 @@ the structured form:
 ### D2. Read the list
 
 Candidates in one list are hypotheses about one molecule. A small set model over the head of the roster can read
-consensus substructure and relative evidence (`docs/ideas.md` 8). Give it the structured logit as its base, so it
+consensus substructure and relative evidence (`docs/ideas/candidates-as-alignment.md`). Give it the structured logit as its base, so it
 learns corrections rather than relearning evidence.
 
 ### D3. Explain LightGBM's win first
@@ -406,7 +406,7 @@ These are dependencies, not dates. Each step names the read that decides its suc
 Ranked by how much ceiling each could move if it works, each with the read that would kill it.
 
 1. **Reference-translation model:** P(S_query | S_ref, G_ref, Δ-edit), the forward model conditioned on a measured
-   reference of a related structure (`docs/ideas.md` 31).
+   reference of a related structure (`docs/ideas/library-pairs-translation.md`).
    - It makes every library pair within an edit radius a training example (N² pairs, not N).
    - It's the exact regime of absent truths with a known analog, and of cross-instrument C1.
    - Kill: peak shifts between measured pairs don't localise the edit above chance.
@@ -419,7 +419,7 @@ Ranked by how much ceiling each could move if it works, each with the read that 
 5. **Competing-cascade kinetics (A4).** Kill: a free CE-conditioned head shows the same clean-NP residual.
 6. **Element evidence from fragment isotope patterns (C2).** Kill: formula failures aren't element-driven.
 7. **Uncertainty-gated kernel compute (C6).** Kill: per-query cost is flat enough that gating saves little.
-8. **Self-mined hard negatives from the model's own near-misses** (`docs/ideas.md` 6). Kill: they're no harder than
+8. **Self-mined hard negatives from the model's own near-misses** (`docs/ideas/self-mined-hard-negatives.md`). Kill: they're no harder than
    mined catalogue rivals by the model's own margin.
 
 ## 9. Traps this project has fallen into

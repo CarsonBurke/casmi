@@ -44,7 +44,6 @@ from casmi.chem import ELEMENTS, hill, metric_key  # noqa: E402
 from casmi.denovo.fast_decode import GuidedDecodeWorkspace  # noqa: E402
 from casmi.device import cuda_autocast, inference_autocast_dtype  # noqa: E402
 from casmi.e2s.evaluate import SPLIT_QUERIES  # noqa: E402
-from casmi.e2s.kread import ranks, rr_top1  # noqa: E402
 from casmi.inverse.annotate import formula_counts  # noqa: E402
 from casmi.queries import read_queries  # noqa: E402
 from scripts.aligned.build_synth_v4_clean import DEFAULT_CKPT as DEFAULT_TEACHER_CKPT  # noqa: E402
@@ -164,11 +163,14 @@ def _decode_slices(
     draws_per_slice: int,
     q_batch: int,
     tag: str,
+    *,
+    slice_indices: tuple[int, ...] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     device = next(model.parameters()).device
     dtype = inference_autocast_dtype(device, fp32=False)
     n = len(qids)
-    n_slices = len(slice_kinds)
+    slices = tuple(range(len(slice_kinds))) if slice_indices is None else slice_indices
+    n_slices = len(slices)
     total_draws = n_slices * draws_per_slice
     L = model.config.max_len
     fields = evidence_fields(model.config)
@@ -184,7 +186,7 @@ def _decode_slices(
     # Cache hypothesis_rows per distinct formula matrix id so slices sharing F#1 reuse peak annotation!
     hyp_cache: dict[bytes, list[tuple[int, int, dict[str, np.ndarray]]]] = {}
 
-    for sid in range(n_slices):
+    for index, sid in enumerate(slices):
         ts = time.monotonic()
         f_mat = slice_formulas[sid]
         fkey = f_mat.tobytes()
@@ -225,7 +227,7 @@ def _decode_slices(
         if gws is not None:
             gws.rng.manual_seed(sid * 10007 + 13)
 
-        dst = slice(sid * draws_per_slice, (sid + 1) * draws_per_slice)
+        dst = slice(index * draws_per_slice, (index + 1) * draws_per_slice)
         for a in range(0, n, q_batch):
             z = min(a + q_batch, n)
             bs = z - a
@@ -307,6 +309,9 @@ def _apply_formula_routing(
 
 
 def stage_decode(args: argparse.Namespace) -> None:
+    top3_only = getattr(args, "top3_only", False)
+    if top3_only and not args.blind_only:
+        raise ValueError("--top3-only requires --blind-only")
     pack = WriterPack(args.pack)
     an_store = AnalogStore(args.analog_store)
     cand_store = Candidates(CANDS["w1_all"])
@@ -346,7 +351,7 @@ def stage_decode(args: argparse.Namespace) -> None:
     for _, f_rank_idx, skind in SLICE_SPEC:
         f_list: list[str] = []
         s_list: list[list[str]] = []
-        for qi, q in enumerate(qids.tolist()):
+        for q in qids.tolist():
             fs = top3_f.get(int(q), [])
             if not fs:
                 # Strictly blind: never peek at truth_formula if K128 has 0 rows; emit dummy minimal formula (scores 0)
@@ -416,6 +421,7 @@ def stage_decode(args: argparse.Namespace) -> None:
             model, pack.vocab, pack, qids, spectra, an_store, an_list,
             slice_formulas, slice_kinds, slice_db_ids, db_bank, cand_store,
             args.draws_per_slice, args.q_batch, "w1_blind",
+            slice_indices=TOP3_SLICES if top3_only else None,
         )
         # Also decode oracle_extra (only the ~56 misses where blind_f1 != truth_formula)
         rep_oracle = None
@@ -465,6 +471,7 @@ _PREP_VOCAB = None
 
 def _init_prep(tokens):
     from rdkit import RDLogger
+
     from casmi.denovo.tokens import Vocab
     global _PREP_VOCAB
     RDLogger.DisableLog("rdApp.*")
@@ -643,6 +650,8 @@ def stage_prep(args: argparse.Namespace) -> None:
     sc_all = z["score_cond"]
     tks = meta["truth_key"].to_list()
 
+    if ids_all.shape[1] != dps * len(SLICE_SPEC):
+        raise ValueError("the standard prep requires all W1 slices")
     oracle_p = args.out / "w1_oracle_extra.npz"
     oz = np.load(oracle_p) if oracle_p.exists() else None
 
@@ -757,7 +766,7 @@ def stage_rescore(args: argparse.Namespace) -> None:
             scores = reader.read(
                 plan(pack, model.config, store, cand, bounds, spectra, store.formula[cand],
                      random=False, analogs=(an_store, an_list, pack)),
-                log=lambda m: print(f"[rescore/{arm}] {m}", flush=True),
+                log=lambda m, arm=arm: print(f"[rescore/{arm}] {m}", flush=True),
             )
             t.with_columns(
                 writer_canon=pl.Series(scores["writer_canon"]).fill_nan(None),
@@ -876,8 +885,10 @@ def stage_eval(args: argparse.Namespace) -> None:
         for qid, coh, tk in meta.select("qid", "cohort", "truth_key").iter_rows():
             tmk = str(tk)[:14]
             if any(mk == tmk for mk, _ in gen_by_q.get(int(qid), [])):
-                if coh == "parent_absent": pa_o += 1
-                elif coh == "k128_pruned": pr_o += 1
+                if coh == "parent_absent":
+                    pa_o += 1
+                elif coh == "k128_pruned":
+                    pr_o += 1
         arm_res["oracle_top48_w1_ceiling"] = {
             "pa_hits": pa_o,
             "pr_hits": pr_o,
@@ -906,6 +917,7 @@ def main() -> None:
     ap.add_argument("--n-ctrl", type=int, default=250)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--blind-only", action="store_true")
+    ap.add_argument("--top3-only", action="store_true", help="Decode only the eight blind top-3 slices")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
     {"decode": stage_decode, "prep": stage_prep, "rescore": stage_rescore, "eval": stage_eval}[args.stage](args)

@@ -553,3 +553,17 @@ def test_s2_native_router_per_dalton_parity_invariance_and_guard(tmp_path):
     bundler_src = (Path(__file__).resolve().parents[1] / "scripts/kaggle/c3_stage_v7_bundle.py").read_text()
     assert '"router/"' not in bundler_src
 
+
+
+def test_s2_router_reads_physical_mass_from_store_metadata(tmp_path):
+    from casmi.aligned.c3_s2_router import query_neutral_mass
+    from casmi.chem import parse_adduct
+
+    adducts = ["[M+H]+", "[2M+Na]+", "[M-H]-"]
+    masses = [400.0, 420.0, 115.0]
+    pl.DataFrame({
+        "adduct": adducts, "precursor_mz": [parse_adduct(a).ion_mz(m) for a, m in zip(adducts, masses, strict=True)],
+    }).write_parquet(tmp_path / "meta.parquet")
+    queries = pl.DataFrame({"qid": [7, 3, 5], "spectra": [[0, 1], [2], []]})
+    score_rows = pl.DataFrame({"qid": [3], "query_mass": [200.0]})
+    np.testing.assert_allclose(query_neutral_mass(queries, score_rows, tmp_path), [410.0, 200.0, 300.0])

@@ -16,7 +16,7 @@ What is served today (W1 stack plus c2 and inserts, best public .510; the top of
 That pipeline is the baseline to beat, not the frame to work inside. The target is one model that replaces
 its parts: it reads a spectrum, has the whole structure database and spectral library available to its
 attention as cached latents, judges candidates and writes structures the database lacks
-(`docs/history/e2s-design-2026-11-11.md`; `docs/ideas.md`).
+(`docs/history/e2s-design-2026-11-11.md`; `docs/ideas/`).
 
 Read `docs/README.md`: maintained ontology, implementation and research context. Frozen protocols
 and snapshots belong in `docs/history/`. Read `docs/validation.md` plus the exact experiment protocol
@@ -39,6 +39,16 @@ experiment, brief an agent, or assert what is known, run `python -m casmi.record
 found, or say that nothing was found. A finding re-derived because no one searched is wasted compute. A
 record whose read is final sets `result:` to the measured headline (numbers, CI, panel) at once, not
 `unknown`.
+
+**Ideas keep their full strength.** Each idea is one file, `docs/ideas/<slug>.md` (`python -m casmi.ideas new`;
+the index is `docs/ideas/README.md`). Its claim states the idea as ambitiously as it was meant, and nothing
+rewrites it. A sharper or wider statement is a dated revision. Each implementation is an attempt appended below,
+naming what its result is about (`Failure locus:`). The old notepad lost ideas by letting a verdict tag stand for
+the idea and writing kill notes into its text. So results never go into the claim, and an idea is never deleted
+or marked dead. It is parked only when an attempt explains why it cannot work. When an experiment implements an
+idea, its line appends the attempt to the idea's file as well as writing the record. New ideas go in as soon as
+they are proposed, before any filtering by cost. `casmi.records check` enforces this: committed lines and the
+frozen header fields of an idea cannot change.
 
 ## Data rules
 

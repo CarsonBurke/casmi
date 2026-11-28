@@ -18,7 +18,8 @@ def score_slots(
     """Score all candidate slots with bounded (B, chunk_size, slots, peaks) workspace.
 
     Peak weights are normalized once per query by the caller. The slot reduction
-    uses float32 log-sum-exp.
+    uses float32 log-sum-exp. With gradients enabled, autograd saves each
+    chunk for backward. The chunk bound applies to inference workspace.
     """
     if phi.ndim != 3 or weights.shape != phi.shape[:2] or slots.ndim != 4:
         raise ValueError("expected query (B,P,D), weights (B,P), and molecule slots (B,K,S,D)")
@@ -37,7 +38,8 @@ def score_slots(
     return torch.cat(scored, dim=1)
 
 
-def _weights(spec: SpecAnalogState) -> torch.Tensor:
+def peak_weights(spec: SpecAnalogState) -> torch.Tensor:
+    """Normalize valid peak weights and return zeros for an empty acquisition."""
     weights = spec.peak_intensity.float().masked_fill(~spec.peak_valid, 0)
     total = weights.sum(-1, keepdim=True)
     return weights / torch.where(total > 0, total, 1)
@@ -46,7 +48,7 @@ def _weights(spec: SpecAnalogState) -> torch.Tensor:
 def retrieve(molecules: MolState, spec: SpecAnalogState, *, chunk_size: int = 512) -> torch.Tensor:
     """Return retrieval logits aligned to the candidate bag, with padding at -inf."""
     phi = spec.phi_query.masked_fill(~spec.peak_valid[..., None], 0)
-    logits = score_slots(phi, _weights(spec), molecules.psi_slots, chunk_size=chunk_size)
+    logits = score_slots(phi, peak_weights(spec), molecules.psi_slots, chunk_size=chunk_size)
     return logits.masked_fill(~molecules.cand_valid, -torch.inf)
 
 

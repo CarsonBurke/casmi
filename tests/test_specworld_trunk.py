@@ -137,3 +137,41 @@ def test_input_contracts():
         replace(spectrum(), scan_ce=torch.ones(1, 2, 2)).validate()
     with pytest.raises(ValueError, match="analog peaks require"):
         replace(spectrum(), analog_peak_mz=torch.ones(1, 2, 4)).validate()
+
+
+def test_sampled_stage1_objective_excludes_empty_graph():
+    from scripts.specworld.train_stage1 import Stage1
+
+    batch = molecules()
+    masks = batch.atom_mask.flatten(0, 1).clone()
+    masks[1] = False
+    out = MolTrunk(CFG)(replace(batch, atom_mask=masks.unsqueeze(0)))
+    assert not out.cand_valid[0, 1]
+    assert torch.isneginf(retrieve(out, SpecAnalogTrunk(CFG)(spectrum()))[0, 1])
+
+    views = spectrum()
+    spectral = tuple(getattr(views, name) for name in (
+        "peak_mz", "peak_intensity", "peak_scan_id", "peak_valid",
+        "scan_adduct", "scan_ce", "scan_pmz", "scan_polarity",
+    ))
+    model = Stage1(CFG, 2, .25)
+    loss, rank, anti = model(
+        batch.atom_feat.flatten(0, 1), batch.bond_type.flatten(0, 1), batch.atom_mask.flatten(0, 1),
+        torch.tensor([[0, 1]]), batch.cand_valid, torch.zeros_like(batch.cand_valid), torch.zeros(0, dtype=torch.long), *spectral,
+    )
+    assert anti == 0 and loss == rank
+    loss.backward()
+    assert torch.isfinite(model.mol.atom_proj.weight.grad).all()
+
+
+def test_formula_drawing_dedup_and_ties():
+    import numpy as np
+
+    from scripts.specworld.evaluate_stage1 import rank_slice
+
+    scores = np.asarray([1., 2., 3., 3., 4.], dtype=np.float32)
+    identities = np.asarray([0, 1, 0, 2, 3])
+    better, tied, rr = rank_slice(scores, identities, 4, 0)
+    assert (better, tied) == (1, 1)
+    assert rr == pytest.approx((1 / 2 + 1 / 3) / 2)
+    assert rank_slice(scores, identities, 4, -1) == (None, 0, 0.)

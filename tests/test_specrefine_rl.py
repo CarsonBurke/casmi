@@ -169,3 +169,69 @@ def test_v2_exact_hits_get_full_credit_and_only_admissible_wrong_keys_repeat():
         exact_rewards(keys, valid, formula, b"truth"),
         [3, 3, -0.5, 0, -0.3, -0.5, 0, 0, 0],
     )
+
+
+def test_v3_changes_bonus_and_wrong_duplicate_penalty_without_discounting_truth():
+    from casmi.aligned.specrefine.objective import exact_rewards
+
+    keys = np.array([b"truth", b"truth", b"wrong", b"wrong", b"wrong", b""])
+    valid = np.array([True, True, True, True, True, False])
+    formula = np.array([True, False, True, True, False, False])
+    np.testing.assert_allclose(
+        exact_rewards(keys, valid, formula, b"truth", exact_bonus=1.0, duplicate_penalty=-0.25),
+        [1, 1, 0, -0.25, -0.5, -0.5],
+    )
+
+
+def test_serving_issuance_handles_ties_at_writer_limit(monkeypatch):
+    from scripts.specrefine import w1_portfolio as replay
+
+    monkeypatch.setattr(replay, "parse_tokens", lambda raw, length: (f"{raw[0]:02}", "CH4"))
+    monkeypatch.setattr(replay, "canonical_key", lambda canonical: canonical)
+    # Key 49 appears before 48, but only ties it on its second draw.
+    ids = np.array([49, *range(47), 48, 49], dtype=np.uint8).reshape(-1, 1)
+    scores = np.array([-3.0, *([-1.0] * 47), -2.0, -2.0])
+    known = {f"{i:02}" for i in range(47)}
+    assert replay.novel_writer_keys((10, ids, scores, known, 6)) == (10, ["49"])
+    assert replay.novel_writer_keys((10, ids, scores, set(), 6)) == (10, ["00", "01", "02", "03", "04", "05"])
+
+
+def test_db_replay_pairs_nll_and_preserves_unscored_query_denominator():
+    from scripts.specrefine.db_replay import rank_pairs
+
+    rows = pl.DataFrame({
+        "qid": [1, 1, 2, 2], "ik14": ["a", "b", "a", "b"], "key": ["a", "b", "a", "b"],
+        "is_true": [True, False, True, False], "sft": [-1., -2., -3., -2.], "v2": [-3., -2., -1., -2.],
+    })
+    result = rank_pairs(rows, "sft", "v2", pl.Series([1, 2, 3]))
+    assert result["queries"] == 3
+    assert result["truth_nll_queries"] == 2
+    assert result["mean_candidate_nll"]["control"] == 2.
+    assert result["candidate_mrr"]["control"] == 0.5
+    assert result["candidate_mrr"]["delta"] == 0.
+
+
+def test_np500_cap_replay_deduplicates_engines_and_counts_unissued_queries(tmp_path, monkeypatch):
+    from casmi import receipt
+    from scripts.specrefine import np500_portfolio as replay
+
+    truth = pl.DataFrame({"qid": [1, 2, 3, 4], "mkey": ["a", "b", "c", "d"]})
+    monkeypatch.setattr(replay, "signed_panel", lambda name, labels: truth)
+    rows = pl.DataFrame({
+        "qid": [1, 1, 2, 3], "arm": ["v4", "cd2", "v5", "alt_v5"],
+        "key": ["a", "a", "b", "c"], "rank": [1, 1, 1, 1],
+    })
+    pools = tmp_path / "capped-pools.parquet"
+
+    def save(data):
+        data.write_parquet(pools)
+        receipt.write(tmp_path / "paired-pools.json", {"outputs": {pools.name: receipt.file_digest(pools)}})
+
+    save(rows)
+    result = replay.read(tmp_path)
+    assert result["fixed"] == {"rows": 1, "hits": 1, "n": 4}
+    assert result["control"] == result["treatment"] == {"rows": 2, "hits": 2, "n": 4}
+    assert result["control_only"] == result["treatment_only"] == 1
+    save(rows.with_columns(pl.when(pl.col("arm") == "alt_v5").then(7).otherwise(pl.col("rank")).alias("rank")))
+    with pytest.raises(ValueError, match="exceeded its production cap"):
+        replay.read(tmp_path)

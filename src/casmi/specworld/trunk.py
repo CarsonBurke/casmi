@@ -13,6 +13,8 @@ from casmi.isoformer.model import MassRoPE
 from casmi.molstore import N_ATOM_FEAT
 from casmi.specworld.contracts import MolBatch, MolState, SpecAnalogBatch, SpecAnalogState, SpecWorldConfig
 
+DEFAULT_CONFIG = SpecWorldConfig()
+
 
 def _mask(x: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
     return torch.where(valid[..., None], x, 0)
@@ -54,7 +56,7 @@ class _AttentionBlock(nn.Module):
 class MolTrunk(nn.Module):
     """Encode each cached graph independently of spectrum, rival order and provenance."""
 
-    def __init__(self, cfg: SpecWorldConfig = SpecWorldConfig(), *, atom_dim: int = N_ATOM_FEAT):
+    def __init__(self, cfg: SpecWorldConfig = DEFAULT_CONFIG, *, atom_dim: int = N_ATOM_FEAT):
         super().__init__()
         self.cfg = cfg
         d = cfg.d_model
@@ -71,9 +73,12 @@ class MolTrunk(nn.Module):
         batch.validate()
         b, k, a = batch.atom_mask.shape
         d = self.cfg.d_model
+        if batch.wl_hash.size(-1) != self.cfg.wl_radii:
+            raise ValueError("WL hash width must match wl_radii")
         if batch.atom_feat.shape[-1] != self.atom_proj.in_features:
             raise ValueError("wrong number of cached atom features")
-        valid = batch.atom_mask & batch.cand_valid[..., None]
+        cand_valid = batch.cand_valid & batch.atom_mask.any(-1)
+        valid = batch.atom_mask & cand_valid[..., None]
         flat_mask = valid.reshape(b * k, a)
         atom = _mask(batch.atom_feat, valid).flatten(0, 1)
         x = self.atom_proj(atom.to(self.atom_proj.weight.dtype))
@@ -92,7 +97,7 @@ class MolTrunk(nn.Module):
             query[:, None], keys[:, None], values[:, None], attn_mask=flat_mask[:, None, None, :],
         ).squeeze(1).unflatten(0, (b, k))
         slots = slots + self.slot_global(h_mol).unsqueeze(-2)
-        slots = _mask(slots, valid.any(-1)[..., None])
+        slots = _mask(slots, cand_valid[..., None])
 
         h_frag = frag_valid = None
         if batch.frag_mask is not None:
@@ -102,7 +107,7 @@ class MolTrunk(nn.Module):
                 frag_valid = frag_valid & batch.frag_valid
             pooled = torch.matmul(membership.to(h_atom.dtype), h_atom)
             h_frag = _mask(pooled / membership.sum(-1, keepdim=True).clamp_min(1), frag_valid)
-        return MolState(h_atom, h_mol, slots, valid, batch.cand_valid, batch.formula_id,
+        return MolState(h_atom, h_mol, slots, valid, cand_valid, batch.formula_id,
                         batch.wl_hash, h_frag, frag_valid)
 
 
@@ -134,13 +139,15 @@ def _align_peaks(batch: SpecAnalogBatch, pmz: torch.Tensor) -> tuple[torch.Tenso
 class SpecAnalogTrunk(nn.Module):
     """Encode ragged multi-scan evidence with mass-relative attention and analog cues."""
 
-    def __init__(self, cfg: SpecWorldConfig = SpecWorldConfig(), *, n_adducts: int = 128):
+    def __init__(self, cfg: SpecWorldConfig = DEFAULT_CONFIG, *, n_adducts: int = 128):
         super().__init__()
         self.cfg = cfg
         d = cfg.d_model
         self.peak_proj = nn.Linear(10, d)
         self.adduct = nn.Embedding(n_adducts + 1, d, padding_idx=0)
         self.rope = MassRoPE(cfg.n_heads, d // cfg.n_heads)
+        self.register_buffer("loss_heads", torch.arange(cfg.n_heads)[None, :, None, None] % 2 == 1,
+                             persistent=False)
         self.blocks = nn.ModuleList(_AttentionBlock(cfg) for _ in range(cfg.spec_layers))
         self.shift_proj = nn.Linear(4, d, bias=False)
         self.peak_to_atom = nn.Linear(d, cfg.d_slot, bias=False)
@@ -205,9 +212,10 @@ class SpecAnalogTrunk(nn.Module):
         ), dim=-1)
         adduct = (batch.scan_adduct.gather(1, scan) + 1).masked_fill(~batch.peak_valid, 0)
         h = _mask(self.peak_proj(features.to(self.peak_proj.weight.dtype)) + self.adduct(adduct), batch.peak_valid)
-        # RoPE uses signed mass differences channelwise. Absolute neutral loss and
-        # acquisition conditions enter each token, making shifts across scans distinguishable.
-        cos, sin = self.rope.angles(mz)
+        # The odd heads encode relative neutral losses, including across scans
+        # with different precursors. The even heads encode m/z differences.
+        positions = self.rope.angles(torch.cat((mz, pmz - mz), dim=0))
+        cos, sin = (torch.where(self.loss_heads, x[b:], x[:b]) for x in positions)
         for block in self.blocks:
             h = block(h, batch.peak_valid[:, None, None, :], (self.rope, cos, sin))
         h, ev, atom_shift = self._analog_context(batch, h, pmz, weights)
