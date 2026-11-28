@@ -117,3 +117,11 @@ chemistry, with 1.405 ms/query input collation. The chemistry and exact-key
 read waits on CPU admission. [Experiment record](../experiments/2026-11-27_specworld_gen-v3.md)
 
 Failure locus: implementation (the measured shared-card training path fell short of the GPU activity target).
+
+The locked chemistry read reached 5/768 raw and 10/768 projected exact keys
+in the full-condition arm. Projection raised formula-valid draw yield from
+5.05% to 99.85%. It added 65.79 ms/query to an 8.15 ms raw path. The
+donor-graph arm gained five and lost four projected exact hits on the 452
+donor-covered owners compared with spectrum plus posterior. [Locked record](../experiments/2026-11-27_specworld_gen-v3.md)
+
+Failure locus: implementation (raw argmax disconnected most draws, and bounded chemical repair dominated latency).

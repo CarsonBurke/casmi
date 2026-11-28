@@ -3,7 +3,7 @@ date: 2026-11-27
 line: specworld
 arm: gen-v3
 status: running
-result: Reached registered plateau at 48,800 updates and 13.189 signed owner passes with 0.279521 held denoising loss. The locked 768-owner K16 tape is complete at 3.687 ms neural per full-condition query. Chemistry and exact-key reads are queued.
+result: On 768 locked K16 owners, exact-key reach rose from 0/768 projected with formula alone to 10/768 with all evidence. The full arm reached 5/768 raw, with 5.05% raw and 99.85% projected formula validity and 73.93 ms total per query on the 5090 plus CPU path.
 topics: generation, architecture, training-recipe, writer, eval-protocol
 scratch: data/tmp/specworld_gen_v3_20261127
 ---
@@ -119,3 +119,18 @@ The first locked attempt `28480` stopped before any generation or label join bec
 The second attempt of `28480` stopped on its existing empty output directory. A fresh output path let `28484` publish the exact registered dose. Its four compact FP32 tapes occupy 507 MiB. `data/tmp/specworld_gen_v3_20261127/locked-sample/decode.json` binds the selected checkpoint, original Gate-1 ledger, 768 role rows and all four score arrays. It took 29 s wall, 33 CPU-s, 2.6 GiB peak anon and 1.2 GiB peak external VRAM. The full-condition RTX 5090 path averaged 3.687 ms/query for upload, evidence, three denoising passes and download, with another 1.405 ms/query for signed input collation. Formula certification and exact-key recall are pending admitted CPU job `28488`. Its initial queue wait coincided with a global single-run lease from job `28303`.
 
 Signed scaffold read `28504` depends on successful `28488` and uses the same locked tape and physical donor identities. Both CPU jobs remain admitted through the shared scheduler. The outer rollout exporter remains locked to the completed same-checkpoint development receipt and H2 stays sealed.
+
+### 2026-11-28: locked K16 development results
+
+CPU job `28488` read all 49,152 frozen draws on the registered 768-owner panel. Exact metrics count a matching normalized key once per owner. Formula-valid rates use all 12,288 attempted draws per arm. The three spectral arms share the same signed donor peak and shift inputs. Neural time includes upload, evidence, sampling and download. The total includes 1.41 ms/query signed collation and serial chemistry. Projection time is incremental to raw certification.
+
+| Evidence | Raw exact / 768 | Projected exact / 768 | Raw formula-valid | Projected formula-valid | Neural ms/query | Raw certification ms/query | Incremental projection ms/query | Raw total ms/query | Projected total ms/query |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Formula | 0 | 0 | 1.86% | 99.60% | 1.26 | 2.11 | 79.09 | 4.78 | 83.87 |
+| Spectrum | 2 | 4 | 3.21% | 99.57% | 3.69 | 2.90 | 66.96 | 8.00 | 74.96 |
+| Spectrum + posterior | 6 | 9 | 4.66% | 99.81% | 3.67 | 2.93 | 64.60 | 8.01 | 72.60 |
+| Spectrum + posterior + donor graph bridge | 5 | 10 | 5.05% | 99.85% | 3.69 | 3.05 | 65.79 | 8.15 | 73.93 |
+
+The full arm averaged 0.74 raw and 15.85 projected distinct valid keys per owner. Raw argmax disconnected 8,632/12,288 draws. Projection abstained on 19 capacity/connectivity cases and had zero timeouts. Across the 452 donor-covered owners, adding donor graphs gained five and lost four projected exact hits relative to the posterior-only arm. It gained zero and lost one raw exact hit. The net one-hit difference gives limited evidence for an incremental donor graph gain on this panel. The full arm's projected latency exceeded the 10 ms target, with 219.58 ms at p95. The fit averaged 179 s per owner pass and the final segment measured 37.91 ms warm wall, 16.50 ms CUDA and 20.60% job-attributed GPU activity over 2,877 shared-card samples. The 70% GPU activity target remained unmet.
+
+The signed report `data/tmp/specworld_gen_v3_20261127/locked-read/development.json` has SHA-256 `ab23949b62f91d32be0bbda8d02aeb124a48280585af4643b17fffe6a024ce0d` and binds the chemistry code and per-owner and per-draw parquets. The read consumed 262.04 CPU-s and peaked at 3.05 GiB anon. The AR control can join `queries.parquet` on owner. The scaffold audit remains a separate dependent read. Outer blind panels and H2 remained sealed for this comparison.
