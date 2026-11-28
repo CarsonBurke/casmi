@@ -163,6 +163,30 @@ def test_paired_w1_gate_requires_the_frozen_physical_drawings():
         paired_w1_gate(rows, queries, sample.with_columns(pl.col("row") + 1))
 
 
+def test_full_tape_counts_fitted_and_withheld_owners_once(monkeypatch):
+    from scripts.specworld import pack_analog_delta_full as pack
+    from scripts.specworld.fit_analog_delta_quarter import dose_report
+
+    monkeypatch.setattr(pack, "V4_EPOCH_OWNERS", 8)
+    parts = [{
+        "fold": i, "first": 0, "stop": 2, "format": pack.FULL_NEAR_FORMAT, "shape": {"owners": 2},
+        "fit": "signed", "near_roster": {"digest": i}, "near_validation": "held", "roster": "root",
+        "pools": ["catalogue", "writer", "edits"], "forbidden_components": [7],
+        "owners": [2 * i, 2 * i + 1], "withheld": [],
+    } for i in range(4)]
+    parts[0].update(owners=[0], withheld=[1])
+    fitted, withheld = pack.fold_inventory(parts)
+    assert fitted == [0, 2, 3, 4, 5, 6, 7]
+    assert withheld == [1]
+    spec = {"owners": fitted, "counts": {"live_peaks": 12, "live_births": 3, "live_candidates": 17}}
+    report = dose_report(spec, 3, 4, [2., 1.5, 1.])
+    assert report["optimizer_steps"] == 12 and report["owner_visits"] == 21 and report["tokens_seen"] == 45
+    assert report["held_loss_slope_per_epoch"] == pytest.approx(-.5)
+    parts[1]["owners"] = [1, 3]
+    with pytest.raises(ValueError, match="owner isolation"):
+        pack.fold_inventory(parts)
+
+
 def test_projected_shifts_stay_on_native_peak_axis():
     from scripts.specworld.analog_delta_geometry import project_shifts
 
