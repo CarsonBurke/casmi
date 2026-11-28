@@ -23,7 +23,7 @@ from casmi.specworld.training import BucketStep, FitThroughput, training_device
 from casmi.training import EMA
 from scripts.forward_v3.train import CE_MISSING, SEED, WINDOW, verify_update_counts
 from scripts.path_ion_full.audit import open_audit
-from scripts.specworld.lattice_batches import LatticeTape, expand_graph
+from scripts.specworld.lattice_batches import LatticeTape, expand_graph, ordered_map
 from scripts.specworld.lattice_capacity import rebucket_replay
 from scripts.specworld.lattice_probe import guarded_probe
 from scripts.specworld.physics_data import REBIND
@@ -96,7 +96,7 @@ def schedule_for(tape, e):
     order = np.random.default_rng(SEED + e).permutation(len(tape))
     if e == 0:
         buckets = tape.steps.bucket[order]
-        warmup = np.concatenate([order[buckets == b][:3] for b in range(len(tape.shapes))])
+        warmup = np.concatenate([order[buckets == b][:2] for b in range(len(tape.shapes))])
         order = np.r_[warmup, order[~np.isin(order, warmup)]]
     return order
 
@@ -109,7 +109,35 @@ def profile_fit_schedule(tape, cycles):
         ids = np.flatnonzero(tape.steps.bucket == i)
         sorted_ids = ids[np.argsort(work[ids], kind="stable")]
         sample.append(sorted_ids[len(ids) // 2])
-    return np.tile(sample, cycles)
+    return np.r_[np.repeat(sample, 2), np.repeat(sample, cycles - 2)]
+
+
+class PinnedIngress:
+    """Reuse two pinned host buffers, with acquisition copies fenced by CUDA events."""
+
+    def __init__(self, tape):
+        capacity = max(shape.layout()[1] for shape in tape.shapes)
+        self.slots = [torch.empty(capacity, dtype=torch.uint8, pin_memory=True) for _ in range(2)]
+        self.finished = [torch.cuda.Event() for _ in self.slots]
+        self.cursor = 0
+        self.used = [False] * len(self.slots)
+
+    def transfer(self, page, batch):
+        slot = self.cursor
+        self.cursor = (slot + 1) % len(self.slots)
+        event = self.finished[slot]
+        if self.used[slot]:
+            event.synchronize()
+        host = self.slots[slot][:page.numel()]
+        host.copy_(page)
+        batch.load(host)
+        event.record()
+        self.used[slot] = True
+
+
+def page_batches(tape, order, workers, *, epoch=None):
+    """Workers decompress pageable buffers and never enter the CUDA runtime."""
+    return ordered_map(lambda i: tape.load(i, epoch=epoch, pin=False), order, workers)
 
 
 class Objective(torch.nn.Module):
@@ -154,18 +182,20 @@ def reader_for(net, tape, device):
 
 
 @torch.no_grad()
-def read_tape(tape, readers, workers, *, device):
+def read_tape(tape, readers, workers, *, device, ingress=None):
     """Retain signed physical instance order; aggregate no candidate scores here."""
     order = np.arange(len(tape))
     offset = np.r_[0, np.cumsum([sh.instances for sh in tape.actual])]
     like = torch.empty((2, int(offset[-1])), dtype=torch.float32, device=device)
-    with torch.no_grad():
-        for idx, bucket, buf in tape.replay(order, workers):
-            n = tape.actual[idx].instances
-            indices = slice(offset[idx], offset[idx + 1])
-            score, signal = readers[bucket](buf)
-            like[0, indices].copy_(score[:n])
-            like[1, indices].copy_(signal[:n])
+    ingress = PinnedIngress(tape) if ingress is None else ingress
+    for idx, bucket, buf in page_batches(tape, order, workers):
+        n = tape.actual[idx].instances
+        indices = slice(offset[idx], offset[idx + 1])
+        reader = readers[bucket]
+        ingress.transfer(buf, reader.batch)
+        score, signal = reader(None)
+        like[0, indices].copy_(score[:n])
+        like[1, indices].copy_(signal[:n])
     read = like.cpu().numpy()
     if not np.isfinite(read).all():
         raise ValueError("lattice replay produced nonfinite scores")
@@ -223,8 +253,11 @@ def fit(args, throughput):
     for shape in tape.shapes:
         fn = compiled(Objective(net, shape, avg), variants=2, fullgraph=True)
         train_calls.append(BucketStep(StaticBatch(shape, device), fn, opt, last, clip=1., ema=ema, pool=lambda: pool))
+    ingress = PinnedIngress(tape)
     probe_calls = None if probe is None else reader_for(net, probe, device)
+    probe_ingress = None if probe is None else PinnedIngress(probe)
     events = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(WINDOW)]
+    window = 8 if args.profile else WINDOW
     schedule, epoch_draws, warm_windows, history = [], [], [], []
     warm_buckets = [[] for _ in tape.shapes]
     stale, step, best, best_epoch = 0, 0, math.inf, 0
@@ -241,7 +274,7 @@ def fit(args, throughput):
             left, draws, ready, count_edges = 0, 0, [], 0
             window_start = loader_start = time.monotonic()
             loader = 0.
-            for k, (idx, bucket, buf) in enumerate(tape.replay(order, args.workers, epoch=e)):
+            for k, (idx, bucket, buf) in enumerate(page_batches(tape, order, args.workers, epoch=e)):
                 loader += time.monotonic() - loader_start
                 if order[k] != idx:
                     raise ValueError("lattice replay moved a sealed physical tile")
@@ -252,13 +285,17 @@ def fit(args, throughput):
                 lr.fill_(LR * min(1., (step + 1) / max(1, steps // 4)))
                 begin, end = events[len(ready) - 1]
                 begin.record()
-                call(buf)
+                ingress.transfer(buf, call.batch)
+                call(None)
                 totals.add_(last)
                 end.record()
+                if call.calls == call.warmup and all(c.graph is None for c in train_calls):
+                    torch.cuda.synchronize()
+                    torch.cuda.empty_cache()
                 left += tape.actual[idx].instances
                 count_edges += tape.actual[idx].edges
                 step += 1
-                if len(ready) < WINDOW and k + 1 < len(order):
+                if len(ready) < window and k + 1 < len(order):
                     loader_start = time.monotonic()
                     continue
                 nll, count, nll_informative, signal, ce, gate, ns, edge = totals.tolist()
@@ -278,7 +315,9 @@ def fit(args, throughput):
                        "signal_tic": signal / count, "mean_gate": gate / ns,
                        "match_edges": int(edge), "wall_ms": 1000 * wall / len(ready),
                        "cuda_ms": cuda_ms / len(ready), "loader_ms": 1000 * loader / len(ready),
-                       "captured": reused}
+                       "captured": reused,
+                       "warm_bucket_ms": {str(b): float(np.mean(sample[-32:]))
+                                          for b, sample in enumerate(warm_buckets) if sample}}
                 print(json.dumps(row), flush=True)
                 log.write(json.dumps(row) + "\n")
                 log.flush()
@@ -294,7 +333,7 @@ def fit(args, throughput):
             if probe is None:
                 continue
             with ema.applied():
-                ll = read_tape(probe, probe_calls, args.workers, device=device)[0]
+                ll = read_tape(probe, probe_calls, args.workers, device=device, ingress=probe_ingress)[0]
                 score = -float(ll.mean(dtype=np.float64))
                 improved = score < best - PLATEAU_DELTA
                 if improved:
