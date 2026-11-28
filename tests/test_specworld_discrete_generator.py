@@ -89,11 +89,13 @@ def test_discrete_editor_issues_an_off_menu_ring_into_joint_scoring():
     from casmi.specworld.discrete_editor import DiscreteDonors, DiscreteSpecWorldGenerator
     from casmi.specworld.editor_graph import build_editor_actions, pack_proposal, product_formula
     from casmi.specworld.model import DiscreteStructureInputs, SpecWorld
+    from casmi.specworld.substructure import FrozenSubstructure
 
     cfg = _config()
-    core = _model().eval()
+    core = DiscretePairformer(width=32, pair_width=16, layers=2, triangle_rank=4, spec_dim=32).eval()
+    trunk = FrozenSubstructure(cfg, n_adducts=16).eval().requires_grad_(False)
     generator = DiscreteSpecWorldGenerator(core)
-    world = SpecWorld(cfg, n_adducts=16, physics_width=16, editor=generator)
+    world = SpecWorld(cfg, n_adducts=16, physics_width=16, editor=generator, spec_trunk=trunk)
     _, spectrum, chemistry = _synthetic_inputs(cfg, b=2, k=2)
     drawings = [["CCO", "C=CCCCC"]] * 2
     db, counts = pack_smiles_to_molbatch(drawings, torch.zeros(2, 2, dtype=torch.long).numpy())
@@ -102,16 +104,20 @@ def test_discrete_editor_issues_an_off_menu_ring_into_joint_scoring():
     assert metric_key("C1CCCCC1") not in {move.key for move in build_editor_actions([drawings[0]], formulas[:1])[0]}
     elements, _, bonds, charges = _inputs()
     donors = DiscreteDonors(elements[:, None], bonds[:, None], charges[:, None], charges[:, None])
-    inputs = DiscreteStructureInputs(formulas, [["C2H6O", "C6H12"]] * 2, keys, torch.ones(2, 16), donors)
+    inputs = DiscreteStructureInputs(formulas, [["C2H6O", "C6H12"]] * 2, keys, donors=donors)
 
     def ring_logits(bonds, charges, time, condition):
         charge = torch.nn.functional.one_hot(torch.full_like(charges, 2), 5).float() * 8
         edge = torch.nn.functional.one_hot(_cycle(6).expand_as(bonds), 4).float() * 8
         return charge, edge
 
-    with patch.object(core, "forward", side_effect=ring_logits) as denoise:
+    with (patch.object(core, "forward", side_effect=ring_logits) as denoise,
+          patch.object(trunk, "_encode_query", wraps=trunk._encode_query) as encode,
+          patch.object(trunk, "probabilities", wraps=trunk.probabilities) as posterior):
         out = world(db, spectrum, replace(chemistry, frag_counts=counts), generator_inputs=inputs, editor_trigger=0.)
         assert denoise.call_count == 3
+        assert encode.call_count == posterior.call_count == 1
+        assert posterior.call_args.args[1].shape == (2, 1, 16)
     proposal = out.edits
     assert proposal.valid.sum() == 2
     assert all(product_formula(row[0]) == "C6H12" for row in proposal.smiles)

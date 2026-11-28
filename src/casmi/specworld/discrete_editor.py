@@ -11,6 +11,7 @@ from numba import njit
 from rdkit import rdBase
 from torch import nn
 
+from casmi.chem import ELEMENTS
 from casmi.specworld.contracts import EditProposal, MolState, PhysicsOut, SpecAnalogState
 from casmi.specworld.discrete_generator import MASK_BOND, MASK_CHARGE, DiscretePairformer
 from casmi.specworld.discrete_projection import discrete_graph_readout
@@ -25,6 +26,15 @@ class DiscreteDonors:
     bonds: torch.Tensor
     charges: torch.Tensor
     hydrogens: torch.Tensor
+
+
+def formula_hypothesis_counts(formulas: Sequence[Sequence[str]], cap: int, device: torch.device) -> torch.Tensor:
+    width = min(cap, max(map(len, formulas), default=0))
+    counts = np.zeros((len(formulas), width, len(ELEMENTS)), dtype=np.int32)
+    for qid, menu in enumerate(formulas):
+        for slot, formula in enumerate(menu[:width]):
+            counts[qid, slot] = _formula_slots(formula)[1]
+    return torch.as_tensor(counts, device=device)
 
 
 @njit(cache=True, nogil=True)

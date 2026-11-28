@@ -166,12 +166,12 @@ class SpecAnalogTrunk(nn.Module):
         self.phi = nn.Linear(d, cfg.d_slot, bias=False)
         self.donor_support = False
 
-    def _analog_context(self, batch, h, pmz, weights, adduct):
+    def _analog_context(self, batch, h, pmz, weights, adduct, *, with_analog=True):
         b, p = weights.shape
-        if batch.analog_peak_mz is None or not all(batch.analog_peak_mz.shape[1:]):
+        if not with_analog or batch.analog_peak_mz is None or not all(batch.analog_peak_mz.shape[1:]):
             ev = h.new_zeros((b, p, 4))
             ev[..., 3] = batch.peak_valid
-            if batch.analog_atom_mask is None:
+            if not with_analog or batch.analog_atom_mask is None:
                 return h, ev, None, None
             return h, ev, h.new_zeros(batch.analog_atom_mask.shape), None
 
@@ -212,7 +212,7 @@ class SpecAnalogTrunk(nn.Module):
         atom_shift = (attention * excess[..., None]).sum(-2) / weights.sum(-1).clamp_min(1)[:, None, None]
         return h, ev, atom_shift, donor_support
 
-    def forward(self, batch: SpecAnalogBatch) -> SpecAnalogState:
+    def _encode_query(self, batch: SpecAnalogBatch):
         batch.validate()
         if batch.analog_peak_mz is not None and batch.analog_peak_mz.shape[1] > self.cfg.max_analogs:
             raise ValueError("analog count exceeds the configured budget")
@@ -240,10 +240,19 @@ class SpecAnalogTrunk(nn.Module):
         )
         for block in self.blocks:
             h = block(h, safe_peak[:, None, None, :], (self.rope, cos, sin))
-        h, ev, atom_shift, donor_support = self._analog_context(batch, h, pmz, weights, adduct)
+        return h, pmz, weights, adduct
+
+    def _contextualize(self, batch: SpecAnalogBatch, encoded, *, with_analog=True) -> SpecAnalogState:
+        h, pmz, weights, adduct = encoded
+        h, ev, atom_shift, donor_support = self._analog_context(
+            batch, h, pmz, weights, adduct, with_analog=with_analog,
+        )
         h = _mask(self.norm(h + self.shift_proj(ev.to(h.dtype))), batch.peak_valid)
         query = _pool(h, weights)
         phi = self.phi(h)
-        precursor = batch.scan_pmz[:, 0] if batch.scan_pmz.shape[1] else batch.peak_mz.new_zeros(b)
+        precursor = batch.scan_pmz[:, 0] if batch.scan_pmz.shape[1] else batch.peak_mz.new_zeros(h.shape[0])
         return SpecAnalogState(h, query, phi, ev, batch.peak_valid, batch.peak_mz,
                                batch.peak_intensity, precursor, atom_shift, donor_support)
+
+    def forward(self, batch: SpecAnalogBatch) -> SpecAnalogState:
+        return self._contextualize(batch, self._encode_query(batch))

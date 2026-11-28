@@ -152,11 +152,12 @@ class SpecWorld(nn.Module):
         use_fidelity_head: bool = False,
         use_judge_confidence: bool = False,
         use_tanimoto_confidence: bool = False,
+        spec_trunk: SpecAnalogTrunk | None = None,
     ):
         super().__init__()
         self.cfg = cfg
         self.mol_trunk = MolTrunk(cfg, atom_dim=atom_dim)
-        self.spec_trunk = SpecAnalogTrunk(cfg, n_adducts=n_adducts)
+        self.spec_trunk = SpecAnalogTrunk(cfg, n_adducts=n_adducts) if spec_trunk is None else spec_trunk
         self.physics = HybridFragPhysics(cfg, width=physics_width)
         self.judge = ComplexJudge(cfg, confidence=use_judge_confidence, tanimoto_confidence=use_tanimoto_confidence)
         self.register_load_state_dict_pre_hook(self._restore_confidence_width)
@@ -199,10 +200,13 @@ class SpecWorld(nn.Module):
         analog_mol_batch: MolBatch | None = None,
     ) -> SpecAnalogState:
         """Module 1 multi-scan spectrum + analog-shift encoder (optionally encoding analog graphs)."""
+        return self.spec_trunk(self._attach_analog_atoms(spec_batch, analog_mol_batch))
+
+    def _attach_analog_atoms(self, spec_batch: SpecAnalogBatch, analog_mol_batch: MolBatch | None) -> SpecAnalogBatch:
         if analog_mol_batch is not None and spec_batch.analog_h_atom is None:
             an_state = self.mol_trunk(analog_mol_batch)
             spec_batch = replace(spec_batch, analog_h_atom=an_state.h_atom, analog_atom_mask=an_state.atom_mask)
-        return self.spec_trunk(spec_batch)
+        return spec_batch
 
     def retrieve_slice(
         self,
@@ -364,7 +368,17 @@ class SpecWorld(nn.Module):
 
             ids = joint_formula_ids(generator_inputs.target_formulas, generator_inputs.db_formulas, mol_batch.cand_valid)
             mol_batch = replace(mol_batch, formula_id=ids)
-        spec_state = self.encode_spectrum(spec_batch, analog_mol_batch=analog_mol_batch)
+        bit_query = None
+        if isinstance(generator_inputs, DiscreteStructureInputs):
+            from casmi.specworld.substructure import FrozenSubstructure
+
+            if isinstance(self.spec_trunk, FrozenSubstructure):
+                # The graph branch reads packed donors directly. The frozen spectrum branch was
+                # fitted with measured peak context and has no fitted donor atom projections.
+                peak_batch = replace(spec_batch, analog_h_atom=None, analog_atom_mask=None)
+                bit_query, spec_state = self.spec_trunk.encode(peak_batch, with_analog=True)
+        if bit_query is None:
+            spec_state = self.encode_spectrum(spec_batch, analog_mol_batch=analog_mol_batch)
         mol_state = self.encode_molecules(mol_batch)
 
         cur_mol_batch = mol_batch
@@ -406,7 +420,14 @@ class SpecWorld(nn.Module):
                     elif isinstance(generator_inputs, WholeStructureInputs):
                         evidence = {}
                         if isinstance(generator_inputs, DiscreteStructureInputs):
-                            evidence = {"posterior": generator_inputs.posterior, "donors": generator_inputs.donors}
+                            posterior = generator_inputs.posterior
+                            if posterior is None and bit_query is not None:
+                                from casmi.specworld.discrete_editor import formula_hypothesis_counts
+
+                                counts = formula_hypothesis_counts(generator_inputs.target_formulas,
+                                                                  self.cfg.top_k_gen, bit_query.h_query.device)
+                                posterior = self.spec_trunk.probabilities(bit_query, counts)
+                            evidence = {"posterior": posterior, "donors": generator_inputs.donors}
                         edits = self.editor(
                             spec_state, cur_mol_state, phys_out, target_formulas=generator_inputs.target_formulas,
                             k_gen=self.cfg.top_k_gen, incumbent_keys=generator_inputs.incumbent_keys,
