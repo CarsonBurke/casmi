@@ -294,3 +294,16 @@ peak, and 8.75 GiB VRAM for the 7.7 GiB process peak. The floor is the
 same 128 full-shape updates, same held read and one capture per shape.
 Predict 20–40s of replay, 4–8s held, and 12–85s combined custody,
 loader startup and warm capture, with a four-minute cap.
+
+Job 29489 passed the warm spectral profile. Queue was 641.9s and admitted
+execution 66.0s, 707.9s launch-to-receipt. Custody took 5.99s, warm cache
+capture 28.35s, loader startup 7.56s, replay 11.42s and held scoring 2.37s.
+Loader waits inside replay summed to 0.63s. The run reached 89.20 ms/update
+at 87.0% warm GPU busy (34 samples), projecting 85.6s for the same 960-step
+full pass. Launch-to-result includes setup and teardown. Peak anonymous
+host memory was 4.81 GiB and process VRAM was 7.7 GiB. For the first
+two-pass tranche, job 29522 declares four CPUs, 6.5 GiB host and 8 GiB
+device. At the warm projection, the update floor is about 171 GPU-s.
+The suite controller reattached to that queued job after correcting its
+submission-log argument collision and kept the already submitted fit.
+[Spectral profile](../../data/tmp/np_denovo_20261128/spectral-profile-loader/profile.json)
