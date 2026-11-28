@@ -320,3 +320,25 @@ VRAM and 4.7 GiB anon. Held NLL improved from 0.2164 to 0.1421 across
 the two reads. This qualifies the execution path and continues the
 fit while held NLL improves.
 [First fit tranche](../../data/tmp/np_denovo_20261128/fit-zero/fit.json)
+
+### 2026-11-28 · Clean V5 exact-key control
+
+Join the digest-bound clean offers from job 29494 to the fixed outer
+truth keys, independently of loader profiling. At K16 (128 attempts)
+and K48 (512 attempts), z_np reaches 6/204 and 11/204 respectively,
+with family-bootstrap 95% intervals 0.92–5.59% and 2.51–8.96%. The
+410 certified far-only W1 C3 queries reach 208 and 249, with intervals
+45.87–55.72% and 55.97–65.38%. The join and 5,000 family bootstrap
+draws took 0.27s. These aggregates do not enter checkpoint or arm
+selection. Use signed treatment offers to count gains and losses at
+each K. [Clean exact-key receipt](../../data/tmp/np_denovo_20261128/clean-baseline-read.json)
+
+Admit the NP 36M treatment's first two full passes alongside the
+zero-dose continuation to shorten the critical path to paired reach.
+Its 1,920 updates use the same roster, shapes and schedule as job 29522.
+Use its measured reservation (four CPUs, 6.5 GiB host, 8 GiB VRAM).
+Job 29522 spent 147.2s on the updates, 6.48s on custody, 24.44s on
+capture, 5.92s on worker startup and 7.69s on held scoring. Loading
+the trained 129 MiB decoder is the only additional input. Predict
+190–245s after admission with a six-minute cap. Continue the fixed
+held-loss plateau rule.
