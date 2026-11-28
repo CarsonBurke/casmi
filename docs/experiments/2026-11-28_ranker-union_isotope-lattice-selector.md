@@ -195,3 +195,44 @@ for cached comparisons and exact key reads. Allocate four CPUs,
 and the paired family read. Expect about .9/1.6 GiB anonymous.
 This is a proposal and fixed source-order test, with no learned
 set ranker or release step.
+
+### 2026-11-28 · Sealed V4 production tapes
+
+| Fold | Owners with nonempty menus | Formula rows | CPU-s | Peak anon (GiB) |
+| --- | ---: | ---: | ---: | ---: |
+| 0 | 60941 | 4329335 | 5079.83 | 1.375 |
+| 1 | 59370 | 4480765 | 5609.50 | 1.382 |
+| 2 | 61107 | 4438108 | 5465.71 | 1.918 |
+| 3 | 58982 | 4411524 | 5440.28 | 1.632 |
+
+All 240400 owners have menus. The full tape is 17.66M rows and
+.789 GiB of dense float32 features. Total extraction used
+21595.32 CPU-s (6.00 CPU-hours), 23% above the sample projection.
+The full fold tapes contain 9.4% more rows than projected.
+The longest extraction used 1624 wall seconds. Tape construction
+is a one-time cost independent of tree fitting.
+
+### 2026-11-28 · Extend the first fit to the registered loss plateau
+
+Stock and the first three complements reached the original
+imported 300-tree limit with independent selection NLL still
+improving. The stock NLL at rounds 250, 275 and 300 was
+1.23088, 1.20859 and 1.18952. The stock job used 572.8 CPU-s,
+with 148.11 tree-fit wall seconds and 3.3 GiB anonymous.
+Complements used 467.6–481 CPU-s. The fit refused to publish
+any capped checkpoint, so no held outcome was read. Cancel
+and replace the remaining cap-limited complement.
+
+Keep the same features, training objective, selection NLL,
+30-round patience and tree parameters. Increase the safety
+limit to 2400 rounds, based solely on the independent selection
+curve. The measured rates are about .49/.40 wall seconds and
+1.9/1.6 CPU-s per stock/complement tree, including binning
+amortized over the first 300. Price the worst case at
+4600/3850 CPU-s and 1195/980 wall seconds with observed input
+materialization. Use 5 GiB and four CPUs per fit, with
+1350/1150 wall-second caps. Expect 3.3 GiB stock and 2.8 GiB
+complement anonymous, with a .789/.59 GiB bare feature-matrix
+minimum. The exact registered binning and full-row tree passes
+must be repeated once because the first attempt published no
+checkpoint. Read the held panels only from proven plateau fits.

@@ -20,7 +20,6 @@ from casmi.specworld.formula_selector import FEATURE_NAMES
 from casmi.specworld.union_metrics import _chemistry_weights, _class_weights, _family_grid
 from scripts.editsearch.c3_evolve import _sealed_directory
 from scripts.editsearch.c3_formula_fit_read import (
-    MAX_ROUNDS,
     MODEL_PARAMS,
     PATIENCE,
     _group_lengths,
@@ -40,6 +39,7 @@ FEATURE_FORMAT = "casmi-formula-selector-features-v1"
 FIT_FORMAT = "casmi-formula-selector-fit-v1"
 SCORE_FORMAT = "casmi-formula-selector-score-v1"
 OOF_FORMAT = "casmi-formula-selector-oof-read-v1"
+MAX_ROUNDS = 2400
 FOLDS = tuple(f"fold{i}" for i in range(4))
 HELD_PANELS = {"w1-raw": "w1", "w1-legacy-mass": "w1", "h1-k128": "h1-k128"}
 ROLES = ("qid", "metric_key", "group", "family", "fold")
@@ -336,8 +336,8 @@ def _fit_model(train: pl.DataFrame, select: pl.DataFrame, names: tuple[str, ...]
                    lgb.early_stopping(PATIENCE, first_metric_only=True, verbose=True)],
     )
     wall = monotonic() - start
+    trace = evaluation["independent_selection"]["formula_listwise_nll"]
     if not 0 < model.best_iteration <= MAX_ROUNDS - PATIENCE:
-        trace = evaluation["independent_selection"]["formula_listwise_nll"]
         raise ValueError(f"formula ranker did not plateau: {model.best_iteration=} {len(trace)=} "
                          f"best_nll={min(trace):.8f} last_nll={trace[-1]:.8f} wall_s={wall:.2f}")
     logits = model.predict(dev_matrix, num_threads=threads)
@@ -345,7 +345,7 @@ def _fit_model(train: pl.DataFrame, select: pl.DataFrame, names: tuple[str, ...]
     if not np.isfinite(temperature) or temperature <= 0:
         raise ValueError("invalid independent-selection calibration")
     return model, {name: value for name, value, _ in measure(logits, None)} | {
-        "rounds": model.best_iteration, "temperature": temperature, "selection_calibrated_nll": nll,
+        "rounds": model.best_iteration, "rounds_run": len(trace), "temperature": temperature, "selection_calibrated_nll": nll,
         "fit_covered_competitive": len(train_groups), "selection_covered": len(select_groups),
         "tree_fit_wall_s": wall,
     }
