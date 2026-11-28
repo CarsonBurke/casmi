@@ -266,3 +266,55 @@ def test_relative_null_variance_detaches_reference_and_masks_padded_scores():
     assert right.grad is None
     assert torch.isfinite(wrong.grad).all()
     assert wrong.grad[:, 2].count_nonzero() == 0
+
+
+def test_load_joint_checkpoint_reads_only_strict_trunks():
+    from dataclasses import asdict
+
+    from scripts.specworld.evaluate_stage1 import JOINT_FORMAT, checkpoint_trunks
+
+    mol, spec = MolTrunk(CFG), SpecAnalogTrunk(CFG, n_adducts=2)
+    checkpoint = {
+        "format": JOINT_FORMAT, "config": asdict(CFG), "adduct_vocab": {"positive": 0, "negative": 1},
+        "model": {**{f"mol_trunk.{k}": v for k, v in mol.state_dict().items()},
+                  **{f"spec_trunk.{k}": v for k, v in spec.state_dict().items()},
+                  "judge.unrecognized_downstream_head": torch.ones(1)},
+    }
+    cfg, restored_mol, restored_spec, cosine = checkpoint_trunks(checkpoint)
+    assert cfg == CFG and cosine is None
+    torch.testing.assert_close(restored_mol(molecules()).psi_slots, mol(molecules()).psi_slots)
+    torch.testing.assert_close(restored_spec(spectrum()).phi_query, spec(spectrum()).phi_query)
+    del checkpoint["model"]["mol_trunk.atom_proj.bias"]
+    with pytest.raises(RuntimeError, match="Missing key"):
+        checkpoint_trunks(checkpoint)
+
+
+def test_catalogue_pair_codes_match_packed_disconnected_graph():
+    import numpy as np
+
+    from scripts.specworld.evaluate_stage1 import _fill_catalogue
+
+    feat = np.zeros((1, 4, 9), np.int8)
+    code = np.zeros((1, 4, 4), np.uint8)
+    mask = np.zeros((1, 4), bool)
+    _fill_catalogue(np.array([0]), np.array([0, 4]), np.zeros((4, 9), np.int8),
+                    np.array([0, 2]), np.array([[0, 1], [1, 2]], np.uint8),
+                    np.array([[1], [2]], np.int8), feat, code, mask, True)
+    np.testing.assert_array_equal(code[0], [[0, 7, 12, 102], [7, 0, 8, 102], [12, 8, 0, 102], [102, 102, 102, 0]])
+    assert mask.all()
+
+
+def test_null_covariance_has_no_radial_shrink_gradient():
+    from casmi.specworld.retrieve import null_covariance_penalty
+
+    right = torch.tensor([[2., 1., -1., -torch.inf]], requires_grad=True)
+    wrong = torch.tensor([[.2, .3, -.5, -torch.inf]], requires_grad=True)
+    safe = torch.tensor([[True, True, True, False]])
+    loss, _, _ = null_covariance_penalty(right, wrong, safe)
+    scaled, _, _ = null_covariance_penalty(right * 5, wrong * 0.01, safe)
+    torch.testing.assert_close(loss, scaled)
+    grad, = torch.autograd.grad(loss, wrong)
+    assert grad[0, 3] == 0
+    assert grad[0, :3].norm() > 0
+    assert abs((grad[0, :3] * wrong[0, :3]).sum()) < 1e-6
+    assert right.grad is None

@@ -158,13 +158,14 @@ def fit(args):
         from scripts.specworld.core_v2 import CompetitiveData, CompetitiveStage1, CosineCompetitiveStage1
 
         data_type = CompetitiveData
-        model_type = CosineCompetitiveStage1 if args.arm == "v2b" else CompetitiveStage1
+        model_type = CosineCompetitiveStage1 if args.arm in {"v2b", "v2c"} else CompetitiveStage1
     data = data_type(args.max_scans, args.max_peaks)
     cfg = SpecWorldConfig()
     print(json.dumps({"fit_binding": data.binding, "config": asdict(cfg),
                       "arm": args.arm, "rivals": args.rivals, "perm_weight": args.perm_weight}), flush=True)
     torch.manual_seed(SEED)
-    model = model_type(cfg, len(data.vocab), args.perm_weight).cuda()
+    model_kwargs = {"covariance_only": True} if args.arm == "v2c" else {}
+    model = model_type(cfg, len(data.vocab), args.perm_weight, **model_kwargs).cuda()
     params = list(model.parameters())
     optimizer = torch.optim.AdamW(param_groups(params, model, .02), lr=args.lr, fused=True)
     ema = EMA(params, .996) if args.mode == "train" and not args.probe else None
@@ -238,7 +239,7 @@ def main(argv=None):
         run = sub.add_parser(mode)
         run.add_argument("--out", type=Path, required=True)
         run.add_argument("--batch-size", type=int, default=12)
-        run.add_argument("--arm", choices=("v1", "v2", "v2b"), default="v1")
+        run.add_argument("--arm", choices=("v1", "v2", "v2b", "v2c"), default="v1")
         run.add_argument("--rivals", type=int)
         run.add_argument("--max-scans", type=int, default=4)
         run.add_argument("--max-peaks", type=int, default=96)
@@ -254,12 +255,19 @@ def main(argv=None):
             run.add_argument("--measure", type=int, default=24)
     run = sub.add_parser("eval")
     run.add_argument("--checkpoint", type=Path, required=True)
+    run.add_argument("--max-scans", type=int)
+    run.add_argument("--max-peaks-per-scan", type=int)
+    run.add_argument("--analog-peaks", type=int)
+    run.add_argument("--joint-analogs", choices=("auto", "on", "off"), default="auto",
+                     help="held analog override for older joint checkpoints without input metadata")
     run.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     use_expandable_segments()
     if not os.getenv("MLQ_JOB_ID") or not torch.cuda.is_bf16_supported(including_emulation=False):
         parser.error("SpecWorld Stage 1 requires native BF16 GPU admission through mlq")
     if args.mode == "eval":
+        if any(x is not None and x < 1 for x in (args.max_scans, args.max_peaks_per_scan, args.analog_peaks)):
+            parser.error("joint evaluation scan and peak limits must be positive")
         from scripts.specworld.evaluate_stage1 import evaluate
 
         evaluate(args)
@@ -270,7 +278,7 @@ def main(argv=None):
         args.perm_weight = .25 if args.arm == "v1" else .50
     if args.arm != "v1" and args.rivals < 16:
         parser.error("competitive arms require at least 16 rivals per owner")
-    if args.arm == "v2b" and args.warmup_steps is None:
+    if args.arm in {"v2b", "v2c"} and args.warmup_steps is None:
         args.warmup_steps = 50
     if args.warmup_steps is not None and args.warmup_steps < 1:
         parser.error("--warmup-steps must be positive")

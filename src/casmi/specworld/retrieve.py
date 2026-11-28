@@ -85,6 +85,30 @@ def relative_null_penalty(right, wrong, safe):
     return penalty, real_var, null_var
 
 
+def null_covariance_penalty(right, wrong, safe):
+    """Squared masked Pearson correlation with only the right view detached.
+
+    Differentiating the null norm prevents reduction of the null amplitude alone
+    from lowering the penalty, apart from the numerical epsilon at zero spread.
+    """
+    if right.shape != wrong.shape or right.shape != safe.shape:
+        raise ValueError("right scores, null scores and mask must align")
+    count = safe.sum(-1, keepdim=True).clamp_min(1)
+
+    def center(x):
+        x = x.float()
+        mean = x.masked_fill(~safe, 0).sum(-1, keepdim=True) / count
+        return (x - mean).masked_fill(~safe, 0)
+
+    r, w = center(right.detach()), center(wrong)
+    rnorm2, wnorm2 = r.square().sum(-1), w.square().sum(-1)
+    dot = (r * w).sum(-1)
+    corr2 = dot.square() / (rnorm2.clamp_min(1e-12) * wnorm2.clamp_min(1e-12))
+    active = safe.sum(-1) >= 2
+    penalty = torch.where(active, corr2, 0).sum() / active.sum().clamp_min(1)
+    return penalty, rnorm2 / count[:, 0], wnorm2.detach() / count[:, 0]
+
+
 def peak_weights(spec: SpecAnalogState) -> torch.Tensor:
     """Normalize valid peak weights and return zeros for an empty acquisition."""
     weights = spec.peak_intensity.float().masked_fill(~spec.peak_valid, 0)

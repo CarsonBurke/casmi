@@ -13,6 +13,7 @@ from casmi.neuralms.data import collate_graphs
 from casmi.specworld.contracts import SpecAnalogBatch
 from casmi.specworld.retrieve import (
     CosineSlots,
+    null_covariance_penalty,
     peak_weights,
     relative_null_penalty,
     retrieval_loss,
@@ -161,9 +162,10 @@ class CompetitiveStage1(Stage1):
 class CosineCompetitiveStage1(CompetitiveStage1):
     """Score unit directions while keeping the signed competitive and null roles fixed."""
 
-    def __init__(self, cfg, n_adducts, perm_weight):
+    def __init__(self, cfg, n_adducts, perm_weight, *, covariance_only=False):
         super().__init__(cfg, n_adducts, perm_weight)
         self.cosine = CosineSlots()
+        self.null_penalty = null_covariance_penalty if covariance_only else relative_null_penalty
 
     def forward(self, atom, bond, atom_mask, candidate, analog, donor, safe, *inputs):
         raw_phi, peak_valid, weights, raw_slots = self.encode_roles(atom, bond, atom_mask, candidate, analog, *inputs)
@@ -173,7 +175,7 @@ class CosineCompetitiveStage1(CompetitiveStage1):
         wrong = score_slots(phi[donor], weights[donor], slots, scale=scale)
         truth = torch.zeros(len(candidate), dtype=torch.long, device=atom.device)
         rank = F.cross_entropy(right, truth)
-        anti, right_var, null_var = relative_null_penalty(right, wrong, safe)
+        anti, right_var, null_var = self.null_penalty(right, wrong, safe)
         raw_phi_norm = raw_phi.detach().float().norm(dim=-1).masked_fill(~peak_valid, 0)
         diagnostics = torch.stack((
             scale, right_var.mean().sqrt(), null_var.mean().sqrt(),

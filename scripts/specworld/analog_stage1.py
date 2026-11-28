@@ -24,22 +24,22 @@ ANALOG_PEAKS = 96
 
 
 class AnalogSpectra:
-    def __init__(self, store):
-        self.store = store
+    def __init__(self, store, max_peaks=ANALOG_PEAKS):
+        self.store, self.max_peaks = store, max_peaks
         self.peaks = lru_cache(maxsize=8192)(self._peaks)
 
     def _peaks(self, sid):
         mz, it = self.store.peaks(sid)
         live = np.isfinite(mz) & np.isfinite(it) & (mz > 0) & (it > 0)
         mz, it = mz[live], it[live]
-        if len(mz) > ANALOG_PEAKS:
-            hi = np.argpartition(it, -ANALOG_PEAKS)[-ANALOG_PEAKS:]
+        if len(mz) > self.max_peaks:
+            hi = np.argpartition(it, -self.max_peaks)[-self.max_peaks:]
             mz, it = mz[hi], it[hi]
         return mz.astype(np.float32), np.sqrt(it)
 
     def batch(self, scan_rows, vocab):
         b, n = scan_rows.shape
-        mz = np.zeros((b, n, ANALOG_PEAKS), dtype=np.float32)
+        mz = np.zeros((b, n, self.max_peaks), dtype=np.float32)
         it = np.zeros_like(mz)
         pmz = np.zeros((b, n), np.float32)
         valid = scan_rows >= 0
@@ -206,9 +206,10 @@ class FitAnalogs:
 class HeldAnalogs:
     """Read signed acquisition-bound Flash donors for every held right or permuted lane."""
 
-    def __init__(self, data, held_keys, panels, inputs):
+    def __init__(self, data, held_keys, panels, inputs, *, max_peaks=ANALOG_PEAKS, max_analogs=L):
         self.donors = DonorBank(data, held_keys)
-        self.spectra = AnalogSpectra(self.donors.store)
+        self.spectra = AnalogSpectra(self.donors.store, max_peaks)
+        self.max_analogs = max_analogs
         self.graph = GraphStore(data / PACK)
         self.lanes = {}
         for name, panel in panels.items():
@@ -226,7 +227,7 @@ class HeldAnalogs:
                         continue
                     seen.add(donor.key)
                     chosen.append((donor.packed_row, donor.scan))
-                    if len(chosen) == L:
+                    if len(chosen) == self.max_analogs:
                         break
                 rows[int(qid)] = chosen
             self.lanes[name] = rows
@@ -234,11 +235,11 @@ class HeldAnalogs:
             inputs.bind(path)
         self.binding = {str(name): {
             "with_donor": sum(bool(x) for x in rows.values()),
-            "with_eight": sum(len(x) == L for x in rows.values()),
+            "with_eight": sum(len(x) >= 8 for x in rows.values()),
         } for name, rows in self.lanes.items()}
 
     def batch(self, contexts, vocab):
-        rows = np.full((len(contexts), L), -1, np.int64)
+        rows = np.full((len(contexts), self.max_analogs), -1, np.int64)
         scans = np.full_like(rows, -1)
         for i, (lane, qid) in enumerate(contexts):
             pairs = self.lanes[lane].get(int(qid), ())
