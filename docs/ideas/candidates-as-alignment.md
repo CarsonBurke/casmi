@@ -119,3 +119,18 @@ truths before the set ranker can compare structures. The observed menu
 keeps most exact formulas. The read compares complete selector recipes and
 leaves the isolated contributions of isotope and fragment TIC unresolved.
 [Selector experiment](../experiments/2026-11-28_ranker-union_isotope-lattice-selector.md).
+
+### 2026-11-28: Keep five plausible formulas in one exact-key slate
+
+The stock MS2 posterior reaches .981 formula top five on H1, .928 on
+W1 disjoint and .862 on NP500. At fixed K128, Top5 V7 gains .022
+[.008,.043] in chemistry-weighted W1 recall and .040 [.020,.060]
+on NP500 against Top3. The matched legacy-first V7 comparison changes
+by −.008 [−.025,.016] on chemistry-weighted W1 and −.058
+[−.105,−.014] on H1.
+
+Failure locus: inputs and cost. A fixed allocation of candidate slots
+can discard targets whose formulas are present. The exact paired Physics
+tape exceeds the registered compute budget. The measured comparisons
+leave learned joint ordering open.
+[Five-formula experiment](../experiments/2026-11-28_ranker-union_latent-formula-top5.md).
