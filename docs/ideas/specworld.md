@@ -278,3 +278,14 @@ permutation MRR and .16905 median rho.
 Failure locus: inputs. The learned residual's structure specificity
 did not carry across H1 and the wrong-spectrum test. Keep Physics-v5
 and Forward-v4.0 and park the lattice branch.
+### 2026-11-28: All-query Writer V5 issuance cost
+
+The stock proposal writer issued 6,400 novel keys on a fixed
+400-query W1 capacity workload in 259.94 s on the FP16 5090
+proxy. Canonicalization and novelty accounted for 181.11 s.
+This prices the proposal path independently of DB rescoring
+and holds truth labels closed.
+[Issuance record](../experiments/2026-11-28_kaggle_v5-wide-issuance.md)
+
+Failure locus: data. The stock checkpoint remains blocked by the
+strict V4 ancestry audit. Physical T4 timing is pending.

@@ -53,6 +53,14 @@ scans, signed donors and the existing 24-query parity roster. The
 same-hardware benchmark arms read the same fixture with separate
 archived and current source roots. All packed truth flags are false.
 
+`runtime/v5-issuance/` contains the 400-query Writer V5 timing
+fixture and proof. `route.parquet` requests the existing W1 wide
+bag roster. `5090/v5-issued.parquet` has 6,400 novelty-filtered
+offers (176,071 bytes) from `kaggle/writer/c3_v7_infer.py
+--v5-issue-cap 16`. Its paired JSON contains phase times and input
+digests. The tape is a runtime witness under the shipped writer's
+ancestry. [Issuance record](experiments/2026-11-28_kaggle_v5-wide-issuance.md)
+
 ## SpecWorld supervised generator
 
 `data/tmp/specworld_generator_20261127/prepared/` (1.7 MiB) is the per-query action ledger built by

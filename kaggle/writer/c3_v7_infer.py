@@ -148,6 +148,38 @@ def _blind_shelf_menus(
     return top3_f, seeds_by_qf, donors_by_q, top_db
 
 
+def _known_incumbent_keys(parent_df: pl.DataFrame, all_gen: pl.DataFrame, workers: int) -> pl.DataFrame:
+    from casmi.chem import keys_sharing
+
+    p_uniq = parent_df.filter(pl.col("smiles").is_not_null()).select(pl.col("qid").cast(pl.Int64), "smiles").unique()
+    inc_keys = keys_sharing(
+        p_uniq["smiles"].to_list(), all_gen["smiles"].to_list(), workers,
+        groups=p_uniq["qid"].to_numpy(), target_groups=all_gen["qid"].to_numpy(),
+    ).astype(str)
+    return p_uniq.select("qid", key=pl.Series(inc_keys)).filter(pl.col("key") != "").unique()
+
+
+def _novel(df: pl.DataFrame, scol: str, cap: int, tag: str, count_col: str, known_inc: pl.DataFrame) -> pl.DataFrame:
+    if df.is_empty():
+        empty_schema: dict[str, pl.DataType] = {
+            "qid": pl.Int64, "key": pl.String, "smiles": pl.String, "formula": pl.String,
+            scol: pl.Float64 if scol != count_col else pl.Int64,
+        }
+        if count_col not in empty_schema:
+            empty_schema[count_col] = pl.Int64
+        empty_schema[f"r_{tag}"] = pl.Int32
+        return pl.DataFrame(schema=empty_schema)
+    return (
+        df.with_columns(pl.col("qid").cast(pl.Int64))
+        .rename({"ik14": "key"})
+        .join(known_inc, on=["qid", "key"], how="anti")
+        .sort(["qid", scol, "key"], descending=[False, True, False])
+        .unique(["qid", "key"], keep="first", maintain_order=True)
+        .with_columns(pl.col("key").cum_count().over("qid").cast(pl.Int32).alias(f"r_{tag}"))
+        .filter(pl.col(f"r_{tag}") <= cap)
+    )
+
+
 def infer_v7(
     *,
     test: Path,
@@ -165,12 +197,15 @@ def infer_v7(
     force_fp16: bool = False,
     allocator_gib: float = 13.5,
     alternate_v5_ckpt: Path | None = None,
+    v5_issue_cap: int | None = None,
 ) -> dict:
-    """Run live C3. An alternate decoder saves paired sampling tapes for offline replay."""
+    """Run live C3, issue V5-only candidates, or save an alternate decoder tape."""
     import torch
 
     import casmi.device as precision
 
+    if v5_issue_cap is not None and (not 1 <= v5_issue_cap <= 48 or alternate_v5_ckpt is not None):
+        raise ValueError("V5 issuance requires a cap from 1 to 48 and one checkpoint")
     if pool_name not in POOL_BUDGETS:
         raise ValueError(f"unknown active-v7 pool: {pool_name} (expected {list(POOL_BUDGETS)})")
     cap_v4, cap_v5, cap_cd2, max_w = POOL_BUDGETS[pool_name]
@@ -187,7 +222,7 @@ def infer_v7(
     from casmi.aligned.score import Candidates, ListReader, plan, write_candidates
     from casmi.aligned.wdata import fill_analog_slots, hypothesis_rows
     from casmi.aligned.writer import N_ELEMENTS, Writer, c_feat_dim, config_of, context_len, evidence_fields
-    from casmi.chem import ELEMENT_MASSES, ELEMENTS, hill, keys_sharing
+    from casmi.chem import ELEMENT_MASSES, ELEMENTS, hill
     from casmi.cuda_graph import use_expandable_segments
     from casmi.inverse.annotate import formula_counts
     from casmi.spectra import SpectrumStore
@@ -212,8 +247,8 @@ def infer_v7(
     q_df = pl.read_parquet(route).select(pl.col("qid").cast(pl.UInt32), "spectra", pl.col("p_absent").cast(pl.Float64)).sort("qid")
     qids = q_df["qid"].to_list()
     if not qids:
-        if alternate_v5_ckpt is not None:
-            raise ValueError("a paired replay requires a nonempty frozen route")
+        if alternate_v5_ckpt is not None or v5_issue_cap is not None:
+            raise ValueError("writer replay requires a nonempty frozen route")
         empty = pl.DataFrame(schema={"qid": pl.UInt32, "key": pl.String, "smiles": pl.String, "formula": pl.String})
         empty.write_parquet(out / "features.parquet")
         proof = receipt.receipt(
@@ -327,7 +362,7 @@ def infer_v7(
                 s_triples.append(sl)
             return sf, sk, s_triples
 
-        v4_f, v4_k, v4_st = _slice_plan(top3_k128)
+        v4_f, v4_k, v4_st = _slice_plan(top3_k128) if v5_issue_cap is None else ([], [], [])
         v5_f, v5_k, v5_st = _slice_plan(top3_fh_slot3)
         uniq_triples = sorted({t for sl in (v4_st + v5_st) for row in sl for t in row})
         t_to_id = {t: i for i, t in enumerate(uniq_triples)}
@@ -366,12 +401,47 @@ def infer_v7(
             [formula_counts(fl) for fl in v5_f], v5_k,
             [[[t_to_id[t] for t in row] for row in sl] for sl in v5_st], db_bank, seed_cands,
         )
-        v5_ids, v5_sc, _, rep_v5 = _decode_slices(
+        v5_ids, v5_sc, done_v5, rep_v5 = _decode_slices(
             model_v5, *v5_plan, draws_per_slice=WAVE_WIDTH, q_batch=Q_BATCH, tag="v7_live_v5",
         )
         del model_v5
         gc.collect()
         torch.cuda.empty_cache()
+
+        if v5_issue_cap is not None:
+            t_canon = time.monotonic()
+            [unique_v5], resolved, _ = _resolve_unique_draws([v5_ids], vocab.tokens, workers)
+            _, rows = _assemble_arm(qids_arr, ["AAAAAAAAAAAAAA"] * len(qids), unique_v5, v5_sc, resolved)
+            schema = {
+                "qid": pl.Int64, "ik14": pl.String, "smiles": pl.String, "formula": pl.String,
+                "gen_score": pl.Float64, "draw_count": pl.Int64,
+            }
+            generated_v5 = pl.DataFrame(rows, schema=schema, orient="row")
+            known = _known_incumbent_keys(parent_df, generated_v5, workers) if rows else pl.DataFrame()
+            issued = _novel(generated_v5, "gen_score", v5_issue_cap, "v5", "draw_count", known)
+            output = out / "v5-issued.parquet"
+            issued.write_parquet(output)
+            proof = receipt.receipt(
+                {"route": route, "ranked": ranked, "v5_ckpt": v5_ckpt, "bank": bank / META,
+                 "formula_index": [formula_index_dir / name for name in ("group_mass.npy", "group_formula.npy")],
+                 "seed_teacher": teacher / "ema_16477.pt" if teacher.is_dir() else teacher,
+                 "spectra_store": [spectra_store.path / name for name in (
+                     "adducts.txt", "ce.npy", "intensity.npy", "meta.parquet", "mz.npy", "peak_off.npy",
+                 )],
+                 "code": Path(__file__)},
+                {
+                    "format": "casmi-v5-issue-v1", "queries": len(qids), "rows": issued.height,
+                    "queries_with_offers": issued["qid"].n_unique(), "cap": v5_issue_cap,
+                    "force_fp16": force_fp16, "draws": int(v5_sc.size), "completion": float(done_v5.mean()),
+                    "timings": timings | {"decode_s": rep_v5["seconds"],
+                                           "canonical_issue_s": time.monotonic() - t_canon},
+                    "slices_s": rep_v5["slices"], "wall_s": time.monotonic() - started,
+                    "allocator_peak_gib": torch.cuda.max_memory_reserved() / 2**30, "usage": scope.report(),
+                },
+            )
+            proof["outputs"] = {output.name: receipt.file_digest(output)}
+            receipt.write(out / "writer-inference.json", proof)
+            return proof["config"]
 
         if alternate_v5_ckpt is not None:
             alternative, alt_meta = _load_writer_ckpt(alternate_v5_ckpt, device)
@@ -580,36 +650,11 @@ def infer_v7(
         if all_gen.is_empty():
             return _write_empty()
 
-        p_uniq = parent_df.filter(pl.col("smiles").is_not_null()).select(pl.col("qid").cast(pl.Int64), "smiles").unique()
-        inc_keys = keys_sharing(
-            p_uniq["smiles"].to_list(), all_gen["smiles"].to_list(), workers,
-            groups=p_uniq["qid"].to_numpy(), target_groups=all_gen["qid"].to_numpy(),
-        ).astype(str)
-        known_inc = p_uniq.select("qid", key=pl.Series(inc_keys)).filter(pl.col("key") != "").unique()
+        known_inc = _known_incumbent_keys(parent_df, all_gen, workers)
 
-        def _novel(df: pl.DataFrame, scol: str, cap: int, tag: str, count_col: str) -> pl.DataFrame:
-            if df.is_empty():
-                empty_schema: dict[str, pl.DataType] = {
-                    "qid": pl.Int64, "key": pl.String, "smiles": pl.String, "formula": pl.String,
-                    scol: pl.Float64 if scol != count_col else pl.Int64,
-                    f"r_{tag}": pl.Int32,
-                }
-                if count_col not in empty_schema:
-                    empty_schema[count_col] = pl.Int64
-                return pl.DataFrame(schema=empty_schema)
-            return (
-                df.with_columns(pl.col("qid").cast(pl.Int64))
-                .rename({"ik14": "key"})
-                .join(known_inc, on=["qid", "key"], how="anti")
-                .sort(["qid", scol, "key"], descending=[False, True, False])
-                .unique(["qid", "key"], keep="first", maintain_order=True)
-                .with_columns(pl.col("key").cum_count().over("qid").cast(pl.Int32).alias(f"r_{tag}"))
-                .filter(pl.col(f"r_{tag}") <= cap)
-            )
-
-        n4 = _novel(v4_df, "gen_score", cap_v4, "v4", "draw_count")
-        n5 = _novel(v5_df, "gen_score", cap_v5, "v5", "draw_count")
-        nc = _novel(cd_df, "draws", cap_cd2, "cd2", "draws")
+        n4 = _novel(v4_df, "gen_score", cap_v4, "v4", "draw_count", known_inc)
+        n5 = _novel(v5_df, "gen_score", cap_v5, "v5", "draw_count", known_inc)
+        nc = _novel(cd_df, "draws", cap_cd2, "cd2", "draws", known_inc)
 
         u_rows = (
             pl.concat([
@@ -744,6 +789,7 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--force-fp16", action="store_true")
     ap.add_argument("--allocator-gib", type=float, default=13.5)
+    ap.add_argument("--v5-issue-cap", type=int, help="issue up to this many V5-only novel keys per query")
     args = ap.parse_args()
     res = infer_v7(**vars(args))
     print(json.dumps(res, indent=2), flush=True)

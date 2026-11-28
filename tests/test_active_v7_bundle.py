@@ -338,6 +338,25 @@ def test_c3_v7_precomputed_stage2_db_tops_reuse_and_fallback():
     assert _extract_precomputed_db_tops(bad, [1, 2]) is None
 
 
+def test_c3_v7_novelty_filters_before_issuance_cap():
+    from c3_v7_infer import _novel
+
+    generated = pl.DataFrame({
+        "qid": [1, 1, 1, 2],
+        "ik14": ["known", "lower", "higher", "known"],
+        "smiles": ["CO", "CC", "CN", "CO"],
+        "formula": ["CH4O", "C2H6", "CH5N", "CH4O"],
+        "gen_score": [10.0, 1.0, 2.0, 3.0],
+        "draw_count": [8, 1, 2, 4],
+    })
+    incumbent = pl.DataFrame({"qid": [1], "key": ["known"]})
+
+    issued = _novel(generated, "gen_score", 1, "v5", "draw_count", incumbent)
+
+    assert issued.select("qid", "key", "r_v5").rows() == [(1, "higher", 1), (2, "known", 1)]
+    assert _novel(generated.head(0), "gen_score", 1, "v5", "draw_count", incumbent).schema == issued.schema
+
+
 def test_packed_run_sdpa_bucketed_chunked_exact_parity_and_padding_skip():
     import torch
     import torch.nn.functional as F
