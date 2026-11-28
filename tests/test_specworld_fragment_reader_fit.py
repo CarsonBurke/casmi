@@ -1,0 +1,63 @@
+from dataclasses import replace
+from types import SimpleNamespace
+
+import numpy as np
+from test_e2s_kpack import packed, ragged_of, setup  # noqa: F401
+from test_forward import _shape
+
+from casmi.chem import ELEMENTS
+from casmi.e2s.kpack import PackedSpectra
+from casmi.forward.data import N_PEAK_FEATURES
+from scripts.specworld.profile_fragment_reader import ProfileShape
+from scripts.specworld.train_fragment_reader import OWNERS, WIDTH, Feed, auditions, pack_owners, plateau_roles
+
+
+def test_quarter_plateau_reserves_complete_components():
+    components = np.array(["abc", "abc", "def", "ghi", "ghi", "jkl"])
+    held = plateau_roles(components, target=3)
+    assert held.sum() == 3
+    assert held[0] == held[1] and held[3] == held[4]
+    np.testing.assert_array_equal(held, plateau_roles(components[::-1], target=3)[::-1])
+
+
+def test_quarter_auditions_rotate_and_deduplicate_source_keys():
+    offsets = np.array([0, 7, 8, 8])
+    flags = np.array([1, 1, 1, 1, 3, 2, 4, 4], dtype=np.uint8)
+    veto = np.array([False, True, False, False, False, False, False, False])
+    owner = np.array([0, 1, 2])
+    first = auditions(offsets, flags, 0, owner, veto)
+    later = auditions(offsets, flags, 1, owner, veto)
+    np.testing.assert_array_equal(first[0], [0, 2, 4, 5, 6, -1])
+    np.testing.assert_array_equal(later[0], [3, 4, 5, 6, -1, -1])
+    np.testing.assert_array_equal(later[1], [7, -1, -1, -1, -1, -1])
+    assert (later[2] == -1).all()
+
+
+def test_quarter_batches_keep_oversized_owner_whole():
+    cost = np.array([[3, 1], [2, 3], [1, 4], [8, 3], [1, 1], [3, 3]])
+    np.testing.assert_array_equal(pack_owners(cost, np.array([5, 5])), [2, 3, 4, 6])
+
+
+def test_quarter_collation_keeps_all_right_scans_and_masks_exact_donor(packed):  # noqa: F811
+    store, raw = packed
+    bank = PackedSpectra.build(raw, max_peaks=64, features=True)
+    fake = [(0, [0, 1, 3, 6]), (1, [0, 1]), (2, [0, 1, 3, 6])]
+    shape = ragged_of(replace(_shape(store, raw, fake), peak_feats=N_PEAK_FEATURES), store, bank, fake)
+    spec = ProfileShape(shape, OWNERS, WIDTH, 1, 4, with_source_flags=True)
+    keys = np.array(["A" * 14, "B" * 14])
+    draws = SimpleNamespace(store=store, qids=np.array([17, 23]), truth_rows=np.array([0, 1]),
+                            proposal_rows=np.array([1, 2]), flags=np.array([1, 6], np.uint8),
+                            proposal_keys=np.array([keys[1], "C" * 14], dtype="S14"))
+    ann = np.ones((len(bank.mz), 2 * len(ELEMENTS) + 1), np.float32)
+    acqs = SimpleNamespace(spectra=bank, annotations=ann, right_offsets=np.array([0, 2, 3]),
+                           right_scans=np.array([0, 1, 3]), wrong_offsets=np.array([0, 2, 3]),
+                           wrong_scans=np.array([3, 6, 1]), donor_keys=keys[::-1], donor_qids=draws.qids[::-1])
+    feed = Feed(draws, acqs, keys, np.array([False, False]), (spec,))
+    _, owners, (buf,) = feed.collate((0, np.array([0]), np.array([[0, 1]]), False, False), False)
+    values = spec.views(buf)
+    assert owners == 1
+    assert values["n"].tolist() == [3, 10]
+    assert values["wrong_valid"][0, :3].tolist() == [True, False, True]
+    assert values["source_flags"][0, :3].tolist() == [0, 1, 6]
+    assert [(values["cell_right"] == i).sum().item() for i in range(3)] == [2, 2, 2]
+    assert [(values["cell_wrong"] == i).sum().item() for i in range(3)] == [2, 0, 2]

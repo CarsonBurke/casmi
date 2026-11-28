@@ -1,0 +1,118 @@
+---
+date: 2026-11-28
+line: specworld
+arm: specreader-frag-quarter
+status: planned
+result: unknown
+topics: architecture, forward-model, neural-ranker, shortcut-leakage, eval-protocol, speed
+code: scripts/specworld/train_fragment_reader.py, scripts/specworld/score_fragment_reader.py
+scratch: data/tmp/specreader_frag_quarter_20261128
+---
+
+## 2026-11-28: Quarter-data fragment reader
+
+Predict conditional W1-disjoint MRR@25 of .500, a paired +.043
+over Forward-v4.0 and +.088 over Physics v5 on their 1,181 locked
+competitive bags. Predict strict SwapGuard perm at most .090 and
+rho at most .12. The [full-data registration](2026-11-28_specworld_specreader-frag.md)
+preserves the .5574 project bar. This checkpoint trains on the
+quarter-data fold 0 roster only. Select the endpoint from an internal
+validation panel of complete family/copy components from that roster.
+The remaining folds and final panels have no role in selection.
+
+Use the sealed 60,941 owners with all signed acquisitions. Audition
+two rotating candidates per source when available, retaining the
+current reader's top rival per source with a deduplicated denominator.
+The bounded challenger bank takes up to four catalogue, three Writer
+and three edit proposals per owner, with both catalogue head and tail
+entries. Source rank determines that bank and never enters the score.
+Use signed reciprocal training swaps to penalize confident and
+correlated scores under wrong spectra. Score the fixed right and
+permuted NP500 table after checkpoint selection. Keep H2 sealed.
+
+The preparation floor is one lookup for each distinct admitted
+drawing, exact three-cut geometry for uncached drawings, one full
+peak feature and formula annotation pass per distinct acquisition
+and recipient condition, and one owner-range audit. Drawing prep
+forecasts 300–1,800 CPU-s, 2–4 GiB peak anon and a 6G cap.
+Acquisition prep forecasts 700–3,500 CPU-s and 2–5 GiB peak anon
+with a 7G cap. Both producers use four CPU slots under host admission.
+Mapped columns keep per-batch memory
+below the resident input floor even though successive owner visits
+share the same physical peak and fragment tapes.
+
+The [sealed fold 0 check](2026-11-28_specworld_specreader-frag.md#shared-fold-0-three-source-debug)
+used 16 owners per captured step at 16.13 ms wall, implying about
+61 GPU-s per 60,941-owner epoch on that geometry. The live target
+is at most 182.5 s per quarter epoch and at least 70% active
+training GPU samples. The floor is one reader forward per selected
+candidate/acquisition instance, one graph encoding per distinct
+drawing in a tile, one sparse native window pass, and one backward
+per owner visit. Forecast 65–140 useful GPU-s per quarter epoch.
+Log online CPU collation, CUDA intervals, GPU activity and epoch
+coverage separately from compilation and validation. The fit must
+reach a validation plateau before issuing a checkpoint for the
+external read.
+
+### Locked quarter replay preparation
+
+Replay only the 1,181 W1-disjoint competitive truth-formula bags and
+both complete signed 500-bag NP500 table views. Use the same drawing
+and acquisition identities as Physics v5 and Forward-v4.0. Preserve
+every stored peak and every acquisition. Recover three-cut overflow
+records from signed atom and bond arrays, with total hydrogen parity
+before enumeration. Bind per-acquisition scores to signed stage
+ordinals before reducing ranks or reading SwapGuard.
+
+The CPU floor is one scan/formula annotation per distinct slot, one
+exact repair per selected capped drawing, and one pass over the
+three instance maps. Forecast 30–180 CPU-s and 1–3 GiB anon, with
+four CPUs, 5G cap and 180 s admitted wall. The GPU floor is one
+graph/fragment encoding per distinct drawing in a tile, one peak
+encoding per distinct acquisition view, and one native sparse window
+pass per candidate acquisition. Forecast 10–60 useful GPU-s plus
+compilation and reads. Budget three CPUs, 5G scope/6G mlq memory,
+5 GiB VRAM and 240 s admitted wall. Read only a plateau-qualified
+quarter endpoint.
+
+### Live fit-path qualification
+
+Use two common static native capacity tiers with parallel pinned
+collation. Keep owner bags whole. If a single owner exceeds the
+heavy tier, accumulate every acquisition's score and take the exact
+two-pass derivative of the full bag loss. Use 384 real scheduled
+updates at zero learning rate to qualify staging, graph replay, and
+rotating mining without an endpoint. Forecast 6–16 useful GPU-s,
+up to 250 s for both shape captures and tail specialization, 3–4.5
+GiB host anon and up to 7 GiB device. Declare 4 CPUs, 5G GPU scope,
+6G mlq memory, 8 GiB VRAM and 330 s admitted wall.
+
+The fit and plateau split is 59,741/1,200 owners, holding intact
+signed family/copy components. Remove selection truth keys from
+gradient proposal lists and discard training swaps that cross the
+split. The checkpoint retains the best EMA by fixed validation
+listwise loss. Stop after three consecutive checks without at least
+.001 improvement. The validation panel never uses W1 or SwapGuard.
+
+Job 29375 builds the drawing bank, 29380 the acquisition bank and
+29381 the held geometry. Profile job 29382 waits for both training
+banks under mlq priority 2.
+
+### Quarter plateau admission
+
+The training lease depends on the identical-input live profile.
+Require at least 70% warm process GPU activity and a projected
+quarter epoch of at most 182.52 s. Reserve four CPUs, 5G host scope,
+6G mlq and 8 GiB device for the warmed run. The lease budget uses
+20 quarter epochs at the 140 s useful-work forecast, roughly 15 s
+per fixed-loss read, and 250 s for capture and startup variance.
+A transport interruption resumes the sealed epoch state. Only a
+plateau publishes the selected weights and admits held scoring.
+
+Fit job 29393 depends on live qualification and held scoring job
+29394 depends on the plateau and locked geometry. The final CPU
+read projects comparator rows and resamples paired formula clusters.
+The floor is one exact key rank per registered competitive bag and
+the signed right/wrong comparison for every NP500 guard query.
+Forecast 3–15 CPU-s and under 1.5 GiB anon. Reserve two CPUs, a
+2.5G cap and 40 s admitted wall.
