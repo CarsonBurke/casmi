@@ -37,10 +37,14 @@ def run(source: Path, out: Path) -> None:
     initial = [p.detach().clone() for p in params]
     opt = torch.optim.AdamW(params, lr=torch.tensor(3e-4, device=device), fused=True, capturable=True, weight_decay=0.)
     ema = EMA(params, decay=.99, fused=True)
-    sources = torch.ones((shape.owners, shape.width), device=device, dtype=torch.int32)
+    flag = manifest.get("proposal_source_flag", 1)
+    limits = {1: (2,), 4: (0, 0, 2)}[flag]
+    sources = torch.full((shape.owners, shape.width), flag, device=device, dtype=torch.int32)
     metrics = torch.empty(4, device=device)
-    kernel = compiled(lambda views: objective(model, shape, views, mining=(sources, (2,))),
-                      variants=1, fullgraph=True)
+    kernel = compiled(
+        lambda views: objective(model, shape, views, mining=(sources, limits), expected_rivals=min(2, shape.width - 1)),
+        variants=1, fullgraph=True,
+    )
     step = BucketStep(StaticBatch(shape, device), kernel, opt, metrics, clip=1., ema=ema)
 
     warm = []
@@ -70,7 +74,7 @@ def run(source: Path, out: Path) -> None:
         receipt.write(out, {
             "format": "casmi-specreader-frag-fold0-debug-v1", "code": receipt.file_digest(Path(__file__)),
             "source": receipt.file_digest(source / "manifest.json"), "updates": updated,
-            "owners": manifest["owners"], "profile_tile_passes": PASSES, "v4_epochs": 0,
+            "owners": manifest["owners"], "proposal_source_flag": flag, "profile_tile_passes": PASSES, "v4_epochs": 0,
             "throughput": throughput.packed_report(warm), "usage": scope.report(),
         })
 

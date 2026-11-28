@@ -243,3 +243,39 @@ It accepts partial source coverage for fold 0 development and requires
 all three sources in each fold for fit admission. The completed
 development checks leave full-roster refresh and compact fit staging
 pending. There was no held or SwapGuard read.
+
+### Shared fold 0 edit-stage debug
+
+Ranker-union released 182,343 edit negatives on the signed 60,941
+owners. Use a deterministic 32-owner slice with three admitted
+negatives per owner, keeping complete right acquisitions. Verify exact
+formula parity in packed geometry and current-model bit-4 negative
+selection in CUDA. Heat and loss statistics from this development
+path have no evaluation role.
+
+The preparation floor is one shared graph/fragment-cache lookup per
+selected edit drawing, 128 packed drawing references, and one
+annotation pass per virtual acquisition. Forecast 6–24 CPU-s and
+1–2 GiB anon, with two CPUs, 4G cap and 65 s admitted wall. The GPU
+check keeps eight updates, up to 0.5 useful GPU-s and a fresh static
+shape. Declare three CPUs, 4G host scope, 5G mlq memory, 3 GiB device
+and 105 s admitted wall.
+
+CPU job 29321 admitted the shared release and packed 96 edit
+negatives for 32 owners with 191 right acquisitions. Peak anon was
+0.99 GiB over 4.58 CPU-s. The independent source join recovered the
+exact truth and the first three sorted edit keys for all 32 owners.
+CUDA job 29325 asserted two admitted bit-4 rivals per bag and
+verified all eight finite AdamW and EMA updates. The five captured
+calls averaged 4.70 ms wall. Job-wide GPU activity was 10.97% with
+startup, with no warm activity sample and zero full V4 epochs.
+[CUDA check](../../data/tmp/specreader_frag_20261128/fold0-edit-debug.json).
+
+Restage with the exact edit producer's receipts and the molecule
+cache's namespace/generation recorded. Verify the packed tile hashes
+stay identical. The expected floor and budget match the measured CPU
+check, with two CPUs, a 3G cap and 45 s admitted wall.
+
+CPU job 29341 verified both stage inputs against the exact-edit
+producer and sealed the drawing stores and generation. Its two tiles
+were byte-identical to the update inputs. [Bound input receipt](../../data/tmp/specreader_frag_20261128/fold0-edit-bound/manifest.json).
