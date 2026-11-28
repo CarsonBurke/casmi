@@ -58,3 +58,16 @@ Profile 25 signed updates once the selected Physics v4 release is
 available. The prior v3 fit's 113 ms median pipeline time and 4.05 GiB
 reserved VRAM are the starting admission estimates, pending v4
 measurement.
+
+### 2026-11-27 · Stage A target and compile baseline
+
+After merging the native assay, rebase onto the shared compile-safe
+masked-loss implementation. Its active-bag denominator is unchanged for
+compact wrong views. Tighten the Stage A shuffled MRR target to .085
+before a Physics v4 read. The exact head and blend retain the separate
+.090 and .12 native-assay checks.
+
+After rebasing, CPU job 28247 passed 66 tests, including full-graph
+Dynamo capture of the Stage A loss with the eager backend and dense
+versus compact wrong-view parity. The CUDA fit and held metrics remain
+pending the Physics v4 release.

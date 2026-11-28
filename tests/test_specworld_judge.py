@@ -366,7 +366,8 @@ def test_swap_loss_matches_gathered_reference(active):
     torch.testing.assert_close(ds, torch.zeros_like(ds) if ds_ref is None else ds_ref)
 
 
-def test_stage_a_null_targets_observed_exactness_and_shuffled_zero():
+def test_stage_a_null_targets_observed_exactness_and_shuffled_zero(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     model, mol, spec, phys = _fixture()
     out = model(mol, spec, phys)
     correct = torch.zeros_like(mol.cand_valid)
@@ -377,7 +378,8 @@ def test_stage_a_null_targets_observed_exactness_and_shuffled_zero():
     right.requires_grad_()
     wrong.requires_grad_()
     no_null = complex_judge_loss(out, correct, perm=out)
-    loss = complex_judge_loss(
+    compiled = torch.compile(complex_judge_loss, backend="eager", fullgraph=True)
+    loss = compiled(
         out, correct, perm=out, stage_a=right, perm_stage_a=wrong, stage_a_null_weight=1.,
     )
     torch.testing.assert_close(loss - no_null, loss.new_tensor(.5))

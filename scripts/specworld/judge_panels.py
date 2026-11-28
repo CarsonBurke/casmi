@@ -749,9 +749,10 @@ def run_native_v2(args) -> None:
         for arm, stats in rho.items():
             mrr = summary[PERM]["all"][arm]["mrr25"]
             median = stats["median_rho"]
+            cap = .085 if arm == "stage_a" and objective.get("stage_a_null_weight", 0.) else perm_cap
             gates[arm] = {
-                "perm_mrr": mrr, **stats, "perm_cap": perm_cap, "rho_cap": rho_cap,
-                "passed": mrr <= perm_cap and median is not None and median <= rho_cap,
+                "perm_mrr": mrr, **stats, "perm_cap": cap, "rho_cap": rho_cap,
+                "passed": mrr <= cap and median is not None and median <= rho_cap,
             }
     receipt.write(args.out / "report.json", {
         "scope": "signed V4 catalogue-only fit and five native DB slates, W1 disjoint",
