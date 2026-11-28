@@ -4198,6 +4198,20 @@ native AR and Gen-v3 draw archives and the legacy C3 exposure audit. Its
 reader is `scripts.specworld.compare_locked_c3`. The experiment record
 consumes all three reports. [Bridge diagnostics](experiments/2026-11-28_specworld_gen-v3-bridge-diagnostics.md)
 
+`data/tmp/specworld_gen_v4_c3_seeded_20261128/` holds the near-seed bridge
+experiment. `plan.json` binds the existing integral labels and two fit-only
+seed archives. `measured-near-roles/` (4.7 MB) holds 35,429 signed measured
+analog nominations on 21,589 gradient owners and integral graph alignments
+built by `scripts.specworld.seed_analog_roles`. `ar-fit-issues/` (3.7 MB) holds
+97,616 fit-only AR-proxy issues on the signed 4,096-owner probe. `ar-near/`
+(2.7 MB) holds the 3,596 certified near graph pairs on 1,047 of those owners.
+`scripts.specworld.seed_engine_roles` builds both AR archives. Their manifests
+bind the V4 role and copy-closure digests, source receipts, and output bytes.
+`scripts.specworld.seeded_bridge_data` reads the two near archives as mmap
+arrays and uses the native drawing for seed-only peak mismatch features. The
+AR issues are in-sample supervision from the signed AR engine proxy.
+[Bridge experiment](experiments/2026-11-28_specworld_gen-v4-c3-seeded.md)
+
 `data/tmp/specworld_generator_20261127/` holds the signed V4 generator assay.
 `profile/profile.json` is the warm 5090 update profile (about 30 KiB).
 `fit/{generator.pt,train.json}` holds the first phase's 19 MiB selected EMA and
