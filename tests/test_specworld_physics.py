@@ -62,7 +62,7 @@ def test_atom_error_tracks_missing_and_matched_fragments():
     out = flat_model()(mol, spec, mass, membership, valid)
     torch.testing.assert_close(out.peak_hit_prob[0, 0], torch.tensor([.5, 0., 0.]))
     torch.testing.assert_close(out.missing_mass[0, 0], torch.tensor(.5))
-    torch.testing.assert_close(out.atom_error[0, 0], torch.tensor([-.5, .5, 0.]))
+    torch.testing.assert_close(out.atom_error[0, 0], torch.tensor([-1 / 3, .5, 0.]))
     torch.testing.assert_close(out.peak_residual[0, 0], torch.tensor([1 / 3 - .5, 1 / 3, 1 / 3]))
 
 

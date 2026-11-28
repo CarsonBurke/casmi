@@ -16,7 +16,7 @@ SIGMA_PPM = 8e-6
 INV_SQRT_2PI = 1 / math.sqrt(2 * math.pi)
 
 
-def _reference(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid):
+def _reference(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid, credit=None):
     """Bounded PyTorch reference, differentiable in ion probability alone."""
     b, k, s, _, v = ion_mz.shape
     p, n_iso = peak_mz.shape[-1], isotope_shift_mz.shape[-1]
@@ -52,8 +52,12 @@ def _reference(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_s
         hit = (lv | rv).view_as(index) & (ion_prob[..., None] > 0)
         share = ion_prob[..., None] * isotope_prob[..., start:stop].index_select(-2, carrier)
         share = share.masked_fill(~hit, 0)
-        matched = matched + share.sum(-1)
         index = index.flatten(2)
+        if credit is not None:
+            weights = credit.gather(-1, index).view_as(share).masked_fill(~hit, 0.)
+            matched = matched + (share * weights).sum(-1)
+            continue
+        matched = matched + share.sum(-1)
         probability = probability.scatter_add(-1, index, share.flatten(2))
         width = sigma.gather(-1, index.flatten(1)).view_as(index).float()
         error = torch.where(take_left, ld, rd).view_as(index).float().masked_fill(~hit.flatten(2), 0)
@@ -76,6 +80,45 @@ def aggregate_ions(
     item probabilities. Return peak probability, matched item probability,
     and Gaussian signal density in units of inverse Da.
     """
+    _validate_inputs(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid)
+    ion_mz, isotope_prob, isotope_shift_mz, peak_mz = (
+        x.detach() for x in (ion_mz, isotope_prob, isotope_shift_mz, peak_mz)
+    )
+    if ion_prob.device.type == "cuda":
+        index = _peak_index(peak_mz, peak_scan, peak_valid, isotope_shift_mz)
+        return _cuda_match(ion_mz.double().contiguous(), ion_prob.contiguous(), isotope_prob.contiguous(),
+                           isotope_shift_mz.double().contiguous(), *index)
+    return _reference(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid)
+
+
+def project_peak_credit(
+    ion_mz: torch.Tensor, ion_prob: torch.Tensor, isotope_prob: torch.Tensor, isotope_shift_mz: torch.Tensor,
+    peak_mz: torch.Tensor, peak_scan: torch.Tensor, peak_valid: torch.Tensor, credit: torch.Tensor,
+) -> torch.Tensor:
+    """Return matched ion probability weighted by fixed credit at each assigned centroid.
+
+    Credit has shape (B,K,P). For capped attribution, use the ratio of credited
+    peak mass to predicted peak mass. Gradients flow only to ion probabilities.
+    """
+    _validate_inputs(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid)
+    b, k = ion_prob.shape[:2]
+    if credit.shape != (b, k, peak_mz.shape[-1]) or not credit.is_floating_point():
+        raise ValueError("peak credit must be floating with shape (B,K,P)")
+    ion_mz, isotope_prob, isotope_shift_mz, peak_mz = (
+        x.detach() for x in (ion_mz, isotope_prob, isotope_shift_mz, peak_mz)
+    )
+    credit = credit.detach().to(ion_prob.dtype)
+    if ion_prob.device.type == "cuda":
+        index = _peak_index(peak_mz, peak_scan, peak_valid, isotope_shift_mz)
+        weights = _cuda_grad(
+            ion_mz.double().contiguous(), ion_prob.detach().contiguous(), isotope_prob.contiguous(),
+            isotope_shift_mz.double().contiguous(), *index, credit, None, None,
+        )
+        return weights * ion_prob.masked_fill(~(ion_prob > 0), 0.)
+    return _reference(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid, credit)[1]
+
+
+def _validate_inputs(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid):
     if ion_mz.ndim != 5 or ion_prob.shape != ion_mz.shape:
         raise ValueError("ion tensors require common shape (B,K,S,F,V)")
     b, k, s, f, v = ion_mz.shape
@@ -90,14 +133,6 @@ def aggregate_ions(
         raise ValueError("peak arrays require common shape (B,P)")
     if ion_prob.dtype != torch.float32 or isotope_prob.dtype != torch.float32:
         raise ValueError("ion and isotope probabilities require float32")
-    ion_mz, isotope_prob, isotope_shift_mz, peak_mz = (
-        x.detach() for x in (ion_mz, isotope_prob, isotope_shift_mz, peak_mz)
-    )
-    if ion_prob.device.type == "cuda":
-        index = _peak_index(peak_mz, peak_scan, peak_valid, isotope_shift_mz)
-        return _cuda_match(ion_mz.double().contiguous(), ion_prob.contiguous(), isotope_prob.contiguous(),
-                           isotope_shift_mz.double().contiguous(), *index)
-    return _reference(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid)
 
 
 def _peak_index(peak_mz, peak_scan, peak_valid, isotope_shift_mz):

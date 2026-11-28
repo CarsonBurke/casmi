@@ -18,7 +18,7 @@ import polars as pl
 import torch
 from torch import nn
 
-from casmi import receipt, usage
+from casmi import compile_cache, receipt, usage
 from casmi.checkpoint import save_atomic, to_cpu
 from casmi.cuda_graph import use_blocking_sync, use_expandable_segments
 from casmi.specworld.contracts import SpecWorldConfig
@@ -71,7 +71,7 @@ class PhysicsComponent(nn.Module):
             scan_ce=batch.native_ce,
             peak_features=batch.peak_features,
         )
-        return self.physics(state, query, frag_mass, frag_mask, frag_valid, chemistry=chemistry)
+        return self.physics(state, query, frag_mass, frag_mask, frag_valid, chemistry=chemistry, atom_map=False)
 
     def forward(self, batch):
         return self.emit(self.mol_trunk(batch.mol), batch)
@@ -221,10 +221,12 @@ def train(args, scope):
     epoch_steps = math.ceil(owner_visits / args.batch_size)
     steps = min(PROFILE_STEPS + WARM_STEPS, epoch_steps) if args.profile else epoch_steps
     warmup = max(1, round(.05 * epoch_steps))
-    stream = prefetch(data.batches(args.batch_size, args.candidates - 1, steps, caps=limits))
+    workers = max(1, min(3, compile_cache.grant() - 1))
+    stream = data.batches(args.batch_size, args.candidates - 1, steps, caps=limits, workers=workers)
     print(json.dumps({"setup_s": time.perf_counter() - setup_start, "binding": data.binding,
                       "train_parameters": sum(x.numel() for x in parameters), "caps": asdict(limits),
-                      "epoch_steps": epoch_steps, "epoch_owner_visits": owner_visits}), flush=True)
+                      "epoch_steps": epoch_steps, "epoch_owner_visits": owner_visits,
+                      "loader_workers": workers}), flush=True)
     profile = []
     train_started = time.perf_counter()
     intervals = []
@@ -282,7 +284,8 @@ def train(args, scope):
         "format": FORMAT, "encoders": ENCODERS, "fit_binding": data.binding,
         "config": asdict(cfg), "physics_width": args.physics_width, "swap_weight": args.swap_weight,
         "static_compile": args.static, "caps": asdict(limits), "steps": steps, "batch_size": args.batch_size,
-        "candidates": args.candidates, "primary_acquisitions": consumed, "epoch_owner_visits": owner_visits,
+        "candidates": args.candidates, "loader_workers": workers, "primary_acquisitions": consumed,
+        "epoch_owner_visits": owner_visits,
         "wall_s": end - setup_start, "train_elapsed_s": end - train_started,
         "unique_compiled_graphs": compiled_graphs(), "intervals": intervals, "scope": scope.report(),
         "allocated_gib": torch.cuda.max_memory_allocated() / 2**30,

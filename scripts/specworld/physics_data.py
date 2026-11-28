@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, fields, replace
 from functools import lru_cache
 from itertools import chain
@@ -531,10 +533,23 @@ class FitData:
         return FitBatch(PhysicsInputs(mol, real[0], counts, *real[1:]), PhysicsInputs(mol, null[0], counts, *null[1:]),
                         mol.cand_valid, torch.from_numpy(control_valid), torch.from_numpy(wrong_rows))
 
-    def batches(self, batch_size: int, rivals: int, steps: int, caps: Caps = DEFAULT_CAPS):
+    def batches(self, batch_size: int, rivals: int, steps: int, caps: Caps = DEFAULT_CAPS, workers: int = 1):
         """Use a deterministic measured scan per owner visit and physical wrong-spectrum donors."""
-        if batch_size < 1 or rivals < 0 or steps < 0 or batch_size > len(self.rows):
+        if batch_size < 1 or rivals < 0 or steps < 0 or workers < 1 or batch_size > len(self.rows):
             raise ValueError("invalid SpecWorld fit batch geometry")
+        jobs = self._owner_batches(batch_size, steps)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            pending = deque()
+            for indices, scans in jobs:
+                pending.append(pool.submit(self._batch, indices, scans, rivals, caps))
+                if len(pending) > workers:
+                    yield pending.popleft().result()
+            while pending:
+                yield pending.popleft().result()
+
+    def _owner_batches(self, batch_size, steps):
+        if steps == 0:
+            return
         rng = np.random.default_rng(SEED)
         offsets = rng.integers(self.scan_counts)
         emitted = 0
@@ -560,7 +575,7 @@ class FitData:
                 starts[:shuffle] = rng.permutation(starts[:shuffle])
                 for left in starts:
                     ix = window[left:left + batch_size]
-                    yield self._batch(ix, scan[ix], rivals, caps)
+                    yield ix, scan[ix]
                     emitted += 1
                     if emitted == steps:
                         return

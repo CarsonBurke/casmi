@@ -12,7 +12,7 @@ from casmi.forward.data import MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES
 from casmi.forward.model import NOISE_GATE_BOUND, ForwardConfig, PeakNoise
 from casmi.neuralms.isotopes import IsotopeEnvelope
 from casmi.specworld.contracts import MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
-from casmi.specworld.ion_match import aggregate_ions
+from casmi.specworld.ion_match import aggregate_ions, project_peak_credit
 
 N_ELEMENTS = len(ELEMENT_MASSES)
 HYDROGEN = ELEMENT_INDEX["H"]
@@ -329,6 +329,7 @@ class HybridFragPhysics(nn.Module):
     def forward(
         self, mol: MolState, spec: SpecAnalogState, frag_mass: torch.Tensor,
         frag_mask: torch.Tensor, frag_valid: torch.Tensor, *, chemistry: PhysicsChemistry | None = None,
+        atom_map: bool = True,
     ) -> PhysicsOut:
         self.validate_inputs(mol, spec, frag_mass, frag_mask, frag_valid, chemistry)
         membership = frag_mask & mol.atom_mask[:, :, None]
@@ -347,18 +348,22 @@ class HybridFragPhysics(nn.Module):
         key = self.frag_key(h)
         peak_scan, scan_pmz, w, acquisition, active = self.spectrum_context(spec, chemistry)
         ion_mz, ion_p, isotope, isotope_shift = self.ions(frag_mass, key, acquisition, valid, chemistry)
-        peak_p, matched, density = aggregate_ions(
-            ion_mz, ion_p, isotope, isotope_shift, spec.peak_mz, peak_scan, spec.peak_valid,
-        )
+        ion_inputs = (ion_mz, ion_p, isotope, isotope_shift, spec.peak_mz, peak_scan, spec.peak_valid)
+        peak_p, matched, density = aggregate_ions(*ion_inputs)
         residual = w[:, None] - peak_p
         exposure = active.sum(-1, keepdim=True).clamp_min(1.)
         frag_p = ion_p.sum(-1)
-        explained = matched.sum(-1) * active[:, None, :, None]
-        missing_frag = (frag_p - explained).clamp_min(0.) * active[:, None, :, None]
+        missing_frag = (frag_p - matched.sum(-1)).clamp_min(0.) * active[:, None, :, None]
         missing = missing_frag.sum((-1, -2)) / exposure
-        atom_share = membership.float() / membership.sum(-1, keepdim=True).clamp_min(1.)
-        fragment_error = (missing_frag - explained).sum(2) / exposure[..., None]
-        atom_error = (fragment_error.unsqueeze(-2) @ atom_share).squeeze(-2).float()
+        if atom_map:
+            supported = peak_p > 0
+            credit = (w[:, None] / torch.where(supported, peak_p, 1.)).clamp_max(1.).masked_fill(~supported, 0.)
+            explained = project_peak_credit(*ion_inputs, credit).sum(-1)
+            atom_share = membership.float() / membership.sum(-1, keepdim=True).clamp_min(1.)
+            fragment_error = (missing_frag - explained).sum(2) / exposure[..., None]
+            atom_error = (fragment_error.unsqueeze(-2) @ atom_share).squeeze(-2).float()
+        else:
+            atom_error = torch.zeros_like(mol.atom_mask, dtype=torch.float32)
         ll_2cut = self.calibrated_likelihood(spec, density, peak_scan, scan_pmz, w, acquisition, active, chemistry)
         ll_unexplained = self.continuous(mol, spec, frag_mass, membership, peak_scan, scan_pmz, residual, w, active)
         valid_cand = mol.cand_valid

@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from casmi.forward.data import MATCH_ABS, MATCH_PPM
-from casmi.specworld.ion_match import SIGMA_ABS, SIGMA_PPM, aggregate_ions
+from casmi.specworld.ion_match import SIGMA_ABS, SIGMA_PPM, aggregate_ions, project_peak_credit
 
 
 def _example(device):
@@ -109,14 +109,40 @@ def test_batched_isotope_matching_agrees_with_exhaustive_geometry():
         torch.testing.assert_close(result, reference, rtol=3e-5, atol=3e-6)
 
 
+def _check_projection(inputs, project, aggregate=aggregate_ions):
+    peak, _, _ = aggregate(*inputs)
+    credit = torch.linspace(.05, .95, peak.numel(), device=peak.device).reshape_as(peak)
+    credited = project(*inputs, credit)
+    expected = (peak * credit).sum(-1)
+    torch.testing.assert_close(credited.sum((-3, -2, -1)), expected, rtol=3e-5, atol=3e-6)
+    (actual_grad,) = torch.autograd.grad(credited.sum(), inputs[1])
+    (expected_grad,) = torch.autograd.grad(expected.sum(), inputs[1])
+    torch.testing.assert_close(actual_grad, expected_grad, rtol=3e-5, atol=3e-6)
+
+
+def test_peak_credit_projects_only_to_assigned_fragment_ions():
+    inputs = _example("cpu")
+    credit = torch.tensor([[[.5, .25, 1., 0., .75, 1., 1., 0.]]])
+    projected = project_peak_credit(*inputs, credit)
+    expected = torch.tensor(
+        [[[[[.09, .0375, .135, 0], [.195, .04625, 0, 0]],
+           [[.03, .15, 0, .0075], [.12, .135, 0, 0]]]]],
+    )
+    torch.testing.assert_close(projected, expected)
+    _check_projection(_batched_example("cpu"), project_peak_credit)
+
+
 @pytest.mark.gpu
 @pytest.mark.parametrize("compiled", [
-    False, pytest.param(True, marks=pytest.mark.slow(reason="compiles both forward and backward on CUDA")),
+    pytest.param(False, marks=pytest.mark.slow(reason="initializes CUDA and verifies two backward paths")),
+    pytest.param(True, marks=pytest.mark.slow(reason="compiles both forward and backward on CUDA")),
 ])
 def test_cuda_matches_reference(compiled):
     match = torch.compile(aggregate_ions, fullgraph=True, dynamic=True) if compiled else aggregate_ions
+    project = torch.compile(project_peak_credit, fullgraph=True, dynamic=True) if compiled else project_peak_credit
     for fixture in (_example, _batched_example):
         expected = _evaluate(fixture("cpu"))
         actual = _evaluate(fixture("cuda"), match)
         for result, reference in zip(actual, expected, strict=True):
             torch.testing.assert_close(result.cpu(), reference, rtol=3e-5, atol=3e-6)
+        _check_projection(fixture("cuda"), project, match)
