@@ -548,7 +548,7 @@ class SignedEditorData:
         batch, counts = self.mol.collate(db_rows, np.where(support, 0, -1), support, source_feat=from_db, caps=caps)
         batch = move_dataclass(batch, self.device)
         state = self.mol_trunk(batch)
-        return EditorFrontier(batch, state, dataclass_replace(chem, frag_counts=counts.to(self.device)), keys)
+        return EditorFrontier(batch, state, chem.with_fragment_counts(counts.to(self.device)), keys)
 
     def encode(self, queries):
         return self._encode(queries, frontier=False)

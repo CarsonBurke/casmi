@@ -68,8 +68,8 @@ def _competition(
 def _unique_motifs(wl: torch.Tensor, atom_valid: torch.Tensor) -> torch.Tensor:
     """Return [bag, owner, rival, atom] membership unique to the owner.
 
-    Compress complete WL tuples by stable lexicographic sorting. Per-rival
-    binary search then checks exact membership without allocating atom-pair
+    Compress complete WL tuples by stable lexicographic sorting. Each rival
+    sets a bit at every tuple ID it contains, without allocating atom-pair
     matrices or folding the int64 hashes into a lossy combined hash.
     """
     b, t, a, radii = wl.shape
@@ -83,10 +83,10 @@ def _unique_motifs(wl: torch.Tensor, atom_valid: torch.Tensor) -> torch.Tensor:
     codes = F.pad(new.to(torch.int64).cumsum(dim=1), (1, 0))
     ids = torch.empty_like(codes).scatter(1, order, codes).reshape(b, t, a)
     sentinel = t * a
-    by_rival = ids.masked_fill(~atom_valid, sentinel).sort(dim=-1).values
-    query = ids.flatten(1).unsqueeze(1).expand(-1, t, -1).contiguous()
-    insertion = torch.searchsorted(by_rival, query)
-    found = (insertion < a) & (by_rival.gather(-1, insertion.clamp_max(a - 1)) == query)
+    by_rival = torch.zeros((b, t, sentinel + 1), dtype=torch.bool, device=wl.device)
+    by_rival = by_rival.scatter(2, ids.masked_fill(~atom_valid, sentinel), True)
+    query = ids.flatten(1).unsqueeze(1).expand(-1, t, -1)
+    found = by_rival.gather(2, query)
     return (~found.reshape(b, t, t, a).transpose(1, 2)) & atom_valid.unsqueeze(2)
 
 

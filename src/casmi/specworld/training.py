@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
+from casmi import batchbuf
 from casmi.cuda_graph import FAIL_PAST_LIMIT, GraphedStep, StaticBatch, compiled, use_expandable_segments
 from casmi.training import EMA, device_lrs
 
@@ -35,6 +36,8 @@ def training_device() -> torch.device:
 
 def compile_objective(objective: Callable, *, buckets: int, dynamic: bool = False) -> Callable:
     """Compile a tensor-only objective with an explicit specialization budget."""
+    if not FAIL_PAST_LIMIT or torch._dynamo.config.suppress_errors:
+        raise RuntimeError("SpecWorld training requires hard failures on compilation errors")
     return compiled(objective, variants=buckets, mode="max-autotune-no-cudagraphs",
                     fullgraph=True, dynamic=dynamic)
 
@@ -84,6 +87,20 @@ class PackedRows:
         return valid, tuple(values[index] for values in self.columns)
 
 
+@dataclass(frozen=True)
+class OwnerRows:
+    """Static input for an update that gathers a resident owner-visit tape."""
+
+    size: int
+
+    def layout(self):
+        return batchbuf.layout({"visits": (np.int32, (self.size,))})
+
+    def views(self, buffer):
+        layout, _ = self.layout()
+        return batchbuf.views(buffer, layout)
+
+
 class BucketStep(GraphedStep):
     """Replay a compiled BF16 objective, backward, optimizer and EMA on one fixed bucket."""
 
@@ -125,6 +142,7 @@ class FitThroughput:
     def __init__(self):
         self.start = time.perf_counter()
         self.samples: list[tuple[float, float]] = []
+        self.observation: tuple[int, float, int] | None = None
         self.busy: list[float] = []
         self.stop = threading.Event()
         self.poll = threading.Thread(target=self._poll, daemon=True)
@@ -144,9 +162,22 @@ class FitThroughput:
                 self.busy.append(min(100., parse_pmon(reading.stdout).get(pid, 0.)))
             self.stop.wait(.25)
 
-    def record(self, start_wall: float, start: torch.cuda.Event, finish: torch.cuda.Event):
-        """Record a completed warm sample at an existing synchronization point."""
-        self.samples.append((1000 * (time.perf_counter() - start_wall), start.elapsed_time(finish)))
+    def record(self, step: int, start: torch.cuda.Event, finish: torch.cuda.Event, *, warmup: int, graphs: int):
+        """Measure wall between completed updates and CUDA span for the sampled update."""
+        wall = time.perf_counter()
+        previous = self.observation
+        self.observation = step, wall, graphs
+        if previous is not None:
+            previous_step, previous_wall, previous_graphs = previous
+            if previous_step >= warmup and previous_graphs == graphs:
+                self.samples.append((1000 * (wall - previous_wall) / (step - previous_step),
+                                     start.elapsed_time(finish)))
+
+    def record_interval(self, start_wall: float, start: torch.cuda.Event, finish: torch.cuda.Event, steps: int):
+        """Measure average wall and CUDA span over a warmed, synchronized replay interval."""
+        if steps > 0:
+            self.samples.append((1000 * (time.perf_counter() - start_wall) / steps,
+                                 start.elapsed_time(finish) / steps))
 
     def close(self):
         self.stop.set()
@@ -158,29 +189,35 @@ class FitThroughput:
     def __exit__(self, *_):
         self.close()
 
-    def report(self, owners: int, roster_size: int, *, profile: bool = False,
-               completed_v4_epoch: bool = False) -> dict:
+    def report(self, visits: int, roster_size: int, *, profile: bool = False,
+               completed_v4_epoch: bool = False, unit: str = "owner") -> dict:
         wall = time.perf_counter() - self.start
         busy_samples = tuple(self.busy)
         busy = statistics.mean(busy_samples) if busy_samples else None
-        epochs = owners / roster_size
+        epochs = visits / roster_size
         return {
             "fit_wall_s": wall,
-            "owner_visits": owners,
-            "epoch_owner_count": roster_size,
+            f"{unit}_visits": visits,
+            f"epoch_{unit}_count": roster_size,
             "epochs_reached": epochs,
             "completed_v4_epoch": completed_v4_epoch,
-            "v4_epoch_equivalents": owners / V4_EPOCH_OWNERS,
-            "owners_per_second": owners / wall,
+            "v4_epoch_equivalents": visits / V4_EPOCH_OWNERS if unit == "owner" else None,
+            "samples_per_second": visits / wall,
             "peak_vram_gib": torch.cuda.max_memory_reserved() / 2**30,
             "gpu_busy_pct": busy,
             "gpu_busy_samples": len(busy_samples),
             "warm_wall_ms": statistics.median(x[0] for x in self.samples) if self.samples else None,
             "warm_cuda_ms": statistics.median(x[1] for x in self.samples) if self.samples else None,
-            "warm_step_samples": len(self.samples),
+            "warm_timing_intervals": len(self.samples),
+            "measurement_scope": {
+                "gpu_busy_pct": "NVML trainer process from fit entry",
+                "peak_vram_gib": "PyTorch allocator reserve",
+                "warm_wall_ms": "wall per update between completed observations",
+                "warm_cuda_ms": "CUDA stream span",
+            },
             "throughput_target_met": None if profile else (
                 completed_v4_epoch and roster_size == V4_EPOCH_OWNERS
-                and owners >= V4_EPOCH_OWNERS and wall <= V4_FIT_LIMIT_S
+                and visits >= V4_EPOCH_OWNERS and wall <= V4_FIT_LIMIT_S
                 and busy is not None and busy >= V4_MIN_GPU_BUSY_PCT
             ),
         }

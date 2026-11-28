@@ -19,6 +19,7 @@ from casmi.cuda_graph import use_expandable_segments
 from casmi.specworld.contracts import SpecAnalogBatch, SpecWorldConfig
 from casmi.specworld.data import check_unsealed
 from casmi.specworld.substructure import SubstructureTrunk, acquisition_features, unpack_bits
+from casmi.specworld.training import FitThroughput
 from casmi.training import EMA, lr_at, param_groups
 from scripts.neuralms.fitdata import SEED
 from scripts.neuralms.train import batches_with_prefetch, encoder_flops
@@ -82,6 +83,11 @@ def calibrate(model, batches, count, audit_count):
 
 
 def fit(args):
+    with FitThroughput() as throughput:
+        return _fit(args, throughput)
+
+
+def _fit(args, throughput):
     torch.manual_seed(SEED)
     started = time.perf_counter()
     data = PositiveData(args.max_scans, args.max_peaks, args.analog_peaks)
@@ -121,6 +127,8 @@ def fit(args):
         if log:
             end.record()
             end.synchronize()
+            throughput.record(step, begin, end, warmup=5,
+                              graphs=torch._dynamo.utils.counters["stats"]["unique_graphs"])
             peak_counts = batch[6].sum(-1)
             flops = encoder_flops(peak_counts.sum(), (peak_counts ** 2).sum(), cfg.d_model, cfg.spec_layers)
             row = {"step": step, "owner_visits": seen, "analog_visits": analogs,
@@ -144,6 +152,10 @@ def fit(args):
             report["calibration"] = audit
             save_atomic({**report, "model": model.state_dict(), "calibration_coef": coef}, args.out / "ema.pt")
             print(json.dumps({"calibration": audit}), flush=True)
+    report["throughput"] = throughput.report(
+        seen, len(data.owners), profile=bool(args.profile_steps), completed_v4_epoch=seen >= len(data.owners),
+    )
+    print(json.dumps({"throughput": report["throughput"]}), flush=True)
     (args.out / "fit.json").write_text(json.dumps(report, indent=2) + "\n")
 
 

@@ -28,6 +28,7 @@ from casmi.neuralms.data import collate_graphs
 from casmi.specworld.contracts import MolBatch, SpecAnalogBatch, SpecWorldConfig
 from casmi.specworld.retrieve import peak_weights, retrieval_loss, score_slots
 from casmi.specworld.trunk import MolTrunk, SpecAnalogTrunk
+from casmi.specworld.training import FitThroughput
 from casmi.training import EMA, lr_at, param_groups
 from scripts.neuralms.fitdata import SEED, FitData
 from scripts.neuralms.train import batches_with_prefetch, encoder_flops
@@ -182,6 +183,11 @@ def centered_initial_audit(objective, stream, reference):
 
 
 def fit(args):
+    with FitThroughput() as throughput:
+        return _fit(args, throughput)
+
+
+def _fit(args, throughput):
     data_type, model_type = Stage1Data, Stage1
     centered = args.arm == "centered"
     if args.arm != "v1":
@@ -222,7 +228,9 @@ def fit(args):
         initial = centered_initial_audit(objective, audit, model.cosine.reference)
         audit.close()
         print(json.dumps({"initial": initial}), flush=True)
+    owner_visits = 0
     for step, batch in enumerate(stream, start=1):
+        owner_visits += len(batch[3])
         wait = time.perf_counter()
         tensors = to_cuda(batch)
         for group in optimizer.param_groups:
@@ -248,6 +256,9 @@ def fit(args):
         if log:
             end.record()
             end.synchronize()
+            graphs_after = torch._dynamo.utils.counters["stats"]["unique_graphs"]
+            warm = args.warm if args.mode == "profile" else 5
+            throughput.record(step, begin, end, warmup=warm, graphs=graphs_after)
             atom_counts = batch[2].sum(-1)
             peak_counts = batch[10].sum(-1)
             flops = encoder_flops(atom_counts.sum(), (atom_counts ** 2).sum(), cfg.d_model, cfg.mol_layers)
@@ -284,6 +295,10 @@ def fit(args):
                 calibration = iter(data.batches(args.batch_size, args.rivals, 256))
                 report["ema_reference_queries"] = query_reference(objective, calibration, model.cosine.reference, 256)
             save_atomic({**report, "model": model.state_dict()}, args.out / "ema.pt")
+    roster = len(data.owners)
+    report["throughput"] = throughput.report(owner_visits, roster, profile=args.mode == "profile",
+                                              completed_v4_epoch=owner_visits >= roster)
+    print(json.dumps({"throughput": report["throughput"]}), flush=True)
     (args.out / f"{args.mode}.json").write_text(json.dumps(report, indent=2) + "\n")
 
 

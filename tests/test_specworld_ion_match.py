@@ -241,3 +241,50 @@ def test_cuda_matches_reference(compiled):
         actual = _evaluate_calibration(fixture("cuda"), match)
         for result, reference in zip(actual, expected, strict=True):
             torch.testing.assert_close(result.cpu(), reference, rtol=4e-5, atol=4e-6)
+
+
+def _compare_grouped_fragments(device, compile_grouped=False):
+    from casmi.specworld.ion_match import grouped_ion_evidence
+
+    inputs = _example(device)
+    mass, probability, isotope, *observations = inputs
+    # The representative has a zero probability for one variant while its
+    # duplicate emits there. An unused formula slot is also present.
+    duplicate = probability.detach().flip(-1) * .3
+    probability = torch.cat((probability.detach(), duplicate, probability.detach()[..., :1, :] * 0), -2)
+    probability.requires_grad_()
+    mass = torch.cat((mass, mass, mass[..., :1, :]), -2)
+    isotope = torch.cat((isotope, isotope, isotope[..., :1, :, :]), -3)
+    inputs = (mass, probability, isotope, *observations)
+    measurement = _calibration(inputs)
+    peak, matched, density = aggregate_ions(*inputs, measurement=measurement)
+    weight = torch.linspace(.01, .3, peak.shape[-1], device=device)[None]
+    credit = (weight[:, None] / torch.where(peak > 0, peak, 1.)).clamp_max(1.).masked_fill(peak == 0, 0.)
+    explained = project_peak_credit(*inputs, credit).sum(-1)
+
+    grouped = torch.compile(grouped_ion_evidence, fullgraph=True) if compile_grouped else grouped_ion_evidence
+    actual = grouped(*inputs, groups=torch.tensor([[[0, 1, 0, 1, -1]]], device=device),
+                     representatives=torch.tensor([[[0, 1, -1]]], device=device),
+                     measurement=measurement, peak_weight=weight)
+    expected = (peak, matched, density, explained)
+    for result, ref in zip(actual, expected, strict=True):
+        torch.testing.assert_close(result, ref, rtol=4e-5, atol=5e-6)
+
+    def differentiated(outputs):
+        loss = sum(value.square().sum() * factor for value, factor in zip(
+            outputs, (1., 1., .00001, 1.), strict=True,
+        ))
+        return torch.autograd.grad(loss, (probability, *measurement))
+
+    for result, ref in zip(differentiated(actual), differentiated(expected), strict=True):
+        torch.testing.assert_close(result, ref, rtol=6e-5, atol=1e-5)
+
+
+def test_grouped_formula_items_match_fragment_reference():
+    _compare_grouped_fragments("cpu")
+
+
+@pytest.mark.gpu
+@pytest.mark.slow(reason="compiles grouped matching and verifies calibrated gradients")
+def test_grouped_formula_items_cuda():
+    _compare_grouped_fragments("cuda", compile_grouped=True)

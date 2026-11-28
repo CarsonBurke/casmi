@@ -100,3 +100,22 @@ def test_captured_buckets_match_eager_bf16_updates():
         for actual, wanted in zip(model.parameters(), reference.parameters(), strict=True):
             torch.testing.assert_close(actual, wanted)
     assert all(step.graph is not None for step in steps.values())
+
+
+def test_warm_wall_uses_completed_update_interval(monkeypatch):
+    from types import SimpleNamespace
+
+    from casmi.specworld import training
+
+    clock = iter((0., 1., 2., 2.8, 3.2))
+    monkeypatch.setattr(training, "time", SimpleNamespace(perf_counter=lambda: next(clock)))
+    monkeypatch.setattr(training.FitThroughput, "_poll", lambda self: None)
+    event = SimpleNamespace(elapsed_time=lambda finish: 2.)
+    with training.FitThroughput() as fit:
+        fit.record(1, event, event, warmup=5, graphs=1)
+        fit.record(8, event, event, warmup=5, graphs=2)
+        fit.record(16, event, event, warmup=5, graphs=2)
+        fit.record(24, event, event, warmup=5, graphs=3)
+    assert len(fit.samples) == 1
+    wall, cuda = fit.samples[0]
+    assert (wall, cuda) == pytest.approx((100., 2.))

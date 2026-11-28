@@ -25,6 +25,7 @@ from casmi.cuda_graph import use_blocking_sync, use_expandable_segments
 from casmi.specworld.contracts import SpecWorldConfig
 from casmi.specworld.fragment_geometry import FRAGMENT_GEOMETRY_FIELDS
 from casmi.specworld.physics import HybridFragPhysics, PhysicsChemistry, physics_loss
+from casmi.specworld.training import FitThroughput
 from casmi.specworld.trunk import MolTrunk, SpecAnalogTrunk
 from casmi.training import EMA, lr_at
 from scripts.forward_v3.report import within_query_spearman
@@ -339,6 +340,11 @@ def load_fit_checkpoint(path):
 
 
 def train(args, scope):
+    with FitThroughput() as throughput:
+        return _train(args, scope, throughput)
+
+
+def _train(args, scope, throughput):
     from scripts.specworld.physics_data import FitData
 
     setup_start = time.perf_counter()
@@ -379,6 +385,7 @@ def train(args, scope):
         intervals, epochs, stop_reason = saved["intervals"], saved["epochs"], saved["stop_reason"]
         del saved
 
+    resumed_visits = consumed
     run_steps = 0 if stop_reason else steps - start_step
     # The prefetched loader does not pack any skipped owner batches on resume.
     stream = data.batches(args.batch_size, args.candidates - 1, run_steps, caps=caps_from(args), workers=workers,
@@ -390,6 +397,7 @@ def train(args, scope):
     profile = []
     train_started = time.perf_counter()
     completed_steps = start_step
+    start, finish = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
     try:
         for step in range(start_step, start_step + run_steps):
             begin = time.perf_counter()
@@ -405,11 +413,12 @@ def train(args, scope):
                     torch._dynamo.mark_dynamic(inputs.wrong_valid, 0)
             for group in optimizer.param_groups:
                 group["lr"] = lr_at(step, budget, warmup, schedule)
-            timed = args.profile and step >= WARM_STEPS
+            epoch_end = (step + 1) % epoch_steps == 0
+            log = (step == start_step or (step + 1) % (5 if args.profile else 100) == 0
+                   or epoch_end or step + 1 == steps)
+            timed = step >= start_step + WARM_STEPS and (args.profile or log)
             if timed:
                 graphs_before = compiled_graphs()
-                start = torch.cuda.Event(enable_timing=True)
-                finish = torch.cuda.Event(enable_timing=True)
                 start.record()
             optimizer.zero_grad(set_to_none=True)
             with torch.autocast("cuda", dtype=torch.bfloat16):
@@ -422,13 +431,16 @@ def train(args, scope):
             if timed:
                 finish.record()
                 finish.synchronize()
-                profile.append(report_sizes(batch.real) | encoder_cost(batch, cfg, args.physics_width) | {
-                    "cuda_ms": start.elapsed_time(finish), "wall_ms": 1000 * (time.perf_counter() - begin),
-                    "loader_ms": wait_ms, "unique_compiled_graphs": compiled_graphs(),
-                    "compiled_during_step": compiled_graphs() != graphs_before,
-                })
-            epoch_end = completed_steps % epoch_steps == 0
-            if step == start_step or completed_steps % (5 if args.profile else 100) == 0 or epoch_end or completed_steps == steps:
+                recompiled = compiled_graphs() != graphs_before
+                throughput.record(completed_steps, start, finish, warmup=start_step + WARM_STEPS,
+                                  graphs=compiled_graphs())
+                if args.profile:
+                    profile.append(report_sizes(batch.real) | encoder_cost(batch, cfg, args.physics_width) | {
+                        "cuda_ms": start.elapsed_time(finish), "wall_ms": 1000 * (time.perf_counter() - begin),
+                        "loader_ms": wait_ms, "unique_compiled_graphs": compiled_graphs(),
+                        "compiled_during_step": recompiled,
+                    })
+            if log:
                 losses = torch.cat((values, grad.detach().reshape(1))).tolist()
                 if not all(math.isfinite(x) for x in losses):
                     raise ValueError(f"nonfinite loss or gradient at update {completed_steps}")
@@ -500,6 +512,8 @@ def train(args, scope):
                            for key in ("cuda_ms", "wall_ms", "loader_ms", "atoms", "fragments", "peaks",
                                        "wrong_peaks", "wrong_active", "encoder_live_gflops", "encoder_padded_gflops",
                                        "physics_live_gflops", "physics_padded_gflops")}
+        info["throughput"] = throughput.report(consumed - resumed_visits, owner_visits, profile=True)
+        print(json.dumps({"throughput": info["throughput"]}), flush=True)
         receipt.write(args.out / "profile.json", info)
         print(json.dumps(info["medians"]), flush=True)
         return
@@ -513,6 +527,12 @@ def train(args, scope):
                  "selected_epoch": selected, "encoders": ENCODERS}, args.out / "ema.pt")
     info.update(epoch_reports=epochs, completed_epochs=completed_steps // epoch_steps, selected_epoch=selected,
                 stop_reason=stop_reason, checkpoint=receipt.file_digest(args.out / "ema.pt"))
+    completed_this_lease = consumed - resumed_visits
+    info["throughput"] = throughput.report(
+        completed_this_lease, owner_visits,
+        completed_v4_epoch=completed_this_lease >= owner_visits == len(data.owners),
+    )
+    print(json.dumps({"throughput": info["throughput"]}), flush=True)
     receipt.write(args.out / "fit.json", info)
 
 

@@ -59,6 +59,9 @@ def test_native_cut_pairs_and_128_bit_cascade():
         np.testing.assert_array_equal(record.counts[:, 0], formula[keep])
         np.testing.assert_array_equal(record.mass, 12. * formula[keep])
         np.testing.assert_array_equal(record.formula, np.unique(formula[keep], return_inverse=True)[1])
+        np.testing.assert_array_equal(record.formula[record.formula_representatives],
+                                      np.arange(len(record.formula_representatives)))
+        np.testing.assert_array_equal(record.mass[record.formula_representatives][record.formula], record.mass)
         selected = cut_ids[keep]
         np.testing.assert_array_equal(record.cut_edges[selected >= 0], edge[selected[selected >= 0]])
         assert (record.cut_edges[selected < 0, :2] == -1).all()

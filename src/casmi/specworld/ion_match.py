@@ -17,7 +17,8 @@ SIGMA_PPM = 8e-6
 INV_SQRT_2PI = 1 / math.sqrt(2 * math.pi)
 
 
-def _reference(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid, credit=None):
+def _reference(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid, credit=None,
+               *, item_factor=False):
     """Bounded PyTorch reference, differentiable in ion probability alone."""
     b, k, s, _, v = ion_mz.shape
     p, n_iso = peak_mz.shape[-1], isotope_shift_mz.shape[-1]
@@ -51,14 +52,17 @@ def _reference(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_s
         take_left = lv & (~rv | (ld <= rd))
         index = torch.where(take_left, left, right).view(*ion_prob.shape, stop - start)
         hit = (lv | rv).view_as(index) & (ion_prob[..., None] > 0)
-        share = ion_prob[..., None] * isotope_prob[..., start:stop].index_select(-2, carrier)
+        isotope = isotope_prob[..., start:stop].index_select(-2, carrier)
+        share = ion_prob[..., None] * isotope
         share = share.masked_fill(~hit, 0)
         index = index.flatten(2)
         if credit is not None:
             weights = credit.gather(-1, index).view_as(share).masked_fill(~hit, 0.)
-            matched = matched + (share * weights).sum(-1)
+            item = isotope.masked_fill(~hit, 0.) if item_factor else share
+            matched = matched + (item * weights).sum(-1)
             continue
-        matched = matched + share.sum(-1)
+        item = isotope.masked_fill(~hit, 0.) if item_factor else share
+        matched = matched + item.sum(-1)
         probability = probability.scatter_add(-1, index, share.flatten(2))
         width = sigma.gather(-1, index.flatten(1)).view_as(index).float()
         error = torch.where(take_left, ld, rd).view_as(index).float().masked_fill(~hit.flatten(2), 0)
@@ -93,7 +97,7 @@ def aggregate_ions(
     if ion_prob.device.type == "cuda":
         index = _peak_index(peak_mz, peak_scan, peak_valid, isotope_shift_mz)
         return _cuda_match(ion_mz.double().contiguous(), ion_prob.contiguous(), isotope_prob.contiguous(),
-                           isotope_shift_mz.double().contiguous(), *index, *calibration)
+                           isotope_shift_mz.double().contiguous(), *index, *calibration, False)
     probability, matched, density = _reference(
         ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid,
     )
@@ -173,6 +177,54 @@ def project_peak_credit(
     return _reference(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid, credit)[1]
 
 
+def grouped_ion_evidence(ion_mz, ion_prob, isotope_prob, shift, mz, scan, valid, *,
+                         groups, representatives, measurement, peak_weight=None):
+    """Match each neutral-formula variant once and expand its factors to fragment slots.
+
+    Groups come from exact neutral formula IDs. Their representatives must
+    have identical masses and isotope envelopes to every group member.
+    Fragment probabilities enter after softmax, at their original resolution.
+    """
+    b, k, s, _, v = ion_prob.shape
+    u = representatives.shape[-1]
+    group = groups.clamp_min(0).long()[:, :, None, :, None].expand_as(ion_prob)
+    representative = representatives.clamp_min(0).long()[:, :, None, :, None]
+    probability = ion_prob.masked_fill(~(ion_prob > 0) | (groups[:, :, None, :, None] < 0), 0.)
+    group_prob = probability.new_zeros((b, k, s, u, v)).scatter_add(-2, group, probability)
+    mass = ion_mz.detach().gather(-2, representative.expand(b, k, s, u, v)).double().contiguous()
+    isotope = isotope_prob.detach().gather(
+        -3, representative.unsqueeze(-1).expand(b, k, s, u, 2, shift.shape[-1]),
+    ).contiguous()
+    shift = shift.detach().double().contiguous()
+    mz = mz.detach()
+    calibration = _peak_measurement(mass, mz, scan, valid, measurement)
+    if ion_prob.is_cuda:
+        index = _peak_index(mz, scan, valid, shift)
+        peak, matched, density = _cuda_match(
+            mass, group_prob, isotope, shift, *index, *calibration, True,
+        )
+    else:
+        peak, matched, density = _reference(mass, group_prob, isotope, shift, mz, scan, valid, item_factor=True)
+        if measurement is not None:
+            density = _reference_all_edges(mass, group_prob, isotope, shift, mz, scan, valid, *calibration)
+
+    explained = None
+    if peak_weight is not None:
+        # Match the existing detached credit and its zero-support convention.
+        peak_detached = peak.detach()
+        supported = peak_detached > 0
+        credit = (peak_weight[:, None] / torch.where(supported, peak_detached, 1.)).clamp_max(1.)
+        credit = credit.masked_fill(~supported, 0.).detach().to(ion_prob.dtype)
+        if ion_prob.is_cuda:
+            factor, _, _ = _cuda_grad(
+                mass, group_prob.detach(), isotope, shift, *index, None, None, credit, None, None, False,
+            )
+        else:
+            factor = _reference(mass, group_prob, isotope, shift, mz, scan, valid, credit, item_factor=True)[1]
+        explained = (probability * factor.gather(-2, group)).sum(-1)
+    return peak, probability * matched.gather(-2, group), density, explained
+
+
 def _validate_inputs(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid):
     if ion_mz.ndim != 5 or ion_prob.shape != ion_mz.shape:
         raise ValueError("ion tensors require common shape (B,K,S,F,V)")
@@ -247,7 +299,7 @@ def _sparse_match(
     OFFSET, VARIANCE, OFFSET_OUT, VARIANCE_OUT,
     k, s, f, v, p, n_iso, TILE: tl.constexpr, BACKWARD: tl.constexpr,
     HAS_PEAK: tl.constexpr, HAS_ITEM: tl.constexpr, HAS_DENSITY: tl.constexpr,
-    CALIBRATED: tl.constexpr, MEASURE_GRAD: tl.constexpr,
+    CALIBRATED: tl.constexpr, MEASURE_GRAD: tl.constexpr, ITEM_FACTOR: tl.constexpr,
     STRIDE: tl.constexpr, FLOOR: tl.constexpr, PPM: tl.constexpr,
     SIGMA_FLOOR: tl.constexpr, SIGMA_RELATIVE: tl.constexpr, NORMAL_DENSITY: tl.constexpr,
 ):
@@ -329,7 +381,7 @@ def _sparse_match(
             contribute = hit & (isotope_p > 0)
             tl.atomic_add(PEAK_OUT + output, share, contribute, sem="relaxed")
             tl.atomic_add(DENSITY_OUT + output, share * density, density_hit & (isotope_p > 0), sem="relaxed")
-            item_sum += tl.where(hit, share, 0.)
+            item_sum += tl.where(hit, isotope_p if ITEM_FACTOR else share, 0.)
         at += 1
         entry = tl.load(rev + at, active & (at < n_reverse), other=float("inf"))
         active = active & (at < n_reverse) & (entry <= key + radius)
@@ -341,7 +393,7 @@ def _cuda_match(
     mass: torch.Tensor, ion_prob: torch.Tensor, isotope_prob: torch.Tensor, shift: torch.Tensor,
     mz: torch.Tensor, scan: torch.Tensor, source: torch.Tensor, reverse: torch.Tensor,
     reverse_order: torch.Tensor, radius: torch.Tensor, offset: torch.Tensor | None,
-    variance: torch.Tensor | None,
+    variance: torch.Tensor | None, item_factor: bool,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     b, k, s, f, v = ion_prob.shape
     p, n_iso = mz.shape[-1], shift.shape[-1]
@@ -353,7 +405,7 @@ def _cuda_match(
         mass, ion_prob, isotope_prob, shift, mz, scan, source, reverse, reverse_order, radius,
         peaks, matched, density, ion_prob, ion_prob, ion_prob,
         ion_prob if offset is None else offset, ion_prob if variance is None else variance, ion_prob, ion_prob,
-        k, s, f, v, p, n_iso, block, False, False, False, False, offset is not None, False,
+        k, s, f, v, p, n_iso, block, False, False, False, False, offset is not None, False, item_factor,
         SCAN_STRIDE, MATCH_ABS, MATCH_PPM * 1e-6, SIGMA_ABS, SIGMA_PPM, INV_SQRT_2PI,
         num_warps=2, enable_fp_fusion=False,
     )
@@ -382,7 +434,7 @@ def _cuda_grad(
         ion_prob if density_grad is None else density_grad.contiguous(),
         ion_prob if offset is None else offset, ion_prob if variance is None else variance, offset_grad, var_grad,
         k, s, f, v, p, n_iso, block, True, peak_grad is not None, item_grad is not None, density_grad is not None,
-        offset is not None, measure_grad and density_grad is not None,
+        offset is not None, measure_grad and density_grad is not None, False,
         SCAN_STRIDE, MATCH_ABS, MATCH_PPM * 1e-6, SIGMA_ABS, SIGMA_PPM, INV_SQRT_2PI,
         num_warps=2, enable_fp_fusion=False,
     )
@@ -390,15 +442,17 @@ def _cuda_grad(
 
 
 def _save(ctx, inputs, output):
-    ctx.save_for_backward(*inputs)
+    ctx.save_for_backward(*inputs[:-1])
     ctx.set_materialize_grads(False)
+    if inputs[-1]:
+        ctx.mark_non_differentiable(output[1])
 
 
 def _backward(ctx, peak_grad, item_grad, density_grad):
-    measure_grad = any(ctx.needs_input_grad[-2:])
+    measure_grad = any(ctx.needs_input_grad[-3:-1])
     gradient, offset, variance = _cuda_grad(*ctx.saved_tensors, peak_grad, item_grad, density_grad, measure_grad)
     return (None, gradient, None, None, None, None, None, None, None, None,
-            offset if measure_grad else None, variance if measure_grad else None)
+            offset if measure_grad else None, variance if measure_grad else None, None)
 
 
 _cuda_match.register_autograd(_backward, setup_context=_save)

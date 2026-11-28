@@ -290,7 +290,7 @@ class SpecWorld(nn.Module):
                     if torch.is_tensor(val := getattr(mol_batch, fld.name))
                 },
             )
-            ch_c = replace(chemistry, frag_counts=chemistry.frag_counts[:, k0:k1]) if chemistry is not None else None
+            ch_c = chemistry.select_candidates(slice(None), slice(k0, k1)) if chemistry is not None else None
             ms_c = self.encode_molecules(mb_c)
             ret_parts.append(retrieve(ms_c, spec_state))
             ph_c = self.physics(
@@ -358,7 +358,7 @@ class SpecWorld(nn.Module):
             cur_mol_state = _gather_candidates_molstate(mol_state, top_idx)
             if cur_chem is not None:
                 b_idx = torch.arange(top_idx.shape[0], device=top_idx.device)[:, None]
-                cur_chem = replace(cur_chem, frag_counts=cur_chem.frag_counts[b_idx, top_idx])
+                cur_chem = cur_chem.select_candidates(b_idx, top_idx)
 
         cur_mol_state, phys_out, judge_out = self.score_bag(
             cur_mol_batch, spec_state, cur_chem, mol_state=cur_mol_state, use_source_prior=use_source_prior
@@ -406,7 +406,7 @@ class SpecWorld(nn.Module):
                         gen_counts if cur_chem is not None else None,
                     )
                     joint_state = _merge_mol_states(cur_mol_state, gen_state)
-                    joint_chem = replace(cur_chem, frag_counts=joint_counts) if cur_chem is not None else None
+                    joint_chem = cur_chem.with_fragment_counts(joint_counts) if cur_chem is not None else None
                     cur_mol_state, phys_out, judge_out = self.score_bag(
                         joint_batch, spec_state, joint_chem, mol_state=joint_state, use_source_prior=use_source_prior
                     )
@@ -444,6 +444,7 @@ def specworld_joint_loss(
     rank_cov_weight: float = 1.0,
     confidence_weight: float = 1.0,
     generator: torch.Generator | None = None,
+    delete_db_truth: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
     """Unified multi-task training objective for Modules 1 + 2 + 3 with 30% truth deletion & SwapGuard.
 
@@ -468,26 +469,32 @@ def specworld_joint_loss(
         l_ret = l_ret_rank
 
     # 2) Module 2 HybridFragPhysics + SwapGuard (call physics directly — never double-run ComplexJudge!)
+    fragments = model.physics.encode_fragments(
+        mol_state, mol_batch.frag_mass, mol_batch.frag_mask, mol_batch.frag_valid, chemistry.frag_counts, mol_batch,
+    )
     phys_real = model.physics(
         mol_state, spec_state, mol_batch.frag_mass, mol_batch.frag_mask, mol_batch.frag_valid,
-        chemistry=chemistry, geometry=mol_batch,
+        chemistry=chemistry, geometry=mol_batch, fragments=fragments,
     )
     phys_wrong = None
     if wrong_spec_state is not None and wrong_chemistry is not None:
         phys_wrong = model.physics(
             mol_state, wrong_spec_state, mol_batch.frag_mass, mol_batch.frag_mask, mol_batch.frag_valid,
             chemistry=wrong_chemistry, geometry=mol_batch,
+            fragments=fragments if wrong_chemistry.frag_counts is chemistry.frag_counts else None,
         )
     p_losses = physics_loss(
         phys_real, phys_wrong, mol_state.cand_valid, truth_idx, wrong_valid=wrong_valid, swap_weight=swap_weight
     )
 
     # 3) Module 3 ComplexJudge with 30% DB truth deletion + SwapGuard pair antisymmetry penalty
-    judge_valid = (
-        truth_deleted_valid(mol_state.cand_valid, correct, from_db, generator=generator)
-        if apply_truth_deletion
-        else mol_state.cand_valid
-    )
+    judge_valid = mol_state.cand_valid
+    if delete_db_truth is not None:
+        if delete_db_truth.shape != (correct.shape[0], 1) or delete_db_truth.dtype != torch.bool:
+            raise ValueError("truth deletion requires one Boolean decision per bag")
+        judge_valid = judge_valid & ~(delete_db_truth & correct & from_db)
+    elif apply_truth_deletion:
+        judge_valid = truth_deleted_valid(judge_valid, correct, from_db, generator=generator)
     del_mol_state = replace(mol_state, cand_valid=judge_valid)
     judge_real = model.judge(del_mol_state, spec_state, phys_real, source_feat=None)
     judge_real = model.with_confidence(del_mol_state, spec_state, phys_real, judge_real)

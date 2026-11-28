@@ -28,6 +28,7 @@ import os
 import statistics
 import time
 from collections.abc import Iterator
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import Protocol
@@ -41,6 +42,7 @@ from casmi import receipt, usage
 from casmi.checkpoint import save_atomic, to_cpu
 from casmi.cuda_graph import use_blocking_sync, use_expandable_segments
 from casmi.specworld.contracts import MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
+from casmi.specworld.training import V4_EPOCH_OWNERS, FitThroughput
 from scripts.compset_align.read import _rhos
 from scripts.frontier_autopsy.ranking import Layout
 from scripts.iso_unified.evaluate import paired
@@ -471,7 +473,8 @@ class Objective(nn.Module):
         return complex_judge_loss(output, correct, perm=wrong, pair_weight=self.pair_weight)
 
 
-def train(judge: nn.Module, backend: JudgeData, args, *, targets: ConfidenceRoles | None = None) -> list[dict]:
+def train(judge: nn.Module, backend: JudgeData, args, throughput: FitThroughput,
+          *, targets: ConfidenceRoles | None = None) -> list[dict]:
     from casmi.specworld.judge import truth_deleted_valid
 
     optimizer = torch.optim.AdamW(judge.parameters(), lr=args.lr, fused=True)
@@ -480,6 +483,8 @@ def train(judge: nn.Module, backend: JudgeData, args, *, targets: ConfidenceRole
     )
     generator = torch.Generator(device="cuda").manual_seed(args.seed)
     report = []
+    updates = 0
+    pipeline_start, begin, end = (torch.cuda.Event(enable_timing=True) for _ in range(3))
     for epoch in range(args.epochs):
         judge.train()
         aggregate = torch.zeros((), device="cuda")
@@ -489,15 +494,21 @@ def train(judge: nn.Module, backend: JudgeData, args, *, targets: ConfidenceRole
         source_db = source_gen = 0
         mismatches = torch.zeros((), device="cuda", dtype=torch.int32) if targets is not None else None
         wrong_roles = torch.zeros_like(mismatches) if mismatches is not None else None
-        tick = time.monotonic()
-        for qids, batch in backend.batches("fit", epoch):
+        query_visits = 0
+        batches = iter(backend.batches("fit", epoch))
+        while True:
+            tick = time.perf_counter()
+            timed = count >= 5 and (args.profile or (count + 1) % 1000 == 0)
+            if timed:
+                pipeline_start.record()
+            item = next(batches, None)
+            if item is None:
+                break
+            qids, batch = item
+            query_visits += len(qids)
             if batch.wrong_spec is None or batch.wrong_physics is None:
                 raise ValueError("registered V4 fit must supply matched wrong spectra and their physics")
-            timed = getattr(args, "profile", False) and count >= 5
-            begin, end = None, None
             if timed:
-                begin = torch.cuda.Event(enable_timing=True)
-                end = torch.cuda.Event(enable_timing=True)
                 begin.record()
             static_candidate_bag(batch.mol)
             keep = truth_deleted_valid(batch.mol.cand_valid, batch.correct, batch.from_db, generator=generator)
@@ -519,11 +530,14 @@ def train(judge: nn.Module, backend: JudgeData, args, *, targets: ConfidenceRole
             optimizer.step()
             aggregate += loss.detach()
             count += 1
-            if end is not None:
+            updates += 1
+            if timed:
                 end.record()
                 end.synchronize()
                 timings.append(begin.elapsed_time(end))
-                wall.append(1e3 * (time.monotonic() - tick))
+                wall.append(1e3 * (time.perf_counter() - tick))
+                throughput.record(updates, pipeline_start, end, warmup=5,
+                                  graphs=torch._dynamo.utils.counters["stats"]["unique_graphs"])
             if getattr(args, "profile", False) and count >= 25:
                 break
             if count % 1000 == 0:
@@ -531,7 +545,6 @@ def train(judge: nn.Module, backend: JudgeData, args, *, targets: ConfidenceRole
                                   "mean_loss": float(aggregate / count),
                                   "compiled_graphs": torch._dynamo.utils.counters["stats"]["unique_graphs"]}),
                       flush=True)
-            tick = time.monotonic()
         if count == 0:
             raise ValueError("registered judge fit split emitted no batches")
         mean_loss = float(aggregate / count)
@@ -545,7 +558,7 @@ def train(judge: nn.Module, backend: JudgeData, args, *, targets: ConfidenceRole
             if not int(wrong_roles):
                 raise ValueError("confidence fit streamed no usable wrong-spectrum roles")
         summary = {
-            "epoch": epoch + 1, "steps": count, "mean_loss": mean_loss,
+            "epoch": epoch + 1, "steps": count, "query_visits": query_visits, "mean_loss": mean_loss,
             "compiled_graphs": torch._dynamo.utils.counters["stats"]["unique_graphs"],
         }
         if timings:
@@ -712,7 +725,7 @@ class ComponentFitData:
             )
 
 
-def component_fit(args, scope: usage.Scope) -> None:
+def component_fit(args, scope: usage.Scope, throughput: FitThroughput) -> None:
     from casmi.specworld.judge import ComplexJudge
     from scripts.specworld.judge_graphs import WLGraphFragments
     from scripts.specworld.physics_data import FitData, match_identity
@@ -736,7 +749,7 @@ def component_fit(args, scope: usage.Scope) -> None:
     )
     backend = ComponentFitData(data, emit, args)
     judge = ComplexJudge(cfg, confidence=args.confidence).to(device)
-    result = train(judge, backend, args)
+    result = train(judge, backend, args, throughput)
     args.out.mkdir(parents=True, exist_ok=False)
     checkpoint = args.out / "judge.pt"
     bindings = {"physics_checkpoint": component_digest, "v4": data.binding}
@@ -749,8 +762,12 @@ def component_fit(args, scope: usage.Scope) -> None:
         save_atomic(to_cpu({
             "format": FORMAT, "state": judge.state_dict(), "config": asdict(cfg), "inputs": bindings,
         }), checkpoint)
+    measurements = throughput.report(sum(epoch["query_visits"] for epoch in result), len(backend.owners),
+                                     profile=args.profile)
+    print(json.dumps({"throughput": measurements}), flush=True)
     receipt.write(args.out / "report.json", {
         "scope": "signed V4 catalogue component fit; source offset uncalibrated", "fit": result,
+        "throughput": measurements,
         "inputs": bindings, "source": receipt.source_digests(), "config": asdict(cfg),
         "matched_owners": len(backend.owners), "wall_s": time.monotonic() - start,
         "reserved_gib": torch.cuda.max_memory_reserved() / 2**30, "usage": scope.report(),
@@ -1012,7 +1029,8 @@ def main():
     if args.epochs < 1 or args.lr <= 0 or args.pair_weight < 0:
         p.error("epochs and lr must be positive and pair-weight nonnegative")
 
-    with usage.Scope() as scope:
+    fit_timing = FitThroughput if args.mode in ("fit", "component-fit") else nullcontext
+    with usage.Scope() as scope, fit_timing() as throughput:
         if args.mode != "verify":
             if args.out.exists():
                 raise FileExistsError(args.out)
@@ -1022,7 +1040,7 @@ def main():
                 raise RuntimeError("SpecWorld judge training and evaluation require native BF16 CUDA")
             torch.manual_seed(args.seed)
         if args.mode == "component-fit":
-            component_fit(args, scope)
+            component_fit(args, scope, throughput)
             return
         plan = open_plan(args.plan, confidence=args.confidence)
         if args.mode == "verify":
@@ -1038,8 +1056,16 @@ def main():
         output = {"config": asdict(cfg), "inputs": plan.bindings}
         if args.mode == "fit":
             fit_targets = None if plan.confidence_roles is None else plan.confidence_roles["fit"]
-            output["train"] = train(judge, backend, args, targets=fit_targets)
+            fit_roster, fit_owners = pl.scan_parquet(plan.splits["fit"].queries).select(
+                pl.len(), pl.col("owner").n_unique(),
+            ).collect().row(0)
+            output["fit_distinct_owners"] = fit_owners
+            output["train"] = train(judge, backend, args, throughput, targets=fit_targets)
+            visits = sum(epoch["query_visits"] for epoch in output["train"])
+            unit = "owner" if fit_owners == fit_roster else "query"
             if args.profile:
+                output["throughput"] = throughput.report(visits, fit_roster, profile=True, unit=unit)
+                print(json.dumps({"throughput": output["throughput"]}), flush=True)
                 receipt.write(args.out / "profile.json", output | {
                     "usage": scope.report(), "cuda_allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
                     "cuda_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
@@ -1058,6 +1084,12 @@ def main():
             output["checkpoint"] = receipt.file_digest(args.checkpoint)
         output["source_coef"] = judge.source.weight.detach().cpu().flatten().tolist()
         output["holdout"] = evaluate(judge, backend, plan, args.out)
+        if args.mode == "fit":
+            v4_epoch = fit_owners == fit_roster == V4_EPOCH_OWNERS and any(
+                epoch["query_visits"] == fit_roster for epoch in output["train"]
+            )
+            output["throughput"] = throughput.report(visits, fit_roster, completed_v4_epoch=v4_epoch, unit=unit)
+            print(json.dumps({"throughput": output["throughput"]}), flush=True)
     receipt.write(args.out / "report.json", output | {"usage": scope.report()})
 
 

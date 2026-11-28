@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import queue
-import threading
 import time
-from dataclasses import asdict
+from contextlib import closing
+from dataclasses import asdict, replace
+from itertools import repeat
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,8 +20,6 @@ import torch
 
 from casmi import usage
 from casmi.checkpoint import save_atomic
-from casmi.cuda_graph import use_expandable_segments
-from casmi.device import amp_dtype, cuda_autocast
 from casmi.specworld import (
     PadCaps,
     SpecWorld,
@@ -30,52 +28,12 @@ from casmi.specworld import (
     check_unsealed,
     specworld_joint_loss,
 )
+from casmi.specworld.training import FitThroughput, compile_objective, training_device
 from casmi.training import EMA, lr_at, param_groups
+from scripts.neuralms.train import batches_with_prefetch, encoder_flops
 
 FORMAT = "casmi-specworld-e2e-v1"
 DEFAULT_FIT_DONORS = Path("data/tmp/iso_rag_20261125/wide-donors/fit-input/donors.parquet")
-
-
-def _pin_batch(batch):
-    """Pin all CPU tensors in a SpecWorldBatch for true non-blocking H2D transfers."""
-    from dataclasses import fields, is_dataclass, replace
-
-    def _pin(obj):
-        if torch.is_tensor(obj):
-            return obj.pin_memory() if obj.device.type == "cpu" else obj
-        if is_dataclass(obj) and not isinstance(obj, type):
-            return replace(obj, **{f.name: _pin(getattr(obj, f.name)) for f in fields(obj)})
-        if isinstance(obj, tuple) and hasattr(obj, "_fields"):
-            return type(obj)(*(_pin(v) for v in obj))
-        return obj
-
-    return _pin(batch)
-
-
-def _prefetch(iterable, depth: int = 3, *, pin: bool = False):
-    """Overlap CPU graph/WL/analog collation with GPU compute on one daemon thread."""
-    q: queue.Queue = queue.Queue(maxsize=max(1, depth))
-    sentinel = object()
-    err: list[BaseException] = []
-
-    def _worker() -> None:
-        try:
-            for item in iterable:
-                q.put(_pin_batch(item) if pin else item)
-        except BaseException as exc:  # noqa: BLE001
-            err.append(exc)
-        finally:
-            q.put(sentinel)
-
-    th = threading.Thread(target=_worker, daemon=True)
-    th.start()
-    while True:
-        item = q.get()
-        if item is sentinel:
-            if err:
-                raise err[0]
-            return
-        yield item
 
 
 def _build_config(args: argparse.Namespace) -> SpecWorldConfig:
@@ -96,16 +54,77 @@ def _build_config(args: argparse.Namespace) -> SpecWorldConfig:
     )
 
 
+def _geometry_cost(batch, cfg: SpecWorldConfig, physics_width: int, ion_variants: int) -> dict:
+    """Projection and attention FLOPs and the per-scan ion head's matrix FLOPs."""
+    mol = batch.mol
+    atom_lengths = mol.atom_mask.sum(-1)
+    live = encoder_flops(int(atom_lengths.sum()), int(atom_lengths.square().sum()), cfg.d_model, cfg.mol_layers)
+    padded = encoder_flops(mol.atom_mask.numel(), mol.bond_type.numel(), cfg.d_model, cfg.mol_layers)
+    fragments = mol.frag_valid.sum(-1)
+    ion_live = ion_padded = matcher_slots = 0
+    for spec, chemistry in ((batch.spec, batch.chemistry), (batch.wrong_spec, batch.wrong_chemistry)):
+        if spec is None:
+            continue
+        peaks = spec.peak_valid
+        peak_lengths = peaks.sum(-1)
+        live += encoder_flops(int(peak_lengths.sum()), int(peak_lengths.square().sum()), cfg.d_model, cfg.spec_layers)
+        padded += encoder_flops(peaks.numel(), peaks.numel() * peaks.size(-1), cfg.d_model, cfg.spec_layers)
+        ion_live += int((fragments.sum(-1) * chemistry.scan_charge.ne(0).sum(-1)).sum())
+        ion_padded += mol.frag_valid.numel() * chemistry.scan_charge.size(-1)
+        representatives = chemistry.formula_representatives
+        width = mol.frag_valid.size(-1) if representatives is None else representatives.size(-1)
+        matcher_slots += fragments.numel() * width * chemistry.scan_charge.size(-1) * ion_variants
+    ion_flops = 6 * physics_width * (ion_variants + 1)
+    return {
+        "encoder_live_gflops": live / 1e9,
+        "encoder_padded_gflops": padded / 1e9,
+        "ion_head_live_gflops": ion_live * ion_flops / 1e9,
+        "ion_head_padded_gflops": ion_padded * ion_flops / 1e9,
+        "matcher_item_slots": matcher_slots,
+    }
+
+
+def _fixed_batch_parity(model, objective, reference, batch, deletion, out_dir, execution):
+    """Compare the selected BF16 path to independently computed right/wrong physics."""
+    model.eval()  # Freeze dropout; the caller binds the same truth deletion in both paths.
+    independent = batch._replace(
+        chemistry=replace(batch.chemistry, formula_groups=None, formula_representatives=None),
+        wrong_chemistry=replace(batch.wrong_chemistry, frag_counts=batch.wrong_chemistry.frag_counts.clone(),
+                                formula_groups=None, formula_representatives=None),
+    )
+    params = tuple(param for param in model.parameters() if param.requires_grad)
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        expected = reference(independent, deletion)
+    gradients = torch.autograd.grad(expected["loss"], params, allow_unused=True)
+    with torch.autocast("cuda", dtype=torch.bfloat16):
+        actual = objective(batch, deletion)
+    optimized = torch.autograd.grad(actual["loss"], params, allow_unused=True)
+
+    losses = {}
+    for name, value in expected.items():
+        torch.testing.assert_close(actual[name], value, rtol=.01, atol=.002)
+        losses[name] = {"reference": float(value.detach()), "actual": float(actual[name].detach())}
+    gradient_deltas = []
+    for gradient, wanted in zip(optimized, gradients, strict=True):
+        torch.testing.assert_close(gradient, wanted, rtol=.025, atol=.005)
+        if gradient is not None:
+            gradient_deltas.append((gradient - wanted).abs().max())
+    result = {"owners": len(batch.truth_idx), "execution": execution, "losses": losses,
+              "max_gradient_abs_delta": float(torch.stack(gradient_deltas).amax())}
+    (out_dir / "parity.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(json.dumps(result), flush=True)
+    return result
+
+
 def run(args: argparse.Namespace) -> dict:
-    if not torch.cuda.is_available():
-        raise RuntimeError("SpecWorld joint training/profiling requires CUDA")
+    with FitThroughput() as throughput:
+        return _run(args, throughput)
+
+
+def _run(args: argparse.Namespace, throughput: FitThroughput) -> dict:
+    device = training_device()
     out_dir = check_unsealed(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-
-    use_expandable_segments()
-    torch.set_float32_matmul_precision("high")
-    device = torch.device("cuda")
-    dt = amp_dtype(device) or torch.bfloat16
 
     cfg = _build_config(args)
     donors_path = None if args.no_analogs else (args.fit_donors if args.fit_donors.is_file() else None)
@@ -116,6 +135,7 @@ def run(args: argparse.Namespace) -> dict:
         max_cuts=args.max_cuts,
         analog_donors_path=donors_path,
         val_owners=args.val_owners if args.mode == "train" and args.val_every > 0 else 0,
+        group_ions=not args.no_formula_grouping,
         seed=args.seed,
     )
 
@@ -132,8 +152,7 @@ def run(args: argparse.Namespace) -> dict:
     n_params = sum(p.numel() for p in model.parameters())
     params = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(param_groups(params, model, args.weight_decay), lr=args.lr, fused=True)
-    scaler = torch.amp.GradScaler("cuda", enabled=(dt == torch.float16))
-    ema = EMA(params, args.ema_decay) if args.mode == "train" else None
+    ema = EMA(params, args.ema_decay, fused=True) if args.mode == "train" else None
 
     caps = PadCaps(atoms=args.cap_atoms, fragments=args.cap_frags, peaks=args.cap_peaks, wl_radii=cfg.wl_radii)
     budget = args.steps if args.mode == "train" else (args.warm + args.measure)
@@ -149,25 +168,50 @@ def run(args: argparse.Namespace) -> dict:
         "analog_donors": str(donors_path) if donors_path is not None else None,
         "batch_size": args.batch_size,
         "rivals": args.rivals,
+        "tight_fragment_buckets": args.tight_fragment_buckets,
+        "formula_grouping": not args.no_formula_grouping,
         "budget": budget,
-        "amp_dtype": str(dt),
+        "amp_dtype": str(torch.bfloat16),
+        "execution": "inductor" if args.compile else "eager",
         "fit_binding": dataset.binding,
+        "fit_roster_owners": len(dataset.train_indices),
     }
     print(json.dumps(header, indent=2), flush=True)
 
     log_path = out_dir / "log.jsonl"
-    stream = _prefetch(
-        dataset.batches(
-            args.batch_size,
-            args.rivals,
-            budget,
-            caps=caps,
-            training=True,
-            max_frag_cells=args.max_frag_cells,
-        ),
-        depth=3,
-        pin=True,
-    )
+    batches = dataset.batches(args.batch_size, args.rivals, budget, caps=caps, training=True,
+                              max_frag_cells=args.max_frag_cells, tight_fragment_buckets=args.tight_fragment_buckets)
+    if args.repeat_profile_batch:
+        # Isolate the signed batch's warm kernels from recompilation and row selection.
+        fixed = next(batches).pin_memory()
+        stream = (batch for batch in repeat(fixed, budget))
+    else:
+        stream = batches_with_prefetch(batch.pin_memory() for batch in batches)
+
+    def decisions(batch, generator):
+        if args.no_truth_deletion:
+            return None
+        return torch.rand((len(batch.truth_idx), 1), device=device, generator=generator) < .30
+
+    def loss_on_batch(batch, delete_db_truth):
+        return specworld_joint_loss(
+            model, batch.mol, batch.spec, batch.chemistry, batch.correct, batch.from_db, batch.truth_idx,
+            wrong_spec=batch.wrong_spec, wrong_chemistry=batch.wrong_chemistry, wrong_valid=batch.wrong_valid,
+            apply_truth_deletion=False, delete_db_truth=delete_db_truth, retrieval_weight=args.w_ret,
+            physics_weight=args.w_phys, judge_weight=args.w_judge, swap_weight=args.w_swap,
+            pair_weight=args.w_pair, isodiff_weight=args.w_isodiff, rank_cov_weight=args.w_rank_cov,
+            confidence_weight=args.w_confidence,
+        )
+
+    objective = compile_objective(loss_on_batch, buckets=8, dynamic=True) if args.compile else loss_on_batch
+    if args.mode == "parity":
+        raw = next((batch for batch in batches if len(batch.truth_idx) > 1), None)
+        if raw is None:
+            raise ValueError("no multi-owner fixed batch emitted for parity")
+        batch = raw.to(device)
+        return _fixed_batch_parity(model, objective, loss_on_batch, batch, decisions(batch, loss_gen), out_dir,
+                                   header["execution"])
+    owner_visits = 0
 
     step_times_ms: list[float] = []
     wait_times_ms: list[float] = []
@@ -185,28 +229,8 @@ def run(args: argparse.Namespace) -> dict:
         with torch.inference_mode(), ctx:
             for vb in dataset.val_batches(args.batch_size, args.rivals, caps=caps, max_frag_cells=args.max_frag_cells):
                 vb_gpu = vb.to(device)
-                with cuda_autocast(device, dt):
-                    vl = specworld_joint_loss(
-                        model,
-                        vb_gpu.mol,
-                        vb_gpu.spec,
-                        vb_gpu.chemistry,
-                        vb_gpu.correct,
-                        vb_gpu.from_db,
-                        vb_gpu.truth_idx,
-                        wrong_spec=vb_gpu.wrong_spec,
-                        wrong_chemistry=vb_gpu.wrong_chemistry,
-                        wrong_valid=vb_gpu.wrong_valid,
-                        apply_truth_deletion=not args.no_truth_deletion,
-                        retrieval_weight=args.w_ret,
-                        physics_weight=args.w_phys,
-                        judge_weight=args.w_judge,
-                        swap_weight=args.w_swap,
-                        pair_weight=args.w_pair,
-                        isodiff_weight=args.w_isodiff,
-                        rank_cov_weight=args.w_rank_cov,
-                        confidence_weight=args.w_confidence,
-                    )
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    vl = loss_on_batch(vb_gpu, decisions(vb_gpu, None))
                 totals["val_loss"] += float(vl["loss"].item())
                 totals["val_ret"] += float(vl["l_ret"].item())
                 totals["val_phys_gen"] += float(vl["l_phys_gen"].item())
@@ -220,12 +244,13 @@ def run(args: argparse.Namespace) -> dict:
     t_wall0 = time.monotonic()
     ev_start, ev_end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
 
-    with usage.Scope() as scope, log_path.open("w") as log_f:
+    with closing(stream), usage.Scope() as scope, log_path.open("w") as log_f:
         for step in range(1, budget + 1):
             t_wait0 = time.perf_counter()
             raw_batch = next(stream)
             wait_ms = (time.perf_counter() - t_wait0) * 1e3
             batch = raw_batch.to(device)
+            owner_visits += len(raw_batch.truth_idx)
 
             lr_now = lr_at(step - 1, budget, max(1, int(budget * 0.05)), schedule)
             for pg in optimizer.param_groups:
@@ -234,35 +259,14 @@ def run(args: argparse.Namespace) -> dict:
 
             is_log = args.mode == "profile" or step == 1 or step % args.log_every == 0 or step == budget
             if is_log:
+                graph_count = torch._dynamo.utils.counters["stats"]["unique_graphs"]
                 ev_start.record()
-            with cuda_autocast(device, dt):
-                losses = specworld_joint_loss(
-                    model,
-                    batch.mol,
-                    batch.spec,
-                    batch.chemistry,
-                    batch.correct,
-                    batch.from_db,
-                    batch.truth_idx,
-                    wrong_spec=batch.wrong_spec,
-                    wrong_chemistry=batch.wrong_chemistry,
-                    wrong_valid=batch.wrong_valid,
-                    apply_truth_deletion=not args.no_truth_deletion,
-                    retrieval_weight=args.w_ret,
-                    physics_weight=args.w_phys,
-                    judge_weight=args.w_judge,
-                    swap_weight=args.w_swap,
-                    pair_weight=args.w_pair,
-                    isodiff_weight=args.w_isodiff,
-                    rank_cov_weight=args.w_rank_cov,
-                    confidence_weight=args.w_confidence,
-                    generator=loss_gen,
-                )
-            scaler.scale(losses["loss"]).backward()
-            scaler.unscale_(optimizer)
-            grad_norm_t = torch.nn.utils.clip_grad_norm_(params, args.grad_clip)
-            scaler.step(optimizer)
-            scaler.update()
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                losses = objective(batch, decisions(batch, loss_gen))
+            torch._assert_async(losses["loss"].isfinite(), "nonfinite SpecWorld joint training loss")
+            losses["loss"].backward()
+            grad_norm_t = torch.nn.utils.clip_grad_norm_(params, args.grad_clip, foreach=True)
+            optimizer.step()
             if ema is not None:
                 ema.update()
 
@@ -270,23 +274,24 @@ def run(args: argparse.Namespace) -> dict:
                 ev_end.record()
                 torch.cuda.synchronize(device)
                 gpu_ms = float(ev_start.elapsed_time(ev_end))
-                if (args.mode == "profile" and step > args.warm) or (args.mode == "train" and step > 5):
+                compiled_this_step = torch._dynamo.utils.counters["stats"]["unique_graphs"] != graph_count
+                warm_steps = args.warm if args.mode == "profile" else 5
+                throughput.record(step, ev_start, ev_end, warmup=warm_steps,
+                                  graphs=torch._dynamo.utils.counters["stats"]["unique_graphs"])
+                if step > warm_steps and not compiled_this_step:
                     step_times_ms.append(gpu_ms)
                     wait_times_ms.append(wait_ms)
+                names = ("loss", "l_ret", "l_phys", "l_phys_gen", "l_phys_swap", "l_judge", "p_absent_mean")
+                values = torch.stack([losses[name].detach() for name in names] + [grad_norm_t.detach()]).tolist()
+                names = (*names[:-1], "p_absent", "grad_norm")
                 row = {
-                    "step": step,
-                    "lr": round(lr_now, 7),
-                    "loss": round(float(losses["loss"].item()), 4),
-                    "l_ret": round(float(losses["l_ret"].item()), 4),
-                    "l_phys": round(float(losses["l_phys"].item()), 4),
-                    "l_phys_gen": round(float(losses["l_phys_gen"].item()), 4),
-                    "l_phys_swap": round(float(losses["l_phys_swap"].item()), 4),
-                    "l_judge": round(float(losses["l_judge"].item()), 4),
-                    "p_absent": round(float(losses["p_absent_mean"].item()), 4),
-                    "grad_norm": round(float(grad_norm_t.item()), 3),
-                    "gpu_ms": round(gpu_ms, 2),
-                    "wait_ms": round(wait_ms, 2),
+                    "step": step, "lr": round(lr_now, 7), "owner_visits": owner_visits,
+                    **{name: round(value, 4) for name, value in zip(names, values, strict=True)},
+                    "gpu_ms": round(gpu_ms, 2), "wait_ms": round(wait_ms, 2),
+                    "compiled_this_step": compiled_this_step,
                 }
+                if args.mode == "profile":
+                    row.update(_geometry_cost(raw_batch, cfg, args.physics_width, model.physics.variant.out_features))
                 last_metrics = row
                 log_f.write(json.dumps(row) + "\n")
                 log_f.flush()
@@ -313,12 +318,17 @@ def run(args: argparse.Namespace) -> dict:
                         break
 
         if args.mode == "train":
-            _save_ckpt(out_dir / "last.pt", model, None, cfg, dataset, budget, header)
+            _save_ckpt(out_dir / "last.pt", model, None, cfg, dataset, step, header)
             if ema is not None:
                 with ema.applied():
-                    _save_ckpt(out_dir / "ema_fixed.pt", model, None, cfg, dataset, budget, header)
+                    _save_ckpt(out_dir / "ema_fixed.pt", model, None, cfg, dataset, step, header)
 
+        roster = len(dataset.train_indices)
+        measurements = throughput.report(owner_visits, roster, profile=args.mode == "profile",
+                                         completed_v4_epoch=owner_visits >= roster == len(dataset.rows))
+        log_f.write(json.dumps({"throughput": measurements}) + "\n")
         summary = {
+            "throughput": measurements,
             **header,
             "wall_s": round(time.monotonic() - t_wall0, 2),
             "median_gpu_ms": round(float(torch.tensor(step_times_ms).median().item()), 2) if step_times_ms else None,
@@ -361,11 +371,13 @@ def _save_ckpt(path: Path, model: SpecWorld, ema: EMA | None, cfg: SpecWorldConf
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("mode", choices=("profile", "train"))
+    ap.add_argument("mode", choices=("profile", "train", "parity"))
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--steps", type=int, default=2000)
+    ap.add_argument("--compile", action="store_true", help="compile the joint objective for throughput comparison")
     ap.add_argument("--warm", type=int, default=5)
     ap.add_argument("--measure", type=int, default=20)
+    ap.add_argument("--repeat-profile-batch", action="store_true", help="profile warm updates on one signed batch")
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--rivals", type=int, default=15)
     ap.add_argument("--max-scans", type=int, default=3)
@@ -374,6 +386,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--cap-frags", type=int, default=0)
     ap.add_argument("--cap-peaks", type=int, default=0)
     ap.add_argument("--max-frag-cells", type=int, default=65536)
+    ap.add_argument("--tight-fragment-buckets", action="store_true",
+                    help="group owners by the exact fragment width of their selected slates")
+    ap.add_argument("--no-formula-grouping", action="store_true",
+                    help="profile the independent-fragment isotope matcher")
     ap.add_argument("--d-model", type=int, default=256)
     ap.add_argument("--n-heads", type=int, default=8)
     ap.add_argument("--mol-layers", type=int, default=4)
@@ -411,7 +427,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--log-every", type=int, default=50)
     ap.add_argument("--save-every", type=int, default=500)
     ap.add_argument("--seed", type=int, default=2603)
-    return ap.parse_args(argv)
+    args = ap.parse_args(argv)
+    if min(args.steps, args.batch_size, args.warm, args.measure, args.log_every) < 1:
+        ap.error("fit and profile step counts, batch size, and log interval must be positive")
+    if args.repeat_profile_batch and args.mode != "profile":
+        ap.error("--repeat-profile-batch requires profile mode")
+    return args
 
 
 def main(argv: list[str] | None = None) -> None:

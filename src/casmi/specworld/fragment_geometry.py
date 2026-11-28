@@ -25,6 +25,7 @@ class FragmentRecord(NamedTuple):
     cut_edges: np.ndarray
     parent: np.ndarray
     complement: np.ndarray
+    formula_representatives: np.ndarray
 
 
 @njit(cache=True, nogil=True)
@@ -87,7 +88,7 @@ def read_fragments(store, row: int, n_atom: int, max_cuts: int, bonds=None) -> F
     packed = np.stack(words, axis=-1).astype("<u8", copy=False)
     mask = np.ascontiguousarray(np.unpackbits(packed.view(np.uint8), axis=-1, bitorder="little")[:, :n_atom].view(bool))
     counts, masses = store.formula_table(row)
-    _, compact = np.unique(formula_ids, return_inverse=True)
+    _, representatives, compact = np.unique(formula_ids, return_index=True, return_inverse=True)
     cut_edges = np.zeros((len(cuts), MAX_K, CUT_EDGE_WIDTH), np.int16)
     cut_edges[..., :2] = -1
     cut_valid = cut_ids >= 0
@@ -99,7 +100,7 @@ def read_fragments(store, row: int, n_atom: int, max_cuts: int, bonds=None) -> F
     order = np.argsort(sizes.astype(np.int32) * (MAX_K + 1) + cuts, kind="stable")
     parents = _cascade_parents(low, high, mask, cuts, sizes, order)
     return FragmentRecord(mask, masses[formula_ids], counts[formula_ids], cuts, compact.astype(np.int32),
-                          cut_edges, parents, _complement(low, high, n_atom))
+                          cut_edges, parents, _complement(low, high, n_atom), representatives.astype(np.int32))
 
 
 class FragmentBatchArrays:
