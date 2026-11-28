@@ -219,3 +219,15 @@ Predict 2–8 CPU minutes, 4 GiB anon for the one-pass signed library build
 and no GPU work. Required work is one descriptor gather per candidate and
 one reference spectral projection per donor. Preserve only the sidecar and
 parent receipts.
+
+The W1 E2E shape audit shows why the narrow default is wasteful at K512.
+Three buckets pad 317.78 million real fragment pairs to 683.10 million.
+Sixteen eager wide buckets reduce that to 486.60 million (−28.8% vs three).
+Padded edges fall from 829.42 million to 566.07 million (−31.8%).
+The maximum whole-query bucket still holds 6.35 million pairs. This change
+keeps complete query batches and applies to wide eager reads. Compiled and
+CUDA graph callers retain three shapes.
+
+The replay sets a 13 GiB Torch allocator limit in addition to declaring
+its host GPU lease. An RTX 5090 run can test the width and memory cap under
+SM75-style dispatch. Its timings remain local, with no physical T4 claim.
