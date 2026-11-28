@@ -33,7 +33,7 @@ from casmi.omni.startup import STEP_CODEC, Steps, step_codec
 from casmi.spectra import MAX_CE_VALUES
 from scripts.forward_v3.score import physical_slots
 
-FORMAT = "specworld-lattice-physical-tape-v1"
+FORMAT = "specworld-lattice-physical-tape-v2"
 E = len(ELEMENTS)
 ELEMENT_ORDER = tuple(ELEMENT_INDEX[e] for e in ("As", "K", "Na", "Se", "B", "Si", "I", "Br", "Cl", "F", "S", "P", "N", "O", "C", "H"))
 I8, I16, I32, I64 = np.int8, np.int16, np.int32, np.int64
@@ -63,14 +63,13 @@ class LatticeShape:
     instances: int
     carriers: int
     prefixes: int
-    factors: int
     nodes: int
     observations: int
     edges: int
 
     def fields(self):
         m, s, p, i, c = self.mols, self.scans, self.peaks, self.instances, self.carriers
-        pr, f, n, o, e = self.prefixes, self.factors, self.nodes, self.observations, self.edges
+        pr, n, o, e = self.prefixes, self.nodes, self.observations, self.edges
         return {
             "n": (I64, (2,)),
             **{name: (I32, (m,)) for name in ("m_tok0", "m_atoms", "m_bonds")},
@@ -95,10 +94,10 @@ class LatticeShape:
             "prefix_element": (I32, (pr,)),
             "prefix_carrier": (I32, (pr,)),
             "prefix_inst": (I32, (pr,)),
-            "factor_prefix": (I32, (f,)),
-            "factor_node": (I32, (f,)),
-            "factor_count": (I16, (f,)),
-            "factor_valid": (B1, (f,)),
+            "prefix_parent": (I32, (pr,)),
+            "prefix_count": (I16, (pr,)),
+            "node_prefix": (I32, (n,)),
+            "node_count": (I16, (n,)),
             "lattice_inst": (I32, (n,)),
             "lattice_carrier": (I32, (n,)),
             "obs_inst": (I32, (o,)),
@@ -168,34 +167,41 @@ def expand_graph(v, shape):
 
 
 def prefix_paths(counts, carrier, upper, lower):
-    """The exact conditional trie for matched nodes, with factors only at nondeterministic digits."""
-    before = np.zeros_like(counts, dtype=np.int16)
-    prefixes, elements, classes, fk, fn, fv = [], [], [], [], [], []
-    ordinal = np.arange(len(counts), dtype=np.int32)
-    last = 0
+    """Recorded parent transitions and terminal digits for each matched count node."""
+    before = np.zeros_like(counts, dtype=I16)
+    previous = np.full(len(counts), -1, dtype=I32)
+    previous_count = np.zeros(len(counts), dtype=I16)
+    # Geometry already certifies the full carrier-by-count box fits int64.
+    key = carrier.astype(I64)
+    prefixes, elements, classes, parents, taken = [], [], [], [], []
+    offset = 0
     for element in ELEMENT_ORDER:
-        live = lower[carrier, element] < upper[element]
-        if live.any():
-            key = np.ascontiguousarray(np.column_stack((carrier[live], before[live])), dtype=np.int16)
-            key = key.view(np.dtype((np.void, key.shape[1] * key.itemsize))).ravel()
-            _, first, inv = np.unique(key, return_index=True, return_inverse=True)
-            prefixes.append(before[live][first])
-            elements.append(np.full(len(first), element, dtype=np.int32))
-            classes.append(carrier[live][first].astype(np.int32))
-            fk.append(inv.astype(np.int32) + last)
-            fn.append(ordinal[live])
-            fv.append(counts[live, element])
-            last += len(first)
+        width = int(upper[element]) + 1
+        if width == 1:
+            continue
+        live = np.flatnonzero(lower[carrier, element] < upper[element])
+        if len(live):
+            _, first, inverse = np.unique(key[live], return_index=True, return_inverse=True)
+            owner = live[first]
+            prefixes.append(before[owner])
+            elements.append(np.full(len(first), element, dtype=I32))
+            classes.append(carrier[owner].astype(I32, copy=False))
+            parents.append(previous[owner])
+            taken.append(previous_count[owner])
+            previous[live] = inverse.astype(I32) + offset
+            previous_count[live] = counts[live, element]
+            offset += len(first)
         before[:, element] = counts[:, element]
-    if prefixes:
-        return dict(zip(
-            ("prefix_counts", "prefix_element", "prefix_carrier", "factor_prefix", "factor_node", "factor_count"),
-            map(np.concatenate, (prefixes, elements, classes, fk, fn, fv)), strict=True,
-        ))
+        key *= width
+        key += counts[:, element]
     return {
-        "prefix_counts": np.empty((0, E), I16), "prefix_element": np.empty(0, I32),
-        "prefix_carrier": np.empty(0, I32), "factor_prefix": np.empty(0, I32),
-        "factor_node": np.empty(0, I32), "factor_count": np.empty(0, I16),
+        "prefix_counts": np.concatenate(prefixes) if prefixes else np.empty((0, E), I16),
+        "prefix_element": np.concatenate(elements) if elements else np.empty(0, I32),
+        "prefix_carrier": np.concatenate(classes) if classes else np.empty(0, I32),
+        "prefix_parent": np.concatenate(parents) if parents else np.empty(0, I32),
+        "prefix_count": np.concatenate(taken) if taken else np.empty(0, I16),
+        "node_prefix": previous,
+        "node_count": previous_count,
     }
 
 
@@ -272,9 +278,8 @@ def matches_for_tile(cache, scans, formulas, i_mol, i_spec, adduct, pmz, p_off, 
             continue
         row = paths | {
             "prefix_inst": np.full(p, j, dtype=I32),
-            "factor_prefix": paths["factor_prefix"] + prefix,
-            "factor_node": paths["factor_node"] + node,
-            "factor_valid": np.ones(len(paths["factor_node"]), dtype=B1),
+            "prefix_parent": np.where(paths["prefix_parent"] >= 0, paths["prefix_parent"] + prefix, -1),
+            "node_prefix": np.where(paths["node_prefix"] >= 0, paths["node_prefix"] + prefix, -1),
             "lattice_inst": np.full(n, j, dtype=I32),
             "lattice_carrier": out.carrier.astype(I32),
             "obs_inst": np.full(o, j, dtype=I32),
@@ -345,7 +350,7 @@ def project_native(shape, v, physical_scans, sidecar, cache):
     vals.update(matches_for_tile(cache, scans, formula, i_mol, i_spec, adduct, pmz, p_off, mz))
     layout = LatticeShape(
         int((tok0 + na).max()) // shape.row_len + 1, shape.row_len, m, a, b, code, s, p, inst, width,
-        len(vals.get("prefix_inst", ())), len(vals.get("factor_node", ())), len(vals.get("lattice_inst", ())),
+        len(vals.get("prefix_inst", ())), len(vals.get("lattice_inst", ())),
         len(vals.get("obs_inst", ())), len(vals.get("edge_node", ())),
     )
     return layout, vals, scans
@@ -373,11 +378,11 @@ def bucket_shapes(sizes, buckets, *, carriers=None):
         raise ValueError("empty lattice geometry or invalid bucket count")
     keys = tuple(f.name for f in fields(LatticeShape))
     item_sizes = np.array([tuple(asdict(size).values()) for size in sizes], I64)
-    # Factor state is the largest CUDA allocation. Keep different native row lengths separate.
+    # Conditional and leaf reads dominate. Keep different native row lengths separate.
     groups = []
     for row_len in np.unique(item_sizes[:, 1]):
         ids = np.flatnonzero(item_sizes[:, 1] == row_len)
-        work = item_sizes[ids, keys.index("factors")]
+        work = item_sizes[ids, keys.index("prefixes")] + item_sizes[ids, keys.index("nodes")]
         for sel in np.array_split(ids[np.argsort(work, kind="stable")], min(len(ids), buckets)):
             groups.append(sel)
     index = np.empty(len(sizes), I64)
@@ -448,7 +453,7 @@ def write_stage(out, indices, project, adducts, binding, workers, *, buckets):
         measured = {
             key: {"total": int(sum(getattr(x, key) for x in rows)),
                   "max": int(max(getattr(x, key) for x in rows))}
-            for key in ("instances", "scans", "peaks", "prefixes", "factors", "nodes", "observations", "edges")
+            for key in ("instances", "scans", "peaks", "prefixes", "nodes", "observations", "edges")
         }
         manifest = {
             "format": FORMAT, "binding": binding, "adducts": list(adducts), "codec": list(STEP_CODEC),
@@ -520,6 +525,8 @@ class LatticeTape:
         cap = self.shapes[bucket]
         static = torch.zeros(cap.layout()[1], dtype=torch.uint8, pin_memory=pin)
         values = cap.views(static.numpy())
+        values["prefix_parent"].fill(-1)
+        values["node_prefix"].fill(-1)
         _same_row_copy(live.views(decoded.numpy()), values)
         values["s_ce"][live.scans:].fill(np.nan)
         values["p_spec"][live.peaks:].fill(cap.scans - 1)

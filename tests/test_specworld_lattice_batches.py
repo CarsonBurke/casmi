@@ -30,13 +30,16 @@ def test_prefix_trie_respects_exclusive_history_and_deterministic_counts():
     upper = counts.max(0)
     t = prefix_paths(counts, np.zeros(3, np.int32), upper, lower)
     assert t["prefix_element"].tolist() == [c, h, h]
-    assert len(t["factor_node"]) == 6
+    assert t["prefix_parent"].tolist() == [-1, 0, 0]
+    assert sorted(t["prefix_count"][1:].tolist()) == [1, 2]
     assert not t["prefix_counts"][0, [c, h]].any()
     assert sorted(t["prefix_counts"][1:, c]) == [1, 2]
     assert (t["prefix_counts"][:, h] == 0).all()
     assert (t["prefix_counts"][:, o] == 1).all()
-    hits = t["prefix_element"][t["factor_prefix"]]
-    assert np.array_equal(counts[t["factor_node"], hits], t["factor_count"])
+    for e, node in enumerate(t["node_prefix"]):
+        same = np.flatnonzero(t["prefix_counts"][node])
+        assert np.array_equal(t["prefix_counts"][node, same], counts[e, same])
+        assert t["node_count"][e] == counts[e, h]
 
 
 def test_tape_lifts_only_live_rows_and_sends_padding_to_dummy_scan(tmp_path):
@@ -79,6 +82,8 @@ def test_tape_lifts_only_live_rows_and_sends_padding_to_dummy_scan(tmp_path):
     assert (v["p_spec"][1:] == cap.scans - 1).all()
     assert (v["p_w"][1:] == 0).all()
     assert v["inst_valid"][0] and v["inst_valid"].sum() == 1
+    assert (v["node_prefix"][tape.actual[0].nodes:] == -1).all()
+    assert (v["prefix_parent"][tape.actual[0].prefixes:] == -1).all()
     g = expand_graph(v, cap)
     assert g["tok_kind"].tolist()[:3] == [1, 2, 2]
     assert g["bond_src"][0] == 1 and g["bond_dst"][0] == 2
