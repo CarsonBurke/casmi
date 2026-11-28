@@ -28,7 +28,6 @@ from scipy.stats import spearmanr
 from casmi import usage
 from casmi.cuda_graph import use_expandable_segments
 from casmi.device import amp_dtype, cuda_autocast
-from casmi.e2s.kpack import PackedStore
 from casmi.spectra import SpectrumStore
 from casmi.specworld import (
     AnalogIndex,
@@ -61,6 +60,7 @@ def load_specworld(ckpt_path: Path, device: torch.device) -> tuple[SpecWorld, di
         n_adducts=int(state.get("n_adducts", 128)),
         physics_width=int(state.get("physics_width", 64)),
         use_fidelity_head=any(k.startswith("fidelity_head.") for k in state["model"]),
+        use_judge_confidence="judge.confidence.weight" in state["model"],
     )
     model.load_state_dict(state["model"], strict=True)
     model = model.to(device).eval()

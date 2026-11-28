@@ -2,31 +2,36 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import polars as pl
 import pytest
 import torch
-from torch import nn
 
+from casmi.chem import formula_vector, parse_formula
 from casmi.e2s.kpack import PackedStore, pack_store
 from casmi.molstore import N_ATOM_FEAT, MolStore, mol_cache
 from casmi.specworld import (
     AnalogIndex,
     EditProposal,
+    GeneratorInputs,
     MolBatch,
     NoOpEditor,
     PadCaps,
     SpecAnalogBatch,
     SpecWorld,
     SpecWorldConfig,
+    SpecWorldGenerator,
     SpecWorldMolCollator,
     check_unsealed,
     merge_mol_batches,
     pack_smiles_to_molbatch,
     specworld_joint_loss,
 )
+from casmi.specworld.editor import pack_actions
+from casmi.specworld.editor_graph import build_editor_actions, pack_proposal
 from casmi.specworld.physics import N_ELEMENTS, PhysicsChemistry
 
 
@@ -113,9 +118,10 @@ def test_specworld_e2e_forward_and_contracts() -> None:
     assert out.edits is None
 
 
-def test_specworld_joint_loss_gradients_and_source_isolation() -> None:
+@pytest.mark.parametrize("with_wrong_spectrum", [True, False])
+def test_specworld_joint_loss_gradients_and_source_isolation(with_wrong_spectrum: bool) -> None:
     cfg = _tiny_cfg()
-    model = SpecWorld(cfg, n_adducts=16, physics_width=16)
+    model = SpecWorld(cfg, n_adducts=16, physics_width=16, use_judge_confidence=True)
     mol, spec, chem = _synthetic_inputs(cfg, b=2, k=6)
     w_spec = SpecAnalogBatch(
         spec.peak_mz + 7.5, spec.peak_intensity, spec.peak_scan_id, spec.peak_valid,
@@ -127,9 +133,9 @@ def test_specworld_joint_loss_gradients_and_source_isolation() -> None:
     truth_idx = torch.zeros(2, dtype=torch.long)
     true_tan = torch.linspace(1.0, 0.2, 6).unsqueeze(0).expand(2, 6).clone()
 
+    wrong = dict(wrong_spec=w_spec, wrong_chemistry=chem, wrong_valid=mol.cand_valid) if with_wrong_spectrum else {}
     losses = specworld_joint_loss(
-        model, mol, spec, chem, correct, from_db, truth_idx,
-        wrong_spec=w_spec, wrong_chemistry=chem, wrong_valid=mol.cand_valid,
+        model, mol, spec, chem, correct, from_db, truth_idx, **wrong,
         true_tanimoto=true_tan, apply_truth_deletion=True,
         generator=torch.Generator().manual_seed(7),
     )
@@ -150,32 +156,31 @@ def test_specworld_joint_loss_gradients_and_source_isolation() -> None:
 
 
 def test_specworld_conditional_editor_merges_db_and_gen() -> None:
-    cfg = _tiny_cfg()
-
-    class _DummyEditor(nn.Module):
-        def forward(self, spec, seed_mol, seed_physics, *, seed_smiles=None, k_gen=2):
-            b = spec.h_query.shape[0]
-            dev = spec.h_query.device
-            return EditProposal(
-                smiles=[["CCO", "CCCO"] for _ in range(b)],
-                seed_indices=torch.zeros((b, 2), dtype=torch.long, device=dev),
-                log_probs=torch.full((b, 2), -1.0, device=dev),
-                valid=torch.ones((b, 2), dtype=torch.bool, device=dev),
-            )
-
-    model = SpecWorld(cfg, n_adducts=16, physics_width=16, editor=_DummyEditor())
+    cfg = replace(_tiny_cfg(), top_k_gen=16)
+    editor = SpecWorldGenerator(cfg)
+    model = SpecWorld(cfg, n_adducts=16, physics_width=16, editor=editor)
     mol, spec, chem = _synthetic_inputs(cfg, b=2, k=4)
-    out = model(
-        mol, spec, chem,
-        run_editor=True,
-        editor_trigger=0.0,  # force trigger
-        gen_packer=lambda smis, fids: pack_smiles_to_molbatch(smis, fids, wl_radii=cfg.wl_radii, workers=1),
+    seed = EditProposal([["CCCO"], ["CCCO"]], torch.zeros(2, 1, dtype=torch.long),
+                        torch.zeros(2, 1), torch.ones(2, 1, dtype=torch.bool))
+    formulas = [["C3H8O"], ["C3H8O"]]
+    seed_batch, fragments = pack_proposal(seed, formulas, fragments=True)
+    rows = build_editor_actions(seed.smiles, formulas, seed_batch=seed_batch)
+    counts = torch.tensor(formula_vector(parse_formula("C3H8O"))).view(1, 1, -1).expand(2, -1, -1)
+    conditions = GeneratorInputs(
+        seed_batch, replace(chem, frag_counts=fragments), formulas, counts,
+        pack_actions(rows, counts), [set(), set()], [["C4H10O", "C3H8O", "C3H8O", "C3H8O"]] * 2,
     )
-    assert out.edits is not None and out.edits.valid.all()
-    # Joint bag must hold 4 DB + 2 Gen = 6 candidates!
-    assert out.mol_state.cand_valid.shape == (2, 6)
-    assert out.judge.spec_logits.shape == (2, 6)
-    out.judge.validate(2, 6, cfg.top_k_diff)
+    out = model(mol, spec, chem, generator_inputs=conditions, editor_trigger=0.0)
+    assert out.edits is not None and out.edits.valid.any(dim=1).all()
+    assert out.mol_state.cand_valid.shape == (2, 20)
+    assert out.judge.spec_logits.shape == (2, 20)
+    assert out.mol_state.formula_id[:, 0].eq(1).all()
+    assert out.mol_state.formula_id[:, 4:][out.edits.valid].eq(0).all()
+    out.judge.validate(2, 20, cfg.top_k_diff)
+    assert not out.edits.log_probs.requires_grad
+    out.judge.spec_logits[:, 4:][out.edits.valid].mean().backward()
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.judge.parameters())
+    assert all(p.grad is None for p in editor.parameters())
 
 
 def test_mol_collator_pack_and_merge_roundtrip(tmp_path: Path) -> None:
@@ -234,3 +239,25 @@ def test_default_specworld_param_budget() -> None:
     # Modules 1+2+3+fidelity should sit cleanly below 25M leaving headroom for Module 4 editor
     assert 5_000_000 <= n_params <= 20_000_000, f"unexpected SpecWorld param count: {n_params:,}"
     assert isinstance(model.editor, NoOpEditor)
+
+
+def test_joint_save_checkpoint_round_trip(tmp_path):
+    from types import SimpleNamespace
+
+    from scripts.specworld.train_joint import FORMAT, _save_ckpt
+
+    cfg = _tiny_cfg()
+    model = SimpleNamespace(
+        physics=SimpleNamespace(width=8), state_dict=lambda: {"weight": torch.tensor([3.])},
+    )
+    dataset = SimpleNamespace(
+        mol_collator=SimpleNamespace(atom_dim=N_ATOM_FEAT),
+        spec_collator=SimpleNamespace(adduct_vocab={"[M+H]+": 0}),
+        n_adducts=1,
+    )
+    path = tmp_path / "step.pt"
+    _save_ckpt(path, model, None, cfg, dataset, 25, {"fit_binding": {"fixture": "signed"}})
+    state = torch.load(path, weights_only=True)
+    assert state["format"] == FORMAT and state["step"] == 25
+    assert state["fit_binding"] == {"fixture": "signed"}
+    torch.testing.assert_close(state["model"]["weight"], torch.tensor([3.]))

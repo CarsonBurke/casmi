@@ -1,4 +1,4 @@
-"""Select exact-formula graph edits using shared SpecWorld evidence."""
+"""One-shot supervised generation over exact-formula molecular graph actions."""
 
 from __future__ import annotations
 
@@ -43,11 +43,12 @@ class EditorActions:
     valid: torch.Tensor
     seed_formulas: torch.Tensor
     product_formulas: torch.Tensor
+    key_index: torch.Tensor
 
     def to(self, device: torch.device | str) -> EditorActions:
         return EditorActions(self.rows, self.seed_index.to(device), self.atom_index.to(device),
                              self.formula_id.to(device), self.features.to(device), self.valid.to(device),
-                             self.seed_formulas.to(device), self.product_formulas.to(device))
+                             self.seed_formulas.to(device), self.product_formulas.to(device), self.key_index.to(device))
 
 
 def pack_actions(
@@ -65,6 +66,7 @@ def pack_actions(
     indices = torch.full((len(rows), width, 3), -1, dtype=torch.long)
     features = torch.zeros((len(rows), width, ACTION_DIM))
     products = torch.zeros((len(rows), width, len(ELEMENTS)), dtype=torch.int16)
+    key_index = torch.zeros((len(rows), width), dtype=torch.long)
     strings = list(dict.fromkeys(a.smiles for row in rows for a in row))
     keys = dict(zip(strings, metric_keys(strings).astype(str), strict=True)) if strings else {}
     counts = {s: formula_vector(parse_formula(f)).tolist() for s in strings if (f := product_formula(s))}
@@ -80,10 +82,12 @@ def pack_actions(
         indices[b, :len(row)] = torch.tensor(metadata, dtype=torch.long)
         features[b, :len(row)] = torch.tensor([a.features for a in row])
         products[b, :len(row)] = torch.tensor([counts[a.smiles] for a in row], dtype=torch.int16)
+        key_ids = {key: i for i, key in enumerate(dict.fromkeys(a.key for a in row))}
+        key_index[b, :len(row)] = torch.tensor([key_ids[a.key] for a in row], dtype=torch.long)
     if not torch.isfinite(features).all():
         raise ValueError("action features must be finite")
     seeds, sites, formulas = indices.unbind(-1)
-    return EditorActions(rows, seeds, sites, formulas, features, seeds >= 0, seed_formulas, products).to(
+    return EditorActions(rows, seeds, sites, formulas, features, seeds >= 0, seed_formulas, products, key_index).to(
         device or seed_formulas.device,
     )
 
@@ -99,47 +103,57 @@ class EditorRollout:
     smiles: list[list[str]]
     seed_indices: torch.Tensor
 
-    def proposals(self, max_candidates: int, incumbent_keys: Sequence[Collection[str]] | None = None) -> EditProposal:
-        """Keep the first occurrence of each novel metric key until the serving cap."""
-        if max_candidates < 1:
-            raise ValueError("max_candidates must be positive")
-        if incumbent_keys is not None and len(incumbent_keys) != len(self.keys):
-            raise ValueError("incumbent keys must have one collection per query")
-        batch, width = self.log_probs.shape
-        chosen = torch.full((batch, max_candidates), width, dtype=torch.long)
-        smiles: list[list[str]] = []
-        for b, (keys, spellings) in enumerate(zip(self.keys, self.smiles, strict=True)):
-            seen = set(incumbent_keys[b]) if incumbent_keys is not None else set()
-            row: list[str] = []
-            for draw, (key, smi) in enumerate(zip(keys, spellings, strict=True)):
-                if not key or key in seen:
-                    continue
-                chosen[b, len(row)] = draw
-                row.append(smi)
-                seen.add(key)
-                if len(row) == max_candidates:
-                    break
-            smiles.append(row + [""] * (max_candidates - len(row)))
-        chosen = chosen.to(self.log_probs.device)
-        return EditProposal(
-            smiles, F.pad(self.seed_indices, (0, 1), value=-1).gather(1, chosen),
-            F.pad(self.log_probs, (0, 1), value=-torch.inf).gather(1, chosen), chosen.ne(width),
-        )
 
 
-class SpecWorldEditor(nn.Module):
-    """Sample one edit site, then a valence-checked substituent action at that site.
+def supervised_edit_loss(
+    logits: torch.Tensor, actions: EditorActions, truth_keys: Sequence[str],
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Negative log likelihood of the truth, marginalized over all legal edit paths."""
+    if logits.shape != actions.valid.shape or len(truth_keys) != len(actions.rows):
+        raise ValueError("logits, action rows, and truth keys must have matching axes")
+    matching = torch.zeros(logits.shape, dtype=torch.bool)
+    for b, (row, truth) in enumerate(zip(actions.rows, truth_keys, strict=True)):
+        if not truth:
+            raise ValueError("each training row must have a truth key")
+        matching[b, :len(row)] = torch.tensor([action.key == truth for action in row], dtype=torch.bool)
+    hits = matching.to(logits.device) & actions.valid & logits.isfinite()
+    covered = hits.any(dim=-1)
+    # Mask unsupported rows before logsumexp to give them exactly zero gradient.
+    supported = covered[:, None]
+    all_logits = logits.float().masked_fill(~actions.valid, -torch.inf).masked_fill(~supported, 0)
+    truth_logits = all_logits.masked_fill(~hits & supported, -torch.inf)
+    nll = all_logits.logsumexp(-1) - truth_logits.logsumexp(-1)
+    return nll.sum() / covered.sum().clamp_min(1), covered
 
-    The latent-state contract omits molecular topology. The graph menu supplies
-    topology-dependent legal actions in the very same atom order as MolTrunk.
+
+class _ConditionalGraftBlock(nn.Module):
+    def __init__(self, width: int):
+        super().__init__()
+        self.norm = nn.LayerNorm(width)
+        self.gate = nn.Linear(width, 2 * width)
+        self.output = nn.Linear(width, width)
+
+    def forward(self, action: torch.Tensor, evidence: torch.Tensor) -> torch.Tensor:
+        value, gate = self.gate(self.norm(action + evidence)).chunk(2, dim=-1)
+        return action + self.output(value * F.silu(gate))
+
+
+class SpecWorldGenerator(nn.Module):
+    """Deep conditional distribution over complete valence-checked structures.
+
+    Native graph actions assemble each product before neural decoding. The
+    network conditions all legal paths in parallel, then samples distinct
+    metric keys in one pass. Coverage is limited to the supplied graph menu.
     """
 
-    def __init__(self, cfg: SpecWorldConfig = DEFAULT_CONFIG):
+    def __init__(self, cfg: SpecWorldConfig = DEFAULT_CONFIG, *, layers: int = 4):
         super().__init__()
         from casmi.specworld.editor_graph import ACTION_DIM
 
         if not 16 <= cfg.top_k_gen <= 24:
             raise ValueError("the editor serving cap must be between 16 and 24")
+        if layers < 2:
+            raise ValueError("the supervised generator requires at least two conditional blocks")
         self.cfg = cfg
         d = cfg.d_model
         self.site = nn.Linear(d, 1)
@@ -151,6 +165,7 @@ class SpecWorldEditor(nn.Module):
         self.residual_query = nn.Linear(d, d, bias=False)
         self.action = nn.Sequential(nn.Linear(ACTION_DIM, d), nn.SiLU(), nn.Linear(d, d))
         self.context = nn.Linear(2 * d, d)
+        self.graft_blocks = nn.ModuleList(_ConditionalGraftBlock(d) for _ in range(layers))
         self.scale = d**-0.5
 
     def site_logits(
@@ -240,6 +255,8 @@ class SpecWorldEditor(nn.Module):
         action = self.action(descriptor.to(self.action[0].weight.dtype))
         residual = self.residual_context(spec, seed, physics)[owner, i]
         context = self.context(torch.cat((seed.h_atom[owner, i, j], residual), dim=-1).to(self.context.weight.dtype))
+        for block in self.graft_blocks:
+            action = block(action, context)
         graft_score = (context * action).float().sum(-1) * self.scale
         ok = ok & graft_score.isfinite()
         # Normalize substituent logits within each site so adding an enumerable
@@ -259,10 +276,16 @@ class SpecWorldEditor(nn.Module):
         actions: EditorActions, draws: int = 48, seed_analog_index: torch.Tensor | None = None,
         analog_atom_index: torch.Tensor | None = None, generator: torch.Generator | None = None,
     ) -> EditorRollout:
-        if draws < 1:
-            raise ValueError("draw budget must be positive")
         logits = self.action_logits(spec, seed, physics, target_formulas, actions=actions,
                                     seed_analog_index=seed_analog_index, analog_atom_index=analog_atom_index)
+        return self.sample_from_logits(logits, actions, draws, generator=generator)
+
+    def sample_from_logits(
+        self, logits: torch.Tensor, actions: EditorActions, draws: int, *, generator: torch.Generator | None = None,
+    ) -> EditorRollout:
+        """Draw IID from one conditional slate for matched raw-draw evaluation."""
+        if draws < 1 or logits.shape != actions.valid.shape:
+            raise ValueError("positive draw budget and aligned action logits required")
         supported = logits.isfinite().any(-1, keepdim=True)
         log_probs = logits.masked_fill(~supported, 0).log_softmax(-1)
         sampled = torch.multinomial(log_probs.detach().exp(), draws, replacement=True, generator=generator)
@@ -275,16 +298,78 @@ class SpecWorldEditor(nn.Module):
                              [[a.key if a is not None else "" for a in row] for row in chosen],
                              [[a.smiles if a is not None else "" for a in row] for row in chosen], seeds)
 
+    @torch.no_grad()
     def forward(
         self, spec: SpecAnalogState, seed_mol_state: MolState, seed_physics: PhysicsOut,
-        target_formulas: torch.Tensor, *, actions: EditorActions, draws: int = 48,
+        target_formulas: torch.Tensor, *, actions: EditorActions,
         seed_analog_index: torch.Tensor | None = None, analog_atom_index: torch.Tensor | None = None,
         incumbent_keys: Sequence[Collection[str]] | None = None, generator: torch.Generator | None = None,
+        query_valid: torch.Tensor | None = None,
     ) -> EditProposal:
-        rollout = self.sample(spec, seed_mol_state, seed_physics, target_formulas, actions=actions, draws=draws,
-                              seed_analog_index=seed_analog_index, analog_atom_index=analog_atom_index,
-                              generator=generator)
-        return rollout.proposals(self.cfg.top_k_gen, incumbent_keys)
+        logits = self.action_logits(spec, seed_mol_state, seed_physics, target_formulas, actions=actions,
+                                    seed_analog_index=seed_analog_index, analog_atom_index=analog_atom_index)
+        if query_valid is not None:
+            if query_valid.shape != logits.shape[:1] or query_valid.dtype != torch.bool:
+                raise ValueError("query_valid must contain one boolean per query")
+            logits = logits.masked_fill(~query_valid[:, None], -torch.inf)
+        return self.propose_from_logits(logits, actions, incumbent_keys=incumbent_keys, generator=generator)
+
+    @torch.no_grad()
+    def propose_from_logits(
+        self, logits: torch.Tensor, actions: EditorActions, *,
+        incumbent_keys: Sequence[Collection[str]] | None = None, generator: torch.Generator | None = None,
+    ) -> EditProposal:
+        """Sample novel keys in one grouped Gumbel race.
+
+        Returned log probabilities describe the representative latent actions
+        under the novelty-filtered categorical policy before sampling.
+        """
+        b, width = logits.shape
+        if logits.shape != actions.valid.shape:
+            raise ValueError("proposal logits must align with the action menu")
+        if incumbent_keys is not None:
+            if len(incumbent_keys) != b:
+                raise ValueError("incumbent keys must have one collection per query")
+            blocked = torch.zeros((b, width), dtype=torch.bool)
+            for i, (row, known) in enumerate(zip(actions.rows, incumbent_keys, strict=True)):
+                blocked[i, :len(row)] = torch.tensor([a.key in known for a in row], dtype=torch.bool)
+            logits = logits.masked_fill(blocked.to(logits.device), -torch.inf)
+        logits = logits.float().masked_fill(~actions.valid, -torch.inf)
+        noise = -torch.empty_like(logits).exponential_(generator=generator).log()
+        races = logits + noise
+        # The max of the latent-action races for a key has that key's total
+        # mass, and the winning action supplies its drawn representation.
+        group = torch.full_like(races, -torch.inf).scatter_reduce_(1, actions.key_index, races, reduce="amax")
+        position = torch.arange(width, device=logits.device).expand(b, -1)
+        winner = position.masked_fill(races != group.gather(1, actions.key_index), width)
+        first = torch.full_like(position, width).scatter_reduce_(1, actions.key_index, winner, reduce="amin")
+        cap = self.cfg.top_k_gen
+        best, index = group.topk(min(width, cap), dim=-1)
+        valid = best.isfinite()
+        representative = first.gather(1, index).masked_fill(~valid, 0)
+        normalizer = logits.logsumexp(dim=-1, keepdim=True).masked_fill(~valid.any(-1, keepdim=True), 0)
+        log_probs = (logits.gather(1, representative) - normalizer).masked_fill(~valid, -torch.inf)
+        pad = (0, cap - index.shape[-1])
+        seeds = F.pad(actions.seed_index.gather(1, representative).masked_fill(~valid, -1), pad, value=-1)
+        chosen = F.pad(representative.masked_fill(~valid, -1), pad, value=-1)
+        smiles = [[row[i].smiles if i >= 0 else "" for i in positions]
+                  for row, positions in zip(actions.rows, chosen.cpu().tolist(), strict=True)]
+        return EditProposal(smiles, seeds, F.pad(log_probs, pad, value=-torch.inf), F.pad(valid, pad))
+
+
+@dataclass(frozen=True)
+class GeneratorInputs:
+    """Native seed graphs, formula menu and novelty exclusions for a single proposal pass."""
+
+    seed_batch: MolBatch
+    seed_chemistry: PhysicsChemistry
+    target_formulas: Sequence[Sequence[str]]
+    target_counts: torch.Tensor
+    actions: EditorActions
+    incumbent_keys: Sequence[Collection[str]]
+    db_formulas: Sequence[Sequence[str]]
+    seed_analog_index: torch.Tensor | None = None
+    analog_atom_index: torch.Tensor | None = None
 
 
 @dataclass(frozen=True)

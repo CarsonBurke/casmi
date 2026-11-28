@@ -62,6 +62,29 @@ def _formula_ids(formulas: Sequence[str]) -> dict[str, int]:
     return groups
 
 
+def joint_formula_ids(
+    menu: Sequence[Sequence[str]], db_formulas: Sequence[Sequence[str]], valid: torch.Tensor,
+) -> torch.Tensor:
+    """Use the same physical formula groups for DB and generated candidates."""
+    if len(menu) != len(valid) or len(db_formulas) != len(valid):
+        raise ValueError("DB formula groups must align with the bag batch")
+    labels = torch.full(valid.shape, -1, dtype=torch.long)
+    for i, (targets, formulas, mask) in enumerate(zip(menu, db_formulas, valid.detach().cpu().tolist(), strict=True)):
+        if len(formulas) != len(mask):
+            raise ValueError("DB formulas must align with the candidate axis")
+        groups = _formula_ids(targets)
+        next_id = len(targets)
+        for j, (formula, present) in enumerate(zip(formulas, mask, strict=True)):
+            if present:
+                _element_counts(formula)
+                key = hill(parse_formula(formula))
+                if key not in groups:
+                    groups[key] = next_id
+                    next_id += 1
+                labels[i, j] = groups[key]
+    return labels.to(valid.device)
+
+
 def _formula(mol: Chem.Mol) -> str:
     return hill(parse_formula(rdMolDescriptors.CalcMolFormula(mol)))
 

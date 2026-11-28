@@ -187,10 +187,7 @@ def run(args: argparse.Namespace) -> dict:
             torch.cuda.synchronize(device)
             gpu_ms = float(ev_start.elapsed_time(ev_end))
 
-            if args.mode == "profile" and step > args.warm:
-                step_times_ms.append(gpu_ms)
-                wait_times_ms.append(wait_ms)
-            elif args.mode == "train" and step > 5:
+            if args.mode == "profile" and step > args.warm or args.mode == "train" and step > 5:
                 step_times_ms.append(gpu_ms)
                 wait_times_ms.append(wait_ms)
 
@@ -251,7 +248,7 @@ def _save_ckpt(path: Path, model: SpecWorld, ema: EMA | None, cfg: SpecWorldConf
         "model": {k: v.detach().cpu() for k, v in model.state_dict().items()},
         "fit_binding": header["fit_binding"],
     }
-    save_atomic(path, payload)
+    save_atomic(payload, path)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
