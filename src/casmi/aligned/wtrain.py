@@ -76,6 +76,7 @@ from casmi.aligned.wdata import (
     train_role_only,
 )
 from casmi.aligned.writer import (
+    FORMULA_COUNT_CAP,
     LOSSLESS_PEAKS,
     Guess,
     Writer,
@@ -285,16 +286,21 @@ class BoardStep(GraphedStep):
 class ReadStep(GraphedStep):
     """Teacher-forced sums per row of a batch (`teacher_sums`), in `out` until the next call."""
 
-    def __init__(self, model: Writer, forward, shape: Shape, device: torch.device, pool):
+    def __init__(self, model: Writer, forward, shape: Shape, device: torch.device, pool, formula_read=None):
         super().__init__(StaticBatch(shape, device), warmup=1, pool=pool)
         self.model, self.forward = model, forward
         self.out = torch.zeros(shape.bucket.rows, 2, device=device)
+        self.formula_read = formula_read
+        self.formula_out = torch.zeros(shape.bucket.queries, device=device) if formula_read is not None else None
 
     def _body(self) -> None:
         v = self.batch.views
         fields = (*evidence_fields(self.model.config), *context_fields(self.model.config))
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            logits = self.forward(v["tokens"][:, :-1], v["formula"], {k: v[k] for k in fields})
+            evidence = {k: v[k] for k in fields}
+            logits = self.forward(v["tokens"][:, :-1], v["formula"], evidence)
+            if self.formula_read is not None:
+                self.formula_out.copy_(self.formula_read(v["formula"][:len(self.formula_out)], evidence))
         self.out.copy_(teacher_sums(logits, v["tokens"][:, 1:].long(), self.model.config.pad))
 
 
@@ -379,6 +385,64 @@ class DevRead:
             b_ranks = self.ranking_blind.per_query()
             rec["s1"]["blind"] = {name: split_ranks(x, self.ranking_blind.e180) for name, x in b_ranks.items()}
         return rec, per_query_reads(nll, self.qid, self.e180, ranks, self.ranking.qid, self.ranking.e180)
+
+
+class SignedDevRead:
+    """Read canonical SMILES and blind formula likelihood on the signed internal selection owners."""
+
+    def __init__(self, model, forward, pack, config, device, pool, analog_store, formula_weight):
+        self.buckets = tuple(replace(bucket, queries=64, alone=0) for bucket in BUCKETS)
+
+        def formula_read(formula, evidence):
+            memory, mask = model.encode_blind_for_formula(formula, evidence)
+            logits = model.formula_head(formula, memory, mask)
+            target = formula.long().clamp(0, FORMULA_COUNT_CAP - 1)
+            return torch.nn.functional.cross_entropy(logits.float().transpose(1, 2), target,
+                                                     reduction="none").mean(1)
+
+        formula_fn = compile_static(formula_read, variants=len(self.buckets))
+        self.reads = [ReadStep(model, forward, Shape(b, config), device, pool, formula_fn) for b in self.buckets]
+        hold = pack.queries.filter(set="s1")
+        self.qid = hold["qid"].to_numpy()
+        analog, by_q = _load_eval_analogs(analog_store, "s1")
+        if set(by_q) != set(self.qid):
+            raise ValueError("selection analog tape does not cover the signed held owners")
+        self.batches = query_batches(pack, config, [np.asarray(spec) for spec in hold["spectra"].to_list()],
+                                     hold["mol"].to_numpy(), self.buckets,
+                                     analogs=(analog, [by_q[int(q)] for q in self.qid]),
+                                     analog_adduct_lines=model.adduct_line.cpu().numpy())
+        if not self.batches or sum(len(ids) for _, _, ids in self.batches) != len(self.qid):
+            raise ValueError("held selection contains an unsupported writer query")
+        self.formula_weight = formula_weight
+
+    def warm(self):
+        return [(self.reads[b], buf) for b, buf in {b: buf for b, buf, _ in reversed(self.batches)}.items()]
+
+    def __call__(self):
+        nll = np.empty((len(self.qid), 3))
+        for bucket, batch, ids in self.batches:
+            reader = self.reads[bucket]
+            reader(batch)
+            sums = reader.out.cpu().numpy()
+            count = len(ids)
+            nll[ids] = np.c_[sums[:count], reader.formula_out[:count].cpu().numpy()]
+        if not (np.isfinite(nll).all() and (nll[:, 1] > 0).all()):
+            raise FloatingPointError("non-finite loss on the signed writer selection tape")
+        seq = float(nll[:, 0].sum() / nll[:, 1].sum())
+        formula = float(nll[:, 2].mean())
+        return {"queries": len(self.qid), "held_loss": seq + self.formula_weight * formula,
+                "nll_token": seq, "formula_nll": formula}, {
+            "qid": self.qid, "canonical_nll": nll[:, 0], "tokens": nll[:, 1], "formula_nll": nll[:, 2],
+        }
+
+
+@dataclass(frozen=True)
+class SignedFit:
+    """A verified Writer V5 role and simulation binding supplied by the experiment launcher."""
+
+    inputs: dict
+    max_updates: int
+    profile_steps: int = 0
 
 
 def read_checkpoints(paths: list[Path], out: Path, pack_path: Path) -> None:
@@ -470,7 +534,7 @@ def starting_states(recipe: Recipe, last: Path, holdout_sha: str | None, device,
     return init, branch, None
 
 
-def run(args: argparse.Namespace) -> None:
+def run(args: argparse.Namespace, *, signed: SignedFit | None = None) -> dict | None:
     deadline = time.monotonic() + 60 * args.minutes
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
@@ -486,9 +550,17 @@ def run(args: argparse.Namespace) -> None:
     parents = parent_fit(recipe)
     if args.steps:
         recipe.steps = args.steps
-    stop = min(args.until, recipe.steps) if args.until else recipe.steps  # this invocation's last update
-    if stop < recipe.steps and (stop % recipe.eval_every or (recipe.keep_every and stop % recipe.keep_every)):
+    maximum = signed.max_updates if signed is not None else recipe.steps
+    profile = signed.profile_steps if signed is not None else 0
+    stop = profile or (min(args.until, maximum) if args.until else maximum)
+    if not profile and stop < maximum and (stop % recipe.eval_every or (recipe.keep_every and stop % recipe.keep_every)):
         raise ValueError("--until must be a step the run reads (`eval_every`) and keeps (`keep_every`) at")
+    if signed is not None and (args.steps or args.config or any((
+            parents, recipe.init, recipe.branch, recipe.holdout, recipe.lists, not recipe.synth,
+            not recipe.lossless, not recipe.formula_head, recipe.context != 4, not recipe.context_v2,
+            maximum < recipe.steps, profile and (out / "last.pt").exists(),
+    ))):
+        raise ValueError("signed Writer V5 requires a new native mixed fit and its pinned recipe")
     if recipe.schedule == "wsd" and not 0 < recipe.decay <= recipe.steps - recipe.warmup:
         raise ValueError("a warmup-stable-decay schedule needs a decay inside its steps")
     if not 0.0 <= recipe.min_bucket2_p <= 0.5:
@@ -519,7 +591,14 @@ def run(args: argparse.Namespace) -> None:
     if config.parent_context != (parents is not None):
         raise ValueError("the writer's parent context must follow the fit recipe")
     fixed_fit = bool(parents is not None or (pack.guard and pack.guard.get("purpose") == retriever_fit.PURPOSE))
+    if signed is not None and fixed_fit:
+        raise ValueError("signed Writer V5 requires its own guarded role view")
     fit_binding = {}
+    if signed is not None:
+        fit_binding["writer_v5_v4"] = signed.inputs
+        from casmi.specworld.training import FitThroughput
+
+        timing = FitThroughput()
     inherited = None
     if fixed_fit and parents is None:
         retriever_fit.admit_recipe(asdict(recipe))
@@ -546,7 +625,7 @@ def run(args: argparse.Namespace) -> None:
         raise RuntimeError("native bf16 CUDA is required")
     torch.set_float32_matmul_precision("high")
     device = torch.device("cuda")
-    if not fixed_fit:
+    if not fixed_fit and signed is None:
         model = Writer(config, vocab).to(device)
     else:
         with torch.random.fork_rng(devices=[]):
@@ -558,6 +637,7 @@ def run(args: argparse.Namespace) -> None:
     cull = AutoCullHook({"objective": MetricSpec("min", recipe.cull_min_delta)}, warmup_evaluations=recipe.cull_warmup,
                         patience_evaluations=recipe.cull_patience)
     step, best, culled, cursor = 0, math.inf, False, 0  # cursor: the next batch of the stream (`wdata.Batches`)
+    best_step, owner_epoch = 0, None
     last = out / "last.pt"
     fresh = not last.exists()
     init, trunk_state, state = starting_states(recipe, last, holdout_sha, device, holdout)
@@ -605,9 +685,13 @@ def run(args: argparse.Namespace) -> None:
         ema.load_state_dict(state["ema"])
         cull.load_state_dict(state["cull"])
         step, best, culled, cursor = state["step"], state["best"], state["culled"], state.get("cursor", state["step"])
+        if signed is not None:
+            best_step = state["selected_step"]
         # (a run saved before the stream position was kept: its old stream was seeded by step, so any is new to it)
-        if step >= stop and stop < recipe.steps:  # a slice queued behind one that reached --until
+        if step >= stop and stop < maximum:  # a slice queued behind one that reached --until
             print(json.dumps({"paused": step, "until": stop}), flush=True)
+            if signed is not None:
+                timing.close()
             return
     if config.formula_head and state is None:
         ad_path = Path(recipe.synth) / "adduct_line.npy" if recipe.synth else None
@@ -619,10 +703,15 @@ def run(args: argparse.Namespace) -> None:
             model.set_adduct_lines(adduct_lines(SpectrumStore().adducts))
 
     def state() -> dict:
-        return {"model": model.state_dict(), "opts": [o.state_dict() for o in opts], "ema": ema.state_dict(),
+        full = {"model": model.state_dict(), "opts": [o.state_dict() for o in opts], "ema": ema.state_dict(),
                 "cull": cull.state_dict(), "step": step, "best": best, "culled": culled, "cursor": cursor,
                 "seed": recipe.seed, "config": asdict(config), "recipe": asdict(recipe), "vocab": vocab.tokens,
                 "holdout": holdout_sha, **fit_binding}
+        if signed is not None:
+            full |= {"selected_step": best_step, "training_owner_count": owner_epoch.owners,
+                     "unsupported_owners": owner_epoch.unsupported_owners, "steps_per_epoch": owner_epoch.steps,
+                     "measured_owner_visits": owner_epoch.visits_before(cursor)}
+        return full
 
     from casmi.tb import SummaryWriter
 
@@ -657,18 +746,24 @@ def run(args: argparse.Namespace) -> None:
         guess = compile_static(Guess(model).to(device), variants=len(LIST_BUCKETS))
         train += [BoardStep(model, guess, opts, ema, Shape(b, config), list_totals, recipe.list_weight, lambda: handle)
                   for b in LIST_BUCKETS]
-    development = (DevRead(model, forward, pack, config, device, lambda: handle, recipe.lists, analog_store=analog_store)
-                   if not fixed_fit else None)
+    if signed is not None:
+        development = SignedDevRead(model, forward, pack, config, device, lambda: handle,
+                                    analog_store, recipe.formula_loss_weight)
+    else:
+        development = (DevRead(model, forward, pack, config, device, lambda: handle, recipe.lists,
+                               analog_store=analog_store) if not fixed_fit else None)
 
     store = Path(recipe.synth) if recipe.synth else None
     synth_analog = Path(recipe.synth_analog) if recipe.synth_analog else None
+    analog_adduct_lines = model.adduct_line.cpu().numpy() if signed is not None else None
 
     def batches(start: int) -> Batches:
         return Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, start, holdout, focus,
                        recipe.synth_focus_share, analog_store=analog_store, parents=parents,
                        synth_analog=synth_analog, public_templates=recipe.public_templates,
                        ce_drop_p=recipe.ce_drop_p, min_bucket2_p=recipe.min_bucket2_p,
-                       single_scan_p=recipe.single_scan_p, aug_rate=recipe.aug_rate)
+                       single_scan_p=recipe.single_scan_p, aug_rate=recipe.aug_rate,
+                       owner_epochs=signed is not None, analog_adduct_lines=analog_adduct_lines)
 
     def load(dataset, workers: int) -> Waited:
         return Waited(torch.utils.data.DataLoader(dataset, batch_size=None, num_workers=workers,
@@ -692,7 +787,10 @@ def run(args: argparse.Namespace) -> None:
         warm_ds = batches(cursor)
         n_warm = cursor
         n_train_buckets = len(train)
-        if fixed_fit:
+        if signed is not None:
+            owner_epoch = warm_ds.prepare_owner_epoch(pack)
+            n_train_buckets = sum(bool(count) for count in owner_epoch.bucket_steps)
+        elif fixed_fit:
             warm_ds._prepare()
             n_train_buckets = int(np.count_nonzero(warm_ds.bucket_p))
         while len({b for calls in held for b, _ in calls}) < n_train_buckets:
@@ -728,42 +826,74 @@ def run(args: argparse.Namespace) -> None:
         return rec | {"step": step}
 
     def evaluate() -> None:
-        nonlocal best, culled
+        nonlocal best, best_step, culled
         t = time.perf_counter()
         rec = read() | fit_binding
-        for k in ("nll", "nll_formula", "evidence"):
-            writer.add_scalar(f"dev/{k}", rec[k], step)
-            for pool in ("e180", "other"):
-                writer.add_scalar(f"dev_{pool}/{k}", rec[pool][k], step)
-        log_s1(writer, rec["s1"]["slice"], step, config.board)
-        objective = -rec["s1"]["slice"]["seq" if recipe.lists else "own"]["rr"]["sel"]
+        if signed is not None:
+            objective = rec["held_loss"]
+            for name in ("held_loss", "nll_token", "formula_nll"):
+                writer.add_scalar(f"dev/{name}", rec[name], step)
+        else:
+            for k in ("nll", "nll_formula", "evidence"):
+                writer.add_scalar(f"dev/{k}", rec[k], step)
+                for pool in ("e180", "other"):
+                    writer.add_scalar(f"dev_{pool}/{k}", rec[pool][k], step)
+            log_s1(writer, rec["s1"]["slice"], step, config.board)
+            objective = -rec["s1"]["slice"]["seq" if recipe.lists else "own"]["rr"]["sel"]
         if objective < best:
             best = objective
+            best_step = step
+            selected = out / "best.pt"
+            if signed is not None:
+                selected = out / "selected" / f"{step:06d}.pt"
+                selected.parent.mkdir(exist_ok=True)
             with ema.applied():
                 save_atomic({"model": model.state_dict(), "config": asdict(config), "vocab": vocab.tokens, "step": step,
                              "cursor": cursor, "seed": recipe.seed, "dev": rec, "holdout": holdout_sha, **fit_binding},
-                            out / "best.pt")
-        culled = cull(objective=objective).should_cull
+                            selected)
+        decision = cull(objective=objective)
+        culled = decision.should_cull
         rec |= {"best": best, "culled": culled, "read_s": time.perf_counter() - t}
+        if signed is not None:
+            rec["stale_looks"] = decision.stale_evaluations
         with (out / "dev.jsonl").open("a") as f:
             f.write(json.dumps(rec) + "\n")
         print(json.dumps(rec), flush=True)
 
     def status(done: bool) -> None:
         tmp = out / "status.json.tmp"
-        tmp.write_text(json.dumps({"step": step, "steps": recipe.steps, "best": best, "culled": culled, "done": done}) + "\n")
+        tmp.write_text(json.dumps({"step": step, "steps": maximum, "best": best, "culled": culled, "done": done}) + "\n")
         tmp.replace(out / "status.json")
 
     if fresh and (recipe.init or recipe.branch):  # the starting weights' read
         evaluate()
     began, logged = time.perf_counter(), step
+    segment_start = step
+    if signed is not None:
+        begin_event, end_event = (torch.cuda.Event(enable_timing=True) for _ in range(2))
+        warm_windows = []
+        window = None
+        first_epoch_wall = None
     pending = iter(held)  # the stream's first steps, held for the warm-up and undone there: each runs now, in order
     while step < stop and not culled and time.monotonic() < deadline:
+        if signed is not None and step >= segment_start + 16 and window is None:
+            begin_event.record()
+            window = step, time.monotonic()
         set_lr_scale(opts, lr_at(step, recipe.steps, recipe.warmup, recipe) / recipe.lr)
         for b, buf in next(pending, None) or next(stream):
             train[b](buf)
         step += 1
         cursor += 1
+        if signed is not None:
+            if window is not None and (step % recipe.log_every == 0 or step == stop):
+                end_event.record()
+                end_event.synchronize()
+                warm_windows.append((window[1], time.monotonic() - window[1], step - window[0],
+                                     begin_event.elapsed_time(end_event)))
+                window = None
+            if step == owner_epoch.steps:
+                torch.cuda.synchronize()
+                first_epoch_wall = time.perf_counter() - timing.start
         if recipe.keep_every and step % recipe.keep_every == 0:
             checkpoints.save(state(), out / f"step{step}.pt")
         if step % recipe.log_every == 0:
@@ -824,7 +954,9 @@ def run(args: argparse.Namespace) -> None:
             if step % (10 * recipe.log_every) == 0:
                 print(json.dumps({"step": step, "nll_token": per_token, "steps_per_s": rate}), flush=True)
             began, logged = time.perf_counter(), step
-        if step % recipe.eval_every == 0 or step == recipe.steps:
+        if profile:
+            continue
+        if step % recipe.eval_every == 0 or step == maximum:
             if development is not None:
                 evaluate()
             checkpoints.maybe_save(force=True, then=lambda: status(False))
@@ -833,17 +965,36 @@ def run(args: argparse.Namespace) -> None:
                 h.take()
         else:
             checkpoints.maybe_save(then=lambda: status(False))
-    checkpoints.maybe_save(force=True)
-    checkpoints.close()
+    if profile:
+        if step != stop:
+            raise RuntimeError(f"signed profile completed only {step} of {stop} updates")
+        probe = read()
+    else:
+        checkpoints.maybe_save(force=True)
+        checkpoints.close()
     if fixed_fit and step == recipe.steps:
         with ema.applied():
             save_atomic({"model": model.state_dict(), "config": asdict(config), "vocab": vocab.tokens,
                          "step": step, "cursor": cursor, "seed": recipe.seed, "holdout": holdout_sha,
                          **fit_binding}, out / "final.pt")
-    status(step >= recipe.steps or culled)
+    if not profile:
+        status(step >= maximum or culled)
     writer.close()
-    print(json.dumps({"finished" if step >= recipe.steps or culled else "paused": step, "best": best, "culled": culled,
+    print(json.dumps({"finished" if step >= maximum or culled or profile else "paused": step, "best": best, "culled": culled,
                       "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30}), flush=True)
+    if signed is not None:
+        timing.close()
+        return timing.packed_report(warm_windows) | {
+            "starting_update": segment_start, "step": step, "plateau_reached": bool(culled),
+            "training_owner_count": owner_epoch.owners, "unsupported_owners": owner_epoch.unsupported_owners,
+            "steps_per_epoch": owner_epoch.steps, "steps_per_bucket": list(owner_epoch.bucket_steps),
+            "owner_counts_per_bucket": list(owner_epoch.owners_per_bucket),
+            "measured_owner_visits": owner_epoch.visits_before(cursor),
+            "measured_epochs_completed": cursor // owner_epoch.steps,
+            "first_epoch_wall_s_in_segment": first_epoch_wall,
+            "parameters": parameters, "peak_vram_gib": torch.cuda.max_memory_reserved() / 2**30,
+            "probe": probe if profile else None, "prewarm_s": warm,
+        }
 
 
 def main() -> None:

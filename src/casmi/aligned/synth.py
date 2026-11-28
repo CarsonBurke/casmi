@@ -373,12 +373,17 @@ class PackedRecords(IterableDataset):
     def _part(self, items: list, states: list[int], batch: dict, failed: list) -> dict:
         owner = np.concatenate([np.asarray(specs, np.int64) for _, specs in items])
         row_mass = np.zeros(self.collator.shape.item_rows)
-        masses = np.concatenate([np.tile(src.store.record.formula_mass, len(specs)) for src, specs in items])
+        record_specs = [(src.store.record, len(specs)) for src, specs in items]
+        masses = np.concatenate([np.tile(record.formula_mass, count) for record, count in record_specs])
         row_mass[:len(masses)] = masses
         assert batch["n_spectra"] == len(owner)
+        fragments = [len(record.frag_lo) for record, _ in record_specs]
+        pairs = sum(n * count for n, (_, count) in zip(fragments, record_specs, strict=True))
+        work = (len(items), sum(len(record.atom_feat) + 1 for record, _ in record_specs),
+                sum(fragments), sum(n * n for n in fragments), pairs, len(masses))
         out = batch | {"owner": torch.from_numpy(owner), "row_mass": torch.from_numpy(row_mass),
                        "state": torch.from_numpy(np.repeat(np.asarray(states, np.uint8), [len(s) for _, s in items])),
-                       "failed": np.array(failed, np.int64).reshape(-1, 2), "usage": usage.process()}
+                       "failed": np.array(failed, np.int64).reshape(-1, 2), "usage": usage.process(), "work": work}
         failed.clear()
         return out
 
@@ -455,6 +460,7 @@ class Simulation:
     alone has empty arrays. `gpu_s` is the time the device was busy (forward pass and ion selection, synchronised
     by the read-back), `cpu` the workers' readings, `mass_at_rank()` the mean share of a spectrum's item mass in
     its heaviest r merged ions, r in `RANKS`."""
+    WORK = ("molecules", "graph_tokens", "fragments", "fragment_attention_cells", "ion_pairs", "item_rows")
 
     def __init__(self, model, cfg, dataset: PackedRecords, adducts: AdductVocab, workers: int, top_items: int, k: int):
         from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
@@ -466,6 +472,8 @@ class Simulation:
                                       StaticBatch(dataset.collator.shape, self.device), amp_dtype())
         self.offsets = torch.from_numpy(item_offsets(adducts)).to(self.device)
         self.gpu_s, self.batches, self.cpu = 0.0, 0, usage.Workers()
+        self.work = np.zeros(len(self.WORK), np.int64)
+        self.neural_readback_ms = []
         self.rank_mass, self.spectra = torch.zeros(len(RANKS), dtype=torch.float64, device=self.device), 0
 
     def mass_at_rank(self) -> dict[str, float]:
@@ -492,7 +500,10 @@ class Simulation:
             self.rank_mass += cumulative.sum(0)
             self.spectra += batch["n_spectra"]
             ion_mz, ion_logp = ion_mz.float().cpu().numpy(), ion_logp.float().cpu().numpy()
-            self.gpu_s += time.perf_counter() - t
+            seconds = time.perf_counter() - t
+            self.gpu_s += seconds
+            self.neural_readback_ms.append(1000 * seconds)
+            self.work += batch["work"]
             self.batches += 1
             yield batch["owner"].numpy(), batch["state"].numpy(), ion_mz, ion_logp, np.asarray(batch["failed"])
 

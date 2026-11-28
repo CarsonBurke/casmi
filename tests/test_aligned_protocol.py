@@ -4,6 +4,8 @@ warm-up's rewind, branching from a trunk and the paired read."""
 import itertools
 import json
 import math
+import pickle
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -12,7 +14,16 @@ import torch
 from test_aligned_writer import SMALL, VOCAB, small_config, write_pack
 
 from casmi.aligned.paired import POWER, bootstrap_se, compare, paired
-from casmi.aligned.wdata import Batches, Shape, bucket_of, query_buckets, spelling_draws
+from casmi.aligned.wdata import (
+    Batches,
+    Bucket,
+    OwnerEpoch,
+    Shape,
+    bucket_of,
+    query_batches,
+    query_buckets,
+    spelling_draws,
+)
 from casmi.aligned.wtrain import Recipe, branches, per_query_reads
 from casmi.optim import Muon
 from casmi.training import EMA, Rewind, lr_at
@@ -41,6 +52,61 @@ def test_the_stream_is_the_same_under_any_worker_count_and_resumes_exactly(pack)
     assert [(b, bytes(buf.numpy())) for b, buf in map(ds.batch, range(9))] == whole
     assert stream(pack, 0, 9, seed=4) != whole
     assert {b for b, _ in stream(pack, 0, 40, seed=3)} == {0, 1}
+
+
+def test_owner_epoch_covers_every_supported_owner_and_allocates_heavy_batches():
+    lengths = [[4, 6, 12], *([[3]] * 8), [30, 7], [9], [12], [20], [30], []]
+    m_sp = np.r_[0, np.cumsum(list(map(len, lengths)))]
+    sp_off = np.r_[0, np.cumsum(list(itertools.chain.from_iterable(lengths)))]
+    mols = np.arange(len(lengths))
+    buckets = (Bucket(8, 2, 0), Bucket(16, 2, 0), Bucket(24, 1, 0))
+    plan = OwnerEpoch(m_sp, sp_off, np.ones(len(mols), bool), mols, buckets, seed=17, min_bucket2_p=.4)
+    assert plan.owners == 13 and plan.unsupported_owners == 2
+    assert plan.owners_per_bucket == (10, 2, 1)
+    assert plan.bucket_steps == (5, 1, 4)
+    assert plan.steps == 10 and plan.visits_before(10) == 16
+
+    variants = set()
+    for epoch in range(10):
+        seen = set()
+        for step in range(epoch * plan.steps, (epoch + 1) * plan.steps):
+            bucket, owners, spellings = plan.batch(step, np.random.default_rng(step))
+            seen.update(owners.tolist())
+            assert plan.visits_before(step + 1) - plan.visits_before(step) == buckets[bucket].queries
+            assert (spellings >= m_sp[owners]).all() and (spellings < m_sp[owners + 1]).all()
+            assert (bucket_of(sp_off[spellings + 1] - sp_off[spellings], buckets) == bucket).all()
+            variants.update(spellings[owners == 0])
+        assert seen == set(range(plan.owners))
+    assert variants == {0, 1}
+
+
+def test_owner_epoch_batch_stream_resumes_with_shards_and_no_evaluation_queries(pack, monkeypatch):
+    pack.queries.filter(set="s1").write_parquet(pack.path / "queries.parquet")
+    whole = Batches(pack.path, small_config(), SMALL, seed=3, owner_epochs=True)
+    plan = whole.prepare_owner_epoch(pack)
+    assert (plan.owners, plan.steps) == (3, 2)
+    checkpoints = [(b, bytes(buf.numpy())) for b, buf in map(whole.batch, range(9))]
+    workers = [pickle.loads(pickle.dumps(whole)) for _ in range(3)]
+    for worker, ds in enumerate(workers):
+        ds.start = 2
+        monkeypatch.setattr(torch.utils.data, "get_worker_info", lambda worker=worker: SimpleNamespace(id=worker, num_workers=3))
+        own = checkpoints[2 + worker::3]
+        assert [(b, bytes(buf.numpy())) for b, buf in itertools.islice(ds, len(own))] == own
+
+
+def test_selection_batches_can_skip_the_formula_only_lane(pack):
+    config = small_config()
+    queries, mols = [np.array([0, 1]), np.array([7])], np.array([0, 4])
+    evidence_only = tuple(replace(bucket, alone=0) for bucket in SMALL)
+    with_prior = query_batches(pack, config, queries, mols, SMALL)
+    no_prior = query_batches(pack, config, queries, mols, evidence_only)
+    for (bucket, expected, rows), (b, actual, actual_rows) in zip(with_prior, no_prior, strict=True):
+        assert b == bucket
+        np.testing.assert_array_equal(rows, actual_rows)
+        want = Shape(SMALL[b], config).views(expected.numpy())
+        got = Shape(evidence_only[b], config).views(actual.numpy())
+        for key, values in got.items():
+            np.testing.assert_array_equal(values, want[key][:len(values)])
 
 
 def test_a_treatment_of_the_prior_rows_leaves_the_queries_alone(pack):

@@ -4304,6 +4304,48 @@ checkpoints on 55 historical W1 cases. `w1-parent/` and `w1-combined/` hold
 serve a retrospective oracle assay after fitting and calibration.
 [Combined repair experiment](experiments/2026-11-28_specworld_gen-v5-combined-repair.md)
 
+`data/tmp/writer_v5_v4_20261128/roles-fit/` contains the signed Writer
+role and prior overlay. The receipt binds 236,189 measured fit owners,
+3,736 selection owners and 2,563,670 admitted prior rows. It reuses the
+lossless Writer pack's peak, spelling and formula arrays by address.
+`scripts.aligned.writer_v5_v4_roles` builds the physical role overlay.
+`scripts.aligned.writer_v5_v4_prior` certifies the wider prior and the exact
+synthetic natural-product complement against the full blocked identity set.
+The original narrow, wide, and heavy overlays remain the ancestry of that
+certificate. Clean measured analogs are produced by
+`scripts.aligned.writer_v5_v4_analogs` and bound to the final overlay.
+[Experiment](experiments/2026-11-28_writer-analog_writer-v5-v4.md)
+
+`data/tmp/writer_v5_v4_20261128/synth/` (1.2 GiB) contains 1,915,857
+simulated acquisitions for 638,619 admitted structures. Its complete build
+receipt binds the role pack, physical condition draws, fragment cache and
+signed Forward-v4.0 teacher. `synth-profile/` (31 MiB) retains the measured
+simulation profile and is rejected by the fit loader. The simulator and
+synthetic analog index use `scripts.specworld.build_clean_writer_synth`.
+`synth-analog/` (98 MiB) indexes 526,969 synthetic same-formula matches
+and 451,594 measured context matches. Its receipt binds the full store
+and clean measured bank. The native Writer consumes the published ion
+and analog arrays without regenerating them during fitting.
+
+`data/tmp/writer_v5_v4_20261128/fit/` holds the 233.5 MiB selected
+Writer EMA, 709 MiB resume state and signed plateau receipt.
+`scripts.specworld.train_clean_writer` profiles, fits and publishes these
+from the measured, simulated and analog inputs. `profile/` retains the
+128-update native timing study with its receipt.
+
+`data/tmp/writer_v5_v4_20261128/outer-decode/` holds 199 MiB of signed
+prompts, donor roles and native draw tapes for 1,211,904 label-free
+attempts on 2,367 outer queries. `scripts.specworld.evaluate_clean_writer`
+produces this tape and resolves its ranked exact-key prefixes before the
+late-label comparison.
+
+`data/tmp/writer_v5_v4_20261128/outer-issue/` (3.9 MiB) contains the
+verified label-free K48 offers, query roles, native draw-prefix controls
+and signed issuance receipt consumed by ranker-union.
+`outer-read/` (48 KiB) holds the three paired exact-hit tables and the
+late-label recall receipt produced by the same evaluator. The read joins
+only the archived masked W1, H1 and NP500 roles.
+
 `data/tmp/specworld_generator_20261127/` holds the signed V4 generator assay.
 `profile/profile.json` is the warm 5090 update profile (about 30 KiB).
 `fit/{generator.pt,train.json}` holds the first phase's 19 MiB selected EMA and
