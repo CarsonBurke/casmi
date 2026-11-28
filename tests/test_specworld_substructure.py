@@ -126,3 +126,32 @@ def test_sparse_extra_families_match_packed_msb_and_restore_drawing_order():
     stream_shard(ind, off, np.arange(3), np.argsort(rows), group, row_off, query_off, score_off, weights, out)
     expected = np.r_[(bits[:2] @ weights[:2].T).ravel(), bits[-1] @ weights[-1]]
     np.testing.assert_allclose(out, expected, atol=1e-7)
+
+
+def test_projected_exact_null_variance_agrees_with_direct_projected_bits():
+    from scripts.specworld.null_standardize import covariance, quadratic_variance
+    from scripts.specworld.substructure_swap import projected_variances, remove_modes
+
+    rng = torch.Generator().manual_seed(79)
+    bank = torch.randn(71, 18, generator=rng)
+    _, cov = covariance(bank)
+    basis = torch.linalg.qr(torch.randn(18, 7, generator=rng))[0]
+    feature = (torch.rand(11, 18, generator=rng) > .7).float()
+    sizes = (0, 2, 5, 7)
+    got = projected_variances(feature, cov, basis, sizes)
+    expected = torch.stack([quadratic_variance(remove_modes(feature, basis[:, :k]), cov) for k in sizes], dim=-1)
+    torch.testing.assert_close(got, expected)
+
+
+def test_source_calibration_pins_database_gauge_and_improves_conditional_fit():
+    from scripts.specworld.substructure_source import estimate
+
+    qpos = np.repeat(np.arange(9), 3)
+    n = len(qpos)
+    feature = np.column_stack((np.ones(n), np.tile([1., 0., 0.], 9), np.tile([.3, .3, .8], 9)))
+    truth = np.tile([True, False, False], 9)
+    coefficient, receipt = estimate(np.zeros(n), qpos, feature, truth)
+    assert coefficient[0] == 0
+    assert coefficient[1] > 0
+    assert receipt["competitive_queries"] == 9
+    assert receipt["fit_nll_with_ridge"] < receipt["frozen_nll"]
