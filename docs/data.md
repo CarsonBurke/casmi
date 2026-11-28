@@ -4175,6 +4175,17 @@ scores, exact-only and hybrid reads, and the .095 swap gate.
 
 `data/tmp/specworld_core_20261127/` holds about 26 MiB of Stage 1 fit and evaluation artifacts. `fit/{ema.pt,train.json}` binds the signed V4 roles, one pass over 240,400 owners, trunk config and sampled-list objective. `profile*/profile.json` and `usage.jsonl` retain compute and peak measurements. `eval/queries.parquet` records placement and incumbent retention for 3,390 frozen W1, NP500 and H1 queries over 8,261,601 catalogue drawings. Three `eval/*-k64.parquet` tapes carry the archived NP500 nomination reads and the fixed-right-slate permutation replay. Builders are `scripts.specworld.train_stage1` and `scripts.specworld.evaluate_stage1`. No permanent catalogue slot cache was built. [Experiment](experiments/2026-11-27_specworld_core-v1.md)
 
+### SpecWorld Judge v2 signed joint plan
+
+`data/tmp/specworld_judge_v2_20261127/plan/` is written by
+`scripts/specworld/judge_rollouts.py`. It contains signed candidate-slot and
+query-role Parquets for V4 fit and calibration, W1 disjoint, NP500 table and
+perm, and H1 native. Its generated graph pack is indexed once by distinct
+issued SMILES, using the shared molecule cache. The plan binds the physics
+release, generator checkpoint and both rollout receipts, and is consumed
+by `scripts/specworld/train_judge.py --confidence`. Profile and fit outputs
+are separate siblings. Live sizes are pending the upstream release.
+
 ### SpecWorld Core v2 stopped evaluation
 
 `data/tmp/specworld_core_v2_20261127/` (26 MiB) contains the signed-fit final EMA and update log, the guarded analog role and held coverage audits, launcher resource receipts, and file digests. `scripts.specworld.train_stage1 --arm v2` reads original signed V4 rows and guarded K32 writer nominations in place. `scripts.specworld.evaluate_stage1` opened five held acquisition views and cached their donor atom latents in device memory. The cancelled job wrote no score arrays. [Record](experiments/2026-11-27_specworld_core-v2.md)
@@ -4227,3 +4238,15 @@ bond-chemistry arrays. No persistent fragment cache is added.
 ### SpecWorld substructure posterior v1
 
 `data/tmp/specworld_substructure_20261127/` holds the signed three-pass fit `fit/ema.pt` and `fit/fit.json` (24 MiB), the 48-update profile, held outputs (2.0 MiB), job usage and digests. The EMA from `scripts.specworld.train_substructure` includes the spectrum trunk, formula-prior and posterior weights, and fit-only logit calibration coefficients. `scripts.specworld.evaluate_substructure` writes `eval/queries.parquet` for 3,390 signed true-formula queries, three fixed NP500 K64 tapes, and `eval/report.json`. Catalogue fingerprints stay in `isomers/fp.npy`. Fit and guarded analog targets are mapped by signed physical owner into the existing Morgan CSR cache. No persistent repacked fingerprint matrix is written. [Record](experiments/2026-11-27_specworld_substructure-v1.md)
+
+### SpecWorld Judge v2 catalogue-only assay
+
+The catalogue-only assay under `data/tmp/specworld_judge_v2_20261127/`
+uses `physics-v3-profile/report.json` and `physics-v3-fit/{judge.pt,report.json}`
+from `scripts.specworld.train_judge component-fit --confidence`. The
+`native-held-preflight/` and `physics-v3-native-held/` outputs of
+`scripts.specworld.judge_panels --native-v2` bind 331,532 signed drawings
+across five native lanes to the matching Physics v3 and Forward-v4 scores.
+The held output stores the query rosters, candidate roles, score tables
+and separate exact-head and blended SwapGuard reads.
+[Experiment](experiments/2026-11-27_specworld_judge-v2-physics-v3.md)

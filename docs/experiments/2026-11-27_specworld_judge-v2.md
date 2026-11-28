@@ -129,3 +129,53 @@ direct IsoDiff loss and the .095 perm MRR and .12 median rho caps remain in
 the signed protocol. CPU job 28085 passed 42 focused tests, including a
 head-only shuffled-gate failure and the exact fit path without Morgan
 targets. Joint fit and held results still await signed generator rollouts.
+
+### 2026-11-27 · Signed Physics v3 and whole-graph rollout provider
+
+The joint provider freezes the signed Physics v3 release and computes its
+cut and cascade representation once for each fit tile. Right and shuffled
+views use equal numbers of matched acquisitions per fit query and mask all
+shuffled donor keys. The issued generator tape and training-query roster are
+both bound to its checkpoint. Duplicate held generated keys are removed
+against the union of the NP500 right and shuffled DB slates. W1 retains all
+1,713 disjoint queries with proposals on the signed parent-absent subset.
+H1 retains all 154 native bags.
+
+The two NP500 lanes have all 500 query IDs in common and no physical scan
+overlap. Both disable analogs and reuse the issued proposals sampled on the
+right spectra. This measures dependence on spectrum conditional on the
+nominated slate. The separate analog-enabled evaluator currently lacks
+shuffled donors and cannot substitute for this guard. Its right donor join
+also mixes K128 bag IDs with table qids and addresses a different store
+from the donor receipt.
+
+Before admitting the full fit, profile 25 updates on the signed joint path
+and measure the last 20. At B4 K72 A64 F1024, the analytic minimum is one
+molecule/cascade encode for 288 roles, two physical likelihood and judge
+views, and one judge backward. One BF16 fragment-state array is 144 MiB per
+such tile. The fit profile uses a 4-CPU grant with a predicted 5–6 GiB
+process-anon peak and 6–9 GiB VRAM. Budget 3–13 GPU seconds for the 25
+updates excluding cold compilation. The CPU plan preparation reads the
+signed arrays and packs at most one graph for each unique issued SMILES.
+Budget up to four CPU minutes and 5–6 GiB resident before measuring. Both
+stages stop before publishing a model if receipts or role coverage fail.
+
+The integration passed 62 tests at the combined main and Physics v3 ABI
+(job 28133). Native preflight 28136 opened the live V4 stores with 240,400
+measured owners and 259,757 eligible matched scans, assembled a three-cut
+fit tile with aligned peak features and opened all four held rosters.
+It took 9 wall seconds and peaked at 1.32 GB anon. The maximum scan counts
+were 7 for W1, 106 in each NP500 lane and 28 for H1. These verify input
+coverage and layout. Job 28107 was cancelled before it started. The signed
+generator tape and the Physics v3 held release remain pending for joint
+profiling and fit.
+
+### 2026-11-27 · Whole-graph v1 tape preflight
+
+Sampler 28157's [receipt](../../data/tmp/specworld_generator_20261127/read/generator-rollout-receipt.json)
+passed Judge schema, checkpoint, ledger and training-roster digest checks
+against the signed V4 corpus in CPU job 28203. The tape covers 4,096 fit
+queries with 107 issued rows and one exact key, and 512 calibration queries
+with 18 issued rows and zero exact keys. It has six issued NP500 draws
+and nine W1 draws. The sampler ran without a signed DB slate. This tape
+was used for ABI preflight only. It did not enter a Judge fit or held read.

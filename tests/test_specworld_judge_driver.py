@@ -46,12 +46,14 @@ def test_wl_adapter_projects_cached_native_bonds_and_keeps_padding_zero() -> Non
     import numpy as np
 
     from casmi.chem import ELEMENTS
-    from casmi.specworld.fragment_geometry import CUT_EDGE_WIDTH, PARENT_WIDTH, FragmentRecord
+    from casmi.molstore import MAX_K
     from scripts.specworld.judge_graphs import WLGraphFragments
     from scripts.specworld.physics_data import Caps
 
     class FixtureStore:
         atom_feat = np.array([[0] * 9, [1] * 9, [0] * 9], dtype=np.int8)
+        code_off = np.array([0, 9, 18])
+        code = np.zeros(18, dtype=np.uint8)
 
         def atoms(self, row):
             return self.atom_feat if row == 0 else self.atom_feat[::-1]
@@ -61,28 +63,20 @@ def test_wl_adapter_projects_cached_native_bonds_and_keeps_padding_zero() -> Non
             endpoints = [[0, 1], [1, 2]] if row == 0 else [[2, 1], [1, 0]]
             return np.asarray(endpoints), np.asarray([[1], [2]])
 
-    class FixtureGraph(WLGraphFragments):
-        def _record(self, row):
-            mask = np.ones((1, 3), dtype=bool)
-            counts = np.zeros((1, len(ELEMENTS)), dtype=np.int16)
-            mass = np.ones(1, dtype=np.float64)
-            frag = FragmentRecord(
-                mask=mask,
-                mass=mass,
-                counts=counts,
-                cuts=np.zeros(1, dtype=np.int8),
-                formula=np.zeros(1, dtype=np.int32),
-                cut_edges=np.full((1, 3, CUT_EDGE_WIDTH), -1, dtype=np.int16),
-                parent=np.full((1, PARENT_WIDTH), -1, dtype=np.int16),
-                complement=np.full(1, -1, dtype=np.int16),
-            )
-            return self.store.atoms(row), np.zeros((3, 3), dtype=np.uint8), mask, counts, mass, frag
+        def fragments(self, row):
+            return (np.array([7], dtype=np.uint64), np.zeros(1, dtype=np.uint64),
+                    np.zeros(1, dtype=np.int8), np.full((1, MAX_K), -1, dtype=np.int16), np.zeros(1, dtype=np.int32))
 
-    graph = FixtureGraph(FixtureStore())
+        def formula_table(self, row):
+            return np.zeros((1, len(ELEMENTS)), dtype=np.int16), np.ones(1)
+
+    graph = WLGraphFragments(FixtureStore(), max_cuts=3)
     rows = np.array([[0, 1, 0]])
     formulas = np.array([[0, 0, -1]])
     valid = np.array([[True, True, False]])
     batch, _ = graph.batch(rows, formulas, valid, Caps(atoms=4, wl_radii=3))
+    assert batch.frag_valid[0, :2, 0].all()
+    assert not batch.frag_valid[0, 2].any()
     hashes = batch.wl_hash.numpy()
     np.testing.assert_array_equal(hashes[0, 0, :3], hashes[0, 1, :3][::-1])
     assert np.any(hashes[0, 0, :3])
