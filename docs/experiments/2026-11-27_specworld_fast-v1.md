@@ -188,3 +188,15 @@ The production joint entry point retains its eager execution by default.
 Compiled comparisons explicitly pass `--compile` (parity mode always compiles)
 because 28240 did not establish a stable multi-shape fit. Both paths report the
 actual execution mode and owner throughput. No batch-size or LR default changed.
+
+### Physics fit reporting
+
+Physics v3 now samples CUDA at its existing update log points and reports
+lease throughput with the shared collector. The V4 owner's trainer is
+still under development, so the equivalent V4 change was prepared
+[against 021e339d](../../data/tmp/specworld_fast_20261127/physics-v4-throughput.patch)
+and passed 19 focused CPU tests in 28264. These reporting edits preserve
+model, batch size, optimizer and schedule. Check v3's standard profile
+receipt with the same exact 25-update signed path as 28195. Its analytic
+work is unchanged. The 28195 cap was 6 GiB host and device, and the
+warm-cache retry needs under 5 GPU-s plus graph setup.
