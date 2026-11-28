@@ -11,13 +11,15 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import torch
 
-from casmi import batchbuf, receipt, usage
+from casmi import receipt, usage
 from casmi.e2s.kpack import PackedStore
 from casmi.specworld.lattice_reachability import cut_distribution
+from scripts.forward_v3.train import ce_drop_mask
 from scripts.specworld.lattice_batches import (
     ELEMENT_ORDER,
     LatticeShape,
     ScanConditions,
+    _same_row_copy,
     ordered_map,
     step_codec,
 )
@@ -25,7 +27,10 @@ from scripts.specworld.lattice_batches import (
 FORMAT = "casmi-lattice-reach-v1"
 # The writer is identical in the initial revision. The reader now supplies
 # the exact uncompressed size required by the already-recorded Zstd codec.
-INITIAL_WRITER = "273b989f488234935cba063cd7a347e20547c0140ee0e2daa6a69968c38e392a"
+COMPATIBLE_WRITERS = {
+    "273b989f488234935cba063cd7a347e20547c0140ee0e2daa6a69968c38e392a",
+    "d650370cde3cb94cffb6a7a29af12411df903de80facd23e2cb1f80fce72ca6d",
+}
 
 
 @dataclass(frozen=True)
@@ -132,7 +137,7 @@ class ReachTape:
         path = directory / "manifest.json"
         seal = json.loads(path.read_text())
         if (seal["format"] != FORMAT or seal["base"] != base.digest or seal["tiles"] != len(base)
-                or seal["source"]["sha256"] not in {INITIAL_WRITER, receipt.file_digest(Path(__file__))["sha256"]}
+                or seal["source"]["sha256"] not in COMPATIBLE_WRITERS | {receipt.file_digest(Path(__file__))["sha256"]}
                 or seal["prior"] != receipt.file_identity(directory / "prior.zst")
                 or seal["offsets"] != receipt.file_digest(directory / "offsets.npy")):
             raise ValueError("cut companion differs from the signed source tape")
@@ -158,23 +163,27 @@ class ReachTape:
         return len(self.base)
 
     def load(self, index, *, epoch=None, pin=False):
-        step, bucket, raw = self.base.load(index, epoch=epoch, pin=False)
+        step = int(index)
+        bucket = int(self.base.steps.bucket[step])
         shape, live = self.shapes[bucket], self.actual[step]
-        result = torch.empty(shape.layout()[1], dtype=torch.uint8, pin_memory=pin)
-        result[:raw.numel()].copy_(raw)
-        name = "cut_log_prob"
-        offset = shape.layout()[0][name][2]
-        dst = result.numpy()[offset:offset + 4 * shape.nodes].view(np.float32)
+        base = self.base
+        raw = base.steps.load(step, int(base.steps.nbytes[step]))
+        result = torch.zeros(shape.layout()[1], dtype=torch.uint8, pin_memory=pin)
+        values = shape.views(result.numpy())
+        values["prefix_parent"].fill(-1)
+        values["node_prefix"].fill(-1)
+        _same_row_copy(live.views(raw.numpy()), values)
+        values["s_ce"][live.scans:].fill(np.nan)
+        values["p_spec"][live.peaks:].fill(shape.scans - 1)
+        if epoch is not None:
+            lo, hi = base.scan_off[step:step + 2]
+            values["ce_visible"][:live.scans] = ~ce_drop_mask(base.scan_ids[lo:hi], epoch)
         lo, hi = self.offsets[step:step + 2]
-        raw_cut = step_codec().decompress(self.prior[lo:hi], decompressed_size=4 * live.nodes, asbytes=True)
-        values = np.frombuffer(raw_cut, dtype=np.float32)
-        if len(values) != live.nodes:
-            raise ValueError("cut companion has the wrong matched node count")
-        dst[:live.nodes] = values
-        dst[live.nodes:] = -1.e30
-        target = batchbuf.views(result.numpy(), shape.layout()[0])["truth_instance"]
-        target.fill(False)
+        raw_cut = step_codec().decompress(self.prior[lo:hi], decompressed_size=4 * live.nodes)
+        cut = values["cut_log_prob"]
+        cut[:live.nodes] = np.frombuffer(raw_cut, dtype=np.float32)
+        cut[live.nodes:] = -1.e30
         if self.truth is not None:
             lo, hi = self.instance_off[step:step + 2]
-            target[:live.instances] = self.truth[lo:hi]
+            values["truth_instance"][:live.instances] = self.truth[lo:hi]
         return step, bucket, result

@@ -118,6 +118,12 @@ def schedule(tapes, rng, *, profile_cycles=0):
             orders[role] = np.repeat(tiles, profile_cycles)
         else:
             orders[role] = rng.permutation(len(tape))
+        order = orders[role]
+        buckets = tape.base.steps.bucket[order]
+        head = np.concatenate([np.flatnonzero(buckets == b)[:2] for b in np.unique(buckets)])
+        use = np.ones(len(order), bool)
+        use[head] = False
+        orders[role] = np.r_[order[head], order[use]]
     return orders
 
 
@@ -178,6 +184,9 @@ def fit(args):
                               compiled(Objective(model, cap, role, average[role]), variants=2, fullgraph=True),
                               optimizer, metrics, clip=1., ema=ema, pool=lambda: pool)
                     for cap in tape.shapes] for role, tape in tapes.items()}
+    all_calls = [call for group in calls.values() for call in group]
+    for call in all_calls:
+        call.capture_ready = lambda: all(c.calls >= c.warmup for c in all_calls)
     eval_calls = [GraphedForward(
         eval_model := Objective(model, cap, "probe"), compiled(eval_model, variants=2, fullgraph=True),
         StaticBatch(cap, device), torch.bfloat16, warmup=2,
@@ -220,6 +229,9 @@ def fit(args):
                     ingest.transfer(batch, call.batch)
                     lr.fill_(LR * min(1., (step + 1) / 64))
                     call(None)
+                    if call.calls == call.warmup and all(c.graph is None for c in all_calls):
+                        torch.cuda.synchronize()
+                        torch.cuda.empty_cache()
                     totals[j].add_(metrics)
                     if args.profile and replaying:
                         finish_event.record()

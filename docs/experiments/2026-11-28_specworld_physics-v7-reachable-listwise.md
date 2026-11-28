@@ -82,3 +82,20 @@ live node. Budget 45–220 CPU-s and 1.5–3 GiB anon with four CPU slots
 and a 4 GiB cap. The eventual score scope is the same 38,814 offers
 and has a measured v6 cold replay anchor of 129 s and 1.7 GiB device
 peak. It is an external read of the same fit.
+
+Profile 28863 reached six cold objective/bucket compiles after about
+280 s of admitted execution, with normal replay between them. Extend
+its lease to 570 s to finish measuring the remaining four shapes.
+This extension applies to cold compilation and does not change the
+per-epoch throughput gate or the number of training fits.
+
+Cancelled profile 28863 after eight shape compiles when host memory
+pressure crossed 63% under its cap. It had reached 7.7 GiB resident,
+6.6 GiB anon and more than 63,000 memory-high events. Replace the second
+full-size pageable allocation with direct decode-and-copy into the
+extended layout. Prewarm both training lanes before any capture and
+release eager allocator pages after each warmed shape. Use one
+prefetch worker per lane and two Inductor compilation workers. Warm
+compiler entries from 28863 are reusable. Budget 25–55 s useful device
+work, up to five minutes for remaining cold cache and capture, 8 GiB
+scope/9 GiB mlq host from measured peak, 10 GiB device and four CPUs.
