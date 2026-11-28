@@ -64,6 +64,36 @@ class CosineSlots(nn.Module):
         return F.normalize(x.float(), dim=-1, eps=1e-6).to(x.dtype)
 
 
+class CenteredSlotReadout(CosineSlots):
+    """Route peaks to slot channels before subtracting a fit-only query reference.
+
+    The final score is bilinear in the routed query and cached molecule. A zero-mean
+    routed query therefore gives zero reference-mean score for every molecule.
+    """
+
+    def __init__(self, d_slot: int, k_slots: int):
+        super().__init__()
+        self.route = nn.Linear(d_slot, k_slots, bias=False)
+        self.register_buffer("reference", torch.zeros(k_slots * d_slot))
+
+    def query_features(self, phi: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
+        unit = self.unit(phi)
+        route = self.route(unit) * math.sqrt(phi.size(-1))
+        mass = route.float().softmax(-1) * weights[..., None]
+        routed = torch.bmm(mass.transpose(1, 2).to(unit.dtype), unit)
+        return self.unit(routed.flatten(1).float())
+
+    def center(self, features: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
+        return (features - self.reference).masked_fill(~weights.any(-1, keepdim=True), 0)
+
+    def molecules(self, slots: torch.Tensor) -> torch.Tensor:
+        return self.unit(slots) / math.sqrt(slots.size(-2))
+
+    @staticmethod
+    def score(query: torch.Tensor, slots: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+        return torch.bmm(slots.flatten(-2).to(query.dtype), query.unsqueeze(-1)).squeeze(-1).float() * scale
+
+
 def masked_score_variance(scores: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
     """Float32 population variance on the active columns of each query."""
     x = scores.float()

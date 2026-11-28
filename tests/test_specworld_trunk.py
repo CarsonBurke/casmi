@@ -318,3 +318,46 @@ def test_null_covariance_has_no_radial_shrink_gradient():
     assert grad[0, :3].norm() > 0
     assert abs((grad[0, :3] * wrong[0, :3]).sum()) < 1e-6
     assert right.grad is None
+
+
+def test_routed_slot_reference_removes_empirical_score_prior():
+    from casmi.specworld.retrieve import CenteredSlotReadout
+
+    readout = CenteredSlotReadout(8, 3)
+    phi = torch.randn(5, 4, 8) + 3
+    weights = torch.tensor([[.1, .2, 0, .7]]).expand(5, -1)
+    features = readout.query_features(phi, weights)
+    readout.reference.copy_(features.detach().mean(0))
+    candidates = readout.molecules(torch.randn(1, 7, 3, 8)).expand(5, -1, -1, -1)
+    uncentered = readout.score(features, candidates, readout.scale())
+    centered = readout.center(features, weights)
+    scores = readout.score(centered, candidates, readout.scale())
+    assert uncentered.mean(0).abs().max() > .01
+    torch.testing.assert_close(scores.mean(0), torch.zeros(7), atol=1e-6, rtol=0)
+    torch.testing.assert_close(scores, uncentered - uncentered.mean(0), atol=2e-6, rtol=0)
+    torch.testing.assert_close(
+        centered[0], readout.center(readout.query_features(phi[:1], weights[:1]), weights[:1])[0],
+    )
+    order = torch.tensor([3, 1, 0, 2])
+    torch.testing.assert_close(centered, readout.center(readout.query_features(phi[:, order], weights[:, order]),
+                                                       weights[:, order]))
+    assert readout.center(readout.query_features(phi, weights * 0), weights * 0).count_nonzero() == 0
+    scores[0, 0].backward()
+    assert readout.route.weight.grad.abs().sum() > 0
+
+
+def test_centered_checkpoint_restores_reference():
+    from dataclasses import asdict
+
+    from casmi.specworld.retrieve import CenteredSlotReadout
+    from scripts.specworld.core_v2 import CenteredCompetitiveStage1
+    from scripts.specworld.evaluate_stage1 import FORMAT, checkpoint_trunks
+
+    model = CenteredCompetitiveStage1(CFG, 2, .5)
+    model.cosine.reference.fill_(.123)
+    payload = {"format": FORMAT, "config": asdict(CFG), "adduct_vocab": {"positive": 0, "negative": 1},
+               "arm": "centered", "model": model.state_dict()}
+    _, _, _, readout = checkpoint_trunks(payload)
+    assert isinstance(readout, CenteredSlotReadout)
+    torch.testing.assert_close(readout.reference, model.cosine.reference)
+    torch.testing.assert_close(readout.route.weight, model.cosine.route.weight)

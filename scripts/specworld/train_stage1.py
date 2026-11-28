@@ -12,6 +12,7 @@ import json
 import os
 import time
 from dataclasses import asdict
+from itertools import islice
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -152,13 +153,48 @@ class Stage1(nn.Module):
                               perm_weight=self.perm_weight)
 
 
+def query_reference(objective, stream, buffer, batches):
+    """Freeze a fit-only reference from the current spectral weights."""
+    total = torch.zeros_like(buffer)
+    count = torch.zeros((), device=buffer.device, dtype=torch.long)
+    for batch in islice(stream, batches):
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            *_, query_sum, n_valid = objective(*to_cuda(batch))
+        total.add_(query_sum)
+        count.add_(n_valid)
+    torch._assert_async(count > 0, "reference calibration has no valid spectra")
+    buffer.copy_(total / count)
+    return int(count)
+
+
+def centered_initial_audit(objective, stream, reference):
+    """Use disjoint fit visits for reference calibration and the step-zero audit."""
+    fit_count = query_reference(objective, stream, reference, 32)
+    stats = []
+    for batch in islice(stream, 32):
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            _, rank, anti, details, _, count = objective(*to_cuda(batch))
+        stats.append(torch.stack((rank, anti, details[3], details[1], count)).detach())
+    log = torch.stack(stats)
+    return {"reference_queries": fit_count, "audit_queries": int(log[:, 4].sum()),
+            **dict(zip(("rank", "r2", "uncentered_r2", "right_score_sd"),
+                       log[:, :4].quantile(.5, dim=0).tolist(), strict=True))}
+
+
 def fit(args):
     data_type, model_type = Stage1Data, Stage1
+    centered = args.arm == "centered"
     if args.arm != "v1":
-        from scripts.specworld.core_v2 import CompetitiveData, CompetitiveStage1, CosineCompetitiveStage1
+        from scripts.specworld.core_v2 import (
+            CenteredCompetitiveStage1,
+            CompetitiveData,
+            CompetitiveStage1,
+            CosineCompetitiveStage1,
+        )
 
         data_type = CompetitiveData
-        model_type = CosineCompetitiveStage1 if args.arm in {"v2b", "v2c"} else CompetitiveStage1
+        model_type = {"v2b": CosineCompetitiveStage1, "v2c": CosineCompetitiveStage1,
+                      "centered": CenteredCompetitiveStage1}.get(args.arm, CompetitiveStage1)
     data = data_type(args.max_scans, args.max_peaks)
     cfg = SpecWorldConfig()
     print(json.dumps({"fit_binding": data.binding, "config": asdict(cfg),
@@ -180,6 +216,12 @@ def fit(args):
     started = time.perf_counter()
     begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
     interval = 10 if args.mode == "train" and args.probe else 50
+    initial = None
+    if centered:
+        audit = batches_with_prefetch(iter(data.batches(args.batch_size, args.rivals, 64)))
+        initial = centered_initial_audit(objective, audit, model.cosine.reference)
+        audit.close()
+        print(json.dumps({"initial": initial}), flush=True)
     for step, batch in enumerate(stream, start=1):
         wait = time.perf_counter()
         tensors = to_cuda(batch)
@@ -189,12 +231,18 @@ def fit(args):
         log = args.mode == "profile" or step == 1 or step % interval == 0 or step == budget
         if log:
             begin.record()
+        if centered:
+            model.cov_weight.fill_(model.perm_weight * min(1., max(0., (step - 100) / 200)))
         with torch.autocast("cuda", dtype=torch.bfloat16):
             loss, rank, anti, *details = objective(*tensors)
         torch._assert_async(torch.isfinite(loss), "nonfinite Stage 1 retrieval loss")
         loss.backward()
         grad = torch.nn.utils.clip_grad_norm_(params, 4., foreach=True)
         optimizer.step()
+        if centered:
+            query_sum, n_valid = details[1:]
+            reference = model.cosine.reference
+            reference.lerp_(query_sum / n_valid.clamp_min(1), n_valid.gt(0).float() * .125)
         if ema is not None:
             ema.update()
         if log:
@@ -214,7 +262,9 @@ def fit(args):
             metrics = dict(zip(("loss", "rank", "anti", "grad_norm"),
                                torch.stack((loss, rank, anti, grad)).detach().tolist(), strict=True))
             if details:
-                names = ("tau", "right_score_sd", "null_score_sd", "raw_phi_norm", "raw_psi_norm")
+                names = (("tau", "right_score_sd", "null_score_sd", "uncentered_r2",
+                          "cov_weight", "reference_norm") if centered else
+                         ("tau", "right_score_sd", "null_score_sd", "raw_phi_norm", "raw_psi_norm"))
                 metrics.update(zip(names, details[0].tolist(), strict=True))
             row = {"step": step, "elapsed_s": time.perf_counter() - started,
                    "device_span_ms": begin.elapsed_time(end), "step_wall_ms": 1e3 * (time.perf_counter() - wait),
@@ -226,8 +276,13 @@ def fit(args):
               "schedule_steps": horizon, "warmup_steps": warmup, "wall_s": time.perf_counter() - started, "torch_peak_bytes": torch.cuda.max_memory_allocated(),
               "metrics": rows}
     args.out.mkdir(parents=True, exist_ok=True)
+    if centered:
+        report["initial"] = initial
     if ema is not None:
         with ema.applied():
+            if centered:
+                calibration = iter(data.batches(args.batch_size, args.rivals, 256))
+                report["ema_reference_queries"] = query_reference(objective, calibration, model.cosine.reference, 256)
             save_atomic({**report, "model": model.state_dict()}, args.out / "ema.pt")
     (args.out / f"{args.mode}.json").write_text(json.dumps(report, indent=2) + "\n")
 
@@ -239,7 +294,7 @@ def main(argv=None):
         run = sub.add_parser(mode)
         run.add_argument("--out", type=Path, required=True)
         run.add_argument("--batch-size", type=int, default=12)
-        run.add_argument("--arm", choices=("v1", "v2", "v2b", "v2c"), default="v1")
+        run.add_argument("--arm", choices=("v1", "v2", "v2b", "v2c", "centered"), default="v1")
         run.add_argument("--rivals", type=int)
         run.add_argument("--max-scans", type=int, default=4)
         run.add_argument("--max-peaks", type=int, default=96)
@@ -278,7 +333,7 @@ def main(argv=None):
         args.perm_weight = .25 if args.arm == "v1" else .50
     if args.arm != "v1" and args.rivals < 16:
         parser.error("competitive arms require at least 16 rivals per owner")
-    if args.arm in {"v2b", "v2c"} and args.warmup_steps is None:
+    if args.arm in {"v2b", "v2c", "centered"} and args.warmup_steps is None:
         args.warmup_steps = 50
     if args.warmup_steps is not None and args.warmup_steps < 1:
         parser.error("--warmup-steps must be positive")
