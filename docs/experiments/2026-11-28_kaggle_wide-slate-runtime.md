@@ -3,7 +3,7 @@ date: 2026-11-28
 line: kaggle
 arm: wide-slate-runtime
 status: completed
-result: '400 W1 queries at K512/up to five formulas passed all Stage 2 finiteness gates in 1,898.70 s with 10.857 GiB reserved on the RTX 5090 FP16 proxy. Matched H1 Forward and E2E ranks held. Physical T4 budget remains unverified.'
+result: 'Private dual T4 Stage 2 replay scored 204,728 rows across 400 W1 queries at K512 and up to five formulas. Cold wall 2,172.11 s, peak Torch reserve 11.049 GiB, 400/400 final top-1 agreement with the 5090 replay.'
 topics: speed, kaggle-serving, forward-model, shortlist
 scratch: data/tmp/kaggle_v8_20261128/runtime
 ---
@@ -433,3 +433,99 @@ the existing neutral defaults. This is a capacity qualification, with
 no board-quality read. The physical T4 timing gate and the faster
 host-free Forward path remain open. Active-v8 remains held and .518
 v7-fix is the control.
+
+### Physical two-T4 benchmark prediction
+
+Run the frozen 400-query W1 slate with two query-disjoint shards on
+private Kaggle T4s. Each device gets at most 13 GiB reserved by Torch.
+Expect a reprised Stage 2 wall time of 1,600–5,800 s after localizing the
+runtime and fixture, with native Forward and fingerprint cache misses
+included. The low end assumes overlap of the two GPU workers. The high
+end allows for older GPU throughput and a cold shared host. Leave time
+for final keyed comparison and receipts within the 7,200 s notebook cap.
+The previous physical 9,796 s Stage 1-plus-guided receipt is the Stage 1
+reference. The benchmark uses the W1 capacity roster's frozen
+nominations and donor sidecar.
+
+Verify row keys and missing-score masks and report absolute differences
+and rank agreement per channel relative to replay 28795. Report scope
+and timings separately from numerical parity. The analytic floor is
+one sequential read of the fixture and one model evaluation per
+released reader for each admitted graph and scan. Local staging
+predicts under 3 CPU-min and under 1 GiB anonymous memory, with one
+sequential read and compression of roughly 5.6 GiB.
+
+The fixed fixture was staged in private Kaggle dataset
+`marvintmb/casmi-wide-w1-t4-fixture` v1. The 518.47 MiB archive has
+SHA-256 `c02ec1c3ec432cf67638b05ed25abe334d314ee651c66496a15690e3605d7261`.
+Payload staging job 28887 used 57 MiB peak anonymous memory. The
+archived-output preflight (28892, 0.71 GiB peak anon) verified that
+the two 200-query shards recombine every keyed row and rank across
+13 channels. Their counted loads are 112,762,236 and 112,749,540
+edges. The benchmark has a 13 GiB per-device Torch cap.
+
+Kaggle accepted private notebook
+`marvintmb/casmi-w1-wide-slate-runtime-benchmark` v1 with a 7,200 s
+session limit and a 7,100 s in-process alarm. The server returned
+private metadata with T4, internet disabled and zero competition
+sources. The source, upload receipt, accepted metadata and
+logs are under `data/tmp/kaggle_v8_20261128/runtime/t4-private/`.
+
+Version 1 verified both Tesla T4s (SM75) and the pinned Torch
+2.14.1+cu130 runtime. Setup took 294.34 s. Both shards stopped before
+scoring because the notebook wrapper queried device properties before
+configuring the allocator. It exited after 361.57 s. Version 2
+moves allocator setup before any CUDA probe. It preserves the model
+code, data, roster, offline/private settings and 7,200 s cap.
+
+Version 2 completed the cold 400-query benchmark in 2,172.11 s
+including 225.69 s setup and 1,944.84 s from setup to scored output.
+Stage 2 itself took 1,882.05 and 1,887.92 s on the two T4s. The peak
+Torch reserve was 11.049 GiB on the larger shard. All 204,728 keys
+and all score finiteness masks matched the RTX 5090 reference. Final
+ranker top-1 matched on all 400 queries and 153,750 candidate ranks
+were unchanged. The same 25 keys were selected for 366 queries. Their
+order matched for 199 queries and the mean top-25 set overlap was
+99.66%. The timings qualify fixed-slate capacity. The raw score
+differences include both hardware and batch-plan effects.
+
+| Stage | T4 shard 0, s | T4 shard 1, s |
+| --- | ---: | ---: |
+| Shared Omni and E2E | 785.30 | 798.18 |
+| Forward-v4.0 | 369.10 | 359.77 |
+| TreeCross | 197.04 | 195.83 |
+| Both writer DB readers | 465.90 | 469.84 |
+| LightGBM | 1.63 | 1.15 |
+| Total Stage 2 | 1,882.05 | 1,887.92 |
+
+Forward used FP16 ragged CUTLASS on both cards. Cold candidate
+preparation took 74.16 and 65.40 s. Host packing took 175.29 and
+172.32 s and overlapped 251.91 and 256.53 s of model-stream intervals.
+This is the cached host packer qualified on the 5090. The result
+leaves the resident packer's dense-tail timing gate open.
+
+### Physical implementation parity prediction
+
+Use the last approved benchmark version to pair the archived release
+and wide-serving implementation on identical Tesla T4 hardware with
+the previously qualified H1 24-query, 3,072-drawing cohort. Preserve the
+query batch plan, acquisition IDs, signed donors, frozen weights and
+13 GiB cap. The pair includes E2E, Forward, TreeCross, both writer DB
+readers and the final ranker. Expect unchanged support and E2E scores
+within .002 absolute plus .0005 relative, as on the matched 5090
+comparison. Forward should preserve the top candidate and stay within
+.003 nats and .0001 explained fraction. Final ranker ranks are measured
+with exact key ties. Predict 200–750 s per shard, excluding cold setup.
+The analytic floor is one evaluation of each reader per drawing and
+38–40k candidate–scan reads in each arm. Prepare the private fixture
+with one sequential read of the 1.2 GiB archived pack and sidecars,
+under 1 CPU-min and 1 GiB peak anonymous memory.
+
+The matched slate contains 39,808 candidate–scan pairs, with up to
+seven formula groups on H1. Its private fixture dataset
+`marvintmb/casmi-h1-matched-t4-fixture` v1 contains the hashed
+pack, acquired scans and existing guarded donors. The packed truth
+flags are all false. SHA-256
+`4ad1531991baccab8ed35581b9845c01c8c7942d355fa9073e5be6db15596eaa`.
+Notebook v3 runs both arms on separate Tesla T4s of the same model
+with the 7,200 s cap.

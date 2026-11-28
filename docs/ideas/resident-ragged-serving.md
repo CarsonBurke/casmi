@@ -37,3 +37,15 @@ The T4 runtime gate remains open.
 [Runtime experiment](../experiments/2026-11-28_kaggle_wide-slate-runtime.md)
 
 Failure locus: implementation
+
+### 2026-11-28: Physical T4 capacity
+
+Two Tesla T4s completed the 400-query W1 Stage 2 replay in 2,172.11 s
+including cold setup and paired score checks. The device with the
+larger reserve peaked at 11.049 GiB. Forward used ragged FP16 CUTLASS
+and took at most 369.10 s per shard over a combined 554,827
+candidate–scan pairs. Host packing still occupied roughly 175 s on
+each shard, overlapping GPU compute.
+[Runtime experiment](../experiments/2026-11-28_kaggle_wide-slate-runtime.md)
+
+Failure locus: implementation
