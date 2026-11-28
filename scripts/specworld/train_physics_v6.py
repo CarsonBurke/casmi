@@ -16,10 +16,10 @@ import torch
 
 from casmi import receipt, usage
 from casmi.checkpoint import save_atomic, to_cpu
-from casmi.cuda_graph import GraphedForward, StaticBatch, use_blocking_sync, use_expandable_segments
+from casmi.cuda_graph import GraphedForward, StaticBatch, compiled, use_blocking_sync, use_expandable_segments
 from casmi.forward.model import ForwardConfig
 from casmi.specworld.physics_lattice import LatticePhysics
-from casmi.specworld.training import BucketStep, FitThroughput, compile_objective, training_device
+from casmi.specworld.training import BucketStep, FitThroughput, training_device
 from casmi.training import EMA
 from scripts.forward_v3.train import CE_MISSING, SEED, WINDOW, verify_update_counts
 from scripts.path_ion_full.audit import open_audit
@@ -148,7 +148,7 @@ def reader_for(net, tape, device):
     readings = []
     for cap in tape.shapes:
         tile = ReadTile(net, cap)
-        call = compile_objective(tile, buckets=len(tape.shapes))
+        call = compiled(tile, variants=2, fullgraph=True)
         readings.append(GraphedForward(tile, call, StaticBatch(cap, device), torch.bfloat16, warmup=2))
     return readings
 
@@ -198,6 +198,7 @@ def fit(args, throughput):
         "epoch_tape": epoch.receipt, "guard": binding["guard"], "projection": tape.digest,
         "probe_binding": probe_binding, "probe_projection": probe.digest if probe is not None else None,
         "read_capacity": capacity, "read_shapes": [asdict(sh) for sh in tape.shapes],
+        "compile_mode": "default",
         "lr": LR, "ce_weight": CE_WEIGHT, "ce_missing": CE_MISSING, "informative_weight": INFORMATIVE_WEIGHT,
         "probe_patience": PLATEAU_PATIENCE, "probe_min_delta": PLATEAU_DELTA,
         "seed": SEED, "sources": receipt.source_digests(),
@@ -220,7 +221,7 @@ def fit(args, throughput):
     avg = scans / steps
     train_calls = []
     for shape in tape.shapes:
-        fn = compile_objective(Objective(net, shape, avg), buckets=len(tape.shapes))
+        fn = compiled(Objective(net, shape, avg), variants=2, fullgraph=True)
         train_calls.append(BucketStep(StaticBatch(shape, device), fn, opt, last, clip=1., ema=ema, pool=lambda: pool))
     probe_calls = None if probe is None else reader_for(net, probe, device)
     events = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(WINDOW)]
