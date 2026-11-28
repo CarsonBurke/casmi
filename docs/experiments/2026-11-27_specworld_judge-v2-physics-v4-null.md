@@ -2,8 +2,8 @@
 date: 2026-11-27
 line: specworld
 arm: judge-v2-physics-v4-null
-status: planned
-result: "Stage A null supervision and explicit atom-local IsoDiff implemented. The signed Physics v4 fit and held release are pending."
+status: running
+result: "Locked Physics v4 Judge assay running. Geometry bucketing reduced profiled median wall step from 145.12 to 65.76 ms."
 topics: neural-ranker, shortcut-leakage, forward-model, eval-protocol
 ---
 
@@ -71,3 +71,29 @@ After rebasing, CPU job 28247 passed 66 tests, including full-graph
 Dynamo capture of the Stage A loss with the eager backend and dense
 versus compact wrong-view parity. The CUDA fit and held metrics remain
 pending the Physics v4 release.
+
+### 2026-11-27 · Signed release and admission
+
+Rebased on Physics v4 release `2656c085`. Its selected fourth-epoch
+checkpoint has SHA-256 prefix `691b9d098cbe` and passed Physics-only
+SwapGuard at .084470 perm and .142857 rho. CPU job 28351 verified the
+native five-panel drawing and acquisition rosters against its signed
+held receipt. The locked Judge loss and model settings remain at unit
+Stage A null, rank covariance and IsoDiff, with the explicit atom
+interaction.
+
+The B4 K16 profile 28344 measured 145.12 ms median wall and 57.13 ms
+median CUDA stream time per warm step. Bounded geometry grouping of the
+same selected owners, scans and candidates in 28355 reduced these to
+65.76 and 20.43 ms, respectively. It groups within each 128-owner window
+using fragment, peak and atom widths. The epoch samples remain drawn by
+the original sampler, with batch order changed. The full fit samples
+CUDA events once per 100 steps and reads timings after the epoch rather
+than synchronizing every step. Use host pmon process SM measurements for
+GPU busy and report epoch wall separately.
+
+Priority-2 fit 28361 uses 6,000 updates, one configured epoch, on 24,000
+sampled owner visits. The profile predicts roughly 395 seconds with
+warm graphs before wider-bag and contention variance. Job 28363 waits
+for the fit and scores the same five native panels using the released
+Physics v4 drawing scores as the matched comparator.

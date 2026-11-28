@@ -509,6 +509,7 @@ def train(judge: nn.Module, backend: JudgeData, args, throughput: FitThroughput,
     pipeline_start, begin, end = (torch.cuda.Event(enable_timing=True) for _ in range(3))
     for epoch in range(args.epochs):
         judge.train()
+        epoch_start = time.monotonic()
         aggregate = torch.zeros((), device="cuda")
         count = 0
         timings = []
@@ -582,6 +583,7 @@ def train(judge: nn.Module, backend: JudgeData, args, throughput: FitThroughput,
         summary = {
             "epoch": epoch + 1, "steps": count, "query_visits": query_visits, "mean_loss": mean_loss,
             "compiled_graphs": torch._dynamo.utils.counters["stats"]["unique_graphs"],
+            "wall_ms_per_step": 1e3 * (time.monotonic() - epoch_start) / count,
         }
         if timings:
             summary.update(median_judge_update_ms=statistics.median(timings),
@@ -714,12 +716,18 @@ class ComponentFitData:
         from scripts.specworld.physics_data import Caps
 
         rng = np.random.default_rng(self.args.seed + epoch)
+        layout_rng = np.random.default_rng([self.args.seed, epoch, 1])
         caps = Caps(atoms=self.args.atoms, fragments=self.args.fragments, peaks=self.args.peaks)
         size = self.args.batch_size
         emitted = 0
         while emitted < self.args.steps:
             sample = self.scans[self.starts + rng.integers(self.counts)]
             order = rng.permutation(len(self.owners))
+            if self.args.bucket_fragments:
+                take = min(len(order) // size, self.args.steps - emitted) * size
+                yield from self._bucketed(order[:take], sample, caps, layout_rng)
+                emitted += take // size
+                continue
             for left in range(0, len(order) - size + 1, size):
                 ix = order[left:left + size]
                 owners = self.owners[ix]
@@ -727,6 +735,25 @@ class ComponentFitData:
                 emitted += 1
                 if emitted == self.args.steps:
                     return
+
+    def _bucketed(self, order, sample, caps, rng):
+        """Reorder a bounded window of the same signed roles by physical cost."""
+        size = self.args.batch_size
+        rivals = self.args.candidates - 1
+        window_size = 32 * size
+        peak_off = self.data.spectra.store.peak_off
+        for left in range(0, len(order), window_size):
+            window = order[left:left + window_size]
+            owners = self.owners[window]
+            scans = sample[window]
+            slates = self.data._select_slates(owners, rivals)
+            atoms, fragments = self.data._slate_widths(slates)
+            wrong = self.data.wrong_scan[scans]
+            peak_counts = np.maximum(peak_off[scans + 1] - peak_off[scans], peak_off[wrong + 1] - peak_off[wrong])
+            by_width = np.lexsort((atoms, np.frexp(peak_counts - 1)[1], fragments))
+            for start in rng.permutation(np.arange(0, len(window), size)):
+                use = by_width[start:start + size]
+                yield self.data.owners[owners[use]], self.data._batch(use, scans[use], rivals, caps, slates)
 
     def batches(self, split: str, epoch: int) -> Iterator[tuple[np.ndarray, JudgeBatch]]:
         from scripts.specworld.train_physics import mark_geometry, prefetch
@@ -792,6 +819,8 @@ def component_fit(args, scope: usage.Scope, throughput: FitThroughput) -> None:
             confidence=confidence_protocol(args.stage_a_null_weight, args.isodiff_atom_interaction),
             physics_held_report=receipt.file_digest(_unsealed(args.physics_held_report)),
         )
+    if args.bucket_fragments:
+        bindings["bucket_fragments"] = True
     if not args.profile:
         save_atomic(to_cpu({
             "format": FORMAT, "state": judge.state_dict(), "config": asdict(cfg), "inputs": bindings,
@@ -1038,6 +1067,7 @@ def main():
     p.add_argument("--atoms", type=int, default=0)
     p.add_argument("--fragments", type=int, default=0)
     p.add_argument("--peaks", type=int, default=0)
+    p.add_argument("--bucket-fragments", action="store_true", help="group selected component-fit roles by physical width")
     p.add_argument("--profile", action="store_true", help="time 20 real-path updates after five warm updates")
     p.add_argument("--out", type=Path)
     p.add_argument("--checkpoint", type=Path)
@@ -1061,6 +1091,8 @@ def main():
             args.steps, args.epochs = 25, 1
     elif args.plan is None or (args.profile and (args.mode != "fit" or not args.confidence)):
         p.error("verify, fit and evaluate require a registered --plan; profiling requires a signed confidence fit")
+    if args.bucket_fragments and args.mode != "component-fit":
+        p.error("--bucket-fragments requires component-fit")
     if args.mode != "verify" and (args.out is None or not os.environ.get("MLQ_JOB_ID")):
         p.error("fit and evaluate require --out and a priority-2 mlq GPU job wrapped by scripts/host/gpuscope")
     if args.mode == "evaluate" and args.checkpoint is None:
