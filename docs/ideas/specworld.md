@@ -225,3 +225,13 @@ result remains a read of the specified historical offers.
 [Three additional signed passes](../experiments/2026-11-28_specworld_physics-v6-continuation.md) qualified the original pass-11 EMA. The released scorer missed all four replacement gates and the SwapGuard perm threshold. The fixed E2E blend lowered aggregate MRR on all four right-spectrum lanes.
 
 Failure locus: unexplained. Coverage gains and probe convergence did not establish useful candidate discrimination under the tested formulation.
+
+### 2026-11-28: Physics lattice on the original H1 K512 proposals
+
+Pass-11 lattice v6 scored .19044 MRR@25 against Physics-v5 .57580 on
+38,814 identical offers. The paired difference was −.38535
+[−.45241, −.31825]. Both ranked 128 available truths among 154 queries.
+[Fixed-slate record](../experiments/2026-11-28_specworld_physics-v6-h1-k512.md)
+
+Failure locus: unexplained. The control fixes proposal coverage and
+drawing identity, so the measured deficit is in ranking.

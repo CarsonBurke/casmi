@@ -4652,6 +4652,16 @@ SwapGuard report and witnesses. The three stages reuse the existing signed
 lattice fit, probe and held tapes.
 [Continuation record](experiments/2026-11-28_specworld_physics-v6-continuation.md)
 
+`data/tmp/specworld_physics_v6_20261128/h1-k512/` contains the compact
+1.139 GB `prepared/` replay tape, candidate-cell map and drawing keys
+for the original ranker-union H1 K512 slate (38,814 offers and 576,125
+drawing–acquisition pairs). `scripts.specworld.lattice_h1_k512`
+projects the signed native drawing bridge and cached H1 peak features,
+scores the pass-11-equivalent EMA and late-joins the fixed-slate labels.
+`score/` holds 0.59 MB of sealed per-offer likelihoods and the checkpoint
+receipt. `report.json` contains the fixed-slate paired family intervals.
+[H1 K512 replay record](experiments/2026-11-28_specworld_physics-v6-h1-k512.md)
+
 The W1 archive's sealed `encoded/` output stores 56.10 MB of frozen
 V7 bit slopes for 1,712 physical formula lanes. `score/` contains
 12.76 MB of V7 candidate offers and a proposal-only paired recall
