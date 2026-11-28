@@ -120,3 +120,15 @@ Failure locus: objective. Equalizing each drawing's marginal null moments reduce
 [Substructure v3 families](../experiments/2026-11-27_specworld_substructure-v3-families.md) added both families from the existing catalogue on all 8.26M drawings. Formula-odds R@128 was .66900 W1 disjoint, .82200 NP500 and .77273 H1. Within the same EMA, adding the family scores gained .00800 on NP500 and .03247 on H1, both with confidence intervals spanning zero, and lost seven of 111 W1 prune recoveries. Four captured epochs took 119.8 s at 47.8% job-attributed GPU busy.
 
 Failure locus: objective. Summed independent Bernoulli odds over richer hashed bit families did not consistently improve recall. The measured comparison leaves wider trunks and learned matching between families outside its scope.
+
+### 2026-11-27: Signed source offsets on top of the frozen wide fingerprint posterior
+
+[Substructure v4 source](../experiments/2026-11-27_specworld_substructure-v4-source.md) fit provenance offsets on 352 competitive V4-embargoed calibration owners outside the frozen encoder's fit. Pure to adjusted R@128 moved .71784→.77485 W1 and .66900→.71921 donor-disjoint, both past legacy retention. NP500 .822→.852 and H1 .77273→.77922 remained below legacy. It recovered 86/111 W1 prune misses, up from 73/111.
+
+Failure locus: objective. Explicit source membership accounts for .030 of the NP500 gap under the signed sampler, with .108 remaining. This is a separate source-assisted retrieval lane.
+
+### 2026-11-27: Expanded posterior with shared projection and exact null variance
+
+[Substructure v4 swap](../experiments/2026-11-27_specworld_substructure-v4-swap.md) projected 32 shared signed modes from frozen 8,192-bit query residuals. Exact per-molecule null variance reduced archived permutation MRR from .10736 to .10412 while matched rho moved from .04519 to .07825. Both rho values passed. The combined law missed the archived MRR gate and all three whole-slice recall requirements.
+
+Failure locus: objective. The common subspace contains substantial useful ranking signal. Exact null variance does not recover this signal after projection or force the wrong spectrum below the fixed archived MRR threshold.

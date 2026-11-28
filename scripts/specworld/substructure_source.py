@@ -1,0 +1,343 @@
+"""Fit disjoint V4 source offsets on top of a frozen spectrum posterior."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+from scipy.optimize import minimize
+
+from casmi import receipt
+from casmi.data.curated import SOURCES, TABLE
+from casmi.e2s.isomers import COCONUT, LOTUS
+from casmi.spectra import SpectrumStore
+from casmi.specworld.data import check_unsealed
+from scripts.frag_physics.roster import Inputs
+from scripts.iso_rag.held_donors import attach_donors
+from scripts.neuralms.fitdata import V4_CORPUS
+from scripts.specworld.analog_stage1 import AnalogSpectra
+from scripts.specworld.evaluate_stage1 import (
+    ACQUISITIONS,
+    FormulaCatalogue,
+    compare_recall,
+    rank_slice,
+    result_row,
+)
+from scripts.specworld.evaluate_substructure_families import catalogue_extra, encode
+from scripts.specworld.evaluate_substructure_v2 import (
+    DENSE_NAMES,
+    FIT_PACK,
+    lookup_queries,
+    packed_score,
+    query_rows,
+)
+from scripts.specworld.pack_substructure_v2 import ANALOG_PEAKS
+from scripts.specworld.substructure_data import STRUCTURES, cached_fingerprints
+from scripts.specworld.substructure_families import (
+    CATALOGUE_SHA,
+    EXTRA_BITS,
+    ExtraCatalogue,
+    expanded_fingerprints,
+    pack_presence,
+)
+
+RAG = Path("data/tmp/iso_rag_20261124")
+NATIVE_SHA = "b792e8ddc079ad5c877b2c7fc2d7d2c6fc4ad2d86c59d15dd5eb31e5b809b369"
+REFERENCE_SHA = "cf7eea7ef8593f2bef359bd9a843cb3d22637a01e069103a4f06d48360476ef8"
+FEATURES = ("is_db", "is_np_db", "log1p_curated_count")
+RIDGE = .005
+
+
+class SourceFeatures:
+    def __init__(self, inputs):
+        tbl = pl.read_parquet(inputs.bind(TABLE), columns=["ik14", *SOURCES]).sort("ik14")
+        self.keys = np.asarray(tbl["ik14"].to_list(), dtype="S14")
+        self.count = tbl.select(pl.sum_horizontal(*(pl.col(s).cast(pl.UInt8) for s in SOURCES))).to_series().to_numpy()
+        if tbl["ik14"].n_unique() != len(tbl):
+            raise ValueError("curated source flags duplicate identity keys")
+
+    def __call__(self, store, rows):
+        rep = store.ident[rows]
+        flags = store.flags[rep]
+        key = store.ik14[rep]
+        at = np.searchsorted(self.keys, key).clip(max=len(self.keys) - 1)
+        curated = np.where(self.keys[at] == key, self.count[at], 0).astype(np.int16)
+        coconut, lotus = (flags & COCONUT) != 0, (flags & LOTUS) != 0
+        return np.column_stack((np.ones(len(rows)), coconut | lotus,
+                                np.log1p(curated + coconut + lotus)))
+
+
+class CalibrationDonors:
+    def __init__(self, store, ledger):
+        self.spectra = AnalogSpectra(store, ANALOG_PEAKS)
+        self.by_qid = {int(q): p["lib_row"].to_numpy()[:8]
+                       for (q,), p in ledger.sort("qid", "rank").group_by("qid", maintain_order=True)}
+
+    def batch(self, contexts, vocab):
+        rows = np.full((len(contexts), 8), -1, np.int64)
+        for i, (_, qid) in enumerate(contexts):
+            part = self.by_qid.get(int(qid), ())
+            rows[i, :len(part)] = part
+        return rows, self.spectra.batch(rows, vocab)
+
+
+def extra_phys(store, rows):
+    cache = ExtraCatalogue(store)
+    db = store.db_row[rows]
+    if int(db.max()) >= cache.ends[-1]:
+        raise ValueError("signed source slates address rows outside the inverse cache")
+    which = np.searchsorted(cache.ends, db, side="right")
+    result = np.empty((len(rows), EXTRA_BITS // 8), np.uint8)
+    for shard in np.unique(which):
+        dest = np.flatnonzero(which == shard)
+        column = cache.columns(shard)
+        base = cache.ends[shard - 1] if shard else 0
+        local = db[dest].astype(np.int64) - base
+        if (column["off"][local] == column["off"][local + 1]).any():
+            raise ValueError("missing cached inverse features for signed source candidates")
+        result[dest] = pack_presence(column["idx"], column["off"], local)
+    return result
+
+
+def read_bound(inputs, folder, manifest, name):
+    return inputs.bind(folder / name, manifest["outputs"][name])
+
+
+def prepare(out):
+    inputs = Inputs()
+    pack = json.loads(inputs.bind(FIT_PACK).read_text())
+    vp = inputs.bind(V4_CORPUS / "manifest.json", pack["binding"]["corpus"])
+    v4 = json.loads(vp.read_text())
+    selection, native, refs = (RAG / name for name in ("selection", "held-roster", "held-reference"))
+    selection_path = selection / "manifest.json"
+    chosen = json.loads(inputs.bind(selection_path, v4["inputs"][str(selection_path)]).read_text())
+    base = json.loads(inputs.bind(native / "manifest.json", NATIVE_SHA).read_text())
+    rel = json.loads(inputs.bind(refs / "manifest.json", REFERENCE_SHA).read_text())
+    for m in (base, rel):
+        if m["inputs"]["selection"] != receipt.file_digest(selection_path):
+            raise ValueError("calibration artifacts disagree with the V4 embargo scope")
+    reserved = pl.read_parquet(read_bound(inputs, selection, chosen, "roster.parquet")).filter(lane="calibration")
+    if len(reserved) != 358:
+        raise ValueError("signed calibration roster denominator changed")
+    fit_members = pl.read_parquet(inputs.bind(V4_CORPUS / "members.parquet", v4["outputs"]["members.parquet"]),
+                                  columns=["mol_id", "spectra"])
+    if reserved.join(fit_members, on="mol_id", how="semi").height:
+        raise ValueError("source calibration owner entered the spectrum fit")
+    # The reserve includes the copy-closure veto for the same physical corpus.
+    veto = np.load(read_bound(inputs, selection, chosen, "reserved-copy-rows.npy"), allow_pickle=False)
+    donor_ids = pl.read_parquet(
+        inputs.bind(V4_CORPUS / "donor-members.parquet", v4["outputs"]["donor-members.parquet"]),
+        columns=["spectra"],
+    )["spectra"].explode(empty_as_null=False).to_numpy()
+
+    both = pl.read_parquet(read_bound(inputs, native, base, "bags.parquet"))
+    queries = pl.read_parquet(read_bound(inputs, refs, rel, "queries.parquet"))
+    donor_ledger = pl.read_parquet(read_bound(inputs, refs, rel, "donors.parquet"))
+    attached = attach_donors(both, queries, donor_ledger)
+    bags = both.filter((pl.col("variant") == "primary") & (pl.col("lane") == "calibration")).sort("qid")
+    joined = bags.join(reserved.select("qid", "mol_id", "metric_key", "formula"),
+                       on=["qid", "mol_id"], validate="1:1")
+    if len(joined) != len(reserved) or joined.filter(
+        (pl.col("truth_key") != pl.col("metric_key")) | (pl.col("truth_formula") != pl.col("formula"))
+    ).height:
+        raise ValueError("signed physical calibration queries differ from the embargo roster")
+
+    catalogue = FormulaCatalogue(inputs)
+    store = catalogue.store
+    inputs.bind(store.path / "meta.json", base["inputs"]["isomer_store"])
+    anchor = json.loads(inputs.bind(store.path / "anchors/manifest.json").read_text())
+    inputs.bind(STRUCTURES, anchor["corpus"])
+    truths = store.anchors.own[bags["mol_id"].to_numpy()]
+    bags = bags.with_columns(pl.Series("truth_row", truths.astype(np.int64))).filter(pl.col("truth_row") >= 0)
+    if len(bags) != 353 or np.any(store.ident[bags["truth_row"].to_numpy()] != bags["truth_row"].to_numpy()):
+        raise ValueError("signed catalogue truth projection changed")
+
+    rows = pl.read_parquet(read_bound(inputs, native, base, "lists_s3.parquet"))
+    rivals = (rows.filter((pl.col("origin") == "catalogue") & ~pl.col("is_true") & pl.col("ok"))
+              .join(bags.select("bag_id", "qid"), on=["bag_id", "qid"], how="semi"))
+    truth_rows = bags.select("bag_id", "qid", pl.col("truth_row").alias("isomer_row")).with_columns(is_true=pl.lit(True))
+    part = rivals.select(*truth_rows.columns)
+    rows = pl.concat((truth_rows, part)).sort("qid", "is_true", descending=[False, True])
+    qid = rows["qid"].to_numpy()
+    phys = rows["isomer_row"].to_numpy()
+    if (phys < 0).any() or rows.select("qid", "isomer_row").is_duplicated().any():
+        raise ValueError("source calibration choices must be distinct signed catalogue drawings")
+
+    rpath = check_unsealed(Path(rel["stores"]["reference_store"]["path"]))
+    qpath = check_unsealed(Path(rel["stores"]["query_store"]["path"]))
+    qraw, rraw = SpectrumStore(qpath), SpectrumStore(rpath)
+    references = (attached.join(bags.select("bag_id", "qid", "truth_key"), on="bag_id", validate="m:1")
+                  .sort("qid", "rank"))
+    lib = references["lib_row"].to_numpy()
+    qscan = references["query_row"].to_numpy()
+    # Verify the reference's physical prefix on every used donor, and never widen its admitted population.
+    corpus_meta = pl.read_parquet(inputs.bind(qpath / "meta.parquet", rel["stores"]["query_store"]["files"]["meta.parquet"]),
+                                  columns=["spec_id", "mol_id"])
+    ref_meta = pl.read_parquet(inputs.bind(rpath / "meta.parquet", rel["stores"]["reference_store"]["files"]["meta.parquet"]),
+                                columns=["spec_id", "mol_id"])
+    if not np.isin(lib, donor_ids).all() or np.isin(lib, veto).any() or not corpus_meta[lib].equals(ref_meta[lib]):
+        raise ValueError("source calibration donor is outside the signed V4 and reserve-copy policy")
+    protected_keys = pl.read_parquet(read_bound(inputs, selection, chosen, "reserved-keys.parquet"))["metric_key"]
+    if references["key"].is_in(protected_keys.implode()).any():
+        raise ValueError("source calibration donor shares a reserved metric identity")
+    qname = np.asarray(qraw.adducts.names)[qraw.adduct_id[qscan].clip(min=0)]
+    rname = np.asarray(rraw.adducts.names)[rraw.adduct_id[lib].clip(min=0)]
+    eligible = (qraw.adduct_id[qscan] >= 0) & (rraw.adduct_id[lib] >= 0) & (qname == rname)
+    references = references.filter(eligible)
+    lib = np.unique(references["lib_row"].to_numpy())
+    canonical = pl.read_parquet(inputs.bind(STRUCTURES), columns=["mol_id", "smiles"])
+    donor_table = (pl.DataFrame({"lib_row": lib, "mol_id": rraw.mol_id[lib]}).cast({"mol_id": canonical.schema["mol_id"]})
+                   .join(canonical, on="mol_id", validate="m:1", maintain_order="left"))
+    if len(donor_table) != len(lib) or donor_table["smiles"].null_count():
+        raise ValueError("calibration donor does not address a cached corpus fingerprint")
+    donor_bits = expanded_fingerprints(donor_table["smiles"], cached_fingerprints)
+    roles = bags.with_columns(pl.lit("calibration").alias("panel")).to_dicts()
+    batches = query_rows(qraw, roles, CalibrationDonors(rraw, references), lib, donor_bits, pack["vocab"])
+
+    feature = SourceFeatures(inputs)(store, phys)
+    candidate_bits = np.concatenate((store.fp[phys].view(np.uint8), extra_phys(store, phys)), axis=-1)
+    # Position mapping also seals choice order for the fixed spectrum score.
+    loc = np.searchsorted(bags["qid"].to_numpy(), qid)
+    if not np.array_equal(bags["qid"].to_numpy()[loc], qid):
+        raise ValueError("candidate rows lost their signed calibration queries")
+    out.mkdir(parents=True, exist_ok=True)
+    np.savez(out / "spectral-inputs.npz", **dict(zip(DENSE_NAMES, batches, strict=True)))
+    np.savez(out / "candidates.npz", qpos=loc, truth=rows["is_true"].to_numpy(), feature=feature, bits=candidate_bits)
+    report = {"query_count": len(bags), "drawings": len(rows), "donor_slots": len(references),
+              "qids_with_donors": references["qid"].n_unique(), "inputs": inputs.digests,
+              "candidate_feature_mean": feature.mean(0).tolist()}
+    (out / "prep.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps({k: v for k, v in report.items() if k != "inputs"}), flush=True)
+
+
+def estimate(logits, qpos, source, truth):
+    starts = np.r_[0, np.flatnonzero(np.diff(qpos)) + 1]
+    lengths = np.diff(np.r_[starts, len(qpos)])
+    if not np.all(np.add.reduceat(truth.astype(np.int64), starts) == 1):
+        raise ValueError("conditional source calibration requires one signed truth per query")
+    if not np.all(source[:, 0] == 1):
+        raise ValueError("the source is_db gauge assumes a catalogue-only fit")
+    use = np.repeat(lengths > 1, lengths)
+    logits, qpos, source, truth = (x[use] for x in (logits, qpos, source, truth))
+    source = source[:, 1:]
+    starts = np.r_[0, np.flatnonzero(np.diff(qpos)) + 1]
+    lengths = np.diff(np.r_[starts, len(qpos)])
+
+    def objective(beta):
+        value = logits + source @ beta
+        shift = np.maximum.reduceat(value, starts)
+        weight = np.exp(value - np.repeat(shift, lengths))
+        normalizer = np.add.reduceat(weight, starts)
+        p = weight / np.repeat(normalizer, lengths)
+        loss = (shift + np.log(normalizer) - value[truth]).mean()
+        grad = (source.T @ (p - truth)) / len(starts)
+        return loss + RIDGE * (beta @ beta), grad + (2 * RIDGE) * beta
+
+    opt = minimize(objective, np.zeros(2), jac=True, method="L-BFGS-B")
+    if not opt.success:
+        raise ValueError(f"source optimizer failed: {opt.message}")
+    return np.r_[0., opt.x], {"competitive_queries": len(starts), "fit_nll_with_ridge": float(opt.fun),
+                             "frozen_nll": float(objective(np.zeros(2))[0])}
+
+
+def scoring_rows(catalogue, tape, index, weights, feature, beta):
+    roster = tape.filter(~pl.col("panel").is_in(ACQUISITIONS))
+    plan, missing = [], []
+    for (formula,), group_bags in roster.group_by("truth_formula", maintain_order=True):
+        bags = group_bags.to_dicts()
+        try:
+            plan.append((catalogue.store.group(formula), bags))
+        except KeyError:
+            missing.extend(bags)
+    slopes = [weights[[index[b["panel"], b["qid"]] for b in many]] for _, many in plan]
+    store = catalogue.store
+    extra, row_off, score_off = catalogue_extra(store, ExtraCatalogue(store), plan, slopes)
+    if row_off[-1] != 8261601:
+        raise ValueError("whole-slice drawing denominator changed")
+    output = []
+
+    def row(b, count, prior, pure):
+        record = result_row(b, count, *prior)
+        base = result_row(b, count, *pure)
+        record.update({f"pure_{k}": base[k] for k in ("r48", "r128", "rr")})
+        return record
+
+    output.extend(row(b, 0, (None, 0, 0.), (None, 0, 0.)) for b in missing)
+    for i, ((g, bags), coefficient) in enumerate(zip(plan, slopes, strict=True)):
+        size = g.stop - g.start
+        pure = packed_score(store.fp[g.start:g.stop], coefficient[:, :2048])
+        pure += extra[score_off[i]:score_off[i + 1]].reshape(size, len(bags))
+        source = feature(store, np.arange(g.start, g.stop))
+        add = source @ beta
+        ids = catalogue.identities(g)
+        for j, b in enumerate(bags):
+            own = b["truth_row"]
+            truth = int(ids[own - g.start]) if own is not None and own >= g.start else -1
+            rank = rank_slice(pure[:, j] + add, ids, g.reps, truth)
+            baseline = rank_slice(pure[:, j], ids, g.reps, truth)
+            output.append(row(b, size, rank, baseline))
+    if len(output) != 3390:
+        raise ValueError("whole-slice query denominator changed")
+    return pl.DataFrame(output)
+
+
+def evaluate(calibration, laws, held, encoded, out):
+    started = time.perf_counter()
+    fit = np.load(laws / "query-weights.npy", mmap_mode="r", allow_pickle=False)
+    with np.load(calibration / "candidates.npz", allow_pickle=False) as data:
+        q, truth, source = (data[k] for k in ("qpos", "truth", "feature"))
+        packed = data["bits"].view(np.uint64)
+        indices = np.r_[0, np.flatnonzero(np.diff(q)) + 1, len(q)]
+        raw = np.concatenate([packed_score(packed[a:b], fit[q[a]][None])[:, 0]
+                              for a, b in zip(indices[:-1], indices[1:], strict=True)])
+    beta, audit = estimate(raw, q, source, truth)
+    if audit["competitive_queries"] != 352:
+        raise ValueError("signed calibration lost competitive roles")
+    if json.loads((laws / "encode.json").read_text())["checkpoint"] != json.loads((encoded / "encode.json").read_text())["checkpoint"]:
+        raise ValueError("source fit and outer query logits use different checkpoint weights")
+
+    inputs = Inputs()
+    catalogue = FormulaCatalogue(inputs)
+    stamp = receipt.file_identity(catalogue.store.path / "fp.npy")
+    if stamp != json.loads((held / "prep.json").read_text())["whole_fp_stamp"]:
+        raise ValueError("held catalogue fingerprint store changed")
+    tape, index, weights = lookup_queries(held, encoded)
+    rows = scoring_rows(catalogue, tape, index, weights, SourceFeatures(inputs), beta)
+    rel = compare_recall(rows)
+    pure_rows = rows.with_columns(*[pl.col("pure_" + k).alias(k) for k in ("r48", "r128", "rr")])
+    pure = compare_recall(pure_rows)
+    out.mkdir(parents=True, exist_ok=True)
+    rows.write_parquet(out / "queries.parquet")
+    report = {"features": list(FEATURES), "coef": beta.tolist(), "fit": audit, "drawings": 8261601,
+              "pure": pure, "source_adjusted": rel, "inverse_sha": CATALOGUE_SHA,
+              "wall_s": time.perf_counter() - started, "inputs": inputs.digests}
+    (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps({k: v for k, v in report.items() if k != "inputs"}), flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stage", choices=("prepare", "encode", "evaluate"))
+    for key in ("calibration", "laws", "held", "encoded", "checkpoint", "out"):
+        parser.add_argument("--" + key, required=key == "out", type=lambda s: check_unsealed(Path(s)))
+    args = parser.parse_args()
+    if args.stage == "prepare":
+        prepare(args.out)
+    elif args.stage == "encode":
+        import os
+
+        import torch
+
+        from casmi.cuda_graph import use_blocking_sync, use_expandable_segments
+
+        use_expandable_segments()
+        use_blocking_sync()
+        if not os.getenv("MLQ_JOB_ID") or not torch.cuda.is_bf16_supported(including_emulation=False):
+            parser.error("requires native BF16 GPU admission")
+        encode(args.calibration, args.checkpoint, args.out)
+    else:
+        evaluate(args.calibration, args.laws, args.held, args.encoded, args.out)
