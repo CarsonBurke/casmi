@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import inspect
 import json
 import shutil
 import sys
 from pathlib import Path
+from runpy import run_path
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,6 +39,13 @@ V7_DATASET_SOURCES = [
     "marvintmb/casmi-isomers-morgan2",
     DATASET_SLUG,
 ]
+
+# Keep the standalone compiled notebook and the writer kernel on the same mirror implementation.
+_WRITER_KERNEL = run_path(str(ROOT / "kaggle/writer/casmi_w1_writer.py"))
+_CATALOGUE_BOOTSTRAP = "\n\n".join((
+    *(f"{name} = {_WRITER_KERNEL[name]!r}" for name in ("CATALOGUE_MANIFEST", "MIRROR_PPM", "MIRROR")),
+    *(inspect.getsource(_WRITER_KERNEL[name]) for name in ("inverse_catalogue_env", "start_mirror")),
+))
 
 KERNEL_SOURCE = '''"""Kaggle T4 submission kernel for `marvintmb/casmi-arm-c3-v7` (`active-v7` 7-engine Stage-2 + 3-engine C3).
 
@@ -60,6 +69,9 @@ Execution flow:
           -> `candidate.csv` atomically published to `/kaggle/working/submission.csv`.
   5. `secure(submission.csv, sample_submission.csv, ledger)` guarantees valid schema; commit runs fail on any fallback,
      scoring reruns exit 0 with the best completed level (C3-v7 > Stage2-v7 > legacy S2 > Stage1 > prior > fallback).
+
+An overlay may pin an optional inverse catalogue. The launcher mirrors only the serving test's mass windows
+and gives the local path to the frozen handoff. A missing or rejected catalogue leaves the ordinary scorer path.
 """
 
 from __future__ import annotations
@@ -86,6 +98,7 @@ RERUN = "KAGGLE_IS_COMPETITION_RERUN"
 START = time.monotonic()
 
 ISOMERS = "casmi-isomers.json"
+CATALOGUE_ENV = ("CASMI_INVERSE_CATALOGUE", "CASMI_INVERSE_CATALOGUE_SHA256")
 RUNTIME = "casmi-torch.json"
 SITE_PTH = "casmi-runtime.pth"
 COPY_BLOCK = 1 << 24
@@ -312,7 +325,10 @@ def install_runtime() -> dict:
     return report
 
 
-def mount_isomers(tree: Path, marker: Path | None) -> threading.Thread | None:
+''' + _CATALOGUE_BOOTSTRAP + '''
+
+
+def mount_isomers(tree: Path, marker: Path | None, after: threading.Thread | None = None) -> threading.Thread | None:
     if marker is None:
         stamp("isomers catalogue: not attached")
         return None
@@ -320,6 +336,8 @@ def mount_isomers(tree: Path, marker: Path | None) -> threading.Thread | None:
     def _copy() -> None:
         staging = tree / "data/e2s/.isomers-partial"
         try:
+            if after is not None:
+                after.join()
             with LANE.held("isomers copy"):
                 header = json.loads(marker.read_text())
                 root = marker.parent
@@ -550,6 +568,12 @@ def main() -> None:
         sample = local["competition"] / "sample_submission.csv"
         assets, overlay, v7_bundle = local["assets"], local["overlay"], local["package-v7"]
         verify_release(overlay, "casmi-overlay-c3-v5")
+        w1_header = json.loads((overlay / "casmi-overlay.json").read_text())
+        try:
+            catalogue_env = inverse_catalogue_env(w1_header, overlay, assets)
+        except (OSError, ValueError, KeyError) as error:
+            stamp(f"inverse catalogue rejected ({error}); the inverse features are computed")
+            catalogue_env = {}
         if os.environ.get("CASMI_LOCAL_VENV") == "1":
             stamp("local venv mode: skipping runtime wheel/site install")
         else:
@@ -571,7 +595,6 @@ def main() -> None:
             dst.unlink(missing_ok=True)
             dst.symlink_to(f)
 
-    w1_header = json.loads((overlay / "casmi-overlay.json").read_text())
     mode = w1_header["mode"]
     work = TREE / "v7/work"
     work.mkdir(parents=True, exist_ok=True)
@@ -590,7 +613,7 @@ def main() -> None:
     ) -> None:
         print("+", *args, flush=True)
         env = {
-            **os.environ,
+            **{key: value for key, value in os.environ.items() if key not in CATALOGUE_ENV},
             LEDGER: str(ledger),
             "CASMI_SRC": str(casmi_src),
             "PYTHONPATH": str(path),
@@ -603,11 +626,15 @@ def main() -> None:
     try:
         hardened = harden(test, TREE / "hardened/test.parquet")
         serving_test = commit_subset(hardened, rerun)
-        isomers = mount_isomers(TREE, isomers_marker)
+        mirroring, catalogue = start_mirror(catalogue_env, serving_test, TREE)
+        isomers = mount_isomers(TREE, isomers_marker, after=mirroring)
         run("casmi.data.test_set", "--src", serving_test, path=TREE / "src", casmi_src=TREE / "src")
         stamp("test set converted")
 
+        if mirroring is not None:
+            mirroring.join()
         handoff_env = {
+            **catalogue,
             "CASMI_C3_CAPTURE": str(work / "c3-capture"),
             "CASMI_CACHE_ROOT": str(TREE / "data/cache"),
             "NUMBA_CACHE_DIR": str(work / "numba"),
