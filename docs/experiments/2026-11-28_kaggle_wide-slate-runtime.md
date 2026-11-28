@@ -283,3 +283,15 @@ core/modified hits in one compiled CPU pass per batch. It preserves every
 signed guard and native formula order. The bitwise parity fixture covers
 alias bags, both 64-bit mask words, missing formulas and null fragments.
 Existing route feature and vector-Jacobian tests passed (11 tests, 28720).
+
+The H1 E2E 24-query probe (28714) scored every row. Compared with the
+corresponding rows from the archived 154-query run, it moved 131 RAG ranks
+and 126 no-RAG ranks. The top-four sets were unchanged, with ordering
+changes on two RAG queries and one no-RAG query. Maximum score changes
+were .01329 and .01114. Sixty RAG and 83 no-RAG rows exceeded the
+existing .002 absolute plus .0005 relative comparison. The archived
+control fitted its batch shapes on all 154 queries. Re-run its exact
+release code and weights on the same 24-query cohort to match shape and
+isolate numerical drift. Predict 100–250 GPU s, 4 GiB anon and 11 GiB
+reserve. The GPU floor remains 39,808 paired candidate–scan reads shared
+by both heads. Neither test uses answer labels.
