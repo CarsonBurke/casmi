@@ -355,6 +355,11 @@ def run(args, scope):
                 batch = next(stream)
                 wait = time.perf_counter()
                 tensors = to_cuda(batch)
+                if args.compile:
+                    # Keep batch size independent of atom and peak widths. Equal observed
+                    # sizes otherwise share a symbol, which can break fused bond reductions.
+                    for tensor in tensors:
+                        torch._dynamo.maybe_mark_dynamic(tensor, 0)
                 seen += len(batch[0])
                 elapsed = time.perf_counter()
                 for group in optimizer.param_groups:
