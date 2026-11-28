@@ -4650,3 +4650,18 @@ V7 bit slopes for 1,712 physical formula lanes. `score/` contains
 receipt with the independently issued archival Writer V5 support.
 The score pass uses the shared metric-key store.
 [Paired receipt](../data/tmp/ranker_union_20261128/w1-archive-union/score/w1-recall.json).
+
+`data/tmp/ranker_union_20261128/writer-all-query/` holds the
+stock Writer V5 guard audit and the executable read
+`verify_ancestry.py`. It projects 2,367 held query roles,
+signed eligibility masks and 1,873,102 measured scan ordinals
+without opening peak arrays. `ancestry.json` binds source
+hashes and the resulting overlap counts. No decoder was run.
+[Admission record](experiments/2026-11-28_ranker-union_writer-all-query.md).
+
+`data/tmp/ranker_union_20261128/forward-v4/input-admission.json`
+binds the existing physical fold epochs to the stock
+Forward-v4.0 audit, shape, and native14 peak inputs.
+`scripts.specworld.forward_v4_fold` reuses those stores
+without copying their physical step payloads.
+[Refit record](experiments/2026-11-28_ranker-union_forward-crossfit.md).
