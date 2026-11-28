@@ -1,4 +1,4 @@
-"""Score archived Kaggle outputs on the visible rehearsal (400 molecules) with the competition metric.
+"""Score issued lists on a fixed query roster with the competition metric.
 
 Every visible test scan is an exact copy of an Enveda-180 training record (`data/tmp/hidden_20261120/copies.json`),
 so each visible molecule's truth is that record's structure. This turns every archived commit-run `submission.csv`
@@ -6,7 +6,9 @@ into a scored, per-molecule read, keyed as the competition's scorer keys answers
 touches, can be measured on the outputs Kaggle itself produced. The rehearsal molecules are training data, so absolute
 RR here is not a forecast of the board; paired differences between runs are the use.
 
-    python scripts/kaggle/rehearsal_score.py NAME=path/submission.csv ... --out DIR
+    python -m scripts.kaggle.rehearsal_score NAME=path/submission.csv ... --out DIR
+
+Pass --roster for a pinned partial commit run or --truths for a labelled serving replay.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import multiprocessing as mp
 from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -21,9 +24,12 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pyarrow.parquet as pq
+from rdkit import rdBase
 
 from casmi.chem import scorer_key
+from casmi.compile_cache import pool_size
 from casmi.metric import MAX_RANK
+from casmi.receipt import file_digest
 
 DATA = Path("/home/marvin/Documents/repositories/casmi/data")
 RELEASE = DATA / "raw/competition"
@@ -69,14 +75,25 @@ def _keys(chunk: list[str]) -> list[str | None]:
 
 
 def score(subs: dict[str, Path], truths: pl.DataFrame, workers: int) -> pl.DataFrame:
+    check_ids(truths, "truths")
+    if truths.is_empty() or truths["truth_key"].null_count():
+        raise ValueError("the scoring roster needs at least one query and a truth key for each")
+    ids = truths.select("molecule_id")
     lists = {}
     for name, path in subs.items():
-        s = pl.read_csv(path)
-        lists[name] = {m: (x or "").split(";")[:MAX_RANK] for m, x in s.select("molecule_id", "smiles").iter_rows()}
+        s = pl.read_csv(path, schema_overrides={"molecule_id": pl.String, "smiles": pl.String})
+        check_ids(s, name)
+        s = s.join(ids, on="molecule_id", how="semi")
+        lists[name] = {
+            molecule: [guess for token in (field or "").split(";") if (guess := token.strip())]
+            for molecule, field in s.select("molecule_id", "smiles").iter_rows()
+        }
+        if any(len(guesses) > MAX_RANK for guesses in lists[name].values()):
+            raise ValueError(f"{name} includes a row with more than {MAX_RANK} guesses")
     smiles = sorted({x for d in lists.values() for v in d.values() for x in v if x})
     chunks = [smiles[i:i + 2048] for i in range(0, len(smiles), 2048)]
-    with ProcessPoolExecutor(workers) as ex:
-        keymap = dict(zip(smiles, (k for ks in ex.map(_keys, chunks) for k in ks)))
+    with ProcessPoolExecutor(pool_size(workers), mp_context=mp.get_context("forkserver")) as ex:
+        keymap = dict(zip(smiles, (k for ks in ex.map(_keys, chunks) for k in ks), strict=True))
     cols = {}
     for name, d in lists.items():
         rr, sig = [], []
@@ -91,29 +108,73 @@ def score(subs: dict[str, Path], truths: pl.DataFrame, workers: int) -> pl.DataF
     return truths.with_columns(**{k: pl.Series(v) for k, v in cols.items()})
 
 
+def check_ids(frame: pl.DataFrame, name: str) -> None:
+    ids = frame["molecule_id"]
+    if ids.null_count() or ids.n_unique() != len(ids):
+        raise ValueError(f"{name} has missing or repeated molecule IDs")
+
+
+def paired_summary(table: pl.DataFrame, names: list[str]) -> dict:
+    # Reuse query draws across contrasts so intervals address the same roster.
+    rng = np.random.default_rng(0)
+    samples = rng.integers(table.height, size=(10_000, table.height), dtype=np.int32)
+    pairs = {}
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            delta = (table[f"rr_{b}"] - table[f"rr_{a}"]).to_numpy()
+            pairs[f"{a}->{b}"] = {
+                "lists_differ": int((table[f"list_{a}"] != table[f"list_{b}"]).sum()),
+                "rr_differ": int((delta != 0).sum()),
+                "rr_gains": int((delta > 0).sum()),
+                "rr_losses": int((delta < 0).sum()),
+                "delta": float(delta.mean()),
+                "ci95": np.quantile(delta[samples].mean(axis=1), [0.025, 0.975]).tolist(),
+                "abs_delta": float(np.abs(delta).mean()),
+                "sd_on_133": float(delta.std() / np.sqrt(133)),
+            }
+    return {
+        "n_queries": table.height,
+        "metric": "issued-order competition MRR@25",
+        "rdkit_version": rdBase.rdkitVersion,
+        "mrr": {name: table[f"rr_{name}"].mean() for name in names},
+        "pairs": pairs,
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("subs", nargs="+", help="NAME=path/to/submission.csv")
     ap.add_argument("--out", type=Path, default=DATA / "tmp/kaggle_20261120/rehearsal")
     ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--truths", type=Path, help="Parquet with molecule_id and competition truth_key")
+    ap.add_argument("--roster", type=Path, help="CSV with the declared molecule_id roster")
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
-    tp = args.out / "truths.parquet"
-    truths = pl.read_parquet(tp) if tp.exists() else rehearsal_truths()
-    truths.write_parquet(tp)
+    tp = args.truths or (args.out / "truths.parquet")
+    if args.truths is not None or tp.exists():
+        truths = pl.read_parquet(tp)
+    else:
+        truths = rehearsal_truths()
+        truths.write_parquet(tp)
+    if args.roster is not None:
+        roster = pl.read_csv(args.roster, columns=["molecule_id"], schema_overrides={"molecule_id": pl.String})
+        check_ids(roster, "roster")
+        check_ids(truths, "truths")
+        truths = truths.join(roster, on="molecule_id", how="semi")
+        if truths.height != roster.height:
+            raise ValueError("the declared roster contains molecules without truth keys")
     subs = dict(s.split("=", 1) for s in args.subs)
+    if len(subs) != len(args.subs):
+        ap.error("submission names must be unique")
     table = score({k: Path(v) for k, v in subs.items()}, truths, args.workers)
     table.write_parquet(args.out / "per_molecule.parquet")
-    names = list(subs)
-    summary = {"mrr": {n: table[f"rr_{n}"].mean() for n in names}, "sources": subs, "pairs": {}}
-    for i, a in enumerate(names):
-        for b in names[i + 1:]:
-            d = (table[f"rr_{b}"] - table[f"rr_{a}"]).to_numpy()
-            summary["pairs"][f"{a}->{b}"] = {
-                "lists_differ": int((table[f"list_{a}"] != table[f"list_{b}"]).sum()),
-                "rr_differ": int((d != 0).sum()), "delta": float(d.mean()), "abs_delta": float(np.abs(d).mean()),
-                "sd_on_133": float(d.std() / np.sqrt(133)),
-            }
+    summary = paired_summary(table, list(subs))
+    summary["sources"] = subs
+    summary["input_digests"] = {
+        "truths": file_digest(tp),
+        "roster": file_digest(args.roster) if args.roster else None,
+        "submissions": {k: file_digest(Path(p)) for k, p in subs.items()},
+    }
     (args.out / "summary.json").write_text(json.dumps(summary, indent=2))
     print(json.dumps(summary, indent=1))
 
