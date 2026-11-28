@@ -2,8 +2,8 @@
 date: 2026-11-27
 line: specworld
 arm: core-v2
-status: planned
-result: unknown
+status: stopped
+result: Full signed K17 analog-enabled fit reached 100% competitive and copy-disjoint null coverage, but median rank CE stayed 2.83012 vs uniform 2.83321 in the final logged window. Evaluation stopped at lead direction before scores. Serving and retrieval gates unmeasured.
 topics: architecture, training-recipe, shortcut-leakage, neural-ranker, analogs, retrieval-recall
 code: scripts/specworld/core_v2.py, scripts/specworld/analog_stage1.py, scripts/specworld/train_stage1.py, scripts/specworld/evaluate_stage1.py
 scratch: data/tmp/specworld_core_v2_20261127/
@@ -36,3 +36,26 @@ Initial profile 28052 completed in 45.8 s with 2.47 GiB anon and 1.58 GiB device
 Final audit 28054 reproduced all 240,400 competitive and copy-disjoint wrong views. Binding the physical clean array changed the eligible aggregate counts to 239,848 fit queries and 71,449 measured donors, with the same actual analog histogram. Profile 28056 exited zero at 2.4 GiB anon and 1.6 GiB device. Run the same one-pass 20,034-step budget as v1 and select the final EMA. Use priority 2, 4G host / 2.5 GiB device and a 15 min fit limit. At the profile's dense arithmetic count the 20,034 updates require about 2.8–3.6 PFLOP before padding, about 28–36 GPU-s at 100 effective BF16 TFLOP/s. Expected kernel-span total is about 145–300 GPU-s. Idle gaps from CPU loading and cold compilation raise wall time.
 
 Eval reuses the same frozen 8.26M catalogue drawings and all 3,390 queries. The held donor atom cache encodes each distinct graph once per checkpoint. Report a same-checkpoint no-analog read on the whole-slice panels, sharing molecule slots and query peaks, to measure what the learned analog path contributes. No additional ranker is fitted. Use 5G host / 2.5 GiB device with the 18 min attempt limit. The 1.4 PFLOP graph-encoding minimum is unchanged from v1. The spectral ablation adds a second slot read only for views with donors.
+
+## 2026-11-27 · Fit completed, evaluation stopped
+
+Fit 28058 exited zero at 20,034 updates. Checkpoint `fit/ema.pt` SHA-256 is `9d8862e5739dfec4480683171709d23206eb8ab3d471403c16f7a1ca325e630c`, from clean snapshot `d74a1a07039c` at `b95e4af8`. The project lead requested cancellation after observing the late training plateau. The fit finished before cancellation, and eval 28059 received SIGTERM after validating the held roster and caching 260,796 analog atoms. It had written no scores. H2 remained sealed. [Role audit](../../data/tmp/specworld_core_v2_20261127/role-check.json) · [Resources](../../data/tmp/specworld_core_v2_20261127/usage.jsonl) · [Artifact digests](../../data/tmp/specworld_core_v2_20261127/artifacts.sha256)
+
+| GPU job | Wall s | CPU s | Peak anon GiB | Peak VRAM GiB | GPU busy |
+|---|---:|---:|---:|---:|---:|
+| 28052 initial profile | 45.8 | 62.4 | 2.47 | 1.58 | 4.3% |
+| 28056 physical profile | 38.5 | 44.0 | 2.36 | 1.58 | 0.8% |
+| 28058 full fit | 300.3 | 715.2 | 2.65 | 1.88 | 47.5% |
+| 28059 cancelled evaluation | 17.7 | 21.9 | 1.79 | 1.02 | 0.0% sampled |
+
+The final profile's warm medians were 8.29 ms device-span, 13.37 ms wall, and 143.18 GFLOP/update of counted encoder, analog attention, and retrieval work. Radius dropout removed 6,638 of 674,473 admitted analog slots (0.98%) over the actual fit roster. The signed K32 coverage ceiling and same-adduct requirement remain.
+
+| Logged fit window | Median ranking CE | Median null loss | Median gradient norm |
+|---|---:|---:|---:|
+| Updates 1–1,000 | 2.83355 | .03419 | 1.29525 |
+| Updates 15,001–17,500 | 2.83011 | .00257 | .21259 |
+| Updates 17,501–20,034 | 2.83012 | .00295 | .20568 |
+
+Uniform K17 CE is 2.83321. The completed treatment gained .00309 nats over that reference in its final logged window, while the null loss fell by about 91%. That pattern is consistent with score-amplitude collapse under this null objective. Slot norms and right/null rank statistics were unmeasured, so the mechanism has not been isolated. The result does establish that competitive and wrong-view coverage plus guarded analog inputs did not make this recipe learn strong sampled-list ranking.
+
+**Disposition.** Keep the verified data-role and adduct/copy guards. No serving promotion. W1, the 111 pruning misses, NP500, H1, SwapGuard, and the same-checkpoint analog ablation remain unmeasured after the cancelled read. Thirteen focused tests, Ruff, and the experiment-record validation passed.
