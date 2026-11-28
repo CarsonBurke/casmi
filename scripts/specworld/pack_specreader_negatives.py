@@ -200,9 +200,19 @@ def seal(data, out):
             "fold": fold, "path": path.name, "manifest": inputs.digests[str(manifest_path)],
             "owners": len(actual), "negatives": manifest["negatives"], "sources": manifest["sources"],
         })
-    report = {"format": FORMAT, "parts": parts, "owners": len(owners),
-              "negatives": sum(part["negatives"] for part in parts),
-              "inputs": inputs.digests}
+    coverage = {
+        name: {
+            field: sum(part["sources"][name][field] for part in parts)
+            for field in ("rows", "owners")
+        }
+        for name in SOURCES
+    }
+    report = {
+        "format": FORMAT, "parts": parts, "owners": len(owners),
+        "negatives": sum(part["negatives"] for part in parts),
+        "sources": coverage, "source_flags": {name: entry[1] for name, entry in SOURCES.items()},
+        "drawing_precedence": list(SOURCES), "inputs": inputs.digests,
+    }
     receipt.write(out / "manifest.json", report)
     return report
 
