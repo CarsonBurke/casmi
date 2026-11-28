@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, fields, replace
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import torch
 from torch import nn
@@ -28,6 +28,9 @@ from casmi.specworld.judge import ComplexJudge, complex_judge_loss, truth_delete
 from casmi.specworld.physics import HybridFragPhysics, PhysicsChemistry, physics_loss
 from casmi.specworld.retrieve import retrieval_loss, retrieve
 from casmi.specworld.trunk import MolTrunk, SpecAnalogTrunk
+
+if TYPE_CHECKING:
+    from casmi.specworld.discrete_editor import DiscreteDonors
 
 DEFAULT_CONFIG = SpecWorldConfig()
 
@@ -56,6 +59,14 @@ class AutoregressiveInputs(WholeStructureInputs):
 
     posterior: torch.Tensor
     analog_atoms: MolState | None = None
+
+
+@dataclass(frozen=True)
+class DiscreteStructureInputs(WholeStructureInputs):
+    """Additional held-safe evidence for the discrete whole-structure editor."""
+
+    posterior: torch.Tensor | None = None  # (B, F, bits), or (B, bits) for one formula per query
+    donors: DiscreteDonors | None = None
 
 
 class NoOpEditor(nn.Module):
@@ -393,10 +404,13 @@ class SpecWorld(nn.Module):
                             query_valid=eligible, generator=generator,
                         )
                     elif isinstance(generator_inputs, WholeStructureInputs):
+                        evidence = {}
+                        if isinstance(generator_inputs, DiscreteStructureInputs):
+                            evidence = {"posterior": generator_inputs.posterior, "donors": generator_inputs.donors}
                         edits = self.editor(
                             spec_state, cur_mol_state, phys_out, target_formulas=generator_inputs.target_formulas,
                             k_gen=self.cfg.top_k_gen, incumbent_keys=generator_inputs.incumbent_keys,
-                            query_valid=eligible, generator=generator,
+                            query_valid=eligible, generator=generator, **evidence,
                         )
                     else:
                         seeds = generator_inputs.seed_batch
