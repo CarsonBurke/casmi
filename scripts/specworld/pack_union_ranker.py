@@ -1,0 +1,368 @@
+"""Pack an admitted V4 outer fold from one signed, keyed right/wrong score tape.
+
+The input manifest binds roster, scores, v4_fold_receipt, slate_proof,
+catalogue_exclusions, and each producer's issued, ancestry and scores files
+with {path, sha256, bytes}. Paths are relative to the manifest. All score
+and slate proof rows are strictly sorted on (qid, metric_key). The scores
+carry right_<feature> and wrong_<feature> on each row. The slate proof
+records the actual source ranks and generated issuance booleans. The
+catalogue-exclusion table binds an explicit exclusion flag to each query
+and its exact truth key. Optional membership_ranks append observed
+<feature>_present channels to the log1p-transformed rank inputs.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+import polars as pl
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
+
+from casmi import receipt
+from casmi.cache import locked
+from casmi.specworld.data import check_unsealed
+from casmi.specworld.union_admission import BASE_PRODUCERS, admit_union_fold
+from casmi.specworld.union_slate import METRIC_KEY
+from scripts.specworld.union_family_routes import COPY_RECEIPT_SHA256, SCAFFOLD_SHA256
+from scripts.specworld.union_family_routes import FORMAT as V4_FOLD_FORMAT
+
+INPUT_FORMAT = "casmi-union-ranker-fold-input-v1"
+FORMAT = "casmi-union-ranker-fold-v1"
+V4_OWNERS = 240_400
+ROSTER_COLUMNS = ("qid", "truth_key", "group", "family", "fold")
+KEY_PATTERN = r"^[A-Z]{14}$"
+FILES = ("features.npy", "offsets.npy", "target.npy", "fold.npy", "candidates.parquet", "queries.parquet")
+FEATURE_ROLES = {
+    "legacy-stage1": ("legacy_rank",),
+    "substructure-v7": ("substructure_rank", "substructure_ll"),
+    "c3-engines": ("c3_v5_rank", "c3_v4_rank", "c3_core_rank"),
+    "e2e-v10.2": ("e2e_v10_2",),
+    "physics-v5": ("physics_v5",),
+    "physics-v6": ("physics_v6",),
+    "forward-v4.0": ("forward_v4_0",),
+    "judge-v2": ("judge_v2",),
+    "absent-peaks": ("absent_peaks",),
+    "legacy-stage2": ("legacy_stage2",),
+    "gen-v3": ("gen_v3_rank",),
+}
+CATALOGUE_RANKS = frozenset({"legacy_rank", "substructure_rank"})
+
+
+@dataclass(frozen=True)
+class _Proofs:
+    producers: dict[str, tuple[Path, tuple[str, ...]]]
+    slate: Path
+    exclude: np.ndarray
+
+
+def _read_signed(root: Path, spec: dict, bound: dict[Path, list[int]]) -> Path:
+    path = check_unsealed(root / spec["path"])
+    before = receipt.raw_file_identity(path)
+    expected = {name: spec[name] for name in ("sha256", "bytes")}
+    if (bound.setdefault(path, before) != before or receipt.file_digest(path) != expected
+            or receipt.raw_file_identity(path) != before):
+        raise ValueError(f"input receipt mismatch: {path}")
+    return path
+
+
+def _validate_v4(roster: pl.DataFrame, path: Path, bound: dict[Path, list[int]]) -> None:
+    route = json.loads(path.read_text())
+    if (route["format"] != V4_FOLD_FORMAT or route["counts"]["metric_keys"] != V4_OWNERS
+            or route["counts"]["owners"] != V4_OWNERS or any(route["overlap"].values())
+            or any(route["inherited_v4_overlap"].values())
+            or route["inputs"]["copy_manifest"]["sha256"] != COPY_RECEIPT_SHA256
+            or route["inputs"]["scaffolds"]["sha256"] != SCAFFOLD_SHA256
+            or roster.height != V4_OWNERS):
+        raise ValueError("the roster must span the signed, copy- and family-closed V4 owner population")
+    paths = {
+        name: _read_signed(path.parent, {"path": name, **route["outputs"][name]}, bound)
+        for name in ("routes.parquet", "keys.parquet")
+    }
+    expected = (
+        pl.read_parquet(paths["keys.parquet"], columns=["qid", METRIC_KEY, "group", "family", "fold"])
+        .rename({METRIC_KEY: "truth_key"})
+        .select(ROSTER_COLUMNS)
+        .cast({"qid": pl.Int64, "fold": pl.Int32})
+        .sort("qid")
+    )
+    if not roster.equals(expected):
+        raise ValueError("roster qid, truth, group, family or fold differs from signed V4 owner routes")
+
+
+def _feature_names(spec: dict) -> tuple[tuple[str, ...], frozenset[str], tuple[str, ...]]:
+    def validate(names):
+        if (not isinstance(names, list) or any(not isinstance(name, str) or
+                not re.fullmatch(r"[a-z][a-z0-9_]*", name) or "sid" in name for name in names)
+                or len(names) != len(set(names))):
+            raise ValueError("feature names must be distinct lowercase identifiers without SID features")
+        return tuple(names)
+
+    names = validate(spec["feature_names"])
+    ranks = frozenset(validate(spec.get("rank_features", [])))
+    members = frozenset(validate(spec.get("membership_ranks", [])))
+    derived = {f"{name}_present" for name in members}
+    if (not names or not members.issubset(ranks) or not ranks.issubset(names)
+            or derived.intersection(names) or set(ROSTER_COLUMNS).intersection(names)):
+        raise ValueError("rank and membership transforms must reference declared, distinct evidence features")
+    return names, ranks, tuple(name for name in names if name in members)
+
+
+def _admit_producers(
+    roster: pl.DataFrame, producers: dict, root: Path, bound: dict[Path, list[int]],
+    held_fold: int, required: frozenset[str],
+) -> None:
+    if required - producers.keys() or not producers:
+        raise ValueError(f"missing union producer roles: {sorted(required - producers.keys())}")
+    partners = None
+    for name, producer in producers.items():
+        issued = pl.read_parquet(
+            _read_signed(root, producer["issued"], bound), columns=["qid", "checkpoint", "swap_qid"],
+        ).cast({"qid": pl.Int64, "swap_qid": pl.Int64})
+        ancestry = pl.read_parquet(
+            _read_signed(root, producer["ancestry"], bound), columns=["checkpoint", "group", "family"],
+        )
+        admit_union_fold(roster, {name: issued}, {name: ancestry}, held_fold=held_fold, required=frozenset({name}))
+        partner = issued.select("qid", "swap_qid").sort("qid")
+        if partners is not None and not partners.equals(partner):
+            raise ValueError(f"{name}: wrong-spectrum partners differ across producers")
+        partners = partner
+
+
+def _production_proofs(
+    spec: dict, roster: pl.DataFrame, root: Path, bound: dict[Path, list[int]], names: tuple[str, ...],
+    ranks: frozenset[str],
+) -> _Proofs:
+    # Each producer binds the keyed, paired values that enter the fitter, in
+    # addition to its separately checked query issuance and fit ancestry.
+    producers = spec["producers"]
+    if not set(producers).issubset(FEATURE_ROLES):
+        raise ValueError("union pack has an unrecognized producer")
+    roles = {name for source in producers for name in FEATURE_ROLES[source]}
+    if set(names) != roles or ranks != {name for name in roles if name.endswith("_rank")}:
+        raise ValueError("union feature schema differs from the canonical producer roles")
+    producer_paths = {}
+    for source, producer in producers.items():
+        roles = FEATURE_ROLES[source]
+        if tuple(producer.get("feature_names", ())) != roles or "scores" not in producer:
+            raise ValueError(f"{source}: missing canonical signed score output")
+        producer_paths[source] = _read_signed(root, producer["scores"], bound), roles
+    slate = _read_signed(root, spec["slate_proof"], bound)
+    exclusions = pl.read_parquet(
+        _read_signed(root, spec["catalogue_exclusions"], bound),
+        columns=["qid", METRIC_KEY, "exclude_catalogue"],
+    ).sort("qid").cast({"qid": pl.Int64})
+    if (exclusions.schema["exclude_catalogue"] != pl.Boolean or exclusions["exclude_catalogue"].null_count()
+            or not exclusions.select("qid", METRIC_KEY).equals(roster.select("qid", pl.col("truth_key").alias(METRIC_KEY)))):
+        raise ValueError("catalogue exclusion tape must explicitly bind every signed query and truth key")
+    return _Proofs(producer_paths, slate, exclusions["exclude_catalogue"].to_numpy())
+
+
+def _numeric(column: pa.Array, name: str) -> np.ndarray:
+    if not (pa.types.is_floating(column.type) or pa.types.is_integer(column.type) or pa.types.is_boolean(column.type)):
+        raise ValueError(f"{name}: feature must be numeric or boolean")
+    return column.to_numpy(zero_copy_only=False).astype(np.float64, copy=False)
+
+
+def _score_values(values: np.ndarray, name: str, is_rank: bool) -> np.ndarray:
+    if np.isinf(values).any():
+        raise ValueError(f"{name}: use null or NaN for missing feature outputs")
+    if is_rank:
+        present = values[np.isfinite(values)]
+        if ((present < 1) | (present != np.floor(present))).any():
+            raise ValueError(f"{name}: ranks must be positive integers")
+        values = np.log1p(values)
+    if (np.abs(values) > np.finfo(np.float16).max).any():
+        raise ValueError(f"{name}: feature does not fit in FP16")
+    return values
+
+
+def _proof_batches(path: Path, cols: list[str], count: int, batch_size: int):
+    table = pq.ParquetFile(path)
+    columns = ["qid", METRIC_KEY, *cols]
+    if table.metadata.num_rows != count or set(columns).difference(table.schema_arrow.names):
+        raise ValueError(f"producer proof does not cover the fixed candidate slate and features: {path}")
+    return table.iter_batches(batch_size=batch_size, columns=columns, use_threads=False)
+
+
+def _verify_rows(batch: pa.RecordBatch, qids: pa.Array, keys: pa.Array) -> None:
+    if (not pc.cast(batch.column("qid"), qids.type).equals(qids)
+            or not pc.cast(batch.column(METRIC_KEY), keys.type).equals(keys)):
+        raise ValueError("a producer or slate proof uses different candidate keys")
+
+
+def pack_rows(
+    roster: pl.DataFrame, scores: Path, stage: Path, names: tuple[str, ...],
+    ranks: frozenset[str], membership: tuple[str, ...], *, batch_size: int = 65_536,
+    proofs: _Proofs | None = None,
+) -> int:
+    """Write row-aligned tensors in bounded batches from a previously admitted tape."""
+    score_file = pq.ParquetFile(scores)
+    n_rows = score_file.metadata.num_rows
+    schema = score_file.schema_arrow
+    feature_columns = [[f"{view}_{name}" for name in names] for view in ("right", "wrong")]
+    columns = ["qid", METRIC_KEY, *feature_columns[0], *feature_columns[1]]
+    if not n_rows or set(columns).difference(schema.names):
+        raise ValueError("paired score tape must contain candidate keys and both complete feature views")
+    qid_type, key_type = schema.field("qid").type, schema.field(METRIC_KEY).type
+    if not pa.types.is_integer(qid_type) or not (pa.types.is_string(key_type) or pa.types.is_large_string(key_type)):
+        raise ValueError("score rows require integer qids and string metric keys")
+    key_schema = pa.schema([("qid", pa.int64()), (METRIC_KEY, key_type)])
+    features = np.lib.format.open_memmap(
+        stage / "features.npy", "w+", np.float16, (n_rows, 2, len(names) + len(membership)),
+    )
+    member_slots = {name: len(names) + i for i, name in enumerate(membership)}
+    proof_batches, slate_batches = {}, None
+    catalogue = ranks.intersection(CATALOGUE_RANKS)
+    generated = ranks.difference(catalogue)
+    if proofs is not None:
+        proof_batches = {
+            source: (_proof_batches(path, [f"{view}_{name}" for view in ("right", "wrong") for name in roles],
+                                    n_rows, batch_size), roles)
+            for source, (path, roles) in proofs.producers.items()
+        }
+        slate_batches = _proof_batches(proofs.slate, [*sorted(ranks), *(f"issued_{name}" for name in sorted(generated))],
+                                       n_rows, batch_size)
+    query = roster["qid"].to_numpy()
+    counts = np.zeros(len(query), dtype=np.int64)
+    truth = pa.array(roster["truth_key"].to_list(), type=key_type)
+    truth_row = np.full(len(query), -1, dtype=np.int64)
+    start = 0
+    previous = None
+    with pq.ParquetWriter(stage / "candidates.parquet", key_schema, compression="zstd") as writer:
+        for batch in score_file.iter_batches(batch_size=batch_size, columns=columns, use_threads=False):
+            qids = pc.cast(batch.column("qid"), pa.int64())
+            keys = batch.column(METRIC_KEY)
+            if qids.null_count or keys.null_count or not pc.all(pc.match_substring_regex(keys, KEY_PATTERN)).as_py():
+                raise ValueError("score rows require non-null qids and exact CASMI metric keys")
+            qid = qids.to_numpy()
+            owner = np.searchsorted(query, qid)
+            if (owner >= len(query)).any() or (query[owner] != qid).any():
+                raise ValueError("score qid falls outside the signed roster")
+            first = int(qid[0]), keys[0].as_py()
+            same_query = qid[1:] == qid[:-1]
+            key_asc = pc.less(keys.slice(0, len(keys) - 1), keys.slice(1)).to_numpy(zero_copy_only=False)
+            if (previous is not None and first <= previous or (qid[1:] < qid[:-1]).any()
+                    or (same_query & ~key_asc).any()):
+                raise ValueError("score rows must be sorted and unique by (qid, metric_key)")
+            previous = int(qid[-1]), keys[-1].as_py()
+            stop = start + len(batch)
+            match = pc.equal(keys, pc.take(truth, owner)).to_numpy(zero_copy_only=False)
+            bound = {}
+            exclusion, offers = None, None
+            if proofs is not None:
+                for tape, roles in proof_batches.values():
+                    producer = next(tape)
+                    _verify_rows(producer, qids, keys)
+                    bound.update({name: producer for name in roles})
+                offers = next(slate_batches)
+                _verify_rows(offers, qids, keys)
+                exclusion = proofs.exclude[owner] & match
+            proposed = np.zeros(len(batch), dtype=bool)
+            for view, view_columns in enumerate(feature_columns):
+                for feature, (name, col) in enumerate(zip(names, view_columns, strict=True)):
+                    values = _numeric(batch.column(col), col)
+                    if offers is not None:
+                        if not np.array_equal(values, _numeric(bound[name].column(col), col), equal_nan=True):
+                            raise ValueError(f"{col}: combined score differs from signed producer output")
+                        if name in catalogue and np.isfinite(values[exclusion]).any():
+                            raise ValueError(f"{col}: excluded metric key retains catalogue provenance")
+                        if view == 0 and name in ranks:
+                            source_rank = _numeric(offers.column(name), name)
+                            if not np.array_equal(values, source_rank, equal_nan=True):
+                                raise ValueError(f"{col}: source rank differs from signed issued slate")
+                            finite = np.isfinite(source_rank)
+                            if name in generated:
+                                issued = offers.column(f"issued_{name}")
+                                if (issued.type != pa.bool_() or issued.null_count
+                                        or not np.array_equal(finite, issued.to_numpy(zero_copy_only=False))):
+                                    raise ValueError(f"{col}: generated offer lacks an exact issuance witness")
+                            proposed |= finite
+                    values = _score_values(values, col, name in ranks)
+                    features[start:stop, view, feature] = values
+                    if name in member_slots:
+                        features[start:stop, view, member_slots[name]] = np.isfinite(values)
+            if offers is not None and not proposed.all():
+                raise ValueError("a fixed-slate candidate lacks an admitted offer")
+            runs = np.flatnonzero(np.r_[True, ~same_query])
+            counts[owner[runs]] += np.diff(np.r_[runs, len(batch)])
+            matches = np.flatnonzero(match)
+            truth_row[owner[matches]] = start + matches
+            writer.write_batch(pa.RecordBatch.from_arrays([qids, keys], schema=key_schema))
+            start = stop
+    if start != n_rows or counts.max() > np.iinfo(np.int32).max:
+        raise ValueError("score tape changed or a slate exceeds the target index range")
+    features.flush()
+    offsets = np.r_[0, np.cumsum(counts)]
+    target = np.where(truth_row >= 0, truth_row - offsets[:-1], -1).astype(np.int32)
+    np.save(stage / "offsets.npy", offsets, allow_pickle=False)
+    np.save(stage / "target.npy", target, allow_pickle=False)
+    np.save(stage / "fold.npy", roster["fold"].to_numpy(), allow_pickle=False)
+    roster.write_parquet(stage / "queries.parquet")
+    return n_rows
+
+
+def pack(
+    manifest: Path, out: Path, *,
+    require_v4: bool = True, required: frozenset[str] = BASE_PRODUCERS, batch_size: int = 65_536,
+) -> dict:
+    """Validate signed inputs, then publish a complete packed fold atomically."""
+    manifest, out = check_unsealed(manifest), check_unsealed(out)
+    bound = {manifest: receipt.raw_file_identity(manifest)}
+    spec = json.loads(manifest.read_text())
+    if spec["format"] != INPUT_FORMAT or type(spec["held_fold"]) is not int:
+        raise ValueError("expected a union-ranker input manifest and integer held_fold")
+    names, ranks, membership = _feature_names(spec)
+    root = manifest.parent
+    roster = pl.read_parquet(_read_signed(root, spec["roster"], bound), columns=ROSTER_COLUMNS)
+    if (not roster.schema["qid"].is_integer() or not roster.schema["fold"].is_integer()
+            or not roster["truth_key"].str.contains(KEY_PATTERN).fill_null(False).all()):
+        raise ValueError("roster requires integer qids and folds, and exact truth keys")
+    roster = roster.cast({"qid": pl.Int64, "fold": pl.Int32}).sort("qid")
+    proofs = None
+    if require_v4:
+        path = _read_signed(root, spec["v4_fold_receipt"], bound)
+        _validate_v4(roster, path, bound)
+        proofs = _production_proofs(spec, roster, root, bound, names, ranks)
+    _admit_producers(roster, spec["producers"], root, bound, spec["held_fold"], required)
+    scores = _read_signed(root, spec["scores"], bound)
+
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with locked(out.parent / f".{out.name}.lock"):
+        if out.exists():
+            raise FileExistsError(out)
+        with TemporaryDirectory(dir=out.parent, prefix=f".{out.name}-") as scratch:
+            stage = Path(scratch) / "fold"
+            stage.mkdir()
+            n_rows = pack_rows(roster, scores, stage, names, ranks, membership, batch_size=batch_size, proofs=proofs)
+            report = {
+                "format": FORMAT, "held_fold": spec["held_fold"], "count_queries": roster.height,
+                "count_candidates": n_rows, "feature_names": [*names, *(f"{name}_present" for name in membership)],
+                "input_manifest": receipt.file_digest(manifest),
+                "files": {name: receipt.file_digest(stage / name) for name in FILES},
+            }
+            if any(receipt.raw_file_identity(path) != identity for path, identity in bound.items()):
+                raise ValueError("a signed input changed during packing")
+            receipt.write(stage / "manifest.json", report)
+            stage.rename(out)
+    return report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", required=True, type=Path)
+    parser.add_argument("--out", required=True, type=Path)
+    args = parser.parse_args()
+    report = pack(args.manifest, args.out)
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()

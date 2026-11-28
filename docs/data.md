@@ -4439,3 +4439,23 @@ The V5 timing control under `data/tmp/specworld_gen_ar_20261127/v5-decode/` cont
 `data/tmp/specworld_gen_ar_20261127/rollouts/` contains a 9.5 MiB Judge-compatible draw ledger (276,048 attempts), the 4,608 signed fit and source-calibration owners, a custody receipt and a count report. `scripts.specworld.rollouts_ar` builds it from the plateau checkpoint and blind tape. `scripts.specworld.judge_rollouts` consumed it in the signed acceptance check.
 
 `data/tmp/specworld_gen_ar_20261127/time-budgets/` stores the signed 8- and 32-attempt AR timing tapes and its cost receipt, written by `scripts.specworld.evaluate_generator_ar budget`. `report-timed/blind-report.json` binds those tapes, the original 16/48 benchmark and both V5 timing products to the final paired comparison.
+
+### Union-ranker family and acquisition-copy folds
+
+`data/tmp/ranker_union_20261128/family-routes/` (16.6 MiB) holds `keys.parquet` with 240,400
+V4 owners and `routes.parquet` with 1,601,698 physical scans. The
+[manifest](../data/tmp/ranker_union_20261128/family-routes/manifest.json) binds the registered
+Engine A key/copy roles, the archived corpus-representative Murcko cache, and both outputs.
+`scripts.specworld.union_family_routes` assigns the combined connected components to four
+acquisition-balanced folds without copying spectra or rederiving scaffolds. The ranker
+input pack and upstream fold-score producers use these roles. Job 28549 used 1.131 CPU-s
+and .534 GiB peak anon. The [experiment](experiments/2026-11-28_ranker-union_served-slate.md)
+records the source exposure requirements on top of these routes.
+
+`data/tmp/ranker_union_20261128/h1-nomination/` (7.8 MiB) contains 154 signed H1 query roles
+with first legacy Stage-1 formula, a reshaped spectral-input slice, re-encoded V7 bit slopes,
+the 38,814 distinct-key offers up to K512, and paired family-bootstrap recall. It is built by
+`scripts.specworld.substructure_nominate_h1` and `scripts.specworld.substructure_nominate`.
+Only the 154 archived H1 development bags contribute. The original V7 checkpoint, corpus and
+fingerprint indexes are read through the registered stores. See the
+[recall receipt](../data/tmp/ranker_union_20261128/h1-nomination/score/h1-recall.json).
