@@ -443,3 +443,17 @@ windows remain above the target. The final SpecWorld checks passed
 155 CPU tests (28320) and four GPU tests (28319).
 
 [Signed parity and formula matching profiles](../../data/tmp/specworld_fast_20261127/)
+
+### Physics v4 merge verification
+
+Keep the v4 model, partition, and update recipe. Port the shared fit counters,
+including visits completed on the current lease when resuming. Expect the
+focused CPU and CUDA suite to pass against v4. CUDA verification requires
+fixture forwards, backwards, and the grouped matcher compile probe, under
+20 GPU-s and .03 CPU-h, with a 3.5 GiB host cap and 3 GiB VRAM reservation.
+
+On main base `2656c085`, 162 SpecWorld CPU tests (28347) and four CUDA
+fixtures (28348) passed. Peak host anon was .99 and 1.7 GiB respectively.
+The physics v4 fit and profile reports now use the shared counters. Physics
+v4 retains its existing matcher. The grouped matcher and B16 planner results
+above were measured on the signed joint path.
