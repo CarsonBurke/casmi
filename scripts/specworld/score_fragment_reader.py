@@ -1,4 +1,4 @@
-"""Stage and score the quarter reader on the locked W1 and NP500 guard lanes."""
+"""Stage and score the fragment reader on locked physical evaluation lanes."""
 
 from __future__ import annotations
 
@@ -48,6 +48,7 @@ from scripts.specworld.physics_data import REBIND, open_panel
 from scripts.specworld.prepare_fragment_reader_acquisitions import _annotation_features
 from scripts.specworld.profile_fragment_reader import reader_config
 from scripts.specworld.read_fragment_reader import (
+    FULL_PANELS,
     QUARTER_PANELS,
     V6_REPORT,
     _read,
@@ -58,8 +59,10 @@ from scripts.specworld.read_fragment_reader import (
 )
 
 PLAN_FORMAT = "casmi-specreader-frag-quarter-held-plan-v1"
+FULL_PLAN_FORMAT = "casmi-specreader-frag-v4-held-plan-v1"
 RELEASE_FORMAT = "casmi-specreader-frag-held-v1"
 CHECKPOINT_FORMAT = "casmi-specreader-frag-quarter-v1"
+FULL_CHECKPOINT_FORMAT = "casmi-specreader-frag-v4-v1"
 ANNOTATION_WIDTH = 2 * len(ELEMENTS) + 1
 
 # Bounded static workspaces. The maximum single drawing/acquisition in the
@@ -166,21 +169,46 @@ def stage_lane(data, report_root, report, name, out, workers):
     }
 
 
-def prepare(data, report_root, out):
+def reused_lanes(quarter, report, stamp):
+    """Bind the three identical lanes by reference to the sealed quarter plan."""
+    manifest = check_unsealed(quarter / "manifest.json")
+    info = _json(manifest)
+    if info["format"] != PLAN_FORMAT or info["v6"] != stamp or set(info["lanes"]) != set(QUARTER_PANELS):
+        raise ValueError("reused held plan is outside the locked quarter scope")
+    for name, spec in info["lanes"].items():
+        _, reference = stage_reference(name, report)
+        if spec["stage"] != reference:
+            raise ValueError(f"{name}: reused quarter lane has a different physical stage")
+        for filename, digest in spec["files"].items():
+            if check_unsealed(quarter / name / filename).stat().st_size != digest["bytes"]:
+                raise ValueError(f"{name}: reused quarter lane has a changed file extent")
+    return info["lanes"], {"path": str(quarter), "manifest": receipt.file_digest(manifest)}
+
+
+def prepare(data, report_root, out, *, full_v4=False, reuse_quarter=None):
     if out.exists():
         raise FileExistsError(out)
+    if reuse_quarter is not None and not full_v4:
+        raise ValueError("reusing quarter lanes requires the full V4 held plan")
     report, stamp = _release(report_root, "casmi-specworld-physics-v6-held", V6_REPORT)
+    panels = FULL_PANELS if full_v4 else QUARTER_PANELS
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent, prefix=f".{out.name}-") as temp, usage.Scope() as scope:
         dest = Path(temp) / "lanes"
         dest.mkdir()
         counters = {}
-        for name in QUARTER_PANELS:
+        reuse = {}
+        if reuse_quarter is not None:
+            counters, ref = reused_lanes(check_unsealed(reuse_quarter), report, stamp)
+            reuse["reused_quarter"] = ref
+        for name in panels:
+            if name in counters:
+                continue
             counters[name] = stage_lane(data, report_root, report, name, dest / name, min(4, grant()))
             print(json.dumps({"lane": name, **{k: v for k, v in counters[name].items() if type(v) is int}}), flush=True)
         receipt.write(dest / "manifest.json", {
-            "format": PLAN_FORMAT, "v6_path": str(report_root), "v6": stamp, "lanes": counters,
-            "source": receipt.file_digest(Path(__file__)), "usage": scope.report(),
+            "format": FULL_PLAN_FORMAT if full_v4 else PLAN_FORMAT, "v6_path": str(report_root), "v6": stamp,
+            "lanes": counters, "source": receipt.file_digest(Path(__file__)), "usage": scope.report(), **reuse,
         })
         dest.rename(out)
 
@@ -330,19 +358,21 @@ def score_lane(data, current, root, name, spec, runner, out):
     return receipt.file_digest(out), {key: sum(item[key] for item in timing) for key in ("tiles", "split_tiles")}
 
 
-def admitted_checkpoint(checkpoint, fit_manifest):
+def admitted_checkpoint(checkpoint, fit_manifest, *, full_v4=False):
     result_path = check_unsealed(checkpoint.with_name("result.json"))
     result = _json(result_path)
     checkpoint_stamp = receipt.file_digest(checkpoint)
     fit_stamp = receipt.file_digest(fit_manifest)
-    if (result.get("format") != CHECKPOINT_FORMAT or result.get("endpoint") != "validation_plateau"
-            or result.get("quarter_data") is not True or result.get("checkpoint") != checkpoint_stamp
+    expected = FULL_CHECKPOINT_FORMAT if full_v4 else CHECKPOINT_FORMAT
+    data_flag = "full_v4" if full_v4 else "quarter_data"
+    if (result.get("format") != expected or result.get("endpoint") != "validation_plateau"
+            or result.get(data_flag) is not True or result.get("checkpoint") != checkpoint_stamp
             or result.get("fit_manifest") != fit_stamp):
-        raise ValueError("checkpoint is outside the plateau-qualified quarter release")
+        raise ValueError("checkpoint is outside the plateau-qualified held plan's fit scope")
     saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
-    if (saved["format"] != CHECKPOINT_FORMAT or saved["fold"] != 0
+    if (saved["format"] != expected or (not full_v4 and saved["fold"] != 0)
             or not 1 <= saved["epoch"] <= result["epochs"] or saved["fit_manifest"] != fit_stamp):
-        raise ValueError("checkpoint does not bind the quarter fit")
+        raise ValueError("checkpoint does not bind the registered fit")
     return saved, checkpoint_stamp, receipt.file_digest(result_path)
 
 
@@ -350,14 +380,23 @@ def score(data, prepared, checkpoint, fit_manifest, out):
     if out.exists():
         raise FileExistsError(out)
     if not os.environ.get("MLQ_JOB_ID"):
-        raise RuntimeError("quarter reader scoring requires mlq and gpuscope")
+        raise RuntimeError("fragment reader scoring requires mlq and gpuscope")
     prep = _json(prepared / "manifest.json")
-    if prep["format"] != PLAN_FORMAT or set(prep["lanes"]) != set(QUARTER_PANELS):
-        raise ValueError("expected the sealed quarter held plan")
+    full_v4 = prep["format"] == FULL_PLAN_FORMAT
+    panels = FULL_PANELS if full_v4 else QUARTER_PANELS
+    if prep["format"] not in (PLAN_FORMAT, FULL_PLAN_FORMAT) or set(prep["lanes"]) != set(panels):
+        raise ValueError("expected the sealed held plan with exactly its registered lanes")
     current, stamp = _release(check_unsealed(Path(prep["v6_path"])), "casmi-specworld-physics-v6-held", V6_REPORT)
     if stamp != prep["v6"]:
         raise ValueError("the held plan used a different comparator release")
-    saved, checkpoint_stamp, plateau = admitted_checkpoint(checkpoint, fit_manifest)
+    roots = dict.fromkeys(panels, prepared)
+    if ref := prep.get("reused_quarter"):
+        quarter = check_unsealed(Path(ref["path"]))
+        lanes, actual = reused_lanes(quarter, current, stamp)
+        if not full_v4 or ref != actual or any(lanes[name] != prep["lanes"][name] for name in lanes):
+            raise ValueError("reused quarter comparison banks changed after plan admission")
+        roots.update(dict.fromkeys(lanes, quarter))
+    saved, checkpoint_stamp, plateau = admitted_checkpoint(checkpoint, fit_manifest, full_v4=full_v4)
     device = training_device()
     model = FragmentReader(reader_config()).to(device).eval()
     model.load_state_dict(saved["model"], strict=True)
@@ -366,16 +405,16 @@ def score(data, prepared, checkpoint, fit_manifest, out):
     with TemporaryDirectory(dir=out.parent, prefix=f".{out.name}-") as temp, usage.Scope() as scope:
         dest = Path(temp)
         outputs, lanes = {}, {}
-        for name in QUARTER_PANELS:
+        for name in panels:
             started = time.monotonic()
             filename = f"{name}-scans.parquet"
             outputs[filename], timing = score_lane(
-                data, current, prepared / name, name, prep["lanes"][name], runner, dest / filename,
+                data, current, roots[name] / name, name, prep["lanes"][name], runner, dest / filename,
             )
             lanes[name] = timing | {"wall_s": time.monotonic() - started}
             print(json.dumps({"lane": name, **lanes[name]}), flush=True)
         receipt.write(dest / "report.json", {
-            "format": RELEASE_FORMAT, "scope": "quarter", "v6": stamp,
+            "format": RELEASE_FORMAT, "scope": "full-v4" if full_v4 else "quarter", "v6": stamp,
             "checkpoint": checkpoint_stamp, "fit_manifest": saved["fit_manifest"], "fit_result": plateau,
             "epoch": saved["epoch"], "prepared": receipt.file_digest(prepared / "manifest.json"),
             "stages": {name: spec["stage"] for name, spec in prep["lanes"].items()}, "outputs": outputs,
@@ -391,17 +430,20 @@ def main():
     prep = subs.add_parser("prepare")
     prep.add_argument("--v6", type=Path, required=True)
     prep.add_argument("--out", type=Path, required=True)
+    prep.add_argument("--full-v4", action="store_true")
+    prep.add_argument("--reuse-quarter", type=Path)
     run = subs.add_parser("score")
     run.add_argument("--prepared", type=Path, required=True)
     run.add_argument("--checkpoint", type=Path, required=True)
     run.add_argument("--fit-manifest", type=Path, required=True)
     run.add_argument("--out", type=Path, required=True)
     args = cli.parse_args()
-    paths = {key: check_unsealed(value) for key, value in vars(args).items() if key != "command"}
-    os.environ.setdefault(receipt.IDENTITY_REBIND, str(check_unsealed(paths["data"] / REBIND.relative_to("data"))))
-    (prepare if args.command == "prepare" else score)(**dict(
-        (("report_root" if key == "v6" else key), value) for key, value in paths.items()
-    ))
+    data, out = map(check_unsealed, (args.data, args.out))
+    os.environ.setdefault(receipt.IDENTITY_REBIND, str(check_unsealed(data / REBIND.relative_to("data"))))
+    if args.command == "prepare":
+        prepare(data, check_unsealed(args.v6), out, full_v4=args.full_v4, reuse_quarter=args.reuse_quarter)
+    else:
+        score(data, *(check_unsealed(path) for path in (args.prepared, args.checkpoint, args.fit_manifest)), out)
 
 
 if __name__ == "__main__":

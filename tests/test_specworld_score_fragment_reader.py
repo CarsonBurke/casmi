@@ -1,4 +1,4 @@
-"""Physical-scope and full-spectrum fixtures for the fragment reader quarter replay."""
+"""Physical-scope and full-spectrum fixtures for locked fragment reader replay."""
 
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,8 +11,11 @@ import torch
 from casmi import receipt
 from casmi.chem import formula_vector
 from casmi.spectra import MAX_CE_VALUES, AdductVocab
-from scripts.specworld.read_fragment_reader import _release, stage_positions
-from scripts.specworld.score_fragment_reader import CHECKPOINT_FORMAT, _scan_bank, admitted_checkpoint
+from scripts.specworld import score_fragment_reader as scoring
+from scripts.specworld.read_fragment_reader import QUARTER_PANELS, _release, stage_positions
+from scripts.specworld.score_fragment_reader import (
+    CHECKPOINT_FORMAT, FULL_CHECKPOINT_FORMAT, PLAN_FORMAT, _scan_bank, admitted_checkpoint,
+)
 
 
 def test_reader_projects_the_drawings_into_signed_scan_order():
@@ -52,6 +55,46 @@ def test_held_checkpoint_requires_a_completed_plateau(tmp_path: Path):
         admitted_checkpoint(checkpoint, fit)
     receipt.write(result, fields | {"endpoint": "validation_plateau"})
     assert admitted_checkpoint(checkpoint, fit)[0] == saved
+
+
+def test_full_held_checkpoint_requires_a_full_v4_fit(tmp_path: Path):
+    fit = tmp_path / "manifest.json"
+    receipt.write(fit, {"owners": 240400})
+    fit_stamp = receipt.file_digest(fit)
+    checkpoint = tmp_path / "best.pt"
+    saved = {"format": FULL_CHECKPOINT_FORMAT, "epoch": 2, "fit_manifest": fit_stamp, "model": {}}
+    torch.save(saved, checkpoint)
+    result = tmp_path / "result.json"
+    fields = {"format": FULL_CHECKPOINT_FORMAT, "checkpoint": receipt.file_digest(checkpoint),
+              "fit_manifest": fit_stamp, "endpoint": "validation_plateau", "epochs": 5}
+    receipt.write(result, fields | {"quarter_data": True})
+    with pytest.raises(ValueError, match="fit scope"):
+        admitted_checkpoint(checkpoint, fit, full_v4=True)
+    receipt.write(result, fields | {"full_v4": True})
+    assert admitted_checkpoint(checkpoint, fit, full_v4=True)[0] == saved
+    with pytest.raises(ValueError, match="fit scope"):
+        admitted_checkpoint(checkpoint, fit)
+
+
+def test_full_reuse_binds_existing_quarter_lanes_without_copy(tmp_path: Path, monkeypatch):
+    archive = {"sha256": "abc", "bytes": 3}
+    lanes = {}
+    stage = {"sha256": "def", "bytes": 3}
+    monkeypatch.setattr(scoring, "stage_reference", lambda _name, _report: (None, stage))
+    for name in QUARTER_PANELS:
+        lane = tmp_path / name
+        lane.mkdir()
+        data = lane / "positions.npy"
+        np.save(data, np.arange(3))
+        lanes[name] = {"stage": stage, "files": {data.name: receipt.file_digest(data)}}
+    manifest = tmp_path / "manifest.json"
+    receipt.write(manifest, {"format": PLAN_FORMAT, "v6": archive, "lanes": lanes})
+    selected, ref = scoring.reused_lanes(tmp_path, {}, archive)
+    assert selected == lanes
+    assert ref == {"path": str(tmp_path), "manifest": receipt.file_digest(manifest)}
+    data.write_bytes(b"short")
+    with pytest.raises(ValueError, match="changed file extent"):
+        scoring.reused_lanes(tmp_path, {}, archive)
 
 
 def test_held_scan_bank_keeps_all_peaks_for_each_formula_slot():

@@ -2,14 +2,17 @@ from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
+import pytest
 import torch
 
+from casmi import receipt
 from casmi.chem import ELEMENTS, formula_vector
 from casmi.e2s.kpack import PackedSpectra
 from casmi.forward.data import MATCH_ABS, MATCH_PPM
 from casmi.specworld.fragment_reader import annotation_moments
 from casmi.specworld.lattice_geometry import LatticeGeometry
 from scripts.forward_v3.peak_features import PeakFeatureSidecar, scan_features
+from scripts.specworld import prepare_fragment_reader_acquisitions as acquisitions
 from scripts.specworld.prepare_fragment_reader_acquisitions import (
     N_ANNOTATIONS,
     _annotation_features,
@@ -37,7 +40,7 @@ def test_native_annotation_projection_preserves_exact_matches():
     assert actual.shape[1] == len(ELEMENTS) * 2 + 1
 
 
-def test_streamed_bank_retains_all_rights_and_conditioned_donor_peaks(tmp_path):
+def test_streamed_bank_retains_all_rights_and_conditioned_donor_peaks(tmp_path, monkeypatch):
     members = pl.DataFrame({
         "mol_id": [10, 20, 30],
         "spectra": [[2, 0], [3], [1]],
@@ -82,3 +85,23 @@ def test_streamed_bank_retains_all_rights_and_conditioned_donor_peaks(tmp_path):
     np.testing.assert_array_equal(bank.mz[:off], base.mz)
     np.testing.assert_array_equal(bank.feat[:off], features)
     assert (bank.lib_id == 0).all() and (bank.domain_id == 0).all()
+
+    for name, values in rows.items():
+        np.save(tmp_path / f"{name}.npy", values, allow_pickle=False)
+    np.save(tmp_path / "annotations.npy", np.zeros((bank.off[-1], N_ANNOTATIONS), dtype=np.float32))
+    files = {str(p.relative_to(tmp_path)): receipt.file_identity(p) for p in tmp_path.rglob("*.npy")}
+    stamp = tmp_path / "manifest.json"
+    manifest = dict(owners=3, right_scans=4, wrong_scans=2, right_peaks=int(off),
+                    wrong_peaks=int(bank.off[-1] - off), files=files)
+    monkeypatch.setattr(acquisitions, "FOLD_OWNERS", (3, 3, 3, 3))
+
+    receipt.write(stamp, manifest | {"format": acquisitions.FORMAT, "fold": 2, "swaps": {"fold": 2}})
+    assert acquisitions.open_acquisitions(tmp_path).fold == 2
+    with pytest.raises(ValueError, match="requested fold"):
+        acquisitions.open_acquisitions(tmp_path, fold=1)
+
+    receipt.write(stamp, manifest | {"format": acquisitions.QUARTER_FORMAT, "fold": 0, "swaps": {"fold": 0}})
+    assert acquisitions.open_acquisitions(tmp_path, fold=0).fold == 0
+    receipt.write(stamp, manifest | {"format": acquisitions.QUARTER_FORMAT, "fold": 2, "swaps": {"fold": 2}})
+    with pytest.raises(ValueError, match="requested fold"):
+        acquisitions.open_acquisitions(tmp_path)
