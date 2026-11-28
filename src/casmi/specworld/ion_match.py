@@ -178,23 +178,19 @@ def project_peak_credit(
 
 
 def grouped_ion_evidence(ion_mz, ion_prob, isotope_prob, shift, mz, scan, valid, *,
-                         groups, representatives, measurement, peak_weight=None):
+                         groups, measurement, peak_weight=None):
     """Match each neutral-formula variant once and expand its factors to fragment slots.
 
-    Groups come from exact neutral formula IDs. Their representatives must
-    have identical masses and isotope envelopes to every group member.
-    Fragment probabilities enter after softmax, at their original resolution.
+    Masses and isotope envelopes use the neutral formula axis. Fragment
+    probabilities enter after softmax at their original resolution.
     """
     b, k, s, _, v = ion_prob.shape
-    u = representatives.shape[-1]
+    u = ion_mz.shape[-2]
     group = groups.clamp_min(0).long()[:, :, None, :, None].expand_as(ion_prob)
-    representative = representatives.clamp_min(0).long()[:, :, None, :, None]
     probability = ion_prob.masked_fill(~(ion_prob > 0) | (groups[:, :, None, :, None] < 0), 0.)
     group_prob = probability.new_zeros((b, k, s, u, v)).scatter_add(-2, group, probability)
-    mass = ion_mz.detach().gather(-2, representative.expand(b, k, s, u, v)).double().contiguous()
-    isotope = isotope_prob.detach().gather(
-        -3, representative.unsqueeze(-1).expand(b, k, s, u, 2, shift.shape[-1]),
-    ).contiguous()
+    mass = ion_mz.detach().double().contiguous()
+    isotope = isotope_prob.detach().contiguous()
     shift = shift.detach().double().contiguous()
     mz = mz.detach()
     calibration = _peak_measurement(mass, mz, scan, valid, measurement)

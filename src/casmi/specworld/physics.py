@@ -325,13 +325,19 @@ class HybridFragPhysics(nn.Module):
             isotope = logits.new_ones((*mass.shape[:-1], 2, 1))
             shifts = frag_mass.new_zeros((mass.shape[0], 1, 1))
         else:
+            counts = chemistry.frag_counts
+            groups = chemistry.formula_groups
+            if groups is not None:
+                representative = chemistry.formula_representatives.clamp_min(0).long()
+                frag_mass = frag_mass.gather(-1, representative)
+                counts = counts.gather(-2, representative[..., None].expand(-1, -1, -1, counts.shape[-1]))
             charge = chemistry.scan_charge
             z = charge.abs().clamp_min(1)
             proton = charge[..., None] * self.proton
             delta = torch.stack((proton, chemistry.scan_delta), -2)
             distinct = (proton != chemistry.scan_delta).any(-1)
             carrier_ok = torch.stack((torch.ones_like(distinct), distinct), -1)
-            carrier_counts = chemistry.frag_counts[:, :, None, :, None] + delta[:, None, :, None]
+            carrier_counts = counts[:, :, None, :, None] + delta[:, None, :, None]
             carrier_h = carrier_counts[..., HYDROGEN].index_select(-1, self.carrier_ix)
             carrier_o = carrier_counts[..., OXYGEN].index_select(-1, self.carrier_ix)
             item_h = carrier_h + self.h_shift - 2 * self.water_loss
@@ -341,7 +347,7 @@ class HybridFragPhysics(nn.Module):
                         & (carrier_counts[..., OXYGEN + 1:] >= 0).all(-1))
             valid = ((item_h >= 0) & (item_o >= 0) & other_ok.index_select(-1, self.carrier_ix)
                      & carrier_ok.index_select(-1, self.carrier_ix)[:, None, :, None]
-                     & frag_valid[:, :, None, :, None] & (charge != 0)[:, None, :, None, None])
+                     & (charge != 0)[:, None, :, None, None])
             carrier_mass = (delta.double() * self.mass_table).sum(-1).index_select(-1, self.carrier_ix)
             neutral_loss = self.water_loss * (2 * self.mass_table[HYDROGEN] + self.mass_table[OXYGEN])
             offset = carrier_mass + self.h_shift * self.mass_table[HYDROGEN] - neutral_loss
@@ -350,6 +356,10 @@ class HybridFragPhysics(nn.Module):
             pmz = chemistry.scan_pmz[:, None, :, None, None]
             limit = pmz + (MATCH_PPM * 1e-6 * pmz).clamp_min(MATCH_ABS)
             valid = valid & (mass > 1.) & (mass <= limit)
+            if groups is not None:
+                group = groups.clamp_min(0).long()[:, :, None, :, None].expand_as(logits)
+                valid = valid.gather(-2, group) & (groups[:, :, None, :, None] >= 0)
+            valid = valid & frag_valid[:, :, None, :, None]
             # H transfer and water loss preserve exactly the modeled C/S/Cl/Br counts.
             isotope = self.isotopes(carrier_counts.clamp_min(0))
             shifts = self.isotopes.shift.double() / z[..., None]
@@ -472,7 +482,7 @@ class HybridFragPhysics(nn.Module):
         measurement = self.measurement(chemistry)
         if grouped:
             peak_p, matched, density, explained = grouped_ion_evidence(
-                *ion_inputs, groups=chemistry.formula_groups, representatives=chemistry.formula_representatives,
+                *ion_inputs, groups=chemistry.formula_groups,
                 measurement=measurement, peak_weight=w if atom_map else None,
             )
         else:

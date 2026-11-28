@@ -32,6 +32,7 @@ from casmi.specworld.fragment_geometry import (
     read_fragments,
 )
 from casmi.specworld.physics import PhysicsChemistry
+from casmi.specworld.resident_molecules import ResidentMolPlan, upload_molecules
 
 N_ELEMENTS = len(ELEMENTS)
 DEFAULT_CONFIG = SpecWorldConfig()
@@ -768,7 +769,7 @@ class SpecWorldSpecCollator:
 class SpecWorldBatch(NamedTuple):
     """Unified training/evaluation batch ready for `SpecWorld` joint forward + SwapGuard loss."""
 
-    mol: MolBatch
+    mol: MolBatch | ResidentMolPlan
     spec: SpecAnalogBatch
     chemistry: PhysicsChemistry
     correct: torch.Tensor               # (B, K) bool
@@ -806,7 +807,14 @@ class SpecWorldBatch(NamedTuple):
         return self._map_tensors(lambda value: value.pin_memory())
 
     def to(self, device: torch.device | str) -> SpecWorldBatch:
-        return self._map_tensors(lambda value: value.to(device, non_blocking=True))
+        batch = self._map_tensors(lambda value: value.to(device, non_blocking=True))
+        if isinstance(batch.mol, ResidentMolPlan):
+            mol, counts, groups, representatives = batch.mol.materialize()
+            fields = {"frag_counts": counts, "formula_groups": groups, "formula_representatives": representatives}
+            wrong = batch.wrong_chemistry
+            batch = batch._replace(mol=mol, chemistry=replace(batch.chemistry, **fields),
+                                   wrong_chemistry=None if wrong is None else replace(wrong, **fields))
+        return batch
 
 
 def make_physics_chemistry(
@@ -859,6 +867,7 @@ class SpecWorldV4Dataset:
         self.max_cuts = int(max_cuts)
         self.group_ions = group_ions
         self.read_ahead = read_ahead
+        self.resident_molecules = None
         self.binding = dict(source.binding)
         self.mol_collator = SpecWorldMolCollator(PackedStore(source.packed), wl_radii=cfg.wl_radii, max_cuts=self.max_cuts)
         self.spec_collator = SpecWorldSpecCollator(
@@ -956,6 +965,36 @@ class SpecWorldV4Dataset:
         else:
             self.val_indices = np.zeros((0,), dtype=np.int64)
             self.train_indices = self.active_indices
+
+    def selected_molecules(self, rivals: int) -> np.ndarray:
+        """Native rows touched by the signed training and validation candidate policy."""
+        selected = np.zeros(self.mol_collator.total_molecules, dtype=bool)
+        for idx in self.active_indices:
+            selected[list(self._select_bag_rivals(idx, rivals).values())] = True
+        return np.flatnonzero(selected)
+
+    def use_resident_molecules(self, geometry: Path, rivals: int, device: torch.device) -> None:
+        if self.max_cuts != MAX_K:
+            raise ValueError(f"resident molecule geometry requires --max-cuts {MAX_K}")
+        store = self.mol_collator.stores[0]
+        rows = self.selected_molecules(rivals)
+        self.resident_molecules = upload_molecules(check_unsealed(geometry), store, rows, self.cfg.wl_radii, device)
+        self.resident_slots = np.full(len(store), -1, dtype=np.int32)
+        self.resident_slots[rows] = np.arange(len(rows), dtype=np.int32)
+
+    def _native_molecule_plan(self, rows, valid, formula_id, source_feat, caps):
+        store = self.mol_collator.stores[0]
+        live = rows[valid]
+        atoms, fragments, formulas = (int((off[live + 1] - off[live]).max(initial=0))
+                                      for off in (store.atom_off, store.frag_off, store.formula_off))
+        ordinals = np.full(rows.shape, -1, dtype=np.int32)
+        slots = self.resident_slots[live]
+        if (slots < 0).any():
+            raise ValueError("resident molecule geometry does not cover all selected candidates")
+        ordinals[valid] = slots
+        return ResidentMolPlan(self.resident_molecules, torch.from_numpy(ordinals), torch.from_numpy(formula_id),
+                               torch.from_numpy(source_feat), _pad_width("atom", caps.atoms, atoms, 8),
+                               _pad_width("fragment", caps.fragments, fragments, 16), formulas, self.group_ions)
 
     def val_batches(
         self,
@@ -1079,15 +1118,7 @@ class SpecWorldV4Dataset:
         """Pre-check exact 2-cut fragment width before collating so heavy rivals split without double-collation."""
         if max_frag_cells > 0 and len(indices) > 1:
             k = rivals + 1
-            max_f = 0
-            for idx in indices.tolist():
-                sel = self._select_bag_rivals(idx, rivals)
-                for mrow in sel.values():
-                    rec = self.mol_collator._get_record(int(mrow), True)
-                    nf = len(rec.fragments.mass) if rec.fragments is not None else 0
-                    if nf > max_f:
-                        max_f = nf
-            f_pad = _pad_width("fragment", caps.fragments, max_f, 16)
+            f_pad = max(self._slate_fragment_width(idx, rivals, caps) for idx in indices)
             if len(indices) * k * f_pad > max_frag_cells:
                 mid = len(indices) // 2
                 yield from self._make_bounded_batches(
@@ -1146,7 +1177,7 @@ class SpecWorldV4Dataset:
         formula_id = np.where(valid, 0, -1).astype(np.int64)
         source_feat = np.zeros((b, k, 3), dtype=np.float32)
         source_feat[valid, 0] = 1.0  # is_db=1 for V4 catalogue candidates
-        if self.read_ahead:
+        if self.read_ahead and self.resident_molecules is None:
             self.mol_collator.prefetch(rows[valid])
 
         real_views = [self._owner_scans(int(s)) for s in primary_scans.tolist()]
@@ -1184,12 +1215,17 @@ class SpecWorldV4Dataset:
             rng=rng,
             caps=caps,
         )
-        mol, frag_counts = self.mol_collator.collate(rows, formula_id, valid, source_feat=source_feat, caps=caps)
-        representatives = (
-            self.mol_collator.formula_item_representatives(rows, valid, mol.frag_formula.size(-1))
-            if self.group_ions else None
-        )
-        groups = mol.frag_formula if representatives is not None else None
+        if self.resident_molecules is None:
+            mol, frag_counts = self.mol_collator.collate(rows, formula_id, valid, source_feat=source_feat, caps=caps)
+            representatives = (
+                self.mol_collator.formula_item_representatives(rows, valid, mol.frag_formula.size(-1))
+                if self.group_ions else None
+            )
+            groups = mol.frag_formula if representatives is not None else None
+        else:
+            mol = self._native_molecule_plan(rows, valid, formula_id, source_feat, caps)
+            frag_counts = torch.empty(0, dtype=torch.int16)
+            groups = representatives = None
         chem = make_physics_chemistry(frag_counts, spec, s_delta, s_charge, formula_groups=groups,
                                       formula_representatives=representatives)
         w_chem = make_physics_chemistry(frag_counts, w_spec, w_delta, w_charge, formula_groups=groups,
