@@ -258,6 +258,7 @@ class SpecAnalogState:
       peak_intensity: (B, P)         carried peak weights
       precursor_mz:   (B,)           primary precursor m/z
       analog_atom_shift: (B, L, A_a) optional per-analog-atom shift score (direct edit-site pointer for Module 4)
+      analog_support: (B, L) optional intensity-weighted per-donor peak alignment support
     """
 
     h_peak: torch.Tensor
@@ -269,6 +270,7 @@ class SpecAnalogState:
     peak_intensity: torch.Tensor
     precursor_mz: torch.Tensor
     analog_atom_shift: torch.Tensor | None = None
+    analog_support: torch.Tensor | None = None
 
     def validate(self, cfg: SpecWorldConfig) -> None:
         B, P, D = self.h_peak.shape

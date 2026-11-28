@@ -16,7 +16,8 @@ from scripts.specworld.substructure_data import PositiveData
 
 SCANS, PEAKS, ANALOG_PEAKS = 3, 64, 48
 ARRAYS = ("formula", "target", "mz", "weight", "pmz", "adduct", "ce", "polarity",
-          "owner", "scan_ids", "views", "donors", "cal_views", "cal_donors", "cal_owner")
+          "owner", "scan_ids", "views", "donors", "cal_views", "cal_donors", "cal_owner", "cal_swap")
+CAL_FIT = 16384
 
 
 @njit(cache=True)
@@ -56,6 +57,55 @@ def role_rows(data, owners, primary, local, *, dropout):
         _, chosen = data.analogs.choose(owners[part], primary[part], dropout=dropout)
         donors[part] = np.where(chosen >= 0, local[chosen.clip(min=0)], 0)
     return views, donors
+
+
+def counterfactual_rows(data, owners, physical, donor_phys):
+    """Nearest-mass V4 swaps with different formulas, keys and scan copy closures."""
+    query = physical[:, 0]
+    raw = data.raw
+    pmz = raw.precursor_mz[query]
+    strata = raw.adduct_id[query].astype(np.int64) * 256 + raw.domain_id[query]
+    formula = data.formula[owners]
+    keys = data.keys[owners]
+    roots = np.where(physical >= 0, data.analogs.roots[physical.clip(min=0)], -1)
+    donor_owners = np.where(donor_phys >= 0, data.scan_member[donor_phys.clip(min=0)], -1)
+    donor_roots = np.where(donor_phys >= 0, data.analogs.roots[donor_phys.clip(min=0)], -1)
+    donor_keys = np.where(donor_owners >= 0, data.keys[donor_owners.clip(min=0)], "")
+    swap = np.full(len(owners), -1, np.int32)
+    for subset in (np.arange(CAL_FIT), np.arange(CAL_FIT, len(owners))):
+        for stratum in np.unique(strata[subset]):
+            pool = subset[(strata[subset] == stratum) & np.isfinite(pmz[subset])]
+            order = pool[np.argsort(pmz[pool], kind="stable")]
+            offsets = np.r_[np.arange(-32, 0), np.arange(1, 33)]
+            for start in range(0, len(order), 256):
+                positions = np.arange(start, min(len(order), start + 256))
+                left = order[positions]
+                right = order[(positions[:, None] + offsets).clip(0, len(order) - 1)]
+                a, b = roots[left, None, :, None], roots[right, None, :]
+                shared_root = ((a == b) & (a >= 0)).any(axis=(-1, -2))
+                safe = ((keys[left, None] != keys[right]) &
+                        (formula[left, None] != formula[right]).any(-1) & ~shared_root)
+                safe &= ~(donor_keys[right] == keys[left, None, None]).any(-1)
+                safe &= ~(donor_keys[left, None] == keys[right, None]).any(-1)
+                safe &= ~((a == donor_roots[right, None, :]) & (a >= 0)).any(axis=(-1, -2))
+                safe &= ~((donor_roots[left, None, :, None] == b) & (b >= 0)).any(axis=(-1, -2))
+                cost = np.where(safe, abs(pmz[left, None] - pmz[right]), np.inf)
+                best = np.argmin(cost, axis=1)
+                row = np.arange(len(left))
+                good = np.isfinite(cost[row, best])
+                swap[left[good]] = right[row[good], best[good]]
+    if (swap[:CAL_FIT] >= 0).sum() < 15000 or (swap[CAL_FIT:] >= 0).sum() < 7500:
+        raise ValueError("signed counterfactual tape has insufficient coverage")
+    return swap
+
+
+def write_controls(data, out):
+    """Extend the same signed resident pack with a compact calibration tape."""
+    owner = np.load(out / "cal_owner.npy", allow_pickle=False)
+    ids = np.load(out / "scan_ids.npy", allow_pickle=False)
+    views = ids[np.load(out / "cal_views.npy", allow_pickle=False)]
+    donors = ids[np.load(out / "cal_donors.npy", allow_pickle=False)]
+    np.save(out / "cal_swap.npy", counterfactual_rows(data, owner, views, donors), allow_pickle=False)
 
 
 def pack(out, passes):
@@ -106,6 +156,7 @@ def pack(out, passes):
                   cal_views=cal_views, cal_donors=cal_donors)
     for key, value in arrays.items():
         np.save(out / f"{key}.npy", value, allow_pickle=False)
+    write_controls(data, out)
     report = {"format": 1, "vocab": data.vocab, "binding": data.binding, "passes": passes,
               "owners": len(owners), "scans": len(scans),
               "files": {k: receipt.file_digest(out / f"{k}.npy") for k in ARRAYS}}
@@ -118,5 +169,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--passes", type=int, default=4)
+    parser.add_argument("--controls-only", action="store_true")
     args = parser.parse_args()
-    pack(check_unsealed(args.out), args.passes)
+    out = check_unsealed(args.out)
+    if args.controls_only:
+        data = PositiveData(SCANS, PEAKS, ANALOG_PEAKS)
+        meta = json.loads((out / "pack.json").read_text())
+        if meta["binding"] != data.binding:
+            raise ValueError("controls address a different signed pack")
+        write_controls(data, out)
+        meta["files"]["cal_swap"] = receipt.file_digest(out / "cal_swap.npy")
+        (out / "pack.json").write_text(json.dumps(meta, indent=2) + "\n")
+    else:
+        pack(out, args.passes)

@@ -157,6 +157,7 @@ class SpecAnalogTrunk(nn.Module):
         self.analog_key_value = nn.Linear(d, cfg.d_slot + d, bias=False)
         self.norm = nn.LayerNorm(d)
         self.phi = nn.Linear(d, cfg.d_slot, bias=False)
+        self.donor_support = False
 
     def _analog_context(self, batch, h, pmz, weights, adduct):
         b, p = weights.shape
@@ -164,8 +165,8 @@ class SpecAnalogTrunk(nn.Module):
             ev = h.new_zeros((b, p, 4))
             ev[..., 3] = batch.peak_valid
             if batch.analog_atom_mask is None:
-                return h, ev, None
-            return h, ev, h.new_zeros(batch.analog_atom_mask.shape)
+                return h, ev, None, None
+            return h, ev, h.new_zeros(batch.analog_atom_mask.shape), None
 
         compatible = batch.analog_valid[..., None] & batch.peak_valid[:, None, :]
         if batch.analog_adduct is not None:
@@ -177,8 +178,11 @@ class SpecAnalogTrunk(nn.Module):
         best = support.amax(1)
         ev = torch.stack((zero.amax(1), shifted.amax(1), (support > 0).sum(1) / count, 1 - best), dim=-1)
         ev = _mask(ev, batch.peak_valid)
+        donor_support = None
+        if self.donor_support:
+            donor_support = (support * weights[:, None, :]).sum(-1) / weights.sum(-1, keepdim=True).clamp_min(1e-6)
         if batch.analog_h_atom is None:
-            return h, ev, None
+            return h, ev, None, donor_support
 
         if batch.analog_h_atom.size(-1) != self.cfg.d_model:
             raise ValueError("analog atom state width must match d_model")
@@ -199,7 +203,7 @@ class SpecAnalogTrunk(nn.Module):
         # intensity provides zero edit evidence even when both hypotheses coincide.
         excess = (shifted - zero).clamp_min(0) * weights[:, None, :]
         atom_shift = (attention * excess[..., None]).sum(-2) / weights.sum(-1).clamp_min(1)[:, None, None]
-        return h, ev, atom_shift
+        return h, ev, atom_shift, donor_support
 
     def forward(self, batch: SpecAnalogBatch) -> SpecAnalogState:
         batch.validate()
@@ -229,10 +233,10 @@ class SpecAnalogTrunk(nn.Module):
         )
         for block in self.blocks:
             h = block(h, safe_peak[:, None, None, :], (self.rope, cos, sin))
-        h, ev, atom_shift = self._analog_context(batch, h, pmz, weights, adduct)
+        h, ev, atom_shift, donor_support = self._analog_context(batch, h, pmz, weights, adduct)
         h = _mask(self.norm(h + self.shift_proj(ev.to(h.dtype))), batch.peak_valid)
         query = _pool(h, weights)
         phi = self.phi(h)
         precursor = batch.scan_pmz[:, 0] if batch.scan_pmz.shape[1] else batch.peak_mz.new_zeros(b)
         return SpecAnalogState(h, query, phi, ev, batch.peak_valid, batch.peak_mz,
-                               batch.peak_intensity, precursor, atom_shift)
+                               batch.peak_intensity, precursor, atom_shift, donor_support)

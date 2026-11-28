@@ -41,9 +41,10 @@ class SubstructureTrunk(SpecAnalogTrunk):
     from measured peaks and masked-mean transfer of guarded donor structures.
     """
 
-    def __init__(self, cfg: SpecWorldConfig, *, n_adducts: int, bits: int = MORGAN_BITS):
+    def __init__(self, cfg: SpecWorldConfig, *, n_adducts: int, bits: int = MORGAN_BITS, aligned_donors=False):
         super().__init__(cfg, n_adducts=n_adducts)
         self.n_adducts = n_adducts
+        self.donor_support = aligned_donors
         self.prior = nn.Sequential(nn.Linear(len(ELEMENTS), cfg.d_model), nn.SiLU(),
                                    nn.Linear(cfg.d_model, bits))
         self.chemistry = nn.Linear(len(ELEMENTS), cfg.d_model, bias=False)
@@ -56,7 +57,11 @@ class SubstructureTrunk(SpecAnalogTrunk):
         prior = self.prior(formula)
         valid = spec.analog_valid
         live = valid.any(-1, keepdim=True)
-        donor = (donor_bits.float() * valid[..., None]).sum(1) / valid.sum(1, keepdim=True).clamp_min(1)
+        mass = valid.float()
+        if state.analog_support is not None:
+            support = state.analog_support.square() * mass
+            mass = torch.where(support.sum(-1, keepdim=True) > 0, support, mass)
+        donor = (donor_bits.float() * mass[..., None]).sum(1) / mass.sum(1, keepdim=True).clamp_min(1e-8)
         context = state.h_query + self.chemistry(formula) + self.donor_structure(donor)
         transfer = self.transfer(state.h_query).float().sigmoid() * (donor - prior.detach().float().sigmoid())
         residual = self.bit_predictor(context).float() + transfer * live
