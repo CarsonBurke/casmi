@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import multiprocessing as mp
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -338,8 +340,10 @@ def fixed_portfolio(args):
         for i, (a, b) in enumerate(zip(boundaries[:-1], boundaries[1:], strict=True)):
             schedule = [(core_text[p], ids[p, :2], done[p, :2]) for p in range(a, min(b, a + 8))]
             items.append((qids[i], formula[i], schedule))
-        results, _, _, _ = _worker_canon_queries((items, vocab.tokens))
-    core_hits = {(int(row[0]), row[1]) for row in results}
+        tasks = [(items[i:i + 8], vocab.tokens) for i in range(0, len(items), 8)]
+        with ProcessPoolExecutor(pool_size(args.workers), mp.get_context("forkserver")) as pool:
+            core_hits = {(int(row[0]), row[1]) for batch, _, _, _ in pool.map(_worker_canon_queries, tasks)
+                         for row in batch}
     archive = WRITER / "w1_c3_rescue_v4_24k/w1_rescue_draws.npz"
     with np.load(archive, allow_pickle=False) as draws:
         j = np.searchsorted(draws["qids"], qids)
@@ -396,6 +400,8 @@ def report(args):
                     ):
                         gate.extend(metrics[f"recall_{k}"]["paired_95_ci"][0] > 0 and metrics[f"unique_formula_{k}"]["delta"] > 0
                                     for k in (16, 48))
+    if len(gate) != 4:
+        raise ValueError("the promotion gate requires both raw budgets on W1 disjoint and NP500")
     out["recall_and_unique_gate"] = all(gate)
     out["writer_gated_mrr"], out["present_displacement_gate"] = w1_gated(args)
     out["portfolio_48_raw"] = fixed_portfolio(args)
