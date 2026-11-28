@@ -20,6 +20,13 @@ from dataclasses import dataclass
 import torch
 
 
+def _tensor(value: torch.Tensor, shape: tuple[int, ...], name: str, dtype: torch.dtype | None = None) -> None:
+    if value.shape != shape:
+        raise ValueError(f"{name} shape {tuple(value.shape)} != {shape}")
+    if not (value.is_floating_point() if dtype is None else value.dtype == dtype):
+        raise ValueError(f"{name} must have dtype {dtype or 'floating point'}")
+
+
 @dataclass(frozen=True)
 class SpecWorldConfig:
     """Shared dimensions and serving budgets for one unified SpecWorld model."""
@@ -76,17 +83,25 @@ class MolBatch:
     source_feat: torch.Tensor | None = None
 
     def validate(self) -> None:
-        B, K, A = self.atom_mask.shape
-        if self.atom_feat.shape[:3] != (B, K, A):
-            raise ValueError(f"atom_feat shape {self.atom_feat.shape} mismatches atom_mask {(B, K, A)}")
-        if self.bond_type.shape != (B, K, A, A):
-            raise ValueError(f"bond_type shape {self.bond_type.shape} != {(B, K, A, A)}")
-        if self.wl_hash.shape[:3] != (B, K, A):
-            raise ValueError(f"wl_hash shape {self.wl_hash.shape} mismatches {(B, K, A)}")
-        if self.cand_valid.shape != (B, K) or self.formula_id.shape != (B, K):
-            raise ValueError("cand_valid and formula_id must have shape (B, K)")
-        if self.source_feat is not None and self.source_feat.shape != (B, K, 3):
-            raise ValueError(f"source_feat must have shape (B, K, 3), got {self.source_feat.shape}")
+        b, k, a = self.atom_mask.shape
+        _tensor(self.atom_feat, (b, k, a, self.atom_feat.size(-1)), "atom_feat")
+        _tensor(self.atom_mask, (b, k, a), "atom_mask", torch.bool)
+        _tensor(self.bond_type, (b, k, a, a), "bond_type", torch.int64)
+        _tensor(self.wl_hash, (b, k, a, self.wl_hash.size(-1)), "wl_hash", torch.int64)
+        _tensor(self.cand_valid, (b, k), "cand_valid", torch.bool)
+        _tensor(self.formula_id, (b, k), "formula_id", torch.int64)
+        if self.source_feat is not None:
+            _tensor(self.source_feat, (b, k, 3), "source_feat")
+        if self.frag_mask is None:
+            if self.frag_mass is not None or self.frag_valid is not None:
+                raise ValueError("fragment metadata requires frag_mask")
+            return
+        f = self.frag_mask.size(-2)
+        _tensor(self.frag_mask, (b, k, f, a), "frag_mask", torch.bool)
+        if self.frag_mass is not None:
+            _tensor(self.frag_mass, (b, k, f), "frag_mass")
+        if self.frag_valid is not None:
+            _tensor(self.frag_valid, (b, k, f), "frag_valid", torch.bool)
 
 
 @dataclass(frozen=True)
@@ -166,11 +181,37 @@ class SpecAnalogBatch:
     analog_atom_mask: torch.Tensor | None = None
 
     def validate(self) -> None:
-        B, P = self.peak_mz.shape
-        if self.peak_intensity.shape != (B, P) or self.peak_scan_id.shape != (B, P) or self.peak_valid.shape != (B, P):
-            raise ValueError("peak tensor shapes mismatch")
-        if self.scan_adduct.shape[0] != B or self.scan_ce.shape[:2] != self.scan_adduct.shape:
-            raise ValueError("scan metadata shapes mismatch")
+        b, p = self.peak_mz.shape
+        s = self.scan_adduct.size(-1)
+        _tensor(self.peak_mz, (b, p), "peak_mz")
+        _tensor(self.peak_intensity, (b, p), "peak_intensity")
+        _tensor(self.peak_scan_id, (b, p), "peak_scan_id", torch.int64)
+        _tensor(self.peak_valid, (b, p), "peak_valid", torch.bool)
+        _tensor(self.scan_adduct, (b, s), "scan_adduct", torch.int64)
+        _tensor(self.scan_ce, (b, s, 3), "scan_ce")
+        _tensor(self.scan_pmz, (b, s), "scan_pmz")
+        _tensor(self.scan_polarity, (b, s), "scan_polarity", torch.int64)
+        if p and not s:
+            raise ValueError("peaks require at least one scan")
+        required = (self.analog_peak_int, self.analog_pmz, self.analog_valid)
+        atoms = (self.analog_h_atom, self.analog_atom_mask)
+        if self.analog_peak_mz is None:
+            if any(x is not None for x in (*required, *atoms)):
+                raise ValueError("analog metadata requires analog_peak_mz")
+            return
+        if any(x is None for x in required):
+            raise ValueError("analog peaks require intensities, precursor m/z and a validity mask")
+        _, l, pa = self.analog_peak_mz.shape
+        _tensor(self.analog_peak_mz, (b, l, pa), "analog_peak_mz")
+        _tensor(self.analog_peak_int, (b, l, pa), "analog_peak_int")
+        _tensor(self.analog_pmz, (b, l), "analog_pmz")
+        _tensor(self.analog_valid, (b, l), "analog_valid", torch.bool)
+        if (self.analog_h_atom is None) != (self.analog_atom_mask is None):
+            raise ValueError("analog atom states and masks must be supplied together")
+        if self.analog_h_atom is not None:
+            _, _, a, d = self.analog_h_atom.shape
+            _tensor(self.analog_h_atom, (b, l, a, d), "analog_h_atom")
+            _tensor(self.analog_atom_mask, (b, l, a), "analog_atom_mask", torch.bool)
 
 
 @dataclass(frozen=True)

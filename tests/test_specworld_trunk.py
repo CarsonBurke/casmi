@@ -1,0 +1,139 @@
+from dataclasses import replace
+
+import pytest
+import torch
+
+from casmi.specworld.contracts import MolBatch, SpecAnalogBatch, SpecWorldConfig
+from casmi.specworld.retrieve import retrieval_loss, retrieve, score_slots
+from casmi.specworld.trunk import MolTrunk, SpecAnalogTrunk
+
+CFG = SpecWorldConfig(d_model=32, n_heads=4, mol_layers=1, spec_layers=1, k_slots=3, d_slot=8, dropout=0)
+
+
+def molecules():
+    atom = torch.arange(2 * 3 * 9).reshape(1, 2, 3, 9).float() / 25
+    return MolBatch(
+        atom, torch.tensor([[[True, True, True], [True, False, False]]]),
+        torch.tensor([[[[0, 1, 0], [1, 0, 2], [0, 2, 0]], [[0, 0, 0], [0, 0, 0], [0, 0, 0]]]]),
+        torch.zeros(1, 2, 3, 3, dtype=torch.long),
+        torch.ones(1, 2, dtype=torch.bool), torch.zeros(1, 2, dtype=torch.long),
+        frag_mask=torch.tensor([[[[True, True, False]], [[True, False, False]]]]),
+    )
+
+
+def spectrum():
+    return SpecAnalogBatch(
+        peak_mz=torch.tensor([[50., 72., 88., float("nan")]], dtype=torch.float64),
+        peak_intensity=torch.tensor([[1., .75, .5, float("nan")]]),
+        peak_scan_id=torch.tensor([[0, 0, 1, -1]]),
+        peak_valid=torch.tensor([[True, True, True, False]]),
+        scan_adduct=torch.tensor([[0, 1]]),
+        scan_ce=torch.tensor([[[20., 40., 60.], [float("nan")] * 3]]),
+        scan_pmz=torch.tensor([[120., 125.]], dtype=torch.float64),
+        scan_polarity=torch.tensor([[1, -1]]),
+    )
+
+
+def test_molecule_permutation_and_fragments():
+    model = MolTrunk(CFG).eval()
+    batch = molecules()
+    state = model(batch)
+    state.validate(CFG)
+    torch.testing.assert_close(state.h_frag[0, 0, 0], state.h_atom[0, 0, :2].mean(0))
+    cand = torch.tensor([1, 0])
+    atom = torch.tensor([2, 0, 1])
+    shuffled = replace(
+        batch, atom_feat=batch.atom_feat[:, cand][:, :, atom], atom_mask=batch.atom_mask[:, cand][:, :, atom],
+        bond_type=batch.bond_type[:, cand][:, :, atom][:, :, :, atom], wl_hash=batch.wl_hash[:, cand][:, :, atom],
+        cand_valid=batch.cand_valid[:, cand], formula_id=batch.formula_id[:, cand],
+        frag_mask=batch.frag_mask[:, cand][..., atom],
+    )
+    other = model(shuffled)
+    torch.testing.assert_close(other.h_atom, state.h_atom[:, cand][:, :, atom])
+    torch.testing.assert_close(other.psi_slots, state.psi_slots[:, cand])
+    torch.testing.assert_close(other.h_frag, state.h_frag[:, cand])
+    masked = model(replace(batch, cand_valid=torch.tensor([[True, False]])))
+    assert masked.h_atom[0, 1].count_nonzero() == masked.psi_slots[0, 1].count_nonzero() == 0
+
+
+def test_peak_permutation_missing_analogs_and_padding():
+    model = SpecAnalogTrunk(CFG).eval()
+    batch = spectrum()
+    state = model(batch)
+    state.validate(CFG)
+    assert torch.isfinite(state.h_peak).all()
+    assert state.analog_atom_shift is None
+    torch.testing.assert_close(state.peak_shift_ev[..., 3], batch.peak_valid.float())
+    index = torch.tensor([3, 1, 0, 2])
+    other = model(replace(batch, **{
+        name: getattr(batch, name)[:, index]
+        for name in ("peak_mz", "peak_scan_id", "peak_valid", "peak_intensity")
+    }))
+    torch.testing.assert_close(other.h_peak, state.h_peak[:, index])
+    torch.testing.assert_close(other.h_query, state.h_query)
+    no_peaks = model(replace(batch, peak_valid=torch.zeros_like(batch.peak_valid)))
+    assert no_peaks.h_query.count_nonzero() == no_peaks.phi_query.count_nonzero() == 0
+
+
+def test_zero_and_delta_shift_localization():
+    model = SpecAnalogTrunk(CFG).eval()
+    batch = replace(
+        spectrum(), analog_peak_mz=torch.tensor([[[50., 62.], [88., 72.]]]),
+        analog_peak_int=torch.ones(1, 2, 2), analog_pmz=torch.tensor([[110., 120.]]),
+        analog_valid=torch.tensor([[True, False]]), analog_h_atom=torch.randn(1, 2, 2, CFG.d_model),
+        analog_atom_mask=torch.tensor([[[True, False], [True, True]]]),
+    )
+    state = model(batch)
+    torch.testing.assert_close(
+        state.peak_shift_ev[0],
+        torch.tensor([[1., 0., 1., 0.], [0., 1., 1., 0.], [0., 0., 0., 1.], [0., 0., 0., 0.]]),
+    )
+    torch.testing.assert_close(state.analog_atom_shift, torch.tensor([[[.75 / 2.25, 0.], [0., 0.]]]))
+    absent = model(replace(batch, analog_valid=torch.zeros(1, 2, dtype=torch.bool)))
+    torch.testing.assert_close(absent.h_peak, model(spectrum()).h_peak)
+    assert absent.analog_atom_shift.count_nonzero() == 0
+
+
+def test_fit_gradients_and_unsafe_wrong_cells():
+    mol, spec = MolTrunk(CFG), SpecAnalogTrunk(CFG)
+    graph = mol(molecules())
+    views = spec(spectrum())
+    scores = retrieve(graph, views, chunk_size=1)
+    wrong = torch.tensor([[1., 10.], [5., 200.]], requires_grad=True)
+    loss, _, anti = retrieval_loss(
+        scores.expand(2, -1), torch.tensor([0, 0]), wrong, torch.tensor([[True, True], [True, False]]),
+    )
+    loss.backward()
+    assert anti > 0 and wrong.grad[1].count_nonzero() == 0
+    for p in (mol.atom_proj.weight, mol.slot_query, spec.phi.weight, spec.peak_proj.weight):
+        assert torch.isfinite(p.grad).all() and p.grad.abs().sum() > 0
+
+
+def test_exact_whole_slice_chunk_bound(monkeypatch):
+    phi = torch.randn(1, 13, 8)
+    w = torch.rand(1, 13).softmax(-1)
+    slots = torch.randn(1, 25000, 3, 8)
+    reference = (torch.einsum("bpd,bksd->bksp", phi, slots).logsumexp(2) * w[:, None]).sum(-1)
+    bmm = torch.bmm
+    widths = []
+
+    def checked(block, query):
+        widths.append(block.size(1))
+        return bmm(block, query)
+
+    monkeypatch.setattr(torch, "bmm", checked)
+    result = score_slots(phi, w, slots, chunk_size=256)
+    torch.testing.assert_close(result, reference, atol=2e-6, rtol=2e-6)
+    assert max(widths) == 256 * 3 and sum(widths) == 25000 * 3
+    assert score_slots(phi, w, slots[:, :0]).shape == (1, 0)
+
+
+def test_input_contracts():
+    with pytest.raises(ValueError, match="bond_type"):
+        replace(molecules(), bond_type=torch.zeros(1, 2, 3, 3)).validate()
+    with pytest.raises(ValueError, match="frag_valid"):
+        replace(molecules(), frag_valid=torch.ones(1, 2, dtype=torch.bool)).validate()
+    with pytest.raises(ValueError, match="scan_ce"):
+        replace(spectrum(), scan_ce=torch.ones(1, 2, 2)).validate()
+    with pytest.raises(ValueError, match="analog peaks require"):
+        replace(spectrum(), analog_peak_mz=torch.ones(1, 2, 4)).validate()
