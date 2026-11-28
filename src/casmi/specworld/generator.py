@@ -76,6 +76,9 @@ class GeneratorRollout:
     ik14: list[list[str]]
     keys: list[list[str]]
     formula_ids: np.ndarray
+    parse_valid: np.ndarray | None = None
+    formula_valid: np.ndarray | None = None
+    completed: np.ndarray | None = None
 
     def issued_indices(self, cap: int, incumbent_keys: Sequence[Collection[str]] | None = None) -> np.ndarray:
         """Mark the first valid draw of each metric key, in sampler order."""

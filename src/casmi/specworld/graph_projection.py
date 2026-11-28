@@ -99,6 +99,11 @@ def _edge_layout(n: int) -> _EdgeLayout:
 
 def _render(atoms, charges, hydrogens, bonds, formula):
     """Certify the integer solution with its assigned explicit hydrogens."""
+    return _render_with_validity(atoms, charges, hydrogens, bonds, formula)[0]
+
+
+def _render_with_validity(atoms, charges, hydrogens, bonds, formula):
+    """Return drawing, parse validity and exact formula validity."""
     graph = Chem.RWMol()
     for z, charge, hydrogen in zip(atoms, charges, hydrogens, strict=True):
         atom = Chem.Atom(z)
@@ -111,16 +116,16 @@ def _render(atoms, charges, hydrogens, bonds, formula):
         graph.AddBond(int(i), int(j), _BONDS[bonds[i, j]])
     mol = graph.GetMol()
     if len(Chem.GetMolFrags(mol)) != 1 or Chem.SanitizeMol(mol, catchErrors=True):
-        return _INVALID
-    if any(atom.GetNumRadicalElectrons() for atom in mol.GetAtoms()):
-        return _INVALID
+        return _INVALID, False, False
     counts = parse_formula(rdMolDescriptors.CalcMolFormula(mol))
     if set(counts).difference(ELEMENTS) or tuple(counts.get(e, 0) for e in ELEMENTS) != formula:
-        return _INVALID
+        return _INVALID, True, False
+    if any(atom.GetNumRadicalElectrons() for atom in mol.GetAtoms()):
+        return _INVALID, True, True
     smiles = Chem.MolToSmiles(mol, isomericSmiles=False)
     ik14 = Chem.MolToInchiKey(mol)[:14]
     key = metric_key_mol(mol) if ik14 else None
-    return (smiles, ik14, key) if key else _INVALID
+    return ((smiles, ik14, key) if key else _INVALID), True, True
 
 
 def _project(atoms, formula, charge, hydrogen, logits, charge_total, deadline):
