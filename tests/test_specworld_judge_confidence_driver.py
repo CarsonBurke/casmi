@@ -198,10 +198,17 @@ def test_held_predictions_keep_residual_out_of_the_locked_fusion(tmp_path, monke
         pred_tanimoto_residual=torch.tensor([[.7, -.2], [.3, 0.]]),
         pred_exact_match=torch.tensor([[0., .4], [.5, 0.]]),
         p_absent=torch.tensor([.1, .2]),
+        diff_indices=torch.tensor([[0, 1], [0, 1]]),
+        diff_valid=torch.tensor([[[False, True], [True, False]], [[False, False], [False, False]]]),
     )
     monkeypatch.setattr(torch, "autocast", lambda *_, **__: nullcontext())
     monkeypatch.setattr(train_judge, "static_candidate_bag", lambda _: None)
-    scored, _ = train_judge._scores(lambda *_: out, backend, "held", plan, tmp_path)
+    stage_a = torch.tensor([[.3, 0.], [.3, -torch.inf]])
+    scored, scored_queries = train_judge._scores(
+        lambda *_: (out, stage_a), backend, "held", plan, tmp_path, with_stage_a=True,
+    )
     np.testing.assert_allclose(scored["confidence_logits"].to_numpy(), [.2, .5, .8])
     np.testing.assert_allclose(scored["pred_tanimoto_residual"].to_numpy(), [.7, -.2, .3])
     assert "pred_tanimoto" not in scored.columns
+    assert scored_queries["truth_has_isodiff_rival"].to_list() == [True, False]
+    np.testing.assert_allclose(scored_queries["max_isodiff_delta"].to_numpy(), [.1, 0.])

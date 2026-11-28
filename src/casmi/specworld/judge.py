@@ -271,7 +271,7 @@ class ComplexJudge(nn.Module):
 
         return JudgeOut(
             spec_logits, total_logits, absent_logit, p_absent, diff, indices,
-            tanimoto, exact_match, tanimoto_residual,
+            tanimoto, exact_match, tanimoto_residual, diff_valid=pair,
         ), stage_a
 
 
@@ -293,6 +293,43 @@ def _confidence_error(out: JudgeOut, similarity: torch.Tensor, exact: torch.Tens
     return by_bag.sum() / valid.any(dim=-1).sum().clamp_min(1)
 
 
+def _isodiff_ranking_loss(out: JudgeOut, present: torch.Tensor) -> torch.Tensor:
+    """Give each surviving truth-to-rival edge one signed logistic target."""
+    if out.diff_valid is None:
+        raise ValueError("IsoDiff supervision requires the finalist edge mask")
+    finalists = present.gather(1, out.diff_indices)
+    edges = out.diff_valid & finalists.unsqueeze(-1) & ~finalists.unsqueeze(-2)
+    by_bag = F.softplus(-out.diff_matrix).masked_fill(~edges, 0.).sum(dim=(-1, -2))
+    count = edges.sum(dim=(-1, -2))
+    return (by_bag / count.clamp_min(1)).sum() / (count > 0).sum().clamp_min(1)
+
+
+def _swap_rank_covariance(right: torch.Tensor, wrong: torch.Tensor) -> torch.Tensor:
+    """Match SwapGuard's common slots with detached midranks and soft wrong ranks."""
+    valid = right.isfinite() & wrong.isfinite()
+    count = valid.sum(dim=-1, keepdim=True).clamp_min(1)
+    # Exact average ties on the right, in units of the slate width.
+    reference = right.detach().float().masked_fill(~valid, torch.inf)
+    ordered = reference.sort(dim=-1).values
+    left = torch.searchsorted(ordered, reference, out_int32=True)
+    end = torch.searchsorted(ordered, reference, right=True, out_int32=True)
+    rank = ((left + end - count) / count).masked_fill(~valid, 0.)
+    rank_rms = (rank.square().sum(dim=-1, keepdim=True) / count).sqrt()
+
+    # Smooth ascending ranks on the wrong spectrum. The fixed floor keeps
+    # nearly identical scores nearly tied and bounds gradients.
+    wrong = wrong.float().masked_fill(~valid, 0.)
+    centered = (wrong - wrong.sum(dim=-1, keepdim=True) / count).masked_fill(~valid, 0.)
+    scale = (centered.detach().square().sum(dim=-1, keepdim=True) / count).sqrt().clamp_min(.25)
+    scaled = centered / scale
+    differences = scaled.unsqueeze(-1) - scaled.unsqueeze(-2)
+    soft_rank = differences.tanh().masked_fill(~valid.unsqueeze(-2), 0.).sum(dim=-1) / count
+    covariance = (rank * soft_rank).sum(dim=-1, keepdim=True) / count
+    usable = rank_rms > 0.
+    normalized = covariance * (3. ** .5) / rank_rms.clamp_min(1.e-6)
+    return normalized.square().sum() / usable.sum().clamp_min(1)
+
+
 def complex_judge_loss(
     out: JudgeOut,
     correct: torch.Tensor,
@@ -302,6 +339,8 @@ def complex_judge_loss(
     tanimoto_residual_target: torch.Tensor | None = None,
     confidence_weight: float = 1.,
     confidence_swap_weight: float = 1.,
+    isodiff_weight: float = 0.,
+    rank_cov_weight: float = 0.,
 ) -> torch.Tensor:
     """Joint marginal likelihood of every surviving true role or the absent class.
 
@@ -318,6 +357,15 @@ def complex_judge_loss(
     loss = (joint.logsumexp(dim=-1) - joint.masked_fill(~target, -torch.inf).logsumexp(dim=-1)).mean()
     if perm is not None:
         loss = loss + pair_weight * perm.diff_matrix.square().mean()
+    if isodiff_weight:
+        loss = loss + isodiff_weight * _isodiff_ranking_loss(out, present)
+    if rank_cov_weight:
+        if perm is None:
+            raise ValueError("rank covariance requires a matched wrong-spectrum output")
+        right, wrong = out.spec_logits, perm.spec_logits
+        if out.pred_exact_match is not None:
+            right, wrong = confidence_score(out), confidence_score(perm)
+        loss = loss + rank_cov_weight * _swap_rank_covariance(right, wrong)
     if tanimoto_residual_target is not None:
         if tanimoto_residual_target.shape != correct.shape:
             raise ValueError("Tanimoto targets must align with candidate logits")

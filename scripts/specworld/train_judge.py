@@ -71,6 +71,9 @@ CONFIDENCE_CONFIG = {
     "weight": 1.,
     "swap_weight": 1.,
     "rank_weight": 1.,
+    "isodiff_weight": 1.,
+    "rank_cov_weight": 1.,
+    "rho_cap": .12,
 }
 
 
@@ -456,6 +459,8 @@ class Objective(nn.Module):
                 output, correct, perm=wrong, pair_weight=self.pair_weight,
                 tanimoto_residual_target=tanimoto_residual_target, confidence_weight=CONFIDENCE_CONFIG["weight"],
                 confidence_swap_weight=CONFIDENCE_CONFIG["swap_weight"],
+                isodiff_weight=CONFIDENCE_CONFIG["isodiff_weight"],
+                rank_cov_weight=CONFIDENCE_CONFIG["rank_cov_weight"],
             )
         return complex_judge_loss(output, correct, perm=wrong, pair_weight=self.pair_weight)
 
@@ -737,6 +742,7 @@ def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False):
     n_score = len(columns)
     result = np.full((n_score, len(rows)), np.nan, dtype=np.float32)
     p_absent = np.zeros(len(ids), dtype=np.float32)
+    isodiff = np.zeros((2, len(ids)), dtype=np.float32) if targets is not None and with_stage_a else None
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
         for tile, (qids, batch) in enumerate(backend.batches(split, 0), start=1):
             indices = np.searchsorted(ids, qids)
@@ -761,7 +767,16 @@ def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False):
                 out.spec_logits.float(), out.total_logits.float(), *additional,
                 batch.mol.cand_valid.float(), batch.correct.float(), batch.from_db.float(),
             ), dim=0).cpu().numpy()
-            p_absent[indices] = out.p_absent.cpu().float().numpy()
+            query_values = [out.p_absent.float()]
+            if isodiff is not None:
+                present = (batch.correct & batch.mol.cand_valid).gather(1, out.diff_indices)
+                edges = out.diff_valid & present.unsqueeze(-1) & ~present.unsqueeze(-2)
+                delta = (out.spec_logits - scored[1]).masked_fill(~batch.mol.cand_valid, 0.)
+                query_values.extend((edges.any(dim=(-1, -2)).float(), delta.abs().amax(dim=-1)))
+            query_data = torch.stack(query_values).cpu().numpy()
+            p_absent[indices] = query_data[0]
+            if isodiff is not None:
+                isodiff[:, indices] = query_data[1:]
             for j, i in enumerate(indices):
                 take = slice(ends[i], ends[i + 1])
                 n = ends[i + 1] - ends[i]
@@ -786,6 +801,11 @@ def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False):
             pl.Series("morgan_centrality", targets.centrality),
         )
     queries = queries.with_columns(pl.Series("p_absent", p_absent))
+    if isodiff is not None:
+        queries = queries.with_columns(
+            pl.Series("truth_has_isodiff_rival", isodiff[0].astype(bool)),
+            pl.Series("max_isodiff_delta", isodiff[1]),
+        )
     rows.write_parquet(outdir / f"{split}-scores.parquet")
     queries.write_parquet(outdir / f"{split}-queries.parquet")
     return rows, queries
@@ -822,6 +842,11 @@ def _summarize(rows, query, severe):
             report[name]["isodiff_delta"] = paired(
                 (scores["spec_logits"][0] - scores["stage_a"][0])[mask], family[mask],
             )
+        if "truth_has_isodiff_rival" in query.columns:
+            report[name]["isodiff_coverage"] = {
+                "truth_with_rival": int(query["truth_has_isodiff_rival"].to_numpy()[mask].sum()),
+                "median_max_delta": float(np.median(query["max_isodiff_delta"].to_numpy()[mask])),
+            }
         if "confidence_logits" in scores:
             report[name]["confidence_delta"] = paired(
                 (scores["confidence_logits"][0] - scores["spec_logits"][0])[mask], family[mask],
@@ -861,11 +886,12 @@ def _confidence_calibration(rows: pl.DataFrame, *, wrong_spectra: bool = False) 
 
 def evaluate(judge, backend, plan: Plan, outdir: Path):
     judge.eval()
-    score_model = torch.compile(judge, dynamic=True)
+    with_stage_a = plan.confidence_targets is not None
+    score_model = torch.compile(judge.with_stage_a if with_stage_a else judge, dynamic=True)
     report = {}
     np_lanes = {}
     for split in PANELS:
-        rows, queries = _scores(score_model, backend, split, plan, outdir)
+        rows, queries = _scores(score_model, backend, split, plan, outdir, with_stage_a=with_stage_a)
         report[split] = _summarize(rows, queries, plan.witnesses[split])
         if plan.confidence_targets is not None:
             report[split]["confidence_calibration"] = _confidence_calibration(rows, wrong_spectra=split == PERM)
@@ -877,13 +903,16 @@ def evaluate(judge, backend, plan: Plan, outdir: Path):
     if plan.confidence_targets is not None:
         score_names += ("confidence_logits", "pred_tanimoto_residual", "pred_exact_match")
     rho = _rhos(right, wrong, score_names, right_q)[0]
+    rho_cap = CONFIDENCE_CONFIG["rho_cap"] if plan.confidence_targets is not None else RHO_CAP
     report["swapguard"] = {}
     for score, result in rho.items():
         perm_mrr = report[PERM]["all"][score]["mrr25"]
         median_rho = result["median_rho"]
         report["swapguard"][score] = result | {
             "perm_mrr": perm_mrr,
-            "passed": perm_mrr <= PERM_CAP and median_rho is not None and median_rho <= RHO_CAP,
+            "perm_cap": PERM_CAP,
+            "rho_cap": rho_cap,
+            "passed": perm_mrr <= PERM_CAP and median_rho is not None and median_rho <= rho_cap,
         }
     if plan.confidence_targets is not None:
         native = ("qid", "key")
