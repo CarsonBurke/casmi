@@ -285,6 +285,87 @@ def gathered_project(base, store, spectra, mol, scan, reader, *, shape=None, cou
     return project
 
 
+def locality_rank_project(base, store, spectra, sidecar, mol, scan, reader, workers):
+    """Pack in drawing order and undo the permutation before writing the companion."""
+    if len(mol) != len(scan) or len(mol) != base.counts["instances"]["total"] or (store.status[mol] == 2).any():
+        raise ValueError("rank replay does not address the admitted physical candidate inventory")
+    order = np.lexsort((scan, mol))
+    mol_sorted, scan_sorted = mol[order], scan[order]
+    native_cost = Costs.of(store, spectra, mol_sorted, scan_sorted)
+    row_len = max(sh.row_len for sh in base.actual)
+    shape = RaggedShape.fit(native_cost, pair_budget=375_000, quantile=.975, row_len=row_len)
+    shape = replace(shape, edges=max(262_144, 12 * shape.peaks))
+    collator = RaggedCollator(store, spectra, shape)
+    instance_off = np.r_[0, np.cumsum([sh.instances for sh in base.actual])]
+    instance_peaks = spectra.off[scan + 1] - spectra.off[scan]
+    peak_off = np.r_[0, np.cumsum(instance_peaks, dtype=np.int64)]
+    native_scores = native_covered = None
+
+    def fill(lo, hi):
+        rows, physical = mol_sorted[lo:hi], scan_sorted[lo:hi]
+        collator.read_ahead(rows, physical)
+        raw = collator(rows, physical)["buf"]
+        unique = np.unique(physical)
+        lengths = spectra.off[unique + 1] - spectra.off[unique]
+        features = np.empty((int(lengths.sum()), N_PEAK_FEATURES), dtype=np.float32)
+        sidecar.copy(features, unique, lengths)
+        return lo, hi, raw, features
+
+    def collect():
+        # Only coverage bits and one likelihood per original instance are
+        # retained. Graph buffers are streamed once in contiguous drawing order.
+        ll = np.empty(len(order), np.float32)
+        covered = np.empty(int(peak_off[-1]), bool)
+        tiles = 0
+        for block in range(0, len(order), 32_768):
+            stop = min(block + 32_768, len(order))
+            costs = Costs.of(store, spectra, mol_sorted[block:stop], scan_sorted[block:stop])
+            ends = block + pack_instances(costs, shape)
+            bounds = zip(np.r_[block, ends[:-1]], ends, strict=True)
+
+            def prepare_range(bound):
+                return fill(*bound)
+
+            for lo, hi, raw, features in ordered_map(prepare_range, bounds, workers):
+                score, mask = reader.score(shape, 32, raw, features)
+                take = order[lo:hi]
+                lengths = instance_peaks[take]
+                starts = np.r_[0, np.cumsum(lengths[:-1], dtype=np.int64)]
+                if len(mask) != lengths.sum():
+                    raise ValueError("molecule-sorted rank replay changed native peak multiplicities")
+                original = np.arange(len(mask), dtype=np.int64) + np.repeat(peak_off[take] - starts, lengths)
+                ll[take] = score
+                covered[original] = mask
+                tiles += 1
+            print(json.dumps({"lane": "rank", "row_sorted_pairs": stop, "tiles": tiles}), flush=True)
+        return ll, covered
+
+    def project(i):
+        values = lattice_values(base, i)
+        lo, hi = instance_off[i:i + 2]
+        s0, s1 = base.scan_off[i:i + 2]
+        scans = base.scan_ids[s0:s1]
+        unique, inverse = first_unique(mol[lo:hi])
+        if (not np.array_equal(scans[values["i_spec"]], scan[lo:hi])
+                or not np.array_equal(inverse, values["i_mol"])
+                or not np.array_equal(store.atom_off[unique + 1] - store.atom_off[unique], values["m_atoms"])):
+            raise ValueError("rank lattice changed the admitted exact drawing or acquisition order")
+        lengths = spectra.off[scans + 1] - spectra.off[scans]
+        if not np.array_equal(lengths, values["s_peaks"]):
+            raise ValueError("rank lattice changed the signed retained peak count")
+        weights = np.concatenate([spectra.w[spectra.off[j]:spectra.off[j + 1]] for j in scans])
+        if not np.array_equal(weights, values["p_w"]):
+            raise ValueError("rank lattice changed the signed peak weight")
+
+        def score():
+            nonlocal native_scores, native_covered
+            if native_scores is None:
+                native_scores, native_covered = collect()
+            return native_scores[lo:hi], native_covered[peak_off[lo]:peak_off[hi]]
+        return values, score
+    return project
+
+
 def probe_rows(args, epoch, base):
     roster, proof = guarded_probe(args.data, args.audit, epoch)
     folder, native_stamp = verify_probe_native(args.data, proof["selection"], epoch.adducts)
@@ -491,8 +572,14 @@ def prepare(args):
         if source.binding != base.binding["rivals"]:
             raise ValueError("same-formula candidates changed their frozen V4 source")
         store = PackedStore(source.packed)
-        spectra = PackedSpectra.load(check_unsealed(Path(layout["spectra"])))
+        spectra_path = check_unsealed(Path(layout["spectra"]))
+        spectra = PackedSpectra.load(spectra_path)
         mol, scan = rows[valid], np.repeat(scans, valid.sum(1))
+        if not args.profile_tiles:
+            peaks = require_digest(check_unsealed(args.features / "manifest.json"), binding["fit_peaks"])
+            sidecar = native._open_h1_peak_sidecar(peaks, spectra_path)
+            project = locality_rank_project(base, store, spectra, sidecar, mol, scan, reader, args.workers)
+            return write(base, args.out, project, reader)
     return write(base, args.out, gathered_project(base, store, spectra, mol, scan, reader), reader)
 
 
@@ -501,7 +588,7 @@ def main():
     parser.add_argument("--lane", required=True, choices=("positive", "rank", "probe", "held", "h1-k512"))
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--workers", type=int, default=1, choices=(1, 2))
+    parser.add_argument("--workers", type=int, default=1, choices=(1, 2, 3, 4))
     parser.add_argument("--profile-tiles", type=int, default=0, help="sample this many representative raw tiles per bucket")
     parser.add_argument("--panel", choices=("w1", "h1-k128", "np500-table", "np500-table_perm", "np500-k128"))
     add_fit_paths(parser)

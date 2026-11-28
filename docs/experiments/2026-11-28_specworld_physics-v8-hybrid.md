@@ -138,3 +138,18 @@ for K512. Late joins reuse the fixed signed labels and run within
 30 CPU-s and 2 GiB anon for panels, and 5 CPU-s/1.25 GiB for each
 K512 or gate report. No trained result enters these reads before
 the combined job releases its independent plateau endpoint.
+
+Rank job 28978 reached 320,212 of 353,423 physical instances before
+its extended lease expired. Its 2.5 GiB anon and 486,425 memory-high
+events indicate random file pages were reclaimed under the host cap.
+Discard the unsealed partial. Repack bounded blocks by exact packed
+drawing and physical scan and undo the packing order before writing
+the signed lattice companion. Keep every rank target, drawing and scan.
+
+The rank retry packs repeated exact drawings and acquisitions in
+bounded 32,768-pair blocks, then scatters scores and masks back into
+certified lattice order. This reduces cold graph reads while retaining
+the same 353,423 instances and every observation. Forecast 40–180 s
+warm plus 180 s cold and file-page variance. Declare 420 s, 3 GiB
+device, 6/7 GiB scope/mlq host and four CPUs. The extra host cap
+covers measured file reclaim while preserving the 2.5 GiB anon floor.
