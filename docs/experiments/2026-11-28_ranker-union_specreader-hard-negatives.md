@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ranker-union
 arm: specreader-hard-negatives
-status: running
-result: unknown
+status: completed
+result: "Sealed 11,190,696 deduplicated V7, Writer V5 and graph-edit negatives for 240,400 V4 owners across four routes. No empty owner slates. Independent consumer admitted all folds."
 topics: shortlist, metric-key, training-recipe, writer, editsearch-guided
 scratch: data/tmp/ranker_union_20261128/specreader-hard-negatives/
 ---
@@ -240,3 +240,77 @@ times 413.83/566.59/681.77/403.96 s, plus 13.92 s for the
 shared raw-acquisition supplement. Contention extended
 fold 2's per-chunk decode time. Writer exact admission is
 separate from these times.
+
+### 2026-11-28 · Writer across all routes
+
+The four Writer source partitions are sealed at
+`writer/fold-{0,1,2,3}/`. They admitted 280,918/276,543/
+284,327/273,386 unique negatives across 57,892/56,724/
+58,475/56,207 owners. All 240,400 owners were decoded.
+Of 3,846,400 attempts, 3,845,894 completed. All four
+exact-key resolvers used 2,642.23 summed scoped seconds
+and 9,393.20 CPU-s, at up to 3.03 GiB peak anon. Four
+GPU base decodes plus the shared raw supplement used
+2,080.06 scoped seconds and up to 4.93 GiB device reserve.
+The elapsed interval from first base decode to last
+resolver finish was 3,713 s, including admissions,
+contention, and overlapping jobs. All three arms received
+the Writer path when the fourth receipt sealed.
+
+The source implementations and fold-0 record merged at
+`4de27140`. The final focused suite (29386) passed 24 tests.
+
+### 2026-11-28 · V7 catalogue across all routes
+
+| Fold | Catalogue negatives | Owners with catalogue negatives | Physical drawing/owner terms | Scoped wall s |
+|---|---:|---:|---:|---:|
+| 0 | 2,400,686 | 60,889 | 304,986,953 | 1,088.73 |
+| 1 | 2,337,694 | 59,338 | 286,644,000 | 3,125.16 |
+| 2 | 2,402,092 | 61,081 | 292,305,455 | 2,936.85 |
+| 3 | 2,318,128 | 58,931 | 287,007,355 | 2,975.63 |
+
+The four V7 sources account for 9,458,600 negatives on
+240,239 owners. Every routed owner's formula exists in
+the catalogue. The 161 owners with no eligible catalogue
+negative retain their owner rows. Total source wall across
+the overlapping leases is 10,126.37 s, with 29,028.34
+CPU-s and up to 3.62 GiB peak anon. Each negative carries
+its exact isomer drawing row and the separate dense and
+physical ranks. All three arms received the complete
+`v7/fold{0,1,2,3}/` paths after the seal.
+
+### 2026-11-28 · Complete shared pack
+
+| Fold | Owners | Distinct negatives | Empty slates | Pack wall s |
+|---|---:|---:|---:|---:|
+| 0 | 60,941 | 2,836,988 | 0 | 6.77 |
+| 1 | 59,370 | 2,766,408 | 0 | 6.10 |
+| 2 | 61,107 | 2,842,736 | 0 | 5.74 |
+| 3 | 58,982 | 2,744,564 | 0 | 5.21 |
+| Total | 240,400 | 11,190,696 | 0 | 23.82 |
+
+The three sources have 11,293,380 rows before the final
+key union. Packing collapsed 102,684 duplicates across
+sources and kept their source bits on the chosen drawing.
+Build elapsed from the first edit cost run to root seal
+was 7,119 s, including profiles, queue waits and
+overlapping work. V7 elapsed from its first catalogue profile
+to its last source seal was 5,955 s including queue, Writer
+elapsed was 3,713 s, and exact graph edits used 806 scoped
+seconds. A higher-priority exclusive reservation delayed
+the last joins. The lead held that reservation while an
+external lease drained. The five remaining pack, seal and
+consumer jobs ran at their original priority 2.
+
+The root `packed/manifest.json` binds all four immutable
+fold partitions. Each partition contains
+`{negatives.parquet,owners.parquet,manifest.json}`.
+Root SHA-256 is
+`5ca2e6ab882f144d214c5eb04fe20c93d76c0363a3e73db43d74cf3ceaaf1c63`.
+All three SpecReader arms received that release path and
+digest. Independent Arm A admission in job 29373 opened
+all four partitions and checked exact owner/offset parity,
+candidate key deduplication, source-bit counts, retained
+formulas, blocked and truth keys, and file signatures.
+The independent V7 audit also checked dense ranks and
+sampled physical ranks. H2 stayed sealed.
