@@ -121,3 +121,23 @@ release is pending. No H2 data was opened.
 [Small-tile replay](../../data/tmp/specreader_analog_20261128/fold0-debug-profile.json) ·
 [Wide-tile geometry](../../data/tmp/specreader_analog_20261128/fold0-debug-wide/manifest.json) ·
 [Wide-tile replay and finite-update check](../../data/tmp/specreader_analog_20261128/fold0-debug-wide-profile.json).
+
+### Shared fold-0 edits adapter
+
+Consume the producer's sealed `stages/edits/fold-0` partition as
+development only. Keep the owner's first signed scan and matching
+wrong view when present. Test offsets, exact-key identity, per-source
+flags and native geometry on the first 64 owners in two allocated
+32-owner tiles. No model update or ranking read. Forecast 12–45 CPU-s
+with a single signed fold validation and cached geometry per admitted
+pair, 1.4–2.4 GiB anon and no GPU. Request 4 GiB, two CPU slots and
+120 s admitted wall.
+
+Job 29342 validated and consumed the published edit partition. The
+two tiles contain 64 exact truth rows and 192 edit negatives, with
+exactly one truth per owner and no other source flags. Packing took
+9.34 scoped CPU-s and 1.49 GiB scoped peak anon. The partial manifest
+was rejected in training mode. The two 633,600-byte debug tiles
+were never scored or used for model updates.
+
+[Shared edits adapter receipt](../../data/tmp/specreader_analog_20261128/fold0-shared-edits-debug/manifest.json).
