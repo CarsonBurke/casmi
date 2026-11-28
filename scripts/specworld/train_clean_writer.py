@@ -200,7 +200,7 @@ def _fit_job(args, scope):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("profile", "fit"))
-    parser.add_argument("--roles", type=Path, default=ROOT / "roles-wide")
+    parser.add_argument("--roles", type=Path, default=ROOT / "roles-fit")
     parser.add_argument("--synth", type=Path, default=ROOT / "synth")
     parser.add_argument("--synth-analog", type=Path, default=ROOT / "synth-analog")
     parser.add_argument("--profile", type=Path, default=ROOT / "profile/profile.json")

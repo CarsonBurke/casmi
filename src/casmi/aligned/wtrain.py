@@ -391,7 +391,7 @@ class SignedDevRead:
     """Read canonical SMILES and blind formula likelihood on the signed internal selection owners."""
 
     def __init__(self, model, forward, pack, config, device, pool, analog_store, formula_weight):
-        self.buckets = tuple(replace(bucket, queries=64, alone=64) for bucket in BUCKETS)
+        self.buckets = tuple(replace(bucket, queries=64, alone=0) for bucket in BUCKETS)
 
         def formula_read(formula, evidence):
             memory, mask = model.encode_blind_for_formula(formula, evidence)
@@ -419,22 +419,20 @@ class SignedDevRead:
         return [(self.reads[b], buf) for b, buf in {b: buf for b, buf, _ in reversed(self.batches)}.items()]
 
     def __call__(self):
-        nll = np.empty((len(self.qid), 4))
+        nll = np.empty((len(self.qid), 3))
         for bucket, batch, ids in self.batches:
             reader = self.reads[bucket]
             reader(batch)
             sums = reader.out.cpu().numpy()
-            q, count = self.buckets[bucket].queries, len(ids)
-            nll[ids] = np.c_[sums[:count, 0], sums[q:q + count, 0], sums[:count, 1],
-                            reader.formula_out[:count].cpu().numpy()]
-        if not (np.isfinite(nll).all() and (nll[:, 2] > 0).all()):
+            count = len(ids)
+            nll[ids] = np.c_[sums[:count], reader.formula_out[:count].cpu().numpy()]
+        if not (np.isfinite(nll).all() and (nll[:, 1] > 0).all()):
             raise FloatingPointError("non-finite loss on the signed writer selection tape")
-        seq = float(nll[:, 0].sum() / nll[:, 2].sum())
-        formula = float(nll[:, 3].mean())
+        seq = float(nll[:, 0].sum() / nll[:, 1].sum())
+        formula = float(nll[:, 2].mean())
         return {"queries": len(self.qid), "held_loss": seq + self.formula_weight * formula,
                 "nll_token": seq, "formula_nll": formula}, {
-            "qid": self.qid, "canonical_nll": nll[:, 0], "formula_only_nll": nll[:, 1],
-            "tokens": nll[:, 2], "formula_nll": nll[:, 3],
+            "qid": self.qid, "canonical_nll": nll[:, 0], "tokens": nll[:, 1], "formula_nll": nll[:, 2],
         }
 
 

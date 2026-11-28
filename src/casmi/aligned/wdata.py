@@ -1868,8 +1868,8 @@ def query_batches(pack: WriterPack, config: WriterConfig, spectra: list[np.ndarr
                   analog_adduct_lines: np.ndarray | None = None) -> list[tuple[int, torch.Tensor, np.ndarray]]:
     """Read batches (bucket index, buffer, the queries' positions in the input) of queries given as pack spectrum
     rows and a pack molecule each, the target a molecule's first spelling (its canonical one, where it has one). A query's first `config.spectra` spectra
-    are read. Row i of a batch's formula-only half is its query half's row i without the spectra. Queries without a
-    spectrum or a spelling inside the buckets are left out."""
+    are read. If the bucket requests formula-only rows, row i of that part is query i without the spectra.
+    Queries without a spectrum or a spelling inside the buckets are left out."""
     pad = pack.vocab.pad
     m_sp, sp_off = np.asarray(pack.m_sp), np.asarray(pack.sp_off)
     m_formula = np.asarray(pack.m_formula)
@@ -1883,14 +1883,15 @@ def query_batches(pack: WriterPack, config: WriterConfig, spectra: list[np.ndarr
     out = []
     for b, shape in enumerate(Shape(x, config) for x in buckets):
         assert shape.bucket.synth == 0, "reads hold measured spectra alone"
-        size = min(shape.bucket.queries, shape.bucket.alone)
+        q, alone = shape.bucket.queries, shape.bucket.alone
+        size = min(q, alone) if alone else q
         todo = np.flatnonzero((bucket == b) & has)
         for start in range(0, len(todo), size):
             part = todo[start:start + size]
             buf, v = shape.empty(pad)
             for i, n in enumerate(part):
                 tok = pack.sp_tok[sp_off[first[n]]:sp_off[first[n] + 1]]
-                for row in (i, shape.bucket.queries + i):
+                for row in ((i, q + i) if alone else (i,)):
                     v["tokens"][row, :len(tok)] = tok
                     v["formula"][row] = m_formula[mols[n]]
                 rows = np.asarray(spectra[n][: config.spectra], np.int64)
