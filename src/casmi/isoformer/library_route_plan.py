@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 import torch
+from numba import njit
 
 from casmi.chem import ELEMENT_MASSES
 from casmi.isoformer.library_topology import aligned_site_weights
@@ -64,6 +65,92 @@ class NativeRoutePlan(NamedTuple):
 
 def _prefix(count: np.ndarray) -> np.ndarray:
     return np.r_[0, count.cumsum(dtype=np.int64)]
+
+
+@njit(cache=True, nogil=True)
+def _pack_formula_routes(
+    molecules, bags, candidates, f_start, u_start, slot0, local_formula, lo, hi,
+    site_core, site_modified, site_valid,
+):
+    """Count and stably group native fragment slots using one molecule's scratch."""
+    width = site_valid.shape[-1]
+    n_molecules = len(f_start) - 1
+    max_formulas = 0
+    n_fragments = 0
+    for m in molecules:
+        if not 0 <= m < n_molecules:
+            raise ValueError("signed route candidate is outside the native molecule buffer")
+        a, z = f_start[m], f_start[m + 1]
+        if not 0 <= a <= z <= min(len(local_formula), len(lo), len(hi)):
+            raise ValueError("drawn fragment span is outside its native molecule buffer")
+        n_fragments += z - a
+        max_formulas = max(max_formulas, u_start[m + 1] - u_start[m])
+
+    # Size the result by the supported formulas, including none for an empty draw.
+    starts = np.zeros(len(molecules) + 1, np.int64)
+    seen = np.full(max_formulas, -1, np.int64)
+    for i, m in enumerate(molecules):
+        n_local = u_start[m + 1] - u_start[m]
+        a, z = f_start[m], f_start[m + 1]
+        supported = 0
+        for f in range(a, z):
+            form = local_formula[f]
+            if not 0 <= form < n_local:
+                raise ValueError("drawn fragment references a formula outside its native molecule")
+            if seen[form] != i:
+                seen[form] = i
+                supported += 1
+        starts[i + 1] = starts[i] + supported
+
+    formulas = np.empty(starts[-1], np.int64)
+    fractions = np.empty((starts[-1], 2 * width), np.float32)
+    frag_off = np.zeros(starts[-1] + 1, np.int64)
+    slots = np.empty(n_fragments, np.int64)
+    counts = np.empty(max_formulas, np.int32)
+    cursor = np.empty(max_formulas, np.int64)
+    hits = np.empty((max_formulas, 2 * width), np.int32)
+    valid_slots = np.empty(width, np.int64)
+    for i, m in enumerate(molecules):
+        if starts[i] == starts[i + 1]:
+            continue
+        a, z = f_start[m], f_start[m + 1]
+        n_local = u_start[m + 1] - u_start[m]
+        counts[:n_local] = 0
+        hits[:n_local] = 0
+        q, k = bags[i], candidates[i]
+        n_valid = 0
+        for s in range(width):
+            if site_valid[q, k, s]:
+                valid_slots[n_valid] = s
+                n_valid += 1
+        for f in range(a, z):
+            form = local_formula[f]
+            counts[form] += 1
+            word0, word1 = lo[f], hi[f]
+            if word0 == 0 and word1 == 0:
+                continue
+            for active in range(n_valid):
+                s = valid_slots[active]
+                core = site_core[q, k, s]
+                modified = site_modified[q, k, s]
+                hits[form, s] += (word0 & ~core[0]) == 0 and (word1 & ~core[1]) == 0
+                hits[form, width + s] += (word0 & modified[0]) != 0 or (word1 & modified[1]) != 0
+
+        row = starts[i]
+        for form in range(n_local):
+            count = counts[form]
+            if count:
+                formulas[row] = u_start[m] + form
+                cursor[form] = frag_off[row]
+                frag_off[row + 1] = frag_off[row] + count
+                for s in range(2 * width):
+                    fractions[row, s] = np.float32(hits[form, s]) / np.float32(count)
+                row += 1
+        for f in range(a, z):
+            form = local_formula[f]
+            slots[cursor[form]] = slot0[m] + f - a
+            cursor[form] += 1
+    return starts, formulas, frag_off, slots, fractions
 
 
 @torch.no_grad()
@@ -137,38 +224,12 @@ def stage_native_routes(
         raise ValueError("signed route candidate disagrees with its native scan instance")
     f_start = _prefix(v["m_frags"].numpy()[:int(v["n"][0])])
     u_start = _prefix(v["m_formulas"].numpy()[:int(v["n"][0])])
-    site_core = aligned.core.numpy()
-    site_modified = aligned.modified.numpy()
-    site_valid = aligned.pair_valid.numpy()
-    lo = v["frag_lo"].numpy()
-    hi = v["frag_hi"].numpy()
-    local_formula = v["frag_formula"].numpy()
     _, first, owner = np.unique(cell, return_index=True, return_inverse=True)
-    starts = [0]
-    formulas, fractions, route_counts, slots = [], [], [], []
-    slot0 = v["m_slot0"].numpy()
-    for i in first:
-        m = mol[i]
-        a, z = f_start[m:m + 2]
-        form = local_formula[a:z]
-        if ((form < 0) | (form >= u_start[m + 1] - u_start[m])).any():
-            raise ValueError("drawn fragment references a formula outside its native molecule")
-        rows, inverse, counts = np.unique(form, return_inverse=True, return_counts=True)
-        q, k = query[i], candidate[i]
-        frag = np.stack((lo[a:z], hi[a:z]), axis=-1)
-        present = (frag != 0).any(-1)[:, None] & site_valid[q, k]
-        inside = ((frag[:, None] & ~site_core[q, k]) == 0).all(-1) & present
-        touches = ((frag[:, None] & site_modified[q, k]) != 0).any(-1) & present
-        sums = np.zeros((len(rows), 2 * width), dtype=np.float32)
-        np.add.at(sums, inverse, np.concatenate((inside, touches), axis=-1))
-        sums /= counts.astype(np.float32)[:, None]
-        formulas.append(rows.astype(np.int64) + u_start[m])
-        fractions.append(sums)
-        route_counts.append(counts)
-        slots.append(np.argsort(form, kind="stable").astype(np.int64) + slot0[m])
-        starts.append(starts[-1] + len(rows))
-
-    starts = np.asarray(starts, dtype=np.int64)
+    starts, formulas, frag_off, slots, fractions = _pack_formula_routes(
+        mol[first], query[first], candidate[first], f_start, u_start, v["m_slot0"].numpy(),
+        v["frag_formula"].numpy(), v["frag_lo"].numpy(), v["frag_hi"].numpy(),
+        aligned.core.numpy(), aligned.modified.numpy(), aligned.pair_valid.numpy(),
+    )
     support = starts[owner] < starts[owner + 1]
     if not support.any():
         return empty_plan
@@ -179,10 +240,10 @@ def stage_native_routes(
         torch.from_numpy(mol[support]),
         torch.from_numpy(starts[owner[support]]),
         torch.from_numpy(starts[owner[support] + 1]),
-        torch.from_numpy(np.concatenate(formulas)),
-        torch.from_numpy(_prefix(np.concatenate(route_counts))),
-        torch.from_numpy(np.concatenate(slots)),
-        torch.from_numpy(np.concatenate(fractions)),
+        torch.from_numpy(formulas),
+        torch.from_numpy(frag_off),
+        torch.from_numpy(slots),
+        torch.from_numpy(fractions),
         aligned.invariant[q, k, pos],
         aligned.displaced[q, k, pos],
     )
