@@ -49,3 +49,15 @@ each shard, overlapping GPU compute.
 [Runtime experiment](../experiments/2026-11-28_kaggle_wide-slate-runtime.md)
 
 Failure locus: implementation
+
+### 2026-11-28: Static wire F0 serving
+
+On 21,151 signed NP500 pairs, compiled BF16 wire batches and CUDA graphs
+lowered repeated F0 scoring from 9.08 s to 6.50 s. All finite masks agreed
+and the maximum difference was 1.43e-6 nat. Measured input wait fell from
+7.70 to 5.55 s with similar median device service. At 3,256 pairs/s, the
+remaining cost includes batch collation and the original fragment and
+spectrum likelihood computation. The wire reader still uploads batches.
+[Experiment](../experiments/2026-11-28_makefast-eval_f0-scorer.md)
+
+Failure locus: implementation
