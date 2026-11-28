@@ -248,8 +248,14 @@ def result_row(bag, count, better, tied, rr):
     }
 
 
-def fixed_scores(model, panel):
-    scans = {q["bag_id"]: q["spectra"] for q in panel.bags.iter_rows(named=True)}
+def fixed_scores(model, panel, *acquisitions):
+    """Reuse graph slots when the same physical drawings are read under a different acquisition."""
+    views = [
+        (lane.spectra, dict(lane.bags.select("bag_id", "spectra").iter_rows()))
+        for lane in (panel, *acquisitions)
+    ]
+    if any(scans.keys() != views[0][1].keys() for _, scans in views[1:]):
+        raise ValueError("acquisition permutation must preserve the fixed candidate query IDs")
     rows = panel.rows
     graph = panel.graph
     cache = {}
@@ -264,14 +270,17 @@ def fixed_scores(model, panel):
         bond %= N_BOND_CODES
         slots[start:start + len(ids)] = model.encode(*to_cuda((atom, bond, mask)))[0]
         cache.update((int(row), start + i) for i, row in enumerate(ids))
-    parts = []
+    parts = [[] for _ in views]
     for group in rows.partition_by("bag_id", maintain_order=True):
         bag = group["bag_id"][0]
-        phi, weights = model.query(panel.spectra, [scans[bag]])
         ix = torch.as_tensor([cache[r] for r in group["row"]], device="cuda")
-        score = score_slots(phi, weights, slots[ix][None])[0].cpu().numpy()
-        parts.append(group.select(PHYSICAL).with_columns(score=pl.Series(score), ll=pl.Series(score)))
-    return pl.concat(parts)
+        selected = slots[ix][None]
+        identity = group.select(PHYSICAL)
+        for lane, (store, scans) in enumerate(views):
+            phi, weights = model.query(store, [scans[bag]])
+            score = score_slots(phi, weights, selected)[0].cpu().numpy()
+            parts[lane].append(identity.with_columns(score=pl.Series(score), ll=pl.Series(score)))
+    return tuple(pl.concat(lane) for lane in parts)
 
 
 def compare_recall(rows):
@@ -316,29 +325,38 @@ def evaluate(args):
     sources, requests = load_roster(inputs)
     catalogue = Catalogue(inputs)
     args.out.mkdir(parents=True, exist_ok=True)
-    fixed, readouts = {}, {}
+    right_name, perm_name = ACQUISITIONS
+    right = open_panel(DATA, right_name, inputs)
+    permuted = open_panel(DATA, perm_name, inputs)
     with torch.autocast("cuda", dtype=torch.bfloat16):
-        for name in ACQUISITIONS:
-            panel = open_panel(DATA, name, inputs)
-            fixed[name] = fixed_scores(model, panel)
-            report, _ = score_k64(DATA, name, fixed[name], inputs)
+        right_scores, perm_on_right = fixed_scores(model, right, permuted)
+        perm_scores, = fixed_scores(model, permuted)
+        fixed = {right_name: right_scores, perm_name: perm_scores, "np500-perm-on-right": perm_on_right}
+        readouts = {}
+        for name, scores in fixed.items():
+            roster = perm_name if name == perm_name else right_name
+            report, _ = score_k64(DATA, roster, scores, inputs)
             readouts[name] = {
                 "queries": report["queries"], "mrr25": report["mrr_at_25"]["pathion"],
                 "mrr25_with_preserved_tail": report["mrr_at_25"]["pathion_with_tail"],
             }
+        print(json.dumps({"fixed_np500_k64": readouts}), flush=True)
+        del right, permuted
         whole = full_read(model, catalogue, sources, requests)
-    common = fixed[ACQUISITIONS[0]].select("qid", "ik14", "score").join(
-        fixed[ACQUISITIONS[1]].select("qid", "ik14", pl.col("score").alias("null")),
+    common = right_scores.select("qid", "ik14", "score").join(
+        perm_on_right.select("qid", "ik14", pl.col("score").alias("null")),
         on=["qid", "ik14"], validate="1:1",
     )
     rho = (common.group_by("qid").agg(rho=pl.corr("score", "null", method="spearman"))
            .filter(pl.col("rho").is_finite()))
     perm = readouts[ACQUISITIONS[1]]
+    matched_perm = readouts["np500-perm-on-right"]["mrr25"]
     median = rho["rho"].median()
     report = {
         "format": FORMAT, "scope": "whole catalogue within the signed true formula",
         "fixed_np500_k64": readouts, "median_rho": median, "rho_query_count": rho.height,
-        "perm_gate": max(perm["mrr25"], perm["mrr25_with_preserved_tail"]) <= .100
+        "rho_scope": "Both acquisitions on the fixed right-hand K64 drawing roster",
+        "perm_gate": max(perm["mrr25"], perm["mrr25_with_preserved_tail"], matched_perm) <= .100
                      and median is not None and median <= .25,
         "whole_slice": compare_recall(whole), "inputs": inputs.digests,
     }
