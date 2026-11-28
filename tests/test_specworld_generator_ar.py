@@ -164,13 +164,17 @@ def test_cuda_graph_replay_exact_inventory(dtype):
     donors = replace(donors, **{f.name: value.cuda() for f in fields(donors)
                                 if (value := getattr(donors, f.name)) is not None})
     posterior = posterior.cuda()
-    rng = torch.Generator(device="cuda").manual_seed(12)
+    rng = torch.Generator(device="cuda")
+    states = []
     for formula in ("CH4", "H2O"):
+        rng.manual_seed(12)
         result = model.sample(spec, posterior, donors, [[formula], []], draws=4, generator=rng, dtype=dtype)
+        states.append(rng.get_state())
         assert result.completed[0].all() and not result.completed[1].any()
         assert result.parse_valid[0].all() and result.formula_valid[0].all()
         assert result.smiles[0] == (["C"] * 4 if formula == "CH4" else ["O"] * 4)
     assert len(model._samplers) == 1
+    assert torch.equal(*states)
 
 
 def test_resident_tapes_match_graph_tokenizer_on_connected_traversals():
