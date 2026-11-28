@@ -88,3 +88,20 @@ had original spectral-reader evidence. The trial tests a historical
 ranker on a shelf with differing feature coverage. The V4 role-
 matched set objective and generated-candidate training remain open.
 [Incumbent-plus result](../experiments/2026-11-28_ranker-union_incumbent-plus.md).
+
+### 2026-11-28: Compare native evidence on the reduced held union
+
+At K128 the legal H1 legacy and V7 union gains .09740 recall
+[.04667,.15287]. W1 chemistry-weighted recall gains .04408
+[.02510,.06811]. Physics on the H1 V7-only proposals scores
+.50376. Adding same-formula legacy rivals takes it to .17938,
+close to .17935 on the complete H1 union. Physics on the W1
+union adds .00025 chemistry-weighted MRR [−.00145,.00214]
+against the same scorer on the old slate.
+
+Failure locus: inputs. Comparable candidate likelihood does not
+correct for the harder rivals that the legacy source nominates.
+The measured contrast isolates candidate support. Whether the
+set ranker can learn from these rivals remains open until the
+fresh legacy fold tape qualifies.
+[Reduced held read](../experiments/2026-11-28_ranker-union_reduced-legacy-v7-physics.md).
