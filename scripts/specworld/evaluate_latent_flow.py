@@ -71,12 +71,23 @@ def _select_panel(locked, count=PANEL_SIZE):
     return pl.concat(rows).sort("owner")
 
 
+def _same_gate_graph_binding(original, current):
+    if original == current:
+        return True
+    # The packed physics reader now receipts native sparse bond files. Gate 1
+    # consumed the dense pair codes and already bound those files exactly.
+    expanded = current.get("packed_physics", {})
+    added = {"bond_feat.npy", "bond_off.npy", "bonds.npy"} - original.get("packed_physics", {}).keys()
+    return original == (current | {"packed_physics": {name: sig for name, sig in expanded.items()
+                                                      if name not in added}})
+
+
 def _gate_panel(path, graph):
     path = check_unsealed(path)
     gate = json.loads(path.read_text())
     ledger = check_unsealed(path.with_name("held.parquet"))
     digest = receipt.file_digest(ledger)
-    if (gate.get("gate", {}).get("passed") is not True or gate.get("fit_binding") != graph.binding
+    if (gate.get("gate", {}).get("passed") is not True or not _same_gate_graph_binding(gate["fit_binding"], graph.binding)
             or digest != gate["outputs"]["held_ledger"]):
         raise ValueError("development panel requires a passed, digest-bound Gate 1")
     locked = pl.read_parquet(ledger).filter(pl.col("gate_split") == "locked")

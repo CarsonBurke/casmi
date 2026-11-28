@@ -104,3 +104,16 @@ def test_optimizer_ema_and_rng_resume_the_next_update(tmp_path, monkeypatch):
         torch.testing.assert_close(expected, actual, rtol=0, atol=0)
     for expected, actual in zip(ema.avg, resumed[2].avg, strict=True):
         torch.testing.assert_close(expected, actual, rtol=0, atol=0)
+
+
+def test_locked_panel_binding_accepts_only_additional_native_bond_receipts():
+    from scripts.specworld.evaluate_latent_flow import _same_gate_graph_binding
+
+    original = {"corpus": "v4", "packed_physics": {"code.npy": [1, 2, 3]}}
+    expanded = original | {"packed_physics": original["packed_physics"] | {"bonds.npy": [4, 5, 6]}}
+    assert _same_gate_graph_binding(original, expanded)
+    assert not _same_gate_graph_binding(original, expanded | {"corpus": "other"})
+    assert not _same_gate_graph_binding(original, expanded | {"packed_physics": {"code.npy": [4, 5, 6]}})
+    assert not _same_gate_graph_binding(original, expanded | {"packed_physics": expanded["packed_physics"] | {
+        "new-labels.npy": [1, 2, 3],
+    }})
