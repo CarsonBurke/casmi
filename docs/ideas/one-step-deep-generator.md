@@ -91,3 +91,9 @@ contained the truth for only 22.10% of W1 disjoint, 6.00% of NP500, and 0.98% of
 loss is specific to the fixed graft action space and its prepared cap. [Generator record](../experiments/2026-11-27_specworld_generator-v1.md)
 
 Failure locus: implementation (the fixed menu excludes most held truths).
+
+### 2026-11-27: Formula-constrained autoregressive control
+
+[Gen-AR-V1](../experiments/2026-11-27_specworld_gen-ar-v1.md) estimates how much generation ceiling comes from the graph bridge's factorization. The control writes atom states and backward bonds directly, with exact formula, connectivity and valence masking, and reads the shared spectral state, Module-1 posterior and admitted analog atoms. It can leave a single-graft neighborhood.
+
+Failure locus: pending. the locked conditioning ladder and paired blind comparisons.
