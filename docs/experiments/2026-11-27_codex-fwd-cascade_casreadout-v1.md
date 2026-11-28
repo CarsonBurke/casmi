@@ -3,7 +3,7 @@ date: 2026-11-27
 line: codex-fwd-cascade
 arm: casreadout-v1
 status: completed
-result: "CasReadout-v1 Stage 1+1B PASS SwapGuard: v40_rich_posonly W1 disj .34105 (+.02549 SIG+), NP500/table .62726 (+.0300), perm .09764 / rho .1703 PASS; v40_rich_selfperm_hi W1 disj .34174 (+.02618 SIG+), NP500 .62365, perm .09904 / rho .1640 PASS, H1 .22137 (heavy .11140 +.0314); 50/50 blend W1 disj .34229, NP500 .62362, perm .09650 / rho .1893 PASS, H1 .22428, and beats scalar fwd_ll by +.0062–.0065 when z-fused with E2E on W1 disj & NP500."
+result: "CasReadout-v1 COMPLETE (Stage 1B+1C PASS, Stage 2 dual CLOSED): linear Stage 1B v40_rich_posonly (W1d .34105 +.0255 SIG+, NP500 .62726, perm .09764) + selfperm_hi (H1 .22137, hvy .11140, perm .09904, rho .1640) win standalone (50/50 perm .09650, H1 .22428); Stage 2 dual v4.0+v4.5 closed (all 4 dual arms fail perm .1006-.1025 & hurt H1 .200-.207; independent v4.5 passes perm .09807 but averaging v40+v45 fails perm .103-.105 via shared bias); Stage 1C minor-peak reweighting loses standalone (-.013 to -.027 W1d) due to frozen major-peak SNR dilution YET ro_v40_minor_log_posonly (perm .09987, rho .1639 PASS) is #1 orthogonal to E2E (E2E+minor_log: NP500 .63363 +.0092, H1 .24586 +.0058 over lin_blend; E2E+add_pos_log25 W1d .40799 +.0136), validating DiffFrag end-to-end minor-peak training."
 topics: forward-model, neural-ranker, shortcut-leakage, ranker-gbdt, eval-protocol
 code: scripts/fwd_cascade/export_v4_peaks.py, scripts/fwd_cascade/casreadout.py, tests/test_casreadout.py
 scratch: data/tmp/casreadout_v1_20261127
@@ -77,3 +77,37 @@ scratch: data/tmp/casreadout_v1_20261127
   - Parquets (`bag_id, qid, ik14, fwd_ll, ro_v40_rich_posonly, ro_v40_rich_selfperm_hi, ...`): `w1_oof_readout.parquet`, `np500-table_readout.parquet`, `np500-table_perm_readout.parquet`, `np500-k128_readout.parquet`, `h1-k128_readout.parquet`.
   - 5-fold checkpoints (`81 KB` each): `casreadout_v40_rich_posonly.pt`, `casreadout_v40_rich_selfperm_hi.pt`.
 - **Stage 2 Gate PASSED:** Ready on parent green light to export `Forward-v4.5-hybrid-dag` peaks (`~6.3 min` GPU) and train dual-physics `dual_v40_v45_posonly` + `dual_v40_v45_selfperm_hi` (`~2 min` GPU) targeting `[M+Na]+` and `>=550 Da`.
+
+## 2026-11-27 Stage 2 Dual Falsification (`mlq 27805/27807/27810/27812`) & Stage 1C Minor-Peak Discovery (`mlq 27814`)
+
+### Stage 2 Dual `v4.0 + v4.5-hybrid-dag` — CLOSED (Clean Falsification)
+
+- **Compute:** `v4.5-hybrid-dag` peak export (`mlq 27805`, `444 s`, `3.4 GiB` anon, `4.7 GiB` VRAM, cached at `peaks_v45/`); dual readout fit (`mlq 27807`, `544 s`, `2.3 GiB` anon, `10.1 GiB` VRAM, commit `503fb5df`); stronger L2 control (`mlq 27810`, `136 s`, `2.2 GiB` anon, `10.1 GiB` VRAM, commit `d0b4cff4`); independent `v4.5` causal test (`mlq 27812`, `170 s`).
+- **Results & Mechanism:**
+  - Every joint `dual_v40_v45_*` arm jumped standalone on W1/NP500 (`dual_v40_v45_posonly`: `W1 disj = .35834` `+.0428 SIG+`, `W1 NP = .29864`, `NP500/table = .63976`, `rho = .1589`), **but ALL 4 joint dual arms failed `table_perm <= 0.100` (`.10056`, `.10254`, `.10158`, `.10252`) AND regressed `H1` (`.2000–.2069` vs `v40` `.2162` and `v40_blend` `.2243`)**, because `v4.5` itself has lower `H1` (`.1973`) and exposing cross-model disagreement `(d1, d2, d2-d1)` creates a molecular-topology fingerprint on permuted spectra.
+  - Independent `v4.5` causal test (`mlq 27812`, `stage2_v45indep/`) passed SwapGuard standalone (`v45_posonly`: `W1 disj .34314`, `NP500 .61973`, `perm .09807 PASS`, `H1 .2099`, `H1 Na+ .1643`), yet averaging `0.5 * ro(v4.0) + 0.5 * ro(v4.5)` STILL jumped to `table_perm = .1033–.1049 FAIL` (averaging cancels zero-mean noise while boosting shared NP-vs-synthetic bias by `sqrt(2)`!).
+  - **Decision:** Close Stage 2 dual without promotion; Stage 1B single-model `v4.0` (`dc04ab4c`, ZERO extra Kaggle forward pass!) remains the clean standalone winner.
+
+### Stage 1C Minor-Peak Un-Burying Falsifier (`mlq 27814`, commit `316ce4a6`, `574 s`, `2.4 GiB` anon, `8.0 GiB` VRAM)
+
+- **Hypothesis:** Raw-peak miss autopsy showed near-isomers are separated by `0.1–0.9%` minor peaks (`w_p = 0.001–0.009`) buried `50x–150x` under shared major peaks. Tested replacing linear `w_p` in `CasReadout-v1` with `w**0.35` (`minor_sqrt`), `log1p(w/0.002)` (`minor_log`), and `log1p(w/0.002) / sqrt(reach + 0.05)` (`minor_idf`) + `log(w + 1e-5)` feature on cached `peaks_v40/`.
+
+| Arm (`3,411` params/fold, `peaks_v40/`) | `W1 disj` | `NP500/table` | `table_perm` | `rho` | `H1 all` | `H1 hvy` | `H1 Na+` | `E2E+arm` W1d (`alpha=1`) | `E2E+arm` NP500 | `E2E+arm` H1 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Baseline `fwd_ll` | `.31556` | `.59728` | `.09589` PASS | `.1957` | `.21624` | `.0800` | `.1294` | `.39436` | `.62443` | `.24552` |
+| Stage 1B `lin_blend` (`posonly+selfperm_hi`) | **`.34229`** | `.62362` | **`.09650` PASS** | `.1893` | **`.22428`** | **`.1115`** | `.1392` | `.40706` | `.63202` | `.24011` |
+| `v40_minor_sqrt_posonly` (`w**0.35`) | `.32413` | `.61695` | `.09970` PASS | `.1789` | `.20330` | `.0961` | **`.1462`** | — | — | — |
+| `v40_minor_sqrt_selfperm_hi` | `.31443` | `.61623` | `.10277` FAIL | `.1818` | `.20370` | `.0967` | `.1384` | — | — | — |
+| **`v40_minor_log_posonly`** (`log1p(w/.002)`) | `.32756` | `.62102` | **`.09987` PASS** | **`.1639`** | `.19846` | `.0950` | **`.1460`** | `.40471` | **`.63363`** | **`.24586`** |
+| `v40_minor_log_selfperm_hi` | `.32077` | `.61860` | `.10208` FAIL | `.1762` | `.20280` | `.0960` | `.1383` | — | — | — |
+| `v40_minor_idf_posonly` | `.32481` | `.61638` | `.10066` FAIL | `.1708` | `.21044` | `.0944` | `.1334` | `.40352` | `.62983` | `.24128` |
+| `v40_minor_idf_selfperm_hi` | `.32209` | `.61134` | `.10514` FAIL | `.2088` | `.21150` | `.0925` | `.1327` | — | — | — |
+| `add_pos_log25` (`0.75*pos + 0.25*minor_log`) | `.34218` | `.62684` | **`.09761` PASS** | `.1802` | `.21460` | `.0960` | `.1390` | **`.40799`** | `.62970` | `.23814` |
+| **`add_bl_idf25`** (`0.75*lin_bl + 0.25*idf`) | `.34154` | `.62479` | **`.09587` PASS** | `.1822` | `.21983` | `.1095` | `.1389` | `.40760` | `.63327` | `.24294` |
+
+- **Key Scientific Finding (Standalone vs `E2E` Orthogonality Paradox):**
+  1. **Standalone**, replacing linear `w_p` with `w**0.35` / `log1p` / `idf` drops `-.013 to -.027` W1 disjoint because `w_p` is already `intensity**0.5` and frozen `Forward-v4.0` was trained under linear `w_p` NLL (starving `0.1–0.9%` peaks of gradients while major peaks carry highest SNR).
+  2. **Fused with `E2E` (`alpha = 1.0`, zero fitting)** — where `E2E` ALREADY resolves major backbone peaks — **`ro_v40_minor_log_posonly` (`table_perm = .09987 PASS`, `rho = .1639 PASS`) is the #1 MOST ORTHOGONAL forward feature across ALL arms**, jumping `E2E + minor_log` to **`.63363` NP500/table (`+.00920` over `E2E + fwd_ll`, `+.00161` over `lin_blend`)** AND **`.24586` H1 (`+.00575` over `lin_blend`, the ONLY readout beating `E2E + fwd_ll = .24552` on H1!)**, while additive `0.75*lin + 0.25*minor_log` hits **`.40799` W1 disjoint (`+.01363` over `E2E + fwd_ll`!)**.
+  3. **Actionable Implication:**
+     - **Immediate `Stage2-v5.4` serving asset (ZERO extra forward pass, `243 KB` total):** Give `Stage2-v5.4` BOTH linear (`stage1b/ro_v40_rich_{posonly,selfperm_hi}`) AND minor-peak (`stage1c_minor/ro_v40_minor_log_posonly`) features!
+     - **High-ceiling next architecture (`DiffFrag`):** Directly confirms why frozen `Forward-v4` minor peaks help `E2E` yet suffer `-.015` standalone noise — motivating end-to-end contrastive / minor-peak gradient flow into `Forward-v4` (`DiffFrag`)!

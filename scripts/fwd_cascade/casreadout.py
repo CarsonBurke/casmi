@@ -47,10 +47,20 @@ ARMS = (
     "v40_rich_hitorth",
     "v40_rich_selfperm",
     "v40_rich_selfperm_hi",
+    "v40_minor_sqrt_posonly",
+    "v40_minor_sqrt_selfperm_hi",
+    "v40_minor_log_posonly",
+    "v40_minor_log_selfperm_hi",
+    "v40_minor_idf_posonly",
+    "v40_minor_idf_selfperm_hi",
     "dual_v40_v45_rich",
     "dual_v40_v45_contrast",
     "dual_v40_v45_hitorth",
     "dual_v40_v45_selfperm",
+    "dual_v40_v45_posonly",
+    "dual_v40_v45_posonly_l2",
+    "dual_v40_v45_selfperm_hi",
+    "dual_v40_v45_posperm",
 )
 
 
@@ -111,6 +121,7 @@ def build_peak_features(
     formula_id: torch.Tensor,
     dens2: torch.Tensor | None = None,
     noise2: torch.Tensor | None = None,
+    peak_w: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Build strictly permutation-equivariant per-`(candidate, peak)` features `(B, C, P, F)`."""
     valid_cp = valid[:, :, None] & peak_valid[:, None, :]
@@ -184,11 +195,27 @@ def build_peak_features(
         "v40_rich_hitorth",
         "v40_rich_selfperm",
         "v40_rich_selfperm_hi",
+        "v40_minor_sqrt_posonly",
+        "v40_minor_sqrt_selfperm_hi",
+        "v40_minor_log_posonly",
+        "v40_minor_log_selfperm_hi",
+        "v40_minor_idf_posonly",
+        "v40_minor_idf_selfperm_hi",
         "dual_v40_v45_rich",
         "dual_v40_v45_hitorth",
         "dual_v40_v45_selfperm",
+        "dual_v40_v45_posonly",
+        "dual_v40_v45_posonly_l2",
+        "dual_v40_v45_selfperm_hi",
+        "dual_v40_v45_posperm",
     )
     parts = _model_block(dens, noise, include_abs=include_abs)
+
+    if arm.startswith("v40_minor_"):
+        if peak_w is None:
+            raise ValueError(f"{arm} requires `peak_w` tensor for log(rel_w + 1e-5) feature")
+        log_w = ((torch.log(peak_w.float().clamp_min(0.0) + 1e-5) + 5.0) / 5.0)[:, None, :].expand(-1, dens.shape[1], -1)
+        parts.append(log_w)
 
     if arm.startswith("dual_"):
         if dens2 is None or noise2 is None:
@@ -222,9 +249,19 @@ def feature_dim_for_arm(arm: str) -> int:
         "v40_rich_selfperm_hi",
     ):
         return 11 + 8  # 19
+    if arm.startswith("v40_minor_"):
+        return 11 + 8 + 1  # 20 (+ log(rel_w + 1e-5))
     if arm == "v40_rich_contrast":
         return 9 + 8  # 17
-    if arm in ("dual_v40_v45_rich", "dual_v40_v45_hitorth", "dual_v40_v45_selfperm"):
+    if arm in (
+        "dual_v40_v45_rich",
+        "dual_v40_v45_hitorth",
+        "dual_v40_v45_selfperm",
+        "dual_v40_v45_posonly",
+        "dual_v40_v45_posonly_l2",
+        "dual_v40_v45_selfperm_hi",
+        "dual_v40_v45_posperm",
+    ):
         return 11 + 11 + 2 + 8  # 32
     if arm == "dual_v40_v45_contrast":
         return 9 + 9 + 2 + 8  # 28
@@ -251,8 +288,8 @@ class CasReadoutModel(nn.Module):
         )
         nn.init.zeros_(self.mlp[-1].weight)
         nn.init.zeros_(self.mlp[-1].bias)
-        self.a1 = nn.Parameter(torch.ones(()))
-        self.a2 = nn.Parameter(torch.zeros(()) if not arm.startswith("dual_") else torch.tensor(0.5))
+        self.a1 = nn.Parameter(torch.tensor(0.5 if arm.startswith("dual_") else 1.0))
+        self.a2 = nn.Parameter(torch.tensor(0.5 if arm.startswith("dual_") else 0.0))
 
     def forward(
         self,
@@ -269,11 +306,20 @@ class CasReadoutModel(nn.Module):
         ll2: torch.Tensor | None = None,
     ) -> torch.Tensor:
         x = build_peak_features(
-            self.arm, dens, noise, desc, valid, peak_valid, formula_id, dens2=dens2, noise2=noise2
+            self.arm,
+            dens,
+            noise,
+            desc,
+            valid,
+            peak_valid,
+            formula_id,
+            dens2=dens2,
+            noise2=noise2,
+            peak_w=peak_w,
         )
         corr = self.mlp(x).squeeze(-1).float()
-        # For `posonly` arm, restrict residual to nonnegative credit on finite-hit peaks only (cannot reward sparse fragmenters!)
-        if self.arm.endswith("_posonly"):
+        # For `posonly`/`posperm` arms, restrict residual to nonnegative credit on finite-hit peaks only
+        if self.arm.endswith(("_posonly", "_posonly_l2", "_posperm")):
             sup_any = torch.isfinite(dens) & valid[:, :, None] & peak_valid[:, None, :]
             if dens2 is not None:
                 sup_any = sup_any | (torch.isfinite(dens2) & valid[:, :, None] & peak_valid[:, None, :])
@@ -283,7 +329,24 @@ class CasReadoutModel(nn.Module):
             v_cp = valid[:, :, None].float()
             n_v = v_cp.sum(dim=1, keepdim=True).clamp_min(1.0)
             corr = corr - (corr * v_cp).sum(dim=1, keepdim=True) / n_v
-        corr = corr * peak_w[:, None, :] * peak_valid[:, None, :]
+        pv_f = peak_valid.float()
+        pw = peak_w.float().clamp_min(0.0) * pv_f
+        if self.arm.startswith("v40_minor_"):
+            pw_sum = pw.sum(dim=-1, keepdim=True)
+            if "_minor_sqrt_" in self.arm:
+                u = pw.pow(0.35) * pv_f
+            elif "_minor_log_" in self.arm:
+                u = torch.log1p(pw / 0.002) * pv_f
+            elif "_minor_idf_" in self.arm:
+                sup_cp = torch.isfinite(dens) & valid[:, :, None] & peak_valid[:, None, :]
+                reach_p = sup_cp.float().sum(dim=1) / valid.float().sum(dim=1, keepdim=True).clamp_min(1.0)
+                u = torch.log1p(pw / 0.002) * torch.rsqrt(reach_p + 0.05) * pv_f
+            else:
+                raise ValueError(f"Unknown minor-peak weighting in arm {self.arm!r}")
+            w_eff = u * (pw_sum / u.sum(dim=-1, keepdim=True).clamp_min(1e-8))
+        else:
+            w_eff = pw
+        corr = corr * w_eff[:, None, :]
         base = self.a1.float() * ll1.float()
         if self.arm.startswith("dual_") and ll2 is not None:
             base = base + self.a2.float() * ll2.float()
@@ -552,16 +615,17 @@ def fit_5fold_oof(
     device = w1_table.device
     w_t = torch.as_tensor(weights, device=device, dtype=torch.float32)
     eligible = (w1_table.label & w1_table.valid).any(dim=1).cpu().numpy() & (weights > 0)
-    reg_arm = arm.endswith(("_reg", "_posonly", "_hitorth", "_selfperm", "_selfperm_hi"))
+    reg_arm = arm.endswith(("_reg", "_posonly", "_posonly_l2", "_hitorth", "_selfperm", "_selfperm_hi", "_posperm"))
     arm_epochs = 12 if reg_arm else epochs
     arm_wd = 1e-2 if reg_arm else weight_decay
     models: list[CasReadoutModel] = []
     for f in range(5):
         torch.manual_seed(f)
         model = CasReadoutModel(arm, hidden=hidden).to(device).train()
-        if reg_arm and not arm.startswith("dual_"):
-            # Keep scalar likelihood gauge fixed at 1.0 so residual norm regularization is well-conditioned
+        if reg_arm:
+            # Keep scalar likelihood gauge fixed (1.0 single, 0.5/0.5 dual) so residual/selfperm penalties stay well-conditioned
             model.a1.requires_grad_(False)
+            model.a2.requires_grad_(False)
         opt = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr, weight_decay=arm_wd)
         tr = np.flatnonzero(eligible & (folds != f))
         steps = max(1, arm_epochs * ((len(tr) + batch_queries - 1) // batch_queries))
@@ -581,13 +645,16 @@ def fit_5fold_oof(
                     if arm.startswith("dual_") and "ll2" in b:
                         base_ll = base_ll + model.a2.float() * b["ll2"].float()
                     corr_l2, neg_pen = _anti_sparse_penalty(sc, base_ll, b["dens"], b["valid"], b["peak_valid"])
-                    loss = loss + 0.005 * corr_l2
+                    l2_w = 0.03 if arm.endswith("_l2") else 0.005
+                    loss = loss + l2_w * corr_l2
                     if arm.endswith("_hitorth"):
                         loss = loss + 1.5 * neg_pen
                     elif arm.endswith("_selfperm"):
                         loss = loss + 0.15 * _selfperm_residual_var(model, b, device=device)
                     elif arm.endswith("_selfperm_hi"):
                         loss = loss + 0.50 * _selfperm_residual_var(model, b, device=device)
+                    elif arm.endswith("_posperm"):
+                        loss = loss + 0.25 * _selfperm_residual_var(model, b, device=device)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 2.0)
                 opt.step()
@@ -694,11 +761,12 @@ def run_stage1_ablation(
     h1_neg = np.array([any(str(a).endswith("-") for a in al) for al in h1_adds], dtype=bool)
     h1_fams = np.array([str(h1_qmap[int(q)].get("family", f"h{q}")) for q in t_h1.qids])
 
-    w1_out = t_w1.cands.select("bag_id", "qid", "ik14", "fwd_ll")
-    npt_out = t_npt.cands.select("bag_id", "qid", "ik14", "fwd_ll")
-    npp_out = t_npp.cands.select("bag_id", "qid", "ik14", "fwd_ll")
-    npk_out = t_npk.cands.select("bag_id", "qid", "ik14", "fwd_ll")
-    h1_out = t_h1.cands.select("bag_id", "qid", "ik14", "fwd_ll")
+    base_cols = ["bag_id", "qid", "ik14", "fwd_ll"] + (["fwd_ll2"] if peaks_v45 is not None else [])
+    w1_out = t_w1.cands.select(base_cols)
+    npt_out = t_npt.cands.select(base_cols)
+    npp_out = t_npp.cands.select(base_cols)
+    npk_out = t_npk.cands.select(base_cols)
+    h1_out = t_h1.cands.select(base_cols)
 
     report: dict = {
         "format": FORMAT,
@@ -718,6 +786,29 @@ def run_stage1_ablation(
         },
         "arms": {},
     }
+    if peaks_v45 is not None:
+        for bname, expr in [
+            ("baseline_fwd_ll2", pl.col("fwd_ll2")),
+            ("baseline_blend50", 0.5 * pl.col("fwd_ll") + 0.5 * pl.col("fwd_ll2")),
+        ]:
+            _, rw1 = _bag_mrr(t_w1.cands.with_columns(expr.alias("_b")), "_b")
+            _, rnpt = _bag_mrr(t_npt.cands.with_columns(expr.alias("_b")), "_b")
+            _, rnpp = _bag_mrr(t_npp.cands.with_columns(expr.alias("_b")), "_b")
+            _, rnpk = _bag_mrr(t_npk.cands.with_columns(expr.alias("_b")), "_b")
+            _, rh1 = _bag_mrr(t_h1.cands.with_columns(expr.alias("_b")), "_b")
+            report[bname] = {
+                "w1_strict": round(float(rw1[w1_is_guarded].mean()), 5),
+                "w1_disjoint": round(float(rw1[w1_is_disj].mean()), 5),
+                "w1_np": round(float(rw1[w1_is_guarded & (w1_pools == "np")].mean()), 5)
+                if (w1_is_guarded & (w1_pools == "np")).any()
+                else None,
+                "np500_table": round(float(rnpt.mean()), 5),
+                "np500_table_perm": round(float(rnpp.mean()), 5),
+                "np500_k128": round(float(rnpk.mean()), 5),
+                "h1_all": round(float(rh1.mean()), 5),
+                "h1_heavy": round(float(rh1[h1_heavy].mean()), 5),
+                "h1_na": round(float(rh1[h1_na].mean()), 5) if h1_na.any() else None,
+            }
 
     for arm in arms:
         ta = time.monotonic()
