@@ -6,6 +6,7 @@ import argparse
 import json
 import time
 from dataclasses import replace
+from inspect import getfile
 from pathlib import Path
 
 import numpy as np
@@ -212,7 +213,7 @@ def pool_spectral_readout(panel, rows, spectra, names, counts):
 
 def score(run: Path, audit: Path, inputs: tuple[Path, ...], peaks: dict[str, Path], out: Path, workers: int,
           *, matching: str = "monoisotopic", spectrum_readout: bool = False,
-          endpoint_reader=checked_endpoint) -> None:
+          endpoint_reader=checked_endpoint, model_factory: type[ForwardModel] = ForwardModel) -> None:
     from scripts.forward_v3.peak_features import PeakFeatureSidecar, packed_eval_path
 
     saved, finish = endpoint_reader(run, audit)
@@ -222,7 +223,7 @@ def score(run: Path, audit: Path, inputs: tuple[Path, ...], peaks: dict[str, Pat
     torch.set_float32_matmul_precision("high")
     if not torch.cuda.is_bf16_supported(including_emulation=False):
         raise RuntimeError("native BF16 is required")
-    model = ForwardModel(ForwardConfig(**saved["config"]["model"])).to(device).eval()
+    model = model_factory(ForwardConfig(**saved["config"]["model"])).to(device).eval()
     model.load_state_dict(saved["weights"], strict=True)
     if spectrum_readout and (matching != "monoisotopic" or not model.per_peak_noise):
         raise ValueError("spectrum readout requires the native monoisotopic peak-gate checkpoint")
@@ -242,6 +243,8 @@ def score(run: Path, audit: Path, inputs: tuple[Path, ...], peaks: dict[str, Pat
             "cascade": receipt.file_digest(Path(__file__).resolve().parents[2] / "src/casmi/forward/cascade.py"),
         },
     }
+    if model_factory is not ForwardModel:
+        release["code"]["packed_model"] = receipt.file_digest(Path(getfile(model_factory)))
     if isotope is not None:
         release["code"]["isotopes"] = receipt.file_digest(Path(__file__).with_name("isotopes.py"))
     if spectrum_readout:
