@@ -24,15 +24,17 @@ from scripts.specworld.score_union_physics_v5 import (
     _signed,
     query_views,
 )
-from scripts.specworld.union_spectrum_views import open_v4_slots
+from scripts.specworld.union_spectrum_views import open_np500_archive, open_v4_slots
 
 PLATEAU_SCOPE = "stock_plateau"
+NP500_RAW_SCOPE = "stock_external_np500_raw_fixed"
+NP500_ARCHIVE = Path("tmp/verifier_20261122/np500")
 HELD_SCOPES = {
     "stock_external_h1": ("h1-k128", "h1-k128", "eval-bounded", 154),
     "stock_external_np500": ("np500-k128", "np500-table", "eval-bounded", 500),
     "stock_external_w1_disj": ("w1", "w1", "eval", 1713),
 }
-SCOPES = frozenset(HELD_SCOPES) | {PLATEAU_SCOPE}
+SCOPES = frozenset(HELD_SCOPES) | {PLATEAU_SCOPE, NP500_RAW_SCOPE}
 SELECTION_SHA = "76ce72fced1fbc54cb354f5b00829e66c1119f15bcf216f3ecd23d07b0f2999f"
 QUERY_EXPORT_SHA = "db0ca1451566ebff55b4de50a588442232125cb5dae781102bd206ea0b4b393e"
 STOCK_RELEASES = {
@@ -113,8 +115,28 @@ def _query_stamps(raw: Path, stamps: dict) -> None:
             raise ValueError("signed label-free raw acquisition store changed")
 
 
+def np500_raw_bags(data: Path, right: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
+    """Map fixed right owners to the official raw donor bags and retain ragged widths."""
+    root = check_unsealed(data / NP500_ARCHIVE)
+    wrong, binding = open_np500_archive(root)
+    right = right.select("qid", "spectra").sort("qid")
+    signed_right = check_unsealed(root / "table/queries.parquet")
+    if (receipt.file_digest(signed_right) != binding["inputs"]["right"]
+            or not pl.read_parquet(signed_right, columns=right.columns).cast(right.schema).sort("qid").equals(right)):
+        raise ValueError("NP500 fixed raw replay requires the official signed right acquisitions")
+    wrong = wrong.select(right.columns).cast(right.schema).sort("qid")
+    scans = wrong["spectra"].explode(empty_as_null=False)
+    if (not wrong["qid"].equals(right["qid"]) or wrong["spectra"].null_count() or scans.null_count()
+            or scans.min() < 0 or wrong.filter((pl.col("spectra").list.len() == 0)
+                                               | (pl.col("spectra").list.n_unique()
+                                                  != pl.col("spectra").list.len())).height):
+        raise ValueError("malformed signed NP500 donor acquisition bag")
+    return wrong, binding
+
+
 def _external(data: Path, scope: str, release: Path, stock: dict, vocab: tuple[str, ...]) -> PhysicalSource:
-    panel, peak_panel, stage_group, count = HELD_SCOPES[scope]
+    raw_fixed = scope == NP500_RAW_SCOPE
+    panel, peak_panel, stage_group, count = HELD_SCOPES["stock_external_np500" if raw_fixed else scope]
     query_manifest = _pinned(data / H1_QUERY_ROOT / "manifest.json", QUERY_EXPORT_SHA)
     query_export = json.loads(query_manifest.read_text())
     recipient = query_export["panels"][panel]
@@ -145,12 +167,15 @@ def _external(data: Path, scope: str, release: Path, stock: dict, vocab: tuple[s
     archived = check_unsealed(stage.parent / "bags.parquet")
     bags = _exact_external_bags(pl.read_parquet(queries, columns=fields),
                                 pl.read_parquet(archived, columns=fields), count)
-    return PhysicalSource(query_views(bags, None), bags, None, None, PackedSpectra.load(path),
-                          PeakFeatureSidecar.open(peaks.parent, path), {
-                              "recipients": _ref(query_manifest), "queries": _ref(queries),
-                              "replay": _ref(marker), "stage": _ref(stage),
-                              "spectra": stage_data["spectra_stamps"],
-                          })
+    sources = {"recipients": _ref(query_manifest), "queries": _ref(queries), "replay": _ref(marker),
+               "stage": _ref(stage), "spectra": stage_data["spectra_stamps"]}
+    if raw_fixed:
+        bags, sources["raw_permutation"] = np500_raw_bags(data, bags)
+        views = bags.select("qid", right=pl.col("spectra").list.sort())
+    else:
+        views = query_views(bags, None)
+    return PhysicalSource(views, bags, None, None, PackedSpectra.load(path),
+                          PeakFeatureSidecar.open(peaks.parent, path), sources)
 
 
 def _plateau_veto(fit: pl.DataFrame, reserve: pl.DataFrame, scans: np.ndarray, copy_veto: np.ndarray,

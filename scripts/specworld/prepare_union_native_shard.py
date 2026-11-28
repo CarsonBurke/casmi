@@ -24,7 +24,8 @@ from scripts.specworld.score_union_physics_v5 import DRAWING, KEY, _exact_drawin
 PRODUCERS = {"physics-v5": "physics-v5", "forward-v4.0": "forward-v4"}
 MAX_TERMS = 500_000
 STOCK_PANELS = {"stock_plateau": "plateau-reserve", "stock_external_h1": "h1-k128",
-                "stock_external_np500": "np500-k128", "stock_external_w1_disj": "w1"}
+                "stock_external_np500": "np500-k128", "stock_external_np500_raw_fixed": "np500-k128",
+                "stock_external_w1_disj": "w1"}
 
 
 def _nomination(root: Path, number: int, cap: int, inputs: Inputs):
@@ -81,6 +82,7 @@ def _pair_terms(physical: pl.DataFrame, slate: pl.DataFrame, slots: pl.DataFrame
 
 def _stock(root: Path, nomination: Path, cap: int, inputs: Inputs, scope: str):
     from scripts.specworld.held_formula_top3 import POLICY, SLATE_FORMAT
+    from scripts.specworld.union_native_stock import NP500_RAW_SCOPE, np500_raw_bags
     from scripts.specworld.union_spectrum_views import open_v4_slots
 
     path = inputs.bind(nomination / "manifest.json")
@@ -102,6 +104,9 @@ def _stock(root: Path, nomination: Path, cap: int, inputs: Inputs, scope: str):
         path = inputs.bind(root / "formula-recipients/fold4.parquet", spectra["queries"])
         if not pl.read_parquet(path).equals(phys):
             raise ValueError("stock plateau issued a different first physical scan view")
+    elif scope == NP500_RAW_SCOPE:
+        phys, donor = np500_raw_bags(root.parent.parent, phys)
+        spectra = {**spectra, "raw_permutation": donor}
     scoring = [(Path(name), digest) for name, digest in manifest["inputs"].items() if name.endswith("/nomination.json")]
     if len(scoring) != 1:
         raise ValueError("the stock slate must bind exactly one source score receipt")

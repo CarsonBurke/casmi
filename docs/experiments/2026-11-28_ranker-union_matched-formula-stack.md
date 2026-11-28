@@ -720,3 +720,116 @@ on the actual subset. The four-fold epoch requirement is measured
 only after the full V4 pack.
 
 The pack is queued as 28920 and the first plateau fit as 28921.
+
+Complete the stock right Top3 K128 inputs on W1 and NP500. The
+sealed W1 donor-disjoint slate contains 203,733 exact rows and
+514,496 right drawing/acquisition terms across 1,713 owners. NP500
+has 49,763 rows and 331,815 terms across 500 owners. H1's stock
+likelihood scores are already sealed. Prepare W1 and NP500 with
+the signed held scope and shared fragment store. Predict 30–230
+CPU-s and .9–2.3 GiB anonymous, with a floor of 15 CPU-s for reading,
+joining and writing the fragment mapping. Allow 185 wall seconds,
+two CPUs and a 3.75 GiB cap.
+
+The two held panels total 846,311 right terms per producer. The
+native paired pilot projects about 190 scoped wall seconds and
+55 useful GPU-s for both likelihood engines, before first touch.
+Declare 370 wall seconds, two CPUs, a 5.5 GiB queue host cap,
+4.5 GiB GPU-scope host cap and 3 GiB VRAM. W1's masked catalogue
+truths cannot re-enter during physical scoring.
+
+CPU 28923 sealed both stock preparations using 36.71 and 65.46
+CPU-s for NP500 and W1, respectively. Peak anonymous was 2.17 GiB.
+GPU 28924 scores them. The new held feature exporter checked all
+15,639 previously scored H1 drawings against the exact stock
+receipts, preserving the 154-owner roster.
+
+For the second serving policy, append the first legacy formula's
+V7 K128 lane to the intact picker Top3 K128 slate. Preserve the
+Top3 drawing on a shared metric key and retain each added
+drawing's actual lane rank, stock V7 likelihood, and full-window
+picker rank and posterior when available. This permits up to
+256 distinct keys. These are the same producer channels used
+in the first policy. Fit only on the Top3 training tapes.
+
+The held proposal read recovered 19 additional H1 truths and
+73 additional W1 donor-disjoint truths; all 739 W1 C3 catalogue
+exclusions held. H1 recall moved .584→.708, paired delta .123
+[.065,.191]. W1 moved .454→.497, delta .043 [.033,.053].
+W1 class-weighted recall moved .488→.541, delta .053 [.038,.069].
+Chemistry-weighted recall moved .621→.674, delta .053 [.035,.074].
+The additional widths are 2,344 H1 and 40,809 W1 exact rows.
+See the paired 5,000-family bootstrap in
+`matched-formula-stack/held/{h1-k128,w1}/legacy-delta-proposal.json`.
+The NP500 result requires a label-free legacy nomination receipt.
+
+Score only the appended rows and reuse the first policy's stock
+features on every shared drawing. The H1 and W1 increments have
+29,148 and 97,738 physical right terms. Native bridge prep has
+about a 4 CPU-s warm floor. Predict 10–65 CPU-s, 1.2–2.3 GiB
+anonymous and at most 95 wall seconds, two CPUs and 3.5 GiB host
+cap. Score the two native engines in about 28 scaled wall seconds
+plus four first touches. Predict 9–15 useful GPU-s, 50–110 CPU-s,
+2.3 GiB anonymous and 2.3 GiB VRAM. Allow 160 wall seconds, two
+CPUs, 4.75 GiB queue host cap, 3.75 GiB GPU-scope host cap and
+3 GiB VRAM. The output supports the paired ranker read once the
+four-fold checkpoint seals.
+
+GPU 28924 hit the 370-second two-panel limit after sealing both
+NP500 producers and all W1 Physics scores. W1 Forward's first
+499,900-term count is sealed and its score is incomplete. The
+shared lease peaked at 2.9 GiB anonymous and 3.6 GiB VRAM.
+Resume W1 Forward from the signed count, followed by its
+14,596-term tail. Feeder work is forecast at 35–130 CPU-s,
+device work at 28–50 GPU-s and total wall at 105–190 seconds
+including model and graph cold start. Allow 230 seconds, two
+CPUs, 5.5 GiB queue host, 4.5 GiB GPU-scope host and 4 GiB VRAM.
+The append preparation 28926 sealed both increments. Its
+original dependent lease 28927 skipped. Use a 250-second ceiling
+for the replacement to account for the four measured cold
+starts under contention.
+
+Resume job is 28928 and append scoring is 28929.
+
+Build the two NP500 SwapGuard inputs with the archived official
+raw donor assignment. The independently nominated perm slate
+can reuse the exact donor's stock right feature rows because the
+served raw bags are byte-bound to the archive. The fixed-slate
+rho instead needs all 49,763 unchanged right drawings with
+337,844 raw donor terms per native producer. Keep the recipient's
+three unchanged blind V7 formula prompts, feed donor spectra and
+archived permutation analogue context, and use the original donor
+formula posterior where a fixed lane is in its measured window.
+Absent formula evidence stays null. For the V7 ordinal alone,
+give absent lanes zero allocation mass when a lane is supported
+and use equal masses and lexical tie-breaks otherwise. Record
+the fixed-slate estimate separately from a recipient-conditioned
+or an independently shuffled control.
+
+Prepare the exact raw native and V7 requests in 6–40 CPU-s
+(4 CPU-s floor), up to 2 GiB anonymous, two CPUs, cap 3.5 GiB and
+70 wall seconds. The full raw fixed replay adds roughly 180
+GPU-lease seconds before cold-start variance. Allow 300 seconds
+for both native producers and the stock V7 encoder, expect 45–100
+useful GPU-s and 120–300 CPU-s, 3.2 GiB anonymous and 3.6 GiB VRAM.
+Use the existing pinned stock endpoints under 5.5 GiB queue host,
+4.5 GiB GPU-scope host and 4 GiB VRAM.
+
+CPU 28932 sealed those 49,763 drawings, 337,844 terms and 1,437
+formula lanes. The old NP500 raw archive uses qid as the bag alias.
+Its qids and signed scans match the served physical donor assignment
+despite that alias differing from some held K128 bag IDs. Native
+replay permits reuse of a signed donor bag across recipients and
+retains unique scans within each bag. The 3,618 assignments address
+2,796 distinct acquisitions. GPU 28933 is queued for the sealed
+inputs. A full independent shuffle uses a fixed label-free cycle of
+all 500 raw bags and includes queries with empty donated output.
+
+After the resumed first arm and the append scores seal, assemble
+the five held feature tapes and both exact unions. Reuse scored
+Top3 rows and preserve append provenance in the analysis tape.
+For the fixed NP500 permutation export, count out-of-window
+formula features as missing and retain the held metric keys and
+drawings. Expect 12–85 CPU-s (floor 5) and 0.8–2 GiB anonymous
+for each of the two assembly stages, two CPUs, a 3 GiB cap,
+and 95 wall seconds.
