@@ -168,3 +168,32 @@ self-KV tensors cost about 0.63 GiB versus 5.06 GiB for width64. Keep a
 margin for grouped cross-KV, capture and model state and use 4.5 GiB host
 and 8 GiB VRAM. Cancel the superseded 9/11 GiB reservation 29358 before
 admission. The sampling budget and 11-minute limit stay fixed.
+
+### Plateau tranches and blind qualification
+
+When the warm profiles pass, size each GPU reservation from their
+measured peaks. Amortize a warm load over one or two complete V4 passes
+per spectral tranche and resume the exact owner cursor. The estimated
+floor of two passes is about 3.8 PFLOP for decoder-token projections,
+with the previously registered encoder, attention and optimizer costs.
+The 36M-token prior trajectory has a roughly 6.3 PFLOP projection floor.
+The 12M checkpoint comes from the same trajectory in each population.
+Use the profile wall and shape schedule to bound each attempt. Continue
+supervised arms while held likelihood improves. At 32 complete passes
+without plateau, leave the run unqualified and diagnose its curve.
+
+Time strict decoding on the same admitted 410+204 queries. Use the
+clean-baseline receipt for its fixed encoder, retrieval and projection
+cost and measure strict grammar overhead in the generated comparison.
+Allow additional headroom for its batched graph state. All five
+plateau checkpoints are chosen before any truth-key join. Likewise
+freeze the shared five-epoch endpoints and read them at matching budgets.
+
+A run controller in this experiment's scratch directory waits for the
+profile receipts, then submits priority-two tranches through the same
+admission queue. The first four-budget issuance has at most 589,440
+draws to sort and four adaptive frontiers per query. The previous
+clean Writer projected 7,800 CPU-s for 1.21M draws and one frontier
+per query. Scale by the fixed prefix and score-frontier work, allowing
+2,200–4,700 CPU-s, up to 4 GiB anonymous memory and a 1,800 s cap
+at four granted CPUs. Retain and reuse the shared metric-key cache.
