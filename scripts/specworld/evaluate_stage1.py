@@ -65,18 +65,10 @@ def _fill_catalogue(rows, atom_off, atom, bond_off, bond, bond_type, feat, code,
             code[i, v, u] += kind
 
 
-class Catalogue:
+class FormulaCatalogue:
     def __init__(self, inputs):
         self.store = IsomerStore.open(unmasked=True)
-        cache = graph_cache()
-        meta = json.loads(inputs.bind(cache.root / "database.json").read_text())
         inputs.bind(self.store.path / "meta.json")
-        if meta["store_build"] != self.store.meta["build"]:
-            raise ValueError("drawn graph cache and isomer store disagree on row ordinals")
-        self.graph = cache.columns()
-        self.atoms = self.graph["atom_off"]
-        if len(self.atoms) <= len(self.store):
-            raise ValueError("drawn graph cache does not cover the catalogue")
 
     def identities(self, group):
         # Representatives are first, then alternate drawings. The store's
@@ -95,6 +87,19 @@ class Catalogue:
             np.minimum.at(canonical, ident[known], first[inverse])
             ident = canonical[ident]
         return ident
+
+
+class Catalogue(FormulaCatalogue):
+    def __init__(self, inputs):
+        super().__init__(inputs)
+        cache = graph_cache()
+        meta = json.loads(inputs.bind(cache.root / "database.json").read_text())
+        if meta["store_build"] != self.store.meta["build"]:
+            raise ValueError("drawn graph cache and isomer store disagree on row ordinals")
+        self.graph = cache.columns()
+        self.atoms = self.graph["atom_off"]
+        if len(self.atoms) <= len(self.store):
+            raise ValueError("drawn graph cache does not cover the catalogue")
 
     def slots(self, model, group, chunk=192):
         rows = np.arange(group.start, group.stop)

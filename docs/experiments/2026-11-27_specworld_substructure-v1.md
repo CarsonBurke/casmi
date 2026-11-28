@@ -24,3 +24,9 @@ Judge the 8,261,601-drawing true-formula read against Core v1, with W1 donor-dis
 ### Compute
 
 A 64-owner batch with 120 active peaks per owner and four 256-wide layers has about 148 GFLOP of training trunk work, including the two adjoints, before padding and the posterior heads. Three traversals require roughly 1.7 PFLOP (17 GPU-s at 100 effective BF16 TFLOP/s). Measure 48 real signed batches using the published shape and role schedule to size the full queue job. Packed owner targets occupy 61.5 MB, and peaks and donors stream in bounded batches. The fit profile allowance is 6 min, 4G host and 4 GiB device including compile variance.
+
+### Signed profile and full admission
+
+Job 28182 completed 48 real updates and 3,072 owner visits, including 1,748 with valid analogs. It measured 55.2 s wall including compile, 72.1 CPU-s, 2.15 GiB anon and 1.43 GiB device. Logged steady stages span roughly 15–29 ms wall and 7–12 ms device, with rated trunk work up to 220 GFLOP/update. The full fit adds EMA, the last partial batch and 304 fit-only calibration/audit batches. Budget 3.5G host and 2.5 GiB device, with a 15-minute limit covering the forecast 300–550 wall-s and recompilation variability.
+
+The formula scorer reads 8.26M × 256 packed bytes (2.12 GB lower-bound read), then expands bits on-device and performs FP32 score matmuls. Two analog lanes over roughly 10.06M per-query drawings require about 82 GFLOP of score math. Allow six minutes including signed roster joins, array I/O and spectrum trunk passes. Predict less than 3 GiB anon and 1.5 GiB device. Run held evaluation only if the fixed fit artifact writes successfully.
