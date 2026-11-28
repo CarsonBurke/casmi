@@ -296,6 +296,20 @@ def test_compact_cell_read_matches_full_native_prefix(explain):
         r(*inputs, read=True, cell_limits=limits)
 
 
+@pytest.mark.parametrize("explain", [0.0, 0.4, 1.0])
+def test_tiled_edge_read_keeps_peak_and_padding_semantics(monkeypatch, explain):
+    import casmi.omni.readout as readout
+
+    c = case(explain=explain, pad_edges=512)
+    r = perturbed().eval()
+    inputs = c.s, c.q, c.e, c.batch, c.v, c.shape, c.u
+    with torch.inference_mode():
+        expected, _ = r(*inputs, read=True)
+        monkeypatch.setattr(readout, "_READOUT_EDGE_TILE", 11)
+        actual, _ = r(*inputs, read=True)
+    torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)
+
+
 def test_a_cells_logit_reads_only_its_own_edges_rows_and_peaks():
     c = case(5)
     r = perturbed(5)

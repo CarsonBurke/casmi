@@ -295,3 +295,15 @@ release code and weights on the same 24-query cohort to match shape and
 isolate numerical drift. Predict 100–250 GPU s, 4 GiB anon and 11 GiB
 reserve. The GPU floor remains 39,808 paired candidate–scan reads shared
 by both heads. Neither test uses answer labels.
+
+### Bound the Omni edge readout
+
+28723 passed both earlier memory faults and hit the 13 GiB cap in the
+Omni readout. A dense edge gather requested 1,024 MiB with 12.57 GiB
+allocated (173.6 s). Tile the edge MLP and reduce complete peak groups
+with the original reduction block alignment. The real edge, candidate and
+peak supports stay intact. Padding edges never reach the reduction.
+Train/compiled execution retains its existing dense route. Predict a
+reduction of more than 2 GiB on the peak read, owing to the bounded
+gathers and one-hot edge input. CPU fixture minimum is three paired
+small edge reductions and 0 GPU s. Predict under 12 CPU s and 1 GiB anon.

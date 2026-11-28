@@ -72,6 +72,7 @@ mean at 0, and `list_post`'s shuffled read logs how large it is on read lists.
 
 from __future__ import annotations
 
+from itertools import pairwise
 from typing import NamedTuple
 
 import torch
@@ -80,6 +81,7 @@ from torch import nn
 
 from casmi.forward.data import ITEMS
 from casmi.forward.model import NOISE_GATE_BOUND
+from casmi.kernels.gather import _BLOCK as _SEGMENT_BLOCK
 from casmi.kernels.gather import gather, segment_pool
 from casmi.omni.contracts import EdgeTable, EmissionOut, OmniShape, QueryOut, StructureOut, Units
 
@@ -92,6 +94,7 @@ LIST_Q = 8  # R_list's projection of q_p
 LIST_PEAK = 4 + LIST_Q  # a peak's own terms in R_list: gate, logsigmoid(+-gate), log weight; the q_p projection
 LIST_IN = 5 + LIST_PEAK  # explained, L_p, reach, rel, rank; the peak's own terms
 LIST_HIDDEN = 32
+_READOUT_EDGE_TILE = 1 << 18
 
 
 def _amax(x: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.Tensor:
@@ -373,6 +376,44 @@ class Readout(nn.Module):
     def _drop_attn_bias(state, prefix, *_):
         state.pop(prefix + "attn.bias", None)
 
+    def _edge_messages(self, t: EdgeTable, rp: Responsibilities, pu: torch.Tensor, a_row: torch.Tensor,
+                       a_q: torch.Tensor, rows: slice) -> torch.Tensor:
+        real = rp.real[rows]
+
+        def mask(x):
+            return torch.where(real, x[rows].float(), 0.0)
+
+        ls, dmz = mask(t.log_share).clamp(min=LOG_SHARE_MIN), mask(t.dmz).clamp(-DMZ_MAX, DMZ_MAX)
+        scal = torch.stack([ls / 10, dmz / 3, dmz**2 / 9, (mask(t.ppm) / 10).clamp(-5, 5),
+                            mask(t.gate) / NOISE_GATE_BOUND, (rp.lam[rows] / 10).clamp(min=-10.0)], -1)
+        kind = F.one_hot(torch.where(real, t.iso[rows].clamp(0, ISO_ORDERS - 1) * ITEMS
+                                     + t.col[rows].clamp(0, ITEMS - 1), 0), ISO_ORDERS * ITEMS)
+        pre = (gather(a_row, torch.where(real, t.table_row[rows], 0)) + gather(a_q, pu[rp.peak[rows]])
+               + self.edge_in(torch.cat([scal, kind.to(scal.dtype)], -1)))
+        return F.gelu(self.edge_mix(F.gelu(pre))).float()
+
+    def _tiled_edge_pool(self, t: EdgeTable, rp: Responsibilities, pu: torch.Tensor, a_row: torch.Tensor,
+                         a_q: torch.Tensor, peaks: int) -> torch.Tensor:
+        """Pool complete peak segments while keeping only one tile of hidden edge states."""
+        candidate_cuts = torch.arange(_READOUT_EDGE_TILE, len(rp.dead), _READOUT_EDGE_TILE, device=rp.dead.device)
+        peak_cuts = torch.cat((rp.dead.new_zeros(1), rp.dead[candidate_cuts], rp.dead.new_full((1,), peaks)))
+        edge_cuts = torch.searchsorted(rp.dead, peak_cuts)
+        cuts = torch.stack((edge_cuts, peak_cuts), -1).cpu().tolist()
+        pooled = torch.zeros((peaks, self.d), dtype=torch.float32, device=rp.dead.device)
+        for (start, peak_start), (stop, peak_stop) in pairwise(cuts):
+            if start == stop:
+                continue
+            rows = slice(start, stop)
+            x = rp.pi[rows, None] * self._edge_messages(t, rp, pu, a_row, a_q, rows)
+            idx = rp.dead[rows] - peak_start
+            # Align to the original reduction blocks so a tile keeps the same accumulation order.
+            prefix = start % _SEGMENT_BLOCK
+            if prefix:
+                x = F.pad(x, (0, 0, prefix, 0))
+                idx = F.pad(idx, (prefix, 0), value=-1)
+            pooled[peak_start:peak_stop] = segment_pool(x, idx, peak_stop - peak_start, presorted=True)
+        return pooled
+
     def forward(self, s: StructureOut, q: QueryOut | None, e: EmissionOut, batch: dict[str, torch.Tensor],
                 v: dict[str, torch.Tensor], shape: OmniShape, u: Units | None,
                 read: bool = False, *, cell_limits: tuple[int, int] | None = None,
@@ -418,21 +459,17 @@ class Readout(nn.Module):
 
         # Edges: their responsibilities within their peaks and their hidden states.
         rp = responsibilities(t, P, T)
-        real = rp.real
-        mask = lambda x: torch.where(real, x.float(), 0.0)  # noqa: E731
-        ls, dmz = mask(t.log_share).clamp(min=LOG_SHARE_MIN), mask(t.dmz).clamp(-DMZ_MAX, DMZ_MAX)
-        scal = torch.stack([ls / 10, dmz / 3, dmz**2 / 9, (mask(t.ppm) / 10).clamp(-5, 5),
-                            mask(t.gate) / NOISE_GATE_BOUND, (rp.lam / 10).clamp(min=-10.0)], -1)
-        kind = F.one_hot(torch.where(real, t.iso.clamp(0, ISO_ORDERS - 1) * ITEMS + t.col.clamp(0, ITEMS - 1), 0),
-                         ISO_ORDERS * ITEMS)
         a_row = self.edge_row(s.row_state)  # once per table row, then gathered
         a_q = self.edge_q(q.state)  # once per distinct peak
-        pre = (gather(a_row, torch.where(real, t.table_row, 0)) + gather(a_q, pu[rp.peak])
-               + self.edge_in(torch.cat([scal, kind.to(scal.dtype)], -1)))
-        h = F.gelu(self.edge_mix(F.gelu(pre))).float()
+        if read and len(rp.dead) > 4 * _READOUT_EDGE_TILE and not (
+            torch.is_grad_enabled() or torch.compiler.is_compiling()
+        ):
+            m = self._tiled_edge_pool(t, rp, pu, a_row, a_q, P)
+        else:
+            h = self._edge_messages(t, rp, pu, a_row, a_q, slice(None))
+            m = segment_pool(rp.pi[:, None] * h, rp.dead, P, presorted=True)
 
         # Instance peaks: the responsibility-weighted message, the peak's scalars, its state.
-        m = segment_pool(rp.pi[:, None] * h, rp.dead, P, presorted=True)
         has = rp.n_edges > 0
         gate = gather(q.gate.float()[:, None], pu)[:, 0]
         # Padding instance peaks read the dummy instance S - 1.
