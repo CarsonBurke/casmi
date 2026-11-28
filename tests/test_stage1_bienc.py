@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -11,7 +12,13 @@ import torch.nn.functional as F
 from casmi.inverse.data import FingerprintStore
 from casmi.molgraph import GraphStore, encode
 from casmi.spectra import MAX_CE_VALUES
-from casmi.treecross.bienc import BiEncModelConfig, Stage1BiEncoder, compute_bienc_loss, pack_bienc_molecules
+from casmi.treecross.bienc import (
+    BiEncModelConfig,
+    GpuFpStore,
+    Stage1BiEncoder,
+    compute_bienc_loss,
+    pack_bienc_molecules,
+)
 from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer
 
 
@@ -217,3 +224,22 @@ def test_key_collision_masking_and_perm_penalty() -> None:
         w_perm=0.1,
     )
     assert m_perm["l_perm"] > 10.0 and m_perm["perm_margin"] > 0.5, m_perm
+
+
+def test_gpu_fp_store_gather_parity(tmp_path: Path) -> None:
+    idx = np.array([1, 40000, 65000, 7, 12, 300, 999], dtype=np.uint16)
+    val = np.array([1, 5, 2, 3, 1, 9, 4], dtype=np.uint8)
+    off = np.array([0, 3, 3, 5, 7], dtype=np.int64)
+    np.save(tmp_path / "idx.npy", idx)
+    np.save(tmp_path / "val.npy", val)
+    np.save(tmp_path / "off.npy", off)
+
+    gfp = GpuFpStore(tmp_path, torch.device("cpu"), chunk_elems=3)
+    fps = FingerprintStore.load(tmp_path)
+    uids = np.array([3, 1, 0, 2], dtype=np.int64)
+    gi, gv, gr = gfp.gather(torch.from_numpy(uids))
+    part = fps.take(uids)
+    ref_r = np.repeat(np.arange(len(uids), dtype=np.int64), np.diff(part.off))
+    assert torch.equal(gi, torch.from_numpy(part.idx.astype(np.int64)))
+    assert torch.equal(gv, torch.from_numpy(part.val))
+    assert torch.equal(gr, torch.from_numpy(ref_r))
