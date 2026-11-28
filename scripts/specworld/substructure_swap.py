@@ -31,7 +31,7 @@ from scripts.specworld.evaluate_stage1 import (
 )
 from scripts.specworld.evaluate_substructure_families import catalogue_extra
 from scripts.specworld.evaluate_substructure_v2 import lookup_queries, packed_score
-from scripts.specworld.null_standardize import covariance, quadratic_variance
+from scripts.specworld.null_standardize import quadratic_variance
 from scripts.specworld.pack_substructure_v2 import CAL_FIT
 from scripts.specworld.substructure_families import (
     BITS,
@@ -106,23 +106,31 @@ def fit_controls(checkpoint, pack, extra_targets):
     signed = torch.where(swap >= 0)[0]
     train_n = int((signed < CAL_FIT).sum())
     objective = torch.compile(lambda o, v, d: score_logits(model, bank, o, v, d), fullgraph=True)
-    right, wrong, real_x, swap_x = [], [], [], []
+    r = torch.empty((len(signed), BITS), dtype=torch.float32, device="cuda")
+    w = torch.empty_like(r)
+    rx = wx = None
     for start in range(0, len(signed), 192):
+        stop = min(start + 192, len(signed))
         i = signed[torch.arange(start, start + 192, device="cuda").clamp_max(len(signed) - 1)]
         j = swap[i].long()
         with torch.autocast("cuda", dtype=torch.bfloat16):
             _, a, ax = objective(owners[i], views[i], donors[i])
             _, b, bx = objective(owners[i], views[j], donors[j])
-        for dst, value in zip((right, wrong, real_x, swap_x), (a, b, ax, bx), strict=True):
-            dst.append(value)
-    r, w, rx, wx = (torch.cat(p)[:len(signed)] for p in (right, wrong, real_x, swap_x))
+        if rx is None:
+            rx = ax.new_empty((len(signed), ax.size(1)))
+            wx = torch.empty_like(rx)
+        for dst, value in zip((r, w, rx, wx), (a, b, ax, bx), strict=True):
+            dst[start:stop] = value[:stop - start]
     x = wx[:train_n].double()
     ridge = torch.eye(x.size(1), dtype=x.dtype, device=x.device) * 2
     ridge[0, 0] = 0
     coef = torch.linalg.solve(x.T @ x + ridge, x.T @ w[:train_n].double()).float()
-    r, w = r - rx @ coef, w - wx @ coef
-    mu, cov = covariance(w[:train_n])
-    r, w = r - mu, w - mu
+    r.addmm_(rx, coef, alpha=-1)
+    w.addmm_(wx, coef, alpha=-1)
+    mu = w[:train_n].mean(0)
+    r.sub_(mu)
+    w.sub_(mu)
+    cov = (w[:train_n].T @ w[:train_n]).div_(train_n)
     modes, eigen, residual = shared_modes(r[:train_n], w[:train_n], max(MODES))
     if eigen[-1] <= 0:
         raise ValueError("fewer than 32 positive shared fit modes")
@@ -317,6 +325,7 @@ def run(args):
     if json.loads((args.encoded / "encode.json").read_text())["checkpoint"] != payload:
         raise ValueError("held weights belong to another checkpoint")
     coef, mean, cov, basis, eps, audit = fit_controls(args.checkpoint, args.pack, args.extra_targets)
+    torch.cuda.empty_cache()
     meta = json.loads((args.pack / "pack.json").read_text())
     tape, index, weights = frozen_weights(args.prep, args.encoded, len(meta["vocab"]), coef, mean, basis,
                                           whole=args.whole)
