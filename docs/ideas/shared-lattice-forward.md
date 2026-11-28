@@ -116,3 +116,13 @@ scoring rival on average. [One-fit record](../experiments/2026-11-28_specworld_p
 Failure locus: unexplained. Improving average structure discrimination
 left the strongest wrong candidates competitive. The joint design
 does not isolate the effects of reachability and rank supervision.
+
+### 2026-11-28: Highest-scoring rivals change after the joint fit
+
+On 1,089 competitive W1 losses, v7's highest rival is the v6 highest
+rival 8.36% of the time and in v6's top five 26.08%. Forward-v4.0
+rejects that v7 rival in 83.10% of the cases. [Fixed-slate audit](../experiments/2026-11-28_specworld_lattice-hard-rivals.md)
+
+Failure locus: unexplained. The current scoring errors move among
+same-formula candidates. W1 observations and archived score order do
+not identify the missing bond or atom evidence.

@@ -256,3 +256,13 @@ right-spectrum panels remain below Forward-v4.0.
 
 Failure locus: unexplained. Same-formula separation increased, but
 high-scoring decoys and permutation MRR still restrict standalone use.
+
+### 2026-11-28: Physically scored hard rivals on W1
+
+Forward-v4.0 rejects 83.10% of the highest-scoring v7 rivals that
+outrank truth, while it strictly wins 31.86% of those full bags.
+Only 8.36% of the v7 highest rivals led v6.
+[Fixed-slate audit](../experiments/2026-11-28_specworld_lattice-hard-rivals.md)
+
+Failure locus: unexplained. Same-formula hard negatives from a frozen
+earlier lattice would miss most of the new errors.
