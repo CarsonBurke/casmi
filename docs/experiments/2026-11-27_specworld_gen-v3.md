@@ -2,7 +2,7 @@
 date: 2026-11-27
 line: specworld
 arm: gen-v3
-status: planned
+status: running
 result: unknown
 topics: generation, architecture, training-recipe, writer, eval-protocol
 scratch: data/tmp/specworld_gen_v3_20261127
@@ -83,3 +83,11 @@ Job 28328 verified exact label support for all 236,586 fit, 967 selection and 2,
 Job `28330` finished all 24 passes (29,064 updates) and wrote the frozen EMA and receipt in `data/tmp/specworld_gen_v3_20261127/posterior-fit/`. Calibration-role BCE declined from 0.079450 after one pass to 0.058997 at pass 24. The last three BCE values were 0.059285, 0.059116 and 0.058997, so the registered plateau criterion remained unmet at the cap. The independent 1,024-key resident-view audit moved from 0.058452 to 0.058380 BCE and from 0.014899 to 0.014892 Brier under affine logit calibration (scale 0.953307, bias −0.044090). Audit preprocessing used packed float32 m/z and float16 square-root weights, sorted to the 48-peak cap. Live collation uses raw float64 m/z and float32 intensities with a partial selection at the same cap. The audit covers the packed view.
 
 Timed replays averaged 15.983 ms wall and 15.983 ms CUDA per update across passes (range 10.551–22.496 ms wall). The scoped lease ran 480.1 s and used 489.8 CPU-s, with 2.40 GiB peak anon, 3.37 GiB measured VRAM and 54.3% attributed SM activity under overlap. The bundle can read out formula-specific probabilities from the same query encode as the analog-shift state. The fit receipt binds the existing resident array inputs, V4 held-exclusion and copy-root digests, exact gradient/calibration/audit role digests, and the 30,489,977-byte checkpoint SHA-256 `b6bdc38837029f8d40373d6ca181af1fccf81d04a33202b28a794b24340579cf`. Receipt SHA-256 is `d8591170482e46f14890b4e461ce6f3f92eec875f1e124dfeb85e7a38b6b3994`. The job loaded the fit implementation before the one-encode API moved to the package. That move preserves the checkpoint tensor schema and fit math. H2 and the blind panels remained sealed.
+
+### Locked read resource registration
+
+Open the same 768-owner, 22-stratum Gate-1 roster with the held-selected plateau checkpoint. Sample four conditions with 16 paired draws and three whole-graph passes, in batches of up to eight owners sorted by atom and peak size. Share the admitted donor *peak* context across all three spectral arms. The final comparison adds only the molecular graph context and bridge. The sampler builds formula slots and donor inputs without reading target bonds or charges. Join exact keys only to its frozen draw outputs. No outer identities or H2 enter this read.
+
+The graph sample requires 147,456 denoising evaluations at the draw level, packed into three batched Pairformer calls per arm and batch. At 24.45 heavy atoms per query and roughly 720 pairs per draw, the matmul floor is about 29 TFLOP across the four conditions. One BF16 pair activation at the widest B8 × K16 × A96 geometry is 108 MiB. Predict at most 3.3 GiB external VRAM with compiled blocks and a provisional 4 GiB declaration. Predict at most 3 GiB host anon, with 4 GiB admission and four CPUs for setup and compilation. Budget 20–65 s for warmed sampling, upload and mmap staging, plus reused compiler or first-seen inference-shape overhead under a 5m cap. The 49,152 raw score rows store FP32 bond and charge logits and use an estimated 0.6 GB compact on-disk tape.
+
+Chemistry certifies every raw MAP drawing and runs at most two bounded projection attempts for each failed draw. With four forkserver workers and shared mmaps, provisionally allow 10–75 CPU-s and under 3.4 GiB anon for the full read, using a 4.5 GiB host cap. Keep cold compilation separate from per-draw latency. Report amortized batch generation, chemistry and collation costs. A separate signed scaffold audit compares distinct cyclic outputs to the exact packed admitted donor drawings and, with full cache coverage, the copy-clean gradient references. Its floor is one pass over the 49,152 rows and one cached computation per unique drawing. Budget up to 25 CPU-s and under 2 GiB anon, with two CPUs and a 2.5 GiB cap.
