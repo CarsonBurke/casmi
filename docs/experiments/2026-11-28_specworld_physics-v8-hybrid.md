@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: specworld
 arm: physics-v8-hybrid
-status: planned
-result: unknown
+status: completed
+result: Hybrid v8 improves W1 same-formula MRR@25 by .02153 [.01181, .03158], misses H1 K512 by .00676 [−.02237, .00824], and fails SwapGuard (.09713 perm, .16905 rho); park lattice
 ---
 
 ## 2026-11-28: physics-v8-hybrid (specworld)
@@ -200,7 +200,72 @@ the separate profile, with 168.87 s for the cold first pass and
 warm wall time was 55.27 ms per step, CUDA-event intervals were
 55.24 ms per step, and GPU-busy samples averaged 64.85% (55.08%
 overall). The warm event intervals cover nearly all warm wall time.
-Shared-run throughput exceeded the 52.99 CUDA-s per-pass floor
-estimated from isolated tile medians. Peak Torch reserve was
+Warm event intervals total about 96 s per pass on the shared
+GPU. The weighted profile medians projected 52.99 CUDA-s per pass. Peak Torch reserve was
 9.74 GiB and host anon 4.94 GiB. The focused 18 tests, Ruff, and
 record validation passed.
+
+### Frozen coverage and fixed-slate H1 read
+
+Across the five panels, job 29008 reproduced 574,402,263 native
+isotope edges over 1,750,180 candidate–scan pairs. Every tile matched
+the signed inventory with zero overflow. The wall times sum to
+639.24 s, with 4.9 GiB peak host anon. Mean uncovered sqrt-weighted
+TIC was .18278 on W1, .28076 on H1 K128, .30353 on NP500 K128,
+.31335 on NP500 table, and .46648 on its permuted counterpart.
+Recomputed native likelihoods exceeded the stock numeric tolerance
+on 32,779 drawings across these panels. Only the archived v5 scores
+enter the held comparison.
+
+Jobs 28993 and 28995 replayed the selected EMA on the exact prior
+38,814-offer H1 K512 slate (154 queries, 143 bootstrap families).
+V8 MRR@25 was .56903 versus .57580 for v5. The paired delta was
+−.00676 [95% CI −.02237, +.00824]. The offer set and recall matched
+exactly. The declared positive point-gain gate fails. The paired
+interval is compatible with a small gain or loss.
+[Fixed-slate report](../../data/tmp/specworld_physics_v8_20261128/h1-k512-report.json)
+
+On those same H1 offers, 6 reciprocal ranks improved, 9 worsened,
+and 139 tied. One new strict top-1 hit was offset by three lost hits.
+
+### Five-panel verdict
+
+The frozen-v5 hybrid improves W1 same-formula MRR@25 to .43382
+from .41229 on 1,181 competitive disjoint bags. The paired formula
+bootstrap delta is +.02153 [95% CI +.01181, +.03158]. This clears
+the W1 gate. H1 K512 and both SwapGuard controls fail. Permutation
+MRR increases from v5's .08965 to .09713 (cap .090), and median
+within-query Spearman from .13939 to .16905 (cap .15, 426 usable
+queries). Forward-v4.0 scores .09589 permutation MRR and .20140 rho.
+
+| Held panel | Physics v5 | Hybrid v8 | Forward-v4.0 | Paired v8 − Forward-v4.0, 95% CI |
+|---|---:|---:|---:|---:|
+| W1, all 2,750 | .26997 | .28419 | .30971 | −.02552 [−.03534, −.01590] |
+| NP500 table | .58418 | .60746 | .59727 | +.01019 [−.00968, +.03103] |
+| NP500 table permuted | .08965 | .09713 | .09589 | +.00124 [−.01201, +.01434] |
+| NP500 K128 | .58260 | .60491 | .59651 | +.00840 [−.01152, +.02923] |
+| H1 K128 | .18006 | .17702 | .21624 | −.03922 [−.07734, +.00170] |
+
+W1 disjoint overall is .29856 versus Forward-v4.0 .31537 (paired
+−.01681 [−.02915, −.00470]). On NP500 K128 sodium, v8 scores .46762,
+versus v5 .45465 and Forward-v4.0 .46842 on the same 174 queries.
+
+The fixed .5-weight standardized E2E blend is diagnostic. On W1
+disjoint it loses −.01120 MRR@25 on E2E top-1 hits and adds +.00346
+on misses, for −.00116 overall [−.00417, +.00190]. On NP500 table
+the corresponding changes are −.00391, +.02088, and +.00819 overall
+[+.00046, +.01670]. On NP500 K128 they are −.00560, +.00958, and
++.00145 overall [−.00471, +.00771]. On H1 K128 they are −.02381,
++.00605, and +.00198 overall [−.01210, +.01765].
+
+The result parks the current lattice line at structure specificity.
+Reachability and listwise training produced measurable W1 isomer
+separation, but the residual failed to improve H1 and raised score
+agreement with the wrong spectrum. The hybrid experiment tests the
+combined residual and objective and cannot isolate the exact inputs
+missing from its lattice representation. Keep Physics-v5 and
+Forward-v4.0 as the physics scorers. H2 stayed sealed.
+
+[Fit receipt](../../data/tmp/specworld_physics_v8_20261128/fit/result.json) ·
+[Five-panel report](../../data/tmp/specworld_physics_v8_20261128/held-eval/report.json) ·
+[Gate receipt](../../data/tmp/specworld_physics_v8_20261128/gate.json)

@@ -4713,7 +4713,12 @@ and the v7 reachability witnesses, with 22 MB of native companions.
 `scripts.specworld.lattice_hybrid_native` builds the companions and
 `scripts.specworld.train_lattice_hybrid` consumes them. Held scoring
 adds the archived stock v5 score to the residual on the original
-drawing and acquisition keys.
+drawing and acquisition keys. The five held companions total
+101 MiB, `fit/` retains the 22.46 MB plateau-qualified EMA and
+receipt, and `held-scores/` and `held-eval/` retain 7.4 MiB and
+24 MiB of sealed likelihoods and ranking witnesses. K512 uses
+`h1-k512-scores/` (644 KiB) and `h1-k512-report.json`. The
+registered replacement result is `gate.json`.
 [Hybrid fit record](experiments/2026-11-28_specworld_physics-v8-hybrid.md)
 
 The W1 archive's sealed `encoded/` output stores 56.10 MB of frozen
