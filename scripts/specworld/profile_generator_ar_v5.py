@@ -15,8 +15,8 @@ import torch
 
 from casmi import receipt, usage
 from casmi.aligned.analog_store import AnalogStore
-from casmi.aligned.pack import Candidates, WriterPack
-from casmi.aligned.score import _cuda
+from casmi.aligned.pack import WriterPack
+from casmi.aligned.score import Candidates, _cuda
 from casmi.aligned.specrefine.admission import ANALOG, CHECKPOINT, PACK
 from casmi.aligned.specrefine.eval import resolve_draws, round_robin
 from casmi.compile_cache import grant
