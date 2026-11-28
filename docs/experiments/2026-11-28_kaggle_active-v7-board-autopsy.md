@@ -248,3 +248,8 @@ out at the updated 16-minute lease with 3.2 GiB peak anon in MLQ's
 outer accounting. Sampled VRAM was 10.9 GiB while packed Forward
 was still running. No combined score was emitted. The native
 diagnostic is MLQ 28573.
+
+The first native retry, MLQ 28573, stopped before inference because the
+replay resolved the archived drawings against its new output directory.
+The corrected retry, **28576**, binds the unchanged drawings to the
+original pack directory. It is queued on GPU memory admission.
