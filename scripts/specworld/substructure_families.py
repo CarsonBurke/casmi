@@ -93,3 +93,19 @@ if __name__ == "__main__":
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
     build_targets(check_unsealed(args.out))
+
+
+def append_targets(bank, meta, directory):
+    """Attach the signed 6,144-bit sidecar to the existing resident r2 view."""
+    import torch
+
+    proof = json.loads((directory / "extra.json").read_text())
+    path = directory / "extra-targets.npy"
+    if (proof["format"] != FORMAT or proof["scan_corpus"] != meta["binding"]["corpus"]
+            or proof["file"] != receipt.file_digest(path)):
+        raise ValueError("extra fingerprint targets differ from signed resident owners")
+    extra = np.load(path, mmap_mode="c", allow_pickle=False)
+    if extra.shape != (meta["owners"], EXTRA_BITS // 8) or extra.dtype != np.uint8:
+        raise ValueError("unexpected extra fingerprint target shape or dtype")
+    bank["target"] = torch.cat((bank["target"], torch.from_numpy(extra).cuda()), dim=-1)
+    return proof
