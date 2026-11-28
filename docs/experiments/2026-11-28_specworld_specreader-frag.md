@@ -302,3 +302,32 @@ The source audit reproduced 2,400,686 catalogue negatives across
 key rows. Maximum dense and physical ranks are 40 and 512.
 The bounded CPU stage (29355) depends on ranker-union's uniform
 stage (29316), and the CUDA check (29356) depends on 29355.
+
+### Shared fold 0 three-source debug
+
+The exact Writer release reproduces 280,918 unique negatives across
+57,892 routed owners. The complete recipient list matches all 60,941
+fold 0 owners. The audit found no wrong-fold, wrong-formula, truth-key
+or V4-veto rows.
+
+Use the combined stage for the next numerical check so the same
+capture exercises every source. Choose two exclusive rivals from each
+of the catalogue, Writer and edit pools for 32 owners, preserving
+canonical key order and all right acquisitions. CPU intake binds all
+three producer receipts. The device sees proposal bits only in mining
+and uses a separate current-model quota of one per source. Assert
+three distinct active rivals per bag and eight finite AdamW and EMA
+updates. No endpoint or held read is issued.
+
+The CPU floor is one owner-range scan and 224 drawing references,
+plus one exact annotation pass per virtual acquisition. Forecast
+10–40 CPU-s and 1.5–3.5 GiB anon. Use two CPUs, 5G cap and 105 s
+admitted wall. Budget eight updates and under 0.5 warm GPU-s, with
+three CPUs, 4G host scope, 5G mlq memory, 3 GiB device and 105 s
+admitted wall for compilation and execution.
+
+Source flags are packed with the candidate cells in the sealed tile,
+so graph replay receives the flags and geometric inputs together.
+The CPU stage (29361) depends on the combined producer (29329), and
+the CUDA check (29362) depends on 29361. The Writer-only stage is
+covered by the combined check's Writer quota.

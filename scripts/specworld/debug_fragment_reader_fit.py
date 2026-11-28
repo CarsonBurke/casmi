@@ -38,11 +38,19 @@ def run(source: Path, out: Path) -> None:
     opt = torch.optim.AdamW(params, lr=torch.tensor(3e-4, device=device), fused=True, capturable=True, weight_decay=0.)
     ema = EMA(params, decay=.99, fused=True)
     flag = manifest.get("proposal_source_flag", 1)
-    limits = {1: (2,), 4: (0, 0, 2)}[flag]
-    sources = torch.full((shape.owners, shape.width), flag, device=device, dtype=torch.int32)
+    if not 0 < flag < 8:
+        raise ValueError("unrecognized debug proposal source")
+    active = int(flag).bit_count()
+    quota = 1 if active > 1 else min(2, shape.width - 1)
+    limits = tuple(quota if flag & (1 << i) else 0 for i in range(3))
+    if active > 1 and not shape.with_source_flags:
+        raise ValueError("mixed debug requires source flags in the sealed tile")
+    sources = None if shape.with_source_flags else torch.full(
+        (shape.owners, shape.width), flag, device=device, dtype=torch.int32,
+    )
     metrics = torch.empty(4, device=device)
     kernel = compiled(
-        lambda views: objective(model, shape, views, mining=(sources, limits), expected_rivals=min(2, shape.width - 1)),
+        lambda views: objective(model, shape, views, mining=(sources, limits), expected_rivals=sum(limits)),
         variants=1, fullgraph=True,
     )
     step = BucketStep(StaticBatch(shape, device), kernel, opt, metrics, clip=1., ema=ema)
