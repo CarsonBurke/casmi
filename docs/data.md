@@ -4702,6 +4702,20 @@ scores. The paired and same-formula reports are small JSON artifacts
 linked from the experiment record.
 [Reachability fit record](experiments/2026-11-28_specworld_physics-v7-reachable-listwise.md)
 
+`data/tmp/specworld_physics_v8_20261128/` holds the frozen-v5 lattice
+residual assay. `native/` companions map the existing signed lattice
+tiles to the exact v5 matcher's grammar-uncovered peak masks,
+uncovered sqrt-weighted TIC, and frozen per-instance likelihoods.
+The positive lane covers 1,601,698 acquisitions (103 MB), the rank
+lane 353,423 graph–scan pairs (30 MB), and the independent probe
+635 pairs (40 KB). The 38,814-offer K512 slate reuses the v6 geometry
+and the v7 reachability witnesses, with 22 MB of native companions.
+`scripts.specworld.lattice_hybrid_native` builds the companions and
+`scripts.specworld.train_lattice_hybrid` consumes them. Held scoring
+adds the archived stock v5 score to the residual on the original
+drawing and acquisition keys.
+[Hybrid fit record](experiments/2026-11-28_specworld_physics-v8-hybrid.md)
+
 The W1 archive's sealed `encoded/` output stores 56.10 MB of frozen
 V7 bit slopes for 1,712 physical formula lanes. `score/` contains
 12.76 MB of V7 candidate offers and a proposal-only paired recall

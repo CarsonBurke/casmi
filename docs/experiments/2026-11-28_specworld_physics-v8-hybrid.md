@@ -183,3 +183,24 @@ reserve and 5.18 GiB host anon. Its median work by shape projects
 wall and 86.69 ms CUDA per step. GPU-busy sampling over the brief
 warm tail was 25%. The profile emitted no trainable endpoint.
 Job 28991 started the registered fit after passing preflight.
+
+### One-fit outcome
+
+Job 28991 reached the registered independent plateau in four passes.
+Probe losses were .87950, .87053, .86975, and .86984 over 157 groups.
+Passes 3 and 4 each improved by less than the registered .003 minimum
+relative to the selected pass 2. The released EMA digest starts
+`c6590b922f9c0`. No continuation was run.
+
+All four passes visited 6,406,792 positive scan draws and 354,516
+same-formula lists (1,413,692 candidate evaluations). AdamW and EMA
+both advanced exactly 6,944 updates. Fit wall time was 474.67 s after
+the separate profile, with 168.87 s for the cold first pass and
+84.33–98.80 s for the three warm passes. Over 6,784 captured steps,
+warm wall time was 55.27 ms per step, CUDA-event intervals were
+55.24 ms per step, and GPU-busy samples averaged 64.85% (55.08%
+overall). The warm event intervals cover nearly all warm wall time.
+Shared-run throughput exceeded the 52.99 CUDA-s per-pass floor
+estimated from isolated tile medians. Peak Torch reserve was
+9.74 GiB and host anon 4.94 GiB. The focused 18 tests, Ruff, and
+record validation passed.
