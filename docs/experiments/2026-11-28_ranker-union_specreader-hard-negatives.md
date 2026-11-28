@@ -151,3 +151,92 @@ Job 29295 projected this source into the common packed
 schema in .21 s with all owners retained, including the 31
 without edits. The three SpecReader sessions received
 `stages/edits/fold-0/` and its manifest.
+
+### 2026-11-28 · Graph edits across all routes
+
+Jobs 29279 and 29305–29307 sealed 182,343/177,767/182,969/
+176,527 admitted rows from exact packed positives, 719,606
+total across 240,315 routed owners. The source rejected
+140 blocked exact keys. Four folds used 806.01 scoped wall
+seconds and 3,155.71 CPU-s with up to .856 GiB anon.
+All three arms received `edits-exact/fold-{0,1,2,3}/`.
+
+### 2026-11-28 · First catalogue fold
+
+The 29285 profile and 29296 resume sealed 2,400,686 distinct
+negatives on 60,889 of 60,941 fold-0 owners. A full 40 was
+available for 59,278 owners. No rank gaps, duplicate keys
+or sampled physical ranks above 512 were observed. The
+fold scored 304,986,953 drawing/owner terms in 11 complete
+parts. Total scoped wall was 1,088.73 s, CPU 1,800.88 s,
+peak anon 3.23 GiB. The three arms received the signed source
+at `v7/fold0/` on publication.
+
+### 2026-11-28 · Writer decode and bridge
+
+Writer fold-0 GPU job 29288 issued 974,080 attempts and
+973,954 complete samples on 60,880 packed recipients.
+It used 413.83 scoped seconds, including 68.28 of evidence
+encoding and 343.47 of graph decode, 4.93 GiB reserved
+device and 1.99 GiB peak anon. Raw supplement job 29309
+completed 2,704/2,704 draws for all 169 exact V4 owners,
+without donor context for those rows. It used 13.92 wall
+seconds and 4.32 GiB device reserve. The bridge joins all
+61 fold-0 supplementary owners without regenerating the
+original 60,880 tape rows. The exact-key resolver groups
+four verified token parts before cache lookup and release.
+
+Fold-0 Writer resolver 29326 read all 60,941 decoded owners,
+checked 967,418 draws and admitted 280,918 unique negatives
+on 57,892 owners. It used 734.12 scoped seconds, 2,562.44
+CPU-s and 2.99 GiB peak anon. The three arms received the
+signed `writer/fold-0/` source and its timing.
+
+The catalogue-only shared pack 29316 used 8.26 s and
+1.65 GiB measured peak anon on two CPUs. Assembling the
+complete fold changes only a small source join and hash
+aggregation. Reduce combined pack declarations from four
+CPUs to two and keep the 5 GiB cap. The Writer-only stage
+uses one CPU and a 2 GiB cap.
+
+### 2026-11-28 · Cold catalogue lease correction
+
+Fold-1 parts 0 and 1 sealed 254,186 negatives on 6,383
+owners with offers, at 58.77M physical terms. They took
+352.41 and 281.33 seconds. Score kernels ran for 28.62 s
+and exact key lookup and computation for 604.33 s.
+Fold 0 benefited from an earlier full Top3 K40 nomination
+in the shared key cache. Out-of-fold ranks and sample law
+are unchanged. Price the remaining folds from the observed
+94.7 ms key time per owner and .487 microseconds score
+time per drawing/owner term, plus 25% allowance.
+Leases for 29297–29299 are 7,300/7,500/7,250 s at the
+same four CPUs and 7 GiB cap. The key cache reindexed
+automatically as new exact keys accrued.
+
+### 2026-11-28 · Combined fold 0
+
+Job 29329 sealed `packed/fold-0/` with 2,836,988
+deduplicated negatives over all 60,941 owners, zero empty
+slates, and 26,959 cross-source duplicates collapsed in the
+pack. Assembly used 6.77 scoped seconds and 1.83 GiB
+peak anon. Independent Arm A admission 29363 passed
+the full schema, manifest, offsets, per-source bit counts,
+and truth-key/embargo checks against the emitted pack.
+Its manifest SHA-256 is
+`ac29d67c76877aabe59758fa49a18b426794b5e8ababaffe20585ea2a541274a`.
+All three arms and the lead have the combined path.
+
+Fold-1, fold-2 and fold-3 V7 source jobs are 29297, 29367
+and 29368. The last two replacements only removed the
+artificial fold-to-fold queue dependency. The prior queued
+jobs never started. The controller admitted the jobs under
+the same caps and priority. Among physical winners
+probed in fold-1's first two parts, only roughly 7–9% were
+on fold 0's final catalogue tape.
+
+All Writer token tapes sealed, with scoped base decode
+times 413.83/566.59/681.77/403.96 s, plus 13.92 s for the
+shared raw-acquisition supplement. Contention extended
+fold 2's per-chunk decode time. Writer exact admission is
+separate from these times.

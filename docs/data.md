@@ -4604,6 +4604,24 @@ input pack and upstream fold-score producers use these roles. Job 28549 used 1.1
 and .534 GiB peak anon. The [experiment](experiments/2026-11-28_ranker-union_served-slate.md)
 records the source exposure requirements on top of these routes.
 
+`data/tmp/ranker_union_20261128/specreader-hard-negatives/` holds the shared
+training-only SpecReader roster. `packed/fold-N/` contains a signed negative
+Parquet partition and a full V4 owner/offset Parquet, with catalogue, clean
+Writer V5 and graph edit bits 1, 2 and 4. Fold 0 holds 2,836,988 deduplicated
+negatives and 60,941 owners in 75 MiB. `stages/` exposes immutable
+source-only fold-0 views. `v7-encoded/` (7.4 GiB) binds the single exact
+training formula slopes from the four complemented V7 fits. The
+per-fold catalogue rank sources are under `v7/`. `writer/` keeps admitted
+offers and owners. `writer-raw/`, `writer-fallback-raw/` and
+`writer-complete-raw/` bind original tokens, the signed raw-acquisition
+complement and the bridged token views. `edits-exact/` (18 MiB) contains
+the 719,606 admitted edit rows on all four routes. The earlier
+`edits/fold-0/` is the representative-drawing cost comparison.
+Builders are `encode_union_v7_fold`, `nominate_specreader_v7`,
+`specreader_writer_negatives`, `specreader_writer_fallback`,
+`specreader_edit_negatives` and `pack_specreader_negatives` under
+`scripts/specworld/`. [Roster build](experiments/2026-11-28_ranker-union_specreader-hard-negatives.md)
+
 `data/tmp/ranker_union_20261128/h1-nomination/` (7.8 MiB) contains 154 signed H1 query roles
 with first legacy Stage-1 formula, a reshaped spectral-input slice, re-encoded V7 bit slopes,
 the 38,814 distinct-key offers up to K512, and paired family-bootstrap recall. It is built by
