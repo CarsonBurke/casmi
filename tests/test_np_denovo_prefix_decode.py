@@ -31,3 +31,16 @@ def test_each_formula_route_contributes_its_own_prefix():
               for a, m in ((0, 320), (512, 128), (1024, 64))]
     expected = np.r_[np.arange(40), np.arange(512, 528), np.arange(1024, 1032)][None]
     assert all(np.array_equal(result, expected) for result in _draw_prefix(routes, 64))
+
+
+def test_formula_grouping_stably_orders_heavy_atoms_and_restores_qids():
+    from casmi.chem import ELEMENT_INDEX, ELEMENTS
+    from scripts.aligned.stage1_guided_decode import _formula_size_order
+
+    rows = np.zeros((5, len(ELEMENTS)), np.int32)
+    rows[:, ELEMENT_INDEX["C"]] = [10, 2, 2, 1, 8]
+    rows[:, ELEMENT_INDEX["H"]] = [3, 5, 2, 3, 8]
+    qids = np.array([34, 41, 88, 90, 91])
+    order = _formula_size_order(rows)
+    np.testing.assert_array_equal(order, [3, 1, 2, 4, 0])
+    np.testing.assert_array_equal(qids[order][np.argsort(order)], qids)

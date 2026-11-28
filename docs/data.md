@@ -5156,3 +5156,10 @@ by `scripts.specworld.fit_analog_delta_quarter`. The same runner writes
 `scripts.specworld.read_analog_delta_quarter` builds the tiles and
 reduces their completed endpoint into `held-report.json`.
 [Quarter record](experiments/2026-11-28_specworld_analog-delta-quarter.md).
+
+The graph-only dose outputs `data/tmp/np_denovo_20261128/prior-{np,measured}/`
+hold two 129 MiB decoder EMA checkpoints per population at 12M and 36M
+live target tokens, the 388 MiB resumable state and the small signed
+`prior.json` receipts. `scripts.specworld.pretrain_np_denovo` produces
+them. The spectral trainer verifies the training-role and dose digests
+before loading decoder parameters.

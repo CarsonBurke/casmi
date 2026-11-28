@@ -255,3 +255,42 @@ native physics feature sidecar. GPU prior jobs 29432 and 29433 and
 replacement spectral profile 29435 carry measured or analytically
 bounded caps. The suite watcher records admission, admitted execution
 and end-to-end wall times separately.
+
+### 2026-11-28 · Matched graph-only doses complete
+
+Both graph-only arms published exact 12M and 36M live-target checkpoints
+on the same fixed 838-owner measured selection tape.
+
+| Graph-only roster | Job | Queue s | Admitted s | Fit-loop s | Launch-to-result s | Warm ms/update | Fit-window GPU busy | Peak process VRAM / host anon GiB | Held NLL at 12M / 36M |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Measured-free NP | 29432 | 888.5 | 222.4 | 185.7 | 1110.9 | 99.6 | 51.9% | 8.1 / 1.99 | 1.0968 / 0.7900 |
+| Measured-owner | 29433 | 1028.7 | 175.7 | 156.4 | 1204.4 | 75.1 | 61.3% | 8.1 / 2.11 | 0.6701 / 0.3726 |
+
+The NLL measures a fixed measured-owner formula-only read. The matched
+spectral comparison will measure transfer to z_np. The result admits
+all four initializers for those fits. Queue time dominates both graph-only reads. The warm graph-only
+profile had 79.5% GPU busy, while these contended job intervals fell
+below 70%. The spectral gate is measured independently.
+[NP receipt](../../data/tmp/np_denovo_20261128/prior-np/prior.json) ·
+[Measured-owner receipt](../../data/tmp/np_denovo_20261128/prior-measured/prior.json)
+
+### 2026-11-28 · Spectral speed gate instrumentation
+
+Job 29435 waited 1148.7s and ran 262.0s, a launch-to-receipt time of
+1410.7s. Measured in the trainer, custody took 6.38s, cold capture
+216.18s, the 128 update interval 23.57s (184.1 ms/update), and held
+scoring 4.03s. Peak anon was 5.66 GiB, Torch reserve 6.97 GiB and
+process VRAM 7.7 GiB. The 960-step epoch projects to 176.8s. Sampled
+process GPU activity was 33.5% on the interval that included the
+first loader batch and held scoring, so this profile did not pass.
+
+Keep the full replay and add a measured first-loader stage and a
+warm activity window covering updates only. Count each buffered batch
+once. Report host loader waits inside the update interval and retain
+total launch-to-read timing. No changes to model, owner stream or
+scoring. The warm capture reuses the cached updater and prefill
+specializations. Use four CPUs, 7.25 GiB host for the actual 5.66 GiB
+peak, and 8.75 GiB VRAM for the 7.7 GiB process peak. The floor is the
+same 128 full-shape updates, same held read and one capture per shape.
+Predict 20–40s of replay, 4–8s held, and 12–85s combined custody,
+loader startup and warm capture, with a four-minute cap.

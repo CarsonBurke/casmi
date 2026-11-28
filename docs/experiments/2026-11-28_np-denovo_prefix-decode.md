@@ -45,3 +45,58 @@ spellings and 120–520 wall seconds on four CPUs. Expect 1.4–2.4 GiB
 anonymous including four chemistry workers. Reserve four CPUs,
 3.25 GiB host, zero VRAM and a 12-minute attempt cap. Report queue wait,
 decode, issuance and launch-to-blind-output wall time separately.
+
+## 2026-11-28 · Test grouped width under shared GPU load
+
+Job 29438 waited 367.3 s. Warming the first width-eight graph took
+3.1 s. The first 128 W1 queries for its 320-draw route took 138.9 s,
+versus 41.7 s in the previous width-eight run. At inspection the card
+reported 99% busy. A process sample attributed 14% SM activity to the
+decode and 56% and 28% to two concurrent processes. Width-eight replay
+could not meet the 30-minute read under that load. Cancelled before a
+complete route. Preserved the stage log and physical prompt maps.
+
+Measure warm width 8 and 32 in ABBA order on 128 evenly spaced native
+W1 prompts, four query batches of 32, and 64 draws per prompt for each
+of four legs. Per budget, bill an entire last draw block and use just
+the requested prefix of its outputs. Formula hypotheses, grammar and
+generation policy are common. Profile both widths in one scope and reuse
+each capture across adjacent legs. Report each leg's preparation, capture
+and warm sampling times. Floor: 32,768 requested draws plus the warm
+capture reads. Under the observed contention, width eight projects ~28
+s per leg and width 32 projects 12–22 s. Expect 100–200 s total plus
+cold width-32 capture. A width-32 self-KV buffer adds about 1.90 GiB
+over the observed width-eight 3.41 GiB process peak. The loop closes
+the old-width workspace before opening another. Reserve 3.5 GiB host,
+6.25 GiB VRAM, four CPUs and a 6-minute attempt cap.
+
+Job 29459 waited 548.1 s and completed the scoped experiment in 60 s.
+Per 8,192 warm draws, width eight ran in 7.75/7.81 s and width 32
+in 3.38/3.37 s, a 2.31× mean speedup under this interleaved load.
+Trial warmup separately cost 3.51/11.32/0.75/1.81 s. Peak anonymous
+host memory was 2.5 GiB, and process VRAM peaked at 4.7 GiB.
+The timed trials make no exact-key or recall claim.
+
+## 2026-11-28 · Group query rows by formula size
+
+The archived EOS positions imply a padding bottleneck. In a 0.089 s
+host audit of the 29359 tapes, W1 route-1 EOS steps were 44/83/139
+at p50/p90/p99. For a heavy-count sorted Q32 partition, width-32
+lockstep chunks on the existing outputs fall from 760/308/152 to
+442/176/86 across W1 routes and from 466 to 313 on the completed z_np
+route. Width-eight declines of 42.2/43.3/42.6% and 33.4% follow the
+same shape. These are replay-work estimates from immutable token
+tapes. The larger-width draw grouping and future draw seeds produce
+a different set of stochastic examples.
+
+First interleave native-order and sorted width-32 groups on 128
+native W1 prompts with 64 draws per leg, in ABBA order. Restore the
+frozen qid order in each archive and bind the grouping policy in the
+paired report. Continue to both full blind panels in the same GPU
+lease. Expected profile wall 12–25 s plus capture, full decode
+140–280 s under varying load. The floor is 313,856 production attempts
+plus 32,768 profiling attempts, at the measured ungrouped 2,423
+draws/s before sorting and heavier z_np profiles. Use 3.25 GiB host
+and 5.25 GiB VRAM above the observed 2.5/4.7 GiB peaks, four CPUs,
+and an eight-minute cap. CPU issuance uses the separately registered
+successive-prefix exact frontier.
