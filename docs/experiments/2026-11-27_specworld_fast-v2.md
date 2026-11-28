@@ -2,7 +2,7 @@
 date: 2026-11-27
 line: specworld
 arm: fast-v2
-status: running
+status: completed
 result: "Matched varied B16 joint warm wall fell from 622.69 ms to 177.06 ms with host read-ahead and 124.17 ms with exact resident molecules (8.267 GiB bank). The joint and judge epoch and cold-compile targets remain unmet."
 ---
 
@@ -333,3 +333,36 @@ Keep actual full-epoch training separate from this throughput projection.
 
 The combined compact resident and formula-axis stack passed 170 SpecWorld
 CPU tests (28454), five CUDA tests (28455), and `casmi.records check`.
+
+The resident B32 varying probe (28456) measured 140.13 warm owners/s over
+12 intervals from one 1,024-owner, 36-update profile. Median warm wall and
+CUDA stream were 197.95 and 183.85 ms. The throughput alone projects 1,213 s
+for the eligible roster, excluding startup, so it misses the epoch target.
+Initialization was 17.35 s, mean logged loader wait 2.19 ms, and the profile
+GPU-busy reading 15.81% including setup. Reserved peak was 22.06 GiB and the
+queue observed 22.7 GiB process VRAM against 21.5 GiB reserved. Future B32
+measurements should reserve from the observed device peak.
+
+To isolate compiler work from GPU fusion, test a static, default-mode joint
+outer graph with nested reusable attention and cascade blocks on the same
+signed B16. This differs from the prior independent regions by retaining
+fusion in forward/backward code outside the marked blocks. Expect lower
+cold work than the earlier autotuned dynamic full graph. The fixed-shape
+pass needs nine optimizer updates (about one GPU-s), with up to eight GPU-s
+and .12 CPU-h for first use, 6 GiB host and 8 GiB device reservations. A
+warm fixed shape can verify the fusion direction only.
+
+Static outer compilation with nested repeated blocks (28458) succeeded on
+one signed B16 shape. Its first update spanned 111.03 s and the four warm
+intervals were 78.43 ms wall median and 64.01 ms CUDA stream median (202.58
+warm owners/s, excluding startup and varying shapes). Peak reserve was
+3.33 GiB. New compile tests used the current joint physics head, while the
+planned e2e-v4 integration uses Physics v5 and Judge v2. The compile arm
+remains experimental.
+
+Judge v2's in-flight branch was assessed from its own signed component job
+28413. It processed 12,000 of 79,054 eligible owners in 434.77 s at 5.64%
+process GPU busy. Median judge update was 5.88 ms versus 141.46 ms for the
+whole pipeline. This identifies frozen input generation as the remaining
+judge bottleneck. The trainer merge was pending at the read, and this record
+made no changes to the judge owner's code or quality fits.
