@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ranker-union
 arm: producer-crossfit
-status: planned
-result: unknown
+status: running
+result: "Four V7 family/copy role packs pass exact positive, rival, donor and swap checks across 240,400 V4 owners. Four formula heads reach internal selection plateau. Physics-v5 complement 0 has 1,201,273 scans and 621 steps. Joint ranker fit awaits scored tapes."
 topics: neural-ranker, training-recipe, retrieval-recall, eval-protocol, shortcut-leakage
 parent: 2026-11-28_ranker-union_served-slate.md
 scratch: data/tmp/ranker_union_20261128/
