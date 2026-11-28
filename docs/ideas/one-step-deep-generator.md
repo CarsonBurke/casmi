@@ -45,3 +45,12 @@ were constructed for the fixture, so the result establishes graph reach in the i
 The [experiment](../experiments/2026-11-27_specworld_gen-v1.md) records the signed fit and blind reads.
 
 Failure locus: pending (held validity and exact-key recall determine the first learned read).
+### 2026-11-27: supervised fixed-menu graft generator
+
+On matched blind raw draws, the graft generator reached 19.59%/20.96% at @16/@48 on W1 disjoint
+and 5.40%/5.80% on NP500, against 54.44%/64.46% and 10.20%/15.40% for V5. Its single-pass
+distinct draw recovered the entire legal-menu ceiling on each panel, including z_np. The menu
+contained the truth for only 22.10% of W1 disjoint, 6.00% of NP500, and 0.98% of z_np. The measured
+loss is specific to the fixed graft action space and its prepared cap. [Generator record](../experiments/2026-11-27_specworld_generator-v1.md)
+
+Failure locus: implementation (the fixed menu excludes most held truths).

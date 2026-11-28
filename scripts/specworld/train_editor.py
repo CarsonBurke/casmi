@@ -1,13 +1,8 @@
-"""Train a residual editor against a signed V4 shared-module provider.
+"""Fit and read the supervised single-pass generator against a signed V4 provider.
 
-The JSON plan binds format, provider, fit, and three upstream model files.
-Each binding has path and digest keys. The provider lives in scripts.specworld
-and exports open_editor_data(upstream, config, device). Its encode(queries)
-method uses the query rows supplied by the driver and returns EditorInputs.
-For fit, the provider also supplies the DB context and its three frozen
-shared modules. The driver builds and scores one joint candidate bag.
-Held inference receives acquisition rows and frozen blind formula menus.
-Held truth keys enter only the final paired read.
+The JSON plan binds the provider, measured fit ledger, and compatible shared
+modules. Acquisitions and blind menus reach the provider; held truth keys enter
+only after each panel's blind draws are complete.
 """
 
 from __future__ import annotations
@@ -34,8 +29,6 @@ from casmi.checkpoint import save_atomic, to_cpu
 from casmi.cuda_graph import use_expandable_segments
 from casmi.inverse.annotate import formula_counts
 from casmi.specworld.contracts import (
-    EditProposal,
-    JudgeOut,
     MolBatch,
     MolState,
     PhysicsOut,
@@ -49,7 +42,7 @@ if TYPE_CHECKING:
     from casmi.specworld.physics import HybridFragPhysics, PhysicsChemistry
     from casmi.specworld.trunk import MolTrunk
 
-FORMAT = "casmi-specworld-editor-v1"
+FORMAT = "casmi-specworld-generator-v1"
 PLAN_FORMAT = "casmi-specworld-editor-plan-v1"
 BASELINE = Path("data/tmp/specrefine_rl_20261127/eval")
 W1_BAGS = Path("data/tmp/lead_ideas_20261126/frontier_w1_bags.parquet")
@@ -63,7 +56,7 @@ FIT_SCHEMA = {
     "seed_owners": pl.List(pl.Int64),
     "seed_scans": pl.List(pl.List(pl.Int64)),
 }
-UPSTREAM = ("trunk", "physics", "judge")
+UPSTREAM = ("trunk", "physics", "judge", "joint")
 
 
 @dataclass(frozen=True)
@@ -74,6 +67,7 @@ class EditorQuery:
     formulas: tuple[str, ...]
     seed_owners: tuple[int, ...] = ()
     seed_scans: tuple[tuple[int, ...], ...] = ()
+    owner: int | None = None
 
 
 @dataclass(frozen=True)
@@ -94,13 +88,6 @@ class EditorInputs:
     seed_analog_index: torch.Tensor | None = None
     analog_atom_index: torch.Tensor | None = None
     frontier: EditorFrontier | None = None
-
-
-@dataclass(frozen=True)
-class JointVerification:
-    batch: MolBatch
-    output: JudgeOut
-    keys: tuple[tuple[str, ...], ...]
 
 
 class EditorData(Protocol):
@@ -143,8 +130,9 @@ class Plan:
 def load_plan(path: Path) -> Plan:
     path = unsealed(path)
     plan = json.loads(path.read_text())
-    if plan["format"] != PLAN_FORMAT or set(plan["upstream"]) != set(UPSTREAM):
-        raise ValueError("editor plan must bind the shared trunk, physics and judge")
+    roles = set(plan["upstream"])
+    if plan["format"] != PLAN_FORMAT or roles not in ({"trunk", "physics", "judge"}, {"joint"}):
+        raise ValueError("editor plan must bind either a joint checkpoint or the shared trunk, physics and judge")
     provider = plan["provider"]["module"]
     if not provider.startswith("scripts.specworld.") or any(not p.isidentifier() for p in provider.split(".")):
         raise ValueError("editor provider must be an in-tree SpecWorld module")
@@ -156,6 +144,7 @@ def load_plan(path: Path) -> Plan:
         "provider": bind(plan["provider"], expected=Path(found.origin)),
         "plan": path,
         "fit": bind(plan["fit"]),
+        **{f"data:{name}": bind(entry) for name, entry in plan.get("data", {}).items()},
     }
     cfg = SpecWorldConfig(**plan["config"])
     if not 16 <= cfg.top_k_gen <= 24:
@@ -198,9 +187,9 @@ def verified_fit(path: Path, members: pl.DataFrame):
     ).height:
         raise ValueError("training analog donor shares the query's metric key")
     return [
-        (EditorQuery(q, "fit", tuple(scans), (formula,), tuple(seeds), tuple(map(tuple, seed_scans))), key)
-        for q, scans, formula, seeds, seed_scans, key in query.select(
-            "qid", "scans", "formula", "seed_owners", "seed_scans", "key",
+        (EditorQuery(q, "fit", tuple(scans), (formula,), tuple(seeds), tuple(map(tuple, seed_scans)), owner), key)
+        for q, owner, scans, formula, seeds, seed_scans, key in query.select(
+            "qid", "owner", "scans", "formula", "seed_owners", "seed_scans", "key",
         ).iter_rows()
     ]
 
@@ -293,67 +282,72 @@ def target_tensor(queries: Sequence[EditorQuery], device):
     return torch.as_tensor(formula_counts(names).reshape(len(queries), width, -1), device=device)
 
 
-def sample(editor, data: EditorData, queries: Sequence[EditorQuery], draws: int, generator):
+def encode_inputs(data: EditorData, queries: Sequence[EditorQuery]) -> EditorInputs:
     with torch.no_grad():
         inputs = data.encode(queries)
-    if tuple(q.qid for q in queries) != inputs.qids:
+    if tuple(query.qid for query in queries) != inputs.qids:
         raise ValueError("editor provider changed query identities or order")
-    target = target_tensor(queries, inputs.seed.h_atom.device)
-    return inputs, editor.sample(
-        inputs.spec, inputs.seed, inputs.physics, target, actions=inputs.actions, draws=draws,
-        seed_analog_index=inputs.seed_analog_index, analog_atom_index=inputs.analog_atom_index, generator=generator,
+    return inputs
+
+
+def open_backend(plan: Plan, device: torch.device) -> EditorData:
+    upstream = {name: plan.inputs[name] for name in UPSTREAM if name in plan.inputs}
+    data = {name.removeprefix("data:"): source for name, source in plan.inputs.items() if name.startswith("data:")}
+    options = {"data": data} if data else {}
+    backend = importlib.import_module(plan.provider).open_editor_data(upstream, plan.config, device, **options)
+    for name in ("mol_trunk", "spec_trunk", "frag_physics", "judge"):
+        module = getattr(backend, name, None)
+        if module is not None:
+            module.eval().requires_grad_(False)
+    return backend
+
+
+def load_trained_generator(path: Path, plan: Plan, device: torch.device):
+    from casmi.specworld.editor import SpecWorldGenerator
+
+    path = unsealed(path)
+    fit_receipt = json.loads(unsealed(path.with_name("fit.json")).read_text())
+    if fit_receipt["checkpoint"] != receipt.file_digest(path):
+        raise ValueError("generator checkpoint changed after its signed fit")
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    settings = checkpoint["run"]
+    expected = {name: receipt.file_digest(source) for name, source in plan.inputs.items()}
+    if (checkpoint["format"] != FORMAT or settings["inputs"] != expected
+            or settings["config"]["config"] != asdict(plan.config)):
+        raise ValueError("generator checkpoint and evaluation plan use different upstream inputs")
+    editor = SpecWorldGenerator(plan.config).to(device).eval()
+    editor.load_state_dict(checkpoint["model"])
+    return editor
+
+
+def supervised_batch(editor, backend: EditorData, queries: Sequence[EditorQuery], truth: Sequence[str]):
+    from casmi.specworld.editor import supervised_edit_loss
+
+    inputs = encode_inputs(backend, queries)
+    targets = target_tensor(queries, inputs.seed.h_atom.device)
+    logits = editor.action_logits(
+        inputs.spec, inputs.seed, inputs.physics, targets, actions=inputs.actions,
+        seed_analog_index=inputs.seed_analog_index, analog_atom_index=inputs.analog_atom_index,
     )
+    return supervised_edit_loss(logits, inputs.actions, truth)
 
 
-def proposal_keys(rollout, proposal: EditProposal, row: int):
-    known = {
-        smiles: key.decode() if isinstance(key, bytes) else key
-        for smiles, key in zip(rollout.smiles[row], rollout.keys[row], strict=True) if key
-    }
-    return [known[smiles] for smiles, valid in zip(proposal.smiles[row], proposal.valid[row].tolist(), strict=True)
-            if valid]
+def reachable_fit(backend: EditorData, episodes: list[tuple[EditorQuery, str]]):
+    """Use signed menu reachability when a provider can verify it without encoding."""
+    support = getattr(backend, "supervised_support", None)
+    if support is None:
+        return episodes, None
+    reachable = np.asarray(support(episodes))
+    if reachable.shape != (len(episodes),) or reachable.dtype != np.bool_:
+        raise ValueError("generator support must be a boolean for every signed fit episode")
+    selected = [episode for episode, use in zip(episodes, reachable, strict=True) if use]
+    if not selected:
+        raise ValueError("no signed fit targets were reachable in the prepared action menus")
+    return selected, len(selected)
 
 
-@torch.no_grad()
-def verify_rollout(queries: Sequence[EditorQuery], data: EditorData, inputs: EditorInputs, rollout, cap: int):
-    from casmi.specworld.editor import score_proposals
-
-    frontier = inputs.frontier
-    if frontier is None:
-        raise ValueError("editor fit needs the shared DB bag for ComplexJudge")
-    valid = frontier.batch.cand_valid.cpu().tolist()
-    incumbent = []
-    for keys, row_valid in zip(frontier.keys, valid, strict=True):
-        row = [key for key, active in zip(keys, row_valid, strict=True) if active]
-        if len(set(row)) != len(row) or any(len(key) != 14 for key in row):
-            raise ValueError("joint DB contains duplicate or invalid keys")
-        incumbent.append(set(row))
-    offer = rollout.proposals(cap, incumbent)
-    result = score_proposals(
-        inputs.spec, offer, [query.formulas for query in queries], frontier.batch, frontier.state, frontier.chemistry,
-        mol_trunk=data.mol_trunk, physics=data.frag_physics, judge=data.judge,
-    )
-    result.batch.validate()
-    b, k = result.batch.cand_valid.shape
-    result.judge.validate(b, k, result.judge.diff_indices.shape[1])
-    db_width = frontier.batch.cand_valid.shape[1]
-    if not torch.equal(result.batch.cand_valid[:, db_width:], offer.valid):
-        raise ValueError("joint judge discarded an issued generated candidate")
-    if torch.any(result.batch.source_feat[:, db_width:] != 0):
-        raise ValueError("generated candidates carried a DB prior")
-    keys, indices = [], []
-    for i, db_keys in enumerate(frontier.keys):
-        generated = proposal_keys(rollout, offer, i)
-        keys.append((*db_keys, *generated, *(("",) * (cap - len(generated)))))
-        positions = {key: db_width + j for j, key in enumerate(generated)}
-        indices.append([positions.get(key, -1) for key in rollout.keys[i]])
-    mapping = torch.tensor(indices, dtype=torch.long, device=rollout.log_probs.device)
-    return JointVerification(result.batch, result.judge, tuple(keys)), mapping
-
-
-def train(args, plan, scope):
-    from casmi.specworld.editor import SpecWorldEditor
-    from casmi.specworld.editor_reward import asymmetric_rewards, editor_policy_loss
+def train(args, plan: Plan, scope):
+    from casmi.specworld.editor import SpecWorldGenerator
 
     fit, v4 = open_fit(plan)
     if len(fit) < args.batch_size:
@@ -361,71 +355,99 @@ def train(args, plan, scope):
     device = torch.device("cuda")
     torch.manual_seed(args.seed)
     order = np.random.default_rng(args.seed)
-    generator = torch.Generator(device=device).manual_seed(args.seed)
-    upstream = {name: plan.inputs[name] for name in UPSTREAM}
-    backend = importlib.import_module(plan.provider).open_editor_data(upstream, plan.config, device)
-    for module in (backend.mol_trunk, backend.frag_physics, backend.judge):
-        module.eval().requires_grad_(False)
-    editor = SpecWorldEditor(plan.config).to(device)
+    backend = open_backend(plan, device)
+    n_signed = len(fit)
+    fit, n_reachable = reachable_fit(backend, fit)
+    print(json.dumps({"fit_queries_signed": n_signed, "fit_queries_menu_reachable": n_reachable,
+                      "fit_queries_eligible": len(fit)}), flush=True)
+    editor = SpecWorldGenerator(plan.config).to(device)
     optimizer = torch.optim.AdamW(editor.parameters(), lr=args.lr, fused=True)
     start = time.monotonic()
-    losses = []
-    step = 0
+    steps = updates = total = covered = 0
+    losses: list[torch.Tensor] = []
     for _ in range(args.epochs):
         permutation = order.permutation(len(fit))
         for offset in range(0, len(fit), args.batch_size):
             indices = permutation[offset:offset + args.batch_size]
-            queries, truth = zip(*(fit[i] for i in indices), strict=True)
+            queries, truths = zip(*(fit[i] for i in indices), strict=True)
             optimizer.zero_grad(set_to_none=True)
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                inputs, rollout = sample(editor, backend, queries, args.draws, generator)
-                checked, draw_to_bag = verify_rollout(queries, backend, inputs, rollout, plan.config.top_k_gen)
-                reward = asymmetric_rewards(rollout.keys, rollout.valid, rollout.valid, truth)
-                loss = editor_policy_loss(
-                    rollout.log_probs, reward,
-                    judge=checked.output, draw_to_bag=draw_to_bag, draw_keys=rollout.keys,
-                    bag_keys=checked.keys, candidate_valid=checked.batch.cand_valid, judge_weight=args.judge_weight,
-                    active=rollout.valid,
-                )
-            torch._assert_async(torch.isfinite(loss), "nonfinite editor policy loss")
-            loss.backward()
-            optimizer.step()
-            losses.append(loss.detach())
-            step += 1
-            if step % 50 == 0 or step == args.steps:
-                print(json.dumps({"step": step, "loss": float(torch.stack(losses).mean())}), flush=True)
+                loss, supported = supervised_batch(editor, backend, queries, truths)
+            torch._assert_async(torch.isfinite(loss), "nonfinite exact-key supervision loss")
+            n_supported = int(supported.sum())
+            if n_reachable is not None and n_supported != len(queries):
+                raise ValueError("prepared menu reachability disagrees with the legal action mask")
+            if n_supported:
+                loss.backward()
+                optimizer.step()
+                updates += 1
+                losses.append(loss.detach())
+            covered += n_supported
+            total += len(queries)
+            steps += 1
+            if steps == 1 or steps % 50 == 0 or steps == args.steps:
+                print(json.dumps({"step": steps, "optimizer_updates": updates, "covered": covered, "seen": total,
+                                  "loss": float(torch.stack(losses).mean()) if losses else None}), flush=True)
                 losses.clear()
-            if step >= args.steps:
+            if steps >= args.steps:
                 break
-        if step >= args.steps:
+        if steps >= args.steps:
             break
+    if not covered:
+        raise ValueError("no signed fit targets were reachable in the action menus")
+
+    settings = {"format": FORMAT, "config": asdict(plan.config), "steps": steps, "optimizer_updates": updates,
+                "fit_roles": v4, "fit_queries_signed": n_signed, "fit_queries_menu_reachable": n_reachable,
+                "fit_queries_eligible": len(fit), "fit_queries_seen": total, "fit_queries_covered": covered,
+                "lr": args.lr, "seed": args.seed, "objective": "marginal_exact_key_nll"}
+    measurement = {"wall_s": time.monotonic() - start, "peak_vram_gib": torch.cuda.max_memory_reserved() / 2**30,
+                   "usage": scope.report()}
+    record = receipt.receipt(plan.inputs, settings)
+    if args.mode == "profile":
+        args.out.mkdir(parents=True, exist_ok=False)
+        receipt.write(args.out / "profile.json", record | measurement)
+        return
     args.out.mkdir(parents=True, exist_ok=False)
-    record = receipt.receipt(plan.inputs, {"format": FORMAT, "config": asdict(plan.config), "steps": step,
-                                            "fit_roles": v4, "draws": args.draws, "lr": args.lr,
-                                            "judge_weight": args.judge_weight, "seed": args.seed})
     checkpoint = args.out / "editor.pt"
     save_atomic(to_cpu({"format": FORMAT, "model": editor.state_dict(), "run": record}), checkpoint)
-    receipt.write(args.out / "fit.json", record | {
-        "checkpoint": receipt.file_digest(checkpoint), "wall_s": time.monotonic() - start,
-        "peak_vram_gib": torch.cuda.max_memory_reserved() / 2**30, "usage": scope.report(),
-    })
+    receipt.write(args.out / "fit.json", record | measurement | {"checkpoint": receipt.file_digest(checkpoint)})
 
 
-def read_panel(editor, backend, name, cfg, batch_size, generator, rng):
+def held_draws(editor, backend, queries, generator):
+    encoded = encode_inputs(backend, queries)
+    logits = editor.action_logits(
+        encoded.spec, encoded.seed, encoded.physics, target_tensor(queries, encoded.seed.h_atom.device),
+        actions=encoded.actions, seed_analog_index=encoded.seed_analog_index,
+        analog_atom_index=encoded.analog_atom_index,
+    )
+    draws = editor.sample_from_logits(logits, encoded.actions, max(PREFIXES), generator=generator)
+    offers = editor.propose_from_logits(logits, encoded.actions, generator=generator)
+    finite = logits.isfinite().cpu().tolist()
+    keys = [{a.smiles: a.key for a, allowed in zip(row, mask[:len(row)], strict=True) if allowed}
+            for row, mask in zip(encoded.actions.rows, finite, strict=True)]
+    picked = [[known[smi] for smi, active in zip(row, valid, strict=True) if active]
+              for known, row, valid in zip(keys, offers.smiles, offers.valid.cpu().tolist(), strict=True)]
+    return draws, picked, [set(row.values()) for row in keys]
+
+
+def read_panel(editor, backend, name, batch_size, generator, rng):
     queries, prefix, labels, inputs = blind_panel(name)
     raw = [[""] * max(PREFIXES) for _ in queries]
     issued = [[] for _ in queries]
     menu_keys = [set() for _ in queries]
     active = [i for i, query in enumerate(queries) if query.formulas and query.scans]
+    started = time.monotonic()
     for offset in range(0, len(active), batch_size):
         slots = active[offset:offset + batch_size]
         group = [queries[i] for i in slots]
-        encoded, rollout = sample(editor, backend, group, max(PREFIXES), generator)
-        proposals = rollout.proposals(cfg.top_k_gen)
-        for local, (i, row, valid) in enumerate(zip(slots, rollout.keys, rollout.valid.cpu().tolist(), strict=True)):
+        rollout, proposals, support = held_draws(editor, backend, group, generator)
+        for i, row, valid, proposed, menu in zip(
+            slots, rollout.keys, rollout.valid.cpu().tolist(), proposals, support, strict=True,
+        ):
             raw[i] = [key if use else "" for key, use in zip(row, valid, strict=True)]
-            issued[i] = proposal_keys(rollout, proposals, local)
-            menu_keys[i] = {action.key for action in encoded.actions.rows[local]}
+            issued[i] = proposed
+            menu_keys[i] = menu
+    inference_ms = 1e3 * (time.monotonic() - started) / len(queries)
     truth = blind_truth(name, labels, prefix["qid"])
     raw_keys = np.asarray(raw, dtype="U14")
     result = {
@@ -435,33 +457,23 @@ def read_panel(editor, backend, name, cfg, batch_size, generator, rng):
     result["menu_ceiling"] = float(np.mean([key in menu for key, menu in zip(truth, menu_keys, strict=True)]))
     result["pre_novelty_issued_recall"] = float(np.mean([key in offered for key, offered in zip(truth, issued, strict=True)]))
     result["pre_novelty_mean_unique_issued"] = float(np.mean([len(keys) for keys in issued]))
+    result["filled_raw_draw_rate"] = float((raw_keys != "").mean())
+    result["inference_ms_per_query"] = inference_ms
     return {"n": len(queries), **result}, inputs | {"labels": labels}
 
 
-def evaluate(args, plan, scope):
-    from casmi.specworld.editor import SpecWorldEditor
-
+def evaluate(args, plan: Plan, scope):
     path = unsealed(args.checkpoint)
-    fit_receipt = json.loads(unsealed(path.with_name("fit.json")).read_text())
-    if fit_receipt["checkpoint"] != receipt.file_digest(path):
-        raise ValueError("editor checkpoint changed after its signed fit")
-    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    settings = checkpoint["run"]
-    expected = {k: receipt.file_digest(p) for k, p in plan.inputs.items()}
-    if (checkpoint["format"] != FORMAT or settings["inputs"] != expected
-            or settings["config"]["config"] != asdict(plan.config)):
-        raise ValueError("editor checkpoint and evaluation plan use different upstream inputs")
     device = torch.device("cuda")
-    upstream = {name: plan.inputs[name] for name in UPSTREAM}
-    backend = importlib.import_module(plan.provider).open_editor_data(upstream, plan.config, device)
-    editor = SpecWorldEditor(plan.config).to(device).eval()
-    editor.load_state_dict(checkpoint["model"])
+    editor = load_trained_generator(path, plan, device)
+    backend = open_backend(plan, device)
     rng = np.random.default_rng(args.seed)
     generator = torch.Generator(device=device).manual_seed(args.seed)
     result, bindings = {}, {}
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
         for panel in PANELS:
-            result[panel], bindings[panel] = read_panel(editor, backend, panel, plan.config, args.batch_size, generator, rng)
+            result[panel], bindings[panel] = read_panel(editor, backend, panel, args.batch_size, generator, rng)
+            print(json.dumps({panel: result[panel]}), flush=True)
     args.out.mkdir(parents=True, exist_ok=False)
     inputs = {f"{panel}_{key}": path for panel, files in bindings.items() for key, path in files.items()}
     record = receipt.receipt(plan.inputs | inputs | {"checkpoint": path}, {
@@ -469,25 +481,22 @@ def evaluate(args, plan, scope):
         "physical_scan_cap": SCAN_CAP, "seed": args.seed,
     })
     receipt.write(args.out / "report.json", record | {"metrics": result, "usage": scope.report()})
-    print(json.dumps(result, indent=2), flush=True)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
-    for mode in ("check", "train", "eval"):
+    for mode in ("check", "profile", "train", "eval"):
         parser_mode = sub.add_parser(mode)
         parser_mode.add_argument("--plan", type=Path, required=True)
         if mode != "check":
             parser_mode.add_argument("--out", type=Path, required=True)
             parser_mode.add_argument("--batch-size", type=int, default=4)
             parser_mode.add_argument("--seed", type=int, default=2603)
-    fit = sub.choices["train"]
-    fit.add_argument("--steps", type=int, default=1000)
-    fit.add_argument("--epochs", type=int, default=1)
-    fit.add_argument("--draws", type=int, default=16)
-    fit.add_argument("--lr", type=float, default=2.5e-4)
-    fit.add_argument("--judge-weight", type=float, default=.05)
+        if mode in ("profile", "train"):
+            parser_mode.add_argument("--steps", type=int, default=32 if mode == "profile" else 1000)
+            parser_mode.add_argument("--epochs", type=int, default=1)
+            parser_mode.add_argument("--lr", type=float, default=2.5e-4)
     sub.choices["eval"].add_argument("--checkpoint", type=Path, required=True)
     args = parser.parse_args(argv)
     plan = load_plan(args.plan)
@@ -498,15 +507,17 @@ def main(argv=None):
         }}), flush=True)
         return
     args.out = unsealed(args.out)
+    if args.out.exists():
+        raise FileExistsError(args.out)
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
-    if args.mode == "train" and (min(args.steps, args.epochs, args.draws) < 1 or args.lr <= 0 or not 0 < args.judge_weight <= 1):
-        parser.error("steps, epochs, draws, learning rate and judge weight must be positive")
+    if args.mode in ("profile", "train") and (min(args.steps, args.epochs) < 1 or not 0 < args.lr < float("inf")):
+        parser.error("steps, epochs and learning rate must be finite and positive")
     if "MLQ_JOB_ID" not in os.environ:
         parser.error("training and evaluation require an admitted mlq GPU job")
     use_expandable_segments()
     with usage.Scope() as scope:
-        if args.mode == "train":
+        if args.mode in ("profile", "train"):
             train(args, plan, scope)
         else:
             evaluate(args, plan, scope)

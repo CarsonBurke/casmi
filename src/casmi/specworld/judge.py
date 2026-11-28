@@ -296,6 +296,23 @@ def _confidence_error(logits: torch.Tensor, prediction: torch.Tensor, target: to
     return by_bag.sum() / valid.any(dim=-1).sum().clamp_min(1)
 
 
+def confidence_loss(
+    out: JudgeOut, similarity: torch.Tensor, exact: torch.Tensor, *, supervised: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Bag-balanced squared Morgan and exact-key losses on labelled live slots."""
+    if out.pred_tanimoto_residual is None or out.pred_exact_match is None:
+        raise ValueError("confidence supervision requires both confidence heads")
+    logits = out.spec_logits
+    if similarity.shape != logits.shape or exact.shape != logits.shape:
+        raise ValueError("confidence targets must align with candidate slots")
+    if supervised is not None:
+        if supervised.shape != logits.shape or supervised.dtype != torch.bool:
+            raise ValueError("confidence supervision mask must align with candidate slots")
+        logits = logits.masked_fill(~supervised, -torch.inf)
+    return (_confidence_error(logits, out.pred_tanimoto_residual, similarity)
+            + _confidence_error(logits, out.pred_exact_match, exact))
+
+
 def _isodiff_ranking_loss(out: JudgeOut, present: torch.Tensor) -> torch.Tensor:
     """Give each surviving truth-to-rival edge one signed logistic target."""
     if out.diff_valid is None:

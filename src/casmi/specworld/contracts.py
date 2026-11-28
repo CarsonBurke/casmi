@@ -162,6 +162,7 @@ class SpecAnalogBatch:
       analog_valid:   (B, L)       bool valid analog mask (supports radius dropout during training)
       analog_h_atom:  (B, L, A_a, D) optional cached MolTrunk atom states of the L analogs
       analog_atom_mask:(B, L, A_a) optional valid atom mask for analogs
+      analog_adduct:   (B, L)     optional same-vocabulary adduct ID (-1 for pad)
     """
 
     peak_mz: torch.Tensor
@@ -178,6 +179,7 @@ class SpecAnalogBatch:
     analog_valid: torch.Tensor | None = None
     analog_h_atom: torch.Tensor | None = None
     analog_atom_mask: torch.Tensor | None = None
+    analog_adduct: torch.Tensor | None = None
 
     def validate(self) -> None:
         b, p = self.peak_mz.shape
@@ -195,7 +197,7 @@ class SpecAnalogBatch:
         required = (self.analog_peak_int, self.analog_pmz, self.analog_valid)
         atoms = (self.analog_h_atom, self.analog_atom_mask)
         if self.analog_peak_mz is None:
-            if any(x is not None for x in (*required, *atoms)):
+            if any(x is not None for x in (*required, *atoms, self.analog_adduct)):
                 raise ValueError("analog metadata requires analog_peak_mz")
             return
         if any(x is None for x in required):
@@ -205,6 +207,8 @@ class SpecAnalogBatch:
         _tensor(self.analog_peak_int, (b, n_analogs, pa), "analog_peak_int")
         _tensor(self.analog_pmz, (b, n_analogs), "analog_pmz")
         _tensor(self.analog_valid, (b, n_analogs), "analog_valid", torch.bool)
+        if self.analog_adduct is not None:
+            _tensor(self.analog_adduct, (b, n_analogs), "analog_adduct", torch.int64)
         if (self.analog_h_atom is None) != (self.analog_atom_mask is None):
             raise ValueError("analog atom states and masks must be supplied together")
         if self.analog_h_atom is not None:

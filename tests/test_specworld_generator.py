@@ -12,7 +12,7 @@ from casmi.specworld.contracts import SpecAnalogState, SpecWorldConfig
 from casmi.specworld.data import pack_smiles_to_molbatch
 from casmi.specworld.editor_graph import build_editor_actions, pack_proposal, product_formula
 from casmi.specworld.generator import SpecWorldGenerator
-from casmi.specworld.model import EditorProtocol, SpecWorld
+from casmi.specworld.model import EditorProtocol, SpecWorld, WholeStructureInputs
 
 
 def _config():
@@ -115,15 +115,49 @@ def test_specworld_jointly_scores_generated_candidates_under_their_formula():
     generator = _ring_decoder(cfg)
     editor: EditorProtocol = generator
     model = SpecWorld(cfg, n_adducts=16, physics_width=16, editor=editor)
-    _, spec, _ = _synthetic_inputs(cfg, b=2, k=2)
-    seeds = [["CCO"], ["CCO"]]
-    db, _ = pack_smiles_to_molbatch(seeds, torch.zeros(2, 1, dtype=torch.long).numpy())
-    out = model(db, spec, run_editor=True, editor_trigger=0.0, seed_smiles=seeds,
-                target_formulas=[["C2H6O", "C6H12"]] * 2)
+    _, spec, chem = _synthetic_inputs(cfg, b=2, k=2)
+    drawings = [["CCO", "C=CCCCC"]] * 2
+    db, counts = pack_smiles_to_molbatch(drawings, torch.zeros(2, 2, dtype=torch.long).numpy())
+    inputs = WholeStructureInputs(
+        target_formulas=[["C2H6O", "H12C6"]] * 2,
+        db_formulas=[["C2H6O", "C6H12"]] * 2,
+        incumbent_keys=[{metric_key(smiles) for smiles in row} for row in drawings],
+    )
+    out = model(db, spec, replace(chem, frag_counts=counts), generator_inputs=inputs, editor_trigger=0.0)
     assert out.edits is not None and out.edits.valid.sum() == 2
     assert (out.edits.formula_id[:, 0] == 1).all()
-    assert (out.mol_state.formula_id[:, :2] == torch.tensor([[0, 1], [0, 1]])).all()
-    assert out.judge.spec_logits[:, :2].isfinite().all()
+    assert (out.mol_state.formula_id[:, :3] == torch.tensor([[0, 1, 1], [0, 1, 1]])).all()
+    assert out.judge.spec_logits[:, :3].isfinite().all()
+
+
+def test_formula_alias_uses_first_canonical_candidate_group():
+    cfg = _config()
+    formulas = [["C6H12", "H12C6"]]
+    proposal = _ring_decoder(cfg).sample(_state(cfg), formulas, draws=2).proposals(24, torch.device("cpu"))
+    alias = proposal.formula_id.clone()
+    alias[0, 0] = 1
+    packed, _ = pack_proposal(replace(proposal, formula_id=alias), formulas)
+    assert packed.formula_id[0, 0] == 0
+    with pytest.raises(ValueError, match="disagrees with its declared formula ID"):
+        pack_proposal(replace(proposal, formula_id=alias), [["C6H12", "C6H14"]])
+
+
+def test_ineligible_query_does_not_consume_decoder_draws():
+    cfg = _config()
+    generator = _ring_decoder(cfg)
+    model = SpecWorld(cfg, n_adducts=16, physics_width=16, editor=generator)
+    db, spec, chem = _synthetic_inputs(cfg, b=2, k=2)
+    initial = model(db, spec, chem)
+    rng = torch.Generator().manual_seed(7)
+    with patch.object(generator, "decode", wraps=generator.decode) as decode:
+        proposal = generator(initial.spec_state, initial.mol_state, initial.physics,
+                             target_formulas=[["C6H12"]] * 2,
+                             query_valid=torch.tensor([True, False]), generator=rng)
+    assert decode.call_count == 1
+    assert decode.call_args.args[0].shape[0] == 48
+    expected = torch.randn(48, generator.latent_dim, generator=torch.Generator().manual_seed(7))
+    torch.testing.assert_close(decode.call_args.args[2], expected, rtol=0, atol=0)
+    assert proposal.valid.sum(-1).tolist() == [1, 0]
 
 
 def test_continuation_requires_bound_best_checkpoint_and_same_held_layout(tmp_path):

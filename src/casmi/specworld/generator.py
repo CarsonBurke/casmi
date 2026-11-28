@@ -13,7 +13,7 @@ from rdkit.Chem import rdMolDescriptors
 from torch import nn
 from torch.nn import functional as F
 
-from casmi.chem import ELEMENTS, metric_key_mol, metric_keys, parse_formula
+from casmi.chem import ELEMENTS, metric_key_mol, parse_formula
 from casmi.specworld.contracts import EditProposal, MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
 
 _PERIODIC = Chem.GetPeriodicTable()
@@ -283,21 +283,22 @@ class SpecWorldGenerator(nn.Module):
         return GeneratorRollout(smiles, ik14, keys, formula_ids)
 
     def forward(self, spec: SpecAnalogState, seed_mol: MolState, seed_physics: PhysicsOut, *,
-                target_formulas: Sequence[Sequence[str]] | None = None,
-                seed_smiles: list[list[str]] | None = None, k_gen: int = 24) -> EditProposal:
-        if target_formulas is None:
-            raise ValueError("whole-structure generation requires explicit target formulas")
+                target_formulas: Sequence[Sequence[str]], k_gen: int = 24,
+                incumbent_keys: Sequence[Collection[str]] | None = None,
+                query_valid: torch.Tensor | None = None, generator: torch.Generator | None = None) -> EditProposal:
         if not 16 <= k_gen <= 24:
             raise ValueError("the generated serving cap must be between 16 and 24")
+        if query_valid is not None:
+            if query_valid.shape != spec.peak_valid.shape[:1] or query_valid.dtype != torch.bool:
+                raise ValueError("query_valid must contain one boolean per query")
+            target_formulas = [
+                menu if eligible else () for menu, eligible in zip(target_formulas, query_valid.tolist(), strict=True)
+            ]
         scores = (seed_physics.ll_2cut + seed_physics.ll_unexplained).masked_fill(~seed_mol.cand_valid, -torch.inf)
         residual = None
         if scores.shape[1]:
             best = scores.argmax(1)
             residual = seed_physics.peak_residual[torch.arange(len(best), device=best.device), best]
             residual = residual.masked_fill(~seed_mol.cand_valid.any(1, keepdim=True), 0)
-        keys = None
-        if seed_smiles is not None:
-            drawings = list(dict.fromkeys(smiles for row in seed_smiles for smiles in row if smiles))
-            identities = dict(zip(drawings, metric_keys(drawings).astype(str), strict=True))
-            keys = [{identities[s] for s in row if s} for row in seed_smiles]
-        return self.sample(spec, target_formulas, residual=residual).proposals(k_gen, spec.h_query.device, keys)
+        rollout = self.sample(spec, target_formulas, residual=residual, generator=generator)
+        return rollout.proposals(k_gen, spec.h_query.device, incumbent_keys)
