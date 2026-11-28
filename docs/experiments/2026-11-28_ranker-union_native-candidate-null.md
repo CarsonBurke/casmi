@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ranker-union
 arm: native-candidate-null
-status: running
-result: unknown
+status: completed
+result: "NP500 full candidate-null subtraction lowers fixed-blend MRR@25 .45889→.31690 (−.14199 [−.17329,−.11216]) and raises fixed-drawing rho .13843→.49161. Raw perm and shuffle both .000. Reject this calibration."
 topics: forward-model, neural-ranker, shortcut-leakage, eval-protocol
 scratch: data/tmp/ranker_union_20261128/candidate-null/
 ---
@@ -67,3 +67,29 @@ both views and retain the raw score where no null bank exists.
 For the right MRR deltas report 5,000 paired family resamples.
 Read cost is forecast at 5–22 CPU-s and under 1.2 GiB anonymous,
 two CPUs, 2.5 GiB cap and 70 wall seconds.
+
+### 2026-11-28 · Measured right and donor results
+
+GPU 28972 scored all 391,094 native terms per model. The likelihood
+phases used 72.28 CPU-s for Physics and 43.05 for Forward, with 2.83
+and 2.57 GiB anonymous and 1.51 and 1.10 GiB Torch reserve. CPU
+28976 read the signed tapes in .64 CPU-s at .68 GiB anonymous.
+
+| NP500 model | Raw right | Residual right | Paired MRR change, 95% CI | Raw rho | Residual rho |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Physics-v5 | .44468 | .29772 | −.14696 [−.17773,−.11687] | .12462 | .49055 |
+| Forward-v4.0 | .45456 | .31188 | −.14269 [−.17244,−.11389] | .16192 | .49413 |
+| Fixed blend | .45889 | .31690 | −.14199 [−.17329,−.11216] | .13843 | .49161 |
+
+Right proposal recall stays .736. The official raw permuted
+and independently shuffled whole bags score .000 in each arm, with
+zero proposal recall. The blend's same-drawing wrong MRR is .03650
+with the offset versus .04359 without it. Rho uses all 500 owners
+in the residual arms, and 495–497 in the raw arms. All six arms
+miss the .12 rho gate. Subtracting a common offset from both views
+can impose shared candidate ordering. The mostly mass-shifted
+background bank does not identify a same-formula-only calibration.
+Keep the raw Physics channel for incumbent-plus and test the gate
+on that fitted model.
+
+[Scored NP500 receipt](../../data/tmp/ranker_union_20261128/candidate-null/np500-read.json).

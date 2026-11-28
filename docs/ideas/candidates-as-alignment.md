@@ -59,3 +59,16 @@ Failure locus: inputs. The fixed comparison measures sparse public
 exact-reference coverage and this specific analogue fusion. A matched
 reference regime with learned attention remains an open comparison.
 [Reference experiment](../experiments/2026-11-28_ranker-union_library-reference-stack.md).
+
+### 2026-11-28: Subtract candidate likelihood on background acquisitions
+
+On fixed NP500 drawings, the blend loses .14199 MRR [−.17329,−.11216]
+when the mean background likelihood is subtracted from each view.
+The fixed-drawing rho rises from .13843 to .49161. Most background
+spectra use nearby precursors with product and precursor m/z shifted
+to the drawing's acquisition condition.
+
+Failure locus: inputs. The estimated offset is shared across right
+and wrong views and can add common candidate ordering. This test
+rejects full subtraction using the measured background bank.
+[Candidate null experiment](../experiments/2026-11-28_ranker-union_native-candidate-null.md).
