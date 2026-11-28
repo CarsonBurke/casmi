@@ -44,3 +44,14 @@ worked on native packs containing repaired three-cut truth drawings.
 
 Failure locus: pending. These checks establish execution. The shared
 training roster, full V4 fit and held comparisons are still pending.
+
+### 2026-11-28: Sealed three-source fold 0 debug
+
+The [combined-roster check](../experiments/2026-11-28_specworld_specreader-frag.md#shared-fold-0-three-source-debug)
+verified CUDA mining and optimizer updates on catalogue, Writer and
+edit rivals from the same signed roster. Five captured calls averaged
+16.13 ms wall on the 32-owner check.
+
+Failure locus: implementation. The check reused two fixed tiles and ran
+zero V4 epochs. A full fit still needs the all-fold seal, compact
+acquisition and drawing staging, and a measured live refresh path.

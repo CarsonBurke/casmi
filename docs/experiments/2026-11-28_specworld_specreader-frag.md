@@ -3,7 +3,7 @@ date: 2026-11-28
 line: specworld
 arm: specreader-frag
 status: planned
-result: "64-owner native preflight reaches 11.24 ms/update and 70.72% warm GPU activity over 4,096 updates. Full V4 fit and held gates pending three-source mining and exact three-cut overflow staging."
+result: "Native preflight reaches 11.24 ms/update and 70.72% warm GPU activity. Sealed fold 0 passes three-source CUDA mining and updates on 32 owners at 16.13 ms/update. Zero V4 fit epochs, held gates pending."
 topics: architecture, forward-model, neural-ranker, shortcut-leakage, eval-protocol, speed
 code: src/casmi/specworld/fragment_reader.py, scripts/specworld/profile_fragment_reader.py, scripts/specworld/read_fragment_reader.py
 scratch: data/tmp/specreader_frag_20261128
@@ -303,6 +303,14 @@ key rows. Maximum dense and physical ranks are 40 and 512.
 The bounded CPU stage (29355) depends on ranker-union's uniform
 stage (29316), and the CUDA check (29356) depends on 29355.
 
+CPU staging admitted 32 owners, all 266 right acquisitions, and no
+two-cut fallbacks in 6.62 CPU-s at 1.71 GiB peak anon. CUDA job 29356
+verified two bit-1 rivals per bag and eight finite AdamW and EMA
+updates. Five captured calls averaged 11.93 ms wall and 9.65 ms CUDA.
+GPU activity including startup averaged 15.28% with no warm activity
+sample. The check completed zero V4 epochs.
+[CUDA receipt](../../data/tmp/specreader_frag_20261128/fold0-catalogue-debug.json).
+
 ### Shared fold 0 three-source debug
 
 The exact Writer release reproduces 280,918 unique negatives across
@@ -331,3 +339,22 @@ so graph replay receives the flags and geometric inputs together.
 The CPU stage (29361) depends on the combined producer (29329), and
 the CUDA check (29362) depends on 29361. The Writer-only stage is
 covered by the combined check's Writer quota.
+
+The combined seal contains 2,836,988 distinct owner/key pairs across
+all 60,941 routed owners, each with at least one rival. It admits
+2,400,686 catalogue, 280,918 Writer and 182,343 edit source memberships.
+CPU job 29361 staged 32 owners with 192 rivals and 158 right
+acquisitions in 7.11 CPU-s at 1.84 GiB peak anon. An independent key
+join verified the exact truth in every bag, six sorted distinct rival
+keys, two exclusive rivals per source, and the flags in every packed
+candidate cell. All staged drawings used three-cut geometry.
+[Combined roster seal](../../data/tmp/ranker_union_20261128/specreader-hard-negatives/packed/fold-0/manifest.json),
+[tile manifest](../../data/tmp/specreader_frag_20261128/fold0-mixed-tiles/manifest.json).
+
+CUDA job 29362 verified three distinct current-model rivals per bag
+and eight finite AdamW and EMA updates. The five captured calls
+averaged 16.13 ms wall and 13.86 ms CUDA. GPU activity including
+startup averaged 10.62%. The captured window returned no warm GPU
+activity samples. Peak host anon was 2.45 GiB. The check completed
+zero V4 epochs and issued no held or SwapGuard scores.
+[CUDA receipt](../../data/tmp/specreader_frag_20261128/fold0-mixed-debug.json).
