@@ -173,6 +173,25 @@ def test_shared_scan_cache_preserves_packed_input(setup, monkeypatch):
     assert torch.equal(actual["buf"], expected["buf"])
 
 
+@pytest.mark.gpu
+@pytest.mark.slow(reason="cold CUDA fragment kernel compilation")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA FP16 fragment encoder")
+def test_fragment_fp16_mlp_tiling_preserves_scores(setup, monkeypatch):
+    import casmi.forward.model as forward_model
+
+    store, spectra = setup
+    _, n, batch = _collate(store, spectra, [(i, [0, 1, 2]) for i in range(len(store))])
+    batch = {name: value.cuda() for name, value in batch.items()}
+    cfg = ForwardConfig(d_model=64, n_layers=2, n_heads=4, d_pair=32, n_adducts=len(spectra.adducts))
+    model = ForwardModel(cfg).cuda().eval()
+    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.float16):
+        expected = model(batch)
+        monkeypatch.setattr(forward_model, "_FP16_FRAGMENT_HIDDEN_TILE_BYTES", 16 << 10)
+        actual = model(batch)
+    for channel in ("spec_ll", "explained"):
+        torch.testing.assert_close(actual[channel][:n], expected[channel][:n], atol=0.002, rtol=0.0005)
+
+
 def test_forward_normalised_and_trainable(setup):
     store, spectra = setup
     items = [(i, [3 * i, 3 * i + 1, 3 * i + 2]) for i in range(len(store))]
