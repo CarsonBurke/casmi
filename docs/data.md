@@ -4248,6 +4248,15 @@ raw chemistry and edit outcomes. `scripts.specworld.train_fixed_point_bridge`
 builds these artifacts. The transient BF16 feature cache is released at exit.
 [Fixed-point experiment](experiments/2026-11-28_specworld_gen-v4-fixed-point.md)
 
+`data/tmp/specworld_w1_c3_seed_distance_20261128/certified/` (about 195 KiB)
+contains graph-edit bounds on 5,386 archived candidate slots covering the
+220 historical W1 C3 shortlist misses. The pair and owner tables separate
+admitted engine, bypassed engine, V4 spectral analog and standalone Writer V5
+roles. `scripts.specworld.measure_w1_seed_distance` and its W1 source reader
+build the bound report from existing drawn graph records. This is a historical
+diagnostic tape.
+[W1 distance experiment](experiments/2026-11-28_specworld_w1-c3-seed-distance.md)
+
 `data/tmp/specworld_generator_20261127/` holds the signed V4 generator assay.
 `profile/profile.json` is the warm 5090 update profile (about 30 KiB).
 `fit/{generator.pt,train.json}` holds the first phase's 19 MiB selected EMA and

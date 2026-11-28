@@ -158,3 +158,9 @@ Failure locus: implementation. The final learned field changed 4,681 correct bon
 The frozen late field recovered 678/768 exact keys on untouched oracle seeds, versus 312/768 after scheduled draws fed back into the model. A one-field keep/change head cleared the identity threshold at 757/768. The positive-only mask case at dose one reached 764/768, so the full observed curve missed the registered monotonicity requirement. Fully observed synthetic switches yielded a net gain of three exact structures over keeping the seed among 377 cases. [Experiment record](../experiments/2026-11-28_specworld_gen-v4-fixed-point.md)
 
 Failure locus: training-signal. The fixed-point probe preserved most correct bonds and left observed switch repair weak. The corruption fixture still exposed the missing bond positions at low doses. The one-pass frozen-backbone result keeps a long fit gated.
+
+### 2026-11-28: Historical W1 C3 seed distances
+
+Among 220 historical C3 shortlist misses, the oracle nearest of the archived acquisition-admitted generator candidates and V4 measured analogs was certified within six graph changes for 60, beyond six for 142 and unresolved for 18. A separate standalone Writer V5 archive already contains 107 exact truth keys. Its oracle nearest was within six in 55 of the 113 cases where its prefix lacked the truth. [W1 distance experiment](../experiments/2026-11-28_specworld_w1-c3-seed-distance.md)
+
+Failure locus: inputs. Under the audited routing and seed sources, local repair has limited reach across the W1 misses. Wider archived candidates put substantially more truths and near graphs within reach when their queries and candidates can be selected. The historical audit supplies no permission or clean ancestry for a new training tape.
