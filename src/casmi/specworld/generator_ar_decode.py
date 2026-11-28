@@ -42,10 +42,9 @@ class _Sampler:
         self.inverse_temperature = torch.ones((), device=device)
         self.graph = None
 
-    def reset(self, counts, memory, generator, temperature):
+    def reset(self, counts, memory, temperature):
         self.position.zero_()
         self.token.fill_(BOS)
-        self.uniform.uniform_(generator=generator)
         self.inverse_temperature.fill_(1 / temperature)
         grammar = _Grammar.create(counts, self.model.max_atoms)
         for field in fields(grammar):
@@ -87,10 +86,11 @@ class _Sampler:
                 self.step()
 
     def run(self, counts, memory, generator, temperature):
-        self.reset(counts, memory, generator, temperature)
+        self.uniform.uniform_(generator=generator)
+        self.reset(counts, memory, temperature)
         if self.token.is_cuda and self.graph is None:
             eager(self.chunk, torch.cuda.Stream(device=self.token.device))
-            self.reset(counts, memory, generator, temperature)
+            self.reset(counts, memory, temperature)
             self.graph = capture(self.chunk)
         end = 0
         while end < self.cap:
