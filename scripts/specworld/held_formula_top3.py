@@ -21,6 +21,7 @@ ROOT = Path("tmp/ranker_union_20261128")
 REFERENCE = Path("tmp/specworld_substructure_v3_20261127/families/prep")
 V7 = Path("tmp/specworld_substructure_v7_20261127")
 FORMULA_LIMIT = 3
+FORMULA_LIMITS = (3, 5)
 POLICY = "posterior_rank"
 PREP_FORMAT = "casmi-specworld-held-top3-v7-prep-v1"
 SLATE_FORMAT = "casmi-specworld-held-top3-v7-slate-v1"
@@ -160,14 +161,15 @@ def _panel_roles(data: Path, panel: str, inputs: Inputs, selector_read: Path | N
     return roster.with_columns(panel=pl.lit(panel)).select(*QUERY, "spectra"), ranks, stage_binding
 
 
-def held_requests(physical: pl.DataFrame, ranks: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
-    """Share training's Top3 prefix law and compact the separate encode rows."""
+def held_requests(physical: pl.DataFrame, ranks: pl.DataFrame,
+                  formula_limit: int = FORMULA_LIMIT) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Share the training formula prefix and compact the separate encode rows."""
     from scripts.specworld.encode_union_v7_fold import issue_lanes
 
     roles = physical.sort("qid")
     prefix = ranks.select(pl.col("qid").cast(pl.Int64), "formula", pl.col("rank").cast(pl.UInt32),
                           pl.col("posterior").cast(pl.Float64)).filter(pl.col("rank") <= 5)
-    ranked = issue_lanes(roles, prefix, formula_limit=FORMULA_LIMIT)
+    ranked = issue_lanes(roles, prefix, formula_limit=formula_limit)
     active = roles.join(ranked.select("qid"), on="qid", how="semi", maintain_order="left").with_row_index("query_row")
     lanes = (active.select(*QUERY, "query_row").join(ranked, on="qid", how="inner", validate="1:m")
              .sort("query_row", "formula_rank"))
@@ -216,7 +218,7 @@ def _reserve_guard(roles, families, fits, fit_scans, scaffolds):
         raise ValueError("stock formula fit or early selection overlaps the plateau reserve")
 
 
-def prepare_reserve(data: Path, limit: int, out: Path) -> dict:
+def prepare_reserve(data: Path, limit: int, out: Path, formula_limit: int = FORMULA_LIMIT) -> dict:
     from casmi.spectra import SpectrumStore
     from scripts.editsearch.c3_formula_predict import predict
     from scripts.iso_rag.held_donors import attach_donors
@@ -228,7 +230,7 @@ def prepare_reserve(data: Path, limit: int, out: Path) -> dict:
     from scripts.specworld.union_family_routes import SCAFFOLDS
 
     data, out = check_unsealed(data), check_unsealed(out)
-    if not 1 <= limit <= 512 or out.exists():
+    if not 1 <= limit <= 512 or formula_limit not in FORMULA_LIMITS or out.exists():
         raise ValueError("choose one new plateau directory and shared K up to 512")
     inputs = Inputs()
     selection = data / ROOT / "selection-roles"
@@ -311,9 +313,9 @@ def prepare_reserve(data: Path, limit: int, out: Path) -> dict:
         physical.write_parquet(dst / "physical.parquet")
         predict(queries=dst / "physical.parquet", spectra=raw.path, fitted=formula / "fit",
                 features=formula / "features", index=check_unsealed(data / "e2s/isomers"), out=dst / "formula",
-                prefix=FORMULA_LIMIT)
+                prefix=formula_limit)
         ranks = pl.read_parquet(dst / "formula/ranks.parquet", columns=["qid", "formula", "rank", "posterior"])
-        active, lanes = held_requests(physical, ranks)
+        active, lanes = held_requests(physical, ranks, formula_limit)
         if lanes.is_empty():
             raise ValueError("the reserve has no label-free formula hypotheses")
         qscan = donors["query_row"].to_numpy()
@@ -344,7 +346,7 @@ def prepare_reserve(data: Path, limit: int, out: Path) -> dict:
                  "formula/ranks.parquet", "formula/queries.parquet")
         info = {
             "format": PREP_FORMAT, "panel": RESERVE, "policy": POLICY, "global_limit": limit,
-            "formula_limit": FORMULA_LIMIT, "inputs": inputs.digests, "scope": scope.report(),
+            "formula_limit": formula_limit, "inputs": inputs.digests, "scope": scope.report(),
             "checkpoint": model["checkpoint"], "checkpoint_path": str(stock_checkpoint),
             "whole_fp_stamp": frozen["whole_fp_stamp"],
             "physical_sources": {"raw": str(raw.path), "selection": receipt.file_digest(selection / "manifest.json"),
@@ -358,16 +360,17 @@ def prepare_reserve(data: Path, limit: int, out: Path) -> dict:
     return info
 
 
-def prepare(data: Path, panel: str, limit: int, out: Path, selector_read: Path | None = None) -> dict:
+def prepare(data: Path, panel: str, limit: int, out: Path, selector_read: Path | None = None,
+            formula_limit: int = FORMULA_LIMIT) -> dict:
     from scripts.specworld.evaluate_substructure_v2 import DENSE_NAMES
     from scripts.specworld.substructure_nominate import V7_ROLES_SHA
 
     inputs = Inputs()
     data, out = check_unsealed(data), check_unsealed(out)
-    if not 1 <= limit <= 512 or out.exists():
+    if not 1 <= limit <= 512 or formula_limit not in FORMULA_LIMITS or out.exists():
         raise ValueError("choose one new held output directory and shared K up to 512")
     roster, ranks, physical = _panel_roles(data, panel, inputs, selector_read)
-    active, lanes = held_requests(roster, ranks)
+    active, lanes = held_requests(roster, ranks, formula_limit)
     if lanes.is_empty():
         raise ValueError("no stock formula hypothesis on the frozen evaluation panel")
     reference = data / REFERENCE
@@ -408,7 +411,7 @@ def prepare(data: Path, panel: str, limit: int, out: Path, selector_read: Path |
             frame.write_parquet(stage / name)
         info = {
             "format": PREP_FORMAT, "panel": panel, "policy": POLICY, "global_limit": limit,
-            "formula_limit": FORMULA_LIMIT, "inputs": inputs.digests, "scope": scope.report(),
+            "formula_limit": formula_limit, "inputs": inputs.digests, "scope": scope.report(),
             "checkpoint": model["checkpoint"], "checkpoint_path": str(stock_checkpoint),
             "whole_fp_stamp": index["whole_fp_stamp"], "physical_sources": physical,
             "queries": len(roster), "queries_encoded": len(active), "formula_lanes": len(lanes),
@@ -425,9 +428,9 @@ def issue(prep: Path, nomination: Path, out: Path) -> dict:
     prep_path, scored_path = prep / "prep.json", nomination / "nomination.json"
     plan, scored = _read(inputs, prep_path), _read(inputs, scored_path)
     limit = plan["global_limit"]
-    if (plan["format"] != PREP_FORMAT or plan["policy"] != POLICY or plan["formula_limit"] != FORMULA_LIMIT
+    if (plan["format"] != PREP_FORMAT or plan["policy"] != POLICY or plan["formula_limit"] not in FORMULA_LIMITS
             or scored["limit"] != limit or scored["queries"] != plan["formula_lanes"]):
-        raise ValueError("expected the fixed held Top3 policy and the same full per-lane K")
+        raise ValueError("expected the fixed held formula policy and the same full per-lane K")
     signed_files = {
         name: _bound(inputs, prep / name, plan["outputs"][name]) for name in (
             "physical.parquet", "queries.parquet", "catalogue-exclusions.parquet", "active-catalogue-exclusions.parquet",
@@ -448,6 +451,7 @@ def issue(prep: Path, nomination: Path, out: Path) -> dict:
     active_mask = pl.read_parquet(signed_files["active-catalogue-exclusions.parquet"])
     candidates = pl.read_parquet(_bound(inputs, nomination / "nominations.parquet", scored["nominations"]))
     if (len(candidates) != scored["offers"] or len(views) != plan["queries"] or len(lanes) != plan["formula_lanes"]
+            or lanes.filter(~pl.col("formula_rank").is_between(1, plan["formula_limit"])).height
             or candidates.select(QUERY).unique().height != scored["queries_with_offers"]
             or active_mask.select(QUERY).unique().height != scored["mask_queries"]):
         raise ValueError("native nomination and plan disagree on measured rows")
@@ -466,6 +470,7 @@ def _publish(inputs: Inputs, plan: dict, physical: Path, slate: pl.DataFrame, ou
         (stage / "queries.parquet").symlink_to(physical)
         info = {"format": SLATE_FORMAT, "panel": plan["panel"], "policy": POLICY, "limit": plan["global_limit"],
                 "inputs": inputs.digests, "queries": plan["queries"], "scope": scope.report(),
+                "formula_limit": plan["formula_limit"],
                 "queries_with_offers": slate["qid"].n_unique(), "rows": len(slate),
                 "nomination_origin": origin,
                 "physical_sources": plan["physical_sources"],
@@ -542,6 +547,7 @@ def main() -> None:
     prep.add_argument("--data", type=unsealed_path, default=Path("data"))
     prep.add_argument("--panel", choices=(*PANEL_SPEC, RESERVE), required=True)
     prep.add_argument("--limit", type=int, choices=range(1, 513), required=True, metavar="1–512")
+    prep.add_argument("--formula-limit", type=int, choices=FORMULA_LIMITS, default=FORMULA_LIMIT)
     prep.add_argument("--out", type=unsealed_path, required=True)
     prep.add_argument("--selector-read", type=unsealed_path, help="optional signed lattice-selector score manifest")
     run = commands.add_parser("issue")

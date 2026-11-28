@@ -85,6 +85,15 @@ def test_top3_retains_full_roster_but_encodes_each_available_query_once():
     assert physical.height == 3
     assert active.select("qid", "bag_id", "query_row").rows() == [(2, 64, 0), (8, 66, 1)]
     assert lanes.select("qid", "query_row", "formula").rows() == [(2, 0, "A"), (2, 0, "B"), (2, 0, "C"), (8, 1, "E")]
+    extra = ranks.head(1).with_columns(formula=pl.lit("F"), rank=pl.lit(5, dtype=pl.Int64), posterior=pl.lit(.01))
+    full = ranks.with_columns(pl.when(pl.col("qid") == 2).then(pl.col("posterior") * .9)
+                              .otherwise(pl.col("posterior")).alias("posterior")).vstack(extra)
+    active5, lanes5 = held_requests(physical, full, formula_limit=5)
+    assert active5.equals(active)
+    assert lanes5.select("qid", "formula", "formula_rank").rows() == [
+        (2, "A", 1), (2, "B", 2), (2, "C", 3), (2, "D", 4), (2, "F", 5), (8, "E", 1),
+    ]
+    assert lanes5.filter(pl.col("formula") == "F")["formula_posterior"].item() == .01
     invalid = ranks.with_columns(pl.when(pl.col("formula") == "B").then(3).otherwise(pl.col("rank")).alias("rank"))
     with pytest.raises(ValueError, match="invalid frozen formula prefix"):
         held_requests(physical, invalid)

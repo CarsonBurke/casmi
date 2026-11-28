@@ -29,7 +29,7 @@ from casmi.inverse.catalogue import MANIFEST as INVERSE_MANIFEST
 from casmi.specworld.data import check_unsealed
 from scripts.frag_physics.roster import Inputs
 from scripts.specworld.encode_union_v7_fold import FORMAT as SLOPE_FORMAT
-from scripts.specworld.encode_union_v7_fold import WEIGHTS, WRONG_WEIGHTS, issue_lanes
+from scripts.specworld.encode_union_v7_fold import PREFIX, WEIGHTS, WRONG_WEIGHTS, issue_lanes
 from scripts.specworld.evaluate_stage1 import FormulaCatalogue
 from scripts.specworld.evaluate_substructure_families import candidate_scale, stream_shard
 from scripts.specworld.substructure_families import (
@@ -57,6 +57,7 @@ SOURCE_FORMAT = "casmi.specworld.substructure-fold-source-v1"
 PANEL = "v4"
 PAIR_BUDGET = 2_000_000
 FORMULA_LIMIT = 3
+FORMULA_LIMITS = (FORMULA_LIMIT, PREFIX)
 SCORER = "posterior_rank"
 WRONG_COLUMNS = ("wrong_substructure_ll", "wrong_substructure_score", "wrong_source_rank")
 TRAIN_HEAD, TRAIN_TAIL, TRAIN_DEPTH = 32, 8, 512
@@ -91,8 +92,11 @@ def source_coefficients(source, encoder, catalogue, inputs):
     return beta
 
 
-def parts_from_manifest(parts, queries, lanes, *, plan=None, profile=None, queries_per_part=None):
+def parts_from_manifest(parts, queries, lanes, *, plan=None, profile=None, queries_per_part=None,
+                        formula_limit=FORMULA_LIMIT):
     """Check contiguous coverage of physical owners and lane rows."""
+    if formula_limit not in FORMULA_LIMITS:
+        raise ValueError("nomination requires a supported formula prefix")
     query_stop = lane_stop = 0
     numbers = range(len(parts)) if profile is None else profile
     if profile is not None and (profile != sorted(set(profile)) or not queries_per_part):
@@ -102,15 +106,15 @@ def parts_from_manifest(parts, queries, lanes, *, plan=None, profile=None, queri
             start = number * queries_per_part
             if (number < 0 or not query_stop <= start < queries or part["query_start"] != start
                     or part["query_stop"] != min(start + queries_per_part, queries)
-                    or part["lane_start"] < lane_stop or part["lane_stop"] - part["lane_start"]
-                    > FORMULA_LIMIT * (part["query_stop"] - part["query_start"])):
+                    or part["lane_start"] < lane_stop):
                 raise ValueError("encoder profile parts differ from their planned query and lane bounds")
             query_stop, lane_stop = start, part["lane_start"]
         if (part["number"] != number or part["folder"] != f"parts/{number:06d}"
                 or part["query_start"] != query_stop or part["lane_start"] != lane_stop
                 or plan is not None and part["plan"] != plan
                 or not query_stop < part["query_stop"] <= queries
-                or not lane_stop <= part["lane_stop"] <= lanes):
+                or not lane_stop <= part["lane_stop"] <= lanes
+                or part["lane_stop"] - lane_stop > formula_limit * (part["query_stop"] - query_stop)):
             raise ValueError("encoder parts split or omit the signed recipient roster")
         query_stop, lane_stop = part["query_stop"], part["lane_stop"]
     if profile is None and (query_stop, lane_stop) != (queries, lanes):
@@ -121,14 +125,14 @@ def _scope(query):
     return query.with_columns(panel=pl.lit(PANEL), bag_id=pl.col("qid"))
 
 
-def load_part(encoder, part, physical, paired, inputs):
+def load_part(encoder, part, physical, paired, inputs, *, formula_limit=FORMULA_LIMIT):
     root = check_unsealed(encoder / part["folder"])
     if _read(inputs, root / "part.json") != part:
         raise ValueError("encoder part receipt differs from its sealed manifest")
     named = inputs.bind(check_unsealed(root / "lanes.parquet"), part["outputs"]["lanes.parquet"])
     lanes = pl.read_parquet(named)
     ranks = lanes.rename({"formula_rank": "rank", "formula_posterior": "posterior"})
-    if not issue_lanes(physical, ranks, formula_limit=FORMULA_LIMIT).equals(lanes):
+    if not issue_lanes(physical, ranks, formula_limit=formula_limit).equals(lanes):
         raise ValueError("encoder part lanes differ from their physical query prefix")
     if len(lanes) != part["lane_stop"] - part["lane_start"]:
         raise ValueError("encoder part has less than its full slope assignment")
@@ -411,9 +415,10 @@ def _part(path, record, result, pairs):
     return report
 
 
-def _blocks(parts, queries, encoder, paired, inputs):
+def _blocks(parts, queries, encoder, paired, inputs, *, formula_limit):
     physical = [queries.slice(part["query_start"], part["query_stop"] - part["query_start"]) for part in parts]
-    loaded = [load_part(encoder, part, q, paired, inputs) for part, q in zip(parts, physical, strict=True)]
+    loaded = [load_part(encoder, part, q, paired, inputs, formula_limit=formula_limit)
+              for part, q in zip(parts, physical, strict=True)]
     if len(parts) == 1:
         lanes, arrays = loaded[0]
     else:
@@ -452,10 +457,12 @@ def nominate(
             manifest = encoder / "profile.json"
         model = _read(inputs, manifest)
         planned = _read(inputs, encoder / "plan.json", model["plan"])
+        # The encoder omits the width only for its default five lanes.
+        formula_limit = planned.get("formula_limit", PREFIX)
         if (model["format"] != SLOPE_FORMAT or model["bits"] != BITS or model["view"] != "right"
-                or planned.get("formula_limit") != FORMULA_LIMIT
+                or formula_limit not in FORMULA_LIMITS
                 or any(model.get(key) != value for key, value in planned.items())):
-            raise ValueError("expected the signed top-three fold recipient slope tape")
+            raise ValueError("expected a signed Top3 or Top5 fold recipient slope tape")
         paired = model["paired_queries"] is not None
         columns = ["qid", "swap_qid"] if paired else ["qid"]
         query_path = inputs.bind(check_unsealed(encoder / "queries.parquet"), model["outputs"]["queries.parquet"])
@@ -468,7 +475,8 @@ def nominate(
         if (profile is not None) != (manifest.name == "profile.json"):
             raise ValueError("encoder profile cannot seal complete fold nominations")
         parts_from_manifest(model["parts"], len(queries), model["formula_lanes"], plan=model["plan"],
-                            profile=profile, queries_per_part=planned.get("queries_per_part"))
+                            profile=profile, queries_per_part=planned.get("queries_per_part"),
+                            formula_limit=formula_limit)
         available = {row["number"] for row in model["parts"]}
         if parts is not None and (not parts or len(set(parts)) != len(parts)
                                   or not set(parts) <= available):
@@ -499,7 +507,7 @@ def nominate(
         catalogue.store.metric_keys = metric_keys
         bind = {
             "format": FORMAT, "scope": model["scope"], "checkpoint": model["checkpoint"],
-            "inputs": inputs.digests.copy(), "limit": limit, "formula_limit": FORMULA_LIMIT,
+            "inputs": inputs.digests.copy(), "limit": limit, "formula_limit": formula_limit,
             "policy": SCORER, "frontier": frontier, "queries": len(queries),
             "catalogue_mask": {"digest": inputs.digests[str(mask)], "queries": len(masks)},
             "inputs_code": receipt.source_digests(), "paired_queries": model["paired_queries"],
@@ -539,7 +547,8 @@ def nominate(
             receipts[part["number"]] = report
         for block in batched(missing, block_parts):
             started = perf_counter()
-            physical, lanes, arrays, offsets = _blocks(block, queries, encoder, paired, inputs)
+            physical, lanes, arrays, offsets = _blocks(block, queries, encoder, paired, inputs,
+                                                       formula_limit=formula_limit)
             timing["slope_read_s"] += perf_counter() - started
             started = perf_counter()
             merged = pl.concat(physical) if len(block) > 1 else physical[0]

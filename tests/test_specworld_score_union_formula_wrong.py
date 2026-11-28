@@ -32,6 +32,9 @@ def test_fixed_formula_lanes_keep_full_wrong_menu_rank_and_probability():
     second = out.filter(qid=2)
     assert second["formula"].to_list() == list("EDC")
     assert second["wrong_rank"].null_count() == len(second)
+    all_five = score_views({"right": right, "perm": wrong}, archived, model, features, 1.0, 1, 5, formula_limit=5)
+    assert all_five.filter(qid=1)["wrong_rank"].to_list() == [5, 4, 3, 2, 1]
+    assert all_five.filter(pl.col("right_rank") <= 3).equals(out)
     with pytest.raises(ValueError, match="changed the candidate formula menu"):
         score_views({"right": right, "perm": wrong.head(4)}, archived, model, features, 1.0, 1, 5)
     with pytest.raises(ValueError, match="full-menu probabilities changed"):
