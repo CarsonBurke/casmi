@@ -47,7 +47,8 @@ def _selector_fixture(tmp_path, monkeypatch, *, change_geometry=False, add_label
     score = read / "manifest.json"
     feature_digest = receipt.file_digest(feature_manifest)
     receipt.write(score, {
-        "format": held.SELECTOR_READ_FORMAT, "lane": lane, "feature_lane": feature_digest,
+        "format": held.SELECTOR_READ_FORMAT, "lane": lane,
+        "feature_lane": {"path": str(feature_manifest), "manifest": feature_digest},
         "inputs": source_inputs | {str(feature_manifest): feature_digest},
         "outputs": {name: receipt.file_digest(read / name) for name in ("queries.parquet", "ranks.parquet")},
     })

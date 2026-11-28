@@ -63,11 +63,10 @@ def _selector_ranks(data: Path, read: Path, panel: str, roster: pl.DataFrame, ob
     if any(role[key] != observation[key] for key in ("raw_store", "physical")):
         raise ValueError("selector mass authority has different raw physical evidence")
     expected_window = "signed_query_mass" if lane == "w1-legacy-mass" else "measured_acquisitions"
-    refs = [(Path(path), digest) for path, digest in score["inputs"].items()
-            if Path(path).name == "manifest.json" and digest == score["feature_lane"]]
-    if len(refs) != 1:
+    reference = score["feature_lane"]
+    feature_path, digest = Path(reference["path"]), reference["manifest"]
+    if feature_path.name != "manifest.json" or score["inputs"].get(str(feature_path)) != digest:
         raise ValueError("selector read does not bind one feature geometry witness")
-    feature_path, digest = refs[0]
     features = _read(inputs, feature_path, digest)
     raw = {"raw": role["raw_store"], "files": role["physical"]}
     authority_query = check_unsealed(authority.parent / lane / "queries.parquet")
