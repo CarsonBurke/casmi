@@ -118,9 +118,10 @@ def test_specworld_e2e_forward_and_contracts() -> None:
     assert out.edits is None
 
 
-def test_specworld_joint_loss_gradients_and_source_isolation() -> None:
+@pytest.mark.parametrize("with_wrong_spectrum", [True, False])
+def test_specworld_joint_loss_gradients_and_source_isolation(with_wrong_spectrum: bool) -> None:
     cfg = _tiny_cfg()
-    model = SpecWorld(cfg, n_adducts=16, physics_width=16)
+    model = SpecWorld(cfg, n_adducts=16, physics_width=16, use_judge_confidence=True)
     mol, spec, chem = _synthetic_inputs(cfg, b=2, k=6)
     w_spec = SpecAnalogBatch(
         spec.peak_mz + 7.5, spec.peak_intensity, spec.peak_scan_id, spec.peak_valid,
@@ -132,9 +133,9 @@ def test_specworld_joint_loss_gradients_and_source_isolation() -> None:
     truth_idx = torch.zeros(2, dtype=torch.long)
     true_tan = torch.linspace(1.0, 0.2, 6).unsqueeze(0).expand(2, 6).clone()
 
+    wrong = dict(wrong_spec=w_spec, wrong_chemistry=chem, wrong_valid=mol.cand_valid) if with_wrong_spectrum else {}
     losses = specworld_joint_loss(
-        model, mol, spec, chem, correct, from_db, truth_idx,
-        wrong_spec=w_spec, wrong_chemistry=chem, wrong_valid=mol.cand_valid,
+        model, mol, spec, chem, correct, from_db, truth_idx, **wrong,
         true_tanimoto=true_tan, apply_truth_deletion=True,
         generator=torch.Generator().manual_seed(7),
     )
@@ -156,7 +157,8 @@ def test_specworld_joint_loss_gradients_and_source_isolation() -> None:
 
 def test_specworld_conditional_editor_merges_db_and_gen() -> None:
     cfg = replace(_tiny_cfg(), top_k_gen=16)
-    model = SpecWorld(cfg, n_adducts=16, physics_width=16, editor=SpecWorldGenerator(cfg))
+    editor = SpecWorldGenerator(cfg)
+    model = SpecWorld(cfg, n_adducts=16, physics_width=16, editor=editor)
     mol, spec, chem = _synthetic_inputs(cfg, b=2, k=4)
     seed = EditProposal([["CCCO"], ["CCCO"]], torch.zeros(2, 1, dtype=torch.long),
                         torch.zeros(2, 1), torch.ones(2, 1, dtype=torch.bool))
@@ -175,6 +177,10 @@ def test_specworld_conditional_editor_merges_db_and_gen() -> None:
     assert out.mol_state.formula_id[:, 0].eq(1).all()
     assert out.mol_state.formula_id[:, 4:][out.edits.valid].eq(0).all()
     out.judge.validate(2, 20, cfg.top_k_diff)
+    assert not out.edits.log_probs.requires_grad
+    out.judge.spec_logits[:, 4:][out.edits.valid].mean().backward()
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.judge.parameters())
+    assert all(p.grad is None for p in editor.parameters())
 
 
 def test_mol_collator_pack_and_merge_roundtrip(tmp_path: Path) -> None:

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection, Sequence
 from dataclasses import replace
+from typing import Protocol
 
 import torch
 from torch import nn
@@ -21,11 +23,23 @@ from casmi.specworld.contracts import (
     SpecWorldOut,
 )
 from casmi.specworld.data import merge_mol_batches
-from casmi.specworld.editor import DEFAULT_CONFIG, GeneratorInputs
-from casmi.specworld.judge import ComplexJudge, complex_judge_loss, confidence_loss, truth_deleted_valid
+from casmi.specworld.editor import DEFAULT_CONFIG, EditorActions, GeneratorInputs
+from casmi.specworld.judge import ComplexJudge, complex_judge_loss, truth_deleted_valid
 from casmi.specworld.physics import HybridFragPhysics, PhysicsChemistry, physics_loss
 from casmi.specworld.retrieve import retrieval_loss, retrieve
 from casmi.specworld.trunk import MolTrunk, SpecAnalogTrunk
+
+
+class EditorProtocol(Protocol):
+    """Sample detached proposals from the shared spectrum, seed, and physics states."""
+
+    def __call__(
+        self, spec: SpecAnalogState, seed_mol_state: MolState, seed_physics: PhysicsOut,
+        target_formulas: torch.Tensor, *, actions: EditorActions,
+        seed_analog_index: torch.Tensor | None = None, analog_atom_index: torch.Tensor | None = None,
+        incumbent_keys: Sequence[Collection[str]] | None = None, generator: torch.Generator | None = None,
+        query_valid: torch.Tensor | None = None,
+    ) -> EditProposal: ...
 
 
 class NoOpEditor(nn.Module):
@@ -117,17 +131,19 @@ class SpecWorld(nn.Module):
         atom_dim: int = N_ATOM_FEAT,
         n_adducts: int = 128,
         physics_width: int = 64,
-        editor: nn.Module | None = None,
+        editor: EditorProtocol | None = None,
         use_fidelity_head: bool = True,
         use_judge_confidence: bool = False,
+        use_tanimoto_confidence: bool = False,
     ):
         super().__init__()
         self.cfg = cfg
         self.mol_trunk = MolTrunk(cfg, atom_dim=atom_dim)
         self.spec_trunk = SpecAnalogTrunk(cfg, n_adducts=n_adducts)
         self.physics = HybridFragPhysics(cfg, width=physics_width)
-        self.judge = ComplexJudge(cfg, confidence=use_judge_confidence)
-        self.editor: nn.Module = NoOpEditor() if editor is None else editor
+        self.judge = ComplexJudge(cfg, confidence=use_judge_confidence, tanimoto_confidence=use_tanimoto_confidence)
+        self.register_load_state_dict_pre_hook(self._restore_confidence_width)
+        self.editor = NoOpEditor() if editor is None else editor
         self.fidelity_head: nn.Module | None = (
             nn.Sequential(nn.Linear(cfg.d_model * 2 + 4, 64), nn.SiLU(), nn.Linear(64, 1))
             if use_fidelity_head
@@ -139,10 +155,25 @@ class SpecWorld(nn.Module):
         return self.mol_trunk(mol_batch)
 
     def enable_judge_confidence(self) -> None:
-        """Enable the native Module 3 head on a base checkpoint."""
-        if self.judge.confidence is None:
-            weight = self.judge.point[0].weight
-            self.judge.confidence = nn.Linear(self.cfg.d_model, 2, device=weight.device, dtype=weight.dtype)
+        """Enable both native confidence targets for the sampled-rollout fit."""
+        head = self.judge.confidence
+        if head is not None and head.out_features == 2:
+            return
+        weight = self.judge.point[0].weight if head is None else head.weight
+        confidence = nn.Linear(self.cfg.d_model, 2, device=weight.device, dtype=weight.dtype)
+        if head is not None:
+            with torch.no_grad():
+                confidence.weight[-1:].copy_(head.weight)
+                confidence.bias[-1:].copy_(head.bias)
+        self.judge.confidence = confidence
+
+    @staticmethod
+    def _restore_confidence_width(model, state, prefix, *_):
+        # Historical rollout checkpoints include both targets. Default judge
+        # checkpoints carry a single exact head.
+        weight = state.get(prefix + "judge.confidence.weight")
+        if model.judge.confidence is not None and weight is not None and weight.shape[0] == 2:
+            model.enable_judge_confidence()
 
     def encode_spectrum(
         self,
@@ -270,14 +301,15 @@ class SpecWorld(nn.Module):
                 seeds = conditions.seed_batch
                 if seeds.frag_mask is None or seeds.frag_mass is None or seeds.frag_valid is None:
                     raise ValueError("generator seeds require exact physics fragments")
-                seed_state = self.encode_molecules(seeds)
-                seed_physics = self.physics(seed_state, spec_state, seeds.frag_mass, seeds.frag_mask,
-                                            seeds.frag_valid, chemistry=conditions.seed_chemistry)
-                edits = self.editor(
-                    spec_state, seed_state, seed_physics, conditions.target_counts, actions=conditions.actions,
-                    seed_analog_index=conditions.seed_analog_index, analog_atom_index=conditions.analog_atom_index,
-                    incumbent_keys=conditions.incumbent_keys, query_valid=eligible, generator=generator,
-                )
+                with torch.no_grad():
+                    seed_state = self.encode_molecules(seeds)
+                    seed_physics = self.physics(seed_state, spec_state, seeds.frag_mass, seeds.frag_mask,
+                                                seeds.frag_valid, chemistry=conditions.seed_chemistry)
+                    edits = self.editor(
+                        spec_state, seed_state, seed_physics, conditions.target_counts, actions=conditions.actions,
+                        seed_analog_index=conditions.seed_analog_index, analog_atom_index=conditions.analog_atom_index,
+                        incumbent_keys=conditions.incumbent_keys, query_valid=eligible, generator=generator,
+                    )
                 if edits.valid.any():
                     gen_mol, gen_counts = pack_proposal(
                         edits, conditions.target_formulas, wl_radii=self.cfg.wl_radii, fragments=True,
@@ -378,14 +410,18 @@ def specworld_joint_loss(
         w_mol_state = replace(mol_state, cand_valid=wrong_valid)
         judge_perm = model.judge(w_mol_state, wrong_spec_state, phys_wrong, source_feat=None)
 
-    l_judge = complex_judge_loss(judge_real, correct & judge_valid, perm=judge_perm, pair_weight=pair_weight)
+    l_judge = complex_judge_loss(
+        judge_real, correct & judge_valid, perm=judge_perm, pair_weight=pair_weight,
+        confidence_swap_weight=float(judge_perm is not None),
+    )
 
     # 4) Optional AF3-style supervised structural fidelity.
     l_fid = l_judge.new_zeros(())
-    if true_tanimoto is not None and judge_real.pred_tanimoto is not None:
-        if judge_real.pred_exact_match is not None:
-            l_fid = confidence_loss(judge_real, true_tanimoto, correct, supervised=judge_valid)
-        elif judge_valid.any():
+    if true_tanimoto is not None and judge_valid.any():
+        predicted = judge_real.pred_tanimoto_residual
+        if predicted is not None:
+            l_fid = F.mse_loss(predicted[judge_valid], true_tanimoto[judge_valid].float())
+        elif judge_real.pred_tanimoto is not None:
             l_fid = F.smooth_l1_loss(judge_real.pred_tanimoto[judge_valid], true_tanimoto[judge_valid].float())
 
     total = retrieval_weight * l_ret + physics_weight * p_losses["loss"] + judge_weight * l_judge + fidelity_weight * l_fid

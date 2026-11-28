@@ -109,12 +109,19 @@ def test_exact_head_augments_existing_joint_checkpoint() -> None:
     assert keys == {"judge.confidence.weight", "judge.confidence.bias"}
     for name, value in base.items():
         torch.testing.assert_close(model.state_dict()[name], value)
-    SpecWorld(cfg, use_judge_confidence=True).load_state_dict(model.state_dict(), strict=True)
+    restored = SpecWorld(cfg, use_judge_confidence=True)
+    assert restored.judge.confidence.out_features == 1
+    original_exact = restored.judge.confidence.weight.clone()
+    restored.enable_judge_confidence()
+    torch.testing.assert_close(restored.judge.confidence.weight[-1:], original_exact)
+    restored = SpecWorld(cfg, use_judge_confidence=True)
+    restored.load_state_dict(model.state_dict(), strict=True)
+    torch.testing.assert_close(restored.judge.confidence.weight, model.judge.confidence.weight)
 
 
 def test_confidence_gradients_flow_through_joint_bag_from_detached_offers() -> None:
     cfg = SpecWorldConfig(d_model=16, mol_layers=1, spec_layers=1, judge_layers=1, n_heads=2)
-    model = SpecWorld(cfg, use_judge_confidence=True)
+    model = SpecWorld(cfg, use_judge_confidence=True, use_tanimoto_confidence=True)
     query = EditorQuery(10, "fit", (91,), ("C3H8O",), (42,), ((89,),), owner=100)
 
     def proposal(*smiles):
