@@ -2,8 +2,8 @@
 date: 2026-11-27
 line: specworld
 arm: editor-v1
-status: planned
-result: unknown
+status: stopped
+result: "Superseded by one-shot supervised generation before the editor RL fit or held read."
 topics: writer, generation, training-recipe, metric-key, c3-absent-truth, eval-protocol
 scratch: data/tmp/specworld_editor_20261127
 ---
@@ -37,3 +37,7 @@ Apply [RIPO Eq. 11 and Eq. 15](https://arxiv.org/html/2607.10169v2) to the compl
 ### Centered MaxRL directive
 
 Use the centered [MaxRL Algorithm 1](https://arxiv.org/html/2602.02710v3) estimator in place of Eq. 9. For groups with at least one exact hit, assign each active draw the binary advantage `r / mean(r) - 1`, divided by the active draw count before summing the surrogate. Drop the exact-hit term on an all-miss group. There is no standard-deviation normalization. Appendix D shows that this choice has effective order 15 on the on-policy pass with 16 draws. The auxiliary chemistry and judge coefficients stay separate. RIPO still applies to each complete categorical edit action using its frozen behavior probability on two optimizer passes.
+
+### Superseded before training
+
+The user switched Module 4 to purely supervised one-shot generation. No editor-v1 RL fit or held performance was measured. The active comparison moved to [generator-v1](2026-11-27_specworld_generator-v1.md).
