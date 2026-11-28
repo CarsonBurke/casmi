@@ -216,8 +216,11 @@ def sample(args, scope):
     path = check_unsealed(args.checkpoint)
     digest = receipt.file_digest(path)
     train_path = check_unsealed(path.with_name("train.json"))
-    if json.loads(train_path.read_text())["outputs"]["generator_checkpoint"] != digest:
+    fit = json.loads(train_path.read_text())
+    if fit["outputs"]["generator_checkpoint"] != digest:
         raise ValueError("generator checkpoint differs from the signed fit")
+    if args.require_plateau and fit.get("plateau_reached") is not True:
+        raise ValueError("signed training report has not reached the held-loss plateau")
     generator, trunk, payload = open_checkpoint(path)
     data = open_data()
     if payload["fit_binding"] != data.binding:
@@ -512,6 +515,7 @@ def main():
     generate = sub.add_parser("sample")
     generate.add_argument("--checkpoint", type=Path, required=True)
     generate.add_argument("--out", type=Path, required=True)
+    generate.add_argument("--require-plateau", action="store_true", help="require the signed held-loss stop criterion")
     generate.add_argument("--batch-size", type=int, default=8)
     generate.add_argument("--seed", type=int, default=2603)
     generate.add_argument("--issue-cap", type=int, default=24)
