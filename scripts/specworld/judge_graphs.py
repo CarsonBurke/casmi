@@ -14,7 +14,9 @@ from scripts.specworld.physics_data import Caps, GraphFragments
 class WLGraphFragments(GraphFragments):
     """Use immutable graph rows and cache WL labels across repeated candidates."""
 
-    def __init__(self, store: PackedStore, capacity: int = 1024, wl_capacity: int = 65_536, *, max_cuts: int = 2):
+    def __init__(
+        self, store: PackedStore, capacity: int = 1024, wl_capacity: int = 65_536, *, max_cuts: int = 2,
+    ):
         super().__init__(store, capacity, max_cuts=max_cuts)
         self.wl_record = lru_cache(maxsize=wl_capacity)(self._wl_record)
 

@@ -355,6 +355,7 @@ def complex_judge_loss(
     correct: torch.Tensor,
     *,
     perm: JudgeOut | None = None,
+    perm_rows: torch.Tensor | None = None,
     pair_weight: float = 1.,
     swap_weight: float = 0.,
     tanimoto_residual_target: torch.Tensor | None = None,
@@ -400,6 +401,8 @@ def complex_judge_loss(
         right, wrong = out.spec_logits, perm.spec_logits
         if out.pred_exact_match is not None:
             right, wrong = confidence_score(out), confidence_score(perm)
+        if perm_rows is not None:
+            right = right.index_select(0, perm_rows)
         loss = loss + rank_cov_weight * _swap_rank_covariance(right, wrong)
     if out.pred_exact_match is not None:
         if confidence_weight:

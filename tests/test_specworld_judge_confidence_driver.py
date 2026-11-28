@@ -67,32 +67,59 @@ def test_exact_confidence_addresses_signed_order_without_morgan_targets(tmp_path
 
 
 def test_rollouts_bind_checkpoint_and_issued_roles(tmp_path):
+    from scripts.specworld.judge_rollouts import ROLLOUT_FORMAT
+    from scripts.specworld.train_judge import PANELS, TRAIN_SPLITS
+
     rows = _roles()
-    splits = {
-        "fit": Split(tmp_path, _write(rows, tmp_path / "fit.parquet")),
-        "source-calibration": Split(tmp_path, _write(rows.filter("from_db"), tmp_path / "calib.parquet")),
-    }
-    draws = pl.DataFrame({
-        "split": ["fit", "fit", "fit"],
-        "qid": [3, 3, 3],
-        "draw": [0, 1, 2],
-        "ik14": ["sampled", "alias", None],
-        "key": ["b", "b", None],
-        "valid": [True, True, False],
-        "issued": [True, False, False],
+    roles = pl.DataFrame({
+        "qid": [3], "owner": [7], "scans": [[15]], "formula": ["CH4"], "truth_key": ["b"],
     })
+    splits = {}
+    for name in (*TRAIN_SPLITS, *PANELS):
+        include_draw = name in ("fit", "w1-disjoint", "np500-table", PERM)
+        scope = rows.filter(pl.col("qid") == 3)
+        if not include_draw:
+            scope = scope.filter("from_db")
+        queries = roles.with_columns(generator_scans=pl.col("scans"), wrong_scans=pl.lit([88])) if name == "fit" else roles
+        splits[name] = Split(
+            _write(queries, tmp_path / f"{name}-query.parquet"),
+            _write(scope, tmp_path / f"{name}.parquet"),
+        )
+    rows_in_tape = ("fit", "source-calibration", "w1", "np500")
+    draws = pl.DataFrame({
+        "split": [name for name in rows_in_tape for _ in range(3)],
+        "qid": [3] * 12,
+        "draw": [0, 1, 2] * 4,
+        "ik14": ["sampled", "alias", None] * 4,
+        "key": ["b", "b", None] * 4,
+        "valid": [True, True, False] * 4,
+        "issued": [True, False, False] + [False] * 3 + [True, False, False] * 2,
+        "smiles": ["[CH4]", "C", None] * 4,
+        "formula": ["CH4"] * 12,
+    })
+    query_path = _write(
+        pl.concat([roles.with_columns(pl.lit(name).alias("split")) for name in TRAIN_SPLITS]).rename({"truth_key": "key"}),
+        tmp_path / "training-queries.parquet",
+    )
     checkpoint = tmp_path / "generator.pt"
     checkpoint.write_bytes(b"generator")
     proof = tmp_path / "receipt.json"
     tape = tmp_path / "rollout.parquet"
-    upstream = {"generator_checkpoint": checkpoint, "generator_rollout_receipt": proof, "generator_rollouts": tape}
+    upstream = {
+        "generator_checkpoint": checkpoint, "generator_rollout_receipt": proof,
+        "generator_rollouts": tape, "generator_training_queries": query_path,
+    }
 
     def bind_draws(frame):
         _write(frame, tape)
         checks = {name: {"digest": receipt.file_digest(path)} for name, path in upstream.items() if path.exists()}
         proof.write_text(json.dumps({
             "inputs": {"generator_checkpoint": checks["generator_checkpoint"]["digest"]},
-            "outputs": {"generator_rollouts": checks["generator_rollouts"]["digest"]},
+            "outputs": {
+                "generator_rollouts": checks["generator_rollouts"]["digest"],
+                "training_queries": checks["generator_training_queries"]["digest"],
+            },
+            "config": {"format": ROLLOUT_FORMAT, "draws": 3, "issue_cap": 2, "fit_queries": 1, "calibration_queries": 1},
         }))
         return checks
 
@@ -105,7 +132,10 @@ def test_rollouts_bind_checkpoint_and_issued_roles(tmp_path):
     bad = bind_draws(draws.with_columns((pl.col("draw") == 2).alias("issued")))
     with pytest.raises(ValueError, match="valid attempt ordinal"):
         _verify_rollouts(splits, upstream, bad)
-    bad = bind_draws(draws.with_columns((pl.col("draw") == 1).alias("issued")))
+    wrong_scope = (pl.col("split") == "fit") & (pl.col("draw") != 2)
+    bad = bind_draws(draws.with_columns(
+        pl.when(wrong_scope).then(pl.col("draw") == 1).otherwise(pl.col("issued")).alias("issued"),
+    ))
     with pytest.raises(ValueError, match="issued sampled"):
         _verify_rollouts(splits, upstream, bad)
 
@@ -115,6 +145,9 @@ def test_confidence_guard_rejects_missing_or_same_owner_wrong_scan():
     owner_keys = pl.LazyFrame({"owner": [1, 2], "measured_key": ["a", "b"]})
     queries = pl.LazyFrame({"owner": [1], "truth_key": ["a"], "scans": [[10]], "wrong_scans": [[20]]})
     _verify_wrong_scans(queries, members, owner_keys)
+    _verify_wrong_scans(queries.with_columns(wrong_keys=pl.lit(["b"])), members, owner_keys)
+    with pytest.raises(ValueError, match="differ from measured donor keys"):
+        _verify_wrong_scans(queries.with_columns(wrong_keys=pl.lit(["c"])), members, owner_keys)
 
     for wrong in ([], [10], [None], None):
         bad = queries.with_columns(pl.lit(wrong, dtype=pl.List(pl.Int64)).alias("wrong_scans"))

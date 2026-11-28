@@ -60,6 +60,7 @@ TRAIN_SPLITS = ("fit", "source-calibration")
 PERM_CAP, RHO_CAP = .095, .15
 QUERY_COLUMNS = ("qid", "family", "truth_key", "heavy")
 CANDIDATE_COLUMNS = ("qid", "slot", "ik14", "key", "from_db", "is_true", "baseline")
+_MOL_STATE_FIELDS = tuple(field.name for field in fields(MolState))
 TARGET_IDS = ("qid", "slot", "ik14", "key", "is_true", "from_db")
 CONFIDENCE_CONFIG = {
     "target": "exact-metric-key",
@@ -71,7 +72,6 @@ CONFIDENCE_CONFIG = {
     "rank_cov_weight": 1.,
     "rho_cap": .12,
 }
-_MOL_STATE_FIELDS = tuple(field.name for field in fields(MolState))
 
 
 @dataclass(frozen=True)
@@ -225,12 +225,14 @@ def _witnesses(split: Split, name: str) -> pl.Series:
 
 
 def _verify_wrong_scans(queries: pl.LazyFrame, members: pl.LazyFrame, owner_keys: pl.LazyFrame) -> None:
+    has_declared_keys = "wrong_keys" in queries.collect_schema()
     scans = queries.select(
         pl.col("owner").cast(pl.Int64),
         "truth_key",
         pl.col("scans").cast(pl.List(pl.Int64)),
         pl.col("wrong_scans").cast(pl.List(pl.Int64)),
-    )
+        *(("wrong_keys",) if has_declared_keys else ()),
+    ).with_row_index("_query")
     invalid = scans.filter(
         pl.col("wrong_scans").is_null()
         | (pl.col("wrong_scans").list.len() == 0)
@@ -242,16 +244,18 @@ def _verify_wrong_scans(queries: pl.LazyFrame, members: pl.LazyFrame, owner_keys
     scan_owners = members.select(
         wrong_owner=pl.col("owner"), wrong_scans=pl.col("measured")
     ).explode("wrong_scans", empty_as_null=False).drop_nulls("wrong_scans")
-    measured_pairs = (
-        scans.select("owner", "truth_key", "wrong_scans").explode("wrong_scans", empty_as_null=False)
-        .join(scan_owners, on="wrong_scans", how="inner")
-    )
     wrong_keys = owner_keys.select(wrong_owner="owner", wrong_key="measured_key")
+    measured_pairs = (
+        scans.explode("wrong_scans", empty_as_null=False)
+        .join(scan_owners, on="wrong_scans", how="left")
+        .join(wrong_keys, on="wrong_owner", how="left")
+    )
     collisions = (
-        measured_pairs.join(wrong_keys, on="wrong_owner", how="left")
+        measured_pairs
         .select(
             (pl.col("owner") == pl.col("wrong_owner")).any().alias("owner"),
             (pl.col("truth_key") == pl.col("wrong_key")).any().alias("key"),
+            pl.col("wrong_key").is_null().any().alias("missing"),
         )
         .collect(engine="streaming").row(0, named=True)
     )
@@ -259,6 +263,19 @@ def _verify_wrong_scans(queries: pl.LazyFrame, members: pl.LazyFrame, owner_keys
         raise ValueError("confidence fit right and wrong scans must have different measured owners")
     if collisions["key"]:
         raise ValueError("confidence fit right and wrong scans must have different metric keys")
+    if collisions["missing"]:
+        raise ValueError("confidence fit wrong scans must bind a measured metric key")
+    if has_declared_keys:
+        mismatches = (
+            measured_pairs.group_by("_query").agg(
+                measured=pl.col("wrong_key").unique().sort(),
+                declared=pl.col("wrong_keys").first().list.sort(),
+            )
+            .filter(~pl.col("measured").eq(pl.col("declared")).fill_null(False))
+            .select(pl.len()).collect(engine="streaming").item()
+        )
+        if mismatches:
+            raise ValueError("declared wrong-spectrum masks differ from measured donor keys")
 
 
 def _train_roles(splits: dict[str, Split], corpus: dict, audit: dict, *, confidence: bool = False) -> None:
@@ -332,37 +349,36 @@ def _train_roles(splits: dict[str, Split], corpus: dict, audit: dict, *, confide
         raise ValueError("fit and source calibration share a family or measured owner")
 
 
-def _verify_rollouts(splits: dict[str, Split], upstream: dict[str, Path], bindings: dict) -> None:
-    required = {"generator_rollouts", "generator_checkpoint", "generator_rollout_receipt"}
+def _verify_rollouts(
+    splits: dict[str, Split], upstream: dict[str, Path], bindings: dict, *, corpus: dict | None = None,
+) -> None:
+    from scripts.specworld.judge_rollouts import (
+        TRAIN_IDS,
+        _verify_tape_receipt,
+        open_rollouts,
+        verify_projection,
+    )
+
+    required = {"generator_rollouts", "generator_checkpoint", "generator_rollout_receipt", "generator_training_queries"}
     if not required <= upstream.keys():
-        raise ValueError("confidence fit requires a bound generator checkpoint, raw draw ledger and receipt")
+        raise ValueError("confidence fit requires the bound generator checkpoint, draw ledger, query sidecar and receipt")
     proof = _read(upstream["generator_rollout_receipt"])
-    if (proof.get("inputs", {}).get("generator_checkpoint") != bindings["generator_checkpoint"]["digest"]
-            or proof.get("outputs", {}).get("generator_rollouts") != bindings["generator_rollouts"]["digest"]):
-        raise ValueError("generator rollout receipt does not bind the current checkpoint and draw ledger")
-    identity = ("qid", "ik14", "key")
-    draws = ("split", "qid", "draw")
-    rollout = pl.read_parquet(upstream["generator_rollouts"], columns=[*draws, "valid", "issued", "ik14", "key"])
-    if (rollout.schema["valid"] != pl.Boolean or rollout.schema["issued"] != pl.Boolean
-            or not rollout.schema["draw"].is_integer()
-            or any(rollout.select(*draws, "valid", "issued").null_count().row(0))
-            or (rollout["draw"] < 0).any()
-            or rollout.select(draws).is_duplicated().any()
-            or (rollout["issued"] & ~rollout["valid"]).any()):
-        raise ValueError("each registered generator draw must have a unique valid attempt ordinal")
-    issued = rollout.filter("issued")
-    if any(issued.select(*identity).null_count().row(0)):
-        raise ValueError("issued generator draws require exact drawing and metric keys")
-    for split in TRAIN_SPLITS:
-        candidates = pl.read_parquet(splits[split].candidates, columns=[*identity, "from_db"])
-        generated = candidates.filter(~pl.col("from_db")).select(*identity)
-        sampled = issued.filter(pl.col("split") == split).select(*identity).cast(generated.schema).unique()
-        if (generated.is_duplicated().any()
-                or generated.height != sampled.height
-                or generated.join(sampled, on=list(identity), how="anti").height):
-            raise ValueError(f"{split}: generated roles differ from the issued sampled rollouts")
-        if split == "fit" and (generated.is_empty() or generated.height == candidates.height):
-            raise ValueError("confidence fit requires both usable generator samples and DB roles")
+    _verify_tape_receipt(proof, bindings)
+    rollouts = open_rollouts(
+        upstream["generator_rollouts"], upstream["generator_training_queries"], proof, expected_corpus=corpus,
+    )
+    queries = {
+        name: pl.read_parquet(split.queries, columns=[
+            *(TRAIN_IDS[1:] if name in TRAIN_SPLITS else ("qid", "truth_key")),
+            *(("generator_scans", "wrong_scans") if name == "fit" else ()),
+        ])
+        for name, split in splits.items()
+    }
+    candidates = {
+        name: pl.read_parquet(split.candidates, columns=["qid", "ik14", "key", "from_db"])
+        for name, split in splits.items()
+    }
+    verify_projection(rollouts, queries, candidates)
 
 
 def _verify_perm_generated(splits: dict[str, Split]) -> None:
@@ -405,25 +421,17 @@ def open_plan(path: Path, *, confidence: bool = False) -> Plan:
     bindings = {"plan": receipt.file_digest(path), "v4_audit": plan["v4_audit"]["digest"]}
     targets = None
     if confidence:
-        _verify_rollouts(splits, upstream, plan["upstream_inputs"])
+        _verify_rollouts(splits, upstream, plan["upstream_inputs"], corpus=fit["corpus"])
         _verify_perm_generated(splits)
-        targets = {name: ConfidenceRoles.open(name, splits[name]) for name in ("fit", *PANELS)}
+        targets = {name: ConfidenceRoles.open(name, splits[name]) for name in (*TRAIN_SPLITS, *PANELS)}
         bindings["confidence"] = CONFIDENCE_CONFIG.copy()
     return Plan(provider, splits, upstream, bindings, witnesses, targets)
 
 
 def static_candidate_bag(mol: MolState) -> None:
-    """Specialize finalist and retrieval-slot counts, keeping atom and peak widths dynamic."""
+    """Specialize K so finalist count stays constant, with atom and peak widths dynamic."""
     torch._dynamo.mark_static(mol.h_atom, 1)
     torch._dynamo.mark_static(mol.psi_slots, 2)
-
-
-def _select_molecules(mol: MolState, rows: torch.Tensor) -> MolState:
-    return replace(mol, **{
-        name: value.index_select(0, rows)
-        for name in _MOL_STATE_FIELDS
-        if (value := getattr(mol, name)) is not None
-    })
 
 
 class Objective(nn.Module):
@@ -442,16 +450,20 @@ class Objective(nn.Module):
 
         mol = replace(batch.mol, cand_valid=keep)
         output = self.judge(mol, batch.spec, batch.physics)
-        wrong_mol = mol if batch.wrong_rows is None else _select_molecules(mol, batch.wrong_rows)
+        wrong_mol = mol
+        if (rows := batch.wrong_rows) is not None:
+            wrong_mol = replace(mol, **{
+                name: value.index_select(0, rows)
+                for name in _MOL_STATE_FIELDS if (value := getattr(mol, name)) is not None
+            })
         if batch.wrong_valid is not None:
             wrong_mol = replace(wrong_mol, cand_valid=wrong_mol.cand_valid & batch.wrong_valid)
         wrong = self.judge(wrong_mol, batch.wrong_spec, batch.wrong_physics)
-        # The original loss averaged over right-view bags, with inactive
-        # wrong views contributing zero. Compact rows retain that denominator.
+        # Compact controls omit inactive bags but retain the original pair-loss denominator.
         weight = self.pair_weight * wrong_mol.cand_valid.shape[0] / keep.shape[0]
         if self.confidence:
             return complex_judge_loss(
-                output, correct, perm=wrong, pair_weight=weight,
+                output, correct, perm=wrong, perm_rows=batch.wrong_rows, pair_weight=weight,
                 confidence_weight=CONFIDENCE_CONFIG["weight"],
                 confidence_swap_weight=CONFIDENCE_CONFIG["swap_weight"],
                 isodiff_weight=CONFIDENCE_CONFIG["isodiff_weight"],
@@ -465,7 +477,9 @@ def train(judge: nn.Module, backend: JudgeData, args, *, targets: ConfidenceRole
     from casmi.specworld.judge import truth_deleted_valid
 
     optimizer = torch.optim.AdamW(judge.parameters(), lr=args.lr, fused=True)
-    objective = torch.compile(Objective(judge, args.pair_weight, confidence=targets is not None), dynamic=True, fullgraph=True)
+    objective = torch.compile(
+        Objective(judge, args.pair_weight, confidence=args.confidence), dynamic=True, fullgraph=True,
+    )
     generator = torch.Generator(device="cuda").manual_seed(args.seed)
     report = []
     for epoch in range(args.epochs):
@@ -512,6 +526,8 @@ def train(judge: nn.Module, backend: JudgeData, args, *, targets: ConfidenceRole
                 end.synchronize()
                 timings.append(begin.elapsed_time(end))
                 wall.append(1e3 * (time.monotonic() - tick))
+            if getattr(args, "profile", False) and count >= 25:
+                break
             if count % 1000 == 0:
                 print(json.dumps({"epoch": epoch + 1, "step": count,
                                   "mean_loss": float(aggregate / count),
@@ -536,7 +552,8 @@ def train(judge: nn.Module, backend: JudgeData, args, *, targets: ConfidenceRole
         }
         if timings:
             summary.update(median_judge_update_ms=statistics.median(timings),
-                           median_pipeline_ms=statistics.median(wall))
+                           median_pipeline_ms=statistics.median(wall),
+                           measured_steps=len(timings))
         if targets is not None:
             summary.update(confidence_db_roles=source_db, confidence_generated_roles=source_gen,
                            confidence_wrong_roles=int(wrong_roles))
@@ -548,40 +565,87 @@ def train(judge: nn.Module, backend: JudgeData, args, *, targets: ConfidenceRole
 class ComponentEmit(nn.Module):
     """Expose the local physical component's signed frozen states without duplicate peak encoding."""
 
-    def __init__(self, physics: nn.Module, max_cuts: int):
+    def __init__(self, component: nn.Module, *, max_cuts: int = 2):
         super().__init__()
-        self.component = physics
+        self.component = component
+        self.shared_trunks = hasattr(component, "mol_trunk")
         self.max_cuts = max_cuts
 
-    def forward(
-        self, inputs, state: MolState | None = None, rows: torch.Tensor | None = None,
-    ) -> tuple[MolState, SpecAnalogState, PhysicsOut]:
+    def encode_molecules(self, inputs):
+        """Share the structure trunk and cut cascade across spectrum-only views."""
+        mol = inputs.mol
+        if not self.shared_trunks:
+            return self.component.adapter.molecules(mol), None
+        state = self.component.mol_trunk(mol)
+        fragments = self.component.physics.encode_fragments(
+            state, mol.frag_mass, mol.frag_mask, mol.frag_valid, inputs.frag_counts, mol,
+        )
+        return state, fragments
+
+    def forward(self, inputs, state: MolState | None = None, *, fragments=None, rows=None, query=None) -> tuple[
+        MolState, SpecAnalogState, PhysicsOut,
+    ]:
         if state is None:
-            state = self.component.mol_trunk(inputs.mol)
-        query = self.component.spec_trunk(inputs.spec)
-        result = self.component.emit(state, inputs, rows=rows, query=query, atom_map=True)
+            state, fragments = self.encode_molecules(inputs)
+        if self.shared_trunks:
+            if query is None:
+                query = self.component.spec_trunk(inputs.spec)
+            if rows is None:
+                result = self.component.emit(state, inputs, query=query, atom_map=True, fragments=fragments)
+            else:
+                result = self.component.emit(state, inputs, rows, query=query, atom_map=True, fragments=fragments)
+            return state, query, result
+        from casmi.specworld.physics import PhysicsChemistry
+
+        mol, spec = inputs.mol, inputs.spec
+        query = self.component.adapter.spectra(spec, inputs.scan_charge, inputs.scan_delta, inputs.native_ce)
+        chemistry = PhysicsChemistry(
+            frag_counts=inputs.frag_counts, peak_scan_id=spec.peak_scan_id, scan_charge=inputs.scan_charge,
+            scan_pmz=spec.scan_pmz, scan_delta=inputs.scan_delta,
+        )
+        result = self.component.physics(state, query, mol.frag_mass, mol.frag_mask, mol.frag_valid, chemistry=chemistry)
         return state, query, result
 
 
-def open_component(path: Path, device: torch.device, *, fit_binding: dict | None = None):
+def open_component(
+    path: Path, device: torch.device, *, fit_binding: dict | None = None, held_report: Path | None = None,
+):
     """Load the registry's in-house V4 physics component and its input contract."""
     from scripts.specworld.train_physics import FORMAT as PHYSICS_FORMAT
     from scripts.specworld.train_physics import PhysicsComponent
 
-    proof = _read(path.with_name("fit.json"))
-    digest = receipt.file_digest(_unsealed(path))
+    path = _unsealed(path)
+    fit_path = _unsealed(path.with_name("fit.json"))
+    proof = _read(fit_path)
+    digest = receipt.file_digest(path)
     if proof["format"] != PHYSICS_FORMAT or proof["checkpoint"] != digest:
         raise ValueError("physics checkpoint differs from its signed V4 fit")
     ckpt = torch.load(path, weights_only=True, map_location="cpu")
     if (ckpt["format"] != PHYSICS_FORMAT or ckpt["fit_binding"] != proof["fit_binding"]
-            or ckpt["config"] != proof["config"]
-            or ckpt["max_cuts"] != proof["max_cuts"] or ckpt["max_cuts"] != ckpt["fit_binding"]["max_cuts"]
             or (fit_binding is not None and ckpt["fit_binding"] != fit_binding)):
         raise ValueError("physics checkpoint does not bind the current V4 measured roles")
+    max_cuts = ckpt.get("max_cuts", 2)
+    if PHYSICS_FORMAT == "casmi-specworld-physics-v3":
+        from scripts.specworld.train_physics import ENCODERS
+
+        if (ckpt["encoders"] != ENCODERS or proof["encoders"] != ENCODERS or max_cuts != proof["max_cuts"]
+                or "profile" in proof or ckpt["steps"] != proof["steps"]
+                or ckpt["config"] != proof["config"] or ckpt["physics_width"] != proof["physics_width"]
+                or not ckpt["primary_acquisitions"] == proof["primary_acquisitions"] == proof["epoch_owner_visits"]):
+            raise ValueError("judge requires the completed signed full-owner physics v3 fit")
+    if held_report is not None:
+        held = _read(_unsealed(held_report))
+        held_inputs = held.get("inputs", {})
+        if (held.get("format") != PHYSICS_FORMAT or held.get("checkpoint") != digest
+                or held.get("max_cuts", 2) != max_cuts or held.get("encoders") != proof.get("encoders")
+                or held_inputs.get(str(fit_path.resolve())) != receipt.file_digest(fit_path)
+                or held_inputs.get(str(AUDIT.resolve())) != ckpt["fit_binding"].get("audit")
+                or {"w1", "h1-k128", "np500-table", PERM} - set(held.get("panels", {}))):
+            raise ValueError("physics held report does not bind the released checkpoint and required lanes")
     cfg = SpecWorldConfig(**ckpt["config"])
     component = PhysicsComponent(cfg, ckpt["physics_width"])
     component.load_state_dict(ckpt["model"])
-    emit = ComponentEmit(component, ckpt["max_cuts"]).to(device).eval().requires_grad_(False)
+    emit = ComponentEmit(component, max_cuts=max_cuts).to(device).eval().requires_grad_(False)
     return cfg, emit, digest
 
 
@@ -591,6 +655,7 @@ class ComponentFitData:
     def __init__(self, data, emit, args):
         self.data, self.args = data, args
         self.emit = torch.compile(emit, dynamic=True, fullgraph=True)
+        self.encode = torch.compile(emit.encode_molecules, dynamic=True, fullgraph=True)
         eligible = data.scans[data.wrong_scan[data.scans] >= 0]
         self.owners = data.scan_member[eligible]
         order = np.argsort(self.owners, kind="stable")
@@ -633,8 +698,11 @@ class ComponentFitData:
                 torch._dynamo.mark_dynamic(loaded.wrong_rows, 0)
                 torch._dynamo.mark_dynamic(loaded.wrong_valid, 0)
             with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
-                state, spec, physics = self.emit(loaded.real)
-                _, wrong_spec, wrong_physics = self.emit(loaded.wrong, state, loaded.wrong_rows)
+                state, fragments = self.encode(loaded.real)
+                _, spec, physics = self.emit(loaded.real, state, fragments=fragments)
+                _, wrong_spec, wrong_physics = self.emit(
+                    loaded.wrong, state, fragments=fragments, rows=loaded.wrong_rows,
+                )
             valid = state.cand_valid
             correct = torch.zeros_like(valid)
             correct[:, 0] = True
@@ -642,7 +710,7 @@ class ComponentFitData:
             source[..., 0] = valid
             yield owners, JudgeBatch(
                 state, spec, physics, correct, valid, source, wrong_spec, wrong_physics, loaded.wrong_valid,
-                loaded.wrong_rows,
+                wrong_rows=loaded.wrong_rows,
             )
 
 
@@ -663,15 +731,22 @@ def component_fit(args, scope: usage.Scope) -> None:
     witness = Path(layout["spectra"]) / "off.npy", layout["spectrum_files"]["off.npy"]
     for name in ("bonds.npy", "bond_off.npy", "bond_feat.npy"):
         match_identity(store.path / name, packed[name], witness)
+    data.graph = WLGraphFragments(store, max_cuts=fit_proof["max_cuts"])
     device = torch.device("cuda")
-    cfg, emit, component_digest = open_component(args.physics_checkpoint, device, fit_binding=data.binding)
-    data.graph = WLGraphFragments(store, max_cuts=emit.max_cuts)
+    cfg, emit, component_digest = open_component(
+        args.physics_checkpoint, device, fit_binding=data.binding, held_report=args.physics_held_report,
+    )
     backend = ComponentFitData(data, emit, args)
-    judge = ComplexJudge(cfg).to(device)
+    judge = ComplexJudge(cfg, confidence=args.confidence).to(device)
     result = train(judge, backend, args)
     args.out.mkdir(parents=True, exist_ok=False)
     checkpoint = args.out / "judge.pt"
     bindings = {"physics_checkpoint": component_digest, "v4": data.binding}
+    if args.confidence:
+        bindings.update(
+            confidence=CONFIDENCE_CONFIG.copy(),
+            physics_held_report=receipt.file_digest(_unsealed(args.physics_held_report)),
+        )
     if not args.profile:
         save_atomic(to_cpu({
             "format": FORMAT, "state": judge.state_dict(), "config": asdict(cfg), "inputs": bindings,
@@ -724,11 +799,11 @@ def fit_source_prior(judge: nn.Module, backend: JudgeData, max_slots: int) -> No
         judge.source.weight.copy_(coef.unsqueeze(0))
 
 
-def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False):
+def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False, extra_columns: tuple[str, ...] = ()):
     from casmi.specworld.judge import confidence_score
 
     queries = pl.read_parquet(plan.splits[split].queries, columns=QUERY_COLUMNS).sort("qid")
-    rows = pl.read_parquet(plan.splits[split].candidates, columns=CANDIDATE_COLUMNS).sort("qid", "slot")
+    rows = pl.read_parquet(plan.splits[split].candidates, columns=(*CANDIDATE_COLUMNS, *extra_columns)).sort("qid", "slot")
     ids, ends = _slot_layout(queries, rows, split)
     targets = None if plan.confidence_roles is None else plan.confidence_roles[split]
 
@@ -800,11 +875,11 @@ def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False):
     return rows, queries
 
 
-def _summarize(rows, query, severe):
+def _summarize(rows, query, severe, *, extra_arms: tuple[str, ...] = ()):
     layout = Layout.from_rows(rows, query)
     columns = [col for col in ("spec_logits", "total_logits", "baseline", "stage_a", "confidence_logits",
                                "pred_exact_match") if col in rows.columns]
-    scores = {col: layout.read(rows[col].to_numpy()) for col in columns}
+    scores = {col: layout.read(rows[col].to_numpy()) for col in (*columns, *extra_arms)}
     available = layout.read(np.zeros(len(rows), dtype=np.float32))[3]
     family = query["family"].to_numpy()
     report = {}
@@ -907,6 +982,7 @@ def main():
     p.add_argument("mode", choices=("verify", "fit", "evaluate", "component-fit"))
     p.add_argument("--plan", type=Path)
     p.add_argument("--physics-checkpoint", type=Path)
+    p.add_argument("--physics-held-report", type=Path)
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--candidates", type=int, default=16)
     p.add_argument("--steps", type=int, default=6000)
@@ -923,14 +999,14 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
     if args.mode == "component-fit":
-        if args.confidence:
-            p.error("confidence requires the signed joint plan; component-fit is catalogue-only")
+        if args.confidence and args.physics_held_report is None:
+            p.error("catalogue confidence requires --physics-held-report")
         if args.physics_checkpoint is None or min(args.batch_size, args.candidates, args.steps) < 1:
             p.error("component-fit requires --physics-checkpoint and positive batch, candidate and step counts")
         if args.profile:
             args.steps, args.epochs = 25, 1
-    elif args.plan is None or args.profile:
-        p.error("verify, fit and evaluate require a registered --plan; --profile belongs to component-fit")
+    elif args.plan is None or (args.profile and (args.mode != "fit" or not args.confidence)):
+        p.error("verify, fit and evaluate require a registered --plan; profiling requires a signed confidence fit")
     if args.mode != "verify" and (args.out is None or not os.environ.get("MLQ_JOB_ID")):
         p.error("fit and evaluate require --out and a priority-2 mlq GPU job wrapped by scripts/host/gpuscope")
     if args.mode == "evaluate" and args.checkpoint is None:
@@ -965,6 +1041,12 @@ def main():
         if args.mode == "fit":
             fit_targets = None if plan.confidence_roles is None else plan.confidence_roles["fit"]
             output["train"] = train(judge, backend, args, targets=fit_targets)
+            if args.profile:
+                receipt.write(args.out / "profile.json", output | {
+                    "usage": scope.report(), "cuda_allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
+                    "cuda_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
+                })
+                return
             fit_source_prior(judge, backend, cfg.top_k_db + 32)
             save_atomic(to_cpu({
                 "format": FORMAT, "state": judge.state_dict(),
