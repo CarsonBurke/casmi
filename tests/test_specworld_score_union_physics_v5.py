@@ -152,3 +152,144 @@ def test_h1_right_only_keeps_exact_candidate_drawing_and_native_scan_keys(tmp_pa
         pl.col("formula")).alias("formula"))
     with pytest.raises(ValueError, match="one legacy-first formula"):
         h1_tables(counterfeit, physical, archived)
+
+
+def test_forward_count_receipt_requires_same_shard_and_embedded_matching_law(tmp_path):
+    from scripts.specworld.score_union_forward_v4 import COUNTS, MATCHING, _check_counts
+
+    archive = tmp_path / "mono.npz"
+    np.savez(archive, keys=np.array([57]), edges=np.array([0]), widest=0)
+    table = {"archive": {"path": archive.name, **receipt.file_digest(archive)}, "widest": 0,
+             "matching_law": MATCHING}
+    inputs = {"request": {"sha256": "original"}, "graph": "original exact drawing"}
+    spec = {"format": COUNTS, "matching_law": MATCHING, "inputs": inputs, "counts": table}
+    counts = _check_counts(spec, inputs, tmp_path)
+    assert counts.hits == 1
+    np.testing.assert_array_equal(counts.lookup(np.array([0]), np.array([57])), [0])
+    with pytest.raises(ValueError, match="isotope native count layout"):
+        CountedPairs.open(tmp_path, table)
+    with pytest.raises(ValueError, match="exact Forward-v4.0 input shard"):
+        _check_counts({**spec, "matching_law": "isotope"}, inputs, tmp_path)
+    with pytest.raises(ValueError, match="exact Forward-v4.0 input shard"):
+        _check_counts(spec, {**inputs, "graph": "changed exact drawing"}, tmp_path)
+    with pytest.raises(ValueError, match="monoisotopic native count layout"):
+        _check_counts({**spec, "counts": {**table, "matching_law": "isotope"}}, inputs, tmp_path)
+
+
+def test_forward_binds_candidate_pair_to_signed_first_recipient_view(tmp_path, monkeypatch):
+    from scripts.specworld import score_union_forward_v4 as forward
+
+    base = tmp_path / forward.H1_ROOT
+    routes, recipient = base / "family-routes", base / "formula-recipients"
+    routes.mkdir(parents=True)
+    recipient.mkdir()
+    ancestry = tmp_path / "ancestry.parquet"
+    _ancestry().write_parquet(ancestry)
+    owners = _queries().select("qid", "group", "family").with_columns(fold=pl.lit(0))
+    owners.write_parquet(routes / "keys.parquet")
+    route_path = routes / "manifest.json"
+    receipt.write(route_path, {"outputs": {"keys.parquet": receipt.file_digest(routes / "keys.parquet")}})
+    selection = {"family_routes": receipt.file_digest(route_path)}
+    physical = _queries().select("qid", "spectra")
+    physical.write_parquet(recipient / "fold0.parquet")
+    roster = recipient / "manifest.json"
+    receipt.write(roster, {
+        "raw": str(tmp_path / "raw"), "inputs": {str(route_path): selection["family_routes"]},
+        "outputs": {"fold0.parquet": {"owners": 2, "scans": 3,
+                                      "digest": receipt.file_digest(recipient / "fold0.parquet")}},
+    })
+    monkeypatch.setattr(forward, "RECIPIENT_SHA", receipt.file_digest(roster)["sha256"])
+    views, _, _, _ = forward._recipient_views(tmp_path, 0, selection, ancestry)
+    assert views.rows() == [(1, [13, 14]), (2, [27])]
+    path = tmp_path / "slate.parquet"
+    pl.DataFrame({"qid": [1, 2], "metric_key": [A, A], "isomer_row": [4, 4]}).write_parquet(path)
+    bridge = pl.DataFrame({"isomer_row": [4], "packed_row": [11], "metric_key": [A]})
+    np.testing.assert_array_equal(forward._ordered_keys(path, bridge, views), (11 << 32) + np.array([13, 14, 27]))
+    first, = bounded_chunks(path, bridge, views)
+    _, _, cell, wrong = pair_instances(first)
+    assert aggregate(first, np.array([1., 2., 4.]), cell, wrong, feature="forward_v4_0").rows() == [
+        (1, A, 4, 3.), (2, A, 4, 4.),
+    ]
+    monkeypatch.setattr(forward, "MAX_PAIRS", 2)
+    with pytest.raises(ValueError, match="physical pair cap"):
+        forward._ordered_keys(path, bridge, views)
+    physical.with_columns(spectra=pl.lit([100])).write_parquet(recipient / "fold0.parquet")
+    with pytest.raises(ValueError, match="differs from its receipt"):
+        forward._recipient_views(tmp_path, 0, selection, ancestry)
+
+
+def test_paired_native_scorer_checks_contiguous_signed_shard_even_without_offers(tmp_path):
+    from scripts.specworld.score_union_forward_v4 import _ordered_keys, _slice_owner_bags
+
+    roster = pl.DataFrame({"qid": [1, 2, 3, 4], "spectra": [[5, 3], [4], [8], [9]]})
+    part = tmp_path / "owners.parquet"
+    pl.DataFrame({"qid": [1, 2, 3]}).write_parquet(part)
+    assert _slice_owner_bags(roster, part).rows() == [(1, [5, 3]), (2, [4]), (3, [8])]
+    pl.DataFrame({"qid": [1, 3]}).write_parquet(part)
+    with pytest.raises(ValueError, match="contiguous"):
+        _slice_owner_bags(roster, part)
+
+    path = tmp_path / "slate.parquet"
+    pl.DataFrame({"qid": [1, 2], "metric_key": [A, B], "isomer_row": [4, 9]}).write_parquet(path)
+    bridge = pl.DataFrame({"isomer_row": [4, 9], "packed_row": [7, 3], "metric_key": [A, B]})
+    views = pl.DataFrame({"qid": [1, 2], "right": [[5, 3], [4]], "wrong": [[8], []]})
+    np.testing.assert_array_equal(_ordered_keys(path, bridge, views, locality=True),
+                                  [3 * 2**32 + 4, 7 * 2**32 + 3, 7 * 2**32 + 5, 7 * 2**32 + 8])
+
+
+def test_native_session_reuses_only_one_unchanged_endpoint(tmp_path, monkeypatch):
+    from scripts.specworld import score_union_forward_v4 as forward
+
+    ckpt, proof = tmp_path / "ema_fixed.pt", tmp_path / "manifest.json"
+    ckpt.write_bytes(b"weights")
+    proof.write_bytes(b"proof")
+    spec = {name: {"path": path.name, **receipt.file_digest(path)}
+            for name, path in (("checkpoint", ckpt), ("fit_proof", proof))}
+    calls = []
+    live = object()
+
+    def opened(data, checkpoint, fit_proof, key):
+        calls.append((checkpoint, fit_proof, key))
+        return live
+
+    monkeypatch.setattr(forward, "_open_fold_source", opened)
+    worker = forward.NativeSession()
+    role = ("physics-v5", 0, True)
+    assert worker.open_fold(tmp_path, tmp_path, spec, role) is live
+    assert worker.open_fold(tmp_path, tmp_path, spec, role) is live
+    assert calls == [(ckpt, proof, role)]
+    with pytest.raises(ValueError, match="cannot change"):
+        worker.open_fold(tmp_path, tmp_path, spec, ("forward-v4.0", 0, True))
+    ckpt.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="immutable endpoint"):
+        worker.open_fold(tmp_path, tmp_path, spec, role)
+
+
+def test_native_disk_session_counts_then_scores_with_one_reused_worker(tmp_path, monkeypatch):
+    from scripts.specworld import score_union_forward_v4 as forward
+
+    requests = []
+    for i in range(2):
+        path = tmp_path / f"request-{i}.json"
+        receipt.write(path, {"part": i})
+        requests.append({"path": path.name, **receipt.file_digest(path)})
+    plan = tmp_path / "session.json"
+    receipt.write(plan, {"format": forward.SESSION, "requests": requests})
+    calls = []
+
+    def fake_run(data, request, out, counts_receipt=None, *, session=None):
+        assert session is not None
+        session.fold_key = ("physics-v5", 2, True)
+        calls.append((session, request.name, out.name, counts_receipt))
+        out.mkdir(parents=True)
+        receipt.write(out / "manifest.json", {"request": request.name})
+
+    monkeypatch.setattr(forward, "run", fake_run)
+    out = tmp_path / "session"
+    seal = forward.run_session(tmp_path, plan, out)
+    assert len({id(call[0]) for call in calls}) == 1
+    assert [call[2] for call in calls] == ["count", "score", "count", "score"]
+    assert calls[1][3] == out / "part-000000/count/manifest.json"
+    assert calls[3][3] == out / "part-000001/count/manifest.json"
+    assert seal["producer_fold"] == ["physics-v5", 2, True]
+    assert len(seal["parts"]) == 2

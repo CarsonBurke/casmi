@@ -55,7 +55,7 @@ def _ref(path: Path, target: Path | None = None) -> dict:
 def _pinned(path: Path, sha256: str) -> Path:
     path = check_unsealed(path)
     if receipt.file_digest(path)["sha256"] != sha256:
-        raise ValueError(f"registered H1 artifact changed: {path}")
+        raise ValueError(f"registered artifact changed: {path}")
     return path
 
 
@@ -119,8 +119,10 @@ class CountedPairs:
     hits: int
 
     @classmethod
-    def open(cls, root: Path, spec: dict):
+    def open(cls, root: Path, spec: dict, *, matching_law: str = "isotope"):
         """Map large count columns read-only; accept small existing native NPZ counts."""
+        if spec.get("matching_law", "isotope") != matching_law:
+            raise ValueError(f"expected {matching_law} native count layout")
         hits = spec["widest"]
         if "archive" in spec:
             path = _signed(root, spec["archive"])
@@ -135,14 +137,15 @@ class CountedPairs:
                 np.load(_signed(root, spec[col]), mmap_mode="r", allow_pickle=False) for col in ("keys", "edges")
             )
         if (keys.dtype != np.int64 or keys.ndim != 1 or not len(keys) or counts.shape != keys.shape
-                or not np.issubdtype(counts.dtype, np.integer) or not 0 < hits <= 32):
-            raise ValueError("invalid native isotope count layout")
+                or not np.issubdtype(counts.dtype, np.integer) or not 0 <= hits <= 32
+                or hits == 0 and (matching_law == "isotope" or counts.any())):
+            raise ValueError(f"invalid native {matching_law} count layout")
         for start in range(0, len(keys), 1 << 20):
             stop = min(start + (1 << 20), len(keys))
             block = keys[max(0, start - 1):stop]
             if block[0] < 0 or (block[1:] <= block[:-1]).any() or (counts[start:stop] < 0).any():
-                raise ValueError("native isotope count keys must be unique sorted physical pairs")
-        return cls(keys, counts, hits)
+                raise ValueError("native count keys must be unique sorted physical pairs")
+        return cls(keys, counts, max(1, hits))
 
     def lookup(self, mol: np.ndarray, scan: np.ndarray) -> np.ndarray:
         if ((mol < 0) | (mol >= 1 << 31) | (scan < 0) | (scan >= 1 << 32)).any():
@@ -150,7 +153,7 @@ class CountedPairs:
         key = (mol.astype(np.int64) << 32) | scan
         idx = np.minimum(np.searchsorted(self.keys, key), len(self.keys) - 1)
         if (self.keys[idx] != key).any():
-            raise ValueError("the fixed slate requires native isotope counts for new drawing/scan pairs")
+            raise ValueError("the fixed slate requires native counts for new drawing/scan pairs")
         return self.counts[idx]
 
 
@@ -249,10 +252,11 @@ def pair_instances(rows: pl.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarr
     return mol, scan, cell, null
 
 
-def aggregate(rows: pl.DataFrame, ll: np.ndarray, cell: np.ndarray, wrong: np.ndarray) -> pl.DataFrame:
+def aggregate(rows: pl.DataFrame, ll: np.ndarray, cell: np.ndarray, wrong: np.ndarray, *,
+              feature: str = "physics_v5") -> pl.DataFrame:
     """Recover native bag-summed likelihoods, preserving exact fixed-slate identity."""
     if not np.isfinite(ll).all() or len(ll) != len(cell):
-        raise ValueError("invalid packed Physics-v5 pair scores")
+        raise ValueError("invalid native packed pair scores")
     paired = "wrong" in rows.columns
     values = {}
     for view, mask in (("right", ~wrong), ("wrong", wrong)):
@@ -262,7 +266,7 @@ def aggregate(rows: pl.DataFrame, ll: np.ndarray, cell: np.ndarray, wrong: np.nd
         if not np.array_equal(counts, rows[view].list.len().to_numpy()):
             raise ValueError("native scoring omitted a physical pair")
         sums = np.bincount(cell[mask], weights=ll[mask], minlength=len(rows))
-        values[view] = pl.Series(f"{view}_physics_v5", sums, dtype=pl.Float64).set(pl.Series(counts == 0), None)
+        values[view] = pl.Series(f"{view}_{feature}", sums, dtype=pl.Float64).set(pl.Series(counts == 0), None)
     return rows.select(*KEY, "isomer_row").with_columns(*values.values())
 
 
@@ -300,7 +304,7 @@ def _open_h1_peak_sidecar(path: Path, spectra_path: Path):
     return peak.PeakFeatureSidecar(np.asarray(off), np.asarray(features), receipt.file_digest(path))
 
 
-def _packed_store(root: Path, spec: dict):
+def _packed_store(root: Path, spec: dict, mol_source=None):
     from casmi.e2s.kpack import GatheredStore, PackedStore
 
     kind = spec.get("kind", "packed")
@@ -313,12 +317,13 @@ def _packed_store(root: Path, spec: dict):
         raise ValueError("expected a registered packed store or exact shared molstore view")
     from casmi.molstore import MolStore, mol_cache
 
-    cache = mol_cache()
+    cache, store = mol_source if mol_source is not None else (mol_cache(), None)
     if cache.generation() != spec["generation"]:
         raise ValueError("shared molstore cache row numbering changed")
     rows_path = _signed(root, spec["rows"])
     rows = np.load(rows_path, mmap_mode="r", allow_pickle=False)
-    store = MolStore(cache)
+    if store is None:
+        store = MolStore(cache)
     if (store.computed or rows.ndim != 1 or rows.dtype != np.int64 or not len(rows)
             or rows[0] < 0 or rows[-1] >= len(store) or (rows[1:] <= rows[:-1]).any()):
         raise ValueError("cache view needs known sorted distinct rows with stored fragment records")
@@ -525,7 +530,12 @@ def count_h1(data: Path, prepared: Path, out: Path) -> dict:
     return request
 
 
-def _native_reader(model, shape, store, spectra, sidecar, counts, vocab, device):
+def _native_reader(model, shape, store, spectra, sidecar, counts, vocab, device, *, isotope_matching=True):
+    reader = _native_kernel(model, shape, counts.hits, vocab, device, isotope_matching=isotope_matching)
+    return reader(store, spectra, sidecar, counts)
+
+
+def _native_kernel(model, shape, hits, vocab, device, *, isotope_matching=True):
     import torch
 
     from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
@@ -534,16 +544,15 @@ def _native_reader(model, shape, store, spectra, sidecar, counts, vocab, device)
     from scripts.forward_v3.isotopes import IsotopeLikelihood
     from scripts.forward_v3.score import LikelihoodTile, PeakBuffer
 
-    collate = RaggedCollator(store, spectra, shape)
     batch = StaticBatch(shape, device)
     peaks = PeakBuffer(shape, device)
     batch.views["p_feat"] = peaks.output
-    isotope = IsotopeLikelihood(vocab).to(device).eval()
-    tile = LikelihoodTile(model, replace(shape, peak_feats=N_PEAK_FEATURES), counts.hits, isotope=isotope).eval()
+    isotope = IsotopeLikelihood(vocab).to(device).eval() if isotope_matching else None
+    tile = LikelihoodTile(model, replace(shape, peak_feats=N_PEAK_FEATURES), hits, isotope=isotope).eval()
     runner = GraphedForward(tile, compile_static(tile, variants=1, fullgraph=True), batch, torch.bfloat16)
 
     @torch.inference_mode()
-    def score(mol, scan):
+    def score(collate, store, spectra, sidecar, counts, mol, scan):
         if mol.max() >= len(store) or (store.status[mol] == 2).any():
             raise ValueError("a signed drawing is absent from the usable packed store")
         edges = counts.lookup(mol, scan)
@@ -561,10 +570,14 @@ def _native_reader(model, shape, store, spectra, sidecar, counts, vocab, device)
             outcomes.add_(torch.stack((total, edge_overflow, hit_overflow)))
         n, edge_overflow, hit_overflow = outcomes.tolist()
         if n != int(edges.sum()) or edge_overflow or hit_overflow:
-            raise ValueError("native isotope counts or matching capacities changed in the streamed read")
+            raise ValueError("native edge counts or matching capacities changed in the streamed read")
         return output.cpu().numpy(), n, len(ends)
 
-    return score
+    def for_shard(store, spectra, sidecar, counts):
+        collate = RaggedCollator(store, spectra, shape)
+        return lambda mol, scan: score(collate, store, spectra, sidecar, counts, mol, scan)
+
+    return for_shard
 
 
 def run(data: Path, request: Path, out: Path) -> dict:
@@ -708,6 +721,7 @@ def main() -> None:
     mode.add_argument("--request", type=Path)
     mode.add_argument("--prepare-h1", action="store_true")
     mode.add_argument("--count-h1", type=Path, metavar="PREPARED")
+    parser.add_argument("--counts", type=Path, help="native count manifest for a paired request")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.prepare_h1:
@@ -715,7 +729,17 @@ def main() -> None:
     elif args.count_h1:
         result = count_h1(args.data, args.count_h1, args.out)
     else:
-        result = run(args.data, args.request, args.out)
+        from scripts.specworld import score_union_forward_v4 as paired
+
+        spec = json.loads(check_unsealed(args.request).read_text())
+        if spec["format"] == paired.PAIRED_REQUEST:
+            if spec.get("producer") != "physics-v5":
+                parser.error("the Physics-v5 CLI requires its paired producer")
+            result = paired.run(args.data, args.request, args.out, args.counts)
+        else:
+            if args.counts is not None:
+                parser.error("--counts requires the paired native request format")
+            result = run(args.data, args.request, args.out)
     print(json.dumps(result, indent=2), flush=True)
 
 

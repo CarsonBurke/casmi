@@ -5,6 +5,7 @@ import torch
 
 from casmi import receipt
 from scripts.frag_physics.roster import Inputs
+from scripts.specworld import encode_union_v7_fold as encoder
 from scripts.specworld.encode_union_v7_fold import (
     BITS,
     CANDIDATE_L2_SCALE,
@@ -44,6 +45,20 @@ def test_prefix_and_parts_keep_complete_queries_and_missing_roles():
 def test_prefix_rejects_invalid_ranks_or_probability_mass(rank, posterior):
     with pytest.raises(ValueError, match="invalid frozen formula prefix"):
         issue_lanes(pl.DataFrame({"qid": [4]}), _ranks([4, 4], ["CH4", "H3N"], rank, posterior))
+
+
+def test_top_three_validates_the_signed_tail_and_preserves_full_window_probabilities():
+    queries = pl.DataFrame({"qid": [4, 8, 13]})
+    ranks = _ranks([8, 4, 4, 4, 4, 4], ["CH4", "H5N", "H2O", "N2", "CH4", "H3N"],
+                   [1, 5, 2, 4, 1, 3], [.6, .02, .19, .07, .3, .11])
+    full = issue_lanes(queries, ranks)
+    limited = issue_lanes(queries, ranks, formula_limit=3)
+    assert limited.equals(full.filter(pl.col("formula_rank") <= 3))
+    assert limited["formula_posterior"].to_list() == [.3, .19, .11, .6]
+    invalid = ranks.with_columns(pl.when(pl.col("rank") == 5).then(.12).otherwise(pl.col("posterior"))
+                                .alias("posterior"))
+    with pytest.raises(ValueError, match="invalid frozen formula prefix"):
+        issue_lanes(queries, invalid, formula_limit=3)
 
 
 def test_recipient_views_match_exact_physical_order_and_guard_donor_owners():
@@ -135,6 +150,50 @@ def test_paired_resume_seals_separate_wrong_residual_bytes(tmp_path):
     assert result == _read_part(path, plan, lanes, paired=True)
     with pytest.raises(ValueError, match="output schema"):
         _read_part(path, plan, lanes)
+
+
+def test_profile_scores_only_named_parts_with_the_full_bank_and_no_fold_seal(tmp_path, monkeypatch):
+    monkeypatch.setenv("MLQ_JOB_ID", "fixture")
+    monkeypatch.setattr("casmi.cuda_graph.use_blocking_sync", lambda: None)
+    monkeypatch.setattr(encoder, "part_plan", lambda queries, lanes: part_plan(queries, lanes, 1))
+    monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda: 0)
+    queries = pl.DataFrame({"qid": [1, 2, 3, 4, 5]})
+    ranks = _ranks([1, 1, 1, 1, 2, 3, 4], ["CH4", "H2O", "H3N", "N2", "CH4", "CH4", "CH4"],
+                   [1, 2, 3, 4, 1, 1, 1], [.4, .3, .1, .01, .9, .8, .7])
+    partners = np.array([1, 0, -1, -1, -1])
+    encoded = []
+
+    def admit(*args, swap, formula_limit):
+        assert swap and formula_limit == 3
+        lanes = issue_lanes(queries, ranks, formula_limit=formula_limit)
+        visits = np.zeros((5, SCANS), dtype=np.int32)
+        donors = np.zeros((5, 8), dtype=np.int32)
+        return queries, lanes, (None, visits, donors, {}), None, partners, {"formula_limit": formula_limit}
+
+    def compute(_owner, _views, _donors, _files, _lanes, positions, query_ids, _model, partner):
+        assert query_ids.tolist() == [0, 1, 2, 3]
+
+        def part(first, end, wrong=False):
+            encoded.append((first, end, wrong))
+            weights = np.ones((end - first, BITS), np.float32)
+            if wrong:
+                weights[partner[positions[first:end]] < 0] = np.nan
+            return weights
+
+        return part
+
+    monkeypatch.setattr(encoder, "admit", admit)
+    monkeypatch.setattr(encoder, "_encode_parts", compute)
+    out = tmp_path / "encoder"
+    got = encoder.encode(*(tmp_path for _ in range(8)), 0, out, swap=True, formula_limit=3, profile_parts=[3, 0])
+    assert got["profile_parts"] == [0, 3]
+    assert encoded == [(0, 3, False), (0, 3, True), (5, 6, False), (5, 6, True)]
+    assert (out / "profile.json").exists() and not (out / "manifest.json").exists()
+    assert len(got["parts"]) == 2
+    assert all(part["profile"]["wrong_s"] is not None for part in got["parts"])
+    with pytest.raises(ValueError, match="needs a part with formula lanes"):
+        encoder.encode(*(tmp_path for _ in range(8)), 0, tmp_path / "empty", swap=True, formula_limit=3,
+                       profile_parts=[4])
 
 
 def test_checkpoint_binds_every_fresh_complement_ancestor(tmp_path):

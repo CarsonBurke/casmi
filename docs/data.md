@@ -4690,3 +4690,17 @@ is the pass-11 same-formula likelihood dispersion report from
 panel drawing and query scores. It records 2,252 competitive query
 bags across four development panels and occupies under 24 KB.
 [Diagnostic record](experiments/2026-11-28_specworld_physics-v6-structure-spread.md)
+
+`data/tmp/ranker_union_20261128/matched-formula-stack/` holds
+the Top3 paired ranker inputs. `top3-census.json` counts the
+signed formula lanes and the cap-specific physical replay bounds.
+`catalogue-roles/` binds 240,400 V4 fit owners, 134 independent
+plateau owners, and the current catalogue generation. The
+8.9 MB owner and exclusion tapes are built by
+`scripts.specworld.union_catalogue_roles` for nomination and
+direct feature packing. The held preparation directories hold
+the W1, H1, and NP500 physical roles, blind formula lanes,
+catalogue-exclusion proofs, and 35 MB of scoped dense query input
+read by `scripts.specworld.substructure_nominate`. Build with
+`scripts.specworld.held_formula_top3`.
+[Matched experiment](experiments/2026-11-28_ranker-union_matched-formula-stack.md).

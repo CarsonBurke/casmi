@@ -42,6 +42,7 @@ SELECTION_OWNERS = 134
 SELECTION_FOLD = 4
 SELECTION_SHA = "3b16a288f8700935fb45e8343400a01364c56f3c209f3d769586eebb4b687c05"
 FORMULA_PICKER_PRODUCERS = frozenset({"formula-picker", "substructure-v7", "physics-v5"})
+MATCHED_FORMULA_PRODUCERS = FORMULA_PICKER_PRODUCERS | {"forward-v4.0"}
 ROSTER_COLUMNS = ("qid", "truth_key", "group", "family", "fold")
 KEY_PATTERN = r"^[A-Z]{14}$"
 FILES = ("features.npy", "offsets.npy", "target.npy", "fold.npy", "has_swap.npy",
@@ -51,6 +52,7 @@ FEATURE_ROLES = {
     "formula-picker": ("formula_rank", "formula_logp"),
     "substructure-v7": ("substructure_rank", "substructure_ll"),
     "c3-engines": ("c3_v5_rank", "c3_v4_rank", "c3_core_rank"),
+    "writer-v5-clean": ("writer_v5_rank",),
     "e2e-v10.2": ("e2e_v10_2",),
     "physics-v5": ("physics_v5",),
     "physics-v6": ("physics_v6",),
@@ -61,7 +63,9 @@ FEATURE_ROLES = {
     "gen-v3": ("gen_v3_rank",),
 }
 CATALOGUE_RANKS = frozenset({"legacy_rank", "substructure_rank"})
-GENERATED_RANKS = frozenset({"legacy_generated_rank", "c3_v5_rank", "c3_v4_rank", "c3_core_rank", "gen_v3_rank"})
+GENERATED_RANKS = frozenset({
+    "legacy_generated_rank", "c3_v5_rank", "c3_v4_rank", "c3_core_rank", "gen_v3_rank", "writer_v5_rank",
+})
 
 
 @dataclass(frozen=True)
@@ -69,6 +73,7 @@ class _Proofs:
     producers: dict[str, tuple[Path, tuple[str, ...]]]
     slate: Path
     exclude: np.ndarray
+    fixed_drawings: bool = False
 
 
 def _read_signed(root: Path, spec: dict, bound: dict[Path, list[int]]) -> Path:
@@ -188,7 +193,8 @@ def _production_proofs(
     if (exclusions.schema["exclude_catalogue"] != pl.Boolean or exclusions["exclude_catalogue"].null_count()
             or not exclusions.select("qid", METRIC_KEY).equals(roster.select("qid", pl.col("truth_key").alias(METRIC_KEY)))):
         raise ValueError("catalogue exclusion tape must explicitly bind every signed query and truth key")
-    return _Proofs(producer_paths, slate, exclusions["exclude_catalogue"].to_numpy())
+    return _Proofs(producer_paths, slate, exclusions["exclude_catalogue"].to_numpy(),
+                   fixed_drawings=spec.get("recipe") == "matched-formula")
 
 
 def _numeric(column: pa.Array, name: str) -> np.ndarray:
@@ -224,20 +230,34 @@ def _verify_rows(batch: pa.RecordBatch, qids: pa.Array, keys: pa.Array) -> None:
         raise ValueError("a producer or slate proof uses different candidate keys")
 
 
+def _verify_drawings(expected: pa.Array, evidence: pa.Array) -> None:
+    if (not pa.types.is_integer(expected.type) or not pa.types.is_integer(evidence.type)
+            or not pc.cast(expected, pa.int64()).equals(pc.cast(evidence, pa.int64()))):
+        raise ValueError("a producer score uses a different physical catalogue drawing")
+
+
 def pack_rows(
-    roster: pl.DataFrame, scores: Path, stage: Path, names: tuple[str, ...],
+    roster: pl.DataFrame, scores: Path | None, stage: Path, names: tuple[str, ...],
     ranks: frozenset[str], membership: tuple[str, ...], *, batch_size: int = 65_536,
     has_swap: np.ndarray | None = None,
     proofs: _Proofs | None = None,
 ) -> int:
     """Write row-aligned tensors in bounded batches from a previously admitted tape."""
-    score_file = pq.ParquetFile(scores)
-    n_rows = score_file.metadata.num_rows
-    schema = score_file.schema_arrow
+    if scores is None and proofs is None:
+        raise ValueError("direct packing requires the signed slate and producer scores")
+    catalogue = ranks.intersection(CATALOGUE_RANKS)
+    generated = ranks.intersection(GENERATED_RANKS)
+    proposals = catalogue | generated
+    provenance = [*sorted(proposals), *(f"issued_{name}" for name in sorted(generated))]
+    source = pq.ParquetFile(scores if scores is not None else proofs.slate)
+    n_rows = source.metadata.num_rows
+    schema = source.schema_arrow
     feature_columns = [[f"{view}_{name}" for name in names] for view in ("right", "wrong")]
-    columns = ["qid", METRIC_KEY, *feature_columns[0], *feature_columns[1]]
+    drawings = ["isomer_row"] if proofs is not None and proofs.fixed_drawings else []
+    columns = ["qid", METRIC_KEY, *([*provenance, *drawings] if scores is None else
+                                  [name for view in feature_columns for name in view])]
     if not n_rows or set(columns).difference(schema.names):
-        raise ValueError("paired score tape must contain candidate keys and both complete feature views")
+        raise ValueError("score or slate tape lacks the complete signed candidate columns")
     qid_type, key_type = schema.field("qid").type, schema.field(METRIC_KEY).type
     if not pa.types.is_integer(qid_type) or not (pa.types.is_string(key_type) or pa.types.is_large_string(key_type)):
         raise ValueError("score rows require integer qids and string metric keys")
@@ -247,17 +267,14 @@ def pack_rows(
     )
     member_slots = {name: len(names) + i for i, name in enumerate(membership)}
     proof_batches, slate_batches = {}, None
-    catalogue = ranks.intersection(CATALOGUE_RANKS)
-    generated = ranks.intersection(GENERATED_RANKS)
-    proposals = catalogue | generated
     if proofs is not None:
         proof_batches = {
-            source: (_proof_batches(path, [f"{view}_{name}" for view in ("right", "wrong") for name in roles],
+            source: (_proof_batches(path, [f"{view}_{name}" for view in ("right", "wrong") for name in roles] + drawings,
                                     n_rows, batch_size), roles)
             for source, (path, roles) in proofs.producers.items()
         }
-        slate_batches = _proof_batches(proofs.slate, [*sorted(proposals), *(f"issued_{name}" for name in sorted(generated))],
-                                       n_rows, batch_size)
+        if scores is not None:
+            slate_batches = _proof_batches(proofs.slate, [*provenance, *drawings], n_rows, batch_size)
     query = roster["qid"].to_numpy()
     counts = np.zeros(len(query), dtype=np.int64)
     truth = pa.array(roster["truth_key"].to_list(), type=key_type)
@@ -265,7 +282,7 @@ def pack_rows(
     start = 0
     previous = None
     with pq.ParquetWriter(stage / "candidates.parquet", key_schema, compression="zstd") as writer:
-        for batch in score_file.iter_batches(batch_size=batch_size, columns=columns, use_threads=False):
+        for batch in source.iter_batches(batch_size=batch_size, columns=columns, use_threads=False):
             qids = pc.cast(batch.column("qid"), pa.int64())
             keys = batch.column(METRIC_KEY)
             if qids.null_count or keys.null_count or not pc.all(pc.match_substring_regex(keys, KEY_PATTERN)).as_py():
@@ -285,22 +302,39 @@ def pack_rows(
             match = pc.equal(keys, pc.take(truth, owner)).to_numpy(zero_copy_only=False)
             bound = {}
             exclusion, offers = None, None
+            native = None
             if proofs is not None:
+                offers = batch if scores is None else next(slate_batches)
+                _verify_rows(offers, qids, keys)
+                if drawings:
+                    drawing_ids = offers.column("isomer_row")
+                    native = pc.fill_null(pc.greater_equal(drawing_ids, 0), False).to_numpy(zero_copy_only=False)
                 for tape, roles in proof_batches.values():
                     producer = next(tape)
                     _verify_rows(producer, qids, keys)
+                    if drawings:
+                        _verify_drawings(offers.column("isomer_row"), producer.column("isomer_row"))
                     bound.update({name: producer for name in roles})
-                offers = next(slate_batches)
-                _verify_rows(offers, qids, keys)
                 exclusion = proofs.exclude[owner] & match
             proposed = np.zeros(len(batch), dtype=bool)
+            paired = has_swap[owner] if has_swap is not None else np.zeros(len(batch), dtype=bool)
             for view, view_columns in enumerate(feature_columns):
                 for feature, (name, col) in enumerate(zip(names, view_columns, strict=True)):
-                    values = _numeric(batch.column(col), col)
-                    if view == 1 and has_swap is not None and np.isfinite(values[~has_swap[owner]]).any():
-                        raise ValueError(f"{col}: wrong-spectrum score without an admitted partner")
+                    values = _numeric((bound[name] if scores is None else batch).column(col), col)
+                    if (view == 0 and native is not None and name not in GENERATED_RANKS
+                            and not np.isfinite(values[native]).all()):
+                        raise ValueError(f"{col}: issued catalogue row is missing a required score")
+                    if view == 1 and has_swap is not None:
+                        observed = np.isfinite(values)
+                        if observed[~paired].any():
+                            raise ValueError(f"{col}: wrong-spectrum score without an admitted partner")
+                        if drawings and name not in GENERATED_RANKS:
+                            right = np.isfinite(features[start:stop, 0, feature])
+                            if not np.array_equal(observed[paired], right[paired]):
+                                raise ValueError(f"{col}: wrong-spectrum score coverage differs on the fixed paired slate")
                     if offers is not None:
-                        if not np.array_equal(values, _numeric(bound[name].column(col), col), equal_nan=True):
+                        if scores is not None and not np.array_equal(values, _numeric(bound[name].column(col), col),
+                                                                    equal_nan=True):
                             raise ValueError(f"{col}: combined score differs from signed producer output")
                         if name in catalogue and np.isfinite(values[exclusion]).any():
                             raise ValueError(f"{col}: excluded metric key retains catalogue provenance")
@@ -358,6 +392,12 @@ def pack(
         if not crossfit or set(spec["producers"]) != FORMULA_PICKER_PRODUCERS:
             raise ValueError("formula-picker crossfit needs the three registered producer roles")
         required = FORMULA_PICKER_PRODUCERS
+    elif recipe == "matched-formula":
+        issued = set(spec["producers"])
+        if (not crossfit or not MATCHED_FORMULA_PRODUCERS.issubset(issued)
+                or issued - (MATCHED_FORMULA_PRODUCERS | {"writer-v5-clean"})):
+            raise ValueError("matched-formula crossfit needs the four registered producers and only an optional clean writer")
+        required = MATCHED_FORMULA_PRODUCERS
     elif recipe != "full":
         raise ValueError(f"unknown union ranker recipe: {recipe}")
     names, ranks, membership = _feature_names(spec)
@@ -378,7 +418,7 @@ def pack(
             _validate_v4(roster, path, bound)
         proofs = _production_proofs(spec, roster, root, bound, names, ranks)
     has_swap = _admit_producers(roster, spec["producers"], root, bound, held_fold, required)
-    scores = _read_signed(root, spec["scores"], bound)
+    scores = _read_signed(root, spec["scores"], bound) if "scores" in spec else None
 
     out.parent.mkdir(parents=True, exist_ok=True)
     with locked(out.parent / f".{out.name}.lock"):

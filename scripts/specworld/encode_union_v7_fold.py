@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import time
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -44,8 +45,10 @@ def _array(path, inputs, expected):
     return np.load(inputs.bind(check_unsealed(path), expected), mmap_mode="r", allow_pickle=False)
 
 
-def issue_lanes(queries: pl.DataFrame, ranks: pl.DataFrame) -> pl.DataFrame:
+def issue_lanes(queries: pl.DataFrame, ranks: pl.DataFrame, *, formula_limit: int = PREFIX) -> pl.DataFrame:
     """Validate a complete measured roster and an optional blind prefix per query."""
+    if not 1 <= formula_limit <= PREFIX:
+        raise ValueError("formula limit is outside the signed top-five prefix")
     qids = queries["qid"]
     lanes = ranks.select("qid", "formula", "rank", "posterior")
     if (qids.dtype != pl.Int64 or qids.null_count() or qids.is_duplicated().any() or not qids.is_sorted()
@@ -64,6 +67,8 @@ def issue_lanes(queries: pl.DataFrame, ranks: pl.DataFrame) -> pl.DataFrame:
         | (pl.col("posterior").sum().over("qid") > 1 + 1e-12)
     ).height:
         raise ValueError("invalid frozen formula prefix")
+    if formula_limit != PREFIX:
+        lanes = lanes.filter(pl.col("rank") <= formula_limit)
     return lanes.rename({"rank": "formula_rank", "posterior": "formula_posterior"})
 
 
@@ -142,7 +147,10 @@ def _checkpoint(teachers: Path, fold: int, scope: dict, pack: dict, extra: dict,
     return model_path, fit, previous
 
 
-def admit(recipients, prediction, formula_teacher, resident, targets, roles, checked, teachers, fold, *, swap=False):
+def admit(
+    recipients, prediction, formula_teacher, resident, targets, roles, checked, teachers, fold,
+    *, swap=False, formula_limit=PREFIX,
+):
     inputs = Inputs()
     roles_path = roles / "manifest.json"
     role_info = _load(roles_path, inputs)
@@ -186,8 +194,8 @@ def admit(recipients, prediction, formula_teacher, resident, targets, roles, che
                              columns=["qid"])
     ranks = pl.read_parquet(inputs.bind(prediction / "ranks.parquet", prefix["outputs"]["ranks.parquet"]),
                             columns=["qid", "formula", "rank", "posterior"])
-    lanes = issue_lanes(queries, ranks)
-    if (not queries.select("qid").equals(issued) or len(queries) != expected["owners"] or len(lanes) != prefix["config"]["rows"]
+    lanes = issue_lanes(queries, ranks, formula_limit=formula_limit)
+    if (not queries.select("qid").equals(issued) or len(queries) != expected["owners"] or len(ranks) != prefix["config"]["rows"]
             or queries["spectra"].list.len().sum() != expected["scans"]):
         raise ValueError("formula prefix changed the complete signed recipient denominator")
     ids = _array(resident / "scan_ids.npy", inputs, pack["files"]["scan_ids"])
@@ -219,13 +227,16 @@ def admit(recipients, prediction, formula_teacher, resident, targets, roles, che
     for code in (substructure, training, trunk, substructure_data, train_substructure_v2):
         inputs.bind(Path(code.__file__))
     source = inputs.digests | {str(Path(__file__).resolve()): receipt.file_digest(Path(__file__))}
-    return roster_columns, lanes, (owner, selected, context, target_files), (path, fit), partner, {
+    plan = {
         "format": FORMAT, "scope": scope, "checkpoint": stamp, "inputs": source, "bits": BITS, "view": "right",
         "queries": len(queries), "formula_lanes": len(lanes), "precision": "bf16-forward-float32-residual",
         "paired_queries": int((partner >= 0).sum()) if partner is not None else None,
         "wrong_policy": "partner peaks and donors; fixed recipient formula, precursor, adduct and CE"
         if swap else None,
     }
+    if formula_limit != PREFIX:
+        plan["formula_limit"] = formula_limit
+    return roster_columns, lanes, (owner, selected, context, target_files), (path, fit), partner, plan
 
 
 def _compact_bank(owner, views, donors, files, device):
@@ -348,6 +359,7 @@ def part_plan(queries, lanes, rows_per_part=PART_QUERIES):
 def _write_part(path, record, lanes, weights, wrong=None):
     with TemporaryDirectory(dir=path.parent, prefix=f".{path.name}-") as scratch:
         stage = Path(scratch)
+        started = time.perf_counter()
         lanes.write_parquet(stage / "lanes.parquet")
         np.save(stage / WEIGHTS, weights, allow_pickle=False)
         names = ("lanes.parquet", WEIGHTS)
@@ -355,6 +367,8 @@ def _write_part(path, record, lanes, weights, wrong=None):
             np.save(stage / WRONG_WEIGHTS, wrong, allow_pickle=False)
             names += (WRONG_WEIGHTS,)
         result = record | {"outputs": {name: receipt.file_digest(stage / name) for name in names}}
+        if "profile" in record:
+            result["profile"] = record["profile"] | {"write_and_digest_s": time.perf_counter() - started}
         receipt.write(stage / "part.json", result)
         stage.rename(path)
     return result
@@ -391,7 +405,10 @@ def _check_wrong_weights(weights, present):
             raise ValueError("wrong V7 residuals cannot contain infinities")
 
 
-def encode(recipients, prediction, formula_teacher, resident, targets, roles, checked, teachers, fold, out, *, swap=False):
+def encode(
+    recipients, prediction, formula_teacher, resident, targets, roles, checked, teachers, fold, out,
+    *, swap=False, formula_limit=PREFIX, profile_parts=None,
+):
     import torch
 
     from casmi.cuda_graph import use_blocking_sync
@@ -402,10 +419,23 @@ def encode(recipients, prediction, formula_teacher, resident, targets, roles, ch
     recipients, prediction, formula_teacher, resident, targets, roles, checked, teachers, out = paths
     out.mkdir(exist_ok=True, parents=True)
     with locked(out / ".lock"), usage.Scope() as usage_scope:
+        started = time.perf_counter()
         queries, lanes, bank, model, partner, plan = admit(
             recipients, prediction, formula_teacher, resident, targets, roles, checked, teachers, fold, swap=swap,
+            formula_limit=formula_limit,
         )
         positions, parts = part_plan(queries, lanes)
+        numbered = range(len(parts))
+        profiling = profile_parts is not None
+        if profiling:
+            if not profile_parts or len(set(profile_parts)) != len(profile_parts) or any(
+                number not in numbered for number in profile_parts
+            ):
+                raise ValueError("profile needs distinct existing query-part ordinals")
+            numbered = sorted(profile_parts)
+            if all(parts[number][2] == parts[number][3] for number in numbered):
+                raise ValueError("profile needs a part with formula lanes to initialize the production bank")
+            plan["profile_parts"] = numbered
         plan["queries_per_part"] = PART_QUERIES
         plan_path = out / "plan.json"
         if plan_path.is_file():
@@ -421,7 +451,10 @@ def encode(recipients, prediction, formula_teacher, resident, targets, roles, ch
         parts_dir.mkdir(exist_ok=True)
         complete = []
         compute = None
-        for number, (start, stop, first, end) in enumerate(parts):
+        setup_s = time.perf_counter() - started
+        bank_s = None
+        for number in numbered:
+            start, stop, first, end = parts[number]
             path = parts_dir / f"{number:06d}"
             record = {"plan": plan_digest, "number": number, "folder": str(path.relative_to(out)),
                       "query_start": start, "query_stop": stop, "lane_start": first, "lane_stop": end}
@@ -438,25 +471,39 @@ def encode(recipients, prediction, formula_teacher, resident, targets, roles, ch
                 # Retain the rows which will be encoded on this attempt, including missing parts after a restart.
                 need = np.zeros(len(queries), dtype=bool)
                 for i, (_, _, f, e) in enumerate(parts):
-                    if not (parts_dir / f"{i:06d}").exists():
+                    # The profile includes the full production bank, even when only a few parts are scored.
+                    if profiling or not (parts_dir / f"{i:06d}").exists():
                         need[positions[f:e]] = True
                 if swap:
                     matches = partner[need]
                     need[matches[matches >= 0]] = True
                 owner, views, donors, files = bank
+                started = time.perf_counter()
                 compute = _encode_parts(owner, views[need], donors[need], files, lanes, positions,
                                         np.flatnonzero(need), model, partner)
+                bank_s = time.perf_counter() - started
+            started = time.perf_counter()
             weights = compute(first, end)
+            right_s = time.perf_counter() - started
             if weights.dtype != np.float32 or not np.isfinite(weights).all():
                 raise ValueError("nonfinite V7 formula residuals")
             wrong = None
+            wrong_s = None
             if swap:
+                started = time.perf_counter()
                 wrong = compute(first, end, wrong=True)
+                wrong_s = time.perf_counter() - started
                 _check_wrong_weights(wrong, partner[positions[first:end]] >= 0)
+            if profiling:
+                record["profile"] = {
+                    "right_s": right_s, "wrong_s": wrong_s,
+                    "wrong_lanes": int((partner[positions[first:end]] >= 0).sum()) if swap else None,
+                }
             complete.append(_write_part(path, record, part, weights, wrong))
+            del weights, wrong
         sealed = plan | {"parts": complete, "plan": plan_digest,
                          "outputs": {"queries.parquet": receipt.file_digest(out / "queries.parquet")}}
-        manifest = out / "manifest.json"
+        manifest = out / ("profile.json" if profiling else "manifest.json")
         if manifest.is_file():
             result = json.loads(manifest.read_text())
             if any(result.get(key) != value for key, value in sealed.items()):
@@ -465,6 +512,8 @@ def encode(recipients, prediction, formula_teacher, resident, targets, roles, ch
             result = sealed | {"usage": usage_scope.report(),
                                "peak_vram_gib": torch.cuda.max_memory_reserved() / 2**30
                                if compute is not None else None}
+            if profiling:
+                result["profile"] = {"admit_and_plan_s": setup_s, "checkpoint_and_full_bank_s": bank_s}
             receipt.write(manifest, result)
     return result
 
@@ -475,6 +524,10 @@ def main():
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--fold", type=int, choices=range(4), required=True)
     parser.add_argument("--swap", action="store_true", help="also encode the signed wrong-spectrum control")
+    parser.add_argument("--formula-limit", type=int, choices=range(1, PREFIX + 1), default=PREFIX,
+                        help="use a prefix of the signed top-five tape, preserving its full-window probabilities")
+    parser.add_argument("--part", type=int, action="append", dest="profile_parts",
+                        help="profile a real query part in a separate output directory without sealing the fold")
     result = encode(**vars(parser.parse_args()))
     print(json.dumps({key: result[key] for key in ("scope", "queries", "formula_lanes", "usage", "peak_vram_gib")}),
           flush=True)

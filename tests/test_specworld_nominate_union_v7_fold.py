@@ -12,15 +12,25 @@ from scripts.specworld import nominate_union_v7_fold
 from scripts.specworld.nominate_union_v7_fold import (
     BITS,
     SOURCE_FORMAT,
+    _blocks,
+    _partition_result,
     _plans,
     _scope,
+    joint_frontier,
     nominate_part,
+    ordinal,
     paired_scores,
     parts_from_manifest,
     source_coefficients,
 )
-from scripts.specworld.substructure_multiformula import allocate
-from scripts.specworld.substructure_nominate import QUERY, exclusions, score_bucket
+from scripts.specworld.substructure_multiformula import _allocation_rows, allocate
+from scripts.specworld.substructure_nominate import (
+    QUERY,
+    exclusions,
+    frontier_offers,
+    nominate_batch,
+    score_bucket,
+)
 
 
 class _Store:
@@ -95,6 +105,58 @@ def test_fold_nomination_uses_exact_ordinal_policy_and_mask_before_issuance(cand
     assert actual.filter(pl.col("qid") == 20)["wrong_source_rank"].sort().to_list() == [1, 2]
 
 
+def test_joint_frontier_refills_masks_and_exact_aliases_in_global_tie_order():
+    qid = 20
+    keys = np.array([b"M" * 14, b"", b"A" * 14, b"B" * 14, b"B" * 14, b"D" * 14, b"E" * 14,
+                     b"A" * 14, b"C" * 14, b"F" * 14], dtype="S14")
+    lanes = _scope(pl.DataFrame({"qid": [qid, qid], "formula": ["CH4", "H2O"],
+                                "formula_rank": [1, 2], "formula_posterior": [.75, .25]}))
+    scored = []
+    for query, (start, stop) in zip(lanes.iter_rows(named=True), ((0, 7), (7, 10)), strict=True):
+        rows = np.arange(start, stop)
+        # Physically ascending is the stable drawing tie order.
+        score = np.ones(len(rows), np.float32)
+        scored.append((query, rows, score / 2, score))
+    identity = ("v4", qid, qid)
+    blocked = {b"M" * 14}
+    touched = set()
+
+    def read(rows):
+        touched.update(rows.tolist())
+        return keys[rows]
+
+    def allocate_prefix(blocks):
+        return ordinal(_allocation_rows(lanes, pl.concat(blocks), 4), 4)
+
+    exact = allocate_prefix(joint_frontier(iter(scored), {identity: blocked}, read, 4))
+    reference = nominate_batch([(rows, served, blocked) for _, rows, _, served in scored], lambda rows: keys[rows], 4)
+    expected = allocate_prefix([frontier_offers(*item, rows, names)
+                                for item, (rows, names) in zip(scored, reference, strict=True)])
+    assert exact.equals(expected)
+    assert exact["metric_key"].to_list() == [c * 14 for c in "ABDC"]
+    assert exact["isomer_row"].to_list() == [2, 3, 5, 8]
+    assert touched == {0, 1, 2, 3, 4, 5, 7, 8}
+
+
+def test_joint_frontier_scores_each_lane_once_with_fixed_wrong_spectrum(candidate_views, monkeypatch):
+    catalogue, physical, lanes, right, wrong, beta = candidate_views
+    args = (physical, lanes, (right, wrong), {}, catalogue, _Extra(), _source, beta, 2, 1)
+    expected, n = nominate_part(*args, frontier="independent")
+    seen = []
+    score_once = nominate_union_v7_fold.score_frontiers
+
+    def score(catalogue, extra, feature, beta, bucket, weights):
+        for _, queries in bucket:
+            seen.extend(q["index"] for q in queries)
+        return score_once(catalogue, extra, feature, beta, bucket, weights)
+
+    monkeypatch.setattr(nominate_union_v7_fold, "PAIR_BUDGET", 2)
+    monkeypatch.setattr(nominate_union_v7_fold, "score_frontiers", score)
+    actual, count = nominate_part(*args, frontier="joint")
+    assert count == n and sorted(seen) == list(range(len(lanes)))
+    assert actual.equals(expected)
+
+
 def test_parts_cannot_skip_queries_or_empty_formula_roles():
     parts = [{"number": 0, "folder": "parts/000000", "query_start": 0, "query_stop": 1,
               "lane_start": 0, "lane_stop": 2},
@@ -105,6 +167,42 @@ def test_parts_cannot_skip_queries_or_empty_formula_roles():
         parts_from_manifest(parts[:1], 3, 2)
     with pytest.raises(ValueError, match="split or omit"):
         parts_from_manifest([parts[0], parts[1] | {"query_start": 2}], 3, 2)
+
+
+def test_profile_accepts_only_its_signed_subset_of_encoder_parts():
+    part = {"number": 2, "folder": "parts/000002", "query_start": 4, "query_stop": 6,
+            "lane_start": 9, "lane_stop": 14}
+    parts_from_manifest([part], 8, 19, profile=[2], queries_per_part=2)
+    with pytest.raises(ValueError, match="planned query and lane bounds"):
+        parts_from_manifest([part | {"lane_stop": 16}], 8, 19, profile=[2], queries_per_part=2)
+    with pytest.raises(ValueError, match="split or omit"):
+        parts_from_manifest([part], 8, 19)
+
+
+def test_grouped_formula_pass_preserves_each_part_and_its_fixed_wrong_view(candidate_views, monkeypatch):
+    catalogue, physical, lanes, right, wrong, beta = candidate_views
+    earlier = {"query_start": 0, "query_stop": 1, "lane_start": 0, "lane_stop": 2}
+    later = {"query_start": 1, "query_stop": 2, "lane_start": 2, "lane_stop": 3}
+
+    def load(encoder, part, queries, paired, inputs):
+        first, end = part["lane_start"], part["lane_stop"]
+        local = lanes.slice(first, end - first).drop("index").with_row_index("index")
+        return local, (right[first:end], wrong[first:end])
+
+    monkeypatch.setattr(nominate_union_v7_fold, "load_part", load)
+    pieces, combined, views, offsets = _blocks((earlier, later), physical, None, True, None)
+    plan = _plans(catalogue.store, combined)
+    assert [len(lanes) for _, lanes in plan] == [2, 1]
+    names = ("qid", "swap_qid")
+    assert pl.concat(pieces).select(names).equals(physical)
+    merged, count = nominate_part(physical, combined, views, {}, catalogue, _Extra(), _source, beta, 2, 1, plan=plan)
+    assert count == 8
+    for part, q, (result, pairs) in zip((earlier, later), pieces, _partition_result(merged, pieces, offsets, plan),
+                                       strict=True):
+        local, arrays = load(None, part, q, True, None)
+        expected, expected_pairs = nominate_part(q, local, arrays, {}, catalogue, _Extra(), _source, beta, 2, 1)
+        assert result.equals(expected)
+        assert pairs == expected_pairs
 
 
 def test_source_law_is_fold_and_catalogue_bound(tmp_path, monkeypatch):

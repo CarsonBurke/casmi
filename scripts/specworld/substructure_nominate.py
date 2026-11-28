@@ -165,7 +165,8 @@ def formula_buckets(plan, pair_budget=2_000_000):
         yield bucket
 
 
-def score_bucket(catalogue, extra, feature, beta, bucket, weights, masks, limit, workers):
+def score_frontiers(catalogue, extra, feature, beta, bucket, weights):
+    """Yield physical drawing winners and their exact scores before key resolution."""
     from scripts.specworld.evaluate_substructure_families import candidate_scale, catalogue_extra
     from scripts.specworld.evaluate_substructure_v2 import packed_score
     from scripts.specworld.substructure_families import packed_nnz
@@ -173,7 +174,6 @@ def score_bucket(catalogue, extra, feature, beta, bucket, weights, masks, limit,
     store = catalogue.store
     slopes = [weights[[q["index"] for q in many]] for _, many in bucket]
     packed, row_off, score_off, extra_nnz = catalogue_extra(store, extra, bucket, slopes, count_extra=True)
-    frontiers, scored = [], []
     for i, ((group, many), coeff) in enumerate(zip(bucket, slopes, strict=True)):
         lo, hi = group.start, group.stop
         fp = store.fp[lo:hi]
@@ -185,21 +185,23 @@ def score_bucket(catalogue, extra, feature, beta, bucket, weights, masks, limit,
         identities = catalogue.identities(group)
         for j, q in enumerate(many):
             winners = drawing_winners(served[:, j], identities, group.reps)
-            masks_key = tuple(q[name] for name in QUERY)
-            frontiers.append((winners + lo, served[winners, j], masks.get(masks_key, ())))
-            scored.append((q, lo, raw[:, j], served[:, j]))
-    winners = nominate_batch(frontiers, lambda at: store.metric_keys(at, workers=workers), limit)
-    blocks = []
-    for (q, lo, raw, served), (rows, keys) in zip(scored, winners, strict=True):
-        if not len(rows):
-            continue
-        blocks.append(pl.DataFrame({
-            **{name: q[name] for name in (*QUERY, "formula")},
-            "metric_key": keys, "source_rank": np.arange(1, len(rows) + 1, dtype=np.uint16),
-            "isomer_row": rows, "substructure_ll": raw[rows - lo].astype(np.float32),
-            "substructure_score": served[rows - lo],
-        }, schema=NOMINATION_SCHEMA))
-    return blocks
+            yield q, winners + lo, raw[winners, j].astype(np.float32), served[winners, j]
+
+
+def frontier_offers(query, rows, raw, served, picked, keys):
+    selected = np.searchsorted(rows, picked)
+    return pl.DataFrame({
+        **{name: query[name] for name in (*QUERY, "formula")},
+        "metric_key": keys, "source_rank": np.arange(1, len(picked) + 1, dtype=np.uint16),
+        "isomer_row": picked, "substructure_ll": raw[selected], "substructure_score": served[selected],
+    }, schema=NOMINATION_SCHEMA)
+
+
+def score_bucket(catalogue, extra, feature, beta, bucket, weights, masks, limit, workers):
+    scored = list(score_frontiers(catalogue, extra, feature, beta, bucket, weights))
+    frontiers = [(rows, served, masks.get(tuple(q[name] for name in QUERY), ())) for q, rows, _, served in scored]
+    winners = nominate_batch(frontiers, lambda at: catalogue.store.metric_keys(at, workers=workers), limit)
+    return [frontier_offers(*score, rows, keys) for score, (rows, keys) in zip(scored, winners, strict=True) if len(rows)]
 
 
 def score(prep: Path, encoded: Path, v7: Path, mask: Path, out: Path, limit: int) -> dict:
@@ -211,7 +213,8 @@ def score(prep: Path, encoded: Path, v7: Path, mask: Path, out: Path, limit: int
     started = time.perf_counter()
     inputs = Inputs()
     plan_info = json.loads(inputs.bind(prep / "prep.json").read_text())
-    model_info = json.loads(inputs.bind(encoded / "encode.json").read_text())
+    encode_path = inputs.bind(encoded / "encode.json")
+    model_info = json.loads(encode_path.read_text())
     base = json.loads(inputs.bind(v7 / "encoded/encode.json").read_text())
     laws_path = inputs.bind(v7 / "laws/encode.json")
     laws = json.loads(laws_path.read_text())
@@ -229,6 +232,11 @@ def score(prep: Path, encoded: Path, v7: Path, mask: Path, out: Path, limit: int
         raise ValueError("invalid source calibration coefficients")
     queries = pl.read_parquet(inputs.bind(prep / "queries.parquet", plan_info["outputs"]["queries.parquet"]))
     available = queries.filter(pl.col("formula").is_not_null()).with_row_index("index")
+    if ("query_row" in queries.columns or "formula_requests" in model_info) and (
+        model_info.get("formula_requests") != plan_info["outputs"]["queries.parquet"]
+        or model_info.get("formula_lanes") != len(available)
+    ):
+        raise ValueError("formula slopes were encoded for a different ordered lane tape")
     weights = np.load(inputs.bind(encoded / "query-weights.npy", model_info["weights"]),
                       mmap_mode="r", allow_pickle=False)
     if weights.shape != (len(available), BITS) or not np.isfinite(weights).all():
@@ -261,6 +269,8 @@ def score(prep: Path, encoded: Path, v7: Path, mask: Path, out: Path, limit: int
         "mask_queries": len(masks), "limit": limit, "offers": len(slate), "wall_s": time.perf_counter() - started,
         "inputs": inputs.digests, "nominations": receipt.file_digest(out / "nominations.parquet"),
     }
+    if "formula_requests" in model_info:
+        report["formula_encode"] = {"path": str(encode_path.resolve()), **inputs.digests[str(encode_path.resolve())]}
     (out / "nomination.json").write_text(json.dumps(report, indent=2) + "\n")
     return report
 
