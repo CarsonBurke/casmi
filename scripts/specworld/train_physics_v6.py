@@ -81,6 +81,7 @@ def load_continuation(parent, parent_sha, ema_sha, config):
         raise ValueError("lattice continuation parent schedule changed")
     schedule = np.load(schedule_path, allow_pickle=False)
     if (result["stop_reason"] != "budget_before_plateau"
+            or saved["config"].get("continuation") is not None
             or any(saved["config"][field] != config[field] for field in fields)
             or result["guard"] != config["guard"] or result["epoch_tape"] != config["epoch_tape"]
             or result["projection"] != config["projection"]
@@ -124,6 +125,8 @@ def checked_endpoint(run, audit_path):
         raise ValueError("v6 endpoint schedule does not cover whole admitted passes")
     continuation = config.get("continuation")
     incumbent = math.inf if continuation is None else continuation["baseline_nll"]
+    if continuation is not None and not math.isfinite(incumbent):
+        raise ValueError("lattice endpoint continuation baseline is invalid")
     selected, stale = 0, 0
     for i, row in enumerate(history, 1):
         if row["nll"] < incumbent - PLATEAU_DELTA:
