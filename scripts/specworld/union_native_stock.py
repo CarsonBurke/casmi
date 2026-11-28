@@ -114,7 +114,7 @@ def _exact_external_bags(queries: pl.DataFrame, archived: pl.DataFrame, count: i
 def _query_stamps(raw: Path, stamps: dict) -> None:
     for name, stamp in stamps.items():
         path = check_unsealed(raw / name)
-        if stamp not in (receipt.raw_file_identity(path), receipt.file_identity(path)):
+        if not receipt.matches_file_identity(path, stamp):
             raise ValueError("signed label-free raw acquisition store changed")
 
 

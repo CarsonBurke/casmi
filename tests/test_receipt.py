@@ -10,7 +10,9 @@ from casmi.receipt import (
     BOOT_ID,
     IDENTITY_REBIND,
     differences,
+    file_digest,
     file_identity,
+    matches_file_identity,
     raw_file_identity,
     receipt,
     require,
@@ -33,6 +35,29 @@ def test_device_rebind_requires_exact_live_stamp_and_path(tmp_path, monkeypatch)
     recorded.write_bytes(b"rewritten")
     with pytest.raises(ValueError, match="rebound physical artifact changed"):
         file_identity(recorded)
+
+
+def test_rebind_under_changed_ctime_requires_exact_bytes(tmp_path, monkeypatch):
+    table = tmp_path / "adducts.txt"
+    table.write_bytes(b"unchanged")
+    live = raw_file_identity(table)
+    original = [live[0] + 1, *live[1:4], live[4] - 1]
+    alias = [live[0], *original[1:]]
+    proof = tmp_path / "proof.json"
+    entry = {"original": original, "current": live, "aliases": [alias], "content": file_digest(table)}
+    proof.write_text(json.dumps({"format": "casmi-file-identity-rebind-v1", "boot_id": BOOT_ID.read_text().strip(),
+                                 "files": {str(table): entry}}))
+    monkeypatch.setenv(IDENTITY_REBIND, str(proof))
+    assert file_identity(table) == original
+    assert matches_file_identity(table, alias)
+    assert not matches_file_identity(table, [live[0] + 2, *alias[1:]])
+    proof = tmp_path / "other-proof.json"
+    entry["content"] = {"bytes": len(b"unchanged"), "sha256": "0" * 64}
+    proof.write_text(json.dumps({"format": "casmi-file-identity-rebind-v1", "boot_id": BOOT_ID.read_text().strip(),
+                                 "files": {str(table): entry}}))
+    monkeypatch.setenv(IDENTITY_REBIND, str(proof))
+    with pytest.raises(ValueError, match="rebound physical artifact changed"):
+        matches_file_identity(table, alias)
 
 
 def test_receipt_binds_content_config_and_tables(tmp_path):
