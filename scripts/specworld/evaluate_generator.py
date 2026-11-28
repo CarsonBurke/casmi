@@ -7,6 +7,7 @@ admitted CPU with `novelty`. Truths are joined only to the frozen draw ledger.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import time
@@ -36,6 +37,12 @@ LEDGER = "generator-rollouts.parquet"
 STAMP = "generator-rollout-receipt.json"
 EDITOR_PREPARATION = Path("data/tmp/specworld_generator_20261127/prepared/prepare.json")
 TRAIN_SPLITS = ("fit", "source-calibration")
+SCAFFOLD_ARCHIVE = Path("data/tmp/aligned_20261116/agents/novel-eval/corpus_murcko.parquet")
+SCAFFOLD_ARCHIVE_DIGEST = {
+    "sha256": "8026c25cd8a1abf0779109b38fd71958f909839813bc1b74233c179b672a453b",
+    "bytes": 2859984,
+}
+REPRESENTATIVES = Path("data/corpus/structures.parquet")
 SCHEMA = {
     "split": pl.String, "qid": pl.Int64, "draw": pl.UInt16,
     "ik14": pl.String, "key": pl.String, "valid": pl.Boolean, "issued": pl.Boolean,
@@ -315,6 +322,104 @@ def _editor_reference(args, generator_proof):
     }, {"max_actions": prepared["cap"], "max_analogs": prepared["seed_limit"]}
 
 
+def _train_scaffold_reference(proof):
+    """Resolve the actual V4 packed target spellings, reusing the corpus scaffold table where exact."""
+    from casmi.cache import CACHE, cached_values
+    from scripts.bench import refit_rank_data
+    from scripts.specworld.physics_data import AUDIT, V4_CORPUS
+    from scripts.specworld.train_generator import open_data
+
+    data = open_data()
+    if proof["config"]["fit_binding"] != data.binding:
+        raise ValueError("training scaffold comparison must use the generator's signed fit population")
+    fit = data.source.members[data.fit].select("mol_id", "row").sort("mol_id")
+    if fit.height != data.binding["fit_owners"] or fit["mol_id"].n_unique() != fit.height:
+        raise ValueError("signed training scaffold reference has missing or repeated owners")
+
+    audit = signed(check_unsealed(AUDIT), data.binding["audit"])
+    audit_proof = json.loads(audit.read_text())
+    manifest = signed(check_unsealed(V4_CORPUS / "manifest.json"), data.binding["corpus"])
+    corpus_proof = json.loads(manifest.read_text())
+    members = signed(check_unsealed(V4_CORPUS / "members.parquet"), audit_proof["fit_binding"]["members"])
+    archive = signed(check_unsealed(SCAFFOLD_ARCHIVE), SCAFFOLD_ARCHIVE_DIGEST)
+    representatives = signed(check_unsealed(REPRESENTATIVES), audit_proof["inputs"][str(REPRESENTATIVES)])
+    packed = check_unsealed(data.source.packed.parent / "smiles.parquet")
+    signed(packed, corpus_proof["inputs"][str(packed.relative_to(Path("data").resolve()))])
+    inputs = {
+        "train_role_audit": audit,
+        "train_corpus_receipt": manifest,
+        "train_signed_members": members,
+        "train_corpus_scaffold_archive": archive,
+        "train_corpus_representative_drawings": representatives,
+        "train_packed_drawings": packed,
+        "train_archive_builder": check_unsealed(archive.with_name("lookups.py")),
+        "train_archive_scaffold_function": check_unsealed(archive.with_name("sweep.py")),
+        "train_runtime_scaffold_function": check_unsealed(Path(refit_rank_data.__file__)),
+        "train_role_builder": check_unsealed(Path(__file__).with_name("train_generator.py")),
+    }
+    same_drawing = pl.col("representative").eq(pl.col("smiles")).fill_null(False)
+    roster = (
+        fit.lazy()
+        .join(
+            pl.scan_parquet(representatives).select("mol_id", representative="smiles"),
+            on="mol_id", how="left", validate="1:1",
+        )
+        .join(
+            pl.scan_parquet(archive).select("mol_id", "scaffold"),
+            on="mol_id", how="left", validate="1:1",
+        )
+        .join(
+            pl.scan_parquet(packed).select(pl.col("row").cast(fit.schema["row"]), "smiles"),
+            on="row", how="left", validate="m:1",
+        )
+        .with_columns(archived_exact=pl.when(same_drawing).then("scaffold"))
+        .collect()
+    )
+    replay = roster.filter(pl.col("archived_exact").is_null())["smiles"].drop_nulls().unique().sort()
+    if replay.len():
+        cached = cached_values(
+            CACHE / "murcko_stereo_free_v1", replay.to_list(), refit_rank_data.structure_chunk,
+            {"parsed_scaffold": pl.String, "parsed_hill": pl.String}, grant(),
+        )
+        roster = roster.join(cached.select("smiles", "parsed_scaffold"), on="smiles", how="left", validate="m:1")
+        roster = roster.with_columns(pl.coalesce("archived_exact", "parsed_scaffold").alias("packed_scaffold"))
+    else:
+        roster = roster.with_columns(pl.col("archived_exact").alias("packed_scaffold"))
+    result = roster.select("mol_id", "row", "packed_scaffold").sort("mol_id").rechunk()
+    values = result["packed_scaffold"]
+    resolved = len(values) - values.null_count()
+    cyclic = values.filter(values.is_not_null() & values.ne(""))
+    coverage = {
+        "fit_owners": fit.height,
+        "corpus_representative_owners_covered": fit.height - roster["scaffold"].null_count(),
+        "reused_exact_archive_owners": fit.height - roster["archived_exact"].null_count(),
+        "distinct_packed_spellings_looked_up": replay.len(),
+        "packed_owners_covered": resolved,
+        "packed_acyclic_owners": resolved - len(cyclic),
+        "distinct_packed_cyclic_scaffolds": cyclic.n_unique(),
+        "complete": resolved == fit.height,
+        "fit_owner_row_frame_digest": receipt.frame_digest(fit),
+        "packed_scaffold_frame_sha256": hashlib.sha256(result.write_ipc(None).getbuffer()).hexdigest(),
+    }
+    return frozenset(cyclic) if coverage["complete"] else None, coverage, inputs
+
+
+def _train_scaffold_novelty(draws, cores, train_scaffolds, truth, total):
+    novel = set()
+    hits = {}
+    for qid, key, draw, drawing in draws.select("qid", "key", "draw", "smiles").iter_rows():
+        core = cores[drawing]
+        if core and core not in train_scaffolds:
+            novel.add((qid, key))
+            if key == truth[qid]:
+                hits[qid] = min(draw, hits.get(qid, draw))
+    return {
+        "queries_with_train_novel_scaffold_candidate": len({qid for qid, _ in novel}),
+        "mean_train_novel_scaffold_keys_per_panel_query": len(novel) / total,
+        **{f"train_novel_scaffold_exact_hits_{k}": sum(draw < k for draw in hits.values()) for k in PREFIXES},
+    }
+
+
 def novelty(args, scope):
     from casmi.cache import CACHE, cached_values
     from scripts.bench.refit_rank_data import structure_chunk
@@ -326,7 +431,9 @@ def novelty(args, scope):
     raw = signed(check_unsealed(args.rollouts / LEDGER), proof["outputs"]["generator_rollouts"])
     ledger = pl.scan_parquet(raw)
     reference, physical, bound, comparator = _editor_reference(args, proof)
-    results, inputs = {}, {"blind_rollouts": stamp, **bound}
+    train_scaffolds, coverage, train_inputs = _train_scaffold_reference(proof)
+    print(json.dumps({"train_scaffold_coverage": coverage}), flush=True)
+    results, inputs = {}, {"blind_rollouts": stamp, **bound, **train_inputs}
     for panel in PANELS:
         queries, prefix, label_path, panel_inputs = blind_panel(panel)
         inputs.update({f"{panel}_{key}": value for key, value in panel_inputs.items()})
@@ -350,7 +457,8 @@ def novelty(args, scope):
         seeded = {qid for qid, (rows, _) in menus.items() if rows}
         eligible = draws.filter(pl.col("qid").is_in(sorted(seeded)))
         seen_seeds = {row for qid in set(eligible["qid"]) for row in menus[qid][0]}
-        drawings = sorted(set(eligible["smiles"]) | {physical[row] for row in seen_seeds})
+        requested = draws if train_scaffolds is not None else eligible
+        drawings = sorted(set(requested["smiles"]) | {physical[row] for row in seen_seeds})
         cores = dict(cached_values(
             CACHE / "murcko_stereo_free_v1", drawings, structure_chunk,
             {"parsed_scaffold": pl.String, "parsed_hill": pl.String}, grant(),
@@ -382,11 +490,15 @@ def novelty(args, scope):
             **{f"off_menu_exact_hits_{k}": sum(draw < k for draw in off_menu_hit.values()) for k in PREFIXES},
             **{f"novel_scaffold_exact_hits_{k}": sum(draw < k for draw in novel_hit.values()) for k in PREFIXES},
         }
+        if train_scaffolds is not None:
+            results[panel].update(_train_scaffold_novelty(draws, cores, train_scaffolds, truth, len(queries)))
         print(json.dumps({panel: results[panel]}), flush=True)
     report = receipt.receipt(inputs, {
         "comparator": "signed bounded SpecWorldEditor action keys and unchanged seed keys",
-        "scaffold": "stereo-free nonempty Murcko canonical SMILES absent from query analogs", **comparator,
-    }) | {"novelty": results, "usage": scope.report()}
+        "scaffold": "stereo-free nonempty Murcko canonical SMILES absent from query analogs",
+        "train_scaffold": "stereo-free nonempty Murcko canonical SMILES absent from signed packed gradient-fit targets",
+        **comparator,
+    }) | {"novelty": results, "train_scaffold_coverage": coverage, "usage": scope.report()}
     receipt.write(check_unsealed(args.rollouts / "novelty-report.json"), report)
 
 
