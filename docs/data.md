@@ -5052,6 +5052,8 @@ holds two 25.97 MB development tiles for 256 owners on the exact
 shared V7 shelf. `fold0-three-source-debug/` holds two 8.23 MB tiles
 for 64 owners from the combined catalogue, Writer and edit pack.
 Both use `scripts.specworld.profile_analog_delta prepare-shared-shard`.
+The 1.5 KB `fold0-three-source-profile.json` receipt records the
+captured timing and pre-deduplication mining counts for the three pools.
 [Engineering record](experiments/2026-11-28_specworld_analog-delta-fit.md).
 
 ### Natural-product Writer formula-only roles

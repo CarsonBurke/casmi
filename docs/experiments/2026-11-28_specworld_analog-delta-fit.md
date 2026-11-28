@@ -216,3 +216,15 @@ model work are unchanged.
 
 [Catalogue-width geometry](../../data/tmp/specreader_analog_20261128/fold0-shared-catalogue-debug/manifest.json) ·
 [Three-source geometry](../../data/tmp/specreader_analog_20261128/fold0-three-source-debug/manifest.json).
+
+GPU job 29364 completed 128 captured zero-LR calls at 1.796 ms warm
+wall per update and then completed eight weight-decay-free
+AdamW and EMA updates. All 18 tensors in both sets changed and
+stayed finite. Across the eight updates the per-pool selections
+before exact-key deduplication were 1,528 catalogue, 704 Writer
+and 768 edits. Torch reserve was .363 GiB and host anon peaked at
+1.81 GiB. There was one warm NVML sample (9%) and 6.42% job-wide
+activity including compilation. Neither measures sustained full-fit
+GPU activity. No checkpoint, quality read or full V4 epoch.
+
+[Three-source optimizer and timing receipt](../../data/tmp/specreader_analog_20261128/fold0-three-source-profile.json).
