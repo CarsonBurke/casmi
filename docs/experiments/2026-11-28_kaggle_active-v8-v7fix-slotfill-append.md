@@ -349,3 +349,45 @@ proposal contribution is +.00897 and shared ordering
 is −.01633. These estimates condition on C3 and its
 observed support.
 [Conditional chemistry diagnostic](../../data/tmp/kaggle_v8_20261128/v7fix-slotfill-append/w1-c3/conditional-c3-chemistry.json)
+
+### Revised pooled catalogue and W1 issued-class read
+
+The lead now asks for the 654-query paired H1 plus blind NP500
+right read, with pooled point delta at least −.005 and pooled
+95% lower bound at least −.01, alongside the parent-relative
+SwapGuard. Use the frozen final slot-fill arm and its paired H1
+tape. The earlier H1 −.00686 result belongs to the Stage-2-only
+append, which uses a different placement seam. Resample families
+within panels, preserving the 154:500 owner weights.
+
+Issue both lists for every owner in the signed 1,713-query
+W1 donor-disjoint archive. Use ordered shards of up to 400
+owners. Native C2 initializes its stock draw stream separately
+in each shard, shared by the parent and append. Retain the one
+missing archive owner as a miss in both arms. Report MRR@25 by
+class from the issued answers. This uses the signed archival
+native input geometry and clean offer tape.
+
+The prep floor is the complete native ranking scan and one
+exact novelty join per shard. The C3 prep used about 300 CPU-s
+for 10.95M rows. Allow 650–1,100 CPU-s overall and under 12 GiB
+peak anonymous memory with four CPUs. Use a 600 s prep lease.
+Each of the first four scorer shards uses one stock C2 decode
+over 400 × 512 draws and reads stock and retained clean
+hypotheses with the same native readers. Reserve 17 GiB host
+and 8 GiB device per shard. Based on the archived C3 replay,
+allow 1,000–2,500 wall-s per 400-owner shard and a 3,300 s
+lease. For the final shorter shard, allow 400–1,150 wall-s
+and a 1,700 s lease with the same memory cap.
+
+The previously sealed final-slot C3 lists already answer the
+issued C3 comparison. Cancel the all-class preparation before
+execution and reuse its C3 receipt. The revised preparation
+covers 974 C1/C2 owners, with 973 physical scores and the
+same known zero pair. The C1/C2 shards contain up to 400
+owners. Preserve each shard's native order in both arms.
+The C3 read has its own stock draw stream. Expect 350–850
+CPU-s for preparation under the same memory and wall caps.
+The writer needs two full 400-owner lanes and a 173-owner
+lane with a 2,150 s lease. This reports paired class
+performance on the signed held archive.
