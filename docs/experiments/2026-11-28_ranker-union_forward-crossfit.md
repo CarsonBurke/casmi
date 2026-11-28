@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ranker-union
 arm: forward-crossfit
-status: running
-result: "Signed stock Forward-v4.0 fold-0 profile reached 65.45 ms warm wall/update and 93.5% warm sampled GPU busy; four full complement fits admitted."
+status: completed
+result: "All four stock Forward-v4.0 V4 complements independently verified at 12 passes on 1,201,273–1,201,274 scans each; warm 79.08–135.84 ms/update, 51.98–83.05% sampled GPU busy."
 topics: forward-model, eval-protocol, shortcut-leakage, training-recipe, speed
 scratch: data/tmp/ranker_union_20261128/forward-v4/
 ---
@@ -160,3 +160,24 @@ Fold 2 was requeued as 28833 after the paired V7 and held
 encode sequence. Original job 28792 stopped before starting.
 This preserved two GPU lease sequences and allowed catalogue
 and physical stage profiling before the remaining teachers finish.
+
+### Independently verified endpoints
+
+CPU 28899 checked all four native checkpoints against the signed
+physical fit, exact matching law, stock optimizer, EMA update count,
+and each complement's complete ancestry file. It used 4.43 CPU-s
+and .89 GiB peak anonymous. There are no partial checkpoints in
+the verified endpoints.
+
+| Fold | Updates | Scans/pass | Warm ms/update | Warm GPU busy | Fit wall s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | 7,452 | 1,201,273 | 129.07 | 53.25% | 979.15 |
+| 1 | 7,296 | 1,201,273 | 135.84 | 51.98% | 1,085.17 |
+| 2 | 7,296 | 1,201,274 | 79.08 | 83.05% | 650.36 |
+| 3 | 7,200 | 1,201,274 | 125.13 | 55.94% | 987.40 |
+
+The four jobs trained exactly 12 stock complement passes each.
+The fastest counted replay pass per fold was 39.56–54.41 s.
+These are producer timings on a shared device. The set ranker's
+optimizer and plateau require the complete scored feature tape.
+[Independent verification](../../data/tmp/ranker_union_20261128/forward-v4/all-endpoints.json).

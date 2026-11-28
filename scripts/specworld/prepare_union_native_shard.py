@@ -17,6 +17,7 @@ from casmi.molstore import MolStore, mol_cache
 from casmi.specworld.data import check_unsealed
 from scripts.frag_physics.roster import Inputs
 from scripts.specworld.nominate_union_v7_fold import FORMAT
+from scripts.specworld.pack_union_ranker import TRAINING_SAMPLING
 from scripts.specworld.score_union_forward_v4 import PAIRED_REQUEST
 from scripts.specworld.score_union_physics_v5 import DRAWING, KEY, _exact_drawing_map, _ref
 
@@ -44,6 +45,11 @@ def _nomination(root: Path, number: int, cap: int, inputs: Inputs):
     rows = pl.read_parquet(path, columns=[*KEY, "isomer_row", "source_rank"])
     if len(rows) != part["offers"] or rows.select(KEY).is_duplicated().any():
         raise ValueError("nomination part changed the fixed exact-key rows")
+    if "training_sampling" in manifest:
+        sampling = manifest["training_sampling"]
+        if (sampling != TRAINING_SAMPLING or cap != sampling["tail_last_rank"]
+                or rows.group_by("qid").len()["len"].max() > sampling["max_emitted"]):
+            raise ValueError("sampled training slates must retain the signed absolute rank cap and actual K40 width")
     return manifest, part["source_part"], rows.filter(pl.col("source_rank") <= cap).select(*KEY, "isomer_row")
 
 
@@ -220,6 +226,8 @@ def prepare(root: Path, nomination: Path, out: Path, *, number: int, cap: int, a
                   "inputs": inputs.digests, "spectra": spectra, "usage": scope.report(), "parts": parts}
         if len(parts) == 1:
             result["requests"] = {name: receipt.file_digest(stage / f"{name}.json") for name in PRODUCERS}
+        if "training_sampling" in manifest:
+            result["training_sampling"] = manifest["training_sampling"]
         receipt.write(stage / "manifest.json", result)
         stage.rename(out)
     return result
@@ -229,11 +237,38 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("root", "nomination", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
-    parser.add_argument("--number", type=int, required=True)
+    scope = parser.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--number", type=int)
+    scope.add_argument("--all-parts", action="store_true", help="prepare every signed part of one complete K40 fold")
     parser.add_argument("--cap", type=int, required=True)
     parser.add_argument("--allow-fill", action="store_true")
     parser.add_argument("--checkpoint-scope", choices=("fold_paired", *STOCK_PANELS), default="fold_paired")
-    print(json.dumps(prepare(**vars(parser.parse_args()))), flush=True)
+    params = vars(parser.parse_args())
+    if not params.pop("all_parts"):
+        print(json.dumps(prepare(**params)), flush=True)
+        return
+    if params["checkpoint_scope"] != "fold_paired" or not params["allow_fill"]:
+        parser.error("whole-fold preparation requires paired V4 query parts and --allow-fill")
+    nomination, out = map(check_unsealed, (params["nomination"], params.pop("out")))
+    manifest_file = check_unsealed(nomination / "manifest.json")
+    manifest = json.loads(manifest_file.read_text())
+    if manifest.get("training_sampling") != TRAINING_SAMPLING or params["cap"] != 512:
+        parser.error("use complete signed K40 training nominations with their absolute 512 rank limit")
+    stamp = receipt.file_digest(manifest_file)
+    fold = manifest["scope"]["excluded_fold"]
+    for part in manifest["parts"]:
+        number = part["source_part"]["number"]
+        shard = out / f"part-{number:06d}"
+        if shard.is_dir():
+            old = json.loads(check_unsealed(shard / "manifest.json").read_text())
+            if ((old["fold"], old["part"], old["cap"]) != (fold, number, 512)
+                    or old["inputs"].get(str(manifest_file)) != stamp
+                    or old.get("training_sampling") != TRAINING_SAMPLING):
+                raise ValueError("resume cannot substitute a prepared part or training-fold nomination")
+            continue
+        params["number"] = number
+        done = prepare(**params, out=shard)
+        print(json.dumps({k: done[k] for k in ("fold", "part", "rows", "physical_terms", "usage")}), flush=True)
 
 
 if __name__ == "__main__":

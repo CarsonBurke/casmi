@@ -3,7 +3,7 @@ date: 2026-11-28
 line: ranker-union
 arm: matched-formula-stack
 status: running
-result: "Matched Top3 H1 R@128 .584 vs legacy-first V7 .695, Δ −.110 [−.180,−.047]; R@512 .773 vs .831; native right-view and archived reissue agree on all 154 recipients. Paired V4 producer profile underway."
+result: "H1 fixed Top3 K128 MRR .122 V7, .424 Physics-v5, .418 Forward-v4.0; chemistry-weighted W1 catalogue R@128 .621. Paired scores preserved ranks after pinned transfer and project ~3.4 GPU lease-hours for full K40; Fold 0 is in flight."
 topics: neural-ranker, formula-adduct, retrieval-recall, shortcut-leakage, eval-protocol, speed
 scratch: data/tmp/ranker_union_20261128/matched-formula-stack/
 ---
@@ -433,3 +433,290 @@ permutation recall and MRR both measured .000. Its ranking is
 uninformative about retention of evidence on the fixed right shelf.
 The scope used .12 CPU-s and .59 GiB peak anonymous.
 [Raw NP500 control](../../data/tmp/ranker_union_20261128/matched-formula-stack/held/np500-k128/raw-source-permutation.json).
+
+### Freeze the common K
+
+The independent 134-owner reserve reached 109/117/119/121 exact
+truths at K64/128/256/512, corresponding to .813/.873/.888/.903.
+Freeze K128 for the first matched fit. This recovers eight extra
+reserve truths over K64 and misses the four added by quadrupling
+the maximum width. The measured V4 physical pair bound nearly
+doubles from K64 to K128 and quadruples from K128 to K512.
+The held external cap grids remain diagnostics. CPU 28878 finished
+the reserve in 57 s, using 1.18 GiB peak anonymous.
+[Independent cap read](../../data/tmp/ranker_union_20261128/matched-formula-stack/reserve/native-prefixes.json).
+
+Issue exact K128 on the complete paired V7 fold slopes using
+two-part catalogue blocks. A typical fold needs about 349–388M
+drawing comparisons and at most 7.8M issued keys. The measured
+2,880-owner profile used 444 CPU-s including first-touch exact
+keys and bounded wrong-score replay. At its rate a 60k-owner
+fold takes about 9.25k CPU-s. Allow 7–12k CPU-s, with an approximate
+1.8k CPU-s warm exact-scoring floor before first-touch key work,
+four CPUs, 5 GiB host and 4,400 seconds per fold. Open folds 1
+and 3 first because their complete V7 slope receipts are ready.
+
+The K128 plateau prep uses the same graph bridge and roughly
+40k right terms and 18–20k null terms. Predict 5–30 CPU-s (floor 4),
+.7–1.4 GiB anonymous, 2.5 GiB, two CPUs and 80 seconds. Keep
+the same signed stock source, two peak views and exact drawings.
+
+### First paired native feature shard
+
+Project the first complete native K64 profile into the four exact
+ranker feature tables. Read the original nomination and formula
+receipts, both native scoring manifests, and their fixed drawing and
+owner rows. Estimate 2–8 CPU-s (floor 1.2), under 1.05 GiB anonymous,
+two CPUs, 1.75 GiB and 55 seconds. Do not add the profiled cap to the
+actual K128 training tape. This is a production geometry and pairing
+check before the full native pass.
+
+The complete K64 shard has 336,559 paired physical terms for each
+producer. Physics-v5 used 19.53 seconds to count and about 69 s to score
+497 tiles, with 105.82M matched edges. Forward-v4.0 used 14.13 seconds
+to count and about 46 s to score 497 tiles, with 44.79M edges. The scopes
+reserved 1.79 and 1.31 GiB device respectively. Both consumers read the
+same exact 60,559 candidate keys. The score sessions took 72.0 and 47.5
+scoped CPU-s. First-touch file-backed memory caused frequent reclaim
+under the 4.5 GiB queue cap. The first assembler run rejected the boolean
+paired scope encoding. Read the format's actual field and retry against
+unchanged sealed scores.
+
+### Training width and native cost gate
+
+The lead rejected the projected 21 GPU lease-hours for both native
+K128 passes. Use the agreed training width K40 with the first 32 found
+keys and eight label-free sampled keys from ranks 33–512. Serving
+keeps the full ranked shelf. This sampling introduces a training and
+serving width difference and retains exposure to deeper competitors.
+Both full K128 CPU nomination jobs stopped when this change arrived.
+The reserve still gives the independent inference depth diagnostic.
+
+The current V4 roster yields at most 53.87M paired physical terms
+per engine at K40. The lead's full-tape budget is at most one GPU
+lease-hour for both engines. At full width this requires an aggregate
+rate near 29.9k engine terms/s across count and likelihood. Current
+shard throughput scales to about 6.6 lease-hours at K40 before a
+larger geometry or warm reuse profile. Measure fragment/peak
+staging before fitting, and report the limiting operations if the
+one-hour budget remains outside the exact path's reach.
+
+### Fixed H1 component read
+
+The completed stock score sessions on the exact 15,639-row H1 K128
+Top3 slate permit a paired estimate of ordering alone. Score neither
+new candidates nor alternative formulas for this read. Verify each
+native request, drawing map and output digest. Compare V7 source,
+Physics-v5 and Forward-v4.0 and a predeclared equal-weight average
+of the two likelihoods after query-standardization. Use the signed
+154-query H1 roster and 143 families. Expect 2–10 CPU-s (floor 1.5),
+.7–1.15 GiB anonymous, two CPUs, 1.6 GiB cap and 50 seconds.
+
+On the same 154 H1 queries and 15,639 drawings, source V7 MRR@25
+was .122, Physics-v5 .424, Forward-v4.0 .418, and their equal-weight
+query-standardized mean .424. Since candidate support is fixed,
+the mean's +.302 [.232, .374] over source order is entirely ranking.
+The mean differs from Physics by −.00018 [−.022, .021], using 95%
+paired family intervals. This read measures a standalone component
+diagnostic on the Top3 shelf. The exact native feature assembly also
+sealed all 60,559 K64 profile rows across the four sources in .21
+scoped CPU-s and .68 GiB anonymous.
+[H1 scores](../../data/tmp/ranker_union_20261128/matched-formula-stack/held/h1-k128/native-k128/read.json) ·
+[Paired feature shard](../../data/tmp/ranker_union_20261128/matched-formula-stack/native-profile-k64/features/manifest.json).
+
+### Pinned likelihood profile admission
+
+Reuse the first two complete K64 count receipts, exact 336,559 physical
+terms per producer, and the original canonical 497 score tiles. Replace
+the per-tile pinned allocation and separate peak transfer with one
+fixed-size asynchronous graph/native14 ring. Sample CUDA copy and
+warm graph replay with events and collect CPU collation and host queue
+times. Expect 70–130 s combined from the original 115 s scoring scope
+and cold setup variance. Allow 240 seconds, two CPUs, 5 GiB queue host,
+4.1 GiB GPU-scope host, and 4 GiB VRAM. The original score scope had
+frequent cache reclaim at 4.5 GiB. Compare physical rows and scores
+against the original receipts. At the old count rate (33.67 s combined
+per 336,559 terms), counting alone projects to 1.50 lease-hours at
+the K40 upper bound. This run measures the score path separately.
+
+### Formula-only native count profile
+
+The current shared gathered-store path constructs all packed drawing
+columns per count tile. Counting uses two of those columns, the formula
+and its mass. Retain the same physical universe, shape, native search,
+and stable per-drawing mass order. Read only those two existing cached
+arrays, so no graph code or fragment remapping is repeated for count.
+Profile the unchanged signed 336,559 terms for both laws and compare
+edge arrays and maximum capacity exactly. Expect 10–28 s combined
+from 364 canonical count tiles, with 4–10 useful GPU-s as the existing
+shape-based floor, 12–32 CPU-s and less than 2 GiB anonymous.
+Allow 120 s with two CPUs, a 4.5 GiB queue cap, 3.75 GiB process cap and
+3 GiB VRAM. Both measurements are scored separately from the full tape.
+
+### Measured native throughput and parity
+
+Jobs 28891 and 28898 completed on the unchanged signed K64 proposal
+part. Pinned scoring reduced the observed combined likelihood scope
+from about 115 s to about 42 s, with 497 tiles each. It staged 4.02 GB
+per producer, waited 12.39/14.75 s for the host ring, and averaged
+23.80/20.54 ms device replay across 19 warm sampled tiles per
+producer. These were shared-device measurements. All fixed drawing
+and missingness roles matched. The maximum likelihood difference
+was 1.94e-6, one right score in each producer changed its FP16
+rounding, and no per-query ordinal rank changed.
+
+The formula-only count reproduced the exact keys, edges and bounds.
+It took 25.43/18.98 s in its leases, against 19.53/14.13 s for the
+original count. Keep the original count for production. The measured
+timings confound resource contention with implementation. Faster
+likelihood plus original count projects about 3.4 shared GPU
+lease-hours at K40. The warm replay events alone project roughly 59
+minutes for both likelihoods at the observed tile geometry and load,
+before counting, host staging or I/O. The full-tape one-hour gate remains
+unmet. Report that bound before admitting the full tape.
+[Measured parity and timing receipts](../../data/tmp/ranker_union_20261128/matched-formula-stack/native-profile-k64/pinned-parity.json) ·
+[Formula-count implementation](../../data/tmp/ranker_union_20261128/matched-formula-stack/native-profile-k64/formula_only_countstore.py).
+
+### Approved one-time tape, serial fold issuance
+
+The lead accepted the measured one-time K40 cost after the faster
+likelihood profile. Issue each physical V4 fold in turn and fit the
+set ranker as each complete sealed fold lands. Keep the full independent
+K128 selection shelf and evaluate with the separately specified full
+serving shelves. Treat one-to-three-fold checkpoints as intermediate
+training artifacts. Reserve the full V4 speed gate and release claims
+for four-fold coverage. Continue measuring the count-path cost.
+
+The stock plateau bridge contains 15,480 rows and 62,372 paired
+physical terms. Score both stock producers on that fixed geometry so
+the independent early-stopping read can use their right likelihoods.
+Predict roughly 2–8 sampled GPU-s for count and likelihood per
+producer, 10–45 s wall after startup, 15–60 CPU-s and 2.6 GiB peak
+anonymous both individually. Allow 240 s for cold setup and capture,
+two CPUs, 4 GiB queue host, 3.2 GiB process host and 3 GiB VRAM.
+
+Profile exact sampled training issuance on fold-0 part 0, preserving
+global V7 source ranks 1–32 and eight uniformly sampled absolute ranks
+within 33–512. Match the right menu and make the deterministic sample
+without query labels, then score its fixed wrong rows. The signed part
+has 960 owners, 2,874 measured formula lanes and 5,889,060 catalogue
+draw comparisons. Up to 461,109 exact issued keys may be needed for
+the global K512 ordering. This part already resolved 119,945 at K128.
+Expect at most 38,005 retained candidates, 37,040 paired draws,
+200–550 CPU-s (cached floor 20–55), 65–180 s wall, four CPUs,
+5.5 GiB memory and 240 seconds. Reprice the complete first fold from
+the actual key count and cache misses. Resume under exactly the same
+sampling policy and source-rank coordinates.
+
+The stock plateau score job 28900 completed both signed native laws.
+Publish only the exact right values from 42,463 right-view terms on
+all 134 reserve owners, since training selection reads right loss.
+Bind the real native checkpoints, source recipe and ancestry, and mark
+the wrong spectrum fields null throughout selection. Expect 3–12 CPU-s
+(floor 2), .55–1.0 GiB anonymous, 2 GiB, two CPUs and 35 seconds.
+
+CPU 28905 sealed 15,480 exact reserve rows across the four stock
+features with separate per-producer ancestry. The measured scope
+used .42 CPU-s and .80 GiB anonymous.
+
+CPU 28902 retained 38,005 of 461,109 absolute K512 offers and
+evaluated 37,040 fixed wrong draws. It resolved 454,779 frontier key
+rows, with 99.87 s in that stage, and used 399.63 CPU-s and 3.51 GiB
+peak anonymous over 129 lease s. Apply the same single-part frontier
+to the complete 60,941-owner fold 0. Scaling 5.89M to 387.54M drawing
+comparisons and the measured per-part rate gives about 25.4k CPU-s
+before cache reuse. Expect 16–29k CPU-s (warm geometry floor 1.8k),
+up to 4.6 GiB anonymous and the same four CPUs. Declare 5.5 GiB and
+9,600 seconds for unequal query parts and cold-key variance. Reuse
+the existing metric-key store and stream each part to its own seal.
+
+Prepare the sampled pilot's graph bridge at the absolute rank cap 512
+and actual 40-key width. It addresses at most 38,005 draws and about
+211k physical candidate/acquisition pairs. Predict 12–85 CPU-s
+(floor 5), .8–2.3 GiB anonymous, 3 GiB queue host, two CPUs and 130 s.
+Use the measured physical term count to price the complete fold.
+
+Fold 0 is running as CPU 28907. The source proof preserves absolute
+right rank positions for the sampled neighbours. In the conditioned
+view, reorder the same rank slots using the wrong V7 and formula
+scores, so the distribution of absolute rank positions does not expose
+whether a row came from the right or wrong view. Stock selection remains
+right-only. Later stages can warm-start a strictly larger fold set only
+when the previous fold features and the independent plateau score tape
+match by digest. The external scorer requires all four fit folds.
+
+The sampled pilot bridge verified 38,005 rows and 210,796 actual
+paired candidate/acquisition terms. Its 37,839 exact drawings needed
+3,192 shared fragment records and zero fresh graph parses. CPU 28906
+used 4.93 scoped CPU-s and .86 GiB anonymous.
+
+Interleave formula-only and original counting on that unchanged
+sampled part, with the native session and device graph held across
+four passes per producer. Use the same source conditions, candidate
+rows, and exact isotope/monoisotopic search in every pass. Compare all
+keys, edges and bounds. Exclude each method's first touch separately
+when reporting warm timings. Expect 80–200 scoped wall s including
+two first-touch timings, 70–240 CPU-s, roughly 25–55 sampled useful
+GPU-s, and 2.3 GiB peak anonymous. Allow 300 seconds with two CPUs,
+4.5 GiB queue host, 3.75 GiB process host and 3 GiB VRAM. This
+checks the original one-shot negative result under nearer conditions.
+
+GPU 28916 reproduced identical counts and bounds across the interleaves.
+Warm formula-only versus original wall seconds were 5.72 versus 8.29
+for Physics and 6.19 versus 4.13 for Forward. Keep the common original
+count path pending a clearer gain on occupied-host wall time. Warm
+scoped CPU seconds decreased from 7.99 to 3.40 and 7.45 to 3.10,
+respectively. The scope peaked at 1.87 GiB anonymous.
+
+Build the fold 0 measured-owner ancestry from the signed V4 routes,
+three native fitting receipts, the V7 scratch fit and source calibration
+proofs, and the existing independent stock selection exposure. The
+bound independent V7 role audit also covers structural rivals and
+spectral donors against the held fold. A separate structural check
+found 44 Fold 0 rival drawings sharing a scaffold with 19 selection
+owners. These owners' measured spectra and copy groups were outside
+the fits. Treat reserve metrics as selection diagnostics and report
+held-panel results separately. Predict 2–15 CPU-s (1.5 CPU-s floor
+for reading and joining the signed tables), 0.6–1.4 GiB anonymous,
+two CPUs, a 2.5 GiB host cap and 50 wall seconds.
+
+CPU 28917 sealed all four fold 0 measured-owner ledgers and the
+checked V7 scratch chain, using 1.50 CPU-s and .96 GiB anonymous.
+
+Prepare all sampled Fold 0 parts and build the two signed native
+session requests after nomination 28907 succeeds. Roughly 64 parts
+at 4.93 CPU-s each gives a 315 CPU-s warm floor before cache fills.
+Allow 315–4,200 CPU-s for variation in first-touch fragment rows,
+cache writes and reads, two CPUs, up to 2.6 GiB anonymous, a
+3.75 GiB cap and 3,100 seconds. Exact emitted and physical widths
+come from the signed nomination and scan geometry.
+
+Score the Fold 0 physical tape after preparation. At roughly
+13.5M paired terms per producer, the 336,559-term paired pilot
+projects about 3,040 wall seconds for both engines. Device events
+project about 880 useful GPU-s over the two engines, with the balance
+mainly feature collection and matching. Allow 4,100 seconds in the
+shared lease, two CPUs, a 5.5 GiB queue host cap, a 4.5 GiB GPU-scope
+host cap and 3 GiB VRAM. Both sessions reuse the pinned buffer path.
+
+Preparation 28918 and native scoring 28919 wait on their immediate
+predecessors. Assemble and pack after both producers finish. The full
+formula replay is loaded once. The combine and pack passes hold
+bounded batches over the candidate tables and preserve the full
+60,941-owner denominator. Budget 75–280 CPU-s, with a 35 CPU-s floor
+for digest verification, Parquet decode/encode and writing the FP16
+tape. Expect 1.1–2.4 GiB anonymous. Allow two CPUs, a 3.5 GiB host
+cap and 300 wall seconds.
+
+Fit Fold 0 to the independent exact-key loss plateau after the pack
+is sealed. Expect no more than 69 MiB of resident feature, label and
+index tensors, about 957 steps per epoch across training buckets and
+3–15 useful GPU-s per epoch. Allow an additional 200–450 wall s for
+initial compilation and graph capture, 150–600 CPU-s, 2.4 GiB
+anonymous and up to 2 GiB VRAM including allocator space. Admit two
+CPUs, 4 GiB queue host cap, 3 GiB GPU-scope host cap, 3 GiB VRAM
+and 900 seconds. Report measured warm epochs and GPU-busy share
+on the actual subset. The four-fold epoch requirement is measured
+only after the full V4 pack.
+
+The pack is queued as 28920 and the first plateau fit as 28921.

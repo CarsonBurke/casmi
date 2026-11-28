@@ -4717,3 +4717,14 @@ is built independently per full V4 fold by
 `scripts.specworld.score_union_formula_wrong`. It binds original acquisition
 roles, complete formula denominators, and the exact output rows used by
 `scripts.specworld.assemble_union_native_features`.
+
+The matched stack now has four 11 GiB, independently sealed paired V7
+slope folders `v7-fold{0..3}/`, each with native physical owner parts.
+`scripts.specworld.encode_union_v7_fold` builds them and
+`scripts.specworld.nominate_union_v7_fold` reads them for exact global
+K512 ordering and 40-key fit sampling. The 134-owner stock
+`reserve/plateau-features/` holds 15,480 independent candidate rows and
+four native exposure ledgers, built by
+`scripts.specworld.assemble_union_plateau_features` for the incremental
+ranker pack. `native-profile-k64/pinned-parity.json` binds measured
+unchanged candidate geometry and before/after device profile receipts.

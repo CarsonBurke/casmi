@@ -8,9 +8,11 @@ import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 from functools import cache, lru_cache
+from hashlib import blake2b
 from heapq import heapify, heappop, heappush
 from itertools import batched
 from pathlib import Path
+from struct import pack
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
@@ -57,6 +59,11 @@ PAIR_BUDGET = 2_000_000
 FORMULA_LIMIT = 3
 SCORER = "posterior_rank"
 WRONG_COLUMNS = ("wrong_substructure_ll", "wrong_substructure_score", "wrong_source_rank")
+TRAIN_HEAD, TRAIN_TAIL, TRAIN_DEPTH = 32, 8, 512
+TRAINING_SAMPLING = {
+    "policy": "top32-uniform8-v1", "prefix": TRAIN_HEAD, "tail_samples": TRAIN_TAIL,
+    "tail_first_rank": TRAIN_HEAD + 1, "tail_last_rank": TRAIN_DEPTH, "max_emitted": TRAIN_HEAD + TRAIN_TAIL,
+}
 
 
 def _read(inputs, path, expected=None):
@@ -310,8 +317,42 @@ def wrong_rank(rows):
     )
 
 
+def _sample_tail(qid: int, last: int) -> list[int]:
+    if last <= TRAIN_HEAD + TRAIN_TAIL:
+        return list(range(TRAIN_HEAD + 1, last + 1))
+    # Floyd sampling. Domain-separated keyed draws and rejection avoid modulo bias.
+    picked = set()
+    for rank in range(last - TRAIN_TAIL + 1, last + 1):
+        width = rank - TRAIN_HEAD
+        bound = (1 << 64) - (1 << 64) % width
+        attempt = 0
+        while True:
+            digest = blake2b(pack("<qHQ", qid, rank, attempt), digest_size=8, person=b"casmi-v7-k40-v1").digest()
+            bits = int.from_bytes(digest, "little")
+            if bits < bound:
+                break
+            attempt += 1
+        selected = TRAIN_HEAD + 1 + bits % width
+        picked.add(rank if selected in picked else selected)
+    return sorted(picked)
+
+
+def training_slate(rows: pl.DataFrame) -> pl.DataFrame:
+    """Select the head and a uniform tail sample from each exact, contiguous right prefix."""
+    tail = rows.filter(pl.col("source_rank") > TRAIN_HEAD)
+    depths = tail.group_by("qid").agg(pl.col("source_rank").max())
+    selected = pl.DataFrame(
+        [(qid, rank) for qid, depth in depths.iter_rows() for rank in _sample_tail(qid, depth)],
+        schema={"qid": rows.schema["qid"], "source_rank": rows.schema["source_rank"]}, orient="row",
+    )
+    return pl.concat([rows.filter(pl.col("source_rank") <= TRAIN_HEAD),
+                      tail.join(selected, on=["qid", "source_rank"], how="semi", maintain_order="left")])
+
+
 def nominate_part(physical, lanes, arrays, masks, catalogue, extra, feature, beta, limit, workers, *,
-                  plan=None, timing=None, frontier="independent"):
+                  plan=None, timing=None, frontier="independent", training_sample=False):
+    if training_sample and limit != TRAIN_DEPTH:
+        raise ValueError("training sampling requires exact issuance through rank 512")
     if plan is None:
         plan = _plans(catalogue.store, lanes)
     buckets = formula_buckets(plan, PAIR_BUDGET)
@@ -332,6 +373,10 @@ def nominate_part(physical, lanes, arrays, masks, catalogue, extra, feature, bet
         on=["qid", "metric_key"], how="semi",
     ).height:
         raise ValueError("an excluded catalogue key entered the V7 fixed slate")
+    if timing is not None:
+        timing["right_issued"] += len(result)
+    if training_sample:
+        result = training_slate(result)
     if len(arrays) == 2:
         started = perf_counter()
         result = (result.join(physical, on="qid", how="left", validate="m:1", maintain_order="left")
@@ -392,9 +437,12 @@ def _partition_result(result, physical, offsets, plan):
 def nominate(
     encoder: Path, source: Path, mask: Path, out: Path, *, limit: int,
     mask_sha256: str, parts: list[int] | None = None, block_parts: int = 1, frontier: str = "joint",
+    training_sample: bool = False,
 ) -> dict:
     if not 1 <= limit <= 512 or not 1 <= block_parts <= 4 or not os.environ.get("MLQ_JOB_ID"):
         raise ValueError("nomination needs CPU admission and a pre-registered shared K up to 512")
+    if training_sample and limit != TRAIN_DEPTH:
+        raise ValueError("training sampling requires exact issuance through rank 512")
     encoder, source, mask, out = map(check_unsealed, (encoder, source, mask, out))
     out.mkdir(parents=True, exist_ok=True)
     with locked(out / ".lock"), usage.Scope() as accounting:
@@ -437,7 +485,8 @@ def nominate(
         feature = SourceFeatures(inputs)
         key_reader = catalogue.store.metric_keys
         timing = {"slope_read_s": 0., "score_s": 0., "write_s": 0., "frontier_key_s": 0.,
-                  "frontier_key_calls": 0, "frontier_key_rows": 0, "wrong_score_s": 0., "wrong_pairs": 0}
+                  "frontier_key_calls": 0, "frontier_key_rows": 0, "right_issued": 0,
+                  "wrong_score_s": 0., "wrong_pairs": 0}
 
         def metric_keys(rows, workers):
             started = perf_counter()
@@ -457,6 +506,8 @@ def nominate(
             "wrong_rank": "posterior ordinal within the issued key set; original recipient formula posterior",
             "queries_file": model["outputs"]["queries.parquet"],
         }
+        if training_sample:
+            bind["training_sampling"] = TRAINING_SAMPLING
         plan_path = out / "plan.json"
         if plan_path.is_file():
             if json.loads(plan_path.read_text()) != bind:
@@ -495,7 +546,8 @@ def nominate(
             local_masks = {key: masks[key] for key in _scope(merged).select(QUERY).iter_rows() if key in masks}
             work = _plans(catalogue.store, lanes, group)
             result, _ = nominate_part(merged, lanes, arrays, local_masks, catalogue, extra,
-                                      feature, beta, limit, workers, plan=work, timing=timing, frontier=frontier)
+                                      feature, beta, limit, workers, plan=work, timing=timing, frontier=frontier,
+                                      training_sample=training_sample)
             del arrays
             timing["score_s"] += perf_counter() - started
             started = perf_counter()
@@ -528,6 +580,8 @@ def main():
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--mask-sha256", required=True)
     parser.add_argument("--limit", type=int, required=True)
+    parser.add_argument("--training-sample", action="store_true",
+                        help="keep ranks 1–32 and sample eight absolute tail ranks from an exact K512 prefix")
     parser.add_argument("--block-parts", type=int, choices=range(1, 5), default=1,
                         help="group adjacent work parts for the same catalogue pass")
     parser.add_argument("--frontier", choices=("joint", "independent"), default="joint")

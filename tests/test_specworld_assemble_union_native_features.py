@@ -33,11 +33,11 @@ def test_wrong_v7_order_uses_wrong_formula_probabilities_on_fixed_candidates():
     nomination = pl.DataFrame({
         "panel": ["v4", "v4"], "qid": [3, 3], "bag_id": [3, 3], "swap_qid": [4, 4],
         "formula": ["C", "H"], "metric_key": ["A", "B"], "isomer_row": [1, 2],
-        "source_rank": [1, 2], "formula_rank": [1, 2], "formula_posterior": [.6, .2],
+        "source_rank": [1, 89], "formula_rank": [1, 2], "formula_posterior": [.6, .2],
         "wrong_substructure_score": [1., 1.],
     })
     wrong = pl.DataFrame({"qid": [3, 3], "formula": ["C", "H"], "wrong_rank": [2, 1],
                           "wrong_posterior": [.2, .7]})
     result = conditioned_v7_ranks(nomination, wrong)
     assert result.select(nomination.columns).equals(nomination)
-    assert result["wrong_source_rank"].to_list() == [2, 1]
+    assert result["wrong_source_rank"].to_list() == [89, 1]

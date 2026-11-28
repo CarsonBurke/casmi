@@ -27,18 +27,23 @@ from casmi.specworld.training import (
 from casmi.specworld.union_admission import selection_fold_for
 from casmi.specworld.union_ranker import UnionRanker, union_objective
 from scripts.neuralms.fitdata import SEED
-from scripts.specworld.pack_union_ranker import FILES, FORMAT, SELECTION_FOLD, SELECTION_OWNERS
+from scripts.specworld.pack_union_ranker import FILES, FIT_FOLDS, FORMAT, SELECTION_FOLD, SELECTION_OWNERS
 
 BUCKETS = (16, 32, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048)
 BATCH_QUERIES = 64
+TRANSFORMS = ("raw_features", "rank_features", "membership_ranks")
 
 
 def admitted_pack(root: Path):
     root = check_unsealed(root)
     manifest = json.loads((root / "manifest.json").read_text())
     crossfit = manifest["held_fold"] is None
-    count = V4_EPOCH_OWNERS + (SELECTION_OWNERS if crossfit else 0)
-    if (manifest["format"] != FORMAT or manifest["count_queries"] != count
+    fit_folds = tuple(manifest.get("fit_folds", FIT_FOLDS))
+    full_count = V4_EPOCH_OWNERS + (SELECTION_OWNERS if crossfit else 0)
+    count = manifest["count_queries"]
+    if (manifest["format"] != FORMAT or count <= SELECTION_OWNERS or count > full_count
+            or (fit_folds == FIT_FOLDS and count != full_count)
+            or (fit_folds != FIT_FOLDS and (not crossfit or manifest["recipe"] != "matched-formula"))
             or (crossfit and manifest["selection_fold"] != SELECTION_FOLD)):
         raise ValueError("fit requires an admitted full V4 union pack")
     names = manifest["feature_names"]
@@ -63,6 +68,9 @@ def admitted_pack(root: Path):
             or has_swap.shape != (n,) or has_swap.dtype != np.bool_
             or offsets[0] != 0 or offsets[-1] != len(features)):
         raise ValueError("invalid union pack shapes or dtypes")
+    if crossfit and (tuple(np.unique(folds[folds != SELECTION_FOLD])) != fit_folds
+                     or np.count_nonzero(folds == SELECTION_FOLD) != SELECTION_OWNERS):
+        raise ValueError("packed fit and plateau roles do not match the selected signed folds")
     widths = np.diff(offsets)
     if np.any((widths < 0) | (widths > BUCKETS[-1]) | (target < -1) | (target >= widths)):
         raise ValueError("invalid slate lengths or exact-key targets")
@@ -87,7 +95,26 @@ def visits(rows, batch, device, rng=None):
                             .reshape(-1, batch)).to(device)
 
 
-def fit(pack: Path, out: Path, *, resident_gib: float, learning_rate: float = .001, patience: int = 5):
+def _warm_parent(path: Path, manifest: dict) -> tuple[dict, dict]:
+    path = check_unsealed(path)
+    plateau = json.loads(check_unsealed(path.parent / "plateau.json").read_text())
+    digest = receipt.file_digest(path)
+    if plateau["checkpoint"] != digest:
+        raise ValueError("warmstart must bind a completed plateau checkpoint")
+    saved = torch.load(path, map_location="cpu", weights_only=True)
+    old = saved.get("fit_fold_bindings", {})
+    new = manifest.get("fit_fold_bindings", {})
+    if (saved["format"] != FORMAT or saved["recipe"] != manifest["recipe"] or saved["held_fold"] is not None
+            or saved["pack"] != plateau["pack"] or saved["feature_names"] != manifest["feature_names"]
+            or saved["transforms"] != {name: manifest[name] for name in TRANSFORMS}
+            or saved.get("selection_binding") != manifest.get("selection_binding")
+            or not old or not old.keys() < new.keys() or any(new[key] != value for key, value in old.items())):
+        raise ValueError("warmstart needs identical prior fold evidence and an independent same plateau roster")
+    return saved["model"], digest
+
+
+def fit(pack: Path, out: Path, *, resident_gib: float, learning_rate: float = .001, patience: int = 5,
+        warmstart: Path | None = None):
     manifest, features, offsets, target, folds, has_swap = admitted_pack(pack)
     out = check_unsealed(out)
     outer = manifest["held_fold"]
@@ -100,11 +127,18 @@ def fit(pack: Path, out: Path, *, resident_gib: float, learning_rate: float = .0
     resident_bytes = features.nbytes + offsets.nbytes + target.nbytes + has_swap.nbytes + features[0].nbytes
     if not np.isfinite(resident_gib) or resident_bytes > resident_gib * 2**30:
         raise ValueError(f"resident tape needs {resident_bytes / 2**30:.3f} GiB before model and bucket workspace")
+    parent = _warm_parent(warmstart, manifest) if warmstart is not None else None
     device = training_device()
     out.mkdir(parents=True, exist_ok=False)
     torch.manual_seed(SEED)
     rng = np.random.default_rng(SEED)
     model = UnionRanker(features.shape[-1]).to(device)
+    ancestry = {name: manifest[name] for name in ("fit_folds", "fit_fold_bindings", "selection_binding")
+                if name in manifest}
+    warm_parent = None
+    if parent is not None:
+        weights, warm_parent = parent
+        model.load_state_dict(weights, strict=True)
     resident = PackedRows.upload(offsets, (features,), device)
     targets = torch.from_numpy(target).to(device)
     swap_rows = torch.from_numpy(has_swap).to(device)
@@ -201,11 +235,11 @@ def fit(pack: Path, out: Path, *, resident_gib: float, learning_rate: float = .0
             print(json.dumps(record), flush=True)
             if loss < best_loss - 1e-4:
                 best_loss, best_epoch = loss, epoch
-                transforms = {name: manifest[name] for name in ("raw_features", "rank_features", "membership_ranks")}
+                transforms = {name: manifest[name] for name in TRANSFORMS}
                 save_atomic({"format": FORMAT, "feature_names": manifest["feature_names"], "transforms": transforms,
                              "model": model.state_dict(),
                              "pack": pack_digest, "recipe": manifest["recipe"], "held_fold": outer,
-                             "selection_fold": selection_fold, "best": record},
+                             "selection_fold": selection_fold, "best": record, **ancestry},
                             out / "best.pt")
         report = throughput.report(epoch * fit_count, fit_count)
         report["completed_v4_epoch"] = fit_count == V4_EPOCH_OWNERS
@@ -214,7 +248,7 @@ def fit(pack: Path, out: Path, *, resident_gib: float, learning_rate: float = .0
             if outer is None else None
         )
     summary = {"pack": pack_digest, "best_epoch": best_epoch, "history": history, "throughput": report,
-               "checkpoint": receipt.file_digest(out / "best.pt")}
+               "checkpoint": receipt.file_digest(out / "best.pt"), "warmstart": warm_parent, **ancestry}
     if outer is None:
         receipt.write(out / "plateau.json", summary)
         return
@@ -252,8 +286,9 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--resident-gib", type=float, required=True,
                         help="admitted GPU capacity for the resident tape, excluding model and bucket workspace")
+    parser.add_argument("--warmstart", type=Path, help="reuse a plateau fit on a strict subset of the same tapes")
     args = parser.parse_args()
-    fit(args.pack, args.out, resident_gib=args.resident_gib)
+    fit(args.pack, args.out, resident_gib=args.resident_gib, warmstart=args.warmstart)
 
 
 if __name__ == "__main__":

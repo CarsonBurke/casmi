@@ -15,7 +15,7 @@ from casmi import receipt
 from casmi.specworld.data import check_unsealed
 from casmi.specworld.training import PackedRows, compile_objective
 from casmi.specworld.union_ranker import UnionRanker
-from scripts.specworld.pack_union_ranker import FORMAT, _numeric, _score_values
+from scripts.specworld.pack_union_ranker import FIT_FOLDS, FORMAT, _numeric, _score_values
 from scripts.specworld.train_union_ranker import BATCH_QUERIES, BUCKETS, plans, visits
 
 
@@ -40,7 +40,8 @@ def score(checkpoint: Path, slate: Path, out: Path) -> dict:
     if digest != plateau["checkpoint"]:
         raise ValueError("the union ranker checkpoint differs from its plateau receipt")
     payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
-    if payload["format"] != FORMAT or payload["held_fold"] is not None or payload["pack"] != plateau["pack"]:
+    if (payload["format"] != FORMAT or payload["held_fold"] is not None or payload["pack"] != plateau["pack"]
+            or tuple(payload.get("fit_folds", FIT_FOLDS)) != FIT_FOLDS):
         raise ValueError("external replay requires the final crossfit ranker")
     names = payload["transforms"]["raw_features"]
     rows = pl.read_parquet(slate, columns=["qid", "metric_key", *names]).sort("qid", "metric_key")

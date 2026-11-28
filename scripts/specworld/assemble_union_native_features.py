@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -26,10 +27,34 @@ def _read(path: Path) -> dict:
     return json.loads(check_unsealed(path).read_text())
 
 
+@dataclass(frozen=True)
+class FormulaReplay:
+    manifest: dict
+    stamp: dict
+    owners: pl.DataFrame
+    ranks: pl.DataFrame
+
+    @classmethod
+    def load(cls, root: Path) -> FormulaReplay:
+        path = check_unsealed(root / "prediction.json")
+        stamp = receipt.file_digest(path)
+        manifest = _read(path)
+        if manifest["format"] != FORMULA_FORMAT:
+            raise ValueError("expected a signed wrong formula replay")
+        tables = {}
+        for name in ("queries", "ranks"):
+            file = f"{name}.parquet"
+            tables[name] = pl.read_parquet(_signed(path.parent, {"path": file, **manifest["outputs"][file]}))
+        if receipt.file_digest(path) != stamp:
+            raise ValueError("formula replay changed while opening its score tape")
+        return cls(manifest, stamp, tables["queries"], tables["ranks"])
+
+
 def _native(root: Path, producer: str, fold: int, parts: list[dict], swap: dict):
     manifest = check_unsealed(root / "manifest.json")
     session = _read(manifest)
-    if (session["format"] != SESSION or session["producer_fold"] != [producer, fold, "fold_paired"]
+    if (session["format"] != SESSION or session["producer_fold"] != [producer, fold, True]
+            or "checkpoint_scope" in session
             or len(session["parts"]) != len(parts)):
         raise ValueError("native score session differs from the signed split of the fixed part")
     rows, issued = [], []
@@ -92,12 +117,20 @@ def conditioned_v7_ranks(nomination: pl.DataFrame, paired: pl.DataFrame) -> pl.D
         formula_posterior=pl.coalesce("wrong_posterior", 1. / pl.col("formula").n_unique().over("qid")),
     )
     ranks = wrong_rank(wrong).select(*KEY, "wrong_source_rank")
+    # A sampled slate has gaps in its original rank space. Reorder the same rank slots in each view.
+    slots = (clean.select("qid", "source_rank").sort("qid", "source_rank")
+             .with_columns(wrong_source_rank=pl.col("source_rank").cum_count().over("qid")))
+    ranks = (ranks.with_columns(pl.col("wrong_source_rank").cast(pl.UInt32))
+             .join(slots, on=["qid", "wrong_source_rank"], how="left", validate="m:1")
+             .select(*KEY, wrong_source_rank="source_rank"))
     return clean.join(ranks, on=KEY, how="left", validate="1:1", maintain_order="left")
 
 
-def assemble(nomination: Path, prepared: Path, formula: Path, physics: Path, forward: Path, out: Path) -> dict:
-    nomination, prepared, formula, physics, forward, out = map(
-        check_unsealed, (nomination, prepared, formula, physics, forward, out),
+def assemble(
+    nomination: Path, prepared: Path, formula: Path | FormulaReplay, physics: Path, forward: Path, out: Path,
+) -> dict:
+    nomination, prepared, physics, forward, out = map(
+        check_unsealed, (nomination, prepared, physics, forward, out),
     )
     if out.exists():
         raise FileExistsError(out)
@@ -114,14 +147,15 @@ def assemble(nomination: Path, prepared: Path, formula: Path, physics: Path, for
         inputs = Inputs()
         manifest, source, slate = _nomination(nomination, prep["part"], prep["cap"], inputs)
         if (manifest["scope"]["excluded_fold"] != fold
+                or manifest.get("training_sampling") != prep.get("training_sampling")
                 or any(prep["inputs"].get(key) != value for key, value in inputs.digests.items())):
             raise ValueError("nomination and physical scoping no longer bind the same exact part")
         detail = pl.read_parquet(Path(next(key for key in inputs.digests if key.endswith("nominations.parquet"))))
         detail = detail.filter(pl.col("source_rank") <= prep["cap"]).sort(KEY)
         if not detail.select(DRAWING).equals(slate):
             raise ValueError("fixed V7 ordering changed the issued physical candidate rows")
-        formula_path = formula / "prediction.json"
-        form = _read(formula_path)
+        replay = formula if isinstance(formula, FormulaReplay) else FormulaReplay.load(formula)
+        form = replay.manifest
         encoder = [Path(name) for name, digest in manifest["inputs"].items()
                    if digest == source["plan"] and name.endswith("/plan.json")]
         if (form["format"] != FORMULA_FORMAT or form["fold"] != fold or form["physical"] != prep["spectra"]
@@ -129,20 +163,18 @@ def assemble(nomination: Path, prepared: Path, formula: Path, physics: Path, for
                     inputs.bind(encoder[0], source["plan"]),
                 )["inputs"].values()):
             raise ValueError("wrong formula receipt does not replay the exact nomination formula prefix")
-        forms = _signed(formula, {"path": "ranks.parquet", **form["outputs"]["ranks.parquet"]})
-        formula_owners = pl.read_parquet(_signed(formula, {"path": "queries.parquet", **form["outputs"]["queries.parquet"]}))
         owners = _owners(prepared, parts)
-        formula_owners = formula_owners.join(owners, on="qid", how="semi").sort("qid")
+        formula_owners = replay.owners.join(owners, on="qid", how="semi").sort("qid")
         if not formula_owners.select("qid").equals(owners):
             raise ValueError("one or more native owners have no formula issuance proof")
-        form_ranks = pl.read_parquet(forms)
+        form_ranks = replay.ranks.join(owners, on="qid", how="semi")
         formula_proof = formula_scores(detail, form_ranks)
         detail = conditioned_v7_ranks(detail, form_ranks)
         rank_proof = detail.select(*DRAWING, right_substructure_rank="source_rank",
                                    wrong_substructure_rank="wrong_source_rank",
                                    right_substructure_ll="substructure_ll", wrong_substructure_ll="wrong_substructure_ll")
         tables = {"substructure-v7": rank_proof, "formula-picker": formula_proof}
-        source_receipts = {"formula-picker": receipt.file_digest(formula_path)}
+        source_receipts = {"formula-picker": replay.stamp}
         expected = formula_owners.select("qid", "swap_qid").sort("qid")
         checkpoints = {"substructure-v7": manifest["checkpoint"]["sha256"], "formula-picker": form["inputs"]["coef"]["sha256"]}
         for producer, digest in checkpoints.items():
@@ -160,6 +192,8 @@ def assemble(nomination: Path, prepared: Path, formula: Path, physics: Path, for
         result = {"format": FORMAT, "fold": fold, "part": prep["part"], "cap": prep["cap"], "rows": len(slate),
                   "prepared": receipt.file_digest(path), "nomination": inputs.digests, "sources": source_receipts,
                   "outputs": {file.name: receipt.file_digest(file) for file in stage.iterdir()}, "usage": scope.report()}
+        if "training_sampling" in prep:
+            result["training_sampling"] = prep["training_sampling"]
         receipt.write(stage / "manifest.json", result)
         stage.rename(out)
     return result
