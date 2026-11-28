@@ -102,9 +102,11 @@ def objective(model, bank, roles, visits, partners, width, anti_weight, *, v6=Fa
         return (F.binary_cross_entropy_with_logits(law, target, reduction="none").mean(-1) * active).sum() / n
 
     prior_bce, post_bce = bce(prior), bce(prior.detach() + residual)
-    truth_weight = .25 * (SWAP_WEIGHT if v6 else anti_weight)
-    val = (rank + BCE_WEIGHT * (prior_bce + post_bce)
-           + anti_weight * (.5 * spread + .5 * drift) + truth_weight * truth)
+    base = rank + BCE_WEIGHT * (prior_bce + post_bce)
+    if v6:
+        val = base + anti_weight * (.5 * spread + .5 * drift) + (.25 * SWAP_WEIGHT) * truth
+    else:
+        val = base + anti_weight * (.5 * spread + .5 * drift + .25 * truth)
     return val, torch.stack((rank, spread, drift, truth, prior_bce, post_bce)).detach()
 
 
