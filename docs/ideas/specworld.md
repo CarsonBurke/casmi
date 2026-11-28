@@ -67,3 +67,9 @@ Tanimoto regression)
 [Core v2](../experiments/2026-11-27_specworld_core-v2.md) gave every one of the 240,400 signed owners 16 distinct rivals and a copy-disjoint wrong-spectrum view. The fitted analog path used guarded measured nominations on 136,704 visits after radius dropout. The 20,034-step fit took 300.3 s. Final-window median ranking CE was 2.83012 against the K17 uniform reference of 2.83321, with median null loss .00295. The lead stopped evaluation before scores. No new held recall or SwapGuard number was measured.
 
 Failure locus: objective. Full supervision coverage did not prevent near-uniform training preference under the v2 null penalty. The observed losses are consistent with low score amplitude, with no direct slot-norm measurement.
+
+### 2026-11-27: Core v2b cosine learning gate
+
+[Core v2b](../experiments/2026-11-27_specworld_core-v2b.md) used unit slot/query directions, learned tau and detached relative-null variance on the v2 roles. Its final-100 median ranking CE was 2.81125 against the 1.80 gate and 2.83321 uniform reference. Raw vector norms grew while tau stayed near 16 and both score spreads remained below .08 in the final-window medians. The full fit and held read were withheld.
+
+Failure locus: objective. Removing raw norm shrinkage from retrieval scoring did not yield strong learned preference in the signed K17 diagnostic.
