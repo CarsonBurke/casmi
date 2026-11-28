@@ -27,7 +27,7 @@ from scripts.specworld.lattice_batches import LatticeTape, expand_graph, ordered
 from scripts.specworld.lattice_capacity import rebucket_replay
 from scripts.specworld.lattice_probe import guarded_probe
 from scripts.specworld.physics_data import REBIND
-from scripts.specworld.prepare_physics_v6 import add_fit_paths, fit_sources
+from scripts.specworld.prepare_physics_v6 import add_fit_paths, projected_fit_sources
 
 FORMAT = "casmi-specworld-physics-v6-lattice"
 LR = 4e-4
@@ -261,7 +261,7 @@ def read_tape(tape, readers, workers, *, device, ingress=None):
 
 
 def fit(args, throughput):
-    epoch, steps, scans, _, binding = fit_sources(args.audit, args.epoch, args.features, args.admission)
+    epoch, steps, scans, binding = projected_fit_sources(args.audit, args.epoch, args.features, args.admission)
     sampled_tape = args.profile and not args.full_geometry
     tape = LatticeTape(args.tape, binding | {"role": "profile" if sampled_tape else "fit"})
     verify_fit_tiles(tape, epoch, profile=sampled_tape)
