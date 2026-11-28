@@ -51,6 +51,8 @@ def test_missing_blind_menu_stays_in_paired_denominator(monkeypatch):
     assert read["n"] == 2
     assert read["recall_16"]["treatment"] == .5 == read["pre_novelty_issued_recall"]
     assert read["pre_novelty_mean_unique_issued"] == .5 == read["menu_ceiling"]
+    assert read["filled_raw_draw_rate"] == .5
+    assert read["inference_ms_per_query"] >= 0
 
 
 def test_reject_provider_query_misalignment():
@@ -129,3 +131,21 @@ def test_supervision_marginalizes_paths_and_masks_unreachable_query():
     loss.backward()
     assert (logits.grad[0, :2] < 0).all() and logits.grad[0, 2] > 0
     torch.testing.assert_close(logits.grad[1], torch.zeros(3))
+
+
+def test_fit_prefilter_preserves_signed_denominator_and_episode_order():
+    episodes = [(driver.EditorQuery(q, "fit", (q,), ("C2H6O",), owner=q), "A" * 14) for q in range(3)]
+
+    def verified_support(observed):
+        assert observed is episodes
+        return [True, False, True]
+
+    backend = SimpleNamespace(supervised_support=verified_support)
+    kept, reachable = driver.reachable_fit(backend, episodes)
+    assert kept == [episodes[0], episodes[2]] and reachable == 2
+    assert len(episodes) == 3
+    assert driver.reachable_fit(SimpleNamespace(), episodes) == (episodes, None)
+    with pytest.raises(ValueError, match="every signed fit episode"):
+        driver.reachable_fit(SimpleNamespace(supervised_support=lambda rows: [True]), episodes)
+    with pytest.raises(ValueError, match="no signed fit targets"):
+        driver.reachable_fit(SimpleNamespace(supervised_support=lambda rows: [False] * 3), episodes)

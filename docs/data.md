@@ -19,6 +19,17 @@ Conventions:
 - The mount is `noatime`, so access times say nothing. Staleness here comes from mtime and from a grep for
   readers.
 
+## SpecWorld supervised generator
+
+`data/tmp/specworld_generator_20261127/prepared/` (1.7 MiB) is the per-query action ledger built by
+`scripts/specworld/editor_data.py prepare`. `fit.parquet` names the measured V4 fit owners and their
+acquisitions. `menus.parquet` holds 1,024 fit queries and 1,143 blind W1 disjoint,
+NP500, and z_np queries, with at most 128 formula-compatible actions per query. Seed graphs and spectra
+address the existing V4 packed graph and measured-spectrum stores. Fit-only actions are filtered against
+the V4 key embargo. `prepare.json` binds the inputs and files. The generator fit, paired blind evaluation,
+and supervised confidence rollout export consume the ledger through a plan that also binds the shared
+SpecWorld checkpoint and NP500 acquisition store. [Generator record](experiments/2026-11-27_specworld_generator-v1.md)
+
 ## Guarded NP simulator inputs
 
 `data/tmp/simdata_20261124/guard-v2/` (17 MiB) holds an audited exact-key and acquisition embargo for the np500,

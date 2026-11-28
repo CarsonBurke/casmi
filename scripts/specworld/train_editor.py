@@ -332,6 +332,20 @@ def supervised_batch(editor, backend: EditorData, queries: Sequence[EditorQuery]
     return supervised_edit_loss(logits, inputs.actions, truth)
 
 
+def reachable_fit(backend: EditorData, episodes: list[tuple[EditorQuery, str]]):
+    """Use signed menu reachability when a provider can verify it without encoding."""
+    support = getattr(backend, "supervised_support", None)
+    if support is None:
+        return episodes, None
+    reachable = np.asarray(support(episodes))
+    if reachable.shape != (len(episodes),) or reachable.dtype != np.bool_:
+        raise ValueError("generator support must be a boolean for every signed fit episode")
+    selected = [episode for episode, use in zip(episodes, reachable, strict=True) if use]
+    if not selected:
+        raise ValueError("no signed fit targets were reachable in the prepared action menus")
+    return selected, len(selected)
+
+
 def train(args, plan: Plan, scope):
     from casmi.specworld.editor import SpecWorldGenerator
 
@@ -342,6 +356,10 @@ def train(args, plan: Plan, scope):
     torch.manual_seed(args.seed)
     order = np.random.default_rng(args.seed)
     backend = open_backend(plan, device)
+    n_signed = len(fit)
+    fit, n_reachable = reachable_fit(backend, fit)
+    print(json.dumps({"fit_queries_signed": n_signed, "fit_queries_menu_reachable": n_reachable,
+                      "fit_queries_eligible": len(fit)}), flush=True)
     editor = SpecWorldGenerator(plan.config).to(device)
     optimizer = torch.optim.AdamW(editor.parameters(), lr=args.lr, fused=True)
     start = time.monotonic()
@@ -357,6 +375,8 @@ def train(args, plan: Plan, scope):
                 loss, supported = supervised_batch(editor, backend, queries, truths)
             torch._assert_async(torch.isfinite(loss), "nonfinite exact-key supervision loss")
             n_supported = int(supported.sum())
+            if n_reachable is not None and n_supported != len(queries):
+                raise ValueError("prepared menu reachability disagrees with the legal action mask")
             if n_supported:
                 loss.backward()
                 optimizer.step()
@@ -377,7 +397,8 @@ def train(args, plan: Plan, scope):
         raise ValueError("no signed fit targets were reachable in the action menus")
 
     settings = {"format": FORMAT, "config": asdict(plan.config), "steps": steps, "optimizer_updates": updates,
-                "fit_roles": v4, "fit_queries_seen": total, "fit_queries_covered": covered,
+                "fit_roles": v4, "fit_queries_signed": n_signed, "fit_queries_menu_reachable": n_reachable,
+                "fit_queries_eligible": len(fit), "fit_queries_seen": total, "fit_queries_covered": covered,
                 "lr": args.lr, "seed": args.seed, "objective": "marginal_exact_key_nll"}
     measurement = {"wall_s": time.monotonic() - start, "peak_vram_gib": torch.cuda.max_memory_reserved() / 2**30,
                    "usage": scope.report()}
@@ -415,6 +436,7 @@ def read_panel(editor, backend, name, batch_size, generator, rng):
     issued = [[] for _ in queries]
     menu_keys = [set() for _ in queries]
     active = [i for i, query in enumerate(queries) if query.formulas and query.scans]
+    started = time.monotonic()
     for offset in range(0, len(active), batch_size):
         slots = active[offset:offset + batch_size]
         group = [queries[i] for i in slots]
@@ -425,6 +447,7 @@ def read_panel(editor, backend, name, batch_size, generator, rng):
             raw[i] = [key if use else "" for key, use in zip(row, valid, strict=True)]
             issued[i] = proposed
             menu_keys[i] = menu
+    inference_ms = 1e3 * (time.monotonic() - started) / len(queries)
     truth = blind_truth(name, labels, prefix["qid"])
     raw_keys = np.asarray(raw, dtype="U14")
     result = {
@@ -434,6 +457,8 @@ def read_panel(editor, backend, name, batch_size, generator, rng):
     result["menu_ceiling"] = float(np.mean([key in menu for key, menu in zip(truth, menu_keys, strict=True)]))
     result["pre_novelty_issued_recall"] = float(np.mean([key in offered for key, offered in zip(truth, issued, strict=True)]))
     result["pre_novelty_mean_unique_issued"] = float(np.mean([len(keys) for keys in issued]))
+    result["filled_raw_draw_rate"] = float((raw_keys != "").mean())
+    result["inference_ms_per_query"] = inference_ms
     return {"n": len(queries), **result}, inputs | {"labels": labels}
 
 
@@ -448,6 +473,7 @@ def evaluate(args, plan: Plan, scope):
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
         for panel in PANELS:
             result[panel], bindings[panel] = read_panel(editor, backend, panel, args.batch_size, generator, rng)
+            print(json.dumps({panel: result[panel]}), flush=True)
     args.out.mkdir(parents=True, exist_ok=False)
     inputs = {f"{panel}_{key}": path for panel, files in bindings.items() for key, path in files.items()}
     record = receipt.receipt(plan.inputs | inputs | {"checkpoint": path}, {
@@ -455,7 +481,6 @@ def evaluate(args, plan: Plan, scope):
         "physical_scan_cap": SCAN_CAP, "seed": args.seed,
     })
     receipt.write(args.out / "report.json", record | {"metrics": result, "usage": scope.report()})
-    print(json.dumps(result, indent=2), flush=True)
 
 
 def main(argv=None):

@@ -55,6 +55,7 @@ QUERY_PEAKS = 64
 FRONTIER_LIMIT = 15
 TRAIN_ORDER = 2603
 ANALOG_TABLES = {"w1": "eval", "np500": "np500", "z_np": "clean_z"}
+SPECTRUM_FILES = ("meta.parquet", "adducts.txt", "mz.npy", "intensity.npy", "peak_off.npy", "ce.npy")
 
 _ACTION_SCHEMA = pl.Struct({
     "seed_index": pl.Int16, "atom_index": pl.Int16, "formula_id": pl.Int16, "smiles": pl.String,
@@ -343,10 +344,16 @@ def load_joint(checkpoint: Path, device: torch.device):
     model = SpecWorld(
         cfg, atom_dim=payload["atom_dim"], n_adducts=payload["n_adducts"], physics_width=payload["physics_width"],
         use_fidelity_head=any(key.startswith("fidelity_head.") for key in state),
-        use_exact_confidence="exact_confidence.weight" in state,
+        use_judge_confidence="judge.confidence.weight" in state,
     )
     model.load_state_dict(state, strict=True)
     return model.to(device).eval().requires_grad_(False), payload
+
+
+def _np500_files() -> dict[str, Path]:
+    from scripts.aligned.score_analog_panels import NP500_SPECTRA
+
+    return {f"np500:{filename}": unsealed(NP500_SPECTRA / filename) for filename in SPECTRUM_FILES}
 
 
 def write_plan(checkpoint: Path, prepared: Path, out: Path) -> dict:
@@ -364,7 +371,10 @@ def write_plan(checkpoint: Path, prepared: Path, out: Path) -> dict:
         "upstream": {"joint": bound(checkpoint)},
         "fit": bound(fit),
         "provider": bound(Path(__file__)) | {"module": "scripts.specworld.editor_data"},
-        "data": {"preparation": bound(prep_path), "menus": bound(menus)},
+        "data": {
+            "preparation": bound(prep_path), "menus": bound(menus),
+            **{role: bound(path) for role, path in _np500_files().items()},
+        },
         "config": payload["config"],
     }
     receipt.write(out, plan)
@@ -449,7 +459,7 @@ class SignedEditorData:
             )
         return self._query_spec[key]
 
-    def _lookup(self, queries: Sequence[EditorQuery]):
+    def _lookup(self, queries: Sequence[EditorQuery], *, key_only: bool = False):
         if not queries or any(q.panel != queries[0].panel for q in queries):
             raise ValueError("a generator batch must address a single supported panel")
         indices = []
@@ -458,14 +468,32 @@ class SignedEditorData:
             if slot is None:
                 raise ValueError(f"no signed action menu for {q.panel}/{q.qid}")
             indices.append(slot)
-        rows = self.menus[indices].to_dicts()
+        source = self.menus
+        if key_only:
+            source = source.select(
+                "scans", "formulas", "seed_owners", "seed_scans",
+                action_keys=pl.col("actions").list.eval(pl.element().struct.field("key")),
+            )
+        rows = source[indices].to_dicts()
         for q, row in zip(queries, rows, strict=True):
             if tuple(row["scans"]) != q.scans or tuple(row["formulas"]) != q.formulas:
                 raise ValueError(f"generator acquisition or blind targets changed for {q.panel}/{q.qid}")
-            if q.panel == "fit" and (tuple(row["seed_owners"]) != q.seed_owners
+            if q.panel == "fit" and (q.owner != q.qid or tuple(row["seed_owners"]) != q.seed_owners
                                      or tuple(map(tuple, row["seed_scans"])) != q.seed_scans):
                 raise ValueError(f"generator seed roles changed for fit owner {q.qid}")
+            if q.panel != "np500" and any(s[0] in q.scans for s in row["seed_scans"]):
+                raise ValueError(f"generator seed scan overlaps query evidence for {q.panel}/{q.qid}")
         return rows
+
+    def supervised_support(self, episodes: Sequence[tuple[EditorQuery, str]]) -> list[bool]:
+        """Determine exact supervised support from the signed fit action keys alone."""
+        if not episodes:
+            return []
+        queries, truths = zip(*episodes, strict=True)
+        if any(query.panel != "fit" for query in queries):
+            raise ValueError("supervised support requires signed fit queries")
+        rows = self._lookup(queries, key_only=True)
+        return [truth in row["action_keys"] for truth, row in zip(truths, rows, strict=True)]
 
     def _encode(self, queries, *, frontier):
         rows = self._lookup(queries)
@@ -530,8 +558,11 @@ class SignedEditorData:
 
 
 def open_editor_data(upstream, config, device, *, data=None):
-    if set(upstream) != {"joint"} or data is None or set(data) != {"preparation", "menus"}:
+    np500 = _np500_files()
+    if set(upstream) != {"joint"} or data is None or set(data) != {"preparation", "menus", *np500}:
         raise ValueError("generator requires a unified checkpoint and signed, precomputed action menus")
+    if any(unsealed(Path(data[role])) != path for role, path in np500.items()):
+        raise ValueError("NP500 spectra differ from the frozen blind acquisition store")
     prepared = json.loads(unsealed(Path(data["preparation"])).read_text())
     menu = checked_file(prepared["outputs"]["menus"])
     if prepared.get("format") != FORMAT or menu != unsealed(Path(data["menus"])):
