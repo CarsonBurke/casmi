@@ -243,3 +243,21 @@ def test_gpu_fp_store_gather_parity(tmp_path: Path) -> None:
     assert torch.equal(gi, torch.from_numpy(part.idx.astype(np.int64)))
     assert torch.equal(gv, torch.from_numpy(part.val))
     assert torch.equal(gr, torch.from_numpy(ref_r))
+
+
+def test_ema_applied_checkpoint_roundtrip(tmp_path: Path) -> None:
+    from casmi.training import EMA
+
+    _, bi_cfg = _tiny_configs()
+    model = Stage1BiEncoder(bi_cfg)
+    ema = EMA(list(model.parameters()), decay=0.99)
+    with torch.no_grad():
+        for p in model.parameters():
+            p.add_(0.1)
+    ema.update()
+    ck_path = tmp_path / "ema.pt"
+    with ema.applied():
+        torch.save({"model_config": bi_cfg.__dict__, "model": model.state_dict()}, ck_path)
+    st = torch.load(ck_path, map_location="cpu", weights_only=False)
+    reloaded = Stage1BiEncoder(BiEncModelConfig(**st["model_config"]))
+    reloaded.load_state_dict(st["model"], strict=True)

@@ -1286,7 +1286,7 @@ def run_train(cfg: BiEncTrainConfig) -> None:
 
     def _save_ckpt(path: Path, step_num: int) -> None:
         raw_sd = {k: v.detach().cpu() for k, v in model.state_dict().items()}
-        with ema.swap():
+        with ema.applied():
             ema_sd = {k: v.detach().cpu() for k, v in model.state_dict().items()}
         torch.save(
             {
