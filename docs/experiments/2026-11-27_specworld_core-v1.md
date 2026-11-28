@@ -2,8 +2,8 @@
 date: 2026-11-27
 line: specworld
 arm: core-v1
-status: planned
-result: unknown
+status: completed
+result: Shared trunk ABI verified. First signed V4 fit rejected for serving (NP500 K64 right .17367, table_perm .11077, matched rho .75165); true-formula W1 disjoint R@128 .37264 and 65/111 legacy K128-pruned truths recovered at 128 (53/91 disjoint).
 topics: architecture, training-recipe, shortcut-leakage, neural-ranker
 code: src/casmi/specworld/trunk.py, src/casmi/specworld/retrieve.py, scripts/specworld/train_stage1.py
 scratch: data/tmp/specworld_core_20261127/
@@ -36,3 +36,38 @@ For the outer read, reuse the catalogue graph memory map and project a formula's
 ### Matched acquisition amendment before evaluation
 
 The archived right and permuted K64 proposals nominate their rows independently. They share 9,629 of 24,787 drawings, with fewer than two shared rows in 72 queries. Keep both historical nominations for their original MRR gate. Rescore every right-nominated drawing with the permuted acquisitions to measure the second permutation MRR and median Spearman on a fixed slate. Both acquisitions reuse the right-hand slot cache. The extra 24,787 dot-product reads do not add graph encodes.
+
+## 2026-11-27 · Results
+
+Fit 28013 completed the prescribed 20,034 updates (snapshot `ab9fe4b70601`, commit `491e4409`). Eval 28020 used the matched-slate amendment (snapshot `84e644740f62`, commit `a07c8da6`). The final EMA SHA-256 is `4400d9356b9828437fc68760983c135ff9f5b8004d3388fb1d761f2a3847419a`. Both jobs exited zero. [Score receipt](../../data/tmp/specworld_core_20261127/eval/report.json) · [Resources](../../data/tmp/specworld_core_20261127/usage.jsonl) · [Output digests](../../data/tmp/specworld_core_20261127/artifacts.sha256)
+
+| Job | Wall s | CPU s | Anon GiB | Device GiB | GPU busy share |
+|---|---:|---:|---:|---:|---:|
+| Original profile 28001 | 42.0 | 60.8 | 2.36 | 1.43 | 3.7% |
+| Compact profile 28005 | 112.2 | 152.8 | 2.69 | 1.34 | 5.3% |
+| Compact fit 28013 | 355.7 | 639.3 | 2.59 | 1.51 | 25.6% |
+| Matched eval 28020 | 122.4 | 279.8 | 2.47 | 1.07 | 21.9% |
+
+Compact profile warm medians excluding the remaining compile stall were 12.92 ms device-span and 21.43 ms step wall at 117.3 GFLOP, versus 11.09 ms, 30.25 ms and 184.0 GFLOP in the first profile. The spans include stream stalls and come from different compiler/cache states. Fit and eval all-task memory stall shares were 1.9% and 1.1%. Only nine fit windows had exclusive sampled SM activity, with mean board power 92.2 W. Other lanes had no exclusive sampled windows.
+
+| Fixed NP500 read · 500 queries | SpecWorld v1 | Forward-v4 archive | Gate |
+|---|---:|---:|---|
+| Right K64 expected-tie MRR@25 | .17367 | .59727 | — |
+| Permuted K64 expected-tie MRR@25 | .11077 | .09589 | Fail (limit .100) |
+| Permuted spectra on right K64 nominees | .14986 | — | Fail (limit .100) |
+| Median within-query Spearman, fixed right roster | .75165 (495 usable) | — | Fail (limit .25) |
+
+The historical tail policy did not change the SpecWorld K64 MRRs. K64 comparators were reproduced in CPU job 28014. The outer whole-slice read ranks every drawing within the signed true formula before metric-identity collapse. Legacy retention is the archived candidate-list membership for each query, independent of this run. The same true-formula condition applies only to the SpecWorld numbers. These are conditional catalogue results with no formula-selection or end-to-end serving claim.
+
+| Whole-slice panel | Queries | Catalogue truths | Legacy retained | R@48 | R@128 | Expected-tie MRR@25 |
+|---|---:|---:|---:|---:|---:|---:|
+| W1 strict | 2,736 | 2,686 | 2,094 | .26011 | .38568 | .04290 |
+| W1 disjoint | 1,713 | 1,670 | 1,183 | .25926 | .37264 | .04863 |
+| W1 K128-pruned | 111 | 111 | 0 | 49/111 | 65/111 | .08889 |
+| W1 K128-pruned disjoint | 91 | 91 | 0 | 42/91 | 53/91 | .08863 |
+| NP500 | 500 | 500 | 480 | .52600 | .68200 | .13076 |
+| H1 | 154 | 154 | 126 | .55844 | .72078 | .15635 |
+
+The V4 role audit (28031) found 151,771 singleton lists out of 240,400 owners. Those lists provide zero competitive gradient. Of the 88,629 competitive lists, 87,120 had 16 candidates. Only 51,934 owners had a wrong-spectrum view with at least two safe cells. The treatment's low wrong-spectrum loss did not prevent high rank agreement. On a fixed slate swapping the measured peaks lowered MRR@25 by .02380, with .75165 median rank agreement. That constrains this sampled-list, analog-disabled fit. The shared trunk's analog shift cue has unit-test evidence, and this checkpoint leaves the analog pathway untrained.
+
+**Disposition.** Reject the checkpoint for serving. Keep the tested shared trunk and exact retrieval interfaces available to the downstream modules. The W1 recovery in the diagnosed prune cohort coexists with a broad recall deficit. The signed true-formula evaluation does not cover two exceptional catalogue groups documented in the isomer-store registry, where residual equivalent rows still have separate stored IDs. H2 remained sealed.
