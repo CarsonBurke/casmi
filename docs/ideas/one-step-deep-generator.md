@@ -125,3 +125,13 @@ donor-graph arm gained five and lost four projected exact hits on the 452
 donor-covered owners compared with spectrum plus posterior. [Locked record](../experiments/2026-11-27_specworld_gen-v3.md)
 
 Failure locus: implementation (raw argmax disconnected most draws, and bounded chemical repair dominated latency).
+
+### 2026-11-28: frozen Gen-v3 oracle copy
+
+Direct truth alignment and chemistry recovered 768/768 exact keys. With the
+same drawing as its sole molecular donor, the first learned evaluation
+recovered one raw key at K1, and the full bridge recovered 52 raw and 65
+projected keys at K16. Masking four positive donor bonds reduced those K16
+counts to 16 and 27. [Experiment record](../experiments/2026-11-28_specworld_gen-v3-bridge-diagnostics.md)
+
+Failure locus: implementation (the first learned field deleted 39.7% of observed truth-donor bonds even with identity alignment, before stochastic resampling or projection).
