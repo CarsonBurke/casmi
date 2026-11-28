@@ -8,6 +8,7 @@ import os
 import time
 from dataclasses import asdict, replace
 from pathlib import Path
+from statistics import median
 from types import SimpleNamespace
 
 import numpy as np
@@ -187,22 +188,35 @@ def fit(args):
     begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
     begin.record()
     stats = []
+    extension = None
+    cadence = 8 if args.profile_steps else (50 if v6 else 250)
     for step in range(3, budget):
         load_step(step)
         graph.replay()
-        cadence = 8 if args.profile_steps else (50 if v6 else 250)
-        if (step + 1) % cadence == 0 or step + 1 == budget:
+        done = step + 1
+        if done % cadence == 0 or done == budget or (v6 and done % steps_per_epoch == 0):
             row = {"step": step + 1, "wall_s": time.perf_counter() - ready,
                    **dict(zip(names, observed.tolist(), strict=True))}
             stats.append(row)
             print(json.dumps(row), flush=True)
+        if v6 and not args.profile_steps and epochs_requested > 4 and done == 4 * steps_per_epoch:
+            before, after = stats[-17:-9], stats[-9:-1]
+            deltas = {k: median(row[k] for row in after) - median(row[k] for row in before)
+                      for k in ("rank", "null_corr2")}
+            extension = {"continue_to_six": deltas["rank"] < -.015 or deltas["null_corr2"] < -.005,
+                         "late_epoch4_delta": deltas}
+            print(json.dumps({"epoch4": extension}), flush=True)
+            if not extension["continue_to_six"]:
+                budget = done
+                break
     end.record()
     end.synchronize()
     cycles, end_step = divmod(budget, signed_steps)
     live_per_cycle = int((roles["visit"] >= 0).sum()) if cycles else 0
     visits = cycles * live_per_cycle + int((roles["visit"][:end_step] >= 0).sum())
     epochs = budget // steps_per_epoch
-    if not args.profile_steps and (visits != meta["owners"] * epochs_requested or epochs != epochs_requested):
+    final_epochs = 4 if extension and not extension["continue_to_six"] else epochs_requested
+    if not args.profile_steps and (visits != meta["owners"] * final_epochs or epochs != final_epochs):
         raise ValueError("signed visit plan lost owners across complete passes")
     report = {
         "format": FORMAT, "arm": f"listwise-{args.recipe}", "bits": BITS,
@@ -218,6 +232,7 @@ def fit(args):
         report["treatment"] = {"ce_dropout": V6_CE_DROP, "analog_slot_dropout": V6_ANALOG_DROP,
                                "swap_weight": V6_SWAP_WEIGHT, "null_truth_weight": .25 * SWAP_WEIGHT,
                                "signed_views": meta["passes"], "lr": schedule.lr}
+        report["epoch4_gate"] = extension
     args.out.mkdir(parents=True, exist_ok=True)
     if not args.profile_steps:
         with ema.applied():
