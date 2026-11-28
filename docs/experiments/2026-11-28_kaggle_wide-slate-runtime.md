@@ -255,3 +255,31 @@ comparison (28697) preserved all 3,072 candidate ranks. Maximum absolute
 differences were .00284 nats and 1.23e-5 explained fraction. The reshape can
 change the cuBLAS algorithm while retaining each mathematical operation and
 FP16 cast boundary. The capped 400-query retry is 28699.
+
+A second fixed-slate witness reads the released H1 E2E checkpoints on the
+same 24 scan-stratified queries. Reuse the archived counted graphs,
+fingerprint sidecar and signed RAG donors. Compare RAG and no-RAG scores,
+absent probabilities and top-four order to the completed archived E2E
+tape. No Stage 1 rebuild or additional screening is needed. Predict 25–150
+GPU s, 4 GiB anon and 11 GiB maximum GPU reserve. The minimum is a shared
+Omni read over exactly 39,808 candidate–scan pairs and the two existing
+Iso heads. This is a parity probe on the RTX 5090 and preserves the
+archived Iso device dispatch.
+
+The tiled retry 28699 passed the first memory fault and then hit the
+cascade geometry update at 268.9 s, with 12.61 GiB allocated and a further
+550 MiB requested. The caller's right-hand-side expression kept the full
+unprojected fragment tensor live until the cascade returned. Release it
+immediately after projection. Keep the already-rounded FP16 geometry
+across the ragged attention layers, apply the two geometry projections
+serially, and drop completed intermediates before the next stage. The
+large no-grad FFN can add each row-wise tile into its own residual buffer
+in place. These changes preserve the order and precision of additions.
+Predict at least 1.5 GiB less live memory at the former failure and re-run
+the unchanged 400-query capacity pack at the 13 GiB cap.
+
+The signed RAG route planner now groups native fragment slots and counts
+core/modified hits in one compiled CPU pass per batch. It preserves every
+signed guard and native formula order. The bitwise parity fixture covers
+alias bags, both 64-bit mask words, missing formulas and null fragments.
+Existing route feature and vector-Jacobian tests passed (11 tests, 28720).
