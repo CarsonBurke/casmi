@@ -1,0 +1,165 @@
+---
+date: 2026-11-28
+line: specworld
+arm: specreader-frag
+status: planned
+result: "64-owner native preflight reaches 11.24 ms/update and 70.72% warm GPU activity over 4,096 updates. Full V4 fit and held gates pending three-source mining and exact three-cut overflow staging."
+topics: architecture, forward-model, neural-ranker, shortcut-leakage, eval-protocol, speed
+code: src/casmi/specworld/fragment_reader.py, scripts/specworld/profile_fragment_reader.py, scripts/specworld/read_fragment_reader.py
+scratch: data/tmp/specreader_frag_20261128
+---
+
+## 2026-11-28: Fragment-peak reader
+
+Predict W1-disjoint conditional MRR@25 of at least .5574, with positive
+paired gains on NP500 and H1, and SwapGuard perm at most .090 and rho at
+most .12. The [W1 structure spread audit](2026-11-28_specworld_physics-v6-structure-spread.md)
+measured the .4574 Forward-v4.0 reference on 1,181 competitive bags. The
+[reachable listwise arm](2026-11-28_specworld_physics-v7-reachable-listwise.md)
+improved v6 with only a small same-formula loss on top of positive
+generative training and missed the permutation gate. Train the reader
+directly on exact same-formula identity with the signed family and copy
+routes, independently selected plateau, and current-model hard-negative
+refreshes across catalogue, Writer V5 and formula-preserving edits.
+
+Reuse the v5 native graph, fragment-bitmask pooling and oriented cut
+features. Factor attention through formula groups so all fragment origins
+contribute to a mass match without duplicating a peak edge for each
+origin. Give the peak a separate soft path over the entire candidate's
+fragment set and include missing expected ion mass in the readout.
+Withhold route, library and candidate provenance from the score. A
+candidate-only readout is structurally excluded. Candidate-dependent
+agreement across unrelated real spectra is still possible, so read the
+signed SwapGuard before transfer. Keep H2 sealed.
+
+The compute floor is one graph and fragment encoding per distinct
+drawing in a tile, one observed peak encoding per acquisition, one
+lookup per native mass-window edge, and per-formula variant reductions.
+Multiplying peaks by fragments is unnecessary. Set the actual staging
+and GPU budgets from admitted input counts and a representative
+native-path profile before queueing the fit. Qualify warm wall seconds
+per complete V4 epoch and independently sampled GPU activity. Select
+only at the independent held-loss plateau.
+
+### Native-path profile registration
+
+Profile two fixed V4 legacy-rival windows with four keys per owner and
+all their measured peaks and acquisitions, plus recipient-conditioned
+signed swaps. This measures matched reader forward and backward,
+independent of completion of the three-source mining tape. Use AdamW
+with zero learning rate and publish no endpoint. The useful staging
+floor is one read of each native drawing, one full-peak copy and lattice
+search per virtual acquisition, and exact candidate–acquisition mass
+window counts. Forecast 30–120 CPU-s, 1.5–4 GiB anon and a 6G cap with
+four CPU slots and 180 s admitted wall. Plan GPU memory and update rates
+from the staged shapes before GPU admission.
+
+CPU staging 29236 admitted 64 four-key owners and all 344 of their
+right acquisitions. The maximum was 512 peaks. No selected drawing had
+a two-cut fallback. The shared static shape has 75,904 fragment rows,
+292,416 candidate ion rows, 236,544 candidate peak rows and at most
+706,834 widened mass windows. Staging required 8.37 CPU-s and 1.43 GiB
+peak anon. Computing raw window counts by variant kept the trim
+workspace off the host. Each of the two profile tiles is 15.51 MB.
+
+Profile 128 captured updates. One update needs the six graph blocks at
+128 channels, native fragment pooling, 706,834 bounded window slots,
+and roughly 12 million candidate-peak by variant binary searches in
+the shared native matcher. The fragment MLP alone needs about 15
+GFLOP forward per tile. Moving 15.51 MB across the host link takes
+roughly 0.6 ms at 25 GB/s before the graph's reads. Forecast 20–85 ms
+warm per update, or 2.6–10.9 device seconds for the 128 timed updates,
+with 2–4 GiB Torch reserve, 1.5–4.5 GiB host anon plus compiler
+variance. Declare 6G host scope, 7G mlq memory, 6 GiB device and three
+CPU slots. Admit 300 s including cold compile and capture.
+
+Read the frozen comparator rows from the v5 and v6 releases to pin the
+numerical target before scoring Arm A. The signed key joins, conditional
+ranks and family resamples have a floor of the projected comparator
+tables plus one exact rank per competitive bag. Reserve 3–15 CPU-s,
+under 1 GiB anon and a 2.5G cap with two CPUs. The report covers both
+NP500 lanes and the signed table permutation.
+
+### Fixed comparator read
+
+CPU job 29238 reproduced both comparators from signed identical drawing
+and acquisition records. Conditional MRR@25 uses expected ties and
+one best-scored drawing per exact metric key. Intervals resample
+precursor formulas, pairing the arms within each bag.
+
+| Panel | Bags | Forward-v4.0 | Physics v5 | v5 minus v4.0, 95% CI |
+| --- | ---: | ---: | ---: | --- |
+| W1 disjoint | 1,181 | .45740 | .41229 | −.04510 [−.06169, −.02854] |
+| NP500 table | 470 | .62475 | .61083 | −.01392 [−.03495, +.00716] |
+| NP500 K128 | 475 | .61737 | .60274 | −.01464 [−.03509, +.00592] |
+| H1 K128 | 126 | .26429 | .22011 | −.04418 [−.08865, +.00109] |
+
+The strict permutation and rho gates fail for both comparators.
+Forward-v4.0 scores .09589 and .20140, and Physics v5 scores .08965
+and .13939. [Comparator receipt](../../data/tmp/specreader_frag_20261128/comparators.json).
+
+### Fit inventory gaps
+
+The signed V4 archive has 583,032 acquisitions above 128 peaks out of
+1,601,698. It has 2,480 distinct drawings with a two-cut fallback,
+accounting for 10,722 acquisitions. Full-peak staging can use the raw
+scan ordinals. Three-cut fallback records need an exact overflow path.
+The switch archive intersects the V4 roster at 234,654 owners with
+1,407,918 existing edits. Its older split leaves 1,391,108 of those
+without explicit metric keys and requires V4 veto and duplicate checks.
+The signed Writer V5 checkpoint is available. Its released sample
+archive is outer data, which cannot furnish V4 fit proposals. The
+completed matched-formula K40 nomination archive covers fold 0 only.
+
+Cold profile 29237 reached the 300 s execution cap during GEMM
+autotuning and emitted no timing. Host anon peaked at 3.9 GiB. Reuse
+compiled and autotuned cache entries for one retry on the same geometry.
+Use zero-filled packed host slots for the retained profile inputs.
+Budget 4.5–5.5 GiB host with a 6G scope and 7G mlq cap, 6 GiB device,
+three CPUs and 150 s admitted wall. The timed device-work floor and
+update count are the same as the first attempt.
+
+CPU job 29242 reused the existing full-peak `kmine2512` spectra pack and
+reproduced both clean tile hashes. The signed draws retain all 1,601,698
+raw peak counts in that pack. The profile tiles contain 42,431 and
+56,698 three-cut fragment rows, respectively.
+
+The cache-assisted retry 29241 reached 150 s during Inductor
+compilation. It had spent 3.3 GiB peak anon. Switch the profile to the
+default Inductor GEMM selection and keep the model, BF16 update,
+capture and 128 timed steps fixed. Declare the same host/device
+capacities and four CPUs for compilation. Allow 250 s admitted wall
+for compilation, capture and the fixed measurement.
+
+Default-compiler profile 29243 completed 128 captured updates at
+7.81 ms wall and 7.81 ms CUDA per update, with 0.93 GiB Torch reserve
+and 2.49 GiB host anon. The warm window lasted one second and returned
+only three process-utilization samples (36.33% mean). Repeat the same
+real tile pair for 4,096 timed updates to measure sustained activity.
+The replay floor is 32.0 GPU-s at the measured rate, including about
+2.5 s of host copy work at 25 GB/s. Forecast 30–45 s warmed replay and
+3–12 s cached startup, 2–3 GiB host anon and up to 1.7 GiB device
+including context. Declare 4G host, 5G mlq, 3 GiB device, three CPUs
+and 75 s admitted wall. Both profiles perform zero fit epochs.
+
+### Sustained throughput read
+
+Job 29246 replayed 4,096 updates at 11.238 ms wall and 11.237 ms CUDA
+per update. Warm process activity averaged 70.72% over 165 NVML
+samples. Activity including startup was 55.86% over 210 samples. The
+run used 2.16 GiB peak host anon and 0.93 GiB peak Torch reserve.
+The profile used zero-learning-rate AdamW and completed zero fit
+epochs. Scaling 32 owners per step to 240,400 gives about 84 GPU-s
+of replay at this shape. Live loading, larger fragment geometries,
+three-source candidate refresh and epoch coverage have separate costs.
+
+The full signed fit remains unadmitted. It needs the complete
+same-formula proposal and mining path for all four folds, a V4 Writer
+issuance and edit admission, and an exact path for the native
+three-cut overflow drawings. A plateau checkpoint, held ranking,
+strict SwapGuard result and Stage-2 feature remain pending.
+H2 stayed sealed.
+
+[64-owner input receipt](../../data/tmp/specreader_frag_20261128/profile-input-packed/manifest.json) ·
+[128-update profile](../../data/tmp/specreader_frag_20261128/profile.json) ·
+[4,096-update profile](../../data/tmp/specreader_frag_20261128/sustained.json).
