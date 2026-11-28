@@ -85,3 +85,9 @@ Failure locus: objective. Removing the incentive to shrink null-score amplitude 
 The [step-4,000 joint EMA read](../experiments/2026-11-27_specworld_core-joint-read.md) evaluated 8.26M catalogue drawings. W1 donor-disjoint R@128 was .32166 versus core v1's .37264, with 53/111 versus 65/111 legacy-pruned recoveries overall. Same-checkpoint analog conditioning added .00409 to donor-disjoint R@128. The archived NP500 perm MRR .09193 passed, while the fixed-right replay .13318 and median rho .67875 failed.
 
 Failure locus: unexplained. The checkpoint paired lower recall with better but still insufficient wrong-spectrum behavior. The experiment changes joint supervision, budget and input conventions together, so it cannot identify a causal effect of the physics or judge gradients.
+
+### 2026-11-27: Core centered slot retrieval
+
+[Core centered](../experiments/2026-11-27_specworld_core-centered.md) applied a signed fit-only centering vector to a bilinear routed-slot score. Frozen initialization r² fell from .78254 to .51720 across 384 independent signed audit queries. Ranking stayed near uniform during 100 updates with rank loss alone. At 500 updates the final-window medians were CE 2.83519, right SD .09198 and r² .65290. The held read was withheld.
+
+Failure locus: unexplained. Global centering removed measurable common-mode correlation at initialization. The remaining correlation and weak learning leave the roles, candidate-space geometry and moving-reference effects unresolved.

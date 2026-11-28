@@ -4160,6 +4160,11 @@ scores, exact-only and hybrid reads, and the .095 swap gate.
 ### SpecWorld joint EMA whole-slice retrieval
 
 `data/tmp/specworld_core_joint_read_20261127/` contains 1.4 MiB of held tapes plus usage and digests. `scripts.specworld.evaluate_stage1` loads the shared towers from the step-4,000 joint EMA and writes `eval/queries.parquet` with 3,390 signed query placements, paired no-analog placements and the frozen W1 pruning flags. The three NP500 K64 tapes retain archive and fixed-right replay scores. `eval/report.json` records the input bindings and aggregate metrics. No catalogue graph or slot cache was written. [Record](experiments/2026-11-27_specworld_core-joint-read.md)
+
 ### SpecWorld Generator v1
 
 `data/tmp/specworld_generator_20261127/` holds the shared model retry and the one-shot generator experiment. The signed preparation writes a measured fit ledger and bounded action menus for V4 fit and the three blind panels. It uses existing molecular, metric-key and physical acquisition stores. The plan binds the preparation, provider and shared checkpoint. The supervised fitter writes an editor checkpoint, and the confidence exporter writes detached fit offers, exact-key labels, Morgan similarity and custody digests. The joint confidence reader consumes that export. Builders are `scripts.specworld.editor_data`, `train_editor` and `editor_rollouts`. [Experiment record](experiments/2026-11-27_specworld_generator-v1.md)
+
+### SpecWorld Core centered learning gate
+
+`data/tmp/specworld_core_centered_20261127/` retains the 500-update signed role and initialization audit report `probe/train.json` (about 36 KiB), the usage receipt and digests. `scripts.specworld.train_stage1 --arm centered --probe` built the report. There is no persistent reference cache, EMA or held score tape from this failed gate. [Record](experiments/2026-11-27_specworld_core-centered.md)
