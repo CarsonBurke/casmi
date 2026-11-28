@@ -151,13 +151,19 @@ def _sample_prefixes(workspace, heavy, hydrogens, stops, outputs, timing):
         start = stop
 
 
+def _formula_size_order(formula):
+    """Put similar heavy-atom inventories together for lockstep decoding."""
+    heavy_counts = formula.sum(axis=1) - formula[:, ELEMENT_INDEX["H"]]
+    return np.argsort(heavy_counts, kind="stable")
+
+
 def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarray, formula: np.ndarray,
                  spectra: list[np.ndarray], ws_list: list[float], draws: int, width: int, q_batch: int,
                  out_dir: Path, panel_name: str, ws_cache: dict, *,
                  an_store: AnalogStore | None = None, an_list: list[tuple[np.ndarray, np.ndarray]] | None = None,
                  prior_on_w0: bool = False, seed: int = 0, grouped_cross: bool = False,
                  strict_smiles: bool = False, posterior: torch.Tensor | None = None,
-                 prefix_draws: tuple[int, ...] = ()) -> dict:
+                 prefix_draws: tuple[int, ...] = (), group_formula_size: bool = False) -> dict:
     device = next(model.parameters()).device
     dtype = inference_autocast_dtype(device, fp32=False)
     has_ctx = model.config.context > 0
@@ -224,9 +230,12 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
     if prefix_draws:
         torch.cuda.synchronize(device)
     enc_s = time.monotonic() - t0
+    row_order = _formula_size_order(formula) if group_formula_size else None
+    gather = torch.as_tensor(row_order, device=device) if row_order is not None else None
+    restore = np.argsort(row_order) if row_order is not None else slice(None)
 
     stats = {"panel": panel_name, "queries": n, "draws": actual_draws, "q_batch": q_batch,
-             "strict_smiles": strict_smiles, "encode_s": enc_s, "arms": {}}
+             "strict_smiles": strict_smiles, "group_formula_size": group_formula_size, "encode_s": enc_s, "arms": {}}
     for w in ws_list:
         tw = time.monotonic()
         tag = f"{panel_name}_w{w:.2f}".replace(".", "p")
@@ -249,10 +258,9 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
         for a in range(0, n, q_batch):
             z = min(a + q_batch, n)
             bs = z - a
-            idx = torch.arange(a, z, device=device)
+            idx = gather[a:z] if gather is not None else torch.arange(a, z, device=device)
             if bs < q_batch:
-                pad_idx = torch.full((q_batch - bs,), z - 1, device=device, dtype=torch.long)
-                idx = torch.cat([idx, pad_idx], 0)
+                idx = torch.cat((idx, idx[-1:].expand(q_batch - bs)), 0)
             mc_b, mkc_b = mem_cond[idx], mask_cond[idx]
             mp_b = mem_prior[idx] if use_prior else None
             mkp_b = mask_prior[idx] if use_prior else None
@@ -288,7 +296,8 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
             done_q = z
             if done_q % 128 < q_batch or done_q == n:
                 print(f"[{tag}] {done_q}/{n} queries, {time.monotonic() - tw:.1f}s", flush=True)
-        # Charge gathering and cross-KV staging to every serving prefix.
+        ids_out, sc_out, sp_out, done_out = (x[restore] for x in (ids_out, sc_out, sp_out, done_out))
+        # Charge gathering, cross-KV staging and restoration to every serving prefix.
         other_s = max(0., time.monotonic() - tw - float(timings.sum()))
         np.savez(out_path, qids=qids, ids=ids_out, score_cond=sc_out, score_prior=sp_out, done=done_out)
         stats["arms"][tag] = {"seconds": time.monotonic() - tw, "complete_share": float(done_out.mean()), "use_prior": use_prior}

@@ -177,6 +177,7 @@ def decode(args, scope):
     masses, counts_table = (np.load(inputs.bind(guard / "pack" / f"{k}.npy"), mmap_mode="r", allow_pickle=False)
                             for k in ("f_mass", "f_formula"))
     panels, outputs, workspace = {}, [], {}
+    verified_grouping = False
     try:
         for p, panel in enumerate(PANELS):
             start = perf_counter()
@@ -209,7 +210,8 @@ def decode(args, scope):
             plans.write_parquet(folder / "prompts.parquet")
             donor_tape.write_parquet(folder / "donors.parquet")
             positions = {q: i for i, q in enumerate(queries["qid"])}
-            def generate(part, draws, destination, route, i, prefixes=(), width=args.draw_width, cache=workspace):
+            def generate(part, draws, destination, route, i, prefixes=(), width=args.draw_width,
+                         sort_by_size=not args.native_draw_order):
                 start = perf_counter()
                 loc = [positions[q] for q in part["qid"]]
                 formula = formula_counts(part["formula"].to_list())
@@ -223,37 +225,48 @@ def decode(args, scope):
                 logs = decode_panel(
                     model, pack.vocab, source, pack, part["qid"].to_numpy(), formula,
                     [spectra[j] for j in loc], [0.0], draws, width, args.query_batch,
-                    destination, route, cache, an_store=bank, an_list=[contexts[j] for j in loc],
+                    destination, route, workspace, an_store=bank, an_list=[contexts[j] for j in loc],
                     seed=173 + 3 * p + i, grouped_cross=True,
                     strict_smiles=args.run is not None or args.strict_control, posterior=prob, prefix_draws=prefixes,
+                    group_formula_size=sort_by_size,
                 )
                 if prefixes:
                     return setup + logs["encode_s"], next(iter(logs["arms"].values()))
 
-            if args.profile_widths:
+            if (args.profile_widths or args.profile_grouping) and not verified_grouping:
                 from tempfile import TemporaryDirectory
 
                 first_route = plans.filter(pl.col("route") == 0)
                 prompts = _sample_profile_rows(first_route, min(len(first_route), 4 * args.query_batch))
                 trials = []
-                widths = args.profile_widths
-                for rep, width in enumerate((*widths, *reversed(widths))):
+                if args.profile_grouping:
+                    legs = ((args.draw_width, False), (args.draw_width, True))
+                else:
+                    legs = tuple((width, not args.native_draw_order) for width in args.profile_widths)
+                for rep, (width, grouping) in enumerate((*legs, *reversed(legs))):
                     with TemporaryDirectory(dir=args.out) as scratch:
                         warm = perf_counter()
-                        generate(prompts.head(args.query_batch), 64, Path(scratch), "warm", 0, width=width)
+                        generate(prompts.head(args.query_batch), 64, Path(scratch), "warm", 0,
+                                 width=width, sort_by_size=grouping)
                         torch.cuda.synchronize()
                         warm = perf_counter() - warm
                         start = perf_counter()
-                        setup, arm = generate(prompts, 64, Path(scratch), "timed", 0, (64,), width=width)
-                        row = {"trial": rep, "width": width, "queries": len(prompts), "draws": 64,
+                        setup, arm = generate(prompts, 64, Path(scratch), "timed", 0, (64,),
+                                              width=width, sort_by_size=grouping)
+                        row = {"trial": rep, "width": width, "group_formula_size": grouping,
+                               "queries": len(prompts), "draws": 64,
                                "warmup_s": warm, "prepare_s": setup, "sample_s": arm["prefix_s"][64],
                                "wall_s": perf_counter() - start, "complete_share": arm["complete_share"],
                                "reserved_gib": torch.cuda.max_memory_reserved() / 2 ** 30}
                         print(json.dumps(row), flush=True)
                         trials.append(row)
-                receipt.write(args.out / "profile.json", {"trials": trials, "common_s": common,
-                                                           "scope": scope.report(), "inputs": inputs.digests})
-                return
+                profile_path = args.out / "profile.json"
+                receipt.write(profile_path, {"trials": trials, "common_s": common,
+                                             "scope": scope.report(), "inputs": inputs.digests})
+                if not args.continue_after_profile:
+                    return
+                outputs.append(profile_path)
+                verified_grouping = True
 
             # Exclude first CUDA graph capture from the warm serving budget on both arms.
             if plans.height:
@@ -284,6 +297,7 @@ def decode(args, scope):
     report = _freeze(inputs, args.out, DRAWN, outputs, panels=panels, checkpoint=checkpoint,
                      cohort=receipt.file_digest(args.cohort / "cohort.json"),
                      draw_width=args.draw_width,
+                     group_formula_size=not args.native_draw_order,
                      run=None if args.run is None else str(args.run), strict=args.run is not None or args.strict_control,
                      permuted_spectra=args.permute, shared_dose=args.shared_dose, scope=scope.report())
     receipt.write(args.out / "decode.json", report)
@@ -390,6 +404,7 @@ def issue(args, scope):
     report = _freeze(inputs, args.out, ISSUED, outputs, panels=summary, checkpoint=decode_stamp["checkpoint"],
                      cohort=decode_stamp["cohort"],
                      draw_width=decode_stamp["draw_width"],
+                     group_formula_size=decode_stamp["group_formula_size"],
                      strict=decode_stamp["strict"], run=decode_stamp["run"],
                      permuted_spectra=decode_stamp["permuted_spectra"],
                      shared_dose=decode_stamp["shared_dose"], chemistry_timing="successive-prefix-frontiers-v1",
@@ -462,7 +477,8 @@ def read(args, scope):
         raise ValueError("the compared runs do not share the frozen far-only cohort")
     if (baseline.get("chemistry_timing") != "successive-prefix-frontiers-v1"
             or baseline["chemistry_timing"] != treatment.get("chemistry_timing")
-            or baseline["draw_width"] != treatment["draw_width"]):
+            or baseline["draw_width"] != treatment["draw_width"]
+            or baseline["group_formula_size"] != treatment["group_formula_size"]):
         raise ValueError("the compared runs do not use the same serving-time accounting")
     report = {}
     for panel in PANELS:
@@ -530,16 +546,22 @@ def main():
     parser.add_argument("--treatment", type=Path)
     parser.add_argument("--cohort", type=Path)
     parser.add_argument("--query-batch", type=int, default=32)
-    parser.add_argument("--draw-width", type=int, choices=(8, 16, 32, 64), default=8)
-    parser.add_argument("--profile-widths", type=int, nargs=2, choices=(8, 16, 32, 64))
+    parser.add_argument("--draw-width", type=int, choices=(8, 16, 32, 64), default=32)
+    profiles = parser.add_mutually_exclusive_group()
+    profiles.add_argument("--profile-widths", type=int, nargs=2, choices=(8, 16, 32, 64))
+    profiles.add_argument("--profile-grouping", action="store_true")
+    parser.add_argument("--continue-after-profile", action="store_true")
+    parser.add_argument("--native-draw-order", action="store_true")
     parser.add_argument("--strict-control", action="store_true")
     parser.add_argument("--permute", action="store_true")
     parser.add_argument("--shared-dose", action="store_true")
     args = parser.parse_args()
     if not os.getenv("MLQ_JOB_ID") or args.query_batch < 1:
         parser.error("requires an admitted mlq job and a positive query batch size")
-    if args.profile_widths and args.mode != "decode":
+    if (args.profile_widths or args.profile_grouping) and args.mode != "decode":
         parser.error("width profiling requires the decode path")
+    if args.continue_after_profile and not args.profile_grouping:
+        parser.error("continue-after-profile requires grouping validation")
     for name in ("out", "run", "decode", "baseline", "treatment", "cohort"):
         if (value := getattr(args, name)) is not None:
             setattr(args, name, check_unsealed(value))
