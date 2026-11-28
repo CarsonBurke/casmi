@@ -22,3 +22,9 @@ reads carrier spectra as specifically as protonated ones. At the ceiling it woul
 makes sodium, ammonium and heavy queries fall back to popularity: 16.6% of W1's chemistry weight has a sodium scan.
 
 ## Attempts
+
+### 2026-11-28: board-ceiling sizing before any fit (serve-errors)
+
+No model was trained. A perfect carrier reader can only lift bags with no protonated scan, because bags that also hold a protonated scan already rank at the protonated rate on W1-chemistry (.755 vs .744). Those bags are 2.25% of an Enveda-like board (the visible placeholder) and about 12% under kaggle-v8's probe-fitted chemistry weights. So the ceiling is about +.001 to +.004 under either prior, below what 400 bags resolve. No fit was spent on this board. The chemistry claim is untested and stays open wherever carrier-only bags are common: NP-series has 27.5% sodium scans, and H1 is carrier-heavy, though there the lattice reaches only .624 of Na TIC. [Record](../experiments/2026-11-28_serve-errors_failure-mode-ranking.md).
+
+Failure locus: none

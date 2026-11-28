@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: serve-errors
 arm: failure-mode-ranking
-status: running
-result: "v7-fix loss: non-protonated W1-chem +.0054, H1 pure-Na RR .199 vs .485, NP500 Na&heavy +.016; served readers lose ~2/3 of shortlist RR on no-protonated and ≥550 Da; overflow causes no served loss. Adduct-mix Stage-2 fix fails: W1 any-Na −.0176 [−.0369,−.0004], H1 +.0048 [−.0133,+.0223]."
+status: completed
+result: "Carrier-reader board ceiling ≈+.004 at perfection under both board priors (Enveda-like placeholder: 2.25% no-protonated, 0% ≥550 Da; probe-fitted W1-chem: ≈12% no-protonated), so no carrier-grammar fit. Panel-level: non-protonated W1-chem +.0054, H1 pure-Na RR .199 vs .485; overflow no served loss. Adduct-mix Stage-2 fix fails: W1 any-Na −.0176 [−.0369,−.0004]."
 topics: formula-adduct, forward-model, omni, ranker-gbdt, kaggle-serving, dev-panels
 code: scripts/serve_errors/stage2_adduct.py, src/casmi/chem.py
 scratch: data/tmp/serve_errors_20261128
@@ -146,3 +146,39 @@ Failure locus: the inputs. The ranker can only re-weight readers that are all we
 On timsTOF, which is the protocol panel's board domain, the full lattice reaches .884 of Na TIC but 2 cuts reach only .480. The Na gap there is grammar depth: Na-retaining ions beyond two cuts with ±3 H and water. H1's Orbitrap Na is a separate case that even the lattice leaves at .624.
 
 Fwd-v2 and Omni-kin2 index a fixed item head of (H shift, 0–2 water, 2 carriers). Adding a loss state changes that head, so no zero-training grammar fix exists for the v7-fix readers. The reader fix has to train, in the Forward-v4.0 path that active-v8 serves through CasReadout.
+
+### 2026-11-28 Board ceiling: small under both board priors
+
+The lead asked for the ceiling before any fit: the hidden board's share of these queries times the reader gap. The private test is unprofiled ([input audit](../../data/tmp/hidden_20261120/RESULT.md)). The visible competition file (`data/raw/competition/test.parquet`: 400 bags, 1,213 timsTOF scans) is a placeholder made of Enveda-180 training copies, so it shows what an Enveda-like board would look like, not the board itself. I size the ceiling under two priors:
+
+- **(a) Enveda-like board:** the visible placeholder's acquisition mix, which Enveda-series reproduces.
+- **(b) Probe-fitted pool mixture:** kaggle-v8's chemistry weights on W1's own acquisitions. These weights fit the pool × PubChem-absent mixture to the public probes; they do not model ion mix or mass.
+
+| Share of queries | (a) visible placeholder | (b) W1-chemistry | H1 |
+| --- | ---: | ---: | ---: |
+| any carrier scan (Na, NH4, K, Cl, formate) | 9.5% | 34.2% | 48.7% |
+| no protonated or deprotonated scan | 2.25% | ≈12% | — |
+| any [M+Na]+ / pure [M+Na]+ | 4.0% / 1.25% | 16.6% / ≈2% | — / 13.6% |
+| neutral mass ≥550 Da | 0% (range 246–439 Da) | 14.9% | 31.8% |
+
+I post-stratified v7-fix's per-query RR to (a) by exclusive ion class: any carrier scan; otherwise positive-only, negative-only, or both polarities (`board_ion_mix.py`, CPU job 29549; about 2 s of compute after 11.8 min queued behind a priority-3 drain).
+
+| Panel | Class | n | Panel share | RR | Share under (a) | Excess under (a) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| W1 chemistry | positive only | 1,356 | .420 | .744 | .645 | +.0081 |
+| W1 chemistry | negative only | 284 | .104 | .776 | .0625 | −.0012 |
+| W1 chemistry | both polarities | 379 | .134 | .793 | .1975 | −.0071 |
+| W1 chemistry | any carrier | 731 | .342 | .755 | .095 | +.0002 |
+| H1 | positive only | 39 | .253 | .436 | .645 | +.0109 |
+| H1 | negative only | 40 | .260 | .641 | .0625 | −.0118 |
+| H1 | any carrier | 75 | .487 | .444 | .095 | +.0009 |
+
+The query bag carries the ion type's cost. On W1-chemistry, carrier queries rank better than positive-only protonated ones (.755 vs .744), because most of them also hold a protonated scan. Only the bags with no protonated scan fall behind: .714, or .640 when pure [M+Na]+. A perfect carrier reader can lift at most those bags to the protonated rate:
+
+- **(a):** 2.25% × (.744 − .714) ≈ +.0007, or +.004 at H1's pure-Na gap (1.25% × (.485 − .199)).
+- **(b):** ≈12% × (.744 − .714) ≈ +.004; pure Na ≈2% × (.744 − .640) ≈ +.002.
+- **H1:** larger, but H1 is Orbitrap. There even the full lattice explains only .624 of the Na TIC, so a grammar cannot reach that gap.
+
+The ≥550 Da modes cost nothing under either prior: heavy queries rank better than the panel (W1-chem .781 vs .758) and the overflow does not move rivals apart.
+
+Decision: the Forward-v4.0 carrier-grammar extension gets no fit. Its board ceiling is about +.004 at perfection under either prior. That is below one paired standard error on 400 bags, before composition shrinks it further. None of the four audited modes justifies serving work. The ion-mix shift between panels and an Enveda-like board is itself a finding. Under (a), W1-chem's 34% carrier and 15% heavy weight would misweight arm comparisons whose effects depend on acquisition.
