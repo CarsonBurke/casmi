@@ -1,6 +1,8 @@
 from dataclasses import replace
 
 import numpy as np
+import polars as pl
+import pytest
 import torch
 from test_e2s_kpack import packed, ragged_of, setup  # noqa: F401
 from test_forward import _shape
@@ -15,7 +17,32 @@ from casmi.specworld.fragment_reader import (
     annotation_moments,
     fragment_moments,
     listwise_loss,
+    mine_candidates,
 )
+from scripts.specworld.fragment_reader_roster import check_offsets
+
+
+def test_shared_roster_offsets_keep_empty_owners_and_reject_cross_owner_rows():
+    owners = pl.DataFrame({"qid": [11, 12, 13], "negative_count": [2, 0, 1], "negative_offset": [0, 2, 2]})
+    negative = pl.DataFrame({"qid": [11, 11, 13], "metric_key": ["A", "B", "A"], "source_flags": [1, 3, 4]})
+    np.testing.assert_array_equal(check_offsets(owners, negative), [0, 2, 2, 3])
+    with pytest.raises(ValueError, match="exact owner ranges"):
+        check_offsets(owners, negative.with_columns(pl.Series("qid", [11, 12, 13])))
+    with pytest.raises(ValueError, match="proposal source"):
+        check_offsets(owners, negative.with_columns(pl.Series("source_flags", [1, 3, 8])))
+
+
+def test_current_model_mining_uses_each_source_and_keeps_distinct_rivals():
+    scores = torch.tensor([[0., 8., 7., 6., 5., 4., 9., 3.]])
+    positive = torch.tensor([[True, False, False, False, False, False, False, False]])
+    valid = torch.tensor([[True, True, True, True, True, True, False, True]])
+    # Positions 1 and 3 are present in two proposal pools.
+    sources = torch.tensor([[0, 3, 1, 6, 2, 4, 7, 4]])
+    selected = mine_candidates(scores, positive, valid, sources, (1, 1, 1))
+    assert selected.tolist() == [[True, True, False, True, False, False, False, False]]
+    scores[0, 5] = 10.
+    refreshed = mine_candidates(scores, positive, valid, sources, (1, 1, 1))
+    assert refreshed.tolist() == [[True, True, False, False, False, True, False, False]]
 
 
 def test_grouped_fragment_attention_keeps_all_origins():

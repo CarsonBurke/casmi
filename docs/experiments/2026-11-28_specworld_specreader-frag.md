@@ -163,3 +163,83 @@ H2 stayed sealed.
 [64-owner input receipt](../../data/tmp/specreader_frag_20261128/profile-input-packed/manifest.json) ·
 [128-update profile](../../data/tmp/specreader_frag_20261128/profile.json) ·
 [4,096-update profile](../../data/tmp/specreader_frag_20261128/sustained.json).
+
+### Fold 0 optimizer and mining debug
+
+The lead assigned the common three-source roster to ranker-union.
+Use the two signed fold 0 legacy-rival tiles to debug live updates
+while the roster is assembled. The current model rescores each slate
+and admits its two highest-scoring legacy negatives. Verify that all
+eight planned AdamW and EMA updates occur, CUDA capture succeeds,
+and model weights and EMA remain finite. Publish a technical receipt
+only. The development replay has zero full V4 epochs and produces no
+checkpoint or accuracy evidence.
+
+The floor is eight native updates over the existing two geometries,
+about 0.09 GPU-s at the sustained preflight rate before adding
+optimizer and EMA overhead. Forecast under 0.5 GPU-s for warm replay,
+plus a fresh compiler graph for the mining and EMA operations. Use
+three CPUs, 4G host scope, 5G mlq memory and 3 GiB device based on prior
+capture. Allow 105 s admitted wall for compilation and verification.
+
+### Fold 0 exact fragment overflow preparation
+
+Prepare the 562 distinct native truth drawings in fold 0 whose original
+three-cut enumeration overflowed. Use their cached exact atom hydrogen
+counts, verify atom and bond order against the native pack, and rerun
+the same enumerator with its internally derived capacity. Write only
+the replacement rows and a native-row bridge. The floor is one drawn
+graph lookup and exact enumeration per fallback drawing. Predict
+15–60 CPU-s, 0.1–0.4 GB packed output and 1–2 GiB peak anon. Use two
+CPU slots, a 3.5G cap and 120 s admitted wall.
+
+The first update exercise reached capture and all eight update
+counters. Repeat the same two tiles with weight decay disabled and
+require both the weights and EMA to change. This rules out accepting
+weight-decay-only movement. Keep the same GPU and memory declarations
+with a 75 s admitted limit. This remains a numerical check.
+
+CPU job 29270 restored all 562 signed fold 0 overflow truths. The
+replacement geometry contains 7,372,913 fragments and at most 54,729
+per drawing. Packing took 5.93 CPU-s and 1.02 GiB peak anon and produced
+227 MiB. [Fold 0 overflow receipt](../../data/tmp/specreader_frag_20261128/fold0-overflow/manifest.json).
+
+The weight-decay-free CUDA exercise (29281) verified eight updates
+of all 122 parameter tensors and EMA, with both sets of weights
+changing and remaining finite. The five captured calls averaged
+8.28 ms wall. The brief replay had no warm process-utilization sample
+and covered zero V4 epochs. [Technical receipt](../../data/tmp/specreader_frag_20261128/fold0-gradient-debug.json).
+
+Check the overlay through the native collator on two four-owner
+fold 0 tiles, each with repaired truths. Preserve all raw acquisitions
+and exact-key legacy rivals. The floor is one bounded copy of the
+native and repaired drawing records used by the tiles, one raw peak
+and formula annotation pass per virtual acquisition, and exact
+widened-window counts. Budget 5–20 CPU-s and 1–2 GiB anon, with two
+CPUs, a 4G cap and 65 s admitted wall.
+
+The four-key archive did not provide eight competitive repaired truth
+bags. Switch the compatibility check to pairs and keep eight distinct
+owners. CPU job 29294 staged 67 right acquisitions with eight repaired
+truths and no two-cut fallback. It used 4.33 CPU-s and 1.18 GiB peak
+anon. The pair tiles carry 44,414 and 48,935 three-cut fragments.
+
+Run the finite-update check on these two repaired tiles. The candidate
+fragment capacity is 59,776 and the ion-row capacity is 189,248.
+Budget eight native updates and under 0.5 GPU-s for warm replay.
+Use the earlier update-debug declaration of 4G host, 5G mlq memory,
+3 GiB device and three CPUs, with 105 s admitted wall for a new shape.
+
+CUDA job 29300 verified all eight AdamW and EMA updates on the
+repaired tiles, with finite and changed weights. Five captured calls
+averaged 11.60 ms wall and 9.28 ms CUDA. Job-wide activity was 9.06%
+including compilation, with no warm NVML sample. The earlier
+weight-decay-free run was 1.03% job-wide including startup. Both
+checks completed zero full V4 epochs. [Overflow update receipt](../../data/tmp/specreader_frag_20261128/fold0-overflow-debug.json).
+
+The shared-roster reader validates the sealed owner ranges, exact
+target and veto keys, same-formula identity, and the source bit counts.
+It accepts partial source coverage for fold 0 development and requires
+all three sources in each fold for fit admission. The completed
+development checks leave full-roster refresh and compact fit staging
+pending. There was no held or SwapGuard read.
