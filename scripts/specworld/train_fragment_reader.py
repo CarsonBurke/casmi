@@ -11,7 +11,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
-from itertools import count
+from itertools import count, islice
 from pathlib import Path
 
 import numpy as np
@@ -89,7 +89,7 @@ def auditions(offsets, flags, visit, owner, veto):
             index = 0
             for j in range(lo, hi):
                 if flags[j] & bit and not veto[j]:
-                    if (index == first or index == second) and j not in out[i, :cell]:
+                    if index in (first, second) and j not in out[i, :cell]:
                         out[i, cell] = j
                         cell += 1
                     index += 1
@@ -194,10 +194,14 @@ class Feed:
         # use the independent exact two-pass gradient.
         warm, rest = [], []
         count = [0, 0]
+        tail = False
         for part in shuffled:
             tier, _, _, oversized, _ = part
             if not oversized and count[tier] < 3:
                 count[tier] += 1
+                warm.append(part)
+            elif oversized and not tail:
+                tail = True
                 warm.append(part)
             else:
                 rest.append(part)
@@ -262,7 +266,7 @@ class Feed:
 
 def prefetch(feed, descriptors, pool, depth):
     source = iter(descriptors)
-    waiting = deque(pool.submit(feed.collate, d, True) for _, d in zip(range(depth), source))
+    waiting = deque(pool.submit(feed.collate, d, True) for d in islice(source, depth))
     while waiting:
         ready = waiting.popleft().result()
         desc = next(source, None)
