@@ -15,6 +15,7 @@ from scripts.specworld.train_discrete import (
     _paired,
     _restore_fit,
     _resume_recipe,
+    _summarize,
     _tape_len,
     _write_draws,
 )
@@ -49,6 +50,22 @@ def test_paired_read_preserves_raw_and_projected_changes_separately():
                                           "projected": {"rescued": 1, "lost": 1}}
     with pytest.raises(ValueError, match="unpaired"):
         _paired(table.head(3), first, second)
+
+
+def test_locked_summary_reports_both_chemistry_lanes_and_incremental_cost():
+    table = pl.DataFrame({
+        "raw_hit": [True, False], "projected_hit": [True, True],
+        "raw_valid": [DRAWS, 0], "projected_valid": [DRAWS, DRAWS // 2],
+        "raw_unique": [2, 0], "projected_unique": [2, 4], "raw_connected": [DRAWS, 0],
+        "neural_ms": [2., 4.], "collation_ms": [1., 1.],
+        "raw_certification_ms": [2., 0.], "incremental_projection_ms": [0., 4.],
+        "raw_full_ms": [5., 5.], "projected_full_ms": [5., 9.],
+    })
+    report = _summarize(table)
+    assert (report["raw_exact"], report["projected_exact"]) == (1, 2)
+    assert (report["raw_valid_fraction"], report["projected_valid_fraction"]) == (.5, .75)
+    assert (report["neural_ms"], report["raw_certification_ms"], report["incremental_projection_ms"]) == (3., 1., 2.)
+    assert (report["raw_ms"], report["projected_ms"]) == (5., 7.)
 
 
 def test_packed_replay_views_preserve_graph_and_analog_metadata():

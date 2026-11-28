@@ -762,7 +762,10 @@ def _summarize(query):
         "raw_mean_unique": float(query["raw_unique"].mean()),
         "projected_mean_unique": float(query["projected_unique"].mean()),
         "raw_connected_fraction": float(query["raw_connected"].sum() / (owners * DRAWS)),
+        "neural_ms": float(query["neural_ms"].mean()),
         "collation_ms": float(query["collation_ms"].mean()),
+        "raw_certification_ms": float(query["raw_certification_ms"].mean()),
+        "incremental_projection_ms": float(query["incremental_projection_ms"].mean()),
         "raw_ms": float(query["raw_full_ms"].mean()), "projected_ms": float(query["projected_full_ms"].mean()),
         "raw_p95_ms": float(query["raw_full_ms"].quantile(.95)),
         "projected_p95_ms": float(query["projected_full_ms"].quantile(.95)),
@@ -810,6 +813,8 @@ def evaluate(args, scope):
                 raw_unique, projected_unique = set(raw) - {""}, set(projected) - {""}
                 neural_ms = batch["neural_ms"][arm] / batch["owners"]
                 collation_ms = batch["collation_ms"] / batch["owners"]
+                raw_certification_ms, incremental_projection_ms = sum(raw_ms), sum(projection_ms)
+                raw_full_ms = collation_ms + neural_ms + raw_certification_ms
                 per_owner.append({
                     **{name: role[name] for name in panel.columns if name != "key"},
                     "arm": arm, "donors": role["donors"], "target_supported": role["target_supported"],
@@ -817,8 +822,9 @@ def evaluate(args, scope):
                     "raw_valid": sum(bool(key) for key in raw), "projected_valid": sum(bool(key) for key in projected),
                     "raw_connected": sum(state in ("valid", "chemistry_failed") for state in raw_status),
                     "raw_unique": len(raw_unique), "projected_unique": len(projected_unique), "neural_ms": neural_ms,
-                    "collation_ms": collation_ms, "raw_full_ms": collation_ms + neural_ms + sum(raw_ms),
-                    "projected_full_ms": collation_ms + neural_ms + sum(raw_ms) + sum(projection_ms),
+                    "collation_ms": collation_ms, "raw_certification_ms": raw_certification_ms,
+                    "incremental_projection_ms": incremental_projection_ms, "raw_full_ms": raw_full_ms,
+                    "projected_full_ms": raw_full_ms + incremental_projection_ms,
                 })
                 all_draws.extend({
                     "owner": owner, "arm": arm, "draw": i, "raw_smiles": a[0], "raw_ik14": a[1], "raw_key": a[2],
