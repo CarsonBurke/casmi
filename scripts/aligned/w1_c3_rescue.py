@@ -119,7 +119,7 @@ def _select_w1_cohort(eb_path: Path, fr_path: Path, n_ctrl: int = 250, seed: int
     f_rank = (
         fr.group_by("qid", "formula")
         .agg(max_sc=pl.col("full_analog_mixed").max())
-        .sort(["qid", "max_sc"], descending=[False, True], nulls_last=True)
+        .sort(["qid", "max_sc", "formula"], descending=[False, True, False], nulls_last=True)
     )
     top3_f: dict[int, list[str]] = {}
     for qid, fm in f_rank.select("qid", "formula").iter_rows():
@@ -130,7 +130,7 @@ def _select_w1_cohort(eb_path: Path, fr_path: Path, n_ctrl: int = 250, seed: int
     # Top-4 DB seeds per (qid, formula) ranked strictly blindly by `full_analog_mixed`
     seed_rank = (
         fr.filter(pl.col("full_analog_mixed").is_not_null())
-        .sort(["qid", "formula", "full_analog_mixed"], descending=[False, False, True], nulls_last=True)
+        .sort(["qid", "formula", "full_analog_mixed", "ik14"], descending=[False, False, True, False], nulls_last=True)
         .group_by("qid", "formula", maintain_order=True)
         .head(4)
     )
@@ -364,12 +364,14 @@ def stage_decode(args: argparse.Namespace) -> None:
         slice_seed_iks.append(s_list)
 
     # Oracle extra cohort: only misses where neutral(blind_f1) != neutral(truth_formula) (for exact oracle upper bound!)
-    bf1_norm = [_norm_hill(str(s)) for s in cohort_df["blind_f1"].to_list()]
-    tf_norm = [_norm_hill(str(s)) for s in cohort_df["truth_formula"].to_list()]
-    oracle_mask = (cohort_df["cohort"].to_numpy() != "present_ctrl") & np.array(
-        [a != b for a, b in zip(bf1_norm, tf_norm, strict=True)], dtype=bool
-    )
-    oracle_idx = np.flatnonzero(oracle_mask)
+    oracle_idx = np.empty(0, dtype=np.int64)
+    if not args.blind_only:
+        bf1_norm = [_norm_hill(str(s)) for s in cohort_df["blind_f1"].to_list()]
+        tf_norm = [_norm_hill(str(s)) for s in cohort_df["truth_formula"].to_list()]
+        oracle_mask = (cohort_df["cohort"].to_numpy() != "present_ctrl") & np.array(
+            [a != b for a, b in zip(bf1_norm, tf_norm, strict=True)], dtype=bool
+        )
+        oracle_idx = np.flatnonzero(oracle_mask)
     oracle_seed_iks: list[list[str]] = []
     for qi in oracle_idx.tolist():
         q = int(qids[qi])
@@ -903,6 +905,7 @@ def main() -> None:
     ap.add_argument("--q-batch", type=int, default=32)
     ap.add_argument("--n-ctrl", type=int, default=250)
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--blind-only", action="store_true")
     ap.add_argument("--selftest", action="store_true")
     args = ap.parse_args()
     {"decode": stage_decode, "prep": stage_prep, "rescore": stage_rescore, "eval": stage_eval}[args.stage](args)

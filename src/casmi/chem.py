@@ -195,8 +195,11 @@ def metric_key(smiles: str) -> str | None:
     tautomer enumeration and produce different connectivity keys for equivalent answers.
     """
     mol = Chem.MolFromSmiles(smiles)
-    if mol is None:
-        return None
+    return metric_key_mol(mol) if mol is not None else None
+
+
+def metric_key_mol(mol: Chem.Mol) -> str | None:
+    """The metric key of a parsed molecule. Removes stereochemistry from the input."""
     Chem.RemoveStereochemistry(mol)
     try:
         return Chem.MolToInchiKey(_TAUTOMER.Canonicalize(mol))[:14] or None

@@ -4060,3 +4060,11 @@ query RR parquet per registered panel, plus `report.json`. Builder
 binds the EMA, raw peak/CE sources, graph ordinals, Forward-v4.0 and
 E2E v10.2 comparators, expected-tie scorecards, and the raw-SMILES
 benchmark.
+
+### SpecRefine measured GRPO
+
+`data/tmp/specrefine_rl_20261127/` holds the online writer run and paired raw-draw study. `profile/run.json` and `grpo/run.json` bind the original V5 checkpoint and measured guard, the frozen exposure scope and the online update recipe. `grpo/best.pt` has the original writer ABI with the final GRPO decoder and frozen FormulaHead. The expected checkpoint size is 234 MiB. [Trainer](../scripts/specrefine/train_grpo.py) · [Experiment](experiments/2026-11-27_specrefine-rl_grpo-v1.md)
+
+`eval/{w1,np500,z_np}/{sft,grpo}/` holds the matched query and route tapes, exact draw prefixes, and W1 candidate score replay. W1 covers 892 queries with up to 66 shared raw draws per arm. NP500 and z_np cover 500 and 204 queries with up to 100 draws per arm. The six raw tapes take about 43 MiB at 162 byte-coded tokens per draw. `eval/paired_prefix.json` consumes the per-query tapes and reports the recall, distinct-key, displacement and portfolio gates. [Blind reader](../scripts/specrefine/eval_blind.py)
+
+`reedit/` stores the 528 blind top-draft selections, their registered drawn-graph row IDs, and 32 token draws per draft (2.7 MiB). The per-query ledger and summary compare them with W1 one-shot continuation. [Re-edit driver](../scripts/specrefine/reedit.py)

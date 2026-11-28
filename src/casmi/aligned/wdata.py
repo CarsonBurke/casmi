@@ -1168,7 +1168,10 @@ class Batches(torch.utils.data.IterableDataset):
                  focus: Path | None = None, focus_share: float = 0.0, analog_store: Path | None = None,
                  parents: ParentFit | None = None, synth_analog: Path | None = None,
                  public_templates: bool = False, ce_drop_p: float = 0.0,
-                 min_bucket2_p: float = 0.0, single_scan_p: float = 0.0, aug_rate: float = 0.5):
+                 min_bucket2_p: float = 0.0, single_scan_p: float = 0.0, aug_rate: float = 0.5,
+                 all_measured_context: bool = False):
+        if all_measured_context and (synth is not None or parents is not None or not config.context):
+            raise ValueError("full measured analog context requires measured-only native writer batches")
         if (synth is None) != all(b.synth == 0 for b in buckets):
             raise ValueError("synthesised rows need a store, and a store buckets that hold them")
         if (focus is None) != (focus_share == 0) or (focus is not None and synth is None):
@@ -1191,6 +1194,7 @@ class Batches(torch.utils.data.IterableDataset):
         self.single_scan_p = float(single_scan_p)
         self.aug_rate = float(aug_rate)
         self.parents = parents
+        self.all_measured_context = all_measured_context
         bound_store(holdout, synth)
         self._ready = False
 
@@ -1198,7 +1202,7 @@ class Batches(torch.utils.data.IterableDataset):
         """What a worker is sent: the arguments, not the arrays a process prepares for itself."""
         keep = ("path", "config", "buckets", "seed", "synth", "np_share", "start", "holdout", "focus",
                 "focus_share", "analog_store", "synth_analog", "public_templates", "ce_drop_p",
-                "min_bucket2_p", "single_scan_p", "aug_rate", "parents")
+                "min_bucket2_p", "single_scan_p", "aug_rate", "parents", "all_measured_context")
         return {k: self.__dict__[k] for k in keep} | {"_ready": False}
 
     def _prepare(self) -> None:
@@ -1225,7 +1229,10 @@ class Batches(torch.utils.data.IterableDataset):
         self.m_formula = np.asarray(pack.m_formula)
         self.canonical = pack.molecules["canonical"].to_numpy()
         self.prior_off = np.asarray(pack.prior_off)
-        if self.parent_arrays is None and not self.measured_prior:
+        needs_prior = self.parent_arrays is None and not self.measured_prior and any(
+            b.alone or b.synth for b in self.buckets
+        )
+        if needs_prior:
             prior_bucket = np.where(pack.prior_held, len(self.buckets), bucket_of(np.diff(self.prior_off), self.buckets))
             self.prior_rows = [np.flatnonzero(prior_bucket == b) for b in range(len(self.buckets))]
             is_np = np.asarray(pack.prior_np)
@@ -1268,7 +1275,7 @@ class Batches(torch.utils.data.IterableDataset):
             focus = np.unique(np.load(self.focus)) if self.focus is not None else np.zeros(0, np.int64)
             assert self.synth_source.has[focus].all(), "a focus row without synthesised spectra under the pack's hold-out"
             self.synth_focus = [np.intersect1d(rows, focus) for rows in self.synth_rows]
-        assert not self.np_share or all(len(rows) for rows in self.prior_np), "a bucket without a natural product"
+        assert not (needs_prior and self.np_share) or all(len(rows) for rows in self.prior_np), "a bucket without a natural product"
         self.query_p = query_buckets(self.m_sp, self.sp_off, self.canonical, self.mols, self.groups, self.buckets)
         share = self.query_p / np.array([b.queries for b in self.buckets])
         if (self.parent_arrays is not None or self.measured_prior) and not (share > 0).any():
@@ -1359,7 +1366,7 @@ class Batches(torch.utils.data.IterableDataset):
             ctx_rng = rng["ctx"]
             an = self.analog
             la = v["c_tok"].shape[2]
-            q_act = bucket.queries // 2
+            q_act = bucket.queries if self.all_measured_context else bucket.queries // 2
             self._prefetch.prefetch_train_nb(self.mols[js[:q_act]])
             q_an_plan: list[tuple[int, float, np.ndarray, np.ndarray]] = []
             for i in range(q_act):
