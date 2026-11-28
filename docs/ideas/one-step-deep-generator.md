@@ -103,3 +103,17 @@ Failure locus: pending. the locked conditioning ladder and paired blind comparis
 The [plateau-fit control](../experiments/2026-11-27_specworld_gen-ar-v1.md) produced distinct structures outside the graft menu and recovered six W1 and three NP500 exact keys there at 48 draws. It fell far below V5 on the full blind panels. On locked development, its donor-conditioned gain was concentrated among queries with an admitted donor.
 
 Failure locus: unexplained. Valid graph yield and broad off-menu sampling localize the observed shortfall to exact-key selection under the blind inputs. The graph factorization, signed measured-only training and donor roles vary together in this comparison.
+### 2026-11-28: gen-v3 discrete analog bridge
+
+A formula-indexed Pairformer denoises all heavy-atom pairs and formal charges in
+three batched evaluations. Its condition uses a shared spectrum encode, a
+frozen 8,192-bit posterior fitted outside all generator-held keys and copy
+roots, and up to four admitted molecular donor graphs. Bounded spanning-tree
+and valence repair certifies each issued graph against the known formula. The
+registered supervised fit reached plateau at 48,800 updates and 13.189 signed
+owner passes. The locked score tape contains all four K16 arms on 768 owners.
+The full-condition neural path averaged 3.687 ms/query on a 5090 before
+chemistry, with 1.405 ms/query input collation. The chemistry and exact-key
+read waits on CPU admission. [Experiment record](../experiments/2026-11-27_specworld_gen-v3.md)
+
+Failure locus: implementation (the measured shared-card training path fell short of the GPU activity target).

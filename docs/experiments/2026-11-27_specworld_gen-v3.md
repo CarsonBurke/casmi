@@ -3,7 +3,7 @@ date: 2026-11-27
 line: specworld
 arm: gen-v3
 status: running
-result: unknown
+result: Reached registered plateau at 48,800 updates and 13.189 signed owner passes with 0.279521 held denoising loss. The locked 768-owner K16 tape is complete at 3.687 ms neural per full-condition query. Chemistry and exact-key reads are queued.
 topics: generation, architecture, training-recipe, writer, eval-protocol
 scratch: data/tmp/specworld_gen_v3_20261127
 ---
@@ -115,3 +115,5 @@ Continuation `28457` was admitted at priority 2 with automatic concurrency. The 
 Job `28457` stopped as registered after four stale selection looks. The held minimum was 0.279521 at step 48,800, from 0.529973 at the first look. The fit used 3,120,384 signed owner visits, or 13.189 passes. The final segment ran 829.84 fit wall seconds, at 37.91 ms warm wall, 16.50 ms CUDA, 166.86 s per actual owner pass and 20.60% attached GPU activity across 2,877 shared-card samples. The outer sampler measured 841 s, 795 CPU-s, 2.9 GiB anon and 5.2 GiB VRAM. Across all three segments, wall averaged about 179 s per owner pass. Selected EMA SHA-256 `06bd59fcb47cd3f6c661349193a5930ad78931fba7ff0ca62f0d680f0e0ae1a3` is recorded in `data/tmp/specworld_gen_v3_20261127/fit-plateau/train.json`.
 
 The first locked attempt `28480` stopped before any generation or label join because the rebased packed reader includes three more native sparse bond identities. CPU verification `28481` found that the Gate-1 pass and held ledger digest remained valid. The checked binding difference was the addition of `bond_feat.npy`, `bond_off.npy` and `bonds.npy`. Every preexisting digest and role matched exactly. The reader now allows only those additional sparse file signatures while retaining the equality of every original binding and rechecking the held owner/key roster against the signed graph population. Retry the same locked dose and resource envelope. No blind panels or H2 entered either attempt.
+
+The second attempt of `28480` stopped on its existing empty output directory. A fresh output path let `28484` publish the exact registered dose. Its four compact FP32 tapes occupy 507 MiB. `data/tmp/specworld_gen_v3_20261127/locked-sample/decode.json` binds the selected checkpoint, original Gate-1 ledger, 768 role rows and all four score arrays. It took 29 s wall, 33 CPU-s, 2.6 GiB peak anon and 1.2 GiB peak external VRAM. The full-condition RTX 5090 path averaged 3.687 ms/query for upload, evidence, three denoising passes and download, with another 1.405 ms/query for signed input collation. Formula certification and exact-key recall are pending admitted CPU job `28488`. Its initial queue wait coincided with a global single-run lease from job `28303`.
