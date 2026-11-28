@@ -132,3 +132,9 @@ Failure locus: objective. Explicit source membership accounts for .030 of the NP
 [Substructure v4 swap](../experiments/2026-11-27_specworld_substructure-v4-swap.md) projected 32 shared signed modes from frozen 8,192-bit query residuals. Exact per-molecule null variance reduced archived permutation MRR from .10736 to .10412 while matched rho moved from .04519 to .07825. Both rho values passed. The combined law missed the archived MRR gate and all three whole-slice recall requirements.
 
 Failure locus: objective. The common subspace contains substantial useful ranking signal. Exact null variance does not recover this signal after projection or force the wrong spectrum below the fixed archived MRR threshold.
+
+### 2026-11-27: Discriminative listwise substructure retrieval with native swaps
+
+[Substructure v5](../experiments/2026-11-27_specworld_substructure-v5-listwise.md) optimized exact same-formula rival scores, signed wrong-spectrum penalties and dense bit BCE through the same 8,192-bit inference head. Source adjustment reached .87756 W1, .84472 W1 donor-disjoint and .92000 NP500. H1 fell to .74675. The native pure score improved archived permutation MRR from .12120 to .095157 and matched rho from .55765 to .28203. Both still miss the .095/.12 gates. [Exact guarded Tanimoto](../experiments/2026-11-27_specworld_substructure-v5-direct.md) found complementary analog hits, but reserve-fitted addition gained one net NP500 hit and reduced W1 and H1 recall.
+
+Failure locus: objective. The combined training substantially improves W1 recall and weakens the common mode without projection, while residual within-bag agreement remains. This comparison leaves the independent effects of listwise ranking and wrong-spectrum penalties unresolved.

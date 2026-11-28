@@ -45,3 +45,9 @@ Direct weighted Tanimoto supplied 8.48 NP500 and 10.21 H1 top-128 credits within
 [Direct report and tied recall](../../data/tmp/specworld_substructure_v5_20261127/direct/report.json)
 
 The lead requested keeping the direct read as an additive channel after the v5 fit. Reuse the same V4-embargoed reserve, spectrum evidence and candidate slate as the v4 source calibration. Prepare one additional exact guarded weighted-Tanimoto value per signed candidate without changing the reserve query encoding. Fit the coefficient on that reserve only and keep the pure native v5 and v5-plus-source comparisons independent.
+
+## 2026-11-27 · Independent reserve additive result
+
+Weighted Tanimoto gave seven definite NP500 hits and ten definite H1 hits among v4's misses. Top-one gave ten and six, respectively. The weighted arm used 21 s scoped elapsed time and 1.21 GiB anon.
+
+The [v5 listwise comparison](2026-11-27_specworld_substructure-v5-listwise.md) fit the raw weighted channel once on the 352 competitive reserve acquisitions. Joint source and direct gave .92200 NP500 versus .92000 for source alone, .84297 W1 donor-disjoint versus .84472, and .73377 H1 versus .74675. The source-free additive fit gave archive perm .095269 and matched rho .28682. Direct swap replay used each wrong acquisition's guarded donors.
