@@ -11,6 +11,11 @@ index, and pushes.
 
 ## User directives (binding; newest first)
 
+- 2026-11-27 late (`f1374909` via `ed97bc12`):
+  - **The answer is NOT scaling up** (not more training time, inference time, wider C3, or more data as primary bet). **The bottleneck is architecture, loss, and observations/inputs: what the models see and how they are trained.** Lead with genuinely new ideas about what a spectrum determines about a structure, beyond published ModiFinder/MIST/SIRIUS baselines.
+  - **Delegate implementation aggressively to `"codex marvin"`** (`codex/09f8da2b-9a2a-4a97-81a1-b56e9b157860`); spend lead effort on ideas, error analysis of where hidden-set score is lost, and judging results.
+  - **Cut non-decision gate/panel ceremony** (`0.2–0.3x` dev-to-board transfer means ceremony isn't measuring what matters); size runs to answer their scientific question (no smoke runs, no bloated tweaks).
+  - **`H2` (`data/splits/h2_frozen_20261127/`) stays STRICTLY SEALED** (zero tuning or error inspection on `H2`; reserve for major architectural milestones only).
 - 2026-11-27 (review `cfb7d2fd`):
   - **Treat `E2E`'s `+0.20 SD` NP-vs-PubChem structural prior in `S3` `r_iso` (`table_perm = .1067/.1078 > .100`) as an OPEN FAILURE, NOT a merged "record":** fix at the training source (direct wrong-spectrum truth+decoy `r_iso_perm` penalty) and **HARD-GATE on `np500/table_perm <= 0.100` (and `r_iso_perm <= 0.100`, `median_rho <= 0.25`) BEFORE serving.** `E2E v10` / `v10.1` are BLOCKED from Kaggle serving.
   - **Explain why `Stage2-v5.2` is FLAT on `H1` (`.495–.506` vs legacy `stage2_score = .5016`, CI `±.04`) despite `+.026` on `W1 disjoint` and `+.073` on pure-physics `H1 noprov` (`.241 -> .314`):** do NOT dismiss — run a query-by-query mechanistic autopsy before shipping.
@@ -29,13 +34,28 @@ index, and pushes.
   - GPU runs stay within 30 minutes each. Close dead agents. Don't scale for its own sake. Don't over-index on CASMI 2022.
   - The lead owns every decision, Kaggle included. Aim for one principled model judged by its structural ceiling; the writer for novel truths matters most. No self-attribution in commits.
 
-## Handoff / Active state (2026-11-27 late, Gemini lead)
+## Handoff / Active state (2026-11-28 early UTC, Gemini lead)
 
-Trunk `main` is pushed at `18bfcd4f` (`records: ok`, all focused tests passing).
+Trunk `main` is pushed at `c4dd9ee7` (`records: ok`, all focused tests passing).
 
-**Board reality:** currently **35th at `.518`** (`fsi-fix` / `v7-fix`), vs **top of the board `.562`** (`+0.044` ahead). Historical dev-to-board transfer is **`0.2–0.3x`** (`v7`: `+.037` dev -> `+.008` board). Kaggle weekly 30h GPU quota resets **Saturday 00:00 UTC**.
+**Board reality:** currently **35th at `.518`** (`fsi-fix` / `v7-fix`), vs **top of the board `.562`** (`+0.044` ahead). **`marvintmb/casmi-arm-c3-v7` v1** (`active-v7`, calibrated pre-push prediction **`.528 [.518, .538]`**) was pushed at Saturday `00:01:33Z` quota reset (`status=RUNNING` on T4).
 
-**Release-Ready `active-v7` Kaggle Bundle (`package-v7/`, ALL pre-push gates GREEN):**
+**Today's Physics & Error-Analysis Discoveries (Directing Architecture/Loss/Observation Bets):**
+1. **Zero-Training Absent-Predicted-Peak Disproof (`27824`/`27828`) — PURE PHYSICS WIN + CLEANER SWAPGUARD:**
+   - Replaying frozen `Forward-v4.0` against all raw centroids (`15 ppm` ion-centered absence) proved `-unmatched_sum` and `log_seen = log(1 - unmatched_sum)` are **zero-shortcut physics**:
+     - `np500-table` (`n=500`): `fwd_ll .59680 -> fwd_ll - 3.0*unm_sum .61643 (+0.01963, top1 +3.36 pp!)` while **`np500/table_perm` DROPPED `.09377 -> .09212` PASS** and **`median_rho` DROPPED `0.2075 -> 0.1780` (`-14%`)** (`-unmatched_sum` alone `median_rho = 0.0921`, `2.25x` cleaner than `fwd_ll`, and ANTI-PRIOR on wrong spectrum: truth `0.955` vs rival `0.894`!).
+     - `np500-k128`: `fwd_ll .62022 -> .63956 (+0.01934)`; `[M-H]-` jumped `.6861 -> .7371 (+0.0510)`, beating `E2E v10.2 (.7018)`.
+     - `h1-k128` 2-way `E2E v10.2` blend: `fwd_ll + 1.0*log_seen` lifted `E2E` `.29046 -> .31599 (+0.02552, +.00681 over raw fwd_ll+E2E)`, cutting `E2E_HIT` hurt `-.0132 -> -.0093` and boosting `E2E_MISS` gain `+.0319 -> +.0348`.
+2. **Exact Unexplained-TIC & Unified Miss Autopsy (`27819` + raw-peak inspection):**
+   - **Two-sided `CasReadout` warning confirmed:** `ro_v40_rich_posonly` gained `+.0295` standalone over `fwd_ll` on `NP500-k128` yet HURT `E2E` blend (`-.00035` vs `+.00439` for raw `fwd_ll`, `H1 +.0110` vs `+.0187`) by becoming more correlated with `E2E` (`both_hit 207->217`). Gate every new model on BOTH standalone AND two-sided `E2E` fusion (`E2E_HIT` hurt vs `E2E_MISS` gain).
+   - **`H1-k128` collapse localized:** `Forward-v4` ALREADY crushes `E2E` on `H1 <350 Da` (`.4298 vs .3698`), `[M+H]+` (`.3011 vs .2380`), and `[M+NH4]+` (`.3198 vs .2652`), yet collapses on `>=550 Da` (`.0980`), `[M+Na]+` (`.1599`), `[M+Cl]-` (`.0450`), `[M+CH2O2-H]-` (`.0985`). Raw-peak inspection exposed **dead/ringing `m/z ~220` background scans** mixed into **`21/126` (`16.7%`)** multi-scan bags (averaged unweighted `1/N_scans`!) + `20–30%` `status==1` 3-cut overflow on `>=550 Da` + `Br/Cl` heavy isotopes. Precursor-peak mass recalibration falsified (`+0.05% H1`, `-0.98% NP500`).
+   - **`NP500-k128` misses:** `native_broad` unexplained TIC is `2.5x` higher on `both_miss` (`31.6%`) than `both_hit` (`12.9%`); `[M+Na]+` (`41.1%` unexp) alone causes `25%` of all `NP500` MRR loss (`0.0795`), and `10.4%` of `both_miss` TIC is non-H2O neutral-loss chains (`CO/CO2/CH2O/C2H2O/NH3`) outside `Forward-v4`'s H2O-only grammar.
+3. **Active Architecture Lines:**
+   - **`DiffFrag-v1`** (`.worktrees/difffrag`, `codex marvin` `3e203349` + lead fixes): end-to-end differentiable near-isomer peak-contrastive `Forward-v4` with learned peak gating, zero-init absent-peak disproof (fixed dead `clamp_min(0)` subgradient at 0), learned contrastive temperature `log_temp`, `NLL+L2-SP` anchors, `35%` CE dropout, `0.25x` E180 cap, `anti_prior`. `17/17` pytest green; GPU profile `27829` queued next.
+   - **`Stage1-BiEnc-v1`** (`7b6e6ed0`, `.worktrees/e2e-v10-cascade`): `27825` (`3800/5000` steps, `149 ms/step`, `ld_pct 1.6%`) -> `27826` full-DB eval.
+   - **`TreeCross-v8` (next `codex marvin` build):** `TreeCross-v7b` (`#1` on zero-shot `H2 >=550 Da .53047`) still runs with `use_comparative=False` and unweighted scan budgets; upgrade to comparative peak-competition + subformula-weighted scan pooling.
+
+**Release-Ready `active-v7` Kaggle Bundle (`package-v7/`, PUSHED `2026-11-28T00:01:33Z`):**
 - **Gate-clean `E2E v10.2` (`runs/isoformer/e2e-v10-2-cascade-s3perm/ema_fixed.pt`, merged `d1b804c6`):** Source-level `S3` wrong-spectrum `r_iso_perm` penalty (`p_sd`-normalized `l_truth`) **PASSED `np500/table_perm = .09939 <= .100`**, `median_rho_score = .1018 (-49%)`, `median_rho_r_iso = .0474 (-76%)`, all-time `W1 strict oof_full .63497` & `C3 .7475 / .1623`. (`E2E v10.3` `row_scale` falsified at `.10893 FAIL`, proving `p_sd` normalization is required.)
 - **End-to-end `Stage2-v5.3` + `E2E v10.2` (zero `pc_sids`, merged `a21e51c3`):** Fixed H1 flat failure via within-query `_pct` ranks, writer-isolated 3-physics consensus (removing `phys_max_z` dominance, lifting `TreeCross` gain `2.5x–11x`), and balanced `non_np_share=0.45`.
   - **Headline `W1 disjoint_1713` Full Shelf (`853k`):** **`capped_prior = .63792`** (**NEW ALL-TIME RECORD**, `+.02726 SIG` vs `full_2q .61066`, `non_np .58962`, `pool/np .91285`); **`nopop = .62441`** (`+.01375 SIG`).
