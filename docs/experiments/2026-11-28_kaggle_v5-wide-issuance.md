@@ -94,3 +94,17 @@ session could not open the private editor. The combined executable
 is staged pending version-specific cancellation. A confirmed v3
 start would instead unblock the approved V5-only benchmark. No
 additional GPU notebook version was pushed.
+
+### Sequential physical benchmark disposition
+
+The lead chose to keep H1 v3 queued and run V5 separately after it
+reaches a terminal state. The private V5 notebook uses its own slug,
+`marvintmb/casmi-v5-wide-issuance-t4`. It has the approved 7,200 s cap
+and no competition attachment. V5 uses one T4 in the dual-card
+allocation to preserve the original query order and decoder stream.
+
+A one-shot watcher under `runtime/v5-issuance/` verifies private H1
+version 3 before each status read. It accepts a terminal H1 state
+before attempting the single V5 push. It saves a push-attempt guard,
+notebook hash, status history and both output bundles in the same
+directory. The initial verified state was `QUEUED` for H1 v3.
