@@ -4210,6 +4210,15 @@ bind the V4 role and copy-closure digests, source receipts, and output bytes.
 `scripts.specworld.seeded_bridge_data` reads the two near archives as mmap
 arrays and uses the native drawing for seed-only peak mismatch features. The
 AR issues are in-sample supervision from the signed AR engine proxy.
+`profile/` and `loader-profile.json` hold the optimizer and paired I/O profiles.
+`fit-15200/` and `fit-30400/` hold the first phase and plateau receipts, 7.5 MiB
+EMA checkpoints and exact continuation states (about 44 MiB per phase).
+`scripts.specworld.train_seeded_bridge` builds both phases. The evaluator
+publishes `locked-scores/` (83 MiB compact score arrays and roles) and
+`locked-read/` (224 KiB owner rows and receipt) for 7,808 frozen scores over
+768 owners. `copy-diagnostic.py` and `copy-errors.json` replay the observed and
+masked bond-label errors from those scores. These artifacts address internal
+locked evaluation.
 [Bridge experiment](experiments/2026-11-28_specworld_gen-v4-c3-seeded.md)
 
 `data/tmp/specworld_generator_20261127/` holds the signed V4 generator assay.

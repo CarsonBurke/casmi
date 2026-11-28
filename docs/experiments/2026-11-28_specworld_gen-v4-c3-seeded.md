@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: specworld
 arm: gen-v4-c3-seeded
-status: running
-result: unknown
+status: completed
+result: "24,000 updates reached plateau. Locked raw oracle copy 312/768 (40.63%), nonmonotone dose curve, and real near projected K16 3/56 vs 5/56 posterior-only (−3.57 pp, 95% CI [−14.29, +5.36]). All gates failed."
 topics: generation, eval-protocol, architecture, training-recipe
 scratch: data/tmp/specworld_gen_v4_c3_seeded_20261128
 ---
@@ -101,3 +101,50 @@ Job 28586 replayed the same 60 steady batches per arm. Mean collation fell from 
 The [loader receipt](../../data/tmp/specworld_gen_v4_c3_seeded_20261128/loader-profile.json) has SHA-256 `e22faf7ced8346d14d224dc60bca243b78ebefcfcaa651b5077b8cefb119d558`. The CPU process used 8.60 scoped CPU-s and 1.03 GiB sampled peak anon. Keep fit 28582 on its profiled path. Scope any later I/O change to bounded read-ahead or an exact-parity read of the existing resident acquisition pack.
 
 The signed [resident substructure bank](../data.md#specworld-substructure-posterior-v2) at `data/tmp/specworld_substructure_v2_20261127/resident/` already covers 1,601,698 V4 scan positions. Consider reusing its `scan_ids` mapping and capped arrays for query and donor reads. The existing bank ranks peaks by intensity and stores FP32 masses and FP16 square-root intensities. The live path uses a partition at 48 peaks with FP64 query masses and FP32 weights. Check tie membership, ordering, precision and seed residual parity before reusing those arrays. A change in values would define a new input arm. The warm-cache contrast removes 11.51 ms mean CPU collation per B64 batch, with about 11.05 ms explained by spectral reads. This sets an observed opportunity of about 43 CPU-s per owner pass. The wall gain depends on prefetch overlap.
+
+### 2026-11-28 · first fit boundary and exact continuation
+
+Job 28582 used 971,887 signed owner visits through 15,200 updates and completed 6,473 CUDA replays. Fixed selection loss went from 0.328608 at update 800 to a minimum of 0.033354 at update 14,400. It reached 0.034193 at the cap with one stale look. Source visit counts for identity, masked, switched, admitted analog and qualified AR proxy were 164,225, 547,118, 200,214, 56,808 and 3,522. The held tape SHA-256 was `9cc32d7ae12c9b6117a86b681da45b10e99d09e5031d58f09971b1589fa55faa`.
+
+Median synchronized warm wall was 33.58 ms and median measured CUDA span 29.55 ms. The warm projection was 124.25 s per owner pass. Whole fit wall was 658.17 s or 160.22 s per realized owner pass. Sampled loader median was 0.60 ms. Attributed process GPU activity was 31.26% across 1,435 samples and missed the 70% target. The fit used 739.46 scoped CPU-s and peaked at 2.831 GiB anonymous host memory and 4.463 GiB reserved CUDA memory. The scope recorded file-cache reclaim under the 5 GiB cap.
+
+Continue to a plateau or at most 30,400 cumulative updates. Resume from the [first fit's training receipt](../../data/tmp/specworld_gen_v4_c3_seeded_20261128/fit-15200/train.json) and its `last.pt` with SHA-256 `20fd4ee8aca0036408d0219cdaa1adf5342315257fd3941600b93a3341a98fea`. Restore raw parameters, optimizer, EMA, RNG, owner cursor and held history. Keep B64, the original learning-rate schedule and capture geometry, 800-update held cadence and the four-look criterion. Keep 5 GiB host, 6 GiB VRAM and four CPUs under priority 2. The extra 15,200-update dose is about 1.34 PFLOP of real and 1.49 PFLOP of padded matmuls using the fit's sampled geometry mean. Warm and realized pace bracket about 510–659 update and fit wall seconds before new overlap. The 1,840 s attempt limit uses observed sampled wall p85 at 116.87 ms per update plus 64 s for signed setup and new held looks. Locked and outer panels remain sealed until checkpoint selection.
+
+### 2026-11-28 · held plateau and selected bridge
+
+Job 28602 restored the first phase's signed cursor and held tape, then stopped at 24,000 cumulative updates after four stale looks. The selected EMA achieved 0.027308 at update 20,800 on the unchanged 967-owner selection tape. The succeeding losses at updates 21,600, 22,400, 23,200 and 24,000 were 0.031891, 0.027914, 0.029120 and 0.031234. The [selected checkpoint and training receipt](../../data/tmp/specworld_gen_v4_c3_seeded_20261128/fit-30400/train.json) bind SHA-256 `3cc89f54a9d630aac34a3eecabb452ca16684f062ccec9c63142419dff828716`.
+
+Training used 1,534,669 signed owner visits across both phases. It recorded 259,285 identity, 863,501 masked, 316,101 switched, 90,193 measured analog and 5,589 qualified in-sample AR proxy visits. The continuation added 562,782 visits and 3,741 CUDA replays. It took 267.89 fit wall seconds, with median warm wall and CUDA spans of 25.20 and 22.34 ms. The projected warm pass was 93.23 s. GPU activity averaged 44.93% across 957 process samples and missed the target. Peak anonymous and reserved CUDA memory were 2.923 and 4.432 GiB. Measured update p95 wall, CUDA and loader times were 71.36, 42.59 and 19.99 ms. The held criterion qualifies the selected checkpoint for the registered locked development gate.
+
+### 2026-11-28 · score publication repair
+
+GPU 28607 sampled the registered graph tape and failed during role-ledger publication. The first 100 synthetic records left donor identifiers null and seed slates empty. Polars inferred those nullable fields before seeing the real lane. Declare the nullable integer columns and string-list column explicitly for both decode and read. The focused fixture covers a late real row. Repeat the exact signed panel, model and per-batch draw keys as job 28612. The failed attempt took 27.3 s and 27.9 CPU-s, with 2.6 GiB peak anon. Keep 4 GiB host, 3 GiB VRAM and four CPUs, and allow 90 s for the repeat. Only the receipt-bound publication enters the measurement.
+
+### 2026-11-28 · raw copy failure attribution
+
+The plateau-selected bridge missed the three locked development gates. To locate the copy failure, use the existing signed score tapes at synthetic doses 0, 1, 2, 3, 4 and 8. Reconstruct the frozen intervention masks and score categorical errors separately for observed correct labels, observed altered labels and masked labels. Count false added bonds, dropped bonds, wrong orders and charge changes. Compare label-exact and metric-key exact counts at identity. The floor is one signed tape read and 4,608 packed graph reconstructions or indexed draws, about 12 million float score entries, and no GPU work. Reuse the same 768 packed graphs across all six lanes. Expect 4–15 CPU-s including signed input checks, cold imports and corruption replay, with 1.0–1.6 GiB peak anon. Use one admitted CPU, a 2.5 GiB cap and a 60 s limit. This read uses the already opened development scores only.
+
+### 2026-11-28 · locked result and decision
+
+The [locked gate receipt](../../data/tmp/specworld_gen_v4_c3_seeded_20261128/locked-read/report.json), SHA-256 `760a434f9522cf6509d1e0e8d31619ecbfda630c0364aeef981c90e19fda25f7`, binds the selected EMA, frozen posterior, 768-owner role ledger and 7,808 score rows. The fit covered 6.49 owner passes. The three-evaluation model failed every registered gate.
+
+| Lane | Owners | Raw formula-valid / draws | Projected formula-valid / draws | Raw exact | Projected exact |
+|---|---:|---:|---:|---:|---:|
+| Oracle K1 | 768 | 338/768 | 768/768 | 312 | 370 |
+| Mask/switch dose 1, K1 | 768 | 517/768 | 768/768 | 487 | 536 |
+| Dose 2 | 768 | 588/768 | 768/768 | 561 | 591 |
+| Dose 3 | 768 | 635/768 | 768/768 | 608 | 631 |
+| Dose 4 | 768 | 422/768 | 768/768 | 394 | 439 |
+| Dose 5 | 768 | 535/768 | 768/768 | 509 | 559 |
+| Dose 6 | 768 | 564/768 | 768/768 | 535 | 590 |
+| Dose 7 | 768 | 576/768 | 768/768 | 549 | 600 |
+| Dose 8 | 768 | 434/768 | 768/768 | 410 | 461 |
+| Signed near analog K16 | 56 | 17/896 | 896/896 | 0 | 3 |
+
+Oracle raw exact was 40.63%, Wilson 95% CI [37.21%, 44.14%]. On the paired near cohort, projected exact was 3/56 versus 5/56 for posterior-only, with three gains and five losses (−3.57 pp, paired 95% CI [−14.29, +5.36]). Raw was 0/56 versus 4/56 (−7.14 pp [−14.29, −1.79]). Admitted measured donors contain zero exact hits by construction. The uncapped posterior-plus-refinements-plus-donors union reaches 8/56 from the three disjoint projected hits. This is a measured-donor diagnostic. The actual deployed C3 candidate source remains unqualified on this cohort. There were 26 witnessed pairs within four in the fitter's slot gauge (one projected hit), 10 at five to eight (two hits), 11 with witnessed costs above eight after placing atoms, and nine without a certified integral witness. All three hits came from unequal-formula seed pairs.
+
+Warm oracle inference with shared collation and conditioning took 7.58 ms/query before graph readout, 9.13 ms through raw chemistry and 10.39 ms through projection. The real K16 cohort contributed no repeated timing geometry in this run. Cold-inclusive means were 7.32 ms/query through raw readout and 88.43 ms through projection, with 0.30 and 15.77 unique valid keys per owner respectively. Job 28612 spent 27.50 s decoding after admission and opening, with 2.41 GiB host anon and 0.35 GiB reserved CUDA. Job 28620 took 25 s and 80.75 scoped CPU-s, with 3.31 GiB peak anon. The blind and H2 panels remained sealed.
+
+Job 28630 attributed errors using the [signed saved-logit diagnostic](../../data/tmp/specworld_gen_v4_c3_seeded_20261128/copy-errors.json), SHA-256 `314caaed4a99ea3a91f5f1982980f3186a02b1f27e2a859e06f8b6a66432147c`, in 11 s wall and 0.95 GiB anon. At dose zero the raw field reproduced all integral labels on 305/768 owners. Among 238,374 correct observed bond labels it added 2,993 nonexistent bonds, removed 1,629 true bonds and changed 59 existing orders. Charges had zero errors. At doses one through three, errors on still-correct observed bond labels fell to 1,629, 1,212 and 838. The corresponding masked-label errors were 1/768, 5/1,536 and 6/2,304. Positive-only masking supplied the location of every missing bond. These data identify preservation of observed bond labels as the copy failure, with a separate intervention shortcut in the synthetic curve. The saved final scores do not isolate the contribution of intermediate sampling, copy supervision, or the spectrum features to those errors.
+
+Stop this branch at the failed identity and near gates. Expanded structure-prior training remains gated. The measured-free COCONUT/LOTUS pool has no present digest-bound witness for the current V4, internal held and sealed H2 exclusions. The existing 236,586 signed graph labels could support a later graph-only curriculum control on the same owners.
