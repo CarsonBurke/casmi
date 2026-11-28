@@ -5,11 +5,18 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+import numpy as np
 import polars as pl
 
 from casmi import receipt
 from casmi.specworld.data import check_unsealed
-from casmi.specworld.union_metrics import fixed_score_blend, paired_report, swapguard_report
+from casmi.specworld.union_metrics import (
+    PERM_CAP,
+    fixed_score_blend,
+    paired_report,
+    query_outcomes,
+    swapguard_report,
+)
 
 PANELS = ("w1-disj", "np500", "h1", "z_np")
 
@@ -38,6 +45,23 @@ def raw_np500_permutation(archive: Path, right_bags: pl.DataFrame,
     if permuted["qid"].n_unique() != len(pairs):
         raise ValueError("raw NP500 permutation has one or more unscored exact donor bags")
     return permuted, official
+
+
+def shuffled_bag_control(queries: pl.DataFrame, candidate: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
+    """Move complete outputs along a single label-free cycle of whole measured bags."""
+    qid = queries["qid"].sort()
+    if len(qid) < 2 or qid.null_count() or qid.is_duplicated().any():
+        raise ValueError("the shuffled control needs distinct physical query bags")
+    if candidate.join(qid.to_frame(), on="qid", how="anti").height:
+        raise ValueError("an emitted score belongs to an unknown measured query")
+    order = np.random.default_rng(0).permutation(len(qid))
+    schedule = pl.DataFrame({"qid": qid.gather(order), "donor": qid.gather(np.roll(order, 1)).alias("donor")})
+    shuffled = schedule.join(candidate.rename({"qid": "donor"}), on="donor", how="inner").drop("donor")
+    outcome = query_outcomes(queries, shuffled)
+    mrr = float(outcome["rr"].mean())
+    return shuffled, {"queries": len(qid), "mrr25": mrr, "recall": float(outcome["found"].mean()),
+                      "max_mrr25": PERM_CAP, "pass": mrr <= PERM_CAP,
+                      "schedule": receipt.frame_digest(schedule.sort("qid"))}
 
 
 def read(args):
@@ -83,6 +107,7 @@ def read(args):
         else:
             perm, bound["raw_np500_permutation"] = raw_np500_permutation(args.raw_archive, table("right_bags"), candidate)
         report = swapguard_report(roster, candidate, perm, table("matched_wrong"))
+        _, report["shuffled_bags"] = shuffled_bag_control(roster, candidate)
     else:
         candidate = table("candidate")
         if args.chemistry is not None and args.panel != "w1-disj":

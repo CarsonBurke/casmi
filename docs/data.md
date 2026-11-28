@@ -4728,3 +4728,17 @@ four native exposure ledgers, built by
 `scripts.specworld.assemble_union_plateau_features` for the incremental
 ranker pack. `native-profile-k64/pinned-parity.json` binds measured
 unchanged candidate geometry and before/after device profile receipts.
+
+The matched stack's `held/{h1-k128,w1,np500-k128}/` folders hold
+stock K128 physical requests and per-producer likelihood receipts.
+`scripts.specworld.assemble_union_held_features` exports feature tapes
+for 154 H1, 1,713 W1 donor-disjoint and 500 NP500 measured owners.
+The legacy-append receipts bind 2,344 additional H1 drawings and
+40,809 additional W1 drawings, preserving the existing scored rows
+and W1 C3 mask. NP500 `raw-fixed-prep/` binds 1,437 unchanged
+blind formula lanes to the official donor and analog contexts.
+`raw-fixed-native/` refers to 49,763 fixed drawings and 337,844
+physical donor terms per producer through the same shared cache.
+Build and read those lanes with
+`scripts.specworld.union_np500_fixed_raw`.
+[Matched experiment](experiments/2026-11-28_ranker-union_matched-formula-stack.md).

@@ -336,7 +336,7 @@ def run(data: Path, request: Path, out: Path, counts_receipt: Path | None = None
     from casmi.e2s.kpack import Costs, RaggedShape
     from casmi.e2s.ktrain import KConfig, count_universe
     from casmi.forward.model import ForwardConfig
-    from scripts.specworld.union_native_stock import PLATEAU_SCOPE, SCOPES
+    from scripts.specworld.union_native_stock import NP500_RAW_SCOPE, PLATEAU_SCOPE, SCOPES
 
     if not os.getenv("MLQ_JOB_ID"):
         raise RuntimeError("Forward-v4.0 CUDA work requires mlq and gpuscope")
@@ -382,8 +382,8 @@ def run(data: Path, request: Path, out: Path, counts_receipt: Path | None = None
         view_binding.update(swap=source.swap_binding, view="recipient_conditioned", bank=sidecar.digest)
     elif stock:
         bags = _slice_owner_bags(source.bags, part)
-        views = query_views(bags, None)
-        view_binding["view"] = "archived_right_acquisitions"
+        views = source.views.join(bags.select("qid"), on="qid", how="semi", maintain_order="left")
+        view_binding["view"] = "archive_raw_donor" if scope == NP500_RAW_SCOPE else "archived_right_acquisitions"
     ordered = _ordered_keys(slate, bridge, views, locality=native)
     keys = np.unique(ordered)
     mol, scan = keys >> 32, keys & 0xFFFFFFFF
