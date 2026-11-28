@@ -236,7 +236,12 @@ def fit(args, scope):
     torch.manual_seed(SEED)
     data, model, posterior, header = _open_inputs(args)
     objective = DiscreteObjective(model, posterior)
-    compiled = torch.compile(objective, dynamic=True, fullgraph=True)
+    if args.compile_scope == "full":
+        compiled = torch.compile(objective, dynamic=True, fullgraph=True)
+    else:
+        for block in model.blocks:
+            block.forward = torch.compile(block.forward, dynamic=True, fullgraph=True)
+        compiled = objective
     parameters = list(model.parameters())
     optimizer = torch.optim.AdamW(param_groups(parameters, model, .02), lr=args.lr, fused=True)
     ema = EMA(parameters, .995, fused=True)
@@ -251,7 +256,8 @@ def fit(args, scope):
         "parameter_state_floor_bytes": 20 * sum(parameter.numel() for parameter in parameters),
         "selection": "minimum fixed held denoising objective",
         "fit_budget": {"maximum_updates": args.steps, "minimum_updates": args.min_steps, "held_every": args.eval_every,
-                       "relative_plateau_delta": .002, "plateau_looks": 4, "learning_rate": args.lr},
+                       "relative_plateau_delta": .002, "plateau_looks": 4, "learning_rate": args.lr,
+                       "compile_scope": args.compile_scope},
     }
     print(json.dumps(header), flush=True)
     checkpoint_path = args.out / "discrete.pt"
@@ -279,7 +285,8 @@ def fit(args, scope):
             loaded = time.perf_counter()
             graph, spectra = _cuda_graph(item), item.spec_batch()
             modes = _modes(len(item.indices), graph.elements.device)
-            _mark_dynamic(graph, spectra, modes)
+            if args.compile_scope == "full":
+                _mark_dynamic(graph, spectra, modes)
             visits += len(item.indices)
             valid_visits += int(item.valid.sum())
             for group in optimizer.param_groups:
@@ -673,6 +680,7 @@ def main(argv=None):
     parser.add_argument("--min-steps", type=int, default=4000)
     parser.add_argument("--eval-every", type=int, default=800)
     parser.add_argument("--lr", type=float, default=.0003)
+    parser.add_argument("--compile-scope", choices=("full", "blocks"), default="full")
     parser.add_argument("--warm", type=int, default=12)
     parser.add_argument("--measure", type=int, default=60)
     args = parser.parse_args(argv)
