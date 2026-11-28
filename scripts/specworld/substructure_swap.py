@@ -14,17 +14,33 @@ import polars as pl
 import torch
 
 from casmi import receipt
+from casmi.chem import MORGAN_BITS
 from casmi.cuda_graph import use_blocking_sync, use_expandable_segments
 from casmi.specworld.contracts import SpecWorldConfig
 from casmi.specworld.data import check_unsealed
 from casmi.specworld.substructure import SubstructureTrunk, acquisition_features, unpack_bits
 from scripts.frag_physics.roster import Inputs
 from scripts.path_ion_fit.report import PHYSICAL, score_k64
-from scripts.specworld.evaluate_stage1 import ACQUISITIONS, DATA
+from scripts.specworld.evaluate_stage1 import (
+    ACQUISITIONS,
+    DATA,
+    FormulaCatalogue,
+    compare_recall,
+    rank_slice,
+    result_row,
+)
+from scripts.specworld.evaluate_substructure_families import catalogue_extra
 from scripts.specworld.evaluate_substructure_v2 import lookup_queries, packed_score
 from scripts.specworld.null_standardize import covariance, quadratic_variance
 from scripts.specworld.pack_substructure_v2 import CAL_FIT
-from scripts.specworld.substructure_families import BITS, FORMAT, append_targets
+from scripts.specworld.substructure_families import (
+    BITS,
+    EXTRA_BITS,
+    FORMAT,
+    ExtraCatalogue,
+    append_targets,
+    pack_presence,
+)
 from scripts.specworld.train_substructure_v2 import load_bank, score_logits
 
 MODES = (0, 16, 24, 32)
@@ -129,9 +145,9 @@ def fit_controls(checkpoint, pack, extra_targets):
 
 
 @torch.inference_mode()
-def frozen_weights(prep, encoded, n_adduct, coef, mu, modes):
+def frozen_weights(prep, encoded, n_adduct, coef, mu, modes, *, whole=False):
     tape, _, raw = lookup_queries(prep, encoded)
-    select = np.flatnonzero(tape["panel"].is_in(ACQUISITIONS).to_numpy())
+    select = np.flatnonzero(tape["panel"].is_in(ACQUISITIONS).to_numpy() != whole)
     index = {(p, int(q)): j for j, (p, q) in enumerate(tape[select].select("panel", "qid").iter_rows())}
     result = []
     with np.load(prep / "spectral-inputs.npz", allow_pickle=False) as archive:
@@ -151,8 +167,11 @@ def frozen_weights(prep, encoded, n_adduct, coef, mu, modes):
             features = acquisition_features(torch.from_numpy(arrays["formula"][rows]).cuda(), evidence, n_adduct)
             r = torch.from_numpy(raw[rows].copy()).cuda()
             centered = r - features @ coef - mu
-            result.append(torch.stack((r, *(remove_modes(centered, modes[:, :k]) for k in MODES)), 1).cpu().numpy())
-    return index, np.concatenate(result)
+            if whole:
+                result.append(remove_modes(centered, modes).cpu().numpy())
+            else:
+                result.append(torch.stack((r, *(remove_modes(centered, modes[:, :k]) for k in MODES)), 1).cpu().numpy())
+    return tape[select], index, np.concatenate(result)
 
 
 def fixed(prep, index, weights, cov, modes, eps, out):
@@ -202,6 +221,96 @@ def fixed(prep, index, weights, cov, modes, eps, out):
     return {"mrr": mrr, "rho": rho, "passing": passing, "inputs": inputs.digests}
 
 
+@torch.inference_mode()
+def catalogue_scales(store, extra, plan, covariance, modes, epsilon):
+    """Exact residual SDs for all held drawings, streaming by inverse-cache shard."""
+    rows = np.concatenate([np.arange(g.start, g.stop, dtype=np.int32) for g, _ in plan])
+    db = store.db_row[rows]
+    order = np.argsort(db)
+    sorted_db = db[order]
+    if sorted_db[0] < 0 or sorted_db[-1] >= extra.ends[-1]:
+        raise ValueError("whole-slice row falls outside the pinned cached inverse catalogue")
+    bounds = np.r_[0, np.searchsorted(sorted_db, extra.ends)]
+    result = np.empty(len(db), np.float32)
+    # One fixed projected covariance for the paired K32 read. This is PΣP
+    # without constructing either dense projection matrix.
+    cross = covariance @ modes
+    gram = modes.T @ cross
+    correction = modes @ cross.T
+    projected = covariance - correction - correction.T + (modes @ gram) @ modes.T
+    del correction
+
+    tile = 8192
+    seen = 0
+    for shard, (left, right) in enumerate(zip(bounds[:-1], bounds[1:], strict=True)):
+        if right == left:
+            continue
+        cols = extra.columns(shard)
+        base = extra.ends[shard - 1] if shard else 0
+        for start in range(left, right, tile):
+            stop = min(start + tile, right)
+            offsets = order[start:stop]
+            fold = pack_presence(cols["idx"], cols["off"], sorted_db[start:stop].astype(np.int64) - base)
+            packed = np.concatenate((store.fp[rows[offsets]].view(np.uint8), fold), axis=-1)
+            if packed.shape[1] != (MORGAN_BITS + EXTRA_BITS) // 8:
+                raise ValueError("expanded drawing bit layout changed")
+            bits = unpack_bits(torch.from_numpy(packed).cuda()).float()
+            result[offsets] = (quadratic_variance(bits, projected) + epsilon).sqrt().cpu().numpy()
+            seen += len(offsets)
+        if shard % 24 == 23:
+            print(json.dumps({"whole_sd_drawings": seen, "last_shard": int(shard)}), flush=True)
+    return result
+
+
+def whole_read(tape, index, weights, cov, modes, eps, prep, out):
+    started = time.perf_counter()
+    catalogue = FormulaCatalogue(Inputs())
+    store = catalogue.store
+    stamp = receipt.file_identity(store.path / "fp.npy")
+    if stamp != json.loads((prep / "prep.json").read_text())["whole_fp_stamp"]:
+        raise ValueError("whole-slice catalogue stamp differs from the held frozen tape")
+    plan, missing = [], []
+    for (formula,), group_bags in tape.group_by("truth_formula", maintain_order=True):
+        bags = group_bags.to_dicts()
+        try:
+            plan.append((store.group(formula), bags))
+        except KeyError:
+            missing.extend(bags)
+    slopes = [weights[[index[b["panel"], b["qid"]] for b in bags]] for _, bags in plan]
+    extra = ExtraCatalogue(store)
+    scale = catalogue_scales(store, extra, plan, cov, modes, eps)
+    sums, offsets, score_offsets = catalogue_extra(store, extra, plan, slopes)
+    if len(scale) != 8261601 or len(scale) != offsets[-1]:
+        raise ValueError("whole-slice drawing denominator differs from v3")
+
+    def row(b, n, z, project):
+        r = result_row(b, n, *z)
+        control = result_row(b, n, *project)
+        r.update({f"project_{key}": control[key] for key in ("r48", "r128", "rr")})
+        return r
+
+    result = [row(b, 0, (None, 0, 0.), (None, 0, 0.)) for b in missing]
+    for i, ((g, bags), q) in enumerate(zip(plan, slopes, strict=True)):
+        bit = store.fp[g.start:g.stop]
+        raw = packed_score(bit, q[:, :MORGAN_BITS])
+        raw += sums[score_offsets[i]:score_offsets[i + 1]].reshape(len(bit), len(bags))
+        std = scale[offsets[i]:offsets[i + 1]]
+        ident = catalogue.identities(g)
+        for j, b in enumerate(bags):
+            t = b["truth_row"]
+            truth = int(ident[t - g.start]) if t is not None and t >= g.start else -1
+            z = rank_slice(raw[:, j] / std, ident, g.reps, truth)
+            proj = rank_slice(raw[:, j], ident, g.reps, truth)
+            result.append(row(b, len(bit), z, proj))
+    if len(result) != 3390:
+        raise ValueError("whole-slice query count differs from v3")
+    table = pl.DataFrame(result)
+    table.write_parquet(out / "queries.parquet")
+    project = table.with_columns(*[pl.col("project_" + key).alias(key) for key in ("r48", "r128", "rr")])
+    return {"drawings": len(scale), "k": modes.size(1), "null_z": compare_recall(table),
+            "project": compare_recall(project), "wall_s": time.perf_counter() - started}
+
+
 def run(args):
     started = time.perf_counter()
     payload = receipt.file_digest(args.checkpoint)
@@ -209,11 +318,16 @@ def run(args):
         raise ValueError("held weights belong to another checkpoint")
     coef, mean, cov, basis, eps, audit = fit_controls(args.checkpoint, args.pack, args.extra_targets)
     meta = json.loads((args.pack / "pack.json").read_text())
-    index, weights = frozen_weights(args.prep, args.encoded, len(meta["vocab"]), coef, mean, basis)
+    tape, index, weights = frozen_weights(args.prep, args.encoded, len(meta["vocab"]), coef, mean, basis,
+                                          whole=args.whole)
     args.out.mkdir(parents=True, exist_ok=True)
-    report = fixed(args.prep, index, weights, cov, basis, eps, args.out)
+    if args.whole:
+        report = whole_read(tape, index, weights, cov, basis, eps, args.prep, args.out)
+    else:
+        report = fixed(args.prep, index, weights, cov, basis, eps, args.out)
     report.update(calibration=audit, checkpoint=payload, wall_s=time.perf_counter() - started)
-    (args.out / "fixed.json").write_text(json.dumps(report, indent=2) + "\n")
+    name = "whole.json" if args.whole else "fixed.json"
+    (args.out / name).write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({k: v for k, v in report.items() if k != "inputs"}), flush=True)
 
 
@@ -221,6 +335,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("checkpoint", "pack", "extra-targets", "prep", "encoded", "out"):
         parser.add_argument("--" + key, required=True, type=lambda s: check_unsealed(Path(s)))
+    parser.add_argument("--whole", action="store_true", help="diagnostic exact K32 formula-slice score")
     args = parser.parse_args()
     use_expandable_segments()
     use_blocking_sync()
