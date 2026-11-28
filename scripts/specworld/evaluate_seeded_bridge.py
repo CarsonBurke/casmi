@@ -181,6 +181,41 @@ def _near_seeds(item, data, ids, locked):
     return seed, keys, native_rows
 
 
+def _near_training_distances(data, locked):
+    """Audit the integral training gauge after sampling the fixed chemistry cohort."""
+    from scripts.specworld.evaluate_latent_flow import _bind_roles
+    from scripts.specworld.seed_analog_roles import near_alignment, packed_tensors
+    from scripts.specworld.seeded_bridge_data import align_seed_slots, reorder_labels, witnessed_changes
+
+    selected = {row["owner"]: row for row in locked.near.iter_rows(named=True)}
+    roles = locked.roles.filter(pl.col("owner").is_in(list(selected)))
+    targets = _bind_roles(roles, data.graph_data)
+    rows = []
+    for role, member in zip(roles.iter_rows(named=True), targets, strict=True):
+        active = np.asarray(role["donor_scans"], dtype=np.int64)
+        donor_members = data.flow.scan_member[active[active >= 0]]
+        donor_members = donor_members[(donor_members >= 0) & data.kekule.member_supported[np.maximum(donor_members, 0)]]
+        if data.graph_data.rows[donor_members].tolist() != locked.donors[role["owner"]]:
+            raise ValueError("near distance audit changed the exact seed slate")
+        donor_member = donor_members[selected[role["owner"]]["donor_rank"] - 1]
+        target, donor = packed_tensors(data, int(member)), packed_tensors(data, int(donor_member))
+        witness = near_alignment(target, donor)
+        effective = None
+        if witness is not None:
+            atoms = np.asarray(role["atoms"])
+            source, _, sb, sc, sh, _, _ = align_seed_slots(atoms, donor)
+            order, tb, tc, th = reorder_labels(atoms, target, source, witness.target_to_donor)
+            effective = witnessed_changes(donor, order, source, tb, tc, th, sb, sc, sh)
+        rows.append({
+            "owner": role["owner"], "same_seed_formula": np.array_equal(
+                data.graph_data.counts[member], data.graph_data.counts[donor_member],
+            ), "near_integral_witness": None if witness is None else witness.upper,
+            "near_seed_slot_witness": effective,
+        })
+    return pl.DataFrame(rows, schema={"owner": pl.Int64, "same_seed_formula": pl.Boolean,
+                                     "near_integral_witness": pl.Int64, "near_seed_slot_witness": pl.Int64})
+
+
 def _lane_metrics(draws: pl.DataFrame) -> list[dict]:
     summaries = draws.group_by("lane").agg(
         owners=pl.len(), attempted=pl.col("draws").sum(),
@@ -552,7 +587,9 @@ def _read(args, scope):
         for row, process in pool.map(_project, roles.iter_rows(named=True), chunksize=4):
             records.append(row)
             workers.add(process)
-    owners = pl.DataFrame(records)
+    owners = pl.DataFrame(records).join(_near_training_distances(data, locked), on="owner", how="left")
+    owners = owners.with_columns(pl.when(pl.col("lane") == REAL).then(pl.col(column)).otherwise(None).alias(column)
+                               for column in ("same_seed_formula", "near_integral_witness", "near_seed_slot_witness"))
     table = args.out / "owners.parquet"
     owners.write_parquet(table)
     synthetic = owners.filter(pl.col("lane") != REAL)
@@ -565,6 +602,10 @@ def _read(args, scope):
         "lanes": summaries,
         "synthetic_monotonicity": _synthetic_gate(summaries),
         "real_near_paired": _paired_near(owners, locked.baseline),
+        "real_near_training_gauge": owners.filter(pl.col("lane") == REAL).group_by(
+            "same_seed_formula", "near_integral_witness", "near_seed_slot_witness",
+        ).agg(owners=pl.len(), raw_exact=pl.col("raw_exact").sum(), projected_exact=pl.col("projected_exact").sum(),
+              ).sort("same_seed_formula", "near_integral_witness", "near_seed_slot_witness").to_dicts(),
         "synthetic_bounds_and_outcomes": synthetic.group_by("dose", "seed_case", "witness_lower",
                                                             "witness_upper").agg(
             owners=pl.len(), raw_exact=pl.col("raw_exact").sum(), projected_exact=pl.col("projected_exact").sum(),

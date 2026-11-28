@@ -6,6 +6,7 @@ import polars as pl
 from scripts.specworld.evaluate_seeded_bridge import (
     _choose_near,
     _near_seeds,
+    _near_training_distances,
     _paired_near,
     _synthetic,
     _synthetic_gate,
@@ -115,3 +116,31 @@ def test_synthetic_gate_requires_nonincreasing_owners_matched_raw_curve():
     assert not _synthetic_gate(rows)["passed"]
     assert np.isclose(_wilson(0, 768)[0], 0)
     assert np.isclose(_wilson(768, 768)[1], 1)
+
+
+def test_near_distance_audit_uses_native_integral_graphs(monkeypatch):
+    from casmi.chem import ELEMENT_INDEX
+    from casmi.e2s.graphs import MolTensors
+    from scripts.specworld import seed_analog_roles
+
+    c, o, n = (ELEMENT_INDEX[z] for z in ("C", "O", "N"))
+    bonds = _graph(3, [(0, 1, 1), (1, 2, 1)])
+    graphs = [MolTensors(np.array([c, c, z]), np.zeros(3, np.int8), np.array([3, 2, 1]), bonds)
+              for z in (o, n)]
+    monkeypatch.setattr(seed_analog_roles, "packed_tensors", lambda data, member: graphs[member])
+    data = SimpleNamespace(
+        graph_data=SimpleNamespace(
+            source=SimpleNamespace(members=pl.DataFrame({"mol_id": [10, 20]})),
+            atom_counts=np.array([3, 3]), locked=np.array([0]), rows=np.array([100, 200]),
+            counts=np.array([[2, 1, 0], [2, 0, 1]]),
+        ),
+        flow=SimpleNamespace(scan_member=np.array([-1, 1])),
+        kekule=SimpleNamespace(member_supported=np.ones(2, dtype=bool)),
+    )
+    locked = SimpleNamespace(
+        roles=pl.DataFrame({"owner": [10], "heavy_atoms": [3], "atoms": [[6, 6, 8]], "donor_scans": [[1]]}),
+        near=pl.DataFrame({"owner": [10], "donor_rank": [1]}), donors={10: [200]},
+    )
+    row = _near_training_distances(data, locked).row(0, named=True)
+    assert row["owner"] == 10 and not row["same_seed_formula"]
+    assert row["near_integral_witness"] == row["near_seed_slot_witness"] == 6
