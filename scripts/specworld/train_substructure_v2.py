@@ -17,11 +17,11 @@ from torch.nn import functional as F
 
 from casmi import receipt
 from casmi.checkpoint import save_atomic
-from casmi.cuda_graph import capture, eager, use_blocking_sync, use_expandable_segments
+from casmi.cuda_graph import StaticBatch, use_blocking_sync, use_expandable_segments
 from casmi.specworld.contracts import SpecAnalogBatch, SpecWorldConfig
 from casmi.specworld.data import check_unsealed
 from casmi.specworld.substructure import SubstructureTrunk, acquisition_features, unpack_bits
-from casmi.specworld.training import FitThroughput
+from casmi.specworld.training import BucketStep, FitThroughput, OwnerRows, compile_objective
 from casmi.training import EMA, lr_at, param_groups
 from scripts.neuralms.fitdata import SEED
 from scripts.specworld.pack_substructure_v2 import ANALOG_PEAKS, ARRAYS, CAL_FIT, PEAKS, SCANS
@@ -167,6 +167,8 @@ def _fit(args, throughput):
     order = visit_order(meta["owners"], meta["passes"], args.batch_size)
     plan = torch.from_numpy(order).cuda()
     budget = args.profile_steps or len(order)
+    if not 1 <= budget <= len(order):
+        raise ValueError("profile steps exceed the signed resident visit plan")
     format_id = FORMAT
     extra_proof = None
     if args.extra_targets is not None:
@@ -192,32 +194,25 @@ def _fit(args, throughput):
     lr = torch.zeros((), device="cuda")
     opt = torch.optim.AdamW(param_groups(params, model, .02), lr=lr, capturable=True, fused=True)
     ema = EMA(params, .996, fused=True)
-    objective = torch.compile(lambda visit: train_objective(model, bank, visit), fullgraph=True)
-    visits = torch.empty_like(plan[0])
-    telemetry = torch.zeros(2, device="cuda")
+    batch = StaticBatch(OwnerRows(args.batch_size), plan.device)
+    visits = batch.views["visits"]
+    telemetry = torch.zeros(2, device=plan.device)
     schedule = SimpleNamespace(lr=.0005, min_lr_frac=.1)
 
-    def update():
-        opt.zero_grad(set_to_none=True)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            prior, post = objective(visits)
-            loss = prior + post
-        torch._assert_async(torch.isfinite(loss), "nonfinite substructure-v2 BCE")
-        loss.backward()
-        opt.step()
-        ema.update()
-        telemetry.copy_(torch.stack((prior.detach(), post.detach())))
+    def loss_on_visits(inputs):
+        prior, post = train_objective(model, bank, inputs["visits"])
+        return prior + post, torch.stack((prior.detach(), post.detach()))
 
-    def load_step(step):
+    train_step = BucketStep(batch, compile_objective(loss_on_visits, buckets=1), opt, telemetry, clip=None, ema=ema)
+
+    def update(step):
         visits.copy_(plan[step])
         lr.fill_(lr_at(step, len(order), 100, schedule))
+        train_step(None)
 
-    side = torch.cuda.Stream()
-    for step in range(3):
-        load_step(step)
-        eager(update, side)
-    torch.cuda.synchronize()
-    graph = capture(update)
+    warm = min(budget, train_step.warmup + 1)
+    for step in range(warm):
+        update(step)
     torch.cuda.synchronize()
     prepared = time.perf_counter()
     start_event, end_event = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
@@ -228,13 +223,12 @@ def _fit(args, throughput):
     replay_started = time.perf_counter()
     start_event.record()
     metrics = []
-    for step in range(3, budget):
+    for step in range(warm, budget):
         watch = (step + 1) % (8 if args.profile_steps else 250) == 0 or step + 1 == budget
         started_step = time.perf_counter()
         if watch:
             sample_start.record()
-        load_step(step)
-        graph.replay()
+        update(step)
         if watch:
             sample_end.record()
             sample_end.synchronize()
@@ -247,7 +241,7 @@ def _fit(args, throughput):
     end_event.record()
     end_event.synchronize()
     replay_wall = time.perf_counter() - replay_started
-    throughput.record_interval(replay_started, start_event, end_event, budget - 3)
+    throughput.record_interval(replay_started, start_event, end_event, budget - warm)
     report = {"format": format_id, "config": asdict(cfg), "adduct_vocab": meta["vocab"], "fit_binding": meta["binding"],
               "bits": bit_count, "extra_families": extra_proof,
               "max_peaks": PEAKS, "max_scans": SCANS, "analog_peaks": ANALOG_PEAKS, "steps": budget,
@@ -257,7 +251,7 @@ def _fit(args, throughput):
               "replay_cuda_s": start_event.elapsed_time(end_event) / 1000, "metrics": metrics}
     args.out.mkdir(parents=True, exist_ok=True)
     if not args.profile_steps:
-        del graph
+        del train_step
         with ema.applied():
             payload = {**report, "model": model.state_dict()}
             if extra_proof is None:

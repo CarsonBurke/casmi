@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
+from casmi import batchbuf
 from casmi.cuda_graph import FAIL_PAST_LIMIT, GraphedStep, StaticBatch, compiled, use_expandable_segments
 from casmi.training import EMA, device_lrs
 
@@ -84,6 +85,20 @@ class PackedRows:
         valid = axis < length[..., None]
         index = torch.where(valid, begin[..., None] + axis + 1, 0)
         return valid, tuple(values[index] for values in self.columns)
+
+
+@dataclass(frozen=True)
+class OwnerRows:
+    """Static input for an update that gathers a resident owner-visit tape."""
+
+    size: int
+
+    def layout(self):
+        return batchbuf.layout({"visits": (np.int32, (self.size,))})
+
+    def views(self, buffer):
+        layout, _ = self.layout()
+        return batchbuf.views(buffer, layout)
 
 
 class BucketStep(GraphedStep):
