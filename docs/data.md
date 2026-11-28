@@ -4761,3 +4761,8 @@ physical donor terms per producer through the same shared cache.
 Build and read those lanes with
 `scripts.specworld.union_np500_fixed_raw`.
 [Matched experiment](experiments/2026-11-28_ranker-union_matched-formula-stack.md).
+
+`data/tmp/specworld_physics_v7_20261128/strongest-rivals/detail.json`
+is a small signed report from `scripts.specworld.lattice_rival_audit`.
+It compares the same-formula highest-scoring rivals in the already
+released W1 disjoint score tables. [Audit record](experiments/2026-11-28_specworld_lattice-hard-rivals.md)
