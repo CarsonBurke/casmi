@@ -25,6 +25,8 @@ OVERLAY_SHA = "06b247a2ecec3edeaf6df5c0e22f19747a8de30b87fddf7add225470231b9d09"
 RELEASE_MODEL = "models/ranker_s2o_nbl_mk_em1_r300"
 NATIVE_TOP = 500
 MISSING_QID = 910
+CLASS_COUNTS = {"C1": 67, "C2": 907, "C3": 739}
+COHORT_CLASSES = {"c3": ("C3",), "c12": ("C1", "C2"), "disjoint": tuple(CLASS_COUNTS)}
 FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "generated")
 RANKING = (*KEYS, "smiles", "formula", "score", *FLAGS)
 
@@ -66,14 +68,16 @@ def bind_roster(data, inputs, cohort):
         raise ValueError("clean K16 W1 issue covers different owners")
     offered = pl.read_parquet(_artifact(inputs, issue_dir, issue, "w1/offers.parquet"))
     offers = issued_prefix(offered, q_issue)
-    if cohort == "c3":
+    if cohort != "disjoint":
         signed = pl.read_parquet(inputs.bind(data / W1_LEDGER, W1_SHA256),
                                 columns=["qid", "bag_id", "cls", "guarded", "any_candidate_identity_donor"])
-        held = (signed.filter((pl.col("cls") == "C3") & pl.col("guarded") & ~pl.col("any_candidate_identity_donor"))
-                .select(pl.col("qid", "bag_id").cast(pl.Int64)).sort("qid"))
-        queries = queries.join(held, on=("qid", "bag_id"), how="semi", maintain_order="left")
-        if queries.height != 739 or not queries.select("qid", "bag_id").equals(held):
-            raise ValueError("expected all 739 signed donor-disjoint C3 owners")
+        classes = COHORT_CLASSES[cohort]
+        held = signed.filter(pl.col("cls").is_in(classes) & pl.col("guarded") & ~pl.col("any_candidate_identity_donor"))
+        addresses = held.select(pl.col("qid", "bag_id").cast(pl.Int64)).sort("qid")
+        queries = queries.join(addresses, on=("qid", "bag_id"), how="semi", maintain_order="left")
+        if (dict(held.group_by("cls").len().iter_rows()) != {c: CLASS_COUNTS[c] for c in classes}
+                or not queries.select("qid", "bag_id").equals(addresses)):
+            raise ValueError(f"the signed donor-disjoint {cohort} owners differ from the archived acquisitions")
     queries = queries.with_columns(molecule_id=pl.format("w1-{}", pl.col("qid"))).cast({"qid": pl.UInt32})
     return queries, offers.cast({"qid": pl.UInt32}).join(queries.select("qid"), on="qid", how="semi"), spectra, physical
 
@@ -155,7 +159,7 @@ def prepare(data: Path, out: Path, cohort: str, shard_queries: int, workers: int
         covered = pl.scan_parquet(stage2).select("qid").unique().collect().sort("qid")
         expected_qids = pl.Series("qid", [q for q in range(2750) if q != MISSING_QID], dtype=pl.UInt32)
         missing = queries.join(covered, on="qid", how="anti")["qid"].to_list()
-        if not covered["qid"].equals(expected_qids) or missing != ([MISSING_QID] if cohort == "disjoint" else []):
+        if not covered["qid"].equals(expected_qids) or missing != ([MISSING_QID] if cohort != "c3" else []):
             raise ValueError("the frozen archive must omit exactly W1 qid 910 on the held roster")
         for path in (pool, tail):
             if pl.scan_parquet(path).filter(pl.col("qid") == MISSING_QID).select(pl.len()).collect().item():
@@ -266,7 +270,10 @@ def paired_read(data: Path, prepared: Path, scores: Path, workers: int) -> dict:
     inputs = Inputs()
     plan_path = inputs.bind(prepared / "plan.json")
     plan = _read(inputs, plan_path)
-    expected = {"c3": (739, []), "disjoint": (1713, [MISSING_QID])}
+    expected = {
+        cohort: (sum(CLASS_COUNTS[c] for c in classes), [MISSING_QID] if "C2" in classes else [])
+        for cohort, classes in COHORT_CLASSES.items()
+    }
     if (plan["format"] != FORMAT or
             (plan["queries"], plan["missing_native_qids"]) != expected.get(plan["cohort"])):
         raise ValueError("unexpected frozen W1 slot-fill plan")
@@ -286,8 +293,8 @@ def paired_read(data: Path, prepared: Path, scores: Path, workers: int) -> dict:
                                  columns=["qid", "bag_id", "spectra", "cls", "family", "truth_key",
                                           "guarded", "any_candidate_identity_donor"])
         labels = labels.filter(pl.col("guarded") & ~pl.col("any_candidate_identity_donor"))
-        if plan["cohort"] == "c3":
-            labels = labels.filter(cls="C3")
+        classes = COHORT_CLASSES[plan["cohort"]]
+        labels = labels.filter(pl.col("cls").is_in(classes))
         labels = labels.cast({name: roster.schema[name] for name in ("qid", "bag_id", "spectra")})
         owners = roster.join(labels, on=("qid", "bag_id", "spectra"), validate="1:1", maintain_order="left")
         if (owners.height != len(labels) or owners.height != plan["queries"]
@@ -315,17 +322,25 @@ def paired_read(data: Path, prepared: Path, scores: Path, workers: int) -> dict:
                   .with_columns(ordering_delta=pl.col("delta") - pl.col("proposal_delta")))
         if owners.filter(pl.col("proposed") & pl.col("base_rank").is_not_null()).height:
             raise ValueError("a supposedly novel proposal was already issued by the frozen parent")
-        c3 = owners.filter(cls="C3")
-        if c3.height != 739:
-            raise ValueError("expected the complete signed W1 C3 denominator")
         overall = paired(owners["delta"].to_numpy(), owners["family"].to_numpy(), draws=5000)
-        contrast = paired(c3["delta"].to_numpy(), c3["family"].to_numpy(), draws=5000)
-        c3_counts = c3.select(
-            base_hits=pl.col("base_rank").is_not_null().sum(), append_hits=pl.col("append_rank").is_not_null().sum(),
-            base_top1=(pl.col("base_rank") == 1).sum(), append_top1=(pl.col("append_rank") == 1).sum(),
-            new_truth_proposals=pl.col("proposed").sum(), new_truths_issued=(pl.col("proposal_delta") > 0).sum(),
-            shared_improved=(pl.col("ordering_delta") > 0).sum(), shared_lost=(pl.col("ordering_delta") < 0).sum(),
-        ).row(0, named=True)
+        class_results = {}
+        for name in classes:
+            group = owners.filter(cls=name)
+            if group.height != CLASS_COUNTS[name]:
+                raise ValueError(f"expected the complete signed W1 {name} denominator")
+            contrast = paired(group["delta"].to_numpy(), group["family"].to_numpy(), draws=5000)
+            counts = group.select(
+                base_hits=pl.col("base_rank").is_not_null().sum(), append_hits=pl.col("append_rank").is_not_null().sum(),
+                base_top1=(pl.col("base_rank") == 1).sum(), append_top1=(pl.col("append_rank") == 1).sum(),
+                new_truth_proposals=pl.col("proposed").sum(), new_truths_issued=(pl.col("proposal_delta") > 0).sum(),
+                shared_improved=(pl.col("ordering_delta") > 0).sum(), shared_lost=(pl.col("ordering_delta") < 0).sum(),
+            ).row(0, named=True)
+            class_results[name] = {
+                "queries": group.height, "base": group["base_rr"].mean(), "append": group["append_rr"].mean(), **contrast,
+                "proposal_delta": group["proposal_delta"].mean(), "ordering_delta": group["ordering_delta"].mean(), **counts,
+            }
+        if "C3" in class_results:
+            class_results["C3"]["positive_gate"] = class_results["C3"]["ci95"][0] > 0
         stage = Path(tmp) / "paired"
         stage.mkdir()
         tape = stage / "paired-rr.parquet"
@@ -335,11 +350,11 @@ def paired_read(data: Path, prepared: Path, scores: Path, workers: int) -> dict:
             "format": FORMAT, "scope": plan["scope"], "cohort": plan["cohort"], "queries": owners.height,
             "shards": len(shard_names), "single_stock_decode": len(shard_names) == 1, "missing_native_qids": missing,
             "base": owners["base_rr"].mean(), "append": owners["append_rr"].mean(), **overall,
-            "c3": {"queries": c3.height, "base": c3["base_rr"].mean(), "append": c3["append_rr"].mean(), **contrast,
-                   "proposal_delta": c3["proposal_delta"].mean(), "ordering_delta": c3["ordering_delta"].mean(),
-                   "positive_gate": contrast["ci95"][0] > 0, **c3_counts},
+            "classes": class_results,
             "inputs": inputs.digests, "outputs": {tape.name: receipt.file_digest(tape)}, "usage": scope.report(),
         }
+        if "C3" in class_results:
+            report["c3"] = class_results["C3"]
         receipt.write(stage / "manifest.json", report)
         stage.rename(out)
     return report
@@ -353,7 +368,7 @@ def main() -> None:
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--scores", type=Path, help="root containing the scored shard directories")
-    parser.add_argument("--cohort", choices=("c3", "disjoint"), default="c3")
+    parser.add_argument("--cohort", choices=tuple(COHORT_CLASSES), default="c3")
     parser.add_argument("--shard-queries", type=int, default=128)
     parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
@@ -362,7 +377,7 @@ def main() -> None:
     data, out = map(check_unsealed, (args.data, args.out))
     if args.phase == "read":
         report = paired_read(data, out, check_unsealed(args.scores or out), args.workers)
-        print(json.dumps({"queries": report["queries"], "c3": report["c3"]}, indent=2))
+        print(json.dumps({"queries": report["queries"], "classes": report["classes"]}, indent=2))
     else:
         plan = prepare(data, out, args.cohort, args.shard_queries, args.workers)
         print(f"prepared {plan['queries']} archived W1 owners over {len(plan['shards'])} rank shards at {args.out}")
