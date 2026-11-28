@@ -4286,6 +4286,14 @@ The held output stores the query rosters, candidate roles, score tables
 and separate exact-head and blended SwapGuard reads.
 [Experiment](experiments/2026-11-27_specworld_judge-v2-physics-v3.md)
 
+The locked Physics v4 follow-up writes a 6.9 MiB `judge.pt` and fit
+receipt to `physics-v4-null-fit/` in the same directory. The fit uses
+3,000 DB-only updates with Stage A null supervision and atom-local
+IsoDiff. `physics-v4-null-native-held/` uses the same five-lane
+drawing and output schema with the signed Physics v4 comparator
+and retains 24 MiB of held tapes and receipts.
+[Experiment](experiments/2026-11-27_specworld_judge-v2-physics-v4-null.md)
+
 ### SpecWorld training throughput
 
 `data/tmp/specworld_fast_20261127/` retains the six trainer baseline profile

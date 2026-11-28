@@ -24,8 +24,9 @@ class _Physics(nn.Module):
 
 
 class _Component(nn.Module):
-    def __init__(self, cfg, width):
+    def __init__(self, cfg, width, *, head_version=3):
         super().__init__()
+        self.head_version = head_version
         self.mol_trunk = nn.Identity()
         self.spec_trunk = nn.Identity()
         self.physics = _Physics()
@@ -83,3 +84,42 @@ def test_v3_checkpoint_binds_fit_release_and_reuses_cut_encoding(tmp_path, monke
     receipt.write(fit, saved | {"checkpoint": digest, "epoch_owner_visits": 12})
     with pytest.raises(ValueError, match="signed full-owner"):
         open_component(checkpoint, "cpu")
+
+
+def test_v4_checkpoint_uses_upstream_selected_epoch_loader(tmp_path, monkeypatch):
+    cfg = SpecWorldConfig()
+    path = tmp_path / "ema.pt"
+    path.write_bytes(b"v4")
+    fit = tmp_path / "fit.json"
+    held = tmp_path / "held.json"
+    release = "casmi-specworld-physics-v4"
+    encoders = "shared-MolTrunk-and-SpecAnalogTrunk"
+    audit = {"sha256": "audit", "bytes": 4}
+    saved = {
+        "format": release, "fit_binding": {"audit": audit}, "config": asdict(cfg), "max_cuts": 3,
+        "physics_width": 8, "model": _Component(cfg, 8, head_version=4).state_dict(),
+    }
+    digest = receipt.file_digest(path)
+    proof = {
+        "format": release, "encoders": encoders, "selected_epoch": 2, "completed_epochs": 3,
+        "fit_binding": saved["fit_binding"],
+    }
+    receipt.write(fit, proof)
+    receipt.write(held, {
+        "format": release, "encoders": encoders, "checkpoint": digest, "max_cuts": 3,
+        "panels": {name: {} for name in ("w1", "h1-k128", "np500-table", PERM)},
+        "inputs": {str(fit): receipt.file_digest(fit), str(AUDIT.resolve()): audit},
+    })
+    paths = []
+
+    def load(checkpoint):
+        paths.append(checkpoint)
+        return saved, proof, digest, 4
+
+    monkeypatch.setattr(train_physics, "load_fit_checkpoint", load, raising=False)
+    monkeypatch.setattr(train_physics, "PhysicsComponent", _Component)
+    actual_cfg, adapter, actual_digest = open_component(path, "cpu", held_report=held)
+    assert actual_cfg == cfg and actual_digest == digest
+    assert adapter.component.head_version == 4 and paths == [path]
+    with pytest.raises(ValueError, match="signed V4|current V4"):
+        open_component(path, "cpu", fit_binding={"audit": "other"}, held_report=held)

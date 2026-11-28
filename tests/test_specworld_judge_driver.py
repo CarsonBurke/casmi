@@ -1,6 +1,7 @@
 """Data and evaluation invariants for the SpecWorld judge runner."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
@@ -8,7 +9,37 @@ import pytest
 import torch
 
 from casmi import receipt
-from scripts.specworld.train_judge import _bind, _summarize
+from scripts.specworld.train_judge import ComponentFitData, _bind, _summarize
+
+
+def test_width_bucketing_preserves_selected_owners_and_scans():
+    data = ComponentFitData.__new__(ComponentFitData)
+    data.owners = np.arange(8)
+    data.starts = np.arange(8)
+    data.scans = np.arange(8)
+    data.counts = np.ones(8, dtype=np.int64)
+    data.args = SimpleNamespace(seed=0, atoms=0, fragments=0, peaks=0, batch_size=2, steps=3, candidates=4,
+                                bucket_fragments=False)
+    data.data = SimpleNamespace(
+        owners=np.arange(100, 108),
+        wrong_scan=np.arange(8)[::-1],
+        spectra=SimpleNamespace(store=SimpleNamespace(peak_off=np.arange(9) * 16)),
+        _select_slates=lambda owners, rivals: owners,
+        _slate_widths=lambda owners: (owners, owners // 3),
+        _batch=lambda indices, scans, rivals, caps, slates=None: (
+            indices if slates is None else slates[indices], scans,
+        ),
+    )
+    native = list(data._physical(0))
+    data.args.bucket_fragments = True
+    bucketed = list(data._physical(0))
+
+    def rows(batches):
+        return sorted((owner, i, scan) for owners, (indices, scans) in batches
+                      for owner, i, scan in zip(owners, indices, scans, strict=True))
+
+    assert len(native) == len(bucketed) == 3
+    assert rows(native) == rows(bucketed)
 
 
 def test_plan_binding_checks_digest_and_seal(tmp_path: Path) -> None:

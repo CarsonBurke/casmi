@@ -44,6 +44,7 @@ from scripts.specworld.train_judge import (
     PANELS,
     PERM,
     PERM_CAP,
+    PHYSICS_RELEASES,
     RHO_CAP,
     WITNESSES,
     ConfidenceRoles,
@@ -57,6 +58,7 @@ from scripts.specworld.train_judge import (
     _summarize,
     _unsealed,
     _witnesses,
+    confidence_protocol,
     open_component,
     static_candidate_bag,
 )
@@ -593,8 +595,8 @@ def open_judge_data(plan: Plan, cfg, device) -> JointJudgeData:
     """Open only the signed physics release, selected queries and packed draws."""
     inputs = plan.upstream_inputs
     source = _read(inputs["physics_checkpoint"].with_name("fit.json"))
-    if source.get("format") != "casmi-specworld-physics-v3":
-        raise ValueError("signed joint judge requires HybridFragPhysics v3")
+    if source.get("format") not in PHYSICS_RELEASES:
+        raise ValueError("signed joint judge requires a calibrated HybridFragPhysics release")
     fit = FitData(max_cuts=source["max_cuts"])
     physical_cfg, emit, _ = open_component(
         inputs["physics_checkpoint"], device, fit_binding=fit.binding, held_report=inputs["physics_held_report"],
@@ -660,9 +662,9 @@ def held_inputs(args, cfg, max_cuts=2):
 
 def _native_roles(panel: Panel, queries: pl.DataFrame, physics: pl.DataFrame) -> pl.DataFrame:
     identity = (*PHYSICAL, "key", "formula", "scan_count")
-    exact_identity(panel.rows, physics, identity, f"{panel.name} v3 physics drawing and acquisition roster")
+    exact_identity(panel.rows, physics, identity, f"{panel.name} physics drawing and acquisition roster")
     if not physics["physics"].is_finite().all():
-        raise ValueError(f"{panel.name} v3 physics has nonfinite scores")
+        raise ValueError(f"{panel.name} physics has nonfinite scores")
     return (
         panel.rows.join(physics.select(*PHYSICAL, "physics"), on=PHYSICAL, validate="1:1")
         .cast({"qid": queries.schema["qid"]})
@@ -716,16 +718,18 @@ def run_native_v2(args) -> None:
         judge_digest = receipt.file_digest(checkpoint)
         proof = _read(checkpoint.with_name("report.json"))
         ckpt = torch.load(checkpoint, weights_only=True, map_location=device)
+        objective = ckpt["inputs"].get("confidence", {})
+        atom_interaction = objective.get("isodiff_atom_interaction", False)
+        locked = confidence_protocol(objective.get("stage_a_null_weight", 0.), atom_interaction)
         if (proof["checkpoint"] != judge_digest or ckpt["format"] != FORMAT or ckpt["config"] != vars(cfg)
                 or ckpt["inputs"] != proof["inputs"] or ckpt["inputs"]["physics_checkpoint"] != physics
                 or ckpt["inputs"].get("physics_held_report") != physical_digest
-                or ckpt["inputs"].get("confidence") != CONFIDENCE_CONFIG):
+                or objective != locked):
             raise ValueError("native v2 checkpoint, fit objective and signed physics release disagree")
-        judge = ComplexJudge(cfg, confidence=True).to(device).eval()
+        judge = ComplexJudge(cfg, confidence=True, isodiff_atom_interaction=atom_interaction).to(device).eval()
         judge.load_state_dict(ckpt["state"])
-        panels, queries, roles, shapes, plan = native_v2_inputs(
-            args, cfg, emit.max_cuts, _read(args.physics_held_report),
-        )
+        physics_report = _read(args.physics_held_report)
+        panels, queries, roles, shapes, plan = native_v2_inputs(args, cfg, emit.max_cuts, physics_report)
         backend = NativeHeld(panels, queries, roles, shapes, emit)
         scorer = torch.compile(judge.with_stage_a, dynamic=True, fullgraph=True)
         summary, np_lanes = {}, {}
@@ -745,13 +749,15 @@ def run_native_v2(args) -> None:
         for arm, stats in rho.items():
             mrr = summary[PERM]["all"][arm]["mrr25"]
             median = stats["median_rho"]
+            cap = .085 if arm == "stage_a" and objective.get("stage_a_null_weight", 0.) else perm_cap
             gates[arm] = {
-                "perm_mrr": mrr, **stats, "perm_cap": perm_cap, "rho_cap": rho_cap,
-                "passed": mrr <= perm_cap and median is not None and median <= rho_cap,
+                "perm_mrr": mrr, **stats, "perm_cap": cap, "rho_cap": rho_cap,
+                "passed": mrr <= cap and median is not None and median <= rho_cap,
             }
     receipt.write(args.out / "report.json", {
         "scope": "signed V4 catalogue-only fit and five native DB slates, W1 disjoint",
-        "phase": "native-v2", "primary": "confidence_logits", "baseline": "physics_v3",
+        "phase": "native-v2", "primary": "confidence_logits",
+        "baseline": "physics_" + physics_report["format"].rsplit("-", 1)[-1],
         "panels": summary, "swap": gates, "usage": scope.report(), "wall_s": time.monotonic() - start,
         "checkpoint": judge_digest, "physics": physics, "physics_held_report": physical_digest,
         "inputs": plan.bindings,

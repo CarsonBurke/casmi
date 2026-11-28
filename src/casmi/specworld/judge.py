@@ -133,12 +133,14 @@ class ComplexJudge(nn.Module):
 
     def __init__(
         self, cfg: SpecWorldConfig | None = None, *, confidence: bool = False, tanimoto_confidence: bool = False,
+        isodiff_atom_interaction: bool = False,
     ):
         super().__init__()
         cfg = SpecWorldConfig() if cfg is None else cfg
         if cfg.judge_layers < 1:
             raise ValueError("ComplexJudge needs at least one peak–atom layer")
         self.cfg = cfg
+        self.isodiff_atom_interaction = isodiff_atom_interaction
         d = cfg.d_model
         self.shift = nn.Linear(4, d, bias=False)
         self.atom_error = nn.Linear(1, d, bias=False)
@@ -234,7 +236,20 @@ class ComplexJudge(nn.Module):
         # The peak layers update each atom independently of other atom queries.
         # Pooling only unique contextual atoms is equivalent to attending those
         # atoms separately per rival, with the shared peak work performed once.
-        motif_atom = self.motif(context[batch, indices]).squeeze(-1).float()
+        motif_input = context[batch, indices]
+        if self.isodiff_atom_interaction:
+            # A shared peak mixture can carry evidence while varying little by
+            # atom. Keep identity in the interaction and keep empty spectra zero.
+            atom_input = mol.h_atom[batch, indices]
+            signed_credit = -(atom_error[batch, indices] * top_atom.sum(dim=-1, keepdim=True).unsqueeze(-1))
+            motif_input = (
+                F.layer_norm(motif_input, (motif_input.shape[-1],)) + signed_credit.tanh()
+            ) * F.layer_norm(atom_input, (atom_input.shape[-1],))
+            informative = unique.any(dim=-1)
+            pair = pair & (informative | informative.transpose(-1, -2))
+        motif_atom = self.motif(motif_input).squeeze(-1).float()
+        if self.isodiff_atom_interaction:
+            motif_atom = motif_atom.masked_fill(~peak.any(dim=-1)[:, None, None], 0.)
         evidence = (motif_atom.unsqueeze(2) * unique).sum(dim=-1) / unique.sum(dim=-1).clamp_min(1)
         diff = evidence - evidence.transpose(-1, -2)
         delta = diff.sort(dim=-1).values.sum(dim=-1) / pair.sum(dim=-1).clamp_min(1)
@@ -356,6 +371,8 @@ def complex_judge_loss(
     *,
     perm: JudgeOut | None = None,
     perm_rows: torch.Tensor | None = None,
+    stage_a: torch.Tensor | None = None,
+    perm_stage_a: torch.Tensor | None = None,
     pair_weight: float = 1.,
     swap_weight: float = 0.,
     tanimoto_residual_target: torch.Tensor | None = None,
@@ -364,6 +381,7 @@ def complex_judge_loss(
     tanimoto_residual_weight: float = 0.,
     isodiff_weight: float = 0.,
     rank_cov_weight: float = 0.,
+    stage_a_null_weight: float = 0.,
 ) -> torch.Tensor:
     """Joint marginal likelihood of every surviving true role or the absent class.
 
@@ -395,6 +413,16 @@ def complex_judge_loss(
             loss = loss + swap_weight * (l_unif.masked_fill(~active, 0.).sum() / n_active)
     if isodiff_weight:
         loss = loss + isodiff_weight * _isodiff_ranking_loss(out, present)
+    if stage_a_null_weight:
+        if (stage_a is None or stage_a.shape != correct.shape or perm is None
+                or perm_stage_a is None or perm_stage_a.shape != perm.spec_logits.shape):
+            raise ValueError("Stage A null supervision requires aligned right and wrong Stage A logits")
+        # Fix the point head's logit origin with exactness supervision on the
+        # observed spectrum before imposing zero match probability on controls.
+        loss = loss + stage_a_null_weight * (
+            _confidence_error(stage_a, stage_a.sigmoid(), present)
+            + _confidence_error(perm_stage_a, perm_stage_a.sigmoid(), torch.zeros_like(perm_stage_a))
+        )
     if rank_cov_weight:
         if perm is None:
             raise ValueError("rank covariance requires a matched wrong-spectrum output")
