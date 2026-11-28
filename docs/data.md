@@ -4665,6 +4665,20 @@ scores the pass-11-equivalent EMA and late-joins the fixed-slate labels.
 receipt. `report.json` contains the fixed-slate paired family intervals.
 [H1 K512 replay record](experiments/2026-11-28_specworld_physics-v6-h1-k512.md)
 
+`data/tmp/specworld_physics_v7_20261128/` contains the reachability and
+same-formula assay. `positive-cut/` stores 0.602 GB of compressed
+connected-fragment log priors keyed to the 812 signed v6 positive
+tiles. `rank/` contains 2.436 GB of lattice geometry and cut priors for
+88,629 signed V4 same-formula lists (353,423 candidate evaluations).
+`probe/` binds the independent 167 acquisitions to 635 graph–scan
+pairs (4.87 MB). `held-cut/` maps the five existing held tapes to their
+signed raw cut witnesses (0.698 GB). `h1-k512-cut/` covers the frozen
+38,814-offer H1 K512 slate (97.3 MB). The builders are
+`scripts.specworld.prepare_lattice_reach` and
+`scripts.specworld.replay_reach_h1`. The consumers reuse the base
+exact lattice tiles through `scripts.specworld.lattice_reach_tape`.
+[Reachability fit record](experiments/2026-11-28_specworld_physics-v7-reachable-listwise.md)
+
 The W1 archive's sealed `encoded/` output stores 56.10 MB of frozen
 V7 bit slopes for 1,712 physical formula lanes. `score/` contains
 12.76 MB of V7 candidate offers and a proposal-only paired recall

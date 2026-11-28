@@ -99,3 +99,40 @@ prefetch worker per lane and two Inductor compilation workers. Warm
 compiler entries from 28863 are reusable. Budget 25–55 s useful device
 work, up to five minutes for remaining cold cache and capture, 8 GiB
 scope/9 GiB mlq host from measured peak, 10 GiB device and four CPUs.
+
+### Profile and full fit grant
+
+Bounded profile 28880 completed all ten training shapes in 224.42 s.
+Eighty warmed updates averaged 225.85 ms wall and 225.30 ms CUDA span
+at 39.58% sampled process SM under shared load. The median-work tile
+estimate weighted to the actual inventory is 221.69 CUDA-s per full
+positive + listwise pass. Peak host anon was 5.27 GiB, resident 6.4 GiB
+and mlq measured 11.8 GiB VRAM. It recorded no memory-high events.
+
+Submit one fit under the same loader and compile settings, stopping
+on two independently stale passes and capped at ten complete passes.
+The profiled pass estimate is 222 CUDA-s including the retained
+positive and comparative paths, with 210–350 s expected warm wall
+under load. Including remaining probe shape compile and variance,
+allow 3,750 s admitted wall. Declare 13 GiB VRAM and 8 GiB scope/
+9 GiB mlq host, four CPUs and priority 2. The measured replay scale
+satisfies the 720 s full-positive-pass budget. No held replay before
+the independent plateau certificate.
+
+The registered-panel replay reads the same 1,750,180 candidate–scan
+pairs and K512 replay reads another 576,125. The v6 replays took
+132 and 129 s including cold setup. With the wider per-node law and
+fresh shape traces, forecast 20–80 s and 8–25 s useful device work,
+plus 70–170 s cold setup, respectively. Use 6 GiB VRAM and 6 GiB
+scope/7 GiB mlq host for the full panel replay, and 4 GiB VRAM with
+5 GiB scope/6 GiB mlq host for K512. The analytic device floors are
+one graph encoding per physical tile and one mixture evaluation,
+isotope edge and mass density reduction per matched node and edge.
+Use four and two CPUs respectively. Both depend on the qualified fit
+exit and independently recheck the plateau receipt before reading
+held predictions.
+
+Late-join the held reports only after their score processes finish.
+The archived reduction used under 1 GiB anon. Forecast 5–30 CPU-s
+and a 2 GiB cap on two CPUs for the registered reporter, and up to
+5 CPU-s under 1.25 GiB on one CPU for K512.

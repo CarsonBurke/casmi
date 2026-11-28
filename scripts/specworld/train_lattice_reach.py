@@ -355,7 +355,10 @@ def main():
         if isinstance(v, Path):
             setattr(args, k, check_unsealed(v))
     os.environ.setdefault(receipt.IDENTITY_REBIND, str(REBIND.resolve()))
-    print(json.dumps(fit(args)), flush=True)
+    outcome = fit(args)
+    print(json.dumps(outcome), flush=True)
+    if outcome["stop"] == "budget_before_plateau":
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":
