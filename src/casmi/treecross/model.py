@@ -503,8 +503,8 @@ class CrossAttn(nn.Module):
         any_kv = kv_valid.any(dim=-1, keepdim=True)
         safe_kv = kv_valid | (~any_kv & (torch.arange(kv.shape[1], device=kv.device)[None, :] == 0))
         if attn_bias is not None:
-            bias = attn_bias.clamp(min=_neg_mask(q.dtype)).to(q.dtype)
-            bias = bias.masked_fill(~safe_kv[:, None, None, :], _neg_mask(bias.dtype)).contiguous()
+            neg = _neg_mask(q.dtype)
+            bias = torch.where(safe_kv[:, None, None, :], attn_bias.to(q.dtype).clamp(min=neg), neg).contiguous()
             a = F.scaled_dot_product_attention(q, k, v, attn_mask=bias)
         else:
             a = F.scaled_dot_product_attention(q, k, v, attn_mask=safe_kv[:, None, None, :])
