@@ -99,11 +99,6 @@ def judge_draw_posterior(
     return posterior.gather(-1, draw_to_bag.clamp_min(0)).masked_fill(draw_to_bag < 0, 0.0)
 
 
-def maxrl_credit(success: torch.Tensor) -> torch.Tensor:
-    """MaxRL Eq. 9. Average successful latent paths, with zero credit on an all-miss group."""
-    return success.float() / success.sum(dim=-1, keepdim=True).clamp_min(1)
-
-
 def ripo_surrogate(
     log_probs: torch.Tensor, behavior_log_probs: torch.Tensor, credit: torch.Tensor, delta: float,
 ) -> torch.Tensor:
@@ -139,9 +134,9 @@ def editor_policy_credit(
 ) -> torch.Tensor:
     """Freeze MaxRL exact-hit and chemistry auxiliary coefficients for one rollout group.
 
-    Exact-hit credit is the uncentered MaxRL estimator at order G. The repeat
-    and invalid penalties and the detached judge preference have separate
-    per-draw normalization. Every query retains equal weight in the reduction.
+    With at least one hit, divide the binary correctness advantages r/mu - 1
+    by the active draw count. The MaxRL Algorithm 1 correctness term is zero
+    on an all-miss group. Chemistry penalties and judge preference are separate.
     """
     if rewards.ndim != 2 or not all(rewards.shape):
         raise ValueError("rewards must have nonempty shape (B, G)")
@@ -162,4 +157,7 @@ def editor_policy_credit(
             raise ValueError("judge rollout indices must align with trajectory log probabilities")
         posterior = judge_draw_posterior(judge, draw_to_bag, draw_keys, bag_keys, candidate_valid)
         auxiliary = auxiliary + judge_weight * posterior.masked_fill(~success, 0)
-    return maxrl_credit(success) + auxiliary / active.sum(dim=-1, keepdim=True).clamp_min(1)
+    draws = active.sum(dim=-1, keepdim=True).clamp_min(1)
+    hits = success.sum(dim=-1, keepdim=True)
+    correctness = (success.float() / hits.clamp_min(1) - active.float() / draws).masked_fill(hits == 0, 0)
+    return correctness + auxiliary / draws

@@ -106,7 +106,7 @@ def test_maxrl_on_policy_gradient_matches_harmonic_pass_gradient(success_prob):
         score = ripo_surrogate(log_probs, log_probs.detach(), credit, .05).sum()
         grad += probability * torch.autograd.grad(score, logit)[0]
     q = success_prob
-    expected = q * (1 - q) * sum((1 - q)**i for i in range(draws))
+    expected = q * (1 - q) * sum((1 - q)**i for i in range(draws - 1))
     torch.testing.assert_close(grad, torch.tensor(expected))
 
 
@@ -124,4 +124,12 @@ def test_ripo_clip_uses_behavior_probability_and_advantage_sign():
 
 def test_wrong_only_group_keeps_penalty_without_inventing_exact_hit_credit():
     credit = editor_policy_credit(torch.tensor([[0., -.25, -.5, 0.], [1., 1., 0., -.25]]))
-    torch.testing.assert_close(credit, torch.tensor([[0., -.0625, -.125, 0.], [.5, .5, 0., -.0625]]))
+    torch.testing.assert_close(credit, torch.tensor([[0., -.0625, -.125, 0.], [.25, .25, -.25, -.3125]]))
+
+
+
+def test_centered_maxrl_excludes_padding_and_drops_zero_variation_groups():
+    rewards = torch.tensor([[1., 0., 0., 1.], [1., 1., 1., 1.], [0., 0., 0., 0.]])
+    active = torch.tensor([[True, True, True, False], [True] * 4, [True] * 4])
+    expected = torch.tensor([[2 / 3, -1 / 3, -1 / 3, 0.], [0.] * 4, [0.] * 4])
+    torch.testing.assert_close(editor_policy_credit(rewards, active=active), expected)

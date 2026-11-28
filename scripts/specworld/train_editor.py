@@ -418,7 +418,7 @@ def train(args, plan, scope):
     record = receipt.receipt(plan.inputs, {"format": FORMAT, "config": asdict(plan.config), "steps": step,
                                             "fit_roles": v4, "draws": args.draws, "lr": args.lr,
                                             "judge_weight": args.judge_weight, "seed": args.seed,
-                                            "objective": "maxrl-ripo", "maxrl_order": args.draws,
+                                            "objective": "maxrl-ripo", "maxrl_order": args.draws - 1,
                                             "ripo_delta": args.ripo_delta, "policy_passes": args.policy_passes})
     checkpoint = args.out / "editor.pt"
     save_atomic(to_cpu({"format": FORMAT, "model": editor.state_dict(), "run": record}), checkpoint)
@@ -520,8 +520,10 @@ def main(argv=None):
     if args.batch_size < 1:
         parser.error("--batch-size must be positive")
     if args.mode == "train":
-        if min(args.steps, args.epochs, args.draws) < 1 or not 0 < args.lr < float("inf") or not 0 < args.judge_weight <= 1:
-            parser.error("steps, epochs, draws, learning rate and judge weight must be positive")
+        if min(args.steps, args.epochs) < 1 or not 0 < args.lr < float("inf") or not 0 < args.judge_weight <= 1:
+            parser.error("steps, epochs, learning rate and judge weight must be positive")
+        if args.draws < 2:
+            parser.error("centered MaxRL needs at least two independent draws per query")
         if args.policy_passes < 2 or not 0 < args.ripo_delta < float("inf"):
             parser.error("RIPO requires at least two policy passes and a finite positive clipping parameter")
     if "MLQ_JOB_ID" not in os.environ:
