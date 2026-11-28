@@ -6,8 +6,13 @@ import argparse
 import json
 import os
 from collections import defaultdict
+from dataclasses import dataclass, field
+from functools import cache, lru_cache
+from heapq import heapify, heappop, heappush
+from itertools import batched
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 
 import numpy as np
 import polars as pl
@@ -18,20 +23,30 @@ from casmi.cache import locked
 from casmi.chem import MORGAN_BITS
 from casmi.compile_cache import grant
 from casmi.fingerprint_bits import _popcount
+from casmi.inverse.catalogue import MANIFEST as INVERSE_MANIFEST
 from casmi.specworld.data import check_unsealed
 from scripts.frag_physics.roster import Inputs
 from scripts.specworld.encode_union_v7_fold import FORMAT as SLOPE_FORMAT
 from scripts.specworld.encode_union_v7_fold import WEIGHTS, WRONG_WEIGHTS, issue_lanes
 from scripts.specworld.evaluate_stage1 import FormulaCatalogue
 from scripts.specworld.evaluate_substructure_families import candidate_scale, stream_shard
-from scripts.specworld.substructure_families import BITS, ExtraCatalogue, packed_nnz
+from scripts.specworld.substructure_families import (
+    BITS,
+    CATALOGUE_ROOT,
+    CATALOGUE_SHA,
+    ExtraCatalogue,
+    packed_nnz,
+)
 from scripts.specworld.substructure_multiformula import LANE, _allocation_rows, _issue, _pick_score
 from scripts.specworld.substructure_nominate import (
     NOMINATION_SCHEMA,
     QUERY,
     exclusions,
     formula_buckets,
+    frontier_offers,
+    ranked_prefix,
     score_bucket,
+    score_frontiers,
 )
 from scripts.specworld.substructure_source import FEATURES, TABLE, SourceFeatures
 
@@ -39,6 +54,7 @@ FORMAT = "casmi-specworld-v7-fold-nomination-v1"
 SOURCE_FORMAT = "casmi.specworld.substructure-fold-source-v1"
 PANEL = "v4"
 PAIR_BUDGET = 2_000_000
+FORMULA_LIMIT = 3
 SCORER = "posterior_rank"
 WRONG_COLUMNS = ("wrong_substructure_ll", "wrong_substructure_score", "wrong_source_rank")
 
@@ -68,10 +84,21 @@ def source_coefficients(source, encoder, catalogue, inputs):
     return beta
 
 
-def parts_from_manifest(parts, queries, lanes, *, plan=None):
+def parts_from_manifest(parts, queries, lanes, *, plan=None, profile=None, queries_per_part=None):
     """Check contiguous coverage of physical owners and lane rows."""
     query_stop = lane_stop = 0
-    for number, part in enumerate(parts):
+    numbers = range(len(parts)) if profile is None else profile
+    if profile is not None and (profile != sorted(set(profile)) or not queries_per_part):
+        raise ValueError("invalid encoder profile part selection")
+    for number, part in zip(numbers, parts, strict=True):
+        if profile is not None:
+            start = number * queries_per_part
+            if (number < 0 or not query_stop <= start < queries or part["query_start"] != start
+                    or part["query_stop"] != min(start + queries_per_part, queries)
+                    or part["lane_start"] < lane_stop or part["lane_stop"] - part["lane_start"]
+                    > FORMULA_LIMIT * (part["query_stop"] - part["query_start"])):
+                raise ValueError("encoder profile parts differ from their planned query and lane bounds")
+            query_stop, lane_stop = start, part["lane_start"]
         if (part["number"] != number or part["folder"] != f"parts/{number:06d}"
                 or part["query_start"] != query_stop or part["lane_start"] != lane_stop
                 or plan is not None and part["plan"] != plan
@@ -79,7 +106,7 @@ def parts_from_manifest(parts, queries, lanes, *, plan=None):
                 or not lane_stop <= part["lane_stop"] <= lanes):
             raise ValueError("encoder parts split or omit the signed recipient roster")
         query_stop, lane_stop = part["query_stop"], part["lane_stop"]
-    if (query_stop, lane_stop) != (queries, lanes):
+    if profile is None and (query_stop, lane_stop) != (queries, lanes):
         raise ValueError("encoder parts do not cover the complete measured roster")
 
 
@@ -93,7 +120,8 @@ def load_part(encoder, part, physical, paired, inputs):
         raise ValueError("encoder part receipt differs from its sealed manifest")
     named = inputs.bind(check_unsealed(root / "lanes.parquet"), part["outputs"]["lanes.parquet"])
     lanes = pl.read_parquet(named)
-    if not issue_lanes(physical, lanes.rename({"formula_rank": "rank", "formula_posterior": "posterior"})).equals(lanes):
+    ranks = lanes.rename({"formula_rank": "rank", "formula_posterior": "posterior"})
+    if not issue_lanes(physical, ranks, formula_limit=FORMULA_LIMIT).equals(lanes):
         raise ValueError("encoder part lanes differ from their physical query prefix")
     if len(lanes) != part["lane_stop"] - part["lane_start"]:
         raise ValueError("encoder part has less than its full slope assignment")
@@ -114,11 +142,99 @@ def ordinal(rows: pl.DataFrame, limit: int) -> pl.DataFrame:
     return _issue(_pick_score(rows.with_columns(_utility=utility), "_utility", limit).drop("_utility"))
 
 
-def _plans(store, lanes):
+@dataclass
+class LaneFrontier:
+    query: dict
+    rows: np.ndarray
+    raw: np.ndarray
+    served: np.ndarray
+    seen: set
+    cursor: int = 0
+    picked: list[int] = field(default_factory=list)
+    keys: list[str] = field(default_factory=list)
+
+    def priority(self, rank: int) -> tuple[float, int, int]:
+        return -self.query["formula_posterior"] / (rank * (rank + 1)), self.query["formula_rank"], rank
+
+    def available(self, limit: int) -> int:
+        return min(limit, len(self.picked) + len(self.rows) - self.cursor)
+
+
+def _next_lane_depths(lanes, need, limit):
+    depths = [len(lane.picked) for lane in lanes]
+    capacities = [lane.available(limit) for lane in lanes]
+    queue = [(*lane.priority(depth + 1), i) for i, (lane, depth, cap) in
+             enumerate(zip(lanes, depths, capacities, strict=True)) if depth < cap]
+    heapify(queue)
+    for _ in range(need):
+        if not queue:
+            break
+        _, _, rank, i = heappop(queue)
+        depths[i] = rank
+        if rank < capacities[i]:
+            heappush(queue, (*lanes[i].priority(rank + 1), i))
+    return depths
+
+
+def _extend_lane_prefixes(requests, key_reader):
+    """Fill one exact valid lane prefix, refilling past empty, excluded or duplicate keys."""
+    while requests:
+        probes = [ranked_prefix(lane.rows, lane.served, lane.cursor + need)[lane.cursor:]
+                  for lane, need, _ in requests]
+        required, inverse = np.unique(np.concatenate(probes), return_inverse=True)
+        keys = key_reader(required)[inverse]
+        next_requests = []
+        offset = 0
+        for (lane, need, query_keys), probe in zip(requests, probes, strict=True):
+            for row, key in zip(probe, keys[offset:offset + len(probe)], strict=True):
+                if key not in lane.seen:
+                    lane.seen.add(key)
+                    query_keys.add(key)
+                    lane.picked.append(row)
+                    lane.keys.append(key.decode("ascii"))
+                    need -= 1
+            lane.cursor += len(probe)
+            offset += len(probe)
+            if need and lane.cursor < len(lane.rows):
+                next_requests.append((lane, need, query_keys))
+        requests = next_requests
+
+
+def joint_frontier(scored, masks, key_reader, limit):
+    """Resolve the monotone global ordinal prefix, probing extra keys only on a shortfall."""
+    by_query = defaultdict(list)
+    for query, rows, raw, served in scored:
+        if len(rows):
+            identity = tuple(query[name] for name in QUERY)
+            by_query[identity].append(LaneFrontier(query, rows, raw, served, set(masks.get(identity, ())) | {b""}))
+    unresolved = [(lanes, set()) for lanes in by_query.values()]
+    while unresolved:
+        requests, active = [], []
+        for lanes, keys in unresolved:
+            if len(keys) >= limit:
+                continue
+            depths = _next_lane_depths(lanes, limit - len(keys), limit)
+            wanted = [(lane, depth - len(lane.picked), keys)
+                      for lane, depth in zip(lanes, depths, strict=True) if depth > len(lane.picked)]
+            if wanted:
+                active.append((lanes, keys))
+                requests.extend(wanted)
+        _extend_lane_prefixes(requests, key_reader)
+        # Each round covers the next global priority prefix. Positions lost to
+        # exhausted lanes or cross-lane duplicates leave exactly a shortfall.
+        unresolved = active
+    return [frontier_offers(lane.query, lane.rows, lane.raw, lane.served,
+                            np.asarray(lane.picked, dtype=np.int64), lane.keys)
+            for lanes in by_query.values() for lane in lanes if lane.picked]
+
+
+def _plans(store, lanes, lookup=None):
+    if lookup is None:
+        lookup = store.group
     by_group = defaultdict(list)
     for (formula,), group in lanes.group_by("formula", maintain_order=True):
         try:
-            index = store.group(formula)
+            index = lookup(formula)
         except KeyError:
             continue
         by_group[index].extend(group.iter_rows(named=True))
@@ -194,11 +310,20 @@ def wrong_rank(rows):
     )
 
 
-def nominate_part(physical, lanes, arrays, masks, catalogue, extra, feature, beta, limit, workers):
-    plan = _plans(catalogue.store, lanes)
-    blocks = []
-    for bucket in formula_buckets(plan, PAIR_BUDGET):
-        blocks.extend(score_bucket(catalogue, extra, feature, beta, bucket, arrays[0], masks, limit, workers))
+def nominate_part(physical, lanes, arrays, masks, catalogue, extra, feature, beta, limit, workers, *,
+                  plan=None, timing=None, frontier="independent"):
+    if plan is None:
+        plan = _plans(catalogue.store, lanes)
+    buckets = formula_buckets(plan, PAIR_BUDGET)
+    if frontier == "joint":
+        scored = (lane for bucket in buckets for lane in score_frontiers(catalogue, extra, feature, beta, bucket,
+                                                                       arrays[0]))
+        blocks = joint_frontier(scored, masks, lambda at: catalogue.store.metric_keys(at, workers=workers), limit)
+    elif frontier == "independent":
+        blocks = [block for bucket in buckets for block in
+                  score_bucket(catalogue, extra, feature, beta, bucket, arrays[0], masks, limit, workers)]
+    else:
+        raise ValueError("expected joint or independent exact key frontier")
     offers = pl.concat(blocks) if blocks else pl.DataFrame(schema=NOMINATION_SCHEMA)
     result = ordinal(_allocation_rows(lanes, offers, limit), limit)
     if result.join(
@@ -208,6 +333,7 @@ def nominate_part(physical, lanes, arrays, masks, catalogue, extra, feature, bet
     ).height:
         raise ValueError("an excluded catalogue key entered the V7 fixed slate")
     if len(arrays) == 2:
+        started = perf_counter()
         result = (result.join(physical, on="qid", how="left", validate="m:1", maintain_order="left")
                   .join(lanes.select(*LANE, "index"), on=LANE, validate="m:1", maintain_order="left"))
         matched = np.flatnonzero(result["swap_qid"].is_not_null().to_numpy())
@@ -223,6 +349,9 @@ def nominate_part(physical, lanes, arrays, masks, catalogue, extra, feature, bet
             pl.Series(WRONG_COLUMNS[0], raw, nan_to_null=True),
             pl.Series(WRONG_COLUMNS[1], served, nan_to_null=True),
         ).drop("index"))
+        if timing is not None:
+            timing["wrong_score_s"] += perf_counter() - started
+            timing["wrong_pairs"] += len(matched)
     return result.sort("qid", "metric_key"), sum((g.stop - g.start) * len(q) for g, q in plan)
 
 
@@ -237,18 +366,48 @@ def _part(path, record, result, pairs):
     return report
 
 
-def nominate(encoder: Path, source: Path, mask: Path, out: Path, *, limit: int, parts: list[int] | None = None) -> dict:
-    if not 1 <= limit <= 512 or not os.environ.get("MLQ_JOB_ID"):
+def _blocks(parts, queries, encoder, paired, inputs):
+    physical = [queries.slice(part["query_start"], part["query_stop"] - part["query_start"]) for part in parts]
+    loaded = [load_part(encoder, part, q, paired, inputs) for part, q in zip(parts, physical, strict=True)]
+    if len(parts) == 1:
+        lanes, arrays = loaded[0]
+    else:
+        lanes = pl.concat([local.drop("index") for local, _ in loaded]).with_row_index("index")
+        arrays = [np.concatenate(views) for views in zip(*(views for _, views in loaded), strict=True)]
+    return physical, lanes, arrays, np.r_[0, np.cumsum([len(local) for local, _ in loaded])]
+
+
+def _partition_result(result, physical, offsets, plan):
+    """Restore source encoder parts after exact joint formula-side scoring."""
+    counts = np.zeros(offsets[-1], dtype=np.int64)
+    for group, requests in plan:
+        counts[[request["index"] for request in requests]] = group.stop - group.start
+    rows = result["qid"].to_numpy()
+    for i, query in enumerate(physical):
+        start = np.searchsorted(rows, query["qid"][0], side="left")
+        stop = np.searchsorted(rows, query["qid"][-1], side="right")
+        yield result.slice(int(start), int(stop - start)), int(counts[offsets[i]:offsets[i + 1]].sum())
+
+
+def nominate(
+    encoder: Path, source: Path, mask: Path, out: Path, *, limit: int,
+    mask_sha256: str, parts: list[int] | None = None, block_parts: int = 1, frontier: str = "joint",
+) -> dict:
+    if not 1 <= limit <= 512 or not 1 <= block_parts <= 4 or not os.environ.get("MLQ_JOB_ID"):
         raise ValueError("nomination needs CPU admission and a pre-registered shared K up to 512")
     encoder, source, mask, out = map(check_unsealed, (encoder, source, mask, out))
     out.mkdir(parents=True, exist_ok=True)
     with locked(out / ".lock"), usage.Scope() as accounting:
         inputs = Inputs()
-        model = _read(inputs, encoder / "manifest.json")
+        manifest = encoder / "manifest.json"
+        if not manifest.exists() and parts is not None:
+            manifest = encoder / "profile.json"
+        model = _read(inputs, manifest)
         planned = _read(inputs, encoder / "plan.json", model["plan"])
         if (model["format"] != SLOPE_FORMAT or model["bits"] != BITS or model["view"] != "right"
+                or planned.get("formula_limit") != FORMULA_LIMIT
                 or any(model.get(key) != value for key, value in planned.items())):
-            raise ValueError("unsupported fold recipient slope tape")
+            raise ValueError("expected the signed top-three fold recipient slope tape")
         paired = model["paired_queries"] is not None
         columns = ["qid", "swap_qid"] if paired else ["qid"]
         query_path = inputs.bind(check_unsealed(encoder / "queries.parquet"), model["outputs"]["queries.parquet"])
@@ -257,20 +416,43 @@ def nominate(encoder: Path, source: Path, mask: Path, out: Path, *, limit: int, 
                 or queries["qid"].null_count() or len(queries) != model["queries"]
                 or paired and queries["swap_qid"].is_not_null().sum() != model["paired_queries"]):
             raise ValueError("invalid sealed recipient roster")
-        parts_from_manifest(model["parts"], len(queries), model["formula_lanes"], plan=model["plan"])
+        profile = planned.get("profile_parts")
+        if (profile is not None) != (manifest.name == "profile.json"):
+            raise ValueError("encoder profile cannot seal complete fold nominations")
+        parts_from_manifest(model["parts"], len(queries), model["formula_lanes"], plan=model["plan"],
+                            profile=profile, queries_per_part=planned.get("queries_per_part"))
+        available = {row["number"] for row in model["parts"]}
         if parts is not None and (not parts or len(set(parts)) != len(parts)
-                                  or any(not 0 <= number < len(model["parts"]) for number in parts)):
+                                  or not set(parts) <= available):
             raise ValueError("profile requires distinct valid encoder part numbers")
         masks = exclusions(_scope(pl.read_parquet(
-            inputs.bind(mask), columns=["qid", "metric_key"],
+            inputs.bind(mask, mask_sha256), columns=["qid", "metric_key"],
         ).cast({"qid": pl.Int64})), _scope(queries))
         catalogue = FormulaCatalogue(inputs)
         beta = source_coefficients(_read(inputs, source), model, catalogue, inputs)
+        inputs.bind(check_unsealed(CATALOGUE_ROOT / INVERSE_MANIFEST), CATALOGUE_SHA)
         extra = ExtraCatalogue(catalogue.store)
+        extra.columns = cache(extra.columns)
+        group = lru_cache(maxsize=32768)(catalogue.store.group)
         feature = SourceFeatures(inputs)
+        key_reader = catalogue.store.metric_keys
+        timing = {"slope_read_s": 0., "score_s": 0., "write_s": 0., "frontier_key_s": 0.,
+                  "frontier_key_calls": 0, "frontier_key_rows": 0, "wrong_score_s": 0., "wrong_pairs": 0}
+
+        def metric_keys(rows, workers):
+            started = perf_counter()
+            keys = key_reader(rows, workers)
+            timing["frontier_key_s"] += perf_counter() - started
+            timing["frontier_key_calls"] += 1
+            timing["frontier_key_rows"] += len(rows)
+            return keys
+
+        catalogue.store.metric_keys = metric_keys
         bind = {
             "format": FORMAT, "scope": model["scope"], "checkpoint": model["checkpoint"],
-            "inputs": inputs.digests.copy(), "limit": limit, "policy": SCORER, "queries": len(queries),
+            "inputs": inputs.digests.copy(), "limit": limit, "formula_limit": FORMULA_LIMIT,
+            "policy": SCORER, "frontier": frontier, "queries": len(queries),
+            "catalogue_mask": {"digest": inputs.digests[str(mask)], "queries": len(masks)},
             "inputs_code": receipt.source_digests(), "paired_queries": model["paired_queries"],
             "wrong_rank": "posterior ordinal within the issued key set; original recipient formula posterior",
             "queries_file": model["outputs"]["queries.parquet"],
@@ -284,7 +466,8 @@ def nominate(encoder: Path, source: Path, mask: Path, out: Path, *, limit: int, 
         plan = receipt.file_digest(plan_path)
         parts_dir = out / "parts"
         parts_dir.mkdir(exist_ok=True)
-        receipts = []
+        receipts = {}
+        missing = []
         workers = min(8, grant())
         final = out / "manifest.json"
         for part in model["parts"]:
@@ -300,18 +483,36 @@ def nominate(encoder: Path, source: Path, mask: Path, out: Path, *, limit: int, 
             else:
                 if final.is_file():
                     raise ValueError("a completed V7 nomination has lost a sealed output part")
-                begin, end = part["query_start"], part["query_stop"]
-                physical = queries.slice(begin, end - begin)
-                lanes, arrays = load_part(encoder, part, physical, paired, inputs)
-                local_masks = {key: masks[key] for key in _scope(physical).select(QUERY).iter_rows() if key in masks}
-                result, pairs = nominate_part(physical, lanes, arrays, local_masks, catalogue, extra,
-                                              feature, beta, limit, workers)
-                report = _part(dest, record, result, pairs)
-            receipts.append(report)
-        result = bind | {"plan": plan, "parts": receipts, "offers": sum(row["offers"] for row in receipts),
-                         "drawing_pairs": sum(row["drawing_pairs"] for row in receipts), "usage": accounting.report()}
+                missing.append(part)
+                continue
+            receipts[part["number"]] = report
+        for block in batched(missing, block_parts):
+            started = perf_counter()
+            physical, lanes, arrays, offsets = _blocks(block, queries, encoder, paired, inputs)
+            timing["slope_read_s"] += perf_counter() - started
+            started = perf_counter()
+            merged = pl.concat(physical) if len(block) > 1 else physical[0]
+            local_masks = {key: masks[key] for key in _scope(merged).select(QUERY).iter_rows() if key in masks}
+            work = _plans(catalogue.store, lanes, group)
+            result, _ = nominate_part(merged, lanes, arrays, local_masks, catalogue, extra,
+                                      feature, beta, limit, workers, plan=work, timing=timing, frontier=frontier)
+            del arrays
+            timing["score_s"] += perf_counter() - started
+            started = perf_counter()
+            for part, (issued, pairs) in zip(block, _partition_result(result, physical, offsets, work), strict=True):
+                record = {"source_part": part, "plan": plan, "folder": part["folder"]}
+                receipts[part["number"]] = _part(out / part["folder"], record, issued, pairs)
+            timing["write_s"] += perf_counter() - started
+        ordered = [receipts[number] for number in sorted(receipts)]
+        result = bind | {"plan": plan, "parts": ordered, "offers": sum(row["offers"] for row in ordered),
+                         "drawing_pairs": sum(row["drawing_pairs"] for row in ordered), "usage": accounting.report()}
         if parts is not None:
-            return result | {"profile_parts": parts}
+            profiled = result | {"profile_parts": parts, "block_parts": block_parts, "timing": timing,
+                                 "scored_parts": [row["number"] for row in missing],
+                                 "profile_queries": sum(row["source_part"]["query_stop"]
+                                                        - row["source_part"]["query_start"] for row in ordered)}
+            receipt.write(out / "profile.json", profiled)
+            return profiled
         if final.exists():
             saved = _read(inputs, final)
             if any(saved.get(key) != value for key, value in result.items() if key != "usage"):
@@ -325,11 +526,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("encoder", "source", "mask", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--mask-sha256", required=True)
     parser.add_argument("--limit", type=int, required=True)
+    parser.add_argument("--block-parts", type=int, choices=range(1, 5), default=1,
+                        help="group adjacent work parts for the same catalogue pass")
+    parser.add_argument("--frontier", choices=("joint", "independent"), default="joint")
     parser.add_argument("--part", type=int, action="append", dest="parts",
                         help="profile a real encoder part without sealing the complete fold; repeatable")
     result = nominate(**vars(parser.parse_args()))
-    print(json.dumps({key: result[key] for key in ("queries", "offers", "drawing_pairs", "usage")}), flush=True)
+    fields = ("queries", "offers", "drawing_pairs", "usage", "profile_queries", "timing")
+    print(json.dumps({key: result[key] for key in fields if key in result}), flush=True)
 
 
 if __name__ == "__main__":

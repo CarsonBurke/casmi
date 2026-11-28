@@ -106,3 +106,57 @@ as directed. The stock C3 weights lack admitted fold
 ancestry. The lead assigned the clean Writer V5 refit to
 the generator line.
 [Stock E2E fit and warm-start chain](2026-11-27_e2e-v10-cascade_omni-v5-3ep-e2e-v10-2.md).
+
+### Direct feature packing
+
+The ranker pack can now stream the signed candidate slate
+and each producer score column directly into its resident
+feature arrays. The score join is positional only after exact
+query/key equality, per-producer ancestry, matching swap roles,
+and generator issuance are checked. This removes the need to
+persist a second combined full-feature Parquet file when the
+producer tapes arrive. Fixture packs made from both input forms
+produce identical bytes across differing Parquet row groups.
+The full fit/serving recipe and its missing input gates stay
+unchanged.
+
+### Legacy issuance census
+
+Inverse-v3-frag's native architecture is reconstructable from
+fresh weights, but the ordinary same-formula negative table
+requires its own family and copy veto. Both guided and base
+boosters still need exact blind candidate and donor evidence.
+
+Reproduce a bounded metadata census of the primary raw V4
+10 ppm isomer windows. It joins signed physical acquisition
+ordinals to measured neutral masses and counts sorted formula
+intervals, without generating or writing any rows. Predict
+2–12 CPU-s, .6–1.1 GiB anon, two CPUs and a 1.5 GiB cap.
+This proxies one catalogue source before independent library,
+guided or fold exclusions; it cannot time the current release.
+
+CPU 28803 counted 2,475,834,772 distinct drawing–query and
+15,160,479,305 drawing–scan positions. Sixteen measured queries
+had no indexed drawing in range. The folded totals matched the
+independent calculation exactly. The scope used 1.45 CPU-s and
+1.04 GiB peak anonymous. Scaling only the archived native path
+at 39.267M positions in 862.315 s gives 92.5 GPU-hours before
+added roles. That projection is specific to the archived path.
+The lead stopped legacy reconstruction and approved the separate
+same-menu [matched formula stack](2026-11-28_ranker-union_matched-formula-stack.md).
+[Census](../../data/tmp/ranker_union_20261128/forward-v4/legacy-window-census.json).
+
+### Endpoint verification admission
+
+Verify all four complete endpoints against their raw source and
+held-owner proof, stock optimizer and matching law, the exact
+number of model updates and the fold's ancestry tape. The work
+is four checkpoint deserializations and linear receipt checks
+on the role ledgers, with a 2 CPU-s and .45 GiB data floor.
+Predict 6–25 CPU-s and up to 1.2 GiB anonymous. Admit one CPU
+job at 1.8 GiB, two CPUs and 75 seconds after the refits finish.
+
+Fold 2 was requeued as 28833 after the paired V7 and held
+encode sequence. Original job 28792 stopped before starting.
+This preserved two GPU lease sequences and allowed catalogue
+and physical stage profiling before the remaining teachers finish.

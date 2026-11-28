@@ -98,6 +98,43 @@ def test_packer_rejects_sid_feature_even_in_signed_manifest(signed_fold, tmp_pat
         _pack(spec, tmp_path)
 
 
+@pytest.mark.parametrize("change", ("missing_forward", "old_writer", "nested"))
+def test_matched_formula_pack_requires_its_crossfit_producer_roles(signed_fold, tmp_path, change):
+    spec, _ = signed_fold
+    producers = {name: {} for name in pack_union_ranker.MATCHED_FORMULA_PRODUCERS}
+    spec.update(recipe="matched-formula", held_fold=None, producers=producers)
+    if change == "missing_forward":
+        producers.pop("forward-v4.0")
+    elif change == "old_writer":
+        producers["c3-engines"] = {}
+    else:
+        spec["held_fold"] = 1
+    with pytest.raises(ValueError, match="four registered producers"):
+        _pack(spec, tmp_path)
+
+
+@pytest.mark.parametrize("change", ("drawing", "right", "wrong"))
+def test_matched_formula_pack_requires_native_drawings_and_paired_evidence(tmp_path, change):
+    roster = pl.DataFrame({"qid": [21], "truth_key": ["A" * 14], "fold": pl.Series([0], dtype=pl.Int32)})
+    slate = tmp_path / "slate.parquet"
+    offers = pl.DataFrame({"qid": [21], "metric_key": ["A" * 14], "isomer_row": [44], "substructure_rank": [1]})
+    offers.write_parquet(slate)
+    scored = tmp_path / "scores.parquet"
+    offers.select("qid", "metric_key").with_columns(
+        isomer_row=pl.lit(58 if change == "drawing" else 44),
+        right_substructure_rank=pl.lit(float("nan") if change == "right" else 1.0),
+        wrong_substructure_rank=pl.lit(float("nan") if change == "wrong" else 1.0),
+    ).write_parquet(scored)
+    roles = ("substructure_rank",)
+    proof = pack_union_ranker._Proofs({"substructure-v7": (scored, roles)}, slate,
+                                      np.array([False]), fixed_drawings=True)
+    message = {"drawing": "different physical", "right": "missing a required score",
+               "wrong": "wrong-spectrum score coverage"}[change]
+    with pytest.raises(ValueError, match=message):
+        pack_union_ranker.pack_rows(roster, None, tmp_path, roles, frozenset(roles), (),
+                                    has_swap=np.array([True]), proofs=proof)
+
+
 def test_production_packer_checks_bound_roles_and_exclusions(signed_fold, tmp_path, monkeypatch):
     spec, scores = signed_fold
     roster = pl.read_parquet(tmp_path / "roster.parquet")
@@ -140,12 +177,15 @@ def test_production_packer_checks_bound_roles_and_exclusions(signed_fold, tmp_pa
     issuance = spec["producers"].pop("engine")
     for source, names in roles.items():
         path = tmp_path / f"{source}.parquet"
-        paired.select("qid", "metric_key", *(f"{view}_{name}" for view in ("right", "wrong") for name in names)).write_parquet(path)
+        (
+            paired.select("qid", "metric_key", *(f"{view}_{name}" for view in ("right", "wrong") for name in names))
+            .write_parquet(path, row_group_size=1)
+        )
         spec["producers"][source] = issuance | {"feature_names": list(names), "scores": _ref(path, tmp_path)}
     slate_path = tmp_path / "slate.parquet"
     generated = ["legacy_generated_rank", *roles["c3-engines"]]
     offers = slate.with_columns(pl.col(name).is_not_null().alias(f"issued_{name}") for name in generated)
-    offers.write_parquet(slate_path)
+    offers.write_parquet(slate_path, row_group_size=3)
     spec["slate_proof"] = _ref(slate_path, tmp_path)
     exclusion_path = tmp_path / "exclude.parquet"
     exclusions = keys.select("qid", "metric_key", exclude_catalogue=pl.col("qid") == 3)
@@ -154,7 +194,12 @@ def test_production_packer_checks_bound_roles_and_exclusions(signed_fold, tmp_pa
     manifest = tmp_path / "input.json"
     manifest.write_text(json.dumps(spec))
     required = frozenset(sources)
-    assert pack(manifest, tmp_path / "valid", required=required)["count_queries"] == 8
+    explicit = pack(manifest, tmp_path / "valid", required=required, batch_size=2)
+    assert explicit["count_queries"] == 8
+    combined = spec.pop("scores")
+    manifest.write_text(json.dumps(spec))
+    direct = pack(manifest, tmp_path / "producer-streams", required=required, batch_size=2)
+    assert direct["files"] == explicit["files"]
     offers.with_columns(issued_legacy_generated_rank=pl.lit(False)).write_parquet(slate_path)
     spec["slate_proof"] = _ref(slate_path, tmp_path)
     manifest.write_text(json.dumps(spec))
@@ -162,6 +207,7 @@ def test_production_packer_checks_bound_roles_and_exclusions(signed_fold, tmp_pa
         pack(manifest, tmp_path / "false-generation", required=required)
     offers.write_parquet(slate_path)
     spec["slate_proof"] = _ref(slate_path, tmp_path)
+    spec["scores"] = combined
     scores_path = tmp_path / "scores.parquet"
     paired.with_columns(pl.col("wrong_legacy_rank") + 1).write_parquet(scores_path)
     spec["scores"] = _ref(scores_path, tmp_path)
