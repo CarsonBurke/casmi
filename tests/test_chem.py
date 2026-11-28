@@ -196,3 +196,28 @@ def test_a_truth_is_matched_by_metric_key_whatever_its_stereo_or_tautomer():
     pyridone = TruthMatch("Oc1ccccn1")
     assert pyridone("O=c1cccc[nH]1")
     assert not TruthMatch("not a smiles")("not a smiles") and not TruthMatch("")("")
+
+
+def test_adduct_kind_classifies_test_adducts():
+    from casmi.chem import TEST_ADDUCTS, adduct_kind
+
+    kinds = {a: adduct_kind(a) for a in TEST_ADDUCTS}
+    assert kinds == {
+        "[M+H]+": "protonated", "[M-H]-": "protonated", "[M+Na]+": "sodium", "[M+NH4]+": "ammonium",
+        "[M+K]+": "other_carrier", "[M+Cl]-": "other_carrier", "[M+CH2O2-H]-": "other_carrier",
+        "[M-H2O+H]+": "water", "[M-2H2O+H]+": "water", "[M-H2O-H]-": "water",
+    }
+    assert adduct_kind(None) == adduct_kind("[2M+H]+") == adduct_kind("[M+2H]2+") == adduct_kind("junk") == "unknown"
+
+
+def test_adduct_mix_shares_per_query():
+    import polars as pl
+
+    from casmi.chem import ADDUCT_MIX, adduct_mix
+
+    scans = pl.DataFrame({"qid": [0, 0, 0, 0, 1], "adduct": ["[M+H]+", "[M+Na]+", "[M-H]-", None, "[M+Cl]-"]})
+    mix = adduct_mix(scans)
+    assert mix.columns == ["qid", *ADDUCT_MIX]
+    row = mix.row(0, named=True)
+    assert (row["ad_protonated"], row["ad_sodium"], row["ad_negative"]) == (0.5, 0.25, 0.25)
+    assert mix.row(1, named=True)["ad_other_carrier"] == 1.0 and mix.row(1, named=True)["ad_negative"] == 1.0

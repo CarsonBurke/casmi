@@ -168,6 +168,46 @@ def adduct_carrier(name: str) -> tuple[int, dict[str, int] | None]:
     return water, net
 
 
+ADDUCT_KINDS = ("protonated", "sodium", "ammonium", "other_carrier", "water", "unknown")
+
+
+@lru_cache(maxsize=4096)
+def adduct_kind(name: str | None) -> str:
+    """The ion chemistry an adduct puts on its fragments (`ADDUCT_KINDS`): plain (de)protonation; a sodium,
+    ammonium or other retained carrier (K, Cl, formate, acetate); a protonated precursor that already lost water;
+    or unknown (missing, multimer, multiply charged or unparseable). Every served spectral reader reads protonated
+    precursors at about three times the within-shortlist accuracy of the others
+    (docs/experiments/2026-11-28_serve-errors_failure-mode-ranking.md), so a ranker blending them needs this."""
+    if not name:
+        return "unknown"
+    ad = parse_adduct(name)
+    if ad is None or ad.n_mol != 1 or abs(ad.charge) != 1:
+        return "unknown"
+    water, carrier = adduct_carrier(name)
+    if carrier is None:
+        return "water" if water else "protonated"
+    if carrier == {"Na": 1}:
+        return "sodium"
+    if carrier == {"N": 1, "H": 4}:
+        return "ammonium"
+    return "other_carrier"
+
+
+ADDUCT_MIX = ("ad_protonated", "ad_sodium", "ad_ammonium", "ad_other_carrier", "ad_water", "ad_negative")
+
+
+def adduct_mix(scans: pl.DataFrame, key: str = "qid", adduct: str = "adduct") -> pl.DataFrame:
+    """Per query (`key`), the share of its scans of each adduct kind (`adduct_kind`) and of negative mode: one row a
+    query, columns `ADDUCT_MIX` (Float32). Unknown scans count in the denominator, so the shares can sum below one."""
+    kinds = {n: adduct_kind(n) for n in scans[adduct].drop_nulls().unique().to_list()}
+    negative = {n for n in kinds if (p := parse_adduct(n)) is not None and p.charge < 0}
+    kind = pl.col(adduct).replace_strict(kinds, default="unknown", return_dtype=pl.String).fill_null("unknown")
+    return scans.group_by(key, maintain_order=True).agg(
+        *[(kind == k).mean().cast(pl.Float32).alias(f"ad_{k}") for k in ADDUCT_KINDS[:-1]],
+        pl.col(adduct).is_in(list(negative)).fill_null(False).mean().cast(pl.Float32).alias("ad_negative"),
+    )
+
+
 # The ten adducts that occur in the test set.
 TEST_ADDUCTS = (
     "[M+H]+",
