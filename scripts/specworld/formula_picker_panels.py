@@ -226,7 +226,8 @@ def open_score_panel(score: Path, panel: str) -> tuple[Path, Path]:
     role = manifest["panels"][panel]
     queries, raw = score / panel / "queries.parquet", Path(role["raw_store"])
     if (receipt.file_digest(queries) != role["outputs"]["queries.parquet"]
-            or any(receipt.raw_file_identity(raw / file) != identity for file, identity in role["physical"].items())):
+            or any(not receipt.matches_file_identity(raw / file, identity)
+                   for file, identity in role["physical"].items())):
         raise ValueError("the signed predictor roster or physical spectra changed")
     return queries, raw
 
