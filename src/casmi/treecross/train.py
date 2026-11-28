@@ -33,6 +33,35 @@ from casmi.treecross.model import TreeCrossConfig, TreeCrossFormer, TreeCrossOut
 from casmi.usage import Scope
 
 
+def _patch_inductor_sdpa_bias_constraint() -> None:
+    """Fix PyTorch Inductor sdpa_constraint bug where aligned transposed attn_bias skips stride[-1]==1."""
+    import torch._inductor.ir as ir
+    import torch._inductor.lowering as L
+    from torch._inductor.virtualized import V
+
+    op = torch.ops.aten._scaled_dot_product_efficient_attention.default
+    orig = L._maybe_layout_constraints.get(op)
+    if orig is None or getattr(orig, "_casmi_bias_dense_patched", False):
+        return
+
+    def _wrapped(fx_node, *args, **kwargs):
+        out_args, out_kwargs = orig(fx_node, *args, **kwargs)
+        if len(out_args) > 3 and isinstance(out_args[3], ir.TensorBox):
+            b = out_args[3]
+            if len(b.get_size()) in (3, 4):
+                st = b.maybe_get_stride()
+                if st is None or not V.graph.sizevars.statically_known_equals(st[-1], 1):
+                    out_args = list(out_args)
+                    out_args[3] = ir.ExternKernel.require_stride_order(
+                        b, list(reversed(range(len(b.get_size()))))
+                    )
+                    out_args = tuple(out_args)
+        return out_args, out_kwargs
+
+    _wrapped._casmi_bias_dense_patched = True
+    L._maybe_layout_constraints[op] = _wrapped
+
+
 @dataclass
 class TreeCrossTrainConfig:
     run_dir: str = "runs/treecross/v3-clean"
@@ -320,6 +349,8 @@ def run_train(cfg: TreeCrossTrainConfig) -> None:
             print(f"Resumed cleanly from {cfg.resume} at step {start_step}/{cfg.steps}", flush=True)
             del ck, resume
 
+        if cfg.compile and device.type == "cuda":
+            _patch_inductor_sdpa_bias_constraint()
         train_model = torch.compile(model) if (cfg.compile and device.type == "cuda") else model
         l2sp_penalty = torch.compile(_l2sp, fullgraph=True) if anchors and cfg.compile and device.type == "cuda" else _l2sp
 
