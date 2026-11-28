@@ -141,3 +141,34 @@ was rejected in training mode. The two 633,600-byte debug tiles
 were never scored or used for model updates.
 
 [Shared edits adapter receipt](../../data/tmp/specreader_analog_20261128/fold0-shared-edits-debug/manifest.json).
+
+### Shared fold-0 catalogue adapter and width profile
+
+Use ranker-union's uniform `stages/catalogue/fold-0` publication
+from job 29316. Verify exact catalogue coordinates against its bound
+isomer-store metadata. Stage the first 256 signed owners in two
+128-owner tiles, keeping each owner's complete admitted catalogue
+list. The input is development only. Account for full current-model
+catalogue mining and captured optimizer replay at zero learning rate.
+Use 4,096 updates to sample warm device activity. Read no rankings or
+trained checkpoint.
+
+The preparation floor is one ordered 2.40M-row fold admission, one
+fingerprint read per distinct candidate and up to 41 × 256 candidate
+retrievals with native projection for their live donors. Forecast
+40–155 CPU-s and 2–4 GiB anon. Use 6 GiB, four granted CPU slots and
+240 s admitted wall. At 41 allocated candidates the tile is roughly
+26 MB. Its PCIe ingress floor at 25 GB/s is 1 ms per update.
+Forecast 3–8 ms per captured update and 12–33 warm GPU-s, plus
+compile and capture. Declare 5 GiB scope host, 6 GiB mlq host,
+3.5 GiB device, four slots and a 180 s admitted cap. Record all results
+as engineering measurements with zero full V4 epochs.
+
+Index the chosen controls once per cached acquisition condition by
+precursor and scan ordinal. Binary-search the recipient mass and
+walk the two sides in distance order until four controls survive
+the existing copy veto. The previous path sorted all admitted
+controls for every owner. The analytic per-owner cost now starts
+with one binary search and visits only the nearby controls.
+Compare against the full lexicographic reference on equal masses,
+equal distances and fully vetoed fixture groups.
