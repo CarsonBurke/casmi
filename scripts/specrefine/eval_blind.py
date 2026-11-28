@@ -367,6 +367,28 @@ def fixed_portfolio(args):
     return result
 
 
+def portfolio_read(args):
+    root = args.out / "w1"
+    core = WRITER / "eval/core_decorator_v2_2tier"
+    paths = {
+        **{arm: root / arm / "blind_top3_prefix.parquet" for arm in W1_ARMS},
+        "roster": root / "sft/w1_rescue_meta.parquet",
+        "v4": WRITER / "w1_c3_rescue_v4_24k/w1_rescue_draws.npz",
+        "core": core / "w1_pa_cores.npz",
+        "edits": core / "w1_pa_draws.npz",
+    }
+    inputs = {role: receipt.file_digest(path) for role, path in paths.items()}
+    target = root / "portfolio_48_raw.json"
+    if target.exists():
+        saved = json.loads(target.read_bytes())
+        if saved["inputs"] != inputs:
+            raise ValueError("the fixed-budget portfolio inputs changed")
+        return saved["report"]
+    values = fixed_portfolio(args)
+    receipt.write(target, {"inputs": inputs, "report": values})
+    return values
+
+
 def report(args):
     with (
         np.load(args.out / "w1/sft/w1_rescue_draws.npz", allow_pickle=True) as sft,
@@ -404,7 +426,7 @@ def report(args):
         raise ValueError("the promotion gate requires both raw budgets on W1 disjoint and NP500")
     out["recall_and_unique_gate"] = all(gate)
     out["writer_gated_mrr"], out["present_displacement_gate"] = w1_gated(args)
-    out["portfolio_48_raw"] = fixed_portfolio(args)
+    out["portfolio_48_raw"] = portfolio_read(args)
     out["promote"] = out["recall_and_unique_gate"] and out["present_displacement_gate"]
     receipt.write(args.out / "paired_prefix.json", out)
     print(json.dumps(out, indent=2), flush=True)
@@ -412,7 +434,7 @@ def report(args):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("stage", choices=("w1-draw", "np500-draw", "z_np-draw", "prep", "w1-rescore", "report"))
+    ap.add_argument("stage", choices=("w1-draw", "np500-draw", "z_np-draw", "prep", "w1-rescore", "w1-portfolio", "report"))
     ap.add_argument("--treatment", type=Path, required=True)
     ap.add_argument("--control", type=Path, default=CHECKPOINT.parent)
     ap.add_argument("--out", type=Path, required=True)
@@ -435,6 +457,8 @@ def main():
                 cfg = w1_args(args, arm, scorer=True)
                 cfg.out /= str(budget)
                 w1.stage_rescore(cfg)
+    elif args.stage == "w1-portfolio":
+        print(json.dumps(portfolio_read(args), indent=2), flush=True)
     else:
         report(args)
 
