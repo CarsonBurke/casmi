@@ -96,3 +96,18 @@ only the stereo-stripping metric-key callback to the current cache.
 [Paired kept tape](../../data/tmp/makefast_eval_20261128/paired-warm.kept.parquet) ·
 [Paired dropped tape](../../data/tmp/makefast_eval_20261128/paired-warm.dropped.parquet) ·
 mlq 29444, 29447, 29450, 29454, 29464, 29471.
+
+### 2026-11-28 — Bridge receipt
+
+The library context now yields the adapter SHA-256, shared store generation,
+delegated call count, hit and miss counts, and elapsed time across delegated
+calls. Counts come from the actual lookup of distinct original spellings,
+including cached empty keys. They classify what was present when the lookup ran.
+Elapsed time includes the child process and Arrow transfer. The same receipt
+can be inserted under `metric_key_bridge` in the assay's `scores.json`.
+
+The receipt test confirms three misses on the first visit and three hits on the
+second, including one invalid drawing. The unrelated scorer-key callback stays
+with the original implementation. The 739-owner W1 C3 adoption read is mlq
+29478. It launched against the original adapter and records its writer wall
+time in the assay receipt.

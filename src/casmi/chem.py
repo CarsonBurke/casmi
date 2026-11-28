@@ -283,13 +283,16 @@ class StructureValues(CSRCache):
     def _columns(cls, smiles: list[str]) -> tuple[dict, dict]:
         return {cls.COLUMN: cls.column(smiles)}, {}
 
-    def values(self, smiles: Sequence[str | None], workers: int = 1, chunk: int | None = None) -> np.ndarray:
+    def values(self, smiles: Sequence[str | None], workers: int = 1, chunk: int | None = None, *,
+               counts: dict[str, int] | None = None) -> np.ndarray:
         """The value of each entry of `smiles` (zero, which is b"" for bytes, for a null), computing the missing
         ones with `workers` processes, `chunk` SMILES a task, and caching them."""
         given = pl.Series("smiles", smiles, dtype=pl.String)
         want = given.drop_nulls().unique()
         held = self.held(want)
         todo = want.filter(~want.is_in(held["smiles"].implode())).to_list()
+        if counts is not None:
+            counts.update(hits=held.height, misses=len(todo))
         table = pl.concat([held, self._frame(todo, self._compute(todo, workers, chunk or self.CHUNK))])
         out = given.to_frame().join(table.with_row_index("at"), on="smiles", how="left", maintain_order="left")["at"]
         values = np.zeros(len(given), self.DTYPE)
@@ -357,10 +360,12 @@ class MetricKeys(StructureValues):
     def column(smiles: list[str]) -> np.ndarray:
         return _key_column(smiles)
 
-    def keys(self, smiles: Sequence[str | None], workers: int = 1, chunk: int = 64) -> np.ndarray:
+    def keys(self, smiles: Sequence[str | None], workers: int = 1, chunk: int = 64, *,
+             counts: dict[str, int] | None = None) -> np.ndarray:
         """The metric key of each entry of `smiles` (S14; b"" where RDKit gives none, or for a null), computing the
-        missing ones with `workers` processes, `chunk` SMILES a task, and caching them."""
-        return self.values(smiles, workers, chunk)
+        missing ones with `workers` processes, `chunk` SMILES a task, and caching them. Optional `counts`
+        records hits and misses for distinct non-null spellings at lookup time, including cached empty keys."""
+        return self.values(smiles, workers, chunk, counts=counts)
 
 
 def _skeleton_column(smiles: list[str]) -> np.ndarray:
