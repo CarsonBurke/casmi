@@ -11,7 +11,8 @@ import torch
 from casmi.chem import metric_key, morgan_fingerprints, tanimoto
 from casmi.specworld.contracts import EditProposal, JudgeOut, SpecAnalogState, SpecWorldConfig
 from casmi.specworld.editor_graph import pack_proposal
-from casmi.specworld.model import SpecWorld, structural_confidence_loss
+from casmi.specworld.judge import confidence_loss
+from casmi.specworld.model import SpecWorld
 from casmi.specworld.physics import N_ELEMENTS, PhysicsChemistry
 from scripts.specworld.editor_rollouts import _restore_offers, confidence_batch, offer_labels
 from scripts.specworld.train_editor import EditorQuery
@@ -55,17 +56,17 @@ def test_confidence_morgan_and_exact_losses_are_independent_and_masked() -> None
     exact = torch.tensor([[True, False, True]])
     sim = torch.tensor([[1., .25, torch.nan]])
     confidence = torch.tensor([[.7, .1, .4]], requires_grad=True)
-    logits = torch.tensor([[.2, -.5, 7.]], requires_grad=True)
+    probability = torch.tensor([[.2, .5, .9]], requires_grad=True)
     out = JudgeOut(
         torch.zeros(1, 3), torch.zeros(1, 3), torch.zeros(1), torch.zeros(1),
-        torch.zeros(1, 2, 2), torch.zeros(1, 2, dtype=torch.long), confidence, logits,
+        torch.zeros(1, 2, 2), torch.zeros(1, 2, dtype=torch.long), pred_exact_match=probability,
+        pred_tanimoto_residual=confidence,
     )
-    tan_loss, exact_loss = structural_confidence_loss(out, sim, exact, present)
-    torch.testing.assert_close(tan_loss, torch.tensor((.3**2 + .15**2) / 2))
-    torch.testing.assert_close(exact_loss, torch.nn.functional.softplus(torch.tensor([-.2, -.5])).mean())
-    (tan_loss + exact_loss).backward()
-    assert confidence.grad[0, 2] == logits.grad[0, 2] == 0
-    assert logits.grad[0, 0] < 0 < logits.grad[0, 1]
+    loss = confidence_loss(out, sim, exact, supervised=present)
+    torch.testing.assert_close(loss, torch.tensor((.3**2 + .15**2 + .8**2 + .5**2) / 2))
+    loss.backward()
+    assert confidence.grad[0, 2] == probability.grad[0, 2] == 0
+    assert probability.grad[0, 0] < 0 < probability.grad[0, 1]
     assert confidence.grad[0, 0] < 0 and confidence.grad[0, 1] < 0
 
 
@@ -73,18 +74,18 @@ def test_exact_head_augments_existing_joint_checkpoint() -> None:
     cfg = SpecWorldConfig(d_model=16, mol_layers=1, spec_layers=1, judge_layers=1, n_heads=2)
     model = SpecWorld(cfg)
     base = {name: value.clone() for name, value in model.state_dict().items()}
-    model.enable_exact_confidence()
-    model.enable_exact_confidence()
+    model.enable_judge_confidence()
+    model.enable_judge_confidence()
     keys = model.state_dict().keys() - base.keys()
-    assert keys == {"exact_confidence.weight", "exact_confidence.bias"}
+    assert keys == {"judge.confidence.weight", "judge.confidence.bias"}
     for name, value in base.items():
         torch.testing.assert_close(model.state_dict()[name], value)
-    SpecWorld(cfg, use_exact_confidence=True).load_state_dict(model.state_dict(), strict=True)
+    SpecWorld(cfg, use_judge_confidence=True).load_state_dict(model.state_dict(), strict=True)
 
 
 def test_confidence_gradients_flow_through_joint_bag_from_detached_offers() -> None:
     cfg = SpecWorldConfig(d_model=16, mol_layers=1, spec_layers=1, judge_layers=1, n_heads=2)
-    model = SpecWorld(cfg, use_exact_confidence=True)
+    model = SpecWorld(cfg, use_judge_confidence=True)
     query = EditorQuery(10, "fit", (91,), ("C3H8O",), (42,), ((89,),), owner=100)
 
     def proposal(*smiles):
@@ -112,9 +113,8 @@ def test_confidence_gradients_flow_through_joint_bag_from_detached_offers() -> N
         model, SimpleNamespace(frontier=frontier, spec=spec), (query,), (key,), detached,
         [[key, metric_key(decoy)]], torch.tensor([[1., .4]]), torch.tensor([[True, False]]),
     )
-    assert len(losses) == 3 and all(v.isfinite() for v in losses)
+    assert len(losses) == 2 and all(v.isfinite() for v in losses)
     sum(losses).backward()
-    assert model.fidelity_head[2].weight.grad.abs().sum() > 0
-    assert model.exact_confidence.weight.grad.abs().sum() > 0
+    assert (model.judge.confidence.weight.grad.abs().sum(dim=1) > 0).all()
     assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.judge.parameters())
     assert detached.log_probs.grad is None

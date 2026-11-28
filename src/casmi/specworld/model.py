@@ -22,7 +22,7 @@ from casmi.specworld.contracts import (
 )
 from casmi.specworld.data import merge_mol_batches
 from casmi.specworld.editor import DEFAULT_CONFIG, GeneratorInputs
-from casmi.specworld.judge import ComplexJudge, complex_judge_loss, truth_deleted_valid
+from casmi.specworld.judge import ComplexJudge, complex_judge_loss, confidence_loss, truth_deleted_valid
 from casmi.specworld.physics import HybridFragPhysics, PhysicsChemistry, physics_loss
 from casmi.specworld.retrieve import retrieval_loss, retrieve
 from casmi.specworld.trunk import MolTrunk, SpecAnalogTrunk
@@ -119,36 +119,30 @@ class SpecWorld(nn.Module):
         physics_width: int = 64,
         editor: nn.Module | None = None,
         use_fidelity_head: bool = True,
-        use_exact_confidence: bool = False,
+        use_judge_confidence: bool = False,
     ):
         super().__init__()
         self.cfg = cfg
         self.mol_trunk = MolTrunk(cfg, atom_dim=atom_dim)
         self.spec_trunk = SpecAnalogTrunk(cfg, n_adducts=n_adducts)
         self.physics = HybridFragPhysics(cfg, width=physics_width)
-        self.judge = ComplexJudge(cfg)
+        self.judge = ComplexJudge(cfg, confidence=use_judge_confidence)
         self.editor: nn.Module = NoOpEditor() if editor is None else editor
         self.fidelity_head: nn.Module | None = (
             nn.Sequential(nn.Linear(cfg.d_model * 2 + 4, 64), nn.SiLU(), nn.Linear(64, 1))
             if use_fidelity_head
             else None
         )
-        self.exact_confidence: nn.Linear | None = nn.Linear(64, 1) if use_exact_confidence else None
-        if self.exact_confidence is not None and self.fidelity_head is None:
-            raise ValueError("exact confidence requires the structural-fidelity head")
 
     def encode_molecules(self, mol_batch: MolBatch) -> MolState:
         """Module 1 molecule encoder (spectrum-independent, cacheable across whole formula slices)."""
         return self.mol_trunk(mol_batch)
 
-    def enable_exact_confidence(self) -> None:
-        """Add the exact-key output when fine-tuning a Tanimoto-only checkpoint."""
-        if self.fidelity_head is None:
-            raise ValueError("exact confidence requires the structural-fidelity head")
-        if self.exact_confidence is None:
-            final = self.fidelity_head[2]
-            self.exact_confidence = nn.Linear(final.in_features, 1, device=final.weight.device,
-                                              dtype=final.weight.dtype)
+    def enable_judge_confidence(self) -> None:
+        """Enable the native Module 3 head on a base checkpoint."""
+        if self.judge.confidence is None:
+            weight = self.judge.point[0].weight
+            self.judge.confidence = nn.Linear(self.cfg.d_model, 2, device=weight.device, dtype=weight.dtype)
 
     def encode_spectrum(
         self,
@@ -183,6 +177,11 @@ class SpecWorld(nn.Module):
         phys_out: PhysicsOut,
         judge_out: JudgeOut,
     ) -> JudgeOut:
+        if judge_out.pred_tanimoto_residual is not None:
+            # The integrated generator-rollout fit uses a zero Morgan baseline.
+            if judge_out.pred_tanimoto is None:
+                return replace(judge_out, pred_tanimoto=judge_out.pred_tanimoto_residual.clamp(0., 1.))
+            return judge_out
         if self.fidelity_head is None:
             return judge_out
         cand = mol_state.cand_valid
@@ -192,11 +191,8 @@ class SpecWorld(nn.Module):
             dim=-1,
         )
         feat = torch.cat((mol_state.h_mol.float(), q.float(), phys_s.float()), dim=-1)
-        head = self.fidelity_head
-        hidden = head[1](head[0](feat.to(head[0].weight.dtype)))
-        tanimoto = head[2](hidden).squeeze(-1).float().sigmoid().masked_fill(~cand, 0)
-        exact = self.exact_confidence(hidden).squeeze(-1).float().masked_fill(~cand, 0) if self.exact_confidence else None
-        return replace(judge_out, pred_tanimoto=tanimoto, exact_logit=exact)
+        pred = self.fidelity_head(feat.to(self.fidelity_head[0].weight.dtype)).squeeze(-1).float().sigmoid()
+        return replace(judge_out, pred_tanimoto=pred.masked_fill(~cand, 0))
 
     def score_bag(
         self,
@@ -308,21 +304,6 @@ class SpecWorld(nn.Module):
         )
 
 
-def structural_confidence_loss(
-    output: JudgeOut, tanimoto: torch.Tensor, exact: torch.Tensor, valid: torch.Tensor,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Regress Morgan Tanimoto and classify exact metric-key equality per sampled offer."""
-    if output.pred_tanimoto is None or output.exact_logit is None:
-        raise ValueError("structural confidence requires both prediction channels")
-    if (tanimoto.shape != valid.shape or exact.shape != valid.shape or valid.shape != output.pred_tanimoto.shape
-            or output.exact_logit.shape != valid.shape or valid.dtype != torch.bool or exact.dtype != torch.bool):
-        raise ValueError("confidence labels must align with candidate slots")
-    count = valid.sum().clamp_min(1)
-    tan = (output.pred_tanimoto.float() - tanimoto.detach().float()).masked_fill(~valid, 0).square().sum() / count
-    exact_loss = F.binary_cross_entropy_with_logits(output.exact_logit.float(), exact.float(), reduction="none")
-    return tan, exact_loss.masked_fill(~valid, 0).sum() / count
-
-
 def specworld_joint_loss(
     model: SpecWorld,
     mol_batch: MolBatch,
@@ -402,8 +383,8 @@ def specworld_joint_loss(
     # 4) Optional AF3-style supervised structural fidelity.
     l_fid = l_judge.new_zeros(())
     if true_tanimoto is not None and judge_real.pred_tanimoto is not None:
-        if judge_real.exact_logit is not None:
-            l_fid = sum(structural_confidence_loss(judge_real, true_tanimoto, correct, judge_valid))
+        if judge_real.pred_exact_match is not None:
+            l_fid = confidence_loss(judge_real, true_tanimoto, correct, supervised=judge_valid)
         elif judge_valid.any():
             l_fid = F.smooth_l1_loss(judge_real.pred_tanimoto[judge_valid], true_tanimoto[judge_valid].float())
 

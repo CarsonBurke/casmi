@@ -60,7 +60,7 @@ def load_specworld(ckpt_path: Path, device: torch.device) -> tuple[SpecWorld, di
         n_adducts=int(state.get("n_adducts", 128)),
         physics_width=int(state.get("physics_width", 64)),
         use_fidelity_head=any(k.startswith("fidelity_head.") for k in state["model"]),
-        use_exact_confidence="exact_confidence.weight" in state["model"],
+        use_judge_confidence="judge.confidence.weight" in state["model"],
     )
     model.load_state_dict(state["model"], strict=True)
     model = model.to(device).eval()

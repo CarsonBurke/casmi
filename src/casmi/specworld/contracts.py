@@ -317,7 +317,6 @@ class JudgeOut:
     pred_exact_match: torch.Tensor | None = None
     pred_tanimoto_residual: torch.Tensor | None = None
     diff_valid: torch.Tensor | None = None
-    exact_logit: torch.Tensor | None = None
 
     def validate(self, B: int, K: int, T: int, *, atol: float = 1e-5) -> None:
         if self.spec_logits.shape != (B, K) or self.total_logits.shape != (B, K):

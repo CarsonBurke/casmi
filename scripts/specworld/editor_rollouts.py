@@ -31,8 +31,7 @@ from casmi.forward.refit import signed
 from casmi.specworld.contracts import EditProposal
 from casmi.specworld.data import check_unsealed
 from casmi.specworld.editor import score_proposals
-from casmi.specworld.judge import complex_judge_loss
-from casmi.specworld.model import structural_confidence_loss
+from casmi.specworld.judge import complex_judge_loss, confidence_loss
 from scripts.path_ion_full.audit import V4_CORPUS
 from scripts.specworld import train_editor as driver
 
@@ -224,21 +223,23 @@ def confidence_batch(model, inp, queries: Sequence, truth, proposal: EditProposa
         inp.spec, proposal, [q.formulas for q in queries], db, db_state, frontier.chemistry,
         mol_trunk=model.mol_trunk, physics=model.physics, judge=model.judge,
     )
-    out = model.with_confidence(joint.mol_state, inp.spec, joint.physics, joint.judge)
+    out = joint.judge
     # Supervise every admitted generated output. Keep DB rows in the score
     # normalizer and the comparative ranking objective.
     pad = db_available.shape[1]
     true_tan = nn.functional.pad(similarity, (pad, 0))
     true_exact = nn.functional.pad(exact, (pad, 0))
     generated_valid = nn.functional.pad(proposal.valid, (pad, 0)) & joint.batch.cand_valid
-    tan_loss, exact_loss = structural_confidence_loss(out, true_tan, true_exact, generated_valid)
+    # The export measures raw Morgan Tanimoto. A zero centrality baseline
+    # makes this the native head's residual target for this fit.
+    fit_confidence = confidence_loss(out, true_tan, true_exact, supervised=generated_valid)
     db_exact = torch.as_tensor(
         [[key == truth[i] for key in row] for i, row in enumerate(frontier.keys)],
         dtype=torch.bool, device=db_available.device,
     ) & unique_db
     correct = torch.cat((db_exact, exact & proposal.valid), dim=-1)
-    rank_loss = complex_judge_loss(out, correct)
-    return rank_loss, tan_loss, exact_loss
+    rank_loss = complex_judge_loss(out, correct, confidence_weight=0., confidence_swap_weight=0.)
+    return rank_loss, fit_confidence
 
 
 def fit_confidence(args, plan, device, scope) -> None:
@@ -259,9 +260,8 @@ def fit_confidence(args, plan, device, scope) -> None:
     backend = driver.open_backend(plan, device)
     model = backend.model
     model.eval().requires_grad_(False)
-    model.enable_exact_confidence()
-    for part in (model.judge, model.fidelity_head, model.exact_confidence):
-        part.train().requires_grad_(True)
+    model.enable_judge_confidence()
+    model.judge.train().requires_grad_(True)
     params = [p for p in model.parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr=args.lr, fused=True)
     table = pq.ParquetFile(table_path)
@@ -269,7 +269,7 @@ def fit_confidence(args, plan, device, scope) -> None:
         raise ValueError("no V4 generated offers to supervise")
     rng = np.random.default_rng(args.seed)
     groups = rng.permutation(table.num_row_groups)
-    score = torch.zeros(3, device=device)
+    score = torch.zeros(2, device=device)
     for step in range(args.steps):
         group = pl.from_arrow(table.read_row_group(int(groups[step % len(groups)])))
         queries, truth, proposal, keys, sim, exact = _restore_offers(group, known, blocked, device)
@@ -287,10 +287,11 @@ def fit_confidence(args, plan, device, scope) -> None:
         score += torch.stack([v.detach() for v in losses])
     out = check_unsealed(args.out)
     out.mkdir(parents=True, exist_ok=False)
-    metrics = dict(zip(("joint_rank", "tanimoto_mse", "exact_bce"), (score / args.steps).tolist(), strict=True))
+    metrics = dict(zip(("joint_rank", "confidence_morgan_mse_plus_exact_brier"),
+                       (score / args.steps).tolist(), strict=True))
     checkpoint = out / "confidence.pt"
     config = {"format": "casmi-specworld-confidence-v1", "steps": args.steps, "lr": args.lr, "seed": args.seed,
-              "v4": binding, "training_losses": metrics, "scope": scope.report()}
+              "v4": binding, "morgan_baseline": "zero", "training_losses": metrics, "scope": scope.report()}
     signature = receipt.receipt(plan.inputs | {"rollout_manifest": manifest_path, "offers": table_path}, config)
     base = torch.load(plan.inputs["joint"], map_location="cpu", weights_only=True)
     save_atomic(base | {"model": to_cpu(model.state_dict()), "confidence_run": signature}, checkpoint)
