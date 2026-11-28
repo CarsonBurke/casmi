@@ -45,6 +45,10 @@ def _key_order(key: str) -> bytes:
     return hashlib.blake2s(key.encode("ascii"), digest_size=8, person=b"spflowev").digest()
 
 
+def _panel_digest(panel: pl.DataFrame) -> str:
+    return hashlib.sha256(panel.rechunk().write_ipc(None).getbuffer()).hexdigest()
+
+
 def _select_panel(locked, count=PANEL_SIZE):
     """Reserve one per observed stratum and allocate remaining slots proportionally."""
     if locked["owner"].n_unique() != locked.height or locked["key"].n_unique() != locked.height:
@@ -195,6 +199,7 @@ def decode(args, scope):
     data = FlowData(graph_data=graph)
     store = LatentStore(args.latents, graph.binding)
     panel, gate_binding = _gate_panel(args.gate, graph)
+    panel_digest = _panel_digest(panel)
     positions = _bind_roles(panel, graph)
     arms, inputs = _load_models(args, data, store)
     inputs |= gate_binding
@@ -281,7 +286,7 @@ def decode(args, scope):
         "source": receipt.source_digests(), "inputs": inputs, "seed": SEED,
         "arms": {arm: {"draws": draws, "field_evaluations": steps, "decoder_evaluations": 1}
                  for arm, (_, draws, steps) in arms.items()},
-        "panel_digest": receipt.frame_digest(panel), "owners": row_count,
+        "panel_digest": panel_digest, "owners": row_count,
         "projection_budget_ms": args.projection_budget_ms,
         "outputs": {"roles": receipt.file_digest(role_path),
                     **{arm: receipt.file_digest(path) for arm, path in files.items()}},
@@ -340,7 +345,7 @@ def _read_bundle(args, graph, panel, gate_binding):
     path = check_unsealed(root / "decode.json")
     manifest = json.loads(path.read_text())
     if (manifest["format"] != FORMAT or manifest["graph_binding"] != graph.binding
-            or manifest["panel_digest"] != receipt.frame_digest(panel) or manifest["owners"] != panel.height
+            or manifest["panel_digest"] != _panel_digest(panel) or manifest["owners"] != panel.height
             or any(manifest["inputs"][key] != value for key, value in gate_binding.items())):
         raise ValueError("decode receipt references a different passed gate or locked panel")
     arms = list(ARMS)
