@@ -154,10 +154,11 @@ class Stage1(nn.Module):
 
 def fit(args):
     data_type, model_type = Stage1Data, Stage1
-    if args.arm == "v2":
-        from scripts.specworld.core_v2 import CompetitiveData, CompetitiveStage1
+    if args.arm != "v1":
+        from scripts.specworld.core_v2 import CompetitiveData, CompetitiveStage1, CosineCompetitiveStage1
 
-        data_type, model_type = CompetitiveData, CompetitiveStage1
+        data_type = CompetitiveData
+        model_type = CosineCompetitiveStage1 if args.arm == "v2b" else CompetitiveStage1
     data = data_type(args.max_scans, args.max_peaks)
     cfg = SpecWorldConfig()
     print(json.dumps({"fit_binding": data.binding, "config": asdict(cfg),
@@ -166,26 +167,29 @@ def fit(args):
     model = model_type(cfg, len(data.vocab), args.perm_weight).cuda()
     params = list(model.parameters())
     optimizer = torch.optim.AdamW(param_groups(params, model, .02), lr=args.lr, fused=True)
-    ema = EMA(params, .996) if args.mode == "train" else None
+    ema = EMA(params, .996) if args.mode == "train" and not args.probe else None
     objective = torch.compile(model, dynamic=True, fullgraph=True)
     budget = args.steps if args.mode == "train" else args.warm + args.measure
+    horizon = (args.schedule_steps or budget) if args.mode == "train" else budget
+    warmup = args.warmup_steps if args.warmup_steps is not None else max(1, int(horizon * .04))
     schedule = SimpleNamespace(lr=args.lr, min_lr_frac=.1)
     stream = batches_with_prefetch(iter(data.batches(args.batch_size, args.rivals, budget)))
     rows = []
     torch.cuda.reset_peak_memory_stats()
     started = time.perf_counter()
     begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    interval = 10 if args.mode == "train" and args.probe else 50
     for step, batch in enumerate(stream, start=1):
         wait = time.perf_counter()
         tensors = to_cuda(batch)
         for group in optimizer.param_groups:
-            group["lr"] = lr_at(step - 1, budget, max(1, int(budget * .04)), schedule)
+            group["lr"] = lr_at(step - 1, horizon, warmup, schedule)
         optimizer.zero_grad(set_to_none=True)
-        log = args.mode == "profile" or step % 50 == 0 or step == budget
+        log = args.mode == "profile" or step == 1 or step % interval == 0 or step == budget
         if log:
             begin.record()
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            loss, rank, anti = objective(*tensors)
+            loss, rank, anti, *details = objective(*tensors)
         torch._assert_async(torch.isfinite(loss), "nonfinite Stage 1 retrieval loss")
         loss.backward()
         grad = torch.nn.utils.clip_grad_norm_(params, 4., foreach=True)
@@ -199,15 +203,18 @@ def fit(args):
             peak_counts = batch[10].sum(-1)
             flops = encoder_flops(atom_counts.sum(), (atom_counts ** 2).sum(), cfg.d_model, cfg.mol_layers)
             flops += encoder_flops(peak_counts.sum(), (peak_counts ** 2).sum(), cfg.d_model, cfg.spec_layers)
-            slot_reads = 2 if args.arm == "v2" else 1
+            slot_reads = 1 if args.arm == "v1" else 2
             flops += slot_reads * 6 * cfg.d_slot * cfg.k_slots * batch[3].shape[1] * peak_counts.sum()
-            if args.arm == "v2":
+            if args.arm != "v1":
                 analog_atoms = atom_counts[batch[4]] * batch[-2]
                 flops += 6 * peak_counts @ analog_atoms.sum(-1) * (cfg.d_slot + cfg.d_model)
                 flops += 6 * cfg.d_model * (cfg.d_slot * peak_counts.sum()
                                             + (cfg.d_slot + cfg.d_model) * analog_atoms.sum())
             metrics = dict(zip(("loss", "rank", "anti", "grad_norm"),
                                torch.stack((loss, rank, anti, grad)).detach().tolist(), strict=True))
+            if details:
+                names = ("tau", "right_score_sd", "null_score_sd", "raw_phi_norm", "raw_psi_norm")
+                metrics.update(zip(names, details[0].tolist(), strict=True))
             row = {"step": step, "elapsed_s": time.perf_counter() - started,
                    "device_span_ms": begin.elapsed_time(end), "step_wall_ms": 1e3 * (time.perf_counter() - wait),
                    "measured_owner_graph_peak_flops": int(flops), **metrics}
@@ -215,7 +222,7 @@ def fit(args):
             print(json.dumps(row), flush=True)
     report = {"format": FORMAT, "arm": args.arm, "steps": budget, "fit_binding": data.binding, "config": asdict(cfg),
               "adduct_vocab": data.vocab, "max_scans": args.max_scans, "max_peaks": args.max_peaks,
-              "wall_s": time.perf_counter() - started, "torch_peak_bytes": torch.cuda.max_memory_allocated(),
+              "schedule_steps": horizon, "warmup_steps": warmup, "wall_s": time.perf_counter() - started, "torch_peak_bytes": torch.cuda.max_memory_allocated(),
               "metrics": rows}
     args.out.mkdir(parents=True, exist_ok=True)
     if ema is not None:
@@ -231,14 +238,17 @@ def main(argv=None):
         run = sub.add_parser(mode)
         run.add_argument("--out", type=Path, required=True)
         run.add_argument("--batch-size", type=int, default=12)
-        run.add_argument("--arm", choices=("v1", "v2"), default="v1")
+        run.add_argument("--arm", choices=("v1", "v2", "v2b"), default="v1")
         run.add_argument("--rivals", type=int)
         run.add_argument("--max-scans", type=int, default=4)
         run.add_argument("--max-peaks", type=int, default=96)
         run.add_argument("--lr", type=float, default=.0003)
         run.add_argument("--perm-weight", type=float)
+        run.add_argument("--warmup-steps", type=int)
         if mode == "train":
             run.add_argument("--steps", type=int, required=True)
+            run.add_argument("--probe", action="store_true", help="record learning measurements without saving an EMA")
+            run.add_argument("--schedule-steps", type=int, help="full fit horizon for a prefix diagnostic")
         else:
             run.add_argument("--warm", type=int, default=8)
             run.add_argument("--measure", type=int, default=24)
@@ -255,11 +265,18 @@ def main(argv=None):
         evaluate(args)
         return
     if args.rivals is None:
-        args.rivals = 16 if args.arm == "v2" else 15
+        args.rivals = 15 if args.arm == "v1" else 16
     if args.perm_weight is None:
-        args.perm_weight = .50 if args.arm == "v2" else .25
-    if args.arm == "v2" and args.rivals < 16:
-        parser.error("v2 requires at least 16 rivals per owner")
+        args.perm_weight = .25 if args.arm == "v1" else .50
+    if args.arm != "v1" and args.rivals < 16:
+        parser.error("competitive arms require at least 16 rivals per owner")
+    if args.arm == "v2b" and args.warmup_steps is None:
+        args.warmup_steps = 50
+    if args.warmup_steps is not None and args.warmup_steps < 1:
+        parser.error("--warmup-steps must be positive")
+    if (args.mode == "train" and args.schedule_steps is not None
+            and (not args.probe or args.schedule_steps < args.steps)):
+        parser.error("--schedule-steps applies to a probe and must cover its full prefix")
     if args.mode == "train" and args.steps < 1:
         parser.error("--steps must be positive")
     if args.mode == "profile" and min(args.warm, args.measure) < 1:

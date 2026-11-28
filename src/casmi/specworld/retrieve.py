@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import math
+
 import torch
+from torch import nn
 from torch.nn import functional as F
 
 from casmi.specworld.contracts import MolState, SpecAnalogState
@@ -14,6 +17,7 @@ def score_slots(
     slots: torch.Tensor,
     *,
     chunk_size: int = 512,
+    scale: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Score all candidate slots with bounded (B, chunk_size, slots, peaks) workspace.
 
@@ -33,9 +37,52 @@ def score_slots(
     scored = []
     for block in slots.split(chunk_size, dim=1):
         evidence = torch.bmm(block.flatten(1, 2).to(q.dtype), q).unflatten(1, (block.size(1), block.size(2)))
-        per_peak = evidence.float().logsumexp(dim=2)
+        evidence = evidence.float()
+        if scale is not None:
+            evidence = evidence * scale
+        per_peak = evidence.logsumexp(dim=2)
         scored.append((per_peak * weights[:, None, :]).sum(-1))
     return torch.cat(scored, dim=1)
+
+
+class CosineSlots(nn.Module):
+    """Length-invariant slot readout with a learned logit scale of at least two."""
+
+    def __init__(self, initial_scale: float = 16.0):
+        super().__init__()
+        if not math.isfinite(initial_scale) or initial_scale <= 2:
+            raise ValueError("the initial cosine scale must be finite and greater than two")
+        # Inverse softplus keeps the floor differentiable during training.
+        extra = initial_scale - 2
+        self.raw_scale = nn.Parameter(torch.tensor(extra + math.log(-math.expm1(-extra))))
+
+    def scale(self) -> torch.Tensor:
+        return 2 + F.softplus(self.raw_scale.float())
+
+    @staticmethod
+    def unit(x: torch.Tensor) -> torch.Tensor:
+        return F.normalize(x.float(), dim=-1, eps=1e-6).to(x.dtype)
+
+
+def masked_score_variance(scores: torch.Tensor, valid: torch.Tensor) -> torch.Tensor:
+    """Float32 population variance on the active columns of each query."""
+    x = scores.float()
+    count = valid.sum(-1, keepdim=True).clamp_min(1)
+    mean = x.masked_fill(~valid, 0).sum(-1, keepdim=True) / count
+    centered = (x - mean).masked_fill(~valid, 0)
+    return (centered.square().sum(-1, keepdim=True) / count).squeeze(-1)
+
+
+def relative_null_penalty(right, wrong, safe):
+    """Suppress null-score spread relative to a detached right-view reference."""
+    if right.shape != wrong.shape or right.shape != safe.shape:
+        raise ValueError("right scores, null scores and mask must align")
+    real_var = masked_score_variance(right.detach(), safe)
+    null_var = masked_score_variance(wrong, safe)
+    active = safe.sum(-1) >= 2
+    row = torch.log1p(null_var / real_var.clamp_min(.25))
+    penalty = torch.where(active, row, 0).sum() / active.sum().clamp_min(1)
+    return penalty, real_var, null_var
 
 
 def peak_weights(spec: SpecAnalogState) -> torch.Tensor:

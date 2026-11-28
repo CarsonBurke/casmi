@@ -155,15 +155,24 @@ class Scorer:
         self.cfg = SpecWorldConfig(**payload["config"])
         self.vocab = payload["adduct_vocab"]
         self.max_scans, self.max_peaks = payload["max_scans"], payload["max_peaks"]
-        model = Stage1(self.cfg, len(self.vocab), 0).cuda().eval()
+        model_type = Stage1
+        if payload.get("arm") == "v2b":
+            from scripts.specworld.core_v2 import CosineCompetitiveStage1
+
+            model_type = CosineCompetitiveStage1
+        model = model_type(self.cfg, len(self.vocab), 0).cuda().eval()
         model.load_state_dict(payload["model"], strict=True)
+        cosine = getattr(model, "cosine", None)
+        self.scale = cosine.scale() if cosine is not None else None
         def encode(atom, bond, mask):
             state = model.mol(molecule_batch(atom, bond, mask, self.cfg))
-            return state.psi_slots.half()
+            slots = state.psi_slots if cosine is None else cosine.unit(state.psi_slots)
+            return slots.half()
 
         def spectrum(*arrays):
             state = model.spec(SpecAnalogBatch(*arrays))
-            return state.phi_query, peak_weights(state)
+            phi = state.phi_query if cosine is None else cosine.unit(state.phi_query)
+            return phi, peak_weights(state)
 
         def encode_atoms(atom, bond, mask):
             return model.mol(molecule_batch(atom, bond, mask, self.cfg)).h_atom[0].bfloat16()
@@ -172,6 +181,9 @@ class Scorer:
         self.encode_atoms = torch.compile(encode_atoms, dynamic=True, fullgraph=True)
         self.analogs = None
         self.spectrum = torch.compile(spectrum, dynamic=True, fullgraph=True)
+
+    def score(self, phi, weights, slots, *, chunk_size=512):
+        return score_slots(phi, weights, slots, chunk_size=chunk_size, scale=self.scale)
 
     def cache_analogs(self, analogs):
         rows = np.unique([r for lane in analogs.lanes.values() for pairs in lane.values() for r, _ in pairs])
@@ -285,10 +297,10 @@ def full_read(model, catalogue, sources, requests):
                     [(bag["panel"], bag["qid"]) for bag in tile], paired_no_analog=compare,
                 )
                 shared = slots.expand(len(tile), -1, -1, -1)
-                scores = score_slots(phi, weights, shared, chunk_size=2048).cpu().numpy()
+                scores = model.score(phi, weights, shared, chunk_size=2048).cpu().numpy()
                 if control:
                     bare = scores if control[0] is phi else (
-                        score_slots(control[0], weights, shared, chunk_size=2048).cpu().numpy()
+                        model.score(control[0], weights, shared, chunk_size=2048).cpu().numpy()
                     )
                 for i, (bag, row) in enumerate(zip(tile, scores, strict=True)):
                     truth_row = bag["truth_row"]
@@ -345,7 +357,7 @@ def fixed_scores(model, panel, *acquisitions):
         identity = group.select(PHYSICAL)
         for lane, (name, store, scans) in enumerate(views):
             phi, weights = model.query(store, [scans[bag]], [(name, group["qid"][0])])
-            score = score_slots(phi, weights, selected)[0].cpu().numpy()
+            score = model.score(phi, weights, selected)[0].cpu().numpy()
             parts[lane].append(identity.with_columns(score=pl.Series(score), ll=pl.Series(score)))
     return tuple(pl.concat(lane) for lane in parts)
 
@@ -391,7 +403,7 @@ def evaluate(args):
     if payload.get("format") != FORMAT:
         raise ValueError("checkpoint format does not match signed SpecWorld Stage 1")
     model = Scorer(payload)
-    analog_panels = {} if payload.get("arm") == "v2" else None
+    analog_panels = {} if payload.get("arm") in {"v2", "v2b"} else None
     sources, requests = load_roster(inputs, analog_panels)
     catalogue = Catalogue(inputs)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -435,6 +447,7 @@ def evaluate(args):
     report = {
         "format": FORMAT, "arm": payload.get("arm", "v1"),
         "analog_coverage": model.analogs.binding if model.analogs is not None else None,
+        "cosine_scale": float(model.scale) if model.scale is not None else None,
         "scope": "whole catalogue within the signed true formula",
         "fixed_np500_k64": readouts, "median_rho": median, "rho_query_count": rho.height,
         "rho_scope": "Both acquisitions on the fixed right-hand K64 drawing roster",

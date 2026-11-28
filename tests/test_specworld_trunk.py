@@ -230,3 +230,39 @@ def test_v2_analog_objective_feeds_both_trunks():
     assert model.mol.atom_proj.weight.grad.abs().sum() > 0
     assert model.spec.analog_key_value.weight.grad.abs().sum() > 0
     assert model.spec.shift_proj.weight.grad.abs().sum() > 0
+
+
+def test_scaled_cosine_scores_are_radially_invariant_and_match_cached_slots():
+    from casmi.specworld.retrieve import CosineSlots
+
+    readout = CosineSlots(initial_scale=8.)
+    phi = torch.randn(1, 3, 8)
+    psi = torch.randn(1, 4, 2, 8)
+    weight = torch.full((1, 3), 1 / 3)
+    scale = readout.scale()
+    ref = (torch.einsum("bpd,bksd->bksp", readout.unit(phi), readout.unit(psi)) * scale).logsumexp(2).mean(-1)
+    actual = score_slots(readout.unit(phi * 0.1), weight, readout.unit(psi * 30), scale=scale, chunk_size=2)
+    cached = score_slots(readout.unit(phi), weight, readout.unit(psi).half(), scale=scale, chunk_size=1)
+    torch.testing.assert_close(actual, ref)
+    torch.testing.assert_close(cached, ref, atol=.002, rtol=.001)
+    actual.mean().backward()
+    assert readout.raw_scale.grad.abs() > 0
+    with torch.no_grad():
+        readout.raw_scale.fill_(-100)
+    assert readout.scale() >= 2
+
+
+def test_relative_null_variance_detaches_reference_and_masks_padded_scores():
+    from casmi.specworld.retrieve import relative_null_penalty
+
+    right = torch.tensor([[3., 1., -torch.inf], [0., 0., -torch.inf]], requires_grad=True)
+    wrong = torch.tensor([[2., 1., -torch.inf], [.5, 0., -torch.inf]], requires_grad=True)
+    mask = torch.tensor([[True, True, False], [True, True, False]])
+    penalty, rv, nv = relative_null_penalty(right, wrong, mask)
+    torch.testing.assert_close(rv, torch.tensor([1., 0.]))
+    torch.testing.assert_close(nv, torch.tensor([.25, .0625]))
+    assert penalty.item() == pytest.approx(torch.log1p(torch.tensor(.25)).item())
+    penalty.backward()
+    assert right.grad is None
+    assert torch.isfinite(wrong.grad).all()
+    assert wrong.grad[:, 2].count_nonzero() == 0

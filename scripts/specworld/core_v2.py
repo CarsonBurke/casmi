@@ -5,12 +5,19 @@ from __future__ import annotations
 import numpy as np
 import torch
 from scipy.optimize import linear_sum_assignment
+from torch.nn import functional as F
 
 from casmi.chem import formula_mass, parse_formula
 from casmi.forward.data import N_BOND_CODES
 from casmi.neuralms.data import collate_graphs
 from casmi.specworld.contracts import SpecAnalogBatch
-from casmi.specworld.retrieve import peak_weights, retrieval_loss, score_slots
+from casmi.specworld.retrieve import (
+    CosineSlots,
+    peak_weights,
+    relative_null_penalty,
+    retrieval_loss,
+    score_slots,
+)
 from scripts.neuralms.fitdata import SEED
 from scripts.specworld.analog_stage1 import FitAnalogs
 from scripts.specworld.train_stage1 import Stage1, Stage1Data, molecule_batch, spectrum_arrays
@@ -133,20 +140,47 @@ class CompetitiveData(Stage1Data):
 class CompetitiveStage1(Stage1):
     """Encode each query, donor graph and rival once, then cross the retrieval roles."""
 
-    def forward(self, atom, bond, atom_mask, candidate, analog, donor, safe, *inputs):
+    def encode_roles(self, atom, bond, atom_mask, candidate, analog, *inputs):
         mol = self.mol(molecule_batch(atom, bond, atom_mask, self.cfg))
         *spectra, adduct = inputs
         spec = SpecAnalogBatch(*spectra, analog_h_atom=mol.h_atom[0, analog],
                                analog_atom_mask=mol.atom_mask[0, analog], analog_adduct=adduct)
         views = self.spec(spec)
-        slots = mol.psi_slots[0, candidate]
-        weights = peak_weights(views)
-        right = score_slots(views.phi_query, weights, slots)
-        wrong = score_slots(views.phi_query[donor], weights[donor], slots)
+        return views.phi_query, views.peak_valid, peak_weights(views), mol.psi_slots[0, candidate]
+
+    def forward(self, atom, bond, atom_mask, candidate, analog, donor, safe, *inputs):
+        phi, _, weights, slots = self.encode_roles(atom, bond, atom_mask, candidate, analog, *inputs)
+        right = score_slots(phi, weights, slots)
+        wrong = score_slots(phi[donor], weights[donor], slots)
         truth = torch.zeros(len(candidate), dtype=torch.long, device=atom.device)
         loss, rank, flat = retrieval_loss(right, truth, wrong, safe, perm_weight=self.perm_weight)
         prior = null_rank_penalty(right, wrong, safe)
         return loss + self.perm_weight * prior, rank, flat + prior
+
+
+class CosineCompetitiveStage1(CompetitiveStage1):
+    """Score unit directions while keeping the signed competitive and null roles fixed."""
+
+    def __init__(self, cfg, n_adducts, perm_weight):
+        super().__init__(cfg, n_adducts, perm_weight)
+        self.cosine = CosineSlots()
+
+    def forward(self, atom, bond, atom_mask, candidate, analog, donor, safe, *inputs):
+        raw_phi, peak_valid, weights, raw_slots = self.encode_roles(atom, bond, atom_mask, candidate, analog, *inputs)
+        phi, slots = self.cosine.unit(raw_phi), self.cosine.unit(raw_slots)
+        scale = self.cosine.scale()
+        right = score_slots(phi, weights, slots, scale=scale)
+        wrong = score_slots(phi[donor], weights[donor], slots, scale=scale)
+        truth = torch.zeros(len(candidate), dtype=torch.long, device=atom.device)
+        rank = F.cross_entropy(right, truth)
+        anti, right_var, null_var = relative_null_penalty(right, wrong, safe)
+        raw_phi_norm = raw_phi.detach().float().norm(dim=-1).masked_fill(~peak_valid, 0)
+        diagnostics = torch.stack((
+            scale, right_var.mean().sqrt(), null_var.mean().sqrt(),
+            raw_phi_norm.sum() / peak_valid.sum().clamp_min(1),
+            raw_slots.detach().float().norm(dim=-1).mean(),
+        )).detach()
+        return rank + self.perm_weight * anti, rank, anti, diagnostics
 
 
 def null_rank_penalty(right, wrong, safe):
