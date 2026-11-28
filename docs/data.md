@@ -5039,3 +5039,10 @@ exact-formula slates, reciprocal wrong views, V4 donors and independent
 null scans. The update profiler consumes fixed mass responses and
 shared geometry from these tiles. Two JSON receipts describe captured
 timing and finite updates at zero V4 epochs. [Fold-0 engineering record](experiments/2026-11-28_specworld_analog-delta-fit.md).
+
+`data/tmp/specreader_analog_20261128/fold0-shared-edits-debug/`
+contains 1.27 MB of fold-0 development tiles and their receipt.
+`scripts.specworld.profile_analog_delta prepare-shared-shard` reads
+the ranker-union edit partition and packs 64 truths and 192 edits.
+The development role authorizes an adapter check with zero updates.
+[Engineering record](experiments/2026-11-28_specworld_analog-delta-fit.md).

@@ -139,24 +139,31 @@ def prep(out, owners_per_tile):
     return result | {"format": FORMAT, "slots": route_proof, "code": receipt.source_digests()}
 
 
-def shared_shard(out, roster, fold, first, stop, owners_per_tile):
-    """Consume one contiguous shard of the four-fold producer release."""
+def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development=False):
+    """Consume a signed shard of the shared release or a fold-0 development source."""
     from scripts.specworld.fragment_reader_roster import open_fold
 
     inputs = Inputs()
     roster_manifest = inputs.bind(roster / "manifest.json")
-    release = read(roster_manifest)
-    if (release["format"] != ROSTER_FORMAT or release["owners"] != 240_400
-            or [part["fold"] for part in release["parts"]] != list(range(4))
-            or any(set(part["sources"]) != {"catalogue", "writer", "edits"} for part in release["parts"])):
-        raise ValueError("analog fit geometry requires all three signed sources and all four V4 folds")
-    part = release["parts"][fold]
-    subdir = check_unsealed(roster / part["path"])
-    manifest = read(inputs.bind(subdir / "manifest.json", part["manifest"]))
-    if (manifest["fold"] != fold or manifest["owners"] != part["owners"]
-            or manifest["sources"] != part["sources"] or not 0 <= first < stop <= manifest["owners"]):
+    publication = read(roster_manifest)
+    if development:
+        # A producer may publish a development partition before the
+        # aggregate ledger exists. Its role cannot be used for a real fit.
+        subdir, manifest = roster, publication
+    else:
+        if (publication["format"] != ROSTER_FORMAT or publication["owners"] != 240_400
+                or [part["fold"] for part in publication.get("parts", [])] != list(range(4))
+                or any(set(part["sources"]) != {"catalogue", "writer", "edits"}
+                       for part in publication["parts"])):
+            raise ValueError("analog fit geometry requires all three signed sources and all four V4 folds")
+        part = publication["parts"][fold]
+        subdir = check_unsealed(roster / part["path"])
+        manifest = read(inputs.bind(subdir / "manifest.json", part["manifest"]))
+        if manifest["owners"] != part["owners"] or manifest["sources"] != part["sources"]:
+            raise ValueError("partition differs from the signed aggregate release")
+    if manifest["fold"] != fold or not 0 <= first < stop <= manifest["owners"]:
         raise ValueError("invalid shard of the signed fit roster")
-    checked = open_fold(DATA, subdir, fold)
+    checked = open_fold(DATA, subdir, fold, development=development)
     addresses = checked.owners
     source = open_signed_fit(read_peak_features=False)
     slots, physical, route_proof = signed_slots(source, inputs, fold)
@@ -182,16 +189,19 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile):
     route = physical.slice(first, stop - first).select("qid", condition_scan=pl.col("spectra").list.first())
     route = route.join(slots.select("qid", "condition_scan", "swap_qid", "peak_scan"),
                        on=["qid", "condition_scan"], how="left", validate="1:1")
-    store = IsomerStore(unmasked=True)
     # All source rows are keyed by SMILES. Only rows whose spelling matches
     # the catalogue are eligible to use its direct cached fingerprint.
-    digest = str((store.path / "meta.json").resolve())
-    inputs.bind(store.path / "meta.json", manifest["inputs"][digest])
     rows = negatives["isomer_row"].drop_nulls().unique().to_numpy()
+    store = None
+    if len(rows):
+        store = IsomerStore(unmasked=True)
+        marker = store.path / "meta.json"
+        inputs.bind(marker, manifest["inputs"][str(marker.resolve())])
     width = int(own["negative_count"].max()) + 1
     stage = pack_geometry(out, source, route, candidates, native, store, rows, inputs,
                           fold=fold, owners_per_tile=owners_per_tile, candidate_width=width)
-    return stage | {"format": GEOMETRY_FORMAT, "slots": route_proof, "code": receipt.source_digests(),
+    return stage | {"format": FORMAT if development else GEOMETRY_FORMAT,
+                    "slots": route_proof, "code": receipt.source_digests(), "pools": sorted(manifest["sources"]),
                     "fold": fold, "first": first, "stop": stop, "roster": receipt.file_digest(roster_manifest),
                     "checked_roster": checked.binding}
 
@@ -219,7 +229,8 @@ def pack_geometry(out, source, route, candidates, native, store, isomer_rows, in
     candidates = (candidates.join(owners.select("owner", key="metric_key"), on="key", how="left", validate="m:1")
                   .with_columns(pl.col("owner").cast(pl.Int32).fill_null(-1)))
     names = candidates["smiles"].unique().sort()
-    fps = dict(zip(store.smiles(isomer_rows), store.fp[isomer_rows], strict=True))
+    fps = (dict(zip(store.smiles(isomer_rows), store.fp[isomer_rows], strict=True))
+           if store is not None else {})
     missing = names.filter(~names.is_in(pl.Series(list(fps), dtype=pl.String).implode()))
     if len(missing):
         cache = morgan_cache()
@@ -418,7 +429,10 @@ def profile(root, out, updates, debug_updates):
     params = list(model.parameters())
     optimizer = torch.optim.AdamW(params, lr=0., weight_decay=0., capturable=True, fused=True)
     ema = EMA(params, .99)
-    objective = compiled(lambda x: analog_objective(model, x, shape.owners, (6, 0, 0)),
+    pools = spec.get("pools", ["catalogue"])
+    quotas = tuple(min(shape.candidates, n) if pool in pools else 0
+                   for pool, n in (("catalogue", 6), ("writer", 3), ("edits", 3)))
+    objective = compiled(lambda x: analog_objective(model, x, shape.owners, quotas),
                          variants=1, fullgraph=True, dynamic=False)
     metrics = torch.zeros(3, device=device)
     run = BucketStep(StaticBatch(shape, device), objective, optimizer, metrics, clip=1., ema=ema)
@@ -473,6 +487,7 @@ def main():
     shared.add_argument("--first", type=int, required=True)
     shared.add_argument("--stop", type=int, required=True)
     shared.add_argument("--owners-per-tile", type=int, default=128)
+    shared.add_argument("--development", action="store_true", help="read one sealed fold-0 source partition")
     run = parsers.add_parser("profile")
     run.add_argument("source", type=Path)
     run.add_argument("out", type=Path)
@@ -496,7 +511,7 @@ def main():
                 result = prep(stage, args.owners_per_tile)
             else:
                 result = shared_shard(stage, check_unsealed(args.roster), args.fold, args.first,
-                                      args.stop, args.owners_per_tile)
+                                      args.stop, args.owners_per_tile, development=args.development)
             receipt.write(stage / "manifest.json", result | {"usage": scope.report()})
             stage.rename(out)
     else:
