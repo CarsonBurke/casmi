@@ -35,6 +35,24 @@ truth columns. The guarded W1 donor projection is
 `w1-wide-stage2/` contains the signed timing receipt and 204,728
 scored rows (17.3 MB Parquet). [Runtime experiment](experiments/2026-11-28_kaggle_wide-slate-runtime.md)
 
+`runtime/t4-private/` contains the private two-T4 benchmark inputs
+and receipts. `dataset/wide-fixture.tar.zst` (519 MiB) contains the
+counted W1 pack, signed donor arrays, drawings and archived Stage 2
+scores. `dataset/wide-source.tar.gz` is a Git archive from the replay
+branch (2.8 MiB). The private fixture mount expands that source tree.
+`extras/build_notebook.py` signs the fixture and source files and
+packages the driver with the existing pinned runtime bootstrap.
+`kernel/` is the notebook source and metadata. The notebook reads
+the raw W1 scans from the existing `casmi-assets` mount. It verifies
+and times two count-balanced query shards and compares their keyed
+output with the archived local tape.
+
+`runtime/t4-private/parity-dataset/h1-matched-fixture.tar.zst`
+(90 MiB) packages the original H1 counted graph table, acquired
+scans, signed donors and the existing 24-query parity roster. The
+same-hardware benchmark arms read the same fixture with separate
+archived and current source roots. All packed truth flags are false.
+
 ## SpecWorld supervised generator
 
 `data/tmp/specworld_generator_20261127/prepared/` (1.7 MiB) is the per-query action ledger built by
