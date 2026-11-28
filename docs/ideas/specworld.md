@@ -73,3 +73,9 @@ Failure locus: objective. Full supervision coverage did not prevent near-uniform
 [Core v2b](../experiments/2026-11-27_specworld_core-v2b.md) used unit slot/query directions, learned tau and detached relative-null variance on the v2 roles. Its final-100 median ranking CE was 2.81125 against the 1.80 gate and 2.83321 uniform reference. Raw vector norms grew while tau stayed near 16 and both score spreads remained below .08 in the final-window medians. The full fit and held read were withheld.
 
 Failure locus: objective. Removing raw norm shrinkage from retrieval scoring did not yield strong learned preference in the signed K17 diagnostic.
+
+### 2026-11-27: Core v2c covariance-only learning gate
+
+[Core v2c](../experiments/2026-11-27_specworld_core-v2c.md) replaced v2b's variance ratio with squared correlation on the same signed K17 prefix. At 500 steps, final-window median ranking CE reached 2.76448 and right-score SD .21239, missing the 1.80 and .50 gates. The covariance term passed the radial scale check. The full fit and held read were withheld.
+
+Failure locus: objective. Removing the incentive to shrink null-score amplitude increased the observed score spread, with limited rank learning on this prefix.

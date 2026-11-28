@@ -233,7 +233,9 @@ class Scorer:
         self.encode = torch.compile(encode, dynamic=True, fullgraph=True)
         self.encode_atoms = torch.compile(encode_atoms, dynamic=True, fullgraph=True)
         self.analogs = None
-        self.spectrum = torch.compile(spectrum, dynamic=True, fullgraph=True)
+        # The joint read interleaves optional donor inputs and many small acquisition
+        # shapes. Keep those calls eager while compiling the catalogue hot path.
+        self.spectrum = spectrum if self.shortest_path else torch.compile(spectrum, dynamic=True, fullgraph=True)
 
     def score(self, phi, weights, slots, *, chunk_size=512):
         return score_slots(phi, weights, slots, chunk_size=chunk_size, scale=self.scale)

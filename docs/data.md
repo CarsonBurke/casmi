@@ -4131,3 +4131,7 @@ scores, exact-only and hybrid reads, and the .095 swap gate.
 ### SpecWorld Core v2b learning gate
 
 `data/tmp/specworld_core_v2b_20261127/` (36 KiB before resource and checksum receipts) retains `probe/train.json`, the signed V4 binding and logged score-spread, vector-norm and ranking diagnostics for 500 actual fit updates. `scripts.specworld.train_stage1 --arm v2b --probe` built the report. The failed gate produced no EMA or held score arrays. [Record](experiments/2026-11-27_specworld_core-v2b.md)
+
+### SpecWorld Core v2c covariance-only learning gate
+
+`data/tmp/specworld_core_v2c_20261127/` contains the signed 500-update `probe/train.json` (33 KiB), usage receipt and digests. The report records role binding, ranking CE, right and null score spread, and covariance diagnostics from `scripts.specworld.train_stage1 --arm v2c --probe`. The failed gate produced no EMA or held tape. [Record](experiments/2026-11-27_specworld_core-v2c.md)
