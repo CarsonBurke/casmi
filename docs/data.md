@@ -4823,3 +4823,12 @@ and blind native candidate sources. `fit_union_incumbent_plus`
 reads W1 for matched family-OOF fits. `read_union_incumbent_transfer`
 uses the separately fit all-W1 predictors and held shelf receipts.
 [Incumbent-plus experiment](experiments/2026-11-28_ranker-union_incumbent-plus.md).
+
+`data/tmp/ranker_union_20261128/reduced-legacy-v7-physics/held-right/`
+contains the 32,176-key H1 and 392,045-key W1 held unions with
+selected drawing IDs, source ranks, and exact Physics-v5 scores.
+`scripts.specworld.build_union_reduced_held` binds the two historic
+legacy archives and first-legacy-formula V7 nominations. The H1 and
+W1 tables occupy 1.2 and 15 MiB. `read_fixed.py` in their experiment
+scratch reads the fixed Physics control with signed panel weights.
+[Reduced union experiment](experiments/2026-11-28_ranker-union_reduced-legacy-v7-physics.md).

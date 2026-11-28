@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ranker-union
 arm: reduced-legacy-v7-physics
-status: planned
-result: unknown
+status: running
+result: "H1 legacy K128→union recall .81818→.91558 (+.09740 [.04667,.15287]); W1 chemistry .82605→.87013 (+.04408 [.02510,.06811]). Fixed Physics ordering nearly flat vs Physics on old support. Fresh legacy OOF outstanding."
 topics: neural-ranker, inverse, shortlist, retrieval-recall, shortcut-leakage, eval-protocol
 parent: 2026-11-28_ranker-union_producer-crossfit.md
 scratch: data/tmp/ranker_union_20261128/reduced-legacy-v7-physics/
@@ -53,3 +53,63 @@ replay or ranker fit. The older window census estimated 15.16B
 drawing/scan positions before library or guided roles. That
 number is a geometry proxy and the archived 92.5 GPU-hour
 projection is specific to the old scorer path.
+
+### 2026-11-28 · Fixed-score held control before the fit
+
+Score the exact signed held union by its existing Physics-v5
+likelihood alone. Compare with Physics restricted to the original
+legacy keys and with the original archived ordering on those keys.
+Use all 154 H1 and 1,713 donor-disjoint W1 queries, including misses.
+Report ordinary, board-class and chemistry-weighted W1 scores, with
+5,000 paired family resamples and proposal and ranking terms.
+Predict some positive proposal MRR on H1 and weaker W1 transfer.
+This control measures the input evidence and gives a target for the
+eventual learned fit. Use only the signed new held projection and
+existing board weights. Budget 4–18 CPU-s with 2 CPU-s I/O/score floor,
+under 1.2 GiB anonymous, two CPUs, 2 GiB cap and 65 wall seconds.
+
+### 2026-11-28 · Exact held projection and fixed Physics result
+
+CPU 29015 stopped at the W1 receipt because the expected hash was
+transcribed incorrectly. CPU 29016 verified the original file's
+unchanged hash and sealed both panels. There are 32,176 H1 and
+392,045 W1 union keys. The shared legacy/V7 keys number 1,350 and
+19,394, with exact literal winners on 1,299 and 19,021. W1 retains
+all 301 independently generated C3 truth offers on this K128
+archive. The projection used 1.64 scoped CPU-s and 1.06 GiB anon.
+
+| Held recall | Archived legacy K128 | Union | Paired change, 95% CI |
+| --- | ---: | ---: | ---: |
+| H1 | .81818 | .91558 | +.09740 [.04667,.15287] |
+| W1 donor-disjoint | .69060 | .71629 | +.02569 [.01864,.03330] |
+| W1 board class mix | .71185 | .74314 | +.03129 [.02039,.04428] |
+| W1 chemistry-weighted | .82605 | .87013 | +.04408 [.02510,.06811] |
+
+CPU 29017 used 1.70 scoped CPU-s and .83 GiB anon. Raw Physics
+on H1 gives .17935 MRR on the union against .18006 on the old
+shelf, paired delta −.00071 [−.00440,.00295]. The proposal term
+is +.00159 and shared ranking −.00230. The archived H1 order
+scores .16450. On W1 chemistry Physics gives .21046 against
+.21021 on the old shelf, paired delta +.00025 [−.00145,.00214].
+The proposal term is +.00186 and shared ranking −.00161. Its
+archived legacy order scores .39043. The W1 plain and board-class
+union Physics MRR values are .28521 and .27115.
+
+Physics on the V7-only K128 H1 drawings scores .50376. On the
+1,299 exact H1 drawing overlaps, the two Physics tapes have a
+.00784 median absolute log-likelihood difference and .999999
+correlation. Restricting the union to the same first formula
+yields .17938 with 138 truths. The competing legacy drawings
+within that formula are sufficient to erase the apparent advantage
+of the V7-only score. This is a same-physics fixed-source read.
+It motivates training against actual union rivals.
+
+Fresh V7 and Physics-v5 checkpoints exist on all four V4
+complements. The signed first-formula legacy archive and these
+held spectra supply no admissible fresh legacy training slate.
+No set ranker was fitted. The existing V7-only nomination can be
+reused when that source qualifies. H2 stayed sealed.
+
+[Held receipt](../../data/tmp/ranker_union_20261128/reduced-legacy-v7-physics/held-right/manifest.json) ·
+[Fixed Physics read](../../data/tmp/ranker_union_20261128/reduced-legacy-v7-physics/fixed-physics-read.json) ·
+[First-formula control](../../data/tmp/ranker_union_20261128/reduced-legacy-v7-physics/h1-formula-diagnostic.json).
