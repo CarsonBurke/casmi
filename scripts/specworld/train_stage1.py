@@ -1,0 +1,252 @@
+"""Fit/profile SpecWorld retrieval against the signed V4 measured training roles.
+
+    python -m scripts.specworld.train_stage1 profile --out PATH
+    python -m scripts.specworld.train_stage1 train --steps N --out PATH
+    python -m scripts.specworld.train_stage1 eval --checkpoint PATH --out PATH
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import time
+from dataclasses import asdict
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import torch
+from torch import nn
+
+from casmi import usage
+from casmi.checkpoint import save_atomic
+from casmi.cuda_graph import use_expandable_segments
+from casmi.forward.data import N_BOND_CODES
+from casmi.neuralms.data import collate_graphs
+from casmi.specworld.contracts import MolBatch, SpecAnalogBatch, SpecWorldConfig
+from casmi.specworld.retrieve import retrieval_loss, score_slots
+from casmi.specworld.trunk import MolTrunk, SpecAnalogTrunk
+from casmi.training import EMA, lr_at, param_groups
+from scripts.neuralms.fitdata import SEED, FitData
+from scripts.neuralms.train import batches_with_prefetch, encoder_flops
+
+FORMAT = "casmi-specworld-stage1-v1"
+
+
+def spectrum_arrays(store, scans, vocab, *, max_scans, max_peaks):
+    """Build one row per multi-scan view from frozen raw acquisitions."""
+    scans = [list(ids)[:max_scans] for ids in scans]
+    b = len(scans)
+    width = max(1, max(map(len, scans)))
+    counts = [
+        sum(min(int(store.peak_off[s + 1] - store.peak_off[s]), max_peaks) for s in ids)
+        for ids in scans
+    ]
+    p = max(16, ((max(counts) + 15) // 16) * 16)
+    mz = np.zeros((b, p), np.float64)
+    weight = np.zeros((b, p), np.float32)
+    scan_id = np.zeros((b, p), np.int64)
+    valid = np.zeros((b, p), bool)
+    adduct = np.full((b, width), -1, np.int64)
+    ce = np.full((b, width, 3), np.nan, np.float32)
+    pmz = np.zeros((b, width), np.float64)
+    polarity = np.zeros((b, width), np.int64)
+    mapping = np.asarray([vocab.get(name, -1) for name in store.adducts.names])
+    if len(mapping) == 0:
+        raise ValueError("raw store requires an adduct vocabulary")
+    for i, ids in enumerate(scans):
+        pos = 0
+        for j, sid in enumerate(ids):
+            if not 0 <= sid < len(store):
+                raise ValueError(f"unknown raw scan {sid}")
+            mass, intensity = store.peaks(sid)
+            good = np.isfinite(mass) & np.isfinite(intensity) & (mass > 0) & (intensity > 0)
+            mass, intensity = mass[good], intensity[good]
+            if len(mass) > max_peaks:
+                take = np.argpartition(intensity, -max_peaks)[-max_peaks:]
+                mass, intensity = mass[take], intensity[take]
+            stop = pos + len(mass)
+            w = np.sqrt(intensity)
+            if len(w):
+                mz[i, pos:stop] = mass
+                weight[i, pos:stop] = w / w.sum()
+                scan_id[i, pos:stop] = j
+                valid[i, pos:stop] = True
+            aid = store.adduct_id[sid]
+            if aid >= 0:
+                adduct[i, j] = mapping[aid]
+                polarity[i, j] = np.sign(store.adducts.charge[aid])
+            ce[i, j] = store.ce[sid, :3]
+            raw_pmz = store.precursor_mz[sid]
+            pmz[i, j] = raw_pmz if np.isfinite(raw_pmz) else 0.
+            pos = stop
+    return mz, weight, scan_id, valid, adduct, ce, pmz, polarity
+
+
+def to_cuda(arrays):
+    return tuple(torch.from_numpy(x).pin_memory().to("cuda", non_blocking=True) for x in arrays)
+
+
+def molecule_batch(atom, bond, valid, cfg):
+    count, a, _ = atom.shape
+    any_atom = valid.any(-1)[None, :]
+    return MolBatch(
+        atom.float().unsqueeze(0), valid.unsqueeze(0), bond.long().unsqueeze(0),
+        torch.zeros((1, count, a, cfg.wl_radii), dtype=torch.long, device=atom.device),
+        any_atom, torch.where(any_atom, 0, -1),
+    )
+
+
+class Stage1Data(FitData):
+    """Reuse the V4 role audit and size-aware graph scheduling, with multi-scan views."""
+
+    def __init__(self, max_scans, max_peaks):
+        super().__init__()
+        self.vocab = {name: i for i, name in enumerate(self.raw.adducts.names)}
+        self.max_scans, self.max_peaks = max_scans, max_peaks
+
+    def _owner_scans(self, sid):
+        owner = self.scan_member[sid]
+        start, count = int(self.scan_starts[owner]), int(self.scan_counts[owner])
+        # The matched primary belongs first. Remaining scans are from that
+        # same signed owner, so the swap never imports another identity.
+        others = self.scans[start:start + count]
+        return [sid, *others[others != sid][:self.max_scans - 1].tolist()]
+
+    def _collate(self, rows, scans, rank_valid, wrong_valid):
+        graph_rows, inverse = np.unique(rows, return_inverse=True)
+        atoms, bond, atom_mask = collate_graphs([self.graphs.graph(row) for row in graph_rows], align=16)
+        # The catalogue's shared graph store carries direct bond arrays. Read the
+        # same column of the signed packed roles so train and serve agree exactly.
+        bond %= N_BOND_CODES
+        views = [self._owner_scans(sid) for sid in scans.T.reshape(-1)]
+        spectra = spectrum_arrays(
+            self.raw, views, self.vocab, max_scans=self.max_scans, max_peaks=self.max_peaks,
+        )
+        return (atoms, bond, atom_mask, inverse.reshape(rows.shape), rank_valid, wrong_valid, *spectra)
+
+
+class Stage1(nn.Module):
+    def __init__(self, cfg, n_adducts, perm_weight):
+        super().__init__()
+        self.cfg = cfg
+        self.mol = MolTrunk(cfg)
+        self.spec = SpecAnalogTrunk(cfg, n_adducts=n_adducts)
+        self.perm_weight = perm_weight
+
+    def forward(self, atom, bond, atom_mask, graph_index, rank_valid, wrong_valid, *spectra):
+        molecules = self.mol(molecule_batch(atom, bond, atom_mask, self.cfg))
+        views = self.spec(SpecAnalogBatch(*spectra))
+        b = graph_index.size(0)
+        truth = torch.zeros(b, dtype=torch.long, device=atom.device)
+        slots = molecules.psi_slots[0, graph_index].repeat(2, 1, 1, 1)
+        total = views.peak_intensity.sum(-1, keepdim=True)
+        weights = views.peak_intensity / torch.where(total > 0, total, 1)
+        right, wrong = score_slots(views.phi_query, weights, slots).reshape(2, b, -1).unbind(0)
+        return retrieval_loss(right.masked_fill(~rank_valid, -torch.inf), truth, wrong, wrong_valid,
+                              perm_weight=self.perm_weight)
+
+
+def fit(args):
+    data = Stage1Data(args.max_scans, args.max_peaks)
+    cfg = SpecWorldConfig()
+    print(json.dumps({"fit_binding": data.binding, "config": asdict(cfg),
+                      "analog_context": "disabled in the guarded first fit",
+                      "objective": "signed sampled same-formula lists and matched wrong spectra"}), flush=True)
+    torch.manual_seed(SEED)
+    model = Stage1(cfg, len(data.vocab), args.perm_weight).cuda()
+    params = list(model.parameters())
+    optimizer = torch.optim.AdamW(param_groups(params, model, .02), lr=args.lr, fused=True)
+    ema = EMA(params, .996) if args.mode == "train" else None
+    objective = torch.compile(model, dynamic=True, fullgraph=True)
+    budget = args.steps if args.mode == "train" else args.warm + args.measure
+    schedule = SimpleNamespace(lr=args.lr, min_lr_frac=.1)
+    stream = batches_with_prefetch(iter(data.batches(args.batch_size, args.rivals, budget)))
+    rows = []
+    torch.cuda.reset_peak_memory_stats()
+    started = time.perf_counter()
+    begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    for step, batch in enumerate(stream, start=1):
+        wait = time.perf_counter()
+        tensors = to_cuda(batch)
+        for group in optimizer.param_groups:
+            group["lr"] = lr_at(step - 1, budget, max(1, int(budget * .04)), schedule)
+        optimizer.zero_grad(set_to_none=True)
+        log = args.mode == "profile" or step % 50 == 0 or step == budget
+        if log:
+            begin.record()
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            loss, rank, anti = objective(*tensors)
+        loss.backward()
+        grad = torch.nn.utils.clip_grad_norm_(params, 4., foreach=True)
+        optimizer.step()
+        if ema is not None:
+            ema.update()
+        if log:
+            end.record()
+            end.synchronize()
+            atom_counts = batch[2].sum(-1)
+            peak_counts = batch[9].sum(-1)
+            flops = encoder_flops(atom_counts.sum(), (atom_counts ** 2).sum(), cfg.d_model, cfg.mol_layers)
+            flops += encoder_flops(peak_counts.sum(), (peak_counts ** 2).sum(), cfg.d_model, cfg.spec_layers)
+            flops += 6 * cfg.d_slot * cfg.k_slots * batch[3].shape[1] * peak_counts.sum()
+            metrics = dict(zip(("loss", "rank", "anti", "grad_norm"),
+                               torch.stack((loss, rank, anti, grad)).detach().tolist(), strict=True))
+            row = {"step": step, "elapsed_s": time.perf_counter() - started,
+                   "device_span_ms": begin.elapsed_time(end), "step_wall_ms": 1e3 * (time.perf_counter() - wait),
+                   "measured_owner_graph_peak_flops": int(flops), **metrics}
+            rows.append(row)
+            print(json.dumps(row), flush=True)
+    report = {"format": FORMAT, "steps": budget, "fit_binding": data.binding, "config": asdict(cfg),
+              "adduct_vocab": data.vocab, "max_scans": args.max_scans, "max_peaks": args.max_peaks,
+              "wall_s": time.perf_counter() - started, "torch_peak_bytes": torch.cuda.max_memory_allocated(),
+              "metrics": rows}
+    args.out.mkdir(parents=True, exist_ok=True)
+    if ema is not None:
+        with ema.applied():
+            save_atomic({**report, "model": model.state_dict()}, args.out / "ema.pt")
+    (args.out / f"{args.mode}.json").write_text(json.dumps(report, indent=2) + "\n")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="mode", required=True)
+    for mode in ("train", "profile"):
+        run = sub.add_parser(mode)
+        run.add_argument("--out", type=Path, required=True)
+        run.add_argument("--batch-size", type=int, default=12)
+        run.add_argument("--rivals", type=int, default=15)
+        run.add_argument("--max-scans", type=int, default=4)
+        run.add_argument("--max-peaks", type=int, default=96)
+        run.add_argument("--lr", type=float, default=.0003)
+        run.add_argument("--perm-weight", type=float, default=.25)
+        if mode == "train":
+            run.add_argument("--steps", type=int, required=True)
+        else:
+            run.add_argument("--warm", type=int, default=8)
+            run.add_argument("--measure", type=int, default=24)
+    run = sub.add_parser("eval")
+    run.add_argument("--checkpoint", type=Path, required=True)
+    run.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args(argv)
+    use_expandable_segments()
+    if not os.getenv("MLQ_JOB_ID") or not torch.cuda.is_bf16_supported(including_emulation=False):
+        parser.error("SpecWorld Stage 1 requires native BF16 GPU admission through mlq")
+    if args.mode == "eval":
+        from scripts.specworld.evaluate_stage1 import evaluate
+
+        evaluate(args)
+        return
+    if args.mode == "train" and args.steps < 1:
+        parser.error("--steps must be positive")
+    if args.mode == "profile" and min(args.warm, args.measure) < 1:
+        parser.error("profile warmup and measurement counts must be positive")
+    if min(args.batch_size, args.rivals, args.max_scans, args.max_peaks) < 1:
+        parser.error("batch size, rival count, and scan/peak limits must be positive")
+    with usage.Scope():
+        fit(args)
+
+
+if __name__ == "__main__":
+    main()

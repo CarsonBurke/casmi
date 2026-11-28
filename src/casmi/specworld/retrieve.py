@@ -18,7 +18,8 @@ def score_slots(
     """Score all candidate slots with bounded (B, chunk_size, slots, peaks) workspace.
 
     Peak weights are normalized once per query by the caller. The slot reduction
-    uses float32 log-sum-exp.
+    uses float32 log-sum-exp. With gradients enabled, autograd saves each
+    chunk for backward. The chunk bound applies to inference workspace.
     """
     if phi.ndim != 3 or weights.shape != phi.shape[:2] or slots.ndim != 4:
         raise ValueError("expected query (B,P,D), weights (B,P), and molecule slots (B,K,S,D)")
