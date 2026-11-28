@@ -22,10 +22,14 @@ from scripts.specworld.fragment_reader_roster import POOLS, open_fold
 from scripts.specworld.lattice_batches import ordered_map
 from scripts.specworld.pack_fragment_reader_overflow import (
     FORMAT as OVERFLOW_FORMAT,
+)
+from scripts.specworld.pack_fragment_reader_overflow import (
     ROSTER_ROOT,
     exact_record,
-    prepare as prepare_overflow,
     sealed_roster_fold,
+)
+from scripts.specworld.pack_fragment_reader_overflow import (
+    prepare as prepare_overflow,
 )
 from scripts.specworld.physics_data import open_signed_fit
 
@@ -182,11 +186,16 @@ def exact_proposal_repairs(path: Path, names: pl.Series, stores: list[MolStore],
     return PackedStore(path), {"root": str(cache.root.resolve()), "generation": cache.generation(), "rows": len(names)}
 
 
-def build(out: Path, roster_path: Path, overflow_path: Path, per_source: tuple[int, int, int]) -> dict:
+def build(out: Path, roster_path: Path, overflow_path: Path, per_source: tuple[int, int, int], *,
+          fold: int = 0, reuse: tuple[Path, ...] = ()) -> dict:
+    """Pack one fold's truths and admitted proposals with exact three-cut geometry.
+
+    Proposal drawings already repaired in a sealed `reuse` bank are copied, not re-enumerated.
+    """
     workers = min(8, grant())
     signed = open_signed_fit(read_peak_features=False)
     native = PackedStore(signed.packed)
-    roster = open_fold(Path("data"), roster_path, 0)
+    roster = open_fold(Path("data"), roster_path, fold)
     owners = roster.owners.select("qid", "truth_key").join(
         signed.members.select(qid="mol_id", row="row", key="key"), on="qid", how="left", validate="1:1",
         maintain_order="left",
@@ -194,7 +203,7 @@ def build(out: Path, roster_path: Path, overflow_path: Path, per_source: tuple[i
     if owners["row"].null_count() or not owners["key"].equals(owners["truth_key"].rename("key")):
         raise ValueError("the proposal roster and exact V4 truth drawing identities disagree")
     qids, truth_native = owners["qid"].to_numpy(), owners["row"].to_numpy()
-    repair, truth_bridge, truth_seal = load_truth_repairs(overflow_path, signed.binding["packed_rows"])
+    repair, truth_bridge, truth_seal = load_truth_repairs(overflow_path, signed.binding["packed_rows"], fold)
     truth_ref = np.column_stack((np.zeros(len(owners), np.int64), truth_native))
     for i in np.flatnonzero(native.status[truth_native]):
         truth_ref[i] = 1, truth_bridge[int(truth_native[i])]
@@ -231,11 +240,23 @@ def build(out: Path, roster_path: Path, overflow_path: Path, per_source: tuple[i
     data = selected.select("qid", "source_flags", "metric_key", "position", "smiles")
     lookup = names.to_frame().with_row_index("drawing")
     data = data.join(lookup, on="smiles", how="left", validate="m:1", maintain_order="left")
+    reused = []
+    for bank in reuse:
+        bank_fold = json.loads(check_unsealed(bank / "manifest.json").read_text())["fold"]
+        previous = previous_repairs(bank, roster_path.parent, bank_fold, signed.binding["packed_rows"])
+        hit = lookup.join(previous.rows, on="smiles", how="inner")
+        hit = hit.filter(pl.Series(status[hit["drawing"].to_numpy()] != 0))
+        if len(hit):
+            at = hit["drawing"].to_numpy()
+            candidates[at] = np.column_stack((np.full(len(at), len(stores)), hit["row"].to_numpy()))
+            status[at] = 0
+            stores.append(previous.store)
+        reused.append({"bank": previous.binding, "drawings": len(hit)})
     refs, inverse = np.unique(np.concatenate((truth_ref, candidates)), axis=0, return_inverse=True)
     repaired = np.flatnonzero(status != 0)
-    print(f"Fold 0 uses {len(owners):,} owners, {len(selected):,} proposal cells, "
-          f"{len(names):,} unique proposal drawings, {len(missing):,} cache lookups and {len(repaired):,} repairs",
-          flush=True)
+    print(f"Fold {fold} uses {len(owners):,} owners, {len(selected):,} proposal cells, "
+          f"{len(names):,} unique proposal drawings, {len(missing):,} cache lookups, "
+          f"{sum(r['drawings'] for r in reused):,} reused and {len(repaired):,} new repairs", flush=True)
 
     disk.mkdir_uncompressed(out)
     packed = out / "packed"
@@ -275,9 +296,15 @@ def build(out: Path, roster_path: Path, overflow_path: Path, per_source: tuple[i
         dest = out / f"{name}.npy"
         np.save(dest, np.asarray(array, dtype=ARRAYS[name]), allow_pickle=False)
         outputs[dest.name] = receipt.file_digest(dest)
+    # Release every exact proposal repair, reused or new, so a later fold copies it.
+    exact = (candidates[:, 0] >= 3) | np.isin(np.arange(len(names)), repaired)
+    exact &= np.diff(store.frag_off)[row_of_drawing] > MAX_FRAGMENTS
+    bridge = pl.DataFrame({"smiles": names.filter(pl.Series(exact)), "row": row_of_drawing[exact].astype(np.int64)})
+    bridge.write_parquet(out / PROPOSAL_REPAIRS)
+    outputs[PROPOSAL_REPAIRS] = receipt.file_digest(out / PROPOSAL_REPAIRS)
     flags = table["flags"]
     return {
-        "format": FORMAT, "fold": 0, "owners": len(owners), "offered": offered, "proposals": len(data),
+        "format": FORMAT if fold == 0 and not reuse else FULL_FORMAT, "fold": fold, "reused_repairs": reused, "owners": len(owners), "offered": offered, "proposals": len(data),
         "drawings": len(store), "unrepaired": 0, "right_acquisitions": int(signed.members.filter(
             pl.col("mol_id").is_in(owners["qid"].implode()),
         ).select(pl.col("spectra").list.len().sum()).item()),
@@ -294,11 +321,12 @@ def build(out: Path, roster_path: Path, overflow_path: Path, per_source: tuple[i
     }
 
 
-def open_drawings(directory: Path) -> PreparedDrawings:
+def open_drawings(directory: Path, *, fold: int | None = None) -> PreparedDrawings:
     """Open the sealed array view used by the live native loader."""
     path = check_unsealed(directory / "manifest.json")
     info = json.loads(path.read_text())
-    if info["format"] != FORMAT or info["fold"] != 0:
+    if (info["format"] not in (FORMAT, FULL_FORMAT) or info["format"] == FORMAT and info["fold"] != 0
+            or info["fold"] not in range(4) or fold is not None and info["fold"] != fold):
         raise ValueError("invalid fragment reader training drawings")
     packed = check_unsealed(directory / "packed")
     for name, identity in info["packed"].items():
@@ -310,6 +338,7 @@ def open_drawings(directory: Path) -> PreparedDrawings:
         file = require_digest(check_unsealed(directory / key), info["outputs"][key])
         # Roster columns are a few MB and read per owner on every tile: hold them, not their maps.
         arrays[name] = np.load(file, allow_pickle=False)
+        arrays[name].flags.writeable = False
         if arrays[name].dtype != np.dtype(dtype) or arrays[name].ndim != 1:
             raise ValueError(f"invalid drawing roster column: {name}")
     owners, rivals = info["owners"], info["proposals"]
@@ -323,29 +352,37 @@ def open_drawings(directory: Path) -> PreparedDrawings:
             or len(arrays["truth_rows"]) != owners or len(arrays["proposal_rows"]) != rivals
             or any((arrays[name] < 0).any() or (arrays[name] >= len(store)).any()
                    for name in ("truth_rows", "proposal_rows"))):
-        raise ValueError("sealed drawing rows do not describe the fold 0 proposal ranges")
+        raise ValueError("sealed drawing rows do not describe the fold proposal ranges")
     return PreparedDrawings(store=store, binding=receipt.file_digest(path), **arrays)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--roster", type=Path, default=DEFAULT_ROSTER)
-    parser.add_argument("--overflow", type=Path, default=DEFAULT_OVERFLOW)
+    parser.add_argument("--fold", type=int, choices=range(4), default=0)
+    parser.add_argument("--roster-root", type=Path, default=ROSTER_ROOT)
+    parser.add_argument("--overflow", type=Path,
+                        help="sealed truth repairs for the fold; built beside OUT when absent (fold 0: the quarter's)")
+    parser.add_argument("--reuse", type=Path, nargs="*", default=None,
+                        help="sealed banks whose exact proposal repairs are copied (default: the quarter bank)")
     parser.add_argument("--per-source", type=int, nargs=3, default=(4, 4, 3), metavar=("CATALOGUE", "WRITER", "EDITS"))
     args = parser.parse_args()
     out = check_unsealed(args.out)
     if out.exists():
         raise FileExistsError(out)
     out.parent.mkdir(parents=True, exist_ok=True)
+    roster = check_unsealed(args.roster_root / f"fold-{args.fold}")
+    overflow = args.overflow or (DEFAULT_OVERFLOW if args.fold == 0 else out.parent / f"fold{args.fold}-overflow")
+    if not overflow.exists():
+        prepare_overflow(overflow, fold=args.fold, roster_root=args.roster_root)
+    reuse = tuple(map(check_unsealed, (() if args.fold == 0 else (QUARTER_BANK,)) if args.reuse is None else args.reuse))
     with TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as tmp, usage.Scope() as scope:
         stage = Path(tmp) / "drawings"
-        result = build(stage, check_unsealed(args.roster), check_unsealed(args.overflow), tuple(args.per_source))
+        result = build(stage, roster, check_unsealed(overflow), tuple(args.per_source), fold=args.fold, reuse=reuse)
         receipt.write(stage / "manifest.json", result | {"usage": scope.report()})
-        open_drawings(stage)
+        open_drawings(stage, fold=args.fold)
         stage.rename(out)
 
 
 if __name__ == "__main__":
     main()
-

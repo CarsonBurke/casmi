@@ -290,6 +290,8 @@ def open_acquisitions(path: Path, *, fold: int | None = None) -> PreparedAcquisi
             for name, identity in seal["files"].items()):
         raise ValueError("a sealed acquisition column changed")
     fields = {name: np.load(path / f"{name}.npy", allow_pickle=False) for name in OWNER_FIELDS}
+    for column in fields.values():
+        column.flags.writeable = False
     spectra = PackedSpectra.load(path / "spectra")
     annotations = np.load(path / "annotations.npy", mmap_mode="r", allow_pickle=False)
     expected = seal["right_scans"] + seal["wrong_scans"]
