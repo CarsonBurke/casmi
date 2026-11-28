@@ -27,16 +27,19 @@ from casmi.specworld.training import (
 from casmi.specworld.union_admission import selection_fold_for
 from casmi.specworld.union_ranker import UnionRanker, union_objective
 from scripts.neuralms.fitdata import SEED
+from scripts.specworld.pack_union_ranker import FORMAT, SELECTION_FOLD, SELECTION_OWNERS
 
 BUCKETS = (16, 32, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048)
 BATCH_QUERIES = 64
-FORMAT = "casmi-union-ranker-fold-v1"
 
 
 def admitted_pack(root: Path):
     root = check_unsealed(root)
     manifest = json.loads((root / "manifest.json").read_text())
-    if manifest["format"] != FORMAT or manifest["count_queries"] != V4_EPOCH_OWNERS:
+    crossfit = manifest["held_fold"] is None
+    count = V4_EPOCH_OWNERS + (SELECTION_OWNERS if crossfit else 0)
+    if (manifest["format"] != FORMAT or manifest["count_queries"] != count
+            or (crossfit and manifest["selection_fold"] != SELECTION_FOLD)):
         raise ValueError("fit requires an admitted full V4 union pack")
     names = manifest["feature_names"]
     if not names or len(set(names)) != len(names) or any("sid" in name.lower().split("_") for name in names):
@@ -86,8 +89,9 @@ def visits(rows, batch, device, rng=None):
 def fit(pack: Path, out: Path, *, resident_gib: float, learning_rate: float = .001, patience: int = 5):
     manifest, features, offsets, target, folds = admitted_pack(pack)
     out = check_unsealed(out)
-    selection_fold = selection_fold_for(np.unique(folds), manifest["held_fold"])
-    held = folds == manifest["held_fold"]
+    outer = manifest["held_fold"]
+    selection_fold = SELECTION_FOLD if outer is None else selection_fold_for(np.unique(folds), outer)
+    held = np.zeros(len(folds), dtype=bool) if outer is None else folds == outer
     selection = folds == selection_fold
     fit_rows = ~(held | selection)
     fit_count = int(fit_rows.sum())
@@ -194,13 +198,23 @@ def fit(pack: Path, out: Path, *, resident_gib: float, learning_rate: float = .0
             print(json.dumps(record), flush=True)
             if loss < best_loss - 1e-4:
                 best_loss, best_epoch = loss, epoch
-                save_atomic({"format": FORMAT, "feature_names": manifest["feature_names"], "model": model.state_dict(),
-                             "pack": pack_digest, "held_fold": manifest["held_fold"],
+                transforms = {name: manifest[name] for name in ("raw_features", "rank_features", "membership_ranks")}
+                save_atomic({"format": FORMAT, "feature_names": manifest["feature_names"], "transforms": transforms,
+                             "model": model.state_dict(),
+                             "pack": pack_digest, "recipe": manifest["recipe"], "held_fold": outer,
                              "selection_fold": selection_fold, "best": record},
                             out / "best.pt")
         report = throughput.report(epoch * fit_count, fit_count)
-        # This is one fold's fit traversal. Its normalized rate is in history.
-        report["throughput_target_met"] = None
+        report["completed_v4_epoch"] = fit_count == V4_EPOCH_OWNERS
+        report["throughput_target_met"] = (
+            report["completed_v4_epoch"] and min(epoch["fit_epoch_s"] for epoch in history) <= 720
+            if outer is None else None
+        )
+    summary = {"pack": pack_digest, "best_epoch": best_epoch, "history": history, "throughput": report,
+               "checkpoint": receipt.file_digest(out / "best.pt")}
+    if outer is None:
+        receipt.write(out / "plateau.json", summary)
+        return
     model.load_state_dict(torch.load(out / "best.pt", map_location="cpu", weights_only=True)["model"])
     held_offsets = np.r_[0, np.diff(offsets)[held].cumsum()]
     held_positions = np.full(len(held), -1, dtype=np.int64)
@@ -226,9 +240,7 @@ def fit(pack: Path, out: Path, *, resident_gib: float, learning_rate: float = .0
                   .filter(pl.col("qid").is_in(qids.filter(pl.Series(held)).implode()))
                   .with_columns(right_score=pl.Series(scores[:, 0]), wrong_score=pl.Series(scores[:, 1])))
     prediction.sink_parquet(out / "oof.parquet")
-    receipt.write(out / "plateau.json", {"pack": pack_digest, "best_epoch": best_epoch,
-                                         "history": history, "throughput": report,
-                                         "predictions": receipt.file_digest(out / "oof.parquet")})
+    receipt.write(out / "plateau.json", summary | {"predictions": receipt.file_digest(out / "oof.parquet")})
 
 
 def main():

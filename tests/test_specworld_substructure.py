@@ -84,6 +84,22 @@ def test_alignment_weights_distinguish_own_donor_fingerprints():
     torch.testing.assert_close(without_dropped_fp, with_changed_dropped_fp)
 
 
+def test_shared_spectrum_context_preserves_each_formula_bit_law():
+    cfg = SpecWorldConfig(d_model=32, n_heads=4, spec_layers=1, d_slot=8, dropout=0.)
+    model = SubstructureTrunk(cfg, n_adducts=2, bits=8, aligned_donors=True)
+    query = torch.arange(64).reshape(2, 32).float() / 16
+    supports = torch.tensor([[.7, .2], [0., 0.]])
+    valid = torch.tensor([[True, True], [False, False]])
+    donor = torch.arange(32).reshape(2, 2, 8) % 2
+    formula = torch.arange(4 * len(ELEMENTS)).reshape(4, -1).float() / 32
+    selected = torch.tensor([1, 0, 1, 0])
+    shared = model.bit_context(query, supports, valid, donor)
+    separate = model.bit_logits_from_query(query[selected], supports[selected], valid[selected], formula, donor[selected])
+    supplied = model.bit_logits_from_context(tuple(field[selected] for field in shared), formula)
+    for actual, expected in zip(supplied, separate, strict=True):
+        torch.testing.assert_close(actual, expected, atol=2e-7, rtol=2e-6)
+
+
 def test_formula_geometry_uses_the_same_projection_on_fixed_and_whole():
     from casmi.chem import MORGAN_BITS
     from scripts.specworld.evaluate_substructure_v2 import formula_geometry

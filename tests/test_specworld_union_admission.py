@@ -45,3 +45,16 @@ def test_admission_checks_swapped_roles_and_copy_groups():
     changed = roster.with_columns(group=pl.when(pl.col("qid") == 2).then(0).otherwise(pl.col("group")))
     with pytest.raises(ValueError, match="group spans"):
         admit(changed, offers, exposed)
+
+
+def test_crossfit_holds_selection_out_of_every_teacher():
+    roster, offers, exposed = roles()
+    roster = roster.with_columns(fold=pl.when(pl.col("fold") == 0).then(4).otherwise(pl.col("fold")))
+    required = frozenset({"test"})
+
+    admit_union_fold(roster, {"test": offers}, {"test": exposed},
+                     held_fold=None, selection_fold=4, required=required)
+    leak = pl.DataFrame({"checkpoint": ["y"], "group": [20], "family": ["A"]})
+    with pytest.raises(ValueError, match="ancestry.*family"):
+        admit_union_fold(roster, {"test": offers}, {"test": pl.concat((exposed, leak))},
+                         held_fold=None, selection_fold=4, required=required)

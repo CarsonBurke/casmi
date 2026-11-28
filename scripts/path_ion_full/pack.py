@@ -50,7 +50,7 @@ def read_json(path: Path) -> dict:
     return json.loads(path.read_text())
 
 
-def open_epoch(path: Path, *, expected_corpus: dict | None = None) -> Epoch:
+def open_epoch(path: Path, *, expected_corpus: dict | None = None, expected_scans: int = N_SCANS) -> Epoch:
     """Bind the ordered epoch without reading its compressed bytes on a GPU lease."""
     path = path.resolve()
     manifest = read_json(path / "manifest.json")
@@ -58,6 +58,8 @@ def open_epoch(path: Path, *, expected_corpus: dict | None = None) -> Epoch:
         raise ValueError("incompatible PathIon positive epoch")
     if expected_corpus is not None and manifest["source"]["corpus"] != expected_corpus:
         raise ValueError("epoch and audited positive roster use different V4 corpus manifests")
+    if not 0 < expected_scans <= N_SCANS or (expected_scans != N_SCANS and "selection" not in manifest["source"]):
+        raise ValueError("a subset epoch needs an explicitly signed physical selection")
     outputs = manifest["outputs"]
     if set(outputs) != set(OUTPUTS):
         raise ValueError("positive epoch is missing an output seal")
@@ -79,15 +81,15 @@ def open_epoch(path: Path, *, expected_corpus: dict | None = None) -> Epoch:
             or offsets.shape != (count + 1,) or offsets[0] != 0 or (np.diff(offsets) <= 0).any()
             or offsets[-1] != outputs["steps.bin"]["digest"]["bytes"]
             or scan_off.shape != (count + 1,) or scan_off[0] != 0 or (np.diff(scan_off) <= 0).any()
-            or scan_off[-1] != totals["scans"] or totals["scans"] != N_SCANS):
+            or scan_off[-1] != totals["scans"] or totals["scans"] != expected_scans):
         raise ValueError("invalid positive epoch index spans")
     if not np.array_equal(sizes, np.asarray([sh.layout()[1] for sh in shapes])[bucket]):
         raise ValueError("positive epoch byte sizes disagree with its shape assignments")
 
     roster = np.load(path / "roster.npy", mmap_mode="r", allow_pickle=False)
-    if roster.shape != (N_SCANS, 2) or roster.dtype != np.int64 or np.any(roster < 0):
+    if roster.shape != (expected_scans, 2) or roster.dtype != np.int64 or np.any(roster < 0):
         raise ValueError("positive epoch physical roster has invalid shape or values")
-    if np.unique(roster[:, 1]).size != N_SCANS:
+    if np.unique(roster[:, 1]).size != expected_scans:
         raise ValueError("positive epoch repeats a physical spectrum")
     for sh in shapes:
         if sh.units or sh.queries or sh.raw_peaks or sh.drop or sh.prior_inputs or sh.edits or sh.lattice:
@@ -186,7 +188,19 @@ def source_binding(data: Path, corpus: Path, edges: Path) -> dict:
             "kinetic_counts": receipt.file_digest(edges), "adduct_vocabulary": receipt.file_digest(vocabulary)}
 
 
-def stage(data: Path, corpus: Path, edge_path: Path, out: Path, config: dict) -> None:
+def select_instances(i_mol: np.ndarray, i_spec: np.ndarray, scans: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Project an ordered physical epoch without changing eligible drawings or scan order."""
+    if (scans.ndim != 1 or not 0 < len(scans) < len(i_spec) or scans.dtype != np.int64
+            or np.any(scans[1:] <= scans[:-1])):
+        raise ValueError("subset scans must be distinct, sorted signed physical ordinals")
+    keep = np.isin(i_spec, scans)
+    if not np.array_equal(np.sort(i_spec[keep]), scans):
+        raise ValueError("signed subset scans differ from the inherited physical inventory")
+    return i_mol[keep], i_spec[keep]
+
+
+def stage(data: Path, corpus: Path, edge_path: Path, out: Path, config: dict,
+          *, selection: tuple[np.ndarray, dict] | None = None) -> None:
     if out.exists():
         raise FileExistsError(f"a finalized positive epoch already exists at {out}")
     data, corpus, edge_path = data.resolve(), corpus.resolve(), edge_path.resolve()
@@ -203,12 +217,20 @@ def stage(data: Path, corpus: Path, edge_path: Path, out: Path, config: dict) ->
         if (np.count_nonzero(groups.trains) != N_OWNERS or len(i_spec) != N_SCANS
                 or not np.array_equal(np.sort(i_spec), np.sort(groups.spec))):
             raise ValueError("positive epoch changed or repeated a signed physical spectrum")
+        n_owners = N_OWNERS
+        if selection is not None:
+            scans, binding = selection
+            i_mol, i_spec = select_instances(i_mol, i_spec, scans)
+            source["selection"] = binding
+            n_owners = binding["fit_owners"]
+            if np.unique(i_mol).size != n_owners:
+                raise ValueError("projected epoch drawings differ from the signed fold owner count")
         edges = lookup_edges(edge_path, i_mol, i_spec)
         scan_off, bucket, shapes, totals = make_plan(store, spectra, i_mol, i_spec, edges, **config)
         n = len(bucket)
         real = totals.sum(axis=0)
         sizes = np.array([sh.layout()[1] for sh in shapes], dtype=np.int64)[bucket]
-        counts = {"steps": n, "scans": len(i_spec), "owners": N_OWNERS, "distinct_drawings": len(np.unique(i_mol)),
+        counts = {"steps": n, "scans": len(i_spec), "owners": n_owners, "distinct_drawings": len(np.unique(i_mol)),
                   "public": int(classes[0][i_spec].sum()), "public_np": int(classes[1][i_spec].sum()),
                   "public_heavy": int(classes[2][i_spec].sum()), "public_heavy_minor": int(classes[3][i_spec].sum()),
                   "public_ge650": int(classes[4][i_spec].sum()),
@@ -261,7 +283,7 @@ def stage(data: Path, corpus: Path, edge_path: Path, out: Path, config: dict) ->
             "outputs": stamps, "usage": scope.report(), "seconds": time.monotonic() - started,
         }
         receipt.write(path / "manifest.json", manifest)
-        checked = open_epoch(path, expected_corpus=source["corpus"])
+        checked = open_epoch(path, expected_corpus=source["corpus"], expected_scans=len(i_spec))
         if len(checked) != n or not np.array_equal(checked.roster[:, 1], i_spec):
             raise RuntimeError("positive epoch did not round trip")
         path.rename(out)

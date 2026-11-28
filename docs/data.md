@@ -4459,3 +4459,37 @@ the 38,814 distinct-key offers up to K512, and paired family-bootstrap recall. I
 Only the 154 archived H1 development bags contribute. The original V7 checkpoint, corpus and
 fingerprint indexes are read through the registered stores. See the
 [recall receipt](../data/tmp/ranker_union_20261128/h1-nomination/score/h1-recall.json).
+
+`data/tmp/ranker_union_20261128/selection-roles/` records the independent ranker plateau
+subset. The [manifest](../data/tmp/ranker_union_20261128/selection-roles/manifest.json) binds
+the 134 owner keys/families and 364 original physical scan witnesses to the V4 fold
+route, copy veto and signed reserve. Run `scripts.specworld.union_selection_roles` to
+derive it from cached scaffold identities. The final ranker pack uses these owners as
+fold 4 outside the 240,400 fit owners and requires every producer to exclude their
+families and copy groups from its training ancestry.
+
+`data/tmp/ranker_union_20261128/v7-rival-family-index/` (21 MiB) and
+`v7-fold-roles/` (718 MiB) bind the archived physical rival corpus to exact cached
+Murcko families and the four signed complement policies. `scripts.specworld.substructure_fold_roles`
+builds K17/K32 rivals, acquisition visits, copy-safe swap indices and complement-only
+donor roles. Both list widths share the stored sparse fingerprint table.
+[v7-fold-roles-check](../data/tmp/ranker_union_20261128/v7-fold-roles-check/manifest.json)
+proves physical scan/owner identity and zero cross-fold exposures on those tapes.
+
+`data/tmp/ranker_union_20261128/formula-picker-panels/` (268 KiB) binds 2,571
+held bags across W1 disjoint, H1, NP500 and z_np to their raw acquisitions. The score
+and late-truth receipts are separate. `scripts.specworld.formula_picker_panels`
+projects signed views without copying raw peaks or applying truth-based mass overrides.
+`formula-picker/` (9.6 MiB) contains four fitted complement coefficients and the frozen
+stock-coefficient H1, W1 and NP500 transfer receipts. `scripts.specworld.formula_picker_fit`
+reuses the deterministic signed formula features, and `c3_formula_predict` scores the
+label-free raw acquisitions. See [the formula read](experiments/2026-11-28_ranker-union_formula-picker.md)
+for panel scope and comparator limits.
+
+`data/tmp/ranker_union_20261128/physics-v5/fold0/` contains the prepared fold-0
+complement. Its [manifest](../data/tmp/ranker_union_20261128/physics-v5/fold0/manifest.json)
+binds 179,459 owners and 1,201,273 physical scans to 621 steps and a 1.63 GB
+compressed input epoch. `scripts.specworld.physics_v5_fold prepare` reuses the
+PathIon graph and the Physics-v5 peak sidecar. The experiment-local mount rebind
+preserves signed bytes for the original edge and adduct files. CPU 28596 used
+47.73 scoped CPU-s and 1.033 GiB peak anon.

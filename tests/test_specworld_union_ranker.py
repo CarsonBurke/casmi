@@ -1,7 +1,10 @@
+import numpy as np
+import polars as pl
 import pytest
 import torch
 
 from casmi.specworld.union_ranker import UnionRanker, center_features, union_objective
+from scripts.specworld.score_union_ranker import score_features
 
 
 def test_center_observed_channels_and_missingness():
@@ -49,3 +52,11 @@ def test_swap_scores_penalize_wrong_truth_and_agreement():
     torch.testing.assert_close(metrics[2], torch.tensor(1.))
     with pytest.raises(RuntimeError, match="union target"):
         union_objective(right, right, valid, torch.tensor([0, 2]))
+
+
+def test_inference_transforms_match_packing_scale():
+    raw = pl.DataFrame({"substructure_rank": [1, None], "physics_v5": [-.3, .8]})
+    transforms = {"raw_features": raw.columns, "rank_features": ["substructure_rank"],
+                  "membership_ranks": ["substructure_rank"]}
+    expected = np.asarray([[np.log(2), -.3, 1], [np.nan, .8, 0]], dtype=np.float16)
+    np.testing.assert_array_equal(score_features(raw, transforms), expected)

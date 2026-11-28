@@ -281,6 +281,8 @@ def main():
     for name in ("prep", "checkpoint", "out"):
         encoder.add_argument("--" + name, type=unsealed_path, required=True)
     encoder.add_argument("--fp16", action="store_true", help="use the T4 inference precision")
+    encoder.add_argument("--formula-requests", type=unsealed_path,
+                         help="signed formula lanes whose query_row indexes the distinct physical input rows")
     scorer = stages.add_parser("score")
     for name in ("prep", "encoded", "v7", "mask", "out"):
         scorer.add_argument("--" + name, type=unsealed_path, required=True)
@@ -305,6 +307,9 @@ def main():
             parser.error("checkpoint does not match signed formula preparation")
         if receipt.file_digest(args["prep"] / "spectral-inputs.npz") != manifest["outputs"]["spectral-inputs.npz"]:
             parser.error("spectra do not match signed formula preparation")
+        requests = args["formula_requests"]
+        if requests is not None and receipt.file_digest(requests) != manifest["outputs"]["queries.parquet"]:
+            parser.error("formula requests do not match signed formula preparation")
         encode(**args, precision=torch.float16 if fp16 else torch.bfloat16)
     else:
         result = (prepare if stage == "prepare" else score)(**args)

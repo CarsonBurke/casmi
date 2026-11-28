@@ -82,7 +82,7 @@ def mask_acquisition(spec, drop_ce, drop_analog):
 
 def objective(model, bank, roles, visits, partners, width, anti_weight, *, recipe="v5"):
     size = bank["target"].size(0)
-    i = visits.clamp_min(0)
+    i = torch.where(visits >= 0, visits, roles["pad_owner"]) if "pad_owner" in roles else visits.clamp_min(0)
     owners = i % size
     views = roles.get("views", bank["views"]).flatten(0, 1)[i]
     contexts = roles.get("donors", bank["donors"]).flatten(0, 1)[i]
@@ -157,11 +157,32 @@ def fit(args):
     torch.manual_seed(SEED)
     meta, bank = load_bank(args.pack)
     extra = append_targets(bank, meta, args.targets)
-    roles, census, passes = load_roles(args, meta, extra)
+    fold_scope = None
+    fitted = meta["owners"]
+    if getattr(args, "fold_roles", None) is None:
+        if args.roles is None:
+            raise ValueError("a nonfold fit needs the archived role packs")
+        roles, census, passes = load_roles(args, meta, extra)
+        role_digest = receipt.file_digest(args.roles / "roles.json")
+    else:
+        from scripts.specworld.substructure_fold_roles import BCE_PASSES, V7_PASSES, upload_fold
+
+        passes = V7_PASSES if v7 else BCE_PASSES
+        fold_scope, active, roles, max_bits = upload_fold(
+            args.fold_roles, args.hold_fold, args.pack, meta, extra, width=V7_K if v7 else K, passes=passes,
+        )
+        fitted = len(active)
+        census = {"max_bits": max_bits, "owners": fitted}
+        role_digest = fold_scope["manifest"]
+        if v7:
+            roles["inv_norm"] = CANDIDATE_L2_SCALE * roles["fp_off"].diff().float().clamp_min(1).rsqrt()
     payload = torch.load(args.warmstart, map_location="cpu", weights_only=True)
     if payload["format"] != FORMAT or payload["fit_binding"] != meta["binding"] or payload["extra_families"] != extra:
         raise ValueError("model warmstart differs from the V4 expanded-bit checkpoint recipe")
-    role_digest = receipt.file_digest(args.roles / "roles.json")
+    if payload.get("fold_scope") != fold_scope:
+        raise ValueError("every warm ancestor must share the exact held family complement")
+    if fold_scope is not None and not (v6 or v7) and (payload.get("arm") or "warmstart" in payload):
+        raise ValueError("fold v5 requires its random-initialized expanded BCE precursor")
     if v6 and (payload.get("arm") != "listwise-v5" or payload.get("role_receipt") != role_digest):
         raise ValueError("v6 continuation requires the verified v5 checkpoint and its signed role tape")
     if v7 and payload.get("arm") != "listwise-v6":
@@ -245,7 +266,7 @@ def fit(args):
     visits = cycles * live_per_cycle + int((roles["visit"][:end_step] >= 0).sum())
     epochs = budget // steps_per_epoch
     final_epochs = 4 if extension and not extension["continue_to_six"] else epochs_requested
-    if not args.profile_steps and (visits != meta["owners"] * final_epochs or epochs != final_epochs):
+    if not args.profile_steps and (visits != fitted * final_epochs or epochs != final_epochs):
         raise ValueError("signed visit plan lost owners across complete passes")
     report = {
         "format": FORMAT, "arm": f"listwise-{args.recipe}", "bits": BITS,
@@ -257,6 +278,8 @@ def fit(args):
         "startup_s": ready - start, "replay_wall_s": time.perf_counter() - ready,
         "replay_cuda_s": begin.elapsed_time(end) / 1000, "metrics": stats,
     }
+    if fold_scope is not None:
+        report["fold_scope"] = fold_scope
     if v6:
         report["treatment"] = {"ce_dropout": V6_CE_DROP, "analog_slot_dropout": V6_ANALOG_DROP,
                                "swap_weight": V6_SWAP_WEIGHT, "null_truth_weight": .25 * SWAP_WEIGHT,
@@ -277,12 +300,18 @@ def fit(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("pack", "targets", "roles", "warmstart", "out"):
+    for key in ("pack", "targets", "warmstart", "out"):
         parser.add_argument("--" + key, type=lambda s: check_unsealed(Path(s)), required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--roles", type=lambda s: check_unsealed(Path(s)))
+    source.add_argument("--fold-roles", type=lambda s: check_unsealed(Path(s)))
+    parser.add_argument("--hold-fold", type=int, choices=range(4))
     parser.add_argument("--profile-steps", type=int, default=0)
     parser.add_argument("--recipe", choices=("v5", "v6", "v7"), default="v5")
     parser.add_argument("--epochs", type=int, choices=(4, 6), default=6)
     args = parser.parse_args()
+    if (args.fold_roles is None) != (args.hold_fold is None):
+        parser.error("--fold-roles and --hold-fold are required together")
     use_expandable_segments()
     use_blocking_sync()
     if not os.getenv("MLQ_JOB_ID") or not torch.cuda.is_bf16_supported(including_emulation=False):

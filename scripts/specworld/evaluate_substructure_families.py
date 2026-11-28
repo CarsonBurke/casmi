@@ -16,9 +16,9 @@ from numba import njit
 from casmi import receipt
 from casmi.chem import MORGAN_BITS
 from casmi.cuda_graph import use_blocking_sync, use_expandable_segments
-from casmi.specworld.contracts import SpecWorldConfig
+from casmi.specworld.contracts import SpecAnalogBatch, SpecWorldConfig
 from casmi.specworld.data import check_unsealed
-from casmi.specworld.substructure import SubstructureTrunk
+from casmi.specworld.substructure import SubstructureTrunk, unpack_bits
 from scripts.frag_physics.roster import Inputs
 from scripts.path_ion_fit.report import PHYSICAL, score_k64
 from scripts.specworld.evaluate_stage1 import (
@@ -51,7 +51,7 @@ def cache_read(smiles):
 
 
 @torch.inference_mode()
-def encode(prep, checkpoint, out, *, precision=torch.bfloat16):
+def encode(prep, checkpoint, out, *, precision=torch.bfloat16, formula_requests=None):
     started = time.perf_counter()
     payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
     if payload["format"] != FORMAT or payload["bits"] != BITS:
@@ -61,29 +61,82 @@ def encode(prep, checkpoint, out, *, precision=torch.bfloat16):
     model.load_state_dict(payload["model"])
     spectra = prep / "spectral-inputs.npz"
     spectra_digest = receipt.file_digest(spectra)
+    dense_names = DENSE_NAMES if formula_requests is None else DENSE_NAMES[1:]
     with np.load(spectra, allow_pickle=False) as raw:
-        arrays = [torch.from_numpy(raw[name]).cuda() for name in DENSE_NAMES]
-    if arrays[1].size(-1) * 8 != BITS:
+        arrays = [torch.from_numpy(raw[name]).cuda() for name in dense_names]
+    if arrays[dense_names.index("donor")].size(-1) * 8 != BITS:
         raise ValueError("held analog fingerprint layout differs from trained posterior")
-    infer = torch.compile(lambda *args: logits(model, *args)[1], fullgraph=True)
-    scores = []
-    n = len(arrays[0])
-    for start in range(0, n, 192):
-        i = torch.arange(start, start + 192, device="cuda").clamp_max(n - 1)
-        with torch.autocast("cuda", dtype=precision):
-            scores.append(infer(*(a[i] for a in arrays)))
     out.mkdir(parents=True, exist_ok=True)
     weights = out / "query-weights.npy"
-    np.save(weights, torch.cat(scores)[:n].cpu().numpy(), allow_pickle=False)
+    n = len(arrays[0])
+    if formula_requests is None:
+        infer = torch.compile(lambda *args: logits(model, *args)[1], fullgraph=True)
+        scores = []
+        for start in range(0, n, 192):
+            i = torch.arange(start, start + 192, device="cuda").clamp_max(n - 1)
+            with torch.autocast("cuda", dtype=precision):
+                scores.append(infer(*(a[i] for a in arrays)))
+        np.save(weights, torch.cat(scores)[:n].cpu().numpy(), allow_pickle=False)
+    else:
+        formula_lanes = encode_formulas(model, arrays, formula_requests, weights, precision)
     report = {"checkpoint": receipt.file_digest(checkpoint), "queries": n, "bits": BITS,
               "spectra": spectra_digest, "weights": receipt.file_digest(weights),
               "wall_s": time.perf_counter() - started}
+    if formula_requests is not None:
+        report["formula_requests"] = receipt.file_digest(formula_requests)
+        report["formula_lanes"] = formula_lanes
     if precision != torch.bfloat16:
         report["precision"] = str(precision)
     if payload.get("candidate_l2"):
         report["candidate_l2"] = True
+    if "fold_scope" in payload:
+        report["fold_scope"] = payload["fold_scope"]
     (out / "encode.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report), flush=True)
+
+
+def encode_formulas(model, arrays, requests, out, precision):
+    from scripts.specworld.substructure_data import formula_features
+
+    plan = pl.read_parquet(requests, columns=["query_row", "formula"])
+    n = len(arrays[0])
+    query_rows = plan["query_row"]
+    formula = plan["formula"]
+    if (not len(plan) or query_rows.null_count() or not query_rows.dtype.is_integer()
+            or query_rows.min() < 0 or query_rows.max() >= n or query_rows.n_unique() != n
+            or formula.null_count() or formula.eq("").any() or plan.is_duplicated().any()):
+        raise ValueError("formula requests must name every prepared query and contain distinct hypotheses")
+    indices = query_rows.to_numpy()
+    order = np.argsort(indices, kind="stable")
+    sorted_rows = indices[order]
+    named = formula.unique(maintain_order=True)
+    by_formula = dict(zip(named, range(len(named)), strict=True))
+    covariate = torch.from_numpy(formula_features(named)).cuda()
+    hypothesis = np.asarray([by_formula[value] for value in formula], dtype=np.int64)
+    answer = np.lib.format.open_memmap(out, mode="w+", dtype=np.float32, shape=(len(plan), BITS))
+
+    def context(bits, *spectra):
+        *fields, adduct = spectra
+        spec = SpecAnalogBatch(*fields, analog_adduct=adduct)
+        state = model(spec)
+        return model.bit_context(state.h_query, state.analog_support, spec.analog_valid, unpack_bits(bits))
+
+    query_context = torch.compile(context, fullgraph=True)
+    infer = torch.compile(lambda shared, f: model.bit_logits_from_context(shared, f)[1], fullgraph=True)
+    block = 192
+    for start in range(0, n, block):
+        stop = min(start + block, n)
+        at = order[np.searchsorted(sorted_rows, start):np.searchsorted(sorted_rows, stop)]
+        with torch.autocast("cuda", dtype=precision):
+            shared = query_context(*(x[start:stop] for x in arrays))
+            for first in range(0, len(at), block):
+                select = at[first:first + block]
+                positions = torch.from_numpy(indices[select].astype(np.int64) - start).cuda()
+                formulas = torch.from_numpy(hypothesis[select]).cuda()
+                logits = infer(tuple(x[positions] for x in shared), covariate[formulas])
+                answer[select] = logits.cpu().numpy()
+    answer.flush()
+    return len(plan)
 
 
 @njit(cache=True, nogil=True)
