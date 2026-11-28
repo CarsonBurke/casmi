@@ -4311,3 +4311,17 @@ store. [Experiment](experiments/2026-11-27_specworld_fast-v1.md)
 `data/tmp/specworld_substructure_v4_20261127/source/` contains 28 MiB of signed V4-embargoed source-calibration acquisitions and cached candidate fingerprints, 12 MiB of frozen 8,192-bit calibration logits, and the paired 3,390-query whole-formula score record. `scripts.specworld.substructure_source` binds the IsoRAG calibration, physical catalogue anchor and reference tapes. The three source features use COCONUT/LOTUS isomer flags and `data/db/curated_flags.parquet`. The readout includes no PubChem SID counts. [Source record](experiments/2026-11-27_specworld_substructure-v4-source.md)
 
 `data/tmp/specworld_substructure_v4_20261127/swap/` contains three NP500 K64 tapes for the frozen v3 checkpoint and their empirically centered, projected and exact z-score results (3.2 MiB), plus the paired K32 whole-slice query placements and job receipts. `scripts.specworld.substructure_swap` reads the existing signed V4 resident contrast views and v3 cached held weights. Covariances and per-drawing denominators are transient. [Spectrum-only record](experiments/2026-11-27_specworld_substructure-v4-swap.md)
+
+### SpecWorld HybridFragPhysics affine-head assay
+
+`data/tmp/specworld_physics_v4_20261127/` contains the v4 GPU fit
+profile, signed fragment-packing audit, multi-epoch fit (`last.pt`,
+`ema.pt`, `fit.json`, 150 MiB total), and five-panel held replay (17 MiB).
+Build and replay with `python -m scripts.specworld.train_physics`. The fit
+visits 238,354 signed owners four times and reserves 2,046 formula-disjoint
+owners for checkpoint selection. The replay covers 464,268 drawings and
+1,750,180 physical candidate–scan pairs. `profile-wave/` records a numerical
+parity check and recoverable prototype patch for an alternative replay
+schedule. It did not supply the final scores. No new persistent graph or
+spectrum cache was built.
+[Experiment record](experiments/2026-11-27_specworld_physics-v4.md)

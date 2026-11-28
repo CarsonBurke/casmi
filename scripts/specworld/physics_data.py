@@ -8,7 +8,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, fields, replace
 from functools import lru_cache
-from itertools import chain
+from itertools import chain, islice
 from pathlib import Path
 from typing import NamedTuple
 
@@ -310,7 +310,7 @@ class PhysicsInputs(NamedTuple):
         return self.spec.scan_domain
 
     def to(self, device):
-        return self._replace(mol=_move_batch(self.mol, device), frag_counts=self.frag_counts.to(device),
+        return self._replace(mol=_move_batch(self.mol, device), frag_counts=self.frag_counts.to(device, non_blocking=True),
                              **self.scan_to(device))
 
     def scan_to(self, device):
@@ -334,6 +334,12 @@ class FitBatch(NamedTuple):
         wrong = self.wrong._replace(mol=real.mol, frag_counts=real.frag_counts, **self.wrong.scan_to(device))
         return FitBatch(real, wrong, real.mol.cand_valid, self.wrong_valid.to(device, non_blocking=True),
                         self.wrong_rows.to(device, non_blocking=True))
+
+
+class FitSlates(NamedTuple):
+    rows: np.ndarray
+    keys: np.ndarray
+    valid: np.ndarray
 
 
 class GraphFragments:
@@ -498,23 +504,42 @@ class FitData:
                 by_owner.setdefault((group, formula, owner), []).append(pair)
         self.candidates = by_group
         self.nearest = by_owner
+        self._slates = lru_cache(maxsize=1)(self._all_slates)
 
-    def _batch(self, indices, scans, rivals, caps):
-        b = len(indices)
-        rows = np.zeros((b, rivals + 1), dtype=np.int64)
+    def _select_slates(self, indices, rivals):
+        rows = np.zeros((len(indices), rivals + 1), dtype=np.int64)
+        keys = np.full(rows.shape, None, dtype=object)
         valid = np.zeros_like(rows, dtype=bool)
-        wrong_valid = np.zeros_like(valid)
-        wrong = self.wrong_scan[scans]
-        donors = self.scan_member[wrong.clip(min=0)]
         for i, index in enumerate(indices):
             group = self.groups[index], self.formulas[index]
             preferred = self.nearest.get((*group, self.owners[index]), ())
             selected = bag_rows(self.rows[index], self.keys[index], preferred, self.candidates.get(group, ()), rivals)
             n = len(selected)
             rows[i, :n] = list(selected.values())
+            keys[i, :n] = list(selected)
             valid[i, :n] = True
-            if wrong[i] >= 0:
-                wrong_valid[i, :n] = np.asarray(list(selected)) != self.keys[donors[i]]
+        return FitSlates(rows, keys, valid)
+
+    def _all_slates(self, rivals):
+        return self._select_slates(np.arange(len(self.rows)), rivals)
+
+    def _slate_widths(self, slates):
+        rows, _, valid = slates
+        packed = self.graph.store
+        atoms, fragments = (
+            np.where(valid, off[rows + 1] - off[rows], 0).max(axis=1)
+            for off in (packed.atom_off, packed.frag_off)
+        )
+        return atoms, np.frexp(fragments - 1)[1]
+
+    def _batch(self, indices, scans, rivals, caps, slates=None):
+        b = len(indices)
+        rows, keys, valid = (
+            self._select_slates(indices, rivals) if slates is None else FitSlates(*(a[indices] for a in slates))
+        )
+        wrong = self.wrong_scan[scans]
+        donors = self.scan_member[wrong.clip(min=0)]
+        wrong_valid = valid & (wrong[:, None] >= 0) & (keys != self.keys[donors, None])
         formula = np.where(valid, 0, -1).astype(np.int64)
         mol, counts = self.graph.batch(rows, formula, valid, caps)
         active = np.flatnonzero(wrong_valid.sum(axis=-1) >= 2)
@@ -534,42 +559,60 @@ class FitData:
         return FitBatch(PhysicsInputs(mol, real[0], counts, *real[1:]), PhysicsInputs(mol, null[0], counts, *null[1:]),
                         mol.cand_valid, torch.from_numpy(control_valid), torch.from_numpy(wrong_rows))
 
-    def batches(self, batch_size: int, rivals: int, steps: int, caps: Caps = DEFAULT_CAPS, workers: int = 1):
+    def batches(self, batch_size: int, rivals: int, steps: int, caps: Caps = DEFAULT_CAPS, workers: int = 1,
+                *, owner_indices: np.ndarray | None = None, start_step: int = 0, bucket_fragments: bool = False):
         """Use a deterministic measured scan per owner visit and physical wrong-spectrum donors."""
-        if batch_size < 1 or rivals < 0 or steps < 0 or workers < 1 or batch_size > len(self.rows):
+        if min(batch_size, workers) < 1 or min(rivals, steps, start_step) < 0 or batch_size > len(self.rows):
             raise ValueError("invalid SpecWorld fit batch geometry")
-        jobs = self._owner_batches(batch_size, steps)
+        if owner_indices is not None and (
+            owner_indices.ndim != 1 or owner_indices.dtype.kind not in "iu" or not len(owner_indices)
+            or owner_indices.min() < 0 or owner_indices.max() >= len(self.rows)
+            or len(np.unique(owner_indices)) != len(owner_indices)
+        ):
+            raise ValueError("fit owner indices must be a nonempty unique subset of signed owners")
+        if not steps:
+            return
+        slates = self._slates(rivals) if bucket_fragments else None
+        widths = None if slates is None else self._slate_widths(slates)
+        jobs = islice(self._owner_batches(batch_size, start_step + steps, owner_indices, widths), start_step, None)
         with ThreadPoolExecutor(max_workers=workers) as pool:
             pending = deque()
             for indices, scans in jobs:
-                pending.append(pool.submit(self._batch, indices, scans, rivals, caps))
+                pending.append(pool.submit(self._batch, indices, scans, rivals, caps, slates))
                 if len(pending) > workers:
                     yield pending.popleft().result()
             while pending:
                 yield pending.popleft().result()
 
-    def _owner_batches(self, batch_size, steps):
+    def _owner_batches(self, batch_size, steps, owners=None, widths=None):
         if steps == 0:
             return
         rng = np.random.default_rng(SEED)
         offsets = rng.integers(self.scan_counts)
+        owners = len(self.rows) if owners is None else owners
+        peak_off = self.spectra.store.peak_off
+        if widths is None:
+            atom_off = self.graph.store.atom_off
+            atom_counts = atom_off[self.rows + 1] - atom_off[self.rows]
+        else:
+            atom_counts, fragment_lanes = widths
         emitted = 0
         while emitted < steps:
             scan = self.scans[self.scan_starts + offsets]
             offsets = (offsets + 1) % self.scan_counts
-            order = rng.permutation(len(self.rows))
-            peak_off = self.spectra.store.peak_off
-            atom_off = self.graph.store.atom_off
+            order = rng.permutation(owners)
             peak_counts = peak_off[scan + 1] - peak_off[scan]
-            atom_counts = atom_off[self.rows + 1] - atom_off[self.rows]
             # Pool a bounded shuffled window before batching by approximate
-            # attention cost. This keeps the acquisition mix local to the
-            # owner's shuffle while reducing the number of padded peak tokens.
+            # attention and fragment cost. The all-cut offset bounds the
+            # fragment width even when a fit selects fewer cuts.
             peak_lanes = np.frexp(peak_counts - 1)[1]
             window_size = 64 * batch_size
             for start in range(0, len(order), window_size):
                 window = order[start:start + window_size]
-                window = window[np.lexsort((atom_counts[window], peak_lanes[window]))]
+                keys = (atom_counts[window], peak_lanes[window])
+                if widths is not None:
+                    keys = (*keys, fragment_lanes[window])
+                window = window[np.lexsort(keys)]
                 starts = np.arange(0, len(window), batch_size)
                 # Retain the incomplete batch at the epoch boundary.
                 shuffle = len(starts) - (len(window) % batch_size != 0)
