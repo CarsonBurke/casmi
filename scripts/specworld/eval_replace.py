@@ -39,7 +39,9 @@ from casmi.specworld import (
     check_unsealed,
     make_physics_chemistry,
     move_dataclass,
+    resolve_donor_reference_store,
 )
+from casmi.specworld.judge import confidence_score
 from casmi.specworld.retrieve import retrieve
 from scripts.frag_physics.roster import Inputs
 from scripts.specworld.physics_data import open_panel
@@ -47,22 +49,27 @@ from scripts.specworld.physics_data import open_panel
 PERM_GATE = 0.095
 RHO_GATE = 0.15
 WIDE_DONORS = Path("data/tmp/iso_rag_20261125/wide-donors")
-CORPUS_SPECTRA = Path("data/corpus/spectra_store")
+LIBRARY_SPECTRA = Path("data/library/spectra_store")
 
 
 def load_specworld(ckpt_path: Path, device: torch.device) -> tuple[SpecWorld, dict]:
     ckpt_path = check_unsealed(ckpt_path)
     state = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     cfg = SpecWorldConfig(**state["config"])
+    model_sd = state["model"]
+    has_conf = "judge.confidence.weight" in model_sd
+    conf_w = model_sd.get("judge.confidence.weight")
+    has_tan = bool(has_conf and conf_w is not None and conf_w.shape[0] == 2)
     model = SpecWorld(
         cfg,
         atom_dim=int(state.get("atom_dim", 9)),
         n_adducts=int(state.get("n_adducts", 128)),
         physics_width=int(state.get("physics_width", 64)),
-        use_fidelity_head=any(k.startswith("fidelity_head.") for k in state["model"]),
-        use_judge_confidence="judge.confidence.weight" in state["model"],
+        use_fidelity_head=any(k.startswith("fidelity_head.") for k in model_sd),
+        use_judge_confidence=has_conf,
+        use_tanimoto_confidence=has_tan,
     )
-    model.load_state_dict(state["model"], strict=True)
+    model.load_state_dict(model_sd, strict=True)
     model = model.to(device).eval()
     return model, state
 
@@ -108,13 +115,14 @@ def score_signed_panel(
     max_scans: int = 4,
     max_peaks_per_scan: int = 64,
     max_cands_per_bag: int = 256,
+    max_cuts: int = 3,
     dtype: torch.dtype | None = None,
 ) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
     """Score one signed panel (`np500-table`, `np500-table_perm`, `np500-k128`, `w1`, `h1-k128`) in full multi-scan bags."""
     t0 = time.monotonic()
     inputs = Inputs()
     panel = open_panel(panel_name, inputs)
-    mol_collator = SpecWorldMolCollator(panel.graph.store, wl_radii=model.cfg.wl_radii)
+    mol_collator = SpecWorldMolCollator(panel.graph.store, wl_radii=model.cfg.wl_radii, max_cuts=max_cuts)
     spec_collator = SpecWorldSpecCollator(
         panel.spectra.store,
         adduct_vocab=adduct_vocab,
@@ -203,7 +211,11 @@ def score_signed_panel(
         ret_np = ret_logits.float().cpu().numpy()
         phys_np = phys_out.ll_total.float().cpu().numpy()
         judge_np = judge_out.spec_logits.float().cpu().numpy()
-        fid_np = judge_out.pred_tanimoto.float().cpu().numpy() if judge_out.pred_tanimoto is not None else np.full_like(judge_np, np.nan)
+        conf_np = (
+            confidence_score(judge_out).float().cpu().numpy()
+            if judge_out.pred_exact_match is not None
+            else np.full_like(judge_np, np.nan)
+        )
         pabs_np = judge_out.p_absent.float().cpu().numpy()
 
         for bi, (gi, ords) in enumerate(zip(b_slice, ord_chunks, strict=True)):
@@ -212,14 +224,14 @@ def score_signed_panel(
             ret_arr[idx_a] = ret_np[bi, :nc]
             phys_arr[idx_a] = phys_np[bi, :nc]
             judge_arr[idx_a] = judge_np[bi, :nc]
-            fid_arr[idx_a] = fid_np[bi, :nc]
+            fid_arr[idx_a] = conf_np[bi, :nc]
             p_abs_by_bag[int(bag_ids[gi])] = float(pabs_np[bi])
 
     scored = panel.rows.with_columns(
         pl.Series("sw_ret", ret_arr),
         pl.Series("sw_phys", phys_arr),
         pl.Series("sw_judge", judge_arr),
-        pl.Series("sw_fid", fid_arr),
+        pl.Series("sw_conf", fid_arr),
     )
     if "is_true" not in scored.columns:
         scored = scored.join(panel.bags.select("bag_id", "truth_key"), on="bag_id", how="left").with_columns(
@@ -512,7 +524,12 @@ def run_t4_fp16_benchmark(
     )
     dp = WIDE_DONORS / "np500-k128-input/donors.parquet"
     an_idx = (
-        AnalogIndex(pl.read_parquet(dp), SpectrumStore(CORPUS_SPECTRA), id_col="query_row", max_analogs=model.cfg.max_analogs)
+        AnalogIndex(
+            pl.read_parquet(dp),
+            SpectrumStore(resolve_donor_reference_store(dp)),
+            id_col="query_row",
+            max_analogs=model.cfg.max_analogs,
+        )
         if dp.is_file()
         else None
     )
@@ -634,9 +651,17 @@ def main(argv: list[str] | None = None) -> None:
     use_expandable_segments()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model, state = load_specworld(args.ckpt, device)
-    vocab = state.get("adduct_vocab") or {name: i for i, name in enumerate(SpectrumStore(CORPUS_SPECTRA).adducts.names)}
+    max_cuts = int(state.get("max_cuts", 2))
+    vocab = state.get("adduct_vocab") or {name: i for i, name in enumerate(SpectrumStore(LIBRARY_SPECTRA).adducts.names)}
 
-    ref_store = SpectrumStore(CORPUS_SPECTRA) if not args.no_analogs else None
+    ref_cache: dict[Path, SpectrumStore] = {}
+
+    def _ref_store_for(dp: Path) -> SpectrumStore:
+        rp = resolve_donor_reference_store(dp)
+        if rp not in ref_cache:
+            ref_cache[rp] = SpectrumStore(rp)
+        return ref_cache[rp]
+
     donor_map = {
         "np500-table": (WIDE_DONORS / "np500-k128-input/donors.parquet", "query_row"),
         "np500-table_perm": (WIDE_DONORS / "np500-k128-input/donors.parquet", "query_row"),
@@ -645,7 +670,7 @@ def main(argv: list[str] | None = None) -> None:
         "w1": (WIDE_DONORS / "w1-input/donors.parquet", "bag_id"),
     }
 
-    report: dict = {"ckpt": str(args.ckpt), "step": state.get("step"), "panels": {}}
+    report: dict = {"ckpt": str(args.ckpt), "step": state.get("step"), "max_cuts": max_cuts, "panels": {}}
     scored_cache: dict[str, pl.DataFrame] = {}
 
     with usage.Scope() as scope:
@@ -653,13 +678,16 @@ def main(argv: list[str] | None = None) -> None:
             an_idx = None
             an_by_scan = False
             spec_pair = donor_map.get(pname)
-            if ref_store is not None and spec_pair is not None:
+            if not args.no_analogs and spec_pair is not None:
                 dp, id_col = spec_pair
                 if dp.is_file():
-                    an_idx = AnalogIndex(pl.read_parquet(dp), ref_store, id_col=id_col, max_analogs=model.cfg.max_analogs)
+                    an_idx = AnalogIndex(
+                        pl.read_parquet(dp), _ref_store_for(dp), id_col=id_col, max_analogs=model.cfg.max_analogs
+                    )
                     an_by_scan = id_col == "query_row"
             sc, bags_out, stats = score_signed_panel(
-                model, vocab, pname, device, analog_index=an_idx, analog_by_scan=an_by_scan, batch_bags=args.batch_bags
+                model, vocab, pname, device,
+                analog_index=an_idx, analog_by_scan=an_by_scan, batch_bags=args.batch_bags, max_cuts=max_cuts,
             )
             sc.write_parquet(out_dir / f"{pname}.parquet")
             bags_out.write_parquet(out_dir / f"{pname}_bags.parquet")
@@ -667,28 +695,36 @@ def main(argv: list[str] | None = None) -> None:
             report["panels"][pname] = stats
             print(f"[eval_replace] {json.dumps(stats)}", flush=True)
 
-        # SwapGuard right-vs-perm median Spearman & hard gates
+        # SwapGuard right-vs-perm median Spearman & hard gates (check BOTH spec_logits AND confidence_score when present!)
         if "np500-table" in scored_cache and "np500-table_perm" in scored_cache:
-            rt = scored_cache["np500-table"].select("bag_id", "key", "is_true", pl.col("sw_judge").alias("sc_r"))
-            pm = scored_cache["np500-table_perm"].select("bag_id", "key", pl.col("sw_judge").alias("sc_p"))
-            rp = rt.join(pm, on=["bag_id", "key"], how="inner")
-            rhos = []
-            for _, g in rp.group_by("bag_id"):
-                if g.height >= 10:
-                    a, b = g["sc_r"].to_numpy(), g["sc_p"].to_numpy()
-                    if np.std(a) > 1e-8 and np.std(b) > 1e-8:
-                        rhos.append(float(spearmanr(a, b).statistic))
-            med_rho = float(np.median(rhos)) if rhos else float("nan")
-            perm_mrr = report["panels"]["np500-table_perm"]["judge_mrr25"]
-            rp = rp.with_columns((pl.col("sc_r") - pl.col("sc_p")).alias("sc_contrast"))
-            report["swapguard"] = {
-                "table_perm_mrr25": perm_mrr,
-                "median_rho": round(med_rho, 5),
-                "contrast_mrr25": round(_mrr25(rp, "sc_contrast", 500), 5),
-                "perm_pass": bool(perm_mrr <= PERM_GATE),
-                "rho_pass": bool(med_rho <= RHO_GATE),
-                "all_pass": bool(perm_mrr <= PERM_GATE and med_rho <= RHO_GATE),
-            }
+            def _swapguard_for(col: str) -> dict:
+                rt = scored_cache["np500-table"].select("bag_id", "key", "is_true", pl.col(col).alias("sc_r"))
+                pm = scored_cache["np500-table_perm"].select("bag_id", "key", pl.col(col).alias("sc_p"))
+                rp = rt.join(pm, on=["bag_id", "key"], how="inner")
+                rhos = []
+                for _, g in rp.group_by("bag_id"):
+                    if g.height >= 10:
+                        a, b = g["sc_r"].to_numpy(), g["sc_p"].to_numpy()
+                        if np.std(a) > 1e-8 and np.std(b) > 1e-8:
+                            rhos.append(float(spearmanr(a, b).statistic))
+                med_rho = float(np.median(rhos)) if rhos else float("nan")
+                perm_mrr = round(_mrr25(scored_cache["np500-table_perm"], col, 500), 5)
+                right_mrr = round(_mrr25(scored_cache["np500-table"], col, 500), 5)
+                rp = rp.with_columns((pl.col("sc_r") - pl.col("sc_p")).alias("sc_contrast"))
+                return {
+                    "right_mrr25": right_mrr,
+                    "table_perm_mrr25": perm_mrr,
+                    "median_rho": round(med_rho, 5),
+                    "contrast_mrr25": round(_mrr25(rp, "sc_contrast", 500), 5),
+                    "perm_pass": bool(perm_mrr <= PERM_GATE),
+                    "rho_pass": bool(med_rho <= RHO_GATE),
+                    "all_pass": bool(perm_mrr <= PERM_GATE and med_rho <= RHO_GATE),
+                }
+
+            report["swapguard"] = _swapguard_for("sw_judge")
+            if scored_cache["np500-table"]["sw_conf"].is_finite().any():
+                report["swapguard_confidence"] = _swapguard_for("sw_conf")
+                print(f"[SwapGuard-Conf] {json.dumps(report['swapguard_confidence'])}", flush=True)
             print(f"[SwapGuard] {json.dumps(report['swapguard'])}", flush=True)
 
         if "w1" in scored_cache:
@@ -717,8 +753,13 @@ def main(argv: list[str] | None = None) -> None:
         if args.np500_c3:
             np_an = None
             spec_pair = donor_map.get("np500-k128")
-            if ref_store is not None and spec_pair is not None and spec_pair[0].is_file():
-                np_an = AnalogIndex(pl.read_parquet(spec_pair[0]), ref_store, id_col=spec_pair[1], max_analogs=model.cfg.max_analogs)
+            if not args.no_analogs and spec_pair is not None and spec_pair[0].is_file():
+                np_an = AnalogIndex(
+                    pl.read_parquet(spec_pair[0]),
+                    _ref_store_for(spec_pair[0]),
+                    id_col=spec_pair[1],
+                    max_analogs=model.cfg.max_analogs,
+                )
             report["np500_truth_deletion_c3"] = eval_np500_truth_deletion_c3(
                 model, vocab, device, analog_index=np_an, batch_bags=args.batch_bags
             )
