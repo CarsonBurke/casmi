@@ -53,3 +53,9 @@ The Physics v3 replay used 766 wall seconds for 464,268 drawings. Budget
 250–550 GPU seconds plus cold shape compilation for the smaller held read.
 The direct comparator is the published Physics v3 score projected onto
 the identical nominated drawings.
+
+Same-slate baseline reproduction job 28179 matched the published NP500 and
+H1 aggregates, including Physics v3 perm .086050 and rho .182573 on 426
+usable queries. For W1 disjoint the matched baseline is .191462 for
+Physics v3 and .315368 for Forward-v4. The W1 comparison uses these
+disjoint metrics. Focused tests passed 45/45 in job 28175.

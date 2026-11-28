@@ -4163,3 +4163,13 @@ are separate siblings. Live sizes are pending the upstream release.
 ### SpecWorld joint EMA whole-slice retrieval
 
 `data/tmp/specworld_core_joint_read_20261127/` contains 1.4 MiB of held tapes plus usage and digests. `scripts.specworld.evaluate_stage1` loads the shared towers from the step-4,000 joint EMA and writes `eval/queries.parquet` with 3,390 signed query placements, paired no-analog placements and the frozen W1 pruning flags. The three NP500 K64 tapes retain archive and fixed-right replay scores. `eval/report.json` records the input bindings and aggregate metrics. No catalogue graph or slot cache was written. [Record](experiments/2026-11-27_specworld_core-joint-read.md)
+
+The catalogue-only assay under `data/tmp/specworld_judge_v2_20261127/`
+uses `physics-v3-profile/report.json` and `physics-v3-fit/{judge.pt,report.json}`
+from `scripts.specworld.train_judge component-fit --confidence`. The
+`native-held-preflight/` and `physics-v3-native-held/` outputs of
+`scripts.specworld.judge_panels --native-v2` bind 331,532 signed drawings
+across five native lanes to the matching Physics v3 and Forward-v4 scores.
+The held output stores the query rosters, candidate roles, score tables
+and separate exact-head and blended SwapGuard reads.
+[Experiment](experiments/2026-11-27_specworld_judge-v2-physics-v3.md)
