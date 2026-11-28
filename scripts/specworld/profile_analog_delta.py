@@ -24,7 +24,7 @@ from casmi.forward.refit import require_reference_prefix
 from casmi.molstore import MolStore, mol_cache
 from casmi.specworld.analog_delta import AnalogDeltaReader
 from casmi.specworld.analog_delta_training import CATALOGUE, AnalogBatch, analog_objective
-from casmi.specworld.analog_neighbors import condition_scans
+from casmi.specworld.analog_neighbors import closest_controls, condition_scans
 from casmi.specworld.data import check_unsealed
 from casmi.specworld.training import BucketStep, FitThroughput, training_device
 from casmi.specworld.union_library import CE_GAP, acquisition_conditions
@@ -250,32 +250,34 @@ def pack_geometry(out, source, route, candidates, native, store, isomer_rows, in
     @lru_cache(maxsize=64)
     def conditioned(lane, energy):
         available = donor_tables.get(lane)
-        if available is None:
-            return np.full(len(owners), -1, np.int32)
-        row, scan, ce = (available[c].to_numpy() for c in ("owner", "scan", "energy"))
-        return condition_scans(row, scan, np.zeros(len(row), np.int8), ce, len(owners), 0,
-                               energy if energy is not None else np.nan, CE_GAP)
+        chosen = np.full(len(owners), -1, np.int32)
+        if available is not None:
+            row, scan, ce = (available[c].to_numpy() for c in ("owner", "scan", "energy"))
+            chosen = condition_scans(row, scan, np.zeros(len(row), np.int8), ce, len(owners), 0,
+                                     energy if energy is not None else np.nan, CE_GAP)
+        owner = np.flatnonzero(chosen >= 0)
+        scan = chosen[owner]
+        mass = source.raw.precursor_mz[scan]
+        finite = np.flatnonzero(np.isfinite(mass))
+        order = finite[np.lexsort((scan[finite], mass[finite]))]
+        return chosen, (mass[order], scan[order], copies[owner[order]])
 
     plans, live = [], []
     for view in route.iter_rows(named=True):
         slate = slots_by_owner[view["qid"]]
         energy = view["energy"]
-        chosen = conditioned(tuple(view[key] for key in lanes),
-                             energy if energy is not None and np.isfinite(energy) else None)
+        chosen, controls = conditioned(tuple(view[key] for key in lanes),
+                                       energy if energy is not None and np.isfinite(energy) else None)
         candidate_fp = np.stack([fps[name].view(np.uint64) for name in slate["smiles"]])
         width = len(slate)
         near, physical, quality = bank.query(candidate_fp, chosen, np.full(width, view["component"], np.int32),
                                              np.full(width, fold, np.uint8), slate["owner"].to_numpy(),
                                              k=K, minimum=MINIMUM)
-        controls = np.flatnonzero(chosen >= 0)
         # The signed wrong scan also belongs to fold 0. Both views and every
         # candidate-selected donor owner are excluded from independent controls.
         exclude = np.r_[near.ravel(), slate["owner"].to_numpy()]
         excluded_groups = copies[exclude[exclude >= 0]]
-        controls = controls[~np.isin(copies[controls], excluded_groups)]
-        control_scans = chosen[controls]
-        order = np.lexsort((control_scans, np.abs(source.raw.precursor_mz[control_scans] - view["precursor_mz"])))
-        null = control_scans[order[:NULLS]]
+        null = closest_controls(*controls, view["precursor_mz"], excluded_groups, NULLS)
         plans.append((view, slate, near, physical, quality, null))
         live.extend(near[near >= 0].tolist())
     members = (members.filter(pl.col("owner").is_in(pl.Series(sorted(set(live)), dtype=pl.UInt32).implode()))
