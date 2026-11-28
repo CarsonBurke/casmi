@@ -12,12 +12,10 @@ import polars as pl
 from casmi import receipt, usage
 from casmi.aligned.c3_s2_router import pct_rank
 from casmi.aligned.c3_v7_placement import V7Placement
-from casmi.chem import keys_sharing, metric_keys
-from casmi.compile_cache import grant
 from casmi.data.splits import CLASS_MIX
 from casmi.forward.refit import signed
 from casmi.isoformer.c3_router import acquisition_guard
-from casmi.metric import MAX_RANK, place_expr
+from casmi.metric import place_expr
 from casmi.queries import read_queries
 from casmi.stage2_v5.serve import Stage2V5Ranker
 from scripts.aligned import export_v7_placement as qualification
@@ -34,7 +32,6 @@ ROUTE = Path("tmp/kaggle_c3_live_20261126/h1")
 W1_PARENT = Path("tmp/codex_v7_c3_portfolio_20261127/db")
 W1_STAGE2 = Path("tmp/stage2_v6_20261127/control/rr-w1-disjoint-shelf.parquet")
 W1_NOVEL_DONORS = Path("tmp/iso_rag_20261125/wide-donors/w1-input/input.json")
-H1_LIVE = Path("tmp/kaggle_v8_20261128/h1")
 
 
 def h1(data: Path) -> tuple[pl.DataFrame, pl.DataFrame, list[Path]]:
@@ -445,88 +442,13 @@ def archived_w1_stage2(data: Path, out: Path) -> None:
     ))
 
 
-def live_h1(data: Path, out: Path) -> None:
-    """Decompose the published-kernel H1 replay once its signed answer tape is available."""
-    home = data / H1_LIVE
-    active = home / "tree/v7/work/active-v7"
-    pipeline = active / "pipeline.json"
-    proof = read(pipeline)
-    conf = proof["config"]
-    if conf["n_queries"] != 154 or conf["c3_fell_back"] or conf["c3"]["requests"]:
-        raise ValueError("published-kernel H1 replay must cover all owners with C3 bypass")
-    answers_path = signed(active / "answers.parquet", proof["inputs"]["answers"])
-    bundle = home / "input/package-v7/casmi-c3-v7.json"
-    signed(bundle, proof["inputs"]["bundle"])
-    parent_path = active / "v7-parent.parquet"
-    query_path = home / "tree/data/test/queries.parquet"
-    truths_path = home / "truths.parquet"
-    fixed = data / "tmp/iso_unified_20261124/eval/h1-k128/bags.parquet"
-    frozen = pl.read_parquet(fixed).filter(variant="primary").rename({"qid": "archive_qid"})
-    truth_columns = ["molecule_id", "truth_key"]
-    roster = (read_queries(query_path).select("qid", "molecule_id", "spectra")
-              .join(pl.read_parquet(truths_path), on="molecule_id", validate="1:1")
-              .join(frozen.select(*truth_columns, "archive_qid", "truth_smiles", "truth_formula", "mass", "adducts",
-                                  "family", archive_scans=pl.col("spectra").list.len()),
-                    on=truth_columns, validate="1:1"))
-    if len(roster) != 154 or not roster["archive_scans"].equals(roster["spectra"].list.len(), check_names=False):
-        raise ValueError("published-kernel H1 replay uses a different acquisition roster")
-    parent = pl.read_parquet(parent_path, columns=["qid", "smiles", "formula", "score"]).filter(pl.col("score").is_finite())
-    qtype = roster.schema["qid"]
-    parent = parent.with_columns(pl.col("qid").cast(qtype))
-    keys = keys_sharing(parent["smiles"].to_list(), roster["truth_smiles"].to_list(), workers=grant(),
-                        groups=parent["qid"].to_numpy(), target_groups=roster["qid"].to_numpy())
-    hits = (parent.select("qid").with_columns(pl.Series("truth_key", keys.astype(str)))
-            .join(roster.select("qid", "truth_key"), on=["qid", "truth_key"], how="semi").unique())
-    issued = pl.read_parquet(answers_path, columns=["qid", "smiles"]).with_columns(pl.col("qid").cast(qtype))
-    if not issued.select("qid").sort("qid").equals(roster.select("qid").sort("qid")):
-        raise ValueError("issued H1 lists do not cover the registered roster")
-    issued = (issued.explode("smiles", empty_as_null=False)
-              .with_columns(rank=pl.int_range(1, pl.len() + 1).over("qid")))
-    if (issued["rank"] > MAX_RANK).any():
-        raise ValueError("issued H1 list exceeds the release cutoff")
-    distinct = issued["smiles"].unique().drop_nulls()
-    keyed = pl.DataFrame({"smiles": distinct, "key": metric_keys(distinct.to_list(), workers=grant()).astype(str)})
-    count_issued = len(issued)
-    issued = (issued.join(keyed, on="smiles", how="left", validate="m:1")
-              .join(roster.select("qid", "truth_key", "truth_formula"), on="qid", validate="m:1")
-              .join(parent.select("qid", "smiles", "formula").unique(), on=["qid", "smiles"], validate="m:1"))
-    if count_issued != len(issued) or issued["key"].null_count():
-        raise ValueError("an issued H1 drawing does not correspond to a scored parent row")
-    rank = (issued.with_columns(truth_rank=pl.col("rank").filter(pl.col("key") == pl.col("truth_key")).min().over("qid"))
-            .group_by("qid").agg(pl.col("truth_rank").first(),
-                                 same_formula_rival=((pl.col("formula") == pl.col("truth_formula")) &
-                                                     (pl.col("rank") < pl.col("truth_rank").fill_null(MAX_RANK + 1))).any()))
-    if rank.join(hits, on="qid", how="anti")["truth_rank"].is_not_null().any():
-        raise ValueError("issued truth key is missing from the scored H1 parent")
-    ledger = (roster.join(rank, on="qid", how="left", validate="1:1")
-              .join(hits.select("qid", proposed=pl.lit(True)), on="qid", how="left", validate="1:1")
-              .with_columns(pl.col("proposed").fill_null(False), rr=(1.0 / pl.col("truth_rank")).fill_null(0.0))
-              .with_columns(loss=pl.when(~pl.col("proposed")).then(pl.lit("missing_ranked_key"))
-                            .when(pl.col("truth_rank") == 1).then(pl.lit("top1"))
-                            .when(~pl.col("same_formula_rival")).then(pl.lit("cross_formula"))
-                            .otherwise(pl.lit("unresolved"))))
-    ledger = with_strata(ledger.with_columns(cls=pl.lit(None, dtype=pl.String)))
-    ledger_path = out / "h1-live-losses.parquet"
-    ledger.drop("truth_smiles").write_parquet(ledger_path)
-    receipt.write(out / "h1-live-losses.json", receipt.receipt(
-        {"pipeline": pipeline, "bundle": bundle, "answers": answers_path, "parent": parent_path,
-         "queries": query_path, "truths": truths_path, "frozen": fixed, "ledger": ledger_path},
-        {"overall": loss_rates(ledger), **stratum_rates(ledger),
-         "scope": "H1 issued orders and scored parent for the published active-v7 kernel"},
-    ))
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--summary-only", action="store_true")
     parser.add_argument("--archive-only", action="store_true")
-    parser.add_argument("--live-h1", action="store_true")
     args = parser.parse_args()
-    if args.live_h1:
-        live_h1(args.data.resolve(), args.out)
-        return
     if args.archive_only:
         archived_w1_stage2(args.data.resolve(), args.out)
         return
