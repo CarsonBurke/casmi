@@ -266,8 +266,8 @@ class DiscreteData:
                             graph.permutation_offsets, graph.permutation, cache.packed_off, cache.endpoints,
                             cache.member_row, cache.member_supported, cache.offsets, cache.orders)
 
-    def batches(self, batch_size, *, split="fit", owner_indices=None):
-        for batch in self.flow.batches(batch_size, split=split, owner_indices=owner_indices):
+    def batches(self, batch_size, *, split="fit", owner_indices=None, skip_batches=0):
+        for batch in self.flow.batches(batch_size, split=split, owner_indices=owner_indices, skip_batches=skip_batches):
             _, charges, hydrogens, bonds = self._graphs(batch.indices, batch.atom_width)
             elements = _formula_slots(batch.formulas, batch.atom_width)
             scans = batch.donor_scans

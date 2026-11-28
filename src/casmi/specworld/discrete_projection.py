@@ -43,6 +43,8 @@ class DiscreteGraphReadout:
     status: ReadoutStatus
     raw_ms: float
     projection_ms: float
+    raw_status: Literal["valid", "disconnected", "chemistry_failed", "unsupported"] = "unsupported"
+    projection_failure: Literal["", "capacity_or_connectivity", "chemistry_failed"] = ""
 
 
 @njit(cache=True, nogil=True)
@@ -292,16 +294,21 @@ def discrete_graph_readout(
     began = perf_counter()
     raw_ms = (began - started) * 1000
     if raw[2]:
-        return DiscreteGraphReadout(raw, raw, "direct", raw_ms, 0.)
+        return DiscreteGraphReadout(raw, raw, "direct", raw_ms, 0., "valid")
+    raw_status = "chemistry_failed" if connected else "disconnected"
     if not project:
-        return DiscreteGraphReadout(raw, _INVALID, "disabled", raw_ms, 0.)
+        return DiscreteGraphReadout(raw, _INVALID, "disabled", raw_ms, 0., raw_status)
 
     elements = np.asarray(atoms, np.int16)
+    failure = "capacity_or_connectivity"
     for alternate in (False, True):
         candidate = _candidate(scores, elements, charge, degree, formula[_HYDROGEN], _VALENCE, alternate)
         if candidate is not None:
             bonds, hydrogens = candidate
             drawing = _render(atoms, charge, hydrogens, bonds, formula)
             if drawing[2]:
-                return DiscreteGraphReadout(raw, drawing, "projected", raw_ms, (perf_counter() - began) * 1000)
-    return DiscreteGraphReadout(raw, _INVALID, "projection_failed", raw_ms, (perf_counter() - began) * 1000)
+                return DiscreteGraphReadout(raw, drawing, "projected", raw_ms, (perf_counter() - began) * 1000,
+                                            raw_status)
+            failure = "chemistry_failed"
+    return DiscreteGraphReadout(raw, _INVALID, "projection_failed", raw_ms, (perf_counter() - began) * 1000,
+                                raw_status, failure)

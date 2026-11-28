@@ -31,6 +31,7 @@ def test_direct_kekule_ring_reuses_the_certified_drawing():
     logits = _scores(6, [(i, (i + 1) % 6, 8., 1 + i % 2) for i in range(6)])
     out = discrete_graph_readout(np.array(atoms), np.array(counts), *logits)
     assert out.status == "direct"
+    assert out.raw_status == "valid"
     assert out.raw == out.projected
     assert out.projected[0] == "c1ccccc1"
     assert out.raw_ms >= 0 and out.projection_ms == 0
@@ -43,6 +44,7 @@ def test_projection_can_close_arbitrary_pairs():
         raw = discrete_graph_readout(atoms, counts, *scores, project=False)
         out = discrete_graph_readout(atoms, counts, *scores)
     assert raw.status == "disabled"
+    assert raw.raw_status == "chemistry_failed"
     assert not raw.raw[2]
     assert out.status == "projected"
     assert out.projected[0] == "C1CCCCC1"
@@ -54,6 +56,7 @@ def test_projection_connects_separate_exact_formula_components():
     scores = _scores(6, [(i, j, 8., 1) for i, j in triangles])
     out = discrete_graph_readout(atoms, counts, *scores)
     assert not out.raw[2] and out.status == "projected"
+    assert out.raw_status == "disconnected"
     assert _molecule_formula(out.projected[0]) == "C6H12"
 
 
@@ -99,8 +102,12 @@ def test_single_atom_infeasibility_and_invalid_inputs():
     atoms, counts = _formula_slots("CH4")
     scores = _scores(1, [])
     assert discrete_graph_readout(atoms, counts, *scores).status == "direct"
-    assert discrete_graph_readout(atoms, _formula_slots("CH2")[1], *scores).status == "projection_failed"
-    assert discrete_graph_readout(atoms, _formula_slots("C2H6")[1], *scores).status == "unsupported"
+    infeasible = discrete_graph_readout(atoms, _formula_slots("CH2")[1], *scores)
+    assert infeasible.status == "projection_failed"
+    assert infeasible.projection_failure == "capacity_or_connectivity"
+    invalid = discrete_graph_readout(atoms, _formula_slots("C2H6")[1], *scores)
+    assert invalid.status == "unsupported"
+    assert invalid.raw_status == "unsupported"
     assert discrete_graph_readout(atoms, counts, scores[0], np.full_like(scores[1], np.nan)).status == "unsupported"
     with pytest.raises(ValueError, match="logits"):
         discrete_graph_readout(atoms, counts, scores[0], scores[1][..., :3])

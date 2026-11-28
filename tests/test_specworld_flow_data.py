@@ -1,3 +1,4 @@
+from itertools import islice
 from types import SimpleNamespace
 
 import numpy as np
@@ -56,3 +57,17 @@ def test_flow_reuses_signed_graph_roles_without_collating_graphs(monkeypatch):
     assert data.coverage("locked")["donor_slots"] == 0
     with pytest.raises(ValueError, match="distinct signed members"):
         list(data.batches(2, split="locked", owner_indices=[3]))
+
+    with monkeypatch.context() as probe:
+        seen = []
+        allocate = flow_data.spectrum_arrays
+
+        def track_allocation(*args, **kwargs):
+            seen.append(args[1])
+            return allocate(*args, **kwargs)
+
+        expected = [batch.indices.tolist() for batch in islice(data.batches(1), 5, 9)]
+        probe.setattr(flow_data, "spectrum_arrays", track_allocation)
+        resumed = [batch.indices.tolist() for batch in islice(data.batches(1, skip_batches=5), 4)]
+        assert resumed == expected
+        assert len(seen) == len(resumed)

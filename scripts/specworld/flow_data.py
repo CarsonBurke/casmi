@@ -223,10 +223,12 @@ class FlowData:
         return {"owners": len(population), "owners_with_donor": int(counts[1:].sum()),
                 "nomination_histogram": counts.tolist(), "donor_slots": int(counts @ np.arange(len(counts)))}
 
-    def batches(self, batch_size, *, split="fit", owner_indices=None):
+    def batches(self, batch_size, *, split="fit", owner_indices=None, skip_batches=0):
         """One pass for held splits and repeated atom/peak-bucketed fit epochs."""
         if batch_size < 1:
             raise ValueError("flow batch size must be positive")
+        if skip_batches < 0 or (skip_batches and split != "fit"):
+            raise ValueError("only positive fit-batch offsets can be resumed")
         population = self._population(split)
         if owner_indices is not None:
             population = np.asarray(owner_indices)
@@ -245,7 +247,11 @@ class FlowData:
             groups = [band[at:at + batch_size] for band in bands for at in range(0, len(band), batch_size)]
             if not held:
                 rng.shuffle(groups)
-            for indices in groups:
+            if skip_batches >= len(groups):
+                skip_batches -= len(groups)
+                continue
+            start_group, skip_batches = skip_batches, 0
+            for indices in groups[start_group:]:
                 query = tuple(self.scans[start:start + min(count, self.max_scans)]
                               for start, count in zip(self.scan_starts[indices], self.scan_counts[indices], strict=True))
                 arrays = spectrum_arrays(self.raw, query, self.vocab,
