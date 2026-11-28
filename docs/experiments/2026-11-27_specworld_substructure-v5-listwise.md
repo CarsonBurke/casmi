@@ -1,0 +1,26 @@
+---
+date: 2026-11-27
+line: specworld
+arm: substructure-v5-listwise
+status: planned
+result: unknown
+topics: architecture, training-recipe, retrieval-recall, shortcut-leakage
+code: scripts/specworld/pack_substructure_v5.py, scripts/specworld/train_substructure_v5.py
+scratch: data/tmp/specworld_substructure_v5_20261127/
+---
+
+## 2026-11-27 · Learn retrieval weights from signed formula lists and swaps
+
+The [v4 source read](2026-11-27_specworld_substructure-v4-source.md) reached .71921 W1 disjoint, .85200 NP500 and .77922 H1. [V4 projection/variance](2026-11-27_specworld_substructure-v4-swap.md) passed rho but lost same-formula recall and missed archived permutation MRR. [Direct analog Tanimoto](2026-11-27_specworld_substructure-v5-direct.md) is a separate frozen baseline to quantify how much intact donor conjunctions explain.
+
+Initialize from the frozen 8,192-bit v3 EMA. Keep the identical sparse fingerprint dot product for inference. Train four owner-complete signed traversals under B192 with a truth plus up to 16 distinct real same-formula rivals. Use signed mined/near roles and measured fit owners of the exact formula, including those in other V4 subgroups. Only admit exact cached fingerprints. BCE sees all 240,400 signed positive owners, including singleton lists. Measured same-formula support alone covers 218,167 owners; the signed mined groups cover 88,221 before cache filtering.
+
+Use pair blocks of compatible primary adduct and domain for copy-disjoint different-formula swaps. Check keys and scan-copy roots across both measured views and the opposite donor contexts. The wrong spectrum supplies its own guarded analogs and the right candidate formula. Each physical spectrum trunk is encoded once, with a second bit head applied by indexing its paired state. These controls aim to match the held archive's different-formula nulls. Report active bag, full-width and swap coverage and mass-gap distributions.
+
+Train observed formula-list cross-entropy on candidate dot products divided by a fixed 8.0 loss temperature. Add a relative null dispersion loss with detached right variance, squared right/null Pearson on lists with at least three candidates, and a hinge forbidding above-mean null truth evidence. Ramp the swap weight from 0 to .5 over the first 300 updates. Add 4× the sum of prior and posterior BCE, with the prior detached from the posterior loss. Mask singleton ranking losses and unmatched swaps. Predict larger preservation of the dense bit signal than in the earlier K17 random-start arms. Uniform ties do not guarantee the .095 gate, since the known archived permutation expectation is .10099.
+
+Use only registered V4 resident/role assets and cached Morgan r2/r3/AP presence, never PubChem SID features. H2 sealed. Evaluate pure archived NP500 perm MRR ≤ .095 and matched fixed-slate rho ≤ .12 before any source application. Run all 8,261,601 held drawings side-by-side pure/source calibrated with a refit on the same independent reserve as v4. Compare to v4 (.71921, .85200, .77922) and legacy (.69060, .96000, .81818) on W1 disjoint/NP500/H1. The four signed epochs must fit within six minutes and report scoped busy %, throughput and memory.
+
+### Compute
+
+Role preparation starts from the resident 240,400-owner bank and signed mined LMDB-scale pools. Store a single CSR on-bit index per distinct drawing and a compact K17 row tape, with four 192-wide visit/partner tapes. Estimate 200–600 MB of signed-index data, with about 60–150 CPU-s for exact cached lookup, pair matching and packing. The hot path will read at most B192 × K17 × max-onbit-width gathered residuals per right/null view. Keep the CPU prep outside GPU admission. Declare 4.5G host, four CPUs, five minutes, with bounded parquet projections and cache lookups.
