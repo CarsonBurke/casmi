@@ -284,3 +284,152 @@ monoisotopic compile variance. Reserve 4.5 GiB queue host, 3.75 GiB
 GPU-scoped host, 4 GiB VRAM and two CPUs. These are real-path scorer
 measurements, with the K64 profile excluded from model fitting.
 [Native shard](../../data/tmp/ranker_union_20261128/matched-formula-stack/native-profile-k64/manifest.json).
+
+The smaller native profile can use the available device admission while
+the remaining Forward fold waits on a larger lease. It is queued as
+28859, replacing unstarted 28852. Fold 2 retains its queued job and
+downstream dependencies and waits while the smaller profile is admitted.
+
+Replay wrong-spectrum formula evidence on the exact same 960 recipients
+and signed original Top3 lanes. The picker keeps recipient precursor,
+adduct and all hypotheses inside the full 20 ppm window. The native
+comparison clips each paired peak set at the lower raw precursor and
+returns null when no slot provides usable peaks. Compare the recomputed
+right formula probabilities against the signed archive. The first
+960 owners include 933 assigned partners and 27 unmatched. Original
+full folds used 434–454 CPU-s for 4.28–4.42M hypotheses. Forecast
+15–55 CPU-s (floor 11), .9–1.5 GiB anonymous, four CPUs, 2.6 GiB and
+100 seconds including cold native code.
+
+For W1, read whole-roster K128/512 proposal and source order with the
+existing .16/.45/.39 class mix and the six-cell kaggle-v8 chemistry probe.
+Use 5,000 paired family resamples to compute 95% intervals for each
+absolute estimate. Expect 3–12 CPU-s (floor 2) and .8–1.25 GiB anonymous
+from one projected key join and the small resampling reductions. Use a
+two-CPU, 1.8 GiB scope with 60 seconds. Both weights describe the
+catalogue-only control while W1 has the prescribed absences.
+
+### W1 and NP500 proposal reads
+
+On NP500 (500 owners), picker-only catalogue R@128/R@512 was
+.736/.780 and fixed V7 source MRR@25 was .324. CPU 28850 finished
+in 197 s with 1.28 GiB anonymous. The W1 disjoint right-view issued
+on 1,710 of 1,713 owners and reached 778 truths at K128 and 838 at
+K512. All 739 C3 truths remained excluded from catalogue issuance.
+One excluded C3 owner also had no formula menu. W1 fixed source
+MRR@25 was .235 [.218, .254]. CPU 28861 verified the following
+family-bootstrap recall estimates in 2.66 scoped CPU-s and .73 GiB
+anonymous. The chemistry probe and class mixture are distinct.
+
+| W1 disjoint weight | R@128 | R@512 | Source MRR@25 |
+| --- | ---: | ---: | ---: |
+| Unweighted | .454 [.430, .478] | .489 [.466, .513] | .235 [.218, .254] |
+| .16/.45/.39 class mix | .488 [.468, .507] | .522 [.503, .539] | .249 [.228, .270] |
+| Kaggle six-cell chemistry | .621 [.598, .641] | .645 [.624, .665] | .360 [.318, .400] |
+
+[W1 weighted receipts](../../data/tmp/ranker_union_20261128/matched-formula-stack/held/w1/catalogue-weighted.json) ·
+[NP500 native prefixes](../../data/tmp/ranker_union_20261128/matched-formula-stack/held/np500-k128/native-prefixes.json).
+
+CPU 28860 used all 933 assigned formula-pair owners and preserved
+the 27 unmatched owners. It replayed 2,620 usable paired spectra,
+verified the frozen right prefix on every paired owner, and returned
+2,794 wrong formula ranks for the original 2,874 issued Top3 lanes.
+The job used 13 s wall and .82 GiB peak anonymous.
+[Conditioned formula](../../data/tmp/ranker_union_20261128/matched-formula-stack/native-profile-k64/formula-wrong/prediction.json).
+
+### Full conditioned formula admission
+
+The 960-owner replay used 11.62 scoped CPU-s for 53.69M counted
+lattice partitions. Run the four admitted owner folds on those same
+roles, keeping the fixed right formula lanes and independently scored
+wrong probabilities. Scaling the actual traversal gives about 740
+CPU-s per fold. Allow .68–1.45k CPU-s per fold, with 600 CPU-s as
+the initial traversal floor, .9–1.6 GiB anonymous, and 3 GiB cap.
+Run two four-CPU jobs each streaming two folds with a 1,200-second
+attempt cap. The output remains K-independent. For the whole-spectrum
+control, recompute V7's ordinal rank using the wrong formula rank and
+posterior on the fixed issued rows. On the 960-owner profile that
+adjustment changes 36,408 V7 ranks across 786 owners.
+
+### Stock native dependency admission
+
+Stock Physics-v5 and Forward-v4.0 checkpoint and raw physical admission
+verify the H1, NP500 and W1 right views against the original archive.
+The independent plateau stock audit checked every V4 fit scan against
+family and copy routes, then bound 134 distinct outside owners and
+364 right scans. Its signed null pairs cover 54 owners and 158 scans.
+The stock held right-only receipts cover H1 154/1,997, NP500 500/3,569
+and W1 disjoint 1,713/4,282 owners/scans. The raw and fixed NP500 gate
+views still require separately sealed inputs.
+
+Prepare the exact H1 native Top3 K128 fixed shelf for a stock component
+read. The prior source read measured 15,639 offers and 218,130 physical
+terms. Approximately 3,144 drawings were missing fragment records in
+the earlier cache view. Reuse existing graph and fragment stores
+and fill only missing records. Expect 8–60 CPU-s (floor 7),
+.75–1.8 GiB anonymous, two CPUs, 2.5 GiB and 110 seconds to allow cold
+digest and cache variance. This bridge supports a component diagnostic
+without choosing the ranker's K or tuning its fit.
+
+CPU 28868 sealed 15,639 exact rows across 15,021 native drawings on
+the 154 H1 owners. It filled 3,143 fragment records, all from existing
+drawn graphs, in 6.27 scoped CPU-s and .76 GiB peak anonymous.
+The signed full native job includes 218,130 drawing/acquisition pairs
+per producer. Run stock isotope and monoisotopic count and score in
+one serial two-CPU GPU lease. Scaling the same physical count and
+likelihood work gives floors of 1–2 and 5–10 sampled useful GPU-s
+per producer. Expect 12–45 s count, 30–95 s score, 20–85 CPU-s and up
+to 3 GiB anonymous per producer. Allow 400 seconds combined for two
+native graph and model setups with 4.5 GiB queue host, 3.75 GiB
+scoped host and 4 GiB VRAM. These are component measurements on
+the same fixed H1 keys and do not select a ranker.
+
+The real V4 paired attempt 28859 stopped before CUDA in the native
+physical peak bank. It detected a mismatch between the requested
+slot coordinates and the archived native peak/scan representation.
+The remaining Forward fold was released at once. Diagnose the
+failed coordinate proof before rerunning paired scoring.
+
+On the 5,305 signed right and wrong slots, all retained scans and per-scan
+peak counts agree with the independent native14 store. Absolute offsets
+differ on 5,297 slots because the physical and native14 stores pack into
+separate arrays. Each view must read from its own offsets and preserve
+the shared row lengths. This leaves the underlying measured arrays and
+control allocation intact.
+
+Job 28871 will compare the two stock likelihoods with the V7 source
+order on the H1 K128 shelf. Separately, score the K512 reserve prefix
+grid once its 400 lanes are encoded. The reserve has 659,003 drawing
+comparisons before the cap. Expect 45–250 CPU-s, a 20 CPU-s exact
+cached floor, up to 1.75 GiB anonymous, four CPUs and 3.5 GiB.
+Allow 175 seconds for the first-touch keys and receipt publication.
+
+The complete measured fold reads 28866 and 28867 verified all 240,400
+owners and all 236,124 right-prefix comparisons with signed partners.
+The conditioned picker scored 706,768 original Top3 lanes over
+236,094 owners and 668,068 usable paired scans. Thirty assigned
+partners had no usable peaks under the picker's own lower-precursor
+filter. Their formula features stay null in the conditioned read.
+For their V7 ordinal comparison use equal allocation across the
+existing fixed menu, with chemical formula text breaking formula ties.
+Wrong V7 likelihood and both native wrong likelihoods still use the
+original measured partners. The four folds used 667–690 CPU-s each
+and 1.05–1.12 GiB anonymous.
+[Full conditioned picker](../../data/tmp/ranker_union_20261128/matched-formula-stack/formula-wrong-full/).
+
+The NP500 raw permutation reuses an original right acquisition bag
+verbatim for each recipient. The exact 500 right qid/scan ordered
+roles match the archived guard. Reindex the fixed source-order
+read through the signed donor map to measure the raw-permutation
+baseline. This requires only a join over the nominee rows and 500
+recipient roles. Expect 2–10 CPU-s (floor 1) and less than .95 GiB
+anonymous. Reserve 1.65 GiB, two CPUs and 45 seconds, zero GPU.
+Fixed-right Spearman still requires its own wrong-spectrum evidence.
+
+CPU 28875 verified the 500 official raw donor assignments. At K128
+the original source-order control had MRR@25 .324 [.290, .360].
+The donor reassignment issued zero exact recipient truths, so raw
+permutation recall and MRR both measured .000. Its ranking is
+uninformative about retention of evidence on the fixed right shelf.
+The scope used .12 CPU-s and .59 GiB peak anonymous.
+[Raw NP500 control](../../data/tmp/ranker_union_20261128/matched-formula-stack/held/np500-k128/raw-source-permutation.json).

@@ -105,6 +105,24 @@ def test_conditioned_view_caps_and_counts_law_are_explicit(monkeypatch):
         views.count_inputs(**shared, law="unbound")
 
 
+def test_conditioned_view_accepts_compact_native14_offsets_for_exact_donor_peaks():
+    raw, intensity, features = _physical()
+    slots = views.pair_slots(_queries(), _swaps(), _roles()).head(1)
+    _, _, _, recipient, donor = slots.row(0)
+    omitted = raw.off[1]
+    compact_offsets = np.maximum(0, raw.off - omitted)
+    compact = PeakFeatureSidecar(compact_offsets, features.features[omitted:], {"sha256": "compact"})
+    assert compact.off[donor] != raw.off[donor]
+    result = views.conditioned_view(raw, compact, slots)
+    before, after = raw.off[donor:donor + 2]
+    expected = peak_features(raw.mz[before:after], intensity[before:after], raw.precursor_mz[recipient])
+    np.testing.assert_array_equal(result.sidecar.features, expected)
+
+    absent = PeakFeatureSidecar(np.r_[0, 0, 0, 2, 4, 6], features.features[after:], {"sha256": "absent"})
+    with pytest.raises(ValueError, match="lengths differ"):
+        views.conditioned_view(raw, absent, slots)
+
+
 def test_archive_permutation_accepts_reused_unequal_donor_bags_as_raw(tmp_path, monkeypatch):
     qid = np.arange(500, dtype=np.uint32)
     scans = [[int(q) * 2] if q > 1 else [int(q) * 2, int(q) * 2 + 1] for q in qid]

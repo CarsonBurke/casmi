@@ -43,6 +43,7 @@ SELECTION_FOLD = 4
 SELECTION_SHA = "3b16a288f8700935fb45e8343400a01364c56f3c209f3d769586eebb4b687c05"
 FORMULA_PICKER_PRODUCERS = frozenset({"formula-picker", "substructure-v7", "physics-v5"})
 MATCHED_FORMULA_PRODUCERS = FORMULA_PICKER_PRODUCERS | {"forward-v4.0"}
+FORMULA_FEATURES = frozenset({"formula_rank", "formula_logp"})
 ROSTER_COLUMNS = ("qid", "truth_key", "group", "family", "fold")
 KEY_PATTERN = r"^[A-Z]{14}$"
 FILES = ("features.npy", "offsets.npy", "target.npy", "fold.npy", "has_swap.npy",
@@ -74,6 +75,7 @@ class _Proofs:
     slate: Path
     exclude: np.ndarray
     fixed_drawings: bool = False
+    wrong_formula_available: np.ndarray | None = None
 
 
 def _read_signed(root: Path, spec: dict, bound: dict[Path, list[int]]) -> Path:
@@ -193,8 +195,19 @@ def _production_proofs(
     if (exclusions.schema["exclude_catalogue"] != pl.Boolean or exclusions["exclude_catalogue"].null_count()
             or not exclusions.select("qid", METRIC_KEY).equals(roster.select("qid", pl.col("truth_key").alias(METRIC_KEY)))):
         raise ValueError("catalogue exclusion tape must explicitly bind every signed query and truth key")
+    matched = spec.get("recipe") == "matched-formula"
+    wrong_formula = None
+    if matched:
+        formula = _read_signed(root, producers["formula-picker"]["issued"], bound)
+        coverage = pl.read_parquet(formula, columns=["qid", "swap_qid", "used_peers"]).sort("qid")
+        if (not coverage["qid"].cast(pl.Int64).equals(roster["qid"])
+                or not coverage.schema["used_peers"].is_integer() or coverage["used_peers"].null_count()
+                or coverage.filter((pl.col("used_peers") < 0) |
+                                   ((pl.col("used_peers") > 0) & pl.col("swap_qid").is_null())).height):
+            raise ValueError("formula control coverage must bind usable scans to the same signed query partners")
+        wrong_formula = (coverage["used_peers"] > 0).to_numpy()
     return _Proofs(producer_paths, slate, exclusions["exclude_catalogue"].to_numpy(),
-                   fixed_drawings=spec.get("recipe") == "matched-formula")
+                   fixed_drawings=matched, wrong_formula_available=wrong_formula)
 
 
 def _numeric(column: pa.Array, name: str) -> np.ndarray:
@@ -330,6 +343,8 @@ def pack_rows(
                             raise ValueError(f"{col}: wrong-spectrum score without an admitted partner")
                         if drawings and name not in GENERATED_RANKS:
                             right = np.isfinite(features[start:stop, 0, feature])
+                            if name in FORMULA_FEATURES and proofs.wrong_formula_available is not None:
+                                right &= proofs.wrong_formula_available[owner]
                             if not np.array_equal(observed[paired], right[paired]):
                                 raise ValueError(f"{col}: wrong-spectrum score coverage differs on the fixed paired slate")
                     if offers is not None:

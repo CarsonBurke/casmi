@@ -1,6 +1,6 @@
 """Count and score a signed V4 candidate shard with native Forward-v4.0 or Physics-v5.
 
-The input JSON names one fold (0–3) and digest references for slate, drawing_map,
+The input JSON names a fold and digest references for slate, drawing_map,
 checkpoint and fit_proof. It also names the packed_graph accepted by the Physics
 reader. The verified fold fixes its recipient observations, spectrum geometry
 and peak features. Both modes require mlq and gpuscope.
@@ -13,7 +13,9 @@ The score mode requires that receipt and emits right_forward_v4_0 on the same
 keys. The paired input format additionally names a producer and a signed
 ordered query_owners parquet (qid only) for the complete shard. Its right
 and recipient-conditioned wrong cells share one native count universe per
-producer. Missing partners have null wrong scores.
+producer. Missing partners have null wrong scores. Full-V4 checkpoints use
+fold 4 plus an explicit checkpoint_scope. The signed plateau scope is paired.
+Signed external study scopes use only the archived right acquisitions.
 """
 
 from __future__ import annotations
@@ -139,15 +141,26 @@ class FoldSource:
     saved: dict
     finish: dict
     binding: dict
+    exposure: pl.DataFrame | None = None
 
 
-def _open_fold_source(data: Path, ckpt: Path, proof: Path, key: tuple[str, int, bool]) -> FoldSource:
+def _open_fold_source(data: Path, ckpt: Path, proof: Path, key: tuple[str, int, str]) -> FoldSource:
     from casmi.e2s.kpack import PackedSpectra
     from casmi.forward.model import ForwardModel
     from scripts.forward_v3.peak_features import PeakFeatureSidecar
     from scripts.specworld.forward_v4_fold import ARCHIVED_INPUTS
 
-    producer, fold, paired = key
+    producer, fold, scope = key
+    if scope.startswith("stock_"):
+        from scripts.specworld.union_native_stock import open_stock
+
+        model, saved, finish, physical, archive = open_stock(data, ckpt, proof, producer, scope)
+        binding = {**physical.binding, "checkpoint": finish["checkpoint"], "proof": receipt.file_digest(proof),
+                   "ancestry": _ref(proof), "stock_archive": archive, "checkpoint_scope": scope,
+                   "vocabulary": list(saved["config"]["adducts"])}
+        return FoldSource(physical.views, physical.bags, physical.wrong_slots, physical.swap_binding,
+                          physical.spectra, physical.sidecar, model, saved, finish, binding, physical.exposure)
+    paired = scope == "fold_paired"
     law, _ = PRODUCERS[producer]
     if ckpt.name != "ema_fixed.pt":
         raise ValueError("native scorer needs a completed fold checkpoint")
@@ -323,6 +336,7 @@ def run(data: Path, request: Path, out: Path, counts_receipt: Path | None = None
     from casmi.e2s.kpack import Costs, RaggedShape
     from casmi.e2s.ktrain import KConfig, count_universe
     from casmi.forward.model import ForwardConfig
+    from scripts.specworld.union_native_stock import PLATEAU_SCOPE, SCOPES
 
     if not os.getenv("MLQ_JOB_ID"):
         raise RuntimeError("Forward-v4.0 CUDA work requires mlq and gpuscope")
@@ -330,20 +344,25 @@ def run(data: Path, request: Path, out: Path, counts_receipt: Path | None = None
     if out.exists():
         raise FileExistsError(out)
     spec = json.loads(request.read_text())
-    paired = spec["format"] == PAIRED_REQUEST
+    native = spec["format"] == PAIRED_REQUEST
+    scope = spec.get("checkpoint_scope", "fold_paired" if native else "fold_right")
+    stock = scope in SCOPES
+    paired = scope in {"fold_paired", PLATEAU_SCOPE}
     producer = spec.get("producer", "forward-v4.0")
-    if (spec["format"] not in (REQUEST, PAIRED_REQUEST) or type(spec["fold"]) is not int or spec["fold"] not in range(4)
-            or producer not in PRODUCERS or (not paired and producer != "forward-v4.0")
-            or (paired and "producer" not in spec)
+    if (spec["format"] not in (REQUEST, PAIRED_REQUEST) or type(spec["fold"]) is not int
+            or spec["fold"] not in ((4,) if stock else range(4))
+            or scope not in ({"fold_paired"} | SCOPES if native else {"fold_right"})
+            or producer not in PRODUCERS or (not native and producer != "forward-v4.0")
+            or (native and "producer" not in spec)
             or "swap_context" in spec or "queries" in spec):
         raise ValueError("expected one native request on a held V4 fold")
     law, feature = PRODUCERS[producer]
-    count_format = PAIRED_COUNTS if paired else COUNTS
+    count_format = PAIRED_COUNTS if native else COUNTS
     root = request.parent
     slate, drawing_map = (_signed(root, spec[name]) for name in ("slate", "drawing_map"))
     if "swap_qid" in pq.read_schema(slate).names:
         raise ValueError("native scorer requires a fixed right candidate slate")
-    fold_key = (producer, spec["fold"], paired)
+    fold_key = (producer, spec["fold"], scope)
     source = (_open_fold_source(data, _signed(root, spec["checkpoint"]), _signed(root, spec["fit_proof"]), fold_key)
               if session is None else session.open_fold(data, root, spec, fold_key))
     views = source.views
@@ -352,15 +371,20 @@ def run(data: Path, request: Path, out: Path, counts_receipt: Path | None = None
     store, graph = (_packed_store(root, spec["packed_graph"]) if session is None else
                     session.open_store(root, spec["packed_graph"]))
     bridge = pl.read_parquet(drawing_map, columns=[*DRAWING, "packed_row"])
-    paired_binding = {}
-    if paired:
+    view_binding = {}
+    if native:
         part = _signed(root, spec["query_owners"])
+        view_binding = {"query_owners": _ref(part)}
+    if paired:
         bags, wrong_slots, bank, views = (_paired_view(source, part) if session is None else
                                           session.paired_view(part, spec["query_owners"]))
         spectra, sidecar = bank.spectra, bank.sidecar
-        paired_binding = {"query_owners": _ref(part), "swap": source.swap_binding,
-                          "view": "recipient_conditioned", "bank": sidecar.digest}
-    ordered = _ordered_keys(slate, bridge, views, locality=paired)
+        view_binding.update(swap=source.swap_binding, view="recipient_conditioned", bank=sidecar.digest)
+    elif stock:
+        bags = _slice_owner_bags(source.bags, part)
+        views = query_views(bags, None)
+        view_binding["view"] = "archived_right_acquisitions"
+    ordered = _ordered_keys(slate, bridge, views, locality=native)
     keys = np.unique(ordered)
     mol, scan = keys >> 32, keys & 0xFFFFFFFF
     if (mol[-1] >= len(store) or np.any(store.status[mol] == 2)
@@ -369,7 +393,7 @@ def run(data: Path, request: Path, out: Path, counts_receipt: Path | None = None
         raise ValueError("a signed Forward-v4.0 candidate drawing or spectrum is unavailable")
 
     inputs = {**source.binding, "request": receipt.file_digest(request), "graph": graph,
-              "peak_sidecar": sidecar.digest, **paired_binding}
+              "peak_sidecar": sidecar.digest, **view_binding}
     counts = None
     if counts_receipt is not None:
         counts_receipt = check_unsealed(counts_receipt)
@@ -385,13 +409,15 @@ def run(data: Path, request: Path, out: Path, counts_receipt: Path | None = None
             session.cuda_initialized = True
     device = torch.device("cuda")
     out.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=out.parent, prefix=f".{out.name}-") as tmp, usage.Scope() as scope:
+    with TemporaryDirectory(dir=out.parent, prefix=f".{out.name}-") as tmp, usage.Scope() as profile:
         stage = Path(tmp) / "sealed"
         stage.mkdir()
         result = {"matching_law": law, "inputs": inputs, "fold": spec["fold"],
                   "physical_pairs": len(ordered), "distinct_pairs": len(keys)}
-        if paired:
+        if native:
             result["producer"] = producer
+        if stock:
+            result["checkpoint_scope"] = scope
         if counts is None:
             archive = stage / "edges.npz"
             cfg = KConfig(count_pairs=1_000_000, count_hits=32, workers=min(2, grant()))
@@ -421,7 +447,7 @@ def run(data: Path, request: Path, out: Path, counts_receipt: Path | None = None
             with ExitStack() as stack:
                 for block in bounded_chunks(slate, bridge, views):
                     mol, scan, cell, wrong = pair_instances(block)
-                    if paired:
+                    if native:
                         order = h1_order(mol, scan)
                         mol, scan, cell, wrong = mol[order], scan[order], cell[order], wrong[order]
                     ll, edges, tiles = scorer(mol, scan)
@@ -433,18 +459,25 @@ def run(data: Path, request: Path, out: Path, counts_receipt: Path | None = None
                     n_edges += edges
                     n_tiles += tiles
                     n_candidates += len(block)
-            result.update(format=PAIRED_SCORED if paired else SCORED, shape=asdict(shape),
+            result.update(format=PAIRED_SCORED if native else SCORED, shape=asdict(shape),
                           counts_receipt=_ref(counts_receipt), edges=n_edges,
                           tiles=n_tiles, candidates=n_candidates,
                           outputs={"scores": receipt.file_digest(stage / "scores.parquet")})
-            if paired:
-                partners = wrong_slots.select("qid", "swap_qid").unique()
-                issued = (bags.select("qid").join(partners, on="qid", how="left", validate="1:1",
-                                                 maintain_order="left")
-                          .with_columns(checkpoint=pl.lit(finish["checkpoint"]["sha256"])))
+            if native:
+                issued = bags.select("qid")
+                if paired:
+                    partners = wrong_slots.select("qid", "swap_qid").unique()
+                    issued = issued.join(partners, on="qid", how="left", validate="1:1", maintain_order="left")
+                else:
+                    issued = issued.with_columns(swap_qid=pl.lit(None, pl.Int64))
+                issued = issued.with_columns(checkpoint=pl.lit(finish["checkpoint"]["sha256"]))
                 issued.write_parquet(stage / "issued.parquet")
                 result["outputs"]["issued"] = receipt.file_digest(stage / "issued.parquet")
-        result.update(scope=scope.report(), vram_reserved_gib=torch.cuda.max_memory_reserved() / 2**30,
+            if source.exposure is not None:
+                exposed = source.exposure.with_columns(checkpoint=pl.lit(finish["checkpoint"]["sha256"]))
+                exposed.write_parquet(stage / "ancestry.parquet")
+                result["outputs"]["ancestry"] = receipt.file_digest(stage / "ancestry.parquet")
+        result.update(scope=profile.report(), vram_reserved_gib=torch.cuda.max_memory_reserved() / 2**30,
                       source=receipt.source_digests())
         receipt.write(stage / "manifest.json", result)
         stage.rename(out)
@@ -468,7 +501,11 @@ def run_session(data: Path, plan: Path, out: Path) -> dict:
         run(data, request, scored, counted / "manifest.json", session=session)
         finished.append({"request": _ref(request), "count": _ref(counted / "manifest.json"),
                          "score": _ref(scored / "manifest.json")})
-    seal = {"format": SESSION, "plan": _ref(plan), "producer_fold": list(session.fold_key), "parts": finished}
+    producer, fold, scope = session.fold_key
+    paired = scope in ("fold_paired", "stock_plateau")
+    seal = {"format": SESSION, "plan": _ref(plan), "producer_fold": [producer, fold, paired], "parts": finished}
+    if scope.startswith("stock_"):
+        seal["checkpoint_scope"] = scope
     receipt.write(out / "manifest.json", seal)
     return seal
 

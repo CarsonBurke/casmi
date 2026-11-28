@@ -1,0 +1,176 @@
+"""Publish paired ranker evidence from one signed exact native nominee part."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import polars as pl
+
+from casmi import receipt, usage
+from casmi.specworld.data import check_unsealed
+from scripts.frag_physics.roster import Inputs
+from scripts.specworld.nominate_union_v7_fold import wrong_rank
+from scripts.specworld.prepare_union_native_shard import _nomination
+from scripts.specworld.score_union_formula_wrong import FORMAT as FORMULA_FORMAT
+from scripts.specworld.score_union_forward_v4 import PAIRED_SCORED, PRODUCERS, SESSION
+from scripts.specworld.score_union_physics_v5 import KEY, _signed
+
+FORMAT = "casmi-specworld-union-native-feature-shard-v1"
+DRAWING = [*KEY, "isomer_row"]
+
+
+def _read(path: Path) -> dict:
+    return json.loads(check_unsealed(path).read_text())
+
+
+def _native(root: Path, producer: str, fold: int, parts: list[dict], swap: dict):
+    manifest = check_unsealed(root / "manifest.json")
+    session = _read(manifest)
+    if (session["format"] != SESSION or session["producer_fold"] != [producer, fold, "fold_paired"]
+            or len(session["parts"]) != len(parts)):
+        raise ValueError("native score session differs from the signed split of the fixed part")
+    rows, issued = [], []
+    for part, done in zip(parts, session["parts"], strict=True):
+        request, path = (_signed(root, done[name]) for name in ("request", "score"))
+        plan, score = _read(request), _read(path)
+        if (score["format"] != PAIRED_SCORED or score["producer"] != producer or score["fold"] != fold
+                or score["matching_law"] != PRODUCERS[producer][0] or score["inputs"]["swap"] != swap
+                or score["inputs"]["request"] != receipt.file_digest(request)
+                or any(score["inputs"]["request"][field] != part["requests"][producer][field]
+                       for field in ("sha256", "bytes"))
+                or (score["candidates"], score["physical_pairs"]) != (part["rows"], part["physical_terms"])):
+            raise ValueError(f"{producer} differs from exact drawing, acquisition, checkpoint or request roles")
+        for name, frames in (("scores", rows), ("issued", issued)):
+            bound = _signed(path.parent, {"path": f"{name}.parquet", **score["outputs"][name]})
+            frames.append(pl.read_parquet(bound))
+        if issued[-1]["checkpoint"].unique().to_list() != [plan["checkpoint"]["sha256"]]:
+            raise ValueError(f"{producer} issuance checkpoint differs from the score request")
+    return pl.concat(rows), pl.concat(issued), receipt.file_digest(manifest)
+
+
+def _owners(prepared: Path, parts: list[dict]) -> pl.DataFrame:
+    blocks = []
+    for part in parts:
+        ref = dict(part["requests"]["forward-v4.0"])
+        ref.setdefault("path", "forward-v4.0.json")
+        plan = _read(_signed(prepared, ref))
+        blocks.append(pl.read_parquet(_signed(prepared, plan["query_owners"]), columns=["qid"]))
+    owners = pl.concat(blocks)
+    if (owners.height != sum(part["owners"] for part in parts) or not owners["qid"].is_sorted()
+            or owners["qid"].n_unique() != owners.height):
+        raise ValueError("native owner parts are not complete and strictly ordered")
+    return owners
+
+
+def formula_scores(nomination: pl.DataFrame, paired: pl.DataFrame) -> pl.DataFrame:
+    combined = nomination.join(paired, on=["qid", "formula"], how="left", validate="m:1", maintain_order="left")
+    if (combined.filter(
+        (pl.col("right_rank") != pl.col("formula_rank")).fill_null(True)
+        | (pl.col("right_posterior") != pl.col("formula_posterior")).fill_null(True)
+        | ~pl.col("right_posterior").is_between(0, 1, closed="right").fill_null(False)
+        | (pl.col("wrong_posterior").is_not_null() & ~pl.col("wrong_posterior").is_between(0, 1, closed="right"))
+        | (pl.col("wrong_rank").is_null() != pl.col("wrong_posterior").is_null())
+    ).height):
+        raise ValueError("formula evidence changed the right-issued full-window hypotheses")
+    return combined.select(*DRAWING, right_formula_rank="right_rank", wrong_formula_rank="wrong_rank",
+                           right_formula_logp=pl.col("right_posterior").log(),
+                           wrong_formula_logp=pl.col("wrong_posterior").log())
+
+
+def conditioned_v7_ranks(nomination: pl.DataFrame, paired: pl.DataFrame) -> pl.DataFrame:
+    """Apply the wrong formula probabilities to wrong V7 scores on the fixed right slate."""
+    clean = nomination.drop("wrong_source_rank", strict=False)
+    wrong = clean.join(
+        paired.select("qid", "formula", "wrong_rank", "wrong_posterior"),
+        on=["qid", "formula"], how="left", validate="m:1",
+    ).with_columns(
+        formula_rank=pl.coalesce("wrong_rank", pl.col("formula").rank("dense").over("qid")),
+        # If no peak survives the picker-specific comparison, only the fixed menu remains.
+        formula_posterior=pl.coalesce("wrong_posterior", 1. / pl.col("formula").n_unique().over("qid")),
+    )
+    ranks = wrong_rank(wrong).select(*KEY, "wrong_source_rank")
+    return clean.join(ranks, on=KEY, how="left", validate="1:1", maintain_order="left")
+
+
+def assemble(nomination: Path, prepared: Path, formula: Path, physics: Path, forward: Path, out: Path) -> dict:
+    nomination, prepared, formula, physics, forward, out = map(
+        check_unsealed, (nomination, prepared, formula, physics, forward, out),
+    )
+    if out.exists():
+        raise FileExistsError(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with usage.Scope() as scope, TemporaryDirectory(dir=out.parent, prefix=f".{out.name}-") as tmp:
+        stage = Path(tmp) / "features"
+        stage.mkdir()
+        path = prepared / "manifest.json"
+        prep = _read(path)
+        if prep["format"] != "casmi-union-native-prefix-v1":
+            raise ValueError("expected the exact bound nominated native part")
+        parts = prep.get("parts") or [prep]
+        fold = prep["fold"]
+        inputs = Inputs()
+        manifest, source, slate = _nomination(nomination, prep["part"], prep["cap"], inputs)
+        if (manifest["scope"]["excluded_fold"] != fold
+                or any(prep["inputs"].get(key) != value for key, value in inputs.digests.items())):
+            raise ValueError("nomination and physical scoping no longer bind the same exact part")
+        detail = pl.read_parquet(Path(next(key for key in inputs.digests if key.endswith("nominations.parquet"))))
+        detail = detail.filter(pl.col("source_rank") <= prep["cap"]).sort(KEY)
+        if not detail.select(DRAWING).equals(slate):
+            raise ValueError("fixed V7 ordering changed the issued physical candidate rows")
+        formula_path = formula / "prediction.json"
+        form = _read(formula_path)
+        encoder = [Path(name) for name, digest in manifest["inputs"].items()
+                   if digest == source["plan"] and name.endswith("/plan.json")]
+        if (form["format"] != FORMULA_FORMAT or form["fold"] != fold or form["physical"] != prep["spectra"]
+                or len(encoder) != 1 or form["right_prediction"] not in _read(
+                    inputs.bind(encoder[0], source["plan"]),
+                )["inputs"].values()):
+            raise ValueError("wrong formula receipt does not replay the exact nomination formula prefix")
+        forms = _signed(formula, {"path": "ranks.parquet", **form["outputs"]["ranks.parquet"]})
+        formula_owners = pl.read_parquet(_signed(formula, {"path": "queries.parquet", **form["outputs"]["queries.parquet"]}))
+        owners = _owners(prepared, parts)
+        formula_owners = formula_owners.join(owners, on="qid", how="semi").sort("qid")
+        if not formula_owners.select("qid").equals(owners):
+            raise ValueError("one or more native owners have no formula issuance proof")
+        form_ranks = pl.read_parquet(forms)
+        formula_proof = formula_scores(detail, form_ranks)
+        detail = conditioned_v7_ranks(detail, form_ranks)
+        rank_proof = detail.select(*DRAWING, right_substructure_rank="source_rank",
+                                   wrong_substructure_rank="wrong_source_rank",
+                                   right_substructure_ll="substructure_ll", wrong_substructure_ll="wrong_substructure_ll")
+        tables = {"substructure-v7": rank_proof, "formula-picker": formula_proof}
+        source_receipts = {"formula-picker": receipt.file_digest(formula_path)}
+        expected = formula_owners.select("qid", "swap_qid").sort("qid")
+        checkpoints = {"substructure-v7": manifest["checkpoint"]["sha256"], "formula-picker": form["inputs"]["coef"]["sha256"]}
+        for producer, digest in checkpoints.items():
+            issued = formula_owners.select("qid", "swap_qid", "used_peers") if producer == "formula-picker" else expected
+            issued.with_columns(checkpoint=pl.lit(digest)).write_parquet(stage / f"{producer}-issued.parquet")
+        for producer, root in (("physics-v5", physics), ("forward-v4.0", forward)):
+            rows, issued, source_receipts[producer] = _native(root, producer, fold, parts, prep["spectra"])
+            if not rows.select(DRAWING).equals(slate) or not issued.select("qid", "swap_qid").equals(expected):
+                raise ValueError(f"{producer} changed the fixed physical slate or owner pairing")
+            tables[producer] = rows
+            issued.write_parquet(stage / f"{producer}-issued.parquet")
+        slate.with_columns(substructure_rank=rank_proof["right_substructure_rank"]).write_parquet(stage / "slate.parquet")
+        for producer, table in tables.items():
+            table.write_parquet(stage / f"{producer}.parquet")
+        result = {"format": FORMAT, "fold": fold, "part": prep["part"], "cap": prep["cap"], "rows": len(slate),
+                  "prepared": receipt.file_digest(path), "nomination": inputs.digests, "sources": source_receipts,
+                  "outputs": {file.name: receipt.file_digest(file) for file in stage.iterdir()}, "usage": scope.report()}
+        receipt.write(stage / "manifest.json", result)
+        stage.rename(out)
+    return result
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("nomination", "prepared", "formula", "physics", "forward", "out"):
+        parser.add_argument(f"--{name}", type=Path, required=True)
+    print(json.dumps(assemble(**vars(parser.parse_args()))), flush=True)
+
+
+if __name__ == "__main__":
+    main()

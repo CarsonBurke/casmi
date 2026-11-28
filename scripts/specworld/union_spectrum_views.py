@@ -172,11 +172,11 @@ def _pack_slots(base: PackedSpectra, features: PeakFeatureSidecar, slots: pl.Dat
     recipient, donor = (slots[col].cast(pl.Int64).to_numpy() for col in ("condition_scan", "peak_scan"))
     live = np.concatenate((recipient, donor))
     if (live.min() < 0 or live.max() >= len(base.kept) or not base.kept[live].all()
-            or len(features.off) != len(base.off) or features.features.shape[1] != N_PEAK_FEATURES
-            or not np.array_equal(features.off[donor], base.off[donor])
-            or not np.array_equal(features.off[donor + 1], base.off[donor + 1])):
+            or len(features.off) != len(base.off) or features.features.shape[1] != N_PEAK_FEATURES):
         raise ValueError("physical null slot or native peak feature offset changed")
     n = base.off[donor + 1] - base.off[donor]
+    if not np.array_equal(features.off[donor + 1] - features.off[donor], n):
+        raise ValueError("native peak feature lengths differ from signed retained donor peaks")
     precursor = base.precursor_mz[recipient]
     if (n <= 0).any() or not np.isfinite(precursor).all() or (precursor <= 0).any():
         raise ValueError("conditioned null needs live measured donor peaks and recipient precursor")
@@ -186,8 +186,10 @@ def _pack_slots(base: PackedSpectra, features: PeakFeatureSidecar, slots: pl.Dat
         raise ValueError("conditioned null exceeds the retained peak shard cap")
     mz, w = np.empty(total, dtype=np.float64), np.empty(total, dtype=np.float32)
     native = np.empty((total, N_PEAK_FEATURES), dtype=np.float32)
-    for target, physical, width in ((mz, base.mz, 1), (w, base.w, 1), (native, features.features, N_PEAK_FEATURES)):
-        _copy_rows(target.reshape(-1), physical.reshape(-1), base.off, donor, width)
+    for target, physical in ((mz, base.mz), (w, base.w)):
+        _copy_rows(target, physical, base.off, donor, 1)
+    # The sidecar can omit unrelated packed acquisitions, so its offsets are local to its feature array.
+    _copy_rows(native.reshape(-1), features.features.reshape(-1), features.off, donor, N_PEAK_FEATURES)
     _condition_features(native, mz, offsets, precursor)
     packed = replace(base, mz=mz, w=w, feat=None, off=offsets, kept=np.ones(len(donor), dtype=bool),
                      **{name: getattr(base, name)[recipient] for name in CONDITIONS})

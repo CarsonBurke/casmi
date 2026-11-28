@@ -22,6 +22,8 @@ from scripts.specworld.score_union_physics_v5 import DRAWING, KEY, _exact_drawin
 
 PRODUCERS = {"physics-v5": "physics-v5", "forward-v4.0": "forward-v4"}
 MAX_TERMS = 500_000
+STOCK_PANELS = {"stock_plateau": "plateau-reserve", "stock_external_h1": "h1-k128",
+                "stock_external_np500": "np500-k128", "stock_external_w1_disj": "w1"}
 
 
 def _nomination(root: Path, number: int, cap: int, inputs: Inputs):
@@ -56,17 +58,66 @@ def _physical(root: Path, fold: int, source: dict, slate: pl.DataFrame, inputs: 
     qids = physical.select("qid")
     if len(qids) != stop - first or slate.join(qids, on="qid", how="anti").height:
         raise ValueError("fixed-slate candidates must belong to its exact physical part")
-    swaps = slots.join(qids, on="qid", how="semi").group_by("qid").len(name="null_scans")
-    counts = physical.select("qid", right_scans=pl.col("spectra").list.len()).join(
-        swaps, on="qid", how="left", validate="1:1",
-    ).select("qid", scans=pl.col("right_scans") + pl.col("null_scans").fill_null(0))
-    terms = slate.join(counts, on="qid", validate="m:1")["scans"].sum()
-    if not 0 < terms <= MAX_TERMS:
-        raise ValueError(f"native prefix has {terms:,} terms outside the maximum of {MAX_TERMS:,}")
-    return qids, int(terms), proof
+    return qids, _pair_terms(physical, slate, slots), proof
 
 
-def prepare(root: Path, nomination: Path, out: Path, *, number: int, cap: int, allow_fill: bool = False) -> dict:
+def _pair_terms(physical: pl.DataFrame, slate: pl.DataFrame, slots: pl.DataFrame | None):
+    counts = physical.select("qid", scans=pl.col("spectra").list.len())
+    if slots is not None:
+        swaps = slots.group_by("qid").len(name="null_scans")
+        counts = counts.join(swaps, on="qid", how="left", validate="1:1", maintain_order="left").with_columns(
+            scans=pl.col("scans") + pl.col("null_scans").fill_null(0),
+        )
+    owners = counts.join(slate.group_by("qid").len(name="candidates"), on="qid", validate="1:1", how="left",
+                         maintain_order="left")
+    return (owners["scans"] * owners["candidates"].fill_null(0)).to_numpy()
+
+
+def _stock(root: Path, nomination: Path, cap: int, inputs: Inputs, scope: str):
+    from scripts.specworld.held_formula_top3 import POLICY, SLATE_FORMAT
+    from scripts.specworld.union_spectrum_views import open_v4_slots
+
+    path = inputs.bind(nomination / "manifest.json")
+    manifest = json.loads(path.read_text())
+    if (manifest["format"] != SLATE_FORMAT or manifest["policy"] != POLICY
+            or manifest["panel"] != STOCK_PANELS[scope] or not 1 <= cap <= manifest["limit"]):
+        raise ValueError("stock scoring requires the matching signed Top3 slate and cap")
+    raw = inputs.bind(nomination / "queries.parquet", manifest["outputs"]["queries.parquet"])
+    phys = pl.read_parquet(raw, columns=["qid", "spectra"]).sort("qid")
+    source = inputs.bind(nomination / "slate.parquet", manifest["outputs"]["slate.parquet"])
+    offered = pl.scan_parquet(source).select(*KEY, "isomer_row", "source_rank")
+    slate = offered.filter(pl.col("source_rank") <= cap).select(*KEY, "isomer_row").collect().sort(KEY)
+    owners = phys.select("qid")
+    if len(owners) != manifest["queries"] or slate.join(owners, on="qid", how="anti").height:
+        raise ValueError("stock slate rows differ from their signed physical owner roster")
+    slots, spectra = None, manifest["physical_sources"]
+    if scope == "stock_plateau":
+        slots, spectra = open_v4_slots(root / "formula-recipients", root / "selection-roles", 4)
+        path = inputs.bind(root / "formula-recipients/fold4.parquet", spectra["queries"])
+        if not pl.read_parquet(path).equals(phys):
+            raise ValueError("stock plateau issued a different first physical scan view")
+    scoring = [(Path(name), digest) for name, digest in manifest["inputs"].items() if name.endswith("/nomination.json")]
+    if len(scoring) != 1:
+        raise ValueError("the stock slate must bind exactly one source score receipt")
+    registered = json.loads(inputs.bind(*scoring[0]).read_text())
+    return registered, slate, owners, _pair_terms(phys, slate, slots), spectra
+
+
+def native_shards(owners: pl.DataFrame, terms: np.ndarray, limit: int = MAX_TERMS):
+    """Keep whole contiguous owners under the physical term cap, including empty tails."""
+    if (len(terms) != owners.height or not len(terms) or terms.min() < 0 or terms.max() > limit
+            or not terms.any() or not owners["qid"].is_sorted() or owners["qid"].is_duplicated().any()):
+        raise ValueError("native shard requires a complete ordered owner roster and bounded physical terms")
+    offsets = np.r_[0, np.cumsum(terms, dtype=np.int64)]
+    start = 0
+    while start < len(owners):
+        stop = int(np.searchsorted(offsets, offsets[start] + limit, side="right") - 1)
+        yield owners.slice(start, stop - start), int(offsets[stop] - offsets[start])
+        start = stop
+
+
+def prepare(root: Path, nomination: Path, out: Path, *, number: int, cap: int, allow_fill: bool = False,
+            checkpoint_scope: str = "fold_paired") -> dict:
     root, nomination, out = map(check_unsealed, (root, nomination, out))
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists():
@@ -75,9 +126,17 @@ def prepare(root: Path, nomination: Path, out: Path, *, number: int, cap: int, a
         stage = Path(scratch) / "shard"
         stage.mkdir()
         inputs = Inputs()
-        manifest, source, slate = _nomination(nomination, number, cap, inputs)
-        fold = manifest["scope"]["excluded_fold"]
-        owners, terms, spectra = _physical(root, fold, source, slate, inputs)
+        if checkpoint_scope == "fold_paired":
+            manifest, source, slate = _nomination(nomination, number, cap, inputs)
+            fold = manifest["scope"]["excluded_fold"]
+            owners, per_owner, spectra = _physical(root, fold, source, slate, inputs)
+        else:
+            if number != 0 or checkpoint_scope not in STOCK_PANELS:
+                raise ValueError("stock scoring prepares the full held roster from part zero")
+            fold = 4
+            manifest, slate, owners, per_owner, spectra = _stock(root, nomination, cap, inputs, checkpoint_scope)
+        chunks = list(native_shards(owners, per_owner))
+        terms = int(per_owner.sum())
         inventory = IsomerStore.open(unmasked=True)
         meta = inputs.bind(check_unsealed(inventory.path / "meta.json"))
         if manifest["inputs"].get(str(meta)) != inputs.digests[str(meta)]:
@@ -112,25 +171,55 @@ def prepare(root: Path, nomination: Path, out: Path, *, number: int, cap: int, a
         bridge, rows = _exact_drawing_map(drawings, aligned["row"].to_numpy())
         if np.any(MolStore(cache).status[rows] == 2):
             raise ValueError("a signed drawing has no usable native fragment record")
-        tables = {"slate": slate, "drawing_map": bridge, "query_owners": owners}
-        refs = {}
-        for name, frame in tables.items():
-            frame.write_parquet(stage / f"{name}.parquet")
-            refs[name] = _ref(stage / f"{name}.parquet", out / f"{name}.parquet")
+        bridge.write_parquet(stage / "drawing_map.parquet")
         np.save(stage / "rows.npy", rows, allow_pickle=False)
-        refs["packed_graph"] = {"kind": "cache_view", "generation": generation,
-                                "rows": _ref(stage / "rows.npy", out / "rows.npy")}
-        proof = root / "physics-v5" / f"fold{fold}" / "manifest.json"
-        for producer, producer_dir in PRODUCERS.items():
-            checkpoint = root / producer_dir / f"fit{fold}" / "ema_fixed.pt"
-            request = {"format": PAIRED_REQUEST, "fold": fold, "producer": producer,
-                       "checkpoint": _ref(checkpoint), "fit_proof": _ref(proof), **refs}
-            receipt.write(stage / f"{producer}.json", request)
+        refs = {
+            "drawing_map": _ref(stage / "drawing_map.parquet", out / "drawing_map.parquet"),
+            "packed_graph": {"kind": "cache_view", "generation": generation,
+                             "rows": _ref(stage / "rows.npy", out / "rows.npy")},
+        }
+        if checkpoint_scope == "fold_paired":
+            proof = root / "physics-v5" / f"fold{fold}" / "manifest.json"
+            checkpoints = {name: _ref(root / folder / f"fit{fold}" / "ema_fixed.pt")
+                           for name, folder in PRODUCERS.items()}
+        else:
+            data = root.parent.parent
+            proof = data / "tmp/path_ion_full_20261126/audit.json"
+            checkpoints = {
+                "physics-v5": _ref(data / "tmp/specworld_physics_v5_20261127/fit/ema_fixed.pt"),
+                "forward-v4.0": _ref(data.parent / "runs/forward/v4-cascade-normuon/ema_fixed.pt"),
+            }
+        proof = _ref(proof)
+        parts = []
+        qids = slate["qid"].to_numpy()
+        for index, (queried, physical_terms) in enumerate(chunks):
+            folder = Path(f"part-{index:06d}") if len(chunks) > 1 else Path(".")
+            (stage / folder).mkdir(exist_ok=True)
+            first = int(np.searchsorted(qids, queried["qid"][0]))
+            last = int(np.searchsorted(qids, queried["qid"][-1], side="right"))
+            candidate_rows = slate.slice(first, last - first)
+            local = {}
+            for name, frame in (("slate", candidate_rows), ("query_owners", queried)):
+                name_path = folder / f"{name}.parquet"
+                frame.write_parquet(stage / name_path)
+                local[name] = _ref(stage / name_path, out / name_path)
+            checks = {}
+            for name, checkpoint in checkpoints.items():
+                request = {"format": PAIRED_REQUEST, "fold": fold, "producer": name,
+                           "checkpoint": checkpoint, "checkpoint_scope": checkpoint_scope,
+                           "fit_proof": proof, **refs, **local}
+                path = folder / f"{name}.json"
+                receipt.write(stage / path, request)
+                checks[name] = {"path": str(path), **receipt.file_digest(stage / path)}
+            parts.append({"owners": queried.height, "rows": candidate_rows.height,
+                          "physical_terms": physical_terms, "requests": checks})
         result = {"format": "casmi-union-native-prefix-v1", "fold": fold, "part": number, "cap": cap,
+                  "checkpoint_scope": checkpoint_scope,
                   "owners": len(owners), "physical_terms": terms, "rows": len(slate), "drawings": len(rows),
                   "missing_molstore_before": len(missing), "missing_graphs_before": missing_graphs,
-                  "inputs": inputs.digests, "spectra": spectra, "usage": scope.report(),
-                  "requests": {name: receipt.file_digest(stage / f"{name}.json") for name in PRODUCERS}}
+                  "inputs": inputs.digests, "spectra": spectra, "usage": scope.report(), "parts": parts}
+        if len(parts) == 1:
+            result["requests"] = {name: receipt.file_digest(stage / f"{name}.json") for name in PRODUCERS}
         receipt.write(stage / "manifest.json", result)
         stage.rename(out)
     return result
@@ -143,6 +232,7 @@ def main() -> None:
     parser.add_argument("--number", type=int, required=True)
     parser.add_argument("--cap", type=int, required=True)
     parser.add_argument("--allow-fill", action="store_true")
+    parser.add_argument("--checkpoint-scope", choices=("fold_paired", *STOCK_PANELS), default="fold_paired")
     print(json.dumps(prepare(**vars(parser.parse_args()))), flush=True)
 
 
