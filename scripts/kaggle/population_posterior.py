@@ -87,7 +87,7 @@ def frame() -> pl.DataFrame:
     masks = pl.read_parquet(FLOOR, columns=["qid", *FLOOR_MASKS]).with_columns(pl.col("qid").cast(pl.UInt32))
     df = df.join(truth, on="qid", validate="1:1").join(masks, on="qid", validate="1:1")
     assert df.height == 2750
-    return df.select("pool", *FLOOR_MASKS, absent=~pl.col("truth_pubchem"), rr="rel510", nh="np_head",
+    return df.select("qid", "pool", *FLOOR_MASKS, absent=~pl.col("truth_pubchem"), rr="rel510", nh="np_head",
                      d=pl.col("rel510") - pl.col("gate_no_insert"))
 
 
@@ -119,7 +119,8 @@ def cells(df: pl.DataFrame, rng: np.random.Generator | None = None, nh_scale: fl
     return np.array(m1), np.array(m2), np.array(rr).reshape(len(POOLS), 2)
 
 
-def sample(reads: dict[str, float], cell: tuple, draws: int, rng: np.random.Generator, gap: float | None = None) -> dict:
+def sample(reads: dict[str, float], cell: tuple, draws: int, rng: np.random.Generator,
+           gap: float | None = None, *, include_floor: bool = True) -> dict:
     """Prior draws, their log-likelihoods and derived quantities. `gap`: z_a = z_p + gap (z_p uniform on where both are
     in [0, 1]); None: z_a and z_p independent."""
     m1, m2, rr = cell
@@ -146,7 +147,7 @@ def sample(reads: dict[str, float], cell: tuple, draws: int, rng: np.random.Gene
                "w_pub": w[:, 0], "w_np": w[:, 1], "z_a": za, "z_p": zp, "F_np_head": (k @ m1[:, 2]) / (k @ m1[:, 0])}
     floor = {}
     floored = len(READS)  # v's floored-RR column; the masks follow it
-    for j, mask in enumerate(FLOOR_MASKS, floored + 1):
+    for j, mask in enumerate(FLOOR_MASKS if include_floor else (), floored + 1):
         for phi in PHIS:
             # Per query a floored row with probability phi, else a masked one: the mixture's mean and board variance.
             mu = phi * (k @ m1[:, floored]) + (1 - phi) * (k @ m1[:, j])
@@ -174,7 +175,7 @@ def pooled(samples: list[dict]) -> dict:
     for name in SUMMARISED:
         v = np.concatenate([s["derived"][name] for s in samples])
         medians = []
-        for s, wb in zip(samples, weights):
+        for s, wb in zip(samples, weights, strict=True):
             order = np.argsort(s["derived"][name])
             medians.append(s["derived"][name][order][np.searchsorted(np.cumsum(wb[order]) * len(samples), 0.5)])
         out[name] = {"mean": float(p @ v), "q05": q(v, 0.05), "q50": q(v, 0.5), "q95": q(v, 0.95),
@@ -209,7 +210,10 @@ def main() -> None:
 
     report = {
         "reads": reads,
-        "eval_cell_rr": {f"{p}|{s}": v for p, row in zip(POOLS, cells(df)[2]) for s, v in zip(("absent", "present"), row)},
+        "eval_cell_rr": {
+            f"{p}|{s}": v for p, row in zip(POOLS, cells(df)[2], strict=True)
+            for s, v in zip(("absent", "present"), row, strict=True)
+        },
         "two_reads": run(two),
         "two_reads_tied": run(two, 0.0),
         "two_reads_and_step": run(reads),

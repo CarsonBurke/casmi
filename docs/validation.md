@@ -110,8 +110,11 @@ has its own denominator and decision. Keep exact-reference, catalogue-present an
 effects separate, with acquisition and chemistry strata where sample size permits. Report
 composition sensitivity when the mixture can change the sign.
 
-Apply the historical 0.2–0.3× transfer range to a supported *paired* development delta on each
-plausible mixture. Include paired query variation and transfer uncertainty in the board interval.
+Apply the historical 0.2–0.3× transfer range to a supported *paired* development delta on its
+calibration population. For W1, `scripts.kaggle.board_forecast` also reports a separate sensitivity
+using source and PubChem-presence mixtures inferred from scored board probes. Keep that estimate
+and the historical unweighted slope separate unless the slope was fitted on the weighted data.
+Include paired query variation and transfer uncertainty in the board interval.
 The historical near-incumbent transfer fit is .23 ± .16 SE and the public board contains about
 133 molecules. A stage measured against another parent or on an unrepresented regime leaves a gap
 in the forecast. The public total alone cannot attribute a miss among simultaneous changes or
