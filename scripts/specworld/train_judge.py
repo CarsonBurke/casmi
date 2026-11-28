@@ -27,7 +27,9 @@ import json
 import os
 import statistics
 import time
+from collections import deque
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
@@ -38,7 +40,7 @@ import polars as pl
 import torch
 from torch import nn
 
-from casmi import receipt, usage
+from casmi import compile_cache, receipt, usage
 from casmi.checkpoint import save_atomic, to_cpu
 from casmi.cuda_graph import use_blocking_sync, use_expandable_segments
 from casmi.specworld.contracts import MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
@@ -738,6 +740,19 @@ class ComponentFitData:
 
     def _bucketed(self, order, sample, caps, rng):
         """Reorder a bounded window of the same signed roles by physical cost."""
+        workers = min(2, max(1, compile_cache.grant() - 1))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            pending = deque()
+            for owners, use, scans, rivals, slates in self._bucket_jobs(order, sample, rng):
+                pending.append((owners, pool.submit(self.data._batch, use, scans, rivals, caps, slates)))
+                if len(pending) > workers:
+                    qids, batch = pending.popleft()
+                    yield qids, batch.result()
+            while pending:
+                qids, batch = pending.popleft()
+                yield qids, batch.result()
+
+    def _bucket_jobs(self, order, sample, rng):
         size = self.args.batch_size
         rivals = self.args.candidates - 1
         window_size = 32 * size
@@ -753,7 +768,7 @@ class ComponentFitData:
             by_width = np.lexsort((atoms, np.frexp(peak_counts - 1)[1], fragments))
             for start in rng.permutation(np.arange(0, len(window), size)):
                 use = by_width[start:start + size]
-                yield self.data.owners[owners[use]], self.data._batch(use, scans[use], rivals, caps, slates)
+                yield self.data.owners[owners[use]], use, scans[use], rivals, slates
 
     def batches(self, split: str, epoch: int) -> Iterator[tuple[np.ndarray, JudgeBatch]]:
         from scripts.specworld.train_physics import mark_geometry, prefetch
