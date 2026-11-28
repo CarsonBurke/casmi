@@ -28,3 +28,17 @@ Source: [notepad](../history/ideas-notepad-2026-11-23.md); its checks and result
   (computable now).
 
 ## Attempts
+
+### 2026-11-28: Candidate-side analog-delta reader
+
+Failure locus: data
+
+The fixed projected-shift direction carries physical
+signal for truth and strong same-formula rivals on W1. The paired
+truth advantage over mirrored shifts is +.00333 [−.00132,+.00812],
+leaving candidate discrimination unresolved. The initial coverage
+loss was an atom-order join error. Binding the native packed drawings
+restores local witnesses for 625 of 1,181 truths and 470 rivals.
+Learning to exploit preservation, disappearance and appearance remains
+untested because the complete guarded hard-negative pools were unavailable.
+[Arm C record](../experiments/2026-11-28_specworld_analog-delta.md).

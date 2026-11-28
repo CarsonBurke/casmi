@@ -1,0 +1,113 @@
+import numpy as np
+import torch
+
+from casmi.specworld.analog_delta import (
+    AnalogDeltaReader,
+    AnalogGeometry,
+    PeakView,
+    calibrated_confidence,
+    exact_key_loss,
+    peak_response,
+)
+from casmi.specworld.analog_neighbors import NeighbourIndex, condition_scans
+
+
+def test_conditioned_neighbours_exclude_all_guarded_roles():
+    scans = condition_scans(
+        np.array([0, 1, 2, 3, 4, 4, 4, 5, 5]),
+        np.array([0, 1, 2, 3, 42, 41, 40, 50, 51]),
+        np.array([0, 0, 0, 0, 0, 0, 1, 0, 0]),
+        np.array([20., 20., 20., 20., 19., 21., 20., 40., np.nan]),
+        6, 0, 20., 5.,
+    )
+    np.testing.assert_array_equal(scans, [0, 1, 2, 3, 41, -1])
+    fingerprints = np.array([[15], [15], [15], [7], [3], [15]], dtype=np.uint64)
+    index = NeighbourIndex(fingerprints, np.array([4, 4, 4, 3, 2, 4]),
+                           np.array([0, 1, 2, 3, 4, 5]), np.array([1, 2, 1, 3, 3, 3]))
+    owners, rows, sim = index.query(
+        fingerprints[:1], scans, np.array([1]), np.array([1]), np.array([3]), k=2, minimum=.5)
+    np.testing.assert_array_equal(owners, [[4, -1]])
+    np.testing.assert_array_equal(rows, [[41, -1]])
+    np.testing.assert_allclose(sim, [[.5, 0.]])
+
+
+def test_sparse_match_uses_measured_intensity_and_exact_distance():
+    view = PeakView(torch.tensor([[50., 70., torch.inf]]), torch.tensor([[.25, .75, 0.]]))
+    mass = torch.tensor([[[50., 70., 71., 0.]]])
+    torch.testing.assert_close(peak_response(view, mass), torch.tensor([[[.25, .75, 0., 0.]]]))
+
+
+def test_fingerprint_bound_keeps_threshold_ties_and_stable_owner_order():
+    query = np.array([[1023]], dtype=np.uint64)
+    fingerprint = np.array([[2047], [127], [1023], [63]], dtype=np.uint64)
+    index = NeighbourIndex(fingerprint, np.array([11, 7, 10, 6]), np.arange(4), np.zeros(4))
+    owners, _, scores = index.query(query, np.array([-1, 10, -1, 11]), np.array([-1]),
+                                   np.array([-1]), np.array([-1]), k=2, minimum=.7)
+    np.testing.assert_array_equal(owners, [[1, -1]])
+    np.testing.assert_allclose(scores, [[.7, 0.]])
+
+    fingerprints = np.array([[255], [3]], dtype=np.uint64)
+    index = NeighbourIndex(fingerprints, np.array([8, 2]), np.arange(2), np.zeros(2, dtype=np.int8))
+    owners, _, scores = index.query(
+        np.array([[15]], dtype=np.uint64), np.array([0, 1]), np.array([-1]), np.array([-1]),
+        np.array([-1]), k=1, minimum=.5,
+    )
+    np.testing.assert_array_equal(owners, [[0]])
+    np.testing.assert_allclose(scores, [[.5]])
+
+
+def test_edit_transport_is_query_paired_and_abstains_without_donors():
+    model = AnalogDeltaReader(edit_channels=1, condition_channels=1, width=8)
+    donor = torch.tensor([[[[[60., 1.]], [[60., 1.]]],
+                           [[[60., 1.]], [[60., 1.]]]]])
+    centres = torch.tensor([[[[[60., 75., torch.nan]], [[60., 75., torch.nan]]],
+                             [[[60., 90., torch.nan]], [[60., 90., torch.nan]]]]])
+    condition = torch.zeros(1, 2, 2, 1)
+    geometry = AnalogGeometry(
+        donor, torch.ones(1, 2, 2, 1, 1), centres, centres.isfinite(),
+        torch.tensor([[[[[80., .8]], [[0., 0.]]],
+                        [[[85., .5]], [[0., 0.]]]]]),
+        condition, torch.tensor([[[1., .5], [0., 0.]]]),
+    )
+    right = PeakView(torch.tensor([[75., 80.]]), torch.tensor([[.75, .25]]))
+    wrong = PeakView(torch.tensor([[120., 150.]]), torch.tensor([[.75, .25]]))
+    control = PeakView(torch.tensor([[100., 110.]]), torch.tensor([[.75, .25]]))
+    references = (control, control)
+    scores, support = model(geometry, right, references)
+    swap, swap_support = model(geometry, wrong, references)
+    assert scores[0, 0] > 0. and scores[0, 1] == 0.
+    torch.testing.assert_close(swap, torch.zeros_like(scores))
+    torch.testing.assert_close(support, swap_support)
+    assert support[0, 0] > 0. and support[0, 1] == 0.
+    loss = exact_key_loss(scores, torch.tensor([[True, False]]), torch.tensor([[True, True]]))
+    loss.backward()
+    assert all(p.grad is not None and p.grad.isfinite().all() for p in model.parameters())
+
+
+def test_exact_key_nll_ignores_padding_and_confidence_is_uniform_without_evidence():
+    scores = torch.tensor([[0., 1., 2., 100.], [1., 2., 3., 4.]])
+    live = torch.tensor([[True, True, True, False], [False, False, False, False]])
+    key = torch.tensor([[False, True, False, False], [False, False, False, False]])
+    wanted = scores[0, :3].logsumexp(-1) - scores[0, 1]
+    torch.testing.assert_close(exact_key_loss(scores, key, live), wanted.squeeze(0))
+    torch.testing.assert_close(calibrated_confidence(scores * 0., live, torch.tensor(2.)),
+                               torch.tensor([[1 / 3, 1 / 3, 1 / 3, 0.], [0., 0., 0., 0.]]))
+
+
+def test_projected_shifts_stay_on_native_peak_axis():
+    from scripts.specworld.analog_delta_geometry import project_shifts
+
+    class Projector:
+        def encode(self, candidate_rows, donor_rows, low, high, context):
+            # A local atom/bond edit shifts only the first of three donor peaks.
+            edit = np.array([[[.3, 0., 2., 1., 1.], [0., 1., 0., 1., 1.], [0., 0., 0., 0., 0.]]])
+            return edit, np.array([[8, 10]])
+
+    masks = np.zeros((1, 3, 1), dtype=np.uint64)
+    geometry = project_shifts(
+        Projector(), np.array([0]), np.array([1]), np.array([0]), np.array([[50., 75., np.nan]]),
+        masks, masks, np.array([0.]), np.array([1]),
+    )
+    np.testing.assert_array_equal(geometry.centres, [[[50., 0., 52.], [75., 0., 0.], [0., 0., 0.]]])
+    np.testing.assert_array_equal(geometry.allowed, geometry.centres > 0.)
+    np.testing.assert_allclose(geometry.mapped_fraction, [.8])

@@ -5012,3 +5012,14 @@ recipient/donor map supplies the wrong-spectrum slots.
 comparator receipt from archived v5 and v6 releases. These receipts
 contain no model checkpoint or fitted scores.
 [Experiment record](experiments/2026-11-28_specworld_specreader-frag.md).
+
+### Candidate-side analog delta preflight
+
+`data/tmp/specreader_analog_20261128/` holds five JSON receipts (130 KB)
+from `scripts.specworld.analog_delta_coverage` on the same 1,181
+competitive W1-disjoint bags. The reports bind the fixed truth and
+Forward-v4.0 rival drawings, 5,880 acquisition views, and the signed
+V4 copy and family routes. Projection reads the existing native packed
+drawing and fragment arrays and shared Morgan and drawn graph caches.
+The summary receipts register the coverage, atom-order correction and
+direction comparison. [Arm C experiment](experiments/2026-11-28_specworld_analog-delta.md).
