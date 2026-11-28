@@ -9,7 +9,7 @@ from casmi.specworld.analog_delta import (
     exact_key_loss,
     peak_response,
 )
-from casmi.specworld.analog_neighbors import NeighbourIndex, condition_scans
+from casmi.specworld.analog_neighbors import NeighbourIndex, closest_controls, condition_scans
 
 
 def test_conditioned_neighbours_exclude_all_guarded_roles():
@@ -35,6 +35,19 @@ def test_sparse_match_uses_measured_intensity_and_exact_distance():
     view = PeakView(torch.tensor([[50., 70., torch.inf]]), torch.tensor([[.25, .75, 0.]]))
     mass = torch.tensor([[[50., 70., 71., 0.]]])
     torch.testing.assert_close(peak_response(view, mass), torch.tensor([[[.25, .75, 0., 0.]]]))
+
+
+def test_indexed_controls_match_full_sort_with_copy_veto_and_mass_ties():
+    mass = np.array([90., 97., 99., 99., 99., 101., 101., 103., 120.])
+    scan = np.array([20, 30, 2, 5, 11, 1, 7, 31, 40], dtype=np.int32)
+    groups = np.array([0, 2, 1, 3, 0, 1, 2, 3, 1])
+    for centre in (50., 99., 100., 101., 150.):
+        for excluded in (np.array([], dtype=np.int64), np.array([1]), np.arange(4)):
+            allowed = np.flatnonzero(~np.isin(groups, excluded))
+            order = allowed[np.lexsort((scan[allowed], np.abs(mass[allowed] - centre)))]
+            np.testing.assert_array_equal(
+                closest_controls(mass, scan, groups, centre, excluded, 4), scan[order[:4]],
+            )
 
 
 def test_fingerprint_bound_keeps_threshold_ties_and_stable_owner_order():

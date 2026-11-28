@@ -88,6 +88,46 @@ def condition_scans(
     return result
 
 
+@njit(cache=True, nogil=True)
+def closest_controls(mass, scan, groups, centre, excluded, count):
+    """Select nearest controls from finite masses sorted by (precursor, scan).
+
+    Both sides advance in distance order. Visit equal-mass blocks on the
+    left in ascending scan order too, so ties match a full lexicographic sort.
+    """
+    result = np.empty(count, dtype=scan.dtype)
+    if not np.isfinite(centre):
+        return result[:0]
+    right = int(np.searchsorted(mass, centre))
+    left_end = right
+    left = left_begin = left_end
+    written = 0
+    while written < count and (left_end > 0 or right < len(mass)):
+        if left == left_end and left_end > 0:
+            left_begin = int(np.searchsorted(mass, mass[left_end - 1]))
+            left = left_begin
+        use_left = right == len(mass)
+        if left_end > 0 and right < len(mass):
+            left_distance = centre - mass[left]
+            right_distance = mass[right] - centre
+            use_left = left_distance < right_distance or (
+                left_distance == right_distance and scan[left] < scan[right]
+            )
+        if use_left:
+            pick = left
+            left += 1
+            if left == left_end:
+                left = left_end = left_begin
+        else:
+            pick = right
+            right += 1
+        if groups[pick] in excluded:
+            continue
+        result[written] = scan[pick]
+        written += 1
+    return result[:written]
+
+
 @dataclass(frozen=True)
 class NeighbourIndex:
     fingerprint: np.ndarray
