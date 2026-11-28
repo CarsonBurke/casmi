@@ -1,0 +1,29 @@
+---
+date: 2026-11-27
+line: specworld
+arm: editor-v1
+status: planned
+result: unknown
+topics: writer, generation, training-recipe, metric-key, c3-absent-truth, eval-protocol
+scratch: data/tmp/specworld_editor_20261127
+---
+
+## 2026-11-27: editor-v1 (specworld)
+
+### Prediction and protocol
+
+`records find SpecWorld Editor` found the [design](../specworld-design.md). The [SpecRefine V3 record](2026-11-27_specrefine-rl_grpo-v3.md) found fewer extra wrong repeats but one fewer W1 disjoint hit at 16 draws. The [shared-trunk fit](2026-11-27_specworld_core-v1.md) measured weak fixed-slate scores without analog context and left analog localization untrained. The editor tests whether localized atom and peak evidence makes exact-key reach learnable when the policy ranks explicit, chemically supported seed edits.
+
+Predict greater W1 and NP500 small-budget reach when the target edit exists in the signed seed menu and the unexplained peaks identify its attachment site. Score all signed queries as the primary read. Report the legal-menu reach ceiling, raw recall at 16 and 48 draws, plus distinct issued keys and target reach under the 24-candidate cap before DB novelty filtering. Use W1 donor-disjoint parent-absent (439), NP500 (500) and z_np (204), alongside the archived V5 SFT prefix controls. Reuse the SFT blind formula menus and the original envelope of up to nine physical acquisitions. NP500 has 88 queries beyond that width. The writer retains its own adduct filtering. The editor chooses how to allocate its own draws across the same formulas. NP500 and z_np each have one missing menu and retain that query as a miss. Keep exact label keys outside held generation. H2 remains sealed.
+
+Fit only on measured signed V4 queries and leave-self-out donors with owner, metric-key and scan checks. Freeze the compatible upstream shared state producers and verify each offered group against the DB frontier using shared MolTrunk, HybridFragPhysics and ComplexJudge, with all-zero source features for generated graphs. Sample 16 raw actions per fit prompt, giving every exact-key hit +1 and charging later wrong-key occurrences −.25. The verified judge posterior only supplements exact-hit credit. The initial component fit leaves its upstream modules frozen to isolate the editor.
+
+### Compute prediction and current dependency
+
+A four-query update needs at least one shared spectrum/seed encode, one score per legal edit, 64 samples, at most 64 new unique graph encodes plus joint physics and judge over up to 72 candidates per query, and one editor backward pass. Reuse DB states and the existing signed graph/acquisition stores. At 1,000 updates this bounds raw fit draws at 64,000 and held draws at 54,864. Profile the representative signed path with its actual legal-action, fragment and peak widths before fit submission. Use priority 2 and expandable segments; derive memory admission and full GPU seconds from that profile. Exact CPU chemistry work is once per distinct supported structure per menu and the held paired read is on keyed output only.
+
+The available Physics and Judge component fits use the standalone bond-message and peak adapter. Their weights have no common trained-latent binding to the shared MolTrunk and SpecAnalogTrunk. The editor driver therefore requires an in-tree provider and digest-bound compatible shared trunk, physics and judge artifacts. It verifies V4 owner and acquisition roles and will not substitute the isolated component adapter for a shared-state release. The W1 packed SFT acquisitions and signed physical scan lists matched exactly for all 439 queries. The three held read ledgers were reconstructed at 439, 500 and 204 queries; this verifies the evaluation population and menus. No GPU fit or model-performance read is registered yet.
+
+### Implementation verification
+
+Job 28057 passed 38 editor, shared contract, trunk, physics and judge tests. Independent fixtures cover positive and negative formula deltas, same-formula relocation, changed atom-error site selection, changed peak-residual substituent choice under autocast, and a mixed DB/generated bag with unequal graph and fragment widths. The current editor policy samples a bounded menu of local grafts, relocations and bond-order changes. Unreachable truths remain misses. Sparse menus can yield fewer than 16 distinct candidates under the same draw budget. Held reach is unmeasured until the compatible bound provider is available.
