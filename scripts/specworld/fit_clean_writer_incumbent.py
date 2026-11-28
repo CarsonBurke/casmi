@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -12,8 +11,9 @@ from casmi import receipt, usage
 from casmi.compile_cache import grant
 from casmi.specworld.data import check_unsealed
 from casmi.specworld.union_metrics import paired_report, query_outcomes
-from casmi.stage2_v5.features import ACQ_CONTEXT_COLS, FeatureSpec
-from casmi.stage2_v5.union_features import _query_z_and_pct
+from casmi.stage2_v5.clean_writer_features import FEATURE_NAMES as SUFFIX
+from casmi.stage2_v5.clean_writer_features import clean_features
+from casmi.stage2_v5.features import ACQ_CONTEXT_COLS
 from scripts.editsearch.c3_evolve import _sealed_directory
 from scripts.frag_physics.roster import Inputs
 from scripts.specworld.fit_union_incumbent_plus import (
@@ -35,7 +35,6 @@ CAP = 16
 WRITER_KEYS = (*KEY, "smiles", "formula")
 ISSUED = (*WRITER_KEYS, "source_rank", "gen_score")
 EVIDENCE = ("writer_canon", "writer_prior", "writer_pmi")
-SUFFIX = tuple(f"writer_clean_{name}" for name in ("canon_z", "pmi_z", "issued_z", "log_rank"))
 CATALOGUE_FLAGS = (*FLAGS, "in_hmdb", "in_chebi", "in_lipidmaps", "in_npatlas")
 
 
@@ -70,23 +69,6 @@ def append_clean(parent: pl.DataFrame, candidates: pl.DataFrame, owners: pl.Data
     if joined.join(mask.select(KEY), on=KEY, how="semi").filter(catalogue | ~generated).height:
         raise ValueError("C3 exact truth support requires an independent generated route")
     return joined, len(added)
-
-
-def clean_features(rows: pl.DataFrame, matrix: np.ndarray, spec: FeatureSpec):
-    scores = rows.select(
-        "qid", pl.col("writer_clean_source_rank").cast(pl.Float32),
-        *(pl.when(pl.col(name).is_finite()).then(pl.col(name)).alias(name)
-          for name in ("writer_clean_canon", "writer_clean_pmi", "writer_clean_issued")),
-    )
-    features = scores.select(
-        *(_query_z_and_pct(name)[0].cast(pl.Float32).alias(label)
-          for name, label in zip(("writer_clean_canon", "writer_clean_pmi", "writer_clean_issued"),
-                                 SUFFIX[:-1], strict=True)),
-        pl.col("writer_clean_source_rank").log1p().alias(SUFFIX[-1]),
-    )
-    return np.concatenate((matrix, features.to_numpy()), axis=1, dtype=np.float32), replace(
-        spec, names=(*spec.names, *SUFFIX), monotone=(*spec.monotone, 1, 1, 1, -1),
-    )
 
 
 def build(data: Path, canonical: Path, out: Path) -> dict:

@@ -380,6 +380,32 @@ def test_union_feature_extension_bundle_uses_the_training_transform(tmp_path: Pa
         export_stage2_bundle(tmp_path, booster, spec, floors, tag="invalid", feature_extension="unknown")
 
 
+def test_clean_writer_bundle_preserves_the_training_transform(tmp_path: Path) -> None:
+    from casmi.stage2_v5.clean_writer_features import FEATURE_VERSION, RAW_RANK, RAW_SCORES, clean_features
+    from casmi.stage2_v5.serve import Stage2V5Ranker, export_stage2_bundle
+    from scripts.stage2_v5.export_bundle import fit_full_booster
+
+    rows, queries = _synthetic_panel(n_queries=10, n_cands=8, seed=21)
+    rank = np.arange(len(rows)) % 8 + 1
+    rows = rows.with_columns(
+        pl.Series(RAW_RANK, np.where(rank <= 4, rank, np.nan)),
+        *(pl.Series(name, np.where(rank <= 4, (i + 1) * np.cos(rank), np.nan))
+          for i, name in enumerate(RAW_SCORES)),
+    ).sort("qid", "ik14")
+    booster, spec, floors = fit_full_booster(
+        rows, queries, arm="capped_prior", include_s1=False, include_shelf_flag=True,
+        rounds=5, num_leaves=5, min_child_samples=5, lr=.1, threads=1, extra_features=clean_features,
+    )
+    base, base_spec = build_features(
+        rows, queries, floors, arm="capped_prior", include_s1=False, include_shelf_flag=True,
+    )
+    matrix, supplied_spec = clean_features(rows, base, base_spec)
+    assert supplied_spec == spec
+    export_stage2_bundle(tmp_path, booster, spec, floors, tag="clean-writer-fixture", feature_extension=FEATURE_VERSION)
+    ranker = Stage2V5Ranker(tmp_path)
+    np.testing.assert_array_equal(ranker.score_frame(rows.reverse(), queries.reverse()), booster.predict(matrix)[::-1])
+
+
 def test_graph_bundle_uses_packed_fingerprints_and_masks_writer(tmp_path: Path) -> None:
     from casmi.isoformer.fp_sidecar import FORMAT, FpSidecar
     from casmi.stage2_v5.consensus_panel import GRAPH_COLUMNS, attach_consensus
