@@ -175,3 +175,55 @@ def test_formula_drawing_dedup_and_ties():
     assert (better, tied) == (1, 1)
     assert rr == pytest.approx((1 / 2 + 1 / 3) / 2)
     assert rank_slice(scores, identities, 4, -1) == (None, 0, 0.)
+
+
+def test_v2_derangement_distinct_keys_and_formulas():
+    import numpy as np
+
+    from scripts.specworld.core_v2 import derangement
+
+    key = np.asarray(["a", "b", "c", "d"])
+    form = np.asarray(["F1", "F1", "F2", "F3"])
+    mass = np.asarray([100., 100., 100.01, 101.])
+    donor = derangement(key, form, mass, np.zeros(4))
+    assert sorted(donor) == list(range(4))
+    assert np.all(key[donor] != key) and np.all(form[donor] != form)
+    with pytest.raises(ValueError, match="derangement"):
+        derangement(key, np.repeat("F1", 4), mass, np.zeros(4))
+
+
+def test_v2_rank_penalty_detaches_right_and_excludes_invalid_cells():
+    from scripts.specworld.core_v2 import null_rank_penalty
+
+    right = torch.tensor([[1., 0., -1., 7.]], requires_grad=True)
+    wrong = torch.tensor([[.4, .2, -.1, 99.]], requires_grad=True)
+    safe = torch.tensor([[True, True, True, False]])
+    high = null_rank_penalty(right, wrong, safe)
+    low = null_rank_penalty(right, wrong / 1.2, safe)
+    torch.testing.assert_close(high, low)
+    high.backward()
+    assert right.grad is None
+    assert wrong.grad[0, 0] > 0 and wrong.grad[0, 3] == 0
+
+
+def test_v2_analog_objective_feeds_both_trunks():
+    from scripts.specworld.core_v2 import CompetitiveStage1
+
+    batch = molecules()
+    inputs = spectrum()
+    spectrum_fields = tuple(getattr(inputs, name).repeat(2, *([1] * (getattr(inputs, name).ndim - 1)))
+                            for name in ("peak_mz", "peak_intensity", "peak_scan_id", "peak_valid",
+                                         "scan_adduct", "scan_ce", "scan_pmz", "scan_polarity"))
+    analogs = (torch.tensor([[[50., 62.]], [[50., 62.]]]), torch.ones(2, 1, 2),
+               torch.tensor([[110.], [110.]]), torch.ones(2, 1, dtype=torch.bool))
+    model = CompetitiveStage1(CFG, 2, .5)
+    loss, rank, anti = model(
+        batch.atom_feat.flatten(0, 1), batch.bond_type.flatten(0, 1), batch.atom_mask.flatten(0, 1),
+        torch.tensor([[0, 1], [1, 0]]), torch.zeros(2, 1, dtype=torch.long), torch.tensor([1, 0]),
+        torch.ones(2, 2, dtype=torch.bool), *spectrum_fields, *analogs,
+    )
+    assert torch.isfinite(loss) and rank > 0 and anti > 0
+    loss.backward()
+    assert model.mol.atom_proj.weight.grad.abs().sum() > 0
+    assert model.spec.analog_key_value.weight.grad.abs().sum() > 0
+    assert model.spec.shift_proj.weight.grad.abs().sum() > 0

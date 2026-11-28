@@ -153,13 +153,17 @@ class Stage1(nn.Module):
 
 
 def fit(args):
-    data = Stage1Data(args.max_scans, args.max_peaks)
+    data_type, model_type = Stage1Data, Stage1
+    if args.arm == "v2":
+        from scripts.specworld.core_v2 import CompetitiveData, CompetitiveStage1
+
+        data_type, model_type = CompetitiveData, CompetitiveStage1
+    data = data_type(args.max_scans, args.max_peaks)
     cfg = SpecWorldConfig()
     print(json.dumps({"fit_binding": data.binding, "config": asdict(cfg),
-                      "analog_context": "disabled in the guarded first fit",
-                      "objective": "signed sampled same-formula lists and matched wrong spectra"}), flush=True)
+                      "arm": args.arm, "rivals": args.rivals, "perm_weight": args.perm_weight}), flush=True)
     torch.manual_seed(SEED)
-    model = Stage1(cfg, len(data.vocab), args.perm_weight).cuda()
+    model = model_type(cfg, len(data.vocab), args.perm_weight).cuda()
     params = list(model.parameters())
     optimizer = torch.optim.AdamW(param_groups(params, model, .02), lr=args.lr, fused=True)
     ema = EMA(params, .996) if args.mode == "train" else None
@@ -203,7 +207,7 @@ def fit(args):
                    "measured_owner_graph_peak_flops": int(flops), **metrics}
             rows.append(row)
             print(json.dumps(row), flush=True)
-    report = {"format": FORMAT, "steps": budget, "fit_binding": data.binding, "config": asdict(cfg),
+    report = {"format": FORMAT, "arm": args.arm, "steps": budget, "fit_binding": data.binding, "config": asdict(cfg),
               "adduct_vocab": data.vocab, "max_scans": args.max_scans, "max_peaks": args.max_peaks,
               "wall_s": time.perf_counter() - started, "torch_peak_bytes": torch.cuda.max_memory_allocated(),
               "metrics": rows}
@@ -221,11 +225,12 @@ def main(argv=None):
         run = sub.add_parser(mode)
         run.add_argument("--out", type=Path, required=True)
         run.add_argument("--batch-size", type=int, default=12)
-        run.add_argument("--rivals", type=int, default=15)
+        run.add_argument("--arm", choices=("v1", "v2"), default="v1")
+        run.add_argument("--rivals", type=int)
         run.add_argument("--max-scans", type=int, default=4)
         run.add_argument("--max-peaks", type=int, default=96)
         run.add_argument("--lr", type=float, default=.0003)
-        run.add_argument("--perm-weight", type=float, default=.25)
+        run.add_argument("--perm-weight", type=float)
         if mode == "train":
             run.add_argument("--steps", type=int, required=True)
         else:
@@ -243,6 +248,12 @@ def main(argv=None):
 
         evaluate(args)
         return
+    if args.rivals is None:
+        args.rivals = 16 if args.arm == "v2" else 15
+    if args.perm_weight is None:
+        args.perm_weight = .50 if args.arm == "v2" else .25
+    if args.arm == "v2" and args.rivals < 16:
+        parser.error("v2 requires at least 16 rivals per owner")
     if args.mode == "train" and args.steps < 1:
         parser.error("--steps must be positive")
     if args.mode == "profile" and min(args.warm, args.measure) < 1:

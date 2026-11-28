@@ -1,0 +1,28 @@
+---
+date: 2026-11-27
+line: specworld
+arm: core-v2
+status: planned
+result: unknown
+topics: architecture, training-recipe, shortcut-leakage, neural-ranker, analogs, retrieval-recall
+code: scripts/specworld/core_v2.py, scripts/specworld/analog_stage1.py, scripts/specworld/train_stage1.py, scripts/specworld/evaluate_stage1.py
+scratch: data/tmp/specworld_core_v2_20261127/
+---
+
+## 2026-11-27 · Competitive lists, matched derangement and measured analogs
+
+[Core v1](2026-11-27_specworld_core-v1.md) recovered 65/111 W1 K128-pruned truths at rank 128 given their formulas, with .37264 overall W1 donor-disjoint R@128, .11077 archived NP500 permutation MRR and .75165 matched rank correlation. Its sampled fit had 151,771/240,400 singleton lists and 51,934 owners with a valid control. Its analog path was off. The v2 arm changes the competitive roster, null loss, and analog pathway together. It cannot attribute any improvement to a single change.
+
+Give every signed owner one positive and at least 16 distinct rivals. Preserve signed same-formula hard rivals first, then complete the list with in-batch measured owners and nearest neutral-mass signed owners. No source fields enter the model. A minimum-cost within-batch derangement prefers smaller neutral mass gaps and matching adducts while forbidding the same key or formula. The null score reuses the wrong owner's entire spectral representation, including its analogs. Candidates matching the wrong key or formula are removed from the null term. Keep uniform cross-entropy and add detached-std truth-contrast and right/null covariance penalties, with .12 scale floor and .50 overall null weight. The normalized terms target rank dependence that survives variance shrinkage.
+
+Fit analogs use the published [writer K32 nomination cache](2026-11-27_writer-analog_analog-v5-24k.md). Both endpoints need every underlying archive scan admitted by the current signed V4 roles, with donor aggregates restricted to signed measured donor-role scans. Chosen alignments read compatible raw measured acquisitions after excluding the query key and all its copy components. Use up to eight remaining nominees in archive order and apply a query-common spectral-similarity radius on half the draws (uniform .60–.90). Original K32 cutoffs constrain recall, so this measures guarded cached nominations within the signed subset. Dropped donors and missing views are padded. Held analogs use [frozen pointwise acquisition-bound Flash ledgers](2026-11-26_codex-modifinder-align_site-diff.md), independently for right and permuted acquisitions. H2 stays sealed.
+
+### Preflight and predictions
+
+The first CPU audit (28045) found no fit analogs because the writer tape's `spec_id` field was treated as provider metadata. It is a raw row ordinal. The corrected job 28047 verified one full traversal of 240,400 K17 lists, all with 17 eligible null cells. Wrong-spectrum median neutral mass gap was 4.96 Da and 194,972/240,400 wrong pairs shared the primary adduct. V4 admitted 239,892 query and 71,493 donor aggregates. Of the actual fit visits 137,473 had at least one donor before dropout and 136,704 after dropout. 58,990 kept all eight after dropout. Held preflight 28049 found admissible analogs for 2,049/2,736 W1, 434/500 NP500 right, 430/500 permuted, and 143/154 H1 queries.
+
+Predict increased conditional recall throughout W1 disjoint, NP500 and H1 relative to v1. Hard gates are NP500 expected-tie MRR@25 at most .098 on archived and matched-right permutation rosters and matched median Spearman at most .15. Report W1 111 pruned and 91 disjoint-pruned counts separately. Exact whole-slice read supplies the signed true formula and ranks all drawings by metric identity. These are conditional retrieval numbers.
+
+### Analytic costs before profile
+
+V2 encodes up to 300 distinct graphs per B12 step, about 200–300 GFLOP for graph and spectral blocks at actual sibling sizes. Dense arithmetic floor is 2–3 ms/update at 100 effective BF16 TFLOP/s. Shared atom conditioning adds up to B12 × L8 × P384 × A96 = 3.54M attention cells before masking. The deranged path reuses one spectral encoding per owner. No additional search index or permanent features are built. CPU role audit took 18 s including signed array checks and peaked at 1.18 GiB anon. Forecast profile 3.5 GiB anon and 2.8 GiB device, declared 5G/4G with a 7 min cold-compile allowance. Measure eight warm and 24 representative updates on the actual signed fit path before setting full-v2 caps.

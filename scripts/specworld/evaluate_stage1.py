@@ -7,6 +7,7 @@ import json
 import os
 from collections import defaultdict
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
@@ -102,7 +103,7 @@ class Catalogue:
         return out
 
 
-def load_roster(inputs):
+def load_roster(inputs, analog_panels=None):
     os.environ.setdefault(receipt.IDENTITY_REBIND, str(REBIND.resolve()))
     flags = (
         pl.read_parquet(inputs.bind(W1_LEDGER, W1_SHA))
@@ -121,6 +122,8 @@ def load_roster(inputs):
     for name in PANELS:
         panel = open_panel(DATA, name, inputs)
         stores = sources.setdefault(panel.spectra.path.resolve(), panel.spectra)
+        if analog_panels is not None:
+            analog_panels[name] = SimpleNamespace(bags=panel.bags, spectra=stores)
         records = panel.bags
         if name == "w1":
             records = records.join(flags, on=["bag_id", "qid", "truth_key"], how="inner", validate="1:1")
@@ -162,12 +165,57 @@ class Scorer:
             state = model.spec(SpecAnalogBatch(*arrays))
             return state.phi_query, peak_weights(state)
 
+        def encode_atoms(atom, bond, mask):
+            return model.mol(molecule_batch(atom, bond, mask, self.cfg)).h_atom[0].bfloat16()
+
         self.encode = torch.compile(encode, dynamic=True, fullgraph=True)
+        self.encode_atoms = torch.compile(encode_atoms, dynamic=True, fullgraph=True)
+        self.analogs = None
         self.spectrum = torch.compile(spectrum, dynamic=True, fullgraph=True)
 
-    def query(self, store, scans):
+    def cache_analogs(self, analogs):
+        rows = np.unique([r for lane in analogs.lanes.values() for pairs in lane.values() for r, _ in pairs])
+        g = analogs.graph
+        widths = g.atom_off[rows + 1] - g.atom_off[rows]
+        if not len(rows) or (widths == 0).any():
+            raise ValueError("held analog lanes have no usable graphs or include an invalid donor")
+        order = np.argsort(widths, kind="stable")
+        rows, widths = rows[order], widths[order]
+        self.analog_rows = {int(row): i for i, row in enumerate(rows)}
+        self.analog_starts = np.r_[1, 1 + np.cumsum(widths)]
+        self.analog_atom = torch.zeros((self.analog_starts[-1], self.cfg.d_model),
+                                       device="cuda", dtype=torch.bfloat16)
+        for start in range(0, len(rows), 192):
+            ids = rows[start:start + 192]
+            atom, bond, mask = collate_graphs([g.graph(row) for row in ids])
+            bond %= N_BOND_CODES
+            states = self.encode_atoms(*to_cuda((atom, bond, mask)))
+            active = torch.as_tensor(np.flatnonzero(mask), device="cuda")
+            self.analog_atom[self.analog_starts[start]:self.analog_starts[start + len(ids)]] = (
+                states.flatten(0, 1).index_select(0, active)
+            )
+        self.analogs = analogs
+
+    def query(self, store, scans, contexts=None):
         arrays = spectrum_arrays(store, scans, self.vocab, max_scans=self.max_scans, max_peaks=self.max_peaks)
-        return self.spectrum(*to_cuda(arrays))
+        if self.analogs is None:
+            return self.spectrum(*to_cuda(arrays))
+        if contexts is None:
+            raise ValueError("an analog-enabled query requires a signed physical lane and query ID")
+        rows, spectra = self.analogs.batch(contexts)
+        if not spectra[-1].any():
+            return self.spectrum(*to_cuda(arrays))
+        slots = np.asarray([self.analog_rows.get(int(r), -1) for r in rows.ravel()]).reshape(rows.shape)
+        offsets = self.analog_starts[np.maximum(slots, 0)]
+        size = np.where(slots >= 0, self.analog_starts[np.maximum(slots, 0) + 1] - offsets, 0)
+        width = (int(size.max()) + 15) // 16 * 16
+        atoms = np.arange(width)
+        valid = atoms < size[..., None]
+        gather = np.where(valid, offsets[..., None] + atoms, 0)
+        h = self.analog_atom[torch.as_tensor(gather, device="cuda")]
+        atom_mask = torch.as_tensor(valid, device="cuda")
+        return self.spectrum(*to_cuda((*arrays, *spectra)), h, atom_mask)
+
 
 
 def rank_slice(scores, ident, num_ids, truth):
@@ -228,7 +276,8 @@ def full_read(model, catalogue, sources, requests):
         for path, same_store in batches.items():
             for start in range(0, len(same_store), 4):
                 tile = same_store[start:start + 4]
-                phi, weights = model.query(sources[path], [bag["spectra"] for bag in tile])
+                phi, weights = model.query(sources[path], [bag["spectra"] for bag in tile],
+                                           [(bag["panel"], bag["qid"]) for bag in tile])
                 # A single conversion per formula preserves our serving cache ABI.
                 scores = score_slots(phi, weights, slots.expand(len(tile), -1, -1, -1), chunk_size=2048).cpu().numpy()
                 for bag, row in zip(tile, scores, strict=True):
@@ -251,10 +300,10 @@ def result_row(bag, count, better, tied, rr):
 def fixed_scores(model, panel, *acquisitions):
     """Reuse graph slots when the same physical drawings are read under a different acquisition."""
     views = [
-        (lane.spectra, dict(lane.bags.select("bag_id", "spectra").iter_rows()))
+        (lane.name, lane.spectra, dict(lane.bags.select("bag_id", "spectra").iter_rows()))
         for lane in (panel, *acquisitions)
     ]
-    if any(scans.keys() != views[0][1].keys() for _, scans in views[1:]):
+    if any(scans.keys() != views[0][2].keys() for _, _, scans in views[1:]):
         raise ValueError("acquisition permutation must preserve the fixed candidate query IDs")
     rows = panel.rows
     graph = panel.graph
@@ -276,8 +325,8 @@ def fixed_scores(model, panel, *acquisitions):
         ix = torch.as_tensor([cache[r] for r in group["row"]], device="cuda")
         selected = slots[ix][None]
         identity = group.select(PHYSICAL)
-        for lane, (store, scans) in enumerate(views):
-            phi, weights = model.query(store, [scans[bag]])
+        for lane, (name, store, scans) in enumerate(views):
+            phi, weights = model.query(store, [scans[bag]], [(name, group["qid"][0])])
             score = score_slots(phi, weights, selected)[0].cpu().numpy()
             parts[lane].append(identity.with_columns(score=pl.Series(score), ll=pl.Series(score)))
     return tuple(pl.concat(lane) for lane in parts)
@@ -322,13 +371,23 @@ def evaluate(args):
     if payload.get("format") != FORMAT:
         raise ValueError("checkpoint format does not match signed SpecWorld Stage 1")
     model = Scorer(payload)
-    sources, requests = load_roster(inputs)
+    analog_panels = {} if payload.get("arm") == "v2" else None
+    sources, requests = load_roster(inputs, analog_panels)
     catalogue = Catalogue(inputs)
     args.out.mkdir(parents=True, exist_ok=True)
     right_name, perm_name = ACQUISITIONS
     right = open_panel(DATA, right_name, inputs)
     permuted = open_panel(DATA, perm_name, inputs)
     with torch.autocast("cuda", dtype=torch.bfloat16):
+        if analog_panels is not None:
+            from scripts.specworld.analog_stage1 import HeldAnalogs
+
+            analog_panels.update({right_name: right, perm_name: permuted})
+            keys = {b["truth_key"] for group in requests.values() for b in group}
+            analogs = HeldAnalogs(DATA, keys, analog_panels, inputs)
+            model.cache_analogs(analogs)
+            print(json.dumps({"analog_coverage": analogs.binding, "cached_atoms": len(model.analog_atom) - 1}),
+                  flush=True)
         right_scores, perm_on_right = fixed_scores(model, right, permuted)
         perm_scores, = fixed_scores(model, permuted)
         fixed = {right_name: right_scores, perm_name: perm_scores, "np500-perm-on-right": perm_on_right}
@@ -352,12 +411,15 @@ def evaluate(args):
     perm = readouts[ACQUISITIONS[1]]
     matched_perm = readouts["np500-perm-on-right"]["mrr25"]
     median = rho["rho"].median()
+    perm_limit, rho_limit = (.098, .15) if model.analogs is not None else (.100, .25)
     report = {
-        "format": FORMAT, "scope": "whole catalogue within the signed true formula",
+        "format": FORMAT, "arm": payload.get("arm", "v1"),
+        "analog_coverage": model.analogs.binding if model.analogs is not None else None,
+        "scope": "whole catalogue within the signed true formula",
         "fixed_np500_k64": readouts, "median_rho": median, "rho_query_count": rho.height,
         "rho_scope": "Both acquisitions on the fixed right-hand K64 drawing roster",
-        "perm_gate": max(perm["mrr25"], perm["mrr25_with_preserved_tail"], matched_perm) <= .100
-                     and median is not None and median <= .25,
+        "perm_gate": max(perm["mrr25"], perm["mrr25_with_preserved_tail"], matched_perm) <= perm_limit
+                     and median is not None and median <= rho_limit,
         "whole_slice": compare_recall(whole), "inputs": inputs.digests,
     }
     whole.write_parquet(args.out / "queries.parquet")
