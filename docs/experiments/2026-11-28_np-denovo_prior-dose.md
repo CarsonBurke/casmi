@@ -3,7 +3,7 @@ date: 2026-11-28
 line: np-denovo
 arm: prior-dose
 status: running
-result: unknown
+result: Matched 12M/36M priors finished in 18m31s NP and 20m04s measured-owner. Spectral profile passed at 89.2 ms/update and 87.0% warm GPU activity in 11m48s launch-to-receipt.
 topics: writer, np-chemistry, generation, c3-absent-truth, analogs, training-recipe, eval-protocol
 scratch: data/tmp/np_denovo_20261128
 ---
@@ -307,3 +307,16 @@ device. At the warm projection, the update floor is about 171 GPU-s.
 The suite controller reattached to that queued job after correcting its
 submission-log argument collision and kept the already submitted fit.
 [Spectral profile](../../data/tmp/np_denovo_20261128/spectral-profile-loader/profile.json)
+
+### 2026-11-28 · First full measured passes
+
+Job 29522 finished two complete zero-dose spectral passes in 519.8s
+launch-to-receipt. It waited 313.9s and ran 206.0s after admission. In
+the trainer, custody took 6.48s, capture 24.44s, loader startup 5.92s,
+updates 147.21s and held reads 7.69s. The two full 960-step passes took
+70.83s and 76.38s, including 1.79s of total loader waits. Warm activity
+was 95.8% and warm wall was 76.67 ms/update. Process peaks were 7.7 GiB
+VRAM and 4.7 GiB anon. Held NLL improved from 0.2164 to 0.1421 across
+the two reads. This qualifies the execution path and continues the
+fit while held NLL improves.
+[First fit tranche](../../data/tmp/np_denovo_20261128/fit-zero/fit.json)
