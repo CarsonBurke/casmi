@@ -299,6 +299,7 @@ class JudgeOut:
       pred_tanimoto:  (B, K)         optional reconstructed Morgan similarity in `[0, 1]` for calibration
       pred_exact_match: (B, K)     optional probability of an exact evaluation-key match
       pred_tanimoto_residual: (B, K) optional signed excess Morgan similarity over slate centrality
+      diff_valid:     (B, T, T)      optional mask of eligible same-formula rival edges
     """
 
     spec_logits: torch.Tensor
@@ -310,6 +311,7 @@ class JudgeOut:
     pred_tanimoto: torch.Tensor | None = None
     pred_exact_match: torch.Tensor | None = None
     pred_tanimoto_residual: torch.Tensor | None = None
+    diff_valid: torch.Tensor | None = None
 
     def validate(self, B: int, K: int, T: int, *, atol: float = 1e-5) -> None:
         if self.spec_logits.shape != (B, K) or self.total_logits.shape != (B, K):
@@ -321,6 +323,14 @@ class JudgeOut:
         skew_err = (self.diff_matrix + self.diff_matrix.transpose(-1, -2)).abs().max().item()
         if skew_err > atol:
             raise ValueError(f"diff_matrix violates antisymmetry A = -A^T (max err {skew_err:.2e} > {atol})")
+        if self.diff_valid is not None:
+            mask = self.diff_valid
+            if mask.shape != (B, T, T) or mask.dtype != torch.bool:
+                raise ValueError("diff_valid must be a boolean finalist edge mask")
+            if not torch.equal(mask, mask.transpose(-1, -2)) or mask.diagonal(dim1=-2, dim2=-1).any():
+                raise ValueError("diff_valid must be symmetric with a clear diagonal")
+            if (self.diff_matrix.masked_fill(mask, 0.) != 0.).any():
+                raise ValueError("ineligible IsoDiff edges must have zero logits")
         for name, lower in (("pred_tanimoto", 0.), ("pred_exact_match", 0.), ("pred_tanimoto_residual", -1.)):
             value = getattr(self, name)
             if value is None:
