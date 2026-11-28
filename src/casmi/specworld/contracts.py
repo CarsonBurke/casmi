@@ -132,7 +132,7 @@ class MolState:
 
     def validate(self, cfg: SpecWorldConfig) -> None:
         B, K, A, D = self.h_atom.shape
-        if D != cfg.d_model:
+        if cfg.d_model != D:
             raise ValueError(f"h_atom dim {D} != cfg.d_model {cfg.d_model}")
         if self.h_mol.shape != (B, K, D):
             raise ValueError(f"h_mol shape {self.h_mol.shape} != {(B, K, D)}")
@@ -201,17 +201,17 @@ class SpecAnalogBatch:
             return
         if any(x is None for x in required):
             raise ValueError("analog peaks require intensities, precursor m/z and a validity mask")
-        _, l, pa = self.analog_peak_mz.shape
-        _tensor(self.analog_peak_mz, (b, l, pa), "analog_peak_mz")
-        _tensor(self.analog_peak_int, (b, l, pa), "analog_peak_int")
-        _tensor(self.analog_pmz, (b, l), "analog_pmz")
-        _tensor(self.analog_valid, (b, l), "analog_valid", torch.bool)
+        _, n_analogs, pa = self.analog_peak_mz.shape
+        _tensor(self.analog_peak_mz, (b, n_analogs, pa), "analog_peak_mz")
+        _tensor(self.analog_peak_int, (b, n_analogs, pa), "analog_peak_int")
+        _tensor(self.analog_pmz, (b, n_analogs), "analog_pmz")
+        _tensor(self.analog_valid, (b, n_analogs), "analog_valid", torch.bool)
         if (self.analog_h_atom is None) != (self.analog_atom_mask is None):
             raise ValueError("analog atom states and masks must be supplied together")
         if self.analog_h_atom is not None:
             _, _, a, d = self.analog_h_atom.shape
-            _tensor(self.analog_h_atom, (b, l, a, d), "analog_h_atom")
-            _tensor(self.analog_atom_mask, (b, l, a), "analog_atom_mask", torch.bool)
+            _tensor(self.analog_h_atom, (b, n_analogs, a, d), "analog_h_atom")
+            _tensor(self.analog_atom_mask, (b, n_analogs, a), "analog_atom_mask", torch.bool)
 
 
 @dataclass(frozen=True)
@@ -243,7 +243,7 @@ class SpecAnalogState:
 
     def validate(self, cfg: SpecWorldConfig) -> None:
         B, P, D = self.h_peak.shape
-        if D != cfg.d_model:
+        if cfg.d_model != D:
             raise ValueError(f"h_peak dim {D} != cfg.d_model {cfg.d_model}")
         if self.h_query.shape != (B, D):
             raise ValueError(f"h_query shape {self.h_query.shape} != {(B, D)}")
