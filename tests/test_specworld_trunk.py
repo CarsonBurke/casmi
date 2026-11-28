@@ -150,14 +150,14 @@ def test_sampled_stage1_objective_excludes_empty_graph():
     assert torch.isneginf(retrieve(out, SpecAnalogTrunk(CFG)(spectrum()))[0, 1])
 
     views = spectrum()
-    spectral = tuple(getattr(views, name).expand(2, *getattr(views, name).shape[1:]) for name in (
+    spectral = tuple(getattr(views, name) for name in (
         "peak_mz", "peak_intensity", "peak_scan_id", "peak_valid",
         "scan_adduct", "scan_ce", "scan_pmz", "scan_polarity",
     ))
     model = Stage1(CFG, 2, .25)
     loss, rank, anti = model(
         batch.atom_feat.flatten(0, 1), batch.bond_type.flatten(0, 1), batch.atom_mask.flatten(0, 1),
-        torch.tensor([[0, 1]]), batch.cand_valid, torch.zeros_like(batch.cand_valid), *spectral,
+        torch.tensor([[0, 1]]), batch.cand_valid, torch.zeros_like(batch.cand_valid), torch.zeros(0, dtype=torch.long), *spectral,
     )
     assert anti == 0 and loss == rank
     loss.backward()

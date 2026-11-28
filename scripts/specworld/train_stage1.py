@@ -120,11 +120,13 @@ class Stage1Data(FitData):
         # The catalogue's shared graph store carries direct bond arrays. Read the
         # same column of the signed packed roles so train and serve agree exactly.
         bond %= N_BOND_CODES
-        views = [self._owner_scans(sid) for sid in scans.T.reshape(-1)]
+        wrong_bag = np.flatnonzero(wrong_valid.sum(-1) >= 2)
+        active_wrong = np.concatenate((scans[:, 0], scans[wrong_bag, 1]))
+        views = [self._owner_scans(sid) for sid in active_wrong]
         spectra = spectrum_arrays(
             self.raw, views, self.vocab, max_scans=self.max_scans, max_peaks=self.max_peaks,
         )
-        return (atoms, bond, atom_mask, inverse.reshape(rows.shape), rank_valid, wrong_valid, *spectra)
+        return (atoms, bond, atom_mask, inverse.reshape(rows.shape), rank_valid, wrong_valid, wrong_bag, *spectra)
 
 
 class Stage1(nn.Module):
@@ -135,16 +137,20 @@ class Stage1(nn.Module):
         self.spec = SpecAnalogTrunk(cfg, n_adducts=n_adducts)
         self.perm_weight = perm_weight
 
-    def forward(self, atom, bond, atom_mask, graph_index, rank_valid, wrong_valid, *spectra):
+    def forward(self, atom, bond, atom_mask, graph_index, rank_valid, wrong_valid, wrong_bag, *spectra):
         molecules = self.mol(molecule_batch(atom, bond, atom_mask, self.cfg))
         views = self.spec(SpecAnalogBatch(*spectra))
         b = graph_index.size(0)
         truth = torch.zeros(b, dtype=torch.long, device=atom.device)
-        slots = molecules.psi_slots[0, graph_index].repeat(2, 1, 1, 1)
+        candidates = torch.cat((graph_index, graph_index[wrong_bag]), dim=0)
+        slots = molecules.psi_slots[0, candidates]
         total = views.peak_intensity.sum(-1, keepdim=True)
         weights = views.peak_intensity / torch.where(total > 0, total, 1)
-        right, wrong = score_slots(views.phi_query, weights, slots).reshape(2, b, -1).unbind(0)
-        return retrieval_loss(right.masked_fill(~rank_valid, -torch.inf), truth, wrong, wrong_valid,
+        scored = score_slots(views.phi_query, weights, slots)
+        right = scored[:b]
+        wrong = torch.zeros_like(right).index_copy(0, wrong_bag, scored[b:])
+        safe = wrong_valid & (wrong_valid.sum(-1, keepdim=True) >= 2)
+        return retrieval_loss(right.masked_fill(~rank_valid, -torch.inf), truth, wrong, safe,
                               perm_weight=self.perm_weight)
 
 
@@ -187,7 +193,7 @@ def fit(args):
             end.record()
             end.synchronize()
             atom_counts = batch[2].sum(-1)
-            peak_counts = batch[9].sum(-1)
+            peak_counts = batch[10].sum(-1)
             flops = encoder_flops(atom_counts.sum(), (atom_counts ** 2).sum(), cfg.d_model, cfg.mol_layers)
             flops += encoder_flops(peak_counts.sum(), (peak_counts ** 2).sum(), cfg.d_model, cfg.spec_layers)
             flops += 6 * cfg.d_slot * cfg.k_slots * batch[3].shape[1] * peak_counts.sum()
