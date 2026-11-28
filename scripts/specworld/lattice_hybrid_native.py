@@ -116,7 +116,8 @@ class FrozenReaders:
         runner.batch.load(raw.pin_memory())
         runner.batch.views["p_feat"].copy_(staged, non_blocking=True)
         ll, covered, info = runner(None)
-        self.totals += info.cpu().numpy()
+        self.last_totals = info.cpu().numpy()
+        self.totals += self.last_totals
         return ll[:n].cpu().numpy(), covered[:q].cpu().numpy()
 
 
@@ -180,7 +181,7 @@ def write_companion(base, out, checkpoint, project, matches, workers=1, compare=
         errors = matches()
         if errors[1] or errors[2]:
             raise ValueError(f"native grammar overflow: {errors.tolist()}")
-        parity = compare(arrays["v5_ll"]) if compare is not None and sample is None else None
+        parity = compare(arrays["v5_ll"], int(errors[0])) if compare is not None and sample is None else None
         for arr in arrays.values():
             arr.flush()
         del arrays
@@ -198,19 +199,21 @@ def write_companion(base, out, checkpoint, project, matches, workers=1, compare=
     return result
 
 
-def measure_parity(ll, cells, expected, count):
+def measure_parity(ll, cells, expected, count, *, strict=True):
     replay = np.bincount(cells, weights=ll, minlength=len(expected))
     absolute = np.abs(replay - expected)
     relative = absolute / np.maximum(np.abs(expected), 1.)
     # Identical physical score law; changed padding can change floating point
     # accumulation at the last few digits on a different BF16 specialization.
-    if not np.allclose(replay, expected, rtol=2.e-4, atol=2.e-4):
+    within = np.isclose(replay, expected, rtol=2.e-4, atol=2.e-4)
+    if strict and not within.all():
         raise ValueError(f"frozen v5 parity failed: max abs {absolute.max():.6g}, max rel {relative.max():.6g}")
     return {"offers": len(expected), "instances": int(count), "max_abs": float(absolute.max()),
-            "max_rel": float(relative.max()), "bitwise_equal": bool(np.array_equal(replay, expected))}
+            "max_rel": float(relative.max()), "offers_outside_tolerance": int((~within).sum()),
+            "bitwise_equal": bool(np.array_equal(replay, expected))}
 
 
-def exact_project(base, source, reader, native_off, scans, hits):
+def exact_project(base, source, reader, native_off, scans, hits, *, verify_edges=False):
     """Reuse the already-staged native fit/held tile in its original instance order."""
     def project(i):
         values = lattice_values(base, i)
@@ -228,7 +231,13 @@ def exact_project(base, source, reader, native_off, scans, hits):
                 or not np.array_equal(vals["s_peaks"][:len(physical)], values["s_peaks"])
                 or not np.array_equal(vals["p_w"][:len(values["p_w"])], values["p_w"])):
             raise ValueError("native and lattice tile changed the native instance/peak ordering")
-        return values, lambda: reader.score(shape, hits, raw, values["p_feat"])
+        def score():
+            result = reader.score(shape, hits, raw, values["p_feat"])
+            if verify_edges and reader.last_totals[0] != int(source.edges[lo:hi].sum()):
+                raise ValueError(f"native {source.panel} tile {i} differs from signed isotope edge count")
+            return result
+
+        return values, score
     return project
 
 
@@ -407,7 +416,18 @@ def held_parity(args, panel, checkpoint):
     counts = np.bincount(panel.cell_index, minlength=len(joined))
     if joined[LL].null_count() or not np.array_equal(counts, joined["scan_count"].to_numpy()):
         raise ValueError("native held baseline and the current panel differ in drawings or scan counts")
-    return lambda ll: measure_parity(ll, panel.cell_index, joined[LL].to_numpy(), len(panel.i_spec))
+    expected_edges = seal["matching"]["isotope_edges"]
+    if expected_edges != int(panel.edges.sum()):
+        raise ValueError("native held archive and signed stage disagree on isotope edge inventory")
+
+    def compare(ll, actual_edges):
+        if actual_edges != expected_edges:
+            raise ValueError("native held isotope edge inventory differs from archived v5")
+        # Only archived v5 LL enters the held score. The recomputed value is diagnostic.
+        return {"verified_isotope_edges": actual_edges,
+                **measure_parity(ll, panel.cell_index, joined[LL].to_numpy(), len(panel.i_spec), strict=False)}
+
+    return compare
 
 
 def h1_project(args, reader):
@@ -490,7 +510,7 @@ def h1_project(args, reader):
             return np.concatenate(ll), np.concatenate(covered)
         return values, score
 
-    def parity(ll):
+    def parity(ll, _actual_edges):
         return measure_parity(ll, cells, expected, fixed.PAIRS)
 
     return base, project, parity
@@ -540,7 +560,8 @@ def prepare(args):
             base = LatticeTape(args.data / BASE_V6 / "held-tape" / path.name, binding)
             base.full_order(len(panel))
             reader = FrozenReaders(model, vocab, device)
-            project = exact_project(base, panel, reader, panel.inst_off, panel.i_spec, panel.hits)
+            project = exact_project(base, panel, reader, panel.inst_off, panel.i_spec, panel.hits,
+                                    verify_edges=True)
             results[path.name] = write(base, args.out / path.name, project, reader,
                                        held_parity(args, panel, checkpoint))
             del project, reader

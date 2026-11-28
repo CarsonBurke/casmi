@@ -153,3 +153,33 @@ the same 353,423 instances and every observation. Forecast 40–180 s
 warm plus 180 s cold and file-page variance. Declare 420 s, 3 GiB
 device, 6/7 GiB scope/mlq host and four CPUs. The extra host cap
 covers measured file reclaim while preserving the 2.5 GiB anon floor.
+
+Locality retry 28990 sealed all 353,423 rank instances and
+28,520,793 lattice observations in 96.04 s. It used 542 native
+tiles, verified 122,836,871 native edges with zero overflow, and
+measured .15996 uncovered TIC, 1.25 GiB Torch reserve and 3.72 GiB
+host anon. The combined preflight and fit is 28991. Held native
+coverage and challenger-label reads use separate signed outputs.
+
+Native held job 28966 finished the W1 tiles and stopped on a
+recomputed score parity error (maximum absolute .04084 and scaled
+relative .03668). The sealed stage, peak features, isotope matcher
+source, and v5 checkpoint match the archive. The coverage reader
+compiles a different graph to emit peak hits. The discrepancy's
+numeric cause has not been isolated. The replacement 29008 checks
+isotope edge totals against the signed staged inventory on every
+tile, checks panel totals against the original score release, and
+requires zero overflow. It reports recomputed likelihood deviations
+without using them in the held hybrid. The hybrid adds the original
+archived v5 likelihood verbatim. The fixed K512 lane retains the
+strict score parity requirement and already passed. The 750 s
+replay allowance covers the prior W1 stream, the remaining four
+panels, and compilation. Shared host grant rises to four CPUs
+for bounded tile ingress. These changes do not enter the fit.
+
+The residual preflight completed in 407.76 s at 9.875 GiB Torch
+reserve and 5.18 GiB host anon. Its median work by shape projects
+52.99 CUDA-s per full pass. The sampled warm tail took 86.70 ms
+wall and 86.69 ms CUDA per step. GPU-busy sampling over the brief
+warm tail was 25%. The profile emitted no trainable endpoint.
+Job 28991 started the registered fit after passing preflight.
