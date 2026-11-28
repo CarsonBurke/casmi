@@ -82,3 +82,14 @@ Failure locus: budget. The fit finished at the one-stale-pass budget boundary an
 [The continuation](../experiments/2026-11-28_specworld_physics-v6-continuation.md) validated plateau and retained the parent EMA. Standalone W1 disjoint MRR@25 was .07565 versus .31537 for Forward-v4.0, and NP500 table was .30666 versus .59727. The fixed E2E blend lost aggregate MRR on all four right-spectrum lanes. Perm .10193 missed and rho .08404 passed SwapGuard.
 
 Failure locus: unexplained. The exact lattice improves mass coverage, but this graph-conditioned count-trie likelihood did not recover competitive ranking. The outcome leaves the failure mechanism open.
+
+### 2026-11-28: Exact H1 K512 slate comparison
+
+The pass-11 lattice EMA reached .19044 MRR@25 against cascade Physics-v5
+.57580 on 38,814 common offers across 154 H1 queries. The paired deficit
+was .38535 [.31825, .45241] with 128 truths present in both arms.
+[Fixed-slate record](../experiments/2026-11-28_specworld_physics-v6-h1-k512.md)
+
+Failure locus: unexplained. The ranking deficit persists under exact
+proposal, drawing, acquisition and aggregation controls. The comparison
+changes the likelihood parameterization and training objective together.
