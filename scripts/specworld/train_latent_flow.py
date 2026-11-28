@@ -159,6 +159,7 @@ def run(args, scope):
         model.load_state_dict(pretrained.state_dict())
         model.trunk.eval().requires_grad_(False)
         teacher = pretrained.flow.requires_grad_(False)
+        del pretrained
         header["teacher"] = receipt.file_digest(check_unsealed(args.teacher))
     fit = FlowObjective(model, teacher)
     parameters = [parameter for parameter in model.parameters() if parameter.requires_grad]
