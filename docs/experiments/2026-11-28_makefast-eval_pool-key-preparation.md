@@ -1,0 +1,133 @@
+---
+date: 2026-11-28
+line: makefast-eval
+arm: pool-key-preparation
+status: running
+result: "Cold key preparation: visible 200,000 rows in 77.89 s; z_np 41,797 rows in 532.71 s, with exact producer and rank parity. The W1 C3/NP500-right/H1 union had 11,560,537 misses of 18,319,743 spellings."
+topics: speed, metric-key, kaggle-serving
+---
+
+## 2026-11-28 — Prepare exact keys at candidate materialization
+
+The [C2 replay](2026-11-28_makefast-eval_c2-identity.md) found 230.98 s on
+first use of a 96-owner identity workload and 7.63 s on repeat. The
+[existing exact key gate](2026-11-21_maint_cpufast-key-gate-merged.md)
+avoids enumerating keys whose skeleton cannot match. Full pool priming
+changes this cost frontier, so first count coverage before pricing it.
+
+### Prediction and protocol
+
+Look up three systematic 8,192-row windows from the archived W1 C3,
+NP500-right and H1 ranked tapes, plus all rows of the 204-owner z_np
+blind-v4 drawing tape and 400-owner visible writer shortlist. Count
+distinct non-null spellings per batch and match against `MetricKeys`
+without computing misses. These windows describe coverage of the tapes,
+not an unbiased cold-time projection for fresh hidden candidates. Expect
+the already-evaluated drawing tapes to be warmer than the full ranks.
+The lookup-only job should need 5–28 CPU-s, no GPU, and under 1.1 GiB
+peak anon versus a 0.4 GiB minimum for the runtime and index probes.
+Use two CPUs and a 60 s cap.
+
+The precompute library reads a bounded batch of original SMILES,
+uses the shared multiprocessing key store, and binds exact tape bytes,
+keys in tape order, store generation and RDKit version. Verification
+uses the same digests with chemistry disabled. The cold gate must charge
+initial materialization, all precompute work, and subsequent reads.
+
+### Coverage and full-tape preparation
+
+The coverage audit found 16,462, 16,260 and 20,727 misses in 24,576
+lookups from W1 C3, NP500 right and H1 respectively. Those archived
+rank tapes contain 10,948,659, 6,308,054 and 2,690,340 rows. Each
+three-window count has a different chemical mix, and rows may share
+a drawing across windows, so multiplying these rates by tape size
+does not give a reliable exact cold workload. The complete z_np
+drawing tape had 38,863 misses in 41,795 lookups. The complete visible
+writer shortlist had 85,838 misses in 199,420 lookups.
+
+Use the complete z_np and visible tapes for producer preparation
+and a paired cache-only verification. From the [registered RDKit
+costs](../data.md), predict 740–2,330 CPU-s for the
+38,863 z_np misses and 260–2,580 CPU-s for the 85,838 visible
+misses. The useful chemistry is the dominant work at those costs. The
+remaining floor is one file scan, indexed lookups, and receipt hashing.
+Use four CPUs per job. Expected anon peak 1.2–1.9 GiB vs 0.7 GiB
+minimum for the process, workers and bounded key batches. Declare
+2.6 GiB per job, no GPU. Use 820 s per lane, allowing measured key
+tail and shared-host variation.
+
+Count the full distinct spelling union of the three signed W1 C3,
+NP500-right, and H1 rank tapes, then look it up without enumeration.
+Run a bounded external distinct over the projected SMILES column.
+Predict 40–180 CPU-s and no GPU, with 2.1 GiB peak anon against a
+0.5 GiB minimum for the lookup process, batch and spill buffers.
+Use 3.2 GiB, two CPUs and a 240 s limit. This census estimates the
+bulk job's demand without paying for chemistry or publishing a
+second key store.
+
+### Full archive census and visible preparation
+
+The three full-rank tapes contain 18,319,743 distinct original spellings,
+of which 11,560,537 were missing at lookup. The census used 42.37 CPU-s,
+43.37 s wall and 1.58 GiB peak anon (29531). At 3–6 ms per catalogue key,
+this observed demand implies 9.6–19.3 CPU-h of enumeration, before the
+generated-drawing tail. Treat the catalogue as a separate offline product.
+
+The 400-query visible writer shortlist completed cold preparation in 77.89 s
+and cache-only verification in 3.30 s. It committed 85,163 cold values across
+192,781 batch-distinct lookups over 200,000 rows. The verification found zero
+misses and preserved the tape and key digests. This is the archived visible
+shortlist on the local host. Fresh hidden decoding and physical T4 remain
+outside this measurement.
+
+After z_np preparation, replay proposal materialization and the cache-only
+reader from the existing signed raw decode in separate scratch. Compare both
+drawing orders and all historical rank metrics exactly. Expect under 100 CPU-s,
+no GPU and 0.7 GiB anon versus a 0.4 GiB interpreter and tape minimum. The
+expected chemistry cost of this verification is zero cold keys.
+
+### Bulk archive backfill
+
+Prepare the signed W1 C3, NP500-right and H1 full ranked tapes in that
+order using one four-core worker pool per bounded batch. Each tape
+publishes a receipt only after its keys are present. Verify the key
+and tape digests in cache-only mode after each finished tape. Shared
+values survive a job retry.
+
+The visible shortlist used 77.89 s for 85,163 misses on four CPUs.
+At that measured rate the 11.56M-miss archive union projects about
+10,600 four-core wall seconds. The 3–6 ms catalogue prior gives
+9.6–19.3 CPU-h, plus the higher-cost generated tail. Allow 24,000 s
+for that tail, index refresh, host contention and a cache-only scan.
+Expect about 0.6 GiB anon versus a 0.4 GiB minimum. Declare 1.5 GiB,
+four CPUs and no GPU. This covers the three inventoried archival
+rank tapes. It is separate from notebook qualification.
+
+Jobs 29526 and 29527 prepare z_np and visible, 29531 is the full census,
+29538 is the archive backfill, and 29540 verifies the z_np producer and
+reader on the original raw decode. The existing stereo-preserving final
+issuer requires a separately keyed store. This producer covers the
+stereo-free metric law.
+
+[Coverage audit](../../data/tmp/makefast_eval_20261128/pool-key-coverage.json) ·
+[Full census](../../data/tmp/makefast_eval_20261128/full-pool-key-coverage.json) ·
+[Visible cold receipt](../../data/tmp/makefast_eval_20261128/visible-metric-keys.json) ·
+[Visible verification](../../data/tmp/makefast_eval_20261128/visible-metric-keys-verified.json).
+
+### z_np producer and cold gate
+
+29526 prepared the 41,797-row blind z_np drawing tape in 532.71 s on four
+CPUs, including 38,846 misses. Verification took 0.83 s with zero misses
+and the same key digest. The job peaked at 0.48 GiB anonymous memory,
+below the original cap. Cold key preparation alone exceeded five minutes.
+
+29540 regenerated both signed drawing orders from the raw decode in
+separate scratch and checked every row. Both Parquet tables were
+frame-equal, both preparation receipts recorded zero cold misses,
+and the cache-only reader reproduced every archived rank metric. The
+two warm receipt passes totalled 0.80 s. 57 focused tests passed with
+one skip. The bulk archive job remains in progress.
+
+[z_np cold receipt](../../data/tmp/makefast_eval_20261128/znp-metric-keys.json) ·
+[z_np cache-only receipt](../../data/tmp/makefast_eval_20261128/znp-metric-keys-verified.json) ·
+[z_np producer parity](../../data/tmp/makefast_eval_20261128/znp-key-producer-verified.json).

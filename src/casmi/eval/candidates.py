@@ -74,13 +74,13 @@ def eval_masses(queries: pl.DataFrame, meta: pl.DataFrame, seed: int = 0) -> pl.
 
 
 def metric_keys(smiles: list[str], workers: int, *, store: Path | None = None,
-                counts: dict[str, int] | None = None) -> pl.DataFrame:
+                counts: dict[str, int] | None = None, require_cached: bool = False) -> pl.DataFrame:
     """(smiles, key) of each distinct entry of `smiles`: metric keys (null where RDKit gives none) from the
     project-wide key store (`casmi.chem.metric_keys`), or from the `chem.MetricKeys` store at `store` (another
     checkout's shared one, say). Optional `counts` records hits and misses for
     the distinct SMILES at the store lookup."""
     want = pl.Series("smiles", smiles, dtype=pl.String).drop_nulls().unique()
-    keys = chem.MetricKeys(store).keys(want.to_list(), workers, counts=counts)
+    keys = chem.MetricKeys(store).keys(want.to_list(), workers, counts=counts, require_cached=require_cached)
     return pl.DataFrame({"smiles": want, "key": pl.Series(keys, dtype=pl.Binary).cast(pl.String)}).with_columns(
         key=pl.when(pl.col("key") != "").then("key"))
 

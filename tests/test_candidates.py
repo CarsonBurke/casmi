@@ -139,3 +139,24 @@ def test_alternate_drawings_retrieve_and_issue_by_own_identity(tmp_path, monkeyp
     monkeypatch.setattr("sys.argv", ["submit", "--mode", "prior", "--sample", str(sample), "--out", str(out), "--workers", "1"])
     submit.main()
     assert set(pl.read_csv(out)["smiles"][0].split(";")) == {primary, variant}
+
+
+def test_metric_key_preparation_binds_tape_order_and_refuses_cold_reads(tmp_path):
+    import hashlib
+
+    import pytest
+
+    from casmi.eval.pool_keys import prepare
+
+    input_path = tmp_path / "candidates.parquet"
+    drawings = ["CCO", "not a smiles", "CCO", None, "Oc1ccccn1"]
+    pl.DataFrame({"smiles": drawings}).write_parquet(input_path)
+    with pytest.raises(ValueError, match="3 drawings were not precomputed"):
+        prepare(input_path, 1, require_cached=True)
+    built = prepare(input_path, 1)
+    checked = prepare(input_path, 1, require_cached=True)
+    raw = b"".join((metric_key(s) or "").encode().ljust(14, b"\0") if s else bytes(14) for s in drawings)
+    assert checked["keys_sha256"] == built["keys_sha256"] == hashlib.sha256(raw).hexdigest()
+    assert checked["store_generation"] == built["store_generation"]
+    assert (built["rows"], built["misses"], built["empty_keys"]) == (5, 3, 2)
+    assert (checked["hits"], checked["misses"]) == (3, 0)
