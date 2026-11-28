@@ -29,8 +29,11 @@ order and legacy scores into `w1-wide-nominees.parquet` and ordered
 `w1-wide-queries.parquet` (about 6 MiB). `rehearse_wide.py` writes and
 counts `w1-wide-pack/` from the shared molecule and spectrum caches for
 the Stage 2 rehearsal. The pack contains 200,601 distinct drawings and
-1,084 physical scans and occupies about 6 GiB. Its table contains zero
-truth columns. [Runtime experiment](experiments/2026-11-28_kaggle_wide-slate-runtime.md)
+1,084 physical scans and occupies 5.2 GiB. Its table contains zero
+truth columns. The guarded W1 donor projection is
+`w1-wide-library/` (357 MiB). The Stage 2 runner's
+`w1-wide-stage2/` contains the signed timing receipt and 204,728
+scored rows (17.3 MB Parquet). [Runtime experiment](experiments/2026-11-28_kaggle_wide-slate-runtime.md)
 
 ## SpecWorld supervised generator
 

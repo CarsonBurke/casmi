@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: kaggle
 arm: wide-slate-runtime
-status: running
-result: 'Ragged FP16 Forward took 31.67 s vs 61.13 s archived on 39,808 H1 candidate–scan pairs, with identical complete ranks. The 400-query physical T4 run is pending.'
+status: completed
+result: '400 W1 queries at K512/up to five formulas passed all Stage 2 finiteness gates in 1,898.70 s with 10.857 GiB reserved on the RTX 5090 FP16 proxy. Matched H1 Forward and E2E ranks held. Physical T4 budget remains unverified.'
 topics: speed, kaggle-serving, forward-model, shortlist
 scratch: data/tmp/kaggle_v8_20261128/runtime
 ---
@@ -380,3 +380,56 @@ subphases were 7.89 s analog retrieval, 6.35 s spelling pack, 82.60 s
 writer-v5 and 37.20 s writer-v4. The 400-query joint replay is 28795.
 The separately profiled resident tail is 28797. These diagnostics
 preserve the frozen table and use released weights.
+
+The separate resident Forward tail (28797) took 231.00 s and 1.248 GiB
+reserved. Its output matched the 58.01 s host-packed tail bitwise on
+both channels across all 7,168 rows. One shared scan upload took 0.04 s
+and four graph pages took 3.43 s. The first expansion took 2.09 s.
+The resident path attempted 519 expansions for 371 returned batches.
+All 148 extra attempts reported edge overflow and 47 also reported a
+raw-window overflow. Expansion and the synchronous status check
+accounted for 212.83 s of wall time including waits for the shared GPU.
+The dense tail therefore exposes a serving-shape and synchronization
+problem after numerical parity. The full timing arm uses host packing.
+
+### 400-query capped replay result
+
+28795 completed Stage 2 in 1,898.70 s on the RTX 5090 with SM75-style
+FP16 dispatch and a 13 GiB Torch allocator cap. The peak torch reserve
+was 10.857 GiB and peak anonymous host memory was 5.184 GiB. All
+204,728 readable candidates from 400 queries were scored, with a
+maximum width of 512 candidates and five formulas. The output digest
+verifies 204,728 distinct keys and finite LightGBM scores. All strict
+engine channels were finite. The four writer channels were each
+finite on 204,677 rows (99.9751%).
+
+| Stage | Wall seconds |
+|---|---:|
+| Shared Omni and E2E RAG/no-RAG | 1,082.16 |
+| Forward-v4.0 with host packer and ragged CUTLASS | 619.09 |
+| TreeCross with library evidence | 78.12 |
+| Both writer DB readers | 83.20 |
+| Stage2-v5.3 LightGBM | 0.88 |
+| Total including feature setup and output | 1,898.70 |
+
+E2E stream intervals were 959.83 s for the shared Omni pass and
+119.29 s for its two heads. Forward used 1,744 batches, with 538.50 s
+of host packing, 6.27 s of transfer and 233.60 s in the timed model
+stream. Intervals overlap. Shared GPU activity and file-cache reclaim
+affected wall time. The replay used an existing candidate roster and
+1,594 guarded W1 donors across 399 queries, placed in the served
+25-slot layout. It did not run a fresh Stage 1 or live donor search.
+The active-v7 physical 16-query run logged E2E 57.64 s, Forward
+15.99 s, TreeCross 25.49 s and writer DB 146.20 s. The archived .518
+400-query v7-fix run logged 9,796 s for Stage 1 plus guided retrieval
+and 12,668 s through publication. These physical receipts use
+different rosters from the W1 capacity replay.
+
+Output: `data/tmp/kaggle_v8_20261128/runtime/w1-wide-stage2/`.
+The 17,282,048-byte scored Parquet SHA-256 is
+`1dd190818a97c465381f9a9eabcf33ae0ef28fe41d0959769c934d9cf898a9aa`.
+Candidate metadata absent from the historical capacity roster follows
+the existing neutral defaults. This is a capacity qualification, with
+no board-quality read. The physical T4 timing gate and the faster
+host-free Forward path remain open. Active-v8 remains held and .518
+v7-fix is the control.
