@@ -134,3 +134,16 @@ can discard targets whose formulas are present. The exact paired Physics
 tape exceeds the registered compute budget. The measured comparisons
 leave learned joint ordering open.
 [Five-formula experiment](../experiments/2026-11-28_ranker-union_latent-formula-top5.md).
+
+### 2026-11-28: Calibrate V7 across plausible formulas and test H1 union support
+
+The within-lane normalized score plus original formula log-posterior
+gives .635 chemistry-weighted W1 R@128 against .651 for legacy-first
+V7, delta −.016 [−.030,.002]. On H1 the union of both nominal K128
+slates raises proposal recall from .636 to .708 against Top5 alone.
+
+Failure locus: inputs and cost. This score calibration leaves a
+proposal gap on W1. The exact Physics tape exceeds the registered
+fit budget. The sealed H1 geometries leave learned joint ordering
+and robustness to the serving union unresolved.
+[Calibrated merge and joint ranker record](../experiments/2026-11-28_ranker-union_latent-formula-joint-ranker.md).

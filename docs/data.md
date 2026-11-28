@@ -4936,3 +4936,14 @@ with the historical full-roster formula posterior kept by reference.
 `physics-fold0-profile/` (3.6, 3.9 and 11 MiB) bind one complete
 960-owner production-cost probe with 671808 paired terms.
 [Five-formula experiment](experiments/2026-11-28_ranker-union_latent-formula-top5.md).
+
+`data/tmp/ranker_union_20261128/latent-formula-joint-ranker/`
+binds the calibrated W1 and NP500 proposals, the H1 feature
+slates and exact proposal read (2.1 MiB), and the independent
+Physics reserve features and receipts (11 MiB). The three sealed
+`top5-fold[0-2]-encoder/` complement slope tapes each occupy
+about 19 GiB. `scripts.specworld.read_held_formula_caps` reads
+the signed W1 and NP500 offers. `scripts.specworld.held_union_shift`
+constructs the paired H1 feature geometries. The fourth fold and
+full-fold candidate and Physics tapes were stopped before fitting.
+[Joint ranker record](experiments/2026-11-28_ranker-union_latent-formula-joint-ranker.md).
