@@ -103,7 +103,7 @@ def load_roles(args, bank_meta, positive_proof):
     values = {}
     for key in FILES:
         file = args.roles / f"{key}.npy"
-        if file.stat().st_size != proofs["files"][key]["bytes"]:
+        if receipt.file_digest(file) != proofs["files"][key]:
             raise ValueError(f"tampered resident role array: {key}")
         values[key] = torch.from_numpy(np.load(file, mmap_mode="c", allow_pickle=False)).cuda()
     if values["rival"].shape != (bank_meta["owners"], K) or values["visit"].shape[1] != BATCH:

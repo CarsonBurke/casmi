@@ -210,6 +210,7 @@ def prepare(out, *, with_direct=False):
     out.mkdir(parents=True, exist_ok=True)
     np.savez(out / "spectral-inputs.npz", **dict(zip(DENSE_NAMES, batches, strict=True)))
     np.savez(out / "candidates.npz", qpos=loc, truth=rows["is_true"].to_numpy(), feature=feature, bits=candidate_bits)
+    artifacts = ["spectral-inputs.npz", "candidates.npz"]
     if with_direct:
         from scripts.specworld.substructure_direct import analog_score, cosine_weights
 
@@ -223,8 +224,10 @@ def prepare(out, *, with_direct=False):
             fp = candidate_bits[a:b, :256].view(np.uint64)
             score[a:b] = analog_score(fp, donor[live], cosine_weights(sim[live]))[:, 0]
         np.save(out / "direct.npy", score, allow_pickle=False)
+        artifacts.append("direct.npy")
     report = {"query_count": len(bags), "drawings": len(rows), "donor_slots": len(references),
               "qids_with_donors": references["qid"].n_unique(), "inputs": inputs.digests,
+              "outputs": {name: receipt.file_digest(out / name) for name in artifacts},
               "candidate_feature_mean": feature.mean(0).tolist()}
     (out / "prep.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({k: v for k, v in report.items() if k != "inputs"}), flush=True)
@@ -315,8 +318,19 @@ def scoring_rows(catalogue, tape, index, weights, feature, beta, *, direct=None)
 
 def evaluate(calibration, laws, held, encoded, out):
     started = time.perf_counter()
-    fit = np.load(laws / "query-weights.npy", mmap_mode="r", allow_pickle=False)
-    with np.load(calibration / "candidates.npz", allow_pickle=False) as data:
+    inputs = Inputs()
+    manifest = json.loads(inputs.bind(calibration / "prep.json").read_text())
+    outputs = manifest.get("outputs")
+    fit_meta = json.loads(inputs.bind(laws / "encode.json").read_text())
+    held_meta = json.loads(inputs.bind(encoded / "encode.json").read_text())
+    if fit_meta["checkpoint"] != held_meta["checkpoint"]:
+        raise ValueError("source fit and outer query logits use different checkpoint weights")
+    if outputs is not None and fit_meta.get("spectra") != outputs["spectral-inputs.npz"]:
+        raise ValueError("source query logits do not bind the declared calibration spectra")
+    fit_path = inputs.bind(laws / "query-weights.npy", fit_meta.get("weights"))
+    candidates = inputs.bind(calibration / "candidates.npz", None if outputs is None else outputs["candidates.npz"])
+    fit = np.load(fit_path, mmap_mode="r", allow_pickle=False)
+    with np.load(candidates, allow_pickle=False) as data:
         q, truth, source = (data[k] for k in ("qpos", "truth", "feature"))
         packed = data["bits"].view(np.uint64)
         indices = np.r_[0, np.flatnonzero(np.diff(q)) + 1, len(q)]
@@ -325,10 +339,6 @@ def evaluate(calibration, laws, held, encoded, out):
     beta, audit = estimate(raw, q, source, truth)
     if audit["competitive_queries"] != 352:
         raise ValueError("signed calibration lost competitive roles")
-    if json.loads((laws / "encode.json").read_text())["checkpoint"] != json.loads((encoded / "encode.json").read_text())["checkpoint"]:
-        raise ValueError("source fit and outer query logits use different checkpoint weights")
-
-    inputs = Inputs()
     catalogue = FormulaCatalogue(inputs)
     stamp = receipt.file_identity(catalogue.store.path / "fp.npy")
     if stamp != json.loads((held / "prep.json").read_text())["whole_fp_stamp"]:
@@ -336,13 +346,13 @@ def evaluate(calibration, laws, held, encoded, out):
     tape, index, weights = lookup_queries(held, encoded)
     analog_path = calibration / "direct.npy"
     direct = None
-    if analog_path.is_file():
+    if outputs is not None and "direct.npy" in outputs:
         from scripts.neuralms.evaluate import open_panel
         from scripts.specworld.analog_stage1 import HeldAnalogs
         from scripts.specworld.evaluate_stage1 import DATA, load_roster
         from scripts.specworld.substructure_direct import Direct
 
-        analog = np.load(inputs.bind(analog_path), allow_pickle=False) * DIRECT_SCALE
+        analog = np.load(inputs.bind(analog_path, outputs["direct.npy"]), allow_pickle=False) * DIRECT_SCALE
         if analog.shape != raw.shape:
             raise ValueError("direct calibration lacks one value per signed candidate")
         data = np.column_stack((source[:, 0], analog))

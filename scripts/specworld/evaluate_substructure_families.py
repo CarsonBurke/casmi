@@ -57,7 +57,9 @@ def encode(prep, checkpoint, out):
     model = SubstructureTrunk(SpecWorldConfig(**payload["config"]), n_adducts=len(payload["adduct_vocab"]),
                               bits=BITS, aligned_donors=True).cuda().eval()
     model.load_state_dict(payload["model"])
-    with np.load(prep / "spectral-inputs.npz", allow_pickle=False) as raw:
+    spectra = prep / "spectral-inputs.npz"
+    spectra_digest = receipt.file_digest(spectra)
+    with np.load(spectra, allow_pickle=False) as raw:
         arrays = [torch.from_numpy(raw[name]).cuda() for name in DENSE_NAMES]
     if arrays[1].size(-1) * 8 != BITS:
         raise ValueError("held analog fingerprint layout differs from trained posterior")
@@ -69,8 +71,10 @@ def encode(prep, checkpoint, out):
         with torch.autocast("cuda", dtype=torch.bfloat16):
             scores.append(infer(*(a[i] for a in arrays)))
     out.mkdir(parents=True, exist_ok=True)
-    np.save(out / "query-weights.npy", torch.cat(scores)[:n].cpu().numpy(), allow_pickle=False)
+    weights = out / "query-weights.npy"
+    np.save(weights, torch.cat(scores)[:n].cpu().numpy(), allow_pickle=False)
     report = {"checkpoint": receipt.file_digest(checkpoint), "queries": n, "bits": BITS,
+              "spectra": spectra_digest, "weights": receipt.file_digest(weights),
               "wall_s": time.perf_counter() - started}
     (out / "encode.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report), flush=True)

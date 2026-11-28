@@ -46,6 +46,10 @@ def direct_k64(out, alpha):
 
 def score(prep, encoded, calibration, laws, out):
     out.mkdir(parents=True, exist_ok=True)
+    inputs = Inputs()
+    logged = json.loads(inputs.bind(encoded / "encode.json").read_text())
+    inputs.bind(prep / "spectral-inputs.npz", logged["spectra"])
+    inputs.bind(encoded / "query-weights.npy", logged["weights"])
     _, index, weights = lookup_queries(prep, encoded)
     report = fixed(prep, weights, index, out)
     rho = report["rho"]["expanded"]
