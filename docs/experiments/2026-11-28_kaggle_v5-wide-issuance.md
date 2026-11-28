@@ -72,3 +72,25 @@ offers still need their own measurements. Stage 1 retains its
 separate archived line item of 9,796 s. The previous three approved
 notebook versions are allocated. A new private benchmark awaits
 additional approval.
+
+### Physical benchmark approved and staged
+
+The lead approved one further private dual-T4 benchmark capped at
+7,200 s and requested that it include the pending H1 control if
+that control had yet to start. The combined notebook shares runtime
+setup across both parts. It times V5 first on one T4 to retain the
+full ordered decoder random stream, then runs the H1 pair on the two
+cards. The two parts have separate phase receipts. The source and
+metadata are under `runtime/v5-issuance/combined/`. The private
+`marvintmb/casmi-v5-wide-w1-fixture` dataset contains only the
+frozen proposal and route projections (6,053,377 bytes). The benchmark
+pins the released raw spectrum arrays and V5 assets by digest.
+
+Kaggle still reported the existing H1 v3 as queued. The CLI creates
+a separate version on push. Its status and notebook metadata
+endpoints do not return the session ID required for cancellation.
+The configured desktop was unavailable and the available browser
+session could not open the private editor. The combined executable
+is staged pending version-specific cancellation. A confirmed v3
+start would instead unblock the approved V5-only benchmark. No
+additional GPU notebook version was pushed.
