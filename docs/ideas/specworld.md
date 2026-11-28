@@ -152,3 +152,15 @@ Failure locus: objective. Stronger native suppression modestly reduced matched a
 [Frozen V6 L2](../experiments/2026-11-27_specworld_substructure-v7-frozen.md) lowered nnz association with absolute null score from .18158 to .07049. Matched rho increased .25449→.28407. [V7](../experiments/2026-11-27_specworld_substructure-v7.md) normalized exact binary candidate norms in both fit and serving score paths, used wider signed formula lists and six guarded views, and masked complete CE in half of fit acquisitions. Source R@128 rose to .90936 W1, .88616 donor-disjoint and .94000 NP500. H1 fell to .71429. Native right K64 MRR .36839 and matched rho .21818 improved over V6, while archive perm .10503 worsened.
 
 Failure locus: objective. Null scale and shared order do not move together under frozen L2. The native joint treatment improved retrieval on W1 and the CE-present NP500 subset, with both SwapGuard thresholds and the H1 target still unmet. A broader K lowered the training r² permutation baseline to .0730, above the full K32 value of .03226 due to short lists.
+
+### 2026-11-28: Rival attention over legal catalogue and generated offers
+
+[Served-slate ranker](../experiments/2026-11-28_ranker-union_served-slate.md) binds the V7 query
+encoder to the first legacy Stage-1 formula, then uses an exact-key union with the signed
+legacy offers. On H1, legacy K128 plus V7 K128 reached .91558 recall versus .81818
+(+.09740 [.04667,.15287]). V7 depth 512 reached .95455 (+.13636 [.07895,.19634]).
+The ranker uses shared attention slots to read rivals and needs fold-safe scores on both
+catalogue and generated entries to measure MRR, null-spectrum behavior and C3 transfer.
+
+Failure locus: inputs. The existing full-V4 source checkpoints and old-slate
+held scores do not supply family-out-of-fold source evidence for the ranker fit.

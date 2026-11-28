@@ -51,7 +51,7 @@ def cache_read(smiles):
 
 
 @torch.inference_mode()
-def encode(prep, checkpoint, out):
+def encode(prep, checkpoint, out, *, precision=torch.bfloat16):
     started = time.perf_counter()
     payload = torch.load(checkpoint, map_location="cpu", weights_only=True)
     if payload["format"] != FORMAT or payload["bits"] != BITS:
@@ -70,7 +70,7 @@ def encode(prep, checkpoint, out):
     n = len(arrays[0])
     for start in range(0, n, 192):
         i = torch.arange(start, start + 192, device="cuda").clamp_max(n - 1)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with torch.autocast("cuda", dtype=precision):
             scores.append(infer(*(a[i] for a in arrays)))
     out.mkdir(parents=True, exist_ok=True)
     weights = out / "query-weights.npy"
@@ -78,6 +78,8 @@ def encode(prep, checkpoint, out):
     report = {"checkpoint": receipt.file_digest(checkpoint), "queries": n, "bits": BITS,
               "spectra": spectra_digest, "weights": receipt.file_digest(weights),
               "wall_s": time.perf_counter() - started}
+    if precision != torch.bfloat16:
+        report["precision"] = str(precision)
     if payload.get("candidate_l2"):
         report["candidate_l2"] = True
     (out / "encode.json").write_text(json.dumps(report, indent=2) + "\n")
