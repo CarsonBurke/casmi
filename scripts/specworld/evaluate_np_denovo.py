@@ -43,9 +43,10 @@ from scripts.specworld.train_stage1 import spectrum_arrays, to_cuda
 PANELS = {"w1": 1713, "z_np": 204}
 ATTEMPTS = (64, 128, 256, 512)
 ISSUED = "casmi-np-denovo-offers-v1"
-DRAWN = "casmi-np-denovo-tokens-v1"
+DRAWN = "casmi-np-denovo-tokens-v2"
 COHORT = "casmi-np-denovo-w1-donor-cohort-v1"
 BASELINE_DECODE_SHA = "29ee723031b894276eb9835b7322217c56ea5be0a44d1099950d255a6b3172fb"
+COHORT_BUILDER = {"bytes": 26370, "sha256": "2b7064fcfc2cbbf5a6756db03907dccac173191cb1f22ea8ab54f4da441d3fc7"}
 
 
 def _freeze(inputs, root, fmt, outputs, **fields):
@@ -55,7 +56,10 @@ def _freeze(inputs, root, fmt, outputs, **fields):
 
 def _stage(inputs, root, name, fmt):
     stamp = _open_json(inputs, root / name)
-    if stamp["format"] != fmt or stamp["source"] != receipt.file_digest(Path(__file__)):
+    sources = [receipt.file_digest(Path(__file__))]
+    if fmt == COHORT:
+        sources.append(COHORT_BUILDER)
+    if stamp["format"] != fmt or stamp["source"] not in sources:
         raise ValueError(f"{name} belongs to another natural-product evaluator")
     return stamp
 
@@ -201,19 +205,26 @@ def decode(args, scope):
             plans.write_parquet(folder / "prompts.parquet")
             donor_tape.write_parquet(folder / "donors.parquet")
             positions = {q: i for i, q in enumerate(queries["qid"])}
-            stats = {}
-            def generate(part, draws, destination, route, i):
+            def generate(part, draws, destination, route, i, prefixes=()):
+                start = perf_counter()
                 loc = [positions[q] for q in part["qid"]]
                 formula = formula_counts(part["formula"].to_list())
                 prob = None
                 if post is not None:
                     with cuda_autocast(torch.device("cuda"), dtype):
                         prob = _probabilities(post, posterior_state[loc], torch.as_tensor(formula, device="cuda"))
-                decode_panel(model, pack.vocab, source, pack, part["qid"].to_numpy(), formula,
-                             [spectra[j] for j in loc], [0.0], draws, 8, args.query_batch,
-                             destination, route, workspace, an_store=bank, an_list=[contexts[j] for j in loc],
-                             seed=173 + 3 * p + i, grouped_cross=True,
-                             strict_smiles=args.run is not None or args.strict_control, posterior=prob)
+                if prefixes:
+                    torch.cuda.synchronize()
+                setup = perf_counter() - start
+                logs = decode_panel(
+                    model, pack.vocab, source, pack, part["qid"].to_numpy(), formula,
+                    [spectra[j] for j in loc], [0.0], draws, 8, args.query_batch,
+                    destination, route, workspace, an_store=bank, an_list=[contexts[j] for j in loc],
+                    seed=173 + 3 * p + i, grouped_cross=True,
+                    strict_smiles=args.run is not None or args.strict_control, posterior=prob, prefix_draws=prefixes,
+                )
+                if prefixes:
+                    return setup + logs["encode_s"], next(iter(logs["arms"].values()))["prefix_s"]
 
             # Exclude first CUDA graph capture from the warm serving budget on both arms.
             if plans.height:
@@ -223,16 +234,14 @@ def decode(args, scope):
                     generate(plans.filter(pl.col("route") == 0).head(args.query_batch),
                              8, Path(scratch), "warm", 0)
                 torch.cuda.synchronize()
-            for n in ATTEMPTS:
-                budget_folder = folder / str(n)
-                budget_folder.mkdir()
-                elapsed = perf_counter()
-                for i, (route, draws) in enumerate(zip(ROUTE_NAMES, _attempt_draws(n), strict=True)):
-                    part = plans.filter(pl.col("route") == i)
-                    if part.height:
-                        generate(part, draws, budget_folder, route, i)
-                torch.cuda.synchronize()
-                stats[str(n)] = perf_counter() - elapsed
+            stats = dict.fromkeys(map(str, ATTEMPTS), 0.)
+            for i, route in enumerate(ROUTE_NAMES):
+                part = plans.filter(pl.col("route") == i)
+                if part.height:
+                    prefixes = tuple(_attempt_draws(n)[i] for n in ATTEMPTS)
+                    setup, timed = generate(part, prefixes[-1], folder, route, i, prefixes)
+                    for n, stop in zip(ATTEMPTS, prefixes, strict=True):
+                        stats[str(n)] += setup + timed[stop]
             panels[panel] = {"common_s": common, "decode_s": stats, "queries": len(queries),
                              "active": plans["qid"].n_unique()}
             outputs.extend(sorted(path for path in folder.rglob("*") if path.is_file()))
@@ -248,19 +257,24 @@ def decode(args, scope):
     receipt.write(args.out / "decode.json", report)
 
 
-def _raw_draws(inputs, root, meta, panel, n, qids):
+def _raw_routes(inputs, root, meta, panel, qids):
     if not len(qids):
-        return (np.empty((0, n, 0), np.uint8), np.empty((0, n), bool), np.empty((0, n), np.float32))
-    ids, done, scores = [], [], []
-    for name, draws in zip(ROUTE_NAMES, _attempt_draws(n), strict=True):
-        branch = f"{panel}/{n}/{name}_w0p00.npz"
+        return [(np.empty((0, n, 0), np.uint8), np.empty((0, n), bool), np.empty((0, n), np.float32))
+                for n in ROUTE_DRAWS]
+    routes = []
+    for name, draws in zip(ROUTE_NAMES, ROUTE_DRAWS, strict=True):
+        branch = f"{panel}/{name}_w0p00.npz"
         with np.load(inputs.bind(root / branch, meta["outputs"][branch]), allow_pickle=False) as tape:
             if not np.array_equal(tape["qids"], qids) or tape["done"].shape != (len(qids), draws):
                 raise ValueError("token tape changed its registered query ordering or budget")
-            ids.append(tape["ids"])
-            done.append(tape["done"])
-            scores.append(tape["score_cond"])
-    return (np.concatenate(a, axis=1) for a in (ids, done, scores))
+            routes.append((tape["ids"], tape["done"], tape["score_cond"]))
+    return routes
+
+
+def _draw_prefix(routes, n):
+    slices = (tuple(values[:, :stop] for values in route)
+              for route, stop in zip(routes, _attempt_draws(n), strict=True))
+    return tuple(np.concatenate(columns, axis=1) for columns in zip(*slices, strict=True))
 
 
 class _RouteTokenView:
@@ -314,31 +328,38 @@ def issue(args, scope):
             donors.write_parquet(folder / "donors.parquet")
             roster.write_parquet(folder / "queries.parquet")
             budgets = {}
-            # Fresh per-budget chemistry timing includes the corresponding frontier; use the shared
-            # production key cache but avoid carrying in-process entries into a larger timed budget.
+            start = perf_counter()
+            routes = _raw_routes(inputs, args.decode, decode_stamp, panel, qids)
+            archive_s = perf_counter() - start
+            chemistry = 0.
+            # Charge the actual successive frontiers and reuse exact keys across nested budgets.
+            resolver.spellings.clear()
+            resolver.records.clear()
             for n in ATTEMPTS:
                 start = perf_counter()
-                resolver.spellings.clear()
-                resolver.records.clear()
-                raw = _raw_draws(inputs, args.decode, decode_stamp, panel, n, qids)
+                raw = _draw_prefix(routes, n)
                 offers, counts, _ = _rank_budget(qids, *raw, predicted, resolver, n)
-                chemistry = perf_counter() - start
+                chemistry += perf_counter() - start
                 timing = decode_stamp["panels"][panel]
                 budgets[str(n)] = {
                     "ms": 1000 * (timing["common_s"] + timing["decode_s"][str(n)] + chemistry) / len(roster),
+                    "prepare_s": timing["common_s"], "decode_s": timing["decode_s"][str(n)],
+                    "chemistry_cumulative_s": chemistry, "archive_read_s": archive_s,
                     "coverage": {str(k): int((counts["offered"] >= k).sum()) for k in BUDGETS},
                     "completed": int(counts["complete"].sum()), "certified": int(counts["formula_valid_checked"].sum()),
                 }
                 offers.write_parquet(folder / f"offers-{n}.parquet")
                 counts.write_parquet(folder / f"counts-{n}.parquet")
             summary[panel] = budgets
+            print(json.dumps({panel: budgets}), flush=True)
             outputs.extend(sorted(folder.iterdir()))
         resolver.publish_cache()
     report = _freeze(inputs, args.out, ISSUED, outputs, panels=summary, checkpoint=decode_stamp["checkpoint"],
                      cohort=decode_stamp["cohort"],
                      strict=decode_stamp["strict"], run=decode_stamp["run"],
                      permuted_spectra=decode_stamp["permuted_spectra"],
-                     shared_dose=decode_stamp["shared_dose"], scope=scope.report())
+                     shared_dose=decode_stamp["shared_dose"], chemistry_timing="successive-prefix-frontiers-v1",
+                     scope=scope.report())
     receipt.write(args.out / "issue.json", report)
 
 
@@ -405,6 +426,9 @@ def read(args, scope):
     stamp = receipt.file_digest(args.cohort / "cohort.json")
     if not (baseline["cohort"] == treatment["cohort"] == stamp):
         raise ValueError("the compared runs do not share the frozen far-only cohort")
+    if (baseline.get("chemistry_timing") != "successive-prefix-frontiers-v1"
+            or baseline["chemistry_timing"] != treatment.get("chemistry_timing")):
+        raise ValueError("the compared runs do not use the same serving-time accounting")
     report = {}
     for panel in PANELS:
         path = Path("data").resolve()

@@ -137,16 +137,33 @@ def _fill_context_chunk(rows: dict[str, np.ndarray], config, formulas: np.ndarra
     return ctx
 
 
+def _sample_prefixes(workspace, heavy, hydrogens, stops, outputs, timing):
+    """Fill each successive draw block once and account for its completed host readback."""
+    start = 0
+    for i, stop in enumerate(stops):
+        before = time.perf_counter()
+        block = workspace.sample_rounds(heavy, (stop - start) // workspace.width, hydrogens=hydrogens)
+        for target, value in zip(outputs, block, strict=True):
+            target[:, start:stop] = value.numpy().reshape(workspace.q_batch, stop - start, *target.shape[2:])[
+                :len(target)
+            ]
+        timing[i] += time.perf_counter() - before
+        start = stop
+
+
 def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarray, formula: np.ndarray,
                  spectra: list[np.ndarray], ws_list: list[float], draws: int, width: int, q_batch: int,
                  out_dir: Path, panel_name: str, ws_cache: dict, *,
                  an_store: AnalogStore | None = None, an_list: list[tuple[np.ndarray, np.ndarray]] | None = None,
                  prior_on_w0: bool = False, seed: int = 0, grouped_cross: bool = False,
-                 strict_smiles: bool = False, posterior: torch.Tensor | None = None) -> dict:
+                 strict_smiles: bool = False, posterior: torch.Tensor | None = None,
+                 prefix_draws: tuple[int, ...] = ()) -> dict:
     device = next(model.parameters()).device
     dtype = inference_autocast_dtype(device, fp32=False)
     has_ctx = model.config.context > 0
-    encode_prior = ws_cache.setdefault("encode_prior", compiled(model.encode_formula, variants=8, fullgraph=True, dynamic=None))
+    need_prior = prior_on_w0 or any(w != 0.0 for w in ws_list)
+    if need_prior and "encode_prior" not in ws_cache:
+        ws_cache["encode_prior"] = compiled(model.encode_formula, variants=8, fullgraph=True, dynamic=None)
     if not has_ctx:
         encode_cond = ws_cache.setdefault("encode_cond", compiled(model.encode, variants=8, fullgraph=True, dynamic=None))
     counts = torch.as_tensor(formula, device=device)
@@ -154,6 +171,9 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
     hydrogens = counts[:, ELEMENT_INDEX["H"]] if strict_smiles else None
     rounds = -(-draws // width)
     actual_draws = rounds * width
+    if prefix_draws and (tuple(sorted(set(prefix_draws))) != prefix_draws or prefix_draws[-1] != actual_draws
+                         or any(n <= 0 or n % width for n in prefix_draws)):
+        raise ValueError("timed prefixes must be increasing complete draw blocks covering the archive")
     n = len(qids)
     L = model.config.max_len
     fields = evidence_fields(model.config)
@@ -187,17 +207,20 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
                 extra = model.posterior_memory(posterior[part]).to(mc.dtype)
                 mc = torch.cat((mc, extra), dim=1)
                 mkc = torch.cat((mkc, torch.ones_like(extra[..., 0], dtype=torch.bool)), dim=1)
-            mp, mkp = encode_prior(counts[part])
+            if need_prior:
+                mp, mkp = ws_cache["encode_prior"](counts[part])
+                mem_prior_all.append(mp.clone())
+                mask_prior_all.append(mkp.clone())
         mem_cond_all.append(mc.clone())
         mask_cond_all.append(mkc.clone())
-        mem_prior_all.append(mp.clone())
-        mask_prior_all.append(mkp.clone())
     mem_cond = torch.cat(mem_cond_all, 0)
     mask_cond = torch.cat(mask_cond_all, 0)
-    mem_prior = torch.cat(mem_prior_all, 0)
-    mask_prior = torch.cat(mask_prior_all, 0)
+    mem_prior = torch.cat(mem_prior_all, 0) if need_prior else None
+    mask_prior = torch.cat(mask_prior_all, 0) if need_prior else None
     ctx_mem = torch.cat(ctx_mem_all, 0) if has_ctx else None
     ctx_mask = torch.cat(ctx_mask_all, 0) if has_ctx else None
+    if prefix_draws:
+        torch.cuda.synchronize(device)
     enc_s = time.monotonic() - t0
 
     stats = {"panel": panel_name, "queries": n, "draws": actual_draws, "q_batch": q_batch,
@@ -216,6 +239,7 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
         sc_out = np.empty((n, actual_draws), dtype=np.float32)
         sp_out = np.empty((n, actual_draws), dtype=np.float32)
         done_out = np.empty((n, actual_draws), dtype=bool)
+        timings = np.zeros(len(prefix_draws))
         if gws is not None:
             gws.set_guidance(w)
             gws.rng.manual_seed(seed)
@@ -249,24 +273,25 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
                 ws_cache[ws_key] = gws
             else:
                 gws.update_memory(mc_b, mkc_b, mp_b, mkp_b, cm_b, cmk_b)
-            ids_b, sc_b, sp_b, dn_b = gws.sample_rounds(
-                hv_b, rounds, hydrogens=hydrogens[idx] if strict_smiles else None,
-            )
-            if q_batch == 1:
-                ids_out[a] = ids_b.numpy()
-                sc_out[a] = sc_b.numpy()
-                sp_out[a] = sp_b.numpy()
-                done_out[a] = dn_b.numpy()
+            batch_out = tuple(x[a:z] for x in (ids_out, sc_out, sp_out, done_out))
+            if prefix_draws:
+                _sample_prefixes(gws, hv_b, hydrogens[idx] if strict_smiles else None,
+                                 prefix_draws, batch_out, timings)
             else:
-                ids_out[a:z] = ids_b[:bs].numpy()
-                sc_out[a:z] = sc_b[:bs].numpy()
-                sp_out[a:z] = sp_b[:bs].numpy()
-                done_out[a:z] = dn_b[:bs].numpy()
+                block = gws.sample_rounds(
+                    hv_b, rounds, hydrogens=hydrogens[idx] if strict_smiles else None,
+                )
+                for target, value in zip(batch_out, block, strict=True):
+                    target[:] = value.numpy().reshape(q_batch, actual_draws, *target.shape[2:])[:bs]
             done_q = z
             if done_q % 128 < q_batch or done_q == n:
                 print(f"[{tag}] {done_q}/{n} queries, {time.monotonic() - tw:.1f}s", flush=True)
+        # Charge gathering and cross-KV staging to every serving prefix.
+        other_s = max(0., time.monotonic() - tw - float(timings.sum()))
         np.savez(out_path, qids=qids, ids=ids_out, score_cond=sc_out, score_prior=sp_out, done=done_out)
         stats["arms"][tag] = {"seconds": time.monotonic() - tw, "complete_share": float(done_out.mean()), "use_prior": use_prior}
+        if prefix_draws:
+            stats["arms"][tag]["prefix_s"] = dict(zip(prefix_draws, other_s + timings.cumsum(), strict=True))
     return stats
 
 
