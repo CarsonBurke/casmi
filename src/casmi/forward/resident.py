@@ -13,7 +13,6 @@ from casmi.e2s.kpack import CODE_GROUP, RaggedShape
 from casmi.forward.data import BatchOverflow, BatchShape, pack_rows
 from casmi.molstore import GROUPS
 
-
 RECORDS = tuple((offset, tuple(cols)) for offset, cols in GROUPS.items() if offset is not None) + ((CODE_GROUP, ("code",)),)
 CAPACITY = ("atoms", "bonds", "frags", "formulas", "codes")
 CONDITIONS = {
@@ -44,33 +43,50 @@ def _upload(value: np.ndarray, device, *, dummy: bool = False) -> torch.Tensor:
     return table
 
 
+class ResidentSpectra:
+    """Spectrum columns uploaded once and shared by all molecule pages."""
+
+    def __init__(self, spectra, device):
+        self.device = torch.device(device)
+        self.off, self.kept = spectra.off, spectra.kept
+        self.device_off = _upload(spectra.off, self.device)
+        self.conditions = {key: _upload(getattr(spectra, src), self.device) for key, src in CONDITIONS.items()}
+        self.peaks = {key: _upload(value, self.device, dummy=True) for key, value in
+                      (("p_mz", spectra.mz), ("p_w", spectra.w), ("p_feat", spectra.feat)) if value is not None}
+
+
 class ResidentCollator:
     """Keep the registered ragged columns resident and transfer only fixed-size batch descriptors."""
 
     def __init__(self, store, spectra, shape: BatchShape, device, *, window_capacity: int):
-        if shape.peak_feats and spectra.feat is None:
-            raise ValueError("peak-feature collation requires the matching packed spectrum columns")
         if window_capacity < 1:
             raise ValueError("resident matching requires a positive raw-window capacity")
         self.shape, self.device = ragged_shape(shape), torch.device(device)
+        scan = spectra if isinstance(spectra, ResidentSpectra) else ResidentSpectra(spectra, self.device)
+        if scan.device != self.device:
+            raise ValueError("resident spectra and molecules must share a device")
+        if shape.peak_feats and "p_feat" not in scan.peaks:
+            raise ValueError("peak-feature collation requires the matching packed spectrum columns")
         self.window_capacity = window_capacity
         layout, self.nbytes = shape.layout()
         self.views = tuple((name, lo, lo + prod(dims) * dtype.itemsize, TORCH_DTYPES[dtype], dims)
                            for name, (dtype, dims, lo) in layout.items())
         self.mol_offsets = {name: getattr(store, name) for name, _ in RECORDS}
-        self.peak_offsets, self.kept = spectra.off, spectra.kept
+        self.peak_offsets, self.kept = scan.off, scan.kept
         self.device_offsets = {name: _upload(off, self.device) for name, off in self.mol_offsets.items()}
-        self.device_peaks = _upload(spectra.off, self.device)
+        self.device_peaks = scan.device_off
         self.records = {key: _upload(getattr(store, key), self.device, dummy=True) for _, fields in RECORDS for key in fields}
-        self.conditions = {key: _upload(getattr(spectra, src), self.device) for key, src in CONDITIONS.items()}
-        self.peaks = {key: _upload(value, self.device, dummy=True) for key, value in
-                      (("p_mz", spectra.mz), ("p_w", spectra.w), ("p_feat", spectra.feat)) if value is not None}
+        self.conditions, self.peaks = scan.conditions, scan.peaks
 
     def descriptor(self, items: list[tuple[int, list[int]]]) -> tuple[np.ndarray, int]:
         """Native batch order, including separate slots for repeated molecule records."""
-        sh = self.shape
         mols = np.asarray([m for m, _ in items], np.int64)
         spectra = np.fromiter((s for _, ids in items for s in ids), np.int64)
+        return self.descriptor_arrays(mols, spectra, np.array([len(ids) for _, ids in items]))
+
+    def descriptor_arrays(self, mols: np.ndarray, spectra: np.ndarray, scans_per_mol: np.ndarray):
+        """Place an ordered native batch from flat row arrays."""
+        sh = self.shape
         n, ns = len(mols), len(spectra)
         if not n or not ns or n > sh.mols or ns >= sh.spectra:
             raise BatchOverflow("molecules or spectra")
@@ -78,7 +94,7 @@ class ResidentCollator:
             raise ValueError("the resident spectrum store is missing a requested acquisition")
         atom, bond, frag, formula, code = (off[mols + 1] - off[mols] for off in self.mol_offsets.values())
         peak = self.peak_offsets[spectra + 1] - self.peak_offsets[spectra]
-        im = np.repeat(np.arange(n), [len(ids) for _, ids in items])
+        im = np.repeat(np.arange(n), scans_per_mol)
         if (bond.sum() > sh.bonds or formula.sum() > sh.formulas or code.sum() > sh.codes or
                 formula[im].sum() >= sh.item_rows or frag[im].sum() >= sh.pairs or peak.sum() >= sh.peaks):
             raise BatchOverflow("native batch dimensions")
@@ -125,15 +141,19 @@ class ResidentCollator:
         return v
 
     def expand(self, descriptor: torch.Tensor):
-        batch, matching = expand(self.compact(descriptor), self.shape, native_order=True)
-        edges, status = match(batch | matching, self.shape.edges, window_capacity=self.window_capacity)
-        return batch | edges, torch.stack((status["edge_overflow"], status["hit_overflow"]))
+        return expand_native(self.compact(descriptor), self.shape, self.window_capacity)
 
     def flatten(self, fields: dict[str, torch.Tensor]) -> torch.Tensor:
         result = torch.empty(self.nbytes, device=self.device, dtype=torch.uint8)
         for name, lo, hi, dtype, shape in self.views:
             result[lo:hi].view(dtype).view(shape).copy_(fields[name])
         return result
+
+
+def expand_native(compact, shape: RaggedShape, window_capacity: int):
+    batch, matching = expand(compact, shape, native_order=True)
+    edges, status = match(batch | matching, shape.edges, window_capacity=window_capacity)
+    return batch | edges, torch.stack((status["edge_overflow"], status["hit_overflow"]))
 
 
 class ResidentLoader:

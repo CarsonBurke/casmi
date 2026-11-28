@@ -25,7 +25,12 @@ from casmi.isoformer.checkpoints import checkpoint_digest
 from casmi.isoformer.data import adduct_carrier_array, build_peak_bag, precompute_peak_bag_cpu
 from casmi.isoformer.eval import bag_absent_probabilities
 from casmi.isoformer.library import DONOR_FEATURES, PAIR_FEATURES, PEAK_FEATURES, LibraryEvidence
-from casmi.isoformer.model import IsoFormer, IsoFormerConfig
+from casmi.isoformer.model import (
+    CandComparativeBlock,
+    IsoFormer,
+    IsoFormerConfig,
+    _peak_attention_with_scan_bias,
+)
 from casmi.isoformer.serve import (
     _bound_fingerprints,
     _iso_columns,
@@ -414,6 +419,71 @@ def test_slate_preserves_order_and_formula_units():
         select_slate(t, q, pl.DataFrame({"qid": [99], "ik14": ["a"]}), False)
     with pytest.raises(ValueError, match="unpackable"):
         select_slate(t.with_columns(ok=pl.Series([True, False, True])), q, supplied, False)
+
+
+def test_wide_slate_preserves_one_mixed_formula_comparative_unit():
+    width = 512
+    t = pl.DataFrame({
+        "qid": [5] * width,
+        "ik14": [str(i) for i in range(width)],
+        "row": np.arange(width),
+        "formula": [f"C{5 + i % 5}" for i in range(width)],
+        "ok": [True] * width,
+    })
+    q = pl.DataFrame({"qid": [5], "spectra": [[10, 9]]})
+    order = t.select("qid", "ik14").reverse()
+    with pytest.raises(ValueError, match="exceeds 128 candidates"):
+        select_slate(t, q, order, False)
+    with pytest.raises(ValueError, match="exceeds 511 candidates"):
+        select_slate(t, q, order, False, max_candidates=511)
+    with pytest.raises(ValueError, match="max_candidates"):
+        select_slate(t, q, order, False, max_candidates=513)
+
+    rows, cells, cands = select_slate(t, q, order, False, max_candidates=width)
+    assert cands == width and rows.select("qid", "ik14").equals(order)
+    assert cells.spec.tolist() == [9, 10]
+    assert cells.query.tolist() == [0] * width
+    assert cells.row.tolist() == list(reversed(range(width)))
+
+
+@pytest.mark.parametrize("dtype,autocast", [
+    (torch.float32, False), (torch.float16, False), (torch.float32, True),
+])
+def test_wide_candidate_attention_matches_dense_full_list(dtype, autocast):
+    g = torch.Generator().manual_seed(6)
+    block = CandComparativeBlock(16, 2, context_size=32).eval().to(dtype=dtype)
+    with torch.no_grad(), torch.autocast("cpu", torch.float16, enabled=autocast):
+        block.out.weight.copy_(torch.rand(block.out.weight.shape, generator=g) * 0.3)
+        x = torch.randn(3, 512, 3, 16, generator=g).to(dtype)
+        bias = torch.randn(3, 2, 512, 512, generator=g).to(dtype) * 3
+        valid = torch.rand(3, 512, generator=g) > 0.1
+        context = torch.zeros_like(valid)
+        context[0, 40:72] = True
+        context[1, 315:319] = True
+        compact = block(x, valid, context, bias)
+        block.context_size = None
+        dense = block(x, valid, context, bias)
+    torch.testing.assert_close(compact, dense, atol=0.002, rtol=0.0005)
+
+
+def test_wide_peak_attention_broadcasts_identical_scan_bias(monkeypatch):
+    width = 512
+    q = torch.randn(width, 2, 16, 8)
+    k, v = torch.randn_like(q), torch.randn_like(q)
+    valid = torch.arange(16)[None, :] < 13
+    scan_idx = torch.arange(16)[None, :] // 8
+    scan_bias = torch.randn(1, 2, 2, 2)
+    dense = _peak_attention_with_scan_bias(q, k, v, valid.expand(width, -1), scan_idx.expand(width, -1),
+                                           scan_bias.expand(width, -1, -1, -1))
+    sdpa = torch.nn.functional.scaled_dot_product_attention
+
+    def check_shared_mask(q, k, v, *, attn_mask):
+        assert attn_mask.shape == (width, 2, 16, 16) and attn_mask.stride(0) == 0
+        return sdpa(q, k, v, attn_mask=attn_mask)
+
+    monkeypatch.setattr(torch.nn.functional, "scaled_dot_product_attention", check_shared_mask)
+    wide = _peak_attention_with_scan_bias(q, k, v, valid, scan_idx, scan_bias, repeat_k=width)
+    torch.testing.assert_close(wide, dense, atol=0, rtol=0)
 
 
 def test_library_bags_bind_complete_candidate_and_scan_views(tmp_path):

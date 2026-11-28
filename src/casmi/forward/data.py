@@ -16,6 +16,7 @@ Every batch is padded to one static `BatchShape`, so the whole train step runs a
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 import numpy as np
@@ -465,6 +466,22 @@ class Placement:
     n_rows: int
 
 
+@dataclass(frozen=True)
+class _PreparedScan:
+    mz: np.ndarray
+    weight: np.ndarray
+    features: np.ndarray | None
+    adduct: int
+    charge: int
+    carrier_mass: float
+    carrier_h: int
+    lib: int
+    domain: int
+    ce: np.ndarray
+    precursor_mz: float
+    log_range: float
+
+
 class Collator:
     """Turns a list of (molecule source, spectrum ids) into one flat buffer of `shape` (see BatchShape):
     {"buf": uint8 tensor, "n_spectra": real spectra, in item order}. Raises BatchOverflow if the items
@@ -480,6 +497,7 @@ class Collator:
         self.power = intensity_power
         self.tol_ppm = tol_ppm
         self.tol_abs = tol_abs
+        self._scans: dict[int, _PreparedScan] = {}
         ad = spectra.adducts
         self.carrier_h = np.zeros(len(ad), np.int64)
         from casmi.chem import adduct_carrier
@@ -495,23 +513,43 @@ class Collator:
             mz, it = mz[keep], it[keep]
         return np.asarray(mz, np.float64), np.asarray(it, np.float32)
 
-    def match(self, s: int, formula_mass: np.ndarray, formula_h: np.ndarray, formula_o: np.ndarray,
-              order: np.ndarray) -> tuple[np.ndarray, ...]:
-        """Spectrum `s` against a molecule's formula table (masses, H and O counts, mass order): the item
-        validity (U, ITEMS), the strongest peaks (m/z, intensity) and their (peak, flat item, m/z error)
-        matches."""
+    def cache_scans(self, spectra: Iterable[int]) -> None:
+        """Preprocess each scan once for a bounded serving roster."""
+        self._scans = {s: self._prepare_scan(s) for s in dict.fromkeys(spectra)}
+
+    def _scan_ion(self, s: int) -> tuple[int, int, float, int, float]:
         sp = self.spectra
         a = int(sp.adduct_id[s])
         assert a >= 0, f"spectrum {s} has an adduct outside the vocabulary"
         charge = int(sp.adducts.charge[a])
         assert abs(charge) == 1, f"spectrum {s}: only singly charged ions are modelled"
-        imz, ivalid = item_table(formula_mass, formula_h, formula_o, charge, float(sp.adducts.carrier_mass[a]),
-                                 int(self.carrier_h[a]), N_LOSS - 1)
-        # A fragment ion cannot be heavier than its precursor (H-shifted items can be, nominally).
-        p_mz = float(sp.precursor_mz[s])
-        ivalid &= imz <= p_mz + max(self.tol_ppm * 1e-6 * p_mz, self.tol_abs)
+        return a, charge, float(sp.adducts.carrier_mass[a]), int(self.carrier_h[a]), float(sp.precursor_mz[s])
+
+    def _prepare_scan(self, s: int) -> _PreparedScan:
+        sp = self.spectra
+        a, charge, carrier_mass, carrier_h, p_mz = self._scan_ion(s)
         mz, it = self.peaks(s)
+        w = it.astype(np.float64) ** self.power
+        features = peak_features(mz, it, p_mz, self.tol_ppm, self.tol_abs) if self.shape.peak_feats else None
+        return _PreparedScan(mz, w / w.sum(), features, a, charge, carrier_mass, carrier_h,
+                             int(sp.lib_id[s]), int(sp.domain_id[s]), sp.ce[s], p_mz, np.log(p_mz + 2.0))
+
+    def _match_peaks(self, mz: np.ndarray, charge: int, carrier_mass: float, carrier_h: int, p_mz: float,
+                     formula_mass: np.ndarray, formula_h: np.ndarray, formula_o: np.ndarray,
+                     order: np.ndarray) -> tuple[np.ndarray, ...]:
+        imz, ivalid = item_table(formula_mass, formula_h, formula_o, charge, carrier_mass, carrier_h, N_LOSS - 1)
+        # A fragment ion cannot be heavier than its precursor (H-shifted items can be, nominally).
+        ivalid &= imz <= p_mz + max(self.tol_ppm * 1e-6 * p_mz, self.tol_abs)
         pk, item, d = match_peaks(imz, ivalid, formula_mass, order, mz, self.tol_ppm, self.tol_abs)
+        return ivalid, pk, item, d
+
+    def match(self, s: int, formula_mass: np.ndarray, formula_h: np.ndarray, formula_o: np.ndarray,
+              order: np.ndarray) -> tuple[np.ndarray, ...]:
+        """Match a spectrum against the molecule's formula table."""
+        _, charge, carrier_mass, carrier_h, p_mz = self._scan_ion(s)
+        mz, it = self.peaks(s)
+        ivalid, pk, item, d = self._match_peaks(mz, charge, carrier_mass, carrier_h, p_mz,
+                                               formula_mass, formula_h, formula_o, order)
         return ivalid, mz, it, pk, item, d
 
     def extend(self, v: dict[str, np.ndarray], batch: list[tuple[MoleculeSource, list[int]]],
@@ -520,7 +558,7 @@ class Collator:
         not fit. The base collator has none."""
 
     def __call__(self, batch: list[tuple[MoleculeSource, list[int]]]) -> dict:
-        sp, shape = self.spectra, self.shape
+        shape = self.shape
         if shape.peak_feats not in (0, N_PEAK_FEATURES):
             raise ValueError(f"batch shape has {shape.peak_feats} peak feature columns, not {N_PEAK_FEATURES}")
         L, K = shape.row_len, shape.chunk_len
@@ -622,30 +660,32 @@ class Collator:
             spec_start[b] = n_spec
             for s in specs:
                 row_start.append(n_rows)
-                ivalid, mz, it, pk, item, d = self.match(s, mol_formula_mass[b], mol_formula_h[b], mol_formula_o[b],
-                                                         mol_formula_order[b])
-                a, p_mz = int(sp.adduct_id[s]), float(sp.precursor_mz[s])
-                charge = int(sp.adducts.charge[a])
+                scan = self._scans.get(s)
+                if scan is None:
+                    scan = self._prepare_scan(s)
+                mz = scan.mz
+                ivalid, pk, item, d = self._match_peaks(mz, scan.charge, scan.carrier_mass, scan.carrier_h,
+                                                       scan.precursor_mz, mol_formula_mass[b], mol_formula_h[b],
+                                                       mol_formula_o[b], mol_formula_order[b])
                 if (n_spec + 1 > S_dummy or n_rows + U > R_dummy or n_pairs + F > shape.pairs - 1
                         or n_peaks + len(mz) > Q_dummy or n_edges + len(pk) > shape.edges):
                     raise BatchOverflow("spectra")
-                w = it.astype(np.float64) ** self.power
                 v["spec_mol"][n_spec] = b
-                v["adduct_id"][n_spec] = a
-                v["lib_id"][n_spec] = int(sp.lib_id[s])
-                v["domain_id"][n_spec] = int(sp.domain_id[s])
-                v["mode"][n_spec] = 1 if charge > 0 else 0
-                v["ce"][n_spec] = sp.ce[s]
-                v["precursor_mz"][n_spec] = p_mz
-                v["log_range"][n_spec] = np.log(p_mz + 2.0)
+                v["adduct_id"][n_spec] = scan.adduct
+                v["lib_id"][n_spec] = scan.lib
+                v["domain_id"][n_spec] = scan.domain
+                v["mode"][n_spec] = 1 if scan.charge > 0 else 0
+                v["ce"][n_spec] = scan.ce
+                v["precursor_mz"][n_spec] = scan.precursor_mz
+                v["log_range"][n_spec] = scan.log_range
                 v["row_spec"][n_rows : n_rows + U] = n_spec
                 v["item_valid"][n_rows : n_rows + U] = (ivalid * bits).sum(1)
                 v["pair_frag"][n_pairs : n_pairs + F] = frag_slot[b] + np.arange(F)
                 v["pair_row"][n_pairs : n_pairs + F] = frag_formula[b] + n_rows
                 v["peak_spec"][n_peaks : n_peaks + len(mz)] = n_spec
-                v["peak_w"][n_peaks : n_peaks + len(mz)] = w / w.sum()
-                if shape.peak_feats:
-                    v["peak_feat"][n_peaks : n_peaks + len(mz)] = peak_features(mz, it, p_mz, self.tol_ppm, self.tol_abs)
+                v["peak_w"][n_peaks : n_peaks + len(mz)] = scan.weight
+                if scan.features is not None:
+                    v["peak_feat"][n_peaks : n_peaks + len(mz)] = scan.features
                 e = slice(n_edges, n_edges + len(pk))
                 v["e_peak"][e] = pk + n_peaks
                 v["e_item"][e] = item + n_rows * ITEMS

@@ -68,6 +68,8 @@ KEY = ("qid", "ik14")
 SCORE_NAMES = ("score", "ll_weighted", "r_iso", "w_ll")
 ABSENT_NAMES = ("z_absent", "p_absent")
 EV_CHANNELS = ("ana_wmean", "lib_sim_max", "writer_pmi", "s1p_xe")
+DEFAULT_MAX_CANDIDATES = 128
+MAX_CANDIDATES = 512
 
 
 class SharedRead(NamedTuple):
@@ -237,9 +239,12 @@ def _iso_columns(out: IsoFormerOut) -> tuple[torch.Tensor, ...]:
     return (*columns, z[:, None].expand_as(out.score))
 
 
-def select_slate(t: pl.DataFrame, queries: pl.DataFrame, slate: pl.DataFrame | None, per_formula: bool
+def select_slate(t: pl.DataFrame, queries: pl.DataFrame, slate: pl.DataFrame | None, per_formula: bool, *,
+                 max_candidates: int = DEFAULT_MAX_CANDIDATES,
                  ) -> tuple[pl.DataFrame, odata.QueryCells, int]:
     """Fix candidate order, exact acquisition rows, and complete comparative units."""
+    if type(max_candidates) is not int or not 1 <= max_candidates <= MAX_CANDIDATES:
+        raise ValueError(f"max_candidates must be an integer in [1, {MAX_CANDIDATES}]")
     if t.select(KEY).is_duplicated().any() or queries["qid"].is_duplicated().any():
         raise ValueError("packed table or query identities repeat")
     if slate is not None:
@@ -261,8 +266,8 @@ def select_slate(t: pl.DataFrame, queries: pl.DataFrame, slate: pl.DataFrame | N
     units = (t.group_by(keys).agg(nc=pl.len(), ns=pl.col("spectra").list.len().first())
              .sort("ns", "nc", *keys).with_row_index("unit"))
     cands = int(units["nc"].max())
-    if cands > 128:
-        raise ValueError("a comparative unit exceeds 128 candidates; supply a frozen shortlist")
+    if cands > max_candidates:
+        raise ValueError(f"a comparative unit exceeds {max_candidates} candidates; supply a narrower shortlist")
     cells = (t.select("cell", "row", "spectra", *keys)
              .join(units.select("unit", *keys), on=keys, validate="m:1", maintain_order="left")
              .explode("spectra", empty_as_null=False))
@@ -409,11 +414,13 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
                  fp_sidecar: Path | None = None, fp_sidecar_sha: str | None = None,
                  graph_backbone: bool = False,
                  p_max_eval: int | None = None,
+                 max_candidates: int = DEFAULT_MAX_CANDIDATES,
                  also_norag: bool = False) -> dict:
     """Joint fp16 read and optional numeric comparison to a native score table.
 
     Report timing by head with CUDA events, device/host peaks, preprocessing wall
     time and whole-call wall time. A nominated slate can bound the measured workload.
+    The width limit validates whole units and never truncates the comparative context.
     """
     if p_max_eval is not None and (isinstance(p_max_eval, bool) or not isinstance(p_max_eval, int) or p_max_eval <= 0):
         raise ValueError("p_max_eval must be a positive integer when provided")
@@ -439,13 +446,20 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     t = pl.read_parquet(table / "table.parquet", columns=[*KEY, "formula", "row", "ok"])
     queries = pl.read_parquet(table / "queries.parquet", columns=["qid", "spectra"])
     unique_scans = queries.select((pl.col("spectra").list.len() == pl.col("spectra").list.n_unique()).all()).item()
-    rows, cells, cands = select_slate(t, queries, pl.read_parquet(slate) if slate else None, per_formula)
+    rows, cells, cands = select_slate(t, queries, pl.read_parquet(slate) if slate else None, per_formula,
+                                     max_candidates=max_candidates)
     store, spectra = PackedStore(table / "packed"), PackedSpectra.load(table / "spectra")
     raw_path = table / "raw_peaks.npy"
     source = Path(build["store"]) if build.get("store") else None
     raw = np.load(raw_path) if raw_path.is_file() else odata.store_peak_counts(spectra, source)
 
     model, cfg, net, backbone = _scoring_models(ckpt, dev, backbone, backbone_sha, allow_tuned_backbone)
+    if cands > DEFAULT_MAX_CANDIDATES:
+        # build_peak_bag caps serving context at cfg.ctx_k over this entire unit.
+        # The wider eval APIs can instead supply arbitrary pinned context masks.
+        for layer in model.ax_layers:
+            if layer.cand is not None:
+                layer.cand.context_size = cfg.ctx_k
     if cfg.mol_contrastive_fp != (fp_sidecar is not None):
         raise ValueError("fingerprint evidence requires a matching checkpoint and signed fingerprint sidecar")
     fp, fp_proof = (None, None) if fp_sidecar is None else _bound_fingerprints(
@@ -709,6 +723,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         "native_bucket_max_abs": {bk: probe["max_abs"] for bk, probe in checked_buckets.items()},
         "native_bucket_graph_replay": {bk: probe["graph_replay"] for bk, probe in checked_buckets.items()},
         "model": model_identity, "backbone": receipt.file_digest(backbone),
+        "candidate_limit": max_candidates,
         **({"allow_tuned_backbone": True} if allow_tuned_backbone else {}),
         **({"p_max_eval": eff_p_max} if p_max_eval is not None else {}),
         **({"fp_sidecar": fp_proof} if fp_proof is not None else {}),
@@ -765,6 +780,8 @@ def main() -> None:
     parser.add_argument("--per-formula", action="store_true", help="reproduce native formula units")
     parser.add_argument("--workers", type=int, default=2)
     parser.add_argument("--max-units", type=int, choices=(1, 2, 3, 4), default=2)
+    parser.add_argument("--max-candidates", type=int, default=DEFAULT_MAX_CANDIDATES,
+                        help=f"maximum intact comparative unit width (up to {MAX_CANDIDATES})")
     parser.add_argument("--p-max-eval", type=int, default=None, help="override evaluation peak budget (default: cfg.p_max)")
     parser.add_argument("--graph-backbone", action="store_true", help="capture fixed-shape Omni backbone buckets")
     args = parser.parse_args()
@@ -779,7 +796,7 @@ def main() -> None:
                               library_sidecar=args.library_sidecar, library_inputs=args.library_inputs,
                               library_sha=args.library_sha256, library_query_key=args.library_query_key,
                               library_topology_sha=args.library_topology_sha256,
-                              p_max_eval=args.p_max_eval)
+                              p_max_eval=args.p_max_eval, max_candidates=args.max_candidates)
     print(json.dumps({**report, "usage": scope.report()}, indent=2))
 
 

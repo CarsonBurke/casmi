@@ -7,6 +7,7 @@ the eager one."""
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -54,9 +55,19 @@ from casmi.e2s.kpack import (
     source_rows,
     within,
 )
-from casmi.forward.data import MATCH_ABS, MATCH_PPM, BatchOverflow, BatchShape, Collator, MoleculeSource
+from casmi.forward.data import (
+    MATCH_ABS,
+    MATCH_PPM,
+    N_PEAK_FEATURES,
+    BatchOverflow,
+    BatchShape,
+    Collator,
+    MoleculeSource,
+    item_costs,
+)
 from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.forward.resident import ResidentCollator
+from casmi.forward.resident_serve import _graph_page, resident_batches
 from casmi.molstore import MolStore
 
 ORDER = (2, 0, 1, 0, 2, 1)  # each molecule twice and shuffled: a packed store is any list of records
@@ -257,6 +268,43 @@ def test_resident_gather_preserves_native_repeated_molecule_slots(setup, tmp_pat
     for name, expected in shape.views(exact["buf"]).items():
         tolerance = 1e-7 if expected.is_floating_point() else 0.0
         torch.testing.assert_close(shape.views(wire)[name], expected, rtol=0, atol=tolerance, equal_nan=True, msg=name)
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=[pytest.mark.gpu, pytest.mark.slow(reason="cold Inductor collation compile")]),
+])
+def test_live_resident_pages_reuse_scans_and_preserve_native_batch_order(setup, device, monkeypatch):  # noqa: F811
+    store, spectra = setup
+    if device == "cpu":
+        monkeypatch.setattr("casmi.forward.resident_serve.compiled", lambda fn, **kwargs: fn)
+    items = [(1, [3, 5]), (0, [5, 6]), (1, [6, 3])]
+    shape = replace(_shape(store, spectra, items, slack=3), mols=1, peak_feats=N_PEAK_FEATURES)
+    costs = item_costs(store, np.diff(spectra.peak_off), items, 64)
+    graph = _graph_page(store, np.array([1]), 1, 1 << 20)
+    page_bytes = sum(a.nbytes for a in vars(graph).values())
+    owners = [2, 1, 4]
+    units = [(owner, mol, scans) for owner, (mol, scans) in zip(owners, items, strict=True)]
+    cpu = Collator(spectra, shape, max_peaks=64)
+    expected_batches = [cpu([(MoleculeSource(store, mol), scans)]) for mol, scans in items]
+    accessed = []
+    peaks = spectra.peaks
+
+    def read_peaks(row):
+        accessed.append(row)
+        return peaks(row)
+
+    monkeypatch.setattr(spectra, "peaks", read_peaks)
+    actual = resident_batches(store, spectra, shape, units, costs, device, max_peaks=64, intensity_power=0.5,
+                              workers=1, max_record_bytes=page_bytes)
+    for (_, scans), owner, exact, batch in zip(items, owners, expected_batches, actual, strict=True):
+        assert batch["n_spectra"] == exact["n_spectra"]
+        assert batch["owner"].tolist() == [owner] * len(scans)
+        for name, expected in shape.views(exact["buf"]).items():
+            tolerance = 1e-7 if expected.is_floating_point() else 0.0
+            torch.testing.assert_close(batch["views"][name].cpu(), expected, rtol=0, atol=tolerance,
+                                       equal_nan=True, msg=name)
+    assert accessed == [3, 5, 6]
 
 
 def test_packed_match_includes_wide_windows_and_checks_raw_capacity():
@@ -879,15 +927,14 @@ def test_a_gathered_computed_store_gathers_in_a_worker_forked_after_polars_ran(t
                            int(getattr(gathered, g)[-1]), np.uint8 if name == "code" else kpack.COLUMNS[name][0])
             for name, g in kpack.GROUP_OF.items()}
     want = {k: v.copy() for k, v in room.items()}
-    r, w = os.pipe()
+    result = tmp_path / "gathered.bin"
     pid = os.fork()
     if pid == 0:  # pragma: no cover - the child
         try:
             gathered.gather(np.arange(len(rows)), room)
-            os.write(w, b"".join(room[k].tobytes() for k in sorted(room)))
+            result.write_bytes(b"".join(room[k].tobytes() for k in sorted(room)))
         finally:
             os._exit(0)
-    os.close(w)
     gathered.gather(np.arange(len(rows)), want)  # after the fork: the worker had only what the store opened
     deadline = time.monotonic() + 60
     while os.waitpid(pid, os.WNOHANG) == (0, 0):
@@ -896,7 +943,4 @@ def test_a_gathered_computed_store_gathers_in_a_worker_forked_after_polars_ran(t
             os.waitpid(pid, 0)
             pytest.fail("the forked worker's gather hung")
         time.sleep(0.05)
-    got = b""
-    while chunk := os.read(r, 1 << 20):
-        got += chunk
-    assert got == b"".join(want[k].tobytes() for k in sorted(want))
+    assert result.read_bytes() == b"".join(want[k].tobytes() for k in sorted(want))

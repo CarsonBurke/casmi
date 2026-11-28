@@ -11,13 +11,14 @@ accumulation and native BF16 Tensor Core matmuls/attention:
      - `dag_mode=True` (v4.4): zero-atomic 4-head exact 128-bit DAG `mask_mod` (children, parents, disjoint, global).
      - `dag_mode="hybrid"` (v4.5): Heads 0+1 exact 128-bit DAG `mask_mod` (children, parents, zero geo_q/geo_k blowup)
        + Heads 2+3 full-molecule `same_run` with continuous v4.0 `geo_q`/`geo_k` overlap routing.
-  4. Intra-molecule cascade self-attention: pure BF16 `flex_attention` (`score_mod=None`, dynamic `BlockMask`) on
-     SM80+ GPUs, with an exact deterministic packed-run SDPA fallback for CPU and Kaggle T4 (SM75).
+  4. Intra-molecule cascade self-attention: BF16 `flex_attention` on SM80+, packed SDPA for CPU and T4, and
+     an opt-in shape-static ragged FP16 backend for full within-run inference on SM75+.
 """
 
 from __future__ import annotations
 
 import math
+import os
 
 import torch
 import torch.nn.functional as F
@@ -28,6 +29,7 @@ from torch.utils.checkpoint import checkpoint as rematerialize
 from casmi.cuda_graph import compiled
 from casmi.forward.fragset import BLOCK, band_width, run_block_mask, runs
 from casmi.kernels.gather import gather, segment_pool
+from casmi.kernels.run_attention import fp16_run_attention, run_attention_plan
 from casmi.transformer import ReLU2
 
 DAG_MODES = (False, True, "hybrid")
@@ -295,6 +297,7 @@ class CascadeContext:
         hi: torch.Tensor | None = None,
         dag_kv_num_blocks: torch.Tensor | None = None,
         dag_kv_indices: torch.Tensor | None = None,
+        ragged_plan: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     ):
         self.run = run
         self.comp_idx = comp_idx
@@ -314,6 +317,7 @@ class CascadeContext:
         self.hi = hi
         self.dag_kv_num_blocks = dag_kv_num_blocks
         self.dag_kv_indices = dag_kv_indices
+        self.ragged_plan = ragged_plan
 
     @classmethod
     def build(
@@ -332,6 +336,7 @@ class CascadeContext:
         scale_invariant: bool = False,
         asymmetric: bool = False,
         exact_dag: bool | str = False,
+        head_dim: int | None = None,
     ) -> CascadeContext:
         sl = lo.shape[0]
         dev = lo.device
@@ -443,14 +448,18 @@ class CascadeContext:
 
         can_flex = _can_flex_cascade(dev)
         use_dag_mask = exact_dag is True or exact_dag == "hybrid"
+        ragged_plan = None
         if use_dag_mask:
             mask = None
             dag_nb, dag_idx = run_all_partial_blocks(run) if can_flex else (None, None)
             sdpa_plan = None
         else:
-            mask = run_block_mask(run, same_run) if can_flex else None
+            use_ragged = _can_ragged_fp16(dev, head_dim)
+            if use_ragged:
+                ragged_plan = run_attention_plan(run, valid, n_mols + sl // chunk_len)
+            mask = run_block_mask(run, same_run) if can_flex and not use_ragged else None
             dag_nb, dag_idx = None, None
-            sdpa_plan = None if can_flex else _build_packed_sdpa_plan(run, valid=valid)
+            sdpa_plan = None if can_flex or use_ragged else _build_packed_sdpa_plan(run, valid=valid)
         return cls(
             run=run,
             comp_idx=comp_idx,
@@ -470,12 +479,22 @@ class CascadeContext:
             hi=hi if use_dag_mask else None,
             dag_kv_num_blocks=dag_nb,
             dag_kv_indices=dag_idx,
+            ragged_plan=ragged_plan,
         )
 
 
 def _can_flex_cascade(device: torch.device) -> bool:
-    """FlexAttention requires Ampere+ (SM80+); Kaggle T4 (SM75) and CPU use packed per-run SDPA."""
+    """FlexAttention requires Ampere+ (SM80+)."""
     return device.type == "cuda" and torch.cuda.get_device_capability(device)[0] >= 8
+
+
+def _can_ragged_fp16(device: torch.device, head_dim: int | None) -> bool:
+    if (device.type != "cuda" or head_dim is None or not 16 <= head_dim <= 128 or head_dim % 8
+            or torch.is_grad_enabled() or not torch.is_autocast_enabled("cuda")
+            or torch.get_autocast_dtype("cuda") != torch.float16):
+        return False
+    return (os.environ.get("CASMI_FORWARD_RAGGED_FP16") == "1"
+            and torch.cuda.get_device_capability(device) >= (7, 5))
 
 
 _PACKED_SDPA_MAX_ELEMS = 4_194_304  # 16 MiB FP32 attention matrix cap (safe on 15 GiB Kaggle T4 SM75!)
@@ -819,7 +838,12 @@ class FragmentCascadeBlock(nn.Module):
             else:
                 a = _packed_dag_sdpa(q, k, v, ctx, hybrid=is_hybrid)
         else:
-            if _can_flex_cascade(x.device):
+            if ctx.ragged_plan is not None:
+                a = fp16_run_attention(
+                    q[0].transpose(0, 1).to(v.dtype), k[0].transpose(0, 1).to(v.dtype), v[0].transpose(0, 1),
+                    ctx.valid, *ctx.ragged_plan,
+                ).transpose(0, 1)[None]
+            elif _can_flex_cascade(x.device):
                 m = ctx.mask
                 a = _flex_fast(
                     q, k, v, ctx.run, m.kv_num_blocks, m.kv_indices, m.full_kv_num_blocks, m.full_kv_indices

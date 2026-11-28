@@ -198,13 +198,18 @@ def _score_forward_live(
     device,
     amp_dtype,
     workers: int,
+    *,
+    profile: bool = False,
+    compile_forward: bool = False,
+    resident_forward: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
-    """Run live `Forward-v4-cascade` / `v4.5-hybrid-dag` eager scoring on T4-FP16 or BF16."""
+    """Run live Forward scoring with a shared scan cache and one packed transfer per batch."""
     import torch
-    from torch.utils.data import DataLoader
 
     import casmi.forward.cascade as fwd_cascade
+    from casmi.batchbuf import views
     from casmi.config import apply_overrides
+    from casmi.cuda_graph import compile_static
     from casmi.device import cuda_autocast
     from casmi.forward.data import item_costs
     from casmi.forward.model import ForwardConfig
@@ -224,19 +229,33 @@ def _score_forward_live(
     del state, weights
     model = model.to(device).eval()
     load_s = time.monotonic() - t0
+    with torch.inference_mode(), cuda_autocast(device, amp_dtype):
+        ragged_attention = (
+            train_cfg.model.frag_cascade and train_cfg.model.frag_layers > 0
+            and not train_cfg.model.frag_cascade_dag
+            and fwd_cascade._can_ragged_fp16(device, train_cfg.model.d_pair // train_cfg.model.frag_heads)
+        )
+    if compile_forward and train_cfg.model.frag_cascade and (
+        train_cfg.model.frag_cascade_dag or (not ragged_attention and not fwd_cascade._can_flex_cascade(device))
+    ):
+        raise ValueError("compiled Forward requires static cascade attention")
+    forward = compile_static(model, variants=1, fullgraph=True) if compile_forward else model
 
     t_cs = time.monotonic()
     store, mol_idx = candidate_store(cands_df["smiles"].to_list(), workers)
     cand_store_cpu_s = time.monotonic() - t_cs
     t_gpu = time.monotonic()
-    ok = store.status[mol_idx] != 2
+    scan_counts = {q: len(scans) for q, scans in q_to_spectra.items()}
+    qids = cands_df["qid"].to_list()
+    ok = (store.status[mol_idx] != 2) & np.fromiter((scan_counts.get(q, 0) > 0 for q in qids), bool, len(qids))
     items = [
-        (int(m), list(q_to_spectra[int(q)]))
-        for m, q, k in zip(mol_idx, cands_df["qid"].to_list(), ok, strict=True)
-        if k and q_to_spectra.get(int(q))
+        (int(m), q_to_spectra[q])
+        for m, q, k in zip(mol_idx, qids, ok, strict=True)
+        if k
     ]
     ll_full = np.full(len(cands_df), np.nan, dtype=np.float64)
     ex_full = np.full(len(cands_df), np.nan, dtype=np.float64)
+    details = {}
     if items:
         n_peaks = np.diff(spectra_store.peak_off)
         R = train_cfg.spectra_per_mol
@@ -247,31 +266,60 @@ def _score_forward_live(
         ]
         costs = item_costs(store, n_peaks, [(m, specs) for _, m, specs in units], train_cfg.max_peaks)
         shape = fit_batch_shape(costs, train_cfg, min(train_cfg.pair_budget, 250_000))
-        collator = make_collator(spectra_store, shape, train_cfg)
-        ds = PackedItems(store, collator, units, costs)
-        loader = DataLoader(ds, batch_size=None, num_workers=0)
+        if resident_forward:
+            from casmi.forward.resident_serve import resident_batches
+
+            if train_cfg.architecture != "graph":
+                raise ValueError("resident Forward serving requires the graph checkpoint architecture")
+            ds = resident_batches(
+                store, spectra_store, shape, units, costs, device, max_peaks=train_cfg.max_peaks,
+                intensity_power=train_cfg.intensity_power, workers=workers,
+            )
+        else:
+            collator = make_collator(spectra_store, shape, train_cfg)
+            collator.cache_scans(s for q in set(qids) for s in q_to_spectra.get(q, ()))
+            ds = PackedItems(store, collator, units, costs)
+        layout, packed_bytes = shape.layout()
         ll_acc = torch.zeros(len(items), device=device, dtype=torch.float64)
         ex_acc = torch.zeros(len(items), device=device, dtype=torch.float64)
+        events = []
+        pack_s = 0.0
+        pack_started = time.monotonic()
         with torch.inference_mode():
-            for batch in loader:
-                views = {
-                    k: torch.as_tensor(v, device=device)
-                    for k, v in shape.views(batch["buf"]).items()
-                }
+            for batch in ds:
+                if profile:
+                    pack_s += time.monotonic() - pack_started
+                    timing = tuple(torch.cuda.Event(enable_timing=True) for _ in range(3))
+                    timing[0].record()
+                    events.append(timing)
+                inputs = batch["views"] if resident_forward else views(batch["buf"].to(device), layout)
                 owner = batch["owner"].to(device)
+                if profile:
+                    timing[1].record()
                 n = int(batch["n_spectra"])
                 with cuda_autocast(device, amp_dtype):
-                    out = model(views)
+                    out = forward(inputs)
                 ll_acc.index_add_(0, owner, out["spec_ll"][:n].double())
                 ex_acc.index_add_(0, owner, out["explained"][:n].double())
+                if profile:
+                    timing[2].record()
+                    pack_started = time.monotonic()
         n_spec = torch.tensor([len(s) for _, s in items], device=device, dtype=torch.float64)
         ll_full[ok] = ll_acc.cpu().numpy()
         ex_full[ok] = (ex_acc / n_spec).cpu().numpy()
+        if profile:
+            details = {
+                "packed_batches": len(events),
+                "bytes_per_batch": packed_bytes,
+                "pack_wall_s": round(pack_s, 2),
+                "transfer_stream_s": round(sum(start.elapsed_time(copied) for start, copied, _ in events) / 1000, 2),
+                "model_stream_s": round(sum(copied.elapsed_time(done) for _, copied, done in events) / 1000, 2),
+            }
 
     gpu_infer_s = time.monotonic() - t_gpu
     peak_gib = torch.cuda.max_memory_reserved(device) / 2**30
-    used_packed_fallback = not fwd_cascade._can_flex_cascade(device)
-    del model
+    used_packed_fallback = not ragged_attention and not fwd_cascade._can_flex_cascade(device)
+    del model, forward
     gc.collect()
     torch.cuda.empty_cache()
     return ll_full, ex_full, {
@@ -283,8 +331,12 @@ def _score_forward_live(
         "rows_scored": int(np.isfinite(ll_full).sum()),
         "rows_total": len(cands_df),
         "used_packed_run_sdpa_fallback": bool(used_packed_fallback),
+        "used_ragged_fp16": bool(ragged_attention),
+        "compiled_forward": compile_forward,
+        "resident_forward": resident_forward,
         "frag_cascade": bool(train_cfg.model.frag_cascade),
         "noise_gate": str(train_cfg.model.noise_gate),
+        **details,
     }
 
 
@@ -563,8 +615,11 @@ def run_stage2_v7(
     stratified: bool = False,
     n_queries: int = 4,
     k_limit: int = 64,
+    max_formulas: int | None = None,
     workers: int = 4,
     force_fp16: bool = True,
+    resident_forward: bool = False,
+    profile_forward: bool = False,
 ) -> dict:
     """Run all 4 Stage-2 neural engines + `Stage2V5Ranker` strictly from `bundle` under T4-FP16 or BF16."""
     import torch
@@ -590,10 +645,14 @@ def run_stage2_v7(
     from casmi.isoformer.kaggle_serve import configure_fp16
     from casmi.isoformer.library_data import LibrarySidecar
     from casmi.isoformer.library_live import build_live_library, hybrid_binding
-    from casmi.isoformer.serve import score_packed
+    from casmi.isoformer.serve import MAX_CANDIDATES, score_packed
     from casmi.spectra import SpectrumStore
     from casmi.stage2_v5.serve import Stage2V5Ranker, verify_engine_registry
 
+    if not 1 <= k_limit <= MAX_CANDIDATES:
+        raise ValueError(f"k_limit must be between 1 and {MAX_CANDIDATES}")
+    if max_formulas is not None and max_formulas < 1:
+        raise ValueError("max_formulas must be positive")
     t_all = time.monotonic()
     out_dir.mkdir(parents=True, exist_ok=True)
     reg = verify_engine_registry(bundle)
@@ -691,6 +750,11 @@ def run_stage2_v7(
             .head(k_limit)
         )
         nominees_key = nominees_full.select(pl.col("qid").cast(table_all.schema["qid"]), "ik14")
+
+    widths = nominees_full.group_by("qid").agg(pl.len().alias("rows"), pl.col("formula").n_unique())
+    formula_width = widths["formula"].max()
+    if max_formulas is not None and formula_width is not None and formula_width > max_formulas:
+        raise ValueError(f"the nominated slate has {formula_width} formulas in one query, cap is {max_formulas}")
 
     with usage.Scope() as scope, TemporaryDirectory(prefix="v7-s2-", dir=out_dir) as tmp:
         tmp_p = Path(tmp)
@@ -811,6 +875,7 @@ def run_stage2_v7(
                 backbone_sha=e2e_bb_sha,
                 allow_tuned_backbone=True,
                 p_max_eval=256,
+                max_candidates=k_limit,
                 max_units=1,
                 workers=workers,
                 compile_iso=not force_fp16,
@@ -844,6 +909,7 @@ def run_stage2_v7(
                 backbone_sha=e2e_bb_sha,
                 allow_tuned_backbone=True,
                 p_max_eval=256,
+                max_candidates=k_limit,
                 max_units=1,
                 workers=workers,
                 compile_iso=not force_fp16,
@@ -858,6 +924,8 @@ def run_stage2_v7(
                 pl.col("p_absent").cast(pl.Float64).alias("e2e_p_absent"),
             )
             e2e_rag_df = e2e_norag_df.select("qid", "ik14", pl.col("e2e_norag").alias("e2e_rag"))
+        if profile_forward:
+            print(f"Stage 2 E2E complete in {e2e_norag_rep['wall_s']:.2f} s", flush=True)
 
         # Engine 2: Forward-v4-cascade / v4.5-hybrid-dag (T4 SM75 _packed_run_sdpa fallback)
         spectra_store = SpectrumStore(query_store_dir)
@@ -870,7 +938,11 @@ def run_stage2_v7(
             device,
             precision.inference_autocast_dtype(device, fp32=False),
             workers,
+            resident_forward=resident_forward,
+            profile=profile_forward,
         )
+        if profile_forward:
+            print(f"Stage 2 Forward complete in {fwd_rep['wall_s']:.2f} s", flush=True)
 
         # Engine 3: TreeCross-v7b-rag (T4-FP16 + full-bag LibrarySidecar RAG, zero repo corpus path!)
         tc_norag, tc_rag, tc_bi, tc_rep = _score_treecross_live(
@@ -884,6 +956,8 @@ def run_stage2_v7(
             tc_lib_sidecar,
             device,
         )
+        if profile_forward:
+            print(f"Stage 2 TreeCross complete in {tc_rep['wall_s']:.2f} s", flush=True)
 
         # Engines 4 & 5: writer_v5 & writer_v4 DB scoring
         w_v4, w_v4_pmi, w_v5, w_v5_pmi, writer_rep = _score_writers_db_live(
@@ -897,6 +971,8 @@ def run_stage2_v7(
             workers,
             tmp_p,
         )
+        if profile_forward:
+            print(f"Stage 2 writer DB complete in {writer_rep['wall_s']:.2f} s", flush=True)
 
         # Assemble Stage2-v5.3 feature panel (preserve live Stage-1 `s1_*` aliases BEFORE overwriting fwd_ll; zero pc_sids!)
         cands_with_s1 = _attach_stage1_aliases(cands_df)
@@ -961,6 +1037,9 @@ def run_stage2_v7(
             "prebuilt_pack": bool(prebuilt_pack),
             "n_queries": len(sel_qids),
             "n_rows": panel.height,
+            "max_candidates_per_query": widths["rows"].max(),
+            "max_formulas_per_query": formula_width,
+            "gpu": torch.cuda.get_device_name(device),
             "wall_s": round(time.monotonic() - t_all, 2),
             "prep_pack_cpu_s": prep_pack_cpu_s,
             "fp_sidecar_cpu_s": fp_sidecar_cpu_s,
@@ -1036,8 +1115,11 @@ def main() -> None:
     ap.add_argument("--stratified", action="store_true")
     ap.add_argument("--n-queries", type=int, default=4)
     ap.add_argument("--k-limit", type=int, default=64)
+    ap.add_argument("--max-formulas", type=int)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--native-bf16", action="store_true")
+    ap.add_argument("--resident-forward", action="store_true")
+    ap.add_argument("--profile-forward", action="store_true")
     args = ap.parse_args()
     run_stage2_v7(
         bundle=args.bundle,
@@ -1057,8 +1139,11 @@ def main() -> None:
         stratified=args.stratified,
         n_queries=args.n_queries,
         k_limit=args.k_limit,
+        max_formulas=args.max_formulas,
         workers=args.workers,
         force_fp16=not args.native_bf16,
+        resident_forward=args.resident_forward,
+        profile_forward=args.profile_forward,
     )
 
 
