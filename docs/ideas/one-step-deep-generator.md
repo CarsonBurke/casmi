@@ -34,3 +34,14 @@ The generator at matched serving cost against the incumbent writers and the edit
 K = 16 and 48 on W1 disjoint, NP500 and H1. Inference time per query is reported with every number.
 
 ## Attempts
+
+### 2026-11-27: conditional whole-graph VAE (gen-v1)
+
+The formula fixes heavy-atom slots, and a continuous latent correlates the charges and every bond
+in a single six-block decoder pass. The decoder reads shared spectrum and peak-shift states. It
+uses a graph posterior for supervised training and samples the prior in serving. A controlled
+fixture emits cyclohexane from C6H12, outside the bounded edit menu from 1-hexene. Its weights
+were constructed for the fixture, so the result establishes graph reach in the implementation.
+The [experiment](../experiments/2026-11-27_specworld_gen-v1.md) records the signed fit and blind reads.
+
+Failure locus: pending (held validity and exact-key recall determine the first learned read).
