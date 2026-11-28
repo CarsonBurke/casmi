@@ -93,3 +93,14 @@ was .38535 [.31825, .45241] with 128 truths present in both arms.
 Failure locus: unexplained. The ranking deficit persists under exact
 proposal, drawing, acquisition and aggregation controls. The comparison
 changes the likelihood parameterization and training objective together.
+
+### 2026-11-28: Same-formula likelihood spread at pass 11
+
+W1 truth-formula variance relative to between-query variance was .0535
+for v6 and .3275 for Forward-v4.0 after acquisition normalization.
+The truth beat 69.8% of decoys in v6 and 88.3% in v4. V6 beat the
+same-width random MRR by .0730 [.0609, .0855].
+[Structure-spread diagnostic](../experiments/2026-11-28_specworld_physics-v6-structure-spread.md)
+
+Failure locus: unexplained. The model has useful candidate variation,
+with weak separation from the highest-scoring decoys.
