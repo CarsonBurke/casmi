@@ -43,3 +43,5 @@ Job 28307 scored all 8,261,601 drawings in 14.26 s in process. It matched all 3,
 Direct weighted Tanimoto supplied 8.48 NP500 and 10.21 H1 top-128 credits within v4's 74 and 34 misses, including fractional tie credits. Top-one donor supplied 11.48 and 6.21. On fixed NP500 K64, weighted Tanimoto gave right .29140, archived perm .09716, fixed-right archived acquisition replay .11937 and median rho .28417. Top-one gave .26564/.10218/.12161/.14492, respectively. Both had 379/500 finite paired queries and missed .095/.12. H2 stayed sealed.
 
 [Direct report and tied recall](../../data/tmp/specworld_substructure_v5_20261127/direct/report.json)
+
+The lead requested keeping the direct read as an additive channel after the v5 fit. Reuse the same V4-embargoed reserve, spectrum evidence and candidate slate as the v4 source calibration. Prepare one additional exact guarded weighted-Tanimoto value per signed candidate without changing the reserve query encoding. Fit the coefficient on that reserve only and keep the pure native v5 and v5-plus-source comparisons independent.

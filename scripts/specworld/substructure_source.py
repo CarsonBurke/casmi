@@ -74,8 +74,9 @@ class SourceFeatures:
 class CalibrationDonors:
     def __init__(self, store, ledger):
         self.spectra = AnalogSpectra(store, ANALOG_PEAKS)
-        self.by_qid = {int(q): p["lib_row"].to_numpy()[:8]
-                       for (q,), p in ledger.sort("qid", "rank").group_by("qid", maintain_order=True)}
+        groups = {int(q): p.head(8) for (q,), p in ledger.sort("qid", "rank").group_by("qid", maintain_order=True)}
+        self.by_qid = {q: p["lib_row"].to_numpy() for q, p in groups.items()}
+        self.similarities = {q: p["sim"].to_numpy() for q, p in groups.items()}
 
     def batch(self, contexts, vocab):
         rows = np.full((len(contexts), 8), -1, np.int64)
@@ -107,7 +108,7 @@ def read_bound(inputs, folder, manifest, name):
     return inputs.bind(folder / name, manifest["outputs"][name])
 
 
-def prepare(out):
+def prepare(out, *, with_direct=False):
     inputs = Inputs()
     pack = json.loads(inputs.bind(FIT_PACK).read_text())
     vp = inputs.bind(V4_CORPUS / "manifest.json", pack["binding"]["corpus"])
@@ -196,7 +197,8 @@ def prepare(out):
         raise ValueError("calibration donor does not address a cached corpus fingerprint")
     donor_bits = expanded_fingerprints(donor_table["smiles"], cached_fingerprints)
     roles = bags.with_columns(pl.lit("calibration").alias("panel")).to_dicts()
-    batches = query_rows(qraw, roles, CalibrationDonors(rraw, references), lib, donor_bits, pack["vocab"])
+    ref = CalibrationDonors(rraw, references)
+    batches = query_rows(qraw, roles, ref, lib, donor_bits, pack["vocab"])
 
     feature = SourceFeatures(inputs)(store, phys)
     candidate_bits = np.concatenate((store.fp[phys].view(np.uint8), extra_phys(store, phys)), axis=-1)
@@ -207,6 +209,19 @@ def prepare(out):
     out.mkdir(parents=True, exist_ok=True)
     np.savez(out / "spectral-inputs.npz", **dict(zip(DENSE_NAMES, batches, strict=True)))
     np.savez(out / "candidates.npz", qpos=loc, truth=rows["is_true"].to_numpy(), feature=feature, bits=candidate_bits)
+    if with_direct:
+        from scripts.specworld.substructure_direct import analog_score, cosine_weights
+
+        boundaries = np.r_[0, np.flatnonzero(np.diff(loc)) + 1, len(loc)]
+        score = np.empty(len(loc), np.float32)
+        for a, b in zip(boundaries[:-1], boundaries[1:], strict=True):
+            i, q = loc[a], int(qid[a])
+            sim = ref.similarities.get(q, np.empty(0, dtype=np.float32))
+            live = batches[-2][i, :len(sim)]
+            donor = batches[1][i, :len(sim), :256].view(np.uint64)
+            fp = candidate_bits[a:b, :256].view(np.uint64)
+            score[a:b] = analog_score(fp, donor[live], cosine_weights(sim[live]))[:, 0]
+        np.save(out / "direct.npy", score, allow_pickle=False)
     report = {"query_count": len(bags), "drawings": len(rows), "donor_slots": len(references),
               "qids_with_donors": references["qid"].n_unique(), "inputs": inputs.digests,
               "candidate_feature_mean": feature.mean(0).tolist()}
@@ -237,11 +252,11 @@ def estimate(logits, qpos, source, truth):
         grad = (source.T @ (p - truth)) / len(starts)
         return loss + RIDGE * (beta @ beta), grad + (2 * RIDGE) * beta
 
-    opt = minimize(objective, np.zeros(2), jac=True, method="L-BFGS-B")
+    opt = minimize(objective, np.zeros(source.shape[1]), jac=True, method="L-BFGS-B")
     if not opt.success:
         raise ValueError(f"source optimizer failed: {opt.message}")
     return np.r_[0., opt.x], {"competitive_queries": len(starts), "fit_nll_with_ridge": float(opt.fun),
-                             "frozen_nll": float(objective(np.zeros(2))[0])}
+                             "frozen_nll": float(objective(np.zeros(source.shape[1]))[0])}
 
 
 def scoring_rows(catalogue, tape, index, weights, feature, beta):
@@ -322,11 +337,12 @@ def evaluate(calibration, laws, held, encoded, out):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=("prepare", "encode", "evaluate"))
+    parser.add_argument("--direct", action="store_true", help="also prepare exact analog calibration scores")
     for key in ("calibration", "laws", "held", "encoded", "checkpoint", "out"):
         parser.add_argument("--" + key, required=key == "out", type=lambda s: check_unsealed(Path(s)))
     args = parser.parse_args()
     if args.stage == "prepare":
-        prepare(args.out)
+        prepare(args.out, with_direct=args.direct)
     elif args.stage == "encode":
         import os
 

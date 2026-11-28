@@ -35,6 +35,14 @@ PREP = Path("data/tmp/specworld_substructure_v3_20261127/families/prep")
 METHODS = ("direct", "top_one")
 
 
+def cosine_weights(sim):
+    sim = np.asarray(sim, np.float32)
+    if not len(sim):
+        return sim
+    sim = np.where(np.isfinite(sim), np.maximum(sim, 0), 0)
+    return sim / sim.sum() if sim.sum() > 0 else np.full_like(sim, 1 / len(sim))
+
+
 @njit(cache=True, nogil=True)
 def analog_score(candidates, refs, weights):
     scores = np.zeros((len(candidates), 2), np.float32)
@@ -62,10 +70,7 @@ class Direct:
 
     def rank(self, packed, panel, qid):
         positions = [self.at[row] for row, _ in self.donors.lanes[panel].get(qid, ())]
-        sim = np.asarray(self.donors.similarities[panel].get(qid, ()), np.float32)
-        if len(positions):
-            sim = np.where(np.isfinite(sim), np.maximum(sim, 0), 0)
-            sim = sim / sim.sum() if sim.sum() > 0 else np.full_like(sim, 1 / len(sim))
+        sim = cosine_weights(self.donors.similarities[panel].get(qid, ()))
         return analog_score(packed, self.fp[positions], sim)
 
 
