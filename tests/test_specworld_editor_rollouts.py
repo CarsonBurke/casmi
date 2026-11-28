@@ -1,5 +1,6 @@
 """Checks for V4 rollout labelling and explicit shared confidence targets."""
 
+import json
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -14,6 +15,7 @@ from casmi.specworld.editor_graph import pack_proposal
 from casmi.specworld.judge import confidence_loss
 from casmi.specworld.model import SpecWorld
 from casmi.specworld.physics import N_ELEMENTS, PhysicsChemistry
+from scripts.specworld import editor_rollouts
 from scripts.specworld.editor_rollouts import _restore_offers, confidence_batch, offer_labels
 from scripts.specworld.train_editor import EditorQuery
 
@@ -49,6 +51,33 @@ def test_offer_labels_verify_owner_identity_and_apply_v4_key_veto() -> None:
     with pytest.raises(ValueError, match="V4 owner"):
         _restore_offers(labelled.with_columns(pl.lit(999, dtype=pl.Int64).alias("owner")),
                         {10: episodes[0]}, set(), "cpu")
+
+
+def test_export_writes_signed_detached_offers(tmp_path, monkeypatch) -> None:
+    truth = "CCCO"
+    query = EditorQuery(10, "fit", (91,), ("C3H8O",), (42,), ((89,),), owner=100)
+    episodes = [(query, metric_key(truth))]
+    proposal = EditProposal([[truth]], torch.zeros(1, 1, dtype=torch.long),
+                            torch.zeros(1, 1), torch.ones(1, 1, dtype=torch.bool))
+    encoded = SimpleNamespace(qids=(10,), spec=None, seed=None, physics=None, actions=None,
+                              seed_analog_index=None, analog_atom_index=None)
+    model = SimpleNamespace(eval=lambda: lambda *args, **kwargs: proposal)
+    monkeypatch.setattr(editor_rollouts.driver, "open_fit", lambda plan: (episodes, {}))
+    monkeypatch.setattr(editor_rollouts.driver, "load_trained_generator", lambda *args: model)
+    monkeypatch.setattr(editor_rollouts.driver, "open_backend", lambda *args: SimpleNamespace(encode=lambda _: encoded))
+    monkeypatch.setattr(editor_rollouts, "truth_drawings", lambda _: {100: truth})
+    monkeypatch.setattr(editor_rollouts, "embargo", lambda _: set())
+    path = tmp_path / "source"
+    path.write_text("signed fixture")
+    monkeypatch.setattr(editor_rollouts, "STRUCTURES", path)
+    plan = SimpleNamespace(config=SpecWorldConfig(), inputs={"fit": path})
+    args = SimpleNamespace(checkpoint=path, max_queries=None, seed=5, workers=1, out=tmp_path / "export", batch_size=1)
+    editor_rollouts.export(args, plan, torch.device("cpu"), SimpleNamespace(report=dict))
+    manifest = json.loads((args.out / "manifest.json").read_text())
+    assert manifest["config"]["exact"] == manifest["config"]["offers"] == 1
+    assert manifest["offers"]["bytes"] > 0
+    table = pl.read_parquet(args.out / "offers.parquet")
+    assert table.select("exact", "tanimoto").row(0) == (True, 1.0)
 
 
 def test_confidence_morgan_and_exact_losses_are_independent_and_masked() -> None:

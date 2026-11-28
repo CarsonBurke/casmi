@@ -131,6 +131,7 @@ def export(args, plan, device, scope) -> None:
     blocked = embargo(binding)
     workers = pool_size(args.workers)
     rng = torch.Generator(device=device).manual_seed(args.seed)
+    dtype = inference_autocast_dtype(device, fp32=False)
     out = check_unsealed(args.out)
     out.mkdir(parents=True, exist_ok=False)
     table_path = out / "offers.parquet"
@@ -140,7 +141,7 @@ def export(args, plan, device, scope) -> None:
         for offset in range(0, len(episodes), args.batch_size):
             group = episodes[offset:offset + args.batch_size]
             queries = [q for q, _ in group]
-            with torch.inference_mode(), cuda_autocast(device, inference_autocast_dtype(device)):
+            with torch.inference_mode(), cuda_autocast(device, dtype):
                 inp = backend.encode(queries)
                 if inp.qids != tuple(q.qid for q in queries):
                     raise ValueError("provider reordered V4 export queries")
@@ -270,15 +271,16 @@ def fit_confidence(args, plan, device, scope) -> None:
     rng = np.random.default_rng(args.seed)
     groups = rng.permutation(table.num_row_groups)
     score = torch.zeros(2, device=device)
+    dtype = inference_autocast_dtype(device, fp32=False)
     for step in range(args.steps):
         group = pl.from_arrow(table.read_row_group(int(groups[step % len(groups)])))
         queries, truth, proposal, keys, sim, exact = _restore_offers(group, known, blocked, device)
-        with torch.no_grad(), cuda_autocast(device, inference_autocast_dtype(device)):
+        with torch.no_grad(), cuda_autocast(device, dtype):
             inp = backend.encode_with_frontier(queries)
             if inp.qids != tuple(q.qid for q in queries):
                 raise ValueError("provider reordered V4 confidence queries")
         opt.zero_grad(set_to_none=True)
-        with cuda_autocast(device, inference_autocast_dtype(device)):
+        with cuda_autocast(device, dtype):
             losses = confidence_batch(model, inp, queries, truth, proposal, keys, sim, exact)
             loss = sum(losses)
         torch._assert_async(torch.isfinite(loss), "nonfinite supervised confidence loss")
