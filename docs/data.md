@@ -5021,6 +5021,14 @@ builder consumes the bridge for repaired-geometry update checks.
 `fold0-gradient-debug.json` and `fold0-overflow-debug.json` contain
 optimizer checks with zero fit epochs.
 
+`fold0-catalogue-tiles/` (15 MiB) and `fold0-mixed-tiles/` (17 MiB)
+each hold two 16-owner development tiles staged by
+`scripts.specworld.profile_fragment_reader` from ranker-union's
+signed catalogue or combined fold 0 roster. Each tile preserves
+the complete right acquisitions and the proposal source flags.
+`scripts.specworld.debug_fragment_reader_fit` consumes the tiles
+for optimizer and mining checks, with zero V4 epochs.
+
 ### Candidate-side analog delta preflight
 
 `data/tmp/specreader_analog_20261128/` holds five JSON receipts (130 KB)
