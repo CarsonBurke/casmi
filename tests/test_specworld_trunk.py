@@ -89,6 +89,9 @@ def test_zero_and_delta_shift_localization():
         torch.tensor([[1., 0., 1., 0.], [0., 1., 1., 0.], [0., 0., 0., 1.], [0., 0., 0., 0.]]),
     )
     torch.testing.assert_close(state.analog_atom_shift, torch.tensor([[[.75 / 2.25, 0.], [0., 0.]]]))
+    other = model(replace(batch, analog_adduct=torch.tensor([[1, 0]])))
+    assert other.peak_shift_ev[0, :2, :3].count_nonzero() == 0
+    assert other.analog_atom_shift.count_nonzero() == 0
     absent = model(replace(batch, analog_valid=torch.zeros(1, 2, dtype=torch.bool)))
     torch.testing.assert_close(absent.h_peak, model(spectrum()).h_peak)
     assert absent.analog_atom_shift.count_nonzero() == 0
@@ -215,7 +218,7 @@ def test_v2_analog_objective_feeds_both_trunks():
                             for name in ("peak_mz", "peak_intensity", "peak_scan_id", "peak_valid",
                                          "scan_adduct", "scan_ce", "scan_pmz", "scan_polarity"))
     analogs = (torch.tensor([[[50., 62.]], [[50., 62.]]]), torch.ones(2, 1, 2),
-               torch.tensor([[110.], [110.]]), torch.ones(2, 1, dtype=torch.bool))
+               torch.tensor([[110.], [110.]]), torch.ones(2, 1, dtype=torch.bool), torch.zeros(2, 1, dtype=torch.long))
     model = CompetitiveStage1(CFG, 2, .5)
     loss, rank, anti = model(
         batch.atom_feat.flatten(0, 1), batch.bond_type.flatten(0, 1), batch.atom_mask.flatten(0, 1),

@@ -202,8 +202,8 @@ class Scorer:
             return self.spectrum(*to_cuda(arrays))
         if contexts is None:
             raise ValueError("an analog-enabled query requires a signed physical lane and query ID")
-        rows, spectra = self.analogs.batch(contexts)
-        if not spectra[-1].any():
+        rows, spectra = self.analogs.batch(contexts, self.vocab)
+        if not spectra[-2].any():
             return self.spectrum(*to_cuda(arrays))
         slots = np.asarray([self.analog_rows.get(int(r), -1) for r in rows.ravel()]).reshape(rows.shape)
         offsets = self.analog_starts[np.maximum(slots, 0)]
@@ -214,7 +214,8 @@ class Scorer:
         gather = np.where(valid, offsets[..., None] + atoms, 0)
         h = self.analog_atom[torch.as_tensor(gather, device="cuda")]
         atom_mask = torch.as_tensor(valid, device="cuda")
-        return self.spectrum(*to_cuda((*arrays, *spectra)), h, atom_mask)
+        *raw, adduct = to_cuda((*arrays, *spectra))
+        return self.spectrum(*raw, h, atom_mask, adduct)
 
 
 

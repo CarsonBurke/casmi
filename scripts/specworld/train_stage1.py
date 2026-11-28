@@ -199,7 +199,13 @@ def fit(args):
             peak_counts = batch[10].sum(-1)
             flops = encoder_flops(atom_counts.sum(), (atom_counts ** 2).sum(), cfg.d_model, cfg.mol_layers)
             flops += encoder_flops(peak_counts.sum(), (peak_counts ** 2).sum(), cfg.d_model, cfg.spec_layers)
-            flops += 6 * cfg.d_slot * cfg.k_slots * batch[3].shape[1] * peak_counts.sum()
+            slot_reads = 2 if args.arm == "v2" else 1
+            flops += slot_reads * 6 * cfg.d_slot * cfg.k_slots * batch[3].shape[1] * peak_counts.sum()
+            if args.arm == "v2":
+                analog_atoms = atom_counts[batch[4]] * batch[-2]
+                flops += 6 * peak_counts @ analog_atoms.sum(-1) * (cfg.d_slot + cfg.d_model)
+                flops += 6 * cfg.d_model * (cfg.d_slot * peak_counts.sum()
+                                            + (cfg.d_slot + cfg.d_model) * analog_atoms.sum())
             metrics = dict(zip(("loss", "rank", "anti", "grad_norm"),
                                torch.stack((loss, rank, anti, grad)).detach().tolist(), strict=True))
             row = {"step": step, "elapsed_s": time.perf_counter() - started,

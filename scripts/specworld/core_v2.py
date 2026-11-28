@@ -76,7 +76,7 @@ class CompetitiveData(Stage1Data):
                 if self.formulas[j] != wrong_formula and self.keys[j] != wrong_key:
                     selected.setdefault(self.keys[j], (self.rows[j], self.formulas[j]))
             if len(selected) != k:
-                raise ValueError("signed rights cannot provide enough distinct rivals")
+                raise ValueError("signed roles cannot provide enough distinct rivals")
             rows[i] = [r for r, _ in selected.values()]
             wrong_valid[i] = [kf != wrong_key and f != wrong_formula for kf, (_, f) in selected.items()]
         if (wrong_valid.sum(-1) < 2).any():
@@ -126,7 +126,9 @@ class CompetitiveStage1(Stage1):
 
     def forward(self, atom, bond, atom_mask, candidate, analog, donor, safe, *inputs):
         mol = self.mol(molecule_batch(atom, bond, atom_mask, self.cfg))
-        spec = SpecAnalogBatch(*inputs, analog_h_atom=mol.h_atom[0, analog], analog_atom_mask=mol.atom_mask[0, analog])
+        *spectra, adduct = inputs
+        spec = SpecAnalogBatch(*spectra, analog_h_atom=mol.h_atom[0, analog],
+                               analog_atom_mask=mol.atom_mask[0, analog], analog_adduct=adduct)
         views = self.spec(spec)
         slots = mol.psi_slots[0, candidate]
         weights = peak_weights(views)

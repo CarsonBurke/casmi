@@ -37,12 +37,14 @@ class AnalogSpectra:
             mz, it = mz[hi], it[hi]
         return mz.astype(np.float32), np.sqrt(it)
 
-    def batch(self, scan_rows):
+    def batch(self, scan_rows, vocab):
         b, n = scan_rows.shape
         mz = np.zeros((b, n, ANALOG_PEAKS), dtype=np.float32)
         it = np.zeros_like(mz)
         pmz = np.zeros((b, n), np.float32)
         valid = scan_rows >= 0
+        codes = np.full((b, n), -1, np.int64)
+        adducts = self.store.adducts.names
         for i, j in zip(*np.nonzero(valid), strict=True):
             sid = int(scan_rows[i, j])
             mass, weight = self.peaks(sid)
@@ -52,7 +54,10 @@ class AnalogSpectra:
             mz[i, j, :len(mass)] = mass
             it[i, j, :len(mass)] = weight
             pmz[i, j] = self.store.precursor_mz[sid]
-        return mz, it, pmz, valid
+            aid = self.store.adduct_id[sid]
+            codes[i, j] = vocab.get(adducts[aid], -1) if aid >= 0 else -1
+        valid &= codes >= 0
+        return mz, it, pmz, valid, codes
 
 
 def fit_donors(fit):
@@ -100,10 +105,16 @@ def writer_roles(fit, measured):
     owner = molecules["mol_id"].to_numpy()
     rank = np.searchsorted(fit.owners, owner).clip(max=len(fit.owners) - 1)
     same = (fit.owners[rank] == owner) & (fit.keys[rank] == molecules["key"].to_numpy())
-    tape = pl.read_parquet(WRITER / "spectra.parquet", columns=["spec_id", "mol", "role"])
-    tape = tape.filter((pl.col("role") & 1) != 0)
+    tape = pl.read_parquet(WRITER / "spectra.parquet", columns=["spec_id", "mol"])
+    roles = np.load(WRITER / "s_role.npy", mmap_mode="r", allow_pickle=False)
+    pack_owner = np.load(WRITER / "s_mol.npy", mmap_mode="r", allow_pickle=False)
+    clean = np.load(BANK / "clean_lib.npy", mmap_mode="r", allow_pickle=False)
+    if (roles.shape != (len(tape),) or clean.shape != (len(owner),) or clean.dtype != bool
+            or not np.array_equal(tape["mol"].to_numpy(), pack_owner)):
+        raise ValueError("writer analog roles do not match their physical roster")
+    active = (roles & 1) != 0
     # WriterPack's spec_id column is a physical SpectrumStore row ordinal.
-    wr, scan = tape["mol"].to_numpy(), tape["spec_id"].to_numpy()
+    wr, scan = pack_owner[active], tape["spec_id"].to_numpy()[active]
     if (scan < 0).any() or (scan >= len(fit.raw)).any():
         raise ValueError("writer analog tape scan is outside the raw store")
     admitted = (fit.raw.mol_id[scan] == owner[wr]) & (fit.scan_member[scan] >= 0)
@@ -111,8 +122,8 @@ def writer_roles(fit, measured):
     measured_scan[measured] = True
     donor_admitted = admitted & measured_scan[scan]
     live = np.bincount(wr, minlength=len(owner)) > 0
-    query_ok = same & live & (np.bincount(wr[~admitted], minlength=len(owner)) == 0)
-    donor_ok = same & live & (np.bincount(wr[~donor_admitted], minlength=len(owner)) == 0)
+    query_ok = clean & same & live & (np.bincount(wr[~admitted], minlength=len(owner)) == 0)
+    donor_ok = clean & same & live & (np.bincount(wr[~donor_admitted], minlength=len(owner)) == 0)
     to_pack = np.full(len(fit.owners), -1, np.int64)
     to_pack[rank[query_ok]] = np.flatnonzero(query_ok)
     to_fit = np.where(donor_ok, rank, -1)
@@ -150,6 +161,7 @@ class FitAnalogs:
             "sources": {str(p): receipt.file_digest(p) for p in (
                 BANK / "meta.json", BANK / "train_nb.npy", BANK / "train_sim.npy",
                 WRITER / "fit_guard.json", WRITER / "spectra.parquet", WRITER / "molecules.parquet",
+                WRITER / "s_role.npy", WRITER / "s_mol.npy", BANK / "clean_lib.npy",
             )},
             "eligible_query_aggregates": int(np.count_nonzero(self.to_pack >= 0)),
             "eligible_donor_aggregates": int(np.count_nonzero(self.to_fit >= 0)),
@@ -188,7 +200,7 @@ class FitAnalogs:
 
     def fit_batch(self, owners, primaries):
         rows, scans = self.choose(owners, primaries, dropout=True)
-        return rows, self.spectra.batch(scans)
+        return rows, self.spectra.batch(scans, self.fit.vocab)
 
 
 class HeldAnalogs:
@@ -225,11 +237,11 @@ class HeldAnalogs:
             "with_eight": sum(len(x) == L for x in rows.values()),
         } for name, rows in self.lanes.items()}
 
-    def batch(self, contexts):
+    def batch(self, contexts, vocab):
         rows = np.full((len(contexts), L), -1, np.int64)
         scans = np.full_like(rows, -1)
         for i, (lane, qid) in enumerate(contexts):
             pairs = self.lanes[lane].get(int(qid), ())
             if len(pairs):
                 rows[i, :len(pairs)], scans[i, :len(pairs)] = np.asarray(pairs).T
-        return rows, self.spectra.batch(scans)
+        return rows, self.spectra.batch(scans, vocab)
