@@ -57,7 +57,7 @@ def signed_panel(name, labels=False):
     manifest = json.loads((GUARD / "panels.json").read_text())
     z_np.require(path, manifest["outputs"][path.name])
     rows = pl.scan_parquet(path).filter(panel="np500" if name == "np500" else "clean_z", pool=name)
-    cols = ("qid", "mkey") if labels else ("qid", "spectra")
+    cols = ("qid", "mkey", "smiles") if labels else ("qid", "spectra")
     out = rows.select(*cols).sort("qid").collect()
     if out.height != (500 if name == "np500" else 204) or out["qid"].n_unique() != out.height:
         raise ValueError(f"the signed {name} roster changed")
