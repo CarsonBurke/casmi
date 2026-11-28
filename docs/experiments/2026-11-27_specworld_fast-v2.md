@@ -366,3 +366,61 @@ process GPU busy. Median judge update was 5.88 ms versus 141.46 ms for the
 whole pipeline. This identifies frozen input generation as the remaining
 judge bottleneck. The trainer merge was pending at the read, and this record
 made no changes to the judge owner's code or quality fits.
+
+### Exact reverse mass index follow-up
+
+The resident trace ran 18 sparse matcher kernels for three B16 updates.
+Forward, atom credit and backward repeatedly search the same signed spectrum.
+Precompute lower bounds at 8 Da edges from 0 to 2,048 per scan, and use that
+interval to bound the existing FP64 search. Queries outside the grid retain
+the full exact search. Predict fewer reverse-index probes and a 15% reduction
+in sparse matcher time including bracket construction, with unchanged
+centroid, attribution and gradient semantics. Test edge and out-of-grid
+queries in both scans, eager and fullgraph CUDA, then compare interleaved
+fixed signed B16 arms. Estimate <20 GPU-s and .04 CPU-h for the CUDA fixtures,
+with 3.5 GiB host and 3 GiB VRAM. The four 13-update profile arms need roughly
+5 active GPU-s and up to 12 GPU-s with first use, .05 CPU-h, 6 GiB host and
+8 GiB VRAM. No quality fit.
+
+The independent review confirmed the FP64 bracketing argument and identified
+that the edge check must exercise the CUDA kernel. Run the full CUDA suite
+with explicit signed-stride edge queries and the full-range fallback, at the
+same fixture limits, before any merge request.
+
+The bracket arm passed three original CUDA matcher tests (28463), followed
+by all five CUDA tests with the revised edge fixture (28466). It missed the
+speed prediction (28464). Mean sparse matcher time was 8.22 ms/update for the
+control windows and 9.55 ms/update with brackets, before their construction
+cost. Warm wall medians were 87.85/109.58 ms control and 104.28/90.35 ms
+bracketed on the shared card. The bracket implementation is archived as
+`reverse-grid.patch` and stays outside production.
+
+Test a different reuse boundary. Keep the current search in grouped forward,
+save its first admitted reverse index as an int16 cursor (int32 only if
+needed), and skip both the repeated search and initial window test for backward
+and atom credit. Cache -1 when the forward search yields no possible edge.
+Two reads and one write of the cursor cost roughly 82 MB per signed B16
+update at 13.69M slots. Predict a 15% sparse matcher improvement and unchanged
+edge and gradient parity. Use the previous CUDA fixture and 4-arm profile
+budgets, plus a signed B16 BF16 parity on two passes, under 8 GPU-s and .02
+CPU-h with 5 GiB host and 8 GiB device.
+
+The cursor passed signed B16 BF16 parity (28469, loss delta 2.38e-6,
+maximum parameter-gradient delta .00048828) and five CUDA fixtures (28467).
+The subprocess A-B-B-A trace (28468) did not improve the matcher. Resolve
+possible contention by alternating the two operator versions each step in
+one process on the exact two signed right/wrong CUDA inputs. Time forward,
+credit and calibrated backward with CUDA events. Estimate the analytic
+work of 38 six-kernel trials at ~.3 GPU-s plus the fixed parity passes, up
+to 8 GPU-s including compile, .02 CPU-h, 5 GiB host and 8 GiB device.
+
+The full-step cursor trace measured 7.86 ms/update for the control matcher
+windows and 10.57 ms/update for the cursor windows (28468). Same-process
+interleaving on both signed views measured 8.95 ms median with the original
+search and 8.64 ms with the cursor (28471, 16 windows each). The isolated
+reduction was 0.32 ms, while the two end-to-end warm wall medians were
+110.54/91.93 ms control and 123.00/93.25 ms with cursors. The cursor also
+raised fixed B16 peak reserve from 3.75 to 3.79 GiB. Keep the original
+search for production. The prototype is archived as `reverse-cursor.patch`.
+The CPU suite passed 170 tests (28470). These exact optimizations preserve
+loss parity but do not solve the joint step bottleneck.
