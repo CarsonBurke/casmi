@@ -40,3 +40,16 @@ database shortlist. Regress each sample's distance to the truth (MCES or Tanimot
 stop-gradient into the generator. Rank the whole pool with that head. It gives graded supervision on exactly the
 near misses the generator makes, it is self-mined hard negatives by construction, and its targets come with the
 data, so there is no reward model or policy gradient to destabilise.
+
+### 2026-11-27: Tanimoto centrality proxy probe (ed97bc12, `data/tmp/tanimoto_proxy_20261127/probe{,2}.py`)
+
+On `eval_lists/v1` same-formula shortlists (Morgan-2048), spectrum-free shortlist centrality (mean Tanimoto of a
+candidate to the other candidates) alone achieved RR@25 `.554` on all rows top-50 (vs served `weight2` `.537`),
+`.616` on DB-only top-50 (vs `.412`), and `.479` on DB-only top-200 (vs `.570`), with median Spearman `.77` between
+centrality and Tanimoto-to-truth among wrong candidates. Moreover, `1.5%` of distinct-key pairs had Morgan-r2
+Tanimoto `1.0`, `29%` of queries had a wrong rival at `>= .8`, and `8%` at `>= .9` (all receiving zero competition
+credit). Consequence: regressing directly on raw Tanimoto leaks shortlist centrality into `table_perm`; the primary
+confidence/ranking target must be exact metric-key match (`pred_exact_match`), keeping any graded structural target
+auxiliary and centrality-residualized (or per-atom MCS correctness) and gated by spectrum-shuffled controls.
+
+Failure locus: training-signal (raw shortlist Tanimoto is confounded by spectrum-free candidate centrality)
