@@ -152,3 +152,41 @@ on the 1,181 competitive bags. The right and permuted NP500 views
 bind 171,915 and 167,285 terms. All three lanes now have exact
 three-cut geometry and every measured peak.
 [Held-plan manifest](../../data/tmp/specreader_frag_quarter_20261128/held-plan/manifest.json).
+
+### Live profile failure and host collation repair
+
+Live profile 29382 completed 384 zero-rate updates but missed admission.
+Warm steps took 115.2 ms wall with 12.8% warm GPU activity, projecting
+a 556 s quarter epoch against the 182.5 s limit. Fit 29393 therefore
+refused to start, and held scoring (29394) and the read (29395) were
+skipped. The GPU carried about 15 ms of work per step and spent the rest
+waiting on host collation.
+
+A serial CPU profile (29443) found 260 ms of wall per tile against
+95 ms of CPU, with 560–1,250 major faults per tile that persisted when
+the same 60 tiles were re-read. Both banks sit on btrfs with zstd, and
+every extent of the drawing and annotation columns was compressed. The
+trainer advises these maps as random-access, so each 4 KiB fault
+decompresses a whole 128 KiB extent and caches only one page. The
+per-owner Python expansion and memmap slicing cost about 15 ms more per tile.
+
+The repair has three parts:
+- `disk.mkdir_uncompressed` marks bank directories no-compress (`chattr +m`),
+  and all three producers now use it.
+- `relocate_fragment_reader_bank.py` rewrote both quarter banks byte for byte.
+  It verified every file's SHA-256 and resealed the identities. The run took
+  98 s of wall and 59 CPU-s for 37.2 GB.
+- A compiled `expand_instances` replaces the per-owner loop. Roster columns
+  are loaded into memory, and `prefetch` issues `MADV_WILLNEED` for the
+  records and annotations of tiles 16 positions ahead of collation.
+
+| Bank | Serial cold | Serial warm | 3-worker prefetch | 4-worker prefetch |
+|---|---|---|---|---|
+| zstd (29462) | 190.2 | 49.5 | 74.2 | 62.5 |
+| uncompressed (29461) | 17.7 | 2.1 | 6.1 | 7.5 |
+
+Values are milliseconds of wall per tile. The uncompressed bank had no
+major faults in the serial passes. Its pages may still have been cached
+from the rewrite, so the live profile measures the steady state. The
+live profile (29466) uses the relocated banks. It chains to fit 29467,
+held scoring 29468 and the paired read 29469.
