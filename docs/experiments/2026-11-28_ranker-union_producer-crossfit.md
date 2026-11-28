@@ -631,3 +631,24 @@ No recipient V7 candidate score tape or joint ranker fit
 was issued from these producer endpoints.
 [Teacher manifest](../../data/tmp/ranker_union_20261128/v7-teachers/manifest.json) ·
 [Runtime summary](../../data/tmp/ranker_union_20261128/v7-teachers/runtime-summary.json).
+
+### 2026-11-28 · Reduced legacy, V7, and Physics arm admission
+
+The lead requested the smaller arm with fresh legacy Stage 1, V7,
+and Physics-v5 on all four roles. V7 and Physics have complete fresh
+endpoints. The legacy first-formula replay still nominates with V7
+and supplies no new legacy Stage 1 candidates. The archived release
+rankers lack the V4 inverse, booster, and physical ancestry bound
+to the held fold. The +.09740 H1 K128 recall gain [.04667,.15287]
+is a measured held proposal comparison. It supplies no V4 legacy
+training rows.
+
+Keep the independently reusable V7 nomination job running and
+hold the Forward-dependent preparation and scoring jobs 28918
+and 28919. The native runner can seal a Physics-only session,
+verify its per-part drawing receipts, and preserve the older dual
+mode. The reduced arm still needs a fresh legacy issuance and a
+paired tape for the actual union. The earlier 92.5 GPU-hour
+projection uses archived kernels and a 10 ppm window census.
+It has not measured the performance of a new exact replay.
+[Recorded census](2026-11-28_ranker-union_forward-crossfit.md#legacy-issuance-census).
