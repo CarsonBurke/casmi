@@ -327,6 +327,13 @@ def _paired_view(source: FoldSource, part: Path):
     return bags, wrong_slots, bank, views
 
 
+def _check_candidate_null_request(root: Path, spec: dict, binding: dict) -> None:
+    for role in ("candidate_null_bank", "slate", "query_owners"):
+        ref = spec.get(role)
+        if ref is None or {**ref, "path": str(check_unsealed(root / ref["path"]))} != binding[role]:
+            raise ValueError(f"candidate-null request changed its signed {role} alignment")
+
+
 def run(data: Path, request: Path, out: Path, counts_receipt: Path | None = None, *,
         session: NativeSession | None = None) -> dict:
     import torch
@@ -336,7 +343,7 @@ def run(data: Path, request: Path, out: Path, counts_receipt: Path | None = None
     from casmi.e2s.kpack import Costs, RaggedShape
     from casmi.e2s.ktrain import KConfig, count_universe
     from casmi.forward.model import ForwardConfig
-    from scripts.specworld.union_native_stock import NP500_RAW_SCOPE, PLATEAU_SCOPE, SCOPES
+    from scripts.specworld.union_native_stock import NP500_NULL_SCOPE, NP500_RAW_SCOPE, PLATEAU_SCOPE, SCOPES
 
     if not os.getenv("MLQ_JOB_ID"):
         raise RuntimeError("Forward-v4.0 CUDA work requires mlq and gpuscope")
@@ -354,6 +361,7 @@ def run(data: Path, request: Path, out: Path, counts_receipt: Path | None = None
             or scope not in ({"fold_paired"} | SCOPES if native else {"fold_right"})
             or producer not in PRODUCERS or (not native and producer != "forward-v4.0")
             or (native and "producer" not in spec)
+            or (scope == NP500_NULL_SCOPE) != ("candidate_null_bank" in spec)
             or "swap_context" in spec or "queries" in spec):
         raise ValueError("expected one native request on a held V4 fold")
     law, feature = PRODUCERS[producer]
@@ -365,6 +373,9 @@ def run(data: Path, request: Path, out: Path, counts_receipt: Path | None = None
     fold_key = (producer, spec["fold"], scope)
     source = (_open_fold_source(data, _signed(root, spec["checkpoint"]), _signed(root, spec["fit_proof"]), fold_key)
               if session is None else session.open_fold(data, root, spec, fold_key))
+    if scope == NP500_NULL_SCOPE:
+        _signed(root, spec["candidate_null_bank"])
+        _check_candidate_null_request(root, spec, source.binding)
     views = source.views
     spectra, sidecar = source.spectra, source.sidecar
     saved, finish = source.saved, source.finish
@@ -383,7 +394,9 @@ def run(data: Path, request: Path, out: Path, counts_receipt: Path | None = None
     elif stock:
         bags = _slice_owner_bags(source.bags, part)
         views = source.views.join(bags.select("qid"), on="qid", how="semi", maintain_order="left")
-        view_binding["view"] = "archive_raw_donor" if scope == NP500_RAW_SCOPE else "archived_right_acquisitions"
+        view_binding["view"] = {
+            NP500_RAW_SCOPE: "archive_raw_donor", NP500_NULL_SCOPE: "candidate_null_aligned",
+        }.get(scope, "archived_right_acquisitions")
     ordered = _ordered_keys(slate, bridge, views, locality=native)
     keys = np.unique(ordered)
     mol, scan = keys >> 32, keys & 0xFFFFFFFF
