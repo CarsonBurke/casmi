@@ -159,3 +159,13 @@ updates excluding cold compilation. The CPU plan preparation reads the
 signed arrays and packs at most one graph for each unique issued SMILES.
 Budget up to four CPU minutes and 5–6 GiB resident before measuring. Both
 stages stop before publishing a model if receipts or role coverage fail.
+
+The integration passed 62 tests at the combined main and Physics v3 ABI
+(job 28133). Native preflight 28136 opened the live V4 stores with 240,400
+measured owners and 259,757 eligible matched scans, assembled a three-cut
+fit tile with aligned peak features and opened all four held rosters.
+It took 9 wall seconds and peaked at 1.32 GB anon. The maximum scan counts
+were 7 for W1, 106 in each NP500 lane and 28 for H1. These verify input
+coverage and layout. Job 28107 was cancelled before it started. The signed
+generator tape and the Physics v3 held release remain pending for joint
+profiling and fit.
