@@ -2,8 +2,8 @@
 date: 2026-11-27
 line: neural-ms
 arm: direct-v1
-status: running
-result: unknown
+status: completed
+result: "NeuralMS-Direct v1 failed SwapGuard: NP500/table_perm .11041 (limit .100), median rho .20170 (limit .25). Expected MRR@25: W1 .01304 vs V4.0 .30971; NP500/table .13525 vs .59727 (delta 95% formula CI [-.4983,-.4247]); H1/K128 .02035 vs .21624. Raw SMILES .283 ms/molecule batched."
 topics: forward-model, formula-adduct, instrument-shift, shortcut-leakage, architecture, speed
 code: src/casmi/neuralms, scripts/neuralms, tests/test_neuralms.py
 scratch: data/tmp/neural_ms_20261127
@@ -34,3 +34,49 @@ Profile [27868](../../data/tmp/neural_ms_20261127/profile/profile.json) complete
 The fit budget is six balanced passes (45,078 updates, 32 owners per full batch and up to three rivals). Each owner's scans cycle from a uniformly chosen starting ordinal so that repeated owner visits expose distinct breakdown observations where available. At the profile's warm median this is 1,132 s wall and 323 s CUDA-event time. The job has a 31 min limit including cached startup, held-card contention and width variation. Host and GPU declarations are 4 GiB and 2 GiB. Evaluation prices 1,750,180 native candidate–scan occurrences and at most 464,268 graph rows. At 128 scan pairs per batch the lower count is 13,674 score tiles, with additional tails from size buckets and repeated graph-adduct conditions. Plan 100–350 s of scorer wall time plus evaluation compilation, with a 12 min limit and 4 GiB host / 3 GiB GPU declarations.
 
 [Aligned profile 27871](../../data/tmp/neural_ms_20261127/profile-aligned/profile.json) used one graph. Medians were 4.11 ms CUDA, 12.75 ms wall, 0.020 ms loader wait, 43.45 GFLOP actual and 62.89 GFLOP padded encoder math. The additional padding removes the modulus guard. The time difference includes a changed concurrent workload and cache state. Startup and 26 updates together took 14.3 s, using 16.6 CPU-s, 2.38 GiB peak host anon and .516 GiB reserved CUDA allocator memory. The fit is job 27872 and the five-panel evaluation is job 27873, conditioned on fit success. Implementation is commit `83812df2`. Thirteen focused pytest cases and Ruff passed.
+
+### 2026-11-27 fit
+
+Job 27872 completed all 45,078 updates in 616.0 s wall (1,125.3 CPU-s), using a single compiled graph. Peak host anon was 2.40 GiB and PyTorch reserved VRAM was .791 GiB. The 4 GiB job cap did trigger file-cache reclaim (3.80 GiB aggregate memory peak). The six passes made 1,442,400 primary owner visits over 1,043,234 distinct physical acquisitions. Logged median relative truth NLL moved from −.142 through step 1,000 to −.426 after step 36,000. Median smooth alignment loss moved from .820 to .339. These are fit objectives and do not qualify held ranking.
+
+Final EMA [receipt](../../data/tmp/neural_ms_20261127/fit/fit.json) binds all trained roles and the 20,232,772-byte checkpoint SHA-256 `d4b6b8e7354233920a39a36a42564c6b2c0cc9ef9fbb6aad6ca8529a560c5ab4`. Evaluation uses the final weights without outer selection.
+
+### 2026-11-27 evaluation
+
+Job 27873 stopped during CUDA initialization. Commits `48e61dda` and `e6a0c705` moved allocator configuration and BF16 autocast ahead of and after device initialization, respectively. Job 27898 completed with the same final EMA in 87.5 s wall, 102.6 scorer CPU-s, 2.14 GiB scorer peak anon and .389 GiB PyTorch reserved VRAM. All five signed panels covered 464,268 candidate rows and 1,750,180 candidate–scan likelihoods. The graph encoder, ion head and scorer compiled seven graphs in aggregate, including specializations for singleton tiles, storage offsets and the latency benchmark. The fit used one compiled graph.
+
+| Panel | Queries / truth reached | NeuralMS MRR@25 | Forward-v4.0 MRR@25 | Paired delta, 95% formula-cluster CI |
+|---|---:|---:|---:|---:|
+| W1 | 2,750 / 2,107 | .01304 | .30971 | −.29667 [−.31176, −.28153] |
+| NP500 table | 500 / 475 | .13525 | .59727 | −.46202 [−.49834, −.42472] |
+| NP500 table perm | 500 / 250 | .11041 | .09589 | +.01452 [−.00215, +.03248] |
+| NP500 K128 | 500 / 480 | .11970 | .59651 | −.47681 [−.51339, −.43964] |
+| H1 K128 | 154 / 126 | .02035 | .21624 | −.19589 [−.25218, −.14311] |
+
+MRR@25 uses expected reciprocal rank across ties and one rival per metric key. NeuralMS fails the .100 perm MRR gate and meets the .25 rho gate (.20170 on 428 usable paired queries, with 9,629 common finite drawing rows). The registered Kin2 tail leaves its perm MRR at .11041. Forward-v4.0 meets both gates (.09589 perm, .20140 rho).
+
+| Slice, NeuralMS vs Forward-v4.0 | W1 | NP500 table | NP500 K128 | H1 K128 |
+|---|---:|---:|---:|---:|
+| Sodium | .00876 / .21736 (367) | .14904 / .46844 (174) | .13807 / .46842 (174) | .02994 / .12942 (21) |
+| Chloride | .00953 / .25647 (23) | .09000 / .70000 (5) | .09000 / .72222 (5) | .00833 / .04048 (10) |
+| ≥550 Da | .00921 / .12143 (345) | .26407 / .61237 (166) | .25691 / .61140 (166) | .02467 / .07999 (49) |
+| Br or Cl in truth formula | .01202 / .33189 (299) | .21550 / .75052 (32) | .20050 / .75052 (32) | .02500 / .50000 (4) |
+| At least one ramped scan | .01039 / .40318 (1,023) | .07823 / .87996 (67) | .05740 / .87996 (67) | 0 queries |
+
+W1's 33 heavy natural-product bags scored .00552 versus .03858. Slice scores use all acquisitions in each eligible bag. H1 has no recorded CE. The report carries the perm slices and all slice intervals.
+
+| Panel | E2E v10.2 to E2E + NeuralMS | E2E_HIT delta / bags hurt | E2E_MISS delta / improved / hurt |
+|---|---:|---:|---:|
+| W1 | .47390 → .44159 | −.06325 / 111 | −.01187 / 142 / 368 |
+| NP500 table | .63841 → .62626 | −.03190 / 15 | +.00858 / 44 / 65 |
+| NP500 table perm | .09939 → .09866 | −.08551 / 3 | +.00335 / 67 / 61 |
+| NP500 K128 | .65258 → .63528 | −.03669 / 18 | +.00510 / 44 / 65 |
+| H1 K128 | .23765 → .20334 | −.13919 / 5 | −.01775 / 21 / 43 |
+
+Fusion uses `z(E2E) + 0.5 × z(NeuralMS)`, with per-bag standardization and E2E_HIT defined by E2E expected RR of one. The [evaluation receipt](../../data/tmp/neural_ms_20261127/evaluation/report.json) includes the reverse fusion, Forward-v4.0 fusion and reachable-miss analysis. The warm 128-drawing raw-SMILES benchmark took .283 ms/molecule, including .203 ms of RDKit parsing and pair features and .080 ms of GPU scoring and input transfer. It used no cut enumeration.
+
+### 2026-11-27 decision
+
+Kill this v1 recipe. A sign reversal leaves W1 at .01458 and lowers NP500 table to .11384. Restricting W1 and H1 to candidates of the truth formula yields .02144 and .03358, respectively. The cross-formula slate cannot account for the large baseline gap. On the 247 NP500 table queries with reachable truth in both lanes, NeuralMS scored .21779 on the measured acquisitions and .22350 on swaps. Forward-v4.0 scored .60422 and .19007 on those queries. The measured failure is a lack of truth-specific ranking signal on the held scans, alongside a failed swap limit.
+
+The hard centroid matcher uses integer indices and a Boolean window, so the truth NLL and contrastive losses have no direct mass gradient into membership. The auxiliary supervises proximity at 1.5 and 15 Da. It can improve the fit objective while choosing rounded subformulas that miss the instrument windows. This is a mechanism consistent with the failed holdout. The run did not isolate exact-formula support, the CE curve, or the isotope treatment, so it cannot assign their contributions. H2 stayed sealed.

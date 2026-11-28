@@ -4040,3 +4040,23 @@ The root `joint.json` and `joint-query-rr.parquet`
 reciprocal ranks and guard outcomes. Build with
 `python -m scripts.v7_c3_portfolio.portfolio`.
 [Joint experiment](experiments/2026-11-27_codex-v7-c3-portfolio_joint-replay.md)
+
+### NeuralMS-Direct v1
+
+`data/tmp/neural_ms_20261127/` retains the original and aligned 20-step
+profile receipts (about 20 kB each) and the final `fit/ema.pt` and
+`fit/fit.json` (20.25 MB together). The trainer
+(`python -m scripts.neuralms.train`) reuses the signed V4 owner-to-scan,
+rival and wrong-spectrum roles, packed graph columns, and raw peak and
+CE arrays. Six passes cover 240,400 owners and 1,043,234 distinct primary
+scan rows. The eval reader consumes the final EMA and its physical fit
+receipt. There is no derived graph or fragment store.
+[Experiment record](experiments/2026-11-27_neural-ms_direct-v1.md)
+
+`evaluation/` (14.72 MB) holds one native drawing score parquet and one
+query RR parquet per registered panel, plus `report.json`. Builder
+`python -m scripts.neuralms.evaluate`. The 464,268 drawing rows bind
+1,750,180 candidate–scan occurrences to five fixed slates. The receipt
+binds the EMA, raw peak/CE sources, graph ordinals, Forward-v4.0 and
+E2E v10.2 comparators, expected-tie scorecards, and the raw-SMILES
+benchmark.
