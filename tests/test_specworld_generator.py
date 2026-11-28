@@ -1,9 +1,12 @@
+import json
 from dataclasses import replace
 from unittest.mock import patch
 
+import pytest
 import torch
 from test_specworld_e2e import _synthetic_inputs
 
+from casmi import receipt
 from casmi.chem import metric_key
 from casmi.specworld.contracts import SpecAnalogState, SpecWorldConfig
 from casmi.specworld.data import pack_smiles_to_molbatch
@@ -121,3 +124,38 @@ def test_specworld_jointly_scores_generated_candidates_under_their_formula():
     assert (out.edits.formula_id[:, 0] == 1).all()
     assert (out.mol_state.formula_id[:, :2] == torch.tensor([[0, 1], [0, 1]])).all()
     assert out.judge.spec_logits[:, :2].isfinite().all()
+
+
+def test_continuation_requires_bound_best_checkpoint_and_same_held_layout(tmp_path):
+    from scripts.specworld.train_generator import FORMAT, open_continuation
+
+    header = {
+        "format": FORMAT, "config": {}, "fit_binding": {"zero_exposure": True},
+        "adduct_vocab": {}, "max_scans": 3, "max_peaks": 48, "batch_size": 32,
+        "code": {"casmi.specworld.generator": "graph", "casmi.specworld.trunk": "spectrum"},
+    }
+    checkpoint = tmp_path / "generator.pt"
+    report = tmp_path / "train.json"
+    torch.save(header | {"step": 800, "held_loss": 0.4}, checkpoint)
+    fit = header | {
+        "steps": 1600, "best_step": 800, "held": [
+            {"step": 800, "held_loss": 0.4}, {"step": 1600, "held_loss": 0.5},
+        ], "outputs": {"generator_checkpoint": receipt.file_digest(checkpoint)},
+    }
+    report.write_text(json.dumps(fit))
+    payload, binding = open_continuation(report, header)
+    assert payload["step"] == binding["checkpoint_step"] == 800
+    assert binding["steps"] == 1600
+    assert binding["training_report"] == receipt.file_digest(report)
+    later = fit | {"initializer": binding, "held": [{"step": 2400, "held_loss": 0.45}], "steps": 2400}
+    report.write_text(json.dumps(later))
+    assert open_continuation(report, header)[1]["checkpoint_step"] == 800
+    with pytest.raises(ValueError, match="changed batch_size"):
+        open_continuation(report, header | {"batch_size": 16})
+    fit["held"][-1]["held_loss"] = 0.3
+    report.write_text(json.dumps(fit))
+    with pytest.raises(ValueError, match="not selected by prior held loss"):
+        open_continuation(report, header)
+    torch.save(header | {"step": 1600, "held_loss": 0.3}, checkpoint)
+    with pytest.raises(ValueError, match="differs from the prior fit receipt"):
+        open_continuation(report, header)
