@@ -29,3 +29,14 @@ gate requires a separate end-to-end read.
 [Experiment](../experiments/2026-11-28_makefast-eval_c2-identity.md)
 
 Failure locus: implementation
+
+### 2026-11-28: Frozen final issuer
+
+Both issued Parquet files on the signed 739-owner W1 C3 archive matched
+byte-for-byte with the frozen final deduper and the new chemistry-bound
+table. First use took 302.82 s for 73,672 unique drawings. The repeated
+two-arm issuer took 2.67 s, with 147,344 hits and zero misses. Cold
+tautomer canonicalisation alone still exceeds the five-minute release
+budget for these inputs. [Experiment](../experiments/2026-11-28_makefast-eval_frozen-issuer-keys.md)
+
+Failure locus: implementation
