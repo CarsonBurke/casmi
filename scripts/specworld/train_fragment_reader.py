@@ -21,6 +21,7 @@ from numba import njit
 
 from casmi import batchbuf, receipt, usage
 from casmi.aligned.feedback_contract import require_digest
+from casmi.cache import random_access, read_ahead
 from casmi.compile_cache import grant
 from casmi.cuda_graph import GraphedForward, StaticBatch, compiled
 from casmi.e2s.kpack import COSTS, Costs, RaggedCollator, RaggedShape, _copy_rows, pack_instances
@@ -41,6 +42,8 @@ from scripts.specworld.profile_fragment_reader import ProfileShape, objective, r
 
 WIDTH = 7
 OWNERS = 48
+# Tiles whose records are being read into the page cache ahead of collation.
+AHEAD = 16
 LIMITS = (1, 1, 1)
 FORMAT = "casmi-specreader-frag-quarter-v1"
 ROOT = Path("data/tmp/ranker_union_20261128/family-routes")
@@ -95,6 +98,54 @@ def auditions(offsets, flags, visit, owner, veto):
                     index += 1
         out[i, :cell] = np.sort(out[i, :cell])
     return out
+
+
+@njit(cache=True, nogil=True)
+def expand_instances(owners, proposals, wrong_ok, truth_rows, proposal_rows, right_off, right_scans,
+                     wrong_off, wrong_scans, owner_code, proposal_code, donor_code):
+    """Every (drawing, acquisition) instance of a tile in owner, candidate, right-then-wrong order.
+
+    A candidate receives the owner's swapped acquisitions only when its key differs from the donor's.
+    """
+    n = len(owners)
+    valid = np.zeros((n, WIDTH), np.bool_)
+    wrong_valid = np.zeros((n, WIDTH), np.bool_)
+    total = 0
+    for i in range(n):
+        q = owners[i]
+        r = right_off[q + 1] - right_off[q]
+        k = wrong_off[q + 1] - wrong_off[q] if wrong_ok[i] else 0
+        valid[i, 0] = True
+        wrong_valid[i, 0] = k > 0 and owner_code[q] != donor_code[q]
+        total += r + (k if wrong_valid[i, 0] else 0)
+        for c in range(proposals.shape[1]):
+            j = proposals[i, c]
+            if j < 0:
+                continue
+            valid[i, c + 1] = True
+            wrong_valid[i, c + 1] = k > 0 and proposal_code[j] != donor_code[q]
+            total += r + (k if wrong_valid[i, c + 1] else 0)
+    mol = np.empty(total, np.int64)
+    scans = np.empty(total, np.int64)
+    cells = np.empty(total, np.int64)
+    is_wrong = np.empty(total, np.bool_)
+    at = 0
+    for i in range(n):
+        q = owners[i]
+        cell = 0
+        for c in range(proposals.shape[1] + 1):
+            if c and proposals[i, c - 1] < 0:
+                continue
+            row = truth_rows[q] if c == 0 else proposal_rows[proposals[i, c - 1]]
+            for s in range(right_off[q], right_off[q + 1]):
+                mol[at], scans[at], cells[at], is_wrong[at] = row, right_scans[s], i * WIDTH + cell, False
+                at += 1
+            if wrong_valid[i, cell]:
+                for s in range(wrong_off[q], wrong_off[q + 1]):
+                    mol[at], scans[at], cells[at], is_wrong[at] = row, wrong_scans[s], i * WIDTH + cell, True
+                    at += 1
+            cell += 1
+    return mol, scans, cells, is_wrong, valid, wrong_valid
 
 
 def scan_peaks(offsets, scans, spectra):
@@ -167,6 +218,10 @@ class Feed:
             raise ValueError("wrong-spectrum donor leaves the signed fold")
         self.wrong = matched & (held == held[donor_i])
         self.veto = np.isin(self.proposal_keys, key[held])
+        _, codes = np.unique(np.concatenate((key, self.proposal_keys, self.donor_keys)), return_inverse=True)
+        self.owner_code, self.proposal_code, self.donor_code = np.split(
+            codes.astype(np.int64), np.cumsum((len(key), len(self.proposal_keys))))
+        random_access(acqs.annotations)
 
     def epoch(self, visit, *, validate=False):
         owners = np.flatnonzero(self.held == validate)
@@ -207,33 +262,32 @@ class Feed:
                 rest.append(part)
         return warm + rest
 
-    def collate(self, desc, pin):
+    def stage(self, desc):
+        """Expand a tile's instances and start reading every record it will copy."""
+        tier, owners, proposals, _, validate = desc
+        d, a = self.draws, self.acqs
+        wrong_ok = self.wrong[owners] & (not validate)
+        instances = expand_instances(
+            owners, proposals, wrong_ok, d.truth_rows, d.proposal_rows, a.right_offsets, a.right_scans,
+            a.wrong_offsets, a.wrong_scans, self.owner_code, self.proposal_code, self.donor_code,
+        )
+        mol, scans = instances[:2]
+        self.collators[tier].read_ahead(mol, scans)
+        ids = np.unique(scans)
+        read_ahead(a.annotations, a.spectra.off[ids], a.spectra.off[ids + 1])
+        return desc, instances
+
+    def collate(self, staged, pin):
+        desc, (mol, scans, cells, is_wrong, valid_n, wrong_n) = staged
         tier, owners, proposals, oversized, validate = desc
         d, a, s = self.draws, self.acqs, self.specs[tier]
-        mol, scans, cells, is_wrong = [], [], [], []
+        n = len(owners)
         valid = np.zeros((OWNERS, WIDTH), bool)
         wrong_valid = np.zeros_like(valid)
         flags = np.zeros((OWNERS, WIDTH), np.uint8)
-        for i, q in enumerate(owners):
-            pick = proposals[i, proposals[i] >= 0]
-            rows = np.r_[d.truth_rows[q], d.proposal_rows[pick]]
-            n = len(rows)
-            right = a.right_scans[a.right_offsets[q]:a.right_offsets[q + 1]]
-            wrong = a.wrong_scans[a.wrong_offsets[q]:a.wrong_offsets[q + 1]]
-            key = np.concatenate((self.keys[q:q + 1], self.proposal_keys[pick]))
-            w = (key != self.donor_keys[q]) & bool(self.wrong[q] and len(wrong) and not validate)
-            valid[i, :n], wrong_valid[i, :n] = True, w
-            flags[i, 1:n] = d.flags[pick]
-            for j, m in enumerate(rows):
-                r = len(right)
-                k = len(wrong) if w[j] else 0
-                mol += [m] * (r + k)
-                scans.extend(right)
-                scans.extend(wrong[:k])
-                cells += [i * WIDTH + j] * (r + k)
-                is_wrong += [False] * r + [True] * k
+        valid[:n], wrong_valid[:n] = valid_n, wrong_n
+        flags[:n, 1:1 + proposals.shape[1]] = np.where(proposals >= 0, d.flags[np.maximum(proposals, 0)], 0)
 
-        mol, scans, cells, is_wrong = map(np.asarray, (mol, scans, cells, is_wrong))
         def pack(lo, hi):
             layout, size = self.layouts[tier]
             buf = torch.empty(size, dtype=torch.uint8, pin_memory=pin)
@@ -245,7 +299,7 @@ class Feed:
             _copy_rows(out.reshape(-1), np.asarray(a.annotations).reshape(-1), a.spectra.off, ids, out.shape[1])
             views["valid"][:] = valid
             views["positive"][:] = False
-            views["positive"][:len(owners), 0] = True
+            views["positive"][:n, 0] = True
             views["wrong_valid"][:] = wrong_valid
             views["source_flags"][:] = flags
             for direction, mask in (("right", ~is_wrong[lo:hi]), ("wrong", is_wrong[lo:hi])):
@@ -256,22 +310,32 @@ class Feed:
 
         if not oversized:
             try:
-                return tier, len(owners), (pack(0, len(mol)),)
+                return tier, n, (pack(0, len(mol)),)
             except BatchOverflow as exc:
                 if str(exc) not in ("token rows", "fragment slots"):
                     raise
         ends = pack_instances(Costs.of(d.store, a.spectra, mol, scans), s.raw)
-        return tier, len(owners), tuple(pack(lo, hi) for lo, hi in zip(np.r_[0, ends[:-1]], ends, strict=True))
+        return tier, n, tuple(pack(lo, hi) for lo, hi in zip(np.r_[0, ends[:-1]], ends, strict=True))
 
 
-def prefetch(feed, descriptors, pool, depth):
+def prefetch(feed, descriptors, pool, depth, ahead=AHEAD):
+    """Collate `depth` tiles ahead on `pool`, with their reads issued `ahead` tiles before that."""
     source = iter(descriptors)
-    waiting = deque(pool.submit(feed.collate, d, True) for d in islice(source, depth))
-    while waiting:
-        ready = waiting.popleft().result()
+    reading = deque(pool.submit(feed.stage, d) for d in islice(source, depth + ahead))
+    waiting = deque()
+
+    def advance():
+        waiting.append(pool.submit(lambda f: feed.collate(f.result(), True), reading.popleft()))
         desc = next(source, None)
         if desc is not None:
-            waiting.append(pool.submit(feed.collate, desc, True))
+            reading.append(pool.submit(feed.stage, desc))
+
+    while reading and len(waiting) < depth:
+        advance()
+    while waiting:
+        ready = waiting.popleft().result()
+        if reading:
+            advance()
         yield ready
 
 

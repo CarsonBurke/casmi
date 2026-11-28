@@ -1,4 +1,6 @@
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -18,6 +20,7 @@ from scripts.specworld.train_fragment_reader import (
     auditions,
     pack_owners,
     plateau_roles,
+    prefetch,
     require_live_profile,
 )
 
@@ -77,7 +80,7 @@ def test_quarter_collation_keeps_all_right_scans_and_masks_exact_donor(packed): 
                            right_scans=np.array([0, 1, 3]), wrong_offsets=np.array([0, 2, 3]),
                            wrong_scans=np.array([3, 6, 1]), donor_keys=keys[::-1], donor_qids=draws.qids[::-1])
     feed = Feed(draws, acqs, keys, np.array([False, False]), (spec,))
-    _, owners, (buf,) = feed.collate((0, np.array([0]), np.array([[0, 1]]), False, False), False)
+    _, owners, (buf,) = feed.collate(feed.stage((0, np.array([0]), np.array([[0, 1]]), False, False)), False)
     values = spec.views(buf)
     assert owners == 1
     assert values["n"].tolist() == [3, 10]
@@ -85,3 +88,24 @@ def test_quarter_collation_keeps_all_right_scans_and_masks_exact_donor(packed): 
     assert values["source_flags"][0, :3].tolist() == [0, 1, 6]
     assert [(values["cell_right"] == i).sum().item() for i in range(3)] == [2, 2, 2]
     assert [(values["cell_wrong"] == i).sum().item() for i in range(3)] == [2, 0, 2]
+
+
+def test_prefetch_stages_ahead_and_yields_every_tile_in_order():
+    staged, lock = [], threading.Lock()
+
+    class Fake:
+        def stage(self, desc):
+            with lock:
+                staged.append(desc)
+            return desc, desc * 10
+
+        def collate(self, item, pin):
+            desc, value = item
+            assert pin and desc in staged
+            return value
+
+    with ThreadPoolExecutor(3) as pool:
+        stream = prefetch(Fake(), range(40), pool, depth=4, ahead=5)
+        assert next(stream) == 0
+        assert [0, *stream] == [10 * i for i in range(40)]
+    assert sorted(staged) == list(range(40))
