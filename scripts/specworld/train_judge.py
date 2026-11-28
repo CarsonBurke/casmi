@@ -74,6 +74,18 @@ CONFIDENCE_CONFIG = {
     "rank_cov_weight": 1.,
     "rho_cap": .12,
 }
+PHYSICS_RELEASES = {"casmi-specworld-physics-v3", "casmi-specworld-physics-v4"}
+
+
+def confidence_protocol(stage_a_null_weight: float = 0., isodiff_atom_interaction: bool = False) -> dict:
+    if not np.isfinite(stage_a_null_weight) or stage_a_null_weight < 0.:
+        raise ValueError("Stage A null weight must be finite and nonnegative")
+    config = CONFIDENCE_CONFIG.copy()
+    if stage_a_null_weight:
+        config["stage_a_null_weight"] = stage_a_null_weight
+    if isodiff_atom_interaction:
+        config["isodiff_atom_interaction"] = True
+    return config
 
 
 @dataclass(frozen=True)
@@ -439,11 +451,14 @@ def static_candidate_bag(mol: MolState) -> None:
 class Objective(nn.Module):
     """Fit pure spectrum logits, including wrong-spectrum finalists and absence."""
 
-    def __init__(self, judge: nn.Module, pair_weight: float, *, confidence: bool = False):
+    def __init__(
+        self, judge: nn.Module, pair_weight: float, *, confidence: bool = False, stage_a_null_weight: float = 0.,
+    ):
         super().__init__()
         self.judge = judge
         self.pair_weight = pair_weight
         self.confidence = confidence
+        self.stage_a_null_weight = stage_a_null_weight
 
     def forward(
         self, batch: JudgeBatch, keep: torch.Tensor, correct: torch.Tensor,
@@ -451,7 +466,6 @@ class Objective(nn.Module):
         from casmi.specworld.judge import complex_judge_loss
 
         mol = replace(batch.mol, cand_valid=keep)
-        output = self.judge(mol, batch.spec, batch.physics)
         wrong_mol = mol
         if (rows := batch.wrong_rows) is not None:
             wrong_mol = replace(mol, **{
@@ -460,10 +474,17 @@ class Objective(nn.Module):
             })
         if batch.wrong_valid is not None:
             wrong_mol = replace(wrong_mol, cand_valid=wrong_mol.cand_valid & batch.wrong_valid)
-        wrong = self.judge(wrong_mol, batch.wrong_spec, batch.wrong_physics)
+        stage_a = perm_stage_a = None
+        if self.stage_a_null_weight:
+            output, stage_a = self.judge.with_stage_a(mol, batch.spec, batch.physics)
+            wrong, perm_stage_a = self.judge.with_stage_a(wrong_mol, batch.wrong_spec, batch.wrong_physics)
+        else:
+            output = self.judge(mol, batch.spec, batch.physics)
+            wrong = self.judge(wrong_mol, batch.wrong_spec, batch.wrong_physics)
         if self.confidence:
             return complex_judge_loss(
                 output, correct, perm=wrong, perm_rows=batch.wrong_rows, pair_weight=self.pair_weight,
+                stage_a=stage_a, perm_stage_a=perm_stage_a, stage_a_null_weight=self.stage_a_null_weight,
                 confidence_weight=CONFIDENCE_CONFIG["weight"],
                 confidence_swap_weight=CONFIDENCE_CONFIG["swap_weight"],
                 isodiff_weight=CONFIDENCE_CONFIG["isodiff_weight"],
@@ -479,7 +500,8 @@ def train(judge: nn.Module, backend: JudgeData, args, throughput: FitThroughput,
 
     optimizer = torch.optim.AdamW(judge.parameters(), lr=args.lr, fused=True)
     objective = torch.compile(
-        Objective(judge, args.pair_weight, confidence=args.confidence), dynamic=True, fullgraph=True,
+        Objective(judge, args.pair_weight, confidence=args.confidence, stage_a_null_weight=args.stage_a_null_weight),
+        dynamic=True, fullgraph=True,
     )
     generator = torch.Generator(device="cuda").manual_seed(args.seed)
     report = []
@@ -622,39 +644,49 @@ def open_component(
     path: Path, device: torch.device, *, fit_binding: dict | None = None, held_report: Path | None = None,
 ):
     """Load the registry's in-house V4 physics component and its input contract."""
-    from scripts.specworld.train_physics import FORMAT as PHYSICS_FORMAT
-    from scripts.specworld.train_physics import PhysicsComponent
+    from scripts.specworld import train_physics
 
     path = _unsealed(path)
     fit_path = _unsealed(path.with_name("fit.json"))
     proof = _read(fit_path)
-    digest = receipt.file_digest(path)
-    if proof["format"] != PHYSICS_FORMAT or proof["checkpoint"] != digest:
-        raise ValueError("physics checkpoint differs from its signed V4 fit")
-    ckpt = torch.load(path, weights_only=True, map_location="cpu")
-    if (ckpt["format"] != PHYSICS_FORMAT or ckpt["fit_binding"] != proof["fit_binding"]
+    release = proof["format"]
+    model_options = {}
+    if release == "casmi-specworld-physics-v4":
+        loader = getattr(train_physics, "load_fit_checkpoint", None)
+        if loader is None:
+            raise ValueError("physics v4 requires its released checkpoint reader")
+        ckpt, proof, digest, version = loader(path)
+        if version != 4 or proof["format"] != release:
+            raise ValueError("physics v4 checkpoint and selected epoch receipt disagree")
+        model_options["head_version"] = version
+    else:
+        digest = receipt.file_digest(path)
+        if release != train_physics.FORMAT or proof["checkpoint"] != digest:
+            raise ValueError("physics checkpoint differs from its signed V4 fit")
+        ckpt = torch.load(path, weights_only=True, map_location="cpu")
+    if (ckpt["format"] != release or ckpt["fit_binding"] != proof["fit_binding"]
             or (fit_binding is not None and ckpt["fit_binding"] != fit_binding)):
         raise ValueError("physics checkpoint does not bind the current V4 measured roles")
     max_cuts = ckpt.get("max_cuts", 2)
-    if PHYSICS_FORMAT == "casmi-specworld-physics-v3":
-        from scripts.specworld.train_physics import ENCODERS
-
-        if (ckpt["encoders"] != ENCODERS or proof["encoders"] != ENCODERS or max_cuts != proof["max_cuts"]
-                or "profile" in proof or ckpt["steps"] != proof["steps"]
-                or ckpt["config"] != proof["config"] or ckpt["physics_width"] != proof["physics_width"]
-                or not ckpt["primary_acquisitions"] == proof["primary_acquisitions"] == proof["epoch_owner_visits"]):
-            raise ValueError("judge requires the completed signed full-owner physics v3 fit")
+    if release == "casmi-specworld-physics-v3" and (
+        ckpt["encoders"] != train_physics.ENCODERS or proof["encoders"] != train_physics.ENCODERS
+        or max_cuts != proof["max_cuts"]
+        or "profile" in proof or ckpt["steps"] != proof["steps"]
+        or ckpt["config"] != proof["config"] or ckpt["physics_width"] != proof["physics_width"]
+        or not ckpt["primary_acquisitions"] == proof["primary_acquisitions"] == proof["epoch_owner_visits"]
+    ):
+        raise ValueError("judge requires the completed signed full-owner physics v3 fit")
     if held_report is not None:
         held = _read(_unsealed(held_report))
         held_inputs = held.get("inputs", {})
-        if (held.get("format") != PHYSICS_FORMAT or held.get("checkpoint") != digest
+        if (held.get("format") != release or held.get("checkpoint") != digest
                 or held.get("max_cuts", 2) != max_cuts or held.get("encoders") != proof.get("encoders")
                 or held_inputs.get(str(fit_path.resolve())) != receipt.file_digest(fit_path)
                 or held_inputs.get(str(AUDIT.resolve())) != ckpt["fit_binding"].get("audit")
                 or {"w1", "h1-k128", "np500-table", PERM} - set(held.get("panels", {}))):
             raise ValueError("physics held report does not bind the released checkpoint and required lanes")
     cfg = SpecWorldConfig(**ckpt["config"])
-    component = PhysicsComponent(cfg, ckpt["physics_width"])
+    component = train_physics.PhysicsComponent(cfg, ckpt["physics_width"], **model_options)
     component.load_state_dict(ckpt["model"])
     emit = ComponentEmit(component, max_cuts=max_cuts).to(device).eval().requires_grad_(False)
     return cfg, emit, digest
@@ -748,14 +780,16 @@ def component_fit(args, scope: usage.Scope, throughput: FitThroughput) -> None:
         args.physics_checkpoint, device, fit_binding=data.binding, held_report=args.physics_held_report,
     )
     backend = ComponentFitData(data, emit, args)
-    judge = ComplexJudge(cfg, confidence=args.confidence).to(device)
+    judge = ComplexJudge(
+        cfg, confidence=args.confidence, isodiff_atom_interaction=args.isodiff_atom_interaction,
+    ).to(device)
     result = train(judge, backend, args, throughput)
     args.out.mkdir(parents=True, exist_ok=False)
     checkpoint = args.out / "judge.pt"
     bindings = {"physics_checkpoint": component_digest, "v4": data.binding}
     if args.confidence:
         bindings.update(
-            confidence=CONFIDENCE_CONFIG.copy(),
+            confidence=confidence_protocol(args.stage_a_null_weight, args.isodiff_atom_interaction),
             physics_held_report=receipt.file_digest(_unsealed(args.physics_held_report)),
         )
     if not args.profile:
@@ -1010,9 +1044,14 @@ def main():
     p.add_argument("--epochs", type=int, default=1)
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--pair-weight", type=float, default=1.)
-    p.add_argument("--confidence", action="store_true", help="use exact confidence on signed DB+Gen roles")
+    p.add_argument("--confidence", action="store_true", help="use exact confidence on signed candidate roles")
+    p.add_argument("--stage-a-null-weight", type=float, default=0., help="weight right/empty exactness targets on Stage A")
+    p.add_argument("--isodiff-atom-interaction", action="store_true", help="use explicit atom-local physics in IsoDiff")
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
+    protocol = confidence_protocol(args.stage_a_null_weight, args.isodiff_atom_interaction)
+    if not args.confidence and (args.stage_a_null_weight or args.isodiff_atom_interaction):
+        p.error("Stage A null and atom-local IsoDiff require --confidence")
     if args.mode == "component-fit":
         if args.confidence and args.physics_held_report is None:
             p.error("catalogue confidence requires --physics-held-report")
@@ -1043,6 +1082,8 @@ def main():
             component_fit(args, scope, throughput)
             return
         plan = open_plan(args.plan, confidence=args.confidence)
+        if args.confidence:
+            plan.bindings["confidence"] = protocol
         if args.mode == "verify":
             print(json.dumps({"verified": plan.bindings, "panels": list(PANELS), "usage": scope.report()}))
             return
@@ -1051,7 +1092,9 @@ def main():
         cfg = SpecWorldConfig()
         device = torch.device("cuda")
         backend = importlib.import_module(plan.provider).open_judge_data(plan, cfg, device)
-        judge = ComplexJudge(cfg, confidence=args.confidence).to(device)
+        judge = ComplexJudge(
+            cfg, confidence=args.confidence, isodiff_atom_interaction=args.isodiff_atom_interaction,
+        ).to(device)
         args.out.mkdir(parents=True, exist_ok=False)
         output = {"config": asdict(cfg), "inputs": plan.bindings}
         if args.mode == "fit":

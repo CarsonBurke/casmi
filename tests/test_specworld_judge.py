@@ -313,8 +313,8 @@ def test_default_confidence_has_one_exact_projection():
     assert exact_judge.confidence.weight.grad.abs().sum() > 0.
 
 
-@pytest.mark.parametrize("confidence", [False, True])
-def test_compact_component_wrong_views_preserve_judge_loss(monkeypatch, confidence):
+@pytest.mark.parametrize(("confidence", "null_weight"), [(False, 0.), (True, 0.), (True, 1.)])
+def test_compact_component_wrong_views_preserve_judge_loss(monkeypatch, confidence, null_weight):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from scripts.specworld.train_judge import JudgeBatch, Objective
 
@@ -336,7 +336,7 @@ def test_compact_component_wrong_views_preserve_judge_loss(monkeypatch, confiden
                               if getattr(view, field.name) is not None})
         for attr, view in (("wrong_spec", wrong_spec), ("wrong_physics", wrong_phys))
     })
-    obj = Objective(model, pair_weight=.5, confidence=confidence)
+    obj = Objective(model, pair_weight=.5, confidence=confidence, stage_a_null_weight=null_weight)
     full_loss = obj(full, keep, correct)
     loss = obj(compact, keep, correct)
     torch.testing.assert_close(loss, full_loss, atol=1e-7, rtol=1e-6)
@@ -364,3 +364,59 @@ def test_swap_loss_matches_gathered_reference(active):
     dp_ref, ds_ref = torch.autograd.grad(expected, (pairs, scores), allow_unused=True)
     torch.testing.assert_close(dp, dp_ref)
     torch.testing.assert_close(ds, torch.zeros_like(ds) if ds_ref is None else ds_ref)
+
+
+def test_stage_a_null_targets_observed_exactness_and_shuffled_zero():
+    model, mol, spec, phys = _fixture()
+    out = model(mol, spec, phys)
+    correct = torch.zeros_like(mol.cand_valid)
+    correct[:, 0] = True
+    right = torch.zeros_like(out.spec_logits)
+    wrong = torch.zeros_like(out.spec_logits)
+    wrong[:, -1] = -torch.inf
+    right.requires_grad_()
+    wrong.requires_grad_()
+    no_null = complex_judge_loss(out, correct, perm=out)
+    loss = complex_judge_loss(
+        out, correct, perm=out, stage_a=right, perm_stage_a=wrong, stage_a_null_weight=1.,
+    )
+    torch.testing.assert_close(loss - no_null, loss.new_tensor(.5))
+    right_grad, wrong_grad = torch.autograd.grad(loss, (right, wrong))
+    assert (right_grad[:, 0] < 0.).all() and (right_grad[:, 1:] > 0.).all()
+    assert (wrong_grad[:, :-1] > 0.).all() and (wrong_grad[:, -1] == 0.).all()
+    with pytest.raises(ValueError, match="aligned right and wrong"):
+        complex_judge_loss(out, correct, stage_a=right, stage_a_null_weight=1.)
+
+
+def test_isodiff_interaction_distinguishes_atoms_with_identical_peak_attention():
+    legacy, mol, spec, phys = _fixture(k=2)
+    variant = ComplexJudge(legacy.cfg, isodiff_atom_interaction=True).eval()
+    with torch.no_grad():
+        for layer in legacy.cross:
+            layer.q.weight.zero_()
+    variant.load_state_dict(legacy.state_dict())
+    wl = torch.arange(2)[None, :, None, None].expand_as(mol.wl_hash)
+    mol = replace(mol, wl_hash=wl)
+    phys = replace(phys, **{
+        field.name: value[:, :1].expand_as(value)
+        for field in fields(phys) if (value := getattr(phys, field.name)) is not None
+    })
+    old = legacy(mol, spec, phys)
+    assert old.diff_matrix.count_nonzero() == 0
+    new = variant(mol, spec, phys)
+    new.validate(2, 2, 2, atol=0.)
+    assert new.diff_matrix.abs().amax() > 1.e-4
+    reordered, reorder_phys = _select(mol, phys, torch.tensor([1, 0]))
+    swapped = variant(reordered, spec, reorder_phys)
+    torch.testing.assert_close(swapped.spec_logits, new.spec_logits.flip(-1), atol=0, rtol=0)
+    truth = torch.tensor([[True, False], [True, False]])
+    _isodiff_ranking_loss(new, truth).backward()
+    assert variant.motif[-1].weight.grad.norm() > 0.
+
+    # Only the second candidate has unique WL motifs in this empty view.
+    one_sided = mol.wl_hash.clone()
+    one_sided[:, 1, 0] = one_sided[:, 0, 0]
+    empty = replace(spec, peak_valid=torch.zeros_like(spec.peak_valid))
+    null = variant(replace(mol, wl_hash=one_sided), empty, phys)
+    assert null.diff_valid.any()
+    assert null.diff_matrix.count_nonzero() == 0

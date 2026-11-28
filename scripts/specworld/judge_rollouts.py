@@ -11,10 +11,17 @@ import numpy as np
 import polars as pl
 
 from casmi import receipt
-from scripts.specworld.train_judge import AUDIT, FORMAT, PANELS, PERM, TRAIN_SPLITS, _unsealed
+from scripts.specworld.train_judge import (
+    AUDIT,
+    FORMAT,
+    PANELS,
+    PERM,
+    PHYSICS_RELEASES,
+    TRAIN_SPLITS,
+    _unsealed,
+)
 
 ROLLOUT_FORMAT = "casmi-specworld-generator-rollouts-v1"
-PHYSICS_FORMAT = "casmi-specworld-physics-v3"
 HELD_SPLITS = {"w1-disjoint": "w1", "np500-table": "np500", PERM: "np500"}
 DRAW_IDS = ("split", "qid", "draw")
 IDENTITY = ("qid", "ik14", "key")
@@ -257,17 +264,18 @@ def prepare(args) -> None:
     physics_fit = json.loads(_unsealed(files["physics_fit_report"]).read_text())
     physics_held = json.loads(_unsealed(files["physics_held_report"]).read_text())
     checkpoint = inputs["physics_checkpoint"]["digest"]
-    if any(
-        report.get("format") != PHYSICS_FORMAT or report.get("max_cuts") != 3 or report.get("checkpoint") != checkpoint
+    release = physics_fit.get("format")
+    if release not in PHYSICS_RELEASES or any(
+        report.get("format") != release or report.get("max_cuts") != 3 or report.get("checkpoint") != checkpoint
         for report in (physics_fit, physics_held)
     ):
-        raise ValueError("physics v3 fit and held receipts must bind the same three-cut checkpoint")
+        raise ValueError("physics fit and held receipts must bind the same three-cut checkpoint")
     proof = json.loads(_unsealed(files["generator_rollout_receipt"]).read_text())
     _verify_tape_receipt(proof, inputs)
     cfg = SpecWorldConfig()
     fit_data = FitData(max_cuts=3)
     if physics_fit.get("fit_binding") != fit_data.binding:
-        raise ValueError("physics v3 fit receipt binds another V4 acquisition and graph roster")
+        raise ValueError("physics fit receipt binds another V4 acquisition and graph roster")
     rollouts = open_rollouts(
         files["generator_rollouts"], files["generator_training_queries"], proof,
         expected_corpus=fit_data.binding["corpus"],

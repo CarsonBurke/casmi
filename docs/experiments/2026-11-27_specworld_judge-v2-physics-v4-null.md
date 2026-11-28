@@ -1,0 +1,60 @@
+---
+date: 2026-11-27
+line: specworld
+arm: judge-v2-physics-v4-null
+status: planned
+result: "Stage A null supervision and explicit atom-local IsoDiff implemented. The signed Physics v4 fit and held release are pending."
+topics: neural-ranker, shortcut-leakage, forward-model, eval-protocol
+---
+
+## 2026-11-27 · Stage A null and atom-local IsoDiff
+
+The [DB-only Physics v3 assay](2026-11-27_specworld_judge-v2-physics-v3.md)
+measured perm MRR .111511 for Stage A and .090225 for the exact head.
+The exact head clears the usual .095 ceiling and misses the preregistered
+.090 catalogue assay ceiling. On the shuffled lane, median within-bag
+Spearman against frozen Physics v3 was −.449 for Stage A and +.879 for the
+exact head. The exact head's median candidate span contracted 9.8× between
+observed and shuffled views versus 4.4× for Stage A. Scaling Stage A
+scores down 100× changed shuffled MRR by only −.001315. Uniform ties would
+yield .100989 on the same nomination support. Fifty-two perm bags with
+at most ten candidates account for .01455 of the .02546 pooled Stage A
+MRR excess over frozen Physics.
+
+Use exact match labels to fix the origin of Stage A's logits on observed
+spectra and supervise zero candidate match probability on wrong spectra.
+Apply the per-candidate Brier loss directly to sigmoid of the pre-IsoDiff
+Stage A logits at unit weight, with the same candidate and donor masks as
+the existing exact head. Keep the joint softmax and rank covariance.
+The diagnostics favor testing direct null supervision. They do not
+attribute the exact head's result to a specific loss in isolation.
+
+The NP500-table median Top-16 Stage A span was 2.12549 and median maximum
+IsoDiff contribution was .00009137. The raw auxiliary logistic loss
+backpropagates to both motif layers and the last atom-query projection.
+On 5,571 held truth–rival WL comparisons, 0.18% had no unique atoms,
+37.44% selected all atoms on both sides, and median selected fractions
+were about .92. The existing readout often compares nearly whole
+molecule averages of shared peak context. Give it an explicit
+interaction between atom identity, peak context and signed atom-local
+physics credit. Keep the exact WL masks and antisymmetric subtraction.
+Weight the local correction at its native scale and use matched Stage A
+readout to measure its contribution.
+
+The first Physics v4 read uses unit weights for Stage A null, direct
+IsoDiff and rank covariance. The prediction is lower shuffled Stage A
+MRR and a larger median absolute IsoDiff contribution than with Physics
+v3. Check the exact head and locked blend separately at .090 perm and
+.12 rho. A causal null-loss comparison requires a control on the same
+Physics v4 checkpoint. A signed physics release binds the selected
+owner epoch and the held lanes. The existing v3 objective and checkpoint
+protocol remain reproducible. H2 stays sealed.
+
+The new atom interaction touches B × T × A × D scalars for each view.
+B4 T16 A64 D256 is about 1.05 million products per view plus two local
+normalizations. The Stage A target adds two masked scalar reductions;
+the physics and attention passes are shared with the existing objective.
+Profile 25 signed updates once the selected Physics v4 release is
+available. The prior v3 fit's 113 ms median pipeline time and 4.05 GiB
+reserved VRAM are the starting admission estimates, pending v4
+measurement.
