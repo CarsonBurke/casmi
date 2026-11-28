@@ -279,7 +279,7 @@ def test_native_disk_session_counts_then_scores_with_one_reused_worker(tmp_path,
 
     def fake_run(data, request, out, counts_receipt=None, *, session=None):
         assert session is not None
-        session.fold_key = ("physics-v5", 2, True)
+        session.fold_key = ("physics-v5", 2, "fold_paired")
         calls.append((session, request.name, out.name, counts_receipt))
         out.mkdir(parents=True)
         receipt.write(out / "manifest.json", {"request": request.name})

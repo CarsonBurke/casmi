@@ -135,6 +135,25 @@ def test_matched_formula_pack_requires_native_drawings_and_paired_evidence(tmp_p
                                     has_swap=np.array([True]), proofs=proof)
 
 
+def test_matched_formula_pack_checks_signed_picker_specific_nulls(tmp_path):
+    roster = pl.DataFrame({"qid": [21], "truth_key": ["A" * 14], "fold": pl.Series([0], dtype=pl.Int32)})
+    offers = pl.DataFrame({"qid": [21], "metric_key": ["A" * 14], "isomer_row": [44], "substructure_rank": [1]})
+    slate, v7, formula = (tmp_path / f"{name}.parquet" for name in ("slate", "v7", "formula"))
+    offers.write_parquet(slate)
+    keys = offers.select("qid", "metric_key", "isomer_row")
+    keys.with_columns(right_substructure_rank=pl.lit(1.), wrong_substructure_rank=pl.lit(1.)).write_parquet(v7)
+    formula_rows = keys.with_columns(right_formula_rank=pl.lit(1.), wrong_formula_rank=pl.lit(float("nan")))
+    formula_rows.write_parquet(formula)
+    names = ("substructure_rank", "formula_rank")
+    proofs = pack_union_ranker._Proofs({"v7": (v7, names[:1]), "formula": (formula, names[1:])}, slate,
+                                       np.array([False]), fixed_drawings=True, wrong_formula_available=np.array([False]))
+    kwargs = {"has_swap": np.array([True]), "proofs": proofs}
+    assert pack_union_ranker.pack_rows(roster, None, tmp_path, names, frozenset(names), (), **kwargs) == 1
+    formula_rows.with_columns(wrong_formula_rank=pl.lit(1.)).write_parquet(formula)
+    with pytest.raises(ValueError, match="wrong-spectrum score coverage"):
+        pack_union_ranker.pack_rows(roster, None, tmp_path, names, frozenset(names), (), **kwargs)
+
+
 def test_production_packer_checks_bound_roles_and_exclusions(signed_fold, tmp_path, monkeypatch):
     spec, scores = signed_fold
     roster = pl.read_parquet(tmp_path / "roster.parquet")

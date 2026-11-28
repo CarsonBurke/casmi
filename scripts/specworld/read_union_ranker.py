@@ -14,6 +14,32 @@ from casmi.specworld.union_metrics import fixed_score_blend, paired_report, swap
 PANELS = ("w1-disj", "np500", "h1", "z_np")
 
 
+def raw_np500_permutation(archive: Path, right_bags: pl.DataFrame,
+                          candidate: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
+    """Reuse scores only when the official raw permutation repeats exact served bags."""
+    from scripts.specworld.union_spectrum_views import open_np500_archive
+
+    archive = check_unsealed(archive)
+    _, official = open_np500_archive(archive)
+    columns = ["qid", "spectra"]
+    raw = check_unsealed(archive / "table/queries.parquet")
+    perm = check_unsealed(archive / "perm.parquet")
+    if any(receipt.file_digest(path) != official["inputs"][role]
+           for path, role in ((raw, "right"), (perm, "partners"))):
+        raise ValueError("NP500 physical roles changed during permutation replay")
+    right_bags = right_bags.select(columns).sort("qid")
+    if not pl.read_parquet(raw, columns=columns).cast(right_bags.schema).sort("qid").equals(right_bags):
+        raise ValueError("served right bags are not the exact raw NP500 acquisitions")
+    pairs = pl.read_parquet(perm, columns=["qid", "partner"]).cast({col: right_bags.schema["qid"]
+                                                                   for col in ("qid", "partner")})
+    received = candidate.select(pl.col("qid").cast(right_bags.schema["qid"]).alias("partner"), "metric_key", "score")
+    permuted = pairs.join(received,
+                          on="partner", how="inner").drop("partner").sort("qid", "metric_key")
+    if permuted["qid"].n_unique() != len(pairs):
+        raise ValueError("raw NP500 permutation has one or more unscored exact donor bags")
+    return permuted, official
+
+
 def read(args):
     bound = {}
 
@@ -52,7 +78,11 @@ def read(args):
         report = paired_report(roster, candidate, controls, cohort=args.cohort, draws=5000)
     elif args.panel == "np500-swapguard":
         candidate = table("candidate")
-        report = swapguard_report(roster, candidate, table("perm"), table("matched_wrong"))
+        if args.raw_archive is None:
+            perm = table("perm")
+        else:
+            perm, bound["raw_np500_permutation"] = raw_np500_permutation(args.raw_archive, table("right_bags"), candidate)
+        report = swapguard_report(roster, candidate, perm, table("matched_wrong"))
     else:
         candidate = table("candidate")
         if args.chemistry is not None and args.panel != "w1-disj":
@@ -78,7 +108,10 @@ def main():
         command.add_argument("--candidate", type=Path, required=True)
         command.add_argument("--out", type=Path, required=True)
         if name == "np500-swapguard":
-            command.add_argument("--perm", type=Path, required=True)
+            modes = command.add_mutually_exclusive_group(required=True)
+            modes.add_argument("--perm", type=Path)
+            modes.add_argument("--raw-archive", type=Path)
+            command.add_argument("--right-bags", type=Path)
             command.add_argument("--matched-wrong", type=Path, required=True)
         else:
             command.add_argument("--active-v7", type=Path, required=True)
@@ -91,7 +124,10 @@ def main():
     components.add_argument("--slate", required=True, type=Path)
     components.add_argument("--score", action="append", required=True, nargs=3, metavar=("ARM", "TAPE", "COLUMN"))
     components.add_argument("--out", required=True, type=Path)
-    read(parser.parse_args())
+    args = parser.parse_args()
+    if (args.panel == "np500-swapguard" and (args.raw_archive is None) != (args.right_bags is None)):
+        parser.error("the raw NP500 archive requires the exact served right bags")
+    read(args)
 
 
 if __name__ == "__main__":

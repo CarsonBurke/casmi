@@ -4704,3 +4704,13 @@ catalogue-exclusion proofs, and 35 MB of scoped dense query input
 read by `scripts.specworld.substructure_nominate`. Build with
 `scripts.specworld.held_formula_top3`.
 [Matched experiment](experiments/2026-11-28_ranker-union_matched-formula-stack.md).
+
+The matched stack's `native-profile-k64/` holds a 60,559-row candidate
+slate and shared-cache drawing map for the first 960 V4 fold-0 owners.
+`scripts.specworld.prepare_union_native_shard` writes the two matching-law
+requests without a new graph store. `formula-wrong/` covers 2,874 fixed
+blind formula lanes and 933 conditioned partners. The same picker replay
+is built independently per full V4 fold by
+`scripts.specworld.score_union_formula_wrong`. It binds original acquisition
+roles, complete formula denominators, and the exact output rows used by
+`scripts.specworld.assemble_union_native_features`.
