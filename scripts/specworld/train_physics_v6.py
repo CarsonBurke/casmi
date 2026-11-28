@@ -16,7 +16,7 @@ import torch
 
 from casmi import receipt, usage
 from casmi.checkpoint import save_atomic, to_cpu
-from casmi.cuda_graph import GraphedForward, StaticBatch, use_blocking_sync
+from casmi.cuda_graph import GraphedForward, StaticBatch, use_blocking_sync, use_expandable_segments
 from casmi.forward.model import ForwardConfig
 from casmi.specworld.physics_lattice import LatticePhysics
 from casmi.specworld.training import BucketStep, FitThroughput, compile_objective, training_device
@@ -189,8 +189,9 @@ def fit(args, throughput):
     }
     args.out.mkdir(exist_ok=False, parents=True)
     receipt.write(args.out / "config.json", config)
-    device = training_device()
+    use_expandable_segments()
     use_blocking_sync()
+    device = training_device()
     torch.manual_seed(SEED)
     random.seed(SEED)
     net = model_for(config).to(device).train()
