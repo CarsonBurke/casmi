@@ -1,0 +1,122 @@
+import math
+
+import pytest
+import torch
+
+from casmi.forward.data import MATCH_ABS, MATCH_PPM
+from casmi.specworld.ion_match import SIGMA_ABS, SIGMA_PPM, aggregate_ions
+
+
+def _example(device):
+    mass = torch.tensor(
+        [[[[[100., 98.75, 100.001953125, 100.], [100., 100., 301., 300.995]],
+           [[100., 100., 98.75, 98.75], [100., 100., 301., 300.995]]]]],
+        dtype=torch.float64,
+        device=device,
+    )
+    ion = torch.tensor(
+        [[[[[.2, .1, .3, 0], [.6, .1, 0, .5]],
+           [[.1, .4, .3, .1], [.2, .3, 0, 0]]]]],
+        device=device,
+        requires_grad=True,
+    )
+    isotope = torch.tensor(
+        [[[[[[.8, .2, 0], [.1, .6, .3]], [[.5, .3, .2], [.9, .05, .05]]],
+           [[[.4, .6, 0], [.5, .4, .1]], [[.8, .2, 0], [.6, 0, .4]]]]]],
+        device=device,
+    )
+    shift = torch.tensor([[[0, 1.25, 2.5], [0, .75, 1.25]]], dtype=torch.float64, device=device)
+    mz = torch.tensor([[100., 101.25, 100.00390625, 301., 100., 100., 100., math.nan]], device=device)
+    scan = torch.tensor([[0, 0, 0, 0, 1, 0, 1, -1]], device=device)
+    valid = scan >= 0
+    return mass, ion, isotope, shift, mz, scan, valid
+
+
+def _batched_example(device):
+    """Two bags, three candidates, and 30 interleaved item variants."""
+    gen = torch.Generator().manual_seed(731152)
+    b, k, s, f, v, p, n_iso = 2, 3, 2, 3, 30, 13, 5
+
+    def draw(shape):
+        return torch.rand(shape, generator=gen, dtype=torch.float64)
+
+    mz = 130. + draw((b, p)) * 120.
+    scan = (torch.arange(p)[None] + torch.arange(b)[:, None]) % s
+    valid = draw((b, p)) > .2
+    shift = torch.arange(n_iso)[None, None] * (1.0007 + draw((b, s, 1)) * .003)
+    shape = b, k, s, f, v
+    scan_slot = torch.randint(p // s, shape, generator=gen) * s + torch.arange(s)[None, None, :, None, None]
+    scan_slot = (scan_slot + torch.arange(b)[:, None, None, None, None]) % p
+    isotope_id = torch.randint(n_iso, shape, generator=gen)
+    delta = shift.gather(2, isotope_id.transpose(1, 2).flatten(2)).reshape(b, s, k, f, v).transpose(1, 2)
+    mass = mz.gather(-1, scan_slot.flatten(1)).reshape(shape) - delta + (draw(shape) - .5) * .022
+    ion = draw(shape).float() * (draw(shape) > .2)
+    isotope = draw((b, k, s, f, 2, n_iso)).float().softmax(-1)
+    return mass.to(device), ion.to(device).requires_grad_(), *(t.to(device) for t in (isotope, shift, mz, scan, valid))
+
+
+def _dense_scalar_match(ion_mz, ion_prob, isotope, shift, peak_mz, peak_scan, peak_valid):
+    """Independent exhaustive geometry and direct differentiation of admitted intensities."""
+    _, k, s, _, v = ion_mz.shape
+    theoretical = ion_mz[..., None, None] + shift[:, None, :, None, None, :, None]
+    centroid = peak_mz[:, None, None, None, None, None]
+    scan = peak_scan[:, None, None, None, None, None]
+    valid = peak_valid[:, None, None, None, None, None]
+    same_scan = scan == torch.arange(s)[None, None, :, None, None, None, None]
+    tolerance = (centroid * (MATCH_PPM * 1e-6)).clamp_min(MATCH_ABS)
+    error = (theoretical - centroid).abs()
+    eligible = same_scan & valid & (error <= tolerance)
+    nearest, index = error.masked_fill(~eligible, torch.inf).min(-1, keepdim=True)
+    matches = (ion_prob[..., None, None] > 0) & nearest.isfinite()
+    nearest = nearest.masked_fill(~matches, 0).float()
+    kernel_sigma = (centroid.expand_as(error).gather(-1, index) * SIGMA_PPM).clamp_min(SIGMA_ABS).float()
+    kernel = (-.5 * (nearest / kernel_sigma).square()).exp() / (math.sqrt(2 * math.pi) * kernel_sigma)
+    share = ion_prob[..., None, None] * isotope.index_select(-2, torch.arange(v) % 2)[..., None]
+    share = share.masked_fill(~matches, 0)
+    index, share_peak = index.flatten(2), share.flatten(2)
+    peaks = ion_prob.new_zeros((ion_prob.shape[0], k, peak_mz.shape[-1]))
+    return (
+        peaks.scatter_add(-1, index, share_peak),
+        share.sum((-2, -1)),
+        peaks.scatter_add(-1, index, (share * kernel).flatten(2)),
+    )
+
+
+def _evaluate(inputs, match=aggregate_ions):
+    outputs = match(*inputs)
+    loss = sum(output.square().sum() / (1 if i < 2 else 100_000) for i, output in enumerate(outputs))
+    derivative, = torch.autograd.grad(loss, inputs[1])
+    return *outputs, derivative
+
+
+def test_isotope_scan_matching_and_density():
+    peak, item, density, grads = _evaluate(_example("cpu"))
+    # The midpoint ion goes to the lower centroid (peak 0) despite both eligible
+    # windows, and duplicate centroids keep stable original index precedence.
+    expected_peak = torch.tensor([[[.85, .315, 0, .45, .59, 0, 0, 0]]])
+    torch.testing.assert_close(peak, expected_peak)
+    torch.testing.assert_close(item.sum((-1, -2, -3)), peak.sum(-1))
+    sigma = .0008
+    midpoint_weight = math.exp(-.5 * (.001953125 / sigma) ** 2)
+    expected_density = (expected_peak[0, 0, 0] - .24 + .24 * midpoint_weight) / (math.sqrt(2 * math.pi) * sigma)
+    torch.testing.assert_close(density[0, 0, 0], expected_density)
+    assert (grads[_example("cpu")[1] == 0] == 0).all()
+
+
+def test_batched_isotope_matching_agrees_with_exhaustive_geometry():
+    for result, reference in zip(_evaluate(_batched_example("cpu")),
+                                 _evaluate(_batched_example("cpu"), _dense_scalar_match), strict=True):
+        torch.testing.assert_close(result, reference, rtol=3e-5, atol=3e-6)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("compiled", [
+    False, pytest.param(True, marks=pytest.mark.slow(reason="compiles both forward and backward on CUDA")),
+])
+def test_cuda_matches_reference(compiled):
+    match = torch.compile(aggregate_ions, fullgraph=True, dynamic=True) if compiled else aggregate_ions
+    for fixture in (_example, _batched_example):
+        expected = _evaluate(fixture("cpu"))
+        actual = _evaluate(fixture("cuda"), match)
+        for result, reference in zip(actual, expected, strict=True):
+            torch.testing.assert_close(result.cpu(), reference, rtol=3e-5, atol=3e-6)

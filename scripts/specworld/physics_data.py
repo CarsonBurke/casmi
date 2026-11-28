@@ -17,9 +17,11 @@ import torch
 from casmi import receipt
 from casmi.chem import ELEMENTS, formula_vector, parse_adduct
 from casmi.e2s.kpack import PackedStore, rows_id
+from casmi.forward.data import N_PEAK_FEATURES, peak_features
 from casmi.forward.refit import signed
 from casmi.spectra import LIB_INDEX, SpectrumStore
 from casmi.specworld.contracts import MolBatch, SpecAnalogBatch
+from scripts.forward_v3.peak_features import PeakFeatureSidecar
 from scripts.frag_physics.roster import Inputs, read
 from scripts.path_ion_fit.report import PHYSICAL, exact_identity
 from scripts.path_ion_full.audit import V4_CORPUS, open_audit
@@ -72,6 +74,34 @@ class SignedFit(NamedTuple):
     raw: SpectrumStore
     pairs: dict[str, np.ndarray]
     binding: dict
+    peak_features: NativePeakFeatures
+
+
+@dataclass(frozen=True)
+class NativePeakFeatures:
+    """Signed native features with the packed centroids that index them."""
+
+    sidecar: PeakFeatureSidecar
+    packed_off: np.ndarray
+    packed_mz: np.ndarray
+
+    @classmethod
+    def open(cls, manifest: Path, packed: Path) -> NativePeakFeatures:
+        sidecar = PeakFeatureSidecar.open(manifest.parent, packed)
+        packed_off = np.asarray(np.load(packed / "off.npy", mmap_mode="r", allow_pickle=False))
+        packed_mz = np.asarray(np.load(packed / "mz.npy", mmap_mode="r", allow_pickle=False))
+        return cls(sidecar, packed_off, packed_mz)
+
+    def aligned(self, row: int, mz: np.ndarray) -> np.ndarray | None:
+        if row + 1 >= len(self.sidecar.off):
+            return None
+        lo, hi = self.sidecar.off[row:row + 2]
+        if hi - lo != len(mz):
+            return None
+        packed_lo, packed_hi = self.packed_off[row:row + 2]
+        if not np.array_equal(self.packed_mz[packed_lo:packed_hi], mz):
+            return None
+        return self.sidecar.features[lo:hi]
 
 
 def open_signed_fit() -> SignedFit:
@@ -190,7 +220,8 @@ def open_signed_fit() -> SignedFit:
         "adduct_vocab": receipt.file_digest(RAW / "adducts.txt"),
         "owners": len(members), "scans": len(scans), "rivals": len(candidates),
     }
-    return SignedFit(members, candidates, packed, raw, pairs, binding)
+    return SignedFit(members, candidates, packed, raw, pairs, binding,
+                     NativePeakFeatures.open(feature_path, packed_path))
 
 
 def matched_controls(pairs, scan_member, owners, keys, formulas, raw):
@@ -268,6 +299,7 @@ class PhysicsInputs(NamedTuple):
     scan_delta: torch.Tensor
     scan_charge: torch.Tensor
     native_ce: torch.Tensor
+    peak_features: torch.Tensor | None = None
 
     def to(self, device):
         return self._replace(mol=_move_batch(self.mol, device), frag_counts=self.frag_counts.to(device),
@@ -277,7 +309,9 @@ class PhysicsInputs(NamedTuple):
         return {"spec": _move_batch(self.spec, device),
                 "scan_delta": self.scan_delta.to(device, non_blocking=True),
                 "scan_charge": self.scan_charge.to(device, non_blocking=True),
-                "native_ce": self.native_ce.to(device, non_blocking=True)}
+                "native_ce": self.native_ce.to(device, non_blocking=True),
+                "peak_features": (None if self.peak_features is None else
+                                  self.peak_features.to(device, non_blocking=True))}
 
 
 class FitBatch(NamedTuple):
@@ -285,11 +319,13 @@ class FitBatch(NamedTuple):
     wrong: PhysicsInputs
     rank_valid: torch.Tensor
     wrong_valid: torch.Tensor
+    wrong_rows: torch.Tensor
 
     def to(self, device):
         real = self.real.to(device)
         wrong = self.wrong._replace(mol=real.mol, frag_counts=real.frag_counts, **self.wrong.scan_to(device))
-        return FitBatch(real, wrong, real.mol.cand_valid, self.wrong_valid.to(device, non_blocking=True))
+        return FitBatch(real, wrong, real.mol.cand_valid, self.wrong_valid.to(device, non_blocking=True),
+                        self.wrong_rows.to(device, non_blocking=True))
 
 
 class GraphFragments:
@@ -348,8 +384,10 @@ class GraphFragments:
 class Spectra:
     """Per-acquisition exact m/z, known ramp, and elemental adduct deltas."""
 
-    def __init__(self, store: SpectrumStore):
+    def __init__(self, store: SpectrumStore, native_features: NativePeakFeatures | None = None, capacity: int = 4096):
         self.store = store
+        self.native_features = native_features
+        self.record = lru_cache(maxsize=capacity)(self._record)
         parsed = [parse_adduct(name) for name in store.adducts.names]
         if any(item is None or item.n_mol != 1 for item in parsed):
             raise ValueError("only signed single-molecule adduct vocabularies are supported")
@@ -360,27 +398,39 @@ class Spectra:
         off = self.store.peak_off
         return int((off[rows + 1] - off[rows]).max(initial=0))
 
+    def _record(self, row: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        mass, values = self.store.peaks(row)
+        if not len(mass) or (values < 0).any() or not np.isfinite(values).all() or not values.any():
+            raise ValueError(f"invalid peak weights for signed acquisition {row}")
+        pmz = self.store.precursor_mz[row]
+        if not np.isfinite(mass).all() or (mass <= 0).any() or not np.isfinite(pmz) or pmz <= 0:
+            raise ValueError(f"invalid peak or precursor m/z for signed acquisition {row}")
+        if (mass[1:] < mass[:-1]).any():
+            order = np.argsort(mass, kind="stable")
+            mass, values = mass[order], values[order]
+        weights = np.sqrt(values)
+        features = None if self.native_features is None else self.native_features.aligned(row, mass)
+        if features is None:
+            features = peak_features(mass, values, pmz)
+        return mass, weights / weights.sum(), features
+
     def batch(self, rows, width):
         raw = self.store
         b = len(rows)
         mz = np.zeros((b, width), np.float64)
         intensity = np.zeros((b, width), np.float32)
         valid = np.zeros((b, width), bool)
+        features = np.zeros((b, width, N_PEAK_FEATURES), np.float32)
         for i, row in enumerate(rows):
             if row < 0:
                 continue
-            mass, values = raw.peaks(row)
+            mass, weights, peak_feat = self.record(int(row))
             n = len(mass)
-            if not n or n > width or (values < 0).any() or not np.isfinite(values).all() or not values.any():
-                raise ValueError(f"invalid peak weights for signed acquisition {row}")
-            if not np.isfinite(mass).all() or (mass <= 0).any():
-                raise ValueError(f"invalid peak m/z for signed acquisition {row}")
-            if (mass[1:] < mass[:-1]).any():
-                order = np.argsort(mass, kind="stable")
-                mass, values = mass[order], values[order]
-            weights = np.sqrt(values)
-            intensity[i, :n] = weights / weights.sum()
+            if n > width:
+                raise ValueError(f"peak width {width} cannot hold {n} entries for signed acquisition {row}")
+            intensity[i, :n] = weights
             mz[i, :n], valid[i, :n] = mass, True
+            features[i, :n] = peak_feat
         ids = raw.adduct_id[rows.clip(min=0)]
         if ((ids < 0) & (rows >= 0)).any():
             raise ValueError("signed acquisition lacks a registered adduct")
@@ -400,13 +450,13 @@ class Spectra:
         t = torch.from_numpy
         spec = SpecAnalogBatch(t(mz), t(intensity), t(scan), t(valid), t(adduct[:, None]),
                                t(triplet[:, None]), t(pmz[:, None]), t(np.sign(charge)[:, None]))
-        return spec, t(delta[:, None]), t(charge[:, None]), t(ce[:, None])
+        return spec, t(delta[:, None]), t(charge[:, None]), t(ce[:, None]), t(features)
 
 
 class FitData:
     def __init__(self):
         source = open_signed_fit()
-        self.spectra = Spectra(source.raw)
+        self.spectra = Spectra(source.raw, source.peak_features)
         self.graph = GraphFragments(PackedStore(source.packed))
         self.binding = source.binding
         members = source.members
@@ -464,12 +514,22 @@ class FitData:
                 wrong_valid[i, :n] = np.asarray(list(selected)) != self.keys[donors[i]]
         formula = np.where(valid, 0, -1).astype(np.int64)
         mol, counts = self.graph.batch(rows, formula, valid, caps)
-        wrong = np.where(wrong >= 0, wrong, scans)
-        width = padded("peak", caps.peaks, self.spectra.peak_width(np.r_[scans, wrong]), 16)
-        real = self.spectra.batch(scans, width)
-        null = self.spectra.batch(wrong, width)
+        active = np.flatnonzero(wrong_valid.sum(axis=-1) >= 2)
+        # Use size lanes for controls and avoid an auxiliary pass over every
+        # unchanged scan. All unused lanes carry a masked empty scan.
+        n_wrong = b if caps.atoms and caps.fragments and caps.peaks else min(b, padded("wrong scan", 0, len(active), 2))
+        wrong_rows = np.zeros(n_wrong, np.int64)
+        wrong_rows[:len(active)] = active
+        wrong_scans = np.full(n_wrong, -1, np.int64)
+        wrong_scans[:len(active)] = wrong[active]
+        control_valid = np.zeros((n_wrong, rivals + 1), bool)
+        control_valid[:len(active)] = wrong_valid[active]
+        real_width = padded("peak", caps.peaks, self.spectra.peak_width(scans), 16)
+        wrong_width = padded("peak", caps.peaks, self.spectra.peak_width(wrong[active]), 16)
+        real = self.spectra.batch(scans, real_width)
+        null = self.spectra.batch(wrong_scans, wrong_width)
         return FitBatch(PhysicsInputs(mol, real[0], counts, *real[1:]), PhysicsInputs(mol, null[0], counts, *null[1:]),
-                        mol.cand_valid, torch.from_numpy(wrong_valid))
+                        mol.cand_valid, torch.from_numpy(control_valid), torch.from_numpy(wrong_rows))
 
     def batches(self, batch_size: int, rivals: int, steps: int, caps: Caps = DEFAULT_CAPS):
         """Use a deterministic measured scan per owner visit and physical wrong-spectrum donors."""
@@ -482,12 +542,28 @@ class FitData:
             scan = self.scans[self.scan_starts + offsets]
             offsets = (offsets + 1) % self.scan_counts
             order = rng.permutation(len(self.rows))
-            for left in range(0, len(order) - batch_size + 1, batch_size):
-                ix = order[left:left + batch_size]
-                yield self._batch(ix, scan[ix], rivals, caps)
-                emitted += 1
-                if emitted == steps:
-                    return
+            peak_off = self.spectra.store.peak_off
+            atom_off = self.graph.store.atom_off
+            peak_counts = peak_off[scan + 1] - peak_off[scan]
+            atom_counts = atom_off[self.rows + 1] - atom_off[self.rows]
+            # Pool a bounded shuffled window before batching by approximate
+            # attention cost. This keeps the acquisition mix local to the
+            # owner's shuffle while reducing the number of padded peak tokens.
+            peak_lanes = np.frexp(peak_counts - 1)[1]
+            window_size = 64 * batch_size
+            for start in range(0, len(order), window_size):
+                window = order[start:start + window_size]
+                window = window[np.lexsort((atom_counts[window], peak_lanes[window]))]
+                starts = np.arange(0, len(window), batch_size)
+                # Retain the incomplete batch at the epoch boundary.
+                shuffle = len(starts) - (len(window) % batch_size != 0)
+                starts[:shuffle] = rng.permutation(starts[:shuffle])
+                for left in starts:
+                    ix = window[left:left + batch_size]
+                    yield self._batch(ix, scan[ix], rivals, caps)
+                    emitted += 1
+                    if emitted == steps:
+                        return
 
 
 PANELS = ("w1", "np500-table", "np500-table_perm", "np500-k128", "h1-k128")
@@ -564,8 +640,8 @@ class Panel:
             _, formula[i, :size] = np.unique(fs[cell[i, :size]], return_inverse=True)
         mol, counts = self.graph.batch(rows, formula, cell >= 0, caps)
         width = padded("peak", caps.peaks, self.spectra.peak_width(scans[scans >= 0]), 16)
-        spec, delta, charge, native_ce = self.spectra.batch(scans, width)
-        return PhysicsInputs(mol, spec, counts, delta, charge, native_ce), cell
+        spec, *acquisition = self.spectra.batch(scans, width)
+        return PhysicsInputs(mol, spec, counts, *acquisition), cell
 
 
 def _panel_bags(data, name, inputs, bindings, ledger, archive, release):
@@ -691,4 +767,5 @@ def open_panel(name: str, inputs: Inputs, data: Path = Path("data")) -> Panel:
     if not np.array_equal(counts, rows["scan_count"].to_numpy()) or not rows["forward_v4"].is_finite().all():
         raise ValueError(f"{name}: Forward-v4.0 score coverage changed")
     physical = {file: receipt.file_identity(graph_path.parent / file) for file in PACKED_FILES}
-    return Panel(name, bags, rows, graph, Spectra(raw), cell, mol, scan, physical)
+    spectra = Spectra(raw, NativePeakFeatures.open(sidecar, packed_scan))
+    return Panel(name, bags, rows, graph, spectra, cell, mol, scan, physical)
