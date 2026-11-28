@@ -1,4 +1,4 @@
-"""Does the network of query spectra give seeds for unknown structures? (docs/ideas.md, item 7)
+"""Does the network of query spectra give seeds for unknown structures? (docs/ideas/query-networks.md)
 
 Two spectra of a compound and its analogue share fragments, directly or shifted by the precursor difference.
 Modified cosine (Watrous et al., PNAS 2012) scores both: peaks are sqrt-intensity weighted and unit-normalised,
