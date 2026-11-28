@@ -263,8 +263,10 @@ def _compare_grouped_fragments(device, compile_grouped=False):
     explained = project_peak_credit(*inputs, credit).sum(-1)
 
     grouped = torch.compile(grouped_ion_evidence, fullgraph=True) if compile_grouped else grouped_ion_evidence
-    actual = grouped(*inputs, groups=torch.tensor([[[0, 1, 0, 1, -1]]], device=device),
-                     representatives=torch.tensor([[[0, 1, -1]]], device=device),
+    representatives = torch.tensor([0, 1, 0], device=device)
+    actual = grouped(mass.index_select(-2, representatives), probability,
+                     isotope.index_select(-3, representatives), *observations,
+                     groups=torch.tensor([[[0, 1, 0, 1, -1]]], device=device),
                      measurement=measurement, peak_weight=weight)
     expected = (peak, matched, density, explained)
     for result, ref in zip(actual, expected, strict=True):
