@@ -436,6 +436,62 @@ def test_slot_fill_refills_the_hypothesis_slots_of_the_interleave_by_the_indepen
         assert [k for k in order(out, qid) if k in hyp] == sorted((k for k in order(before, qid) if k in hyp), key=lambda k: a[k])
 
 
+def test_slot_identity_cache_preserves_order_and_written_tautomer_dedup(monkeypatch):
+    from casmi.chem import MetricKeys, metric_key
+
+    raw = pl.DataFrame({
+        "qid": [1, 1, 1, 1, 2],
+        "ik14": ["old", "invalid", "new", "singleton", "other-query"],
+        "smiles": ["O=c1cccc[nH]1", "C(=O)Cl(C)C", "Oc1ccccn1", "CCO", "Oc1ccccn1"],
+        "release": [-2., -1., -1., -3., -1.],
+    })
+    assert metric_key(raw["smiles"][0]) == metric_key(raw["smiles"][2])
+    cold, dropped, report = serve.distinct_rows(raw, workers=1)
+    assert cold["ik14"].to_list() == ["new", "singleton", "other-query"]
+    assert set(dropped["ik14"]) == {"old", "invalid"}
+    assert (report["keyed_rows"], report["keyless"], report["twins"]) == (2, 1, 1)
+
+    def unexpected_keying(smiles):
+        pytest.fail(f"unexpected recomputation of cached keys: {smiles}")
+
+    monkeypatch.setattr(MetricKeys, "column", staticmethod(unexpected_keying))
+    warm, dropped_again, report_again = serve.distinct_rows(raw, workers=1)
+    assert warm.equals(cold)
+    assert dropped_again.sort("ik14").equals(dropped.sort("ik14"))
+    assert report_again | {"seconds": 0} == report | {"seconds": 0}
+
+
+def test_frozen_metric_key_adapter_delegates_only_metric_key(tmp_path, monkeypatch):
+    import sys
+    from pathlib import Path
+
+    from casmi.aligned import frozen_metric_keys
+    from casmi.cache import CACHE
+    from casmi.chem import metric_key, scorer_key
+
+    sentinel = object()
+
+    def frozen_keyed(smiles, key, workers, chunk):
+        assert key is scorer_key
+        return sentinel
+
+    released = SimpleNamespace(keyed=frozen_keyed)
+    source = Path(frozen_metric_keys.__file__).parents[2]
+    shadow = tmp_path / "casmi"
+    shadow.mkdir()
+    (shadow / "__init__.py").write_text("raise AssertionError('imported the frozen cwd')\n")
+    monkeypatch.chdir(tmp_path)
+    with frozen_metric_keys.use_shared_metric_keys(
+        released, metric_key, python=Path(sys.executable), source=source, cache_root=CACHE.parent, scratch=tmp_path,
+    ):
+        assert released.keyed(["CCO"], scorer_key, 1) is sentinel
+        raw = ["Oc1ccccn1", "O=c1cccc[nH]1", "Oc1ccccn1"]
+        keys = released.keyed(raw, metric_key, 1)
+        want = sorted(set(raw))
+        assert keys.rows() == [(smiles, metric_key(smiles)) for smiles in want]
+    assert released.keyed is frozen_keyed
+
+
 @pytest.mark.parametrize("a, b", [("Oc1ccccn1", "O=c1cccc[nH]1"),  # tautomers
                                   ("C[C@H](N)C(=O)O", "C[C@@H](N)C(=O)O"),  # stereoisomers
                                   ("[NH3+]CC(=O)[O-]", "NCC(=O)O"),  # a zwitterion: charges and hydrogens ignored

@@ -453,27 +453,30 @@ def skeleton_text(smiles: str) -> str | None:
     return None if mol is None else str(skeleton_of(mol))
 
 
-def distinct_rows(raw: pl.DataFrame, workers: int) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
+def distinct_rows(raw: pl.DataFrame, workers: int, *,
+                  skeleton: Callable[[str], str | None] = skeleton_text) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
     """`raw` (qid, ik14, smiles, release, ...) as bench v3's lists have it: each query's first row of each
     `casmi.chem.metric_key` in release order, rows without one dropped (the release's issued order,
     `scripts/toys/challenge_safe_placement.py`, which the slot fill's features were fitted on); and the rows dropped
     (qid, ik14). Keys distinct rows apart only where they could meet: the metric key is computed only for rows that
-    share their query's skeleton (`skeleton_text`) with another row (24% of eval-list rows). In memory, with no
-    store: this runs in the kernel."""
-    from casmi.chem import metric_key
+    share their query's skeleton with another row (24% of eval-list rows). A frozen
+    replay can pass its original skeleton function. Missing metric keys are
+    computed on the original spelling and saved in the shared store."""
+    from casmi.eval.candidates import metric_keys
 
     tic = time.monotonic()
-    t = raw.join(keyed(raw["smiles"].drop_nulls().to_list(), skeleton_text, workers).rename({"key": "skeleton"}), on="smiles",
-                 how="left", maintain_order="left")
-    shared = t.filter(pl.col("skeleton").is_not_null() & (pl.len().over("qid", "skeleton") > 1))
-    metric = keyed(shared["smiles"].to_list(), metric_key, workers) if shared.height else pl.DataFrame(
-        schema={"smiles": pl.String, "key": pl.String})
+    t = raw.join(keyed(raw["smiles"].drop_nulls().unique().to_list(), skeleton, workers).rename({"key": "skeleton"}),
+                 on="smiles", how="left", maintain_order="left")
+    shared = t.filter(pl.col("skeleton").is_not_null() & (pl.len().over("qid", "skeleton") > 1))["smiles"]
+    metric = metric_keys(shared.unique().to_list(), workers) if len(shared) else pl.DataFrame(
+        schema={"smiles": pl.String, "key": pl.String},
+    )
     t = t.join(metric, on="smiles", how="left", maintain_order="left").with_columns(
         key=pl.when(pl.len().over("qid", "skeleton") > 1).then("key").otherwise(pl.col("skeleton")))
     kept = (t.drop_nulls("key").sort("qid", "release", descending=[False, True], maintain_order=True)
             .unique(["qid", "key"], keep="first", maintain_order=True))
     dropped = raw.select(KEYS).join(kept.select(KEYS), on=KEYS, how="anti")
-    report = {"rows": raw.height, "keyed_rows": shared.height, "keyed_structures": metric.height,
+    report = {"rows": raw.height, "keyed_rows": len(shared), "keyed_structures": metric.height,
               "keyless": int(t["key"].null_count()), "twins": dropped.height - int(t["key"].null_count()),
               "seconds": time.monotonic() - tic}
     return kept.drop("skeleton", "key"), dropped, report
