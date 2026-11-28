@@ -2,7 +2,7 @@
 date: 2026-11-27
 line: specworld
 arm: gen-v3
-status: running
+status: completed
 result: On 768 locked K16 owners, exact-key reach rose from 0/768 projected with formula alone to 10/768 with all evidence. The full arm reached 5/768 raw, with 5.05% raw and 99.85% projected formula validity and 73.93 ms total per query on the 5090 plus CPU path.
 topics: generation, architecture, training-recipe, writer, eval-protocol
 scratch: data/tmp/specworld_gen_v3_20261127
@@ -134,3 +134,11 @@ CPU job `28488` read all 49,152 frozen draws on the registered 768-owner panel. 
 The full arm averaged 0.74 raw and 15.85 projected distinct valid keys per owner. Raw argmax disconnected 8,632/12,288 draws. Projection abstained on 19 capacity/connectivity cases and had zero timeouts. Across the 452 donor-covered owners, adding donor graphs gained five and lost four projected exact hits relative to the posterior-only arm. It gained zero and lost one raw exact hit. The net one-hit difference gives limited evidence for an incremental donor graph gain on this panel. The full arm's projected latency exceeded the 10 ms target, with 219.58 ms at p95. The fit averaged 179 s per owner pass and the final segment measured 37.91 ms warm wall, 16.50 ms CUDA and 20.60% job-attributed GPU activity over 2,877 shared-card samples. The 70% GPU activity target remained unmet.
 
 The signed report `data/tmp/specworld_gen_v3_20261127/locked-read/development.json` has SHA-256 `ab23949b62f91d32be0bbda8d02aeb124a48280585af4643b17fffe6a024ce0d` and binds the chemistry code and per-owner and per-draw parquets. The read consumed 262.04 CPU-s and peaked at 3.05 GiB anon. The AR control can join `queries.parquet` on owner. The scaffold audit remains a separate dependent read. Outer blind panels and H2 remained sealed for this comparison.
+
+### 2026-11-28: signed scaffold read and merge qualification
+
+Job `28504` resolved the exact packed scaffold reference for all 236,586 fit owners. The full-condition projected lane reached 760 owners with a cyclic scaffold absent from that fit reference. One was an exact-key hit. In the donor-covered subset, two projected exact hits had a cyclic scaffold different from every admitted donor's scaffold. The raw full-condition lane had zero exact hits in either novelty category. The scaffold receipt is `data/tmp/specworld_gen_v3_20261127/locked-scaffolds.json` (SHA-256 `b6e56e8e651f532aceae8e1d5068785a9e42381ad40ba1f3be45df8c570292dc`). It used 24.71 CPU-s and 2.20 GiB peak anon.
+
+The full-condition exact recall was 0.65% raw (95% Wilson interval 0.28–1.51%) and 1.30% projected (0.71–2.38%). The donor graph addition gained 0.13 percentage points over spectrum plus posterior after projection (95% paired interval −0.65 to +0.91 points over 20,000 owner bootstrap draws within the registered atom-count and cycle-rank strata).
+
+The integration rebased after upstream peak-alignment changes. The fit and locked read were made on the earlier source. Replay the frozen checkpoint from historical tree `f60c400c`, where the trunk source SHA-256 matches the fit receipt. The strict source check remains in place on the rebased tree.
