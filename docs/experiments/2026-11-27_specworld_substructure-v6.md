@@ -26,3 +26,7 @@ Reuse 240,400 signed positives, exact 215 MiB CSR and role arrays, and resident 
 Before held scoring, measure the last two windows of eight logged full batches during fit epoch four. Run epochs five and six only if median CE falls by more than .015 or median squared Pearson falls by more than .005. Early stop and the warmup/decay horizon are determined from signed fit data alone.
 
 The frozen held acquisition masks show 154/154 H1 have complete CE missing, versus 338/500 NP500 and 878/2,736 W1. H1 is not an analog-sparse panel overall: 8 median donor slots versus 6 NP500 and 5 W1. Compare H1 with 0–2 donors (31 queries) and 3–8 donors (123) separately. Dropout remains a joint treatment.
+
+Profile 28370 completed 48 signed updates. It took 33.9 s scoped including 24.9 s setup, with 45 captured updates at 28.87 ms wall and 27.24 ms CUDA timeline each under contention. Peak anon was 1.98 GiB and VRAM 4.12 GiB. Full fit GPU timeline should be approximately 137 s for four or 205 s for six at that measured rate, with the shared-card mix as a source of variance. Declare 2.6G host, 4.75 GiB device, four CPUs and a four-minute limit. The encode uses the manifest-bound v5 calibration tape whose candidate and input spectra are byte-identical to v4's. Omit the optional direct channel in v6.
+
+The exact finite-list random-permutation benchmark for the fit's squared Pearson statistic is .1060 on its eligible K≥3 lists. The .03 target asks for substantially less shared direction than ordinary random order.
