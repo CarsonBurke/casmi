@@ -29,6 +29,7 @@ from scripts.compset_align.read import _rhos
 from scripts.specworld.judge_graphs import WLGraphFragments
 from scripts.specworld.physics_data import (
     Caps,
+    FitData,
     GraphFragments,
     Inputs,
     Panel,
@@ -77,10 +78,11 @@ class Generated:
 class JointGraphs(WLGraphFragments):
     """Read native and generated graphs directly from their immutable packs."""
 
-    def __init__(self, native: PackedStore, generated: PackedStore | None):
-        super().__init__(native)
+    def __init__(self, native: PackedStore, generated: PackedStore | None, *, max_cuts: int = 2):
+        super().__init__(native, max_cuts=max_cuts)
         self.offset = len(native.atom_off) - 1
-        self.gen = GraphFragments(generated) if generated is not None else None
+        cut_config = {"max_cuts": max_cuts} if max_cuts != 2 else {}
+        self.gen = GraphFragments(generated, **cut_config) if generated is not None else None
 
     def store_row(self, row: int):
         if row < self.offset:
@@ -118,6 +120,42 @@ def _gen_pack(frame: pl.DataFrame, path: Path) -> Generated:
          "source_rows": receipt.file_digest(path / "source_rows.npy"),
          "graph_files": {p.name: receipt.file_identity(p) for p in sorted(path.glob("*.npy"))}},
     )
+
+
+def _pack_issued(frame: pl.DataFrame, path: Path) -> Generated:
+    """Register the issued drawings once in the existing graph cache."""
+    path = _unsealed(path)
+    drawings = frame["smiles"].unique().sort()
+    if not len(drawings):
+        raise ValueError("no issued generator drawings to pack")
+    if not path.exists():
+        cache = mol_cache()
+        rows = cache.rows(drawings, workers=min(compile_cache.grant(), 4))
+        source = MolStore(cache)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(prefix=".judge-gen-", dir=path.parent) as temporary:
+            dest = Path(temporary) / "packed"
+            pack_store([(source, int(row)) for row in rows], dest, threads=min(compile_cache.grant(), 4))
+            with suppress(FileExistsError):
+                dest.rename(path)
+    index = pl.DataFrame({"smiles": drawings}).with_row_index("row")
+    packed = _gen_pack(frame.join(index, on="smiles", how="left", validate="m:1", maintain_order="left"), path)
+    store = packed.store
+    if (len(store.atom_off) != len(drawings) + 1 or (np.diff(store.atom_off) <= 0).any()
+            or (np.diff(store.frag_off) <= 0).any() or (np.diff(store.formula_off) <= 0).any()):
+        raise ValueError("issued generator drawing lacks a packed graph or fragment formula")
+    formulas = [
+        hill(dict(zip(ELEMENTS, molecule_formula(store, i).tolist(), strict=True))) for i in range(len(drawings))
+    ]
+    registered = packed.rows["row"].to_numpy()
+    if not np.array_equal(np.asarray(formulas)[registered], packed.rows["formula"].to_numpy()):
+        raise ValueError("issued generator formula differs from its packed drawing")
+    return packed
+
+
+def joint_native(max_cuts: int):
+    inputs = Inputs()
+    return {name: open_panel(NATIVE[name], inputs, max_cuts=max_cuts) for name in PANELS}, inputs
 
 
 def _w1_generated() -> Generated:
@@ -225,24 +263,52 @@ def _roles(
 
 def _acquisition(panel: Panel, scans: np.ndarray, caps: Caps):
     """Gather all signed native scans with a contiguous peak sequence per scan."""
-    width = padded("peak", caps.peaks, panel.spectra.peak_width(scans), 16)
-    batch, delta, charge, ce = panel.spectra.batch(scans, width)
-    keep = batch.peak_valid.flatten()
-    n_peaks = int(keep.sum())
-    target = padded("combined peaks", 0, n_peaks, 16)
-    extra = target - n_peaks
+    return _acquisitions(panel.spectra, [scans], caps)
+
+
+def _acquisitions(spectra, groups: list[np.ndarray], caps: Caps):
+    """Pack native scans, retaining scan coordinates and aligned peak features."""
+    if not groups or any(len(group) == 0 for group in groups):
+        raise ValueError("every judge view needs a signed acquisition")
+    scans = np.concatenate(groups)
+    width = padded("peak", caps.peaks, spectra.peak_width(scans), 16)
+    batch, delta, charge, ce, *features = spectra.batch(scans, width)
+    scan_width = max(map(len, groups))
+    offsets = np.r_[0, np.cumsum([len(group) for group in groups])]
+    bounds = [slice(int(lo), int(hi)) for lo, hi in zip(offsets[:-1], offsets[1:], strict=True)]
+    counts = [int(batch.peak_valid[span].sum()) for span in bounds]
+    target = padded("combined peaks", 0, max(counts), 16)
+    peak_valid = torch.arange(target) < torch.tensor(counts)[:, None]
+    grid = torch.arange(scan_width, dtype=torch.int64)[:, None].expand(-1, width)
+    masks = [batch.peak_valid[span].flatten() for span in bounds]
 
     def compact(values: torch.Tensor) -> torch.Tensor:
-        return F.pad(values.flatten()[keep], (0, extra)).unsqueeze(0)
+        rows = []
+        for span, use, count in zip(bounds, masks, counts, strict=True):
+            value = values[span].flatten(0, 1)[use]
+            rows.append(torch.cat((value, value.new_zeros((target - count, *value.shape[1:])))))
+        return torch.stack(rows)
 
-    grid = torch.arange(len(scans), dtype=torch.int64).expand(width, -1).T
+    def by_scan(values: torch.Tensor, fill=0) -> torch.Tensor:
+        rows = []
+        for span in bounds:
+            pad = values.new_full((scan_width - (span.stop - span.start), *values.shape[2:]), fill)
+            rows.append(torch.cat((values[span, 0], pad)))
+        return torch.stack(rows)
+
+    scan_ids = torch.stack([
+        F.pad(grid[:len(group)].flatten()[use], (0, target - count))
+        for group, count, use in zip(groups, counts, masks, strict=True)
+    ])
+    domain = getattr(batch, "scan_domain", None)
     packed = replace(
         batch, peak_mz=compact(batch.peak_mz), peak_intensity=compact(batch.peak_intensity),
-        peak_valid=(torch.arange(target) < n_peaks)[None], peak_scan_id=compact(grid),
-        scan_adduct=batch.scan_adduct.transpose(0, 1), scan_ce=batch.scan_ce.transpose(0, 1),
-        scan_pmz=batch.scan_pmz.transpose(0, 1), scan_polarity=batch.scan_polarity.transpose(0, 1),
+        peak_valid=peak_valid, peak_scan_id=scan_ids,
+        scan_adduct=by_scan(batch.scan_adduct), scan_ce=by_scan(batch.scan_ce, float("nan")),
+        scan_pmz=by_scan(batch.scan_pmz), scan_polarity=by_scan(batch.scan_polarity),
+        **({"scan_domain": by_scan(domain)} if domain is not None else {}),
     )
-    return packed, delta.transpose(0, 1), charge.transpose(0, 1), ce.transpose(0, 1)
+    return packed, by_scan(delta), by_scan(charge), by_scan(ce, float("nan")), *(compact(x) for x in features)
 
 
 def _merge_views(
@@ -273,16 +339,19 @@ def _merge_views(
 
 
 class Held:
-    def __init__(self, panels, queries, roles, shapes, component):
+    def __init__(self, panels, queries, roles, shapes, component, *, device="cuda", signed_slots=False):
         self.panels, self.queries, self.roles, self.shapes = panels, queries, roles, shapes
         self.emit = torch.compile(component, dynamic=True, fullgraph=True)
+        self.encode = torch.compile(component.encode_molecules, dynamic=True, fullgraph=True) if signed_slots else None
+        self.device, self.signed_slots = device, signed_slots
 
     def _physical(self, split: str):
         panel = self.panels[split]
         query, candidates = self.queries[split], self.roles[split]
         packed, budget, caps = self.shapes[split]
-        by_query = candidates.partition_by("qid", as_dict=True)
-        empty = candidates.head(0)
+        slots = candidates.with_row_index("slot_row")
+        by_query = slots.partition_by("qid", as_dict=True)
+        empty = slots.head(0)
         for qid, scan in query.select("qid", "spectra").iter_rows():
             slate = by_query.get((qid,), empty)
             n = len(slate)
@@ -299,23 +368,149 @@ class Held:
             from_db = torch.zeros_like(correct)
             correct[0, :n] = torch.from_numpy(slate["is_true"].to_numpy().copy())
             from_db[0, :n] = torch.from_numpy(slate["from_db"].to_numpy().copy())
-            yield qid, mol, counts, acquisitions, [len(chunk) for chunk in chunks], correct, from_db
+            slot_rows = np.full((1, budget), -1, dtype=np.int64)
+            slot_rows[0, :n] = slate["slot_row"].to_numpy()
+            yield qid, mol, counts, acquisitions, [len(chunk) for chunk in chunks], correct, from_db, slot_rows
 
     def batches(self, split: str, epoch: int):
-        for qid, mol, counts, views, scan_counts, correct, from_db in prefetch(self._physical(split)):
-            first = PhysicsInputs(mol, views[0][0], counts, *views[0][1:]).to("cuda")
-            state, spectrum, phys = self.emit(first)
+        for qid, mol, counts, views, scan_counts, correct, from_db, slots in prefetch(self._physical(split)):
+            first = PhysicsInputs(mol, views[0][0], counts, *views[0][1:]).to(self.device)
+            if self.encode is None or len(views) == 1:
+                state, spectrum, phys = self.emit(first)
+                fragments = None
+            else:
+                state, fragments = self.encode(first)
+                _, spectrum, phys = self.emit(first, state, fragments=fragments)
             if len(views) > 1:
                 reads = [(spectrum, phys)]
-                for spec, delta, charge, ce in views[1:]:
-                    raw = PhysicsInputs(first.mol, spec, first.frag_counts, delta, charge, ce)
-                    loaded = raw._replace(**raw.scan_to("cuda"))
-                    _, spectrum, phys = self.emit(loaded, state)
+                for spec, *scan_features in views[1:]:
+                    raw = PhysicsInputs(first.mol, spec, first.frag_counts, *scan_features)
+                    loaded = raw._replace(**raw.scan_to(self.device))
+                    _, spectrum, phys = self.emit(loaded, state, fragments=fragments)
                     reads.append((spectrum, phys))
                 spectrum, phys = _merge_views(reads, scan_counts)
             static_candidate_bag(state)
-            source = torch.zeros((*correct.shape, 3), device="cuda")
-            yield np.array([qid]), JudgeBatch(state, spectrum, phys, correct.to("cuda"), from_db.to("cuda"), source)
+            from_db = from_db.to(self.device)
+            source = torch.zeros((*correct.shape, 3), device=self.device)
+            if self.signed_slots:
+                source[..., 0] = from_db
+            yield np.array([qid]), JudgeBatch(
+                state, spectrum, phys, correct.to(self.device), from_db, source, slot_rows=slots,
+            )
+
+
+def _slot_tile(queries: pl.DataFrame, rows: list[pl.DataFrame], width: int):
+    shape = len(rows), width
+    graph_rows = np.zeros(shape, dtype=np.int64)
+    formula = np.full(shape, -1, dtype=np.int64)
+    slots = np.full(shape, -1, dtype=np.int64)
+    valid = np.zeros(shape, dtype=bool)
+    exact, from_db, wrong_valid = np.zeros_like(valid), np.zeros_like(valid), np.zeros_like(valid)
+    wrong_keys = queries["wrong_keys"].to_list() if "wrong_keys" in queries.columns else [None] * len(rows)
+    for i, (slate, donor_keys) in enumerate(zip(rows, wrong_keys, strict=True)):
+        n = len(slate)
+        if n > width:
+            raise ValueError("signed slate exceeds the model's joint candidate budget")
+        graph_rows[i, :n] = slate["row"].to_numpy()
+        formula[i, :n] = np.unique(slate["formula"].to_numpy(), return_inverse=True)[1]
+        slots[i, :n] = slate["slot_row"].to_numpy()
+        valid[i, :n] = True
+        exact[i, :n] = slate["is_true"].to_numpy()
+        from_db[i, :n] = slate["from_db"].to_numpy()
+        if donor_keys is not None:
+            wrong_valid[i, :n] = ~np.isin(slate["key"].to_numpy(), donor_keys)
+    return graph_rows, formula, valid, slots, exact, from_db, wrong_valid
+
+
+class JointJudgeData:
+    """Read signed joint slates with the frozen physics v3 graph and scan encoders."""
+
+    def __init__(self, held, graph, spectra, train_queries, train_roles, component, cfg, device):
+        self.held, self.graph, self.spectra, self.device = held, graph, spectra, device
+        self.train_queries = train_queries
+        self.train_roles = {
+            name: rows.with_row_index("slot_row").partition_by("qid", as_dict=True)
+            for name, rows in train_roles.items()
+        }
+        self.encode = torch.compile(component.encode_molecules, dynamic=True, fullgraph=True)
+        self.emit = torch.compile(component, dynamic=True, fullgraph=True)
+        self.caps = Caps(wl_radii=cfg.wl_radii)
+        self.width = cfg.top_k_db + cfg.top_k_gen
+
+    def _view(self, scans, mol, counts):
+        groups = [np.asarray(group, dtype=np.int64) for group in scans]
+        spec, *scan_features = _acquisitions(self.spectra, groups, self.caps)
+        return PhysicsInputs(mol, spec, counts, *scan_features)
+
+    def _physical(self, split: str, epoch: int):
+        queries = self.train_queries[split]
+        if split == "fit":
+            queries = queries[np.random.default_rng(epoch).permutation(len(queries))]
+        for query in queries.iter_slices(4):
+            qids = query["qid"].to_numpy()
+            rows = [self.train_roles[split][(qid,)] for qid in qids]
+            ids, formula, valid, slots, exact, from_db, wrong_valid = _slot_tile(query, rows, self.width)
+            mol, counts = self.graph.batch(ids, formula, valid, self.caps)
+            real = self._view(query["scans"], mol, counts)
+            wrong = self._view(query["wrong_scans"], mol, counts) if split == "fit" else None
+            yield qids, real, wrong, (slots, exact, from_db, wrong_valid)
+
+    def batches(self, split: str, epoch: int):
+        if split in PANELS:
+            yield from self.held.batches(split, epoch)
+            return
+        for qids, real, wrong, (slots, exact, from_db, wrong_valid) in prefetch(self._physical(split, epoch)):
+            real = real.to(self.device)
+            with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+                if wrong is None:
+                    state, spec, physics = self.emit(real)
+                    wrong_spec = wrong_physics = wrong_mask = None
+                else:
+                    control = wrong._replace(mol=real.mol, frag_counts=real.frag_counts, **wrong.scan_to(self.device))
+                    state, fragments = self.encode(real)
+                    _, spec, physics = self.emit(real, state, fragments=fragments)
+                    _, wrong_spec, wrong_physics = self.emit(control, state, fragments=fragments)
+                    wrong_mask = torch.from_numpy(wrong_valid).to(self.device)
+            from_db = torch.from_numpy(from_db).to(self.device)
+            source = torch.zeros((*from_db.shape, 3), device=self.device)
+            source[..., 0] = from_db
+            yield qids, JudgeBatch(
+                state, spec, physics, torch.from_numpy(exact).to(self.device), from_db, source,
+                wrong_spec, wrong_physics, wrong_mask, slots,
+            )
+
+
+def open_judge_data(plan: Plan, cfg, device) -> JointJudgeData:
+    """Open only the signed physics release, selected queries and packed draws."""
+    inputs = plan.upstream_inputs
+    source = _read(inputs["physics_checkpoint"].with_name("fit.json"))
+    if source.get("format") != "casmi-specworld-physics-v3":
+        raise ValueError("signed joint judge requires HybridFragPhysics v3")
+    fit = FitData(max_cuts=source["max_cuts"])
+    physical_cfg, emit, _ = open_component(
+        inputs["physics_checkpoint"], device, fit_binding=fit.binding, held_report=inputs["physics_held_report"],
+    )
+    if cfg != physical_cfg:
+        raise ValueError("Judge and signed physics configuration differ")
+    store = PackedStore(inputs["generated_pack_header"].parent)
+    native, _ = joint_native(emit.max_cuts)
+    queries = {name: pl.read_parquet(split.queries).sort("qid") for name, split in plan.splits.items()}
+    roles = {name: pl.read_parquet(split.candidates).sort("qid", "slot") for name, split in plan.splits.items()}
+    shapes = {
+        name: (
+            JointGraphs(panel.graph.store, None if name == "h1-k128" else store, max_cuts=emit.max_cuts),
+            cfg.top_k_db + (0 if name == "h1-k128" else cfg.top_k_gen),
+            Caps(wl_radii=cfg.wl_radii),
+        )
+        for name, panel in native.items()
+    }
+    held = Held(native, queries, roles, shapes, emit, device=device, signed_slots=True)
+    graph = JointGraphs(fit.graph.store, store, max_cuts=emit.max_cuts)
+    train_splits = ("fit", "source-calibration")
+    return JointJudgeData(
+        held, graph, fit.spectra, {name: queries[name] for name in train_splits},
+        {name: roles[name] for name in train_splits}, emit, cfg, device,
+    )
 
 
 def held_inputs(args, cfg):
