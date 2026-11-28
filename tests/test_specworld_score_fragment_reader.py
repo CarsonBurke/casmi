@@ -10,7 +10,7 @@ import torch
 
 from casmi import receipt
 from casmi.chem import formula_vector
-from casmi.spectra import AdductVocab, MAX_CE_VALUES
+from casmi.spectra import MAX_CE_VALUES, AdductVocab
 from scripts.specworld.read_fragment_reader import _release, stage_positions
 from scripts.specworld.score_fragment_reader import CHECKPOINT_FORMAT, _scan_bank, admitted_checkpoint
 

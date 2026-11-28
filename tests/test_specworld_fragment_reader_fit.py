@@ -1,7 +1,9 @@
+import json
 from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from test_e2s_kpack import packed, ragged_of, setup  # noqa: F401
 from test_forward import _shape
 
@@ -9,7 +11,15 @@ from casmi.chem import ELEMENTS
 from casmi.e2s.kpack import PackedSpectra
 from casmi.forward.data import N_PEAK_FEATURES
 from scripts.specworld.profile_fragment_reader import ProfileShape
-from scripts.specworld.train_fragment_reader import OWNERS, WIDTH, Feed, auditions, pack_owners, plateau_roles
+from scripts.specworld.train_fragment_reader import (
+    OWNERS,
+    WIDTH,
+    Feed,
+    auditions,
+    pack_owners,
+    plateau_roles,
+    require_live_profile,
+)
 
 
 def test_quarter_plateau_reserves_complete_components():
@@ -36,6 +46,20 @@ def test_quarter_auditions_rotate_and_deduplicate_source_keys():
 def test_quarter_batches_keep_oversized_owner_whole():
     cost = np.array([[3, 1], [2, 3], [1, 4], [8, 3], [1, 1], [3, 3]])
     np.testing.assert_array_equal(pack_owners(cost, np.array([5, 5])), [2, 3, 4, 6])
+
+
+def test_quarter_admission_requires_bound_busy_and_epoch_speed(tmp_path):
+    path = tmp_path / "profile.json"
+    report = {"fit_manifest": {"id": 1}, "profile": True, "plan": {"steps": 4800},
+              "warm": {"warm_wall_ms_per_step": 30., "warm_gpu_busy_pct": 74.}}
+    path.write_text(json.dumps(report))
+    require_live_profile(path, {"id": 1})
+    with pytest.raises(ValueError, match="another drawing"):
+        require_live_profile(path, {"id": 2})
+    report["warm"]["warm_gpu_busy_pct"] = 69.
+    path.write_text(json.dumps(report))
+    with pytest.raises(RuntimeError, match="69.0% warm GPU"):
+        require_live_profile(path, {"id": 1})
 
 
 def test_quarter_collation_keeps_all_right_scans_and_masks_exact_donor(packed):  # noqa: F811

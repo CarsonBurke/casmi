@@ -116,3 +116,24 @@ The floor is one exact key rank per registered competitive bag and
 the signed right/wrong comparison for every NP500 guard query.
 Forecast 3–15 CPU-s and under 1.5 GiB anon. Reserve two CPUs, a
 2.5G cap and 40 s admitted wall.
+
+### Drawing bank receipt
+
+Two available CPU slots admitted job 29375 with its existing 6G cap.
+It staged 615,876 distinct exact three-cut drawings for all 60,941
+owners and 570,755 owner/negative cells. It reused 50,234 proposal
+drawings from the native V4 store and recovered exact three-cut
+geometry for 5,014 proposals that exceeded cached support. The
+17.63 GiB pack contains 432,556,218 fragment records and cost 545.90
+CPU-s and 3.02 GiB peak anon.
+[Drawing bank manifest](../../data/tmp/specreader_frag_quarter_20261128/drawings/manifest.json).
+
+An epoch descriptor census from these drawing offsets and signed
+peak counts packed 4,827 owner steps. It assigned 4,335 common
+tiles with a median 16 owners and 492 heavy tiles including 112
+split tails. The 182.52 s scaled budget implies 37.81 ms per step
+including host staging on that schedule. GPU qualification is pending.
+
+The focused engineering suite passed all 20 cases. Acquisition
+and locked held preparation remain in host admission. The final
+CPU read is job 29395 and depends on held scoring.

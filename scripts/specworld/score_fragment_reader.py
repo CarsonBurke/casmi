@@ -22,8 +22,18 @@ from casmi.batchring import BatchRing
 from casmi.chem import ELEMENT_INDEX, ELEMENTS
 from casmi.compile_cache import grant
 from casmi.cuda_graph import GraphedForward, StaticBatch, compiled
-from casmi.e2s.kpack import COSTS, Costs, PackedSpectra, PackedStore, RaggedCollator, RaggedShape
-from casmi.e2s.kpack import _copy_rows, append_records, pack_instances, pack_store
+from casmi.e2s.kpack import (
+    COSTS,
+    Costs,
+    PackedSpectra,
+    PackedStore,
+    RaggedCollator,
+    RaggedShape,
+    _copy_rows,
+    append_records,
+    pack_instances,
+    pack_store,
+)
 from casmi.forward.data import N_PEAK_FEATURES
 from casmi.forward.resident_data import SpectrumRows
 from casmi.molstore import MAX_FRAGMENTS, MAX_K, _columns, record_from_graph
