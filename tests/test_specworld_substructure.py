@@ -48,3 +48,44 @@ def test_analog_bce_is_masked_and_supervises_spectrum():
     assert model.prior[0].weight.grad is None
     assert model.peak_proj.weight.grad.abs().sum() > 0
     assert model.donor_structure.weight.grad.abs().sum() > 0
+
+
+def test_alignment_weights_distinguish_own_donor_fingerprints():
+    from dataclasses import replace
+
+    cfg = SpecWorldConfig(d_model=32, n_heads=4, spec_layers=1, d_slot=8, dropout=0.)
+    model = SubstructureTrunk(cfg, n_adducts=2, bits=8, aligned_donors=True)
+    spec = SpecAnalogBatch(
+        torch.tensor([[40., 72.]]), torch.ones(1, 2), torch.zeros(1, 2, dtype=torch.long),
+        torch.ones(1, 2, dtype=torch.bool), torch.zeros(1, 1, dtype=torch.long), torch.full((1, 1, 3), 20.),
+        torch.full((1, 1), 100.), torch.ones(1, 1, dtype=torch.long),
+        torch.tensor([[[40., 72.], [51., 62.]]]), torch.ones(1, 2, 2),
+        torch.full((1, 2), 100.), torch.tensor([[True, True]]),
+        analog_adduct=torch.zeros(1, 2, dtype=torch.long),
+    )
+    formula = torch.ones(1, len(ELEMENTS))
+    donor = torch.ones(1, 2, 8)
+    donor[:, 0] = 0
+    state, _, residual = model(spec, formula, donor)
+    torch.testing.assert_close(state.analog_support, torch.tensor([[1., 0.]]))
+    _, _, permuted = model(spec, formula, donor.flip(1))
+    assert not torch.allclose(residual, permuted)
+    _, same = model.bit_logits(replace(state, analog_support=None), spec, formula, donor)
+    _, other = model.bit_logits(replace(state, analog_support=None), spec, formula, donor.flip(1))
+    torch.testing.assert_close(same, other)
+
+
+def test_formula_geometry_uses_the_same_projection_on_fixed_and_whole():
+    from casmi.chem import MORGAN_BITS
+    from scripts.specworld.evaluate_substructure_v2 import formula_geometry
+
+    rng = np.random.default_rng(0)
+    bits = (rng.uniform(size=(40, MORGAN_BITS)) > .975).astype(np.uint8)
+    packed = np.packbits(bits, axis=1).view(np.uint64)
+    w = rng.normal(size=(5, MORGAN_BITS))
+    actual, raw = formula_geometry(packed, None, w)
+    fixed, _ = formula_geometry(packed, packed[[8, 13, 15, 37]], w)
+    np.testing.assert_allclose(raw, bits @ w.T, atol=1e-10)
+    np.testing.assert_allclose(actual.mean(0), 0, atol=1e-10)
+    np.testing.assert_allclose((bits.sum(1) - bits.sum(1).mean()) @ actual, 0, atol=1e-10)
+    np.testing.assert_allclose(fixed, actual[[8, 13, 15, 37]], atol=1e-10)
