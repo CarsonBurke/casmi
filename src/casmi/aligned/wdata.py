@@ -839,6 +839,14 @@ def bucket_of(length: np.ndarray, buckets: tuple[Bucket, ...]) -> np.ndarray:
     return np.searchsorted(np.array([b.length for b in buckets]), length, side="left")
 
 
+def measured_neutral_mass(adduct: np.ndarray, pmz: np.ndarray, lines: np.ndarray) -> np.ndarray:
+    """Use the same precursor-only mass calculation as the native blind FormulaHead."""
+    valid = adduct >= 0
+    offset, scale = np.moveaxis(lines[adduct.clip(0, len(lines) - 1)], -1, 0)
+    neutral = np.maximum((pmz.astype(np.float64) - offset) / np.maximum(scale, .1), 0.)
+    return np.where(valid, neutral, 0.).sum(-1) / np.maximum(valid.sum(-1), 1)
+
+
 def spectra_counts(pack: WriterPack) -> np.ndarray:
     """P(a query has k spectra), k = 0.., from the evaluation queries."""
     n = pack.queries.filter(set="eval")["spectra"].list.len().to_numpy()
@@ -895,6 +903,91 @@ def query_buckets(m_sp: np.ndarray, sp_off: np.ndarray, canonical: np.ndarray, m
     per_mol = np.zeros((len(mols), len(buckets) + 1))
     np.add.at(per_mol, (owner, b), p)
     return sum(0.5 * per_mol[g].mean(0) for g in groups)[: len(buckets)]
+
+
+class OwnerEpoch:
+    """Random-access measured-owner order for fixed Writer batch shapes.
+
+    A molecule keeps the bucket of its first spelling when it fits. Molecules
+    whose first spelling is too long fall back to their shortest fitting bucket.
+    Each epoch shuffles the bucket batches and the owners within each bucket.
+    Tail padding and the heavy-bucket floor cycle through the shuffled owners.
+    """
+
+    def __init__(self, m_sp: np.ndarray, sp_off: np.ndarray, canonical: np.ndarray, mols: np.ndarray,
+                 buckets: tuple[Bucket, ...], seed: int, min_bucket2_p: float):
+        first = m_sp[mols]
+        size = m_sp[mols + 1] - first
+        starts = np.cumsum(size) - size
+        index = np.repeat(np.arange(len(mols)), size)
+        spellings = np.arange(len(index)) + (first - starts)[index]
+        by_spelling = bucket_of(sp_off[spellings + 1] - sp_off[spellings], buckets)
+        shortest = np.full(len(mols), len(buckets))
+        np.minimum.at(shortest, index, by_spelling)
+        home = shortest.copy()
+        has_spelling = size > 0
+        home[has_spelling] = by_spelling[starts[has_spelling]]
+        home = np.where(home < len(buckets), home, shortest)
+
+        admitted = (by_spelling == home[index]) & (by_spelling < len(buckets))
+        counts = np.bincount(index[admitted], minlength=len(mols))
+        self.spellings = spellings[admitted]
+        self.offsets = np.r_[0, np.cumsum(counts)]
+        supported = np.flatnonzero(counts)
+        self.canonical = np.zeros(len(mols), dtype=bool)
+        self.canonical[supported] = (canonical[mols[supported]]
+                                     & (self.spellings[self.offsets[supported]] == first[supported]))
+        self.rows = tuple(np.flatnonzero(home == b) for b in range(len(buckets)))
+        self.owners_per_bucket = tuple(map(len, self.rows))
+        self.owners = len(supported)
+        self.unsupported_owners = len(mols) - self.owners
+        if not self.owners:
+            raise ValueError("the measured owner roster has no spelling in the Writer buckets")
+        self.seed = seed
+        self.batch_sizes = np.array([bucket.queries for bucket in buckets])
+        if not (self.batch_sizes > 0).all():
+            raise ValueError("owner epochs require measured rows in every batch shape")
+        n_batches = (np.asarray(self.owners_per_bucket) + self.batch_sizes - 1) // self.batch_sizes
+        if min_bucket2_p and len(buckets) >= 3 and n_batches[2]:
+            other = int(n_batches.sum() - n_batches[2])
+            if other:
+                target = int(other * min_bucket2_p / (1 - min_bucket2_p))
+                target += target / (other + target) < min_bucket2_p
+                n_batches[2] = max(n_batches[2], target)
+        self.bucket_steps = tuple(map(int, n_batches))
+        self.steps = sum(self.bucket_steps)
+        self.visits = int(n_batches @ self.batch_sizes)
+        self._geometry = np.repeat(np.arange(len(buckets)), n_batches)
+        self._epoch = -1
+
+    def _buckets(self, epoch: int) -> np.ndarray:
+        return np.random.default_rng([self.seed, 2, epoch]).permutation(self._geometry)
+
+    def visits_before(self, step: int) -> int:
+        """Measured row visits before this absolute batch cursor, including repeated owners."""
+        epoch, within = divmod(step, self.steps)
+        return epoch * self.visits + int(self.batch_sizes[self._buckets(epoch)[:within]].sum())
+
+    def batch(self, step: int, rng: np.random.Generator) -> tuple[int, np.ndarray, np.ndarray]:
+        epoch, within = divmod(step, self.steps)
+        if epoch != self._epoch:
+            self._epoch = epoch
+            self._schedule = self._buckets(epoch)
+            self._local = np.empty(self.steps, dtype=np.int64)
+            self._owners = tuple(np.random.default_rng([self.seed, 2, epoch, b + 1]).permutation(rows)
+                                 for b, rows in enumerate(self.rows))
+            for b, count in enumerate(self.bucket_steps):
+                self._local[self._schedule == b] = np.arange(count)
+        b = int(self._schedule[within])
+        width = int(self.batch_sizes[b])
+        lo = int(self._local[within]) * width
+        owners = self._owners[b]
+        selected = owners[np.arange(lo, lo + width) % len(owners)]
+        first = self.offsets[selected]
+        count = self.offsets[selected + 1] - first
+        draw = rng.integers(count)
+        draw[self.canonical[selected] & (rng.random(width) < 0.5)] = 0
+        return b, selected, self.spellings[first + draw]
 
 
 class _BatchPrefetcher:
@@ -1161,7 +1254,9 @@ class Batches(torch.utils.data.IterableDataset):
     the focus rows of its bucket with that bucket's probability (`focus_shares`: `focus_share` in the bucket that
     needs the most, less in the others, so each focus row expects the same draws; `focus_rows`). Under a `holdout`
     (`casmi.aligned.holdout`) the pack is its held-out view: no query, template, prior row or synthesised spectrum of
-    a held-out structure is drawn; a relaxed hold-out admits only the store it binds (`holdout.bound_store`)."""
+    a held-out structure is drawn; a relaxed hold-out admits only the store it binds (`holdout.bound_store`).
+    With `owner_epochs`, the measured half uses `OwnerEpoch` for complete passes and its count mix comes from
+    admitted training scans. Synthetic and formula-only rows keep their independent draws."""
 
     def __init__(self, path, config: WriterConfig, buckets: tuple[Bucket, ...] = BUCKETS, seed: int = 0,
                  synth: Path | None = None, np_share: float = 0.0, start: int = 0, holdout: Path | None = None,
@@ -1169,7 +1264,8 @@ class Batches(torch.utils.data.IterableDataset):
                  parents: ParentFit | None = None, synth_analog: Path | None = None,
                  public_templates: bool = False, ce_drop_p: float = 0.0,
                  min_bucket2_p: float = 0.0, single_scan_p: float = 0.0, aug_rate: float = 0.5,
-                 all_measured_context: bool = False):
+                 all_measured_context: bool = False, owner_epochs: bool = False,
+                 analog_adduct_lines: np.ndarray | None = None):
         if all_measured_context and (synth is not None or parents is not None or not config.context):
             raise ValueError("full measured analog context requires measured-only native writer batches")
         if (synth is None) != all(b.synth == 0 for b in buckets):
@@ -1183,6 +1279,8 @@ class Batches(torch.utils.data.IterableDataset):
         if parents is not None and (config.context != SLOTS or not config.lossless or holdout is not None
                                     or np_share or any(b.synth or b.alone for b in buckets)):
             raise ValueError("paired parent batches use the sealed lossless measured cohort only")
+        if owner_epochs and parents is not None:
+            raise ValueError("owner epochs use the pack's measured training role")
         self.path, self.config, self.buckets, self.seed, self.synth = path, config, buckets, seed, synth
         self.np_share, self.start, self.holdout = np_share, start, holdout
         self.focus, self.focus_share = focus, focus_share
@@ -1195,6 +1293,9 @@ class Batches(torch.utils.data.IterableDataset):
         self.aug_rate = float(aug_rate)
         self.parents = parents
         self.all_measured_context = all_measured_context
+        self.owner_epochs = owner_epochs
+        self.analog_adduct_lines = analog_adduct_lines
+        self.owner_epoch = None
         bound_store(holdout, synth)
         self._ready = False
 
@@ -1202,8 +1303,22 @@ class Batches(torch.utils.data.IterableDataset):
         """What a worker is sent: the arguments, not the arrays a process prepares for itself."""
         keep = ("path", "config", "buckets", "seed", "synth", "np_share", "start", "holdout", "focus",
                 "focus_share", "analog_store", "synth_analog", "public_templates", "ce_drop_p",
-                "min_bucket2_p", "single_scan_p", "aug_rate", "parents", "all_measured_context")
-        return {k: self.__dict__[k] for k in keep} | {"_ready": False}
+                "min_bucket2_p", "single_scan_p", "aug_rate", "parents", "all_measured_context", "owner_epochs",
+                "analog_adduct_lines")
+        return {k: self.__dict__[k] for k in keep} | {"_ready": False, "owner_epoch": None}
+
+    def prepare_owner_epoch(self, pack: WriterPack | None = None, mols: np.ndarray | None = None) -> OwnerEpoch:
+        """Read the measured roster and static schedule without preparing synthetic loaders."""
+        if not self.owner_epochs:
+            raise ValueError("the writer batch stream does not use owner epochs")
+        if self.owner_epoch is None:
+            if pack is None:
+                pack = WriterPack(self.path, self.holdout)
+            if mols is None:
+                mols, _ = pack.train_spectra()
+            self.owner_epoch = OwnerEpoch(pack.m_sp, pack.sp_off, pack.molecules["canonical"].to_numpy(),
+                                          mols, self.buckets, self.seed, self.min_bucket2_p)
+        return self.owner_epoch
 
     def _prepare(self) -> None:
         """The pack's arrays, once a process (a worker's first batch)."""
@@ -1215,7 +1330,7 @@ class Batches(torch.utils.data.IterableDataset):
             self.mols, self.off = pack.train_spectra()
             self.rows = pack.train_rows
             counts = (np.bincount(np.minimum(np.diff(self.off), c.spectra), minlength=c.spectra + 1)
-                      if self.measured_prior else spectra_counts(pack)[: c.spectra + 1])
+                      if self.measured_prior or self.owner_epochs else spectra_counts(pack)[: c.spectra + 1])
         else:
             self.mols, self.off, self.rows = self.parent_arrays.mols, self.parent_arrays.scan_off, self.parent_arrays.scans
             counts = np.bincount(np.minimum(np.diff(self.off), c.spectra), minlength=c.spectra + 1)
@@ -1276,19 +1391,24 @@ class Batches(torch.utils.data.IterableDataset):
             assert self.synth_source.has[focus].all(), "a focus row without synthesised spectra under the pack's hold-out"
             self.synth_focus = [np.intersect1d(rows, focus) for rows in self.synth_rows]
         assert not (needs_prior and self.np_share) or all(len(rows) for rows in self.prior_np), "a bucket without a natural product"
-        self.query_p = query_buckets(self.m_sp, self.sp_off, self.canonical, self.mols, self.groups, self.buckets)
-        share = self.query_p / np.array([b.queries for b in self.buckets])
-        if (self.parent_arrays is not None or self.measured_prior) and not (share > 0).any():
-            raise ValueError("the guarded parent fit has no queries within the writer length buckets")
-        self.bucket_p = share / share.sum()
-        if (self.min_bucket2_p > 0.0 and len(self.bucket_p) >= 3
-                and self.query_p[2] > 0.0 and self.bucket_p[2] < self.min_bucket2_p):
-            # Floor Bucket-2 (>=550 Da heavy NPs) & Bucket-1 exposure without starving Bucket-0
-            p2 = float(self.min_bucket2_p)
-            p1 = max(float(self.bucket_p[1]), min(0.25, 1.0 - p2 - 0.50))
-            p0 = max(0.05, 1.0 - p1 - p2)
-            bp = np.array([p0, p1, p2], dtype=np.float64)
-            self.bucket_p = bp / bp.sum()
+        if not self.owner_epochs or self.measured_prior:
+            self.query_p = query_buckets(self.m_sp, self.sp_off, self.canonical, self.mols, self.groups, self.buckets)
+        if self.owner_epochs:
+            epoch = self.prepare_owner_epoch(pack, self.mols)
+            self.bucket_p = np.asarray(epoch.bucket_steps) / epoch.steps
+        else:
+            share = self.query_p / np.array([b.queries for b in self.buckets])
+            if (self.parent_arrays is not None or self.measured_prior) and not (share > 0).any():
+                raise ValueError("the guarded parent fit has no queries within the writer length buckets")
+            self.bucket_p = share / share.sum()
+            if (self.min_bucket2_p > 0.0 and len(self.bucket_p) >= 3
+                    and self.query_p[2] > 0.0 and self.bucket_p[2] < self.min_bucket2_p):
+                # Floor Bucket-2 (>=550 Da heavy NPs) & Bucket-1 exposure without starving Bucket-0
+                p2 = float(self.min_bucket2_p)
+                p1 = max(float(self.bucket_p[1]), min(0.25, 1.0 - p2 - 0.50))
+                p0 = max(0.05, 1.0 - p1 - p2)
+                bp = np.array([p0, p1, p2], dtype=np.float64)
+                self.bucket_p = bp / bp.sum()
         if self.synth is not None:
             n_focus = np.array([len(rows) for rows in self.synth_focus])
             self.focus_p = focus_shares(self.focus_share, self.bucket_p, np.array([b.synth for b in self.buckets]), n_focus)
@@ -1318,12 +1438,15 @@ class Batches(torch.utils.data.IterableDataset):
             self._prepare()
         c, pack = self.config, self.pack
         rng = {name: np.random.default_rng([self.seed, 0, n, i]) for i, name in enumerate(STREAMS)}
-        b = int(rng["bucket"].choice(len(self.buckets), p=self.bucket_p))
+        q = rng["queries"]
+        if self.owner_epoch is not None:
+            b, js, spellings = self.owner_epoch.batch(n, q)
+        else:
+            b = int(rng["bucket"].choice(len(self.buckets), p=self.bucket_p))
+            js, spellings = self._queries(q, b, self.buckets[b].queries)
         bucket = self.buckets[b]
         buf, v = self.shapes[b].empty(self.pad)
-        q = rng["queries"]
         aug = rng["aug"]
-        js, spellings = self._queries(q, b, bucket.queries)
         q_chosen = []
         for j in js:
             own = self.rows[self.off[j]:self.off[j + 1]]
@@ -1369,6 +1492,8 @@ class Batches(torch.utils.data.IterableDataset):
             q_act = bucket.queries if self.all_measured_context else bucket.queries // 2
             self._prefetch.prefetch_train_nb(self.mols[js[:q_act]])
             q_an_plan: list[tuple[int, float, np.ndarray, np.ndarray]] = []
+            masses = (measured_neutral_mass(v["s_adduct"][:q_act], v["s_pmz"][:q_act], self.analog_adduct_lines)
+                      if self.analog_adduct_lines is not None else an.m_mass[self.mols[js[:q_act]]])
             for i in range(q_act):
                 mol = int(self.mols[js[i]])
                 k_draw = int(ctx_rng.integers(1, c.context + 1))
@@ -1392,7 +1517,7 @@ class Batches(torch.utils.data.IterableDataset):
                         break
                 # Backfill with clean distractors (20% per-slot distractor swap: half uniform, half near-mass +-30 Da
                 # hard negatives so the reliability gate learns to reject near-mass false-positive analogs)
-                q_mass = float(an.m_mass[mol])
+                q_mass = float(masses[i])
                 sel_m = np.full(k_draw, -1, np.int64)
                 sel_s = np.zeros((k_draw, 2), np.float32)
                 for r_i in range(k_draw):
@@ -1430,6 +1555,9 @@ class Batches(torch.utils.data.IterableDataset):
                 la = v["c_tok"].shape[2]
                 q_act = bucket.queries // 2
                 s_act = bucket.synth // 4
+                masses = (measured_neutral_mass(v["s_adduct"][at:at + s_act], v["s_pmz"][at:at + s_act],
+                                                self.analog_adduct_lines)
+                          if self.analog_adduct_lines is not None else None)
 
                 def _draw_clean_distractor(r_prior: int, q_mass: float) -> int:
                     if ctx_rng.random() < 0.50:
@@ -1454,7 +1582,8 @@ class Batches(torch.utils.data.IterableDataset):
                     ctx_i = q_act + j_s
                     v["c_idx"][ctx_i] = ev_i
                     r = s_plan[j_s][0]
-                    q_mass = float(pack.prior_formula[r].astype(np.float64) @ self.el_mass)
+                    q_mass = float(masses[j_s] if masses is not None else
+                                   pack.prior_formula[r].astype(np.float64) @ self.el_mass)
                     if san is None:
                         k_draw = int(ctx_rng.integers(1, min(3, c.context + 1)))
                         sel_m = np.full(k_draw, -1, np.int64)
@@ -1735,7 +1864,8 @@ class Lists(torch.utils.data.IterableDataset):
 
 def query_batches(pack: WriterPack, config: WriterConfig, spectra: list[np.ndarray], mols: np.ndarray,
                   buckets: tuple[Bucket, ...] = BUCKETS, *,
-                  analogs: tuple[AnalogStore, list[tuple[np.ndarray, np.ndarray]]] | None = None) -> list[tuple[int, torch.Tensor, np.ndarray]]:
+                  analogs: tuple[AnalogStore, list[tuple[np.ndarray, np.ndarray]]] | None = None,
+                  analog_adduct_lines: np.ndarray | None = None) -> list[tuple[int, torch.Tensor, np.ndarray]]:
     """Read batches (bucket index, buffer, the queries' positions in the input) of queries given as pack spectrum
     rows and a pack molecule each, the target a molecule's first spelling (its canonical one, where it has one). A query's first `config.spectra` spectra
     are read. Row i of a batch's formula-only half is its query half's row i without the spectra. Queries without a
@@ -1772,7 +1902,8 @@ def query_batches(pack: WriterPack, config: WriterConfig, spectra: list[np.ndarr
                 if config.context > 0 and analogs is not None:
                     an_store, an_list = analogs
                     nb_m, nb_s = an_list[int(n)]
-                    q_mass = float(m_formula[mols[n]].astype(np.float64) @ el_mass)
+                    q_mass = float(m_formula[mols[n]].astype(np.float64) @ el_mass if analog_adduct_lines is None else
+                                   measured_neutral_mass(v["s_adduct"][i], v["s_pmz"][i], analog_adduct_lines))
                     fill_analog_slots(v, i, i, q_mass, nb_m, nb_s, m_sp, sp_off, pack.sp_tok, m_formula, an_store)
             out.append((b, torch.from_numpy(buf), part))
     return out
