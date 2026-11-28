@@ -100,3 +100,30 @@ draws/s before sorting and heavier z_np profiles. Use 3.25 GiB host
 and 5.25 GiB VRAM above the observed 2.5/4.7 GiB peaks, four CPUs,
 and an eight-minute cap. CPU issuance uses the separately registered
 successive-prefix exact frontier.
+
+Job 29481 waited 0.032 s and completed the full grouped-width decode in
+167.925 s. Prepare/max-decode wall was 12.72/69.87 s on W1 and
+1.28/44.56 s on z_np. The grouped/native width-32 ABBA read took
+3.77/4.16/4.13/5.75 s per 8,192 warm draws. The grouping comparisons
+change sign by order, so the timing evidence for grouping alone remains
+inconclusive. Peak anonymous host usage was 2.3 GiB and process VRAM
+was 5.2 GiB. The signed decode artifact covers all 410 W1 C3 queries
+and all 204 z_np queries (203 with active routes). Width-32 charging for
+the 64/128/256/512 requested prefix sizes is 128/160/256/512 attempts.
+
+CPU issuance 29494 waited 9.367 s. W1’s first three frontiers reached
+disk at around 98, 186 and 305 s from CPU admission. The next frontier
+and the unopened z_np frontiers can push the attempt into its original
+720 s scope limit. Extend the same live attempt to 900 s, preserving
+issued work and keeping the launch-to-result ceiling at 1,800 s.
+At the decision read, anonymous memory peaked around 2.99 GiB and
+cgroup memory-full pressure averaged 0.11% over 60 seconds.
+
+W1 completed in 439.99 cumulative chemistry seconds, with incremental
+frontiers at 97.82, 88.34, 118.87 and 134.97 s. At 572 s from CPU
+admission, the first z_np frontier had spent at least 128 s and was
+still active. A z_np phase of four frontiers at these measured costs
+can exceed the 900 s total issuance cap. Raise the same attempt to
+1,260 s. Decode plus issuance queue and the revised cap total less
+than 1,438 s from this launch. Chemistry keeps the same signed input
+and exact frontier policy.
