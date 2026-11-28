@@ -244,6 +244,82 @@ class SpecWorld(nn.Module):
         judge_out = self.judge(mol_state, spec_state, phys_out, source_feat=src)
         return mol_state, phys_out, self.with_confidence(mol_state, spec_state, phys_out, judge_out)
 
+    def score_bag_chunked(
+        self,
+        mol_batch: MolBatch,
+        spec_state: SpecAnalogState,
+        chemistry: PhysicsChemistry | None = None,
+        *,
+        max_frag_cells: int = 32_768,
+        use_source_prior: bool = True,
+    ) -> tuple[MolState, PhysicsOut, JudgeOut, torch.Tensor]:
+        """Bit-exact K-chunked inference through MolTrunk + HybridFragPhysics -> single ComplexJudge.
+
+        Bounds peak VRAM to < 2 GiB even on K=256, F=8192 heavy bags (critical for 16 GiB Kaggle T4).
+        """
+        if mol_batch.frag_mask is None or mol_batch.frag_mass is None or mol_batch.frag_valid is None:
+            raise ValueError("SpecWorld.score_bag_chunked requires 2-cut fragment tensors")
+        b, k, f = mol_batch.frag_mass.shape
+        if max_frag_cells <= 0 or b * k * f <= max_frag_cells:
+            mol_state = self.encode_molecules(mol_batch)
+            ret_logits = retrieve(mol_state, spec_state)
+            mol_state, phys_out, judge_out = self.score_bag(
+                mol_batch, spec_state, chemistry, mol_state=mol_state, use_source_prior=use_source_prior
+            )
+            return mol_state, phys_out, judge_out, ret_logits
+
+        k_step = max(1, max_frag_cells // max(1, b * f))
+        states: list[MolState] = []
+        phys_parts: list[PhysicsOut] = []
+        ret_parts: list[torch.Tensor] = []
+        from dataclasses import fields as _dc_fields
+
+        for k0 in range(0, k, k_step):
+            k1 = min(k0 + k_step, k)
+            mb_c = replace(
+                mol_batch,
+                **{
+                    fld.name: val[:, k0:k1]
+                    for fld in _dc_fields(mol_batch)
+                    if torch.is_tensor(val := getattr(mol_batch, fld.name))
+                },
+            )
+            ch_c = replace(chemistry, frag_counts=chemistry.frag_counts[:, k0:k1]) if chemistry is not None else None
+            ms_c = self.encode_molecules(mb_c)
+            ret_parts.append(retrieve(ms_c, spec_state))
+            ph_c = self.physics(
+                ms_c, spec_state, mb_c.frag_mass, mb_c.frag_mask, mb_c.frag_valid, chemistry=ch_c, geometry=mb_c
+            )
+            # Drop h_frag/frag_valid after physics: ComplexJudge never touches fragments
+            states.append(replace(ms_c, h_frag=None, frag_valid=None))
+            phys_parts.append(ph_c)
+
+        mol_state = MolState(
+            h_atom=torch.cat([s.h_atom for s in states], dim=1),
+            h_mol=torch.cat([s.h_mol for s in states], dim=1),
+            psi_slots=torch.cat([s.psi_slots for s in states], dim=1),
+            atom_mask=torch.cat([s.atom_mask for s in states], dim=1),
+            cand_valid=torch.cat([s.cand_valid for s in states], dim=1),
+            formula_id=torch.cat([s.formula_id for s in states], dim=1),
+            wl_hash=torch.cat([s.wl_hash for s in states], dim=1),
+            h_frag=None,
+            frag_valid=None,
+        )
+        phys_out = PhysicsOut(
+            ll_2cut=torch.cat([p.ll_2cut for p in phys_parts], dim=1),
+            ll_unexplained=torch.cat([p.ll_unexplained for p in phys_parts], dim=1),
+            ll_total=torch.cat([p.ll_total for p in phys_parts], dim=1),
+            peak_hit_prob=torch.cat([p.peak_hit_prob for p in phys_parts], dim=1),
+            peak_residual=torch.cat([p.peak_residual for p in phys_parts], dim=1),
+            atom_error=torch.cat([p.atom_error for p in phys_parts], dim=1),
+            missing_mass=torch.cat([p.missing_mass for p in phys_parts], dim=1),
+        )
+        ret_logits = torch.cat(ret_parts, dim=1)
+        src = mol_batch.source_feat if use_source_prior else None
+        judge_out = self.judge(mol_state, spec_state, phys_out, source_feat=src)
+        judge_out = self.with_confidence(mol_state, spec_state, phys_out, judge_out)
+        return mol_state, phys_out, judge_out, ret_logits
+
     def forward(
         self,
         mol_batch: MolBatch,
@@ -297,7 +373,7 @@ class SpecWorld(nn.Module):
                 with torch.no_grad():
                     seed_state = self.encode_molecules(seeds)
                     seed_physics = self.physics(seed_state, spec_state, seeds.frag_mass, seeds.frag_mask,
-                                                seeds.frag_valid, chemistry=conditions.seed_chemistry)
+                                                seeds.frag_valid, chemistry=conditions.seed_chemistry, geometry=seeds)
                     edits = self.editor(
                         spec_state, seed_state, seed_physics, conditions.target_counts, actions=conditions.actions,
                         seed_analog_index=conditions.seed_analog_index, analog_atom_index=conditions.analog_atom_index,
@@ -349,6 +425,8 @@ def specworld_joint_loss(
     fidelity_weight: float = 0.25,
     swap_weight: float = 0.5,
     pair_weight: float = 1.0,
+    isodiff_weight: float = 0.0,
+    rank_cov_weight: float = 0.0,
     generator: torch.Generator | None = None,
 ) -> dict[str, torch.Tensor]:
     """Unified multi-task training objective for Modules 1 + 2 + 3 with 30% truth deletion & SwapGuard.
@@ -404,7 +482,13 @@ def specworld_joint_loss(
         judge_perm = model.judge(w_mol_state, wrong_spec_state, phys_wrong, source_feat=None)
 
     l_judge = complex_judge_loss(
-        judge_real, correct & judge_valid, perm=judge_perm, pair_weight=pair_weight,
+        judge_real,
+        correct & judge_valid,
+        perm=judge_perm,
+        pair_weight=pair_weight,
+        swap_weight=swap_weight,
+        isodiff_weight=isodiff_weight,
+        rank_cov_weight=rank_cov_weight if judge_perm is not None else 0.0,
         confidence_swap_weight=float(judge_perm is not None),
     )
 

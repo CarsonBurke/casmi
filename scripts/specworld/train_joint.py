@@ -36,7 +36,23 @@ FORMAT = "casmi-specworld-e2e-v1"
 DEFAULT_FIT_DONORS = Path("data/tmp/iso_rag_20261125/wide-donors/fit-input/donors.parquet")
 
 
-def _prefetch(iterable, depth: int = 3):
+def _pin_batch(batch):
+    """Pin all CPU tensors in a SpecWorldBatch for true non-blocking H2D transfers."""
+    from dataclasses import fields, is_dataclass, replace
+
+    def _pin(obj):
+        if torch.is_tensor(obj):
+            return obj.pin_memory() if obj.device.type == "cpu" else obj
+        if is_dataclass(obj) and not isinstance(obj, type):
+            return replace(obj, **{f.name: _pin(getattr(obj, f.name)) for f in fields(obj)})
+        if isinstance(obj, tuple) and hasattr(obj, "_fields"):
+            return type(obj)(*(_pin(v) for v in obj))
+        return obj
+
+    return _pin(batch)
+
+
+def _prefetch(iterable, depth: int = 3, *, pin: bool = False):
     """Overlap CPU graph/WL/analog collation with GPU compute on one daemon thread."""
     q: queue.Queue = queue.Queue(maxsize=max(1, depth))
     sentinel = object()
@@ -45,7 +61,7 @@ def _prefetch(iterable, depth: int = 3):
     def _worker() -> None:
         try:
             for item in iterable:
-                q.put(item)
+                q.put(_pin_batch(item) if pin else item)
         except BaseException as exc:  # noqa: BLE001
             err.append(exc)
         finally:
@@ -107,11 +123,12 @@ def run(args: argparse.Namespace) -> dict:
         atom_dim=dataset.mol_collator.atom_dim,
         n_adducts=dataset.n_adducts,
         physics_width=args.physics_width,
-        use_fidelity_head=True,
+        use_fidelity_head=args.use_fidelity_head,
     ).to(device)
     n_params = sum(p.numel() for p in model.parameters())
     params = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(param_groups(params, model, args.weight_decay), lr=args.lr, fused=True)
+    scaler = torch.amp.GradScaler("cuda", enabled=(dt == torch.float16))
     ema = EMA(params, args.ema_decay) if args.mode == "train" else None
 
     caps = PadCaps(atoms=args.cap_atoms, fragments=args.cap_frags, peaks=args.cap_peaks, wl_radii=cfg.wl_radii)
@@ -135,7 +152,18 @@ def run(args: argparse.Namespace) -> dict:
     print(json.dumps(header, indent=2), flush=True)
 
     log_path = out_dir / "log.jsonl"
-    stream = _prefetch(dataset.batches(args.batch_size, args.rivals, budget, caps=caps, training=True), depth=3)
+    stream = _prefetch(
+        dataset.batches(
+            args.batch_size,
+            args.rivals,
+            budget,
+            caps=caps,
+            training=True,
+            max_frag_cells=args.max_frag_cells,
+        ),
+        depth=3,
+        pin=True,
+    )
 
     step_times_ms: list[float] = []
     wait_times_ms: list[float] = []
@@ -157,7 +185,9 @@ def run(args: argparse.Namespace) -> dict:
                 pg["lr"] = lr_now
             optimizer.zero_grad(set_to_none=True)
 
-            ev_start.record()
+            is_log = args.mode == "profile" or step == 1 or step % args.log_every == 0 or step == budget
+            if is_log:
+                ev_start.record()
             with cuda_autocast(device, dt):
                 losses = specworld_joint_loss(
                     model,
@@ -176,22 +206,25 @@ def run(args: argparse.Namespace) -> dict:
                     judge_weight=args.w_judge,
                     swap_weight=args.w_swap,
                     pair_weight=args.w_pair,
+                    isodiff_weight=args.w_isodiff,
+                    rank_cov_weight=args.w_rank_cov,
                     generator=loss_gen,
                 )
-            losses["loss"].backward()
-            grad_norm = float(torch.nn.utils.clip_grad_norm_(params, args.grad_clip).item())
-            optimizer.step()
+            scaler.scale(losses["loss"]).backward()
+            scaler.unscale_(optimizer)
+            grad_norm_t = torch.nn.utils.clip_grad_norm_(params, args.grad_clip)
+            scaler.step(optimizer)
+            scaler.update()
             if ema is not None:
                 ema.update()
-            ev_end.record()
-            torch.cuda.synchronize(device)
-            gpu_ms = float(ev_start.elapsed_time(ev_end))
 
-            if args.mode == "profile" and step > args.warm or args.mode == "train" and step > 5:
-                step_times_ms.append(gpu_ms)
-                wait_times_ms.append(wait_ms)
-
-            if args.mode == "profile" or step == 1 or step % args.log_every == 0 or step == budget:
+            if is_log:
+                ev_end.record()
+                torch.cuda.synchronize(device)
+                gpu_ms = float(ev_start.elapsed_time(ev_end))
+                if (args.mode == "profile" and step > args.warm) or (args.mode == "train" and step > 5):
+                    step_times_ms.append(gpu_ms)
+                    wait_times_ms.append(wait_ms)
                 row = {
                     "step": step,
                     "lr": round(lr_now, 7),
@@ -202,7 +235,7 @@ def run(args: argparse.Namespace) -> dict:
                     "l_phys_swap": round(float(losses["l_phys_swap"].item()), 4),
                     "l_judge": round(float(losses["l_judge"].item()), 4),
                     "p_absent": round(float(losses["p_absent_mean"].item()), 4),
-                    "grad_norm": round(grad_norm, 3),
+                    "grad_norm": round(float(grad_norm_t.item()), 3),
                     "gpu_ms": round(gpu_ms, 2),
                     "wait_ms": round(wait_ms, 2),
                 }
@@ -237,18 +270,24 @@ def run(args: argparse.Namespace) -> dict:
 
 
 def _save_ckpt(path: Path, model: SpecWorld, ema: EMA | None, cfg: SpecWorldConfig, dataset: SpecWorldV4Dataset, step: int, header: dict) -> None:
-    payload = {
-        "format": FORMAT,
-        "step": step,
-        "config": asdict(cfg),
-        "atom_dim": dataset.mol_collator.atom_dim,
-        "n_adducts": dataset.n_adducts,
-        "adduct_vocab": dataset.spec_collator.adduct_vocab,
-        "physics_width": model.physics.width,
-        "model": {k: v.detach().cpu() for k, v in model.state_dict().items()},
-        "fit_binding": header["fit_binding"],
-    }
-    save_atomic(payload, path)
+    def _build_payload() -> dict:
+        return {
+            "format": FORMAT,
+            "step": step,
+            "config": asdict(cfg),
+            "atom_dim": dataset.mol_collator.atom_dim,
+            "n_adducts": dataset.n_adducts,
+            "adduct_vocab": dataset.spec_collator.adduct_vocab,
+            "physics_width": model.physics.width,
+            "model": {k: v.detach().cpu() for k, v in model.state_dict().items()},
+            "fit_binding": header["fit_binding"],
+        }
+
+    if ema is not None:
+        with ema.applied():
+            save_atomic(_build_payload(), path)
+    else:
+        save_atomic(_build_payload(), path)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -265,6 +304,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--cap-atoms", type=int, default=0)
     ap.add_argument("--cap-frags", type=int, default=0)
     ap.add_argument("--cap-peaks", type=int, default=0)
+    ap.add_argument("--max-frag-cells", type=int, default=65536)
     ap.add_argument("--d-model", type=int, default=256)
     ap.add_argument("--n-heads", type=int, default=8)
     ap.add_argument("--mol-layers", type=int, default=4)
@@ -287,8 +327,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--w-judge", type=float, default=1.0)
     ap.add_argument("--w-swap", type=float, default=0.5)
     ap.add_argument("--w-pair", type=float, default=1.0)
+    ap.add_argument("--w-isodiff", type=float, default=0.0)
+    ap.add_argument("--w-rank-cov", type=float, default=0.0)
     ap.add_argument("--no-truth-deletion", action="store_true")
     ap.add_argument("--no-analogs", action="store_true")
+    ap.add_argument("--use-fidelity-head", action="store_true")
     ap.add_argument("--fit-donors", type=Path, default=DEFAULT_FIT_DONORS)
     ap.add_argument("--log-every", type=int, default=50)
     ap.add_argument("--save-every", type=int, default=500)

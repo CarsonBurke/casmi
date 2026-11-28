@@ -80,12 +80,13 @@ class MolTrunk(nn.Module):
         cand_valid = batch.cand_valid & batch.atom_mask.any(-1)
         valid = batch.atom_mask & cand_valid[..., None]
         flat_mask = valid.reshape(b * k, a)
+        safe_mask = flat_mask | (~flat_mask.any(-1, keepdim=True) & (torch.arange(a, device=flat_mask.device)[None, :] == 0))
         atom = _mask(batch.atom_feat, valid).flatten(0, 1)
         x = self.atom_proj(atom.to(self.atom_proj.weight.dtype))
         bond = batch.bond_type.reshape(b * k, a, a)
         live_pairs = flat_mask[:, :, None] & flat_mask[:, None, :]
         bias = self.pair_bias(bond.masked_fill(~live_pairs, 0)).permute(0, 3, 1, 2)
-        bias = bias.masked_fill(~flat_mask[:, None, None, :], -torch.inf)
+        bias = bias.masked_fill(~safe_mask[:, None, None, :], -torch.inf)
         for block in self.blocks:
             x = block(x, bias)
         h_atom = _mask(self.norm(x), flat_mask).reshape(b, k, a, d)
@@ -94,7 +95,7 @@ class MolTrunk(nn.Module):
         keys, values = self.slot_key_value(h_atom.flatten(0, 1)).chunk(2, dim=-1)
         query = self.slot_query.to(keys.dtype).expand(b * k, -1, -1)
         slots = F.scaled_dot_product_attention(
-            query[:, None], keys[:, None], values[:, None], attn_mask=flat_mask[:, None, None, :],
+            query[:, None], keys[:, None], values[:, None], attn_mask=safe_mask[:, None, None, :],
         ).squeeze(1).unflatten(0, (b, k))
         slots = slots + self.slot_global(h_mol).unsqueeze(-2)
         slots = _mask(slots, cand_valid[..., None])
@@ -105,8 +106,10 @@ class MolTrunk(nn.Module):
             frag_valid = membership.any(-1)
             if batch.frag_valid is not None:
                 frag_valid = frag_valid & batch.frag_valid
-            pooled = torch.matmul(membership.to(h_atom.dtype), h_atom)
-            h_frag = _mask(pooled / membership.sum(-1, keepdim=True).clamp_min(1), frag_valid)
+            with torch.amp.autocast(device_type=h_atom.device.type, enabled=False):
+                pooled = torch.matmul(membership.float(), h_atom.float())
+                pooled = pooled / membership.sum(-1, keepdim=True).clamp_min(1).float()
+            h_frag = _mask(pooled.to(h_atom.dtype), frag_valid)
         return MolState(h_atom, h_mol, slots, valid, cand_valid, batch.formula_id,
                         batch.wl_hash, h_frag, frag_valid)
 
@@ -220,8 +223,12 @@ class SpecAnalogTrunk(nn.Module):
         # with different precursors. The even heads encode m/z differences.
         positions = self.rope.angles(torch.cat((mz, pmz - mz), dim=0))
         cos, sin = (torch.where(self.loss_heads, x[b:], x[:b]) for x in positions)
+        p_len = batch.peak_valid.shape[1]
+        safe_peak = batch.peak_valid | (
+            ~batch.peak_valid.any(-1, keepdim=True) & (torch.arange(p_len, device=batch.peak_valid.device)[None, :] == 0)
+        )
         for block in self.blocks:
-            h = block(h, batch.peak_valid[:, None, None, :], (self.rope, cos, sin))
+            h = block(h, safe_peak[:, None, None, :], (self.rope, cos, sin))
         h, ev, atom_shift = self._analog_context(batch, h, pmz, weights, adduct)
         h = _mask(self.norm(h + self.shift_proj(ev.to(h.dtype))), batch.peak_valid)
         query = _pool(h, weights)
