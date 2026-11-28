@@ -173,3 +173,17 @@ them. Family-held ranking on the extended shelf reaches .57831 MRR.
 Failure locus: inputs. The route and offer cap determine which
 generated hypotheses reach the ranker. Within-shelf ranking
 improvements cannot recover those removed upstream.
+
+### 2026-11-28: Center clean Writer evidence within formula
+
+The formula-relative features and explicit append flag jointly
+change unweighted W1 MRR by −.00505 [−.00963,−.00050] against
+the query-centered fit with identical keys. The chemistry-weighted
+change is −.00126 [−.01032,.00745].
+
+Failure locus: comparison. Relative to the held incumbent,
+the fit loses .05160 on H1 and .02351 on the historical
+NP500 supplied-formula shelf. Restricting the full scores back
+to parent keys recovers .03945 on H1, locating most of its loss
+in placement of appended false rivals.
+[Formula-relative Writer experiment](../experiments/2026-11-28_ranker-union_clean-writer-formula-center.md).

@@ -4965,3 +4965,14 @@ reads the already-issued clean Writer token arrays and the incumbent
 replay without regenerating spectra or candidates. The paired read
 binds the archived acquisition guard files and reports family intervals.
 [C3 route read](experiments/2026-11-28_ranker-union_clean-writer-c3-routing.md).
+
+`data/tmp/ranker_union_20261128/clean-writer-formula-center/` (20 MiB)
+stores the 1,713-query family-held scores, all-W1
+diagnostic booster, held H1 and NP500 canonical Writer scores, and
+paired external rankings. Use `scripts.specworld.fit_clean_writer_formula`,
+`scripts.specworld.score_clean_writer_incumbent`, and
+`scripts.specworld.read_clean_writer_formula_held`. The predictor
+uses the earlier sealed K16 shelf and the five original family folds.
+`scripts.specworld.read_clean_writer_formula_guard` reuses the signed
+right/perm clean Writer tapes to score both guard assignments.
+[Formula-relative Writer read](experiments/2026-11-28_ranker-union_clean-writer-formula-center.md).

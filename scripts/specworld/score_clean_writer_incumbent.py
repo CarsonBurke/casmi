@@ -1,4 +1,4 @@
-"""Teacher-force the clean Writer V5 on the exact issued W1 K16 drawings."""
+"""Teacher-force the clean Writer V5 on exact issued K16 drawings."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from scripts.specworld.evaluate_clean_writer import (
     DECODE_FORMAT,
     ISSUE_FORMAT,
     OFFER_SCHEMA,
+    PANEL_SIZE,
     ROUTE_DRAWS,
     _acquire,
     _bound,
@@ -68,7 +69,7 @@ def issued_prefix(offers: pl.DataFrame, roster: pl.DataFrame) -> pl.DataFrame:
     return rows
 
 
-def _issued_inputs(source: Path, inputs: Inputs):
+def _issued_inputs(source: Path, inputs: Inputs, panel: str):
     issue_dir, decode_dir = source / "outer-issue", source / "outer-decode"
     issue = _open_json(inputs, issue_dir / "issue.json", ISSUE_SHA)
     decode = _open_json(inputs, decode_dir / "decode.json", issue["decode"])
@@ -76,7 +77,7 @@ def _issued_inputs(source: Path, inputs: Inputs):
             or (issue["fit"], issue["checkpoint"]) != (decode["fit"], decode["checkpoint"])):
         raise ValueError("Writer issue and acquisition-context receipts disagree")
     files = (
-        _bound(inputs, home / f"{PANEL}/{name}.parquet", manifest["outputs"][f"{PANEL}/{name}.parquet"])
+        _bound(inputs, home / f"{panel}/{name}.parquet", manifest["outputs"][f"{panel}/{name}.parquet"])
         for home, manifest, name in (
             (issue_dir, issue, "offers"), (issue_dir, issue, "queries"),
             (decode_dir, decode, "queries"), (decode_dir, decode, "donors"),
@@ -85,8 +86,9 @@ def _issued_inputs(source: Path, inputs: Inputs):
     )
     offers, roster, prompt_owners, donors, prompts = map(pl.read_parquet, files)
     order = roster.select("qid", "bag_id").sort("qid")
-    if (not prompt_owners.equals(order)
+    if (len(order) != PANEL_SIZE[panel] or not prompt_owners.equals(order)
             or not donors.select("qid").equals(order.select("qid"))
+            or prompts.select("qid", "route").is_duplicated().any()
             or donors.select(pl.any_horizontal(pl.all().is_null()).any()).item()):
         raise ValueError("Writer donor context and issued owner coordinates differ")
     rows = issued_prefix(offers, roster)
@@ -99,7 +101,7 @@ def _issued_inputs(source: Path, inputs: Inputs):
     return issue, decode, rows, order, donors
 
 
-def _score(source: Path, output: Path, inputs: Inputs, scope: usage.Scope) -> dict:
+def _score(source: Path, output: Path, inputs: Inputs, scope: usage.Scope, panel: str) -> dict:
     import torch
 
     from casmi.aligned.analog_store import AnalogStore
@@ -109,7 +111,7 @@ def _score(source: Path, output: Path, inputs: Inputs, scope: usage.Scope) -> di
     from casmi.inverse.annotate import formula_counts
     from casmi.spectra import AdductVocab
 
-    issue, decode, rows, roster, donors = _issued_inputs(source, inputs)
+    issue, decode, rows, roster, donors = _issued_inputs(source, inputs, panel)
     run, guard = source / "fit", source / "roles-fit"
     analog_dir, pack_dir = guard / "analog", guard / "pack"
     fit, checkpoint, fit_inputs = _open_fit(inputs, run)
@@ -132,7 +134,7 @@ def _score(source: Path, output: Path, inputs: Inputs, scope: usage.Scope) -> di
         expected = CONTEXT_SHA256.get(name) or decode["inputs"][str(evaluated_vocab.with_name(name))]
         _bound(inputs, path, expected)
 
-    owners, physical, raw = _physical(inputs, PANEL)
+    owners, physical, raw = _physical(inputs, panel)
     if not owners.equals(roster):
         raise ValueError("Writer rescore owners differ from the signed held acquisitions")
     for name in ("ce.npy", "adducts.txt"):
@@ -200,7 +202,7 @@ def _score(source: Path, output: Path, inputs: Inputs, scope: usage.Scope) -> di
         tape = stage / "scores.parquet"
         rows.with_columns(*(pl.Series(name, scores[name]).fill_nan(None) for name in CHANNELS)).write_parquet(tape)
         report = _freeze(
-            inputs, stage, FORMAT, [tape], panel=PANEL, budget=CAP, issue_sha=ISSUE_SHA,
+            inputs, stage, FORMAT, [tape], panel=panel, budget=CAP, issue_sha=ISSUE_SHA,
             source=receipt.file_digest(Path(__file__)),
             checkpoint=issue["checkpoint"], candidates=len(rows), owners=len(owners),
             candidate_owners=len(order), scored=int(finite.sum()),
@@ -218,7 +220,9 @@ def _score(source: Path, output: Path, inputs: Inputs, scope: usage.Scope) -> di
     return report
 
 
-def score(source: Path, out: Path) -> dict:
+def score(source: Path, out: Path, panel: str = PANEL) -> dict:
+    if panel not in PANEL_SIZE:
+        raise ValueError(f"unknown clean Writer scoring panel: {panel}")
     if not os.environ.get("MLQ_JOB_ID"):
         raise ValueError("clean Writer canonical scoring needs mlq and gpuscope admission")
     source, out = map(check_unsealed, (source, out))
@@ -228,13 +232,14 @@ def score(source: Path, out: Path) -> dict:
     inputs = Inputs()
     os.environ[receipt.IDENTITY_REBIND] = str(_bound(inputs, IDENTITY_PROOF, IDENTITY_PROOF_SHA))
     with usage.Scope() as scope:
-        return _score(source, out, inputs, scope)
+        return _score(source, out, inputs, scope, panel)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path, default=RUN)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--panel", choices=PANEL_SIZE, default=PANEL)
     result = score(**vars(parser.parse_args()))
     print(json.dumps(result), flush=True)
 
