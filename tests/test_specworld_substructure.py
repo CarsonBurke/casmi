@@ -155,3 +155,43 @@ def test_source_calibration_pins_database_gauge_and_improves_conditional_fit():
     assert coefficient[1] > 0
     assert receipt["competitive_queries"] == 9
     assert receipt["fit_nll_with_ridge"] < receipt["frozen_nll"]
+
+
+def test_native_sparse_odds_match_dense_scores_and_mask_missing_rivals():
+    from scripts.specworld.train_substructure_v5 import sparse_scores
+
+    w = torch.arange(12, dtype=torch.float32).reshape(2, 6).requires_grad_()
+    off = torch.tensor([0, 2, 3, 6])
+    idx = torch.tensor([1, 4, 5, 0, 3, 4], dtype=torch.int16)
+    choices = torch.tensor([[0, 2, -1], [1, 0, -1]])
+    scores = sparse_scores(w, choices, off, idx, 3)
+    torch.testing.assert_close(scores, torch.tensor([[5., 7., 0.], [11., 17., 0.]]))
+    scores.sum().backward()
+    torch.testing.assert_close(w.grad, torch.tensor([[1., 1., 0., 1., 2., 0.], [0., 1., 0., 0., 1., 1.]]))
+
+
+def test_signed_listwise_swap_masks_singleton_and_detaches_real_rank_reference():
+    from scripts.specworld.train_substructure_v5 import contrastive_terms
+
+    r = torch.tensor([[1., 2., -1.], [4., 0., 0.]], requires_grad=True)
+    w = torch.tensor([[1., -.5, 2.], [8., 7., 6.]], requires_grad=True)
+    valid = torch.tensor([[True, True, True], [True, False, False]])
+    live = torch.tensor([True, True])
+    rank, spread, drift, hinge = contrastive_terms(r, w, valid, live, live)
+    torch.testing.assert_close(rank, r[0].logsumexp(0) - r[0, 0])
+    (spread + drift + hinge).backward()
+    assert r.grad is None
+    assert w.grad[0].abs().sum() > 0 and w.grad[1].abs().sum() == 0
+
+
+def test_swap_vetoes_opposite_donor_copy_roots():
+    from scripts.specworld.pack_substructure_v5 import safe_pair
+
+    key = np.array([1, 2])
+    form = np.array([3, 4])
+    roots = np.array([[7, 8], [4, 5]])
+    donors = np.array([[9, 1], [2, 3]])
+    donor_keys = np.array([[13, 14], [17, 18]])
+    assert safe_pair(0, 1, key, form, roots, donors, donor_keys)
+    donors[1, 0] = 8
+    assert not safe_pair(0, 1, key, form, roots, donors, donor_keys)
