@@ -4114,9 +4114,21 @@ scores, exact-only and hybrid reads, and the .095 swap gate.
 (30 KiB apiece), the full signed owner fit with a 25.3 MiB EMA and
 `fit.json`, and five-panel score and query tables with `report.json`
 (16.6 MiB). Build and replay with
-`python -m scripts.specworld.train_physics`. The fit visits 240,400
+`python -m scripts.specworld.train_physics` at `756299ad`. The fit visits 240,400
 measured owners. The replay covers 464,268 drawings and 1,750,180
 physical candidate–scan pairs. It uses the existing signed packed
 graph, raw acquisition and peak-feature arrays. The experiment writes
 no new molecular or spectral cache.
 [Experiment record](experiments/2026-11-27_specworld_physics-v2.md)
+
+### SpecWorld HybridFragPhysics cut-cascade assay
+
+`data/tmp/specworld_physics_v3_20261127/` holds the 32 KiB
+`profile-shared` report, 28 MiB signed fit, and 17 MiB score and query
+tables for the five held panels. Build and replay with
+`python -m scripts.specworld.train_physics`. The fit uses 240,400 signed
+owner acquisitions and the replay covers 464,268 drawings and
+1,750,180 physical candidate–scan pairs. The 0–3-cut geometry is derived
+in bounded memory from existing packed fragment, cut-bond, formula and
+bond-chemistry arrays. No persistent fragment cache is added.
+[Experiment record](experiments/2026-11-27_specworld_physics-v3.md)
