@@ -1,7 +1,8 @@
 ---
 idea: shared-lattice-forward
 title: Shared-lattice structure-conditioned forward model
-status: open
+status: parked
+parked: inputs: Structure specificity on H1 and wrong-spectrum controls remained insufficient with the reachability-masked lattice residual
 since: 2026-11-27
 pitch: calibrated intensities over the precursor formula's subformula lattice, shared by every candidate of a query, with structure the only path into the logits
 topics: forward-model, architecture
@@ -126,3 +127,18 @@ rejects that v7 rival in 83.10% of the cases. [Fixed-slate audit](../experiments
 Failure locus: unexplained. The current scoring errors move among
 same-formula candidates. W1 observations and archived score order do
 not identify the missing bond or atom evidence.
+
+### 2026-11-28: Reachable lattice residual over frozen Physics-v5
+
+Adding the residual only for unmatched peaks improved W1 same-formula
+MRR@25 from .41229 to .43382 (paired +.02153 [.01181, .03158]).
+On the identical H1 K512 offers it changed MRR by −.00676
+[−.02237, +.00824], to .56903. Permutation MRR .09713 and median rho
+.16905 both failed. [One-fit record](../experiments/2026-11-28_specworld_physics-v8-hybrid.md)
+
+Failure locus: inputs. Structure specificity from the lattice and
+reachable-fragment prior was insufficient across H1 and the swapped
+spectrum control even with frozen explicit fragment likelihood. Park
+this lattice line. The W1 gain shows the residual can discriminate
+some isomers, and the experiment does not isolate which missing
+structural distinctions would fix the failures.

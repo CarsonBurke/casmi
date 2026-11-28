@@ -266,3 +266,15 @@ Only 8.36% of the v7 highest rivals led v6.
 
 Failure locus: unexplained. Same-formula hard negatives from a frozen
 earlier lattice would miss most of the new errors.
+
+### 2026-11-28: Frozen enumerated physics plus a lattice residual
+
+On competitive W1 disjoint isomers the residual adds +.02153 MRR@25
+[.01181, .03158] to Physics-v5. On the original H1 K512 slate it adds
+−.00676 [−.02237, +.00824]. The wrong-spectrum controls fail at .09713
+permutation MRR and .16905 median rho.
+[One-fit record](../experiments/2026-11-28_specworld_physics-v8-hybrid.md)
+
+Failure locus: inputs. The learned residual's structure specificity
+did not carry across H1 and the wrong-spectrum test. Keep Physics-v5
+and Forward-v4.0 and park the lattice branch.
