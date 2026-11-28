@@ -155,6 +155,16 @@ class ComplexJudge(nn.Module):
         physics: PhysicsOut,
         source_feat: torch.Tensor | None = None,
     ) -> JudgeOut:
+        return self.with_stage_a(mol, spec, physics, source_feat)[0]
+
+    def with_stage_a(
+        self,
+        mol: MolState,
+        spec: SpecAnalogState,
+        physics: PhysicsOut,
+        source_feat: torch.Tensor | None = None,
+    ) -> tuple[JudgeOut, torch.Tensor]:
+        """Return the shared-pass pre-IsoDiff logits for a matched ablation."""
         b, k, a, _ = mol.h_atom.shape
         if k == 0 or a == 0 or spec.h_peak.shape[1] == 0:
             raise ValueError("represent empty bags, molecules and spectra with masked padding")
@@ -192,7 +202,7 @@ class ComplexJudge(nn.Module):
         stage_a = (hidden.float() * self.point_score.weight[0].float()).sum(dim=-1) + self.point_score.bias[0]
         stage_a = stage_a.masked_fill(~cand, -torch.inf)
 
-        t = min(k, self.cfg.top_k_diff)
+        t = self.cfg.top_k_diff if k >= self.cfg.top_k_diff else k
         # When an exact score tie straddles the cutoff, omit the whole
         # boundary group from IsoDiff. Row order supplies no tie-break signal.
         ranked, indices = stage_a.topk(t, dim=-1)
@@ -240,7 +250,7 @@ class ComplexJudge(nn.Module):
             prior = self.source(source.to(self.source.weight.dtype)).squeeze(-1).float()
             total_logits = spec_logits + prior
 
-        return JudgeOut(spec_logits, total_logits, absent_logit, p_absent, diff, indices)
+        return JudgeOut(spec_logits, total_logits, absent_logit, p_absent, diff, indices), stage_a
 
 
 def complex_judge_loss(
