@@ -5029,6 +5029,18 @@ the complete right acquisitions and the proposal source flags.
 `scripts.specworld.debug_fragment_reader_fit` consumes the tiles
 for optimizer and mining checks, with zero V4 epochs.
 
+`data/tmp/specreader_frag_quarter_20261128/` is the sealed fold 0
+fit and scoring workspace. `prepare_fragment_reader_acquisitions`
+maps 400,425 full right scans and 167,034 recipient-conditioned
+wrong slots, with roughly 17 GiB of peak features and subformula
+annotations. `prepare_fragment_reader_drawings` binds one packed
+three-cut drawing bank and a CSR proposal table to the 60,941
+owners in ranker-union's fold 0 roster. `train_fragment_reader`
+reads both banks and writes the plateau checkpoint and timing
+receipts. `score_fragment_reader` stages the locked W1-disjoint
+and NP500 guard views and writes their split-scoped reader scores.
+[Quarter-data record](experiments/2026-11-28_specworld_specreader-frag-quarter.md).
+
 ### Candidate-side analog delta preflight
 
 `data/tmp/specreader_analog_20261128/` holds five JSON receipts (130 KB)

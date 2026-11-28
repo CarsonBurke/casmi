@@ -1,0 +1,520 @@
+"""Fit the Arm A reader to a plateau on the sealed three-source V4 fold 0."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
+from itertools import count
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import torch
+from numba import njit
+
+from casmi import batchbuf, receipt, usage
+from casmi.aligned.feedback_contract import require_digest
+from casmi.compile_cache import grant
+from casmi.cuda_graph import GraphedForward, StaticBatch, compiled
+from casmi.e2s.kpack import COSTS, Costs, RaggedCollator, RaggedShape, _copy_rows, pack_instances
+from casmi.forward.data import N_PEAK_FEATURES, BatchOverflow
+from casmi.specworld.data import check_unsealed
+from casmi.specworld.fragment_reader import FragmentReader, listwise_loss, mine_candidates, pool_acquisitions
+from casmi.specworld.training import (
+    V4_EPOCH_OWNERS,
+    V4_FIT_LIMIT_S,
+    V4_MIN_GPU_BUSY_PCT,
+    BucketStep,
+    FitThroughput,
+    training_device,
+)
+from casmi.training import EMA
+from scripts.forward_v3.train import verify_update_counts
+from scripts.specworld.profile_fragment_reader import ProfileShape, objective, reader_config
+
+WIDTH = 7
+OWNERS = 48
+LIMITS = (1, 1, 1)
+FORMAT = "casmi-specreader-frag-quarter-v1"
+ROOT = Path("data/tmp/ranker_union_20261128/family-routes")
+# The measured mixed tile sets the common allocation. The heavy allocation
+# handles single-owner tails and ordinary tiles always use the common one.
+BASE = np.array([160, 4096, 65536, 4096, 36864, 131072,
+                 384, 43008, 1792, 303104, 655360, 245760, 1966080])
+UNBOUNDED = np.iinfo(np.int64).max // 4
+VAL_MIN_GAIN = 0.001
+VAL_PATIENCE = 3
+
+
+def plateau_roles(components, target=1200):
+    """Reserve complete signed closure components using a stable pre-fit order."""
+    groups, inverse, counts = np.unique(components, return_inverse=True, return_counts=True)
+    order = sorted(range(len(groups)), key=lambda i: hashlib.sha256(str(groups[i]).encode()).digest())
+    held = np.zeros(len(groups), bool)
+    remaining = target
+    for i in order:
+        if counts[i] <= remaining:
+            held[i] = True
+            remaining -= counts[i]
+        if not remaining:
+            break
+    if remaining:
+        raise ValueError("cannot fill the registered component-closed validation target")
+    return held[inverse]
+
+
+@njit(cache=True, nogil=True)
+def auditions(offsets, flags, visit, owner, veto):
+    """Two cyclic challengers per source, deduplicated in canonical key order."""
+    out = np.full((len(owner), WIDTH - 1), -1, np.int64)
+    for i, q in enumerate(owner):
+        lo, hi = offsets[q], offsets[q + 1]
+        cell = 0
+        for bit in (1, 2, 4):
+            count = 0
+            for j in range(lo, hi):
+                if flags[j] & bit and not veto[j]:
+                    count += 1
+            if count == 0:
+                continue
+            first = (2 * visit + q) % count
+            second = (first + 1) % count
+            index = 0
+            for j in range(lo, hi):
+                if flags[j] & bit and not veto[j]:
+                    if (index == first or index == second) and j not in out[i, :cell]:
+                        out[i, cell] = j
+                        cell += 1
+                    index += 1
+        out[i, :cell] = np.sort(out[i, :cell])
+    return out
+
+
+def scan_peaks(offsets, scans, spectra):
+    lens = spectra.off[scans + 1] - spectra.off[scans]
+    prefix = np.r_[0, np.cumsum(lens, dtype=np.int64)]
+    return np.diff(prefix[offsets])
+
+
+def owner_costs(draws, acqs, owners, candidates, wrong):
+    valid = candidates >= 0
+    safe = np.maximum(candidates, 0)
+    rows = np.column_stack((draws.truth_rows[owners], draws.proposal_rows[safe]))
+    real = np.column_stack((np.ones(len(rows), bool), valid))
+    count = real.sum(axis=1)
+    atom, frag, bond, formulas = [
+        (off[rows + 1] - off[rows]) * real
+        for off in (draws.store.atom_off, draws.store.frag_off, draws.store.bond_off, draws.store.formula_off)
+    ]
+    right_n, wp = np.diff(acqs.right_offsets)[owners], np.diff(acqs.wrong_offsets)[owners] * wrong
+    right_pk = scan_peaks(acqs.right_offsets, acqs.right_scans, acqs.spectra)[owners]
+    wrong_pk = scan_peaks(acqs.wrong_offsets, acqs.wrong_scans, acqs.spectra)[owners] * wrong
+    # Counts may overestimate when a drawing is repeated or a donor is a
+    # candidate. The native collator determines exactly which rows are live.
+    scans, peaks = right_n + wp, right_pk + wrong_pk
+    return np.column_stack((
+        count, (atom + real).sum(1), frag.sum(1), bond.sum(1), formulas.sum(1),
+        np.square(atom).sum(1), scans, peaks, scans * count,
+        formulas.sum(1) * scans, frag.sum(1) * scans, peaks * count, np.zeros(len(rows), np.int64),
+    ))
+
+
+@njit(cache=True, nogil=True)
+def pack_owners(cost, cap):
+    """Greedily place whole owner groups, whose costs are additive upper bounds."""
+    ends = np.empty(len(cost), np.int64)
+    n, start = 0, 0
+    used = np.zeros(len(cap), np.int64)
+    for i in range(len(cost)):
+        if i > start and (i - start == OWNERS or np.any(used + cost[i] > cap)):
+            ends[n] = i
+            n += 1
+            start = i
+            used[:] = 0
+        used += cost[i]
+    if len(cost):
+        ends[n] = len(cost)
+        n += 1
+    return ends[:n]
+
+
+def shapes():
+    return tuple(
+        ProfileShape(RaggedShape.from_caps(dict(zip(COSTS, cap.tolist(), strict=True)), 128, 256, N_PEAK_FEATURES),
+                     OWNERS, WIDTH, 1, int(cap[-1]), with_source_flags=True)
+        for cap in (BASE, BASE * 2)
+    )
+
+
+class Feed:
+    def __init__(self, draws, acqs, key, held, specs):
+        self.draws, self.acqs, self.keys, self.held = draws, acqs, key, held
+        self.proposal_keys = draws.proposal_keys.astype(key.dtype)
+        self.donor_keys = acqs.donor_keys.astype(key.dtype)
+        self.specs = specs
+        self.collators = tuple(RaggedCollator(draws.store, acqs.spectra, s.raw) for s in specs)
+        self.layouts = tuple(s.layout() for s in specs)
+        donor_i = np.searchsorted(draws.qids, np.maximum(acqs.donor_qids, 0)).clip(max=len(draws.qids) - 1)
+        matched = acqs.donor_qids >= 0
+        if not np.array_equal(draws.qids[donor_i[matched]], acqs.donor_qids[matched]):
+            raise ValueError("wrong-spectrum donor leaves the signed fold")
+        self.wrong = matched & (held == held[donor_i])
+        self.veto = np.isin(self.proposal_keys, key[held])
+
+    def epoch(self, visit, *, validate=False):
+        owners = np.flatnonzero(self.held == validate)
+        veto = np.zeros_like(self.veto) if validate else self.veto
+        proposals = auditions(self.draws.offsets, self.draws.flags, 0 if validate else visit, owners, veto)
+        cost = owner_costs(self.draws, self.acqs, owners, proposals, self.wrong[owners] & (not validate))
+        burden = np.max(cost[:, :-1] / BASE[:-1], axis=1)
+        # Sort by packing burden within mixed owner blocks, then mix the
+        # resulting whole tiles once. Deterministic randomization is by visit.
+        rng = np.random.default_rng(20261128 + visit)
+        blocks = np.array_split(rng.permutation(len(owners)), max(1, math.ceil(len(owners) / 2048)))
+        result = []
+        for block in blocks:
+            block = block[np.argsort(burden[block], kind="stable")]
+            for tier, members in enumerate((block[burden[block] <= 1], block[burden[block] > 1])):
+                cap = BASE * (tier + 1)
+                ends = pack_owners(cost[members], cap)
+                for lo, hi in zip(np.r_[0, ends[:-1]], ends, strict=True):
+                    rows = members[lo:hi]
+                    result.append((tier, owners[rows], proposals[rows], bool(np.any(cost[rows] > cap)), validate))
+        shuffled = [result[i] for i in rng.permutation(len(result))]
+        if validate:
+            return shuffled
+        # Capture each common graph before the timed window. Tail batches
+        # use the independent exact two-pass gradient.
+        warm, rest = [], []
+        count = [0, 0]
+        for part in shuffled:
+            tier, _, _, oversized, _ = part
+            if not oversized and count[tier] < 3:
+                count[tier] += 1
+                warm.append(part)
+            else:
+                rest.append(part)
+        return warm + rest
+
+    def collate(self, desc, pin):
+        tier, owners, proposals, oversized, validate = desc
+        d, a, s = self.draws, self.acqs, self.specs[tier]
+        mol, scans, cells, is_wrong = [], [], [], []
+        valid = np.zeros((OWNERS, WIDTH), bool)
+        wrong_valid = np.zeros_like(valid)
+        flags = np.zeros((OWNERS, WIDTH), np.uint8)
+        for i, q in enumerate(owners):
+            pick = proposals[i, proposals[i] >= 0]
+            rows = np.r_[d.truth_rows[q], d.proposal_rows[pick]]
+            n = len(rows)
+            right = a.right_scans[a.right_offsets[q]:a.right_offsets[q + 1]]
+            wrong = a.wrong_scans[a.wrong_offsets[q]:a.wrong_offsets[q + 1]]
+            key = np.concatenate((self.keys[q:q + 1], self.proposal_keys[pick]))
+            w = (key != self.donor_keys[q]) & bool(self.wrong[q] and len(wrong) and not validate)
+            valid[i, :n], wrong_valid[i, :n] = True, w
+            flags[i, 1:n] = d.flags[pick]
+            for j, m in enumerate(rows):
+                r = len(right)
+                k = len(wrong) if w[j] else 0
+                mol += [m] * (r + k)
+                scans.extend(right)
+                scans.extend(wrong[:k])
+                cells += [i * WIDTH + j] * (r + k)
+                is_wrong += [False] * r + [True] * k
+
+        mol, scans, cells, is_wrong = map(np.asarray, (mol, scans, cells, is_wrong))
+        def pack(lo, hi):
+            layout, size = self.layouts[tier]
+            buf = torch.empty(size, dtype=torch.uint8, pin_memory=pin)
+            host = buf.numpy()
+            self.collators[tier](mol[lo:hi], scans[lo:hi], out=host)
+            views = batchbuf.views(host, layout)
+            ids = np.unique(scans[lo:hi])
+            out = views["annotations"]
+            _copy_rows(out.reshape(-1), np.asarray(a.annotations).reshape(-1), a.spectra.off, ids, out.shape[1])
+            views["valid"][:] = valid
+            views["positive"][:] = False
+            views["positive"][:len(owners), 0] = True
+            views["wrong_valid"][:] = wrong_valid
+            views["source_flags"][:] = flags
+            for direction, mask in (("right", ~is_wrong[lo:hi]), ("wrong", is_wrong[lo:hi])):
+                dst = views[f"cell_{direction}"]
+                dst[:] = OWNERS * WIDTH
+                dst[:hi - lo] = np.where(mask, cells[lo:hi], OWNERS * WIDTH)
+            return buf
+
+        if not oversized:
+            try:
+                return tier, len(owners), (pack(0, len(mol)),)
+            except BatchOverflow as exc:
+                if str(exc) not in ("token rows", "fragment slots"):
+                    raise
+        ends = pack_instances(Costs.of(d.store, a.spectra, mol, scans), s.raw)
+        return tier, len(owners), tuple(pack(lo, hi) for lo, hi in zip(np.r_[0, ends[:-1]], ends, strict=True))
+
+
+def prefetch(feed, descriptors, pool, depth):
+    source = iter(descriptors)
+    waiting = deque(pool.submit(feed.collate, d, True) for _, d in zip(range(depth), source))
+    while waiting:
+        ready = waiting.popleft().result()
+        desc = next(source, None)
+        if desc is not None:
+            waiting.append(pool.submit(feed.collate, desc, True))
+        yield ready
+
+
+def scores(model, s, views):
+    score, count = model(views, s.raw, views["annotations"], hits=s.hits, window_capacity=s.windows)
+    torch._assert_async((count["edge_overflow"] == 0) & (count["hit_overflow"] == 0),
+                        "quarter reader native matching capacity overflow")
+    return tuple(pool_acquisitions(score, views[f"cell_{direction}"], OWNERS * WIDTH).reshape(OWNERS, WIDTH)
+                 for direction in ("right", "wrong"))
+
+
+def standalone_loss(right, wrong, views, train):
+    valid, truth = views["valid"], views["positive"]
+    if train:
+        valid = mine_candidates(right, truth, valid, views["source_flags"], LIMITS)
+        return listwise_loss(right, truth, valid, wrong=wrong, wrong_valid=views["wrong_valid"])
+    return listwise_loss(right, truth, valid)
+
+
+def split_update(buffers, batch, score, optimizer, ema, p):
+    """Exact two-pass derivative of the summed-acquisition loss for a tail owner."""
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+        prov = []
+        for buf in buffers:
+            batch.load(buf)
+            prov.append(score(batch.views))
+        right, wrong = (torch.stack(x).sum(0) for x in zip(*prov, strict=True))
+    right.requires_grad_()
+    wrong.requires_grad_()
+    loss = standalone_loss(right, wrong, batch.views, True)
+    weight = torch.autograd.grad(loss, (right, wrong))
+    optimizer.zero_grad(set_to_none=True)
+    # Backward may still read its input views while the next buffer loads;
+    # StaticBatch orders the device overwrite after the current stream.
+    for buf in buffers:
+        batch.load(buf)
+        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            part = score(batch.views)
+        torch.autograd.backward(part, weight)
+    torch.nn.utils.clip_grad_norm_(p, 1., foreach=True)
+    optimizer.step()
+    ema.update()
+
+
+def save(path, payload):
+    temp = path.with_suffix(".tmp")
+    torch.save(payload, temp)
+    temp.replace(path)
+
+
+def finish(out, binding, history, updates, scope):
+    """Bind the selected weights and throughput in the plateau receipt."""
+    selected, best = out / "selected.pt", out / "best.pt"
+    if not best.exists():
+        os.link(selected, best)
+    elif not best.samefile(selected):
+        raise ValueError("quarter endpoint differs from the registered plateau selection")
+    warm_bag = history[1:] or history
+    active = [x["timing"] for x in warm_bag]
+    samples = sum(x["warm_gpu_busy_samples"] for x in active)
+    busy = (sum(x["warm_gpu_busy_samples"] * (x["warm_gpu_busy_pct"] or 0.) for x in active) / samples
+            if samples else None)
+    receipt.write(out / "result.json", {
+        "format": FORMAT, "fit_manifest": binding, "checkpoint": receipt.file_digest(best),
+        "epochs": history[-1]["epoch"], "endpoint": "validation_plateau", "quarter_data": True,
+        "updates": updates, "history": history, "usage": scope.report(),
+        "warm_gpu_busy_pct": busy, "warm_gpu_busy_samples": samples,
+        "warm_gpu_busy_target_met": busy is not None and busy >= V4_MIN_GPU_BUSY_PCT,
+    })
+
+
+def prepare_binding(drawings, acquisitions, out, draws, acqs):
+    path = require_digest(check_unsealed(ROOT / "keys.parquet"),
+                          json.loads(check_unsealed(ROOT / "manifest.json").read_text())["outputs"]["keys.parquet"])
+    roles = pl.read_parquet(path).filter(pl.col("fold") == 0).sort("qid")
+    if (len(roles) != 60941 or not np.array_equal(draws.qids, roles["qid"].to_numpy())
+            or not np.array_equal(acqs.qids, draws.qids)):
+        raise ValueError("quarter trainer needs the complete signed fold 0 roster")
+    held = plateau_roles(roles["component_key"].to_numpy())
+    keys = roles["metric_key"].to_numpy().astype("U14")
+    stamp = {
+        "format": FORMAT, "fold": 0, "owners": len(roles), "selection_owners": int(held.sum()),
+        "held_components": roles.filter(held)["component_key"].unique().sort().to_list(),
+        "drawings": receipt.file_digest(drawings / "manifest.json"),
+        "acquisitions": receipt.file_digest(acquisitions / "manifest.json"),
+        "roles": receipt.file_digest(path), "code": receipt.file_digest(Path(__file__)),
+        "shapes": [asdict(s) for s in shapes()], "mining": LIMITS, "patience": VAL_PATIENCE,
+        "min_gain": VAL_MIN_GAIN,
+    }
+    path = out / "manifest.json"
+    if path.exists():
+        if json.loads(path.read_text()) != json.loads(json.dumps(stamp)):
+            raise ValueError("cannot resume with different signed fit inputs")
+    else:
+        receipt.write(path, stamp)
+    return keys, held, receipt.file_digest(path)
+
+
+def require_live_profile(path, binding):
+    report = json.loads(check_unsealed(path).read_text())
+    if report.get("fit_manifest") != binding or report.get("profile") is not True:
+        raise ValueError("live qualification used another drawing or acquisition inventory")
+    warm = report["warm"]
+    busy = warm["warm_gpu_busy_pct"]
+    epoch_s = warm["warm_wall_ms_per_step"] * report["plan"]["steps"] / 1000
+    limit = V4_FIT_LIMIT_S * 60941 / V4_EPOCH_OWNERS
+    if busy is None or busy < V4_MIN_GPU_BUSY_PCT or epoch_s > limit:
+        raise RuntimeError(f"fit path has not qualified: {busy}% warm GPU and {epoch_s:.2f}s projected quarter epoch")
+
+
+def fit(drawings, acquisitions, out, profile_steps, profile):
+    from scripts.specworld.prepare_fragment_reader_acquisitions import open_acquisitions
+    from scripts.specworld.prepare_fragment_reader_drawings import open_drawings
+
+    if not os.getenv("MLQ_JOB_ID"):
+        raise RuntimeError("quarter reader GPU work requires mlq and gpuscope")
+    out.mkdir(parents=True, exist_ok=True)
+    if (out / "result.json").exists():
+        raise FileExistsError(out)
+    draws, acqs = open_drawings(drawings), open_acquisitions(acquisitions)
+    keys, held, binding = prepare_binding(drawings, acquisitions, out, draws, acqs)
+    if profile is not None:
+        require_live_profile(profile, binding)
+    specs = shapes()
+    feed = Feed(draws, acqs, keys, held, specs)
+    device = training_device()
+    torch.manual_seed(2603)
+    model = FragmentReader(reader_config()).to(device).train()
+    params = list(model.parameters())
+    opt = torch.optim.AdamW(params, lr=torch.tensor(0. if profile_steps else 3e-4, device=device),
+                            fused=True, capturable=True, weight_decay=0.)
+    ema = EMA(params, decay=.99, fused=True)
+    saved = out / "last.pt"
+    step, start, best, bad, history = 0, 0, math.inf, 0, []
+    if saved.exists():
+        state = torch.load(saved, map_location=device, weights_only=True)
+        if profile_steps or state["fit_manifest"] != binding:
+            raise ValueError("wrong checkpoint for quarter resume")
+        model.load_state_dict(state["model"])
+        opt.load_state_dict(state["opt"])
+        ema.load_state_dict(state["ema"])
+        step, start, best, bad, history = (state[k] for k in ("step", "epoch", "best", "bad", "history"))
+
+    pool = torch.cuda.graph_pool_handle()
+    update, assess, tail = [], [], []
+    for s in specs:
+        b = StaticBatch(s, device)
+        fn = compiled(lambda x, s=s: objective(model, s, x, mining=(None, LIMITS)), variants=2, fullgraph=True)
+        update.append(BucketStep(b, fn, opt, torch.empty(4, device=device), clip=1., ema=ema, pool=lambda: pool))
+        score = compiled(lambda x, s=s: scores(model, s, x), variants=4, fullgraph=True)
+        assess.append(GraphedForward(model, score, b, torch.bfloat16, pool=lambda: pool))
+        tail.append(score)
+
+    valid_desc = feed.epoch(0, validate=True)
+    workers = max(1, min(4, grant() - 1))
+    with ThreadPoolExecutor(workers) as threads, FitThroughput() as throughput, usage.Scope() as scope:
+        if bad >= VAL_PATIENCE:
+            finish(out, binding, history, verify_update_counts(opt, ema, params, step), scope)
+            return
+        for epoch in count(start + 1):
+            desc = feed.epoch(epoch)
+            epoch_steps = len(desc)
+            if profile_steps:
+                desc = desc[:profile_steps]
+            begin = torch.cuda.Event(enable_timing=True)
+            end = torch.cuda.Event(enable_timing=True)
+            epoch_start = first_t = time.monotonic()
+            begin.record()
+            seen, nstep = 0, 0
+            warm = []
+            for tier, n, bufs in prefetch(feed, desc, threads, workers * 2):
+                if nstep == min(20, len(desc) // 2):
+                    end.record()
+                    end.synchronize()
+                    begin = torch.cuda.Event(enable_timing=True)
+                    end = torch.cuda.Event(enable_timing=True)
+                    begin.record()
+                    first_t = time.monotonic()
+                    warm_step = nstep
+                if len(bufs) > 1:
+                    split_update(bufs, update[tier].batch, tail[tier], opt, ema, params)
+                else:
+                    update[tier](bufs[0])
+                seen += n
+                nstep += 1
+            end.record()
+            end.synchronize()
+            warm.append((first_t, time.monotonic() - first_t, nstep - warm_step, begin.elapsed_time(end)))
+            step += nstep
+            counts = verify_update_counts(opt, ema, params, step)
+            timing = throughput.packed_report(warm)
+            if profile_steps:
+                receipt.write(out / "result.json", {
+                    "format": FORMAT, "profile": True, "training_owners": seen, "updates": counts, "epochs": 0,
+                    "fit_manifest": binding,
+                    "plan": {"steps": epoch_steps, "owners": int((~held).sum())},
+                    "warm": timing, "usage": scope.report(),
+                })
+                return
+            if seen != int((~held).sum()):
+                raise RuntimeError("incomplete quarter fit epoch")
+
+            with ema.applied(), torch.no_grad():
+                acc = torch.zeros((), device=device)
+                vus = 0
+                for tier, n, bufs in prefetch(feed, valid_desc, threads, workers * 2):
+                    right = torch.zeros((OWNERS, WIDTH), device=device)
+                    for buf in bufs:
+                        a, _ = assess[tier](buf)
+                        right.add_(a)
+                    view = assess[tier].batch.views
+                    acc.add_(standalone_loss(right, right, view, False) * n)
+                    vus += n
+                val = acc.item() / vus
+                if not math.isfinite(val) or vus != int(held.sum()):
+                    raise RuntimeError("incomplete or nonfinite validation")
+                if val < best:
+                    save(out / "selected.pt", {"model": model.state_dict(), "format": FORMAT, "fold": 0,
+                                                "epoch": epoch, "fit_manifest": binding})
+            bad = bad + 1 if val >= best - VAL_MIN_GAIN else 0
+            best = min(best, val)
+            report = {"epoch": epoch, "val_loss": val, "best_val_loss": best, "plateau_checks": bad,
+                      "training_owners": seen, "validation_owners": vus, "steps": nstep,
+                      "epoch_wall_s": time.monotonic() - epoch_start, "timing": timing}
+            history.append(report)
+            print(json.dumps(report), flush=True)
+            save(saved, {"model": model.state_dict(), "ema": ema.state_dict(), "opt": opt.state_dict(),
+                         "step": step, "epoch": epoch, "best": best, "bad": bad, "history": history,
+                         "fit_manifest": binding})
+            if bad >= VAL_PATIENCE:
+                finish(out, binding, history, counts, scope)
+                return
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("drawings", type=Path)
+    parser.add_argument("acquisitions", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--profile-steps", type=int, default=0)
+    parser.add_argument("--require-profile", type=Path)
+    args = parser.parse_args()
+    if args.profile_steps < 0 or bool(args.profile_steps) == (args.require_profile is not None):
+        parser.error("specify positive profile steps or an admitted live profile receipt")
+    fit(*(check_unsealed(path) for path in (args.drawings, args.acquisitions, args.out)),
+        args.profile_steps, args.require_profile)
+
+
+if __name__ == "__main__":
+    main()
