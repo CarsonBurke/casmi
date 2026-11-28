@@ -4103,3 +4103,7 @@ table per registered panel, plus `report.json`. The 464,268 candidate
 rows replay 1,750,180 physical candidate–scan pairs. The report binds
 the final EMA, signed packed/source inputs, archived Forward-v4.0
 scores, exact-only and hybrid reads, and the .095 swap gate.
+
+### SpecWorld Core v1
+
+`data/tmp/specworld_core_20261127/` holds about 26 MiB of Stage 1 fit and evaluation artifacts. `fit/{ema.pt,train.json}` binds the signed V4 roles, one pass over 240,400 owners, trunk config and sampled-list objective. `profile*/profile.json` and `usage.jsonl` retain compute and peak measurements. `eval/queries.parquet` records placement and incumbent retention for 3,390 frozen W1, NP500 and H1 queries over 8,261,601 catalogue drawings. Three `eval/*-k64.parquet` tapes carry the archived NP500 nomination reads and the fixed-right-slate permutation replay. Builders are `scripts.specworld.train_stage1` and `scripts.specworld.evaluate_stage1`. No permanent catalogue slot cache was built. [Experiment](experiments/2026-11-27_specworld_core-v1.md)
