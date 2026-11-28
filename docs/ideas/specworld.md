@@ -41,3 +41,23 @@ be one-step rather than an edit loop (`one-step-deep-generator`), and that any t
 AF3's supervised confidence route (`rollout-confidence-head`); RL is optional.
 
 Failure locus: pending
+
+### 2026-11-27: isolated component baselines (core-v1 87c4073f, physics-v1 59766e94, judge-v1 28044)
+
+All three scoring modules completed fast isolated component reads before joint trunk training:
+- `core-v1` (28013/28020, 355s fit, 122s eval over 8.26M drawings, analog context disabled): recovered `65/111`
+  (`58.6%`, `53/91` donor-disjoint) of legacy Stage-1 `k128_pruned` misses, while W1 disj R@128 was `.3726` and
+  NP500 perm `.1499 / rho .752` because `63.1%` (`151,771/240,400`) of training bags were singletons (`K=1`) and
+  only `21.6%` had wrong-spectrum pairs ([record](../experiments/2026-11-27_specworld_core-v1.md)).
+- `physics-v1` (27993/27994, 191s isolated 833 KB adapter): `NP500 .3084`, `W1 .0294`, `H1 .0201`, `perm .1287`;
+  code audit isolated 4 exact defects (missing `-2H..+2H` H-transfers, observed-peak leakage into generative prior,
+  scalar `noise_logit`, candidate bias in `ll_unexplained`), all fixed in `physics-v2` (28038 running;
+  [record](../experiments/2026-11-27_specworld_physics-v1.md)).
+- `judge-v1` (28030/28044, 122s held eval on frozen `physics-v1` states): lifted every panel over frozen `physics-v1`
+  (`NP500 .3163 -> .3206`, `W1 .0631 -> .0658`, `H1 .0487 -> .0533`) and dropped `table_perm` to `.0649`, while
+  inheriting `physics-v1`'s weak baseline and `rho .465` and leaving `IsoDiff` near zero (`median_max_isodiff .008`
+  vs Stage-A span `4.07`; [record](../experiments/2026-11-27_specworld_judge-v1.md)).
+
+Failure locus: implementation (isolated component adapters: singleton bags & disabled analogs in core-v1; missing
+H-transfers & peak leakage in physics-v1; judge-v1 fed frozen physics-v1 without auxiliary IsoDiff loss or AF3
+Tanimoto regression)

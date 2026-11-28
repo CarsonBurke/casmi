@@ -31,3 +31,13 @@ by the table-permutation gate.
 Assigned; nothing committed. The work now continues as SpecWorld module 3 (ComplexJudge).
 
 Failure locus: pending
+
+### 2026-11-27: ComplexJudge v1 IsoDiff head (codex worker 3c2ff9b2, 22f59711, mlq 28030/28044)
+
+Exact antisymmetry `A = -A^T` and Top-16 WL subgraph-diff cross-attention ran cleanly at `9.43 ms` CUDA and held
+`table_perm = .0649`, lifting overall `ComplexJudge` over frozen `physics-v1` on all three panels (`NP500 .3163 ->
+.3206`, `W1 .0631 -> .0658`, `H1 .0487 -> .0533`), but `IsoDiff` itself stayed dormant (`median_max_isodiff .004-.011`
+vs Stage-A span `1.88-4.07`; `isodiff_delta` ~`0.0000`, [record](../experiments/2026-11-27_specworld_judge-v1.md)).
+
+Failure locus: objective (no direct auxiliary pairwise ranking loss on `diff_matrix`, plus frozen weak `physics-v1`
+inputs starved the pairwise residual gradient)
