@@ -47,6 +47,12 @@ ARMS = (
     "v40_rich_hitorth",
     "v40_rich_selfperm",
     "v40_rich_selfperm_hi",
+    "v40_minor_sqrt_posonly",
+    "v40_minor_sqrt_selfperm_hi",
+    "v40_minor_log_posonly",
+    "v40_minor_log_selfperm_hi",
+    "v40_minor_idf_posonly",
+    "v40_minor_idf_selfperm_hi",
     "dual_v40_v45_rich",
     "dual_v40_v45_contrast",
     "dual_v40_v45_hitorth",
@@ -115,6 +121,7 @@ def build_peak_features(
     formula_id: torch.Tensor,
     dens2: torch.Tensor | None = None,
     noise2: torch.Tensor | None = None,
+    peak_w: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Build strictly permutation-equivariant per-`(candidate, peak)` features `(B, C, P, F)`."""
     valid_cp = valid[:, :, None] & peak_valid[:, None, :]
@@ -188,6 +195,12 @@ def build_peak_features(
         "v40_rich_hitorth",
         "v40_rich_selfperm",
         "v40_rich_selfperm_hi",
+        "v40_minor_sqrt_posonly",
+        "v40_minor_sqrt_selfperm_hi",
+        "v40_minor_log_posonly",
+        "v40_minor_log_selfperm_hi",
+        "v40_minor_idf_posonly",
+        "v40_minor_idf_selfperm_hi",
         "dual_v40_v45_rich",
         "dual_v40_v45_hitorth",
         "dual_v40_v45_selfperm",
@@ -197,6 +210,12 @@ def build_peak_features(
         "dual_v40_v45_posperm",
     )
     parts = _model_block(dens, noise, include_abs=include_abs)
+
+    if arm.startswith("v40_minor_"):
+        if peak_w is None:
+            raise ValueError(f"{arm} requires `peak_w` tensor for log(rel_w + 1e-5) feature")
+        log_w = ((torch.log(peak_w.float().clamp_min(0.0) + 1e-5) + 5.0) / 5.0)[:, None, :].expand(-1, dens.shape[1], -1)
+        parts.append(log_w)
 
     if arm.startswith("dual_"):
         if dens2 is None or noise2 is None:
@@ -230,6 +249,8 @@ def feature_dim_for_arm(arm: str) -> int:
         "v40_rich_selfperm_hi",
     ):
         return 11 + 8  # 19
+    if arm.startswith("v40_minor_"):
+        return 11 + 8 + 1  # 20 (+ log(rel_w + 1e-5))
     if arm == "v40_rich_contrast":
         return 9 + 8  # 17
     if arm in (
@@ -285,7 +306,16 @@ class CasReadoutModel(nn.Module):
         ll2: torch.Tensor | None = None,
     ) -> torch.Tensor:
         x = build_peak_features(
-            self.arm, dens, noise, desc, valid, peak_valid, formula_id, dens2=dens2, noise2=noise2
+            self.arm,
+            dens,
+            noise,
+            desc,
+            valid,
+            peak_valid,
+            formula_id,
+            dens2=dens2,
+            noise2=noise2,
+            peak_w=peak_w,
         )
         corr = self.mlp(x).squeeze(-1).float()
         # For `posonly`/`posperm` arms, restrict residual to nonnegative credit on finite-hit peaks only
@@ -299,7 +329,24 @@ class CasReadoutModel(nn.Module):
             v_cp = valid[:, :, None].float()
             n_v = v_cp.sum(dim=1, keepdim=True).clamp_min(1.0)
             corr = corr - (corr * v_cp).sum(dim=1, keepdim=True) / n_v
-        corr = corr * peak_w[:, None, :] * peak_valid[:, None, :]
+        pv_f = peak_valid.float()
+        pw = peak_w.float().clamp_min(0.0) * pv_f
+        if self.arm.startswith("v40_minor_"):
+            pw_sum = pw.sum(dim=-1, keepdim=True)
+            if "_minor_sqrt_" in self.arm:
+                u = pw.pow(0.35) * pv_f
+            elif "_minor_log_" in self.arm:
+                u = torch.log1p(pw / 0.002) * pv_f
+            elif "_minor_idf_" in self.arm:
+                sup_cp = torch.isfinite(dens) & valid[:, :, None] & peak_valid[:, None, :]
+                reach_p = sup_cp.float().sum(dim=1) / valid.float().sum(dim=1, keepdim=True).clamp_min(1.0)
+                u = torch.log1p(pw / 0.002) * torch.rsqrt(reach_p + 0.05) * pv_f
+            else:
+                raise ValueError(f"Unknown minor-peak weighting in arm {self.arm!r}")
+            w_eff = u * (pw_sum / u.sum(dim=-1, keepdim=True).clamp_min(1e-8))
+        else:
+            w_eff = pw
+        corr = corr * w_eff[:, None, :]
         base = self.a1.float() * ll1.float()
         if self.arm.startswith("dual_") and ll2 is not None:
             base = base + self.a2.float() * ll2.float()
