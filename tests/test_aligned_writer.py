@@ -363,6 +363,20 @@ def memory_of(model: Writer, rows: dict) -> torch.Tensor:
                             **{k: torch.from_numpy(np.ascontiguousarray(x)) for k, x in rows.items()})[0]
 
 
+def test_blind_formula_evidence_can_read_unannotated_acquisitions(pack):
+    raw = SimpleNamespace(**{
+        key: getattr(pack, key)
+        for key in ("vocab", "peak_off", "p_mz", "p_w", "s_adduct", "s_ce", "s_pmz", "adduct_deltas")
+    })
+    config = small_config(lossless=True, energies=6)
+    spectra = [np.array([1, 0])]
+    blind = hypothesis_rows(raw, config, spectra, None)
+    annotated = hypothesis_rows(raw, config, spectra, np.asarray(pack.m_formula)[:1])
+    for name in ("s_adduct", "s_ce", "s_pmz", "p_slot", "p_mz", "p_w", "p_sw"):
+        np.testing.assert_array_equal(blind[name], annotated[name])
+    assert not blind["p_n"].any()
+
+
 def test_every_energy_of_a_stepped_spectrum_reaches_the_encoder(pack):
     pack = stepped_pack(pack)
     first, every = small_config(), small_config(energies=6)

@@ -146,7 +146,7 @@ def _nearest_formula(masses: np.ndarray, mass: float) -> tuple[int, float] | Non
 def _formulas(model, source, pack, spectra, mass_table, formula_table, bank, donors):
     import torch
 
-    from casmi.aligned.wdata import evidence_rows, fill_analog_slots
+    from casmi.aligned.wdata import fill_analog_slots, hypothesis_rows
     from casmi.aligned.writer import FORMULA_COUNT_CAP, N_ELEMENTS, evidence_fields
     from casmi.chem import ELEMENTS, hill
     from casmi.device import cuda_autocast, inference_autocast_dtype
@@ -162,7 +162,7 @@ def _formulas(model, source, pack, spectra, mass_table, formula_table, bank, don
 
     for start in range(0, len(spectra), 16):
         end = min(start + 16, len(spectra))
-        rows = evidence_rows(source, cfg, spectra[start:end])
+        rows = hypothesis_rows(source, cfg, spectra[start:end], None)
         ev = {k: torch.as_tensor(rows[k], device=dev) for k in evidence_fields(cfg)}
         observed = model.neutral_mass_from_pmz(ev["s_adduct"], ev["s_pmz"])
         masses = observed.cpu().numpy()

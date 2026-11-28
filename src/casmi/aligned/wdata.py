@@ -1927,10 +1927,12 @@ def evidence_rows(pack: WriterPack, config: WriterConfig, spectra: list[np.ndarr
     return {k: x for k, x in v.items() if k not in ("tokens", "formula")}
 
 
-def hypothesis_rows(pack, config: WriterConfig, spectra: list[np.ndarray], formulas: np.ndarray) -> dict[str, np.ndarray]:
+def hypothesis_rows(pack, config: WriterConfig, spectra: list[np.ndarray],
+                    formulas: np.ndarray | None) -> dict[str, np.ndarray]:
     """`evidence_rows` of queries read under a hypothesis each: query i's spectra annotated online under
-    `formulas[i]` (element counts), as a list's hypotheses are (`annotate`). `pack`: a `WriterPack` or any spectra
-    selected as it selects its own (`casmi.aligned.pack.Acquired`)."""
+    `formulas[i]` (element counts), as a list's hypotheses are (`annotate`). Use a null formula array for
+    blind FormulaHead input. `pack`: a `WriterPack` or any spectra selected as it selects its own
+    (`casmi.aligned.pack.Acquired`)."""
     shape = Shape(Bucket(2, len(spectra), 0), config)
     _, v = shape.empty(pack.vocab.pad)
     acquired = (pack.peak_off, pack.p_mz, pack.p_w, pack.s_adduct, pack.s_ce, pack.s_pmz)
@@ -1943,7 +1945,8 @@ def hypothesis_rows(pack, config: WriterConfig, spectra: list[np.ndarray], formu
                 copy_peaks_lossless(i, rows, caps, floors, *acquired, *_acquired_lossless(v))
             else:
                 copy_peaks(i, rows, config.peaks // len(rows), *acquired, *_acquired(v))
-            annotate(v, i, formulas[i], deltas, isotopes=config.lossless)
+            if formulas is not None:
+                annotate(v, i, formulas[i], deltas, isotopes=config.lossless)
     return {k: x for k, x in v.items() if k not in ("tokens", "formula")}
 
 
