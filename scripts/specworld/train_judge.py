@@ -459,17 +459,17 @@ class Objective(nn.Module):
         if batch.wrong_valid is not None:
             wrong_mol = replace(wrong_mol, cand_valid=wrong_mol.cand_valid & batch.wrong_valid)
         wrong = self.judge(wrong_mol, batch.wrong_spec, batch.wrong_physics)
+        # Compact controls omit inactive bags but retain the original pair-loss denominator.
+        weight = self.pair_weight * wrong_mol.cand_valid.shape[0] / keep.shape[0]
         if self.confidence:
             return complex_judge_loss(
-                output, correct, perm=wrong, pair_weight=self.pair_weight,
+                output, correct, perm=wrong, perm_rows=batch.wrong_rows, pair_weight=weight,
                 confidence_weight=CONFIDENCE_CONFIG["weight"],
                 confidence_swap_weight=CONFIDENCE_CONFIG["swap_weight"],
                 isodiff_weight=CONFIDENCE_CONFIG["isodiff_weight"],
                 rank_cov_weight=CONFIDENCE_CONFIG["rank_cov_weight"],
                 tanimoto_residual_weight=CONFIDENCE_CONFIG["tanimoto_residual_weight"],
             )
-        # Compact controls omit inactive bags but retain the original denominator.
-        weight = self.pair_weight * wrong_mol.cand_valid.shape[0] / keep.shape[0]
         return complex_judge_loss(output, correct, perm=wrong, pair_weight=weight)
 
 
@@ -477,7 +477,9 @@ def train(judge: nn.Module, backend: JudgeData, args, *, targets: ConfidenceRole
     from casmi.specworld.judge import truth_deleted_valid
 
     optimizer = torch.optim.AdamW(judge.parameters(), lr=args.lr, fused=True)
-    objective = torch.compile(Objective(judge, args.pair_weight, confidence=targets is not None), dynamic=True, fullgraph=True)
+    objective = torch.compile(
+        Objective(judge, args.pair_weight, confidence=args.confidence), dynamic=True, fullgraph=True,
+    )
     generator = torch.Generator(device="cuda").manual_seed(args.seed)
     report = []
     for epoch in range(args.epochs):
@@ -580,13 +582,14 @@ class ComponentEmit(nn.Module):
         )
         return state, fragments
 
-    def forward(self, inputs, state: MolState | None = None, *, fragments=None, rows=None) -> tuple[
+    def forward(self, inputs, state: MolState | None = None, *, fragments=None, rows=None, query=None) -> tuple[
         MolState, SpecAnalogState, PhysicsOut,
     ]:
         if state is None:
             state, fragments = self.encode_molecules(inputs)
         if self.shared_trunks:
-            query = self.component.spec_trunk(inputs.spec)
+            if query is None:
+                query = self.component.spec_trunk(inputs.spec)
             if rows is None:
                 result = self.component.emit(state, inputs, query=query, atom_map=True, fragments=fragments)
             else:
@@ -652,6 +655,7 @@ class ComponentFitData:
     def __init__(self, data, emit, args):
         self.data, self.args = data, args
         self.emit = torch.compile(emit, dynamic=True, fullgraph=True)
+        self.encode = torch.compile(emit.encode_molecules, dynamic=True, fullgraph=True)
         eligible = data.scans[data.wrong_scan[data.scans] >= 0]
         self.owners = data.scan_member[eligible]
         order = np.argsort(self.owners, kind="stable")
@@ -690,9 +694,15 @@ class ComponentFitData:
             loaded = raw.to("cuda")
             mark_geometry(loaded.real)
             mark_geometry(loaded.wrong, shared_molecules=True, rows_vary=True)
+            if loaded.wrong_rows.size(0) > 1:
+                torch._dynamo.mark_dynamic(loaded.wrong_rows, 0)
+                torch._dynamo.mark_dynamic(loaded.wrong_valid, 0)
             with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
-                state, spec, physics = self.emit(loaded.real)
-                _, wrong_spec, wrong_physics = self.emit(loaded.wrong, state, rows=loaded.wrong_rows)
+                state, fragments = self.encode(loaded.real)
+                _, spec, physics = self.emit(loaded.real, state, fragments=fragments)
+                _, wrong_spec, wrong_physics = self.emit(
+                    loaded.wrong, state, fragments=fragments, rows=loaded.wrong_rows,
+                )
             valid = state.cand_valid
             correct = torch.zeros_like(valid)
             correct[:, 0] = True
@@ -723,13 +733,20 @@ def component_fit(args, scope: usage.Scope) -> None:
         match_identity(store.path / name, packed[name], witness)
     data.graph = WLGraphFragments(store, max_cuts=fit_proof["max_cuts"])
     device = torch.device("cuda")
-    cfg, emit, component_digest = open_component(args.physics_checkpoint, device, fit_binding=data.binding)
+    cfg, emit, component_digest = open_component(
+        args.physics_checkpoint, device, fit_binding=data.binding, held_report=args.physics_held_report,
+    )
     backend = ComponentFitData(data, emit, args)
-    judge = ComplexJudge(cfg).to(device)
+    judge = ComplexJudge(cfg, confidence=args.confidence).to(device)
     result = train(judge, backend, args)
     args.out.mkdir(parents=True, exist_ok=False)
     checkpoint = args.out / "judge.pt"
     bindings = {"physics_checkpoint": component_digest, "v4": data.binding}
+    if args.confidence:
+        bindings.update(
+            confidence=CONFIDENCE_CONFIG.copy(),
+            physics_held_report=receipt.file_digest(_unsealed(args.physics_held_report)),
+        )
     if not args.profile:
         save_atomic(to_cpu({
             "format": FORMAT, "state": judge.state_dict(), "config": asdict(cfg), "inputs": bindings,
@@ -782,11 +799,11 @@ def fit_source_prior(judge: nn.Module, backend: JudgeData, max_slots: int) -> No
         judge.source.weight.copy_(coef.unsqueeze(0))
 
 
-def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False):
+def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False, extra_columns: tuple[str, ...] = ()):
     from casmi.specworld.judge import confidence_score
 
     queries = pl.read_parquet(plan.splits[split].queries, columns=QUERY_COLUMNS).sort("qid")
-    rows = pl.read_parquet(plan.splits[split].candidates, columns=CANDIDATE_COLUMNS).sort("qid", "slot")
+    rows = pl.read_parquet(plan.splits[split].candidates, columns=(*CANDIDATE_COLUMNS, *extra_columns)).sort("qid", "slot")
     ids, ends = _slot_layout(queries, rows, split)
     targets = None if plan.confidence_roles is None else plan.confidence_roles[split]
 
@@ -858,11 +875,11 @@ def _scores(score, backend, split, plan, outdir, *, with_stage_a: bool = False):
     return rows, queries
 
 
-def _summarize(rows, query, severe):
+def _summarize(rows, query, severe, *, extra_arms: tuple[str, ...] = ()):
     layout = Layout.from_rows(rows, query)
     columns = [col for col in ("spec_logits", "total_logits", "baseline", "stage_a", "confidence_logits",
                                "pred_exact_match") if col in rows.columns]
-    scores = {col: layout.read(rows[col].to_numpy()) for col in columns}
+    scores = {col: layout.read(rows[col].to_numpy()) for col in (*columns, *extra_arms)}
     available = layout.read(np.zeros(len(rows), dtype=np.float32))[3]
     family = query["family"].to_numpy()
     report = {}
@@ -965,6 +982,7 @@ def main():
     p.add_argument("mode", choices=("verify", "fit", "evaluate", "component-fit"))
     p.add_argument("--plan", type=Path)
     p.add_argument("--physics-checkpoint", type=Path)
+    p.add_argument("--physics-held-report", type=Path)
     p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--candidates", type=int, default=16)
     p.add_argument("--steps", type=int, default=6000)
@@ -981,8 +999,8 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
     if args.mode == "component-fit":
-        if args.confidence:
-            p.error("confidence requires the signed joint plan; component-fit is catalogue-only")
+        if args.confidence and args.physics_held_report is None:
+            p.error("catalogue confidence requires --physics-held-report")
         if args.physics_checkpoint is None or min(args.batch_size, args.candidates, args.steps) < 1:
             p.error("component-fit requires --physics-checkpoint and positive batch, candidate and step counts")
         if args.profile:

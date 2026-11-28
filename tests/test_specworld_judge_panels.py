@@ -1,14 +1,15 @@
 """Physical and generated-role alignment for the signed Judge provider."""
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
 import pytest
 import torch
 
-from casmi.specworld.contracts import SpecAnalogBatch
-from scripts.specworld.judge_panels import _acquisitions, _slot_tile
+from casmi.specworld.contracts import PhysicsOut, SpecAnalogBatch
+from scripts.specworld.judge_panels import _acquisitions, _join_tiles, _native_roles, _slot_tile
 from scripts.specworld.physics_data import Caps
 
 
@@ -37,6 +38,37 @@ class _Spectra:
             coords, ce[..., :3], 100. + coords, torch.ones_like(coords), scan_domain=coords + 7,
         )
         return spec, coords[..., None], coords, ce, torch.stack((mz, mz * 2), dim=-1).float()
+
+
+def test_native_roles_keep_equivalent_drawings_and_bind_exact_physics_rows():
+    rows = pl.DataFrame({
+        "bag_id": [1, 1, 1], "qid": [9, 9, 9], "ik14": ["x", "y", "z"],
+        "row": [4, 5, 6], "key": ["truth", "truth", "other"], "formula": ["C3H8"] * 3,
+        "rank": [2, 1, 3], "forward_v4": [-1., -2., -3.], "scan_count": [2, 2, 2],
+    })
+    panel = SimpleNamespace(name="np500-table", rows=rows)
+    queries = pl.DataFrame({"qid": [9, 10], "truth_key": ["truth", "absent"]})
+    physics = rows.with_columns(physics=pl.Series([-4., -5., -6.])).reverse()
+    slate = _native_roles(panel, queries, physics)
+    assert slate.select("ik14", "slot", "is_true", "baseline", "forward_v4").rows() == [
+        ("y", 0, True, -5., -2.), ("x", 1, True, -4., -1.), ("z", 2, False, -6., -3.),
+    ]
+    with pytest.raises(ValueError, match="physical row sets"):
+        _native_roles(panel, queries, physics.with_columns(pl.lit(4).alias("scan_count")))
+
+
+def test_candidate_tiles_rejoin_native_order_and_pad_all_evidence_fields():
+    def tile(scores):
+        value = torch.tensor([scores], dtype=torch.float32)
+        peak = value.unsqueeze(-1).expand(-1, -1, 2)
+        atom = value.unsqueeze(-1).expand(-1, -1, 3)
+        return PhysicsOut(value, value, value, peak, peak, atom, value)
+
+    result = _join_tiles([tile([9, 7]), tile([8])], torch.tensor([1, 2, 0]), 4)
+    result.validate(1, 4, 2, 3)
+    assert result.ll_total.tolist() == [[7., 8., 9., 0.]]
+    assert result.peak_residual[0].tolist() == [[7., 7.], [8., 8.], [9., 9.], [0., 0.]]
+    assert result.atom_error[0, 1].tolist() == [8., 8., 8.]
 
 
 def test_multiscan_physics_keeps_v3_features_and_scan_domain_aligned():

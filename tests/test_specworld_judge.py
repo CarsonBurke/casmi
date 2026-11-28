@@ -313,11 +313,14 @@ def test_default_confidence_has_one_exact_projection():
     assert exact_judge.confidence.weight.grad.abs().sum() > 0.
 
 
-def test_compact_component_wrong_views_preserve_judge_loss(monkeypatch):
+@pytest.mark.parametrize("confidence", [False, True])
+def test_compact_component_wrong_views_preserve_judge_loss(monkeypatch, confidence):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from scripts.specworld.train_judge import JudgeBatch, Objective
 
     model, mol, spec, phys = _fixture()
+    if confidence:
+        model = ComplexJudge(model.cfg, confidence=True).eval()
     keep = mol.cand_valid.clone()
     keep[1, 0] = False
     correct = torch.arange(keep.shape[1]).eq(1).expand_as(keep)
@@ -333,7 +336,7 @@ def test_compact_component_wrong_views_preserve_judge_loss(monkeypatch):
                               if getattr(view, field.name) is not None})
         for attr, view in (("wrong_spec", wrong_spec), ("wrong_physics", wrong_phys))
     })
-    obj = Objective(model, pair_weight=.5)
+    obj = Objective(model, pair_weight=.5, confidence=confidence)
     full_loss = obj(full, keep, correct)
     loss = obj(compact, keep, correct)
     torch.testing.assert_close(loss, full_loss, atol=1e-7, rtol=1e-6)

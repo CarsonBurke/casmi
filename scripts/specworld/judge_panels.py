@@ -7,7 +7,7 @@ import json
 import os
 import time
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -26,6 +26,7 @@ from casmi.molstore import MolStore, mol_cache
 from casmi.specworld.contracts import PhysicsOut, SpecAnalogState
 from casmi.specworld.judge import ComplexJudge
 from scripts.compset_align.read import _rhos
+from scripts.path_ion_fit.report import PHYSICAL, exact_identity
 from scripts.specworld.judge_graphs import WLGraphFragments
 from scripts.specworld.physics_data import (
     Caps,
@@ -38,15 +39,19 @@ from scripts.specworld.physics_data import (
     padded,
 )
 from scripts.specworld.train_judge import (
+    CONFIDENCE_CONFIG,
     FORMAT,
     PANELS,
     PERM,
     PERM_CAP,
     RHO_CAP,
     WITNESSES,
+    ConfidenceRoles,
     JudgeBatch,
     Plan,
     Split,
+    _bind,
+    _confidence_calibration,
     _read,
     _scores,
     _summarize,
@@ -66,6 +71,11 @@ W1_PROOF_SHA = "11d225a93b28d9aa1973a79b318b61c0fdeb86f607ad18814fa061b0702d4426
 SCAN_TILE = 8
 NATIVE = {"w1-disjoint": "w1", "np500-table": "np500-table",
           PERM: PERM, "h1-k128": "h1-k128"}
+NATIVE_V2 = {
+    name: NATIVE.get(name, name)
+    for name in ("np500-table", PERM, "np500-k128", "w1-disjoint", "h1-k128")
+}
+NATIVE_PHYSICS_TILE = 16
 
 
 @dataclass(frozen=True)
@@ -216,7 +226,7 @@ def _np_generated() -> Generated:
 
 
 def _signed_queries(name: str, panel: Panel) -> pl.DataFrame:
-    archived = "np500-table" if name == PERM else name
+    archived = "np500-table" if name in (PERM, "np500-k128") else name
     family = pl.read_parquet(WITNESSES / f"{archived}-queries.parquet", columns=["qid", "family"])
     return (
         family.join(panel.bags.select("qid", "truth_key", "heavy", "spectra").cast({"qid": family.schema["qid"]}),
@@ -400,6 +410,102 @@ class Held:
             )
 
 
+def _join_tiles(tiles, order: torch.Tensor, width: int):
+    """Restore original candidate slots and zero-pad the final judge bag."""
+    missing = width - order.numel()
+    values = {}
+    for field in fields(tiles[0]):
+        column = [getattr(x, field.name) for x in tiles]
+        if column[0] is None:
+            continue
+        value = torch.cat(column, dim=1).index_select(1, order)
+        if missing:
+            value = torch.cat((value, value.new_zeros((value.shape[0], missing, *value.shape[2:]))), dim=1)
+        values[field.name] = value
+    return replace(tiles[0], **values)
+
+
+class NativeHeld(Held):
+    """Evaluate candidate-local v3 physics in bounded tiles, then judge a full slate."""
+
+    def __init__(self, panels, queries, roles, shapes, component):
+        super().__init__(panels, queries, roles, shapes, component, signed_slots=True)
+        self.spec = torch.compile(component.component.spec_trunk, dynamic=True, fullgraph=True)
+
+    def _tiles(self, split: str):
+        panel = self.panels[split]
+        packed, width, caps = self.shapes[split]
+        store = packed.store
+        candidates = self.roles[split].with_row_index("slot_row").partition_by("qid", as_dict=True)
+        for qid, scans in self.queries[split].select("qid", "spectra").iter_rows():
+            slate = candidates.get((qid,))
+            if slate is None:
+                slate = self.roles[split].head(0).with_row_index("slot_row")
+            rows = slate["row"].to_numpy()
+            n = len(rows)
+            valid = np.arange(width)[None] < n
+            labels = slate["is_true"].to_numpy()
+            slots = np.full((1, width), -1, dtype=np.int64)
+            slots[0, :n] = slate["slot_row"].to_numpy()
+            # Candidate-local fragment padding follows the dense tiles. Atom
+            # width stays common so retained atom-level evidence joins exactly.
+            frag = store.frag_off[rows + 1] - store.frag_off[rows]
+            atom = store.atom_off[rows + 1] - store.atom_off[rows]
+            atom_width = padded("atom", caps.atoms, int(atom.max(initial=0)), 8)
+            order = np.argsort(frag, kind="stable")
+            formula = np.unique(slate["formula"].to_numpy(), return_inverse=True)[1]
+            tiles = []
+            for i in range(0, max(n, 1), NATIVE_PHYSICS_TILE):
+                use = order[i:i + NATIVE_PHYSICS_TILE]
+                k = len(use)
+                tile_rows = np.zeros((1, NATIVE_PHYSICS_TILE), dtype=np.int64)
+                tile_formula = np.full_like(tile_rows, -1)
+                tile_rows[0, :k], tile_formula[0, :k] = rows[use], formula[use]
+                tile_valid = np.arange(NATIVE_PHYSICS_TILE)[None] < k
+                tiles.append((*packed.batch(tile_rows, tile_formula, tile_valid, replace(caps, atoms=atom_width)), k))
+            scan_ids = np.asarray(scans, dtype=np.int64)
+            chunks = [scan_ids[i:i + SCAN_TILE] for i in range(0, len(scan_ids), SCAN_TILE)]
+            views = [_acquisition(panel, chunk, caps) for chunk in chunks]
+            yield qid, tiles, views, [len(chunk) for chunk in chunks], labels, valid, slots, order.argsort()
+
+    def batches(self, split: str, epoch: int):
+        for qid, tiles, views, scan_counts, labels, valid, slots, order in prefetch(self._tiles(split)):
+            states, physics, encoded = [], [], []
+            for mol, counts, k in tiles:
+                first = PhysicsInputs(mol, views[0][0], counts, *views[0][1:]).to(self.device)
+                mark_geometry(first)
+                state, fragments = self.encode(first)
+                if not encoded:
+                    for spec, *features in views:
+                        view = PhysicsInputs(first.mol, spec, first.frag_counts, *features)
+                        view = view._replace(**view.scan_to(self.device))
+                        mark_geometry(view, shared_molecules=True)
+                        encoded.append((view, self.spec(view.spec)))
+                reads = []
+                for view, query in encoded:
+                    inputs = view._replace(mol=first.mol, frag_counts=first.frag_counts)
+                    _, _, evidence = self.emit(inputs, state, fragments=fragments, query=query)
+                    reads.append((query, evidence))
+                spectrum, evidence = _merge_views(reads, scan_counts) if len(reads) > 1 else reads[0]
+                states.append(replace(state, h_frag=None, frag_valid=None, **{
+                    name: getattr(state, name)[:, :k]
+                    for name in ("h_atom", "h_mol", "psi_slots", "wl_hash", "atom_mask", "cand_valid", "formula_id")
+                }))
+                physics.append(replace(evidence, **{
+                    field.name: getattr(evidence, field.name)[:, :k] for field in fields(evidence)
+                }))
+            width = valid.shape[1]
+            order = torch.from_numpy(order).to(self.device)
+            state = _join_tiles(states, order, width)
+            evidence = _join_tiles(physics, order, width)
+            correct = torch.zeros((1, width), dtype=torch.bool, device=self.device)
+            correct[0, :len(labels)] = torch.from_numpy(labels.copy()).to(self.device)
+            from_db = state.cand_valid
+            source = torch.zeros((1, width, 3), device=self.device)
+            source[..., 0] = from_db
+            yield np.array([qid]), JudgeBatch(state, spectrum, evidence, correct, from_db, source, slot_rows=slots)
+
+
 def _slot_tile(queries: pl.DataFrame, rows: list[pl.DataFrame], width: int):
     shape = len(rows), width
     graph_rows = np.zeros(shape, dtype=np.int64)
@@ -552,6 +658,108 @@ def held_inputs(args, cfg, max_cuts=2):
     return panels, queries, roles, shapes, generated, plan
 
 
+def _native_roles(panel: Panel, queries: pl.DataFrame, physics: pl.DataFrame) -> pl.DataFrame:
+    identity = (*PHYSICAL, "key", "formula", "scan_count")
+    exact_identity(panel.rows, physics, identity, f"{panel.name} v3 physics drawing and acquisition roster")
+    if not physics["physics"].is_finite().all():
+        raise ValueError(f"{panel.name} v3 physics has nonfinite scores")
+    return (
+        panel.rows.join(physics.select(*PHYSICAL, "physics"), on=PHYSICAL, validate="1:1")
+        .cast({"qid": queries.schema["qid"]})
+        .join(queries.select("qid", "truth_key"), on="qid", validate="m:1")
+        .sort("qid", "rank", "ik14")
+        .with_columns(
+            slot=pl.col("qid").cum_count().over("qid") - 1, from_db=pl.lit(True),
+            is_true=(pl.col("key") == pl.col("truth_key")).fill_null(False),
+        )
+        .rename({"physics": "baseline"})
+        .select("qid", "slot", "ik14", "key", "row", "formula", "from_db", "is_true", "baseline", "forward_v4")
+    )
+
+
+def native_v2_inputs(args, cfg, max_cuts: int, physics_proof: dict):
+    """Keep every signed native drawing. Both baselines see that same slate."""
+    inputs = Inputs()
+    panels, queries, roles, shapes, splits, witnesses, confidence = {}, {}, {}, {}, {}, {}, {}
+    args.out.mkdir(parents=True, exist_ok=False)
+    for name, physics_name in NATIVE_V2.items():
+        panel = open_panel(physics_name, inputs, max_cuts=max_cuts)
+        query = _signed_queries(name, panel)
+        if query["spectra"].null_count() or not query["spectra"].list.len().gt(0).all():
+            raise ValueError(f"{name} lost a signed acquisition")
+        physics_path = args.physics_held_report.with_name(f"{physics_name}.parquet")
+        path = _bind({"path": str(physics_path), "digest": physics_proof["outputs"][physics_path.name]})
+        table = pl.read_parquet(path, columns=[*PHYSICAL, "key", "formula", "scan_count", "physics"])
+        candidates = _native_roles(panel, query, table)
+        max_width = int(candidates.group_by("qid").len()["len"].max())
+        split = Split(args.out / f"{name}-roster.parquet", args.out / f"{name}-slots.parquet")
+        query.write_parquet(split.queries)
+        candidates.write_parquet(split.candidates)
+        severe = _witnesses(split, "np500-table" if name == "np500-k128" else name)
+        # The wide NP slate shares the signed query families. The shared-miss
+        # witness refers to the table candidate support.
+        witnesses[name] = severe.head(0) if name == "np500-k128" else severe
+        confidence[name] = ConfidenceRoles.open(name, split)
+        shapes[name] = WLGraphFragments(panel.graph.store, max_cuts=max_cuts), max_width, Caps(wl_radii=cfg.wl_radii)
+        panels[name], queries[name], roles[name], splits[name] = panel, query, candidates, split
+    plan = Plan(__name__, splits, {}, inputs.digests, witnesses, confidence)
+    return panels, queries, roles, shapes, plan
+
+
+def run_native_v2(args) -> None:
+    device = torch.device("cuda")
+    with usage.Scope() as scope:
+        start = time.monotonic()
+        cfg, emit, physics = open_component(args.physics_checkpoint, device, held_report=args.physics_held_report)
+        physical_digest = receipt.file_digest(_unsealed(args.physics_held_report))
+        checkpoint = _unsealed(args.checkpoint)
+        judge_digest = receipt.file_digest(checkpoint)
+        proof = _read(checkpoint.with_name("report.json"))
+        ckpt = torch.load(checkpoint, weights_only=True, map_location=device)
+        if (proof["checkpoint"] != judge_digest or ckpt["format"] != FORMAT or ckpt["config"] != vars(cfg)
+                or ckpt["inputs"] != proof["inputs"] or ckpt["inputs"]["physics_checkpoint"] != physics
+                or ckpt["inputs"].get("physics_held_report") != physical_digest
+                or ckpt["inputs"].get("confidence") != CONFIDENCE_CONFIG):
+            raise ValueError("native v2 checkpoint, fit objective and signed physics release disagree")
+        judge = ComplexJudge(cfg, confidence=True).to(device).eval()
+        judge.load_state_dict(ckpt["state"])
+        panels, queries, roles, shapes, plan = native_v2_inputs(
+            args, cfg, emit.max_cuts, _read(args.physics_held_report),
+        )
+        backend = NativeHeld(panels, queries, roles, shapes, emit)
+        scorer = torch.compile(judge.with_stage_a, dynamic=True, fullgraph=True)
+        summary, np_lanes = {}, {}
+        for name in NATIVE_V2:
+            print(json.dumps({"panel": name, "queries": len(queries[name]), "slots": len(roles[name])}), flush=True)
+            rows, qs = _scores(scorer, backend, name, plan, args.out, with_stage_a=True, extra_columns=("forward_v4",))
+            summary[name] = _summarize(rows, qs, plan.witnesses[name], extra_arms=("forward_v4",))
+            summary[name]["confidence_calibration"] = _confidence_calibration(rows, wrong_spectra=name == PERM)
+            if name in ("np500-table", PERM):
+                np_lanes[name] = (rows, qs)
+        right, right_queries = np_lanes["np500-table"]
+        perm, _ = np_lanes[PERM]
+        arms = ("baseline", "forward_v4", "stage_a", "spec_logits", "pred_exact_match", "confidence_logits")
+        rho = _rhos(right, perm, arms, right_queries)[0]
+        gates = {}
+        perm_cap, rho_cap = .090, CONFIDENCE_CONFIG["rho_cap"]
+        for arm, stats in rho.items():
+            mrr = summary[PERM]["all"][arm]["mrr25"]
+            median = stats["median_rho"]
+            gates[arm] = {
+                "perm_mrr": mrr, **stats, "perm_cap": perm_cap, "rho_cap": rho_cap,
+                "passed": mrr <= perm_cap and median is not None and median <= rho_cap,
+            }
+    receipt.write(args.out / "report.json", {
+        "scope": "signed V4 catalogue-only fit and five native DB slates, W1 disjoint",
+        "phase": "native-v2", "primary": "confidence_logits", "baseline": "physics_v3",
+        "panels": summary, "swap": gates, "usage": scope.report(), "wall_s": time.monotonic() - start,
+        "checkpoint": judge_digest, "physics": physics, "physics_held_report": physical_digest,
+        "inputs": plan.bindings,
+        "outputs": {p.name: receipt.file_digest(p) for p in sorted(args.out.glob("*.parquet"))},
+        "reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
+    })
+
+
 def run(args) -> None:
     device = torch.device("cuda")
     with usage.Scope() as scope:
@@ -601,18 +809,27 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--physics-checkpoint", type=Path)
+    parser.add_argument("--physics-held-report", type=Path)
+    parser.add_argument("--native-v2", action="store_true", help="evaluate v2 on all five signed native DB slates")
     parser.add_argument("--inspect", action="store_true", help="verify and count held roles without computing scores")
     parser.add_argument("--gen-count", type=int, default=16, choices=range(1, 33))
     args = parser.parse_args()
+    if args.native_v2 and args.physics_held_report is None:
+        parser.error("--native-v2 requires the signed --physics-held-report")
     if args.inspect:
         from casmi.specworld.contracts import SpecWorldConfig
 
         with usage.Scope() as scope:
-            _, queries, roles, _, generated, plan = held_inputs(args, SpecWorldConfig())
+            if args.native_v2:
+                proof = _read(args.physics_held_report)
+                _, queries, roles, _, plan = native_v2_inputs(args, SpecWorldConfig(), proof["max_cuts"], proof)
+                generated = {}
+            else:
+                _, queries, roles, _, generated, plan = held_inputs(args, SpecWorldConfig())
         receipt.write(args.out / "projection.json", {
             "panels": {name: {"queries": len(queries[name]), "rows": len(roles[name]),
                               "gen_rows": roles[name].filter(~pl.col("from_db")).height,
-                              "witnesses": len(plan.witnesses[name])} for name in PANELS},
+                              "witnesses": len(plan.witnesses[name])} for name in queries},
             "generated": {name: item.inputs for name, item in generated.items() if name != PERM},
             "usage": scope.report(),
         })
@@ -623,7 +840,10 @@ def main() -> None:
         parser.error("held evaluation requires an mlq GPU job wrapped by gpuscope")
     use_expandable_segments()
     use_blocking_sync()
-    run(args)
+    if args.native_v2:
+        run_native_v2(args)
+    else:
+        run(args)
 
 
 if __name__ == "__main__":
