@@ -427,18 +427,19 @@ def read(args, scope):
     summary = _summary(rows)
     identity = summary[0]["metrics"]["gated"]["raw_exact"]
     repair = summary[4]["metrics"]["gated"]["raw_exact"]
-    summary["gate"] = {"identity_pass": identity / COHORTS[0] >= .95,
-                       "switch_exceeds_both_controls": repair > max(control[4] for control in BASELINE_HITS.values())}
+    gate = {"identity_pass": identity / COHORTS[0] >= .95,
+            "switch_exceeds_both_controls": repair > max(control[4] for control in BASELINE_HITS.values())}
     result = {"format": FORMAT, "panel_digest": archive.panel, "fit": manifest["fit"],
               "calibration": manifest["calibration"], "inputs": archive.inputs | {
                   "decode": receipt.file_digest(manifest_path), "labels": manifest["outputs"]["labels"],
-              }, "outputs": {"owners": receipt.file_digest(output)}, "summary": summary,
+              }, "outputs": {"owners": receipt.file_digest(output)},
+              "summary": {str(dose): values for dose, values in summary.items()} | {"gate": gate},
               "timing": "repair and gated share the same three-call trajectory including gate compute",
               "wall_s": time.perf_counter() - started, "workers": workers.report(), "scope": scope.report(),
               "source": receipt.source_digests()}
     receipt.write(args.out / "report.json", result)
     print(json.dumps({str(dose): {mode: summary[dose]["metrics"][mode]["raw_exact"] for mode in MODES}
-                      for dose in COHORTS} | {"gate": summary["gate"]}), flush=True)
+                      for dose in COHORTS} | {"gate": gate}), flush=True)
 
 
 def main(argv=None):
