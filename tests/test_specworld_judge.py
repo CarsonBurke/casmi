@@ -1,9 +1,11 @@
-from dataclasses import replace
+from dataclasses import fields, replace
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import torch
 
-from casmi.specworld.contracts import MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
+from casmi.specworld.contracts import MolState, PhysicsOut, SpecAnalogBatch, SpecAnalogState, SpecWorldConfig
 from casmi.specworld.judge import (
     ComplexJudge,
     _competition,
@@ -177,3 +179,56 @@ def test_truth_deletion_preserves_gen_truth_negatives_and_padding():
     assert 0.23 < (~retained[:, 0]).float().mean() < 0.37
     with pytest.raises(ValueError, match="aligned"):
         truth_deleted_valid(valid, correct[:, :2], db)
+
+
+def test_compact_component_wrong_views_preserve_judge_loss(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from scripts.specworld.train_judge import JudgeBatch, Objective
+
+    model, mol, spec, phys = _fixture()
+    keep = mol.cand_valid.clone()
+    keep[1, 0] = False
+    correct = torch.arange(keep.shape[1]).eq(1).expand_as(keep)
+    wrong_valid = torch.zeros_like(keep)
+    wrong_valid[1] = True
+    wrong_spec = replace(spec, h_peak=spec.h_peak.flip(1))
+    wrong_phys = replace(phys, peak_residual=phys.peak_residual.flip(-1))
+    source = torch.zeros(*keep.shape, 3)
+    full = JudgeBatch(mol, spec, phys, correct, mol.cand_valid, source, wrong_spec, wrong_phys, wrong_valid)
+    compact = replace(full, wrong_rows=torch.tensor([1]), wrong_valid=wrong_valid[1:])
+    compact = replace(compact, **{
+        attr: replace(view, **{field.name: getattr(view, field.name)[1:] for field in fields(view)
+                              if getattr(view, field.name) is not None})
+        for attr, view in (("wrong_spec", wrong_spec), ("wrong_physics", wrong_phys))
+    })
+    obj = Objective(model, pair_weight=.5)
+    full_loss = obj(full, keep, correct)
+    loss = obj(compact, keep, correct)
+    torch.testing.assert_close(loss, full_loss, atol=1e-7, rtol=1e-6)
+
+
+def test_judge_acquisition_padding_preserves_peak_features_and_domains(monkeypatch):
+    from numpy import arange
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from scripts.specworld.judge_panels import _acquisition
+    from scripts.specworld.physics_data import Caps
+
+    def batch(scans, width):
+        scan = torch.arange(len(scans)).view(-1, 1)
+        valid = torch.arange(width) < torch.tensor([[2], [3]])
+        mass = torch.arange(1., (len(scans) * width) + 1).view(len(scans), width)
+        native = SpecAnalogBatch(
+            mass, torch.ones_like(mass), torch.zeros_like(mass, dtype=torch.long),
+            valid, scan, torch.zeros(2, 1, 3), torch.ones(2, 1), torch.ones_like(scan),
+            scan_domain=scan + 1,
+        )
+        return native, torch.zeros(2, 1, 16), torch.ones_like(scan), native.scan_ce, mass[..., None].expand(-1, -1, 14)
+
+    spectra = SimpleNamespace(batch=batch, peak_width=lambda _: 3)
+    native, _, _, _, features = _acquisition(SimpleNamespace(spectra=spectra), arange(2), Caps())
+    assert native.peak_valid.sum() == 5
+    torch.testing.assert_close(native.peak_scan_id[0, :5], torch.tensor([0, 0, 1, 1, 1]))
+    torch.testing.assert_close(native.scan_domain, torch.tensor([[1, 2]]))
+    torch.testing.assert_close(features[..., 0], native.peak_mz)
+    assert torch.count_nonzero(features.masked_fill(native.peak_valid[..., None], 0.)) == 0

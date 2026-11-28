@@ -1,6 +1,7 @@
 """Exact ion evidence, residual peak compatibility, and atom-level discrepancy."""
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import torch
@@ -8,10 +9,12 @@ from torch import nn
 from torch.nn import functional as F
 
 from casmi.chem import ELECTRON, ELEMENT_INDEX, ELEMENT_MASSES
+from casmi.data.domains import DOMAIN_INDEX, DOMAINS
 from casmi.forward.data import MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES
-from casmi.forward.model import NOISE_GATE_BOUND, ForwardConfig, PeakNoise
+from casmi.forward.model import LOGIT_CAP, NOISE_GATE_BOUND, ForwardConfig, PeakNoise
 from casmi.neuralms.isotopes import IsotopeEnvelope
-from casmi.specworld.contracts import MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
+from casmi.specworld.contracts import MolBatch, MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
+from casmi.specworld.fragment_cascade import CutCascadeEncoder
 from casmi.specworld.ion_match import aggregate_ions, project_peak_credit
 
 N_ELEMENTS = len(ELEMENT_MASSES)
@@ -37,6 +40,7 @@ class PhysicsChemistry:
     scan_delta: torch.Tensor
     scan_ce: torch.Tensor | None = None
     peak_features: torch.Tensor | None = None
+    scan_domain: torch.Tensor | None = None
 
     def validate(self, b, k, f, p) -> None:
         if self.scan_charge.ndim != 2 or self.scan_charge.shape[0] != b or self.scan_charge.shape[1] < 1:
@@ -62,6 +66,10 @@ class PhysicsChemistry:
             self.peak_features.shape != (b, p, N_PEAK_FEATURES) or not self.peak_features.is_floating_point()
         ):
             raise ValueError("peak noise features must have shape (B,P,N_PEAK_FEATURES)")
+        if self.scan_domain is not None and (
+            self.scan_domain.shape != (b, s) or self.scan_domain.is_floating_point() or self.scan_domain.dtype == torch.bool
+        ):
+            raise ValueError("scan domain requires integer shape (B,S)")
         if not self.scan_pmz.is_floating_point():
             raise ValueError("scan precursor m/z requires a floating tensor")
 
@@ -129,7 +137,13 @@ class HybridFragPhysics(nn.Module):
         self.cfg = cfg
         self.width = width
         self.frag_key = nn.Linear(cfg.d_model, width, bias=False)
+        self.cut_cascade = CutCascadeEncoder(cfg.d_model, width)
         self.acquisition = nn.Sequential(nn.Linear(N_ELEMENTS + 8, width), nn.SiLU(), nn.Linear(width, width))
+        self.acq_domain = nn.Embedding(len(DOMAINS), width)
+        nn.init.zeros_(self.acq_domain.weight)
+        self.offset_ppm = nn.Parameter(torch.zeros(len(DOMAINS), 2))
+        self.log_sigma_ppm = nn.Parameter(torch.full((len(DOMAINS),), math.log(4.)))
+        self.log_sigma_abs = nn.Parameter(torch.tensor(math.log(5e-4)))
         self.fragment_bias = nn.Linear(width, 1)
         self.variant = nn.Linear(width, N_VARIANTS)
         self.modulate = nn.Linear(width, width)
@@ -146,7 +160,7 @@ class HybridFragPhysics(nn.Module):
         self.register_buffer("frequencies", torch.logspace(-2.7, -.6, width // 2), persistent=False)
         self.isotopes = IsotopeEnvelope()
 
-    def validate_inputs(self, mol, spec, frag_mass, frag_mask, frag_valid, chemistry):
+    def validate_inputs(self, mol, spec, frag_mass, frag_mask, frag_valid, chemistry, geometry):
         mol.validate(self.cfg)
         spec.validate(self.cfg)
         b, k, a = mol.atom_mask.shape
@@ -178,6 +192,32 @@ class HybridFragPhysics(nn.Module):
         if chemistry is not None:
             chemistry.validate(b, k, f, p)
 
+        if geometry is not None:
+            fields = (geometry.frag_formula, geometry.frag_cut_edges, geometry.frag_parent, geometry.frag_complement)
+            if geometry.frag_cuts is None:
+                if any(value is not None for value in fields):
+                    raise ValueError("partial fragment cascade geometry")
+            elif (geometry.frag_cuts.shape != (b, k, f)
+                  or any(value is None or value.shape[:3] != (b, k, f) for value in fields)):
+                raise ValueError("fragment cascade geometry must align with fragment slots")
+
+    @staticmethod
+    def domain(chemistry):
+        if chemistry.scan_domain is None:
+            return torch.full_like(chemistry.scan_charge, DOMAIN_INDEX["unknown"], dtype=torch.long)
+        domain = chemistry.scan_domain.long()
+        return torch.where((domain >= 0) & (domain < len(DOMAINS)), domain, DOMAIN_INDEX["unknown"])
+
+    def measurement(self, chemistry):
+        if chemistry is None:
+            return None
+        domain = self.domain(chemistry)
+        mode = (chemistry.scan_charge > 0).long()
+        offset = self.offset_ppm[domain, mode].clamp(-25., 25.)
+        sigma_ppm = self.log_sigma_ppm[domain].clamp(math.log(.25), math.log(40.))
+        sigma_abs = self.log_sigma_abs.clamp(math.log(5e-5), math.log(.01)).expand_as(offset)
+        return offset, sigma_ppm, sigma_abs
+
     def acquisition_context(self, charge, pmz, delta, ce=None):
         """Candidate- and observation-independent physical acquisition features."""
         pmz = pmz.float().clamp_min(0.)
@@ -205,6 +245,7 @@ class HybridFragPhysics(nn.Module):
             peak_scan = chemistry.peak_scan_id.long()
             scan_pmz = chemistry.scan_pmz
             acq = self.acquisition_context(chemistry.scan_charge, scan_pmz, chemistry.scan_delta, chemistry.scan_ce)
+            acq = acq + self.acq_domain(self.domain(chemistry)).to(acq.dtype)
         s = scan_pmz.shape[1]
         peak_scan = peak_scan.clamp(0, s - 1)
         w = spec.peak_intensity.float().clamp_min(0).masked_fill(~spec.peak_valid, 0.)
@@ -253,6 +294,7 @@ class HybridFragPhysics(nn.Module):
             # H transfer and water loss preserve exactly the modeled C/S/Cl/Br counts.
             isotope = self.isotopes(carrier_counts.clamp_min(0))
             shifts = self.isotopes.shift.double() / z[..., None]
+        logits = LOGIT_CAP * (logits / LOGIT_CAP).tanh()
         flat_valid = valid.flatten(-2)
         soft_logits = logits.flatten(-2).masked_fill(~flat_valid, -torch.inf)
         soft_logits = torch.where(flat_valid.any(-1, keepdim=True), soft_logits, 0.)
@@ -329,9 +371,9 @@ class HybridFragPhysics(nn.Module):
     def forward(
         self, mol: MolState, spec: SpecAnalogState, frag_mass: torch.Tensor,
         frag_mask: torch.Tensor, frag_valid: torch.Tensor, *, chemistry: PhysicsChemistry | None = None,
-        atom_map: bool = True,
+        atom_map: bool = True, geometry: MolBatch | None = None,
     ) -> PhysicsOut:
-        self.validate_inputs(mol, spec, frag_mass, frag_mask, frag_valid, chemistry)
+        self.validate_inputs(mol, spec, frag_mass, frag_mask, frag_valid, chemistry, geometry)
         membership = frag_mask & mol.atom_mask[:, :, None]
         valid = frag_valid & mol.cand_valid[..., None] & membership.any(-1) & (frag_mass > 0)
         if mol.frag_valid is not None:
@@ -346,10 +388,13 @@ class HybridFragPhysics(nn.Module):
             h = mol.h_frag
         h = h.masked_fill(~valid[..., None], 0.)
         key = self.frag_key(h)
+        if geometry is not None and geometry.frag_cuts is not None:
+            counts = None if chemistry is None else chemistry.frag_counts
+            key = self.cut_cascade(key, mol, membership, valid, counts, geometry)
         peak_scan, scan_pmz, w, acquisition, active = self.spectrum_context(spec, chemistry)
         ion_mz, ion_p, isotope, isotope_shift = self.ions(frag_mass, key, acquisition, valid, chemistry)
         ion_inputs = (ion_mz, ion_p, isotope, isotope_shift, spec.peak_mz, peak_scan, spec.peak_valid)
-        peak_p, matched, density = aggregate_ions(*ion_inputs)
+        peak_p, matched, density = aggregate_ions(*ion_inputs, measurement=self.measurement(chemistry))
         residual = w[:, None] - peak_p
         exposure = active.sum(-1, keepdim=True).clamp_min(1.)
         frag_p = ion_p.sum(-1)

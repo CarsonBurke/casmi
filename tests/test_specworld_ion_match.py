@@ -3,7 +3,10 @@ import math
 import pytest
 import torch
 
-from casmi.forward.data import MATCH_ABS, MATCH_PPM
+from casmi.chem import PROTON
+from casmi.forward.data import ITEMS, MATCH_ABS, MATCH_PPM
+from casmi.forward.likelihood import measurement_log_density
+from casmi.kernels.match_lik import match_likelihood
 from casmi.specworld.ion_match import SIGMA_ABS, SIGMA_PPM, aggregate_ions, project_peak_credit
 
 
@@ -132,6 +135,93 @@ def test_peak_credit_projects_only_to_assigned_fragment_ions():
     _check_projection(_batched_example("cpu"), project_peak_credit)
 
 
+def _calibration(inputs):
+    b, _, s, _, _ = inputs[0].shape
+    ion = inputs[1]
+    return tuple(
+        torch.linspace(lo, hi, b * s, device=ion.device).reshape(b, s).requires_grad_()
+        for lo, hi in ((-1.5, 3.0), (math.log(2.), math.log(7.)), (math.log(.0003), math.log(.001)))
+    )
+
+
+def _calibrated_reference(inputs, measurement):
+    mass, probability, isotope, shift, mz, scan, valid = inputs
+    b, _, s, _, v = mass.shape
+    peak, item, _ = aggregate_ions(*inputs)
+    theory = mass[..., None, None] + shift[:, None, :, None, None, :, None]
+    observed = mz[:, None, None, None, None, None, :].double()
+    difference = observed - theory
+    same_scan = scan[:, None, None, None, None, None, :] == torch.arange(s)[None, None, :, None, None, None, None]
+    tol = (observed * (MATCH_PPM * 1e-6)).clamp_min(MATCH_ABS)
+    match = same_scan & valid[:, None, None, None, None, None, :] & (difference.abs() <= tol)
+    match = match & (probability[..., None, None] > 0)
+    domains = torch.arange(b * s).reshape(b, 1, s, 1, 1, 1, 1)
+    offset, ppm, absolute = (x.flatten() for x in measurement)
+    density = measurement_log_density(
+        observed.float().masked_fill(~observed.isfinite(), 100.), difference.masked_fill(~match, 0.).float(),
+        domains, torch.zeros_like(domains), offset[:, None], ppm, absolute,
+    ).exp()
+    shares = probability[..., None] * isotope.index_select(-2, torch.arange(v) % 2)
+    return peak, item, (shares[..., None] * density).masked_fill(~match, 0.).sum((2, 3, 4, 5))
+
+
+def _evaluate_calibration(inputs, match=aggregate_ions, *, reference=False):
+    measure = _calibration(inputs)
+    out = _calibrated_reference(inputs, measure) if reference else match(*inputs, measurement=measure)
+    loss = out[0].square().sum() + out[1].square().sum() + out[2].square().sum() / 100_000
+    return *out, *torch.autograd.grad(loss, (inputs[1], *measure))
+
+
+def test_calibrated_density_uses_v4_measurement_on_all_edges():
+    for fixture in (_example, _batched_example):
+        reference = _evaluate_calibration(fixture("cpu"), reference=True)
+        result = _evaluate_calibration(fixture("cpu"))
+        for actual, expected in zip(result, reference, strict=True):
+            torch.testing.assert_close(actual, expected, rtol=4e-5, atol=4e-6)
+    peak, _, density, *_ = _evaluate_calibration(_example("cpu"))
+    assert peak[0, 0, 2] == 0 and density[0, 0, 2] > 0
+    assert peak[0, 0, 5] == 0 and density[0, 0, 5] > 0
+
+
+def _native_comparison(device, aggregate=aggregate_ions):
+    def tensor(values, dtype=None):
+        return torch.tensor(values, dtype=dtype, device=device)
+
+    rows = tensor([80., 120., 0.], torch.float64)
+    mz = tensor([80. + PROTON - .0002, 80. + PROTON + .0024, 120. + PROTON + .0008, 150., 0.],
+                torch.float64)
+    # Both matchers see an identical two-ion, unit-charge emission. V4's
+    # remaining item columns have zero intensity, including their isotopes.
+    probs = tensor([.4, .6])
+    logits = torch.full((3, ITEMS), -torch.inf, device=device)
+    logits[:2, 18] = probs.log()
+    logits[2, 0] = 0.
+    batch = {
+        "row_mass": rows, "row_h": tensor([0, 0, 0]), "row_o": tensor([0, 0, 0]),
+        "row_spec": tensor([0, 0, 1]), "peak_mz": mz, "peak_spec": tensor([0, 0, 0, 0, 1]),
+        "peak_w": tensor([.25, .25, .25, .25, 0.]), "spec_charge": tensor([1, 0]),
+        "spec_carrier_mass": tensor([math.nan, 0.], torch.float64), "spec_carrier_h": tensor([0, 0]),
+        "spec_pmz": tensor([200., 0.], torch.float64), "spec_valid": tensor([True, False]),
+        "domain_id": tensor([0, 0]), "mode": tensor([1, 0]), "log_range": tensor([202., 2.]).log(),
+    }
+    offset, ppm, absolute = tensor([[-2., 1.8]]), tensor([math.log(8)]), tensor([math.log(.0005)])
+    native = match_likelihood(
+        batch, logits, tensor([-1.] * 5), offset, ppm, absolute, edges=32, per_peak=True, peak_signal=True,
+    )
+    assert native["edge_overflow"].item() == native["hit_overflow"].item() == 0
+    _, _, density = aggregate(
+        (rows[:2] + PROTON).view(1, 1, 1, 2, 1), probs.view(1, 1, 1, 2, 1),
+        torch.ones((1, 1, 1, 2, 2, 1), device=device), tensor([[[0.]]], torch.float64),
+        mz[:4][None], tensor([[0, 0, 0, 0]]), tensor([[True, True, True, True]]),
+        measurement=(offset[:, 1:], ppm[None], absolute[None]),
+    )
+    torch.testing.assert_close(density.flatten(), native["peak_signal"][:4].exp(), rtol=4e-5, atol=4e-6)
+
+
+def test_calibrated_density_agrees_with_native_match_likelihood():
+    _native_comparison("cpu")
+
+
 @pytest.mark.gpu
 @pytest.mark.parametrize("compiled", [
     pytest.param(False, marks=pytest.mark.slow(reason="initializes CUDA and verifies two backward paths")),
@@ -140,9 +230,14 @@ def test_peak_credit_projects_only_to_assigned_fragment_ions():
 def test_cuda_matches_reference(compiled):
     match = torch.compile(aggregate_ions, fullgraph=True, dynamic=True) if compiled else aggregate_ions
     project = torch.compile(project_peak_credit, fullgraph=True, dynamic=True) if compiled else project_peak_credit
+    _native_comparison("cuda", match)
     for fixture in (_example, _batched_example):
         expected = _evaluate(fixture("cpu"))
         actual = _evaluate(fixture("cuda"), match)
         for result, reference in zip(actual, expected, strict=True):
             torch.testing.assert_close(result.cpu(), reference, rtol=3e-5, atol=3e-6)
         _check_projection(fixture("cuda"), project, match)
+        expected = _evaluate_calibration(fixture("cpu"), reference=True)
+        actual = _evaluate_calibration(fixture("cuda"), match)
+        for result, reference in zip(actual, expected, strict=True):
+            torch.testing.assert_close(result.cpu(), reference, rtol=4e-5, atol=4e-6)

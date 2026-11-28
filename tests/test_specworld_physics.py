@@ -265,3 +265,42 @@ def test_signed_peak_features_align_or_fall_back_with_raw_peaks(monkeypatch):
     ]))
     spectra.batch(np.array([1, 2]), 3)
     assert len(fallback) == 2
+
+
+def test_cut_and_parent_messages_change_ion_evidence_and_preserve_candidate_symmetry():
+    from types import SimpleNamespace
+
+    mol, spec, mass, member, valid = fixture()
+    member = member.clone()
+    member[..., 0, :] = True
+    edges = torch.full((1, 2, 2, 3, 5), -1, dtype=torch.long)
+    edges[..., 1, 0, :] = torch.tensor([1, 2, 1, 0, 0])
+    parents = torch.full((1, 2, 2, 4), -1, dtype=torch.long)
+    parents[..., 1, 0] = 0
+    geometry = SimpleNamespace(
+        frag_cuts=torch.tensor([[[0, 1], [0, 1]]]),
+        frag_formula=torch.tensor([[[0, 1], [0, 1]]]),
+        frag_cut_edges=edges,
+        frag_parent=parents,
+        frag_complement=torch.full((1, 2, 2), -1, dtype=torch.long),
+    )
+    model = HybridFragPhysics(CFG, width=8)
+    out = model(mol, spec, mass, member, valid, geometry=geometry)
+    ablated = SimpleNamespace(**(vars(geometry) | {"frag_parent": torch.full_like(parents, -1)}))
+    without_parent = model(mol, spec, mass, member, valid, geometry=ablated)
+    assert (out.ll_2cut - without_parent.ll_2cut).abs().max() > 1e-5
+    changed_edge = edges.clone()
+    changed_edge[..., 1, 0, 2] = 2
+    changed = SimpleNamespace(**(vars(geometry) | {"frag_cut_edges": changed_edge}))
+    without_edge = model(mol, spec, mass, member, valid, geometry=changed)
+    assert (out.ll_2cut - without_edge.ll_2cut).abs().max() > 1e-5
+
+    perm = torch.tensor([1, 0])
+    shuffled = SimpleNamespace(**{name: value[:, perm] for name, value in vars(geometry).items()})
+    reorder = model(swap_candidates(mol, perm), spec, mass[:, perm], member[:, perm], valid[:, perm],
+                    geometry=shuffled)
+    for field in fields(PhysicsOut):
+        torch.testing.assert_close(getattr(reorder, field.name), getattr(out, field.name)[:, perm])
+    out.ll_2cut.sum().backward()
+    force = model.cut_cascade.bond[0].weight.grad
+    assert force is not None and force.isfinite().all() and force[1].norm() > 0

@@ -344,6 +344,11 @@ def _edge_ranges(EP, PTR, E: tl.constexpr, Q: tl.constexpr, B: tl.constexpr):
 
 
 @tr.jit
+def gaussian_log_density(error, variance):
+    return -0.5 * error * error / variance - 0.5 * tl.log(TWO_PI * variance)
+
+
+@tr.jit
 def _edge_density(L, EI, DM, MZ, OFFSET, LP, LA, idx, mask, s, dom, mode, z, ABS_DOMAIN: tl.constexpr):
     item = tl.load(EI + idx, mask, other=0)
     dm, mz = tl.load(DM + idx, mask, other=0.0), tl.load(MZ + idx, mask, other=100.0)
@@ -353,7 +358,7 @@ def _edge_density(L, EI, DM, MZ, OFFSET, LP, LA, idx, mask, s, dom, mode, z, ABS
     pp = sp * mz * 1.0e-6
     vp, va = pp * pp, sa * sa
     var = vp + va
-    gauss = -0.5 * d * d / var - 0.5 * tl.log(TWO_PI * var)
+    gauss = gaussian_log_density(d, var)
     x = tl.load(L + item, mask, other=-float("inf")) - z + gauss
     return x, d / var * mz * 1.0e-6, (d * d / var - 1.0) * vp / var, (d * d / var - 1.0) * va / var
 

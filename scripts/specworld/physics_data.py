@@ -17,12 +17,14 @@ import polars as pl
 import torch
 
 from casmi import receipt
-from casmi.chem import ELEMENTS, formula_vector, parse_adduct
+from casmi.chem import formula_vector, parse_adduct
 from casmi.e2s.kpack import PackedStore, rows_id
 from casmi.forward.data import N_PEAK_FEATURES, peak_features
 from casmi.forward.refit import signed
+from casmi.molstore import MAX_K
 from casmi.spectra import LIB_INDEX, SpectrumStore
 from casmi.specworld.contracts import MolBatch, SpecAnalogBatch
+from casmi.specworld.fragment_geometry import FragmentBatchArrays, read_fragments
 from scripts.forward_v3.peak_features import PeakFeatureSidecar
 from scripts.frag_physics.roster import Inputs, read
 from scripts.path_ion_fit.report import PHYSICAL, exact_identity
@@ -35,7 +37,7 @@ RAW = Path("data/corpus/spectra_store")
 E180_ID = LIB_INDEX["enveda-180"]
 SEED = 2603
 PACKED_FILES = (
-    "atom_feat.npy", "atom_off.npy", "code.npy", "code_off.npy", "packed.json",
+    "atom_feat.npy", "atom_off.npy", "bond_feat.npy", "bond_off.npy", "bonds.npy", "code.npy", "code_off.npy", "packed.json",
     "frag_lo.npy", "frag_hi.npy", "frag_cuts.npy", "frag_formula.npy", "frag_off.npy",
     "frag_cut_bonds.npy", "formula_mass.npy", "formulas.npy", "formula_off.npy",
 )
@@ -303,6 +305,10 @@ class PhysicsInputs(NamedTuple):
     native_ce: torch.Tensor
     peak_features: torch.Tensor | None = None
 
+    @property
+    def scan_domain(self) -> torch.Tensor | None:
+        return self.spec.scan_domain
+
     def to(self, device):
         return self._replace(mol=_move_batch(self.mol, device), frag_counts=self.frag_counts.to(device),
                              **self.scan_to(device))
@@ -333,8 +339,11 @@ class FitBatch(NamedTuple):
 class GraphFragments:
     """Small read-through cache over immutable packed graph and subformula arrays."""
 
-    def __init__(self, store: PackedStore, capacity: int = 1024):
+    def __init__(self, store: PackedStore, capacity: int = 1024, *, max_cuts: int = 2):
+        if not 0 <= max_cuts <= MAX_K:
+            raise ValueError(f"cut limit must be in [0, {MAX_K}]")
         self.store = store
+        self.max_cuts = max_cuts
         self.record = lru_cache(maxsize=capacity)(self._record)
 
     def _record(self, row: int):
@@ -342,45 +351,33 @@ class GraphFragments:
         atoms = st.atoms(row)
         start, stop = st.code_off[row:row + 2]
         code = st.code[start:stop].reshape(len(atoms), len(atoms))
-        lo, hi, cuts, _, formula = st.fragments(row)
-        use = cuts <= 2
-        formula = formula[use]
-        count, mass = st.formula_table(row)
-        words = (lo[use], hi[use]) if len(atoms) > 64 else (lo[use],)
-        packed = np.stack(words, axis=-1).astype("<u8", copy=False)
-        mask = np.unpackbits(packed.view(np.uint8), axis=-1, bitorder="little")[:, :len(atoms)].view(bool)
-        return atoms, code, mask, count[formula], mass[formula]
+        frag = read_fragments(st, row, len(atoms), self.max_cuts)
+        return atoms, code, frag.mask, frag.counts, frag.mass, frag
 
     def batch(self, rows, formula_id, cand_valid, caps: Caps):
         records = {int(row): self.record(int(row)) for row in np.unique(rows[cand_valid])}
         b, k = rows.shape
         a = padded("atom", caps.atoms, max((len(x[0]) for x in records.values()), default=0), 8)
-        f = padded("fragment", caps.fragments, max((len(x[-1]) for x in records.values()), default=0), 16)
+        f = padded("fragment", caps.fragments, max((len(x[4]) for x in records.values()), default=0), 16)
         atoms = np.zeros((b, k, a, self.store.atom_feat.shape[-1]), np.float32)
         pair = np.zeros((b, k, a, a), np.int64)
         atom_valid = np.zeros((b, k, a), bool)
-        frag_valid = np.zeros((b, k, f), bool)
-        membership = np.zeros((b, k, f, a), bool)
-        counts = np.zeros((b, k, f, len(ELEMENTS)), np.int16)
-        masses = np.zeros((b, k, f), np.float64)
+        geometry = FragmentBatchArrays(b, k, f, a)
         for bi, ki in np.argwhere(cand_valid):
-            atom, code, frag_mask, count, mass = records[int(rows[bi, ki])]
-            na, nf = len(atom), len(mass)
+            atom, code, _, _, _, frag = records[int(rows[bi, ki])]
+            na = len(atom)
             if not na:
                 raise ValueError(f"candidate row {rows[bi, ki]} has an empty graph")
             atoms[bi, ki, :na] = atom
             pair[bi, ki, :na, :na] = code
             atom_valid[bi, ki, :na] = True
-            frag_valid[bi, ki, :nf] = True
-            membership[bi, ki, :nf, :na] = frag_mask
-            counts[bi, ki, :nf], masses[bi, ki, :nf] = count, mass
+            geometry.write(bi, ki, frag)
         t = torch.from_numpy
         # WL uniqueness is outside this physical component probe. No structure
         # identity or catalogue feature is introduced by this placeholder.
         wl = torch.zeros((b, k, a, caps.wl_radii), dtype=torch.long)
-        mol = MolBatch(t(atoms), t(atom_valid), t(pair), wl, t(cand_valid), t(formula_id),
-                       t(membership), t(masses), t(frag_valid))
-        return mol, t(counts)
+        mol = MolBatch(t(atoms), t(atom_valid), t(pair), wl, t(cand_valid), t(formula_id), **geometry.mol_fields())
+        return mol, t(geometry.counts)
 
 
 class Spectra:
@@ -441,6 +438,8 @@ class Spectra:
         delta = np.where(rows[:, None] >= 0, self.deltas[adduct], 0)
         charge = np.where(rows >= 0, charge, 0)
         pmz = np.where(rows >= 0, raw.precursor_mz[rows.clip(min=0)], 0)
+        domain = getattr(raw, "domain_id", None)
+        scan_domain = None if domain is None else np.where(rows >= 0, domain[rows.clip(min=0)], 0).astype(np.int64)
         if not np.isfinite(pmz).all():
             raise ValueError("signed acquisition lacks a finite precursor m/z")
         ce = raw.ce[rows.clip(min=0)].copy()
@@ -451,16 +450,18 @@ class Spectra:
         scan = np.zeros((b, width), np.int64)
         t = torch.from_numpy
         spec = SpecAnalogBatch(t(mz), t(intensity), t(scan), t(valid), t(adduct[:, None]),
-                               t(triplet[:, None]), t(pmz[:, None]), t(np.sign(charge)[:, None]))
+                               t(triplet[:, None]), t(pmz[:, None]), t(np.sign(charge)[:, None]),
+                               scan_domain=None if scan_domain is None else t(scan_domain[:, None]))
         return spec, t(delta[:, None]), t(charge[:, None]), t(ce[:, None]), t(features)
 
 
 class FitData:
-    def __init__(self):
+    def __init__(self, *, max_cuts: int = 2):
         source = open_signed_fit()
         self.spectra = Spectra(source.raw, source.peak_features)
-        self.graph = GraphFragments(PackedStore(source.packed))
+        self.graph = GraphFragments(PackedStore(source.packed), max_cuts=max_cuts)
         self.binding = source.binding
+        self.binding["max_cuts"] = max_cuts
         members = source.members
         self.owners = members["mol_id"].to_numpy()
         self.groups = members["group"].to_numpy()
@@ -707,7 +708,7 @@ def _slices(panel_bags, raw):
     )
 
 
-def open_panel(name: str, inputs: Inputs, data: Path = Path("data")) -> Panel:
+def open_panel(name: str, inputs: Inputs, data: Path = Path("data"), *, max_cuts: int = 2) -> Panel:
     """Bind the five Forward-v4.0 lanes and preserve their native scorer rows."""
     if name not in PANELS:
         raise ValueError(f"unknown signed physics panel {name}")
@@ -740,7 +741,7 @@ def open_panel(name: str, inputs: Inputs, data: Path = Path("data")) -> Panel:
     bindings = layout["bindings"]
     graph_path, = (Path(p) for p in bindings if p.endswith("/packed/packed.json"))
     inputs.bind(graph_path, bindings[str(graph_path)])
-    graph = GraphFragments(PackedStore(graph_path.parent))
+    graph = GraphFragments(PackedStore(graph_path.parent), max_cuts=max_cuts)
     n_atoms = graph.store.atom_off
     if mol.min() < 0 or mol.max() >= len(n_atoms) - 1 or (n_atoms[mol + 1] <= n_atoms[mol]).any():
         raise ValueError(f"{name}: candidate lacks a physical graph")

@@ -9,6 +9,7 @@ import triton.language as tl
 from torch.library import triton_op, wrap_triton
 
 from casmi.forward.data import MATCH_ABS, MATCH_PPM
+from casmi.kernels.match_lik import gaussian_log_density
 
 SCAN_STRIDE = 65_536
 SIGMA_ABS = 0.0008
@@ -71,6 +72,7 @@ def _reference(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_s
 def aggregate_ions(
     ion_mz: torch.Tensor, ion_prob: torch.Tensor, isotope_prob: torch.Tensor, isotope_shift_mz: torch.Tensor,
     peak_mz: torch.Tensor, peak_scan: torch.Tensor, peak_valid: torch.Tensor,
+    *, measurement: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Assign each isotope stick to the nearest eligible centroid of its scan.
 
@@ -78,17 +80,70 @@ def aggregate_ions(
     probability marks padded geometry and has zero gradient. Isotope
     probabilities and physical masses are fixed, so gradients only flow to
     item probabilities. Return peak probability, matched item probability,
-    and Gaussian signal density in units of inverse Da.
+    and Gaussian signal density in units of inverse Da. Optional measurement
+    parameters (offset in ppm, log ppm width, log absolute width), each
+    (B,S), select the Forward-v4 measurement for every in-window edge.
+    Nearest assignments conserve mass for diagnostics and atom credit.
     """
     _validate_inputs(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid)
     ion_mz, isotope_prob, isotope_shift_mz, peak_mz = (
         x.detach() for x in (ion_mz, isotope_prob, isotope_shift_mz, peak_mz)
     )
+    calibration = _peak_measurement(ion_mz, peak_mz, peak_scan, peak_valid, measurement)
     if ion_prob.device.type == "cuda":
         index = _peak_index(peak_mz, peak_scan, peak_valid, isotope_shift_mz)
         return _cuda_match(ion_mz.double().contiguous(), ion_prob.contiguous(), isotope_prob.contiguous(),
-                           isotope_shift_mz.double().contiguous(), *index)
-    return _reference(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid)
+                           isotope_shift_mz.double().contiguous(), *index, *calibration)
+    probability, matched, density = _reference(
+        ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid,
+    )
+    if measurement is not None:
+        density = _reference_all_edges(
+            ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid, *calibration,
+        )
+    return probability, matched, density
+
+
+def _peak_measurement(ion_mz, peak_mz, peak_scan, peak_valid, measurement):
+    if measurement is None:
+        return None, None
+    shape = (ion_mz.shape[0], ion_mz.shape[2])
+    if any(x.shape != shape or x.dtype != torch.float32 for x in measurement):
+        raise ValueError("measurement requires float32 (B,S) offset ppm, log sigma ppm and log sigma abs")
+    offset, ppm, absolute = measurement
+    index = peak_scan.clamp(0, shape[1] - 1).long()
+    mz = peak_mz.masked_fill(~peak_valid, 0.).float()
+    shift = offset.gather(1, index) * mz * 1e-6
+    var = (ppm.exp().gather(1, index) * mz * 1e-6).square() + absolute.exp().gather(1, index).square()
+    return shift.contiguous(), var.contiguous()
+
+
+def _reference_all_edges(ion_mz, ion_prob, isotope_prob, shift, peak_mz, peak_scan, peak_valid, bias, variance):
+    """Bounded CPU reference for the calibrated many-to-many observation density."""
+    b, k, s, _, v = ion_mz.shape
+    carrier = torch.arange(v, device=ion_mz.device) % 2
+    ion_scan = torch.arange(s, device=ion_mz.device)[None, None, :, None, None, None, None]
+    blocks = []
+    for start in range(0, peak_mz.shape[-1], 16):
+        stop = min(start + 16, peak_mz.shape[-1])
+        centroid = peak_mz[:, None, None, None, None, None, start:stop].double()
+        scan = peak_scan[:, None, None, None, None, None, start:stop]
+        valid = peak_valid[:, None, None, None, None, None, start:stop]
+        tol = (centroid * (MATCH_PPM * 1e-6)).clamp_min(MATCH_ABS)
+        delta = bias[:, None, None, None, None, None, start:stop]
+        var = variance[:, None, None, None, None, None, start:stop]
+        density = ion_prob.new_zeros((b, k, stop - start))
+        for left in range(0, shift.shape[-1], 8):
+            right = min(left + 8, shift.shape[-1])
+            theoretical = ion_mz.double()[..., None, None] + shift[:, None, :, None, None, left:right, None]
+            dm = centroid - theoretical
+            hit = valid & (scan == ion_scan) & (dm.abs() <= tol) & (ion_prob[..., None, None] > 0)
+            dm = dm.masked_fill(~hit, 0).float() - delta
+            gauss = (-.5 * dm.square() / var - .5 * (2 * math.pi * var).log()).exp()
+            shares = ion_prob[..., None] * isotope_prob[..., left:right].index_select(-2, carrier)
+            density = density + (shares[..., None] * gauss).masked_fill(~hit, 0.).sum((2, 3, 4, 5))
+        blocks.append(density)
+    return torch.cat(blocks, dim=-1)
 
 
 def project_peak_credit(
@@ -110,9 +165,9 @@ def project_peak_credit(
     credit = credit.detach().to(ion_prob.dtype)
     if ion_prob.device.type == "cuda":
         index = _peak_index(peak_mz, peak_scan, peak_valid, isotope_shift_mz)
-        weights = _cuda_grad(
+        weights, _, _ = _cuda_grad(
             ion_mz.double().contiguous(), ion_prob.detach().contiguous(), isotope_prob.contiguous(),
-            isotope_shift_mz.double().contiguous(), *index, credit, None, None,
+            isotope_shift_mz.double().contiguous(), *index, None, None, credit, None, None, False,
         )
         return weights * ion_prob.masked_fill(~(ion_prob > 0), 0.)
     return _reference(ion_mz, ion_prob, isotope_prob, isotope_shift_mz, peak_mz, peak_scan, peak_valid, credit)[1]
@@ -189,8 +244,10 @@ def _distance(MZ, SCAN, at, active, scan, theoretical, FLOOR: tl.constexpr, PPM:
 def _sparse_match(
     MASS, ION_PROB, ISOTOPE_PROB, ISOTOPE_SHIFT, MZ, SCAN, SOURCE, REVERSE, REVERSE_ORDER, RADIUS,
     PEAK_OUT, ITEM_OUT, DENSITY_OUT, PEAK_GRAD, ITEM_GRAD, DENSITY_GRAD,
+    OFFSET, VARIANCE, OFFSET_OUT, VARIANCE_OUT,
     k, s, f, v, p, n_iso, TILE: tl.constexpr, BACKWARD: tl.constexpr,
     HAS_PEAK: tl.constexpr, HAS_ITEM: tl.constexpr, HAS_DENSITY: tl.constexpr,
+    CALIBRATED: tl.constexpr, MEASURE_GRAD: tl.constexpr,
     STRIDE: tl.constexpr, FLOOR: tl.constexpr, PPM: tl.constexpr,
     SIGMA_FLOOR: tl.constexpr, SIGMA_RELATIVE: tl.constexpr, NORMAL_DENSITY: tl.constexpr,
 ):
@@ -219,38 +276,60 @@ def _sparse_match(
         ord_scan = tl.load(SCAN + b * p + cent_ord, active, other=-1)
         delta = tl.load(ISOTOPE_SHIFT + (b * s + scan) * n_iso + nuclide, active, other=0)
         theoretical = mono + delta
-        error = tl.abs(theoretical - centroid)
-        hit = active & (scan == ord_scan) & (error <= _tolerance(centroid, FLOOR, PPM))
+        difference = centroid - theoretical
+        error = tl.abs(difference)
+        in_window = active & (scan == ord_scan) & (error <= _tolerance(centroid, FLOOR, PPM))
         # Tolerance bounds increase monotonically with m/z. If a farther centroid
         # could win, the adjacent centroid on that side is also eligible and no
         # farther. Stable sorted order gives the left centroid precedence on ties.
-        left = _distance(MZ + b * p, SCAN + b * p, cent_ord - 1, hit & (cent_ord > 0), scan, theoretical, FLOOR, PPM)
-        right = _distance(MZ + b * p, SCAN + b * p, cent_ord + 1, hit & (cent_ord + 1 < p), scan, theoretical, FLOOR, PPM)
-        hit = hit & (error < left) & (error <= right)
-        source = tl.load(SOURCE + b * p + cent_ord, hit, other=0).to(tl.int32)
+        left = _distance(
+            MZ + b * p, SCAN + b * p, cent_ord - 1, in_window & (cent_ord > 0), scan, theoretical, FLOOR, PPM,
+        )
+        right = _distance(
+            MZ + b * p, SCAN + b * p, cent_ord + 1, in_window & (cent_ord + 1 < p), scan, theoretical, FLOOR, PPM,
+        )
+        hit = in_window & (error < left) & (error <= right)
+        density_hit = in_window if CALIBRATED else hit
+        source = tl.load(SOURCE + b * p + cent_ord, density_hit, other=0).to(tl.int32)
         carrier = (local % v) % 2
         isotope = ((row * f + local // v) * 2 + carrier) * n_iso + nuclide
-        isotope_p = tl.load(ISOTOPE_PROB + isotope, hit, other=0)
+        isotope_p = tl.load(ISOTOPE_PROB + isotope, density_hit, other=0)
         output = candidate * p + source
         if not BACKWARD or HAS_DENSITY:
-            sigma = _sigma(centroid, SIGMA_FLOOR, SIGMA_RELATIVE)
-            distance = error.to(tl.float32) / sigma
-            density = tl.exp(-.5 * distance * distance) * (NORMAL_DENSITY / sigma)
+            if CALIBRATED:
+                measure_index = b * p + source
+                offset = tl.load(OFFSET + measure_index, density_hit, other=0.)
+                variance = tl.load(VARIANCE + measure_index, density_hit, other=1.)
+                signed_error = difference.to(tl.float32) - offset
+                density = tl.exp(gaussian_log_density(signed_error, variance))
+            else:
+                sigma = _sigma(centroid, SIGMA_FLOOR, SIGMA_RELATIVE)
+                distance = error.to(tl.float32) / sigma
+                density = tl.exp(-.5 * distance * distance) * (NORMAL_DENSITY / sigma)
         if BACKWARD:
             grad = tl.full((TILE,), 0., tl.float32)
             if HAS_ITEM:
                 grad += g_item
             if HAS_PEAK:
                 grad += tl.load(PEAK_GRAD + output, hit, other=0)
-            if HAS_DENSITY:
-                grad += tl.load(DENSITY_GRAD + output, hit, other=0) * density
             item_sum += tl.where(hit, isotope_p * grad, 0.)
+            if HAS_DENSITY:
+                density_grad = tl.load(DENSITY_GRAD + output, density_hit, other=0) * density
+                item_sum += tl.where(density_hit, isotope_p * density_grad, 0.)
+                if MEASURE_GRAD:
+                    edge_grad = density_grad * isotope_p * ion_prob
+                    contribute = density_hit & (isotope_p > 0)
+                    scaled_sq = signed_error * signed_error / variance
+                    tl.atomic_add(OFFSET_OUT + measure_index, edge_grad * signed_error / variance,
+                                  contribute, sem="relaxed")
+                    tl.atomic_add(VARIANCE_OUT + measure_index, edge_grad * .5 * (scaled_sq - 1.) / variance,
+                                  contribute, sem="relaxed")
         else:
             share = ion_prob * isotope_p
             contribute = hit & (isotope_p > 0)
             tl.atomic_add(PEAK_OUT + output, share, contribute, sem="relaxed")
-            tl.atomic_add(DENSITY_OUT + output, share * density, contribute, sem="relaxed")
-            item_sum += share
+            tl.atomic_add(DENSITY_OUT + output, share * density, density_hit & (isotope_p > 0), sem="relaxed")
+            item_sum += tl.where(hit, share, 0.)
         at += 1
         entry = tl.load(rev + at, active & (at < n_reverse), other=float("inf"))
         active = active & (at < n_reverse) & (entry <= key + radius)
@@ -261,7 +340,8 @@ def _sparse_match(
 def _cuda_match(
     mass: torch.Tensor, ion_prob: torch.Tensor, isotope_prob: torch.Tensor, shift: torch.Tensor,
     mz: torch.Tensor, scan: torch.Tensor, source: torch.Tensor, reverse: torch.Tensor,
-    reverse_order: torch.Tensor, radius: torch.Tensor,
+    reverse_order: torch.Tensor, radius: torch.Tensor, offset: torch.Tensor | None,
+    variance: torch.Tensor | None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     b, k, s, f, v = ion_prob.shape
     p, n_iso = mz.shape[-1], shift.shape[-1]
@@ -272,7 +352,8 @@ def _cuda_match(
     wrap_triton(_sparse_match)[(triton.cdiv(f * v, block), b * k * s)](
         mass, ion_prob, isotope_prob, shift, mz, scan, source, reverse, reverse_order, radius,
         peaks, matched, density, ion_prob, ion_prob, ion_prob,
-        k, s, f, v, p, n_iso, block, False, False, False, False,
+        ion_prob if offset is None else offset, ion_prob if variance is None else variance, ion_prob, ion_prob,
+        k, s, f, v, p, n_iso, block, False, False, False, False, offset is not None, False,
         SCAN_STRIDE, MATCH_ABS, MATCH_PPM * 1e-6, SIGMA_ABS, SIGMA_PPM, INV_SQRT_2PI,
         num_warps=2, enable_fp_fusion=False,
     )
@@ -283,12 +364,15 @@ def _cuda_match(
 def _cuda_grad(
     mass: torch.Tensor, ion_prob: torch.Tensor, isotope_prob: torch.Tensor, shift: torch.Tensor,
     mz: torch.Tensor, scan: torch.Tensor, source: torch.Tensor, reverse: torch.Tensor,
-    reverse_order: torch.Tensor, radius: torch.Tensor, peak_grad: torch.Tensor | None,
-    item_grad: torch.Tensor | None, density_grad: torch.Tensor | None,
-) -> torch.Tensor:
+    reverse_order: torch.Tensor, radius: torch.Tensor, offset: torch.Tensor | None,
+    variance: torch.Tensor | None, peak_grad: torch.Tensor | None,
+    item_grad: torch.Tensor | None, density_grad: torch.Tensor | None, measure_grad: bool,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     b, k, s, f, v = ion_prob.shape
     p, n_iso = mz.shape[-1], shift.shape[-1]
     gradient = torch.empty_like(ion_prob)
+    offset_grad = ion_prob.new_zeros((b, p) if measure_grad else (0,))
+    var_grad = torch.zeros_like(offset_grad)
     block = 64
     wrap_triton(_sparse_match)[(triton.cdiv(f * v, block), b * k * s)](
         mass, ion_prob, isotope_prob, shift, mz, scan, source, reverse, reverse_order, radius,
@@ -296,11 +380,13 @@ def _cuda_grad(
         ion_prob if peak_grad is None else peak_grad.contiguous(),
         ion_prob if item_grad is None else item_grad.contiguous(),
         ion_prob if density_grad is None else density_grad.contiguous(),
+        ion_prob if offset is None else offset, ion_prob if variance is None else variance, offset_grad, var_grad,
         k, s, f, v, p, n_iso, block, True, peak_grad is not None, item_grad is not None, density_grad is not None,
+        offset is not None, measure_grad and density_grad is not None,
         SCAN_STRIDE, MATCH_ABS, MATCH_PPM * 1e-6, SIGMA_ABS, SIGMA_PPM, INV_SQRT_2PI,
         num_warps=2, enable_fp_fusion=False,
     )
-    return gradient
+    return gradient, offset_grad, var_grad
 
 
 def _save(ctx, inputs, output):
@@ -309,8 +395,10 @@ def _save(ctx, inputs, output):
 
 
 def _backward(ctx, peak_grad, item_grad, density_grad):
-    gradient = _cuda_grad(*ctx.saved_tensors, peak_grad, item_grad, density_grad)
-    return (None, gradient, None, None, None, None, None, None, None, None)
+    measure_grad = any(ctx.needs_input_grad[-2:])
+    gradient, offset, variance = _cuda_grad(*ctx.saved_tensors, peak_grad, item_grad, density_grad, measure_grad)
+    return (None, gradient, None, None, None, None, None, None, None, None,
+            offset if measure_grad else None, variance if measure_grad else None)
 
 
 _cuda_match.register_autograd(_backward, setup_context=_save)

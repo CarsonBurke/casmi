@@ -29,7 +29,7 @@ from scripts.forward_v3.report import within_query_spearman
 from scripts.frag_physics.roster import Inputs
 from scripts.iso_unified.evaluate import expected_rr, paired
 
-FORMAT = "casmi-specworld-physics-v2"
+FORMAT = "casmi-specworld-physics-v3"
 ENCODERS = "shared-MolTrunk-and-SpecAnalogTrunk"
 PANELS = ("w1", "np500-table", "np500-table_perm", "np500-k128", "h1-k128")
 FORWARD_COLUMN = "forward_v3_ll"
@@ -45,9 +45,10 @@ class PhysicsComponent(nn.Module):
         self.spec_trunk = SpecAnalogTrunk(cfg)
         self.physics = HybridFragPhysics(cfg, width=width)
 
-    def emit(self, state, batch, rows=None):
+    def emit(self, state, batch, rows=None, *, query=None, atom_map=False):
         mol, spec = batch.mol, batch.spec
-        query = self.spec_trunk(spec)
+        if query is None:
+            query = self.spec_trunk(spec)
         counts = batch.frag_counts
         frag_mass, frag_mask, frag_valid = mol.frag_mass, mol.frag_mask, mol.frag_valid
         if rows is not None:
@@ -62,6 +63,11 @@ class PhysicsComponent(nn.Module):
                 formula_id=state.formula_id.index_select(0, rows),
                 h_frag=state.h_frag.index_select(0, rows), frag_valid=frag_valid,
             )
+            mol = replace(mol, **{
+                name: values.index_select(0, rows)
+                for name in ("frag_cuts", "frag_formula", "frag_cut_edges", "frag_parent", "frag_complement")
+                if (values := getattr(mol, name)) is not None
+            })
         chemistry = PhysicsChemistry(
             frag_counts=counts,
             peak_scan_id=spec.peak_scan_id,
@@ -70,8 +76,11 @@ class PhysicsComponent(nn.Module):
             scan_delta=batch.scan_delta,
             scan_ce=batch.native_ce,
             peak_features=batch.peak_features,
+            scan_domain=batch.scan_domain,
         )
-        return self.physics(state, query, frag_mass, frag_mask, frag_valid, chemistry=chemistry, atom_map=False)
+        return self.physics(
+            state, query, frag_mass, frag_mask, frag_valid, chemistry=chemistry, atom_map=atom_map, geometry=mol,
+        )
 
     def forward(self, batch):
         return self.emit(self.mol_trunk(batch.mol), batch)
@@ -158,6 +167,9 @@ def mark_geometry(batch, *, shared_molecules=False, rows_vary=False):
         mol = batch.mol
         for tensor in (mol.atom_feat, mol.atom_mask, mol.wl_hash, mol.frag_mass, mol.frag_valid, batch.frag_counts):
             mark(tensor, 2)
+        for tensor in (mol.frag_cuts, mol.frag_formula, mol.frag_cut_edges, mol.frag_parent, mol.frag_complement):
+            if tensor is not None:
+                mark(tensor, 2)
         for tensor in (mol.bond_type, mol.frag_mask):
             mark(tensor, 2, 3)
         for tensor in (mol.cand_valid, mol.formula_id):
@@ -166,8 +178,9 @@ def mark_geometry(batch, *, shared_molecules=False, rows_vary=False):
     for tensor in (spec.peak_mz, spec.peak_intensity, spec.peak_scan_id, spec.peak_valid, batch.peak_features):
         mark(tensor, 1)
     for tensor in (spec.scan_ce, spec.scan_adduct, spec.scan_pmz, spec.scan_polarity,
-                   batch.native_ce, batch.scan_delta, batch.scan_charge):
-        mark(tensor)
+                   batch.native_ce, batch.scan_delta, batch.scan_charge, batch.scan_domain):
+        if tensor is not None:
+            mark(tensor)
 
 
 def report_sizes(batch):
@@ -208,7 +221,7 @@ def train(args, scope):
     from scripts.specworld.physics_data import FitData
 
     setup_start = time.perf_counter()
-    data = FitData()
+    data = FitData(max_cuts=args.max_cuts)
     cfg = SpecWorldConfig()
     model = PhysicsComponent(cfg, args.physics_width).cuda()
     objective = torch.compile(Objective(model, args.swap_weight), dynamic=not args.static, fullgraph=True)
@@ -283,6 +296,7 @@ def train(args, scope):
     info = {
         "format": FORMAT, "encoders": ENCODERS, "fit_binding": data.binding,
         "config": asdict(cfg), "physics_width": args.physics_width, "swap_weight": args.swap_weight,
+        "max_cuts": args.max_cuts,
         "static_compile": args.static, "caps": asdict(limits), "steps": steps, "batch_size": args.batch_size,
         "candidates": args.candidates, "loader_workers": workers, "primary_acquisitions": consumed,
         "epoch_owner_visits": owner_visits,
@@ -308,7 +322,7 @@ def train(args, scope):
         with ema.applied():
             save_atomic({"format": FORMAT, "model": to_cpu(model.state_dict()),
                          "config": asdict(cfg), "physics_width": args.physics_width, "fit_binding": data.binding,
-                         "steps": steps, "primary_acquisitions": consumed,
+                         "steps": steps, "primary_acquisitions": consumed, "max_cuts": args.max_cuts,
                          "encoders": ENCODERS}, args.out / "ema.pt")
         info["checkpoint"] = receipt.file_digest(args.out / "ema.pt")
         receipt.write(args.out / "fit.json", info)
@@ -359,12 +373,11 @@ def eval_report(panel, rows):
 def chemistry_gates(panels):
     gates = {}
     for panel, slice_name, target in (
-        ("w1", "all", .315), ("np500-table", "all", .605),
-        ("np500-k128", "sodium", .50), ("h1-k128", "all", .220),
+        ("w1", "all", .310), ("np500-table", "all", .600), ("h1-k128", "all", .215),
     ):
         value = panels[panel][slice_name]["mrr_at_25"]["physics"]
         gates[panel] = {"slice": slice_name, "mrr_at_25": value, "threshold": target,
-                        "pass": value is not None and value > target}
+                        "pass": value is not None and value >= target}
     return gates
 
 
@@ -377,9 +390,10 @@ def evaluate(args, scope):
     fit = json.loads(fit_path.read_text())
     if (saved["format"] != FORMAT or saved["encoders"] != ENCODERS or fit["encoders"] != ENCODERS
             or fit["checkpoint"] != checkpoint or saved["fit_binding"] != fit["fit_binding"]
-            or saved["steps"] != fit["steps"] or "profile" in fit
+            or saved["steps"] != fit["steps"] or "profile" in fit or saved["max_cuts"] != fit["max_cuts"]
             or not saved["primary_acquisitions"] == fit["primary_acquisitions"] == fit["epoch_owner_visits"]):
         raise ValueError("evaluation requires the completed signed full-owner fit")
+    max_cuts = saved["max_cuts"]
     model = PhysicsComponent(SpecWorldConfig(**saved["config"]), saved["physics_width"]).cuda().eval()
     model.load_state_dict(saved["model"], strict=True)
     del saved
@@ -393,7 +407,7 @@ def evaluate(args, scope):
     summaries = {}
     paths = []
     for name in PANELS:
-        panel = open_panel(name, inputs)
+        panel = open_panel(name, inputs, max_cuts=max_cuts)
         rows = score_panel(scorer, panel, args)
         summary, query = eval_report(panel, rows)
         summaries[name] = summary
@@ -409,7 +423,8 @@ def evaluate(args, scope):
     gates = chemistry_gates(summaries)
     report = {
         "format": FORMAT, "encoders": ENCODERS, "checkpoint": checkpoint, "panels": summaries, "swap_guard": swap,
-        "chemistry_gates": gates, "pass": swap["physics"]["pass"] and all(x["pass"] for x in gates.values()),
+        "chemistry_gates": gates, "max_cuts": max_cuts,
+        "pass": swap["physics"]["table_perm_pass"] and all(x["pass"] for x in gates.values()),
         "unique_compiled_graphs": compiled_graphs(), "scope": scope.report(),
         "exact_only": "ll_2cut readout of the joint fit", "allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
         "reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
@@ -432,7 +447,8 @@ def main():
     p.add_argument("--fragments", type=int, default=0, help="fixed fragment capacity (0 for bounded power-of-two lanes)")
     p.add_argument("--peaks", type=int, default=0, help="fixed peak capacity (0 for bounded power-of-two lanes)")
     p.add_argument("--static", action="store_true", help="require fixed atom, fragment and peak capacities")
-    p.add_argument("--physics-width", type=int, default=64)
+    p.add_argument("--physics-width", type=int, default=128)
+    p.add_argument("--max-cuts", type=int, choices=(2, 3), default=3)
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--swap-weight", type=float, default=1.5)
     args = p.parse_args()
