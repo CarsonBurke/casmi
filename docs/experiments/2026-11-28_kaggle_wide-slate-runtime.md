@@ -201,3 +201,21 @@ Writing the result into the fixture's temporary directory preserves the
 fork check and removes the pipe deadlock. The combined CPU rerun passed
 113 tests with 10 CUDA skips (28656). Dedicated CUDA fixtures cover the
 new attention and resident paths.
+
+### Exercise the signed RAG path at K512
+
+28657 counted 554,827 pairs and 317,777,974 fragment instances in 23.31 s
+after setup. Query acquisitions exactly match their signed W1 RAG roster.
+Rebind the 1,594 already guarded W1 donors and the same separate physical
+reference store to the new candidate pack. Verify the archived input
+digests and acquisition rows, then build the active v3 library and topology
+companion at the served capacity of 25 donor slots. There are four archived
+eligible donors per supported query, so this is representative of W1's
+evidence density. It provides a measured lower bound for a full 25-donor
+live search. Factory test covers all 512 signed candidate keys in order.
+The unadmitted no-library job 28659 was superseded.
+
+Predict 2–8 CPU minutes, 4 GiB anon for the one-pass signed library build
+and no GPU work. Required work is one descriptor gather per candidate and
+one reference spectral projection per donor. Preserve only the sidecar and
+parent receipts.

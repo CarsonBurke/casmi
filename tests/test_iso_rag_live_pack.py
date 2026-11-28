@@ -90,6 +90,20 @@ def test_live_library_rejects_different_drawing_at_same_graph_row(inputs):
     assert not inputs["output"].exists()
 
 
+def test_live_library_signs_intact_512_candidate_order(inputs):
+    table, slate = inputs["table"], inputs["slate"]
+    keys = [f"alias-{i:03}" for i in range(512)]
+    candidates = pl.DataFrame({"ik14": keys}).with_columns(
+        qid=pl.lit(7), row=pl.lit(3), formula=pl.lit("C2H6"), ok=pl.lit(True),
+    )
+    candidates.write_parquet(table / "table.parquet")
+    candidates.select("qid", "ik14").reverse().write_parquet(slate)
+    proposals = candidates.select("qid", "ik14", smiles=pl.lit("CC"))
+    product = pack_live_library(**(inputs | {"proposals": proposals}))
+    signed = pl.read_parquet(product["library_inputs"] / "lists_s3.parquet").sort("rank")
+    assert signed["ik14"].to_list() == keys[::-1]
+
+
 def test_live_library_wide_packs_measured_tail_and_omits_unsupported_donors(inputs):
     with pytest.raises(ValueError, match="tail slots cannot authorize exact-key"):
         pack_live_library(**inputs, donor_width=16, peak_width=1)
