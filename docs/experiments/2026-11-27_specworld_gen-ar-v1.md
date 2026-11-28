@@ -66,3 +66,7 @@ For V5 latency, replay its signed checkpoint, formulas, prompts and exact query 
 ### Full fit admitted
 
 Job 28346 completed its first 236,582-owner pass in 70.51 s with 12,125,692 supervised tokens and 1,849 updates. Its first steady sampling window measured 76.00% GPU busy, 32.44 ordinary wall ms/update and 31.96 median CUDA ms/update under contention. This passes the throughput gate on the leakage-compatible gradient roster. Selection token NLL was 0.77785 after the first pass. The registered plateau remains pending.
+
+### Continuation budget
+
+Selection NLL fell from 0.77785 to 0.49949 by pass seven and improved 2.92% on the last completed pass. No run can satisfy the three-pass plateau rule by pass eight after that improvement. Resume the exact fit from its atomic epoch-eight optimizer, EMA and CUDA RNG checkpoint. Allow passes 9–24 as the next administrative lease, at most 29,584 updates and 194.0 million supervised tokens. The measured 8.32–25.71 kernel ms/update implies about 246–761 GPU kernel seconds, with warm wall of 22.2–70.5 s/pass under varying contention. Declare 5 GiB host and 5 GiB VRAM with four CPUs and a 21-minute attempt cap, covering the observed upper rate, setup, held checks and checkpoint I/O. The locked read still requires the registered plateau receipt.
