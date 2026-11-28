@@ -123,7 +123,8 @@ def test_production_packer_checks_bound_roles_and_exclusions(signed_fold, tmp_pa
     slate = scores.select("qid", "metric_key").with_columns(
         pl.when(pl.col("qid") == 3).then(pl.lit("C" * 14)).otherwise(pl.col("metric_key")).alias("metric_key"),
         legacy_rank=pl.Series([1, 2, None, 1]),
-        c3_v5_rank=pl.Series([None, None, 1, None]),
+        legacy_generated_rank=pl.Series([None, None, 1, None]),
+        c3_v5_rank=pl.Series([None, None, None, 1]),
         c3_v4_rank=pl.lit(None, dtype=pl.Int64),
         c3_core_rank=pl.lit(None, dtype=pl.Int64),
     )
@@ -142,7 +143,9 @@ def test_production_packer_checks_bound_roles_and_exclusions(signed_fold, tmp_pa
         paired.select("qid", "metric_key", *(f"{view}_{name}" for view in ("right", "wrong") for name in names)).write_parquet(path)
         spec["producers"][source] = issuance | {"feature_names": list(names), "scores": _ref(path, tmp_path)}
     slate_path = tmp_path / "slate.parquet"
-    slate.with_columns(pl.col(name).is_not_null().alias(f"issued_{name}") for name in roles["c3-engines"]).write_parquet(slate_path)
+    generated = ["legacy_generated_rank", *roles["c3-engines"]]
+    offers = slate.with_columns(pl.col(name).is_not_null().alias(f"issued_{name}") for name in generated)
+    offers.write_parquet(slate_path)
     spec["slate_proof"] = _ref(slate_path, tmp_path)
     exclusion_path = tmp_path / "exclude.parquet"
     exclusions = keys.select("qid", "metric_key", exclude_catalogue=pl.col("qid") == 3)
@@ -152,6 +155,13 @@ def test_production_packer_checks_bound_roles_and_exclusions(signed_fold, tmp_pa
     manifest.write_text(json.dumps(spec))
     required = frozenset(sources)
     assert pack(manifest, tmp_path / "valid", required=required)["count_queries"] == 8
+    offers.with_columns(issued_legacy_generated_rank=pl.lit(False)).write_parquet(slate_path)
+    spec["slate_proof"] = _ref(slate_path, tmp_path)
+    manifest.write_text(json.dumps(spec))
+    with pytest.raises(ValueError, match="generated offer lacks an exact issuance witness"):
+        pack(manifest, tmp_path / "false-generation", required=required)
+    offers.write_parquet(slate_path)
+    spec["slate_proof"] = _ref(slate_path, tmp_path)
     scores_path = tmp_path / "scores.parquet"
     paired.with_columns(pl.col("wrong_legacy_rank") + 1).write_parquet(scores_path)
     spec["scores"] = _ref(scores_path, tmp_path)

@@ -80,6 +80,25 @@ def query_outcomes(
     )
 
 
+def fixed_score_blend(left: pl.DataFrame, right: pl.DataFrame) -> pl.DataFrame:
+    """Add equal-weight query z-scores on the exact same metric-key slate."""
+    left, right = (tape.select(*KEY, pl.col("score").cast(pl.Float64)) for tape in (left, right))
+    for tape in (left, right):
+        _identity(tape, KEY, "fixed blend slate")
+        if not tape.select(pl.col("score").is_finite().fill_null(False).all()).item():
+            raise ValueError("fixed blend needs finite scores on the complete slate")
+    joined = left.join(right.rename({"score": "other"}), on=KEY, validate="1:1")
+    if len(joined) != len(left) or len(joined) != len(right):
+        raise ValueError("fixed blend arms must contain the same metric keys")
+
+    def z(name):
+        values = pl.col(name)
+        spread = values.std(ddof=0).over("qid")
+        return pl.when(spread > 0).then((values - values.mean().over("qid")) / spread).otherwise(0.0)
+
+    return joined.select(*KEY, score=z("score") + z("other"))
+
+
 def _class_weights(queries: pl.DataFrame) -> list[tuple[np.ndarray, np.ndarray, float]]:
     if "cls" not in queries.columns:
         raise ValueError("board class weighting requires signed C1, C2 and C3 labels")

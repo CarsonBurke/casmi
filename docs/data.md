@@ -4583,3 +4583,21 @@ tape over 38,814 candidate keys. It reads the frozen H1 acquisition and
 peak stores and appends missing molecular records to shared k3 storage.
 The late-truth and archived-overlap reads are bound separately in `score/`.
 [Score receipt](../data/tmp/ranker_union_20261128/physics-v5/h1-native/score/manifest.json).
+
+`data/tmp/ranker_union_20261128/h1-component-replay/` holds the 154-query
+fixed component replay. `scripts.specworld.h1_component_replay` prepares
+one transient 1.065 GB packed graph view for the release reader, using
+the shared cached molecular records and the existing physical scan and
+native count bytes. The candidate rows and emitted scalar score tapes
+carry the original isomer-store ordinals. The archived legacy support
+receipt and the held comparator outputs reference the exact 38,814
+offers. [Experiment](experiments/2026-11-28_ranker-union_h1-component-replay.md).
+
+`data/tmp/ranker_union_20261128/w1-archive-union/` contains the
+signed 1,713-query donor-disjoint W1 archive order, original
+guided-pool provenance and 739 exact catalogue exclusions.
+`scripts.specworld.substructure_nominate_w1` builds the V7
+physical-view projection for the 1,712 readable formula roles.
+It protects the generated offers with the original pool flags
+and reads proposal recall on the complete denominator.
+[Preparation receipt](../data/tmp/ranker_union_20261128/w1-archive-union/inputs.json).

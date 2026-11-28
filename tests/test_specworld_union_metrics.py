@@ -1,7 +1,11 @@
+import json
+from argparse import Namespace
+
 import polars as pl
 import pytest
 
-from casmi.specworld.union_metrics import paired_report, query_outcomes, swapguard_report
+from casmi.specworld.union_metrics import fixed_score_blend, paired_report, query_outcomes, swapguard_report
+from scripts.specworld.read_union_ranker import read
 
 
 def slate(rows, *, value="score"):
@@ -30,6 +34,36 @@ def test_exact_key_ties_and_complete_roster():
     assert issued["rr"].to_list() == [0.0, 0.0, 0.0, 1 / 3]
     assert issued["found"].to_list() == [False, False, True, True]
     assert query_outcomes(roster(), rows.head(0))["rr"].to_list() == [0.0] * 4
+
+
+def test_fixed_blend_is_query_normalized_and_binds_exact_candidates():
+    physics = slate([(1, "A", 2.), (1, "X", 1.), (2, "B", 100.)])
+    e2e = slate([(2, "B", 1.), (1, "X", -9.), (1, "A", -9.)])
+    result = fixed_score_blend(physics, e2e)
+    assert result.sort("qid", "metric_key")["score"].to_list() == [1., -1., 0.]
+    with pytest.raises(ValueError, match="same metric keys"):
+        fixed_score_blend(physics, e2e.head(2))
+    with pytest.raises(ValueError, match="finite"):
+        fixed_score_blend(physics, e2e.with_columns(score=pl.lit(None, dtype=pl.Float64)))
+
+
+def test_component_read_binds_the_exact_drawings(tmp_path):
+    candidates = slate([(1, "A", 2.), (1, "X", 1.)]).with_columns(isomer_row=pl.Series([10, 11]))
+    queries = tmp_path / "queries.parquet"
+    tape = tmp_path / "slate.parquet"
+    e2e = tmp_path / "e2e.parquet"
+    roster().write_parquet(queries)
+    candidates.write_parquet(tape)
+    candidates.reverse().write_parquet(e2e)
+    args = Namespace(panel="components", cohort="h1", queries=queries, slate=tape,
+                     score=[("physics", str(tape), "score"), ("e2e", str(e2e), "score")],
+                     out=tmp_path / "report.json")
+    read(args)
+    result = json.loads(args.out.read_text())
+    assert result["report"]["plain"]["metrics"]["candidate_mrr25"]["estimate"] == .25
+    candidates.with_columns(isomer_row=pl.col("isomer_row") + 1).write_parquet(e2e)
+    with pytest.raises(ValueError, match="exact fixed drawing slate"):
+        read(args)
 
 
 def test_family_paired_proposal_and_rank_decomposition():
