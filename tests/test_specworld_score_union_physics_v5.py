@@ -293,3 +293,47 @@ def test_native_disk_session_counts_then_scores_with_one_reused_worker(tmp_path,
     assert calls[3][3] == out / "part-000001/count/manifest.json"
     assert seal["producer_fold"] == ["physics-v5", 2, True]
     assert len(seal["parts"]) == 2
+
+
+def test_pinned_native_layout_preserves_separate_peak_offsets_and_flat_graph_bytes(monkeypatch):
+    from contextlib import closing
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    import torch
+
+    from casmi.batchring import BatchRing
+    from casmi.forward.data import N_PEAK_FEATURES
+    from scripts.forward_v3.peak_features import PeakFeatureSidecar
+    from scripts.specworld.score_union_physics_v5 import _NativeCollator
+
+    shape = kpack.RaggedShape.from_caps({name: 16 for name in kpack.COSTS}, 32, 32)
+    augmented = replace(shape, peak_feats=N_PEAK_FEATURES)
+
+    class GraphCollator:
+        def __init__(self, store, spectra, layout):
+            self.layout = layout.layout()[0]
+
+        def __call__(self, mol, scan, out):
+            fields = kpack.views(out, self.layout)
+            fields["n"][:] = (len(np.unique(mol)), len(scan))
+            fields["p_mz"][:3] = [1.4, 5.2, 7.3]
+
+    monkeypatch.setattr(kpack, "RaggedCollator", GraphCollator)
+    original = np.arange(3 * N_PEAK_FEATURES, dtype=np.float32).reshape(3, N_PEAK_FEATURES)
+    features = PeakFeatureSidecar(np.array([0, 0, 2, 3], dtype=np.int64), original, {})
+    spectra = SimpleNamespace(off=np.array([0, 4, 6, 7], dtype=np.int64))
+    collate = _NativeCollator(shape, augmented, None, spectra, features)
+
+    def fill(i, buf):
+        collate(np.array([2, 2, 8]), np.array([2, 1, 1]), buf)
+
+    ring = BatchRing(np.array([collate.nbytes]), fill, 1, torch.device("cpu"))
+    with closing(ring.uploads()) as batches:
+        _, host, copied = next(batches)
+        assert host.data_ptr() == copied.data_ptr()
+        fields = augmented.views(host)
+        np.testing.assert_array_equal(fields["n"].numpy(), [2, 3])
+        np.testing.assert_array_equal(fields["p_mz"][:3].numpy(), [1.4, 5.2, 7.3])
+        np.testing.assert_array_equal(fields["p_feat"][:3].numpy(), original)
+        np.testing.assert_array_equal(fields["p_feat"][3:].numpy(), 0)

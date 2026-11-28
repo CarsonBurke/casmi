@@ -18,6 +18,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import time
+from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -535,47 +537,128 @@ def _native_reader(model, shape, store, spectra, sidecar, counts, vocab, device,
     return reader(store, spectra, sidecar, counts)
 
 
+class _NativeCollator:
+    """Put native14 and packed graph data into the same preallocated host slot."""
+
+    def __init__(self, shape, augmented, store, spectra, sidecar):
+        from casmi.e2s.kpack import RaggedCollator
+
+        self.base = RaggedCollator(store, spectra, shape)
+        base_layout, self.base_bytes = shape.layout()
+        layout, self.nbytes = augmented.layout()
+        dtype, self.peak_shape, self.peak_start = layout.pop("p_feat")
+        if layout != base_layout or self.peak_start < self.base_bytes or dtype != np.dtype(np.float32):
+            raise ValueError("native14 must extend the packed likelihood buffer without moving its fields")
+        self.peak_end = self.peak_start + int(np.prod(self.peak_shape)) * dtype.itemsize
+        self.spectra, self.sidecar = spectra, sidecar
+
+    def __call__(self, mol, scan, buf):
+        self.base(mol, scan, out=buf[:self.base_bytes])
+        ids = np.unique(scan)
+        sizes = self.spectra.off[ids + 1] - self.spectra.off[ids]
+        peaks = buf[self.peak_start:self.peak_end].view(np.float32).reshape(self.peak_shape)
+        self.sidecar.copy(peaks, ids, sizes)
+
+
 def _native_kernel(model, shape, hits, vocab, device, *, isotope_matching=True):
     import torch
 
+    from casmi.batchring import BatchRing
+    from casmi.compile_cache import grant
     from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
-    from casmi.e2s.kpack import Costs, RaggedCollator, pack_instances
+    from casmi.e2s.kpack import Costs, pack_instances
     from casmi.forward.data import N_PEAK_FEATURES
     from scripts.forward_v3.isotopes import IsotopeLikelihood
-    from scripts.forward_v3.score import LikelihoodTile, PeakBuffer
+    from scripts.forward_v3.score import LikelihoodTile
 
-    batch = StaticBatch(shape, device)
-    peaks = PeakBuffer(shape, device)
-    batch.views["p_feat"] = peaks.output
+    augmented = replace(shape, peak_feats=N_PEAK_FEATURES)
+    batch = StaticBatch(augmented, device)
     isotope = IsotopeLikelihood(vocab).to(device).eval() if isotope_matching else None
-    tile = LikelihoodTile(model, replace(shape, peak_feats=N_PEAK_FEATURES), hits, isotope=isotope).eval()
+    tile = LikelihoodTile(model, augmented, hits, isotope=isotope).eval()
     runner = GraphedForward(tile, compile_static(tile, variants=1, fullgraph=True), batch, torch.bfloat16)
+    # Leave one cpuset core for uploads and the device consumer when available.
+    workers = max(1, min(2, grant() - 1))
 
     @torch.inference_mode()
-    def score(collate, store, spectra, sidecar, counts, mol, scan):
+    def score(collate, store, spectra, counts, mol, scan, profile):
+        started = time.perf_counter()
         if mol.max() >= len(store) or (store.status[mol] == 2).any():
             raise ValueError("a signed drawing is absent from the usable packed store")
         edges = counts.lookup(mol, scan)
         ends = pack_instances(Costs.of(store, spectra, mol, scan, edges=edges), shape)
+        starts = np.r_[0, ends[:-1]]
+
+        def fill(i, buf):
+            a, b = starts[i], ends[i]
+            collate(mol[a:b], scan[a:b], buf)
+
+        def ahead(i):
+            a, b = starts[i], ends[i]
+            collate.base.read_ahead(mol[a:b], scan[a:b])
+
+        planned = time.perf_counter()
+        ring = BatchRing(np.full(len(ends), collate.nbytes, dtype=np.int64), fill, workers, device, ahead=ahead)
         output = torch.empty(len(mol), device=device, dtype=torch.float32)
-        outcomes = torch.zeros(3, device=device, dtype=torch.int64)
-        for start, stop in zip(np.r_[0, ends[:-1]], ends, strict=True):
-            buf = collate(mol[start:stop], scan[start:stop])["buf"]
-            ids = np.unique(scan[start:stop])
-            sizes = spectra.off[ids + 1] - spectra.off[ids]
-            batch.load(buf.pin_memory())
-            peaks.load(sidecar, ids, sizes)
-            ll, _, total, edge_overflow, hit_overflow = runner(None)
-            output[start:stop] = ll[:stop - start]
-            outcomes.add_(torch.stack((total, edge_overflow, hit_overflow)))
-        n, edge_overflow, hit_overflow = outcomes.tolist()
+        edge_total, edge_bad, hit_bad = (torch.zeros((), device=device, dtype=torch.int64) for _ in range(3))
+        enqueue, cold = 0., 0.
+        warm_samples = []
+        before_ring = time.perf_counter()
+        with closing(ring.uploads()) as tiles:
+            ring_ready = time.perf_counter()
+            for i, _, dev in tiles:
+                tic = time.perf_counter()
+                warm = runner.graph is not None
+                sampled = warm and i % 32 == 0
+                if sampled:
+                    copy_start = torch.cuda.Event(enable_timing=True)
+                    replay_start = torch.cuda.Event(enable_timing=True)
+                    replay_end = torch.cuda.Event(enable_timing=True)
+                    copy_start.record()
+                batch.load(dev)
+                if sampled:
+                    replay_start.record()
+                ll, _, total, edge_overflow, hit_overflow = runner(None)
+                if sampled:
+                    replay_end.record()
+                    warm_samples.append((copy_start, replay_start, replay_end))
+                start, stop = starts[i], ends[i]
+                output[start:stop] = ll[:stop - start]
+                edge_total.add_(total)
+                edge_bad.add_(edge_overflow)
+                hit_bad.add_(hit_overflow)
+                submit = time.perf_counter() - tic
+                enqueue += submit
+                if not warm:
+                    cold += submit
+        ring_done = time.perf_counter()
+        n, edge_overflow, hit_overflow = torch.stack((edge_total, edge_bad, hit_bad)).tolist()
         if n != int(edges.sum()) or edge_overflow or hit_overflow:
             raise ValueError("native edge counts or matching capacities changed in the streamed read")
-        return output.cpu().numpy(), n, len(ends)
+        scores = output.cpu().numpy()
+        measured = {
+            "chunks": 1, "terms": len(mol), "tiles": len(ends), "host_to_device_bytes": collate.nbytes * len(ends),
+            "shape_plan_s": planned - started, "ring_setup_s": ring_ready - before_ring,
+            "ring_wall_s": ring_done - ring_ready, "ring_wait_for_host_s": ring.waited,
+            "ring_worker_cpu_s": float(ring.timeline()["fill_cpu"].sum()), "launch_host_s": enqueue,
+            "uncaptured_launch_host_s": cold, "result_read_s": time.perf_counter() - ring_done,
+            "sampled_warm_tiles": len(warm_samples),
+            "sampled_warm_static_copy_device_ms": sum(a.elapsed_time(b) for a, b, _ in warm_samples),
+            "sampled_warm_replay_device_ms": sum(b.elapsed_time(c) for _, b, c in warm_samples),
+        }
+        for name, value in measured.items():
+            profile[name] = profile.get(name, 0) + value
+        print(json.dumps({"native_score_chunk": measured, "workers": workers}), flush=True)
+        return scores, n, len(ends)
 
     def for_shard(store, spectra, sidecar, counts):
-        collate = RaggedCollator(store, spectra, shape)
-        return lambda mol, scan: score(collate, store, spectra, sidecar, counts, mol, scan)
+        collate = _NativeCollator(shape, augmented, store, spectra, sidecar)
+        profile = {"workers": workers}
+
+        def scored(mol, scan):
+            return score(collate, store, spectra, counts, mol, scan, profile)
+
+        scored.profile = profile
+        return scored
 
     return for_shard
 
@@ -701,7 +784,7 @@ def run(data: Path, request: Path, out: Path) -> dict:
             "checkpoint_scope": fit_scope,
             "matches": "native isotope rows, source bag-summed likelihood, BF16 packed inference",
             "candidates": candidates, "pairs": pairs, "edges": edges, "tiles": tiles,
-            "shape": asdict(shape),
+            "shape": asdict(shape), "score_profile": scorer.profile,
             "pair_order": "cache drawing, physical scan within each bounded chunk" if fit_scope == H1_SCOPE else
                           "candidate order",
             "scope": scope.report(), "vram_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,

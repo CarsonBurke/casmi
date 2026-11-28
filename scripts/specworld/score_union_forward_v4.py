@@ -461,7 +461,7 @@ def run(data: Path, request: Path, out: Path, counts_receipt: Path | None = None
                     n_candidates += len(block)
             result.update(format=PAIRED_SCORED if native else SCORED, shape=asdict(shape),
                           counts_receipt=_ref(counts_receipt), edges=n_edges,
-                          tiles=n_tiles, candidates=n_candidates,
+                          tiles=n_tiles, candidates=n_candidates, score_profile=scorer.profile,
                           outputs={"scores": receipt.file_digest(stage / "scores.parquet")})
             if native:
                 issued = bags.select("qid")
@@ -484,24 +484,68 @@ def run(data: Path, request: Path, out: Path, counts_receipt: Path | None = None
     return result
 
 
-def run_session(data: Path, plan: Path, out: Path) -> dict:
+def _check_sealed_part(request: Path, counted: Path, scored: Path) -> tuple[str, int, str]:
+    """Reopen an existing part only when its complete outputs still match the signed input."""
+    spec = json.loads(request.read_text())
+    count = json.loads(check_unsealed(counted / "manifest.json").read_text())
+    paired = spec["format"] == PAIRED_REQUEST
+    producer = spec.get("producer", "forward-v4.0")
+    role = (producer, spec["fold"], spec.get("checkpoint_scope", "fold_paired" if paired else "fold_right"))
+    if (count["format"] != (PAIRED_COUNTS if paired else COUNTS)
+            or count.get("producer", producer) != producer or count["fold"] != role[1]
+            or count["matching_law"] != PRODUCERS[producer][0]
+            or count["inputs"]["request"] != receipt.file_digest(request)):
+        raise ValueError("partial native session count receipt belongs to a different shard or matching law")
+    _signed(counted, count["counts"]["archive"])
+    if scored.exists():
+        score = json.loads(check_unsealed(scored / "manifest.json").read_text())
+        if (score["format"] != (PAIRED_SCORED if paired else SCORED)
+                or score.get("producer", producer) != producer or score["fold"] != role[1]
+                or score["matching_law"] != count["matching_law"] or score["inputs"] != count["inputs"]
+                or score["counts_receipt"] != _ref(counted / "manifest.json")):
+            raise ValueError("partial native session score receipt differs from its count or request")
+        for name, digest in score["outputs"].items():
+            _signed(scored, {"path": f"{name}.parquet", **digest})
+    return role
+
+
+def run_session(data: Path, plan: Path, out: Path, *, resume: bool = False) -> dict:
     """Count then score each signed shard in one bounded warm process."""
     plan, out = map(check_unsealed, (plan, out))
     spec = json.loads(plan.read_text())
-    if spec["format"] != SESSION or not spec["requests"] or out.exists():
-        raise ValueError("expected a signed native session plan and a fresh output directory")
-    out.mkdir(parents=True)
+    if spec["format"] != SESSION or not spec["requests"] or (out.exists() and not resume):
+        raise ValueError("expected a signed native session plan and a fresh or explicit resumable output")
+    out.mkdir(parents=True, exist_ok=True)
+    origin = out / "session-plan.json"
+    origin_ref = _ref(plan)
+    if origin.exists():
+        if json.loads(check_unsealed(origin).read_text()) != origin_ref:
+            raise ValueError("native session cannot resume under a different signed plan")
+    else:
+        receipt.write(origin, origin_ref)
     session = NativeSession()
     finished = []
+    prior = None
     for i, ref in enumerate(spec["requests"]):
         request = _signed(plan.parent, ref)
         part = out / f"part-{i:06d}"
         counted, scored = part / "count", part / "score"
-        run(data, request, counted, session=session)
-        run(data, request, scored, counted / "manifest.json", session=session)
+        if not counted.exists():
+            if scored.exists():
+                raise ValueError("existing native score lost its count receipt")
+            run(data, request, counted, session=session)
+        elif resume:
+            verified = _check_sealed_part(request, counted, scored)
+            if prior is not None and prior != verified:
+                raise ValueError("resumed native outputs use inconsistent producer or fold roles")
+            prior = verified
+        if not scored.exists():
+            run(data, request, scored, counted / "manifest.json", session=session)
+        if prior is not None and session.fold_key is not None and prior != session.fold_key:
+            raise ValueError("resumed native output differs from the active producer or fold")
         finished.append({"request": _ref(request), "count": _ref(counted / "manifest.json"),
                          "score": _ref(scored / "manifest.json")})
-    producer, fold, scope = session.fold_key
+    producer, fold, scope = session.fold_key or prior
     paired = scope in ("fold_paired", "stock_plateau")
     seal = {"format": SESSION, "plan": _ref(plan), "producer_fold": [producer, fold, paired], "parts": finished}
     if scope.startswith("stock_"):
@@ -517,11 +561,14 @@ def main() -> None:
     mode.add_argument("--request", type=Path)
     mode.add_argument("--session", type=Path, help="ordered signed shard requests for one producer and fold")
     parser.add_argument("--counts", type=Path, help="sealed native counts manifest for a one-shot score")
+    parser.add_argument("--resume-session", action="store_true", help="reopen and verify completed shards first")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.session is not None and args.counts is not None:
         parser.error("--counts is only for --request")
-    result = (run_session(args.data, args.session, args.out) if args.session is not None else
+    if args.resume_session and args.session is None:
+        parser.error("--resume-session requires --session")
+    result = (run_session(args.data, args.session, args.out, resume=args.resume_session) if args.session is not None else
               run(args.data, args.request, args.out, args.counts))
     print(json.dumps(result, indent=2), flush=True)
 
