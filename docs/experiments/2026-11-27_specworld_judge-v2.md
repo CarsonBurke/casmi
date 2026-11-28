@@ -169,3 +169,13 @@ were 7 for W1, 106 in each NP500 lane and 28 for H1. These verify input
 coverage and layout. Job 28107 was cancelled before it started. The signed
 generator tape and the Physics v3 held release remain pending for joint
 profiling and fit.
+
+### 2026-11-27 · Whole-graph v1 tape preflight
+
+Sampler 28157's [receipt](../../data/tmp/specworld_generator_20261127/read/generator-rollout-receipt.json)
+passed Judge schema, checkpoint, ledger and training-roster digest checks
+against the signed V4 corpus in CPU job 28203. The tape covers 4,096 fit
+queries with 107 issued rows and one exact key, and 512 calibration queries
+with 18 issued rows and zero exact keys. It has six issued NP500 draws
+and nine W1 draws. The sampler ran without a signed DB slate. This tape
+was used for ABI preflight only. It did not enter a Judge fit or held read.
