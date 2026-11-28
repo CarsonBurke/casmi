@@ -7,11 +7,41 @@ import json
 import os
 from pathlib import Path
 
+import polars as pl
+
 from casmi.specworld.data import check_unsealed
-from scripts.specworld.evaluate_stage1 import ACQUISITIONS
+from scripts.frag_physics.roster import Inputs
+from scripts.path_ion_fit.report import PHYSICAL, score_k64
+from scripts.specworld.evaluate_stage1 import ACQUISITIONS, DATA
 from scripts.specworld.evaluate_substructure_families import encode, fixed
 from scripts.specworld.evaluate_substructure_v2 import lookup_queries
 from scripts.specworld.substructure_source import evaluate as source_evaluate
+
+
+def direct_k64(out, alpha):
+    """Score a source-free additive analog law using the archived acquisition-specific direct tape."""
+    original = DATA / "tmp/specworld_substructure_v5_20261127/direct"
+    result, tapes = {}, {}
+    inputs = Inputs()
+    for lane in (*ACQUISITIONS, "np500-perm-on-right"):
+        name = f"{lane}-k64.parquet"
+        native = pl.read_parquet(out / name).select(*PHYSICAL, "expanded")
+        direct = pl.read_parquet(inputs.bind(original / name)).select(*PHYSICAL, "direct")
+        scores = native.join(direct, on=list(PHYSICAL), validate="1:1")
+        if len(scores) != len(native) or len(native) != len(direct):
+            raise ValueError("native and direct score tapes address different frozen candidate rows")
+        scores = scores.with_columns(score=pl.col("expanded") + alpha * pl.col("direct"))
+        tapes[lane] = scores.select(*PHYSICAL, "score")
+        panel = ACQUISITIONS[0] if lane == "np500-perm-on-right" else lane
+        mrr, _ = score_k64(DATA, panel, tapes[lane].with_columns(ll=pl.col("score")), inputs)
+        result[lane] = mrr["mrr_at_25"]["pathion"]
+    paired = tapes[ACQUISITIONS[0]].join(tapes["np500-perm-on-right"], on=list(PHYSICAL),
+                                       suffix="_swap", validate="1:1")
+    rho = paired.group_by("qid").agg(r=pl.corr("score", "score_swap", method="spearman"))
+    valid = rho.filter(pl.col("r").is_finite())["r"]
+    report = {"direct_coef": alpha, "mrr": result, "rho": valid.median(), "rho_queries": len(valid),
+              "inputs": inputs.digests}
+    (out / "direct-fixed.json").write_text(json.dumps(report, indent=2) + "\n")
 
 
 def score(prep, encoded, calibration, laws, out):
@@ -23,7 +53,9 @@ def score(prep, encoded, calibration, laws, out):
     report["pure_gate"] = perm <= .095 and rho is not None and rho <= .12
     (out / "fixed.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({"spectrum_only": {k: report[k] for k in ("mrr", "rho", "pure_gate")}}), flush=True)
-    source_evaluate(calibration, laws, prep, encoded, out)
+    result = source_evaluate(calibration, laws, prep, encoded, out)
+    if "direct_coef" in result:
+        direct_k64(out, result["direct_coef"])
 
 
 if __name__ == "__main__":

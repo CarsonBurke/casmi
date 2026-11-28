@@ -50,6 +50,7 @@ NATIVE_SHA = "b792e8ddc079ad5c877b2c7fc2d7d2c6fc4ad2d86c59d15dd5eb31e5b809b369"
 REFERENCE_SHA = "cf7eea7ef8593f2bef359bd9a843cb3d22637a01e069103a4f06d48360476ef8"
 FEATURES = ("is_db", "is_np_db", "log1p_curated_count")
 RIDGE = .005
+DIRECT_SCALE = 16.
 
 
 class SourceFeatures:
@@ -259,7 +260,7 @@ def estimate(logits, qpos, source, truth):
                              "frozen_nll": float(objective(np.zeros(source.shape[1]))[0])}
 
 
-def scoring_rows(catalogue, tape, index, weights, feature, beta):
+def scoring_rows(catalogue, tape, index, weights, feature, beta, *, direct=None):
     roster = tape.filter(~pl.col("panel").is_in(ACQUISITIONS))
     plan, missing = [], []
     for (formula,), group_bags in roster.group_by("truth_formula", maintain_order=True):
@@ -275,10 +276,15 @@ def scoring_rows(catalogue, tape, index, weights, feature, beta):
         raise ValueError("whole-slice drawing denominator changed")
     output = []
 
-    def row(b, count, prior, pure):
+    def row(b, count, prior, pure, extra_ranks=None):
         record = result_row(b, count, *prior)
         base = result_row(b, count, *pure)
         record.update({f"pure_{k}": base[k] for k in ("r48", "r128", "rr")})
+        if direct is not None:
+            ranks = extra_ranks or [(None, 0, 0.), (None, 0, 0.)]
+            for name, rank in zip(("plus_direct", "plus_source_direct"), ranks, strict=True):
+                control = result_row(b, count, *rank)
+                record.update({f"{name}_{k}": control[k] for k in ("r48", "r128", "rr")})
         return record
 
     output.extend(row(b, 0, (None, 0, 0.), (None, 0, 0.)) for b in missing)
@@ -294,7 +300,14 @@ def scoring_rows(catalogue, tape, index, weights, feature, beta):
             truth = int(ids[own - g.start]) if own is not None and own >= g.start else -1
             rank = rank_slice(pure[:, j] + add, ids, g.reps, truth)
             baseline = rank_slice(pure[:, j], ids, g.reps, truth)
-            output.append(row(b, size, rank, baseline))
+            extra_ranks = None
+            if direct is not None:
+                model, analog_coef, combined_coef = direct
+                tan = model.rank(store.fp[g.start:g.stop], b["panel"], b["qid"])[:, 0] * DIRECT_SCALE
+                only = pure[:, j] + analog_coef * tan
+                both = pure[:, j] + source @ combined_coef[:3] + combined_coef[-1] * tan
+                extra_ranks = [rank_slice(s, ids, g.reps, truth) for s in (only, both)]
+            output.append(row(b, size, rank, baseline, extra_ranks))
     if len(output) != 3390:
         raise ValueError("whole-slice query denominator changed")
     return pl.DataFrame(output)
@@ -321,7 +334,26 @@ def evaluate(calibration, laws, held, encoded, out):
     if stamp != json.loads((held / "prep.json").read_text())["whole_fp_stamp"]:
         raise ValueError("held catalogue fingerprint store changed")
     tape, index, weights = lookup_queries(held, encoded)
-    rows = scoring_rows(catalogue, tape, index, weights, SourceFeatures(inputs), beta)
+    analog_path = calibration / "direct.npy"
+    direct = None
+    if analog_path.is_file():
+        from scripts.neuralms.evaluate import open_panel
+        from scripts.specworld.analog_stage1 import HeldAnalogs
+        from scripts.specworld.evaluate_stage1 import DATA, load_roster
+        from scripts.specworld.substructure_direct import Direct
+
+        analog = np.load(inputs.bind(analog_path), allow_pickle=False) * DIRECT_SCALE
+        if analog.shape != raw.shape:
+            raise ValueError("direct calibration lacks one value per signed candidate")
+        data = np.column_stack((source[:, 0], analog))
+        pure_analog_coef, _ = estimate(raw, q, data, truth)
+        joint_coef, _ = estimate(raw, q, np.column_stack((source, analog)), truth)
+        panels = {}
+        _, signed = load_roster(inputs, panels)
+        panels.update({p: open_panel(DATA, p, inputs) for p in ACQUISITIONS})
+        keys = {b["truth_key"] for bags in signed.values() for b in bags}
+        direct = (Direct(HeldAnalogs(DATA, keys, panels, inputs), inputs), pure_analog_coef[-1], joint_coef)
+    rows = scoring_rows(catalogue, tape, index, weights, SourceFeatures(inputs), beta, direct=direct)
     rel = compare_recall(rows)
     pure_rows = rows.with_columns(*[pl.col("pure_" + k).alias(k) for k in ("r48", "r128", "rr")])
     pure = compare_recall(pure_rows)
@@ -330,8 +362,17 @@ def evaluate(calibration, laws, held, encoded, out):
     report = {"features": list(FEATURES), "coef": beta.tolist(), "fit": audit, "drawings": 8261601,
               "pure": pure, "source_adjusted": rel, "inverse_sha": CATALOGUE_SHA,
               "wall_s": time.perf_counter() - started, "inputs": inputs.digests}
+    if direct is not None:
+        report["direct_coef"] = float(direct[1] * DIRECT_SCALE)
+        report["source_direct_coef"] = direct[2].tolist()
+        report["direct_scale_for_fit"] = DIRECT_SCALE
+        for name in ("plus_direct", "plus_source_direct"):
+            report[name] = compare_recall(rows.with_columns(*[
+                pl.col(f"{name}_{k}").alias(k) for k in ("r48", "r128", "rr")
+            ]))
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({k: v for k, v in report.items() if k != "inputs"}), flush=True)
+    return report
 
 
 if __name__ == "__main__":
