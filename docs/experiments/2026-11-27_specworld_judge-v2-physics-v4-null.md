@@ -2,8 +2,8 @@
 date: 2026-11-27
 line: specworld
 arm: judge-v2-physics-v4-null
-status: running
-result: "Locked Physics v4 Judge assay running. Geometry bucketing reduced profiled median wall step from 145.12 to 65.76 ms."
+status: completed
+result: "The Physics v4 Judge blend gains +.013508 [-.008752,.034830] NP500-table MRR@25 and fails SwapGuard at .107690 perm and .153133 rho. Stage A and exact head pass .12 rho and miss their perm caps. IsoDiff reaches .175726 median max right correction and adds +.012174 [.000531,.025138] shuffled MRR versus Stage A."
 topics: neural-ranker, shortcut-leakage, forward-model, eval-protocol
 ---
 
@@ -121,3 +121,67 @@ owner visits) to fit the 12-minute wall constraint using the slower
 observed long-block rate. The objective, candidate and spectrum policies,
 and held gates are unchanged. The smaller exposure limits direct
 learning-quality comparisons with the 6,000-update v3 assay.
+
+### 2026-11-27 · Budgeted fit
+
+Job 28413 completed 3,000 updates with four compiled graphs. The fit
+took 434.77 s. The configured epoch averaged 143.96 wall ms per update.
+The final mean objective was 1.79034 and the checkpoint SHA-256 begins
+`4425e9d9c208`.
+Warm update wall time was 134.92 ms and CUDA stream span was 97.49 ms.
+The CUDA measurement can include stream idle time. Trainer-process
+GPU busy averaged 5.64% over 1,468 samples and peak PyTorch reserved
+VRAM was 4.15 GiB. The scope reached 2.9 GiB peak anonymous memory.
+The configured epoch visited 12,000 owners, or .151795 of the 79,054
+eligible-owner epoch and .049917 signed V4 epoch equivalents. The
+configured epoch met its 12-minute budget. The complete-roster
+throughput target remains unmet.
+
+### 2026-11-28 · Five native held panels
+
+Job 28414 scored 331,532 signed DB drawings in 588.20 wall seconds.
+Peak reserved VRAM was 5.75 GiB and peak anonymous host memory was
+5.64 GiB. The fit and held receipts live under
+`data/tmp/specworld_judge_v2_20261127/{physics-v4-null-fit,physics-v4-null-native-held}/report.json`.
+The W1 comparator covers 1,713 disjoint queries. H1 covers all 154
+native query bags. H2 stayed sealed.
+
+| Panel | Physics v4 MRR@25 | Stage A | Exact head | Blend |
+| --- | ---: | ---: | ---: | ---: |
+| NP500 table | .527878 | .546322 | .543973 | .541387 |
+| NP500 table perm | .084470 | .095527 | .094541 | .107690 |
+| NP500 K128 | .523043 | .540651 | .539308 | .536712 |
+| W1 disjoint | .223031 | .220848 | .218539 | .223783 |
+| H1 K128 | .116579 | .101706 | .101657 | .098844 |
+
+Paired 95% family-bootstrap intervals use the same drawings. The
+Stage A, exact head and blend changes use Physics v4 as comparator.
+The IsoDiff change compares the spectrum logit against Stage A.
+
+| Panel | Stage A delta [95% CI] | Exact head delta [95% CI] | Blend delta [95% CI] | IsoDiff delta [95% CI] |
+| --- | --- | --- | --- | --- |
+| NP500 table | +.018443 [−.001166, +.037824] | +.016094 [−.003645, +.035347] | +.013508 [−.008752, +.034830] | −.005129 [−.018227, +.007200] |
+| NP500 table perm | +.011057 [−.000597, +.022879] | +.010070 [−.001007, +.021051] | +.023220 [+.009667, +.036925] | +.012174 [+.000531, +.025138] |
+| NP500 K128 | +.017608 [−.001130, +.036956] | +.016265 [−.003010, +.035380] | +.013669 [−.007804, +.034091] | −.004111 [−.016754, +.007422] |
+| W1 disjoint | −.002182 [−.011990, +.007602] | −.004491 [−.014661, +.005471] | +.000752 [−.009944, +.010908] | +.002589 [−.003694, +.008741] |
+| H1 K128 | −.014873 [−.035800, +.005186] | −.014923 [−.036529, +.005536] | −.017735 [−.041027, +.004521] | −.002837 [−.020789, +.011193] |
+
+| SwapGuard arm | Perm MRR@25 | Perm cap | Median rho | Rho cap | Result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Stage A | .095527 | .085 | .118727 | .12 | Fails perm |
+| Spectrum logit | .107701 | .090 | .155950 | .12 | Fails both |
+| Exact head | .094541 | .090 | .119151 | .12 | Fails perm |
+| Blend | .107690 | .090 | .153133 | .12 | Fails both |
+
+The frozen Physics v4 comparator was .084470 perm and .142857 rho.
+Stage A's perm improved by .015984 from the Physics v3 Judge assay,
+which also used a different checkpoint and twice as many fit updates.
+This comparison cannot isolate the effect of Brier supervision.
+The NP500-table median max IsoDiff correction reached .175726
+versus .00009137 under v3. Each right-spectrum paired IsoDiff interval
+spans zero. The direct increase in shuffled MRR explains most of the
+blend's excess over Stage A on the perm lane. On the predeclared
+same-formula shared Top-5 witness subsets, the blend versus Physics v4
+was +.014072 [−.016874, +.037230] across 29 NP500-table queries,
++.044436 [+.009288, +.089955] across 55 W1 disjoint queries,
+and −.029498 [−.066213, −.000983] across 33 H1 queries.
