@@ -65,3 +65,8 @@ The monoisotopic lattice admits 91.23% [90.30, 92.08] of W1 TIC and 90.89% [89.0
 Failure locus: inputs
 
 [Ceiling audit](../experiments/2026-11-28_lead_ceiling-audit.md)
+### 2026-11-28: Uncapped lattice geometry on the signed outer panels
+
+Across identical supported truth drawings, full-lattice raw product TIC improved over the native cascade by +4.65 pp [4.14, 5.19] on W1 disjoint, +9.33 [8.00, 10.69] on NP500 K128, and +6.17 [4.85, 7.71] on H1 K128. NP500 sodium and ≥550 Da gained +14.01 and +13.94 pp. Reusing the native carrier set retained over 97.8% of the overall gains across all three panels. [Geometry record](../experiments/2026-11-28_specworld_physics-v6-ceiling.md)
+
+Failure locus: none. Fixed cut support leaves substantial measured TIC unexplained. Geometry alone leaves 20.62% of NP500 sodium TIC and 37.72% of H1 sodium TIC unmatched on all supported acquisitions. A −0.5 Da control reaches 39.40% on heavy H1, so counting mass matches cannot resolve same-formula structure or validate a likelihood.

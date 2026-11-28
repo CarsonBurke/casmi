@@ -4601,3 +4601,7 @@ physical-view projection for the 1,712 readable formula roles.
 It protects the generated offers with the original pool flags
 and reads proposal recall on the complete denominator.
 [Preparation receipt](../data/tmp/ranker_union_20261128/w1-archive-union/inputs.json).
+
+### SpecWorld uncapped lattice coverage audit
+
+`data/tmp/specworld_physics_v6_ceiling_20261128/` holds three per-acquisition coverage tables and the paired summary report (0.80 MB). `scripts.specworld.lattice_ceiling` reads the signed W1 disjoint, NP500 K128 and H1 K128 truth, acquisition and packed fragment inputs. It computes sparse matches in memory and writes no precursor or graph cache. [Experiment record](experiments/2026-11-28_specworld_physics-v6-ceiling.md)
