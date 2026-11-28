@@ -9,7 +9,7 @@ from scripts.specworld import run_union_native_fold as fold
 from scripts.specworld import score_union_forward_v4 as native
 
 
-def _fixture(tmp_path: Path, monkeypatch):
+def _fixture(tmp_path: Path, monkeypatch, producers=fold.PRODUCERS):
     nomination = tmp_path / "nomination"
     preparation = tmp_path / "prepared"
     nominal = nomination / "manifest.json"
@@ -40,7 +40,7 @@ def _fixture(tmp_path: Path, monkeypatch):
                     "packed_graph": {"kind": "cache_view", "generation": "base",
                                      "rows": {"path": str(tmp_path / "rows"), "bytes": 1, "sha256": "rows"}}}
         requests = {}
-        for producer in fold.PRODUCERS:
+        for producer in producers:
             request = out / f"{producer}.json"
             receipt.write(request, {"format": fold.PAIRED_REQUEST, "fold": 0, "checkpoint_scope": "fold_paired",
                                     "producer": producer,
@@ -58,10 +58,13 @@ def _fixture(tmp_path: Path, monkeypatch):
     return nomination, preparation
 
 
-def test_plan_preserves_sampled_absolute_ranks_and_complete_serial_order(tmp_path, monkeypatch):
+@pytest.mark.parametrize("physics_only", [False, True])
+def test_plan_preserves_sampled_absolute_ranks_and_complete_serial_order(tmp_path, monkeypatch, physics_only):
     nomination, prepared = _fixture(tmp_path, monkeypatch)
     verified = tmp_path / "plan"
-    spec = fold.plan(tmp_path, nomination, prepared, 0, verified)
+    spec = fold.plan(tmp_path, nomination, prepared, 0, verified, physics_only=physics_only)
+    producers = ["physics-v5"] if physics_only else list(fold.PRODUCERS)
+    assert set(spec["invariants"]["checkpoints"]) == set(producers)
     assert [row["number"] for row in spec["parts"]] == [0, 1]
     assert [row["physical_terms"] for row in spec["parts"]] == [2, 2]
     assert spec["training_sampling"]["max_emitted"] == 40
@@ -80,7 +83,7 @@ def test_plan_preserves_sampled_absolute_ranks_and_complete_serial_order(tmp_pat
 
     monkeypatch.setattr(fold, "_producer_session", fake_session)
     result = fold._score_fold(tmp_path, verified / "manifest.json", scored)
-    assert calls == list(fold.PRODUCERS)
+    assert calls == producers
     assert len(result["parts"]) == 2
     for i, row in enumerate(result["parts"]):
         for producer, ref in row["producers"].items():
@@ -89,7 +92,19 @@ def test_plan_preserves_sampled_absolute_ranks_and_complete_serial_order(tmp_pat
             assert len(doc["parts"]) == 1
             assert f"part-{i:06d}" in doc["parts"][0]["request"]["path"]
     assert fold._score_fold(tmp_path, verified / "manifest.json", scored) == result
-    assert calls == list(fold.PRODUCERS)
+    assert calls == producers
+    split = Path(result["parts"][0]["producers"][producers[0]]["path"])
+    split.write_text("changed")
+    with pytest.raises(ValueError, match="digest|integrity|receipt"):
+        fold._score_fold(tmp_path, verified / "manifest.json", scored)
+
+
+def test_physics_only_preparation_cannot_feed_a_dual_plan(tmp_path, monkeypatch):
+    nomination, prepared = _fixture(tmp_path, monkeypatch, ("physics-v5",))
+    with pytest.raises(ValueError, match="selected likelihood producer"):
+        fold.plan(tmp_path, nomination, prepared, 0, tmp_path / "dual")
+    spec = fold.plan(tmp_path, nomination, prepared, 0, tmp_path / "physics", physics_only=True)
+    assert set(spec["sessions"]) == {"physics-v5"}
 
 
 def test_plan_rejects_missing_part_or_unsampled_width(tmp_path, monkeypatch):

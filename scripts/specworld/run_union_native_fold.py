@@ -1,10 +1,10 @@
-"""Plan and score one complete Top32+8 fold with two serial native GPU sessions.
+"""Plan and score one complete Top32+8 fold with native GPU sessions.
 
 The plan consumes a complete nomination and the sealed preparation manifests
 in the immediate child directories of --prepared-root. It reads the owner
 projections and receipts, with no candidate-by-acquisition expansion. The
-score phase runs the two existing warm scorers in separate serial subprocesses.
-Each nomination part gets a pair of session receipts for the existing assembler.
+score phase runs the selected warm scorers in serial subprocesses.
+Each nomination part gets the selected session receipts for assembly.
 """
 
 from __future__ import annotations
@@ -84,12 +84,12 @@ def _same_ref(root: Path, ref: dict) -> dict:
     return {**ref, "path": str(check_unsealed(root / ref["path"]))}
 
 
-def _real_requests(path: Path, part: dict, fold: int) -> tuple[dict, Path, dict]:
+def _real_requests(path: Path, part: dict, fold: int, producers: tuple[str, ...]) -> tuple[dict, Path, dict]:
     wanted = part["requests"]
-    if set(wanted) != set(PRODUCERS):
-        raise ValueError("each shard must bind one request per likelihood producer")
+    if not set(producers).issubset(wanted) or set(wanted).difference(PRODUCERS):
+        raise ValueError("each shard must bind one request per selected likelihood producer")
     requests, checkpoints, common = {}, {}, None
-    for producer in PRODUCERS:
+    for producer in producers:
         request = _signed(path.parent, wanted[producer])
         proof = _read(request)
         if (proof["format"] != PAIRED_REQUEST or proof["fold"] != fold
@@ -111,7 +111,7 @@ def _real_requests(path: Path, part: dict, fold: int) -> tuple[dict, Path, dict]
     return requests, _signed(path.parent, common["query_owners"]), invariants
 
 
-def plan(data: Path, nomination: Path, prepared_root: Path, fold: int, out: Path) -> dict:
+def plan(data: Path, nomination: Path, prepared_root: Path, fold: int, out: Path, *, physics_only: bool = False) -> dict:
     data, nomination, prepared_root, out = map(check_unsealed, (data, nomination, prepared_root, out))
     if fold not in range(4) or out.exists():
         raise ValueError("expect one V4 fold and a fresh plan directory")
@@ -126,7 +126,8 @@ def plan(data: Path, nomination: Path, prepared_root: Path, fold: int, out: Path
     if len(owners) != nom["queries"]:
         raise ValueError("nomination and signed full-fold owner roster differ")
     nominal_digest = receipt.file_digest(nominal)
-    sessions = {producer: [] for producer in PRODUCERS}
+    producers = ("physics-v5",) if physics_only else PRODUCERS
+    sessions = {producer: [] for producer in producers}
     parts = []
     bound = None
     for number, source in expected.items():
@@ -149,7 +150,7 @@ def plan(data: Path, nomination: Path, prepared_root: Path, fold: int, out: Path
             if (width <= 0 or not 0 < sub["rows"] <= width * SAMPLING["max_emitted"]
                     or not sub["rows"] <= sub["physical_terms"] <= 500_000):
                 raise ValueError(f"prepared part {number} exceeds the sampled candidate or physical-term bounds")
-            requests, qids_path, invariants = _real_requests(path, sub, fold)
+            requests, qids_path, invariants = _real_requests(path, sub, fold, producers)
             if bound is not None and invariants != bound:
                 raise ValueError(f"prepared part {number} changed the fold checkpoint or fragment generation")
             bound = invariants
@@ -168,7 +169,7 @@ def plan(data: Path, nomination: Path, prepared_root: Path, fold: int, out: Path
         stage = Path(tmp) / "plan"
         stage.mkdir()
         bindings = {}
-        for producer in PRODUCERS:
+        for producer in producers:
             path = stage / f"{producer}.json"
             receipt.write(path, {"format": SESSION, "requests": sessions[producer]})
             bindings[producer] = {"path": path.name, **receipt.file_digest(path)}
@@ -201,11 +202,14 @@ def score(data: Path, plan_path: Path, out: Path) -> dict:
 
 def _score_fold(data: Path, plan_path: Path, out: Path) -> dict:
     spec = _read(plan_path)
+    selected = set(spec.get("sessions", ()))
     if (spec["format"] != FORMAT or spec["training_sampling"] != SAMPLING
-            or spec["fold"] not in range(4) or set(spec["sessions"]) != set(PRODUCERS)
+            or spec["fold"] not in range(4) or selected not in ({"physics-v5"}, set(PRODUCERS))
+            or set(spec["invariants"]["checkpoints"]) != selected
             or not spec["parts"]):
         raise ValueError("expected one signed complete K40 fold plan")
-    paths = {producer: _signed(plan_path.parent, spec["sessions"][producer]) for producer in PRODUCERS}
+    paths = {producer: _signed(plan_path.parent, spec["sessions"][producer])
+             for producer in PRODUCERS if producer in selected}
     nominal = _signed(plan_path.parent, spec["nomination"])
     expected = _nomination_parts(_read(nominal), spec["fold"])
     if [part["number"] for part in spec["parts"]] != list(expected):
@@ -216,10 +220,18 @@ def _score_fold(data: Path, plan_path: Path, out: Path) -> dict:
     manifest = out / "manifest.json"
     if manifest.exists():
         completed = _read(manifest)
-        if completed["plan"] != _ref(plan_path):
+        if ((completed["format"], completed["fold"], completed["plan"]) != (FORMAT, spec["fold"], _ref(plan_path))
+                or [part["number"] for part in completed["parts"]] != list(expected)):
             raise ValueError("score destination already binds another fold plan")
-        for producer in PRODUCERS:
+        if set(completed["sessions"]) != selected:
+            raise ValueError("score destination completed a different set of producer sessions")
+        for producer in paths:
             _signed(out, completed["sessions"][producer])
+        for part in completed["parts"]:
+            if set(part["producers"]) != selected:
+                raise ValueError("completed part binds a different set of producer views")
+            for ref in part["producers"].values():
+                _signed(out, ref)
         return completed
     if (origin := out / "plan.json").exists():
         if _read(origin) != _ref(plan_path):
@@ -227,12 +239,12 @@ def _score_fold(data: Path, plan_path: Path, out: Path) -> dict:
     else:
         receipt.write(origin, _ref(plan_path))
     finished, views = {}, {part["number"]: {} for part in spec["parts"]}
-    for producer in PRODUCERS:
-        requests = _read(paths[producer])["requests"]
-        result = _producer_session(data, paths[producer], out / producer)
+    for producer, path in paths.items():
+        requests = _read(path)["requests"]
+        result = _producer_session(data, path, out / producer)
         done = result["parts"]
         if (result["format"] != SESSION or result["producer_fold"] != [producer, spec["fold"], True]
-                or result["plan"] != _ref(paths[producer])
+                or result["plan"] != _ref(path)
                 or len(done) != sum(part["requests"] for part in spec["parts"])
                 or [row["request"] for row in done] != requests):
             raise ValueError(f"{producer} session does not bind the planned complete shard order")
@@ -261,6 +273,7 @@ def main() -> None:
     build.add_argument("--nomination", type=Path, required=True)
     build.add_argument("--prepared-root", type=Path, required=True)
     build.add_argument("--fold", type=int, choices=range(4), required=True)
+    build.add_argument("--physics-only", action="store_true")
     execute = modes.add_parser("score")
     execute.add_argument("--plan-path", type=Path, required=True)
     for command in (build, execute):
