@@ -53,8 +53,7 @@ W1_ARMS = ("sft", "grpo")
 def signed_panel(name, labels=False):
     path = GUARD / ("truths.parquet" if labels else "queries.parquet")
     manifest = json.loads((GUARD / "panels.json").read_text())
-    if receipt.file_digest(path) != manifest["outputs"][path.name]:
-        raise ValueError("signed evaluation roster changed")
+    z_np.require(path, manifest["outputs"][path.name])
     rows = pl.scan_parquet(path).filter(panel="np500" if name == "np500" else "clean_z", pool=name)
     cols = ("qid", "mkey") if labels else ("qid", "spectra")
     out = rows.select(*cols).sort("qid").collect()
@@ -169,7 +168,7 @@ def draw_np(args, name):
             "checkpoint": run / "best.pt", "roster": GUARD / "queries.parquet",
             "menu": menu_path, "pack": PACK / "fit_guard.json",
             "analogs": ANALOG / "eval_analogs" / f"{'np500' if name == 'np500' else 'clean_z'}.parquet",
-        }, {"quotas": quotas, "q_batch": args.q_batch}))
+        }, {"quotas": quotas, "q_batch": args.q_batch, "grouped_cross": True}))
         model, _, _ = _cuda(run)
         workspace = {}
         all_ids = np.full((len(qids), len(routes), model.config.max_len), pack.vocab.pad, dtype=np.uint8)
@@ -183,7 +182,7 @@ def draw_np(args, name):
                 decode_panel(
                     model, pack.vocab, source, pack, qids[active], formula_counts([proposed[i] for i in active]),
                     rows, [0.0], quota, width, args.q_batch, out, tag, workspace,
-                    an_store=bank, an_list=ctx, seed=rank * 10007,
+                    an_store=bank, an_list=ctx, seed=rank * 10007, grouped_cross=True,
                 )
             with np.load(out / f"{tag}_w0p00.npz", allow_pickle=False) as part:
                 slots = np.flatnonzero(routes == rank)

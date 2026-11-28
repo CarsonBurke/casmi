@@ -141,7 +141,7 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
                  spectra: list[np.ndarray], ws_list: list[float], draws: int, width: int, q_batch: int,
                  out_dir: Path, panel_name: str, ws_cache: dict, *,
                  an_store: AnalogStore | None = None, an_list: list[tuple[np.ndarray, np.ndarray]] | None = None,
-                 prior_on_w0: bool = False, seed: int = 0) -> dict:
+                 prior_on_w0: bool = False, seed: int = 0, grouped_cross: bool = False) -> dict:
     device = next(model.parameters()).device
     dtype = inference_autocast_dtype(device, fp32=False)
     has_ctx = model.config.context > 0
@@ -203,7 +203,7 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
             stats["arms"][tag] = {"skipped": True}
             continue
         use_prior = bool(w != 0.0 or prior_on_w0)
-        ws_key = ("gws", q_batch, width, use_prior, has_ctx)
+        ws_key = ("gws", q_batch, width, use_prior, has_ctx, grouped_cross)
         gws: GuidedDecodeWorkspace | None = ws_cache.get(ws_key)
         ids_out = np.empty((n, actual_draws, L), dtype=np.uint8)
         sc_out = np.empty((n, actual_draws), dtype=np.float32)
@@ -236,6 +236,7 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
                     model, vocab, mc_b, mkc_b, mp_b, mkp_b, model.token_atoms,
                     width=width, length=L, guidance=w, temperature=1.0, graph_chunk=CHUNK,
                     ctx_mem=cm_b, ctx_mask=cmk_b, use_prior=use_prior, compact_cross=(q_batch > 1),
+                    grouped_cross=(grouped_cross and q_batch > 1),
                 )
                 gws.rng.manual_seed(seed)
                 ws_cache[ws_key] = gws
