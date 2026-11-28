@@ -714,7 +714,7 @@ def pack_bienc_molecules(
     n = len(uids)
     assert n <= mols_cap - 1, f"n={n} exceeds mols_cap-1={mols_cap - 1} (slot {mols_cap - 1} reserved for dummy)"
     fields = graph_fields(graph_rows, graph_row_len, mols_cap, tower_tokens)
-    out = {k: np.empty(shape, dtype=dtype) for k, (dtype, shape) in fields.items()}
+    out = {k: np.zeros(shape, dtype=dtype) for k, (dtype, shape) in fields.items()}
     reset_graphs(out, dummy=mols_cap - 1)
     slots = np.arange(n, dtype=np.int64)
     fitted = pack_graphs(graphs, uids.astype(np.int64), slots, out, pack_first_fit)
