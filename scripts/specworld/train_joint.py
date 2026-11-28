@@ -11,14 +11,14 @@ import argparse
 import json
 import time
 from contextlib import closing
-from dataclasses import asdict, replace
+from dataclasses import asdict, fields, is_dataclass, replace
 from itertools import repeat
 from pathlib import Path
 from types import SimpleNamespace
 
 import torch
 
-from casmi import usage
+from casmi import receipt, usage
 from casmi.checkpoint import save_atomic
 from casmi.specworld import (
     PadCaps,
@@ -84,7 +84,20 @@ def _geometry_cost(batch, cfg: SpecWorldConfig, physics_width: int, ion_variants
     }
 
 
-def _fixed_batch_parity(model, objective, reference, batch, deletion, out_dir, execution):
+def _check_resident_batch(actual, expected):
+    for name, value, ref in zip(actual._fields, actual, expected, strict=True):
+        if is_dataclass(ref):
+            for field in fields(ref):
+                tensor = getattr(value, field.name)
+                cpu_value = None if tensor is None else tensor.cpu()
+                torch.testing.assert_close(cpu_value, getattr(ref, field.name), rtol=0, atol=0, equal_nan=True,
+                                           msg=f"{name}.{field.name}")
+        else:
+            cpu_value = None if value is None else value.cpu()
+            torch.testing.assert_close(cpu_value, ref, rtol=0, atol=0, equal_nan=True, msg=name)
+
+
+def _fixed_batch_parity(model, objective, reference, batch, deletion, out_dir, execution, *, resident_input_parity):
     """Compare the selected BF16 path to independently computed right/wrong physics."""
     model.eval()  # Freeze dropout; the caller binds the same truth deletion in both paths.
     independent = batch._replace(
@@ -110,6 +123,7 @@ def _fixed_batch_parity(model, objective, reference, batch, deletion, out_dir, e
         if gradient is not None:
             gradient_deltas.append((gradient - wanted).abs().max())
     result = {"owners": len(batch.truth_idx), "execution": execution, "losses": losses,
+              "resident_input_parity": resident_input_parity,
               "max_gradient_abs_delta": float(torch.stack(gradient_deltas).amax())}
     (out_dir / "parity.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result), flush=True)
@@ -139,6 +153,17 @@ def _run(args: argparse.Namespace, throughput: FitThroughput) -> dict:
         read_ahead=not args.no_read_ahead,
         seed=args.seed,
     )
+    geometry_binding = None
+    if args.resident_geometry is not None:
+        start = time.perf_counter()
+        dataset.use_resident_molecules(args.resident_geometry, args.rivals, device)
+        torch.cuda.synchronize(device)
+        geometry_binding = {
+            "path": str(args.resident_geometry),
+            "receipt": receipt.file_digest(args.resident_geometry / "receipt.json"),
+            "load_s": time.perf_counter() - start,
+            "device_gib": dataset.resident_molecules.nbytes / 2**30,
+        }
 
     torch.manual_seed(args.seed)
     model = SpecWorld(
@@ -171,7 +196,8 @@ def _run(args: argparse.Namespace, throughput: FitThroughput) -> dict:
         "rivals": args.rivals,
         "tight_fragment_buckets": args.tight_fragment_buckets,
         "formula_grouping": not args.no_formula_grouping,
-        "packed_read_ahead": not args.no_read_ahead,
+        "packed_read_ahead": args.resident_geometry is None and not args.no_read_ahead,
+        "resident_geometry": geometry_binding,
         "budget": budget,
         "amp_dtype": str(torch.bfloat16),
         "execution": "inductor" if args.compile else "eager",
@@ -211,9 +237,19 @@ def _run(args: argparse.Namespace, throughput: FitThroughput) -> dict:
         if raw is None:
             raise ValueError("no multi-owner fixed batch emitted for parity")
         batch = raw.to(device)
+        resident_input_parity = None
+        if args.resident_geometry is not None:
+            dataset.resident_molecules = None
+            reference_batches = dataset.batches(args.batch_size, args.rivals, budget, caps=caps, training=True,
+                                                max_frag_cells=args.max_frag_cells,
+                                                tight_fragment_buckets=args.tight_fragment_buckets)
+            reference_batch = next(value for value in reference_batches if len(value.truth_idx) > 1)
+            _check_resident_batch(batch, reference_batch)
+            resident_input_parity = True
         return _fixed_batch_parity(model, objective, loss_on_batch, batch, decisions(batch, loss_gen), out_dir,
-                                   header["execution"])
+                                   header["execution"], resident_input_parity=resident_input_parity)
     owner_visits = 0
+    warm_profile_visits = 0
 
     step_times_ms: list[float] = []
     wait_times_ms: list[float] = []
@@ -278,8 +314,11 @@ def _run(args: argparse.Namespace, throughput: FitThroughput) -> dict:
                 gpu_ms = float(ev_start.elapsed_time(ev_end))
                 compiled_this_step = torch._dynamo.utils.counters["stats"]["unique_graphs"] != graph_count
                 warm_steps = args.warm if args.mode == "profile" else 5
+                previous_intervals = len(throughput.samples)
                 throughput.record(step, ev_start, ev_end, warmup=warm_steps,
                                   graphs=torch._dynamo.utils.counters["stats"]["unique_graphs"])
+                if args.mode == "profile" and len(throughput.samples) > previous_intervals:
+                    warm_profile_visits += len(raw_batch.truth_idx)
                 if step > warm_steps and not compiled_this_step:
                     step_times_ms.append(gpu_ms)
                     wait_times_ms.append(wait_ms)
@@ -293,7 +332,8 @@ def _run(args: argparse.Namespace, throughput: FitThroughput) -> dict:
                     "compiled_this_step": compiled_this_step,
                 }
                 if args.mode == "profile":
-                    row.update(_geometry_cost(raw_batch, cfg, args.physics_width, model.physics.variant.out_features))
+                    sized_batch = batch if args.resident_geometry is not None else raw_batch
+                    row.update(_geometry_cost(sized_batch, cfg, args.physics_width, model.physics.variant.out_features))
                 last_metrics = row
                 log_f.write(json.dumps(row) + "\n")
                 log_f.flush()
@@ -342,6 +382,8 @@ def _run(args: argparse.Namespace, throughput: FitThroughput) -> dict:
             "stopped_early_step": stopped_early_step,
             "scope": scope.report(),
         }
+        if args.mode == "profile" and throughput.samples:
+            summary["warm_samples_per_second"] = 1000 * warm_profile_visits / sum(wall for wall, _ in throughput.samples)
 
     (out_dir / "result.json").write_text(json.dumps(summary, indent=2) + "\n")
     print("SUMMARY:", json.dumps(summary, indent=2), flush=True)
@@ -393,6 +435,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--no-formula-grouping", action="store_true",
                     help="profile the independent-fragment isotope matcher")
     ap.add_argument("--no-read-ahead", action="store_true", help="disable packed molecule read-ahead for profiling")
+    ap.add_argument("--resident-geometry", type=Path, help="assemble the signed molecular batch on the device")
     ap.add_argument("--d-model", type=int, default=256)
     ap.add_argument("--n-heads", type=int, default=8)
     ap.add_argument("--mol-layers", type=int, default=4)
