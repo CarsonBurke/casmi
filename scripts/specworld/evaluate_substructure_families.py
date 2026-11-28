@@ -33,11 +33,13 @@ from scripts.specworld.evaluate_substructure_v2 import DENSE_NAMES, lookup_queri
 from scripts.specworld.substructure_data import cached_fingerprints
 from scripts.specworld.substructure_families import (
     BITS,
+    CANDIDATE_L2_SCALE,
     CATALOGUE_SHA,
     EXTRA_BITS,
     FORMAT,
     ExtraCatalogue,
     expanded_fingerprints,
+    packed_nnz,
 )
 from scripts.specworld.train_substructure import logits
 
@@ -76,18 +78,26 @@ def encode(prep, checkpoint, out):
     report = {"checkpoint": receipt.file_digest(checkpoint), "queries": n, "bits": BITS,
               "spectra": spectra_digest, "weights": receipt.file_digest(weights),
               "wall_s": time.perf_counter() - started}
+    if payload.get("candidate_l2"):
+        report["candidate_l2"] = True
     (out / "encode.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report), flush=True)
 
 
 @njit(cache=True, nogil=True)
-def stream_shard(idx, off, physical, positions, group, row_offsets, query_offsets, score_offsets, weights, out):
+def stream_shard(idx, off, physical, positions, group, row_offsets, query_offsets, score_offsets, weights, out,
+                 extra_nnz=None):
     for k in range(len(physical)):
         source, pos = physical[k], positions[k]
         g = group[pos]
         q0, q1 = query_offsets[g], query_offsets[g + 1]
         base = score_offsets[g] + (pos - row_offsets[g]) * (q1 - q0)
         lo, hi = off[source], off[source + 1]
+        if extra_nnz is not None:
+            # The pinned count-CSR has ascending, unique indices. The tail belongs to torsions.
+            while hi > lo and idx[hi - 1] >= EXTRA_BITS:
+                hi -= 1
+            extra_nnz[pos] = hi - lo
         for q in range(q0, q1):
             value = 0.0
             for j in range(lo, hi):
@@ -97,7 +107,7 @@ def stream_shard(idx, off, physical, positions, group, row_offsets, query_offset
             out[base + q - q0] = value
 
 
-def catalogue_extra(store, extra, plan, slopes):
+def catalogue_extra(store, extra, plan, slopes, *, count_extra=False):
     draws = [g.stop - g.start for g, _ in plan]
     queries = [len(bags) for _, bags in plan]
     row_offset = np.r_[0, np.cumsum(draws, dtype=np.int64)]
@@ -112,6 +122,7 @@ def catalogue_extra(store, extra, plan, slopes):
         raise ValueError("held drawing ordinals are outside the staged inverse catalogue")
     boundaries = np.r_[0, np.searchsorted(sorted_db, extra.ends)]
     total = np.empty(score_offset[-1], np.float64)
+    counts = np.empty(len(rows), np.uint16) if count_extra else None
     for shard, (start, stop) in enumerate(zip(boundaries[:-1], boundaries[1:], strict=True)):
         if stop == start:
             continue
@@ -121,11 +132,18 @@ def catalogue_extra(store, extra, plan, slopes):
         if (cols["off"][physical + 1] <= cols["off"][physical]).any():
             raise ValueError("no inverse features for a signed catalogue drawing")
         stream_shard(cols["idx"], cols["off"], physical, order[start:stop], group, row_offset,
-                     query_offset, score_offset, weights, total)
+                     query_offset, score_offset, weights, total, counts)
+    if count_extra:
+        return total, row_offset, score_offset, counts
     return total, row_offset, score_offset
 
 
-def fixed(prep, weights, index, out):
+def candidate_scale(n):
+    """Inverse L2 norm, in reference-length units to preserve source calibration scale."""
+    return CANDIDATE_L2_SCALE / np.sqrt(np.maximum(1, n), dtype=np.float64)
+
+
+def fixed(prep, weights, index, out, *, candidate_l2=False):
     inputs = Inputs()
     tables = {}
     for panel in ACQUISITIONS:
@@ -137,10 +155,15 @@ def fixed(prep, weights, index, out):
             at = at.to_numpy()
             qid = int(rows["qid"][int(at[0])])
             packed = bytes_[at].view(np.uint64)
+            r2 = packed[:, :MORGAN_BITS // 64]
             for lane in values:
                 coefficient = weights[index[lane, qid]][None]
                 values[lane][at, 0] = packed_score(packed, coefficient)[:, 0]
-                values[lane][at, 1] = packed_score(packed[:, :MORGAN_BITS // 64], coefficient[:, :MORGAN_BITS])[:, 0]
+                values[lane][at, 1] = packed_score(r2, coefficient[:, :MORGAN_BITS])[:, 0]
+            if candidate_l2:
+                scales = np.column_stack((candidate_scale(packed_nnz(packed)), candidate_scale(packed_nnz(r2))))
+                for value in values.values():
+                    value[at] *= scales
         for lane, score in values.items():
             key = panel if lane == panel else "np500-perm-on-right"
             tables[key] = rows.select(PHYSICAL).with_columns(*(pl.Series(k, score[:, i])
@@ -162,7 +185,7 @@ def fixed(prep, weights, index, out):
     }, "inputs": inputs.digests}
 
 
-def whole(catalogue, tape, index, weights, out):
+def whole(catalogue, tape, index, weights, out, *, candidate_l2=False):
     def result_row_control(bag, size, main, r2):
         row = result_row(bag, size, *main)
         control = result_row(bag, size, *r2)
@@ -181,12 +204,18 @@ def whole(catalogue, tape, index, weights, out):
         plan.append((group, bags))
     slopes = [weights[[index[b["panel"], b["qid"]] for b in bags]] for _, bags in plan]
     extra = ExtraCatalogue(catalogue.store)
-    scores, row_offsets, score_offsets = catalogue_extra(catalogue.store, extra, plan, slopes)
+    scores, row_offsets, score_offsets, *counts = catalogue_extra(
+        catalogue.store, extra, plan, slopes, count_extra=candidate_l2,
+    )
     for i, ((group, bags), coefficients) in enumerate(zip(plan, slopes, strict=True)):
         size = group.stop - group.start
         codes = catalogue.store.fp[group.start:group.stop]
         r2 = packed_score(codes, coefficients[:, :MORGAN_BITS])
         all_bits = r2 + scores[score_offsets[i]:score_offsets[i + 1]].reshape(size, len(bags))
+        if candidate_l2:
+            r2_count = packed_nnz(codes)
+            all_bits *= candidate_scale(r2_count + counts[0][row_offsets[i]:row_offsets[i + 1]])[:, None]
+            r2 *= candidate_scale(r2_count)[:, None]
         identities = catalogue.identities(group)
         for j, b in enumerate(bags):
             row = b["truth_row"]
@@ -213,11 +242,12 @@ def evaluate(prep, encoded, out):
     tape, index, weights = lookup_queries(prep, encoded)
     if weights.shape[1:] != (BITS,):
         raise ValueError("unexpected fingerprint law width")
+    candidate_l2 = json.loads((encoded / "encode.json").read_text()).get("candidate_l2", False)
     out.mkdir(parents=True, exist_ok=True)
-    report = fixed(prep, weights, index, out)
+    report = fixed(prep, weights, index, out, candidate_l2=candidate_l2)
     (out / "fixed.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({"fixed": {k: report[k] for k in ("mrr", "rho")}}), flush=True)
-    report = whole(catalog, tape, index, weights, out)
+    report = whole(catalog, tape, index, weights, out, candidate_l2=candidate_l2)
     report["wall_s"] = time.perf_counter() - started
     (out / "whole.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report), flush=True)

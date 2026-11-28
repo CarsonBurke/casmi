@@ -23,6 +23,12 @@ FORMAT = "casmi-specworld-substructure-families-v1"
 CORPUS_FP = Path("data/corpus/fp")
 CATALOGUE_ROOT = Path("data/kaggle/casmi-inverse-catalogue-v1")
 CATALOGUE_SHA = "d52f708b7f562da9de26d5d2a0f50ed1a4183703885c8ce2c4db1604706a50a4"
+CANDIDATE_L2_SCALE = 16.
+
+
+def packed_nnz(bits):
+    """Count fingerprint presence once per physical drawing."""
+    return np.bitwise_count(bits).sum(axis=-1, dtype=np.uint16)
 
 
 @njit(cache=True)
