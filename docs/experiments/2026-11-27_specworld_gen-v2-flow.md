@@ -83,3 +83,13 @@ Job 28232 used 7.66 CPU-s and 1.04 GiB peak host anon. The 3,740 held owners hav
 | Locked | 2,773 | 1,628 | 7,946 | 6.45 |
 
 The fit role census took 0.161 wall seconds after opening the data. The first fit batch had 32 owners, 24 atom slots, 144 query peak slots and an analog array of 32 × 8 × 48. Its 527 ms CPU collation included cold Numba startup. Every nominated slot in the 24 sampled batches retained live peaks. [Flow role audit](../../data/tmp/specworld_gen_v2_20261127/flow-role-audit.json)
+
+### 2026-11-27: throughput comparison
+
+| Fit | Updates | Signed owner passes | Warm median CUDA ms/update | Warm median wall ms/update | Fit wall ms/update | Mean attributed SM busy | Whole-card GPU utilization |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Oracle autoencoder (28200) | 16,200 | 8.729 | 7.55 | 13.87 | 11.03 | 36.7% | 84.9% |
+| Flow teacher (28243) | 24,000 | 3.244 | 12.18 | 34.97 | 38.01 | 12.5% | 69.5% |
+| Distilled student (28274) | 12,000 | 1.623 | 5.84 | 8.85 | 19.60 | 21.8% | 67.3% |
+
+Owner passes divide signed owner visits by the eligible gradient roster (236,660 for the autoencoder and 236,586 for each flow fit). Fit wall includes compile and held selection measured in the training receipt. GPU percentages are duration-weighted over the windows in which the job appeared in `gpu.jsonl`'s per-job pmon SM map (180, 930 and 250 sampled seconds respectively). These are shared-card observations. Attributed SM busy measures activity credited to the run, while whole-card utilization includes its neighbors.
