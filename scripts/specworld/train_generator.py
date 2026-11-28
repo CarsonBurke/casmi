@@ -373,7 +373,6 @@ def _run(args, scope, throughput):
                 optimizer.zero_grad(set_to_none=True)
                 measure = args.mode == "profile" or step % 200 == 0 or step == budget
                 if measure:
-                    graphs_before = torch._dynamo.utils.counters["stats"]["unique_graphs"]
                     start.record()
                 with torch.autocast("cuda", dtype=torch.bfloat16):
                     loss = objective(*tensors)
@@ -387,8 +386,7 @@ def _run(args, scope, throughput):
                     stop.synchronize()
                     graphs_after = torch._dynamo.utils.counters["stats"]["unique_graphs"]
                     warm = args.warm if args.mode == "profile" else 5
-                    if step > warm and graphs_after == graphs_before:
-                        throughput.record(wall, start, stop)
+                    throughput.record(step, start, stop, warmup=warm, graphs=graphs_after)
                     row = {
                         "step": global_step, "device_ms": start.elapsed_time(stop),
                         "wall_ms": 1e3 * (time.perf_counter() - wall),

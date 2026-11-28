@@ -41,8 +41,8 @@ from torch import nn
 from casmi import receipt, usage
 from casmi.checkpoint import save_atomic, to_cpu
 from casmi.cuda_graph import use_blocking_sync, use_expandable_segments
-from casmi.specworld.training import FitThroughput
 from casmi.specworld.contracts import MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
+from casmi.specworld.training import V4_EPOCH_OWNERS, FitThroughput
 from scripts.compset_align.read import _rhos
 from scripts.frontier_autopsy.ranking import Layout
 from scripts.iso_unified.evaluate import paired
@@ -483,6 +483,7 @@ def train(judge: nn.Module, backend: JudgeData, args, throughput: FitThroughput,
     )
     generator = torch.Generator(device="cuda").manual_seed(args.seed)
     report = []
+    updates = 0
     pipeline_start, begin, end = (torch.cuda.Event(enable_timing=True) for _ in range(3))
     for epoch in range(args.epochs):
         judge.train()
@@ -493,19 +494,18 @@ def train(judge: nn.Module, backend: JudgeData, args, throughput: FitThroughput,
         source_db = source_gen = 0
         mismatches = torch.zeros((), device="cuda", dtype=torch.int32) if targets is not None else None
         wrong_roles = torch.zeros_like(mismatches) if mismatches is not None else None
-        owner_visits = 0
+        query_visits = 0
         batches = iter(backend.batches("fit", epoch))
         while True:
             tick = time.perf_counter()
             timed = count >= 5 and (args.profile or (count + 1) % 1000 == 0)
             if timed:
-                graphs_before = torch._dynamo.utils.counters["stats"]["unique_graphs"]
                 pipeline_start.record()
             item = next(batches, None)
             if item is None:
                 break
             qids, batch = item
-            owner_visits += len(qids)
+            query_visits += len(qids)
             if batch.wrong_spec is None or batch.wrong_physics is None:
                 raise ValueError("registered V4 fit must supply matched wrong spectra and their physics")
             if timed:
@@ -530,13 +530,14 @@ def train(judge: nn.Module, backend: JudgeData, args, throughput: FitThroughput,
             optimizer.step()
             aggregate += loss.detach()
             count += 1
+            updates += 1
             if timed:
                 end.record()
                 end.synchronize()
                 timings.append(begin.elapsed_time(end))
                 wall.append(1e3 * (time.perf_counter() - tick))
-                if torch._dynamo.utils.counters["stats"]["unique_graphs"] == graphs_before:
-                    throughput.record(tick, pipeline_start, end)
+                throughput.record(updates, pipeline_start, end, warmup=5,
+                                  graphs=torch._dynamo.utils.counters["stats"]["unique_graphs"])
             if getattr(args, "profile", False) and count >= 25:
                 break
             if count % 1000 == 0:
@@ -557,7 +558,7 @@ def train(judge: nn.Module, backend: JudgeData, args, throughput: FitThroughput,
             if not int(wrong_roles):
                 raise ValueError("confidence fit streamed no usable wrong-spectrum roles")
         summary = {
-            "epoch": epoch + 1, "steps": count, "owner_visits": owner_visits, "mean_loss": mean_loss,
+            "epoch": epoch + 1, "steps": count, "query_visits": query_visits, "mean_loss": mean_loss,
             "compiled_graphs": torch._dynamo.utils.counters["stats"]["unique_graphs"],
         }
         if timings:
@@ -761,7 +762,7 @@ def component_fit(args, scope: usage.Scope, throughput: FitThroughput) -> None:
         save_atomic(to_cpu({
             "format": FORMAT, "state": judge.state_dict(), "config": asdict(cfg), "inputs": bindings,
         }), checkpoint)
-    measurements = throughput.report(sum(epoch["owner_visits"] for epoch in result), len(backend.owners),
+    measurements = throughput.report(sum(epoch["query_visits"] for epoch in result), len(backend.owners),
                                      profile=args.profile)
     print(json.dumps({"throughput": measurements}), flush=True)
     receipt.write(args.out / "report.json", {
@@ -1055,11 +1056,15 @@ def main():
         output = {"config": asdict(cfg), "inputs": plan.bindings}
         if args.mode == "fit":
             fit_targets = None if plan.confidence_roles is None else plan.confidence_roles["fit"]
-            fit_roster = pl.scan_parquet(plan.splits["fit"].queries).select(pl.len()).collect().item()
+            fit_roster, fit_owners = pl.scan_parquet(plan.splits["fit"].queries).select(
+                pl.len(), pl.col("owner").n_unique(),
+            ).collect().row(0)
+            output["fit_distinct_owners"] = fit_owners
             output["train"] = train(judge, backend, args, throughput, targets=fit_targets)
-            visits = sum(epoch["owner_visits"] for epoch in output["train"])
+            visits = sum(epoch["query_visits"] for epoch in output["train"])
+            unit = "owner" if fit_owners == fit_roster else "query"
             if args.profile:
-                output["throughput"] = throughput.report(visits, fit_roster, profile=True)
+                output["throughput"] = throughput.report(visits, fit_roster, profile=True, unit=unit)
                 print(json.dumps({"throughput": output["throughput"]}), flush=True)
                 receipt.write(args.out / "profile.json", output | {
                     "usage": scope.report(), "cuda_allocated_gib": torch.cuda.max_memory_allocated() / 2**30,
@@ -1080,7 +1085,10 @@ def main():
         output["source_coef"] = judge.source.weight.detach().cpu().flatten().tolist()
         output["holdout"] = evaluate(judge, backend, plan, args.out)
         if args.mode == "fit":
-            output["throughput"] = throughput.report(visits, fit_roster)
+            v4_epoch = fit_owners == fit_roster == V4_EPOCH_OWNERS and any(
+                epoch["query_visits"] == fit_roster for epoch in output["train"]
+            )
+            output["throughput"] = throughput.report(visits, fit_roster, completed_v4_epoch=v4_epoch, unit=unit)
             print(json.dumps({"throughput": output["throughput"]}), flush=True)
     receipt.write(args.out / "report.json", output | {"usage": scope.report()})
 

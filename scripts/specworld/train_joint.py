@@ -267,8 +267,9 @@ def _run(args: argparse.Namespace, throughput: FitThroughput) -> dict:
                 gpu_ms = float(ev_start.elapsed_time(ev_end))
                 compiled_this_step = torch._dynamo.utils.counters["stats"]["unique_graphs"] != graph_count
                 warm_steps = args.warm if args.mode == "profile" else 5
+                throughput.record(step, ev_start, ev_end, warmup=warm_steps,
+                                  graphs=torch._dynamo.utils.counters["stats"]["unique_graphs"])
                 if step > warm_steps and not compiled_this_step:
-                    throughput.record(t_wait0, ev_start, ev_end)
                     step_times_ms.append(gpu_ms)
                     wait_times_ms.append(wait_ms)
                 names = ("loss", "l_ret", "l_phys", "l_phys_gen", "l_phys_swap", "l_judge", "p_absent_mean")

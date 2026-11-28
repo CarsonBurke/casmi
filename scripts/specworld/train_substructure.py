@@ -105,7 +105,6 @@ def _fit(args, throughput):
     rows, seen, analogs = [], 0, 0
     begin = torch.cuda.Event(enable_timing=True)
     end = torch.cuda.Event(enable_timing=True)
-    tick = time.perf_counter()
     for step, batch in enumerate(islice(stream, budget), start=1):
         started_step = time.perf_counter()
         tensors = to_cuda(batch)
@@ -116,7 +115,6 @@ def _fit(args, throughput):
         optimizer.zero_grad(set_to_none=True)
         log = step == 1 or step % (8 if args.profile_steps else 250) == 0 or step == budget
         if log:
-            graphs_before = torch._dynamo.utils.counters["stats"]["unique_graphs"]
             begin.record()
         with torch.autocast("cuda", dtype=torch.bfloat16):
             prior, posterior = objective(*tensors)
@@ -129,8 +127,8 @@ def _fit(args, throughput):
         if log:
             end.record()
             end.synchronize()
-            if step > 5 and torch._dynamo.utils.counters["stats"]["unique_graphs"] == graphs_before:
-                throughput.record(tick, begin, end)
+            throughput.record(step, begin, end, warmup=5,
+                              graphs=torch._dynamo.utils.counters["stats"]["unique_graphs"])
             peak_counts = batch[6].sum(-1)
             flops = encoder_flops(peak_counts.sum(), (peak_counts ** 2).sum(), cfg.d_model, cfg.spec_layers)
             row = {"step": step, "owner_visits": seen, "analog_visits": analogs,
@@ -139,7 +137,6 @@ def _fit(args, throughput):
                    "device_ms": begin.elapsed_time(end), "encoder_flops": int(flops)}
             rows.append(row)
             print(json.dumps(row), flush=True)
-        tick = time.perf_counter()
     stream.close()
     report = {"format": FORMAT, "config": asdict(cfg), "adduct_vocab": data.vocab, "fit_binding": data.binding,
               "max_scans": args.max_scans, "max_peaks": args.max_peaks, "analog_peaks": args.analog_peaks,

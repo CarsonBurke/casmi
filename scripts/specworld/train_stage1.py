@@ -229,7 +229,6 @@ def _fit(args, throughput):
         audit.close()
         print(json.dumps({"initial": initial}), flush=True)
     owner_visits = 0
-    tick = time.perf_counter()
     for step, batch in enumerate(stream, start=1):
         owner_visits += len(batch[3])
         wait = time.perf_counter()
@@ -239,7 +238,6 @@ def _fit(args, throughput):
         optimizer.zero_grad(set_to_none=True)
         log = args.mode == "profile" or step == 1 or step % interval == 0 or step == budget
         if log:
-            graphs_before = torch._dynamo.utils.counters["stats"]["unique_graphs"]
             begin.record()
         if centered:
             model.cov_weight.fill_(model.perm_weight * min(1., max(0., (step - 100) / 200)))
@@ -260,8 +258,7 @@ def _fit(args, throughput):
             end.synchronize()
             graphs_after = torch._dynamo.utils.counters["stats"]["unique_graphs"]
             warm = args.warm if args.mode == "profile" else 5
-            if step > warm and graphs_after == graphs_before:
-                throughput.record(tick, begin, end)
+            throughput.record(step, begin, end, warmup=warm, graphs=graphs_after)
             atom_counts = batch[2].sum(-1)
             peak_counts = batch[10].sum(-1)
             flops = encoder_flops(atom_counts.sum(), (atom_counts ** 2).sum(), cfg.d_model, cfg.mol_layers)
@@ -285,7 +282,6 @@ def _fit(args, throughput):
                    "measured_owner_graph_peak_flops": int(flops), **metrics}
             rows.append(row)
             print(json.dumps(row), flush=True)
-        tick = time.perf_counter()
     report = {"format": FORMAT, "arm": args.arm, "steps": budget, "fit_binding": data.binding, "config": asdict(cfg),
               "adduct_vocab": data.vocab, "max_scans": args.max_scans, "max_peaks": args.max_peaks,
               "schedule_steps": horizon, "warmup_steps": warmup, "wall_s": time.perf_counter() - started, "torch_peak_bytes": torch.cuda.max_memory_allocated(),

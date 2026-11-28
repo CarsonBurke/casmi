@@ -225,6 +225,7 @@ def _fit(args, throughput):
     print(json.dumps({"startup_s": prepared - started, "steps": budget, "batch_size": args.batch_size,
                       "allocated_bytes": torch.cuda.memory_allocated(), "pack": receipt.file_digest(args.pack / "pack.json")}),
           flush=True)
+    replay_started = time.perf_counter()
     start_event.record()
     metrics = []
     for step in range(3, budget):
@@ -237,7 +238,6 @@ def _fit(args, throughput):
         if watch:
             sample_end.record()
             sample_end.synchronize()
-            throughput.record(started_step, sample_start, sample_end)
             prior, posterior = telemetry.tolist()
             row = {"step": step + 1, "prior_bce": prior, "posterior_bce": posterior,
                    "device_ms": sample_start.elapsed_time(sample_end),
@@ -246,12 +246,14 @@ def _fit(args, throughput):
             print(json.dumps(row), flush=True)
     end_event.record()
     end_event.synchronize()
+    replay_wall = time.perf_counter() - replay_started
+    throughput.record_interval(replay_started, start_event, end_event, budget - 3)
     report = {"format": format_id, "config": asdict(cfg), "adduct_vocab": meta["vocab"], "fit_binding": meta["binding"],
               "bits": bit_count, "extra_families": extra_proof,
               "max_peaks": PEAKS, "max_scans": SCANS, "analog_peaks": ANALOG_PEAKS, "steps": budget,
               "owner_visits": int(np.count_nonzero(order[:budget] >= 0)),
               "epochs_completed": budget // math.ceil(meta["owners"] / args.batch_size),
-              "startup_s": prepared - started, "replay_wall_s": time.perf_counter() - prepared,
+              "startup_s": prepared - started, "replay_wall_s": replay_wall,
               "replay_cuda_s": start_event.elapsed_time(end_event) / 1000, "metrics": metrics}
     args.out.mkdir(parents=True, exist_ok=True)
     if not args.profile_steps:
