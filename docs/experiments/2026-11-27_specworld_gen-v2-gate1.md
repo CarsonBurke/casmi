@@ -3,7 +3,7 @@ date: 2026-11-27
 line: specworld
 arm: gen-v2-gate1
 status: completed
-result: Passed the signed oracle gate with 2,764/2,773 (99.675%) exact metric keys and connected formula-valid graphs at full locked coverage, and 3,729/3,740 on all held; seven of nine locked timeouts were on 41+ heavy atoms. Mean neural plus chemistry latency 2.793 ms/query on RTX 5090.
+result: Passed the signed oracle gate with 2,764/2,773 (99.675%) exact metric keys and connected formula-valid graphs at full locked coverage, and 3,729/3,740 on all held. Seven of nine locked timeouts were on 41+ heavy atoms. Mean neural plus chemistry latency 2.793 ms/query on RTX 5090.
 topics: generation, architecture, training-recipe, writer, eval-protocol
 scratch: data/tmp/specworld_gen_v2_20261127
 ---
@@ -47,3 +47,5 @@ The 16,200-update fit plateau selected step 13,800, with 965/967 strict graph re
 Both registered locked thresholds passed. Exact and valid counts were equal in every reported stratum. All 3,740 packed targets rendered exactly, and 3,729/3,740 predictions rendered exact and valid. All successful predictions used the direct path. The fallback timed out on all 11 remaining predictions, with zero rescues or wrong valid identities. Locked aromatic charged and nonaromatic charged strata were 17/17 and 9/9. The receipt contains the full heavy-atom by Euler-rank cross table.
 
 The warm transfer-inclusive neural path (oracle encoder plus one decoder) averaged 0.106 ms/query. The combined neural and CPU chemistry path averaged 2.793 ms/query across all held, with locked p50/p95/p99 of 1.30/6.70/25.52 ms. The CPU stage used 26.3 CPU-s and 1.08 GiB anon. This read gives decoder capacity at one oracle draw. The fallback contribution and latency at multiple sampled draws need separate measurement. The checkpoint is frozen for the [latent prior experiment](2026-11-27_specworld_gen-v2-flow.md).
+
+Observed total-card mean power and peak memory while the respective jobs were visible to pmon were 228 W and 16.30 GiB for profile 28189, 270 W and 25.00 GiB for fit 28200, and 288 W and 19.07 GiB for decode 28201. These values include concurrent workloads.

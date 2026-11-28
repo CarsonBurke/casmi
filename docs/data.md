@@ -4127,6 +4127,16 @@ autoencoder SHA-256. The flow teacher, student and development reader mmap
 these arrays. `flow-role-audit.json` binds the measured K32 donor filter and
 the internal held-copy exclusion. [Flow experiment](experiments/2026-11-27_specworld_gen-v2-flow.md)
 
+`teacher/` and `student/` contain the 27.3 MiB selected field-plus-trunk
+checkpoints and their fit receipts. `scripts.specworld.train_latent_flow` uses
+the frozen latent cache and `scripts.specworld.flow_data` to verify measured
+query/donor roles. `dev-decode-bound/` contains the signed compact five-arm
+logit tape (693 MB), and `dev-read/` contains the query/draw ledgers, development
+receipt and topology diagnostic (under 180 KiB). The rows cover 768 locked
+owners and 49,920 attempts, matched across conditions. The builders are
+`scripts.specworld.evaluate_latent_flow` and the retained
+`diagnose_flow_topology.py` in this scratch root.
+
 `flow-role-audit.json` (30 KiB) binds the 236,586 gradient owner IDs, 3,740 held
 metric keys, 24,303 held copy roots, V4 measured donor roles, and archived K32
 inputs for `scripts.specworld.flow_data`. It records nomination coverage and

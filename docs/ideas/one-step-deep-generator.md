@@ -68,6 +68,20 @@ path. The nine fallback solves timed out, seven at 41 or more heavy atoms. The
 decoder for a separately fitted spectral latent prior.
 
 Failure locus: implementation (residual large-graph reconstruction and projection latency).
+
+### 2026-11-27: gen-v2 spectral latent flow
+
+The [locked development read](../experiments/2026-11-27_specworld_gen-v2-flow.md)
+reconstructed 763/768 oracle queries exactly. The distilled student used one
+field and one decoder pass. Across formula, spectrum and analog conditions it
+reached zero exact keys at 16 draws and roughly 0.6% formula-valid yield. The
+four-field teacher also reached zero exact keys, with 1.07% valid yield.
+The raw analog student and teacher disconnected 9,076 and 6,379 of 12,288
+draws. Projection timeouts raised sampled latency to about 294 ms/query.
+
+Failure locus: implementation (the learned prior misses the narrow geometry
+where the certified decoder reconstructs connected chemistry, and the
+bounded fallback rarely rescues its output).
 ### 2026-11-27: supervised fixed-menu graft generator
 
 On matched blind raw draws, the graft generator reached 19.59%/20.96% at @16/@48 on W1 disjoint
