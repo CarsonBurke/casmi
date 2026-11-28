@@ -52,19 +52,32 @@ def _rebound_files(proof: str) -> dict:
     return value["files"]
 
 
-def file_identity(path: Path) -> list[int]:
-    """Use the original device ID only for individually audited, unchanged files."""
+def _checked_identity(path: Path) -> tuple[list[int], list[int], list[list[int]]]:
     live = raw_file_identity(path)
     proof = os.environ.get(IDENTITY_REBIND)
-    if not proof:
-        return live
-    entry = _rebound_files(proof).get(str(path.resolve()))
+    entry = _rebound_files(proof).get(str(path.resolve())) if proof else None
     if entry is None:
-        return live
+        return live, live, []
     recorded, rebound = entry["original"], entry["current"]
-    if live != rebound or rebound[1:] != recorded[1:]:
+    content = entry.get("content")
+    aliases = entry.get("aliases", [])
+    strict = rebound[1:] == recorded[1:]
+    if (live != rebound or rebound[1:4] != recorded[1:4]
+            or (not strict or aliases) and (content is None or file_digest(path) != content)
+            or any(alias[1:] != recorded[1:] for alias in aliases)):
         raise ValueError(f"rebound physical artifact changed: {path}")
-    return recorded
+    return live, recorded, aliases
+
+
+def file_identity(path: Path) -> list[int]:
+    """Use an archived identity for an individually audited, unchanged file."""
+    return _checked_identity(path)[1]
+
+
+def matches_file_identity(path: Path, expected: list[int]) -> bool:
+    """Accept individually byte-verified aliases from an earlier device mapping."""
+    live, recorded, aliases = _checked_identity(path)
+    return expected in (live, recorded, *aliases)
 
 
 def file_digest(path: Path) -> dict[str, Any]:

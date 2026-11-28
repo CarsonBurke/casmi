@@ -23,6 +23,7 @@ from scripts.specworld.held_formula_top3 import (
     STOCK_FORMULA,
     V7,
 )
+from scripts.specworld.pack_union_ranker import TOP5_K128
 from scripts.specworld.score_union_forward_v4 import PAIRED_SCORED, PRODUCERS, SESSION
 from scripts.specworld.score_union_physics_v5 import KEY, _signed
 from scripts.specworld.union_native_stock import PLATEAU_SCOPE, STOCK_RELEASES
@@ -159,8 +160,11 @@ def _native(inputs, data, prepared, prep, root, producer, slate, owners, fit, re
     return right_only(pl.read_parquet(output), slate, feature), issuance(owners, digest), exposure_file, manifest
 
 
-def assemble(data: Path, slate: Path, prepared: Path, physics: Path, forward: Path, out: Path) -> dict:
-    data, slate, prepared, physics, forward, out = map(check_unsealed, (data, slate, prepared, physics, forward, out))
+def assemble(data: Path, slate: Path, prepared: Path, physics: Path, forward: Path | None, out: Path) -> dict:
+    data, slate, prepared, physics, out = map(check_unsealed, (data, slate, prepared, physics, out))
+    native = {"physics-v5": physics}
+    if forward is not None:
+        native["forward-v4.0"] = check_unsealed(forward)
     if out.exists():
         raise FileExistsError(out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -187,8 +191,12 @@ def assemble(data: Path, slate: Path, prepared: Path, physics: Path, forward: Pa
         stock = _read(inputs, source_prep)
         stock_v7 = _read(inputs, data / V7 / "encoded/encode.json",
                          "dd69efd8e6ad3802f14f8e828b6925c2ae9db597853e041b37b3640c89246939")
+        exact = forward is None
+        formula_limit = TOP5_K128["formula_limit"] if exact else 3
+        if exact and (plan.get("formula_limit") != formula_limit or plan.get("limit") != TOP5_K128["cap"]):
+            raise ValueError("Physics-only plateau features need the exact Top5 K128 slate")
         if (stock["format"] != PREP_FORMAT or stock["checkpoint"] != stock_v7["checkpoint"]
-                or stock["panel"] != RESERVE or stock["formula_limit"] != 3):
+                or stock["panel"] != RESERVE or stock["formula_limit"] != formula_limit):
             raise ValueError("plateau V7 checkpoint and formula issuer changed")
         roots = source_prep.parent
         formula_path = _artifact(inputs, roots, stock, "formula/prediction.json")
@@ -222,7 +230,7 @@ def assemble(data: Path, slate: Path, prepared: Path, physics: Path, forward: Pa
             issued = issuance(owners, checkpoint, formula=producer == "formula-picker")
             issued.write_parquet(stage / f"{producer}-issued.parquet")
             _exposure(exposure, recipients, checkpoint).write_parquet(stage / f"{producer}-ancestry.parquet")
-        for producer, root in (("physics-v5", physics), ("forward-v4.0", forward)):
+        for producer, root in native.items():
             rows, issued, ancestry, origin = _native(inputs, data, prepared, prep, root, producer,
                                                      details, owners, fit, recipients)
             tables[producer] = rows
@@ -240,6 +248,8 @@ def assemble(data: Path, slate: Path, prepared: Path, physics: Path, forward: Pa
             "nomination": inputs.digests, "sources": sources, "usage": scope.report(),
             "outputs": {file.name: receipt.file_digest(file) for file in stage.iterdir()},
         }
+        if exact:
+            result["candidate_law"] = TOP5_K128
         receipt.write(stage / "manifest.json", result)
         stage.rename(out)
     return result
@@ -249,7 +259,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("data"))
     for name in ("slate", "prepared", "physics", "forward", "out"):
-        parser.add_argument(f"--{name}", type=Path, required=True)
+        parser.add_argument(f"--{name}", type=Path, required=name != "forward")
     print(json.dumps(assemble(**vars(parser.parse_args())), indent=2), flush=True)
 
 

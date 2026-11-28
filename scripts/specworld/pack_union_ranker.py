@@ -44,6 +44,7 @@ SELECTION_SHA = "3b16a288f8700935fb45e8343400a01364c56f3c209f3d769586eebb4b687c0
 FIT_FOLDS = (0, 1, 2, 3)
 TRAINING_SAMPLING = {"policy": "top32-uniform8-v1", "prefix": 32, "tail_samples": 8,
                      "tail_first_rank": 33, "tail_last_rank": 512, "max_emitted": 40}
+TOP5_K128 = {"policy": "top5-exact-k128-v1", "formula_limit": 5, "cap": 128}
 FORMULA_PICKER_PRODUCERS = frozenset({"formula-picker", "substructure-v7", "physics-v5"})
 MATCHED_FORMULA_PRODUCERS = FORMULA_PICKER_PRODUCERS | {"forward-v4.0"}
 FORMULA_FEATURES = frozenset({"formula_rank", "formula_logp"})
@@ -211,9 +212,11 @@ def _production_proofs(
                                    ((pl.col("used_peers") > 0) & pl.col("swap_qid").is_null())).height):
             raise ValueError("formula control coverage must bind usable scans to the same signed query partners")
         wrong_formula = (coverage["used_peers"] > 0).to_numpy()
+    width = None
+    if matched:
+        width = TOP5_K128["cap"] if spec.get("candidate_law") == TOP5_K128 else TRAINING_SAMPLING["max_emitted"]
     return _Proofs(producer_paths, slate, exclusions["exclude_catalogue"].to_numpy(),
-                   fixed_drawings=matched, wrong_formula_available=wrong_formula,
-                   training_width=TRAINING_SAMPLING["max_emitted"] if matched else None)
+                   fixed_drawings=matched, wrong_formula_available=wrong_formula, training_width=width)
 
 
 def _numeric(column: pa.Array, name: str) -> np.ndarray:
@@ -387,7 +390,7 @@ def pack_rows(
     if proofs and proofs.training_width is not None:
         fit = roster["fold"].to_numpy() != SELECTION_FOLD
         if (counts[fit] > proofs.training_width).any():
-            raise ValueError("a fit slate exceeds its registered sampling cap")
+            raise ValueError("a fit slate exceeds its registered candidate cap")
     features.flush()
     offsets = np.r_[0, np.cumsum(counts)]
     target = np.where(truth_row >= 0, truth_row - offsets[:-1], -1).astype(np.int32)
@@ -420,15 +423,20 @@ def pack(
         required = FORMULA_PICKER_PRODUCERS
     elif recipe == "matched-formula":
         issued = set(spec["producers"])
-        if (not crossfit or not MATCHED_FORMULA_PRODUCERS.issubset(issued)
-                or issued - (MATCHED_FORMULA_PRODUCERS | {"writer-v5-clean"})):
-            raise ValueError("matched-formula crossfit needs the four registered producers and only an optional clean writer")
-        required = MATCHED_FORMULA_PRODUCERS
+        law = spec.get("candidate_law")
+        exact = law == TOP5_K128
+        required = FORMULA_PICKER_PRODUCERS if exact else MATCHED_FORMULA_PRODUCERS
+        optional = set() if exact else {"writer-v5-clean"}
+        if not crossfit or not required.issubset(issued) or issued - (required | optional):
+            message = "three registered Top5 producers" if exact else "four registered producers and only an optional clean writer"
+            raise ValueError(f"matched-formula crossfit needs the {message}")
+        if (exact and "training_sampling" in spec
+                or not exact and (law is not None or spec.get("training_sampling") != TRAINING_SAMPLING)):
+            raise ValueError("matched-formula fitting needs the exact Top5 K128 or registered K40 sampling law")
         folds = spec.get("fit_folds")
         if (not isinstance(folds, list) or not folds or any(type(fold) is not int for fold in folds)
-                or folds != sorted(set(folds)) or not set(folds).issubset(FIT_FOLDS)
-                or spec.get("training_sampling") != TRAINING_SAMPLING):
-            raise ValueError("matched-formula fitting needs complete selected folds under the registered K40 sampling law")
+                or folds != sorted(set(folds)) or not set(folds).issubset(FIT_FOLDS)):
+            raise ValueError("matched-formula fitting needs complete selected folds")
         fit_folds = tuple(folds)
         lineage = spec.get("fit_fold_bindings")
         if (not isinstance(lineage, dict) or set(lineage) != {str(fold) for fold in fit_folds}
@@ -457,6 +465,8 @@ def pack(
                 source = json.loads(plateau.read_text())
                 if source.get("checkpoint_scope") != "stock_plateau" or source.get("fold") != SELECTION_FOLD:
                     raise ValueError("matched-formula fit needs exact stock scores on the independent plateau roster")
+                if exact and source.get("candidate_law") != TOP5_K128:
+                    raise ValueError("exact Top5 fit needs the matching Top5 K128 plateau slate")
                 selection_binding = {"roles": receipt.file_digest(selection), "features": receipt.file_digest(plateau)}
         else:
             _validate_v4(roster, path, bound)
@@ -488,6 +498,8 @@ def pack(
                 report["fit_folds"] = list(fit_folds)
                 report["fit_fold_bindings"] = lineage
                 report["selection_binding"] = selection_binding
+                if exact:
+                    report["candidate_law"] = TOP5_K128
             if any(receipt.raw_file_identity(path) != identity for path, identity in bound.items()):
                 raise ValueError("a signed input changed during packing")
             receipt.write(stage / "manifest.json", report)

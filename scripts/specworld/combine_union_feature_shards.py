@@ -34,7 +34,8 @@ PLAN_FORMAT = "casmi-union-feature-combine-plan-v1"
 SHARD_FORMAT = "casmi-specworld-union-native-feature-shard-v1"
 CATALOGUE_FORMAT = "casmi.specworld.union-catalogue-roles.v1"
 TRAINING_SAMPLING = packer.TRAINING_SAMPLING
-PRODUCERS = ("formula-picker", "substructure-v7", "physics-v5", "forward-v4.0")
+TOP5_PRODUCERS = ("formula-picker", "substructure-v7", "physics-v5")
+PRODUCERS = (*TOP5_PRODUCERS, "forward-v4.0")
 FEATURES = tuple(column for name in PRODUCERS for column in packer.FEATURE_ROLES[name])
 RANKS = tuple(name for name in FEATURES if name.endswith("_rank"))
 KEY = ("qid", METRIC_KEY)
@@ -53,10 +54,6 @@ SCHEMAS = {
         for name in PRODUCERS
     },
 }
-MERGE_SCHEMA = pa.schema([
-    *SCHEMAS["slate"],
-    *(field for name in PRODUCERS for field in list(SCHEMAS[name])[len(DRAWING):]),
-])
 
 
 @dataclass(frozen=True)
@@ -72,7 +69,8 @@ def _output(path: Path, manifest: dict, name: str, bound: dict) -> Path:
     return packer._read_signed(path.parent, {"path": name, **manifest["outputs"][name]}, bound)
 
 
-def _read_shard(path: Path, bound: dict, fit_folds: tuple[int, ...], *, plateau: bool) -> Shard:
+def _read_shard(path: Path, bound: dict, fit_folds: tuple[int, ...], *, plateau: bool,
+                producers: tuple[str, ...] = PRODUCERS, exact: bool = False) -> Shard:
     manifest = json.loads(path.read_text())
     fold, part, rows = (manifest[name] for name in ("fold", "part", "rows"))
     if (manifest["format"] != SHARD_FORMAT or type(part) is not int or part < 0
@@ -81,16 +79,22 @@ def _read_shard(path: Path, bound: dict, fit_folds: tuple[int, ...], *, plateau:
     if plateau:
         if fold != packer.SELECTION_FOLD or manifest.get("checkpoint_scope") != "stock_plateau":
             raise ValueError("plateau feature shard must have independent stock scope")
-    elif (fold not in fit_folds or "checkpoint_scope" in manifest
-          or manifest.get("training_sampling") != TRAINING_SAMPLING):
-        raise ValueError("training shard does not use the signed held-fold Top32 plus uniform eight sampling")
+    elif fold not in fit_folds or "checkpoint_scope" in manifest:
+        raise ValueError("training shard is outside the signed V4 fit folds")
+    if exact:
+        if (manifest.get("candidate_law") != packer.TOP5_K128 or manifest.get("cap") != packer.TOP5_K128["cap"]
+                or "training_sampling" in manifest):
+            raise ValueError("feature shard does not use the signed exact Top5 K128 law")
+    elif "candidate_law" in manifest or not plateau and manifest.get("training_sampling") != TRAINING_SAMPLING:
+        raise ValueError("feature shard does not use the registered K40 sampling law")
     files = {name: _output(path, manifest, f"{name}.parquet", bound)
-             for name in (*SCHEMAS, *(f"{producer}-issued" for producer in PRODUCERS))}
+             for name in ("slate", *producers, *(f"{producer}-issued" for producer in producers))}
     return Shard(fold, part, rows, files, path)
 
 
 def _issuance(
     shards: list[Shard], roster: pl.DataFrame, ancestry: dict[str, Path], stage: Path,
+    producers: tuple[str, ...] = PRODUCERS,
 ) -> list[np.ndarray]:
     """Prove each shard covers its contiguous fold part and bind its producer routes."""
     fold_qids = {
@@ -98,7 +102,7 @@ def _issuance(
     }
     first_owners = []
     first_partners = []
-    for producer in PRODUCERS:
+    for producer in producers:
         is_formula = producer == "formula-picker"
         columns = (*ISSUED, "used_peers") if is_formula else ISSUED
         offset = dict.fromkeys(fold_qids, 0)
@@ -155,20 +159,25 @@ def _check_sorted(batch: pa.RecordBatch, previous: tuple[int, str] | None, owner
     return int(q[-1]), keys[-1].as_py()
 
 
-def _fold_batches(parts: list[tuple[Shard, np.ndarray]], batch_size: int) -> Iterator[pa.RecordBatch]:
+def _fold_batches(parts: list[tuple[Shard, np.ndarray]], batch_size: int,
+                  producers: tuple[str, ...] = PRODUCERS) -> Iterator[pa.RecordBatch]:
+    schemas = {name: SCHEMAS[name] for name in ("slate", *producers)}
+    merge_schema = pa.schema([
+        *schemas["slate"], *(field for name in producers for field in list(schemas[name])[len(DRAWING):]),
+    ])
     previous = None
     for shard, owners in parts:
         with ExitStack() as stack:
-            files = {name: stack.enter_context(pq.ParquetFile(shard.files[name])) for name in SCHEMAS}
+            files = {name: stack.enter_context(pq.ParquetFile(shard.files[name])) for name in schemas}
             if any(file.metadata.num_rows != shard.rows for file in files.values()):
                 raise ValueError("assembled shard has inconsistent candidate row denominators")
             iterators = [
                 files[name].iter_batches(batch_size=batch_size, columns=schema.names, use_threads=False)
-                for name, schema in SCHEMAS.items()
+                for name, schema in schemas.items()
             ]
             for blocks in zip(*iterators, strict=True):
                 slate, *evidence = (
-                    block.cast(schema) for block, schema in zip(blocks, SCHEMAS.values(), strict=True)
+                    block.cast(schema) for block, schema in zip(blocks, schemas.values(), strict=True)
                 )
                 if not len(slate):
                     continue
@@ -176,15 +185,16 @@ def _fold_batches(parts: list[tuple[Shard, np.ndarray]], batch_size: int) -> Ite
                 for block in evidence:
                     if any(not slate.column(key).equals(block.column(key)) for key in DRAWING):
                         raise ValueError("a feature tape changed a fixed candidate key or physical drawing")
-                substructure = evidence[PRODUCERS.index("substructure-v7")]
+                substructure = evidence[producers.index("substructure-v7")]
                 if not slate.column("substructure_rank").equals(substructure.column("right_substructure_rank")):
                     raise ValueError("slate changed the substructure provenance rank")
                 column_arrays = [*slate.columns, *(x for b in evidence for x in b.columns[len(DRAWING):])]
-                yield pa.RecordBatch.from_arrays(column_arrays, schema=MERGE_SCHEMA)
+                yield pa.RecordBatch.from_arrays(column_arrays, schema=merge_schema)
 
 
 def _merge(
     shards: list[Shard], owners: list[np.ndarray], stage: Path, batch_size: int,
+    producers: tuple[str, ...] = PRODUCERS,
 ) -> int:
     """Merge the disjoint, monotone fold streams using at most one block per fold."""
     folds = {}
@@ -193,13 +203,13 @@ def _merge(
     n_rows = 0
     with ExitStack() as stack:
         streams = {
-            fold: stack.enter_context(closing(_fold_batches(parts, batch_size)))
+            fold: stack.enter_context(closing(_fold_batches(parts, batch_size, producers)))
             for fold, parts in folds.items()
         }
         active = {fold: batch for fold, stream in streams.items() if (batch := next(stream, None)) is not None}
         writers = {
-            name: stack.enter_context(pq.ParquetWriter(stage / f"{name}.parquet", schema, compression="zstd"))
-            for name, schema in SCHEMAS.items()
+            name: stack.enter_context(pq.ParquetWriter(stage / f"{name}.parquet", SCHEMAS[name], compression="zstd"))
+            for name in ("slate", *producers)
         }
         while active:
             cutoff = min(batch.column("qid")[-1].as_py() for batch in active.values())
@@ -246,9 +256,13 @@ def combine(plan: Path, out: Path, *, batch_size: int = BATCH) -> dict:
     bound = {plan: receipt.raw_file_identity(plan)}
     spec = json.loads(plan.read_text())
     fit_folds = tuple(spec["fit_folds"])
+    law = spec.get("candidate_law")
+    exact = law == packer.TOP5_K128
+    producers = TOP5_PRODUCERS if exact else PRODUCERS
     if (spec["format"] != PLAN_FORMAT or not fit_folds
             or any(type(fold) is not int or fold not in range(4) for fold in fit_folds)
-            or fit_folds != tuple(sorted(set(fit_folds))) or set(spec["ancestry"]) != set(PRODUCERS)
+            or fit_folds != tuple(sorted(set(fit_folds))) or set(spec["ancestry"]) != set(producers)
+            or (law is not None and not exact)
             or not spec["training_shards"]):
         raise ValueError("expected signed complete training folds and one independent plateau")
     root = plan.parent
@@ -285,25 +299,27 @@ def combine(plan: Path, out: Path, *, batch_size: int = BATCH) -> dict:
         if (exclusions.schema["exclude_catalogue"] != pl.Boolean or exclusions["exclude_catalogue"].null_count()
                 or not exclusions.select(*KEY).equals(roster.select("qid", pl.col("truth_key").alias(METRIC_KEY)))):
             raise ValueError("catalogue exclusion tape differs from signed exact keys")
-        ancestry = {name: packer._read_signed(root, spec["ancestry"][name], bound) for name in PRODUCERS}
+        ancestry = {name: packer._read_signed(root, spec["ancestry"][name], bound) for name in producers}
         training = [packer._read_signed(root, ref, bound) for ref in spec["training_shards"]]
         selection_shard = packer._read_signed(root, spec["plateau_shard"], bound)
         shards = [
-            *(_read_shard(path, bound, fit_folds, plateau=False) for path in training),
-            _read_shard(selection_shard, bound, fit_folds, plateau=True),
+            *(_read_shard(path, bound, fit_folds, plateau=False, producers=producers, exact=exact) for path in training),
+            _read_shard(selection_shard, bound, fit_folds, plateau=True, producers=producers, exact=exact),
         ]
         shards.sort(key=lambda shard: (shard.fold, shard.part))
         if len({(shard.fold, shard.part) for shard in shards}) != len(shards):
             raise ValueError("duplicate assembled fold parts")
-        owners = _issuance(shards, roster, ancestry, stage)
-        rows = _merge(shards, owners, stage, batch_size)
+        owners = _issuance(shards, roster, ancestry, stage, producers)
+        rows = _merge(shards, owners, stage, batch_size, producers)
         roster.write_parquet(stage / "roster.parquet")
         exclusions.write_parquet(stage / "exclusions.parquet")
+        features = [feature for name in producers for feature in packer.FEATURE_ROLES[name]]
+        candidate_contract = {"candidate_law": law} if exact else {"training_sampling": TRAINING_SAMPLING}
         result = {
             "format": packer.INPUT_FORMAT, "held_fold": None, "recipe": "matched-formula",
-            "fit_folds": list(fit_folds), "training_sampling": TRAINING_SAMPLING,
+            "fit_folds": list(fit_folds), **candidate_contract,
             "fit_fold_bindings": _fold_bindings(shards, fit_folds),
-            "feature_names": list(FEATURES), "rank_features": list(RANKS),
+            "feature_names": features, "rank_features": [name for name in features if name in RANKS],
             "membership_ranks": ["substructure_rank"],
             "roster": _reference(stage / "roster.parquet", relative="roster.parquet"),
             "catalogue_exclusions": _reference(stage / "exclusions.parquet", relative="exclusions.parquet"),
@@ -317,7 +333,7 @@ def combine(plan: Path, out: Path, *, batch_size: int = BATCH) -> dict:
                     "scores": _reference(stage / f"{name}.parquet", relative=f"{name}.parquet"),
                     "issued": _reference(stage / f"{name}-issued.parquet", relative=f"{name}-issued.parquet"),
                 }
-                for name in PRODUCERS
+                for name in producers
             },
             "rows": rows, "queries": len(roster), "usage": scope.report(),
         }
