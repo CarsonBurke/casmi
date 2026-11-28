@@ -31,7 +31,6 @@ from casmi.data.held_panels import CLEAN_SERIES
 from casmi.data.held_panels import exclusion as held_panel_exclusion
 from casmi.forward.model import ForwardConfig
 from casmi.forward.model import MoleculeEncoder as GraphEncoder
-from casmi.inverse.collate import RELEASE_EVERY
 from casmi.inverse.data import FingerprintStore, fp_cache, pack_first_fit
 from casmi.inverse.store import MoleculePart, SpectrumPart, _NpyStream
 from casmi.molgraph import (
@@ -710,20 +709,28 @@ def pack_bienc_molecules(
     graph_row_len: int = 136,
     tower_tokens: int = 2,
 ) -> tuple[dict[str, np.ndarray], np.ndarray]:
-    """Pack `<= mols_cap - 1` unique molecule `uids` into fixed-shape GraphEncoder + sparse FP arrays."""
+    """Pack `<= mols_cap - 1` unique molecule `uids` into fixed-shape GraphEncoder + sparse FP arrays.
+
+    Reads `uids` in ascending order for sequential mmap access, while placing each molecule into its original slot!
+    """
     n = len(uids)
     assert n <= mols_cap - 1, f"n={n} exceeds mols_cap-1={mols_cap - 1} (slot {mols_cap - 1} reserved for dummy)"
     fields = graph_fields(graph_rows, graph_row_len, mols_cap, tower_tokens)
     out = {k: np.zeros(shape, dtype=dtype) for k, (dtype, shape) in fields.items()}
     reset_graphs(out, dummy=mols_cap - 1)
-    slots = np.arange(n, dtype=np.int64)
-    fitted = pack_graphs(graphs, uids.astype(np.int64), slots, out, pack_first_fit)
 
-    fp_part = fps.take(uids.astype(np.int64))
+    uids_i64 = uids.astype(np.int64, copy=False)
+    ord_u = np.argsort(uids_i64, kind="mergesort")
+    uids_s = uids_i64[ord_u]
+    fitted_s = pack_graphs(graphs, uids_s, ord_u.astype(np.int64), out, pack_first_fit)
+    fitted = np.zeros(n, dtype=np.bool_)
+    fitted[ord_u] = fitted_s
+
+    fp_part = fps.take(uids_s)
     fp_lens = np.diff(fp_part.off)
     out["fp_idx"] = fp_part.idx.astype(np.int64, copy=False)
     out["fp_val"] = fp_part.val.astype(np.uint8, copy=False)
-    out["fp_row"] = np.repeat(np.arange(n, dtype=np.int64), fp_lens)
+    out["fp_row"] = np.repeat(ord_u.astype(np.int64), fp_lens)
     return out, fitted
 
 
@@ -743,7 +750,7 @@ class BiEncBatchDataset(IterableDataset):
         p_max: int = 96,
         s_max: int = 6,
         mols_cap: int = 3264,
-        graph_rows: int = 1024,
+        graph_rows: int = 768,
         graph_row_len: int = 136,
         single_scan_prob: float = 0.35,
         ce_dropout: float = 0.35,
@@ -800,8 +807,25 @@ class BiEncBatchDataset(IterableDataset):
         sp_part = SpectrumPart.open(self.spectra_part_dir)
 
         n_owners = len(owner_uid)
+        owner_cdf = np.cumsum(owner_w, dtype=np.float64)
+        owner_cdf[-1] = 1.0
         B, K, P, S = self.batch_size, self.k_neg, self.p_max, self.s_max
-        step_i = 0
+
+        def _sample_unique_owners() -> np.ndarray:
+            oids = np.searchsorted(owner_cdf, rng.random(B))
+            oids = np.clip(oids, 0, n_owners - 1)
+            if len(np.unique(oids)) == B:
+                return oids
+            seen: set[int] = set()
+            out_o = np.empty(B, dtype=np.int64)
+            for i in range(B):
+                o = int(oids[i])
+                while o in seen:
+                    o = int(np.searchsorted(owner_cdf, rng.random()))
+                    o = min(o, n_owners - 1)
+                seen.add(o)
+                out_o[i] = o
+            return out_o
 
         def _pick_from_pool(off: np.ndarray, uid_arr: np.ndarray, h_arr: np.ndarray, oid: int, take: int) -> tuple[np.ndarray, np.ndarray]:
             lo, hi = int(off[oid]), int(off[oid + 1])
@@ -810,15 +834,11 @@ class BiEncBatchDataset(IterableDataset):
                 return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int64)
             if n_av <= take:
                 return np.asarray(uid_arr[lo:hi], dtype=np.int32), np.asarray(h_arr[lo:hi], dtype=np.int64)
-            sel = rng.choice(n_av, size=take, replace=False)
+            sel = rng.permutation(n_av)[:take]
             return np.asarray(uid_arr[lo + sel], dtype=np.int32), np.asarray(h_arr[lo + sel], dtype=np.int64)
 
         while True:
-            step_i += 1
-            if step_i % RELEASE_EVERY == 0:
-                release_random()
-
-            oids = rng.choice(n_owners, size=B, replace=False, p=owner_w)
+            oids = _sample_unique_owners()
 
             # Place all B truth molecules FIRST at slots 0..B-1 (guaranteed unique since oids are unique, and
             # handle rare duplicate SMILES across owners via uid->slot map while keeping slot b = truth[b])
@@ -1033,7 +1053,7 @@ class BiEncTrainConfig:
     p_max: int = 96
     s_max: int = 6
     mols_cap: int = 3264
-    graph_rows: int = 1024
+    graph_rows: int = 768
     graph_row_len: int = 136
     single_scan_prob: float = 0.35
     ce_dropout: float = 0.35
@@ -1054,7 +1074,7 @@ class BiEncTrainConfig:
     min_lr_frac: float = 0.05
     max_grad_norm: float = 1.0
     ema_decay: float = 0.997
-    workers: int = 2
+    workers: int = 3
     log_every: int = 100
     save_every: int = 2000
     profile_steps: int = 0
@@ -1355,7 +1375,7 @@ def main() -> None:
     p_tr.add_argument("--w-perm", type=float, default=0.03)
     p_tr.add_argument("--fp-bit-dropout", type=float, default=0.10)
     p_tr.add_argument("--ce-dropout", type=float, default=0.35)
-    p_tr.add_argument("--workers", type=int, default=2)
+    p_tr.add_argument("--workers", type=int, default=3)
     p_tr.add_argument("--log-every", type=int, default=100)
     p_tr.add_argument("--save-every", type=int, default=2000)
     p_tr.add_argument("--profile-steps", type=int, default=0)
