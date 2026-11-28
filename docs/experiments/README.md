@@ -8,6 +8,7 @@ This index is generated from the headers by `python -m casmi.records index`; don
 
 | date | line | status | experiment | result | topics |
 |---|---|---|---|---|---|
+| 2026-11-28 | writer-analog | planned | [2026-11-28: writer-v5-v4 (writer-analog)](2026-11-28_writer-analog_writer-v5-v4.md) | unknown | writer, analogs, generation, eval-protocol, shortcut-leakage, training-recipe |
 | 2026-11-28 | specworld | completed | [2026-11-28: scope a seeded generator against historical W1 misses](2026-11-28_specworld_w1-c3-seed-distance.md) | "On the 220 historical W1 C3 misses, the nearest available admitted C3 and V4 analog union is within 6 changes for 60, beyond 6 for 142, unresolved for 18. Standalone V5 top16 already contains 107 truths; nearest V5 is within 6 for 55/113 remaining misses." | generation, eval-protocol, architecture |
 | 2026-11-28 | specworld | completed | [2026-11-28: physics-v8-hybrid (specworld)](2026-11-28_specworld_physics-v8-hybrid.md) | Hybrid v8 improves W1 same-formula MRR@25 by .02153 [.01181, .03158], misses H1 K512 by .00676 [−.02237, .00824], and fails SwapGuard (.09713 perm, .16905 rho); park lattice |  |
 | 2026-11-28 | specworld | completed | [2026-11-28: physics-v7-reachable-listwise (specworld)](2026-11-28_specworld_physics-v7-reachable-listwise.md) | "One plateau-qualified fit improved W1 .07565 to .10530, NP500 table .30666 to .42041 and H1 K512 .19044 to .27301, still below both incumbents. Conditional W1 gain +.03920 [.02327, .05461]. SwapGuard perm .09945 fails and rho .12089 passes." |  |

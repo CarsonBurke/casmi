@@ -4304,6 +4304,20 @@ checkpoints on 55 historical W1 cases. `w1-parent/` and `w1-combined/` hold
 serve a retrospective oracle assay after fitting and calibration.
 [Combined repair experiment](experiments/2026-11-28_specworld_gen-v5-combined-repair.md)
 
+### Clean V4 Writer V5 refit
+
+`data/tmp/writer_v5_v4_20261128/roles-fit/` contains the signed Writer
+role and prior overlay. The receipt binds 236,189 measured fit owners,
+3,736 selection owners and 2,563,670 admitted prior rows. It reuses the
+lossless Writer pack's peak, spelling and formula arrays by address.
+`scripts.aligned.writer_v5_v4_roles` builds the physical role overlay.
+`scripts.aligned.writer_v5_v4_prior` certifies the wider prior and the exact
+synthetic natural-product complement against the full blocked identity set.
+The original narrow, wide, and heavy overlays remain the ancestry of that
+certificate. Clean measured analogs are produced by
+`scripts.aligned.writer_v5_v4_analogs` and bound to the final overlay.
+[Experiment](experiments/2026-11-28_writer-analog_writer-v5-v4.md)
+
 `data/tmp/specworld_generator_20261127/` holds the signed V4 generator assay.
 `profile/profile.json` is the warm 5090 update profile (about 30 KiB).
 `fit/{generator.pt,train.json}` holds the first phase's 19 MiB selected EMA and
