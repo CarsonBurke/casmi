@@ -136,6 +136,7 @@ def _run(args: argparse.Namespace, throughput: FitThroughput) -> dict:
         analog_donors_path=donors_path,
         val_owners=args.val_owners if args.mode == "train" and args.val_every > 0 else 0,
         group_ions=not args.no_formula_grouping,
+        read_ahead=not args.no_read_ahead,
         seed=args.seed,
     )
 
@@ -170,6 +171,7 @@ def _run(args: argparse.Namespace, throughput: FitThroughput) -> dict:
         "rivals": args.rivals,
         "tight_fragment_buckets": args.tight_fragment_buckets,
         "formula_grouping": not args.no_formula_grouping,
+        "packed_read_ahead": not args.no_read_ahead,
         "budget": budget,
         "amp_dtype": str(torch.bfloat16),
         "execution": "inductor" if args.compile else "eager",
@@ -390,6 +392,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="group owners by the exact fragment width of their selected slates")
     ap.add_argument("--no-formula-grouping", action="store_true",
                     help="profile the independent-fragment isotope matcher")
+    ap.add_argument("--no-read-ahead", action="store_true", help="disable packed molecule read-ahead for profiling")
     ap.add_argument("--d-model", type=int, default=256)
     ap.add_argument("--n-heads", type=int, default=8)
     ap.add_argument("--mol-layers", type=int, default=4)
