@@ -170,3 +170,21 @@ Failure locus: inputs. Under the audited routing and seed sources, local repair 
 A single supervised fit with visible wrong labels and self-fed graph states passed the locked identity and switch gates. It copied 736/768 oracle seeds and recovered 146/377 dose-four switches at raw K1, versus 73/377 for Gen-v4. On the 55 historical W1 oracle near seeds at K16, Gen-v5 recovered zero raw and projected truths, versus one and two for Gen-v4. Warm query latency was 18.67 ms including projection on the historical cohort. [Experiment record](../experiments/2026-11-28_specworld_gen-v5-combined-repair.md)
 
 Failure locus: training-signal. The keep decision retained 45 non-exact historical seeds and reduced exploration on those queries to one distinct structure. The observed switch gain measures synthetic local repair. The historical comparison supplies no evidence on broad de novo reach.
+
+### 2026-11-28: natural-product Writer V5 structure prior and far conditioning
+
+The archived AR control lost its matched-cost comparison to the earlier
+Writer V5 on z_np and W1 disjoint. Use the clean native V5 decoder family
+for a matched graph-only pretraining dose comparison at fixed spectral
+fine-tuning. The formula-only admission releases 320,401 measured-free
+structures. The six-edit preflight retains four certified donors for
+236,130 of 236,189 fit owners. Drop whole donor contexts and condition
+the same decoder on the clean V5 spectrum states and the V4 8,192-bit
+posterior. Strict grouped decoding checks atom inventory, hydrogen,
+local valence and syntax. The fixed draw caps and timed read use
+[the registered W1 far-only and z_np cohorts](../experiments/2026-11-28_np-denovo_prior-dose.md).
+
+Failure locus: implementation. The current representation still issues
+tokens sequentially and shares the native spelling and length support.
+The admission and grammar checks establish trainable and issuable
+inputs. This attempt needs a plateau-qualified reach and timing read.

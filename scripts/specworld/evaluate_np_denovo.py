@@ -1,0 +1,495 @@
+"""Blind issuance and paired exact-key reports for the V4 natural-product writer."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import multiprocessing as mp
+import os
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+from time import perf_counter
+
+import numpy as np
+import polars as pl
+import torch
+
+from casmi import receipt, usage
+from casmi.aligned.analog_store import AnalogStore
+from casmi.aligned.np_writer import NaturalProductWriter
+from casmi.aligned.pack import WriterPack, adduct_deltas
+from casmi.aligned.writer import Writer, config_of
+from casmi.compile_cache import grant
+from casmi.device import cuda_autocast, inference_autocast_dtype
+from casmi.inverse.annotate import formula_counts
+from casmi.spectra import AdductVocab, SpectrumStore
+from casmi.specworld.contracts import SpecAnalogBatch
+from casmi.specworld.data import check_unsealed
+from casmi.specworld.union_metrics import paired_report
+from scripts.aligned.c3_portfolio_decode import _cast_decoder_bf16
+from scripts.aligned.stage1_guided_decode import decode_panel
+from scripts.aligned.writer_v5_v4_analogs import EVAL_SLOTS, load_analog_index
+from scripts.frag_physics.roster import Inputs
+from scripts.specworld.evaluate_clean_writer import (
+    BUDGETS, ROLES, ROUTE_DRAWS, ROUTE_NAMES, SCORE_SHA, TOTAL_DRAWS, DrawResolver,
+    _acquire, _formulas, _open_fit, _open_json, _prompt_routes, _rank_queries, _read_frame,
+)
+from scripts.specworld.formula_picker_panels import (
+    W1_LEDGER, W1_SHA256, archived_roles, clean_z_roles, open_score_panel,
+)
+from scripts.specworld.train_np_denovo import CLEAN, FORMAT, open_posterior
+from scripts.specworld.train_stage1 import spectrum_arrays, to_cuda
+
+PANELS = {"w1": 1713, "z_np": 204}
+ATTEMPTS = (64, 128, 256, 512)
+ISSUED = "casmi-np-denovo-offers-v1"
+DRAWN = "casmi-np-denovo-tokens-v1"
+COHORT = "casmi-np-denovo-w1-donor-cohort-v1"
+BASELINE_DECODE_SHA = "29ee723031b894276eb9835b7322217c56ea5be0a44d1099950d255a6b3172fb"
+
+
+def _freeze(inputs, root, fmt, outputs, **fields):
+    return {"format": fmt, "source": receipt.file_digest(Path(__file__)), "inputs": inputs.digests,
+            "outputs": {str(path.relative_to(root)): receipt.file_digest(path) for path in outputs}, **fields}
+
+
+def _stage(inputs, root, name, fmt):
+    stamp = _open_json(inputs, root / name)
+    if stamp["format"] != fmt or stamp["source"] != receipt.file_digest(Path(__file__)):
+        raise ValueError(f"{name} belongs to another natural-product evaluator")
+    return stamp
+
+
+def _panel(inputs, panel):
+    score = ROLES / "score"
+    signed = _open_json(inputs, score / "manifest.json", SCORE_SHA)["panels"][panel]
+    path, raw = open_score_panel(score, panel)
+    queries = pl.read_parquet(inputs.bind(path, signed["outputs"]["queries.parquet"]),
+                              columns=["qid", "bag_id"]).sort("qid")
+    scans = pl.read_parquet(inputs.bind(path.with_name("scans.parquet"), signed["outputs"]["scans.parquet"]),
+                            columns=["qid", "bag_id", "spectrum_row"])
+    grouped = dict(scans.sort("spectrum_row").group_by("qid").agg("spectrum_row").iter_rows())
+    physical = [np.asarray(grouped.get(q, []), dtype=np.int64) for q in queries["qid"]]
+    if (len(queries) != PANELS[panel] or queries["qid"].n_unique() != len(queries)
+            or len(scans) != signed["counts"]["scans"] or scans["spectrum_row"].n_unique() != len(scans)
+            or scans.join(queries, on=("qid", "bag_id"), how="anti").height
+            or sum(not len(rows) for rows in physical) != signed["counts"]["empty_queries"]):
+        raise ValueError("registered panel or its physical acquisitions changed")
+    return queries, physical, check_unsealed(raw)
+
+
+def _weights(inputs, pack, run, shared_dose):
+    fit, clean, _ = _open_fit(inputs, CLEAN / "fit")
+    cls, checkpoint, binding = Writer, clean, receipt.file_digest(fit)
+    if run is not None:
+        dev = _open_json(inputs, run / "fit.json")
+        if (dev["format"] != FORMAT or not dev.get("plateau") or not dev.get("checkpoint")
+                or dev["roles"]["clean_writer"] != receipt.file_digest(clean)):
+            raise ValueError("outer decoding requires a plateau-qualified matching model")
+        if shared_dose:
+            checkpoint = inputs.bind(run / "shared-dose.pt", dev["shared_dose_checkpoint"])
+        else:
+            checkpoint = inputs.bind(run / "best.pt", dev["checkpoint"])
+        cls, binding = NaturalProductWriter, receipt.file_digest(run / "fit.json")
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True, mmap=True)
+    if tuple(state["vocab"]) != pack.vocab.tokens:
+        raise ValueError("weights and signed Writer vocabulary disagree")
+    model = cls(config_of(state["config"]), pack.vocab)
+    model.load_state_dict(state["model"])
+    return model.cuda().eval(), binding
+
+
+def _cohort(inputs, root):
+    stamp = _stage(inputs, root, "cohort.json", COHORT)
+    qids = _read_frame(inputs, root, stamp, "w1.parquet").sort("qid")
+    donors = _read_frame(inputs, root, stamp, "donors.parquet").sort("qid")
+    if qids["qid"].n_unique() != len(qids) or not qids["qid"].equals(donors["qid"]):
+        raise ValueError("W1 frozen cohort and donor prefix disagree")
+    return stamp, qids, donors
+
+
+def _posterior_context(model, store, physical, vocab, names):
+    adducts = stores_adduct_lookup(store, names)
+    usable = (adducts >= 0) & np.isfinite(store.precursor_mz) & (store.precursor_mz > 0)
+    selections = [q[usable[q]][:3] for q in physical]
+    states = []
+    with cuda_autocast(next(model.parameters()).device, inference_autocast_dtype(torch.device("cuda"), fp32=False)):
+        for start in range(0, len(physical), 64):
+            arrays = spectrum_arrays(store, selections[start:start + 64], vocab, max_scans=3, max_peaks=48)
+            state, _ = model.encode(SpecAnalogBatch(*to_cuda(arrays)))
+            states.append(state.h_query)
+    return torch.cat(states)
+
+
+def stores_adduct_lookup(store, names):
+    remap = np.array([name in names for name in store.adducts.names], dtype=bool)
+    return np.where((store.adduct_id >= 0) & remap[store.adduct_id.clip(min=0)], 0, -1)
+
+
+def _probabilities(posterior, state, counts):
+    prior = posterior.bit_predictor(state + posterior.formula(torch.log1p(counts.float()))).float()
+    return (prior * posterior.calibration[0] + posterior.calibration[1]).sigmoid()
+
+
+def _attempt_draws(n):
+    return (5 * n // 8, 2 * n // 8, n // 8)
+
+
+def _permute_spectra(spectra, physical, contexts):
+    """Keep the target formula routes and shuffle the whole measured evidence package."""
+    active = np.flatnonzero([len(q) > 0 for q in spectra])
+    shifted = np.random.default_rng(648).permutation(active)
+    order = np.arange(len(spectra))
+    order[shifted] = np.roll(shifted, 1)
+    return ([column[i] for i in order] for column in (spectra, physical, contexts))
+
+
+@torch.inference_mode()
+def decode(args, scope):
+    inputs = Inputs()
+    cohort, w1, frozen_donors = _cohort(inputs, args.cohort)
+    guard = CLEAN / "roles-fit"
+    pack = WriterPack(guard / "pack")
+    model, checkpoint = _weights(inputs, pack, args.run, args.shared_dose)
+    index, bank = load_analog_index(guard), AnalogStore(guard / "analog")
+    inputs.bind(guard / "analog/meta.json")
+    dtype = inference_autocast_dtype(torch.device("cuda"), fp32=False)
+    _cast_decoder_bf16(model, dtype)
+    post, vocab = None, None
+    if args.run is not None:
+        post, stamp, flow = open_posterior()
+        post.to("cuda")
+        vocab = stamp["adduct_vocab"]
+        del flow
+    names = inputs.bind(Path("data/corpus/spectra_store/adducts.txt")).read_text().split("\n")
+    if len(names) != model.config.adducts or not np.array_equal(
+        pack.adduct_deltas, adduct_deltas(AdductVocab(names)), equal_nan=True,
+    ):
+        raise ValueError("signed physical adducts differ from the native Writer training ABI")
+    masses, counts_table = (np.load(inputs.bind(guard / "pack" / f"{k}.npy"), mmap_mode="r", allow_pickle=False)
+                            for k in ("f_mass", "f_formula"))
+    panels, outputs, workspace = {}, [], {}
+    try:
+        for p, panel in enumerate(PANELS):
+            start = perf_counter()
+            queries, physical, raw = _panel(inputs, panel)
+            if panel == "w1":
+                keep = queries["qid"].is_in(w1["qid"].implode())
+                physical = [rows for rows, use in zip(physical, keep, strict=True) if use]
+                queries = queries.filter(keep)
+                if not queries.equals(w1):
+                    raise ValueError("frozen W1 stratum does not match signed scans")
+            source, spectra, scans = _acquire(raw, physical, names, pack.adduct_deltas, pack.vocab, model.config)
+            donors, similarity = index.retrieve(scans)
+            donor_tape = pl.DataFrame({"qid": queries["qid"], "donor_owner": donors.tolist()})
+            if panel == "w1" and not donor_tape.equals(frozen_donors):
+                raise ValueError("new W1 retrieval differs from the distance-certified prefix")
+            contexts = list(zip(donors, similarity, strict=True))
+            forms, fallback = _formulas(model, source, pack, spectra, masses, counts_table, bank, contexts)
+            plans = _prompt_routes(queries, forms, fallback)
+            if args.permute:
+                spectra, physical, contexts = _permute_spectra(spectra, physical, contexts)
+            posterior_state = (
+                _posterior_context(post, SpectrumStore(raw), physical, vocab, names)
+                if post is not None else None
+            )
+            torch.cuda.synchronize()
+            common = perf_counter() - start
+            folder = args.out / panel
+            folder.mkdir()
+            queries.write_parquet(folder / "queries.parquet")
+            plans.write_parquet(folder / "prompts.parquet")
+            donor_tape.write_parquet(folder / "donors.parquet")
+            positions = {q: i for i, q in enumerate(queries["qid"])}
+            stats = {}
+            def generate(part, draws, destination, route, i):
+                loc = [positions[q] for q in part["qid"]]
+                formula = formula_counts(part["formula"].to_list())
+                prob = None
+                if post is not None:
+                    with cuda_autocast(torch.device("cuda"), dtype):
+                        prob = _probabilities(post, posterior_state[loc], torch.as_tensor(formula, device="cuda"))
+                decode_panel(model, pack.vocab, source, pack, part["qid"].to_numpy(), formula,
+                             [spectra[j] for j in loc], [0.0], draws, 8, args.query_batch,
+                             destination, route, workspace, an_store=bank, an_list=[contexts[j] for j in loc],
+                             seed=173 + 3 * p + i, grouped_cross=True,
+                             strict_smiles=args.run is not None or args.strict_control, posterior=prob)
+
+            # Exclude first CUDA graph capture from the warm serving budget on both arms.
+            if plans.height:
+                from tempfile import TemporaryDirectory
+
+                with TemporaryDirectory(dir=args.out) as scratch:
+                    generate(plans.filter(pl.col("route") == 0).head(args.query_batch),
+                             8, Path(scratch), "warm", 0)
+                torch.cuda.synchronize()
+            for n in ATTEMPTS:
+                budget_folder = folder / str(n)
+                budget_folder.mkdir()
+                elapsed = perf_counter()
+                for i, (route, draws) in enumerate(zip(ROUTE_NAMES, _attempt_draws(n), strict=True)):
+                    part = plans.filter(pl.col("route") == i)
+                    if part.height:
+                        generate(part, draws, budget_folder, route, i)
+                torch.cuda.synchronize()
+                stats[str(n)] = perf_counter() - elapsed
+            panels[panel] = {"common_s": common, "decode_s": stats, "queries": len(queries),
+                             "active": plans["qid"].n_unique()}
+            outputs.extend(sorted(path for path in folder.rglob("*") if path.is_file()))
+            print(json.dumps({panel: panels[panel]}), flush=True)
+    finally:
+        for key in list(workspace):
+            if isinstance(key, tuple) and key[0] == "gws":
+                workspace.pop(key).close()
+    report = _freeze(inputs, args.out, DRAWN, outputs, panels=panels, checkpoint=checkpoint,
+                     cohort=receipt.file_digest(args.cohort / "cohort.json"),
+                     run=None if args.run is None else str(args.run), strict=args.run is not None or args.strict_control,
+                     permuted_spectra=args.permute, shared_dose=args.shared_dose, scope=scope.report())
+    receipt.write(args.out / "decode.json", report)
+
+
+def _raw_draws(inputs, root, meta, panel, n, qids):
+    if not len(qids):
+        return (np.empty((0, n, 0), np.uint8), np.empty((0, n), bool), np.empty((0, n), np.float32))
+    ids, done, scores = [], [], []
+    for name, draws in zip(ROUTE_NAMES, _attempt_draws(n), strict=True):
+        branch = f"{panel}/{n}/{name}_w0p00.npz"
+        with np.load(inputs.bind(root / branch, meta["outputs"][branch]), allow_pickle=False) as tape:
+            if not np.array_equal(tape["qids"], qids) or tape["done"].shape != (len(qids), draws):
+                raise ValueError("token tape changed its registered query ordering or budget")
+            ids.append(tape["ids"])
+            done.append(tape["done"])
+            scores.append(tape["score_cond"])
+    return (np.concatenate(a, axis=1) for a in (ids, done, scores))
+
+
+class _RouteTokenView:
+    """Index packed draws using their position within the native 512-attempt layout."""
+
+    def __init__(self, ids, indices):
+        self.ids = ids
+        self.indices = np.full(TOTAL_DRAWS, -1, dtype=np.intp)
+        self.indices[indices] = np.arange(len(indices))
+
+    def __getitem__(self, picked):
+        rows, columns = picked
+        local = self.indices[columns]
+        if (local < 0).any():
+            raise ValueError("chemistry requested an unsampled route position")
+        return self.ids[rows, local]
+
+
+def _rank_budget(qids, ids, done, scores, predicted, resolve, n):
+    if n == TOTAL_DRAWS:
+        return _rank_queries(qids, ids, done, scores, predicted, resolve)
+    native_offsets = np.r_[0, np.cumsum(ROUTE_DRAWS)[:-1]]
+    indices = np.concatenate([a + np.arange(m) for a, m in zip(native_offsets, _attempt_draws(n), strict=True)])
+    shape = (len(qids), TOTAL_DRAWS)
+    native_done, native_scores = np.zeros(shape, bool), np.full(shape, -np.inf, np.float32)
+    native_done[:, indices] = done
+    native_scores[:, indices] = scores
+    return _rank_queries(qids, _RouteTokenView(ids, indices), native_done, native_scores, predicted, resolve)
+
+
+def issue(args, scope):
+    ctx = mp.get_context("forkserver")
+    inputs = Inputs()
+    decode_stamp = _stage(inputs, args.decode, "decode.json", DRAWN)
+    pack = WriterPack(CLEAN / "roles-fit/pack")
+    summary, outputs = {}, []
+    with ProcessPoolExecutor(max_workers=grant(), mp_context=ctx) as pool:
+        resolver = DrawResolver(pack.vocab, pool)
+        for panel in PANELS:
+            def frame(name):
+                return _read_frame(inputs, args.decode, decode_stamp, f"{panel}/{name}.parquet")
+
+            roster, plans, donors = (frame(name) for name in ("queries", "prompts", "donors"))
+            qids = plans.filter(pl.col("route") == 0)["qid"].to_numpy()
+            prompts = [plans.filter(pl.col("route") == i) for i in range(len(ROUTE_NAMES))]
+            if any(not np.array_equal(table["qid"].to_numpy(), qids) for table in prompts):
+                raise ValueError("formula route query sets differ")
+            predicted = list(zip(*(table["formula"] for table in prompts), strict=True))
+            folder = args.out / panel
+            folder.mkdir()
+            donors.write_parquet(folder / "donors.parquet")
+            roster.write_parquet(folder / "queries.parquet")
+            budgets = {}
+            # Fresh per-budget chemistry timing includes the corresponding frontier; use the shared
+            # production key cache but avoid carrying in-process entries into a larger timed budget.
+            for n in ATTEMPTS:
+                start = perf_counter()
+                resolver.spellings.clear()
+                resolver.records.clear()
+                raw = _raw_draws(inputs, args.decode, decode_stamp, panel, n, qids)
+                offers, counts, _ = _rank_budget(qids, *raw, predicted, resolver, n)
+                chemistry = perf_counter() - start
+                timing = decode_stamp["panels"][panel]
+                budgets[str(n)] = {
+                    "ms": 1000 * (timing["common_s"] + timing["decode_s"][str(n)] + chemistry) / len(roster),
+                    "coverage": {str(k): int((counts["offered"] >= k).sum()) for k in BUDGETS},
+                    "completed": int(counts["complete"].sum()), "certified": int(counts["formula_valid_checked"].sum()),
+                }
+                offers.write_parquet(folder / f"offers-{n}.parquet")
+                counts.write_parquet(folder / f"counts-{n}.parquet")
+            summary[panel] = budgets
+            outputs.extend(sorted(folder.iterdir()))
+        resolver.publish_cache()
+    report = _freeze(inputs, args.out, ISSUED, outputs, panels=summary, checkpoint=decode_stamp["checkpoint"],
+                     cohort=decode_stamp["cohort"],
+                     strict=decode_stamp["strict"], run=decode_stamp["run"],
+                     permuted_spectra=decode_stamp["permuted_spectra"],
+                     shared_dose=decode_stamp["shared_dose"], scope=scope.report())
+    receipt.write(args.out / "issue.json", report)
+
+
+def _far_w1(inputs, labels, don):
+    from casmi.structure.graph import graph_cache
+    from scripts.specworld.np_denovo_donors import classify_pairs
+
+    pack = WriterPack(CLEAN / "roles-fit/pack")
+    truth = inputs.bind(Path("data") / W1_LEDGER, W1_SHA256)
+    drawings = pl.read_parquet(truth, columns=["qid", "truth_smiles"]).unique()
+    roles = labels.filter(cls="C3").join(drawings, on="qid", validate="1:1").join(don, on="qid", validate="1:1")
+    slots = np.asarray(roles["donor_owner"].to_list(), dtype=np.int32)
+    if slots.shape != (len(roles), EVAL_SLOTS) or len(roles) != labels.filter(cls="C3").height:
+        raise ValueError("the signed W1 C3 roster and donor prefix disagree")
+    row, slot = np.nonzero(slots >= 0)
+    mol = slots[row, slot]
+    unique, inverse = np.unique(mol, return_inverse=True)
+    start = pack.m_sp[unique]
+    spellings = [pack.vocab.decode(pack.sp_tok[pack.sp_off[s]:pack.sp_off[s + 1]]) for s in start]
+    graph = graph_cache()
+    smiles = pl.Series("smiles", roles["truth_smiles"].to_list() + spellings)
+    graphs = np.asarray(graph.rows(smiles, workers=min(4, grant())))
+    tag = classify_pairs(graphs[row], graphs[len(roles):][inverse], graph.columns())
+    near = np.zeros(len(roles), dtype=bool)
+    unknown = np.zeros_like(near)
+    np.logical_or.at(near, row, np.asarray(tag) == "near")
+    np.logical_or.at(unknown, row, np.asarray(tag) == "unresolved")
+    eligible = ~near & ~unknown
+    return (labels.join(roles.filter(pl.Series(eligible)).select("qid"), on="qid", how="semi"),
+            {"c3": len(roles), "near": int(near.sum()), "unresolved_without_near": int((unknown & ~near).sum()),
+             "empty_donor_prefix": int((slots < 0).all(axis=1).sum()), "slots": EVAL_SLOTS})
+
+
+def freeze_cohort(args, scope):
+    """Classify the historical blind prefix without reading any candidate hits."""
+    from scripts.specworld.evaluate_clean_writer import DECODE_FORMAT
+
+    inputs = Inputs()
+    labels, _, _ = archived_roles(Path("data").resolve(), "w1", inputs)
+    root = CLEAN / "outer-decode"
+    old = _open_json(inputs, root / "decode.json", BASELINE_DECODE_SHA)
+    if old["format"] != DECODE_FORMAT:
+        raise ValueError("archived donor tape has the wrong decoding format")
+    donors = _read_frame(inputs, root, old, "w1/donors.parquet").select("qid", "donor_owner")
+    selected, counts = _far_w1(inputs, labels, donors)
+    if selected.is_empty():
+        raise ValueError("no certified W1 far-only C3 queries")
+    w1 = selected.select(pl.col("qid", "bag_id").cast(pl.Int64)).sort("qid")
+    w1.write_parquet(args.out / "w1.parquet")
+    donors.join(w1.select("qid"), on="qid", how="semi").sort("qid").write_parquet(args.out / "donors.parquet")
+    files = [args.out / name for name in ("w1.parquet", "donors.parquet")]
+    stamp = _freeze(inputs, args.out, COHORT, files, counts=counts | {"eligible": len(w1)}, scope=scope.report())
+    receipt.write(args.out / "cohort.json", stamp)
+    print(json.dumps(stamp["counts"]), flush=True)
+
+
+def read(args, scope):
+    inputs = Inputs()
+    cohort, w1, _ = _cohort(inputs, args.cohort)
+    baseline, treatment = (_stage(inputs, root, "issue.json", ISSUED)
+                           for root in (args.baseline, args.treatment))
+    if treatment["run"] is None:
+        raise ValueError("treatment requires an independently qualified spectral fit")
+    stamp = receipt.file_digest(args.cohort / "cohort.json")
+    if not (baseline["cohort"] == treatment["cohort"] == stamp):
+        raise ValueError("the compared runs do not share the frozen far-only cohort")
+    report = {}
+    for panel in PANELS:
+        path = Path("data").resolve()
+        labels, _, _ = (archived_roles(path, panel, inputs) if panel == "w1" else clean_z_roles(path, inputs))
+        labels = labels.select(pl.col("qid", "bag_id").cast(pl.Int64), "truth_key", "family", "cls").sort("qid")
+        if panel == "w1":
+            labels = labels.join(w1, on=["qid", "bag_id"], how="semi")
+
+        def matches(root, stamp):
+            roster, donors = (_read_frame(inputs, root, stamp, f"{panel}/{table}.parquet")
+                              for table in ("queries", "donors"))
+            if not roster.sort("qid").equals(labels.select("qid", "bag_id")):
+                raise ValueError("blind roster did not retain every paired query")
+            return donors.sort("qid")
+
+        donors = matches(args.baseline, baseline)
+        if not donors.equals(matches(args.treatment, treatment)):
+            raise ValueError("paired arms used different donor prefixes")
+        slice_report = cohort["counts"] if panel == "w1" else None
+        if labels.is_empty():
+            raise ValueError("the certified no-near panel is empty")
+        truth = labels.select("qid", metric_key=pl.col("truth_key"))
+
+        def exact(root, stamp, n, k):
+            offers = _read_frame(inputs, root, stamp, f"{panel}/offers-{n}.parquet")
+            return (offers.filter(pl.col("source_rank") <= k)
+                    .select("qid", "metric_key", rank=pl.col("source_rank").cast(pl.UInt32))
+                    .join(truth, on=["qid", "metric_key"], how="semi"))
+
+        result = {}
+        for k, control_n in zip(BUDGETS, (128, 512), strict=True):
+            control = exact(args.baseline, baseline, control_n, k)
+            ms = baseline["panels"][panel][str(control_n)]["ms"]
+            same = exact(args.treatment, treatment, control_n, k)
+            eligible = [n for n in ATTEMPTS if treatment["panels"][panel][str(n)]["ms"] <= ms]
+            reads = {"matched_draws": (same, control_n)}
+            if eligible:
+                n = max(eligible)
+                reads["matched_ms"] = (exact(args.treatment, treatment, n, k), n)
+            for label, (variant, n) in reads.items():
+                metrics = paired_report(labels, variant, {"baseline": control},
+                                        rank_columns={"candidate": "rank", "baseline": "rank"},
+                                        draws=5000)["plain"]["metrics"]
+                result[f"{label}_k{k}"] = {
+                    "queries": len(labels), "baseline_hits": len(control), "variant_hits": len(variant),
+                    "baseline_attempts": control_n, "variant_attempts": n, "baseline_ms": ms,
+                    "variant_ms": treatment["panels"][panel][str(n)]["ms"], "metrics": metrics,
+                }
+            if not eligible:
+                result[f"matched_ms_k{k}"] = {"baseline_ms": ms, "matched": False}
+        report[panel] = {"cohort": slice_report, "exact_key_reach": result}
+    payload = {"report": report, "inputs": inputs.digests, "scope": scope.report()}
+    receipt.write(args.out / "report.json", payload)
+    print(json.dumps(report), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("cohort", "decode", "issue", "read"))
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--run", type=Path)
+    parser.add_argument("--decode", type=Path)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--treatment", type=Path)
+    parser.add_argument("--cohort", type=Path)
+    parser.add_argument("--query-batch", type=int, default=32)
+    parser.add_argument("--strict-control", action="store_true")
+    parser.add_argument("--permute", action="store_true")
+    parser.add_argument("--shared-dose", action="store_true")
+    args = parser.parse_args()
+    if not os.getenv("MLQ_JOB_ID") or args.query_batch < 1:
+        parser.error("requires an admitted mlq job and a positive query batch size")
+    for name in ("out", "run", "decode", "baseline", "treatment", "cohort"):
+        if (value := getattr(args, name)) is not None:
+            setattr(args, name, check_unsealed(value))
+    if (args.permute or args.shared_dose) and args.run is None:
+        parser.error("permutation and shared-dose reads require a fitted natural-product Writer")
+    if (args.mode in {"decode", "read"} and args.cohort is None
+            or args.mode == "issue" and args.decode is None
+            or args.mode == "read" and (args.baseline is None or args.treatment is None)):
+        parser.error("decode and read need the signed cohort, issue needs a signed decode, and read needs both issued arms")
+    args.out.mkdir(parents=True, exist_ok=False)
+    with usage.Scope(whole=True) as scope:
+        {"cohort": freeze_cohort, "decode": decode, "issue": issue, "read": read}[args.mode](args, scope)
+
+
+if __name__ == "__main__":
+    main()

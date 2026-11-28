@@ -30,7 +30,7 @@ from casmi.aligned.pack import PEAKS, PEAKS_LOSSLESS, STRUCTURES, Acquired, Writ
 from casmi.aligned.score import Candidates, ListReader, _cuda, plan
 from casmi.aligned.wdata import fill_analog_slots, hypothesis_rows
 from casmi.aligned.writer import c_feat_dim, context_fields, context_len, evidence_fields
-from casmi.chem import ELEMENT_MASSES
+from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES
 from casmi.cuda_graph import compiled
 from casmi.denovo.fast_decode import GuidedDecodeWorkspace
 from casmi.device import cuda_autocast, inference_autocast_dtype
@@ -141,7 +141,8 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
                  spectra: list[np.ndarray], ws_list: list[float], draws: int, width: int, q_batch: int,
                  out_dir: Path, panel_name: str, ws_cache: dict, *,
                  an_store: AnalogStore | None = None, an_list: list[tuple[np.ndarray, np.ndarray]] | None = None,
-                 prior_on_w0: bool = False, seed: int = 0, grouped_cross: bool = False) -> dict:
+                 prior_on_w0: bool = False, seed: int = 0, grouped_cross: bool = False,
+                 strict_smiles: bool = False, posterior: torch.Tensor | None = None) -> dict:
     device = next(model.parameters()).device
     dtype = inference_autocast_dtype(device, fp32=False)
     has_ctx = model.config.context > 0
@@ -150,6 +151,7 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
         encode_cond = ws_cache.setdefault("encode_cond", compiled(model.encode, variants=8, fullgraph=True, dynamic=None))
     counts = torch.as_tensor(formula, device=device)
     heavy = model.heavy(counts)
+    hydrogens = counts[:, ELEMENT_INDEX["H"]] if strict_smiles else None
     rounds = -(-draws // width)
     actual_draws = rounds * width
     n = len(qids)
@@ -181,6 +183,10 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
                 ctx_mask_all.append(cmk.clone())
             else:
                 mc, mkc = encode_cond(counts[part], **ev_t)
+            if posterior is not None:
+                extra = model.posterior_memory(posterior[part]).to(mc.dtype)
+                mc = torch.cat((mc, extra), dim=1)
+                mkc = torch.cat((mkc, torch.ones_like(extra[..., 0], dtype=torch.bool)), dim=1)
             mp, mkp = encode_prior(counts[part])
         mem_cond_all.append(mc.clone())
         mask_cond_all.append(mkc.clone())
@@ -194,7 +200,8 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
     ctx_mask = torch.cat(ctx_mask_all, 0) if has_ctx else None
     enc_s = time.monotonic() - t0
 
-    stats = {"panel": panel_name, "queries": n, "draws": actual_draws, "q_batch": q_batch, "encode_s": enc_s, "arms": {}}
+    stats = {"panel": panel_name, "queries": n, "draws": actual_draws, "q_batch": q_batch,
+             "strict_smiles": strict_smiles, "encode_s": enc_s, "arms": {}}
     for w in ws_list:
         tw = time.monotonic()
         tag = f"{panel_name}_w{w:.2f}".replace(".", "p")
@@ -203,7 +210,7 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
             stats["arms"][tag] = {"skipped": True}
             continue
         use_prior = bool(w != 0.0 or prior_on_w0)
-        ws_key = ("gws", q_batch, width, use_prior, has_ctx, grouped_cross)
+        ws_key = ("gws", q_batch, width, use_prior, has_ctx, grouped_cross, strict_smiles)
         gws: GuidedDecodeWorkspace | None = ws_cache.get(ws_key)
         ids_out = np.empty((n, actual_draws, L), dtype=np.uint8)
         sc_out = np.empty((n, actual_draws), dtype=np.float32)
@@ -236,13 +243,15 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
                     model, vocab, mc_b, mkc_b, mp_b, mkp_b, model.token_atoms,
                     width=width, length=L, guidance=w, temperature=1.0, graph_chunk=CHUNK,
                     ctx_mem=cm_b, ctx_mask=cmk_b, use_prior=use_prior, compact_cross=(q_batch > 1),
-                    grouped_cross=(grouped_cross and q_batch > 1),
+                    grouped_cross=(grouped_cross and q_batch > 1), strict_smiles=strict_smiles,
                 )
                 gws.rng.manual_seed(seed)
                 ws_cache[ws_key] = gws
             else:
                 gws.update_memory(mc_b, mkc_b, mp_b, mkp_b, cm_b, cmk_b)
-            ids_b, sc_b, sp_b, dn_b = gws.sample_rounds(hv_b, rounds)
+            ids_b, sc_b, sp_b, dn_b = gws.sample_rounds(
+                hv_b, rounds, hydrogens=hydrogens[idx] if strict_smiles else None,
+            )
             if q_batch == 1:
                 ids_out[a] = ids_b.numpy()
                 sc_out[a] = sc_b.numpy()
