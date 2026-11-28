@@ -44,3 +44,33 @@ def test_formula_grouping_stably_orders_heavy_atoms_and_restores_qids():
     order = _formula_size_order(rows)
     np.testing.assert_array_equal(order, [3, 1, 2, 4, 0])
     np.testing.assert_array_equal(qids[order][np.argsort(order)], qids)
+
+
+def test_cohort_batching_preserves_exact_offers_and_counts():
+    import polars as pl
+
+    from scripts.specworld.evaluate_np_denovo import ROUTE_DRAWS, _issue_batch
+
+    qids = np.array([23, 36, 99])
+    formulas = [("CH4", "C2H6", "C3H8")] * len(qids)
+    routes = []
+    for route, draws in enumerate(ROUTE_DRAWS):
+        ids = np.zeros((len(qids), draws, 2), np.uint8)
+        ids[:, :, 0] = route
+        ids[:, :, 1] = np.arange(draws) % 63
+        done = np.ones(ids.shape[:2], bool)
+        scores = np.broadcast_to(-np.arange(draws, dtype=np.float32), done.shape)
+        routes.append((ids, done, scores))
+
+    def resolve(tokens):
+        return [(f"key-{r}-{n}", "C", formulas[0][r]) for r, n in tokens]
+
+    full = _issue_batch(qids, formulas, routes, resolve)
+    split = [
+        _issue_batch(qids[rows], [formulas[i] for i in rows],
+                     [tuple(column[rows] for column in route) for route in routes], resolve)
+        for rows in ([1], [2, 0])
+    ]
+    for (offers, counts, _), parts in zip(full, zip(*split, strict=True), strict=True):
+        assert offers.equals(pl.concat([part[0] for part in parts]).sort("qid", "source_rank"))
+        assert counts.equals(pl.concat([part[1] for part in parts]).sort("qid"))

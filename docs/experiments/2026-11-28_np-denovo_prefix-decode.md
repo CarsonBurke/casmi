@@ -3,7 +3,7 @@ date: 2026-11-28
 line: np-denovo
 arm: prefix-decode
 status: completed
-result: Width 32 ran 2.31× faster than width 8 in ABBA. Grouped clean V5 sealed both W1 C3 (410) and z_np (204) blind controls in 21m00s from launch, with 168s decode and 1,082s CPU issuance.
+result: "Grouped clean draw and blind issuance completed in 21m00s on W1 far C3 (410) and z_np (204). Cached chemistry replay preserved all 20 outputs byte for byte in 96.34 s admitted and 11m55s from launch."
 topics: writer, generation, speed, eval-protocol
 scratch: data/tmp/np_denovo_20261128
 ---
@@ -157,3 +157,67 @@ moving formula rejection before expensive metric-key normalization.
 Panel archive reads were 0.051 and 0.042 s. The released artifacts are
 the [decode receipt](../../data/tmp/np_denovo_20261128/clean-decode-grouped/decode.json)
 and [issue receipt](../../data/tmp/np_denovo_20261128/issue-clean-grouped/issue.json).
+
+## 2026-11-28 · Streaming issuance prediction
+
+The repository search for `metric-key` found the shared cache read in
+[makefast-eval](2026-11-28_makefast-eval_c2-identity.md). The live
+evaluator uses the same digest-verified cache. Exact formula and
+canonical output still need one parse per distinct frontier spelling.
+For the combined run, routes 1 and 2 decode first. A query batch becomes
+eligible for exact chemistry as soon as route 0 produces its tape.
+Each route keeps its own seed, draw positions, groups and prefix accounting.
+
+On the frozen grouped clean decode, predict identical offer and count
+tables at all four budgets. With the original issuance's keys in the
+shared store, predict at least 95% key hits and less than 180 s
+CPU-admitted wall with four CPUs. The lower bound is parsing and
+canonicalizing the unique frontier spellings once, reading the cached
+keys and writing the eight pairs of offer/count tables. Old-issued
+totals bound the frontier work above at 136,019 draw certifications.
+Forecast at most 0.2 CPU-hours, 3.1 GiB anonymous plus file pages on
+the cached replay, with a 4.5 GiB cap.
+
+On the first plateau-qualified treatment, predict less than 1,500 s
+admitted wall for the combined stage with four CPUs. Four workers
+share the grant with the decode process, then use it for the exact
+chemistry tail. GPU time has to cover 313,856 requested draws with shared
+encodings and KV, projected at up to 180 s. The clean cold chemistry
+comparison took 3,649 CPU-s (1.01 CPU-hours). The treatment may incur
+similar cold misses, with the z_np chemistry mix the largest uncertainty.
+The working-set floor is the live decoder (2.32 GiB measured anonymous
+in the clean run), resident chemistry workers (about 1.8 GiB above the
+coordinator), and about 70 MiB of immutable token tapes. Forecast
+5.0 GiB anonymous and up to 8.4 GiB VRAM for the posterior-conditioned
+decode. The first combined reservation is 6.5 GiB host and 9 GiB VRAM.
+Report scoped peaks, decode wall, chemistry work, and drain separately.
+The paired per-query time continues to charge the sum of prepare,
+decode and the successive exact frontiers. It gives no per-prefix credit
+for concurrent work on different query batches.
+
+Release the live MLQ VRAM declaration when the decoder returns and
+PyTorch has no reserved pages. The daemon still charges any driver
+context it measures. This leaves CPU admission in force for chemistry.
+The archived serial control remains the reference for the first
+matched-draw read. Match per-query time only when both issue receipts
+use the same pipeline, and record the cache hit rates beside the costs.
+
+## 2026-11-28 · Warm replay of the frozen clean tape
+
+In CPU job 29551, all 20 signed outputs matched the first issuance
+byte for byte, including every offer and count table at all four budgets.
+Exact issuance took 88.36 s (W1 53.36 s, z_np 34.76 s), compared with
+1,081.95 s admitted for the clean original job. The replay used
+135.59 CPU-s and peaked at 2.90 GiB anonymous. Admission took 618.41 s,
+the full attempt 96.34 s, and launch to receipt plus exit 714.75 s
+(11m55s). The shared store served 96,423 of 116,366 distinct per-panel
+lookup spellings (82.86%, below the predicted 95%). This compares a
+warm replay and the original issuance of the same draws. Fresh NP
+generation can still incur cold chemistry. Parallel GPU/CPU stage
+walls remain to be measured on the first plateau-qualified read.
+
+The 11 focused tests passed in 7.20 s (10 s admitted) in job 29550.
+They cover exact rank invariance to batch order and size, cached versus
+uncached key/formula/canonical output, cache generation checks, and
+unmodified clean ranking.
+[Replay receipt](../../data/tmp/np_denovo_20261128/issue-clean-cached/issue.json)
