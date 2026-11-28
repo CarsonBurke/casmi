@@ -4110,6 +4110,41 @@ score and query tapes, produced by `python -m scripts.stage2_v6.diagnostics`.
 
 ### SpecWorld whole-graph generator
 
+`data/tmp/specworld_gen_v2_20261127/` holds the signed oracle-latent gate.
+`profile/profile.json` and `fit/{train.json,autoencoder.pt}` record the profile and
+selected 8.2 MiB checkpoint on 236,660 fit owners and 967 selection keys.
+`decode/` holds about 49 MiB of compact real-slot logits and the GPU timing
+receipt, bound to the checkpoint. `gate/{gate.json,held.parquet}` holds 3,740
+signed held owners including 2,773 locked keys, with stratified reconstruction,
+coverage and latency. The builder is `scripts.specworld.train_graph_autoencoder`.
+The flow baseline verifies `gate.json` before caching the frozen encoder outputs.
+[Gate 1 experiment](experiments/2026-11-27_specworld_gen-v2-gate1.md)
+
+`latents/` in the same root holds roughly 363 MiB of packed FP16 latents, atom
+elements and owner offsets, keyed by the signed 240,400-owner graph row order.
+`scripts.specworld.flow_latent_cache` binds the exact passed gate and frozen
+autoencoder SHA-256. The flow teacher, student and development reader mmap
+these arrays. `flow-role-audit.json` binds the measured K32 donor filter and
+the internal held-copy exclusion. [Flow experiment](experiments/2026-11-27_specworld_gen-v2-flow.md)
+
+`teacher/` and `student/` contain the 27.3 MiB selected field-plus-trunk
+checkpoints and their fit receipts. `scripts.specworld.train_latent_flow` uses
+the frozen latent cache and `scripts.specworld.flow_data` to verify measured
+query/donor roles. `dev-decode-bound/` contains the signed compact five-arm
+logit tape (693 MB), and `dev-read/` contains the query/draw ledgers, development
+receipt and topology diagnostic (under 180 KiB). The rows cover 768 locked
+owners and 49,920 attempts, matched across conditions. The builders are
+`scripts.specworld.evaluate_latent_flow` and the retained
+`diagnose_flow_topology.py` in this scratch root.
+
+`flow-role-audit.json` (30 KiB) binds the 236,586 gradient owner IDs, 3,740 held
+metric keys, 24,303 held copy roots, V4 measured donor roles, and archived K32
+inputs for `scripts.specworld.flow_data`. It records nomination coverage and
+B32 collation timing on the gradient, selection and locked roles. Flow training
+and development consume those roles directly from the signed arrays and the
+existing archive. Job 28232 generated the audit without a new index or peak
+store. [Flow experiment](experiments/2026-11-27_specworld_gen-v2-flow.md)
+
 `data/tmp/specworld_generator_20261127/` holds the signed V4 generator assay.
 `profile/profile.json` is the warm 5090 update profile (about 30 KiB).
 `fit/{generator.pt,train.json}` holds the first phase's 19 MiB selected EMA and
