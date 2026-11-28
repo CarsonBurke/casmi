@@ -58,12 +58,12 @@ def summary(rows, score, *, normalize):
     }
 
 
-def read(root):
+def read(root, checkpoint=CHECKPOINT):
     manifest = check_unsealed(root / "report.json")
     release = json.loads(manifest.read_text())
     if (release["format"] != "casmi-specworld-physics-v6-held"
-            or release["checkpoint"]["sha256"] != CHECKPOINT):
-        raise ValueError("the diagnostic requires the sealed pass-11-equivalent replay")
+            or release["checkpoint"]["sha256"] != checkpoint):
+        raise ValueError("the diagnostic requires the requested sealed replay")
     outputs = {}
     for panel in PANELS:
         candidate, query = (require_digest(check_unsealed(root / name), release["outputs"][name])
@@ -95,12 +95,13 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--replay", type=Path, required=True)
     cli.add_argument("--out", type=Path, required=True)
+    cli.add_argument("--checkpoint", type=str, default=CHECKPOINT)
     args = cli.parse_args()
     out = check_unsealed(args.out)
     if out.exists():
         raise FileExistsError(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    receipt.write(out, read(check_unsealed(args.replay)))
+    receipt.write(out, read(check_unsealed(args.replay), args.checkpoint))
 
 
 if __name__ == "__main__":
