@@ -188,3 +188,19 @@ Failure locus: implementation. The current representation still issues
 tokens sequentially and shares the native spelling and length support.
 The admission and grammar checks establish trainable and issuable
 inputs. This attempt needs a plateau-qualified reach and timing read.
+
+### 2026-11-28: group autoregressive decode and share blind budget prefixes
+
+The timed native Writer V5 control now encodes each formula route once
+and measures 64/128/256/512 from successive GPU and chemistry prefixes.
+Interleaved width 32 was 2.31× faster than width eight at the same
+8,192 sampled draws. Heavy-count grouping cuts observed lockstep
+replay work in the archived W1 routes by 41.8–43.4%, with a smaller cut
+on the complete z_np route. Its separate wall contrast changed sign
+by ABBA order. The width-32 grouped clean comparison reached a blind
+issuance receipt in 21m00s from launch, dominated by exact key
+certification. [Speed and custody record](../experiments/2026-11-28_np-denovo_prefix-decode.md)
+
+Failure locus: implementation and resource scheduling. The larger draw
+batch fixes repeated autoregressive work at measured cost, while the
+true-key join and NP treatment comparison are still sealed.

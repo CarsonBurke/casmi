@@ -3,7 +3,7 @@ date: 2026-11-28
 line: np-denovo
 arm: prior-dose
 status: running
-result: unknown
+result: Matched 12M/36M priors finished in 18m31s NP and 20m04s measured-owner. Spectral profile passed at 89.2 ms/update and 87.0% warm GPU activity in 11m48s launch-to-receipt.
 topics: writer, np-chemistry, generation, c3-absent-truth, analogs, training-recipe, eval-protocol
 scratch: data/tmp/np_denovo_20261128
 ---
@@ -294,3 +294,29 @@ peak, and 8.75 GiB VRAM for the 7.7 GiB process peak. The floor is the
 same 128 full-shape updates, same held read and one capture per shape.
 Predict 20–40s of replay, 4–8s held, and 12–85s combined custody,
 loader startup and warm capture, with a four-minute cap.
+
+Job 29489 passed the warm spectral profile. Queue was 641.9s and admitted
+execution 66.0s, 707.9s launch-to-receipt. Custody took 5.99s, warm cache
+capture 28.35s, loader startup 7.56s, replay 11.42s and held scoring 2.37s.
+Loader waits inside replay summed to 0.63s. The run reached 89.20 ms/update
+at 87.0% warm GPU busy (34 samples), projecting 85.6s for the same 960-step
+full pass. Launch-to-result includes setup and teardown. Peak anonymous
+host memory was 4.81 GiB and process VRAM was 7.7 GiB. For the first
+two-pass tranche, job 29522 declares four CPUs, 6.5 GiB host and 8 GiB
+device. At the warm projection, the update floor is about 171 GPU-s.
+The suite controller reattached to that queued job after correcting its
+submission-log argument collision and kept the already submitted fit.
+[Spectral profile](../../data/tmp/np_denovo_20261128/spectral-profile-loader/profile.json)
+
+### 2026-11-28 · First full measured passes
+
+Job 29522 finished two complete zero-dose spectral passes in 519.8s
+launch-to-receipt. It waited 313.9s and ran 206.0s after admission. In
+the trainer, custody took 6.48s, capture 24.44s, loader startup 5.92s,
+updates 147.21s and held reads 7.69s. The two full 960-step passes took
+70.83s and 76.38s, including 1.79s of total loader waits. Warm activity
+was 95.8% and warm wall was 76.67 ms/update. Process peaks were 7.7 GiB
+VRAM and 4.7 GiB anon. Held NLL improved from 0.2164 to 0.1421 across
+the two reads. This qualifies the execution path and continues the
+fit while held NLL improves.
+[First fit tranche](../../data/tmp/np_denovo_20261128/fit-zero/fit.json)

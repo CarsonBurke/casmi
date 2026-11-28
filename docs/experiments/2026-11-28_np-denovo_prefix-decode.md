@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: np-denovo
 arm: prefix-decode
-status: running
-result: unknown
+status: completed
+result: Width 32 ran 2.31× faster than width 8 in ABBA. Grouped clean V5 sealed both W1 C3 (410) and z_np (204) blind controls in 21m00s from launch, with 168s decode and 1,082s CPU issuance.
 topics: writer, generation, speed, eval-protocol
 scratch: data/tmp/np_denovo_20261128
 ---
@@ -100,3 +100,60 @@ draws/s before sorting and heavier z_np profiles. Use 3.25 GiB host
 and 5.25 GiB VRAM above the observed 2.5/4.7 GiB peaks, four CPUs,
 and an eight-minute cap. CPU issuance uses the separately registered
 successive-prefix exact frontier.
+
+Job 29481 waited 0.032 s and completed the full grouped-width decode in
+167.925 s. Prepare/max-decode wall was 12.72/69.87 s on W1 and
+1.28/44.56 s on z_np. The grouped/native width-32 ABBA read took
+3.77/4.16/4.13/5.75 s per 8,192 warm draws. The grouping comparisons
+change sign by order, so the timing evidence for grouping alone remains
+inconclusive. Peak anonymous host usage was 2.3 GiB and process VRAM
+was 5.2 GiB. The signed decode artifact covers all 410 W1 C3 queries
+and all 204 z_np queries (203 with active routes). Width-32 charging for
+the 64/128/256/512 requested prefix sizes is 128/160/256/512 attempts.
+
+CPU issuance 29494 waited 9.367 s. W1’s first three frontiers reached
+disk at around 98, 186 and 305 s from CPU admission. The next frontier
+and the unopened z_np frontiers can push the attempt into its original
+720 s scope limit. Extend the same live attempt to 900 s, preserving
+issued work and keeping the launch-to-result ceiling at 1,800 s.
+At the decision read, anonymous memory peaked around 2.99 GiB and
+cgroup memory-full pressure averaged 0.11% over 60 seconds.
+
+W1 completed in 439.99 cumulative chemistry seconds, with incremental
+frontiers at 97.82, 88.34, 118.87 and 134.97 s. At 572 s from CPU
+admission, the first z_np frontier had spent at least 128 s and was
+still active. A z_np phase of four frontiers at these measured costs
+can exceed the 900 s total issuance cap. Raise the same attempt to
+1,260 s. Decode plus issuance queue and the revised cap total less
+than 1,438 s from this launch. Chemistry keeps the same signed input
+and exact frontier policy.
+
+## 2026-11-28 · Blind release and elapsed wall
+
+CPU job 29494 succeeded. Scoped wall was 1,081.953 s, CPU work
+3,649.72 s across the four granted CPUs, and peak anonymous host
+usage 3.02 GiB under the 3.25 GiB cap. The total from submitting GPU
+job 29481 to publishing the issue receipt and exiting CPU job 29494
+was **1,259.938 s (21m00s)**. It includes 0.032 s initial GPU queue,
+167.925 s GPU decode with the width-32 grouping profile, 0.661 s
+handoff, 9.367 s CPU queue, and the full issuance and cache publish.
+This was the grouped clean blind iteration. The earlier abandoned
+width-eight attempt and separate width profile had their own
+admission and timing results above.
+
+| Panel | Raw prefix | Prepare s | Decode s | Cumulative chemistry s | Total ms/query | K16/K48 offer coverage |
+|---|---:|---:|---:|---:|---:|---:|
+| W1 C3 | 128 | 12.72 | 23.14 | 186.15 | 541.5 | 408/269 of 410 |
+| W1 C3 | 512 | 12.72 | 69.87 | 439.99 | 1,274.6 | 409/408 of 410 |
+| z_np | 128 | 1.28 | 14.63 | 263.92 | 1,371.7 | 200/159 of 204 |
+| z_np | 512 | 1.28 | 44.56 | 634.64 | 3,335.7 | 203/202 of 204 |
+
+The offer coverage columns count queries with enough distinct eligible
+keys. Truth keys remained sealed, so there is no reach or treatment
+result here. Exact certification and normalization dominate the current
+clean wall. At the largest W1 prefix, 80,883 of 100,320 checked draws
+matched their route formula, which bounds a possible savings from
+moving formula rejection before expensive metric-key normalization.
+Panel archive reads were 0.051 and 0.042 s. The released artifacts are
+the [decode receipt](../../data/tmp/np_denovo_20261128/clean-decode-grouped/decode.json)
+and [issue receipt](../../data/tmp/np_denovo_20261128/issue-clean-grouped/issue.json).

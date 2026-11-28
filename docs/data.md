@@ -5163,3 +5163,16 @@ live target tokens, the 388 MiB resumable state and the small signed
 `prior.json` receipts. `scripts.specworld.pretrain_np_denovo` produces
 them. The spectral trainer verifies the training-role and dose digests
 before loading decoder parameters.
+
+`data/tmp/np_denovo_20261128/spectral-profile-loader/profile.json`
+records the qualified warm spectral replay, separated from worker startup,
+capture and held scoring. `width-profile/profile.json` binds the
+interleaved width timing. `clean-decode-grouped/` (52 MiB) contains the
+clean four-budget baseline as one maximal draw tape per panel and formula
+route. `scripts.specworld.evaluate_np_denovo` writes these receipts and
+reuses their nested prefixes during blind exact-key issuance.
+
+`data/tmp/np_denovo_20261128/issue-clean-grouped/` (3.2M) contains the blind
+exact-key offers, counts and cumulative chemistry timing for all four
+nested budgets on the 410 W1 and 204 z_np queries. The evaluator
+verifies the exact-key tape before its paired truth join.
