@@ -44,7 +44,7 @@ def direct_k64(out, alpha):
     (out / "direct-fixed.json").write_text(json.dumps(report, indent=2) + "\n")
 
 
-def score(prep, encoded, calibration, laws, out):
+def score(prep, encoded, calibration, laws, out, *, max_perm=.095, include_direct=True):
     out.mkdir(parents=True, exist_ok=True)
     inputs = Inputs()
     logged = json.loads(inputs.bind(encoded / "encode.json").read_text())
@@ -54,10 +54,11 @@ def score(prep, encoded, calibration, laws, out):
     report = fixed(prep, weights, index, out)
     rho = report["rho"]["expanded"]
     perm = report["mrr"][ACQUISITIONS[1]]["expanded"]
-    report["pure_gate"] = perm <= .095 and rho is not None and rho <= .12
+    report["pure_gate"] = perm <= max_perm and rho is not None and rho <= .12
+    report["gate_thresholds"] = {"archive_perm_mrr": max_perm, "matched_rho": .12}
     (out / "fixed.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({"spectrum_only": {k: report[k] for k in ("mrr", "rho", "pure_gate")}}), flush=True)
-    result = source_evaluate(calibration, laws, prep, encoded, out)
+    result = source_evaluate(calibration, laws, prep, encoded, out, include_direct=include_direct)
     if "direct_coef" in result:
         direct_k64(out, result["direct_coef"])
 
@@ -65,6 +66,8 @@ def score(prep, encoded, calibration, laws, out):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=("encode", "score"))
+    parser.add_argument("--max-perm", type=float, default=.095)
+    parser.add_argument("--source-only", action="store_true", help="omit the optional additive analog channel")
     for k in ("prep", "calibration", "checkpoint", "out"):
         parser.add_argument("--" + k, required=k != "checkpoint", type=lambda s: check_unsealed(Path(s)))
     args = parser.parse_args()
@@ -80,4 +83,5 @@ if __name__ == "__main__":
         encode(args.prep, args.checkpoint, args.out / "encoded")
         encode(args.calibration, args.checkpoint, args.out / "laws")
     else:
-        score(args.prep, args.out / "encoded", args.calibration, args.out / "laws", args.out / "eval")
+        score(args.prep, args.out / "encoded", args.calibration, args.out / "laws", args.out / "eval",
+              max_perm=args.max_perm, include_direct=not args.source_only)

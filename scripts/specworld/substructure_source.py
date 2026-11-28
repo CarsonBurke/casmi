@@ -316,7 +316,7 @@ def scoring_rows(catalogue, tape, index, weights, feature, beta, *, direct=None)
     return pl.DataFrame(output)
 
 
-def evaluate(calibration, laws, held, encoded, out):
+def evaluate(calibration, laws, held, encoded, out, *, include_direct=True):
     started = time.perf_counter()
     inputs = Inputs()
     manifest = json.loads(inputs.bind(calibration / "prep.json").read_text())
@@ -346,7 +346,7 @@ def evaluate(calibration, laws, held, encoded, out):
     tape, index, weights = lookup_queries(held, encoded)
     analog_path = calibration / "direct.npy"
     direct = None
-    if outputs is not None and "direct.npy" in outputs:
+    if include_direct and outputs is not None and "direct.npy" in outputs:
         from scripts.neuralms.evaluate import open_panel
         from scripts.specworld.analog_stage1 import HeldAnalogs
         from scripts.specworld.evaluate_stage1 import DATA, load_roster
