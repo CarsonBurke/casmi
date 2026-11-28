@@ -172,3 +172,47 @@ controls for every owner. The analytic per-owner cost now starts
 with one binary search and visits only the nearby controls.
 Compare against the full lexicographic reference on equal masses,
 equal distances and fully vetoed fixture groups.
+
+### Combined fold-0 adapter check
+
+Read the producer's `packed/fold-0` once all three source bits have
+been sealed there. Prepare the first 64 owners in two 32-owner
+development tiles. This checks the shared offsets, one exact truth per
+owner, novel Writer drawing cache ingress, and coexistence of source
+flags on deduplicated keys. Use this combined partition in place of
+a separate Writer-only preparation. The CPU floor is one signed fold
+validation plus one cached acquisition/edit projection per live donor
+lane. Estimate 25–105 CPU-s and 2–4 GiB anon with a 6 GiB cap, four
+granted CPUs and 180 s admitted wall. This is a packing check with no
+scoring or model updates.
+
+Replay the two combined tiles through the compiled catalogue, Writer
+and edit mining quotas. Use 128 timed zero-LR calls followed by eight
+weight-decay-free debug updates. Require finite model and EMA tensors,
+and require both to change. The work floor is one compiled score and
+one listwise backward per update over the packed slate. Expect 0.2–1.2
+GPU-s warmed and 15–85 s for first-use compilation and capture. Use
+4 GiB scope host, 5 GiB mlq host, 2.5 GiB device, four CPU slots and
+150 s admitted wall. Record zero full V4 epochs and no quality read.
+
+CPU job 29352 prepared 256 catalogue-only owners on the exact
+same-formula shelf, in 75.62 scoped CPU-s and 1.91 GiB peak anon.
+The tiles contain 10,228 candidates, 9,819 measured donor lanes
+and 145,845 donor anchors. Their allocated width is 41 and neither
+tile exceeded the native graph admission limits.
+
+CPU job 29360 prepared the combined fold-0 development tiles in
+26.34 scoped CPU-s and 1.89 GiB peak anon. The 64 owners each
+have exactly one truth and share 3,001 distinct negative rows.
+The catalogue, Writer and edit bits occur on 2,514, 313 and 192
+rows respectively, including overlaps. Four donor pairs lack
+native geometry and remain absent. The packed candidate width is
+52 and each tile occupies 8.23 MB. The replay records per-pool
+mining counts before exact-key deduplication to verify that each
+quota was exercised. GPU jobs 29353 and 29364 await shared CPU
+admission. Reduce the small debug job's grant to two CPUs using
+the observed prior capture footprint. The resource ceiling and
+model work are unchanged.
+
+[Catalogue-width geometry](../../data/tmp/specreader_analog_20261128/fold0-shared-catalogue-debug/manifest.json) ·
+[Three-source geometry](../../data/tmp/specreader_analog_20261128/fold0-three-source-debug/manifest.json).
