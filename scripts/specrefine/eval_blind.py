@@ -425,9 +425,12 @@ def report(args):
     if len(gate) != 4:
         raise ValueError("the promotion gate requires both raw budgets on W1 disjoint and NP500")
     out["recall_and_unique_gate"] = all(gate)
-    out["writer_gated_mrr"], out["present_displacement_gate"] = w1_gated(args)
+    if args.prefix_only:
+        out["writer_gated_mrr"], out["present_displacement_gate"] = None, None
+    else:
+        out["writer_gated_mrr"], out["present_displacement_gate"] = w1_gated(args)
     out["portfolio_48_raw"] = portfolio_read(args)
-    out["promote"] = out["recall_and_unique_gate"] and out["present_displacement_gate"]
+    out["promote"] = out["recall_and_unique_gate"] and out["present_displacement_gate"] is True
     receipt.write(args.out / "paired_prefix.json", out)
     print(json.dumps(out, indent=2), flush=True)
 
@@ -442,6 +445,7 @@ def main():
     ap.add_argument("--panels", choices=("w1", "np500", "z_np"), nargs="+", default=("w1", "np500", "z_np"))
     ap.add_argument("--q-batch", type=int, default=32)
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--prefix-only", action="store_true", help="report recall and portfolio, leaving displacement unset")
     args = ap.parse_args()
     if args.stage == "w1-draw":
         draw_w1(args)
