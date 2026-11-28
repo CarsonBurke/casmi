@@ -45,3 +45,27 @@ spellings and 120–520 wall seconds on four CPUs. Expect 1.4–2.4 GiB
 anonymous including four chemistry workers. Reserve four CPUs,
 3.25 GiB host, zero VRAM and a 12-minute attempt cap. Report queue wait,
 decode, issuance and launch-to-blind-output wall time separately.
+
+## 2026-11-28 · Test grouped width under shared GPU load
+
+Job 29438 waited 367.3 s. Warming the first width-eight graph took
+3.1 s. The first 128 W1 queries for its 320-draw route took 138.9 s,
+versus 41.7 s in the previous width-eight run. At inspection the card
+reported 99% busy. A process sample attributed 14% SM activity to the
+decode and 56% and 28% to two concurrent processes. Width-eight replay
+could not meet the 30-minute read under that load. Cancelled before a
+complete route. Preserved the stage log and physical prompt maps.
+
+Measure warm width 8 and 32 in ABBA order on 128 evenly spaced native
+W1 prompts, four query batches of 32, and 64 draws per prompt for each
+of four legs. Per budget, bill an entire last draw block and use just
+the requested prefix of its outputs. Formula hypotheses, grammar and
+generation policy are common. Profile both widths in one scope and reuse
+each capture across adjacent legs. Report each leg's preparation, capture
+and warm sampling times. Floor: 32,768 requested draws plus the warm
+capture reads. Under the observed contention, width eight projects ~28
+s per leg and width 32 projects 12–22 s. Expect 100–200 s total plus
+cold width-32 capture. A width-32 self-KV buffer adds about 1.90 GiB
+over the observed width-eight 3.41 GiB process peak. The loop closes
+the old-width workspace before opening another. Reserve 3.5 GiB host,
+6.25 GiB VRAM, four CPUs and a 6-minute attempt cap.

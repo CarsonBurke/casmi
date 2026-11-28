@@ -171,9 +171,11 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
     hydrogens = counts[:, ELEMENT_INDEX["H"]] if strict_smiles else None
     rounds = -(-draws // width)
     actual_draws = rounds * width
-    if prefix_draws and (tuple(sorted(set(prefix_draws))) != prefix_draws or prefix_draws[-1] != actual_draws
-                         or any(n <= 0 or n % width for n in prefix_draws)):
-        raise ValueError("timed prefixes must be increasing complete draw blocks covering the archive")
+    if prefix_draws and (tuple(sorted(set(prefix_draws))) != prefix_draws
+                         or prefix_draws[0] <= 0 or prefix_draws[-1] != draws):
+        raise ValueError("timed prefixes must be increasing and cover the requested archive")
+    prefix_blocks = tuple(-(-n // width) * width for n in prefix_draws)
+    stops = tuple(sorted(set(prefix_blocks)))
     n = len(qids)
     L = model.config.max_len
     fields = evidence_fields(model.config)
@@ -239,7 +241,7 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
         sc_out = np.empty((n, actual_draws), dtype=np.float32)
         sp_out = np.empty((n, actual_draws), dtype=np.float32)
         done_out = np.empty((n, actual_draws), dtype=bool)
-        timings = np.zeros(len(prefix_draws))
+        timings = np.zeros(len(stops))
         if gws is not None:
             gws.set_guidance(w)
             gws.rng.manual_seed(seed)
@@ -276,7 +278,7 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
             batch_out = tuple(x[a:z] for x in (ids_out, sc_out, sp_out, done_out))
             if prefix_draws:
                 _sample_prefixes(gws, hv_b, hydrogens[idx] if strict_smiles else None,
-                                 prefix_draws, batch_out, timings)
+                                 stops, batch_out, timings)
             else:
                 block = gws.sample_rounds(
                     hv_b, rounds, hydrogens=hydrogens[idx] if strict_smiles else None,
@@ -291,7 +293,9 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
         np.savez(out_path, qids=qids, ids=ids_out, score_cond=sc_out, score_prior=sp_out, done=done_out)
         stats["arms"][tag] = {"seconds": time.monotonic() - tw, "complete_share": float(done_out.mean()), "use_prior": use_prior}
         if prefix_draws:
-            stats["arms"][tag]["prefix_s"] = dict(zip(prefix_draws, other_s + timings.cumsum(), strict=True))
+            elapsed = dict(zip(stops, other_s + timings.cumsum(), strict=True))
+            stats["arms"][tag]["prefix_s"] = {n: elapsed[stop] for n, stop in zip(prefix_draws, prefix_blocks, strict=True)}
+            stats["arms"][tag]["prefix_attempts"] = dict(zip(prefix_draws, prefix_blocks, strict=True))
     return stats
 
 
