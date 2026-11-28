@@ -4258,3 +4258,7 @@ reports and bounded CUDA/CPU operator summaries from
 `python -m scripts.specworld.profile_step` (under 1 MiB). The profiles read
 each trainer's existing signed fit and write no checkpoint or new feature
 store. [Experiment](experiments/2026-11-27_specworld_fast-v1.md)
+
+### SpecWorld substructure posterior v2
+
+`data/tmp/specworld_substructure_v2_20261127/` holds the 743 MiB resident pack from `scripts.specworld.pack_substructure_v2` (1,601,698 signed capped scans, 240,400 existing packed Morgan targets, per-pass guarded donor/scan ordinal tapes and matched null controls), the B192 resident fit EMA and report (24 MiB), and held outputs. The three-stage `scripts.specworld.evaluate_substructure_v2` reads 49 MiB of prepared frozen spectra, donor fingerprints and two fixed-slate fingerprints, writes 172 MiB of encoded scoring weights (five arms over 4,390 query views), and CPU-scores 2.3 MiB of fixed and whole-slice rank tapes. The whole catalogue uses the existing packed isomer store. Usage receipts and SHA-256 digests bind the run artifacts. [Record](experiments/2026-11-27_specworld_substructure-v2.md)

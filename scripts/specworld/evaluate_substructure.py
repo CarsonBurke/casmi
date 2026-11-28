@@ -40,6 +40,20 @@ from scripts.specworld.train_substructure import FORMAT, logits
 METHODS = ("calibrated", "formula_odds", "posterior", "no_analog")
 
 
+def held_donor_fingerprints(analogs, inputs, structure_receipt):
+    owners = analogs.donors.owners
+    active = np.unique([row for lane in analogs.lanes.values() for pairs in lane.values() for row, _ in pairs])
+    # The roll-up and target bank both use corpus drawings keyed by physical mol_id.
+    smi = pl.read_parquet(inputs.bind(STRUCTURES, structure_receipt),
+                          columns=["mol_id", "smiles"]).with_columns(pl.col("mol_id").cast(pl.Int64))
+    selected = (owners.filter(pl.col("packed_row").is_in(pl.Series(active).implode()))
+                .select("packed_row", "mol_id").join(smi, on="mol_id", how="left", validate="m:1")
+                .sort("packed_row"))
+    if selected["smiles"].null_count() or not np.array_equal(selected["packed_row"].to_numpy(), active):
+        raise ValueError("held analog fingerprint ordinals disagree with signed owners")
+    return active, cached_fingerprints(selected["smiles"])
+
+
 class PosteriorScorer:
     def __init__(self, payload, analogs, inputs):
         if payload["format"] != FORMAT:
@@ -49,18 +63,7 @@ class PosteriorScorer:
         self.coef = payload["calibration_coef"].cuda()
         self.model = SubstructureTrunk(SpecWorldConfig(**payload["config"]), n_adducts=len(self.vocab)).cuda().eval()
         self.model.load_state_dict(payload["model"])
-        owners = analogs.donors.owners
-        active = np.unique([row for lane in analogs.lanes.values() for pairs in lane.values() for row, _ in pairs])
-        # The roll-up and target bank both use corpus drawings keyed by physical mol_id.
-        smi = pl.read_parquet(inputs.bind(STRUCTURES, payload["fit_binding"]["structures"]),
-                              columns=["mol_id", "smiles"]).with_columns(pl.col("mol_id").cast(pl.Int64))
-        selected = (owners.filter(pl.col("packed_row").is_in(pl.Series(active).implode()))
-                    .select("packed_row", "mol_id").join(smi, on="mol_id", how="left", validate="m:1")
-                    .sort("packed_row"))
-        if selected["smiles"].null_count() or not np.array_equal(selected["packed_row"].to_numpy(), active):
-            raise ValueError("held analog fingerprint ordinals disagree with signed owners")
-        self.owners = active
-        self.fingerprints = cached_fingerprints(selected["smiles"])
+        self.owners, self.fingerprints = held_donor_fingerprints(analogs, inputs, payload["fit_binding"]["structures"])
 
     def queries(self, store, queries, *, controls):
         result = {}
