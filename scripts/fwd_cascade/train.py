@@ -235,8 +235,9 @@ def run(
     matching_law: Literal["monoisotopic", "isotope"] = "monoisotopic",
     artifact_format: str = FORMAT,
     throughput: FitThroughput | None = None,
+    admission_reader=check_admission,
 ) -> dict:
-    epoch, per_epoch, scans, sidecar = check_admission(audit, epoch_path, features, admission)
+    epoch, per_epoch, scans, sidecar = admission_reader(audit, epoch_path, features, admission)
     cfg = fit_config(
         epoch.adducts,
         frag_layers=frag_layers,
@@ -427,7 +428,8 @@ def run(
     return final
 
 
-def checked_endpoint(run_dir: Path, audit: Path, *, artifact_format: str = FORMAT) -> tuple[dict, dict]:
+def checked_endpoint(run_dir: Path, audit: Path, *, artifact_format: str = FORMAT,
+                     audit_reader=None) -> tuple[dict, dict]:
     """Verify a completed Forward-v4-cascade endpoint bound to the exact V4 zero-exposure audit."""
     from scripts.path_ion_full.audit import open_audit
 
@@ -441,7 +443,7 @@ def checked_endpoint(run_dir: Path, audit: Path, *, artifact_format: str = FORMA
         or finish["schedule"] != receipt.file_digest(run_dir / "schedule.npy")
     ):
         raise ValueError("Forward-v4-cascade checkpoint lacks complete sealed receipt")
-    guard = open_audit(audit)
+    guard = (audit_reader or open_audit)(audit)
     saved = torch.load(ckpt_path, map_location="cpu", weights_only=True)
     config = saved["config"]
     scans = int(guard["fit_binding"]["inventory_scans"])

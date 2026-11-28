@@ -37,11 +37,17 @@ from scripts.specworld.union_family_routes import FORMAT as V4_FOLD_FORMAT
 INPUT_FORMAT = "casmi-union-ranker-fold-input-v1"
 FORMAT = "casmi-union-ranker-fold-v1"
 V4_OWNERS = 240_400
+SELECTION_FORMAT = "casmi.specworld.union-v4-selection-roles.v1"
+SELECTION_OWNERS = 134
+SELECTION_FOLD = 4
+SELECTION_SHA = "3b16a288f8700935fb45e8343400a01364c56f3c209f3d769586eebb4b687c05"
+FORMULA_PICKER_PRODUCERS = frozenset({"formula-picker", "substructure-v7", "physics-v5"})
 ROSTER_COLUMNS = ("qid", "truth_key", "group", "family", "fold")
 KEY_PATTERN = r"^[A-Z]{14}$"
 FILES = ("features.npy", "offsets.npy", "target.npy", "fold.npy", "candidates.parquet", "queries.parquet")
 FEATURE_ROLES = {
     "legacy-stage1": ("legacy_rank",),
+    "formula-picker": ("formula_rank", "formula_logp"),
     "substructure-v7": ("substructure_rank", "substructure_ll"),
     "c3-engines": ("c3_v5_rank", "c3_v4_rank", "c3_core_rank"),
     "e2e-v10.2": ("e2e_v10_2",),
@@ -54,6 +60,7 @@ FEATURE_ROLES = {
     "gen-v3": ("gen_v3_rank",),
 }
 CATALOGUE_RANKS = frozenset({"legacy_rank", "substructure_rank"})
+GENERATED_RANKS = frozenset({"c3_v5_rank", "c3_v4_rank", "c3_core_rank", "gen_v3_rank"})
 
 
 @dataclass(frozen=True)
@@ -97,6 +104,21 @@ def _validate_v4(roster: pl.DataFrame, path: Path, bound: dict[Path, list[int]])
         raise ValueError("roster qid, truth, group, family or fold differs from signed V4 owner routes")
 
 
+def _validate_selection(roster: pl.DataFrame, path: Path, v4: Path, bound: dict[Path, list[int]]) -> None:
+    manifest = json.loads(path.read_text())
+    v4_digest = receipt.file_digest(v4)
+    if (manifest["format"] != SELECTION_FORMAT or manifest["fold"] != SELECTION_FOLD
+            or manifest["counts"]["owners"] != SELECTION_OWNERS
+            or manifest["inputs"]["selection_manifest"]["sha256"] != SELECTION_SHA
+            or any(manifest["inputs"]["family_routes"][key] != v4_digest[key] for key in ("sha256", "bytes"))):
+        raise ValueError("the crossfit pack requires the signed independent plateau roster")
+    source = _read_signed(path.parent, {"path": "keys.parquet", **manifest["outputs"]["keys.parquet"]}, bound)
+    expected = (pl.read_parquet(source).rename({METRIC_KEY: "truth_key"}).select(ROSTER_COLUMNS)
+                .cast({"qid": pl.Int64, "fold": pl.Int32}).sort("qid"))
+    if len(expected) != SELECTION_OWNERS or not roster.equals(expected):
+        raise ValueError("the score roster does not reproduce the plateau recipient roles")
+
+
 def _feature_names(spec: dict) -> tuple[tuple[str, ...], frozenset[str], tuple[str, ...]]:
     def validate(names):
         if (not isinstance(names, list) or any(not isinstance(name, str) or
@@ -117,7 +139,7 @@ def _feature_names(spec: dict) -> tuple[tuple[str, ...], frozenset[str], tuple[s
 
 def _admit_producers(
     roster: pl.DataFrame, producers: dict, root: Path, bound: dict[Path, list[int]],
-    held_fold: int, required: frozenset[str],
+    held_fold: int | None, required: frozenset[str],
 ) -> None:
     if required - producers.keys() or not producers:
         raise ValueError(f"missing union producer roles: {sorted(required - producers.keys())}")
@@ -129,7 +151,9 @@ def _admit_producers(
         ancestry = pl.read_parquet(
             _read_signed(root, producer["ancestry"], bound), columns=["checkpoint", "group", "family"],
         )
-        admit_union_fold(roster, {name: issued}, {name: ancestry}, held_fold=held_fold, required=frozenset({name}))
+        admit_union_fold(roster, {name: issued}, {name: ancestry}, held_fold=held_fold,
+                         selection_fold=SELECTION_FOLD if held_fold is None else None,
+                         required=frozenset({name}))
         partner = issued.select("qid", "swap_qid").sort("qid")
         if partners is not None and not partners.equals(partner):
             raise ValueError(f"{name}: wrong-spectrum partners differ across producers")
@@ -221,14 +245,15 @@ def pack_rows(
     member_slots = {name: len(names) + i for i, name in enumerate(membership)}
     proof_batches, slate_batches = {}, None
     catalogue = ranks.intersection(CATALOGUE_RANKS)
-    generated = ranks.difference(catalogue)
+    generated = ranks.intersection(GENERATED_RANKS)
+    proposals = catalogue | generated
     if proofs is not None:
         proof_batches = {
             source: (_proof_batches(path, [f"{view}_{name}" for view in ("right", "wrong") for name in roles],
                                     n_rows, batch_size), roles)
             for source, (path, roles) in proofs.producers.items()
         }
-        slate_batches = _proof_batches(proofs.slate, [*sorted(ranks), *(f"issued_{name}" for name in sorted(generated))],
+        slate_batches = _proof_batches(proofs.slate, [*sorted(proposals), *(f"issued_{name}" for name in sorted(generated))],
                                        n_rows, batch_size)
     query = roster["qid"].to_numpy()
     counts = np.zeros(len(query), dtype=np.int64)
@@ -274,7 +299,7 @@ def pack_rows(
                             raise ValueError(f"{col}: combined score differs from signed producer output")
                         if name in catalogue and np.isfinite(values[exclusion]).any():
                             raise ValueError(f"{col}: excluded metric key retains catalogue provenance")
-                        if view == 0 and name in ranks:
+                        if view == 0 and name in proposals:
                             source_rank = _numeric(offers.column(name), name)
                             if not np.array_equal(values, source_rank, equal_nan=True):
                                 raise ValueError(f"{col}: source rank differs from signed issued slate")
@@ -313,12 +338,23 @@ def pack(
     manifest: Path, out: Path, *,
     require_v4: bool = True, required: frozenset[str] = BASE_PRODUCERS, batch_size: int = 65_536,
 ) -> dict:
-    """Validate signed inputs, then publish a complete packed fold atomically."""
+    """Validate signed inputs and publish a nested fold or final crossfit pack."""
     manifest, out = check_unsealed(manifest), check_unsealed(out)
     bound = {manifest: receipt.raw_file_identity(manifest)}
     spec = json.loads(manifest.read_text())
-    if spec["format"] != INPUT_FORMAT or type(spec["held_fold"]) is not int:
-        raise ValueError("expected a union-ranker input manifest and integer held_fold")
+    if spec["format"] != INPUT_FORMAT or ("held_fold" not in spec):
+        raise ValueError("expected a union-ranker input manifest and held_fold")
+    held_fold = spec["held_fold"]
+    crossfit = held_fold is None
+    if not crossfit and type(held_fold) is not int:
+        raise ValueError("a nested fold must be an integer")
+    recipe = spec.get("recipe", "full")
+    if recipe == "formula-picker":
+        if not crossfit or set(spec["producers"]) != FORMULA_PICKER_PRODUCERS:
+            raise ValueError("formula-picker crossfit needs the three registered producer roles")
+        required = FORMULA_PICKER_PRODUCERS
+    elif recipe != "full":
+        raise ValueError(f"unknown union ranker recipe: {recipe}")
     names, ranks, membership = _feature_names(spec)
     root = manifest.parent
     roster = pl.read_parquet(_read_signed(root, spec["roster"], bound), columns=ROSTER_COLUMNS)
@@ -329,9 +365,14 @@ def pack(
     proofs = None
     if require_v4:
         path = _read_signed(root, spec["v4_fold_receipt"], bound)
-        _validate_v4(roster, path, bound)
+        if crossfit:
+            selection = _read_signed(root, spec["selection_receipt"], bound)
+            _validate_selection(roster.filter(pl.col("fold") == SELECTION_FOLD), selection, path, bound)
+            _validate_v4(roster.filter(pl.col("fold") != SELECTION_FOLD), path, bound)
+        else:
+            _validate_v4(roster, path, bound)
         proofs = _production_proofs(spec, roster, root, bound, names, ranks)
-    _admit_producers(roster, spec["producers"], root, bound, spec["held_fold"], required)
+    _admit_producers(roster, spec["producers"], root, bound, held_fold, required)
     scores = _read_signed(root, spec["scores"], bound)
 
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -343,11 +384,15 @@ def pack(
             stage.mkdir()
             n_rows = pack_rows(roster, scores, stage, names, ranks, membership, batch_size=batch_size, proofs=proofs)
             report = {
-                "format": FORMAT, "held_fold": spec["held_fold"], "count_queries": roster.height,
+                "format": FORMAT, "held_fold": held_fold, "count_queries": roster.height,
+                "recipe": recipe,
                 "count_candidates": n_rows, "feature_names": [*names, *(f"{name}_present" for name in membership)],
+                "raw_features": list(names), "rank_features": sorted(ranks), "membership_ranks": list(membership),
                 "input_manifest": receipt.file_digest(manifest),
                 "files": {name: receipt.file_digest(stage / name) for name in FILES},
             }
+            if crossfit:
+                report["selection_fold"] = SELECTION_FOLD
             if any(receipt.raw_file_identity(path) != identity for path, identity in bound.items()):
                 raise ValueError("a signed input changed during packing")
             receipt.write(stage / "manifest.json", report)

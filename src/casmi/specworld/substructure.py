@@ -59,14 +59,31 @@ class SubstructureTrunk(SpecAnalogTrunk):
     def bit_logits(self, state, spec, formula, donor_bits):
         return self.bit_logits_from_query(state.h_query, state.analog_support, spec.analog_valid, formula, donor_bits)
 
-    def bit_logits_from_query(self, query, support, valid, formula, donor_bits):
-        prior = self.prior(formula)
+    @staticmethod
+    def _donor_summary(support, valid, donor_bits):
         live = valid.any(-1, keepdim=True)
         mass = valid.float()
         if support is not None:
             aligned = support.square() * mass
             mass = torch.where(aligned.sum(-1, keepdim=True) > 0, aligned, mass)
         donor = (donor_bits.float() * mass[..., None]).sum(1) / mass.sum(1, keepdim=True).clamp_min(1e-8)
+        return donor, live
+
+    def bit_context(self, query, support, valid, donor_bits):
+        """Cache the spectrum and donor contributions common to all formula hypotheses."""
+        donor, live = self._donor_summary(support, valid, donor_bits)
+        return query, self.donor_structure(donor), donor, self.transfer(query).float().sigmoid(), live
+
+    def bit_logits_from_context(self, context, formula):
+        query, embedding, donor, transfer, live = context
+        prior = self.prior(formula)
+        hidden = query + self.chemistry(formula) + embedding
+        residual = self.bit_predictor(hidden).float() + transfer * (donor - prior.detach().float().sigmoid()) * live
+        return prior.float(), residual
+
+    def bit_logits_from_query(self, query, support, valid, formula, donor_bits):
+        prior = self.prior(formula)
+        donor, live = self._donor_summary(support, valid, donor_bits)
         context = query + self.chemistry(formula) + self.donor_structure(donor)
         transfer = self.transfer(query).float().sigmoid() * (donor - prior.detach().float().sigmoid())
         residual = self.bit_predictor(context).float() + transfer * live

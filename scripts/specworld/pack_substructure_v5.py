@@ -99,24 +99,31 @@ def cached_rows(smiles, morgan, inverse):
     return a.fill_null(-1).to_numpy(), b.fill_null(-1).to_numpy()
 
 
-def mined_locations(packed_rows, proof, store):
+def mined_drawings(packed_rows, proof):
     base_path = Path("data/e2s/kgroups/smiles.parquet")
     pool_path = Path("data/e2s/kmine2/pool.parquet")
     for path in (base_path, pool_path):
         expected = proof["inputs"].get(str(path))
         if expected is None or receipt.file_digest(path) != expected:
             raise ValueError(f"missing signed packed-drawing source: {path}")
-    base = pl.read_parquet(base_path, columns=["row", "smiles"])
     rows = pl.DataFrame({"row": packed_rows})
+    base = (pl.scan_parquet(base_path).select("row", "smiles").join(rows.lazy(), on="row", how="semi")
+            .collect(engine="streaming"))
     pool = (pl.scan_parquet(pool_path).select("row", "smiles", "prow").filter(pl.col("prow") >= 0)
             .join(rows.lazy(), on="row", how="semi").unique().collect(engine="streaming"))
     drawing = pool.group_by("row").agg(
         pool_smiles=pl.col("smiles").first(), n_smiles=pl.col("smiles").n_unique(),
         prow=pl.col("prow").first(), n_prow=pl.col("prow").n_unique(),
     )
-    chosen = (rows.join(base, on="row", how="left", maintain_order="left", validate="1:1")
-              .join(drawing, on="row", how="left", maintain_order="left", validate="1:1")
-              .with_columns(spelling=pl.coalesce("smiles", pl.when(pl.col("n_smiles") == 1).then("pool_smiles"))))
+    return (rows.join(base, on="row", how="left", maintain_order="left", validate="1:1")
+            .join(drawing, on="row", how="left", maintain_order="left", validate="1:1")
+            .with_columns(spelling=pl.coalesce("smiles", pl.when(pl.col("n_smiles") == 1).then("pool_smiles"))))
+
+
+def mined_locations(packed_rows, proof, store, *, drawings=None):
+    chosen = mined_drawings(packed_rows, proof) if drawings is None else drawings
+    if not np.array_equal(chosen["row"].to_numpy(), packed_rows):
+        raise ValueError("signed drawings do not address the expected mined rows")
     m, inv = morgan_cache(), fp_cache()
     ms, es = cached_rows(chosen["spelling"].fill_null(""), m, inv)
     _, _, moff = m.arrays()
@@ -239,13 +246,8 @@ def pack_array(pack, name, meta=None):
     return np.load(path, mmap_mode="r", allow_pickle=False)
 
 
-def extend_acquisition_roles(fit, pack, meta, passes):
-    """Append newly visited owner scans without repacking the resident peak bank."""
-    current = meta["passes"]
-    if passes <= current:
-        raise ValueError(f"extended plan must exceed the resident {current} passes")
-    views, donors = (pack_array(pack, name, meta) for name in ("views", "donors"))
-    scan_ids = pack_array(pack, "scan_ids", meta)
+def acquisition_data(fit, meta, scan_ids):
+    """Rebind the original guarded donor nominations to the shared physical peak ordinals."""
     members = fit.members
     owners, rows, keys = (members[k].to_numpy() for k in ("mol_id", "row", "key"))
     counts = members["spectra"].list.len().to_numpy().astype(np.int64)
@@ -264,6 +266,18 @@ def extend_acquisition_roles(fit, pack, meta, passes):
     data.analogs = FitAnalogs(data)
     if data.analogs.binding != meta["binding"]["analogs"]:
         raise ValueError("fresh analog roles differ from the resident guarded sources")
+    return data, local
+
+
+def extend_acquisition_roles(fit, pack, meta, passes):
+    """Append newly visited owner scans without repacking the resident peak bank."""
+    current = meta["passes"]
+    if passes <= current:
+        raise ValueError(f"extended plan must exceed the resident {current} passes")
+    views, donors = (pack_array(pack, name, meta) for name in ("views", "donors"))
+    data, local = acquisition_data(fit, meta, pack_array(pack, "scan_ids", meta))
+    counts, starts, scans = data.scan_counts, data.scan_starts, data.scans
+    positions = np.arange(len(data.owners), dtype=np.int32)
     offsets = np.random.default_rng(SEED).integers(counts)
     last_primary = scans[starts + (offsets + current - 1) % counts]
     if not np.array_equal(local[last_primary], views[-1, :, 0]):

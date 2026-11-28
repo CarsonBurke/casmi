@@ -35,7 +35,8 @@ CHUNK = 128
 PAIR_SCHEMA = {"spectrum_row": pl.Int64, "foreign_row": pl.Int64, "foreign_precursor": pl.Float64}
 
 
-def predict(queries: Path, spectra: Path, fitted: Path, features: Path, index: Path, out: Path) -> None:
+def predict(queries: Path, spectra: Path, fitted: Path, features: Path, index: Path, out: Path,
+            *, controls: bool = False) -> None:
     """Predict from measured scan ordinals and immutable learned coefficients."""
     fit_path, feature_path = fitted / "manifest.json", features / "manifest.json"
     fit = read_json(fit_path)
@@ -77,7 +78,7 @@ def predict(queries: Path, spectra: Path, fitted: Path, features: Path, index: P
                          for name in ("mass", "formula"))
         name = lru_cache(32768)(lambda i: _vector_formula(formula[i]))
         model = lgb.Booster(model_file=str(model_path))
-        scores = []
+        scores, precursor = [], []
         no_foreign = pl.DataFrame(schema=PAIR_SCHEMA)
         for part in q.iter_slices(CHUNK):
             scans_part = scans.join(part.select("qid"), on="qid", how="semi")
@@ -91,6 +92,11 @@ def predict(queries: Path, spectra: Path, fitted: Path, features: Path, index: P
             if block is not None and block.height:
                 scores.append(_score(block.sort("pool", "qid", "abs_ppm", "formula"),
                                      model, "fitted", columns, t, workers))
+                if controls:
+                    precursor.append(block.select("qid", "formula", "abs_ppm")
+                                     .sort("qid", "abs_ppm", "formula")
+                                     .with_columns(rank=pl.col("formula").cum_count().over("qid"))
+                                     .select("qid", "formula", "rank"))
         if before != snapshot(spectra):
             raise ValueError("the physical spectra changed during formula inference")
         schema = {"qid": pl.Int64, "formula": pl.String, "score": pl.Float64,
@@ -100,6 +106,10 @@ def predict(queries: Path, spectra: Path, fitted: Path, features: Path, index: P
     out.parent.mkdir(parents=True, exist_ok=True)
     with _sealed_directory(out) as dest:
         order.write_parquet(dest / "ranks.parquet")
+        if controls:
+            right = order.select("qid", "formula", "rank").with_columns(arm=pl.lit("right"))
+            mass_only = (pl.concat(precursor) if precursor else right.head(0).drop("arm"))
+            pl.concat((right, mass_only.with_columns(arm=pl.lit("precursor")))).write_parquet(dest / "controls.parquet")
         q.select("qid", "query_mass").write_parquet(dest / "queries.parquet")
         config = {"format": FORMAT, "rows": len(order), "queries": len(q), "ppm": PPM, "workers": workers,
                   "physical": before, "scope": scope.report()}
@@ -113,6 +123,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("queries", "spectra", "fitted", "features", "index", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--controls", action="store_true", help="seal right and exact mass-only ranks on the same menu")
     predict(**vars(parser.parse_args()))
 
 

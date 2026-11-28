@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+from numba import njit
 
 from casmi import receipt
 from casmi.forward.refit import signed
@@ -130,12 +131,52 @@ def writer_roles(fit, measured):
     return to_pack, to_fit
 
 
+@njit(cache=True, nogil=True)
+def _select_analog_slots(owners, candidates, scans, valid, rows, identities,
+                         roots, owner_scans, starts, counts, gather, picked):
+    for i, owner in enumerate(owners):
+        identity = identities[owner]
+        first = starts[owner]
+        last = first + counts[owner]
+        selected = np.empty(L, identities.dtype)
+        n = 0
+        for j in range(candidates.shape[1]):
+            if not valid[i, j]:
+                continue
+            donor = candidates[i, j]
+            key = identities[donor]
+            if key == identity:
+                continue
+            reused = False
+            for k in range(n):
+                if key == selected[k]:
+                    reused = True
+                    break
+            if reused:
+                continue
+            scan = scans[i, j]
+            root = roots[scan]
+            for k in range(first, last):
+                if root == roots[owner_scans[k]]:
+                    reused = True
+                    break
+            if reused:
+                continue
+            selected[n] = key
+            picked[i, n] = scan
+            gather[i, n] = rows[donor]
+            n += 1
+            if n == L:
+                break
+
+
 class FitAnalogs:
     """At most eight measured donors from the certified part of the cached K32 nominations."""
 
     def __init__(self, fit, *, max_peaks=ANALOG_PEAKS):
         self.fit = fit
         self.spectra = AnalogSpectra(fit.raw, max_peaks)
+        self.identities = np.unique(fit.keys, return_inverse=True)[1]
         self.by_adduct, self.roots, outputs = fit_donors(fit)
         # The aggregate eligibility test uses all signed measured donor scans;
         # one representative per owner/adduct is used solely for alignment.
@@ -167,7 +208,7 @@ class FitAnalogs:
             "eligible_donor_aggregates": int(np.count_nonzero(self.to_fit >= 0)),
         }
 
-    def choose(self, owners, primaries, *, dropout):
+    def choose(self, owners, primaries, *, dropout, allowed_donors=None):
         raw, fit = self.fit.raw, self.fit
         picked = np.full((len(owners), L), -1, np.int64)
         gather = np.broadcast_to(fit.rows[owners, None], picked.shape).copy()
@@ -182,20 +223,10 @@ class FitAnalogs:
         scans = self.by_adduct[np.maximum(candidates, 0), np.maximum(adduct, 0)[:, None]]
         valid = ((pos[:, None] >= 0) & (pack >= 0) & (candidates >= 0) & (scans >= 0)
                  & (adduct[:, None] >= 0) & np.isfinite(sims) & (sims > 0) & (sims < radius[:, None]))
-        for i, owner in enumerate(owners):
-            seen = {fit.keys[owner]}
-            query_roots = self.roots[fit.scans[fit.scan_starts[owner]:fit.scan_starts[owner] + fit.scan_counts[owner]]]
-            keep = valid[i] & ~np.isin(self.roots[np.maximum(scans[i], 0)], query_roots)
-            j = 0
-            for d, sid in zip(candidates[i, keep], scans[i, keep], strict=True):
-                key = fit.keys[d]
-                if key in seen:
-                    continue
-                seen.add(key)
-                picked[i, j], gather[i, j] = sid, fit.rows[d]
-                j += 1
-                if j == L:
-                    break
+        if allowed_donors is not None:
+            valid &= allowed_donors[np.maximum(candidates, 0)]
+        _select_analog_slots(owners, candidates, scans, valid, fit.rows, self.identities,
+                             self.roots, fit.scans, fit.scan_starts, fit.scan_counts, gather, picked)
         return gather, picked
 
     def fit_batch(self, owners, primaries):

@@ -69,7 +69,7 @@ def score_logits(model, bank, owners, views, donors):
 
 def train_objective(model, bank, visits):
     length = bank["target"].size(0)
-    idx = visits.clamp_min(0)
+    idx = torch.where(visits >= 0, visits, bank["pad_owner"]) if "pad_owner" in bank else visits.clamp_min(0)
     owners = idx % length
     view = bank["views"].flatten(0, 1)[idx]
     donor = bank["donors"].flatten(0, 1)[idx]
@@ -83,13 +83,15 @@ def train_objective(model, bank, visits):
     return (prior_bce * active).sum() / count, (post_bce * active).sum() / count
 
 
-def visit_order(owners, passes, batch_size):
+def visit_order(owners, passes, batch_size, *, active=None):
     rng = np.random.default_rng(SEED)
     batches = []
-    width = math.ceil(owners / batch_size) * batch_size
+    active = np.arange(owners) if active is None else active
+    count = len(active)
+    width = math.ceil(count / batch_size) * batch_size
     for epoch in range(passes):
         visits = np.full(width, -1, np.int32)
-        visits[:owners] = rng.permutation(owners) + epoch * owners
+        visits[:count] = rng.permutation(active) + epoch * owners
         batches.append(visits.reshape(-1, batch_size))
     return np.concatenate(batches)
 
@@ -164,11 +166,6 @@ def _fit(args, throughput):
     started = time.perf_counter()
     torch.manual_seed(SEED)
     meta, bank = load_bank(args.pack)
-    order = visit_order(meta["owners"], meta["passes"], args.batch_size)
-    plan = torch.from_numpy(order).cuda()
-    budget = args.profile_steps or len(order)
-    if not 1 <= budget <= len(order):
-        raise ValueError("profile steps exceed the signed resident visit plan")
     format_id = FORMAT
     extra_proof = None
     if args.extra_targets is not None:
@@ -187,6 +184,22 @@ def _fit(args, throughput):
         if bank["target"].size(1) * 8 != BITS:
             raise ValueError("expanded fingerprint dimension mismatch")
         format_id = FAMILY_FORMAT
+    fold_scope, active = None, None
+    if getattr(args, "fold_roles", None) is not None:
+        from scripts.specworld.substructure_fold_roles import upload_fold
+
+        if extra_proof is None:
+            raise ValueError("fold complements require the signed expanded fingerprint targets")
+        fold_scope, active, roles, _ = upload_fold(
+            args.fold_roles, args.hold_fold, args.pack, meta, extra_proof,
+        )
+        bank.update(roles)
+    fitted = meta["owners"] if active is None else len(active)
+    order = visit_order(meta["owners"], meta["passes"], args.batch_size, active=active)
+    plan = torch.from_numpy(order).cuda()
+    budget = args.profile_steps or len(order)
+    if not 1 <= budget <= len(order):
+        raise ValueError("profile steps exceed the signed resident visit plan")
     bit_count = bank["target"].size(1) * 8
     cfg = SpecWorldConfig()
     model = SubstructureTrunk(cfg, n_adducts=len(meta["vocab"]), bits=bit_count, aligned_donors=True).cuda()
@@ -246,9 +259,11 @@ def _fit(args, throughput):
               "bits": bit_count, "extra_families": extra_proof,
               "max_peaks": PEAKS, "max_scans": SCANS, "analog_peaks": ANALOG_PEAKS, "steps": budget,
               "owner_visits": int(np.count_nonzero(order[:budget] >= 0)),
-              "epochs_completed": budget // math.ceil(meta["owners"] / args.batch_size),
+              "epochs_completed": budget // math.ceil(fitted / args.batch_size),
               "startup_s": prepared - started, "replay_wall_s": replay_wall,
               "replay_cuda_s": start_event.elapsed_time(end_event) / 1000, "metrics": metrics}
+    if fold_scope is not None:
+        report["fold_scope"] = fold_scope
     args.out.mkdir(parents=True, exist_ok=True)
     if not args.profile_steps:
         del train_step
@@ -261,7 +276,7 @@ def _fit(args, throughput):
                 print(json.dumps({"calibration": audit}), flush=True)
             save_atomic(payload, args.out / "ema.pt")
     report["throughput"] = throughput.report(
-        report["owner_visits"], meta["owners"], profile=bool(args.profile_steps), completed_v4_epoch=report["epochs_completed"] >= 1,
+        report["owner_visits"], fitted, profile=bool(args.profile_steps), completed_v4_epoch=report["epochs_completed"] >= 1,
     )
     print(json.dumps({"throughput": report["throughput"]}), flush=True)
     (args.out / "fit.json").write_text(json.dumps(report, indent=2) + "\n")
@@ -274,10 +289,16 @@ if __name__ == "__main__":
     parser.add_argument("--batch-size", type=int, default=192)
     parser.add_argument("--profile-steps", type=int, default=0)
     parser.add_argument("--extra-targets", type=Path)
+    parser.add_argument("--fold-roles", type=Path)
+    parser.add_argument("--hold-fold", type=int, choices=range(4))
     args = parser.parse_args()
     args.pack, args.out = check_unsealed(args.pack), check_unsealed(args.out)
     if args.extra_targets is not None:
         args.extra_targets = check_unsealed(args.extra_targets)
+    if (args.fold_roles is None) != (args.hold_fold is None):
+        parser.error("--fold-roles and --hold-fold are required together")
+    if args.fold_roles is not None:
+        args.fold_roles = check_unsealed(args.fold_roles)
     use_expandable_segments()
     use_blocking_sync()
     if not os.getenv("MLQ_JOB_ID") or not torch.cuda.is_bf16_supported(including_emulation=False):

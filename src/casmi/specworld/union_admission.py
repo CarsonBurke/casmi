@@ -24,7 +24,8 @@ def admit_union_fold(
     issued: Mapping[str, pl.DataFrame],
     exposures: Mapping[str, pl.DataFrame],
     *,
-    held_fold: int,
+    held_fold: int | None,
+    selection_fold: int | None = None,
     required: frozenset[str] = BASE_PRODUCERS,
 ) -> None:
     """Validate producer roles for one outer ranker fold.
@@ -32,8 +33,10 @@ def admit_union_fold(
     The V4 roster has one qid per example and columns fold, group and family.
     Each producer issues (qid, checkpoint, swap_qid) on the whole roster,
     including queries with zero offers. Exposure tables name a checkpoint's
-    complete trained ancestry by (checkpoint, group, family). The outer holdout
-    and selection fold are reserved across every producer checkpoint.
+    complete trained ancestry by (checkpoint, group, family). In a nested
+    arm, reserve the outer holdout and plateau roles across every producer.
+    A final producer-crossfit arm uses an independent bound plateau roster and
+    supplies held_fold=None.
     """
     identities = ("group", "family")
     roles = roster.select("qid", "fold", *identities)
@@ -42,8 +45,14 @@ def admit_union_fold(
     for identity in identities:
         if roles.select(pl.col("fold").n_unique().over(identity).max()).item() != 1:
             raise ValueError(f"the V4 {identity} spans ranker folds")
-    selection_fold = selection_fold_for(roles["fold"].unique(), held_fold)
-    held = roles.filter(pl.col("fold").is_in([held_fold, selection_fold]))
+    folds = roles["fold"].unique()
+    if held_fold is None:
+        if selection_fold is None or selection_fold not in folds or len(folds) < 2:
+            raise ValueError("crossfit requires an independent plateau fold")
+        reserved = [selection_fold]
+    else:
+        reserved = [held_fold, selection_fold_for(folds, held_fold)]
+    held = roles.filter(pl.col("fold").is_in(reserved))
     if set(issued) != set(exposures) or not required.issubset(issued):
         raise ValueError(f"missing union producer roles: {sorted(required - issued.keys())}")
 

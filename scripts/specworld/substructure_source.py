@@ -6,6 +6,7 @@ import argparse
 import json
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
@@ -110,8 +111,70 @@ def read_bound(inputs, folder, manifest, name):
     return inputs.bind(folder / name, manifest["outputs"][name])
 
 
-def prepare(out, *, with_direct=False):
+def fold_guard(inputs, folder, routes_path, held, legacy):
+    """Bind the fold scope and the label-free nomination used on the calibration reserve."""
+    from scripts.specworld.substructure_fold_roles import FORMAT, family_folds, family_routes
+    from scripts.specworld.union_family_routes import SCAFFOLDS
+
+    manifest = inputs.bind(folder / "manifest.json")
+    proof = json.loads(manifest.read_text())
+    route, routes = family_routes(routes_path, inputs)
+    if (proof["format"] != FORMAT or str(held) not in proof["folds"]
+            or route["outputs"]["keys.parquet"] not in proof["inputs"].values()):
+        raise ValueError("source calibration route is outside the trained complement")
+    scope = {"manifest": inputs.digests[str(manifest)], "excluded_fold": held,
+             "fit_owners": proof["folds"][str(held)]["fit"]}
+    scaffold = inputs.bind(Path("data") / SCAFFOLDS, route["inputs"]["scaffolds"])
+    owner_scaffold = pl.read_parquet(scaffold, columns=["mol_id", "scaffold"])
+    key_folds, scaffold_folds = family_folds(routes)
+    offers = pl.read_parquet(inputs.bind(legacy), columns=["qid", "bag_id", "rank", "ok", "formula"])
+    return SimpleNamespace(scope=scope, routes=routes, scaffold=owner_scaffold,
+                           key_folds=key_folds, scaffold_folds=scaffold_folds, offers=offers)
+
+
+def reserve_nodes(bags, folded):
+    from scripts.specworld.substructure_nominate import first_formula
+
+    tagged = bags.select("bag_id", "qid", "mol_id", "truth_key", "truth_formula").with_columns(
+        panel=pl.lit("calibration"),
+    )
+    fold = folded.scope["excluded_fold"]
+    chosen = first_formula(tagged, folded.offers.with_columns(panel=pl.lit("calibration")))
+    eligible = (tagged.join(chosen, on=["panel", "qid", "bag_id"], validate="1:1")
+                .join(folded.scaffold, on="mol_id", how="left", validate="m:1")
+                .join(folded.key_folds, left_on="truth_key", right_on="metric_key", how="left", validate="m:1")
+                .join(folded.scaffold_folds, on="scaffold", how="left", validate="m:1")
+                .filter((pl.col("formula") == pl.col("truth_formula")) & pl.col("scaffold").is_not_null()
+                        & pl.col("key_fold").ne(fold).fill_null(True)
+                        & pl.col("family_fold").ne(fold).fill_null(True)))
+    if eligible.height < 2:
+        raise ValueError("no competitive source reserve after held-family and first-formula restrictions")
+    return bags.join(eligible.select("bag_id", "qid"), on=["bag_id", "qid"], how="semi", maintain_order="left")
+
+
+def reserve_candidates(rows, store, canonical, folded):
+    from casmi.compile_cache import grant
+    from scripts.specworld.substructure_fold_roles import attach_scaffolds
+
+    physical = rows.select("isomer_row", "key").unique()
+    if physical["isomer_row"].n_unique() != len(physical):
+        raise ValueError("a calibration drawing carries two exact metric keys")
+    known = canonical.join(folded.scaffold, on="mol_id", validate="1:1").select("smiles", "scaffold").unique()
+    physical = physical.with_columns(smiles=pl.Series(store.smiles(physical["isomer_row"].to_numpy())))
+    physical = attach_scaffolds(physical, known, min(4, grant()))
+    fold = folded.scope["excluded_fold"]
+    valid = (physical.join(folded.key_folds, left_on="key", right_on="metric_key", how="left", validate="m:1")
+             .join(folded.scaffold_folds, on="scaffold", how="left", validate="m:1")
+             .filter(pl.col("scaffold").is_not_null() & pl.col("key_fold").ne(fold).fill_null(True)
+                     & pl.col("family_fold").ne(fold).fill_null(True)))
+    return rows.join(valid.select("isomer_row"), on="isomer_row", how="semi", maintain_order="left")
+
+
+def prepare(out, *, with_direct=False, fold_roles=None, hold_fold=None, routes_path=None, legacy=None):
     inputs = Inputs()
+    folded = None if fold_roles is None else fold_guard(inputs, fold_roles, routes_path, hold_fold, legacy)
+    if folded is not None and with_direct:
+        raise ValueError("fold source calibration uses the V7 posterior and source offsets")
     pack = json.loads(inputs.bind(FIT_PACK).read_text())
     vp = inputs.bind(V4_CORPUS / "manifest.json", pack["binding"]["corpus"])
     v4 = json.loads(vp.read_text())
@@ -148,6 +211,8 @@ def prepare(out, *, with_direct=False):
         (pl.col("truth_key") != pl.col("metric_key")) | (pl.col("truth_formula") != pl.col("formula"))
     ).height:
         raise ValueError("signed physical calibration queries differ from the embargo roster")
+    if folded is not None:
+        bags = reserve_nodes(bags, folded)
 
     catalogue = FormulaCatalogue(inputs)
     store = catalogue.store
@@ -156,13 +221,16 @@ def prepare(out, *, with_direct=False):
     inputs.bind(STRUCTURES, anchor["corpus"])
     truths = store.anchors.own[bags["mol_id"].to_numpy()]
     bags = bags.with_columns(pl.Series("truth_row", truths.astype(np.int64))).filter(pl.col("truth_row") >= 0)
-    if len(bags) != 353 or np.any(store.ident[bags["truth_row"].to_numpy()] != bags["truth_row"].to_numpy()):
+    if ((folded is None and len(bags) != 353)
+            or np.any(store.ident[bags["truth_row"].to_numpy()] != bags["truth_row"].to_numpy())):
         raise ValueError("signed catalogue truth projection changed")
 
     rows = pl.read_parquet(read_bound(inputs, native, base, "lists_s3.parquet"))
     rivals = (rows.filter((pl.col("origin") == "catalogue") & ~pl.col("is_true") & pl.col("ok"))
               .join(bags.select("bag_id", "qid"), on=["bag_id", "qid"], how="semi"))
     truth_rows = bags.select("bag_id", "qid", pl.col("truth_row").alias("isomer_row")).with_columns(is_true=pl.lit(True))
+    if folded is not None:
+        truth_rows = truth_rows.join(bags.select("bag_id", pl.col("truth_key").alias("key")), on="bag_id", validate="1:1")
     part = rivals.select(*truth_rows.columns)
     rows = pl.concat((truth_rows, part)).sort("qid", "is_true", descending=[False, True])
     qid = rows["qid"].to_numpy()
@@ -175,6 +243,11 @@ def prepare(out, *, with_direct=False):
     qraw, rraw = SpectrumStore(qpath), SpectrumStore(rpath)
     references = (attached.join(bags.select("bag_id", "qid", "truth_key"), on="bag_id", validate="m:1")
                   .sort("qid", "rank"))
+    if folded is not None:
+        withheld = folded.routes.filter(pl.col("fold") == hold_fold)
+        references = references.filter(~np.isin(
+            rraw.mol_id[references["lib_row"].to_numpy()], withheld["qid"].to_numpy(),
+        ) & ~pl.col("key").is_in(withheld["metric_key"].implode()))
     lib = references["lib_row"].to_numpy()
     qscan = references["query_row"].to_numpy()
     # Verify the reference's physical prefix on every used donor, and never widen its admitted population.
@@ -193,6 +266,19 @@ def prepare(out, *, with_direct=False):
     references = references.filter(eligible)
     lib = np.unique(references["lib_row"].to_numpy())
     canonical = pl.read_parquet(inputs.bind(STRUCTURES), columns=["mol_id", "smiles"])
+    if folded is not None:
+        rows = reserve_candidates(rows, store, canonical, folded)
+        eligible = rows.group_by("bag_id", "qid").agg(pl.col("is_true").sum().alias("truth"), pl.len()).filter(
+            (pl.col("truth") == 1) & (pl.col("len") > 1),
+        ).select("bag_id", "qid")
+        rows = rows.join(eligible, on=["bag_id", "qid"], how="semi", maintain_order="left").drop("key")
+        bags = bags.join(eligible, on=["bag_id", "qid"], how="semi", maintain_order="left")
+        if len(bags) < 2:
+            raise ValueError("fewer than two guarded catalogue lists for V7 source calibration")
+        qid = rows["qid"].to_numpy()
+        phys = rows["isomer_row"].to_numpy()
+        references = references.join(eligible, on=["bag_id", "qid"], how="semi", maintain_order="left")
+        lib = np.unique(references["lib_row"].to_numpy())
     donor_table = (pl.DataFrame({"lib_row": lib, "mol_id": rraw.mol_id[lib]}).cast({"mol_id": canonical.schema["mol_id"]})
                    .join(canonical, on="mol_id", validate="m:1", maintain_order="left"))
     if len(donor_table) != len(lib) or donor_table["smiles"].null_count():
@@ -230,6 +316,8 @@ def prepare(out, *, with_direct=False):
               "qids_with_donors": references["qid"].n_unique(), "inputs": inputs.digests,
               "outputs": {name: receipt.file_digest(out / name) for name in artifacts},
               "candidate_feature_mean": feature.mean(0).tolist()}
+    if folded is not None:
+        report["fold_scope"] = folded.scope
     (out / "prep.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({k: v for k, v in report.items() if k != "inputs"}), flush=True)
 
@@ -322,18 +410,13 @@ def scoring_rows(catalogue, tape, index, weights, feature, beta, *, direct=None,
     return pl.DataFrame(output)
 
 
-def evaluate(calibration, laws, held, encoded, out, *, include_direct=True):
-    started = time.perf_counter()
-    inputs = Inputs()
+def source_law(calibration, laws, inputs):
     manifest = json.loads(inputs.bind(calibration / "prep.json").read_text())
     outputs = manifest.get("outputs")
     fit_meta = json.loads(inputs.bind(laws / "encode.json").read_text())
-    held_meta = json.loads(inputs.bind(encoded / "encode.json").read_text())
-    if fit_meta["checkpoint"] != held_meta["checkpoint"]:
-        raise ValueError("source fit and outer query logits use different checkpoint weights")
-    candidate_l2 = held_meta.get("candidate_l2", False)
-    if fit_meta.get("candidate_l2", False) != candidate_l2:
-        raise ValueError("source fit and outer scoring use different candidate laws")
+    if manifest.get("fold_scope") != fit_meta.get("fold_scope"):
+        raise ValueError("source fit and posterior disagree on excluded families")
+    candidate_l2 = fit_meta.get("candidate_l2", False)
     if outputs is not None and fit_meta.get("spectra") != outputs["spectral-inputs.npz"]:
         raise ValueError("source query logits do not bind the declared calibration spectra")
     fit_path = inputs.bind(laws / "query-weights.npy", fit_meta.get("weights"))
@@ -348,8 +431,36 @@ def evaluate(calibration, laws, held, encoded, out, *, include_direct=True):
         if candidate_l2:
             raw *= candidate_scale(packed_nnz(packed))
     beta, audit = estimate(raw, q, source, truth)
-    if audit["competitive_queries"] != 352:
+    if manifest.get("fold_scope") is None and audit["competitive_queries"] != 352:
         raise ValueError("signed calibration lost competitive roles")
+    return fit_meta, outputs, beta, audit, (raw, q, source, truth)
+
+
+def fit_fold_source(calibration, laws, out):
+    inputs = Inputs()
+    info, _, beta, audit, _ = source_law(calibration, laws, inputs)
+    if not info.get("fold_scope") or not info.get("candidate_l2"):
+        raise ValueError("fold source coefficients require a signed complement V7 checkpoint")
+    out.mkdir(parents=True, exist_ok=False)
+    report = {
+        "format": "casmi.specworld.substructure-fold-source-v1", "fit": audit, "features": list(FEATURES),
+        "coef": beta.tolist(), "fold_scope": info["fold_scope"], "checkpoint": info["checkpoint"],
+        "inputs": inputs.digests,
+    }
+    receipt.write(out / "source.json", report)
+    print(json.dumps({k: v for k, v in report.items() if k != "inputs"}), flush=True)
+
+
+def evaluate(calibration, laws, held, encoded, out, *, include_direct=True):
+    started = time.perf_counter()
+    inputs = Inputs()
+    fit_meta, outputs, beta, audit, (raw, q, source, truth) = source_law(calibration, laws, inputs)
+    held_meta = json.loads(inputs.bind(encoded / "encode.json").read_text())
+    if fit_meta["checkpoint"] != held_meta["checkpoint"]:
+        raise ValueError("source fit and outer query logits use different checkpoint weights")
+    candidate_l2 = held_meta.get("candidate_l2", False)
+    if fit_meta.get("candidate_l2", False) != candidate_l2:
+        raise ValueError("source fit and outer scoring use different candidate laws")
     catalogue = FormulaCatalogue(inputs)
     stamp = receipt.file_identity(catalogue.store.path / "fp.npy")
     if stamp != json.loads((held / "prep.json").read_text())["whole_fp_stamp"]:
@@ -401,13 +512,20 @@ def evaluate(calibration, laws, held, encoded, out, *, include_direct=True):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("prepare", "encode", "evaluate"))
+    parser.add_argument("stage", choices=("prepare", "encode", "evaluate", "fit-fold-source"))
     parser.add_argument("--direct", action="store_true", help="also prepare exact analog calibration scores")
     for key in ("calibration", "laws", "held", "encoded", "checkpoint", "out"):
         parser.add_argument("--" + key, required=key == "out", type=lambda s: check_unsealed(Path(s)))
+    for key in ("fold-roles", "routes-path", "legacy"):
+        parser.add_argument("--" + key, type=lambda s: check_unsealed(Path(s)))
+    parser.add_argument("--hold-fold", type=int, choices=range(4))
     args = parser.parse_args()
     if args.stage == "prepare":
-        prepare(args.out, with_direct=args.direct)
+        fold = (args.fold_roles, args.routes_path, args.legacy, args.hold_fold)
+        if any(field is not None for field in fold) and any(field is None for field in fold):
+            parser.error("fold calibration needs --fold-roles, --hold-fold, --routes-path and --legacy")
+        prepare(args.out, with_direct=args.direct, fold_roles=args.fold_roles, routes_path=args.routes_path,
+                legacy=args.legacy, hold_fold=args.hold_fold)
     elif args.stage == "encode":
         import os
 
@@ -420,5 +538,7 @@ if __name__ == "__main__":
         if not os.getenv("MLQ_JOB_ID") or not torch.cuda.is_bf16_supported(including_emulation=False):
             parser.error("requires native BF16 GPU admission")
         encode(args.calibration, args.checkpoint, args.out)
+    elif args.stage == "fit-fold-source":
+        fit_fold_source(args.calibration, args.laws, args.out)
     else:
         evaluate(args.calibration, args.laws, args.held, args.encoded, args.out)
