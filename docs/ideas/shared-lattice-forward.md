@@ -104,3 +104,15 @@ same-width random MRR by .0730 [.0609, .0855].
 
 Failure locus: unexplained. The model has useful candidate variation,
 with weak separation from the highest-scoring decoys.
+
+### 2026-11-28: Normalized graph reachability and same-formula listwise loss
+
+The joint fit nearly doubled the W1 within/between likelihood variance
+ratio to .1028. It improved W1 same-formula MRR by +.03920
+[.02327, .05461] and fixed-slate H1 K512 by +.08257 [.03510, .12988].
+The W1 truth remained .17935 nats per acquisition behind its highest
+scoring rival on average. [One-fit record](../experiments/2026-11-28_specworld_physics-v7-reachable-listwise.md)
+
+Failure locus: unexplained. Improving average structure discrimination
+left the strongest wrong candidates competitive. The joint design
+does not isolate the effects of reachability and rank supervision.

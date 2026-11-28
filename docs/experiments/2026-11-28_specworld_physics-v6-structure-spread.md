@@ -3,7 +3,7 @@ date: 2026-11-28
 line: specworld
 arm: physics-v6-structure-spread
 status: completed
-result: "W1 same-formula per-acquisition within/between score variance .0535 vs Forward-v4.0 .3275. Truth beats 69.84% vs 88.29% of decoys. Conditional MRR@25 .11493 vs .45737, random .04191. Nonzero structure signal with weak top-end discrimination."
+result: "W1 same-formula per-acquisition within/between score variance .0535 vs Forward-v4.0 .3275. Truth beats 69.77% vs 88.27% of decoys. Conditional MRR@25 .11497 vs .45740, random .04191. Nonzero structure signal with weak top-end discrimination."
 ---
 
 ## 2026-11-28: physics-v6-structure-spread (specworld)
@@ -50,3 +50,13 @@ that observed weakness directly. This diagnostic does not identify
 which part of the current network supplies the weak signal.
 
 [Signed diagnostic](../../data/tmp/specworld_physics_v6_20261128/structure-spread/report.json).
+
+### 2026-11-28: Canonical score tie correction
+
+The first reduction treated only exactly equal floating-point scores
+as ties. Recompute ranks and pairwise accuracy using the repository
+tolerance on raw bag sums. The variance and signed score gaps are
+unchanged. W1 conditional MRR becomes .11497 for v6 and .45740 for
+Forward-v4.0. V6's excess over random is +.07306 [.06099, .08559] and
+pairwise accuracy is 69.77% versus 88.27%.
+[Corrected read](../../data/tmp/specworld_physics_v6_20261128/structure-spread/metric-ties.json).

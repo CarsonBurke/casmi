@@ -245,3 +245,14 @@ per acquisition.
 
 Failure locus: unexplained. The likelihood distinguishes structures
 to some degree. The extreme rival scores still suppress rank.
+
+### 2026-11-28: Reachable lattice with rank supervision
+
+A single fit improved NP500 table by +.11375 [.08250, .14446] and W1
+disjoint by +.02965 [.01867, .04046] over lattice v6. Permutation MRR
+.09945 failed the .090 gate, while median rho .12089 passed. The four
+right-spectrum panels remain below Forward-v4.0.
+[One-fit record](../experiments/2026-11-28_specworld_physics-v7-reachable-listwise.md)
+
+Failure locus: unexplained. Same-formula separation increased, but
+high-scoring decoys and permutation MRR still restrict standalone use.

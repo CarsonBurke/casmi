@@ -9,7 +9,7 @@ import polars as pl
 
 from casmi import receipt
 from casmi.aligned.feedback_contract import require_digest
-from casmi.metric import expected_rr
+from casmi.metric import expected_rr, place
 from casmi.specworld.data import check_unsealed
 from casmi.specworld.union_metrics import _family_grid
 
@@ -26,13 +26,17 @@ def summary(rows, score, *, normalize):
         pl.col("value").var(ddof=0).alias("variance"),
         pl.col("value").filter(pl.col("is_true")).first().alias("truth"),
         pl.col("value").filter(~pl.col("is_true")).alias("decoys"),
+        pl.col(score).filter(pl.col("is_true")).first().alias("raw_truth"),
+        pl.col(score).filter(~pl.col("is_true")).alias("raw_decoys"),
     ).filter(pl.col("truth").is_not_null() & (pl.col("decoys").list.len() > 0))
     truth = groups["truth"].to_numpy()
     decoys = groups["decoys"].to_list()
     widths = np.array([len(d) for d in decoys])
     deltas = [t - np.asarray(d) for t, d in zip(truth, decoys, strict=True)]
-    better = np.array([(d < 0).sum() for d in deltas])
-    tied = np.array([(d == 0).sum() for d in deltas])
+    ranks = [place(np.asarray(d), t)
+             for t, d in zip(groups["raw_truth"], groups["raw_decoys"].to_list(), strict=True)]
+    better = np.array([above.sum() for above, _ in ranks])
+    tied = np.array([equal.sum() for _, equal in ranks])
     gaps = np.array([[d.mean(), d.min()] for d in deltas])
     rr = expected_rr(better, tied)
     chance = expected_rr(np.zeros_like(widths), widths)
@@ -58,12 +62,12 @@ def summary(rows, score, *, normalize):
     }
 
 
-def read(root):
+def read(root, checkpoint=CHECKPOINT):
     manifest = check_unsealed(root / "report.json")
     release = json.loads(manifest.read_text())
     if (release["format"] != "casmi-specworld-physics-v6-held"
-            or release["checkpoint"]["sha256"] != CHECKPOINT):
-        raise ValueError("the diagnostic requires the sealed pass-11-equivalent replay")
+            or release["checkpoint"]["sha256"] != checkpoint):
+        raise ValueError("the diagnostic requires the requested sealed replay")
     outputs = {}
     for panel in PANELS:
         candidate, query = (require_digest(check_unsealed(root / name), release["outputs"][name])
@@ -95,12 +99,13 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--replay", type=Path, required=True)
     cli.add_argument("--out", type=Path, required=True)
+    cli.add_argument("--checkpoint", type=str, default=CHECKPOINT)
     args = cli.parse_args()
     out = check_unsealed(args.out)
     if out.exists():
         raise FileExistsError(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    receipt.write(out, read(check_unsealed(args.replay)))
+    receipt.write(out, read(check_unsealed(args.replay), args.checkpoint))
 
 
 if __name__ == "__main__":
