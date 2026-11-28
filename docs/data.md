@@ -5046,3 +5046,38 @@ contains 1.27 MB of fold-0 development tiles and their receipt.
 the ranker-union edit partition and packs 64 truths and 192 edits.
 The development role authorizes an adapter check with zero updates.
 [Engineering record](experiments/2026-11-28_specworld_analog-delta-fit.md).
+
+### Natural-product Writer formula-only roles
+
+`data/tmp/np_denovo_20261128/roles/` (26 MiB) binds 324,195 catalogue
+representatives from the measured-free simdata pool to the current V4
+keys and copy-excluded owners, the clean Writer internal embargo and the
+outer Murcko scaffold exclusion. `np-source.parquet` addresses IsomerStore
+rows by metric key. The emitted training rows address 134,190 existing
+Writer prior token spans and 186,211 supplemental spans in
+`np_extra_{tokens,offsets,formula}.npy`. A further 3,794 rows lack a
+supported native-vocabulary spelling. The measured control and fixed
+selection arrays address 203,592 and 838 clean Writer owner rows,
+respectively. `scripts.specworld.np_denovo_roles` builds and verifies
+the pack. `scripts.specworld.pretrain_np_denovo` reads the row pointers.
+`roles-memory-profile.json` (22 KiB) binds the byte-identical lower-memory
+rebuild and its process scope.
+[Admission record](experiments/2026-11-28_np-denovo_formula-only-roles.md)
+
+`data/tmp/np_denovo_20261128/analog/` holds a 13 MiB filtered view of the
+clean Writer donor bank. `scripts.specworld.np_denovo_donors` retains the
+first four certified >6-edit donors per signed fit and S1 owner. Its train
+arrays and held Parquet keep native Writer ordinals. Carrier peak and
+molecule arrays link to the original bank. The boot-local
+`writer-identity.json` verifies 34 changed file identities against archived
+content digests. `fit-identity.json` also carries the existing V4 corpus
+identity proof. The spectral trainer reuses the signed resident scan bank
+and posterior in memory and writes no duplicate peak or fingerprint store.
+[Prior-dose record](experiments/2026-11-28_np-denovo_prior-dose.md)
+
+`data/tmp/np_denovo_20261128/cohort/` binds the 410 W1 C3 queries with
+certified absence of a <=6-edit donor in the frozen 16-slot context.
+`scripts.specworld.evaluate_np_denovo cohort` reads the clean Writer
+donor archive and shared graph cache, publishing only the qid/bag map,
+blind donor ordinals and distance census. Both timed arms read the same
+map. The 204 z_np denominator comes from the existing score panel.

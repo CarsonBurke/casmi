@@ -710,7 +710,8 @@ class Writer(nn.Module):
             targets, self.config.pad,
         )
 
-    def forward(self, tokens: torch.Tensor, formula: torch.Tensor, evidence: dict[str, torch.Tensor]) -> torch.Tensor:
+    def forward(self, tokens: torch.Tensor, formula: torch.Tensor, evidence: dict[str, torch.Tensor],
+                *, extra_memory: torch.Tensor | None = None) -> torch.Tensor:
         """Teacher-forced logits after each input token for (B, L) structures. The first rows are queries with
         spectra (`evidence`'s B_c rows, formula[:B_c] theirs); the rest have their formula alone."""
         c = self.config
@@ -740,6 +741,9 @@ class Writer(nn.Module):
             ctx_mem, ctx_mask = self.encode_context(fq, mp, c_tok, evidence["c_formula"], evidence["c_feat"], p_analog, p_w=pw)
         else:
             memory, mask = self.encode(formula[:queries], **ev)
+        if extra_memory is not None:
+            memory = torch.cat((memory, extra_memory.to(memory.dtype)), dim=1)
+            mask = F.pad(mask, (0, extra_memory.shape[1]), value=True)
         if queries < tokens.shape[0]:
             alone, _ = self.encode_formula(formula[queries:])
             pad = memory.shape[1] - 1

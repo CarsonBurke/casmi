@@ -14,6 +14,7 @@ import torch.nn.functional as F
 
 from casmi.cuda_graph import compiled
 from casmi.denovo.model import DecodeCache, Generator
+from casmi.denovo.smiles_grammar import SmilesGrammar
 from casmi.denovo.tokens import Vocab
 from casmi.device import cuda_autocast, inference_autocast_dtype, require_fp32_matmul
 
@@ -268,7 +269,8 @@ class GuidedDecodeWorkspace:
                  memory_prior: torch.Tensor | None, mask_prior: torch.Tensor | None, atoms: torch.Tensor, width: int,
                  length: int, guidance: float = 0.0, temperature: float = 1.0, graph_chunk: int = 1, *,
                  fp32: bool = False, ctx_mem: torch.Tensor | None = None, ctx_mask: torch.Tensor | None = None,
-                 use_prior: bool = True, compact_cross: bool = False, grouped_cross: bool = False):
+                 use_prior: bool = True, compact_cross: bool = False, grouped_cross: bool = False,
+                 strict_smiles: bool = False):
         _validate_graph_chunk(graph_chunk, length)
         if not use_prior and guidance != 0.0:
             raise ValueError('use_prior=False requires guidance == 0.0')
@@ -345,6 +347,7 @@ class GuidedDecodeWorkspace:
         self.score_cond = torch.zeros(self.total, device=device, dtype=torch.float32)
         self.score_prior = torch.zeros(self.total, device=device, dtype=torch.float32)
         self.ids = torch.full((self.total, length), vocab.pad, device=device, dtype=torch.long)
+        self.grammar = SmilesGrammar(vocab, self.total, length, device) if strict_smiles else None
         self.forward_cond = compiled(model.step, variants=8, fullgraph=True, dynamic=None) if use_compile else model.step
         self.forward_prior = (compiled(model.step, variants=8, fullgraph=True, dynamic=None) if use_compile else model.step) if self.use_prior else None
         self.guided_probs = compiled(self._guided_probs, variants=8, fullgraph=True, dynamic=None) if use_compile else self._guided_probs
@@ -359,25 +362,33 @@ class GuidedDecodeWorkspace:
     def _project_context(self, ctx_mem):
         return [attn.project_context(ctx_mem) for attn in self.model.ctx_attn]
 
-    def _cond_probs(self, logits_cond: torch.Tensor):
+    def _legal(self):
         allowed = (self.atoms[None] <= self.remaining[:, None]).all(-1)
-        allowed[:, self.vocab.pad] = False
-        allowed[:, self.vocab.bos] = False
-        allowed[:, self.vocab.eos] = (self.remaining == 0).all(-1)
+        heavy_complete = (self.remaining == 0).all(-1)
         inactive = self.done | ~self.score_cond.isfinite()
+        if self.grammar is None:
+            allowed[:, self.vocab.pad] = False
+            allowed[:, self.vocab.bos] = False
+            allowed[:, self.vocab.eos] = heavy_complete
+            failed = torch.zeros_like(inactive)
+        else:
+            allowed = self.grammar.mask(allowed, heavy_complete)
+            failed = ~allowed.any(-1) & ~inactive
+        return allowed, inactive | failed, failed
+
+    def _cond_probs(self, logits_cond: torch.Tensor):
+        allowed, inactive, failed = self._legal()
         invalid = ~allowed | inactive[:, None]
         lc = logits_cond.float().masked_fill(invalid, -torch.inf)
         lc[:, self.vocab.eos] = torch.where(inactive, 0.0, lc[:, self.vocab.eos])
         logp_cond = F.log_softmax(lc, -1)
         probs = F.softmax(lc / self.temperature, -1)
+        if self.grammar is not None:
+            logp_cond = logp_cond.masked_fill(failed[:, None], -torch.inf)
         return logp_cond, torch.zeros_like(logp_cond), probs
 
     def _guided_probs(self, logits_cond: torch.Tensor, logits_prior: torch.Tensor):
-        allowed = (self.atoms[None] <= self.remaining[:, None]).all(-1)
-        allowed[:, self.vocab.pad] = False
-        allowed[:, self.vocab.bos] = False
-        allowed[:, self.vocab.eos] = (self.remaining == 0).all(-1)
-        inactive = self.done | ~self.score_cond.isfinite()
+        allowed, inactive, failed = self._legal()
         invalid = ~allowed | inactive[:, None]
 
         lc = logits_cond.float().masked_fill(invalid, -torch.inf)
@@ -395,16 +406,24 @@ class GuidedDecodeWorkspace:
         guided = guided.masked_fill(invalid, -torch.inf)
         guided[:, self.vocab.eos] = torch.where(inactive, 0.0, guided[:, self.vocab.eos])
         probs = F.softmax(guided / self.temperature, -1)
+        if self.grammar is not None:
+            logp_cond = logp_cond.masked_fill(failed[:, None], -torch.inf)
         return logp_cond, logp_prior, probs
 
     def _finish_sample(self, logp_cond: torch.Tensor, logp_prior: torch.Tensor, next_token: torch.Tensor):
         idx = next_token[:, None]
-        self.score_cond.add_(logp_cond.gather(1, idx)[:, 0])
+        chosen = logp_cond.gather(1, idx)[:, 0]
+        if self.grammar is not None:
+            active = ~self.done & self.score_cond.isfinite() & chosen.isfinite()
+            self.grammar.advance(next_token, active)
+            self.done.logical_or_(active & (next_token == self.vocab.eos))
+        else:
+            self.done.logical_or_(next_token == self.vocab.eos)
+        self.score_cond.add_(chosen)
         self.score_prior.add_(logp_prior.gather(1, idx)[:, 0])
         self.token.copy_(next_token)
         self.ids.index_copy_(1, self.cond_cache.position.reshape(1), idx)
         self.remaining.sub_(self.atoms[next_token])
-        self.done.logical_or_(next_token == self.vocab.eos)
 
     def _body(self):
         with cuda_autocast(self.token.device, self.dtype, cache_enabled=False):
@@ -422,7 +441,7 @@ class GuidedDecodeWorkspace:
             raise ValueError('use_prior=False requires guidance == 0.0')
         self.guidance.fill_(float(guidance))
 
-    def reset(self, heavy: torch.Tensor):
+    def reset(self, heavy: torch.Tensor, hydrogens: torch.Tensor | None = None):
         self.cond_cache.position.zero_()
         if self.prior_cache is not None:
             self.prior_cache.position.zero_()
@@ -434,6 +453,8 @@ class GuidedDecodeWorkspace:
         self.done.zero_()
         self.score_cond.zero_()
         self.score_prior.zero_()
+        if self.grammar is not None:
+            self.grammar.reset(hydrogens[:, None].expand(self.q_batch, self.width).reshape(-1))
         self.ids.fill_(self.vocab.pad)
         self.ids[:, 0] = self.vocab.bos
 
@@ -442,7 +463,7 @@ class GuidedDecodeWorkspace:
         graph.register_generator_state(self.rng)
         return graph
 
-    def capture(self, heavy: torch.Tensor):
+    def capture(self, heavy: torch.Tensor, hydrogens: torch.Tensor | None = None):
         if self.graph is not None:
             return
         if self.dtype is None:
@@ -453,10 +474,10 @@ class GuidedDecodeWorkspace:
         try:
             with torch.cuda.stream(side):
                 for _ in range(2):
-                    self.reset(heavy)
+                    self.reset(heavy, hydrogens)
                     self._body()
             torch.cuda.current_stream(self.token.device).wait_stream(side)
-            self.reset(heavy)
+            self.reset(heavy, hydrogens)
             graph = self._new_graph()
             with torch.cuda.graph(graph, capture_error_mode='thread_local'):
                 for _ in range(self.graph_chunk):
@@ -464,7 +485,7 @@ class GuidedDecodeWorkspace:
             remainder = (self.length - 1) % self.graph_chunk
             remainder_graph = None
             if remainder:
-                self.reset(heavy)
+                self.reset(heavy, hydrogens)
                 remainder_graph = self._new_graph()
                 with torch.cuda.graph(remainder_graph, capture_error_mode='thread_local'):
                     for _ in range(remainder):
@@ -472,7 +493,7 @@ class GuidedDecodeWorkspace:
             self.graph, self.remainder_graph = graph, remainder_graph
         finally:
             self.rng.set_state(rng_state)
-            self.reset(heavy)
+            self.reset(heavy, hydrogens)
 
     def _copy_tiled(self, dst: torch.Tensor, src: torch.Tensor, pad: int = 0) -> None:
         if pad:
@@ -508,16 +529,19 @@ class GuidedDecodeWorkspace:
                 self._copy_tiled(self.cond_cache.ctx_some, some)
         self._copy_tiled(self.cond_cache.mask, mask_cond, self.cond_pad)
 
-    def sample_rounds(self, heavy: torch.Tensor, rounds: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        self.capture(heavy)
+    def sample_rounds(self, heavy: torch.Tensor, rounds: int, *, hydrogens: torch.Tensor | None = None
+                      ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        if self.grammar is not None and (hydrogens is None or hydrogens.shape != (self.q_batch,)):
+            raise ValueError("strict SMILES sampling requires one hydrogen count per query")
+        self.capture(heavy, hydrogens)
         ids, sc, sp, done = [], [], [], []
         for _ in range(rounds):
-            self.reset(heavy)
+            self.reset(heavy, hydrogens)
             for _ in range((self.length - 1) // self.graph_chunk):
                 self.graph.replay()
-                if bool(self.done.all()):
+                if self._all_finished():
                     break
-            if self.remainder_graph is not None and not bool(self.done.all()):
+            if self.remainder_graph is not None and not self._all_finished():
                 self.remainder_graph.replay()
             if self.q_batch == 1:
                 ids.append(self.ids.to(torch.uint8).cpu())
@@ -542,6 +566,11 @@ class GuidedDecodeWorkspace:
             return sequence, cond, prior, torch.cat(done, 1).cpu()
         dim = 0 if self.q_batch == 1 else 1
         return torch.cat(ids, dim), torch.cat(sc, dim), torch.cat(sp, dim), torch.cat(done, dim)
+
+    def _all_finished(self):
+        if self.grammar is None:
+            return bool(self.done.all())
+        return bool((self.done | ~self.score_cond.isfinite()).all())
 
     def close(self):
         self.graph = None

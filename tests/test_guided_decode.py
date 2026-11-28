@@ -58,6 +58,26 @@ def test_guided_probs_no_nan_and_matches_formula():
     assert torch.allclose(log_ratio_w - log_ratio_0, 0.75 * pmi_diff, atol=1e-5)
 
 
+def test_strict_grouped_decode_completes_only_matching_hydrogen_counts():
+    model, vocab = _tiny_writer()
+    mem = torch.randn(2, 8, model.config.d)
+    mask = torch.ones(2, 8, dtype=torch.bool)
+    ws = GuidedDecodeWorkspace(
+        model, vocab, mem, mask, None, None, model.token_atoms, width=3, length=16,
+        use_prior=False, compact_cross=True, grouped_cross=True, strict_smiles=True,
+    )
+    heavy = torch.zeros(2, model.token_atoms.shape[-1])
+    heavy[:, 0] = 1
+    with torch.inference_mode():
+        ws.reset(heavy, torch.tensor([4, 3]))
+        ws._body()
+        ws._body()
+    assert ws._all_finished()
+    assert ws.done.tolist() == [True, True, True, False, False, False]
+    assert ws.score_cond.isfinite().tolist() == ws.done.tolist()
+    assert all(vocab.decode(row) == "C" for row in ws.ids)
+
+
 def test_guided_scores_match_exact_step_logprobs():
     model, vocab = _tiny_writer()
     mc = torch.randn(1, 12, 32)

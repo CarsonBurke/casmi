@@ -123,9 +123,13 @@ class Shape:
     """A bucket's buffer layout under a model configuration (`casmi.cuda_graph.Shape`)."""
     bucket: Bucket
     config: WriterConfig
+    scan_rows: bool = False
 
     def layout(self):
-        return layout(self.bucket.fields(self.config))
+        fields = self.bucket.fields(self.config)
+        if self.scan_rows:
+            fields["scan_rows"] = (np.int32, (self.bucket.evidence, self.config.spectra))
+        return layout(fields)
 
     def views(self, buf):
         return views(buf, self.layout()[0])
@@ -137,6 +141,8 @@ class Shape:
         v["s_adduct"][:] = -1
         v["s_ce"][:] = np.nan
         v["p_slot"][:] = ABSENT
+        if self.scan_rows:
+            v["scan_rows"][:] = -1
         if "c_tok" in v:
             v["c_tok"][:] = pad
             v["c_idx"][:] = np.arange(len(v["c_idx"]), dtype=np.int64)
@@ -1265,7 +1271,8 @@ class Batches(torch.utils.data.IterableDataset):
                  public_templates: bool = False, ce_drop_p: float = 0.0,
                  min_bucket2_p: float = 0.0, single_scan_p: float = 0.0, aug_rate: float = 0.5,
                  all_measured_context: bool = False, owner_epochs: bool = False,
-                 analog_adduct_lines: np.ndarray | None = None):
+                 analog_adduct_lines: np.ndarray | None = None, scan_rows: bool = False,
+                 certified_analogs: bool = False):
         if all_measured_context and (synth is not None or parents is not None or not config.context):
             raise ValueError("full measured analog context requires measured-only native writer batches")
         if (synth is None) != all(b.synth == 0 for b in buckets):
@@ -1281,6 +1288,8 @@ class Batches(torch.utils.data.IterableDataset):
             raise ValueError("paired parent batches use the sealed lossless measured cohort only")
         if owner_epochs and parents is not None:
             raise ValueError("owner epochs use the pack's measured training role")
+        if certified_analogs and (synth is not None or parents is not None or not config.context):
+            raise ValueError("certified analog batches require measured-only native writer context")
         self.path, self.config, self.buckets, self.seed, self.synth = path, config, buckets, seed, synth
         self.np_share, self.start, self.holdout = np_share, start, holdout
         self.focus, self.focus_share = focus, focus_share
@@ -1295,6 +1304,8 @@ class Batches(torch.utils.data.IterableDataset):
         self.all_measured_context = all_measured_context
         self.owner_epochs = owner_epochs
         self.analog_adduct_lines = analog_adduct_lines
+        self.scan_rows = scan_rows
+        self.certified_analogs = certified_analogs
         self.owner_epoch = None
         bound_store(holdout, synth)
         self._ready = False
@@ -1304,7 +1315,7 @@ class Batches(torch.utils.data.IterableDataset):
         keep = ("path", "config", "buckets", "seed", "synth", "np_share", "start", "holdout", "focus",
                 "focus_share", "analog_store", "synth_analog", "public_templates", "ce_drop_p",
                 "min_bucket2_p", "single_scan_p", "aug_rate", "parents", "all_measured_context", "owner_epochs",
-                "analog_adduct_lines")
+                "analog_adduct_lines", "scan_rows", "certified_analogs")
         return {k: self.__dict__[k] for k in keep} | {"_ready": False, "owner_epoch": None}
 
     def prepare_owner_epoch(self, pack: WriterPack | None = None, mols: np.ndarray | None = None) -> OwnerEpoch:
@@ -1412,7 +1423,7 @@ class Batches(torch.utils.data.IterableDataset):
         if self.synth is not None:
             n_focus = np.array([len(rows) for rows in self.synth_focus])
             self.focus_p = focus_shares(self.focus_share, self.bucket_p, np.array([b.synth for b in self.buckets]), n_focus)
-        self.shapes = [Shape(b, c) for b in self.buckets]
+        self.shapes = [Shape(b, c, self.scan_rows) for b in self.buckets]
         self._prefetch = _BatchPrefetcher(pack, self.synth_source.store if self.synth is not None else None, self.analog)
         self._ready = True
 
@@ -1469,6 +1480,8 @@ class Batches(torch.utils.data.IterableDataset):
             tok = self.sp_tok[self.sp_off[spelling]:self.sp_off[spelling + 1]]
             v["tokens"][i, :len(tok)] = tok
             v["formula"][i] = self.m_formula[mol]
+            if self.scan_rows:
+                v["scan_rows"][i, :len(chosen)] = chosen
             if c.lossless:
                 caps, floors, drop_iso = draw_aug(aug, len(chosen), aug_rate=self.aug_rate)
                 fill_query_lossless(i, chosen, caps, floors, drop_iso, *self.evidence, *_targets_lossless(v))
@@ -1520,6 +1533,11 @@ class Batches(torch.utils.data.IterableDataset):
                 q_mass = float(masses[i])
                 sel_m = np.full(k_draw, -1, np.int64)
                 sel_s = np.zeros((k_draw, 2), np.float32)
+                if self.certified_analogs:
+                    sel_m[:len(cand_m)] = cand_m
+                    sel_s[:len(cand_s)] = np.asarray(cand_s).reshape(-1, 2)
+                    q_an_plan.append((i, q_mass, sel_m, sel_s))
+                    continue
                 for r_i in range(k_draw):
                     if r_i < len(cand_m) and ctx_rng.random() >= 0.20:
                         sel_m[r_i] = cand_m[r_i]
@@ -1865,7 +1883,8 @@ class Lists(torch.utils.data.IterableDataset):
 def query_batches(pack: WriterPack, config: WriterConfig, spectra: list[np.ndarray], mols: np.ndarray,
                   buckets: tuple[Bucket, ...] = BUCKETS, *,
                   analogs: tuple[AnalogStore, list[tuple[np.ndarray, np.ndarray]]] | None = None,
-                  analog_adduct_lines: np.ndarray | None = None) -> list[tuple[int, torch.Tensor, np.ndarray]]:
+                  analog_adduct_lines: np.ndarray | None = None,
+                  scan_rows: bool = False) -> list[tuple[int, torch.Tensor, np.ndarray]]:
     """Read batches (bucket index, buffer, the queries' positions in the input) of queries given as pack spectrum
     rows and a pack molecule each, the target a molecule's first spelling (its canonical one, where it has one). A query's first `config.spectra` spectra
     are read. If the bucket requests formula-only rows, row i of that part is query i without the spectra.
@@ -1881,7 +1900,7 @@ def query_batches(pack: WriterPack, config: WriterConfig, spectra: list[np.ndarr
     evidence = _evidence(pack)
     el_mass = np.asarray(ELEMENT_MASSES, np.float64)
     out = []
-    for b, shape in enumerate(Shape(x, config) for x in buckets):
+    for b, shape in enumerate(Shape(x, config, scan_rows) for x in buckets):
         assert shape.bucket.synth == 0, "reads hold measured spectra alone"
         q, alone = shape.bucket.queries, shape.bucket.alone
         size = min(q, alone) if alone else q
@@ -1895,6 +1914,8 @@ def query_batches(pack: WriterPack, config: WriterConfig, spectra: list[np.ndarr
                     v["tokens"][row, :len(tok)] = tok
                     v["formula"][row] = m_formula[mols[n]]
                 rows = np.asarray(spectra[n][: config.spectra], np.int64)
+                if scan_rows:
+                    v["scan_rows"][i, :len(rows)] = rows
                 if config.lossless:
                     caps, floors, drop_iso = no_aug(len(rows))
                     fill_query_lossless(i, rows, caps, floors, drop_iso, *evidence, *_targets_lossless(v))

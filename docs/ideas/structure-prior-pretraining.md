@@ -23,3 +23,17 @@ The first expansion candidate is the documented 391,095-row measured-free COCONU
 The deciding comparison is paired K16 on the fixed locked development roster after plateau. Read raw connectivity, exact formula validity, and exact-key reach ahead of repair, and then the same projected metrics and total latency. Use a shuffled-spectrum control for the fine-tuned writer to check that any exact-reach gain depends on spectral evidence. Check prior-only samples and scaffold-disjoint exact hits to distinguish a generalizing chemical prior from a roster memorization effect. Require improvement in raw graph validity and spectrum-conditioned exact reach at fixed inference cost. Reserve a fixed unused subset of the remaining locked owners for confirmation. W1, NP500, and z_np remain sealed during these development reads.
 
 ## Attempts
+
+### 2026-11-28: Formula-only admission for the Writer V5 decoder
+
+The measured-free NP roster passes the current V4 exact and acquisition
+copy exclusion with zero additional exact-key vetoes. A separately
+registered outer Murcko filter removes 66,900 of 391,095 rows. The
+existing Writer vocabulary supports 320,401 of the 324,195 survivors.
+The measured-owner control has 203,592 fit rows and shares the fixed
+838-owner formula-only selection tape.
+
+Failure locus: implementation. 3,794 family-admitted structures lack a supported
+Writer spelling under its vocabulary and length cap. This census
+establishes structure-prior training custody. It measures no
+spectrum-conditioned reach. [Role admission](../experiments/2026-11-28_np-denovo_formula-only-roles.md)
