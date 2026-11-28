@@ -4784,3 +4784,23 @@ Build and read those lanes with
 is a small signed report from `scripts.specworld.lattice_rival_audit`.
 It compares the same-formula highest-scoring rivals in the already
 released W1 disjoint score tables. [Audit record](experiments/2026-11-28_specworld_lattice-hard-rivals.md)
+
+`data/tmp/ranker_union_20261128/library-reference-stack/` stores
+the V4 class/copy and reference comparability censuses, together
+with 244,542 independently guarded W1 exact-reference and analogue
+feature rows. The W1 exporter reuses the reference-library peaks,
+libmatch CE arrays and registered copy containment receipts.
+`scripts.specworld.union_reference_roles` builds the measured
+acquisition role mask. `scripts.specworld.union_library_features`
+scores the exact feature rows and `scripts.specworld.union_analog_features`
+uses cached V4 Morgan fingerprints on the guarded Flash donors.
+The initial W1 tapes occupy under 20 MiB and feed the fixed reference
+read. [Reference experiment](experiments/2026-11-28_ranker-union_library-reference-stack.md).
+
+`data/tmp/ranker_union_20261128/candidate-null/np500/` binds 49,676
+exact drawing/adduct targets to 391,094 V4 acquisition terms and
+10,667 native physical views. `scripts.specworld.union_candidate_null`
+builds the 2.8 MiB bank and reads the scored offsets back onto the
+fixed NP500 menus. Native scoring reuses the signed NP500 fragment
+store and writes likelihoods and count receipts beside the bank.
+[Candidate null experiment](experiments/2026-11-28_ranker-union_native-candidate-null.md).

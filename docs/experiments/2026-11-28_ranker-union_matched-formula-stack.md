@@ -3,7 +3,7 @@ date: 2026-11-28
 line: ranker-union
 arm: matched-formula-stack
 status: running
-result: "H1 fixed Top3 K128 MRR .122 V7, .424 Physics-v5, .418 Forward-v4.0; chemistry-weighted W1 catalogue R@128 .621. Paired scores preserved ranks after pinned transfer and project ~3.4 GPU lease-hours for full K40; Fold 0 is in flight."
+result: "Appending legacy formula V7 K128 raises the fixed blend from .370 to .385 MRR on chemistry-weighted W1 (+.016 [.009,.023]), and .424 to .503 on H1 (+.079 [.031,.137]). Fixed blend NP500 SwapGuard fails rho .13843."
 topics: neural-ranker, formula-adduct, retrieval-recall, shortcut-leakage, eval-protocol, speed
 scratch: data/tmp/ranker_union_20261128/matched-formula-stack/
 ---
@@ -833,3 +833,104 @@ formula features as missing and retain the held metric keys and
 drawings. Expect 12–85 CPU-s (floor 5) and 0.8–2 GiB anonymous
 for each of the two assembly stages, two CPUs, a 3 GiB cap,
 and 95 wall seconds.
+
+The export jobs are 28935 for right panels and both menu
+appends, and 28936 for raw NP500 fixed evidence. W1 Forward
+recovered both scorer parts in 28928 from its sealed count.
+The paired held comparison also reports each stock likelihood
+score and their equal-average within-query standardized
+blend. It uses the same drawings within each policy. Compare
+the blend between policies with the same 5,000 paired family
+resamples and report the proposal and ranking terms. No fitting
+or new features enter this diagnostic. Predict 12–45 CPU-s
+(6 CPU-s floor for read, sorting, and resampling), about
+1 GiB anonymous, cap 2.5 GiB and 80 wall seconds with two CPUs.
+
+CPU 28935 sealed the complete right feature tapes and both exact
+menu appends. CPU 28938 used 5.45 scoped CPU-s and .66 GiB
+anonymous for the fixed expert read. The fixed likelihood blend
+with the legacy formula append gains MRR@25 on W1 and H1. The
+newly proposed truths drive the gains. The additional rivals
+slightly hurt the ranking on queries supported by both policies.
+
+| Panel and weighting | Top3 blend | Append blend | Paired delta, 95% CI | Proposal | Ranking |
+|---|---:|---:|---:|---:|---:|
+| W1 donor-disjoint, chemistry | .36964 | .38529 | +.01564 [.00858,.02298] | +.01912 | −.00347 |
+| W1 donor-disjoint, .16/.45/.39 | .33812 | .36113 | +.02302 [.01259,.03480] | +.02563 | −.00261 |
+| W1 donor-disjoint, plain | .33469 | .35447 | +.01978 [.01300,.02683] | +.02125 | −.00147 |
+| H1 | .42399 | .50335 | +.07936 [.03073,.13704] | +.08593 | −.00657 |
+
+On the original Top3 NP500 slate the blend is .45889
+[.41907,.49750], against V7 .32438, paired delta +.13451
+[.09349,.17506] entirely from ranking. On W1 with chemistry
+weighting, the same fixed-slate ranking contrast is only
++.00985 [−.03696,.05920], compared with +.09969 [.08207,.11719]
+unweighted. Chemistry weighting changes the ordering diagnostic
+by about .09. The outputs are
+`matched-formula-stack/held/{h1-k128,np500-k128,w1}/native-control-read.json`.
+These results apply to an equal-weight expert control on the
+stock slate. The learned ranker and release comparisons are pending.
+
+GPU 28933 and CPU 28936 sealed the complete NP500 fixed raw donor
+features. The fixed Physics/Forward blend scores .45889 right,
+.000 official raw perm, .000 on the independent bag shuffle, and
+.04359 on the unchanged right drawings with donor spectra. Fixed
+median rho .13843 across 497 usable qids exceeds .12. Three qids
+have undefined rho. This tests the fixed likelihood blend; the
+learned ranker's guard remains open. See
+`matched-formula-stack/held/np500-k128/native-blend-swapguard.json`.
+
+### 2026-11-28 · Isolate the NP500 raw fixed-slate dependence
+
+Run the same 500-qid official raw perm and fixed-right comparison
+for Physics and Forward individually. Also subtract their candidate
+means within each issued physical formula before ranking and recompute
+the standalone arms and the equal-weight blend. This changes only
+between-formula score offsets. It preserves ordering within any formula
+with two candidates and turns singleton evidence into zero. Predict that
+at least one constituent exceeds .12 and that within-formula centering
+moves the blend rho by up to .03. Report the right MRR change, raw
+permutation and undefined-rho count with the same exact drawings.
+The work reads five small signed projections and runs a few candidate
+ranks, about 4–20 CPU-s, under .9 GiB anonymous and zero GPU.
+
+Read the exact incumbent Stage2-v5.3 capped-prior archive on the
+same 1,713 donor-disjoint W1 queries. Apply the catalogue C3
+mask while retaining qualifying generated rows, and report the
+same ordinary, .16/.45/.39 and chemistry-weighted MRR and coverage.
+Restrict the first append test to exact physical draws supported by
+incumbent evidence. Report its coverage and nonoverlap explicitly.
+Expect the audited incumbent to beat the .385 chemistry fixed blend.
+The inexpensive archive join should need 10–45 CPU-s and 1.1 GiB.
+
+Compare the legal incumbent's exact archived query-level RR to the
+fixed Physics/Forward blend on the append shelf, by W1 class and
+on the chemistry target as a sum of class contributions. Use the
+same 1,713 owners and 5,000 paired family resamples. Predict that
+the absent-catalogue C3 class explains at least half the chemistry
+gap, with some residual C2 loss. This read requires only signed
+scores and the incidence metadata, about 3–15 CPU-s and .8 GiB.
+
+Both native engines miss the .12 rho gate. Physics raw/highest
+value is .12462, Forward .16192 and their blend .13843. Centering
+within each exact formula yields .14663, .15517 and .15545.
+The overall blend's right MRR drops .45889→.43805. On the same
+493 usable observations, raw blend rho .13754 rises to .15545.
+Within-formula correlations cannot change under translation.
+`matched-formula-stack/held/np500-k128/native-engine-rho.json`.
+[Per-drawing null calibration](2026-11-28_ranker-union_native-candidate-null.md).
+
+| W1 donor-disjoint class | n | Incumbent own shelf | Fixed append | Incumbent gap, 95% CI |
+|---|---:|---:|---:|---:|
+| C1 | 67 | .70958 | .47234 | .23724 [.16247,.31706] |
+| C2 | 907 | .85883 | .63458 | .22425 [.19858,.25147] |
+| C3 | 739 | .36029 | .00000 | .36029 [.31815,.40644] |
+
+The chemistry-weighted .42254 gap [.38176,.46149] decomposes
+into C1 .02581, C2 .22754 and C3 .16919. C2 supplies 54% and
+C3 40%. The C2 gap on queries whose truth is already drawn is
+.19901 weighted MRR [.16076,.23548], so fixing C3 alone does
+not address the dominant reached-query gap. Under class weights
+the gap is .27939 and C3 contributes .14051.
+`matched-formula-stack/held/w1/incumbent-class-gap.json`.
+[Incumbent shelf replay](2026-11-28_ranker-union_incumbent-shelf-replay.md).
