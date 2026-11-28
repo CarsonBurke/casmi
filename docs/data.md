@@ -4605,3 +4605,18 @@ and reads proposal recall on the complete denominator.
 ### SpecWorld uncapped lattice coverage audit
 
 `data/tmp/specworld_physics_v6_ceiling_20261128/` holds three per-acquisition coverage tables and the paired summary report (0.80 MB). `scripts.specworld.lattice_ceiling` reads the signed W1 disjoint, NP500 K128 and H1 K128 truth, acquisition and packed fragment inputs. It computes sparse matches in memory and writes no precursor or graph cache. [Experiment record](experiments/2026-11-28_specworld_physics-v6-ceiling.md)
+
+### SpecWorld normalized subformula lattice assay
+
+`data/tmp/specworld_physics_v6_20261128/` holds the 15.086 GB compact fit
+tape and 6.006 GB of compact held tapes built by
+`python -m scripts.specworld.prepare_physics_v6`. The fit contains all
+1,601,698 V4-embargoed acquisitions in 812 signed tiles. The five held
+tapes contain 1,750,180 signed candidate–scan pairs. Each stores reused
+graph and measured peak inputs plus sparse carrier, isotope and
+autoregressive count-trie geometry. `parent-probe-tape/` (2.1 MB) contains
+167 acquisitions over 63 independently guarded owners. Profile tapes and
+`gpu-bounded-profile/result.json` bind the geometry and performance reads
+cited by the experiment. `scripts.specworld.train_physics_v6` and
+`scripts.specworld.lattice_replay` consume the compact tapes.
+[Experiment record](experiments/2026-11-28_specworld_physics-v6-lattice.md)
