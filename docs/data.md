@@ -5000,3 +5000,15 @@ joins. Builders and scope are named in each receipt. The signed
 `refit/` outputs (13 MiB) are diagnostics produced by
 `scripts/specworld/fit_clean_writer_evidence.py`.
 [Matched refit result](experiments/2026-11-28_ranker-union_clean-writer-independent-evidence.md).
+
+`data/tmp/specreader_frag_20261128/` holds the Arm A preflight receipts.
+`scripts.specworld.profile_fragment_reader` stages two transient native
+tiles with 64 V4 legacy-rival bags and 344 complete right-spectrum
+acquisitions. Each tile is 15.51 MB. It reads the existing three-cut
+`kmine2` graph store and full-peak `kmine2512` view. The latter retains
+the raw peak count of every signed V4 acquisition. The signed
+recipient/donor map supplies the wrong-spectrum slots.
+`scripts.specworld.read_fragment_reader` publishes the fixed-slate
+comparator receipt from archived v5 and v6 releases. These receipts
+contain no model checkpoint or fitted scores.
+[Experiment record](experiments/2026-11-28_specworld_specreader-frag.md).
