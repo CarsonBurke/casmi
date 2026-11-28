@@ -19,6 +19,19 @@ Conventions:
 - The mount is `noatime`, so access times say nothing. Staleness here comes from mtime and from a grep for
   readers.
 
+## Wide-slate serving qualification
+
+`data/tmp/kaggle_v8_20261128/runtime/` holds the keyed fixed-slate H1
+Forward comparison and the 400-query W1 timsTOF capacity witness. The
+H1 Parquet profiles each hold 3,072 candidate scores and have a paired
+JSON receipt. `prepare_roster.py` projects the frozen W1 pool, formula
+order and legacy scores into `w1-wide-nominees.parquet` and ordered
+`w1-wide-queries.parquet` (about 6 MiB). `rehearse_wide.py` writes and
+counts `w1-wide-pack/` from the shared molecule and spectrum caches for
+the Stage 2 rehearsal. The pack contains 200,601 distinct drawings and
+1,084 physical scans and occupies about 6 GiB. Its table contains zero
+truth columns. [Runtime experiment](experiments/2026-11-28_kaggle_wide-slate-runtime.md)
+
 ## SpecWorld supervised generator
 
 `data/tmp/specworld_generator_20261127/prepared/` (1.7 MiB) is the per-query action ledger built by
