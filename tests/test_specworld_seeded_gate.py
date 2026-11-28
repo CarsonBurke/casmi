@@ -8,6 +8,7 @@ from scripts.specworld.evaluate_seeded_bridge import (
     _near_seeds,
     _near_training_distances,
     _paired_near,
+    _role_frame,
     _synthetic,
     _synthetic_gate,
     _wilson,
@@ -144,3 +145,10 @@ def test_near_distance_audit_uses_native_integral_graphs(monkeypatch):
     row = _near_training_distances(data, locked).row(0, named=True)
     assert row["owner"] == 10 and not row["same_seed_formula"]
     assert row["near_integral_witness"] == row["near_seed_slot_witness"] == 6
+
+
+def test_score_roles_allow_real_donors_after_synthetic_nulls():
+    synthetic = {"dose": 0, "near_donor_rank": None, "near_donor_row": None, "incumbent_keys": []}
+    near = {"dose": None, "near_donor_rank": 2, "near_donor_row": 500, "incumbent_keys": ["test"]}
+    rows = _role_frame([synthetic] * 101 + [near])
+    assert rows.row(-1, named=True) == near

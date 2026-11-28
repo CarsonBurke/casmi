@@ -41,6 +41,13 @@ BASELINE_ARM = "spectrum_substructure"
 _WORKER = {}
 
 
+def _role_frame(rows):
+    return pl.DataFrame(rows, schema_overrides={
+        "dose": pl.Int64, "near_donor_rank": pl.Int64, "near_donor_row": pl.Int64,
+        "incumbent_keys": pl.List(pl.String),
+    })
+
+
 @dataclass(frozen=True)
 class Locked:
     roles: pl.DataFrame
@@ -466,7 +473,7 @@ def _decode(args, scope):
     for tape in tapes.values():
         tape.flush()
     role_path = args.out / "roles.parquet"
-    pl.DataFrame(notes).write_parquet(role_path)
+    _role_frame(notes).write_parquet(role_path)
     receipt.write(args.out / "decode.json", {
         "format": FORMAT, "panel_digest": locked.panel_digest, "lanes": LANES, "steps": STEPS,
         "batch_size": args.batch_size, "dtype": str(dtype).removeprefix("torch."),
@@ -587,7 +594,7 @@ def _read(args, scope):
         for row, process in pool.map(_project, roles.iter_rows(named=True), chunksize=4):
             records.append(row)
             workers.add(process)
-    owners = pl.DataFrame(records).join(_near_training_distances(data, locked), on="owner", how="left")
+    owners = _role_frame(records).join(_near_training_distances(data, locked), on="owner", how="left")
     owners = owners.with_columns(pl.when(pl.col("lane") == REAL).then(pl.col(column)).otherwise(None).alias(column)
                                for column in ("same_seed_formula", "near_integral_witness", "near_seed_slot_witness"))
     table = args.out / "owners.parquet"
