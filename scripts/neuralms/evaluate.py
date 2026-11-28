@@ -348,7 +348,6 @@ class PanelScorer:
         return order, batches, tensors
 
     @torch.inference_mode()
-    @torch.autocast("cuda", dtype=torch.bfloat16)
     def panel(self, panel):
         start = time.perf_counter()
         scans, buckets, scan_at, condition, acquisition = self.scan_tensors(panel)
@@ -396,7 +395,6 @@ class PanelScorer:
         return panel.rows.with_columns(pl.Series("neuralms", summed)), effort
 
     @torch.inference_mode()
-    @torch.autocast("cuda", dtype=torch.bfloat16)
     def raw_latency(self, panel):
         represented = truth_labels(panel, panel.rows).filter("is_true").select("bag_id").unique()
         eligible = (panel.bags.join(represented, on="bag_id", how="semi")
@@ -467,7 +465,7 @@ def main() -> None:
     inputs.bind(fit_path)
     args.out.mkdir(parents=True, exist_ok=False)
     report, swaps, physical = {}, {}, {}
-    with usage.Scope() as scope:
+    with usage.Scope() as scope, torch.autocast("cuda", dtype=torch.bfloat16):
         for name in PANELS:
             panel = open_panel(data, name, inputs)
             e2e = comparator(data, panel, inputs)
