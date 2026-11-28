@@ -1,0 +1,20 @@
+---
+date: 2026-11-27
+line: specworld
+arm: substructure-v2
+status: planned
+result: unknown
+topics: architecture, training-recipe, shortcut-leakage, retrieval-recall, analogs
+code: scripts/specworld/pack_substructure_v2.py, scripts/specworld/train_substructure_v2.py, scripts/specworld/evaluate_substructure_v2.py
+scratch: data/tmp/specworld_substructure_v2_20261127/
+---
+
+## 2026-11-27 · Complementarity and signed v2 design
+
+The [v1 frozen query tape](../../data/tmp/specworld_substructure_20261127/eval/queries.parquet) records both legacy Stage-1 membership and the posterior top-128 credit. At cutoff ties the fractional posterior credits all occur where legacy already retained the truth. Union reach of the two depth-128 lists is exactly 2,457/2,736 (.89803) W1, 1,483/1,713 (.86573) W1 donor-disjoint, 486/500 (.97200) NP500 and 143/154 (.92857) H1. The posterior adds 363, 300, 6 and 17 truths respectively. These sets can include up to 256 identities and the read says nothing about a reranker truncated back to 128.
+
+V1 already transferred the uniform mean of up to eight donors' own cached radius-2 Morgan bits. Keep the existing guarded physical donor IDs and use the query's own zero-shift and precursor-shift fragment support to weight each donor's fingerprint. Keep a uniform fallback when no donor peaks align. Keep 2,048 radius-2 bits so candidates, V4 targets and existing donor caches share the exact same signed representation. Additional fingerprint families are absent from the whole catalogue's packed store and are outside this comparator. Train with Bernoulli posterior and formula prior BCE using four complete traversals of the 240,400 signed V4 owners.
+
+Place a compact signed scan bank and role indices on the GPU once. Use static B192 shapes and captured device gathers plus BCE, AdamW and EMA. The last batch uses an explicit valid-owner mask. Budget 12 minutes for multi-epoch fit and measure full-lease per-job GPU activity, device-span and host-span timing. Keep scan and analog precomputation on a CPU job. The resident bank's raw lower bound is 1,601,698 × 64 × 6 bytes ≈ 615 MB for FP32 m/z and FP16 sqrt-intensity, plus 62 MB for packed target bits and <100 MB for acquisition metadata and signed roles. Estimate 120–220 CPU-s for sparse raw sorting and role filtering, 1.5 GiB anon including the signed join and source stores. Declare 3G host, two CPUs, and a 5 min prep limit. A 48-update resident profile will size full admission.
+
+Evaluate calibrated bit odds with formula-centered L2 candidate representations and remove the remaining linear dependence of every score on candidate bit count. Estimate common logit directions using fit-only acquisition nuisance covariates and signed nearest-mass distinct-formula controls. Test against the archived K64 and fixed-right swap before any full-catalogue job. Compare the unchanged v2 formula odds to the normalized and swap-calibrated score. Frozen gates are archived perm MRR ≤ .090 and fixed-right median rho ≤ .15. Also report fixed-right permutation MRR. The perm archive has different formulas for all 500 partners. Uniform nominee-only tie-aware MRR is .10099 on the archived perm slate and .12782 on fixed-right, so a flat or independent score is insufficient. Treat any null movement without held recall as diagnostic. Keep H2 sealed.
