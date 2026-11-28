@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: np-denovo
 arm: prefix-decode
-status: running
-result: unknown
+status: completed
+result: Width 32 ran 2.31× faster than width 8 in ABBA. Grouped clean V5 sealed both W1 C3 (410) and z_np (204) blind controls in 21m00s from launch, with 168s decode and 1,082s CPU issuance.
 topics: writer, generation, speed, eval-protocol
 scratch: data/tmp/np_denovo_20261128
 ---
@@ -127,3 +127,33 @@ can exceed the 900 s total issuance cap. Raise the same attempt to
 1,260 s. Decode plus issuance queue and the revised cap total less
 than 1,438 s from this launch. Chemistry keeps the same signed input
 and exact frontier policy.
+
+## 2026-11-28 · Blind release and elapsed wall
+
+CPU job 29494 succeeded. Scoped wall was 1,081.953 s, CPU work
+3,649.72 s across the four granted CPUs, and peak anonymous host
+usage 3.02 GiB under the 3.25 GiB cap. The total from submitting GPU
+job 29481 to publishing the issue receipt and exiting CPU job 29494
+was **1,259.938 s (21m00s)**. It includes 0.032 s initial GPU queue,
+167.925 s GPU decode with the width-32 grouping profile, 0.661 s
+handoff, 9.367 s CPU queue, and the full issuance and cache publish.
+This was the grouped clean blind iteration. The earlier abandoned
+width-eight attempt and separate width profile had their own
+admission and timing results above.
+
+| Panel | Raw prefix | Prepare s | Decode s | Cumulative chemistry s | Total ms/query | K16/K48 offer coverage |
+|---|---:|---:|---:|---:|---:|---:|
+| W1 C3 | 128 | 12.72 | 23.14 | 186.15 | 541.5 | 408/269 of 410 |
+| W1 C3 | 512 | 12.72 | 69.87 | 439.99 | 1,274.6 | 409/408 of 410 |
+| z_np | 128 | 1.28 | 14.63 | 263.92 | 1,371.7 | 200/159 of 204 |
+| z_np | 512 | 1.28 | 44.56 | 634.64 | 3,335.7 | 203/202 of 204 |
+
+The offer coverage columns count queries with enough distinct eligible
+keys. Truth keys remained sealed, so there is no reach or treatment
+result here. Exact certification and normalization dominate the current
+clean wall. At the largest W1 prefix, 80,883 of 100,320 checked draws
+matched their route formula, which bounds a possible savings from
+moving formula rejection before expensive metric-key normalization.
+Panel archive reads were 0.051 and 0.042 s. The released artifacts are
+the [decode receipt](../../data/tmp/np_denovo_20261128/clean-decode-grouped/decode.json)
+and [issue receipt](../../data/tmp/np_denovo_20261128/issue-clean-grouped/issue.json).
