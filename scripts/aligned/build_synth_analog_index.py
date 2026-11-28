@@ -21,7 +21,7 @@ import json
 import multiprocessing as mp
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -614,12 +614,15 @@ def build(args, *, v4_roles: dict | None = None) -> None:
                 lib_nb[p_ch] = nb_ch
                 lib_sim[p_ch] = sim_ch
         else:
-            with ProcessPoolExecutor(
-                args.workers,
-                mp_context=mp.get_context("forkserver"),
-                initializer=_init_lib_worker,
-                initargs=(init_args,),
-            ) as ex:
+            if strict_self:
+                # The Numba reranker releases the GIL. Keep one immutable map and
+                # one imported runtime shared by every chunk.
+                _init_lib_worker(init_args)
+                pool = ThreadPoolExecutor(args.workers)
+            else:
+                pool = ProcessPoolExecutor(args.workers, mp_context=mp.get_context("forkserver"),
+                                           initializer=_init_lib_worker, initargs=(init_args,))
+            with pool as ex:
                 for ci, (p_ch, nb_ch, sim_ch) in enumerate(ex.map(_lib_chunk_task, chunks)):
                     lib_nb[p_ch] = nb_ch
                     lib_sim[p_ch] = sim_ch
