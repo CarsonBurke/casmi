@@ -326,3 +326,27 @@ These separate leases do not establish a speed ratio.
 
 The FP16 CUDA readout fixture passed its same-shape numerical tolerance
 (28754). The full 400-query retry with the tiled edge read is 28750.
+
+28750 cleared the Omni readout and reached the IsoFormer head, whose
+edge MLP tried a 3.71 GiB one-hot conversion with 10.81 GiB allocated.
+Share the peak-aligned streaming reduction across Omni and IsoFormer.
+Both retain their respective MLPs, dtype conversions and responsibilities.
+Validate against the native joint reader and the dense readout fixtures.
+Expected under 20 CPU s and 1.4 GiB anon. Before repeating the full slate,
+qualify the highest counted edge tail of the actual W1 workload at the
+same 13 GiB cap. No modeled candidate or acquisition is added.
+
+Tail rehearsal uses the union of the eight highest observed W1 fragment
+counts and the eight highest observed edge counts. It shares the bound
+materialized table, spectra, edge counts and library sidecar with the
+400-query roster. Query filtering leaves whole 512-candidate groups.
+It is a peak-memory benchmark, not a throughput estimator. Expect
+40–240 GPU s plus cold model setup, 4 GiB anon and at most the 13 GiB
+allocator claim. Work floor is one graph and peak read per observed pair
+for each exact released scorer. Run the full set after the tail gate.
+
+The shared tiled reduction passed the combined CPU gate (28772). The
+existing dense end-to-end parity remains bitwise. Forcing single-edge
+tiles on the same mixed RAG/no-RAG fixture introduced FP32 differences
+below 1e-6 and passed the separate tiled comparison. The actual 13 GiB
+capacity tail is job 28773.
