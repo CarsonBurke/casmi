@@ -28,3 +28,15 @@ within a fixed total structure budget.
 
 Failure locus: objective. Within-menu rank, rather than chemical formula coverage,
 limits the measured top-three branch.
+
+### 2026-11-28: Five-formula V7 at equal per-query cap
+
+[Joint H1 proposal](../experiments/2026-11-28_ranker-union_joint-formula-slate.md)
+gains one true formula across 154 queries. At K128, posterior-aware allocation
+recovers .63636 structures against .69481 for the legacy-first formula
+(−.05844 [−.10494,−.01351]). At K512 the paired delta is −.01299 [−.04516,+.01370].
+The round-robin alternative uses more slots on competing formulas and loses more
+truths. Both policies use an ordinal allocation across the formula lanes.
+
+Failure locus: implementation. These allocation rules trade within-formula list
+depth for formula coverage and fail to convert the added hypotheses to proposal gains.

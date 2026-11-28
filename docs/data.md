@@ -4493,3 +4493,11 @@ compressed input epoch. `scripts.specworld.physics_v5_fold prepare` reuses the
 PathIon graph and the Physics-v5 peak sidecar. The experiment-local mount rebind
 preserves signed bytes for the original edge and adduct files. CPU 28596 used
 47.73 scoped CPU-s and 1.033 GiB peak anon.
+
+`data/tmp/ranker_union_20261128/h1-multiformula/` binds 753 blind formula lanes for
+154 H1 queries to the archived V7 measured spectra and donor inputs. The prep reuses
+the existing physical pack by reference. The encoder exports 24.7 MB of formula slopes
+and the scorer writes 104,546 per-lane exact-key offers. The two merged output slates
+fit at most 512 keys per query. `scripts.specworld.substructure_multiformula` builds
+the lane plan and computes the paired recall and arithmetic parity reads.
+[Manifest](../data/tmp/ranker_union_20261128/h1-multiformula/read/manifest.json).
