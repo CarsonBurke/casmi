@@ -255,3 +255,21 @@ native physics feature sidecar. GPU prior jobs 29432 and 29433 and
 replacement spectral profile 29435 carry measured or analytically
 bounded caps. The suite watcher records admission, admitted execution
 and end-to-end wall times separately.
+
+### 2026-11-28 · Matched graph-only doses complete
+
+Both graph-only arms published exact 12M and 36M live-target checkpoints
+on the same fixed 838-owner measured selection tape.
+
+| Graph-only roster | Job | Queue s | Admitted s | Fit-loop s | Launch-to-result s | Warm ms/update | Fit-window GPU busy | Peak process VRAM / host anon GiB | Held NLL at 12M / 36M |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Measured-free NP | 29432 | 888.5 | 222.4 | 185.7 | 1110.9 | 99.6 | 51.9% | 8.1 / 1.99 | 1.0968 / 0.7900 |
+| Measured-owner | 29433 | 1028.7 | 175.7 | 156.4 | 1204.4 | 75.1 | 61.3% | 8.1 / 2.11 | 0.6701 / 0.3726 |
+
+The NLL measures a fixed measured-owner formula-only read. The matched
+spectral comparison will measure transfer to z_np. The result admits
+all four initializers for those fits. Queue time dominates both graph-only reads. The warm graph-only
+profile had 79.5% GPU busy, while these contended job intervals fell
+below 70%. The spectral gate is measured independently.
+[NP receipt](../../data/tmp/np_denovo_20261128/prior-np/prior.json) ·
+[Measured-owner receipt](../../data/tmp/np_denovo_20261128/prior-measured/prior.json)
