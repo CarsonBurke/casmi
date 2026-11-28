@@ -212,13 +212,15 @@ class HeldAnalogs:
         self.max_analogs = max_analogs
         self.graph = GraphStore(data / PACK)
         self.lanes = {}
+        self.similarities = {}
         for name, panel in panels.items():
             archive = {"w1": "w1", "np500-k128": "np500"}.get(name, name)
             ledger = self.donors.neighbors(archive, panel.bags)
             rows = {}
+            similarities = {}
             q_adducts, r_adducts = panel.spectra.adducts.names, self.donors.store.adducts.names
             for qid, neighbors in ledger.items():
-                chosen, seen = [], set()
+                chosen, sim, seen = [], [], set()
                 for donor in neighbors:
                     qid_ad = panel.spectra.adduct_id[donor.query_row]
                     rid_ad = self.donors.store.adduct_id[donor.scan]
@@ -227,10 +229,13 @@ class HeldAnalogs:
                         continue
                     seen.add(donor.key)
                     chosen.append((donor.packed_row, donor.scan))
+                    sim.append(donor.similarity)
                     if len(chosen) == self.max_analogs:
                         break
                 rows[int(qid)] = chosen
+                similarities[int(qid)] = sim
             self.lanes[name] = rows
+            self.similarities[name] = similarities
         for path in self.donors.inputs:
             inputs.bind(path)
         self.binding = {str(name): {
