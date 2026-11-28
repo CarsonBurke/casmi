@@ -111,3 +111,22 @@ def test_projected_shifts_stay_on_native_peak_axis():
     np.testing.assert_array_equal(geometry.centres, [[[50., 0., 52.], [75., 0., 0.], [0., 0., 0.]]])
     np.testing.assert_array_equal(geometry.allowed, geometry.centres > 0.)
     np.testing.assert_allclose(geometry.mapped_fraction, [.8])
+
+
+def test_pooled_current_model_mining_uses_distinct_candidates_and_source_quotas():
+    from casmi.specworld.analog_delta_training import CATALOGUE, EDIT, WRITER, mine_hard, pool_scans
+
+    scores = pool_scans(torch.tensor([[1., 8., 4., 5., 6., 8.],
+                                     [3., 0., 0., 3., 2., 1.],
+                                     [100., 0., 0., 0., 0., 0.]]), torch.tensor([0, 0, 1]), 1)
+    torch.testing.assert_close(scores, torch.tensor([[2., 4., 2., 4., 4., 4.5]]))
+    positive = torch.tensor([[True, False, False, False, False, False]])
+    eligible = torch.tensor([[True, True, True, True, True, False]])
+    sources = torch.tensor([[0, CATALOGUE, CATALOGUE, EDIT | WRITER, EDIT, WRITER]], dtype=torch.uint8)
+    expected = torch.tensor([[True, True, False, True, False, False]])
+    # The top edit and writer are the same key. A duplicate must only enter the loss once.
+    scores[0, 3] = 5.
+    torch.testing.assert_close(mine_hard(scores, eligible, positive, sources, (1, 1, 1)), expected)
+    scores[0, 2] = 8.
+    expected[0, 1:3] = torch.tensor([False, True])
+    torch.testing.assert_close(mine_hard(scores, eligible, positive, sources, (1, 1, 1)), expected)
