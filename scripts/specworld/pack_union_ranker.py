@@ -41,6 +41,9 @@ SELECTION_FORMAT = "casmi.specworld.union-v4-selection-roles.v1"
 SELECTION_OWNERS = 134
 SELECTION_FOLD = 4
 SELECTION_SHA = "3b16a288f8700935fb45e8343400a01364c56f3c209f3d769586eebb4b687c05"
+FIT_FOLDS = (0, 1, 2, 3)
+TRAINING_SAMPLING = {"policy": "top32-uniform8-v1", "prefix": 32, "tail_samples": 8,
+                     "tail_first_rank": 33, "tail_last_rank": 512, "max_emitted": 40}
 FORMULA_PICKER_PRODUCERS = frozenset({"formula-picker", "substructure-v7", "physics-v5"})
 MATCHED_FORMULA_PRODUCERS = FORMULA_PICKER_PRODUCERS | {"forward-v4.0"}
 FORMULA_FEATURES = frozenset({"formula_rank", "formula_logp"})
@@ -76,6 +79,7 @@ class _Proofs:
     exclude: np.ndarray
     fixed_drawings: bool = False
     wrong_formula_available: np.ndarray | None = None
+    training_width: int | None = None
 
 
 def _read_signed(root: Path, spec: dict, bound: dict[Path, list[int]]) -> Path:
@@ -88,14 +92,14 @@ def _read_signed(root: Path, spec: dict, bound: dict[Path, list[int]]) -> Path:
     return path
 
 
-def _validate_v4(roster: pl.DataFrame, path: Path, bound: dict[Path, list[int]]) -> None:
+def _validate_v4(roster: pl.DataFrame, path: Path, bound: dict[Path, list[int]],
+                 fit_folds: tuple[int, ...] = FIT_FOLDS) -> None:
     route = json.loads(path.read_text())
     if (route["format"] != V4_FOLD_FORMAT or route["counts"]["metric_keys"] != V4_OWNERS
             or route["counts"]["owners"] != V4_OWNERS or any(route["overlap"].values())
             or any(route["inherited_v4_overlap"].values())
             or route["inputs"]["copy_manifest"]["sha256"] != COPY_RECEIPT_SHA256
-            or route["inputs"]["scaffolds"]["sha256"] != SCAFFOLD_SHA256
-            or roster.height != V4_OWNERS):
+            or route["inputs"]["scaffolds"]["sha256"] != SCAFFOLD_SHA256):
         raise ValueError("the roster must span the signed, copy- and family-closed V4 owner population")
     paths = {
         name: _read_signed(path.parent, {"path": name, **route["outputs"][name]}, bound)
@@ -106,6 +110,7 @@ def _validate_v4(roster: pl.DataFrame, path: Path, bound: dict[Path, list[int]])
         .rename({METRIC_KEY: "truth_key"})
         .select(ROSTER_COLUMNS)
         .cast({"qid": pl.Int64, "fold": pl.Int32})
+        .filter(pl.col("fold").is_in(fit_folds))
         .sort("qid")
     )
     if not roster.equals(expected):
@@ -207,7 +212,8 @@ def _production_proofs(
             raise ValueError("formula control coverage must bind usable scans to the same signed query partners")
         wrong_formula = (coverage["used_peers"] > 0).to_numpy()
     return _Proofs(producer_paths, slate, exclusions["exclude_catalogue"].to_numpy(),
-                   fixed_drawings=matched, wrong_formula_available=wrong_formula)
+                   fixed_drawings=matched, wrong_formula_available=wrong_formula,
+                   training_width=TRAINING_SAMPLING["max_emitted"] if matched else None)
 
 
 def _numeric(column: pa.Array, name: str) -> np.ndarray:
@@ -378,6 +384,10 @@ def pack_rows(
             start = stop
     if start != n_rows or counts.max() > np.iinfo(np.int32).max:
         raise ValueError("score tape changed or a slate exceeds the target index range")
+    if proofs and proofs.training_width is not None:
+        fit = roster["fold"].to_numpy() != SELECTION_FOLD
+        if (counts[fit] > proofs.training_width).any():
+            raise ValueError("a fit slate exceeds its registered sampling cap")
     features.flush()
     offsets = np.r_[0, np.cumsum(counts)]
     target = np.where(truth_row >= 0, truth_row - offsets[:-1], -1).astype(np.int32)
@@ -403,6 +413,7 @@ def pack(
     if not crossfit and type(held_fold) is not int:
         raise ValueError("a nested fold must be an integer")
     recipe = spec.get("recipe", "full")
+    fit_folds = FIT_FOLDS
     if recipe == "formula-picker":
         if not crossfit or set(spec["producers"]) != FORMULA_PICKER_PRODUCERS:
             raise ValueError("formula-picker crossfit needs the three registered producer roles")
@@ -413,6 +424,17 @@ def pack(
                 or issued - (MATCHED_FORMULA_PRODUCERS | {"writer-v5-clean"})):
             raise ValueError("matched-formula crossfit needs the four registered producers and only an optional clean writer")
         required = MATCHED_FORMULA_PRODUCERS
+        folds = spec.get("fit_folds")
+        if (not isinstance(folds, list) or not folds or any(type(fold) is not int for fold in folds)
+                or folds != sorted(set(folds)) or not set(folds).issubset(FIT_FOLDS)
+                or spec.get("training_sampling") != TRAINING_SAMPLING):
+            raise ValueError("matched-formula fitting needs complete selected folds under the registered K40 sampling law")
+        fit_folds = tuple(folds)
+        lineage = spec.get("fit_fold_bindings")
+        if (not isinstance(lineage, dict) or set(lineage) != {str(fold) for fold in fit_folds}
+                or any(not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)
+                       for digest in lineage.values())):
+            raise ValueError("matched-formula fit reuse needs the signed feature binding of each selected fold")
     elif recipe != "full":
         raise ValueError(f"unknown union ranker recipe: {recipe}")
     names, ranks, membership = _feature_names(spec)
@@ -423,12 +445,19 @@ def pack(
         raise ValueError("roster requires integer qids and folds, and exact truth keys")
     roster = roster.cast({"qid": pl.Int64, "fold": pl.Int32}).sort("qid")
     proofs = None
+    selection_binding = None
     if require_v4:
         path = _read_signed(root, spec["v4_fold_receipt"], bound)
         if crossfit:
             selection = _read_signed(root, spec["selection_receipt"], bound)
             _validate_selection(roster.filter(pl.col("fold") == SELECTION_FOLD), selection, path, bound)
-            _validate_v4(roster.filter(pl.col("fold") != SELECTION_FOLD), path, bound)
+            _validate_v4(roster.filter(pl.col("fold") != SELECTION_FOLD), path, bound, fit_folds)
+            if recipe == "matched-formula":
+                plateau = _read_signed(root, spec["plateau_shard"], bound)
+                source = json.loads(plateau.read_text())
+                if source.get("checkpoint_scope") != "stock_plateau" or source.get("fold") != SELECTION_FOLD:
+                    raise ValueError("matched-formula fit needs exact stock scores on the independent plateau roster")
+                selection_binding = {"roles": receipt.file_digest(selection), "features": receipt.file_digest(plateau)}
         else:
             _validate_v4(roster, path, bound)
         proofs = _production_proofs(spec, roster, root, bound, names, ranks)
@@ -455,6 +484,10 @@ def pack(
             }
             if crossfit:
                 report["selection_fold"] = SELECTION_FOLD
+            if recipe == "matched-formula":
+                report["fit_folds"] = list(fit_folds)
+                report["fit_fold_bindings"] = lineage
+                report["selection_binding"] = selection_binding
             if any(receipt.raw_file_identity(path) != identity for path, identity in bound.items()):
                 raise ValueError("a signed input changed during packing")
             receipt.write(stage / "manifest.json", report)

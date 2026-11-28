@@ -22,6 +22,7 @@ from scripts.specworld.nominate_union_v7_fold import (
     paired_scores,
     parts_from_manifest,
     source_coefficients,
+    training_slate,
 )
 from scripts.specworld.substructure_multiformula import _allocation_rows, allocate
 from scripts.specworld.substructure_nominate import (
@@ -155,6 +156,70 @@ def test_joint_frontier_scores_each_lane_once_with_fixed_wrong_spectrum(candidat
     actual, count = nominate_part(*args, frontier="joint")
     assert count == n and sorted(seen) == list(range(len(lanes)))
     assert actual.equals(expected)
+
+
+def test_training_tail_sample_preserves_absolute_ranks_across_query_shards():
+    depths = {10: 20, 20: 36, 30: 40, 40: 41, 50: 512, 60: 512}
+    rows = pl.DataFrame([(qid, rank, f"key-{qid}-{rank}") for qid, depth in depths.items()
+                         for rank in range(1, depth + 1)],
+                        schema={"qid": pl.Int64, "source_rank": pl.UInt32, "metric_key": pl.String}, orient="row")
+    sampled = training_slate(rows).sort("qid", "source_rank")
+    sharded = pl.concat([training_slate(part.reverse()) for part in rows.partition_by("qid")])
+    assert sampled.equals(sharded.sort("qid", "source_rank"))
+    assert sampled.join(rows, on=rows.columns, how="anti").is_empty()
+    for (qid,), group in sampled.group_by("qid"):
+        assert len(group) == min(depths[qid], 40)
+        assert group["source_rank"].n_unique() == len(group)
+        assert group["source_rank"].head(32).to_list() == list(range(1, min(depths[qid], 32) + 1))
+    tails = sampled.filter(pl.col("source_rank") > 32)
+    assert tails.filter(pl.col("qid") == 50)["source_rank"].to_list() != (
+        tails.filter(pl.col("qid") == 60)["source_rank"].to_list()
+    )
+    assert training_slate(rows.clear()).schema == rows.schema
+
+
+def test_sampled_training_reaches_past_masked_aliases_and_scores_only_retained_wrong_draws(monkeypatch):
+    rows = np.arange(600)
+    numbers = rows.copy()
+    numbers[300] = 0
+    numbers[301] = 1
+    keys = np.asarray([f"{'A' * 11}{chr(65 + i // 676)}{chr(65 + i // 26 % 26)}{chr(65 + i % 26)}"
+                       for i in numbers], dtype="S14")
+    store = SimpleNamespace(group=lambda formula: {"CH4": Group(0, 0, 300, 300),
+                                                  "H2O": Group(1, 300, 600, 300)}[formula],
+                            metric_keys=lambda rows, workers: keys[rows])
+    catalogue = SimpleNamespace(store=store)
+    physical = pl.DataFrame({"qid": [20], "swap_qid": [30]})
+    lanes = _scope(pl.DataFrame({"qid": [20, 20], "formula": ["CH4", "H2O"], "formula_rank": [1, 2],
+                                "formula_posterior": [.5, .5]})).with_row_index("index")
+
+    def score(catalogue, extra, feature, beta, bucket, weights):
+        for group, queries in bucket:
+            for q in queries:
+                at = rows[group.start:group.stop]
+                served = -at.astype(np.float32)
+                yield q, at, served.copy(), served
+
+    wrong_calls = []
+
+    def wrong(store, extra, rows, lane, slopes, feature, beta):
+        wrong_calls.append(rows.copy())
+        return rows.astype(np.float32), -rows.astype(np.float32)
+
+    monkeypatch.setattr(nominate_union_v7_fold, "score_frontiers", score)
+    monkeypatch.setattr(nominate_union_v7_fold, "paired_scores", wrong)
+    mask = exclusions(_scope(pl.DataFrame({"qid": [20], "metric_key": [keys[0].decode()]})), _scope(physical))
+    full, _ = nominate_part(physical, lanes, (None,), mask, catalogue, None, None, None, 512, 1, frontier="joint")
+    sampled, _ = nominate_part(physical, lanes, (None, None), mask, catalogue, None, None, None, 512, 1,
+                               frontier="joint", training_sample=True)
+    assert len(full) == 512 and len(sampled) == 40
+    assert sampled.select(full.columns).equals(training_slate(full).sort("qid", "metric_key"))
+    assert len(wrong_calls) == 1
+    np.testing.assert_array_equal(np.sort(wrong_calls[0]), np.sort(sampled["isomer_row"].to_numpy()))
+    assert not np.isin(wrong_calls[0], [0, 300]).any()
+    assert sampled["wrong_source_rank"].sort().to_list() == list(range(1, 41))
+    with pytest.raises(ValueError, match="through rank 512"):
+        nominate_part(physical, lanes, (None,), mask, catalogue, None, None, None, 128, 1, training_sample=True)
 
 
 def test_parts_cannot_skip_queries_or_empty_formula_roles():
