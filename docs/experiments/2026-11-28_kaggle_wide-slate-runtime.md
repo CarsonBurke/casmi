@@ -307,3 +307,22 @@ Train/compiled execution retains its existing dense route. Predict a
 reduction of more than 2 GiB on the peak read, owing to the bounded
 gathers and one-hot edge input. CPU fixture minimum is three paired
 small edge reductions and 0 GPU s. Predict under 12 CPU s and 1 GiB anon.
+
+The readout CPU suite passed 27 tests (28747). Check the tiled and
+dense routes under actual FP16 CUDA with a deliberately small tile
+crossing peak and reduction boundaries. Predict under 2 GPU s,
+under 1.5 GiB anon and 1 GiB GPU use including the context. The minimum
+is two reads of one small edge table.
+
+The release-code rerun (28733) on the identical 24-query batch plan
+passed the E2E numerical gate. All 3,072 candidate ranks and all
+top-four orders were identical in RAG and no-RAG. Maximum absolute
+changes were .001435 and .001485, respectively. No scores exceeded
+the existing .002 absolute plus .0005 relative tolerance. Maximum
+absent probability change was 3.22e-6. The earlier wider-control
+comparison mixed different fitted shapes. The matched release took
+159.51 s and the tiled reader took 150.34 s on the shared 5090.
+These separate leases do not establish a speed ratio.
+
+The FP16 CUDA readout fixture passed its same-shape numerical tolerance
+(28754). The full 400-query retry with the tiled edge read is 28750.

@@ -310,6 +310,24 @@ def test_tiled_edge_read_keeps_peak_and_padding_semantics(monkeypatch, explain):
     torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-6)
 
 
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA FP16 edge readout")
+def test_tiled_edge_read_matches_fp16_cuda(monkeypatch):
+    from torch.utils._pytree import tree_map
+
+    import casmi.omni.readout as readout
+
+    c = case(explain=0.8, pad_edges=512)
+    inputs = tree_map(lambda value: value.cuda() if isinstance(value, torch.Tensor) else value,
+                      (c.s, c.q, c.e, c.batch, c.v, c.shape, c.u))
+    r = perturbed().cuda().eval()
+    with torch.inference_mode(), torch.autocast("cuda", dtype=torch.float16):
+        expected, _ = r(*inputs, read=True)
+        monkeypatch.setattr(readout, "_READOUT_EDGE_TILE", 11)
+        actual, _ = r(*inputs, read=True)
+    torch.testing.assert_close(actual, expected, atol=0.002, rtol=0.0005)
+
+
 def test_a_cells_logit_reads_only_its_own_edges_rows_and_peaks():
     c = case(5)
     r = perturbed(5)
