@@ -4262,3 +4262,11 @@ store. [Experiment](experiments/2026-11-27_specworld_fast-v1.md)
 ### SpecWorld substructure posterior v2
 
 `data/tmp/specworld_substructure_v2_20261127/` holds the 743 MiB resident pack from `scripts.specworld.pack_substructure_v2` (1,601,698 signed capped scans, 240,400 existing packed Morgan targets, per-pass guarded donor/scan ordinal tapes and matched null controls), the B192 resident fit EMA and report (24 MiB), and held outputs. The three-stage `scripts.specworld.evaluate_substructure_v2` reads 49 MiB of prepared frozen spectra, donor fingerprints and two fixed-slate fingerprints, writes 172 MiB of encoded scoring weights (five arms over 4,390 query views), and CPU-scores 2.3 MiB of fixed and whole-slice rank tapes. The whole catalogue uses the existing packed isomer store. Usage receipts and SHA-256 digests bind the run artifacts. [Record](experiments/2026-11-27_specworld_substructure-v2.md)
+
+### SpecWorld v2 empirical null standardization
+
+`data/tmp/specworld_substructure_v3_20261127/null/` stores the frozen v2 checkpoint's fit-only residual mean, 2,048-square covariance and rank-64 factor in `null.pt` (about 17 MiB), plus the exact fit/audit moments, fixed NP500 tapes and 3,390-query whole-slice result. `scripts.specworld.null_standardize` reads the signed resident and held v2 tapes. It never persists per-drawing features or denominator matrices. [Record](experiments/2026-11-27_specworld_substructure-v3-null.md)
+
+### SpecWorld expanded substructure posterior
+
+`data/tmp/specworld_substructure_v3_20261127/families/` contains 177 MiB of cached Morgan r3/atom-pair presence targets keyed by signed V4 owner, the 54 MiB 8,192-bit EMA, signed held acquisition and donor packs (111 MiB), encoded query weights (138 MiB), K64 and whole-slice placements. `scripts.specworld.substructure_families` projects the existing corpus CSR into the resident target order. `scripts.specworld.evaluate_substructure_families` consumes the pinned `casmi-inverse-catalogue-v1` feature shards by physical DB ordinal and keeps the r2-only score as a paired control. No new catalogue fingerprint bank is created. [Record](experiments/2026-11-27_specworld_substructure-v3-families.md)

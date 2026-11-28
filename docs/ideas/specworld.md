@@ -108,3 +108,15 @@ Failure locus: objective. Fit-only conditional residualization reduced archive p
 [Substructure v2](../experiments/2026-11-27_specworld_substructure-v2.md) fit four resident epochs and weighted each guarded donor's cached Morgan bits by measured alignment. Removing shared directions estimated from the signed swap controls reduced matched fixed-right rho from .53260 with formula odds to .12946. Archived permutation MRR .11346 and fixed-right replay .14697 stayed too high for serving. V2 formula odds reached .68512 W1 donor-disjoint R@128, versus .63730 after projection and .65149 in v1. V1's exact depth-128 union with legacy reached .89803 W1, .86573 W1 donor-disjoint, .97200 NP500 and .92857 H1.
 
 Failure locus: objective. The projection removes substantial cross-acquisition agreement alongside some retrieval signal. It does not make the wrong spectrum incompatible enough to meet the archive MRR gate.
+
+### 2026-11-27: Exact per-drawing empirical null moments
+
+[Substructure v3 null](../experiments/2026-11-27_specworld_substructure-v3-null.md) rescaled the unchanged centered v2 raw-bit numerator by each drawing's empirical wrong-spectrum SD. The fit-bank moments checked out and independent audit median SD was 1.02066. Matched rho fell from .48947 to .37179 on the same numerator, but archived permutation MRR rose from .12397 to .12711. W1 disjoint R@128 was .64945, between v2 projected .63730 and v2 formula odds .68512.
+
+Failure locus: objective. Equalizing each drawing's marginal null moments reduces part of the correlation. It does not remove shared directions between candidates or make the wrong spectrum sufficiently incompatible.
+
+### 2026-11-27: Cached Morgan r3 and atom-pair bits in substructure retrieval
+
+[Substructure v3 families](../experiments/2026-11-27_specworld_substructure-v3-families.md) added both families from the existing catalogue on all 8.26M drawings. Formula-odds R@128 was .66900 W1 disjoint, .82200 NP500 and .77273 H1. Within the same EMA, adding the family scores gained .00800 on NP500 and .03247 on H1, both with confidence intervals spanning zero, and lost seven of 111 W1 prune recoveries. Four captured epochs took 119.8 s at 47.8% job-attributed GPU busy.
+
+Failure locus: objective. Summed independent Bernoulli odds over richer hashed bit families did not consistently improve recall. The measured comparison leaves wider trunks and learned matching between families outside its scope.
