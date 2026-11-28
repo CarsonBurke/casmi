@@ -311,6 +311,7 @@ def test_tiled_edge_read_keeps_peak_and_padding_semantics(monkeypatch, explain):
 
 
 @pytest.mark.gpu
+@pytest.mark.slow(reason="cold CUDA edge reduction compilation")
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA FP16 edge readout")
 def test_tiled_edge_read_matches_fp16_cuda(monkeypatch):
     from torch.utils._pytree import tree_map

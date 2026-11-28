@@ -63,7 +63,7 @@ from casmi.omni.train import QueryRead
     (True, True, "peak", True),
 ])
 def test_joint_read_matches_both_native_readers_and_executes_one_backbone(
-    packed, list_head, stage3, library_readout, carrier_product,  # noqa: F811
+    packed, list_head, stage3, library_readout, carrier_product, monkeypatch,  # noqa: F811
 ):
     if stage3 and "use_absent_head" not in IsoFormerConfig.__dataclass_fields__:
         pytest.skip("the current runtime predates Stage 3")
@@ -191,6 +191,15 @@ def test_joint_read_matches_both_native_readers_and_executes_one_backbone(
         iso_score = iso_head(iso, actual.backbone, v, sh, planned, meta,
                              active_rows=torch.tensor([0]), edge_limit=int(actual.backbone.table.n),
                              library_features=library)
+        with monkeypatch.context() as patch:
+            import casmi.omni.readout as readout
+
+            patch.setattr(readout, "_READOUT_EDGE_TILE", 1)
+            tiled_score = iso_head(iso, actual.backbone, v, sh, planned, meta,
+                                   active_rows=torch.tensor([0]), edge_limit=int(actual.backbone.table.n),
+                                   library_features=library)
+        for tiled, dense in zip(tiled_score[:5], iso_score[:5], strict=True):
+            torch.testing.assert_close(tiled, dense, atol=1e-6, rtol=1e-6)
         pre_list_score, r_cell, r_list = _omni_batch(actual.omni, net, v, sh, unique_scans=True)
     finally:
         for handle in handles:

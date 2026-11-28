@@ -76,6 +76,7 @@ from casmi.omni.readout import (
     ISO_ORDERS,
     LOG_SHARE_MIN,
     PEAK_SCALARS,
+    pool_edge_messages,
     responsibilities,
 )
 from casmi.spectra import MAX_CE_VALUES
@@ -1858,30 +1859,24 @@ class IsoFormer(nn.Module):
             gate=t.gate[:E_real],
         )
         rp = responsibilities(t_live, P_inst, T_rows)
-        real = rp.real
-        mask = lambda x: torch.where(real, x.float(), 0.0)  # noqa: E731
-        ls = mask(t_live.log_share).clamp(min=LOG_SHARE_MIN)
-        dmz = mask(t_live.dmz).clamp(-DMZ_MAX, DMZ_MAX)
-        scal = torch.stack(
-            [
-                ls / 10.0,
-                dmz / 3.0,
-                dmz**2 / 9.0,
-                (mask(t_live.ppm) / 10.0).clamp(-5.0, 5.0),
-                mask(t_live.gate) / NOISE_GATE_BOUND,
-                (rp.lam / 10.0).clamp(min=-10.0),
-            ],
-            dim=-1,
-        )
-        kind = F.one_hot(
-            torch.where(real, t_live.iso.clamp(0, ISO_ORDERS - 1) * ITEMS + t_live.col.clamp(0, ITEMS - 1), 0),
-            ISO_ORDERS * ITEMS,
-        )
         a_row = self.edge_row(row_h.to(q_peak.dtype))
-        edge_feat = self.edge_in(torch.cat([scal, kind.to(scal.dtype)], dim=-1).to(q_peak.dtype))
-        pre = gather(a_row, torch.where(real, t_live.table_row, 0)) + edge_feat
-        h_e = F.gelu(self.edge_mix(F.gelu(pre))).float()
-        m_inst = segment_pool(rp.pi[:, None] * h_e, rp.dead, P_inst, presorted=True)  # (P_inst, d_edge) fp32
+
+        def messages(rows):
+            real = rp.real[rows]
+            mask = lambda x: torch.where(real, x[rows].float(), 0.0)  # noqa: E731
+            ls = mask(t_live.log_share).clamp(min=LOG_SHARE_MIN)
+            dmz = mask(t_live.dmz).clamp(-DMZ_MAX, DMZ_MAX)
+            scal = torch.stack([ls / 10.0, dmz / 3.0, dmz**2 / 9.0,
+                                (mask(t_live.ppm) / 10.0).clamp(-5.0, 5.0),
+                                mask(t_live.gate) / NOISE_GATE_BOUND,
+                                (rp.lam[rows] / 10.0).clamp(min=-10.0)], dim=-1)
+            kind = F.one_hot(torch.where(real, t_live.iso[rows].clamp(0, ISO_ORDERS - 1) * ITEMS
+                                         + t_live.col[rows].clamp(0, ITEMS - 1), 0), ISO_ORDERS * ITEMS)
+            edge_feat = self.edge_in(torch.cat([scal, kind.to(scal.dtype)], dim=-1).to(q_peak.dtype))
+            pre = gather(a_row, torch.where(real, t_live.table_row[rows], 0)) + edge_feat
+            return F.gelu(self.edge_mix(F.gelu(pre))).float()
+
+        m_inst = pool_edge_messages(rp, P_inst, self.d_edge, messages, serve=edge_limit is not None)
 
         # Gather compact `d_edge` into dense (B_q, K, P_bag) grid, then project once to `d_model`
         ip = bag.inst_peak

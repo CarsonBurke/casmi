@@ -326,3 +326,57 @@ These separate leases do not establish a speed ratio.
 
 The FP16 CUDA readout fixture passed its same-shape numerical tolerance
 (28754). The full 400-query retry with the tiled edge read is 28750.
+
+28750 cleared the Omni readout and reached the IsoFormer head, whose
+edge MLP tried a 3.71 GiB one-hot conversion with 10.81 GiB allocated.
+Share the peak-aligned streaming reduction across Omni and IsoFormer.
+Both retain their respective MLPs, dtype conversions and responsibilities.
+Validate against the native joint reader and the dense readout fixtures.
+Expected under 20 CPU s and 1.4 GiB anon. Before repeating the full slate,
+qualify the highest counted edge tail of the actual W1 workload at the
+same 13 GiB cap. No modeled candidate or acquisition is added.
+
+Tail rehearsal uses the union of the eight highest observed W1 fragment
+counts and the eight highest observed edge counts. It shares the bound
+materialized table, spectra, edge counts and library sidecar with the
+400-query roster. Query filtering leaves whole 512-candidate groups.
+It is a peak-memory benchmark, not a throughput estimator. Expect
+40–240 GPU s plus cold model setup, 4 GiB anon and at most the 13 GiB
+allocator claim. Work floor is one graph and peak read per observed pair
+for each exact released scorer. Run the full set after the tail gate.
+
+The shared tiled reduction passed the combined CPU gate (28772). The
+existing dense end-to-end parity remains bitwise. Forcing single-edge
+tiles on the same mixed RAG/no-RAG fixture introduced FP32 differences
+below 1e-6 and passed the separate tiled comparison. The actual 13 GiB
+capacity tail is job 28773.
+
+The 14-query tail (28773) completed E2E in 106.41 s, resident
+Forward in 217.09 s and TreeCross in 9.48 s at the 13 GiB cap.
+It included 7,910,466 edges in one query and 5,561,577 fragment–scan
+pairs in another. Writer setup failed before scoring because the scratch
+launcher omitted the checkout root from the Python path. Fix that
+launcher and profile the remaining writer phase on the same fixed tail.
+The quality gate also compares host-cached and resident Forward on the
+tail so the choice of packer is driven by measured work. Each comparison
+reads the same 48 scans and 7,168 or fewer admitted candidate rows.
+Predict 30–260 s per phase, 4 GiB anon and 6 GiB VRAM. The analytic
+minimum is one shared scan encoding per acquisition and one read per
+released model on the frozen slate.
+
+On the same dense tail, the cache-backed host Forward (28789) scored
+all 7,168 candidates in 58.01 s and 1.082 GiB reserved. It used 371
+batches, 19.27 s of host packing and 48.55 s of model stream time.
+The earlier 217.09 s resident phase included its cold graph kernels
+and the preceding E2E step's allocator state. This comparison does
+not isolate the two effects. Use the faster observed host packer for
+the local 400-query runtime bookend, with the same exact CUTLASS
+reader, and profile the resident tail separately. This keeps the
+physical T4 packer choice open.
+
+The corrected writer tail replay (28788) scored all 7,168 candidates
+on all four channels in 134.04 s, with 1.949 GiB reserved. Approximate
+subphases were 7.89 s analog retrieval, 6.35 s spelling pack, 82.60 s
+writer-v5 and 37.20 s writer-v4. The 400-query joint replay is 28795.
+The separately profiled resident tail is 28797. These diagnostics
+preserve the frozen table and use released weights.

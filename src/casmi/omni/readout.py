@@ -143,6 +143,32 @@ def responsibilities(t: EdgeTable, P: int, T: int) -> Responsibilities:
     return Responsibilities(real, peak, dead, lam, pi, w, den, n_edges, log_mass)
 
 
+def pool_edge_messages(rp: Responsibilities, peaks: int, width: int, messages, *, serve: bool) -> torch.Tensor:
+    """Responsibility-weighted reduction with bounded intermediates for large eager reads."""
+    if not serve or len(rp.dead) <= 4 * _READOUT_EDGE_TILE or (
+        torch.is_grad_enabled() or torch.compiler.is_compiling()
+    ):
+        return segment_pool(rp.pi[:, None] * messages(slice(None)), rp.dead, peaks, presorted=True)
+    candidate_cuts = torch.arange(_READOUT_EDGE_TILE, len(rp.dead), _READOUT_EDGE_TILE, device=rp.dead.device)
+    peak_cuts = torch.cat((rp.dead.new_zeros(1), rp.dead[candidate_cuts], rp.dead.new_full((1,), peaks)))
+    edge_cuts = torch.searchsorted(rp.dead, peak_cuts)
+    cuts = torch.stack((edge_cuts, peak_cuts), -1).cpu().tolist()
+    pooled = torch.zeros((peaks, width), dtype=torch.float32, device=rp.dead.device)
+    for (start, peak_start), (stop, peak_stop) in pairwise(cuts):
+        if start == stop:
+            continue
+        rows = slice(start, stop)
+        x = rp.pi[rows, None] * messages(rows)
+        idx = rp.dead[rows] - peak_start
+        # Align to the original reduction blocks so a tile keeps the same accumulation order.
+        prefix = start % _SEGMENT_BLOCK
+        if prefix:
+            x = F.pad(x, (0, 0, prefix, 0))
+            idx = F.pad(idx, (prefix, 0), value=-1)
+        pooled[peak_start:peak_stop] = segment_pool(x, idx, peak_stop - peak_start, presorted=True)
+    return pooled
+
+
 class ListInputs(NamedTuple):
     """R_list's inputs per instance peak (P,), what `list_term` reads and a read hands its reader (module docstring,
     the list term). Dead entries (NLL and padding instance peaks) have cell = cells, key = keys and w = 0."""
@@ -392,28 +418,6 @@ class Readout(nn.Module):
                + self.edge_in(torch.cat([scal, kind.to(scal.dtype)], -1)))
         return F.gelu(self.edge_mix(F.gelu(pre))).float()
 
-    def _tiled_edge_pool(self, t: EdgeTable, rp: Responsibilities, pu: torch.Tensor, a_row: torch.Tensor,
-                         a_q: torch.Tensor, peaks: int) -> torch.Tensor:
-        """Pool complete peak segments while keeping only one tile of hidden edge states."""
-        candidate_cuts = torch.arange(_READOUT_EDGE_TILE, len(rp.dead), _READOUT_EDGE_TILE, device=rp.dead.device)
-        peak_cuts = torch.cat((rp.dead.new_zeros(1), rp.dead[candidate_cuts], rp.dead.new_full((1,), peaks)))
-        edge_cuts = torch.searchsorted(rp.dead, peak_cuts)
-        cuts = torch.stack((edge_cuts, peak_cuts), -1).cpu().tolist()
-        pooled = torch.zeros((peaks, self.d), dtype=torch.float32, device=rp.dead.device)
-        for (start, peak_start), (stop, peak_stop) in pairwise(cuts):
-            if start == stop:
-                continue
-            rows = slice(start, stop)
-            x = rp.pi[rows, None] * self._edge_messages(t, rp, pu, a_row, a_q, rows)
-            idx = rp.dead[rows] - peak_start
-            # Align to the original reduction blocks so a tile keeps the same accumulation order.
-            prefix = start % _SEGMENT_BLOCK
-            if prefix:
-                x = F.pad(x, (0, 0, prefix, 0))
-                idx = F.pad(idx, (prefix, 0), value=-1)
-            pooled[peak_start:peak_stop] = segment_pool(x, idx, peak_stop - peak_start, presorted=True)
-        return pooled
-
     def forward(self, s: StructureOut, q: QueryOut | None, e: EmissionOut, batch: dict[str, torch.Tensor],
                 v: dict[str, torch.Tensor], shape: OmniShape, u: Units | None,
                 read: bool = False, *, cell_limits: tuple[int, int] | None = None,
@@ -461,13 +465,9 @@ class Readout(nn.Module):
         rp = responsibilities(t, P, T)
         a_row = self.edge_row(s.row_state)  # once per table row, then gathered
         a_q = self.edge_q(q.state)  # once per distinct peak
-        if read and len(rp.dead) > 4 * _READOUT_EDGE_TILE and not (
-            torch.is_grad_enabled() or torch.compiler.is_compiling()
-        ):
-            m = self._tiled_edge_pool(t, rp, pu, a_row, a_q, P)
-        else:
-            h = self._edge_messages(t, rp, pu, a_row, a_q, slice(None))
-            m = segment_pool(rp.pi[:, None] * h, rp.dead, P, presorted=True)
+        m = pool_edge_messages(
+            rp, P, d, lambda rows: self._edge_messages(t, rp, pu, a_row, a_q, rows), serve=read,
+        )
 
         # Instance peaks: the responsibility-weighted message, the peak's scalars, its state.
         has = rp.n_edges > 0
