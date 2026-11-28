@@ -76,3 +76,22 @@ After the shared SpecWorld training layer landed, its packed-row view gained an 
 Shared gather job 28367 reproduced every token and offset on B128 batches from all four signed traversals. Peak anon was 993 MiB. The fit continuation was already loaded against the equivalent pre-merge gather. The integration changes the normal loader path and keeps the same signed input format.
 
 By pass 23 the best held selection NLL reached 0.42547. Its 0.86% improvement over the pass-21 plateau anchor reset patience, so pass 24 cannot give a completed plateau. Continue with the same optimizer, EMA, CUDA RNG and signed tapes through at most pass 48. The new lease can execute 44,376 updates on 291.0 million supervised tokens. Recent continuation windows measured 8.6–22.2 CUDA kernel-active ms/update and 25.5–43.1 completed wall seconds/pass, about 380–986 GPU kernel seconds and 612–1,035 pass wall seconds if all 24 are needed. Allow 22 minutes including setup, evaluation, checkpoint writes and contention. Keep the same 5 GiB host and 5 GiB VRAM caps; the shared packed-row loader is byte-verified against the preceding gather.
+
+### Fit reached plateau
+
+Jobs 28346, 28364 and 28387 completed 34 passes (62,866 updates, 8,043,788 owner visits, 412,273,528 supervised tokens). The anchored 0.5% threshold was last cleared on pass 31 at selection token NLL 0.41466. Passes 32–34 stayed within the threshold (0.41416, 0.41376, 0.41582). Use the minimum-NLL EMA from pass 33 (61,017 updates). Training loops used 1,084.74 wall seconds in total, with 22.23–70.51 s/pass. Measured ordinary wall/CUDA span ranged from 11.08–34.30 / 10.81–33.29 ms/update over the sampled windows. CUPTI kernel-active fraction varied from 44.69% to 76.00% under instrumentation and shared contention. The admitted first pass and additional sampled passes cleared 70%. The final lease reached 3.56 GiB host anon and 3.01 GiB CUDA reserve. Fit selection never read the locked panel. [Fit receipt](../../data/tmp/specworld_gen_ar_20261127/fit/train.json)
+
+The locked preflight (28350, third attempt) verified all 768 archived owner acquisitions and K3 donor lists against the signed resident tape, with 452 donor-covered owners and 1,102 donor slots.
+
+### Locked V4 conditioning ladder
+
+Job 28403 opened the fixed 768-query gate with the selected checkpoint and processed all 49,152 attempts. Both formula validity and chemical parse validity equalled the completion rate in each arm. Exact recall is per query after metric-key dedupe.
+
+| Condition | Exact hits at 16 | Valid attempts | Mean unique valid keys | Warm 5090 ms/query |
+|---|---:|---:|---:|---:|
+| Formula | 5/768 | 84.20% | 13.46 | 43.36 |
+| Formula and spectrum | 4/768 | 83.55% | 13.36 | 43.92 |
+| Plus substructure posterior | 13/768 | 84.13% | 13.42 | 41.10 |
+| Full with analog spectra and atoms | 29/768 | 84.68% | 13.43 | 38.77 |
+
+The full branch adds both analog spectral evidence and structural donor memory. This comparison measures their joint effect. The presentation order reuses captured graph shapes and runs under shared-5090 contention, so the elapsed times are an end-to-end cost read, with cold capture reported separately. [Locked receipt](../../data/tmp/specworld_gen_ar_20261127/locked/locked-report.json)
