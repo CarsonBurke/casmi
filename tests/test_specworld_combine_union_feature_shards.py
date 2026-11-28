@@ -155,3 +155,44 @@ def test_rejects_missing_fold_part_and_wrong_drawing(signed_world, tmp_path):
     with pytest.raises(ValueError, match="changed a fixed candidate key or physical drawing"):
         shards.combine(plan([0], "changed", [fold0_a, fold0_b]), out)
     assert not out.exists()
+
+
+def test_exact_top5_combines_and_packs_without_forward(signed_world, tmp_path):
+    plan, fold0_a, fold0_b, fold1 = signed_world
+    plan_path = plan([0, 1], "top5", [fold0_a, fold0_b, fold1])
+    spec = json.loads(plan_path.read_text())
+    spec["candidate_law"] = packer.TOP5_K128
+    spec["ancestry"].pop("forward-v4.0")
+    selection = Path(spec["plateau_shard"]["path"])
+    for path in (fold0_a, fold0_b, fold1, selection):
+        manifest = json.loads(path.read_text())
+        manifest.pop("training_sampling", None)
+        manifest["candidate_law"] = packer.TOP5_K128
+        manifest["cap"] = packer.TOP5_K128["cap"]
+        for name in ("forward-v4.0.parquet", "forward-v4.0-issued.parquet"):
+            manifest["outputs"].pop(name)
+            (path.parent / name).unlink()
+        receipt.write(path, manifest)
+    spec["training_shards"] = [_ref(path) for path in (fold0_a, fold0_b, fold1)]
+    spec["plateau_shard"] = _ref(selection)
+    receipt.write(plan_path, spec)
+    out = tmp_path / "features-top5"
+    combined = shards.combine(plan_path, out, batch_size=2)
+    assert combined["candidate_law"] == packer.TOP5_K128
+    assert "training_sampling" not in combined
+    assert set(combined["producers"]) == packer.FORMULA_PICKER_PRODUCERS
+    packed = packer.pack(out / "manifest.json", tmp_path / "packed-top5", batch_size=3)
+    assert packed["candidate_law"] == packer.TOP5_K128
+    assert packed["count_queries"] == 6
+    assert packed["count_candidates"] == 10
+    assert packed["feature_names"] == [
+        "formula_rank", "formula_logp", "substructure_rank", "substructure_ll", "physics_v5", "substructure_rank_present",
+    ]
+
+    wrong = json.loads(fold0_a.read_text())
+    wrong["candidate_law"] = {"policy": "top3-exact-k128-v1", "formula_limit": 3, "cap": 128}
+    receipt.write(fold0_a, wrong)
+    spec["training_shards"][0] = _ref(fold0_a)
+    receipt.write(plan_path, spec)
+    with pytest.raises(ValueError, match="signed exact Top5 K128 law"):
+        shards.combine(plan_path, tmp_path / "wrong-law")

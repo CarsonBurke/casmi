@@ -21,16 +21,20 @@ from scripts.specworld.assemble_union_plateau_features import (
     _roles,
 )
 from scripts.specworld.encode_union_v7_fold import _checkpoint
-from scripts.specworld.pack_union_ranker import FIT_FOLDS, MATCHED_FORMULA_PRODUCERS
+from scripts.specworld.pack_union_ranker import (
+    FIT_FOLDS,
+    FORMULA_PICKER_PRODUCERS,
+    MATCHED_FORMULA_PRODUCERS,
+    TOP5_K128,
+)
 from scripts.specworld.substructure_source import fold_guard, reserve_nodes
 
 FORMAT = "casmi-union-crossfit-ancestry-v1"
 
 
-def _v7(data: Path, root: Path, fold: int, inputs: Inputs, selection: dict):
+def _v7(data: Path, root: Path, fold: int, inputs: Inputs, selection: dict, encoder_path: Path):
     teacher = root / "v7-teachers" / str(fold)
-    stack = root / "matched-formula-stack"
-    encoder = _read(inputs, stack / f"v7-fold{fold}/manifest.json")
+    encoder = _read(inputs, encoder_path)
     endpoint = _read(inputs, teacher / "v7/checked.json")
     source = _read(inputs, teacher / "source/source.json")
     if source["checkpoint"] != endpoint["checkpoint"] or source["fold_scope"] != endpoint["scope"]:
@@ -82,14 +86,17 @@ def _v7(data: Path, root: Path, fold: int, inputs: Inputs, selection: dict):
     return combined.with_columns(checkpoint=pl.lit(source["checkpoint"]["sha256"]))
 
 
-def _fold(data: Path, root: Path, fold: int, inputs: Inputs, selection: dict):
+def _fold(data: Path, root: Path, fold: int, inputs: Inputs, selection: dict, encoder_path: Path,
+          producers: frozenset[str]):
     fitted = root / "formula-picker" / f"fold{fold}"
     picker = _read(inputs, fitted / "manifest.json")
     if picker["config"]["held_fold"] != fold or picker["config"]["initializer"] is not None:
         raise ValueError("the formula picker must be trained on the same fresh complement")
     frames = {"formula-picker": pl.read_parquet(_artifact(inputs, fitted, picker, "ancestry.parquet")),
-              "substructure-v7": _v7(data, root, fold, inputs, selection)}
+              "substructure-v7": _v7(data, root, fold, inputs, selection, encoder_path)}
     for producer, directory in (("physics-v5", "physics-v5"), ("forward-v4.0", "forward-v4")):
+        if producer not in producers:
+            continue
         path = root / directory / f"fit{fold}"
         manifest = _read(inputs, path / "ancestry.json")
         scope = manifest["selection"] if producer == "physics-v5" else manifest["inputs"]["selection"]
@@ -99,8 +106,12 @@ def _fold(data: Path, root: Path, fold: int, inputs: Inputs, selection: dict):
     return frames
 
 
-def build(data: Path, plateau: Path, out: Path, folds: list[int]) -> dict:
+def build(data: Path, plateau: Path, out: Path, folds: list[int], *, stack: Path | None = None,
+          exact_top5: bool = False) -> dict:
     data, plateau, out = map(check_unsealed, (data, plateau, out))
+    root = data / ROOT
+    stack = check_unsealed(stack) if stack is not None else root / "matched-formula-stack"
+    producers = FORMULA_PICKER_PRODUCERS if exact_top5 else MATCHED_FORMULA_PRODUCERS
     if not folds or folds != sorted(set(folds)) or not set(folds).issubset(FIT_FOLDS) or out.exists():
         raise ValueError("expected a fresh directory for a sorted set of complete V4 folds")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -112,9 +123,13 @@ def build(data: Path, plateau: Path, out: Path, folds: list[int]) -> dict:
         stock = _read(inputs, plateau / "manifest.json")
         if stock.get("checkpoint_scope") != "stock_plateau" or stock.get("selection_views") != "right_only":
             raise ValueError("expected the signed stock selection ancestry")
-        sources = [_fold(data, data / ROOT, fold, inputs, selection) for fold in folds]
+        if exact_top5 and stock.get("candidate_law") != TOP5_K128:
+            raise ValueError("exact Top5 ancestry needs the exact Top5 stock selection slate")
+        encoder_template = "top5-fold{}-encoder" if exact_top5 else "v7-fold{}"
+        sources = [_fold(data, root, fold, inputs, selection,
+                         stack / encoder_template.format(fold) / "manifest.json", producers) for fold in folds]
         outputs = {}
-        for producer in sorted(MATCHED_FORMULA_PRODUCERS):
+        for producer in sorted(producers):
             name = f"{producer}-ancestry.parquet"
             selection_fit = pl.read_parquet(_artifact(inputs, plateau, stock, name))
             tables = [part[producer].select("checkpoint", *FAMILIES) for part in sources]
@@ -125,6 +140,8 @@ def build(data: Path, plateau: Path, out: Path, folds: list[int]) -> dict:
             outputs[name] = receipt.file_digest(stage / name)
         result = {"format": FORMAT, "fit_folds": folds, "inputs": inputs.digests, "outputs": outputs,
                   "scope": scope.report()}
+        if exact_top5:
+            result["candidate_law"] = TOP5_K128
         receipt.write(stage / "manifest.json", result)
         stage.rename(out)
     return result
@@ -136,6 +153,8 @@ def main() -> None:
     for name in ("plateau", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--fold", type=int, action="append", dest="folds", required=True)
+    parser.add_argument("--stack", type=Path)
+    parser.add_argument("--exact-top5", action="store_true")
     result = build(**vars(parser.parse_args()))
     print(json.dumps({key: result[key] for key in ("fit_folds", "outputs", "scope")}), flush=True)
 

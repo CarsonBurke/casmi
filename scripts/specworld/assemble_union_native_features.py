@@ -14,6 +14,7 @@ from casmi import receipt, usage
 from casmi.specworld.data import check_unsealed
 from scripts.frag_physics.roster import Inputs
 from scripts.specworld.nominate_union_v7_fold import wrong_rank
+from scripts.specworld.pack_union_ranker import TOP5_K128
 from scripts.specworld.prepare_union_native_shard import _nomination
 from scripts.specworld.score_union_formula_wrong import FORMAT as FORMULA_FORMAT
 from scripts.specworld.score_union_forward_v4 import PAIRED_SCORED, PRODUCERS, SESSION
@@ -76,11 +77,11 @@ def _native(root: Path, producer: str, fold: int, parts: list[dict], swap: dict)
     return pl.concat(rows), pl.concat(issued), receipt.file_digest(manifest)
 
 
-def _owners(prepared: Path, parts: list[dict]) -> pl.DataFrame:
+def _owners(prepared: Path, parts: list[dict], producer: str = "forward-v4.0") -> pl.DataFrame:
     blocks = []
     for part in parts:
-        ref = dict(part["requests"]["forward-v4.0"])
-        ref.setdefault("path", "forward-v4.0.json")
+        ref = dict(part["requests"][producer])
+        ref.setdefault("path", f"{producer}.json")
         plan = _read(_signed(prepared, ref))
         blocks.append(pl.read_parquet(_signed(prepared, plan["query_owners"]), columns=["qid"]))
     owners = pl.concat(blocks)
@@ -127,11 +128,12 @@ def conditioned_v7_ranks(nomination: pl.DataFrame, paired: pl.DataFrame) -> pl.D
 
 
 def assemble(
-    nomination: Path, prepared: Path, formula: Path | FormulaReplay, physics: Path, forward: Path, out: Path,
+    nomination: Path, prepared: Path, formula: Path | FormulaReplay, physics: Path, forward: Path | None, out: Path,
 ) -> dict:
-    nomination, prepared, physics, forward, out = map(
-        check_unsealed, (nomination, prepared, physics, forward, out),
-    )
+    nomination, prepared, physics, out = map(check_unsealed, (nomination, prepared, physics, out))
+    native = {"physics-v5": physics}
+    if forward is not None:
+        native["forward-v4.0"] = check_unsealed(forward)
     if out.exists():
         raise FileExistsError(out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -146,6 +148,12 @@ def assemble(
         fold = prep["fold"]
         inputs = Inputs()
         manifest, source, slate = _nomination(nomination, prep["part"], prep["cap"], inputs)
+        exact = forward is None
+        if exact and (prep["cap"] != manifest["limit"] or manifest["limit"] != TOP5_K128["cap"]
+                      or prep.get("formula_limit") != manifest["formula_limit"]
+                      or manifest["formula_limit"] != TOP5_K128["formula_limit"]
+                      or manifest.get("training_sampling") is not None):
+            raise ValueError("Physics-only native features need the exact Top5 K128 slate")
         if (manifest["scope"]["excluded_fold"] != fold
                 or manifest.get("training_sampling") != prep.get("training_sampling")
                 or any(prep["inputs"].get(key) != value for key, value in inputs.digests.items())):
@@ -159,11 +167,12 @@ def assemble(
         encoder = [Path(name) for name, digest in manifest["inputs"].items()
                    if digest == source["plan"] and name.endswith("/plan.json")]
         if (form["format"] != FORMULA_FORMAT or form["fold"] != fold or form["physical"] != prep["spectra"]
+                or form.get("formula_limit", 3) != manifest["formula_limit"]
                 or len(encoder) != 1 or form["right_prediction"] not in _read(
                     inputs.bind(encoder[0], source["plan"]),
                 )["inputs"].values()):
             raise ValueError("wrong formula receipt does not replay the exact nomination formula prefix")
-        owners = _owners(prepared, parts)
+        owners = _owners(prepared, parts, "physics-v5" if exact else "forward-v4.0")
         formula_owners = replay.owners.join(owners, on="qid", how="semi").sort("qid")
         if not formula_owners.select("qid").equals(owners):
             raise ValueError("one or more native owners have no formula issuance proof")
@@ -180,7 +189,7 @@ def assemble(
         for producer, digest in checkpoints.items():
             issued = formula_owners.select("qid", "swap_qid", "used_peers") if producer == "formula-picker" else expected
             issued.with_columns(checkpoint=pl.lit(digest)).write_parquet(stage / f"{producer}-issued.parquet")
-        for producer, root in (("physics-v5", physics), ("forward-v4.0", forward)):
+        for producer, root in native.items():
             rows, issued, source_receipts[producer] = _native(root, producer, fold, parts, prep["spectra"])
             if not rows.select(DRAWING).equals(slate) or not issued.select("qid", "swap_qid").equals(expected):
                 raise ValueError(f"{producer} changed the fixed physical slate or owner pairing")
@@ -194,6 +203,8 @@ def assemble(
                   "outputs": {file.name: receipt.file_digest(file) for file in stage.iterdir()}, "usage": scope.report()}
         if "training_sampling" in prep:
             result["training_sampling"] = prep["training_sampling"]
+        if exact:
+            result["candidate_law"] = TOP5_K128
         receipt.write(stage / "manifest.json", result)
         stage.rename(out)
     return result
@@ -202,7 +213,7 @@ def assemble(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("nomination", "prepared", "formula", "physics", "forward", "out"):
-        parser.add_argument(f"--{name}", type=Path, required=True)
+        parser.add_argument(f"--{name}", type=Path, required=name != "forward")
     print(json.dumps(assemble(**vars(parser.parse_args()))), flush=True)
 
 
