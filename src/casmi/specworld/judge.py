@@ -1,0 +1,266 @@
+"""Joint spectrum-conditioned ranking of retrieved and generated candidates."""
+
+from __future__ import annotations
+
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from casmi.specworld.contracts import JudgeOut, MolState, PhysicsOut, SpecAnalogState, SpecWorldConfig
+
+
+def truth_deleted_valid(
+    cand_valid: torch.Tensor,
+    correct: torch.Tensor,
+    from_db: torch.Tensor,
+    generator: torch.Generator | None = None,
+) -> torch.Tensor:
+    """Delete DB truth roles in 30% of bags, keeping any generated truth role."""
+    if correct.shape != cand_valid.shape or from_db.shape != cand_valid.shape:
+        raise ValueError("truth deletion requires aligned candidate masks")
+    delete = torch.rand((cand_valid.shape[0], 1), device=cand_valid.device, generator=generator) < .30
+    return cand_valid & ~(delete & correct & from_db)
+
+
+def _rival_max(
+    values: torch.Tensor, group: torch.Tensor, valid: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Exact leave-one-out group maxima in linear work and space in the bag width."""
+    index = group.unsqueeze(-1).expand_as(values)
+    values = values.masked_fill(~valid.unsqueeze(-1), -torch.inf)
+    empty = torch.full_like(values, -torch.inf)
+    maximum = empty.scatter_reduce(1, index, values, reduce="amax", include_self=True).gather(1, index)
+    highest = (values == maximum) & valid.unsqueeze(-1)
+    count = torch.zeros_like(index, dtype=torch.int32)
+    multiplicity = count.scatter_add(1, index, highest.to(count.dtype)).gather(1, index)
+    second = empty.scatter_reduce(
+        1, index, values.masked_fill(highest, -torch.inf), reduce="amax", include_self=True,
+    ).gather(1, index)
+    other = torch.where(highest & (multiplicity == 1), second, maximum)
+    exists = other.isfinite() & valid.unsqueeze(-1)
+    return torch.where(exists, other, 0.), exists
+
+
+def _competition(
+    hit: torch.Tensor,
+    residual: torch.Tensor,
+    weight: torch.Tensor,
+    formula: torch.Tensor,
+    valid: torch.Tensor,
+) -> torch.Tensor:
+    """Explain observed TIC and compare each peak only against same-formula rivals."""
+    group = torch.searchsorted(formula.sort(dim=1).values, formula.contiguous())
+    reach = (hit * weight).sum(-1)
+    unexplained = residual.clamp_min(0.).sum(-1)
+    evidence = torch.cat((hit, reach.unsqueeze(-1), -unexplained.unsqueeze(-1)), dim=-1)
+    other, exists = _rival_max(evidence, group, valid & (formula >= 0))
+    other_hit = other[..., :-2]
+    rival = exists[..., :-2]
+    return torch.stack((
+        reach,
+        (hit * (1. - other_hit) * weight * rival).sum(-1),
+        ((1. - hit) * other_hit * weight * rival).sum(-1),
+        (reach - other[..., -2]) * exists[..., -2],
+        (-other[..., -1] - unexplained) * exists[..., -1],
+    ), dim=-1)
+
+
+def _unique_motifs(wl: torch.Tensor, atom_valid: torch.Tensor) -> torch.Tensor:
+    """Return [bag, owner, rival, atom] membership unique to the owner.
+
+    Compress complete WL tuples by stable lexicographic sorting. Per-rival
+    binary search then checks exact membership without allocating atom-pair
+    matrices or folding the int64 hashes into a lossy combined hash.
+    """
+    b, t, a, radii = wl.shape
+    flat = wl.reshape(b, t * a, radii)
+    order = torch.arange(t * a, device=wl.device).expand(b, -1)
+    for r in reversed(range(radii)):
+        key = flat[..., r].gather(1, order)
+        order = order.gather(1, key.argsort(dim=1, stable=True))
+    sorted_wl = flat.gather(1, order.unsqueeze(-1).expand_as(flat))
+    new = (sorted_wl[:, 1:] != sorted_wl[:, :-1]).any(dim=-1)
+    codes = F.pad(new.to(torch.int64).cumsum(dim=1), (1, 0))
+    ids = torch.empty_like(codes).scatter(1, order, codes).reshape(b, t, a)
+    sentinel = t * a
+    by_rival = ids.masked_fill(~atom_valid, sentinel).sort(dim=-1).values
+    query = ids.flatten(1).unsqueeze(1).expand(-1, t, -1).contiguous()
+    insertion = torch.searchsorted(by_rival, query)
+    found = (insertion < a) & (by_rival.gather(-1, insertion.clamp_max(a - 1)) == query)
+    return (~found.reshape(b, t, t, a).transpose(1, 2)) & atom_valid.unsqueeze(2)
+
+
+class _PeakAtomLayer(nn.Module):
+    """Cross-attend independent atom queries to the shared peak memory."""
+
+    def __init__(self, cfg: SpecWorldConfig):
+        super().__init__()
+        d = cfg.d_model
+        self.heads = cfg.n_heads
+        self.head_dim = d // self.heads
+        self.atom_norm = nn.LayerNorm(d)
+        self.peak_norm = nn.LayerNorm(d)
+        self.q = nn.Linear(d, d, bias=False)
+        self.kv = nn.Linear(d, 2 * d, bias=False)
+        self.physics_bias = nn.Linear(2, self.heads, bias=False)
+        self.out = nn.Linear(d, d, bias=False)
+        self.ffn = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 2 * d), nn.SiLU(), nn.Linear(2 * d, d))
+
+    def forward(
+        self, atoms: torch.Tensor, peaks: torch.Tensor, physics: torch.Tensor, peak_valid: torch.Tensor,
+    ) -> torch.Tensor:
+        b, k, a, d = atoms.shape
+        p = peaks.shape[1]
+        queries = self.q(self.atom_norm(atoms)).reshape(b * k, a, self.heads, self.head_dim).transpose(1, 2)
+        kv = self.kv(self.peak_norm(peaks)).reshape(b, p, 2, self.heads, self.head_dim).permute(2, 0, 3, 1, 4)
+        kv = kv.unsqueeze(2).expand(-1, -1, k, -1, -1, -1).reshape(2, b * k, self.heads, p, self.head_dim)
+        bias = self.physics_bias(physics).permute(0, 1, 3, 2)
+        any_peak = peak_valid.any(dim=-1)
+        use_peak = peak_valid | (~any_peak[:, None] & (torch.arange(p, device=peaks.device) == 0))
+        bias = bias.masked_fill(~use_peak[:, None, None, :], -torch.inf)
+        bias = bias.reshape(b * k, self.heads, 1, p).contiguous()
+        context = F.scaled_dot_product_attention(queries, kv[0], kv[1], attn_mask=bias)
+        context = self.out(context.transpose(1, 2).reshape(b, k, a, d))
+        return (context + self.ffn(context)).masked_fill(~any_peak[:, None, None, None], 0.)
+
+
+class ComplexJudge(nn.Module):
+    """Spectrum-side shortlist, exact WL set differences and a separate source prior.
+
+    Competition and pair edges stay within formula. Other formulas can only
+    affect candidate scores by displacing a finalist from the shared budget.
+    """
+
+    def __init__(self, cfg: SpecWorldConfig | None = None):
+        super().__init__()
+        cfg = SpecWorldConfig() if cfg is None else cfg
+        if cfg.judge_layers < 1:
+            raise ValueError("ComplexJudge needs at least one peak–atom layer")
+        self.cfg = cfg
+        d = cfg.d_model
+        self.shift = nn.Linear(4, d, bias=False)
+        self.atom_error = nn.Linear(1, d, bias=False)
+        self.cross = nn.ModuleList(_PeakAtomLayer(cfg) for _ in range(cfg.judge_layers))
+        self.point = nn.Sequential(nn.Linear(d + 9, d), nn.SiLU())
+        self.point_score = nn.Linear(d, 1)
+        self.motif = nn.Sequential(nn.Linear(d, d), nn.SiLU(), nn.Linear(d, 1, bias=False))
+        self.absent = nn.Sequential(nn.Linear(d + 2, d), nn.SiLU(), nn.Linear(d, 1))
+        self.source = nn.Linear(3, 1, bias=False)
+        nn.init.zeros_(self.source.weight)
+
+    def forward(
+        self,
+        mol: MolState,
+        spec: SpecAnalogState,
+        physics: PhysicsOut,
+        source_feat: torch.Tensor | None = None,
+    ) -> JudgeOut:
+        b, k, a, _ = mol.h_atom.shape
+        if k == 0 or a == 0 or spec.h_peak.shape[1] == 0:
+            raise ValueError("represent empty bags, molecules and spectra with masked padding")
+        cand = mol.cand_valid
+        atom = mol.atom_mask & cand.unsqueeze(-1)
+        peak = spec.peak_valid
+        cell = cand.unsqueeze(-1) & peak.unsqueeze(1)
+        peaks = spec.h_peak.masked_fill(~peak.unsqueeze(-1), 0.)
+        shift = spec.peak_shift_ev.masked_fill(~peak.unsqueeze(-1), 0.).to(peaks.dtype)
+        peaks = peaks + self.shift(shift).to(peaks.dtype)
+        predicted = physics.peak_hit_prob.float().masked_fill(~cell, 0.)
+        residual = physics.peak_residual.float().masked_fill(~cell, 0.)
+        # Module 2 reports absolute ion mass and observed-minus-predicted
+        # residual in its per-scan units. Recover fractional explanation and
+        # normalize the observed mass across scans before comparing candidates.
+        observed = (predicted + residual).clamp_min(0.)
+        exposure = observed.sum(dim=-1, keepdim=True).clamp_min(1.e-12)
+        hit = (predicted / observed.clamp_min(1.e-12)).clamp(0., 1.)
+        weight = observed / exposure
+        residual = residual / exposure
+        competition = _competition(hit, residual, weight, mol.formula_id, cand)
+
+        atom_error = physics.atom_error.masked_fill(~atom, 0.).unsqueeze(-1).to(mol.h_atom.dtype)
+        atoms = mol.h_atom.masked_fill(~atom.unsqueeze(-1), 0.) + self.atom_error(atom_error)
+        conditioning = torch.stack((hit, residual), dim=-1).to(atoms.dtype)
+        state = atoms
+        for layer in self.cross:
+            context = layer(state, peaks, conditioning, peak)
+            state = atoms + context
+        context = context.masked_fill(~atom.unsqueeze(-1), 0.)
+        pooled = context.sum(dim=-2) / atom.sum(dim=-1, keepdim=True).clamp_min(1)
+        phys = torch.stack((physics.ll_2cut, physics.ll_unexplained, physics.ll_total, physics.missing_mass), dim=-1)
+        scalar = torch.cat((phys.masked_fill(~cand.unsqueeze(-1), 0.), competition), dim=-1).to(pooled.dtype)
+        hidden = self.point(torch.cat((pooled, scalar), dim=-1))
+        stage_a = (hidden.float() * self.point_score.weight[0].float()).sum(dim=-1) + self.point_score.bias[0]
+        stage_a = stage_a.masked_fill(~cand, -torch.inf)
+
+        t = min(k, self.cfg.top_k_diff)
+        # When an exact score tie straddles the cutoff, omit the whole
+        # boundary group from IsoDiff. Row order supplies no tie-break signal.
+        ranked, indices = stage_a.topk(t, dim=-1)
+        eligible = ranked.isfinite()
+        if t < k:
+            cutoff = ranked[:, -1:]
+            spans = (stage_a == cutoff).sum(dim=-1, keepdim=True) > (ranked == cutoff).sum(dim=-1, keepdim=True)
+            eligible = eligible & ~(spans & (ranked == cutoff))
+        top_formula = mol.formula_id.gather(1, indices)
+        pair = (
+            eligible[:, :, None] & eligible[:, None, :]
+            & (top_formula[:, :, None] == top_formula[:, None, :])
+            & (top_formula[:, :, None] >= 0)
+            & ~torch.eye(t, dtype=torch.bool, device=indices.device)
+        )
+
+        batch = torch.arange(b, device=indices.device).unsqueeze(1)
+        top_atom = atom[batch, indices] & eligible.unsqueeze(-1)
+        unique = _unique_motifs(mol.wl_hash[batch, indices], top_atom) & pair.unsqueeze(-1)
+        # The peak layers update each atom independently of other atom queries.
+        # Pooling only unique contextual atoms is equivalent to attending those
+        # atoms separately per rival, with the shared peak work performed once.
+        motif_atom = self.motif(context[batch, indices]).squeeze(-1).float()
+        evidence = (motif_atom.unsqueeze(2) * unique).sum(dim=-1) / unique.sum(dim=-1).clamp_min(1)
+        diff = evidence - evidence.transpose(-1, -2)
+        delta = diff.sort(dim=-1).values.sum(dim=-1) / pair.sum(dim=-1).clamp_min(1)
+        spec_logits = stage_a + torch.zeros_like(stage_a).scatter(1, indices, delta)
+
+        ordered = spec_logits.sort(dim=-1).values
+        any_cand = cand.any(dim=-1)
+        safe = torch.where(any_cand[:, None], ordered, 0.)
+        n = cand.sum(dim=-1).clamp_min(1)
+        log_mean = safe.logsumexp(dim=-1) - n.log()
+        bag = torch.stack((safe[:, -1], torch.where(any_cand, log_mean, 0.)), dim=-1)
+        absent_in = torch.cat((spec.h_query, bag.to(spec.h_query.dtype)), dim=-1)
+        absent_logit = self.absent(absent_in).squeeze(-1).float()
+        joint = torch.cat((ordered, absent_logit.unsqueeze(-1)), dim=-1)
+        p_absent = (absent_logit - joint.logsumexp(dim=-1)).exp()
+
+        total_logits = spec_logits
+        if source_feat is not None:
+            if source_feat.shape != (b, k, 3):
+                raise ValueError("source_feat must be [bag, candidate, 3]")
+            source = source_feat.masked_fill(~cand.unsqueeze(-1), 0.)
+            prior = self.source(source.to(self.source.weight.dtype)).squeeze(-1).float()
+            total_logits = spec_logits + prior
+
+        return JudgeOut(spec_logits, total_logits, absent_logit, p_absent, diff, indices)
+
+
+def complex_judge_loss(
+    out: JudgeOut,
+    correct: torch.Tensor,
+    *,
+    perm: JudgeOut | None = None,
+    pair_weight: float = 1.,
+) -> torch.Tensor:
+    """Joint marginal likelihood of every surviving true role or the absent class.
+
+    Train the spectrum branch independently. A separately calibrated source
+    prior does not participate in the spectrum loss or the absence decision.
+    """
+    if correct.shape != out.spec_logits.shape:
+        raise ValueError("correct must align with candidate logits")
+    joint = torch.cat((out.spec_logits, out.absent_logit.unsqueeze(-1)), dim=-1)
+    present = correct & out.spec_logits.isfinite()
+    target = torch.cat((present, ~present.any(dim=-1, keepdim=True)), dim=-1)
+    loss = (joint.logsumexp(dim=-1) - joint.masked_fill(~target, -torch.inf).logsumexp(dim=-1)).mean()
+    if perm is not None:
+        loss = loss + pair_weight * perm.diff_matrix.square().mean()
+    return loss
