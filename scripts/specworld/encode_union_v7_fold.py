@@ -1,4 +1,4 @@
-"""Encode signed blind formula lanes with a checked V7 complement checkpoint."""
+"""Encode signed formula lanes with a checked V7 complement checkpoint."""
 
 from __future__ import annotations
 
@@ -19,13 +19,14 @@ from casmi.specworld.data import check_unsealed
 from scripts.editsearch.c3_feedback_verify import snapshot
 from scripts.editsearch.c3_formula_predict import FORMAT as PREDICTION_FORMAT
 from scripts.frag_physics.roster import Inputs
+from scripts.path_ion_full.audit import V4_CORPUS
 from scripts.specworld.formula_picker_fit import DOSE_FORMAT as FORMULA_RECIPE
 from scripts.specworld.formula_picker_oof import FORMAT as RECIPIENT_FORMAT
 from scripts.specworld.pack_substructure_v2 import SCANS
 from scripts.specworld.substructure_families import BITS, CANDIDATE_L2_SCALE
 from scripts.specworld.substructure_families import FORMAT as MODEL_FORMAT
 from scripts.specworld.substructure_fold_roles import FORMAT as FOLD_FORMAT
-from scripts.specworld.substructure_fold_roles import V7_PASSES, read_fold
+from scripts.specworld.substructure_fold_roles import V7_PASSES, family_routes, read_fold
 from scripts.specworld.train_substructure_v2 import resident_inputs
 
 FORMAT = "casmi-specworld-v7-recipient-slopes-v1"
@@ -35,6 +36,7 @@ PART_QUERIES = 5 * BATCH
 PREFIX = 5
 WEIGHTS = "query-weights.npy"
 WRONG_WEIGHTS = "query-weights-wrong.npy"
+TRAINING_FORMULA_POLICY = "signed-v4-owner-formula-training-only"
 
 
 def _load(path, inputs, expected=None):
@@ -70,6 +72,27 @@ def issue_lanes(queries: pl.DataFrame, ranks: pl.DataFrame, *, formula_limit: in
     if formula_limit != PREFIX:
         lanes = lanes.filter(pl.col("rank") <= formula_limit)
     return lanes.rename({"rank": "formula_rank", "posterior": "formula_posterior"})
+
+
+def training_lanes(queries, routes, fold, role_info, inputs):
+    """Bind one measured formula per V4 training owner on its own complement."""
+    route_path = check_unsealed(routes / "manifest.json")
+    inputs.bind(route_path, role_info["inputs"][str(route_path)])
+    _, keys = family_routes(route_path.parent, inputs)
+    owners = keys.filter(fold=fold).select("qid").sort("qid")
+    if not owners.equals(queries.select("qid")):
+        raise ValueError("training formulas require every owner of exactly the signed V4 fold")
+    corpus_dir = check_unsealed(V4_CORPUS)
+    corpus = _load(corpus_dir / "manifest.json", inputs, role_info["binding"])
+    formulas = pl.read_parquet(
+        inputs.bind(corpus_dir / "members.parquet", corpus["outputs"]["members.parquet"]),
+        columns=["mol_id", "formula"],
+    ).rename({"mol_id": "qid"})
+    ranks = owners.join(formulas, on="qid", how="left", validate="1:1", maintain_order="left").with_columns(
+        rank=pl.lit(1, dtype=pl.UInt32),
+        posterior=pl.lit(1.0, dtype=pl.Float64),
+    )
+    return issue_lanes(queries, ranks, formula_limit=1)
 
 
 def recipient_views(queries, scan_ids, view, donors, active, owner):
@@ -149,8 +172,13 @@ def _checkpoint(teachers: Path, fold: int, scope: dict, pack: dict, extra: dict,
 
 def admit(
     recipients, prediction, formula_teacher, resident, targets, roles, checked, teachers, fold,
-    *, swap=False, formula_limit=PREFIX,
+    *, swap=False, formula_limit=PREFIX, training_routes=None,
 ):
+    if training_routes is not None and (swap or prediction is not None or formula_teacher is not None
+                                        or formula_limit != 1):
+        raise ValueError("training formulas require one right-view lane with no blind formula inputs")
+    if training_routes is None and (prediction is None or formula_teacher is None):
+        raise ValueError("blind formulas require the signed prediction and its fit receipt")
     inputs = Inputs()
     roles_path = roles / "manifest.json"
     role_info = _load(roles_path, inputs)
@@ -172,32 +200,19 @@ def admit(
     inputs.bind(roles / str(fold) / "donors.npy", role_info["outputs"][f"{fold}/donors.npy"])
     inputs.bind(views_path, role_info["views"]["digest"])
 
-    prefix = _load(prediction / "prediction.json", inputs)
     roster = _load(recipients / "manifest.json", inputs)
     fold_file = f"fold{fold}.parquet"
     expected = roster["outputs"][fold_file]
-    teacher = _load(formula_teacher / "manifest.json", inputs, prefix["inputs"]["fit"])
-    winner = teacher["config"]["winner"]
-    inputs.bind(check_unsealed(formula_teacher / f"{winner}.txt"), prefix["inputs"]["coef"])
     if (roster["format"] != RECIPIENT_FORMAT or roster["inputs"][str(roles_path)] != role_stamp
-            or prefix["config"]["format"] != PREDICTION_FORMAT or prefix["config"]["prefix"] != PREFIX
-            or prefix["config"]["queries"] != expected["owners"] or prefix["inputs"]["query_roster"] != expected["digest"]
-            or prefix["config"]["physical"] != roster["physical"]
-            or snapshot(check_unsealed(Path(roster["raw"]))) != roster["physical"]
-            or teacher["config"]["recipe"] != FORMULA_RECIPE or teacher["config"]["held_fold"] != fold
-            or teacher["config"]["initializer"] is not None
-            or teacher["inputs"]["family_routes"] not in roster["inputs"].values()
-            or prefix["inputs"]["coef"] != teacher["outputs"][f"{winner}.txt"]):
-        raise ValueError("formula prefix does not bind a guarded teacher and its exact V7 recipients")
+            or snapshot(check_unsealed(Path(roster["raw"]))) != roster["physical"]):
+        raise ValueError("formula recipients do not bind the exact V7 acquisition roster")
     queries = pl.read_parquet(inputs.bind(recipients / fold_file, expected["digest"]), columns=["qid", "spectra"])
-    issued = pl.read_parquet(inputs.bind(prediction / "queries.parquet", prefix["outputs"]["queries.parquet"]),
-                             columns=["qid"])
-    ranks = pl.read_parquet(inputs.bind(prediction / "ranks.parquet", prefix["outputs"]["ranks.parquet"]),
-                            columns=["qid", "formula", "rank", "posterior"])
-    lanes = issue_lanes(queries, ranks, formula_limit=formula_limit)
-    if (not queries.select("qid").equals(issued) or len(queries) != expected["owners"] or len(ranks) != prefix["config"]["rows"]
-            or queries["spectra"].list.len().sum() != expected["scans"]):
+    if len(queries) != expected["owners"] or queries["spectra"].list.len().sum() != expected["scans"]:
         raise ValueError("formula prefix changed the complete signed recipient denominator")
+    if training_routes is None:
+        lanes = blind_lanes(queries, prediction, formula_teacher, roster, expected, fold, formula_limit, inputs)
+    else:
+        lanes = training_lanes(queries, training_routes, fold, role_info, inputs)
     ids = _array(resident / "scan_ids.npy", inputs, pack["files"]["scan_ids"])
     owner = _array(resident / "owner.npy", inputs, pack["files"]["owner"])
     selected, context = recipient_views(queries, ids, views[0], donors[0], active, owner)
@@ -236,7 +251,31 @@ def admit(
     }
     if formula_limit != PREFIX:
         plan["formula_limit"] = formula_limit
+    if training_routes is not None:
+        plan["formula_policy"] = TRAINING_FORMULA_POLICY
     return roster_columns, lanes, (owner, selected, context, target_files), (path, fit), partner, plan
+
+
+def blind_lanes(queries, prediction, formula_teacher, roster, expected, fold, formula_limit, inputs):
+    prefix = _load(prediction / "prediction.json", inputs)
+    teacher = _load(formula_teacher / "manifest.json", inputs, prefix["inputs"]["fit"])
+    winner = teacher["config"]["winner"]
+    inputs.bind(check_unsealed(formula_teacher / f"{winner}.txt"), prefix["inputs"]["coef"])
+    if (prefix["config"]["format"] != PREDICTION_FORMAT or prefix["config"]["prefix"] != PREFIX
+            or prefix["config"]["queries"] != expected["owners"] or prefix["inputs"]["query_roster"] != expected["digest"]
+            or prefix["config"]["physical"] != roster["physical"]
+            or teacher["config"]["recipe"] != FORMULA_RECIPE or teacher["config"]["held_fold"] != fold
+            or teacher["config"]["initializer"] is not None
+            or teacher["inputs"]["family_routes"] not in roster["inputs"].values()
+            or prefix["inputs"]["coef"] != teacher["outputs"][f"{winner}.txt"]):
+        raise ValueError("formula prefix does not bind a guarded teacher and its exact V7 recipients")
+    issued = pl.read_parquet(inputs.bind(prediction / "queries.parquet", prefix["outputs"]["queries.parquet"]),
+                             columns=["qid"])
+    ranks = pl.read_parquet(inputs.bind(prediction / "ranks.parquet", prefix["outputs"]["ranks.parquet"]),
+                            columns=["qid", "formula", "rank", "posterior"])
+    if not queries.select("qid").equals(issued) or len(ranks) != prefix["config"]["rows"]:
+        raise ValueError("formula prefix changed the complete signed recipient denominator")
+    return issue_lanes(queries, ranks, formula_limit=formula_limit)
 
 
 def _compact_bank(owner, views, donors, files, device):
@@ -407,7 +446,7 @@ def _check_wrong_weights(weights, present):
 
 def encode(
     recipients, prediction, formula_teacher, resident, targets, roles, checked, teachers, fold, out,
-    *, swap=False, formula_limit=PREFIX, profile_parts=None,
+    *, swap=False, formula_limit=PREFIX, profile_parts=None, training_routes=None,
 ):
     import torch
 
@@ -415,14 +454,17 @@ def encode(
 
     if not os.environ.get("MLQ_JOB_ID"):
         raise ValueError("V7 recipient encoding needs mlq and gpuscope admission")
-    paths = map(check_unsealed, (recipients, prediction, formula_teacher, resident, targets, roles, checked, teachers, out))
-    recipients, prediction, formula_teacher, resident, targets, roles, checked, teachers, out = paths
+    paths = map(check_unsealed, (recipients, resident, targets, roles, checked, teachers, out))
+    recipients, resident, targets, roles, checked, teachers, out = paths
+    prediction, formula_teacher, training_routes = (
+        check_unsealed(path) if path is not None else None for path in (prediction, formula_teacher, training_routes)
+    )
     out.mkdir(exist_ok=True, parents=True)
     with locked(out / ".lock"), usage.Scope() as usage_scope:
         started = time.perf_counter()
         queries, lanes, bank, model, partner, plan = admit(
             recipients, prediction, formula_teacher, resident, targets, roles, checked, teachers, fold, swap=swap,
-            formula_limit=formula_limit,
+            formula_limit=formula_limit, training_routes=training_routes,
         )
         positions, parts = part_plan(queries, lanes)
         numbered = range(len(parts))
@@ -520,15 +562,22 @@ def encode(
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("recipients", "prediction", "formula-teacher", "resident", "targets", "roles", "checked", "teachers", "out"):
+    for name in ("recipients", "resident", "targets", "roles", "checked", "teachers", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--prediction", type=Path, help="the signed blind formula prefix")
+    parser.add_argument("--formula-teacher", type=Path, help="the prefix's guarded fit")
+    parser.add_argument("--training-routes", type=Path,
+                        help="condition on one signed owner formula on V4 training folds only")
     parser.add_argument("--fold", type=int, choices=range(4), required=True)
     parser.add_argument("--swap", action="store_true", help="also encode the signed wrong-spectrum control")
-    parser.add_argument("--formula-limit", type=int, choices=range(1, PREFIX + 1), default=PREFIX,
-                        help="use a prefix of the signed top-five tape, preserving its full-window probabilities")
+    parser.add_argument("--formula-limit", type=int, choices=range(1, PREFIX + 1),
+                        help="keep the signed blind prefix or one lane under training routes")
     parser.add_argument("--part", type=int, action="append", dest="profile_parts",
                         help="profile a real query part in a separate output directory without sealing the fold")
-    result = encode(**vars(parser.parse_args()))
+    options = parser.parse_args()
+    if options.formula_limit is None:
+        options.formula_limit = 1 if options.training_routes is not None else PREFIX
+    result = encode(**vars(options))
     print(json.dumps({key: result[key] for key in ("scope", "queries", "formula_lanes", "usage", "peak_vram_gib")}),
           flush=True)
 

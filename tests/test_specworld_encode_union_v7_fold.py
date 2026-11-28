@@ -61,6 +61,32 @@ def test_top_three_validates_the_signed_tail_and_preserves_full_window_probabili
         issue_lanes(queries, invalid, formula_limit=3)
 
 
+def test_training_lanes_bind_truth_formula_to_exact_family_fold(tmp_path, monkeypatch):
+    from scripts.specworld.union_family_routes import FORMAT
+
+    routes = tmp_path / "routes"
+    corpus = tmp_path / "corpus"
+    routes.mkdir()
+    corpus.mkdir()
+    monkeypatch.setattr(encoder, "V4_CORPUS", corpus)
+    route_keys = routes / "keys.parquet"
+    pl.DataFrame({"qid": [8, 2, 4], "fold": [0, 0, 1]}).write_parquet(route_keys)
+    route = routes / "manifest.json"
+    receipt.write(route, {"format": FORMAT, "overlap": {"family": 0}, "inherited_v4_overlap": {"copies": 0},
+                          "outputs": {"keys.parquet": receipt.file_digest(route_keys)}})
+    members = corpus / "members.parquet"
+    pl.DataFrame({"mol_id": [2, 4, 8], "formula": ["CH4", "H2O", "H3N"]}).write_parquet(members)
+    stamp = corpus / "manifest.json"
+    receipt.write(stamp, {"outputs": {"members.parquet": receipt.file_digest(members)}})
+    role = {"inputs": {str(route): receipt.file_digest(route)}, "binding": receipt.file_digest(stamp)}
+    qids = pl.DataFrame({"qid": [2, 8]})
+    assert encoder.training_lanes(qids, routes, 0, role, Inputs()).rows() == [
+        (2, "CH4", 1, 1.0), (8, "H3N", 1, 1.0),
+    ]
+    with pytest.raises(ValueError, match="exactly the signed V4 fold"):
+        encoder.training_lanes(qids, routes, 1, role, Inputs())
+
+
 def test_recipient_views_match_exact_physical_order_and_guard_donor_owners():
     q = pl.DataFrame({"qid": [10, 20], "spectra": [[100, 101], [200]]})
     scan = np.array([-1, 71, 100, 101, 200, 354])
@@ -163,8 +189,8 @@ def test_profile_scores_only_named_parts_with_the_full_bank_and_no_fold_seal(tmp
     partners = np.array([1, 0, -1, -1, -1])
     encoded = []
 
-    def admit(*args, swap, formula_limit):
-        assert swap and formula_limit == 3
+    def admit(*args, swap, formula_limit, training_routes):
+        assert swap and formula_limit == 3 and training_routes is None
         lanes = issue_lanes(queries, ranks, formula_limit=formula_limit)
         visits = np.zeros((5, SCANS), dtype=np.int32)
         donors = np.zeros((5, 8), dtype=np.int32)
