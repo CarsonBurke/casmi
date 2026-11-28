@@ -4223,3 +4223,7 @@ owner acquisitions and the replay covers 464,268 drawings and
 in bounded memory from existing packed fragment, cut-bond, formula and
 bond-chemistry arrays. No persistent fragment cache is added.
 [Experiment record](experiments/2026-11-27_specworld_physics-v3.md)
+
+### SpecWorld substructure posterior v1
+
+`data/tmp/specworld_substructure_20261127/` holds the signed three-pass fit `fit/ema.pt` and `fit/fit.json` (24 MiB), the 48-update profile, held outputs (2.0 MiB), job usage and digests. The EMA from `scripts.specworld.train_substructure` includes the spectrum trunk, formula-prior and posterior weights, and fit-only logit calibration coefficients. `scripts.specworld.evaluate_substructure` writes `eval/queries.parquet` for 3,390 signed true-formula queries, three fixed NP500 K64 tapes, and `eval/report.json`. Catalogue fingerprints stay in `isomers/fp.npy`. Fit and guarded analog targets are mapped by signed physical owner into the existing Morgan CSR cache. No persistent repacked fingerprint matrix is written. [Record](experiments/2026-11-27_specworld_substructure-v1.md)

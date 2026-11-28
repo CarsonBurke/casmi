@@ -133,9 +133,9 @@ def writer_roles(fit, measured):
 class FitAnalogs:
     """At most eight measured donors from the certified part of the cached K32 nominations."""
 
-    def __init__(self, fit):
+    def __init__(self, fit, *, max_peaks=ANALOG_PEAKS):
         self.fit = fit
-        self.spectra = AnalogSpectra(fit.raw)
+        self.spectra = AnalogSpectra(fit.raw, max_peaks)
         self.by_adduct, self.roots, outputs = fit_donors(fit)
         # The aggregate eligibility test uses all signed measured donor scans;
         # one representative per owner/adduct is used solely for alignment.
