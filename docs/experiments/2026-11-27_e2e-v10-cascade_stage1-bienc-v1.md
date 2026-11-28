@@ -2,8 +2,8 @@
 date: 2026-11-27
 line: e2e-v10-cascade
 arm: stage1-bienc-v1
-status: running
-result: pending
+status: completed
+result: FAILED standalone gate on W1 disjoint_1713 (ALL R@128 .8625 [131 misses] / ZEXP .8725 [113] vs v3_inv_max .9454 [52] / .9537 [41]; NP500 table_perm .1375 > .100, med_rho .600; H1 0%-CE .1092), despite huge +0.1521 R@128 / +2.08x MRR jump over zero-training tc_bi (.7104 [276], MRR .1616 -> .3358), beating v3_inv_max standalone on pool/np (.8333 [8] vs .8125 [9]), and cutting inv_max NP misses 9->4 & PUB_LP misses 22->13 in 0.5x blend (joint_max+0.5*bienc .9685 [30], >=550 1.000 [0]). Diagnosed 4 causes (1-scan -0.148 gap, 2.7 owner-epochs undertraining, weak mean-only perm penalty allowing E[z_spec] corpus-vs-DB direction, no neutral-mass shift); NOT promoted to serving or GeMS C.0.
 topics: architecture, training-recipe, shortcut-leakage, np-chemistry, instrument-shift
 code: src/casmi/treecross/bienc.py, tests/test_stage1_bienc.py
 runs: runs/treecross/stage1-bienc-v1
@@ -50,3 +50,38 @@ scratch: data/tmp/stage1_ret_20261127/
   - `v3_joint_max + Stage1-BiEnc-v1` beats `v3_joint_max + 0.5*s1p_max` (`.9717 / 27` misses), reaching `>= .978` (`<= 21` misses) on `ZEXP`!
 - **Hygiene & Double-Duty (`0%-CE` GeMS C.0 readiness):**
   - `NP500` `table_perm <= .100`, `median_rho <= .20`, and `H1` (`0%-CE`) standalone `MRR@25` beats `v3_inv_max` cleanly.
+
+### Results (`2026-11-27`, `mlq 27808 -> 27825 -> 27831`, Snapshot `23bb7b752ef0`, `HEAD c97772fe`, `dirty: false`) — FAILED Standalone & Perm Gates (Do NOT Promote)
+
+- **Checkpoint:** `runs/treecross/stage1-bienc-v1/ema_fixed.pt` (`tau = 23.77`, `25,440,693` params, 100% V4 zero-exposure clean: `0` overlap across all `77,019` V4 blocked keys).
+- **Measured Compute & Memory:**
+  - Plan build (`27808`, CPU `cpujob`, `4` CPUs): `169.4 s` (`pack 139.6 s`), peak anon `6.18 GiB` (`8.66 GiB` w/ page cache of `12G` cap); `238,311` clean owners, `1,595,737` clean spectra, `6,610,485` unique molecules, `8,957,479` 10-ppm DB negative edges (`3.77M mined + 2.82M foreign + 2.36M hard+fb`).
+  - Fit (`27825`, `5,000` steps after `GpuFpStore` `4.33 GiB` VRAM + `MADV_RANDOM` + `graph_rows 1024->768` `3.6x` speedup): **`742.7 s = 12.4 min`** (`147.2 ms/step`, **`ld_pct 1.3%`**, `anon peak 3.6 GiB`, `memory.peak 4.5 GiB`, `VRAM peak 16.8 GiB`, `GPU busy 61%`, `stalled 1%`); terminal `loss 1.469`, `l_local 1.276`, `l_global 1.455`, `top1_loc 56.48%`, `top1_glob 54.49%`, `pos_cos 0.7364`, `off_cos -0.0192`, `perm_margin +0.0069`.
+  - Full-DB + Hygiene Eval (`27831`, `953` W1 queries / `7,863,973` rows / `7,848,712` block-unique mols + `NP500` + `H1`): **`239.9 s` total (`75.3 s` GPU = `104,274 mols/s` on RTX 5090 -> `~8 min` Kaggle T4 FP16 for `8M` DB candidates)**, `anon peak 8.3 GiB`, `VRAM peak 7.5 GiB`.
+- **Evidence files:** `data/tmp/stage1_ret_20261127/bienc_v1_report.json`, `data/tmp/stage1_ret_20261127/bienc_v1_per_query.parquet`, `data/tmp/stage1_ret_20261127/bienc_v1_plan/manifest.json`.
+
+#### W1 `disjoint_1713` Full 10-ppm DB (`ALL n=953` / `ZEXP n=886` strictly zero exposure; misses in parens)
+
+| Scorer | `ALL R@128` (`mrr25`) | `ZEXP R@128` | `PUB_LP (211)` | `NP (48)` | `>=550 (134)` | `[M+Na]+ (48)` | `RESCUE /52` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `tc_bi` (zero-train, `27792`) | `.7104 (276)` (`.1616`) | — | — | `.6458 (17)` | `.8284 (23)` | `.4792 (25)` | `6/52` |
+| **`bienc_v1` (V4-clean)** | **`.8625 (131)` (`.3358`)** | **`.8725 (113)`** | `.8199 (38)` | **`.8333 (8)`** | `.9478 (7)` | `.6667 (16)` | `18/52` |
+| `v3_inv_max` (served bi) | `.9454 (52)` (`.5066`) | `.9537 (41)` | `.8957 (22)` | `.8125 (9)` | `.9925 (1)` | `.8958 (5)` | `0/52` |
+| `s1p_mean` (`S1-P`, `27797`) | `.9517 (46)` (`.5295`) | `.9503 (44)` | `.9052 (20)` | `.9167 (4)` | `.9627 (5)` | `.8750 (6)` | `25/52` |
+| `inv_max + 0.5*bienc_v1` | `.9549 (43)` (`.5425`) | `.9571 (38)` | **`.9384 (13)`** | **`.9167 (4)`** | `.9925 (1)` | `.8542 (7)` | `23/52` |
+| `v3_joint_max` (served + xe) | `.9643 (34)` (`.6125`) | `.9661 (30)` | `.9479 (11)` | `.8958 (5)` | `.9925 (1)` | `.8750 (6)` | `21/52` |
+| `joint_max + 0.5*bienc_v1` | **`.9685 (30)` (`.6258`)** | `.9684 (28)` | **`.9574 (9)`** | **`.9375 (3)`** | **`1.0000 (0)`** | `.8750 (6)` | `29/52` |
+| `s1_non_np` (served ranker) | `.9885 (11)` (`.7573`) | `.9887 (10)` | `.9716 (6)` | `1.0000 (0)` | `1.0000 (0)` | `.9375 (3)` | `44/52` |
+| `s1_non_np + 0.5*bienc_v1` | **`.9895 (10)` (`.7652`)** | **`.9898 (9)`** | **`.9763 (5)`** | `1.0000 (0)` | `1.0000 (0)` | `.9375 (3)` | `44/52` |
+
+- **Formula Error Decomposition (`bienc_v1` vs `tc_bi` / `inv_max`):** Cross-formula share of beats on misses dropped from `60.6%` (`tc_bi`) -> **`42.7%`** (`bienc_v1`, matching `inv_max`'s `40.0%`); `38/131` misses were cross-formula-only (`8` with `same_formula_rk <= 10`). In `joint_max + 0.5*bienc_v1`, cross-formula share fell to `29.9%` with **`0`** misses having `sf_rk <= 10`.
+- **NP500 Anti-Prior & H1 (`0%-CE`) Hygiene:**
+  - `NP500`: `table MRR@25 = .37486` (vs `tc_bi .28665`, `+.0882`), **`table_perm = .13748 > .100` FAIL** (vs `tc_bi .12087`), **`median_rho = .600`** (vs `tc_bi .357`).
+  - `H1-K128` (`0%-CE`, `154`q): `ALL = .10916` (vs `tc_bi .05871`, `+86%` rel), `heavy = .06968`.
+
+#### Root-Cause Diagnosis (Why `bienc_v1` Trailed `inv_v3_frag` & `S1-P` + Why `med_rho = .600`)
+1. **Single-scan collapse in `MultiScanBagEncoder` (`sc_bin` breakdown):** On `5+` scans (`n=49`), `bienc_v1` nearly tied `inv_max` (`.8980` vs `.9184`, `-.020`); on `2–4` scans (`n=667`), `-.064` (`.8876` vs `.9520`); on **`1` scan (`n=237`), `-.148` (`.7848` vs `.9325`)** — and on sparse **`[M+Na]+` (`n=48`), `-.229` (`.6667` vs `.8958`)**. `InverseModel` (`inv_v3_frag` / `S1-P`) encodes each scan independently with neutral-mass/carrier shifting and takes `max` over scans, whereas `MultiScanBagEncoder` pools into a single bag vector without neutral-mass shifting and was trained with `single_scan_prob=0.35`, `ce_dropout=0.35`, `trunc_prob=0.35`.
+2. **Severe epoch undertraining (`2.7` owner-epochs):** `5,000 * 128 = 640k` owner draws over `238k` owners (`1.596M` spectra) meant >50% of `[M+H]+`/`[M-H]-` public spectra were seen `0` times (and loss was still dropping linearly at step `5,000`: `1.51 -> 1.47`), vs `~25–30` full-corpus epochs for `inv_v3_frag` / `S1-P`.
+3. **Mean-only perm penalty left a strong `E[z_spec]` corpus-vs-DB direction (`med_rho = .600`):** `w_perm = 0.03` penalized only `mean(cos_perm_truth - cos_perm_neg)` (`l_perm` grew `0.46 -> 3.73`, `std(tau*diff) = 1.93`) while training corpus truths against PubChem-heavy DB decoys. That direction helped `pool/np` (`.8333 > .8125`) while driving `NP500 med_rho` from `.357 -> .600` (`perm .1375 FAIL`) and hurting pure-spectral precision on `pub` (`97` vs `38` misses) and `e180` (`26` vs `5`).
+4. **Actionable Path Forward:** Do **NOT** promote `Stage1-BiEnc-v1`. Reuse the already-built V4-clean 10-ppm hard-DB plan (`bienc_v1_plan`, `0` V4 overlap) and `GpuFpStore` to train a **V4-clean, `0%-CE`-hardened `InverseModel` (`S1-P` / `v3_mined8x` per-scan `max`-pool + neutral-mass architecture)** for full convergence (`~15–20` epochs) with a direct permuted-score **variance** penalty (`std(z_spec_perm @ z_mol)`) so `NP500 table_perm <= .100` & `med_rho <= .15`.
+
