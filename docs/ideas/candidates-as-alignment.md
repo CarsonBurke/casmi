@@ -72,3 +72,19 @@ Failure locus: inputs. The estimated offset is shared across right
 and wrong views and can add common candidate ordering. This test
 rejects full subtraction using the measured background bank.
 [Candidate null experiment](../experiments/2026-11-28_ranker-union_native-candidate-null.md).
+
+### 2026-11-28: Add the native shelf to the exact historical ranker
+
+Extending the historical ranker on its own W1 family folds raises
+proposal coverage from 1,274 to 1,277 of 1,713. All three new truths
+rank below 25. Plain MRR falls .00727 [−.01189,−.00283] and
+chemistry-weighted MRR falls .00408 [−.00919,.00142]. Reusing the
+same new features on the old shelf changes chemistry-weighted MRR
+by +.00145 [−.00510,.00963].
+
+Failure locus: inputs. The strong incumbent had already offered
+almost every reachable truth from this append. Novel rows rarely
+had original spectral-reader evidence. The trial tests a historical
+ranker on a shelf with differing feature coverage. The V4 role-
+matched set objective and generated-candidate training remain open.
+[Incumbent-plus result](../experiments/2026-11-28_ranker-union_incumbent-plus.md).
