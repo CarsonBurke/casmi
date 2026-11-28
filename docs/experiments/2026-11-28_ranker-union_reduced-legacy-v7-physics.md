@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ranker-union
 arm: reduced-legacy-v7-physics
-status: running
-result: "H1 legacy K128→union recall .81818→.91558 (+.09740 [.04667,.15287]); W1 chemistry .82605→.87013 (+.04408 [.02510,.06811]). Fixed Physics ordering nearly flat vs Physics on old support. Fresh legacy OOF outstanding."
+status: stopped
+result: "H1 legacy K128→union recall .81818→.91558 (+.09740 [.04667,.15287]); W1 chemistry .82605→.87013 (+.04408 [.02510,.06811]). Fixed Physics ordering nearly flat vs Physics on old support. Legacy Stage 1 retired from the training tape."
 topics: neural-ranker, inverse, shortlist, retrieval-recall, shortcut-leakage, eval-protocol
 parent: 2026-11-28_ranker-union_producer-crossfit.md
 scratch: data/tmp/ranker_union_20261128/reduced-legacy-v7-physics/
@@ -113,3 +113,12 @@ reused when that source qualifies. H2 stayed sealed.
 [Held receipt](../../data/tmp/ranker_union_20261128/reduced-legacy-v7-physics/held-right/manifest.json) ·
 [Fixed Physics read](../../data/tmp/ranker_union_20261128/reduced-legacy-v7-physics/fixed-physics-read.json) ·
 [First-formula control](../../data/tmp/ranker_union_20261128/reduced-legacy-v7-physics/h1-formula-diagnostic.json).
+
+### 2026-11-28 · Retire the legacy training dependency
+
+The lead retired legacy Stage 1 from the training tape because
+there is no admissible complement fit. The frozen paired
+comparison remains a reference for a future fixed serving merge.
+The replacement formula producer uses raw acquisition evidence,
+signed V4 family/copy routes and independent held scoring.
+[Observed formula selector](2026-11-28_ranker-union_isotope-lattice-selector.md).
