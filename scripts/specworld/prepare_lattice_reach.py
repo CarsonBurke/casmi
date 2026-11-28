@@ -151,20 +151,26 @@ def prepare_rank(args):
                       scans, rows, valid, binding | {"role": "rank", "rivals": source.binding}, args.workers)
 
 
+def verify_probe_native(data, selection, adducts):
+    folder = check_unsealed(data / "tmp/iso_rag_20261124/held-native")
+    manifest = check_unsealed(folder / "manifest.json")
+    seal = json.loads(manifest.read_text())
+    if (seal["format"] != "iso-rag-held-native-v1" or seal["inputs"]["selection"] != selection
+            or tuple(seal["adducts"]) != tuple(adducts)):
+        raise ValueError("independent probe changed the registered source")
+    files = ("bags.parquet", "lists_s3.parquet", *(f"packed/{name}" for name in PACKED_FILES),
+             *(f"spectra/{name}.npy" for name in PackedSpectra.__dataclass_fields__ if name != "feat"))
+    for name in files:
+        path = check_unsealed(folder / name)
+        if receipt.file_identity(path) != seal["file_identity"][name]:
+            require_digest(path, seal["outputs"][name])
+    return folder, receipt.file_digest(manifest)
+
+
 def prepare_probe(args):
     epoch, binding, _ = fit_sources(args)
     roster, proof = guarded_probe(args.data, args.audit, epoch)
-    folder = check_unsealed(args.data / "tmp/iso_rag_20261124/held-native")
-    manifest = folder / "manifest.json"
-    seal = json.loads(manifest.read_text())
-    if (seal["format"] != "iso-rag-held-native-v1" or seal["inputs"]["selection"] != proof["selection"]
-            or tuple(seal["adducts"]) != epoch.adducts):
-        raise ValueError("independent probe changed the registered source")
-    for name in ("bags.parquet", "lists_s3.parquet", *PACKED_FILES):
-        component = name if name.endswith(".parquet") else f"packed/{name}"
-        path = check_unsealed(folder / component)
-        if receipt.file_identity(path) != seal["file_identity"][component]:
-            require_digest(path, seal["outputs"][component])
+    folder, native = verify_probe_native(args.data, proof["selection"], epoch.adducts)
     bags = (
         pl.scan_parquet(folder / "bags.parquet").filter(lane="selection", variant="primary")
         .join(roster.lazy().select("qid", "spectra", truth_key=pl.col("metric_key"),
@@ -206,7 +212,7 @@ def prepare_probe(args):
     sidecar = SimpleNamespace(off=np.cumsum(peak_counts), features=np.concatenate(features))
     return make_lists(args.out, folder / "packed", packed, sidecar, epoch.adducts,
                       acquisitions, np.array(drawings), np.array(valid),
-                      binding | proof | {"role": "probe-rank", "native": receipt.file_digest(manifest)},
+                      binding | proof | {"role": "probe-rank", "native": native},
                       args.workers)
 
 class StagedCutCache:

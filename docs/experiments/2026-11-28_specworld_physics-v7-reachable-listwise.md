@@ -75,3 +75,10 @@ terms to retain every positive and bound peak device geometry. Start
 from the signed pass-11 EMA with fresh AdamW at 2e-4, train the full
 model, and select on independent truth NLL + .25 listwise CE with
 .003 minimum improvement and two stale passes.
+
+Reuse the exact H1 K512 evaluated lattice tape and original drawing
+bridge. Its 576,125 pairs add one sparse cut-companion lookup per
+live node. Budget 45–220 CPU-s and 1.5–3 GiB anon with four CPU slots
+and a 4 GiB cap. The eventual score scope is the same 38,814 offers
+and has a measured v6 cold replay anchor of 129 s and 1.7 GiB device
+peak. It is an external read of the same fit.

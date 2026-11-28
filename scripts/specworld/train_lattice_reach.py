@@ -15,7 +15,7 @@ from torch import nn
 
 from casmi import receipt, usage
 from casmi.checkpoint import save_atomic, to_cpu
-from casmi.cuda_graph import GraphedForward, StaticBatch, compiled, use_blocking_sync
+from casmi.cuda_graph import GraphedForward, StaticBatch, compiled, use_blocking_sync, use_expandable_segments
 from casmi.forward.model import ForwardConfig
 from casmi.specworld.data import check_unsealed
 from casmi.specworld.lattice_reachability import ReachableLatticePhysics
@@ -27,7 +27,7 @@ from scripts.specworld.lattice_batches import LatticeTape, expand_graph
 from scripts.specworld.lattice_capacity import rebucket_replay
 from scripts.specworld.lattice_reach_tape import ReachTape
 from scripts.specworld.physics_data import REBIND
-from scripts.specworld.prepare_lattice_reach import fit_sources
+from scripts.specworld.prepare_lattice_reach import fit_sources, verify_probe_native
 from scripts.specworld.prepare_physics_v6 import add_fit_paths
 from scripts.specworld.train_physics_v6 import (
     CE_WEIGHT,
@@ -128,6 +128,9 @@ def fit(args):
     rank, probe = (issue_list_tape(d, binding, role) for d, role in (
         (args.rank, "rank"), (args.probe, "probe-rank"),
     ))
+    _, native_probe = verify_probe_native(args.data, probe.binding["selection"], base.adducts)
+    if probe.binding["native"] != native_probe:
+        raise ValueError("staged independent probe lost its signed native spectrum generation")
     capacities = {role: rebucket_replay({role: tape})[role] for role, tape in (
         ("positive", base), ("rank", rank), ("probe", probe),
     )}
@@ -144,6 +147,8 @@ def fit(args):
         "format": FORMAT, "model": model_cfg, "carriers": carriers, "adducts": base.adducts,
         "initializer": parent["checkpoint"], "guard": binding["guard"], "epoch": epoch.receipt,
         "positive_scans": binding["inventory_scans"], "rank_queries": rank.binding["queries"],
+        "positive_tiles": len(tapes["positive"]), "rank_tiles": len(tapes["rank"]),
+        "probe_queries": 167,
         "rank_candidates": rank.binding["drawings"], "tapes": {k: v.digest for k, v in tapes.items()},
         "probe": probe.digest, "capacity": capacities, "rank_weight": RANK_WEIGHT, "rank_scale": RANK_SCALE,
         "learning_rate": LR, "probe_stale_passes": PATIENCE, "probe_min_improvement": MIN_IMPROVEMENT,
@@ -151,6 +156,7 @@ def fit(args):
     }
     args.out.mkdir(parents=True, exist_ok=False)
     receipt.write(args.out / "config.json", config)
+    use_expandable_segments()
     use_blocking_sync()
     device = training_device()
     torch.manual_seed(SEED)
@@ -297,7 +303,14 @@ def checked_reachable_endpoint(run, audit):
     best, selected, stale = math.inf, None, 0
     for i, row in enumerate(record["history"], 1):
         counts = row["counts"]
-        value = row["probe"]["loss"]
+        measure = row["probe"]
+        value = measure["loss"]
+        step = i * (config["positive_tiles"] + config["rank_tiles"])
+        updates = row["updates"]
+        if (updates["adamw"] != step or updates["ema"] != step
+                or not 1 <= measure["groups"] <= config["probe_queries"]
+                or not math.isclose(value, measure["nll"] + RANK_WEIGHT * measure["rank_ce"], abs_tol=1e-12)):
+            raise ValueError("reachable endpoint changed optimizer coverage or its joint criterion")
         if (counts[0][1:] != [config["positive_scans"]] * 2 or
                 counts[1][1:] != [config["rank_queries"], config["rank_candidates"]] or not math.isfinite(value)):
             raise ValueError("reachable endpoint changed the audited training denominator")
@@ -321,6 +334,7 @@ def main():
     p.add_argument("--profile", action="store_true")
     p.add_argument("--cycles", type=int, default=12)
     p.add_argument("--max-passes", type=int, default=6)
+    p.add_argument("--data", type=Path, default=Path("data"))
     add_fit_paths(p)
     args = p.parse_args()
     if not os.getenv("MLQ_JOB_ID"):
