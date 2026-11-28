@@ -701,24 +701,30 @@ class PairHeading:
         return NOISE_GATE_BOUND * torch.tanh(raw / NOISE_GATE_BOUND)
 
 
-def build_forward(cfg: ForwardConfig, trunk: FragmentEncoding, head: PairHeading) -> None:
+def build_forward(
+    cfg: ForwardConfig, trunk: FragmentEncoding, head: PairHeading, *,
+    molecule_encoder=MoleculeEncoder, condition_encoder=ConditionEncoder,
+) -> None:
     """`ForwardModel`'s construction, the one order: the trunk's modules (`mol`, pooling, query pooling) and the
     head's (`cond`, the pair head) interleaved in one RNG stream. `ForwardModel` is both; `casmi.omni` builds two
     modules from the same stream, so a split model's fresh initialisation is `ForwardModel`'s (and rung 1's)
     parameter for parameter."""
-    trunk.mol = MoleculeEncoder(cfg)
-    head.cond = ConditionEncoder(cfg)
+    trunk.mol = molecule_encoder(cfg)
+    head.cond = condition_encoder(cfg)
     trunk._build_pooling(cfg)
     head._build_pair(cfg)
     trunk._build_query_pooling(cfg)
 
 
 class ForwardModel(FragmentEncoding, PairHeading, nn.Module):
+    molecule_encoder = MoleculeEncoder
+    condition_encoder = ConditionEncoder
+
     def __init__(self, cfg: ForwardConfig, *, pair_lse_backend: str = "scatter"):
         super().__init__()
         self.cfg = cfg
         self.pair_lse_backend = check_pair_lse_backend(pair_lse_backend)
-        build_forward(cfg, self, self)
+        build_forward(cfg, self, self, molecule_encoder=self.molecule_encoder, condition_encoder=self.condition_encoder)
         self.residual = None
         if cfg.rearrangement_terms:
             from casmi.forward.rearrangement import RearrangementHead

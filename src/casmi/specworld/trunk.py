@@ -69,6 +69,19 @@ class MolTrunk(nn.Module):
         self.slot_key_value = nn.Linear(d, 2 * cfg.d_slot, bias=False)
         self.slot_global = nn.Linear(d, cfg.d_slot, bias=False)
 
+    def encode_slots(self, h_atom, h_mol, valid, cand_valid):
+        """Project an aligned graph state into the retrieval contract."""
+        b, k, a = valid.shape
+        flat = valid.reshape(b * k, a)
+        safe = flat | (~flat.any(-1, keepdim=True) & (torch.arange(a, device=flat.device)[None, :] == 0))
+        keys, values = self.slot_key_value(h_atom.flatten(0, 1)).chunk(2, dim=-1)
+        query = self.slot_query.to(keys.dtype).expand(b * k, -1, -1)
+        slots = F.scaled_dot_product_attention(
+            query[:, None], keys[:, None], values[:, None], attn_mask=safe[:, None, None, :],
+        ).squeeze(1).unflatten(0, (b, k))
+        slots = slots + self.slot_global(h_mol).unsqueeze(-2)
+        return _mask(slots, cand_valid[..., None])
+
     def forward(self, batch: MolBatch) -> MolState:
         batch.validate()
         b, k, a = batch.atom_mask.shape
@@ -92,13 +105,7 @@ class MolTrunk(nn.Module):
         h_atom = _mask(self.norm(x), flat_mask).reshape(b, k, a, d)
         h_mol = _pool(h_atom, valid)
 
-        keys, values = self.slot_key_value(h_atom.flatten(0, 1)).chunk(2, dim=-1)
-        query = self.slot_query.to(keys.dtype).expand(b * k, -1, -1)
-        slots = F.scaled_dot_product_attention(
-            query[:, None], keys[:, None], values[:, None], attn_mask=safe_mask[:, None, None, :],
-        ).squeeze(1).unflatten(0, (b, k))
-        slots = slots + self.slot_global(h_mol).unsqueeze(-2)
-        slots = _mask(slots, cand_valid[..., None])
+        slots = self.encode_slots(h_atom, h_mol, valid, cand_valid)
 
         h_frag = frag_valid = None
         if batch.frag_mask is not None:

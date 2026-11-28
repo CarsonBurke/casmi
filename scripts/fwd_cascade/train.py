@@ -8,6 +8,7 @@ import math
 import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import polars as pl
@@ -36,6 +37,9 @@ from scripts.forward_v3.train import (
     order_for,
     replay,
 )
+
+if TYPE_CHECKING:
+    from casmi.specworld.training import FitThroughput
 
 FORMAT = "casmi-forward-v4-cascade-v1"
 DEFAULT_EPOCHS = 12
@@ -227,6 +231,10 @@ def run(
     data_root: Path = Path("data"),
     profile: bool = False,
     profile_steps: int = 64,
+    model_factory: type[ForwardModel] = ForwardModel,
+    matching_law: Literal["monoisotopic", "isotope"] = "monoisotopic",
+    artifact_format: str = FORMAT,
+    throughput: FitThroughput | None = None,
 ) -> dict:
     epoch, per_epoch, scans, sidecar = check_admission(audit, epoch_path, features, admission)
     cfg = fit_config(
@@ -247,7 +255,7 @@ def run(
     )
     weighted = heavy_weight != 1.0 or minor_weight != 1.0
     config = {
-        "format": FORMAT,
+        "format": artifact_format,
         "model": asdict(cfg),
         "optimizer": asdict(opt_cfg),
         "adducts": list(epoch.adducts),
@@ -267,6 +275,8 @@ def run(
         "peak_features": "native14",
         "fit_peak_features": sidecar.digest,
     }
+    if artifact_format != FORMAT or matching_law != "monoisotopic":
+        config["matching_law"] = matching_law
     schedule = np.stack([order_for(epoch, e) for e in range(epochs)])
 
     out.mkdir(parents=True, exist_ok=False)
@@ -279,19 +289,24 @@ def run(
     if not torch.cuda.is_bf16_supported(including_emulation=False):
         raise RuntimeError("native BF16 is required")
 
-    net = ForwardModel(cfg).to(device).train()
+    net = model_factory(cfg).to(device).train()
     if cfg.frag_cascade_modes:
         net.set_adduct_modes(epoch.adducts)
     params = [p for p in net.parameters() if p.requires_grad]
     hidden = [p for p in hidden_matrices(net) if p.requires_grad]
     opts = make_optimizers(net, hidden, opt_cfg, stacked=False)
     ema = EMA(params, decay=decay, fused=True)
+    isotope = None
+    if matching_law == "isotope":
+        from scripts.forward_v3.isotopes import IsotopeLikelihood
+
+        isotope = IsotopeLikelihood(epoch.adducts).to(device)
 
     first = torch.cuda.graph_pool_handle()
     calls = []
     for base in epoch.shapes:
         shape = replace(base, peak_feats=N_PEAK_FEATURES)
-        kernel = AugmentedForward(net, shape, epoch.hits)
+        kernel = AugmentedForward(net, shape, epoch.hits, isotope=isotope)
         calls.append(CascadeUpdate(
             net,
             compile_static(kernel, variants=len(epoch.shapes), fullgraph=True),
@@ -309,6 +324,7 @@ def run(
     np.save(out / "schedule.npy", np.asarray(work), allow_pickle=False)
 
     step, warm, draws, waits = 0, [], [], []
+    warm_windows = []
     start = time.monotonic()
     with usage.Scope() as scope, (out / "steps.jsonl").open("w") as log:
         for e, order in enumerate(work):
@@ -347,6 +363,8 @@ def run(
                 times = [a.elapsed_time(b) for (a, b), reused in zip(events, flags, strict=False) if reused]
                 warm.extend(times)
                 wall = time.monotonic() - window_start
+                if len(times) == len(flags):
+                    warm_windows.append((window_start, wall, len(times), sum(times)))
                 msg = {
                     "step": step,
                     "epoch": e + 1,
@@ -378,7 +396,7 @@ def run(
         if not warm or not all(c.graph is not None for c in calls):
             raise RuntimeError("both training shapes must execute a captured update")
         final = {
-            "format": FORMAT,
+            "format": artifact_format,
             "step": step,
             "guard": config["guard"],
             "epoch_tape": epoch.receipt,
@@ -402,19 +420,21 @@ def run(
                 save_atomic({"config": config, "step": step, "weights": to_cpu(net.state_dict())}, out / "ema_fixed.pt")
             final["checkpoint"] = receipt.file_digest(out / "ema_fixed.pt")
     final["usage"] = scope.report()
+    if throughput is not None:
+        final.update(throughput.packed_report(warm_windows))
     receipt.write(out / "result.json", final)
     print(json.dumps(final), flush=True)
     return final
 
 
-def checked_endpoint(run_dir: Path, audit: Path) -> tuple[dict, dict]:
+def checked_endpoint(run_dir: Path, audit: Path, *, artifact_format: str = FORMAT) -> tuple[dict, dict]:
     """Verify a completed Forward-v4-cascade endpoint bound to the exact V4 zero-exposure audit."""
     from scripts.path_ion_full.audit import open_audit
 
     finish = json.loads((run_dir / "result.json").read_text())
     ckpt_path = run_dir / "ema_fixed.pt"
     if (
-        finish["format"] != FORMAT
+        finish["format"] != artifact_format
         or finish["profile"]
         or finish["checkpoint"] != receipt.file_digest(ckpt_path)
         or finish["guard"] != receipt.file_digest(audit)
@@ -427,7 +447,7 @@ def checked_endpoint(run_dir: Path, audit: Path) -> tuple[dict, dict]:
     scans = int(guard["fit_binding"]["inventory_scans"])
     steps_per_ep = int(guard["epoch"]["steps"])
     if (
-        config["format"] != FORMAT
+        config["format"] != artifact_format
         or config["guard"] != finish["guard"]
         or config["fit_scans"] != scans
         or finish["distinct_scans"] != scans

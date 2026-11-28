@@ -143,7 +143,7 @@ class FitThroughput:
         self.start = time.perf_counter()
         self.samples: list[tuple[float, float]] = []
         self.observation: tuple[int, float, int] | None = None
-        self.busy: list[float] = []
+        self.busy: list[tuple[float, float]] = []
         self.stop = threading.Event()
         self.poll = threading.Thread(target=self._poll, daemon=True)
         self.poll.start()
@@ -153,13 +153,15 @@ class FitThroughput:
 
         pid = os.getpid()
         while not self.stop.is_set():
+            start = time.monotonic()
             try:
                 reading = subprocess.run(["nvidia-smi", "pmon", "-c", "1", "-s", "u"],
                                          text=True, capture_output=True, check=True, timeout=4)
             except (OSError, subprocess.SubprocessError):
                 return
             if not self.stop.is_set():
-                self.busy.append(min(100., parse_pmon(reading.stdout).get(pid, 0.)))
+                timestamp = (start + time.monotonic()) / 2
+                self.busy.append((timestamp, min(100., parse_pmon(reading.stdout).get(pid, 0.))))
             self.stop.wait(.25)
 
     def record(self, step: int, start: torch.cuda.Event, finish: torch.cuda.Event, *, warmup: int, graphs: int):
@@ -192,7 +194,7 @@ class FitThroughput:
     def report(self, visits: int, roster_size: int, *, profile: bool = False,
                completed_v4_epoch: bool = False, unit: str = "owner") -> dict:
         wall = time.perf_counter() - self.start
-        busy_samples = tuple(self.busy)
+        busy_samples = tuple(value for _, value in self.busy)
         busy = statistics.mean(busy_samples) if busy_samples else None
         epochs = visits / roster_size
         return {
@@ -220,4 +222,24 @@ class FitThroughput:
                 and visits >= V4_EPOCH_OWNERS and wall <= V4_FIT_LIMIT_S
                 and busy is not None and busy >= V4_MIN_GPU_BUSY_PCT
             ),
+        }
+
+    def packed_report(self, warm_windows: list[tuple[float, float, int, float]]) -> dict:
+        """Report captured-window step times and independently sampled fit/process GPU activity."""
+        busy = tuple(self.busy)
+        warm_busy = [value for at, value in busy if any(start <= at < start + wall
+                                                       for start, wall, _, _ in warm_windows)]
+        steps = sum(steps for _, _, steps, _ in warm_windows)
+        wall = sum(wall for _, wall, _, _ in warm_windows)
+        cuda_ms = sum(cuda_ms for _, _, _, cuda_ms in warm_windows)
+        return {
+            "fit_wall_s": time.perf_counter() - self.start,
+            "gpu_busy_pct": statistics.mean(value for _, value in busy) if busy else None,
+            "gpu_busy_samples": len(busy),
+            "warm_gpu_busy_pct": statistics.mean(warm_busy) if warm_busy else None,
+            "warm_gpu_busy_samples": len(warm_busy),
+            "warm_wall_ms_per_step": 1000 * wall / steps if steps else None,
+            "warm_cuda_ms_per_step": cuda_ms / steps if steps else None,
+            "warm_device_interval_share": cuda_ms / (1000 * wall) if wall else None,
+            "warm_window_steps": steps,
         }
