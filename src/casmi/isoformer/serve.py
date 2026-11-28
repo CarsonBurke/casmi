@@ -505,8 +505,10 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
     rs = odata.QueryReadSet(table.name, store, spectra, cells, cands=cands)
     edge_counts = ct.instance_edges(rs.i_mol, rs.i_spec)
     assert edge_counts is not None
+    # Eager wide reads can afford more shapes, reducing padding from high-fragment queries.
+    bucket_count = 16 if cands > DEFAULT_MAX_CANDIDATES and not (compile_iso or graph_backbone) else 3
     shapes, buckets = _pack_read_batches(rs, ct, cands, max_units=max_units, edge_counts=edge_counts,
-                                         eval_pairs=750_000 if cands > 64 else 1_100_000)
+                                         eval_pairs=750_000 if cands > 64 else 1_100_000, n_buckets=bucket_count)
     bounds = rs.item_off[np.r_[0, rs.ends]]
     edge_limits = np.add.reduceat(edge_counts, bounds[:-1])
     collators = [odata.QueryReadCollator(store, spectra, shape, raw) for shape in shapes]
@@ -724,6 +726,7 @@ def score_packed(ckpt: Path, table: Path, output: Path, *, slate: Path | None = 
         "native_bucket_graph_replay": {bk: probe["graph_replay"] for bk, probe in checked_buckets.items()},
         "model": model_identity, "backbone": receipt.file_digest(backbone),
         "candidate_limit": max_candidates,
+        "packed_buckets": len(shapes),
         **({"allow_tuned_backbone": True} if allow_tuned_backbone else {}),
         **({"p_max_eval": eff_p_max} if p_max_eval is not None else {}),
         **({"fp_sidecar": fp_proof} if fp_proof is not None else {}),
