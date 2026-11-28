@@ -192,3 +192,24 @@ def listwise_loss(scores, positive, valid, *, wrong=None, wrong_valid=None, null
 def pool_acquisitions(score, cell, n_cells):
     """Sum all admitted acquisitions of each candidate drawing."""
     return segment_pool(score.float()[:, None], cell, n_cells).squeeze(-1)
+
+
+def mine_candidates(scores, positive, valid, sources, limits):
+    """Refresh the current model's hardest distinct rivals within each source.
+
+    The supplied slate order breaks exact score ties. Use metric-key order
+    when staging a production slate.
+    Source bits affect loss admission only. A rival present in several pools
+    contributes a single logit to the listwise denominator.
+    """
+    if any(type(limit) is not int or limit < 0 for limit in limits):
+        raise ValueError("mining limits must be nonnegative integers")
+    rival = valid & ~positive
+    selected = positive & valid
+    logits = scores.detach().float()
+    for bit, limit in enumerate(limits):
+        eligible = rival & ((sources & (1 << bit)) != 0)
+        ranked = logits.masked_fill(~eligible, -torch.inf).argsort(dim=-1, descending=True, stable=True)
+        top = ranked[:, :limit]
+        selected = selected | torch.zeros_like(valid).scatter(1, top, eligible.gather(1, top))
+    return selected

@@ -19,10 +19,20 @@ import polars as pl
 import torch
 
 from casmi import batchbuf, receipt, usage
+from casmi.aligned.feedback_contract import require_digest
 from casmi.chem import ELEMENTS
 from casmi.cuda_graph import StaticBatch, compiled
 from casmi.e2s.gpumatch import SCALE, columns, count_rows, item_mz
-from casmi.e2s.kpack import COSTS, Costs, PackedSpectra, PackedStore, RaggedCollator, RaggedShape, first_fit
+from casmi.e2s.kpack import (
+    COSTS,
+    Costs,
+    PackedSpectra,
+    PackedStore,
+    RaggedCollator,
+    RaggedShape,
+    first_fit,
+    pack_store,
+)
 from casmi.forward.data import MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES
 from casmi.forward.model import ForwardConfig
 from casmi.specworld.data import check_unsealed
@@ -30,6 +40,7 @@ from casmi.specworld.fragment_reader import (
     FragmentReader,
     annotation_moments,
     listwise_loss,
+    mine_candidates,
     pool_acquisitions,
 )
 from casmi.specworld.lattice_geometry import LatticeGeometry
@@ -73,18 +84,22 @@ def annotations_for(spectra, scan, formula, adducts, geometry):
                               torch.from_numpy(error), torch.ones(len(error), dtype=torch.bool), len(mz))
 
 
-def objective(reader, shape, values):
+def objective(reader, shape, values, *, mining=None):
     scores, counters = reader(values, shape.raw, values["annotations"], hits=shape.hits, window_capacity=shape.windows)
     torch._assert_async((counters["edge_overflow"] == 0) & (counters["hit_overflow"] == 0),
                         "profile native matching overflow")
     width = shape.owners * shape.width
     right, wrong = (pool_acquisitions(scores, values[f"cell_{direction}"], width).reshape(shape.owners, shape.width)
                     for direction in ("right", "wrong"))
-    loss = listwise_loss(right, values["positive"], values["valid"], wrong=wrong, wrong_valid=values["wrong_valid"])
+    valid = values["valid"]
+    if mining is not None:
+        sources, limits = mining
+        valid = mine_candidates(right, values["positive"], valid, sources, limits)
+    loss = listwise_loss(right, values["positive"], valid, wrong=wrong, wrong_valid=values["wrong_valid"])
     return loss, torch.stack((loss.detach(), *(v.float() for v in counters.values())))
 
 
-def prepare(out):
+def prepare(out, overflow=None):
     source = open_signed_fit(read_peak_features=False)
     fit = FitData(max_cuts=3, source=source)
     store = PackedStore(source.packed)
@@ -96,17 +111,49 @@ def prepare(out):
     ix = np.searchsorted(fit.owners, owner_ix)
     if not np.array_equal(fit.owners[ix], owner_ix):
         raise ValueError("profile donors do not belong to signed V4")
-    lists = fit._select_slates(ix, 3)
-    eligible = np.flatnonzero(lists.valid[:, -1])
-    sizes = np.diff(store.frag_off)[lists.rows[eligible]].sum(-1)
+    rivals = 1 if overflow is not None else 3
+    lists = fit._select_slates(ix, rivals)
+    has_four = lists.valid[:, -1]
+    repairs = {}
+    if overflow is not None:
+        ref = check_unsealed(overflow / "manifest.json")
+        seal = json.loads(ref.read_text())
+        if (seal.get("format") != "casmi-specreader-frag-exact-overflow-v1" or seal.get("fold") != 0
+                or seal["fit"]["packed_rows"] != source.binding["packed_rows"]):
+            raise ValueError("overflow records belong to a different fold or native drawing table")
+        replacement_root = check_unsealed(overflow / "packed")
+        for name, stamp in seal["packed"].items():
+            if receipt.file_identity(check_unsealed(replacement_root / name)) != stamp:
+                raise ValueError("overflow pack changed after sealing")
+        replacement = PackedStore(replacement_root)
+        bridge = pl.read_parquet(require_digest(check_unsealed(overflow / "row-map.parquet"), seal["row_map"]))
+        repairs = dict(bridge.iter_rows())
+        status = store.status[lists.rows]
+        covered = np.isin(lists.rows, bridge["row"].to_numpy())
+        has_four &= covered[:, 0] & ((status == 0) | covered).all(axis=-1)
+    eligible = np.flatnonzero(has_four)
+    candidate_rows = lists.rows[eligible]
+    sizes = (store.frag_off[candidate_rows + 1] - store.frag_off[candidate_rows]).sum(-1)
     ordered = eligible[np.argsort(sizes, kind="stable")]
-    width, owners = 4, 32
-    chosen = np.concatenate([ordered[i:i + owners] for i in (len(ordered) // 2, 4 * len(ordered) // 5)])
+    width, owners = rivals + 1, min(4, len(ordered) // 2) if overflow is not None else 32
+    if owners == 0:
+        raise ValueError("fewer than two repaired truths have a complete legacy pair")
+    latter = min(4 * len(ordered) // 5, len(ordered) - owners)
+    former = min(len(ordered) // 2, latter - owners)
+    chosen = np.concatenate((ordered[former:former + owners], ordered[latter:latter + owners]))
     rows, keys, valid = (v[chosen] for v in lists)
     qids = owner_ix[chosen]
     equal_formulas(store, rows, valid)
     if not valid.all() or len(chosen) != 2 * owners:
         raise ValueError("missing competitive profile bags")
+    native_rows = rows
+    if repairs:
+        selected, mapping = np.unique(rows, return_inverse=True)
+        refs = [(replacement, repairs[r]) if r in repairs else (store, r) for r in selected]
+        with TemporaryDirectory(prefix=".drawings-", dir=out.parent) as cache:
+            pack_store(refs, Path(cache), threads=2)
+            store = PackedStore(Path(cache))
+        rows = mapping.reshape(rows.shape)
     # Reuse signed recipient conditions with donor peaks, the guard's
     # training control. Compact virtual slots keep recipient formulas distinct.
     views = slots.filter(pl.col("qid").is_in(qids.tolist()))
@@ -234,8 +281,10 @@ def prepare(out):
             "source": receipt.file_digest(Path(__file__)),
             "shape": asdict(spec), "fit": source.binding, "full_peaks": binding_512, "routes": receipt.file_digest(route),
             "swaps": binding, "files": files, "owners": len(qids), "right_scans": total_scans,
-            "owner_ids": qids.tolist(), "candidate_rows": rows.tolist(), "candidate_keys": keys.tolist(),
+            "owner_ids": qids.tolist(), "candidate_rows": native_rows.tolist(), "candidate_keys": keys.tolist(),
             "acquisitions": bank.slots.select("qid", "condition_scan", "peak_scan").rows(),
+            "overflow": receipt.file_digest(ref) if repairs else None,
+            "repaired_drawings": sum(row in repairs for row in np.unique(native_rows)),
             "max_full_peaks": maximum,
             "three_cut_slots": [
                 int((view["frag_cuts"][:int(view["m_frags"].sum())] == 3).sum())
@@ -244,14 +293,7 @@ def prepare(out):
             "two_cut_drawing_count": int((store.status[np.unique(rows)] == 1).sum())}
 
 
-def profile(source, out, steps):
-    if out.exists():
-        raise FileExistsError(out)
-    if steps < 1:
-        raise ValueError("the timed replay requires at least one step")
-    if not os.environ.get("MLQ_JOB_ID"):
-        raise RuntimeError("the CUDA profile must run under mlq and gpuscope")
-    device = training_device()
+def open_profile_tiles(source):
     manifest_path = check_unsealed(source / "manifest.json")
     manifest = json.loads(manifest_path.read_text())
     if manifest["format"] != "casmi-specreader-frag-profile-tiles-v1":
@@ -265,7 +307,23 @@ def profile(source, out, steps):
         if receipt.file_digest(path) != {k: ref[k] for k in ("bytes", "sha256")}:
             raise ValueError("profile tile differs from its receipt")
         data.append(torch.from_numpy(np.load(path, allow_pickle=False)).pin_memory())
-    graph = ForwardConfig(d_model=128, n_layers=6, n_heads=4, library=False)
+    return manifest, shape, data
+
+
+def reader_config():
+    return ForwardConfig(d_model=128, n_layers=6, n_heads=4, library=False)
+
+
+def profile(source, out, steps):
+    if out.exists():
+        raise FileExistsError(out)
+    if steps < 1:
+        raise ValueError("the timed replay requires at least one step")
+    if not os.environ.get("MLQ_JOB_ID"):
+        raise RuntimeError("the CUDA profile must run under mlq and gpuscope")
+    device = training_device()
+    manifest, shape, data = open_profile_tiles(source)
+    graph = reader_config()
     model = FragmentReader(graph).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=0., fused=True, capturable=True)
     metrics = torch.zeros(4, device=device)
@@ -297,7 +355,7 @@ def profile(source, out, steps):
                       warm_gpu_busy_samples=len(warm), usage=scope.report(),
                       epochs_reached=0., v4_epoch_equivalents=0.,
                       profile_unique_owners=manifest["owners"], profile_updates=steps)
-    receipt.write(out, report | {"input_tiles": receipt.file_digest(manifest_path), "graph": asdict(graph)})
+    receipt.write(out, report | {"input_tiles": receipt.file_digest(source / "manifest.json"), "graph": asdict(graph)})
 
 
 def main():
@@ -305,6 +363,7 @@ def main():
     sub = cli.add_subparsers(dest="command", required=True)
     prep = sub.add_parser("prepare")
     prep.add_argument("out", type=Path)
+    prep.add_argument("--overflow", type=Path)
     run = sub.add_parser("profile")
     run.add_argument("source", type=Path)
     run.add_argument("out", type=Path)
@@ -317,7 +376,7 @@ def main():
         out.parent.mkdir(parents=True, exist_ok=True)
         with TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as tmp, usage.Scope() as scope:
             stage = Path(tmp) / "tiles"
-            result = prepare(stage)
+            result = prepare(stage, check_unsealed(args.overflow) if args.overflow is not None else None)
             receipt.write(stage / "manifest.json", result | {"usage": scope.report()})
             stage.rename(out)
     else:
