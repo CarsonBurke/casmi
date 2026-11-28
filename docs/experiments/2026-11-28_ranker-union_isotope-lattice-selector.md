@@ -132,3 +132,25 @@ aggregation processes the complete four folds in one pass.
 Budget 10–70 CPU-s, floor about 6 CPU-s for signed inputs and
 key joins, around 1.5 GiB expected anonymous (two CPUs,
 3 GiB and 150 seconds). This phase uses no GPU work.
+
+Re-extract H1 on the production implementation and check the
+first H1 profile's feature bytes. The earlier profile preceded
+parallel publication and fallback-adduct corrections. Expect
+30–45 CPU-s, about 3 CPU-s of fixed work, roughly .7 GiB anonymous,
+one CPU with a 1.5 GiB cap and 90 wall seconds.
+
+### 2026-11-28 · Sealed held features
+
+H1 production replay CPU 29043 exactly matched the original
+features and query Parquet bytes. It took 40.25 CPU-s at .672
+GiB anonymous and retained 16611 formula rows across 154 owners.
+The raw W1 tape (CPU 29025) retained 164601 rows and 1711
+nonempty menus, using 143.17 CPU-s and .967 GiB anonymous.
+The archived-mass W1 tape (CPU 29027) retained 155839 rows
+and 1712 nonempty menus, using 165.10 CPU-s and 1.040 GiB
+anonymous. Owner 910 has no archived center and remains in the
+denominator. The signed selection tape (CPU 29032) retains all
+134 owners, with 12790 rows, 21.62 CPU-s and .981 GiB anonymous.
+The full production tapes are jobs 29028–29031, complement and
+stock fits 29033–29037, held reads 29038–29040, and the OOF read
+29041. The 32 focused tests passed in CPU job 29042.
