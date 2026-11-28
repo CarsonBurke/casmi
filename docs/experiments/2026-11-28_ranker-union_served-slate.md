@@ -120,3 +120,13 @@ out of fold. Native Forward-v4.0, Judge-v2, absence, Stage-2 and generated
 candidate tapes still lack full matched issuance on this roster. No
 final ranker, panel MRR, SwapGuard result or T4 runtime is available.
 See [producer crossfit](2026-11-28_ranker-union_producer-crossfit.md).
+
+The release owner confirmed the only archived exact active-v7/v7-fix
+pair is on 16 common visible training-copy IDs. W1 has guarded Stage-2
+and C3 component replays, NP500 has matched constituent engine scores,
+and H1 has the archived v7-fix Stage-2 parents. None provides the pair
+of complete issued releases on the required same-query panels. The
+chemistry protocol requires the full 2,750-query W1 population and
+reads the instrument-matched regime. A W1-disjoint report cannot be
+used as that gate by assigning zeros to the other queries.
+[Release panel protocol](../../data/tmp/kaggle_v8_20261128/protocol_panel/report.json).

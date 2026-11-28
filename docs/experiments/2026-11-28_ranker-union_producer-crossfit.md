@@ -3,7 +3,7 @@ date: 2026-11-28
 line: ranker-union
 arm: producer-crossfit
 status: running
-result: "Four V7 family/copy role packs pass exact positive, rival, donor and swap checks across 240,400 V4 owners. Four formula heads reach internal selection plateau. Physics-v5 complement 0 has 1,201,273 scans and 621 steps. Joint ranker fit awaits scored tapes."
+result: "H1 fixed legacy-first V7 K512 Physics-v5 MRR@25 .57580 vs V7 .18863 (+.38717 [.31272,.46402], 154 queries); equal 128/154 recall. Native 5090 score 576,125 pairs in 101.8s. Signed V4 routes cover 240,400 owners; joint ranker blocked on full scored tapes."
 topics: neural-ranker, training-recipe, retrieval-recall, eval-protocol, shortcut-leakage
 parent: 2026-11-28_ranker-union_served-slate.md
 scratch: data/tmp/ranker_union_20261128/
@@ -485,3 +485,87 @@ whole-query parts with bounded pair scratch and rescans only right-issued
 draws for the wrong view. The matching formula and nomination fit scopes
 still need explicit catalogue exclusions and scored producer tapes before
 any ranker pack can be issued. No full-fold encoding or nomination ran.
+
+### Native H1 preparation and count results
+
+CPU 28689 completed the bounded shared-cache fill in 42 lease seconds
+and 49.39 scoped CPU-s at 1.96 GiB anon. The 17,781 cache misses used
+existing graph records without graph reconstruction. GPU 28691 counted
+the right-view 576,125 distinct drawing/acquisition pairs in 31.3 scoped
+seconds, with 34.29 CPU-s, 1.66 GiB anon, 1.58 GiB VRAM and 11.2% sampled
+GPU busy. The count visited 409,952,552 fragment/scan items and found
+maximum isotope hit width 10. These 38,814 offers cover only the V7
+branch issued on the first legacy formula. The original Stage-1 offers
+and C3 generated offers are outside the profile.
+[Preparation](../../data/tmp/ranker_union_20261128/physics-v5/h1-native/prepared/manifest.json) ·
+[Count request](../../data/tmp/ranker_union_20261128/physics-v5/h1-native/counted/request.json) ·
+[Scoped usage](../../data/tmp/ranker_union_20261128/physics-v5/h1-native/usage.jsonl).
+
+### Native H1 score admission
+
+Candidate-first packing requires 4,700 tiles and 1.763B padded
+fragment/scan items for 409.95M useful items. Sorting physical drawing
+and scan ordinals inside each bounded chunk, fitting the 97.5th
+percentile shape under the same pair budget and restoring key order
+would use 1,138 tiles and 426.80M padded items (1.04× useful work).
+The isotope counts and issued candidates stay fixed. Exact extraction
+on all 1,997 physical scans reproduces the frozen peak features
+bit for bit (73,713 rows, 14 channels).
+
+The comparable archival likelihood tile rate gives an estimated
+35–50 s useful kernel floor. Predict 55–155 scoped wall seconds,
+25–80 CPU-s, 1.5–2.5 GiB anon and 2.0–3.2 GiB VRAM. Declare 3 GiB
+host, 4 GiB VRAM, two CPUs and 200 s at priority 2. Profile this signed
+right-view V7 branch with the stock Physics-v5 endpoint on the 5090.
+
+After the native scores seal, late-join the H1 metric-key labels once and
+compare Physics-v5 bag sum against the V7 source order on the exact same
+38,814 offers. The latter is .18863 MRR@25, with 128/154 truths proposed.
+The archived Physics-v5 .18006 used a different shortlist. Predict .13–.19
+for this read and equal proposal recall. Report paired family intervals,
+using no H1 labels to calibrate, fuse or choose the engine. Budget 1–8
+CPU-s, .8 GiB peak anon and zero GPU; keep the read under the existing
+small projected table footprint.
+
+### Native H1 result and compatibility check
+
+GPU 28693 scored all 38,814 signed offers and reproduced the 576,125
+native pair counts. It processed 123,209,292 isotope edges in 1,138 tiles.
+The cold 5090 lease took 101.8 s, or 5,660 candidate–acquisition pairs
+per wall second, with 109.82 CPU-s, 2.38 GiB anon, 1.39 GiB device peak,
+and 12.3% sampled GPU busy. The CPU work exceeded the forecast. The same
+scope now supports a 2 GiB VRAM declaration. The observed low device
+busy share still leaves host collation and cold setup to measure apart
+from the kernel. The shared fragment store grew by 467,372,165 bytes
+plus small key-index parts. No new graph or peak store was built.
+
+The signed late join (CPU 28705, 5 s lease, .56 GB anon) gives Physics-v5
+MRR@25 .57580 [.50437,.64209] against V7 source order .18863
+[.13084,.24922], a paired difference of +.38717 [.31272,.46402].
+Exactly 128/154 truths are present in both arms, so the measured
+proposal contribution is zero and the entire difference is ranking
+on this V7-issued H1 slate. The previous Physics-v5 .18006 result
+used the archived K128 candidate process. The widening alone does
+not explain the gain. A preliminary metric-key intersection found
+2,059 paired scores with median within-query Spearman rho 1.0.
+Seal the comparison against the old digest-pinned native endpoint
+and quantify the exact shared-slate MRR difference. Budget 1–6 CPU-s,
+.7 GiB anon, 1.25 GiB cap, two CPUs and zero GPU. This is a
+metric-key comparison across potentially different drawings and pack
+shapes.
+
+[Native score](../../data/tmp/ranker_union_20261128/physics-v5/h1-native/score/manifest.json) ·
+[Paired H1 read](../../data/tmp/ranker_union_20261128/physics-v5/h1-native/score/h1-fixed-slate-read.json).
+
+The digest-pinned overlap read (CPU 28707) finds 2,059 common query/key
+pairs among 19,703 archived keys and 38,814 V7 keys. Within-query
+Spearman median is 1.0 over 123 competitive query intersections.
+Median and p95 absolute bag-score differences are .00811 and .06476,
+with maximum 10.65. The same checkpoint on the shared candidates
+scores .53281 now and .52944 in the archive, a difference of +.00336
+[.00000,.01027]. Only 99 truths survive the intersection. The high
+rank agreement supports shortlist composition as the main reason
+the two complete H1 reads differ. Drawings and packed shape can
+still differ for a metric key, and the overlap does not isolate
+which alternative candidates caused the difference.
+[Overlap receipt](../../data/tmp/ranker_union_20261128/physics-v5/h1-native/score/h1-fixed-slate-overlap.json).

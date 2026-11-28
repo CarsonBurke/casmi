@@ -4565,3 +4565,12 @@ directories use the prepared partition and bind the fresh checkpoint and complet
 group/family ancestry. `v7-teachers/` holds the corresponding V7 precursor
 and continuation receipts. Fixed source doses and the ranker plateau have separate
 qualification.
+
+`data/tmp/ranker_union_20261128/physics-v5/h1-native/` holds the exact native
+Physics-v5 profile on the 154-query first-legacy-formula V7 K512 branch.
+`scripts.specworld.score_union_physics_v5` writes a 1.17 MB slate and drawing
+bridge, 6.91 MB of isotope counts for 576,125 pairs, and a .775 MB likelihood
+tape over 38,814 candidate keys. It reads the frozen H1 acquisition and
+peak stores and appends missing molecular records to shared k3 storage.
+The late-truth and archived-overlap reads are bound separately in `score/`.
+[Score receipt](../data/tmp/ranker_union_20261128/physics-v5/h1-native/score/manifest.json).

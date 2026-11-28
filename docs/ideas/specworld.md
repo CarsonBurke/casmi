@@ -164,3 +164,17 @@ catalogue and generated entries to measure MRR, null-spectrum behavior and C3 tr
 
 Failure locus: inputs. The existing full-V4 source checkpoints and old-slate
 held scores do not supply family-out-of-fold source evidence for the ranker fit.
+
+### 2026-11-28: Native Physics-v5 on the legacy-first V7 H1 slate
+
+The exact Physics-v5 likelihood raises H1 MRR@25 from .18863 to .57580
+(+.38717 [.31272,.46402]) on 38,814 fixed V7 offers with 128/154
+truths represented. The shared-key archive check gives median within-query
+score-rank rho 1.0. This supports the interaction between what V7 proposes
+and how a second spectrum reader orders it. It does not measure the
+joint learned ranker, C3 conversion, or replacement of the full release.
+Failure locus: comparison. The prior .18006 Physics endpoint result measures ranking
+on the archived K128 candidate process. Its magnitude does not transfer
+to V7-issued rivals even when the endpoint and physical spectra match.
+
+[Native profile and paired read](../experiments/2026-11-28_ranker-union_producer-crossfit.md).

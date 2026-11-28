@@ -272,6 +272,34 @@ def _physical_stamps(path: Path, stamps: dict, native: set[str]) -> None:
         raise ValueError("packed arrays differ from their signed physical geometry")
 
 
+def _open_h1_peak_sidecar(path: Path, spectra_path: Path):
+    from scripts.forward_v3 import peak_features as peak
+
+    spec = json.loads(path.read_text())
+    current_law = receipt.file_digest(peak.PEAK_LAW_SOURCE)
+    if current_law == spec["peak_law"]:
+        return peak.PeakFeatureSidecar.open(path.parent, spectra_path)
+    # eef453b1 changed Collator code after the feature kernel. The complete
+    # archived and current law digests pin this exact compatible pair.
+    archived_sha = "bf6ef382a044f0cdab425aef267301ac7348ee15b1d6f6471b1982104e18d91a"
+    current_sha = "5fe107ae0c2ec59a04f8a3a8876cd8789b296a7024ab589804fecc710f3324c8"
+    if (spec["peak_law"]["sha256"] != archived_sha or current_law["sha256"] != current_sha
+            or spec["source"] != receipt.file_digest(Path(peak.__file__))
+            or spec["format"] != peak.FORMAT or spec["width"] != peak.N_PEAK_FEATURES
+            or str(spectra_path) != spec["packed_path"]):
+        raise ValueError("H1 archive does not use the pinned compatible peak feature law")
+    _physical_stamps(spectra_path, spec["packed"], set(peak.PACKED_COLUMNS))
+    _physical_stamps(check_unsealed(Path(spec["raw_path"])), spec["raw"], set(peak.RAW_COLUMNS))
+    _physical_stamps(path.parent, spec["output_stamps"], set(peak.OUTPUTS))
+    off, features = (np.load(require_digest(check_unsealed(path.parent / name), spec["outputs"][name]),
+                             mmap_mode="r", allow_pickle=False) for name in peak.OUTPUTS)
+    if (off.dtype != np.int64 or off.shape != (spec["physical_scans"] + 1,)
+            or off[0] != 0 or off[-1] != spec["peaks"] or (off[1:] < off[:-1]).any()
+            or features.dtype != np.float32 or features.shape != (off[-1], peak.N_PEAK_FEATURES)):
+        raise ValueError("H1 archived sidecar contradicts its sealed layout")
+    return peak.PeakFeatureSidecar(np.asarray(off), np.asarray(features), receipt.file_digest(path))
+
+
 def _packed_store(root: Path, spec: dict):
     from casmi.e2s.kpack import GatheredStore, PackedStore
 
@@ -401,6 +429,24 @@ def h1_count_keys(slate: Path, bridge: pl.DataFrame, views: pl.DataFrame) -> np.
     if len(keys) != len(all_keys):
         raise ValueError("original H1 slate repeats a native exact drawing and physical scan")
     return keys
+
+
+def h1_order(mol: np.ndarray, scan: np.ndarray) -> np.ndarray:
+    """Make physical graph reads local while retaining the candidate-cell mapping."""
+    return np.lexsort((scan, mol))
+
+
+def _h1_score_shape(slate: Path, bridge: pl.DataFrame, views: pl.DataFrame, store, spectra, counts):
+    from casmi.e2s.kpack import Costs, RaggedShape
+
+    blocks = []
+    for chunk in bounded_chunks(slate, bridge, views):
+        mol, scan, _, _ = pair_instances(chunk)
+        order = h1_order(mol, scan)
+        blocks.append((mol[order], scan[order]))
+    mol, scan = (np.concatenate(parts) for parts in zip(*blocks, strict=True))
+    edges = counts.lookup(mol, scan)
+    return RaggedShape.fit(Costs.of(store, spectra, mol, scan, edges=edges), pair_budget=375_000, quantile=.975)
 
 
 def count_h1(data: Path, prepared: Path, out: Path) -> dict:
@@ -557,7 +603,9 @@ def run(data: Path, request: Path, out: Path) -> dict:
                 or spec["spectrum_stamps"] != h1["spectrum_stamps"]):
             raise ValueError("stock Physics-v5 may score only the original sealed H1 profile")
         saved, finish = checked_v5_endpoint(ckpt.parent, paths["fit_proof"])
-        _, _, views = _h1_tables(h1)
+        original_slate, original_drawings, views = _h1_tables(h1)
+        if not original_slate.equals(pl.read_parquet(paths["slate"])):
+            raise ValueError("stock Physics-v5 requires every original signed H1 offer")
         ancestry_path = paths["fit_proof"]
         paired = False
     elif fit_scope == "fold":
@@ -575,6 +623,8 @@ def run(data: Path, request: Path, out: Path) -> dict:
     else:
         raise ValueError("unexpected Physics-v5 endpoint scope")
     bridge = pl.read_parquet(paths["drawing_map"], columns=[*DRAWING, "packed_row"])
+    if fit_scope == H1_SCOPE and not original_drawings.equals(bridge.select(DRAWING)):
+        raise ValueError("stock Physics-v5 requires every original signed H1 drawing")
     store, graph_binding = _packed_store(root, spec["packed_graph"])
     peak = json.loads(paths["peak_manifest"].read_text())
     if paths["peak_manifest"].name != "manifest.json":
@@ -583,7 +633,8 @@ def run(data: Path, request: Path, out: Path) -> dict:
     check_unsealed(Path(peak["raw_path"]))
     spectrum_stamps = spec["spectrum_stamps"]
     _physical_stamps(spectra_path, spectrum_stamps, {p.name for p in spectra_path.glob("*.npy")})
-    sidecar = PeakFeatureSidecar.open(paths["peak_manifest"].parent, spectra_path)
+    sidecar = (_open_h1_peak_sidecar(paths["peak_manifest"], spectra_path) if fit_scope == H1_SCOPE else
+               PeakFeatureSidecar.open(paths["peak_manifest"].parent, spectra_path))
     spectra = PackedSpectra.load(spectra_path)
     vocab = tuple(saved["config"]["adducts"])
     if tuple(spec["counts"]["adducts"]) != vocab or spec["counts"]["spectra"] != spectrum_stamps:
@@ -591,7 +642,8 @@ def run(data: Path, request: Path, out: Path) -> dict:
     if spec["counts"]["graph"] != graph_binding:
         raise ValueError("isotope count drawing generation changed")
     counts = CountedPairs.open(root, spec["counts"])
-    shape = RaggedShape(**spec["shape"])
+    shape = (_h1_score_shape(paths["slate"], bridge, views, store, spectra, counts) if fit_scope == H1_SCOPE else
+             RaggedShape(**spec["shape"]))
     if shape.peak_feats != 0:
         raise ValueError("native union layout must load the existing peak sidecar separately")
 
@@ -614,6 +666,9 @@ def run(data: Path, request: Path, out: Path) -> dict:
         try:
             for rows in bounded_chunks(paths["slate"], bridge, views):
                 mol, scan, cell, null = pair_instances(rows)
+                if fit_scope == H1_SCOPE:
+                    order = h1_order(mol, scan)
+                    mol, scan, cell, null = mol[order], scan[order], cell[order], null[order]
                 ll, n_edges, n_tiles = scorer(mol, scan)
                 result = aggregate(rows, ll, cell, null).to_arrow()
                 if writer is None:
@@ -633,6 +688,9 @@ def run(data: Path, request: Path, out: Path) -> dict:
             "checkpoint_scope": fit_scope,
             "matches": "native isotope rows, source bag-summed likelihood, BF16 packed inference",
             "candidates": candidates, "pairs": pairs, "edges": edges, "tiles": tiles,
+            "shape": asdict(shape),
+            "pair_order": "cache drawing, physical scan within each bounded chunk" if fit_scope == H1_SCOPE else
+                          "candidate order",
             "scope": scope.report(), "vram_reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
             "swap_context": "raw_donor_diagnostic" if paired else None,
             "outputs": {"scores": receipt.file_digest(stage / "scores.parquet")},
