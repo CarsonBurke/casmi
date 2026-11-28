@@ -344,6 +344,42 @@ def test_export_bundle_roundtrip_parity_and_shuffle_invariance(tmp_path: Path) -
         assert ver["eval_mrr"] > 0.75
 
 
+def test_union_feature_extension_bundle_uses_the_training_transform(tmp_path: Path) -> None:
+    from casmi.stage2_v5.serve import Stage2V5Ranker, export_stage2_bundle
+    from casmi.stage2_v5.union_features import FEATURE_VERSION, augment_features
+    from scripts.stage2_v5.export_bundle import fit_full_booster
+
+    rows, queries = _synthetic_panel(n_queries=10, n_cands=8, seed=21)
+    position = np.arange(len(rows)) % 8
+    rows = rows.with_columns(
+        e2e_rag=pl.Series(np.where(position < 2, 5., 0.)),
+        fwd_ll=pl.Series(np.where(position == 0, 5., 0.)),
+        physics_v5=pl.Series(np.where(position < 6, np.cos(position), np.nan)),
+        substructure_ll=pl.Series(np.where(position < 6, np.sin(position), np.nan)),
+        substructure_rank=pl.Series(np.where(position < 6, position + 1., np.nan)),
+        formula_logp=pl.Series(np.where(position < 6, -.5 * (position // 2 + 1), np.nan)),
+        formula_rank=pl.Series(np.where(position < 6, position // 2 + 1., np.nan)),
+        from_incumbent=pl.Series(position > 1),
+        from_v7=pl.Series(position < 6),
+        from_legacy_formula=pl.Series(position == 5),
+    ).sort("qid", "ik14")
+    booster, spec, floors = fit_full_booster(
+        rows, queries, arm="capped_prior", include_s1=False, include_shelf_flag=True,
+        rounds=5, num_leaves=5, min_child_samples=5, lr=.1, threads=1,
+        non_np_share=.3, writer_drop_share=.35, extra_features=augment_features,
+    )
+    base, base_spec = build_features(
+        rows, queries, floors, arm="capped_prior", include_s1=False, include_shelf_flag=True,
+    )
+    matrix, supplied_spec = augment_features(rows, base, base_spec)
+    assert supplied_spec == spec
+    export_stage2_bundle(tmp_path, booster, spec, floors, tag="union-fixture", feature_extension=FEATURE_VERSION)
+    ranker = Stage2V5Ranker(tmp_path)
+    np.testing.assert_array_equal(ranker.score_frame(rows.reverse(), queries.reverse()), booster.predict(matrix)[::-1])
+    with pytest.raises(ValueError, match="Stage2 feature extension"):
+        export_stage2_bundle(tmp_path, booster, spec, floors, tag="invalid", feature_extension="unknown")
+
+
 def test_graph_bundle_uses_packed_fingerprints_and_masks_writer(tmp_path: Path) -> None:
     from casmi.isoformer.fp_sidecar import FORMAT, FpSidecar
     from casmi.stage2_v5.consensus_panel import GRAPH_COLUMNS, attach_consensus

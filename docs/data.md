@@ -4813,3 +4813,13 @@ historical Stage 2 producer tapes. The archive, replay, and compare
 folders occupy about 24 MiB together. These folds and signed
 replayed scores are the incumbent-plus experiment's control.
 [Incumbent replay](experiments/2026-11-28_ranker-union_incumbent-shelf-replay.md).
+
+`data/tmp/ranker_union_20261128/incumbent-plus/` contains the
+87 MiB signed W1 shelf with 1,048,113 drawings and the H1 and NP500
+transfer shelves with 36,296 and 64,144 drawings (4.2 and 5.7 MiB).
+`scripts.specworld.build_union_incumbent_plus` and
+`scripts.specworld.build_union_incumbent_transfer` bind the archived
+and blind native candidate sources. `fit_union_incumbent_plus`
+reads W1 for matched family-OOF fits. `read_union_incumbent_transfer`
+uses the separately fit all-W1 predictors and held shelf receipts.
+[Incumbent-plus experiment](experiments/2026-11-28_ranker-union_incumbent-plus.md).

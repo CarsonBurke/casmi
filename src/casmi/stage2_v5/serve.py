@@ -57,6 +57,15 @@ def validate_kaggle_safe_spec(spec: FeatureSpec) -> None:
         raise ValueError("FeatureSpec names/monotone length mismatch")
 
 
+def _validate_feature_extension(spec: FeatureSpec, extension: str) -> None:
+    from casmi.stage2_v5.union_features import FEATURE_VERSION, UNION_FEATURE_NAMES, UNION_MONOTONE
+
+    width = len(UNION_FEATURE_NAMES)
+    if (extension != FEATURE_VERSION or spec.names[-width:] != UNION_FEATURE_NAMES
+            or spec.monotone[-width:] != UNION_MONOTONE):
+        raise ValueError("unknown or inconsistent Stage2 feature extension")
+
+
 def export_stage2_bundle(
     out_dir: Path,
     booster: lgb.Booster,
@@ -66,9 +75,12 @@ def export_stage2_bundle(
     tag: str,
     metrics: dict | None = None,
     inputs: dict[str, Path] | None = None,
+    feature_extension: str | None = None,
 ) -> Path:
     """Export a self-contained, SHA-256-sealed Kaggle-safe Stage2-v5.2 ranker artifact."""
     validate_kaggle_safe_spec(spec)
+    if feature_extension is not None:
+        _validate_feature_extension(spec, feature_extension)
     out_dir.mkdir(parents=True, exist_ok=True)
     model_path = out_dir / "model.txt"
     booster.save_model(str(model_path))
@@ -94,6 +106,8 @@ def export_stage2_bundle(
     }
     if inputs:
         payload["inputs"] = {k: receipt.file_digest(p) for k, p in inputs.items() if p.is_file()}
+    if feature_extension is not None:
+        payload["feature_extension"] = feature_extension
     receipt.write(manifest_path, payload)
     return manifest_path
 
@@ -119,6 +133,9 @@ class Stage2V5Ranker:
             swap_clean=bool(sp.get("swap_clean", False)),
         )
         validate_kaggle_safe_spec(self.spec)
+        self.feature_extension = manifest.get("feature_extension")
+        if self.feature_extension is not None:
+            _validate_feature_extension(self.spec, self.feature_extension)
         sf = manifest["spread_floors"]
         self.floors = SpreadFloors(
             cols=tuple(str(c) for c in sf["cols"]),
@@ -145,7 +162,7 @@ class Stage2V5Ranker:
         if rows.is_empty():
             return np.empty(0, dtype=np.float64)
         q_sorted = queries.sort("qid")
-        sort_keys = ["qid", "ik14"] if self.uses_graph else ["qid"]
+        sort_keys = ["qid", "ik14"] if self.uses_graph or self.feature_extension is not None else ["qid"]
         indexed = rows.with_row_index("__orig_idx__").sort(*sort_keys, maintain_order=True)
         orig_idx = indexed["__orig_idx__"].to_numpy()
         r_sorted = indexed.drop("__orig_idx__")
@@ -168,6 +185,10 @@ class Stage2V5Ranker:
             swap_clean=self.spec.swap_clean,
             cache=cache,
         )
+        if self.feature_extension is not None:
+            from casmi.stage2_v5.union_features import augment_features
+
+            X, built_spec = augment_features(r_sorted, X, built_spec)
         if built_spec.names != self.spec.names:
             raise ValueError("runtime Stage2-v5 feature list differs from signed model contract")
         if mask_writer:

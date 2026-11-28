@@ -15,6 +15,7 @@ All three prior-calibration arms (``noprov``, ``nopop``, ``capped_prior``) are e
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from pathlib import Path
 from time import monotonic
 
@@ -46,6 +47,8 @@ from scripts.stage2_v5.panels import (
     DEFAULT_WRITER_V5_DIR,
     load_panels,
 )
+
+FeatureExtension = Callable[[pl.DataFrame, np.ndarray, FeatureSpec], tuple[np.ndarray, FeatureSpec]]
 
 
 def _lgb_params(spec: FeatureSpec, *, num_leaves: int, min_child_samples: int, lr: float, threads: int) -> dict:
@@ -192,6 +195,7 @@ def fit_oof_panel(
     swapped_queries: pl.DataFrame | None = None,
     cache: PanelFeatureCache | None = None,
     swap_cache: PanelFeatureCache | None = None,
+    extra_features: FeatureExtension | None = None,
 ) -> dict:
     """5-fold family-held LightGBM OOF fit with cached panel arrays, optional non-NP copies & SwapGuard."""
     rows = rows.sort("qid", "ik14")
@@ -237,6 +241,8 @@ def fit_oof_panel(
             swap_clean=swap_clean,
             cache=cache,
         )
+        if extra_features is not None:
+            X, spec = extra_features(rows, X, spec)
         spec_ref = spec
 
         tr_ix, tr_groups = _query_groups(q_idx, n_q, train)
@@ -301,7 +307,7 @@ def fit_oof_panel(
         boosters.append(booster)
 
         if swapped_rows is not None and swapped_queries is not None and swap_scores is not None and swap_cache is not None:
-            X_sw, _ = build_features(
+            X_sw, sw_spec = build_features(
                 swapped_rows,
                 swapped_queries,
                 floors,
@@ -311,6 +317,10 @@ def fit_oof_panel(
                 swap_clean=swap_clean,
                 cache=swap_cache,
             )
+            if extra_features is not None:
+                X_sw, sw_spec = extra_features(swapped_rows, X_sw, sw_spec)
+                if sw_spec != spec:
+                    raise ValueError("swapped feature extension differs from the right spectrum")
             sw_ix = np.flatnonzero(held[swap_cache.q_idx])
             swap_scores[sw_ix] = booster.predict(X_sw[sw_ix])
 

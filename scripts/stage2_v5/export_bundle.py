@@ -44,6 +44,7 @@ from scripts.stage2_v5.panels import (
     load_panels,
 )
 from scripts.stage2_v5.train_eval import (
+    FeatureExtension,
     _block_gain_summary,
     _feature_gain_summary,
     _fit_one_booster,
@@ -92,6 +93,7 @@ def fit_full_booster(
     non_np_share: float = 0.30,
     writer_drop_share: float = 0.35,
     cache: PanelFeatureCache | None = None,
+    extra_features: FeatureExtension | None = None,
 ) -> tuple[lgb.Booster, FeatureSpec, SpreadFloors]:
     """Fit a single full-data Stage2-v5.2 booster over all queries with non-NP and writer-dropout copies."""
     rows = rows.sort("qid", "ik14")
@@ -111,6 +113,8 @@ def fit_full_booster(
         swap_clean=False,
         cache=cache,
     )
+    if extra_features is not None:
+        X, spec = extra_features(rows, X, spec)
     validate_kaggle_safe_spec(spec)
 
     y_all = rows["is_true"].cast(pl.Int32).to_numpy()
