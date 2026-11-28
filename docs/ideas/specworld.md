@@ -381,3 +381,17 @@ Failure locus: none. This catalogue panel had no new truth from the
 clean source. It measures whether the hypotheses disturb
 issued truth ranks. W1 C3 is needed to measure gain where
 the clean source adds truth keys.
+
+### 2026-11-28: W1 C3 result for the frozen hypothesis slots
+
+The 739-owner archival W1 C3 replay issued 20 new truth
+keys. Proposal gain was +.01144 MRR@25, and the ranks of
+shared keys contributed −.00946. The paired total was
++.00198 [−.00587,+.01013], below the release gate.
+[Frozen slot-fill append record](../experiments/2026-11-28_kaggle_active-v8-v7fix-slotfill-append.md)
+
+Failure locus: implementation. The frozen relative
+placement scorer reordered stock hypotheses after the
+slate expanded. Proposal reach rose, and the rankings
+of existing answers fell often enough to erase most
+of the gain.
