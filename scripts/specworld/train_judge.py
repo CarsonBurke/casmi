@@ -459,18 +459,16 @@ class Objective(nn.Module):
         if batch.wrong_valid is not None:
             wrong_mol = replace(wrong_mol, cand_valid=wrong_mol.cand_valid & batch.wrong_valid)
         wrong = self.judge(wrong_mol, batch.wrong_spec, batch.wrong_physics)
-        # Compact controls omit inactive bags but retain the original pair-loss denominator.
-        weight = self.pair_weight * wrong_mol.cand_valid.shape[0] / keep.shape[0]
         if self.confidence:
             return complex_judge_loss(
-                output, correct, perm=wrong, perm_rows=batch.wrong_rows, pair_weight=weight,
+                output, correct, perm=wrong, perm_rows=batch.wrong_rows, pair_weight=self.pair_weight,
                 confidence_weight=CONFIDENCE_CONFIG["weight"],
                 confidence_swap_weight=CONFIDENCE_CONFIG["swap_weight"],
                 isodiff_weight=CONFIDENCE_CONFIG["isodiff_weight"],
                 rank_cov_weight=CONFIDENCE_CONFIG["rank_cov_weight"],
                 tanimoto_residual_weight=CONFIDENCE_CONFIG["tanimoto_residual_weight"],
             )
-        return complex_judge_loss(output, correct, perm=wrong, pair_weight=weight)
+        return complex_judge_loss(output, correct, perm=wrong, pair_weight=self.pair_weight)
 
 
 def train(judge: nn.Module, backend: JudgeData, args, *, targets: ConfidenceRoles | None = None) -> list[dict]:
