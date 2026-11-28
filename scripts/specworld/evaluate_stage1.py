@@ -196,15 +196,17 @@ class Scorer:
             )
         self.analogs = analogs
 
-    def query(self, store, scans, contexts=None):
+    def query(self, store, scans, contexts=None, *, paired_no_analog=False):
         arrays = spectrum_arrays(store, scans, self.vocab, max_scans=self.max_scans, max_peaks=self.max_peaks)
+        raw = to_cuda(arrays)
         if self.analogs is None:
-            return self.spectrum(*to_cuda(arrays))
+            return self.spectrum(*raw)
         if contexts is None:
             raise ValueError("an analog-enabled query requires a signed physical lane and query ID")
         rows, spectra = self.analogs.batch(contexts, self.vocab)
         if not spectra[-2].any():
-            return self.spectrum(*to_cuda(arrays))
+            bare = self.spectrum(*raw)
+            return (*bare, bare[0]) if paired_no_analog else bare
         slots = np.asarray([self.analog_rows.get(int(r), -1) for r in rows.ravel()]).reshape(rows.shape)
         offsets = self.analog_starts[np.maximum(slots, 0)]
         size = np.where(slots >= 0, self.analog_starts[np.maximum(slots, 0) + 1] - offsets, 0)
@@ -214,9 +216,9 @@ class Scorer:
         gather = np.where(valid, offsets[..., None] + atoms, 0)
         h = self.analog_atom[torch.as_tensor(gather, device="cuda")]
         atom_mask = torch.as_tensor(valid, device="cuda")
-        *raw, adduct = to_cuda((*arrays, *spectra))
-        return self.spectrum(*raw, h, atom_mask, adduct)
-
+        *analog_peaks, adduct = to_cuda(spectra)
+        conditioned = self.spectrum(*raw, *analog_peaks, h, atom_mask, adduct)
+        return (*conditioned, self.spectrum(*raw)[0]) if paired_no_analog else conditioned
 
 
 def rank_slice(scores, ident, num_ids, truth):
@@ -262,12 +264,13 @@ def freeze_truth_rows(catalogue, requests):
 def full_read(model, catalogue, sources, requests):
     freeze_truth_rows(catalogue, requests)
     result = []
+    compare = model.analogs is not None
     for formula, bags in requests.items():
         try:
             group = catalogue.store.group(formula)
         except KeyError:
             for bag in bags:
-                result.append(result_row(bag, 0, None, 0, 0.))
+                result.append(result_row(bag, 0, None, 0, 0., (None, 0, 0.) if compare else None))
             continue
         ident = catalogue.identities(group)
         slots = catalogue.slots(model, group)
@@ -277,25 +280,39 @@ def full_read(model, catalogue, sources, requests):
         for path, same_store in batches.items():
             for start in range(0, len(same_store), 4):
                 tile = same_store[start:start + 4]
-                phi, weights = model.query(sources[path], [bag["spectra"] for bag in tile],
-                                           [(bag["panel"], bag["qid"]) for bag in tile])
-                # A single conversion per formula preserves our serving cache ABI.
-                scores = score_slots(phi, weights, slots.expand(len(tile), -1, -1, -1), chunk_size=2048).cpu().numpy()
-                for bag, row in zip(tile, scores, strict=True):
+                phi, weights, *control = model.query(
+                    sources[path], [bag["spectra"] for bag in tile],
+                    [(bag["panel"], bag["qid"]) for bag in tile], paired_no_analog=compare,
+                )
+                shared = slots.expand(len(tile), -1, -1, -1)
+                scores = score_slots(phi, weights, shared, chunk_size=2048).cpu().numpy()
+                if control:
+                    bare = scores if control[0] is phi else (
+                        score_slots(control[0], weights, shared, chunk_size=2048).cpu().numpy()
+                    )
+                for i, (bag, row) in enumerate(zip(tile, scores, strict=True)):
                     truth_row = bag["truth_row"]
                     truth = int(ident[truth_row - group.start]) if truth_row >= group.start else -1
                     above, tied, rr = rank_slice(row, ident, group.reps, truth)
-                    result.append(result_row(bag, group.stop - group.start, above, tied, rr))
+                    counterfactual = rank_slice(bare[i], ident, group.reps, truth) if control else None
+                    result.append(result_row(bag, group.stop - group.start, above, tied, rr, counterfactual))
     return pl.DataFrame(result)
 
 
-def result_row(bag, count, better, tied, rr):
-    return {
-        **{k: bag[k] for k in ("panel", "bag_id", "qid", "disjoint", "pruned", "legacy_retained")},
-        "drawings": count, "better": better, "tied": tied, "rr": rr,
-        **{f"r{n}": (min(max(n - better, 0), tied + 1) / (tied + 1)) if better is not None else 0.
-           for n in (48, 128)},
-    }
+def result_row(bag, count, better, tied, rr, control=None):
+    def ranks(above, equal, reciprocal):
+        return {
+            "better": above, "tied": equal, "rr": reciprocal,
+            **{f"r{n}": (min(max(n - above, 0), equal + 1) / (equal + 1)) if above is not None else 0.
+               for n in (48, 128)},
+        }
+
+    row = {k: bag[k] for k in ("panel", "bag_id", "qid", "disjoint", "pruned", "legacy_retained")}
+    row.update(drawings=count, **ranks(better, tied, rr))
+    if control is not None:
+        row.update({f"no_analog_{key}": value for key, value in ranks(*control).items()})
+    return row
+
 
 
 def fixed_scores(model, panel, *acquisitions):
@@ -342,7 +359,9 @@ def compare_recall(rows):
         name: {"queries": df.height, "db_truths_scored": len(df) - df["better"].null_count(),
                "legacy_retained": df["legacy_retained"].sum(), "r48": df["r48"].mean(),
                "r128": df["r128"].mean(), "mrr25_expected_ties": df["rr"].mean(),
-               "new_r128_on_legacy_misses": df.filter(~pl.col("legacy_retained"))["r128"].sum()}
+               "new_r128_on_legacy_misses": df.filter(~pl.col("legacy_retained"))["r128"].sum(),
+               **({c: df[c].mean() for c in ("no_analog_r48", "no_analog_r128", "no_analog_rr")}
+                  if "no_analog_rr" in df.columns else {})}
         for name, df in frames.items()
     }
 
