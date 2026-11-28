@@ -3,7 +3,7 @@ date: 2026-11-28
 line: makefast-eval
 arm: c2-identity
 status: completed
-result: "Frozen C2 identity, 24 NP500 owners and 13,199 rows: 74.82 s to 2.00–2.02 s with warm shared keys, with byte-identical outputs. First pass on 96 owners was 230.98 s and warm replay 7.63 s."
+result: "On 739 fixed W1 C3 owners the bridge cut assay wall 955 to 472 s and slot identity 423.74 to 31.99 s. Both issued tapes byte-equal. Slot F0 deltas max 3.81e-6 nat, so strict full-frame parity failed."
 topics: speed, metric-key, kaggle-serving
 ---
 
@@ -111,3 +111,31 @@ second, including one invalid drawing. The unrelated scorer-key callback stays
 with the original implementation. The 739-owner W1 C3 adoption read is mlq
 29478. It launched against the original adapter and records its writer wall
 time in the assay receipt.
+
+The W1 adoption check binds the baseline and bridge to the same signed plan,
+writer overlay and issuer. Compare the signed base and append slots and
+issued lists as frames. Matching values in the same row order are the gate.
+The verification reads at most two 390k-row slot tables at once. The
+expected cost is under 20 CPU-s, no GPU-s and 0.9 GiB peak anonymous memory
+against a 0.3 GiB minimum for the tables.
+
+### 2026-11-28 — Full frozen W1 C3 replay
+
+mlq 29478 completed the 739-owner signed assay against 29417. Both
+replays bind the same plan, writer overlay, frozen issuer and writer inputs.
+Assay wall fell from 955 to 472 s by the recorded scope timestamps.
+Writer wall fell from 921.62 to 458.31 s, and slot identity from 423.74 to
+31.99 s for 82,616 distinct key requests in the bridge arm. CPU fell from
+2,770 to 1,065 s. Peak anonymous memory was 9.97 and 9.75 GiB respectively.
+
+Both issued lists are byte-identical. Both 390,143-row slot tables agree
+exactly in row order and every field other than F0. The F0 inputs in those
+tables and the finite masks agree. Of 390,142 finite F0 values, 9,829
+differ, with maximum absolute delta 3.81e-6 nat and P99 4.77e-7 nat.
+The strict frame-equality adoption gate failed. This full run used the
+original adapter. The updated receipt was separately exercised through the
+proposed frozen launcher on three cold and repeated drawings.
+
+[W1 verification](../../data/tmp/makefast_eval_20261128/w1-bridge-verification.json) ·
+[F0 deltas](../../data/tmp/makefast_eval_20261128/w1-bridge-f0-delta.json) ·
+[Receipt probe](../../data/tmp/makefast_eval_20261128/bridge-receipt-proposal/probe-receipt.json).
