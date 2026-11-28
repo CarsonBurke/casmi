@@ -80,3 +80,61 @@ profile. The historical five-panel isotope replay used up to 5.02 GiB
 host anon and 691 s including first-use compiles, so give that lane
 7 GiB mlq host, 6 GiB scope and 590 s wall. The output dimensions and
 checkpoint stay fixed.
+
+The corrected extraction profile 28943 read 36,556 signed
+acquisitions in 18 tiles. It visited 10.48M native edges without
+overflow, found .14647 mean uncovered sqrt-weighted TIC, and took
+83.90 s including cold setup. Torch reserved 3.72 GiB and host
+anon peaked at 3.07 GiB. The H1 K512 lane uses its original, smaller
+frozen scoring shape. Its historical device peak was 1.39 GiB.
+Budget 3 GiB for H1 to include CUDA context and the new coverage
+buffers, retaining its host cap and time limit.
+
+K512 job 28971 sealed 576,125 physical pairs and 123.21M native
+edges with no overflow. The maximum v5 drawing-score parity error
+was 0.00000602, mean uncovered TIC .29863, elapsed 55.78 s,
+and peak Torch reserve .684 GiB. The same 375k native item-pair
+budget applies to rank and probe, compared with 1.25M for the
+larger positive profile. Declare 3.5 GiB device for rank and
+3 GiB for the 635-instance probe. Keep their host caps.
+
+Probe lane 28973 scored 635 instances with 1.012 GiB Torch reserve
+and 2.29 GiB host anon. Its mean uncovered TIC was .20130. The native
+rank capacity uses the same 375k pair bound as probe and fixed H1, so
+round rank's reservation to 3 GiB after these reads. Keep the
+complete positive native job at the higher profiled capacity.
+
+Extend native rank job 28978 to 465 s. It is streaming valid aligned
+rows and had allocated about 13 of 30 MB of output after 219 s, at
+5–6 MB per minute under shared load. The remaining stream plus flush
+exceeds the predicted cold-plus-replay budget. No objective or scope
+change.
+
+Positive native job 28967 sealed all 1,601,698 acquisitions and
+459,071,351 valid edges in 45.42 s. Mean uncovered TIC was .14811,
+Torch reserve 3.60 GiB, and host anon 2.73 GiB.
+
+Use one GPU lease for the residual profile and the subsequent
+registered fit. The profile process exits before the fit starts so
+their graph pools are disjoint and the fit can reuse kernel compiles.
+The shell starts the fit only after successful profiling with a
+weighted pass estimate below the permitted 720 s. V7 warm passes
+took roughly 100–120 s on an otherwise free card. Forecast 100–260 s
+warm wall for v8 with shared-load variance and up to 510 s profile
+startup. Run one initialization and at most 14 complete passes.
+Declare 14 GiB device and 8 GiB scope/9 GiB mlq host, four CPUs and
+4,560 s for profile plus fit. The per-pass minimum is one update for
+each of the 812 positive and 924 comparative tiles. Keep the registered
+two-stale independent plateau gate and require its signed endpoint
+before any challenger replay.
+
+For qualified replay, reuse v7's measured five-panel and fixed-H1
+likelihood tape schedules. The analytic work is one masked residual
+forward per live candidate and one exact stock-score sum per drawing.
+Forecast 15–90 CUDA-s plus up to 190 s cold setup for held, and
+7–25 CUDA-s plus up to 150 s setup for K512. Use 6 GiB device and
+6/7 GiB scope/mlq host for held, and 3 GiB device and 5/6 GiB host
+for K512. Late joins reuse the fixed signed labels and run within
+30 CPU-s and 2 GiB anon for panels, and 5 CPU-s/1.25 GiB for each
+K512 or gate report. No trained result enters these reads before
+the combined job releases its independent plateau endpoint.
