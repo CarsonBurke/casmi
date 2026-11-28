@@ -8,7 +8,7 @@ from casmi.forward.data import ITEMS, N_PEAK_FEATURES, BatchShape, Collator, Mol
 from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.molstore import process_smiles
 from casmi.spectra import LIB_INDEX, MAX_CE_VALUES, AdductVocab
-from scripts.aligned.build_synth_analog_index import _different_isomer, _heavy_composition
+from scripts.aligned.build_synth_analog_index import _different_isomer, _heavy_composition, _query_inv_index
 from scripts.specworld.build_clean_writer_synth import ION_INPUTS, PeakFreeEmission, item_distribution
 
 
@@ -76,3 +76,24 @@ def test_synthetic_analog_identity_guard_uses_normalized_keys_or_structural_witn
     assert _different_isomer(0, 3, drawn, normalized, skeleton, True)
     assert _different_isomer(0, 2, drawn, normalized, skeleton, False)
     assert _heavy_composition(np.array([[6, 6], [6, 8], [7, 8]])).tolist() == [6, 6, 7]
+
+
+def test_measured_synthetic_context_excludes_aliases_before_cosine_rerank():
+    bins, masses = 400, np.array([50., 50.])
+    off = np.zeros(4 * bins + 1, dtype=np.int64)
+    off[201:] = 3
+    refs = np.arange(3, dtype=np.int32)
+    weight = np.ones(3, dtype=np.float32)
+    peaks = np.full((2, 1, 1), 10., dtype=np.float32)
+    ids = np.empty((2, 8), dtype=np.int32)
+    similarities = np.empty((2, 8, 2), dtype=np.float32)
+    _query_inv_index(
+        np.array([11, 12], dtype=np.uint64), np.array([100, 0], dtype=np.uint64),
+        np.array([900, 901], dtype=np.uint64), masses, np.zeros((2, 1), dtype=np.int8),
+        peaks, np.zeros_like(peaks), bins, off, refs, weight,
+        np.array([100, 101, 102], dtype=np.uint64), np.array([900, 901, 902], dtype=np.uint64), np.full(3, 50.),
+        np.array([0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3]), np.full(3, 10., dtype=np.float32),
+        weight, ids, similarities,
+    )
+    assert ids[:, :2].tolist() == [[1, 2], [0, 2]]
+    assert np.all(ids[:, 2:] == -1)
