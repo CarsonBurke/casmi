@@ -132,14 +132,18 @@ def run(data: Path, out: Path, tc_dir: Path, *, consensus: bool) -> None:
     })
 
 
-def compare(candidate: Path, control: Path, out: Path) -> None:
-    if not all((p / "run.json").is_file() for p in (candidate, control)):
-        raise ValueError("paired comparison needs two completed refits")
-    paths = sorted(candidate.glob("rr-*.parquet"))
-    if {p.name for p in paths} != {p.name for p in control.glob("rr-*.parquet")}:
-        raise ValueError("paired refits have different report lanes")
+def compare(candidate: Path, control: Path, out: Path, *, allow_partial: bool = False) -> None:
+    complete = all((p / "run.json").is_file() for p in (candidate, control))
+    candidate_lanes = {p.name for p in candidate.glob("rr-*.parquet")}
+    control_lanes = {p.name for p in control.glob("rr-*.parquet")}
+    if not allow_partial and (not complete or candidate_lanes != control_lanes):
+        raise ValueError("paired comparison needs two completed refits with identical report lanes")
+    common = candidate_lanes & control_lanes
+    if not common:
+        raise ValueError("paired comparison has no shared reciprocal-rank ledgers")
     results = {}
-    for path in paths:
+    for name in sorted(common):
+        path = candidate / name
         after = pl.read_parquet(path)
         before = pl.read_parquet(control / path.name)
         arms = [col for col in after.columns if col in {*ARMS, "zs_w1d_noprov", "stage2_score"}]
@@ -162,6 +166,12 @@ def compare(candidate: Path, control: Path, out: Path) -> None:
                   for arm in arms if arm != "stage2_score"}
             for tag, mask in masks.items() if mask.any()
         }
+    if allow_partial:
+        results["partial"] = {
+            "both_runs_complete": complete,
+            "candidate_only": sorted(candidate_lanes - control_lanes),
+            "control_only": sorted(control_lanes - candidate_lanes),
+        }
     receipt.write(out, results)
 
 
@@ -173,9 +183,10 @@ def main() -> None:
     parser.add_argument("--candidate", type=Path)
     parser.add_argument("--control", type=Path)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--allow-partial", action="store_true", help="Compare saved lanes after early termination")
     args = parser.parse_args()
     if args.variant == "compare":
-        compare(args.candidate, args.control, args.out)
+        compare(args.candidate, args.control, args.out, allow_partial=args.allow_partial)
     else:
         tc = args.data / DEFAULT_TC_DIR if args.variant == "control" else args.runs / "treecross/v8b-rag/eval"
         run(args.data, args.out or args.data / STUDY / args.variant, tc, consensus=args.variant == "b")

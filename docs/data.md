@@ -4070,3 +4070,19 @@ benchmark.
 `reedit/` stores the 528 blind top-draft selections, their registered drawn-graph row IDs, and 32 token draws per draft (2.7 MiB). The per-query ledger and summary compare them with W1 one-shot continuation. [Re-edit driver](../scripts/specrefine/reedit.py)
 
 `data/tmp/specrefine_rl_20261127/v2/` holds the exact-hit reward revision. `grpo/run.json` binds the guarded inputs and objective, and `grpo/best.pt` contains the 234 MiB checkpoint after the measured sampled-KL gate. `eval` stores three treatment tapes and references the existing frozen SFT menus. `recall.json` is the paired exact-key read against the original SFT tapes, and `recall_parity.json` reproduces the original v1 recall counts as a check of the targeted-key reader. [V2 experiment](experiments/2026-11-27_specrefine-rl_grpo-v2.md) · [Recall reader](../scripts/specrefine/read_recall.py)
+
+### Stage2-v6 paired consensus refits
+
+`data/tmp/stage2_v6_20261127/` (28 MiB) holds three sets of NP500 gate and
+query RR ledgers. `{control,a,b}/rr-*.parquet` is keyed by qid and family,
+with expected reciprocal rank and cohort labels. Saved ledgers cover W1
+disjoint K128 (1,713), NP500 right and perm (500 each) and H1 K128 (154).
+Control and A also have the W1 disjoint shelf ledger. The corresponding
+K128 W1 and K64 NP500 score tapes are keyed by qid and ik14.
+`python -m scripts.stage2_v6.refit {control,a,b}` reuses the existing scored
+candidates, CountFP sidecars and registered v4 Writer prior. `refit compare
+--allow-partial` reads the saved ledgers for the paired JSON reports after
+the gate stop. `rho_pairs.json` uses the shared per-query Spearman cohort.
+`diagnostics/` holds the standalone and hybrid receipts with their keyed
+score and query tapes, produced by `python -m scripts.stage2_v6.diagnostics`.
+[Experiment](experiments/2026-11-27_stage2-v6_consensus-tcv8b.md)
