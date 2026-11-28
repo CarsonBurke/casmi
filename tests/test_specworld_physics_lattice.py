@@ -92,6 +92,7 @@ def _case():
         "edge_obs": torch.tensor([0, 1]),
         "edge_node": torch.tensor([4, 0]),
         "edge_mz": torch.tensor([25.0, 29.]),
+        "edge_dmz": torch.tensor([.001, 0.]),
         "edge_log_isotope": torch.tensor([-.03, 0.]),
         "edge_valid": torch.tensor([True, False]),
         "obs_inst": torch.tensor([0, 0]),

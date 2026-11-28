@@ -107,6 +107,11 @@ class LatticePhysics(nn.Module):
         self.register_buffer("energy_grid", torch.tensor(ENERGIES), persistent=False)
         self.register_buffer("default_ce", torch.tensor([.08, .14, .24, .24, .20, .10]).log(), persistent=False)
 
+    @property
+    def output_layers(self):
+        """Keep emission and noise readouts in AdamW under the native optimizer split."""
+        return self.carrier_graph, self.count_head[-1], self.scan_features[-1], self.peak_noise.out
+
     def encode_graph(self, batch):
         atom, glob = self.mol(batch["tok_feat"].long(), batch["tok_kind"], batch["pair_code"], batch["mol_tok"].long())
         ak, av = self.atom_kv(atom).chunk(2, -1)
@@ -184,26 +189,26 @@ class LatticePhysics(nn.Module):
         categorical = carrier_logit[inst, node_carrier]
         return categorical + _sum(ll.masked_fill(~valid, 0.), batch["factor_node"].long(), inst.numel())
 
-    def _gaussian(self, observed, predicted):
+    def _gaussian(self, delta_mz, predicted):
         """Calibrated Gaussian density normalized on the matcher's finite ppm window."""
-        predicted, observed = predicted.float(), observed.float()
+        predicted = predicted.float()
         scale = torch.sqrt(
-            (self.log_sigma_abs.exp() ** 2) + (predicted * (1.e-6 * self.log_sigma_ppm.exp())).square(),
+            1.e-8 + self.log_sigma_abs.exp().square() + (predicted * (1.e-6 * self.log_sigma_ppm.exp())).square(),
         )
         shift = predicted * (12.e-6 * self.offset_ppm.tanh())
         ppm = MATCH_PPM * 1.e-6
         low = -torch.maximum(predicted * (ppm / (1 + ppm)), predicted.new_full((), MATCH_ABS))
         high = torch.maximum(predicted * (ppm / (1 - ppm)), predicted.new_full((), MATCH_ABS))
         norm = torch.special.ndtr((high - shift) / scale) - torch.special.ndtr((low - shift) / scale)
-        error = (observed - predicted - shift) / scale
+        error = (delta_mz.float() - shift) / scale
         return -.5 * (error.square() + math.log(2 * math.pi)) - scale.log() - norm.clamp_min(1.e-15).log()
 
     def forward(self, batch):
         graph = self.encode_graph(batch)
         cond, scan, peak_noise, ce_loss, energy = self.encode_scans(batch)
         node_ll = self.node_log_prob(batch, graph, cond)
-        edge_peak, obs_peak = batch["edge_peak"].long(), batch["obs_peak"].long()
-        density = self._gaussian(batch["p_mz"][edge_peak], batch["edge_mz"])
+        obs_peak = batch["obs_peak"].long()
+        density = self._gaussian(batch["edge_dmz"], batch["edge_mz"])
         edge = node_ll[batch["edge_node"].long()] + batch["edge_log_isotope"] + density
         signal = _sparse_lse(edge, batch["edge_obs"].long(), obs_peak.numel(), batch["edge_valid"])
         i_spec, oi = batch["i_spec"].long(), batch["obs_inst"].long()
