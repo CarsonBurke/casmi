@@ -16,9 +16,11 @@ from scripts.specworld.analog_stage1 import FitAnalogs
 from scripts.specworld.train_stage1 import Stage1, Stage1Data, molecule_batch, spectrum_arrays
 
 
-def derangement(keys, formulas, mass, adduct):
+def derangement(keys, formulas, mass, adduct, disjoint=None):
     """Minimum mass-gap, compatible-acquisition assignment with strict key and formula vetoes."""
     safe = (keys[:, None] != keys[None, :]) & (formulas[:, None] != formulas[None, :])
+    if disjoint is not None:
+        safe &= disjoint
     cost = abs(mass[:, None] - mass[None, :]) + 25 * (adduct[:, None] != adduct[None, :])
     source, donor = linear_sum_assignment(cost + np.where(safe, 0., 1e9))
     if not safe[source, donor].all():
@@ -43,7 +45,15 @@ class CompetitiveData(Stage1Data):
         k = rivals + 1
         rows = np.empty((len(indices), k), np.int64)
         wrong_valid = np.empty_like(rows, dtype=bool)
-        donor = derangement(self.keys[indices], self.formulas[indices], self.masses[indices], self.raw.adduct_id[scans])
+        views = [self._owner_scans(sid) for sid in scans]
+        roots = np.full((len(views), self.max_scans), -1, np.int64)
+        for i, ids in enumerate(views):
+            roots[i, :len(ids)] = self.analogs.roots[ids]
+        a = roots[:, None, :, None]
+        b = roots[None, :, None, :]
+        disjoint = ~((a == b) & (a >= 0)).any(axis=(2, 3))
+        donor = derangement(self.keys[indices], self.formulas[indices], self.masses[indices],
+                            self.raw.adduct_id[scans], disjoint)
         for i, owner in enumerate(indices):
             key, row, formula = self.keys[owner], self.rows[owner], self.formulas[owner]
             control = indices[donor[i]]
@@ -81,7 +91,7 @@ class CompetitiveData(Stage1Data):
             wrong_valid[i] = [kf != wrong_key and f != wrong_formula for kf, (_, f) in selected.items()]
         if (wrong_valid.sum(-1) < 2).any():
             raise ValueError("a deranged bag has fewer than two safe wrong-spectrum cells")
-        return rows, donor, wrong_valid
+        return rows, donor, wrong_valid, views
 
     def schedule(self, batch_size, steps):
         """Yield deterministic owner visits and their candidate/wrong-view indices."""
@@ -107,12 +117,11 @@ class CompetitiveData(Stage1Data):
 
     def batches(self, batch_size, rivals, steps):
         for owners, scans in self.schedule(batch_size, steps):
-            rows, donor, safe = self.roles(owners, scans, rivals)
+            rows, donor, safe, views = self.roles(owners, scans, rivals)
             analog_rows, analog_peaks = self.analogs.fit_batch(owners, scans)
             packed, reverse = np.unique(np.r_[rows.ravel(), analog_rows.ravel()], return_inverse=True)
             atoms, code, mask = collate_graphs([self.graphs.graph(row) for row in packed], align=16)
             code %= N_BOND_CODES
-            views = [self._owner_scans(sid) for sid in scans]
             spectra = spectrum_arrays(
                 self.raw, views, self.vocab, max_scans=self.max_scans, max_peaks=self.max_peaks,
             )

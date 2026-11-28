@@ -26,3 +26,7 @@ Predict increased conditional recall throughout W1 disjoint, NP500 and H1 relati
 ### Analytic costs before profile
 
 V2 encodes up to 300 distinct graphs per B12 step, about 200–300 GFLOP for graph and spectral blocks at actual sibling sizes. Dense arithmetic floor is 2–3 ms/update at 100 effective BF16 TFLOP/s. Shared atom conditioning adds up to B12 × L8 × P384 × A96 = 3.54M attention cells before masking. The deranged path reuses one spectral encoding per owner. No additional search index or permanent features are built. CPU role audit took 18 s including signed array checks and peaked at 1.18 GiB anon. Forecast profile 3.5 GiB anon and 2.8 GiB device, declared 5G/4G with a 7 min cold-compile allowance. Measure eight warm and 24 representative updates on the actual signed fit path before setting full-v2 caps.
+
+### Profile and physical alignment amendment
+
+Initial profile 28052 completed in 45.8 s with 2.47 GiB anon and 1.58 GiB device peak. Review identified two physical refinements before fitting. Analog matches are now masked at each peak by the donor's adduct, including on a mixed-adduct scan view. The exact writer role arrays and certified clean-owner mask bind the original nomination strata. Wrong views must also have disjoint V4 copy components across all included scans. These guards preserve the original task and add no new training inputs. Remeasure the final path at 4G/2.5 GiB with the same profile.
