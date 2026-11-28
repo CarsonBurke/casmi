@@ -42,9 +42,12 @@ model weights. [Generator record](experiments/2026-11-27_specworld_generator-v1.
 
 ## Development ceiling audit
 
-`data/tmp/ceiling_audit_20261128/` holds the four-panel audit of W1 disjoint, NP500, H1 and z_np.
+`data/tmp/ceiling_audit_20261128/` (4.1 MiB) holds the four-panel audit of W1 disjoint, NP500, H1 and z_np.
 `scripts.ceiling_audit.proposals` writes one row per query in `proposals.parquet` and a small signed
-`proposals.json` reduction. `scripts.ceiling_audit.physics` writes the 10,203 physical scan rows in
+`proposals.json` reduction. `proposal-union.json` binds the exact z_np unions to that query tape.
+`scripts.ceiling_audit.bridge` writes the three-panel aligned bond counts in `bridge.parquet` and the
+signed `bridge.json` reduction, using the existing Kekulé and drawn-graph caches.
+`scripts.ceiling_audit.physics` writes the 10,203 physical scan rows in
 `physics-scans.parquet` (1.9 MiB) and `physics.json` (1.2 MiB) with per-adduct and mass-bin intervals.
 `scripts.ceiling_audit.identifiability` writes `identifiability_queries.parquet` for 2,571 queries,
 `identifiability_pairs.parquet` (553 KiB) keyed by panel, query and measured rival key, and its readout JSON.

@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: lead
 arm: ceiling-audit
-status: running
-result: "z_np native catalogue 0/204; expanded catalogue and tested local edits still miss 173/204 (84.80% [79.60, 89.22]); W1 v6 R@128 88.68% [87.21, 90.15] given catalogue presence. W1 Forward-v4-to-lattice mass support +6.77 pp [6.28, 7.31]; only 9.69% [8.35, 11.15] qualify for the replicate assay. Published-kernel H1 addendum pending."
+status: completed
+result: "z_np native catalogue 0/204; expanded catalogue and tested local edits still miss 173/204 (84.80% [79.60, 89.22]); W1 v6 R@128 88.68% [87.21, 90.15] given catalogue presence. W1 Forward-v4-to-lattice mass support +6.77 pp [6.28, 7.31]; only 9.69% [8.35, 11.15] qualify for the replicate assay. Gen-v3 requires 32.74/39.98/40.45 mean zero-filled fixed-slot edits on W1 parent misses/NP500/z_np. Physical accuracy ceiling and full release loss attribution remain unresolved."
 topics: eval-protocol, retrieval-recall, c3-absent-truth, forward-model, library-matching, kaggle-serving
 ---
 
@@ -11,7 +11,7 @@ topics: eval-protocol, retrieval-recall, c3-absent-truth, forward-model, library
 
 ### Summary
 
-Values are percentages with 95% intervals. W1 mix reweights the signed W1 donor-disjoint C1/C2/C3 classes to .16/.45/.39. The unmasked W1 C3 class contains simulated absences whose keys can still exist in the current catalogue. NP500 and H1 lack the corresponding signed class partition. z_np supplies catalogue-absent C3 evidence.
+Values are percentages with 95% intervals, except the two bond-count rows. W1 mix reweights the signed W1 donor-disjoint C1/C2/C3 classes to .16/.45/.39. The unmasked W1 C3 class contains simulated absences whose keys can still exist in the current catalogue. NP500 and H1 lack the corresponding signed class partition. z_np supplies catalogue-absent C3 evidence.
 
 | Measure | W1 disjoint (1,713) | NP500 (500) | H1 (154) | z_np (204) | W1 class mix |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -37,7 +37,11 @@ Values are percentages with 95% intervals. W1 mix reweights the signed W1 donor-
 | Outside expanded catalogue, graft and K8 edit union | — | — | — | 84.80 [79.60, 89.22] | — |
 | V5 at 48 blind attempts (W1 parent-absent, n=439) | 64.46 [59.88, 68.80] | 15.40 [12.50, 18.83] | — | 1.47 [0.50, 4.23] | — |
 | One-step AR control at 48 blind attempts (W1 parent-absent, n=439) | 2.05 [1.08, 3.85] | 0.60 [0.20, 1.75] | — | 0.00 [0.00, 1.85] | — |
-| Gen-v3 starting-graph bond distance | — | — | — | — | — |
+| Gen-v3 donor initialization, retained bond conflicts per query (count) | 16.20 [15.59, 16.76] | 17.31 [16.43, 18.27] | — | 17.96 [16.76, 19.26] | — |
+| Gen-v3 donor initialization, zero-filled fixed-slot edits per query (count) | 32.74 [31.52, 34.03] | 39.98 [38.02, 41.97] | — | 40.45 [37.90, 43.26] | — |
+| Gen-v3 explicit conflicts among retained bonds | 67.91 [66.51, 69.38] | 57.90 [55.84, 59.80] | — | 61.81 [58.76, 64.98] | — |
+| Gen-v3 explicit conflicts among all atom pairs | 4.67 [4.29, 5.05] | 2.32 [2.17, 2.49] | — | 2.54 [2.30, 2.81] | — |
+| Gen-v3 zero-filled edits among all atom pairs | 9.43 [8.80, 10.06] | 5.35 [5.10, 5.64] | — | 5.73 [5.35, 6.17] | — |
 | W1 Stage 2 OOF parent misses before C3 | 25.63 [23.24, 28.05] | — | — | — | 23.10 [21.18, 24.84] |
 | W1 Stage 2 OOF truth proposed, without unique rank 1 | 15.24 [13.52, 16.94] | — | — | — | 18.13 [15.68, 20.50] |
 | W1 Stage 2 OOF unique rank 1 before C3 | 59.14 [56.59, 61.70] | — | — | — | 58.78 [55.98, 61.62] |
@@ -53,6 +57,9 @@ Values are percentages with 95% intervals. W1 mix reweights the signed W1 donor-
 | Lattice including isotope states, bright peaks | 90.96 [90.13, 91.75] | 87.30 [85.93, 88.68] | 76.93 [73.55, 80.22] | 89.76 [87.80, 91.58] | 90.24 [89.09, 91.23] |
 | Outside lattice including isotope states, TIC | 6.81 [6.10, 7.60] | 10.38 [9.08, 11.71] | 12.07 [9.43, 15.05] | 6.79 [5.42, 8.46] | 7.45 [6.49, 8.55] |
 | Outside lattice including isotope states, bright peaks | 9.04 [8.25, 9.87] | 12.70 [11.32, 14.07] | 23.07 [19.78, 26.45] | 10.24 [8.42, 12.20] | 9.76 [8.77, 10.91] |
+| Residual TIC above the measured precursor | 1.85 [1.60, 2.10] | 3.71 [3.01, 4.44] | 0.31 [0.09, 0.63] | 1.79 [1.27, 2.39] | 1.82 [1.56, 2.08] |
+| Residual TIC on incompatible precursor/adduct assignments | 0.50 [0.29, 0.77] | 0.00 [0.00, 0.00] | 0.00 [0.00, 0.00] | 0.00 [0.00, 0.00] | 0.52 [0.30, 0.75] |
+| Residual TIC on scans compatible with an alternate adduct | 0.06 [0.01, 0.14] | 0.00 [0.00, 0.00] | 0.00 [0.00, 0.00] | 0.00 [0.00, 0.00] | 0.06 [0.01, 0.12] |
 | Queries with a qualified same-formula replicate comparison | 9.69 [8.35, 11.15] | 11.60 [9.00, 14.60] | 0.00 [0.00, 2.43] | 0.00 [0.00, 1.85] | 10.33 [8.60, 12.27] |
 | Qualified pairs separated at the replicate operating point | 91.16 [84.97, 95.30] | 82.61 [67.82, 93.70] | — | — | 91.24 [83.66, 95.52] |
 | Queries with observed replicate-scale overlap | 2.51 [1.81, 3.33] | 2.00 [0.80, 3.40] | — | — | 2.57 [1.76, 3.59] |
@@ -86,7 +93,7 @@ The W1 legacy comparator is the frozen quartet nomination on its capped parent. 
 
 The graft-only W1 row and V4 donor rows use the 439 guarded donor-disjoint parent misses. They are a proposal stress test. Only the NP500 and z_np rows use their complete panels. For the nearest available V4 donor, the composition screen includes added, removed and exchanged groups and allows zero-delta relocation or bond switches. It tests whether the net element delta is a sum of at most K prescribed actions. Graph connectivity, legal sites, valence and reaction ordering can only shrink that reach. A missing donor cannot contribute. The exact one-site assay exhausts the neutral grammar’s registered legal sites on up to four admitted V4 donors after the composition filter. Charged graphs outside that grammar are unsupported. The older eight-donor exact witnesses use a separate guarded spectral retrieval. Both z_np one-site hits already appeared in the tested union. The admitted one-site reduction (28512) used 8.23 CPU-s and .796 GiB sampled peak anon.
 
-The 194 of 204 z_np truths missing from the native catalogue and tested local-edit union identify the demand for proposals outside those routes. The expanded approved catalogue covers 24 exact truth keys and reduces the union residue to 173 of 204. Both values depend on the enumerated sources. Even the composition-only four-edit envelope from the nearest V4 analog admits 106 of 204. The generator's observed 48-attempt reach depends on the learned distribution and routing. The tabulated individual AR and V5 intervals are Wilson intervals on the original query denominators. The rest of the proposal table uses 2,000 formula-cluster resamples within class, with Wilson boundary intervals where the outcome is constant. Gen-v3 archived starting roles bind its internal locked V4 panel. Its alignment transfers positive donor bonds and masks other pairs. A distance that treats those masks as unknown differs from one that zero-fills them. Every bond can be reassigned during denoising, so the starting distance is a conditioning diagnostic. A matched run would need its initial atom-labelled bond tensor and truth atom assignment for each audited query, keeping no-donor and padding cases explicit. The requested four-panel starting distances are unavailable from the locked tape.
+The 194 of 204 z_np truths missing from the native catalogue and tested local-edit union identify the demand for proposals outside those routes. The expanded approved catalogue covers 24 exact truth keys and reduces the union residue to 173 of 204. Both values depend on the enumerated sources. Even the composition-only four-edit envelope from the nearest V4 analog admits 106 of 204. The generator's observed 48-attempt reach depends on the learned distribution and routing. The tabulated individual AR and V5 intervals are Wilson intervals on the original query denominators. The rest of the proposal table uses 2,000 formula-cluster resamples within class, with Wilson boundary intervals where the outcome is constant. Gen-v3 archived starting roles bind its internal locked V4 panel. Its alignment transfers positive donor bonds and masks other pairs. A distance that treats those masks as unknown differs from one that zero-fills them. Every bond can be reassigned during denoising, so the starting distance is a conditioning diagnostic. A matched run would need its initial atom-labelled bond tensor and truth atom assignment for each audited query, keeping no-donor and padding cases explicit. The addendum applies the released operator in a controlled initialization using the supplied truth formula and the signed first-donor tape.
 
 [Proposal tape and receipt](../../data/tmp/ceiling_audit_20261128/proposals.json) · [Exact-key proposal unions](../../data/tmp/ceiling_audit_20261128/proposal-union.json) · [AR vs V5](2026-11-27_specworld_gen-ar-v1.md) · [Graft build](2026-11-27_specworld_generator-v1.md) · [V6 retrieval](2026-11-27_specworld_substructure-v6-projection.md)
 
@@ -110,7 +117,7 @@ Observed overlap is specific to the comparator and measured coverage. Different 
 
 The physics job covered 4,282 W1 scans, 3,569 NP500 scans, 1,997 H1 scans and 355 z_np scans. The z_np estimates use 203 of 204 bags with usable positive centroids and precursor metadata. The lattice improved TIC support over Forward-v4 by 6.77 pp [6.28, 7.31] on W1 and 12.10 pp [9.53, 14.97] on z_np. W1 sodium scans gain 10.62 pp [8.54, 12.86] over Forward-v4 across 247 queries. At mass ≥550 Da the gains are 10.03 pp [8.22, 12.49] on W1 and 15.15 pp [12.35, 18.24] on NP500. The tight-window gains in those cells are 17.05 pp [14.14, 20.35] and 22.73 pp [19.85, 25.73]. These gains compare nested mass-support objectives at fixed measured spectra. The archive provides exact adduct × mass-bin estimates, intervals and denominators for TIC and bright-peak fractions.
 
-On W1, isotope-lattice residual TIC is 6.81% [6.10, 7.60]. Residual above the precursor accounts for 1.85% [1.60, 2.10] of all TIC, incompatible recorded precursor/adduct assignment flags 0.50% [0.29, 0.77], and alternative-adduct compatibility flags 0.064% [0.012, 0.136]. These observed indicators can overlap. Each causal contribution individually has an identification range from zero through the residual if those causes exhaust it. Independent-source and isotope evidence could narrow that range.
+The three residual diagnostics in the summary use all TIC as their denominator and can overlap. In W1, alternate-adduct compatibility accounts for 0.064% [0.012, 0.136] of all TIC. Each causal contribution individually has an identification range from zero through the residual if those causes exhaust it. Independent-source and isotope evidence could narrow that range.
 
 MLQ 28489 ran with two CPUs and completed at 19.39 scoped CPU-s and .744 GiB sampled peak anon, below the preliminary floor. The direct read reused cached truth fragments and formula support queries, with no new model scores or GPU work. [Physics analysis and all strata](../../data/tmp/ceiling_audit_20261128/physics.json) · [Per-scan tape](../../data/tmp/ceiling_audit_20261128/physics-scans.parquet)
 
@@ -121,3 +128,13 @@ Under the archived W1 C3 qualification, 233 queries have no scored truth or elig
 ### Published-kernel H1 addendum registered before reading its answers
 
 Reuse the existing Kaggle line's published active-v7 H1 replay (28494). Join physical owners and metric keys to the frozen H1 roster, test truth membership on the complete scored parent with the shared skeleton and metric-key stores, and classify the actual issued first-place and top-25 orders. When the truth is outside its issued list, use all issued keys as higher rivals for this readout. Predict the full shelf recovers some of the 28 fixed-K128 proposal misses and changes the winner on other queries because both shortlist and upstream scores were recomputed. The CPU floor is one parent relation pass, one exact key-support projection, and at most 3,850 issued-key lookups. Predict 5–40 CPU-s and .5–1.2 GiB anon, two CPUs, 3 GiB cap and no additional GPU work.
+
+### Gen-v3 bridge addendum registered before graph reduction
+
+The Gen-v3 merge exposes the actual alignment operator. Apply it with the truth formula to the first admitted donor on the existing signed graft tape. Compare its atom-slot upper triangle with the signed truth drawing under stable atomic-number ordering. Record explicit wrong donor bonds and the edit count after zero-filling masked pairs separately. The first excludes unassigned truth bonds. The second charges every missing truth bond as one edit. Predict far more zero-filled edits than explicit wrong bonds, and larger edit counts in z_np. NP500 and z_np have target geometry in the signed Kekulé graph store except for four z_np queries. W1 graft queries and those four may use the shared per-drawing graph store through the same Kekulé transform. The read uses each cached drawing and one upper triangle per query. Forecast 9–30 CPU-s (floor 3 CPU-s), .8–1.0 GiB peak anon, two CPUs and a 2.5 GiB cap. H1 has no admitted donor tape for this operation. No GPU or graph search.
+
+### Addendum results
+
+Gen-v3 transfers many wrong bonds in its released fixed atom ordering. The zero-filled distance counts 32.74 edits per W1 parent miss, 39.98 on NP500 and 40.45 on z_np. NP500 has 499 of 500 admitted first-donor roles. W1 includes 439 and z_np includes 204. Neither count minimizes over element-preserving atom permutations. The masked representation leaves most possible pairs unassigned, and Gen-v3 can replace every retained bond. There is no equivalent H1 donor basis. MLQ 28544 peaked at .66 GiB anon and spent .86 scoped CPU-s after imports, with about seven seconds over the whole lease. [Bridge measurement](../../data/tmp/ceiling_audit_20261128/bridge.json) · [Released alignment](2026-11-27_specworld_gen-v3.md)
+
+The Kaggle line stopped 28494 during legacy graph preparation, before it wrote full active-v7 H1 answers. Its follow-up freezes the prior candidate parent. The tabulated H1 losses therefore use the reproduced K128 export verification, with the exact per-query acquisition bypass. W1 likewise has only the OOF ranker archive and the C3 qualification on its older 2q parent. With the available tapes, neither panel supplies a full deployed-pipeline decomposition. H2 stayed sealed.

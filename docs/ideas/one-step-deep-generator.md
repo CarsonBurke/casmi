@@ -144,3 +144,5 @@ Failure locus: inputs
 [Ceiling audit](../experiments/2026-11-28_lead_ceiling-audit.md)
 
 The same audit's expanded approved catalogue lookup reaches 24/204 z_np truths. Combining it with the local menus still leaves 173/204 out (84.80% [79.60, 89.22]). This gives the remaining proposal gap against the wider audited universe.
+
+The released Gen-v3 bridge initialization measured by the audit places 61.81% [58.76, 64.98] of retained z_np bonds in conflicting atom slots. This measures the released fixed-slot alignment and can include ordering error between equivalent atoms. The model can overwrite all transferred bonds. The result motivates assessing information transfer after an element-preserving alignment under the same held donor guard.
