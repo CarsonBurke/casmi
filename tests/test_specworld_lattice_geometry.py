@@ -61,7 +61,7 @@ def test_matches_exhaustive_neutral_counts_and_orders(geometry, adduct):
     assert actual.keys() == expected.keys()
     for key, values in actual.items():
         assert values[0] == pytest.approx(expected[key][0], abs=2e-12, rel=0.)
-        assert values[1] == pytest.approx(expected[key][1], abs=5e-7, rel=0.)
+        assert values[1] == np.float32(expected[key][1])
 
 
 def test_resolves_isotope_only_carrier_hit(geometry):

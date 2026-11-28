@@ -1,7 +1,5 @@
 """Verify lattice normalization and the sparse likelihood on exact small graphs."""
 
-import itertools
-
 import torch
 
 from casmi.chem import ELEMENT_INDEX, ELEMENTS
@@ -17,7 +15,7 @@ from casmi.forward.data import (
 )
 from casmi.forward.model import ATOM_VOCAB, ForwardConfig
 from casmi.spectra import MAX_CE_VALUES
-from casmi.specworld.physics_lattice import H, LatticePhysics, count_log_prob
+from casmi.specworld.physics_lattice import N_ELEM, H, LatticePhysics, _accumulate_prefix, count_log_prob
 
 C = ELEMENT_INDEX["C"]
 
@@ -35,23 +33,26 @@ def _case():
     lower = torch.zeros((1, 2, n_elem), dtype=torch.long)
     lower[0, 0, H] = 1
     prefixes, elements, carriers = [], [], []
-    factors, nodes, counts, node_carriers = [], [], [], []
+    previous, parent_count, terminal, node_count, node_carriers = [], [], [], [], []
     for ca in range(2):
         base = len(prefixes)
         prefixes.append(torch.zeros(n_elem, dtype=torch.long))
         elements.append(C)
         carriers.append(ca)
+        previous.append(-1)
+        parent_count.append(0)
         for carbon in range(3):
             prefix = torch.zeros(n_elem, dtype=torch.long)
             prefix[C] = carbon
             prefixes.append(prefix)
             elements.append(H)
             carriers.append(ca)
-        for carbon, hydrogen in itertools.product(range(3), range(int(lower[0, ca, H]), 4)):
-            factors.extend((base, base + 1 + carbon))
-            nodes.extend((len(node_carriers),) * 2)
-            counts.extend((carbon, hydrogen))
-            node_carriers.append(ca)
+            previous.append(base)
+            parent_count.append(carbon)
+            for hydrogen in range(int(lower[0, ca, H]), 4):
+                terminal.append(base + 1 + carbon)
+                node_count.append(hydrogen)
+                node_carriers.append(ca)
     diagonal = SPD_SELF * N_BOND_CODES + NO_BOND
     outer = SPD_GLOBAL_OUT * N_BOND_CODES + NO_BOND
     inner = SPD_GLOBAL_IN * N_BOND_CODES + NO_BOND
@@ -93,10 +94,10 @@ def _case():
         "prefix_inst": torch.zeros(len(prefixes), dtype=torch.long),
         "prefix_element": torch.tensor(elements),
         "prefix_carrier": torch.tensor(carriers),
-        "factor_prefix": torch.tensor(factors),
-        "factor_node": torch.tensor(nodes),
-        "factor_count": torch.tensor(counts),
-        "factor_valid": torch.ones(len(factors), dtype=torch.bool),
+        "prefix_parent": torch.tensor(previous),
+        "prefix_count": torch.tensor(parent_count),
+        "node_prefix": torch.tensor(terminal),
+        "node_count": torch.tensor(node_count),
         "edge_peak": torch.tensor([0, 1]),
         "edge_obs": torch.tensor([0, 1]),
         "edge_node": torch.tensor([4, 0]),
@@ -179,3 +180,12 @@ def test_mass_density_integrates_over_calibrated_observation_window():
     delta = low + torch.linspace(0., 1., 1025)[None] * (high - low)
     density = model._gaussian(delta, theoretical).exp()
     torch.testing.assert_close(torch.trapezoid(density, delta), torch.ones(2), atol=2.e-6, rtol=0)
+
+
+def test_prefix_doubling_accumulates_the_longest_possible_path_and_gradients():
+    edges = torch.cat((torch.zeros(1), torch.ones(N_ELEM - 1))).requires_grad_()
+    parents = torch.arange(-1, N_ELEM - 1)
+    result = _accumulate_prefix(edges, parents)
+    torch.testing.assert_close(result, edges.cumsum(0))
+    result[-1].backward()
+    torch.testing.assert_close(edges.grad, torch.ones_like(edges))

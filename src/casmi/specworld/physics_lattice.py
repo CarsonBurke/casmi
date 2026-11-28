@@ -41,6 +41,24 @@ def count_log_prob(count, low, high, logits, loc, scale):
     return (p + logits.float().log_softmax(-1)).logsumexp(-1).masked_fill(~valid, -torch.inf)
 
 
+
+def _accumulate_prefix(log_prob, parent):
+    """Sum a <=16-element tree path by doubling the ancestor distance each pass."""
+    for _ in range((N_ELEM - 1).bit_length()):
+        live = parent >= 0
+        prev = parent.clamp_min(0)
+        log_prob = log_prob + log_prob[prev].masked_fill(~live, 0.)
+        parent = parent[prev].masked_fill(~live, -1)
+    return log_prob
+
+
+def _transition(parent, count, low, high, logits, centers, scale):
+    live = parent >= 0
+    use = parent.clamp_min(0)
+    count = torch.where(live, count.long(), low[use])
+    ll = count_log_prob(count, low[use], high[use], logits[use], centers[use], scale[use])
+    return ll.masked_fill(~live, 0.)
+
 def _sum(src, index, size):
     return src.new_zeros((size, *src.shape[1:])).index_add(0, index, src)
 
@@ -179,10 +197,12 @@ class LatticePhysics(nn.Module):
         # Stagger adjacent components initially. Centers can all move anywhere in the count interval.
         centers = low[:, None] + delta[:, None] * (center + center.new_tensor((-1., 0., 1.))).sigmoid()
         scale = .03 + F.softplus(dispersion)
-        factor = batch["factor_prefix"].long()
-        valid = batch["factor_valid"]
-        count = torch.where(valid, batch["factor_count"].long(), low[factor])
-        ll = count_log_prob(count, low[factor], high[factor], logits[factor], centers[factor], scale[factor])
+        parent = batch["prefix_parent"].long()
+        prev = _transition(parent, batch["prefix_count"], low, high, logits, centers, scale)
+        ancestors = _accumulate_prefix(prev, parent)
+        terminal = batch["node_prefix"].long()
+        leaf = _transition(terminal, batch["node_count"], low, high, logits, centers, scale)
+        path = leaf + ancestors[terminal.clamp_min(0)].masked_fill(terminal < 0, 0.)
         inst = batch["lattice_inst"].long()
         node_carrier = batch["lattice_carrier"].long()
         carrier_context = whole[i_mol] * (1 + self.carrier_scan(cond)[i_spec].tanh())
@@ -191,7 +211,7 @@ class LatticePhysics(nn.Module):
         allowed = batch["carrier_valid"][i_spec] & (batch["carrier_lower"][i_spec] <= upper[:, None]).all(-1)
         carrier_logit = carrier_logit.masked_fill(~allowed, -1.e30).log_softmax(-1)
         categorical = carrier_logit[inst, node_carrier]
-        return categorical + _sum(ll.masked_fill(~valid, 0.), batch["factor_node"].long(), inst.numel())
+        return categorical + path
 
     def _gaussian(self, delta_mz, predicted):
         """Calibrated Gaussian density normalized on the matcher's finite ppm window."""
