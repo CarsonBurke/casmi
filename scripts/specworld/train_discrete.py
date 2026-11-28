@@ -19,13 +19,14 @@ import polars as pl
 import torch
 from torch import nn
 
-from casmi import receipt, usage
+from casmi import batchbuf, receipt, usage
 from casmi.checkpoint import save_atomic, to_cpu
 from casmi.compile_cache import grant
+from casmi.cuda_graph import StaticBatch, use_expandable_segments
 from casmi.specworld.contracts import SpecAnalogBatch
 from casmi.specworld.data import check_unsealed
-from casmi.specworld.training import FitThroughput, training_device
-from casmi.training import EMA, param_groups
+from casmi.specworld.training import BucketStep, FitThroughput, training_device
+from casmi.training import EMA, device_lrs, param_groups
 from scripts.neuralms.train import batches_with_prefetch
 from scripts.specworld.evaluate_latent_flow import _bind_roles, _gate_panel, _panel_digest
 from scripts.specworld.train_graph_autoencoder import OracleGraphData
@@ -46,9 +47,9 @@ CORE = "casmi.specworld.discrete_generator"
 class GraphInputs(NamedTuple):
     elements: torch.Tensor
     formulas: torch.Tensor
-    bonds: torch.Tensor
-    charges: torch.Tensor
-    valid: torch.Tensor
+    bonds: torch.Tensor | None
+    charges: torch.Tensor | None
+    valid: torch.Tensor | None
     donor_elements: torch.Tensor
     donor_bonds: torch.Tensor
     donor_charges: torch.Tensor
@@ -58,10 +59,18 @@ class GraphInputs(NamedTuple):
     bridge_charges: torch.Tensor
 
 
+def _cast_graph(values):
+    return GraphInputs(*(
+        None if value is None else (value.bool() if name == "valid" else value.long())
+        for name, value in zip(GraphInputs._fields, values, strict=True)
+    ))
+
+
 def _cuda_graph(item):
-    arrays = tuple(getattr(item, name) for name in GraphInputs._fields)
-    return GraphInputs(*(value.bool() if name == "valid" else value.long()
-                         for name, value in zip(GraphInputs._fields, to_cuda(arrays), strict=True)))
+    arrays = tuple(None if name == "valid" and item.bonds is None else getattr(item, name)
+                   for name in GraphInputs._fields)
+    tensors = iter(to_cuda(tuple(array for array in arrays if array is not None)))
+    return _cast_graph(next(tensors) if array is not None else None for array in arrays)
 
 
 def _mark_dynamic(graph, spectra, modes):
@@ -208,6 +217,134 @@ def _dose(item, counts, model, trunk):
     }
 
 
+def _compile_blocks(model):
+    for block in model.blocks:
+        block.forward = torch.compile(block.forward, dynamic=True, fullgraph=True)
+
+
+def _packed_arrays(item):
+    values = {name: getattr(item, name) for name in GraphInputs._fields}
+    values |= {f"spec_{name}": array for name, array in zip(SPECTRUM_FIELDS[:12], item.spectra, strict=True)}
+    values["spec_analog_adduct"] = item.analog_adduct
+    return values
+
+
+def _batch_geometry(item):
+    b, atoms = item.elements.shape
+    return b, atoms, item.spectra[0].shape[1], item.donor_elements.shape[-1]
+
+
+# The single B64 capture admitted by the paired profile. Every other shape uses
+# the dynamic compiled-block path, including all short final batches.
+REPLAY_GEOMETRY = (64, 24, 144, 32)
+
+
+class ReplayShape:
+    def __init__(self, arrays):
+        specs = {name: (array.dtype if array.dtype in batchbuf.TORCH_DTYPES else np.int64, array.shape)
+                 for name, array in arrays.items()}
+        self.geometry, self.nbytes = batchbuf.layout(specs)
+
+    def layout(self):
+        return self.geometry, self.nbytes
+
+    def views(self, buf):
+        views = batchbuf.views(buf, self.geometry)
+        return GraphInputs(*(views[name] for name in GraphInputs._fields)), SpecAnalogBatch(
+            **{name.removeprefix("spec_"): values for name, values in views.items() if name.startswith("spec_")}
+        )
+
+    def pack(self, arrays):
+        buf = torch.empty(self.nbytes, dtype=torch.uint8, pin_memory=True)
+        for name, view in batchbuf.views(buf.numpy(), self.geometry).items():
+            np.copyto(view, arrays[name])
+        return buf
+
+
+def _static_step(shape, objective, optimizer, ema, device):
+    def loss(views):
+        graph, spectra = views
+        graph = _cast_graph(graph)
+        value = objective(graph, spectra, _modes(len(graph.valid), device))
+        return value, value.detach()
+
+    static = StaticBatch(shape, device)
+    return BucketStep(static, loss, optimizer, torch.zeros((), device=device), clip=None, ema=ema)
+
+
+def profile_replay(args, scope):
+    """Compare ordinary updates and CUDA replay on a common physical fit bucket."""
+    torch.manual_seed(SEED)
+    data, model, posterior, header = _open_inputs(args)
+    _compile_blocks(model)
+    objective = DiscreteObjective(model, posterior)
+    parameters = list(model.parameters())
+    optimizer = torch.optim.AdamW(param_groups(parameters, model, .02), lr=args.lr, fused=True, capturable=True)
+    device_lrs([optimizer])
+    ema = EMA(parameters, .995, fused=True)
+    candidates = {}
+    start_collation = time.perf_counter()
+    with closing(data.batches(args.batch_size, split="fit")) as stream:
+        for _ in range(24):
+            item = next(stream)
+            if len(item.indices) == args.batch_size:
+                arrays = _packed_arrays(item)
+                candidates.setdefault(tuple(array.shape for array in arrays.values()), []).append(item)
+    collation_ms = 1000 * (time.perf_counter() - start_collation) / 24
+    selected = max(candidates.values(), key=len)
+    shape = ReplayShape(_packed_arrays(selected[0]))
+    started_pack = time.perf_counter()
+    buffers = [shape.pack(_packed_arrays(item)) for item in selected]
+    pack_ms = 1000 * (time.perf_counter() - started_pack) / len(selected)
+    device = parameters[0].device
+    step = _static_step(shape, objective, optimizer, ema, device)
+
+    def ordinary(i):
+        item = selected[i % len(selected)]
+        graph, spectra = _cuda_graph(item), item.spec_batch()
+        optimizer.zero_grad(set_to_none=True)
+        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            value = objective(graph, spectra, _modes(len(graph.valid), device))
+        torch._assert_async(torch.isfinite(value), "nonfinite ordinary update")
+        value.backward()
+        optimizer.step()
+        ema.update()
+
+    def replay(i):
+        step(buffers[i % len(buffers)])
+
+    torch.cuda.reset_peak_memory_stats()
+    for at in range(3):
+        ordinary(at)
+    for at in range(4):
+        replay(at)
+    if step.graph is None:
+        raise RuntimeError("the replay window never captured the update")
+    begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+    windows = []
+    with FitThroughput() as throughput:
+        for arm, run in (("ordinary", ordinary), ("replay", replay), ("replay", replay), ("ordinary", ordinary)):
+            torch.cuda.synchronize()
+            n = len(throughput.busy)
+            wall = time.perf_counter()
+            begin.record()
+            for at in range(args.measure):
+                run(at)
+            end.record()
+            end.synchronize()
+            windows.append({"arm": arm, "updates": args.measure,
+                            "wall_ms": 1000 * (time.perf_counter() - wall) / args.measure,
+                            "cuda_span_ms": begin.elapsed_time(end) / args.measure,
+                            "gpu_busy_samples": list(throughput.busy[n:])})
+    receipt.write(args.out / "replay-profile.json", {
+        **header, "shape": {name: dimensions for name, (_, dimensions, _) in shape.geometry.items()},
+        "fixed_bytes": shape.nbytes, "signed_b64_shape_occurrences": len(selected), "survey_batches": 24,
+        "survey_collation_wall_ms": collation_ms, "extra_host_pack_ms": pack_ms, "windows": windows,
+        "peak_vram_reserved": torch.cuda.max_memory_reserved(), "scope": scope.report(),
+    })
+    print(json.dumps({"windows": windows, "extra_host_pack_ms": pack_ms}), flush=True)
+
+
 def _resume_recipe(header):
     schedule = {name: value for name, value in header["fit_budget"].items() if name != "maximum_updates"}
     return header | {"fit_budget": schedule}
@@ -239,11 +376,13 @@ def fit(args, scope):
     if args.compile_scope == "full":
         compiled = torch.compile(objective, dynamic=True, fullgraph=True)
     else:
-        for block in model.blocks:
-            block.forward = torch.compile(block.forward, dynamic=True, fullgraph=True)
+        _compile_blocks(model)
         compiled = objective
     parameters = list(model.parameters())
-    optimizer = torch.optim.AdamW(param_groups(parameters, model, .02), lr=args.lr, fused=True)
+    optimizer = torch.optim.AdamW(param_groups(parameters, model, .02), lr=args.lr, fused=True,
+                                  capturable=args.replay_common)
+    if args.replay_common:
+        device_lrs([optimizer])
     ema = EMA(parameters, .995, fused=True)
     training = args.mode == "train"
     steps = args.steps if training else args.warm + args.measure
@@ -257,7 +396,8 @@ def fit(args, scope):
         "selection": "minimum fixed held denoising objective",
         "fit_budget": {"maximum_updates": args.steps, "minimum_updates": args.min_steps, "held_every": args.eval_every,
                        "relative_plateau_delta": .002, "plateau_looks": 4, "learning_rate": args.lr,
-                       "compile_scope": args.compile_scope},
+                       "compile_scope": args.compile_scope,
+                       "replay_geometry": list(REPLAY_GEOMETRY) if args.replay_common else None},
     }
     print(json.dumps(header), flush=True)
     checkpoint_path = args.out / "discrete.pt"
@@ -266,6 +406,8 @@ def fit(args, scope):
     start_step, prior_visits = 0, 0
     if args.resume is not None:
         restored, resume_digest = _restore_fit(args.resume, header, model, optimizer, ema)
+        if args.replay_common:
+            device_lrs([optimizer])
         start_step = restored["step"]
         visits = prior_visits = restored["owner_visits"]
         valid_visits, held = restored["valid_target_visits"], restored["held"]
@@ -277,43 +419,81 @@ def fit(args, scope):
     start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
     torch.cuda.reset_peak_memory_stats()
     began = time.perf_counter()
+    device = parameters[0].device
+    shape, replay_step = None, None
+    geometry_counts = {}
+    total_pack_bytes, total_pack_ms = 0, 0.
     stream = batches_with_prefetch(data.batches(args.batch_size, split="fit", skip_batches=start_step))
     with closing(stream), (args.out / "log.jsonl").open("w") as log, FitThroughput() as throughput:
         for step in range(start_step + 1, steps + 1):
             wall = time.perf_counter()
             item = next(stream)
             loaded = time.perf_counter()
-            graph, spectra = _cuda_graph(item), item.spec_batch()
-            modes = _modes(len(item.indices), graph.elements.device)
-            if args.compile_scope == "full":
-                _mark_dynamic(graph, spectra, modes)
+            geometry = _batch_geometry(item)
+            stats = geometry_counts.setdefault(geometry, {"batches": 0, "packed_batches": 0, "replayed_batches": 0})
+            stats["batches"] += 1
+            packed = None
+            pack_ms = 0.
+            if args.replay_common and geometry == REPLAY_GEOMETRY:
+                arrays = _packed_arrays(item)
+                pack_start = time.perf_counter()
+                if shape is None:
+                    shape = ReplayShape(arrays)
+                    replay_step = _static_step(shape, objective, optimizer, ema, device)
+                packed = shape.pack(arrays)
+                pack_ms = 1000 * (time.perf_counter() - pack_start)
+                total_pack_bytes += packed.numel()
+                total_pack_ms += pack_ms
+                stats["packed_batches"] += 1
+            else:
+                graph, spectra = _cuda_graph(item), item.spec_batch()
+                modes = _modes(len(item.indices), device)
+                if args.compile_scope == "full":
+                    _mark_dynamic(graph, spectra, modes)
             visits += len(item.indices)
             valid_visits += int(item.valid.sum())
             for group in optimizer.param_groups:
-                group["lr"] = args.lr * min(1., step / 400)
-            optimizer.zero_grad(set_to_none=True)
+                lr = args.lr * min(1., step / 400)
+                if args.replay_common:
+                    group["lr"].fill_(lr)
+                else:
+                    group["lr"] = lr
             measured = not training or step % 200 == 0 or step == steps
             if measured:
                 start.record()
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                loss = compiled(graph, spectra, modes)
-            torch._assert_async(torch.isfinite(loss), "nonfinite discrete bridge loss")
-            loss.backward()
-            optimizer.step()
-            ema.update()
+            replayed = False
+            if packed is not None:
+                replay_step(packed)
+                loss = replay_step.metrics
+                replayed = replay_step.graph is not None
+                stats["replayed_batches"] += int(replayed)
+            else:
+                optimizer.zero_grad(set_to_none=True)
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    loss = compiled(graph, spectra, modes)
+                torch._assert_async(torch.isfinite(loss), "nonfinite discrete bridge loss")
+                loss.backward()
+                optimizer.step()
+                ema.update()
             if measured:
                 end.record()
                 end.synchronize()
                 row = {"step": step, "wall_ms": (time.perf_counter() - wall) * 1000,
                        "loader_wait_ms": (loaded - wall) * 1000,
+                       "host_pack_ms": pack_ms, "replayed": replayed,
                        "device_ms": start.elapsed_time(end), "loss": float(loss.detach()),
                        **_dose(item, data.graph_data.atom_counts[item.indices].astype(np.int64), model, posterior)}
+                graph_count = torch._dynamo.utils.counters["stats"]["unique_graphs"] + int(
+                    replay_step is not None and replay_step.graph is not None
+                )
+                row["compiled_graphs"] = graph_count
+                throughput.record(step, start, end, warmup=start_step + args.warm, graphs=graph_count)
                 if training or step > args.warm:
                     metrics.append(row)
-                    throughput.record(wall, start, end)
                 elif step == args.warm:
                     throughput.busy.clear()
                 print(json.dumps(row), file=log, flush=True)
+            del loss
             if training and (step == steps or step % args.eval_every == 0):
                 with ema.applied():
                     score, count = _held(objective, data, args.batch_size)
@@ -347,10 +527,8 @@ def fit(args, scope):
     elapsed = time.perf_counter() - began
     segment_visits, segment_steps = visits - prior_visits, step - start_step
     throughput_metrics = throughput.report(segment_visits, roster, profile=not training)
-    warm_wall = statistics.median(row["wall_ms"] for row in metrics)
-    warm_epoch_seconds = sum(row["wall_ms"] for row in metrics) / 1000 * roster / sum(
-        row["owners"] for row in metrics
-    )
+    warm_wall = throughput_metrics["warm_wall_ms"]
+    warm_epoch_seconds = None if warm_wall is None else warm_wall / 1000 * roster * segment_steps / segment_visits
     busy = throughput_metrics["gpu_busy_pct"]
     result = {
         **header, "steps": step, "owner_visits": visits, "valid_target_visits": valid_visits,
@@ -359,12 +537,17 @@ def fit(args, scope):
         "fit_driver": receipt.file_digest(Path(__file__)),
         "wall_s": elapsed, "mean_fit_wall_ms": 1000 * elapsed / segment_steps,
         "projected_wall_seconds_per_owner_pass": elapsed / (segment_visits / roster),
-        "warm_device_ms": statistics.median(row["device_ms"] for row in metrics),
+        "warm_device_ms": throughput_metrics["warm_cuda_ms"],
         "warm_wall_ms": warm_wall,
         "warm_loader_wait_ms": statistics.median(row["loader_wait_ms"] for row in metrics),
         "warm_projected_wall_seconds_per_owner_pass": warm_epoch_seconds,
         "gpu_busy_pct": busy, "gpu_busy_samples": throughput_metrics["gpu_busy_samples"],
-        "warm_throughput_target_met": (busy is not None and busy >= 70 and warm_epoch_seconds <= 720),
+        "warm_timing_intervals": throughput_metrics["warm_timing_intervals"],
+        "total_pinned_pack_bytes": total_pack_bytes, "total_host_pack_ms": total_pack_ms,
+        "geometry_counts": [{"geometry": geometry, **counts} for geometry, counts in sorted(geometry_counts.items())],
+        "warm_throughput_target_met": (
+            busy is not None and busy >= 70 and warm_epoch_seconds is not None and warm_epoch_seconds <= 720
+        ),
         "peak_vram_reserved": torch.cuda.max_memory_reserved(), "scope": scope.report(),
         "plateau_reached": stale >= 4,
     }
@@ -404,8 +587,12 @@ def _timed_collation(batches):
 def decode(args, scope):
     data, model, posterior, header = _open_inputs(args)
     inputs = _load_checkpoint(args.checkpoint, model, header)
+    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16
     model.eval()
-    model.forward = torch.compile(model.forward, dynamic=True, fullgraph=True)
+    if args.compile_scope == "full":
+        model.forward = torch.compile(model.forward, dynamic=True, fullgraph=True)
+    else:
+        _compile_blocks(model)
     panel, gate_inputs = _gate_panel(args.gate, data.graph_data)
     positions = _bind_roles(panel, data.graph_data)
     panel_digest = _panel_digest(panel)
@@ -418,10 +605,11 @@ def decode(args, scope):
     roles, timing = [], []
     cursor = 0
     warm = set()
-    with closing(data.batches(args.batch_size, split="locked", owner_indices=positions)) as warm_data:
+    kwargs = {"split": "locked", "owner_indices": positions, "include_targets": False}
+    with closing(data.batches(args.batch_size, **kwargs)) as warm_data:
         next(warm_data)
-    stream = data.batches(args.batch_size, split="locked", owner_indices=positions)
-    with closing(stream), torch.autocast("cuda", dtype=torch.bfloat16):
+    stream = data.batches(args.batch_size, **kwargs)
+    with closing(stream), torch.autocast("cuda", dtype=dtype):
         for batch_id, (item, collation_ms) in enumerate(_timed_collation(stream)):
             if not len(item.indices):
                 raise ValueError("empty locked bridge batch")
@@ -435,7 +623,7 @@ def decode(args, scope):
             evidence_ms = (time.perf_counter() - start) * 1000
             counts = np.count_nonzero(item.elements, axis=1)
             seed = SEED + batch_id
-            shape = tuple(tensor.shape for tensor in graph)
+            shape = tuple(tensor.shape for tensor in graph if tensor is not None)
             costs = {}
             for mode, arm in enumerate(ARMS):
                 modes = torch.full((len(counts),), mode, device=graph.elements.device)
@@ -476,6 +664,7 @@ def decode(args, scope):
         "format": TAPE_FORMAT, "recipe": header, "graph_binding": data.graph_data.binding,
         "panel_digest": panel_digest, "inputs": inputs | gate_inputs, "seed": SEED,
         "steps": STEPS, "draws": DRAWS, "timing": timing, "gpu": torch.cuda.get_device_name(),
+        "compile_scope": args.compile_scope, "amp_dtype": str(dtype),
         "outputs": {"roles": receipt.file_digest(role_path),
                     **{arm: receipt.file_digest(path) for arm, path in files.items()}},
         "scope": scope.report(),
@@ -593,6 +782,8 @@ def _paired(query, begin, end):
 
 
 def evaluate(args, scope):
+    from casmi.specworld import discrete_projection, graph_projection
+
     manifest, digest, panel, roles, files = _verify_bundle(args)
     role_map = {row["owner"]: row for row in roles.iter_rows(named=True)}
     timings = manifest["timing"]
@@ -652,12 +843,16 @@ def evaluate(args, scope):
         "format": FORMAT + "-locked-report", "inputs": manifest["inputs"] | {"decode_receipt": digest},
         "outputs": {name: receipt.file_digest(path) for name, path in files_out.items()},
         "panel_digest": manifest["panel_digest"], "steps": STEPS, "draws": DRAWS,
+        "inference_compile_scope": manifest["compile_scope"],
+        "inference_gpu": manifest["gpu"], "inference_amp_dtype": manifest["amp_dtype"],
         "results": summary, "paired": paired, "scope": scope.report(), "workers": worker_stats.report(),
         "chemistry_statuses": draws.group_by("arm", "raw_status", "status", "projection_failure").len()
         .sort("arm", "raw_status", "status", "projection_failure").to_dicts(),
         "donor_covered_results": {arm: _summarize(covered.filter(pl.col("arm") == arm)) for arm in ARMS},
         "donor_covered_paired_analog_effect": _paired(covered, *ARMS[-2:]),
         "timing_scope": "warm signed input collation, upload, shared evidence, sampling, download and serial chemistry",
+        "projection_source": {module.__name__: receipt.file_digest(Path(module.__file__))
+                              for module in (discrete_projection, graph_projection)},
         "source": receipt.source_digests(),
     }
     receipt.write(args.out / "development.json", report)
@@ -666,7 +861,7 @@ def evaluate(args, scope):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("profile", "train", "decode", "evaluate"))
+    parser.add_argument("mode", choices=("profile", "profile-replay", "train", "decode", "evaluate"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--kekule", type=Path)
     parser.add_argument("--posterior", type=Path)
@@ -676,11 +871,13 @@ def main(argv=None):
     parser.add_argument("--tape", type=Path)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--batch-size", type=int)
-    parser.add_argument("--steps", type=int, default=14800)
+    parser.add_argument("--steps", type=int, default=15200)
     parser.add_argument("--min-steps", type=int, default=4000)
     parser.add_argument("--eval-every", type=int, default=800)
     parser.add_argument("--lr", type=float, default=.0003)
-    parser.add_argument("--compile-scope", choices=("full", "blocks"), default="full")
+    parser.add_argument("--compile-scope", choices=("full", "blocks"), default="blocks")
+    parser.add_argument("--replay-common", action="store_true",
+                        help="capture the profiled B64 geometry and use compiled blocks otherwise")
     parser.add_argument("--warm", type=int, default=12)
     parser.add_argument("--measure", type=int, default=60)
     args = parser.parse_args(argv)
@@ -699,16 +896,22 @@ def main(argv=None):
         parser.error("decode needs --checkpoint and --gate")
     if args.resume is not None and args.mode != "train":
         parser.error("--resume is only available for training")
-    if not os.getenv("MLQ_JOB_ID") or (
-        args.mode != "evaluate" and not torch.cuda.is_bf16_supported(including_emulation=False)
-    ):
-        raise RuntimeError("use gpuscope for native BF16 GPU work or cpujob for the chemistry read")
-    if args.mode != "evaluate":
+    if args.replay_common and (args.mode not in ("profile", "train") or args.compile_scope != "blocks"
+                               or args.batch_size != REPLAY_GEOMETRY[0]):
+        parser.error("--replay-common needs B64 profile/train with compiled blocks")
+    if not os.getenv("MLQ_JOB_ID"):
+        raise RuntimeError("use gpuscope for GPU work or cpujob for the chemistry read")
+    if args.mode in ("profile", "profile-replay", "train"):
         training_device()
+    elif args.mode == "decode":
+        use_expandable_segments()
+        if not torch.cuda.is_available():
+            raise RuntimeError("neural decode requires CUDA")
     args.out = check_unsealed(args.out)
     args.out.mkdir(parents=True)
     with usage.Scope(whole=True) as scope:
-        {"profile": fit, "train": fit, "decode": decode, "evaluate": evaluate}[args.mode](args, scope)
+        {"profile": fit, "profile-replay": profile_replay, "train": fit,
+         "decode": decode, "evaluate": evaluate}[args.mode](args, scope)
 
 
 if __name__ == "__main__":

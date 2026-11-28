@@ -3,11 +3,15 @@ import polars as pl
 import pytest
 import torch
 
+from casmi import batchbuf
 from casmi.training import EMA
 from scripts.specworld.train_discrete import (
     ARMS,
     DRAWS,
     RESUME_FORMAT,
+    SPECTRUM_FIELDS,
+    GraphInputs,
+    ReplayShape,
     _paired,
     _restore_fit,
     _resume_recipe,
@@ -45,6 +49,22 @@ def test_paired_read_preserves_raw_and_projected_changes_separately():
                                           "projected": {"rescued": 1, "lost": 1}}
     with pytest.raises(ValueError, match="unpaired"):
         _paired(table.head(3), first, second)
+
+
+def test_packed_replay_views_preserve_graph_and_analog_metadata():
+    arrays = {name: np.array([[i, i + 1]], dtype=np.uint16) for i, name in enumerate(GraphInputs._fields)}
+    arrays |= {f"spec_{name}": np.zeros((1, 2), dtype=np.int64) for name in SPECTRUM_FIELDS[:8]}
+    arrays["spec_analog_adduct"] = np.array([[3, 1, -1, -1]], dtype=np.int64)
+    arrays["spec_peak_mz"] = np.array([[1., 120.]], dtype=np.float64)
+    shape = ReplayShape(arrays)
+    packed = np.zeros(shape.nbytes, dtype=np.uint8)
+    for name, values in batchbuf.views(packed, shape.geometry).items():
+        np.copyto(values, arrays[name])
+    graph, spec = shape.views(torch.from_numpy(packed))
+    for name, tensor in zip(GraphInputs._fields, graph, strict=True):
+        np.testing.assert_array_equal(tensor.numpy(), arrays[name])
+    np.testing.assert_array_equal(spec.analog_adduct.numpy(), arrays["spec_analog_adduct"])
+    np.testing.assert_array_equal(spec.peak_mz.numpy(), arrays["spec_peak_mz"])
 
 
 def test_optimizer_ema_and_rng_resume_the_next_update(tmp_path, monkeypatch):

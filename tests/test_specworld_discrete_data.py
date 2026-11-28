@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from rdkit import Chem
@@ -7,12 +9,39 @@ from casmi.chem import formula_vector, parse_formula
 from casmi.molstore import atom_features, bond_features
 from casmi.specworld.discrete_generator import MASK_BOND, MASK_CHARGE
 from scripts.specworld.discrete_data import (
+    DiscreteData,
     _formula_slots,
     _labels_supported,
     _read_graphs,
     align_bridge,
     kekule_orders,
 )
+from scripts.specworld.flow_data import FlowBatch
+
+
+def test_locked_collation_never_reads_target_graph_slots(monkeypatch):
+    item = FlowBatch(
+        np.array([0]), np.array([formula_vector(parse_formula("C2H6"))]), (),
+        None, np.array([[0]]), (np.array([1]),), 8,
+    )
+    data = DiscreteData.__new__(DiscreteData)
+    data.flow = SimpleNamespace(scan_member=np.array([1, 0]), batches=lambda *args, **kwargs: iter((item,)))
+    data.graph_data = SimpleNamespace(atom_counts=np.array([2, 2]))
+    data.kekule = SimpleNamespace(member_supported=np.array([True, True]))
+
+    def only_donor(rows, width):
+        np.testing.assert_array_equal(rows, [1])
+        elements = np.zeros((1, width), dtype=np.int64)
+        orders = np.zeros((1, width, width), dtype=np.uint8)
+        elements[0, :2] = 6
+        orders[0, 0, 1] = orders[0, 1, 0] = 1
+        return elements, np.zeros_like(elements), np.zeros_like(elements), orders
+
+    monkeypatch.setattr(data, "_graphs", only_donor)
+    (result,) = data.batches(1, split="locked", include_targets=False)
+    assert result.bonds is result.charges is result.hydrogens is None
+    np.testing.assert_array_equal(result.elements[0, :2], [6, 6])
+    assert result.bridge_bonds[0, 0, 1] == 1
 
 
 @pytest.mark.parametrize("smiles", ["c1ccc2ccccc2c1", "c1cc[nH]c1", "c1cc[nH+]cc1", "c1ccc(-C#N)cc1"])

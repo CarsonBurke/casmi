@@ -124,7 +124,7 @@ class MolTrunk(nn.Module):
 def _align_peaks(batch: SpecAnalogBatch, pmz: torch.Tensor, compatible: torch.Tensor):
     """Align by nearest centroid at each hypothesis without a P-by-P_a mass matrix."""
     mz, intensity = batch.analog_peak_mz, batch.analog_peak_int
-    tol = torch.maximum(pmz.new_full((), MATCH_ABS), batch.peak_mz * (MATCH_PPM * 1e-6))
+    tol = (batch.peak_mz * (MATCH_PPM * 1e-6)).clamp_min(MATCH_ABS)
     valid = batch.analog_valid[..., None] & torch.isfinite(mz) & (mz > 0) & (intensity > 0)
     mass, order = mz.masked_fill(~valid, torch.inf).sort(dim=-1)
     strength = intensity.masked_fill(~valid, 0).gather(-1, order).float()

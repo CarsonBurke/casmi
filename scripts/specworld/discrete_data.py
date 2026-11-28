@@ -235,9 +235,9 @@ def _read_graphs(members, width, rows, atom_counts, atom_off, atom, permutation_
 @dataclass(frozen=True)
 class DiscreteBatch(FlowBatch):
     elements: np.ndarray
-    bonds: np.ndarray
-    charges: np.ndarray
-    hydrogens: np.ndarray
+    bonds: np.ndarray | None
+    charges: np.ndarray | None
+    hydrogens: np.ndarray | None
     valid: np.ndarray
     donor_elements: np.ndarray
     donor_bonds: np.ndarray
@@ -266,9 +266,11 @@ class DiscreteData:
                             graph.permutation_offsets, graph.permutation, cache.packed_off, cache.endpoints,
                             cache.member_row, cache.member_supported, cache.offsets, cache.orders)
 
-    def batches(self, batch_size, *, split="fit", owner_indices=None, skip_batches=0):
+    def batches(self, batch_size, *, split="fit", owner_indices=None, skip_batches=0, include_targets=True):
         for batch in self.flow.batches(batch_size, split=split, owner_indices=owner_indices, skip_batches=skip_batches):
-            _, charges, hydrogens, bonds = self._graphs(batch.indices, batch.atom_width)
+            charges = hydrogens = bonds = None
+            if include_targets:
+                _, charges, hydrogens, bonds = self._graphs(batch.indices, batch.atom_width)
             elements = _formula_slots(batch.formulas, batch.atom_width)
             scans = batch.donor_scans
             donors = np.where(scans >= 0, self.flow.scan_member[np.maximum(scans, 0)], -1)
