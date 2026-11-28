@@ -138,9 +138,11 @@ def fixed_fingerprints(panel, inputs):
     if rows["smiles"].null_count():
         raise ValueError("NP500 drawing crosswalk has missing rows")
     formulas = panel.bags.select("bag_id", "truth_formula")
-    assert rows.join(formulas, on="bag_id", validate="m:1").select(
+    same_formula = rows.join(formulas, on="bag_id", validate="m:1").select(
         (pl.col("formula") == pl.col("truth_formula")).all()
-    ).item(), "K64 contains a candidate outside the query formula"
+    ).item()
+    if not same_formula:
+        raise ValueError("K64 contains a candidate outside the query formula")
     return cached_fingerprints(rows["smiles"])
 
 
