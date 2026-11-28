@@ -157,3 +157,47 @@ moving formula rejection before expensive metric-key normalization.
 Panel archive reads were 0.051 and 0.042 s. The released artifacts are
 the [decode receipt](../../data/tmp/np_denovo_20261128/clean-decode-grouped/decode.json)
 and [issue receipt](../../data/tmp/np_denovo_20261128/issue-clean-grouped/issue.json).
+
+## 2026-11-28 · Streaming issuance prediction
+
+The repository search for `metric-key` found the shared cache read in
+[makefast-eval](2026-11-28_makefast-eval_c2-identity.md). The live
+evaluator uses the same digest-verified cache. Exact formula and
+canonical output still need one parse per distinct frontier spelling.
+For the combined run, routes 1 and 2 decode first. A query batch becomes
+eligible for exact chemistry as soon as route 0 produces its tape.
+Each route keeps its own seed, draw positions, groups and prefix accounting.
+
+On the frozen grouped clean decode, predict identical offer and count
+tables at all four budgets. With the original issuance's keys in the
+shared store, predict at least 95% key hits and less than 180 s
+CPU-admitted wall with four CPUs. The lower bound is parsing and
+canonicalizing the unique frontier spellings once, reading the cached
+keys and writing the eight pairs of offer/count tables. Old-issued
+totals bound the frontier work above at 136,019 draw certifications.
+Forecast at most 0.2 CPU-hours, 3.1 GiB anonymous plus file pages on
+the cached replay, with a 4.5 GiB cap.
+
+On the first plateau-qualified treatment, predict less than 1,500 s
+admitted wall for the combined stage with four CPUs. Four workers
+share the grant with the decode process, then use it for the exact
+chemistry tail. GPU time has to cover 313,856 requested draws with shared
+encodings and KV, projected at up to 180 s. The clean cold chemistry
+comparison took 3,649 CPU-s (1.01 CPU-hours). The treatment may incur
+similar cold misses, with the z_np chemistry mix the largest uncertainty.
+The working-set floor is the live decoder (2.32 GiB measured anonymous
+in the clean run), resident chemistry workers (about 1.8 GiB above the
+coordinator), and about 70 MiB of immutable token tapes. Forecast
+5.0 GiB anonymous and up to 8.4 GiB VRAM for the posterior-conditioned
+decode. The first combined reservation is 6.5 GiB host and 9 GiB VRAM.
+Report scoped peaks, decode wall, chemistry work, and drain separately.
+The paired per-query time continues to charge the sum of prepare,
+decode and the successive exact frontiers. It gives no per-prefix credit
+for concurrent work on different query batches.
+
+Release the live MLQ VRAM declaration when the decoder returns and
+PyTorch has no reserved pages. The daemon still charges any driver
+context it measures. This leaves CPU admission in force for chemistry.
+The archived serial control remains the reference for the first
+matched-draw read. Match per-query time only when both issue receipts
+use the same pipeline, and record the cache hit rates beside the costs.

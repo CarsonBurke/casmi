@@ -163,7 +163,8 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
                  an_store: AnalogStore | None = None, an_list: list[tuple[np.ndarray, np.ndarray]] | None = None,
                  prior_on_w0: bool = False, seed: int = 0, grouped_cross: bool = False,
                  strict_smiles: bool = False, posterior: torch.Tensor | None = None,
-                 prefix_draws: tuple[int, ...] = (), group_formula_size: bool = False) -> dict:
+                 prefix_draws: tuple[int, ...] = (), group_formula_size: bool = False,
+                 on_draw_batch=None) -> dict:
     device = next(model.parameters()).device
     dtype = inference_autocast_dtype(device, fp32=False)
     has_ctx = model.config.context > 0
@@ -293,6 +294,9 @@ def decode_panel(model, vocab, source_pack, ref_pack: WriterPack, qids: np.ndarr
                 )
                 for target, value in zip(batch_out, block, strict=True):
                     target[:] = value.numpy().reshape(q_batch, actual_draws, *target.shape[2:])[:bs]
+            if on_draw_batch is not None:
+                rows = row_order[a:z] if row_order is not None else np.arange(a, z)
+                on_draw_batch(rows, batch_out)
             done_q = z
             if done_q % 128 < q_batch or done_q == n:
                 print(f"[{tag}] {done_q}/{n} queries, {time.monotonic() - tw:.1f}s", flush=True)
