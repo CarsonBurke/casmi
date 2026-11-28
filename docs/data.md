@@ -5110,3 +5110,23 @@ certified absence of a <=6-edit donor in the frozen 16-slot context.
 donor archive and shared graph cache, publishing only the qid/bag map,
 blind donor ordinals and distance census. Both timed arms read the same
 map. The 204 z_np denominator comes from the existing score panel.
+
+### Analog-delta quarter data
+
+`data/tmp/specreader_analog_20261128/quarter/` holds the 1.4 KB
+resident-ingress qualifier and the priority-2 quarter fit chain.
+`fit-geometry/` is the 60,941-owner sealed fold-0 projection of the
+three-source roster, with 52 candidate slots per owner and an estimated
+15.7 GB of fixed arrays. Interrupted preparation stages a recoverable
+prefix in `.fit-geometry.incomplete/` with signed blocks and publishes
+only the complete roster. `reserve-geometry/` contains the independent
+134-owner selection shelf with at most 12 same-formula rivals per bag.
+Both are built by `scripts.specworld.profile_analog_delta` and consumed
+by `scripts.specworld.fit_analog_delta_quarter`. The same runner writes
+`fit/fit.json` and the reserve-selected `best.pt` after plateau.
+
+`held/` stages W1 and the two official raw NP500 geometry lanes
+(327,674, 171,915 and 167,285 drawing-acquisition matches).
+`scripts.specworld.read_analog_delta_quarter` builds the tiles and
+reduces their completed endpoint into `held-report.json`.
+[Quarter record](experiments/2026-11-28_specworld_analog-delta-quarter.md).
