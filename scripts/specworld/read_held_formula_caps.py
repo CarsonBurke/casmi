@@ -54,7 +54,7 @@ def _caps(queries: pl.DataFrame, rows: pl.DataFrame, limit: int) -> pl.DataFrame
 
 
 def _fixed_hedge_report(data: Path, panel: str, queries: pl.DataFrame, candidates: pl.DataFrame,
-                        limit: int) -> dict:
+                        limit: int, *, ordinal: pl.DataFrame | None = None) -> dict:
     """Pair the new formula hedge with the old raw picker and first-legacy-formula V7."""
     if panel not in FIXED_CONTROLS:
         raise ValueError("fixed V7 hedge controls exist on W1 disjoint, H1 and NP500")
@@ -75,6 +75,8 @@ def _fixed_hedge_report(data: Path, panel: str, queries: pl.DataFrame, candidate
         tables["legacy_first_formula"] = inputs.bind(legacy / "nominations.parquet", legacy_seal["nominations"])
     controls = {name: pl.scan_parquet(path).select(cols).filter(pl.col("source_rank") <= limit).collect()
                 for name, path in tables.items()}
+    if ordinal is not None:
+        controls["posterior_ordinal"] = ordinal
     weighted = cohort == "w1-disj"
     weights = pl.read_parquet(inputs.bind(data / CHEMISTRY.relative_to("data"), CHEMISTRY_SHA)) if weighted else None
     report = paired_report(queries, candidates, controls, chemistry_weights=weights, board_class_mix=weighted,
@@ -82,8 +84,42 @@ def _fixed_hedge_report(data: Path, panel: str, queries: pl.DataFrame, candidate
     return {"cap": limit, "inputs": inputs.digests, "report": report}
 
 
+def _calibrated_slates(plan: dict) -> tuple[dict[str, pl.DataFrame], dict]:
+    from scripts.specworld.held_formula_top3 import PREP_FORMAT
+    from scripts.specworld.substructure_multiformula import V7_LISTWISE_TEMPERATURE, allocate_scores
+
+    inputs = Inputs()
+    references = {}
+    for name in ("prep.json", "nomination.json"):
+        matches = [(Path(path), sha) for path, sha in plan["inputs"].items() if Path(path).name == name]
+        if len(matches) != 1:
+            raise ValueError(f"held ordinal receipt must bind exactly one {name}")
+        path, stamp = matches[0]
+        references[name] = inputs.bind(check_unsealed(path), stamp)
+    prep, nom = (json.loads(references[name].read_text()) for name in references)
+    limit = plan["limit"]
+    if (plan.get("formula_limit") != 5 or prep.get("format") != PREP_FORMAT
+            or prep["panel"] != plan["panel"] or prep["formula_limit"] != 5
+            or prep["global_limit"] != limit or nom["limit"] != limit
+            or prep["formula_lanes"] != nom["queries"]
+            or nom["inputs"].get(str(references["prep.json"])) != plan["inputs"][str(references["prep.json"])]):
+        raise ValueError("calibrated replay requires the exact held five-lane nomination")
+    prepared = references["prep.json"].parent
+    lanes = pl.read_parquet(inputs.bind(prepared / "queries.parquet", prep["outputs"]["queries.parquet"]))
+    mask = pl.read_parquet(inputs.bind(prepared / "catalogue-exclusions.parquet",
+                                       prep["outputs"]["catalogue-exclusions.parquet"]))
+    offers = pl.read_parquet(inputs.bind(references["nomination.json"].parent / "nominations.parquet",
+                                         nom["nominations"]))
+    if (len(offers) != nom["offers"] or len(lanes) != prep["formula_lanes"]
+            or offers.join(mask, on=["panel", "qid", "bag_id", "metric_key"], how="semi").height):
+        raise ValueError("calibrated nomination changed the signed rows or included a masked exact key")
+    return allocate_scores(lanes, offers, limit=limit), {
+        "inputs": inputs.digests, "temperature": V7_LISTWISE_TEMPERATURE, "per_lane_depth": limit,
+    }
+
+
 def read(slate_root: Path, truth: Path, out: Path, *, compare_controls: bool = False,
-         data: Path = Path("data")) -> dict:
+         calibrated: bool = False, data: Path = Path("data")) -> dict:
     with usage.Scope() as scope:
         slate_root, truth, out = map(check_unsealed, (slate_root, truth, out))
         manifest = check_unsealed(slate_root / "manifest.json")
@@ -125,6 +161,12 @@ def read(slate_root: Path, truth: Path, out: Path, *, compare_controls: bool = F
         }
         if compare_controls:
             result["paired"] = _fixed_hedge_report(check_unsealed(data), cohort, queries, candidates, plan["limit"])
+        if calibrated:
+            slates, provenance = _calibrated_slates(plan)
+            result["calibrated"] = provenance | {"arms": {
+                name: _fixed_hedge_report(check_unsealed(data), cohort, queries, rows, plan["limit"], ordinal=candidates)
+                for name, rows in slates.items()
+            }}
         result["usage"] = scope.report()
         receipt.write(out, result)
         return result
@@ -135,6 +177,7 @@ def main() -> None:
     for name in ("slate-root", "truth", "out"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--compare-controls", action="store_true")
+    parser.add_argument("--calibrated", action="store_true")
     parser.add_argument("--data", type=Path, default=Path("data"))
     print(json.dumps(read(**vars(parser.parse_args()))), flush=True)
 
