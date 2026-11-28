@@ -34,6 +34,21 @@ def exact_hits(vocab, ids, done, qids, targets, keys, workers):
     return (found == keys[:, None]) & done
 
 
+def verify_blind_pair(control, treatment, *, is_w1):
+    manifests = [path.parent / "blind.json" for path in (control, treatment)]
+    sft, grpo = [json.loads(path.read_bytes()) for path in manifests]
+    input_pairs = [{k: v for k, v in item["inputs"].items() if k != "checkpoint"} for item in (sft, grpo)]
+    if sft["config"] != grpo["config"] or input_pairs[0] != input_pairs[1]:
+        raise ValueError("control and treatment blind recipes or inputs differ")
+    if is_w1:
+        summaries = [path.parent / "decode_summary.json" for path in (control, treatment)]
+        first, second = [json.loads(path.read_bytes()) for path in summaries]
+        if first["q_batch"] != second["q_batch"] or any(d["oracle_extra_queries"] for d in (first, second)):
+            raise ValueError("W1 batch geometry or blind-only scope changed")
+        manifests += summaries
+    return manifests
+
+
 def evaluate(control, treatment, vocab, workers):
     results = {}
     inputs = {
@@ -46,6 +61,7 @@ def evaluate(control, treatment, vocab, workers):
         archive = "w1_rescue_draws.npz" if is_w1 else "draws.npz"
         old, new = control / panel / "sft" / archive, treatment / panel / "grpo" / archive
         inputs[f"{panel}_control_draws"], inputs[f"{panel}_treatment_draws"] = old, new
+        inputs[f"{panel}_blind_bindings"] = verify_blind_pair(old, new, is_w1=is_w1)
         prefix = control / panel / "sft/blind_top3_prefix.parquet"
         inputs[f"{panel}_control_prefix"] = prefix
         baseline = pl.read_parquet(prefix)
