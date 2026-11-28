@@ -34,3 +34,13 @@ Failure locus: data. The current archive leaves three-cut
 overflow drawings and the full training proposal pools unresolved.
 The profile measures execution on the legacy-rival slice. Ranking
 accuracy and shortcut behavior on the frozen panels remain open.
+
+### 2026-11-28: Fold 0 update and overflow checks
+
+The [fold 0 debug](../experiments/2026-11-28_specworld_specreader-frag.md#fold-0-optimizer-and-mining-debug)
+verified current-model negative selection and finite, changing AdamW
+and EMA weights with weight decay disabled. The same update path
+worked on native packs containing repaired three-cut truth drawings.
+
+Failure locus: pending. These checks establish execution. The shared
+training roster, full V4 fit and held comparisons are still pending.

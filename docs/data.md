@@ -5023,3 +5023,11 @@ V4 copy and family routes. Projection reads the existing native packed
 drawing and fragment arrays and shared Morgan and drawn graph caches.
 The summary receipts register the coverage, atom-order correction and
 direction comparison. [Arm C experiment](experiments/2026-11-28_specworld_analog-delta.md).
+
+For the fold 0 development path, `fold0-overflow/` in the same root
+holds 562 replacement truth drawings, 7.37M native packed fragments,
+a native-row bridge and a receipt (227 MiB). The builder is
+`scripts.specworld.pack_fragment_reader_overflow`. The reader's tile
+builder consumes the bridge for repaired-geometry update checks.
+`fold0-gradient-debug.json` and `fold0-overflow-debug.json` contain
+optimizer checks with zero fit epochs.
