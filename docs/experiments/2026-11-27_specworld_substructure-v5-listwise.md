@@ -24,3 +24,5 @@ Use only registered V4 resident/role assets and cached Morgan r2/r3/AP presence,
 ### Compute
 
 Role preparation starts from the resident 240,400-owner bank and signed mined LMDB-scale pools. Store a single CSR on-bit index per distinct drawing and a compact K17 row tape, with four 192-wide visit/partner tapes. Estimate 200–600 MB of signed-index data, with about 60–150 CPU-s for exact cached lookup, pair matching and packing. The hot path will read at most B192 × K17 × max-onbit-width gathered residuals per right/null view. Keep the CPU prep outside GPU admission. Declare 4.5G host, four CPUs, five minutes, with bounded parquet projections and cache lookups.
+
+The first CPU role pass (28309) packed about 194 MiB of bit indices/offsets but stopped when NumPy 2 removed the row-stack alias. The retry changes only the stack call and recomputes the bound roles. The first pass took 53 s and 1.25 GiB anon. Use the same five-minute cap with a 3.5G declaration. Keep finite cached-width validation in the signed receipt.

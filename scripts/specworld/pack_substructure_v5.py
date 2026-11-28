@@ -235,7 +235,7 @@ def visit_plans(fit, pack, meta):
         partner = match_pairs(order, strata, key, formula, bank_roots[views], bank_roots[donors], donor_key[donors])
         first = np.flatnonzero(partner > ar)
         singles = np.flatnonzero(partner < 0).reshape(-1, 2)
-        blocks = np.row_stack((np.column_stack((first, partner[first])), singles))
+        blocks = np.vstack((np.column_stack((first, partner[first])), singles))
         shuffle = rng.permutation(len(blocks))
         ordered = blocks[shuffle].ravel()
         if len(np.unique(ordered)) != n or (partner[partner[first]] != first).any():
