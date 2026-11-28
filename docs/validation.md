@@ -94,6 +94,31 @@ Paired resampling unit: molecule/query, stratified by declared cells. Track sele
 uncertainty separately. Historical stage-2 jitter SD ≈0.003 made single-fit differences <≈0.01 weak
 evidence; that is setup-specific. Public LB is a small, repeatedly inspected external sample.
 
+### Kaggle release forecasts
+
+Use the scored incumbent's complete issued pipeline as the control. Bind the comparison to the
+input spectra digest, the served nominee keys and order, the ranker and feature versions, routing
+budgets, and the stage completion receipts. Score the same query roster in every arm, including
+fallbacks and misses. For a partial Kaggle commit, record the kernel's declared subset and score it
+with `rehearsal_score --roster`. The visible competition placeholder consists of training copies
+and is a runtime parity check.
+
+Measure shortlist reach, Stage 2 on its served shortlist, and the insertion delta on that exact
+Stage-2 parent. When an engine and its combiner both change, compare matched refits on the same
+nominees to estimate the engine's contribution. An archived wider shelf or a second routing budget
+has its own denominator and decision. Keep exact-reference, catalogue-present and novel-query
+effects separate, with acquisition and chemistry strata where sample size permits. Report
+composition sensitivity when the mixture can change the sign.
+
+Apply the historical 0.2–0.3× transfer range to a supported *paired* development delta on each
+plausible mixture. Include paired query variation and transfer uncertainty in the board interval.
+The historical near-incumbent transfer fit is .23 ± .16 SE and the public board contains about
+133 molecules. A stage measured against another parent or on an unrepresented regime leaves a gap
+in the forecast. The public total alone cannot attribute a miss among simultaneous changes or
+establish which stages finished during hidden scoring. See the
+[active-v7 autopsy](experiments/2026-11-28_kaggle_active-v7-board-autopsy.md) and
+[board power and transfer fit](experiments/2026-11-20_kaggle_the-public-board-as-an-instrument-cpu-only.md).
+
 ## Controls and decisions
 
 Freeze lists for evidence comparisons; then test expanded pools and the whole chain. Use structure-only

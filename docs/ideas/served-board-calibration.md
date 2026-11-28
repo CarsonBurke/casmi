@@ -1,0 +1,34 @@
+---
+idea: served-board-calibration
+title: Forecast board deltas from exact serving contrasts and board-constrained panel mixtures
+status: open
+since: 2026-11-28
+pitch: Predict board improvements from paired changes to the exact served pipeline across acquisition and chemistry regimes constrained by scored board probes.
+---
+
+# Forecast board deltas from exact serving contrasts and board-constrained panel mixtures
+
+## Claim
+
+For each pipeline change, measure the paired effect on issued answers through the
+release's exact inputs, candidate construction, readers and routing. Estimate
+which acquisition and chemistry regimes the board rewards using previous
+submission contrasts and targeted probes. A forecast over the compatible
+mixtures can distinguish gains that survive the distribution shift from gains
+that rely on the composition of one development panel. As the board evidence
+identifies more of the mixture, update the forecast and check it against held
+submission changes.
+
+## Attempts
+
+### 2026-11-28: Active-v7 forecast audit
+
+Failure locus: comparison. The forecast combined an archived wider C3 replay and a
+full-shelf Stage-2 comparison with a narrower submission. Its external
+Stage-2 panel gave disproportionate weight to the only positive stratum.
+The published interval also omitted the uncertainty supported by earlier
+paired board comparisons. The correction binds issued-answer score receipts
+to explicit rosters and prescribes a complete serving control, stage
+counterfactuals and mixture sensitivity.
+
+[Active-v7 board autopsy](../experiments/2026-11-28_kaggle_active-v7-board-autopsy.md)

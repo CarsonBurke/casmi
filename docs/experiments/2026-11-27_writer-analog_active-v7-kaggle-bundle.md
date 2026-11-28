@@ -249,3 +249,11 @@ Source: `data/tmp/kaggle_c3_live_20261126/rehearsal/active-v7-release-64q-t4/sca
     - `c3_router --budget-pct 20` -> `3` admitted queries -> 3-engine C3 `k16_3eng` (`303.2 s`, `reused_stage2_db_scores=true`, `3.10 GiB` VRAM) -> `43` novel structures verified by `Omni V4` (`133.7 s` incl. `96.3 s` cold compile, `1.28 s` read, `0.355 GiB` VRAM) -> `V7Placement` issued **`7` novel C3 inserts**.
   - Real `Tesla T4` scoring-rerun projection (`~450–500` hidden molecules based on prior `3.3 h` visible 400 vs `3.4–3.7 h` hidden rerun parity): **`~3.6–4.1 h`** (`< 46%` of 9h limit).
 - **Competition submission:** **`59026911`** submitted `2026-11-28T00:46:57Z` (`SubmissionStatus.PENDING`; awaiting hidden scoring rerun result against pre-push prediction `.528 [.518, .538]`).
+
+## 2026-11-28 · Public result
+
+Submission 59026911 completed at **.509**, Δ −.009 versus v7-fix (.518) and
+−.019 versus the .528 forecast. The
+[board autopsy](2026-11-28_kaggle_active-v7-board-autopsy.md) binds the
+forecast to its archived scopes and compares the actual visible T4 output
+with v7-fix on their common commit roster.
