@@ -424,3 +424,56 @@ raised fixed B16 peak reserve from 3.75 to 3.79 GiB. Keep the original
 search for production. The prototype is archived as `reverse-cursor.patch`.
 The CPU suite passed 170 tests (28470). These exact optimizations preserve
 loss parity but do not solve the joint step bottleneck.
+
+### B16 wall throughput without tracing
+
+The 28437 B16 median included profiler tracing and a slow tail shape. Run
+96 varied signed resident updates, with 24 warm and 72 measured, through
+the entry point without Torch Profiler. Report the measured warm owner
+rate, mean elapsed update time, and loader wait. Compare the actual rate
+to 236.11 and 283.33 owners/s for a 12- or 10-minute eligible epoch before
+startup. At B16, even 100 ms with every lane live is only 160 owners/s.
+Minimum is 96 exact updates, about 6 GPU-s at the prior active-kernel
+measurement. Budget up to 20 GPU-s, .05 CPU-h, 6 GiB host, and 16 GiB
+VRAM using the observed 13.46 GiB allocator reserve plus context and
+headroom for additional varying widths. No quality fit.
+
+### Candidate-side atom work across acquisition views
+
+Joint real and wrong evidence already share fragment states. Test sharing
+the FP32 atom attribution matrix and the continuous head's atom keys,
+values and safe mask, all independent of acquisition. Apply only where
+the existing exact fragment reuse condition holds. Predict unchanged signed
+gradients within BF16 tolerance and at least 2 ms less warm work at B16.
+The parity path clones wrong-side counts for its independent reference.
+Use the paired 4×13 signed B16 update protocol and its 6 GiB host / 8 GiB
+VRAM reservations (<12 GPU-s, .05 CPU-h). The two signed parity passes
+need <8 GPU-s, .02 CPU-h and 5 GiB host / 8 GiB VRAM. The continuous
+head is specific to physics v3, while the shared attribution also applies
+to later heads that request atom maps.
+
+The shared atom arm passed signed B16 parity (28476, loss delta 1.43e-6,
+maximum gradient delta .00061035). Early separate-process warm and trace
+results disagree in direction, so alternate the reuse switch every update
+in the same process on one signed repeated B16 shape. Compare CUDA update
+spans without profiler tracing. Minimum is 44 exact updates, about 3 active
+GPU-s. Budget up to 10 GPU-s, .03 CPU-h, 5 GiB host and 8 GiB device.
+
+Clean B16 resident profile 28474 processed 1,365 owners in 96 updates.
+Across the 72 measured intervals it visited 1,013 owners at 135.20 owners/s.
+Median and mean warm wall were 87.02 and 104.06 ms respectively, with 72.67
+ms median CUDA stream time and 2.19 ms mean loader wait. The warm rate
+projects 1,257 s for the 169,998 eligible owners, excluding startup. The
+profile reported 21.89% GPU-busy from fit entry, 15.60 GiB allocator peak,
+and 16.2 GiB process peak against the 16 GiB reservation. Future profiles
+should budget from the process peak. The sub-100-ms median is compatible
+with missing both epoch thresholds.
+
+The separate-process shared atom arm (28477) reduced fixed-batch allocator
+reserve from 3.75 to 3.72 GiB, with mixed wall and active-kernel results.
+Same-process B16 alternation (28479) showed no speedup. CUDA medians were
+56.99 ms control and 75.30 ms reuse, with both clustered near 55 ms in the
+faster intervals. The shared card also had longer intervals in both arms.
+The candidate passed 170 CPU tests (28478) and signed parity, but stays
+outside production. Reproducer `atom-reuse-interleaved.py` and candidate
+`atom-reuse.patch` are retained with the profile artifacts.
