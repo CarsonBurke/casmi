@@ -289,3 +289,17 @@ and holds truth labels closed.
 
 Failure locus: data. The stock checkpoint remains blocked by the
 strict V4 ancestry audit. Physical T4 timing is pending.
+
+### 2026-11-28: All-query clean Writer V5 on the masked W1 slate
+
+The from-scratch Writer fit reached its signed held-loss plateau at
+27,000 updates. On all 1,713 masked W1 queries it added 304 and 327
+exact keys to fixed legacy+V7 at K16 and K48, reaching 89.90% and
+91.24% proposal recall. Most new hits were C3. H1 and the
+supplied-formula NP500 reference gained zero hits. Ranker-union
+received the clean checkpoint and label-free offers.
+[Blind recall record](../experiments/2026-11-28_writer-analog_writer-v5-v4.md).
+
+Failure locus: budget. Exact chemistry took 465 of the 685 ms/query
+measured on W1 for the shared 512-draw pool. The proposal recall result
+does not measure selection by the final ranker.
