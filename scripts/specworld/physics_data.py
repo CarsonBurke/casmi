@@ -751,7 +751,9 @@ def _slices(panel_bags, raw):
     )
 
 
-def open_panel(name: str, inputs: Inputs, data: Path = Path("data"), *, max_cuts: int = 2) -> Panel:
+def open_panel(
+    name: str, inputs: Inputs, data: Path = Path("data"), *, max_cuts: int = 2, load_native_features: bool = True,
+) -> Panel:
     """Bind the five Forward-v4.0 lanes and preserve their native scorer rows."""
     if name not in PANELS:
         raise ValueError(f"unknown signed physics panel {name}")
@@ -826,5 +828,6 @@ def open_panel(name: str, inputs: Inputs, data: Path = Path("data"), *, max_cuts
     if not np.array_equal(counts, rows["scan_count"].to_numpy()) or not rows["forward_v4"].is_finite().all():
         raise ValueError(f"{name}: Forward-v4.0 score coverage changed")
     physical = {file: receipt.file_identity(graph_path.parent / file) for file in PACKED_FILES}
-    spectra = Spectra(raw, NativePeakFeatures.open(sidecar, packed_scan))
+    native = NativePeakFeatures.open(sidecar, packed_scan) if load_native_features else None
+    spectra = Spectra(raw, native)
     return Panel(name, bags, rows, graph, spectra, cell, mol, scan, physical)

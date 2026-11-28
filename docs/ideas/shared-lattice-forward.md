@@ -76,3 +76,9 @@ Failure locus: none. Fixed cut support leaves substantial measured TIC unexplain
 The [v6 fit](../experiments/2026-11-28_specworld_physics-v6-lattice.md) normalizes across the full precursor count box by carrier and per-element conditionals. Count prefixes query learned atom and bond pools. Sparse parent-trie geometry scores all matching nodes without evaluating absent leaves for the partition. Twelve complete signed passes lowered independent probe NLL from 3.19223 to a best 2.38133 at pass 11, with 2.38806 at pass 12.
 
 Failure locus: budget. The fit finished at the one-stale-pass budget boundary and the protocol requires two. Larger geometric coverage was measured separately. Discrimination against the Forward-v4.0 incumbent remains unmeasured.
+
+### 2026-11-28: Plateau-qualified lattice ranking
+
+[The continuation](../experiments/2026-11-28_specworld_physics-v6-continuation.md) validated plateau and retained the parent EMA. Standalone W1 disjoint MRR@25 was .07565 versus .31537 for Forward-v4.0, and NP500 table was .30666 versus .59727. The fixed E2E blend lost aggregate MRR on all four right-spectrum lanes. Perm .10193 missed and rho .08404 passed SwapGuard.
+
+Failure locus: unexplained. The exact lattice improves mass coverage, but this graph-conditioned count-trie likelihood did not recover competitive ranking. The outcome leaves the failure mechanism open.

@@ -10,11 +10,13 @@ from pathlib import Path
 import numpy as np
 
 from casmi import receipt
+from scripts.forward_v3.admission import open_admission
 from scripts.forward_v3.peak_features import PeakFeatureSidecar, packed_eval_path
-from scripts.forward_v3.train import check_admission
+from scripts.forward_v3.train import check_admission, require_fit_features
 from scripts.frag_physics.roster import Inputs
 from scripts.fwd_gap.fit_eval import registered_inputs
 from scripts.path_ion_fit.inputs import open_staged
+from scripts.path_ion_full.train import open_fit
 from scripts.specworld.lattice_batches import MatchCache, project_native, stage, write_stage
 from scripts.specworld.physics_data import REBIND
 from scripts.specworld.train_physics_v5 import EPOCH_ROOT, FEATURE_ROOT
@@ -28,6 +30,20 @@ def fit_sources(audit, epoch_path, features, admission):
     }
     return epoch, steps, scans, sidecar, binding
 
+
+
+def projected_fit_sources(audit, epoch_path, features, admission):
+    """Bind the stored projection to its signed peak manifest and physical inventory."""
+    epoch, steps, scans = open_fit(audit, epoch_path)
+    open_admission(admission, audit_path=audit, epoch=epoch)
+    feature_manifest = features / "manifest.json"
+    guard = receipt.file_digest(audit)
+    require_fit_features(json.loads(feature_manifest.read_text()), guard, epoch.receipt, scans)
+    binding = {
+        "guard": guard, "admission": receipt.file_digest(admission), "epoch": epoch.receipt,
+        "fit_peaks": receipt.file_digest(feature_manifest), "inventory_scans": scans,
+    }
+    return epoch, steps, scans, binding
 
 def profile_indices(bucket):
     """Two stable interior tiles per registered shape, independent of model outcome."""

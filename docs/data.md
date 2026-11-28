@@ -4644,6 +4644,14 @@ receipt, per-window telemetry, exact schedule and 22.46 MB best probe EMA as
 research artifacts. The endpoint guard requires two stale probe passes.
 This run exited at one stale pass and supplied no held score release.
 
+`data/tmp/specworld_physics_v6_20261128/continuation/` contains the
+22.55 MB plateau-certified EMA and the optimizer-counter, probe and schedule receipts.
+`continuation-scores/` contains 7.15 MB of signed per-drawing likelihoods.
+`continuation-eval/` contains the 24.45 MB expected-rank, E2E fusion and
+SwapGuard report and witnesses. The three stages reuse the existing signed
+lattice fit, probe and held tapes.
+[Continuation record](experiments/2026-11-28_specworld_physics-v6-continuation.md)
+
 The W1 archive's sealed `encoded/` output stores 56.10 MB of frozen
 V7 bit slopes for 1,712 physical formula lanes. `score/` contains
 12.76 MB of V7 candidate offers and a proposal-only paired recall

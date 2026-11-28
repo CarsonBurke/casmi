@@ -220,3 +220,8 @@ the strict V4 evaluation. The earlier .89784 W1 proposal
 result remains a read of the specified historical offers.
 
 [Writer audit](../experiments/2026-11-28_ranker-union_writer-all-query.md).
+### 2026-11-28: Lattice v6 after plateau
+
+[Three additional signed passes](../experiments/2026-11-28_specworld_physics-v6-continuation.md) qualified the original pass-11 EMA. The released scorer missed all four replacement gates and the SwapGuard perm threshold. The fixed E2E blend lowered aggregate MRR on all four right-spectrum lanes.
+
+Failure locus: unexplained. Coverage gains and probe convergence did not establish useful candidate discrimination under the tested formulation.
