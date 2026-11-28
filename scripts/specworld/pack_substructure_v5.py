@@ -158,7 +158,7 @@ def write_indices(packed, offsets, destination):
 def write_csr(positive, extra, mined, out):
     widths = [np.bitwise_count(x).sum(1, dtype=np.int32) for x in (positive, extra, mined)]
     offsets = np.r_[0, np.cumsum(np.r_[widths[0] + widths[1], widths[2]], dtype=np.int64)]
-    indices = np.lib.format.open_memmap(out / "fp_idx.npy", mode="w+", dtype=np.int16, shape=(offsets[-1],))
+    indices = np.lib.format.open_memmap(out / "fp_idx.npy", mode="w+", dtype=np.int16, shape=(int(offsets[-1]),))
     n = len(positive)
     for i in range(0, n, 8192):
         tail = min(i + 8192, n)
