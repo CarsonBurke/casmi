@@ -28,6 +28,7 @@ from casmi.specworld.contracts import SpecAnalogBatch, SpecWorldConfig
 from casmi.specworld.data import check_unsealed
 from casmi.specworld.generator import SpecWorldGenerator
 from casmi.specworld.trunk import SpecAnalogTrunk
+from casmi.specworld.training import FitThroughput
 from casmi.training import EMA, param_groups
 from scripts.neuralms.train import batches_with_prefetch, encoder_flops
 from scripts.specworld.physics_data import open_signed_fit
@@ -298,6 +299,11 @@ def _cost(batch, cfg, generator):
 
 
 def run(args, scope):
+    with FitThroughput() as throughput:
+        return _run(args, scope, throughput)
+
+
+def _run(args, scope, throughput):
     data = open_data()
     config = SpecWorldConfig()
     header = {
@@ -367,6 +373,7 @@ def run(args, scope):
                 optimizer.zero_grad(set_to_none=True)
                 measure = args.mode == "profile" or step % 200 == 0 or step == budget
                 if measure:
+                    graphs_before = torch._dynamo.utils.counters["stats"]["unique_graphs"]
                     start.record()
                 with torch.autocast("cuda", dtype=torch.bfloat16):
                     loss = objective(*tensors)
@@ -378,6 +385,10 @@ def run(args, scope):
                 if measure:
                     stop.record()
                     stop.synchronize()
+                    graphs_after = torch._dynamo.utils.counters["stats"]["unique_graphs"]
+                    warm = args.warm if args.mode == "profile" else 5
+                    if step > warm and graphs_after == graphs_before:
+                        throughput.record(wall, start, stop)
                     row = {
                         "step": global_step, "device_ms": start.elapsed_time(stop),
                         "wall_ms": 1e3 * (time.perf_counter() - wall),
@@ -410,7 +421,11 @@ def run(args, scope):
                     log.flush()
                     if plateau:
                         break
+    measurements = throughput.report(seen, len(data.fit), profile=args.mode == "profile")
+    with (args.out / "log.jsonl").open("a") as log:
+        log.write(json.dumps({"throughput": measurements}) + "\n")
     summary = {
+        "throughput": measurements,
         **header, "steps": global_step, "phase_steps": step, "seen_fit_owners": seen, "best_step": best_step,
         "best_held_loss": best if held else None, "plateau_reached": plateau,
         "held": held, "metrics": metrics, "wall_s": time.perf_counter() - started,
