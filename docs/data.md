@@ -5268,6 +5268,11 @@ physics acquisitions. `cross-carrier-coverage.json` records carrier opportunitie
 under increasingly restrictive metadata filters.
 [Carrier coverage](experiments/2026-11-28_ideate-reach_cross-carrier-coverage.md)
 
+`nested_fragments.py` reads the shared native origin masks and saved same-ion
+foreign pair ordinals for the fixed-decoy comparison. `nested-fragments.json`
+and its cache-only pilot retain the aggregate coverage and effect intervals.
+[Nested fragment read](experiments/2026-11-28_ideate-reach_nested-fragment-localization.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~0.7 MiB) contains the CPU-only

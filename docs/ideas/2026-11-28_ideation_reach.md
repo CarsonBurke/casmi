@@ -192,3 +192,39 @@ lean optimistic when a measured physical or graph support rate is used as a prox
 for recoverable exact structures. These diagnostics share candidates and query
 families, so the calibration counts describe this batch and should carry little
 weight as a probability estimate on their own.
+
+## Continuous ideation · Fourth cycle
+
+The previous three tests constrain observation availability and existing proposal support.
+Four new tests target why an observed peak fails to constrain a complete graph:
+
+1. **Test small nested fragment origins at equal marginal support.** Assume neither
+   fragment is unique. For two observed ions linked by a plausible loss, compare how
+   many simultaneously compatible origins retain the lower-mass atom subset. Use right
+   and foreign observations and compare with element-matched random origin placement.
+2. **Use shared-rival failure to choose a different proposal objective.** If graph-mode
+   and formula support are robust but rival scores are insensitive to observed
+   acquisitions, weight proposal generation towards uncertain subgraph equivalence
+   classes. First bound how many realistic rival pairs have identical native emissions.
+3. **Learn the common core of two unknowns before linking full candidates.** Exact-key
+   propagation needs a seed answer. Multiple shared ion constraints can instead narrow
+   local arrangements jointly with no full seed. Check existing source-independent
+   spectral neighbours for a held common substructure after masking native donors.
+4. **Use charge-site consistency across alternative origins in one acquisition.**
+   Penalize candidate explanations that independently localize the charge carrier to
+   incompatible branches. This tests persistence within a single scan and avoids the
+   failed requirement for multiple carrier measurements of the same query.
+
+Select the nested-origin control (conditional +.02, subjective 10%) because it
+directly attacks the defining spectral claim of open generation. Existing fixed
+draws and matched foreign ordinals let this test proceed without a fit.
+
+**Cycle 4 result.** With the full 368-drawing geometry join, only 13/131 routed
+z_np V5/MSG misses support an actual/foreign comparison at equal marginal mass
+support. Pair accuracy is .423 actual and .554 foreign, delta −.131
+[−.465,+.231]. The same-ring subset also trends against the claim. The sparse
+coverage is decisive against requiring these fixed edges. The wide intervals
+leave broader local signal unresolved. Reduce the probability of +.02 with the
+specific fragment-conditioned route from 10% to 5% pending a higher-coverage
+positive localization result. Failure locus is input support for the hard
+edge condition. [Cycle 4 assay](../experiments/2026-11-28_ideate-reach_nested-fragment-localization.md)
