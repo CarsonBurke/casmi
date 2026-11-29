@@ -89,3 +89,54 @@ writer bridge covers. The separate issuer adapter remains a parity
 witness outside the release path.
 
 [Writer and assay timings](../../data/tmp/makefast_eval_20261128/w1-bridge-verification.json).
+
+### 2026-11-28 — Iteration and cold miss budgets
+
+Evaluate fixed panels on their warm release read after the archive
+prime and a cache-only verification of the signed inputs. The
+issuer's fixed-input parity and warm timing pass this component
+gate. The five-minute gate applies to the complete warm read.
+Charge exact cold miss cost inside the 18,000 s physical T4
+notebook budget for hidden inputs and within generation for new
+drawings. The archive prime is upstream preparation.
+
+The shared issuer's 302.82 s over 73,672 first-use spellings is
+4.11 wall-ms per miss with four workers. The job used 1,199.11
+CPU-s across both phases and setup, about 16.28 CPU-ms per miss
+all-in. The narrower stage decomposition already measured for the
+stereo-free keys should not be assigned directly to this frozen
+stereo-retaining law.
+
+Sample 10,000 literals from the source- and generation-bound
+73,672-row issuer table. Time parsing, tautomer canonicalisation
+with stereo retained, and InChI separately. Require exact agreement
+with the committed values. Compare direct InChI against those keys.
+Based on the observed all-in cost, expect 125–185 CPU-s of exact
+keying plus up to 8 CPU-s for direct InChI, versus a floor of
+roughly 150 CPU-s at the measured rate. Expect .25–.50 GiB peak
+anonymous memory against a .18 GiB imported-process floor. Use
+two CPUs, 1 GiB memory, no GPU and a 145 s lease.
+
+[Issuer stage profile driver](../../data/tmp/makefast_eval_20261128/profile_frozen_issuer_stages.py).
+
+Job 29685 rederived all 10,000 sampled stereo-retaining keys
+exactly. Mean cost was 14.52 CPU-ms per drawing (approximate 95%
+interval 13.34–15.70), median 1.27 ms and P99 353.29 ms.
+Tautomer canonicalisation consumed 141.88 of 145.22 CPU-s
+(97.70%). Parsing took 1.13 CPU-s and InChI 2.21 CPU-s.
+Direct InChI changed 405 keys. The job finished in 74.25 s
+and used .326 GiB peak anonymous memory.
+
+The separate stereo-free archive and generated z_np samples
+spent 98.28% and 98.70% in canonicalisation. The z_np 256 cap
+changed 103 keys, exact fallback was 26% slower, and parent
+InChI plus formula collision filtering lost 16 of 105 exact
+duplicates. These samples support preserving the key law.
+Fixed catalogue keys can be prepared ahead of release. For new
+drawings, the CPU pool can overlap exact misses with subsequent
+decode batches. Its benefit and physical T4 wall require a live
+measurement with the actual hidden miss count and CPU grant.
+
+[Issuer stage result](../../data/tmp/makefast_eval_20261128/frozen-issuer-stage-profile.json) ·
+[Archive miss profile](2026-11-28_makefast-eval_pool-key-preparation.md) ·
+[Generated-key shortcuts](2026-11-28_makefast-eval_znp-key-routes.md).
