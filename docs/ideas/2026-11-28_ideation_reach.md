@@ -74,3 +74,21 @@ half have GNPS-like coverage and the rest have zero, the board scenario shrinks 
 cheap paired-replay candidate. Hold deployment and board credit until an independent
 source-matched read shows coverage and net issuance gains.
 [Provenance and transport record](../experiments/2026-11-28_ideate-reach_msg-provenance-transfer.md)
+
+### Fixed-shelf check from np-denovo
+
+At K16 with 128 attempts, clean V5 reaches 6/204 z_np truths versus 4.85 expected
+from formula-route order with ties uniform within each route. The paired gain is
++0.56 pp [−0.52, +1.76]. In the 131 correctly top-five-routed V5/MSG misses, 122
+actually have the truth formula among V5's three routes. Only two corresponding
+exact keys occur anywhere on the 128-attempt shelf, both below K16. The
+512-attempt shelf for those same 131 contains zero. Each prefix gets its own
+support bound. Reranking the 512-attempt shelf cannot recover these misses.
+
+The fixed-shelf control uses the observed spectrum's formula route priority
+and its proposed candidates in both arms. The archive lacks same-key foreign
+and fragment-label scores. The whole-evidence shuffle changes donors and draws,
+so its result will speak to generation under that joint perturbation. Conditional
+graph localization still requires scoring identical same-formula candidates under
+matched foreign acquisitions and a fragment-label control.
+[Fixed-shelf read](../experiments/2026-11-28_np-denovo_prior-dose.md#2026-11-28--fixed-shelf-localization-read)
