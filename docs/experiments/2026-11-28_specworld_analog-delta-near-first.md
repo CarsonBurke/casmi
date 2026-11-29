@@ -347,3 +347,16 @@ Arm B confirms that the sorted sampling recipe yields identical exports
 at two thread counts. Arm B will pair its two checkpoints on that fixed
 W1 subset. The verified pool digests are independent of this correction,
 and the Arm C fit gate remains pending.
+
+### 2026-11-28 — Deterministic paired cases confirmed
+
+Arm B confirmed that exports at two and four threads agree on
+`66099cb78005db5d131fa7187ef367cba071e0350982e5c9dc2a598afebe5b0f`.
+That is the exact input already imported in job 29653. Verified both
+producer pool digests and all three sealed output files against their
+receipts. Bind `near-first/final-cases/w1.parquet` and
+`near-first/final-cases/nearest63.parquet` for the paired subset and
+validation proxy. Forward-v4 is .583294 at RR@25 on the 200 W1 bags.
+The producer's .5842 uses untruncated half-tie RR. Keep the 1,181-bag
+comparison panel for the full read. No rerun of the 7.40 s import was
+needed, and 29577 is still queued. No production Arm C job was released.
