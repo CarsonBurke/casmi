@@ -5556,3 +5556,11 @@ score, feature matrix and held model receipts. They report finalist-preserving
 spectral normalization under two complementary tail contexts and a fixed inverse
 prefix, with class-wise clustered intervals (<18 KiB).
 [Consumer](experiments/2026-11-28_ideate-system_context-stability-w1.md)
+
+`joint_likelihood_tape.py`, `joint-likelihood-oracle.json`,
+`joint-{w1,h1-k128,np500-k128}-{queries,finalists}.parquet`,
+`joint_temperature.py` and `joint-temperature.json` in
+`data/tmp/ideate_system_20261128/` bind the existing seven reader scores to
+native W1 and issued H1/NP500 exact same-formula finalists. They retain the
+coverage-aware chooser, pairwise error matrices, family-held scalar temperatures
+and paired MRR by acquisition count and class (<1 MiB). [Consumer](experiments/2026-11-28_ideate-system_joint-likelihood-finalists.md)
