@@ -32,3 +32,9 @@ Failure locus: data
 The NP500 fixed-drawing Forward and Physics margins improve under right spectra only .587 and .563 of hard comparisons. Easier nominated rivals give .781 and .792. Zero official acquisition partners share the exact formula, so the high contrasts still lack a reciprocal within-formula observation. [Native margin study](../experiments/2026-11-28_ideate-system_finalist-interaction-vs-rho.md)
 
 Failure locus: comparison
+
+### 2026-11-28: Existing held reciprocal controls
+
+Exact formula, shared adduct and both keys on the same ik14 drawings across both frozen lists leave W1 28, H1 2 and NP500 0 owner-disjoint pairs. Both drawings in both top-25 nominations leaves 8, 1 and 0. NP500 primary has no same-formula distinct owners. These optimistic inventories already fall short of the 72 error pairs in the reference design, before restricting to matching physical acquisition and adjudicating copy closure. [Coverage record](../experiments/2026-11-28_ideate-system_existing-reciprocal-controls.md)
+
+Failure locus: inputs. The measured-owner inventory and mutual access to literal drawings are too small for a powered reciprocal release read.

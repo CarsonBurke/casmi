@@ -5474,3 +5474,10 @@ They contain no public submissions or hidden data.
 fixed-drawing NP500 Forward and Physics scores and the official donor
 partner map for a truth-facing hard-rival comparison.
 [Fixed-drawing interaction](experiments/2026-11-28_ideate-system_finalist-interaction-vs-rho.md)
+
+`reciprocal_inventory.py` and `reciprocal_inventory.json` under
+`data/tmp/ideate_system_20261128/` bind the Stage-3 W1, H1 K128 and NP500 K128
+baseline eval receipts and list mutual exact-formula, shared-adduct measured-owner
+pairs with common candidate drawing identifiers. The pair census uses six narrow
+Parquet projections and records maximum-cardinality counts for the archive control
+study (<30 KiB). [Consumer](experiments/2026-11-28_ideate-system_existing-reciprocal-controls.md)
