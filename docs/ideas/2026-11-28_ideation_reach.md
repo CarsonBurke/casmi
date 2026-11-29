@@ -413,3 +413,36 @@ right-spectrum advantage, and correctly forecast sparse, inconclusive
 post-128 coverage. The principal overestimate remains conversion from an
 available observation to structure-specific exact reach. Audit that conversion
 with matched controls before raising board odds.
+
+## Continuous ideation · Tenth cycle
+
+1. **Use product-ion isotope transmission to separate equal-mass subgraphs.**
+   The carbon envelope can distinguish elemental assignments with similar
+   monoisotopic mass. Recheck the W1 finalist null at the unresolved z_np
+   graph-completion entry point where the candidate chemistry is different.
+2. **Isolate an exact core across two acquisitions by subtracting contaminants.**
+   Use the signed acquisition pair to remove peaks that survive only in one
+   measurement. Preserve reproducible low-intensity and high-energy channels;
+   benchmark against masking with an independently matched spectrum.
+3. **Allocate local graph enumeration by the missing bond class.** The earlier
+   wider archive has a large witness-to-offer gap before pruning. Measure
+   whether high-reach graph operations split by mass-neutral rewiring versus
+   chemistry-dependent tailoring can be recognized without seeing the truth.
+4. **Make structural neighbourhoods self-validating with transitive evidence.**
+   A pairwise spectral edge transported badly to W1. Require profiles
+   across two independent neighbours to agree on a subgroup of unchanged
+   and shifted peaks before treating a relation as structural.
+
+Select isotope geometry for its cheap exact input gate and independent physical
+evidence. Ranked above replicating weak intensities or expanding network work
+because the matched-spectrum negatives already show low structural specificity
+for those paths. Start the isotope branch at 4% for +.01.
+
+**Cycle 10 result.** Thirty routed z_np residuals have an M+1-like product
+spacing (32 foreign). Eleven also have precursor M+1 in the same scan.
+No anchors across 368 cached drawings supply a shared
+monoisotopic assignment with disjoint carbon counts differing by at least
+two. Both predictions hit and the geometric gate fails. With zero
+observed qualifying bags, keep P(+.01) below 2% for this channel. The result
+does not price possible competing subgraphs beyond the frozen rivals.
+[Isotope availability](../experiments/2026-11-28_ideate-reach_fragment-isotope-availability.md)
