@@ -5670,3 +5670,11 @@ official NP500 K64 views. `external.json` binds the published files; the combine
 `manifest.json` also inventories seven v2 W1 lanes and candidate-acquisition
 work. `forward_ensemble_handoff.py` builds the exports. No sparse training tape
 was written for truth-conditioned archived W1 coverage. [Consumer](experiments/2026-11-28_ideate-system_forward-ensemble-v2-handoff.md)
+
+`forward_v81_contract.py` exports `fwd_ens_ll` and `fwd_ens_explained` as
+`v8-stage2-reader-v1` tapes under
+`data/tmp/ideate_system_20261128/forward-ensemble-v81/scalar-two-channel/`.
+Each slate keeps its original stage row order and hash. The manifest also records
+literal coverage of the full v7-fix H1 and NP500 Stage-2 comparison shelves
+and per-candidate cost from archived T4 fixtures (about 2.4 MiB).
+[Consumer](experiments/2026-11-28_ideate-system_forward-ensemble-v81-contract.md)
