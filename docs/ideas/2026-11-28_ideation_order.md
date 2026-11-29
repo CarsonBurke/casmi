@@ -1112,3 +1112,48 @@ weight. Real links are common, but mass-offset components
 do not certify a candidate-specific origin. Kill the
 static grouping recipe, now 1% for +.02.
 [Cycle 22](../experiments/2026-11-28_ideate-order_fragment-family-evidence.md)
+
+## Continuous ideation · cycle 23
+
+1. **Protect the published first slot and arbitrate the
+   remaining list.** Price the earlier native runner-up
+   or champion as a discounted alternate. Unequal losses
+   make this a different action from replacing the leader.
+   Compare it at constant 25-key capacity. Prior 13% for
+   +.02 if the oracle survives across acquisitions.
+2. **Require one candidate-specific cleavage explanation
+   to cover all linked ions simultaneously.** Cycle 22
+   penalized redundant intensity without requiring physical
+   compatibility. Search for exact geometry of the hits'
+   atom-bounded routes before spending compute. Prior 16%
+   for +.02 if exact matched negatives survive.
+3. **Improve the order statistic of a multi-reader policy
+   instead of its first prediction.** Reserve small
+   numbers of early slots for incompatible physical
+   explanations, then price their overlap with the
+   incumbent. Prior 12% for +.02 if the observed coverage
+   pays for displacement in non-NP cases too.
+4. **Demand fixed-candidate evidence transport under
+   spectral corruption before trusting a score.** Reuse
+   copy-closed signed negative candidate score lanes where
+   their exact structures match. The rekeyed wrong lane
+   in cycle 19 made a zero guard uninformative. Prior 15%
+   for +.02 if the comparison bounds false positive support
+   tightly enough to support an intervention.
+
+**Read.** One protected slot limits severe demotions, yet
+the replay loses on W1 C3 −.01598 and NP500 −.00630.
+H1 +.01456 [−.00069,+.03212] is the only >+.01 point
+gain. W1 C3's perfect rank-two choice from either exact
+menu gives +.02277 at .39, of which at most +.00132 comes
+from previously missing keys. The actual policy recovers
+two of those keys and costs −.00623 at .39. Three locked
+slots leave only +.00588 perfect C3 allowance. Park static
+source merge at 4% for +.02 board. The H1 uncertainty
+keeps it from failing the literal predeclared kill rule.
+[Cycle 23](../experiments/2026-11-28_ideate-order_protected-prefix-merge.md)
+
+**Calibration through cycle 23.** 45/56 events versus
+38.65 expected, Brier .177. This remains apparent
+underconfidence in predictions of small gains and failures.
+It does not validate the upside priors of untested designs.
