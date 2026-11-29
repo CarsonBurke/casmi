@@ -30,6 +30,13 @@ stores in place. The rows retain directional motif votes, matched
 foreign owner IDs and exact Forward-v4 and provenance intersections.
 [Experiment](experiments/2026-11-28_ideate-chem_diagnostic-pairs.md)
 
+The retained-site pass adds `site.py`, `site_summary.py`,
+`site-audit.json`, `site-pairs.parquet` (63 rows) and `site-summary.log`
+to this scratch directory (about 42 KiB of new output). It projects
+the same pairs, tests standard fragment formulas, and retrieves
+copy-closed exact-rival controls using the ceiling audit's existing
+reference metadata. [Retained-site assay](experiments/2026-11-28_ideate-chem_retained-site.md)
+
 ## Wide-slate serving qualification
 
 `data/tmp/kaggle_v8_20261128/runtime/` holds the keyed fixed-slate H1
