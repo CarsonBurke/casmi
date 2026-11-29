@@ -100,3 +100,15 @@ there, with zero support for the genuinely open stratum.
 Failure locus: data — the true-absence acquisition and
 chemistry cells of the forecast lack sample support, and the
 masked-known replay does not provide their counterfactual.
+
+### 2026-11-29: Label-free covariate weighting provenance
+
+The archived v7-fix issue has the exact 400-ID visible training-copy
+roster. No verified scored-cohort feature tape was found. The two
+exact public delta responses share the W1 .484 → .498 → .510 release
+chain, and this archive has no comparable complete .518 response
+tape. Without the target feature distribution and matched source
+responses, the proposed covariate weights and their back-test remain
+unidentified. [Board covariate audit](../experiments/2026-11-29_board-anatomy_covariate-support.md)
+
+Failure locus: data.
