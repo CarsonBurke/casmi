@@ -5631,3 +5631,10 @@ stock and four stock-recipe 75% Forward likelihoods on the locked W1 same-formul
 scope. They give fixed and family-held subset MRR plus arithmetic from archived
 physical T4 timings (<20 KiB).
 [Consumer](experiments/2026-11-28_ideate-system_forward-checkpoint-ensemble.md)
+
+`forward_ensemble_transfer_score.py`, `ensemble-transfer-fit{0,1,2,3}/`,
+`forward_ensemble_transfer_read.py` and `forward-ensemble-transfer.json`
+under `data/tmp/ideate_system_20261128/` bind the existing four 75% Forward weights to
+the registered H1/NP500 K128 and NP500 K64 right/permuted score panels. The
+reducer preserves molecules and acquisitions when comparing geometric
+likelihood pools. [Consumer](experiments/2026-11-28_ideate-system_forward-ensemble-transfer.md)
