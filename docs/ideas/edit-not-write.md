@@ -30,3 +30,16 @@ still limit the result.
 Failure locus: none for conditional supply
 
 [Residual edit witnesses](../experiments/2026-11-28_ideate-reach_residual-edit-witnesses.md)
+
+### 2026-11-28: Read contrastive fusion on the corrected archived edit menus
+
+The complete six-menu K64 union adds five exact keys beyond V5/MSG for
+204 z_np queries. Subtracting the foreign-spectrum reciprocal rank
+retains three at K64, the reversed control two, and the real-only
+issuer four. Perfect ranking on all five caps the observed projection
+at +.0049–.0066 for the hidden weight. This result applies to the
+frozen emitted product menus and the older formula and custody scope.
+
+Failure locus: inputs and objective
+
+[Residual edit portfolio](../experiments/2026-11-28_ideate-reach_edit-portfolio-residual.md)

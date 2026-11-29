@@ -484,3 +484,43 @@ above the measured action nomination. Raise P(+.01) for a redesigned
 conditional editor to 12%, before testing whether score changes on the
 archived menus identify the required actions.
 [Residual edit witnesses](../experiments/2026-11-28_ideate-reach_residual-edit-witnesses.md)
+
+## Continuous ideation · Twelfth cycle
+
+1. **Subtract a foreign spectrum's preferences on the same graph products.**
+   A small archived local editor signal could combine with its independent
+   structure prior if the foreign response identifies chemistry shortcuts.
+   Check fixed-key fusion and unconditional union supply before scoring more.
+2. **Classify rewiring by how it changes the cuts that retain a substituent.**
+   If a group relocates, its detached mass stays constant. Ions whose origins
+   straddle the old and new sites can distinguish attachments. Restrict to
+   diagnostic cuts and compare them with sibling products at equal formula.
+3. **Distinguish a true fused-ring alternative from a linear 2-switch chain.**
+   Count simultaneous ring opening and closure as one event whose likelihood
+   reflects the proposed graph, rather than forcing both single intermediates
+   to score well individually. Keep a full-open graph prior for unseen changes.
+4. **Use spectrum-conditioned agreement to select a useful parent drawing.**
+   V5 key overlap alone may not preserve the actionable charged graph.
+   Check exact drawing carryover across formula lanes before allocating edits.
+
+Select the first because all six candidate menus exist with exact keys and
+no decoding is needed. This isolates reuse of the surviving issued support
+after the earlier localization failure and the red team's V4 custody review.
+Start at 5% for +.01 from this archived menu mechanism.
+
+**Cycle 12 result.** All six archived K64 menus jointly add five exact
+keys beyond V5/MSG. The real-minus-foreign policy retains three at K64,
+the reversed placebo two, and real alone four. The paired contrast is
++0.49 pp [0.00,+1.63]. Even the whole incremental union ranked first
+would project +.0049–.0066 under hidden weight and perfect transfer. Kill
+further repacking of these menus for +.01. Keep a redesigned editor at
+10% for +.01, conditional on new action evidence. The date-specific
+learned tape lacks current V4 deployment custody.
+[Residual edit portfolio](../experiments/2026-11-28_ideate-reach_edit-portfolio-residual.md)
+
+**Calibration after 12 cycles.** Six of eight diagnostic predictions
+held across cycles 10–12. Both misses underestimated retained parent
+availability in the earlier exact witness archive. The archive experiment
+confirmed why those favorable misses leave board odds low. Guarded actions
+exist on paper for far more queries than either the score or proposal
+menu can realize. No result in this batch meets +.01 with P ≥20%.

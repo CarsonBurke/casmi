@@ -5347,6 +5347,11 @@ onto current reserved-formula V5/MSG misses. `residual-edit-witnesses.json`
 keeps the source, distance and parent-cap reductions with the signed inputs.
 [Residual edit witnesses](experiments/2026-11-28_ideate-reach_residual-edit-witnesses.md)
 
+`edit_portfolio_residual.py` freezes exact-key archival menu fusion before
+joining current V5/MSG misses. `edit-portfolio-residual.json` records
+candidate digests, the fixed-policy scope and the paired control contrast.
+[Residual edit portfolio](experiments/2026-11-28_ideate-reach_edit-portfolio-residual.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~0.7 MiB) contains the CPU-only
