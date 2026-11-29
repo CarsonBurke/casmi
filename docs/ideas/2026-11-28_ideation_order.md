@@ -1034,3 +1034,46 @@ against 69.7% mean confidence, Brier .186). Most high
 confidence predictions were deliberately conservative
 falsifiers. Underconfidence on those events gives little
 basis to raise upside odds.
+
+## Continuous ideation · cycle 21
+
+1. **Correct for local isomer multiplicity across exact keys.**
+   One enumerated pocket might have ten chances to produce
+   a high score while an equally plausible alternate pocket
+   gets one. This combines graph redundancy with a
+   prior-driven first-slot maximum. Prior 8% for +.02.
+2. **Require a particular analogue relationship, not generic
+   chemical similarity.** A donor observed in a related
+   acquisition should support a second-ranked candidate only
+   when their substitution accounts for where spectral
+   changes occur. Prior 17% for +.02 if the coverage and an
+   acquisition control both hold.
+3. **Price ambiguity at the fragment-family level.** Multiple
+   neutral-loss satellites can all be caused by one initial
+   cleavage. One common fragment family should enter once
+   when scoring a rival. A structure with orthogonal physical
+   explanations can then win without more reader capacity.
+   Prior 12% for +.02 conditioned on cross-cell transfer.
+4. **Find chimeric acquisitions before ranking molecules.**
+   Partition complementary product sets into distinct
+   precursor explanations where a single structure would
+   require contradictory carrier or neutral-loss assignments.
+   This puts nuisance estimation upstream of both reach and
+   ordering. Prior 8% for +.02 if exact fixed-shelf controls
+   distinguish ion mixtures from normal fragmentation.
+
+**Read.** Suppressing the denser top candidate loses
+−.01152 [−.01656,−.00595] on W1 and −.02597
+[−.04452,−.00974] on H1. W1 gross +.00206, or
++.00115–.00139 with zero transfer on truly absent queries,
+prices it far below the bar. Promoting density is milder
+but loses −.00200 on W1. All feature reads were cache
+hits. Kill static shortlist density suppression, now
+1% for +.02, and retain independently verified family
+support as the distinct hypothesis.
+[Cycle 21](../experiments/2026-11-28_ideate-order_shelf-neighbour-multiplicity.md)
+
+**Calibration through cycle 21.** 39/50 events versus
+34.70 expected. Mean confidence 69.4%, observed 78.0%,
+Brier .183. Underconfidence remains concentrated in
+negative or small-effect forecasts.
