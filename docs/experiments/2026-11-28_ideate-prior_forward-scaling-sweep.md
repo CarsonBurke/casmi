@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ideate-prior
 arm: forward-scaling-sweep
-status: running
-result: unknown
+status: stopped
+result: "A completed 29,232 cumulative updates and scored .44484 vs stock .45740 on locked W1, −.01256 [−.02495,+.00009], H1 −.02551, NP500 −.00697, SwapGuard pass. B/C cancelled before execution. Saturation gate unresolved."
 topics: forward-model, training-recipe, architecture, speed, eval-protocol
 ---
 
@@ -54,3 +54,17 @@ Corrected A job 30099 retained the profiled 11.16 GiB Torch reserve and 2.9 GiB 
 ### 2026-11-29 · Width queue disposition
 
 Both held width profile jobs 30024 and 30025 were cancelled before execution. Their admission readers skipped automatically. This preserves the CPU memory and exact microtile measurements, and leaves achieved CUDA runtime, peak and accuracy for B/C undetermined. A retry 30277 remains dependent on v8 gate 30125.
+
+### 2026-11-29 · Completed duration result
+
+Retry 30277 finished 19,488 additional updates and 38,440,752 draws in 1,478.72 seconds (24.65 minutes), reaching 36 passes and 29,232 updates including its signed stock parent. Warm wall averaged 74.06 ms/update and sampled process GPU busy was 90.19%. Peak Torch reserve was 11.16 GiB and host anon 2.76 GiB. Each continued pass covered all 1,601,698 scans. Held job 30278 and paired reducer 30281 succeeded. Their locked W1 scope used all 327,674 native instance scores and exactly 54,815,613 matching edges with zero overflow.
+
+| Held scope | Stock MRR@25 | A MRR@25 | Paired A minus stock [95%] |
+| --- | ---: | ---: | ---: |
+| W1 same-formula, 1,181 | .45740 | .44484 | −.01256 [−.02495,+.00009] |
+| H1 K128, 154 | .21624 | .19073 | −.02551 [−.05906,+.00576] |
+| H1 competitive same-formula, 126 | .26429 | .23390 | −.03039 [−.07255,+.00762] |
+| NP500 K128, 500 | .59651 | .58954 | −.00697 [−.02425,+.01036] |
+| NP500 competitive same-formula, 475 | .61737 | .61004 | −.00734 [−.02541,+.01080] |
+
+A passes NP500 SwapGuard at .09495 permutation MRR, both native and frozen-tail, and median Spearman .23791 versus stock .09589/.20140. It misses the user W1 gate. Relative to the .474 forecast, same-corpus continuation was .02916 lower than expected. The read covers terminal-cosine-floor continuation after an EMA/optimizer restart. It gives no fresh 36-pass cosine or width estimate. B and C did not run, so the joint saturation gate stays unresolved. Keep stock as the serving control. [Fit receipt](../../data/tmp/forward_scaling_sweep_20261128/a-fit-drained/result.json) · [Paired held receipt](../../data/tmp/forward_scaling_sweep_20261128/a-paired.json)
