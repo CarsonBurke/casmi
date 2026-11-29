@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ideate-order
 arm: writer-restore-permutation
-status: planned
-result: unknown
+status: completed
+result: 'Actual NP500 wrong lane remained .00000 on 500 owners after 3 restoration actions. Re-keyed permutation gave no discrimination evidence.'
 ---
 
 ## 2026-11-28: writer-restore-permutation (ideate-order)
