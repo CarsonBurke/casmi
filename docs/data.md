@@ -5588,3 +5588,10 @@ prefix, with class-wise clustered intervals (<18 KiB).
 native W1 and issued H1/NP500 exact same-formula finalists. They retain the
 coverage-aware chooser, pairwise error matrices, family-held scalar temperatures
 and paired MRR by acquisition count and class (<1 MiB). [Consumer](experiments/2026-11-28_ideate-system_joint-likelihood-finalists.md)
+
+`joint_reliability.py` and `joint-reliability.json` under
+`data/tmp/ideate_system_20261128/` replay the signed seven-expert finalists with
+a family-held CPU listwise combiner and its fixed 2:1 override. The receipt binds
+the preceding oracle and records per-panel unsupported strata, effects and
+fitted coefficients (<30 KiB).
+[Consumer](experiments/2026-11-28_ideate-system_joint-likelihood-reliability.md)
