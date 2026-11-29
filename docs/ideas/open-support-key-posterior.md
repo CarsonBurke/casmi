@@ -52,3 +52,9 @@ Failure locus: inputs
 For W1 C1/C2 top-five losses, one or more higher rival has copy-closed independent reference coverage for .02326 weighted oracle gain. Requiring coverage of every higher rival leaves .01076, and requiring one sole rank-two blocker leaves .00701. Independent presence does not imply query acquisition compatibility. [One-sided bound](../experiments/2026-11-28_ideate-system_one-sided-reference.md)
 
 Failure locus: data
+
+### 2026-11-28: Partial movement past referenced and wrong-formula rivals
+
+Exact rank movement past only the eligible keys gives .01460 weighted W1 C1/C2 headroom, with .00024 from interaction and a broad interval. The oracle assumes all independent references can disprove their rivals. [Partial comparison](../experiments/2026-11-28_ideate-system_partial-veto-composition.md)
+
+Failure locus: inputs

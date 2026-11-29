@@ -5315,3 +5315,7 @@ bounds. The receipt binds the released paired output digest.
 higher rival and copy-closed reference coverage tapes by exact key.
 The result is family-resampled top-five regret stratified by which
 higher rivals have measured evidence. [One-sided reference test](experiments/2026-11-28_ideate-system_one-sided-reference.md)
+
+`partial_veto.py` and `partial_veto.json` use the same signed reference
+and rival inputs to record partial exact-rank movement past individually
+covered blockers. [Partial-veto composition](experiments/2026-11-28_ideate-system_partial-veto-composition.md)
