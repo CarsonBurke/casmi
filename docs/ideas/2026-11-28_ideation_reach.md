@@ -92,3 +92,38 @@ so its result will speak to generation under that joint perturbation. Conditiona
 graph localization still requires scoring identical same-formula candidates under
 matched foreign acquisitions and a fragment-label control.
 [Fixed-shelf read](../experiments/2026-11-28_np-denovo_prior-dose.md#2026-11-28--fixed-shelf-localization-read)
+
+## Continuous ideation · First cycle
+
+Four hypotheses from the failed anchor, edit and fixed-shelf reads:
+
+1. **Allocate draws by graph topology.** A formula has a total degree of unsaturation, while
+   cycle count and the multiple bonds can vary. Writer draws may spend many keys in the same
+   topology. Decide using ring-count coverage conditional on the exact formula and a formula-only
+   NP prior. A missing ring class measures an opportunity to generate that class.
+2. **Use carrier changes as observations.** The relative m/z of ions across protonated and
+   sodiated acquisitions says where the carrier stays. This could constrain fragments without
+   requiring an exact library anchor. First count independent residual bags with usable carrier
+   contrasts, then measure peak pairing against matched foreign acquisitions.
+3. **Infer a shared scaffold among unknowns.** A set of related unlabelled queries could jointly
+   identify a scaffold even if none has been decoded correctly. This differs from propagating
+   an issued answer. Test whether blind same-series spectral edges survive on both-missing
+   bags and validate shared cores and reaction deltas only after the edge freeze.
+4. **Treat persistent unexplained peaks as evidence.** A subformula-compatible ion outside a
+   truth's cut grammar may be a repeatable rearrangement signature. Deduplicate across
+   libraries and compare recurrence in compatible acquisitions against shifted-mass
+   controls. Recurrent ions can support soft subgraphs when a library lacks the exact core.
+
+Select topology allocation first at a subjective .02 upside × 20% conditional probability,
+with one projected formula/key join and linear SMILES text scans. The other ideas require
+checks on physical acquisition or cross-query support even to estimate their scope.
+
+**Cycle 1 result.** The truth ring count is already represented on 144/152 well-filled z_np
+V5 misses, versus 117/121 far-donor W1 misses. The K48 z_np shelf has only eight
+correctly formulated misses without its ring class. The earlier 30% prediction was too
+optimistic. The prediction of a Writer modal advantage was conservative (+40.16 pp
+over the formula-only NP mode on the common 127 queries), and the W1 direction held.
+At perfect ranking the eight missing classes would add +.0078–.0106 on the board.
+Reduce the probability of +.01 from standalone ring quotas to below 5%. The failure
+locus is the coarse objective. Finer topology within a common ring count remains open.
+[Cycle 1 measurement](../experiments/2026-11-28_ideate-reach_formula-topology.md)
