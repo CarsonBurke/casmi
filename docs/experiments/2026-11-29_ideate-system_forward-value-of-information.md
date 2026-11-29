@@ -1,0 +1,18 @@
+---
+date: 2026-11-29
+line: ideate-system
+arm: forward-value-of-information
+status: running
+result: unknown
+topics: forward-model, kaggle-serving, speed, eval-protocol
+---
+
+## 2026-11-29 · Prediction before the allocation replay
+
+The [half-work stock margin policy](2026-11-29_ideate-system_forward-margin-serve.md) retains .8715 of the locked W1 and .7375 of the whole NP500 K128 uplift. The [official guard](2026-11-29_ideate-system_forward-margin-swapguard.md) passes at .09741 and .22141. This test uses parent signals available before new Forward work, across whole native shelves, with full archive panels as denominators. On W1 take the family-held control from each signed v2 Stage-2 lane. On NP500 take the archived v7-fix native Stage-2 score and shortlist mask. Rank query uncertainty by small top-two score gap, normalized Shannon entropy of the parent softmax (T=1), or entropy of the archived family-held C1/C2/C3 probabilities. Evaluate the class proxy wherever its tape or exact frozen inputs exist. Use no owner truth, class labels or teacher values to choose queries or native candidate positions. Break ties by qid for owners and ik14 for native candidate rows.
+
+Sweep 50,100,200,400 owners and 16,32,64 native parent rows. Apply the mean LL only when the exact drawing, formula and ordered acquisition match the signed archive, leaving stock-v4 LL elsewhere. Charge all selected native rows, including those without archive overlap. Estimate T4 seconds from archived heavy-fixture physical term counts and measured inference wall, with the fast 16-query per-row rate as a separate optimistic sensitivity. Price four additional model passes relative to paid stock and five passes if all selected Forward-v4 work is incremental. Report retained ensemble gain, signed cost difference and marginal score-only RR per T4 second against the half-work baseline. Preserve the archived W1 truth-formula constraint and report actual row overlap. Any gain is a frozen Forward-order diagnostic. A policy-specific v7-fix issued result requires a downstream replay because its writer and slot-fill can change answers. No wide-C2 sweep, H2, GPU or new production fit.
+
+Predict no native grid cell retains 80% of the locked W1 gain at or below 1,500 T4 seconds on the heavier fixture (P=.85), and no native cell reaches 60% of all-five NP500 uplift (P=.85). Rank outcomes could lose because the top-K boundary partly rescales a shortlist, queried owners differ from those selected by stock uncertainty, or the archived score support omits selected rows. Include a stock-margin/top-stock-K grid on complete archived scores to see how much opportunity survives without that last support gap. Predict no complete-tape stock grid cell clears both 80% W1 and 60% NP500 in the stated W1 budget (P=.65).
+
+Pair-margin distillation alternative: use a small CPU least-squares surrogate anchored to stock. Regress five-member minus stock margin on differences of native stock LL, explained intensity and their interactions with log scan count, between the first and next seven stock candidates. Include every admitted W1 family with equal total weight, freeze a relative .01 ridge penalty, train on four W1 family folds, and predict the fifth. Average the W1 fold student outputs on NP500. The teacher target contains no truth labels and never uses held family scores for a fit. Predict less than 30% of full W1 uplift retained on both panels by this stock-only student (P=.80). A poor student only tests whether the archived stock statistics can compress the teacher. CPU floor is narrow signed projections, one native sort per panel and already-scored group rank reductions. Expect 10–45 CPU-s and .9–1.7 GiB anon with two CPUs and 2.5 GiB cap.
