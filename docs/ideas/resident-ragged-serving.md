@@ -73,3 +73,16 @@ replay and fixed-batch CUDA profiles are queued.
 [Experiment](../experiments/2026-11-28_makefast-eval_f0-resident-attribution.md)
 
 Failure locus: implementation
+
+### 2026-11-28: CUDA measurement with resident F0 inputs
+
+On 21,151 NP500 pairs, padded resident staging took 5.43 s and reduced
+repeated scoring from 11.64 s to 9.90 s. CUDA kernels still took 9.38 s
+with the inputs resident. On a fixed 78-pair batch, ragged likelihood
+took 2.98–3.83 ms compared with 9.99–11.08 ms for the dense version and
+matched scores to 1.43e-6 nat. The independent device matcher reproduced
+all 33,741 edges bit-for-bit. Structure encoding took 78.34–80.62 ms.
+Full-panel device input and timing remain open.
+[Experiment](../experiments/2026-11-28_makefast-eval_f0-resident-attribution.md)
+
+Failure locus: implementation
