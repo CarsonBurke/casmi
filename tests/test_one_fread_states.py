@@ -57,11 +57,11 @@ def test_an_incomplete_state_store_is_never_published(tmp_path):
     assert not any(p.is_dir() for p in tmp_path.iterdir())
 
 
-def test_panel_builder_encodes_unique_drawings_across_scans(tmp_path, monkeypatch):
+def test_panel_builder_keeps_native_packing_across_scans(tmp_path, monkeypatch):
     from test_one_forward import Store
 
     from casmi import cache, cuda_graph, molstore
-    from casmi.one import fdata, fserve
+    from casmi.one import fdata, fread, fserve
 
     store = Store(("CC(=O)O", "CCO"))
     store.root = tmp_path / "mols"
@@ -71,18 +71,40 @@ def test_panel_builder_encodes_unique_drawings_across_scans(tmp_path, monkeypatc
     monkeypatch.setattr(molstore, "MolStore", lambda value: value)
     monkeypatch.setattr(cache, "generation_of", lambda _: "test-generation")
     monkeypatch.setattr(cuda_graph, "compiled", lambda fn, **_: fn)
-    monkeypatch.setattr(fdata, "SHAPES", (fdata.Shape(8, 4, 32, 32, 4, 32),))
+    shape = fdata.Shape(8, 4, 32, 32, 8, 32)
+    monkeypatch.setattr(fdata, "SHAPES", (shape,))
+
+    class Stream:
+        def __init__(self, work, jobs, wire=False):
+            assert work == tmp_path and wire
+            assert len(jobs) == 1 and jobs[0][0] == 0
+            np.testing.assert_array_equal(jobs[0][1], np.arange(5))
+
+        def __iter__(self):
+            assert self.molstore_rows
+            batch = fdata.Batch.empty(shape, wire=True)
+            # Row-major tape positions, but reverse the drawing layout in the wire.
+            batch.v["slot"][:5] = [3, 4, 0, 1, 2]
+            batch.v["spec_row"][:5] = [0, 0, 1, 1, 1]
+            batch.v["frag_valid"][0, :store.frag_off[2] - store.frag_off[1]] = True
+            batch.v["frag_valid"][1, :store.frag_off[1]] = True
+            yield {"bucket": np.array(0), "buf": batch.buf}
+
+    monkeypatch.setattr(fread, "Stream", Stream)
 
     seen = []
 
     class Encoder:
         def states(self, batch):
-            active = batch["element"][:, 0] >= 0
-            seen.append(int(active.sum()))
-            return torch.ones((*batch["frag_valid"].shape, 2), dtype=torch.bfloat16)
+            seen.append(int(batch["frag_valid"].any(-1).sum()))
+            code = torch.arange(shape.rows, dtype=torch.bfloat16)[:, None, None]
+            return code.expand(*batch["frag_valid"].shape, 2)
 
     monkeypatch.setattr(fserve, "load", lambda *_: (Encoder(), 42))
     np.savez(tmp_path / "instances.npz", row=np.array([0, 0, 0, 1, 1]))
+    spectra = tmp_path / "spectra"
+    spectra.mkdir()
+    np.save(spectra / "mz.npy", [42.])
     checkpoint = tmp_path / "model.pt"
     torch.save({"recipe": {"forward": {"d_emit": 2}}}, checkpoint)
     device = torch.device("cpu")
@@ -92,3 +114,9 @@ def test_panel_builder_encodes_unique_drawings_across_scans(tmp_path, monkeypatc
     assert seen == [2]
     np.testing.assert_array_equal(reopened.rows, [0, 1])
     np.testing.assert_array_equal(reopened.offsets, store.frag_off)
+    values = reopened.gather(reopened.rows, shape.frags, device)
+    assert values[0, 0, 0] == 1 and values[1, 0, 0] == 0
+    np.save(spectra / "mz.npy", [43.])
+    changed = fread_states.build_panel(tmp_path, checkpoint, device)
+    assert changed.path != built.path
+    assert seen == [2, 2]

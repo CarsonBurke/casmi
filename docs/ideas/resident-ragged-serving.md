@@ -149,3 +149,15 @@ error. The numerical boundary needs qualification.
 [Experiment](../experiments/2026-11-28_makefast-eval_f0-resident-attribution.md)
 
 Failure locus: implementation
+
+### 2026-11-28: Bind fragment states to the native wire layout
+
+In three completed NP500 buckets, the split encoder gave the
+same kept states as a tap on the joint scorer on identical wire
+batches. States in the independently packed table differed by
+as much as .03125 in two buckets. The builder now uses the
+native wire batches and binds their candidate and spectrum
+files. Whole-panel parity and speed are pending job 29762.
+[Experiment](../experiments/2026-11-28_makefast-eval_f0-resident-attribution.md)
+
+Failure locus: implementation

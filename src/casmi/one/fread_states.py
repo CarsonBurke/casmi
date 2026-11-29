@@ -7,6 +7,7 @@ import importlib
 import json
 import os
 from collections.abc import Callable, Iterable
+from contextlib import nullcontext
 from dataclasses import astuple
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -27,7 +28,8 @@ FORMAT = 1
 def runtime_binding(checkpoint: Path, store_generation: str, device: torch.device, *,
                     precision: str, encoder: str) -> dict:
     """Describe the model, record generation, batch ABI and numeric runtime."""
-    sources = (*f0_runtime.MODEL_MODULES, "casmi.one.fread_runtime")
+    sources = (*f0_runtime.MODEL_MODULES, "casmi.cuda_graph", "casmi.device",
+               "casmi.e2s.kpack", "casmi.one.fread", "casmi.one.fread_runtime", "casmi.one.fserve")
     props = torch.cuda.get_device_properties(device) if device.type == "cuda" else None
     return {
         "checkpoint": receipt.file_digest(checkpoint), "molstore_generation": store_generation,
@@ -42,6 +44,23 @@ def runtime_binding(checkpoint: Path, store_generation: str, device: torch.devic
         "bf16_reduction": torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction,
         "fp16_reduction": torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction,
     }
+
+
+def _panel_binding(work: Path, checkpoint: Path, generation: str, device: torch.device,
+                   dtype: torch.dtype) -> dict:
+    # The encoder is drawing-only, but its arithmetic depends on native packing.
+    return runtime_binding(checkpoint, generation, device, precision=str(dtype).removeprefix("torch."),
+                           encoder=receipt.file_digest(Path(__file__))["sha256"]) | {
+        "instances": receipt.file_digest(work / "instances.npz"),
+        "spectra": {path.name: receipt.file_digest(path) for path in (work / "spectra").glob("*.npy")},
+    }
+
+
+def _drawings(host: dict, instances: np.ndarray, rows: int) -> np.ndarray:
+    live = host["slot"] >= 0
+    drawings = np.full(rows, -1, dtype=np.int64)
+    drawings[host["spec_row"][live]] = instances[host["slot"][live]]
+    return drawings
 
 
 def _spec(binding: dict, rows: np.ndarray, counts: np.ndarray, width: int, precision: str) -> dict:
@@ -219,13 +238,14 @@ def prepare(root: Path, binding: dict, rows: np.ndarray, counts: np.ndarray, wid
 
 @torch.no_grad()
 def build_panel(work: Path, checkpoint: Path, device: torch.device, *, root: Path | None = None) -> StateStore:
-    """Encode the distinct supported drawings of an fserve-prepared panel."""
+    """Encode an fserve panel using its native wire batches, once per drawing."""
     from casmi.cache import generation_of
     from casmi.cuda_graph import compiled
     from casmi.device import amp_dtype
     from casmi.molstore import MolStore, mol_cache
     from casmi.one import fread, fserve
-    from casmi.one.fread_runtime import SortedRecords, instance_arrays
+    from casmi.one.forward import ForwardConfig
+    from casmi.one.fread_runtime import instance_arrays
 
     torch.set_float32_matmul_precision("high")
     store = MolStore(mol_cache())
@@ -236,44 +256,42 @@ def build_panel(work: Path, checkpoint: Path, device: torch.device, *, root: Pat
     rows = np.unique(instances)
     if not len(rows):
         raise ValueError("F0 panel has no supported drawings")
-    jobs = fread.chunks(rows, store.atom_off)
-    if sum(len(idx) for _, idx in jobs) != len(rows):
+    jobs = fread.chunks(instances, store.atom_off)
+    if sum(len(idx) for _, idx in jobs) != len(instances):
         raise ValueError("F0 panel has a drawing outside the native atom buckets")
     counts = np.empty(len(rows), dtype=np.int64)
     for bucket, ix in jobs:
-        selected = rows[ix]
-        counts[ix] = np.minimum(store.frag_off[selected + 1] - store.frag_off[selected], fdata.SHAPES[bucket].frags)
-    dtype = amp_dtype(device)
+        selected = np.unique(instances[ix])
+        counts[np.searchsorted(rows, selected)] = np.minimum(
+            store.frag_off[selected + 1] - store.frag_off[selected], fdata.SHAPES[bucket].frags)
+    with torch.cuda.device(device) if device.type == "cuda" else nullcontext():
+        dtype = amp_dtype(device)
+    if device.type == "cuda" and dtype != torch.bfloat16:
+        raise ValueError("F0 state caching requires the native BF16 wire reader")
     precision = str(dtype).removeprefix("torch.")
-    binding = runtime_binding(checkpoint, generation, device, precision=precision,
-                              encoder=receipt.file_digest(Path(__file__))["sha256"])
+    binding = _panel_binding(work, checkpoint, generation, device, dtype)
     saved = torch.load(checkpoint, mmap=True, map_location="cpu", weights_only=True)
-    from casmi.one.forward import ForwardConfig
-
     width = ForwardConfig(**saved["recipe"]["forward"]).d_emit
     del saved
-    sorted_records = SortedRecords(store)
 
     def batches():
         model, _ = fserve.load(checkpoint, device)
-
-        def encode(batch):
-            return model.states(fdata.on_device(batch))
-
-        functions = {k: compiled(encode, variants=1, fullgraph=True) for k in {k for k, _ in jobs}}
-        for bucket, index in jobs:
+        functions = {k: compiled(model.states, variants=1, fullgraph=True) for k in {k for k, _ in jobs}}
+        stream = fread.Stream(work, jobs, wire=True)
+        stream.molstore_rows = True
+        for batch in stream:
+            bucket = int(batch["bucket"])
             shape = fdata.SHAPES[bucket]
-            batch = fdata.Batch.empty(shape, wire=True)
-            actual = rows[index]
-            ids = np.full(shape.rows, -1, dtype=np.int64)
-            for entry, count in zip(actual, counts[index], strict=True):
-                record = fdata.record(sorted_records, int(entry), shape.frags)
-                if record is None or len(record.lo) != count or not batch.add(int(entry), record, []):
-                    raise ValueError("F0 drawing projection differs from the state plan")
-            ids[:len(actual)] = actual
-            buf = torch.from_numpy(batch.buf).to(device)
+            wire = fdata.wire_of(shape)
+            host = wire.views(batch["buf"])
+            ids = _drawings(host, instances, shape.rows)
+            live = ids >= 0
+            if not np.array_equal(host["frag_valid"][live].sum(-1), counts[np.searchsorted(rows, ids[live])]):
+                raise ValueError("F0 drawing projection differs from the state plan")
+            buf = torch.from_numpy(batch["buf"]).to(device)
+            packed = fdata.on_device(wire.views(buf))
             with torch.autocast(device.type, dtype=dtype, cache_enabled=False):
-                states = functions[bucket](fdata.wire_of(shape).views(buf))
+                states = functions[bucket](packed)
             yield ids, states
         if generation_of(store.root) != generation:
             raise ValueError("the MolStore generation changed during F0 encoding")
@@ -298,9 +316,13 @@ def read_panel(work: Path, checkpoint: Path, state_path: Path, device: torch.dev
     torch.set_float32_matmul_precision("high")
     mols = MolStore(mol_cache())
     generation = generation_of(mols.root)
-    dtype = amp_dtype(device)
-    binding = runtime_binding(checkpoint, generation, device, precision=str(dtype).removeprefix("torch."),
-                              encoder=receipt.file_digest(Path(__file__))["sha256"])
+    with torch.cuda.device(device):
+        dtype = amp_dtype(device)
+    if dtype != torch.bfloat16:
+        raise ValueError("F0 state caching requires the native BF16 wire reader")
+    if generation is None:
+        raise ValueError("F0 state reading needs a committed MolStore")
+    binding = _panel_binding(work, checkpoint, generation, device, dtype)
     store = StateStore(state_path, binding)
     states = store.stage(device) if resident else None
     (rows,) = instance_arrays(work / "instances.npz", "row")
@@ -322,10 +344,7 @@ def read_panel(work: Path, checkpoint: Path, state_path: Path, device: torch.dev
         wire = fdata.wire_of(shape)
         buf = batch["buf"]
         host = wire.views(buf.numpy())
-        slots = host["slot"]
-        valid = slots >= 0
-        drawings = np.full(shape.rows, -1, dtype=np.int64)
-        drawings[host["spec_row"][valid]] = rows[slots[valid]]
+        drawings = _drawings(host, rows, shape.rows)
         counts = host["frag_valid"].sum(-1)
         if states is not None:
             cached = store.descriptor(drawings, shape.frags, device, counts=counts)
@@ -336,4 +355,5 @@ def read_panel(work: Path, checkpoint: Path, state_path: Path, device: torch.dev
             return functions[k](device_wire, cached), device_wire["slot"]
 
     loader = batch_loader(stream, workers, optimized=True)
-    return fread.score_batches(loader, len(rows), device, plain=read_batch)
+    with torch.cuda.device(device):
+        return fread.score_batches(loader, len(rows), device, plain=read_batch)

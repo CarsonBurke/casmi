@@ -549,3 +549,55 @@ a 1.5 GiB floor. Use two CPUs, 4.5 GiB host, 4.8 GiB device and
 
 [Full panel state receipt](../../data/tmp/makefast_eval_20261128/f0-state-cache-panel.json) ·
 [State-split comparison driver](../../data/tmp/makefast_eval_20261128/check_f0_state_split.py).
+
+### Keep the native packing when building the state store
+
+29714 completed three buckets before the compile time limit.
+On those native batches, the split encoder and tapped scorer
+returned identical kept fragment states. The old disk store
+differed by up to .03125 in BF16 state values in two buckets,
+while fresh split likelihoods differed from the native joint
+scorer by at most 8.35e-7 nat. The ragged likelihood on the
+tapped states differed by at most 1.08e-6 nat.
+[State split receipt](../../data/tmp/makefast_eval_20261128/f0-state-cache-split.json).
+
+Build on the original native wire batches and bind candidate
+and spectrum digests to the resulting store. Predict zero
+retained BF16 bit differences against an independent tap of
+the joint scorer across all 115 native batches, and maximum
+score error at most 1e-5 nat with equal finite masks across
+all 21,151 pairs. Compare warm native and cached wall in one
+process before running the independent tap. The full unchanged
+likelihood still includes padded work, and the read still
+packs on the host. Keep the compact pair probe retired.
+
+The audit needs one native encoding of each drawing plus the
+usual likelihoods. Allow 30–60 useful GPU-s and 8 CPU-min
+including cold compiles, and 430 s total including I/O. Expect
+3.5 GiB peak anon against a 1.0 GiB floor and 5–6 GiB device
+reserve against a 3 GiB floor. Declare 5.5 GiB host, 7.5 GiB
+device and two CPUs.
+[Native-layout state driver](../../data/tmp/makefast_eval_20261128/profile_f0_panel_native_states.py).
+
+After 29762 passes, time score-only dense and ragged reads on
+the same GPU-resident native tapes and state store. Transfer each
+wire batch once at setup. Keep the original row/scan packing,
+give each bucket enough fragment and formula rows for its
+largest real batch, and capture both likelihoods. Require zero
+capacity overflows, equal finite masks and at most 1e-5 nat
+against the saved native control. Compare against the 0.3 s
+target and report staging and compilation separately.
+
+The 1.62 TFLOP of emission linears have an 8–11 ms ideal
+arithmetic time at 150–200 TFLOP/s. The stored tensors, emission
+and reductions incur memory traffic and the replay still makes
+per-bucket static buffer copies. Predict 10–25 useful GPU-s
+including compiles and interleaved repetitions, with about
+1.37 GiB wire and 1.97 GiB state payloads. Expect 6–8 GiB
+device reserve and 3.5 GiB host anon against those device
+payloads and a 1.0 GiB host floor. Allow 250 s including eight
+bucket compilations, declare 5.5 GiB host, 9 GiB device,
+and request two CPUs.
+[Device-resident scoring driver](../../data/tmp/makefast_eval_20261128/profile_f0_cached_device_panel.py).
+
+Job 29779 depends on a successful 29762 full-tape parity audit.
