@@ -5357,6 +5357,11 @@ joining current V5/MSG misses. `edit-portfolio-residual.json` records
 candidate digests, the fixed-policy scope and the paired control contrast.
 [Residual edit portfolio](experiments/2026-11-28_ideate-reach_edit-portfolio-residual.md)
 
+`switch_exclusive_ions.py` compares verified one-switch products' ion
+matches against their actual parent and an already-issued sibling edit.
+`switch-exclusive-ions.json` binds the fixed graph and spectral comparisons.
+[Switch-exclusive ions](experiments/2026-11-28_ideate-reach_switch-exclusive-ions.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~0.7 MiB) contains the CPU-only
