@@ -5680,11 +5680,12 @@ and per-candidate cost from archived T4 fixtures (about 2.4 MiB).
 [Consumer](experiments/2026-11-28_ideate-system_forward-ensemble-v81-contract.md)
 
 `v8_forward_ens_live.py` and `forward-ensemble-v2-source.json` under
-`data/tmp/ideate_system_20261128/` bind the label-free served-parent K64
+`data/tmp/ideate_system_20261128/` bind the label-free held-parent K64
 native v2 W1 Forward replay to sealed checkpoint and corpus geometry.
 Its row-ordered likelihood, explained-intensity, stock and K64 mask tapes
 preserve the full slate and leave the three scalar scores null outside K64.
-Lanes 0 and 2 are the registered futility pair. The tapes land in
+The tape manifest binds the signed held-family parent control used to make
+the W1 mask. Lanes 0 and 2 are the registered futility pair. The tapes land in
 `data/tmp/kaggle_v8_composition_20261128/w1-features-fwdens/lane-N/`.
 [Experimental scope](experiments/2026-11-28_ideate-system_forward-ensemble-full-v2.md)
 
