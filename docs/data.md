@@ -5247,6 +5247,11 @@ through the existing cycle-rank text reader. `formula-topology.json` binds the b
 and retains the formula-conditioned support summaries.
 [Ring allocation read](experiments/2026-11-28_ideate-reach_formula-topology.md)
 
+`raw_draw_frontier.py` reads the signed clean z_np token prefixes and projects one exact
+key support census through formula, composition and skeleton filters. `raw-draw-frontier.json`
+retains blinded reserve checks, per-budget exact reach and cost.
+[Frontier census](experiments/2026-11-28_ideate-reach_raw-draw-frontier.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~0.7 MiB) contains the CPU-only

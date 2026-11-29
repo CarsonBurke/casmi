@@ -127,3 +127,26 @@ At perfect ranking the eight missing classes would add +.0078–.0106 on the boa
 Reduce the probability of +.01 from standalone ring quotas to below 5%. The failure
 locus is the coarse objective. Finer topology within a common ring count remains open.
 [Cycle 1 measurement](../experiments/2026-11-28_ideate-reach_formula-topology.md)
+
+**Cycle 2 hypothesis.** Raw draws are nested and issued keys are independently score-capped.
+Protecting useful earlier draws and allocating across graph modes could retain scarce exact
+keys. This interacts with topology diversity because redundancy can hide an already drawn
+mode. The two small-prefix truths absent from the higher-budget shelf motivate measuring
+raw support before prescribing a new generator. Start with a +.01 upside at 10%.
+[Raw draw prediction](../experiments/2026-11-28_ideate-reach_raw-draw-frontier.md)
+
+Three other cycle-2 hypotheses stay provisional. Allocate attempts by measured formula-route
+yield when one route returns mostly duplicates. Favor disagreement between fragment-spelling
+hypotheses within an already represented ring class. Use a chemical subgraph edit to sample
+novel graph arrangements from several nearby Writer draws jointly. The raw census localizes
+where the first two could matter. The third still needs a guarded graph evidence test and
+cannot be justified by close ground-truth distance alone.
+
+**Cycle 2 result.** Exact raw reach is 7 / 9 / 14 / 15 at 64 / 128 / 256 / 512 attempts.
+K48 retains 7 / 9 / 12 / 11. Four truths are recoverable by perfect ordering at the
+largest budget and screening the two earlier-prefix reserves yields no wins. Even if
+all four additions ranked first, the board scenario is +.0039–.0053. Reduce the
+probability of +.01 from this cap change to below 2%. Failure locus is the proposal
+budget and distribution. All registered count and directional forecasts held, while
+the prior opportunity estimate was optimistic about the useful end of the range.
+[Raw reach record](../experiments/2026-11-28_ideate-reach_raw-draw-frontier.md)
