@@ -5461,6 +5461,11 @@ on the prior likelihood tape's reconstructed fixed paths.
 `masked-prior-support.json` retains the controlled probability summary.
 [Native mask replay](experiments/2026-11-28_ideate-reach_masked-prior-support.md)
 
+`far_loss_attribution.py` combines the verified np-denovo raw exact count
+with the actual prompt budgets and validates the exact formula of the three
+sampled far keys. `far-loss-attribution.json` retains the stage counts.
+[Far loss attribution](experiments/2026-11-28_ideate-reach_far-loss-attribution.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~1.5 MiB) contains the CPU-only

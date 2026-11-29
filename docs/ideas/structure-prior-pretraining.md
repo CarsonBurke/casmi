@@ -68,3 +68,15 @@ recall during free-running decode still need the signed draw read.
 Failure locus: objective for standalone probability renormalization
 
 [Native mask replay](../experiments/2026-11-28_ideate-reach_masked-prior-support.md)
+
+### 2026-11-28: Attribute losses on the 109 certified-far baseline misses
+
+Nine are missing the true formula prompt, 97 receive it without an
+exact sampled key, and three exact same-formula keys disappear
+before K48. The CPU read isolates graph proposal supply as the
+largest measured failure on the clean Writer tape. Raw support for
+the plateau-qualified spectral treatment is still unmeasured.
+
+Failure locus: inputs for ordering or formula-only levers
+
+[Far loss attribution](../experiments/2026-11-28_ideate-reach_far-loss-attribution.md)
