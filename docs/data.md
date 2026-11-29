@@ -5203,7 +5203,10 @@ The optional `casmi.one.fread_states.build_panel` builder writes
 complete directory contains sorted MolStore drawing IDs, capped
 fragment offsets and compact state values, with source, runtime,
 checkpoint and file digests in its manifest. States use the
-encoder's native precision. The signed NP500 21,151-pair tape
+encoder's native precision and panel wire layout. Candidate and
+spectrum digests bind that layout because a different packing
+can change BF16 encoder outputs. A panel must place each
+drawing in one wire batch. The signed NP500 21,151-pair tape
 needs 2.115 GB for 8,238 drawings. The `read_panel` consumer
 reopens the matching state table for the native F0 likelihood.
 The staged reader requires the table to fit on the device.
