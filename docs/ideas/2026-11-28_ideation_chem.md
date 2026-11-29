@@ -222,3 +222,32 @@ charge-localization bet to **1%** at +.02 for the tested
 chemistry route. The three rounds correctly anticipated small
 coverage but were too optimistic about directional signal on
 W1. [Iminium assay](../experiments/2026-11-28_ideate-chem_iminium-partition.md)
+
+## Fourth pass · Does a shared mass-error offset reveal hidden products?
+
+Unlike a class motif, a single within-scan calibration applies
+across scaffolds. Fit no parameters to outcomes. On shared
+candidate ion masses, use one half of the signed mass errors
+to predict the other half. Apply the offset only to held
+products, with an equal-scale uncorrected kernel and the reverse
+shift as controls. The earlier carbon-isotope audit had
+4,251 jointly assigned NP products with identical carbon count.
+In that setting, estimating an M+1 transfer ratio more
+precisely would leave the same-formula candidates tied.
+[Carbon-isotope comparison](../experiments/2026-11-20_legacy_c2-attribution-and-the-value-of-naturally-written-candidates.md)
+
+Coherent shifts reach **464/1,178** W1 physical pairs, well above
+the preflight 15% prediction. Qualified median held-anchor error
+is 3.24 → .90 ppm. Once applied to non-anchor evidence, W1
+direction changes −.00085 [−.00651,+.00438]. NP500 signed
+difference on the 22 jointly qualified owners is .000
+[−.261,+.273]. The reverse shift shows greater apparent benefit
+than the physically signed adjustment. Across the native losses
+the real correction moves one W1 and one H1 pair against truth,
+with zero switches for truth on all three panels. Perfectly
+converting W1 shift-eligible losses offers +.02068–.02331 after
+absence sensitivity. The measured direction has none of that
+rescue power. Probability of +.02 for the tested comparator is
+**<1%**. The useful epistemic split is between observing a
+physical calibration nuisance and showing that modelling it
+helps assign the distinguishing bond. [Mass-error assay](../experiments/2026-11-28_ideate-chem_mass-error-coherence.md)

@@ -45,6 +45,12 @@ The only labels are the signed keys on the diagnostic panels and
 existing clean z_np K48 miss labels.
 [Charge-partition assay](experiments/2026-11-28_ideate-chem_iminium-partition.md)
 
+`mass_error.py` adds `mass-error-pairs.parquet` (2,256 pair views),
+`mass-error-audit.json` and `mass-error-summary.log`, built by
+`mass_error_summary.py`. The artifact uses existing cached formula mass
+arrays and raw signed scans, plus a split common-ion anchor check.
+[Mass-error assay](experiments/2026-11-28_ideate-chem_mass-error-coherence.md)
+
 ## Wide-slate serving qualification
 
 `data/tmp/kaggle_v8_20261128/runtime/` holds the keyed fixed-slate H1
