@@ -3,7 +3,7 @@ date: 2026-11-28
 line: makefast-eval
 arm: c2-identity
 status: completed
-result: "On 739 fixed W1 C3 owners the bridge cut assay wall 955 to 472 s; issued tapes were byte-equal. F0 had zero strict within-query inversions, one tie merger at depth 435, and 487 deltas above the proposed 1.43e-6 nat bound, with a 3.81e-6 nat maximum."
+result: "On 739 fixed W1 C3 owners the warm bridge cut the first assay wall from 955 to 472 s. Issued tapes were byte-identical across three replays, and F0 drift had a 3.81e-6 nat maximum in both bridged and control comparisons. Kaggle v8 adopted the bridge with a 1e-5 nat F0 tolerance."
 topics: speed, metric-key, kaggle-serving
 ---
 
@@ -221,3 +221,26 @@ Absolute differences against the archived full-panel scores reached
 
 [Repeatability receipt](../../data/tmp/makefast_eval_20261128/w1-f0-repeat-q8/trace-result.json) ·
 [Frozen CUDA trace](../../data/tmp/makefast_eval_20261128/w1-f0-repeat-q8/torch-profiler.json).
+
+### 2026-11-28 — Release adoption
+
+Kaggle v8 adopted the bridge for W1 comparator lanes 1–6 in
+`b9f68d95`, with the bridge receipt in each lane manifest. Lane 0
+is the unbridged control. The release gate requires byte-equal served
+artifacts, equal F0 finite masks and a maximum absolute F0 delta of
+1e-5 nat. The repeated bridge run 29529 used bridge source
+`44ceb09a` and recorded 82,616 warm hits, zero misses and 4.28 s
+of bridge keying. Both issued tape digests match control. F0
+changed on 9,889 rows between the two bridged replays, versus
+9,829 and 9,916 rows for the two control comparisons. Each
+comparison had a 3.8147e-6 nat maximum. The repeat under the
+same bridge and the fixed-batch witness establish the scale of
+native F0 run-to-run variation.
+
+The 4.28 s measurement covers bridge keying. Second-replay writer
+wall was 707.12 s. Release adoption establishes the parity gate
+with the stated F0 tolerance. The 500-owner wall and reader
+throughput targets require their own measurements.
+
+[Current-source assay receipt](../../data/tmp/kaggle_v8_composition_20261128/w1-oof-c3-bridge-r2/scores/scores.json) ·
+[Repeated-run audit](../../data/tmp/makefast_eval_20261128/w1-f0-order-gate.json).
