@@ -97,6 +97,12 @@ plus exact Forward-v4 and provenance fields. `carrier-products.log`
 holds the paired reduction.
 [Carrier product assay](experiments/2026-11-28_ideate-chem_paired-carrier-products.md)
 
+`archived_comparators.py` joins verified Forward-v4.0 parent
+archives to 545 frozen chemistry loss pairs. The compact
+`archived-comparator-pairs.parquet` and `archived-comparators.log`
+retain source margins, prior coverage and existing control results.
+[Comparator audit](experiments/2026-11-28_ideate-chem_archived-comparators.md)
+
 ## Wide-slate serving qualification
 
 `data/tmp/kaggle_v8_20261128/runtime/` holds the keyed fixed-slate H1

@@ -419,3 +419,20 @@ of nine binary forecasts on the more probable side and
 mean Brier .144. The largest error was optimism about a
 methyl-ether direction that had almost no acquisition support.
 [Carrier product assay](../experiments/2026-11-28_ideate-chem_paired-carrier-products.md)
+
+## Thirteenth pass · Expand the exact Forward-v4.0 comparator
+
+Signed parent tapes with literal drawing and acquisition
+witnesses cover **255/349 W1** and **55/118 NP500** native
+losses, up from 73 and one. H1 stays at **54/78**. All 128
+shared Forward-v4.0 margins agree in direction with the
+original comparator. NP500 still has synonym data on only
+one exact pair. The expanded W1 tape contains **one** native
+truth vote among **100** losses adverse to both forward and
+synonym evidence. A diol dehydration direction beats a
+same-formula lactone despite both margins favoring the
+lactone. Its single acquisition has no eligible wrong bag.
+Perfect promotion of this case is worth **+.00053** gross.
+The expanded archive supports the current ranking and no
+static-rule integration.
+[Comparator audit](../experiments/2026-11-28_ideate-chem_archived-comparators.md)
