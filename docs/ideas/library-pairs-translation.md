@@ -84,3 +84,15 @@ gate, Arm C retired production staging before fitting. The result
 is about Arm B's cross-encoder and training recipe. Analog-delta
 transfer on those pools remains unmeasured.
 [Near-first record](../experiments/2026-11-28_specworld_analog-delta-near-first.md).
+
+### 2026-11-28: Standalone closeout and residual handoff
+
+Failure locus: training-signal. The original listwise fit transferred
+poorly from the short reserve (.522) to W1 (.161 versus Forward-v4
+.457). The roster probe implicated rival composition, and the shared
+near-first refit gave no reason to launch a standalone successor.
+Physical shift direction was detectable on both truths and rivals, with
+no resolved exact-key advantage (+.00333 [−.00132, +.00812]). Arm A was
+offered this signed evidence as an input to its frozen Forward-v4
+residual. The incremental value of that input remains unmeasured.
+[Near-first record](../experiments/2026-11-28_specworld_analog-delta-near-first.md).

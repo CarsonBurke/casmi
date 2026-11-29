@@ -376,3 +376,20 @@ fit had already skipped on failed prerequisites. The signed candidate
 tapes and the staging improvements remain available. There is no Arm C
 near-first MRR, confidence calibration, or SwapGuard result. This
 decision leaves the analog-delta hypothesis untested on the new pools.
+
+### 2026-11-28 — Standalone closeout and residual handoff
+
+Arm B's second epoch widened the full-panel gap, with W1 .210 and a
+paired delta of −.248 [−.268, −.226] versus Forward-v4. The lead closed
+the standalone Arm C path. The original Arm C fit also showed a transfer
+gap (.522 on the short reserve and .161 on W1 against .457 Forward-v4).
+
+Offered Arm A the existing signed donor/edit geometry and peak response
+as an optional input to its frozen Forward-v4 residual. The proposed
+input is the intensity-weighted contrast between projected and mirrored
+peak matches, centred on fixed independent same-condition null scans.
+It is zero where there is no support. Coverage and provenance stay in
+the diagnostics. The observed truth-minus-rival direction contrast was
++.00333 [−.00132, +.00812]. This was a directional assay, and incremental
+lift over Forward-v4 remains unmeasured. The handoff proposes no new
+standalone checkpoint or fit.
