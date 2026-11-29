@@ -5826,6 +5826,19 @@ The adjacent Python reducer reads the existing candidate/score tapes and
 produces no new shelf or fit checkpoint.
 [Allocation record](experiments/2026-11-29_ideate-system_forward-value-of-information.md)
 
+### Copy-closed catalogue coverage
+
+`data/tmp/absent_coverage_20261129/` retains about 11 MB of CPU-only coverage
+evidence. The native and source manifests bind the signed V4 training and
+copy veto, corrected corpus keys, processed-copy registry, primary database
+and allowed source releases. The roster has 21,297 instrument-key rows.
+The 1,408 PubChem-absent rows carry independent scan roots, family status
+and per-source exact-key and same-formula results. The exceptional primary
+rows and deduplicated formula tapes permit same-formula replay. Builders
+`scripts.absent_coverage.audit`, `scripts.absent_coverage.catalogues` and
+`scripts.absent_coverage.report`. Consumer is the local catalogue admission
+and board pricing decision. [Record](experiments/2026-11-29_absent-coverage_local-catalogues.md)
+
 ### Held reciprocal Forward score tape
 
 `data/tmp/ideate_system_20261128/forward-reciprocal-held/` retains
