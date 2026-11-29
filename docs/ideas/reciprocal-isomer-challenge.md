@@ -1,0 +1,22 @@
+---
+idea: reciprocal-isomer-challenge
+title: Measure reciprocal isomer discrimination at the served decision
+status: open
+since: 2026-11-28
+pitch: Measure both candidates in identical randomized acquisition blocks and reciprocate the query identity to isolate the evidence needed to change the incumbent answer.
+topics: eval-protocol, library-matching, forward-model
+---
+
+# Measure reciprocal isomer discrimination at the served decision
+
+## Claim
+
+Acquire both sides of real incumbent isomer decisions under the same physical protocol. Alternate which structure is the query and compare the same candidates on both spectra. A fixed molecular preference cancels in this reciprocal contrast. Independent acquisitions and true-first controls quantify when added spectral evidence improves ranking, which mistakes persist with a matched reference, and which require more information than the competition supplies. Train and evaluate a verifier on the exact net change in metric-key order, with hard peers and the full deployed denominator.
+
+## Attempts
+
+### 2026-11-28: Size a blinded acquisition challenge on an archived loss distribution
+
+At a hypothetical 60% full rescue and 2% wrong-promotion rate, price a +.01 lower-bound test at 72 error pairs and 138 correct-first controls under an optimistic sampling model. A +.02 claim is underpowered through 240+240. The W1 scope and same-formula, availability and acquisition constraints motivate another independent cohort. [Prospective assay and power](../experiments/2026-11-28_ideate-system_reciprocal-challenge-size.md)
+
+Failure locus: budget

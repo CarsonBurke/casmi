@@ -5344,3 +5344,8 @@ covered blockers. [Partial-veto composition](experiments/2026-11-28_ideate-syste
 over the signed clean Writer 64/256/512 prefix archive. The receipt
 documents exact-key support, assigned attempt counts and input digests.
 [Depth allocation test](experiments/2026-11-28_ideate-system_adaptive-prefix-depth.md)
+
+`reciprocal_design.py` and `reciprocal_design.json` price a prospective
+reciprocal-isomer acquisition challenge from the digest-bound W1 rank tape
+and declared hypothetical effects. They hold no new spectra.
+[Assay power and design](experiments/2026-11-28_ideate-system_reciprocal-challenge-size.md)
