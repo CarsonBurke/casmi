@@ -57,3 +57,13 @@ These counts constrain a static override that uses the same features.
 [Record](../experiments/2026-11-28_ideate-order_shelf-audit.md)
 
 Failure locus: inputs
+
+### 2026-11-28: conditional-minus-formula-prior placement check
+
+An exact native-vs-issued winner comparison subtracts the writer's
+formula-only prior before allowing reversion to the native winner.
+It gains +.00921 [−.01186,+.03368] on H1 and loses −.00533
+[−.01202,+.00100] on NP500. The frozen prior subtraction fails
+the transfer gate. [Record](../experiments/2026-11-28_ideate-order_writer-conditional-restoration.md)
+
+Failure locus: inputs

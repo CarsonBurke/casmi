@@ -814,3 +814,44 @@ hit. I place the current blind fallback at 10% for +.01 board
 and an acquisition-specific writer diagnosis at 15%, pending
 a direct conditional-versus-prior check.
 [Cycle 14](../experiments/2026-11-28_ideate-order_writer-placement-regret.md)
+
+## Continuous ideation · cycle 15
+
+1. **Use the writer's conditional evidence to audit its own final
+   winner.** A final placement may largely reflect which structure
+   was common in text/graph training. Compare its spectrum-conditioned
+   q after removing formula-only preference against the same native
+   challenger. Prior 15% for +.01 at the publication boundary.
+2. **Decompose structural confidence into support for different
+   parts of the same predicted structure.** Match two finalist graphs
+   by shared core and measure how much of the writer preference
+   comes from the changed motif. A formula-only score can penalize
+   perfectly sound rare cores. Prior 8% for +.02.
+3. **Distinguish generation probability from model search confidence.**
+   Agreement of multiple wordings can be evidence of a stable
+   generation state or a flexible representation. Disallow duplicating
+   one evidence path before comparing candidate probability.
+   Prior 8% for +.02, conditional on novel exact keys being reached.
+4. **Train future placement on intervention-specific absolute gain.**
+   A finalizer sees whether the earlier ranker is probably wrong
+   and whether the writer can supply a better competing explanation.
+   Budget conflict resolution by expected RR change. Prior 10%
+   for +.02 if a held scorer exposes independent alternative
+   observations. An oracle upper bound does not authorize a fit.
+
+**Read.** Subtracting the formula-only prior yields H1 +.00921
+[−.01186,+.03368] and NP500 −.00533 [−.01202,+.00100] on 55/56
+and 73/74 exact final winner conflicts. H1 confidence protection
+is still the stronger local effect. The frozen PMI fallback
+fails both the H1 target and NP500 guard. I lower the publication
+PMI diagnosis from 15% to 5% for +.01. Better conditioned writer
+evidence remains open.
+[Cycle 15](../experiments/2026-11-28_ideate-order_writer-conditional-restoration.md)
+
+**Calibration after fifteen cycles.** 24 of 32 proxy forecasts
+hit (75%), mean stated confidence .702, Brier .195. Eligibility and
+physical direction forecasts have recently been more conservative
+than their observed frequencies. Transfer safety was too optimistic
+on the writer restoration. The pairs share archives, so these are
+calibration diagnostics over explicit questions, not 32 independent
+board experiments.
