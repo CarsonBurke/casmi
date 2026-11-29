@@ -65,3 +65,15 @@ receipt still needs the exact key for each drawing.
 [Experiment](../experiments/2026-11-28_makefast-eval_znp-key-routes.md)
 
 Failure locus: implementation
+
+### 2026-11-28: Stereo-retaining issuer stage profile
+
+The frozen issuer spent 97.70% of exact-key CPU time in
+tautomer canonicalisation on 10,000 sampled W1 C3 drawings.
+All keys reproduced at 14.52 CPU-ms each. Direct parent
+InChI changed 405 keys. The warm issuer passes the fixed-panel
+component gate. Hidden and newly generated misses still pay
+the exact canonicalisation cost.
+[Experiment](../experiments/2026-11-28_makefast-eval_frozen-issuer-keys.md)
+
+Failure locus: implementation
