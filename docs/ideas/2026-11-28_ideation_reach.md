@@ -711,3 +711,45 @@ using the W1 C3 weight. Treat the surviving local edit difficulty as
 a W1 diagnostic. The result does not support hidden absent NP transfer.
 Lower W1 conditional repair P(+.01) below 5%.
 [Clean W1 near overlap](../experiments/2026-11-28_ideate-reach_clean-w1-near-overlap.md)
+
+## Continuous ideation · Eighteenth cycle
+
+1. **Constrain graph partitions with both measured complementary ions.**
+   A known NP scaffold is rarely near enough. An actual paired cleavage
+   cut can supply two connected partial compositions. Explore independent
+   protonated scans without requiring the sparse opposite-polarity pair.
+2. **Coordinate model independence by structure lineage.** A general
+   decoder can learn the same rare scaffold miss as every other Writer.
+   Test whether independently conditioned checkpoint families contribute
+   disjoint raw exact keys even at equal proposal budgets.
+3. **Use a spectrum to choose a partial graph based on mandatory
+   connected formula capacity.** Some candidate fragments jointly require
+   more of a rare element than the precursor contains. Detect combinations
+   that violate inventory before solving exact fragment probabilities.
+4. **Ask whether repeatable losses are shared covariates of a source.**
+   If a background motif repeatedly mimics a valid fragment formula,
+   centering its frequency within a physical acquisition class could
+   restore specificity on otherwise generic neutral-loss graphs.
+
+Select the same-carrier partition test. Compared with the polarity pair
+read, two ions from separate copies and energies should give a broader
+denominator, with fixed-formula rivals holding total mass constant.
+Its P(+.01) starts at 5%, conditional on a later graph proposer.
+
+**Cycle 18 result.** Same-carrier complementary one-cut product ions
+appear for 11 truth drawings and 13 rivals. Four queries have a
+truth-only pair against at least one rival. Paired right-minus-foreign
+accuracy is +.0036 [−.0236,+.0297], and disjoint scan pairs add no
+truth query coverage. The physical cue survives. Its exclusivity and
+coverage fail as a hard-anchor route. Even all 11 at .50 net RR give
++.0054–.0073 board. P(+.01) falls below 2% for this mechanism alone.
+[Same-carrier complement](../experiments/2026-11-28_ideate-reach_same-carrier-complement.md)
+
+**Calibration after 18 cycles.** Five of eight diagnostic forecasts
+passed. The exact sweep left more unresolved graph pairs than forecast.
+The contribution of prior graph closeness to clean Writer success
+reversed sign on W1, with near and far classes from different source
+mixtures. Same-carrier partition availability behaved as forecast.
+Coverage predictions remain better calibrated than claims about which
+cases a given generator will solve or how often a cue selects a specific
+graph. No new mechanism reached the +.01 at P ≥20% escalation gate.

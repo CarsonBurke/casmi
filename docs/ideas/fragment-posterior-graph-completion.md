@@ -62,3 +62,16 @@ signal on W1 isomers and other ways to represent ion-channel evidence open.
 Failure locus: inputs
 
 [Weak-ion locality](../experiments/2026-11-28_ideate-reach_weak-ion-locality.md)
+
+### 2026-11-28: Same-carrier complementary fragment cuts
+
+Protonated scans support a true complementary one-cut pair for 11
+routed residuals and a rival pair for 13. Four have at least one
+truth-only comparison. Right-minus-foreign accuracy is +.0036
+[−.0236,+.0297]. Independently paired scans add zero true query
+coverage. This leaves complementary product observations available
+as optional channel constraints without a hard-anchor justification.
+
+Failure locus: inputs
+
+[Same-carrier complement](../experiments/2026-11-28_ideate-reach_same-carrier-complement.md)
