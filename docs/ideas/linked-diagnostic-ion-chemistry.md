@@ -75,3 +75,15 @@ observable same-acyl positional contrasts on the three
 shelves. [Quinate assay](../experiments/2026-11-28_ideate-chem_quinic-ester-position.md)
 
 Failure locus: data
+
+### 2026-11-28: measured union of the expert interventions
+
+Any already-measured rule votes for truth on three W1 native
+loss pairs and two H1 pairs. Their total perfect W1 promotion
+benefit is +.00130. No native loss receives two distinct
+positive process groups. Frozen Forward-v4 and synonym adverse
+pairs have zero expert wins. A wider data-dependent grammar
+with observable localization remains open.
+[Union comparison](../experiments/2026-11-28_ideate-chem_diagnostic-union.md)
+
+Failure locus: inputs

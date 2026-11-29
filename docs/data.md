@@ -74,6 +74,12 @@ cache and writes `quinate-pairs.parquet` (one scaffold-conditioned
 pair) and `quinate.log` to the diagnostic scratch directory.
 [Quinate assay](experiments/2026-11-28_ideate-chem_quinic-ester-position.md)
 
+`diagnostic_union.py` combines the existing vote tapes over the
+2,256 frozen pair roles. It saves group-vote signs and common
+right/wrong eligibility in `diagnostic-union.parquet`, with class
+sensitivity and paired intervals in `diagnostic-union.log`.
+[Portfolio assay](experiments/2026-11-28_ideate-chem_diagnostic-union.md)
+
 ## Wide-slate serving qualification
 
 `data/tmp/kaggle_v8_20261128/runtime/` holds the keyed fixed-slate H1
