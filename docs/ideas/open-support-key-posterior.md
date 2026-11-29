@@ -58,3 +58,9 @@ Failure locus: data
 Exact rank movement past only the eligible keys gives .01460 weighted W1 C1/C2 headroom, with .00024 from interaction and a broad interval. The oracle assumes all independent references can disprove their rivals. [Partial comparison](../experiments/2026-11-28_ideate-system_partial-veto-composition.md)
 
 Failure locus: inputs
+
+### 2026-11-28: Allocate fixed writer attempts by early distinct valid keys
+
+At equal draw cost, no blind 64-to-512 depth policy beats 12/204 z_np exact truths from uniform 256. Assigning depth with labels gains one, and the apparent early diversity direction reverses across z_np and far W1. [Adaptive depth test](../experiments/2026-11-28_ideate-system_adaptive-prefix-depth.md)
+
+Failure locus: inputs

@@ -5339,3 +5339,8 @@ higher rivals have measured evidence. [One-sided reference test](experiments/202
 `partial_veto.py` and `partial_veto.json` use the same signed reference
 and rival inputs to record partial exact-rank movement past individually
 covered blockers. [Partial-veto composition](experiments/2026-11-28_ideate-system_partial-veto-composition.md)
+
+`adaptive.py` and `adaptive.json` compare fixed-budget owner assignment
+over the signed clean Writer 64/256/512 prefix archive. The receipt
+documents exact-key support, assigned attempt counts and input digests.
+[Depth allocation test](experiments/2026-11-28_ideate-system_adaptive-prefix-depth.md)
