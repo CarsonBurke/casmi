@@ -1,0 +1,229 @@
+# Why the truth loses on the v7-fix shelf
+
+**Keep .518 as the control.** There is enough loss in same-formula ordering
+to move the board by +.02. The archived signals tested here do not earn that
+promotion. The best remaining bet is to make a rival's predicted fragment
+response explain the measurements across acquisitions. Start by asking
+whether this evidence survives a matched two-scan placebo. The static
+Forward-v2 readout and Omni agreement rule already fails.
+
+## Where the rank is lost
+
+| v7-fix control | Owners | Truth reached | Strictly outranked | Rank-one or tied at max | MRR@25 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| W1 disjoint, Stage 2 held folds | 1,713 | 1,274 | 360 | 914 | .59011 plain / .59629 class mix |
+| H1, exact native Stage 2 | 154 | 145 | 80 | 65 | .52724 |
+| NP500 right, blind native Stage 2 | 500 | 482 | 131 | 351 | — |
+| H1, native issued top 25 | 154 | 118 | 58 | 60 | .48523 |
+| NP500 right, native issued top 25 | 500 | 480 | 108 | 372 | .82126 |
+
+W1 Stage 2 uses frozen native weights out of fold and excludes donor-linked
+owners. One historical query has no score tape and stays in the denominator
+as a miss. H1 native is the exact archived pre-C2 shortlist with reproduced
+scores. NP500 native uses the signed shortlist mask and resolves candidates
+that can share the truth key. Its native row reports reach and strict
+outranking. The issued rows use the actual ordered lists and count each
+competition key once. The NP500 .82126 measures the issued answers. The
+earlier .719 estimate in the [served error audit](../experiments/2026-11-28_serve-errors_failure-mode-ranking.md)
+ranks the scored answer table by score and ordinary InChIKey14. This
+difference in estimands is large enough to affect any ordering budget.
+
+| Top rival on a reached loss | W1 (360) | H1 (80) | NP500 (131) |
+| --- | ---: | ---: | ---: |
+| Same formula | 349 | 78 | 118 |
+| Skeletal | 150 | 30 | 49 |
+| Substituent or glycoside position | 75 | 18 | 34 |
+| Same skeleton, distinct metric key | 1 | 0 | 0 |
+| Ring versus acyclic | 8 | 4 | 0 |
+| Other same-formula relation | 115 | 26 | 35 |
+| Different formula | 11 | 2 | 13 |
+
+Positional labels use cached scaffold, substituent and glycoside annotations.
+The same-skeleton pair could be a tautomer-adjacent or bond-order isomer.
+Stereochemical variants and tautomers collapsed by the metric cannot
+outrank their own truth key. Of the 360 W1 misses, 326 have only same-formula
+rivals above the truth and 64 have the truth below rank 25. A top-two swap
+can use only 122 same-formula rank-two opportunities.
+
+**Forward evidence.** On the baseline mistakes, the legacy peak readout
+likes the truth more than the winner in 117/360 W1 and 19/80 H1 cases. Omni
+agrees with it on 53/360 and 7/80 respectively. The v7-fix ensemble serves
+Forward-v2. The separate Forward-v4 comparator favors the truth on 23/73
+exact drawing pairs on W1, 20/56 on H1 and 1/1 on NP500 right. The
+independently signed Forward-v2 fragment assay covers both exact keys on
+87/360, 4/80 and 25/131. Median shared observed-peak weight is
+.512/.412/.459 and the median differential support on W1 and NP500 is zero.
+Only 71/0/0 pairs in those matched subsets meet that assay's clean-pair
+exposure check. Peak support and a whole-shelf ordering delta remain
+different measurements. [Forward assay](../experiments/2026-11-26_frag-physics_equal-support.md)
+
+**Prior direction.** The W1 winner has more PubChem synonyms on 174/360
+and more literature on 137/360. The truth leads on 117 and 72. H1 flips
+the synonym comparison (truth 54, rival 24, tie 2) even while literature
+leans toward the rival (5 vs 31, tie 44). The rival alone has COCONUT/LOTUS
+membership on 92 W1 losses, all C3, 28 H1 losses and six NP500 losses.
+On NP500 the truth alone is curated on 33. The W1 membership effect
+partly measures the design of simulated absence. The [nopop board probe](../experiments/2026-11-24_lead_board-member-advantage-from-nopop.md)
+still loses .016 in a contrast that also changes overlays.
+
+**Acquisition.** W1 reaches the truth on 436/512 queries with no recorded
+CE, 156/227 with one distinct reported CE vector and 682/974 with multiple
+vectors. Of those reached, 167, 50 and 143 lose. Forward-v2 readout and
+Omni jointly favor the truth on 29/167, 6/50 and 18/143 losses. timsTOF
+loses on 92/561 reached W1 owners, Orbitrap 93/319, QTOF 142/318 and mixed
+Orbitrap/QTOF 31/70. H1 is Orbitrap with about 13 scans per query and no CE
+recorded in the serving store. NP500 right is mostly QTOF (430/500) with
+70 timsTOF owners. Missing CE occurs on 320/500 and its native loss count
+is 85/320 versus 46/180 with CE. CE vectors can represent stepped/ramped
+acquisitions. Domain, source, similarity to training and bag size all
+vary across these strata. These are descriptive differences.
+
+## Ranked bets
+
+Weights are C1 .16, C2 .45 and C3 .39. The affected share includes all
+queries satisfying the stated opportunity definition. Multiplying by
+their mean recoverable RR gives a perfect-conversion oracle before harms.
+For sensitivity, assign .20–.27 absolute board weight to truly
+PubChem-absent queries within C3 and give those queries zero transferable
+gain. This scales only the C3 contribution by 1 − absent/.39. A method
+that works on generated absent truths could recover some of the omitted
+mass. Probabilities are judgments for reaching **net** +.02 MRR on the
+hidden board after a successful implementation. The bets overlap.
+
+### 1. Validate rival-specific fragment evidence across acquisitions — 15%
+
+Use the signed peak differences between candidates, estimate what can be
+seen in each acquisition, and retain only evidence that predicts what
+happens in a separate acquisition. Penalize predicted ions that should
+be detectable when emissions are available. Retain the existing odds
+when the evidence is weak. Extend the check to every above-threshold
+alternative. A rule limited to two candidates has a structural ceiling.
+
+The all-higher-rivals-same-formula population is 20.65% of the W1 class mix
+with .713 mean recoverable RR, an oracle of **+.1473** or **+.105–.116**
+under zero absent transfer. Converting 20–25% of that adjusted loss gives
++.021–.029 before harming correct incumbents. A strict recorded-CE
+top-two policy has only +.0167 at perfection before transfer. Broader
+coverage must come from candidates below rank two or from when CE is
+missing. The current top-five agreement challenge fired on 191 W1 and 17
+H1. It rescued 16 and one while demoting 80 and nine correct rank-one
+answers. Class-weighted W1 Δ −.02632 [−.03894, −.01876], H1 Δ −.03582
+[−.06559, −.00981]. Part of the proposed mechanism hinges on evidence the
+frozen scalar outputs did not retain.
+
+Cheapest decisive check is the predeclared same-formula top-two swap using
+observed candidate-exclusive peak support in two distinct acquisition cells,
+versus a same-cell two-scan placebo. Keep every incumbent win in scoring.
+Use the signed H1 peak tape at ≤25 CPU-s and fixed NP500 right/permuted
+pairs where acquisitions and candidate identities can be bound. Kill
+the static policy if net effect is nonpositive or the eligibility oracle
+is below +.02. Before a fit, require improvement over the placebo and
+enough signed coverage for a >+.02 board projection.
+
+Red team. A finite density can reflect a permissive grammar. Common
+adducts and near-identical repeats can agree for the same wrong reason.
+Missing CE and the W1 compound/source mix can create a spurious
+acquisition effect. The previous protocol-cell and scan-weight checks
+were flat. SpecReader B's near-first third read fell to .221 versus
+Forward-v4 .457 [Δ −.237, 95% CI −.259 to −.214]. This bet requires a
+physical held-acquisition contrast rather than adding near negatives
+or repeating A's frozen-Forward residual. [Protocol-cell weighting](protocol-cell-weighting.md) ·
+[SpecReader B](../experiments/2026-11-28_specworld_specreader-cross.md) ·
+[Idea](acquisition-replicated-rival-veto.md)
+
+### 2. Suppress rivals with contradictory chemistry — 10%
+
+Keep the measured precursor/formula and ion carrier explicit. For each
+candidate, compare diagnostic fragments at attachment sites and ring
+junctions. Promote a candidate only if it survives the same disproof
+checks applied to its competitors. Include both measured exclusive ions
+and confidently predicted-but-missing ions. This differs from adding a
+fragment coverage score for each candidate independently.
+
+Position alone affects 4.42% of the W1 mix, at .611 mean recoverable RR:
+**+.0270** at perfection and **+.017–.020** with zero absent transfer.
+Ring/chain alone offers +.0034 and shared-skeleton distinct-key rivals
++.0004. The rank-one skeletal category is +.0809 at perfection but
+contains heterogeneous mechanisms. +.02 requires reaching multiple
+structural classes and converting roughly a fifth of the wider
+same-formula budget after transfer, before harms. A practical first
+target is +.006–.012 gross in position cases at 35–60% conversion.
+
+Cheapest decisive check is a predeclared support-versus-absence contrast
+on the signed comparable emissions for exact rival pairs, stratified by
+chemistry. Read all higher rivals and rank-one controls and match ion
+detectability by acquisition. Roughly 30–90 CPU-s from archived emissions
+where both sides exist. Kill the bounded edit-class rule if it stays below
++.02 even at its coverage oracle. Kill broad disproof if right/wrong
+spectrum contrasts on fixed pairs have similar switch rates or held
+pair gains vanish after fusion. Red team. The older absent-peak penalty
+helped standalone NP500 (~+.020) after tuning its weight there, then
+lost that gain in the blend. Mass-only evidence will miss rearrangements,
+and positional convenience labels can overstate coverage.
+[Absent-peak attempts](absent-peak-evidence.md)
+
+### 3. Correct provenance only when the acquisition contradicts it — 7%
+
+Use a portable prior on being an independently identifiable sample
+conditioned on acquisition and catalogue state. Trust it on ambiguous
+spectra, and let physical evidence change its odds in both directions.
+Treat measured library provenance separately from catalogue popularity.
+Evaluate an incremental prior against the exact frozen policy.
+
+W1 cases where the incumbent winner leads on synonyms affect 10.33%
+of the board class mix. Perfect conversion gives +.0774, or +.045–.053
+with zero absent transfer. Only 39 baseline mistakes have both readers
+backing truth against that synonym direction. These are 2.22% of the
+mix with mean RR recovery .633, a ceiling of **+.0140** or **+.007–.009**
+with zero absent transfer. Even a 50% conversion of the measured
+contradictions gives +.0035–.0045 gross in the sensitivity. The path to
++.02 needs additional independent evidence.
+
+Cheapest decisive experiment is one frozen odds challenge with two
+predeclared prior directions, tested against synonymous-feature ties
+and rank-one controls on W1 native and H1. Reuse existing score columns
+and NP500 fixed-key contrasts (15–60 CPU-s, zero fits). Kill a rule if it
+harms H1 or merely switches synthetic C3 member flags. Kill the prior
+replacement if it cannot isolate a cue that clears the +.02 adjusted
+coverage gate. Red team. H1 standards carry synonyms as a selection
+prior, and vendors can identify the actual assay plate on development.
+NP500 curated membership more often favors the truth. Blanket prior
+removal already failed the board and a frozen noprov alternative failed
+H1/NP500 noninferiority. [Physical sample prior](physical-sample-prior.md) ·
+[Frozen noprov](../experiments/2026-11-28_kaggle_active-v8-noprov.md)
+
+### 4. Infer biosynthetic plausibility from an independent analogue — 5%
+
+Infer a precursor or scaffold family from independently identified analogues
+and test whether the candidate's specific reaction path conserves the observed
+aglycone and produces the measured fragments. Apply it to catalogue and
+generated structures with the same chemistry, and integrate over ambiguous
+precursors. Measure directional support beyond generic NP membership.
+
+The observed substitution, side-chain and position categories are 8.22%
+of the class mix with .673 mean RR recovery, an oracle of **+.0553**.
+With zero absent transfer it is **+.038–.042**. At 20% conversion this
+is +.008 gross. A +.02 gain requires over half that adjusted RR budget
+after charging wrong suppressions. These categories indicate eligible
+chemistry and say little about how often an independently inferred donor
+can distinguish the rivals. Membership has opposite direction on NP500.
+The older LOTUS batch prior lost −.00309 on NP500 and even its revealed
+family oracle was +.01929.
+
+Cheapest decisive check is to intersect the archived top analogues with
+the guarded matched reaction/structure pairs and compare directional
+reaction witnesses with reversed-edge placebo and score-only controls.
+Use existing graph and analogue stores (30–120 CPU-s, zero fits). Kill
+if the independent donor coverage oracle is <+.02 or the gain vanishes
+under isolate/collection exclusion. Red team. A deposited derivative
+or an assay plate can expose the correct key or family, especially
+for simulated absence. Collapse all copies and exclude held identity
+routes before conditioning. A finite graph-edit menu is a probe, whereas
+the mechanism requires arbitrarily rich reaction paths.
+[Biosynthesis prior](biosynthesis-prior.md) ·
+[LOTUS falsifier](../experiments/2026-11-26_codex-lotus-eb_batch-taxonomy.md)
+
+The [shelf audit record](../experiments/2026-11-28_ideate-order_shelf-audit.md)
+binds the artifact scopes and predeclared checks. The checks do not access
+H2, introduce V4 exposures or add any trained weights. Producer exposure
+in historical tapes remains a limit on interpreting the results.

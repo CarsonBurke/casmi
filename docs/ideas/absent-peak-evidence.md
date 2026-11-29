@@ -29,3 +29,15 @@ that the fusion does not keep, from a weight fit on its own panel. Mixed in fusi
 does not keep it is unexplained.
 
 Failure locus: unexplained
+
+### 2026-11-28: exact v7-fix rival coverage
+
+On 87 W1 reached losses matching both keys to the independent v2 peak
+assay, median differential observed-peak support is zero. The assay
+tracks mass density at observed peaks. It cannot measure unobserved
+but predicted emissions. The positional-only rank-one recovery oracle
+is +.0270 on the W1 class mix and +.017–.020 if true hidden absences
+receive no transferable gain.
+[Record](../experiments/2026-11-28_ideate-order_shelf-audit.md)
+
+Failure locus: inputs
