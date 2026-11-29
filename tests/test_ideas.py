@@ -231,3 +231,24 @@ def test_dated_ideation_report_does_not_enter_registry(repo):
     path.with_name("2026-11-28_ideation_system.md").write_text("# Ranked research directions\n")
     assert list(ideas.ideas(root)) == [path.name]
     assert ideas.problems(root) == []
+
+
+def test_later_waiver_survives_merge_listed_against_both_parents(repo):
+    root, path = repo
+    original_branch = subprocess.check_output(["git", "branch", "--show-current"], cwd=root, text=True).strip()
+    path.write_text(path.read_text().replace("Structure is the only path", "Structure is one path"))
+    git(root, "commit", "-qam", "edit")
+    edited = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    path.write_text(path.read_text() + "\nA follow-up observation.\n")
+    git(root, "commit", "-qam", "excuse", "-m", f"Idea-edit: lattice@{edited}: clarify the observation")
+
+    git(root, "switch", "-qc", "side")
+    path.with_name("2026-11-28_ideation_next.md").write_text("# Research choices\n")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "add report")
+    git(root, "switch", "-q", original_branch)
+    path.write_text(path.read_text() + "\nThe observation applies to the measured panel.\n")
+    git(root, "commit", "-qam", "extend observation")
+    git(root, "merge", "--no-ff", "-m", "merge report", "side")
+
+    assert ideas.problems(root) == []

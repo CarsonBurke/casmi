@@ -188,8 +188,8 @@ def revisions(root: Path) -> list[tuple[str, str, list[str | None], str | None, 
                "--no-ext-diff", "--name-only",
                f"--format=%x00%H %P%x01%(trailers:key={TRAILER},valueonly,separator=%x02)%x01", "--", DIR).decode()
     touched: dict[tuple[str, str], None] = {}  # (commit, path), newest first (a merge lists once per parent)
-    parents, own, later = {}, {}, []  # later: (slug, commit prefix, position of the excusing commit)
-    for i, block in enumerate(log.split("\0")[1:]):
+    parents, own, later = {}, {}, []  # later: (slug, commit prefix, excusing commit)
+    for block in log.split("\0")[1:]:
         shas, trailers, names = block.split("\x01", 2)
         sha, *ps = shas.split()
         parents[sha] = ps
@@ -198,7 +198,7 @@ def revisions(root: Path) -> list[tuple[str, str, list[str | None], str | None, 
             slug, _, commit = t.partition(":")[0].strip().partition("@")
             if slug and commit:
                 if len(commit) >= 7:
-                    later.append((slug, commit, i))
+                    later.append((slug, commit, sha))
             elif slug:
                 own[sha].add(slug)
         for path in names.split():
@@ -210,7 +210,8 @@ def revisions(root: Path) -> list[tuple[str, str, list[str | None], str | None, 
     out = []
     for sha, path in touched:
         slug = Path(path).name[:-3]
-        excused = slug in own[sha] or any(s == slug and sha.startswith(c) and at < order[sha] for s, c, at in later)
+        excused = slug in own[sha] or any(s == slug and sha.startswith(c) and order[waiver] < order[sha]
+                                        for s, c, waiver in later)
         out.append((sha, Path(path).name, [texts.get(f"{p}:{path}") for p in parents[sha]], texts.get(f"{sha}:{path}"),
                     excused))
     return out
