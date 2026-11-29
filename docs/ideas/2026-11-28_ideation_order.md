@@ -920,3 +920,44 @@ and costs −.00611 on NP500, with intervals crossing zero.
 A′ behaves like the earlier raw q comparison. I lower the
 dual-head publication rule from 10% to ≤2% for +.01.
 [Cycle 17](../experiments/2026-11-28_ideate-order_writer-finalist-independent-read.md)
+
+## Continuous ideation · cycle 18
+
+1. **Combine native confidence with a physically different last-stage
+   witness.** A high margin is useful when an actual forward
+   scorer prefers the same drawing. The intersection can reduce
+   NP500 damage if the two scores make different mistakes.
+   Prior 13% for +.01 at the board scale before transfer testing.
+2. **Treat new keys and reranking as distinct interventions.**
+   Retain writer proposals while declining its winner change
+   when same-formula forward evidence contradicts it. This
+   could retain recall improvements where prior-driven placement
+   is weakest. Prior 10% for +.02 with a contrast on all issued
+   ranks and a wrong-observation guard.
+3. **Audit score-group failures by paired primitive.** Estimate
+   which conditions most favor a calibrated native score and
+   which favor the later writer. A mode transition may require
+   changing evidence expectations and proposal types together.
+   Prior 8% for +.02 for a truly independent observed switch.
+4. **Hold sparse alternative candidates in reserve until the
+   estimated posterior fails a consistency check.** A reserve
+   around multiple scaffold families can avoid overwriting
+   the old answer. Prior 8% of +.02 when reserve members have
+   exact physically independent evidence on true absences.
+
+**Read.** The intersection retains 89.1% of H1 high-gap gross
+benefit, at +.01894 [−.00430,+.04733] net. It passes the
+NP500 transfer bound, +.00033 [−.00298,+.00402]. The union
+violates it (−.00511; lower −.01345). The registered local
+tests pass, but W1 exact issuance and wrong-observation risk
+are unresolved. I hold +.01 board odds at 13% pending the
+existing NP500 permutation read.
+[Cycle 18](../experiments/2026-11-28_ideate-order_writer-margin-forward-intersection.md)
+
+**Calibration after eighteen cycles.** 31 of 41 binary proxy
+forecasts hit (75.6%), mean stated .698, Brier .188. The
+biggest recent misses were NP500 transfer for the raw scaffold
+guard and an H1 benefit from joint writer-head votes. Practical
+point successes frequently have wide transfer intervals, so
+I still price a physical measurement, its eligible support
+and deployment safety as separate events.
