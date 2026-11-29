@@ -705,3 +705,44 @@ activation-response mechanism from 8% to 12% for +.02, conditional
 on proving candidate-specific response rather than merely inferring
 which scan fragmented more. No ranking gain is measured here.
 [Cycle 11](../experiments/2026-11-28_ideate-order_ordinal-activation.md)
+
+## Continuous ideation · cycle 12
+
+1. **Compare fragment turnover on a measured energy axis.**
+   The important structure cue may be which shared product
+   increases and which is consumed. Test ordinal physical response
+   on the same exact candidates and two fixed CE endpoints.
+   Prior 12% for +.02 before candidate-specific evidence.
+2. **Use activation differences as a query instrument calibration.**
+   An observed change in fractional loss can align independent
+   reference scans without assuming equal native CE units. This
+   needs transfer outside extreme endpoints. Prior 8% for +.02.
+3. **Follow fragments with energy as a causal parent variable.**
+   Fit a future graph model that attributes correlated increases
+   and decreases to specific bond paths with a sign transport
+   constraint. Borrow evidence selectively from independent ion
+   states. Prior 10% for +.02 if there is an archived within-pair
+   direction effect. This is an exact causal-path edit rather than
+   weighted pooling.
+4. **Use changing isotope partner intensity to follow element
+   retention on the activation axis.** This connects useful
+   precursor-independent isotope evidence with chronology.
+   Prior 5% for +.02 as a stand-alone mechanism. Exact matched
+   scan support and the halogen-coverage kill come first.
+
+**Read.** On 405 W1 signed exact pairs, the relative turnover
+margin has AUROC .615 versus .483 after permuting which measured
+fragment changes. Despite that directional signal, the
+native swap loses −.00174 [−.00256,−.00056] and never rescues
+a rank-two truth. Perfection on those 17 right truths is +.00430.
+I revise the top-two trajectory intervention below 2% and the
+broader activation-conditioned decision from 12% to 8% for +.02.
+[Cycle 12](../experiments/2026-11-28_ideate-order_kinetic-turnover.md)
+
+**Calibration after twelve cycles.** Eighteen of 23 registered proxy
+forecasts hit, mean stated probability .709 and Brier loss .188.
+The last eight indicators hit, reversing the earlier overconfidence
+on decision-target forecasts. The later events are more closely
+tied to eligibility and physical controls and share underlying
+data. Neither the aggregate hit rate nor the Brier score calibrates
+the +.02 board probability.
