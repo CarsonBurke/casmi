@@ -520,3 +520,32 @@ device and two CPUs. Job 29707.
 
 [Fixed-batch state cache receipt](../../data/tmp/makefast_eval_20261128/f0-state-cache-fixed-batch.json) ·
 [Panel state-cache driver](../../data/tmp/makefast_eval_20261128/profile_f0_panel_states.py).
+
+The first panel attempt built and published all 8,238 drawings
+in 123.98 s including four cold encoder compiles. Increase the
+attempt limit to 245 s to cover cold likelihood compile and
+paired timing. This changes the admission time limit only.
+A native padding audit (29711) also found stale values in masked
+legacy edge slots of eight of the 115 batches, a likely contributor
+to the raw wire mismatch in 29693. A future packing comparison
+must require identical masks and compare valid edge payloads.
+
+Job 29707 reopened the complete store in .195 s. All 21,151
+pairs kept the native finite mask, but maximum score error was
+.0113349 nat. This fails the qualification gate. The first
+cached likelihood took 45.10 s including four cold compiles.
+The replay stopped before warm timing. Keep the pinned release
+path.
+
+Isolate the result by running the same real batch through each
+bucket's native scorer, freshly split encoder and likelihood,
+disk-restored states, and a native compiled graph that also
+returns its fragment tensor. Compare a dense and ragged likelihood
+from the tapped state. No state-table rebuild is required.
+Expect under 10 useful GPU-s, 2–3 CPU-min mostly compiling,
+3.0 GiB anon against a 1.0 GiB floor and 3.5 GiB reserve against
+a 1.5 GiB floor. Use two CPUs, 4.5 GiB host, 4.8 GiB device and
+190 s. Job 29714.
+
+[Full panel state receipt](../../data/tmp/makefast_eval_20261128/f0-state-cache-panel.json) ·
+[State-split comparison driver](../../data/tmp/makefast_eval_20261128/check_f0_state_split.py).
