@@ -514,3 +514,39 @@ I was too optimistic early about the amount of independent
 evidence already present in scalar reader votes. The board
 effect probabilities remain judgments because these tests
 measure archive mechanics and bounds.
+
+## Continuous ideation · cycle 7
+
+1. **Route based on what kind of failure a score encodes.** A
+   small native gap suggests ambiguity among candidates. Two weak
+   candidates suggest a missing choice. Put this distinction to a
+   fixed-budget test with the actual held slate and clean K16 keys.
+   Prior 10% of +.02 through a targeted search and reread policy.
+2. **Buy an observation only if it changes the decision.** Evaluate
+   whether a resolver, analog or predicted fragment disagrees with
+   the current winner in a way that could change placement. Spend
+   compute to predict only that observation. Prior 8% of +.02.
+3. **Send a low-confidence formula to another nomination channel.**
+   Two competing formulas can look like a structural ranking failure.
+   Read only one additional formula's spectral constraint evidence
+   when available, then keep the existing candidate for comparison.
+   Prior 9% of +.02. Existing formula-bucket allocation sets the
+   comparator.
+4. **Probe whether hard probability belongs to the answer class
+   or the exact structure.** Posterior uncertainty can be intrinsic
+   to the measured molecule or due to a missing substance. A coarse
+   predicted scaffold with high confidence can support complex
+   local decoding even when the exact field is poorly calibrated.
+   Prior 9% of +.02. Require gains outside de novo donor overlap.
+
+**Read.** The gap did identify more reached errors (149 vs 129),
+but fewer class-weighted recovery points than low top score by
+−.00462 [−.02338,+.00825]. Low top score finds only five extra
+K16 truths, +.00264 [−.00101,+.00602] weighted. Both signed
+predictions miss. Native confidence can find low-RR owners,
+while the distinction between weak evidence and missing structure
+needs a separate observation. I lower the present confidence-only
+splice from 10% to 5% for +.02. The archive's +.0795–.0906 adjusted
+combined oracle supports a better oracle-action router if both
+actions themselves become reliable.
+[Cycle 7](../experiments/2026-11-28_ideate-order_native-margin-routing.md)
