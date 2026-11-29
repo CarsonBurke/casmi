@@ -2,7 +2,7 @@
 date: 2026-11-28
 line: makefast-eval
 arm: f0-resident-attribution
-status: running
+status: completed
 result: On 21,151 NP500 pairs, resident wire took 9.90 s vs 11.64 s plus 5.43 s to stage. A separate 78-pair CUDA batch cut likelihood from 9.99–11.08 ms to 2.98–3.83 ms with 1.43e-6 nat score error. Encoding took 78.34–80.62 ms.
 topics: speed, forward-model, kaggle-serving
 ---
@@ -197,3 +197,12 @@ directed bond messages. All states and likelihoods in that fixture
 were bit-identical. The paired BF16 CUDA job is 29604.
 
 [Directed cut message driver](../../data/tmp/makefast_eval_20261128/profile_f0_shared_cuts.py).
+
+Job 29604 replaced 281,364 real cut requests with 4,538 directed
+bond messages. Encoding took 61.80–61.98 ms against 65.29–66.02 ms,
+about a 6% reduction. Maximum scan delta against the unsplit reader
+was .002115 nat. The BF16 change exceeds the tight 1.4305e-6 nat
+raw F0 witness bound. Peak anonymous memory was 2.0 GiB and Torch
+reserve was 2.18 GiB. The release continues to use the frozen path.
+
+[Directed cut CUDA receipt](../../data/tmp/makefast_eval_20261128/f0-shared-cuts.json).

@@ -3,7 +3,7 @@ date: 2026-11-28
 line: makefast-eval
 arm: pool-key-preparation
 status: running
-result: "Cold key preparation: visible 200,000 rows in 77.89 s; z_np 41,797 rows in 532.71 s, with exact producer and rank parity. The W1 C3/NP500-right/H1 union had 11,560,537 misses of 18,319,743 spellings."
+result: "10,000 live archive misses averaged 24.53 ms CPU per key, with 98.3% in tautomer canonicalisation. All 10,000 committed and read back exactly. An estimated 10.22M misses remained, and the 16-CPU resumption is queued."
 topics: speed, metric-key, kaggle-serving
 ---
 
@@ -131,3 +131,91 @@ one skip. The bulk archive job remains in progress.
 [z_np cold receipt](../../data/tmp/makefast_eval_20261128/znp-metric-keys.json) ·
 [z_np cache-only receipt](../../data/tmp/makefast_eval_20261128/znp-metric-keys-verified.json) ·
 [z_np producer parity](../../data/tmp/makefast_eval_20261128/znp-key-producer-verified.json).
+
+### 2026-11-28 — Profile live misses before increasing the CPU grant
+
+The four-worker archive job remains active. Sample 10,000 currently
+missing literal spellings from a fixed hash shard spanning the three
+signed tapes. Time parsing, stereo removal, tautomer canonicalisation
+and InChI separately. Measure the raw parent InChIKey14 under the
+same chemistry and check whether it matches the final key or groups
+drawings with different final keys. Pay the exact chemistry once and
+commit those results after a fixed 256-row parity check. The sampled
+identity and tape digests accompany the stage timings.
+
+The registered catalogue and generated costs place the sample at
+30–300 CPU-s of exact chemistry. Expect another 10–30 CPU-s for the
+projected tape scan, sample validation and parent-key probes. Predict
+.9 GiB peak anonymous memory against a .5 GiB minimum for the
+projected hash sample, processes and key lookup. Declare 2.4 GiB,
+four CPUs, no GPU and a 155 s time limit. The full job continues to
+use the frozen stereo-free metric law until a cheaper route has exact
+parity evidence.
+
+Job 29613 was queued with four CPUs. Its declaration was reduced to two
+CPUs to fit the available slots. The driver sizes its pool from the
+grant. The new wall cap is 230 s for the same sample.
+
+29613's first attempt consumed 293.52 CPU-s and 160.50 wall-s on two
+CPUs, with .36 GiB peak anonymous memory. Its duplicate output column
+name stopped the run before the profile receipt or cache commit. Fix
+the schema and retry. The total includes input scans and diagnostic
+keys, so it prices admission as an upper-cost observation and does
+not attribute time to the canonicaliser.
+The retry was admitted at one CPU after reducing its declaration
+to fit the host. Its cap is 410 s, based on the measured 293.52
+CPU-s plus admission-time replay variance.
+
+Queue the replacement behind a successful 29613 receipt. Validate the
+sample's input digests and the store generation. Keep 29538 productive
+until the larger lease is granted. Then stop only that predecessor,
+wait for termination, and resume the three tapes in order by reading
+their already committed keys. A completed tape keeps its own receipt.
+Verify each tape with chemistry disabled before moving on. Cancellation
+can repeat at most the incumbent's uncommitted 131,072-row batch.
+
+For admission, bound the work by the original 11,560,537 misses times
+the first attempt's all-in 29.35 ms per sampled miss, before subtracting
+already committed values. That is 94.3 CPU-h inclusive of sample overhead.
+Allow 27,120 s at 16 workers for this ceiling plus indexing and shared-host
+variation. Reprice after the successful sample using its current miss
+estimate and measured exact-chemistry stages. The old four-worker job's
+cgroup memory peak was 1.35 GiB. Predict 2.5–3.2 GiB with 16 single-thread
+workers and a .9 GiB resident data and interpreter floor. Declare 4 GiB
+host memory and zero GPU. Replacement 29651 depends on job 29613
+succeeding and checks the profile receipt again when it starts.
+
+[Profile driver](../../data/tmp/makefast_eval_20261128/profile_archive_key_misses.py) ·
+[Replacement driver](../../data/tmp/makefast_eval_20261128/resume_archive_key_prime.sh).
+
+### 2026-11-28 — Live-miss results and admission
+
+The corrected 29613 attempt profiled and committed all 10,000 misses,
+then a cache-only read reproduced all 10,000 values exactly. The
+mean exact-key cost was 24.53 CPU-ms (approximate 95% interval
+22.87–26.19), the median 1.40 ms, P90 37.90 ms and P99 459.39 ms.
+The slowest 1% contributed 24.90% of exact-key time. Canonicalisation
+accounted for 241.10 of 245.33 CPU-s, or 98.28%. The diagnostic
+raw InChIKey14 disagreed with 984 exact keys. There were no repeated
+parent groups in this sampled shard, so it supplies no direct evidence
+for a parent-key reuse rule. The canonical SMILES had 16 already-cached
+aliases, all matching in this sample. The bulk job uses the exact
+literal-SMILES path.
+
+The hashed union contained 71,786 spellings and 31,723 cache hits at
+sample selection. This estimates 10.224M misses at that point
+(approximate 95% interval 10.157–10.291M). Combined with the mean,
+the estimate is 69.7 CPU-h of exact chemistry and 4.35 hours on 16
+fully used cores, before cache lookups and contention. This is an
+estimate for the remaining archived union, including its expensive
+tail. It replaces the original 3–6 ms catalogue assumption.
+
+File-cache reclaim slowed the profile's commit. The attempt used
+511.29 wall-s, 384.40 scoped CPU-s and .242 GiB peak anonymous
+memory. Its cap was extended to 610 s after that reclaim was observed.
+The replacement's cap is now 22,000 s. Job 29651 has cleared the
+profile dependency and waits for CPU admission. Job 29538 continues
+its four-worker pass until that handoff.
+
+[Live profile receipt](../../data/tmp/makefast_eval_20261128/archive-key-miss-profile.json) ·
+[Per-drawing timings](../../data/tmp/makefast_eval_20261128/archive-key-miss-profile.parquet).
