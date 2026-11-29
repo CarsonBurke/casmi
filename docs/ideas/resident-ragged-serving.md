@@ -125,3 +125,17 @@ still need qualification.
 [Experiment](../experiments/2026-11-28_makefast-eval_f0-resident-attribution.md)
 
 Failure locus: implementation
+
+### 2026-11-28: Persistent F0 fragment embeddings
+
+The unconditioned trunk and fragment states can be saved by
+drawing before acquisition FiLM. On the fixed 78-pair CUDA
+batch, a 25.81 MB table restored 48 drawings bit-for-bit
+without encoding. Resident gather and ragged likelihood took
+1.54–1.73 ms, with 1.43e-6 nat maximum score difference.
+The full NP500 proof remains open. The separate complete
+resident packing replay failed wire equality, so the state
+cache's panel test uses the stock wire schedule.
+[Experiment](../experiments/2026-11-28_makefast-eval_f0-resident-attribution.md)
+
+Failure locus: implementation

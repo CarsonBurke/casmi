@@ -454,3 +454,69 @@ admission behind the protected GPU job.
 
 [Library replay receipt](../../data/tmp/makefast_eval_20261128/f0-resident-pack-library.json) ·
 [Full panel replay driver](../../data/tmp/makefast_eval_20261128/profile_f0_resident_full.py).
+
+### 2026-11-28 — Persist unconditioned F0 states
+
+F0 calls the trunk at t=0 with one learned null token and no
+spectrum. Fragment states then use atoms, pair values, the
+molecule token and capped drawing fragments. Spectrum
+conditioning begins in `Forward.items` with acquisition and
+FiLM. Mass interpolation, peak noise and likelihood depend on
+the scan. Cache the BF16 fragment states before those operations.
+
+The state store uses a digest of the checkpoint, MolStore
+generation, encoder implementation and numeric runtime, bucket
+layout and ordered drawing/fragment counts. It publishes only a
+complete ragged mmap. Reopening and staging must never call
+the encoder. Test bitwise state round trips and paired F0
+likelihood on the signed 78-pair bucket. Apply the 1e-5 nat and
+finite-mask gate there. Full-panel issued-byte qualification
+remains a separate release replay.
+
+For the fixed-batch test, expect 5–25 MB of real fragment
+states, 1–5 useful GPU-s, .016 CPU-h including compile versus
+.001 CPU-h for verified batch construction, 2.0 GiB anon
+and 3.6 GiB device against 0.9 and 1.4 GiB floors. Declare
+4.5 GiB host and 4.8 GiB device, two CPUs, 95 s. The full
+NP500 tape would use 2.115 GB of BF16 state data. W1 requires
+bounded staging if its state table exceeds device memory.
+
+[State store](../../src/casmi/one/fread_states.py) ·
+[State-cache CUDA driver](../../data/tmp/makefast_eval_20261128/profile_f0_cached_states.py).
+
+The 78-pair test (29696) persisted 48 drawings in 25.81 MB.
+Warm reopening skipped the encode function and returned
+bit-identical fragment states. Encoding took 34.06–34.55 ms
+in the same CUDA process. Resident gather and ragged
+likelihood together took 1.54–1.73 ms, with a max score delta
+of 1.43e-6 nat against stock F0 and matching finite masks.
+Publishing took .302 s including data digests and sync,
+reopening .46 ms, and uploading 5.79 ms. The attempt used
+1.98 GiB anon and 2.41 GiB reserved device memory.
+
+Build the signed NP500 panel store using each distinct drawing
+once in the existing atom buckets, with no peak matching in
+the encoder. Replay the unchanged native wire schedule with
+stored states, so the consumer reads no drawing neural work
+and preserves the likelihood law. Compare all 21,151 scan
+scores to the native wire path with the adopted tolerance.
+Charge preparation, hash verification, storage and reopen.
+Alternate repeated native and cached reads to expose the
+incremental warm wall. The first cache-only lane retains host
+packing. Combining it with complete resident packing requires
+that separate parity gate.
+
+The 115-batch resident packing run 29693 had no capacity
+overflows but failed the full wire equality assertion. Keep it
+out of the panel cache comparison until the field and inputs
+are isolated.
+
+Expect 35–65 useful GPU-s across encoding and repeats, 2.115 GB
+of BF16 disk payload, 4–5.5 GiB device reserve against a
+3 GiB floor, and 2.8–3.5 GiB host anon against a 1.0 GiB floor.
+Allow 185 s for four encoding and four likelihood compile
+shapes, verification and I/O. Declare 5 GiB host, 6.5 GiB
+device and two CPUs. Job 29707.
+
+[Fixed-batch state cache receipt](../../data/tmp/makefast_eval_20261128/f0-state-cache-fixed-batch.json) ·
+[Panel state-cache driver](../../data/tmp/makefast_eval_20261128/profile_f0_panel_states.py).
