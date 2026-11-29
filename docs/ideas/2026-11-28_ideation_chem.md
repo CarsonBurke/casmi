@@ -309,3 +309,21 @@ the update. Many correct chemical observations are shared by
 same-formula finalists. The odds for a full model remain
 judgments until a broader intervention shows new, independent
 exact-key discrimination.
+
+## Seventh pass · Read a fatty-acyl ion and its retained partner
+
+Negative CID can report how total carbon and unsaturation
+are allocated across ester chains. A long-chain carboxylate
+plus the matching parent-minus-acid or parent-minus-ketene
+product is stronger than a lone free-acid signal. On the
+fixed native shelves the candidate profiles differ in five
+W1 and two H1 losses, with **zero** suitable negative scans.
+Two NP500 physical owners qualify and abstain on right and
+signed wrong. Two W1 physical owners qualify, with one
+rival-directed joint vote and no matched foreign controls.
+This leaves no measured ordering or reach case for the
+specialist. Its +.02 probability is **<1%**. The paired
+masses constrain chain composition when present, and need a
+site-dependent ratio or a different acquisition to separate
+equal-composition positional isomers.
+[Acyl allocation](../experiments/2026-11-28_ideate-chem_ester-chain-allocation.md)

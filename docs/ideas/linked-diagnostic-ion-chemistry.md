@@ -56,3 +56,12 @@ margin. NP500 gives zero truth and two rival votes on six native
 losses. [Assay](../experiments/2026-11-28_ideate-chem_glyco-acyl-ladders.md)
 
 Failure locus: inputs
+
+### 2026-11-28: long-chain ester carboxylate plus retained parent
+
+There are no negative-eligible long-chain ester allocation
+differences on the native loss pairs. Two NP500 physical pairs
+are eligible and give identical abstentions on right and
+signed wrong. [Assay](../experiments/2026-11-28_ideate-chem_ester-chain-allocation.md)
+
+Failure locus: data
