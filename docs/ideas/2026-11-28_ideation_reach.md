@@ -446,3 +446,41 @@ two. Both predictions hit and the geometric gate fails. With zero
 observed qualifying bags, keep P(+.01) below 2% for this channel. The result
 does not price possible competing subgraphs beyond the frozen rivals.
 [Isotope availability](../experiments/2026-11-28_ideate-reach_fragment-isotope-availability.md)
+
+## Continuous ideation · Eleventh cycle
+
+1. **Spend computation on which local products to make.** Measure conditional
+   exact witness supply beyond the clean current Writer, MSG and the old direct
+   routes. A large remaining supply would shift the emphasis from designing
+   more reactions toward proposing the right atom sites and products.
+2. **Use fragment negatives to select a part of a drawn seed to forget.** Find
+   ions explained by the shared scaffold and expected intense emissions contradicted
+   only around the seed's peripheral group. Test whether the localization survives
+   swaps before letting an editor redraw that region.
+3. **Use formula as a small program around a partial graph.** The difference
+   between measured formula and a supported core specifies a residual atom budget.
+   Predict the size and topology of the residual separately with an exact graph
+   identity constraint. A witness from another candidate family is an input,
+   whereas whole-molecule Morgan rank is a poor proxy for edit support.
+4. **Use analytical chemistry to define the order of proposed edits.** Propose
+   tentative conjugate removals from attachment-compatible fragments and require
+   reciprocal evidence for the alternative connected drawing. Audit how often
+   both bases in a matched acquisition distinguish an actual local graph change.
+
+Choose the first to find whether the documented 46-to-zero nomination loss
+survives as material opportunity beyond today's exact candidates. It is a
+single exact-key join across existing runs. P(+.01)=8% before read.
+
+**Cycle 11 result.** Guarded archived one-/two-edit witnesses reach 11/25,
+18/30, 23/35 and 28/41 at parent K1, 2, 4 and 8 among the correctly routed
+V5/MSG residuals, even after removing old direct catalogue and writer exact
+keys. Forty of 41 have a same-formula parent. All 28 single moves are
+formula-neutral 2-switches. Nineteen have the corresponding parent key in
+current V5 K48, higher than forecast. At .30 net RR, perfect nomination
+projects +.0121–.0163 board from all 41 and +.0056–.0075 from V5 parents.
+The old exact-formula seed menus and their guard need a current blind replay.
+At .235 weight and .30 conditional RR, +.01 requires 29 issued truths, far
+above the measured action nomination. Raise P(+.01) for a redesigned
+conditional editor to 12%, before testing whether score changes on the
+archived menus identify the required actions.
+[Residual edit witnesses](../experiments/2026-11-28_ideate-reach_residual-edit-witnesses.md)
