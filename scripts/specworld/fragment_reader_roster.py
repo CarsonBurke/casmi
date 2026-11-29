@@ -106,6 +106,45 @@ def open_fold(data: Path, folder: Path, fold: int, *, development: bool = False)
     })
 
 
+NEAR_FIRST = Path("tmp/specreader_analog_20261128/near-first/candidate-stage")
+NEAR_FIRST_FORMAT_KEYS = ("folds", "outputs", "native")
+
+
+def near_first_validation(data: Path, stage: Path = NEAR_FIRST) -> pl.DataFrame:
+    """Arm B's validation family anchors, closed under the signed family/copy components (Arm C's 6,154)."""
+    info = json.loads(check_unsealed(data / stage / "manifest.json").read_text())
+    anchors = pl.read_parquet(require_digest(check_unsealed(data / stage / "validation-owners.parquet"),
+                                             info["outputs"]["validation-owners.parquet"]), columns=["qid"])
+    route_path = check_unsealed(data / ROOT / "family-routes/manifest.json")
+    route = json.loads(route_path.read_text())
+    keys = pl.read_parquet(require_digest(check_unsealed(route_path.with_name("keys.parquet")),
+                                          route["outputs"]["keys.parquet"]), columns=["qid", "component_key", "fold"])
+    components = keys.join(anchors, on="qid", how="semi")["component_key"].unique()
+    if len(anchors) != 4509 or keys.join(anchors, on="qid", how="semi").height != len(anchors):
+        raise ValueError("near-first validation anchors left the signed V4 owners")
+    return keys.filter(pl.col("component_key").is_in(components.implode())).select("qid", "fold").sort("qid")
+
+
+def open_near_first(data: Path, fold: int, depth: int, validation_depth: int,
+                    stage: Path = NEAR_FIRST) -> tuple[pl.DataFrame, dict]:
+    """Arm B's near-first same-formula rivals as imported by Arm C, nearest `depth` per owner.
+
+    Validation owners keep `validation_depth` so the bank also holds the nearest-63 proxy cell. `position` is the
+    row in the sealed stage file and `rank` the near-first order (WL radius-2 Jaccard to the truth, descending)."""
+    stamp = check_unsealed(data / stage / "manifest.json")
+    info = json.loads(stamp.read_text())
+    name = f"fold-{fold}.parquet"
+    path = require_digest(check_unsealed(data / stage / name), info["outputs"][name])
+    rows = pl.read_parquet(path).with_row_index("position").with_columns(pl.col("position").cast(pl.Int64))
+    held = near_first_validation(data, stage).filter(pl.col("fold") == fold)["qid"]
+    limit = pl.when(pl.col("qid").is_in(held.implode())).then(validation_depth).otherwise(depth)
+    chosen = rows.filter(pl.col("rank") < limit).sort("qid", "metric_key")
+    if chosen.select("qid", "metric_key").is_duplicated().any() or not chosen["source_flags"].is_between(1, 7).all():
+        raise ValueError("near-first rivals must be key-deduplicated with recognized sources")
+    return chosen, {"stage": receipt.file_digest(stamp), "file": info["outputs"][name], "depth": depth,
+                    "validation_depth": validation_depth, "validation_owners": len(held)}
+
+
 def main() -> None:
     import argparse
 

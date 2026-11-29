@@ -80,7 +80,7 @@ def test_quarter_collation_keeps_all_right_scans_and_masks_exact_donor(packed): 
                            right_scans=np.array([0, 1, 3]), wrong_offsets=np.array([0, 2, 3]),
                            wrong_scans=np.array([3, 6, 1]), donor_keys=keys[::-1], donor_qids=draws.qids[::-1])
     feed = Feed(draws, acqs, keys, np.array([False, False]), (spec,))
-    _, owners, (buf,) = feed.collate(feed.stage((0, np.array([0]), np.array([[0, 1]]), False, False)), False)
+    _, owners, (buf,) = feed.collate(feed.stage((0, np.array([0]), np.array([[0, 1]]), False, True)), False)
     values = spec.views(buf)
     assert owners == 1
     assert values["n"].tolist() == [3, 10]
@@ -109,3 +109,51 @@ def test_prefetch_stages_ahead_and_yields_every_tile_in_order():
         assert next(stream) == 0
         assert [0, *stream] == [10 * i for i in range(40)]
     assert sorted(staged) == list(range(40))
+
+
+def test_anchored_collation_reads_each_instance_from_the_anchor_layout(packed):  # noqa: F811
+    from scripts.specworld.anchor_fragment_reader import expand
+
+    store, raw = packed
+    bank = PackedSpectra.build(raw, max_peaks=64, features=True)
+    fake = [(0, [0, 1, 3, 6]), (1, [0, 1]), (2, [0, 1, 3, 6])]
+    shape = ragged_of(replace(_shape(store, raw, fake), peak_feats=N_PEAK_FEATURES), store, bank, fake)
+    spec = ProfileShape(shape, OWNERS, WIDTH, 1, 4, with_source_flags=True, anchored=True)
+    keys = np.array(["A" * 14, "B" * 14])
+    draws = SimpleNamespace(store=store, qids=np.array([17, 23]), truth_rows=np.array([0, 1]),
+                            offsets=np.array([0, 2, 2]), proposal_rows=np.array([1, 2]),
+                            flags=np.array([1, 6], np.uint8), proposal_keys=np.array([keys[1], "C" * 14], dtype="S14"))
+    ann = np.ones((len(bank.mz), 2 * len(ELEMENTS) + 1), np.float32)
+    acqs = SimpleNamespace(spectra=bank, annotations=ann, right_offsets=np.array([0, 2, 3]),
+                           right_scans=np.array([0, 1, 3]), wrong_offsets=np.array([0, 2, 3]),
+                           wrong_scans=np.array([3, 6, 1]), donor_keys=keys[::-1], donor_qids=draws.qids[::-1])
+    # Owner 0: three candidates of four slots; owner 1: its truth alone, of two slots.
+    anchor = np.arange(14, dtype=np.float32)
+    feed = Feed(draws, acqs, keys, np.array([False, False]), (spec,), anchor=anchor)
+    _, _, (buf,) = feed.collate(feed.stage((0, np.array([0]), np.array([[0, 1]]), False, True)), False)
+    values = spec.views(buf)
+    # The proposal sharing the donor's key loses its wrong slots (anchor rows 6, 7).
+    assert values["anchor"][:10].tolist() == [0, 1, 2, 3, 4, 5, 8, 9, 10, 11]
+    assert (values["anchor"][10:] == 0).all()
+    mol, scan, at = expand(np.array([0, 1]), draws.truth_rows, draws.offsets, draws.proposal_rows,
+                           acqs.right_offsets, acqs.right_scans, acqs.wrong_offsets, acqs.wrong_scans, feed.owner_off)
+    assert at.tolist() == list(range(14))
+    assert mol.tolist() == [0] * 4 + [1] * 4 + [2] * 4 + [1] * 2
+    assert scan.tolist() == [0, 1, 3, 6] * 3 + [3, 1]
+
+
+def test_near_proposals_sample_distinct_admissible_rivals_in_bank_order():
+    from scripts.specworld.train_residual_fragment_reader import near_proposals
+
+    offsets = np.array([0, 6, 8, 8])
+    veto = np.zeros(8, bool)
+    veto[2] = True
+    owners = np.array([0, 1, 2])
+    first = near_proposals(offsets, owners, 3, veto, 1)
+    np.testing.assert_array_equal(first, near_proposals(offsets, owners, 3, veto, 1))
+    row = first[0]
+    assert (np.diff(row) > 0).all() and 2 not in row and row.min() >= 0 and row.max() < 6
+    np.testing.assert_array_equal(first[1], [6, 7, -1])
+    assert (first[2] == -1).all()
+    seen = {tuple(near_proposals(offsets, owners, 3, veto, seed)[0]) for seed in range(40)}
+    assert len(seen) > 1 and all(2 not in s for s in seen)

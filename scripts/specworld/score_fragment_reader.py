@@ -216,28 +216,34 @@ def prepare(data, report_root, out, *, full_v4=False, reuse_quarter=None):
 @dataclass(frozen=True)
 class ReadShape:
     raw: RaggedShape
+    annotated: bool = True
 
     def layout(self):
-        return batchbuf.layout(self.raw.fields() | {
-            "annotations": (np.float32, (self.raw.upeaks, ANNOTATION_WIDTH)),
-        })
+        extra = {"annotations": (np.float32, (self.raw.upeaks, ANNOTATION_WIDTH))} if self.annotated else {}
+        return batchbuf.layout(self.raw.fields() | extra)
 
     def views(self, buf):
         return batchbuf.views(buf, self.layout()[0])
 
 
-def _shape(costs):
+def _shape(costs, caps=TILE_CAPS, annotated=True):
     single = np.r_[costs.mol.max(0), costs.spec.max(0), costs.inst.max(0)]
     # Python ints: dynamo specializes them, but traces numpy scalars as symbolic sizes.
-    caps = np.maximum(TILE_CAPS, single).tolist()
-    return ReadShape(RaggedShape.from_caps(dict(zip(COSTS, caps, strict=True)), 256, 256, N_PEAK_FEATURES))
+    caps = np.maximum(caps, single).tolist()
+    return ReadShape(RaggedShape.from_caps(dict(zip(COSTS, caps, strict=True)), 256, 256, N_PEAK_FEATURES),
+                     annotated)
 
 
 class ScoringTiles:
-    """Reuse native collation and capture across physical lanes and exact repairs."""
+    """Reuse native collation and capture across physical lanes and exact repairs.
 
-    def __init__(self, model, device):
-        self.model, self.device = model, device
+    `annotated` scorers read the per-peak subformula annotations; the others take `annotations=None`.
+    """
+
+    annotated = True
+
+    def __init__(self, model, device, caps=TILE_CAPS):
+        self.model, self.device, self.caps = model, device, np.asarray(caps, np.int64)
         self.runners = {}
 
     def _runner(self, shape):
@@ -258,20 +264,24 @@ class ScoringTiles:
         """Return one finite score per input ordinal, splitting exact window overflows."""
         if not len(mol):
             return np.empty(0, np.float32), {"tiles": 0, "split_tiles": 0}
+        if (annotations is not None) != self.annotated:
+            raise ValueError("annotations must be given exactly to annotated scorers")
         costs = Costs.of(store, spectra, mol, scan)
-        shape = _shape(costs)
+        shape = _shape(costs, self.caps, self.annotated)
         base = RaggedCollator(store, spectra, shape.raw)
         layout, nbytes = shape.layout()
-        _, dims, offset = layout["annotations"]
-        end = offset + int(np.prod(dims)) * np.dtype(np.float32).itemsize
         runner = self._runner(shape)
         out = torch.empty(len(mol), device=self.device, dtype=torch.float32)
+        if self.annotated:
+            _, dims, offset = layout["annotations"]
+            end = offset + int(np.prod(dims)) * np.dtype(np.float32).itemsize
 
         def fill(a, b, buf):
             base(mol[a:b], scan[a:b], out=buf[:base.nbytes])
-            values = buf[offset:end].view(np.float32)
-            ids = np.unique(scan[a:b])
-            _copy_rows(values, annotations.reshape(-1), spectra.off, ids, ANNOTATION_WIDTH)
+            if self.annotated:
+                values = buf[offset:end].view(np.float32)
+                ids = np.unique(scan[a:b])
+                _copy_rows(values, annotations.reshape(-1), spectra.off, ids, ANNOTATION_WIDTH)
 
         def attempt(intervals):
             def load(i, buf):
@@ -312,7 +322,37 @@ class ScoringTiles:
         return scores, {"tiles": len(ends), "split_tiles": split_count}
 
 
-def score_lane(data, current, root, name, spec, runner, out):
+@dataclass(frozen=True)
+class LaneTerms:
+    """A staged held lane's physical (drawing, acquisition) terms, grouped by the store that collates them."""
+
+    cell: np.ndarray  # per term: signed physical cell index
+    scan: np.ndarray  # per term: physical scan id
+    groups: tuple  # (store, rows, slots, term positions)
+    spectra: PackedSpectra
+    annotations: np.ndarray | None
+
+    def restrict(self, cells) -> LaneTerms:
+        """Only the terms of `cells`; term positions keep indexing the full lane."""
+        keep = np.isin(self.cell, cells)
+        groups = tuple((store, rows[keep[at]], slots[keep[at]], at[keep[at]]) for store, rows, slots, at in self.groups)
+        return LaneTerms(self.cell, self.scan, groups, self.spectra, self.annotations)
+
+    def score(self, runner):
+        """Per-term scores over the full lane (NaN outside the restriction) and tile counters."""
+        scores = np.full(len(self.cell), np.nan, np.float32)
+        timing = []
+        for store, rows, slots, at in self.groups:
+            if len(at):
+                scores[at], metrics = runner.score(store, self.spectra, self.annotations, rows, slots)
+                timing.append(metrics)
+        return scores, {key: sum(item[key] for item in timing) for key in ("tiles", "split_tiles")}
+
+
+def lane_terms(data, current, root, name, spec, *, annotated=True, native_repairs=False, max_peaks=None):
+    """Stage a sealed held lane. `native_repairs`: score capped drawings as their native records instead of their
+    exact three-cut repairs. `max_peaks`: re-pack each acquisition's strongest peaks (with their own peak features),
+    as served."""
     for filename, digest in spec["files"].items():
         require_digest(check_unsealed(root / filename), digest)
 
@@ -331,11 +371,13 @@ def score_lane(data, current, root, name, spec, runner, out):
         raise ValueError(f"{name}: virtual slots differ from signed acquisition ordinals")
     repair = array("repair_rows")
     store = panel.graph.store
-    spectra = PackedSpectra.load(check_unsealed(root / "spectra"))
-    annotations = array("annotations")
-    scores = np.full(len(positions), np.nan, np.float32)
+    if max_peaks is None:
+        spectra = PackedSpectra.load(check_unsealed(root / "spectra"))
+    else:
+        spectra = PackedSpectra.build(SpectrumRows(panel.spectra.store, keys[:, 0]), max_peaks=max_peaks,
+                                      features=True)
     # Dense draws share fragments across their physical acquisitions.
-    timing = []
+    groups = []
     for status in (0, 1):
         chosen = np.flatnonzero(store.status[mol] == status)
         if not len(chosen):
@@ -344,19 +386,25 @@ def score_lane(data, current, root, name, spec, runner, out):
         order = np.lexsort((slots[chosen], rows))
         chosen, rows = chosen[order], rows[order]
         selected = store
-        if status:
+        if status and not native_repairs:
             selected = PackedStore(check_unsealed(root / "repair"))
             mapped = np.searchsorted(repair, rows)
             if np.any(mapped >= len(repair)) or not np.array_equal(repair[mapped], rows):
                 raise ValueError(f"{name}: a capped drawing lacks exact three-cut repair")
             rows = mapped
-        scores[chosen], metrics = runner.score(selected, spectra, annotations, rows, slots[chosen])
-        timing.append(metrics)
+        groups.append((selected, rows, np.asarray(slots[chosen]), chosen))
+    return LaneTerms(panel.cell[positions], scans, tuple(groups), spectra, array("annotations") if annotated else None)
+
+
+def score_lane(data, current, root, name, spec, runner, out, *, native_repairs=False, max_peaks=None):
+    terms = lane_terms(data, current, root, name, spec, annotated=runner.annotated, native_repairs=native_repairs,
+                       max_peaks=max_peaks)
+    scores, timing = terms.score(runner)
     if not np.isfinite(scores).all():
         raise ValueError(f"{name}: missing or duplicated physical reader instances")
-    table = pl.DataFrame({"cell_index": panel.cell[positions], "scan": scans, "reader": scores})
+    table = pl.DataFrame({"cell_index": terms.cell, "scan": terms.scan, "reader": scores})
     table.write_parquet(out)
-    return receipt.file_digest(out), {key: sum(item[key] for item in timing) for key in ("tiles", "split_tiles")}
+    return receipt.file_digest(out), timing
 
 
 def admitted_checkpoint(checkpoint, fit_manifest, *, full_v4=False):

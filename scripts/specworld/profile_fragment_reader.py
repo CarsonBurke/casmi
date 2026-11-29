@@ -61,6 +61,7 @@ class ProfileShape:
     hits: int
     windows: int
     with_source_flags: bool = False
+    anchored: bool = False
 
     def layout(self):
         q, k = self.owners, self.width
@@ -74,6 +75,8 @@ class ProfileShape:
         }
         if self.with_source_flags:
             fields["source_flags"] = (np.uint8, (q, k))
+        if self.anchored:
+            fields["anchor"] = (np.float32, (self.raw.spectra,))
         return batchbuf.layout(fields)
 
     def views(self, buffer):
