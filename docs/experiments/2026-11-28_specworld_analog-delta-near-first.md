@@ -263,3 +263,11 @@ took 100.64 s, and the full scoped read took 105.03 s and 82.03 CPU-s
 with 2.35 GiB peak anon. The instrumented baseline used 82.38 CPU-s.
 This validates output parity for the sampled tiles. It does not
 establish an end-to-end speedup under the shared host load.
+
+CUDA profile 29628 returned bit-exact owner IDs, scan IDs and
+host-precision scores across 14,960 requests in 58 acquisition lanes.
+Retrieval took 28.49 s on CPU and 7.95 s on CUDA, with 1.59 s CUDA
+warm-up and .084 GiB Torch reserve. The combined parity profile took
+50.14 s. Keep the production shards on the validated parallel CPU
+path for this fixed cache. The measured CUDA gain applies to retrieval
+within a lane and leaves graph and reference preparation on the host.

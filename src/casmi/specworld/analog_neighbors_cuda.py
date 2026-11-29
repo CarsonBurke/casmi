@@ -56,7 +56,8 @@ class CudaNeighbourIndex:
         self.folds = self._tensor(index.fold)
 
     def _tensor(self, values):
-        return torch.from_numpy(np.asarray(values, dtype=np.int32)).to(self.device)
+        array = np.asarray(values, dtype=np.int32)
+        return torch.from_numpy(array if array.flags.writeable else array.copy()).to(self.device)
 
     def query(self, candidates, scans, blocked_component, held_fold, exact_owner, *, k, minimum):
         if k != 4 or minimum != .5:
