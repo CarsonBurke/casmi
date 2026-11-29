@@ -51,3 +51,19 @@ native-index-absent census has no MSG keys. The official MSG train split contain
 Failure locus: comparison
 
 [Source-provenance challenge](../experiments/2026-11-28_ideate-reach_msg-provenance-transfer.md)
+
+### 2026-11-29: Exact incumbent present-key location census
+
+Only 5/672 catalogue-present W1 timsTOF C1/C2 truths miss the
+v7-fix issued list, with one on the shelf and four in the wider
+pool. Holding out the Stage-2 booster raises the prewriter count
+to 10 on identical shelves. H1 has 36/154 misses and all nine
+off-shelf truths are reached by the wider ranking. Its scans are
+Orbitrap. This evidence did not trigger the 8% timsTOF gate for
+a matched-budget whole-formula experiment.
+
+Failure locus: comparison. W1's release uses in-sample boosters
+and its timsTOF present C2 cell is predominantly e180. The
+census does not establish the hidden present-key tail.
+
+[Incumbent location census](../experiments/2026-11-29_retrieval-tail_incumbent-locations.md)
