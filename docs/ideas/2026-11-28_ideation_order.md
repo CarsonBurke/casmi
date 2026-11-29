@@ -955,9 +955,41 @@ existing NP500 permutation read.
 [Cycle 18](../experiments/2026-11-28_ideate-order_writer-margin-forward-intersection.md)
 
 **Calibration after eighteen cycles.** 31 of 41 binary proxy
-forecasts hit (75.6%), mean stated .698, Brier .188. The
+forecasts hit (75.6%), mean stated .695, Brier .191. The
 biggest recent misses were NP500 transfer for the raw scaffold
 guard and an H1 benefit from joint writer-head votes. Practical
 point successes frequently have wide transfer intervals, so
 I still price a physical measurement, its eligible support
 and deployment safety as separate events.
+
+## Continuous ideation · cycle 19
+
+1. **Require the head-only publication change to survive the actual
+   wrong-observation branch.** The strongest local restoration policy
+   should make few false moves under a signed acquisition shuffle.
+   This tests safety on a release action, not single-scorer accuracy.
+   Prior 13% for +.01 board pending a fixed publication check.
+2. **Normalize finalizer evidence to a fixed candidate response bank.**
+   Counterfactual response on a mismatched acquisition can reveal a
+   model's candidate prior. Use the response to price visible score
+   gaps on the same literal candidates, avoiding nomination shift.
+   Prior 9% for +.02 with a copy-closed physical response direction.
+3. **Lift overrides only where two whole policies share a valid
+   primitive.** Both new and old choices must be supported by
+   candidate-level evidence on the same graph, precursor and data
+   regime. Missing evidence should authorize extra observation,
+   not a fallback to arbitrary positive score. Prior 10% for +.02.
+4. **Propagate the uncertainty about publication eligibility to
+   shortlist construction.** Give a novel hypothesis a tail slot
+   when it fits some but not all acquisitions. Request a stronger
+   physical discriminator before awarding first place. Prior 9%
+   for +.02 if proposal calibration survives a frozen risk test.
+
+**Read.** Actual NP500 wrong-lane v7-fix scores exactly zero
+before and after the three native-gap plus F0 actions.
+Operational Δ upper is zero, equal to the zero parent
+allowance. That equality fails a strict improvement forecast
+and gives no safety evidence. Wrong spectra rekey the
+candidate pool, rather than holding the competing right
+keys constant. I leave +.01 board odds at 13% for the local
+restoration. [Cycle 19](../experiments/2026-11-28_ideate-order_writer-restore-permutation.md)
