@@ -63,6 +63,12 @@ losses with final-only support and fixed alternative acquisitions,
 using the existing drawing cache and signed pair ledger.
 [Ordered-loss assay](experiments/2026-11-28_ideate-chem_glyco-acyl-ladders.md)
 
+`fixed_pairs.py` reopens exact endpoint and scan roles already
+bound by the diagnostic pair ledger. `ester_chain.py` uses that
+reader and the drawn-graph cache, retaining 96 ester-scaffold
+rows in `ester-pairs.parquet` and summary counts in `ester.log`.
+[Ester allocation assay](experiments/2026-11-28_ideate-chem_ester-chain-allocation.md)
+
 ## Wide-slate serving qualification
 
 `data/tmp/kaggle_v8_20261128/runtime/` holds the keyed fixed-slate H1
