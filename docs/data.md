@@ -5617,3 +5617,10 @@ projection to compare exact stochastic reciprocal-rank optimization against
 categorical calibration within the same held-family folds. The receipt stores
 parameters, analytic verification and deterministic shelf deltas (<20 KiB).
 [Consumer](experiments/2026-11-28_ideate-system_direct-finalist-mrr.md)
+
+`composition_headroom.py`, `composition-headroom.json`,
+`composition_monotone.py`, and `composition-monotone.json` under
+`data/tmp/ideate_system_20261128/` join the signed full native W1 score shelf to
+the existing seven-source finalist projections. They record 349 per-owner
+supports and depth-transport scenarios restricted to E2E, TreeCross and
+CasReadout (about 300 KiB). [Consumer](experiments/2026-11-28_ideate-system_composition-coverage-headroom.md)
