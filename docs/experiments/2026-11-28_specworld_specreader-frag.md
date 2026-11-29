@@ -397,3 +397,22 @@ peak anon under four CPUs, 5G cap and 180 s admitted wall. Full held
 scoring covers 1,213,070 physical candidate/acquisition terms.
 Budget 25–120 useful GPU-s and compiler/IO variance, three CPUs,
 5G host scope, 6G mlq cap, 5 GiB device and 360 s admitted wall.
+
+### Folds 1–3 bank receipts and hold
+
+Drawing preparation reuses fold 0's exact proposal repairs by SMILES. It
+then enumerates only the repairs it still lacks. All three folds were
+written to uncompressed extents.
+
+| Fold | Drawings job | Wall | CPU-s | Peak anon | Repairs reused / new | Acquisitions job | Wall | CPU-s | Peak anon |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | 29622 | 334 s | 384 | 4.59 GiB | 263 / 5,637 | 29623 | 199 s | 378 | 1.17 GiB |
+| 2 | 29624 | 556 s | 371 | 4.85 GiB | 267 / 6,565 | 29625 | 144 s | 377 | 1.07 GiB |
+| 3 | 29626 | 525 s | 360 | 4.71 GiB | 237 / 5,942 | 29627 | — | 349 | 1.16 GiB |
+
+Each drawing bank holds 19–21 GB and each acquisition bank about 18 GB.
+All four folds open through `open_drawings` and `open_acquisitions`.
+The full fit is on hold. The
+[quarter read](2026-11-28_specworld_specreader-frag-quarter.md#rosterw1-gap-diagnosis)
+found that the bank under-samples same-formula catalogue rivals, and
+these banks share that bounded challenger design.
