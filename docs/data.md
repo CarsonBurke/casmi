@@ -5685,7 +5685,8 @@ native v2 W1 Forward replay to sealed checkpoint and corpus geometry.
 Its row-ordered likelihood, explained-intensity, stock and K64 mask tapes
 preserve the full slate and leave the three scalar scores null outside K64.
 The tape manifest binds the signed held-family parent control used to make
-the W1 mask. Lanes 0 and 2 are the registered futility pair. The tapes land in
+the W1 mask. Lanes 0 and 2 are the registered futility pair, about 4.4 MiB
+across 391,756 ordered rows. The tapes land in
 `data/tmp/kaggle_v8_composition_20261128/w1-features-fwdens/lane-N/`.
 [Experimental scope](experiments/2026-11-28_ideate-system_forward-ensemble-full-v2.md)
 
