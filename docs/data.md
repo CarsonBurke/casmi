@@ -5252,6 +5252,11 @@ key support census through formula, composition and skeleton filters. `raw-draw-
 retains blinded reserve checks, per-budget exact reach and cost.
 [Frontier census](experiments/2026-11-28_ideate-reach_raw-draw-frontier.md)
 
+`cross_carrier.py` projects physical corpus metadata for the signed z_np and W1
+physics acquisitions. `cross-carrier-coverage.json` records carrier opportunities
+under increasingly restrictive metadata filters.
+[Carrier coverage](experiments/2026-11-28_ideate-reach_cross-carrier-coverage.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~0.7 MiB) contains the CPU-only
