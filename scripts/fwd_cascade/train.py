@@ -236,6 +236,8 @@ def run(
     configure_model: Callable[[ForwardConfig], ForwardConfig] | None = None,
     continue_from: Path | None = None,
     zero_rate_profile: bool = False,
+    init_seed: int = SEED,
+    distillation=None,
     matching_law: Literal["monoisotopic", "isotope"] = "monoisotopic",
     artifact_format: str = FORMAT,
     throughput: FitThroughput | None = None,
@@ -279,7 +281,7 @@ def run(
         "fixed_steps": max_updates,
         "warmup_steps": warmup,
         "ema_decay": decay,
-        "seed": SEED,
+        "seed": init_seed,
         "ce_missing": CE_MISSING,
         "peak_features": "native14",
         "fit_peak_features": sidecar.digest,
@@ -296,7 +298,7 @@ def run(
         })
         fields = (
             "model", "optimizer", "adducts", "scan_weighting", "guard", "epoch_tape",
-            "endpoint_admission", "fit_scans", "steps_per_epoch", "ce_missing", "fit_peak_features",
+            "endpoint_admission", "fit_scans", "steps_per_epoch", "ce_missing", "fit_peak_features", "seed",
         )
         if (parent_config.get("continuation") is not None
                 or parent_config.get("matching_law", "monoisotopic") != matching_law
@@ -318,6 +320,10 @@ def run(
         config["warmup_steps"] = 0
     if artifact_format != FORMAT or matching_law != "monoisotopic":
         config["matching_law"] = matching_law
+    if distillation is not None:
+        if matching_law != "monoisotopic" or weighted or continue_from is not None:
+            raise ValueError("distillation uses the unweighted native monoisotopic stock recipe")
+        config["distillation"] = distillation.binding(audit, epoch, sidecar)
     schedule = np.stack([
         order_for(epoch, e, prime_shapes=bool(prior_epochs) and e == prior_epochs)
         for e in range(prior_epochs, prior_epochs + epochs)
@@ -327,7 +333,7 @@ def run(
     receipt.write(out / "config.json", config)
     use_expandable_segments()
     use_blocking_sync()
-    torch.manual_seed(SEED)
+    torch.manual_seed(init_seed)
     torch.set_float32_matmul_precision("high")
     device = torch.device("cuda")
     if not torch.cuda.is_bf16_supported(including_emulation=False):
@@ -353,13 +359,19 @@ def run(
     calls = []
     for base in epoch.shapes:
         shape = replace(base, peak_feats=N_PEAK_FEATURES)
+        static = StaticBatch(base, device)
+        if distillation is not None:
+            calls.append(distillation.make_update(
+                net, opts, ema, static, shape, epoch.hits, scans / per_epoch, lambda: first, len(epoch.shapes),
+            ))
+            continue
         kernel = AugmentedForward(net, shape, epoch.hits, isotope=isotope)
         calls.append(CascadeUpdate(
             net,
             compile_static(kernel, variants=len(epoch.shapes), fullgraph=True),
             opts,
             ema,
-            StaticBatch(base, device),
+            static,
             shape,
             scans / per_epoch,
             lambda: first,
@@ -397,7 +409,10 @@ def run(
                 set_lr_scale(opts, scale)
                 begin, end = events[len(flags) - 1]
                 begin.record()
-                runner.load_and_step(buf, peak, observations)
+                if distillation is None:
+                    runner.load_and_step(buf, peak, observations)
+                else:
+                    distillation.load_step(idx, runner, buf, peak, observations)
                 end.record()
                 if runner.calls == runner.warmup and all(call.graph is None for call in calls):
                     torch.cuda.synchronize()
@@ -432,6 +447,8 @@ def run(
                     "warm_updates": len(times),
                     "reserved_gib": torch.cuda.max_memory_reserved() / 2**30,
                 }
+                if distillation is not None:
+                    msg.update(distillation.window_metrics(calls, n))
                 print(json.dumps(msg), flush=True)
                 log.write(json.dumps(msg) + "\n")
                 log.flush()
@@ -471,6 +488,8 @@ def run(
             with ema.applied():
                 save_atomic({"config": config, "step": step, "weights": to_cpu(net.state_dict())}, out / "ema_fixed.pt")
             final["checkpoint"] = receipt.file_digest(out / "ema_fixed.pt")
+            if distillation is not None:
+                final["distillation"] = config["distillation"]
             if prior_epochs:
                 final["total_updates"] = prior_updates + step
                 final["total_epochs"] = prior_epochs + epochs
@@ -536,6 +555,8 @@ def checked_endpoint(run_dir: Path, audit: Path, *, artifact_format: str = FORMA
                 or finish.get("total_updates") != source["step"] + finish["step"]
                 or finish.get("total_epochs") != len(source["epoch_draws"]) + config["epochs"]):
             raise ValueError("Forward-v4 continuation failed ancestry coverage check")
+    if config.get("distillation") != finish.get("distillation"):
+        raise ValueError("Forward-v4 student checkpoint and teacher receipts disagree")
     return saved, finish
 
 
