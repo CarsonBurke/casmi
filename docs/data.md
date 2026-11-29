@@ -19,6 +19,20 @@ Conventions:
 - The mount is `noatime`, so access times say nothing. Staleness here comes from mtime and from a grep for
   readers.
 
+## Public-board transfer audit
+
+`data/tmp/board_transfer_20261128/` (under 300 KiB) retains the
+Kaggle submission list, a 38-row submission registry keyed by
+public ID, the CPU scripts `transfer.py` and `stress.py`, and
+their digested fit and compatibility reports. The two 2,750-row
+weight files, `physical-panel.parquet` and
+`absence-sensitivity-panel.parquet`, are W1 sensitivity
+scenarios. The scripts bind the signed historical W1 release
+tapes and published acquisition projections. The audit grades
+the scope of all submission/response matches and is the only
+consumer of these weights.
+[Board transfer audit](experiments/2026-11-28_ideate-chem_board-panel-transfer.md)
+
 ## Natural-product diagnostic pair assay
 
 `data/tmp/ideate_chem_20261128/` keeps the no-fit diagnostic pair
