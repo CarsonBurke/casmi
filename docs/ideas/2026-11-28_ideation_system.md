@@ -376,3 +376,14 @@ A fixed five-checkpoint mean improves Forward's locked same-formula MRR from .45
 Test the fixed half-work version of the first hypothesis, with the large-margin reverse control. [Preregistration and replay](../experiments/2026-11-29_ideate-system_forward-margin-serve.md)
 
 **Result.** The fixed small-margin rule retains 87% of locked W1 gain (+.02166 [.01047,.03331]) and 74% of whole NP500 K128 gain (+.02000 [.00660,.03350]) using about half the added Forward terms. H1 is +.01301 [−.00576,.03334]. Whole W1 candidate availability and native Stage-2 response are different estimands. Pass-equivalent Forward work falls from five to approximately three on these tapes. All three forecasts held, cumulative 73/94 against 65.77 expected, Brier .139. These diagnostic forecasts remain modestly pessimistic on aggregate. [Selective-serving evidence](../experiments/2026-11-29_ideate-system_forward-margin-serve.md)
+
+### Forward ensemble follow-up · Can selective scoring keep the wrong-view guard?
+
+1. Recompute the same fixed low-gap selection on the foreign view and hold its physical budget fixed. Selection can amplify a score's independence from the observation even when the whole reader passes.
+2. Compare selection-set overlap under two incompatible observations of the same owner. Unchanged routing raises a different question from coincidentally identical candidate rank.
+3. Separate absolute margin from tail shape. A selector may steer work to softmax ambiguity where many candidates tie, whereas the primary issue may be an unstable first key with a large gap to the tail.
+4. Track proximity to the wrong-MRR threshold independently of the right gain. A high positive right uplift can coexist with a guard just inside its border.
+
+Choose the official right and foreign replay of the fixed selector while the native jobs are queued. [Preregistration](../experiments/2026-11-29_ideate-system_forward-margin-swapguard.md)
+
+**Result.** NP500 K64 right MRR improves +.02002 [.00633,.03391] over stock. Wrong MRR .09741 and rank rho .22141 pass both gates, using 49.79% and 49.31% of added physical score work. Rho exceeds both whole-reader baselines. The overlap is 99 of 201 right and 210 wrong selected owners. The wrong-view MRR is .00259 inside its cap. All three forecasts held, cumulative 76/97 against 68.07 expected, Brier .137. The calculation qualifies a cost comparator on the signed K64 diagnostic. [Guard replay](../experiments/2026-11-29_ideate-system_forward-margin-swapguard.md)
