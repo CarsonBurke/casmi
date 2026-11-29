@@ -24,3 +24,15 @@ for multiple observed carriers. It does not measure discrimination
 from shared fragment assignments. [Record](../experiments/2026-11-28_ideate-order_carrier-coverage.md)
 
 Failure locus: inputs
+
+### 2026-11-28: shared-loss alignment on the exact top two
+
+Across 175 W1 native pairs the true loss axes share .06235 observed
+weight versus .00080 on shifted axes. The fixed candidate-exclusive
+support check abstains on all 175. At perfection rank-two reach is
++.00516 on the W1 class mix. This rules out the fixed two-carrier
+observed-support veto as a material ranking lever. The broader
+single-carrier transfer and emission models remain untested.
+[Record](../experiments/2026-11-28_ideate-order_shared-loss-specificity.md)
+
+Failure locus: inputs

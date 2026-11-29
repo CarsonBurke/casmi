@@ -351,3 +351,48 @@ single-carrier transfer hypothesis retains 8% while it lacks a test.
 assigned 80% to a <+.010 adjusted ceiling and was wrong. Brier
 loss .64 on that one binary forecast. The error was equating
 carrier diversity with the much narrower pure-carrier deficit.
+
+## Continuous ideation · cycle 3
+
+1. **Score the same predicted pathway under two positive carriers.**
+   Conserved loss coordinates are the experiment, and the same raw
+   peaks at true vs offset mass are the negative control. Stronger
+   alignment alone could arise from ubiquitous water or sugar losses.
+   Prior 4% for +.02 as a dual-carrier-only predictor.
+2. **Estimate a collision-energy ordering without knowing the units.**
+   Order scans by survival of the precursor and ancestral fragments.
+   Require a common candidate to predict the appearance and depletion
+   order before using quantitative intensities. The earlier frozen
+   CE recovery ([frozen acquisition](../experiments/2026-11-26_codex-tta-cal_frozen-acquisition.md))
+   asked for an effective absolute energy. The partial-order signal
+   could survive instrumentation recalibration. Prior 7% for +.02.
+3. **Negative controls for universally common ions.** Detect which
+   of a candidate's predicted missing or observed products are
+   frequent among incompatible unrelated structures at the same
+   precursor mass. Jointly debias absence and support using that
+   reference distribution. Prior 8% for +.02. The wrong-spectrum arm
+   with fixed drawings must lose any apparent identification power.
+4. **Find common chemistry across an owner's repeated spectra with
+   different backgrounds.** Treat peak groups that repeat across
+   acquisitions as a decomposition into structure, source and
+   interference components. The components can be learned
+   lexicographically from repeated loss patterns and m/z overlays
+   before a candidate is proposed. Prior 7% for +.02. Require evidence
+   beyond an ordinary library search on the common spectrum.
+
+**Read.** Shared losses are real at the mass-match level. They carry
+6.23% of observed weight across 175 exact W1 pairs, versus .08%
+with offset loss axes and 16.59% with raw m/z matches. The frozen
+candidate-exclusive two-scan rule makes no switches. Using the
+same scans without loss alignment makes four, for zero rescues and
+one harm. The exact rank-two recovery ceiling is +.00516. I lower
+the dual-carrier-only mechanism from 4% to 2% for +.02.
+[Cycle 3](../experiments/2026-11-28_ideate-order_shared-loss-specificity.md)
+
+**Calibration after three cycles.** Two of three probabilistic proxy
+forecasts hit, with a mean predicted event probability of .733 and
+Brier loss .273. This sample is too small to infer probability
+calibration. The specific weak spot is forecasting coverage from
+line-level summaries. Candidate-level evidence has been weaker
+than mechanism plausibility alone suggested. I now size the
+observable eligibility before assigning implementation odds.
