@@ -287,3 +287,14 @@ Select the exact deletion bound before testing any use of peer identities. [Prer
 Select the first based on the independent red team's review. It tests the architecture's existing information before buying new data or fits. [Native H1 preregistration](../experiments/2026-11-28_ideate-system_shortlist-context-invariance.md)
 
 **Result.** On exact native H1, the Stage-1 128-row reference changes 18/154 top keys and loses −.01343 [−.03949,+.00887]. Changing just spectral-relative features flips 16 and loses −.00763. The random half-tail controls give +.00474 [−.01079,+.02226] and +.00026. The label-aware chooser is +.02752 [+.01194,+.04619], so comparison context can shed information without changing evidence on the finalists. Every fixed tested context misses the gate. Size a W1 test before treating this as a board opportunity. I put 15% on a practical intervention recovering +.01, since selecting helpful nuisance changes remains unsolved. Three hits, running 43/60 vs 41.45 expected, Brier .142. [Frozen feature parity and results](../experiments/2026-11-28_ideate-system_shortlist-context-invariance.md)
+
+### Cycle 20 · Can a fixed reference average repair decision instability?
+
+1. Average the native key score with scores from two complementary contexts. This reduces dependence on chance tail membership without choosing the favourable view using truth. Test against both equal-context nuisance controls on held W1.
+2. Replace reference percentiles with a population anchored to comparably informative molecular graphs across acquisitions. Challenger ordering depends on ratios under a stable reference, while the total available rank mass remains open. The incumbent's frozen score map can diagnose variation but cannot implement this design by itself.
+3. Use context instability to decide when a stage may overturn a parent's first key. A stable difference could protect genuinely novel evidence. An unstable difference alone is not a signal of which key is true.
+4. Treat measurement-domain OOD and shortlist-width OOD as separate perturbations and price whether they affect the same decisions. If the sets barely overlap, building another physical reader would leave an independent failure mechanism.
+
+Select the first for a label-blind falsification with exact held folds. [W1 preregistration](../experiments/2026-11-28_ideate-system_context-stability-w1.md)
+
+**Result.** Native-anchored averaging is W1 weighted +.00514 [−.00022,+.01039], or +.00345–.00388 after the absence sensitivity. A labelled per-owner chooser has +.02404 [.01755,.03162] headroom, falling to +.01759–.01926 under the same stress. Exact incumbent scores reproduce bit-for-bit. Park all tested deterministic contexts and retain shortlist dependency as an architectural warning for likelihood fusion. Two hits, running 45/63 vs 43.50 expected, Brier .146. [W1 replay](../experiments/2026-11-28_ideate-system_context-stability-w1.md)
