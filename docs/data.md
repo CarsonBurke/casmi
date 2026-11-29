@@ -5315,6 +5315,15 @@ truth-side intact-core mass co-observation. `core-ion-visibility.json` binds
 edge, native centroid and control mass result scopes.
 [Core ion visibility](experiments/2026-11-28_ideate-reach_linked-core-ion-visibility.md)
 
+`network_transport.py` repeats the signed blind edge assay on W1 C3. The
+pilot and source projection are `network-transport-pilot.json` and
+`network-transport.json`.
+[Network transport](experiments/2026-11-28_ideate-reach_network-transport.md)
+
+`weak_ion_tail.py` reuses frozen same-formula graph rivals and matched foreign
+views. `weak-ion-tail.json` binds paired band support and scope.
+[Weak-ion locality](experiments/2026-11-28_ideate-reach_weak-ion-locality.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~0.7 MiB) contains the CPU-only

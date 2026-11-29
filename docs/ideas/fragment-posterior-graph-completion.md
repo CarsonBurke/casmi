@@ -50,3 +50,15 @@ generation objective can still use ambiguous, partly matched observations.
 Failure locus: inputs
 
 [Nested origin test](../experiments/2026-11-28_ideate-reach_nested-fragment-localization.md)
+
+### 2026-11-28: Weak-ion matches on fixed local graph rivals
+
+Only 21 of 131 routed residual queries provide matched right and foreign views
+with masses in ranks 41–128. The exact mass support adds +.021 [−.084,+.127]
+pair accuracy and −.018 after the nominal density control. Sparse coverage
+caps the standalone branch. This assay leaves earlier learned weak-peak
+signal on W1 isomers and other ways to represent ion-channel evidence open.
+
+Failure locus: inputs
+
+[Weak-ion locality](../experiments/2026-11-28_ideate-reach_weak-ion-locality.md)
