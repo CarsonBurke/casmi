@@ -55,3 +55,19 @@ the recovery failure. The ranking gate stays closed.
 Failure locus: inputs and objective. A common null addresses
 score offsets. The summary statistics retain too little
 information to separate misses from degradation.
+
+### 2026-11-29: Restore exact catalogue annotations on masked C3 rows
+
+On the signed v7-fix W1 C3 issue, reinstating catalogue
+metadata with the archived reader evidence resolves 86
+of 376 old in-list losses, +.02028 [.01663,.02392]
+nominal weighted RR. Of the original .08544 ordering
+ceiling, .08279 is on PubChem-present masked truths.
+[Counterfactual](../experiments/2026-11-29_ideate-chem_c3-membership-counterfactual.md)
+
+Failure locus: comparison. The W1 intervention deletes
+catalogue truths before ranking. Correcting the metadata
+on existing scored rows identifies a large simulation
+effect but leaves retrieval and writer availability
+effects unmeasured. Native board C3 is defined by
+PubChem absence.

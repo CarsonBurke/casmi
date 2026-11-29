@@ -2,8 +2,9 @@
 date: 2026-11-29
 line: ideate-chem
 arm: c3-membership-counterfactual
-status: planned
-result: unknown
+status: completed
+result: "Restoring catalogue metadata moves 86 of 376 old C3 issued losses to rank 1, +.02028 nominal weighted RR [.01663,.02392]. Nine lack exact counterfactual support. Masked PubChem-present truths account for .08279 of the original .08544 in-list ceiling."
+topics: c3-absent-truth, catalogue-prior, eval-protocol, shortcut-leakage
 ---
 
 ## 2026-11-29: c3-membership-counterfactual (ideate-chem)
@@ -111,3 +112,75 @@ Based on the archived worker and signed owner fixture,
 expect up to 240 CPU-s, about 160 s wall including source
 verification and subprocess starts, and 1.2–1.5 GiB anon.
 Reserve two CPUs, 2.5 GiB and a 240 s runtime limit.
+
+### Issued-list result
+
+The masked CPU replay reproduces the complete stock
+literal list on all 162 patched owners. The native
+writer shortlist stays fixed. Under an independent
+owner intervention, 154 have exact downstream support.
+Two change the served formula and seven lack A′ and F0
+for a newly selected metric-key witness, with one owner
+in both groups. Carry the other 213 writer-only truths
+at their signed ranks because this intervention cannot
+alter their inputs. Treat one graph-generated truth
+without an exact standard annotation witness as
+unresolved.
+
+| Outcome among the 376 old rank-2–25 truths | Count |
+| --- | ---: |
+| Rank 1 | 86 |
+| Rank 2–25 | 278 |
+| Outside issued top 25 | 3 |
+| Unresolved | 9 |
+
+Among the 154 exact patched owners, 86 reach rank 1
+(49 graph-generated, 37 other listed) and 124 improve.
+Eleven worsen. The supported paired effect is **+.02028**
+nominal board RR with a family bootstrap interval
+[+.01663,+.02392]. Allowing every one of the nine
+unresolved outcomes any RR from 0 to 1 gives
+[+.01920,+.02226] and 86–95 rank-1 outcomes. The
+fixed-archived-formula diagnostic reaches 87 rank-1
+outcomes and +.02057 on its supported subset. In a joint
+intervention, earlier changed formulas leave the draw
+stream unverified on another 14 patched owners. Exact
+paired comparisons here use one owner's intervention
+at a time, so the preceding draws are fixed.
+
+The rank-1 count lands within the preregistered 30–90
+range on resolved owners. The supported RR effect is
+slightly above the .020 point-range forecast. The
+restored metadata accounts for about **24%** of the
+old .08544 weighted in-list headroom in this restricted
+W1 replay. Of the full .08544, **.08279** already sits
+on 366 certified PubChem-present masked owners, including
+**.04526** on 203 stock writer truths with no native
+Stage-2 truth row. The 10 genuinely PubChem-absent
+in-list owners account for **.00266** at W1's original
+prevalence. All 10 are stock writer successes left
+unchanged by reinstating catalogue features. Neither
+the W1 prevalence nor the simulated known-writer credit
+has a genuine-absence transport estimate.
+
+Failure locus: comparison. The original .08544 is an
+oracle on a deletion simulation. The controlled replay
+quantifies the metadata component on already scored
+truths while holding the retrieval pool and Stage 1
+fixed. It cannot recover the availability, seed and
+candidate-set changes from admitting a real catalogue
+truth upstream. The difference .06516 is consequently
+a residual W1 ceiling, with no claim to board transfer.
+Use true catalogue-absent owners to evaluate C3 ordering
+and the unmasked present cohorts to evaluate known
+truths. This test gives no support for changing the
+board's popularity prior globally.
+
+Job 30418 used 67.77 CPU-s in 65 s with .88 GiB
+anon and 2.38 GiB including cache. No H2, training,
+GPU or board score read.
+
+[Native replay and receipt](../../data/tmp/c3_membership_counterfactual_20261129/stage2-binding.json) ·
+[Native metadata and rank counts](../../data/tmp/c3_membership_counterfactual_20261129/stage2-report.json) ·
+[Exact downstream owner table](../../data/tmp/c3_membership_counterfactual_20261129/writer-owner-ranks.parquet) ·
+[Issued replay summary](../../data/tmp/c3_membership_counterfactual_20261129/issued-report.json)

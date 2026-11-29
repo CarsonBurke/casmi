@@ -5755,6 +5755,17 @@ channel, recomputed slot-fill `m`, and Stage-2 reader and catalogue columns
 `gate_oof.parquet` and `gate_eval.json` hold the family-held promotion gate.
 [Consumer](experiments/2026-11-29_c3-order_truth-vs-leader-mechanism.md)
 
+`data/tmp/c3_membership_counterfactual_20261129/` holds
+about 8 MiB of W1 v2 membership-replay receipts and scripts.
+`rescore.py` binds the served catalogue, lane slates and five
+boosters, producing `truth-metadata.parquet` (853 signed
+truth drawings) and lane score overrides. `writer_replay.py`
+replays issued ranks on the 376 original in-list losses.
+The 18 KiB `writer-owner-ranks.parquet` records exact and
+conditional support by QID, and `issued_report.py` produces
+the paired estimate and missing-read bounds.
+[Consumer](experiments/2026-11-29_ideate-chem_c3-membership-counterfactual.md)
+
 ### v7-fix catalogue-present truth locations
 
 `tmp/retrieval_tail_20261129/` contains the 48 KiB `owners.parquet`
