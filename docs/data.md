@@ -5299,6 +5299,11 @@ aggregate blind-menu and late truth-join results. The `main-cache-parity/`
 receipt and projected output proofs reproduce the original admitted NP census.
 [Partnered core read](experiments/2026-11-28_ideate-reach_partnered-core-offers.md)
 
+`core_ion_visibility.py` reuses the same blinded spectral edges to measure
+truth-side intact-core mass co-observation. `core-ion-visibility.json` binds
+edge, native centroid and control mass result scopes.
+[Core ion visibility](experiments/2026-11-28_ideate-reach_linked-core-ion-visibility.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~0.7 MiB) contains the CPU-only

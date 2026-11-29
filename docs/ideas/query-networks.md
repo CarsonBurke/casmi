@@ -76,3 +76,16 @@ be reused as a broad core source with this intersection policy.
 Failure locus: inputs
 
 [Partnered core read](../experiments/2026-11-28_ideate-reach_partnered-core-offers.md)
+
+### 2026-11-28: Direct core-ion co-observation on true linked pairs
+
+Ten of 30 shared-half-core residual endpoints have the capped neutral
+core mass seen under the selected carrier in both spectra. Adding
+hydrogen and water transformations raises this to 12. Within the 28
+edges with matched nonshared control masses, five support the actual
+core mass and one the matched control. Link-based partial generation
+can use this optional cue. A hard intact-ion branch covers too few.
+
+Failure locus: inputs
+
+[Core ion visibility](../experiments/2026-11-28_ideate-reach_linked-core-ion-visibility.md)
