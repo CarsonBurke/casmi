@@ -159,3 +159,36 @@ effect or if even perfect use of the eligible population cannot give
 normalization, coisolation, or an instrument-dependent threshold.
 Cross-energy ordering that remains after fixed-adduct controls is the
 quantity of interest.
+
+## Second pass · Put the retained-site hypothesis at risk
+
+All 349/78/118 native same-formula losses were reconsidered after
+fixing A/B hydrogen accounting and checking both predicted ion
+formulas on luteolin and apigenin. The revised graph profiles find
+13/1/2 differing pairs on W1/H1/NP500. Across them the single-ion,
+joint-ion, retained-sugar, radical-ratio and reaction-order policies
+all abstain. W1's full profile oracle is **+.00894**, or
+**+.00650–.00713** with zero absence transfer. The signed NP500
+physical comparison gives +.0435 [−.0833,+.1818] among 23 differing
+profiles for one-ring-ion direction, with joint ring-ion votes zero.
+Only one copy-closed exact-rival control matches an acquisition on
+these profiles. It yields zero votes on both spectra.
+
+The measured series have 688 W1 and 152 NP500 owners with
+homogeneous scalar CE steps separated by at least five recorded
+units. H1 has none. One W1 and two NP500 owners intersect the
+tested O-sugar path. No expected low-CE loss/higher-CE ring transition
+votes. For near-shelf positional decisions the path needs either
+many more observable chemistry classes or genuinely richer
+acquisitions. The sparse library match shows why a hard same-formula
+control was missing in the first audit.
+
+This result lowers retained-site localization as a board-scale
+bet from 8% to **4%**, below constrained subgraph generation at 5%.
+The bounded glyco/flavone implementation clears neither the observed
+nor the structural coverage gate. The first pass overpredicted loss
+and ring signal strength. The second registered conservative coverage
+bounds and hit them, with the remaining uncertainty concentrated in
+rare recipes rather than evidence of a large effect. It is too early
+to judge calibration of the board probabilities themselves.
+[Second-pass assay](../experiments/2026-11-28_ideate-chem_retained-site.md)

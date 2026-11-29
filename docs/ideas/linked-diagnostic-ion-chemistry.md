@@ -24,3 +24,14 @@ matched Forward-v4/prior intersections and zero formula-matched swaps
 leave joint pathway inference open. [Assay](../experiments/2026-11-28_ideate-chem_diagnostic-pairs.md)
 
 Failure locus: implementation
+
+### 2026-11-28: retained-site flavone attack
+
+The standard-verified single-ring rule has three votes on 23
+discordant physical NP500 pairs and zero on any incumbent-loss
+pair. Joint A/B, sugar-retaining and radical-ratio rules abstain.
+At perfect conversion the entire differing W1 native-loss profile
+covers only +.00894 weighted RR. The stronger independent
+exact-rival control has one eligible owner. [Assay](../experiments/2026-11-28_ideate-chem_retained-site.md)
+
+Failure locus: inputs
