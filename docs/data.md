@@ -5242,6 +5242,11 @@ metadata support, fold and clean Writer offer tapes. `msg-provenance.json` recor
 source/domain strata and receipt. No external peak arrays enter this projection.
 [Source-provenance read](experiments/2026-11-28_ideate-reach_msg-provenance-transfer.md)
 
+`formula_topology.py` projects signed Writer offers and the admitted NP formula catalogue
+through the existing cycle-rank text reader. `formula-topology.json` binds the blind projection
+and retains the formula-conditioned support summaries.
+[Ring allocation read](experiments/2026-11-28_ideate-reach_formula-topology.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~0.7 MiB) contains the CPU-only
