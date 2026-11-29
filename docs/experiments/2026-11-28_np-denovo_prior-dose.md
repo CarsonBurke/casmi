@@ -460,3 +460,54 @@ remains the separately measured 95.8% zero-dose full-pass run.
 
 [NP prior receipt](../../data/tmp/np_denovo_20261128/prior-np/prior.json) ·
 [Measured-owner prior receipt](../../data/tmp/np_denovo_20261128/prior-measured/prior.json)
+
+### 2026-11-28 · Sample versus issuance prediction on the frozen far residuals
+
+The [independent formula-prior score read](2026-11-28_ideate-reach_far-prior-selectivity.md)
+finds +1.80 [.05, 3.80] sequence nats for NP36 versus measured36
+on 109 certified far z_np residuals, but −2.50 pp [−8.71, +3.54]
+in same-formula pair wins. Register these 109 as a nested descriptive
+slice using the digest-bound residual and whole-prior lower-bound
+tables. Report exact raw support by nested 64/128/256/512 attempts
+and compare it with issued K16/K48 at the original paired budgets.
+Read the primary reach result first. Freeze all draw and offer tapes
+before truth joins. Retain all 204 query rows in the full read and
+use one exact-key definition throughout.
+
+Predict the clean 512-attempt raw support adds at most two of the
+109 beyond issued K48, and the NP36 treatment's raw increment over
+clean is at least as large as its issued K48 increment on that slice.
+A raw hit needs a completed finite-score drawing and the certified
+route formula. Use the repository's exact `keys_sharing` prefilter
+against each query's signed truth to avoid tautomer normalization of
+known nonmatches. This diagnostic uses the late truth only to count
+support. The floor is decoding the at most 103,936 completed token
+strings per arm and one bulk cache/composition pass. Forecast 20–80
+CPU-s and 0.8–1.6 GiB anon per arm, four CPUs and 2.5 GiB cap, zero
+GPU. Preserve fixed-key real/foreign scoring as a separate experiment.
+
+### 2026-11-28 · Raw support of the clean control
+
+| z_np scope | Raw 64 / 128 / 256 / 512 | Issued K16 / K48 |
+|---|---:|---:|
+| All 204 bags | 7 / 9 / 14 / 15 | 6 / 11 |
+| 109 certified far residuals | 1 / 2 / 3 / 3 | 0 / 0 |
+
+The far raw ceiling on the clean 512-attempt tape is three additional
+truths beyond issuance, above the prediction of at most two. Even
+putting each at rank one yields only 3/204 on the full z_np roster.
+The same formula, completion, finite-score and exact-key requirements
+apply to raw and issued candidates. Every issued hit was independently
+found by the raw scan at its matched attempts. This bounds the reach
+available from reordering the existing clean draws.
+
+CPU 29991 took 5.69 s after 0.04 s queue. An audited replay with the
+script and raw/issued donor bytes bound (29997) reproduced every count.
+It took 3.52 s after 0.03 s queue. The latter used 2.22 CPU-s and
+.248 GiB peak anonymous memory. Binding and labels took .033 and
+.041 s, decoding .505 s, and the cached exact screen and joins
+1.372 s. The paired bootstrap takes under .01 s. The treatment read
+is wired to run after primary matched-K reporting once the signed
+plateau and issuance receipts exist.
+[Exact screen script](../../data/tmp/np_denovo_20261128/sample_vs_issue.py) ·
+[Control receipt](../../data/tmp/np_denovo_20261128/sample-vs-issue-clean.json)
