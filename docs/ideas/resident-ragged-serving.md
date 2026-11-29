@@ -95,3 +95,19 @@ maximum score delta was .002115 nat, above the tight raw F0 bound.
 [Experiment](../experiments/2026-11-28_makefast-eval_f0-resident-attribution.md)
 
 Failure locus: implementation
+
+### 2026-11-28: F0 FFN work and masked pair compaction
+
+The signed 21,151-pair tape has 8,238 drawings. A wire audit
+found exactly one state computation for each drawing. The
+10 atom FFNs take 11.17 TFLOP and the 10 active pair FFNs
+take 6.00 TFLOP, all query-free. Dense shape padding raises the
+combined cost to 28.08 TFLOP. The emission linears outside
+that total take 1.62 TFLOP with acquisition conditioning.
+A compact pair prototype halved isolated update time but
+achieved 12.3–12.6 effective TFLOP/s, with .00592 nat maximum
+full-score drift. The 40% roofline gate and score tolerance
+remain open.
+[Experiment](../experiments/2026-11-28_makefast-eval_f0-resident-attribution.md)
+
+Failure locus: implementation

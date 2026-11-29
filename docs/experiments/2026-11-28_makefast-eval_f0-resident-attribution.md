@@ -3,7 +3,7 @@ date: 2026-11-28
 line: makefast-eval
 arm: f0-resident-attribution
 status: completed
-result: On 21,151 NP500 pairs, resident wire took 9.90 s vs 11.64 s plus 5.43 s to stage. A separate 78-pair CUDA batch cut likelihood from 9.99–11.08 ms to 2.98–3.83 ms with 1.43e-6 nat score error. Encoding took 78.34–80.62 ms.
+result: On 21,151 signed NP500 pairs, the 17.16 TFLOP atom and pair FFNs are entirely drawing-side, and the existing wire reader encodes each of 8,238 drawings once. A 78-pair compact FFN probe reached 12.3–12.6 effective TFLOP/s and exceeded the 1e-5 nat score gate.
 topics: speed, forward-model, kaggle-serving
 ---
 
@@ -206,3 +206,126 @@ raw F0 witness bound. Peak anonymous memory was 2.0 GiB and Torch
 reserve was 2.18 GiB. The release continues to use the frozen path.
 
 [Directed cut CUDA receipt](../../data/tmp/makefast_eval_20261128/f0-shared-cuts.json).
+
+### 2026-11-28 — F0 FLOP accounting and roofline
+
+The F0 gate now measures at least 40% of a 150–200 BF16 TFLOP/s
+reference on the two FFNs and less than 0.30 s for their useful work
+on the signed sample. The pooled 1M pairs/s target is retired for F0.
+The panel wall target remains five minutes.
+
+The tape and checkpoint digests, MolStore generation, fragment cap
+and real peak counts match the prior resident replay. Count one
+multiply and one add per term. The 8,238 draws have 257,961 atoms,
+266,199 tokens including molecule tokens, 9,147,820 active directed
+atom pairs and 8,263,211 capped fragments. The 17.1603 TFLOP is all
+structure-side work. The spectrum-conditioned share of that total
+is zero.
+
+| Dependencies | Operation | TFLOP on the signed tape |
+| --- | --- | ---: |
+| Drawing | Atom FFNs, 10 layers | 11.1652 |
+| Drawing | Active off-diagonal pair FFNs, 10 layers | 5.9951 |
+| Drawing | Triangle, self-attention, null attention, outer and inputs | 15.0278 |
+| Drawing | Fragment pooling, cut, formula, FFN and output | 14.2241 |
+| Scan | Acquisition, gain/bias, mass grid and noise GEMMs on 42 scans | 0.000165 |
+| Drawing and scan | Emission linears on 18,626,396 fragment–scan rows | 1.6212 |
+
+The row-counted dense drawing implementation uses 46.58 TFLOP
+on the real geometry, including 0.169 TFLOP for diagonal pair
+FFN outputs that are masked out. The table counts dense matrix
+operations. It excludes normalization, nonlinearities, matching,
+likelihood reductions and memory traffic. The 17.16 TFLOP requires
+85.8–114.4 ms at the stated reference and 214.5–286.0 ms at 40%.
+The 5.995 TFLOP active pair FFN share alone allows 74.9–99.9 ms at
+40%. For the complete 46.58 TFLOP of one cold drawing encode
+plus 1.62 TFLOP of emission linears, 150–200 TFLOP/s implies
+241–321 ms before remaining math and data movement. This is an
+arithmetic projection for the present operations.
+
+An encode per scan would cost 103.04 TFLOP on this tape. The stock
+reader already groups each drawing's scans into a batch and
+uses `spec_row` to select one fragment state for each scan. It can
+repeat an encode when scan or edge capacities split a drawing
+across batches. The observed four bucket counts imply 16.44 TFLOP
+of dense atom FFNs and 11.64 TFLOP of dense pair FFNs, 28.08 TFLOP
+in total. Job 29671 counted one structure state for every drawing
+and zero repeated encodes on all 115 wire batches. Padding inflated
+the two FFNs by 64% relative to the active work. The remaining reuse is
+independent encoding and likelihood schedules, reuse across reads,
+and removing work on padding.
+
+The reusable result is the capped fragment state after emission's
+query-free layer norm. BF16 values for the complete tape occupy
+2.115 GB. Materializing a copy per fragment–scan row would occupy
+4.768 GB. A resident scorer can gather states in bounded ragged
+tiles by drawing and fragment offset. On the scan side, FiLM
+parameters, the mass grid and noise logits can be computed per scan.
+The learned acquisition-conditioned FiLM followed by the nonlinear
+emission keeps both linears in the joint path. An algebraic rewrite
+of the BF16 operations requires score parity. Null cross-attention
+in this F0 trunk has one always-visible learned token, so a cached
+per-layer null update is another mathematically exact operation
+pending same-precision checks. Training and writer conditioning
+have more than one token and use the full attention path.
+
+[Signed work receipt](../../data/tmp/makefast_eval_20261128/f0-flop-accounting.json) ·
+[Accounting driver](../../data/tmp/makefast_eval_20261128/f0_flop_accounting.py) ·
+[Drawing reuse audit](../../data/tmp/makefast_eval_20261128/f0-encode-repeats.json) ·
+[Reuse audit driver](../../data/tmp/makefast_eval_20261128/count_f0_encode_repeats.py).
+
+### 2026-11-28 — Compact pair FFN roofline probe
+
+Measure the 64-atom fixed CUDA bucket again. Capture each layer's
+real input to the pair FFN, and time the ten stock BF16 FFNs and
+ten FFNs restricted to their active off-diagonal rows, alternating
+CUDA graphs. Charge compaction and restoration to the treatment.
+The original residual, atom path and likelihood still read the
+same layout. An independent paired full-F0 score check uses the
+same weights and spectra, with equal finite masks and max score
+delta at most 1e-5 nat. A single bucket can falsify the proposed
+implementation. Full-tape gate measurements require all buckets.
+
+The dense fixed shape has 196,608 pair slots, or 128.85 GFLOP for
+the ten pair FFNs. Expect 0.03–0.08 TFLOP of useful work per
+pass, with an analytic GEMM minimum of .15–.53 ms before memory
+movement under the 150–200 TFLOP/s reference. Predict 0.5–4 ms
+per isolated graph, 1–2 useful GPU-s including the full controls
+and warm-ups, and .018 CPU-h versus .001 CPU-h for the signed
+batch assembly. Predict 2.8 GiB anon against a .95 GiB floor and
+3.8 GiB reserved GPU against a 1.4 GiB floor. Declare 4.2 GiB
+host/device, two CPUs and 100 s including compiler variance. Job
+29670.
+
+Count actual drawing IDs per wire batch in a separate CPU-only
+pass on the signed tape. Expect 6.93 CPU-s from the previous
+profile and at most 45 s elapsed including imports and page
+faults. Use 1.2 GiB, one CPU and no GPU. Job 29671.
+
+[CUDA probe driver](../../data/tmp/makefast_eval_20261128/profile_f0_pair_ffn.py).
+
+Job 29670 held 90,486 active pair rows in 196,608 dense slots.
+Across the alternating ten-layer update graphs, dense took
+9.93–10.85 ms and compact took 4.72–4.82 ms. Compaction achieved
+12.31–12.55 effective TFLOP/s on 59.30 GFLOP of active pair
+FFNs, or about 6–8% of the stated reference. The timed range
+includes gather, layer norm, activation, residual and restoration.
+The isolated graph used actual layer inputs, independently of
+propagated errors. Maximum pair-state delta was 1.0.
+
+The full scorer retained the finite mask, with a .0059209 nat
+maximum scan delta against the stock wire control. This exceeds
+1e-5 nat. The compact scorer requested Inductor precision cast
+emulation and the stock wire control used its normal compiler
+options. That comparison gates the complete alternative. It
+does not isolate the reason for the score delta. The compact
+treatment changes GEMM row dimension and lowering. No serving
+change follows. Scope wall was 73.47 s, anon peak 2.62 GiB and
+Torch reserve 3.21 GiB.
+
+Job 29671 ran the full batch audit in 8.06 wall-s, using
+6.42 CPU-s and .487 GiB peak anonymous memory. The measured
+reuse and FFN cost establish which optimizations can still
+deliver work reduction on this tape.
+
+[Paired compact FFN receipt](../../data/tmp/makefast_eval_20261128/f0-pair-ffn-roofline.json).
