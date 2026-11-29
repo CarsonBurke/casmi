@@ -5748,6 +5748,13 @@ proposal audit and nominal headroom are in `report.json`,
 and `stage2-control.json` preserves the distinct held reference.
 [Consumer](experiments/2026-11-29_ideate-chem_c3-issued-location-census.md)
 
+`data/tmp/c3_order_20261129/` (7 MB) holds the C3 truth-versus-leader joins
+for all 2,750 W1 v2 owners. `issued_all.parquet` is each issued 25 with its
+channel, recomputed slot-fill `m`, and Stage-2 reader and catalogue columns
+(builder `issued_all.py`). `pairs*.parquet` holds C3 truth and leader rows.
+`gate_oof.parquet` and `gate_eval.json` hold the family-held promotion gate.
+[Consumer](experiments/2026-11-29_c3-order_truth-vs-leader-mechanism.md)
+
 ### v7-fix catalogue-present truth locations
 
 `tmp/retrieval_tail_20261129/` contains the 48 KiB `owners.parquet`
