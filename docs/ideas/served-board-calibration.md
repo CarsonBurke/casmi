@@ -53,3 +53,9 @@ Failure locus: comparison
 Among eight archived near-incumbent arms after dropping the W1/c2/.510 anchor chain, direct fixed chemistry transfer gives .08851 mean absolute error and .20 pairwise sign accuracy at an observed contrast threshold of .01. The .25 uniform counterpart gives .02744 and .35. The full family picks the known highest release in both cases. [Retrospective selector test](../experiments/2026-11-28_ideate-system_transfer-regret.md)
 
 Failure locus: comparison
+
+### 2026-11-28: Issued support under public rank-moment constraints
+
+Old W1 public MRR .484 and hit@1 .417 leave exact Top25 reach anywhere in [.551,1]. A hypothetical fixed-head random tail identifies reach in expectation but gives 41% power at .05 against a known null. The historical leaderboard rank shape alone does not settle which of the two components dominates current losses. [Rank moments](../experiments/2026-11-28_ideate-system_rank-moment-identification.md)
+
+Failure locus: budget
