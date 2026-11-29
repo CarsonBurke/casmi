@@ -968,3 +968,31 @@ minimum ~8 for one projected token/key scan, plus at most
 spent about 45 GPU-s on z_np decode and 70 on W1 at 512,
 before exact chemistry and setup. Reuse a treatment publication
 from the np-denovo line. No GPU or fit was dispatched in this pass.
+
+## Bounded decode-law pass · Twenty-third cycle
+
+1. **Measure native masking on the same exact paths.** Strong grammar
+   constraints may remove a large amount of invalid prior probability.
+   Verify whether mandatory chemistry improves truth support and rank.
+2. **Preserve exact-key mass across alternate traversals.** A valid path
+   may have low probability while the key gains mass from many paths.
+   Use the known finite-spelling bound and actual raw counts to distinguish
+   token renormalization from structural breadth.
+3. **Learn local graph actions under the inference grammar.** If important
+   paths are vetoed, validate representation before training a new prior.
+   Otherwise prioritize spectral selectivity of legal bond decisions.
+
+Choose the mask replay. It directly compares the native decode conditions
+with the already-published formula-only likelihood read without sampling
+new candidate lists.
+
+**Cycle 23 result.** The native formula mask adds median .007 nats on
+the 131 residual canonical paths and strict grammar adds .033.
+All survive and the maximum sum over evaluated spelling masses
+moves only from 7.75e−8 to 7.92e−8. Both masked distributions leave
+zero truths above .00044. Pair-win remains about .18. The predicted
+normalization gain misses by 61×. The mask is still a useful
+validity constraint, with no reason to treat this renormalization
+as a de novo reach lever. Match strict grammar between spectral
+arms in the plateau experiment.
+[Masked prior support](../experiments/2026-11-28_ideate-reach_masked-prior-support.md)
