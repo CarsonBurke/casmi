@@ -5686,6 +5686,17 @@ v2 W1 Forward replay to sealed checkpoint and corpus geometry. Its row-ordered
 `data/tmp/kaggle_v8_composition_20261128/w1-features-fwdens/lane-N/`.
 [Experimental scope](experiments/2026-11-28_ideate-system_forward-ensemble-full-v2.md)
 
+`data/tmp/forward_tautomer_20261128/` (approximately 109 MiB)
+holds exact-drawing state maps, three paired scoring sessions and
+their held-family reducer. `prepare.py` binds 132,312 locked W1
+rows and two official 24,787-row NP500 K64 slates. It scores
+1,912,964 candidate-acquisition terms across the three lanes.
+`controls.py` adds 513,305 exact original terms under
+`replay-original/` to isolate state differences on the archived
+stock score scale. Graph and metric-key cache additions use the
+shared stores. `report.json` binds the inputs and paired results.
+[Consumer](experiments/2026-11-28_ideate-chem_forward-tautomer-aggregation.md)
+
 ### v7-fix catalogue-present truth locations
 
 `tmp/retrieval_tail_20261129/` contains the 48 KiB `owners.parquet`
