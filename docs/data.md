@@ -5481,3 +5481,9 @@ baseline eval receipts and list mutual exact-formula, shared-adduct measured-own
 pairs with common candidate drawing identifiers. The pair census uses six narrow
 Parquet projections and records maximum-cardinality counts for the archive control
 study (<30 KiB). [Consumer](experiments/2026-11-28_ideate-system_existing-reciprocal-controls.md)
+
+`batch_key_exclusion.py` and `batch_key_exclusion.json` in
+`data/tmp/ideate_system_20261128/` read the digest-bound W1/H1 query and rival
+projections. The report gives 400-owner and full-panel exact exclusion headroom for
+transductive key uniqueness, and stores input digests and clustered intervals (7 KiB).
+[Consumer](experiments/2026-11-28_ideate-system_batch-key-exclusion.md)
