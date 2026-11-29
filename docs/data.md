@@ -5457,3 +5457,8 @@ operator for the original W1/H1 scans. [Recurrence read](experiments/2026-11-28_
 from the existing W1/.510 paired ranks and recorded public aggregates.
 They contain no public submissions or hidden data.
 [Rank-moment identification](experiments/2026-11-28_ideate-system_rank-moment-identification.md)
+
+`finalist_interaction.py` and `finalist_interaction.json` use the existing
+fixed-drawing NP500 Forward and Physics scores and the official donor
+partner map for a truth-facing hard-rival comparison.
+[Fixed-drawing interaction](experiments/2026-11-28_ideate-system_finalist-interaction-vs-rho.md)
