@@ -79,7 +79,7 @@ def test_check_stage_refuses_weights_without_a_full_stage_and_a_release_of_anoth
         slotfill.check_stage(weights({"stage": stage}), stage | {"insert": 40})
 
 
-def test_served_ties_keep_fitted_rank_features_and_refill_by_exact_key(monkeypatch):
+def test_served_ties_keep_fitted_rank_features_and_release_order(monkeypatch):
     from casmi.eval import candidates
 
     keys = {"first": "B", "member": "C", "second": "A", "other": "D"}
@@ -103,5 +103,24 @@ def test_served_ties_keep_fitted_rank_features_and_refill_by_exact_key(monkeypat
     assert left.equals(right)
     q0 = left.filter(pl.col("qid") == 0)
     assert q0["f0_rank"].to_list() == [0.0, 0.0, 0.0, None]
-    assert q0["slot_fill"].to_list() == [-3.0, -2.0, -1.0, -4.0]
-    assert set(looked_up) == {"first", "second", "other"}
+    assert q0["slot_fill"].to_list() == [-1.0, -2.0, -3.0, -4.0]
+    assert looked_up == []
+
+    # Equal refill and release scores use the exact key. The lower slot
+    # makes the placement observable when the high scorer takes a tied slot.
+    tied = frame.with_columns(release=pl.Series([-1., -2., -1., -4., -1., -2.]),
+                              written=pl.Series([False, False, False, True, False, False]))
+    w = slotfill.Weights.of("tie", ("is_write",), np.array([1.0]), np.zeros(1), np.ones(1), 0., {})
+    filled = slotfill.serve(tied, w, metric_ties=True, workers=2)
+    assert filled.filter(pl.col("qid") == 0).sort("slot_fill", descending=True, maintain_order=True)["smiles"].to_list() == [
+        "second", "other", "member", "first",
+    ]
+    assert set(looked_up) == {"first", "second"}
+
+
+def test_refill_orders_present_release_and_score_before_nulls():
+    release = np.array([np.nan, -1., -2., -3., -4.])
+    m = np.array([2., 2., -np.inf, np.nan, 2.])
+    keys = pl.Series(["A", "Z", "B", "C", "Y"])
+    filled = slotfill.refill(np.zeros(5), release, np.ones(5, dtype=bool), m, tie_keys=keys)
+    np.testing.assert_array_equal(filled, [-3., -1., -4., np.nan, -2.])

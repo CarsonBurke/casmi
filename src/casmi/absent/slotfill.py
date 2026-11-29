@@ -48,14 +48,12 @@ RAW = {"qid": pl.Int64, "release": pl.Float64, "written": pl.Boolean, "member": 
        "f0": pl.Float64, "a": pl.Float64}
 
 
-def _tied_keys(raw: pl.DataFrame, scores: tuple[str, ...], workers: int) -> pl.Series:
-    """Resolve exact keys only for candidates that share a score within their query."""
+def _tied_keys(raw: pl.DataFrame, tied: pl.Expr, workers: int) -> pl.Series:
+    """Resolve exact keys only where the earlier sort columns tie."""
     from casmi.eval.candidates import metric_keys
 
     keys = raw["ik14"]
-    ties = raw.select(pl.any_horizontal([
-        pl.col(c).is_finite() & (pl.len().over("qid", c) > 1) for c in scores
-    ])).to_series().fill_null(False)
+    ties = raw.select(tied.fill_null(False)).to_series()
     if not ties.any():
         return keys
     smiles = raw["smiles"].filter(ties)
@@ -162,18 +160,19 @@ def score(frame: pl.DataFrame, w: Weights) -> np.ndarray:
 
 def refill(qid: np.ndarray, release: np.ndarray, hyp: np.ndarray, m: np.ndarray, *,
            tie_keys: pl.Series | None = None) -> np.ndarray:
-    """`release` with each query's hypothesis positions refilled in the order of `m`, higher first. Ties in `m`
-    use the supplied metric keys in ascending order. With no keys, ties keep the release's order.
+    """Refill each query's hypothesis positions by score descending, release descending, then metric key ascending.
+    Missing scores sort last and ties without a supplied key keep their input order.
     Member rows and the set of values the hypotheses hold are unchanged."""
     h = pl.DataFrame({"i": np.flatnonzero(hyp), "qid": qid[hyp], "release": release[hyp],
-                      "m": np.where(np.isnan(m[hyp]), -np.inf, m[hyp])})
+                      "m": m[hyp]}).with_columns(pl.col("release", "m").fill_nan(None))
     tie = []
     if tie_keys is not None:
         h = h.with_columns(tie_keys.filter(pl.Series(hyp)).alias("key"))
         tie = ["key"]
-    slots = h.sort("qid", "release", *tie, descending=[False, True, *([False] * len(tie))], maintain_order=True)
-    order = h.sort("qid", "m", *tie, "release", descending=[False, True, *([False] * len(tie)), True],
-                   maintain_order=True)
+    slots = h.sort("qid", "release", *tie, descending=[False, True, *([False] * len(tie))],
+                   nulls_last=True, maintain_order=True)
+    order = h.sort("qid", "m", "release", *tie, descending=[False, True, True, *([False] * len(tie))],
+                   nulls_last=True, maintain_order=True)
     if not slots["qid"].equals(order["qid"]):
         raise AssertionError("refill: queries out of step")
     out = release.copy()
@@ -184,15 +183,21 @@ def refill(qid: np.ndarray, release: np.ndarray, hyp: np.ndarray, m: np.ndarray,
 def serve(raw: pl.DataFrame, w: Weights, *, metric_ties: bool = False, workers: int = 1) -> pl.DataFrame:
     """`raw` in release order with `slot_fill`, the new order (higher first; the release's values, permuted
     among each query's hypothesis rows), and the hypothesis score `m`.
-    With `metric_ties`, exact-key order breaks tied placements. Evidence
-    ranks retain the minimum-rank definition used by the fitted weights.
+    Use the supplied `metric_key` column to break ties after release score.
+    With `metric_ties`, resolve keys from the drawings where needed if the column is absent.
+    Evidence ranks retain the minimum-rank definition used by the fitted weights.
     """
-    keys = _tied_keys(raw, ("release",), workers) if metric_ties else None
-    f = features(raw, tie_keys=keys)
+    keys = raw.get_column("metric_key", default=None)
+    if metric_ties and keys is None:
+        release = pl.col("release").cast(pl.Float64, strict=False).fill_nan(None)
+        keys = _tied_keys(raw, release.is_not_null() & (pl.len().over("qid", release) > 1), workers)
+    f = features(raw, tie_keys=keys if metric_ties else None)
     hyp = f["hyp"].to_numpy()
     m = np.where(hyp, score(f, w), np.nan)
-    if metric_ties:
-        keys = _tied_keys(f.with_columns(_hyp_score=pl.Series(m)), ("release", "_hyp_score"), workers)
+    keys = f.get_column("metric_key", default=None)
+    if metric_ties and keys is None:
+        tied = pl.col("hyp") & (pl.col("hyp").sum().over("qid", "release", "_hyp_score") > 1)
+        keys = _tied_keys(f.with_columns(_hyp_score=pl.Series(m, nan_to_null=True)), tied, workers)
     filled = refill(f["qid"].to_numpy(), f["release"].to_numpy(), hyp, m, tie_keys=keys)
     return f.with_columns(m=pl.Series(m).fill_nan(None), slot_fill=pl.Series(filled))
 
