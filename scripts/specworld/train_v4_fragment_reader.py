@@ -20,7 +20,7 @@ from casmi.aligned.feedback_contract import require_digest
 from casmi.compile_cache import grant
 from casmi.cuda_graph import GraphedForward, StaticBatch, compiled
 from casmi.specworld.data import check_unsealed
-from casmi.specworld.fragment_reader import FragmentReader
+from casmi.specworld.fragment_reader import FragmentReader, reciprocal_ranks
 from casmi.specworld.training import (
     V4_EPOCH_OWNERS,
     V4_FIT_LIMIT_S,
@@ -247,15 +247,21 @@ def fit(roster, quarter, banks, out):
 
             with ema.applied(), torch.no_grad():
                 total = torch.zeros((), device=device)
+                rr_sum, rr_bags = torch.zeros((), device=device), torch.zeros((), device=device)
                 validated = 0
                 for tier, n, bufs in prefetch(evaluate, valid_desc, threads, workers * 2):
                     right = torch.zeros((OWNERS, WIDTH), device=device)
                     for buf in bufs:
                         result, _ = assess[tier](buf)
                         right.add_(result)
-                    total.add_(standalone_loss(right, right, assess[tier].batch.views, False) * n)
+                    views = assess[tier].batch.views
+                    total.add_(standalone_loss(right, right, views, False) * n)
+                    rr, competitive = reciprocal_ranks(right, views["positive"], views["valid"])
+                    rr_sum.add_(rr.sum())
+                    rr_bags.add_(competitive.sum())
                     validated += n
                 val = total.item() / validated
+                val_mrr = (rr_sum / rr_bags).item()
                 if not math.isfinite(val) or validated != validation_owners:
                     raise RuntimeError("incomplete or nonfinite full-fit validation")
                 if val < best:
@@ -263,7 +269,7 @@ def fit(roster, quarter, banks, out):
                                                "epoch": epoch, "fit_manifest": binding})
             bad = bad + 1 if val >= best - VAL_MIN_GAIN else 0
             best = min(best, val)
-            report = {"epoch": epoch, "val_loss": val, "best_val_loss": best, "plateau_checks": bad,
+            report = {"epoch": epoch, "val_loss": val, "val_mrr": val_mrr, "best_val_loss": best, "plateau_checks": bad,
                       "training_owners": seen, "validation_owners": validated, "steps": nstep,
                       "training_wall_s": wall - epoch_start, "epoch_wall_s": time.monotonic() - epoch_start,
                       "timing": timing}

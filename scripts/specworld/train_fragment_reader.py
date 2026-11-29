@@ -27,7 +27,13 @@ from casmi.cuda_graph import GraphedForward, StaticBatch, compiled
 from casmi.e2s.kpack import COSTS, Costs, RaggedCollator, RaggedShape, _copy_rows, pack_instances
 from casmi.forward.data import N_PEAK_FEATURES, BatchOverflow
 from casmi.specworld.data import check_unsealed
-from casmi.specworld.fragment_reader import FragmentReader, listwise_loss, mine_candidates, pool_acquisitions
+from casmi.specworld.fragment_reader import (
+    FragmentReader,
+    listwise_loss,
+    mine_candidates,
+    pool_acquisitions,
+    reciprocal_ranks,
+)
 from casmi.specworld.training import (
     V4_EPOCH_OWNERS,
     V4_FIT_LIMIT_S,
@@ -227,22 +233,7 @@ class Feed:
         owners = np.flatnonzero(self.held == validate)
         veto = np.zeros_like(self.veto) if validate else self.veto
         proposals = auditions(self.draws.offsets, self.draws.flags, 0 if validate else visit, owners, veto)
-        cost = owner_costs(self.draws, self.acqs, owners, proposals, self.wrong[owners] & (not validate))
-        burden = np.max(cost[:, :-1] / BASE[:-1], axis=1)
-        # Sort by packing burden within mixed owner blocks, then mix the
-        # resulting whole tiles once. Deterministic randomization is by visit.
-        rng = np.random.default_rng(20261128 + visit)
-        blocks = np.array_split(rng.permutation(len(owners)), max(1, math.ceil(len(owners) / 2048)))
-        result = []
-        for block in blocks:
-            block = block[np.argsort(burden[block], kind="stable")]
-            for tier, members in enumerate((block[burden[block] <= 1], block[burden[block] > 1])):
-                cap = BASE * (tier + 1)
-                ends = pack_owners(cost[members], cap)
-                for lo, hi in zip(np.r_[0, ends[:-1]], ends, strict=True):
-                    rows = members[lo:hi]
-                    result.append((tier, owners[rows], proposals[rows], bool(np.any(cost[rows] > cap)), validate))
-        shuffled = [result[i] for i in rng.permutation(len(result))]
+        shuffled = self.tiles(owners, proposals, visit, validate=validate)
         if validate:
             return shuffled
         # Capture each common graph before the timed window. Tail batches
@@ -261,6 +252,25 @@ class Feed:
             else:
                 rest.append(part)
         return warm + rest
+
+    def tiles(self, owners, proposals, visit, *, validate):
+        """Whole-owner tiles of `owners` auditioning `proposals`; `validate` drops the wrong-spectrum lane."""
+        cost = owner_costs(self.draws, self.acqs, owners, proposals, self.wrong[owners] & (not validate))
+        burden = np.max(cost[:, :-1] / BASE[:-1], axis=1)
+        # Sort by packing burden within mixed owner blocks, then mix the
+        # resulting whole tiles once. Deterministic randomization is by visit.
+        rng = np.random.default_rng(20261128 + visit)
+        blocks = np.array_split(rng.permutation(len(owners)), max(1, math.ceil(len(owners) / 2048)))
+        result = []
+        for block in blocks:
+            block = block[np.argsort(burden[block], kind="stable")]
+            for tier, members in enumerate((block[burden[block] <= 1], block[burden[block] > 1])):
+                cap = BASE * (tier + 1)
+                ends = pack_owners(cost[members], cap)
+                for lo, hi in zip(np.r_[0, ends[:-1]], ends, strict=True):
+                    rows = members[lo:hi]
+                    result.append((tier, owners[rows], proposals[rows], bool(np.any(cost[rows] > cap)), validate))
+        return [result[i] for i in rng.permutation(len(result))]
 
     def stage(self, desc):
         """Expand a tile's instances and start reading every record it will copy."""
@@ -540,6 +550,7 @@ def fit(drawings, acquisitions, out, profile_steps, profile):
 
             with ema.applied(), torch.no_grad():
                 acc = torch.zeros((), device=device)
+                rr_sum, rr_bags = torch.zeros((), device=device), torch.zeros((), device=device)
                 vus = 0
                 for tier, n, bufs in prefetch(feed, valid_desc, threads, workers * 2):
                     right = torch.zeros((OWNERS, WIDTH), device=device)
@@ -548,8 +559,12 @@ def fit(drawings, acquisitions, out, profile_steps, profile):
                         right.add_(a)
                     view = assess[tier].batch.views
                     acc.add_(standalone_loss(right, right, view, False) * n)
+                    rr, competitive = reciprocal_ranks(right, view["positive"], view["valid"])
+                    rr_sum.add_(rr.sum())
+                    rr_bags.add_(competitive.sum())
                     vus += n
                 val = acc.item() / vus
+                val_mrr = (rr_sum / rr_bags).item()
                 if not math.isfinite(val) or vus != int(held.sum()):
                     raise RuntimeError("incomplete or nonfinite validation")
                 if val < best:
@@ -557,7 +572,7 @@ def fit(drawings, acquisitions, out, profile_steps, profile):
                                                 "epoch": epoch, "fit_manifest": binding})
             bad = bad + 1 if val >= best - VAL_MIN_GAIN else 0
             best = min(best, val)
-            report = {"epoch": epoch, "val_loss": val, "best_val_loss": best, "plateau_checks": bad,
+            report = {"epoch": epoch, "val_loss": val, "val_mrr": val_mrr, "best_val_loss": best, "plateau_checks": bad,
                       "training_owners": seen, "validation_owners": vus, "steps": nstep,
                       "epoch_wall_s": time.monotonic() - epoch_start, "timing": timing}
             history.append(report)
