@@ -5718,6 +5718,16 @@ steps and compatible mixture bounds. The H1 and incumbent
 level diagnostics have separate receipts.
 [Consumer](experiments/2026-11-29_ideate-chem_frozen-issued-cell-panel.md)
 
+`data/tmp/cohort_eb_20261129/` (about 22 MiB) contains exact
+archived likelihood/prior joins for H1, NP500 and both W1 source
+cohorts. `prepare.py` writes separate blinded candidate,
+issued-list and outcome tapes for intact and deletion runs.
+`fit.py` binds the candidates before emitting posterior scores.
+`evaluate.py` computes held issued ranks. `static-tilt.json`
+and `full-guard.json` record the fixed synonym comparison and
+complete NP500 K64 SwapGuard.
+[Consumer](experiments/2026-11-29_ideate-chem_blind-cohort-empirical-bayes.md)
+
 ### v7-fix catalogue-present truth locations
 
 `tmp/retrieval_tail_20261129/` contains the 48 KiB `owners.parquet`
