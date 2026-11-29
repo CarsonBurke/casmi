@@ -3,7 +3,7 @@ date: 2026-11-28
 line: ideate-system
 arm: forward-ensemble-full-v2
 status: running
-result: 'Full-shelf lane 0 and dispatch cancelled before any GPU work. Replacement scores the served-parent top 64 on lanes 0 and 2 at priority 4, with rows outside the serve mask null.'
+result: 'Full-shelf jobs cancelled before GPU work. Priority-4 lanes 0 and 2 score the top 64 by the signed held-family parent, with all score fields null elsewhere.'
 topics: forward-model, kaggle-serving, eval-protocol, speed
 ---
 
@@ -32,3 +32,9 @@ Kaggle-v8's accepted serving contract selects the first 64 rows per query by the
 Cancel original jobs 30150, 30153 and 30187. All were cancelled before their first attempt. Lead approved priority 4 for lanes 0 and 2, with the measured lane 0 receipt before lane 2 dispatch. Do not score lanes 1 or 3–6 until Kaggle-v8's own pooled issued versus shelf-only read passes its recorded futility rule. Lane 0 has 25,032 selected from 195,456 rows and 58,760 candidate-acquisition terms per model. Lane 2 has 25,152 from 196,300 and 64,512 terms per model. The inference floor is 616,360 terms for the two lanes across all five. Prior throughput predicts 111–251 total GPU-lease seconds before startup and cold geometry, with a 480 s lane 0 cap. Use the original conservative measured-comparator-derived 11.5 GiB device and 8 GiB gpuscope host declaration for lane 0, then revise from the result. With smaller output vectors and identical tile budget, predict ≥98% usable selected rows (P=.95) and ≤11.5 GiB PyTorch reserve (P=.85). No threshold, hyperparameter or query eligibility depends on outcome labels.
 
 Queue lane 0 as 30318 after the same preflight seal. Dispatch 30319 depends on 30318 and releases only lane 2, also at priority 4, from the measured lane 0 receipt. It schedules the paired CPU audit. Kaggle-v8 has the fit-ready output directory.
+
+### Correct the W1 selection source before inference
+
+The frozen slate's original `stage2_score` comes from parent boosters that trained on W1 queries. Its top-64 presence could leak approximate correctness to the residual fit. Hold 30318 before its first attempt. Read `w1-refit-v2/control-lane-N.parquet` and the matching `v8-w1-held-parent-control-v1` manifest instead. Check its bytes and slate digest, require identical row order, rank NaN/null last, and bind both the control and its manifest under `mask_source`. Parent inference on the hidden queries is already out of sample.
+
+The held masks exactly match the serving function `fwd_ens_rows` on all 391,756 source rows. They share 21,659 of 25,032 and 21,914 of 25,152 selected rows with the superseded masks. Every row selected by either corrected mask has a finite incumbent geometry score. Candidate counts and model-work forecasts are unchanged. Require finite scores on every selected row and a common null outside the mask. Otherwise fail before publication.
