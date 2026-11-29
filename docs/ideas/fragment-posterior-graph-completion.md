@@ -25,3 +25,16 @@ where the full graph is still absent. A spectral-localization control is needed 
 Failure locus: inputs
 
 [Admitted NP support](../experiments/2026-11-28_ideate-reach_admitted-np-support.md)
+
+### 2026-11-28: Residual exact-core localization challenge
+
+Among 131 z_np misses outside V5 K48 and MassSpecGym with the correct formula in the
+five-slot menu, spectral and mass-only top-five exact cores each reach two, on disjoint
+queries. One spectral core has a one-cut witness. Right-spectrum formula routing still
+gains 5.69 pp [1.48, 10.57] on the wider 123 matched residual bags. This drops the
+mandatory exact measured-anchor variant and leaves graph localization conditional on
+formula as the deciding read for the soft variant.
+
+Failure locus: inputs
+
+[Matched localization challenge](../experiments/2026-11-28_ideate-reach_fragment-localization-challenge.md)
