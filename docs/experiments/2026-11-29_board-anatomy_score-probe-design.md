@@ -153,3 +153,81 @@ calculation. H2 stayed sealed and V4 was unexposed.
 
 [Historical probe costs](2026-11-24_kaggle_d1-rows-lowlit-np-board-probe.md)
 · [Rerun and precision evidence](2026-11-20_kaggle_the-public-board-as-an-instrument-cpu-only.md)
+
+## 2026-11-29 · Forecast for the approved v7-fix probes
+
+Before launch, forecast **H=.450**, **S=.476**, and **R=.675**.
+Plausible forecast ranges are H .38–.50, S .40–.54 and R .55–.85.
+The old W1 H=.417 and its broad reach bounds anchor the scale.
+I expect v7-fix's improvements to move head credit modestly and the
+result to remain closer to an issued-reach deficit. This is a forecast.
+The frozen comparison is B=.518 and the decision threshold is
+R=.759, with ordering dominating above it. Call the read decisive only
+if the conditional 95% interval excludes .759.
+
+Use a fixed seed of `20261129`, a SHA-256 digest of each molecule ID
+and a separate NumPy PCG64 Generator for each molecule. Do not
+reroll any seed. Estimate R as H + (S − H)/.11733159073972946.
+Use the nominal n=133 and verify it against the attainable H lattice.
+Condition on the observed head count and invert the distribution of
+the sum of the reciprocal rewards of the feasible tail-hit counts.
+Include rounding of both displayed scores and provide a separate
+sensitivity to .002 parent jitter. Report the estimate, interval
+and implied R − .518 and 1 − R. Tail rows with 2–24 candidates fail
+the parity gate because the official metric compacts vacancies.
+A one-candidate parent row has no tail and is unchanged by the shuffle.
+
+The approved post-processing passes over at most 400 × 25 strings
+on the visible output. Forecast <2 CPU-s and <0.25 GiB peak RSS for
+the paired transform and scorer fixture. The archived kernel commit
+rate is the estimate for each full remote run, 3.55 T4-h visible and
+one full scored rerun. No remote run will start until the runtime
+mount is verified and the v8 owner confirms both slots are available.
+
+### Frozen runtime restore and visible checks
+
+Both notebook copies preserve the archived v7-fix v1 as an exact
+byte prefix (`84cb3b32b77a67454d2513e9467d131e5b350fae46d1b60cf49909aba634c18b`).
+Their only code addition is the final CSV transform. All 400
+visible heads match byte for byte, and the shuffle preserves all
+400 per-query multisets and reproduces byte for byte on repeat.
+Both files pass the frozen submission validator. The archived
+official metric, executed with its pinned RDKit on two synthetic
+queries, gives .5 for one rank-1 hit and one miss, and .75 when
+the miss becomes a second-rank hit. The check took .76 CPU-s,
+.236 GiB RSS and zero GPU.
+
+The lead approved restoring the exact deleted wheel bundle to
+the private slug `casmi-torch-v7fix-frozen`. The release manifest
+must match the historical receipt and every payload file must
+match its manifest, including all 29 wheels. Use hard links
+for local staging and a disk-backed CLI upload archive. Expected
+4–8 CPU-s to read and verify the 2.9 GiB once, then 25–100 CPU-s
+to archive and stream it, with <.5 GiB process RSS. Admit the ZIP
+upload through cpujob, one CPU, 2 GiB, zero GPU. The network
+and Kaggle processing delays are separate from the CPU work.
+
+Kaggle's API reported five daily submissions and 28.06 weekly
+GPU-h remaining before restore. Preserve two slots and 10 T4-h
+for v8. Recheck both before push and submit.
+
+[Visible transform receipt](../../data/tmp/board_anatomy_20261129/visible-receipt.json)
+· [Archived host metric](../history/casmi-mean-reciprocal-rank.ipynb)
+
+The nominal cohort size of 133 is an approximation. In particular
+the old head score .417 does not lie on its rounded single-hit
+lattice. Before seeing either new score, freeze a 120–146 owner
+size sensitivity around that nominal count. Use 200,000 fixed-seed
+draws from the exact reciprocal-rank rewards for each feasible
+tail count to invert central 95% intervals, filtering counts by
+the head lattice and the possible range of the .518 parent credit.
+Report the envelope and the nominal interval where compatible.
+A sensitivity pass allows an extra ±.002 per score for run jitter.
+The inversion assumes at most one acceptable tail key per hit
+query. Multiple acceptable tail keys would increase expected
+shuffled credit per reached query and could inflate inferred reach.
+
+The four surviving cloud input manifests match the historical
+receipt by SHA-256. The parent byte prefix and frozen serving
+data identities will be rechecked in the staged release before
+any push. The v8 owner reserved two slots and 10 GPU-h.
