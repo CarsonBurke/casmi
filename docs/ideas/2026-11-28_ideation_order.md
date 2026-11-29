@@ -550,3 +550,43 @@ splice from 10% to 5% for +.02. The archive's +.0795–.0906 adjusted
 combined oracle supports a better oracle-action router if both
 actions themselves become reliable.
 [Cycle 7](../experiments/2026-11-28_ideate-order_native-margin-routing.md)
+
+## Continuous ideation · cycle 8
+
+1. **Allocate evidence over physical forms of one answer.** A
+   molecule with more scored aliases has more chances to win the
+   max. Physical protomers and tautomers should add evidence
+   through an acquisition-conditioned mixture. The urgent check
+   is whether choosing the highest-scoring drawing even causes
+   enough v7-fix errors for the correction to matter. Prior 15%
+   for +.01 from a fixed-shelf change before sizing.
+2. **Independently supported reaction paths deserve additive weight.**
+   Multiple catalogue routes help when the witnesses are chemically
+   distinct. Enumeration duplicates of a single edit do not supply
+   independent evidence. Separate physical-form multiplicity from
+   graph-route multiplicity. Prior 8% for +.02 for independent
+   directional routes, conditional on copy and family closure.
+3. **Score evidence for the answer identity instead of the drawing
+   used to simulate it.** Fragmentation operates on transient ion
+   states. A correct key's physical ensemble may make products
+   absent from the stored reference drawing. Trigger a chemistry
+   state search for the leading rival only when the observed peak
+   family demands it. Prior 8% for +.02, with current shelf alias
+   reach as one lower bound on the available mechanisms.
+4. **Marginalize uncertain product identities before ranking.** A
+   measured peak can have many feasible elemental assignments.
+   Certain assignments can be uniquely related to a branch even if
+   their mass match is shared. Charge each assignment only once
+   and reduce ambiguity with complementary losses. Prior 7% for
+   +.02. The existing lattice support audits are overgenerous here
+   because they count any match independently.
+
+**Read.** Multiplicity is common somewhere on the W1 shelf, but
+only 140/1,713 winners have it. Max→log-mean-exp costs −.00658
+[−.00912,−.00232]; a count penalty costs −.00987. Even removing
+all alias-bearing false keys gives +.00905 [.00531,.01874] at
+perfect deployment and +.00760–.00798 under the adjusted point
+arithmetic. The near-neutral prediction missed. The fixed
+correction moves from 15% to 2% for +.01. Physical state coverage
+remains a distinct question.
+[Cycle 8](../experiments/2026-11-28_ideate-order_metric-key-order-statistic.md)
