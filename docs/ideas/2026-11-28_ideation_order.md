@@ -470,3 +470,47 @@ shape to reorder costs −.03576 [−.04616,−.02695] on W1 and
 real relative to these controls. The frozen overlay is killed,
 and I reduce the broader common-ion intensity intervention
 from 8% to 5% for +.02. [Cycle 5](../experiments/2026-11-28_ideate-order_common-intensity-decision.md)
+
+## Continuous ideation · cycle 6
+
+1. **Price relative-intensity evidence at the decision boundary.**
+   An incumbent with a strong margin should need strong contrary
+   evidence. A small gap is useful only if the new evidence also
+   exceeds its own support-preserving controls. The joint gate tests
+   this interaction. Prior 5% for +.02, 10% for +.01.
+2. **Capture the evidence unique to a second reader by conditioning
+   on the response of the first.** A reader vote double-counts
+   correlated support. A conditional posterior should explain what
+   the new reader knows that the frozen reader fails to simulate.
+   Prior 8% for +.02. A second reader must provide a wrong-spectrum
+   matched residual on candidates the incumbent actually confuses.
+3. **Model the order in which competing substructures are eliminated.**
+   A posterior over motif branches can acquire a short attention
+   history rather than collapse every score into one number. This
+   allows uncertain decisions at one branch without corrupting the
+   others. Prior 7% for +.02. Compare with simply narrowing the shelf.
+4. **Measure whether calibrated indecision predicts late tail losses.**
+   A small top gap can mean genuine ambiguity or two weak candidates.
+   The latter should trigger a structure proposal callback rather
+   than swapping arbitrary incumbents. Prior 8% for +.02. Size reached
+   and unreached truth separately across score-gap and evidence strata.
+
+**Read.** The lowest incumbent margin quartile has a +.01810 W1
+class-mix rank-two oracle. Measured shape alone in that quartile
+gives +.00120 on W1 and +.00649 H1, both with intervals crossing
+zero. Adding the control-excess requirement yields +.00028
+[−.00075,+.00061] W1 and +.00325 [0,+.00993] H1. It trades
+away most of the gross gain. The available shape still costs
+too much relative to the small set of wins. Prior for +.02
+with this static policy now <1%.
+[Cycle 6](../experiments/2026-11-28_ideate-order_uncertainty-shape-gate.md)
+
+**Calibration after six cycles.** Seven of nine registered
+binary proxy forecasts hit. Mean stated probability .733,
+Brier .185. Two misses matter. I was too pessimistic about
+carrier eligibility and about the sign of a highly selective
+shape gate. In both cases the +.01 policy gate still fails.
+I was too optimistic early about the amount of independent
+evidence already present in scalar reader votes. The board
+effect probabilities remain judgments because these tests
+measure archive mechanics and bounds.

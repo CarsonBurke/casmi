@@ -47,3 +47,13 @@ swaps lose −.03576 W1 and −.03571 H1.
 [Record](../experiments/2026-11-28_ideate-order_common-intensity-decision.md)
 
 Failure locus: inputs
+
+### 2026-11-28: condition shape on incumbent uncertainty
+
+Restricting the archived measured-shape rule to the lowest native
+score-gap quartile removes the large W1 loss and gives +.00120
+[−.00191,+.00459]. The stricter control-excess rule gives +.00028
+[−.00075,+.00061]. Its gross upper endpoint is +.00112.
+[Record](../experiments/2026-11-28_ideate-order_uncertainty-shape-gate.md)
+
+Failure locus: inputs
