@@ -2,8 +2,8 @@
 date: 2026-11-29
 line: board-anatomy
 arm: score-probe-design
-status: completed
-result: No scored-cohort feature receipt. Two v7-fix probes identify issued ordering versus misses with conditional reach half-width .060–.098 at tail mass .15–.40. One additional rank-2 mask measures low-margin repair headroom. Regional total loss still needs cohort masses.
+status: running
+result: Both exact v7-fix probes pass the 400-row visible parity and official metric checks. Preregistered H=.450, S=.476 and reach=.675. Awaiting restored runtime and public scores.
 topics: board-probes, eval-protocol, kaggle-serving, prior-shift
 ---
 
@@ -231,3 +231,16 @@ The four surviving cloud input manifests match the historical
 receipt by SHA-256. The parent byte prefix and frozen serving
 data identities will be rechecked in the staged release before
 any push. The v8 owner reserved two slots and 10 GPU-h.
+
+Independent review found that the archived kernel can issue an
+interim list when a scoring-stage error occurs. The final append
+requires the archived successful ledger sequence
+`prior, stage1, guided, stage2` and rejects `fell_back` and
+`raised` before touching the CSV. The writer wrapper emits
+`fell_back` on writer failure. The visible success and synthetic
+writer-failure ledgers both passed their respective appendix checks.
+The original .518 scoring-run ledger remains unavailable.
+
+The runtime source inventory matched all 30 payload checksums.
+Its private upload is MLQ job 30195, pending the protected v8
+gate's admission. The two Kaggle scripts are staged locally.
