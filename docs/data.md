@@ -5549,3 +5549,10 @@ physical candidate source, 3,850 archived finalist drawings and their cached
 keys. The report measures effects of recomputing relative features under different
 candidate contexts without changing finalist evidence or membership (<15 KiB).
 [Consumer](experiments/2026-11-28_ideate-system_shortlist-context-invariance.md)
+
+`context_w1.py` and `context_w1.json` in
+`data/tmp/ideate_system_20261128/` use the existing native W1 row, OOF
+score, feature matrix and held model receipts. They report finalist-preserving
+spectral normalization under two complementary tail contexts and a fixed inverse
+prefix, with class-wise clustered intervals (<18 KiB).
+[Consumer](experiments/2026-11-28_ideate-system_context-stability-w1.md)
