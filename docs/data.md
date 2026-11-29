@@ -5274,3 +5274,8 @@ for two-reader agreement on unchanged two- and five-key candidate sets.
 isotope-lattice measurements and existing issued-key loss rasters.
 The receipt covers 2,571 owners across four panels, including the
 single unmeasurable z_np owner. [Residual scan audit](experiments/2026-11-28_ideate-system_residual-switch.md)
+
+`transfer.py` and `transfer.json` use the frozen board power calibration
+CSV to price historical sign decisions, with a declared anchor-chain
+exclusion. The output binds the archive digest and three fixed mappings
+plus the tied policy. [Transfer regret read](experiments/2026-11-28_ideate-system_transfer-regret.md)
