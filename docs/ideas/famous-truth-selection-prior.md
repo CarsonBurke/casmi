@@ -46,3 +46,14 @@ Build and gates recorded; the probe keeps 35 of 1000 answers in 14 of 40 local q
 recorded.
 
 Failure locus: pending
+
+### 2026-11-28: prior direction on exact v7-fix losses
+
+The winner leads PubChem synonyms on 174/360 W1 losses versus 117 for
+the truth, but reverses direction on H1 (24 versus 54). Only 39 W1
+losses combine a synonym advantage for the winner with both existing
+readers favoring the truth. Their class-weighted RR oracle is +.0140.
+These counts constrain a static override that uses the same features.
+[Record](../experiments/2026-11-28_ideate-order_shelf-audit.md)
+
+Failure locus: inputs

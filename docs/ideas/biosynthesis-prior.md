@@ -30,3 +30,13 @@ same-scaffold routes and the tested grammar covers only forward additions.
 Failure locus: inputs
 
 [Admitted NP support](../experiments/2026-11-28_ideate-reach_admitted-np-support.md)
+### 2026-11-28: scope prior evidence on the v7-fix shelf
+
+W1 winners alone carry curated membership on 92 reached losses, all
+simulated C3. On NP500 the membership disagreement favors truth 33
+times and the winner six times. The broad tailoring relation oracle
+is +.0553 on the W1 class mix. A reaction-direction read requires
+independent signed analogue paths. Membership cannot establish that
+evidence. [Record](../experiments/2026-11-28_ideate-order_shelf-audit.md)
+
+Failure locus: inputs
