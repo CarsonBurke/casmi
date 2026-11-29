@@ -35,3 +35,7 @@ Failure locus: inputs. OR across representations adds +.00046 W1 and increases f
 ### 2026-11-28: Test what survives final issuance and what frozen trees do under clipping
 
 Failure locus: data. Six-registry promotion of exact issued keys gives NP500 +.00794 and H1 −.04773. H1 local popularity gives +.02267 after issuance, while its stronger raw-count clipping replay gives +.01212 on the native top five and W1 −.00237. These separate controls expose opposing prior effects across standards and the mixed development set. [Issued order](../experiments/2026-11-28_ideate-prior_issued-transfer.md) · [Frozen clipping](../experiments/2026-11-28_ideate-prior_fixed-counterfactual-cap.md)
+
+### 2026-11-28: Moderate popularity and separate named-standard cues
+
+Failure locus: data. The H1 issued slope rises sharply at low catalogue counts, then a simple plateau suffices. A falling tail costs NP500 .04674 versus the plateau, and the plateau does not reproduce H1 on either Enveda-180 view. Frozen-tree zeroing of synonyms costs H1 .11872; paper counts have a different direction, since zeroing papers gives +.03063 on H1 and −.00618 W1. Sample selection remains unresolved. [Popularity shape](../experiments/2026-11-28_ideate-prior_moderate-popularity.md) · [Exact channel contrasts](../experiments/2026-11-28_ideate-prior_count-channels.md) · [Acquisition matching](../experiments/2026-11-28_ideate-prior_selection-transfer.md)
