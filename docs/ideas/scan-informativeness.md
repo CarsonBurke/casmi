@@ -26,3 +26,9 @@ changes what the model learns from it. See also `protocol-cell-weighting`, the s
 on frozen per-view likelihoods.
 
 Failure locus: unexplained
+
+### 2026-11-28: Same-adduct selective residual oracle
+
+An isotope-lattice residual contrast above 20% versus at most 5% TIC in one adduct qualifies 2.22% of W1 and 37.66% of H1 owners. Giving every qualified top-five loss rank one buys +.00798 [.00239,.01472] at W1 C1/C2 board weights and +.04253 [.01854,.06987] on H1's frozen v7-fix lists. The different scan counts matter before applying the H1 effect to other mixtures. [Selective-switch experiment](../experiments/2026-11-28_ideate-system_residual-switch.md)
+
+Failure locus: data

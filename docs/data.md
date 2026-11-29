@@ -5264,3 +5264,8 @@ and [ranked ideation report](ideas/2026-11-28_ideation_order.md).
 project archived W1, H1 and NP500 candidate scores and record family intervals
 for two-reader agreement on unchanged two- and five-key candidate sets.
 [Agreement replay](experiments/2026-11-28_ideate-system_consensus-challenger.md)
+
+`residual.py` and `residual.json` project the registered physical scan
+isotope-lattice measurements and existing issued-key loss rasters.
+The receipt covers 2,571 owners across four panels, including the
+single unmeasurable z_np owner. [Residual scan audit](experiments/2026-11-28_ideate-system_residual-switch.md)
