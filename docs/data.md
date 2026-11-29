@@ -5432,6 +5432,16 @@ interval Parquet of the same basename. The graph rows missing at first
 are populated in the existing drawn graph store.
 [Current z_np Writer geometry](experiments/2026-11-28_ideate-reach_current-z-writer-geometry.md)
 
+`formula_prior_support.py` reads three signed graph-only Writer prior
+snapshots and scores the fixed truth/rival spellings on CPU.
+`formula-prior-support.{json,parquet}` retain likelihood and fixed-menu rank.
+`de_novo_throughput_target.py` and `far_prior_selectivity.py` produce the
+same-named JSON receipts with hyphenated filenames, covering actual formula
+budgets and the paired certified-far projection.
+[Prior likelihood](experiments/2026-11-28_ideate-reach_formula-prior-support.md)
+· [Budget projection](experiments/2026-11-28_ideate-reach_de-novo-throughput-target.md)
+· [Far-prior selectivity](experiments/2026-11-28_ideate-reach_far-prior-selectivity.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~1.5 MiB) contains the CPU-only
