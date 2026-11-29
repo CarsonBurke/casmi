@@ -95,3 +95,27 @@ the five-lane census. The board forecast remains .075 [.025,
 .145]. The channel arm still waits for a batch GPU session.
 
 [Seven-lane receipt](../../data/tmp/board_anatomy_20261129/channel-w1-served.json)
+
+### Hosted parity and public submission
+
+The hosted v1 mask matched all 10,000 fresh issued slots exactly
+and the 400 query IDs bound to the converted visible roster.
+Against archived v7-fix, 326 queries had symmetric literal
+multiset distance 0, 68 had distance 2, and six had distance 4.
+Rank one was identical on 399/400. The lead approved distance
+≤4, changes on ≤25% of queries and ≥398 identical heads. The
+single changed head can affect the visible mean by at most
+.0025 through that head alone. It does not bound tail effects
+or transfer the bound to the hidden cohort.
+
+Import and frozen-runtime checks passed. Kaggle reported three
+slots and 17.04 GPU-h before scoring admission. With visible
+rehearsals complete, the new arm budgets 4.5 GPU-h if its scoring
+rerun is charged, leaving 12.54 GPU-h from that reading. The
+charging of other pending hidden reruns is unverified. A fresh
+remote lookup found no prior channel write. Kaggle accepted
+exactly one channel submission, **59109045**, and left two slots
+reserved for v8. Its score is pending.
+
+[Hosted mask parity](../../data/tmp/board_anatomy_20261129/channel-visible.json)
+· [Public submission receipt](../../data/tmp/board_anatomy_20261129/channel-submission.json)
