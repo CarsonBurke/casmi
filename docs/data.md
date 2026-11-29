@@ -5656,3 +5656,9 @@ under `data/tmp/ideate_system_20261128/` bind the existing four 75% Forward weig
 the registered H1/NP500 K128 and NP500 K64 right/permuted score panels. The
 reducer preserves molecules and acquisitions when comparing geometric
 likelihood pools. [Consumer](experiments/2026-11-28_ideate-system_forward-ensemble-transfer.md)
+
+The completed external score tapes occupy 8.9 MiB of Parquet. The
+`forward_full_member_w1.py` reducer in the same directory is ready to compare
+independent full-data scores when the owning line publishes them. It uses the
+locked W1 geometry and membership-matched averages of 75% counterpart subsets.
+[Transfer and replacement specification](experiments/2026-11-28_ideate-system_forward-ensemble-transfer.md)

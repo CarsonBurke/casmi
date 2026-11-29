@@ -19,3 +19,9 @@ On one spectrum and one physical candidate list, checkpoints make different erro
 A fixed arithmetic mean of five log-likelihood vectors gains +.02485 [.01194,.03794] on 1,181 locked W1 same-formula owners. The held-family subset gains +.01629 [.00341,.02882]. T4 inference is five model passes. External checkpoint scores and issued composition effects remain unmeasured. [Exact W1 read](../experiments/2026-11-28_ideate-system_forward-checkpoint-ensemble.md)
 
 Failure locus: none
+
+### 2026-11-28: H1 and NP500 transfer of the fixed five
+
+The five-member pool gives competitive H1 +.00073 [−.04037,+.04187] and NP500 K128 +.02854 [+.01200,+.04512], while passing the official NP500 K64 permutation gates at .09736 MRR and .18945 rho. The four-member variant loses .01365 H1. No independent full-data member tapes were available for replacement. [Transfer result](../experiments/2026-11-28_ideate-system_forward-ensemble-transfer.md)
+
+Failure locus: none
