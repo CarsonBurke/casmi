@@ -451,3 +451,12 @@ has three eligible pairs and all abstain. The result puts the
 tested pathway below 1% for a net +.02. Retention separation
 with a matched standard remains a different measurement.
 [Acid-retaining assay](../experiments/2026-11-28_ideate-chem_acid-retaining-ions.md)
+
+## Line decision
+
+The lead retired the static-chemistry line after pass 14.
+The proposed Forward per-peak follow-up stopped before testing.
+The constrained open-generation idea remains in the idea
+archive with its measured coverage limits. The next work
+examines transfer from release-matched panels to the public
+board. [Transfer audit](../experiments/2026-11-28_ideate-chem_board-panel-transfer.md)

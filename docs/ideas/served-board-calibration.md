@@ -59,3 +59,23 @@ Failure locus: comparison
 Old W1 public MRR .484 and hit@1 .417 leave exact Top25 reach anywhere in [.551,1]. A hypothetical fixed-head random tail identifies reach in expectation but gives 41% power at .05 against a known null. The historical leaderboard rank shape alone does not settle which of the two components dominates current losses. [Rank moments](../experiments/2026-11-28_ideate-system_rank-moment-identification.md)
 
 Failure locus: budget
+
+### 2026-11-28: Leave-submission-out and protocol support (ideate-chem)
+
+Among 34 scored submissions, the only complete issued W1
+replay family is W1→c2→.510. The two forward adjacent
+contrasts give MAE .00355 for .25× uniform W1. Fitting the
+first contrast's scale predicts the second with error .01005.
+The broader near-arm chronological proxy gives MAE .0249 for
+the fitted unit mixture and .0200 for .25× uniform. An
+archived-absence tilt appears to improve all-arm holdout loss,
+but its near-family gain is reproduced by its induced class
+mix. Every masked W1 C3 query is archived as absent. Fixing
+the original class and source margins requires ≥.4167 absence.
+At an 8× query cap a protocol-constrained mixture can fit
+both exact contrasts and still permits −.00865 to +.10467
+on the held insertion step. [Transfer audit](../experiments/2026-11-28_ideate-chem_board-panel-transfer.md)
+
+Failure locus: data — complete released tapes cover one
+lineage. The available class and presence definitions do
+not have joint support for the proposed target margins.
