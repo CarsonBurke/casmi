@@ -217,6 +217,38 @@ def _write_annotations(path, spectra, formula, owner, adducts, workers):
     annotations.flush()
 
 
+@dataclass(frozen=True)
+class SlotLayout:
+    """Where each bank slot's peaks and conditions come from: right slots are physical scans in raw order, and
+    signed wrong slots carry a donor's peaks under their recipient's conditions."""
+
+    source: object
+    members: pl.DataFrame
+    owner_fields: dict
+    peak_scan: np.ndarray
+    condition_scan: np.ndarray
+    owner: np.ndarray
+    slots: dict
+
+
+def slot_layout(fold: int) -> SlotLayout:
+    source = open_signed_fit(read_peak_features=False)
+    wrong, slots = open_v4_slots(ROOT / "formula-recipients", ROOT / "family-routes", fold)
+    role_path = require_digest(check_unsealed(ROOT / "family-routes/keys.parquet"), slots["roles"])
+    role = pl.read_parquet(role_path, columns=["qid", "fold"]).filter(pl.col("fold") == fold).sort("qid")
+    members = source.members.join(role, left_on="mol_id", right_on="qid", validate="1:1").sort("mol_id")
+    if len(members) != FOLD_OWNERS[fold] or not np.array_equal(
+            members["mol_id"].to_numpy(), role["qid"].to_numpy()):
+        raise ValueError(f"the acquisition bank must cover all signed fold {fold} owners")
+    owner_fields, peak_scan, condition_scan, owner = _layout(members, wrong)
+    n_right = len(owner_fields["right_scans"])
+    if (not np.array_equal(source.raw.mol_id[condition_scan], owner_fields["qids"][owner])
+            or not np.array_equal(source.raw.mol_id[peak_scan[n_right:]],
+                                  owner_fields["donor_qids"][owner[n_right:]])):
+        raise ValueError("a physical scan left its signed condition or donor owner")
+    return SlotLayout(source, members, owner_fields, peak_scan, condition_scan, owner, slots)
+
+
 def prepare(out: Path, fold: int = 0) -> dict:
     if fold not in range(len(FOLD_OWNERS)):
         raise ValueError("expected a V4 training fold")
@@ -228,20 +260,10 @@ def prepare(out: Path, fold: int = 0) -> dict:
     with usage.Scope() as scope, TemporaryDirectory(dir=out.parent, prefix=f".{out.name}-") as temp:
         stage = Path(temp) / "acquisitions"
         disk.mkdir_uncompressed(stage)
-        source = open_signed_fit(read_peak_features=False)
-        wrong, slots = open_v4_slots(ROOT / "formula-recipients", ROOT / "family-routes", fold)
-        role_path = require_digest(check_unsealed(ROOT / "family-routes/keys.parquet"), slots["roles"])
-        role = pl.read_parquet(role_path, columns=["qid", "fold"]).filter(pl.col("fold") == fold).sort("qid")
-        members = source.members.join(role, left_on="mol_id", right_on="qid", validate="1:1").sort("mol_id")
-        if len(members) != FOLD_OWNERS[fold] or not np.array_equal(
-                members["mol_id"].to_numpy(), role["qid"].to_numpy()):
-            raise ValueError(f"the acquisition bank must cover all signed fold {fold} owners")
-        owner_fields, peak_scan, condition_scan, owner = _layout(members, wrong)
+        layout = slot_layout(fold)
+        source, members, owner_fields = layout.source, layout.members, layout.owner_fields
+        peak_scan, condition_scan, owner, slots = layout.peak_scan, layout.condition_scan, layout.owner, layout.slots
         n_right = len(owner_fields["right_scans"])
-        if (not np.array_equal(source.raw.mol_id[condition_scan], owner_fields["qids"][owner])
-                or not np.array_equal(source.raw.mol_id[peak_scan[n_right:]],
-                                      owner_fields["donor_qids"][owner[n_right:]])):
-            raise ValueError("a physical scan left its signed condition or donor owner")
         for name, values in owner_fields.items():
             np.save(stage / f"{name}.npy", values, allow_pickle=False)
 

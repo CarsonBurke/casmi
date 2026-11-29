@@ -7,6 +7,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from casmi.chem import ELEMENTS
+from casmi.data.domains import DOMAINS
 from casmi.e2s.gpumatch import ITEMS, expand, match
 from casmi.forward.data import MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES
 from casmi.forward.model import INDEX_FIELDS, ForwardConfig
@@ -43,9 +44,13 @@ class FragmentReader(nn.Module):
     mass and key-weighted values by formula before matching gives exactly the
     same attention as traversing every compatible fragment in that head.
     The soft path gives every fragment nonzero attention even without a match.
+
+    `domains` conditions each acquisition on its instrument domain. A `residual` reader scales its score by a gate
+    that starts at zero, so a reader added to a fixed anchor starts as the anchor exactly; it also carries the
+    anchor's learned log scale (`anchor_scale`), which starts at one.
     """
 
-    def __init__(self, graph: ForwardConfig, heads: int = 8):
+    def __init__(self, graph: ForwardConfig, heads: int = 8, *, domains: bool = False, residual: bool = False):
         super().__init__()
         if graph.library:
             raise ValueError("the reader requires a library-blind graph config")
@@ -64,6 +69,12 @@ class FragmentReader(nn.Module):
         )
         self.variant_key = nn.Parameter(torch.zeros(ITEMS, heads))
         self.log_temperature = nn.Parameter(torch.tensor(1.4))
+        self.domain = nn.Embedding(len(DOMAINS), 2 * heads) if domains else None
+        self.gate = nn.Parameter(torch.zeros(())) if residual else None
+        self.anchor_log_scale = nn.Parameter(torch.zeros(())) if residual else None
+
+    def anchor_scale(self):
+        return self.anchor_log_scale.float().exp()
 
     def encode_peaks(self, raw, x, annotations):
         ce = x["u_ce"]
@@ -72,6 +83,8 @@ class FragmentReader(nn.Module):
             ce.masked_fill(~known, 0.).float() / 100., known.float(),
             x["u_charge"][:, None].float(), x["u_pmz"][:, None].float() / 500.,
         ), -1))
+        if self.domain is not None:
+            acquisition = acquisition + self.domain(x["u_domain"])
         scan = x["up_spec"].clamp_max(len(ce) - 1)
         mz = x["up_mz"].float()
         relative_mass = mz / x["u_pmz"][scan].float().clamp_min(1.)
@@ -157,8 +170,10 @@ class FragmentReader(nn.Module):
 
         absence_weight = torch.sigmoid(ce[geometry["inst_spec"], self.heads:].mean(-1))
         score = peak_total - absence_weight * absent / total.clamp_min(1e-6)
-        score = (self.log_temperature.exp() * score).masked_fill(~graph["spec_valid"], 0.)
-        return score, counts
+        score = self.log_temperature.exp() * score
+        if self.gate is not None:
+            score = self.gate * score
+        return score.masked_fill(~graph["spec_valid"], 0.), counts
 
 
 def listwise_loss(scores, positive, valid, *, wrong=None, wrong_valid=None, null_weight=1.):

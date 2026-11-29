@@ -41,6 +41,8 @@ HITS = 20
 class ForwardTiles(ScoringTiles):
     """Arm A's held tiles, scored by Forward-v4.0's native per-acquisition likelihood."""
 
+    annotated = False
+
     def _runner(self, shape):
         if shape not in self.runners:
             tile = LikelihoodTile(self.model, shape.raw, HITS).eval()
@@ -59,6 +61,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prepared", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--max-peaks", type=int, help="re-pack each acquisition's strongest peaks, as served")
     args = parser.parse_args()
     if not os.environ.get("MLQ_JOB_ID"):
         raise RuntimeError("Forward parity scoring requires mlq and gpuscope")
@@ -80,10 +83,11 @@ def main() -> None:
     with usage.Scope() as scope, torch.no_grad():
         started = time.monotonic()
         digest, timing = score_lane(Path("data"), current, args.prepared / "w1", "w1", prep["lanes"]["w1"],
-                                    runner, args.out / "w1-scans.parquet", native_repairs=True)
+                                    runner, args.out / "w1-scans.parquet", native_repairs=True,
+                                    max_peaks=args.max_peaks)
         timing["wall_s"] = time.monotonic() - started
     receipt.write(args.out / "report.json", {"checkpoint": checkpoint, "prepared": receipt.file_digest(
-        args.prepared / "manifest.json"), "w1": digest, "timing": timing, "usage": scope.report()})
+        args.prepared / "manifest.json"), "max_peaks": args.max_peaks, "w1": digest, "timing": timing, "usage": scope.report()})
     print(json.dumps(timing), flush=True)
 
 

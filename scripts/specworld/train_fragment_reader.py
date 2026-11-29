@@ -108,14 +108,17 @@ def auditions(offsets, flags, visit, owner, veto):
 
 @njit(cache=True, nogil=True)
 def expand_instances(owners, proposals, wrong_ok, truth_rows, proposal_rows, right_off, right_scans,
-                     wrong_off, wrong_scans, owner_code, proposal_code, donor_code):
+                     wrong_off, wrong_scans, owner_code, proposal_code, donor_code, offsets, owner_off, width):
     """Every (drawing, acquisition) instance of a tile in owner, candidate, right-then-wrong order.
 
     A candidate receives the owner's swapped acquisitions only when its key differs from the donor's.
+    `anchor_at` locates each instance in a per-(owner, candidate, slot) table laid out from `owner_off`: candidates
+    in bank order with the truth first, each holding its right then wrong slots (unused when `owner_off` is empty).
     """
     n = len(owners)
-    valid = np.zeros((n, WIDTH), np.bool_)
-    wrong_valid = np.zeros((n, WIDTH), np.bool_)
+    anchored = len(owner_off) > 0
+    valid = np.zeros((n, width), np.bool_)
+    wrong_valid = np.zeros((n, width), np.bool_)
     total = 0
     for i in range(n):
         q = owners[i]
@@ -135,23 +138,31 @@ def expand_instances(owners, proposals, wrong_ok, truth_rows, proposal_rows, rig
     scans = np.empty(total, np.int64)
     cells = np.empty(total, np.int64)
     is_wrong = np.empty(total, np.bool_)
+    anchor_at = np.full(total, -1, np.int64)
     at = 0
     for i in range(n):
         q = owners[i]
+        r = right_off[q + 1] - right_off[q]
+        stride = r + wrong_off[q + 1] - wrong_off[q]
         cell = 0
         for c in range(proposals.shape[1] + 1):
             if c and proposals[i, c - 1] < 0:
                 continue
             row = truth_rows[q] if c == 0 else proposal_rows[proposals[i, c - 1]]
+            base = (owner_off[q] + stride * (0 if c == 0 else proposals[i, c - 1] - offsets[q] + 1)) if anchored else 0
             for s in range(right_off[q], right_off[q + 1]):
-                mol[at], scans[at], cells[at], is_wrong[at] = row, right_scans[s], i * WIDTH + cell, False
+                mol[at], scans[at], cells[at], is_wrong[at] = row, right_scans[s], i * width + cell, False
+                if anchored:
+                    anchor_at[at] = base + s - right_off[q]
                 at += 1
             if wrong_valid[i, cell]:
                 for s in range(wrong_off[q], wrong_off[q + 1]):
-                    mol[at], scans[at], cells[at], is_wrong[at] = row, wrong_scans[s], i * WIDTH + cell, True
+                    mol[at], scans[at], cells[at], is_wrong[at] = row, wrong_scans[s], i * width + cell, True
+                    if anchored:
+                        anchor_at[at] = base + r + s - wrong_off[q]
                     at += 1
             cell += 1
-    return mol, scans, cells, is_wrong, valid, wrong_valid
+    return mol, scans, cells, is_wrong, valid, wrong_valid, anchor_at
 
 
 def scan_peaks(offsets, scans, spectra):
@@ -184,13 +195,13 @@ def owner_costs(draws, acqs, owners, candidates, wrong):
 
 
 @njit(cache=True, nogil=True)
-def pack_owners(cost, cap):
+def pack_owners(cost, cap, owners=OWNERS):
     """Greedily place whole owner groups, whose costs are additive upper bounds."""
     ends = np.empty(len(cost), np.int64)
     n, start = 0, 0
     used = np.zeros(len(cap), np.int64)
     for i in range(len(cost)):
-        if i > start and (i - start == OWNERS or np.any(used + cost[i] > cap)):
+        if i > start and (i - start == owners or np.any(used + cost[i] > cap)):
             ends[n] = i
             n += 1
             start = i
@@ -210,9 +221,43 @@ def shapes():
     )
 
 
+def warm_first(shuffled):
+    """Capture each common graph before the timed window. Tail batches use the independent exact two-pass
+    gradient."""
+    warm, rest = [], []
+    count = [0, 0]
+    tail = False
+    for part in shuffled:
+        tier, _, _, oversized, _ = part
+        if not oversized and count[tier] < 3:
+            count[tier] += 1
+            warm.append(part)
+        elif oversized and not tail:
+            tail = True
+            warm.append(part)
+        else:
+            rest.append(part)
+    return warm + rest
+
+
 class Feed:
-    def __init__(self, draws, acqs, key, held, specs):
+    """Whole-owner tiles. `specs` are the common and heavy tiers, packed under `base` and twice `base`.
+
+    With `anchor` (a per-(owner, candidate, slot) table, `anchor_fragment_reader`), every instance carries its anchor
+    term in the tier's `anchor` view. A `scoring` feed only evaluates, so its wrong lane uses every signed donor.
+    """
+
+    def __init__(self, draws, acqs, key, held, specs, *, base=BASE, anchor=None, scoring=False):
         self.draws, self.acqs, self.keys, self.held = draws, acqs, key, held
+        self.base, self.anchor = np.asarray(base, np.int64), anchor
+        if anchor is not None and not all(s.anchored for s in specs):
+            raise ValueError("an anchored feed needs anchored tile shapes")
+        self.owner_off = np.empty(0, np.int64)
+        if anchor is not None:
+            stride = np.diff(acqs.right_offsets) + np.diff(acqs.wrong_offsets)
+            self.owner_off = np.r_[0, np.cumsum(stride * (np.diff(draws.offsets) + 1), dtype=np.int64)]
+            if len(anchor) != self.owner_off[-1]:
+                raise ValueError("the anchor table does not cover the banks")
         self.proposal_keys = draws.proposal_keys.astype(key.dtype)
         self.donor_keys = acqs.donor_keys.astype(key.dtype)
         self.specs = specs
@@ -222,7 +267,8 @@ class Feed:
         matched = acqs.donor_qids >= 0
         if not np.array_equal(draws.qids[donor_i[matched]], acqs.donor_qids[matched]):
             raise ValueError("wrong-spectrum donor leaves the signed fold")
-        self.wrong = matched & (held == held[donor_i])
+        # A fit never reads a held owner's spectra as a donor. A scoring-only feed may read any signed donor.
+        self.wrong = matched if scoring else matched & (held == held[donor_i])
         self.veto = np.isin(self.proposal_keys, key[held])
         _, codes = np.unique(np.concatenate((key, self.proposal_keys, self.donor_keys)), return_inverse=True)
         self.owner_code, self.proposal_code, self.donor_code = np.split(
@@ -234,29 +280,14 @@ class Feed:
         veto = np.zeros_like(self.veto) if validate else self.veto
         proposals = auditions(self.draws.offsets, self.draws.flags, 0 if validate else visit, owners, veto)
         shuffled = self.tiles(owners, proposals, visit, validate=validate)
-        if validate:
-            return shuffled
-        # Capture each common graph before the timed window. Tail batches
-        # use the independent exact two-pass gradient.
-        warm, rest = [], []
-        count = [0, 0]
-        tail = False
-        for part in shuffled:
-            tier, _, _, oversized, _ = part
-            if not oversized and count[tier] < 3:
-                count[tier] += 1
-                warm.append(part)
-            elif oversized and not tail:
-                tail = True
-                warm.append(part)
-            else:
-                rest.append(part)
-        return warm + rest
+        return shuffled if validate else warm_first(shuffled)
 
-    def tiles(self, owners, proposals, visit, *, validate):
-        """Whole-owner tiles of `owners` auditioning `proposals`; `validate` drops the wrong-spectrum lane."""
-        cost = owner_costs(self.draws, self.acqs, owners, proposals, self.wrong[owners] & (not validate))
-        burden = np.max(cost[:, :-1] / BASE[:-1], axis=1)
+    def tiles(self, owners, proposals, visit, *, validate, wrong=None):
+        """Whole-owner tiles of `owners` auditioning `proposals`. The wrong-spectrum lane is kept when `wrong`
+        (default: not `validate`); the descriptor's last field records it."""
+        wrong = not validate if wrong is None else wrong
+        cost = owner_costs(self.draws, self.acqs, owners, proposals, self.wrong[owners] & wrong)
+        burden = np.max(cost[:, :-1] / self.base[:-1], axis=1)
         # Sort by packing burden within mixed owner blocks, then mix the
         # resulting whole tiles once. Deterministic randomization is by visit.
         rng = np.random.default_rng(20261128 + visit)
@@ -265,21 +296,22 @@ class Feed:
         for block in blocks:
             block = block[np.argsort(burden[block], kind="stable")]
             for tier, members in enumerate((block[burden[block] <= 1], block[burden[block] > 1])):
-                cap = BASE * (tier + 1)
-                ends = pack_owners(cost[members], cap)
+                cap = self.base * (tier + 1)
+                ends = pack_owners(cost[members], cap, self.specs[tier].owners)
                 for lo, hi in zip(np.r_[0, ends[:-1]], ends, strict=True):
                     rows = members[lo:hi]
-                    result.append((tier, owners[rows], proposals[rows], bool(np.any(cost[rows] > cap)), validate))
+                    result.append((tier, owners[rows], proposals[rows], bool(np.any(cost[rows] > cap)), wrong))
         return [result[i] for i in rng.permutation(len(result))]
 
     def stage(self, desc):
         """Expand a tile's instances and start reading every record it will copy."""
-        tier, owners, proposals, _, validate = desc
+        tier, owners, proposals, _, wrong = desc
         d, a = self.draws, self.acqs
-        wrong_ok = self.wrong[owners] & (not validate)
+        wrong_ok = self.wrong[owners] & wrong
         instances = expand_instances(
             owners, proposals, wrong_ok, d.truth_rows, d.proposal_rows, a.right_offsets, a.right_scans,
             a.wrong_offsets, a.wrong_scans, self.owner_code, self.proposal_code, self.donor_code,
+            d.offsets if self.anchor is not None else self.owner_off, self.owner_off, self.specs[tier].width,
         )
         mol, scans = instances[:2]
         self.collators[tier].read_ahead(mol, scans)
@@ -288,13 +320,13 @@ class Feed:
         return desc, instances
 
     def collate(self, staged, pin):
-        desc, (mol, scans, cells, is_wrong, valid_n, wrong_n) = staged
-        tier, owners, proposals, oversized, validate = desc
+        desc, (mol, scans, cells, is_wrong, valid_n, wrong_n, anchor_at) = staged
+        tier, owners, proposals, oversized, _ = desc
         d, a, s = self.draws, self.acqs, self.specs[tier]
         n = len(owners)
-        valid = np.zeros((OWNERS, WIDTH), bool)
+        valid = np.zeros((s.owners, s.width), bool)
         wrong_valid = np.zeros_like(valid)
-        flags = np.zeros((OWNERS, WIDTH), np.uint8)
+        flags = np.zeros((s.owners, s.width), np.uint8)
         valid[:n], wrong_valid[:n] = valid_n, wrong_n
         flags[:n, 1:1 + proposals.shape[1]] = np.where(proposals >= 0, d.flags[np.maximum(proposals, 0)], 0)
 
@@ -314,8 +346,11 @@ class Feed:
             views["source_flags"][:] = flags
             for direction, mask in (("right", ~is_wrong[lo:hi]), ("wrong", is_wrong[lo:hi])):
                 dst = views[f"cell_{direction}"]
-                dst[:] = OWNERS * WIDTH
-                dst[:hi - lo] = np.where(mask, cells[lo:hi], OWNERS * WIDTH)
+                dst[:] = s.owners * s.width
+                dst[:hi - lo] = np.where(mask, cells[lo:hi], s.owners * s.width)
+            if self.anchor is not None:
+                views["anchor"][:] = 0.
+                views["anchor"][:hi - lo] = self.anchor[anchor_at[lo:hi]]
             return buf
 
         if not oversized:
@@ -365,8 +400,9 @@ def standalone_loss(right, wrong, views, train):
     return listwise_loss(right, truth, valid)
 
 
-def split_update(buffers, batch, score, optimizer, ema, p):
+def split_update(buffers, batch, score, optimizer, ema, p, loss_fn=None):
     """Exact two-pass derivative of the summed-acquisition loss for a tail owner."""
+    loss_fn = loss_fn or (lambda right, wrong, views: standalone_loss(right, wrong, views, True))
     with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
         prov = []
         for buf in buffers:
@@ -375,7 +411,7 @@ def split_update(buffers, batch, score, optimizer, ema, p):
         right, wrong = (torch.stack(x).sum(0) for x in zip(*prov, strict=True))
     right.requires_grad_()
     wrong.requires_grad_()
-    loss = standalone_loss(right, wrong, batch.views, True)
+    loss = loss_fn(right, wrong, batch.views)
     weight = torch.autograd.grad(loss, (right, wrong))
     optimizer.zero_grad(set_to_none=True)
     # Backward may still read its input views while the next buffer loads;
