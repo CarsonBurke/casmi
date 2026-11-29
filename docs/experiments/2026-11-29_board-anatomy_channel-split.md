@@ -76,3 +76,22 @@ third slot has been consumed at this receipt.
 
 [W1 channel receipt](../../data/tmp/board_anatomy_20261129/channel-w1.json)
 · [Private probe watcher](../../data/tmp/board_anatomy_20261129/channel-watch.log)
+
+### Seven-lane served trace cross-check
+
+The v8 GPU-issued flags (`981d0f0e81f56a5f814b3c97db9a3b8885b54f91137c4f4cdd9079687850c082`)
+join to 2,736 owners on the signed W1 truth ledger. The served
+writer's own hyp rule gives .26961 [.25354, .28579]. Adding the
+final probe's explicit library flag, guided/nonmember requirement
+and literal positions gives .26888 [.25290, .28502]. The whole
+served list scores .79579 [.78095, .81062]. These served boosters
+are in-sample on W1.
+
+Across held-fold CPU writer replays, the writer hyp rule gives
+.24246 [.22818, .25712] on 2,736 owners and .24319 [.22777, .25812]
+on the 2,460 marked exact in the joined replay tape. Intervals
+are 95% family bootstrap intervals. These are distinct reads from
+the five-lane census. The board forecast remains .075 [.025,
+.145]. The channel arm still waits for a batch GPU session.
+
+[Seven-lane receipt](../../data/tmp/board_anatomy_20261129/channel-w1-served.json)
