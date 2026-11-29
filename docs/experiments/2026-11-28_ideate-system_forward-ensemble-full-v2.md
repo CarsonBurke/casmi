@@ -3,7 +3,7 @@ date: 2026-11-28
 line: ideate-system
 arm: forward-ensemble-full-v2
 status: completed
-result: 'W1 v2 lanes 0 and 2 passed held-parent K64 tape audit. All 50,184 selected rows finite out of 391,756 exact ordered source rows, 616,360 model terms. 305.20 s combined packing and model wall, 1.98 GiB max PyTorch reserve. Delivered for the pooled futility read.'
+result: 'W1 lanes 0 and 2 pass tape audit and meet futility. Forward shelf increment vs native −.00040 [−.00401,+.00327], writer-aware vs v7-fix −.00003 [−.00648,+.00659]. Remaining five lanes closed.'
 topics: forward-model, kaggle-serving, eval-protocol, speed
 ---
 
@@ -61,3 +61,11 @@ The quality and reserve forecasts both held. The total model-plus-packing time e
 Delivered lanes 0 and 2 to Kaggle-v8 for the preregistered pooled issued and shelf read. Remaining lanes are held pending that decision. No ranker fit or issued result is part of this record. [Both signed tape directories](../../data/tmp/kaggle_v8_composition_20261128/w1-features-fwdens/) · [Paired custody, timing and parity audit](../../data/tmp/ideate_system_20261128/v8-fwdens-k64-audit-0-2.json)
 
 Failure locus: none. This run establishes the score contract and cost.
+
+## 2026-11-29 · Futility decision
+
+Kaggle-v8 reused both tapes and confirmed exact held-mask parity. The paired read has 783 judged owners in 700 families across the two lanes. Forward's shelf increment over the native residual in the same fit is **−.00040 [−.00401,+.00327]**. Writer-aware fusion gives **−.00003 [−.00648,+.00659]** versus v7-fix OOF and **+.00364 [−.00070,+.00826]** versus the same-fit native writer-aware arm. The intervals use 5,000 paired family bootstrap draws. Both the shelf and writer-aware upper bounds fall below +.01. Kaggle-v8 reported standalone K64 MRR .445 for the ensemble LL, .797 for the parent and .664 for C2.
+
+Close lanes 1 and 3–6. No scoring or dispatch jobs remain active or queued, so the five lanes hold no GPU allocation. The two completed tapes remain available for reproduction. [Same-fit shelf RR tape](../../data/tmp/kaggle_v8_composition_20261128/w1-refit-v2/fit-02-fwd/shelf-rr.parquet) · [Writer-aware RR tape](../../data/tmp/kaggle_v8_composition_20261128/w1-refit-v2/fitw-02-fwd/fused-rr.parquet)
+
+Failure locus: comparison. Standalone Forward ordering gains did not carry through the held-parent K64 residual.
