@@ -1,12 +1,11 @@
 # Why the truth loses on the v7-fix shelf
 
-**Keep .518 as the control.** Same-formula ordering accounts for a
-class-weighted RR oracle of +.147 on the W1 shelf, or +.105–.116 if
-truly PubChem-absent queries contribute zero transferable gain. Two
-frozen policies fail to extract that gain. The second pass demotes
-cross-acquisition consensus below chemistry-aware disproof. The next
-decision is whether a rival's reliably predicted but missing peaks
-can separate true and wrong acquisitions on a fixed shelf.
+**Keep v7-fix (.518) as the board control.** Same-formula ordering
+accounts for a +.147 class-weighted RR oracle on the W1 shelf, or
++.105–.116 if genuinely PubChem-absent queries provide zero transferable
+gain. Across 24 CPU-only cycles, no frozen intervention earned a release
+recommendation. The live ordering bet is SpecReader A's learned residual
+on frozen Forward-v4. The closing synthesis follows.
 
 ## Where the rank is lost
 
@@ -1205,3 +1204,63 @@ against 40.60 expected, Brier .179. We remain
 underconfident on bounded downside forecasts. The missed
 composition forecast overestimated shared-key reordering
 among just four cases.
+
+## Frame closure
+
+The exact W1 native shortlist reached 1,274 of 1,713 owners
+and strictly misranked 360. The winning rival had the same
+formula in 349 of those losses. On the C1/C2/C3 weighting of
+.16/.45/.39, rank-one correction is worth +.1473 when every
+higher rival is same-formula. Assigning zero transferable gain
+to actual PubChem-absent truths at hidden weight .20–.27 leaves
++.105–.116. Recovering one fifth would gross +.021–.023 before
+charging harm. This is a loss budget, based on knowledge of the
+truth, and gives no estimate of a policy's achievable accuracy.
+[Native shelf audit](../experiments/2026-11-28_ideate-order_shelf-audit.md)
+
+| Tested frame | What the archives rule out |
+| --- | --- |
+| More votes from existing readers | Fixed top-five agreement loses −.02632 W1 and −.03582 H1. A Forward-v2 exclusive-peak challenge replicated across observed cells saves one W1 case and harms 15. Broad scalar CE order is recoverable from spectra, yet top-ten intensity-turnover promotion loses −.00862 on W1. Agreement, shared intensity shape and acquisition order can carry information without identifying the correct rival. [Shelf audit](../experiments/2026-11-28_ideate-order_shelf-audit.md) · [Kinetic challenge](../experiments/2026-11-28_ideate-order_kinetic-wide-challenge.md) |
+| Static chemical veto or reward | Available predicted-but-absent ions give −.00074 W1. Grouping common neutral-loss peaks yields zero rescues, and local isomer-density suppression loses −.01152 W1 and −.02597 H1. A rival-only empirical envelope has a perfect-deletion budget of +.00918–.00973 after absence sensitivity, and narrower matched coverage. The failed rules leave open precise, candidate-specific chemistry with genuinely independent support. [Missing ions](../experiments/2026-11-28_ideate-order_missing-ion-transport.md) · [Fragment families](../experiments/2026-11-28_ideate-order_fragment-family-evidence.md) · [Shelf density](../experiments/2026-11-28_ideate-order_shelf-neighbour-multiplicity.md) · [Library envelope](../experiments/2026-11-28_ideate-order_rival-only-library-envelope.md) |
+| Fixed provenance or biosynthetic adjustment | Of the W1 losses, 39 have two existing readers contradict the winning synonym prior. Their perfect correction gives +.0140 before transfer and +.007–.009 with zero absent transfer. The broad tailoring relation has +.0557 nominal opportunity without a directional witness. Exact issued prior changes transfer in conflicting directions across panels. Catalogue or analogue precedence alone cannot select a portable override. [Shelf audit](../experiments/2026-11-28_ideate-order_shelf-audit.md) · [Issued prior transfer](../experiments/2026-11-28_ideate-prior_issued-transfer.md) |
+| Static repair of publication and tail slots | High native margin plus F0 restores +.01894 H1 [−.00430,+.04733], then loses −.00243 on exact W1 C3. A one-slot protected merge gives +.01456 H1 with uncertainty through zero, −.01598 W1 C3 and −.00630 NP500. The positive H1 seams are real paired observations with uncertain transfer. Same-acquisition re-keying moves the first key on just 4/376 NP500 sources and changes mean RR by +.0000063, so workflow variation accounts for little in that comparison. [C3 restoration](../experiments/2026-11-28_ideate-order_writer-restore-c3-issuance.md) · [Protected prefix](../experiments/2026-11-28_ideate-order_protected-prefix-merge.md) · [Physical repeat](../experiments/2026-11-28_ideate-order_writer-physical-aa.md) |
+
+**Calibration.** Of 59 recorded forecast events, 47 occurred
+(79.7%) against 40.60 expected (68.8%). Mean Brier score was
+.179. Forecasts were underconfident on their mix of mostly
+small-effect and downside events. Events share panels and
+mechanisms, and this result does not calibrate subjective
+upside odds for new architectures. The fixed-reference append
+replay remained an untested hypothesis at closure.
+
+**The lever that needs learning.** SpecReader A's active
+residual on frozen Forward-v4 can learn when a spectrum
+contains enough differential evidence to correct the order of
+same-formula candidates. The residual needs to discriminate
+among the hard rivals that actually occupy early slots, use
+acquisition-dependent evidence, and preserve the high-precision
+decisions already made by the parent. The v7-fix release uses
+Forward-v2, so compare A against both its own frozen Forward-v4
+parent and the actual v7-fix ranking on identical shelves.
+The closest previous negative is SpecReader B read 3, which
+lost further after near-isomer negatives. Near negatives alone
+therefore give no reason to expect A to win.
+
+The decisive read is a held exact-key improvement on fixed
+candidate lists with correct and matched wrong acquisitions,
+including already-correct rank-one cases. Hold retrieval and
+provenance fixed to attribute the residual. Price absolute
+rescues and harms on W1 OOF, and require transfer to the
+permitted H1/NP500 comparisons before crediting a board gain.
+The official NP500 re-keyed wrong lane can yield zero simply
+because it changes the menu, so it cannot establish this
+candidate-specific discrimination. Rank-one protection and
+formula matching are controls, while the learned residual
+must supply the ordering evidence. Stop the arm as an ordering
+replacement if it cannot beat its frozen parent on right
+acquisitions or preserves a comparable advantage under matched
+wrong acquisitions. Retain the +.02 board bar. This line ran
+no fits or GPU jobs. H2 stayed sealed.
+[SpecReader negatives](../experiments/2026-11-28_ranker-union_specreader-hard-negatives.md) ·
+[SpecReader B](../experiments/2026-11-28_specworld_specreader-cross.md) ·
+[Wrong-lane control](../experiments/2026-11-28_ideate-order_writer-restore-permutation.md)
