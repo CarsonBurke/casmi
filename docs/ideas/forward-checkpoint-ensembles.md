@@ -43,3 +43,9 @@ Failure locus: inputs. The desired third channel needs an explicitly defined and
 Score the full shelf only for owners with the smallest per-acquisition stock top-two key gap, up to half of equivalent Forward workload. This retains 87% of the measurable W1 gain and 74% on whole NP500 K128, where the gated arm gains +.02000 [.00660,.03350]. Whole H1 is +.01301 [−.00576,.03334]. The same budget on large stock margins gives +.00319 W1 and +.00712 NP500. The model work is about three pass equivalents, versus five when all queries use every checkpoint. [Signed selective replay](../experiments/2026-11-29_ideate-system_forward-margin-serve.md)
 
 Failure locus: none. Gate the proposed operating point on exact native composition and both SwapGuard views before serving.
+
+### 2026-11-29: Official SwapGuard at the selective operating point
+
+Half-work low-gap routing keeps .02002 [.00633,.03391] of the full K64 right gain .02703. It passes the wrong-view cap at .09741 and the median Spearman cap at .22141. Median rho is above both stock .20140 and fixed-five .18945, and the wrong MRR is close to its .100 cap. [Signed guard](../experiments/2026-11-29_ideate-system_forward-margin-swapguard.md)
+
+Failure locus: none. Held v8 composition remains decisive.
