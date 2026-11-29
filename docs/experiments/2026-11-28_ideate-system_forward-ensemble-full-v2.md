@@ -3,7 +3,7 @@ date: 2026-11-28
 line: ideate-system
 arm: forward-ensemble-full-v2
 status: running
-result: 'Valid v2 lane 0 queued at priority 3 as 30150 after sealed physical and checkpoint preflight 30149. Shared packing and five native BF16 evaluations per batch.'
+result: 'Full-shelf lane 0 and dispatch cancelled before any GPU work. Replacement scores the served-parent top 64 on lanes 0 and 2 at priority 4, with rows outside the serve mask null.'
 topics: forward-model, kaggle-serving, eval-protocol, speed
 ---
 
@@ -24,3 +24,11 @@ All seven source manifests independently validate with 2,750 owners and 1,371,31
 Before scoring, an audit of 16,943 older locked W1 rows matching the literal drawing, formula and ordered acquisition bag found median absolute difference .649 and p95 2.388 between the incumbent's native `fwd_ll` and the archived Forward-v4 score. The two are distinct measured compares. Bring the new stock channel and the ensemble through the same pack and backend for a paired replay. Keep the release feature as supplied.
 
 After the lane 0 manifest lands, CPU dispatch 30187 uses 1.25 times its measured host anon peak for the remaining lanes, with a 3 GiB floor for the runtime. Round VRAM upward in half-GiB increments from the measured device reserve, plus 0.6 GiB for the CUDA context and at least 1 GiB additional headroom. Time limits scale the measured store, packing and model wall by lane candidate-acquisition count, add 55% variance and 75 seconds for startup. The GPU dependencies 1→3→5 and 2→4→6 bound the line to two concurrent lanes when admission permits. A final CPU audit depends on both final lanes. [Receipt-driven dispatch](../../data/tmp/ideate_system_20261128/submit_v8_fwdens_rest.py) · [Tape audit](../../data/tmp/ideate_system_20261128/audit_v8_fwdens_v2.py)
+
+## 2026-11-29 · Served K64 and two-lane futility gate
+
+Kaggle-v8's accepted serving contract selects the first 64 rows per query by the already frozen `stage2_score` descending, ties by `ik14` ascending. Score no rows beyond that mask. Restore original file order for the complete slate and publish the Boolean `fwd_ens_k64` selector alongside `fwd_ens_ll`, `fwd_ens_explained` and `fwd_v4_stock_ll`. Set scores outside the mask to null. Within the mask, intrinsic geometry failures have all three scalars null. Explained intensity averages the member and acquisition dimensions with the native model output. Keep the same raw slate digest and pinned checkpoint geometry.
+
+Cancel original jobs 30150, 30153 and 30187. All were cancelled before their first attempt. Lead approved priority 4 for lanes 0 and 2, with the measured lane 0 receipt before lane 2 dispatch. Do not score lanes 1 or 3–6 until Kaggle-v8's own pooled issued versus shelf-only read passes its recorded futility rule. Lane 0 has 25,032 selected from 195,456 rows and 58,760 candidate-acquisition terms per model. Lane 2 has 25,152 from 196,300 and 64,512 terms per model. The inference floor is 616,360 terms for the two lanes across all five. Prior throughput predicts 111–251 total GPU-lease seconds before startup and cold geometry, with a 480 s lane 0 cap. Use the original conservative measured-comparator-derived 11.5 GiB device and 8 GiB gpuscope host declaration for lane 0, then revise from the result. With smaller output vectors and identical tile budget, predict ≥98% usable selected rows (P=.95) and ≤11.5 GiB PyTorch reserve (P=.85). No threshold, hyperparameter or query eligibility depends on outcome labels.
+
+Queue lane 0 as 30318 after the same preflight seal. Dispatch 30319 depends on 30318 and releases only lane 2, also at priority 4, from the measured lane 0 receipt. It schedules the paired CPU audit. Kaggle-v8 has the fit-ready output directory.
