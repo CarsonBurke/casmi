@@ -53,6 +53,14 @@ class GraphStore:
                 and np.array_equal(edges, self.columns["bond"][b0:b1])
                 and np.array_equal(kinds, self.columns["bond_feat"][b0:b1]))
 
+    def donor_orders(self, rows: np.ndarray, packed, packed_rows: np.ndarray) -> np.ndarray:
+        if rows.shape != packed_rows.shape or rows.ndim != 1:
+            raise ValueError("donor order checks require paired row ordinals")
+        cols = self.columns
+        return _donor_orders(rows, packed_rows, cols["atom"], cols["atom_off"], cols["bond"], cols["bond_feat"],
+                             cols["bond_off"], packed.atom_feat, packed.atom_off, packed.bonds,
+                             packed.bond_feat, packed.bond_off)
+
     def encode(self, candidate_rows: np.ndarray, donor_rows: np.ndarray, low: np.ndarray,
                high: np.ndarray, context: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Return (N,P,5) geometry and (N,2) [mapped atom count, donor atom count].
@@ -86,6 +94,50 @@ class GraphStore:
         local_map[present] = np.arange(len(values), dtype=np.int32)
         pairs = local_map[local_rows]
         return _encode(pairs, context, low, high, *graphs)
+
+
+@njit(cache=True, nogil=True, parallel=True)
+def _donor_orders(rows, packed_rows, atom, atom_off, bonds, bond_feat, bond_off,
+                  packed_atom, packed_atom_off, packed_bonds, packed_bond_feat, packed_bond_off):
+    result = np.zeros(len(rows), np.bool_)
+    for i in prange(len(rows)):
+        row, source = rows[i], packed_rows[i]
+        if not 0 <= row < len(atom_off) - 1 or not 0 <= source < len(packed_atom_off) - 1:
+            continue
+        a, z = atom_off[row], atom_off[row + 1]
+        b, w = bond_off[row], bond_off[row + 1]
+        pa, pb = packed_atom_off[source], packed_bond_off[source]
+        if (a == z or z - a != packed_atom_off[source + 1] - pa
+                or w - b != packed_bond_off[source + 1] - pb):
+            continue
+        match = True
+        for j in range(z - a):
+            for col in range(atom.shape[1]):
+                value = int(atom[a + j, col])
+                if col == HS:
+                    value = min(value, 4)
+                elif col == CHARGE:
+                    value = min(2, max(-2, value)) + 2
+                if value != packed_atom[pa + j, col]:
+                    match = False
+                    break
+            if not match:
+                break
+        if not match:
+            continue
+        for j in range(w - b):
+            for col in range(bonds.shape[1]):
+                if bonds[b + j, col] != packed_bonds[pb + j, col]:
+                    match = False
+                    break
+            for col in range(bond_feat.shape[1]):
+                if bond_feat[b + j, col] != packed_bond_feat[pb + j, col]:
+                    match = False
+                    break
+            if not match:
+                break
+        result[i] = match
+    return result
 
 
 @njit(cache=True, nogil=True)

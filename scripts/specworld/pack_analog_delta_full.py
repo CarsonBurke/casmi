@@ -97,6 +97,9 @@ def build(folds, out):
             "shape": parts[0]["shape"], "lane_capacity": compact.capacity, "tiles": receipt.file_digest(path),
             "near_roster": [part["near_roster"] for part in parts], "near_validation": parts[0]["near_validation"],
             "forbidden_components": parts[0]["forbidden_components"], "near_source_owners": source_owners,
+            "fold_stage_wall_s": [{"fold": part["fold"], "owners": len(part["owners"]),
+                                   "phases": part["staging_wall_s"], "attempt": part["prepare_attempt_wall_s"]}
+                                  for part in parts],
             "withheld_swap_recipients": sum(part["withheld_swap_recipients"] for part in parts), "inputs": inputs.digests}
 
 
