@@ -192,3 +192,33 @@ bounds and hit them, with the remaining uncertainty concentrated in
 rare recipes rather than evidence of a large effect. It is too early
 to judge calibration of the board probabilities themselves.
 [Second-pass assay](../experiments/2026-11-28_ideate-chem_retained-site.md)
+
+## Third pass · Can an amine give two connected pieces?
+
+The iminium assay broadens beyond flavonoids and tests an atom
+partition around a protonated amine. A single exact iminium can
+match an alternative route. An independently stabilized
+counterpart in the same MS2 scan imposes a second composition on
+that partition. This is consistent with a shared precursor bond
+and still needs an assignment model to reject coincidences.
+
+It fires jointly on none of the native losses and one physical
+NP500 pair. W1 physical Δ for single ions is .000 [−.133,+.133]
+versus the matched foreign view, and NP500 signed Δ is +.038
+[−.059,+.137]. W1 joint profile coverage is only +.00395 RR
+at perfection. The single-ion right witness on a native loss
+supports +.00040 before harms, below the all-route coverage
+oracle of +.00699. There is no case that votes for truth
+against adverse Forward-v4 and synonym margins.
+
+On the 193 z_np clean V5 K48 misses, seven truths have an
+admissible complementary alpha cleavage, one has an observed
+iminium and none has both ions. Even revealing all seven graph
+witnesses at rank one gives +.0073–.0098 at .20–.27 absent
+weight. A data-driven open graph proposal still needs multiple
+uncertain subgraph hypotheses and a route for acquiring evidence
+when no clean complementary pair survives. This reduces the
+charge-localization bet to **1%** at +.02 for the tested
+chemistry route. The three rounds correctly anticipated small
+coverage but were too optimistic about directional signal on
+W1. [Iminium assay](../experiments/2026-11-28_ideate-chem_iminium-partition.md)

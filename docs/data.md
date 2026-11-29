@@ -37,6 +37,14 @@ the same pairs, tests standard fragment formulas, and retrieves
 copy-closed exact-rival controls using the ceiling audit's existing
 reference metadata. [Retained-site assay](experiments/2026-11-28_ideate-chem_retained-site.md)
 
+`iminium.py` adds the in-place alpha-cleavage projection in the
+same scratch folder. The output is `iminium-pairs.parquet` with 125
+directional pair rows, `iminium-znp.parquet` with 193 labelled
+coverage rows and the paired reduction `iminium-summary.log`.
+The only labels are the signed keys on the diagnostic panels and
+existing clean z_np K48 miss labels.
+[Charge-partition assay](experiments/2026-11-28_ideate-chem_iminium-partition.md)
+
 ## Wide-slate serving qualification
 
 `data/tmp/kaggle_v8_20261128/runtime/` holds the keyed fixed-slate H1
