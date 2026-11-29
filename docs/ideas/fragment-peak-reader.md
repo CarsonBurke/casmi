@@ -88,3 +88,9 @@ sufficient.
 
 The quarter attempt's locus was revised the same day after an
 independent review of its gap diagnosis.
+
+### 2026-11-28: Candidate-local isotope availability
+
+W1 C1/C2 M+1 true-spacing support has .02309 of top-five opportunity above mean nearby offsets. H1 is much weaker, and this read provides no candidate-level attribution. Compare exact candidate fragment formulas at the same observed anchor mass before using the channel. [Spacing audit](../experiments/2026-11-28_ideate-system_fragment-isotope-eligibility.md)
+
+Failure locus: pending

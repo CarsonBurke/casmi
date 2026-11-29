@@ -5360,3 +5360,8 @@ documents exact-key support, assigned attempt counts and input digests.
 reciprocal-isomer acquisition challenge from the digest-bound W1 rank tape
 and declared hypothetical effects. They hold no new spectra.
 [Assay power and design](experiments/2026-11-28_ideate-system_reciprocal-challenge-size.md)
+
+`isotope.py` and `isotope.json` apply the registered fragment-spacing
+predicate to 5,714 admitted physical W1/H1 scans without deriving
+structures. The JSON binds original acquisition arrays, metadata, code
+and exact rank-roster digests. [Isotope eligibility](experiments/2026-11-28_ideate-system_fragment-isotope-eligibility.md)
