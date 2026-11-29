@@ -94,3 +94,27 @@ recalibrated when C3 truths are genuinely absent. Fit π by family on W1 with C3
 p^M and p^H on the held-base lists. Read through the exact replay above, extended to member slots, since the
 interleave also moves members. Ceiling on W1: the .030 channel-blocked bin plus the blocked part of the .025
 "both" bin. Its masking risk is in π, and it is checkable on the 23 PubChem-absent owners and ideate-chem's read.
+
+## 2026-11-29 · Writer-score contrast from ideate-chem
+
+ideate-chem's contrast (`data/tmp/c3_membership_counterfactual_20261129/writer-score-contrast.json`) covers
+rank-2–25 stock-writer truths against their first higher-issued same-formula rival. Median truth-minus-rival
+margins, genuinely absent (n=10) against masked PubChem-present (n=203):
+
+| Score | Genuinely absent | Masked |
+| --- | ---: | ---: |
+| c2 q | −1.70 | +.44 |
+| c2 prior | −.277 | −.375 |
+| c2 PMI | −.74 | +.75 |
+| A′ | −.34 | +.35 |
+| F0 per view | +.052 | +.034 |
+
+On writer-only rivals, F0 favours the truth in 8/8 genuinely absent owners against 63/102 masked. So c2 q, c2 PMI
+and probably A′ favour masked PubChem truths over genuinely absent ones. F0 does not.
+
+For the arms here:
+- Arm B (F0 × 1.5, c2/A′ frozen) moves in the mask-robust direction.
+- Arm A's raised pmi_gap weight (1.4–1.7×) moves the wrong way for genuine absence, even though it cut q_gap and
+  a_rank. That disqualifies arm A for the board.
+- W1 masked truths fit k=1.5, but genuine absence would likely prefer a larger F0 weight and smaller c2 q/PMI weights.
+  Ten owners cannot fit that, so leave k at 1.5 until a genuine-absence panel exists.
