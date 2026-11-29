@@ -27,8 +27,7 @@ def _nearest(candidates, bank, bank_bits, order, sorted_bits, donor_scan, compon
         right = np.searchsorted(sorted_bits, int(np.ceil(query_bits / minimum)), side="right")
         for pos in range(left, right):
             donor = order[pos]
-            if (donor_scan[donor] < 0 or donor == exact_owner[row]
-                    or component[donor] == blocked[row] or fold[donor] == held_fold[row]):
+            if (donor == exact_owner[row] or component[donor] == blocked[row] or fold[donor] == held_fold[row]):
                 continue
             n = bank_bits[donor]
             if min(query_bits, n) < cutoff * max(query_bits, n):
@@ -158,6 +157,9 @@ class NeighbourIndex:
                 or any(a.shape != (n,) for a in (self.bit_count, self.component, self.fold, scans))
                 or any(a.shape != (len(candidates),) for a in (blocked_component, held_fold, exact_owner))):
             raise ValueError("invalid guarded fingerprint search coordinates")
-        return _nearest(candidates, self.fingerprint, self.bit_count, self._order, self._sorted_bits,
+        # All candidates in this dispatch share the acquisition lane. Remove
+        # owners without a compatible measured scan before the per-candidate search.
+        measured = scans[self._order] >= 0
+        return _nearest(candidates, self.fingerprint, self.bit_count, self._order[measured], self._sorted_bits[measured],
                         scans, self.component,
                         self.fold, blocked_component, held_fold, exact_owner, k, minimum)

@@ -187,7 +187,7 @@ def prepare(name, out):
             "files": outputs, "counts": dict(occupancy), "inputs": inputs.digests}
 
 
-def prepare_nearest63(tape, tape_sha256, out):
+def prepare_nearest63(tape, tape_sha256, out, validation_owners=None):
     from numba import set_num_threads
 
     set_num_threads(compile_cache.grant())
@@ -220,14 +220,25 @@ def prepare_nearest63(tape, tape_sha256, out):
     else:
         route = members.select("qid", condition_scan=pl.col("spectra").list.first())
     route = route.with_columns(swap_qid=pl.lit(None, dtype=pl.Int64), peak_scan=pl.lit(None, dtype=pl.Int64))
-    context = geometry_context(source, inputs, fold=4, forbidden_qids=route["qid"].to_list())
-    components = sorted(context[1].join(route.select("qid"), on="qid", how="semi")["component"].unique().to_list())
+    veto = truth.select("qid", "key")
+    veto_digest = None
+    if validation_owners is not None:
+        owner_path, owner_sha = validation_owners
+        owner_path = inputs.bind(owner_path, owner_sha)
+        veto_digest = receipt.file_digest(owner_path)
+        veto = pl.read_parquet(owner_path).select("qid", key="metric_key")
+        if (veto["qid"].is_duplicated().any() or not truth.join(veto, on=["qid", "key"], how="anti").is_empty()
+                or not veto.join(exact.select("qid", "key"), on=["qid", "key"], how="anti").is_empty()):
+            raise ValueError("nearest-63 and the role veto differ from the signed V4 exact owners")
+    context = geometry_context(source, inputs, fold=4, forbidden_qids=veto["qid"].to_list())
+    components = sorted(context[1].join(veto.select("qid"), on="qid", how="semi")["component"].unique().to_list())
     if not components:
         raise ValueError("nearest-63 has no signed family/copy components")
     rows = candidates.sort("qid", "key").with_columns(source_flags=pl.lit(0, dtype=pl.UInt8))
     stage = pack_geometry(out, source, route, rows, native, None, np.empty(0, np.int64), inputs,
                           fold=4, owners_per_tile=16, candidate_width=64, context=context)
-    return stage | {"format": NEAR63_FORMAT, "panel": "val-nearest63", "width": 64, "forbidden_components": components}
+    return stage | {"format": NEAR63_FORMAT, "panel": "val-nearest63", "width": 64, "forbidden_components": components,
+                    "validation_owners": len(veto), "validation_owner_tape": veto_digest}
 
 
 @torch.no_grad()
@@ -350,6 +361,8 @@ def main():
     near.add_argument("tape", type=Path)
     near.add_argument("out", type=Path)
     near.add_argument("--tape-sha256", required=True)
+    near.add_argument("--validation-owners", type=Path)
+    near.add_argument("--validation-owners-sha256")
     gpu = commands.add_parser("score")
     gpu.add_argument("fit", type=Path)
     gpu.add_argument("geometry", type=Path)
@@ -363,8 +376,12 @@ def main():
         with TemporaryDirectory(dir=out.parent) as temp, usage.Scope() as scope:
             stage = Path(temp) / "geometry"
             stage.mkdir()
+            if args.action == "prepare-nearest63" and bool(args.validation_owners) != bool(args.validation_owners_sha256):
+                parser.error("supply the full validation owner tape and its digest together")
             report = (prepare(args.panel, stage) if args.action == "prepare"
-                      else prepare_nearest63(check_unsealed(args.tape), args.tape_sha256, stage))
+                      else prepare_nearest63(check_unsealed(args.tape), args.tape_sha256, stage,
+                                             (check_unsealed(args.validation_owners), args.validation_owners_sha256)
+                                             if args.validation_owners is not None else None))
             receipt.write(stage / "manifest.json", report | {"usage": scope.report()})
             stage.rename(out)
     else:

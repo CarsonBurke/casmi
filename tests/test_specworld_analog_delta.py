@@ -187,6 +187,19 @@ def test_full_tape_counts_fitted_and_withheld_owners_once(monkeypatch):
         pack.fold_inventory(parts)
 
 
+def test_arm_b_import_rechecks_generator_fold_and_validation_origin():
+    from scripts.specworld.import_cross_near_first import admit_origins
+
+    frame = pl.DataFrame({
+        "key": ["local", "cross-fold", "validation-derived", "generic", "held-truth"],
+        "own_fold": [True] * 5, "origin_min": [0] * 5, "origin_max": [0, 1, 0, 1, 0],
+        "from_validation": [False, False, True, True, False], "o_val": [False] * 5,
+        "truth_fold": [None, None, None, None, 0], "truth_val": [None, None, None, None, True],
+        "native_smiles": [None, None, None, "CCO", "COC"],
+    })
+    assert frame.filter(admit_origins(0))["key"].to_list() == ["local", "generic"]
+
+
 def test_projected_shifts_stay_on_native_peak_axis():
     from scripts.specworld.analog_delta_geometry import project_shifts
 

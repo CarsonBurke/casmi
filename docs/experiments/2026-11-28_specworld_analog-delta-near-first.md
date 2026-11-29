@@ -60,3 +60,108 @@ tape read per pass and one copy per update. Compact tape bytes and geometry
 work scale with the producer's admitted near-first width. Forecast CPU/GPU
 scope, anonymous-memory peak and admission limits from the exported widths
 and a qualifying full-shape profile before submitting the real fit.
+
+### 2026-11-28 — Arm B handoff
+
+Arm B publishes graph-row ordinals, producer source classes, WL
+similarity and exact evaluation cases. Decode candidate identities against
+the signed V4 graph store and the sealed ranker-union roster. Apply Arm C's
+fold check to generated K40, Writer and edit origins before taking the
+highest producer similarities. Keep eligible native catalogue drawings
+under their signed formula and exact key. Use the producer's full 2%
+validation family hash and close it under the signed copy components.
+Arm C uses the first physical scan in each supplied nearest-63 unit.
+
+The development W1 receipt already joins all 12,537 exact drawing rows in
+200 bags to Arm C's signed shelf with identical Forward scores. Forecast
+5–20 CPU-s and 1–2 GiB anon for independently sealing this W1 witness.
+Use one CPU, a 2.5 GiB cap and a 45 s wall cap. The final producer case
+digest is required for the transfer fit and its nearest-63 proxy.
+
+CPU job 29594 sealed the W1 witness in about 1 s of scoped wall time
+and used .30 CPU-s and .73 GiB peak anon. Canonical MRR@25 is .602322
+on the 12,537 rows. The normalized parquet has SHA-256
+`283db12a2ef721faa3ab3ce3cb8debd8d1f152111eb8c008846be72fe17ece75`.
+Receipt `data/tmp/specreader_analog_20261128/near-first/w1-witness/manifest.json`.
+
+Audit the stable native graph mapping before the final pool arrives. The
+minimum work is a scan of the signed V4 owner and native-rival rows and
+the producer's two-column native key index. Expect 10–65 CPU-s and
+1–3 GiB peak anon. Use a 4 GiB CPU cap, two slots and a 90 s wall cap.
+
+Native audit job 29595 took 3.11 s scoped after correcting its initial
+route path. It used 4.95 CPU-s and 1.74 GiB peak anon. The base drawing
+table covered 512,275 native rows and 360,180 distinct candidate row/key
+pairs. All 240,400 truth bindings were present. Arm B's 4,509 validation
+owners expand to 6,154 under Arm C's signed family/copy closure, leaving
+234,246 training owners if the final inventory matches.
+
+Profile normalization on the complete fold-0 candidate rows of the current
+producer snapshot. It reads the pool's projected columns, needed shared
+graph keys and the four signed origin tapes. The result measures admission
+cost while the producer completes the final seal. Forecast 30–180 CPU-s,
+3–5 GiB peak anon, four CPU slots, 7 GiB cap and 150 s admitted wall. This
+profile produces no training geometry or transfer score.
+
+The first normalization profile found missing native drawings. The
+base `smiles.parquet` stops at the kgroups prefix. The replacement
+reads the kmine2 extension spellings from the signed `pool.parquet`.
+Profile job 29601 then normalized all 60,941 fold-0 owners and retained
+3,438,231 of 10,160,728 producer pairs at up to 63 rivals. The stage
+took 9.17 s and 27.72 CPU-s, with 6.13 GiB peak anon. Its 36,855 rows
+using an independently admissible native drawing and 11,050 shared rows
+with ambiguous spellings are tracked separately from exact W1 drawing
+parity. The rebuilt producer pool digest was `4caada7f35c506b2c25c20be034e870a591348201346f0c80bc6ad884142c8a2`.
+
+Normalize the same digest-bound candidate rows across the four folds as
+staging while the producer prepares its final cases. Based on the fold-0
+profile, forecast 100–140 CPU-s with about 6–7 GiB peak anon. Use four slots,
+7.5 GiB and a 120 s admitted cap. The independent full validation-owner
+tape lets training and nearest-63 geometry be prepared separately. Bind
+that same tape on both paths. No fit uses the staged product before the
+producer confirms its pool digest and the nearest-63 case receipt lands.
+
+Job 29603 staged 13,536,417 retained rows from 40,145,676 producer
+pairs, covering every one of the 240,400 owners before the fit veto.
+Four owners used the signed local catalogue fallback. The four fold
+stages took 9.49, 10.20, 9.89 and 9.46 s. The full import took 43.82 s
+and used 109.45 CPU-s and 6.29 GiB peak anon. It verified 1,100,492
+native graph rows, 943,506 candidate bindings and all truth pack
+bindings. It records 151,679 uses of an independently admissible
+native drawing for a shared producer key and 30,444 shared rows with
+multiple signed spellings. These candidate pools are metric-key
+matched. The W1 witness is matched at physical drawing level.
+
+The staged input is
+`data/tmp/specreader_analog_20261128/near-first/candidate-stage/manifest.json`.
+Validation-owner tape SHA-256 is
+`ef9b8ad9caf52628b86832f1568af892b9a7072ac6e90e3594b0316b042bbdb2`.
+The final nearest-63 cases and confirmation of the producer pool seal
+are pending.
+
+Profile the actual transfer geometry on 256 routed owners sampled from
+the first admitted 1,024-owner projection block, at width 64 and 32
+owners per update. The minimum is at most 16,384 drawing-acquisition
+rows, one retrieval per unique candidate/condition/veto request and one
+projection per live donor pair. Old-rank geometry used about 5.7 ms of
+CPU per drawing/acquisition at full fold scale. Forecast 50–180 CPU-s
+including signed intake, 3–5 GiB peak anon, four CPU slots, 6 GiB cap
+and 150 s admitted wall. Keep the timed geometry private to the profile.
+
+Job 29605 timed 14,960 drawing-acquisitions and 17,916 supported donor
+lanes. It took 66.73 s scoped and 77.90 CPU-s, with 2.95 GiB peak anon.
+Retrieval and graph resolution reached 21.29 and 24.79 s respectively;
+geometry preparation finished at 63.28 s. That projection cost leaves
+the 30-minute all-fold launch-to-read budget unverified. Reprofile after
+restricting the fingerprint search to donors with measured acquisitions
+in the current condition lane before its per-candidate loop. The result
+must retain identical owner, acquisition and lane counts. The repeat
+uses four slots, 6 GiB host, and a 100 s cap based on the first run.
+
+Job 29606 kept the same 14,960 drawing-acquisitions, 17,916 live donor
+lanes, 279,696 donor peak tokens and 148,482 birth tokens. Retrieval
+reached 17.83 s, graph resolution 21.31 s, projection finished at
+51.13 s and total scope took 54.75 s. It used 70.24 CPU-s and 2.82 GiB
+peak anon. Sequential runs can differ in cache state and contention.
+The end-to-end budget has yet to be established on the fully staged
+folds.
