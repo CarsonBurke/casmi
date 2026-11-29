@@ -1,11 +1,12 @@
 # Why the truth loses on the v7-fix shelf
 
-**Keep .518 as the control.** There is enough loss in same-formula ordering
-to move the board by +.02. The archived signals tested here do not earn that
-promotion. The best remaining bet is to make a rival's predicted fragment
-response explain the measurements across acquisitions. Start by asking
-whether this evidence survives a matched two-scan placebo. The static
-Forward-v2 readout and Omni agreement rule already fails.
+**Keep .518 as the control.** Same-formula ordering accounts for a
+class-weighted RR oracle of +.147 on the W1 shelf, or +.105–.116 if
+truly PubChem-absent queries contribute zero transferable gain. Two
+frozen policies fail to extract that gain. The second pass demotes
+cross-acquisition consensus below chemistry-aware disproof. The next
+decision is whether a rival's reliably predicted but missing peaks
+can separate true and wrong acquisitions on a fixed shelf.
 
 ## Where the rank is lost
 
@@ -32,14 +33,16 @@ difference in estimands is large enough to affect any ordering budget.
 | --- | ---: | ---: | ---: |
 | Same formula | 349 | 78 | 118 |
 | Skeletal | 150 | 30 | 49 |
-| Substituent or glycoside position | 75 | 18 | 34 |
-| Same skeleton, distinct metric key | 1 | 0 | 0 |
+| Substituent or glycoside position | 76 | 18 | 34 |
+| Same skeleton, distinct metric key | 0 | 0 | 0 |
 | Ring versus acyclic | 8 | 4 | 0 |
 | Other same-formula relation | 115 | 26 | 35 |
 | Different formula | 11 | 2 | 13 |
 
 Positional labels use cached scaffold, substituent and glycoside annotations.
-The same-skeleton pair could be a tautomer-adjacent or bond-order isomer.
+A distinct metric key on the same heavy-atom skeleton would flag a
+tautomer-adjacent or bond-order candidate. None occurred in the exact
+rank-one pairs.
 Stereochemical variants and tautomers collapsed by the metric cannot
 outrank their own truth key. Of the 360 W1 misses, 326 have only same-formula
 rivals above the truth and 64 have the truth below rank 25. A top-two swap
@@ -90,7 +93,37 @@ that works on generated absent truths could recover some of the omitted
 mass. Probabilities are judgments for reaching **net** +.02 MRR on the
 hidden board after a successful implementation. The bets overlap.
 
-### 1. Validate rival-specific fragment evidence across acquisitions — 15%
+### 1. Suppress rivals with contradictory chemistry — 10%
+
+Keep the measured precursor/formula and ion carrier explicit. For each
+candidate, compare diagnostic fragments at attachment sites and ring
+junctions. Promote a candidate only if it survives the same disproof
+checks applied to its competitors. Include both measured exclusive ions
+and confidently predicted-but-missing ions. This differs from adding a
+fragment coverage score for each candidate independently.
+
+Position alone affects 4.47% of the W1 mix with .614 mean recoverable RR.
+That gives **+.0275** at perfection and **+.017–.020** with zero absent
+transfer. Ring/chain alone offers +.0034. The rank-one skeletal category
+reaches +.0809 at perfection and spans several mechanisms. +.02 requires reaching multiple
+structural classes and converting roughly a fifth of the wider
+same-formula budget after transfer, before harms. A practical first
+target is +.006–.012 gross in position cases at 35–60% conversion.
+
+Cheapest decisive check is a predeclared support-versus-absence contrast
+on the signed comparable emissions for exact rival pairs, stratified by
+chemistry. Read all higher rivals and rank-one controls and match ion
+detectability by acquisition. Roughly 30–90 CPU-s from archived emissions
+where both sides exist. Kill the bounded edit-class rule if it stays below
++.02 even at its coverage oracle. Kill broad disproof if right/wrong
+spectrum contrasts on fixed pairs have similar switch rates or held
+pair gains vanish after fusion. Red team. The older absent-peak penalty
+helped standalone NP500 (~+.020) after tuning its weight there, then
+lost that gain in the blend. Mass-only evidence will miss rearrangements,
+and positional convenience labels can overstate coverage.
+[Absent-peak attempts](absent-peak-evidence.md)
+
+### 2. Validate rival-specific fragment evidence across acquisitions — 8%
 
 Use the signed peak differences between candidates, estimate what can be
 seen in each acquisition, and retain only evidence that predicts what
@@ -111,14 +144,15 @@ answers. Class-weighted W1 Δ −.02632 [−.03894, −.01876], H1 Δ −.03582
 [−.06559, −.00981]. Part of the proposed mechanism hinges on evidence the
 frozen scalar outputs did not retain.
 
-Cheapest decisive check is the predeclared same-formula top-two swap using
-observed candidate-exclusive peak support in two distinct acquisition cells,
-versus a same-cell two-scan placebo. Keep every incumbent win in scoring.
-Use the signed H1 peak tape at ≤25 CPU-s and fixed NP500 right/permuted
-pairs where acquisitions and candidate identities can be bound. Kill
-the static policy if net effect is nonpositive or the eligibility oracle
-is below +.02. Before a fit, require improvement over the placebo and
-enough signed coverage for a >+.02 board projection.
+The predeclared same-formula top-two swap based on observed exclusive
+support fails below. A follow-up must use scored fragment trajectories
+that predict the held acquisition, including strength and absence, and
+must handle small bags. Use the same fixed pairs to compute a directional
+right-spectrum vs matched wrong-spectrum contrast from archived ion
+emissions, with a one-acquisition control (30–120 CPU-s where both
+candidates have compatible emissions). Kill the mechanism if it cannot
+beat the same-cell control and establish an adjusted >+.02 coverage
+budget before fitting.
 
 Red team. A finite density can reflect a permissive grammar. Common
 adducts and near-identical repeats can agree for the same wrong reason.
@@ -130,37 +164,6 @@ physical held-acquisition contrast rather than adding near negatives
 or repeating A's frozen-Forward residual. [Protocol-cell weighting](protocol-cell-weighting.md) ·
 [SpecReader B](../experiments/2026-11-28_specworld_specreader-cross.md) ·
 [Idea](acquisition-replicated-rival-veto.md)
-
-### 2. Suppress rivals with contradictory chemistry — 10%
-
-Keep the measured precursor/formula and ion carrier explicit. For each
-candidate, compare diagnostic fragments at attachment sites and ring
-junctions. Promote a candidate only if it survives the same disproof
-checks applied to its competitors. Include both measured exclusive ions
-and confidently predicted-but-missing ions. This differs from adding a
-fragment coverage score for each candidate independently.
-
-Position alone affects 4.42% of the W1 mix, at .611 mean recoverable RR:
-**+.0270** at perfection and **+.017–.020** with zero absent transfer.
-Ring/chain alone offers +.0034 and shared-skeleton distinct-key rivals
-+.0004. The rank-one skeletal category is +.0809 at perfection but
-contains heterogeneous mechanisms. +.02 requires reaching multiple
-structural classes and converting roughly a fifth of the wider
-same-formula budget after transfer, before harms. A practical first
-target is +.006–.012 gross in position cases at 35–60% conversion.
-
-Cheapest decisive check is a predeclared support-versus-absence contrast
-on the signed comparable emissions for exact rival pairs, stratified by
-chemistry. Read all higher rivals and rank-one controls and match ion
-detectability by acquisition. Roughly 30–90 CPU-s from archived emissions
-where both sides exist. Kill the bounded edit-class rule if it stays below
-+.02 even at its coverage oracle. Kill broad disproof if right/wrong
-spectrum contrasts on fixed pairs have similar switch rates or held
-pair gains vanish after fusion. Red team. The older absent-peak penalty
-helped standalone NP500 (~+.020) after tuning its weight there, then
-lost that gain in the blend. Mass-only evidence will miss rearrangements,
-and positional convenience labels can overstate coverage.
-[Absent-peak attempts](absent-peak-evidence.md)
 
 ### 3. Correct provenance only when the acquisition contradicts it — 7%
 
@@ -200,9 +203,9 @@ aglycone and produces the measured fragments. Apply it to catalogue and
 generated structures with the same chemistry, and integrate over ambiguous
 precursors. Measure directional support beyond generic NP membership.
 
-The observed substitution, side-chain and position categories are 8.22%
-of the class mix with .673 mean RR recovery, an oracle of **+.0553**.
-With zero absent transfer it is **+.038–.042**. At 20% conversion this
+The observed substitution, side-chain and position categories are 8.27%
+of the class mix with .673 mean RR recovery, an oracle of **+.0557**.
+With zero absent transfer it is **+.038–.043**. At 20% conversion this
 is +.008 gross. A +.02 gain requires over half that adjusted RR budget
 after charging wrong suppressions. These categories indicate eligible
 chemistry and say little about how often an independently inferred donor
@@ -222,6 +225,41 @@ routes before conditioning. A finite graph-edit menu is a probe, whereas
 the mechanism requires arbitrarily rich reaction paths.
 [Biosynthesis prior](biosynthesis-prior.md) ·
 [LOTUS falsifier](../experiments/2026-11-26_codex-lotus-eb_batch-taxonomy.md)
+
+## Second pass on acquisition consensus
+
+The top two native candidates stayed fixed. The predeclared rule swapped
+them when runner-up-exclusive observed peak weight beat winner-exclusive
+weight by .03 in the first scan of two distinct recorded cells. Wins
+and harms count all owners. The cells describe recorded acquisition
+conditions, which can share errors.
+
+| Policy | W1 swaps / rescues / harms | W1 class-mix Δ MRR@25 (95% CI) | H1 Δ MRR@25 (95% CI) |
+| --- | ---: | ---: | ---: |
+| First scan | 113 / 4 / 47 | −.01262 [−.01590, −.00889] | −.00325 [−.01701, +.00974] |
+| Mean across scans | 104 / 3 / 42 | −.01064 [−.01446, −.00694] | .00000 [−.00993, +.00915] |
+| Agreement across recorded cells | 36 / 1 / 15 | −.00347 [−.00445, −.00112] | No eligible cells |
+| Two scans in one cell | 6 / 0 / 3 | −.00076 [−.00254, .00000] | +.00325 [−.00676, +.01534] |
+
+On the 118 W1 queries eligible for both two-scan policies, neither
+changed truth rank. In top-two pairs containing the truth, the
+threshold-free AUROC of mean exclusive weight for preferring the
+rank-two truth was .486 on W1, .507 on W1 with multiple cells and
+.523 on H1. The stricter trigger shrinks coverage. At perfection the
+cross-cell rule reaches +.02171 on the W1 class mix and +.01751–.01860
+with zero hidden-absence transfer. Its smaller negative delta provides
+no evidence of better discrimination.
+
+This kills the frozen observed-support override and lowers my
+probability for the broader acquisition idea from 15% to 8%.
+Candidate-specific false predictions, intensity trajectories, and
+better handling of missing CE remain open. The separate system
+red team puts the C1/C2 top-five rescue oracle at +.05886, falling
+to +.00771 if an archived higher rival must qualify for independent
+replicates. Run the absent-emission contrast before spending compute
+on a new reader or prior fit.
+[Independent coverage check](../experiments/2026-11-28_ideate-system_ordering-redteam.md) ·
+[Second-pass receipt](../../data/tmp/ideate_order_20261128/attack-final.log)
 
 The [shelf audit record](../experiments/2026-11-28_ideate-order_shelf-audit.md)
 binds the artifact scopes and predeclared checks. The checks do not access

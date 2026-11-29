@@ -23,3 +23,17 @@ scalar agreement cannot serve as an acquisition-level veto.
 [Record](../experiments/2026-11-28_ideate-order_shelf-audit.md)
 
 Failure locus: inputs
+
+### 2026-11-28: frozen peak support across recorded cells
+
+The exact v2 peak tape supports a same-formula top-two test across two
+recorded cells on 1,129 W1 queries. One rescue and 15 demotions give
+−.00347 [−.00445,−.00112]. The adjusted perfection ceiling is
++.0175–.0186 if the hidden absent queries contribute zero transfer.
+The H1 archive has no cross-cell comparisons. AUROC over top-two pairs
+containing truth is .486 W1 and .523 H1 for mean exclusive peak
+support. The broader claim requires calibrated intensity or
+absent-emission evidence.
+[Record](../experiments/2026-11-28_ideate-order_shelf-audit.md#2026-11-28-attack-result)
+
+Failure locus: inputs

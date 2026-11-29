@@ -3,7 +3,7 @@ date: 2026-11-28
 line: ideate-order
 arm: shelf-audit
 status: completed
-result: "W1 native OOF reaches 1,274/1,713 with 360 strict ordering losses (349 same-formula winners); top-five reader agreement Δ −.02632 [−.03894,−.01876] class mix, H1 −.03582 [−.06559,−.00981]. NP500 actual issued .82126, 480/500 reached. No static rerank passes."
+result: "W1 native OOF reaches 1,274/1,713 with 360 strict ordering losses (349 same-formula winners); top-five reader agreement Δ −.02632 [−.03894,−.01876] class mix, H1 −.03582 [−.06559,−.00981]. NP500 issued .82126, 480/500 reached. Cross-cell peak swap W1 −.00347 [−.00445,−.00112], 1 rescue and 15 harms. H1 no eligible distinct cells."
 topics: forward-model, instrument-shift, catalogue-prior, eval-protocol
 ---
 
@@ -121,3 +121,59 @@ It spent 25.65 CPU-s and 1.09 GiB anon. The stratification spent
 [Forward-v4 and acquisition join](../../data/tmp/ideate_order_20261128/extra.py) ·
 [Contrast log](../../data/tmp/ideate_order_20261128/contrast.log) ·
 [Issued/native receipt](../../data/tmp/ideate_order_20261128/np.log)
+
+### Before the W1 transfer attack
+
+Apply the same frozen .03 rule to W1 only when both candidate spellings
+and the ordered query acquisitions match the archived Forward-v2 peak
+tape. The oracle before tape matching is +.02171 for a same-formula
+rank-two truth with at least two recorded acquisition cells, and +.01666
+if two recorded CE vectors are necessary. With zero hidden-absence
+transfer these bounds are +.01751–.01860 and +.01410–.01476. Our
+prediction is that adding single-cell queries increases coverage
+without raising useful discrimination enough to clear +.02. Keep all
+queries in the denominator and require the first-scan, bag-mean and
+same-cell diagnostics to use the same candidate vote and threshold.
+10–30 CPU-s expected, 3 CPU-s analytic floor for the signature scan and
+masked buffer gathers. Use two CPUs and a 2 GiB cap for cold reads.
+
+Before the threshold-free check, predict that mean exclusive support
+has AUROC below .60 for telling when to swap, among eligible pairs
+containing rank-one or rank-two truth. An AUROC of .60 or more on
+either panel would leave open a threshold choice as the main failure.
+
+### 2026-11-28: attack result
+
+All 1,713 W1 and 154 H1 ordered query acquisitions agree with the
+archived Forward-v2 peak inputs. Valid same-formula top-two peak pairs
+exist on 1,657 and 150 owners, respectively. Cross-cell comparison is
+available on 1,129 W1 owners and zero H1 owners. The 67 W1 rank-two truths
+in those cells give the registered +.02171 gross oracle. The fixed cross
+rule fires 36 times for one rescue and 15 demotions. The class-weighted
+delta is −.00347 [−.00445,−.00112]. W1 first-scan and mean arms lose
+−.01262 [−.01590,−.00889] and −.01064 [−.01446,−.00694]. On 118
+W1 owners with common support the cross arm fires once, the same-cell
+arm twice, and neither changes truth rank.
+
+H1 same-cell agreement fires on five owners, with two rescues and one
+demotion, +.00325 [−.00676,+.01534]. Single-scan and mean deltas are
+−.00325 [−.01701,+.00974] and .00000 [−.00993,+.00915]. Threshold-free
+AUROC is .486 W1, .507 W1 multicell and .523 H1. The .60 prediction
+holds, and the static observed-support veto fails. Alternate thresholds
+on these archives should not determine whether to build a reader.
+
+The exact drawing rerun used the digest-bound Stage-2 shortlist instead
+of selecting a spelling from the broader W1 pool. It reclassifies one
+shared-skeleton pair as positional (76 vs 75), giving position +.02745
+and tailoring +.05568 in the W1 mix. Counts, scores and other
+conclusions are unchanged. The chemistry relation depends on the
+served drawing even after metric deduplication.
+
+Job 29826 used 1.82 scoped CPU-s and .43 GiB anon. An earlier cold run
+scanned a redundant wide-pool projection and was stopped after the
+signed shortlist proof eliminated that scan. Keep the +.02 gate on
+the intensity-and-absence mechanism while parking the frozen override.
+[Final attack receipt](../../data/tmp/ideate_order_20261128/attack-final.log) ·
+[Threshold-free check](../../data/tmp/ideate_order_20261128/auc.log) ·
+[W1 challenge tape](../../data/tmp/ideate_order_20261128/w1-peak-challenge.parquet) ·
+[H1 challenge tape](../../data/tmp/ideate_order_20261128/h1-peak-challenge.parquet)
