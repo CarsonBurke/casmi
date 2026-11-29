@@ -103,6 +103,13 @@ archives to 545 frozen chemistry loss pairs. The compact
 retain source margins, prior coverage and existing control results.
 [Comparator audit](experiments/2026-11-28_ideate-chem_archived-comparators.md)
 
+`acid_retaining.py` reuses cached connected fragment masks
+with up to two cuts. Its scratch tape
+`acid-retaining-pairs.parquet` contains 321 S/P-filtered
+graph-readable rows and `acid-retaining.log` gives the
+elemental and site-specific coverage and directional tests.
+[Acid-retaining assay](experiments/2026-11-28_ideate-chem_acid-retaining-ions.md)
+
 ## Wide-slate serving qualification
 
 `data/tmp/kaggle_v8_20261128/runtime/` holds the keyed fixed-slate H1

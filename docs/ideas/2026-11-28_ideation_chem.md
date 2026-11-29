@@ -436,3 +436,18 @@ Perfect promotion of this case is worth **+.00053** gross.
 The expanded archive supports the current ranking and no
 static-rule integration.
 [Comparator audit](../experiments/2026-11-28_ideate-chem_archived-comparators.md)
+
+## Fourteenth pass · Look for the acid group on a carbon fragment
+
+An oxygen-linked sulfate or phosphate can localize a site
+only when an observed product keeps the entire group and
+part of its acceptor scaffold. Granting every W1 S/P native
+loss would yield **+.01637** at rank one. The bonded group,
+different site-retaining formula and high-resolution negative
+scan gates leave **one** native W1 pair and **zero** in H1
+and NP500. The W1 ceiling falls to **+.00026** and the exact
+masses yield no truth vote. The physical NP500 signed test
+has three eligible pairs and all abstain. The result puts the
+tested pathway below 1% for a net +.02. Retention separation
+with a matched standard remains a different measurement.
+[Acid-retaining assay](../experiments/2026-11-28_ideate-chem_acid-retaining-ions.md)
