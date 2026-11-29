@@ -329,3 +329,25 @@ windows are 1.5× the 3.55-hour visible observation and the
 4.5-hour scoring estimate. They bound local observation and
 submission decisions. Kaggle controls termination of the
 existing cloud jobs and of hidden scoring reruns.
+
+### Hosted tail parity and approved replay drift
+
+Head v1 was accepted as submission 59099509. Tail v1 preserved all
+400 visible rank-1 candidate bytes and all list widths. Its literal
+multisets differ on 72/400 queries, with 70 single replacements
+and two double replacements. Canonicalizing only the differing
+candidates with the competition scorer key leaves 71 single
+replacements and one double. The lead approved submitting the
+existing tail v1 as issued. The two literal double replacements are
+allowed only for that already-reviewed CSV digest
+`ab44c052d4cebf263987c49bb3eba1881136c3e062f67acf0b0e8c9f7d990007`.
+
+For the channel and any other replay, require identical rank one,
+identical list widths, a symmetric literal multiset difference
+of at most two on each query, and changes on at most 25% of queries.
+The channel must also mask exactly the selected slots of its own
+fresh issued trace. The lead expects less than .003 reach bias
+from replay drift if the hidden replacements are predominantly
+similarly low-ranked and rarely affect a scoring key. That is
+a sensitivity judgment. The visible parity read does not measure
+which hidden replacements change recall.
