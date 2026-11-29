@@ -1,0 +1,27 @@
+---
+idea: fragment-posterior-graph-completion
+title: Compose complete graphs from a posterior over spectral fragments
+status: open
+since: 2026-11-28
+pitch: Infer alternative overlapping subgraphs from observed product ions and infer a complete molecular graph jointly with the precursor formula.
+---
+
+# Compose complete graphs from a posterior over spectral fragments
+
+## Claim
+
+Infer a distribution over overlapping molecular subgraphs from observed product ions and their relationships across acquisitions. Complete a molecular graph jointly with its precursor formula, allocating probability over competing subgraph explanations and a branch with no committed anchor. Use admitted structure graphs to propose chemically coherent missing pieces and to price the complete graph. Infer attachment and bond alternatives from the same measured spectrum. The graph search can combine fragments from different families and introduce bonds and atoms absent from any complete reference structure.
+
+## Attempts
+
+### 2026-11-28: Admitted donor and spectral support census
+
+Only 2/193 clean V5 K48 z_np misses have a witnessed ≤6-edit path among their four closest
+admitted Morgan neighbours. The exact nearest graph over the full roster remains unresolved.
+Forward-v4 explains 78.17% of TIC with the known truth and reserved formula ranking reaches
+148/193 misses within five. Those results bound donor-local repair and show mass feasibility
+where the full graph is still absent. A spectral-localization control is needed before building.
+
+Failure locus: inputs
+
+[Admitted NP support](../experiments/2026-11-28_ideate-reach_admitted-np-support.md)
