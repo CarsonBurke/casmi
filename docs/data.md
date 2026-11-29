@@ -5697,6 +5697,18 @@ stock score scale. Graph and metric-key cache additions use the
 shared stores. `report.json` binds the inputs and paired results.
 [Consumer](experiments/2026-11-28_ideate-chem_forward-tautomer-aggregation.md)
 
+`data/tmp/issued_cell_panel_20261129/` (about 240 KiB) holds
+the frozen timsTOF-first issued-list panel. `freeze.py` binds
+the 2,750 ordered W1 and 154 H1 incumbent outputs and the 204
+signed z_np physical owners. `owners.parquet` records exact
+metric keys, acquisition strata, catalogue witnesses and null
+RR for the missing z_np endpoint. `backtest.py` writes the
+153 supported nominal weights and historical effects before
+opening the public report. `board-backtest.json` binds both
+steps and compatible mixture bounds. The H1 and incumbent
+level diagnostics have separate receipts.
+[Consumer](experiments/2026-11-29_ideate-chem_frozen-issued-cell-panel.md)
+
 ### v7-fix catalogue-present truth locations
 
 `tmp/retrieval_tail_20261129/` contains the 48 KiB `owners.parquet`
