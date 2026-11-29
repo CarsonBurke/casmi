@@ -5685,3 +5685,16 @@ v2 W1 Forward replay to sealed checkpoint and corpus geometry. Its row-ordered
 `fwd_ens_ll` and stock tapes land in
 `data/tmp/kaggle_v8_composition_20261128/w1-features-fwdens/lane-N/`.
 [Experimental scope](experiments/2026-11-28_ideate-system_forward-ensemble-full-v2.md)
+
+### v7-fix catalogue-present truth locations
+
+`tmp/retrieval_tail_20261129/` contains the 48 KiB `owners.parquet`
+keyed by panel and qid, with 1,213 W1 timsTOF catalogue-present
+owners and 154 H1 Orbitrap owners. `locations.py` reads the
+signed incumbent issue, shelf, pool and unmasked membership
+tapes. `audit.py` checks the literal competition scorer position
+and weights family resamples. `held.py` compares the archived
+held booster on the identical Stage-2 shelves and reads the
+completed lane-0 writer replay. The JSON receipts and builders
+take about 55 KiB together. The only consumer is the
+[location census](experiments/2026-11-29_retrieval-tail_incumbent-locations.md).
