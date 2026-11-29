@@ -38,3 +38,9 @@ Failure locus: comparison
 Exact formula, shared adduct and both keys on the same ik14 drawings across both frozen lists leave W1 28, H1 2 and NP500 0 owner-disjoint pairs. Both drawings in both top-25 nominations leaves 8, 1 and 0. NP500 primary has no same-formula distinct owners. These optimistic inventories already fall short of the 72 error pairs in the reference design, before restricting to matching physical acquisition and adjudicating copy closure. [Coverage record](../experiments/2026-11-28_ideate-system_existing-reciprocal-controls.md)
 
 Failure locus: inputs. The measured-owner inventory and mutual access to literal drawings are too small for a powered reciprocal release read.
+
+### 2026-11-29: Signed V4 training inventory and cached reciprocal margins
+
+V4 has 4,375,939 compatible distinct-key pairs after family/copy component closure, with a feasible 41,073 component-disjoint same-fold set. The pinned Forward complement provides one complete pair. Both margins are correct, leaving the aggregate crossed versus single-direction gap unresolved. Exact-condition measured wrong winners cover 14 of 1,713 held W1 owners for at most +.00849 weighted MRR under perfect rescue. Broad formula-mate availability would need a different transport argument. [V4 census and held comparison](../experiments/2026-11-29_ideate-system_v4-reciprocal-isomer-census.md)
+
+Failure locus: comparison. Park a reciprocal fine-tune until a scored evaluation supports it.

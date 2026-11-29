@@ -5765,3 +5765,12 @@ visible CSVs total about .42 MiB. The private
 2.9 GiB wheels at the same release digest. The local upload
 staging links to the frozen original files.
 [Experiment](experiments/2026-11-29_board-anatomy_score-probe-design.md)
+
+### V4 reciprocal measured isomer census
+
+`data/tmp/ideate_system_20261128/v4-reciprocal-census.json` and
+`v4-cached-reciprocal.json` record the signed V4 source, pair and held W1
+counts, and exact four-cell coverage from the native Forward fold-0 profile.
+The matching Python scripts bind the corpus, family/copy routing and score
+tapes. The JSON reports occupy about 12 KiB on disk and create no duplicate
+graph or scan store. [Census](experiments/2026-11-29_ideate-system_v4-reciprocal-isomer-census.md)
