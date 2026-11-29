@@ -30,3 +30,13 @@ W1 disjoint legacy R@128 reaches 70.42% [68.38, 72.51] of catalogue-present trut
 Failure locus: inputs
 
 [Ceiling audit](../experiments/2026-11-28_lead_ceiling-audit.md)
+
+### 2026-11-28: Structure metadata complement to the clean Writer
+
+The frozen 10 ppm MassSpecGym metadata list adds 19 exact metric keys beyond the clean V5
+K48 z_np list, 9.31 pp [5.13, 14.29]. The marginal keys are present in the additional
+inference catalogue. Their ranking and overlap with the deployed v7-fix portfolio remain open.
+
+Failure locus: none
+
+[Admitted NP support](../experiments/2026-11-28_ideate-reach_admitted-np-support.md)

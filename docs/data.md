@@ -5222,3 +5222,13 @@ The same ideation scratch directory also holds `redteam.py` and `redteam.json`
 for the top-five and replicate-coverage analysis. It projects existing signed
 W1 rival/owner and H1/C3 issued-order summaries. The output records input
 digests, intervals and process usage. [Ordering stress test](experiments/2026-11-28_ideate-system_ordering-redteam.md)
+
+### Admitted NP reach ideation
+
+`data/tmp/ideate_reach_20261128/` holds the truth-side 943-query audit (~.3 MiB).
+`audit.py` projects signed NP prior row pointers and existing fingerprints, graph and
+skeleton caches. Its `audit.parquet` holds per-query distance bounds and motif indicators.
+`paths.parquet` holds verified exact named edit witnesses keyed by panel and qid.
+`summarize.py` joins signed Writer, physics, formula and source archives for
+`summary.json`. These ledgers contain truth-side information used for evaluation.
+[Experiment and receipt links](experiments/2026-11-28_ideate-reach_admitted-np-support.md)
