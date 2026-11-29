@@ -336,3 +336,14 @@ does not estimate an end-to-end or cold-cache speedup. The timing
 boundary now reports actual reference gather separately. The product
 binds the peak-processing recipe and V4 data. Same-inode reuse verifies
 sealed file identity and avoids hashing the full tape on every shard.
+
+### 2026-11-28 — Case sampling correction
+
+Arm B traced the differing 200-bag exports to seeded sampling after
+unordered Polars joins. The frozen .602322 RR@25 is valid on its archived
+rows. Treat it as a historical witness and use the full 1,181-bag read
+for longitudinal comparison. Hold new W1 and nearest-63 bindings until
+Arm B confirms that the sorted sampling recipe yields identical exports
+at two thread counts. Arm B will pair its two checkpoints on that fixed
+W1 subset. The verified pool digests are independent of this correction,
+and the Arm C fit gate remains pending.
