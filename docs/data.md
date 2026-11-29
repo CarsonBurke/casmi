@@ -5159,6 +5159,17 @@ by `scripts.specworld.fit_analog_delta_quarter`. The same runner writes
 reduces their completed endpoint into `held-report.json`.
 [Quarter record](experiments/2026-11-28_specworld_analog-delta-quarter.md).
 
+`data/tmp/specreader_analog_20261128/near-first/` holds the 144 KiB
+W1 witness and 284 MiB staged candidate import. The W1 witness binds
+12,537 physical drawing rows in 200 bags to identical Forward-v4 scores.
+`scripts.specworld.import_cross_near_first` decodes Arm B's graph rows
+against the signed V4 and ranker-union stores. It stages 13,536,417
+metric-key rivals across four folds and a 4,509-owner validation role.
+The family/copy routes close that role to 6,154 owners. The fit geometry
+builder reads the fold tapes and validation role by digest. The held
+reader binds the W1 witness when it reports the sampled comparison.
+[Near-first record](experiments/2026-11-28_specworld_analog-delta-near-first.md)
+
 The graph-only dose outputs `data/tmp/np_denovo_20261128/prior-{np,measured}/`
 hold two 129 MiB decoder EMA checkpoints per population at 12M and 36M
 live target tokens, the 388 MiB resumable state and the small signed

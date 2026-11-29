@@ -264,9 +264,9 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development
     withheld_swaps = 0
     near_source_owners = {}
     if near is not None:
-        tape, tape_sha256, validation, width = near
+        tape, tape_sha256, validation, validation_sha256, width = near
         near_rows, near_digest, near_validation, forbidden_components, withheld = near_candidates(
-            tape, tape_sha256, validation, truth, source, inputs, fold, width,
+            tape, tape_sha256, validation, validation_sha256, truth, source, inputs, fold, width,
         )
         truth = truth.filter(~pl.col("qid").is_in(withheld))
         route = route.join(truth.select("qid"), on="qid", how="semi", maintain_order="left")
@@ -301,7 +301,7 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development
         for item in tiles:
             path = out / item["name"]
             inputs.bind(path, {name: item[name] for name in ("bytes", "sha256")})
-    stride = 4 * owners_per_tile if recoverable else len(truth)
+    stride = max(4, (1024 + owners_per_tile - 1) // owners_per_tile) * owners_per_tile if recoverable else len(truth)
     columns = ["qid", "key", "formula", "smiles", "source_flags", "positive"]
     for offset in range(completed, len(truth), stride):
         count = min(stride, len(truth) - offset)
@@ -343,20 +343,20 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development
                     "withheld_swap_recipients": withheld_swaps, "near_source_owners": near_source_owners}
 
 
-def near_candidates(tape, tape_sha256, validation, truth, source, inputs, fold, width):
-    proof = inputs.bind(validation / "manifest.json")
-    val = read(proof)
-    if val["format"] != NEAR63_FORMAT or not val["forbidden_components"]:
-        raise ValueError("near-first preparation requires the signed nearest-63 validation roles")
-    if val["fit"] != source.binding:
-        raise ValueError("nearest-63 and training geometry must bind the same V4 fit")
+def near_candidates(tape, tape_sha256, validation, validation_sha256, truth, source, inputs, fold, width):
+    proof = inputs.bind(validation, validation_sha256)
+    val = pl.read_parquet(proof).select(pl.col("qid").cast(pl.Int64), "metric_key")
     rows = pl.read_parquet(inputs.bind(tape, tape_sha256)).select(
         pl.col("qid").cast(pl.Int64), pl.col("rank").cast(pl.Int32), key="metric_key", smiles="smiles", formula="formula",
         source_flags=pl.col("source_flags").cast(pl.UInt8),
     )
     truth_ids = truth.select(pl.col("qid").cast(pl.Int64), truth_key="key", truth_formula="formula")
     _, donors, _, _ = donor_bank(DATA, inputs)
-    siblings = donors.filter(pl.col("component").is_in(val["forbidden_components"]))
+    anchors = val.join(donors.select("qid", "metric_key", "component"), on=["qid", "metric_key"], validate="1:1")
+    if not len(anchors) or len(anchors) != len(val):
+        raise ValueError("the full validation role differs from the signed V4 owners")
+    forbidden_components = sorted(anchors["component"].unique().to_list())
+    siblings = donors.filter(pl.col("component").is_in(forbidden_components))
     withheld = sorted(siblings.join(truth_ids, on="qid", how="semi")["qid"].to_list())
     rows = rows.filter(~pl.col("qid").is_in(withheld))
     truth_ids = truth_ids.filter(~pl.col("qid").is_in(withheld))
@@ -370,10 +370,10 @@ def near_candidates(tape, tape_sha256, validation, truth, source, inputs, fold, 
     blocked = pl.read_parquet(inputs.bind(V4_CORPUS / "blocked-keys.parquet", audit["outputs"]["blocked-keys.parquet"]))
     if not rows.join(blocked.select(key="metric_key"), on="key", how="semi").is_empty():
         raise ValueError("shared near-first rows contain an embargoed key")
-    banned = donors.filter((pl.col("fold") != fold) | pl.col("component").is_in(val["forbidden_components"]))
+    banned = donors.filter((pl.col("fold") != fold) | pl.col("component").is_in(forbidden_components))
     rows = (rows.join(banned.select(key="metric_key"), on="key", how="anti").sort("qid", "rank", "key")
             .group_by("qid", maintain_order=True).head(width - 1).sort("qid", "key"))
-    return rows, receipt.file_digest(tape), receipt.file_digest(proof), val["forbidden_components"], withheld
+    return rows, receipt.file_digest(tape), receipt.file_digest(proof), forbidden_components, withheld
 
 
 def geometry_context(source, inputs, fold, *, forbidden_components=(), forbidden_qids=()):
@@ -708,6 +708,7 @@ def main():
     shared.add_argument("--near-tape", type=Path)
     shared.add_argument("--near-tape-sha256")
     shared.add_argument("--near-validation", type=Path)
+    shared.add_argument("--near-validation-sha256")
     shared.add_argument("--near-width", type=int, help="total candidates per owner, including the exact truth")
     reserve = parsers.add_parser("prepare-reserve")
     reserve.add_argument("out", type=Path)
@@ -720,11 +721,11 @@ def main():
     run.add_argument("--resident", action="store_true")
     args = cli.parse_args()
     if args.command == "prepare-shared-shard":
-        near_args = (args.near_tape, args.near_tape_sha256, args.near_validation, args.near_width)
+        near_args = (args.near_tape, args.near_tape_sha256, args.near_validation, args.near_validation_sha256, args.near_width)
         if any(item is not None for item in near_args) and (
             not all(near_args) or args.quarter or args.development or args.near_width < 13
         ):
-            cli.error("near-first geometry needs a pinned tape, nearest-63 validation, and width of at least 13")
+            cli.error("near-first geometry needs pinned candidate and validation-owner tapes and a width of at least 13")
     out = check_unsealed(args.out)
     if out.exists():
         raise FileExistsError(out)
@@ -741,7 +742,7 @@ def main():
             near = None
             if args.near_tape is not None:
                 near = (check_unsealed(args.near_tape), args.near_tape_sha256,
-                        check_unsealed(args.near_validation), args.near_width)
+                        check_unsealed(args.near_validation), args.near_validation_sha256, args.near_width)
             with locked(out.with_name(f".{out.name}.lock")):
                 if out.exists():
                     raise FileExistsError(out)

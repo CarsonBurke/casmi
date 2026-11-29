@@ -253,8 +253,8 @@ def fit(geometry, reserve, w1, out, max_epochs, nearest63=None, w1_sample=None, 
             veto = set(near_spec["forbidden_components"])
             if not veto or not veto <= set(spec.get("forbidden_components", [])):
                 raise ValueError("fit geometry must exclude nearest-63 family/copy components from donors and controls")
-            if spec["near_validation"] != near_digest:
-                raise ValueError("fit geometry was packed against another nearest-63 validation receipt")
+            if spec["near_validation"] != near_spec.get("validation_owner_tape"):
+                raise ValueError("fit and nearest-63 geometry use different full validation-owner tapes")
             nearest = near_shape, near_tiles, near_digest
         load_seconds = time.perf_counter() - began
         print({"stage": "compact_tiles", "wall_s": load_seconds,
