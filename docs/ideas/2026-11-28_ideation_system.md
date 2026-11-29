@@ -297,4 +297,17 @@ Select the first based on the independent red team's review. It tests the archit
 
 Select the first for a label-blind falsification with exact held folds. [W1 preregistration](../experiments/2026-11-28_ideate-system_context-stability-w1.md)
 
-**Result.** Native-anchored averaging is W1 weighted +.00514 [−.00022,+.01039], or +.00345–.00388 after the absence sensitivity. A labelled per-owner chooser has +.02404 [.01755,.03162] headroom, falling to +.01759–.01926 under the same stress. Exact incumbent scores reproduce bit-for-bit. Park all tested deterministic contexts and retain shortlist dependency as an architectural warning for likelihood fusion. Two hits, running 45/63 vs 43.50 expected, Brier .146. [W1 replay](../experiments/2026-11-28_ideate-system_context-stability-w1.md)
+**Result.** Native-anchored averaging is W1 weighted +.00514 [−.00022,+.01039], or +.00345–.00388 after the absence sensitivity. A labelled per-owner chooser has +.02404 [.01755,.03162] headroom, falling to +.01759–.01926 under the same stress. Exact incumbent scores reproduce bit-for-bit. Park all tested deterministic contexts and retain shortlist dependency as an architectural warning for likelihood fusion. Two hits, running 45/63 vs 43.50 expected, Brier .147. [W1 replay](../experiments/2026-11-28_ideate-system_context-stability-w1.md)
+
+### Joint likelihood pass · Exact-key specialist complementarity
+
+1. Build one comparative posterior across the incumbent's exact same-formula finalists. Diagnose recoverable high-impact errors from the union of held readers before fitting just their temperatures.
+2. Decompose correlated lattice vintages into a common physics likelihood and an incremental uncertainty adjustment. Consecutive checkpoints are repeated estimates of one evidence source.
+3. Condition the weight of each source on how many informative acquisitions exist. Read physically distinct collision conditions alongside raw scan count, which counts repeated acquisitions.
+4. Preserve the incumbent's useful prior and apply new evidence as a residual comparison. A pure likelihood can reveal complementarity and still demote many correctly identified first keys.
+
+The first test is an all-misrank oracle with coverage and pairwise overlap, followed by the requested family-held scalar fit. [Preregistration](../experiments/2026-11-28_ideate-system_joint-likelihood-finalists.md)
+
+**Oracle.** Seven frozen readers can take truth first in 115/349 W1 same-formula misranks, .330 [.273,.389] overall and .752 [.680,.819] on 153 completely scored finalist groups. Pair-only comparison beats the incumbent first key on 174/349 while leaving every other challenger unchecked. Top-one credit on the exact witnessed cases is +.03671 W1 weighted before any harm. The full-list 40% gate misses. H1/NP500 get 12/51 and 7/94. W1 expert error phi has median .215 among 153 shared misses. Three preregistered hits.
+
+**Temperature fit.** The same profile weighted by one versus multiple acquisitions gives −.05630 W1 as a pure likelihood. Anchored to v7-fix order, the paired changes are +.00202 W1, +.00241 issued H1 and −.00233 issued NP500. Removing count dependence improves W1 to +.00288 and still loses on NP500. The pure arm gains 47 W1 firsts and loses 190. No tested variant reaches the board gate. Three preregistered hits. Running calibration is 51/69 vs 47.95 expected, Brier .141. The diagnostic forecasts are modestly pessimistic on aggregate; this does not calibrate forecasts of board wins. [Exact joins, fits and paired read](../experiments/2026-11-28_ideate-system_joint-likelihood-finalists.md)

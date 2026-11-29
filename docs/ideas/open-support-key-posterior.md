@@ -64,3 +64,18 @@ Failure locus: inputs
 At equal draw cost, no blind 64-to-512 depth policy beats 12/204 z_np exact truths from uniform 256. Assigning depth with labels gains one, and the apparent early diversity direction reverses across z_np and far W1. [Adaptive depth test](../experiments/2026-11-28_ideate-system_adaptive-prefix-depth.md)
 
 Failure locus: inputs
+
+## Revision 2026-11-28
+
+The joint likelihood can be evaluated as a small exact-key decision before
+implementing open support. Freeze the incumbent's physical finalist drawings and
+same-formula slots. Combine tempered log evidence from generators and forward
+readers, using acquisition counts to distinguish repeated evidence from useful
+complementarity. Compare complete and partial source availability and insist on
+protection of the incumbent's correct first places.
+
+### 2026-11-28: Joint likelihood on frozen same-formula finalists
+
+The seven-engine K5 chooser finds 115 of 349 W1 incumbent mistakes, or .330 [.273,.389]; .752 of the 153 completely covered cases. Physics-v5/v8 and Forward-v4/CasReadout have error phi .765 and .669. Pure acquisition-count-calibrated PoE loses .05630 W1. Anchoring to incumbent order leaves +.00202 W1, +.00241 H1 and −.00233 on NP500, and count conditioning loses .00086 versus pooled calibration on W1. This closes the static arm pending an independent decision-specific reliability signal. [Tape and fit](../experiments/2026-11-28_ideate-system_joint-likelihood-finalists.md)
+
+Failure locus: objective. The oracle chooses the correct specialist with labels, while the fitted score can only assign average reliability to the available sources. It fails to protect the incumbent on harder observations.
