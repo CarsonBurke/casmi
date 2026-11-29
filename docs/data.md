@@ -5782,3 +5782,12 @@ counts, and exact four-cell coverage from the native Forward fold-0 profile.
 The matching Python scripts bind the corpus, family/copy routing and score
 tapes. The JSON reports occupy about 12 KiB on disk and create no duplicate
 graph or scan store. [Census](experiments/2026-11-29_ideate-system_v4-reciprocal-isomer-census.md)
+
+### Forward allocation replay
+
+`data/tmp/ideate_system_20261128/forward-value-of-information.{json,tsv}`
+has 84 archived W1 and NP500 query/candidate budget cells, signed source
+identities, a stock margin student comparison and projected T4 costs.
+The adjacent Python reducer reads the existing candidate/score tapes and
+produces no new shelf or fit checkpoint.
+[Allocation record](experiments/2026-11-29_ideate-system_forward-value-of-information.md)

@@ -55,3 +55,9 @@ Failure locus: none. Held v8 composition remains decisive.
 Two signed tapes cover 50,184 top-64 rows from 391,756 v2 slate rows, using a held-family parent to make the W1 mask. All selected scores are finite and all off-mask scalar values are null. Shared packing plus five model calls require 305.20 s aggregate on the 5090 and peak at 1.98 GiB PyTorch reserve. The preceding full-shelf proposal would have mismatched the candidate coverage at serve. The interim in-sample parent mask was replaced before inference. [Two-lane score contract](../experiments/2026-11-28_ideate-system_forward-ensemble-full-v2.md)
 
 Failure locus: none. Kaggle-v8 owns the issued and shelf futility read.
+
+### 2026-11-29: Top-N query and top-K candidate work allocation
+
+No cell reaches the W1 80%-at-1,500-seconds objective. Served-parent selection retains at most 9.5% W1 and 15.8% NP500 with certified archive overlap. Complete-archive stock selection retains 58.2% W1 at 966–1,403 projected T4 seconds and 99.0% NP500 at 640–957 seconds. These are panel-specific score-only results. The stock-statistics student retains 5.3% W1 and 7.9% NP500. [Allocation grid](../experiments/2026-11-29_ideate-system_forward-value-of-information.md)
+
+Failure locus: comparison. Partial overlap blocks a native release inference, and the fully scored W1 archive still misses the retention threshold.
