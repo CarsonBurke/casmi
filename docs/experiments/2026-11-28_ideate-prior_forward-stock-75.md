@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ideate-prior
 arm: forward-stock-75
-status: running
-result: "Four approved stock 75% inference replays queued at priority 3; continuation +.05830 was over v3, while stock v4 leads v3.1 by .04583 [.02978,.06219] on locked W1."
+status: completed
+result: "Full stock .45740 versus mean .44149 across four 75% complements, paired +.01590 [+.00317,+.02785] on 1,181 exact same-formula W1 bags. Joint data-and-update slope; 4× tapered point gain +.05140, 2× +.03011."
 topics: forward-model, eval-protocol, training-recipe, data-sources
 ---
 
@@ -34,3 +34,9 @@ NP500 SwapGuard uses original right and permuted K64 lists. Native peak v3.1 has
 Preparation 29996 seals 132,312 drawings and 327,674 acquisition terms in 2,230 native tiles while preserving all 1,181 bags, the archived measured peaks and count-backed monoisotopic capacities. It used 19.23 scoped CPU-s, .96 GiB anon and 518 MB compressed. The first two CPU attempts stopped on archived filesystem identities before producing scores. The final admission binds the original native W1 stage and proves old/current packed graph ordinals using the independently sealed quarter-reader graph scope, with only the filesystem device number changing. Jobs 29992–29995 skipped on the failed prep dependency and opened no GPU lease. Replacement jobs 29999, 30000, 30001 and 30002 use priority 3 and 210 s per attempt under gpuscope. CPU job 30003 depends on all four. [Scoring code](../../data/tmp/forward_data_scaling_20261128/stock75.py) · [Locked native stage seal](../../data/tmp/forward_data_scaling_20261128/stock75-stage/w1/manifest.json)
 
 CPU preflight 30010 opened and validated all four checkpoint and ancestry seals at 7,452 / 7,296 / 7,296 / 7,200 updates. It also reopened the sealed W1 subset and native14 sidecar. The worktree uses the canonical shared data path for historical relative receipts, and the scoring process imports the exact native14 source from `46d61740`, whose digest is signed by both fit and held sidecars. Preflight peaked at .93 GiB anon. The 84 focused record and idea tests passed under CPU job 30005. [Pinned native14 source](../../data/tmp/forward_data_scaling_20261128/forward_data_46d61740.py)
+
+### 2026-11-28 · Completed paired dose read
+
+All four scoring jobs and CPU reducer 30003 succeeded. Each job evaluated all 327,674 physical terms with identical 54,815,613 native matching edges and zero overflow. W1 MRRs are .43634, .43555, .45051 and .44357, with mean .44149 against stock .45740. Stock gains **+.01590** [+.00317,+.02785], paired by the same 1,122 formula clusters. Native GPU replay wall was 179.9/180.2/86.3/86.1 s across the endpoints, with 3.69 GiB peak Torch reserve.
+
+The preregistered .01038 upper-bound kill does not fire. The observed dose gain exceeds the +.006 forecast. Tapered conditional gains from the [parent dose audit](2026-11-28_ideate-prior_forward-data-scaling.md) project +.03011 [+.00600,+.05273] at 2× and +.05140 [+.01024,+.09004] at 4×. The corresponding constant log-dose forecasts are +.03832 [+.00764,+.06711] and +.07663 [+.01527,+.13423]. Intervals carry only formula resampling through the conditional extrapolation. Fold composition, schedule length and data mix add uncertainty. The dose arm is matched at 12 passes, with 7,200–7,452 updates for the four subsets and 9,744 for stock. Additional owners, independent acquisitions and additional gradient steps move together. The full-dose fixed-corpus duration arm provides an orthogonal comparison at a different schedule. [Paired result](../../data/tmp/forward_data_scaling_20261128/stock75-result.json) · [Scaling sweep](2026-11-28_ideate-prior_forward-scaling-sweep.md)

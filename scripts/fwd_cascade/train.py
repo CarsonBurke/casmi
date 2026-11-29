@@ -6,6 +6,7 @@ import argparse
 import json
 import math
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -25,7 +26,7 @@ from casmi.cuda_graph import (
 )
 from casmi.forward.cascade import ION_MODES, adduct_ion_modes
 from casmi.forward.data import N_PEAK_FEATURES
-from casmi.forward.model import ForwardConfig, ForwardModel
+from casmi.forward.model import ForwardConfig, ForwardModel, recorded_model
 from casmi.forward.train import hidden_matrices
 from casmi.training import EMA, ema_decay, lr_at, make_optimizers, set_lr_scale
 from scripts.forward_v3.train import (
@@ -232,6 +233,9 @@ def run(
     profile: bool = False,
     profile_steps: int = 64,
     model_factory: type[ForwardModel] = ForwardModel,
+    configure_model: Callable[[ForwardConfig], ForwardConfig] | None = None,
+    continue_from: Path | None = None,
+    zero_rate_profile: bool = False,
     matching_law: Literal["monoisotopic", "isotope"] = "monoisotopic",
     artifact_format: str = FORMAT,
     throughput: FitThroughput | None = None,
@@ -247,6 +251,10 @@ def run(
         frag_cascade_dag=frag_cascade_dag,
         frag_cascade_modes=frag_cascade_modes,
     )
+    if configure_model is not None:
+        cfg = configure_model(cfg)
+    if zero_rate_profile and not profile:
+        raise ValueError("zero-rate operation is reserved for throughput profiling")
     opt_cfg = OptCfg()
     max_updates = epochs * per_epoch
     warmup = max(1, round(WARMUP_EPOCHS * per_epoch))
@@ -276,9 +284,40 @@ def run(
         "peak_features": "native14",
         "fit_peak_features": sidecar.digest,
     }
+    initial_weights = None
+    prior_epochs = 0
+    prior_updates = 0
+    if continue_from is not None:
+        parent, parent_result = checked_endpoint(continue_from, audit)
+        parent_config = parent["config"].copy()
+        parent_config["model"] = recorded_model(parent_config["model"])
+        parent_config.setdefault("scan_weighting", {
+            "heavy_weight": 1.0, "minor_weight": 1.0, "weight_cap": 2.5,
+        })
+        fields = (
+            "model", "optimizer", "adducts", "scan_weighting", "guard", "epoch_tape",
+            "endpoint_admission", "fit_scans", "steps_per_epoch", "ce_missing", "fit_peak_features",
+        )
+        if (parent_config.get("continuation") is not None
+                or parent_config.get("matching_law", "monoisotopic") != matching_law
+                or any(config[name] != parent_config[name] for name in fields)):
+            raise ValueError("continuation changed the signed Forward recipe or measurements")
+        initial_weights = parent["weights"]
+        prior_epochs = parent_config["epochs"]
+        prior_updates = parent["step"]
+        config["continuation"] = {
+            "run": str(continue_from.resolve()),
+            "checkpoint": parent_result["checkpoint"],
+            "result": receipt.file_digest(continue_from / "result.json"),
+            "prior_epochs": prior_epochs,
+            "prior_updates": prior_updates,
+            "learning_rate": "terminal_cosine_floor",
+            "optimizer_and_ema": "reset_from_stock_ema",
+        }
+        config["warmup_steps"] = 0
     if artifact_format != FORMAT or matching_law != "monoisotopic":
         config["matching_law"] = matching_law
-    schedule = np.stack([order_for(epoch, e) for e in range(epochs)])
+    schedule = np.stack([order_for(epoch, e) for e in range(prior_epochs, prior_epochs + epochs)])
 
     out.mkdir(parents=True, exist_ok=False)
     receipt.write(out / "config.json", config)
@@ -291,6 +330,9 @@ def run(
         raise RuntimeError("native BF16 is required")
 
     net = model_factory(cfg).to(device).train()
+    if initial_weights is not None:
+        net.load_state_dict(initial_weights, strict=True)
+        del initial_weights, parent
     if cfg.frag_cascade_modes:
         net.set_adduct_modes(epoch.adducts)
     params = [p for p in net.parameters() if p.requires_grad]
@@ -333,7 +375,7 @@ def run(
             window_start = before_next = time.monotonic()
             window_wait = 0.0
             for within, (idx, bucket, buf, peak, observations) in enumerate(
-                replay(epoch, sidecar, order, workers, scan_weights=scan_weights, epoch_id=e),
+                replay(epoch, sidecar, order, workers, scan_weights=scan_weights, epoch_id=e + prior_epochs),
             ):
                 window_wait += time.monotonic() - before_next
                 if idx != order[within]:
@@ -342,7 +384,12 @@ def run(
                 flags.append(runner.graph is not None)
                 if runner.calls == 0:
                     print(f"compile shape {bucket} at update {step}", flush=True)
-                scale = lr_at(step, max_updates, warmup, opt_cfg) / opt_cfg.lr
+                if zero_rate_profile:
+                    scale = 0.0
+                elif prior_epochs:
+                    scale = opt_cfg.min_lr_frac
+                else:
+                    scale = lr_at(step, max_updates, warmup, opt_cfg) / opt_cfg.lr
                 set_lr_scale(opts, scale)
                 begin, end = events[len(flags) - 1]
                 begin.record()
@@ -420,6 +467,9 @@ def run(
             with ema.applied():
                 save_atomic({"config": config, "step": step, "weights": to_cpu(net.state_dict())}, out / "ema_fixed.pt")
             final["checkpoint"] = receipt.file_digest(out / "ema_fixed.pt")
+            if prior_epochs:
+                final["total_updates"] = prior_updates + step
+                final["total_epochs"] = prior_epochs + epochs
     final["usage"] = scope.report()
     if throughput is not None:
         final.update(throughput.packed_report(warm_windows))
@@ -468,6 +518,20 @@ def checked_endpoint(run_dir: Path, audit: Path, *, artifact_format: str = FORMA
         got_modes = saved["weights"]["adduct_ion_mode"].tolist()
         if got_modes != want_modes:
             raise ValueError("Forward-v4-cascade adduct_ion_mode buffer disagrees with chemical adduct vocabulary")
+    if ancestry := config.get("continuation"):
+        parent_run = Path(ancestry["run"])
+        if ancestry["result"] != receipt.file_digest(parent_run / "result.json"):
+            raise ValueError("Forward-v4 continuation parent receipt changed")
+        source = json.loads((parent_run / "result.json").read_text())
+        if (source["checkpoint"] != ancestry["checkpoint"]
+                or source["guard"] != finish["guard"]
+                or source["epoch_tape"] != finish["epoch_tape"]
+                or ancestry["checkpoint"] != receipt.file_digest(parent_run / "ema_fixed.pt")
+                or ancestry["prior_updates"] != source["step"]
+                or ancestry["prior_epochs"] != len(source["epoch_draws"])
+                or finish.get("total_updates") != source["step"] + finish["step"]
+                or finish.get("total_epochs") != len(source["epoch_draws"]) + config["epochs"]):
+            raise ValueError("Forward-v4 continuation failed ancestry coverage check")
     return saved, finish
 
 
