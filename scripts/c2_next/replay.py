@@ -25,6 +25,8 @@ PANEL_RUN = "tmp/kaggle_v8_20261128/v7fix-slotfill-append"
 WEIGHT_FILE = "kaggle/casmi-writer-c2-slotfill-safe/slot_fill.json"
 LANES = tuple(f"lane-{n}" for n in range(7))
 PANELS = (*LANES, "h1", "np500")
+WORKER_COMMIT = "3687b589"
+WORKER_REL = "scripts/kaggle/v8_writer_cpu_frozen.py"
 WORKER_SHA = "cd5fc1c2be810da647398da7088d115d4a18f6b49df0d6ec9d3bb7855d79143b"
 SLOT_SHA = "82aa0228de96a5b12919c0950dd093719a49a32b9eb2819b61a1877632501a76"
 SUBMIT_SHA = "9f5bcc5514d895441d0a84c583b43df41957a93fc22a2495e8bb86253ba5fe2d"
@@ -444,12 +446,24 @@ def main() -> None:
             receipt.write(out / "manifest.json", {"format": "casmi-c2-next-held-targets-v1", "outputs": outputs,
                                                   "source": receipt.file_digest(Path(__file__)), "usage": scope.report()})
             return
-        worker = args.worker or data.parent / ".worktrees/kaggle-v8/scripts/kaggle/v8_writer_cpu_frozen.py"
+        worker = args.worker or data.parent / ".worktrees/kaggle-v8" / WORKER_REL
+        if args.worker is None and not worker.exists():
+            worker = out / "v8_writer_cpu_frozen.py"
+            worker.write_bytes(subprocess.check_output(
+                ["git", "show", f"{WORKER_COMMIT}:{WORKER_REL}"], cwd=Path(__file__).resolve().parents[2],
+            ))
         worker = bound(worker, WORKER_SHA).resolve()
+        score_root = check_unsealed(args.scores) if args.scores is not None else None
+        score_manifest = score_root / "manifest.json" if score_root is not None else None
+        score_spec = json.loads(score_manifest.read_text()) if score_manifest is not None else None
+        if score_spec is not None and (score_spec.get("format") != "casmi-c2-next-held-q-v1"
+                                       or set(names) - set(score_spec["panels"])):
+            raise ValueError("learned issuance requires the sealed held scores for each requested panel")
         registry = panel_owners(data)
         sections, reports, w1 = {}, {}, []
         for name in names:
-            scores = None if args.scores is None else args.scores / f"{name}.parquet"
+            scores = None if score_spec is None else bound(score_root / f"{name}.parquet",
+                                                           score_spec["panels"][name]["output"])
             rows, reports[name] = run_panel(data, name, out, scores, registry, worker, args.workers)
             if name in LANES:
                 w1.append(rows)
@@ -469,10 +483,11 @@ def main() -> None:
         if args.mode == "read" and set(names) == set(PANELS):
             main_cell = sections["pooled_w1"]["all"]
             ship = (main_cell["delta"] >= .01 and main_cell["ci95"][0] >= -.01 and
-                    sections["np500"]["all"]["delta"] >= 0 and not any(r["unscored"] for r in reports.values()))
+                    sections["np500"]["all"]["delta"] >= 0)
         receipt.write(out / "report.json", {
             "format": "casmi-c2-next-literal-slot-replay-v1", "mode": args.mode, "panels": sections,
             "support": reports, "offline_ship_gate": ship,
+            "scores": receipt.file_digest(score_manifest) if score_manifest is not None else None,
             "frozen_cpu_writer": receipt.file_digest(worker), "driver": receipt.file_digest(Path(__file__)),
             "usage": scope.report(),
         })

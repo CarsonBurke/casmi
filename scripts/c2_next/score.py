@@ -20,7 +20,7 @@ from casmi.c2_next.reader import DecisionHead
 from casmi.compile_cache import grant
 from casmi.cuda_graph import GraphedForward, StaticBatch, compiled
 from casmi.device import inference_autocast_dtype
-from casmi.e2s.kpack import PackedSpectra, PackedStore
+from casmi.e2s.kpack import GatheredStore, PackedSpectra, PackedStore
 from casmi.forward.resident_data import SpectrumRows
 from casmi.molstore import MolStore, mol_cache
 from casmi.spectra import SpectrumStore
@@ -77,6 +77,7 @@ def drawing_groups(native, names, work, workers):
     refs = np.column_stack((np.zeros(len(names), np.int64), local))
     missing = local < 0
     stores = [native]
+    binding["native_packed"] = receipt.file_digest(native.path / "packed.json")
     if missing.any():
         cache = mol_cache()
         generation = cache.generation()
@@ -97,7 +98,7 @@ def drawing_groups(native, names, work, workers):
         stores.append(exact)
         binding["repair"] = custody
     refs[status > 1] = -1
-    return stores, refs, binding
+    return refs, binding
 
 
 def full_spectra(raw, physical):
@@ -138,18 +139,18 @@ def to_q_delta(delta, prior_present, weights):
     return delta / slope
 
 
-def score_panel(panel, candidate, queries, raw, native, head, weights, work, workers):
-    drawings = candidate["smiles"].unique().sort()
-    stores, refs, binding = drawing_groups(native, drawings, work, workers)
-    names = drawings.to_frame().with_row_index("drawing")
-    slate = (candidate.with_row_index("cell").join(names, on="smiles", validate="m:1", maintain_order="left")
+def score_panel(panel, candidate, queries, raw, stores, drawings, head, weights):
+    names, refs = drawings
+    positions = names.search_sorted(candidate["smiles"]).to_numpy()
+    if (positions >= len(names)).any() or not names.gather(positions).equals(candidate["smiles"]):
+        raise ValueError("held geometry preparation does not contain the exact target spellings")
+    slate = (candidate.select("qid").with_row_index("cell").with_columns(drawing=pl.Series(positions))
              .join(queries, on="qid", how="left", validate="m:1", maintain_order="left"))
     if slate["spectra"].null_count():
         raise ValueError("frozen candidate qid does not have a signed scan list")
-    positions = slate["drawing"].to_numpy()
     supported = refs[positions, 0] >= 0
     slate = slate.filter(supported)
-    physical = slate["spectra"].explode().unique().sort().to_numpy().astype(np.int64)
+    physical = slate["spectra"].explode(empty_as_null=False).unique().sort().to_numpy().astype(np.int64)
     packed = full_spectra(raw, physical)
     total = np.zeros(len(candidate), np.float64)
     stats = []
@@ -172,16 +173,125 @@ def score_panel(panel, candidate, queries, raw, native, head, weights, work, wor
     result = centered.select(KEYS).with_columns(q_delta=pl.Series(to_q_delta(
         centered["delta"].to_numpy(), centered["prior"].is_not_null().to_numpy(), weights,
     )))
-    return result, {"rows": len(candidate), "scored": len(result), "drawings": binding,
+    return result, {"rows": len(candidate), "scored": len(result),
                     "physical_scans": len(physical), "tiles": stats}
 
 
-def run(data, targets, fit, forward, out, panels):
+def open_targets(targets):
+    plan = json.loads((targets / "manifest.json").read_text())
+    if plan.get("format") != "casmi-c2-next-held-targets-v1":
+        raise ValueError("held target tape lacks the frozen scope manifest")
+    return plan
+
+
+def candidate_observations(data, targets, target_plan, name):
+    if name == "z_np":
+        _, queries, _, candidate = open_z_np(data)
+        spectra = check_unsealed(data / "corpus/spectra_store")
+        binding = {"plan": Z_PLAN, "proposals": Z_PROPOSALS}
+    else:
+        candidate = read_target(targets, name, target_plan["outputs"][f"{name}.parquet"])
+        queries, spectra, binding = panel_observations(data, name)
+    return candidate, queries, spectra, binding
+
+
+def input_census(data, targets, out, panels):
+    target_plan = open_targets(targets)
+    report = {}
+    with usage.Scope() as scope:
+        for name in panels:
+            candidate, queries, spectra, _ = candidate_observations(data, targets, target_plan, name)
+            counts = candidate.group_by("qid").len().join(queries, on="qid", how="left", validate="1:1")
+            if counts["spectra"].null_count():
+                raise ValueError("held candidate lacks its signed acquisitions")
+            by_scan = counts.explode("spectra", empty_as_null=False)
+            scan = by_scan["spectra"].to_numpy()
+            peak_off = np.load(spectra / "peak_off.npy", mmap_mode="r", allow_pickle=False)
+            if (scan < 0).any() or (scan >= len(peak_off) - 1).any():
+                raise ValueError("held score roster has out-of-bounds physical scans")
+            peaks = peak_off[scan + 1] - peak_off[scan]
+            report[name] = {"queries": len(counts), "rows": len(candidate),
+                            "drawings": candidate["smiles"].n_unique(),
+                            "scans": int(np.unique(scan).size),
+                            "candidate_scans": int(by_scan["len"].sum()),
+                            "candidate_peaks": int(by_scan["len"].to_numpy() @ peaks)}
+        receipt.write(out, {"format": "casmi-c2-next-held-census-v1", "panels": report, "usage": scope.report()})
+
+
+def prepare_geometry(data, targets, out, panels):
+    """Resolve held drawings on CPU against the shared graph stores."""
+    target_plan = open_targets(targets)
+    names = []
+    with usage.Scope() as scope:
+        for name in panels:
+            candidate, _, _, _ = candidate_observations(data, targets, target_plan, name)
+            names.append(candidate["smiles"].unique())
+        names = pl.concat(names).unique().sort()
+        native = PackedStore(check_unsealed(data / "e2s/kmine2/packed"))
+        out.parent.mkdir(parents=True, exist_ok=True)
+        if out.exists():
+            raise FileExistsError(out)
+        workers = min(4, grant())
+        print(json.dumps({"unique_drawings": len(names), "panels": panels}), flush=True)
+        with TemporaryDirectory(dir=out.parent, prefix=f".{out.name}-") as temp:
+            stage = Path(temp)
+            refs, binding = drawing_groups(native, names, stage, workers)
+            mapping = stage / "drawings.parquet"
+            names.to_frame().with_columns(store=pl.Series(refs[:, 0]), row=pl.Series(refs[:, 1])).write_parquet(mapping)
+            receipt.write(stage / "manifest.json", {
+                "format": "casmi-c2-next-held-geometry-v1", "targets": receipt.file_digest(targets / "manifest.json"),
+                "panels": list(panels), "binding": binding, "drawing_map": receipt.file_digest(mapping),
+                "drawings": len(refs), "unsupported": int((refs[:, 0] < 0).sum()),
+                "usage": scope.report(),
+            })
+            stage.rename(out)
+
+
+def open_geometry(data, targets, root, panels):
+    info = json.loads((root / "manifest.json").read_text())
+    if (info.get("format") != "casmi-c2-next-held-geometry-v1"
+            or info.get("targets") != receipt.file_digest(targets / "manifest.json")
+            or set(panels) - set(info["panels"])):
+        raise ValueError("held geometry does not address the frozen targets")
+    binding = info["binding"]
+    packed = check_unsealed(data / "e2s/kmine2/packed")
+    require_digest(packed / "packed.json", binding["native_packed"])
+    stores = [PackedStore(packed)]
+    drawings = pl.read_parquet(require_digest(root / "drawings.parquet", info["drawing_map"]))
+    names = drawings["smiles"]
+    if not names.is_sorted() or names.n_unique() != len(drawings):
+        raise ValueError("held geometry map must identify each distinct spelling once in sorted order")
+    refs = drawings.select("store", "row").to_numpy().copy()
+    if "cache" in binding:
+        cache = mol_cache()
+        if cache.generation() != binding["cache"]["generation"] or str(cache.root.resolve()) != binding["cache"]["root"]:
+            raise ValueError("shared held graph store was replaced")
+        rows = refs[:, 0] == len(stores)
+        used, compact = np.unique(refs[rows, 1], return_inverse=True)
+        stores.append(GatheredStore(MolStore(cache), used))
+        refs[rows, 1] = compact
+    if "repair" in binding:
+        stores.append(PackedStore(check_unsealed(root / "exact-geometry")))
+    return stores, (names, refs)
+
+
+
+def score_receipt(out, binding):
+    plan = out / "plan.json"
+    if (out / "manifest.json").exists():
+        raise FileExistsError(out)
+    out.mkdir(parents=True, exist_ok=True)
+    if plan.exists():
+        if json.loads(plan.read_text()) != binding:
+            raise ValueError("held scoring resume changed its endpoint, geometry or panels")
+    else:
+        receipt.write(plan, binding)
+
+
+def run(data, targets, geometry, fit, forward, out, panels):
     if not os.getenv("MLQ_JOB_ID") or not torch.cuda.is_available():
         raise RuntimeError("held scoring requires a GPU through mlq and gpuscope")
-    target_plan = json.loads((targets / "manifest.json").read_text())
-    if target_plan.get("format") != "casmi-c2-next-held-targets-v1":
-        raise ValueError("held target tape lacks the frozen scope manifest")
+    target_plan = open_targets(targets)
     state_path = fit / "best.pt"
     selected = json.loads((fit / "result.json").read_text())
     if selected["endpoint"] != "validation_plateau" or selected["format"] != FORMAT:
@@ -198,32 +308,39 @@ def run(data, targets, fit, forward, out, panels):
     head.load_state_dict(state["head"], strict=True)
     runner = OrderedTiles(raw_law, head, device)
     weights = Weights.load(bound(data / WEIGHT_FILE, WEIGHTS_SHA))
-    native = PackedStore(check_unsealed(data / "e2s/kmine2/packed"))
-    workers = min(4, grant())
-    out.mkdir(parents=True, exist_ok=False)
+    stores, drawings = open_geometry(data, targets, geometry, panels)
+    job = {"selected": receipt.file_digest(fit / "result.json"),
+           "inputs": receipt.file_digest(targets / "manifest.json"),
+           "geometry": receipt.file_digest(geometry / "manifest.json"),
+           "source": receipt.file_digest(Path(__file__)), "device": torch.cuda.get_device_name(device),
+           "requested_panels": list(panels)}
+    score_receipt(out, job)
     timer = time.monotonic()
     store, last_path = None, None
     report = {}
     with usage.Scope() as scope, torch.inference_mode():
         for name in panels:
-            if name == "z_np":
-                _, queries, _, candidate = open_z_np(data)
-                spectra = check_unsealed(data / "corpus/spectra_store")
-                binding = {"plan": Z_PLAN, "proposals": Z_PROPOSALS}
-            else:
-                candidate = read_target(targets, name, target_plan["outputs"][f"{name}.parquet"])
-                queries, spectra, binding = panel_observations(data, name)
+            path = out / f"{name}.parquet"
+            progress = out / f"{name}.json"
+            if progress.exists():
+                report[name] = json.loads(progress.read_text())
+                require_digest(path, report[name]["output"])
+                continue
+            start = time.monotonic()
+            print(json.dumps({"panel": name, "event": "held_score"}), flush=True)
+            candidate, queries, spectra, binding = candidate_observations(data, targets, target_plan, name)
             if spectra != last_path:
                 store, last_path = SpectrumStore(spectra), spectra
-            with TemporaryDirectory(prefix=f".{name}-", dir=out) as work:
-                result, stats = score_panel(name, candidate, queries, store, native, runner, weights, Path(work), workers)
-            path = out / f"{name}.parquet"
-            result.write_parquet(path)
-            report[name] = {**binding, **stats, "output": receipt.file_digest(path)}
+            result, stats = score_panel(name, candidate, queries, store, stores, drawings, runner, weights)
+            tmp = path.with_suffix(".tmp")
+            result.write_parquet(tmp)
+            tmp.replace(path)
+            report[name] = {**binding, **stats, "output": receipt.file_digest(path),
+                            "wall_s": time.monotonic() - start}
+            receipt.write(progress, report[name])
         receipt.write(out / "manifest.json", {
-            "format": "casmi-c2-next-held-q-v1", "selected": receipt.file_digest(fit / "result.json"),
-            "inputs": receipt.file_digest(targets / "manifest.json"), "panels": report,
-            "device": torch.cuda.get_device_name(device), "wall_s": time.monotonic() - timer,
+            "format": "casmi-c2-next-held-q-v1", **job, "panels": report,
+            "wall_s": time.monotonic() - timer, "scoring_s": sum(x["wall_s"] for x in report.values()),
             "peak_vram_gib": torch.cuda.max_memory_reserved() / 2**30, "usage": scope.report(),
         })
 
@@ -232,12 +349,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", default=Path("data"), type=Path)
     parser.add_argument("--forward", default=DEFAULT_FORWARD, type=Path)
-    for name in ("targets", "fit", "out"):
+    for name in ("targets", "out"):
         parser.add_argument(f"--{name}", required=True, type=Path)
+    job = parser.add_mutually_exclusive_group(required=True)
+    job.add_argument("--fit", type=Path)
+    job.add_argument("--input-census", action="store_true")
+    job.add_argument("--prepare-geometry", action="store_true")
+    parser.add_argument("--geometry", type=Path)
     parser.add_argument("--panel", choices=(*PANELS, "z_np"), action="append")
     args = parser.parse_args()
-    run(*(check_unsealed(getattr(args, name)) for name in ("data", "targets", "fit", "forward", "out")),
-        args.panel or (*PANELS, "z_np"))
+    data, targets, out = map(check_unsealed, (args.data, args.targets, args.out))
+    panels = args.panel or (*PANELS, "z_np")
+    if args.input_census:
+        input_census(data, targets, out, panels)
+    elif args.prepare_geometry:
+        prepare_geometry(data, targets, out, panels)
+    else:
+        if args.geometry is None:
+            parser.error("--fit requires --geometry from --prepare-geometry")
+        run(data, targets, check_unsealed(args.geometry), check_unsealed(args.fit), check_unsealed(args.forward),
+            out, panels)
 
 
 if __name__ == "__main__":

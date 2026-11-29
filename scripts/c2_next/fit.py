@@ -45,6 +45,7 @@ from scripts.specworld.train_fragment_reader import (
     plateau_roles,
     prefetch,
     save,
+    scan_peaks,
     split_update,
     warm_first,
 )
@@ -123,7 +124,7 @@ def physical_donors(acqs, members, owners, scans, held, raw_domains):
 
 
 def selected_rivals(draws, owners, rivals):
-    """Map deduplicated mineral rows into the packed drawing offsets."""
+    """Map deduplicated mined rows into the packed drawing offsets."""
     qids = owners["qid"].to_numpy()
     table = pl.DataFrame({
         "qid": np.repeat(qids, np.diff(draws.offsets)), "metric_key": draws.proposal_keys.astype("U14"),
@@ -159,6 +160,8 @@ class FinalFeed(Feed):
             (self.proposals >= 0) & (keys[np.maximum(self.proposals, 0)] == donor[:, None]),
         ))
         self.wrong = acqs.donor_qids >= 0
+        # Keep donor-positive cells for the crossed objective. The shared
+        # collator would otherwise omit a row with the donor truth key.
         self.codes = (np.zeros(len(owners), np.int64), np.zeros(len(keys), np.int64), np.ones(len(owners), np.int64))
         self.empty = np.empty(0, np.int64)
         self.collators = tuple(RaggedCollator(draws.store, acqs.spectra, spec.raw) for spec in specs)
@@ -260,6 +263,31 @@ def open_feed(data, root, specs):
         raise ValueError("fit did not enumerate all signed V4 owners")
     return JoinedFeed(feeds), stamps
 
+
+def input_census(data, mined, out):
+    """Count the epoch's actual physical work without allocating a model."""
+    with usage.Scope() as scope:
+        joined, binding = open_feed(data, mined, shapes())
+        folds = []
+        for fold, feed in enumerate(joined.feeds):
+            count = (feed.proposals >= 0).sum(1)
+            train = ~feed.held & (count > 0)
+            candidates = (1 + count)[train]
+            acqs = feed.acqs
+            right = np.diff(acqs.right_offsets)[train]
+            wrong = np.diff(acqs.wrong_offsets)[train]
+            right_peaks = scan_peaks(acqs.right_offsets, acqs.right_scans, acqs.spectra)[train]
+            wrong_peaks = scan_peaks(acqs.wrong_offsets, acqs.wrong_scans, acqs.spectra)[train]
+            folds.append({
+                "fold": fold, "owners": len(count), "training_owners": int(train.sum()),
+                "validation_owners": int((feed.held & (count > 0)).sum()), "updates": len(feed.epoch(1)),
+                "right_instances": int(candidates @ right), "wrong_instances": int(candidates @ wrong),
+                "candidate_peaks": int(candidates @ (right_peaks + wrong_peaks)),
+            })
+        report = {"format": FORMAT, "mined": binding, "folds": folds, "usage": scope.report()}
+        out.mkdir(parents=True, exist_ok=False)
+        receipt.write(out / "input-census.json", report)
+        print(json.dumps(report), flush=True)
 
 def open_forward(path, device):
     stamp = receipt.file_digest(check_unsealed(path))
@@ -458,11 +486,15 @@ def main():
     parser.add_argument("--mined", required=True, type=Path)
     parser.add_argument("--forward", default=DEFAULT_FORWARD, type=Path)
     parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--profile-steps", type=int)
+    phase = parser.add_mutually_exclusive_group()
+    phase.add_argument("--input-census", action="store_true")
+    phase.add_argument("--profile-steps", type=int)
     parser.add_argument("--soft-seconds", type=float)
     args = parser.parse_args()
     if args.profile_steps is not None and args.profile_steps < 64:
         parser.error("use at least 64 real tiles for a representative warm profile")
+    if args.input_census:
+        return input_census(*(check_unsealed(path) for path in (args.data, args.mined, args.out)))
     return fit(*(check_unsealed(path) for path in (args.data, args.mined, args.forward, args.out)),
                profile_steps=args.profile_steps, soft_seconds=args.soft_seconds)
 

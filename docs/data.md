@@ -5864,3 +5864,11 @@ target export binds the frozen top-formula hypothesis drawings, and the
 CPU oracle writes literal issuer and rank outputs with no model fit.
 Builders live in `scripts/c2_next/`.
 [Experiment](experiments/2026-11-29_c2-next_final-order.md)
+
+The blind `held-geometry/` artifact maps 894,130 native candidate spellings
+to existing packed or shared molecule records. It carries 56,332 previously
+capped draws in exact three-cut form and their existing raw observations
+remain elsewhere. The map is 11.5 MB and the compressed-filesystem geometry
+is 23 GiB on disk. Build with `scripts.c2_next.score --prepare-geometry`.
+The same module's held scorer reads the prepared mapping and publishes an
+atomic per-panel score receipt that can resume across CUDA attempts.

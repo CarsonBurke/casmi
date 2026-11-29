@@ -122,3 +122,33 @@ def test_z_np_reorder_only_uses_top_formula_occupied_slots():
                           "drawing_rank": [1, 2, 3], "log_joint": [-1., -2., -3.]})
     score = pl.DataFrame({"qid": [7, 7], "ik14": ["a", "c"], "q_delta": [0., 3.]})
     assert rerank(draws, score, 1.)["arm_rank"].to_list() == [3, 2, 1]
+
+
+def test_held_panel_sums_raw_scan_scores_and_converts_only_supported_rows(monkeypatch):
+    from types import SimpleNamespace
+
+    import numpy as np
+    import polars as pl
+
+    from scripts.c2_next import score
+
+    candidate = pl.DataFrame({
+        "qid": [7, 7, 7], "ik14": ["a", "b", "c"], "smiles": ["a", "b", "c"], "prior": [1., 2., None],
+    })
+    queries = pl.DataFrame({"qid": [7], "spectra": [[5, 11]]})
+    drawings = (candidate["smiles"], np.array([[0, 0], [0, 1], [-1, -1]]))
+    raw = object()
+    monkeypatch.setattr(score, "full_spectra", lambda source, physical: physical if source is raw else None)
+
+    def read(_store, physical, _annotations, rows, scans):
+        np.testing.assert_array_equal(physical, [5, 11])
+        np.testing.assert_array_equal(rows, [0, 0, 1, 1])
+        np.testing.assert_array_equal(scans, [0, 1, 0, 1])
+        return rows + scans, {"tiles": 1}
+
+    model = SimpleNamespace(score=read)
+    weights = SimpleNamespace(names=("q_gap", "pmi_gap"), coef=(.5, -.25))
+    q, report = score.score_panel("lane-0", candidate, queries, raw, [object()], drawings, model, weights)
+    assert q["ik14"].to_list() == ["a", "b"]
+    np.testing.assert_allclose(q["q_delta"].to_numpy(), [-4., 4.])
+    assert (report["scored"], report["physical_scans"]) == (2, 2)
