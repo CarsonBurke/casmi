@@ -3,7 +3,7 @@ date: 2026-11-28
 line: makefast-eval
 arm: pool-key-preparation
 status: running
-result: "10,000 live archive misses averaged 24.53 ms CPU per key, with 98.3% in tautomer canonicalisation. All 10,000 committed and read back exactly. An estimated 10.22M misses remained, and the 16-CPU resumption is queued."
+result: "Full-rank priming retired after auditing release consumers. Exact issuer prefixes of at most 26 W1 and 25 NP500 rows per query reproduced all four signed issued artifacts byte-for-byte."
 topics: speed, metric-key, kaggle-serving
 ---
 
@@ -236,3 +236,79 @@ finish, then the shared controller determines admission. The
 resume driver checks the signed tapes and store generation before
 skipping the cached keys. It verifies each completed tape with
 chemistry disabled.
+
+### 2026-11-28 — Bound the exact keys by release consumer
+
+The release Stage-2 slate and booster score literal candidate rows
+joined by query and drawing ID. Main's `rank.with_pool_keys` adds
+exact keys for evaluation after scoring. The v8 refit's shortlist
+label builder is an offline training consumer. Neither uses an
+exact-key group as a serving score feature.
+
+The writer's `distinct_rows` does use exact keys, for skeleton
+collisions among the top-500 slot rows and inserted drawings, before
+F0/A′ and slot-fill features. Proposal verification keys the live
+offers. Full-pool K16 novelty reads the full literal pool but keys
+candidates only after the query, heavy-composition and skeleton
+gates. A low-ranked candidate that could duplicate an offer still
+participates. These upstream checks cannot stop at the issued depth.
+The frozen issuer sees at most 100 rows per query. Its rank can stop
+at the 25th distinct valid key or the configured cap. W1 and NP500
+MRR evaluate the issued lists, at most 25 spellings per query, and
+use already signed truth keys.
+
+The 16-worker archive replacement 29674 failed in wrapper preflight
+before computing chemistry. The confirmed narrower demand makes the
+full-rank prime obsolete. Keep the previously committed keys and
+prepare only the stage-specific inputs. The earlier archive sample
+attributed 24.90% of exact CPU to its slowest 1%, so even the original
+estimate depends on the broader tail.
+
+Audit the released W1 C3 and NP500-right answers with cache-only
+lookups in each frozen issuer's own namespace. Measure the exact
+prefix, rounding up in 16-row rounds, and configured 100-row head.
+Compare the prefix results to both signed issued tapes. The minimum
+work is a projected read of the answer order, key joins and
+comparison. Expect 15–55 CPU-s, 2.0–3.2 GiB scoped anon against a
+.65 GiB projection floor. Declare two CPUs, a 4.2 GiB host cap, no
+GPU and 100 s.
+
+[Issuer depth audit driver](../../data/tmp/makefast_eval_20261128/audit_release_key_depth.py).
+
+The frozen upstream `anb_*` features are an exception to the
+literal Stage-2 join. They use stereo-free exact identity to
+withhold any candidate's own library analog at full-pool scope.
+The frozen `analogs.own_keys` path preserves heavy composition,
+ring count and heavy skeleton before enumerating exact survivors.
+Its recorded 400-query example narrowed 6.0M unique candidates
+to about 10k exact keys. Main's replacement already uses the
+shared store behind `keys_sharing`. Optional IsoFormer also
+groups nominated rows by exact identity, with existing keys or
+skeleton-gated chemistry on its input shortlist. Neither needs
+a blanket full-pool prime. H1 uses its roster's signed truth
+keys and evaluates the issued first 25, the same final scope as
+the W1/NP500 readers. H1's bounded-depth numbers were not measured
+in this audit.
+
+Jobs 29715 and 29717 reproduced both signed issued artifacts in
+each panel. With the issuer's pinned stereo-retaining key law,
+the exact W1 C3 depth was 25 at median and P99, 26 at maximum.
+All NP500-right queries stopped at 25 in both arms. Every owner
+had 25 valid distinct keys within the configured 100-row cap.
+
+| Panel per arm | Configured 100-head distinct drawings | Earliest exact prefix | 16-row rounds |
+| --- | ---: | ---: | ---: |
+| W1 C3, 739 owners | 73,672 | 18,446 | 23,611 |
+| NP500-right, 500 owners | 49,990 | 12,500 | 16,000 |
+
+The prefix reconstruction was frame- and byte-equal to all four
+signed outputs, using each frozen issuer's existing key parts.
+The first audit took 2.94 s and 4.77 CPU-s, with 2.45 GiB anon.
+A 16-row T4 issuer loop would stop inactive queries after a full
+round and preserve the cap and tie order. The measured key
+counts price only issuance. Upstream exact-key consumers and
+new generation still pay their own gated demand. Retain the
+frozen issuer for kaggle-v8 and measure hidden miss counts
+and physical T4 wall before applying any cold-budget estimate.
+
+[Signed issuer-depth receipt](../../data/tmp/makefast_eval_20261128/release-key-depth.json).

@@ -89,3 +89,15 @@ all 390,143 slot scores unchanged in each replay.
 [Experiment](../experiments/2026-11-28_makefast-eval_c2-identity.md)
 
 Failure locus: implementation
+
+### 2026-11-28: Key only the release's live prefixes and comparisons
+
+The frozen issuer's exact prefix replaced 73,672 keys with
+18,446 on W1 C3 and 49,990 with 12,500 per NP500-right arm.
+The signed issued files were byte-identical. Preserve writer
+skeleton collisions and the full-pool analog and offer novelty
+comparisons, using their existing exact-key gates. A blanket
+archive prime is unnecessary for these release paths.
+[Experiment](../experiments/2026-11-28_makefast-eval_pool-key-preparation.md)
+
+Failure locus: implementation
