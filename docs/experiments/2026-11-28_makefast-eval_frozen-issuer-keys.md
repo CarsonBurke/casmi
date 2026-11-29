@@ -76,3 +76,16 @@ store generation appeared in the receipt.
 
 [Cold and warm receipt](../../data/tmp/makefast_eval_20261128/issuer-c3.BUGgNX/issuer-bridge-c3-receipt.json) ·
 [Final verification receipt](../../data/tmp/makefast_eval_20261128/issuer-c3-verified.Eg12Fy/issuer-bridge-c3-receipt.json).
+
+### 2026-11-28 — Release integration decision
+
+Kaggle-v8 kept the original frozen issuer. Its cache under
+`frozen/data/cache/rdkit-2026.03.3/metric_keys/` already persists
+across runs and arms. In job 29478, about 14 s remained after the
+458 s writer in the 472 s assay. This difference includes the
+issuer and assay overhead. The earlier roughly 850 s estimate
+referred to the writer's post-scorer `serve.keyed` work, which the
+writer bridge covers. The separate issuer adapter remains a parity
+witness outside the release path.
+
+[Writer and assay timings](../../data/tmp/makefast_eval_20261128/w1-bridge-verification.json).
