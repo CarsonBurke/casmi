@@ -264,3 +264,20 @@ Failure locus: objective. Pooling exact-key neutral tautomers
 with fixed arithmetic, maximum, or equal-prior likelihood rules
 did not meet the held ranking gate. The tested score has no
 protonation-site input or learned physical state distribution.
+
+### 2026-11-29 · Score-noise sensitivity
+
+A post-outcome, label-blind sensitivity keeps the archived
+original whenever the maximum native alternate advantage is
+inside the copied-original disagreement. Thresholds at the
+observed W1 p95 (.01206) and maximum (.03218) produce held
+deltas of −.00230 [−.00998,+.00551] and −.00253
+[−.01015,+.00530]. At both scales the W1 decision is unchanged.
+The wide truth-directed stress therefore describes rank
+sensitivity under simultaneous perturbation of many candidates.
+Suppressing the small measured state differences does not
+explain the gate failure. The exact-state reduction in CPU job
+30272 took .66 scoped CPU-s, and a compact-score projection
+reproduced both numerical results.
+[Sensitivity receipt](../../data/tmp/forward_tautomer_20261128/deadband.json) ·
+[Reducer](../../data/tmp/forward_tautomer_20261128/deadband.py)
