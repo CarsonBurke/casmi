@@ -150,3 +150,45 @@ probability of +.01 from this cap change to below 2%. Failure locus is the propo
 budget and distribution. All registered count and directional forecasts held, while
 the prior opportunity estimate was optimistic about the useful end of the range.
 [Raw reach record](../experiments/2026-11-28_ideate-reach_raw-draw-frontier.md)
+
+## Continuous ideation · Third cycle
+
+Four potential observations to distinguish structures sharing a formula and coarse topology:
+
+1. **Carrier perturbation instead of carrier frequency.** Compare matched protonated and
+   metal/adduct views of the same unknown. A product ion can shift with a retained carrier
+   and its neutral fragment mass can stay fixed. Count available pairs before claiming
+   general reach from this design.
+2. **Challenge precursor isolation with two elemental boxes.** A reproducible upper-mass
+   product beyond the precursor may indicate a separate isolation component. Estimate
+   evidence for mixtures with two feasible precursor mass ladders, using the old
+   single-parent lattice and measured repeat controls.
+3. **Use neutral-loss paths across several small fragments.** A small fragment has more
+   same-formula alternatives than a complete library core, but a chain of overlapping
+   transformations can exclude many alternatives jointly. Test mass-path evidence on
+   fixed, same-formula graph decoys with equal marginal peak support.
+4. **Group related unknowns by corroborated product-ion shifts.** An isolated precursor
+   delta is ambiguous. Requiring several exclusive shifted and unshifted peak pairs in
+   independent views may create reliable edges among molecules that neither writer
+   reaches. Compare against a similarly filtered random graph before using shared
+   scaffold generation.
+
+Select carrier perturbation. It is separable from prior calibration and feeds the soft
+fragment design if there is coverage. Subjective upside +.015, probability 10% before
+the raw acquisition census, with a floor of one projected scan read.
+
+**Cycle 3 result.** Same-domain, same-polarity carrier contrasts with a 10 ppm neutral
+mass match are available on at most 15/193 z_np V5 misses and 36/416 W1 C3 parent
+misses. The z_np contrast is always proton/sodium. At .30 conditional RR the board
+ceiling is +.0044–.0060 and the input gate fails. Reduce the paired-only route's
+probability of +.01 to below 5%. Transfer from independently measured carrier pairs
+to singly acquired queries remains a different test.
+[Carrier coverage record](../experiments/2026-11-28_ideate-reach_cross-carrier-coverage.md)
+
+Across the three cycles, seven of eight registered directional or count predictions
+held. The exception was the hypothesized ≥30% missing ring class rate, which came
+in at 5.3%. The modal signal estimate was conservative. The opportunity estimates
+lean optimistic when a measured physical or graph support rate is used as a proxy
+for recoverable exact structures. These diagnostics share candidates and query
+families, so the calibration counts describe this batch and should carry little
+weight as a probability estimate on their own.
