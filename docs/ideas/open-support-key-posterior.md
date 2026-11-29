@@ -79,3 +79,9 @@ protection of the incumbent's correct first places.
 The seven-engine K5 chooser finds 115 of 349 W1 incumbent mistakes, or .330 [.273,.389]; .752 of the 153 completely covered cases. Physics-v5/v8 and Forward-v4/CasReadout have error phi .765 and .669. Pure acquisition-count-calibrated PoE loses .05630 W1. Anchoring to incumbent order leaves +.00202 W1, +.00241 H1 and −.00233 on NP500, and count conditioning loses .00086 versus pooled calibration on W1. This closes the static arm pending an independent decision-specific reliability signal. [Tape and fit](../experiments/2026-11-28_ideate-system_joint-likelihood-finalists.md)
 
 Failure locus: objective. The oracle chooses the correct specialist with labels, while the fitted score can only assign average reliability to the available sources. It fails to protect the incumbent on harder observations.
+
+### 2026-11-28: Conditional reliability on the frozen likelihood shortlist
+
+A family-held listwise combiner using reader agreement and contrast concentration gives +.00227 W1, +.00473 H1 and −.00073 NP500. Its W1 delta versus the scalar incumbent-anchored combiner is −.00061 [−.00214,+.00092]. A 2:1 override helps just three W1 first places and harms one. Of 196 uncovered W1 misranks, only 62 are literal scoring misses inside the decided horizon. [Coverage and calibration](../experiments/2026-11-28_ideate-system_joint-likelihood-reliability.md)
+
+Failure locus: inputs. The taped confidence measures do not identify when a changed ranking is more trustworthy than the original.
