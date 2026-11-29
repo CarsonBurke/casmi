@@ -65,3 +65,13 @@ reserve cells changed in the other direction. The tiny crossed sample
 leaves the query interaction unresolved. The next attempt uses shared
 near-first pools and a validation cell with 63 truth-near rivals.
 [Quarter-data read](../experiments/2026-11-28_specworld_analog-delta-quarter.md)
+
+### 2026-11-28: Reusable geometry for near-first pools
+
+Failure locus: budget. The signed native-reference cache
+built 4,096 scans in 6.24 s and gathered them in 0.81 ms. Direct
+recomputation agreed on all 128 checked rows, and both geometry tiles
+were byte-identical on 64 routed owners. Full-fold staging throughput
+and near-first ranking are still unmeasured. Production staging is
+paused pending Arm B's same-pool read.
+[Near-first record](../experiments/2026-11-28_specworld_analog-delta-near-first.md).

@@ -206,7 +206,8 @@ def prepare_reserve(out, owners_per_tile):
     return stage | {"format": RESERVE_FORMAT, "slots": proof, "shelf": receipt.file_digest(receipt_path)}
 
 
-def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development=False, quarter=False, near=None):
+def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development=False, quarter=False, near=None,
+                 retrieval_device="cpu", donor_bank_path=None):
     """Consume a signed shard of the shared release or a fold-0 development source."""
     from scripts.specworld.fragment_reader_roster import open_fold
 
@@ -280,11 +281,12 @@ def shared_shard(out, roster, fold, first, stop, owners_per_tile, *, development
         near_offsets = np.r_[0, np.cumsum(sizes["len"].to_numpy(), dtype=np.int64)]
         near_source_owners = {name: near_rows.filter((pl.col("source_flags") & bit) != 0)["qid"].n_unique()
                               for name, bit in (("catalogue", 1), ("writer", 2), ("edits", 4))}
-    context = geometry_context(source, inputs, fold, forbidden_components=forbidden_components)
+    context = geometry_context(source, inputs, fold, forbidden_components=forbidden_components,
+                               retrieval_device=retrieval_device, donor_bank_path=donor_bank_path)
     binding = {
         "roster": receipt.file_digest(roster_manifest), "candidate_width": width, "tile_owners": owners_per_tile,
         "code": receipt.file_digest(Path(__file__)), "first": first, "stop": stop,
-        "input_files": dict(inputs.digests), "near_roster": near_digest,
+        "input_files": dict(inputs.digests), "near_roster": near_digest, "retrieval_device": retrieval_device,
     }
     progress_path = out / "progress.json"
     tiles, unsupported = [], 0
@@ -384,8 +386,15 @@ def near_candidates(tape, tape_sha256, validation, validation_sha256, truth, sou
             siblings["qid"].to_list())
 
 
-def geometry_context(source, inputs, fold, *, forbidden_components=(), forbidden_qids=()):
+def geometry_context(source, inputs, fold, *, forbidden_components=(), forbidden_qids=(), retrieval_device="cpu",
+                     donor_bank_path=None):
     bank, owners, signed, _ = donor_bank(DATA, inputs)
+    if retrieval_device == "cuda":
+        from casmi.specworld.analog_neighbors_cuda import CudaNeighbourIndex
+
+        if not os.environ.get("MLQ_JOB_ID"):
+            raise RuntimeError("CUDA geometry staging must run under mlq and gpuscope")
+        bank = CudaNeighbourIndex(bank, training_device())
     if forbidden_qids:
         veto = owners.filter(pl.col("qid").is_in(list(forbidden_qids)))
         if len(veto) != len(set(forbidden_qids)):
@@ -422,6 +431,7 @@ def geometry_context(source, inputs, fold, *, forbidden_components=(), forbidden
         mass = source.raw.precursor_mz[scan]
         finite = np.flatnonzero(np.isfinite(mass))
         order = finite[np.lexsort((scan[finite], mass[finite]))]
+        chosen.flags.writeable = False
         return chosen, (mass[order], scan[order], copies[owner[order]])
 
     packed = PackedStore(source.packed)
@@ -438,7 +448,12 @@ def geometry_context(source, inputs, fold, *, forbidden_components=(), forbidden
     def donor_reference(drawing, scan, atoms):
         return reference_peaks(peak_store.read(scan), fragment(drawing), atoms)
 
-    return bank, owners, metadata, energies, lanes, copies, conditioned, packed, peak_store, donor_reference
+    frozen = None
+    if donor_bank_path is not None:
+        from scripts.specworld.analog_donor_references import DonorReferenceTape
+
+        frozen = DonorReferenceTape(donor_bank_path, source, inputs)
+    return bank, owners, metadata, energies, lanes, copies, conditioned, packed, peak_store, donor_reference, frozen
 
 
 def retrieve_donor_lanes(route, candidates, names, fps, bank, lanes, copies, conditioned, fold):
@@ -491,8 +506,8 @@ def pack_geometry(out, source, route, candidates, native, store, isomer_rows, in
     """Project fixed slates and their physical acquisition slots into compiled inputs."""
     expected_owners = route["qid"].sort()
     started = time.perf_counter()
-    seconds = dict.fromkeys(("donor_references", "graph_projection", "responses", "tile_io"), 0.)
-    bank, owners, metadata, energies, lanes, copies, conditioned, packed, peak_store, donor_reference = (
+    seconds = dict.fromkeys(("pair_coordinates", "donor_references", "graph_projection", "responses", "tile_io"), 0.)
+    bank, owners, metadata, energies, lanes, copies, conditioned, packed, peak_store, donor_reference, frozen = (
         geometry_context(source, inputs, fold) if context is None else context
     )
     route = route.rename({"condition_scan": "scan"})
@@ -559,11 +574,6 @@ def pack_geometry(out, source, route, candidates, native, store, isomer_rows, in
     bound_donors = dict(zip(native_rows[matching], graph_ids[matching], strict=True))
     seconds["graph_lookup_and_binding"] = time.perf_counter() - after_retrieval
 
-    def reference(drawing, scan, row):
-        if bound_donors.get(drawing) != row:
-            return None
-        return donor_reference(drawing, scan, int(packed.atom_off[drawing + 1] - packed.atom_off[drawing]))
-
     condition_channels = 5
     shape = AnalogBatch(owners_per_tile, owners_per_tile, candidate_width, K, PEAKS, BIRTHS,
                         len(GEOMETRY), condition_channels)
@@ -604,33 +614,38 @@ def pack_geometry(out, source, route, candidates, native, store, isomer_rows, in
             scans = physical[c, k]
             keep = np.asarray([
                 0 < atom_counts[cn] <= MAX_ATOMS and 0 < atom_counts[dn["smiles"]] <= MAX_ATOMS
-                and reference(int(dn["row"]), int(scan), int(dr)) is not None
-                for cn, dn, scan, dr in zip(cand, selected, scans, drows, strict=True)
+                and bound_donors.get(dn["row"]) == dr
+                for cn, dn, dr in zip(cand, selected, drows, strict=True)
             ], dtype=bool)
             unsupported_pairs += int((~keep).sum())
             if not keep.any():
                 continue
             c, k, cand, crows, drows, scans = (a[keep] for a in (c, k, cand, crows, drows, scans))
             selected = [d for d, ok in zip(selected, keep, strict=True) if ok]
-            context_rows.append(np.column_stack((scans, [d["row"] for d in selected], drows)))
+            context_rows.append(np.column_stack(([d["row"] for d in selected], scans)))
             delta = (np.array([exact_mass(formula) for formula in slate["formula"].to_numpy()[c]])
                      - np.array([exact_mass(d["formula"]) for d in selected]))
             lane_rows.append((crows, drows, delta, np.full(len(c), obs.polarity)))
             work.append((owner, c, k, scans, quality[c, k], view["energy"], obs, wrong, controls))
-        after_references = time.perf_counter()
-        seconds["donor_references"] += after_references - mark
+        after_coordinates = time.perf_counter()
+        seconds["pair_coordinates"] += after_coordinates - mark
+        after_references = after_coordinates
         if work:
             contexts, context = np.unique(np.concatenate(context_rows), axis=0, return_inverse=True)
-            peaks = [reference(int(row), int(scan), int(g)) for scan, row, g in contexts]
-            mz = np.stack([p.mz for p in peaks])
+            if frozen is not None:
+                mz, weight, low, high = frozen.gather(contexts[:, 0], contexts[:, 1])
+            else:
+                peaks = [donor_reference(int(row), int(scan), int(packed.atom_off[row + 1] - packed.atom_off[row]))
+                         for row, scan in contexts]
+                mz, weight, low, high = (np.stack([getattr(p, field) for p in peaks])
+                                         for field in ("mz", "weight", "low", "high"))
+            after_references = time.perf_counter()
             crows, drows, delta, charge = (np.concatenate(column) for column in zip(*lane_rows, strict=True))
-            projected = project_shifts(
-                graph, crows, drows, context, mz, np.stack([p.low for p in peaks]), np.stack([p.high for p in peaks]),
-                delta, charge,
-            )
+            projected = project_shifts(graph, crows, drows, context, mz, low, high, delta, charge)
             mz = mz[context]
-            weights = np.stack([p.weight for p in peaks])[context] ** 2
+            weights = weight[context] ** 2
         after_projection = time.perf_counter()
+        seconds["donor_references"] += after_references - after_coordinates
         seconds["graph_projection"] += after_projection - after_references
         offset = 0
         for owner, c, k, scans, similarity, energy, obs, wrong, controls in work:
@@ -772,6 +787,8 @@ def main():
     shared.add_argument("--near-validation", type=Path)
     shared.add_argument("--near-validation-sha256")
     shared.add_argument("--near-width", type=int, help="total candidates per owner, including the exact truth")
+    shared.add_argument("--retrieval-device", choices=("cpu", "cuda"), default="cpu")
+    shared.add_argument("--donor-reference-tape", type=Path)
     reserve = parsers.add_parser("prepare-reserve")
     reserve.add_argument("out", type=Path)
     reserve.add_argument("--owners-per-tile", type=int, default=32)
@@ -811,8 +828,10 @@ def main():
                 stage = out.with_name(f".{out.name}.incomplete")
                 stage.mkdir(exist_ok=True)
                 with usage.Scope() as scope:
+                    reference = check_unsealed(args.donor_reference_tape) if args.donor_reference_tape else None
                     result = shared_shard(stage, check_unsealed(args.roster), args.fold, args.first,
-                                          args.stop, args.owners_per_tile, quarter=args.quarter, near=near)
+                                          args.stop, args.owners_per_tile, quarter=args.quarter, near=near,
+                                          retrieval_device=args.retrieval_device, donor_bank_path=reference)
                     receipt.write(stage / "manifest.json", result | {"usage": scope.report()})
                 stage.rename(out)
                 (out / "progress.json").unlink()
@@ -825,8 +844,10 @@ def main():
             elif args.command == "prepare-reserve":
                 result = prepare_reserve(stage, args.owners_per_tile)
             else:
+                reference = check_unsealed(args.donor_reference_tape) if args.donor_reference_tape else None
                 result = shared_shard(stage, check_unsealed(args.roster), args.fold, args.first,
-                                      args.stop, args.owners_per_tile, development=args.development)
+                                      args.stop, args.owners_per_tile, development=args.development,
+                                      retrieval_device=args.retrieval_device, donor_bank_path=reference)
             receipt.write(stage / "manifest.json", result | {"usage": scope.report()})
             stage.rename(out)
     else:

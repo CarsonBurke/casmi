@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+
 import numpy as np
 import torch
 import triton
@@ -54,43 +56,56 @@ class CudaNeighbourIndex:
         self.counts = self._tensor(index.bit_count)
         self.components = self._tensor(index.component)
         self.folds = self._tensor(index.fold)
+        self._lanes = OrderedDict()
 
     def _tensor(self, values):
         array = np.asarray(values, dtype=np.int32)
         return torch.from_numpy(array if array.flags.writeable else array.copy()).to(self.device)
 
+    def _lane(self, scans):
+        if scans.flags.writeable:
+            return self._tensor(np.flatnonzero(scans >= 0))
+        identity = id(scans)
+        if identity in self._lanes:
+            self._lanes.move_to_end(identity)
+        else:
+            active = np.flatnonzero(scans >= 0)
+            self._lanes[identity] = (scans, self._tensor(active))
+            if len(self._lanes) > 64:
+                self._lanes.popitem(last=False)
+        return self._lanes[identity][1]
+
     def query(self, candidates, scans, blocked_component, held_fold, exact_owner, *, k, minimum):
         if k != 4 or minimum != .5:
             return self.index.query(candidates, scans, blocked_component, held_fold, exact_owner, k=k, minimum=minimum)
-        eligible = np.flatnonzero(scans >= 0)
+        active = self._lane(scans)
         owners = np.full((len(candidates), k), -1, np.int32)
         physical = np.full_like(owners, -1)
         scores = np.zeros(owners.shape, np.float64)
-        if not len(candidates) or not len(eligible):
+        if not len(candidates) or not len(active):
             return owners, physical, scores
-        active = self._tensor(eligible)
         query_count = np.bitwise_count(candidates).sum(-1, dtype=np.int32)
         block = 256
-        n_tiles = triton.cdiv(len(eligible), block)
+        n_tiles = triton.cdiv(len(active), block)
         slots = n_tiles * k
+        fingerprints = torch.from_numpy(np.ascontiguousarray(candidates.view(np.int64))).to(self.device)
+        counts, blocked, held, exact = map(self._tensor, (query_count, blocked_component, held_fold, exact_owner))
+        winners = []
         for start in range(0, len(candidates), 256):
             stop = min(start + 256, len(candidates))
             part = slice(start, stop)
-            fingers = torch.from_numpy(np.ascontiguousarray(candidates[part].view(np.int64))).to(self.device)
-            out = torch.empty((len(fingers), slots), dtype=torch.int64, device=self.device)
-            _tile_topk[(len(fingers), n_tiles)](
-                self.bank, self.counts, self.components, self.folds, active, fingers, self._tensor(query_count[part]),
-                self._tensor(blocked_component[part]), self._tensor(held_fold[part]), self._tensor(exact_owner[part]),
-                out, len(eligible), slots, minimum, WORDS=32, BLOCK=block, K=k, num_warps=8,
+            out = torch.empty((stop - start, slots), dtype=torch.int64, device=self.device)
+            _tile_topk[(stop - start, n_tiles)](
+                self.bank, self.counts, self.components, self.folds, active, fingerprints[part], counts[part],
+                blocked[part], held[part], exact[part], out, len(active), slots, minimum, WORDS=32, BLOCK=block, K=k,
+                num_warps=8,
             )
-            best = out.topk(k, sorted=True).values.cpu().numpy()
-            alive = best > 0
-            chosen = (0x7FFF_FFFF - (best & 0xFFFF_FFFF)).astype(np.int32)
-            lane, rank = np.nonzero(alive)
-            ids = chosen[lane, rank]
-            query = start + lane
-            owners[query, rank] = ids
-            physical[query, rank] = scans[ids]
-            common = np.bitwise_count(candidates[query] & self.index.fingerprint[ids]).sum(-1, dtype=np.int32)
-            scores[query, rank] = common / (query_count[query] + self.index.bit_count[ids] - common)
+            winners.append(out.topk(k, sorted=True).values)
+        best = torch.cat(winners).cpu().numpy()
+        query, rank = np.nonzero(best > 0)
+        ids = (0x7FFF_FFFF - (best[query, rank] & 0xFFFF_FFFF)).astype(np.int32)
+        owners[query, rank] = ids
+        physical[query, rank] = scans[ids]
+        common = np.bitwise_count(candidates[query] & self.index.fingerprint[ids]).sum(-1, dtype=np.int32)
+        scores[query, rank] = common / (query_count[query] + self.index.bit_count[ids] - common)
         return owners, physical, scores
