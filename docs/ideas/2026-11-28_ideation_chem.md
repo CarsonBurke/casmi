@@ -368,3 +368,18 @@ seven through nine were slightly conservative. Earlier
 optimism about the *direction* of spectra-conditioned
 preference remains unsupported.
 [Portfolio assay](../experiments/2026-11-28_ideate-chem_diagnostic-union.md)
+
+## Tenth pass · Make the transferable hydrogen atom explicit
+
+Negative CID of ortho hydroxyphenyl carbonyls can favor
+even-electron CO loss or alpha-H-mediated ketene loss.
+The control rival must support the same nominal path
+offset and differ only in whether the observed donor
+geometry is possible. Known cached drawings verify the
+formyl and ketene assignments. One W1 physical pair meets
+the graph contrast and lacks a suitable negative scan.
+All three native loss shelves have **zero** eligible pairs.
+This bounds the specific geometry intervention at **<1%**
+for +.02 and distinguishes a missing measurement from a
+failure of its chemical premise.
+[Hydrogen-transfer assay](../experiments/2026-11-28_ideate-chem_ortho-hydrogen-transfer.md)
