@@ -251,3 +251,22 @@ rescue power. Probability of +.02 for the tested comparator is
 **<1%**. The useful epistemic split is between observing a
 physical calibration nuisance and showing that modelling it
 helps assign the distinguishing bond. [Mass-error assay](../experiments/2026-11-28_ideate-chem_mass-error-coherence.md)
+
+## Fifth pass · Verify a terpenoid ring-position example
+
+A 12-OH C24 bile acid can transfer a proton to its side-chain
+carboxylate and show CO2 or net CH2O2 loss. The two reliable
+cholic ring ions in the targeted assay are m/z 289.217304 and
+251.201654. Requiring the steroid geometry and negative ion
+makes the mechanistic prediction more specific than generic
+water loss. It also makes the board opportunity measurable.
+Three cache standards reproduce their expected substitution
+positions. The fixed shelves have two NP500 physical pairs
+and one NP500 native loss on the scaffold, with no candidate
+discordance or qualifying negative scan. W1 and H1 have no
+scaffold-qualified pairs. The structural and observed
+ordering oracles on these shelves are zero. This result
+bounds the specialist to **<1%** chance of +.02 and leaves
+the established acquisition-specific chemistry intact.
+[Cholic ring evidence](https://doi.org/10.1038/s41598-022-06692-9) ·
+[Fixed-shelf assay](../experiments/2026-11-28_ideate-chem_steroid-regiochemistry.md)

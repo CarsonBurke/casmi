@@ -51,6 +51,11 @@ existing clean z_np K48 miss labels.
 arrays and raw signed scans, plus a split common-ion anchor check.
 [Mass-error assay](experiments/2026-11-28_ideate-chem_mass-error-coherence.md)
 
+The steroid screen adds `steroid.py`, `steroid.log` and
+`steroid-pairs.parquet` (three scaffold-coverable pairs) from the
+existing graph and acquisition stores and cached standard
+drawings. [Steroid screen](experiments/2026-11-28_ideate-chem_steroid-regiochemistry.md)
+
 ## Wide-slate serving qualification
 
 `data/tmp/kaggle_v8_20261128/runtime/` holds the keyed fixed-slate H1
