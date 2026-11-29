@@ -5280,6 +5280,11 @@ foreign pair ordinals for the fixed-decoy comparison. `nested-fragments.json`
 and its cache-only pilot retain the aggregate coverage and effect intervals.
 [Nested fragment read](experiments/2026-11-28_ideate-reach_nested-fragment-localization.md)
 
+`unknown_series.py` freezes within-corpus modified-cosine query edges under signed
+copy guards. `unknown-series.json` and its pilot hold shared scaffold, half-core
+and same-cell mass-control aggregate counts.
+[Unknown-series read](experiments/2026-11-28_ideate-reach_unknown-series-sharing.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~0.7 MiB) contains the CPU-only

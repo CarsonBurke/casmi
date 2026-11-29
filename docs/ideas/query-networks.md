@@ -42,3 +42,25 @@ Failure locus: data
 The .60 transform edge policy links 19 of the 400 visible training-copy queries. At +.30 conditional RR per linked query, the implied aggregate improvement is +.01425. The hidden link population is unknown. Directional formula agreement among eval edges is 279/289 and does not establish shared scaffold. [System oracle reduction](../experiments/2026-11-28_ideate-system_tape-headroom.md)
 
 Failure locus: data
+
+## Revision 2026-11-28
+
+A graph of unresolved spectra can identify shared local structure without a
+confident complete answer at any node. Use independent acquisitions to share
+a latent scaffold across related precursor and fragment measurements, then
+decode the complementary substituents jointly and score candidate pairs against
+both queries. Keep a per-query open branch for false edges and unrelated molecules.
+
+### 2026-11-28: Blind links among the clean V5 and structure-metadata misses
+
+The copy-closed network selects 37 edges between z_np queries that neither V5
+nor MassSpecGym reaches. Thirty endpoints share an exact half-core with at
+least one linked peer, spread across 11 connected components. In a paired
+same-library/domain/adduct comparison, the top modified-cosine neighbour has
+a true shared half-core on 26/32 source queries and the mass-only control
+on 12/32. The experiment qualifies the structural link mechanism. No
+experiment has validated candidate generation or hidden transport from it.
+
+Failure locus: none
+
+[Unknown-series audit](../experiments/2026-11-28_ideate-reach_unknown-series-sharing.md)
