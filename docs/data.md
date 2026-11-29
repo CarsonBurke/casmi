@@ -5237,6 +5237,11 @@ The same scratch directory holds `challenge.json`, produced by `summarize.py --s
 It binds the archived formula swaps, MassSpecGym support, clean Writer offers and
 product-ion core controls. [Matched read](experiments/2026-11-28_ideate-reach_fragment-localization-challenge.md)
 
+`msg_provenance.py` joins the frozen holdout and physical scan source columns to the MSG
+metadata support, fold and clean Writer offer tapes. `msg-provenance.json` records the
+source/domain strata and receipt. No external peak arrays enter this projection.
+[Source-provenance read](experiments/2026-11-28_ideate-reach_msg-provenance-transfer.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~0.7 MiB) contains the CPU-only

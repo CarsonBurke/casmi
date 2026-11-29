@@ -40,3 +40,14 @@ inference catalogue. Their ranking and overlap with the deployed v7-fix portfoli
 Failure locus: none
 
 [Admitted NP support](../experiments/2026-11-28_ideate-reach_admitted-np-support.md)
+
+### 2026-11-28: Check MassSpecGym source concentration
+
+Of 19 incremental z_np exact keys, 18 come from GNPS-only queries and one from Spectraverse.
+The frozen z_np selection does not use MSG membership, but its acquisition population shares
+upstream collections with MSG. All four timsTOF bags miss and the separate 22-query W1
+native-index-absent census has no MSG keys. The official MSG train split contains 14 of the 19.
+
+Failure locus: comparison
+
+[Source-provenance challenge](../experiments/2026-11-28_ideate-reach_msg-provenance-transfer.md)
