@@ -87,3 +87,13 @@ with observable localization remains open.
 [Union comparison](../experiments/2026-11-28_ideate-chem_diagnostic-union.md)
 
 Failure locus: inputs
+
+### 2026-11-28: ortho donor geometry at identical loss mass
+
+Negative CID standards distinguish the even CO and radical
+H-plus-CO channels, and the ortho keto rule checks the specific
+alpha-H donor. Fixed-shelf geometry differs at the shared offset
+for one W1 physical pair with no qualifying negative spectrum.
+There is no native-loss eligibility. [Assay](../experiments/2026-11-28_ideate-chem_ortho-hydrogen-transfer.md)
+
+Failure locus: data

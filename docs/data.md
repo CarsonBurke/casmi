@@ -80,6 +80,11 @@ right/wrong eligibility in `diagnostic-union.parquet`, with class
 sensitivity and paired intervals in `diagnostic-union.log`.
 [Portfolio assay](experiments/2026-11-28_ideate-chem_diagnostic-union.md)
 
+`ortho.py` uses `fixed_pairs.py` to read aromatic donor geometry
+and save seventeen candidate scaffold rows in `ortho-pairs.parquet`,
+plus standard checks in `ortho.log`.
+[Ortho transfer](experiments/2026-11-28_ideate-chem_ortho-hydrogen-transfer.md)
+
 ## Wide-slate serving qualification
 
 `data/tmp/kaggle_v8_20261128/runtime/` holds the keyed fixed-slate H1
