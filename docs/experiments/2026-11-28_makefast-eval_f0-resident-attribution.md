@@ -329,3 +329,75 @@ reuse and FFN cost establish which optimizations can still
 deliver work reduction on this tape.
 
 [Paired compact FFN receipt](../../data/tmp/makefast_eval_20261128/f0-pair-ffn-roofline.json).
+
+### 2026-11-28 — F0 resident record projection and device packing
+
+Stage the selected MolStore drawings in row order once. Project
+F0's capped fragments into contiguous typed tables, then upload
+the compact table and scan columns before matching. Send only
+drawing/scan/instance descriptors to reconstruct a bucket.
+Device gathers and scatters reconstruct the original wire
+format. The searchsorted matcher supplies the native sorted edges
+and item deltas, with fixed capacities and overflow counters.
+The treatment does no per-batch page advice or CPU peak matching.
+The cached Numba cut-side projection still runs once during
+staging. The existing 39.60 ms CUDA trace covered four batches,
+and its duration does not account for the full 6.50 s replay.
+
+On the fixed CPU fixture, all 38 wire fields are bit-identical
+except for equality of NaN padding. The seven scans exercise
+395 edges, three charge cases, optional carriers, active F0
+fragment capping and unused drawing and scan slots. Deliberately
+undersized buffers report overflow.
+
+Charge stage and upload for the full 8,238-drawing panel. For the
+78-pair native 64-atom bucket, compare all wire fields and scores,
+using identical instance order and matched precision. Time device
+pack and F0 separately. The production batch planner's overflow
+retry and full-panel graph schedule are separate gates.
+
+The drawing tables are about 260 MB before upload. Predict
+3–12 CPU-s for scan-independent projection and at most 0.3 s
+upload, against a 260 MB payload and about 40 ms minimum from
+local storage plus copies on warm pages. Expect 2–8 ms for a
+device pack graph and 1–3 useful GPU-s across paired loops.
+Predict 2.7 GiB host anon against a .8 GiB floor and 3.6 GiB
+Torch reserve against a 1.6 GiB floor. Declare two CPUs, 4.5 GiB
+host and 4.5 GiB device, with 125 s for two compile paths. Job 29678.
+
+A CPU-only pass measures first and repeated projection on the same
+8,238 drawings. Predict 3–12 CPU-s per pass, .85 GiB anon peak
+against a .35 GiB typed-table floor, one CPU, 1.55 GiB declared
+memory and 45 s for imports and page faults.
+
+[Packed projection](../../data/tmp/makefast_eval_20261128/f0_resident_pack.py) ·
+[CPU fixture verification](../../data/tmp/makefast_eval_20261128/verify_f0_resident_pack.py) ·
+[CUDA probe](../../data/tmp/makefast_eval_20261128/profile_f0_resident_pack.py).
+
+Job 29679 built a 345,886,903-byte table covering 8,238
+drawings, 8,263,211 capped fragments and 3,122,991 formula
+rows. The first pass took 8.30 wall-s and 3.48 CPU-s. The
+repeat took 6.24 wall-s and 2.60 CPU-s. The scope peaked at
+.920 GiB anon. The projection pays this wall cost once per
+resident table. Its measured cold wall alone exceeds the
+older 6.50 s repeated wire read, so a cold speed claim
+requires the amortized reuse and GPU packing measurements.
+
+Additional fixtures matched 12 edges with tied formula masses
+and adjacent representable values around absolute, ppm and
+precursor bounds. Descriptors check scan availability, peak
+capacity, charge and wire integer widths. The full-panel
+planner must use accepted edge counts for native batch
+boundaries and raw search-window counts for device capacities.
+Window candidates include rejected rows. Keep overflow checks
+on every descriptor and verify slot coverage before returning
+scores.
+
+Job 29678 remains queued behind the controller's protected
+job 29587, which waits on VRAM. The earlier CUDA matcher
+already matched all 33,741 edges on the same 78-pair batch.
+CUDA parity and elapsed time for the complete resident packer
+remain pending.
+
+[Full-panel stage receipt](../../data/tmp/makefast_eval_20261128/f0-resident-stage.json) ·
+[Stage driver](../../data/tmp/makefast_eval_20261128/profile_f0_stage.py).
