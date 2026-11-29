@@ -5376,3 +5376,8 @@ and declared hypothetical effects. They hold no new spectra.
 predicate to 5,714 admitted physical W1/H1 scans without deriving
 structures. The JSON binds original acquisition arrays, metadata, code
 and exact rank-roster digests. [Isotope eligibility](experiments/2026-11-28_ideate-system_fragment-isotope-eligibility.md)
+
+`isotope_assignment.py` and `isotope_assignment.json` join native
+finalists to existing packed fragment-formula tables and signed
+centroids. The receipt records exact graph availability, isotope
+geometry and family rank bounds. [Fixed-anchor audit](experiments/2026-11-28_ideate-system_isotope-assignment-contrast.md)
