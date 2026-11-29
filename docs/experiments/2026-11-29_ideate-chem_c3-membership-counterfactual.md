@@ -184,3 +184,49 @@ GPU or board score read.
 [Native metadata and rank counts](../../data/tmp/c3_membership_counterfactual_20261129/stage2-report.json) ·
 [Exact downstream owner table](../../data/tmp/c3_membership_counterfactual_20261129/writer-owner-ranks.parquet) ·
 [Issued replay summary](../../data/tmp/c3_membership_counterfactual_20261129/issued-report.json)
+
+### 2026-11-29 · Writer scores by genuine absence on issued losses
+
+Before reading paired scores, predicted a lower c2
+formula-only prior margin in genuinely absent writer
+truths, with a smaller or inconsistent difference
+after prior subtraction (P=.65 for the prior direction).
+Join owner truth keys to the issued-loss tape and
+select the first higher-issued same-formula rival,
+independently of its score. Recover missing writer
+formulas from the archived decode coordinates. Using
+the earliest same-formula rival at any rank among
+issued successes is a secondary read.
+
+| Median truth-minus-rival margin | Genuinely absent (10) | Masked PubChem-present (203) |
+| --- | ---: | ---: |
+| c2 q | −1.70 | +.44 |
+| c2 formula-only prior | −.277 | −.375 |
+| c2 PMI | −.74 | +.75 |
+| A′ | −.34 | +.35 |
+| F0 per view | +.052 | +.034 |
+
+All 213 pairs have scores for all tested channels.
+Against higher writer-only rivals, q and A′ are
+still lower in the genuinely absent stratum. F0 favors
+the truth on 8/8 genuinely absent and 63/102 masked
+present paired owners. The prior direction reverses
+between the primary and secondary reads. In the
+secondary read allowing any rival rank, median prior
+margins are −.343 (15 absent) and +.058 (341 masked).
+Subtracting the prior reduces the q gap, while PMI
+still favors the masked group. The preregistered
+direction is therefore mixed across comparisons.
+
+Failure locus: comparison. The q and A′ margins flag
+a possible selection difference for the promotion gate.
+These comparisons condition on the stock writer
+already issuing the truth, with only ten genuinely
+absent losses. They cannot establish how any score
+transfers to the complete absent population or separates
+an absent query from a present one. No reader rerun,
+fit, GPU or new board read.
+
+[Prediction](../../data/tmp/c3_membership_counterfactual_20261129/writer-score-prediction.md) ·
+[Paired margins and coverage](../../data/tmp/c3_membership_counterfactual_20261129/writer-score-contrast.json) ·
+[Origin of the issued-score tape](2026-11-29_c3-order_truth-vs-leader-mechanism.md)
