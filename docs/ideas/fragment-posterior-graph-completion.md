@@ -38,3 +38,15 @@ formula as the deciding read for the soft variant.
 Failure locus: inputs
 
 [Matched localization challenge](../experiments/2026-11-28_ideate-reach_fragment-localization-challenge.md)
+
+### 2026-11-28: Nested origin test at equal marginal peak support
+
+Fixed common-loss edges and fitted-to-neither-spectrum elemental origin controls
+qualify only 13/131 routed z_np misses. Same-formula drawing-pair accuracy is .423
+right versus .554 matched foreign, delta −.131 [−.465,+.231]. The spectrum supplies
+too few qualifying relations under this rule for a standalone lane. A broader
+generation objective can still use ambiguous, partly matched observations.
+
+Failure locus: inputs
+
+[Nested origin test](../experiments/2026-11-28_ideate-reach_nested-fragment-localization.md)
