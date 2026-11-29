@@ -401,3 +401,10 @@ needed. Verify every completed tape without chemistry.
 
 Submitted as job 29793 with automatic concurrency. It follows
 the shared admission controller beside the queued F0 jobs.
+
+### 2026-11-28 — Retire the bulk archive prime
+
+Cancelled job 29793 before its first attempt at the lead's
+direction. The depth audit reproduced the signed issued artifacts.
+Retain the committed store and populate additional keys for
+measured consumer demand.
