@@ -21,3 +21,7 @@ Failure locus: inputs. Formula percentile re-scales a monotone cue without chang
 ### 2026-11-28: Independent publication identifiers within matched sources
 
 Failure locus: data. Distinct DOI reporting after exact source and popularity matching loses .00247 on W1 C1/C2 and .01812 on native NP500, with sparse H1 coverage. The W1 oracle +.00548 remains +.00680 after dropping the popularity bins. Independent specimens and condition-specific prevalence need observations beyond this matched citation footprint. [Lineage assay](../experiments/2026-11-28_ideate-prior_occurrence-lineage.md)
+
+### 2026-11-28: Discount reports mentioning several formula peers
+
+Failure locus: inputs. Assigning one unit of occurrence to a DOI and spreading it across all its formula peers yields W1 −.00042, H1 zero and native NP500 −.00686. Index breadth only weakly proxies specimen observation. W1's +.01278 oracle requires perfect choices and the simple score changes seven W1 truth ranks. [Report-width experiment](../experiments/2026-11-28_ideate-prior_report-width.md)

@@ -21,3 +21,7 @@ Failure locus: inputs. Acquisition polarity and carrier do not identify whether 
 ### 2026-11-28: Spectrum-selected broad chemistry class
 
 Failure locus: inputs. Even giving the exact broad graph class for each truth raises W1 top-eight MRR by at most .00495, or .00389–.00417 with zero genuine-absence transfer. The copy-closed donor rule loses .00330 W1. The mass/ion placebo is inconclusive and valid exact-formula controls are rare. Class tags need to distinguish competing isomers, with physical witnesses more specific than coarse family. [Held class replay](../experiments/2026-11-28_ideate-prior_donor-class.md)
+
+### 2026-11-28: Joint class and acquisition mixture stress
+
+Failure locus: data. Neither acquisition proxy, combined in any joint distribution with the given class marginals, brings any of the eight frozen prior corrections to +.02 using fixed W1 cell means. The best broad-registry case is +.01811 and lacks H1/capped transfer. Variable acquisition composition alone is insufficient to explain the portability failure. [Mixture bounds](../experiments/2026-11-28_ideate-prior_joint-mixture.md)
