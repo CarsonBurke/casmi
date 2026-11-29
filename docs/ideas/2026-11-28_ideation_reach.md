@@ -310,3 +310,34 @@ links were much more common than predicted. The compound forecast remained
 too optimistic about converting linked spectra into offered exact cores.
 The next informative read is whether both measured spectra directly carry
 the linked core or whether the similarity comes from smaller subfragments.
+
+## Continuous ideation · Seventh cycle
+
+Four explanations for cross-query similarity among the correct core links:
+
+1. **The whole core appears as a common product ion.** Intact core mass in both
+   spectra may route a shared partial graph cheaply. Count co-observation with
+   an equal-size false-core mass control before committing to this route.
+2. **Topology is expressed as shared smaller fragments.** A common core may
+   never detach intact. Learn to infer its internal graph by conditioning on
+   distinct small ion families from the two spectra.
+3. **A conserved neutral loss can identify chemistry without locating a site.**
+   If shifted fragments dominate, infer the exchanged group first and marginalize
+   which locus carries it. Placebo chemistry should preserve mass and site counts.
+4. **Multiple edges sustain a core even when individual links are ambiguous.**
+   Compare motifs across paths of length two and across different sample
+   acquisition cohorts before using a component as a structure constraint.
+
+Choose the intact-core visibility test because it distinguishes a directly observed
+anchor from more complex latent inference without introducing a new fit. Standalone
+upside is +.01 at 7% before the read, given prior single-spectrum failures.
+
+**Cycle 7 result.** Known same-adduct core ions co-occur on 10 of 30 shared-core
+endpoints, rising to 12 with water-loss hypotheses. The matched true core mass
+is seen on 5/28 edges versus 1/28 nonshared masses. The strict count hit the
+upper end of its predicted range and the broader window helped only through
+water. At mean RR .50, even perfect completion supplies +.0049–.0066. This is
+a plausible small component of joint core inference. Keep its standalone
++.01 probability below 5% and use the ion as an optional constraint. No known
+truth core or mass entered the edge search.
+[Core ion visibility](../experiments/2026-11-28_ideate-reach_linked-core-ion-visibility.md)
