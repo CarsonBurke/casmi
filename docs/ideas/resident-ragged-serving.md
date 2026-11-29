@@ -139,3 +139,13 @@ cache's panel test uses the stock wire schedule.
 [Experiment](../experiments/2026-11-28_makefast-eval_f0-resident-attribution.md)
 
 Failure locus: implementation
+
+### 2026-11-28: Full-panel state-cache qualification
+
+The NP500 cache built all 8,238 states in 123.98 s including
+cold compiles. The native finite mask matched, but the replay
+with the stock wire schedule failed at .01133 nat maximum
+error. The numerical boundary needs qualification.
+[Experiment](../experiments/2026-11-28_makefast-eval_f0-resident-attribution.md)
+
+Failure locus: implementation
