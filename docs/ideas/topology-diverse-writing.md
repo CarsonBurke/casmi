@@ -30,3 +30,15 @@ to explain the missing exact graphs. Finer topology and localization remain open
 Failure locus: objective
 
 [Ring allocation record](../experiments/2026-11-28_ideate-reach_formula-topology.md)
+
+### 2026-11-28: Exhaustive draw support before the shortlist
+
+The raw clean z_np draw curve reaches 7, 9, 14 and 15 of 204 truths at 64, 128, 256
+and 512 attempts. Four raw exact keys lie outside the final K48 shelf. Reserving
+eight or sixteen early candidates recovered neither the previously evicted keys
+nor any final-shelf misses. Allocation can matter during creation, but this tape
+has too little exact support for a broader reordering rescue.
+
+Failure locus: budget
+
+[Frontier census](../experiments/2026-11-28_ideate-reach_raw-draw-frontier.md)
