@@ -97,3 +97,9 @@ Failure locus: inputs. Wider lists introduce unscored rivals and scored alternat
 With the same existing signals, class-weighted Plackett–Luce training improves its own W1 held expectation from .84509 to .86886, yet loses .00157 [−.00346,+.00025] deterministic weighted MRR relative to class-weighted categorical fitting. Final paired effects over the incumbent are +.00083 W1, +.00565 H1 and −.00067 NP500. A coherent exact-key posterior still determines the expected-MRR-optimal issued order under a fixed shelf. This empirical objective changes score sharpness without identifying the missing likelihood. [Direct ranking record](../experiments/2026-11-28_ideate-system_direct-finalist-mrr.md)
 
 Failure locus: objective. The chosen score-noise distribution rewards removal of stochastic uncertainty that the deterministic serving order never had.
+
+### 2026-11-28: Coverage transport for the existing composition refit
+
+The three new proposed composition channels take 85/153 old covered K5 cases to first. Only 13 of 196 uncovered native misses have a usable exact observed comparison at their required horizon, with three winners. Scenarios with nonincreasing borrowed depth rates give 23–57 additional firsts and +.010–.025 gross W1-weighted RR after absent-C3 stress, before realized conversion or displacement. The existing full-shelf held refit can adjudicate that interval. [Coverage transport](../experiments/2026-11-28_ideate-system_composition-coverage-headroom.md)
+
+Failure locus: comparison. A seven-source complete-case rescue rate does not identify performance where the three-source intervention adds coverage.

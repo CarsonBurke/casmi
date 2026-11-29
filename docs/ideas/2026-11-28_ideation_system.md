@@ -346,3 +346,14 @@ Select the first two in one controlled fit. [Preregistration](../experiments/202
 **Result.** Exact stochastic-RR fitting raises its held W1 expectation by .02377 on eligible groups and loses .00157 [−.00346,+.00025] deterministic board-weighted W1 MRR to the class-weighted categorical control. Absolute deterministic deltas are +.00083 W1, +.00565 H1 and −.00067 NP500. Its anchor grows from 2.06 to 2.79 and W1 first gains fall from twelve to four. All three preregistered forecasts held, running 61/80 vs 56.20 expected, Brier .137. [Direct metric read](../experiments/2026-11-28_ideate-system_direct-finalist-mrr.md)
 
 **Implication for frame 1.** The planned path through same-formula likelihood remains conditional on gaining a new, independently validated signal about individual candidates. Wider existing tapes, count-calibrated temperatures, score-shape reliability and direct RR cannot substantiate a gain of .01. The next test must change what supports the likelihood or the admissible finalist observations.
+
+### Composition follow-up · Transporting the specialist oracle to uncovered decisions
+
+1. Treat the three new composition channels as a nested evidence set within the seven-reader archive. Measure its own oracle before transferring any success rate.
+2. Price missing support separately by how far down its formula the incumbent ranks the truth. Use matched horizon rates, then stress the unobserved outcomes where direct comparisons are scarce.
+3. Test whether observed complete-case selection changes the balance of error severity. A composition refit that scores more drawings may expose harder isomers and more false positives simultaneously.
+4. Use zero-transfer C3 and within-archive matched bounds to avoid borrowing board probability from the simulated absence labels.
+
+Choose the coverage and transport analysis. The existing kaggle-v8 line owns the actual refit. [Preregistration](../experiments/2026-11-28_ideate-system_composition-coverage-headroom.md)
+
+**Result.** The exact three composition channels rescue 85/153 covered K5 losses (.556), compared with .752 using all seven. Only 13 of 196 originally uncovered losses have complete scores at their required native formula horizon, with three observed wins. The monotone-depth half-odds scenario gives 38 added specialist wins and +.01575–.01675 gross board-weighted W1 RR after absence stress. Wide monotone scenarios give 23–57 wins and +.010–.025 gross. The upper endpoint is before imperfect selection, wrong first places and residual board transport. The current composition refit is the correct test. Three hits, running 64/83 vs 58.45 expected, Brier .134. [Coverage and transport](../experiments/2026-11-28_ideate-system_composition-coverage-headroom.md)
