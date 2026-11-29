@@ -315,3 +315,17 @@ visible CSV parity for each completed arm before submission.
 
 [Post-upload SHA-256 receipt](../../data/tmp/board_anatomy_20261129/remote-runtime-verified.json)
 · [Live head import receipt](../../data/tmp/board_anatomy_20261129/runtime-import-head-live.json)
+
+### Runtime limits after launch
+
+Both v1 visible jobs had started when the new runtime rule
+arrived. They require a full frozen parent replay to validate
+the exact issued order and import receipt. The already-issued
+Kaggle runtime limits remain server-side. The watcher logs
+status at least every five minutes and stops advancing a
+visible run that exceeds 5.325 hours since push, or a score
+that remains pending 6.75 hours after submission. Those
+windows are 1.5× the 3.55-hour visible observation and the
+4.5-hour scoring estimate. They bound local observation and
+submission decisions. Kaggle controls termination of the
+existing cloud jobs and of hidden scoring reruns.
