@@ -5662,3 +5662,11 @@ The completed external score tapes occupy 8.9 MiB of Parquet. The
 independent full-data scores when the owning line publishes them. It uses the
 locked W1 geometry and membership-matched averages of 75% counterpart subsets.
 [Transfer and replacement specification](experiments/2026-11-28_ideate-system_forward-ensemble-transfer.md)
+
+`data/tmp/ideate_system_20261128/forward-ensemble-v81/` (3.3 MiB) contains
+digest-bound `fwd_ens_ll` and `fwd_v4_stock_ll` with literal drawing
+coordinates and physical query scan bags for H1 K128, NP500 K128 and the two
+official NP500 K64 views. `external.json` binds the published files; the combined
+`manifest.json` also inventories seven v2 W1 lanes and candidate-acquisition
+work. `forward_ensemble_handoff.py` builds the exports. No sparse training tape
+was written for truth-conditioned archived W1 coverage. [Consumer](experiments/2026-11-28_ideate-system_forward-ensemble-v2-handoff.md)

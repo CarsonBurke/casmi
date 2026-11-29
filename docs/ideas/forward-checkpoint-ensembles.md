@@ -25,3 +25,9 @@ Failure locus: none
 The five-member pool gives competitive H1 +.00073 [−.04037,+.04187] and NP500 K128 +.02854 [+.01200,+.04512], while passing the official NP500 K64 permutation gates at .09736 MRR and .18945 rho. The four-member variant loses .01365 H1. No independent full-data member tapes were available for replacement. [Transfer result](../experiments/2026-11-28_ideate-system_forward-ensemble-transfer.md)
 
 Failure locus: none
+
+### 2026-11-28: Handoff to the v8.1 residual channel
+
+The five-member external feature tapes are signed on H1 and NP500, including official K64 SwapGuard controls. Only 8.98% of the valid v2 W1 Stage-2 shelf overlaps the old literal Forward study. Selection into that study depended on the truth formula, so it cannot provide a sparse feature. The full v2 W1 replay requires 16.87M candidate-acquisition terms across five passes. [Tape handoff](../experiments/2026-11-28_ideate-system_forward-ensemble-v2-handoff.md)
+
+Failure locus: data. A clean full-shelf score matrix must replace label-conditioned cache support before residual training.
