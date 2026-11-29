@@ -1023,3 +1023,67 @@ Perfect ordering of the observed draws would contribute only
 +.0029–.0040. The qualified spectrum-conditioned comparison is
 the next decision point.
 [Far loss attribution](../experiments/2026-11-28_ideate-reach_far-loss-attribution.md)
+
+## Frame closeout
+
+**Close admitted-neighbour editing as a board strategy.** Across the
+320,401 signed drawings, the six-edit frontier of 174 V5/MSG misses is
+3 verified near, 150 certified far and 21 unresolved. Even granting
+all 21 as near, .30 net reciprocal rank yields +.0071–.0095. The
+named biosynthetic grammar reaches one new z_np and zero W1 parent
+misses. The 20 W1 near misses remaining after clean V5 are 19 public-
+source and one NP-source query, with no Enveda-180 examples. The
+distance is on the as-drawn graph at a finite threshold. The estimates
+apply to this roster, and the W1 holdout simulates many omissions.
+[Complete frontier](../experiments/2026-11-28_ideate-reach_admitted-complete-frontier.md) ·
+[Named edits](../experiments/2026-11-28_ideate-reach_admitted-np-support.md) ·
+[W1 overlap](../experiments/2026-11-28_ideate-reach_clean-w1-near-overlap.md)
+
+**Close the tested proposal reuse and hard fragment routes.** Six
+archived K64 edit menus add five exact keys beyond V5/MSG. Their
+perfect-order board ceiling is +.0049–.0066. Complementary ions give
+11 truth and 13 rival witnesses with +.0036 [−.0236,+.0297] paired
+accuracy against foreign controls. Cross-query z_np spectra do
+carry structure in selected sources, with 26/32 shared half-cores
+versus 12/32 for mass controls. The same blind relation rule joins
+91 W1 timsTOF Enveda-180 parent misses, with median Morgan .143 and
+zero edges satisfying the tested Murcko or Morgan ≥.70 gate.
+The W1 gate measures different structural labels from the z_np
+half-core test. The visible competition file is a training-copy
+placeholder. Its 45.3% historical spectral-link rate is an acquisition
+check with no evidence of hidden chemical series. MassSpecGym is an
+eligible structure-only supplement, with 18 of 19 incremental clean
+z_np hits from GNPS and no validated transfer at that rate.
+[Edit-menu complement](../experiments/2026-11-28_ideate-reach_edit-portfolio-residual.md) ·
+[Complementary ions](../experiments/2026-11-28_ideate-reach_same-carrier-complement.md) ·
+[z_np network](../experiments/2026-11-28_ideate-reach_unknown-series-sharing.md) ·
+[W1 network transport](../experiments/2026-11-28_ideate-reach_network-transport.md) ·
+[Placeholder comparison](../experiments/2026-11-21_legacy_m1-how-related-are-the-query-sets.md)
+
+**Calibration.** I repeatedly overestimated conversion of geometric
+or spectral support into exact proposals. I underestimated the
+whole-roster proof yield, and the W1 relation screen found far more
+spectral links than forecast without a corresponding structure
+signal. The 36M NP prior reversed the measured-panel ordering on
+absolute z_np likelihood, while the truths lost ground against
+same-formula rivals. Native strict masks changed marginal sequence
+likelihood by .033 nats, about one-sixtieth of the minimum forecast.
+On the 109 far misses, the largest loss is 97 unsampled truths whose
+formula was present. The other losses are nine missing prompts and
+three exact draws omitted at K48. This supports prioritizing proposal
+supply and keeping probability forecasts tied to gated exact-key
+gains. The CPU runs provide calibration on diagnostics, with no
+previously unopened board read.
+[Far likelihood and rank](../experiments/2026-11-28_ideate-reach_far-prior-selectivity.md) ·
+[Masking](../experiments/2026-11-28_ideate-reach_masked-prior-support.md) ·
+[Loss attribution](../experiments/2026-11-28_ideate-reach_far-loss-attribution.md)
+
+**Park the graph-action prior.** The current native de novo treatment
+has P(+.02)=3% and awaits the matched plateau exact-reach read owned by
+np-denovo. The parked spec retains an unrestricted, formula-conserving
+graph construction path, a spectrum-conditioned bond policy, and a
+distinct key-level measure of sampled probability and reach. Reopen
+against matched raw/issued exact counts and fixed-key spectral controls.
+At .45 net RR the +.02 gate remains 34–46 complementary K48 keys.
+No GPU, fit or new board submission was dispatched by this line.
+[Parked graph-action prior](formula-conserving-graph-prior.md)
