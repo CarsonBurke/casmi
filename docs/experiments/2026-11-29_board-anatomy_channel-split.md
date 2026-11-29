@@ -2,8 +2,8 @@
 date: 2026-11-29
 line: board-anatomy
 arm: channel-split
-status: running
-result: W1 v2 hyp-only .23681 [.21886,.25373] on 1,952 issued queries, lane 0 .23417 [.19676,.27361]. Board forecast .075 [.025,.145]. Kaggle batch capacity defers the bounded probe.
+status: completed
+result: Public channel probe 59109045 scored .074 (preregistered forecast .075 [.025,.145]); complementary member credit .444 (85.7% of .518). W1 v2 hyp-only .23681 [.21886,.25373] on 1,952 issued queries.
 topics: board-probes, eval-protocol, kaggle-serving, metric-key
 ---
 
@@ -119,3 +119,19 @@ reserved for v8. Its score is pending.
 
 [Hosted mask parity](../../data/tmp/board_anatomy_20261129/channel-visible.json)
 · [Public submission receipt](../../data/tmp/board_anatomy_20261129/channel-submission.json)
+
+## 2026-11-29 · Public score received (`59109045`)
+
+Kaggle submission **59109045** completed with public score **.074**, matching the
+preregistered forecast of **.075 [.025, .145]** within .001.
+
+Combined with the completed v7-fix rank probes (`B = .518`, head `59099509 = .440`,
+tail `59101443 = .481`, implied top-25 reach `R = .789 [.701, .888]`):
+- **Nonmember hypothesis channel credit:** `.074` (14.3% of `.518`, squarely inside
+  the `.04–.12` two-channel regime).
+- **Complementary member channel credit:** `.518 − .074 = .444` (85.7% of `.518`),
+  subject to replay-drift sensitivity (399/400 identical visible heads).
+- **Strategic implication:** Both channels contribute materially, and the dominant
+  headroom remains within-top-25 ordering (`.271` MRR across 34.9% of queries at
+  ranks 2–25) plus cross-channel member-vs-hypothesis calibration (verified locally
+  by `v8-unify` Arm 2).
