@@ -228,7 +228,8 @@ class ReadShape:
 
 def _shape(costs):
     single = np.r_[costs.mol.max(0), costs.spec.max(0), costs.inst.max(0)]
-    caps = np.maximum(TILE_CAPS, single)
+    # Python ints: dynamo specializes them, but traces numpy scalars as symbolic sizes.
+    caps = np.maximum(TILE_CAPS, single).tolist()
     return ReadShape(RaggedShape.from_caps(dict(zip(COSTS, caps, strict=True)), 256, 256, N_PEAK_FEATURES))
 
 
