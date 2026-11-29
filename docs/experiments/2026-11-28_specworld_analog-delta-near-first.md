@@ -165,3 +165,101 @@ reached 17.83 s, graph resolution 21.31 s, projection finished at
 peak anon. Sequential runs can differ in cache state and contention.
 The end-to-end budget has yet to be established on the fully staged
 folds.
+
+### 2026-11-28 — Staging performance gate
+
+The lead set a 30× staging-speed gate before the full fit. Profile the
+same 256 signed width-64 owners, with separately timed fingerprint
+search and a call profile for Python, donor-reference reads, graph
+projection and writes. Use four slots, 6 GiB host and a 150 s admitted
+cap based on the measured 54.75 s scope and profiling overhead. The
+useful work is one retrieval per distinct candidate/condition/veto and
+one projection per supported donor pair. The profile writes no fit
+input. Require full-fold phase timings before a fit submission.
+
+Compare the frozen baseline's tile digests with a candidate path that
+sorts and deduplicates integer donor requests, batches graph projection
+per tile, and compiles the donor-fragment mass-window selection. Start
+both on the same timed set and CPU grant. Retain the registered fragment
+window, tie order and every family, exact-owner and acquisition veto.
+The candidate profile declares four slots, 6 GiB host and a 120 s cap.
+
+Arm B's CPU case job 29611 finished. Seal the rewritten W1 and nearest-63
+cases separately from training geometry. The minimum is the case join,
+the native graph ordinal check and four filtered origin scans. Forecast
+10–35 CPU-s and 2–3 GiB peak anon. Declare one slot, 4 GiB host and a 75 s
+admitted cap. This is an identity check and publishes no fit tiles.
+
+The frozen cProfile read spent 17.95 s by direct timer in 58 neighbour
+dispatches for 14,960 requests. Donor reference calls were the largest
+Python-facing cost (47.73 s cumulative). Atom-order checks and Python
+mass-window selection contributed 18.01 and 17.20 s within that total.
+The optimized path also batches atom-order checks and keeps bounded
+reference caches across fold blocks. These times include concurrent host
+load and the profiler.
+
+Profile the exact CUDA top-k kernel on the same retrieval lanes. The
+comparison checks owner ordinals, physical scans and host-precision
+similarities against the CPU index on every request. The minimum work is
+one candidate/acquisition-bank pass and four selected donor results per
+request. Budget 10–90 CPU-s for stock setup and both reads, a 60 MiB bank
+plus bounded temporary top-k ranks and CUDA context, 6 GiB host, two CPUs,
+1.5 GiB VRAM and a 120 s cap. Exit before graph projection or training.
+
+Frozen baseline job 29612 took 91.12 s scoped under cProfile, including
+85.67 s inside the 256-owner projection. The run reached 22.54 s after
+retrieval and 31.23 s after graph resolution. Its eight tile digests
+are in the job log. Prototype 29614 compares the CPU changes against
+those digests. Prototype 29628 checks CUDA retrieval parity. The CUDA
+kernel compiled offline for sm120. Device parity and wall time await
+admission. Nearest-63 case import 29618 is also queued. No full-fold
+staging or fit has been submitted under the 30× gate.
+
+### 2026-11-28 — One-time staging on the confirmed pool
+
+The lead removed the 30× launch gate for this fixed pool. Split each
+signed fold into two disjoint owner ranges. The geometry cache is keyed
+by producer pool SHA-256, the full validation-role SHA-256, width 64 and
+32 owners per tile. Each shard binds its exact candidate tape, owner
+range and projection source, and commits recoverable 1,024-owner blocks.
+The compact tape independently verifies the signed partition and records
+the sum of phase times and each admitted attempt time by fold.
+
+The 256-owner profile used 70.24 CPU-s at 64 width. At 30,000 owners per
+shard, about 8,230 CPU-s is the old-path forecast. Expect the new compiled
+path to reduce it. Two slots give an ideal 4,115 s old-path lower wall
+bound at that dose, before file/cache and host contention. Use two slots,
+6 GiB host and an 11,000 s wall cap per shard, with one recoverable retry.
+Resident profile evidence is 2.82 GiB anon and 5.71 GiB including file
+cache. The eight shards share the normal MLQ controller.
+
+Compact assembly reads every signed dense tile once and writes one
+contiguous tape. At 234,246 fit owners the dense input is about 74 GiB;
+forecast 2–8 minutes of packing and digest I/O, with 4 GiB host, two CPU
+slots and a 900 s cap. The nearest-63 geometry runs beside the shards,
+with one slot, 4 GiB host and a 180 s cap from the representative profile.
+
+Queue the all-fold fit behind compact assembly and the nearest-63 seal.
+Epoch one reports W1 against Forward-v4 on the identical signed rows;
+the fit continues to its registered reserve plateau. Forecast 15–90 s per
+epoch from contiguous compact tape bandwidth and the measured quarter
+updates. Use 5 GiB host, two CPUs, 3 GiB VRAM and a 4,500 s cap for at
+most 40 epochs, including startup and the first W1 read. Held replay
+follows plateau. Use two CPUs, 5 GiB host, 4 GiB VRAM and the existing
+160 s cap. Report observed epoch duration, warm GPU busy, steps, tokens
+and held-loss slope with the W1 result.
+
+Shard jobs are 29642–29649. Compact assembly 29652 depends on all eight.
+Case job 29618 timed out after 74.65 s elapsed with 2.47 CPU-s and
+71.71 s of CPU wait. Replacement 29653 uses the same signed case digest,
+two slots and a 240 s cap. Nearest-63 geometry job 29654 follows with two
+slots and a 240 s cap. The all-fold fit is 29655 and the held replay
+is 29656. Admission remains priority 2 for the entire chain.
+
+The optimized CPU comparison 29614 matched all eight baseline tile
+digests for the 14,960 drawing-acquisitions. It reached retrieval at
+20.34 s and graph resolution at 26.01 s. The instrumented projection
+took 100.64 s, and the full scoped read took 105.03 s and 82.03 CPU-s
+with 2.35 GiB peak anon. The instrumented baseline used 82.38 CPU-s.
+This validates output parity for the sampled tiles. It does not
+establish an end-to-end speedup under the shared host load.

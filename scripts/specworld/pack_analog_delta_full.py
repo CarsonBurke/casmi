@@ -23,11 +23,13 @@ COUNTS = ("owners", "live_candidates", "live_donors", "live_peaks", "live_births
 
 
 def fold_inventory(parts):
-    if len(parts) != 4 or [part["fold"] for part in parts] != list(range(4)):
+    if sorted({part["fold"] for part in parts}) != list(range(4)):
         raise ValueError("the compact tape requires all four signed folds")
     fitted, withheld = set(), set()
+    offsets = [0] * 4
     for part in parts:
-        if (part["format"] != FULL_NEAR_FORMAT or part["first"] != 0 or not part["near_roster"]
+        fold, first, stop = part["fold"], part["first"], part["stop"]
+        if (part["format"] != FULL_NEAR_FORMAT or first != offsets[fold] or stop <= first or not part["near_roster"]
                 or part["shape"] != parts[0]["shape"] or part["fit"] != parts[0]["fit"]
                 or part["near_validation"] != parts[0]["near_validation"]
                 or part["forbidden_components"] != parts[0]["forbidden_components"]
@@ -35,7 +37,7 @@ def fold_inventory(parts):
                 or set(part["pools"]) != {"catalogue", "writer", "edits"}):
             raise ValueError("fold geometry disagrees on its fitted role, shape, roster or held veto")
         owners, omitted = set(part["owners"]), set(part["withheld"])
-        if len(owners | omitted) != part["stop"] or len(owners) + len(omitted) != part["stop"]:
+        if len(owners | omitted) != stop - first or len(owners) + len(omitted) != stop - first:
             raise ValueError("each route must account for every owner exactly once")
         if owners & omitted or (owners | omitted) & (fitted | withheld):
             raise ValueError("owner isolation differs from the signed family/copy routes")
@@ -43,6 +45,7 @@ def fold_inventory(parts):
             raise ValueError("the fold owner or holdout inventory contains duplicates")
         fitted.update(owners)
         withheld.update(omitted)
+        offsets[fold] = stop
     if len(fitted | withheld) != V4_EPOCH_OWNERS:
         raise ValueError("the four routed inventories must account for every signed V4 owner")
     return sorted(fitted), sorted(withheld)
@@ -50,7 +53,9 @@ def fold_inventory(parts):
 
 def build(folds, out):
     inputs = Inputs()
-    parts = [read(inputs.bind(root / "manifest.json")) for root in folds]
+    ordered = [(read(inputs.bind(root / "manifest.json")), root) for root in folds]
+    ordered.sort(key=lambda entry: (entry[0]["fold"], entry[0]["first"]))
+    parts = [part for part, _ in ordered]
     fitted, withheld = fold_inventory(parts)
     routes = ROOT / "family-routes"
     proof = read(inputs.bind(routes / "manifest.json", ROUTE))
@@ -58,16 +63,24 @@ def build(folds, out):
                              columns=["qid", "fold", "component_key"])
               .with_columns(component=pl.col("component_key").rank("dense").cast(pl.Int32)))
     source_owners = dict.fromkeys(("catalogue", "writer", "edits"), 0)
+    fold_stages = {fold: {"fold": fold, "owners": 0, "phases": {}, "shards": []} for fold in range(4)}
     for part in parts:
-        signed = owners.filter(pl.col("fold") == part["fold"])
+        signed = owners.filter(pl.col("fold") == part["fold"]).sort("qid").slice(
+            part["first"], part["stop"] - part["first"],
+        )
         excluded = signed.filter(pl.col("component").is_in(part["forbidden_components"]))
         if set(part["withheld"]) != set(excluded["qid"]) or set(part["owners"]) != set(signed["qid"]) - set(excluded["qid"]):
             raise ValueError("fit and validation owners differ from the signed route and component veto")
         for name in source_owners:
             source_owners[name] += part["near_source_owners"][name]
+        stage = fold_stages[part["fold"]]
+        stage["owners"] += len(part["owners"])
+        stage["shards"].append({"first": part["first"], "stop": part["stop"], "attempt": part["prepare_attempt_wall_s"]})
+        for name, seconds in part["staging_wall_s"].items():
+            stage["phases"][name] = stage["phases"].get(name, 0.) + seconds
     if not all(source_owners.values()):
         raise ValueError("full near-first fitting requires admitted negatives from all three sources")
-    files = [(root, item) for root, part in zip(folds, parts, strict=True) for item in part["files"]]
+    files = [(root, item) for part, root in ordered for item in part["files"]]
     shape = AnalogBatch(**parts[0]["shape"])
     compact = CompactAnalogBatch(shape, max(item["live_donors"] for _, item in files))
     _, dense_bytes = shape.layout()
@@ -97,13 +110,14 @@ def build(folds, out):
             "shape": parts[0]["shape"], "lane_capacity": compact.capacity, "tiles": receipt.file_digest(path),
             "near_roster": [part["near_roster"] for part in parts], "near_validation": parts[0]["near_validation"],
             "forbidden_components": parts[0]["forbidden_components"], "near_source_owners": source_owners,
+            "fold_stage_wall_s": list(fold_stages.values()),
             "withheld_swap_recipients": sum(part["withheld_swap_recipients"] for part in parts), "inputs": inputs.digests}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
-    parser.add_argument("folds", type=Path, nargs=4)
+    parser.add_argument("folds", type=Path, nargs="+")
     args = parser.parse_args()
     out = check_unsealed(args.out)
     if out.exists():

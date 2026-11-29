@@ -1,0 +1,95 @@
+"""Exact acquisition-conditioned fingerprint retrieval on a CUDA-resident V4 bank."""
+
+from __future__ import annotations
+
+import numpy as np
+import torch
+import triton
+import triton.language as tl
+
+from casmi.specworld.analog_neighbors import NeighbourIndex
+
+
+@triton.jit
+def _tile_topk(bank, counts, components, folds, eligible, candidate, query_counts, blocked, held, exact,
+               output, n_donors, n_slots, minimum, WORDS: tl.constexpr, BLOCK: tl.constexpr, K: tl.constexpr):
+    query = tl.program_id(0)
+    tile = tl.program_id(1)
+    position = tile * BLOCK + tl.arange(0, BLOCK)
+    donor = tl.load(eligible + position, position < n_donors, other=0)
+    n = tl.load(counts + donor)
+    q = tl.load(query_counts + query)
+    authorized = ((position < n_donors) & (q > 0) & (donor != tl.load(exact + query))
+                  & (tl.load(components + donor) != tl.load(blocked + query))
+                  & (tl.load(folds + donor) != tl.load(held + query))
+                  & (tl.minimum(n, q) >= minimum * tl.maximum(n, q)))
+    word = tl.arange(0, WORDS)
+    fingerprint = tl.load(candidate + query * WORDS + word)
+    donor_words = tl.load(bank + donor[:, None] * WORDS + word[None, :], authorized[:, None], other=0)
+    intersect_count = tl.inline_asm_elementwise(
+        "popc.b64 $0, $1;", constraints="=r,l", args=[fingerprint[None, :] & donor_words],
+        dtype=tl.int32, is_pure=True, pack=1,
+    )
+    common = tl.sum(intersect_count, 1)
+    similarity = tl.div_rn(common.to(tl.float32), tl.maximum(n + q - common, 1).to(tl.float32))
+    # With at most 2,048 bits, distinct intersection/union fractions
+    # are separated by > 2^-22. Float32 preserves their order and ties.
+    rank = (similarity.to(tl.int32, bitcast=True).to(tl.int64) << 32) | (0x7FFF_FFFF - donor).to(tl.int64)
+    rank = tl.where(authorized & (similarity >= minimum), rank, 0)
+    for i in tl.static_range(K):
+        best = tl.max(rank, 0)
+        tl.store(output + query * n_slots + tile * K + i, best)
+        rank = tl.where(rank == best, 0, rank)
+
+
+class CudaNeighbourIndex:
+    """Run exact candidate-side retrieval in bounded chunks, with host-precision winning scores."""
+
+    def __init__(self, index: NeighbourIndex, device):
+        if index.fingerprint.ndim != 2 or index.fingerprint.shape[1] != 32:
+            raise ValueError("the CUDA index expects the shared 2,048-bit V4 fingerprints")
+        self.index = index
+        self.device = torch.device(device)
+        self.bank = torch.from_numpy(np.array(index.fingerprint.view(np.int64), copy=True)).to(self.device)
+        self.counts = self._tensor(index.bit_count)
+        self.components = self._tensor(index.component)
+        self.folds = self._tensor(index.fold)
+
+    def _tensor(self, values):
+        return torch.from_numpy(np.asarray(values, dtype=np.int32)).to(self.device)
+
+    def query(self, candidates, scans, blocked_component, held_fold, exact_owner, *, k, minimum):
+        if k != 4 or minimum != .5:
+            return self.index.query(candidates, scans, blocked_component, held_fold, exact_owner, k=k, minimum=minimum)
+        eligible = np.flatnonzero(scans >= 0)
+        owners = np.full((len(candidates), k), -1, np.int32)
+        physical = np.full_like(owners, -1)
+        scores = np.zeros(owners.shape, np.float64)
+        if not len(candidates) or not len(eligible):
+            return owners, physical, scores
+        active = self._tensor(eligible)
+        query_count = np.bitwise_count(candidates).sum(-1, dtype=np.int32)
+        block = 256
+        n_tiles = triton.cdiv(len(eligible), block)
+        slots = n_tiles * k
+        for start in range(0, len(candidates), 256):
+            stop = min(start + 256, len(candidates))
+            part = slice(start, stop)
+            fingers = torch.from_numpy(np.ascontiguousarray(candidates[part].view(np.int64))).to(self.device)
+            out = torch.empty((len(fingers), slots), dtype=torch.int64, device=self.device)
+            _tile_topk[(len(fingers), n_tiles)](
+                self.bank, self.counts, self.components, self.folds, active, fingers, self._tensor(query_count[part]),
+                self._tensor(blocked_component[part]), self._tensor(held_fold[part]), self._tensor(exact_owner[part]),
+                out, len(eligible), slots, minimum, WORDS=32, BLOCK=block, K=k, num_warps=8,
+            )
+            best = out.topk(k, sorted=True).values.cpu().numpy()
+            alive = best > 0
+            chosen = (0x7FFF_FFFF - (best & 0xFFFF_FFFF)).astype(np.int32)
+            lane, rank = np.nonzero(alive)
+            ids = chosen[lane, rank]
+            query = start + lane
+            owners[query, rank] = ids
+            physical[query, rank] = scans[ids]
+            common = np.bitwise_count(candidates[query] & self.index.fingerprint[ids]).sum(-1, dtype=np.int32)
+            scores[query, rank] = common / (query_count[query] + self.index.bit_count[ids] - common)
+        return owners, physical, scores

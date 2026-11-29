@@ -6,10 +6,12 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 import numpy as np
+from numba import njit
 
-from casmi.analog_ctx.alignment import FragmentIndex, H_MASS
+from casmi.analog_ctx.alignment import H_MASS, FragmentIndex
 from casmi.analogs import _clean
-from casmi.chem import parse_adduct
+from casmi.chem import ELECTRON, parse_adduct
+from casmi.fingerprint_bits import _popcount
 from scripts.modifinder_align.peaks import exact_mass
 
 PEAKS = 24
@@ -85,29 +87,72 @@ def reference_peaks(ref: Acquisition, index: FragmentIndex, natoms: int) -> Dono
         raise ValueError("fragment alternatives require a measured single-carrier reference")
     same_polarity_proton = parse_adduct("[M+H]+" if ref.polarity > 0 else "[M-H]-")
     carriers = (ion,) if ion == same_polarity_proton else (ion, same_polarity_proton)
+    return DonorPeaks(*_reference_peaks(ref.mz, ref.weight, ion.charge, np.array([c.delta_mass for c in carriers]),
+                                       natoms, index.masses, index.order, index.by_mass, index.offsets,
+                                       index.frag_order, index.low, index.high))
+
+
+@njit(cache=True, nogil=True)
+def _reference_peaks(observed, intensities, charge, carriers, natoms, masses, order, by_mass, offsets, fragments,
+                     low_words, high_words):
+    """Scan the signed mass windows and keep eight distinct native masks per peak."""
     mz = np.zeros(PEAKS, np.float64)
     weight = np.zeros(PEAKS, np.float32)
     low = np.zeros((PEAKS, ALTERNATIVES), np.uint64)
     high = np.zeros_like(low)
+    error = np.empty(ALTERNATIVES, np.float64)
     length = 0
-    for p in np.argsort(-ref.weight, kind="stable"):
-        mass = float(ref.mz[p])
+    for p in np.argsort(-intensities, kind="mergesort"):
+        mass = observed[p]
         if mass < 45.:
             continue
-        best = {}
-        for i, carrier in enumerate(carriers):
-            for error, lo, hi in fragments_for_peak(index, carrier.neutral_mass(mass), natoms):
-                best[lo, hi] = min(error + .003 * i, best.get((lo, hi), np.inf))
-        if not best:
+        size = 0
+        for i, carrier_mass in enumerate(carriers):
+            neutral = mass + charge * ELECTRON - carrier_mass
+            for hshift in (0, -1, 1, -2, 2):
+                expected = neutral + hshift * H_MASS
+                first = np.searchsorted(by_mass, expected - FRAGMENT_WINDOW)
+                stop = np.searchsorted(by_mass, expected + FRAGMENT_WINDOW, side="right")
+                for position in range(first, stop):
+                    formula = order[position]
+                    distance = abs(masses[formula] - expected) + PENALTY_H * abs(hshift) + .003 * i
+                    if size == ALTERNATIVES and distance > error[size - 1]:
+                        continue
+                    for offset in range(offsets[formula], offsets[formula + 1]):
+                        fragment = fragments[offset]
+                        lo, hi = low_words[fragment], high_words[fragment]
+                        count = _popcount(lo) + _popcount(hi)
+                        if not 0 < count < natoms:
+                            continue
+                        if natoms < 64 and (hi or lo >> np.uint64(natoms)):
+                            continue
+                        if 64 <= natoms < 128 and hi >> np.uint64(natoms - 64):
+                            continue
+                        duplicate = -1
+                        for k in range(size):
+                            if lo == low[length, k] and hi == high[length, k]:
+                                duplicate = k
+                                break
+                        if duplicate >= 0 and distance >= error[duplicate]:
+                            continue
+                        end = duplicate if duplicate >= 0 else min(size, ALTERNATIVES - 1)
+                        if (duplicate < 0 and size == ALTERNATIVES
+                                and (distance, lo, hi) >= (error[end], low[length, end], high[length, end])):
+                            continue
+                        while end > 0 and ((distance, lo, hi) < (error[end - 1], low[length, end - 1], high[length, end - 1])):
+                            error[end] = error[end - 1]
+                            low[length, end], high[length, end] = low[length, end - 1], high[length, end - 1]
+                            end -= 1
+                        error[end], low[length, end], high[length, end] = distance, lo, hi
+                        if duplicate < 0:
+                            size = min(size + 1, ALTERNATIVES)
+        if not size:
             continue
-        selected = sorted((error, *k) for k, error in best.items())[:ALTERNATIVES]
-        mz[length], weight[length] = mass, ref.weight[p]
-        for j, (_, lo, hi) in enumerate(selected):
-            low[length, j], high[length, j] = lo, hi
+        mz[length], weight[length] = mass, intensities[p]
         length += 1
         if length == PEAKS:
             break
-    return DonorPeaks(mz, weight, low, high, length)
+    return mz, weight, low, high, length
 
 
 def soft_observed(query: Acquisition, mz: np.ndarray) -> np.ndarray:

@@ -1,11 +1,12 @@
 import itertools
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
 import pytest
 from rdkit import Chem
 
-from casmi.structure.graph import _columns, drawn_graph
+from casmi.structure.graph import _columns, clipped, drawn_graph
 from scripts.diffspec_align.geometry import GraphStore, _project, _random_fragment
 
 
@@ -25,6 +26,16 @@ class ExampleCache:
 
     def found(self, keys):
         return self.table.filter(pl.col("smiles").is_in(keys.implode()))
+
+
+def test_batch_donor_order_rejects_different_drawings_and_preserves_clipped_features():
+    source = GraphStore(ExampleCache(["[NH3+]CCO", "OCC[NH3+]", "CC"]))
+    cached = source.columns
+    native = SimpleNamespace(atom_feat=clipped(cached["atom"]), atom_off=cached["atom_off"],
+                             bonds=cached["bond"], bond_feat=cached["bond_feat"], bond_off=cached["bond_off"])
+    rows = np.array([0, 1, 0, 2, -1], np.int64)
+    draws = np.array([0, 1, 1, 0, 2], np.int64)
+    np.testing.assert_array_equal(source.donor_orders(rows, native, draws), [True, True, False, False, False])
 
 
 @pytest.mark.slow(reason="includes the first compilation of the packed graph and fragment kernels")

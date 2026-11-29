@@ -21,6 +21,7 @@ def _nearest(candidates, bank, bank_bits, order, sorted_bits, donor_scan, compon
         if query_bits == 0:
             continue
         cutoff = minimum
+        prune = np.nextafter(cutoff, -np.inf)
         # The popcount ratio is an upper bound on the Jaccard intersection.
         # Round outwards before exact checking to retain threshold ties.
         left = np.searchsorted(sorted_bits, int(np.floor(minimum * query_bits)))
@@ -30,7 +31,7 @@ def _nearest(candidates, bank, bank_bits, order, sorted_bits, donor_scan, compon
             if (donor == exact_owner[row] or component[donor] == blocked[row] or fold[donor] == held_fold[row]):
                 continue
             n = bank_bits[donor]
-            if min(query_bits, n) < cutoff * max(query_bits, n):
+            if min(query_bits, n) < prune * max(query_bits, n):
                 continue
             intersect = np.uint64(0)
             for word in range(bank.shape[1]):
@@ -55,6 +56,7 @@ def _nearest(candidates, bank, bank_bits, order, sorted_bits, donor_scan, compon
             scans[row, slot] = donor_scan[donor]
             if owners[row, -1] >= 0:
                 cutoff = scores[row, -1]
+                prune = np.nextafter(cutoff, -np.inf)
     return owners, scans, scores
 
 

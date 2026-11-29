@@ -77,6 +77,17 @@ def test_fingerprint_bound_keeps_threshold_ties_and_stable_owner_order():
     np.testing.assert_array_equal(owners, [[0]])
     np.testing.assert_allclose(scores, [[.5]])
 
+    # Four smaller donors fill the heap before the equal-scoring donor 0.
+    # Multiplying the dynamic bound rounds (9/14) * 42 above 27.
+    saturated = (1 << 42) - 1
+    measured = ((1 << 18) - 1) | (1 << 42)
+    fingerprints = np.array([[saturated], *([[measured]] * 4)], np.uint64)
+    index = NeighbourIndex(fingerprints, np.array([42, 19, 19, 19, 19]), np.arange(5), np.zeros(5))
+    owners, _, scores = index.query(np.array([[(1 << 27) - 1]], np.uint64), np.arange(5),
+                                    np.array([-1]), np.array([-1]), np.array([-1]), k=4, minimum=.5)
+    np.testing.assert_array_equal(owners, [[0, 1, 2, 3]])
+    np.testing.assert_array_equal(scores, np.full((1, 4), 9 / 14))
+
 
 def test_edit_transport_is_query_paired_and_abstains_without_donors():
     model = AnalogDeltaReader(edit_channels=1, condition_channels=1, width=8)
@@ -178,6 +189,11 @@ def test_full_tape_counts_fitted_and_withheld_owners_once(monkeypatch):
     fitted, withheld = pack.fold_inventory(parts)
     assert fitted == [0, 2, 3, 4, 5, 6, 7]
     assert withheld == [1]
+    first = parts[0] | {"stop": 1, "withheld": []}
+    second = parts[0] | {"first": 1, "owners": []}
+    assert pack.fold_inventory([first, second, *parts[1:]]) == (fitted, withheld)
+    with pytest.raises(ValueError, match="fold geometry disagrees"):
+        pack.fold_inventory([first, second | {"first": 0}, *parts[1:]])
     spec = {"owners": fitted, "counts": {"live_peaks": 12, "live_births": 3, "live_candidates": 17}}
     report = dose_report(spec, 3, 4, [2., 1.5, 1.])
     assert report["optimizer_steps"] == 12 and report["owner_visits"] == 21 and report["tokens_seen"] == 45
