@@ -45,3 +45,14 @@ acquisition. The W1 and H1 same-formula pairs have no support
 for this specific topology. [Assay](../experiments/2026-11-28_ideate-chem_steroid-regiochemistry.md)
 
 Failure locus: data
+
+### 2026-11-28: ordered glyco/acyl exits with equal final loss
+
+Fixing the final product offset leaves nine eligible W1 native
+losses and +.00675 weighted RR at perfect conversion, with no
+observed truth votes. One H1 owner supplies a true nested acyl
+witness and already leads the evaluated physical Forward-v4
+margin. NP500 gives zero truth and two rival votes on six native
+losses. [Assay](../experiments/2026-11-28_ideate-chem_glyco-acyl-ladders.md)
+
+Failure locus: inputs

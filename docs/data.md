@@ -56,6 +56,13 @@ The steroid screen adds `steroid.py`, `steroid.log` and
 existing graph and acquisition stores and cached standard
 drawings. [Steroid screen](experiments/2026-11-28_ideate-chem_steroid-regiochemistry.md)
 
+The glyco/acyl pass adds `loss_ladders.py`, `ladder_summary.py`,
+`ladder-pairs.parquet` (127 different graph profiles) and
+`ladder-summary.log`. The rows compare graph-addressed cumulative
+losses with final-only support and fixed alternative acquisitions,
+using the existing drawing cache and signed pair ledger.
+[Ordered-loss assay](experiments/2026-11-28_ideate-chem_glyco-acyl-ladders.md)
+
 ## Wide-slate serving qualification
 
 `data/tmp/kaggle_v8_20261128/runtime/` holds the keyed fixed-slate H1
