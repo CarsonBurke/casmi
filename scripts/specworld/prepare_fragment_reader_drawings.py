@@ -18,7 +18,7 @@ from casmi.e2s.kpack import PackedStore, append_records, pack_store
 from casmi.molstore import MAX_FRAGMENTS, MolStore, _columns, mol_cache
 from casmi.specworld.data import check_unsealed
 from casmi.structure.graph import clipped, graph_cache
-from scripts.specworld.fragment_reader_roster import POOLS, open_fold
+from scripts.specworld.fragment_reader_roster import POOLS, open_fold, open_near_first
 from scripts.specworld.lattice_batches import ordered_map
 from scripts.specworld.pack_fragment_reader_overflow import (
     FORMAT as OVERFLOW_FORMAT,
@@ -35,6 +35,7 @@ from scripts.specworld.physics_data import open_signed_fit
 
 FORMAT = "casmi-specreader-frag-quarter-drawings-v1"
 FULL_FORMAT = "casmi-specreader-frag-v4-drawings-v1"
+NEAR_FORMAT = "casmi-specreader-frag-near-first-drawings-v1"
 DEFAULT_OVERFLOW = Path("data/tmp/specreader_frag_20261128/fold0-overflow")
 QUARTER_BANK = Path("data/tmp/specreader_frag_quarter_20261128/drawings")
 PROPOSAL_REPAIRS = "proposal-repairs.parquet"
@@ -57,6 +58,7 @@ class PreparedDrawings:
     offsets: np.ndarray
     proposal_rows: np.ndarray
     flags: np.ndarray
+    proposal_ranks: np.ndarray | None
     proposal_keys: np.ndarray
     proposal_positions: np.ndarray
     binding: dict
@@ -187,10 +189,11 @@ def exact_proposal_repairs(path: Path, names: pl.Series, stores: list[MolStore],
 
 
 def build(out: Path, roster_path: Path, overflow_path: Path, per_source: tuple[int, int, int], *,
-          fold: int = 0, reuse: tuple[Path, ...] = ()) -> dict:
+          fold: int = 0, reuse: tuple[Path, ...] = (), near_first: tuple[int, int] | None = None) -> dict:
     """Pack one fold's truths and admitted proposals with exact three-cut geometry.
 
-    Proposal drawings already repaired in a sealed `reuse` bank are copied, not re-enumerated.
+    Proposal drawings already repaired in a sealed `reuse` bank are copied, not re-enumerated. `near_first`
+    (depth, validation depth) takes Arm B's near-first rivals instead of the bounded per-source challengers.
     """
     workers = min(8, grant())
     signed = open_signed_fit(read_peak_features=False)
@@ -208,8 +211,14 @@ def build(out: Path, roster_path: Path, overflow_path: Path, per_source: tuple[i
     for i in np.flatnonzero(native.status[truth_native]):
         truth_ref[i] = 1, truth_bridge[int(truth_native[i])]
 
-    selected = choose_proposals(roster.negatives, per_source)
-    roster_binding, offered = roster.binding, len(roster.negatives)
+    if near_first is None:
+        selected = choose_proposals(roster.negatives, per_source)
+        roster_binding, offered, near_binding = roster.binding, len(roster.negatives), None
+    else:
+        selected, near_binding = open_near_first(Path("data"), fold, *near_first)
+        if not np.array_equal(selected["qid"].unique().sort().to_numpy(), qids):
+            raise ValueError("near-first rivals do not cover exactly the signed fold owners")
+        roster_binding, offered = roster.binding, int(selected.height)
     del roster
     names = selected["smiles"].unique().sort()
     matched, native_binding = native_drawings(native, names)
@@ -237,7 +246,8 @@ def build(out: Path, roster_path: Path, overflow_path: Path, per_source: tuple[i
             candidates[i] = 1, replacement
             status[i] = 0
 
-    data = selected.select("qid", "source_flags", "metric_key", "position", "smiles")
+    data = selected.select("qid", "source_flags", "metric_key", "position", "smiles",
+                           *(["rank"] if near_first is not None else []))
     lookup = names.to_frame().with_row_index("drawing")
     data = data.join(lookup, on="smiles", how="left", validate="m:1", maintain_order="left")
     reused = []
@@ -291,10 +301,12 @@ def build(out: Path, roster_path: Path, overflow_path: Path, per_source: tuple[i
         "flags": data["source_flags"].to_numpy(), "proposal_keys": data["metric_key"].to_numpy(),
         "proposal_positions": data["position"].to_numpy(),
     }
+    if near_first is not None:
+        table["proposal_ranks"] = data["rank"].to_numpy()
     outputs = {}
     for name, array in table.items():
         dest = out / f"{name}.npy"
-        np.save(dest, np.asarray(array, dtype=ARRAYS[name]), allow_pickle=False)
+        np.save(dest, np.asarray(array, dtype=ARRAYS.get(name, np.int16)), allow_pickle=False)
         outputs[dest.name] = receipt.file_digest(dest)
     # Release every exact proposal repair, reused or new, so a later fold copies it.
     exact = (candidates[:, 0] >= 3) | np.isin(np.arange(len(names)), repaired)
@@ -304,7 +316,8 @@ def build(out: Path, roster_path: Path, overflow_path: Path, per_source: tuple[i
     outputs[PROPOSAL_REPAIRS] = receipt.file_digest(out / PROPOSAL_REPAIRS)
     flags = table["flags"]
     return {
-        "format": FORMAT if fold == 0 and not reuse else FULL_FORMAT, "fold": fold, "reused_repairs": reused, "owners": len(owners), "offered": offered, "proposals": len(data),
+        "format": NEAR_FORMAT if near_first is not None else FORMAT if fold == 0 and not reuse else FULL_FORMAT,
+        "near_first": near_binding, "fold": fold, "reused_repairs": reused, "owners": len(owners), "offered": offered, "proposals": len(data),
         "drawings": len(store), "unrepaired": 0, "right_acquisitions": int(signed.members.filter(
             pl.col("mol_id").is_in(owners["qid"].implode()),
         ).select(pl.col("spectra").list.len().sum()).item()),
@@ -325,7 +338,7 @@ def open_drawings(directory: Path, *, fold: int | None = None) -> PreparedDrawin
     """Open the sealed array view used by the live native loader."""
     path = check_unsealed(directory / "manifest.json")
     info = json.loads(path.read_text())
-    if (info["format"] not in (FORMAT, FULL_FORMAT) or info["format"] == FORMAT and info["fold"] != 0
+    if (info["format"] not in (FORMAT, FULL_FORMAT, NEAR_FORMAT) or info["format"] == FORMAT and info["fold"] != 0
             or info["fold"] not in range(4) or fold is not None and info["fold"] != fold):
         raise ValueError("invalid fragment reader training drawings")
     packed = check_unsealed(directory / "packed")
@@ -341,6 +354,11 @@ def open_drawings(directory: Path, *, fold: int | None = None) -> PreparedDrawin
         arrays[name].flags.writeable = False
         if arrays[name].dtype != np.dtype(dtype) or arrays[name].ndim != 1:
             raise ValueError(f"invalid drawing roster column: {name}")
+    ranks = None
+    if info["format"] == NEAR_FORMAT:
+        ranks = np.load(require_digest(check_unsealed(directory / "proposal_ranks.npy"),
+                                       info["outputs"]["proposal_ranks.npy"]), allow_pickle=False)
+        ranks.flags.writeable = False
     owners, rivals = info["owners"], info["proposals"]
     offsets, qids = arrays["offsets"], arrays["qids"]
     store = PackedStore(packed)
@@ -349,11 +367,12 @@ def open_drawings(directory: Path, *, fold: int | None = None) -> PreparedDrawin
             or len(offsets) != owners + 1 or offsets[0] != 0 or offsets[-1] != rivals
             or (np.diff(offsets) <= 0).any() or not np.all((arrays["flags"] > 0) & (arrays["flags"] <= 7))
             or any(len(arrays[name]) != rivals for name in ("flags", "proposal_keys", "proposal_positions"))
+            or ranks is not None and (len(ranks) != rivals or ranks.dtype != np.int16 or (ranks < 0).any())
             or len(arrays["truth_rows"]) != owners or len(arrays["proposal_rows"]) != rivals
             or any((arrays[name] < 0).any() or (arrays[name] >= len(store)).any()
                    for name in ("truth_rows", "proposal_rows"))):
         raise ValueError("sealed drawing rows do not describe the fold proposal ranges")
-    return PreparedDrawings(store=store, binding=receipt.file_digest(path), **arrays)
+    return PreparedDrawings(store=store, binding=receipt.file_digest(path), proposal_ranks=ranks, **arrays)
 
 
 def main() -> None:
@@ -366,6 +385,8 @@ def main() -> None:
     parser.add_argument("--reuse", type=Path, nargs="*", default=None,
                         help="sealed banks whose exact proposal repairs are copied (default: the quarter bank)")
     parser.add_argument("--per-source", type=int, nargs=3, default=(4, 4, 3), metavar=("CATALOGUE", "WRITER", "EDITS"))
+    parser.add_argument("--near-first", type=int, nargs=2, metavar=("DEPTH", "VALIDATION_DEPTH"),
+                        help="take Arm B's nearest rivals per owner instead of per-source challengers")
     args = parser.parse_args()
     out = check_unsealed(args.out)
     if out.exists():
@@ -378,7 +399,8 @@ def main() -> None:
     reuse = tuple(map(check_unsealed, (() if args.fold == 0 else (QUARTER_BANK,)) if args.reuse is None else args.reuse))
     with TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as tmp, usage.Scope() as scope:
         stage = Path(tmp) / "drawings"
-        result = build(stage, roster, check_unsealed(overflow), tuple(args.per_source), fold=args.fold, reuse=reuse)
+        result = build(stage, roster, check_unsealed(overflow), tuple(args.per_source), fold=args.fold, reuse=reuse,
+                       near_first=None if args.near_first is None else tuple(args.near_first))
         receipt.write(stage / "manifest.json", result | {"usage": scope.report()})
         open_drawings(stage, fold=args.fold)
         stage.rename(out)

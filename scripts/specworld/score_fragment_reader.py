@@ -312,7 +312,8 @@ class ScoringTiles:
         return scores, {"tiles": len(ends), "split_tiles": split_count}
 
 
-def score_lane(data, current, root, name, spec, runner, out):
+def score_lane(data, current, root, name, spec, runner, out, *, native_repairs=False):
+    """`native_repairs`: score capped drawings as their native records instead of their exact three-cut repairs."""
     for filename, digest in spec["files"].items():
         require_digest(check_unsealed(root / filename), digest)
 
@@ -344,7 +345,7 @@ def score_lane(data, current, root, name, spec, runner, out):
         order = np.lexsort((slots[chosen], rows))
         chosen, rows = chosen[order], rows[order]
         selected = store
-        if status:
+        if status and not native_repairs:
             selected = PackedStore(check_unsealed(root / "repair"))
             mapped = np.searchsorted(repair, rows)
             if np.any(mapped >= len(repair)) or not np.array_equal(repair[mapped], rows):
