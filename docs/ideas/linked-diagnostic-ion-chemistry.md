@@ -35,3 +35,13 @@ covers only +.00894 weighted RR. The stronger independent
 exact-rival control has one eligible owner. [Assay](../experiments/2026-11-28_ideate-chem_retained-site.md)
 
 Failure locus: inputs
+
+### 2026-11-28: steroid ring and carboxylate positional witness
+
+The site map agrees with three bile-acid standards. The fixed
+shelf shows two physical NP500 scaffold pairs and one native
+NP500 loss with no divergent rule or matching negative
+acquisition. The W1 and H1 same-formula pairs have no support
+for this specific topology. [Assay](../experiments/2026-11-28_ideate-chem_steroid-regiochemistry.md)
+
+Failure locus: data
