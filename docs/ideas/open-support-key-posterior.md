@@ -40,3 +40,9 @@ Failure locus: inputs
 On the fixed NP500 blend, cached background subtraction only for top-two order still loses .0180 MRR. Requiring at least four same-formula controls for both candidates reduces coverage to 49/500 and gives −.0010. Right–wrong fixed-drawing rho stays near .138 with either local variant. [Local correction](../experiments/2026-11-28_ideate-system_local-null-challenge.md)
 
 Failure locus: inputs
+
+### 2026-11-28: Protected slots at the native append boundary
+
+All 20 accepted clean exact truth keys on frozen v7-fix W1 C3 already issue somewhere. Perfect top-one placement buys .01055 at .39 class weight. Moving every one to rank two buys .00528. The +.01 budget leaves almost no margin for false challenges or lower placements. [Exact-parent frontier](../experiments/2026-11-28_ideate-system_protected-issuance-frontier.md)
+
+Failure locus: inputs
