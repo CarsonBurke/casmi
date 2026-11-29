@@ -22,3 +22,14 @@ none. Two rankers (known, novel) mixed by the belief, or the belief as a feature
 Source: [notepad](../history/ideas-notepad-2026-11-23.md), verbatim.
 
 ## Attempts
+
+### 2026-11-28: separate ranking confidence from search utility
+
+At the same 342-request W1 budget, a low gap has −.00462
+[−.02338,+.00825] reordering oracle difference versus low top
+score. Low top score adds only +.00264 [−.00101,+.00602] in
+the insertion oracle. Native confidence ranks difficult owners
+but does not separate ranking errors from missing proposals.
+[Record](../experiments/2026-11-28_ideate-order_native-margin-routing.md)
+
+Failure locus: inputs
