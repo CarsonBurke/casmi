@@ -126,3 +126,13 @@ nominal. The same masking caveat applies to c2/A′ in the other direction: they
 truths, so lowering their weight is the move that is more robust to masking.
 
 CPU: under 1 CPU-min in total, peak well under 2 GiB. No GPU, H2 or board read.
+
+## 2026-11-29 · Held-base reread (not run)
+
+kaggle-v8 says the CPU writer trace (`.worktrees/kaggle-v8/scripts/kaggle/v8_writer_cpu.py`,
+`writer_issued(lane, scores)`; provisional) should take the held-fold parent `w1-refit-v2/control-lane-N.parquet`
+as the v7-fix base, not the in-sample deployed `stage2_score` that the census and this record read. So the heads
+in the promotion gate's read are optimistic for C1 and C2 as well as for C3. The decisive next read is to re-issue
+all seven lanes from the held base through the trace, keeping the `exact` flag. Then refit and re-read the gate on
+those lists. The trace's per-query output (rank, rr) is not enough for a channel permutation, so the reread needs
+each query's issued literals with their member and hypothesis flags.
