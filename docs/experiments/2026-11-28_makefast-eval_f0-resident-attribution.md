@@ -401,3 +401,26 @@ remain pending.
 
 [Full-panel stage receipt](../../data/tmp/makefast_eval_20261128/f0-resident-stage.json) ·
 [Stage driver](../../data/tmp/makefast_eval_20261128/profile_f0_stage.py).
+
+Job 29678 passed after admission. It projected the full drawing
+table in 6.42 s and uploaded the table and spectra in 0.376 s.
+On the 78-pair bucket all 38 wire fields matched the native
+packer, with zero overflows. Resident device packing and matching
+took 0.99–1.57 ms. Native scoring took 62.22–62.92 ms and
+scoring the resident-produced wire tensors took 62.07–62.85 ms.
+The repeated BF16 scores had the same finite mask and maximum
+absolute delta 4.7684e-7 nat. The run peaked at 1.98 GiB
+anonymous memory and 3.39 GiB Torch reserve.
+
+Publish the packer as `casmi.one.fread_resident` with separate
+tests for native wire equality and numerical boundary matching.
+Replay the same GPU bucket against this module, including the
+host-side descriptor checks and device overflow receipt. Use
+the same resource declarations and a 75 s limit against the
+29.15 s prototype attempt. Job 29684. The public F0 reader continues to
+use its validated schedule until a resident schedule has
+full-panel parity and timing.
+
+[Resident packer](../../src/casmi/one/fread_resident.py) ·
+[CUDA packing receipt](../../data/tmp/makefast_eval_20261128/f0-resident-pack.json) ·
+[Library replay driver](../../data/tmp/makefast_eval_20261128/profile_f0_resident_pack_library.py).

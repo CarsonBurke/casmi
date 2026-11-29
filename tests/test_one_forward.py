@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 import torch
 
+from casmi.cuda_graph import compiled
+from casmi.e2s.kpack import PackedSpectra
 from casmi.forward.data import ITEMS, item_table
 from casmi.molstore import process_smiles
-from casmi.one import fdata
+from casmi.one import fdata, fread_resident
 from casmi.one.forward import Forward, ForwardConfig, ItemMass, fragment_masks, segment_lse
+from casmi.one.fread_runtime import SortedRecords
 
 SMILES = ("CC(=O)Oc1ccccc1C(=O)O", "OC(=O)c1ccccc1OC(C)=O", "CCN(CC)CCOC(=O)c1ccc(N)cc1", "COc1cc(C=O)ccc1O")
 
@@ -359,3 +364,92 @@ def test_unseen_library_reads_the_unknown_row():
     assert b.lib_seen.all() and len(b.lib_seen) == N_LIBS
     b.load_state_dict(a.state_dict())
     assert not b.lib_seen[1] and b.lib_seen.sum() == N_LIBS - 1
+
+
+def test_resident_match_boundaries():
+    store = Store(SMILES)
+    rng = np.random.default_rng(2026)
+    # Identical formula masses create a tie, and adjacent representable peaks
+    # test the inclusive absolute and ppm tolerances.
+    shape = fdata.Shape(24, 2, 128, 128, 4, 1024)
+    record = fdata.record(SortedRecords(store), 0, shape.frags)
+    shifts = [35., 400.]
+    u_mass = np.repeat(shifts, 2)
+    record = replace(record, u_mass=u_mass, u_h=np.full(4, 10), u_o=np.full(4, 2),
+                     u_formula=record.u_formula[:4], frag_u=record.frag_u % 4)
+    mz, valid = fdata.item_table(record.u_mass, record.u_h, record.u_o, 1, np.nan, 0, fdata.MAX_WATER)
+    proton = fdata.N_H // 2 * fdata.N_LOSS * fdata.N_CARRIER
+    assert valid[0, proton] and valid[2, proton]
+    ion = mz[[0, 2], proton]
+    ppm = fdata.MATCH_PPM * 1e-6
+    high = np.array([ion[0] + fdata.MATCH_ABS, ion[1] / (1.0 - ppm)])
+    before = np.nextafter(high, -np.inf)
+    after = np.nextafter(high, np.inf)
+    m = np.sort(np.concatenate([before, high, after]))
+    spectra = [make_spectrum(m, rng) for _ in range(2)]
+    # Adjacent precursor limits also change row validity without moving peaks.
+    target = ion[1] / (1.0 + ppm)
+    spectra[0].pmz, spectra[1].pmz = np.nextafter(target, -np.inf), np.nextafter(target, np.inf)
+    reference = fdata.Batch.empty(shape, wire=True)
+    assert reference.add(0, record, spectra)
+    t = tensors(reference)
+    peaks = torch.zeros((shape.spectra, shape.peaks), dtype=torch.float64)
+    peaks[:2, :len(m)] = torch.as_tensor(m)
+    got, status = fread_resident.device_edges(t, peaks, 9, 2 * len(m) + 1, 4096, shape.edges)
+    assert status.tolist() == [0] * 4
+    for name in got:
+        torch.testing.assert_close(got[name], t[name], atol=0, rtol=0, check_dtype=False)
+
+
+@torch.no_grad()
+def test_resident_wire_batch_matches_native():
+    rng = np.random.default_rng(2026)
+    store = Store(SMILES)
+    shape = fdata.Shape(24, 5, 64, 64, 8, 8192)
+    ref = fdata.Batch.empty(shape, wire=True)
+    records = SortedRecords(store)
+    scans, owners = [], []
+    for i in range(len(SMILES)):
+        record = fdata.record(records, i, shape.frags)
+        current = []
+        for charge in ((1, -1) if i < 3 else (2,)):
+            carrier = np.nan if charge == 1 else 22.989769
+            mz, valid = fdata.item_table(record.u_mass, record.u_h, record.u_o, charge, carrier, 0, fdata.MAX_WATER)
+            picked = np.sort(rng.choice(mz[valid], 14, replace=False))
+            scan = make_spectrum(np.r_[picked, 33.33333333], rng)
+            scan.charge, scan.carrier_mass = charge, carrier
+            current.append(scan)
+        assert ref.add(i, record, current)
+        scans.extend(current)
+        owners.extend([i] * len(current))
+
+    p = PackedSpectra(
+        np.concatenate([s.mz for s in scans]), np.concatenate([s.w for s in scans]),
+        np.r_[0, np.cumsum([len(s.mz) for s in scans])], np.concatenate([s.feat for s in scans]),
+        *(np.array([getattr(s, field) for s in scans])
+          for field in ("adduct", "lib", "domain", "ce", "pmz", "charge", "carrier_mass", "carrier_h")),
+        np.ones(len(scans), bool),
+    )
+    columns = fread_resident.project(store, range(len(SMILES)), [shape.frags] * len(SMILES))
+    assert any(len(r.frag_lo) > shape.frags for r in store.recs)
+    resident = fread_resident.ResidentF0(*columns, p, torch.device("cpu"))
+    ref.v["slot"][:len(scans)] = np.arange(len(scans))
+    descriptor = (np.array([0, 1, 2, 3, -1]), ref.v["slot"],
+                  np.array(list(range(len(scans))) + [-1]), np.array(owners + [0]))
+    with pytest.raises(ValueError, match="drawing exceeds"):
+        resident.descriptor(replace(shape, atoms=1), *descriptor)
+    with pytest.raises(ValueError, match="spectrum exceeds"):
+        resident.descriptor(replace(shape, peaks=14), *descriptor)
+    args = resident.descriptor(shape, *descriptor)
+    n_formula = int(ref.v["u_n"][ref.v["spec_row"]][ref.v["spec_valid"]].sum()) + 1
+    n_peak = int(ref.v["peak_valid"].sum()) + 1
+    exact = compiled(lambda *x: resident.gather(shape, *x, formula_slots=n_formula, peak_slots=n_peak,
+                                                window_slots=8192),
+                     variants=1, fullgraph=True, backend="eager")
+    fields, overflow = exact(*args)
+    assert overflow.tolist() == [0] * 8, overflow
+    assert set(fields) == set(ref.v)
+    for name, target in ref.v.items():
+        torch.testing.assert_close(fields[name], torch.as_tensor(target), atol=0, rtol=0, equal_nan=True)
+    _, overflow = resident.gather(shape, *args, formula_slots=n_formula-1, peak_slots=n_peak-1, window_slots=1)
+    assert (overflow[:2] > 0).all() and overflow[3] > 0
