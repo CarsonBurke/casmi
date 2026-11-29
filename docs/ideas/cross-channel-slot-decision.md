@@ -23,7 +23,9 @@ it valid when board C3 truths are genuinely absent. At the ceiling it removes al
 
 ## Attempts
 
-### 2026-11-29 · promotion gate on W1 v2 ([record](../experiments/2026-11-29_c3-order_truth-vs-leader-mechanism.md))
+### 2026-11-29: promotion gate on W1 v2
+
+[Record](../experiments/2026-11-29_c3-order_truth-vs-leader-mechanism.md).
 
 The attempt is a binary family-held LightGBM gate that moves the first issued hypothesis above a slot-1 member.
 On served non-W1-ranker features it scores nominal board +.0072 [+.0038, +.0109]: C3 +.0285, C2 −.0047, C1 −.0114.
