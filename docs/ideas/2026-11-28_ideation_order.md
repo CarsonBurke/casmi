@@ -590,3 +590,50 @@ arithmetic. The near-neutral prediction missed. The fixed
 correction moves from 15% to 2% for +.01. Physical state coverage
 remains a distinct question.
 [Cycle 8](../experiments/2026-11-28_ideate-order_metric-key-order-statistic.md)
+
+## Continuous ideation · cycle 9
+
+1. **Falsify a rival using its own replicate envelope.** A confident
+   mismatch against independently recorded spectra for a rival
+   could remove it without requiring a spectrum for the truth.
+   Warned by prior veto failures, measure both maximum support and
+   exact acquisition coverage before changing scores. Prior 12%
+   for +.01.
+2. **Use charge-opposed products from the same cleavage.** An
+   observed protonated product and a deprotonated product can
+   represent opposite components of one candidate's connected
+   cleavage. Match both ends of the structure's same cut and
+   neutral mass balance rather than checking repeated losses.
+   Prior 7% for +.02, conditional on dual-polarity coverage.
+3. **Treat spectral library evidence as a range of conditional
+   response distributions.** One spectrum nearest the query
+   conflates tolerance to protocol shift with meaningful overlap.
+   Use copy-closed same-key ranges under matched protocols even
+   when a query has no diagnosis by exact reference. Prior 8%
+   for +.02. Orthogonality requires a held reference distribution
+   rather than a duplicate spectrum.
+4. **Counterexample search at the fragment graph level.** Ask what
+   synthetic product pattern could distinguish two supported
+   candidate graphs. Rank alternative explanations by whether any
+   existing measured scan already contains that counterexample.
+   Prior 8% for +.02. Avoid conditioning support on a catalogue
+   motif known only from the truth.
+
+**Read.** Dropping every independently measured false key above
+truth would buy +.01127 [.00718,.01864] on the historical W1
+class mix, or +.00918–.00973 with zero absent transfer. Within
+the old matched-cell regime it buys +.00431 [.00118,.00854].
+Both proxy forecasts hit. Scope remains thin before pricing
+false positive exclusions. I reduce +.01 odds for a
+rival-only archived-library envelope from 12% to 4%.
+[Cycle 9](../experiments/2026-11-28_ideate-order_rival-only-library-envelope.md)
+
+**Calibration after nine cycles.** Ten of 15 binary proxy forecasts
+hit, against mean stated confidence .727. Brier .230. The largest
+misses in this block were assuming low margin identifies which
+intervention to buy and expecting alias pooling to be nearly
+neutral. Both ingredients were individually plausible, yet their
+gates were sensitive to how native ranking already uses them. I
+have been modestly overconfident on these proxy forecasts. The
+strongest empirical constraint remains the exact-shelf harm and
+coverage accounting.
