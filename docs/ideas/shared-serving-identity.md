@@ -51,3 +51,17 @@ remains open. Shared exact preparation continues with literal SMILES.
 [Experiment](../experiments/2026-11-28_makefast-eval_pool-key-preparation.md)
 
 Failure locus: implementation
+
+### 2026-11-28: Generated z_np keys and collision filtering
+
+Exact keys averaged 30.79 CPU-ms for 10,000 generated drawings, with
+98.70% in tautomer canonicalisation. The 256 cap changed 103 keys.
+Falling back on incomplete enumeration kept all sample keys and added
+26.0% CPU cost. Keying only repeated parent InChI and formula groups
+missed 16 of 105 exact duplicates on the full tape. The existing
+heavy-atom skeleton condition retained all 105 while requiring keys
+for 843 drawings. That reduces equality work. The ordered full-key
+receipt still needs the exact key for each drawing.
+[Experiment](../experiments/2026-11-28_makefast-eval_znp-key-routes.md)
+
+Failure locus: implementation
