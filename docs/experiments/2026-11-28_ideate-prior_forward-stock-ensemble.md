@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ideate-prior
 arm: forward-stock-ensemble
-status: running
-result: unknown
+status: stopped
+result: "All three full-data stock-seed jobs cancelled before start. The geometric centroid teacher and student passed five CPU fixtures. No full-data ensemble or student GPU outcome."
 topics: forward-model, training-recipe, eval-protocol, speed
 ---
 
@@ -30,3 +30,7 @@ Teacher export 30189 waits for 30185 and CPU physical/gradient fixture job 30188
 ### 2026-11-29 · CPU checks
 
 The five centroid distribution, loss/gradient and signed physical alignment fixtures passed (30188). The core hook and record checks passed 108 with one GPU test skipped (30186), with .70 GiB peak anonymous memory. [CPU fixtures](../../data/tmp/forward_scaling_sweep_20261128/test_distill.py)
+
+### 2026-11-29 · Queue disposition
+
+The three seed jobs 30172, 30175 and 30178 were held and then cancelled before execution. Their held scores, paired reducer, teacher export and student profile consequently skipped. There are no new member or student accuracy results. The earlier +.02485 W1 gain applies to the stock-plus-75%-complement committee. Keep the complete fixture-qualified recipe and exact source seals available for authorized scheduling. [Existing committee](2026-11-28_ideate-system_forward-checkpoint-ensemble.md)
