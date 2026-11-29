@@ -165,3 +165,52 @@ reached 17.83 s, graph resolution 21.31 s, projection finished at
 peak anon. Sequential runs can differ in cache state and contention.
 The end-to-end budget has yet to be established on the fully staged
 folds.
+
+### 2026-11-28 — Staging performance gate
+
+The lead set a 30× staging-speed gate before the full fit. Profile the
+same 256 signed width-64 owners, with separately timed fingerprint
+search and a call profile for Python, donor-reference reads, graph
+projection and writes. Use four slots, 6 GiB host and a 150 s admitted
+cap based on the measured 54.75 s scope and profiling overhead. The
+useful work is one retrieval per distinct candidate/condition/veto and
+one projection per supported donor pair. The profile writes no fit
+input. Require full-fold phase timings before a fit submission.
+
+Compare the frozen baseline's tile digests with a candidate path that
+sorts and deduplicates integer donor requests, batches graph projection
+per tile, and compiles the donor-fragment mass-window selection. Start
+both on the same timed set and CPU grant. Retain the registered fragment
+window, tie order and every family, exact-owner and acquisition veto.
+The candidate profile declares four slots, 6 GiB host and a 120 s cap.
+
+Arm B's CPU case job 29611 finished. Seal the rewritten W1 and nearest-63
+cases separately from training geometry. The minimum is the case join,
+the native graph ordinal check and four filtered origin scans. Forecast
+10–35 CPU-s and 2–3 GiB peak anon. Declare one slot, 4 GiB host and a 75 s
+admitted cap. This is an identity check and publishes no fit tiles.
+
+The frozen cProfile read spent 17.95 s by direct timer in 58 neighbour
+dispatches for 14,960 requests. Donor reference calls were the largest
+Python-facing cost (47.73 s cumulative). Atom-order checks and Python
+mass-window selection contributed 18.01 and 17.20 s within that total.
+The optimized path also batches atom-order checks and keeps bounded
+reference caches across fold blocks. These times include concurrent host
+load and the profiler.
+
+Profile the exact CUDA top-k kernel on the same retrieval lanes. The
+comparison checks owner ordinals, physical scans and host-precision
+similarities against the CPU index on every request. The minimum work is
+one candidate/acquisition-bank pass and four selected donor results per
+request. Budget 10–90 CPU-s for stock setup and both reads, a 60 MiB bank
+plus bounded temporary top-k ranks and CUDA context, 6 GiB host, two CPUs,
+1.5 GiB VRAM and a 120 s cap. Exit before graph projection or training.
+
+Frozen baseline job 29612 took 91.12 s scoped under cProfile, including
+85.67 s inside the 256-owner projection. The run reached 22.54 s after
+retrieval and 31.23 s after graph resolution. Its eight tile digests
+are in the job log. Prototype 29614 compares the CPU changes against
+those digests. Prototype 29628 checks CUDA retrieval parity. The CUDA
+kernel compiled offline for sm120. Device parity and wall time await
+admission. Nearest-63 case import 29618 is also queued. No full-fold
+staging or fit has been submitted under the 30× gate.
