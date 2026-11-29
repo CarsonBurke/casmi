@@ -5447,3 +5447,8 @@ background observation. [Censoring audit](experiments/2026-11-28_ideate-system_c
 `recurring_peaks.py` and `recurring_peaks.json` check family-disjoint
 in-window recurrence against the existing isotope-box feasibility
 operator for the original W1/H1 scans. [Recurrence read](experiments/2026-11-28_ideate-system_recurring-incompatible-peaks.md)
+
+`rank_moments.py` and `rank_moments.json` derive finite-rank support bounds
+from the existing W1/.510 paired ranks and recorded public aggregates.
+They contain no public submissions or hidden data.
+[Rank-moment identification](experiments/2026-11-28_ideate-system_rank-moment-identification.md)
