@@ -111,3 +111,17 @@ remain open.
 [Experiment](../experiments/2026-11-28_makefast-eval_f0-resident-attribution.md)
 
 Failure locus: implementation
+
+### 2026-11-28: Compact F0 drawing tables
+
+The resident packer reproduced all 38 F0 wire fields on the
+fixed fixture, including 395 edges. A boundary fixture matched
+12 additional edges with tied formula masses and adjacent
+representable peak and precursor values. The signed NP500
+drawing table was 346 MB and took 8.30 s to stage on the
+first CPU pass, 6.24 s on repeat. This is preparation for
+reuse across reads. The CUDA pack and whole-panel schedule
+still need qualification.
+[Experiment](../experiments/2026-11-28_makefast-eval_f0-resident-attribution.md)
+
+Failure locus: implementation
