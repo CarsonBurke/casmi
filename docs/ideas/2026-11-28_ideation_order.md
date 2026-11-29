@@ -993,3 +993,44 @@ and gives no safety evidence. Wrong spectra rekey the
 candidate pool, rather than holding the competing right
 keys constant. I leave +.01 board odds at 13% for the local
 restoration. [Cycle 19](../experiments/2026-11-28_ideate-order_writer-restore-permutation.md)
+
+## Continuous ideation · cycle 20
+
+1. **Transfer the useful H1 restoration to the exact archived W1
+   C3 publication.** Hold the runtime geometry fixed and read
+   a held-margin shadow to expose producer dependence. This is
+   the quickest way to determine whether the H1 repair extends
+   beyond its standards panel. Prior 13% for +.01 board.
+2. **Select separate probabilities for a missing structure and
+   an incorrect first slot.** A model can know the shelf is
+   complete and still distrust the winner. A single loss score
+   biases both interventions toward the same place. Prior 10%
+   for +.02 if independent evidence supports the decoupling.
+3. **Ask whether writer benefit scales with the collision set of
+   candidates it can spell.** Likelihood should be interpreted
+   differently when alternatives are an overcomplete tautomer
+   ensemble or rare disjoint structures. Prior 8% for +.02 if
+   a matched exact-key measure generalizes outside W1.
+4. **Optimize the whole issuance order under a calibrated
+   replacement risk.** Explore assigning written structures to
+   lower slots before buying discrimination for a top promotion.
+   The exact native-to-issued dual seam may hide more useful
+   moves outside position one. Prior 9% for +.02 with exact
+   paired coverage over the full ranking.
+
+**Read.** The exact released W1 C3 parent reproduces .59790.
+Native gap plus F0 acts 29 times with 4 rescues and 14 harms.
+Conditional Δ is −.00243 [−.00734,+.00292], a −.00095
+contribution at .39 synthetic C3 weight. The held-margin
+shadow is more negative, −.01375 [−.02036,−.00715],
+when the issued side stays fixed. Kill the static general
+restoration. Odds for this rule producing +.01 board fall
+from 13% to 4%. H1's .01894 remains a narrow conditional
+read. [Cycle 20](../experiments/2026-11-28_ideate-order_writer-restore-c3-issuance.md)
+
+**Calibration through cycle 20.** 36 of 47 forecast
+events occurred versus 32.75 expected (76.6% observed
+against 69.7% mean confidence, Brier .186). Most high
+confidence predictions were deliberately conservative
+falsifiers. Underconfidence on those events gives little
+basis to raise upside odds.
