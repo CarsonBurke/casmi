@@ -5254,3 +5254,8 @@ Parquets retain per-owner ranks, exact-rival contrast evidence and
 the frozen peak challenge. Used by the
 [experiment record](experiments/2026-11-28_ideate-order_shelf-audit.md)
 and [ranked ideation report](ideas/2026-11-28_ideation_order.md).
+
+`consensus.py` and `consensus.json` in the ideation scratch directory
+project archived W1, H1 and NP500 candidate scores and record family intervals
+for two-reader agreement on unchanged two- and five-key candidate sets.
+[Agreement replay](experiments/2026-11-28_ideate-system_consensus-challenger.md)
