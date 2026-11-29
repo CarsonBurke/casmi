@@ -265,3 +265,14 @@ Test hypothesis 1 using exact matched footprints on the newer NP500 physical tap
 Select the first for information per CPU-minute. Forecast and kill rule in the [archive census preregistration](../experiments/2026-11-28_ideate-system_existing-reciprocal-controls.md).
 
 **Result.** W1 28, H1 2 and NP500 0 disjoint shared-adduct pairs with mutual exact drawings, or 8/1/0 when both drawings must be top-25 nominations in both bags. NP500's primary panel has no two owners of distinct keys with the same formula. The archive cannot supply the previously sized 72 error pairs plus 138 clean controls. The best pilot would use acquisition-certified existing W1 pairs to check individual mechanisms. The inventory gives no new production evidence and leaves the physical-assay odds unchanged. Three hits, running 38/54 vs 37.30 expected, Brier .143. [Result and binding](../experiments/2026-11-28_ideate-system_existing-reciprocal-controls.md)
+
+### Cycle 18 · Does a batch exclusion constraint move any exact ranks?
+
+1. Let already identified peers veto use of the same key at unresolved queries. Joint assignment uses competition sampling without replacement, a mechanism distinct from chemical series similarity or class reweighting. First price an all-knowing deletion oracle at the true batch size.
+2. If a shared drawing keeps winning in unrelated acquisitions, make the candidate the diagnostic unit and check its defeat rate on physical wrong views. This might identify a reusable false-positive mechanism even if the hidden cohort permits repeated truths.
+3. Cluster complementary acquisitions of a suspected repeated compound to add missing ions. Use identity as a testable positive relation and keep the independence of each sample's noise separate from the disputed uniqueness of its metric key.
+4. Condition unknown-class odds on batch composition with a soft prior for a capture process. Reserve a free allocation for unexplained classes and require held acquisition replay, in light of prior-shift EM's losses.
+
+Select the exact deletion bound before testing any use of peer identities. [Preregistration](../experiments/2026-11-28_ideate-system_batch-key-exclusion.md)
+
+**Result.** Perfect same-batch key exclusion is W1 weighted +.000207 [.000026,.000434] at 400, +.000948 with all 1,713 mutually visible, and H1 +.000758 with all 154. No measured keys repeat. Every eligible W1/H1 deletion is a same-formula rival. The correct-first-only anchor condition keeps .280 of W1 full-panel gain, below the expected third. The mechanism misses the gate before accounting for false peer identifications or host sampling. Two hits, running 40/57 vs 39.55 expected, Brier .143. [Exact replay](../experiments/2026-11-28_ideate-system_batch-key-exclusion.md)

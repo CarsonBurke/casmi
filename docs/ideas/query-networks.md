@@ -100,3 +100,9 @@ strength has no source replication under this edge policy.
 Failure locus: inputs
 
 [W1 acquisition transport](../experiments/2026-11-28_ideate-reach_network-transport.md)
+
+### 2026-11-28: Oracle exact-key exclusion in a 400-query batch
+
+Uniqueness gives a negative relation even without a shared scaffold. When every other measured truth is known, a 400-query subbatch yields only +.000207 W1 weighted [.000026,.000434] by removing confirmed higher rivals. Full W1 yields +.000948 and H1 +.000758. An all-known oracle is already too small for +.01. This prices exact cross-query exclusion separately from positive evidence carried by transformation edges. [Batch deletion read](../experiments/2026-11-28_ideate-system_batch-key-exclusion.md)
+
+Failure locus: data. The batch rarely contains a peer whose key competes above the recipient's truth.
