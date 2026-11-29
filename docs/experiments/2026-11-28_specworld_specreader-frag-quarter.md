@@ -3,9 +3,9 @@ date: 2026-11-28
 line: specworld
 arm: specreader-frag-quarter
 status: completed
-result: "W1 MRR@25 .258 vs Forward-v4.0 .457 (paired -.200 [-.224, -.176]); SwapGuard perm .111 fails. Training rivals are far from their truths, but the reader also loses 13.2% of the W1 rivals Forward ranks below the truth; the donor null does not show spectrum reading."
+result: "Quarter reader W1 MRR@25 .258 vs Forward-v4.0 .457 (paired -.200 [-.224, -.176]), SwapGuard perm .111 fails. Frozen-Forward anchor plus listwise residual: W1-200 +.00049 [-.0025, +.0042] at epoch 1 and -.00068 at epoch 2 as the anchor scale rose to 3.78; -.00025 [-.0104, +.0100] over the five-checkpoint Forward ensemble. Stopped."
 topics: architecture, forward-model, neural-ranker, shortcut-leakage, eval-protocol, speed
-code: scripts/specworld/train_fragment_reader.py, scripts/specworld/score_fragment_reader.py, scripts/specworld/diagnose_fragment_reader.py, scripts/specworld/gap_fragment_reader.py
+code: scripts/specworld/train_fragment_reader.py, scripts/specworld/score_fragment_reader.py, scripts/specworld/diagnose_fragment_reader.py, scripts/specworld/gap_fragment_reader.py, scripts/specworld/anchor_fragment_reader.py, scripts/specworld/train_residual_fragment_reader.py, scripts/specworld/stack_residual_ensemble.py
 scratch: data/tmp/specreader_frag_quarter_20261128
 ---
 
@@ -452,3 +452,60 @@ Gates every epoch:
 
 Stop if the epoch-one paired delta is at or below zero. The target is
 +.10.
+
+## 2026-11-29: Frozen-Forward anchor and listwise residual, stopped at epoch 2
+
+Job 29803 scored the frozen Forward-v4.0 anchor once for every banked
+(owner, candidate, acquisition) instance under the served input law. The
+pass covered 18,611,743 instances in 23,348 tiles with no splits,
+including 75,468 native-record instances for exact repairs. The anchor
+pass took 678 s, served spectra 15 s and native repairs 11 s. Peak memory
+was 5.7 GiB (2.3 GiB anon). Every value was finite.
+
+Fit 29804 added a zero-initialized gated reader score, a learned log
+scale on the anchor and a domain embedding. It trained on Forward's
+anchored right-spectrum listwise loss and used the donor null on the
+residual. Each training visit sampled 15 of up to 32 near-first rivals.
+Validation used 63 rivals for each of 1,124 owners. The lead raised the
+job from priority 2 to 3 after it had been queued for about five hours.
+
+| Epoch | Val loss | Val anchored / anchor MRR | W1-200 | Paired vs Forward .58329 | Gate | Anchor scale |
+|---|---|---|---|---|---|---|
+| 1 | 1.4265 | .8155 / .8136 | .58378 | +.00049 [−.00251, +.00418] | −.035 | 3.12 |
+| 2 | 1.4906 | .8150 / .8136 | .58262 | −.00068 [−.00190, +.00035] | −.052 | 3.78 |
+
+The wrong-spectrum lane barely moved: anchored .0618 against .0620 for
+the anchor alone at epoch 1. Epoch 1 trained 10,736 steps in 366 s,
+including compilation, and its read took 44 s. Warm steps averaged
+25.0 ms with 71% GPU busy, or 55% over the whole epoch. Epoch 2 took
+237 s at 22.1 ms/step and 76% busy. Epoch 1 passed the kill rule by
++.0005. The lead stopped the fit during epoch 3 to release its 12 GiB
+for the fwd_ens v8 tapes. `selected.pt` is the epoch-1 EMA and
+`last.pt` is epoch 2. `epoch-ledger.jsonl` is the fit's stdout ledger.
+
+The residual was then added unchanged, with its fitted anchor scale, to
+ideate-system's fixed five-checkpoint Forward ensemble on the same 200
+bags ([ensemble record](2026-11-28_ideate-system_forward-checkpoint-ensemble.md)).
+CPU job 30359 and `stack_residual_ensemble.py` verified each score tape
+against the ensemble receipt's digests. Stock reproduces .58329 there,
+and the ensemble alone scores .61863, +.0353 [+.0044, +.0676] over
+stock. Ensemble plus the epoch-1 residual scores .61838, a paired
+−.00025 [−.0104, +.0100] against the ensemble. The residual does not
+reproduce the ensemble's correction either. Its per-row score
+correlates −.018 with the ensemble minus stock, and per-bag gains
+correlate .16.
+
+The anchor's scale tripled while the gate stayed near zero. The
+listwise loss therefore fell mainly by sharpening Forward's own ranking,
+and the reader's term added little beyond noise. Two epochs on one
+anchor cannot rule out a residual that needs longer training or other
+inputs. They do show that this objective has a temperature shortcut,
+and that it fit none of the checkpoint variance the ensemble removes.
+
+Failure locus: objective. The frozen-Forward listwise residual learns
+only a temperature, and the variance the ensemble removes is not
+learnable by a residual head on one Forward.
+
+[Anchor](../../data/tmp/specreader_frag_nearfirst_20261128/anchor/manifest.json) ·
+[Fit ledger](../../data/tmp/specreader_frag_nearfirst_20261128/residual-fit/epoch-ledger.jsonl) ·
+[Ensemble stack](../../data/tmp/specreader_frag_nearfirst_20261128/stack/epoch1.json)

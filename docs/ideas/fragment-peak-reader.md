@@ -100,3 +100,18 @@ Failure locus: pending
 Among 1,449 W1 and 134 H1 exact packed finalist pairs, one per panel has disjoint natural M+1/mono ratios for a fragment both candidates can explain. Only one supports a visible satellite and none recovers a rank-two truth. [Fixed-anchor audit](../experiments/2026-11-28_ideate-system_isotope-assignment-contrast.md)
 
 Failure locus: inputs
+### 2026-11-29: Frozen-Forward anchor with a listwise residual
+
+The [anchored fit](../experiments/2026-11-28_specworld_specreader-frag-quarter.md#2026-11-29-frozen-forward-anchor-and-listwise-residual-stopped-at-epoch-2)
+added a gated reader residual to frozen Forward-v4.0's per-acquisition
+log-likelihood on near-first rivals. Epoch 1 scored W1-200 .58378
+against .58329, a paired +.00049 [−.0025, +.0042]. Epoch 2 scored
+−.00068 [−.0019, +.0003] while validation loss rose. Most of the
+change came from the anchor scale, which reached 3.12 and then 3.78
+while the gate stayed near zero. Over the five-checkpoint Forward
+ensemble, the epoch-1 residual added −.00025 [−.0104, +.0100]. Its
+scores were uncorrelated with the ensemble's correction (−.018).
+
+Failure locus: objective. The frozen-Forward listwise residual learns
+only a temperature, and the variance the ensemble removes is not
+learnable by a residual head on one Forward.

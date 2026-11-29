@@ -5192,6 +5192,22 @@ receipts. `score_fragment_reader` stages the locked W1-disjoint
 and NP500 guard views and writes their split-scoped reader scores.
 [Quarter-data record](experiments/2026-11-28_specworld_specreader-frag-quarter.md).
 
+`data/tmp/specreader_frag_nearfirst_20261128/` holds the near-first
+fit inputs and the stopped anchored residual. `drawings/` (41 GiB) is
+the fold 0 near-first drawing bank: 32 nearest rivals per training
+owner and 63 per validation owner from Arm B's pool `4caada7f…`, with
+the quarter bank's exact repairs. `anchor/` (3.6 GiB), from
+`scripts.specworld.anchor_fragment_reader`, is frozen Forward-v4.0's
+per-instance log-likelihood (18,611,743 float32 values). It is scored
+under the served 128-peak input law, with exact repairs scored as their
+native records. `residual-fit/` (31 MiB), from
+`scripts.specworld.train_residual_fragment_reader`, has the epoch-1
+EMA checkpoint, the epoch-2 state, the stdout ledger and per-drawing
+W1-200 residuals. `stack/` holds the
+`scripts.specworld.stack_residual_ensemble` receipts against the
+five-checkpoint Forward ensemble.
+[Quarter-data record](experiments/2026-11-28_specworld_specreader-frag-quarter.md#2026-11-29-frozen-forward-anchor-and-listwise-residual-stopped-at-epoch-2).
+
 ### Candidate-side analog delta preflight
 
 `data/tmp/specreader_analog_20261128/` holds five JSON receipts (130 KB)
