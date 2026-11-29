@@ -79,3 +79,24 @@ on the held insertion step. [Transfer audit](../experiments/2026-11-28_ideate-ch
 Failure locus: data — complete released tapes cover one
 lineage. The available class and presence definitions do
 not have joint support for the proposed target margins.
+
+### 2026-11-28: Verify catalogue status behind the historical class mask (ideate-chem)
+
+An independent unmasked catalogue read finds PubChem witnesses
+for 1,123/1,146 W1 C3 truths (98%). The 48 W1 PubChem-absent
+owners include zero NP-source owners. At a global 8× owner
+cap they can receive at most .140 mass, below the .20–.27
+scenario. In the signed 739-owner frozen clean-append replay,
+the 19 genuinely open owners give −.00023 [−.02105,+.02183].
+The 720 PubChem-present owners evaluated with C3 masking
+give +.00204 [−.00623,+.01039]. Mixing them with the recorded
+C3 and absence scenario moves this component's point estimate
+to +.00018–.00034. The weighted result remains a W1-only
+sensitivity. All 500 authenticated NP500 issued owners have a
+catalogue witness. The frozen append gains +.00200 [0,+.00504]
+there, with zero support for the genuinely open stratum.
+[Unmasked catalogue audit](../experiments/2026-11-28_ideate-chem_unmasked-catalogue-transfer.md)
+
+Failure locus: data — the true-absence acquisition and
+chemistry cells of the forecast lack sample support, and the
+masked-known replay does not provide their counterfactual.

@@ -33,6 +33,24 @@ the scope of all submission/response matches and is the only
 consumer of these weights.
 [Board transfer audit](experiments/2026-11-28_ideate-chem_board-panel-transfer.md)
 
+The unmasked membership projection in the same directory
+adds `membership.py`, `certify_and_price.py`, a 2,750-owner
+`catalogue-certified-owners.parquet`, the 739-owner
+`v8-c3-certified-pairs.parquet` and small JSON/log receipts.
+The source flags are audit-only. Read the measured-owner
+registry, the cached metric-key witness index, the raw
+catalogue's known standard keys and the earlier paired
+issued-result tape. The forecasts retain the original
+candidate mask on each evaluated owner.
+[Unmasked catalogue audit](experiments/2026-11-28_ideate-chem_unmasked-catalogue-transfer.md)
+
+`np500_issued.py` reuses the signed final v7-fix slot-fill
+reader and the unmasked key join for the independent
+NP500 check. It retains 500 owner and role results in
+`np500-issued-membership.parquet` with its digest-bound
+report `np500-issued-membership.json`. No models rerun.
+[Independent issued read](experiments/2026-11-28_ideate-chem_unmasked-catalogue-transfer.md)
+
 ## Natural-product diagnostic pair assay
 
 `data/tmp/ideate_chem_20261128/` keeps the no-fit diagnostic pair
