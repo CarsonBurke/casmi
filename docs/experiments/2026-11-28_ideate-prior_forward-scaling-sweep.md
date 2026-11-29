@@ -50,3 +50,7 @@ The macro-preserving pack projection uses exact aligned first-fit rows. Across b
 ### 2026-11-29 · Shared GPU runtime
 
 Corrected A job 30099 retained the profiled 11.16 GiB Torch reserve and 2.9 GiB anon. Its device span was 107–114 ms/update late in the fit alongside the active v8 lanes. At 10,716 of 19,488 added updates, only 62.2 ms/update remained in budget before any terminal work. Its fastest whole warmed window was 64.5 ms/update. I cancelled at 10,844 updates, after 13 complete added passes, with no endpoint issued. The exact same experiment and cap retry as 30277, waiting for priority v8 gate 30125 and active lanes 30248/30251/30254. Its held and paired children are 30278/30281. This failure is shared-device runtime and gives no evidence about W1 quality at 36 passes. [Interrupted trace](../../data/tmp/forward_scaling_sweep_20261128/a-fit-primed/steps.jsonl)
+
+### 2026-11-29 · Width queue disposition
+
+Both held width profile jobs 30024 and 30025 were cancelled before execution. Their admission readers skipped automatically. This preserves the CPU memory and exact microtile measurements, and leaves achieved CUDA runtime, peak and accuracy for B/C undetermined. A retry 30277 remains dependent on v8 gate 30125.

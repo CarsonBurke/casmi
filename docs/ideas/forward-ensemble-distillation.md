@@ -16,3 +16,9 @@ Independent fits see identical physical evidence and can place learned spectral 
 ## Attempts
 
 The [registered ensemble and student experiment](../experiments/2026-11-28_ideate-prior_forward-stock-ensemble.md) uses four full-data stock fits, two CE views, an observed-centroid geometric target and the exact V4 vetoes.
+
+### 2026-11-29: Full-data teacher and student implementation
+
+Five deterministic CPU fixtures checked native per-centroid reconstruction, normalized geometric targets, gradients and the signed positive-layout alignment. The three independent full-data fits were cancelled before their first attempt, so the teacher and student were never run on the GPU.
+
+Failure locus: comparison. No fitted student or full-data ensemble was available to read. [Experiment](../experiments/2026-11-28_ideate-prior_forward-stock-ensemble.md)
