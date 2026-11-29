@@ -61,3 +61,9 @@ Failure locus: none. Kaggle-v8 owns the issued and shelf futility read.
 No cell reaches the W1 80%-at-1,500-seconds objective. Served-parent selection retains at most 9.5% W1 and 15.8% NP500 with certified archive overlap. Complete-archive stock selection retains 58.2% W1 at 966–1,403 projected T4 seconds and 99.0% NP500 at 640–957 seconds. These are panel-specific score-only results. The stock-statistics student retains 5.3% W1 and 7.9% NP500. [Allocation grid](../experiments/2026-11-29_ideate-system_forward-value-of-information.md)
 
 Failure locus: comparison. Partial overlap blocks a native release inference, and the fully scored W1 archive still misses the retention threshold.
+
+### 2026-11-29: Held K64 composition meets the futility bound
+
+On W1 lanes 0 and 2 the ensemble's shelf increment over the native residual is −.00040 [−.00401,+.00327]. Its writer-aware increment over v7-fix OOF is −.00003 [−.00648,+.00659]. Both upper endpoints fall below +.01. Close this residual arm after two lanes. [Paired composition read](../experiments/2026-11-28_ideate-system_forward-ensemble-full-v2.md)
+
+Failure locus: comparison. Standalone gains had little incremental value in this held K64 composition.
