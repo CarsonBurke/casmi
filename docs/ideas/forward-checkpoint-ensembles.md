@@ -37,3 +37,9 @@ Failure locus: data. A clean full-shelf score matrix must replace label-conditio
 The two scalar feature columns are available on the signed K128 and fixed K64 slates. Full matched W1/H1/NP500 shelf inference would cost 30.75M candidate-acquisition terms across five Forward passes. The legacy readout depends on per-peak densities that the scalar archive does not retain. T4 projects 39 ms/candidate on the small live fixture and 178–267 ms on the heavy H1 fixture. [v8.1 feasibility and file contract](../experiments/2026-11-28_ideate-system_forward-ensemble-v81-contract.md)
 
 Failure locus: inputs. The desired third channel needs an explicitly defined and validated per-peak treatment. Full-shelf two-channel coverage needs a new scoring run.
+
+### 2026-11-29: Selective inference by the stock margin
+
+Score the full shelf only for owners with the smallest per-acquisition stock top-two key gap, up to half of equivalent Forward workload. This retains 87% of the measurable W1 gain and 74% on whole NP500 K128, where the gated arm gains +.02000 [.00660,.03350]. Whole H1 is +.01301 [−.00576,.03334]. The same budget on large stock margins gives +.00319 W1 and +.00712 NP500. The model work is about three pass equivalents, versus five when all queries use every checkpoint. [Signed selective replay](../experiments/2026-11-29_ideate-system_forward-margin-serve.md)
+
+Failure locus: none. Gate the proposed operating point on exact native composition and both SwapGuard views before serving.
