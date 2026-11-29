@@ -97,3 +97,13 @@ for one W1 physical pair with no qualifying negative spectrum.
 There is no native-loss eligibility. [Assay](../experiments/2026-11-28_ideate-chem_ortho-hydrogen-transfer.md)
 
 Failure locus: data
+
+### 2026-11-28: O-methyl radical and its retained ring side
+
+One-, two- and retained-methoxy radical rules produce zero
+right votes. Two W1 negative eligible native losses offer
++.00084 perfect coverage. The only single radical seen
+in the paired W1 physical comparison occurs on the wrong
+view. [Methyl-ether assay](../experiments/2026-11-28_ideate-chem_methyl-ether-radicals.md)
+
+Failure locus: data
