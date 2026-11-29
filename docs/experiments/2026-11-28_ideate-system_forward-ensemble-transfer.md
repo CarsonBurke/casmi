@@ -3,7 +3,7 @@ date: 2026-11-28
 line: ideate-system
 arm: forward-ensemble-transfer
 status: running
-result: 'Four endpoint scoring jobs 30064–30067 admitted to priority 3; paired inference and SwapGuard reducer 30075 waits for their signed outputs.'
+result: "External replay 30067 and 30088–30090 with paired and SwapGuard reducer 30091. Replay in progress."
 topics: forward-model, eval-protocol, shortcut-leakage, instrument-shift
 ---
 
@@ -22,3 +22,7 @@ Keep stock as the permanent baseline and replace the four 75% members with any i
 ### Job admission
 
 Jobs 30064–30067 run the four exact endpoint comparisons at priority 3. CPU job 30075 depends on all four and reduces the matched scores by archive molecular family, with the frozen K64 SwapGuard read. Pending work has no result. [GPU replay launcher](../../data/tmp/ideate_system_20261128/forward_ensemble_transfer_score.py) · [Paired reducer](../../data/tmp/ideate_system_20261128/forward_ensemble_transfer_read.py)
+
+### Archive path recovery
+
+Jobs 30064–30066 stopped before scoring because an archived corpus path was relative to the main checkout. The replay launcher now resolves data first and uses that checkout as cwd while retaining pinned scorer imports. Job 30067 started under the corrected launcher. Replacements 30088–30090 retain the authorized resources and outcome bindings. CPU analysis is 30091. Keep the separate K64 right inference. It overlaps 24,704/24,787 locked K128 dictionary rows but stock scores across those inputs are not bit-identical, with max difference .55212.
