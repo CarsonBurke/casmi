@@ -40,3 +40,18 @@ Failure locus: objective and inputs. The exchangeable
 conditional reference cannot distinguish the absent channel
 from a uniform candidate prior. The archived reader has no
 separately calibrated missing-truth density.
+
+### 2026-11-29: Calibrate a common null and vary reader noise independently
+
+The signed NP500 right/foreign experiment uses fixed-width
+slates, family-cross-fitted densities and sealed factorial
+cohorts. At true zero absence, estimates rise from .078 with
+clean scores to .925 under strong Gaussian noise and .836
+under a foreign-spectrum blend. Additive offsets leave
+estimates invariant. Direct optimization after EM confirms
+the recovery failure. The ranking gate stays closed.
+[Experiment](../experiments/2026-11-29_ideate-chem_common-null-absence-recovery.md)
+
+Failure locus: inputs and objective. A common null addresses
+score offsets. The summary statistics retain too little
+information to separate misses from degradation.

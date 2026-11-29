@@ -5728,6 +5728,16 @@ and `full-guard.json` record the fixed synonym comparison and
 complete NP500 K64 SwapGuard.
 [Consumer](experiments/2026-11-29_ideate-chem_blind-cohort-empirical-bayes.md)
 
+`data/tmp/common_null_eb_20261129/` (about 240 KiB) binds the
+NP500 common-null recovery audit. `recover.py` uses exact
+fixed-right pairs of two native readers, constructs 324
+fixed-width synthetic owners and a 414-owner natural check,
+and seals likelihood ratios before reading the outcome map.
+`report.json` contains crossed absence/degradation results.
+`profile_check.py` verifies constrained likelihood optima
+and writes `optimization-check.json`.
+[Consumer](experiments/2026-11-29_ideate-chem_common-null-absence-recovery.md)
+
 ### v7-fix catalogue-present truth locations
 
 `tmp/retrieval_tail_20261129/` contains the 48 KiB `owners.parquet`

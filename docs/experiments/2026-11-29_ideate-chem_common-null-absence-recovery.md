@@ -2,8 +2,9 @@
 date: 2026-11-29
 line: ideate-chem
 arm: common-null-absence-recovery
-status: planned
-result: unknown
+status: completed
+result: "Common-null blind EM fails absence recovery. At true zero absence, estimated .078/.042/.925 across Gaussian noise 0/.60/.90 and .836 with a foreign-spectrum blend. Exact optimizer changes medians by at most .01182. No ranking read."
+topics: prior-shift, c3-absent-truth, eval-protocol, instrument-shift, shortcut-leakage
 ---
 
 ## 2026-11-29: common-null-absence-recovery (ideate-chem)
@@ -77,3 +78,84 @@ fit, H2, GPU or board probe.
 [Previous blind fit](2026-11-29_ideate-chem_blind-cohort-empirical-bayes.md) ·
 [Historical label shift](2026-11-09_legacy_test-time-prior-adaptation-on-stage-2-do-not-serve.md) ·
 [Paired native donor evidence](2026-11-28_ranker-union_matched-formula-stack.md)
+
+### Numerical follow-up after the recovery gate
+
+Large noise reaches the EM iteration cap. Before checking a
+second optimizer, predict that direct constrained maximization
+changes the reported median absent masses by less than .04 and
+does not rescue the gate. Hold the original densities and blind
+cohorts fixed. For a representative world nearest each measured
+median, grid-profile absence with a likelihood drop of 1.92 to
+display compatibility conditional on the estimated densities.
+This is a numerically replicated objective and neither an
+external interval nor a refit to absence outcomes.
+
+## 2026-11-29 · Blinded recovery results
+
+All 500 signed query identities have exact-matched native
+drawings across right and foreign observations. The complete
+fixed-width protocol admits **324 naturally reached owners**
+for factorial deletion and **414 untouched owners** for
+the natural-slate check. Each fold calibrates on 246–274
+recipient owners and 194–229 foreign-reference owners after
+excluding held-family donor acquisitions. Every synthetic
+profile uses 24 frozen worlds. Width stays 32 in every arm.
+
+| Reader condition | True absence 0 | True absence .25 | True absence .50 |
+| --- | ---: | ---: | ---: |
+| Gaussian noise .00 | .078 | .288 | .515 |
+| Gaussian noise .60 | .042 | .165 | .411 |
+| Gaussian noise .90 | .925 | .957 | .976 |
+| Half right, half foreign raw donor | .836 | .854 | .878 |
+
+Entries are median inferred absence fractions. At true zero
+and noise .90, the 10th–90th percentile across worlds is
+[.239,1.000]. The maximum absolute median error is .925.
+At fixed absence, dose-induced changes span .882, .792 and
+.564, above the .05 gate in every column. The unseen foreign
+blend is assigned about .90 weight to the clean-reader
+components. Its errors cannot be interpreted as an increase
+in true candidate misses.
+
+The oracle supplying the Gaussian dose improves median
+absolute error across the nine factorial cells from .500
+for clean-only calibration to .058. Even that oracle estimates
+.518 absence at dose .90 and true zero. Under unknown dose,
+the fit correctly assigns .981 mass to the highest dose
+in that cell and still estimates .925 absence. On the natural
+archive, the joint fit estimates .300 absence and the
+measured shortlist miss rate is .217. These support a failure
+of class separation after degradation in addition to mode
+mismatch on the foreign blend.
+
+Offsets up to ±5,000 per query and reader change the
+standardized summaries by at most 2.95e-12 and change
+inferred absence by exactly zero. The reference corrects
+the additive-score ambiguity. The six calibrated density
+columns remain ill-conditioned, with condition numbers
+202–714 across the five folds. Direct constrained
+maximization changes the largest cell median by .01182,
+confirming the failed gate despite EM's iteration cap.
+At true zero and .90 noise, the representative world's
+conditional likelihood profile spans [.225,1.000].
+At true zero under the foreign blend it spans [.700,.925].
+Both spans use a log-likelihood drop of 1.92 on a .025 grid.
+They condition on fixed estimated densities and do not
+represent external confidence intervals.
+
+The gate fails before ranking. No ranking MRR, 240k
+combiner, GPU inference or H2 data were used. CPU work
+was .32 scoped seconds for preparation, .84 for EM and
+.17 for the direct optimization check. These experiments
+use shortlist absence at a fixed width and leave absence
+from the true catalogue outside the tested scope.
+[Blinded inputs](../../data/tmp/common_null_eb_20261129/prepared.json) ·
+[Sealed fits](../../data/tmp/common_null_eb_20261129/fitted.json) ·
+[Recovery results](../../data/tmp/common_null_eb_20261129/report.json) ·
+[Profile and optimizer check](../../data/tmp/common_null_eb_20261129/optimization-check.json)
+
+Failure locus: inputs and objective. The verified common
+reference removes offsets, but these calibrated score
+statistics do not identify candidate absence independently
+of reader reliability.
