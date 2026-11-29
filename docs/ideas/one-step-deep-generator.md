@@ -237,3 +237,9 @@ Failure locus: inputs. The residual shelves limit exact support. Ordering can
 move two truths up the smaller shelf. A claim about graph-specific
 conditioning needs the same offer keys scored under matched
 foreign spectra and fragment-label controls.
+
+### 2026-11-29: independent catalogue ceiling on absent truths
+
+The copy-closed V4 census finds zero primary or additional allowed catalogue witnesses for 467 timsTOF PubChem absences (95% Wilson 0–0.82%). The primary DB still provides the correct-formula bag for all 467. QTOF has 38/941 incremental keys (2.96–5.49%), including 36 from MassSpecGym, largely on GNPS-origin acquisitions. [Catalogue audit](../experiments/2026-11-29_absent-coverage_local-catalogues.md)
+
+Failure locus: inputs. The absence of a candidate imposes an exact recall ceiling regardless of the orderer. Enveda-180 development chemistry dominates the timsTOF absence measurement. The finding motivates catalogue-free conditional writing on that domain and leaves its hidden-set reach and the one-step implementation unmeasured.
