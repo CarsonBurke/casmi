@@ -18,6 +18,7 @@ from scripts.forward_v3.peak_features import PEAK_LAW_SOURCE, PeakFeatureSidecar
 from scripts.specworld.score_union_physics_v5 import (
     H1_QUERY_ROOT,
     H1_ROOT,
+    _open_h1_peak_sidecar,
     _physical_stamps,
     _pinned,
     _ref,
@@ -178,7 +179,7 @@ def _external(data: Path, scope: str, release: Path, stock: dict, vocab: tuple[s
     else:
         views = query_views(bags, None)
     return PhysicalSource(views, bags, None, None, PackedSpectra.load(path),
-                          PeakFeatureSidecar.open(peaks.parent, path), sources)
+                          _open_h1_peak_sidecar(peaks, path), sources)
 
 
 def _plateau_veto(fit: pl.DataFrame, reserve: pl.DataFrame, scans: np.ndarray, copy_veto: np.ndarray,
