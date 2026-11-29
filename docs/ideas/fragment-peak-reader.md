@@ -85,3 +85,6 @@ Forward-v4.0 ranks below the truth, so it is broadly weaker on W1.
 Its donor null is flat by construction and does not show that it reads
 the spectrum. Near-first negatives are necessary but not expected to be
 sufficient.
+
+The quarter attempt's locus was revised the same day after an
+independent review of its gap diagnosis.
