@@ -20,3 +20,9 @@ Across spectra acquired in the same settings, repeated ion masses can expose per
 Across 5,714 signed W1 and H1 scans, no stored centroid exceeds recorded precursor by more than 2 Da. The +10 Da positive-control input needed for the proposed witness is unavailable under that preprocessing. [Censoring audit](../experiments/2026-11-28_ideate-system_cross-precursor-background.md)
 
 Failure locus: data
+
+### 2026-11-28: Below-precursor recurrence and full-box incompatibility
+
+Strong in-window recurrence transfers across W1 families. Zero W1 or H1 owners achieve 2% incompatible recurrent TIC at true bin centers under the generous isotope model. Ordinary recurrence can carry conserved chemistry, so the observed effect does not justify removing it. [In-window test](../experiments/2026-11-28_ideate-system_recurring-incompatible-peaks.md)
+
+Failure locus: inputs
