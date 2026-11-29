@@ -275,3 +275,14 @@ to the lead. The public scores are pending.
 · [Private tail notebook](https://www.kaggle.com/code/marvintmb/casmi-v7fix-rank-tail)
 · [Version receipt](../../data/tmp/board_anatomy_20261129/kernels.json)
 · [Run monitor](../../data/tmp/board_anatomy_20261129/cloud-watch.log)
+
+### v8 reservation during the rehearsals
+
+The authenticated Kaggle CLI reported 5 submission slots and
+27.97 GPU-h remaining with head running and tail queued. The
+watcher now checks the daily limit and weekly GPU quota before
+each score submission. It reserves two slots and 10 GPU-h for
+v8 and budgets 4.5 GPU-h for each new or pending probe score
+in case Kaggle charges the scoring rerun. It also budgets the
+historical 3.55 GPU-h for any outstanding visible probe commit.
+Neither rank probe had used a submission slot at this check.
