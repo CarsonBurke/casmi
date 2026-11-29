@@ -5872,3 +5872,10 @@ remain elsewhere. The map is 11.5 MB and the compressed-filesystem geometry
 is 23 GiB on disk. Build with `scripts.c2_next.score --prepare-geometry`.
 The same module's held scorer reads the prepared mapping and publishes an
 atomic per-panel score receipt that can resume across CUDA attempts.
+
+`held-scores/` holds the 14 MiB sealed epoch-twelve tape for 915,185
+top-formula candidates from the seven W1 lanes, H1, NP500 and z_np.
+`scripts.c2_next.replay` applies it to the exact frozen CPU writer and
+publishes ordered literals and owner-level ranks. The separate
+`scripts.c2_next.z_np` reads the archived five-formula drawing order.
+Both bind a fixed checkpoint and preserve the original slot scope.

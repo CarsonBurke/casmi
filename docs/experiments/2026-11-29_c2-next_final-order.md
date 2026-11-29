@@ -3,7 +3,7 @@ date: 2026-11-29
 line: c2-next
 arm: final-order
 status: running
-result: unknown
+result: "Frozen writer W1 +.00709 [.00331,.01087] on 2,736 owners, below the +.010 point gate. H1 flat, W1 absent C3 +.06658, z_np log-joint +.00843. NP500 exact read pending."
 topics: likelihood-q, forward-model, neural-ranker, training-recipe, c3-absent-truth, shortcut-leakage, eval-protocol
 code: src/casmi/c2_next/reader.py, scripts/c2_next/slate.py, scripts/c2_next/teacher_q.py, scripts/c2_next/teacher_forward.py, scripts/c2_next/mine.py, scripts/c2_next/fit.py, scripts/c2_next/score.py, scripts/c2_next/replay.py
 scratch: data/tmp/c2_next_20261129
@@ -90,3 +90,51 @@ The first complete fit epoch in job 30576 took 200.54 s including evaluation, wi
 CPU job 30578 completed in 344 scoped seconds at 460.82 CPU-s and 4.60 GiB peak anon. It resolved all 894,130 distinct held spellings and repaired 56,332 capped drawings in exact packed geometry (23 GiB). The support includes 713,317 scored targets across the seven W1 lanes, then 49,153 on H1, 142,555 on NP500 and 10,160 on the z_np diagnostic. Every referenced physical scan has a known raw precursor, adduct and domain.
 
 The held CUDA minimum is 3,460,351 candidate-acquisitions and 398,775,316 raw peak reads, with one fragment encoding per occupied drawing in each native tile. About 751M fragments occur across the distinct repaired drawings. The earlier stock teacher pace implies 126 GPU-s at its ordinary-geometry mean before this heavier drawing mix, confirmatory raw features and capture. Forecast 220–510 s including geometry transfer and cold first-shape capture. Admit four CPUs, 6G scoped host/7G outer, 7G VRAM and a 680 s cap (less than 1.5× the upper scoped estimate). Use only the plateau-selected endpoint. The scorer records complete panels before moving to the next and reuses them on a retry.
+
+The first six complete epochs reached validation NLL 1.04809, 1.03807, .95860, .93325, .90034 and .86605. The last five complete epochs took 163.90–165.31 s each and stayed within the 12-minute rule. Continue exactly the same fit on yield because the preregistered loss still improves and no stale plateau looks have accumulated. At the measured rate, another six complete epochs require about 985 warm device/wall seconds, 24.53M physical instances and 3.64B peak entries. Retain the 1,120 s soft yield and 1,350 s safety limit from the first attempt. Resume the admitted AdamW, EMA and epoch cursor without changing dose or data.
+
+Attempt 30576 wrote its soft-yield checkpoint and exited 75. Queue status labels the self-yield as failed. The optimizer and EMA counters are persisted exactly. Its observed GPU process peak was 9.2 GiB, so revise the continuation declaration to 9.5 GiB. Scoped fit anon was 3.4 GiB. Keep the host allocation because the raw, file-backed banks put the previous attempt under MemoryHigh reclaim, while the warm GPU still stayed near full use.
+
+The learned CPU read needs two frozen top-answer selections and a single exact-key union of emitted literals per panel. The W1 oracle took 41.95 CPU-s; it also had to find all eligible truth spellings. Use that as the W1 parity floor and allow for separate NP500 treatment choices with cold metric keys. Forecast 100–320 CPU-s and 35–180 s wall with four CPUs, a 4G cap and 250 s time limit. The z_np drawing read needs at most 10,200 top-25 literals across both arms, with per-owner composition and skeleton filtering before keying. Forecast 5–30 CPU-s and 5–25 s wall, two CPUs, a 2G cap and 35 s limit. Both verify score receipts and retain owner-level ranks.
+
+The W1 census scales to about 104k top-formula rows and 251k candidate-acquisitions for 400 queries at its observed density. The [archived Forward-v4 T4 fixtures](2026-11-28_ideate-system_forward-ensemble-v81-contract.md) imply about 810 s for one pass at the short-live-shelf rate or 3,700–5,550 s at the heavy-H1 per-row rates. This is a workload sensitivity before online exact-geometry preparation, the new peak readout and integration overhead. Its heavy end exceeds the 5,300-s headroom. Require an actual end-to-end T4 time if the offline score qualifies.
+
+Continuation 30588 yielded after update 82,588, with epoch twelve at cursor 1,493 and two stale validation looks. Epoch nine is the current selection best at .79635 NLL and .84984 MRR. Epochs ten and eleven were .84788 and .81006 NLL. The remaining epoch-twelve floor is about 5,880 updates, 3.26M right and wrong terms and 484M peak visits at the census mean. Shared-device epochs ten and eleven took 217 and 318 s. Forecast 200–290 s including warm restart to finish epoch twelve. Allow a soft 800 s continuation and 1,030 s cap in case new validation improvement requires further checks. Keep four CPUs, 6G scoped host/7G outer and 9.5G VRAM. The next continuation stays below one aggregate fit GPU-hour even at its whole-attempt cap.
+
+### 2026-11-29 · Tranche decision
+
+Job 30626 completed epoch twelve in 554 s from its restart under shared-device contention, then yielded at update 91,215 in epoch thirteen. Epoch twelve reset the stale counter with .78681 held NLL and .85492 MRR. The V4 endpoint has no plateau claim. The lead changed the checkpoint timing to read the frozen writer at the end of the tranche. The handover put further fits on hold. Read the epoch-twelve EMA already saved, with no additional training or dose selection on the outer panels. The scorer binds the yielded state and its historical reader source. Inference lets the native tiler retry capacity overflows and supports all 32 logical formula hits. It retains the fitted feature equations.
+
+On the sealed 240,400-owner ledger, the 126,934 competitive owners have 195,997 retained rivals, of which 126,014 outrank truth under the three-teacher blend. The median combined margin is +.2355. Competitive donors include 154 reciprocal owners (77 pairs), 124,656 foreign owners and 2,124 unmatched. The mined-rival medians in each teacher's own units are clean Writer q −3.240, Forward −2.332 and OOF Stage 1 29.863.
+
+Held job 30730 sealed W1 lanes 0–2 in 188.91, 145.30 and 171.00 s and hit its 680-s cap while scoring lane 3's repairs. All 303,317 candidates in the completed lanes scored with zero tile overflows. The run peaked at 2.7 GiB anon and 2.2 GiB VRAM. Its file-backed reads triggered 53,770 MemoryHigh reclaims under the first allocation. The same score plan resumes from the next incomplete lane. Allow 8G scoped host/9G outer with room for the active repair pages alongside anon, four CPUs and 4G VRAM with the common graph pool. The remaining floor is 2.73M candidate-scans across four W1 lanes, H1, NP500 and z_np. The observed W1 lane and candidate-scan rates project roughly 1.4–1.75 ks under similar contention and repair density. Use a 1,760 s cap, with the existing panel receipts retained.
+
+Job 30748 sealed the complete [held score manifest](../../data/tmp/c2_next_20261129/held-scores/manifest.json). All 915,185 eligible rows scored, with all 3,460,351 candidate-acquisitions and zero overflow splits. Successful panel wall times sum to 1,786 s across both attempts, with 1,281 s in the second attempt. Its scope used 1,347 CPU-s, 2.10 GiB anon and 8.43 GiB total resident charge including file pages. Torch reserved at most 1.39 GiB on that attempt. These are shared RTX 5090 replay timings. The [selected EMA checkpoint](../../data/tmp/c2_next_20261129/fit/best.pt) and [optimizer state](../../data/tmp/c2_next_20261129/fit/last.pt) retain their original reader and fit source digests.
+
+### 2026-11-29 · Frozen issuer read
+
+The epoch-twelve checkpoint raises all-lane W1 issued MRR@25 from .72992 to .73700, +.00709 [+.00331,+.01087]. The lower-bound gate passes and the required +.010 point gain fails. Every W1 control and the H1 control replay their archived literals. Paired intervals below resample families 5,000 times. Gross RR sums are before dividing by owners. New heads and damaged heads count exact-key rank-1 transitions.
+
+| Cell | Owners | Delta [95% CI] | Rescues / harms | Gross RR gain / loss | New heads | Damaged / correct heads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| W1 lane 0 | 392 | +.00722 [−.00129,+.01606] | 17 / 5 | 4.42 / 1.59 | 6 | 2 / 250 |
+| W1 lane 1 | 393 | +.01010 [+.00120,+.01997] | 21 / 7 | 5.83 / 1.86 | 7 | 1 / 255 |
+| W1 lane 2 | 392 | +.00796 [−.00184,+.01849] | 19 / 14 | 5.89 / 2.77 | 8 | 3 / 233 |
+| W1 lane 3 | 390 | +.00677 [−.00593,+.02025] | 15 / 9 | 6.40 / 3.76 | 7 | 5 / 255 |
+| W1 lane 4 | 388 | +.00226 [−.00611,+.01065] | 17 / 7 | 3.32 / 2.44 | 2 | 3 / 258 |
+| W1 lane 5 | 390 | +.00198 [−.00910,+.01302] | 19 / 14 | 4.89 / 4.12 | 5 | 5 / 237 |
+| W1 lane 6 | 391 | +.01324 [+.00512,+.02279] | 22 / 11 | 6.07 / .90 | 6 | 0 / 257 |
+| **W1 pooled** | **2,736** | **+.00709 [+.00331,+.01087]** | **130 / 67** | **36.83 / 17.44** | **41** | **19 / 1,745** |
+| W1 checked exact replay | 2,460 | +.00696 [+.00284,+.01116] | 117 / 61 | 33.62 / 16.49 | 37 | 19 / 1,573 |
+| W1 checked exact, verified draws | 2,090 | +.00622 [+.00172,+.01080] | 97 / 54 | 28.18 / 15.18 | 33 | 18 / 1,327 |
+| W1 hard present, all outside rank 1 | 959 | +.02896 [+.02061,+.03841] | 118 / 48 | 33.50 / 5.73 | 38 | 0 / 0 |
+| W1 hard present, issued ranks 2–25 | 745 | +.03507 [+.02442,+.04648] | 111 / 48 | 31.85 / 5.73 | 37 | 0 / 0 |
+| W1 genuinely PubChem-absent C3 | 23 | +.06658 [+.01481,+.15166] | 8 / 0 | 1.53 / 0 | 1 | 0 / 7 |
+| H1 | 154 | .00000 [.00000,.00000] | 0 / 0 | 0 / 0 | 0 | 0 / 60 |
+| z_np fixed drawing diagnostic | 204 | +.00843 [+.00104,+.01910] | 8 / 1 | 1.75 / .03 | 2 | 0 / 3 |
+
+The z_np treatment preserves the five-formula writer's occupied ranks and its control reproduces the archived log-joint .03278 MRR@25. It reaches .04121 after the top-formula reordering. This panel has no frozen v7-fix issue tape. [W1 and H1 owner-level read](../../data/tmp/c2_next_20261129/issued/) · [z_np diagnostic](../../data/tmp/c2_next_20261129/z-np-read/report.json)
+
+Damage to the 19 incumbent correct heads costs 11.72 of the 17.44 gross RR lost. Eleven fall to rank two, four to rank three, two outside the 25 issued metric keys, and one each to ranks four and five. The checkpoint would need 7.97 more net RR across W1 to meet the point criterion. The hard-present and absent-cell gains establish order signal within the fixed support, with the aggregate constrained by how the read treats otherwise-correct decisions. The result applies to this yielded endpoint and the fixed scope of eligible hypotheses.
+
+CPU attempt 30772 completed W1 and H1, then hit its 250-s cap in the frozen NP500 top-100 key stage. The frozen key retains input stereochemistry during tautomer enumeration, so the current stereo-free cache cannot directly stand in. The NP500 retry warms both frozen top-100 arms together with the identical archived key function and transactional 4,096-literal parts. Smaller 32-literal tasks reduce ordered-worker tail stalls. The fixed CPU writer still selects the two literal outputs, including its tie order. Price at most about 50k cold baseline keys plus changed-arm keys, roughly 500–3,600 CPU-s and 250–1,050 s wall with four CPUs, 4G cap and 1,200 s time limit. Prior peak was 2.3 GiB anon.

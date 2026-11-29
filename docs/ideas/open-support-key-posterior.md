@@ -115,3 +115,16 @@ foreign observations. The fit and independent issued gain remain pending.
 [Record](../experiments/2026-11-29_c2-next_final-order.md)
 
 Failure locus: pending. The oracle measures room within the fixed support.
+
+### 2026-11-29: Measured frozen-issuer decision
+
+The Forward-pathway residual selected at the end of the approved tranche
+adds +.00709 issued W1 MRR [+.00331,+.01087] across seven lanes. It adds
++.03507 on difficult issued catalogue-present owners and +.06658 on 23
+genuinely PubChem-absent C3 owners. The separate five-formula z_np drawing
+diagnostic gains +.00843. H1 is flat. [Record](../experiments/2026-11-29_c2-next_final-order.md)
+
+Failure locus: implementation. The fixed-issuer point gate and correct-head preservation limit this endpoint.
+The checkpoint misses +.010 W1. Its 19 displaced correct heads account for
+11.72 of the 17.44 gross RR lost. The assay measures transfer of this
+endpoint, with causal attribution to the objective or reader still open.
