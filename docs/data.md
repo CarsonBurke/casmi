@@ -5413,6 +5413,11 @@ on the 416 historical W1 parent misses and established graph intervals.
 `clean-w1-near-overlap.json` keeps group sizes, source labels and scope.
 [Clean W1 near overlap](experiments/2026-11-28_ideate-reach_clean-w1-near-overlap.md)
 
+`same_carrier_complement.py` projects co-observed protonated complementary
+masses from cached exact one-cut masks. `same-carrier-complement.json`
+holds right, foreign, and same-sum shifted control reductions.
+[Same-carrier complement](experiments/2026-11-28_ideate-reach_same-carrier-complement.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~1.5 MiB) contains the CPU-only
