@@ -124,3 +124,23 @@ forecast. Retain exact verification because capped enumeration can
 be asymmetric and can return forms with different metric keys.
 The priority-2 CPU job 30092 keeps the same four-CPU, 5 GiB grant.
 No alternate score has been read.
+
+### Exact-byte replay and conditional external stack
+
+Native stock's preflight refused the archived peak sidecar because
+the enclosing Collator file changed after feature extraction. The W1
+and K64 receipts pin the same old and new source hashes as the
+existing archive compatibility path. Reuse its digest and physical
+array checks. CPU job 30142 binds the exact checkpoint and all three
+acquisition populations without CUDA.
+
+The four ensemble members now have signed K64 right and wrong
+copies. If the W1 gate passes, score the normalized stock-member
+replacement and the full additive state correction on those
+archives using the W1-selected aggregator. Refreeze the .100 /.25
+SwapGuard thresholds and compare to the fixed five. Predict W1
+replacement gain below +.005 even if the stock-only change passes
+(P=.65). Predict the replacement also passes the official guard
+(P=.65, conditional on the stock-only guard passing). The external
+stack adds fewer than 50,000 projected coordinates, one pass across
+each of four archived tapes per lane, and no GPU work.
