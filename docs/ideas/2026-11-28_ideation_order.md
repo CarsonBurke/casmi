@@ -396,3 +396,41 @@ calibration. The specific weak spot is forecasting coverage from
 line-level summaries. Candidate-level evidence has been weaker
 than mechanism plausibility alone suggested. I now size the
 observable eligibility before assigning implementation odds.
+
+## Continuous ideation · cycle 4
+
+1. **Allocate conflicting exact keys across owners.** Independently
+   measured spectra can distinguish repeat acquisitions from two
+   molecules that have been assigned the same candidate. If both
+   owners declare incompatible fragment evidence, score costly
+   conflicts jointly. Prior 7% for +.02, with a narrow early audit
+   on collided winner keys.
+2. **Use a motif graph with negative edges.** Molecular networking
+   usually assumes a similar fragment supports a shared structure.
+   Add exclusions for motif combinations that cannot occupy the
+   same topology simultaneously. The graph can link formulas
+   farther apart than one methyl step. Prior 6% for +.02. Test
+   edge direction with unrelated precursor-matched controls.
+3. **Use out-of-context loss occurrence as the prior.** Reference
+   loss frequencies from molecules where a candidate motif is
+   absent put a price on generic cleavages and rare rival-specific
+   fragments. Factual support should determine how much a loss
+   separates rivals, instead of global peak or structure popularity.
+   Prior 8% for +.02. Exact signed pairs make an inexpensive
+   comparison possible where emission tapes record motif products.
+4. **Let corroborated motif annotations propose the shelf.** Read
+   every query as a distribution of motif constraints. Assemble
+   structures satisfying enough independent fragment observations,
+   and rank by how many constraints each path explains. Candidates
+   already on the shelf can receive an additional proof from the
+   same assembly path. Prior 7% for +.02. An oracle should count
+   whether held truths satisfy multiple independent constraints
+   in the first place.
+
+**Read.** Five W1 pairs share a winner key. At perfection, fixing
+every ordering loss on them recovers +.00732–.00751 after the
+hidden-absence adjustment. Top-two repair gives +.00119. The
+fixed margin auction is flat on W1 and −.00325 on H1. NP500's issued
+winners contain zero collisions. The exact-key lever moves from 7%
+to ≤1% for +.02. Grouped inference over looser motifs is a separate
+bet. [Cycle 4](../experiments/2026-11-28_ideate-order_cross-query-key-collisions.md)
