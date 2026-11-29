@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: specworld
 arm: analog-delta-near-first
-status: planned
-result: unknown
+status: stopped
+result: Arm C fit never launched. Arm B's same-pool gate fell from .332 to .271 on 200 paired W1 bags and reached .221 on 1,181 bags against Forward-v4 .457 (paired delta −.237 [−.259, −.214]).
 topics: analogs, shortlist, training-recipe, shortcut-leakage, eval-protocol, speed
 parent: 2026-11-28_specworld_analog-delta-quarter.md
 ---
@@ -360,3 +360,19 @@ validation proxy. Forward-v4 is .583294 at RR@25 on the 200 W1 bags.
 The producer's .5842 uses untruncated half-tie RR. Keep the 1,181-bag
 comparison panel for the full read. No rerun of the 7.40 s import was
 needed, and 29577 is still queued. No production Arm C job was released.
+
+### 2026-11-28 — Launch gate closed
+
+On the deterministic 200-bag W1 subset, Arm B's near-first fit scored
+.271 [.227, .318] versus its previous .332 [.283, .383] and Forward-v4
+.584 under its untruncated half-tie RR. Validation nearest-63 fell from
+.441 to .378. On the primary 1,181-bag W1-disjoint panel, the new fit
+scored .221 against Forward-v4 .457, paired delta −.237 [−.259, −.214].
+[Arm B record](2026-11-28_specworld_specreader-cross.md).
+
+The lead's same-pool gate closed. Cancelled the six remaining held Arm C
+staging shards (29644–29649) before they started. The compact build and
+fit had already skipped on failed prerequisites. The signed candidate
+tapes and the staging improvements remain available. There is no Arm C
+near-first MRR, confidence calibration, or SwapGuard result. This
+decision leaves the analog-delta hypothesis untested on the new pools.

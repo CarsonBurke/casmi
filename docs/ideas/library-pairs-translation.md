@@ -75,3 +75,12 @@ were byte-identical on 64 routed owners. Full-fold staging throughput
 and near-first ranking are still unmeasured. Production staging is
 paused pending Arm B's same-pool read.
 [Near-first record](../experiments/2026-11-28_specworld_analog-delta-near-first.md).
+
+### 2026-11-28: Near-first fit launch decision
+
+Failure locus: pending. Arm B's W1 score fell from .332 to .271 on the
+same 200 bags after moving to the new pools. Under the lead's launch
+gate, Arm C retired production staging before fitting. The result
+is about Arm B's cross-encoder and training recipe. Analog-delta
+transfer on those pools remains unmeasured.
+[Near-first record](../experiments/2026-11-28_specworld_analog-delta-near-first.md).
