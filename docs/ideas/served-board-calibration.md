@@ -112,3 +112,16 @@ responses, the proposed covariate weights and their back-test remain
 unidentified. [Board covariate audit](../experiments/2026-11-29_board-anatomy_covariate-support.md)
 
 Failure locus: data.
+
+### 2026-11-29: Minimal issued-regret moments without scored features
+
+A v7-fix head-only score and fixed-head randomized tail score would
+identify issued top-25 reach in expectation. Their conditional 95%
+reach half-width is .060–.098 at tail mass .15–.40. The scores
+could differentiate large ordering and reach deficits. A regional
+rank-2 promotion mask prices a specific part of ordering headroom.
+Full regional regret requires public cohort masses and separate
+regional score and reach moments. No submission was made.
+[Probe design](../experiments/2026-11-29_board-anatomy_score-probe-design.md)
+
+Failure locus: data.
