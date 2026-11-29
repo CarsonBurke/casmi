@@ -5236,3 +5236,16 @@ skeleton caches. Its `audit.parquet` holds per-query distance bounds and motif i
 The same scratch directory holds `challenge.json`, produced by `summarize.py --second`.
 It binds the archived formula swaps, MassSpecGym support, clean Writer offers and
 product-ion core controls. [Matched read](experiments/2026-11-28_ideate-reach_fragment-localization-challenge.md)
+
+### Archived v7-fix ordering audit
+
+`data/tmp/ideate_order_20261128/` (~0.7 MiB) contains the CPU-only
+ordering reductions for the 1,713 donor-disjoint W1 owners, 154 H1
+owners and 500 NP500-right owners. `read.py` binds the native v7-fix
+coordinates and W1 held predictions. `np.py` reads the signed NP500
+shortlist and native issued lists. `contrast.py` and `extra.py` join
+the peak tapes, structure annotations and acquisition metadata.
+Parquets retain per-owner ranks, exact-rival contrast evidence and
+the frozen peak challenge. Used by the
+[experiment record](experiments/2026-11-28_ideate-order_shelf-audit.md)
+and [ranked ideation report](ideas/2026-11-28_ideation_order.md).

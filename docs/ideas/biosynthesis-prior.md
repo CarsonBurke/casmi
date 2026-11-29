@@ -40,3 +40,12 @@ independent signed analogue paths. Membership cannot establish that
 evidence. [Record](../experiments/2026-11-28_ideate-order_shelf-audit.md)
 
 Failure locus: inputs
+
+### 2026-11-28: exact-drawing correction
+
+After binding the native Stage-2 spellings, 124 W1 reached losses
+match the broad tailoring relation and the class-weighted ordering
+oracle is +.05568. This measures structural relations only.
+[Record](../experiments/2026-11-28_ideate-order_shelf-audit.md#2026-11-28-attack-result)
+
+Failure locus: comparison

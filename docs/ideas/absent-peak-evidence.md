@@ -41,3 +41,13 @@ receive no transferable gain.
 [Record](../experiments/2026-11-28_ideate-order_shelf-audit.md)
 
 Failure locus: inputs
+
+### 2026-11-28: positional witness correction
+
+Bind the literal native Stage-2 drawing. One W1 pair moves from
+same-heavy-skeleton to positional, yielding 76 positional losses
+and a +.02745 class-mix ordering oracle. The absent-transfer
+sensitivity remains +.017–.020.
+[Record](../experiments/2026-11-28_ideate-order_shelf-audit.md#2026-11-28-attack-result)
+
+Failure locus: comparison
