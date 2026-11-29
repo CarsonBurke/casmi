@@ -50,3 +50,9 @@ from legacy-first V7 are −.05195 [−.09617,−.01282] and −.02597 [−.0636
 
 Failure locus: implementation. Score averaging with a borrowed temperature and
 prefix normalization still spends candidate budget on less useful formulas.
+
+### 2026-11-28: Strict wrong-formula rival oracle
+
+Perfect removal of strictly higher wrong-formula keys adds .00493 on the archived class-weighted W1 slate and .00440 on H1 K128. The truth formula adds .00149 of potential W1 rank-one rescue beyond four supported lanes at K128 per formula after the C3 catalogue mask. This localizes the low ceiling of late formula filtering and of a fifth oracle lane on these tapes. [Oracle reduction](../experiments/2026-11-28_ideate-system_tape-headroom.md)
+
+Failure locus: inputs

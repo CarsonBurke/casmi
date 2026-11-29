@@ -1,0 +1,24 @@
+---
+idea: open-support-key-posterior
+title: Infer one posterior over reachable and unreached metric keys
+status: open
+since: 2026-11-28
+pitch: Use the same spectrum-conditioned distribution to judge and discover metric keys, and spend search on the actions with the largest expected reciprocal-rank gain.
+topics: architecture, decision-layer-2q, generation, retrieval-recall
+---
+
+# Infer one posterior over reachable and unreached metric keys
+
+## Claim
+
+A joint spectrum-conditioned distribution over metric keys can rank known answers, generate unknown structures and decide where to search next. Reference matches, catalogue retrieval and graph generation reveal subsets of the same distribution. Keep probability mass for keys still unobserved and integrate over formula, adduct and graph spellings. Allocate search to expected improvement in the issued list. A novel graph and a library match compete on the same exact-key event, and the posterior can use any spectrum or structure evidence that changes that event.
+
+The decision and absence model extends [novelty belief](novelty-belief.md), with the model reading the [database as memory](database-as-memory.md) and treating [formula as uncertain](formula-distribution.md).
+
+## Attempts
+
+### 2026-11-28: Archived support, order and action oracles
+
+W1 class-weighted fixed-key order has +.17709 of headroom and missing keys +.12727. A perfect per-owner decision between the two W1 OOF recipes buys only +.01545 relative to their stronger arm. The release-relative clean K16 append buys +.00198 on masked C3. The system needs independent evidence to change within-slate order and additional support on genuinely absent truths. [Tape experiment](../experiments/2026-11-28_ideate-system_tape-headroom.md) · [Exact-parent append](../experiments/2026-11-28_kaggle_active-v8-v7fix-slotfill-append.md)
+
+Failure locus: comparison

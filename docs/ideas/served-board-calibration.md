@@ -41,3 +41,9 @@ and the host median yields a nominal .111 heavy share. The public heavy
 share remains unidentified, and only four matched W1 families support the
 heavy C1 block. Positive nominal effects can fail the mixture confidence
 gate. [Protocol-cell panel](../experiments/2026-11-28_kaggle_board-protocol-cell-panel.md)
+
+### 2026-11-28: Reweighting versus historical shrinkage on the same orders
+
+Chemistry mixture alone shrinks the .498-to-.510 unweighted W1 effect by 75.2%. The protocol gate's strongest robustness criterion rejects this known-positive historical move because its lower endpoint is zero. Use held-contrast prediction to test model selection before combining the slope and mixture adjustments. [Oracle reduction and archive scope](../experiments/2026-11-28_ideate-system_tape-headroom.md)
+
+Failure locus: comparison
