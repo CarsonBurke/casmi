@@ -54,12 +54,16 @@ def test_continuation_replaces_only_molecule_gate():
     torch.testing.assert_close(pred.sigmoid(), torch.full((2,), .47))
 
 
-def test_warmup_reorders_both_shapes_without_repeating_positive_steps():
+@pytest.mark.parametrize("epoch_id", [0, 12])
+def test_warmup_reorders_both_shapes_without_repeating_positive_steps(epoch_id):
     bucket = np.array([0] * 8 + [1] * 8)
     epoch = SimpleNamespace(shapes=[0, 1], steps=SimpleNamespace(bucket=bucket), step_scan_count=np.arange(len(bucket)))
-    first = order_for(epoch, 0)
+    first = order_for(epoch, epoch_id, prime_shapes=epoch_id > 0)
     np.testing.assert_array_equal(np.sort(first), np.arange(len(bucket)))
     np.testing.assert_array_equal(bucket[first[:6]], [0, 0, 0, 1, 1, 1])
+    if epoch_id:
+        continued = order_for(epoch, epoch_id)
+        np.testing.assert_array_equal(first[6:], continued[~np.isin(continued, first[:6])])
 
 
 def test_fit_features_bind_both_source_digests():

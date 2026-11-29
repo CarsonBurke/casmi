@@ -313,11 +313,15 @@ def run(
             "prior_updates": prior_updates,
             "learning_rate": "terminal_cosine_floor",
             "optimizer_and_ema": "reset_from_stock_ema",
+            "prime_both_shapes": True,
         }
         config["warmup_steps"] = 0
     if artifact_format != FORMAT or matching_law != "monoisotopic":
         config["matching_law"] = matching_law
-    schedule = np.stack([order_for(epoch, e) for e in range(prior_epochs, prior_epochs + epochs)])
+    schedule = np.stack([
+        order_for(epoch, e, prime_shapes=bool(prior_epochs) and e == prior_epochs)
+        for e in range(prior_epochs, prior_epochs + epochs)
+    ])
 
     out.mkdir(parents=True, exist_ok=False)
     receipt.write(out / "config.json", config)
