@@ -50,3 +50,15 @@ admitted one-seed route projects under +.01.
 Failure locus: inputs for local admitted repair
 
 [Complete admitted frontier](../experiments/2026-11-28_ideate-reach_admitted-complete-frontier.md)
+
+### 2026-11-28: Join geometrically close W1 misses to clean all-query Writer
+
+Clean V5 reaches 11/31 near and 262/326 certified-far historical C3
+misses at K48. The near–far contrast is −44.88 pp [−61.82,−27.57].
+Twenty near residuals remain and 19 come from the historical pub
+source. This separates a local structural difficulty from genuine
+hidden absent natural-product transfer.
+
+Failure locus: inputs for transfer
+
+[Clean W1 near overlap](../experiments/2026-11-28_ideate-reach_clean-w1-near-overlap.md)
