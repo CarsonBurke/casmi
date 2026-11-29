@@ -296,6 +296,8 @@ class Feed:
         for block in blocks:
             block = block[np.argsort(burden[block], kind="stable")]
             for tier, members in enumerate((block[burden[block] <= 1], block[burden[block] > 1])):
+                if not len(members):
+                    continue
                 cap = self.base * (tier + 1)
                 ends = pack_owners(cost[members], cap, self.specs[tier].owners)
                 for lo, hi in zip(np.r_[0, ends[:-1]], ends, strict=True):
