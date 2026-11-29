@@ -292,3 +292,15 @@ The proposed next fit is a fix to the negatives, not more compute:
 
 Do not run the full-V4 fit on the current bank. It would reproduce this
 failure at four times the cost.
+
+### Shared paired sample and Arm B's cause
+
+Arm B found the same cause with a near-truth cut. W1 slates sit near
+their truth, with median WL similarity .38. The training rosters sit
+at .16–.22. On a validation owner's own 63 nearest same-formula rivals,
+Arm B's reader falls from .82 to .39. On Arm B's deterministic 200-bag W1
+sample (`66099cb7…`), this quarter reader scores .333 against .583 for
+Forward-v4.0, a paired -.251 [-.308, -.196] over 196 formula clusters.
+Of the 200 nearest-63 validation owners, 57 belong to fold 0 and 54 of
+those were training owners in this quarter fit. Only the other 143 are
+held queries for this checkpoint.
