@@ -39,3 +39,7 @@ Failure locus: data. Six-registry promotion of exact issued keys gives NP500 +.0
 ### 2026-11-28: Moderate popularity and separate named-standard cues
 
 Failure locus: data. The H1 issued slope rises sharply at low catalogue counts, then a simple plateau suffices. A falling tail costs NP500 .04674 versus the plateau, and the plateau does not reproduce H1 on either Enveda-180 view. Frozen-tree zeroing of synonyms costs H1 .11872; paper counts have a different direction, since zeroing papers gives +.03063 on H1 and −.00618 W1. Sample selection remains unresolved. [Popularity shape](../experiments/2026-11-28_ideate-prior_moderate-popularity.md) · [Exact channel contrasts](../experiments/2026-11-28_ideate-prior_count-channels.md) · [Acquisition matching](../experiments/2026-11-28_ideate-prior_selection-transfer.md)
+
+### 2026-11-28: Directly favor public naming over publication prominence
+
+Failure locus: inputs. The exact issued H1 synonym cue beats papers by .02389. Subtracting papers leaves W1 +.00115 and NP500 +.00017, both imprecise. Public naming is useful on some standards, and adding this computed ratio to the incumbent is effectively flat in mixed held cohorts. [Naming replay](../experiments/2026-11-28_ideate-prior_naming-vs-reporting.md)

@@ -29,3 +29,7 @@ Failure locus: data. Neither acquisition proxy, combined in any joint distributi
 ### 2026-11-28: Use the broad spectrum class only to choose a prior dose
 
 Failure locus: inputs. The copy-closed natural class gate cannot consistently select which catalogue prior transfers. W1 −.00147, H1 −.00440 and NP500 +.00389, with no precise positive right-minus-shuffled class contrast. Broad graph classes do not identify the sample selection mechanism. [Class-conditioned replay](../experiments/2026-11-28_ideate-prior_class-dose.md)
+
+### 2026-11-28: Bound observable gates over exact full-shelf prior actions
+
+Failure locus: inputs. Full native frozen-tree input changes give up to +.02677–.02915 W1 ordering gain at hindsight with zero hidden-absence transfer. Adding the six-registry action raises the unrestricted oracle to +.03326–.03640. The best one-threshold gate on score margin, registry concentration, popularity or acquisition count reaches only +.01254–.01323. No known label-free selector reaches enough correct decisions. [Full-shelf counts](../experiments/2026-11-28_ideate-prior_full-shelf-counts.md) · [Gate envelope](../experiments/2026-11-28_ideate-prior_gate-capacity.md)
