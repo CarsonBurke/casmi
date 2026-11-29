@@ -107,11 +107,11 @@ def fit_config(adducts):
     return ForwardConfig(n_adducts=len(adducts), library=False, noise_gate="peak")
 
 
-def order_for(epoch, epoch_id, *, offset=0):
+def order_for(epoch, epoch_id, *, offset=0, prime_shapes=False):
     """Compile both occupied shapes before either starts sharing the capture pool."""
     steps = len(epoch.step_scan_count)
     order = np.random.default_rng(SEED + offset + epoch_id).permutation(steps)
-    if epoch_id:
+    if epoch_id and not prime_shapes:
         return order
     peak = epoch.steps.bucket[order]
     first = np.concatenate([order[peak == b][:3] for b in range(len(epoch.shapes))])
