@@ -5217,3 +5217,8 @@ It projects signed W1 and H1 query outcomes and rival keys, the W1 clean Writer 
 and the existing formula, transfer and network receipts. It has no new per-structure data. The output
 records input SHA-256 digests, family bootstrap intervals and process usage.
 [System ideation read](experiments/2026-11-28_ideate-system_tape-headroom.md)
+
+The same ideation scratch directory also holds `redteam.py` and `redteam.json`
+for the top-five and replicate-coverage analysis. It projects existing signed
+W1 rival/owner and H1/C3 issued-order summaries. The output records input
+digests, intervals and process usage. [Ordering stress test](experiments/2026-11-28_ideate-system_ordering-redteam.md)

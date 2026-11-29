@@ -22,3 +22,9 @@ The decision and absence model extends [novelty belief](novelty-belief.md), with
 W1 class-weighted fixed-key order has +.17709 of headroom and missing keys +.12727. A perfect per-owner decision between the two W1 OOF recipes buys only +.01545 relative to their stronger arm. The release-relative clean K16 append buys +.00198 on masked C3. The system needs independent evidence to change within-slate order and additional support on genuinely absent truths. [Tape experiment](../experiments/2026-11-28_ideate-system_tape-headroom.md) · [Exact-parent append](../experiments/2026-11-28_kaggle_active-v8-v7fix-slotfill-append.md)
 
 Failure locus: comparison
+
+### 2026-11-28: Attack on the comparative evidence and discovery routes
+
+W1 rank 2–5 C1/C2 promotions offer +.05886 of weighted headroom, of which only +.00771 is on owners with any qualified archived replicate comparison to a higher rival. Clean K48 reaches just six unique z_np owners beyond the expanded catalogue and local-edit support. Neither the available repeat evidence nor wider draws from the existing writer suffice for +.02 on the stipulated mixture. [Independent stress tests](../experiments/2026-11-28_ideate-system_ordering-redteam.md)
+
+Failure locus: inputs
