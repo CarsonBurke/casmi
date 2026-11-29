@@ -381,3 +381,23 @@ stereo-free metric. No issuer data or code in the frozen release
 was replaced.
 
 [Three-panel issued and MRR receipt](../../data/tmp/makefast_eval_20261128/release-key-depth-mrr.json).
+
+### 2026-11-28 — Resume the optional archive audit
+
+Per the lead's updated instruction, continue the archive prime.
+29538 was already cancelled and the scheduler cannot retry a
+cancelled job. The earlier 16-worker replacement did no chemistry.
+The cache generation still matches the signed census. Resume
+with the original four CPUs at priority 2 and reuse committed
+keys. The stage-specific reads remain the release gate.
+
+The earlier sample put the remaining chemistry near 70 CPU-h
+before subsequent cache fills. Its four-worker floor was about
+17.5 h excluding lookups and file-cache reclaim. Allow 23 h for
+that upper scenario. Declare 2 GiB host against the predecessor's
+749 MiB anon peak and 0.75 GiB observed resident floor. No GPU is
+needed. Verify every completed tape without chemistry.
+[Resume driver](../../data/tmp/makefast_eval_20261128/continue_archive_key_prime.sh).
+
+Submitted as job 29793 with automatic concurrency. It follows
+the shared admission controller beside the queued F0 jobs.
