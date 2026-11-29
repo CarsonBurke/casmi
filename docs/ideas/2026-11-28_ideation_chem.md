@@ -327,3 +327,18 @@ masses constrain chain composition when present, and need a
 site-dependent ratio or a different acquisition to separate
 equal-composition positional isomers.
 [Acyl allocation](../experiments/2026-11-28_ideate-chem_ester-chain-allocation.md)
+
+## Eighth pass · A positional ratio can be valid and still miss the metric
+
+In negative CID, dehydrated quinate at m/z 173.045547
+relative to quinate at 191.056112 can distinguish a C4
+hydroxycinnamoyl ester from C3/C5 under the matching
+acquisition. The 3-O and 5-O labels themselves can carry
+the same connectivity key. Quinate followed by the acid
+anion provides a stronger assignment check than an isolated
+ratio. Cached standards verify the graph positions and
+caffeate composition. Exactly one physical W1 pair has a
+mapped scaffold and none of the fixed W1/H1/NP500 pairs
+qualifies for the directional test. The weighted oracle is
+zero and the tested rule has **<1%** chance of +.02.
+[Acyl-site assay](../experiments/2026-11-28_ideate-chem_quinic-ester-position.md)
