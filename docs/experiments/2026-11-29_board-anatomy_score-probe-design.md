@@ -286,3 +286,32 @@ v8 and budgets 4.5 GPU-h for each new or pending probe score
 in case Kaggle charges the scoring rerun. It also budgets the
 historical 3.55 GPU-h for any outstanding visible probe commit.
 Neither rank probe had used a submission slot at this check.
+
+### Post-upload checksum and import checks
+
+Before scoring, download the authenticated runtime v1 once and
+stream every archive member through SHA-256. The minimum is one
+remote transfer and one sequential 2.9 GiB hash pass. Expected
+5–30 CPU-s for unpacking, hashes and transport overhead,
+<.25 GiB process RSS and zero GPU. Use one CPU and a 2 GiB
+admission cap. Delete the downloaded ZIP after verification and
+retain the per-file digest receipt. Compare the completed
+notebooks' frozen runtime receipts with the archived parent
+before submitting either probe.
+
+Kaggle metadata confirms `isPrivate: true`. Job 30274 verified
+the v1 download's manifest and all 30 payload SHA-256 digests.
+The hash process used 4.30 CPU-s and 21 MiB RSS. The admitted
+download and check peaked at 60 MiB anonymous memory and used
+zero GPU. The downloaded ZIP was removed after verification.
+
+The running head notebook's direct import receipt matches
+the original v7-fix across all 29 installed wheels, package pins,
+Torch 2.14.1+cu130, CUDA 13.0, driver, import path and both
+Tesla T4 devices. The mount slug and elapsed import time vary
+between runs. Tail has yet to start. The watcher requires the
+post-upload hashes, exact deterministic import fields and
+visible CSV parity for each completed arm before submission.
+
+[Post-upload SHA-256 receipt](../../data/tmp/board_anatomy_20261129/remote-runtime-verified.json)
+· [Live head import receipt](../../data/tmp/board_anatomy_20261129/runtime-import-head-live.json)
