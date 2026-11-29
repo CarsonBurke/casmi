@@ -5373,6 +5373,18 @@ matches against their actual parent and an already-issued sibling edit.
 `switch-exclusive-ions.json` binds the fixed graph and spectral comparisons.
 [Switch-exclusive ions](experiments/2026-11-28_ideate-reach_switch-exclusive-ions.md)
 
+`whole_graph_bounds.py` scans the signed graph roster and writes conservative
+per-query edit lower bounds and two truth-side shortlists in
+`whole-graph-bounds.parquet`. The arithmetic and row-binding preflight uses
+`whole_graph_bounds_check.py`. The two JSON receipts have the same basenames.
+[Whole-roster graph bounds](experiments/2026-11-28_ideate-reach_whole-roster-graph-bounds.md)
+
+`admitted_near_frontier.py` runs the existing graph coupling and bounded
+exact checks from the two fixed lists. `admitted-near-frontier.parquet`
+and its JSON receipt hold global distance intervals and verified edit parts
+without storing proposed product structures.
+[Admitted near frontier](experiments/2026-11-28_ideate-reach_admitted-near-frontier.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~0.7 MiB) contains the CPU-only

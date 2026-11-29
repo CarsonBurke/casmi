@@ -14,7 +14,7 @@ The census joins the 204 z_np truths and 739 donor-disjoint W1 C3 truths to the 
 | W1 C3 parent misses | 416 | .395 | 16–22 | 9 / 18 / 29 / 57 / 184 | 381 |
 | W1 far-donor cohort | 410 | .457 | 15–20 | 41 / 65 / 87 / 117 / 209 | 326 |
 
-Graph distance charges unmatched heavy atoms and changed bonds, hydrogen counts and charge labels after element-preserving alignment. The top-four bounds apply to the nearest of the four inspected graphs. Upper witnesses bound the distance to the whole roster from above. The full-roster heavy-element screen certifies zero truths farther than six, so the global nearest graph distance remains unresolved. Morgan rank does not order this distance. These counts use the labelled truth and measure geometry only. [Distance and tailoring record](../experiments/2026-11-28_ideate-reach_admitted-np-support.md)
+Graph distance charges unmatched heavy atoms and changed bonds, hydrogen counts and charge labels after element-preserving alignment. The top-four bounds apply to the nearest of the four inspected graphs. Upper witnesses bound the distance to the whole roster from above. The initial heavy-element screen certifies zero truths farther than six. The later whole-roster graph bound certifies 108/193 z_np V5 misses and 165/416 W1 historical parent misses beyond six drawn-graph changes. [Whole-roster certificate](../experiments/2026-11-28_ideate-reach_whole-roster-graph-bounds.md) Morgan rank does not order this distance. These counts use the labelled truth and measure geometry only. [Distance and tailoring record](../experiments/2026-11-28_ideate-reach_admitted-np-support.md)
 
 The z_np V5 misses include 68 nitrogen-ring, 36 long aliphatic-chain, 18 catechol, nine steroid-like, three exact menu glycoside and one chromone-scaffold matches. The W1 parent misses include 343 nitrogen-ring and five menu glycoside matches. These are overlapping structural motifs. Nitrogen in a ring does not establish alkaloid biosynthesis, and a hydrocarbon chain can occur in many families. W1's nitrogen-ring skew is a transfer risk. Shared nonempty Murcko scaffolds are outside the admitted prior by construction, so the scaffold comparison tests what remains after enforcing family transfer.
 
@@ -559,3 +559,85 @@ Kill this simple exclusive-ion matcher as a standalone switch selector.
 Its observed .30 net RR ceiling is +.0029–.0040. Set P(+.01) below 5%
 for the matcher. A more complete observation model remains open.
 [Switch-exclusive ions](../experiments/2026-11-28_ideate-reach_switch-exclusive-ions.md)
+
+## Continuous ideation · Fourteenth cycle
+
+1. **Certify distance over the whole admitted roster.** Morgan ranking
+   misses graph-edit geometry. Compare every graph under conservative
+   element, hydrogen, charge and bond-order histograms. Only structures
+   still feasible at six edits need alignment.
+2. **Make partial-graph proposals that are maximally unlike each other.**
+   The coarse ring quota retained almost every wrong proposal class. Use
+   contradictions against distinct peak families to diversify subgraphs
+   rather than drawing repeatedly from one whole-structure mode.
+3. **Use paired neutral-loss complements as an atom-budget test.** Multiple
+   supported disjoint product formulas can shrink the allowed core before
+   proposing a bond. Count capacity across independently aligned precursors
+   and compare same-composition alternative allocations.
+4. **Use frontier witnesses to identify missing shared chemistry.** Split
+   cases with true global near donors from cases where all donors need
+   extensive edits. The latter might benefit from a structure prior that
+   leaves systematic subgraphs unconstrained instead of masking an entire
+   observed chemotype during decoding.
+
+Run the first. A stronger full-roster lower bound answers the outstanding
+identification question and saves exact comparison compute. It can also
+separate possible search failure from proven source impossibility. Prior
+P(+.01) for admitted-neighbour local repair is 4%.
+
+**Cycle 14 result.** Full-roster categorical graph bounds certify
+108/193 V5 z_np misses, 103/174 V5/MSG z_np misses, and 165/416 W1
+historical parent misses beyond six drawn-graph changes. In the z_np V5
+misses the median count surviving falls from 23,101 after atom
+composition to 51 after bond order to zero after label counts. The
+scope excludes alternate tautomers and still leaves 85 z_np V5 misses
+possibly near. The proof yield exceeds the forecast. An arithmetic
+check forced a corrected signed-count replay before accepting the result.
+Admitted-local repair stays at P(+.01)=4% pending upper certificates.
+[Whole-roster graph bounds](../experiments/2026-11-28_ideate-reach_whole-roster-graph-bounds.md)
+
+## Continuous ideation · Fifteenth cycle
+
+1. **Search the edit frontier after certification.** The initial Morgan
+   neighbourhood was far in the relevant metric. Measure whether bounds can
+   identify hidden viable admitted seeds and how many near paths use
+   bond rewiring versus atom changes.
+2. **Tighten graph bounds with incident bond-order patterns.** Each changed
+   bond touches at most two atom neighbourhoods. Counting unmatched
+   incident signatures by element can shrink the complete unresolved
+   frontier without committing to an alignment.
+3. **Ask which spectral modalities can distinguish reachable chemotypes.**
+   Where an upper witness and a measured analogue disagree, compare the
+   candidate's purely structural similarity with copy-closed spectral
+   differences and use the mismatch to choose modality and geometry.
+4. **Represent the unseen truth as a different graph assembly route.**
+   A known scaffold can differ by a small bond cost yet require a
+   biosynthetically different route. Treat bond changes as measurement
+   geometry and use observed fragmentation and priors to prefer a route.
+
+Choose the first. Exact checks on a fixed frontier can overturn the negative
+top-four bound cheaply or define which misses genuinely need more than six
+drawn-graph changes. P(+.01) for a resulting admitted-local method stays at
+4% until direct upper witnesses pass the threshold.
+
+**Cycle 15 result.** The corrected categorical frontier gave two
+additional ≤6 upper witnesses, versus 3–12 predicted. Both conserve
+heavy atoms. One changes two bonds and two node labels, and the other
+four bonds and two node labels. The combined V5-miss bracket has
+4 near, 154 far and 35 unresolved at six. Beyond V5/MSG it has
+2 near, 143 far and 29 unresolved. At four, those counts are 3, 164,
+26 and 1, 153, 20 respectively. Three nearest V5-miss distances are
+exactly resolved at ≤6. The observed two complementary witnesses
+at .30 net RR imply +.0006–.0008, and P(+.01) falls below 3% for
+admitted-neighbour editing. The cheap full numerical frontier is
+now the target for completing the distance characterization.
+[Admitted near frontier](../experiments/2026-11-28_ideate-reach_admitted-near-frontier.md)
+
+**Calibration after 15 cycles.** Four out of seven primary numerical
+forecasts held. Parent/spectrum pair availability and exclusive-ion effect
+were optimistic. Coarse global exclusions were too pessimistic and local
+upper-witness conversion was too optimistic. Positive raw geometric
+or spectral input has repeatedly overpredicted exact structural constraint.
+The corrected all-roster distance proof also changes the interpretation
+of the first negative Morgan result. Failure within four neighbours no
+longer explains most of the witnessed short-edit scarcity.
