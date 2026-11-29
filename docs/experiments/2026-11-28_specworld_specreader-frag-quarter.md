@@ -399,3 +399,56 @@ result. The complementary signal is about .02, far below the +.10 bar.
 - **Kill criterion.** If the gain cannot reach the +.10 bar, the
   fragment signal belongs in ranker-union as a residual on
   Forward-v4.0, not in a standalone reader.
+
+### Frozen-Forward residual arm: anchor parity and near-first bank
+
+The lead approved a second arm to run whatever Arm B's refit shows. It
+scores a candidate as frozen Forward-v4.0's per-acquisition
+log-likelihood plus a fragment-reader residual. The residual starts at
+zero and is trained listwise against near-first rivals. The arm keeps
+Forward-v4.0's additive composition across collision energies, the
+quarter reader's weakest point. It also avoids the three defects that
+made the warm-started v4.1-disc lose standalone:
+- the listwise loss sharpened Forward's own emission logits,
+- its training stream was mostly E180 with truncated peaks,
+- its rivals were far from the truth.
+
+Parity job 29709 scored the locked W1 lane through this arm's
+`RaggedCollator` path with the served checkpoint (`f6bc1985…`). Exact
+repairs were scored as their native records. All 132,312 cells were
+covered with identical acquisition counts. The job used 2.6 GiB peak anon.
+
+| W1 rows | Rows | Median absolute difference | Rows differing by more than 1 |
+|---|---|---|---|
+| Every acquisition at most 128 peaks | 63,366 | .003 | 0% |
+| An acquisition above 128 peaks | 68,946 | .94 | 47.8% |
+
+The served spectra keep each acquisition's 128 strongest peaks, while
+this bank keeps up to 512. With every peak, W1 MRR@25 is .446 against
+the served .457. Below the cap, the two paths agree to bf16 noise. The
+anchor therefore uses the served input law (128 strongest peaks and
+their native14 features). The residual still reads every peak.
+
+The near-first drawing bank (job 29716) takes Arm C's import of Arm B's
+pool `4caada7f…`:
+- The 32 nearest rivals for each training owner and 63 for each
+  validation owner. Validation owners are 1,124 in fold 0, from
+  6,154 overall under copy closure.
+- 1,941,310 cells over 1,412,731 distinct drawings for all 60,941 fold 0
+  owners.
+- It reuses the quarter bank's exact repairs. The quarter acquisition
+  bank is reused unchanged, since it depends only on owners and
+  formulas.
+- Forecast 1,000–3,000 CPU-s, 5–8 GiB peak anon and about 40 GB packed.
+
+The validation owners' banks carry the nearest-63 proxy cell, and
+Forward-v4.0 is scored on that same cell.
+
+Gates every epoch:
+- the paired W1-200 delta against Forward-v4.0's .583,
+- anchor-only and anchor-plus-residual MRR,
+- per-source MRR under right and wrong spectra,
+- the same-precursor donor guard.
+
+Stop if the epoch-one paired delta is at or below zero. The target is
++.10.
