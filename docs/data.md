@@ -5392,7 +5392,7 @@ without storing proposed product structures.
 
 ### Archived v7-fix ordering audit
 
-`data/tmp/ideate_order_20261128/` (~0.7 MiB) contains the CPU-only
+`data/tmp/ideate_order_20261128/` (~1.5 MiB) contains the CPU-only
 ordering reductions for the 1,713 donor-disjoint W1 owners, 154 H1
 owners and 500 NP500-right owners. `read.py` binds the native v7-fix
 coordinates and W1 held predictions. `np.py` reads the signed NP500
@@ -5402,6 +5402,14 @@ Parquets retain per-owner ranks, exact-rival contrast evidence and
 the frozen peak challenge. Used by the
 [experiment record](experiments/2026-11-28_ideate-order_shelf-audit.md)
 and [ranked ideation report](ideas/2026-11-28_ideation_order.md).
+
+`writer-c3-issuance.py`, `shelf-neighbour.py` and `fragment-family.py`
+replay the exact W1 C3 issuance, existing Morgan fingerprints and
+geometry-reweighted Forward-v2 peak tapes. Their JSON receipts retain
+source digests, paired family intervals and resource usage. The
+fragment-family Parquets contain one row per eligible W1/H1 owner,
+with the plain, grouped and null peak contrasts. The remaining small
+reproducers and outcomes are linked by cycle in the ranked report.
 
 `consensus.py` and `consensus.json` in the ideation scratch directory
 project archived W1, H1 and NP500 candidate scores and record family intervals

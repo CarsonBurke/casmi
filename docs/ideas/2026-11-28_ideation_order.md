@@ -1077,3 +1077,38 @@ support as the distinct hypothesis.
 34.70 expected. Mean confidence 69.4%, observed 78.0%,
 Brier .183. Underconfidence remains concentrated in
 negative or small-effect forecasts.
+
+## Continuous ideation · cycle 22
+
+1. **Count a product-ion family once when comparing
+   finalists.** A rival with one plausible cleavage can look
+   strong because its subsequent neutral-loss products are
+   redundant. Analytic decorrelation can test this without
+   changing the candidate reader. Prior 12% for +.02.
+2. **Treat product-ion families as explanations that can
+   conflict.** A candidate might fit each peak in isolation
+   but require mutually exclusive sites when matched to the
+   same root ion. Preserve multiple possible roots and score
+   only their consistent assignments. Prior 17% for +.02 if
+   the clean support covers final decisions.
+3. **Give prior mass to supported chemotypes before ranking
+   their members.** Estimate separate evidence for the
+   family and for the member given the family. Correcting
+   density at member level failed because it confounded
+   plausible chemistry with enumeration. Prior 14% for
+   +.02 if families can be inferred on the complete shelf.
+4. **Use collision regime to price when the leading fragment
+   family should be absent.** A secondary loss can contradict
+   a higher-CID assignment but its absence at low activation
+   is unsurprising. Use empirically ordered activation and
+   actual fragment support before making a veto. Prior 11%
+   for +.02 with adequate signed site-level coverage.
+
+**Read.** Counting a connected loss ladder as one unit
+changes 16 W1 choices with seven harms and no rescues.
+W1 −.00271 [−.00564,−.00075], H1 no truth-rank change.
+Its zero gross ceiling survives either hidden absence
+weight. Real links are common, but mass-offset components
+do not certify a candidate-specific origin. Kill the
+static grouping recipe, now 1% for +.02.
+[Cycle 22](../experiments/2026-11-28_ideate-order_fragment-family-evidence.md)
