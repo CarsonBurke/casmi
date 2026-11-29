@@ -424,3 +424,39 @@ foreign spectra and a fragment-label control.
 [Blind freeze](../../data/tmp/np_denovo_20261128/specificity-archive-freeze.json) ·
 [Audit script](../../data/tmp/np_denovo_20261128/specificity_archive.py) ·
 [Paired result](../../data/tmp/np_denovo_20261128/specificity-archive.json)
+
+### 2026-11-28 · Matched-dose held prior curve
+
+Read the held scalar from each released graph-only EMA checkpoint.
+All four checkpoint hashes matched their prior receipts. Both
+training populations use the same 838 held measured-owner formula-only
+rows, bound by role digest `ec32fe8cbf8d4f8f1cdbb73499e3151b212366d29f3cdc7d8061b8a7d5c5b832`.
+
+| Graph-only population | NLL at 12M tokens | NLL at 36M tokens | Updates at 12M / 36M | Completed visits at 12M / 36M |
+|---|---:|---:|---:|---:|
+| Measured-free NP | 1.096835 | .790044 | 570 / 1,707 | 191,969 / 573,763 |
+| Measured-owner | .670075 | .372645 | 595 / 1,786 | 292,503 / 878,592 |
+
+These are teacher-forced next-token nats divided by the total
+nonpadding target positions. BOS supplies context and EOS counts
+as a target. The forward pass conditions on formula and applies
+no decode masks. This compares token prediction on the measured
+selection distribution. Outer absent-NP generation is still a
+separate read. The signed clean issuance archive contains rollout
+scores and duplicate-collapsed offers. No signed per-key truth
+or candidate teacher-forced tape is available for the NP arms.
+
+NP36 spectral continuation 29824 took 305.0 s admitted, including
+6.24 s custody, 33.48 s capture, 5.73 s loader startup, 226.12 s
+updates and 11.15 s held reads. It waited 107.97 s in queue. The
+two full passes took 152.67 and 73.44 s with 1.12 s total loader
+wait. Warm process GPU activity averaged 62.4%, below the 70%
+target for this attempt. Held NLL improved from .154801 at step
+960 to .128290 and .117911 at steps 1,920 and 2,880. Plateau
+remains false. Resume the durable state in 29974. The controller
+records sub-target GPU activity and continues fitting under its
+720 s per-pass ceiling. The original fast-layer qualification
+remains the separately measured 95.8% zero-dose full-pass run.
+
+[NP prior receipt](../../data/tmp/np_denovo_20261128/prior-np/prior.json) ·
+[Measured-owner prior receipt](../../data/tmp/np_denovo_20261128/prior-measured/prior.json)
