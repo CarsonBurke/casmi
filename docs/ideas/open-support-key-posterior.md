@@ -46,3 +46,9 @@ Failure locus: inputs
 All 20 accepted clean exact truth keys on frozen v7-fix W1 C3 already issue somewhere. Perfect top-one placement buys .01055 at .39 class weight. Moving every one to rank two buys .00528. The +.01 budget leaves almost no margin for false challenges or lower placements. [Exact-parent frontier](../experiments/2026-11-28_ideate-system_protected-issuance-frontier.md)
 
 Failure locus: inputs
+
+### 2026-11-28: Independent references on the incumbent's higher rivals
+
+For W1 C1/C2 top-five losses, one or more higher rival has copy-closed independent reference coverage for .02326 weighted oracle gain. Requiring coverage of every higher rival leaves .01076, and requiring one sole rank-two blocker leaves .00701. Independent presence does not imply query acquisition compatibility. [One-sided bound](../experiments/2026-11-28_ideate-system_one-sided-reference.md)
+
+Failure locus: data
