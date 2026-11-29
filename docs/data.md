@@ -69,6 +69,11 @@ reader and the drawn-graph cache, retaining 96 ester-scaffold
 rows in `ester-pairs.parquet` and summary counts in `ester.log`.
 [Ester allocation assay](experiments/2026-11-28_ideate-chem_ester-chain-allocation.md)
 
+`quinate.py` validates known positional standards from the existing
+cache and writes `quinate-pairs.parquet` (one scaffold-conditioned
+pair) and `quinate.log` to the diagnostic scratch directory.
+[Quinate assay](experiments/2026-11-28_ideate-chem_quinic-ester-position.md)
+
 ## Wide-slate serving qualification
 
 `data/tmp/kaggle_v8_20261128/runtime/` holds the keyed fixed-slate H1

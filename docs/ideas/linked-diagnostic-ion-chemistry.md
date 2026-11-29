@@ -65,3 +65,13 @@ are eligible and give identical abstentions on right and
 signed wrong. [Assay](../experiments/2026-11-28_ideate-chem_ester-chain-allocation.md)
 
 Failure locus: data
+
+### 2026-11-28: quinate ester position at fixed acyl composition
+
+The graph position check distinguishes 4-O from 3-O/5-O,
+whose connectivity labels can collapse. One physical W1
+pair contains a qualifying subgraph but there are zero
+observable same-acyl positional contrasts on the three
+shelves. [Quinate assay](../experiments/2026-11-28_ideate-chem_quinic-ester-position.md)
+
+Failure locus: data
