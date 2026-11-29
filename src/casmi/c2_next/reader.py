@@ -27,8 +27,13 @@ class PathwayEvidence(nn.Module):
             raise ValueError("expected the library-blind monoisotopic Forward peak-noise model")
         self.forward_model = forward.eval().requires_grad_(False)
 
-    @torch.no_grad()
     def forward(self, raw, shape, hits):
+        features, overflow = self.measure(raw, shape, hits)
+        torch._assert_async(overflow == 0, "final-order fragment matching overflow")
+        return features
+
+    @torch.no_grad()
+    def measure(self, raw, shape, hits):
         batch, physical = expand(raw, shape)
         indexed = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
         model = self.forward_model
@@ -38,9 +43,6 @@ class PathwayEvidence(nn.Module):
             batch | physical, row_logits, noise, model.offset_ppm, model.log_sigma_ppm, model.log_sigma_abs,
             edges=shape.edges, hits=hits, per_peak=True, peak_signal=True,
         )
-        torch._assert_async((measured["edge_overflow"] == 0) & (measured["hit_overflow"] == 0),
-                            "final-order fragment matching overflow")
-
         acquisition = indexed["peak_spec"]
         weight = batch["peak_w"]
         peak = physical["peak_u"]
@@ -70,7 +72,8 @@ class PathwayEvidence(nn.Module):
         valid = batch["spec_valid"]
         peak_features = peak_features.masked_fill(~valid[acquisition, None], 0.)
         scan_features = scan_features.masked_fill(~valid[:, None], 0.)
-        return peak_features, scan_features, acquisition, weight, valid
+        features = peak_features, scan_features, acquisition, weight, valid
+        return features, measured["edge_overflow"] + measured["hit_overflow"]
 
 
 class DecisionHead(nn.Module):

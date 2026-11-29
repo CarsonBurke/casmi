@@ -25,7 +25,7 @@ from casmi.forward.resident_data import SpectrumRows
 from casmi.molstore import MolStore, mol_cache
 from casmi.spectra import SpectrumStore
 from casmi.specworld.data import check_unsealed
-from scripts.c2_next.fit import DEFAULT_FORWARD, FORMAT, HITS, open_forward
+from scripts.c2_next.fit import DEFAULT_FORWARD, FORMAT, open_forward
 from scripts.c2_next.replay import KEYS, LANES, PANEL_RUN, PANELS, WEIGHT_FILE, WEIGHTS_SHA, bound, inputs
 from scripts.c2_next.z_np import PLAN as Z_PLAN
 from scripts.c2_next.z_np import PROPOSALS as Z_PROPOSALS
@@ -117,16 +117,17 @@ class OrderedTiles(ScoringTiles):
     def __init__(self, evidence, head, device):
         super().__init__(head, device)
         self.evidence = evidence
+        self.pool = torch.cuda.graph_pool_handle()
 
     def _runner(self, shape):
         if shape not in self.runners:
             def forward(values):
-                delta = self.model(*self.evidence(values, shape.raw, HITS))
-                return delta, torch.zeros((), device=delta.device, dtype=torch.int32)
+                features, overflow = self.evidence.measure(values, shape.raw, hits=32)
+                return self.model(*features), overflow
 
             self.runners[shape] = GraphedForward(
                 self.model, compiled(forward, variants=1, fullgraph=True), StaticBatch(shape, self.device),
-                inference_autocast_dtype(self.device, fp32=False),
+                inference_autocast_dtype(self.device, fp32=False), pool=lambda: self.pool,
             )
         return self.runners[shape]
 
@@ -188,7 +189,9 @@ def candidate_observations(data, targets, target_plan, name):
     if name == "z_np":
         _, queries, _, candidate = open_z_np(data)
         spectra = check_unsealed(data / "corpus/spectra_store")
-        binding = {"plan": Z_PLAN, "proposals": Z_PROPOSALS}
+        binding = {"plan": Z_PLAN, "proposals": Z_PROPOSALS, "spectrum_files": {
+            name: receipt.file_identity(check_unsealed(spectra / name)) for name in SCAN_FILES
+        }}
     else:
         candidate = read_target(targets, name, target_plan["outputs"][f"{name}.parquet"])
         queries, spectra, binding = panel_observations(data, name)
@@ -270,10 +273,12 @@ def open_geometry(data, targets, root, panels):
         used, compact = np.unique(refs[rows, 1], return_inverse=True)
         stores.append(GatheredStore(MolStore(cache), used))
         refs[rows, 1] = compact
+    repaired_files = {}
     if "repair" in binding:
-        stores.append(PackedStore(check_unsealed(root / "exact-geometry")))
-    return stores, (names, refs)
-
+        repaired = check_unsealed(root / "exact-geometry")
+        repaired_files = {path.name: receipt.file_identity(path) for path in sorted(repaired.iterdir())}
+        stores.append(PackedStore(repaired))
+    return stores, (names, refs), repaired_files
 
 
 def score_receipt(out, binding):
@@ -288,31 +293,48 @@ def score_receipt(out, binding):
         receipt.write(plan, binding)
 
 
-def run(data, targets, geometry, fit, forward, out, panels):
+def selected_endpoint(fit, yielded):
+    state_path = check_unsealed(fit / "best.pt")
+    if yielded:
+        source = check_unsealed(fit / "last.pt")
+        latest = torch.load(source, weights_only=True, map_location="cpu")
+        selected = {"format": FORMAT, "endpoint": "yielded_tranche", "binding": latest["binding"],
+                    "history": latest["history"], "checkpoint": receipt.file_digest(state_path)}
+    else:
+        source = check_unsealed(fit / "result.json")
+        selected = json.loads(source.read_text())
+        if selected["endpoint"] != "validation_plateau":
+            raise ValueError("expected the plateau receipt or explicit --yielded-fit")
+    require_digest(state_path, selected["checkpoint"])
+    state = torch.load(state_path, weights_only=True, map_location="cpu")
+    best = min(selected["history"], key=lambda row: row["held_loss"])
+    if (state["format"] != FORMAT or selected["format"] != FORMAT or state["binding"] != selected["binding"]
+            or state["epoch"] != best["epoch"]):
+        raise ValueError("selected endpoint lacks the signed V4 fit binding")
+    return state, {"endpoint": selected["endpoint"], "selection": receipt.file_digest(source),
+                   "checkpoint": selected["checkpoint"], "epoch": state["epoch"]}
+
+
+def run(data, targets, geometry, fit, forward, out, panels, *, yielded=False):
     if not os.getenv("MLQ_JOB_ID") or not torch.cuda.is_available():
         raise RuntimeError("held scoring requires a GPU through mlq and gpuscope")
     target_plan = open_targets(targets)
-    state_path = fit / "best.pt"
-    selected = json.loads((fit / "result.json").read_text())
-    if selected["endpoint"] != "validation_plateau" or selected["format"] != FORMAT:
-        raise ValueError("held scoring requires a plateau-selected final-order head")
-    require_digest(state_path, selected["checkpoint"])
-    state = torch.load(state_path, weights_only=True, map_location="cpu")
-    if state["format"] != FORMAT or state["binding"] != selected["binding"]:
-        raise ValueError("selected endpoint lacks the signed V4 fit binding")
+    state, selection = selected_endpoint(fit, yielded)
     device = torch.device("cuda")
     raw_law, stamp = open_forward(forward, device)
-    if stamp != selected["binding"]["forward"]:
+    if stamp != state["binding"]["forward"]:
         raise ValueError("deployment Forward model differs from fit")
     head = DecisionHead().to(device).eval()
     head.load_state_dict(state["head"], strict=True)
     runner = OrderedTiles(raw_law, head, device)
     weights = Weights.load(bound(data / WEIGHT_FILE, WEIGHTS_SHA))
-    stores, drawings = open_geometry(data, targets, geometry, panels)
-    job = {"selected": receipt.file_digest(fit / "result.json"),
+    stores, drawings, repaired_files = open_geometry(data, targets, geometry, panels)
+    job = {"selected": selection,
            "inputs": receipt.file_digest(targets / "manifest.json"),
            "geometry": receipt.file_digest(geometry / "manifest.json"),
-           "source": receipt.file_digest(Path(__file__)), "device": torch.cuda.get_device_name(device),
+           "repaired_files": repaired_files, "source": receipt.file_digest(Path(__file__)),
+           "reader": receipt.file_digest(Path(type(raw_law).forward.__code__.co_filename)),
+           "fit_reader": state["binding"]["reader"], "device": torch.cuda.get_device_name(device),
            "requested_panels": list(panels)}
     score_receipt(out, job)
     timer = time.monotonic()
@@ -353,6 +375,7 @@ def main():
         parser.add_argument(f"--{name}", required=True, type=Path)
     job = parser.add_mutually_exclusive_group(required=True)
     job.add_argument("--fit", type=Path)
+    job.add_argument("--yielded-fit", type=Path)
     job.add_argument("--input-census", action="store_true")
     job.add_argument("--prepare-geometry", action="store_true")
     parser.add_argument("--geometry", type=Path)
@@ -367,8 +390,8 @@ def main():
     else:
         if args.geometry is None:
             parser.error("--fit requires --geometry from --prepare-geometry")
-        run(data, targets, check_unsealed(args.geometry), check_unsealed(args.fit), check_unsealed(args.forward),
-            out, panels)
+        run(data, targets, check_unsealed(args.geometry), check_unsealed(args.fit or args.yielded_fit),
+            check_unsealed(args.forward), out, panels, yielded=args.yielded_fit is not None)
 
 
 if __name__ == "__main__":

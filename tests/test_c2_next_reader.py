@@ -105,6 +105,10 @@ def test_pathway_evidence_native_batch_preserves_padding_and_gradients(packed): 
     ))
     evidence = PathwayEvidence(forward)
     peak, scan, acquisition, weight, valid = evidence(views, shape, hits=16)
+    recovered, overflow = evidence.measure(views, shape, hits=32)
+    assert overflow.item() == 0
+    for checked, unasserted in zip((peak, scan, acquisition, weight, valid), recovered, strict=True):
+        torch.testing.assert_close(checked, unasserted)
     assert valid.sum() == 4
     assert peak.isfinite().all() and scan.isfinite().all()
     output = DecisionHead(8)(peak, scan, acquisition, weight, valid)

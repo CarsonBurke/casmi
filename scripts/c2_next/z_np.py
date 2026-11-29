@@ -24,6 +24,7 @@ from scripts.c2_next.replay import WEIGHT_FILE, WEIGHTS_SHA, bound, panel_owners
 ARCHIVE = Path("tmp/c3_open_20261126/z_np/blind_v4")
 PLAN = "18f79580eb38a801742710e719e0181479d2efbbdeddfeb8860f632cc197c9c5"
 PROPOSALS = "80bced2bf6084330fbce7b8527bf59ced0e5c596dbdcf59b4f132260e6301788"
+READ = "99d989cc42afe3d85250f17208e5561a5ea221decff0c14d979dc44c712683cd"
 LABELS = Path("tmp/c3_search_20261124/inputs/truths.parquet")
 LABELS_SHA = "17b5a4a70475a51c7630f07652df67268f7d11fb0610ec07a6d6c6694d6ea7a4"
 
@@ -87,7 +88,11 @@ def diagnostic(data, roster, draws, score, q_coefficient, workers):
         result = result.with_columns(pl.when(rank <= 25).then(rank).alias(f"{name}_rank"))
         result = result.with_columns((1 / pl.col(f"{name}_rank")).fill_null(0.).alias(f"{name}_rr"))
     result = result.with_columns(delta=pl.col("arm_rr") - pl.col("base_rr"))
-    return result, {"scope": "five-formula log-joint diagnostic", "plan": PLAN, "proposals": PROPOSALS,
+    archived = json.loads(bound(data / ARCHIVE / "read.json", READ).read_text())["config"]["log_joint"]
+    if (result["base_rank"].count() != archived["top25"] or not np.isclose(
+            result["base_rr"].mean(), archived["mrr25"], rtol=0., atol=1e-12)):
+        raise ValueError("z_np baseline differs from the frozen log-joint read")
+    return result, {"scope": "five-formula log-joint diagnostic", "plan": PLAN, "proposals": PROPOSALS, "read": READ,
                     "labels": receipt.file_digest(check_unsealed(data / LABELS)), "scored": len(score),
                     **summary(result)}
 
@@ -99,6 +104,8 @@ def main():
     args = ap.parse_args()
     data, scores, out = map(check_unsealed, (args.data, args.scores, args.out))
     checkpoint = json.loads((scores / "manifest.json").read_text())
+    if checkpoint.get("format") != "casmi-c2-next-held-q-v1" or "z_np" not in checkpoint["panels"]:
+        raise ValueError("z_np diagnostic requires the sealed held score tape")
     q = pl.read_parquet(bound(scores / "z_np.parquet", checkpoint["panels"]["z_np"]["output"]))
     weights = Weights.load(bound(data / WEIGHT_FILE, WEIGHTS_SHA))
     with usage.Scope() as scope:
