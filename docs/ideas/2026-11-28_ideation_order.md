@@ -855,3 +855,35 @@ than their observed frequencies. Transfer safety was too optimistic
 on the writer restoration. The pairs share archives, so these are
 calibration diagnostics over explicit questions, not 32 independent
 board experiments.
+
+## Continuous ideation · cycle 16
+
+1. **Protect independently supported scaffold identity from a
+   later writer's substitution decision.** If the writer changes
+   the generic ring-and-linker scaffold, it may be wrong on a
+   fundamentally different hypothesis. Static topology direction
+   is a crude mechanism test. Prior 12% for +.01.
+2. **Require matched fragment ancestry before changing scaffolds.**
+   Generic-core changes may be justified when product ions support
+   a different atom topology. Verify the exact ions, then reorder
+   whole scaffold families before fine site decisions. Prior 9%
+   for +.02 if archived harms are concentrated at that seam.
+3. **Propagate strong scaffold evidence into generation controls.**
+   Draw diverse decorations of a supported fragment core when all
+   proposed exact structures remain wrong. Protect alternatives
+   when cores themselves have comparable posterior. Prior 10%
+   for +.02 conditional on independent core localization.
+4. **Price candidate edits by which measured motifs they explain.**
+   Physical support compatible with both scaffolds should never
+   favor one merely via many spelling or edit paths. A rare
+   plausible graph needs an explanation of a distinct product.
+   Prior 8% for +.02; test ranking at matched path multiplicity.
+
+**Read.** Protecting the earlier scaffold improves H1 +.02466
+[−.00256,+.05633], where scaffold/ring changes carry 59.5% of
+the perfect-restoration value. It costs NP500 −.00894
+[−.01816,0]. The static chemistry flag fails transfer just as
+conditional prior subtraction did. I revise the static policy
+from 12% to 4% for +.01. A directly evidenced core is still a
+useful intervention target.
+[Cycle 16](../experiments/2026-11-28_ideate-order_scaffold-preserving-issuance.md)
