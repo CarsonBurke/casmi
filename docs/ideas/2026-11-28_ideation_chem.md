@@ -1,0 +1,161 @@
+# What an expert can read from natural-product MS/MS
+
+The exact-mass rule bank fails the +.02 gate. Its two truth-directed
+votes among 349 native W1 same-formula losses are both dehydration
+votes. Even promoting both truths to first increases W1 class-weighted
+MRR by only .00090, or .00053–.00063 if genuinely PubChem-absent
+queries receive zero transfer. The NP500 loss roster gives zero
+truth-directed votes and four rival-directed votes over the 104
+graph-readable pairs. Spend neither a fit nor a submission on static
+diagnostic bonuses. The stronger opening is **site localization from
+ions that keep the distinguishing part of the molecule**. It needs a
+positive same-formula spectrum swap and a verified fragment assignment.
+[First assay](../experiments/2026-11-28_ideate-chem_diagnostic-pairs.md)
+
+## Expert interpretation and what the shelves support
+
+| Cue | Interpretation used by an expert | First fixed-shelf evidence |
+| --- | --- | --- |
+| O-glycoside | Exact losses 162.0528, 146.0579 and 132.0423 Da constrain hexose, deoxyhexose and pentose residues. Look for the coherent aglycone ion and successive losses when more than one residue is present. The loss formula leaves epimers and attachment position unresolved. | W1/H1/NP500 physical pairs had 20/8/26 different eligible loss motifs, with truth:rival votes 1:0, 0:0 and 2:1. Native same-formula losses had 11/2/2 motifs and votes 0:0, 0:0 and 0:1. |
+| C-glycoside | Negative-mode C-hexose cross-ring losses 120.0423 and 90.0317 Da jointly support a C-linkage. C-deoxyhexose gives 104.0473/74.0368 Da and C-pentose 90.0317/60.0211 Da. Sugar cross-ring intensity ratios and dehydration can distinguish some 6-C/8-C pairs under calibrated conditions. | One differing C-sugar hypothesis per physical panel. H1 was the only hit and the only native-loss rescue. The sample cannot size positional coverage. |
+| Flavonoid ring fragments | Use A- and B-side ring-cleavage ions to place substitution on a ring. An A-rich oxygen formula and the corresponding B-side composition can distinguish aglycones with identical precursor formulas. Require a sugar-retaining ion for attachment location unless a validated abundance rule applies. | The strict two-ion closure fired on none of 20/2/22 discordant physical W1/H1/NP500 pairs. Its hydrogen transfer needs a standard-based audit before interpreting the null as a verdict on the chemistry. |
+| Alkaloids | Protonated alpha cleavage can yield scaffold-specific iminium ions, for example the isoquinoline side of a benzylisoquinoline. Confirm the precise fragment formula and corroborating benzyl-side ion. Methylamine and dimethylamine losses can read N-substitution in aporphines. A nitrogen atom or a generic nominal immonium mass alone is weak. | The cyclic-amine loss proxy gave 1:0, 0:0 and 0:1 across 19/0/20 discordant physical pairs. It exercises the loss rule. Scaffold-specific iminium products still need their own test. |
+| Terpenoids | Successive water loss can support hydroxy substitution. The useful detail is which ring or side-chain ion also loses water, and how that branch trades abundance with competing cleavage pathways. Saponins may give sugar exits first and aglycone or ring daughters at higher activation. | Bright water loss with a cyclic alcohol gave 1:1, 0:0 and 5:4 across physical pairs. Native same-formula losses gave 2:1, 0:1 and 0:3. An independent terpenoid ring-loss rule was outside this assay. |
+| Acylation | Look for the acyl group’s ketene and acid exits or diagnostic acyl ions. Acetyl gives 42.0106/60.0211 Da when both pathways apply. Acylated sugar fragments can distinguish sugar acylation from acylated aglycone. The common acyl loss alone leaves the acceptor site ambiguous. | Strict acid/ketene co-occurrence gave 1:0, 1:0 and 1:0 among 36/7/68 discordant physical pairs. No native-loss votes on any panel. |
+| Sulfate and phosphate | In negative mode distinguish SO3 loss 79.9568 and HSO4− m/z 96.9601 from HPO3 loss 79.9663 and H2PO4− m/z 96.9696. Ion assignment needs the exact masses and a reliable ion carrier. Formula already distinguishes sulfur from phosphorus. A second fragment that retains the group can localize it. | No motif-discordant pairs. The test has no sensitivity to a site difference shared by two sulfate or two phosphate esters. |
+| Collision energy | Prefer a breakdown series within one instrument, collision regime and carrier. A labile parent-to-aglycone step can give way to ring or side-chain products as activation rises. Ratios can separate positional standards under matched conditions. A stepped spectrum is a mixture of energies and cannot give a trajectory. | Prior CE lability and scalar CE scans failed their gates. A linked-trajectory test is pending, and H1 has no recorded CE in this store. [CE lability](ce-lability.md) · [Earlier permutation assay](../experiments/2026-10-09_legacy_v11-ranking-evidence-probes-preregistration.md) |
+| Adduct | Protonated ions can use mobile-proton pathways. Sodium can stay on O-rich products. Ammonium can exit as NH3 before a protonated fragmentation route. Chloride can detach or transfer a proton, with carrier-derived isotope peaks. Compare products only under the corresponding pathway. | Turning off carrier gates added one true and one rival water vote on each of W1 and NP500 physical. Existing carrier-only board sizing is around +.001–.004. [Carrier chemistry](carrier-chemistry-forward.md) |
+| Isotope pattern | Precursor M+1/M+2 abundances at fixed elemental composition and adduct supply zero connectivity information. Fragment M+2 partners can constrain retained Cl or Br when provenance, isotope isolation and peak resolution support the assignment. The carrier itself can supply Cl. | No votes from 4/1/2 discordant physical fragment-halogen pairs. The exact-formula precursor result follows from equal count vectors. Earlier precursor-isotope evidence tests formula routing. [Formula isotope audit](../experiments/2026-11-25_c3-iterate_formula-isotopes.md) |
+| RT and mobility | Compare measured retention on a matched phase/gradient, or calibrated CCS within the same ion form. Cross-protocol RT and identifying-lab metadata can encode selection. timsTOF identifies an instrument and supplies no per-feature mobility. | No RT, retention index, drift time, 1/K0 or CCS columns in any of the three signed native spectrum-store metadata schemas. Acquisition domain can stratify the spectral controls. |
+
+The standards and pathway precedents include [mono-O-glycoside site
+assignment](https://doi.org/10.1002/jms.794), [diglycoside linkage](https://pubmed.ncbi.nlm.nih.gov/11705020/),
+[C-glycoside isomers](https://pubmed.ncbi.nlm.nih.gov/11554416/),
+[ring cleavage of isoflavonoids](https://pubmed.ncbi.nlm.nih.gov/18317741/),
+[isoquinoline alkaloids](https://pmc.ncbi.nlm.nih.gov/articles/PMC5686872/),
+[plant saponins](https://pubmed.ncbi.nlm.nih.gov/32709339/) and
+[sulfate product ions](https://pmc.ncbi.nlm.nih.gov/articles/PMC8906285/).
+
+## Ranked directions
+
+The probabilities below concern a **net hidden-board gain of +.02** for the
+broader mechanism. The .16/.45/.39 W1 weights describe a C1/C2/C3 mix.
+The .20–.27 absolute share for genuine PubChem absence is stressed within
+C3 for ordering. An oracle assumes that every eligible loss reaches first
+with zero damage to correct incumbents. The bets share affected queries.
+
+### 1. Localize the distinguishing attachment with retained ions · 8%
+
+An expert asks which product retained the part that distinguishes the
+candidates. Examples are sugar-retaining A versus B ring daughters,
+the radical/even-electron aglycone ratio for selected negative-mode
+flavonols, and acylated-sugar versus acylated-aglycone products. For ratios,
+match carrier, effective energy and resolution. For compounds that still
+share the measured ions, carry their uncertainty to the final list.
+
+The O/C sugar and ring rules cover 1.69% of the W1 mix and have .873 mean
+recoverable RR on that share. Their perfect-conversion ceiling is .01476,
+dropping to .01160–.01242 with zero absent transfer. On these particular W1
+losses the rules vote for truth zero times. New site-dependent chemistry
+could cover the 4.47% positional share diagnosed by the sibling order
+audit, with about .614 recoverable RR on that share. That gives a .0275
+gross ceiling or .017–.020 under zero absent transfer. A net gain above .02
+needs useful coverage outside positional cases or transfer to generated
+true keys. [Positional audit](2026-11-28_ideation_order.md)
+
+Cheapest deciding read. Correct the ring template against standard
+elemental counts, compare joint and single-ring ions, and test that the
+site-retaining product predicts the same-formula spectrum owner on
+fixed drawing pairs. Use the NP500 verified positives and all W1/H1
+matched-precursor controls in the same pass. Estimate 10–45 CPU-s and
+under 1 GiB anon, with no fitting. Kill the bounded rule if it loses on
+same-formula swaps or its all-loss oracle remains below +.02. Red team.
+An apparent ring assignment can come from another bond history with
+the same formula. Two ions in an MS2 scan can originate from alternative
+paths or a coisolated isomer. A published abundance ratio can invert on
+another carrier or at a different activation setting.
+
+### 2. Infer the acceptor and donor subgraphs before writing a full graph · 5%
+
+Use one chemically supported exit plus independent daughters on both
+sides to propose a residue–core relationship. Enumerate sites on an
+observed or retrieved core only where the observed daughter retains the
+corresponding site. Allow open completion when either piece is novel.
+This proposes a chemical constraint, which the open generator can
+discard if it conflicts with other evidence.
+
+The older core decoder reached .64 on O-glycoside aglycones and only
+.11 strict across its test. Signed product-ion matching found exact
+cores in 3/180 missed z_np, 9/49 heavy H1 and 13/166 heavy NP500.
+At .20–.27 hidden absent weight, transferring 3/180 at perfect
+incremental rank one buys +.0033–.0045. A broader method needs to
+recover +.02/.27 to +.02/.20, or 7.4–10% of the absent population at
+rank one. At mean incremental RR .5, it needs about 15–20%.
+Single-loss edit admission already measured best Δ −.00003, with
+oracle +.0016. [Core decoding](../experiments/2026-11-12_legacy_decode-design-spectrum-read-parts-assembly-for-non-database.md) ·
+[Product-ion cores](../experiments/2026-11-26_codex-subspec-np_product-ion.md) ·
+[Edit admission](../experiments/2026-11-12_legacy_november-6-p7-spectrum-consistent-edit-admission-null-its.md)
+
+Cheapest deciding read. Use already emitted z_np candidates and
+product-ion roles to count novel exact-key traces with two observed,
+copy-closed donor-side witnesses. Hold the formula and proposals fixed
+against wrong spectra and report incremental recall at the issued cap.
+Estimate 15–60 CPU-s, under 1 GiB anon. Kill the specialist as a standalone
+path if fewer than 8% of absent owners could gain even at rank one. Red
+team. A known core and residue formula may still leave many positional
+and connectivity isomers. Removing the group from the labelled answer
+measures witness coverage. A reach claim requires recovering that core
+blind from measured evidence or an independently eligible source.
+
+### 3. Use charge-local charge retention to compare rearrangement pathways · 3%
+
+Couple class chemistry with a measured product that locates a charge
+anchor. In alkaloids pair a candidate-specific iminium with evidence for
+the complementary aryl side. For bile acids or other oxygenated cyclic
+terpenoids map water exits to a ring or side chain. For esters use a
+precise loss plus an acyl-retaining fragment. For sulfate/phosphate use
+the acidic-group products in their own charge state. Apply the same
+constraints to generated structures.
+
+The tested motif union for acyl, sulfate, phosphate, cyclic amine,
+water and fragment halogen covers 3.15% of the W1 mix at .845 mean
+recoverable RR. Its perfect-conversion ceiling is .02662 or
+.02058–.02214 with zero absent transfer. Removing generic water brings
+the coverage ceiling below .02. Only water voted for truth on a native
+W1 loss. With 20% conversion of the adjusted motif oracle one gets
+roughly +.004 before harms. A new route needs materially wider coverage.
+
+Cheapest deciding read. Verify candidate-specific iminium and ring
+daughter masses against archived clean exact pairs and their adduct-
+matched swaps. Require a second ion on the pathway and compare with a
+one-ion and generic-loss control. Estimate 20–60 CPU-s and under 1 GiB
+anon. Kill the class rule if the joint event tracks the wrong spectrum
+or fails to gain directional wins against an adverse Forward-v4 and
+catalogue-prior pair. Red team. Cleavage products can rearrange and
+nominal diagnostic peaks can mean different formulas. Charge and
+adduct may already explain the apparent class advantage.
+
+### 4. Use observed reaction order across collision energies · 2%
+
+Match one precursor and carrier across clean energy steps. Check for
+loss-product rise before ring-product rise and for depletion of the
+intermediate. Fit no CE curve to held labels. A single ramp, changing
+precursor carrier or changing instrument does not qualify.
+
+The sibling strict CE top-two coverage gate has +.01666 gross at
+perfection, +.01410–.01476 with zero absent transfer. The full higher-
+rival same-formula gate has .2065 affected share × .713 mean recovered
+RR = +.1473 at perfection across all acquisitions. A kinetic mechanism
+can target only bags with admissible measurements. The older CE
+trajectory test yielded .336 concordance versus .439 on permutation.
+A site-specific ordering test with all admissible rivals could improve
+discrimination within the small matched subset. [CE and acquisition audit](2026-11-28_ideation_order.md)
+
+Cheapest deciding read. Count usable energy steps and compare true
+and wrong candidate event order against an in-bag CE reversal. Estimate
+8–30 CPU-s and .5 GiB anon. Kill if reversing energies preserves the
+effect or if even perfect use of the eligible population cannot give
++.02. Red team. Disappearance of a precursor can reflect transmission,
+normalization, coisolation, or an instrument-dependent threshold.
+Cross-energy ordering that remains after fixed-adduct controls is the
+quantity of interest.

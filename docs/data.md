@@ -19,6 +19,17 @@ Conventions:
 - The mount is `noatime`, so access times say nothing. Staleness here comes from mtime and from a grep for
   readers.
 
+## Natural-product diagnostic pair assay
+
+`data/tmp/ideate_chem_20261128/` keeps the no-fit diagnostic pair
+reduction (`diagnostic.py`, `summarize.py`, `audit.json`, `pairs.parquet`
+and `summary.log`, about 115 KiB). Its 2,256 signed physical and native
+loss pair rows are keyed by panel, roster, qid and exact metric-key
+endpoints. The reducer reads the original shelf, graph and spectrum
+stores in place. The rows retain directional motif votes, matched
+foreign owner IDs and exact Forward-v4 and provenance intersections.
+[Experiment](experiments/2026-11-28_ideate-chem_diagnostic-pairs.md)
+
 ## Wide-slate serving qualification
 
 `data/tmp/kaggle_v8_20261128/runtime/` holds the keyed fixed-slate H1

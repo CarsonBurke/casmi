@@ -1,0 +1,26 @@
+---
+idea: linked-diagnostic-ion-chemistry
+title: Use linked diagnostic ions to localize natural-product chemistry
+status: open
+since: 2026-11-28
+pitch: infer localization and reusable subgraphs from families of ions that share an admissible chemical pathway; use site and charge constraints during ranking and open generation
+topics: forward-model, formula-adduct, c3-absent-truth
+---
+
+# Use linked diagnostic ions to localize natural-product chemistry
+
+## Claim
+
+A spectrum encodes which bonds held together, where charge stayed, and which fragments survived further activation. Learn a joint distribution over competing linked fragmentation paths, with atom-mapped cut, transfer and rearrangement events. Condition the likelihood on the ion carrier and the acquisition. Use complementary ions and multienergy trajectories to infer subgraphs and attachment constraints, then search or write any graph satisfying those constraints. This would let the same model separate formula-equivalent structures and recover missing catalogue entries across scaffolds.
+
+## Attempts
+
+### 2026-11-28: no-fit NP diagnostic pairs
+
+Static exact-mass motif votes rescued at most +.00090 W1 class-weighted
+RR before harms and pointed to the wrong candidate four times with no
+correct votes on the graph-readable NP500 native loss pairs. Sparse
+matched Forward-v4/prior intersections and zero formula-matched swaps
+leave joint pathway inference open. [Assay](../experiments/2026-11-28_ideate-chem_diagnostic-pairs.md)
+
+Failure locus: implementation
