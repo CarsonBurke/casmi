@@ -2,8 +2,8 @@
 date: 2026-11-28
 line: ideate-system
 arm: forward-ensemble-full-v2
-status: running
-result: 'Full-shelf jobs cancelled before GPU work. Priority-4 lanes 0 and 2 score the top 64 by the signed held-family parent, with all score fields null elsewhere.'
+status: completed
+result: 'W1 v2 lanes 0 and 2 passed held-parent K64 tape audit. All 50,184 selected rows finite out of 391,756 exact ordered source rows, 616,360 model terms. 305.20 s combined packing and model wall, 1.98 GiB max PyTorch reserve. Delivered for the pooled futility read.'
 topics: forward-model, kaggle-serving, eval-protocol, speed
 ---
 
@@ -38,3 +38,26 @@ Queue lane 0 as 30318 after the same preflight seal. Dispatch 30319 depends on 3
 The frozen slate's original `stage2_score` comes from parent boosters that trained on W1 queries. Its top-64 presence could leak approximate correctness to the residual fit. Hold 30318 before its first attempt. Read `w1-refit-v2/control-lane-N.parquet` and the matching `v8-w1-held-parent-control-v1` manifest instead. Check its bytes and slate digest, require identical row order, rank NaN/null last, and bind both the control and its manifest under `mask_source`. Parent inference on the hidden queries is already out of sample.
 
 The held masks exactly match the serving function `fwd_ens_rows` on all 391,756 source rows. They share 21,659 of 25,032 and 21,914 of 25,152 selected rows with the superseded masks. Every row selected by either corrected mask has a finite incumbent geometry score. Candidate counts and model-work forecasts are unchanged. Require finite scores on every selected row and a common null outside the mask. Otherwise fail before publication.
+
+### Launcher correction
+
+Job 30318 stopped in `gpuscope` before checkpoint or data load. The submitted command omitted the wrapper's internal `--` delimiter. Job 30349 corrects that delimiter and retains the same signed source and resources. CPU job 30350 replaces the skipped lane 2 dispatch, and the dependent launcher now passes the delimiter too.
+
+The lead later submitted the corrected lane 2 directly as priority-4 job 30366. It uses the same 11.5 GiB device reference and 8 GiB wrapper declaration. Cancel automatic dispatch 30350 before it runs so each lane has one job. CPU audit 30367 depends on 30349 and 30366.
+
+Failure locus: launcher. The first K64 attempt performed no inference.
+
+## 2026-11-29 · Signed K64 tapes delivered
+
+| Lane | Source rows | Selected / finite | Terms per checkpoint | Pack + model wall (s) | Torch reserve (GiB) | Host anon peak (GiB) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 (30349) | 195,456 | 25,032 / 25,032 | 58,760 | 156.30 | 1.98 | 2.18 |
+| 2 (30366) | 196,300 | 25,152 / 25,152 | 64,512 | 148.90 | 1.82 | 2.18 |
+
+CPU audit 30367 verifies every source and output hash, row order, mask source, all three scalar support masks and the common five checkpoint hashes. All 341,572 off-mask rows have null scores. Across 7,377 scored lane-0 rows with the same old literal drawing, formula and ordered acquisition, the new stock replay differs from archived stock-v4 by median .00234 nats and p95 .01395. Against frozen native `fwd_ll`, median absolute differences are .615 and .682, with within-query Pearson .9603 and .9605. Preserve the native feature and use the paired replay stock column for the ensemble comparison.
+
+The quality and reserve forecasts both held. The total model-plus-packing time exceeds the archived throughput projection, which omitted packing and cold geometry. Store lookup adds about one second per lane. Process VRAM samples were 2.60 and 2.44 GiB, including context. The 11.5 GiB device declaration was conservative by more than 4× on this geometry. Host anon is low, with 8.92/9.50 GiB scope peaks including file cache. Measured times are RTX 5090, separate from earlier T4 projections. CPU audit used .27 scoped CPU-s and .211 GiB anon.
+
+Delivered lanes 0 and 2 to Kaggle-v8 for the preregistered pooled issued and shelf read. Remaining lanes are held pending that decision. No ranker fit or issued result is part of this record. [Both signed tape directories](../../data/tmp/kaggle_v8_composition_20261128/w1-features-fwdens/) · [Paired custody, timing and parity audit](../../data/tmp/ideate_system_20261128/v8-fwdens-k64-audit-0-2.json)
+
+Failure locus: none. This run establishes the score contract and cost.

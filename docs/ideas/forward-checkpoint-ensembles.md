@@ -49,3 +49,9 @@ Failure locus: none. Gate the proposed operating point on exact native compositi
 Half-work low-gap routing keeps .02002 [.00633,.03391] of the full K64 right gain .02703. It passes the wrong-view cap at .09741 and the median Spearman cap at .22141. Median rho is above both stock .20140 and fixed-five .18945, and the wrong MRR is close to its .100 cap. [Signed guard](../experiments/2026-11-29_ideate-system_forward-margin-swapguard.md)
 
 Failure locus: none. Held v8 composition remains decisive.
+
+### 2026-11-29: Two v8 futility lanes actually scored
+
+Two signed tapes cover 50,184 top-64 rows from 391,756 v2 slate rows, using a held-family parent to make the W1 mask. All selected scores are finite and all off-mask scalar values are null. Shared packing plus five model calls require 305.20 s aggregate on the 5090 and peak at 1.98 GiB PyTorch reserve. The preceding full-shelf proposal would have mismatched the candidate coverage at serve. The interim in-sample parent mask was replaced before inference. [Two-lane score contract](../experiments/2026-11-28_ideate-system_forward-ensemble-full-v2.md)
+
+Failure locus: none. Kaggle-v8 owns the issued and shelf futility read.
