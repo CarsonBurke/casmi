@@ -20,3 +20,9 @@ A conditional spectrum likelihood can learn structural differences that recur ac
 The exact 1,181-bag stock anchor is .45740 [.43358,.48167]. Four exact-recipe 75%-data fits exist without that held score. Older comparisons change model or visits, and all eligible V4 positives already enter the stock fit. The known MassSpecGym inputs lack complete acquisition provenance and support at most +7.18% scans and +1.34% new owners before copy closure, while the older V2 residual adds at most +1.79% scans before repacking and further guards. Use stock 75%-versus-full held scoring to decide whether to seek materially larger, matched data.
 
 Failure locus: comparison. Replication across stock corpus doses on the same W1 outcome is missing. The existing inventories independently rule out the named sources as a route to a 2× supply on their own. [Experiment](../experiments/2026-11-28_ideate-prior_forward-data-scaling.md)
+
+### 2026-11-28: Matched stock 75% corpus read
+
+At 12 complete passes, the four signed complements averaged .44149 on the 1,181 locked W1 bags, against full stock .45740. The paired gain was +.01590 [+.00317,+.02785]. Diminishing-return extrapolation gives +.03011 at 2× and +.05140 at 4×. Larger corpus here also means more optimizer updates, and no admissible 2× corpus has been demonstrated.
+
+Failure locus: comparison. The fixed-pass result establishes local sensitivity to joint data and update dose. It cannot separate the effects of independent samples, source mix and additional updates. [Completed paired experiment](../experiments/2026-11-28_ideate-prior_forward-stock-75.md)
