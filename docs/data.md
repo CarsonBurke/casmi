@@ -5698,3 +5698,16 @@ held booster on the identical Stage-2 shelves and reads the
 completed lane-0 writer replay. The JSON receipts and builders
 take about 55 KiB together. The only consumer is the
 [location census](experiments/2026-11-29_retrieval-tail_incumbent-locations.md).
+
+### v7-fix public rank probes
+
+`tmp/board_anatomy_20261129/` binds the 400 visible candidate
+lists, the two private Kaggle kernel version receipts and the
+watcher's status, submission IDs and conditional reach result.
+`scripts.kaggle.board_rank_probe` appends one CSV transform to
+archived v7-fix and inverts its rank moments. The per-query
+visible CSVs total about .42 MiB. The private
+`casmi-torch-v7fix-frozen` v1 dataset restores the retired
+2.9 GiB wheels at the same release digest. The local upload
+staging links to the frozen original files.
+[Experiment](experiments/2026-11-29_board-anatomy_score-probe-design.md)
