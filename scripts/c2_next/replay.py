@@ -346,6 +346,24 @@ def _frozen_fill(work: Path, weights_path: Path, answers_path: Path | None) -> N
     (work / "coverage.json").write_text(json.dumps(coverage))
 
 
+def _warm_frozen_top(work: Path, workers: int) -> None:
+    from casmi.cache import cached_values
+    from casmi.eval.candidates import KEY_CACHE, _keys
+
+    # The legacy cache writes only after its last key. Publish smaller parts so
+    # a cold archive retry keeps its completed work, using the same key law.
+    inputs = []
+    for arm in ("base", "arm"):
+        rows = pl.scan_parquet(work / f"{arm}-answers.parquet")
+        inputs.append(rows.sort("qid", "score", "ik14", descending=[False, True, False], nulls_last=True)
+                      .group_by("qid", maintain_order=True).head(100).select("smiles"))
+    unique = pl.concat(inputs).unique().sort("smiles").collect()["smiles"]
+    for start in range(0, len(unique), 4096):
+        block = unique.slice(start, 4096)
+        cached_values(KEY_CACHE, block.to_list(), _keys, {"key": pl.String}, workers, chunk=32)
+        print(f"frozen NP500 keys {start + len(block)}/{len(unique)}", flush=True)
+
+
 def _invoke(python: Path, frozen: Path, source: str, command: list[str], workers: int) -> None:
     src = str(frozen / source)
     env = {**os.environ, "PYTHONPATH": src, "CASMI_SRC": src, "PYTHONDONTWRITEBYTECODE": "1",
@@ -378,6 +396,8 @@ def run_panel(data: Path, name: str, out: Path, scores: Path | None, registry: p
         del raw
         _invoke(python, frozen, "src-writer", [str(Path(__file__).resolve()), "_fill", str(work), str(weights),
                                               str(panel.answers or "-")], workers)
+        if name == "np500":
+            _invoke(python, frozen, "src", [str(Path(__file__).resolve()), "_warm_top", str(work), str(workers)], workers)
         lists = {}
         for arm in ("base", "arm"):
             target = work / f"{arm}-chosen.parquet"
@@ -411,6 +431,9 @@ def run_panel(data: Path, name: str, out: Path, scores: Path | None, registry: p
 def main() -> None:
     import sys
 
+    if len(sys.argv) == 4 and sys.argv[1] == "_warm_top":
+        _warm_frozen_top(Path(sys.argv[2]), int(sys.argv[3]))
+        return
     if len(sys.argv) == 5 and sys.argv[1] == "_fill":
         work, weights, answers = sys.argv[2:]
         _frozen_fill(Path(work), Path(weights), None if answers == "-" else Path(answers))
