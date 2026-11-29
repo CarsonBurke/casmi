@@ -493,7 +493,13 @@ stock. Ensemble plus the epoch-1 residual scores .61838, a paired
 −.00025 [−.0104, +.0100] against the ensemble. The residual does not
 reproduce the ensemble's correction either. Its per-row score
 correlates −.018 with the ensemble minus stock, and per-bag gains
-correlate .16.
+correlate .16. CPU job 30368 ran the same read on epoch 2's residual.
+Ensemble plus residual scores .62324 there, a paired +.0046
+[−.0010, +.0126] over the ensemble, while the same residual scores
+−.00068 on stock. Its correlation with the ensemble's correction is
+.017. The sign flips between epochs and between anchors, and every
+interval spans zero, so I read both stacks as noise rather than
+complementary signal.
 
 The anchor's scale tripled while the gate stayed near zero. The
 listwise loss therefore fell mainly by sharpening Forward's own ranking,
@@ -508,4 +514,5 @@ learnable by a residual head on one Forward.
 
 [Anchor](../../data/tmp/specreader_frag_nearfirst_20261128/anchor/manifest.json) ·
 [Fit ledger](../../data/tmp/specreader_frag_nearfirst_20261128/residual-fit/epoch-ledger.jsonl) ·
-[Ensemble stack](../../data/tmp/specreader_frag_nearfirst_20261128/stack/epoch1.json)
+[Ensemble stack](../../data/tmp/specreader_frag_nearfirst_20261128/stack/epoch1.json) ·
+[Epoch 2 stack](../../data/tmp/specreader_frag_nearfirst_20261128/stack/epoch2.json)

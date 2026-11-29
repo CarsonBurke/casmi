@@ -111,6 +111,9 @@ change came from the anchor scale, which reached 3.12 and then 3.78
 while the gate stayed near zero. Over the five-checkpoint Forward
 ensemble, the epoch-1 residual added −.00025 [−.0104, +.0100]. Its
 scores were uncorrelated with the ensemble's correction (−.018).
+Epoch 2's residual added +.0046 [−.0010, +.0126] over the ensemble
+while scoring −.00068 on stock. The stack's sign changed between
+epochs, and every interval spanned zero.
 
 Failure locus: objective. The frozen-Forward listwise residual learns
 only a temperature, and the variance the ensemble removes is not
