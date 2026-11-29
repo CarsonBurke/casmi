@@ -637,3 +637,39 @@ gates were sensitive to how native ranking already uses them. I
 have been modestly overconfident on these proxy forecasts. The
 strongest empirical constraint remains the exact-shelf harm and
 coverage accounting.
+
+## Continuous ideation · cycle 10
+
+1. **Witness both sides of the same cut across polarities.**
+   A neutral-loss match under two carriers can be generic.
+   Two opposite-polarity observed products can constrain the
+   identities of both connected cut components. The stronger
+   chemical constraint may matter on a smaller eligible group.
+   Prior 7% for +.02 before the test.
+2. **Use negative space in complementary products.** If a
+   candidate-specific cut has a conserved neutral fragment,
+   downstream product genealogy can corroborate it even when
+   charge only lands on one side. Prior 8% of +.02. Require a
+   shared path, not just mass sums of independent ions.
+3. **Let a topology be uncertain between plausible charge sites.**
+   Rather than chemically broadening cuts for all candidates,
+   gate plausible charge carriers by observed daughter charge
+   and known local functional groups. Prior 8% for +.02.
+   A broad assignment that improves coverage without opposite
+   candidate margins fails.
+4. **Exploit scaffold exclusion without requiring an exact
+   library identification.** A candidate's class may predict two
+   widely separated response modes. The evidence of a repeat
+   precursor fragment that its entire reachable path family
+   cannot produce can locally prune the class. Prior 7% for +.02.
+   The strict cut coverage test measures the necessary first layer.
+
+**Read.** On 258 W1 exact dual-polarity pairs, 18 complementary
+one-cut matches survive on the real axis and zero on the shifted
+axes. Nine pairs witness precisely the same cut support for both
+candidate drawings. Nothing switches. Rank-two perfection would
+give +.00453 [.00260,.00730]. Both forecasts hit. I cut the
+one-cut dual-polarity implementation from 7% to 2% for +.02.
+The signal is much more interesting as a shared graph assembly
+constraint than as a finalist veto.
+[Cycle 10](../experiments/2026-11-28_ideate-order_opposite-polarity-cut.md)
