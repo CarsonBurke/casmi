@@ -55,3 +55,16 @@ has no comparable plateau-qualified spectral reach tape yet.
 Failure locus: objective for selecting a prior by token NLL alone
 
 [Likelihood and rank](../experiments/2026-11-28_ideate-reach_formula-prior-support.md) · [Far-only read](../experiments/2026-11-28_ideate-reach_far-prior-selectivity.md)
+
+### 2026-11-28: Re-evaluate known spelling mass with the native masks
+
+At the NP36 prior snapshot, strict grammar adds median .0328 nats
+to the 131 known residual canonical paths and vetoes none. No
+inspected truth crosses .00044 total observed spelling probability.
+The fixed-rival pair-win remains about .18. The full-vocabulary
+diagnosis is robust on the measured paths. Invalid mass and
+recall during free-running decode still need the signed draw read.
+
+Failure locus: objective for standalone probability renormalization
+
+[Native mask replay](../experiments/2026-11-28_ideate-reach_masked-prior-support.md)

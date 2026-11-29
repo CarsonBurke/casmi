@@ -5456,6 +5456,11 @@ budgets and the paired certified-far projection.
 · [Budget projection](experiments/2026-11-28_ideate-reach_de-novo-throughput-target.md)
 · [Far-prior selectivity](experiments/2026-11-28_ideate-reach_far-prior-selectivity.md)
 
+`masked_prior_support.py` replays native heavy inventory and strict SMILES
+on the prior likelihood tape's reconstructed fixed paths.
+`masked-prior-support.json` retains the controlled probability summary.
+[Native mask replay](experiments/2026-11-28_ideate-reach_masked-prior-support.md)
+
 ### Archived v7-fix ordering audit
 
 `data/tmp/ideate_order_20261128/` (~1.5 MiB) contains the CPU-only
